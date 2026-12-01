@@ -12,10 +12,10 @@
 //!
 //! - **CSV**: human-readable, suitable for quick inspection and editing. Always available.
 //! - **netCDF**: binary, optimized for large datasets and archival. Requires the `netcdf` feature.
-//! - **HDF5**: binary, good compression and fast I/O. Requires the `hdf5` feature.
+//! - **HDF5**: binary, one flat uncompressed dataset per field. Requires the `hdf5` feature.
 //! - **MCAP**: robotics log format. Requires the `mcap` feature.
 //!
-//! The binary formats each depend on a system library or a large dependency tree,
+//! The binary formats each build a vendored C library or pull in a large dependency tree,
 //! so they are opt-in; see the crate README for the feature table. Format-specific
 //! examples live on the individual methods (`to_netcdf`, `from_hdf5`, and so on).
 //!

@@ -44,11 +44,15 @@ and alternative positioning, navigation and timing (PNT).
   - extended Kalman filter (EKF);
   - unscented Kalman filter (UKF);
   - Rao-Blackwellized particle filter after Canciani & Raquet (2017).
-- **Aiding.** GNSS position and velocity, barometric altitude with bias estimation,
-  magnetometer heading (World Magnetic Model declination), and ZUPT/ZARU. Chi-squared
-  innovation gating with recovery.
-- **Initialization.** Coarse alignment, IMU calibration and lever-arm compensation via the
-  `InsEngine` builder.
+- **Aiding.** GNSS position and velocity, barometric altitude with bias estimation, and
+  magnetometer heading (World Magnetic Model declination). Chi-squared innovation gating with
+  recovery.
+- **Library API only** (nothing in `strapdown-sim` uses these):
+  - ZUPT/ZARU measurement models, and a stationarity detector (`strapdown::stationary`) to
+    decide when to apply them; the detector is not wired in automatically;
+  - coarse alignment and IMU calibration (the `strapdown::alignment` and
+    `strapdown::calibration` modules);
+  - lever-arm compensation (`InsEngine::builder().with_lever_arm(...)`).
 - **GNSS degradation.**
   - Schedulers: pass-through, fixed interval, duty-cycle outages.
   - Faults: correlated AR(1) noise, slow bias drift, position hijacking, combinations.
@@ -99,12 +103,16 @@ use strapdown::StrapdownState;
 cargo install --git https://github.com/jbrodovsky/strapdown-rs strapdown-sim
 ```
 
-Its default `plotting` feature, and the HDF5 and NetCDF features, compile C libraries from
-vendored sources. Those builds need a C/C++ compiler and **cmake 3.26 or newer**, and
-`HDF5_DIR` must be unset. See the [installation guide](https://jbrodovsky.github.io/strapdown-rs/installation/installation.html).
+The simulator has two features: `plotting` (on by default) and `geonav` (geophysical aiding,
+below). Both build C libraries -- FreeType for `plotting`, netCDF (from vendored sources) for
+`geonav`'s maps -- so they need a C/C++ compiler, and `geonav` also needs **cmake 3.26 or
+newer** with `HDF5_DIR` unset. HDF5, NetCDF and MCAP *output* are `strapdown-core` library
+features that the simulator never enables: the CLI writes CSV only. See the
+[installation guide](https://jbrodovsky.github.io/strapdown-rs/installation/installation.html).
 
-The crates are also published to crates.io. Version 1.0.0 is released there together with the
-JOSS paper; until then, install from git as above.
+Version 1.0 is not on crates.io yet. Only `strapdown-core` is there, as a pre-1.0 release
+with a different API; `strapdown-sim` and `strapdown-geonav` are not published at all. 1.0.0
+is published together with the JOSS paper; until then, install from git as above.
 
 **Developing.** From a clone:
 
@@ -116,7 +124,8 @@ cargo build --workspace --release
 uv sync
 ```
 
-`just setup` runs both. The `analyze` map-drawing subcommands also need the GMT C library;
+`just setup` runs `cargo fetch` and `uv sync`: it downloads the Rust dependencies but does not
+build them. The `analyze` map-drawing subcommands also need the GMT C library;
 every other subcommand runs without it.
 
 ## Quick start
@@ -144,13 +153,16 @@ cargo install --git https://github.com/jbrodovsky/strapdown-rs strapdown-sim --f
 ```
 
 ```bash
-strapdown-sim cl -i data.csv -o out.csv --geo --gravity-resolution one-minute
+# Reads the gravity map from data_gravity.nc beside the input. The default filter, the ESKF,
+# has no geophysical arm, so pick the UKF or the EKF.
+strapdown-sim cl -i data.csv -o out.csv --geo --gravity-resolution one-minute --filter ukf
 ```
 
 ## Runnable examples
 
-Two worked examples live in [`core/examples/`](core/examples/). Both generate their own
-trajectory, so there is no dataset to fetch first.
+Seven examples live in [`core/examples/`](core/examples/): `aiding`, `basic_ins`, `eskf`,
+`gnss_outage`, `kalman_filters`, `lever_arm` and `score_run`. Start with the two below. Both
+generate their own trajectory, so there is no dataset to fetch first.
 
 ```bash
 # Minimal InsEngine usage: propagate IMU, fuse GNSS, read the solution.

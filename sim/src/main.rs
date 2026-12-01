@@ -13,7 +13,7 @@
 //! - syn: generates a synthetic trajectory: noisy sensor records for the modes above, or the
 //!   kinematic truth with --no-noise.
 //!
-//! - config: writes a template configuration file.
+//! - config: writes a configuration file from interactive prompts.
 //!
 //! `ol` (open loop) is reserved and not implemented; it writes no output.
 //!
@@ -97,7 +97,7 @@ This program runs strapdown INS simulations on recorded or synthetic data:
 - syn: generates a synthetic trajectory: noisy sensor records for the modes above, or the
   kinematic truth with --no-noise.
 
-- config: writes a template configuration file.
+- config: writes a configuration file from interactive prompts (needs a terminal).
 
 `ol` (open loop) is reserved and not implemented; it writes no output.
 
