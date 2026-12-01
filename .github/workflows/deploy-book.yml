@@ -54,6 +54,25 @@ jobs:
           cargo +stable install mdbook --version 0.4.40 --locked
           mdbook --version
 
+      # mdBook renders an empty page without complaint, so a page in SUMMARY.md that says
+      # nothing would otherwise pass every check below. `create-missing = false` in book.toml
+      # covers the missing file; this covers the file that exists but is blank or a bare
+      # heading, or a placeholder ("Content coming soon"). An `{{#include}}` counts as content.
+      - name: Refuse empty pages
+        run: |
+          status=0
+          for page in $(grep -oE '\]\([^)]+\.md\)' book/src/SUMMARY.md | sed -E 's/^\]\(//; s/\)$//'); do
+            file="book/src/${page#./}"
+            if [ ! -f "$file" ]; then
+              echo "::error file=book/src/SUMMARY.md::$page is listed but does not exist"; status=1
+            elif ! grep -qvE '^[[:space:]]*(#.*)?$' "$file"; then
+              echo "::error file=$file::page has no content beyond headings"; status=1
+            elif grep -qiE 'content coming soon|\bTODO\b|\bTBD\b' "$file"; then
+              echo "::error file=$file::page is a placeholder"; status=1
+            fi
+          done
+          exit $status
+
       - name: Build the book
         run: mdbook build book
 

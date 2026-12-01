@@ -55,6 +55,15 @@ start_phase_s = 0.0
 kind = "pass_through"
 ```
 
+A duty cycle on the barometer or magnetometer is not rate-limited: inside each ON window it
+delivers every record that carries the measurement. On a 10 Hz input the barometer above gets
+about ten updates a second while ON, not the one a second of the `fixed_interval` default -- on a
+300 s, 10 Hz `syn` file the event stream holds 1,200 barometer events against 300 for the
+default. That is the over-weighting the 1 Hz default exists to prevent (see
+[The barometer and magnetometer](../user-guide/configuration.md#the-barometer-and-magnetometer)),
+so judge an outage built this way against a run with the same in-window rate, or keep the input
+at the sensor's own rate.
+
 Three behaviours of the parser are worth knowing:
 
 - **A misspelled `kind` is an error.** `kind = "fixed"` fails with
@@ -268,7 +277,12 @@ strapdown-sim pf -i synthetic.csv -o pf.csv --sched fixed --interval-s 10 --num-
   `fixed_interval` at 60 s with `degraded` at 35 m and 1.5 m/s steady state, `tau_pos_s = 500`,
   `tau_vel_s = 100`, `r_scale = 5`. The `conf/*_truth.toml` recipes are the unscheduled,
   unfaulted counterparts, and `conf/*_{grav,mag,both}.toml` repeat the degraded profile with
-  geophysical aiding added. `conf/real/` holds the same fifteen recipes for the frozen
-  real-sensor arm of the experiment.
-- No recipe ships for total denial. `--sched duty --on-s 30 --off-s 120 --duty-phase-s 30
-  --fault none` gives 30 s of fixes in every 150 s with availability as the only variable.
+  geophysical aiding added. `conf/real/` is not a second set of recipes to run: it is the frozen
+  record of the real-phone-data arm of the experiment, kept as run and deliberately not updated.
+  Its five `rbpf_*.toml` files predate the particle-filter restructure and the current binary
+  refuses them, and all fifteen point at `data/input`, which now holds the synthetic arm. Use
+  `conf/*.toml` as the runnable recipes.
+- No `conf/` recipe covers total denial; `examples/configs/simple_dropout.yaml` and
+  `extended_gnss_denied.yaml` do, and so does `--sched duty --on-s 30 --off-s 120
+  --duty-phase-s 30 --fault none`, which gives 30 s of fixes in every 150 s with availability as
+  the only variable.

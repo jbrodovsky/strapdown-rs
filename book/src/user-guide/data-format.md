@@ -85,7 +85,10 @@ output. A timestamp with no offset fails to parse, and so does its row.
 
 Timestamps must increase strictly: the time step between records is the IMU integration
 interval, and a duplicate or out-of-order timestamp gives a non-positive step, which the
-mechanization rejects.
+mechanization rejects. They need not be evenly spaced, but a hole -- rows missing from the file --
+counts toward `aiding.max_imu_gap_s` exactly as blank IMU cells do: in `cl` and `pf` a hole
+longer than 5 s is refused with `IMU stream gap: ...`, and a shorter one is integrated as a
+single long step. `dr` does not check it.
 
 ## Rows that cannot be read
 
@@ -136,7 +139,7 @@ against the sign the declared frame requires; if they contradict each other it s
 
 ```console
 $ strapdown-sim dr -i synthetic.csv -o results/wrong.csv --enu
-Error: InvalidConfiguration { field: "is_enu", reason: "mean vertical specific force over the first 10 record(s) is -9.75 m/s^2, but ENU mechanization expects +9.78 m/s^2 at rest: these look like NED records. Mechanizing them as ENU would double-count gravity and integrate at 2 g. Declare the frame that matches the data (drop `--enu`, or set `is_enu = false` in the config file), or re-record it in ENU." }
+Error: invalid configuration for `is_enu`: mean vertical specific force over the first 10 record(s) is -9.75 m/s^2, but ENU mechanization expects +9.78 m/s^2 at rest: these look like NED records. Mechanizing them as ENU would double-count gravity and integrate at 2 g. Declare the frame that matches the data (drop `--enu`, or set `is_enu = false` in the config file), or re-record it in ENU.
 ```
 
 The check only rejects; it never guesses. It is deliberately generous -- it takes roughly 1.5 g

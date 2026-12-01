@@ -67,7 +67,8 @@ innovations and their correlation times depend on the fix interval; see
 chains several fault models on the same fix; no shipped example uses that kind, and
 [Schedulers and Faults Reference](../gnss/scenarios.md#combo) shows its syntax.
 
-`particle_filter_comparison.yaml` is, despite its name, a closed-loop file. Its comments
+`particle_filter_comparison.yaml` is, despite its name, a closed-loop file, and it sets
+`closed_loop.filter: ukf`, so it runs the UKF rather than the ESKF default. Its comments
 describe the comparison: copy it, change the copy's `mode` to `particle-filter` and both
 files' `output`, and run each with `--config`.
 
@@ -127,10 +128,16 @@ write to the same `output.csv`.
 ## The experiment recipes in `conf/`
 
 `conf/` holds the fifteen configurations the project's own experiments run through the
-`justfile`: `{ukf,ekf,rbpf}_{truth,degraded,grav,mag,both}.toml`, plus the same fifteen under
-`conf/real/` for the frozen real-sensor arm. They read a directory of preprocessed recordings
-(`data/input`, which is not distributed), declare `is_enu = true`, and carry long comments
-explaining every value. `*_truth` is undegraded, `*_degraded` is the single interference
-profile described in [Fault Simulation](../gnss/fault-simulation.md), and
+`justfile`: `{ukf,ekf,rbpf}_{truth,degraded,grav,mag,both}.toml`. They read a directory of
+preprocessed recordings (`data/input`, which is not distributed), declare `is_enu = true`, and
+carry long comments explaining every value. `*_truth` is undegraded, `*_degraded` is the single
+interference profile described in [Fault Simulation](../gnss/fault-simulation.md), and
 `*_{grav,mag,both}` add geophysical aiding to that profile. They are worth reading as worked
 examples even without the data.
+
+`conf/real/` is different: it is the frozen record of the real-phone-data arm of the experiment,
+kept exactly as it was run and deliberately not updated. Its five `rbpf_*.toml` files predate
+the particle-filter restructure and use keys the current binary refuses
+(`position_process_noise_std_m` and others), and all fifteen point at `data/input`, which now
+holds the synthetic arm rather than the data they ran on. Read `conf/*.toml`, not `conf/real/`,
+as the runnable recipes.

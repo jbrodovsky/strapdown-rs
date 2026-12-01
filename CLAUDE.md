@@ -39,7 +39,7 @@ The core library implementing strapdown INS algorithms and simulation framework:
 Command-line tool for running INS simulations with GNSS degradation:
 - Modes: `dr` (dead reckoning), `cl` (closed loop -- ESKF by default, UKF and EKF by
   `--filter`), `pf` (particle filter), `syn` (synthetic trajectory). `ol` exists but is
-  **not implemented**: it writes no output
+  **not implemented**: it writes no output and exits 1
 - GNSS fault simulation: dropouts, reduced update rates, measurement corruption, bias injection
 - Input: CSV files with IMU and GNSS measurements (Sensor Logger format)
 - Output: **the CLI writes CSV only.** Every path through `strapdown-sim` ends in
@@ -136,9 +136,9 @@ cargo fmt-check
 ### Running Simulations
 ```bash
 # Dead reckoning. The subcommand comes first: `-i` before it is rejected.
-# `dr` is the dead-reckoning command. `ol` is a separate, **unimplemented** subcommand:
-# `run_open_loop` validates its paths, writes nothing and prints "Open-loop mode is not yet
-# fully implemented". Do not reach for `ol` expecting a result.
+# `dr` is the dead-reckoning command. `ol` is a separate, **unimplemented** subcommand: it
+# writes nothing and exits 1 with "Error: open-loop mode (`ol`) is not implemented and writes
+# no output; use `dr` ...". Do not reach for `ol` expecting a result.
 ./target/release/strapdown-sim dr -i input.csv -o output.csv
 
 # Closed-loop with a duty-cycled GNSS outage and AR(1) degradation.
@@ -149,9 +149,16 @@ cargo fmt-check
   --fault degraded --sigma-pos-m 10.0
 
 # Geophysical navigation (the geonav-sim binary was folded into strapdown-sim;
-# build with `cargo build --release -p strapdown-sim --features geonav`)
+# build with `cargo build --release -p strapdown-sim --features geonav`). The default ESKF
+# has no geophysical arm and is refused, so pass --filter ukf or ekf.
 ./target/release/strapdown-sim cl -i data/input/input.csv -o output.csv \
-  --geo --gravity-resolution one-minute
+  --geo --gravity-resolution one-minute --filter ukf
+
+# A whole run from a scenario file. `--config` is top-level only and goes before any
+# subcommand; `cl --config x.toml` is a clap error. The file supplies the mode and the paths,
+# and a subcommand given alongside it is ignored. baseline.yaml sets no paths, so this reads
+# input.csv and writes output.csv in the working directory.
+./target/release/strapdown-sim --config examples/configs/baseline.yaml
 ```
 
 ### Datasets
@@ -184,7 +191,8 @@ The Free Core implementation must achieve the following capabilities:
 
 4. **Configuration-Driven**:
    - TOML/YAML/JSON scenario files describing: trajectory/data path, sensor parameters, noise models, degradation events, filter configuration, output format
-   - Command-line interface with config file support and argument overrides
+   - Command-line interface with config file support. A config file supplies the whole run;
+     only the top-level `--log-level`, `--log-file`, `--parallel` and `--plot` override it
 
 5. **Output Formats**:
    - CSV, HDF5, NetCDF and MCAP export for analysis in Python/MATLAB/R. **These are

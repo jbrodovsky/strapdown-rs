@@ -69,7 +69,7 @@ what grounds.
 `core/tests/perf_baseline.rs` scores every filter over a fixed set of scenarios and compares
 the result against `core/tests/perf_baseline.json`, a checked-in record of what the navigation
 solution measured when it was last blessed. It runs as part of `cargo test --workspace
---all-features`, so the three commands above already cover it -- there is no fourth command to
+--all-features`, so the five commands above already cover it -- there is no sixth command to
 remember. `cargo perf` runs it alone and prints the table.
 
 It fails in **both** directions. A metric more than 10% worse than its baseline is a

@@ -38,8 +38,9 @@ The pieces that matter most:
   - a Rao-Blackwellized particle filter (RBPF) after Canciani & Raquet (2017), the only
     particle filter in the crate.
 - **Aiding**: GNSS position and velocity, barometric relative altitude (with a barometric
-  bias state, on by default in the simulator) and magnetometer heading. The library adds
-  zero-velocity and zero-angular-rate updates driven by a stationary detector.
+  bias state, on by default in the simulator) and magnetometer heading. The library alone (not
+  `strapdown-sim`) adds zero-velocity and zero-angular-rate updates driven by a stationary
+  detector.
 - **GNSS degradation**: schedulers that decide *when* fixes arrive (pass-through, fixed
   interval, duty-cycled outages) and fault models that decide *what* they contain (AR(1)
   degradation, slow bias drift, position hijack). See [Fault Simulation](./gnss/fault-simulation.md).
@@ -62,8 +63,9 @@ The boundaries, stated up front:
   the attitude averaged across the interval when the specific force is resolved. That suits
   the sample rates and dynamics the project targets. It does not suit high-rate,
   high-vibration, navigation-grade work.
-- **Local-level frame only.** The mechanization is valid from 11 km below to 30 km above the
-  ellipsoid; there is no ECEF or ECI mechanization.
+- **Local-level frame only.** The mechanization is meant for positions near the Earth's
+  surface, and `StrapdownState::new` accepts altitudes within ±30 km of the ellipsoid; there is
+  no ECEF or ECI mechanization.
 - **The CLI writes CSV only.** HDF5, NetCDF and MCAP writers exist as library methods on
   `NavigationResult`, behind cargo features. There is no Parquet support.
 - **One input format.** The simulator reads the

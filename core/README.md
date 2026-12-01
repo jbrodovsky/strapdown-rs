@@ -8,8 +8,22 @@ measurement models, and the event-stream engine that simulates GNSS outages and 
 
 ## Installation
 
-Add the library to your project with `cargo add strapdown-core`, or install the
-simulation CLI with `cargo install strapdown-sim`.
+Version 1.0 is not on crates.io yet. crates.io carries only a pre-1.0 `strapdown-core`, whose
+API differs from this one, and no `strapdown-sim`; 1.0.0 is published there together with the
+JOSS paper. Until then, add the library from the GitHub repository:
+
+```bash
+cargo add strapdown-core --git https://github.com/jbrodovsky/strapdown-rs
+```
+
+and install the simulation CLI the same way:
+
+```bash
+cargo install --git https://github.com/jbrodovsky/strapdown-rs strapdown-sim
+```
+
+Once 1.0.0 is on crates.io, `cargo add strapdown-core` and `cargo install strapdown-sim` do
+the same.
 
 The library is imported as `strapdown`:
 
@@ -40,7 +54,7 @@ CSV support is always available and needs no feature flag.
 
 ```toml
 [dependencies]
-strapdown-core = { version = "1.0", features = ["hdf5", "netcdf"] }
+strapdown-core = { git = "https://github.com/jbrodovsky/strapdown-rs", features = ["hdf5", "netcdf"] }
 ```
 
 ## Summary
@@ -84,7 +98,8 @@ NavigationResult::to_csv(&results, "nav_results_out.csv")?;
 
 ### HDF5 Format
 
-Requires the `hdf5` feature. HDF5 provides efficient storage for large datasets with better compression and faster I/O:
+Requires the `hdf5` feature. Each field is written as a flat, uncompressed dataset (no
+chunking or compression filters):
 
 ```rust
 use strapdown::sim::{TestDataRecord, NavigationResult};
@@ -104,8 +119,5 @@ NavigationResult::to_hdf5(&results, "nav_results_out.h5")?;
 - Each field is stored as a separate dataset within the group
 - Timestamps are stored as RFC3339-formatted strings
 
-The HDF5 format is particularly useful for:
-- Large datasets that benefit from compression
-- Integration with scientific computing workflows (Python, MATLAB, Julia)
-- Parallel I/O operations
-- Hierarchical data organization
+The HDF5 format is useful mainly for integration with scientific computing workflows (Python,
+MATLAB, Julia) that read HDF5 natively.

@@ -91,8 +91,10 @@ three sigma.
 The recipes under `conf/` describe the repository's own experiments: ENU phone recordings in
 `data/input`, logs written to `log/`, map biases in `[geophysical]`. For a `syn` trajectory, keep
 their `[particle_filter]` section and change the rest: the input and output paths, `is_enu =
-false`, no `[geophysical]` section, and an `[aiding]` scheduler that thins the 10 Hz synthetic
-fixes to 1 Hz, the rate the recordings' receivers actually deliver. `[aiding]` is the section's
+false`, `num_particles = 1000` where `rbpf_truth.toml` has 2000, no `[geophysical]` section, and
+an `[aiding]` scheduler that thins the 10 Hz synthetic fixes to 1 Hz, the rate the recordings'
+receivers actually deliver. The recipe's `[logging]`, `[execution_limits]` and `[health_limits]`
+sections are dropped, so those take their defaults. `[aiding]` is the section's
 name; the recipes' `[gnss_degradation]` is accepted as an alias.
 
 ```toml

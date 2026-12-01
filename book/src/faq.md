@@ -68,8 +68,9 @@ system. WSL2 also works. See [Installation](./installation/installation.md).
 
 ### What data format does strapdown-sim accept?
 
-CSV files in the Sensor Logger app's format: timestamped IMU, GNSS and optional barometer and
-magnetometer columns. `strapdown-sim syn` writes the same format from a synthetic trajectory.
+CSV files in the Sensor Logger app's format: timestamped IMU, GNSS, barometer and magnetometer
+columns. The header must name all 31 columns, but the barometer and magnetometer cells may be
+left blank or `NaN`. `strapdown-sim syn` writes the same format from a synthetic trajectory.
 See [Input Data Format](./user-guide/data-format.md).
 
 ### What does it write?
@@ -80,7 +81,7 @@ in `.csv` is a file; one ending in another data format's extension (`.h5`, `.nc`
 into. HDF5, NetCDF and MCAP writers exist as library methods on `NavigationResult` behind cargo
 features, not as CLI options. See [Output Format](./user-guide/output-format.md).
 
-### My run stops with `InvalidConfiguration { field: "is_enu", ... }`
+### My run stops with ``Error: invalid configuration for `is_enu` ...``
 
 The data's frame does not match the one you declared. Sensor Logger exports are ENU, so pass
 `--enu` (or set `is_enu = true` in the config file); `syn` output is NED, so leave it off. The
@@ -102,7 +103,9 @@ No speed comparison is published, because none has been measured. For accuracy, 
 ### Can I use my own sensor data?
 
 Yes: convert it to the input CSV format above. Any IMU (accelerometer and gyroscope) with GNSS
-position and velocity will do; barometer and magnetometer columns are optional.
+position and velocity will do. The barometer and magnetometer *cells* are optional -- leave them
+blank or `NaN` -- but their columns are not: a header missing any of the 31 columns parses no
+rows, and the run stops with `No usable records read from ...`.
 
 ### How do I simulate GNSS outages?
 

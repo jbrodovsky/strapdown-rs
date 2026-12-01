@@ -9,10 +9,11 @@ format is chosen by the file extension (`.toml`, `.yaml`/`.yml`, `.json`).
 strapdown-sim --config scenario.toml
 ```
 
-`--config` supplies the entire run. A subcommand given alongside it, and every flag belonging to
-that subcommand (`-i`, `-o`, `--enu`, `--seed`, `--filter`, ...), is **ignored**. Only the global
-options still act: `--log-level`, `--log-file`, `--parallel` and `--plot`. Writing a scenario into
-a file once it settles is how a run is made exactly repeatable.
+`--config` supplies the entire run, and goes before any subcommand: after one
+(`strapdown-sim cl --config scenario.toml`) it is refused by the parser. A subcommand given after
+it, and every flag belonging to that subcommand (`-i`, `-o`, `--enu`, `--seed`, `--filter`, ...),
+is **ignored**. Only the global options still act: `--log-level`, `--log-file`, `--parallel` and
+`--plot`. Writing a scenario into a file once it settles is how a run is made exactly repeatable.
 
 `strapdown-sim config` writes a complete starting file interactively; see
 [Running Simulations](./simulations.md#config-the-configuration-wizard). Worked files live in
@@ -105,7 +106,7 @@ Two kinds of mistake behave differently:
   simulates nothing. Check the names against this page, and against the `Mode:`/`Input:` lines
   the run logs at `info` level.
 
-The two exceptions are the `[particle_filter]` keys that were removed when the filter was
+The exceptions are the five `[particle_filter]` keys that were removed when the filter was
 restructured, which are refused by name; see [below](#particle_filter).
 
 ## Top-level keys
@@ -156,10 +157,15 @@ files keep working -- but `aiding` is the name to write.
 | `max_imu_gap_s` | `5.0` | longest tolerated gap in the inertial stream, seconds; `0` or less disables the check |
 
 `max_imu_gap_s` bounds the IMU stream only. A record with a missing accelerometer or gyroscope
-value produces no propagation step, and the filter coasts across the hole; a hole longer than
-this limit is not a scenario but a broken recording, and the run is refused with a
-`SensorStreamGap` error. Shorter gaps are tolerated with one warning. A missing GNSS fix is never
-an error -- outages are what the scheduler is for. There is no command-line flag for it.
+value produces no propagation step, and the filter coasts across the hole. A hole in the
+timestamps -- rows missing from the file altogether -- counts the same way: the gap is measured
+from the last usable IMU sample to the next, whatever lies between. A hole longer than this limit
+is not a scenario but a broken recording, and the run is refused:
+`Error: IMU stream gap: 10.1 s without usable data, from t=99.8 s to t=109.9 s (0 source epochs
+inside it, with unusable IMU columns)` for 100 rows cut from a 10 Hz file. Shorter gaps are
+tolerated: blank IMU cells with one warning, while a shorter timestamp hole is propagated as one
+long IMU step without one. A missing GNSS fix is never an error -- outages are what the scheduler
+is for. There is no command-line flag for it.
 
 The library type also has a `baro_bias_index` field. `strapdown-sim` overwrites it from the
 filter it builds, so setting it in a file has no effect.
@@ -171,7 +177,9 @@ the top level of a file, it is an unknown key and is ignored.
 
 The three scheduler keys take the same three kinds, each with its own independent clock, so a
 GNSS outage, a barometer outage and a heading outage can be set separately or made to overlap.
-All fields of a kind are required.
+All fields of a kind are required. A `duty_cycle` on the barometer or magnetometer delivers every
+record inside its ON windows, so on a log faster than 1 Hz it also lifts that sensor's rate above
+the 1 Hz default; see [below](#the-barometer-and-magnetometer).
 
 ```toml
 [aiding.scheduler]
@@ -382,7 +390,8 @@ The untagged YAML form `innovation_gate: { chi_squared: { confidence: 0.999 } }`
 
 ### `gate_recovery`
 
-Consulted only when a gate is installed. Either field may be omitted and keeps its default.
+Validated always, used only when a gate is installed. Either field may be omitted and keeps its
+default.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -392,11 +401,15 @@ Consulted only when a gate is installed. Either field may be omitted and keeps i
 These values are checked before a run starts, exactly as the command-line flags
 `--gate-confidence`, `--gate-inflation` and `--gate-force-after` are: a confidence outside (0, 1),
 a fixed threshold that is not positive, an inflation below 1, or a `forced_update_after` of 1 is
-refused with an error naming `[closed_loop]`.
+refused with an error naming `[closed_loop]` -- the last even when no `innovation_gate` is set.
+To disable forced updates, write `forced_update_after = 0` (or `null` in YAML), as the error
+says.
 
 ## `[particle_filter]`
 
-Read when `mode = "particle-filter"`. The keys mirror the `pf` flags; the
+Read when `mode = "particle-filter"`. The keys mirror the `pf` flags, with three renamed:
+`--position-std`, `--velocity-std` and `--attitude-std` are `position_init_std_m`,
+`velocity_init_std_mps` and `attitude_init_std_rad`. The
 [Particle Filter](./particle-filter.md) page explains them and
 [Rao-Blackwellized Particle Filter](../filters/rbpf.md) the model behind them.
 
@@ -424,36 +437,42 @@ Read when `mode = "particle-filter"`. The keys mirror the `pf` flags; the
   Raquet's eq. 19 that the library's `RbpfConfig` keeps: zero diverges with GNSS-rate fixes on
   MEMS data. It must hold exactly two values; any other length is refused.
 - `position_init_std_m` must hold three values. A list of any other length is silently replaced
-  by the library default, which is also `[10, 10, 5]`.
+  by the library default, which is also `[10, 10, 5]`. `--position-std` sets all three axes to
+  one value, so the command line's default is `[10, 10, 10]`: a flag run and a default config run
+  start from different altitude priors.
 - The particle seed is the top-level `seed`, not a key of this section.
 
-Four keys from before the restructure are refused by name, with a message saying where the
+Five keys from before the restructure are refused by name, with a message saying where the
 setting went: `geo_bias_init_std` and `geo_bias_process_noise_std` (now per channel in
 `[geophysical]`), `position_process_noise_std_m` (now `horizontal_process_noise_std_m`), and
 `zero_vertical_velocity` / `zero_vertical_velocity_std_mps` (now the barometer loop).
 
 ## `[geophysical]`
 
-Present, it turns on map-aided navigation for `closed-loop` and `particle-filter` runs. It needs a
-binary built with `--features geonav`; without that feature a file carrying the section is
-refused rather than run without the maps. In closed-loop mode the filter must be `ukf` or `ekf` --
-the ESKF has no geophysical implementation, and since it is the default, a file that omits
-`filter` is refused too. See [Geophysical Navigation](../geonav/overview.md).
+Present, it turns on map-aided navigation for `closed-loop` and `particle-filter` runs, and must
+then name at least one map (`gravity_resolution` or `magnetic_resolution`); a section with
+neither is refused with "geophysical navigation needs at least one map" in both modes rather than
+run unaided. `dead-reckoning` ignores the section. It needs a binary built with
+`--features geonav`; without that feature a closed-loop or particle-filter file carrying the
+section is refused rather than run without the maps. In closed-loop mode the filter must be `ukf`
+or `ekf` -- the ESKF has no geophysical implementation, and since it is the default, a file that
+omits `filter` is refused too. See [Geophysical Navigation](../geonav/overview.md).
 
-| Key | Unit | Meaning |
-|---|---|---|
-| `gravity_resolution` | -- | gravity map resolution; absent, gravity is not used |
-| `gravity_map_file` | -- | gravity map path; absent, `<input stem>_gravity.nc` beside the input file |
-| `gravity_noise_std` | mGal | measurement noise |
-| `gravity_bias` | mGal | initial value of the gravity map-bias state |
-| `gravity_bias_init_std` | mGal | its initial standard deviation; defaults to `gravity_noise_std` |
-| `gravity_bias_process_noise_std` | mGal/√s | its random-walk rate; defaults to the prior spread over an hour |
-| `magnetic_resolution`, `magnetic_map_file`, `magnetic_noise_std`, `magnetic_bias`, `magnetic_bias_init_std`, `magnetic_bias_process_noise_std` | nT | the same for the magnetic map; the default map path is `<input stem>_magnetic.nc` |
-| `geo_interval_s` | s | seconds **between** geophysical measurements, for both maps |
+| Key | Unit | Default | Meaning |
+|---|---|---|---|
+| `gravity_resolution` | -- | absent | gravity map resolution, `one_degree` ... `one_minute`; absent, gravity is not used |
+| `gravity_map_file` | -- | `<input stem>_gravity.nc` | gravity map path, beside the input file by default |
+| `gravity_noise_std` | mGal | `100` | measurement noise |
+| `gravity_bias` | mGal | `0` | initial value of the gravity map-bias state |
+| `gravity_bias_init_std` | mGal | `gravity_noise_std` | its initial standard deviation |
+| `gravity_bias_process_noise_std` | mGal/√s | init σ / √3600 | its random-walk rate: the prior spread over an hour |
+| `magnetic_resolution`, `magnetic_map_file`, `magnetic_noise_std`, `magnetic_bias`, `magnetic_bias_init_std`, `magnetic_bias_process_noise_std` | nT | as for gravity, but noise `150` | the same for the magnetic map; resolutions stop at `two_minutes`, and the default map path is `<input stem>_magnetic.nc` |
+| `geo_interval_s` | s | every record | seconds **between** geophysical measurements, for both maps |
 
-Resolutions are written in snake_case in a file (`"one_minute"`, `"thirty_seconds"`) and in
-kebab-case on the command line (`one-minute`). `geo_interval_s` is a period, not a rate: a larger
-value means fewer measurements. Its old name, `geo_frequency_s`, is still accepted as an alias.
+Resolutions are written in snake_case in a file (`"one_minute"`, `"two_minutes"`) and in
+kebab-case on the command line (`one-minute`). A resolution finer than a map supports is refused
+before the run starts. `geo_interval_s` is a period, not a rate: a larger value means fewer
+measurements. Its old name, `geo_frequency_s`, is still accepted as an alias.
 
 ## `[synthetic]`
 

@@ -26,7 +26,7 @@ file = "simulation.log"
 
 # Closed-loop filter configuration (only used in closed-loop mode)
 [closed_loop]
-filter = "ukf"  # "ukf" or "ekf"
+filter = "ukf"  # "eskf" (the default), "ukf" or "ekf"
 
 # GNSS degradation configuration
 [aiding]

@@ -3,7 +3,9 @@
 `strapdown-sim` is one consumer of `strapdown-core`; your own program can be another. This page
 covers the library's user-facing layer: the `InsEngine` most programs should start from, the
 pieces that sit in front of it (calibration, coarse alignment, an initial covariance from the
-IMU grade, the antenna lever arm), error handling, and scoring a run against truth.
+IMU grade, the antenna lever arm), error handling, and scoring a run against truth. Calibration,
+coarse alignment, the lever arm and the ZUPT/ZARU updates are library API only: `strapdown-sim`
+has no flag or configuration key that reaches them.
 
 The package is `strapdown-core` and the crate is imported as **`strapdown`**. Until v1.0.0 is on
 crates.io it is added from git; [Installation](../installation/installation.md) has the exact

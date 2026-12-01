@@ -80,7 +80,8 @@ trait. Four implementations share one mechanization, which follows @groves (Chap
 
 The ESKF is the default. Its error state stays small and near zero, which keeps linearization
 accurate and avoids attitude-parameterization singularities. It estimates IMU biases at modest
-cost, and on the regression scenarios its accuracy is indistinguishable from the UKF's. The
+cost. On the regression scenarios its horizontal RMSE is within 1% of the UKF's, except
+over a synthetic 60-second outage, where it is 16% higher (28.7 m against 24.8 m). The
 EKF's analytic Jacobians are tested against finite differences of the mechanization, because
 a wrong Jacobian does not crash a filter; it quietly degrades it.
 
@@ -89,7 +90,7 @@ propagation steps and measurement events. Two independent stages act on that str
 - *Scheduling* decides when GNSS is available: pass-through, fixed-interval, or duty-cycle
   outages.
 - *Fault injection* corrupts the fixes that are delivered: correlated AR(1) noise, slow bias
-  drift, position hijacking, or combinations of these.
+  drift, position hijacking, or (from a configuration file) combinations of these.
 
 A filter therefore cannot distinguish a simulated outage from a real one, and new faults
 require no filter changes. All randomness is seeded.
@@ -109,12 +110,14 @@ require no filter changes. All randomness is seeded.
   - GNSS position and velocity;
   - barometric altitude, with bias estimation;
   - magnetometer heading, corrected for declination by the World Magnetic Model [@wmm];
-  - zero-velocity and zero-angular-rate updates, triggered by a stationarity detector.
+  - zero-velocity and zero-angular-rate updates, with a stationarity detector to trigger them
+    (library API; the CLI does not apply them).
 - Chi-squared innovation gating with recovery.
-- Coarse alignment, IMU calibration and lever-arm compensation.
+- Coarse alignment, IMU calibration and lever-arm compensation (library API).
 - GNSS degradation scenarios configured from TOML, YAML or JSON files or from CLI flags.
 - A synthetic trajectory generator with IMU error models by sensor grade.
-- Accuracy and consistency metrics: RMSE, CEP, NEES and NIS.
+- Accuracy and consistency metrics: RMSE, CEP and NEES. The normalized innovation squared
+  (NIS) drives the innovation gate and the CLI's run-health check rather than being reported.
 - CSV output from the CLI, plus HDF5, NetCDF and MCAP writers in the library.
 - Experimental geophysical navigation in `strapdown-geonav`.
 - A Python `analysis` package for preprocessing and statistics.
@@ -131,16 +134,17 @@ filters, its GNSS-denial scenarios and its geophysical measurement models. The s
 recipes for these studies are versioned in the repository's `conf/` directory.
 
 The reproducibility claims are tested rather than asserted:
-- About 820 Rust tests run in continuous integration on Linux, macOS and Windows, alongside
-  57 Python tests.
-- An accuracy regression suite runs every filter over recorded and synthetic scenarios: clean
-  GNSS, sparse fixes, a 60-second outage, degraded GNSS, and dead reckoning.
+- About 940 Rust tests run in continuous integration on Linux, alongside 77 Python tests;
+  `strapdown-core`'s tests also run on macOS and Windows.
+- An accuracy regression suite runs the filters over recorded and synthetic scenarios: clean
+  GNSS, sparse fixes, a 60-second outage, degraded GNSS, and dead reckoning. The ESKF runs
+  every scenario; the UKF, the EKF and the particle filter each run a subset.
 - The suite fails the build when a gated metric moves beyond its recorded tolerance. The
   baseline tables in the documentation are generated from the same results.
 - Synthetic trajectories make every scenario reproducible without the original recordings.
 
-The v1.0 release publishes `strapdown-core`, `strapdown-sim` and `strapdown-geonav` to
-crates.io.
+The v1.0 release will publish `strapdown-core` and `strapdown-sim` 1.0, with the experimental
+`strapdown-geonav` at 0.1, to crates.io.
 
 ## AI usage disclosure
 

@@ -243,7 +243,7 @@ pub enum StrapdownError {
     /// run, which is a scenario rather than a fault and never reaches here.
     #[error(
         "{sensor} stream gap: {duration_s:.1} s without usable data, from t={start_s:.1} s to \
-         t={end_s:.1} s ({epochs} source epochs present with unusable {sensor} columns)"
+         t={end_s:.1} s ({epochs} source epochs inside it, with unusable {sensor} columns)"
     )]
     SensorStreamGap {
         /// Which sensor stopped reporting.

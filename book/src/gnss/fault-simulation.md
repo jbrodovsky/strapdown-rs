@@ -38,9 +38,9 @@ and 2024; European flights encountering GNSS interference rose from roughly 200 
 
 | Tier | What it models | Scheduler | Fault | Recipes |
 |---|---|---|---|---|
-| **Denial** | inside a jammed area: no fix at all | `duty_cycle` | `none` | none shipped; use `--sched duty` |
+| **Denial** | inside a jammed area: no fix at all | `duty_cycle` | `none` | no `conf/` recipe; `examples/configs/simple_dropout.yaml`, `extended_gnss_denied.yaml` ([examples](../examples/configurations.md)), or `--sched duty` |
 | **Degraded** | the fringe of a jammed area | `fixed_interval` | `degraded` | `conf/*_degraded.toml` |
-| **Spoof** | a deceptive signal | either | `slow_bias` / `hijack` | none shipped; use `--fault slowbias` or `hijack` |
+| **Spoof** | a deceptive signal | either | `slow_bias` / `hijack` | no `conf/` recipe; `examples/configs/slowbias.yaml`, `hijack.yaml`, `combo_duty_hijack.yaml` ([examples](../examples/configurations.md)), or `--fault slowbias`/`hijack` |
 
 The experiment matrix in `conf/` carries one interference profile, Degraded. Keeping one
 profile, used identically everywhere a geophysically aided run is scored, was worth more than

@@ -38,17 +38,17 @@ output:
 | `pf` | Closed loop with the Rao-Blackwellized particle filter | [Particle Filter](./particle-filter.md) |
 | `syn` | Generates a synthetic trajectory: noisy sensor records, or with `--no-noise`, the truth | [Synthetic Trajectories](./synthetic.md) |
 | `config` | An interactive wizard that writes a scenario file | [Configuration Files](./configuration.md) |
-| `ol` | **Not implemented.** Reserved for an open-loop mode; it validates its paths and writes no output | -- |
+| `ol` | **Not implemented.** Reserved for an open-loop mode; it validates its paths, writes no output and exits with status 1 | -- |
 
 Dead reckoning is `dr`. It is not "open loop": `ol` names a different, unimplemented mode in
 which a filter would estimate errors without feeding them back.
 
 A few options are shared:
 
-- **Global:** `--config <file>` runs a whole scenario from a TOML, YAML or JSON file instead
-  of subcommand flags; `--log-level` and `--log-file` control logging ([Logging](./logging.md));
-  `--parallel` processes several input files at once; `--plot` draws a performance plot
-  against the GNSS track. Both work with `dr`, `cl`, `pf` and `--config`.
+- **Global:** `--config <file>`, given before any subcommand and never after one, runs a whole
+  scenario from a TOML, YAML or JSON file instead of subcommand flags; `--log-level` and
+  `--log-file` control logging ([Logging](./logging.md)); `--parallel` processes several input
+  files at once; `--plot` draws a performance plot against the GNSS track. Both work with `dr`, `cl`, `pf` and `--config`.
 - **Every simulation mode:** `-i` takes a CSV file or a directory of them, `-o` a CSV file or a
   directory; `--enu` declares ENU input; health limits (`--health-*`) and execution limits
   (`--max-wall-clock-*`, `--max-no-progress-s`) stop a run that diverges or hangs.
@@ -79,7 +79,8 @@ Blocks](../filters/particle-filter.md)).
 ## Aiding and degradation
 
 - **Measurement models** -- GNSS position and velocity, barometric altitude, magnetometer
-  heading, and the library's zero-velocity and zero-angular-rate updates -- and innovation
+  heading, and the zero-velocity and zero-angular-rate updates (library only, not applied by
+  `strapdown-sim`) -- and innovation
   gating: [Measurement Models and Integrity](../filters/measurements.md). All aiding is loosely
   coupled; there are no pseudorange or carrier-phase models.
 - **GNSS degradation** -- schedulers decide when fixes arrive (`passthrough`, `fixed`, `duty`)
