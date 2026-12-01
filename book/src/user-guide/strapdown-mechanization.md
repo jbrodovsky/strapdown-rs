@@ -1,1 +1,0 @@
-# Strapdown Mechanization
