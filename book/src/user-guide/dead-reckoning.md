@@ -45,7 +45,7 @@ Three practical consequences of having no filter:
 - **Every record must carry all six inertial channels.** The filters skip a record with a
   missing accelerometer or gyroscope value and coast across the gap; `dr` has no notion of a gap
   and fails on it. Blanking a single `acc_x` cell in a synthetic file stops the run with
-  `Error: NonFinite { what: "filter state" }`, where `cl` on the same file logs a
+  `Error: propagated attitude matrix is not finite`, where `cl` on the same file logs a
   tolerated 0.2 s gap and finishes.
 - **Only the wall-clock limits apply.** `dr` checks the wall-clock budgets
   (`--max-wall-clock-*`, `--max-no-progress-s`), but none of the health bounds
@@ -101,6 +101,6 @@ and read it as a demonstration of why aiding exists rather than as a navigation 
 ## `ol` is not dead reckoning
 
 The `ol` subcommand is a separate, **unimplemented** mode. It validates its paths, creates the
-output directory, prints `Open-loop mode is not yet fully implemented` and writes nothing. Dead
-reckoning is `dr`. In a configuration file the corresponding mode names are `dead-reckoning` and
-`open-loop`; the latter exits with an error.
+output directory, writes nothing and exits with status 1, naming `dr`, `cl` and `pf` as the modes
+to use instead. Dead reckoning is `dr`. In a configuration file the corresponding mode names are
+`dead-reckoning` and `open-loop`; the latter fails with the same error.

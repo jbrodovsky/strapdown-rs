@@ -227,10 +227,14 @@ Publishing is automatic. `.github/workflows/deploy-book.yml` builds the book on 
 workspace rustdoc under `api/`, checks the links, and deploys the result to GitHub Pages at
 <https://jbrodovsky.github.io/strapdown-rs/>.
 
+Before building, its "Refuse empty pages" step fails the job if a page listed in `SUMMARY.md` is
+missing, has nothing but headings, or carries one of the placeholder markers the step greps for
+(the patterns are in the workflow). `book/book.toml` sets `create-missing = false` for the same
+reason: a listed page that does not exist fails `mdbook build` instead of being created empty.
+
 For that to work, the repository's **Settings → Pages → Build and deployment → Source** must be
-set to **GitHub Actions**; that is a one-time setting. There is no custom domain: the `cname`
-line in `book/book.toml` is commented out, so the site is served from the default
-`github.io` address.
+set to **GitHub Actions**; that is a one-time setting. There is no custom domain: `book/book.toml`
+sets no `cname`, so the site is served from the default `github.io` address.
 
 ## Continuous integration
 

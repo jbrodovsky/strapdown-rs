@@ -12,7 +12,7 @@ output paths are resolved, and the limits that stop a run. Each mode has its own
 | `pf` | The Rao-Blackwellized particle filter | [Particle Filter](./particle-filter.md) |
 | `syn` | Generate a synthetic trajectory, as sensor records or as truth | [Synthetic Trajectories](./synthetic.md) |
 | `config` | Interactive wizard that writes a configuration file | [below](#config-the-configuration-wizard) |
-| `ol` | **Not implemented.** Validates its paths, writes nothing, prints `Open-loop mode is not yet fully implemented` | [below](#ol-not-implemented) |
+| `ol` | **Not implemented.** Validates its paths, writes nothing and exits with status 1 | [below](#ol-not-implemented) |
 
 Everything here was derived from the clap definitions in `sim/src/main.rs` and checked against
 `strapdown-sim --help` and `strapdown-sim <subcommand> --help` on the 1.0.0 binary. Those help
@@ -36,20 +36,21 @@ strapdown-sim --config scenario.toml
 
 The two are exclusive. When `--config` is given, **the subcommand and every flag that belongs to
 it are ignored**, and the file supplies the whole run, including `input`, `output` and the mode
-(see [Configuration Files](./configuration.md)). `--config` is a global option, but put it before
-any subcommand: `strapdown-sim cl --config x.toml` is parsed as a `cl` invocation first and fails
-on the missing `-i`/`-o`.
+(see [Configuration Files](./configuration.md)). `--config` is a top-level option only, so it
+goes before any subcommand: `strapdown-sim cl --config x.toml` is refused by the parser with
+`error: unexpected argument '--config' found` and exit status 2.
 
 Run with no subcommand and no `--config`, the binary exits with status 1 and
-`Error: No command provided`.
+`Error: No command provided. Use -h or --help for usage information.`
 
 ## Global options
 
-These are accepted before or after the subcommand.
+These are accepted before or after the subcommand, except `--config`, which takes the place of a
+subcommand and is accepted only before one.
 
 | Option | Default | Meaning |
 |---|---|---|
-| `-c`, `--config <FILE>` | -- | Run entirely from a TOML, YAML or JSON file. The format is chosen by extension (`.toml`, `.yaml`/`.yml`, `.json`). |
+| `-c`, `--config <FILE>` | -- | Top level only. Run entirely from a TOML, YAML or JSON file. The format is chosen by extension (`.toml`, `.yaml`/`.yml`, `.json`). |
 | `--log-level <LEVEL>` | `info` | `off`, `error`, `warn`, `info`, `debug` or `trace`. An unrecognized value prints a warning and falls back to `info`. See [Logging](./logging.md). |
 | `--log-file <PATH>` | stderr | Append log lines to this file instead of stderr. Parent directories are created. |
 | `--parallel` | off | Process the files of a directory input concurrently. Honoured by `dr`, `cl`, `pf` and `--config`. |
@@ -102,13 +103,13 @@ $ strapdown-sim --log-level warn dr -i batch -o out_file/run.csv
 $ ls out_file
 run_a.csv  run_b.csv
 $ strapdown-sim --log-level warn dr -i batch/a.csv -o batch/a.csv
-Error: "Refusing to write results to 'batch/a.csv': that is the input file. Pass a different --output path."
+Error: Refusing to write results to 'batch/a.csv': that is the input file. Pass a different --output path.
 ```
 
 **Batches.** When the input is a directory, a file that fails -- because it yields no usable
 records, or because its run fails -- is logged and counted, and the rest of the batch still runs.
 If any file failed, the command then exits with status 1 and
-`Error: "N of M file(s) failed to process"`, on every subcommand and on a `--config` run alike. A
+`Error: N of M file(s) failed to process`, on every subcommand and on a `--config` run alike. A
 run that fails writes no output file for that input. With a single input file, its own error is
 reported.
 
@@ -162,7 +163,7 @@ measurements.
 $ strapdown-sim --log-level warn cl -i cruise.csv -o hl/out.csv --health-speed-mps-max 10
 [ERROR] - Health fail after propagate at 2025-01-01 00:00:00.020 UTC (#0): speed = 49.79808422315322 is outside the valid range [0, 10]
 [ERROR] - Error running closed-loop simulation: speed = 49.79808422315322 is outside the valid range [0, 10]
-Error: OutOfRange { what: "speed", value: 49.79808422315322, min: 0.0, max: 10.0 }
+Error: speed = 49.79808422315322 is outside the valid range [0, 10]
 ```
 
 (`cruise.csv` is a 50 m/s synthetic trajectory; see
@@ -215,12 +216,21 @@ You can now run the simulation with:
 The wizard offers dead reckoning, closed loop, particle filter and synthetic generation. It does
 not offer open loop, which is not implemented. For synthetic generation it asks only for the
 output file (which must end in `.csv`), the seed and the logging, and writes a `[synthetic]`
-section at the `syn` defaults for you to edit. When geophysical aiding is enabled on top of the
-ESKF, the wizard switches the filter to the UKF, because the ESKF has no geophysical
-implementation.
+section at the `syn` defaults for you to edit. At the filter prompt, Enter takes the ESKF
+default. When geophysical aiding is enabled on top of the ESKF, the wizard switches the filter to
+the UKF, because the ESKF has no geophysical implementation. It offers only the map resolutions a
+run accepts -- `one-degree` to `one-minute` for gravity, `one-degree` to `two-minutes` for
+magnetic -- and defaults to the finest of each.
 
 ## `ol`: not implemented
 
-`ol` takes the same arguments as `dr`. It checks that the input exists, creates the output
-directory, prints `Open-loop mode is not yet fully implemented`, writes no result and exits with
-status 0. It is not dead reckoning; use `dr` for that.
+`ol` takes the same arguments as `dr`. It checks that the input exists and creates the output
+directory, then writes no result and exits with status 1:
+
+```console
+$ strapdown-sim ol -i synthetic.csv -o ol/out.csv
+Error: open-loop mode (`ol`) is not implemented and writes no output; use `dr` for dead reckoning, or `cl` or `pf` for aided navigation
+```
+
+A configuration file whose `mode` is `open-loop` fails with the same message. It is not dead
+reckoning; use `dr` for that.

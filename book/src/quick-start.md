@@ -136,8 +136,9 @@ strapdown-sim --log-level warn dr -i synthetic.csv -o dr.csv
 `dr` propagates the IMU from the first record with no aiding at all, so its error grows without
 bound: on this file the unaided velocity error passes 500 m/s before the ten minutes are up.
 That divergence is the result, so `dr` applies the wall-clock budgets but none of the health
-bounds the filters are held to. (`ol` is a different subcommand, reserved for an open-loop mode that is **not
-implemented**: it writes no output. Use `dr` for dead reckoning.)
+bounds the filters are held to. (`ol` is a different subcommand, reserved for an open-loop mode
+that is **not implemented**: it writes no output and exits with status 1. Use `dr` for dead
+reckoning.)
 
 ## 5. The particle filter
 

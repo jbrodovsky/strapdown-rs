@@ -62,13 +62,13 @@ navigation needs at least one map". The same flags are available on `cl` and `pf
 | flag | unit | default | meaning |
 |---|---|---|---|
 | `--geo` | -- | off | enable geophysical aiding |
-| `--gravity-resolution` | -- | unset | enable gravity aiding; one of `one-degree` ... `one-second` (see below) |
+| `--gravity-resolution` | -- | unset | enable gravity aiding; one of `one-degree` ... `one-minute` (see below) |
 | `--gravity-map-file` | path | `<input stem>_gravity.nc` | gravity anomaly map |
 | `--gravity-noise-std` | mGal | 100 | gravity measurement noise σ |
 | `--gravity-bias` | mGal | 0 | initial value of the gravity map-bias state |
 | `--gravity-bias-init-std` | mGal | `--gravity-noise-std` | initial σ of the gravity map-bias state |
 | `--gravity-bias-process-noise-std` | mGal/√s | init σ / √3600 | random-walk rate of the gravity map bias |
-| `--magnetic-resolution` | -- | unset | enable magnetic aiding; same choices |
+| `--magnetic-resolution` | -- | unset | enable magnetic aiding; one of `one-degree` ... `two-minutes` |
 | `--magnetic-map-file` | path | `<input stem>_magnetic.nc` | magnetic anomaly map |
 | `--magnetic-noise-std` | nT | 150 | magnetic measurement noise σ |
 | `--magnetic-bias` | nT | 0 | initial value of the magnetic map-bias state |
@@ -89,9 +89,16 @@ state exists to absorb.
 
 **The resolution flags are labels, not selectors.** The grid used is whatever the map file
 contains; the resolution is recorded with the map but changes nothing numerically. Gravity
-labels stop at `one-minute` and magnetic labels at `two-minutes`. A finer choice is refused
-before the run starts, with an error listing the supported labels, on the command line and in a
-configuration file alike.
+labels stop at `one-minute` and magnetic labels at `two-minutes`, and the flags offer nothing
+finer: a finer value on the command line is refused by the argument parser (`error: invalid
+value ...`, exit status 2). The library's resolution type still has the finer variants, so a
+configuration file can name one; that is refused before the run starts, with an error listing
+the supported labels in both spellings:
+
+```console
+$ strapdown-sim --config gfine.toml     # gravity_resolution = "thirty_seconds"
+Error: gravity resolution thirty-seconds is finer than any gravity map supports; choose one of: one-degree, thirty-minutes, twenty-minutes, fifteen-minutes, ten-minutes, six-minutes, five-minutes, four-minutes, three-minutes, two-minutes, one-minute (with underscores in a configuration file: one_degree, thirty_minutes, ..., one_minute)
+```
 
 ## Configuration file
 
