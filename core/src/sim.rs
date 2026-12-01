@@ -4994,15 +4994,20 @@ pub mod health {
 
 //================= CLI Argument Structures for Simulation Programs =====================================
 
-/// Scheduler configuration kind
+/// Scheduler configuration kind; each maps to the [`MeasurementScheduler`] variant of the
+/// same name.
+///
+/// The variant doc comments below are the `--sched` help text, which clap prints verbatim, so
+/// they carry no intra-doc links.
 #[derive(Copy, Clone, Debug)]
 #[cfg_attr(feature = "clap", derive(ValueEnum))]
 pub enum SchedKind {
-    /// Deliver every GNSS fix unchanged ([`MeasurementScheduler::PassThrough`]).
+    /// Deliver every GNSS fix unchanged.
     Passthrough,
-    /// Deliver a fix every `interval_s` seconds ([`MeasurementScheduler::FixedInterval`]).
+    /// Deliver a fix every `--interval-s` seconds, after `--phase-s`.
     Fixed,
-    /// Alternate `on_s`/`off_s` availability windows ([`MeasurementScheduler::DutyCycle`]).
+    /// Alternate `--off-s` outages with `--on-s` availability, after an initial
+    /// `--duty-phase-s` of availability (0 opens with an outage).
     Duty,
 }
 
@@ -5025,24 +5030,26 @@ pub struct SchedulerArgs {
     /// Duty-cycle OFF seconds (sched=duty)
     #[cfg_attr(feature = "clap", arg(long, default_value_t = 10.0))]
     pub off_s: f64,
-    /// Duty-cycle start phase seconds (sched=duty)
+    /// Duty-cycle: length of an initial ON window before the first outage, in seconds. The
+    /// default 0 opens the run with an outage (sched=duty)
     #[cfg_attr(feature = "clap", arg(long, default_value_t = 0.0))]
     pub duty_phase_s: f64,
 }
 
-/// Fault configuration kind
+/// Fault configuration kind; each maps to the [`GnssFaultModel`] variant of the same name.
+///
+/// The variant doc comments below are the `--fault` help text, which clap prints verbatim, so
+/// they carry no intra-doc links.
 #[derive(Copy, Clone, Debug)]
 #[cfg_attr(feature = "clap", derive(ValueEnum))]
 pub enum FaultKind {
-    /// No corruption; fixes reach the filter unchanged ([`GnssFaultModel::None`]).
+    /// No corruption; fixes reach the filter unchanged.
     None,
-    /// AR(1)-correlated position and velocity error plus an inflated measurement covariance
-    /// ([`GnssFaultModel::Degraded`]).
+    /// AR(1)-correlated position and velocity error plus an inflated measurement covariance.
     Degraded,
-    /// Slowly drifting north/east offset, a soft spoof ([`GnssFaultModel::SlowBias`]).
+    /// Slowly drifting north/east offset, a soft spoof.
     Slowbias,
-    /// Constant north/east offset applied over a fixed window, a hard spoof
-    /// ([`GnssFaultModel::Hijack`]).
+    /// Constant north/east offset applied over a fixed window, a hard spoof.
     Hijack,
 }
 
@@ -6001,7 +6008,7 @@ pub enum GeoMeasurementType {
 }
 
 /// Geophysical map resolution configuration
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "clap", derive(ValueEnum))]
 #[serde(rename_all = "snake_case")]
 #[derive(Default)]

@@ -460,7 +460,8 @@ impl GateRecovery {
                 field: "forced_update_after",
                 reason: format!(
                     "{limit} would apply a measurement the gate rejected as soon as it was \
-                     rejected, which is the same as installing no gate; use `None` to say that"
+                     rejected, which is the same as installing no gate; to never force an update, \
+                     pass `None` (`0` on the command line or in a configuration file)"
                 ),
             });
         }

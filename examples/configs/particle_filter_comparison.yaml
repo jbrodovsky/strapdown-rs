@@ -14,7 +14,7 @@
 #   # edit pf.yaml:  mode: particle-filter   (and add `particle_filter:` options)
 #   # edit each file's `output:` so the two runs do not overwrite each other
 #
-#   strapdown-sim --config particle_filter_comparison.yaml   # closed-loop, per `mode` below
+#   strapdown-sim --config particle_filter_comparison.yaml   # closed-loop UKF, per `mode` below
 #   strapdown-sim --config pf.yaml                           # particle filter
 #
 # Expected behavior: Both filters should track well during GNSS
@@ -28,6 +28,9 @@
 # are ignored alongside it, so point this at your own data by adding `input:`/`output:`
 # here rather than on the command line.
 mode: closed-loop
+# The UKF the header compares against. Without this the closed-loop default, the ESKF, runs.
+closed_loop:
+  filter: ukf
 aiding:
   scheduler:
     kind: fixed_interval

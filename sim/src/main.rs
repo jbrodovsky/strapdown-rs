@@ -111,9 +111,14 @@ Results are written as CSV. User guide: https://jbrodovsky.github.io/strapdown-r
 #[derive(Parser)]
 #[command(author, version, about = "A simulation and analysis tool for strapdown inertial navigation systems.", long_about = LONG_ABOUT)]
 struct Cli {
-    /// Run simulation from a configuration file (TOML/JSON/YAML)
-    /// This option overrides any subcommand arguments
-    #[arg(short, long, global = true)]
+    /// Run a simulation from a configuration file (TOML/JSON/YAML) instead of a subcommand.
+    /// The file supplies the whole run, including the mode and the input and output paths;
+    /// any subcommand given alongside it is ignored. Give it before any subcommand.
+    ///
+    /// Not a global option: every subcommand requires `-i` and `-o`, so `cl --config x.toml`
+    /// could only ever fail on those, yet as a global the flag was listed in every
+    /// subcommand's help as overriding that subcommand's arguments.
+    #[arg(short, long)]
     config: Option<PathBuf>,
 
     /// Command to execute (ignored if --config is provided)
@@ -166,7 +171,13 @@ enum Command {
     )]
     ParticleFilter(Box<ParticleFilterSimArgs>),
 
-    #[command(name = "config", about = "Generate a template configuration file")]
+    #[command(
+        name = "config",
+        about = "Write a configuration file by answering prompts (interactive)",
+        long_about = "Write a configuration file by answering prompts on the terminal: mode, \
+input and output paths, filter, GNSS degradation and logging. It needs an interactive terminal; \
+to write one non-interactively, copy and edit a file from examples/configs/."
+    )]
     CreateConfig,
 
     #[command(
@@ -402,8 +413,10 @@ struct GeophysicalArgs {
     #[arg(long)]
     geo: bool,
 
-    /// Gravity map resolution
-    #[arg(long, value_enum, requires = "geo")]
+    /// Gravity map resolution; setting it turns gravity aiding on. Gravity maps are
+    /// published down to one arc-minute, so only those resolutions are offered. It labels the map:
+    /// interpolation uses the grid stored in the map file, whatever its spacing.
+    #[arg(long, value_parser = resolution_parser(false), requires = "geo")]
     gravity_resolution: Option<GeoResolution>,
 
     /// Gravity measurement bias (mGal)
@@ -418,8 +431,10 @@ struct GeophysicalArgs {
     #[arg(long, requires = "geo")]
     gravity_map_file: Option<PathBuf>,
 
-    /// Magnetic map resolution
-    #[arg(long, value_enum, requires = "geo")]
+    /// Magnetic map resolution; setting it turns magnetic aiding on. Magnetic maps are
+    /// published down to two arc-minutes, so only those resolutions are offered. It labels the map:
+    /// interpolation uses the grid stored in the map file, whatever its spacing.
+    #[arg(long, value_parser = resolution_parser(true), requires = "geo")]
     magnetic_resolution: Option<GeoResolution>,
 
     /// Magnetic measurement bias (nT)
@@ -482,7 +497,8 @@ struct GeophysicalBiasArgs {
 
     /// Random-walk rate of the gravity map bias, a standard deviation in mGal per sqrt(s).
     ///
-    /// Defaults to the prior spread over [`GEO_BIAS_DRIFT_TIME_CONSTANT_S`].
+    /// Defaults to the initial standard deviation spread over one hour: the rate at which
+    /// the bias drifts by about its own initial sigma in an hour.
     #[arg(long = "gravity-bias-process-noise-std", requires = "geo")]
     gravity_drift_rate: Option<f64>,
 
@@ -496,7 +512,8 @@ struct GeophysicalBiasArgs {
 
     /// Random-walk rate of the magnetic map bias, a standard deviation in nT per sqrt(s).
     ///
-    /// Defaults to the prior spread over [`GEO_BIAS_DRIFT_TIME_CONSTANT_S`].
+    /// Defaults to the initial standard deviation spread over one hour: the rate at which
+    /// the bias drifts by about its own initial sigma in an hour.
     #[arg(long = "magnetic-bias-process-noise-std", requires = "geo")]
     magnetic_drift_rate: Option<f64>,
 }
@@ -547,8 +564,8 @@ struct ClosedLoopSimArgs {
     /// A barometer's reference pressure drifts and a filter that models the reading as
     /// unbiased pushes that drift into altitude. On the reference recording this takes
     /// 3-sigma vertical containment from about 0.40 to 0.84 against an ideal of 0.9973 and
-    /// improves vertical RMSE by 45%, on all three filters. Adds a `baro_bias` column to the
-    /// output.
+    /// improves vertical RMSE by 45%, on all three filters. Fills the `baro_bias` and
+    /// `baro_bias_cov` output columns, which are left empty without it.
     ///
     /// **On by default as of 1.0** -- pass `--no-estimate-baro-bias` to turn it off. The flag
     /// is spelled negatively because the default is now on; the old `--estimate-baro-bias`
@@ -1026,10 +1043,7 @@ fn process_file(
                 config.generate_plot,
             )
         }
-        SimulationMode::OpenLoop => {
-            info!("Open-loop mode is not yet fully implemented");
-            Err("Open-loop mode is not yet fully implemented".into())
-        }
+        SimulationMode::OpenLoop => Err(OPEN_LOOP_NOT_IMPLEMENTED.into()),
         SimulationMode::ClosedLoop => {
             // Check the declared frame against the WHOLE leading window, not just the first
             // record. `initialize_{ukf,ekf,eskf}` run the same guard, but they are handed a
@@ -1428,10 +1442,16 @@ fn run_from_config(
         return Ok(());
     }
 
-    // Refused before any file is read, as the command line's resolutions are.
+    // Refused before any file is read, as the command line's resolutions are. A
+    // `[geophysical]` section that names no map is refused for the particle filter here; the
+    // closed-loop path refuses it in `GeoClosedLoopSettings::validate`. It used to run the
+    // particle filter unaided, exit 0, while closed loop and `pf --geo` refused it.
     #[cfg(feature = "geonav")]
     if let Some(geo) = config.geophysical.as_ref() {
         check_map_resolutions(geo.gravity_resolution, geo.magnetic_resolution)?;
+        if matches!(config.mode, SimulationMode::ParticleFilter) {
+            require_a_map(geo.gravity_resolution, geo.magnetic_resolution)?;
+        }
     }
 
     // Refused before any file is read, as the `--gate-*` flags are.
@@ -1742,31 +1762,23 @@ fn run_dead_reckoning_file(
     Ok(())
 }
 
-/// Execute open-loop simulation
+/// Why `ol` exits with an error: the one message for both the subcommand and `mode =
+/// "open_loop"` in a configuration file.
+const OPEN_LOOP_NOT_IMPLEMENTED: &str = "open-loop mode (`ol`) is not implemented and writes \
+    no output; use `dr` for dead reckoning, or `cl` or `pf` for aided navigation";
+
+/// Refuse the `ol` subcommand.
+///
+/// Open loop is reserved and not implemented. It used to validate its paths, print that it
+/// was not implemented and exit 0 having written nothing, so a script or batch run could not
+/// tell it from a success.
+///
+/// # Errors
+/// Always, after the input and output paths have been checked.
 fn run_open_loop(args: &SimArgs) -> Result<(), Box<dyn Error>> {
     validate_input_path(&args.input)?;
     validate_output_path(&args.output)?;
-
-    let csv_files = get_csv_files(&args.input)?;
-    let is_multiple = csv_files.len() > 1;
-
-    if is_multiple {
-        info!("Processing {} CSV files from directory", csv_files.len());
-    }
-
-    for input_file in &csv_files {
-        info!("Processing file: {}", input_file.display());
-
-        // TODO: Implement open-loop processing here
-        // let records = TestDataRecord::from_csv(input_file)?;
-        // let output_file = generate_output_path(&args.output, input_file, is_multiple);
-        // ... process and write results ...
-    }
-
-    info!("Open-loop mode is not yet fully implemented");
-    println!("Open-loop mode is not yet fully implemented");
-
-    Ok(())
+    Err(OPEN_LOOP_NOT_IMPLEMENTED.into())
 }
 
 /// Check an innovation gate and its recovery policy against the ranges their constructors
@@ -1921,13 +1933,26 @@ fn run_closed_loop_cli(
 #[cfg(feature = "geonav")]
 const SUPPORTED_GRAVITY_RESOLUTIONS: &str = "one-degree, thirty-minutes, twenty-minutes, \
     fifteen-minutes, ten-minutes, six-minutes, five-minutes, four-minutes, three-minutes, \
-    two-minutes, one-minute";
+    two-minutes, one-minute (with underscores in a configuration file: one_degree, \
+    thirty_minutes, ..., one_minute)";
 
 /// The magnetic resolutions a map can be fetched at: one degree down to two arc-minutes.
 #[cfg(feature = "geonav")]
 const SUPPORTED_MAGNETIC_RESOLUTIONS: &str = "one-degree, thirty-minutes, twenty-minutes, \
     fifteen-minutes, ten-minutes, six-minutes, five-minutes, four-minutes, three-minutes, \
-    two-minutes";
+    two-minutes (with underscores in a configuration file: one_degree, thirty_minutes, ..., \
+    two_minutes)";
+
+/// A resolution as the command line spells it (`one-minute`), for error messages. Its
+/// `Debug` form (`OneMinute`) is valid in neither the command line nor a config file.
+#[cfg(feature = "geonav")]
+fn resolution_name(resolution: GeoResolution) -> String {
+    use clap::ValueEnum;
+    resolution.to_possible_value().map_or_else(
+        || format!("{resolution:?}"),
+        |value| value.get_name().to_owned(),
+    )
+}
 
 /// Convert `GeoResolution` to `GravityResolution`.
 ///
@@ -1954,8 +1979,9 @@ fn convert_resolution_gravity(resolution: GeoResolution) -> Result<GravityResolu
         | GeoResolution::ThreeSeconds
         | GeoResolution::OneSecond) => {
             return Err(format!(
-                "gravity resolution {finer:?} is finer than any gravity map supports; choose \
-                 one of: {SUPPORTED_GRAVITY_RESOLUTIONS}"
+                "gravity resolution {} is finer than any gravity map supports; choose \
+                 one of: {SUPPORTED_GRAVITY_RESOLUTIONS}",
+                resolution_name(finer)
             ));
         }
     })
@@ -1985,11 +2011,52 @@ fn convert_resolution_magnetic(resolution: GeoResolution) -> Result<MagneticReso
         | GeoResolution::ThreeSeconds
         | GeoResolution::OneSecond) => {
             return Err(format!(
-                "magnetic resolution {finer:?} is finer than any magnetic map supports; choose \
-                 one of: {SUPPORTED_MAGNETIC_RESOLUTIONS}"
+                "magnetic resolution {} is finer than any magnetic map supports; choose \
+                 one of: {SUPPORTED_MAGNETIC_RESOLUTIONS}",
+                resolution_name(finer)
             ));
         }
     })
+}
+
+/// The value parser for `--gravity-resolution` (`magnetic = false`) or
+/// `--magnetic-resolution`: the names of [`published_resolutions`], and nothing else.
+///
+/// Both flags take a [`GeoResolution`], which spans every resolution either kind of map comes
+/// in. Parsed as a plain value enum, each flag's help listed all fifteen, including the ones
+/// [`check_map_resolutions`] then refused -- the help offered `--gravity-resolution
+/// one-second` and the run rejected it.
+#[cfg(feature = "geonav")]
+fn resolution_parser(
+    magnetic: bool,
+) -> impl clap::builder::TypedValueParser<Value = GeoResolution> {
+    use clap::ValueEnum;
+    use clap::builder::TypedValueParser;
+    let names: Vec<clap::builder::PossibleValue> = published_resolutions(magnetic)
+        .into_iter()
+        .filter_map(|resolution| resolution.to_possible_value())
+        .collect();
+    clap::builder::PossibleValuesParser::new(names)
+        .try_map(|name| GeoResolution::from_str(&name, true))
+}
+
+/// Refuse geophysical aiding that names no map, the one check for `cl` and `pf`, from the
+/// command line or a configuration file.
+///
+/// # Errors
+/// When neither a gravity nor a magnetic resolution is set.
+#[cfg(feature = "geonav")]
+fn require_a_map(
+    gravity: Option<GeoResolution>,
+    magnetic: Option<GeoResolution>,
+) -> Result<(), Box<dyn Error>> {
+    if gravity.is_none() && magnetic.is_none() {
+        return Err("geophysical navigation needs at least one map: set \
+             `--gravity-resolution`/`--magnetic-resolution`, or `gravity_resolution`/\
+             `magnetic_resolution` in the `[geophysical]` section of a config file"
+            .into());
+    }
+    Ok(())
 }
 
 /// Refuse a gravity or magnetic resolution no map supports, before any file is read.
@@ -2124,12 +2191,7 @@ impl GeoClosedLoopSettings {
     /// [`FilterType`]'s `#[default]` is `Eskf`, so a configuration file that omits `filter`
     /// lands here rather than on a filter that works.
     fn validate(&self) -> Result<(), Box<dyn Error>> {
-        if self.gravity_resolution.is_none() && self.magnetic_resolution.is_none() {
-            return Err("geophysical navigation needs at least one map: set \
-                 `--gravity-resolution`/`--magnetic-resolution`, or `gravity_resolution`/\
-                 `magnetic_resolution` in the `[geophysical]` section of a config file"
-                .into());
-        }
+        require_a_map(self.gravity_resolution, self.magnetic_resolution)?;
         check_map_resolutions(self.gravity_resolution, self.magnetic_resolution)?;
         if matches!(self.filter, FilterType::Eskf) {
             return Err(
@@ -2999,9 +3061,7 @@ fn run_particle_filter(
         #[cfg(feature = "geonav")]
         let (gravity_map, magnetic_map) = {
             if args.geo.geo {
-                if args.geo.gravity_resolution.is_none() && args.geo.magnetic_resolution.is_none() {
-                    return Err("At least one of --gravity-resolution or --magnetic-resolution must be specified when using --geo".into());
-                }
+                require_a_map(args.geo.gravity_resolution, args.geo.magnetic_resolution)?;
 
                 let gravity_map = if let Some(res) = args.geo.gravity_resolution {
                     let map_path = match &args.geo.gravity_map_file {
@@ -3288,13 +3348,15 @@ fn prompt_filter_type() -> FilterType {
             [3] - Extended Kalman Filter (EKF)\n\
             [q] - Quit\n"
         );
-        if let Some(input) = read_user_input() {
-            match input.as_str() {
-                "1" => return FilterType::Eskf,
-                "2" => return FilterType::Ukf,
-                "3" => return FilterType::Ekf,
-                _ => println!("Error: Invalid selection. Please enter 1, 2, 3, or q.\n"),
-            }
+        // Enter takes the default the menu advertises; it used to re-prompt.
+        let Some(input) = read_user_input() else {
+            return FilterType::Eskf;
+        };
+        match input.as_str() {
+            "1" => return FilterType::Eskf,
+            "2" => return FilterType::Ukf,
+            "3" => return FilterType::Ekf,
+            _ => println!("Error: Invalid selection. Please enter 1, 2, 3, or q.\n"),
         }
     }
 }
@@ -3620,60 +3682,79 @@ type GeoMeasurementConfig = (
     Option<String>,
 );
 
+/// The map resolutions a gravity (`magnetic = false`) or magnetic map is published at,
+/// coarsest first.
+///
+/// `GeoResolution` runs from coarse to fine and spans both kinds of map, so this is every
+/// variant up to the finest published grid: one arc-minute for gravity, two for magnetic. The
+/// wizard and the `--*-resolution` parsers offer only these; `convert_resolution_gravity` and
+/// `convert_resolution_magnetic` refuse the rest at run time, and a test holds the two to
+/// the same set.
+fn published_resolutions(magnetic: bool) -> Vec<strapdown::sim::GeoResolution> {
+    use clap::ValueEnum;
+    use strapdown::sim::GeoResolution;
+    let finest = if magnetic {
+        GeoResolution::TwoMinutes
+    } else {
+        GeoResolution::OneMinute
+    };
+    let variants = GeoResolution::value_variants();
+    variants
+        .iter()
+        .position(|resolution| *resolution == finest)
+        .map_or_else(Vec::new, |last| variants[..=last].to_vec())
+}
+
 /// Prompt for `GeoResolution` with validation
 fn prompt_geo_resolution(measurement_type: &str) -> strapdown::sim::GeoResolution {
+    use clap::ValueEnum;
     use std::io::{self, Write};
     use strapdown::sim::GeoResolution;
 
+    // Only the resolutions this kind of map is published at: the run refuses the rest, so
+    // offering them here would write a configuration file that cannot run.
+    let supported = published_resolutions(measurement_type == "magnetic");
+    // The finest supported resolution is the default: one-minute for gravity, two-minutes
+    // for magnetic.
+    let Some(&default) = supported.last() else {
+        return GeoResolution::default();
+    };
+    let name = |resolution: GeoResolution| {
+        resolution.to_possible_value().map_or_else(
+            || format!("{resolution:?}"),
+            |value| value.get_name().to_owned(),
+        )
+    };
+
     loop {
         println!("\nSelect {measurement_type} map resolution:");
-        println!("  1. One Degree");
-        println!("  2. Thirty Minutes");
-        println!("  3. Twenty Minutes");
-        println!("  4. Fifteen Minutes");
-        println!("  5. Ten Minutes");
-        println!("  6. Six Minutes");
-        println!("  7. Five Minutes");
-        println!("  8. Four Minutes");
-        println!("  9. Three Minutes");
-        println!(" 10. Two Minutes");
-        println!(" 11. One Minute (default)");
-        println!(" 12. Thirty Seconds");
-        println!(" 13. Fifteen Seconds");
-        println!(" 14. Three Seconds");
-        println!(" 15. One Second");
-        print!("Choice [11]: ");
+        for (index, resolution) in supported.iter().enumerate() {
+            let marker = if *resolution == default {
+                " (default)"
+            } else {
+                ""
+            };
+            println!(" {:>2}. {}{marker}", index + 1, name(*resolution));
+        }
+        print!("Choice [{}]: ", supported.len());
         let _ = io::stdout().flush();
 
         match read_user_input() {
-            Some(input) if input.is_empty() => return GeoResolution::OneMinute,
-            Some(input) => match input.as_str() {
-                "1" => return GeoResolution::OneDegree,
-                "2" => return GeoResolution::ThirtyMinutes,
-                "3" => return GeoResolution::TwentyMinutes,
-                "4" => return GeoResolution::FifteenMinutes,
-                "5" => return GeoResolution::TenMinutes,
-                "6" => return GeoResolution::SixMinutes,
-                "7" => return GeoResolution::FiveMinutes,
-                "8" => return GeoResolution::FourMinutes,
-                "9" => return GeoResolution::ThreeMinutes,
-                "10" => return GeoResolution::TwoMinutes,
-                "11" => return GeoResolution::OneMinute,
-                "12" => return GeoResolution::ThirtySeconds,
-                "13" => return GeoResolution::FifteenSeconds,
-                "14" => return GeoResolution::ThreeSeconds,
-                "15" => return GeoResolution::OneSecond,
-                "q" | "quit" => {
-                    println!("Configuration cancelled.");
-                    std::process::exit(0);
+            Some(input) if input.is_empty() => return default,
+            Some(input) if matches!(input.as_str(), "q" | "quit") => {
+                println!("Configuration cancelled.");
+                std::process::exit(0);
+            }
+            Some(input) => match input.parse::<usize>() {
+                Ok(choice) if (1..=supported.len()).contains(&choice) => {
+                    return supported[choice - 1];
                 }
-                _ => {
-                    println!(
-                        "Invalid choice. Please enter a number between 1 and 15, or 'q' to quit."
-                    );
-                }
+                _ => println!(
+                    "Invalid choice. Please enter a number between 1 and {}, or 'q' to quit.",
+                    supported.len()
+                ),
             },
-            None => return GeoResolution::OneMinute,
+            None => return default,
         }
     }
 }
@@ -3984,7 +4065,24 @@ fn create_config_file() -> Result<(), Box<dyn Error>> {
     write_wizard_config(&config, &save_path, &config_name)
 }
 
-fn main() -> Result<(), Box<dyn Error>> {
+/// Run the command line and print any error with its `Display` form.
+///
+/// `main` returning `Result` would print the error with `Debug` instead, so a config typo came
+/// out as `Error: Custom { kind: Other, error: Error { inner: TomlError { ... original:
+/// Some("<the entire file>") ...` and a library error as its struct literal. The exit status is
+/// 1 either way.
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("Error: {error}");
+        std::process::exit(1);
+    }
+}
+
+/// Everything `main` does, returning the first error instead of printing it.
+///
+/// # Errors
+/// From parsing the configuration, setting up logging, or the run itself.
+fn run() -> Result<(), Box<dyn Error>> {
     let cli = Cli::parse();
 
     // If --config is provided, load config and potentially override logger with config values
@@ -4824,6 +4922,26 @@ magnetic_bias_process_noise_std = 3.0
         );
     }
 
+    /// A particle-filter config whose `[geophysical]` section names no map is refused up
+    /// front, as closed loop and `pf --geo` refuse it. It used to run the filter unaided.
+    #[cfg(feature = "geonav")]
+    #[test]
+    fn run_from_config_refuses_a_particle_filter_geo_section_without_a_map() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pf.toml");
+        std::fs::write(
+            &path,
+            "mode = \"particle-filter\"\ninput = \"does-not-exist.csv\"\n\
+             output = \"out.csv\"\n\n[geophysical]\ngravity_noise_std = 100.0\n",
+        )
+        .unwrap();
+        let error = run_from_config(&path, false, false).expect_err("no map is refused");
+        assert!(
+            error.to_string().contains("at least one map"),
+            "the section must be refused before the missing input is noticed, got: {error}"
+        );
+    }
+
     /// Several inputs: every file runs, and one failure makes the batch fail, in either mode.
     #[test]
     fn run_batch_runs_every_file_and_fails_if_any_failed() {
@@ -4980,6 +5098,7 @@ magnetic_bias_process_noise_std = 3.0
     #[cfg(feature = "geonav")]
     #[test]
     fn map_resolutions_finer_than_the_data_are_refused() {
+        use clap::ValueEnum;
         let error = convert_resolution_gravity(GeoResolution::ThirtySeconds).unwrap_err();
         assert!(error.contains("one-minute"), "got: {error}");
         assert!(matches!(
@@ -4994,26 +5113,58 @@ magnetic_bias_process_noise_std = 3.0
             Ok(MagneticResolution::TwoMinutes)
         ));
 
-        // On both the command line and a config file, before any input is read.
-        let cli = Cli::try_parse_from([
-            "strapdown-sim",
-            "cl",
-            "-i",
-            "in.csv",
-            "-o",
-            "out.csv",
-            "--filter",
-            "ukf",
-            "--geo",
-            "--gravity-resolution",
-            "thirty-seconds",
-        ])
-        .unwrap();
+        // On the command line the parser refuses it, before any input is read. A config file,
+        // which clap never sees, is refused by `validate` below.
+        let geo_argv = |flag: &str, value: &str| {
+            Cli::try_parse_from([
+                "strapdown-sim",
+                "cl",
+                "-i",
+                "in.csv",
+                "-o",
+                "out.csv",
+                "--filter",
+                "ukf",
+                "--geo",
+                flag,
+                value,
+            ])
+        };
+        for (flag, value) in [
+            ("--gravity-resolution", "thirty-seconds"),
+            ("--gravity-resolution", "one-second"),
+            ("--magnetic-resolution", "one-minute"),
+        ] {
+            let error = geo_argv(flag, value).err().map(|e| e.kind());
+            assert_eq!(
+                error,
+                Some(clap::error::ErrorKind::InvalidValue),
+                "{flag} {value} must be refused by the parser"
+            );
+        }
+        let cli = geo_argv("--gravity-resolution", "one-minute").unwrap();
         let Some(Command::ClosedLoop(args)) = cli.command else {
             panic!("expected the `cl` subcommand");
         };
-        let settings = geo_settings_from_args(&args, false).unwrap();
-        assert!(settings.validate().is_err());
+        assert!(matches!(
+            args.geo.gravity_resolution,
+            Some(GeoResolution::OneMinute)
+        ));
+        assert!(geo_argv("--magnetic-resolution", "two-minutes").is_ok());
+
+        // What the parsers and the wizard offer is exactly what the run accepts.
+        for resolution in GeoResolution::value_variants() {
+            assert_eq!(
+                published_resolutions(false).contains(resolution),
+                convert_resolution_gravity(*resolution).is_ok(),
+                "gravity {resolution:?}"
+            );
+            assert_eq!(
+                published_resolutions(true).contains(resolution),
+                convert_resolution_magnetic(*resolution).is_ok(),
+                "magnetic {resolution:?}"
+            );
+        }
 
         let config = config_from_toml(
             "mode = \"closed-loop\"\n\n[closed_loop]\nfilter = \"ukf\"\n\n\
@@ -5022,5 +5173,45 @@ magnetic_bias_process_noise_std = 3.0
         let geo = config.geophysical.as_ref().unwrap();
         let settings = geo_settings_from_config(&config, geo).unwrap();
         assert!(settings.validate().is_err());
+    }
+
+    /// `ol` is not implemented and must say so with a failing exit status, not exit 0 having
+    /// written nothing.
+    #[test]
+    fn open_loop_fails_rather_than_succeeding_with_no_output() {
+        let dir = std::env::temp_dir().join(format!("strapdown-sim-ol-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let input = dir.join("in.csv");
+        std::fs::write(&input, "time\n").unwrap();
+        let output = dir.join("out.csv");
+        let cli = Cli::try_parse_from([
+            "strapdown-sim".as_ref(),
+            "ol".as_ref(),
+            "-i".as_ref(),
+            input.as_os_str(),
+            "-o".as_ref(),
+            output.as_os_str(),
+        ])
+        .unwrap();
+        let Some(Command::OpenLoop(args)) = cli.command else {
+            panic!("expected the `ol` subcommand");
+        };
+        let error = run_open_loop(&args).unwrap_err().to_string();
+        assert!(error.contains("not implemented"), "got: {error}");
+        assert!(!dir.join("out.csv").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// `--config` belongs before the subcommand. After one it is refused as an unknown
+    /// argument rather than listed in the subcommand's help and then failing on `-i`/`-o`.
+    #[test]
+    fn config_is_a_top_level_option_only() {
+        let cli = Cli::try_parse_from(["strapdown-sim", "--config", "x.toml"]).unwrap();
+        assert_eq!(cli.config, Some(PathBuf::from("x.toml")));
+
+        let error = Cli::try_parse_from(["strapdown-sim", "cl", "--config", "x.toml"])
+            .err()
+            .map(|e| e.kind());
+        assert_eq!(error, Some(clap::error::ErrorKind::UnknownArgument));
     }
 }
