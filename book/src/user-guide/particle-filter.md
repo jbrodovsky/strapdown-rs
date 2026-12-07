@@ -138,7 +138,7 @@ passing one fails with a message saying where the setting went rather than a bar
 
 ```console
 $ strapdown-sim pf -i synthetic.csv -o results/pf_x.csv --process-noise-std-m 1,1,1
-Error: "`--process-noise-std-m` was removed: the particle filter follows Canciani & Raquet, whose altitude error has no process noise (eq. 20). Set the horizontal pair with `--horizontal-process-noise-std-m north,east` (m per sqrt(s))"
+Error: `--process-noise-std-m` was removed: the particle filter follows Canciani & Raquet, whose altitude error has no process noise (eq. 20). Set the horizontal pair with `--horizontal-process-noise-std-m north,east` (m per sqrt(s))
 ```
 
 ## Examples

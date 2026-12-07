@@ -7,7 +7,9 @@ src = "src"
 
 [build]
 build-dir = "book"
-create-missing = true
+# A page listed in SUMMARY.md but absent fails the build. With this on, mdBook created an
+# empty file for it instead, which is how 36 of the 54 pages on `main` came to be blank.
+create-missing = false
 
 [output.html]
 mathjax-support = true

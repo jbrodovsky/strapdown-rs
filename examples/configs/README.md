@@ -1,6 +1,6 @@
 # Example Configuration Files
 
-This directory contains example scenario configuration files for use with `strapdown-sim`. Each one is a complete `SimulationConfig` document: until the v1.0 freeze most were bare aiding fragments, which `--config` could not accept at all -- it parses a `SimulationConfig` and rejected them with ``missing field `mode` ``. These scenarios demonstrate the various GNSS denial and degradation modes supported by the simulation.
+This directory contains example scenario configuration files for use with `strapdown-sim`. Every `.yaml`, `.toml` and `.json` file at the top level is a complete `SimulationConfig` document: until the v1.0 freeze most were bare aiding fragments, which `--config` could not accept at all -- it parses a `SimulationConfig` and rejected them with ``missing field `mode` ``. The files under `json/` are not configuration files; see [Other files](#other-files). These scenarios demonstrate the various GNSS denial and degradation modes supported by the simulation.
 
 ## Configuration File Format
 
@@ -31,14 +31,20 @@ None of these files sets `is_enu`, so each one declares the **NED** default. Sen
 exports are ENU, and `--enu` is ignored alongside `--config` like every other subcommand
 argument, so add `is_enu: true` to the file when running one of these against Sensor Logger
 data. The frame is checked rather than guessed: declaring the wrong one is rejected up front
-with an `InvalidConfiguration` naming what to set, not silently mechanized at 2 g.
+with an error naming what to set (``Error: invalid configuration for `is_enu`: ...``), not
+silently mechanized at 2 g.
 
 `input` and `output` may be omitted, in which case they are `input.csv` and `output.csv` in the
-working directory. **`--config` supplies the entire run**, so the subcommand and its `-i`/`-o`
+working directory. **`--config` supplies the entire run**, so a subcommand and its `-i`/`-o`
 and `--seed` arguments are ignored when it is present -- the CLI says as much in
-`--help` ("ignored if --config is provided"). None of the scenario files here sets `input` or
-`output`, so point a scenario at your own data by adding those two keys to the file (or copying
-it), not by passing paths on the command line.
+`strapdown-sim --help` ("any subcommand given alongside it is ignored"). `--config` is a
+top-level option and goes before any subcommand: `strapdown-sim cl --config x.toml` is rejected
+with ``unexpected argument '--config' found``. Most of the scenario files here set neither
+`input` nor `output`; the exceptions are `closed-loop-ukf.toml` (`input.csv` and `output.csv`,
+the defaults), `parallel_example.toml` (`data/input` and `data/output`) and
+`geonav_example.toml` (`data/input/sample.csv` and `data/output/geonav_result.csv`). Point a
+scenario at your own data by setting those two keys in the file (or a copy of it), not by
+passing paths on the command line.
 
 See the [configuration guide](https://jbrodovsky.github.io/strapdown-rs/user-guide/configuration.html) for every key.
 
@@ -126,6 +132,48 @@ Combines duty-cycled availability with hard spoofing.
 
 ---
 
+### Longer Outages
+
+**File:** `extended_gnss_denied.yaml`
+
+Duty cycle of 60 s with GNSS and 300 s without. With `start_phase_s: 0.0` the run opens with
+the 5-minute outage, before any fix.
+
+**File:** `simple_dropout.yaml`
+
+Duty cycle of 120 s with GNSS and 30 s without, opening with the 30 s outage.
+
+---
+
+### Filter Selection and Whole Runs
+
+**File:** `particle_filter_comparison.yaml`
+
+Closed loop with the UKF (`closed_loop.filter: ukf`), GNSS every 5 s with AR(1) errors
+(`sigma_pos_m: 5.0`). The particle-filter half of the comparison is a copy of this file with
+`mode: particle-filter`; the header comment walks through it.
+
+**File:** `closed-loop-ukf.toml`
+
+Closed loop with the UKF and no degradation, in TOML. Sets `input = "input.csv"` and
+`output = "output.csv"`, which are the defaults anyway.
+
+**File:** `parallel_example.toml`
+
+Closed loop with the UKF over every CSV in `data/input`, written to `data/output`, with
+`parallel = true` and logging to `simulation.log`. Run it from a directory that has a
+`data/input` of trajectories, or change the two paths.
+
+**File:** `geonav_example.toml`
+
+Closed loop with the UKF plus gravity (`one_minute`) and magnetic (`two_minutes`) anomaly
+aiding, one geophysical measurement per second. Needs `strapdown-sim` built with
+`--features geonav`. Its `input`, `data/input/sample.csv`, is a placeholder that no file in the
+repository matches: point it at a trajectory with `_gravity.nc` and `_magnetic.nc` maps beside
+it.
+
+---
+
 ## Usage Examples
 
 ### Command Line
@@ -170,13 +218,19 @@ write to the same `output.csv`.
 
 ---
 
-## Alternative Formats
+## Other Files
 
-The same configurations are also available in JSON and TOML formats:
+`gnss_degradation.yaml`, `gnss_degradation.toml` and `gnss_degradation.json` are one scenario
+-- GNSS every 10 s with AR(1) errors -- written in each of the three formats `--config` reads.
+They are the only scenario provided in more than one format.
 
-- `gnss_degradation.json` - JSON format example
-- `gnss_degradation.toml` - TOML format example
-- `json/` subdirectory - Additional JSON examples
+`json/` holds ten `{"name", "args"}` files (`baseline`, `combo`, `combo_duty_hijack`,
+`degraded_5s`, `degraded_fullrate`, `duty_10on_2off`, `hijack`, `sched_10s`, `slowbias`,
+`slowbias_rot`). They are **not** configuration files: each is a list of command-line
+arguments for the YAML scenario of the same name, in the command line's vocabulary
+(`--sched fixed`, `--fault slowbias`) rather than the configuration file's (`fixed_interval`,
+`slow_bias`). Nothing in the repository reads them, and `--config` rejects them with
+``missing field `mode` ``.
 
 ---
 
@@ -228,10 +282,13 @@ baro_scheduler:
 > **Config files and CLI flags use different names for the same thing.** In a config file the
 > scheduler kinds are `pass_through`, `fixed_interval` and `duty_cycle`, matching the
 > `MeasurementScheduler` variants. The equivalent CLI flags are `--sched passthrough|fixed|duty`, and
-> the duty phase is `--duty-phase-s` rather than `--phase-s`. A misspelled `kind` does not
-> error: every field has a default, so the section is silently dropped and the run proceeds
-> with no degradation at all. `core/tests/example_configs.rs` guards the files in this
-> directory against exactly that.
+> the duty phase is `--duty-phase-s` rather than `--phase-s`. A misspelled *value* is an
+> error: an unknown `kind` stops the run with ``unknown variant `dutycycle`, expected one of
+> `pass_through`, `fixed_interval`, `duty_cycle` ``, and so does a missing required field,
+> such as a `duty_cycle` without `start_phase_s`. A misspelled *key or section* is silently
+> ignored: `schedular:` in place of `scheduler:`, or `aidng:` in place of `aiding:`, leaves
+> that setting at its default and the run proceeds with no degradation at all.
+> `core/tests/example_configs.rs` guards the files in this directory against exactly that.
 
 ### Fault Model Options
 

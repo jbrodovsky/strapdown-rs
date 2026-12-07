@@ -40,8 +40,8 @@
   into position, velocity and attitude.
 - **Lever arm**: The vector from the IMU to another sensor on the same body, typically the GNSS
   antenna. A rotating vehicle moves the two points differently, so a fix is translated through
-  the lever arm before it is compared with the INS solution. `InsEngine` applies this
-  compensation.
+  the lever arm before it is compared with the INS solution. The library's `InsEngine` applies
+  this compensation; `strapdown-sim` does not.
 - **Loosely coupled**: An integration that aids the INS with the GNSS receiver's *solution*
   (position and velocity) rather than with its raw pseudorange and carrier-phase measurements
   (tightly coupled). This crate is loosely coupled only.
@@ -72,5 +72,6 @@
 - **ZUPT / ZARU** (zero-velocity update / zero angular-rate update): Pseudo-measurements applied
   while the vehicle is known to be stationary: velocity is zero, and the gyroscopes should read
   only Earth rotation. `strapdown::stationary` detects such periods and
-  `strapdown::measurements` provides both models.
+  `strapdown::measurements` provides both models, as library API; `strapdown-sim` does not apply
+  them.
 

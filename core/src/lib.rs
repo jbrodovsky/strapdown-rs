@@ -1683,7 +1683,7 @@ pub fn mechanize(state: &mut StrapdownState, sample: &ImuSample) -> Result<(), S
 /// # Errors
 /// Propagated from [`mechanize`].
 #[deprecated(
-    since = "1.0.1",
+    since = "1.0.0",
     note = "use `mechanize` with an `ImuSample`; \
             `forward(s, imu, dt)` is `mechanize(s, &ImuSample::from_rates(&imu, dt))`"
 )]

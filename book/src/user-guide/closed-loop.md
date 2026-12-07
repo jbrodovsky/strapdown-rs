@@ -87,7 +87,7 @@ to the `baro_bias` and `baro_bias_cov` output columns.
 
 | Flag | Effect |
 |---|---|
-| `--no-estimate-baro-bias` | do not carry the barometric bias state; the two output columns are left empty |
+| `--no-estimate-baro-bias` | do not carry the barometric bias state; the two output columns stay in the header and are left empty |
 
 The flag is spelled negatively because the default is on. The old `--estimate-baro-bias` was
 removed rather than kept as a no-op, so a script still passing it fails with clap's "unexpected
@@ -212,7 +212,7 @@ installed.
 $ strapdown-sim cl -i synthetic.csv -o results/gated.csv --gate-confidence 0.999 --log-level warn
 [WARN] - closed-loop run completed with 7 of 13198 events gated out by the innovation test
 $ strapdown-sim cl -i synthetic.csv -o results/bad.csv --gate-confidence 1.5
-Error: "the --gate-* flags: innovation gate confidence = 1.5 is outside the valid range [0, 1]"
+Error: the --gate-* flags: innovation gate confidence = 1.5 is outside the valid range [0, 1]
 ```
 
 The gate is distinct from the run-level `--nis-pos-max`/`--nis-pos-consec-fail` health check,

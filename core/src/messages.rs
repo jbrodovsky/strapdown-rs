@@ -1394,17 +1394,21 @@ pub fn build_event_stream(
                 imu,
                 elapsed_s: *t1,
             });
+            // Measured from the last usable sample whether or not any epochs fell in between.
+            // A hole in the timestamps -- rows missing from the file, not rows present with
+            // blank IMU columns -- is the same gap, and used to pass unchecked: a 10 s jump
+            // was propagated as a single 10 s IMU step.
+            let gap_s = *t1 - last_imu_elapsed_s;
+            if gap_limit_s > 0.0 && gap_s > gap_limit_s {
+                return Err(StrapdownError::SensorStreamGap {
+                    sensor: "IMU",
+                    start_s: last_imu_elapsed_s,
+                    end_s: *t1,
+                    duration_s: gap_s,
+                    epochs: gap_epochs,
+                });
+            }
             if gap_epochs > 0 {
-                let gap_s = *t1 - last_imu_elapsed_s;
-                if gap_limit_s > 0.0 && gap_s > gap_limit_s {
-                    return Err(StrapdownError::SensorStreamGap {
-                        sensor: "IMU",
-                        start_s: last_imu_elapsed_s,
-                        end_s: *t1,
-                        duration_s: gap_s,
-                        epochs: gap_epochs,
-                    });
-                }
                 tolerated_gaps += 1;
                 longest_tolerated_gap_s = longest_tolerated_gap_s.max(gap_s);
                 gap_epochs = 0;
@@ -1665,6 +1669,43 @@ mod tests {
             }
             other => panic!("expected SensorStreamGap, got {other:?}"),
         }
+    }
+
+    /// A hole in the timestamps is the same fault as a run of blank IMU epochs. Rows missing
+    /// from the file used to pass unchecked, and the jump was propagated as one long step.
+    #[test]
+    fn build_event_stream_rejects_a_long_gap_in_the_timestamps() {
+        let base_time = Utc.with_ymd_and_hms(2023, 1, 1, 0, 0, 0).unwrap();
+        let mut records = create_test_records(30, 1.0);
+        // Records 10.. move 10 s later: a 11 s step from t=9 to t=20, with nothing between.
+        for (seconds, record) in (20_i64..).zip(records.iter_mut().skip(10)) {
+            record.time = base_time + chrono::Duration::seconds(seconds);
+        }
+
+        let err = build_event_stream(&records, &AidingConfig::default(), false)
+            .expect_err("an 11 s hole in the timestamps must be refused");
+        match err {
+            StrapdownError::SensorStreamGap {
+                sensor,
+                start_s,
+                end_s,
+                epochs,
+                ..
+            } => {
+                assert_eq!(sensor, "IMU");
+                assert_approx_eq!(start_s, 9.0);
+                assert_approx_eq!(end_s, 20.0);
+                assert_eq!(epochs, 0, "no epochs were present inside the hole");
+            }
+            other => panic!("expected SensorStreamGap, got {other:?}"),
+        }
+
+        // With the check disabled the same stream builds.
+        let disabled = AidingConfig {
+            max_imu_gap_s: 0.0,
+            ..AidingConfig::default()
+        };
+        assert!(build_event_stream(&records, &disabled, false).is_ok());
     }
 
     /// An inertial stream that stops and never resumes is the same fault, found after the
