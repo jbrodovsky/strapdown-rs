@@ -18,6 +18,7 @@ doctest = false
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
+fusion-nav = "0.1"
 # The nalgebra of v1's public types. v2's is re-exported by `strapdown`.
 nalgebra34 = { package = "nalgebra", version = "0.34" }
 strapdown = { path = "../crates/strapdown" }

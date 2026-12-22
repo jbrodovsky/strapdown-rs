@@ -1,18 +1,19 @@
 //! The contenders of the head-to-head comparison, on simulated drives whose truth is known.
 
+use std::f64::consts::FRAC_PI_2;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use strapdown::nalgebra::{Matrix3, UnitQuaternion};
+use strapdown::nalgebra::{Matrix3, UnitQuaternion, Vector3};
 use strapdown::{
-    Body, Estimator, Geodetic, Micros, NavError, NavSolution, Rot, SensorEvent, SensorSample, SensorSource,
-    StartSigmas, StartState, Vec3,
+    Body, Estimator, Geodetic, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, Outcome, Rot,
+    SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_benchmarks::contenders::{CONTENDERS, Contender, Navigator, Start, Tuning};
 use strapdown_benchmarks::harness::{Score, score};
 use strapdown_cli::log::{LogItem, LogWriter};
 use strapdown_cli::score::Withhold;
-use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Trajectory, Weave};
+use strapdown_physics::{GnssErrors, ImuErrors, LocalMotion, PrescribedMotion, SimulatedSensors, Trajectory, Weave};
 
 const SECOND: u64 = 1_000_000;
 /// The time between IMU samples: 10 ms.
@@ -85,6 +86,12 @@ impl Drive {
         self
     }
 
+    fn fixes(&self) -> impl Iterator<Item = &SensorEvent> {
+        self.events
+            .iter()
+            .filter(|event| matches!(event.sample, SensorSample::Gnss(_)))
+    }
+
     /// Writes the drive to a log with this name. Each test needs its own.
     fn write(&self, name: &str) -> PathBuf {
         let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("contenders");
@@ -132,6 +139,23 @@ fn solutions(contender: &Contender, drive: &Drive) -> Vec<NavSolution> {
     solutions
 }
 
+/// What `contender` reported of the positions in `drive`.
+fn position_reports(contender: &Contender, drive: &Drive) -> Vec<MeasurementReport> {
+    let mut navigator = started(contender, drive);
+    let mut reports = Vec::new();
+    for event in &drive.events {
+        navigator.handle(event, &mut |report| reports.push(report)).unwrap();
+    }
+    reports.retain(|report| report.kind == MeasurementKind::GnssPosition);
+    reports
+}
+
+#[test]
+fn the_contenders_are_strapdown_and_the_published_filters() {
+    let names = CONTENDERS.map(|contender| contender.name);
+    assert_eq!(names.as_slice(), ["strapdown", "fusion-nav"]);
+}
+
 #[test]
 fn each_contender_tracks_a_clean_simulated_run() {
     let drive = drive(weave(), RECEIVER, 300);
@@ -151,6 +175,185 @@ fn each_contender_tracks_a_clean_simulated_run() {
         let median = median(errors);
         println!("{}: median horizontal error {median:.3} m", contender.name);
         assert!(median < 3.0, "{}: {median} m", contender.name);
+    }
+}
+
+/// `drive` with an IMU that reads `accel_bias`, in m/s^2, and `gyro_bias`, in rad/s, too much.
+fn biased(mut drive: Drive, accel_bias: Vec3<Body>, gyro_bias: Vec3<Body>) -> Drive {
+    for event in &mut drive.events {
+        if let SensorSample::Imu(increment) = &mut event.sample {
+            let seconds = increment.interval.as_seconds();
+            increment.velocity = increment.velocity + accel_bias * seconds;
+            increment.angle = increment.angle + gyro_bias * seconds;
+        }
+    }
+    drive
+}
+
+/// How far `found` went along the unit vector `axis`, and how far at right angles to it.
+fn along_and_across(found: Vec3<Body>, axis: Vec3<Body>) -> (f64, f64) {
+    let along = found.dot(axis);
+    (along, (found - axis * along).norm())
+}
+
+/// A bias on each axis in turn must move the estimate along that axis, in that direction: a wrong unit,
+/// sign or axis in an adapter would not. The same drive without the bias takes out what comes from the
+/// noise. How much of a bias is found depends on the filter's noise settings.
+#[test]
+fn each_contender_finds_the_biases_of_the_imu() {
+    const ACCEL_BIAS: f64 = 0.05;
+    const GYRO_BIAS: f64 = 0.01;
+    let axes = [
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    ];
+    let clean = drive(weave(), RECEIVER, 300);
+    for contender in &CONTENDERS {
+        let without = *solutions(contender, &clean).last().unwrap();
+        for axis in 0..3 {
+            let (accel_axis, gyro_axis) = (axes[axis], axes[(axis + 1) % 3]);
+            let drive = biased(clean.clone(), accel_axis * ACCEL_BIAS, gyro_axis * GYRO_BIAS);
+            let with = *solutions(contender, &drive).last().unwrap();
+            let accel = along_and_across((with.accel_bias - without.accel_bias) / ACCEL_BIAS, accel_axis);
+            let gyro = along_and_across((with.gyro_bias - without.gyro_bias) / GYRO_BIAS, gyro_axis);
+            println!(
+                "{}: of an accelerometer bias on axis {axis} it found {:.2} there and {:.2} elsewhere, \
+                 and of a gyroscope bias on axis {} {:.2} and {:.2}",
+                contender.name,
+                accel.0,
+                accel.1,
+                (axis + 1) % 3,
+                gyro.0,
+                gyro.1
+            );
+            for (along, across) in [accel, gyro] {
+                assert!(
+                    (0.0..1.5).contains(&along) && across < 0.5 * along,
+                    "{}",
+                    contender.name
+                );
+            }
+        }
+    }
+}
+
+/// A wrong time, or a fix that got lost, would show here.
+#[test]
+fn each_position_is_reported_once_at_its_own_time() {
+    let drive = drive(weave(), RECEIVER, 300);
+    let fixes: Vec<Micros> = drive.fixes().map(|event| event.measured_at).collect();
+    for contender in &CONTENDERS {
+        let reports = position_reports(contender, &drive);
+        let reported: Vec<Micros> = reports.iter().map(|report| report.measured_at).collect();
+        assert_eq!(reported, fixes, "{}", contender.name);
+        let last = reports.last().unwrap();
+        assert_eq!(last.outcome, Outcome::Accepted, "{}: {last:?}", contender.name);
+    }
+}
+
+#[test]
+fn each_contender_rejects_an_outlier_and_says_how_far_off_it_was() {
+    let mut drive = drive(weave(), RECEIVER, 200);
+    let outlier = Micros(150 * SECOND + 4000);
+    let event = drive
+        .events
+        .iter_mut()
+        .find(|event| matches!(event.sample, SensorSample::Gnss(_)) && event.measured_at == outlier);
+    let SensorSample::Gnss(fix) = &mut event.unwrap().sample else {
+        unreachable!()
+    };
+    fix.position = fix.position + Vec3::new(0.0, 100.0, 0.0);
+    for contender in &CONTENDERS {
+        let reports = position_reports(contender, &drive);
+        let report = reports.iter().find(|report| report.measured_at == outlier).unwrap();
+        println!("{}: {report:?}", contender.name);
+        assert_eq!(report.outcome, Outcome::Rejected, "{}: {report:?}", contender.name);
+        assert!(report.nis.unwrap() > 100.0, "{}: {report:?}", contender.name);
+        let last = *solutions(contender, &drive).last().unwrap();
+        let error = horizontal_error(&last, &weave());
+        assert!(error < 5.0, "{}: {error} m", contender.name);
+    }
+}
+
+/// Half a second without IMU data, in a fast turn. The fix at 200.004 s is just inside.
+#[test]
+fn each_contender_carries_on_after_a_gap_in_the_imu_data() {
+    let (from, until) = (Micros(200 * SECOND), Micros(200 * SECOND + SECOND / 2));
+    let mut drive = drive(weave(), RECEIVER, 240);
+    let lost = |event: &SensorEvent| {
+        matches!(event.sample, SensorSample::Imu(_)) && from < event.measured_at && event.measured_at <= until
+    };
+    drive.events.retain(|event| !lost(event));
+    let first_after = drive.events.iter().position(|event| event.measured_at > from).unwrap();
+    let gap = SensorEvent {
+        measured_at: from,
+        available_at: from,
+        sample: SensorSample::ImuGap { until },
+    };
+    drive.events.insert(first_after, gap);
+    for contender in &CONTENDERS {
+        let reports = position_reports(contender, &drive);
+        let accepted = reports
+            .iter()
+            .filter(|report| report.outcome == Outcome::Accepted && report.measured_at > from);
+        assert_eq!(accepted.count(), 40, "{}", contender.name);
+        let solutions = solutions(contender, &drive);
+        let last_seconds = &solutions[solutions.len() - 3000..];
+        let error = median(
+            last_seconds
+                .iter()
+                .map(|solution| horizontal_error(solution, &weave()))
+                .collect(),
+        );
+        assert!(error < 3.0, "{}: {error} m", contender.name);
+    }
+}
+
+/// A weave towards the east at a steady height above the curved Earth.
+#[derive(Clone, Copy)]
+struct AroundTheEarth(Weave);
+
+impl Trajectory for AroundTheEarth {
+    fn at(&self, seconds: f64) -> LocalMotion {
+        /// Of the Earth from west to east at the latitude of [`origin`], in metres.
+        const RADIUS: f64 = 6_388_838.0;
+        let level = self.0.at(seconds);
+        let (position, velocity, acceleration) = (level.position.raw(), level.velocity.raw(), level.acceleration.raw());
+        // Forward is east and right is south, and forward bends down with the Earth.
+        let (sin, cos) = (position.x / RADIUS).sin_cos();
+        let turning = velocity.x * velocity.x / RADIUS;
+        LocalMotion {
+            position: Vec3::new(-position.y, RADIUS * sin, RADIUS * (1.0 - cos)),
+            velocity: Vec3::new(-velocity.y, velocity.x * cos, velocity.x * sin),
+            acceleration: Vec3::new(-acceleration.y, -turning * sin, turning * cos),
+            euler: level.euler + Vector3::new(0.0, 0.0, FRAC_PI_2),
+            ..level
+        }
+    }
+}
+
+/// Two of the filters calculate in `f32`, and one on a plane that touches the Earth at the start.
+#[test]
+fn fifty_kilometres_from_the_start_each_contender_is_as_good_as_near_it() {
+    let motion = PrescribedMotion::new(origin(), AroundTheEarth(Weave::default()));
+    let drive = drive(motion, RECEIVER, 2000);
+    for contender in &CONTENDERS {
+        let solutions = solutions(contender, &drive);
+        let error = |from: usize, to: usize| {
+            let part = &solutions[from * 100..to * 100];
+            median(
+                part.iter()
+                    .map(|solution| horizontal_error(solution, &motion))
+                    .collect(),
+            )
+        };
+        let (near, far) = (error(100, 500), error(1600, 2000));
+        println!(
+            "{}: {near:.3} m within 12 km, {far:.3} m from 40 to 50 km",
+            contender.name
+        );
+        assert!(far < 1.3 * near, "{}: {near} m, then {far} m", contender.name);
     }
 }
 
@@ -221,11 +424,7 @@ impl Still {
 }
 
 impl Estimator for Still {
-    fn handle(
-        &mut self,
-        event: &SensorEvent,
-        _report: &mut dyn FnMut(strapdown::MeasurementReport),
-    ) -> Result<(), NavError> {
+    fn handle(&mut self, event: &SensorEvent, _report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
         self.solution.time = event.measured_at;
         if event.measured_at >= self.lost_at {
             self.solution.position = Vec3::new(f64::NAN, 0.0, 0.0);
