@@ -10,8 +10,8 @@ Stage 1 is planned in [docs/superpowers/plans](docs/superpowers/plans/).
   corrections, mechanization, process models, GNSS measurement models, sensor events, the INS,
   errors), `crates/strapdown-physics/` (exactly known motion, ideal IMU increments and simulated
   IMU and GNSS, with the tests that check the mechanization and the filter against them) and
-  `crates/strapdown-cli/` (the `strapdown` binary with its `import` command, the importers and the
-  MCAP log format).
+  `crates/strapdown-cli/` (the `strapdown` binary with its `import` command, the importers of Sensor
+  Logger folders and of v1's tables, and the MCAP log format).
 - `docs/`: the design and plans. `papers/`: paper sources; their scripts need code on `main`.
 - `attic/`: v1 as it was, to refer back to. Nothing builds, tests or publishes it.
 

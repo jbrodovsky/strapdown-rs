@@ -28,6 +28,7 @@ mod csv_file;
 mod error;
 mod output;
 mod sensor_logger;
+mod table;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -43,6 +44,7 @@ use crate::log::{LogItem, LogWriter};
 pub use error::ImportError;
 pub use output::to_file;
 pub use sensor_logger::sensor_logger;
+pub use table::{Stamps, TableOptions, table};
 
 /// The longest hole in the IMU data that becomes a gap, in microseconds.
 const LONGEST_GAP: i64 = 1_000_000;
@@ -87,8 +89,8 @@ pub struct ImportSummary {
     pub segments: usize,
     /// Fixes that no run could use.
     pub dropped_fixes: usize,
-    /// Gyroscope and accelerometer rows passed over because they were not later than the row before
-    /// them.
+    /// Rows passed over because they were not later than the row before them: of the gyroscope and
+    /// the accelerometer, or of a table.
     pub skipped_samples: usize,
     /// Whether the accelerometer read gravity upside down, so that every force was negated.
     pub force_sign_flipped: bool,

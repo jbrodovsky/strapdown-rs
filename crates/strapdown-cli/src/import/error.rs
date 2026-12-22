@@ -37,6 +37,31 @@ pub enum ImportError {
         /// The file.
         path: PathBuf,
     },
+    /// A table has too few rows to tell how far apart they are.
+    #[error("{}: a table needs at least two rows, each later than the one before it", path.display())]
+    TooFewRows {
+        /// The file.
+        path: PathBuf,
+    },
+    /// The time of a table's row cannot be read.
+    #[error(
+        "{}: line {line}: `time` is not a date and time with its offset from UTC, such as `2025-03-01 16:46:41+00:00`",
+        path.display()
+    )]
+    Time {
+        /// The file.
+        path: PathBuf,
+        /// The line, counted from 1.
+        line: u64,
+    },
+    /// The offset of a table's fixes is not finite, or too large to count in microseconds.
+    #[error("{}: a fix offset of {seconds} s cannot be used", path.display())]
+    FixOffset {
+        /// The table.
+        path: PathBuf,
+        /// The offset that was asked for.
+        seconds: f64,
+    },
     /// A cell that is needed is empty or not a finite number.
     #[error("{}: line {line}: `{column}` is not a finite number", path.display())]
     Number {

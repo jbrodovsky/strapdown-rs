@@ -121,7 +121,8 @@ struct ImuRow<const N: usize> {
 
 /// The rows of a file in which every number is needed. There is at least one.
 fn imu_rows<const N: usize>(path: &Path, columns: [&'static str; N]) -> Result<Vec<ImuRow<N>>, ImportError> {
-    let complete = |row: Result<Row<N>, ImportError>| {
+    // In nanoseconds since 1970.
+    let complete = |row: Result<Row<i64, N>, ImportError>| {
         let Row { line, stamp, numbers } = row?;
         let unusable = |column| ImportError::Number {
             path: path.to_owned(),
@@ -348,7 +349,7 @@ fn read_attitudes(path: &Path, platform: Platform, origin: i64) -> Result<Vec<Ti
 
 /// The fixes in the file at `path`. A row without a usable time or position is `None`.
 fn read_fixes(path: &Path, origin: i64) -> Result<Vec<Option<Timed<GnssFix>>>, ImportError> {
-    let fix = |row: Result<Row<8>, ImportError>| {
+    let fix = |row: Result<Row<i64, 8>, ImportError>| {
         let Row { stamp, numbers, .. } = row?;
         let report = FixReport::from_numbers(numbers);
         let time = stamp.map(|stamp| since(stamp, origin));
