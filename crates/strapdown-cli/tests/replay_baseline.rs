@@ -27,8 +27,9 @@
 //!   the stated uncertainty fits the innovations. It isn't expected to be 1 here: a receiver's errors
 //!   last from one fix to the next, and the filter takes them for independent.
 //! - The recording is a table of 1 s averages, so none of this is what the 100 Hz recording would
-//!   give. It is also the recording on which the default noise was chosen, so it says nothing about
-//!   how well those defaults suit another.
+//!   give. It is also one of four recordings that a prototype was run on with two settings of the
+//!   noise. One of the two became the default after all four had been seen, so this recording says
+//!   nothing about how well the defaults suit another.
 //!
 //! The numbers do not depend on the platform: moving every input by its last bit changes them by less
 //! than one part in a hundred million.
