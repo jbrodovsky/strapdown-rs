@@ -142,10 +142,16 @@ which `replay.mcap` is the log being replayed is refused.
 
 In the table on the terminal, a fix counts as one measurement of the position and, if it has a
 velocity, one of that. `forced` counts those that looked wrong and were fused all the same, which
-`accepted` leaves out; `replay.mcap` marks each one. `unused` includes fixes that were still waiting for IMU data when their run
-ended. The NIS per degree of freedom averages 1 if the uncertainty that the filter states is right.
+`accepted` leaves out; `replay.mcap` marks each one. `unused` includes fixes that were still waiting
+for IMU data when their run ended. The NIS per degree of freedom averages 1 if the uncertainty that the filter states is right.
 It covers rejected measurements too, because a gate would otherwise make any filter look consistent.
 Each segment of the log starts new estimators from its own start state.
+
+**Don't trust the stated uncertainty of the heading after the vehicle has stood still.** It is too small
+then, and far too small if the log starts at rest with a heading that isn't known, as from a phone in a
+vehicle: at rest nothing shows the heading, but the filter becomes sure of it all the same. So let a
+recording start when the vehicle moves, or give the start state a heading that is known. The
+documentation of `strapdown::Ins` says more.
 
 A warning follows the table for each estimator of which more than a quarter of the measurements were
 rejected, or whose NIS per degree of freedom is above 10 for the positions or the velocities. Then check
@@ -162,8 +168,9 @@ on a desktop computer and with 14 MB of memory.
 ### Estimators of one's own
 
 A replay and a score take anything that implements `strapdown::Estimator`, made in your own program that
-depends on `strapdown` and `strapdown-cli`. Give it a name and a function that makes one at the start of each segment. This one takes the vehicle to
-move on as it did at the start, and jumps to each fix. It is replayed beside the default EKF:
+depends on `strapdown` and `strapdown-cli`. Give it a name and a function that makes one at the start of
+each segment. This one takes the vehicle to move on as it did at the start, and jumps to each fix. It is
+replayed beside the default EKF:
 
 ```rust,no_run
 use std::path::{Path, PathBuf};

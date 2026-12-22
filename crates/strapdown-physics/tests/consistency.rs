@@ -9,7 +9,13 @@
 //!
 //! The test cannot see everything. These pass all of its cases: no Coriolis term, no Earth
 //! rotation in the attitude, no coning or sculling correction (`tests/mechanization.rs` is there
-//! for those), accelerometer noise of 0.7 times the true one, and zero bias walks.
+//! for those), accelerometer noise of 0.7 times the true one, zero bias walks, and a start whose
+//! deviations are 0.75 times those from which its errors are drawn. At 0.7 times, only the cases with a
+//! gap fail.
+//!
+//! It only flies the weave, which turns and accelerates all the time. So it cannot see that a filter
+//! at rest becomes sure of a heading that it can't know. The documentation of `strapdown::Ins` says
+//! more about that.
 
 // Says that the helpers are test code too, so that Clippy lets them unwrap.
 #![cfg(test)]
