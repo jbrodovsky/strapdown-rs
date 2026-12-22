@@ -296,6 +296,17 @@ impl Field {
         }
     }
 
+    /// This field without the drives whose names `leave_out` accepts, as if they had never been run.
+    pub fn without(&self, leave_out: impl Fn(&str) -> bool) -> Self {
+        let stays: Vec<bool> = self.drives.iter().map(|drive| !leave_out(drive)).collect();
+        Self {
+            schedule: self.schedule,
+            noise: self.noise,
+            drives: kept(&self.drives, &stays),
+            outcomes: self.outcomes.iter().map(|outcomes| kept(outcomes, &stays)).collect(),
+        }
+    }
+
     /// A number of the errors of a contender on each drive, which is infinite where it failed.
     fn errors(&self, contender: usize, of: fn(&ErrorSummary) -> f64) -> Vec<f64> {
         let outcomes = self.outcomes[contender].iter();
@@ -349,6 +360,12 @@ impl Field {
             by_nis: closer_nis.on_most_of(drives),
         }
     }
+}
+
+/// Those of `items` that stay.
+fn kept<Item: Clone>(items: &[Item], stays: &[bool]) -> Vec<Item> {
+    let items = items.iter().zip(stays).filter(|(_, stays)| **stays);
+    items.map(|(item, _)| item.clone()).collect()
 }
 
 /// The middle one of `values`, or the mean of the two there. NaN if there are none.
@@ -524,6 +541,26 @@ mod tests {
     fn a_count_is_rare_if_chance_gives_it_in_less_than_5_percent_of_cases() {
         let counts = [0, 1, 5, 6, 20, 21, 22].map(smallest_rare_count);
         assert_eq!(counts, [None, None, None, Some(6), Some(15), Some(16), Some(17)]);
+    }
+
+    /// By hand too. Of 19 drives, 15 or more go to one side in 3876 + 969 + 171 + 19 + 1 = 5036 of 2^19 cases,
+    /// and to either in 1.9 %. With the 11628 for 14 that is 6.4 %. Of 18, 14 or more in 3060 + 816 + 153 + 18 + 1 =
+    /// 4048 of 2^18, to either in 3.1 %, and with the 8568 for 13 in 9.6 %.
+    #[test]
+    fn a_rare_count_is_smaller_for_fewer_drives() {
+        assert_eq!([18, 19].map(smallest_rare_count), [Some(14), Some(15)]);
+    }
+
+    #[test]
+    fn a_field_without_some_drives_is_as_if_they_had_never_been_run() {
+        let whole = field(&[
+            &[Some(1.0), Some(2.0), None, Some(4.0)],
+            &[Some(5.0), None, Some(7.0), Some(8.0)],
+        ]);
+        let mut left = field(&[&[Some(2.0), Some(4.0)], &[None, Some(8.0)]]);
+        left.drives = vec!["1".to_owned(), "3".to_owned()];
+        assert_eq!(whole.without(|drive| ["0", "2"].contains(&drive)), left);
+        assert_eq!(whole.without(|_| false), whole);
     }
 
     #[test]
