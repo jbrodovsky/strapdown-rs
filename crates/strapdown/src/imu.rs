@@ -78,6 +78,9 @@ impl Motion {
     }
 
     /// The motion over this interval followed by the interval of `next`.
+    ///
+    /// Mechanizing the joined motion takes the velocity to change linearly over the whole of it, so
+    /// the position is off by about `T^2 / 12` times the change in acceleration over its length `T`.
     #[must_use]
     pub fn then(&self, next: &Self) -> Self {
         let first = turn(self.rotation);

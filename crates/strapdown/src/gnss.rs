@@ -30,6 +30,32 @@ pub struct GnssFix {
     pub velocity: FixVelocity,
 }
 
+impl GnssFix {
+    /// Checks that the fix has finite numbers, positive variances and a latitude.
+    pub(crate) fn check(&self) -> Result<(), NavError> {
+        let (velocity_finite, velocity_positive) = match &self.velocity {
+            FixVelocity::None => (true, true),
+            FixVelocity::Ground { north_east, covariance } => (
+                is_finite(north_east) && is_finite(covariance),
+                has_positive_diagonal(covariance),
+            ),
+            FixVelocity::Full { velocity, covariance } => (
+                is_finite(velocity.raw()) && is_finite(covariance),
+                has_positive_diagonal(covariance),
+            ),
+        };
+        if !(velocity_finite && is_finite(self.position.raw()) && is_finite(&self.position_covariance)) {
+            return Err(NavError::NonFinite { what: "gnss" });
+        }
+        if !(velocity_positive && has_positive_diagonal(&self.position_covariance)) {
+            return Err(NavError::Invalid {
+                what: "gnss covariance",
+            });
+        }
+        Geodetic::from_ecef(&self.position).map(|_| ())
+    }
+}
+
 /// The velocity part of a [`GnssFix`]: the antenna's velocity relative to the Earth.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FixVelocity {
@@ -329,6 +355,16 @@ fn north_east_rows<T: RealField + Copy, const E: usize, const N: usize>(
     let to_ned = antenna.ned_to_ecef().inverse();
     let rotation = to_ned.raw().to_rotation_matrix().into_inner();
     Some(rotation.fixed_rows::<2>(0).into_owned())
+}
+
+/// Whether `matrix` holds no NaN and no infinity.
+pub(crate) fn is_finite<const R: usize, const C: usize>(matrix: &SMatrix<f64, R, C>) -> bool {
+    matrix.iter().all(|value| value.is_finite())
+}
+
+/// Whether every variance of `covariance` is above zero.
+fn has_positive_diagonal<const R: usize>(covariance: &SMatrix<f64, R, R>) -> bool {
+    covariance.diagonal().iter().all(|variance| *variance > 0.0)
 }
 
 #[cfg(test)]

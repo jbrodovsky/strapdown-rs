@@ -3,99 +3,20 @@
 //! [`Ins`] is the standard [`Estimator`]. It works with any Gaussian filter from `estimate` that
 //! accepts this library's models ([`InsFilter`]), and knows nothing about which one it has.
 
+mod waiting;
+
 use core::marker::PhantomData;
 
-use estimate::filter::{Predict, Update};
-use estimate::gaussian::GaussianReport;
-use nalgebra::{Const, Matrix3, RealField, SMatrix};
+use nalgebra::{Matrix3, RealField, SMatrix};
 
+use crate::gnss::is_finite;
 use crate::state::{narrow, wide};
 use crate::{
-    Body, Coast, Ecef, EcefPoint, FixVelocity, Geodetic, GnssFix, GroundVelocityModel, ImuIncrement, InsNoise, Micros,
-    Motion, NavError, NavState, PositionModel, Rot, SensorEvent, SensorSample, Vec3, VelocityModel, mechanize,
+    Body, Coast, EcefPoint, Estimator, FixVelocity, Geodetic, GnssFix, GroundVelocityModel, ImuIncrement, InsFilter,
+    InsNoise, MeasurementReport, Micros, Motion, NavError, NavSolution, NavState, PositionModel, SensorEvent,
+    SensorSample, Vec3, VelocityModel, mechanize,
 };
-
-/// Turns sensor events into a navigation solution.
-///
-/// [`Ins`] is the implementation in this library, and has an example.
-pub trait Estimator {
-    /// Takes in one event. Events are handled in the order in which they are given.
-    ///
-    /// `report` is called once for each measurement when the estimator has finished with it. That
-    /// can be during the call for a later event.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`NavError`] if the event cannot be used, or if a filter step that it called for
-    /// failed.
-    fn handle(&mut self, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError>;
-
-    /// The newest navigation solution.
-    fn solution(&self) -> NavSolution;
-}
-
-/// What became of one measurement.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MeasurementReport {
-    /// When the measurement was valid.
-    pub measured_at: Micros,
-    /// What was measured.
-    pub kind: MeasurementKind,
-    /// The normalised innovation squared, or `None` if the measurement never reached the filter or
-    /// the filter failed on it.
-    pub nis: Option<f64>,
-    /// How many numbers the measurement has, which is the mean of the NIS in a consistent filter.
-    pub degrees_of_freedom: u8,
-    /// What was done with the measurement.
-    pub outcome: Outcome,
-}
-
-/// The kinds of measurement that a filter fuses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MeasurementKind {
-    /// The position of a GNSS fix.
-    GnssPosition,
-    /// The velocity of a GNSS fix.
-    GnssVelocity,
-}
-
-/// What an [`Estimator`] did with a measurement.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Outcome {
-    /// It was fused.
-    Accepted,
-    /// It was fused although it looked wrong, because too many before it had been rejected.
-    Forced,
-    /// It was not fused, because it looked wrong.
-    Rejected,
-    /// It was not fused for another reason: it came too late, it was dropped to make room for
-    /// newer ones, or the filter failed on it.
-    Unused,
-}
-
-/// Position, velocity, attitude and sensor biases at one time, with their uncertainty.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct NavSolution {
-    /// The time that the solution is for.
-    pub time: Micros,
-    /// Position, in metres.
-    pub position: Vec3<Ecef>,
-    /// Velocity relative to the Earth, in m/s.
-    pub velocity: Vec3<Ecef>,
-    /// The rotation from the body axes to the Earth-fixed axes.
-    pub attitude: Rot<Body, Ecef>,
-    /// Accelerometer bias, in m/s^2: what the sensor reads above the truth.
-    pub accel_bias: Vec3<Body>,
-    /// Gyroscope bias, in rad/s: what the sensor reads above the truth.
-    pub gyro_bias: Vec3<Body>,
-    /// The covariance of the position, in m^2, along north, east and down.
-    pub position_covariance: Matrix3<f64>,
-    /// The covariance of the velocity, in (m/s)^2, along north, east and down.
-    pub velocity_covariance: Matrix3<f64>,
-    /// The covariance of the attitude error, in rad^2, about the north, east and down axes: tilt
-    /// about the first two and heading about the third.
-    pub attitude_covariance: Matrix3<f64>,
-}
+use waiting::{StampedFix, WaitingFixes};
 
 /// The settings of an [`Ins`].
 ///
@@ -118,6 +39,12 @@ pub struct InsConfig<const E: usize> {
     pub gnss_lever_arm: Vec3<Body>,
     /// IMU samples are joined until they span at least this long, and then the filter predicts
     /// over all of them at once.
+    ///
+    /// Joining costs a little accuracy in position, because the velocity is taken to change
+    /// linearly over the joined interval. If that is `T` seconds long, the error is about `T^2 / 12`
+    /// times the change in acceleration across it. The errors do not grow with time: over a run
+    /// they add up to about `T^2 / 12` times the overall change in acceleration. At 10 ms, that is
+    /// about 0.2 mm for a change of 20 m/s^2.
     pub filter_interval: Micros,
 }
 
@@ -163,66 +90,6 @@ impl<const E: usize> InsConfig<E> {
     }
 }
 
-/// A filter that [`Ins`] can run.
-///
-/// These are the `estimate` filters whose state is a [`NavState`], whose belief is a
-/// [`Gaussian`](estimate::gaussian::Gaussian), and which accept the process models [`InsNoise`]
-/// and [`Coast`] and the measurement models [`PositionModel`], [`VelocityModel`] and
-/// [`GroundVelocityModel`]. Every such filter has this trait, and nothing else can.
-pub trait InsFilter<T: RealField + Copy, const E: usize, const N: usize>:
-    sealed::GaussianBelief<T, E, N>
-    + Predict<InsNoise<E>>
-    + Predict<Coast>
-    + Update<PositionModel<T>, Report = GaussianReport<T, Const<3>>>
-    + Update<VelocityModel<T>, Report = GaussianReport<T, Const<3>>>
-    + Update<GroundVelocityModel<T>, Report = GaussianReport<T, Const<2>>>
-{
-}
-
-impl<F, T: RealField + Copy, const E: usize, const N: usize> InsFilter<T, E, N> for F where
-    F: sealed::GaussianBelief<T, E, N>
-        + Predict<InsNoise<E>>
-        + Predict<Coast>
-        + Update<PositionModel<T>, Report = GaussianReport<T, Const<3>>>
-        + Update<VelocityModel<T>, Report = GaussianReport<T, Const<3>>>
-        + Update<GroundVelocityModel<T>, Report = GaussianReport<T, Const<2>>>
-{
-}
-
-mod sealed {
-    use estimate::covariance::Covariance;
-    use estimate::filter::Filter;
-    use estimate::gaussian::Gaussian;
-    use nalgebra::{Const, RealField, SMatrix};
-
-    use crate::NavState;
-
-    /// Reads the belief of a filter without naming how it stores the covariance.
-    pub trait GaussianBelief<T: RealField + Copy, const E: usize, const N: usize>:
-        Filter<State = NavState<T, E, N>>
-    {
-        /// The mean of the belief.
-        fn mean(&self) -> NavState<T, E, N>;
-
-        /// The covariance of the belief.
-        fn covariance(&self) -> SMatrix<T, N, N>;
-    }
-
-    impl<F, C, T: RealField + Copy, const E: usize, const N: usize> GaussianBelief<T, E, N> for F
-    where
-        F: Filter<State = NavState<T, E, N>, Belief = Gaussian<NavState<T, E, N>, C>>,
-        C: Covariance<T, Const<N>>,
-    {
-        fn mean(&self) -> NavState<T, E, N> {
-            *self.belief().mean()
-        }
-
-        fn covariance(&self) -> SMatrix<T, N, N> {
-            self.belief().covariance().dense()
-        }
-    }
-}
-
 /// An inertial navigation system that is corrected by GNSS.
 ///
 /// `F` is the filter, for example an `estimate` EKF or UKF: changing one for the other changes
@@ -236,8 +103,8 @@ mod sealed {
 ///   [`filter_interval`](InsConfig::filter_interval), and the solution follows every sample.
 /// - **GNSS:** a fix stamped at the current time is fused at once. A later one waits for the IMU
 ///   data that cover it, which are then split at the time of the fix. Up to four fixes wait; one
-///   more, and the oldest of them is reported as [`Outcome::Unused`]. So is a fix from before the
-///   current time.
+///   more, and the oldest of them is reported as [`Outcome::Unused`](crate::Outcome::Unused). So is
+///   a fix from before the current time.
 /// - **Gap in the IMU data:** it must start at the current time, and the next IMU interval or gap
 ///   must start at its end. The state is carried across at constant velocity, with the noise of
 ///   [`coast`](InsConfig::coast). A fix inside the gap is fused at once, with the gyroscope rate
@@ -411,7 +278,7 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     /// Fuses a fix if its time has come, keeps it if that is still ahead, and drops it if it has
     /// passed.
     fn handle_gnss(&mut self, stamped: StampedFix, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
-        check_fix(&stamped.fix)?;
+        stamped.fix.check()?;
         if stamped.measured_at < self.current {
             stamped.report(None, None, report);
         } else if stamped.measured_at <= self.gap_end.unwrap_or(self.current) {
@@ -548,11 +415,11 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     /// [`NavError::Filter`] means that a step of the filter failed:
     ///
     /// - If it was an update, what is left of its fix is dropped and reported as
-    ///   [`Outcome::Unused`]. The rest of the event is still handled, and then the first such
-    ///   error is returned.
+    ///   [`Outcome::Unused`](crate::Outcome::Unused). The rest of the event is still handled, and
+    ///   then the first such error is returned.
     /// - If it was a prediction, the event is abandoned there, and a fix that needed the prediction
-    ///   is reported as [`Outcome::Unused`]. The next IMU interval or gap must start at the time of
-    ///   the [`solution`](Self::solution) or, if a gap is still open, at its end.
+    ///   is reported as unused too. The next IMU interval or gap must start at the time of the
+    ///   [`solution`](Self::solution) or, if a gap is still open, at its end.
     fn handle(&mut self, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
         let measured_at = event.measured_at;
         match event.sample {
@@ -593,101 +460,6 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     }
 }
 
-/// A fix and the time at which it was valid.
-#[derive(Clone, Copy, Debug)]
-struct StampedFix {
-    measured_at: Micros,
-    fix: GnssFix,
-}
-
-impl StampedFix {
-    /// Reports each measurement that the fix carries: as accepted if it has a NIS, and as unused
-    /// if it has none.
-    fn report(&self, position_nis: Option<f64>, velocity_nis: Option<f64>, report: &mut dyn FnMut(MeasurementReport)) {
-        let mut send = |kind, degrees_of_freedom, nis: Option<f64>| {
-            report(MeasurementReport {
-                measured_at: self.measured_at,
-                kind,
-                nis,
-                degrees_of_freedom,
-                outcome: nis.map_or(Outcome::Unused, |_| Outcome::Accepted),
-            });
-        };
-        send(MeasurementKind::GnssPosition, 3, position_nis);
-        match self.fix.velocity {
-            FixVelocity::None => {}
-            FixVelocity::Ground { .. } => send(MeasurementKind::GnssVelocity, 2, velocity_nis),
-            FixVelocity::Full { .. } => send(MeasurementKind::GnssVelocity, 3, velocity_nis),
-        }
-    }
-}
-
-/// Fixes from later than the current time, until there are IMU data that cover them.
-#[derive(Clone, Copy, Debug, Default)]
-struct WaitingFixes {
-    slots: [Option<StampedFix>; 4],
-}
-
-impl WaitingFixes {
-    /// Adds a fix. If all slots are full, the oldest of the five fixes is returned instead of kept.
-    fn insert(&mut self, stamped: StampedFix) -> Option<StampedFix> {
-        if let Some(free) = self.slots.iter_mut().find(|slot| slot.is_none()) {
-            *free = Some(stamped);
-            return None;
-        }
-        self.oldest_until(stamped.measured_at)
-            .map_or(Some(stamped), |oldest| oldest.replace(stamped))
-    }
-
-    /// Removes and returns the oldest fix, if it is no later than `time`.
-    fn take_oldest_until(&mut self, time: Micros) -> Option<StampedFix> {
-        self.oldest_until(time)?.take()
-    }
-
-    /// The slot of the oldest fix, if that is no later than `time`.
-    fn oldest_until(&mut self, time: Micros) -> Option<&mut Option<StampedFix>> {
-        let stamp = |slot: &Option<StampedFix>| slot.as_ref().map(|stamped| stamped.measured_at);
-        self.slots
-            .iter_mut()
-            .filter(|slot| stamp(slot).is_some_and(|measured_at| measured_at <= time))
-            .min_by_key(|slot| stamp(slot))
-    }
-}
-
-/// Checks that a fix has finite numbers, positive variances and a latitude.
-fn check_fix(fix: &GnssFix) -> Result<(), NavError> {
-    let (velocity_finite, velocity_positive) = match &fix.velocity {
-        FixVelocity::None => (true, true),
-        FixVelocity::Ground { north_east, covariance } => (
-            is_finite(north_east) && is_finite(covariance),
-            has_positive_diagonal(covariance),
-        ),
-        FixVelocity::Full { velocity, covariance } => (
-            is_finite(velocity.raw()) && is_finite(covariance),
-            has_positive_diagonal(covariance),
-        ),
-    };
-    if !(velocity_finite && is_finite(fix.position.raw()) && is_finite(&fix.position_covariance)) {
-        return Err(NavError::NonFinite { what: "gnss" });
-    }
-    if !(velocity_positive && has_positive_diagonal(&fix.position_covariance)) {
-        return Err(NavError::Invalid {
-            what: "gnss covariance",
-        });
-    }
-    Geodetic::from_ecef(&fix.position).map(|_| ())
-}
-
-/// Whether `matrix` holds no NaN and no infinity.
-fn is_finite<const R: usize, const C: usize>(matrix: &SMatrix<f64, R, C>) -> bool {
-    matrix.iter().all(|value| value.is_finite())
-}
-
-/// Whether every variance of `covariance` is above zero.
-fn has_positive_diagonal<const R: usize>(covariance: &SMatrix<f64, R, R>) -> bool {
-    covariance.diagonal().iter().all(|variance| *variance > 0.0)
-}
-
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
@@ -701,11 +473,12 @@ mod tests {
     use estimate::model::{MeasurementModel, ProcessModel};
     use nalgebra::{Const, Matrix2, Matrix3, SMatrix, UnitQuaternion, Vector2, Vector3};
 
-    use super::{Estimator, Ins, InsConfig, InsFilter, MeasurementKind, MeasurementReport, NavSolution, Outcome};
+    use super::{Ins, InsConfig};
     use crate::{
-        Body, Coast, EcefPoint, FixVelocity, Geodetic, GnssFix, GroundVelocityModel, ImuIncrement, InsNoise, Micros,
-        Motion, NavError, NavState15, NavState16, PositionModel, Rot, SensorEvent, SensorSample, StartSigmas,
-        StartState, Vec3, VelocityModel, earth_rate, gravity, mechanize,
+        Body, Coast, EcefPoint, Estimator, FixVelocity, Geodetic, GnssFix, GroundVelocityModel, ImuIncrement,
+        InsFilter, InsNoise, MeasurementKind, MeasurementReport, Micros, Motion, NavError, NavSolution, NavState15,
+        NavState16, Outcome, PositionModel, Rot, SensorEvent, SensorSample, StartSigmas, StartState, Vec3,
+        VelocityModel, earth_rate, gravity, mechanize,
     };
 
     type State = NavState15<f64>;
