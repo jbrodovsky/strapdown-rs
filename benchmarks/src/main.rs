@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use clap::Parser;
 use strapdown::Micros;
 use strapdown_benchmarks::contenders::CONTENDERS;
-use strapdown_benchmarks::harness::{Score, score};
+use strapdown_benchmarks::harness::{SETTLING, Score, score};
 use strapdown_cli::score::Withhold;
 
 /// Compares strapdown with other published filters on the same recordings.
@@ -48,14 +48,14 @@ fn main() -> ExitCode {
     for log in &arguments.logs {
         println!("{}", log.display());
         println!(
-            "  {:<12}{:>8}{:>10}{:>10}{:>10}{:>10}{:>9}{:>12}",
+            "  {:<14}{:>8}{:>10}{:>10}{:>10}{:>10}{:>9}{:>12}",
             "", "fixes", "median m", "rms m", "p95 m", "max m", "NIS/DOF", "not valid"
         );
         for contender in &CONTENDERS {
             let scored = score(contender, &contender.documented_defaults, log, arguments.withhold());
             failed |= scored.is_err();
             let result = scored.map_or_else(|error| format!("  failed: {error}"), |score| row(&score));
-            println!("  {:<12}{result}", contender.name);
+            println!("  {:<14}{result}", contender.name);
         }
     }
     if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS }
@@ -64,9 +64,45 @@ fn main() -> ExitCode {
 /// The numbers of `score`, under the headings that [`main`] prints.
 fn row(score: &Score) -> String {
     let errors = &score.errors;
+    if errors.count == 0 {
+        let settling = SETTLING.as_seconds();
+        return format!("  nothing was scored: no fix was withheld after the first {settling} s of a run");
+    }
     let not_valid = 100.0 * score.not_valid as f64 / score.solutions as f64;
     format!(
         "{:>8}{:>10.2}{:>10.2}{:>10.2}{:>10.2}{:>9.3}{:>10.1} %",
         errors.count, errors.median, errors.rms, errors.p95, errors.max, score.nis_per_degree, not_valid
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use strapdown_cli::score::ErrorSummary;
+
+    use super::*;
+
+    fn score_of(errors: Vec<f64>, solutions: usize) -> Score {
+        Score {
+            errors: ErrorSummary::new(errors),
+            nis_per_degree: 1.0,
+            solutions,
+            not_valid: solutions / 4,
+        }
+    }
+
+    #[test]
+    fn a_row_has_the_errors_and_how_often_the_filter_said_not_to_use_it() {
+        let row = row(&score_of(vec![1.0, 2.0, 3.0], 200));
+        let numbers: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(numbers, ["3", "2.00", "2.16", "2.90", "3.00", "1.000", "25.0", "%"]);
+    }
+
+    /// A run can be shorter than the settling time, and a schedule can withhold nothing of a longer one.
+    #[test]
+    fn a_row_without_errors_says_that_nothing_was_scored() {
+        for solutions in [0, 200] {
+            let row = row(&score_of(Vec::new(), solutions));
+            assert!(row.contains("nothing was scored") && !row.contains("NaN"), "{row}");
+        }
+    }
 }
