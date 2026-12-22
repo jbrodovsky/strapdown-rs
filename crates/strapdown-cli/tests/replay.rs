@@ -3,21 +3,24 @@
 // Says that the helpers are test code too, so that Clippy lets them unwrap.
 #![cfg(test)]
 
+use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::rc::Rc;
 
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::{Ekf, Ukf};
 use strapdown::nalgebra::{Matrix2, Matrix3, Vector2, Vector3};
 use strapdown::{
-    Estimator, FixVelocity, Geodetic, GnssFix, Ins, InsConfig, InsFilter, InsNoise, MeasurementReport, Micros,
-    NavSolution, NavState15, Ned, Outcome, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+    Estimator, FixVelocity, Geodetic, GnssFix, Ins, InsConfig, InsFilter, InsNoise, MeasurementKind, MeasurementReport,
+    Micros, NavError, NavSolution, NavState15, Ned, Outcome, SensorEvent, SensorSample, SensorSource, StartSigmas,
+    StartState, Vec3,
 };
 use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
 use strapdown_cli::replay::{ReplayError, Summary, run, summary_table};
-use strapdown_cli::score::{ErrorSummary, Track, Withhold, horizontal_errors, score_withheld};
+use strapdown_cli::score::{ErrorSummary, Track, Withhold, horizontal_errors, score_estimator, score_withheld};
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Stationary, Trajectory, Weave};
 
 /// The time between IMU samples: 10 ms.
@@ -749,6 +752,22 @@ fn the_example_has_the_documented_defaults() {
     assert_eq!(ekf(), expected);
 }
 
+/// The kind after `kind`. A new kind does not compile until it has its place here, and so its test.
+const fn next_kind(kind: EstimatorKind) -> Option<EstimatorKind> {
+    match kind {
+        EstimatorKind::Ekf => Some(EstimatorKind::Ukf),
+        EstimatorKind::Ukf => None,
+    }
+}
+
+#[test]
+fn every_kind_is_read_by_its_name() {
+    for kind in std::iter::successors(Some(EstimatorKind::Ekf), |kind| next_kind(*kind)) {
+        let read: EstimatorConfig = toml::from_str(&format!("kind = \"{}\"", kind.name())).unwrap();
+        assert_eq!(read, EstimatorConfig::new(kind));
+    }
+}
+
 /// Which of the fixes at `times` (in microseconds since the start) are kept, by their index.
 fn kept(withhold: Withhold, times: impl Iterator<Item = u64>) -> Vec<usize> {
     times
@@ -954,6 +973,108 @@ fn withheld_fixes_are_compared_with_the_antenna() {
     };
     let score = score_withheld(&estimator, &log, Withhold::KeepEvery(Micros(2 * SECOND))).unwrap();
     assert!(score.errors.count > 20 && score.errors.rms < 1.0, "{score:?}");
+}
+
+/// An estimator that takes the vehicle to be parked where it started, and gives every fix a NIS of 6.
+struct Parked {
+    solution: NavSolution,
+    /// The times of the fixes that all of these were given.
+    given: Rc<RefCell<Vec<Micros>>>,
+}
+
+impl Estimator for Parked {
+    fn handle(&mut self, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
+        match event.sample {
+            SensorSample::Imu(_) => self.solution.time = event.measured_at,
+            SensorSample::Gnss(_) => {
+                self.given.borrow_mut().push(event.measured_at);
+                report(MeasurementReport {
+                    measured_at: event.measured_at,
+                    kind: MeasurementKind::GnssPosition,
+                    nis: Some(6.0),
+                    degrees_of_freedom: 3,
+                    outcome: Outcome::Accepted,
+                });
+            }
+            _ => {
+                return Err(NavError::Invalid {
+                    what: "a gap, while parked",
+                });
+            }
+        }
+        Ok(())
+    }
+
+    fn solution(&self) -> NavSolution {
+        self.solution
+    }
+}
+
+/// Two runs in different places. The vehicle rests with its body axes along north, east and down, and
+/// every fix is 3 m north and 4 m east of it.
+#[test]
+fn any_estimator_can_be_scored() {
+    let folder = empty_folder("any_estimator");
+    let with_fixes = |place| {
+        let (start, mut events) = at_rest(place, 4);
+        for (second, index) in [(1, 100), (2, 201), (3, 302)] {
+            let fix = fix_near(&start.position, [3.0, 4.0, 0.0], 1.0);
+            events.insert(index, at(SECOND * second, SensorSample::Gnss(fix)));
+        }
+        (start, events)
+    };
+    let first = with_fixes(origin());
+    let second = later(with_fixes(Geodetic::from_degrees(-30.0, 100.0, 0.0)), 100 * SECOND);
+    let log = folder.join("parked.mcap");
+    write_log(&log, &[items(&first), items(&second)].concat());
+
+    let given = Rc::new(RefCell::new(Vec::new()));
+    let parked = |start: &StartState| -> Result<Box<dyn Estimator>, NavError> {
+        Ok(Box::new(Parked {
+            solution: NavSolution {
+                time: start.time,
+                position: start.position,
+                velocity: start.velocity,
+                attitude: start.attitude,
+                position_covariance: Matrix3::identity(),
+                velocity_covariance: Matrix3::identity(),
+                attitude_covariance: Matrix3::identity(),
+                accel_bias: Vec3::zeros(),
+                gyro_bias: Vec3::zeros(),
+            },
+            given: Rc::clone(&given),
+        }))
+    };
+    // It gets the fix after 2 s of each run, and is 3 m off if the antenna is 4 m to the right.
+    let withhold = Withhold::KeepEvery(Micros(2 * SECOND));
+    for (lever_arm, distance) in [([0.0; 3], 5.0), ([0.0, 4.0, 0.0], 3.0)] {
+        let [x, y, z] = lever_arm;
+        let score = score_estimator("parked", &log, withhold, Vec3::new(x, y, z), parked).unwrap();
+        assert_eq!(score.errors.count, 4);
+        assert!((score.errors.rms - distance).abs() < 1e-6, "{score:?}");
+        assert!((score.errors.max - distance).abs() < 1e-6, "{score:?}");
+        assert!((score.position_nis - 2.0).abs() < 1e-12, "{score:?}");
+        assert_eq!(given.take(), [2, 102].map(|second| Micros(SECOND * second)));
+    }
+
+    // What goes wrong names the estimator, whether it is while it is made or while it runs.
+    let refuse = |_: &StartState| Err(NavError::Invalid { what: "no parking" });
+    let error = score_estimator("parked", &log, withhold, Vec3::zeros(), refuse).unwrap_err();
+    assert!(
+        text(&error).contains("`parked`") && text(&error).contains("no parking"),
+        "{error}"
+    );
+    let gap = SensorSample::ImuGap {
+        until: Micros(5 * SECOND),
+    };
+    let mut with_gap = first;
+    with_gap.1.push(at(4 * SECOND, gap));
+    write_log(&log, &items(&with_gap));
+    let error = score_estimator("parked", &log, withhold, Vec3::zeros(), parked).unwrap_err();
+    assert!(
+        text(&error).contains("`parked`") && text(&error).contains("a gap"),
+        "{error}"
+    );
 }
 
 #[test]

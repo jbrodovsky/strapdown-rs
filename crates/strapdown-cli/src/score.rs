@@ -8,12 +8,13 @@
 use std::path::Path;
 
 use strapdown::{
-    Ecef, Geodetic, GnssFix, Micros, NavSolution, SensorEvent, SensorSample, SensorSource, StartState, Vec3,
+    Body, Ecef, Estimator, Geodetic, GnssFix, Micros, NavError, NavSolution, SensorEvent, SensorSample, SensorSource,
+    StartState, Vec3,
 };
 
 use crate::config::EstimatorConfig;
 use crate::log::{LogReader, Segment};
-use crate::replay::{ReplayError, Running, Tally, root_cause};
+use crate::replay::{AnyIns, ReplayError, Running, Tally, root_cause};
 
 /// How wide a grid point of [`Withhold::KeepEvery`] is, in microseconds: the time between the fixes
 /// of a 1 Hz receiver.
@@ -206,6 +207,12 @@ pub struct WithheldScore {
 /// Each run starts a new estimator, a new schedule and a new track. The track is that of the GNSS
 /// antenna, which is what the fixes measure. It is held in memory for one run at a time.
 ///
+/// Between two solutions, which are one IMU interval apart, the track is a straight line. So a withheld
+/// fix that is followed by a used one in the same interval is compared with a point that already knows
+/// of that later fix.
+///
+/// [`score_estimator`] does the same for an estimator that no config names.
+///
 /// # Errors
 ///
 /// Returns a [`ReplayError`] if a setting cannot be used, if the log cannot be read, is damaged or
@@ -228,10 +235,54 @@ pub struct WithheldScore {
 /// ```
 pub fn score_withheld(config: &EstimatorConfig, log: &Path, withhold: Withhold) -> Result<WithheldScore, ReplayError> {
     config.check_named()?;
+    score_estimator(config.name(), log, withhold, config.lever_arm(), |start| {
+        Ok(Box::new(AnyIns::new(config, start)?))
+    })
+}
+
+/// Does what [`score_withheld`] does for any estimator: `new_estimator` makes one at the start state of
+/// each run.
+///
+/// Errors call the estimator `name`. `lever_arm` leads from the point that it navigates to the GNSS
+/// antenna.
+///
+/// # Errors
+///
+/// Returns a [`ReplayError`] if the log cannot be read, is damaged or has no start state, or if the
+/// estimator cannot be made or fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// use std::path::Path;
+///
+/// use strapdown::estimate::covariance::Dense;
+/// use strapdown::estimate::gaussian::Ekf;
+/// use strapdown::{Ins, InsConfig, InsNoise, NavState15, StartState, Vec3};
+/// use strapdown_cli::replay::ReplayError;
+/// use strapdown_cli::score::{Withhold, score_estimator};
+///
+/// // An EKF without the covariance reset, which a config cannot ask for.
+/// let noise = InsNoise { accel: 0.05, gyro: 1e-3, accel_bias: 1e-3, gyro_bias: 1e-5, extra: [] };
+/// let score = score_estimator("ekf, no reset", Path::new("drive.mcap"), Withhold::None, Vec3::zeros(), |start| {
+///     let mean: NavState15<f64> = start.mean();
+///     let filter = Ekf::new(mean, Dense::new(start.covariance([]))?)?;
+///     Ok(Box::new(Ins::new(filter, start.time, InsConfig::new(noise))?))
+/// })?;
+/// println!("position NIS: {:.2} per degree of freedom", score.position_nis);
+/// # Ok::<(), ReplayError>(())
+/// ```
+pub fn score_estimator(
+    name: &str,
+    log: &Path,
+    withhold: Withhold,
+    lever_arm: Vec3<Body>,
+    new_estimator: impl FnMut(&StartState) -> Result<Box<dyn Estimator>, NavError>,
+) -> Result<WithheldScore, ReplayError> {
     let mut reader = LogReader::open(log)?;
     let mut tally = Tally::default();
-    let distances =
-        score_runs(config, &mut reader, withhold, &mut tally).map_err(|error| root_cause(error, &mut reader))?;
+    let distances = score_runs(name, &mut reader, withhold, lever_arm, &mut tally, new_estimator)
+        .map_err(|error| root_cause(error, &mut reader))?;
     if tally.is_empty() {
         return Err(ReplayError::NoRun { path: log.to_owned() });
     }
@@ -243,15 +294,17 @@ pub fn score_withheld(config: &EstimatorConfig, log: &Path, withhold: Withhold) 
 
 /// The horizontal distances at the withheld fixes of every run of `log`.
 fn score_runs(
-    config: &EstimatorConfig,
+    name: &str,
     log: &mut LogReader,
     withhold: Withhold,
+    lever_arm: Vec3<Body>,
     tally: &mut Tally,
+    mut new_estimator: impl FnMut(&StartState) -> Result<Box<dyn Estimator>, NavError>,
 ) -> Result<Vec<f64>, ReplayError> {
     let mut distances = Vec::new();
     while let Some((start, mut events)) = log.next_segment()? {
-        let estimator = Running::start(config, &start, tally)?;
-        let (track, withheld) = track_without(config, estimator, &start, &mut events, withhold)?;
+        let estimator = Running::start(name, &start, tally, &mut new_estimator)?;
+        let (track, withheld) = track_without(estimator, &start, &mut events, withhold, lever_arm)?;
         distances.extend(horizontal_distances(&track, &withheld));
     }
     Ok(distances)
@@ -260,13 +313,12 @@ fn score_runs(
 /// The antenna's track over one run, in which `estimator` gets the `events` but for the fixes that
 /// `withhold` keeps back, and those fixes.
 fn track_without(
-    config: &EstimatorConfig,
     mut estimator: Running<'_>,
     start: &StartState,
     events: &mut Segment<'_>,
     withhold: Withhold,
+    lever_arm: Vec3<Body>,
 ) -> Result<(Track, Vec<(Micros, GnssFix)>), ReplayError> {
-    let lever_arm = config.lever_arm();
     let antenna = |solution: NavSolution| (solution.time, solution.position + solution.attitude * lever_arm);
     let mut track = Track::default();
     let mut withheld = Vec::new();

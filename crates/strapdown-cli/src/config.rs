@@ -26,7 +26,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
-use strapdown::{InsConfig, InsNoise, Micros, NavError, Vec3};
+use strapdown::{Body, InsConfig, InsNoise, Micros, NavError, Vec3};
 
 use crate::files::io_error;
 use crate::replay::ReplayError;
@@ -276,7 +276,7 @@ impl EstimatorConfig {
     }
 
     /// From the point that the estimator navigates to the GNSS antenna.
-    pub(crate) const fn lever_arm(&self) -> Vec3<strapdown::Body> {
+    pub(crate) const fn lever_arm(&self) -> Vec3<Body> {
         let [x, y, z] = self.gnss_lever_arm_m;
         Vec3::new(x, y, z)
     }
