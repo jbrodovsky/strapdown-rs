@@ -17,6 +17,8 @@ rust-version = "1.100"
 [workspace.dependencies]
 # The command line's arguments.
 clap = { version = "4", features = ["derive"] }
+# Recordings.
+csv = "1"
 # `estimate` and nalgebra are part of the public API, so both are pinned: two copies of either in
 # one build cannot exchange types.
 estimate = "=0.4.0"
