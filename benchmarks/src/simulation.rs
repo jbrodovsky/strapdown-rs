@@ -8,26 +8,25 @@
 //! The numbers of the sensors were chosen before any filter was run with them. Each constant says where it
 //! is from. "The tuning recordings" are the five of `recordings.toml` that no filter is scored on.
 
-use std::f64::consts::{FRAC_PI_2, PI};
 use std::fs;
 use std::num::NonZeroUsize;
 use std::path::Path;
-use std::sync::Arc;
 
 use rand_chacha::ChaCha12Rng;
 use rand_core::SeedableRng;
 use rand_distr::{Distribution, StandardNormal};
-use strapdown::nalgebra::{Matrix2, Matrix3, UnitQuaternion, Vector2, Vector3};
+use strapdown::nalgebra::{Matrix2, Matrix3, UnitQuaternion, Vector3};
 use strapdown::{
     Ecef, FixVelocity, Geodetic, GnssFix, Micros, NavState15, Ned, Rot, SensorEvent, SensorSample, SensorSource,
     StartSigmas, StartState, Vec3,
 };
 use strapdown_cli::log::{LogItem, LogWriter};
-use strapdown_physics::{GnssErrors, ImuErrors, LocalMotion, PrescribedMotion, SimulatedSensors, Trajectory};
+use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors};
 
 use crate::comparison::{Field, Outcome, Settings};
 use crate::contenders::Contender;
 use crate::harness::{SCHEDULES, Schedule, in_parallel, is_withheld, score, with_causes};
+use crate::route::City;
 
 /// How long each drive takes, in seconds: long enough for six outages.
 pub const SECONDS: u64 = 1200;
@@ -85,14 +84,14 @@ const TILT_ERROR: f64 = 0.035;
 /// own velocity says, is 0.24 to 0.29 m along each axis on the four Android phones and 1.25 m on the
 /// iPhone. If all of it were new at each fix, that would be errors of 0.2 m and 0.9 m. This is between the two.
 /// Down is **an assumption**: 1.5 times the horizontal.
-const WHITE: [f64; 3] = [0.5, 0.5, 0.75];
+pub(crate) const WHITE: [f64; 3] = [0.5, 0.5, 0.75];
 
 /// The error of a position that lasts, along north, east and down, in metres. It fades with [`LASTS`].
 ///
 /// 3.5 m along each axis is 4.9 m in the plane, which GPS.gov gives as typical of a phone under an open
 /// sky (its page "GPS Accuracy", from the Institute of Navigation), taken as the root mean square. Down is **an
 /// assumption**: 1.5 times the horizontal.
-const LASTING: [f64; 3] = [3.5, 3.5, 5.25];
+pub(crate) const LASTING: [f64; 3] = [3.5, 3.5, 5.25];
 
 /// The time after which 1/e of the lasting error is left, in seconds, as a first-order Gauss-Markov process.
 ///
@@ -100,7 +99,7 @@ const LASTING: [f64; 3] = [3.5, 3.5, 5.25];
 /// 30 s, the change of the position less the integral of the receiver's velocity is 0.8, 1.4, 2.2 and 3.1 m
 /// along each axis on the recording in the middle. With 3.5 m of lasting error that takes a time of 175, 130,
 /// 90 and 60 s. The errors of the velocity add to the longer ones.
-const LASTS: f64 = 100.0;
+pub(crate) const LASTS: f64 = 100.0;
 
 /// The error of a velocity along north and along east, in m/s: the middle one of what the five tuning
 /// recordings state. That it is new at each fix is **an assumption**.
@@ -123,153 +122,6 @@ const RECEIVER: GnssErrors = GnssErrors {
 /// latitude: see the documentation of its contender.
 const fn origin() -> Geodetic {
     Geodetic::from_degrees(45.0, 10.0, 100.0)
-}
-
-/// A smooth change of a number, by half a wave of a cosine.
-struct Ramp {
-    from: f64,
-    length: f64,
-    by: f64,
-}
-
-impl Ramp {
-    /// How much of the change is done at `time`, and how fast it goes on then.
-    fn at(&self, time: f64) -> (f64, f64) {
-        let done = (time - self.from) / self.length;
-        if done <= 0.0 {
-            return (0.0, 0.0);
-        }
-        if done >= 1.0 {
-            return (self.by, 0.0);
-        }
-        let (sin, cos) = (PI * done).sin_cos();
-        (self.by * (1.0 - cos) / 2.0, self.by * PI / self.length * sin / 2.0)
-    }
-}
-
-/// How long the car stands before it sets off, in seconds.
-const FIRST_STOP: f64 = 12.0;
-/// The time from one start to the next, in seconds. An outage begins every 180 s, and this makes each
-/// begin at another place in a block: standing, in a straight or near a turn.
-const BLOCK: f64 = 67.0;
-/// The changes of the speed in a block, in m/s: up to 13, down to 6 for the turn, up to 10, and to a stop.
-const SPEED: [Ramp; 4] = [
-    Ramp {
-        from: 0.0,
-        length: 8.0,
-        by: 13.0,
-    },
-    Ramp {
-        from: 18.0,
-        length: 5.0,
-        by: -7.0,
-    },
-    Ramp {
-        from: 29.0,
-        length: 4.0,
-        by: 4.0,
-    },
-    Ramp {
-        from: 39.0,
-        length: 3.0,
-        by: -10.0,
-    },
-];
-/// The turn at the corner of a block, in rad.
-const TURN: Ramp = Ramp {
-    from: 24.0,
-    length: 4.5,
-    by: FRAC_PI_2,
-};
-/// The direction in which it sets off, in rad from north.
-const FIRST_COURSE: f64 = 0.7;
-
-/// How the car goes at one time.
-struct Going {
-    /// In m/s.
-    speed: f64,
-    /// Along the road, in m/s^2.
-    acceleration: f64,
-    /// In rad from north towards east.
-    course: f64,
-    /// In rad/s.
-    turning: f64,
-}
-
-impl Going {
-    /// How it goes `seconds` after the beginning of the drive.
-    fn at(seconds: f64) -> Self {
-        let since = seconds - FIRST_STOP;
-        let block = (since / BLOCK).floor().max(0.0);
-        let time = since - block * BLOCK;
-        let changes = SPEED.map(|ramp| ramp.at(time));
-        let (turned, turning) = TURN.at(time);
-        // Right, right, left, left: the turns before this block, and the direction of the one in it.
-        let (before, direction) = [(0.0, 1.0), (1.0, 1.0), (2.0, -1.0), (1.0, -1.0)][block as usize % 4];
-        Self {
-            speed: changes.iter().map(|(speed, _)| speed).sum(),
-            acceleration: changes.iter().map(|(_, rate)| rate).sum(),
-            course: FIRST_COURSE + before * FRAC_PI_2 + direction * turned,
-            turning: direction * turning,
-        }
-    }
-
-    /// Its velocity towards north and east.
-    fn velocity(&self) -> Vector2<f64> {
-        let (sin, cos) = self.course.sin_cos();
-        Vector2::new(cos, sin) * self.speed
-    }
-}
-
-/// How far the car goes from one time to another, by Simpson's rule: both must be close.
-fn travelled(from: f64, to: f64) -> Vector2<f64> {
-    let velocity = |time| Going::at(time).velocity();
-    (velocity(from) + velocity(f64::midpoint(from, to)) * 4.0 + velocity(to)) * ((to - from) / 6.0)
-}
-
-/// Through a city, block by block: from a stop up to speed, round a corner, on, and to a stop at a light.
-/// The corners go right, right, left, left. It is the "city" on which the adapters were tried.
-#[derive(Clone, Debug)]
-pub struct City {
-    /// Where it is every [`City::STEP`] seconds, in metres north and east of the start.
-    places: Arc<[Vector2<f64>]>,
-}
-
-impl City {
-    const STEP: f64 = 0.01;
-
-    /// A drive that lasts `seconds`.
-    pub fn new(seconds: u64) -> Self {
-        let steps = (seconds as f64 / Self::STEP).round() as u32;
-        let mut place = Vector2::zeros();
-        let mut places = vec![place];
-        for step in 0..steps {
-            let from = f64::from(step) * Self::STEP;
-            place += travelled(from, from + Self::STEP);
-            places.push(place);
-        }
-        Self { places: places.into() }
-    }
-}
-
-impl Trajectory for City {
-    fn at(&self, seconds: f64) -> LocalMotion {
-        let step = ((seconds / Self::STEP) as usize).min(self.places.len() - 1);
-        let place = self.places[step] + travelled(step as f64 * Self::STEP, seconds);
-        let going = Going::at(seconds);
-        let velocity = going.velocity();
-        let (sin, cos) = going.course.sin_cos();
-        let acceleration =
-            Vector2::new(cos, sin) * going.acceleration + Vector2::new(-velocity.y, velocity.x) * going.turning;
-        let level = |vector: Vector2<f64>| Vec3::new(vector.x, vector.y, 0.0);
-        LocalMotion {
-            position: level(place),
-            velocity: level(velocity),
-            acceleration: level(acceleration),
-            euler: Vector3::new(0.0, 0.0, going.course),
-            euler_rate: Vector3::new(0.0, 0.0, going.turning),
-        }
-    }
 }
 
 /// The part of the errors that `strapdown-physics` does not simulate: that of the start, and the lasting one
@@ -357,13 +209,13 @@ fn draws(rng: &mut ChaCha12Rng, deviations: [f64; 3]) -> Vector3<f64> {
 
 /// One drive through the [`City`]: the truth, and what a phone would record of it.
 #[derive(Debug)]
-pub struct Drive {
+pub struct SimulatedDrive {
     motion: PrescribedMotion<City>,
     start: StartState,
     events: Vec<SensorEvent>,
 }
 
-impl Drive {
+impl SimulatedDrive {
     /// A drive of `seconds` with the errors that `seed` gives.
     pub fn new(seconds: u64, seed: u64) -> Self {
         let motion = PrescribedMotion::new(origin(), City::new(seconds));
@@ -445,7 +297,7 @@ pub fn simulate(
     // Of each drive, the outcomes of every run in the order of the fields and, in each, of the contenders.
     let of_drives = in_parallel(&seeds, threads, |seed| {
         let folder = folder.join(format!("drive-{seed}"));
-        let outcomes = run_drive(contenders, settings, &Drive::new(seconds, *seed), &folder);
+        let outcomes = run_drive(contenders, settings, &SimulatedDrive::new(seconds, *seed), &folder);
         // The logs are large, and the next drive needs the space.
         let removed = fs::remove_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()));
         outcomes.and_then(|outcomes| removed.map(|()| outcomes))
@@ -481,7 +333,7 @@ pub fn simulate(
 fn run_drive(
     contenders: &[Contender],
     settings: &[Settings],
-    drive: &Drive,
+    drive: &SimulatedDrive,
     folder: &Path,
 ) -> Result<Vec<(Outcome, Outcome)>, String> {
     fs::create_dir_all(folder).map_err(|error| format!("{}: {error}", folder.display()))?;
@@ -501,24 +353,6 @@ fn run_drive(
     Ok(outcomes)
 }
 
-/// What the drives are, for the results page.
-pub fn description() -> String {
-    format!(
-        "{DRIVES} drives of {} minutes through the same simulated city, with stops, straights and right-angled turns, up \
-         to 13 m/s, each with other errors. The IMU and the receiver are like a phone's. The error of a fix along north \
-         and along east has two parts: one of {} m that lasts for some {} s, and one of {} m that is new at each fix. \
-         `benchmarks/src/simulation.rs` says where each number is from, and which are assumptions. Here the truth is \
-         known. The errors are distances from it at the times of the withheld fixes, and one column has the distances \
-         from those fixes, which is how the recordings are scored. Each number is the median over the drives. The \
-         brackets have the lowest and the highest of the medians of single drives. The noise settings are the same as \
-         above: none was tuned on these drives.",
-        SECONDS / 60,
-        LASTING[0],
-        LASTS,
-        WHITE[0]
-    )
-}
-
 /// How every contender did on the simulated drives, under one schedule and with one kind of noise settings.
 #[derive(Clone, Debug)]
 pub struct Simulated {
@@ -530,59 +364,10 @@ pub struct Simulated {
 
 #[cfg(test)]
 mod tests {
-    use strapdown_physics::Trajectory;
-
     use super::*;
 
-    #[test]
-    fn the_drive_is_what_its_derivatives_say() {
-        const H: f64 = 1e-4;
-        let city = City::new(300);
-        // In a stop, in each change of speed, in a turn each way, at a change of the table, and far on.
-        for time in [5.0, 15.3, 31.2, 38.1, 43.7, 52.6, 60.0, 172.57, 239.123, 290.0] {
-            let (before, now, after) = (city.at(time - H), city.at(time), city.at(time + H));
-            let velocity = (after.position - before.position) / (2.0 * H);
-            assert!((velocity - now.velocity).norm() < 1e-6, "velocity at {time} s");
-            let acceleration = (after.velocity - before.velocity) / (2.0 * H);
-            assert!(
-                (acceleration - now.acceleration).norm() < 1e-6,
-                "acceleration at {time} s"
-            );
-            let turning = (after.euler - before.euler) / (2.0 * H);
-            assert!((turning - now.euler_rate).norm() < 1e-6, "yaw rate at {time} s");
-        }
-    }
-
-    #[test]
-    fn the_drive_stops_goes_straight_and_turns_right_twice_then_left_twice() {
-        let city = City::new(400);
-        let speed = |time| city.at(time).velocity.norm();
-        let course = |time: f64| (city.at(time).euler.z - FIRST_COURSE) / FRAC_PI_2;
-        for block in 0..5 {
-            let begins = FIRST_STOP + BLOCK * f64::from(block);
-            assert!(
-                speed(begins).abs() < 1e-12 && speed(begins + 60.0).abs() < 1e-12,
-                "block {block}"
-            );
-            assert!((speed(begins + 12.0) - 13.0).abs() < 1e-12, "block {block}");
-            assert!((speed(begins + 26.0) - 6.0).abs() < 1e-12, "block {block}");
-            // It goes where it looks.
-            let motion = city.at(begins + 25.0);
-            let across =
-                motion.velocity.raw().y * motion.euler.z.cos() - motion.velocity.raw().x * motion.euler.z.sin();
-            assert!(across.abs() < 1e-12, "block {block}");
-        }
-        let courses = [0.0, 1.0, 2.0, 1.0, 0.0, 1.0];
-        for (block, quarter_turns) in (0..).zip(courses) {
-            let begins = FIRST_STOP + BLOCK * f64::from(block);
-            assert!((course(begins) - quarter_turns).abs() < 1e-12, "block {block}");
-            // The one before ends as this one begins.
-            assert!((course(begins - 1.0) - quarter_turns).abs() < 1e-12, "block {block}");
-        }
-    }
-
     /// The errors of the fixes of a drive, along north, east and down.
-    fn errors_of_fixes(drive: &Drive) -> Vec<Vector3<f64>> {
+    fn errors_of_fixes(drive: &SimulatedDrive) -> Vec<Vector3<f64>> {
         let fixes = drive.events.iter().filter_map(|event| match event.sample {
             SensorSample::Gnss(fix) => Some((event.measured_at, fix)),
             _ => None,
@@ -600,7 +385,9 @@ mod tests {
 
     #[test]
     fn the_errors_of_the_fixes_are_as_large_as_stated_and_last() {
-        let drives: Vec<Vec<Vector3<f64>>> = (0..40).map(|seed| errors_of_fixes(&Drive::new(600, seed))).collect();
+        let drives: Vec<Vec<Vector3<f64>>> = (0..40)
+            .map(|seed| errors_of_fixes(&SimulatedDrive::new(600, seed)))
+            .collect();
         let horizontal = || {
             drives
                 .iter()
@@ -627,7 +414,7 @@ mod tests {
 
     #[test]
     fn a_fix_is_like_a_phones_and_states_all_of_its_error() {
-        let drive = Drive::new(30, 1);
+        let drive = SimulatedDrive::new(30, 1);
         let Some(SensorSample::Gnss(fix)) = drive
             .events
             .iter()
@@ -648,7 +435,7 @@ mod tests {
     fn a_start_is_off_by_about_what_the_constants_say() {
         let starts: Vec<(f64, f64)> = (0..200)
             .map(|seed| {
-                let drive = Drive::new(1, seed);
+                let drive = SimulatedDrive::new(1, seed);
                 let to_ned = origin().ned_to_ecef().inverse();
                 let truth = to_ned * drive.motion.truth(Micros(0)).attitude;
                 let error = (to_ned * drive.start.attitude) * truth.inverse();

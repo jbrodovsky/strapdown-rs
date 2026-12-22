@@ -9,7 +9,7 @@ use crate::comparison::{Better, Count, Duel, Field, Noise, Outcome, RIVALS, STRA
 use crate::contenders::{Contender, Tuning};
 use crate::harness::SCHEDULES;
 use crate::recordings::{Recording, Split, Use};
-use crate::simulation::{self, Simulated};
+use crate::simulation::{DRIVES, LASTING, LASTS, SECONDS, Simulated, WHITE};
 use crate::tune::{SAMPLES, Search};
 
 /// The comment before the tables.
@@ -273,7 +273,7 @@ impl Results<'_> {
     }
 
     fn simulated_drives(&self) -> String {
-        let mut text = format!("### Simulated drives\n\n{}\n", simulation::description());
+        let mut text = format!("### Simulated drives\n\n{}\n", description_of_drives());
         let headings = [
             "Filter",
             "Noise",
@@ -453,6 +453,24 @@ impl Results<'_> {
             table(2.., &headings, self.split.recordings.iter().map(row))
         )
     }
+}
+
+/// What the drives are, for the results page.
+fn description_of_drives() -> String {
+    format!(
+        "{DRIVES} drives of {} minutes through the same simulated city, with stops, straights and right-angled turns, up \
+         to 13 m/s, each with other errors. The IMU and the receiver are like a phone's. The error of a fix along north \
+         and along east has two parts: one of {} m that lasts for some {} s, and one of {} m that is new at each fix. \
+         `benchmarks/src/simulation.rs` says where each number is from, and which are assumptions. Here the truth is \
+         known. The errors are distances from it at the times of the withheld fixes, and one column has the distances \
+         from those fixes, which is how the recordings are scored. Each number is the median over the drives. The \
+         brackets have the lowest and the highest of the medians of single drives. The noise settings are the same as \
+         above: none was tuned on these drives.",
+        SECONDS / 60,
+        LASTING[0],
+        LASTS,
+        WHITE[0]
+    )
 }
 
 /// The five numbers of `tuning` as text.
