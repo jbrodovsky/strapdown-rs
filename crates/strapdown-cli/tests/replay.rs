@@ -516,13 +516,14 @@ fn fixes_that_still_wait_at_the_end_count_as_unused() {
         let Summary {
             segments,
             accepted,
+            forced,
             rejected,
             unused,
             ..
         } = *summary;
         // Positions and velocities count one each: 2 fused, 2 too late, and 2 and 1 left waiting.
         assert_eq!((summary.name.as_str(), segments), (name, 2));
-        assert_eq!((accepted, rejected, unused), (2, 0, 5));
+        assert_eq!((accepted, forced, rejected, unused), (2, 0, 0, 5));
         let outcomes: Vec<_> = reports(&output, name).iter().map(|report| report.outcome).collect();
         assert_eq!(
             outcomes,
@@ -1261,6 +1262,7 @@ fn the_summary_table_has_a_row_for_each_estimator() {
         name: name.to_owned(),
         segments: 3,
         accepted: 12_345,
+        forced: 42,
         rejected: 0,
         unused: 7,
         position_nis,
@@ -1270,7 +1272,7 @@ fn the_summary_table_has_a_row_for_each_estimator() {
     let lines: Vec<_> = table.lines().collect();
     assert_eq!(lines.len(), 3, "{table}");
     let cells: Vec<_> = lines[1].split_whitespace().collect();
-    assert_eq!(cells, ["ekf", "3", "12345", "0", "7", "0.988", "-"]);
+    assert_eq!(cells, ["ekf", "3", "12345", "42", "0", "7", "0.988", "-"]);
     assert!(lines[2].starts_with("a longer name"));
     // The columns line up.
     assert!(lines.iter().all(|line| line.len() == lines[0].len()), "{table}");

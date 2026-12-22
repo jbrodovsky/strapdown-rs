@@ -106,7 +106,8 @@ fn measure() -> Numbers {
         let mut add = |number: &str, rule, value| {
             numbers.insert(format!("{}/every_fix/{number}", summary.name), (rule, value));
         };
-        add("measurements", Rule::Same, summary.accepted as f64);
+        let fused = summary.accepted.saturating_add(summary.forced);
+        add("measurements", Rule::Same, fused as f64);
         add("position_nis", Rule::NearOne, summary.position_nis);
         add("velocity_nis", Rule::NearOne, summary.velocity_nis);
     }

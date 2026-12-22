@@ -9,11 +9,13 @@
 //! positions are rejected, the variance of the position and its correlations grow, and a velocity
 //! that is accepted then throws the position far off. With inflation as its only way back, the
 //! filter is lost. Forcing the fifth failure in a row ends that.
+//!
+//! It is the gate that loses the run: without one, the same filter runs this drive with a worst error
+//! of 18 m and a median of 4 m. The default gate, though it keeps the run, is still worse here than
+//! none.
 
 // Says that the helpers are test code too, so that Clippy lets them unwrap.
 #![cfg(test)]
-
-use std::num::NonZeroU32;
 
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::Ekf;
@@ -44,6 +46,10 @@ const WORST: f64 = 200.0;
 /// The largest median error allowed with the default gate, in metres: 5 times the receiver's true
 /// standard deviation along north.
 const MEDIAN: f64 = 20.0;
+/// The largest error and the largest median error allowed without a gate, in metres: about twice
+/// what they are.
+const WORST_WITHOUT_A_GATE: f64 = 40.0;
+const MEDIAN_WITHOUT_A_GATE: f64 = 8.0;
 
 /// A calm drive: north at 15 m/s, weaving gently.
 const DRIVE: Weave = Weave {
@@ -118,20 +124,16 @@ fn as_reported(fix: GnssFix) -> GnssFix {
     }
 }
 
-/// The errors of the position after each fix of the drive, in metres, and how many measurements
-/// were forced. It stops if the filter fails, as a replay would.
-fn drive(forced_after: Option<NonZeroU32>) -> (Vec<f64>, usize) {
+/// The errors of the position after each fix of the drive with `gate`, in metres, and how many
+/// measurements were forced. It stops if the filter fails, as a replay would.
+fn drive(gate: Option<GateConfig>) -> (Vec<f64>, usize) {
     let motion = PrescribedMotion::new(origin(), DRIVE);
     let gnss = Some(gnss_errors());
     let mut sensors = SimulatedSensors::new(motion, imu_errors(), IMU_INTERVAL, gnss, DURATION, SEED).unwrap();
     let start = start(&sensors.truth());
     let imu = imu_errors();
-    let gate = GateConfig {
-        forced_after,
-        ..GateConfig::default()
-    };
     let config = InsConfig {
-        gate: Some(gate),
+        gate,
         ..InsConfig::new(InsNoise {
             accel: TOLD_ACCEL_NOISE,
             gyro: imu.gyro_noise,
@@ -179,18 +181,30 @@ fn median(errors: &[f64]) -> f64 {
 
 #[test]
 fn inflation_alone_can_lose_a_run_and_the_default_gate_does_not() {
-    let (errors, forced) = drive(None);
+    let inflation_alone = GateConfig {
+        forced_after: None,
+        ..GateConfig::default()
+    };
+    let (errors, forced) = drive(Some(inflation_alone));
     assert_eq!(forced, 0);
     assert!(largest(&errors) > LOST, "not lost: {} m at worst", largest(&errors));
 
-    let (errors, forced) = drive(GateConfig::default().forced_after);
-    let (worst, median) = (largest(&errors), median(&errors));
-    println!("default: {worst} m at worst, median {median} m, {forced} forced");
-    // It ran to the end: a fix a second from 1.004 s.
-    assert_eq!(errors.len(), 899);
+    let (without, _) = drive(None);
+    let (errors, forced) = drive(Some(GateConfig::default()));
+    let (worst, typical) = (largest(&errors), median(&errors));
+    let (worst_without, typical_without) = (largest(&without), median(&without));
+    println!("default: {worst} m at worst, median {typical} m, {forced} forced");
+    println!("no gate: {worst_without} m at worst, median {typical_without} m");
+    // Both ran to the end: a fix a second from 1.004 s.
+    assert_eq!((errors.len(), without.len()), (899, 899));
     assert!(forced > 0);
     assert!(
-        worst < WORST && median < MEDIAN,
-        "{worst} m at worst, median {median} m"
+        worst < WORST && typical < MEDIAN,
+        "{worst} m at worst, median {typical} m"
     );
+    assert!(
+        worst_without < WORST_WITHOUT_A_GATE && typical_without < MEDIAN_WITHOUT_A_GATE,
+        "without a gate: {worst_without} m at worst, median {typical_without} m"
+    );
+    assert!(worst_without < worst && typical_without < typical);
 }

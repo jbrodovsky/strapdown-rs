@@ -408,6 +408,12 @@ mod tests {
         for value in ["-1", "2.5", "\"5\""] {
             let keys = format!("kind = \"ekf\"\ngate_forced_after = {value}");
             let refusal = toml::from_str::<EstimatorConfig>(&keys).unwrap_err();
+            // The value is what is wrong, not the syntax or the key.
+            let message = refusal.message();
+            assert!(
+                message.starts_with("invalid ") && message.ends_with("expected u32"),
+                "{message}"
+            );
             assert!(refusal.to_string().contains("gate_forced_after"), "{refusal}");
         }
         let without_a_gate: EstimatorConfig =
