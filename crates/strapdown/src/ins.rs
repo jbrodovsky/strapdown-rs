@@ -438,8 +438,8 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     /// - [`NavError::NonFinite`] if the event holds a NaN or an infinity.
     /// - [`NavError::TimeMismatch`] if IMU data or a gap do not follow on from what came before.
     ///   It gives the stamp that was needed and the one that was found.
-    /// - [`NavError::Invalid`] if an IMU interval or a gap is empty, or if a variance of a fix is
-    ///   not positive.
+    /// - [`NavError::Invalid`] if an IMU interval or a gap is empty, or if a covariance of a fix is not
+    ///   symmetric, within rounding, and positive definite.
     /// - [`NavError::NearEarthCentre`] if a fix is within 1 km of the Earth's centre.
     ///
     /// [`NavError::Filter`] means that a step of the filter failed:
@@ -507,9 +507,10 @@ mod tests {
     use estimate::gaussian::{Ekf, Gaussian, GaussianReport, Ukf};
     use estimate::manifold::Manifold;
     use estimate::model::{MeasurementModel, ProcessModel};
-    use nalgebra::{Const, Matrix2, Matrix3, RealField, SMatrix, UnitQuaternion, Vector2, Vector3};
+    use nalgebra::{Const, Matrix2, Matrix3, RealField, Rotation3, SMatrix, UnitQuaternion, Vector2, Vector3};
 
     use super::{GateConfig, Ins, InsConfig};
+    use crate::state::narrow;
     use crate::{
         Body, Coast, EcefPoint, Estimator, FixVelocity, Geodetic, GnssFix, GroundVelocityModel, ImuIncrement,
         InsFilter, InsNoise, MeasurementKind, MeasurementReport, Micros, Motion, NavError, NavSolution, NavState15,
@@ -1117,6 +1118,80 @@ mod tests {
         assert_eq!((reports, result), (Vec::new(), Err(NavError::NearEarthCentre)));
         assert_eq!(snapshot(&ins), before);
         assert_eq!(handle_all(&mut ins, &[imu(20_000)]), []);
+    }
+
+    /// `covariance` as that of a position, a full velocity and, without its last axis, a ground
+    /// velocity.
+    fn fixes_with_covariance(covariance: Matrix3<f64>) -> [GnssFix; 3] {
+        let with_velocity = |velocity| GnssFix { velocity, ..fix(0.0) };
+        [
+            GnssFix {
+                position_covariance: covariance,
+                ..fix(0.0)
+            },
+            with_velocity(FixVelocity::Full {
+                velocity: Vec3::zeros(),
+                covariance,
+            }),
+            with_velocity(FixVelocity::Ground {
+                north_east: Vector2::zeros(),
+                covariance: covariance.fixed_view::<2, 2>(0, 0).into_owned(),
+            }),
+        ]
+    }
+
+    #[test]
+    fn a_covariance_that_none_can_be_is_refused() {
+        let mut ins = ins_with(config());
+        handle_all(&mut ins, &[imu(10_000)]);
+        let north_and_east = |first, second| Matrix3::new(1.0, first, 0.0, second, 1.0, 0.0, 0.0, 0.0, 1.0);
+        for covariance in [
+            // More correlated than two numbers can be, or exactly the same number twice.
+            north_and_east(1.2, 1.2),
+            north_and_east(-1.2, -1.2),
+            north_and_east(1.0, 1.0),
+            // Not symmetric. A filter that reads one half would not notice.
+            north_and_east(0.5, 0.0),
+            north_and_east(0.0, 0.5),
+            north_and_east(0.5, 0.5001),
+            // The same in small units.
+            north_and_east(1.2, 1.2) * 1e-12,
+            north_and_east(0.5, 0.0) * 1e-12,
+        ] {
+            for fix in fixes_with_covariance(covariance) {
+                assert_refused(
+                    &mut ins,
+                    &event(10_000, SensorSample::Gnss(fix)),
+                    NavError::Invalid {
+                        what: "gnss covariance",
+                    },
+                );
+            }
+        }
+    }
+
+    /// One that was turned between axes is symmetric only within rounding.
+    #[test]
+    fn a_covariance_may_be_correlated_and_rounded() {
+        let turn = *Rotation3::from_euler_angles(0.3, -0.7, 1.9).matrix();
+        for variances in [
+            Vector3::new(1.0, 2.0, 900.0),
+            Vector3::new(0.25, 1e4, 1.0),
+            Vector3::new(1e-12, 2e-12, 3e-12),
+        ] {
+            let covariance = turn * Matrix3::from_diagonal(&variances) * turn.transpose();
+            assert_ne!(covariance, covariance.transpose(), "nothing was rounded");
+            // As from a receiver that reports in single precision.
+            let single = covariance.map(|value| f64::from(narrow::<f32>(value)));
+            for covariance in [covariance, single] {
+                for fix in fixes_with_covariance(covariance) {
+                    let mut ins = ins_with(config());
+                    handle_all(&mut ins, &[imu(10_000)]);
+                    let (_, result) = try_handle(&mut ins, &event(10_000, SensorSample::Gnss(fix)));
+                    assert_eq!(result, Ok(()), "{covariance}");
+                }
+            }
+        }
     }
 
     /// Checks that `ins` refuses `event` with `error`, and that nothing changes.
