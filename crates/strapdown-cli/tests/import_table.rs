@@ -48,8 +48,8 @@ const COLUMNS: [&str; 23] = [
 /// The cells that say where a row's fix is.
 const PLACE: [&str; 3] = ["latitude", "longitude", "altitude"];
 
-/// `microseconds` after the start of 2025, as the tables write a time: without a fraction when it is
-/// a whole second.
+/// `microseconds` after the start of 2025, less than a day, as the tables write a time: without a
+/// fraction when it is a whole second.
 fn time_cell(microseconds: u64) -> String {
     let (seconds, fraction) = (microseconds / 1_000_000, microseconds % 1_000_000);
     let fraction = if fraction == 0 {
@@ -57,7 +57,8 @@ fn time_cell(microseconds: u64) -> String {
     } else {
         format!(".{fraction:06}")
     };
-    format!("2025-01-01 00:{:02}:{:02}{fraction}+00:00", seconds / 60, seconds % 60)
+    let (hours, minutes) = (seconds / 3600, seconds / 60 % 60);
+    format!("2025-01-01 {hours:02}:{minutes:02}:{:02}{fraction}+00:00", seconds % 60)
 }
 
 /// A table: for each row, the cells in the order of [`COLUMNS`].
@@ -505,9 +506,10 @@ fn times_with_and_without_a_fraction_mix() {
     check_increments(&runs[0], 500_000);
 }
 
+/// A few rows out of order cost only themselves.
 #[test]
 fn a_row_out_of_order_is_skipped() {
-    let table = Table::still(8, 1_000_000).numbered();
+    let table = Table::still(300, 1_000_000).numbered();
     let (reference, expected) = import("order_reference", &table, start_stamps(0.0));
     let mut shuffled = table.clone();
     // A row that repeats a stamp, and one from the past, each with numbers that would show.
@@ -524,6 +526,92 @@ fn a_row_out_of_order_is_skipped() {
     };
     assert_eq!(summary, skipped);
     assert_eq!(runs[0].events, expected[0].events);
+}
+
+/// One stamp that is too far ahead would cost every row up to its time.
+#[test]
+fn a_stamp_far_ahead_is_refused() {
+    const HOUR: u64 = 3600;
+    // Rows 1 s apart. The header is line 1, so row 0 is on line 2.
+    let with_ahead = |rows: std::ops::Range<u64>| {
+        let mut table = Table::still(300, 1_000_000);
+        for row in rows {
+            table.set(
+                usize::try_from(row).unwrap(),
+                "time",
+                &time_cell((row + HOUR) * 1_000_000),
+            );
+        }
+        table
+    };
+    let mut also_out_of_order = with_ahead(150..151);
+    also_out_of_order.rows.swap(20, 21);
+    for (name, table, line, lost) in [
+        ("ahead_in_the_middle", with_ahead(150..151), 152, 149),
+        ("ahead_at_the_start", with_ahead(0..1), 2, 299),
+        ("several_ahead", with_ahead(150..155), 152, 145),
+        ("ahead_after_a_swap", also_out_of_order, 152, 150),
+    ] {
+        let message = import_error(name, &table);
+        let expected = [
+            format!("table.csv: line {line}: time jumps ahead"),
+            format!("{lost} of its 300 rows"),
+            "correct".to_owned(),
+        ];
+        for part in expected {
+            assert!(message.contains(&part), "{name}: no `{part}` in: {message}");
+        }
+    }
+}
+
+/// Where no stamp is ahead, the first row that would be skipped shows what is wrong.
+#[test]
+fn rows_that_go_back_or_share_a_stamp_are_refused() {
+    let mut set_back = Table::still(300, 1_000_000);
+    for row in 100..300_u64 {
+        let time = time_cell((row - 90) * 1_000_000);
+        set_back.set(usize::try_from(row).unwrap(), "time", &time);
+    }
+    // Ten rows a second, whose stamps leave the fraction out.
+    let mut whole_seconds = Table::still(300, 100_000);
+    for row in 0..300_u64 {
+        let time = time_cell(row / 10 * 1_000_000);
+        whole_seconds.set(usize::try_from(row).unwrap(), "time", &time);
+    }
+    for (name, table, line, lost) in [
+        // Rows 100 to 189 are at 10 to 99 s, which have been.
+        ("set_back", set_back, 102, 90),
+        ("whole_seconds", whole_seconds, 3, 270),
+    ] {
+        let message = import_error(name, &table);
+        let expected = [
+            format!("table.csv: line {line}: this row is not later"),
+            format!("{lost} of its 300 rows"),
+        ];
+        for part in expected {
+            assert!(message.contains(&part), "{name}: no `{part}` in: {message}");
+        }
+    }
+}
+
+/// The limit is 1 % of the rows, those that are skipped included.
+#[test]
+fn up_to_one_row_in_a_hundred_may_be_skipped() {
+    let with_repeated = |repeated: usize| {
+        let mut table = Table::still(200 - u64::try_from(repeated).unwrap(), 1_000_000);
+        for row in 1..=repeated {
+            table.rows.insert(row * 20, table.rows[row * 20 - 1].clone());
+        }
+        assert_eq!(table.rows.len(), 200);
+        table
+    };
+    let (summary, _) = import("one_percent", &with_repeated(2), start_stamps(0.0));
+    assert_eq!((summary.skipped_samples, summary.imu_samples), (2, 198));
+    let message = import_error("over_one_percent", &with_repeated(3));
+    assert!(
+        message.contains("line 22") && message.contains("3 of its 200 rows"),
+        "{message}"
+    );
 }
 
 /// A row's orientation is an average over its interval, so it counts as measured at its middle. The

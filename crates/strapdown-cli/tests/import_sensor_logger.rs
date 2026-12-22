@@ -1099,6 +1099,65 @@ fn a_row_out_of_order_is_skipped() {
     assert_eq!(summary, skipped);
 }
 
+/// The rows of one sensor in a recording.
+type Rows = fn(&mut Recording) -> &mut Table;
+
+/// Every file whose rows are skipped if they are out of order, with the recording of a phone that
+/// writes it.
+fn files_in_order() -> [(&'static str, Recording, Rows); 4] {
+    [
+        ("Gyroscope.csv", android(), |recording| &mut recording.gyroscope),
+        ("TotalAcceleration.csv", android(), |recording| {
+            recording.total.as_mut().unwrap()
+        }),
+        ("Accelerometer.csv", iphone(), |recording| {
+            recording.accelerometer.as_mut().unwrap()
+        }),
+        ("Gravity.csv", iphone(), |recording| recording.gravity.as_mut().unwrap()),
+    ]
+}
+
+/// One stamp that is too far ahead would cost every row up to its time.
+#[test]
+fn a_stamp_an_hour_ahead_is_refused() {
+    const HOUR: i64 = 3_600_000_000_000;
+    for (file, mut recording, rows) in files_in_order() {
+        let table = rows(&mut recording);
+        let (row, count) = (5000, table.rows.len());
+        let stamp: i64 = table.rows[row][0].parse().unwrap();
+        table.set(row, "time", &(stamp + HOUR));
+        let message = import_error(&format!("ahead_{file}"), &recording);
+        // The header is line 1, so row 0 is on line 2.
+        let expected = [
+            format!("{file}: line 5002: time jumps ahead"),
+            format!("{} of its {count} rows", count - row - 1),
+        ];
+        for part in expected {
+            assert!(message.contains(&part), "no `{part}` in: {message}");
+        }
+    }
+}
+
+/// Stamps in milliseconds, 10 apart, are taken for nanoseconds and fall into the same microseconds.
+#[test]
+fn stamps_in_milliseconds_are_refused() {
+    for (file, mut recording, rows) in files_in_order() {
+        let table = rows(&mut recording);
+        for row in 0..table.rows.len() {
+            let stamp: i64 = table.rows[row][0].parse().unwrap();
+            table.set(row, "time", &(stamp / 1_000_000));
+        }
+        let message = import_error(&format!("milliseconds_{file}"), &recording);
+        let expected = [
+            format!("{file}: line 3: this row is not later"),
+            "nanoseconds".to_owned(),
+        ];
+        for part in expected {
+            assert!(message.contains(&part), "no `{part}` in: {message}");
+        }
+    }
+}
+
 /// Two stamps can differ and still be the same microsecond, which leaves no interval between them.
 #[test]
 fn times_are_rounded_to_microseconds() {

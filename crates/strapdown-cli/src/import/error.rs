@@ -78,6 +78,40 @@ pub enum ImportError {
         /// The line, counted from 1.
         line: u64,
     },
+    /// A stamp is too far ahead, and more than 1 % of the file's rows would be skipped for it, because
+    /// they are not later.
+    #[error(
+        "{}: line {line}: time jumps ahead here, and {skipped} of its {rows} rows would be lost because they are not \
+         later than one before them; correct the stamps that are ahead, or remove their rows, and import it again",
+        path.display()
+    )]
+    TimeJumpsAhead {
+        /// The file.
+        path: PathBuf,
+        /// The line of the jump that costs the most rows, counted from 1.
+        line: u64,
+        /// How many rows would be skipped.
+        skipped: usize,
+        /// How many rows the file has.
+        rows: usize,
+    },
+    /// More than 1 % of the file's rows would be skipped, because they go back in time or share a stamp.
+    #[error(
+        "{}: line {line}: this row is not later than the one before it, and {skipped} of its {rows} rows would be \
+         lost for that reason; put them in the order of time, each with a stamp of its own, and import it again (the \
+         stamps of raw Sensor Logger files are in nanoseconds)",
+        path.display()
+    )]
+    NotInOrder {
+        /// The file.
+        path: PathBuf,
+        /// The line of the first row that would be skipped, counted from 1.
+        line: u64,
+        /// How many rows would be skipped.
+        skipped: usize,
+        /// How many rows the file has.
+        rows: usize,
+    },
     /// The fix offset is not a number of seconds that a fix can be from its stamp.
     #[error(
         "{}: a fix offset of {seconds} s cannot be used: it is in seconds, and at most {} either way",

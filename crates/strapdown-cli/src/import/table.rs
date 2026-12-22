@@ -9,6 +9,7 @@ use strapdown::nalgebra::{Quaternion, UnitQuaternion};
 use strapdown::{Body, ImuIncrement, Ned, Rot, Vec3};
 
 use super::csv_file::{EastNorthUp, FIX_COLUMNS, Row, east_north_up_to_ned, in_order, rows};
+use super::order::TimeOrder;
 use super::{
     FixReport, ImportError, ImportSummary, ImuPiece, Recording, Timed, force_is_reversed, micros,
     offset_in_microseconds, write_runs,
@@ -107,8 +108,8 @@ struct Interval {
 /// the middle of its interval, and its fix at its stamp plus
 /// [`fix_offset`](TableOptions::fix_offset). Times are whole microseconds.
 ///
-/// A row that is not later than the row before it is skipped and counted. A row has no fix if its
-/// latitude, longitude or altitude is blank or not finite, and no dropped fix is counted for it. See
+/// A row that is not later than the row before it is skipped and counted, and a table that would lose
+/// more than 1 % of its rows in this way is refused. A row has no fix if its latitude, longitude or altitude is blank or not finite, and no dropped fix is counted for it. See
 /// the [module](super) for the rules on fixes, runs and gaps.
 ///
 /// A table that was made by averaging the quaternions of the samples in each row, as v1's were, has a
@@ -128,7 +129,8 @@ struct Interval {
 ///
 /// Returns an [`ImportError`] that names the file if the fix offset is not within 10 s, if the file cannot
 /// be read, lacks a column or has fewer than two rows, if a cell of the time, the gyroscope or the
-/// accelerometer cannot be read, if no row has an orientation, if the force at the start is not about
+/// accelerometer cannot be read, if more than 1 % of the rows are not later than the row before them, if
+/// no row has an orientation, if the force at the start is not about
 /// that of gravity, if no fix can start a run, or if the log cannot be written.
 ///
 /// # Examples
@@ -205,7 +207,8 @@ pub fn table(csv: &Path, options: TableOptions, out: &mut LogWriter) -> Result<I
     })
 }
 
-/// The rows of the table at `path`, each later than the one before it, and how many rows were not.
+/// The rows of the table at `path`, each later than the one before it, and how many rows were not. It
+/// is an error if those are too many.
 fn read_rows(path: &Path) -> Result<(Vec<TableRow>, usize), ImportError> {
     let mut columns = [""; COLUMNS];
     let names = IMU_COLUMNS.into_iter().chain(ORIENTATION_COLUMNS).chain(FIX_COLUMNS);
@@ -213,20 +216,20 @@ fn read_rows(path: &Path) -> Result<(Vec<TableRow>, usize), ImportError> {
         *place = column;
     }
     let mut table: Vec<TableRow> = Vec::new();
-    let mut skipped: usize = 0;
+    let mut order = TimeOrder::new(path);
     let with_hint = |error| match error {
         ImportError::MissingColumn { path, column } => ImportError::MissingTableColumn { path, column },
         other => other,
     };
     for row in rows::<Timestamp, COLUMNS>(path, columns).map_err(with_hint)? {
-        let row = table_row(path, &row?)?;
-        if table.last().is_none_or(|last| last.stamp < row.stamp) {
+        let row = row?;
+        let line = row.line;
+        let row = table_row(path, &row)?;
+        if order.keeps(line, row.stamp) {
             table.push(row);
-        } else {
-            skipped = skipped.saturating_add(1);
         }
     }
-    Ok((table, skipped))
+    Ok((table, order.finish()?))
 }
 
 /// What the cells of a row say.

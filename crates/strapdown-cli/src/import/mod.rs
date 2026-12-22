@@ -23,11 +23,16 @@
 //!   is negated.
 //! - **Order:** events come in the order in which they became available, the IMU's first when two
 //!   come at once. A gap is available when the data resume.
+//! - **Rows out of order:** of the gyroscope and the accelerometer, or of a table, a row that is not
+//!   later than the one before it is skipped and counted. If that would cost more than 1 % of a file's
+//!   rows, the import is refused: one stamp that is too far ahead can cost most of a recording. So no
+//!   row may be out of order in a file of fewer than 100.
 //! - **Fix offset:** some receivers stamp their fixes late. An offset of at most 10 s either way, 0
 //!   by default, is added to the stamp of each fix before any of these rules.
 
 mod csv_file;
 mod error;
+mod order;
 mod output;
 mod sensor_logger;
 mod table;
