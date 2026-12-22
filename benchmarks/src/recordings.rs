@@ -220,8 +220,8 @@ mod tests {
         recordings.map(|recording| recording.name.as_str()).collect()
     }
 
-    /// The split was fixed before any error at a withheld fix was computed on the 22. A change here is a
-    /// change of the rules.
+    /// The split was fixed before any error of this version at a withheld fix was computed on the 22. A change
+    /// here is a change of the rules.
     #[test]
     fn five_recordings_are_tuned_on_and_the_other_22_are_scored() {
         let split = Split::new().unwrap();

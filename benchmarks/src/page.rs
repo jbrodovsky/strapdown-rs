@@ -17,6 +17,26 @@ pub const BEGIN: &str = "<!-- tables: begin. The program writes what is between 
 /// The comment after the tables.
 pub const END: &str = "<!-- tables: end -->";
 
+/// What was seen of the recordings before the split. The head of `recordings.toml` says the same.
+const SEEN_BEFORE_THE_SPLIT: &str = "\
+- strapdown's EKF had been run on all 28 recordings that are not empty, with every fix given to it. Its NIS and its \
+distance to each next fix were seen, and the NIS of its UKF, which is not compared here.
+- Four values of the uncertainty of the starting heading were tried on the 28: 0.3, 0.6, 1 and 1.5 rad. By its NIS, 1 \
+rad did no better than 0.3: over the first 5 minutes that of the velocity was no higher on only 13 of the 28. 1 rad is \
+used because it is the size of the heading errors measured over the recordings, those to score included. strapdown, \
+fusion-nav and EKF2+heading all get it.
+- The velocity NIS of the six iPhone recordings, five of them to score, was compared for two readings of the phone's \
+attitude. The one that is used gave the lower NIS on all six.
+- How late the fixes come was measured on the recordings, by how far their course lags behind the turns of the \
+gyroscope. The offsets of five of them, four to score, come from that.
+- No error of this version at a withheld fix was computed on any of the 22 before the final run. No rival had been run \
+on them.
+- The settings of strapdown that were chosen by such errors, which are its noise and its gate, were chosen on the \
+tuning recordings only.
+- The version of strapdown before this one, v1, was run on most of these recordings for the author's papers \
+(`papers/anom_combined`). Its errors at the recorded fixes were computed there, also with one fix a minute.
+";
+
 /// What a page is that does not exist yet.
 const EMPTY: &str = "# strapdown against other published filters\n\n";
 
@@ -533,15 +553,7 @@ impl Results<'_> {
              withholds nothing gives no number for any filter, so that recording is left out of it for all of them. \
              That happens to one that is short, or whose gaps start the filters again.\n\n\
              This is what was seen of them before some were set aside for tuning and the others for scoring:\n\n\
-             - strapdown's EKF had been run on all 28 recordings that are not empty, with every fix given to it. Its \
-             NIS and its distance to each next fix were seen, and four values of the uncertainty of the starting \
-             heading were tried on them.\n\
-             - The value that is used, 1 rad, is the size of the heading errors measured over the recordings, those to \
-             score included. strapdown, fusion-nav and EKF2+heading all get it.\n\
-             - No error at a withheld fix was computed on any of the 22 before the final run. No rival had been run on \
-             them at all.\n\
-             - The settings of strapdown that were chosen by such errors, which are its noise and its gate, were chosen \
-             on the tuning recordings only.\n\n{}",
+             {SEEN_BEFORE_THE_SPLIT}\n{}",
             table(2.., &headings, self.split.recordings.iter().map(row))
         )
     }
@@ -1188,18 +1200,27 @@ mod tests {
     fn the_page_says_what_was_seen_of_the_recordings_before_the_split() {
         let statements = [
             "strapdown's EKF had been run on all 28 recordings that are not empty, with every fix given to it",
-            "four values of the uncertainty of the starting heading were tried on them",
-            "1 rad, is the size of the heading errors measured over the recordings, those to score included",
+            "Its NIS and its distance to each next fix were seen, and the NIS of its UKF, which is not compared here",
+            "Four values of the uncertainty of the starting heading were tried on the 28: 0.3, 0.6, 1 and 1.5 rad",
+            "1 rad did no better than 0.3",
+            "no higher on only 13 of the 28",
+            "it is the size of the heading errors measured over the recordings, those to score included",
             "strapdown, fusion-nav and EKF2+heading all get it",
-            "No error at a withheld fix was computed on any of the 22 before the final run",
-            "No rival had been run on them at all",
+            "The velocity NIS of the six iPhone recordings, five of them to score, was compared for two readings of \
+            the phone's attitude",
+            "How late the fixes come was measured on the recordings",
+            "The offsets of five of them, four to score, come from that",
+            "No error of this version at a withheld fix was computed on any of the 22 before the final run",
+            "No rival had been run on them",
             "were chosen on the tuning recordings only",
+            "The version of strapdown before this one, v1, was run on most of these recordings for the author's papers",
+            "with one fix a minute",
         ];
         says(&SCENE.tables(), "The recordings", &statements);
         // The file that fixes the split says the same.
         let file = include_str!("../recordings.toml").replace("\n#", "");
         let file = file.split_whitespace().collect::<Vec<_>>().join(" ");
-        for statement in &statements[..3] {
+        for statement in statements {
             assert!(file.contains(statement), "{statement:?} is not in recordings.toml");
         }
     }
