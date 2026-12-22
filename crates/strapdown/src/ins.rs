@@ -122,6 +122,20 @@ impl<const E: usize> InsConfig<E> {
 /// The position of a fix is fused first, then its velocity if it has one, with one
 /// [`MeasurementReport`] each. [`SensorEvent::available_at`] is not used.
 ///
+/// # Standing still
+///
+/// **After standing still, the filter states too small an uncertainty of the heading.** At rest,
+/// nothing that it measures shows the heading. Yet the stated uncertainty shrinks if the start left the
+/// heading open, and grows too slowly if it was known. In simulation, an EKF and a UKF both did this:
+///
+/// | Uncertainty at the start | Time at rest | Stated after it | Real error (RMS) |
+/// |---|---|---|---|
+/// | 1 rad | 2 min | about 8 degrees | about 60 degrees |
+/// | 2 degrees | 10 min | under 10 degrees | about 45 degrees |
+///
+/// So start when the vehicle moves, or give the start a heading that is known and don't leave the
+/// vehicle at rest for minutes.
+///
 /// # Outliers
 ///
 /// If the config has a [`gate`](InsConfig::gate), a measurement that looks wrong is not fused, and
