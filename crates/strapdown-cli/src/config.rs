@@ -26,7 +26,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
-use strapdown::{Body, InsConfig, InsNoise, Micros, NavError, Vec3};
+use strapdown::{Body, GateConfig, InsConfig, InsNoise, Micros, NavError, Vec3};
 
 use crate::files::io_error;
 use crate::replay::ReplayError;
@@ -126,6 +126,17 @@ pub struct EstimatorConfig {
     /// axes. The body axes are those of the log's IMU data.
     #[serde(default)]
     pub gnss_lever_arm_m: [f64; 3],
+    /// Whether measurements that look wrong are rejected, as [`GateConfig`] describes.
+    #[serde(default = "default_gate")]
+    pub gate: bool,
+    /// The probability that the gate accepts a good measurement: more than 0 and less than 1. `None`
+    /// is the default of [`GateConfig`], and the only choice without a gate.
+    #[serde(default)]
+    pub gate_probability: Option<f64>,
+    /// What the gate multiplies the variance of what was measured by after each rejection: 1 or more.
+    /// `None` is the default of [`GateConfig`], and the only choice without a gate.
+    #[serde(default)]
+    pub gate_inflation: Option<f64>,
 }
 
 const fn default_accel_noise() -> f64 {
@@ -146,6 +157,10 @@ const fn default_gyro_bias_walk() -> f64 {
 
 const fn default_gnss_scale() -> f64 {
     1.0
+}
+
+const fn default_gate() -> bool {
+    true
 }
 
 /// Where the results of a replay go.
@@ -222,7 +237,7 @@ impl ReplayConfig {
 
 impl EstimatorConfig {
     /// An estimator of `kind` with the default settings: noise that suits a phone, the receiver's own
-    /// standard deviations and no lever arm.
+    /// standard deviations, no lever arm and the default gate.
     pub const fn new(kind: EstimatorKind) -> Self {
         Self {
             name: None,
@@ -233,6 +248,9 @@ impl EstimatorConfig {
             gyro_bias_walk: default_gyro_bias_walk(),
             gnss_scale: default_gnss_scale(),
             gnss_lever_arm_m: [0.0; 3],
+            gate: default_gate(),
+            gate_probability: None,
+            gate_inflation: None,
         }
     }
 
@@ -264,7 +282,25 @@ impl EstimatorConfig {
                 what: "gnss_lever_arm_m",
             });
         }
-        Ok(())
+        self.check_gate()
+    }
+
+    /// Checks the settings of the gate, which only make sense if it is on.
+    fn check_gate(&self) -> Result<(), NavError> {
+        let probability_is_good = |probability: f64| probability > 0.0 && probability < 1.0;
+        let inflation_is_good = |inflation: f64| inflation.is_finite() && inflation >= 1.0;
+        let what = if !self.gate && self.gate_probability.is_some() {
+            "gate_probability: it has no use with `gate = false`"
+        } else if !self.gate && self.gate_inflation.is_some() {
+            "gate_inflation: it has no use with `gate = false`"
+        } else if !self.gate_probability.is_none_or(probability_is_good) {
+            "gate_probability: it must be more than 0 and less than 1"
+        } else if !self.gate_inflation.is_none_or(inflation_is_good) {
+            "gate_inflation: it must be 1 or more"
+        } else {
+            return Ok(());
+        };
+        Err(NavError::Invalid { what })
     }
 
     /// Checks that the settings can be used. The error also names the estimator.
@@ -283,8 +319,14 @@ impl EstimatorConfig {
 
     /// The settings of the INS.
     pub(crate) fn ins_config(&self) -> InsConfig<0> {
+        let default_gate = GateConfig::default();
+        let gate = GateConfig {
+            probability: self.gate_probability.unwrap_or(default_gate.probability),
+            inflation: self.gate_inflation.unwrap_or(default_gate.inflation),
+        };
         InsConfig {
             gnss_lever_arm: self.lever_arm(),
+            gate: self.gate.then_some(gate),
             ..InsConfig::new(InsNoise {
                 accel: self.accel_noise,
                 gyro: self.gyro_noise,
@@ -293,5 +335,35 @@ impl EstimatorConfig {
                 extra: [],
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use strapdown::GateConfig;
+
+    use super::EstimatorConfig;
+
+    /// The gate of an INS with `keys` in its section of a config file.
+    fn gate(keys: &str) -> Option<GateConfig> {
+        let config: EstimatorConfig = toml::from_str(&format!("kind = \"ekf\"\n{keys}")).unwrap();
+        config.check().unwrap();
+        config.ins_config().gate
+    }
+
+    #[test]
+    fn each_key_changes_its_part_of_the_gate() {
+        let default = GateConfig::default();
+        assert_eq!(gate(""), Some(default));
+        assert_eq!(gate("gate = true"), Some(default));
+        assert_eq!(gate("gate = false"), None);
+        let (probability, inflation) = (0.9, 1.5);
+        assert_eq!(
+            gate("gate_probability = 0.9"),
+            Some(GateConfig { probability, ..default })
+        );
+        assert_eq!(gate("gate_inflation = 1.5"), Some(GateConfig { inflation, ..default }));
+        let both = "gate_inflation = 1.5\ngate_probability = 0.9";
+        assert_eq!(gate(both), Some(GateConfig { probability, inflation }));
     }
 }

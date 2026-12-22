@@ -165,6 +165,8 @@ pub struct Summary {
     /// The normalised innovation squared (NIS) of the positions per degree of freedom: the sum of the
     /// NIS over the sum of the degrees of freedom. It averages 1 if the uncertainty that the filter
     /// states is right, and is NaN if there is no NIS.
+    ///
+    /// Rejected measurements count too. Without them, a gate would make any filter look consistent.
     pub position_nis: f64,
     /// The same for the velocities.
     pub velocity_nis: f64,

@@ -3,9 +3,8 @@
 //! [`Ins`] is the standard [`Estimator`]. It works with any Gaussian filter from `estimate` that
 //! accepts this library's models ([`InsFilter`]), and knows nothing about which one it has.
 
+mod gates;
 mod waiting;
-
-use core::marker::PhantomData;
 
 use nalgebra::{Matrix3, RealField, SMatrix};
 
@@ -16,7 +15,10 @@ use crate::{
     InsNoise, MeasurementReport, Micros, Motion, NavError, NavSolution, NavState, PositionModel, SensorEvent,
     SensorSample, Vec3, VelocityModel, mechanize,
 };
+use gates::{Decision, Gates};
 use waiting::{StampedFix, WaitingFixes};
+
+pub use gates::GateConfig;
 
 /// The settings of an [`Ins`].
 ///
@@ -46,21 +48,24 @@ pub struct InsConfig<const E: usize> {
     /// over a run they add up to about `T^2 / 12` times the overall change in acceleration. At
     /// 10 ms, that is about 0.2 mm for a change of 20 m/s^2.
     pub filter_interval: Micros,
+    /// Which GNSS measurements are rejected as outliers, or `None` to fuse every one.
+    pub gate: Option<GateConfig>,
 }
 
 impl<const E: usize> InsConfig<E> {
-    /// The settings for sensors with `noise`: the default [`Coast`], no lever arm, and a filter
-    /// interval of 10 ms.
+    /// The settings for sensors with `noise`: the default [`Coast`], no lever arm, a filter interval
+    /// of 10 ms and the default gate.
     pub fn new(noise: InsNoise<E>) -> Self {
         Self {
             noise,
             coast: Coast::default(),
             gnss_lever_arm: Vec3::zeros(),
             filter_interval: Micros(10_000),
+            gate: Some(GateConfig::default()),
         }
     }
 
-    /// Checks that every number is finite and that the filter interval is not zero.
+    /// Checks that every number can be used.
     fn check(&self) -> Result<(), NavError> {
         let InsNoise {
             accel,
@@ -86,7 +91,7 @@ impl<const E: usize> InsConfig<E> {
                 what: "filter interval",
             });
         }
-        Ok(())
+        self.gate.as_ref().map_or(Ok(()), GateConfig::check)
     }
 }
 
@@ -116,6 +121,14 @@ impl<const E: usize> InsConfig<E> {
 ///
 /// The position of a fix is fused first, then its velocity if it has one, with one
 /// [`MeasurementReport`] each. [`SensorEvent::available_at`] is not used.
+///
+/// # Outliers
+///
+/// If the config has a [`gate`](InsConfig::gate), a measurement that looks wrong is not fused, and
+/// is reported as [`Outcome::Rejected`](crate::Outcome::Rejected) with its normalised innovation
+/// squared. Positions, full velocities and ground velocities have a gate each. So if the position
+/// of a fix is rejected, its velocity is still tried. After a rejection the filter's uncertainty of
+/// what was measured grows, so that a filter that was itself wrong finds its way back.
 ///
 /// # Examples
 ///
@@ -168,6 +181,7 @@ impl<const E: usize> InsConfig<E> {
 pub struct Ins<F, T, const E: usize, const N: usize> {
     filter: F,
     config: InsConfig<E>,
+    gates: Option<Gates<T>>,
     /// The time of the filter's state.
     filter_time: Micros,
     /// The end of the newest IMU interval or, in a gap, the time coasted to so far.
@@ -180,7 +194,6 @@ pub struct Ins<F, T, const E: usize, const N: usize> {
     gap_end: Option<Micros>,
     /// Never holds a fix from before `current`.
     waiting: WaitingFixes,
-    scalar: PhantomData<T>,
 }
 
 impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize> Ins<F, T, E, N> {
@@ -188,12 +201,15 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     ///
     /// # Errors
     ///
-    /// Returns [`NavError::NonFinite`] if a number in `config` is a NaN or an infinity, and
-    /// [`NavError::Invalid`] if its filter interval is zero.
+    /// Returns [`NavError::NonFinite`] if a noise, a coasting density or the lever arm in `config` is
+    /// a NaN or an infinity. Returns [`NavError::Invalid`] if the filter interval is zero, if the
+    /// gate's probability is not between 0 and 1 or rounds to one of them in `T`, and if its inflation
+    /// is below 1 or not finite.
     pub fn new(filter: F, start: Micros, config: InsConfig<E>) -> Result<Self, NavError> {
         config.check()?;
         Ok(Self {
             filter,
+            gates: config.gate.as_ref().map(Gates::new).transpose()?,
             config,
             filter_time: start,
             current: start,
@@ -201,7 +217,6 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
             previous: None,
             gap_end: None,
             waiting: WaitingFixes::default(),
-            scalar: PhantomData,
         })
     }
 
@@ -368,7 +383,7 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     }
 
     /// Updates the filter, which is at the time of the fix, with its position and then its
-    /// velocity. If the first fails, the second is not tried.
+    /// velocity. If the first fails, the second is not tried; if it is only rejected, the second is.
     fn fuse(&mut self, stamped: &StampedFix, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
         let position = self.update_position(&stamped.fix);
         let velocity = position.and_then(|_| self.update_velocity(&stamped.fix));
@@ -376,29 +391,32 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
         velocity.map(|_| ())
     }
 
-    /// Updates the filter with the position of `fix`, and returns its NIS.
-    fn update_position(&mut self, fix: &GnssFix) -> Result<f64, NavError> {
+    /// Updates the filter with the position of `fix`, unless its gate rejects that.
+    fn update_position(&mut self, fix: &GnssFix) -> Result<Decision, NavError> {
         let model = PositionModel::new(fix, self.config.gnss_lever_arm)?;
-        let update = self.filter.update(&model, &EcefPoint::new(fix.position))?;
-        Ok(wide(update.nis()))
+        let gate = self.gates.as_mut().map(|gates| &mut gates.position);
+        let measurement = EcefPoint::new(fix.position);
+        Ok(gates::update(&mut self.filter, gate, &model, &measurement)?)
     }
 
-    /// Updates the filter with the velocity of `fix`, if it has one, and returns its NIS.
-    fn update_velocity(&mut self, fix: &GnssFix) -> Result<Option<f64>, NavError> {
+    /// Updates the filter with the velocity of `fix`, if it has one and its gate doesn't reject it.
+    fn update_velocity(&mut self, fix: &GnssFix) -> Result<Option<Decision>, NavError> {
         let lever_arm = self.config.gnss_lever_arm;
         let rate = self.gyro_rate();
-        let nis = match &fix.velocity {
+        let decision = match &fix.velocity {
             FixVelocity::None => return Ok(None),
             FixVelocity::Ground { north_east, covariance } => {
                 let model = GroundVelocityModel::new(covariance, lever_arm, rate);
-                self.filter.update(&model, &north_east.map(narrow))?.nis()
+                let gate = self.gates.as_mut().map(|gates| &mut gates.ground_velocity);
+                gates::update(&mut self.filter, gate, &model, &north_east.map(narrow))?
             }
             FixVelocity::Full { velocity, covariance } => {
                 let model = VelocityModel::new(&fix.position, covariance, lever_arm, rate)?;
-                self.filter.update(&model, &velocity.raw().map(narrow))?.nis()
+                let gate = self.gates.as_mut().map(|gates| &mut gates.velocity);
+                gates::update(&mut self.filter, gate, &model, &velocity.raw().map(narrow))?
             }
         };
-        Ok(Some(wide(nis)))
+        Ok(Some(decision))
     }
 
     /// What the gyroscope read over the newest IMU interval, in rad/s, or zero in a gap.
@@ -474,18 +492,20 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::collections::VecDeque;
+    use std::rc::Rc;
     use std::vec::Vec;
 
     use estimate::FilterError;
     use estimate::covariance::{Covariance, Dense};
-    use estimate::filter::{Filter, Predict, Update};
+    use estimate::filter::{Filter, InflateObserved, Predict, Update};
     use estimate::gaussian::{Ekf, Gaussian, GaussianReport, Ukf};
     use estimate::manifold::Manifold;
     use estimate::model::{MeasurementModel, ProcessModel};
-    use nalgebra::{Const, Matrix2, Matrix3, SMatrix, UnitQuaternion, Vector2, Vector3};
+    use nalgebra::{Const, Matrix2, Matrix3, RealField, SMatrix, UnitQuaternion, Vector2, Vector3};
 
-    use super::{Ins, InsConfig};
+    use super::{GateConfig, Ins, InsConfig};
     use crate::{
         Body, Coast, EcefPoint, Estimator, FixVelocity, Geodetic, GnssFix, GroundVelocityModel, ImuIncrement,
         InsFilter, InsNoise, MeasurementKind, MeasurementReport, Micros, Motion, NavError, NavSolution, NavState15,
@@ -1371,6 +1391,216 @@ mod tests {
     }
 
     #[test]
+    fn a_gate_that_makes_no_sense_is_refused() {
+        let gate = GateConfig::default();
+        let with_gate = |gate| InsConfig {
+            gate: Some(gate),
+            ..config()
+        };
+        let probability = |probability| with_gate(GateConfig { probability, ..gate });
+        let inflation = |inflation| with_gate(GateConfig { inflation, ..gate });
+        let in_double = |config| Ins::<_, f64, 0, 15>::new(ekf(), start().time, config).err();
+        let in_single = |config| {
+            let covariance = Dense::new(start().covariance([])).unwrap();
+            let filter: Ekf<NavState15<f32>> = Ekf::new(start().mean(), covariance).unwrap();
+            Ins::<_, f32, 0, 15>::new(filter, start().time, config).err()
+        };
+        let what = "gate probability";
+        for value in [0.0, 1.0, -0.1, 1.1, f64::NAN, f64::INFINITY] {
+            assert_eq!(
+                in_double(probability(value)),
+                Some(NavError::Invalid { what }),
+                "{value}"
+            );
+            assert_eq!(
+                in_single(probability(value)),
+                Some(NavError::Invalid { what }),
+                "{value}"
+            );
+        }
+        // The nearest `f32` is 1.
+        assert_eq!(in_double(probability(1.0 - 1e-9)), None);
+        assert_eq!(in_single(probability(1.0 - 1e-9)), Some(NavError::Invalid { what }));
+        let what = "gate inflation";
+        for value in [1.0 - 1e-9, 0.0, -2.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(in_double(inflation(value)), Some(NavError::Invalid { what }), "{value}");
+            assert_eq!(in_single(inflation(value)), Some(NavError::Invalid { what }), "{value}");
+        }
+        assert_eq!(in_double(inflation(1.0)), None);
+    }
+
+    /// A good fix, but for a position `offset` metres off.
+    fn fix_displaced_by(offset: f64) -> GnssFix {
+        GnssFix {
+            position: fix(0.0).position + Vec3::new(offset, 0.0, 0.0),
+            ..fix(0.0)
+        }
+    }
+
+    /// Checks that an INS with the default gate and `filter` rejects one bad position after a minute of
+    /// good ones, and nothing else.
+    fn assert_rejects_an_outlier<F, T>(filter: F)
+    where
+        F: InsFilter<T, 0, 15>,
+        T: RealField + Copy,
+    {
+        let mut ins = Ins::new(filter, start().time, config()).unwrap();
+        let accepted = |reports: &[MeasurementReport]| reports.iter().all(|r| r.outcome == Outcome::Accepted);
+        assert!(accepted(&handle_a_minute(&mut ins)));
+        let now = ins.solution().time.0;
+        let before = ins.solution().position;
+        let reports = handle_all(&mut ins, &[event(now, SensorSample::Gnss(fix_displaced_by(500.0)))]);
+        let expected = [
+            (now, MeasurementKind::GnssPosition, Outcome::Rejected),
+            (now, MeasurementKind::GnssVelocity, Outcome::Accepted),
+        ];
+        assert_eq!(summary(&reports), expected);
+        // The variance of the innovation is at least the fix's own and at most twice that.
+        let nis = reports[0].nis.unwrap();
+        assert!((0.5..1.0).contains(&(nis / (500.0 * 500.0 / 2.25))), "NIS {nis}");
+        let moved = (ins.solution().position - before).norm();
+        assert!(moved < 1.0, "moved by {moved} m");
+        // The next good fix is fused again.
+        let next = now.saturating_add(STEP.0);
+        assert!(accepted(&handle_all(&mut ins, &[imu(next), gnss(next)])));
+    }
+
+    #[test]
+    fn an_outlier_is_rejected_and_reported() {
+        let covariance = || Dense::new(start().covariance([])).unwrap();
+        assert_rejects_an_outlier::<_, f64>(Ekf::new(start().mean(), covariance()).unwrap());
+        assert_rejects_an_outlier::<_, f64>(Ukf::new(start().mean(), covariance()).unwrap());
+        let covariance = || Dense::new(start().covariance([])).unwrap();
+        assert_rejects_an_outlier::<_, f32>(Ekf::new(start().mean(), covariance()).unwrap());
+        assert_rejects_an_outlier::<_, f32>(Ukf::new(start().mean(), covariance()).unwrap());
+    }
+
+    /// Checks that an INS with the default gate and `filter` follows when every fix is suddenly 200 m
+    /// from where the ones before it were.
+    fn assert_follows_a_jump<F: InsFilter<f64, 0, 15>>(filter: F) {
+        let mut ins = Ins::new(filter, start().time, config()).unwrap();
+        handle_a_minute(&mut ins);
+        let settled = ins.solution().time.0;
+        let jumped = fix_displaced_by(200.0);
+        let mut outcomes = Vec::new();
+        for step in 1..=3_000 {
+            let end = settled.saturating_add(STEP.0.saturating_mul(step));
+            handle_all(&mut ins, &[imu(end)]);
+            if step.is_multiple_of(100) {
+                let reports = handle_all(&mut ins, &[event(end, SensorSample::Gnss(jumped))]);
+                outcomes.push(reports[0].outcome);
+            }
+        }
+        assert_eq!(outcomes.len(), 30);
+        assert_eq!(outcomes[0], Outcome::Rejected);
+        assert!(outcomes.iter().all(|outcome| *outcome != Outcome::Forced));
+        let antenna = ins.solution().position + ins.solution().attitude * config().gnss_lever_arm;
+        let error = (antenna - jumped.position).norm();
+        assert!(error < 10.0, "{error} m away after 30 fixes: {outcomes:?}");
+    }
+
+    #[test]
+    fn a_real_jump_is_recovered() {
+        let covariance = || Dense::new(start().covariance([])).unwrap();
+        assert_follows_a_jump(Ekf::new(start().mean(), covariance()).unwrap());
+        assert_follows_a_jump(Ukf::new(start().mean(), covariance()).unwrap());
+    }
+
+    /// What became of the positions and of the velocities of a fix a second for 20 s, after a minute
+    /// at rest, if the fixes for which `bad_position` or `bad_velocity` is true have a bad one.
+    fn decisions(bad_position: fn(u64) -> bool, bad_velocity: fn(u64) -> bool) -> [Vec<Outcome>; 2] {
+        let mut ins = ins_with(config());
+        handle_a_minute(&mut ins);
+        let settled = ins.solution().time.0;
+        let bad = |is_bad, size| if is_bad { size } else { 0.0 };
+        let mut decisions = [Vec::new(), Vec::new()];
+        for step in 1..=2_000 {
+            let end = settled.saturating_add(STEP.0.saturating_mul(step));
+            handle_all(&mut ins, &[imu(end)]);
+            if !step.is_multiple_of(100) {
+                continue;
+            }
+            let second = step / 100;
+            let fix = GnssFix {
+                velocity: FixVelocity::Full {
+                    velocity: Vec3::new(bad(bad_velocity(second), 50.0), 0.0, 0.0),
+                    covariance: Matrix3::from_diagonal_element(0.01),
+                },
+                ..fix_displaced_by(bad(bad_position(second), 5_000.0))
+            };
+            let reports = handle_all(&mut ins, &[event(end, SensorSample::Gnss(fix))]);
+            for (decisions, report) in decisions.iter_mut().zip(&reports) {
+                decisions.push(report.outcome);
+            }
+        }
+        decisions
+    }
+
+    #[test]
+    fn gates_are_independent() {
+        let (never, third) = (|_| false, |second: u64| second.is_multiple_of(3));
+        let expected = |bad: fn(u64) -> bool| -> Vec<_> {
+            let outcome = |second| {
+                if bad(second) {
+                    Outcome::Rejected
+                } else {
+                    Outcome::Accepted
+                }
+            };
+            (1..=20).map(outcome).collect()
+        };
+        assert_eq!(decisions(never, third), [never, third].map(expected));
+        // Five bad positions in a row, whose recovery is not over when the good ones return.
+        let some = |second| (4..9).contains(&second);
+        assert_eq!(decisions(some, third), [some, third].map(expected));
+        assert_eq!(decisions(third, some), [third, some].map(expected));
+    }
+
+    /// Without a gate, the INS updates the filter with every measurement and does nothing else, as it
+    /// did before there were gates.
+    #[test]
+    fn with_no_gate_nothing_changes() {
+        let mut ins = ins_with(InsConfig { gate: None, ..config() });
+        let mut by_hand = ekf();
+        let mut previous = None;
+        let mut gated = ins_with(config());
+        let mut rejected = 0;
+        for index in 0..12 {
+            let sample = moving(index);
+            let end = u64::from(index + 1) * STEP.0;
+            // A gate has something to do here.
+            let fix = fix(if index % 3 == 0 { 500.0 } else { 0.5 });
+            let events = [
+                event(end, SensorSample::Imu(sample)),
+                event(end, SensorSample::Gnss(fix)),
+            ];
+            let reports = handle_all(&mut ins, &events);
+            let is_rejected = |report: &&MeasurementReport| report.outcome == Outcome::Rejected;
+            rejected += handle_all(&mut gated, &events).iter().filter(is_rejected).count();
+
+            let motion = Motion::corrected(previous.as_ref(), &sample);
+            by_hand.predict(&config().noise, &motion).unwrap();
+            let nis = fuse_by_hand(&mut by_hand, &fix, sample.angle / 0.01);
+            previous = Some(sample);
+            assert_eq!(summary(&reports), both(end, Outcome::Accepted));
+            assert_eq!([reports[0].nis, reports[1].nis], nis.map(Some));
+            assert_eq!(ins.state(), *by_hand.belief().mean());
+            assert_eq!(ins.covariance(), by_hand.belief().covariance().dense());
+        }
+        assert!(rejected > 0);
+        assert_ne!(ins.state(), gated.state());
+    }
+
+    #[test]
+    fn the_gate_is_on_by_default() {
+        let gate = GateConfig {
+            probability: 0.999,
+            inflation: 4.0,
+        };
+        assert_eq!(InsConfig::new(config().noise).gate, Some(gate));
+    }
+
+    #[test]
     fn extra_states_have_their_own_noise() {
         let mean: NavState16<f64> = start().mean();
         let filter = || Ekf::new(mean, Dense::new(start().covariance([0.5])).unwrap()).unwrap();
@@ -1395,8 +1625,9 @@ mod tests {
     #[derive(Debug, Clone)]
     struct Unreliable {
         filter: Ekf<State>,
-        /// What the next updates return, if not their own result. Later updates succeed.
-        update_errors: VecDeque<Option<FilterError>>,
+        /// What the next updates return, if not their own result. Later updates succeed. Copies of
+        /// the filter share it, because a gate makes each update on a copy.
+        update_errors: Rc<RefCell<VecDeque<Option<FilterError>>>>,
         /// The same for predictions.
         prediction_errors: VecDeque<Option<FilterError>>,
     }
@@ -1405,7 +1636,7 @@ mod tests {
         fn ins(update_errors: &[Option<FilterError>]) -> Ins<Self, f64, 0, 15> {
             let filter = Self {
                 filter: ekf(),
-                update_errors: update_errors.iter().copied().collect(),
+                update_errors: Rc::new(RefCell::new(update_errors.iter().copied().collect())),
                 prediction_errors: VecDeque::new(),
             };
             Ins::new(filter, start().time, config()).unwrap()
@@ -1416,7 +1647,8 @@ mod tests {
             H: MeasurementModel<State>,
             Ekf<State>: Update<H>,
         {
-            match self.update_errors.pop_front().flatten() {
+            let error = self.update_errors.borrow_mut().pop_front().flatten();
+            match error {
                 Some(error) => Err(error),
                 None => self.filter.update(model, z),
             }
@@ -1465,6 +1697,24 @@ mod tests {
 
         fn update(&mut self, model: &GroundVelocityModel<f64>, z: &Vector2<f64>) -> Result<Self::Report, FilterError> {
             self.update_with(model, z)
+        }
+    }
+
+    impl InflateObserved<PositionModel<f64>> for Unreliable {
+        fn inflate_observed(&mut self, model: &PositionModel<f64>, factor: f64) -> Result<(), FilterError> {
+            self.filter.inflate_observed(model, factor)
+        }
+    }
+
+    impl InflateObserved<VelocityModel<f64>> for Unreliable {
+        fn inflate_observed(&mut self, model: &VelocityModel<f64>, factor: f64) -> Result<(), FilterError> {
+            self.filter.inflate_observed(model, factor)
+        }
+    }
+
+    impl InflateObserved<GroundVelocityModel<f64>> for Unreliable {
+        fn inflate_observed(&mut self, model: &GroundVelocityModel<f64>, factor: f64) -> Result<(), FilterError> {
+            self.filter.inflate_observed(model, factor)
         }
     }
 

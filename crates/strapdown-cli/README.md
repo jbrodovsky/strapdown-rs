@@ -104,6 +104,9 @@ key or part is an error, and nothing runs.
 | | `gyro_bias_walk` | random walk of the gyroscope bias, rad/s/√s | 1e-5 |
 | | `gnss_scale` | factor on the standard deviations that the receiver states, for position and velocity | 1.0 |
 | | `gnss_lever_arm_m` | from the point that is navigated to the antenna, m along the body axes: `[x, y, z]` | `[0, 0, 0]` |
+| | `gate` | whether measurements that look wrong are rejected | `true` |
+| | `gate_probability` | probability that a good measurement is accepted, between 0 and 1; not with `gate = false` | 0.999 |
+| | `gate_inflation` | factor on the variance of what was measured after each rejection, 1 or more; not with `gate = false` | 4.0 |
 | `[output]` | `folder` | where the results go; it is made if needed | required |
 | | `solution_interval_s` | least time between two solutions in the log, s; 0 writes one after every IMU sample | 0.1 |
 
@@ -122,6 +125,7 @@ which `replay.mcap` is the log being replayed is refused.
 In the table on the terminal, a fix counts as one measurement of the position and, if it has a
 velocity, one of that. `unused` includes fixes that were still waiting for IMU data when their run
 ended. The NIS per degree of freedom averages 1 if the uncertainty that the filter states is right.
+It covers rejected measurements too, because a gate would otherwise make any filter look consistent.
 Each segment of the log starts new estimators from its own start state.
 
 The same replay can be made in code, with `strapdown_cli::config` and `strapdown_cli::replay`, and

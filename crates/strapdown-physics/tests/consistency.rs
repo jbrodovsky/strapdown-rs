@@ -4,7 +4,8 @@
 //! from a starting error drawn from the uncertainty the filter is given. The normalised estimation
 //! error squared (NEES) at the end of the run and the normalised innovation squared (NIS) of the
 //! positions and velocities then follow chi-squared distributions, if the whole navigation chain is
-//! right.
+//! right. All of this must hold without a gate and with the default one, which rejects one good
+//! measurement in a thousand.
 //!
 //! The test cannot see everything. These pass all of its cases: no Coriolis term, no Earth
 //! rotation in the attitude, no coning or sculling correction (`tests/mechanization.rs` is there
@@ -23,8 +24,8 @@ use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::{Ekf, Ukf};
 use strapdown::nalgebra::{self, RealField, SMatrix, UnitQuaternion, Vector3};
 use strapdown::{
-    Estimator, Geodetic, Ins, InsConfig, InsFilter, InsNoise, MeasurementKind, MeasurementReport, Micros, NavState15,
-    Outcome, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+    Estimator, GateConfig, Geodetic, Ins, InsConfig, InsFilter, InsNoise, MeasurementKind, MeasurementReport, Micros,
+    NavState15, Outcome, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
 
@@ -33,6 +34,9 @@ const RUNS: u32 = 100;
 const NIS_POSITION: core::ops::Range<f64> = 2.85..3.15;
 /// A velocity has three degrees of freedom too.
 const NIS_VELOCITY: core::ops::Range<f64> = NIS_POSITION;
+/// The share of all measurements that the default gate rejects: 1 in 1,000, or about 24 in 24,000,
+/// with room for chance.
+const REJECTED: core::ops::Range<f64> = 0.0005..0.002;
 
 const DURATION: Micros = Micros(120_000_000);
 const IMU_INTERVAL: Micros = Micros(10_000);
@@ -74,11 +78,12 @@ const fn gnss_errors() -> GnssErrors {
     }
 }
 
-/// The filter's settings: what was simulated.
-fn config() -> InsConfig<0> {
+/// The filter's settings: what was simulated, and `gate`.
+fn config(gate: Option<GateConfig>) -> InsConfig<0> {
     let imu = imu_errors();
     InsConfig {
         gnss_lever_arm: gnss_errors().lever_arm,
+        gate,
         ..InsConfig::new(InsNoise {
             accel: imu.accel_noise,
             gyro: imu.gyro_noise,
@@ -115,10 +120,12 @@ struct Run {
     nees: f64,
     /// At each of [`AFTER_GAP`], in a run with a gap.
     nees_after_gap: Vec<f64>,
-    /// Of every position that was fused.
+    /// Of every position, rejected or not.
     position_nis: Vec<f64>,
-    /// Of every velocity that was fused.
+    /// Of every velocity, rejected or not.
     velocity_nis: Vec<f64>,
+    /// For every measurement, 1 if it was rejected and 0 if not.
+    rejected: Vec<f64>,
 }
 
 /// The gap of 1 s in the IMU data of the run with `seed`. It starts 0.12 s later with each seed,
@@ -153,8 +160,13 @@ fn across_gap(event: SensorEvent, gap: Option<(Micros, Micros)>, announced: &mut
     (!core::mem::replace(announced, true)).then_some(announcement)
 }
 
-/// One run of the filter that `filter` makes from a starting mean and covariance.
-fn run<T, F>(seed: u64, filter: fn(NavState15<T>, SMatrix<T, 15, 15>) -> F, gap: Option<(Micros, Micros)>) -> Run
+/// One run of the filter that `filter` makes from a starting mean and covariance, behind `gate`.
+fn run<T, F>(
+    seed: u64,
+    filter: fn(NavState15<T>, SMatrix<T, 15, 15>) -> F,
+    gate: Option<GateConfig>,
+    gap: Option<(Micros, Micros)>,
+) -> Run
 where
     T: RealField + Copy,
     F: InsFilter<T, 0, 15>,
@@ -163,11 +175,16 @@ where
     let gnss = Some(gnss_errors());
     let mut sensors = SimulatedSensors::new(motion, imu_errors(), IMU_INTERVAL, gnss, DURATION, seed).unwrap();
     let start = start(&sensors.truth(), seed);
-    let mut ins = Ins::new(filter(start.mean(), start.covariance([])), start.time, config()).unwrap();
+    let mut ins = Ins::new(filter(start.mean(), start.covariance([])), start.time, config(gate)).unwrap();
 
     let (mut position_nis, mut velocity_nis) = (Vec::new(), Vec::new());
+    let mut rejected = Vec::new();
     let mut report = |report: MeasurementReport| {
-        assert_eq!(report.outcome, Outcome::Accepted, "seed {seed}: {report:?}");
+        rejected.push(match report.outcome {
+            Outcome::Accepted => 0.0,
+            Outcome::Rejected => 1.0,
+            Outcome::Forced | Outcome::Unused => panic!("seed {seed}: {report:?}"),
+        });
         let nis = report.nis.unwrap();
         match report.kind {
             MeasurementKind::GnssPosition => position_nis.push(nis),
@@ -201,6 +218,7 @@ where
         nees_after_gap,
         position_nis,
         velocity_nis,
+        rejected,
     }
 }
 
@@ -235,6 +253,8 @@ struct Means {
     position_nis: f64,
     /// Of the NIS of all the velocities.
     velocity_nis: f64,
+    /// The share of the measurements that were rejected.
+    rejected: f64,
 }
 
 fn mean(values: impl IntoIterator<Item = f64>) -> f64 {
@@ -242,14 +262,14 @@ fn mean(values: impl IntoIterator<Item = f64>) -> f64 {
     values.iter().sum::<f64>() / values.len() as f64
 }
 
-/// The means of the runs of the filter that `filter` makes. With `gaps`, each run has the gap of
-/// its seed.
-fn means<T, F>(filter: fn(NavState15<T>, SMatrix<T, 15, 15>) -> F, gaps: bool) -> Means
+/// The means of the runs of the filter that `filter` makes, behind `gate`. With `gaps`, each run has
+/// the gap of its seed.
+fn means<T, F>(filter: fn(NavState15<T>, SMatrix<T, 15, 15>) -> F, gate: Option<GateConfig>, gaps: bool) -> Means
 where
     T: RealField + Copy,
     F: InsFilter<T, 0, 15>,
 {
-    let runs = every_seed(|seed| run(seed, filter, gaps.then(|| gap_of(seed))));
+    let runs = every_seed(|seed| run(seed, filter, gate, gaps.then(|| gap_of(seed))));
     let moments = runs.first().map_or(0, |run| run.nees_after_gap.len());
     Means {
         nees: mean(runs.iter().map(|run| run.nees)),
@@ -258,6 +278,7 @@ where
             .collect(),
         position_nis: mean(runs.iter().flat_map(|run| run.position_nis.iter().copied())),
         velocity_nis: mean(runs.iter().flat_map(|run| run.velocity_nis.iter().copied())),
+        rejected: mean(runs.iter().flat_map(|run| run.rejected.iter().copied())),
     }
 }
 
@@ -274,43 +295,55 @@ fn nees_band() -> (f64, f64) {
     chi_squared_bounds(RUNS, 15, 0.95).unwrap()
 }
 
-fn assert_consistent(means: &Means) {
+/// Checks the filter that `filter` makes without a gate and with the default one, and returns the
+/// means of both cases.
+fn assert_consistent<T, F>(filter: fn(NavState15<T>, SMatrix<T, 15, 15>) -> F, gaps: bool) -> [Means; 2]
+where
+    T: RealField + Copy,
+    F: InsFilter<T, 0, 15>,
+{
     let (low, high) = nees_band();
-    assert!(
-        (low..=high).contains(&means.nees)
-            && NIS_POSITION.contains(&means.position_nis)
-            && NIS_VELOCITY.contains(&means.velocity_nis),
-        "{means:?}"
-    );
+    [None, Some(GateConfig::default())].map(|gate| {
+        let means = means(filter, gate, gaps);
+        let rejected = means.rejected;
+        assert!(
+            (low..=high).contains(&means.nees)
+                && NIS_POSITION.contains(&means.position_nis)
+                && NIS_VELOCITY.contains(&means.velocity_nis)
+                && gate.map_or(rejected == 0.0, |_| REJECTED.contains(&rejected)),
+            "{gate:?}: {means:?}"
+        );
+        means
+    })
 }
 
 #[test]
 fn ekf_in_double_precision() {
-    assert_consistent(&means(ekf::<f64>, false));
+    assert_consistent(ekf::<f64>, false);
 }
 
 #[test]
 fn ekf_in_single_precision() {
-    assert_consistent(&means(ekf::<f32>, false));
+    assert_consistent(ekf::<f32>, false);
 }
 
 #[test]
 fn ukf_in_double_precision() {
-    assert_consistent(&means(ukf::<f64>, false));
+    assert_consistent(ukf::<f64>, false);
 }
 
 #[test]
 fn ekf_after_gaps_at_every_phase_of_the_weave() {
     let filter = |mean, covariance| ekf::<f64>(mean, covariance).with_covariance_reset(true);
-    let means = means(filter, true);
-    assert_consistent(&means);
-    // Below the band is fine here: the filter is then cautious, because coasting adds more noise
-    // than the motion needs.
     let (_, high) = nees_band();
-    assert!(
-        means.nees_after_gap.len() == AFTER_GAP.len() && means.nees_after_gap.iter().all(|nees| *nees <= high),
-        "{means:?}"
-    );
+    for means in assert_consistent(filter, true) {
+        // Below the band is fine here: the filter is then cautious, because coasting adds more noise
+        // than the motion needs.
+        assert!(
+            means.nees_after_gap.len() == AFTER_GAP.len() && means.nees_after_gap.iter().all(|nees| *nees <= high),
+            "{means:?}"
+        );
+    }
 }
 
 #[test]
@@ -318,5 +351,5 @@ fn ukf_after_gaps_at_every_phase_of_the_weave() {
     // The NEES soon after the gap is not checked: 2 s after it, the mean over 200 seeds was 16.5,
     // slightly overconfident.
     let filter = |mean, covariance| ukf::<f64>(mean, covariance).with_covariance_reset(true);
-    assert_consistent(&means(filter, true));
+    assert_consistent(filter, true);
 }

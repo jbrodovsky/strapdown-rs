@@ -13,9 +13,9 @@ use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::{Ekf, Ukf};
 use strapdown::nalgebra::{Matrix2, Matrix3, Vector2, Vector3};
 use strapdown::{
-    Estimator, FixVelocity, Geodetic, GnssFix, Ins, InsConfig, InsFilter, InsNoise, MeasurementKind, MeasurementReport,
-    Micros, NavError, NavSolution, NavState15, Ned, Outcome, SensorEvent, SensorSample, SensorSource, StartSigmas,
-    StartState, Vec3,
+    Estimator, FixVelocity, GateConfig, Geodetic, GnssFix, Ins, InsConfig, InsFilter, InsNoise, MeasurementKind,
+    MeasurementReport, Micros, NavError, NavSolution, NavState15, Ned, Outcome, SensorEvent, SensorSample,
+    SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
@@ -247,7 +247,7 @@ fn code_and_config_give_identical_output() {
     let log = folder.join("drive.mcap");
     write_log(&log, &items(&recording));
     let settings = "accel_noise = 0.04\ngyro_noise = 2e-3\naccel_bias_walk = 3e-4\ngyro_bias_walk = 4e-6\n\
-                    gnss_lever_arm_m = [0.5, 0, -1]\n";
+                    gnss_lever_arm_m = [0.5, 0, -1]\ngate_probability = 0.5\ngate_inflation = 1.25\n";
     let toml = format!(
         "[source]\nkind = \"recording\"\npath = {log:?}\n\n\
          [[estimator]]\nkind = \"ekf\"\n{settings}\n[[estimator]]\nkind = \"ukf\"\n{settings}\n\
@@ -266,6 +266,10 @@ fn code_and_config_give_identical_output() {
     };
     let config = InsConfig {
         gnss_lever_arm: Vec3::new(0.5, 0.0, -1.0),
+        gate: Some(GateConfig {
+            probability: 0.5,
+            inflation: 1.25,
+        }),
         ..InsConfig::new(noise)
     };
     let mean: NavState15<f64> = recording.0.mean();
@@ -278,6 +282,8 @@ fn code_and_config_give_identical_output() {
     ] {
         assert_eq!(expected.len(), 3000);
         assert_eq!(expected_reports.len(), 2 * 29);
+        let rejected = |report: &&MeasurementReport| report.outcome == Outcome::Rejected;
+        assert!(expected_reports.iter().filter(rejected).count() > 5, "{name}");
         assert_eq!(bits(&solutions(&folder, name)), bits(&expected), "{name}");
         assert_eq!(bits(&reports(&folder, name)), bits(&expected_reports), "{name}");
     }
@@ -711,6 +717,33 @@ fn settings_that_cannot_be_used_are_refused_before_any_output() {
         let estimator = EstimatorConfig { gyro_noise, ..ekf() };
         refused(&config(&log, &output, &[estimator]), "gyro_noise");
     }
+    for probability in [0.0, 1.0, 1.5, f64::NAN] {
+        let estimator = EstimatorConfig {
+            gate_probability: Some(probability),
+            ..ekf()
+        };
+        refused(&config(&log, &output, &[estimator]), "gate_probability");
+    }
+    for inflation in [0.99, -2.0, f64::NAN, f64::INFINITY] {
+        let estimator = EstimatorConfig {
+            gate_inflation: Some(inflation),
+            ..ekf()
+        };
+        refused(&config(&log, &output, &[estimator]), "gate_inflation");
+    }
+    // Settings of a gate that is off.
+    for (setting, gate_probability, gate_inflation) in [
+        ("gate_probability", Some(0.99), None),
+        ("gate_inflation", None, Some(3.0)),
+    ] {
+        let estimator = EstimatorConfig {
+            gate: false,
+            gate_probability,
+            gate_inflation,
+            ..ekf()
+        };
+        refused(&config(&log, &output, &[estimator]), setting);
+    }
     let crooked = EstimatorConfig {
         gnss_lever_arm_m: [0.0, f64::NAN, 0.0],
         ..ekf()
@@ -748,8 +781,44 @@ fn the_example_has_the_documented_defaults() {
         gyro_bias_walk: 1e-5,
         gnss_scale: 1.0,
         gnss_lever_arm_m: [0.0; 3],
+        gate: true,
+        gate_probability: None,
+        gate_inflation: None,
     };
     assert_eq!(ekf(), expected);
+}
+
+/// The gate must not flatter the estimator that it guards: the NIS of what it rejects counts too.
+#[test]
+fn a_rejected_fix_counts_towards_the_nis() {
+    let folder = empty_folder("rejected");
+    let log = folder.join("rest.mcap");
+    let (start, mut events) = at_rest(origin(), 1);
+    let fix = with_velocity(fix_near(&start.position, [500.0, 0.0, 0.0], 1.0));
+    events.push(at(SECOND, SensorSample::Gnss(fix)));
+    write_log(&log, &items(&(start, events)));
+    let without = EstimatorConfig {
+        name: Some("no gate".to_owned()),
+        gate: false,
+        ..ekf()
+    };
+    let output = folder.join("out");
+    let summaries = run(&config(&log, &output, &[ekf(), without.clone()])).unwrap();
+    let counts = summaries.iter().map(|summary| (summary.accepted, summary.rejected));
+    assert_eq!(counts.collect::<Vec<_>>(), [(1, 1), (2, 0)]);
+    let [gated, free] = [&summaries[0], &summaries[1]].map(|summary| summary.position_nis);
+    assert!(gated > 1_000.0, "{gated}");
+    assert_eq!(gated.to_bits(), free.to_bits());
+    let rejected = reports(&output, "ekf")[0];
+    assert_eq!(
+        (rejected.outcome, rejected.nis.map(|nis| nis / 3.0)),
+        (Outcome::Rejected, Some(gated))
+    );
+
+    for estimator in [ekf(), without] {
+        let score = score_withheld(&estimator, &log, Withhold::None).unwrap();
+        assert_eq!(score.position_nis.to_bits(), gated.to_bits());
+    }
 }
 
 /// The kind after `kind`. A new kind does not compile until it is listed here, which is the reminder to
