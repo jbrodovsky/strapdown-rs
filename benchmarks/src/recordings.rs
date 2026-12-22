@@ -34,6 +34,10 @@ pub struct Recording {
     pub purpose: Use,
     /// Why it is left out, if it is.
     pub reason: Option<String>,
+    /// Whether a prototype of this version of strapdown was scored on it before the split. Only a recording to
+    /// score can have this mark: the results are also given without those that have it.
+    #[serde(default)]
+    pub prototype_was_scored: bool,
     /// What its import adds to the time of every fix, in seconds.
     #[serde(default)]
     pub fix_offset_s: f64,
@@ -106,6 +110,11 @@ impl Split {
             }
             if recording.purpose == Use::LeaveOut && recording.reason.is_none() {
                 return Err(format!("recordings.toml: {name} is left out without a reason"));
+            }
+            if recording.prototype_was_scored && recording.purpose != Use::Score {
+                return Err(format!(
+                    "recordings.toml: {name} has the mark of the prototype, which is for recordings to score"
+                ));
             }
         }
         Ok(split)
@@ -220,8 +229,7 @@ mod tests {
         recordings.map(|recording| recording.name.as_str()).collect()
     }
 
-    /// The split was fixed before any error of this version at a withheld fix was computed on the 22. A change
-    /// here is a change of the rules.
+    /// The split was fixed before the filters were compared. A change here is a change of the rules.
     #[test]
     fn five_recordings_are_tuned_on_and_the_other_22_are_scored() {
         let split = Split::new().unwrap();
@@ -260,6 +268,23 @@ mod tests {
         assert_eq!(moved, expected);
     }
 
+    /// The errors of a prototype were seen on these before the split.
+    #[test]
+    fn three_of_the_recordings_to_score_have_the_mark_of_the_prototype() {
+        let split = Split::new().unwrap();
+        let marked: Vec<&Recording> = split
+            .recordings
+            .iter()
+            .filter(|recording| recording.prototype_was_scored)
+            .collect();
+        let names: Vec<&str> = marked.iter().map(|recording| recording.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["2023-08-04_21-47-58", "2025-07-04_17-24-46", "2025-11-16_16-08-14"]
+        );
+        assert!(marked.iter().all(|recording| recording.purpose == Use::Score));
+    }
+
     #[test]
     fn a_split_with_a_mistake_in_it_is_refused() {
         let entry = |name: &str, rest: &str| format!("[[recording]]\nname = \"{name}\"\n{rest}\n");
@@ -268,6 +293,8 @@ mod tests {
         let unexplained = Split::parse(&entry("a", "use = \"leave out\"")).unwrap_err();
         assert!(unexplained.contains("a is left out without a reason"), "{unexplained}");
         assert!(Split::parse(&entry("a", "use = \"tune\"\noffset = 1.0")).is_err());
+        let marked = Split::parse(&entry("a", "use = \"tune\"\nprototype_was_scored = true")).unwrap_err();
+        assert!(marked.contains("a has the mark of the prototype"), "{marked}");
     }
 
     #[test]

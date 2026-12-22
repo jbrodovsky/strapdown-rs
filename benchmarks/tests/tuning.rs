@@ -185,6 +185,7 @@ fn recording(name: &str, purpose: Use) -> Recording {
         name: name.to_owned(),
         purpose,
         reason: None,
+        prototype_was_scored: false,
         fix_offset_s: 0.0,
     }
 }
