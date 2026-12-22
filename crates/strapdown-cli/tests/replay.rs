@@ -622,6 +622,35 @@ fn every_segment_starts_fresh_estimators_and_no_track_joins_them() {
     assert!(score.errors.max < 20.0, "{score:?}");
 }
 
+/// The fifth position in a row that fails its gate is fused, unless a new run began in between.
+#[test]
+fn failures_of_the_gate_are_counted_anew_in_every_run() {
+    let folder = empty_folder("failures_in_two_runs");
+    // Every fix is 5 km off. There is one a second, but none at the start.
+    let displaced = |seconds| {
+        let mut run = drive(seconds);
+        for event in &mut run.1 {
+            if let SensorSample::Gnss(fix) = &mut event.sample {
+                *fix = fix_near(&fix.position, [5_000.0, 0.0, 0.0], 1.0);
+            }
+        }
+        run
+    };
+    let one = items(&displaced(6));
+    let two = [items(&displaced(5)), items(&later(displaced(5), 100 * SECOND))].concat();
+    for (name, log_items, rejected, forced) in [("one", one, 4, 1), ("two", two, 8, 0)] {
+        let log = folder.join(format!("{name}.mcap"));
+        write_log(&log, &log_items);
+        for summary in run(&config(&log, &folder.join(name), &[ekf(), ukf()])).unwrap() {
+            assert_eq!(
+                (summary.rejected, summary.forced),
+                (rejected, forced),
+                "{name}: {summary:?}"
+            );
+        }
+    }
+}
+
 /// A vehicle at rest, known to a tenth of a millimetre, gets one fix 30 m north of it with a standard
 /// deviation of 10 m. The innovation is then 30 m, and its variance all measurement noise: 100 m^2.
 /// So the NIS is 9, over 3 numbers. The fix's velocity is 5 m/s off with a deviation of 1 m/s, so its
