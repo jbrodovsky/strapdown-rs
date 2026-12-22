@@ -413,7 +413,7 @@ Phones report speed and bearing but no vertical speed. Separate models keep each
 - [ ] **Step 3: Implement `Ins::handle`** with these rules:
   1. Check every number first, and change nothing on an error.
   2. **IMU:** the interval must start at the current time, or at the end of an open gap. Correct the increment using the previous raw one, or none after a gap. Fuse any waiting fixes inside the interval, oldest first: split the motion at the fix's time, predict to it, update, and carry on with the remainder. Join motions until `filter_interval` is reached, then predict once.
-  3. **GNSS:** a fix stamped later than the current time waits in one of four slots; if all are full, drop the oldest as `Unused`. One stamped now is fused at once, after predicting any motion still pending. One older than the current time is `Unused`.
+  3. **GNSS:** a fix stamped later than the current time waits in one of four slots; if all are full, drop the one with the latest stamp as `Unused`, so that a receiver whose clock jumps ahead cannot block the good fixes. One stamped now is fused at once, after predicting any motion still pending. One older than the current time is `Unused`.
   4. **Gap:** predict any pending motion and remember the gap's end. A fix inside the gap, including one already waiting, is fused straight away: coast to it and use a zero gyro rate. Coast to the end when the IMU resumes.
   5. Fuse position first, then velocity, with one report each.
 
