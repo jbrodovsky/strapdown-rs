@@ -69,9 +69,16 @@ fn mount() -> UnitQuaternion<f64> {
     UnitQuaternion::from_euler_angles(0.5, -0.7, 2.4)
 }
 
-/// The rotation from north, east, down to east, north, up, written out apart from the importer's.
+/// The rotation from north, east, down to east, north, up, which an Android phone's quaternions refer
+/// to. It is written out apart from the importer's.
 fn ned_to_enu() -> UnitQuaternion<f64> {
     let matrix = Matrix3::new(0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0);
+    UnitQuaternion::from_matrix(&matrix)
+}
+
+/// The rotation from north, east, down to north, west, up, which an iPhone's quaternions refer to.
+fn ned_to_nwu() -> UnitQuaternion<f64> {
+    let matrix = Matrix3::from_diagonal(&Vector3::new(1.0, -1.0, -1.0));
     UnitQuaternion::from_matrix(&matrix)
 }
 
@@ -165,6 +172,8 @@ impl Table {
 /// What the app writes for one recording. `None` is a file that the phone does not have.
 #[derive(Clone, Debug)]
 struct Recording {
+    /// The text of `Metadata.csv`.
+    metadata: String,
     gyroscope: Table,
     total: Option<Table>,
     accelerometer: Option<Table>,
@@ -223,6 +232,29 @@ const LOCATION: [&str; 11] = [
     "latitude",
 ];
 
+/// The `Metadata.csv` of app version `version`, as versions since 1.29 write it.
+fn metadata(platform: &str, version: &str, standardisation: &str) -> String {
+    format!(
+        "version,device name,recording epoch time,platform,appVersion,sensors,sampleRateMs,standardisation\n\
+         3,A phone,1700000000123,{platform},{version},Accelerometer|Gyroscope,10|10,{standardisation}\n"
+    )
+}
+
+/// The rows of `Orientation.csv`: `ned_to_world` is the rotation to the axes that the platform's
+/// quaternions refer to. The orientation has its own stamps, and starts before the gyro.
+fn orientation(ned_to_world: UnitQuaternion<f64>) -> Table {
+    let row = |time| {
+        let q = ned_to_world * phone_to_ned(time);
+        // The app writes NaN for a pitch of 90 degrees. Nothing needs it.
+        let pitch = if time == 3_000 { f64::NAN } else { 0.0 };
+        cells(time, &[q.k, q.j, q.i, q.w, 0.0, pitch, 0.0])
+    };
+    Table {
+        columns: ORIENTATION.to_vec(),
+        rows: (3_000..RUN).step_by(10_000).map(row).collect(),
+    }
+}
+
 /// The row of `Location.csv` for `fix`.
 fn location_cells(time: i64, fix: &GnssFix) -> Vec<String> {
     let place = Geodetic::from_ecef(&fix.position).unwrap();
@@ -262,14 +294,13 @@ fn simulate(errors: ImuErrors) -> Recording {
     let mut sensors = SimulatedSensors::new(motion(), errors, interval, Some(receiver), duration, 11).unwrap();
 
     let mut recording = Recording {
+        // This version did not have the setting yet.
+        metadata: "version,platform,appVersion\n3,android,1.18.0\n".to_owned(),
         gyroscope: vector_table(),
         total: None,
         accelerometer: None,
         gravity: None,
-        orientation: Table {
-            columns: ORIENTATION.to_vec(),
-            rows: Vec::new(),
-        },
+        orientation: orientation(ned_to_enu()),
         location: Table {
             columns: LOCATION.to_vec(),
             rows: Vec::new(),
@@ -301,14 +332,6 @@ fn simulate(errors: ImuErrors) -> Recording {
             _ => panic!("the simulated sensors have no gaps"),
         }
     }
-    // The orientation has its own stamps too, and starts before the gyro.
-    for time in (3_000..RUN).step_by(10_000) {
-        let q = ned_to_enu() * phone_to_ned(time);
-        // The app writes NaN for a pitch of 90 degrees. Nothing needs it.
-        let pitch = if time == 3_000 { f64::NAN } else { 0.0 };
-        let row = cells(time, &[q.k, q.j, q.i, q.w, 0.0, pitch, 0.0]);
-        recording.orientation.rows.push(row);
-    }
     recording.total = Some(total);
     recording.accelerometer = Some(accelerometer);
     recording.gravity = Some(gravity);
@@ -326,10 +349,18 @@ fn android() -> Recording {
     RECORDING.get_or_init(|| simulate(errors)).clone()
 }
 
-/// The same run as an iPhone records it: no `TotalAcceleration.csv`, and other column orders.
+/// The same run as an iPhone records it: no `TotalAcceleration.csv`, quaternions that refer to other
+/// axes, and other column orders.
 fn iphone() -> Recording {
     let mut recording = android();
+    recording.metadata = metadata("ios", "1.44", "true");
     recording.total = None;
+    recording.orientation = orientation(ned_to_nwu());
+    in_iphone_order(recording)
+}
+
+/// `recording` with the columns of its orientation and fixes in the order of an iPhone's files.
+fn in_iphone_order(mut recording: Recording) -> Recording {
     recording.orientation = recording.orientation.reordered(&[
         "time",
         "seconds_elapsed",
@@ -377,6 +408,7 @@ fn write_folder(name: &str, recording: &Recording) -> PathBuf {
             fs::write(folder.join(file), table.text()).unwrap();
         }
     };
+    fs::write(folder.join("Metadata.csv"), &recording.metadata).unwrap();
     write("Gyroscope.csv", Some(&recording.gyroscope));
     write("TotalAcceleration.csv", recording.total.as_ref());
     write("Accelerometer.csv", recording.accelerometer.as_ref());
@@ -506,6 +538,29 @@ fn largest_difference(first: &Run, second: &Run) -> f64 {
     })
 }
 
+/// Checks that `run` starts with the phone's orientation, and that an EKF which replays it ends near
+/// the truth.
+fn check_attitudes_and_end(run: &Run) {
+    let truth = motion().truth(Micros(1_000_000));
+    // The nearest orientation is 3 ms away.
+    let phone_to_ecef = truth.attitude.raw() * mount().inverse();
+    let start_error = run.start.attitude.raw().angle_to(&phone_to_ecef);
+    assert!(start_error < 0.005, "{start_error}");
+
+    let ins = replay(run);
+    let solution = ins.solution();
+    let end = Micros(solution.time.0.saturating_add(FIRST_GYRO.unsigned_abs()));
+    let truth = motion().truth(end);
+    let phone_to_ecef = truth.attitude.raw() * mount().inverse();
+    let position_error = (solution.position - truth.position).norm();
+    let velocity_error = (solution.velocity - truth.velocity).norm();
+    let attitude_error = solution.attitude.raw().angle_to(&phone_to_ecef);
+    println!("at the end: {position_error:.2} m, {velocity_error:.3} m/s, {attitude_error:.4} rad");
+    assert!(position_error < 5.0);
+    assert!(velocity_error < 0.5);
+    assert!(attitude_error < 0.05);
+}
+
 #[test]
 fn an_android_folder_imports() {
     let (summary, runs) = import("android", &android());
@@ -528,22 +583,7 @@ fn an_android_folder_imports() {
     assert_eq!(run.start.time, Micros(log_time(1.0)));
     assert!((run.start.position - truth.position).norm() < 8.0);
     assert!((run.start.velocity - truth.velocity).norm() < 0.5);
-    // The nearest orientation is 3 ms away.
-    let phone_to_ecef = truth.attitude.raw() * mount().inverse();
-    assert!(run.start.attitude.raw().angle_to(&phone_to_ecef) < 0.005);
-
-    let ins = replay(run);
-    let solution = ins.solution();
-    let end = Micros(solution.time.0 + FIRST_GYRO.unsigned_abs());
-    let truth = motion().truth(end);
-    let phone_to_ecef = truth.attitude.raw() * mount().inverse();
-    let position_error = (solution.position - truth.position).norm();
-    let velocity_error = (solution.velocity - truth.velocity).norm();
-    let attitude_error = solution.attitude.raw().angle_to(&phone_to_ecef);
-    println!("at the end: {position_error:.2} m, {velocity_error:.3} m/s, {attitude_error:.4} rad");
-    assert!(position_error < 5.0);
-    assert!(velocity_error < 0.5);
-    assert!(attitude_error < 0.05);
+    check_attitudes_and_end(run);
 }
 
 /// Each increment is the integral of what the sensors read, with the accelerometer interpolated to
@@ -574,13 +614,89 @@ fn an_iphone_folder_imports() {
     let (summary, iphone) = import("iphone", &iphone());
     assert_eq!(summary, expected);
     assert!(largest_difference(&android[0], &iphone[0]) < 1e-9);
+    check_attitudes_and_end(&iphone[0]);
+}
+
+/// Without the platform, nothing says which axes the quaternions refer to.
+#[test]
+fn a_recording_from_an_unknown_platform_is_an_error() {
+    let folder = write_folder("no_metadata", &android());
+    fs::remove_file(folder.join("Metadata.csv")).unwrap();
+    let message = import_folder(&folder).unwrap_err().to_string();
+    assert!(message.contains("Metadata.csv"), "{message}");
+
+    for (name, text, reason) in [
+        ("no_bytes", String::new(), "`platform`"),
+        ("no_platform", "version,appVersion\n3,1.18.0\n".to_owned(), "`platform`"),
+        ("no_row", "version,platform,appVersion\n".to_owned(), "no rows"),
+        ("blank_platform", metadata("", "1.44", "true"), "``"),
+        ("other_platform", metadata("windows", "1.44", "true"), "`windows`"),
+        ("cut_metadata", "version,appVersion,platform\n3,1.18.0".to_owned(), "``"),
+    ] {
+        let mut recording = android();
+        recording.metadata = text;
+        let message = import_error(&format!("metadata_{name}"), &recording);
+        assert!(
+            message.contains("Metadata.csv") && message.contains(reason),
+            "{message}"
+        );
+    }
+}
+
+/// From version 1.51 on, the app changes an iPhone's quaternions if it standardises them.
+#[test]
+fn iphone_quaternions_that_the_app_changed_are_refused() {
+    let with = |text: String| {
+        let mut recording = iphone();
+        recording.metadata = text;
+        recording
+    };
+    let without_the_setting = |version| format!("platform,appVersion\nios,{version}\n");
+    for (index, text) in [
+        metadata("ios", "1.51", "true"),
+        metadata("ios", "1.51.0", "true"),
+        metadata("ios", "1.100", "true"),
+        metadata("ios", "2.0", "true"),
+        metadata("ios", "", "true"),
+        metadata("ios", "1.x", "true"),
+        // It is not known to be off.
+        metadata("ios", "1.51", ""),
+        without_the_setting("1.51"),
+        "platform,standardisation\nios,true\n".to_owned(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let message = import_error(&format!("changed_{index}"), &with(text.clone()));
+        assert!(
+            message.contains("Metadata.csv") && message.contains("1.51"),
+            "{text}{message}"
+        );
+    }
+    for (index, text) in [
+        metadata("ios", "1.50.9", "true"),
+        metadata("ios", "1.9", "true"),
+        metadata("ios", "1.43.3", "false"),
+        metadata("ios", "1.51", "false"),
+        metadata("ios", "1.x", "false"),
+        without_the_setting("1.18.0"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (_, runs) = import(&format!("unchanged_{index}"), &with(text));
+        check_attitudes_and_end(&runs[0]);
+    }
+    let mut recording = android();
+    recording.metadata = metadata("android", "1.51", "true");
+    let (_, runs) = import("standardised_android", &recording);
+    check_attitudes_and_end(&runs[0]);
 }
 
 /// The iPhone's columns come in another order, and it adds the height above mean sea level.
 #[test]
 fn columns_are_found_by_name() {
-    let mut reordered = iphone();
-    reordered.total = android().total;
+    let mut reordered = in_iphone_order(android());
     let gyroscope = &mut reordered.gyroscope;
     *gyroscope = gyroscope.reordered(&["y", "x", "seconds_elapsed", "time", "z"]);
     let (first, second) = (
@@ -835,7 +951,7 @@ fn a_missing_or_empty_folder_names_the_file() {
 
 #[test]
 fn a_missing_sensor_is_named() {
-    for file in ["Gyroscope.csv", "Orientation.csv", "Location.csv"] {
+    for file in ["Gyroscope.csv", "Metadata.csv", "Orientation.csv", "Location.csv"] {
         let folder = write_folder("no_sensor", &android());
         fs::remove_file(folder.join(file)).unwrap();
         let message = import_folder(&folder).unwrap_err().to_string();
