@@ -20,6 +20,9 @@ use crate::state::{narrow, wide};
 use crate::{Body, Ecef, Geodetic, NavError, NavState, Vec3, earth_rate};
 
 /// What a GNSS receiver reports at one time.
+///
+/// Its covariances must be symmetric, within rounding, and positive definite. An
+/// [`Ins`](crate::Ins) refuses a fix with any other.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GnssFix {
     /// The antenna's position, in metres.
@@ -31,23 +34,23 @@ pub struct GnssFix {
 }
 
 impl GnssFix {
-    /// Checks that the fix has finite numbers, positive variances and a latitude.
+    /// Checks that the fix has finite numbers, covariances that can be one, and a latitude.
     pub(crate) fn check(&self) -> Result<(), NavError> {
-        let (velocity_finite, velocity_positive) = match &self.velocity {
+        let (velocity_finite, velocity_possible) = match &self.velocity {
             FixVelocity::None => (true, true),
             FixVelocity::Ground { north_east, covariance } => (
                 is_finite(north_east) && is_finite(covariance),
-                has_positive_diagonal(covariance),
+                is_covariance(covariance),
             ),
             FixVelocity::Full { velocity, covariance } => (
                 is_finite(velocity.raw()) && is_finite(covariance),
-                has_positive_diagonal(covariance),
+                is_covariance(covariance),
             ),
         };
         if !(velocity_finite && is_finite(self.position.raw()) && is_finite(&self.position_covariance)) {
             return Err(NavError::NonFinite { what: "gnss" });
         }
-        if !(velocity_positive && has_positive_diagonal(&self.position_covariance)) {
+        if !(velocity_possible && is_covariance(&self.position_covariance)) {
             return Err(NavError::Invalid {
                 what: "gnss covariance",
             });
@@ -306,7 +309,8 @@ fn antenna_position<T: RealField + Copy, const E: usize, const N: usize>(
 }
 
 /// The velocity relative to the Earth of an antenna at `lever_arm`, while the gyroscope reads
-/// `rate` (Groves eq. 2.173).
+/// `rate`. It is the velocity of the vehicle's reference point plus the cross product of the vehicle's
+/// rate of turn relative to the Earth and the lever arm.
 fn antenna_velocity<T: RealField + Copy, const E: usize, const N: usize>(
     state: &NavState<T, E, N>,
     lever_arm: Vec3<Body>,
@@ -362,9 +366,20 @@ pub(crate) fn is_finite<const R: usize, const C: usize>(matrix: &SMatrix<f64, R,
     matrix.iter().all(|value| value.is_finite())
 }
 
-/// Whether every variance of `covariance` is above zero.
-fn has_positive_diagonal<const R: usize>(covariance: &SMatrix<f64, R, R>) -> bool {
-    covariance.diagonal().iter().all(|variance| *variance > 0.0)
+/// How far the two halves of a covariance may differ, as a correlation. Rounding to single precision
+/// makes a tenth of that.
+const LARGEST_ASYMMETRY: f64 = 1e-6;
+
+/// Whether `matrix` can be a covariance: symmetric but for rounding, and positive definite.
+fn is_covariance<const R: usize>(matrix: &SMatrix<f64, R, R>) -> bool {
+    let variances = matrix.diagonal();
+    let scales = variances * variances.transpose();
+    let differences = matrix - matrix.transpose();
+    let symmetric = differences
+        .iter()
+        .zip(&scales)
+        .all(|(difference, scale)| difference * difference <= LARGEST_ASYMMETRY * LARGEST_ASYMMETRY * scale);
+    symmetric && matrix.cholesky().is_some()
 }
 
 #[cfg(test)]
