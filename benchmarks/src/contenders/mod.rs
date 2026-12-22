@@ -9,6 +9,8 @@ mod ekf2;
 mod fusion_nav;
 mod strapdown;
 
+pub(crate) use ekf2::{STEP as EKF2_STEP, px4_settings};
+
 use ::strapdown::{
     Estimator, FixVelocity, Geodetic, GnssFix, ImuIncrement, MeasurementKind, MeasurementReport, Micros, NavError, Ned,
     Outcome, StartState, Vec3,

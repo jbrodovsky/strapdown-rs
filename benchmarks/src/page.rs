@@ -5,11 +5,11 @@
 
 use std::ops::RangeBounds;
 
-use crate::comparison::{Better, Count, Duel, Field, Noise, Outcome, RIVALS, STRAPDOWN};
-use crate::contenders::{Contender, Tuning};
-use crate::harness::SCHEDULES;
+use crate::comparison::{Better, Count, Duel, Field, Noise, Outcome, RIVALS, STRAPDOWN, smallest_rare_count};
+use crate::contenders::{Contender, EKF2_STEP, Tuning, px4_settings};
+use crate::harness::{SCHEDULES, Schedule};
 use crate::recordings::{Recording, Split, Use};
-use crate::simulation::{DRIVES, LASTING, LASTS, SECONDS, Simulated, WHITE};
+use crate::simulation::{DRIVES, IMU, LASTING, LASTS, SECONDS, Simulated, VIBRATION, WHITE};
 use crate::tune::{SAMPLES, Search};
 
 /// The comment before the tables.
@@ -197,10 +197,28 @@ impl Results<'_> {
              EKF2 ran in two ways. The one with the lower median over the recordings stands for it in each row. A \
              difference of less than {:.1} m to EKF2 is a tie, whoever leads: a known error in the copy of PX4 that \
              was used can add that much. The NIS is judged for the tuned noise only, because without tuning it says \
-             more about the accuracies that a phone states than about a filter.\n\n{}",
+             more about the accuracies that a phone states than about a filter.\n\n\
+             Two filters that are equally good still differ in these counts. For one of them to do better on so many \
+             recordings by chance in less than 5 % of cases (a two-sided sign test), it takes {}. The verdict does \
+             not ask for that many.\n\n{}",
             f64::from(margin) / 100.0,
+            self.rare_counts(),
             table(3..5, &headings, rows)
         )
+    }
+
+    /// From which count on chance is unlikely, for each schedule.
+    fn rare_counts(&self) -> String {
+        let of_schedule = |schedule: Schedule| {
+            let field = self.fields.iter().find(|field| field.schedule == schedule);
+            let drives = field.map_or(0, |field| field.drives.len());
+            let count = match smallest_rare_count(drives) {
+                Some(count) => format!("{count} of {drives}"),
+                None => format!("more than {drives} of {drives}"),
+            };
+            format!("{count} ({})", schedule.name)
+        };
+        SCHEDULES.map(of_schedule).join(" and ")
     }
 
     fn over_all_recordings(&self) -> String {
@@ -209,7 +227,8 @@ impl Results<'_> {
              recordings. One outage in which a filter gets lost can decide the root mean square (RMS) of a recording: \
              read it beside the median and the largest error. NIS/DOF is the normalised innovation squared per \
              degree of freedom, and should be 1. \"Not valid\" is the share of its solutions that the filter itself \
-             said not to use, by its own idea of that. They count in the errors all the same. strapdown never says so.\n"
+             said not to use, by its own idea of that. They count in the errors all the same. strapdown never says so. A \
+             failure counts as an infinite error in these medians, and is left out of NIS/DOF and \"Not valid\".\n"
             .to_owned();
         let headings = [
             "Filter",
@@ -248,10 +267,7 @@ impl Results<'_> {
                 schedule.name,
                 table(2.., &headings, rows)
             );
-            let failures: String = fields().flat_map(|field| self.failures(field)).collect();
-            if !failures.is_empty() {
-                text += &format!("\n{failures}");
-            }
+            text += &listed(fields().flat_map(|field| self.failures(field)));
         }
         text
     }
@@ -272,8 +288,33 @@ impl Results<'_> {
         lines
     }
 
+    fn description_of_drives(&self) -> String {
+        let [fusion_nav, ekf2] = RIVALS.map(|rival| rival.entries[0]);
+        let documented = |contender: usize| self.contenders[contender].documented_defaults.accel_noise;
+        format!(
+            "{DRIVES} drives of {} minutes through the same simulated city, with stops, straights and right-angled \
+             turns, up to 13 m/s, each with other errors. The IMU and the receiver are like a phone's. The error of a \
+             fix along north and along east has two parts: one of {} m that lasts for some {LASTS} s, and one of {} m \
+             that is new at each fix. `benchmarks/src/simulation.rs` says where each number is from, and which are \
+             assumptions. Here the truth is known. The errors are distances from it at the times of the withheld \
+             fixes, and one column has the distances from those fixes, which is how the recordings are scored. Each \
+             number is the median over the drives. The brackets have the lowest and the highest of the medians of \
+             single drives. The noise settings are the same as above: none was tuned on these drives.\n\n\
+             The noise of this IMU is close to what strapdown and EKF2 are documented with, and far below what \
+             fusion-nav is: {:.3} m/s²/√Hz for the accelerometer, against {} for strapdown, {} for EKF2 and {} for \
+             fusion-nav. That favours the first two. It rests on an assumed factor of {VIBRATION} for vibration.",
+            SECONDS / 60,
+            LASTING[0],
+            WHITE[0],
+            IMU.accel_noise,
+            three_digits(documented(STRAPDOWN)),
+            three_digits(documented(ekf2)),
+            three_digits(documented(fusion_nav)),
+        )
+    }
+
     fn simulated_drives(&self) -> String {
-        let mut text = format!("### Simulated drives\n\n{}\n", description_of_drives());
+        let mut text = format!("### Simulated drives\n\n{}\n", self.description_of_drives());
         let headings = [
             "Filter",
             "Noise",
@@ -284,14 +325,15 @@ impl Results<'_> {
             "Median from the fixes, m",
             "NIS/DOF",
             "Not valid",
+            "Failed on",
             "strapdown's median is lower on",
         ];
         for schedule in SCHEDULES {
-            let of_schedule = self
-                .simulated
-                .iter()
-                .filter(|result| result.from_truth.schedule == schedule);
-            let rows = of_schedule.flat_map(|result| {
+            let results = || {
+                let all = self.simulated.iter();
+                all.filter(move |result| result.from_truth.schedule == schedule)
+            };
+            let rows = results().flat_map(|result| {
                 self.contenders.iter().enumerate().map(move |(number, contender)| {
                     let overall = result.from_truth.overall(number);
                     vec![
@@ -308,11 +350,14 @@ impl Results<'_> {
                         metres(result.from_fixes.overall(number).median),
                         nis_if_tuned(&result.from_truth, overall.nis),
                         share_not_valid(number, overall.not_valid),
+                        format!("{} of {}", overall.failed, result.from_truth.drives.len()),
                         strapdown_lower_on(&result.from_truth, number),
                     ]
                 })
             });
             text += &format!("\n**{}**:\n\n{}", schedule.name, table(2.., &headings, rows));
+            // A filter that fails does so whatever its track is compared with.
+            text += &listed(results().flat_map(|result| self.failures(&result.from_truth)));
         }
         text
     }
@@ -365,8 +410,47 @@ impl Results<'_> {
              walks of their biases, in m/s²/√s and rad/s/√s, and the factor on the accuracies that the receiver \
              states. Each filter was tried with the same {SAMPLES} sets of factors from 0.1 to 10 on its documented \
              settings, the first of which changes nothing. The error is the geometric mean of its median errors on \
-             the tuning recordings under both schedules, and the set with the lowest was chosen.\n\n{}",
-            table(2.., &headings, rows)
+             the tuning recordings under both schedules, and the set with the lowest was chosen.\n\n\
+             fusion-nav and EKF2 take the receiver to be no more accurate than 0.5 m and 0.3 m/s along the ground, \
+             whatever it states: fusion-nav because its authors tell callers to, and EKF2 by default. strapdown has \
+             no such limit. So a GNSS factor below 1 does less for them than for strapdown.\n\n{}\n{}",
+            table(2.., &headings, rows),
+            self.settings_of_px4()
+        )
+    }
+
+    /// The settings of EKF2 as PX4 has them, for a reader who wants to repeat this with PX4.
+    fn settings_of_px4(&self) -> String {
+        let [_, ekf2] = RIVALS;
+        let first = self.contenders[ekf2.entries[0]].documented_defaults;
+        let tuned = ekf2.entries.iter().map(|entry| self.searches[*entry].chosen().tuning);
+        let columns: Vec<_> = [first]
+            .into_iter()
+            .chain(tuned)
+            .map(|tuning| px4_settings(&tuning))
+            .collect();
+        let names = ekf2
+            .entries
+            .iter()
+            .map(|entry| format!("{}, tuned", self.contenders[*entry].name));
+        let headings: Vec<String> = ["PX4's parameter", "Documented"]
+            .map(str::to_owned)
+            .into_iter()
+            .chain(names)
+            .collect();
+        let headings: Vec<&str> = headings.iter().map(String::as_str).collect();
+        let rows = (0..columns[0].len()).map(|parameter| {
+            let (name, unit, _) = columns[0][parameter];
+            let numbers = columns
+                .iter()
+                .map(|settings| three_digits(f64::from(settings[parameter].2)));
+            [format!("`{name}`, {unit}")].into_iter().chain(numbers).collect()
+        });
+        format!(
+            "PX4 states the noise of EKF2 for one step of its prediction, which takes {} s: each number is the density \
+             divided by the root of that step. In PX4's own numbers:\n\n{}",
+            EKF2_STEP.as_seconds(),
+            table(1.., &headings, rows)
         )
     }
 
@@ -449,28 +533,26 @@ impl Results<'_> {
             "### The recordings\n\n\
              They are named by when they began. The last columns count the fixes that were withheld. A schedule that \
              withholds nothing gives no number for any filter, so that recording is left out of it for all of them. \
-             That happens to one that is short, or whose gaps start the filters again.\n\n{}",
+             That happens to one that is short, or whose gaps start the filters again.\n\n\
+             This is what was seen of them before some were set aside for tuning and the others for scoring:\n\n\
+             - strapdown's EKF had been run on all 28 recordings that are not empty, with every fix given to it. Its \
+             NIS and its distance to each next fix were seen, and four values of the uncertainty of the starting \
+             heading were tried on them.\n\
+             - The value that is used, 1 rad, is the size of the heading errors measured over the recordings, those to \
+             score included. strapdown, fusion-nav and EKF2+heading all get it.\n\
+             - No error at a withheld fix was computed on any of the 22 before the final run. No rival had been run on \
+             them at all.\n\
+             - The settings of strapdown that were chosen by such errors, which are its noise and its gate, were chosen \
+             on the tuning recordings only.\n\n{}",
             table(2.., &headings, self.split.recordings.iter().map(row))
         )
     }
 }
 
-/// What the drives are, for the results page.
-fn description_of_drives() -> String {
-    format!(
-        "{DRIVES} drives of {} minutes through the same simulated city, with stops, straights and right-angled turns, up \
-         to 13 m/s, each with other errors. The IMU and the receiver are like a phone's. The error of a fix along north \
-         and along east has two parts: one of {} m that lasts for some {} s, and one of {} m that is new at each fix. \
-         `benchmarks/src/simulation.rs` says where each number is from, and which are assumptions. Here the truth is \
-         known. The errors are distances from it at the times of the withheld fixes, and one column has the distances \
-         from those fixes, which is how the recordings are scored. Each number is the median over the drives. The \
-         brackets have the lowest and the highest of the medians of single drives. The noise settings are the same as \
-         above: none was tuned on these drives.",
-        SECONDS / 60,
-        LASTING[0],
-        LASTS,
-        WHITE[0]
-    )
+/// `lines` below an empty one, or nothing if there are none.
+fn listed(lines: impl Iterator<Item = String>) -> String {
+    let lines: String = lines.collect();
+    if lines.is_empty() { lines } else { format!("\n{lines}") }
 }
 
 /// The five numbers of `tuning` as text.
@@ -482,6 +564,20 @@ fn settings(tuning: &Tuning) -> Vec<String> {
         format!("{:.2e}", tuning.gyro_bias_walk),
         format!("{:.2}", tuning.gnss_scale),
     ]
+}
+
+/// `value` with three digits, without zeros at the end.
+fn three_digits(value: f64) -> String {
+    if value == 0.0 {
+        return "0".to_owned();
+    }
+    let digits_after_the_point = (2.0 - value.abs().log10().floor()).max(0.0) as usize;
+    let written = format!("{value:.digits_after_the_point$}");
+    if written.contains('.') {
+        written.trim_end_matches('0').trim_end_matches('.').to_owned()
+    } else {
+        written
+    }
 }
 
 /// The share of its solutions that the filter in this place called not valid, and a dash for strapdown, which
@@ -551,7 +647,7 @@ mod tests {
 
     use super::*;
     use crate::contenders::CONTENDERS;
-    use crate::harness::{Schedule, Score};
+    use crate::harness::Score;
     use crate::tune::{Sample, scaled};
 
     #[test]
@@ -773,11 +869,22 @@ mod tests {
             "Median from the fixes, m",
             "NIS/DOF",
             "Not valid",
+            "Failed on",
             "strapdown's median is lower on",
         ];
         assert_eq!(
             cells(&table, &["strapdown", "tuned"], headings),
-            ["1.00 (1.00 to 1.00)", "4.31", "7.80", "9.00", "7.00", "0.500", "–", "–"]
+            [
+                "1.00 (1.00 to 1.00)",
+                "4.31",
+                "7.80",
+                "9.00",
+                "7.00",
+                "0.500",
+                "–",
+                "0 of 20",
+                "–"
+            ]
         );
         assert_eq!(
             cells(&table, &["EKF2", "documented"], headings),
@@ -789,6 +896,7 @@ mod tests {
                 "21.0",
                 "–",
                 "12.5 %",
+                "1 of 20",
                 "20 of 20"
             ]
         );
@@ -906,6 +1014,130 @@ mod tests {
             "{left_out}"
         );
         line(&tables, &["2025-06-13_14-55-15", "left out: it is empty"]);
+    }
+
+    #[test]
+    fn a_failure_on_a_simulated_drive_is_named_too() {
+        let tables = SCENE.tables();
+        let simulated = &tables[tables.find("### Simulated drives").unwrap()..];
+        for schedule in SCHEDULES {
+            for noise in ["documented", "tuned"] {
+                let runs = format!("({}, {noise} noise)", schedule.name);
+                line(simulated, &["- EKF2 failed on drive 4", &runs, "it gave up"]);
+            }
+        }
+    }
+
+    /// The text of the section with this heading, without the tables.
+    fn text_of(tables: &str, heading: &str) -> String {
+        let (_, section) = tables.split_once(&format!("### {heading}\n")).unwrap();
+        let section = section.split("\n### ").next().unwrap();
+        section
+            .lines()
+            .filter(|line| !line.starts_with('|'))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Checks that the section with this heading says each of `statements`.
+    fn says(tables: &str, heading: &str, statements: &[&str]) {
+        let text = text_of(tables, heading);
+        for statement in statements {
+            assert!(text.contains(statement), "{statement:?} is not in\n{text}");
+        }
+    }
+
+    #[test]
+    fn the_page_says_from_which_count_on_chance_is_unlikely() {
+        let rare = "17 of 22 (a fix every 5 s) and 16 of 21 (120 s with fixes, 60 s without)";
+        says(
+            &SCENE.tables(),
+            "Against each rival",
+            &[rare, "sign test", "less than 5 %"],
+        );
+        let rehearsal = Scene {
+            compared_on: Use::Tune,
+            ..SCENE
+        }
+        .tables();
+        let rare = "more than 5 of 5 (a fix every 5 s) and more than 4 of 4 (120 s with fixes, 60 s without)";
+        says(&rehearsal, "Against each rival", &[rare]);
+    }
+
+    #[test]
+    fn the_page_says_what_a_failure_counts_as() {
+        let statement =
+            "A failure counts as an infinite error in these medians, and is left out of NIS/DOF and \"Not valid\".";
+        says(&SCENE.tables(), "Over all recordings", &[statement]);
+    }
+
+    #[test]
+    fn the_page_says_whom_the_simulated_noise_favours() {
+        let noise =
+            "0.020 m/s²/√Hz for the accelerometer, against 0.05 for strapdown, 0.035 for EKF2 and 0.35 for fusion-nav";
+        says(
+            &SCENE.tables(),
+            "Simulated drives",
+            &[noise, "favours the first two", "an assumed factor of 5 for vibration"],
+        );
+    }
+
+    #[test]
+    fn the_page_says_what_limits_the_factor_on_the_accuracies() {
+        let limits = "fusion-nav and EKF2 take the receiver to be no more accurate than 0.5 m and 0.3 m/s";
+        says(
+            &SCENE.tables(),
+            "Noise settings",
+            &[limits, "less for them than for strapdown"],
+        );
+    }
+
+    /// PX4 documents 0.35, 0.015, 0.003 and 0.001. The tuned settings of the scene are twice that.
+    #[test]
+    fn ekf2_has_its_settings_in_px4s_own_numbers_too() {
+        let tables = SCENE.tables();
+        says(
+            &tables,
+            "Noise settings",
+            &["the density divided by the root of that step"],
+        );
+        let table = table_after(&tables, &["### Noise settings", "In PX4's own numbers"]);
+        let headings = ["Documented", "EKF2, tuned", "EKF2+heading, tuned"];
+        for (parameter, expected) in [
+            ("`EKF2_ACC_NOISE`, m/s²", ["0.35", "0.7", "0.7"]),
+            ("`EKF2_GYR_NOISE`, rad/s", ["0.015", "0.03", "0.03"]),
+            ("`EKF2_ACC_B_NOISE`, m/s³", ["0.003", "0.006", "0.006"]),
+            ("`EKF2_GYR_B_NOISE`, rad/s²", ["0.001", "0.002", "0.002"]),
+        ] {
+            assert_eq!(cells(&table, &[parameter], headings), expected);
+        }
+    }
+
+    #[test]
+    fn a_setting_has_three_digits_without_zeros_at_the_end() {
+        let written = [0.35, 0.124_96, 0.001, 0.000_154_1, 12.0, 0.0].map(three_digits);
+        assert_eq!(written, ["0.35", "0.125", "0.001", "0.000154", "12", "0"]);
+    }
+
+    /// The split came after strapdown had been run on all of them, and a reader has to know.
+    #[test]
+    fn the_page_says_what_was_seen_of_the_recordings_before_the_split() {
+        let statements = [
+            "strapdown's EKF had been run on all 28 recordings that are not empty, with every fix given to it",
+            "four values of the uncertainty of the starting heading were tried on them",
+            "1 rad, is the size of the heading errors measured over the recordings, those to score included",
+            "strapdown, fusion-nav and EKF2+heading all get it",
+            "No error at a withheld fix was computed on any of the 22 before the final run",
+            "No rival had been run on them at all",
+            "were chosen on the tuning recordings only",
+        ];
+        says(&SCENE.tables(), "The recordings", &statements);
+        // The file that fixes the split says the same.
+        let file = include_str!("../recordings.toml").replace("\n#", "");
+        let file = file.split_whitespace().collect::<Vec<_>>().join(" ");
+        for statement in &statements[..3] {
+            assert!(file.contains(statement), "{statement:?} is not in recordings.toml");
+        }
     }
 
     /// strapdown always calls its solutions valid, so a share of 0 % would be no merit of its own.
