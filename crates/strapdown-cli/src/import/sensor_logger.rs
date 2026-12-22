@@ -71,7 +71,7 @@ const QUATERNIONS_CHANGE: [u32; 2] = [1, 51];
 pub fn sensor_logger(folder: &Path, out: &mut LogWriter) -> Result<ImportSummary, ImportError> {
     let gyroscope = imu_rows(&folder.join("Gyroscope.csv"), AXES)?;
     let origin = gyroscope.first().map_or(0, |row| row.stamp);
-    let gyroscope = Stream::new(&gyroscope, origin);
+    let gyroscope = Stream::new(gyroscope, origin);
     let accelerometer = Accelerometer::read(folder, origin)?;
     let platform = Platform::read(&folder.join("Metadata.csv"))?;
     let attitudes = read_attitudes(&folder.join("Orientation.csv"), platform, origin)?;
@@ -223,11 +223,12 @@ struct Stream {
 
 impl Stream {
     fn read(path: &Path, origin: i64) -> Result<Self, ImportError> {
-        Ok(Self::new(&imu_rows(path, AXES)?, origin))
+        Ok(Self::new(imu_rows(path, AXES)?, origin))
     }
 
-    fn new(rows: &[ImuRow<3>], origin: i64) -> Self {
-        let mut samples: Vec<Timed<Vec3<Body>>> = Vec::with_capacity(rows.len());
+    fn new(rows: Vec<ImuRow<3>>, origin: i64) -> Self {
+        let count = rows.len();
+        let mut samples: Vec<Timed<Vec3<Body>>> = Vec::with_capacity(count);
         for row in rows {
             let time = since(row.stamp, origin);
             if samples.last().is_none_or(|last| last.time < time) {
@@ -239,7 +240,7 @@ impl Stream {
             }
         }
         Self {
-            skipped: rows.len().saturating_sub(samples.len()),
+            skipped: count.saturating_sub(samples.len()),
             samples,
         }
     }
