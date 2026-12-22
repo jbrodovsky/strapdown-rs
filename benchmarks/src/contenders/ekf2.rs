@@ -42,7 +42,7 @@ use strapdown::{
     NavError, NavSolution, Ned, Rot, SensorEvent, SensorSample, StartState, Vec3,
 };
 
-use super::{Contender, Navigator, Test, Tuning, fix_position, fix_velocity, report_of};
+use super::{Contender, Navigator, Test, Tuning, fix_position, fix_velocity, parts, report_of};
 
 /// PX4's EKF2, in the version that `ekf2` 0.2.0 contains.
 pub(super) const CONTENDER: Contender = Contender {
@@ -187,19 +187,12 @@ impl Navigator for Ekf2 {
 impl Ekf2 {
     /// Gives the filter an IMU sample that ends at `time`, in parts if it is too long for it.
     fn predict(&mut self, time: Micros, increment: &ImuIncrement, report: &mut dyn FnMut(MeasurementReport)) {
-        let parts = if increment.interval <= LONGEST_SAMPLE {
-            1
+        let longest = if increment.interval <= LONGEST_SAMPLE {
+            LONGEST_SAMPLE
         } else {
-            increment.interval.0.div_ceil(STEP.0)
+            STEP
         };
-        let share = 1.0 / parts as f64;
-        let part = Motion {
-            angle: increment.angle * share,
-            velocity: increment.velocity * share,
-            seconds: increment.interval.as_seconds() * share,
-        };
-        for left in (0..parts).rev() {
-            let end = Micros(time.0 - left * increment.interval.0 / parts);
+        for (end, part) in parts(time, increment, longest) {
             self.step(end, &part, report);
         }
     }
@@ -214,18 +207,18 @@ impl Ekf2 {
             let interval = left.min(STEP);
             let seconds = interval.as_seconds();
             let up: Vec3<Body> = self.attitude().inverse() * Vec3::<Ned>::new(0.0, 0.0, -GRAVITY);
-            let still = Motion {
+            let still = ImuIncrement {
                 angle: vector(self.filter.gyro_bias()) * seconds,
                 velocity: (up + vector(self.filter.accel_bias())) * seconds,
-                seconds,
+                interval,
             };
             self.step(Micros(self.time.0 + interval.0), &still, report);
         }
     }
 
-    fn step(&mut self, end: Micros, motion: &Motion, report: &mut dyn FnMut(MeasurementReport)) {
+    fn step(&mut self, end: Micros, motion: &ImuIncrement, report: &mut dyn FnMut(MeasurementReport)) {
         self.choose_velocity_fusion();
-        let seconds = motion.seconds as f32;
+        let seconds = motion.interval.as_seconds() as f32;
         self.filter.set_imu_data(&ImuSample::new(
             self.clock(end),
             components(motion.angle),
@@ -366,13 +359,6 @@ impl Ekf2 {
         let [w, x, y, z] = self.filter.quaternion().map(f64::from);
         Rot::from_raw(UnitQuaternion::new_normalize(Quaternion::new(w, x, y, z)))
     }
-}
-
-/// What an IMU measured in a time.
-struct Motion {
-    angle: Vec3<Body>,
-    velocity: Vec3<Body>,
-    seconds: f64,
 }
 
 /// What a receiver that works well reports besides the fix: its dilution of precision, that the fix is

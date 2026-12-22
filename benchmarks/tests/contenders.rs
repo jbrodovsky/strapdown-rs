@@ -86,8 +86,18 @@ struct Drive {
 
 /// `seconds` of `motion` with the noise of a good IMU.
 fn drive<M: Trajectory>(motion: PrescribedMotion<M>, receiver: GnssErrors, seconds: u64) -> Drive {
+    drive_in_steps(STEP, motion, receiver, seconds)
+}
+
+/// The same with an IMU sample every `step`.
+fn drive_in_steps<M: Trajectory>(
+    step: Micros,
+    motion: PrescribedMotion<M>,
+    receiver: GnssErrors,
+    seconds: u64,
+) -> Drive {
     let duration = Micros(seconds * SECOND);
-    let mut sensors = SimulatedSensors::new(motion, ImuErrors::BMI088, STEP, Some(receiver), duration, 7).unwrap();
+    let mut sensors = SimulatedSensors::new(motion, ImuErrors::BMI088, step, Some(receiver), duration, 7).unwrap();
     let truth = sensors.truth();
     let start = StartState {
         time: Micros(0),
@@ -368,6 +378,29 @@ fn each_contender_carries_on_after_a_gap_in_the_imu_data() {
                 .collect(),
         );
         assert!(error < 3.0, "{}: {error} m", contender.name);
+    }
+}
+
+/// A long IMU sample is a measurement like any other, not a gap. Without fixes for 10 s, a filter that
+/// passed over such samples would go straight on where the road turns.
+#[test]
+fn each_contender_uses_imu_samples_that_are_long() {
+    let gentle = Weave {
+        acceleration: 1.0,
+        period: 40.0,
+        roll_rate: 0.05,
+        ..Weave::default()
+    };
+    let motion = PrescribedMotion::new(origin(), FromRest(gentle));
+    let mut drive = drive_in_steps(Micros(SECOND / 5), motion, RECEIVER, 260);
+    drive
+        .events
+        .retain(|event| !matches!(event.sample, SensorSample::Gnss(_)) || event.measured_at < Micros(250 * SECOND));
+    for contender in &CONTENDERS {
+        let last = *solutions(contender, &drive).last().unwrap();
+        let error = horizontal_error(&last, &motion);
+        println!("{}: {error:.2} m after 10 s without fixes", contender.name);
+        assert!(error < 15.0, "{}: {error} m", contender.name);
     }
 }
 
