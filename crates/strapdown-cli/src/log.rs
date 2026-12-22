@@ -100,6 +100,7 @@ pub enum LogItem {
 
 /// Why a log could not be written or read. Every message starts with the path of the file.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum LogError {
     /// The file could not be created, opened, read or written.
     #[error("{}: {cause}", path.display())]
@@ -193,6 +194,12 @@ pub enum LogError {
     /// A kind of sensor sample that this version cannot write.
     #[error("{}: this version cannot log this kind of sensor sample", path.display())]
     UnknownSample {
+        /// The log.
+        path: PathBuf,
+    },
+    /// A report of a kind of measurement that this version cannot write.
+    #[error("{}: this version cannot log a report of this kind of measurement", path.display())]
+    UnknownMeasurement {
         /// The log.
         path: PathBuf,
     },
@@ -355,7 +362,9 @@ impl LogWriter {
                 self.encoded(channel, solution.time, solution.time, &record)
             }
             LogItem::Report { name, report } => {
-                let record = ReportRecord::from(report);
+                let record = ReportRecord::new(report).ok_or_else(|| LogError::UnknownMeasurement {
+                    path: self.path.clone(),
+                })?;
                 let channel = format!("{REPORT}{name}");
                 self.encoded(channel, report.measured_at, report.measured_at, &record)
             }

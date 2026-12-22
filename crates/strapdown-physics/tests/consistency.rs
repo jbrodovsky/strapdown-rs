@@ -189,6 +189,7 @@ where
         match report.kind {
             MeasurementKind::GnssPosition => position_nis.push(nis),
             MeasurementKind::GnssVelocity => velocity_nis.push(nis),
+            _ => panic!("seed {seed}: {report:?}"),
         }
     };
     let moments = gap.map_or_else(Vec::new, |(_, until)| {

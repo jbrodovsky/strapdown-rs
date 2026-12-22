@@ -283,6 +283,8 @@ impl Tally {
         match report.kind {
             MeasurementKind::GnssPosition => self.position.add(report),
             MeasurementKind::GnssVelocity => self.velocity.add(report),
+            // Counted above. The summary has no NIS of another kind.
+            _ => {}
         }
     }
 

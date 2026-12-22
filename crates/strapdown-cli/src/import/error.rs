@@ -9,6 +9,7 @@ use crate::log::LogError;
 
 /// Why a recording could not be imported. Every message names the file.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ImportError {
     /// A file or folder could not be opened, read, renamed or removed.
     #[error("{}: {cause}", path.display())]
