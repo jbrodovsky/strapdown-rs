@@ -251,15 +251,34 @@ fn attitude_matrix<T: RealField + Copy, const E: usize, const N: usize>(state: &
     state.attitude.raw().to_rotation_matrix().into_inner()
 }
 
+/// A tilted, moving, biased state with one extra state, for the tests of the models.
+#[cfg(test)]
+pub(crate) fn sample_state() -> crate::NavState16<f64> {
+    let origin = crate::Geodetic {
+        latitude: 0.7,
+        longitude: -1.3,
+        height: 100.0,
+    };
+    let tilt = nalgebra::UnitQuaternion::from_scaled_axis(nalgebra::Vector3::new(0.3, -0.8, 1.7));
+    NavState {
+        position: origin.to_ecef(),
+        velocity: crate::Vec3::new(40.0, -25.0, 13.0),
+        attitude: crate::Rot::from_raw(origin.ned_to_ecef().raw() * tilt),
+        accel_bias: nalgebra::Vector3::new(0.05, 0.02, -0.1),
+        gyro_bias: nalgebra::Vector3::new(0.01, 0.002, -0.01),
+        extra: nalgebra::Vector1::new(3.0),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use estimate::manifold::Manifold;
     use estimate::model::{GaussianProcess, LinearizeProcess};
-    use nalgebra::{SMatrix, SVector, UnitQuaternion, Vector1, Vector3};
+    use nalgebra::{SMatrix, SVector};
 
-    use super::{Coast, InsNoise};
+    use super::{Coast, InsNoise, sample_state as state};
     use crate::state::narrow;
-    use crate::{Geodetic, Motion, NavState, NavState15, NavState16, Rot, Vec3, mechanize};
+    use crate::{Motion, NavState, NavState15, NavState16, Vec3, mechanize};
 
     type Matrix16 = SMatrix<f64, 16, 16>;
 
@@ -270,23 +289,6 @@ mod tests {
         gyro_bias: 1e-5,
         extra: [0.2],
     };
-
-    fn state() -> NavState16<f64> {
-        let origin = Geodetic {
-            latitude: 0.7,
-            longitude: -1.3,
-            height: 100.0,
-        };
-        let tilt = UnitQuaternion::from_scaled_axis(Vector3::new(0.3, -0.8, 1.7));
-        NavState {
-            position: origin.to_ecef(),
-            velocity: Vec3::new(40.0, -25.0, 13.0),
-            attitude: Rot::from_raw(origin.ned_to_ecef().raw() * tilt),
-            accel_bias: Vector3::new(0.05, 0.02, -0.1),
-            gyro_bias: Vector3::new(0.01, 0.002, -0.01),
-            extra: Vector1::new(3.0),
-        }
-    }
 
     fn motion() -> Motion {
         Motion {
