@@ -405,6 +405,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 
 [[package]]
+name = "fusion-nav"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ef42bde0515097beebc9723356c421d0603cc9ddde8759bf4406d969d4974919"
+dependencies = [
+ "nalgebra 0.35.0",
+]
+
+[[package]]
 name = "futures-core"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1184,6 +1193,7 @@ name = "strapdown-benchmarks"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "fusion-nav",
  "nalgebra 0.34.2",
  "strapdown",
  "strapdown-cli",
