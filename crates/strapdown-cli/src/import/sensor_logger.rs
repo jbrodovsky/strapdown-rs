@@ -1,14 +1,15 @@
 //! Folders of the Sensor Logger phone app: one CSV file per sensor, each with its own stamps.
 
-use std::fs::File;
-use std::iter;
 use std::path::{Path, PathBuf};
-use std::str::{self, FromStr};
 
-use csv::{ByteRecord, Position, Reader, ReaderBuilder};
+use csv::ByteRecord;
 use strapdown::nalgebra::{Quaternion, UnitQuaternion};
 use strapdown::{Body, Frame, GnssFix, ImuIncrement, Ned, Rot, Vec3};
 
+use super::csv_file::{
+    EastNorthUp, FIX_COLUMNS, Row, TIME, csv_error, east_north_up_to_ned, in_order, open_csv, place_of, quaternion,
+    rows,
+};
 use super::error::io_error;
 use super::{
     FixReport, ImportError, ImportSummary, ImuPiece, Recording, Timed, force_is_reversed, micros, nearest, write_runs,
@@ -17,10 +18,6 @@ use crate::log::LogWriter;
 
 /// The longest time between two samples of a sensor that is not a hole, in microseconds.
 const LONGEST_SPACING: i64 = 100_000;
-/// A quaternion shorter than this has no direction.
-const LEAST_QUATERNION: f64 = 1e-3;
-/// The column of the stamps, in nanoseconds since 1970.
-const TIME: &str = "time";
 /// The columns of a sensor with three axes.
 const AXES: [&str; 3] = ["x", "y", "z"];
 /// The first version of the app that changes the quaternions of an iPhone if it standardises them.
@@ -113,70 +110,6 @@ fn first_that_exists(folder: &Path, preferred: &str, other: &str) -> Result<Path
     let path = folder.join(preferred);
     let exists = path.try_exists().map_err(io_error(&path))?;
     Ok(if exists { path } else { folder.join(other) })
-}
-
-/// A row of a CSV file.
-struct Row<const N: usize> {
-    /// Its line in the file, counted from 1.
-    line: u64,
-    /// In nanoseconds since 1970. `None` if the cell is not a whole number.
-    stamp: Option<i64>,
-    /// The numbers of the columns that were asked for. NaN if a cell is not a finite number.
-    numbers: [f64; N],
-}
-
-/// Makes an [`ImportError::Csv`] about `path`.
-fn csv_error(path: &Path) -> impl FnOnce(csv::Error) -> ImportError {
-    let path = path.to_owned();
-    move |cause| ImportError::Csv { path, cause }
-}
-
-/// Opens the CSV file at `path`, and reads its header.
-fn open_csv(path: &Path) -> Result<(Reader<File>, ByteRecord), ImportError> {
-    let file = File::open(path).map_err(io_error(path))?;
-    // A row may be cut short. Its missing cells are found when they are needed.
-    let mut reader = ReaderBuilder::new().flexible(true).from_reader(file);
-    let header = reader.byte_headers().map_err(csv_error(path))?.clone();
-    Ok((reader, header))
-}
-
-/// The place of `column` in the `header` of the file at `path`.
-fn place_of(path: &Path, header: &ByteRecord, column: &'static str) -> Result<usize, ImportError> {
-    let place = header.iter().position(|name| name == column.as_bytes());
-    place.ok_or_else(|| ImportError::MissingColumn {
-        path: path.to_owned(),
-        column,
-    })
-}
-
-/// The rows of the CSV file at `path`, with the numbers in `columns`.
-fn rows<const N: usize>(
-    path: &Path,
-    columns: [&'static str; N],
-) -> Result<impl Iterator<Item = Result<Row<N>, ImportError>>, ImportError> {
-    let (mut reader, header) = open_csv(path)?;
-    let stamp_place = place_of(path, &header, TIME)?;
-    let mut places = [0; N];
-    for (place, column) in places.iter_mut().zip(columns) {
-        *place = place_of(path, &header, column)?;
-    }
-    let mut record = ByteRecord::new();
-    Ok(iter::from_fn(move || match reader.read_byte_record(&mut record) {
-        Ok(false) => None,
-        Ok(true) => Some(Ok(Row {
-            line: record.position().map_or(0, Position::line),
-            stamp: parse_cell(&record, stamp_place),
-            numbers: places.map(|place| {
-                let number = parse_cell(&record, place).filter(|number: &f64| number.is_finite());
-                number.unwrap_or(f64::NAN)
-            }),
-        })),
-        Err(cause) => Some(Err(csv_error(path)(cause))),
-    }))
-}
-
-fn parse_cell<T: FromStr>(record: &ByteRecord, place: usize) -> Option<T> {
-    str::from_utf8(record.get(place)?).ok()?.parse().ok()
 }
 
 /// A row in which every number is finite.
@@ -335,20 +268,10 @@ fn pieces(readings: &[Timed<Reading>]) -> Vec<ImuPiece> {
     readings.iter().zip(readings.iter().skip(1)).map(between).collect()
 }
 
-/// Axes that point east, north and up.
-struct EastNorthUp;
-
-impl Frame for EastNorthUp {}
-
 /// Axes that point north, west and up.
 struct NorthWestUp;
 
 impl Frame for NorthWestUp {}
-
-/// Half a turn about the line to the north-east swaps north with east, and up with down.
-fn east_north_up_to_ned() -> Rot<EastNorthUp, Ned> {
-    Rot::from_raw(UnitQuaternion::from_quaternion(Quaternion::new(0.0, 1.0, 1.0, 0.0)))
-}
 
 /// Half a turn about the line to the north swaps west with east, and up with down.
 fn north_west_up_to_ned() -> Rot<NorthWestUp, Ned> {
@@ -413,15 +336,9 @@ fn quaternions_may_be_changed(version: &str, standardisation: &str) -> bool {
 
 fn read_attitudes(path: &Path, platform: Platform, origin: i64) -> Result<Vec<Timed<Rot<Body, Ned>>>, ImportError> {
     let attitude = |row: ImuRow<4>| {
-        let [w, x, y, z] = row.numbers;
-        let quaternion = UnitQuaternion::try_new(Quaternion::new(w, x, y, z), LEAST_QUATERNION);
-        let quaternion = quaternion.ok_or_else(|| ImportError::Orientation {
-            path: path.to_owned(),
-            line: row.line,
-        })?;
         Ok(Timed {
             time: since(row.stamp, origin),
-            value: platform.attitude(quaternion),
+            value: platform.attitude(quaternion(path, row.line, row.numbers)?),
         })
     };
     let rows = imu_rows(path, ["qw", "qx", "qy", "qz"])?;
@@ -431,46 +348,11 @@ fn read_attitudes(path: &Path, platform: Platform, origin: i64) -> Result<Vec<Ti
 
 /// The fixes in the file at `path`. A row without a usable time or position is `None`.
 fn read_fixes(path: &Path, origin: i64) -> Result<Vec<Option<Timed<GnssFix>>>, ImportError> {
-    let columns = [
-        "latitude",
-        "longitude",
-        "altitude",
-        "horizontalAccuracy",
-        "verticalAccuracy",
-        "speed",
-        "bearing",
-        "speedAccuracy",
-    ];
     let fix = |row: Result<Row<8>, ImportError>| {
         let Row { stamp, numbers, .. } = row?;
-        let [
-            latitude,
-            longitude,
-            height,
-            horizontal_accuracy,
-            vertical_accuracy,
-            speed,
-            bearing,
-            speed_accuracy,
-        ] = numbers;
-        let report = FixReport {
-            latitude,
-            longitude,
-            height,
-            horizontal_accuracy,
-            vertical_accuracy,
-            speed,
-            bearing,
-            speed_accuracy,
-        };
+        let report = FixReport::from_numbers(numbers);
         let time = stamp.map(|stamp| since(stamp, origin));
         Ok(time.zip(report.to_fix()).map(|(time, value)| Timed { time, value }))
     };
-    rows(path, columns)?.map(fix).collect()
-}
-
-/// `values` in the order of their times. Those with the same time keep their order.
-fn in_order<S>(mut values: Vec<Timed<S>>) -> Vec<Timed<S>> {
-    values.sort_by_key(|value| value.time);
-    values
+    rows(path, FIX_COLUMNS)?.map(fix).collect()
 }

@@ -24,6 +24,7 @@
 //! - **Order:** events come in the order in which they became available, the IMU's first when two
 //!   come at once. A gap is available when the data resume.
 
+mod csv_file;
 mod error;
 mod output;
 mod sensor_logger;
