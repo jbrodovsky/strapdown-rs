@@ -356,6 +356,20 @@ fn unknown_keys_and_parts_stop_before_running() {
     assert!(!output.exists());
 }
 
+/// One pair of brackets makes a single section, where a list of them belongs.
+#[test]
+fn a_single_estimator_section_is_answered_with_what_to_write() {
+    let folder = empty_folder("single_section");
+    let path = folder.join("replay.toml");
+    let toml = "[source]\nkind = \"recording\"\npath = \"drive.mcap\"\n\n[estimator]\nkind = \"ekf\"\n\n\
+                [output]\nfolder = \"out\"\n";
+    fs::write(&path, toml).unwrap();
+    let error = text(&ReplayConfig::read(&path).unwrap_err());
+    for part in ["replay.toml", "line 5", "`[[estimator]]`"] {
+        assert!(error.contains(part), "no `{part}` in: {error}");
+    }
+}
+
 #[test]
 fn output_never_overwrites_the_input() {
     let folder = empty_folder("overwrite");

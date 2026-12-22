@@ -22,11 +22,14 @@
 //! **A path in a config is relative to the folder in which the program runs**, not to that of the
 //! config file. An unknown key or part is an error.
 
+use std::fmt;
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::de::value::SeqAccessDeserializer;
+use serde::de::{SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use strapdown::{Body, GateConfig, InsConfig, InsNoise, Micros, NavError, Vec3};
 
 use crate::files::io_error;
@@ -60,10 +63,30 @@ pub struct ReplayConfig {
     pub source: Source,
     /// The estimators to run, each on every event. There must be at least one, and their names must
     /// differ.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "estimator_sections")]
     pub estimator: Vec<EstimatorConfig>,
     /// Where the results go.
     pub output: Output,
+}
+
+/// Reads the `[[estimator]]` sections. It is a `Vec` in every way but that the error for `[estimator]`
+/// says what to write.
+fn estimator_sections<'de, D: Deserializer<'de>>(sections: D) -> Result<Vec<EstimatorConfig>, D::Error> {
+    struct Sections;
+
+    impl<'de> Visitor<'de> for Sections {
+        type Value = Vec<EstimatorConfig>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a list: write `[[estimator]]`, with two brackets, above the keys of each estimator")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, sections: A) -> Result<Self::Value, A::Error> {
+            Vec::deserialize(SeqAccessDeserializer::new(sections))
+        }
+    }
+
+    sections.deserialize_seq(Sections)
 }
 
 /// Where the sensor events of a replay come from. In a config file, `kind` says which.
