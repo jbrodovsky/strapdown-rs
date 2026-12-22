@@ -69,6 +69,8 @@ data.ipynb
 analysis_rbpf_results.py
 README_files/
 log/
+# The source of the log module is not one of those.
+!crates/*/src/log/
 
 # Analysis notebooks, untracked in #335. They import pygmt, cartopy, numpy and filterpy
 # against the Python environment pixi used to provide. `analysis/` is now a checked-in

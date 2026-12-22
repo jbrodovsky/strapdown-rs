@@ -1,0 +1,408 @@
+//! The JSON objects of a log's messages.
+//!
+//! They are separate from the library's types, so that the file layout does not change when those
+//! do.
+
+use serde::{Deserialize, Serialize, Serializer, ser};
+use strapdown::nalgebra::{Quaternion, SMatrix, UnitQuaternion};
+use strapdown::{
+    Body, Ecef, FixVelocity, Frame, GnssFix, ImuIncrement, MeasurementKind, MeasurementReport, Micros, NavSolution,
+    Outcome, Rot, SensorEvent, SensorSample, StartSigmas, StartState, Vec3,
+};
+
+/// How far the length of a quaternion may be from one.
+const UNIT_TOLERANCE: f64 = 1e-6;
+
+/// A number of a record. JSON has no NaN and no infinity, and `serde_json` would write `null` for
+/// them, so writing one is an error.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(transparent)]
+struct Number(f64);
+
+impl Serialize for Number {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.0.is_finite() {
+            serializer.serialize_f64(self.0)
+        } else {
+            Err(ser::Error::custom("it holds a number that is not finite"))
+        }
+    }
+}
+
+/// The rows of a matrix. A vector is written as its components instead.
+type Rows<const R: usize, const C: usize> = [[Number; C]; R];
+type Triple = [Number; 3];
+
+fn rows<const R: usize, const C: usize>(matrix: &SMatrix<f64, R, C>) -> Rows<R, C> {
+    // nalgebra turns a matrix into its columns, and the columns of the transpose are the rows.
+    let rows: [[f64; C]; R] = matrix.transpose().into();
+    rows.map(|row| row.map(Number))
+}
+
+fn matrix<const R: usize, const C: usize>(rows: Rows<R, C>) -> SMatrix<f64, R, C> {
+    SMatrix::<f64, C, R>::from(rows.map(|row| row.map(|number| number.0))).transpose()
+}
+
+fn components<F: Frame>(vector: Vec3<F>) -> Triple {
+    let components: [f64; 3] = (*vector.raw()).into();
+    components.map(Number)
+}
+
+const fn vector<F: Frame>(components: Triple) -> Vec3<F> {
+    let [x, y, z] = components;
+    Vec3::new(x.0, y.0, z.0)
+}
+
+/// The rotation from the body axes to the Earth-fixed axes, as `[w, x, y, z]`.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(try_from = "[Number; 4]")]
+struct Attitude([Number; 4]);
+
+impl TryFrom<[Number; 4]> for Attitude {
+    type Error = &'static str;
+
+    fn try_from(numbers: [Number; 4]) -> Result<Self, Self::Error> {
+        let length_squared: f64 = numbers.iter().map(|number| number.0 * number.0).sum();
+        if (length_squared - 1.0).abs() > 2.0 * UNIT_TOLERANCE {
+            return Err("the attitude is not a unit quaternion");
+        }
+        Ok(Self(numbers))
+    }
+}
+
+impl From<Rot<Body, Ecef>> for Attitude {
+    fn from(rotation: Rot<Body, Ecef>) -> Self {
+        let quaternion = rotation.raw();
+        Self([quaternion.w, quaternion.i, quaternion.j, quaternion.k].map(Number))
+    }
+}
+
+impl From<Attitude> for Rot<Body, Ecef> {
+    fn from(Attitude([w, i, j, k]): Attitude) -> Self {
+        // Normalising again could change the last bits.
+        Self::from_raw(UnitQuaternion::new_unchecked(Quaternion::new(w.0, i.0, j.0, k.0)))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct StartRecord {
+    time_us: u64,
+    position_ecef_m: Triple,
+    velocity_ecef_m_s: Triple,
+    attitude_body_to_ecef_wxyz: Attitude,
+    sigmas: SigmasRecord,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SigmasRecord {
+    position_m: Number,
+    velocity_m_s: Number,
+    tilt_rad: Number,
+    heading_rad: Number,
+    accel_bias_m_s2: Number,
+    gyro_bias_rad_s: Number,
+}
+
+impl From<&StartState> for StartRecord {
+    fn from(start: &StartState) -> Self {
+        let sigmas = start.sigmas;
+        Self {
+            time_us: start.time.0,
+            position_ecef_m: components(start.position),
+            velocity_ecef_m_s: components(start.velocity),
+            attitude_body_to_ecef_wxyz: start.attitude.into(),
+            sigmas: SigmasRecord {
+                position_m: Number(sigmas.position),
+                velocity_m_s: Number(sigmas.velocity),
+                tilt_rad: Number(sigmas.tilt),
+                heading_rad: Number(sigmas.heading),
+                accel_bias_m_s2: Number(sigmas.accel_bias),
+                gyro_bias_rad_s: Number(sigmas.gyro_bias),
+            },
+        }
+    }
+}
+
+impl From<StartRecord> for StartState {
+    fn from(record: StartRecord) -> Self {
+        let sigmas = record.sigmas;
+        Self {
+            time: Micros(record.time_us),
+            position: vector(record.position_ecef_m),
+            velocity: vector(record.velocity_ecef_m_s),
+            attitude: record.attitude_body_to_ecef_wxyz.into(),
+            sigmas: StartSigmas {
+                position: sigmas.position_m.0,
+                velocity: sigmas.velocity_m_s.0,
+                tilt: sigmas.tilt_rad.0,
+                heading: sigmas.heading_rad.0,
+                accel_bias: sigmas.accel_bias_m_s2.0,
+                gyro_bias: sigmas.gyro_bias_rad_s.0,
+            },
+        }
+    }
+}
+
+const fn event(measured_at_us: u64, available_at_us: u64, sample: SensorSample) -> SensorEvent {
+    SensorEvent {
+        measured_at: Micros(measured_at_us),
+        available_at: Micros(available_at_us),
+        sample,
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct ImuRecord {
+    measured_at_us: u64,
+    available_at_us: u64,
+    interval_us: u64,
+    angle_rad: Triple,
+    velocity_m_s: Triple,
+}
+
+impl ImuRecord {
+    pub(super) fn new(event: &SensorEvent, increment: &ImuIncrement) -> Self {
+        Self {
+            measured_at_us: event.measured_at.0,
+            available_at_us: event.available_at.0,
+            interval_us: increment.interval.0,
+            angle_rad: components(increment.angle),
+            velocity_m_s: components(increment.velocity),
+        }
+    }
+}
+
+impl From<ImuRecord> for SensorEvent {
+    fn from(record: ImuRecord) -> Self {
+        let increment = ImuIncrement {
+            angle: vector(record.angle_rad),
+            velocity: vector(record.velocity_m_s),
+            interval: Micros(record.interval_us),
+        };
+        event(
+            record.measured_at_us,
+            record.available_at_us,
+            SensorSample::Imu(increment),
+        )
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct GapRecord {
+    measured_at_us: u64,
+    available_at_us: u64,
+    until_us: u64,
+}
+
+impl GapRecord {
+    pub(super) const fn new(event: &SensorEvent, until: Micros) -> Self {
+        Self {
+            measured_at_us: event.measured_at.0,
+            available_at_us: event.available_at.0,
+            until_us: until.0,
+        }
+    }
+}
+
+impl From<GapRecord> for SensorEvent {
+    fn from(record: GapRecord) -> Self {
+        let sample = SensorSample::ImuGap {
+            until: Micros(record.until_us),
+        };
+        event(record.measured_at_us, record.available_at_us, sample)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct GnssRecord {
+    measured_at_us: u64,
+    available_at_us: u64,
+    position_ecef_m: Triple,
+    position_covariance_ned_m2: Rows<3, 3>,
+    velocity: VelocityRecord,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum VelocityRecord {
+    None,
+    Ground {
+        north_east_m_s: [Number; 2],
+        covariance_ne_m2_s2: Rows<2, 2>,
+    },
+    Full {
+        velocity_ecef_m_s: Triple,
+        covariance_ned_m2_s2: Rows<3, 3>,
+    },
+}
+
+impl From<&FixVelocity> for VelocityRecord {
+    fn from(velocity: &FixVelocity) -> Self {
+        match velocity {
+            FixVelocity::None => Self::None,
+            FixVelocity::Ground { north_east, covariance } => Self::Ground {
+                north_east_m_s: [Number(north_east.x), Number(north_east.y)],
+                covariance_ne_m2_s2: rows(covariance),
+            },
+            FixVelocity::Full { velocity, covariance } => Self::Full {
+                velocity_ecef_m_s: components(*velocity),
+                covariance_ned_m2_s2: rows(covariance),
+            },
+        }
+    }
+}
+
+impl From<VelocityRecord> for FixVelocity {
+    fn from(record: VelocityRecord) -> Self {
+        match record {
+            VelocityRecord::None => Self::None,
+            VelocityRecord::Ground {
+                north_east_m_s: [north, east],
+                covariance_ne_m2_s2,
+            } => Self::Ground {
+                north_east: [north.0, east.0].into(),
+                covariance: matrix(covariance_ne_m2_s2),
+            },
+            VelocityRecord::Full {
+                velocity_ecef_m_s,
+                covariance_ned_m2_s2,
+            } => Self::Full {
+                velocity: vector(velocity_ecef_m_s),
+                covariance: matrix(covariance_ned_m2_s2),
+            },
+        }
+    }
+}
+
+impl GnssRecord {
+    pub(super) fn new(event: &SensorEvent, fix: &GnssFix) -> Self {
+        Self {
+            measured_at_us: event.measured_at.0,
+            available_at_us: event.available_at.0,
+            position_ecef_m: components(fix.position),
+            position_covariance_ned_m2: rows(&fix.position_covariance),
+            velocity: (&fix.velocity).into(),
+        }
+    }
+}
+
+impl From<GnssRecord> for SensorEvent {
+    fn from(record: GnssRecord) -> Self {
+        let fix = GnssFix {
+            position: vector(record.position_ecef_m),
+            position_covariance: matrix(record.position_covariance_ned_m2),
+            velocity: record.velocity.into(),
+        };
+        event(record.measured_at_us, record.available_at_us, SensorSample::Gnss(fix))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct SolutionRecord {
+    time_us: u64,
+    position_ecef_m: Triple,
+    velocity_ecef_m_s: Triple,
+    attitude_body_to_ecef_wxyz: Attitude,
+    accel_bias_m_s2: Triple,
+    gyro_bias_rad_s: Triple,
+    position_covariance_ned_m2: Rows<3, 3>,
+    velocity_covariance_ned_m2_s2: Rows<3, 3>,
+    attitude_covariance_ned_rad2: Rows<3, 3>,
+}
+
+impl From<&NavSolution> for SolutionRecord {
+    fn from(solution: &NavSolution) -> Self {
+        Self {
+            time_us: solution.time.0,
+            position_ecef_m: components(solution.position),
+            velocity_ecef_m_s: components(solution.velocity),
+            attitude_body_to_ecef_wxyz: solution.attitude.into(),
+            accel_bias_m_s2: components(solution.accel_bias),
+            gyro_bias_rad_s: components(solution.gyro_bias),
+            position_covariance_ned_m2: rows(&solution.position_covariance),
+            velocity_covariance_ned_m2_s2: rows(&solution.velocity_covariance),
+            attitude_covariance_ned_rad2: rows(&solution.attitude_covariance),
+        }
+    }
+}
+
+impl From<SolutionRecord> for NavSolution {
+    fn from(record: SolutionRecord) -> Self {
+        Self {
+            time: Micros(record.time_us),
+            position: vector(record.position_ecef_m),
+            velocity: vector(record.velocity_ecef_m_s),
+            attitude: record.attitude_body_to_ecef_wxyz.into(),
+            accel_bias: vector(record.accel_bias_m_s2),
+            gyro_bias: vector(record.gyro_bias_rad_s),
+            position_covariance: matrix(record.position_covariance_ned_m2),
+            velocity_covariance: matrix(record.velocity_covariance_ned_m2_s2),
+            attitude_covariance: matrix(record.attitude_covariance_ned_rad2),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct ReportRecord {
+    measured_at_us: u64,
+    kind: KindRecord,
+    nis: Option<Number>,
+    degrees_of_freedom: u8,
+    outcome: OutcomeRecord,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum KindRecord {
+    GnssPosition,
+    GnssVelocity,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum OutcomeRecord {
+    Accepted,
+    Forced,
+    Rejected,
+    Unused,
+}
+
+impl From<&MeasurementReport> for ReportRecord {
+    fn from(report: &MeasurementReport) -> Self {
+        Self {
+            measured_at_us: report.measured_at.0,
+            kind: match report.kind {
+                MeasurementKind::GnssPosition => KindRecord::GnssPosition,
+                MeasurementKind::GnssVelocity => KindRecord::GnssVelocity,
+            },
+            nis: report.nis.map(Number),
+            degrees_of_freedom: report.degrees_of_freedom,
+            outcome: match report.outcome {
+                Outcome::Accepted => OutcomeRecord::Accepted,
+                Outcome::Forced => OutcomeRecord::Forced,
+                Outcome::Rejected => OutcomeRecord::Rejected,
+                Outcome::Unused => OutcomeRecord::Unused,
+            },
+        }
+    }
+}
+
+impl From<ReportRecord> for MeasurementReport {
+    fn from(record: ReportRecord) -> Self {
+        Self {
+            measured_at: Micros(record.measured_at_us),
+            kind: match record.kind {
+                KindRecord::GnssPosition => MeasurementKind::GnssPosition,
+                KindRecord::GnssVelocity => MeasurementKind::GnssVelocity,
+            },
+            nis: record.nis.map(|nis| nis.0),
+            degrees_of_freedom: record.degrees_of_freedom,
+            outcome: match record.outcome {
+                OutcomeRecord::Accepted => Outcome::Accepted,
+                OutcomeRecord::Forced => Outcome::Forced,
+                OutcomeRecord::Rejected => Outcome::Rejected,
+                OutcomeRecord::Unused => Outcome::Unused,
+            },
+        }
+    }
+}
