@@ -1,10 +1,12 @@
 # strapdown-cli
 
 The command-line tool of [strapdown](https://github.com/jbrodovsky/strapdown-rs/tree/v2), in
-development. The binary is `strapdown`, and its only command so far is `import`. It can't replay a
-log yet.
+development. The binary is `strapdown`, and its only command so far is `import`, of a Sensor Logger
+folder or of a table as v1 replayed it. It can't replay a log yet.
 
 ## Importing a recording
+
+A recording of the Sensor Logger phone app:
 
 ```bash
 cargo run --release -p strapdown-cli -- import --from sensor-logger <folder> -o drive.mcap
@@ -27,14 +29,32 @@ Android phones and of iPhones.
 
 What it doesn't do yet:
 
-- It reads no other format, and only the gyroscope, accelerometer, orientation, GNSS and
-  metadata files.
+- From a folder, it reads only the gyroscope, accelerometer, orientation, GNSS and metadata files.
 - It takes the phone's orientation as it is. In a vehicle, the heading can be far off, and nothing
   checks it.
 - It refuses an iPhone recording from version 1.51 of the app or later if "Standardise Units &
   Frames" was on, because the app then changes the orientation and doesn't say how. It also refuses
   one that may be such a recording, because its version or that setting can't be read.
 - The log's body axes are the phone's own, not the vehicle's.
+
+### Tables, as version 1 replayed them
+
+```bash
+cargo run --release -p strapdown-cli -- import --from table --stamps start <file.csv> -o drive.mcap
+```
+
+This reads a recording that was resampled into one CSV file with a fixed spacing between its rows.
+
+- `--stamps` says which end of its row each stamp is at, because the file doesn't. The tables that
+  came with v1 are stamped at the `start`; those that the `memsnav` package made since 2026-12-22 at
+  the `end`. The wrong one shifts the IMU data by a row against the fixes.
+- `--fix-offset <seconds>` says how long after its row's stamp each fix was measured. It is 0 if not
+  given, and may be negative. v1's 1 Hz test recording needs 0.805.
+- **A table made from an iPhone recording must not be imported this way.** A table doesn't say which
+  phone made it, and the orientation is read as Android reports it. Import the raw recording instead.
+- A table with a blank or zero orientation in any row is refused. v1's preprocessing averaged the
+  quaternions of each row, which gives a poor orientation where their sign changes: near zero in the
+  worst case, and otherwise possibly far off without any sign of it.
 
 The rules in full are in the documentation of `strapdown_cli::import`.
 

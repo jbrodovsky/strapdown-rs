@@ -56,11 +56,11 @@ impl FixReport {
 }
 
 /// A row of a CSV file.
-pub(super) struct Row<const N: usize> {
+pub(super) struct Row<T, const N: usize> {
     /// Its line in the file, counted from 1.
     pub(super) line: u64,
-    /// In nanoseconds since 1970. `None` if the cell is not a whole number.
-    pub(super) stamp: Option<i64>,
+    /// The cell of [`TIME`]. `None` if it cannot be read as a `T`.
+    pub(super) stamp: Option<T>,
     /// The numbers of the columns that were asked for. NaN if a cell is not a finite number.
     pub(super) numbers: [f64; N],
 }
@@ -90,10 +90,10 @@ pub(super) fn place_of(path: &Path, header: &ByteRecord, column: &'static str) -
 }
 
 /// The rows of the CSV file at `path`, with the numbers in `columns`.
-pub(super) fn rows<const N: usize>(
+pub(super) fn rows<T: FromStr, const N: usize>(
     path: &Path,
     columns: [&'static str; N],
-) -> Result<impl Iterator<Item = Result<Row<N>, ImportError>>, ImportError> {
+) -> Result<impl Iterator<Item = Result<Row<T, N>, ImportError>>, ImportError> {
     let (mut reader, header) = open_csv(path)?;
     let stamp_place = place_of(path, &header, TIME)?;
     let mut places = [0; N];

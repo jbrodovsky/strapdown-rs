@@ -1,0 +1,861 @@
+//! Tables of the kind that v1 replayed, made up and simulated, and imported.
+
+// Says that the helpers are test code too, so that Clippy lets them unwrap.
+#![cfg(test)]
+
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use strapdown::estimate::covariance::Dense;
+use strapdown::estimate::gaussian::Ekf;
+use strapdown::nalgebra::{Matrix3, UnitQuaternion, Vector3};
+use strapdown::{
+    Estimator, FixVelocity, Geodetic, GnssFix, ImuIncrement, Ins, InsConfig, InsNoise, MeasurementKind,
+    MeasurementReport, Micros, NavState15, SensorEvent, SensorSample, SensorSource, StartState, Vec3,
+};
+use strapdown_cli::import::{self, ImportError, ImportSummary, Stamps, TableOptions};
+use strapdown_cli::log::{LogItem, LogReader, LogWriter};
+use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
+
+/// The columns of v1's tables, without those of the magnetometer, the barometer and gravity.
+const COLUMNS: [&str; 23] = [
+    "time",
+    "bearingAccuracy",
+    "speedAccuracy",
+    "verticalAccuracy",
+    "horizontalAccuracy",
+    "speed",
+    "bearing",
+    "altitude",
+    "longitude",
+    "latitude",
+    "qz",
+    "qy",
+    "qx",
+    "qw",
+    "roll",
+    "pitch",
+    "yaw",
+    "acc_z",
+    "acc_y",
+    "acc_x",
+    "gyro_z",
+    "gyro_y",
+    "gyro_x",
+];
+/// The cells that say where a row's fix is.
+const PLACE: [&str; 3] = ["latitude", "longitude", "altitude"];
+
+/// `microseconds` after the start of 2025, as the tables write a time: without a fraction when it is
+/// a whole second.
+fn time_cell(microseconds: u64) -> String {
+    let (seconds, fraction) = (microseconds / 1_000_000, microseconds % 1_000_000);
+    let fraction = if fraction == 0 {
+        String::new()
+    } else {
+        format!(".{fraction:06}")
+    };
+    format!("2025-01-01 00:{:02}:{:02}{fraction}+00:00", seconds / 60, seconds % 60)
+}
+
+/// A table: for each row, the cells in the order of [`COLUMNS`].
+#[derive(Clone, Debug)]
+struct Table {
+    rows: Vec<Vec<String>>,
+}
+
+impl Table {
+    /// `count` rows that are `spacing` microseconds apart, each with a fix, from a phone that lies
+    /// flat with its y axis to the north and does not move.
+    fn still(count: u64, spacing: u64) -> Self {
+        let mut table = Self { rows: Vec::new() };
+        for index in 0..count {
+            table.rows.push(vec!["0".to_owned(); COLUMNS.len()]);
+            let row = table.rows.len().saturating_sub(1);
+            table.set(row, "time", &time_cell(index.saturating_mul(spacing)));
+            for (column, value) in [
+                ("speedAccuracy", "0.5"),
+                ("verticalAccuracy", "3"),
+                ("horizontalAccuracy", "4"),
+                ("latitude", "45"),
+                ("longitude", "10"),
+                ("altitude", "100"),
+                ("qw", "1"),
+                ("acc_z", "9.8"),
+                // Nothing may read these, which use another convention.
+                ("roll", "nonsense"),
+                ("pitch", "nonsense"),
+                ("yaw", "nonsense"),
+            ] {
+                table.set(row, column, value);
+            }
+        }
+        table
+    }
+
+    fn column(name: &str) -> usize {
+        COLUMNS.iter().position(|column| *column == name).unwrap()
+    }
+
+    fn set(&mut self, row: usize, column: &str, value: &(impl ToString + ?Sized)) {
+        self.rows[row][Self::column(column)] = value.to_string();
+    }
+
+    /// Gives each row a rate about z that tells it apart: 0.01, 0.02, ... rad/s.
+    fn numbered(mut self) -> Self {
+        for row in 0..self.rows.len() {
+            self.set(row, "gyro_z", &rate_of(row));
+        }
+        self
+    }
+
+    /// The table without the rows `from..to`.
+    fn without(&self, from: usize, to: usize) -> Self {
+        let mut table = self.clone();
+        table.rows.drain(from..to);
+        table
+    }
+
+    fn text(&self) -> String {
+        let mut text = COLUMNS.join(",");
+        text.push('\n');
+        for row in &self.rows {
+            writeln!(text, "{}", row.join(",")).unwrap();
+        }
+        text
+    }
+}
+
+/// The rate about z of row `row` of a [`Table::numbered`].
+fn rate_of(row: usize) -> f64 {
+    0.01 * (row as f64 + 1.0)
+}
+
+/// A folder for one test, emptied of what an earlier run of the test left.
+fn empty_folder(name: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("import_table").join(name);
+    if folder.exists() {
+        fs::remove_dir_all(&folder).unwrap();
+    }
+    fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+fn write_table(name: &str, table: &Table) -> PathBuf {
+    let path = empty_folder(name).join("table.csv");
+    fs::write(&path, table.text()).unwrap();
+    path
+}
+
+const fn start_stamps(fix_offset: f64) -> TableOptions {
+    TableOptions {
+        stamps: Stamps::Start,
+        fix_offset,
+    }
+}
+
+const fn end_stamps(fix_offset: f64) -> TableOptions {
+    TableOptions {
+        stamps: Stamps::End,
+        fix_offset,
+    }
+}
+
+/// Imports the table at `path` into a log beside it.
+fn import_file(path: &Path, options: TableOptions) -> Result<ImportSummary, ImportError> {
+    let mut writer = LogWriter::create(&path.with_extension("mcap")).unwrap();
+    let summary = import::table(path, options, &mut writer);
+    writer.finish().unwrap();
+    summary
+}
+
+/// A run read back from a log.
+struct Run {
+    start: StartState,
+    events: Vec<SensorEvent>,
+}
+
+impl Run {
+    /// Each increment with the microsecond that it ends at.
+    fn increments(&self) -> Vec<(u64, ImuIncrement)> {
+        let increment = |event: &SensorEvent| match event.sample {
+            SensorSample::Imu(increment) => Some((event.measured_at.0, increment)),
+            _ => None,
+        };
+        self.events.iter().filter_map(increment).collect()
+    }
+
+    fn fixes(&self) -> Vec<(u64, GnssFix)> {
+        let fix = |event: &SensorEvent| match event.sample {
+            SensorSample::Gnss(fix) => Some((event.measured_at.0, fix)),
+            _ => None,
+        };
+        self.events.iter().filter_map(fix).collect()
+    }
+
+    fn fix_times(&self) -> Vec<u64> {
+        self.fixes().iter().map(|(time, _)| *time).collect()
+    }
+
+    /// The start and the end of each gap.
+    fn gaps(&self) -> Vec<(u64, u64)> {
+        let gap = |event: &SensorEvent| match event.sample {
+            SensorSample::ImuGap { until } => Some((event.measured_at.0, until.0)),
+            _ => None,
+        };
+        self.events.iter().filter_map(gap).collect()
+    }
+}
+
+fn read_runs(log: &Path) -> Vec<Run> {
+    let mut runs: Vec<Run> = Vec::new();
+    for item in LogReader::open(log).unwrap() {
+        match item.unwrap() {
+            LogItem::Start(start) => runs.push(Run {
+                start,
+                events: Vec::new(),
+            }),
+            LogItem::Event(event) => runs.last_mut().unwrap().events.push(event),
+            other => panic!("an import writes no {other:?}"),
+        }
+    }
+    runs
+}
+
+type EkfIns = Ins<Ekf<NavState15<f64>>, f64, 0, 15>;
+
+/// Runs an EKF over a run, and gives each report to `report` with the solution just after its event.
+/// Every event must be taken without an error.
+fn replay(run: &Run, mut report: impl FnMut(&MeasurementReport, &EkfIns)) -> EkfIns {
+    let start = &run.start;
+    let noise = InsNoise {
+        accel: 0.05,
+        gyro: 1e-3,
+        accel_bias: 1e-3,
+        gyro_bias: 1e-5,
+        extra: [],
+    };
+    let filter: Ekf<NavState15<f64>> = Ekf::new(start.mean(), Dense::new(start.covariance([])).unwrap())
+        .unwrap()
+        .with_covariance_reset(true);
+    let mut ins = Ins::new(filter, start.time, InsConfig::new(noise)).unwrap();
+    for event in &run.events {
+        let mut reports = Vec::new();
+        ins.handle(event, &mut |made| reports.push(made)).unwrap();
+        for made in &reports {
+            report(made, &ins);
+        }
+    }
+    ins
+}
+
+/// Imports a table that can be imported, and reads back its log.
+fn import(name: &str, table: &Table, options: TableOptions) -> (ImportSummary, Vec<Run>) {
+    let path = write_table(name, table);
+    let summary = import_file(&path, options).unwrap();
+    let runs = read_runs(&path.with_extension("mcap"));
+    // Every run must be one that an INS takes from its start to its end.
+    for run in &runs {
+        replay(run, |_, _| ());
+    }
+    assert_eq!(summary.segments, runs.len());
+    let count = |of: fn(&Run) -> usize| runs.iter().map(of).sum::<usize>();
+    assert_eq!(summary.imu_samples, count(|run| run.increments().len()));
+    assert_eq!(summary.fixes, count(|run| run.fixes().len()));
+    assert_eq!(summary.gaps, count(|run| run.gaps().len()));
+    (summary, runs)
+}
+
+/// The message of a table that cannot be imported.
+fn import_error(name: &str, table: &Table) -> String {
+    import_file(&write_table(name, table), start_stamps(0.0))
+        .unwrap_err()
+        .to_string()
+}
+
+/// Checks that each increment of `run` is that of the row of a [`Table::numbered`] with `spacing`
+/// whose interval ends when the increment does, if the first row's interval starts at zero.
+fn check_increments(run: &Run, spacing: u64) {
+    for (end, increment) in run.increments() {
+        let row = usize::try_from(end.div_euclid(spacing).saturating_sub(1)).unwrap();
+        let seconds = spacing as f64 / 1e6;
+        assert_eq!(increment.interval, Micros(spacing), "row {row}");
+        let angle = Vec3::new(0.0, 0.0, rate_of(row) * seconds);
+        assert!((increment.angle - angle).norm() < 1e-15, "row {row}");
+        let velocity = Vec3::new(0.0, 0.0, 9.8 * seconds);
+        assert!((increment.velocity - velocity).norm() < 1e-14, "row {row}");
+    }
+}
+
+/// Time zero is the start of the first row's interval, so the increments of both conventions lie at
+/// the same times. What differs is where a row's fix, at its stamp, falls among them.
+#[test]
+fn start_and_end_stamps_shift_the_imu_by_one_row() {
+    let table = Table::still(5, 1_000_000).numbered();
+
+    let (summary, runs) = import("stamps_start", &table, start_stamps(0.0));
+    let expected = ImportSummary {
+        imu_samples: 5,
+        fixes: 4,
+        segments: 1,
+        ..ImportSummary::default()
+    };
+    assert_eq!(summary, expected);
+    // Row 0's fix is at the start of its interval, so the run has every row.
+    assert_eq!(runs[0].start.time, Micros(0));
+    assert_eq!(runs[0].fix_times(), [1_000_000, 2_000_000, 3_000_000, 4_000_000]);
+    check_increments(&runs[0], 1_000_000);
+
+    let (summary, runs) = import("stamps_end", &table, end_stamps(0.0));
+    let expected = ImportSummary {
+        imu_samples: 4,
+        fixes: 4,
+        segments: 1,
+        ..ImportSummary::default()
+    };
+    assert_eq!(summary, expected);
+    // Row 0's fix is at the end of its interval, so the run starts with row 1.
+    assert_eq!(runs[0].start.time, Micros(1_000_000));
+    assert_eq!(runs[0].fix_times(), [2_000_000, 3_000_000, 4_000_000, 5_000_000]);
+    check_increments(&runs[0], 1_000_000);
+}
+
+#[test]
+fn the_fix_offset_moves_only_fixes() {
+    let table = Table::still(6, 1_000_000).numbered();
+    let (_, plain) = import("offset_none", &table, start_stamps(0.0));
+
+    let (summary, late) = import("offset_late", &table, start_stamps(0.25));
+    assert_eq!((summary.fixes, summary.dropped_fixes), (5, 0));
+    // The run starts at the first stamp after its first fix.
+    assert_eq!(late[0].start.time, Micros(1_000_000));
+    assert_eq!(
+        late[0].fix_times(),
+        [1_250_000, 2_250_000, 3_250_000, 4_250_000, 5_250_000]
+    );
+    assert_eq!(late[0].increments(), plain[0].increments()[1..]);
+
+    // Row 0's fix is now before the first IMU data, so no run can use it.
+    let (summary, early) = import("offset_early", &table, start_stamps(-0.25));
+    assert_eq!((summary.fixes, summary.dropped_fixes), (4, 1));
+    assert_eq!(early[0].start.time, Micros(1_000_000));
+    assert_eq!(early[0].fix_times(), [1_750_000, 2_750_000, 3_750_000, 4_750_000]);
+    assert_eq!(early[0].increments(), plain[0].increments()[1..]);
+}
+
+#[test]
+fn an_offset_that_is_not_finite_is_an_error() {
+    let path = write_table("offset_bad", &Table::still(3, 1_000_000));
+    for offset in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let message = import_file(&path, start_stamps(offset)).unwrap_err().to_string();
+        assert!(message.contains("offset"), "{message}");
+    }
+}
+
+/// A row without a place has no fix, so nothing is dropped. One whose fix is marked invalid has a fix
+/// that no run can use.
+#[test]
+fn blank_gnss_cells_give_no_fix() {
+    let mut table = Table::still(12, 1_000_000);
+    for (row, column, value) in [(2, "latitude", ""), (4, "longitude", "NaN"), (6, "altitude", "")] {
+        table.set(row, column, value);
+    }
+    for column in PLACE {
+        table.set(8, column, "");
+    }
+    let (summary, runs) = import("blank_gnss", &table, start_stamps(0.0));
+    assert_eq!((summary.fixes, summary.dropped_fixes), (7, 0));
+    assert_eq!(
+        runs[0].fix_times(),
+        [1, 3, 5, 7, 9, 10, 11].map(|second| second * 1_000_000)
+    );
+
+    table.set(10, "horizontalAccuracy", "-1");
+    let (summary, _) = import("invalid_gnss", &table, start_stamps(0.0));
+    assert_eq!((summary.fixes, summary.dropped_fixes), (6, 1));
+}
+
+/// A blank speed leaves a fix without a velocity, which cannot start a run.
+#[test]
+fn a_fix_has_what_the_row_says() {
+    let mut table = Table::still(4, 1_000_000);
+    table.set(0, "speed", "");
+    for row in 1..4 {
+        table.set(row, "speed", "2");
+        table.set(row, "bearing", "90");
+    }
+    table.set(2, "speed", "NaN");
+    let (summary, runs) = import("what_the_row_says", &table, start_stamps(0.0));
+    assert_eq!((summary.fixes, summary.dropped_fixes), (2, 1));
+    assert_eq!(runs[0].start.time, Micros(1_000_000));
+    let fixes = runs[0].fixes();
+    assert_eq!(fixes[0].1.velocity, FixVelocity::None);
+    let FixVelocity::Ground { north_east, covariance } = fixes[1].1.velocity else {
+        panic!("row 3 has a velocity");
+    };
+    assert!((north_east.y - 2.0).abs() < 1e-12 && north_east.x.abs() < 1e-12);
+    assert!((covariance[(0, 0)] - 0.25).abs() < 1e-12);
+    let expected = Matrix3::from_diagonal(&Vector3::new(16.0, 16.0, 9.0));
+    assert!((fixes[1].1.position_covariance - expected).amax() < 1e-12);
+}
+
+/// At 10 Hz, rows 21 to 25 leave a hole of 0.5 s, and rows 21 to 70 one of 5 s. In the log, both
+/// conventions have the same hole, since each row's interval moves with the time zero. Their fixes
+/// are one row apart.
+#[test]
+fn a_short_hole_is_a_gap_and_a_long_one_a_new_segment() {
+    let table = Table::still(100, 100_000).numbered();
+    for (name, options, shift) in [("start", start_stamps(0.0), 0), ("end", end_stamps(0.0), 100_000)] {
+        let (summary, runs) = import(&format!("gap_{name}"), &table.without(21, 26), options);
+        assert_eq!((summary.gaps, summary.segments, summary.dropped_fixes), (1, 1, 0));
+        assert_eq!(runs[0].gaps(), [(2_100_000, 2_600_000)]);
+        // The row before the hole covers one row spacing, as every other row does.
+        check_increments_around_a_hole(&runs[0], 2_100_000, 2_600_000);
+        assert!(runs[0].fix_times().contains(&(2_000_000 + shift)));
+        assert!(runs[0].fix_times().contains(&(2_600_000 + shift)));
+
+        let (summary, runs) = import(&format!("restart_{name}"), &table.without(21, 71), options);
+        assert_eq!((summary.gaps, summary.segments, summary.dropped_fixes), (0, 2, 0));
+        assert_eq!(summary.fixes, 100 - 50 - 2);
+        assert_eq!(runs[0].increments().last().unwrap().0, 2_100_000);
+        assert_eq!(runs[1].start.time, Micros(7_100_000 + shift));
+        assert_eq!(runs[1].increments()[0].0, 7_200_000 + shift);
+        assert_eq!(runs[1].increments().last().unwrap().0, 10_000_000);
+    }
+}
+
+/// Every increment of `run`, whose hole lasts from `from` to `to`, spans one row of 0.1 s, on either
+/// side of the hole.
+fn check_increments_around_a_hole(run: &Run, from: u64, to: u64) {
+    let increments = run.increments();
+    assert!(
+        increments
+            .iter()
+            .all(|(_, increment)| increment.interval == Micros(100_000))
+    );
+    let ends: Vec<u64> = increments.iter().map(|(end, _)| *end).collect();
+    assert!(ends.contains(&from) && ends.contains(&to.saturating_add(100_000)));
+    assert!(ends.iter().all(|end| *end <= from || *end > to));
+}
+
+/// A spacing of three times the median is no hole, and a hole of exactly 1 s is still a gap.
+#[test]
+fn the_limits_of_a_hole_are_exact() {
+    let table = Table::still(100, 100_000);
+    let counts = |name: &str, missing: usize| {
+        let (summary, runs) = import(name, &table.without(21, 21 + missing), start_stamps(0.0));
+        (summary.gaps, summary.segments, runs)
+    };
+    let (gaps, segments, runs) = counts("limit_stretched", 2);
+    assert_eq!((gaps, segments), (0, 1));
+    assert!(runs[0].increments().iter().any(|(end, increment)| {
+        // The row before the missing ones covers up to the next.
+        *end == 2_300_000 && increment.interval == Micros(300_000)
+    }));
+    let (gaps, segments, runs) = counts("limit_hole", 3);
+    assert_eq!((gaps, segments), (1, 1));
+    assert_eq!(runs[0].gaps(), [(2_100_000, 2_400_000)]);
+    let (gaps, segments, _) = counts("limit_gap", 10);
+    assert_eq!((gaps, segments), (1, 1));
+    let (gaps, segments, _) = counts("limit_restart", 11);
+    assert_eq!((gaps, segments), (0, 2));
+}
+
+/// Both forms of a time can be in one file.
+#[test]
+fn times_with_and_without_a_fraction_mix() {
+    let table = Table::still(6, 500_000).numbered();
+    let text = table.text();
+    assert!(text.contains("00:00:01+00:00") && text.contains("00:00:01.500000+00:00"));
+    let (summary, runs) = import("mixed_times", &table, start_stamps(0.0));
+    assert_eq!(summary.imu_samples, 6);
+    check_increments(&runs[0], 500_000);
+}
+
+#[test]
+fn a_row_out_of_order_is_skipped() {
+    let table = Table::still(8, 1_000_000).numbered();
+    let (reference, expected) = import("order_reference", &table, start_stamps(0.0));
+    let mut shuffled = table.clone();
+    // A row that repeats a stamp, and one from the past, each with numbers that would show.
+    for (after, copied) in [(3, 3), (5, 2)] {
+        let mut row = table.rows[copied].clone();
+        row[Table::column("gyro_x")] = "1000".to_owned();
+        row[Table::column("latitude")] = "46".to_owned();
+        shuffled.rows.insert(after + 1, row);
+    }
+    let (summary, runs) = import("out_of_order", &shuffled, start_stamps(0.0));
+    let skipped = ImportSummary {
+        skipped_samples: 2,
+        ..reference
+    };
+    assert_eq!(summary, skipped);
+    assert_eq!(runs[0].events, expected[0].events);
+}
+
+/// A row's orientation is an average over its interval, so it counts as measured at its middle. The
+/// rows are uneven here, so that the start or the end of an interval would pick another row.
+#[test]
+fn an_orientation_belongs_to_the_middle_of_its_row() {
+    let turned = UnitQuaternion::from_euler_angles(0.0, 0.0, 1.0);
+    for (name, stamps, offset, start, expected) in [
+        // Rows from 0 to 1 s and from 1 to 3 s: the middle of the first is nearer to 1 s.
+        ("middle_first", [0, 1, 3, 4], 0.2, 1_000_000, 0),
+        // Rows from 0 to 2 s and from 2 to 3 s: the middle of the second is nearer to 2 s.
+        ("middle_second", [0, 2, 3, 4], 1.2, 2_000_000, 1),
+    ] {
+        let mut table = Table::still(4, 1_000_000);
+        for (row, stamp) in stamps.into_iter().enumerate() {
+            table.set(row, "time", &time_cell(stamp * 1_000_000));
+        }
+        for (column, value) in [("qw", turned.w), ("qz", turned.k)] {
+            table.set(1, column, &value);
+        }
+        let (_, runs) = import(name, &table, start_stamps(offset));
+        assert_eq!(runs[0].start.time, Micros(start));
+        let (_, plain) = import(
+            &format!("{name}_plain"),
+            &Table::still(4, 1_000_000),
+            start_stamps(offset),
+        );
+        let turn = runs[0].start.attitude.raw().angle_to(plain[0].start.attitude.raw());
+        assert!((turn - f64::from(expected)).abs() < 1e-4, "{name}: {turn}");
+    }
+}
+
+#[test]
+fn upside_down_gravity_is_corrected() {
+    let mut table = Table::still(5, 1_000_000);
+    for row in 0..5 {
+        table.set(row, "acc_z", "-9.8");
+    }
+    let (summary, runs) = import("upside_down", &table, start_stamps(0.0));
+    assert!(summary.force_sign_flipped);
+    assert!(
+        runs[0]
+            .increments()
+            .iter()
+            .all(|(_, sample)| sample.velocity.raw().z > 9.0)
+    );
+}
+
+#[test]
+fn a_bad_cell_is_an_error_that_names_the_line() {
+    for (column, value) in [
+        ("gyro_y", ""),
+        ("acc_x", "NaN"),
+        ("qx", ""),
+        ("qw", "inf"),
+        ("time", ""),
+        ("time", "yesterday"),
+        ("time", "2025-01-01 00:00:03"),
+    ] {
+        let mut table = Table::still(10, 1_000_000);
+        table.set(3, column, value);
+        let message = import_error("bad_cell", &table);
+        // The header is line 1.
+        assert!(
+            message.contains("table.csv") && message.contains("line 5") && message.contains(column),
+            "{column} `{value}`: {message}"
+        );
+    }
+    let mut table = Table::still(10, 1_000_000);
+    table.set(3, "qw", "0");
+    let message = import_error("zero_quaternion", &table);
+    assert!(
+        message.contains("table.csv") && message.contains("line 5") && message.contains("quaternion"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_table_needs_two_rows_and_its_columns() {
+    for count in [0, 1] {
+        let message = import_error("too_few_rows", &Table::still(count, 1_000_000));
+        assert!(
+            message.contains("table.csv") && message.contains("two rows"),
+            "{message}"
+        );
+    }
+    let path = write_table("no_column", &Table::still(3, 1_000_000));
+    let text = fs::read_to_string(&path).unwrap().replace("gyro_y", "gyro_w");
+    fs::write(&path, text).unwrap();
+    let message = import_file(&path, start_stamps(0.0)).unwrap_err().to_string();
+    assert!(
+        message.contains("table.csv") && message.contains("`gyro_y`"),
+        "{message}"
+    );
+}
+
+/// Runs `strapdown import` with `arguments`, then the recording and the output.
+fn run_command(arguments: &[&str], recording: &Path, output: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_strapdown"))
+        .arg("import")
+        .args(arguments)
+        .arg(recording)
+        .arg("-o")
+        .arg(output)
+        .output()
+        .unwrap()
+}
+
+/// What a command that fails says, without having written anything.
+fn refusal(name: &str, arguments: &[&str]) -> String {
+    let path = write_table(name, &Table::still(3, 1_000_000));
+    let output = path.with_extension("mcap");
+    let done = run_command(arguments, &path, &output);
+    assert!(!done.status.success(), "{arguments:?}");
+    assert!(!output.exists());
+    String::from_utf8(done.stderr).unwrap()
+}
+
+#[test]
+fn stamps_must_be_stated() {
+    let message = refusal("no_stamps", &["--from", "table"]);
+    assert!(message.contains("--stamps"), "{message}");
+}
+
+#[test]
+fn options_of_tables_are_refused_for_other_recordings() {
+    for option in [["--stamps", "start"], ["--fix-offset", "0.5"]] {
+        let message = refusal("folder_option", &[&["--from", "sensor-logger"][..], &option].concat());
+        assert!(
+            message.contains(option[0]) && message.contains("sensor-logger"),
+            "{message}"
+        );
+    }
+    let message = refusal("bad_stamps", &["--from", "table", "--stamps", "middle"]);
+    assert!(message.contains("middle"), "{message}");
+    let message = refusal(
+        "nan_offset",
+        &["--from", "table", "--stamps", "start", "--fix-offset", "NaN"],
+    );
+    assert!(message.contains("offset"), "{message}");
+}
+
+#[test]
+fn the_command_imports_a_table_and_prints_the_counts() {
+    let path = write_table("command", &Table::still(5, 1_000_000));
+    let output = path.with_extension("mcap");
+    let arguments = ["--from", "table", "--stamps", "end", "--fix-offset", "-0.5"];
+    let done = run_command(&arguments, &path, &output);
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    let printed = String::from_utf8(done.stdout).unwrap();
+    assert!(
+        printed.contains("IMU samples: 4") && printed.contains("GNSS fixes: 4"),
+        "{printed}"
+    );
+    assert_eq!(read_runs(&output)[0].fix_times()[0], 1_500_000);
+
+    // The table is never written over.
+    let before = fs::read(&path).unwrap();
+    let done = run_command(&arguments, &path, &path);
+    assert!(!done.status.success());
+    assert_eq!(fs::read(&path).unwrap(), before);
+}
+
+/// v1's shipped test recording: 1 Hz, each row stamped at its start, with its real fixes 0.805 s into
+/// their rows.
+#[test]
+fn the_shipped_recording_imports() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test_data.csv");
+    // The header and 5,366 rows.
+    assert_eq!(fs::read_to_string(&fixture).unwrap().lines().count(), 5367);
+    let output = empty_folder("shipped").join("log.mcap");
+    let summary = import::to_file(&fixture, &output, |out| {
+        import::table(&fixture, start_stamps(0.805), out)
+    })
+    .unwrap();
+    // 5,366 rows, 1 s apart, each complete and with a fix. The first row's fix starts the run, at the
+    // first stamp after it, which is where the second row begins. So every row but the first is an
+    // IMU sample, and every fix but the first is an event.
+    let expected = ImportSummary {
+        imu_samples: 5365,
+        fixes: 5365,
+        gaps: 0,
+        segments: 1,
+        dropped_fixes: 0,
+        skipped_samples: 0,
+        force_sign_flipped: false,
+    };
+    assert_eq!(summary, expected);
+    let runs = read_runs(&output);
+    assert_eq!(runs[0].start.time, Micros(1_000_000));
+    let increments = runs[0].increments();
+    assert!(
+        increments
+            .iter()
+            .all(|(_, increment)| increment.interval == Micros(1_000_000))
+    );
+    assert_eq!(increments.last().unwrap().0, 5_366_000_000);
+    assert_eq!(runs[0].fix_times().last(), Some(&5_365_805_000));
+    replay(&runs[0], |_, _| ());
+}
+
+/// How long the simulated table is, in rows of 1 s.
+const SIMULATED_ROWS: u64 = 300;
+/// How far into its row each simulated fix is measured, in microseconds.
+const INTO_THE_ROW: u64 = 300_000;
+/// The standard deviations of the simulated fixes' position along north, east and down, in metres.
+const POSITION_NOISE: [f64; 3] = [1.5, 1.5, 3.0];
+
+/// 15 m/s north, weaving east and west every 20 s with up to 4 m/s^2, so that the motion changes
+/// noticeably from one second to the next. It does not roll, since a table that averages over a
+/// second cannot follow a fast motion.
+fn motion() -> PrescribedMotion<Weave> {
+    let weave = Weave {
+        speed: 15.0,
+        acceleration: 4.0,
+        period: 20.0,
+        roll_rate: 0.0,
+        ..Weave::default()
+    };
+    PrescribedMotion::new(Geodetic::from_degrees(45.0, 10.0, 100.0), weave)
+}
+
+/// What a 100 Hz IMU and a receiver report, as a table of the kind that v1 replayed: each row holds
+/// the mean rate and force over the second from its stamp on, the orientation at its middle and the
+/// fix that was measured [`INTO_THE_ROW`].
+fn simulated_table() -> Table {
+    let receiver = GnssErrors {
+        position_ned: POSITION_NOISE,
+        velocity_ned: [0.1, 0.1, 0.1],
+        interval: Micros(1_000_000),
+        first_at: Micros(INTO_THE_ROW),
+        lever_arm: Vec3::zeros(),
+    };
+    let duration = Micros(SIMULATED_ROWS * 1_000_000);
+    let mut sensors =
+        SimulatedSensors::new(motion(), ImuErrors::BMI088, Micros(10_000), Some(receiver), duration, 5).unwrap();
+    let ned_to_enu = UnitQuaternion::from_matrix(&Matrix3::new(0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0));
+
+    let mut table = Table::still(SIMULATED_ROWS, 1_000_000);
+    let (mut angle, mut velocity) = (Vector3::zeros(), Vector3::zeros());
+    while let Ok(Some(event)) = sensors.next() {
+        let time = event.measured_at.0;
+        match event.sample {
+            SensorSample::Imu(increment) => {
+                angle += increment.angle.raw();
+                velocity += increment.velocity.raw();
+                if time % 1_000_000 != 0 {
+                    continue;
+                }
+                let row = usize::try_from((time / 1_000_000).saturating_sub(1)).unwrap();
+                let truth = motion().truth(Micros(time.saturating_sub(500_000)));
+                let ned_to_ecef = Geodetic::from_ecef(&truth.position).unwrap().ned_to_ecef();
+                let orientation = ned_to_enu * ned_to_ecef.raw().inverse() * truth.attitude.raw();
+                for (column, value) in [
+                    ("qw", orientation.w),
+                    ("qx", orientation.i),
+                    ("qy", orientation.j),
+                    ("qz", orientation.k),
+                    ("gyro_x", angle.x),
+                    ("gyro_y", angle.y),
+                    ("gyro_z", angle.z),
+                    ("acc_x", velocity.x),
+                    ("acc_y", velocity.y),
+                    ("acc_z", velocity.z),
+                ] {
+                    table.set(row, column, &value);
+                }
+                (angle, velocity) = (Vector3::zeros(), Vector3::zeros());
+            }
+            SensorSample::Gnss(fix) => {
+                let row = usize::try_from(time / 1_000_000).unwrap();
+                let place = Geodetic::from_ecef(&fix.position).unwrap();
+                let FixVelocity::Full { velocity, .. } = fix.velocity else {
+                    panic!("the simulated receiver reports every component of the velocity");
+                };
+                let along_ned = place.ned_to_ecef().inverse() * velocity;
+                let (north, east) = (along_ned.raw().x, along_ned.raw().y);
+                for (column, value) in [
+                    ("latitude", place.latitude.to_degrees()),
+                    ("longitude", place.longitude.to_degrees()),
+                    ("altitude", place.height),
+                    ("horizontalAccuracy", POSITION_NOISE[0]),
+                    ("verticalAccuracy", POSITION_NOISE[2]),
+                    ("speed", north.hypot(east)),
+                    ("bearing", east.atan2(north).to_degrees().rem_euclid(360.0)),
+                    ("speedAccuracy", 0.1),
+                ] {
+                    table.set(row, column, &value);
+                }
+            }
+            _ => panic!("the simulated sensors have no gaps"),
+        }
+    }
+    table
+}
+
+/// How an EKF did over a run.
+#[derive(Debug)]
+struct Score {
+    /// The mean normalised innovation squared of the fixes' positions, which have 3 numbers each.
+    position_nis: f64,
+    /// That of their velocities over the ground, which have 2.
+    velocity_nis: f64,
+    /// The RMS distance from the truth just after each position, in metres.
+    position_error: f64,
+    /// The RMS difference from the true velocity at the same times, in m/s.
+    velocity_error: f64,
+}
+
+/// Replays the simulated run, whose log's time zero is `shift` microseconds before the simulation's.
+fn score(run: &Run, shift: u64) -> Score {
+    let (mut position_nis, mut velocity_nis) = (0.0, 0.0);
+    let (mut position_squares, mut velocity_squares) = (0.0, 0.0);
+    let (mut positions, mut velocities) = (0, 0);
+    replay(run, |report, ins| {
+        if report.kind == MeasurementKind::GnssPosition {
+            let solution = ins.solution();
+            let truth = motion().truth(Micros(solution.time.0.saturating_sub(shift)));
+            position_nis += report.nis.unwrap();
+            position_squares += (solution.position - truth.position).norm().powi(2);
+            velocity_squares += (solution.velocity - truth.velocity).norm().powi(2);
+            positions = u32::saturating_add(positions, 1);
+        } else {
+            velocity_nis += report.nis.unwrap();
+            velocities = u32::saturating_add(velocities, 1);
+        }
+    });
+    Score {
+        position_nis: position_nis / f64::from(positions),
+        velocity_nis: velocity_nis / f64::from(velocities),
+        position_error: (position_squares / f64::from(positions)).sqrt(),
+        velocity_error: (velocity_squares / f64::from(positions)).sqrt(),
+    }
+}
+
+/// The table is stamped at the start of its rows. Read so, the replay must do better than the fixes
+/// alone; read as stamped at the end, the IMU data are a row ahead of the fixes, which must show.
+#[test]
+fn a_simulated_table_replays_and_the_wrong_stamps_show() {
+    let table = simulated_table();
+    let offset = INTO_THE_ROW as f64 / 1e6;
+    let (summary, runs) = import("simulated_start", &table, start_stamps(offset));
+    assert_eq!((summary.segments, summary.gaps, summary.dropped_fixes), (1, 0, 0));
+    let right = score(&runs[0], 0);
+    let (_, runs) = import("simulated_end", &table, end_stamps(offset));
+    let wrong = score(&runs[0], 1_000_000);
+    println!("stamps read as start: {right:?}\nstamps read as end: {wrong:?}");
+
+    // The RMS error of one fix's position is the root of the sum of the three variances, 3.7 m. A
+    // filter that has its IMU data at the right times averages many fixes, so it must be well inside
+    // that: half. A fix's velocity is noisy by 0.1 m/s along each axis, 0.17 m/s in all. Just after
+    // the position, before that velocity is fused, the error is that of a second's prediction, which
+    // must stay below two fixes' worth.
+    let one_fix = POSITION_NOISE.iter().map(|sigma| sigma * sigma).sum::<f64>().sqrt();
+    assert!(right.position_error < one_fix / 2.0, "{right:?}");
+    assert!(right.velocity_error < 0.35, "{right:?}");
+    // A consistent filter's NIS averages the count of numbers: 3 for a position and 2 for a ground
+    // velocity. Over 300 fixes those averages have standard deviations of sqrt(2 * 3 / 300) = 0.14
+    // and sqrt(2 * 2 / 300) = 0.12, and averaging the IMU data over 1 s adds a little error on top.
+    assert!(right.position_nis < 4.0 && right.velocity_nis < 3.0, "{right:?}");
+    // The wrong stamps put the IMU data a second ahead of the fixes. The fixes still hold the
+    // position, so it is the velocity, which the IMU data carry from one fix to the next, that shows
+    // it: the acceleration changes by up to 1.3 m/s^2 in that second.
+    assert!(wrong.velocity_nis > 3.0 * right.velocity_nis, "{wrong:?}");
+    assert!(wrong.velocity_error > 1.5 * right.velocity_error, "{wrong:?}");
+}
