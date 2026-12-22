@@ -8,7 +8,8 @@ and rotations that carry their reference frame in the type (`Vec3`, `Rot`), the 
 (`Geodetic`, `gravity`), a local tangent plane (`TangentPlane`), raw IMU increments with their
 coning and sculling corrections (`ImuIncrement`, `Motion`), the navigation state and its
 mechanization (`NavState`, `mechanize`), the process models that let an `estimate` filter propagate
-that state (`InsNoise`, `Coast`) and the error type (`NavError`). It has no GNSS aiding yet.
+that state (`InsNoise`, `Coast`), GNSS fixes with their measurement models (`GnssFix`,
+`PositionModel`, `VelocityModel`, `GroundVelocityModel`) and the error type (`NavError`).
 
 ```rust
 use strapdown::{Body, Ned, Rot, Vec3};

@@ -5,7 +5,9 @@
 //! ([`Geodetic`], [`gravity`]), the local tangent plane ([`TangentPlane`]), IMU increments with
 //! their coning and sculling corrections ([`ImuIncrement`], [`Motion`]), the navigation state and
 //! its mechanization ([`NavState`], [`mechanize`]), the process models that let an `estimate`
-//! filter propagate that state ([`InsNoise`], [`Coast`]) and the error type ([`NavError`]).
+//! filter propagate that state ([`InsNoise`], [`Coast`]), GNSS fixes with their measurement models
+//! ([`GnssFix`], [`PositionModel`], [`VelocityModel`], [`GroundVelocityModel`]) and the error type
+//! ([`NavError`]).
 //!
 //! [`estimate`] and [`nalgebra`] appear in the public API, so both are re-exported: use these
 //! re-exports to get matching versions.
@@ -18,6 +20,7 @@ extern crate std;
 pub mod earth;
 pub mod error;
 pub mod frames;
+pub mod gnss;
 pub mod imu;
 pub mod process;
 pub mod state;
@@ -27,6 +30,7 @@ pub use earth::{Geodetic, earth_rate, gravity, gravity_gradient};
 pub use error::NavError;
 pub use estimate;
 pub use frames::{Body, Ecef, Frame, Ltp, Ned, Rot, TangentPlane, Vec3};
+pub use gnss::{EcefPoint, FixVelocity, GnssFix, GroundVelocityModel, PositionModel, VelocityModel};
 pub use imu::{ImuIncrement, Motion};
 pub use nalgebra;
 pub use process::{Coast, InsNoise};
