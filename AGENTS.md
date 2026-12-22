@@ -7,7 +7,7 @@ Stage 1 is planned in [docs/superpowers/plans](docs/superpowers/plans/).
 ## Layout
 
 - `crates/`: the Rust workspace. So far `crates/strapdown/` (time, frames, Earth model, IMU
-  corrections, mechanization, errors) and `crates/strapdown-physics/` (exactly known motion and
+  corrections, mechanization, process models, errors) and `crates/strapdown-physics/` (exactly known motion and
   ideal IMU increments, with the tests that check the mechanization against them).
 - `docs/`: the design and plans. `papers/`: paper sources; their scripts need code on `main`.
 - `attic/`: v1 as it was, to refer back to. Nothing builds, tests or publishes it.
