@@ -21,26 +21,28 @@ use crate::replay::{AnyIns, NisTotal, ReplayError, Running, Tally, root_cause};
 const KEPT_WIDTH: u64 = 1_000_000;
 
 /// Which fixes an estimator is not given.
+///
+/// The schedule begins with the run, or in [`score_estimator`] when the settling time ends.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Withhold {
     /// It gets every fix.
     None,
     /// It gets a fix once in this period.
     ///
-    /// This is judged on a fixed grid, the multiples of the period since the start: a fix is kept from
-    /// half a second before a multiple until just under half a second after it. So:
+    /// This is judged on a fixed grid, the multiples of the period since the schedule began: a fix is
+    /// kept from half a second before a multiple until just under half a second after it. So:
     ///
     /// - From a receiver with one fix a second, exactly one is kept at each multiple, the one closest
     ///   to it, whatever fraction of a second its fixes come at. With 5 s, that is 1 in 5. The first
-    ///   multiple is the start itself.
+    ///   multiple is the beginning of the schedule.
     /// - Fixes that come some milliseconds early or late change nothing, unless they come about half
-    ///   way between whole seconds since the start. There, two can be kept at one multiple and none
-    ///   at another.
+    ///   way between whole seconds since then. There, two can be kept at one multiple and none at
+    ///   another.
     /// - Of a faster receiver, all the fixes in that second are kept: the same share, in bursts. Of a
     ///   slower one, some multiples get none.
     /// - A period of 1 s or less keeps every fix.
     KeepEvery(Micros),
-    /// It gets every fix for some time, then none for some time, and so on from the start.
+    /// It gets every fix for some time, then none for some time, and so on.
     Outage {
         /// How long it gets the fixes. The end of this time is part of the outage.
         on: Micros,
@@ -50,7 +52,7 @@ pub enum Withhold {
 }
 
 impl Withhold {
-    /// Whether the estimator gets a fix that was measured `since_start` after the run's start.
+    /// Whether the estimator gets a fix that was measured `since_beginning` after the schedule began.
     ///
     /// # Examples
     ///
@@ -62,11 +64,11 @@ impl Withhold {
     /// let kept: Vec<u64> = (0..12).filter(|second| schedule.keeps(Micros(second * 1_000_000))).collect();
     /// assert_eq!(kept, [0, 5, 10]);
     /// ```
-    pub const fn keeps(&self, since_start: Micros) -> bool {
+    pub const fn keeps(&self, since_beginning: Micros) -> bool {
         let (time, period, kept) = match self {
             Self::None => return true,
-            Self::KeepEvery(period) => (since_start.0.saturating_add(KEPT_WIDTH / 2), period.0, KEPT_WIDTH),
-            Self::Outage { on, off } => (since_start.0, on.0.saturating_add(off.0), on.0),
+            Self::KeepEvery(period) => (since_beginning.0.saturating_add(KEPT_WIDTH / 2), period.0, KEPT_WIDTH),
+            Self::Outage { on, off } => (since_beginning.0, on.0.saturating_add(off.0), on.0),
         };
         match time.checked_rem(period) {
             Some(into_period) => into_period < kept,
@@ -246,9 +248,9 @@ pub fn score_withheld(config: &EstimatorConfig, log: &Path, withhold: Withhold) 
 /// Errors call the estimator `name`. `lever_arm` leads from the point that it navigates to the GNSS
 /// antenna.
 ///
-/// The first `settling` of each run is left out of the score: the errors at the withheld fixes of that
-/// time, and the NIS of those that the estimator got. It gets the same fixes as without it, and
-/// `withhold` still counts from the start of the run. [`score_withheld`] leaves nothing out.
+/// An estimator may need time to find its attitude. During the first `settling` of each run it gets
+/// every fix, and nothing counts. After that `withhold` begins, as if the run started there, and
+/// everything counts. [`score_withheld`] gives an estimator no such time.
 ///
 /// # Errors
 ///
@@ -307,7 +309,7 @@ pub fn score_estimator(
 #[derive(Clone, Copy)]
 struct Method {
     withhold: Withhold,
-    /// How much of the beginning of each run doesn't count.
+    /// How long at the beginning of each run the estimator gets every fix and nothing counts.
     settling: Micros,
     /// From the point that the estimator navigates to the antenna.
     lever_arm: Vec3<Body>,
@@ -323,6 +325,16 @@ impl Method {
     /// is taken for the start itself.
     fn counts(&self, time: Micros, start: Micros) -> bool {
         time.since(start).unwrap_or(Micros(0)) >= self.settling
+    }
+
+    /// The fix in `event`, if it has one that is withheld in a run that began at `start`. One from
+    /// before the start is not, nor is one from the settling time.
+    fn fix_kept_back(&self, event: &SensorEvent, start: Micros) -> Option<GnssFix> {
+        let SensorSample::Gnss(fix) = event.sample else {
+            return None;
+        };
+        let since_settled = event.measured_at.since(start)?.since(self.settling)?;
+        (!self.withhold.keeps(since_settled)).then_some(fix)
     }
 }
 
@@ -365,10 +377,8 @@ fn score_run(
     let (time, position) = method.antenna(&estimator.solution());
     track.push(time, position);
     while let Some(event) = events.next()? {
-        if let Some(fix) = fix_kept_back(&event, start.time, method.withhold) {
-            if method.counts(event.measured_at, start.time) {
-                withheld.push((event.measured_at, fix));
-            }
+        if let Some(fix) = method.fix_kept_back(&event, start.time) {
+            withheld.push((event.measured_at, fix));
             continue;
         }
         estimator.handle(&event, &mut |report| {
@@ -383,14 +393,4 @@ fn score_run(
     estimator.end();
     compared.distances.extend(horizontal_distances(&track, &withheld));
     Ok(())
-}
-
-/// The fix in `event`, if it has one that `withhold` keeps back in a run that began at `start`. One
-/// from before the start is not kept back.
-fn fix_kept_back(event: &SensorEvent, start: Micros, withhold: Withhold) -> Option<GnssFix> {
-    let SensorSample::Gnss(fix) = event.sample else {
-        return None;
-    };
-    let since_start = event.measured_at.since(start)?;
-    (!withhold.keeps(since_start)).then_some(fix)
 }

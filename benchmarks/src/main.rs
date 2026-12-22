@@ -13,7 +13,8 @@ use strapdown_cli::score::Withhold;
 ///
 /// Each gets the noise that its authors document, and is compared with the GNSS fixes that it wasn't
 /// given. These are the same receiver's as the fixes that it was given, so the errors are distances
-/// from GNSS, not from the truth.
+/// from GNSS, not from the truth. For the first 120 s of each run they all get every fix and nothing
+/// counts.
 #[derive(Debug, Parser)]
 struct Arguments {
     /// Logs that `strapdown import` wrote.

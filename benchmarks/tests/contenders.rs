@@ -506,45 +506,58 @@ fn fifty_kilometres_from_the_start_each_contender_is_as_good_as_near_it() {
     }
 }
 
-/// The harness turns the body axes so that the vehicle starts level. How the IMU was mounted then
-/// makes no difference.
-///
-/// With only a fix every 5 s, EKF2 would not have found its heading in these three minutes.
-#[test]
-fn the_mount_of_the_imu_changes_no_score() {
+/// How much the errors and the NIS of `contender` change if the IMU is mounted by `mount`, as shares of
+/// what they are without it. The logs are named after `name`.
+fn changes_by_mount(contender: &Contender, name: &str, mount: UnitQuaternion<f64>) -> [f64; 2] {
     let level = drive(weave(), RECEIVER, 180);
+    let withhold = Withhold::KeepEvery(Micros(5 * SECOND));
+    let drives = [("level", level.clone()), ("mounted", level.mounted(mount))];
+    let [level, mounted] = drives.map(|(which, drive)| {
+        let log = drive.write(&format!("{name}_{}_{which}", contender.name));
+        let score = score(contender, &contender.documented_defaults, &log, withhold).unwrap();
+        // Fixes from 120.004 s to 179.004 s. Those near 120, 125, ... 175 s are used.
+        assert_eq!(score.errors.count, 60 - 12, "{}: {score:?}", contender.name);
+        assert_eq!(score.solutions, 6001, "{}: {score:?}", contender.name);
+        score
+    });
+    [
+        (mounted.errors.rms / level.errors.rms - 1.0).abs(),
+        (mounted.nis_per_degree / level.nis_per_degree - 1.0).abs(),
+    ]
+}
+
+/// The harness turns the body axes so that the vehicle starts level. How far the IMU was tilted when it
+/// was mounted then makes no difference. What is left is rounding, much of it in `f32`.
+#[test]
+fn the_tilt_of_the_imu_changes_no_score() {
     let upside_down = UnitQuaternion::from_euler_angles(PI, 0.0, 0.0);
-    let on_edge = UnitQuaternion::from_euler_angles(0.4, 1.5, -2.0);
-    let withhold = Withhold::KeepEvery(Micros(2 * SECOND));
-    let logs = [
-        level.write("mount_level"),
-        level.clone().mounted(upside_down).write("mount_upside_down"),
-        level.mounted(on_edge).write("mount_on_edge"),
-    ];
+    let on_edge = UnitQuaternion::from_scaled_axis(Vector3::new(0.6, 0.8, 0.0) * 1.7);
     for contender in &CONTENDERS {
-        let [level, others @ ..] = logs
-            .each_ref()
-            .map(|log| score(contender, &contender.documented_defaults, log, withhold).unwrap());
-        // Fixes from 120.004 s to 179.004 s. Every other one is used.
-        assert_eq!(level.errors.count, 60 - 30, "{}: {level:?}", contender.name);
-        assert_eq!(level.solutions, 6001, "{}: {level:?}", contender.name);
-        for other in others {
-            // An upside-down vehicle may be levelled about another axis, so its axes can end up
-            // turned in the plane. That only moves rounding errors, which `f32` makes the larger.
-            let difference = (level.errors.rms - other.errors.rms).abs();
+        for (name, mount) in [("upside_down", upside_down), ("on_edge", on_edge)] {
+            let changes = changes_by_mount(contender, name, mount);
             assert!(
-                difference < 0.02 * level.errors.rms,
-                "{}: {level:?} {other:?}",
-                contender.name
-            );
-            let difference = (level.nis_per_degree - other.nis_per_degree).abs();
-            assert!(
-                difference < 0.02 * level.nis_per_degree,
-                "{}: {level:?} {other:?}",
+                changes.iter().all(|change| *change < 1e-3),
+                "{}: {changes:?}",
                 contender.name
             );
         }
     }
+}
+
+/// The harness leaves a turn in the plane as it is, and only EKF2 answers to it. Its attitude differs by
+/// up to 2 degrees at first, and by less as time goes by. In these three minutes that moves its NIS by
+/// some 6 %, which has no limit here.
+#[test]
+fn a_turn_of_the_imu_in_the_plane_changes_little() {
+    let backwards = UnitQuaternion::from_euler_angles(0.0, 0.0, PI);
+    let [strapdown, fusion_nav, ekf2] = CONTENDERS
+        .each_ref()
+        .map(|contender| changes_by_mount(contender, "backwards", backwards));
+    assert!(
+        strapdown.iter().chain(&fusion_nav).all(|change| *change < 1e-3),
+        "{strapdown:?} {fusion_nav:?}"
+    );
+    assert!(ekf2[0] < 0.02, "{ekf2:?}");
 }
 
 /// A navigator that stands still at the start, and does what a test needs besides.

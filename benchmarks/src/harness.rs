@@ -15,8 +15,8 @@ use strapdown_cli::score::{ErrorSummary, Withhold, score_estimator};
 
 use crate::contenders::{Contender, Navigator, Tuning};
 
-/// How much of the beginning of each run is left out of every score. PX4's EKF2 needs it to check the
-/// receiver and to find its heading.
+/// How long at the beginning of each run a contender gets every fix and nothing counts. PX4's EKF2 needs
+/// this to check the receiver and to find its heading, which it often can't from a fix every few seconds.
 pub const SETTLING: Micros = Micros(120_000_000);
 
 /// How a contender did on one recording, without the first [`SETTLING`] of each run.
@@ -34,7 +34,7 @@ pub struct Score {
 }
 
 /// Runs `contender` with `tuning` over `log` without the fixes that `withhold` keeps back, and compares
-/// its track with those.
+/// its track with those. The schedule begins after the first [`SETTLING`] of each run.
 ///
 /// The antenna is taken to be where the IMU is. Each run starts a new filter. The body axes of each run
 /// are first turned so that the vehicle is level at its start, for every contender alike: other filters
