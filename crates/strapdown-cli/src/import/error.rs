@@ -116,19 +116,34 @@ pub enum ImportError {
         /// Of the others, those without an orientation close enough in time.
         without_orientation: usize,
     },
-    /// The log would be written into the recording.
-    #[error("{}: this is inside the recording {}, where nothing may be written", output.display(), recording.display())]
+    /// The log would be written into the recording, or over a file that one of its links leads to.
+    #[error(
+        "{}: this is inside the recording {}, or a link in it leads there, so it may not be written",
+        output.display(),
+        recording.display()
+    )]
     OutputInside {
         /// The log that was asked for.
         output: PathBuf,
         /// The recording.
         recording: PathBuf,
     },
-    /// The output is a path that names no file, such as `..`.
-    #[error("{}: this does not name a file", path.display())]
+    /// The output is a folder, or a path that can only name one, such as `..`.
+    #[error("{}: this names a folder, not a file", path.display())]
     NotAFile {
         /// The path.
         path: PathBuf,
+    },
+    /// Every name that the unfinished log could have is taken.
+    #[error(
+        "{}: this file and {others} more like it exist; remove those that imports left when they were killed",
+        path.display()
+    )]
+    NoFreeName {
+        /// The first of the names.
+        path: PathBuf,
+        /// How many others were tried.
+        others: u32,
     },
     /// The log could not be written.
     #[error(transparent)]
