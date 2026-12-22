@@ -83,6 +83,17 @@ fn only_the_recordings_to_tune_on_are_read_without_the_option_to_score() {
     assert!(!refused.contains("2023-08-04_21-47-58"), "{refused}");
 }
 
+/// Tuning takes minutes, so what is missing for the comparison after it is better known before.
+#[test]
+fn a_missing_recording_to_score_is_found_before_the_tuning() {
+    let folder = folder("incomplete");
+    std::fs::remove_file(Path::new(&folder).join("2025-11-16_16-08-14.mcap")).unwrap();
+    let page = format!("{folder}/page.md");
+    let refused = refusal(&["--recordings", &folder, "--score", "--page", &page]);
+    assert!(refused.contains("2025-11-16_16-08-14.mcap is missing"), "{refused}");
+    assert!(!refused.contains("2023-08-09_16-37-41"), "{refused}");
+}
+
 #[test]
 fn a_page_without_markers_is_refused_before_anything_is_run() {
     let folder = folder("page");
