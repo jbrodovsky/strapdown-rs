@@ -9,7 +9,7 @@ use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use strapdown_cli::config::ReplayConfig;
 use strapdown_cli::import::{self, ImportError, ImportSummary, SensorLoggerOptions, Stamps, TableOptions};
-use strapdown_cli::replay::{run, summary_table};
+use strapdown_cli::replay::{Summary, run, summary_table};
 
 /// Inertial navigation from recorded IMU and GNSS data.
 #[derive(Debug, Parser)]
@@ -122,11 +122,28 @@ fn import_recording(arguments: &ImportArguments) -> Result<ImportSummary, Import
     }
 }
 
-/// Does what `command` says, and returns what to print.
-fn execute(command: &Command) -> Result<String, Box<dyn Error>> {
+/// What to print once a command is done.
+struct Done {
+    /// For the standard output.
+    results: String,
+    /// For the standard error, a line each.
+    warnings: Vec<String>,
+}
+
+/// Does what `command` says.
+fn execute(command: &Command) -> Result<Done, Box<dyn Error>> {
     Ok(match command {
-        Command::Import(arguments) => format!("{}\n", import_recording(arguments)?),
-        Command::Replay { config } => summary_table(&run(&ReplayConfig::read(config)?)?),
+        Command::Import(arguments) => Done {
+            results: format!("{}\n", import_recording(arguments)?),
+            warnings: Vec::new(),
+        },
+        Command::Replay { config } => {
+            let summaries = run(&ReplayConfig::read(config)?)?;
+            Done {
+                results: summary_table(&summaries),
+                warnings: summaries.iter().filter_map(Summary::warning).collect(),
+            }
+        }
     })
 }
 
@@ -139,8 +156,12 @@ fn print_to(mut stream: impl Write, text: &str) -> io::Result<()> {
 }
 
 fn main() -> ExitCode {
-    let done = execute(&Arguments::parse().command).and_then(|results| {
+    let done = execute(&Arguments::parse().command).and_then(|Done { results, warnings }| {
         print_to(io::stdout().lock(), &results)
+            .and_then(|()| {
+                let mut lines = warnings.iter().map(|warning| format!("warning: {warning}\n"));
+                lines.try_for_each(|line| print_to(io::stderr().lock(), &line))
+            })
             .map_err(|cause| format!("the results are in place, but could not be printed: {cause}").into())
     });
     let Err(error) = done else {

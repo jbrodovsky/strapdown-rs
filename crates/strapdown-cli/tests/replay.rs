@@ -1381,6 +1381,104 @@ fn the_summary_table_has_a_row_for_each_estimator() {
     assert!(lines.iter().all(|line| line.len() == lines[0].len()), "{table}");
 }
 
+/// A summary with nothing to warn of.
+fn good_summary() -> Summary {
+    Summary {
+        name: "mine".to_owned(),
+        segments: 1,
+        accepted: 80,
+        forced: 0,
+        rejected: 0,
+        unused: 0,
+        position_nis: 1.0,
+        velocity_nis: 1.0,
+    }
+}
+
+#[test]
+fn a_summary_warns_above_its_limits_only() {
+    let good = good_summary();
+    for silent in [
+        good.clone(),
+        // Exactly a quarter, of all that were given.
+        Summary {
+            accepted: 60,
+            forced: 10,
+            rejected: 25,
+            unused: 5,
+            ..good.clone()
+        },
+        Summary {
+            position_nis: 10.0,
+            velocity_nis: 10.0,
+            ..good.clone()
+        },
+        // Nothing was measured.
+        Summary {
+            accepted: 0,
+            position_nis: f64::NAN,
+            velocity_nis: f64::NAN,
+            ..good.clone()
+        },
+    ] {
+        assert_eq!(silent.warning(), None, "{silent:?}");
+    }
+    let rejected = Summary {
+        accepted: 59,
+        forced: 10,
+        rejected: 26,
+        unused: 5,
+        ..good.clone()
+    };
+    let position = Summary {
+        position_nis: 10.01,
+        ..good.clone()
+    };
+    let velocity = Summary {
+        velocity_nis: f64::INFINITY,
+        ..good
+    };
+    for (summary, reason, others) in [
+        (rejected, "26 of its 100 measurements were rejected", "NIS"),
+        (position, "its position NIS per degree of freedom is 10.01", "velocity"),
+        (velocity, "its velocity NIS per degree of freedom is inf", "position"),
+    ] {
+        let warning = summary.warning().unwrap();
+        let causes = ["rad/s", "m/s²", "degrees", "axes", "time of the fixes"];
+        for part in ["`mine`", reason].iter().chain(&causes) {
+            assert!(warning.contains(part), "no `{part}` in: {warning}");
+        }
+        assert!(!warning.contains(others) && !warning.contains('\n'), "{warning}");
+    }
+}
+
+/// The gyroscope of this log is in degrees per second.
+#[test]
+fn the_command_warns_when_the_numbers_make_no_sense() {
+    let folder = folder_to_replay("warning");
+    let (start, mut events) = drive(60);
+    for event in &mut events {
+        if let SensorSample::Imu(increment) = &mut event.sample {
+            increment.angle = increment.angle * 1.0_f64.to_degrees();
+        }
+    }
+    write_log(&folder.join("drive.mcap"), &items(&(start, events)));
+    let toml = fs::read_to_string(folder.join("replay.toml")).unwrap();
+    fs::write(
+        folder.join("replay.toml"),
+        format!("{toml}[[estimator]]\nkind = \"ukf\"\n"),
+    )
+    .unwrap();
+    let done = replay_command(&folder, "replay.toml").output().unwrap();
+    // The replay itself went as it was asked to.
+    assert!(done.status.success());
+    let warnings = String::from_utf8(done.stderr).unwrap();
+    let names: Vec<_> = warnings.lines().map(|line| line.split('`').nth(1).unwrap()).collect();
+    assert_eq!(names, ["ekf", "ukf"], "{warnings}");
+    assert!(warnings.lines().all(|line| line.starts_with("warning: ")), "{warnings}");
+    assert_eq!(String::from_utf8(done.stdout).unwrap().lines().count(), 3);
+}
+
 /// `strapdown replay <config>`, to be run in `folder`.
 fn replay_command(folder: &Path, config: &str) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_strapdown"));
