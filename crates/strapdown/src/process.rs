@@ -56,8 +56,9 @@ pub struct InsNoise<const E: usize> {
 ///
 /// The default densities were checked on gaps of 1 s while weaving at 6 m/s^2, where the heading
 /// changes by up to 14 degrees within a gap, with the filter's covariance reset on. A longer gap
-/// while the vehicle turns leaves the filter badly overconfident afterwards: its linear update
-/// cannot absorb so large a change of attitude. [`Ins`](crate::Ins) does not refuse such a gap.
+/// while the vehicle turns leaves the filter overconfident afterwards, the more so the longer the
+/// gap: its linear update cannot absorb so large a change of attitude. [`Ins`](crate::Ins) does not
+/// refuse such a gap.
 /// The remedy is to start afresh from a new [`StartState`](crate::StartState).
 ///
 /// # Examples

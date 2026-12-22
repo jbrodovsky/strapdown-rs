@@ -110,8 +110,9 @@ impl<const E: usize> InsConfig<E> {
 ///   must start at its end. The state is carried across at constant velocity, with the noise of
 ///   [`coast`](InsConfig::coast). A fix inside the gap is fused at once, with the gyroscope rate
 ///   taken as zero, and moves the current time to its own. A gap of more than about 1 s while the
-///   vehicle turns leaves the filter badly overconfident (see [`Coast`]): start afresh instead.
-///   For data with gaps, turn on the filter's covariance reset, `with_covariance_reset(true)`.
+///   vehicle turns leaves the filter overconfident, the more so the longer the gap (see
+///   [`Coast`]): start afresh instead. For data with gaps, turn on the filter's covariance reset,
+///   `with_covariance_reset(true)`.
 ///
 /// The position of a fix is fused first, then its velocity if it has one, with one
 /// [`MeasurementReport`] each. [`SensorEvent::available_at`] is not used.
