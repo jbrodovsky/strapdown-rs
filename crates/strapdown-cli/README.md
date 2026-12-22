@@ -266,6 +266,8 @@ it back a piece at a time, so a long recording is never in memory whole.
   chunk and then an error. At most one chunk is lost: 65 KiB, under 3 s of 100 Hz IMU data.
 - A damaged log gives an error. It can come at the end of the file, after items around a lost chunk,
   so trust what a log gave only once all of it has been read.
+- So does a file that goes on after the end of its log, such as two logs joined with `cat`. Replay each by
+  itself.
 - A log takes about 300 bytes per message, so an hour of 100 Hz IMU data is about 100 MB. Logs are
   not compressed, because the compressors that MCAP names need a C compiler.
 

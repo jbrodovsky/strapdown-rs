@@ -489,6 +489,29 @@ fn a_damaged_end_of_data_opcode_is_an_error_after_every_item() {
 }
 
 /// The same bound as for a killed writer, at cuts all through a log of many chunks.
+/// Joined with `cat`, two logs would otherwise pass for the first alone.
+#[test]
+fn bytes_after_the_end_are_an_error() {
+    let path = scratch("bytes_after_the_end");
+    let items = minute();
+    write_log(&path, &items);
+    let log = std::fs::read(&path).unwrap();
+    // A second log, one byte, and more than the reader takes in at a time.
+    for more in [log.clone(), vec![0], vec![7; 200_000]] {
+        std::fs::write(&path, [log.clone(), more].concat()).unwrap();
+        let mut reader = LogReader::open(&path).unwrap();
+        let read: Vec<_> = reader.by_ref().map_while(Result::ok).collect();
+        assert_same_bits(&read, &items);
+        let error = read_error(&path);
+        assert!(matches!(error, LogError::BytesAfterEnd { .. }), "{error}");
+        let message = error.to_string();
+        assert!(
+            message.starts_with(&path.display().to_string()) && message.contains("after the end of the log"),
+            "{message}"
+        );
+    }
+}
+
 #[test]
 fn a_cut_loses_at_most_one_chunk() {
     let path = scratch("cut_bound");
