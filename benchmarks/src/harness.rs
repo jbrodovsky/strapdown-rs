@@ -3,14 +3,18 @@
 use std::cell::Cell;
 use std::error::Error;
 use std::f64::consts::PI;
+use std::num::NonZeroUsize;
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
 
 use strapdown::nalgebra::{UnitQuaternion, Vector3};
 use strapdown::{
     Body, Estimator, Geodetic, MeasurementReport, Micros, NavError, NavSolution, Ned, Rot, SensorEvent, SensorSample,
-    StartState, Vec3,
+    SensorSource, StartState, Vec3,
 };
+use strapdown_cli::log::{LogError, LogReader};
 use strapdown_cli::score::{ErrorSummary, Withhold, score_estimator};
 
 use crate::contenders::{Contender, Navigator, Tuning};
@@ -18,6 +22,95 @@ use crate::contenders::{Contender, Navigator, Tuning};
 /// How long at the beginning of each run a contender gets every fix and nothing counts. PX4's EKF2 needs
 /// this to check the receiver and to find its heading, which it often can't from a fix every few seconds.
 pub const SETTLING: Micros = Micros(120_000_000);
+
+/// A way to withhold fixes in the comparison.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Schedule {
+    /// What the results call it.
+    pub name: &'static str,
+    /// Which fixes a contender is not given.
+    pub withhold: Withhold,
+}
+
+/// Both ways in which fixes are withheld in the comparison.
+pub const SCHEDULES: [Schedule; 2] = [
+    Schedule {
+        name: "a fix every 5 s",
+        withhold: Withhold::KeepEvery(Micros(5_000_000)),
+    },
+    Schedule {
+        name: "120 s with fixes, 60 s without",
+        withhold: Withhold::Outage {
+            on: Micros(120_000_000),
+            off: Micros(60_000_000),
+        },
+    },
+];
+
+/// Whether `withhold` keeps back a fix measured at `time` in a run that starts at `start`. During the first
+/// [`SETTLING`] nothing is kept back.
+pub(crate) fn is_withheld(withhold: Withhold, start: Micros, time: Micros) -> bool {
+    let since_settled = time.since(start).and_then(|since| since.since(SETTLING));
+    since_settled.is_some_and(|since| !withhold.keeps(since))
+}
+
+/// How many fixes each of the [`SCHEDULES`] keeps back in `log`, of those that the IMU data reach. A
+/// recording for which that is 0 has no score under that schedule, whatever the filter.
+///
+/// # Errors
+///
+/// Returns why the log cannot be read.
+pub fn withheld_fixes(log: &Path) -> Result<[usize; 2], String> {
+    count_withheld(log).map_err(|error| with_causes(&error))
+}
+
+fn count_withheld(log: &Path) -> Result<[usize; 2], LogError> {
+    let mut reader = LogReader::open(log)?;
+    let mut counts = [0; 2];
+    while let Some((start, mut events)) = reader.next_segment()? {
+        let mut fixes = Vec::new();
+        let mut imu_until = start.time;
+        while let Some(event) = events.next()? {
+            match event.sample {
+                SensorSample::Imu(_) => imu_until = event.measured_at,
+                SensorSample::Gnss(_) => fixes.push(event.measured_at),
+                _ => {}
+            }
+        }
+        for (count, schedule) in counts.iter_mut().zip(SCHEDULES) {
+            let withheld = |time: &&Micros| **time <= imu_until && is_withheld(schedule.withhold, start.time, **time);
+            *count += fixes.iter().filter(withheld).count();
+        }
+    }
+    Ok(counts)
+}
+
+/// Does `run` for each of `jobs` on at most `threads` threads, and returns the results in the order of the
+/// jobs.
+pub(crate) fn in_parallel<Job: Sync, Done: Send>(
+    jobs: &[Job],
+    threads: NonZeroUsize,
+    run: impl Fn(&Job) -> Done + Sync,
+) -> Vec<Done> {
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            let number = next.fetch_add(1, Ordering::Relaxed);
+            let Some(job) = jobs.get(number) else { return done };
+            done.push((number, run(job)));
+        }
+    };
+    let mut done = thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads.get().min(jobs.len())).map(|_| scope.spawn(work)).collect();
+        let results = workers
+            .into_iter()
+            .flat_map(|worker| worker.join().expect("a job panicked"));
+        results.collect::<Vec<_>>()
+    });
+    done.sort_by_key(|(number, _)| *number);
+    done.into_iter().map(|(_, result)| result).collect()
+}
 
 /// How a contender did on one recording, without the first [`SETTLING`] of each run.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -60,7 +153,7 @@ pub fn score(contender: &Contender, tuning: &Tuning, log: &Path, withhold: Withh
 }
 
 /// `error` and what caused it, in one line.
-fn with_causes(error: &dyn Error) -> String {
+pub(crate) fn with_causes(error: &dyn Error) -> String {
     let mut text = error.to_string();
     let mut cause = error.source();
     while let Some(error) = cause {
@@ -158,4 +251,95 @@ fn to_level_axes(start: &StartState) -> Result<Rot<Body, Body>, NavError> {
         // Of an IMU that is upside down, which way to turn it over is a matter of choice.
         .unwrap_or_else(|| UnitQuaternion::from_axis_angle(&Vector3::x_axis(), PI));
     Ok(Rot::from_raw(turn))
+}
+
+#[cfg(test)]
+mod tests {
+    use strapdown::nalgebra::Matrix3;
+    use strapdown::{FixVelocity, GnssFix, ImuIncrement, StartSigmas};
+    use strapdown_cli::log::{LogItem, LogWriter};
+
+    use super::*;
+
+    #[test]
+    fn a_fix_is_withheld_only_after_the_settling_time() {
+        let [every_5_s, outages] = SCHEDULES.map(|schedule| schedule.withhold);
+        let second = |second: u64| Micros(7 + second * 1_000_000);
+        let withheld = |withhold, seconds: std::ops::Range<u64>| {
+            let withheld = seconds.filter(|time| is_withheld(withhold, Micros(7), second(*time)));
+            withheld.collect::<Vec<_>>()
+        };
+        assert_eq!(withheld(every_5_s, 0..131), [121, 122, 123, 124, 126, 127, 128, 129]);
+        assert_eq!(withheld(outages, 0..421), (240..300).chain([420]).collect::<Vec<_>>());
+        assert!(!is_withheld(every_5_s, Micros(7), Micros(0)));
+    }
+
+    /// The track of a filter ends with the IMU data, so a fix after that has no error.
+    #[test]
+    fn only_withheld_fixes_that_the_imu_data_reach_are_counted() {
+        let place = Geodetic::from_degrees(45.0, 10.0, 100.0);
+        let sigmas = StartSigmas {
+            position: 1.0,
+            velocity: 1.0,
+            tilt: 0.1,
+            heading: 1.0,
+            accel_bias: 0.1,
+            gyro_bias: 1e-3,
+        };
+        let start = StartState {
+            time: Micros(0),
+            position: place.to_ecef(),
+            velocity: Vec3::zeros(),
+            attitude: Rot::from_raw(*place.ned_to_ecef().raw()),
+            sigmas,
+        };
+        let event = |second: u64, sample| {
+            let time = Micros(second * 1_000_000);
+            LogItem::Event(SensorEvent {
+                measured_at: time,
+                available_at: time,
+                sample,
+            })
+        };
+        let fix = SensorSample::Gnss(GnssFix {
+            position: start.position,
+            position_covariance: Matrix3::identity(),
+            velocity: FixVelocity::None,
+        });
+        let imu = SensorSample::Imu(ImuIncrement {
+            angle: Vec3::zeros(),
+            velocity: Vec3::zeros(),
+            interval: Micros(1_000_000),
+        });
+        let path = std::env::temp_dir().join(format!("strapdown-benchmarks-{}-counted.mcap", std::process::id()));
+        let mut log = LogWriter::create(&path).unwrap();
+        // The first run is over before anything is withheld. In the second, the IMU stops at 243 s.
+        for ends in [100, 243] {
+            log.write(&LogItem::Start(start)).unwrap();
+            for second in 1..=ends + 5 {
+                if second <= ends {
+                    log.write(&event(second, imu)).unwrap();
+                }
+                log.write(&event(second, fix)).unwrap();
+            }
+        }
+        log.finish().unwrap();
+        // From 120 to 243 s without the 25 at 120, 125 and so on, and from 240 to 243 s.
+        assert_eq!(withheld_fixes(&path).unwrap(), [124 - 25, 4]);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn jobs_in_parallel_give_their_results_in_order() {
+        let jobs: Vec<u64> = (0..200).collect();
+        for threads in [1, 3, 500] {
+            let threads = NonZeroUsize::new(threads).unwrap();
+            let results = in_parallel(&jobs, threads, |job| {
+                thread::sleep(std::time::Duration::from_micros(job * 37 % 100));
+                job * job
+            });
+            assert_eq!(results, jobs.iter().map(|job| job * job).collect::<Vec<_>>());
+        }
+        assert!(in_parallel(&[], NonZeroUsize::MIN, |(): &()| ()).is_empty());
+    }
 }
