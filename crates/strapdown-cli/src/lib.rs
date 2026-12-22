@@ -12,3 +12,8 @@ pub mod log;
 mod plot;
 pub mod replay;
 pub mod score;
+
+/// The README, so that its examples are compiled with the documentation tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
