@@ -67,9 +67,20 @@ impl Trajectory for Stationary {
 /// A level weave: north at a steady speed while swinging east and west, heading along the
 /// direction of travel and rolling quickly from side to side.
 ///
-/// It starts at the plane's origin. Pitch is zero throughout. The speed, the period and the roll
-/// frequency must be positive: the yaw and the roll are not defined otherwise, and come out as
-/// NaN.
+/// It starts at the plane's origin. Pitch is zero throughout.
+///
+/// The speed, the period and the roll frequency must be positive. Nothing checks them, and a
+/// zero breaks the motion like this:
+///
+/// - **Period:** the east position, velocity and acceleration, the yaw and the yaw rate are all
+///   NaN at every time, and with them the true state and the increments of a
+///   [`PrescribedMotion`].
+/// - **Roll frequency:** the roll is NaN at every time, and with it the true attitude and the
+///   increments. The position and velocity stay finite.
+/// - **Speed:** every number stays finite, but the increments no longer match the attitude. The
+///   yaw jumps by half a turn each time the swing reverses, while the yaw rate reads zero, so
+///   the jump never reaches the gyroscope. With a zero acceleration as well, the yaw rate is
+///   NaN, and with it the angle increments.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Weave {
     /// Speed towards the north, in m/s.
