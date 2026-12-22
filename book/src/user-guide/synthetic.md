@@ -112,7 +112,7 @@ definitions are on [Input Data Format](./data-format.md). What `syn` puts in the
 | Columns | Content |
 |---|---|
 | `time` | RFC 3339 UTC timestamps starting at `2025-01-01T00:00:00Z`, one per sample |
-| `acc_*`, `gyro_*` | perfect IMU plus the grade's constant bias and white noise, body frame |
+| `acc_*`, `gyro_*` | the perfect IMU reading over the interval [ending at the row](./data-format.md#what-a-rows-timestamp-means), plus the grade's constant bias and white noise, body frame |
 | `latitude`, `longitude`, `altitude` | truth plus white GNSS noise, **on every row** |
 | `speed`, `bearing` | ground speed (m/s) and track (degrees) of the true north/east velocity plus `--gnss-velocity-noise-mps` white noise on each axis |
 | `horizontalAccuracy` | the `--gnss-horizontal-noise-m` value |

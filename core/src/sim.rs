@@ -397,6 +397,24 @@ where
 /// Fields correspond to columns in the CSV, with appropriate renaming for Rust style.
 /// This struct is setup to capture the data recorded from the [Sensor Logger](https://www.tszheichoi.com/sensorlogger) app.
 /// Primarily, this represents IMU data as (relative to the device) and GPS data.
+///
+/// # What a row's timestamp means
+///
+/// - The **accelerometer and gyroscope** columns are the mean over the interval that *ends* at
+///   `time`: from the previous row's `time` to this one's. The first row has no such interval,
+///   so its reading is never integrated.
+/// - **Every other column** describes the instant `time`: the GNSS fix, attitude, barometer,
+///   magnetometer and gravity vector.
+///
+/// [`dead_reckoning`] and [`crate::messages::build_event_stream`] both consume rows this way,
+/// and [`generate_synthetic`] writes them this way. A file resampled into bins and stamped with
+/// each bin's *start* breaks both halves: every state it produces carries a time one bin
+/// early, and each fix is applied up to one bin away from when it was taken. Stamp the end of
+/// the bin, and put each fix on the row nearest the time it was taken.
+///
+/// The recordings this repository preprocesses, `core/tests/test_data.csv` among them, are still
+/// stamped at the start of the bin (#426). Their IMU and GNSS columns are early together, so the
+/// estimates are much less affected than the printed times.
 #[allow(
     clippy::unsafe_derive_deserialize,
     reason = "the only `unsafe` here is `Mmap::map` on a file handle; it relies on no invariant of this record"
@@ -6771,9 +6789,16 @@ pub fn generate_synthetic(
     let mut truth_records: Vec<NavigationResult> = Vec::with_capacity(n_steps);
     let mut sensor_records: Vec<TestDataRecord> = Vec::with_capacity(n_steps);
 
+    // A row's IMU columns describe the interval that *ends* at its timestamp (the row
+    // convention on `TestDataRecord`), so each row carries the reading that brought the truth
+    // to it, not the one that takes the truth onward. The first row has no interval before it;
+    // it carries the reading at its own epoch, which `check_declared_frame` looks at and
+    // nothing integrates.
+    let mut arriving_imu = compute_perfect_imu(&state, angular_velocity_body_rps);
+
     for i in 0..n_steps {
         let timestamp = start_time + Duration::milliseconds((i as f64 * dt * 1000.0) as i64);
-        let perfect_imu = compute_perfect_imu(&state, angular_velocity_body_rps);
+        let perfect_imu = arriving_imu;
 
         // Build truth NavigationResult from current state
         let (roll, pitch, yaw) = state.attitude.euler_angles();
@@ -6984,7 +7009,12 @@ pub fn generate_synthetic(
         });
 
         // Propagate truth state with perfect IMU (noise-free)
-        crate::mechanize(&mut state, &crate::ImuSample::from_rates(&perfect_imu, dt))?;
+        let departing_imu = compute_perfect_imu(&state, angular_velocity_body_rps);
+        crate::mechanize(
+            &mut state,
+            &crate::ImuSample::from_rates(&departing_imu, dt),
+        )?;
+        arriving_imu = departing_imu;
     }
 
     Ok((truth_records, sensor_records))
@@ -7478,6 +7508,64 @@ mod tests {
             .iter()
             .map(|result| (result.altitude - start).abs())
             .fold(0.0, f64::max)
+    }
+
+    /// The row convention, checked end to end: a row's IMU columns describe the interval that
+    /// *ends* at its timestamp. Dead reckoning applies them that way, so noiseless synthetic
+    /// records must reproduce the truth they were generated from. The trajectory has to rotate
+    /// -- in straight and level flight every row carries nearly the same reading, and one that
+    /// is a row out of place cannot be seen.
+    #[test]
+    fn noiseless_synthetic_records_dead_reckon_onto_their_own_truth() {
+        use rand::SeedableRng as _;
+        for is_enu in [false, true] {
+            let mut config = SyntheticConfig {
+                duration_s: 60.0,
+                sample_rate_hz: 10.0,
+                no_noise: true,
+                ..SyntheticConfig::default()
+            };
+            config.initial_state.latitude_deg = 40.0;
+            config.initial_state.longitude_deg = -75.0;
+            config.initial_state.altitude_m = 1000.0;
+            config.initial_state.velocity_north_mps = 100.0;
+            config.initial_state.angular_velocity_x_dps = 0.5;
+            config.initial_state.angular_velocity_z_dps = 3.0;
+            config.initial_state.is_enu = is_enu;
+            let mut rng = rand::rngs::StdRng::seed_from_u64(config.seed);
+            let (truth, records) = generate_synthetic(&config, &mut rng).unwrap();
+
+            let solution = dead_reckoning(&records, is_enu).unwrap();
+
+            assert_eq!(solution.len(), truth.len());
+            for (estimate, reference) in solution.iter().zip(&truth) {
+                assert_eq!(estimate.timestamp, reference.timestamp);
+                assert_approx_eq!(estimate.latitude, reference.latitude, 1e-9);
+                assert_approx_eq!(estimate.longitude, reference.longitude, 1e-9);
+                assert_approx_eq!(estimate.altitude, reference.altitude, 1e-4);
+            }
+        }
+    }
+
+    /// The same convention on the consumer alone, so that it is pinned even if the generator
+    /// moved with it: a row's reading reaches the state at that row and no earlier, and the
+    /// first row's, which has no interval before it, reaches none.
+    #[test]
+    fn dead_reckoning_applies_a_rows_imu_over_the_interval_ending_at_that_row() {
+        let records = stationary_synthetic_records(false, 1.0);
+        let baseline = dead_reckoning(&records, false).unwrap();
+        let first_row_affected = |perturbed: usize| {
+            let mut changed = records.clone();
+            changed[perturbed].gyro_x += 0.1;
+            dead_reckoning(&changed, false)
+                .unwrap()
+                .iter()
+                .zip(&baseline)
+                .position(|(a, b)| (a.roll - b.roll).abs() > 1e-6)
+        };
+        assert_eq!(first_row_affected(0), None);
+        assert_eq!(first_row_affected(1), Some(1));
+        assert_eq!(first_row_affected(3), Some(3));
     }
 
     #[test]

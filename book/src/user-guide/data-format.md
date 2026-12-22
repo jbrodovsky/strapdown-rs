@@ -90,6 +90,20 @@ counts toward `aiding.max_imu_gap_s` exactly as blank IMU cells do: in `cl` and 
 longer than 5 s is refused with `IMU stream gap: ...`, and a shorter one is integrated as a
 single long step. `dr` does not check it.
 
+### What a row's timestamp means
+
+- The **accelerometer and gyroscope** columns are the mean over the interval that *ends* at
+  `time`, from the previous row's `time` to this one's. The first row has no such interval, so its
+  IMU reading is never integrated.
+- **Every other column** -- the GNSS fix, the quaternion, the barometer, the magnetometer --
+  describes the instant `time`.
+
+If you resample a recording into bins, stamp each row with the **end** of its bin and put each fix
+on the row nearest the time it was taken. Many resampling tools, pandas' `resample` included, stamp
+the start of the bin by default. `syn` output follows the convention. This repository's own
+preprocessed recordings do not yet: they are stamped at the start of the bin
+([issue 426](https://github.com/jbrodovsky/strapdown-rs/issues/426)).
+
 ## Rows that cannot be read
 
 A row that fails to parse -- a malformed number, a bad timestamp -- is skipped with a warning

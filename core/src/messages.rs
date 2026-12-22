@@ -1201,7 +1201,9 @@ fn duty_cycle_is_on(elapsed_s: f64, on_s: f64, off_s: f64, start_phase_s: f64) -
 ///
 /// 1. Normalizes the record timestamps to **elapsed seconds** from the first sample.
 /// 2. Emits an [`Event::Imu`] at each step with `dt_s = t[i] - t[i-1]`, provided the
-///    record carries all six accelerometer and gyroscope components. If any of them is
+///    record carries all six accelerometer and gyroscope components. The reading is record
+///    `i`'s own: a row's IMU columns describe the interval ending at its timestamp, as
+///    [`TestDataRecord`] sets out. If any of them is
 ///    `NaN`, only the [`Event::Imu`] is skipped: the relative-altitude and magnetometer
 ///    events for that same record are still emitted, and the GNSS event is too if it
 ///    would otherwise have been (it is independently gated by the scheduler and by its
@@ -1635,6 +1637,54 @@ mod tests {
             record.gyro_y = f64::NAN;
             record.gyro_z = f64::NAN;
         }
+    }
+
+    /// The row convention on `TestDataRecord`: row `i`'s own IMU reading spans
+    /// `t[i-1]..t[i]`, and its fix lands at `t[i]`, after that step. Uneven spacing and a
+    /// different reading per row make a shift in either direction visible.
+    #[test]
+    fn an_imu_event_carries_its_rows_reading_over_the_interval_ending_at_that_row() {
+        let mut records = create_test_records(4, 1.0);
+        let start = records[0].time;
+        let elapsed_ms = [0_i64, 1000, 1400, 3400];
+        for (i, record) in records.iter_mut().enumerate() {
+            record.time = start + chrono::Duration::milliseconds(elapsed_ms[i]);
+            record.acc_x = i as f64;
+            record.gyro_z = 10.0 * i as f64;
+            record.latitude = 0.01f64.mul_add(i as f64, 37.0);
+        }
+
+        let stream = build_event_stream(&records, &AidingConfig::default(), false).unwrap();
+
+        let mut row = 0;
+        let mut fixes = 0;
+        for event in &stream.events {
+            match event {
+                Event::Imu {
+                    dt_s,
+                    imu,
+                    elapsed_s,
+                } => {
+                    row += 1;
+                    let (from, to) = (elapsed_ms[row - 1], elapsed_ms[row]);
+                    assert_approx_eq!(imu.accel[0], row as f64);
+                    assert_approx_eq!(imu.gyro[2], 10.0 * row as f64);
+                    assert_approx_eq!(*dt_s, (to - from) as f64 / 1000.0);
+                    assert_approx_eq!(*elapsed_s, to as f64 / 1000.0);
+                }
+                Event::Measurement { meas, elapsed_s } => {
+                    assert_approx_eq!(*elapsed_s, elapsed_ms[row] as f64 / 1000.0);
+                    if let Some(fix) = meas
+                        .as_any()
+                        .downcast_ref::<GPSPositionAndVelocityMeasurement>()
+                    {
+                        assert_approx_eq!(fix.latitude, records[row].latitude);
+                        fixes += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!((row, fixes), (3, 3), "the first row produces no event");
     }
 
     /// A hole in the middle of the inertial stream is refused, and says so in those terms.
