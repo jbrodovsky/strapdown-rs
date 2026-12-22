@@ -106,7 +106,7 @@ pub enum LogError {
         /// What the operating system said.
         cause: std::io::Error,
     },
-    /// The MCAP library could not write the file.
+    /// The MCAP library could not write the log, for another reason than the file.
     #[error("{}: cannot write the log: {cause}", path.display())]
     Write {
         /// The log.
@@ -270,10 +270,7 @@ impl LogWriter {
 
     /// Starts a log in `file`, which is empty and is at `path`.
     pub(crate) fn start(path: &Path, file: File) -> Result<Self, LogError> {
-        let failed = |cause| LogError::Write {
-            path: path.to_owned(),
-            cause,
-        };
+        let failed = |cause| not_written(path, cause);
         let mut mcap = WriteOptions::new()
             .compression(None)
             .chunk_size(Some(CHUNK_BYTES))
@@ -299,10 +296,7 @@ impl LogWriter {
     /// or if the file cannot be written.
     pub fn write(&mut self, item: &LogItem) -> Result<(), LogError> {
         let encoded = self.encode(item)?;
-        let failed = |cause| LogError::Write {
-            path: self.path.clone(),
-            cause,
-        };
+        let failed = |cause| not_written(&self.path, cause);
         let channel_id = self
             .mcap
             .add_channel(0, &encoded.channel, MESSAGE_ENCODING, &BTreeMap::new())
@@ -322,10 +316,7 @@ impl LogWriter {
     ///
     /// Returns a [`LogError`] if the file cannot be written.
     pub fn finish(mut self) -> Result<(), LogError> {
-        self.mcap.finish().map_err(|cause| LogError::Write {
-            path: self.path.clone(),
-            cause,
-        })?;
+        self.mcap.finish().map_err(|cause| not_written(&self.path, cause))?;
         self.mcap
             .into_inner()
             .flush()
@@ -392,6 +383,16 @@ impl LogWriter {
             publish_time,
             data,
         })
+    }
+}
+
+/// The error for `cause`, which kept the MCAP library from writing the log at `path`.
+fn not_written(path: &Path, cause: McapError) -> LogError {
+    let path = path.to_owned();
+    match cause {
+        // The library's own message leaves out what the operating system said.
+        McapError::Io(cause) => LogError::Io { path, cause },
+        cause => LogError::Write { path, cause },
     }
 }
 

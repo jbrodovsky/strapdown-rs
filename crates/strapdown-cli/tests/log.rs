@@ -739,6 +739,20 @@ fn create_replaces_a_file() {
     assert_eq!(read_log(&path), [imu(10_000)]);
 }
 
+/// Every write to `/dev/full` fails as it does on a full disk.
+#[test]
+fn a_full_disk_is_reported_as_one() {
+    let full = Path::new("/dev/full");
+    if !full.exists() {
+        println!("skipped: this system has no /dev/full");
+        return;
+    }
+    let error = LogWriter::create(full).unwrap_err();
+    assert!(matches!(error, LogError::Io { .. }), "{error:?}");
+    let text = error.to_string();
+    assert!(text.starts_with("/dev/full: No space left on device"), "{text}");
+}
+
 #[test]
 fn messages_carry_their_channels_and_times_in_nanoseconds() {
     let path = scratch("headers");

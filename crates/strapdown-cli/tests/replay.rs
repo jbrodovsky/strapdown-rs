@@ -1036,3 +1036,39 @@ fn the_command_prints_the_summary_or_the_error() {
     let message = String::from_utf8(failed.stderr).unwrap();
     assert!(message.starts_with("error: missing.toml"), "{message}");
 }
+
+/// A limit on the size of files makes writes fail as a full disk does.
+#[cfg(unix)]
+#[test]
+fn a_log_that_cannot_be_written_names_the_reason() {
+    let folder = empty_folder("cannot_write");
+    let log = folder.join("drive.mcap");
+    write_log(&log, &items(&drive(5)));
+    let whole = folder.join("whole");
+    run(&config(&log, &whole, &[ekf()])).unwrap();
+    let size = fs::metadata(whole.join("replay.mcap")).unwrap().len();
+    let output = folder.join("out");
+    let path = folder.join("replay.toml");
+    let toml = format!(
+        "[source]\nkind = \"recording\"\npath = {log:?}\n[[estimator]]\nkind = \"ekf\"\n\
+         [output]\nfolder = {output:?}\n"
+    );
+    fs::write(&path, toml).unwrap();
+    // The limit is in blocks of 512 bytes. The log fails at its start, in its middle and at its end.
+    for blocks in [0, size / 1024, size.saturating_sub(1) / 512] {
+        let result = Command::new("sh")
+            .args(["-c", "trap '' XFSZ; ulimit -f \"$1\"; exec \"$0\" replay \"$2\""])
+            .arg(env!("CARGO_BIN_EXE_strapdown"))
+            .arg(blocks.to_string())
+            .arg(&path)
+            .output()
+            .unwrap();
+        assert!(!result.status.success(), "{blocks}");
+        let error = String::from_utf8(result.stderr).unwrap();
+        assert!(
+            error.contains("replay.mcap.partial: File too large"),
+            "{blocks}: {error}"
+        );
+        assert_eq!(names(&output), [""; 0], "{blocks}");
+    }
+}
