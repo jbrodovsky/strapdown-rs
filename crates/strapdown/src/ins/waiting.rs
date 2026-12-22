@@ -1,5 +1,7 @@
 //! GNSS fixes that wait for the IMU data that cover them.
 
+use core::mem;
+
 use crate::{FixVelocity, GnssFix, MeasurementKind, MeasurementReport, Micros, Outcome};
 
 /// A fix and the time at which it was valid.
@@ -37,33 +39,36 @@ impl StampedFix {
 }
 
 /// Fixes from later than the current time, until there are IMU data that cover them.
+///
+/// When there are too many, the one with the latest stamp goes, not the oldest. The oldest is the
+/// next to be fused, while a fix stamped far ahead by mistake is never the oldest: a few of those
+/// would fill every slot and keep out all good fixes.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct WaitingFixes {
     slots: [Option<StampedFix>; 4],
 }
 
 impl WaitingFixes {
-    /// Adds a fix. If all slots are full, the oldest of the five fixes is returned instead of kept.
+    /// Adds a fix. If all slots are full, the latest of the five fixes is returned instead of kept.
     pub(super) fn insert(&mut self, stamped: StampedFix) -> Option<StampedFix> {
         if let Some(free) = self.slots.iter_mut().find(|slot| slot.is_none()) {
             *free = Some(stamped);
             return None;
         }
-        self.oldest_until(stamped.measured_at)
-            .map_or(Some(stamped), |oldest| oldest.replace(stamped))
+        let latest = self.slots.iter_mut().flatten().max_by_key(|fix| fix.measured_at);
+        let dropped = latest
+            .filter(|latest| latest.measured_at > stamped.measured_at)
+            .map_or(stamped, |latest| mem::replace(latest, stamped));
+        Some(dropped)
     }
 
     /// Removes and returns the oldest fix, if it is no later than `time`.
     pub(super) fn take_oldest_until(&mut self, time: Micros) -> Option<StampedFix> {
-        self.oldest_until(time)?.take()
-    }
-
-    /// The slot of the oldest fix, if that is no later than `time`.
-    fn oldest_until(&mut self, time: Micros) -> Option<&mut Option<StampedFix>> {
         let stamp = |slot: &Option<StampedFix>| slot.as_ref().map(|stamped| stamped.measured_at);
         self.slots
             .iter_mut()
             .filter(|slot| stamp(slot).is_some_and(|measured_at| measured_at <= time))
-            .min_by_key(|slot| stamp(slot))
+            .min_by_key(|slot| stamp(slot))?
+            .take()
     }
 }
