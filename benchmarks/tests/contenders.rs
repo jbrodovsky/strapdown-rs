@@ -1,13 +1,14 @@
 //! The contenders of the head-to-head comparison, on simulated drives whose truth is known.
 
-use std::f64::consts::FRAC_PI_2;
+use std::f64::consts::{FRAC_PI_2, PI};
 use std::fs;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use strapdown::nalgebra::{Matrix3, UnitQuaternion, Vector3};
 use strapdown::{
-    Body, Estimator, Geodetic, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, Outcome, Rot,
-    SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+    Body, Estimator, FixVelocity, Geodetic, GnssFix, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution,
+    NavState15, Outcome, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_benchmarks::contenders::{CONTENDERS, Contender, Navigator, Start, Tuning};
 use strapdown_benchmarks::harness::{Score, score};
@@ -42,8 +43,38 @@ const fn origin() -> Geodetic {
     Geodetic::from_degrees(45.0, 10.0, 100.0)
 }
 
-fn weave() -> PrescribedMotion<Weave> {
-    PrescribedMotion::new(origin(), Weave::default())
+/// A motion that begins at rest: 10 s of standing still, then 20 s until it is up to speed.
+///
+/// EKF2 levels itself by the accelerometer and takes the vehicle to stand still while it does. Started
+/// in the middle of a hard weave, it never finds its attitude.
+#[derive(Clone, Copy)]
+struct FromRest<M>(M);
+
+impl<M: Trajectory> Trajectory for FromRest<M> {
+    fn at(&self, seconds: f64) -> LocalMotion {
+        const REST: f64 = 10.0;
+        const SETTING_OFF: f64 = 20.0;
+        // How far along the motion it is, how fast it goes through it, and how that changes.
+        let since = (seconds - REST).max(0.0);
+        let (sin, cos) = (PI * since / SETTING_OFF).sin_cos();
+        let (time, speed, change) = if since < SETTING_OFF {
+            let time = (since - SETTING_OFF / PI * sin) / 2.0;
+            (time, (1.0 - cos) / 2.0, PI / SETTING_OFF * sin / 2.0)
+        } else {
+            (since - SETTING_OFF / 2.0, 1.0, 0.0)
+        };
+        let motion = self.0.at(time);
+        LocalMotion {
+            velocity: motion.velocity * speed,
+            acceleration: motion.acceleration * (speed * speed) + motion.velocity * change,
+            euler_rate: motion.euler_rate * speed,
+            ..motion
+        }
+    }
+}
+
+fn weave() -> PrescribedMotion<FromRest<Weave>> {
+    PrescribedMotion::new(origin(), FromRest(Weave::default()))
 }
 
 /// A recording: the true start, and what the sensors report from there.
@@ -153,7 +184,7 @@ fn position_reports(contender: &Contender, drive: &Drive) -> Vec<MeasurementRepo
 #[test]
 fn the_contenders_are_strapdown_and_the_published_filters() {
     let names = CONTENDERS.map(|contender| contender.name);
-    assert_eq!(names.as_slice(), ["strapdown", "fusion-nav"]);
+    assert_eq!(names.as_slice(), ["strapdown", "fusion-nav", "EKF2"]);
 }
 
 #[test]
@@ -175,6 +206,36 @@ fn each_contender_tracks_a_clean_simulated_run() {
         let median = median(errors);
         println!("{}: median horizontal error {median:.3} m", contender.name);
         assert!(median < 3.0, "{}: {median} m", contender.name);
+    }
+}
+
+/// The scores only need the horizontal position. The rest shows that an adapter reads its filter rightly.
+#[test]
+fn the_height_velocity_and_attitude_of_each_contender_are_right() {
+    let drive = drive(weave(), RECEIVER, 300);
+    for contender in &CONTENDERS {
+        let solutions = solutions(contender, &drive);
+        let last_minute = &solutions[solutions.len() - 6000..];
+        let error = |of: fn(&NavSolution, &NavState15<f64>) -> f64| {
+            let errors = last_minute
+                .iter()
+                .map(|solution| of(solution, &weave().truth(solution.time)))
+                .collect();
+            median(errors)
+        };
+        let height = error(|solution, truth| {
+            let height = |position| Geodetic::from_ecef(position).unwrap().height;
+            (height(&solution.position) - height(&truth.position)).abs()
+        });
+        let velocity = error(|solution, truth| (solution.velocity - truth.velocity).norm());
+        let attitude = error(|solution, truth| solution.attitude.raw().angle_to(truth.attitude.raw()).to_degrees());
+        println!(
+            "{}: median errors {height:.3} m, {velocity:.3} m/s and {attitude:.3} degrees",
+            contender.name
+        );
+        assert!(height < 3.0, "{}: {height} m", contender.name);
+        assert!(velocity < 0.5, "{}: {velocity} m/s", contender.name);
+        assert!(attitude < 2.0, "{}: {attitude} degrees", contender.name);
     }
 }
 
@@ -310,6 +371,61 @@ fn each_contender_carries_on_after_a_gap_in_the_imu_data() {
     }
 }
 
+/// Changes the velocity of the fixes of `drive` between two times, in seconds.
+fn with_velocities(mut drive: Drive, seconds: Range<u64>, change: fn(&GnssFix) -> FixVelocity) -> Drive {
+    let times = Micros(seconds.start * SECOND)..Micros(seconds.end * SECOND);
+    for event in &mut drive.events {
+        if let SensorSample::Gnss(fix) = &mut event.sample
+            && times.contains(&event.measured_at)
+        {
+            fix.velocity = change(fix);
+        }
+    }
+    drive
+}
+
+/// The velocity over ground, which is all that a phone gives.
+fn over_ground(fix: &GnssFix) -> FixVelocity {
+    let FixVelocity::Full { velocity, covariance } = &fix.velocity else {
+        return fix.velocity;
+    };
+    let to_ned = Geodetic::from_ecef(&fix.position).unwrap().ned_to_ecef().inverse();
+    FixVelocity::Ground {
+        north_east: (to_ned * *velocity).raw().xy(),
+        covariance: covariance.fixed_view::<2, 2>(0, 0).into_owned(),
+    }
+}
+
+/// A phone gives no vertical velocity, and here it gives none at all for a minute.
+#[test]
+fn each_contender_does_without_the_velocities_that_a_fix_lacks() {
+    let drive = with_velocities(drive(weave(), RECEIVER, 300), 0..300, over_ground);
+    let drive = with_velocities(drive, 180..240, |_| FixVelocity::None);
+    for contender in &CONTENDERS {
+        let mut navigator = started(contender, &drive);
+        let (mut errors, mut velocities, mut tested_positions) = (Vec::new(), Vec::new(), 0);
+        for event in &drive.events {
+            let mut report = |report: MeasurementReport| {
+                if report.kind == MeasurementKind::GnssVelocity {
+                    velocities.push(report.measured_at.0 / SECOND);
+                } else if report.nis.is_some() && report.measured_at > Micros(120 * SECOND) {
+                    tested_positions += 1;
+                }
+            };
+            navigator.handle(event, &mut report).unwrap();
+            if event.measured_at > Micros(120 * SECOND) {
+                errors.push(horizontal_error(&navigator.solution(), &weave()));
+            }
+        }
+        let expected: Vec<u64> = (1..180).chain(240..300).collect();
+        assert_eq!(velocities, expected, "{}", contender.name);
+        assert_eq!(tested_positions, 180, "{}", contender.name);
+        let median = median(errors);
+        println!("{}: median horizontal error {median:.3} m", contender.name);
+        assert!(median < 3.0, "{}: {median} m", contender.name);
+    }
+}
+
 /// A weave towards the east at a steady height above the curved Earth.
 #[derive(Clone, Copy)]
 struct AroundTheEarth(Weave);
@@ -336,7 +452,7 @@ impl Trajectory for AroundTheEarth {
 /// Two of the filters calculate in `f32`, and one on a plane that touches the Earth at the start.
 #[test]
 fn fifty_kilometres_from_the_start_each_contender_is_as_good_as_near_it() {
-    let motion = PrescribedMotion::new(origin(), AroundTheEarth(Weave::default()));
+    let motion = PrescribedMotion::new(origin(), FromRest(AroundTheEarth(Weave::default())));
     let drive = drive(motion, RECEIVER, 2000);
     for contender in &CONTENDERS {
         let solutions = solutions(contender, &drive);
@@ -359,12 +475,14 @@ fn fifty_kilometres_from_the_start_each_contender_is_as_good_as_near_it() {
 
 /// The harness turns the body axes so that the vehicle starts level. How the IMU was mounted then
 /// makes no difference.
+///
+/// With only a fix every 5 s, EKF2 would not have found its heading in these three minutes.
 #[test]
 fn the_mount_of_the_imu_changes_no_score() {
     let level = drive(weave(), RECEIVER, 180);
-    let upside_down = UnitQuaternion::from_euler_angles(std::f64::consts::PI, 0.0, 0.0);
+    let upside_down = UnitQuaternion::from_euler_angles(PI, 0.0, 0.0);
     let on_edge = UnitQuaternion::from_euler_angles(0.4, 1.5, -2.0);
-    let withhold = Withhold::KeepEvery(Micros(5 * SECOND));
+    let withhold = Withhold::KeepEvery(Micros(2 * SECOND));
     let logs = [
         level.write("mount_level"),
         level.clone().mounted(upside_down).write("mount_upside_down"),
@@ -374,8 +492,8 @@ fn the_mount_of_the_imu_changes_no_score() {
         let [level, others @ ..] = logs
             .each_ref()
             .map(|log| score(contender, &contender.documented_defaults, log, withhold).unwrap());
-        // Fixes from 120.004 s to 179.004 s. Those near 120, 125, ... 175 s are used.
-        assert_eq!(level.errors.count, 60 - 12, "{}: {level:?}", contender.name);
+        // Fixes from 120.004 s to 179.004 s. Every other one is used.
+        assert_eq!(level.errors.count, 60 - 30, "{}: {level:?}", contender.name);
         assert_eq!(level.solutions, 6001, "{}: {level:?}", contender.name);
         for other in others {
             // An upside-down vehicle may be levelled about another axis, so its axes can end up

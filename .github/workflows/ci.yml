@@ -80,6 +80,8 @@ jobs:
         working-directory: benchmarks
     steps:
       - uses: actions/checkout@v5
+      # The `ekf2` crate compiles PX4's C++ and reads its headers with libclang.
+      - run: sudo apt-get update && sudo apt-get install --yes clang libclang-dev
       - run: rustup show
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
