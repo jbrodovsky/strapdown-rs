@@ -52,9 +52,11 @@ This reads a recording that was resampled into one CSV file with a fixed spacing
   given, and may be negative. v1's 1 Hz test recording needs 0.805.
 - **A table made from an iPhone recording must not be imported this way.** A table doesn't say which
   phone made it, and the orientation is read as Android reports it. Import the raw recording instead.
-- A table with a blank or zero orientation in any row is refused. v1's preprocessing averaged the
-  quaternions of each row, which gives a poor orientation where their sign changes: near zero in the
-  worst case, and otherwise possibly far off without any sign of it.
+- A row whose quaternion is blank, not finite or shorter than 0.5 has no orientation. Its IMU data and
+  fix are still used, and a run starts with the orientation of the nearest row that has one. v1's
+  preprocessing averaged the quaternions of each row, which shortens them where their sign changes. A
+  longer one is taken as it is, although it can be off.
+- A blank cell of the gyroscope or the accelerometer is an error.
 
 The rules in full are in the documentation of `strapdown_cli::import`.
 

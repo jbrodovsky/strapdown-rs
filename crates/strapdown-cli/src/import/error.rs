@@ -37,6 +37,15 @@ pub enum ImportError {
         /// The file.
         path: PathBuf,
     },
+    /// Every row of a table lacks an orientation.
+    #[error(
+        "{}: no row has an orientation: each quaternion is blank, not finite or shorter than 0.5",
+        path.display()
+    )]
+    NoOrientation {
+        /// The file.
+        path: PathBuf,
+    },
     /// A table has too few rows to tell how far apart they are.
     #[error("{}: a table needs at least two rows, each later than the one before it", path.display())]
     TooFewRows {
