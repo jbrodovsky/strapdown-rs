@@ -835,14 +835,17 @@ fn a_fix_has_the_reported_accuracies() {
     set(10.0, ["4", "6", "0.5"]);
     set(20.0, ["NaN", "-1", ""]);
     set(30.0, ["", "NaN", "inf"]);
+    // Android writes 0 where it has none.
     set(40.0, ["0", "0", "0"]);
+    set(50.0, ["1e-9", "1e-9", "1e-9"]);
     let (_, runs) = import("accuracies", &recording);
     let fixes = runs[0].fixes();
     for (seconds, [horizontal, vertical, speed]) in [
         (10.0, [4.0, 6.0, 0.5]),
         (20.0, [15.0, 1000.0, 100.0]),
         (30.0, [15.0, 1000.0, 100.0]),
-        (40.0, [1e-3, 1e-3, 0.1]),
+        (40.0, [15.0, 1000.0, 100.0]),
+        (50.0, [1e-3, 1e-3, 0.1]),
     ] {
         let time = Micros(log_time(seconds));
         let (_, fix) = fixes.iter().find(|(at, _)| *at == time).unwrap();
