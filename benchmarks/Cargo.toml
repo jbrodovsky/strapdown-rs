@@ -18,6 +18,8 @@ doctest = false
 
 [dependencies]
 clap = { version = "4", features = ["derive"] }
+# PX4's EKF2, without the sensors that nobody gets here. It is C++: see AGENTS.md for what that needs.
+ekf2 = { version = "0.2", default-features = false, features = ["gnss", "gravity-fusion"] }
 fusion-nav = "0.1"
 # The nalgebra of v1's public types. v2's is re-exported by `strapdown`.
 nalgebra34 = { package = "nalgebra", version = "0.34" }

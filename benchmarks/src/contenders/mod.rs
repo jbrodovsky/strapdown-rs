@@ -5,6 +5,7 @@
 //! What a filter does by itself with these data, such as gating, resetting or coasting, stays on.
 //! Each module says which of its filter's settings differ from that filter's defaults, and why.
 
+mod ekf2;
 mod fusion_nav;
 mod strapdown;
 
@@ -55,7 +56,7 @@ pub struct Contender {
 }
 
 /// Every filter that is compared.
-pub const CONTENDERS: [Contender; 2] = [strapdown::CONTENDER, fusion_nav::CONTENDER];
+pub const CONTENDERS: [Contender; 3] = [strapdown::CONTENDER, fusion_nav::CONTENDER, ekf2::CONTENDER];
 
 /// The position of a fix, as receivers give it.
 struct FixPosition {
@@ -117,7 +118,7 @@ enum Test {
 }
 
 /// The report for a measurement whose parts were tested apart: the sum of their NIS, over the numbers in
-/// the parts that have one. It counts as rejected if any part was.
+/// the parts that have one. It counts as rejected if any part was, and else as what became of the first.
 fn report_of(measured_at: Micros, kind: MeasurementKind, tests: &[Test]) -> MeasurementReport {
     let mut tested = None;
     for test in tests {
@@ -126,15 +127,12 @@ fn report_of(measured_at: Micros, kind: MeasurementKind, tests: &[Test]) -> Meas
             tested = Some((sum + nis, total + numbers));
         }
     }
-    let any = |wanted: fn(&Test) -> bool| tests.iter().any(wanted);
-    let outcome = if any(|test| matches!(test, Test::Rejected(_))) {
-        Outcome::Rejected
-    } else if any(|test| matches!(test, Test::Adopted)) {
-        Outcome::Forced
-    } else if any(|test| matches!(test, Test::Accepted(_))) {
-        Outcome::Accepted
-    } else {
-        Outcome::Unused
+    let rejected = tests.iter().any(|test| matches!(test, Test::Rejected(_)));
+    let outcome = match tests.first() {
+        _ if rejected => Outcome::Rejected,
+        Some(Test::Accepted(_)) => Outcome::Accepted,
+        Some(Test::Adopted) => Outcome::Forced,
+        _ => Outcome::Unused,
     };
     MeasurementReport {
         measured_at,

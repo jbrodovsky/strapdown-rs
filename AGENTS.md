@@ -13,7 +13,9 @@ Stage 1 is planned in [docs/superpowers/plans](docs/superpowers/plans/).
   `crates/strapdown-cli/` (the `strapdown` binary with its `import` and `replay` commands, and
   behind them the MCAP log format, the importers, the replay's config and the scoring).
 - `examples/`: config files for `strapdown replay`.
-- `benchmarks/`: a separate, unpublished workspace that compares v2 with v1.
+- `benchmarks/`: a separate, unpublished workspace that compares v2 with v1, and v2's EKF with two
+  published filters, `fusion-nav` and PX4's EKF2. `src/contenders/` has an adapter for each filter, and
+  the program scores them all on the same logs.
 - `docs/`: the design and plans. `papers/`: paper sources; their scripts need code on `main`.
 - `attic/`: v1 as it was, to refer back to. Nothing builds, tests or publishes it.
 
@@ -30,6 +32,11 @@ cargo build -p strapdown -p strapdown-physics --target thumbv7em-none-eabihf
 cargo tree --workspace -e normal,build --prefix none   # must list no cc, cmake or bindgen
 (cd benchmarks && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked --release)
 ```
+
+Building `benchmarks/` compiles PX4's C++ for the `ekf2` crate. That needs a C++17 compiler and
+libclang with clang's own headers: `apt install g++ clang libclang-dev` on Debian and Ubuntu. If the
+build can't find libclang, set `LIBCLANG_PATH` to the folder that holds `libclang.so`. If it can't find
+`stddef.h`, name a folder that has it: `BINDGEN_EXTRA_CLANG_ARGS="-I<folder>"`.
 
 ## Code
 
