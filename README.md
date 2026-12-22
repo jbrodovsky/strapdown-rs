@@ -35,8 +35,14 @@ uncertainty is checked against their real error over many runs.
 
 [`strapdown-cli`](crates/strapdown-cli/) has the log format: MCAP files of start states, sensor
 events, solutions and measurement reports, written and read as a stream. Its command-line tool,
-`strapdown`, has no commands yet. Nothing imports a recording or replays a log, and the filters have
-not been run on recorded data.
+`strapdown`, has one command, which turns a recording of the Sensor Logger phone app into a log:
+
+```bash
+cargo run --release -p strapdown-cli -- import --from sensor-logger <folder> -o drive.mcap
+```
+
+There is no command that replays a log through a filter yet, and no published result on recorded
+data.
 
 ## Building
 

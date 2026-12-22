@@ -1,9 +1,38 @@
 # strapdown-cli
 
 The command-line tool of [strapdown](https://github.com/jbrodovsky/strapdown-rs/tree/v2), in
-development. The binary is `strapdown`. It has no commands yet: it prints its help.
+development. The binary is `strapdown`, and its only command so far is `import`. It can't replay a
+log yet.
 
-The library half has the log format, in `strapdown_cli::log`. A log is an
+## Importing a recording
+
+```bash
+cargo run --release -p strapdown-cli -- import --from sensor-logger <folder> -o drive.mcap
+```
+
+This turns a folder of CSV files from the Sensor Logger phone app into a log, and prints how many
+samples, fixes, gaps and segments it wrote and how many fixes and samples it left out. It reads the
+files of Android phones and of iPhones.
+
+- The recording is only read. An output inside its folder is refused.
+- The log appears under its name once it is complete. Until then it is `<output>.partial`, which a
+  failed import removes. An older log of the same name is replaced only by a complete one.
+- A hole of up to 1 s in the IMU data becomes a gap. After a longer one, a new segment starts at the
+  first fix with a position, a speed and bearing, and an orientation.
+- If the accelerometer reads gravity upside down, every force is negated, and the summary says so.
+
+What it doesn't do yet:
+
+- It reads no other format, and only the gyroscope, accelerometer, orientation and GNSS files.
+- It takes the phone's orientation as it is. In a vehicle, the heading can be far off, and nothing
+  checks it.
+- The log's body axes are the phone's own, not the vehicle's.
+
+The rules in full are in the documentation of `strapdown_cli::import`.
+
+## Logs
+
+The library half also has the log format, in `strapdown_cli::log`. A log is an
 [MCAP](https://mcap.dev) file that holds a recording's start states and sensor events, and the
 solutions and reports of a replay, as JSON messages. `LogWriter` writes one and `LogReader` reads
 it back a piece at a time, so a long recording is never in memory whole.
@@ -15,10 +44,6 @@ it back a piece at a time, so a long recording is never in memory whole.
   so trust what a log gave only once all of it has been read.
 - A log takes about 300 bytes per message, so an hour of 100 Hz IMU data is about 100 MB. Logs are
   not compressed, because the compressors that MCAP names need a C compiler.
-
-```bash
-cargo run --release -p strapdown-cli
-```
 
 ## License
 

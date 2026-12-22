@@ -1,0 +1,1315 @@
+//! Folders written as the Sensor Logger app writes them, from simulated sensors, and imported.
+
+// Says that the helpers are test code too, so that Clippy lets them unwrap.
+#![cfg(test)]
+
+use std::fmt::Write as _;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::OnceLock;
+
+use strapdown::estimate::covariance::Dense;
+use strapdown::estimate::gaussian::Ekf;
+use strapdown::nalgebra::{Matrix2, Matrix3, UnitQuaternion, Vector2, Vector3};
+use strapdown::{
+    Estimator, FixVelocity, Geodetic, GnssFix, ImuIncrement, Ins, InsConfig, InsNoise, Micros, NavState15, SensorEvent,
+    SensorSample, SensorSource, StartState, Vec3,
+};
+use strapdown_cli::import::{self, ImportError, ImportSummary};
+use strapdown_cli::log::{LogItem, LogReader, LogWriter};
+use strapdown_physics::{GnssErrors, ImuErrors, LocalMotion, PrescribedMotion, SimulatedSensors, Trajectory, Weave};
+
+/// When the simulated run starts, in nanoseconds since 1970.
+const EPOCH: i64 = 1_700_000_000_123_456_000;
+/// The first gyro stamp, in microseconds of the simulated run. It is time zero of the log.
+const FIRST_GYRO: i64 = 10_000;
+/// The time between two samples of a sensor, in microseconds.
+const SAMPLE: i64 = 10_000;
+/// How long the simulated run is, in microseconds.
+const RUN: i64 = 120_000_000;
+/// The number of gyro samples in it.
+const GYRO_SAMPLES: usize = 11_999;
+/// The number of fixes in it: one at each whole second.
+const FIXES: usize = 120;
+
+/// A weave that travels in another direction than north.
+#[derive(Clone, Copy, Debug)]
+struct Turned {
+    weave: Weave,
+    /// The direction of travel, in radians from north towards east.
+    heading: f64,
+}
+
+impl Trajectory for Turned {
+    fn at(&self, seconds: f64) -> LocalMotion {
+        let motion = self.weave.at(seconds);
+        let turn = UnitQuaternion::from_euler_angles(0.0, 0.0, self.heading);
+        LocalMotion {
+            position: Vec3::from_raw(turn * motion.position.raw()),
+            velocity: Vec3::from_raw(turn * motion.velocity.raw()),
+            acceleration: Vec3::from_raw(turn * motion.acceleration.raw()),
+            euler: motion.euler + Vector3::new(0.0, 0.0, self.heading),
+            euler_rate: motion.euler_rate,
+        }
+    }
+}
+
+/// South-east at first, so that north and east, and their signs, all differ.
+fn motion() -> PrescribedMotion<Turned> {
+    let weave = Weave::default();
+    PrescribedMotion::new(
+        Geodetic::from_degrees(45.0, 10.0, 100.0),
+        Turned { weave, heading: 2.0 },
+    )
+}
+
+/// The rotation from the vehicle's axes to the phone's: tilted in every direction.
+fn mount() -> UnitQuaternion<f64> {
+    UnitQuaternion::from_euler_angles(0.5, -0.7, 2.4)
+}
+
+/// The rotation from north, east, down to east, north, up, written out apart from the importer's.
+fn ned_to_enu() -> UnitQuaternion<f64> {
+    let matrix = Matrix3::new(0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0);
+    UnitQuaternion::from_matrix(&matrix)
+}
+
+/// The rotation from the phone's axes to north, east, down on the ground below, at `time` in
+/// microseconds of the simulated run.
+fn phone_to_ned(time: i64) -> UnitQuaternion<f64> {
+    let truth = motion().truth(Micros(time.unsigned_abs()));
+    let ned_to_ecef = Geodetic::from_ecef(&truth.position).unwrap().ned_to_ecef();
+    ned_to_ecef.raw().inverse() * truth.attitude.raw() * mount().inverse()
+}
+
+/// A CSV file: its columns and, for each row, the cells in the same order.
+#[derive(Clone, Debug)]
+struct Table {
+    columns: Vec<&'static str>,
+    rows: Vec<Vec<String>>,
+}
+
+impl Table {
+    fn column(&self, name: &str) -> usize {
+        self.columns.iter().position(|column| *column == name).unwrap()
+    }
+
+    fn set(&mut self, row: usize, column: &str, value: &(impl ToString + ?Sized)) {
+        let column = self.column(column);
+        self.rows[row][column] = value.to_string();
+    }
+
+    fn number(&self, row: usize, column: &str) -> f64 {
+        self.rows[row][self.column(column)].parse().unwrap()
+    }
+
+    /// The time of a row, in microseconds of the simulated run.
+    fn time(row: &[String]) -> i64 {
+        row[0].parse::<i64>().unwrap().saturating_sub(EPOCH).div_euclid(1000)
+    }
+
+    /// Removes the rows after `from` and before `to`, in seconds of the simulated run.
+    fn cut(&mut self, from: f64, to: f64) {
+        self.rows.retain(|row| {
+            let time = Self::time(row) as f64 / 1e6;
+            time <= from || time >= to
+        });
+    }
+
+    /// The row whose time is `seconds` of the simulated run.
+    fn row_at(&self, seconds: f64) -> usize {
+        self.rows
+            .iter()
+            .position(|row| (Self::time(row) as f64 / 1e6 - seconds).abs() < 1e-9)
+            .unwrap()
+    }
+
+    /// Changes the sign of the x, y and z of the rows from `from`, in seconds of the simulated run.
+    fn negate_from(&mut self, from: f64) {
+        for row in 0..self.rows.len() {
+            if Self::time(&self.rows[row]) as f64 / 1e6 >= from {
+                for axis in ["x", "y", "z"] {
+                    self.set(row, axis, &-self.number(row, axis));
+                }
+            }
+        }
+    }
+
+    /// The same table with its columns in the order of `columns`. A new column holds `-1000`.
+    fn reordered(&self, columns: &[&'static str]) -> Self {
+        let cell = |row: &Vec<String>, name: &str| {
+            let index = self.columns.iter().position(|column| *column == name);
+            index.map_or_else(|| "-1000".to_owned(), |index| row[index].clone())
+        };
+        Self {
+            columns: columns.to_vec(),
+            rows: self
+                .rows
+                .iter()
+                .map(|row| columns.iter().map(|name| cell(row, name)).collect())
+                .collect(),
+        }
+    }
+
+    fn text(&self) -> String {
+        let mut text = self.columns.join(",");
+        text.push('\n');
+        for row in &self.rows {
+            writeln!(text, "{}", row.join(",")).unwrap();
+        }
+        text
+    }
+}
+
+/// What the app writes for one recording. `None` is a file that the phone does not have.
+#[derive(Clone, Debug)]
+struct Recording {
+    gyroscope: Table,
+    total: Option<Table>,
+    accelerometer: Option<Table>,
+    gravity: Option<Table>,
+    orientation: Table,
+    location: Table,
+    location_gps: Option<Table>,
+}
+
+/// The stamp of `time`, which is in microseconds of the simulated run.
+fn stamp(time: i64) -> i64 {
+    EPOCH.saturating_add(time.saturating_mul(1000))
+}
+
+/// The cells `time` and `seconds_elapsed`, then `numbers`. `f64` prints with enough digits to read
+/// back the same.
+fn cells(time: i64, numbers: &[f64]) -> Vec<String> {
+    let mut cells = vec![stamp(time).to_string(), (time as f64 / 1e6).to_string()];
+    cells.extend(numbers.iter().map(ToString::to_string));
+    cells
+}
+
+fn vector_table() -> Table {
+    Table {
+        columns: vec!["time", "seconds_elapsed", "z", "y", "x"],
+        rows: Vec::new(),
+    }
+}
+
+fn push_vector(table: &mut Table, time: i64, vector: &Vector3<f64>) {
+    table.rows.push(cells(time, &[vector.z, vector.y, vector.x]));
+}
+
+const ORIENTATION: [&str; 9] = [
+    "time",
+    "seconds_elapsed",
+    "qz",
+    "qy",
+    "qx",
+    "qw",
+    "roll",
+    "pitch",
+    "yaw",
+];
+const LOCATION: [&str; 11] = [
+    "time",
+    "seconds_elapsed",
+    "bearingAccuracy",
+    "speedAccuracy",
+    "verticalAccuracy",
+    "horizontalAccuracy",
+    "speed",
+    "bearing",
+    "altitude",
+    "longitude",
+    "latitude",
+];
+
+/// The row of `Location.csv` for `fix`.
+fn location_cells(time: i64, fix: &GnssFix) -> Vec<String> {
+    let place = Geodetic::from_ecef(&fix.position).unwrap();
+    let FixVelocity::Full { velocity, .. } = fix.velocity else {
+        panic!("the simulated receiver reports every component of the velocity");
+    };
+    let along_ned = place.ned_to_ecef().inverse() * velocity;
+    let (north, east) = (along_ned.raw().x, along_ned.raw().y);
+    let numbers = [
+        5.0,
+        0.1,
+        3.0,
+        1.5,
+        north.hypot(east),
+        east.atan2(north).to_degrees().rem_euclid(360.0),
+        place.height,
+        place.longitude.to_degrees(),
+        place.latitude.to_degrees(),
+    ];
+    cells(time, &numbers)
+}
+
+/// 120 s of a phone in a vehicle, as an Android phone records it, with the files that only an
+/// iPhone needs as well.
+///
+/// The simulated IMU runs at 200 Hz. Each reading is the mean over the 10 ms around its stamp. The
+/// gyro stamps are 10, 20, ... ms, and the accelerometer's are 5, 15, ... ms.
+fn simulate(errors: ImuErrors) -> Recording {
+    let receiver = GnssErrors {
+        position_ned: [1.5, 1.5, 3.0],
+        velocity_ned: [0.1, 0.1, 0.1],
+        interval: Micros(1_000_000),
+        first_at: Micros(1_000_000),
+        lever_arm: Vec3::zeros(),
+    };
+    let (interval, duration) = (Micros(5_000), Micros(RUN.unsigned_abs()));
+    let mut sensors = SimulatedSensors::new(motion(), errors, interval, Some(receiver), duration, 11).unwrap();
+
+    let mut recording = Recording {
+        gyroscope: vector_table(),
+        total: None,
+        accelerometer: None,
+        gravity: None,
+        orientation: Table {
+            columns: ORIENTATION.to_vec(),
+            rows: Vec::new(),
+        },
+        location: Table {
+            columns: LOCATION.to_vec(),
+            rows: Vec::new(),
+        },
+        location_gps: None,
+    };
+    let (mut total, mut accelerometer, mut gravity) = (vector_table(), vector_table(), vector_table());
+    let mut before: Option<(i64, ImuIncrement)> = None;
+    while let Ok(Some(event)) = sensors.next() {
+        let time = i64::try_from(event.measured_at.0).unwrap();
+        match event.sample {
+            SensorSample::Imu(increment) => {
+                if let Some((middle, first)) = before {
+                    if middle % SAMPLE == 0 {
+                        let rate = mount() * (first.angle + increment.angle).raw() / 0.01;
+                        push_vector(&mut recording.gyroscope, middle, &rate);
+                    } else {
+                        let force = mount() * (first.velocity + increment.velocity).raw() / 0.01;
+                        // What the phone takes for gravity, pointing up as the app reports it.
+                        let up = phone_to_ned(middle).inverse() * Vector3::new(0.0, 0.0, -9.806_65);
+                        push_vector(&mut total, middle, &force);
+                        push_vector(&mut accelerometer, middle, &(force - up));
+                        push_vector(&mut gravity, middle, &up);
+                    }
+                }
+                before = Some((time, increment));
+            }
+            SensorSample::Gnss(fix) => recording.location.rows.push(location_cells(time, &fix)),
+            _ => panic!("the simulated sensors have no gaps"),
+        }
+    }
+    // The orientation has its own stamps too, and starts before the gyro.
+    for time in (3_000..RUN).step_by(10_000) {
+        let q = ned_to_enu() * phone_to_ned(time);
+        // The app writes NaN for a pitch of 90 degrees. Nothing needs it.
+        let pitch = if time == 3_000 { f64::NAN } else { 0.0 };
+        let row = cells(time, &[q.k, q.j, q.i, q.w, 0.0, pitch, 0.0]);
+        recording.orientation.rows.push(row);
+    }
+    recording.total = Some(total);
+    recording.accelerometer = Some(accelerometer);
+    recording.gravity = Some(gravity);
+    recording
+}
+
+/// The recording of an Android phone, for a test to change.
+fn android() -> Recording {
+    static RECORDING: OnceLock<Recording> = OnceLock::new();
+    let errors = ImuErrors {
+        accel_turn_on: 0.03,
+        gyro_turn_on: 1e-3,
+        ..ImuErrors::BMI088.with_vibration(3.0)
+    };
+    RECORDING.get_or_init(|| simulate(errors)).clone()
+}
+
+/// The same run as an iPhone records it: no `TotalAcceleration.csv`, and other column orders.
+fn iphone() -> Recording {
+    let mut recording = android();
+    recording.total = None;
+    recording.orientation = recording.orientation.reordered(&[
+        "time",
+        "seconds_elapsed",
+        "yaw",
+        "qx",
+        "qz",
+        "roll",
+        "qw",
+        "qy",
+        "pitch",
+    ]);
+    recording.location = recording.location.reordered(&[
+        "time",
+        "seconds_elapsed",
+        "altitude",
+        "speedAccuracy",
+        "bearingAccuracy",
+        "latitude",
+        "altitudeAboveMeanSeaLevel",
+        "bearing",
+        "horizontalAccuracy",
+        "verticalAccuracy",
+        "longitude",
+        "speed",
+    ]);
+    recording
+}
+
+/// An empty folder for one test. Each needs its own name.
+fn empty_folder(name: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sensor_logger").join(name);
+    if folder.exists() {
+        fs::remove_dir_all(&folder).unwrap();
+    }
+    fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+/// Writes `recording` to the folder `recording` inside the test's own folder.
+fn write_folder(name: &str, recording: &Recording) -> PathBuf {
+    let folder = empty_folder(name).join("recording");
+    fs::create_dir(&folder).unwrap();
+    let write = |file: &str, table: Option<&Table>| {
+        if let Some(table) = table {
+            fs::write(folder.join(file), table.text()).unwrap();
+        }
+    };
+    write("Gyroscope.csv", Some(&recording.gyroscope));
+    write("TotalAcceleration.csv", recording.total.as_ref());
+    write("Accelerometer.csv", recording.accelerometer.as_ref());
+    write("Gravity.csv", recording.gravity.as_ref());
+    write("Orientation.csv", Some(&recording.orientation));
+    write("Location.csv", Some(&recording.location));
+    write("LocationGps.csv", recording.location_gps.as_ref());
+    folder
+}
+
+/// Imports a folder into a log beside it.
+fn import_folder(folder: &Path) -> Result<ImportSummary, ImportError> {
+    let mut writer = LogWriter::create(&folder.with_extension("mcap")).unwrap();
+    let summary = import::sensor_logger(folder, &mut writer);
+    writer.finish().unwrap();
+    summary
+}
+
+/// A run read back from a log.
+struct Run {
+    start: StartState,
+    events: Vec<SensorEvent>,
+}
+
+impl Run {
+    fn increments(&self) -> Vec<(Micros, ImuIncrement)> {
+        let increment = |event: &SensorEvent| match event.sample {
+            SensorSample::Imu(increment) => Some((event.measured_at, increment)),
+            _ => None,
+        };
+        self.events.iter().filter_map(increment).collect()
+    }
+
+    fn fixes(&self) -> Vec<(Micros, GnssFix)> {
+        let fix = |event: &SensorEvent| match event.sample {
+            SensorSample::Gnss(fix) => Some((event.measured_at, fix)),
+            _ => None,
+        };
+        self.events.iter().filter_map(fix).collect()
+    }
+
+    /// The start and the end of each gap.
+    fn gaps(&self) -> Vec<(u64, u64)> {
+        let gap = |event: &SensorEvent| match event.sample {
+            SensorSample::ImuGap { until } => Some((event.measured_at.0, until.0)),
+            _ => None,
+        };
+        self.events.iter().filter_map(gap).collect()
+    }
+}
+
+fn read_runs(log: &Path) -> Vec<Run> {
+    let mut runs: Vec<Run> = Vec::new();
+    for item in LogReader::open(log).unwrap() {
+        match item.unwrap() {
+            LogItem::Start(start) => runs.push(Run {
+                start,
+                events: Vec::new(),
+            }),
+            LogItem::Event(event) => runs.last_mut().unwrap().events.push(event),
+            other => panic!("an import writes no {other:?}"),
+        }
+    }
+    runs
+}
+
+/// Writes, imports and reads back a recording that can be imported.
+fn import(name: &str, recording: &Recording) -> (ImportSummary, Vec<Run>) {
+    let folder = write_folder(name, recording);
+    let summary = import_folder(&folder).unwrap();
+    let runs = read_runs(&folder.with_extension("mcap"));
+    // Every run must be one that an INS takes from its start to its end.
+    for run in &runs {
+        replay(run);
+    }
+    assert_eq!(summary.segments, runs.len());
+    let count = |of: fn(&Run) -> usize| runs.iter().map(of).sum::<usize>();
+    assert_eq!(summary.imu_samples, count(|run| run.increments().len()));
+    assert_eq!(summary.fixes, count(|run| run.fixes().len()));
+    assert_eq!(summary.gaps, count(|run| run.gaps().len()));
+    (summary, runs)
+}
+
+/// The message of a recording that cannot be imported.
+fn import_error(name: &str, recording: &Recording) -> String {
+    import_folder(&write_folder(name, recording)).unwrap_err().to_string()
+}
+
+type EkfIns = Ins<Ekf<NavState15<f64>>, f64, 0, 15>;
+
+/// Runs an EKF over a run. Every event must be taken without an error.
+fn replay(run: &Run) -> EkfIns {
+    let start = &run.start;
+    let noise = InsNoise {
+        accel: 0.05,
+        gyro: 1e-3,
+        accel_bias: 1e-3,
+        gyro_bias: 1e-5,
+        extra: [],
+    };
+    let filter: Ekf<NavState15<f64>> = Ekf::new(start.mean(), Dense::new(start.covariance([])).unwrap())
+        .unwrap()
+        .with_covariance_reset(true);
+    let mut ins = Ins::new(filter, start.time, InsConfig::new(noise)).unwrap();
+    for event in &run.events {
+        ins.handle(event, &mut |_| ()).unwrap();
+    }
+    ins
+}
+
+/// The time in the log of `seconds` of the simulated run.
+fn log_time(seconds: f64) -> u64 {
+    Micros::from_seconds(seconds)
+        .unwrap()
+        .0
+        .abs_diff(FIRST_GYRO.unsigned_abs())
+}
+
+/// The largest difference between the increments of two runs, which must have the same times.
+fn largest_difference(first: &Run, second: &Run) -> f64 {
+    let (first, second) = (first.increments(), second.increments());
+    assert_eq!(first.len(), second.len());
+    first.iter().zip(&second).fold(0.0, |largest, ((time, a), (at, b))| {
+        assert_eq!((time, a.interval), (at, b.interval));
+        let difference = (a.angle - b.angle).norm().max((a.velocity - b.velocity).norm());
+        largest.max(difference)
+    })
+}
+
+#[test]
+fn an_android_folder_imports() {
+    let (summary, runs) = import("android", &android());
+    // The accelerometer starts before the gyro, and the run starts at the gyro stamp of the first
+    // fix, 1 s into the simulated run.
+    let expected = ImportSummary {
+        imu_samples: GYRO_SAMPLES - 100,
+        fixes: FIXES - 1 - 1,
+        gaps: 0,
+        segments: 1,
+        // The last fix comes at 120 s, after the last gyro stamp.
+        dropped_fixes: 1,
+        skipped_samples: 0,
+        force_sign_flipped: false,
+    };
+    assert_eq!(summary, expected);
+
+    let run = &runs[0];
+    let truth = motion().truth(Micros(1_000_000));
+    assert_eq!(run.start.time, Micros(log_time(1.0)));
+    assert!((run.start.position - truth.position).norm() < 8.0);
+    assert!((run.start.velocity - truth.velocity).norm() < 0.5);
+    // The nearest orientation is 3 ms away.
+    let phone_to_ecef = truth.attitude.raw() * mount().inverse();
+    assert!(run.start.attitude.raw().angle_to(&phone_to_ecef) < 0.005);
+
+    let ins = replay(run);
+    let solution = ins.solution();
+    let end = Micros(solution.time.0 + FIRST_GYRO.unsigned_abs());
+    let truth = motion().truth(end);
+    let phone_to_ecef = truth.attitude.raw() * mount().inverse();
+    let position_error = (solution.position - truth.position).norm();
+    let velocity_error = (solution.velocity - truth.velocity).norm();
+    let attitude_error = solution.attitude.raw().angle_to(&phone_to_ecef);
+    println!("at the end: {position_error:.2} m, {velocity_error:.3} m/s, {attitude_error:.4} rad");
+    assert!(position_error < 5.0);
+    assert!(velocity_error < 0.5);
+    assert!(attitude_error < 0.05);
+}
+
+/// Each increment is the integral of what the sensors read, with the accelerometer interpolated to
+/// the gyro stamps. Without sensor errors, only what lies between the samples is left.
+#[test]
+fn increments_match_the_true_motion() {
+    let (_, runs) = import("increments", &simulate(ImuErrors::PERFECT));
+    let to_vehicle = mount().inverse();
+    let mut errors = Vector2::zeros();
+    let increments = runs[0].increments();
+    for (end, increment) in &increments {
+        let end = Micros(end.0 + FIRST_GYRO.unsigned_abs());
+        let ideal = motion().increment(Micros(end.0 - 10_000), end);
+        errors.x += (to_vehicle * increment.angle.raw() - ideal.angle.raw()).norm_squared();
+        errors.y += (to_vehicle * increment.velocity.raw() - ideal.velocity.raw()).norm_squared();
+    }
+    let rms = (errors / increments.len() as f64).map(f64::sqrt);
+    println!("RMS error of an increment: {:.2e} rad, {:.2e} m/s", rms.x, rms.y);
+    // The roll rate changes by 5.3 rad/s^2 RMS, so a lag of 5 ms, half a sample, would give 2.7e-4
+    // rad. The force changes by 5 m/s^3 RMS, which would give 2.5e-4 m/s.
+    assert!(rms.x < 3e-5, "{}", rms.x);
+    assert!(rms.y < 3e-5, "{}", rms.y);
+}
+
+#[test]
+fn an_iphone_folder_imports() {
+    let (expected, android) = import("iphone_reference", &android());
+    let (summary, iphone) = import("iphone", &iphone());
+    assert_eq!(summary, expected);
+    assert!(largest_difference(&android[0], &iphone[0]) < 1e-9);
+}
+
+/// The iPhone's columns come in another order, and it adds the height above mean sea level.
+#[test]
+fn columns_are_found_by_name() {
+    let mut reordered = iphone();
+    reordered.total = android().total;
+    let gyroscope = &mut reordered.gyroscope;
+    *gyroscope = gyroscope.reordered(&["y", "x", "seconds_elapsed", "time", "z"]);
+    let (first, second) = (
+        write_folder("order_android", &android()),
+        write_folder("order_iphone", &reordered),
+    );
+    assert_eq!(import_folder(&first).unwrap(), import_folder(&second).unwrap());
+    let bytes = |folder: &Path| fs::read(folder.with_extension("mcap")).unwrap();
+    assert!(bytes(&first) == bytes(&second));
+}
+
+#[test]
+fn reversed_gravity_is_corrected() {
+    let (_, expected) = import("sign_reference", &android());
+    let mut reversed = android();
+    reversed.total.as_mut().unwrap().negate_from(0.0);
+    let (summary, runs) = import("sign_android", &reversed);
+    assert!(summary.force_sign_flipped);
+    assert!(largest_difference(&runs[0], &expected[0]) < 1e-12);
+
+    let mut reversed = iphone();
+    reversed.accelerometer.as_mut().unwrap().negate_from(0.0);
+    reversed.gravity.as_mut().unwrap().negate_from(0.0);
+    let (summary, runs) = import("sign_iphone", &reversed);
+    assert!(summary.force_sign_flipped);
+    assert!(largest_difference(&runs[0], &expected[0]) < 1e-9);
+}
+
+/// The sign comes from the first 400 samples of the recording, and holds for all of it.
+#[test]
+fn the_sign_is_checked_once() {
+    let mut recording = android();
+    recording.gyroscope.cut(50.0, 70.0);
+    recording.total.as_mut().unwrap().negate_from(60.0);
+    let folder = write_folder("sign_once", &recording);
+    let summary = import_folder(&folder).unwrap();
+    assert_eq!((summary.segments, summary.force_sign_flipped), (2, false));
+    let runs = read_runs(&folder.with_extension("mcap"));
+    let force = |run: &Run| {
+        let (_, increment) = run.increments()[0];
+        let vertical = run.start.attitude * increment.velocity / increment.interval.as_seconds();
+        vertical.dot(run.start.position) / run.start.position.norm()
+    };
+    assert!(force(&runs[0]) > 5.0 && force(&runs[1]) < -5.0);
+}
+
+#[test]
+fn a_force_that_is_not_gravity_is_an_error() {
+    let mut recording = android();
+    let total = recording.total.as_mut().unwrap();
+    for row in 0..total.rows.len() {
+        for axis in ["x", "y", "z"] {
+            total.set(row, axis, &(total.number(row, axis) * 0.4));
+        }
+    }
+    let message = import_error("weightless", &recording);
+    assert!(
+        message.contains("TotalAcceleration.csv") && message.contains("gravity"),
+        "{message}"
+    );
+}
+
+#[test]
+fn negative_speed_or_bearing_is_missing() {
+    let mut recording = android();
+    for (seconds, column, value) in [
+        (10.0, "speed", "-1"),
+        (20.0, "bearing", "-1.0"),
+        (30.0, "speed", ""),
+        (40.0, "bearing", "NaN"),
+    ] {
+        let row = recording.location.row_at(seconds);
+        recording.location.set(row, column, value);
+    }
+    let (summary, runs) = import("no_velocity", &recording);
+    let (reference, expected) = import("no_velocity_reference", &android());
+    assert_eq!(summary, reference);
+    let without: Vec<_> = [10.0, 20.0, 30.0, 40.0].map(log_time).to_vec();
+    for ((time, fix), (_, whole)) in runs[0].fixes().iter().zip(expected[0].fixes()) {
+        assert_eq!(fix.position, whole.position);
+        assert_eq!(fix.position_covariance, whole.position_covariance);
+        if without.contains(&time.0) {
+            assert_eq!(fix.velocity, FixVelocity::None);
+        } else {
+            assert_eq!(fix.velocity, whole.velocity);
+        }
+    }
+}
+
+#[test]
+fn a_fix_has_the_reported_accuracies() {
+    let mut recording = android();
+    let location = &mut recording.location;
+    let columns = ["horizontalAccuracy", "verticalAccuracy", "speedAccuracy"];
+    let mut set = |seconds, values: [&str; 3]| {
+        let row = location.row_at(seconds);
+        location.set(row, "speed", "10");
+        location.set(row, "bearing", "120");
+        for (column, value) in columns.iter().zip(values) {
+            location.set(row, column, value);
+        }
+    };
+    set(10.0, ["4", "6", "0.5"]);
+    set(20.0, ["-1", "-1", "-1"]);
+    set(30.0, ["", "NaN", "inf"]);
+    set(40.0, ["0", "0", "0"]);
+    let (_, runs) = import("accuracies", &recording);
+    let fixes = runs[0].fixes();
+    for (seconds, [horizontal, vertical, speed]) in [
+        (10.0, [4.0, 6.0, 0.5]),
+        (20.0, [15.0, 1000.0, 100.0]),
+        (30.0, [15.0, 1000.0, 100.0]),
+        (40.0, [1e-3, 1e-3, 0.1]),
+    ] {
+        let time = Micros(log_time(seconds));
+        let (_, fix) = fixes.iter().find(|(at, _)| *at == time).unwrap();
+        let variances = Vector3::new(horizontal, horizontal, vertical).map(|sigma: f64| sigma * sigma);
+        let expected = Matrix3::from_diagonal(&variances);
+        assert!((fix.position_covariance - expected).amax() < 1e-9 * expected.amax());
+        let FixVelocity::Ground { north_east, covariance } = fix.velocity else {
+            panic!("no velocity at {seconds} s");
+        };
+        assert!((north_east - Vector2::new(-5.0, 75.0_f64.sqrt())).norm() < 1e-12);
+        let expected = Matrix2::from_diagonal_element(speed * speed);
+        assert!((covariance - expected).amax() < 1e-9 * expected.amax());
+    }
+}
+
+#[test]
+fn the_start_has_the_stated_uncertainty() {
+    let mut recording = android();
+    recording.location.set(0, "horizontalAccuracy", "7.5");
+    let (_, runs) = import("sigmas", &recording);
+    let sigmas = runs[0].start.sigmas;
+    assert!((sigmas.position - 7.5).abs() < 1e-12);
+    let rest = [
+        sigmas.velocity,
+        sigmas.tilt,
+        sigmas.heading,
+        sigmas.accel_bias,
+        sigmas.gyro_bias,
+    ];
+    assert_eq!(rest, [1.0, 0.3, 0.3, 0.1, 3.2e-3]);
+}
+
+#[test]
+fn the_gps_only_file_is_preferred() {
+    let mut recording = android();
+    let mut gps = recording.location.clone();
+    gps.rows.truncate(50);
+    for row in 0..50 {
+        gps.set(row, "horizontalAccuracy", "2.5");
+    }
+    recording.location_gps = Some(gps);
+    let (summary, runs) = import("gps_only", &recording);
+    assert_eq!((summary.fixes, summary.dropped_fixes), (49, 0));
+    assert!((runs[0].fixes()[0].1.position_covariance[(0, 0)] - 6.25).abs() < 1e-12);
+}
+
+/// Cuts a hole of `length` seconds that starts at 50 s of the simulated run in both sensors.
+fn with_hole(length: f64) -> Recording {
+    let mut recording = android();
+    recording.gyroscope.cut(50.0, 50.0 + length);
+    recording.total.as_mut().unwrap().cut(50.0, 50.0 + length);
+    recording
+}
+
+#[test]
+fn holes_become_gaps_and_long_ones_restart() {
+    // The accelerometer's stamps lie between the gyro's, so its last sample before the hole is at
+    // 49.995 s and its first after a hole of 0.8 s is at 50.805 s.
+    let (summary, runs) = import("hole_short", &with_hole(0.8));
+    assert_eq!((summary.gaps, summary.segments, summary.dropped_fixes), (1, 1, 1));
+    assert_eq!(runs[0].gaps(), [(log_time(49.99), log_time(50.81))]);
+    assert_eq!(summary.fixes, FIXES - 2);
+
+    // 1.2 s: the fix at 51 s is inside. The one at 50 s is after the last sample. The next, at 52 s,
+    // starts the second run.
+    let (summary, runs) = import("hole_long", &with_hole(1.2));
+    assert_eq!((summary.gaps, summary.segments), (0, 2));
+    assert_eq!(summary.dropped_fixes, 1 + 2);
+    assert_eq!(summary.fixes, FIXES - 3 - 2);
+    assert_eq!(runs[0].events.last().unwrap().measured_at, Micros(log_time(49.99)));
+    assert_eq!(runs[1].start.time, Micros(log_time(52.0)));
+
+    // 20 s: the fixes from 50 to 70 s are inside. The gyro resumes at 70 s and the accelerometer
+    // at 70.005 s.
+    let (summary, runs) = import("hole_very_long", &with_hole(20.0));
+    assert_eq!((summary.gaps, summary.segments), (0, 2));
+    assert_eq!(summary.dropped_fixes, 1 + 21);
+    assert_eq!(runs[1].start.time, Micros(log_time(71.0)));
+}
+
+/// A spacing of exactly 0.1 s is no hole, and one of exactly 1 s is still a gap.
+#[test]
+fn the_limits_of_a_hole_are_exact() {
+    // The accelerometer has a sample at each gyro stamp, so that only the gyro has the holes.
+    let hole = |name: &str, end: f64| {
+        let mut recording = android();
+        let total = recording.total.as_mut().unwrap();
+        for row in &mut total.rows {
+            row[0] = (row[0].parse::<i64>().unwrap() + 5_000_000).to_string();
+        }
+        recording.gyroscope.cut(50.0, end);
+        let (summary, _) = import(name, &recording);
+        (summary.gaps, summary.segments)
+    };
+    assert_eq!(hole("limit_sample", 50.1), (0, 1));
+    assert_eq!(hole("limit_gap", 50.11), (1, 1));
+    assert_eq!(hole("limit_long_gap", 51.0), (1, 1));
+    assert_eq!(hole("limit_restart", 51.01), (0, 2));
+}
+
+#[test]
+fn a_hole_in_the_accelerometer_alone_is_a_hole() {
+    let mut recording = android();
+    recording.total.as_mut().unwrap().cut(50.0, 50.6);
+    let (summary, runs) = import("hole_force", &recording);
+    assert_eq!((summary.gaps, summary.segments), (1, 1));
+    // The gyro has every sample. The IMU is missing from the last one that the accelerometer covers
+    // to the next that it covers.
+    assert_eq!(runs[0].gaps(), [(log_time(49.99), log_time(50.61))]);
+
+    recording.total.as_mut().unwrap().cut(80.0, 82.0);
+    let (summary, runs) = import("hole_force_long", &recording);
+    assert_eq!((summary.gaps, summary.segments), (1, 2));
+    assert_eq!(runs[0].events.last().unwrap().measured_at, Micros(log_time(79.99)));
+}
+
+#[test]
+fn a_hole_in_either_iphone_file_is_a_hole() {
+    let mut recording = iphone();
+    recording.accelerometer.as_mut().unwrap().cut(50.0, 50.6);
+    recording.gravity.as_mut().unwrap().cut(50.3, 50.9);
+    recording.gravity.as_mut().unwrap().cut(80.0, 82.0);
+    let (summary, runs) = import("hole_iphone", &recording);
+    assert_eq!((summary.gaps, summary.segments), (1, 2));
+    // The two holes overlap, so they are one.
+    assert_eq!(runs[0].gaps(), [(log_time(49.99), log_time(50.91))]);
+}
+
+#[test]
+fn a_missing_or_empty_folder_names_the_file() {
+    let folder = empty_folder("empty");
+    let missing = folder.join("missing");
+    for folder in [folder, missing] {
+        let mut writer = LogWriter::create(&empty_folder("empty_log").join("log.mcap")).unwrap();
+        let message = import::sensor_logger(&folder, &mut writer).unwrap_err().to_string();
+        assert!(message.contains("Gyroscope.csv"), "{message}");
+    }
+}
+
+#[test]
+fn a_missing_sensor_is_named() {
+    for file in ["Gyroscope.csv", "Orientation.csv", "Location.csv"] {
+        let folder = write_folder("no_sensor", &android());
+        fs::remove_file(folder.join(file)).unwrap();
+        let message = import_folder(&folder).unwrap_err().to_string();
+        assert!(message.contains(file), "{message}");
+    }
+    for file in ["Accelerometer.csv", "Gravity.csv"] {
+        let folder = write_folder("no_iphone_sensor", &iphone());
+        fs::remove_file(folder.join(file)).unwrap();
+        let message = import_folder(&folder).unwrap_err().to_string();
+        assert!(message.contains(file), "{message}");
+    }
+}
+
+#[test]
+fn fixes_after_the_imu_stops_are_counted() {
+    let mut recording = android();
+    recording.gyroscope.cut(80.005, 200.0);
+    recording.total.as_mut().unwrap().cut(80.005, 200.0);
+    let (summary, _) = import("imu_stops", &recording);
+    // The accelerometer's last sample is at 80.005 s, so the gyro's at 80 s is the last to count.
+    assert_eq!(summary.dropped_fixes, 40);
+    assert_eq!((summary.fixes, summary.segments), (79, 1));
+}
+
+#[test]
+fn a_row_out_of_order_is_skipped() {
+    let (reference, expected) = import("order_reference", &android());
+    let mut recording = android();
+    let gyroscope = &mut recording.gyroscope;
+    // A row that repeats a stamp, and one from the past, each with numbers that would show.
+    for (after, copied) in [(300, 300), (500, 450)] {
+        let mut row = gyroscope.rows[copied].clone();
+        row[2] = "1000".to_owned();
+        gyroscope.rows.insert(after + 1, row);
+    }
+    let total = recording.total.as_mut().unwrap();
+    let mut row = total.rows[600].clone();
+    row[3] = "1000".to_owned();
+    total.rows.insert(700, row);
+    let (summary, runs) = import("out_of_order", &recording);
+    let skipped = ImportSummary {
+        skipped_samples: 3,
+        ..reference
+    };
+    assert_eq!(summary, skipped);
+    assert!(largest_difference(&runs[0], &expected[0]) < 1e-300);
+}
+
+/// Two stamps can differ and still be the same microsecond, which leaves no interval between them.
+#[test]
+fn times_are_rounded_to_microseconds() {
+    let mut recording = android();
+    let gyroscope = &mut recording.gyroscope;
+    let shift = |table: &mut Table, row: usize, nanoseconds: i64| {
+        let stamp: i64 = table.rows[row][0].parse().unwrap();
+        table.set(row, "time", &(stamp + nanoseconds));
+    };
+    shift(gyroscope, 200, 1_501);
+    shift(gyroscope, 201, -1_499);
+    let mut twin = gyroscope.rows[300].clone();
+    twin[0] = (twin[0].parse::<i64>().unwrap() + 499).to_string();
+    gyroscope.rows.insert(301, twin);
+    // The stamps count from the first gyro stamp, before they are rounded.
+    for row in 0..gyroscope.rows.len() {
+        shift(gyroscope, row, 700);
+    }
+    for row in 0..recording.location.rows.len() {
+        shift(&mut recording.location, row, 700);
+    }
+    let (summary, runs) = import("rounding", &recording);
+    assert_eq!(summary.skipped_samples, 1);
+    let ends: Vec<_> = runs[0].increments().iter().map(|(end, _)| end.0).collect();
+    assert!(ends.contains(&2_000_002) && ends.contains(&2_009_999));
+    assert!(ends.contains(&3_000_000) && ends.contains(&3_010_000));
+}
+
+#[test]
+fn a_bad_imu_cell_is_an_error_that_names_the_line() {
+    for (name, value) in [("blank", ""), ("nan", "NaN"), ("infinite", "inf"), ("text", "none")] {
+        let mut recording = android();
+        recording.gyroscope.set(40, "y", value);
+        let message = import_error(&format!("bad_gyro_{name}"), &recording);
+        // The header is line 1.
+        assert!(
+            message.contains("Gyroscope.csv") && message.contains("line 42") && message.contains('y'),
+            "{message}"
+        );
+    }
+    let mut recording = android();
+    recording.gyroscope.set(7, "time", "");
+    let message = import_error("bad_time", &recording);
+    assert!(message.contains("line 9") && message.contains("time"), "{message}");
+
+    let mut recording = android();
+    recording.total.as_mut().unwrap().set(40, "x", "");
+    let message = import_error("bad_force", &recording);
+    assert!(
+        message.contains("TotalAcceleration.csv") && message.contains("line 42"),
+        "{message}"
+    );
+
+    let mut recording = android();
+    recording.orientation.set(40, "qw", "NaN");
+    let message = import_error("bad_orientation", &recording);
+    assert!(
+        message.contains("Orientation.csv") && message.contains("line 42") && message.contains("qw"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_quaternion_without_a_direction_is_an_error() {
+    let mut recording = android();
+    for column in ["qw", "qx", "qy", "qz"] {
+        recording.orientation.set(40, column, "0");
+    }
+    let message = import_error("no_direction", &recording);
+    assert!(
+        message.contains("Orientation.csv") && message.contains("line 42"),
+        "{message}"
+    );
+}
+
+/// As when the app is killed in the middle of a line.
+#[test]
+fn a_line_that_was_cut_short_is_an_error() {
+    let folder = write_folder("cut_line", &android());
+    let path = folder.join("Gyroscope.csv");
+    let mut text = fs::read_to_string(&path).unwrap();
+    text.truncate(text.rfind(',').unwrap());
+    fs::write(&path, text).unwrap();
+    let message = import_folder(&folder).unwrap_err().to_string();
+    let line = format!("line {}", GYRO_SAMPLES + 1);
+    assert!(
+        message.contains("Gyroscope.csv") && message.contains(&line),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_missing_column_or_an_empty_file_is_named() {
+    let mut recording = android();
+    recording.gyroscope.columns[3] = "w";
+    let message = import_error("no_column", &recording);
+    assert!(
+        message.contains("Gyroscope.csv") && message.contains("`y`"),
+        "{message}"
+    );
+
+    let mut recording = android();
+    recording.orientation.rows.clear();
+    let message = import_error("no_rows", &recording);
+    assert!(message.contains("Orientation.csv"), "{message}");
+
+    let folder = write_folder("no_bytes", &android());
+    fs::write(folder.join("Gyroscope.csv"), "").unwrap();
+    let message = import_folder(&folder).unwrap_err().to_string();
+    assert!(message.contains("Gyroscope.csv"), "{message}");
+}
+
+#[test]
+fn a_fix_without_a_usable_place_is_dropped() {
+    let mut recording = android();
+    let bad = [
+        ("latitude", ""),
+        ("longitude", "NaN"),
+        ("altitude", "inf"),
+        ("latitude", "90.5"),
+        ("longitude", "-180.5"),
+        ("time", ""),
+    ];
+    for (row, (column, value)) in bad.iter().enumerate() {
+        recording.location.set(row + 10, column, value);
+    }
+    let (summary, _) = import("no_place", &recording);
+    assert_eq!(summary.dropped_fixes, 1 + bad.len());
+    assert_eq!(summary.fixes, FIXES - 2 - bad.len());
+}
+
+/// The run starts at the first fix that has a velocity and an orientation, not before.
+#[test]
+fn a_run_starts_at_its_first_usable_fix() {
+    let mut recording = android();
+    recording.location.set(0, "bearing", "-1");
+    recording.location.set(1, "latitude", "");
+    // The orientation starts at 5.503 s, too far from the fixes at 3 and 4 s.
+    recording.orientation.cut(0.0, 5.5);
+    let early = location_cells(-2_000_000, &fix_at_start());
+    recording.location.rows.insert(0, early);
+    let (summary, runs) = import("late_start", &recording);
+    assert_eq!(runs[0].start.time, Micros(log_time(5.0)));
+    assert_eq!(summary.dropped_fixes, 1 + 4 + 1);
+    let truth = motion().truth(Micros(5_000_000));
+    assert!((runs[0].start.position - truth.position).norm() < 8.0);
+    assert_eq!(runs[0].fixes()[0].0, Micros(log_time(6.0)));
+}
+
+/// A fix at the simulated run's start.
+fn fix_at_start() -> GnssFix {
+    let truth = motion().truth(Micros(0));
+    GnssFix {
+        position: truth.position,
+        position_covariance: Matrix3::identity(),
+        velocity: FixVelocity::Full {
+            velocity: truth.velocity,
+            covariance: Matrix3::identity(),
+        },
+    }
+}
+
+/// The position of a fix inside a gap is up to a second old when the IMU data resume.
+#[test]
+fn a_run_does_not_start_inside_a_gap() {
+    let mut recording = android();
+    recording.gyroscope.cut(0.8, 1.5);
+    let (summary, runs) = import("start_in_gap", &recording);
+    assert_eq!(runs[0].start.time, Micros(log_time(2.0)));
+    assert_eq!((summary.dropped_fixes, summary.gaps), (2, 0));
+}
+
+#[test]
+fn a_fix_between_the_start_fix_and_the_start_is_dropped() {
+    let mut recording = android();
+    let move_to = |table: &mut Table, row: usize, time: i64| table.set(row, "time", &stamp(time));
+    move_to(&mut recording.location, 0, 1_002_000);
+    move_to(&mut recording.location, 1, 1_006_000);
+    let (summary, runs) = import("start_between", &recording);
+    assert_eq!(runs[0].start.time, Micros(log_time(1.01)));
+    assert_eq!(summary.dropped_fixes, 2);
+    assert_eq!(runs[0].fixes()[0].0, Micros(log_time(3.0)));
+}
+
+#[test]
+fn a_segment_without_a_usable_fix_is_left_out() {
+    let mut recording = android();
+    // Three stretches of IMU data: up to 40 s, from 60 to 70 s and from 90 s.
+    recording.gyroscope.cut(40.0, 60.0);
+    recording.gyroscope.cut(70.0, 90.0);
+    for row in 0..recording.location.rows.len() {
+        let time = Table::time(&recording.location.rows[row]);
+        if (55_000_000..75_000_000).contains(&time) {
+            recording.location.set(row, "speed", "-1");
+        }
+    }
+    let (summary, runs) = import("left_out", &recording);
+    assert_eq!(summary.segments, 2);
+    assert_eq!(runs[1].start.time, Micros(log_time(90.0)));
+    // Those from 41 to 89 s, and the one at 120 s.
+    assert_eq!(summary.dropped_fixes, 49 + 1);
+    assert_eq!(summary.fixes, FIXES - 50 - 2);
+}
+
+#[test]
+fn a_recording_without_a_usable_fix_says_why() {
+    let mut recording = android();
+    for row in 0..FIXES {
+        recording.location.set(row, "bearing", "-1");
+    }
+    recording.location.set(5, "latitude", "");
+    recording.location.set(6, "latitude", "");
+    let message = import_error("no_start", &recording);
+    println!("{message}");
+    assert!(message.contains("Location.csv"), "{message}");
+    // The last fix is after the last gyro sample.
+    for part in ["120 fixes", "2 have no position", "1 lie", "117 have no speed"] {
+        assert!(message.contains(part), "{part}: {message}");
+    }
+
+    let mut recording = android();
+    recording.location.rows.clear();
+    let message = import_error("no_fixes", &recording);
+    assert!(message.contains("Location.csv"), "{message}");
+}
+
+#[test]
+fn an_accelerometer_from_another_time_is_an_error() {
+    let mut recording = android();
+    recording.total.as_mut().unwrap().cut(0.0, 200.0);
+    let mut late = android().total.unwrap();
+    for row in &mut late.rows {
+        row[0] = (row[0].parse::<i64>().unwrap() + 500_000_000_000).to_string();
+    }
+    recording.total = Some(late);
+    let message = import_error("other_time", &recording);
+    assert!(message.contains("TotalAcceleration.csv"), "{message}");
+}
+
+#[test]
+fn events_come_in_the_order_they_became_available() {
+    let mut recording = with_hole(0.8);
+    let move_to = |table: &mut Table, row: usize, time: i64| table.set(row, "time", &stamp(time));
+    let location = &mut recording.location;
+    // Row 49 is the fix of 50 s. One fix inside the gap, one when the data resume, and two that are
+    // written in the wrong order.
+    move_to(location, 49, 50_300_000);
+    move_to(location, 50, 50_810_000);
+    location.rows.swap(60, 61);
+    let (_, runs) = import("events", &recording);
+    let events = &runs[0].events;
+    for pair in events.windows(2) {
+        assert!(pair[0].available_at <= pair[1].available_at);
+        if pair[0].available_at == pair[1].available_at {
+            let samples = (pair[0].sample, pair[1].sample);
+            assert!(matches!(
+                samples,
+                (
+                    SensorSample::Imu(_) | SensorSample::ImuGap { .. },
+                    SensorSample::Gnss(_)
+                )
+            ));
+        }
+    }
+    let gap = events
+        .iter()
+        .position(|event| matches!(event.sample, SensorSample::ImuGap { .. }))
+        .unwrap();
+    assert_eq!(events[gap].measured_at, Micros(log_time(49.99)));
+    assert_eq!(events[gap].available_at, Micros(log_time(50.81)));
+    let around = [events[gap - 1], events[gap + 1]].map(|event| (event.measured_at.0, event.available_at.0));
+    let (inside, resumed) = (log_time(50.3), log_time(50.81));
+    assert_eq!(around, [(inside, inside), (resumed, resumed)]);
+    for event in events {
+        if !matches!(event.sample, SensorSample::ImuGap { .. }) {
+            assert_eq!(event.measured_at, event.available_at);
+        }
+    }
+}
+
+/// Every file below `folder` with its bytes.
+fn contents(folder: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files: Vec<_> = fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .map(|path| (path.clone(), fs::read(&path).unwrap_or_default()))
+        .collect();
+    files.sort();
+    files
+}
+
+/// Runs `strapdown import --from sensor-logger <folder> -o <output>`.
+fn run_command(folder: &Path, output: &Path) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_strapdown"))
+        .args(["import", "--from", "sensor-logger"])
+        .arg(folder)
+        .arg("-o")
+        .arg(output)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn the_command_imports_a_folder_and_prints_the_counts() {
+    let folder = write_folder("command", &android());
+    let before = contents(&folder);
+    let output = folder.with_file_name("command.mcap");
+    fs::write(&output, "an older file").unwrap();
+    let result = run_command(&folder, &output);
+    let text = String::from_utf8(result.stdout).unwrap();
+    assert!(result.status.success() && result.stderr.is_empty());
+    let lines: Vec<_> = text.lines().collect();
+    let expected = [
+        "segments: 1",
+        "IMU samples: 11899",
+        "gaps: 0",
+        "GNSS fixes: 118",
+        "dropped fixes: 1",
+        "skipped samples: 0",
+        "force sign flipped: no",
+    ];
+    assert_eq!(lines, expected);
+    assert_eq!(read_runs(&output).len(), 1);
+    assert_eq!(contents(&folder), before);
+    // Nothing else is left beside the log.
+    assert_eq!(fs::read_dir(folder.parent().unwrap()).unwrap().count(), 2);
+}
+
+#[test]
+fn a_failed_import_leaves_an_older_output_untouched() {
+    let mut recording = android();
+    let last = recording.location.rows.len() - 1;
+    recording.gyroscope.set(GYRO_SAMPLES - 1, "x", "");
+    recording.location.set(last, "speed", "-1");
+    let folder = write_folder("failed", &recording);
+    let output = folder.with_file_name("failed.mcap");
+    let old = write_folder("failed_older", &android());
+    import_folder(&old).unwrap();
+    fs::copy(old.with_extension("mcap"), &output).unwrap();
+    let older = fs::read(&output).unwrap();
+
+    let result = run_command(&folder, &output);
+    assert!(!result.status.success() && result.stdout.is_empty());
+    let message = String::from_utf8(result.stderr).unwrap();
+    assert!(message.contains("Gyroscope.csv"), "{message}");
+    assert!(fs::read(&output).unwrap() == older);
+    assert_eq!(fs::read_dir(folder.parent().unwrap()).unwrap().count(), 2);
+}
+
+/// An error while the log is being written, when part of it is already in the file.
+#[test]
+fn an_error_in_the_middle_of_writing_leaves_no_log() {
+    let folder = empty_folder("half_written");
+    let output = folder.join("half.mcap");
+    let half = write_folder("half_written_source", &android());
+    let result = import::to_file(&half, &output, |out| {
+        import::sensor_logger(&half, out)?;
+        Err(ImportError::Empty { path: half.clone() })
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+}
+
+#[test]
+fn an_output_inside_the_recording_is_refused() {
+    let folder = write_folder("inside", &android());
+    fs::create_dir(folder.join("deeper")).unwrap();
+    let before = contents(&folder);
+    let beside = folder.parent().unwrap().to_owned();
+    let mut outputs = vec![
+        folder.join("log.mcap"),
+        folder.join("deeper").join("log.mcap"),
+        folder.join("Gyroscope.csv"),
+        beside.join("recording").join("..").join("recording").join("log.mcap"),
+        folder.join("deeper").join("..").join("log.mcap"),
+    ];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&folder, beside.join("link")).unwrap();
+        outputs.push(beside.join("link").join("log.mcap"));
+        std::os::unix::fs::symlink(folder.join("Gyroscope.csv"), beside.join("file_link")).unwrap();
+        outputs.push(beside.join("file_link"));
+    }
+    for output in outputs {
+        let result = run_command(&folder, &output);
+        assert!(!result.status.success(), "{}", output.display());
+        let message = String::from_utf8(result.stderr).unwrap();
+        assert!(message.contains("inside the recording"), "{message}");
+        assert_eq!(contents(&folder), before);
+    }
+    // The recording can also be named through a link.
+    #[cfg(unix)]
+    assert!(
+        !run_command(&beside.join("link"), &folder.join("log.mcap"))
+            .status
+            .success()
+    );
+    assert_eq!(contents(&folder), before);
+    // A folder whose name only starts the same is another folder.
+    fs::create_dir(beside.join("recording_logs")).unwrap();
+    let output = beside.join("recording_logs").join("log.mcap");
+    assert!(run_command(&folder, &output).status.success());
+}
+
+/// A link left in place of the temporary file must not be written through.
+#[cfg(unix)]
+#[test]
+fn a_link_at_the_temporary_file_is_not_followed() {
+    let folder = write_folder("partial_link", &android());
+    let before = contents(&folder);
+    let output = folder.with_file_name("log.mcap");
+    let partial = folder.with_file_name("log.mcap.partial");
+    std::os::unix::fs::symlink(folder.join("Gyroscope.csv"), &partial).unwrap();
+    assert!(run_command(&folder, &output).status.success());
+    assert_eq!(contents(&folder), before);
+    assert!(!partial.exists());
+}
+
+/// A phone lying still has no bearing to speak of, but reports a speed of zero, which is a
+/// velocity.
+#[test]
+fn a_speed_of_zero_is_a_velocity() {
+    let mut recording = android();
+    recording.location.set(9, "speed", "0");
+    recording.location.set(9, "bearing", "0");
+    let (_, runs) = import("zero_speed", &recording);
+    let (_, fix) = runs[0].fixes()[8];
+    assert!(matches!(fix.velocity, FixVelocity::Ground { north_east, .. } if north_east == Vector2::zeros()));
+}
