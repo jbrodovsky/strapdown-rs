@@ -9,6 +9,7 @@ use crate::log::LogError;
 
 /// Why a replay failed. Every message names the file or the estimator that it is about.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ReplayError {
     /// A file or folder could not be read, made, written or renamed.
     #[error("{}: {cause}", path.display())]

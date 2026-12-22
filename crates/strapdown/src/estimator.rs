@@ -40,7 +40,10 @@ pub struct MeasurementReport {
 }
 
 /// The kinds of measurement that a filter fuses.
+///
+/// The enum is `#[non_exhaustive]`: later versions may add kinds without a breaking change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum MeasurementKind {
     /// The position of a GNSS fix.
     GnssPosition,
