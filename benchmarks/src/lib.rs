@@ -13,6 +13,7 @@ pub mod contenders;
 pub mod harness;
 pub mod page;
 pub mod recordings;
+pub mod route;
 pub mod simulation;
 pub mod tune;
 pub mod v1;

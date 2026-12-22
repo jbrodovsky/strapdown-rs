@@ -11,7 +11,7 @@ use strapdown::{Estimator, Geodetic, MeasurementReport, NavError, NavSolution, S
 use strapdown_benchmarks::comparison::{Drive, Noise, STRAPDOWN, Settings, compare};
 use strapdown_benchmarks::contenders::{CONTENDERS, Contender, Navigator, Tuning};
 use strapdown_benchmarks::recordings::{Logs, Recording, Split, Use};
-use strapdown_benchmarks::simulation::{self, simulate};
+use strapdown_benchmarks::simulation::{Simulated, SimulatedDrive, simulate};
 use strapdown_benchmarks::tune::{SAMPLES, factors, tune, tuning_drives};
 
 fn threads(threads: usize) -> NonZeroUsize {
@@ -31,14 +31,14 @@ fn drives(name: &str, seconds: &[u64]) -> Vec<Drive> {
     let folder = folder(name);
     let write = |(number, seconds): (usize, &u64)| {
         let log = folder.join(format!("{number}.mcap"));
-        simulation::Drive::new(*seconds, number as u64 + 1).write(&log).unwrap();
+        SimulatedDrive::new(*seconds, number as u64 + 1).write(&log).unwrap();
         Drive::new(&number.to_string(), log).unwrap()
     };
     seconds.iter().enumerate().map(write).collect()
 }
 
 /// Every drive has the same route.
-static ROUTE: LazyLock<simulation::Drive> = LazyLock::new(|| simulation::Drive::new(400, 0));
+static ROUTE: LazyLock<SimulatedDrive> = LazyLock::new(|| SimulatedDrive::new(400, 0));
 
 /// A navigator that knows the drive, and is off to the north by as much as its tuning says.
 struct Knowing {
@@ -202,7 +202,7 @@ fn the_tuner_gives_the_same_again_and_opens_only_the_recordings_to_tune_on() {
     ];
     for (seed, name) in [(1, "first"), (2, "second")] {
         let log = folder.join(format!("{name}.mcap"));
-        simulation::Drive::new(250, seed).write(&log).unwrap();
+        SimulatedDrive::new(250, seed).write(&log).unwrap();
     }
     for name in ["secret", "useless"] {
         fs::write(folder.join(format!("{name}.mcap")), "no log").unwrap();
@@ -329,7 +329,7 @@ fn a_simulated_drive_is_scored_from_the_truth_and_from_the_fixes() {
         results[1].from_truth.outcomes[STRAPDOWN]
     );
     let again = run(threads(2)).unwrap();
-    let truths = |results: &[simulation::Simulated]| format!("{results:?}");
+    let truths = |results: &[Simulated]| format!("{results:?}");
     assert_eq!(truths(&results), truths(&again));
     assert_eq!(fs::read_dir(&folder).unwrap().count(), 0, "the logs are removed");
 }
