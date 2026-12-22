@@ -57,8 +57,8 @@ pub enum Outcome {
     Forced,
     /// It was not fused, because it looked wrong.
     Rejected,
-    /// It was not fused for another reason: it came too late, it was dropped to make room for
-    /// newer ones, or the filter failed on it.
+    /// It was not fused for another reason: it came too late, too many others were waiting, or the
+    /// filter failed on it.
     Unused,
 }
 
