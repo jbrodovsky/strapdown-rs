@@ -95,6 +95,10 @@ unreachable = "deny"
 string_slice = "deny"
 # A fn that returns Result must report failure through it, not with `assert!` or `panic!`.
 panic_in_result_fn = "deny"
+# `print!` and `eprint!` panic if their stream is closed or its disk is full, and a library has nothing
+# to print. Write to a locked stream and handle the error. Tests are exempted in clippy.toml.
+print_stdout = "deny"
+print_stderr = "deny"
 # `std::process::exit` tears down the caller's process; a library never decides that.
 exit = "deny"
 

@@ -3,6 +3,8 @@ allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
 allow-indexing-slicing-in-tests = true
+# What a test prints is captured, and shown if it fails.
+allow-print-in-tests = true
 msrv = "1.100"
 
 # `arithmetic_side_effects` is for integer overflow and for operators that can panic. Float

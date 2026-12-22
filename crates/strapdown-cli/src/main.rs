@@ -1,6 +1,7 @@
 //! The `strapdown` command-line tool.
 
 use std::error::Error;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -129,15 +130,23 @@ fn execute(command: &Command) -> Result<String, Box<dyn Error>> {
     })
 }
 
-fn main() -> ExitCode {
-    match execute(&Arguments::parse().command) {
-        Ok(printed) => {
-            print!("{printed}");
-            ExitCode::SUCCESS
-        }
-        Err(error) => {
-            eprintln!("error: {error}");
-            ExitCode::FAILURE
-        }
+/// Prints `text` to `stream`. That nobody reads a pipe any more, as after `| head`, is no error.
+fn print_to(mut stream: impl Write, text: &str) -> io::Result<()> {
+    match write!(stream, "{text}").and_then(|()| stream.flush()) {
+        Err(cause) if cause.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        printed => printed,
     }
+}
+
+fn main() -> ExitCode {
+    let done = execute(&Arguments::parse().command).and_then(|results| {
+        print_to(io::stdout().lock(), &results)
+            .map_err(|cause| format!("the results are in place, but could not be printed: {cause}").into())
+    });
+    let Err(error) = done else {
+        return ExitCode::SUCCESS;
+    };
+    // If this can't be printed either, the exit code still says it.
+    print_to(io::stderr().lock(), &format!("error: {error}\n")).ok();
+    ExitCode::FAILURE
 }
