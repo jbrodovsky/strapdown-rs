@@ -27,7 +27,7 @@ cargo test --workspace --release
 cargo docs        # cargo doc --workspace --no-deps
 cargo build -p strapdown -p strapdown-physics --target thumbv7em-none-eabihf
 cargo tree --workspace -e normal,build --prefix none   # must list no cc, cmake or bindgen
-(cd benchmarks && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --release)
+(cd benchmarks && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked --release)
 ```
 
 ## Code
