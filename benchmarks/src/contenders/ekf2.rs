@@ -25,9 +25,10 @@
 //! - It has to stand still, or nearly, while it levels itself. Started in the middle of a hard manoeuvre
 //!   it can stay lost.
 //! - It is made for more fixes than a phone gives: `GNSS_MAX_INTERVAL` in its `common.h`, the "maximum
-//!   allowable time interval between GNSS measurements", is 0.5 s. With one a second it works, and drops
-//!   and restarts its use of the height as it goes. With one in several seconds its yaw estimator can
-//!   settle on a wrong heading, and then the filter keeps resetting itself to that.
+//!   allowable time interval between GNSS measurements", is 0.5 s. With one a second it finds its heading
+//!   in ordinary driving, but may not where the vehicle never turns or brakes sharply, and it restarts its
+//!   use of the height at each fix, so it does not smooth that. With one in several seconds its yaw
+//!   estimator can settle on a wrong heading, and then the filter keeps resetting itself to that.
 //!
 //! What it does by itself stays on: its gates, its resets, its yaw estimator and its use of gravity
 //! while it has no position.
