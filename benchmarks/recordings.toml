@@ -1,0 +1,142 @@
+# Which recordings the filters are tuned on and which they are scored on. This was committed before any
+# filter was scored on the second kind, so that no result could change the choice.
+#
+# The recordings are private so far. Only their names are here, which are the times at which they began.
+#
+# use = "tune": the noise settings of every filter are chosen on these. There are five: one from each
+#   phone that made more than one usable recording. 2025-03-01_16-46-39 is among them because it is the
+#   source of the table that is shipped with this repository
+#   (crates/strapdown-cli/tests/fixtures/test_data.csv). strapdown's default noise was chosen on that
+#   table, so a score on it would favour strapdown.
+# use = "score": every other usable recording. They are run once, when everything else is final.
+# use = "leave out": not usable, for the reason that is given.
+#
+# fix_offset_s: what the import adds to the time of every fix, in seconds (`strapdown import
+#   --fix-offset`), or 0 if it is not given. The receivers of 2023 and 2024 stamped their fixes late. The
+#   rule involves no filter: where the course of the GNSS fixes lags behind the turn rate of the gyroscope
+#   by at least 0.3 s, with a correlation of at least 0.94, the fixes are moved earlier by that lag. A
+#   recording can have two location files. The lag is that of the one with the higher correlation. Every
+#   filter gets the same log.
+
+[[recording]]
+name = "2023-08-04_21-47-58"
+use = "score"
+fix_offset_s = -0.65
+
+[[recording]]
+name = "2023-08-06_14-48-05"
+use = "score"
+fix_offset_s = -0.60
+
+[[recording]]
+name = "2023-08-09_12-47-42"
+use = "score"
+fix_offset_s = -0.65
+
+[[recording]]
+name = "2023-08-09_16-37-41"
+use = "tune"
+fix_offset_s = -0.60
+
+[[recording]]
+name = "2024-06-20_16-55-50"
+use = "score"
+fix_offset_s = -0.75
+
+[[recording]]
+name = "2025-03-01_15-04-26"
+use = "score"
+
+[[recording]]
+name = "2025-03-01_16-46-39"
+use = "tune"
+
+[[recording]]
+name = "2025-06-08_20-39-13"
+use = "leave out"
+reason = "its IMU stops after 2.5 minutes"
+
+[[recording]]
+name = "2025-06-11_20-34-24"
+use = "score"
+
+[[recording]]
+name = "2025-06-13_14-55-15"
+use = "leave out"
+reason = "it is empty"
+
+[[recording]]
+name = "2025-06-14_21-17-02"
+use = "score"
+
+[[recording]]
+name = "2025-06-18_15-09-25"
+use = "tune"
+
+[[recording]]
+name = "2025-06-18_16-52-32"
+use = "score"
+
+[[recording]]
+name = "2025-06-25_10-24-35"
+use = "score"
+
+[[recording]]
+name = "2025-06-26_19-07-51"
+use = "score"
+
+[[recording]]
+name = "2025-06-27_11-54-35"
+use = "score"
+
+[[recording]]
+name = "2025-07-04_17-24-46"
+use = "score"
+
+[[recording]]
+name = "2025-07-05_20-59-22"
+use = "tune"
+
+[[recording]]
+name = "2025-07-08_14-12-53"
+use = "score"
+
+[[recording]]
+name = "2025-07-11_13-33-16"
+use = "score"
+
+[[recording]]
+name = "2025-07-18_23-13-43"
+use = "score"
+
+[[recording]]
+name = "2025-07-31_23-36-03"
+use = "score"
+
+[[recording]]
+name = "2025-08-03_18-15-59"
+use = "score"
+
+[[recording]]
+name = "2025-09-26_19-03-38"
+use = "score"
+
+[[recording]]
+name = "2025-09-27_12-54-35"
+use = "score"
+
+[[recording]]
+name = "2025-09-27_18-10-16"
+use = "tune"
+
+[[recording]]
+name = "2025-09-28_20-23-16"
+use = "score"
+
+[[recording]]
+name = "2025-11-09_17-34-01"
+use = "score"
+
+[[recording]]
+name = "2025-11-16_16-08-14"
+use = "score"
