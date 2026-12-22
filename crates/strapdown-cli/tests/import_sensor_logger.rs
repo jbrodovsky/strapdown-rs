@@ -1382,6 +1382,9 @@ fn an_output_inside_the_recording_is_refused() {
         outputs.push(beside.join("link").join("log.mcap"));
         std::os::unix::fs::symlink(folder.join("Gyroscope.csv"), beside.join("file_link")).unwrap();
         outputs.push(beside.join("file_link"));
+        fs::write(folder.join("deeper").join("notes"), "notes").unwrap();
+        std::os::unix::fs::symlink(folder.join("deeper").join("notes"), beside.join("deep_link")).unwrap();
+        outputs.push(beside.join("deep_link"));
     }
     for output in outputs {
         let result = run_command(&folder, &output);
@@ -1404,18 +1407,167 @@ fn an_output_inside_the_recording_is_refused() {
     assert!(run_command(&folder, &output).status.success());
 }
 
-/// A link left in place of the temporary file must not be written through.
+/// The names of the entries of `folder`, in order.
+fn names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<_> = fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// An import that was killed leaves its temporary file. It may also be a recording, or anything else.
+#[test]
+fn files_with_the_name_of_the_temporary_file_are_left_alone() {
+    let good = write_folder("leftover", &android());
+    let mut recording = android();
+    recording.gyroscope.set(40, "x", "");
+    let bad = write_folder("leftover_bad", &recording);
+    let beside = good.parent().unwrap();
+    let output = beside.join("log.mcap");
+    let leftovers = [("log.mcap.partial", "half a log"), ("log.mcap.partial-1", "another")];
+    for (name, text) in leftovers {
+        fs::write(beside.join(name), text).unwrap();
+    }
+    for (folder, imports) in [(&bad, false), (&good, true)] {
+        assert_eq!(run_command(folder, &output).status.success(), imports);
+        assert_eq!(output.exists(), imports);
+        for (name, text) in leftovers {
+            assert_eq!(fs::read_to_string(beside.join(name)).unwrap(), text);
+        }
+    }
+    assert_eq!(read_runs(&output).len(), 1);
+    assert_eq!(
+        names(beside),
+        ["log.mcap", "log.mcap.partial", "log.mcap.partial-1", "recording"]
+    );
+
+    // With every name taken, nothing is written.
+    for number in 2..=9 {
+        fs::write(beside.join(format!("log.mcap.partial-{number}")), "more").unwrap();
+    }
+    let before = contents(beside);
+    let result = run_command(&good, &output);
+    assert!(!result.status.success());
+    let message = String::from_utf8(result.stderr).unwrap();
+    assert!(message.contains("log.mcap.partial"), "{message}");
+    assert_eq!(contents(beside), before);
+}
+
+/// The recording can have the name that the temporary file would get.
+#[test]
+fn a_recording_named_like_the_temporary_file_survives() {
+    let folder = write_folder("named_partial", &android());
+    let beside = folder.parent().unwrap();
+    let file = beside.join("y.partial");
+    fs::write(&file, "a recording").unwrap();
+    assert!(!run_command(&file, &beside.join("y")).status.success());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "a recording");
+    assert_eq!(names(beside), ["recording", "y.partial"]);
+
+    let renamed = beside.join("z.partial");
+    fs::rename(&folder, &renamed).unwrap();
+    let before = contents(&renamed);
+    assert!(run_command(&renamed, &beside.join("z")).status.success());
+    assert_eq!(contents(&renamed), before);
+    assert_eq!(names(beside), ["y.partial", "z", "z.partial"]);
+}
+
+/// A link in place of the temporary file is neither written through nor removed.
 #[cfg(unix)]
 #[test]
-fn a_link_at_the_temporary_file_is_not_followed() {
+fn a_link_named_like_the_temporary_file_survives() {
     let folder = write_folder("partial_link", &android());
     let before = contents(&folder);
-    let output = folder.with_file_name("log.mcap");
     let partial = folder.with_file_name("log.mcap.partial");
-    std::os::unix::fs::symlink(folder.join("Gyroscope.csv"), &partial).unwrap();
-    assert!(run_command(&folder, &output).status.success());
+    for target in [folder.clone(), folder.join("Gyroscope.csv"), folder.join("missing")] {
+        std::os::unix::fs::symlink(&target, &partial).unwrap();
+        // The first link leads to the recording, and can stand for it.
+        let recording = if target == folder { &partial } else { &folder };
+        assert!(
+            run_command(recording, &folder.with_file_name("log.mcap"))
+                .status
+                .success()
+        );
+        assert_eq!(fs::read_link(&partial).unwrap(), target);
+        assert_eq!(contents(&folder), before);
+        assert_eq!(
+            names(folder.parent().unwrap()),
+            ["log.mcap", "log.mcap.partial", "recording"]
+        );
+        fs::remove_file(&partial).unwrap();
+    }
+}
+
+#[test]
+fn an_output_that_is_a_folder_is_refused() {
+    let folder = write_folder("folder_output", &android());
+    let beside = folder.parent().unwrap();
+    fs::create_dir(beside.join("logs")).unwrap();
+    let mut outputs = vec![
+        beside.join("logs"),
+        beside.join("logs/"),
+        beside.join("new.mcap/"),
+        beside.join("logs").join(".."),
+    ];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(beside.join("logs"), beside.join("logs_link")).unwrap();
+        outputs.push(beside.join("logs_link"));
+    }
+    let before = names(beside);
+    for output in outputs {
+        let result = import::to_file(&folder, &output, |_| panic!("the import has started"));
+        let message = result.unwrap_err().to_string();
+        assert!(message.contains("folder, not a file"), "{message}");
+        assert_eq!(names(beside), before);
+        assert_eq!(fs::read_dir(beside.join("logs")).unwrap().count(), 0);
+    }
+}
+
+/// Other importers read a file, not a folder.
+#[test]
+fn a_recording_can_be_a_file() {
+    let folder = write_folder("file_recording", &android());
+    let file = folder.join("Location.csv");
+    let output = folder.with_file_name("log.mcap");
+    fs::write(&output, "an older file").unwrap();
+    import::to_file(&file, &output, |out| import::sensor_logger(&folder, out)).unwrap();
+    assert_eq!(read_runs(&output).len(), 1);
+
+    let before = contents(&folder);
+    let result = import::to_file(&file, &file, |_| panic!("the import has started"));
+    let message = result.unwrap_err().to_string();
+    assert!(message.contains("inside the recording"), "{message}");
     assert_eq!(contents(&folder), before);
-    assert!(!partial.exists());
+}
+
+/// Replacing the file that a link leads to would change the recording.
+#[cfg(unix)]
+#[test]
+fn an_output_that_the_recording_links_to_is_refused() {
+    let files = write_folder("linked_files", &android());
+    let recording = files.with_file_name("links");
+    fs::create_dir(&recording).unwrap();
+    for name in names(&files) {
+        std::os::unix::fs::symlink(files.join(&name), recording.join(&name)).unwrap();
+    }
+    std::os::unix::fs::symlink(files.join("nowhere"), recording.join("dangling")).unwrap();
+    let before = contents(&files);
+    for name in names(&files) {
+        let result = run_command(&recording, &files.join(&name));
+        assert!(!result.status.success());
+        let message = String::from_utf8(result.stderr).unwrap();
+        assert!(
+            message.contains("the recording") && message.contains(&name),
+            "{message}"
+        );
+        assert_eq!(contents(&files), before);
+    }
+    let output = files.join("log.mcap");
+    assert!(run_command(&recording, &output).status.success());
+    assert_eq!(read_runs(&output).len(), 1);
 }
 
 /// A phone lying still has no bearing to speak of, but reports a speed of zero, which is a

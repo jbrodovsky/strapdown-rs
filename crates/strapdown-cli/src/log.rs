@@ -265,6 +265,11 @@ impl LogWriter {
             path: path.to_owned(),
             cause,
         })?;
+        Self::start(path, file)
+    }
+
+    /// Starts a log in `file`, which is empty and is at `path`.
+    pub(crate) fn start(path: &Path, file: File) -> Result<Self, LogError> {
         let failed = |cause| LogError::Write {
             path: path.to_owned(),
             cause,

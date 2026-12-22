@@ -14,9 +14,11 @@ This turns a folder of CSV files from the Sensor Logger phone app into a log, an
 samples, fixes, gaps and segments it wrote and how many fixes and samples it left out. It reads the
 files of Android phones and of iPhones.
 
-- The recording is only read. An output inside its folder is refused.
-- The log appears under its name once it is complete. Until then it is `<output>.partial`, which a
-  failed import removes. An older log of the same name is replaced only by a complete one.
+- The recording is only read. An output inside its folder is refused, and so is one that a link in
+  that folder leads to.
+- The log appears under its name once it is complete, and only then replaces an older one. Until then
+  it is `<output>.partial`, or `<output>.partial-1` and so on if that name is taken. A failed import
+  removes its own unfinished file and no other. One that is killed leaves it behind.
 - A hole of up to 1 s in the IMU data becomes a gap. After a longer one, a new segment starts at the
   first fix with a position, a speed and bearing, and an orientation.
 - If the accelerometer reads gravity upside down, every force is negated, and the summary says so.
