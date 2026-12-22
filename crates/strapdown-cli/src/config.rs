@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use strapdown::{InsConfig, InsNoise, Micros, NavError, Vec3};
 
+use crate::files::io_error;
 use crate::replay::ReplayError;
 
 /// The settings of a replay.
@@ -190,10 +191,7 @@ impl ReplayConfig {
     /// Returns a [`ReplayError`] if the file cannot be read, is not TOML, lacks a key, or has a key or
     /// a part that is not known. [`run`](crate::replay::run) checks the values.
     pub fn read(path: &Path) -> Result<Self, ReplayError> {
-        let text = fs::read_to_string(path).map_err(|cause| ReplayError::Io {
-            path: path.to_owned(),
-            cause,
-        })?;
+        let text = fs::read_to_string(path).map_err(io_error(path))?;
         toml::from_str(&text).map_err(|cause| ReplayError::Config {
             path: path.to_owned(),
             cause,

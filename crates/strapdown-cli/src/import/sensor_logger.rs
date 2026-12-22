@@ -10,10 +10,10 @@ use super::csv_file::{
     EastNorthUp, FIX_COLUMNS, Row, TIME, csv_error, east_north_up_to_ned, in_order, open_csv, place_of, quaternion,
     rows,
 };
-use super::error::io_error;
 use super::{
     FixReport, ImportError, ImportSummary, ImuPiece, Recording, Timed, force_is_reversed, micros, nearest, write_runs,
 };
+use crate::files::io_error;
 use crate::log::LogWriter;
 
 /// The longest time between two samples of a sensor that is not a hole, in microseconds.
