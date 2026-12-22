@@ -11,8 +11,10 @@ cargo run --release -p strapdown-cli -- import --from sensor-logger <folder> -o 
 ```
 
 This turns a folder of CSV files from the Sensor Logger phone app into a log, and prints how many
-samples, fixes, gaps and segments it wrote and how many fixes and samples it left out. It reads the
-files of Android phones and of iPhones.
+samples, fixes, gaps and segments it wrote. It also prints how many fixes it dropped, and how many
+gyroscope and accelerometer rows it skipped because they were out of order. It doesn't count the
+other samples that it leaves out, such as those before the first usable fix. It reads the files of
+Android phones and of iPhones.
 
 - The recording is only read. An output inside its folder is refused, and so is one that a link in
   that folder leads to.
@@ -30,7 +32,8 @@ What it doesn't do yet:
 - It takes the phone's orientation as it is. In a vehicle, the heading can be far off, and nothing
   checks it.
 - It refuses an iPhone recording from version 1.51 of the app or later if "Standardise Units &
-  Frames" was on. The app then changes the orientation in a way it doesn't document.
+  Frames" was on, because the app then changes the orientation and doesn't say how. It also refuses
+  one that may be such a recording, because its version or that setting can't be read.
 - The log's body axes are the phone's own, not the vehicle's.
 
 The rules in full are in the documentation of `strapdown_cli::import`.
