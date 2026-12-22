@@ -259,7 +259,7 @@ mod tests {
 
     use super::{Coast, InsNoise};
     use crate::state::narrow;
-    use crate::{Geodetic, Motion, NavState, NavState16, Rot, Vec3, mechanize};
+    use crate::{Geodetic, Motion, NavState, NavState15, NavState16, Rot, Vec3, mechanize};
 
     type Matrix16 = SMatrix<f64, 16, 16>;
 
@@ -318,8 +318,13 @@ mod tests {
     fn transition_jacobian_matches_differences() {
         let analytic = NOISE.transition_jacobian(&state(), &motion()).unwrap();
         let differences = differences(&state(), |state| mechanize(state, &motion()));
-        std::println!("largest difference: {:e}", (analytic - differences).amax());
-        assert!((analytic - differences).amax() < 2e-5);
+        let error = analytic - differences;
+        assert!(error.amax() < 2e-5, "largest difference {:e}", error.amax());
+        // The small Earth-rate and gravity-gradient terms live in these blocks.
+        for (row, column) in [(3, 0), (3, 3), (6, 6)] {
+            let error = error.fixed_view::<3, 3>(row, column).amax();
+            assert!(error < 1e-9, "block ({row}, {column}): largest difference {error:e}");
+        }
     }
 
     #[test]
@@ -327,9 +332,9 @@ mod tests {
         let coast = Coast::default();
         let analytic: Matrix16 = coast.transition_jacobian(&state(), &0.5).unwrap();
         let differences = differences(&state(), |state| coast.transition(state, &0.5));
-        std::println!("coast, largest difference: {:e}", (analytic - differences).amax());
         // Rounding the large Earth-fixed coordinates limits the differences to a few 1e-8.
-        assert!((analytic - differences).amax() < 1e-7);
+        let error = (analytic - differences).amax();
+        assert!(error < 1e-7, "largest difference {error:e}");
     }
 
     #[test]
@@ -398,7 +403,7 @@ mod tests {
 
     #[test]
     fn half_steps_add_up_to_a_whole_step() {
-        // At rest: no rotation, and a specific force that holds the vehicle up.
+        // No measured rotation, and a 1 g specific force.
         let whole = Motion {
             rotation: Vec3::zeros(),
             velocity: Vec3::new(0.0, 0.0, -0.981),
@@ -422,15 +427,43 @@ mod tests {
         );
     }
 
+    /// Checks that an `f32` filter gets the `f64` matrices of both models, rounded.
+    fn check_single_precision<const E: usize, const N: usize>(noise: &InsNoise<E>, double: &NavState<f64, E, N>) {
+        let single = double.cast::<f32>();
+        let coast = Coast::default();
+        let process: SMatrix<f32, N, N> = noise.process_noise(&single, &motion());
+        let expected: SMatrix<f64, N, N> = noise.process_noise(double, &motion());
+        assert_eq!(process, expected.map(narrow::<f32>));
+        let jacobian: SMatrix<f32, N, N> = noise.transition_jacobian(&single, &motion()).unwrap();
+        let expected: SMatrix<f64, N, N> = noise.transition_jacobian(double, &motion()).unwrap();
+        assert!((jacobian.map(f64::from) - expected).amax() < 1e-6);
+        let process: SMatrix<f32, N, N> = coast.process_noise(&single, &2.0);
+        let expected: SMatrix<f64, N, N> = coast.process_noise(double, &2.0);
+        assert_eq!(process, expected.map(narrow::<f32>));
+        let jacobian: SMatrix<f32, N, N> = coast.transition_jacobian(&single, &2.0).unwrap();
+        let expected: SMatrix<f64, N, N> = coast.transition_jacobian(double, &2.0).unwrap();
+        assert!((jacobian.map(f64::from) - expected).amax() < 1e-6);
+    }
+
     #[test]
     fn a_single_precision_filter_gets_the_same_matrices() {
         let double = state();
-        let single = double.cast::<f32>();
-        let noise: SMatrix<f32, 16, 16> = NOISE.process_noise(&single, &motion());
-        let expected: Matrix16 = NOISE.process_noise(&double, &motion());
-        assert_eq!(noise, expected.map(narrow::<f32>));
-        let jacobian: SMatrix<f32, 16, 16> = NOISE.transition_jacobian(&single, &motion()).unwrap();
-        let expected: Matrix16 = NOISE.transition_jacobian(&double, &motion()).unwrap();
-        assert!((jacobian.map(f64::from) - expected).amax() < 1e-6);
+        check_single_precision(&NOISE, &double);
+        let plain: InsNoise<0> = InsNoise {
+            accel: NOISE.accel,
+            gyro: NOISE.gyro,
+            accel_bias: NOISE.accel_bias,
+            gyro_bias: NOISE.gyro_bias,
+            extra: [],
+        };
+        let without_extra: NavState15<f64> = NavState {
+            position: double.position,
+            velocity: double.velocity,
+            attitude: double.attitude,
+            accel_bias: double.accel_bias,
+            gyro_bias: double.gyro_bias,
+            extra: SVector::zeros(),
+        };
+        check_single_precision(&plain, &without_extra);
     }
 }

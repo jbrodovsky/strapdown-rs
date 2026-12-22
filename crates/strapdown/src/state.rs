@@ -5,9 +5,14 @@
 
 use estimate::manifold::so3::{Left, So3};
 use estimate::manifold::{Manifold, Tangent};
-use nalgebra::{Const, RealField, SVector, UnitQuaternion, Vector3};
+use nalgebra::allocator::Allocator;
+use nalgebra::{Const, DefaultAllocator, Matrix3, OMatrix, RealField, SVector, UnitQuaternion, Vector3};
 
 use crate::{Body, Ecef, Motion, Rot, Vec3, earth_rate, gravity};
+
+/// Below this angle, in radians, the reset Jacobian's coefficients come from their series: the
+/// closed forms lose digits to cancellation there.
+const SERIES_ANGLE: f64 = 1e-3;
 
 /// The state of the navigation system.
 ///
@@ -136,6 +141,36 @@ impl<T: RealField + Copy, const E: usize, const N: usize> Manifold for NavState<
         error.fixed_rows_mut::<E>(15).copy_from(&(self.extra - base.extra));
         error
     }
+
+    /// Exact, so that filters need not difference coordinates as large as these: the identity,
+    /// except for the attitude block.
+    fn reset_jacobian(&self, correction: &Tangent<Self>) -> Option<OMatrix<T, Const<N>, Const<N>>>
+    where
+        DefaultAllocator: Allocator<Const<N>, Const<N>>,
+    {
+        let () = Self::DIMENSIONS_AGREE;
+        let turn = correction.fixed_rows::<3>(6).into_owned().map(wide);
+        let mut jacobian = OMatrix::<T, Const<N>, Const<N>>::identity();
+        jacobian
+            .fixed_view_mut::<3, 3>(6, 6)
+            .copy_from(&left_jacobian(&turn).map(narrow));
+        Some(jacobian)
+    }
+}
+
+/// The derivative of `Log(Exp(turn + error) Exp(turn)^-1)` with respect to `error`, at zero: the
+/// left Jacobian of the rotation group. `estimate`'s `So3` does not provide it.
+fn left_jacobian(turn: &Vector3<f64>) -> Matrix3<f64> {
+    let angle = turn.norm();
+    let squared = angle * angle;
+    let (first, second) = if angle < SERIES_ANGLE {
+        (0.5 - squared / 24.0, 1.0 / 6.0 - squared / 120.0)
+    } else {
+        let (sine, cosine) = libm::sincos(angle);
+        ((1.0 - cosine) / squared, (angle - sine) / (squared * angle))
+    };
+    let cross = turn.cross_matrix();
+    Matrix3::identity() + cross * first + cross * cross * second
 }
 
 /// `value` as an `f64`.
@@ -215,7 +250,7 @@ mod tests {
     use super::{NavState, NavState15, NavState16, mechanize};
     use crate::{Body, Geodetic, ImuIncrement, Micros, Motion, Rot, Vec3, earth_rate, gravity};
     use estimate::manifold::{Manifold, axioms};
-    use nalgebra::{SVector, UnitQuaternion, Vector1, Vector3};
+    use nalgebra::{Matrix3, SMatrix, SVector, UnitQuaternion, Vector1, Vector3};
 
     /// Checks both manifold axioms between two states that differ in every part.
     fn check_axioms<const E: usize, const N: usize>() {
@@ -264,6 +299,51 @@ mod tests {
             gyro_bias: Vector3::zeros(),
             extra: SVector::zeros(),
         }
+    }
+
+    #[test]
+    fn the_reset_jacobian_matches_differences_in_the_attitude() {
+        let state = state_at(Vec3::new(200.0, -100.0, 50.0));
+        // A large attitude correction, so that a wrong sign or a missing term shows.
+        let mut correction = SVector::<f64, 15>::repeat(0.2);
+        correction
+            .fixed_rows_mut::<3>(6)
+            .copy_from(&Vector3::new(0.7, -0.4, 1.1));
+        // Below the threshold of the series, too.
+        for scale in [1.0, 1e-6, 0.0] {
+            let correction = correction * scale;
+            let analytic = state.reset_jacobian(&correction).unwrap();
+            let corrected = state.boxplus(&correction);
+            let step = 1e-5;
+            let differences = Matrix3::from_fn(|row, column| {
+                let mut delta = SVector::<f64, 15>::zeros();
+                delta[6 + column] = step;
+                let forward = state.boxplus(&(correction + delta)).boxminus(&corrected);
+                let backward = state.boxplus(&(correction - delta)).boxminus(&corrected);
+                (forward[6 + row] - backward[6 + row]) / (2.0 * step)
+            });
+            let error = (analytic.fixed_view::<3, 3>(6, 6) - differences).amax();
+            assert!(error < 1e-9, "scale {scale}: largest difference {error:e}");
+            let mut others = analytic;
+            others.fixed_view_mut::<3, 3>(6, 6).fill_with_identity();
+            assert_eq!(others, SMatrix::<f64, 15, 15>::identity());
+        }
+    }
+
+    #[test]
+    fn a_single_precision_state_has_a_reset_jacobian() {
+        let state = state_at(Vec3::zeros()).cast::<f32>();
+        assert!(state.reset_jacobian(&SVector::repeat(0.01)).is_some());
+    }
+
+    #[test]
+    fn a_single_precision_state_keeps_a_centimetre() {
+        let state = state_at(Vec3::zeros()).cast::<f32>();
+        let mut delta = SVector::<f32, 15>::zeros();
+        delta[0] = 0.01;
+        let moved = state.boxplus(&delta).boxminus(&state);
+        let error = (moved - delta).amax();
+        assert!(error < 1e-6, "lost {error:e} m");
     }
 
     /// Mechanizes 60 s of 100 Hz samples from a vehicle that holds its attitude and its
