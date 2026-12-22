@@ -11,6 +11,8 @@ it back a piece at a time, so a long recording is never in memory whole.
 - Every number reads back bit for bit. NaN and infinity are refused when written.
 - A log that was cut short, or whose writer was killed, gives the messages of every complete
   chunk and then an error. At most one chunk is lost: 65 KiB, under 3 s of 100 Hz IMU data.
+- A damaged log gives an error. It can come at the end of the file, after items around a lost chunk,
+  so trust what a log gave only once all of it has been read.
 - A log takes about 300 bytes per message, so an hour of 100 Hz IMU data is about 100 MB. Logs are
   not compressed, because the compressors that MCAP names need a C compiler.
 

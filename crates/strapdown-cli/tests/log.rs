@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use strapdown::nalgebra::{Matrix2, Matrix3, UnitQuaternion, Vector2};
+use strapdown::nalgebra::{Matrix2, Matrix3, Quaternion, UnitQuaternion, Vector2};
 use strapdown::{
     FixVelocity, Geodetic, GnssFix, ImuIncrement, MeasurementKind, MeasurementReport, Micros, NavSolution, Outcome,
     Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
@@ -95,8 +95,8 @@ fn nav_solution(time: u64) -> NavSolution {
         accel_bias: Vec3::new(0.01, 0.02, 0.03),
         gyro_bias: Vec3::new(-1e-4, 2e-4, -3e-4),
         position_covariance: Matrix3::new(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0) / 7.0,
-        velocity_covariance: Matrix3::identity() / 3.0,
-        attitude_covariance: Matrix3::identity() * 1e-5,
+        velocity_covariance: Matrix3::new(9.0, 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0) / 3.0,
+        attitude_covariance: Matrix3::new(2.0, 7.0, 1.0, 8.0, 3.0, 9.0, 4.0, 6.0, 5.0) * 1e-5,
     }
 }
 
@@ -107,6 +107,7 @@ fn solution(name: &str, time: u64) -> LogItem {
     }
 }
 
+/// A report on a measurement of three numbers, as a position or a full velocity is.
 fn report(name: &str, time: u64, nis: Option<f64>, kind: MeasurementKind, outcome: Outcome) -> LogItem {
     let report = MeasurementReport {
         measured_at: Micros(time),
@@ -114,6 +115,21 @@ fn report(name: &str, time: u64, nis: Option<f64>, kind: MeasurementKind, outcom
         nis,
         degrees_of_freedom: 3,
         outcome,
+    };
+    LogItem::Report {
+        name: name.to_owned(),
+        report,
+    }
+}
+
+/// A report on a ground velocity, which has two numbers.
+fn ground_velocity_report(name: &str, time: u64) -> LogItem {
+    let report = MeasurementReport {
+        measured_at: Micros(time),
+        kind: MeasurementKind::GnssVelocity,
+        nis: Some(1.5),
+        degrees_of_freedom: 2,
+        outcome: Outcome::Accepted,
     };
     LogItem::Report {
         name: name.to_owned(),
@@ -144,7 +160,7 @@ fn every_kind() -> Vec<LogItem> {
             50_000,
             FixVelocity::Full {
                 velocity: Vec3::new(1.0, 2.0, 3.0),
-                covariance: Matrix3::identity(),
+                covariance: Matrix3::new(0.9, 0.1, 0.2, 0.3, 0.8, 0.4, 0.5, 0.6, 0.7),
             },
         ),
         solution("ekf", 60_000),
@@ -157,6 +173,7 @@ fn every_kind() -> Vec<LogItem> {
             Outcome::Accepted,
         ),
         report("ekf", 70_000, None, MeasurementKind::GnssVelocity, Outcome::Unused),
+        ground_velocity_report("ekf", 75_000),
         report(
             "ukf",
             80_000,
@@ -285,26 +302,159 @@ fn a_cut_anywhere_is_an_error_and_never_a_panic() {
     }
 }
 
-/// Each byte of a log in turn is damaged in a few ways. Nothing wrong is ever read as data.
+/// The items read from a log, and whether reading it ended in an error.
+fn read_damaged(path: &Path) -> (Vec<LogItem>, bool) {
+    let Ok(reader) = LogReader::open(path) else {
+        return (Vec::new(), true);
+    };
+    let mut read = Vec::new();
+    for item in reader {
+        match item {
+            Ok(item) => read.push(item),
+            Err(_) => return (read, true),
+        }
+    }
+    (read, false)
+}
+
+/// Writes `bytes` with one byte changed, and checks that reading gives every item unchanged or ends
+/// in an error, and that no item it gives differs from the ones written.
+fn check_damage(path: &Path, bytes: &[u8], position: usize, value: u8, items: &[LogItem]) {
+    let mut copy = bytes.to_vec();
+    copy[position] = value;
+    fs::write(path, &copy).unwrap();
+    let (read, failed) = read_damaged(path);
+    assert!(
+        failed || read == items,
+        "byte {position} as {value}: {} items",
+        read.len()
+    );
+    let mut written = items.iter();
+    assert!(
+        read.iter().all(|item| written.any(|expected| expected == item)),
+        "byte {position} as {value}: an item that was not written"
+    );
+}
+
+/// How long the opcode and the length at the head of a record are, in bytes.
+const HEAD: usize = 9;
+
+/// The length of the body of the record at `place`.
+fn body_length(bytes: &[u8], place: usize) -> usize {
+    let length = bytes[place..].iter().skip(1).take(8);
+    let length = length.rev().fold(0, |length, &byte| length << 8 | u64::from(byte));
+    usize::try_from(length).unwrap()
+}
+
+/// The places of the records that fill `bytes` from `first` to `end`.
+fn record_places(bytes: &[u8], first: usize, end: usize) -> impl Iterator<Item = usize> {
+    std::iter::successors(Some(first), |&place| {
+        Some(place.saturating_add(HEAD).saturating_add(body_length(bytes, place)))
+    })
+    .take_while(move |&place| place < end)
+}
+
+/// The opcode, the place and the body length of every record that is not inside a chunk.
+fn top_level_records(bytes: &[u8]) -> Vec<(u8, usize, usize)> {
+    let magic = 8;
+    record_places(bytes, magic, bytes.len().saturating_sub(magic))
+        .map(|place| (bytes[place], place, body_length(bytes, place)))
+        .collect()
+}
+
+const CHUNK: u8 = 0x06;
+
+/// Values that a damaged byte may take: other opcodes, extremes, and each bit flipped.
+fn damaged_values(byte: u8) -> Vec<u8> {
+    let mut values = vec![0, 0x06, 0x07, 0x0f, 0x7f, 0x86, 0xff, byte.wrapping_add(40)];
+    values.extend((0..8).map(|bit| byte ^ (1 << bit)));
+    values.retain(|value| *value != byte);
+    values
+}
+
+/// Every byte of a log of one chunk with an item of every kind.
 #[test]
-fn a_damaged_byte_never_panics_or_changes_an_item() {
+fn a_damaged_byte_never_panics_or_goes_unnoticed() {
     let items = every_kind();
     let path = scratch("damaged");
     write_log(&path, &items);
     let bytes = fs::read(&path).unwrap();
     for (position, &byte) in bytes.iter().enumerate() {
-        for damaged in [0, 0x7f, 0xff, byte ^ 1, byte.wrapping_add(40)] {
+        for value in [0, 0x0f, 0x7f, 0xff, byte ^ 1, byte.wrapping_add(40)] {
+            if value != byte {
+                check_damage(&path, &bytes, position, value, &items);
+            }
+        }
+    }
+}
+
+/// In a log of several chunks, a skipped chunk would leave a hole with items on both sides.
+///
+/// Every byte of every record header is damaged: many ways for the records outside the chunks and
+/// the chunks' own headers, two ways for the records inside them. Trying every other byte takes too
+/// long, so every 97th of the file is tried.
+#[test]
+fn damage_in_a_log_of_several_chunks_is_noticed() {
+    let items = minute()[..700].to_vec();
+    let path = scratch("damaged_chunks");
+    write_log(&path, &items);
+    let bytes = fs::read(&path).unwrap();
+    let records = top_level_records(&bytes);
+    assert!(records.iter().filter(|record| record.0 == CHUNK).count() >= 3);
+
+    let mut headers = Vec::new();
+    let mut inner_headers = Vec::new();
+    for &(opcode, place, length) in &records {
+        // The opcode and length, then the times, sizes, CRC and compression of a chunk, or the
+        // first four bytes of any other record.
+        let header = HEAD.saturating_add(if opcode == CHUNK { 40 } else { length.min(4) });
+        let header_end = place.saturating_add(header);
+        headers.extend(place..header_end);
+        if opcode == CHUNK {
+            let end = place.saturating_add(HEAD).saturating_add(length);
+            for inner in record_places(&bytes, header_end, end) {
+                inner_headers.extend(inner..inner.saturating_add(HEAD));
+            }
+        }
+    }
+    assert!(inner_headers.len() > items.len().saturating_mul(HEAD));
+    for &position in &headers {
+        for value in damaged_values(bytes[position]) {
+            check_damage(&path, &bytes, position, value, &items);
+        }
+    }
+    for position in inner_headers {
+        for value in [bytes[position] ^ 1, 0xff] {
+            if value != bytes[position] {
+                check_damage(&path, &bytes, position, value, &items);
+            }
+        }
+    }
+    for position in (0..bytes.len()).step_by(97) {
+        check_damage(&path, &bytes, position, bytes[position] ^ 1, &items);
+    }
+}
+
+/// `mcap` passes over a record with an opcode it does not know, so a damaged opcode could remove a
+/// whole chunk. As `0x0f` it takes the chunk for the end of the data.
+#[test]
+fn a_chunk_with_a_damaged_opcode_is_an_error() {
+    let items = minute()[..700].to_vec();
+    let path = scratch("damaged_opcode");
+    write_log(&path, &items);
+    let bytes = fs::read(&path).unwrap();
+    let chunks: Vec<_> = top_level_records(&bytes)
+        .into_iter()
+        .filter(|record| record.0 == CHUNK)
+        .collect();
+    // The first chunk starts at time zero, and the second is in the middle of the log.
+    for &(_, place, _) in &chunks[..2] {
+        for opcode in [0x00, 0x07, 0x0f, 0x86] {
             let mut copy = bytes.clone();
-            copy[position] = damaged;
+            copy[place] = opcode;
             fs::write(&path, &copy).unwrap();
-            let Ok(reader) = LogReader::open(&path) else {
-                continue;
-            };
-            let read: Vec<_> = reader.map_while(Result::ok).collect();
-            assert!(
-                read.len() <= items.len() && read == items[..read.len()],
-                "byte {position} as {damaged}"
-            );
+            let (read, failed) = read_damaged(&path);
+            assert!(failed, "chunk at {place} as {opcode}: {} items, no error", read.len());
         }
     }
 }
@@ -494,6 +644,41 @@ fn a_number_that_is_not_finite_is_refused() {
 }
 
 #[test]
+fn an_attitude_that_is_not_a_unit_quaternion_is_not_written() {
+    let attitude = |w: f64, x: f64| Rot::from_raw(UnitQuaternion::new_unchecked(Quaternion::new(w, x, 0.0, 0.0)));
+    let mut bad_start = start(0);
+    bad_start.attitude = attitude(1.0, 1.0);
+    let mut bad_solution = nav_solution(0);
+    bad_solution.attitude = attitude(1.0 + 1e-5, 0.0);
+    let bad = [
+        (LogItem::Start(bad_start), "/start"),
+        (
+            LogItem::Solution {
+                name: "ekf".to_owned(),
+                solution: bad_solution,
+            },
+            "/solution/ekf",
+        ),
+    ];
+    // Within the tolerance that the reader allows.
+    let mut near = start(0);
+    near.attitude = attitude(1.0 + 5e-7, 0.0);
+    let good = [LogItem::Start(near)];
+    let without = scratch("unit_without");
+    write_log(&without, &good);
+    let path = scratch("unit");
+    let mut writer = LogWriter::create(&path).unwrap();
+    writer.write(&good[0]).unwrap();
+    for (item, channel) in &bad {
+        let message = writer.write(item).unwrap_err().to_string();
+        assert!(message.contains(channel) && message.contains("unit"), "{message}");
+    }
+    writer.finish().unwrap();
+    assert_eq!(fs::read(&path).unwrap(), fs::read(&without).unwrap());
+    assert_same_bits(&read_log(&path), &good);
+}
+
+#[test]
 fn a_time_too_late_for_nanoseconds_is_refused() {
     let path = scratch("late");
     let mut writer = LogWriter::create(&path).unwrap();
@@ -660,4 +845,181 @@ fn an_attitude_that_is_not_a_unit_quaternion_is_refused() {
     foreign_log(&path, Some("1"), &[("/start", data)]);
     let message = read_error(&path).to_string();
     assert!(message.contains("/start") && message.contains("unit"), "{message}");
+}
+
+/// One message of format 1 on each channel, with every kind of velocity, measurement and outcome,
+/// beside the item it stands for. No two numbers of a message are equal, and no matrix is symmetric.
+fn format_1() -> Vec<(LogItem, &'static str, &'static str)> {
+    let mut messages = format_1_starts_and_events();
+    messages.extend(format_1_results());
+    messages
+}
+
+fn rotation(w: f64, x: f64, y: f64, z: f64) -> Rot<strapdown::Body, strapdown::Ecef> {
+    Rot::from_raw(UnitQuaternion::new_unchecked(Quaternion::new(w, x, y, z)))
+}
+
+fn matrix(first: f64) -> Matrix3<f64> {
+    Matrix3::from_row_slice(&[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0].map(|step| first + step))
+}
+
+fn format_1_starts_and_events() -> Vec<(LogItem, &'static str, &'static str)> {
+    let start = StartState {
+        time: Micros(1),
+        position: Vec3::new(2.5, 3.5, 4.5),
+        velocity: Vec3::new(5.5, 6.5, 7.5),
+        attitude: rotation(0.08, 0.16, 0.44, 0.88),
+        sigmas: StartSigmas {
+            position: 8.5,
+            velocity: 9.5,
+            tilt: 10.5,
+            heading: 11.5,
+            accel_bias: 12.5,
+            gyro_bias: 13.5,
+        },
+    };
+    let sample = |measured_at, available_at, sample| {
+        LogItem::Event(SensorEvent {
+            measured_at: Micros(measured_at),
+            available_at: Micros(available_at),
+            sample,
+        })
+    };
+    let increment = ImuIncrement {
+        angle: Vec3::new(17.5, 18.5, 19.5),
+        velocity: Vec3::new(20.5, 21.5, 22.5),
+        interval: Micros(16),
+    };
+    let fix = |velocity| {
+        SensorSample::Gnss(GnssFix {
+            position: Vec3::new(28.5, 29.5, 30.5),
+            position_covariance: matrix(31.0),
+            velocity,
+        })
+    };
+    let ground = FixVelocity::Ground {
+        north_east: Vector2::new(40.5, 41.5),
+        covariance: Matrix2::new(42.0, 43.0, 44.0, 45.0),
+    };
+    let full = FixVelocity::Full {
+        velocity: Vec3::new(46.5, 47.5, 48.5),
+        covariance: matrix(49.0),
+    };
+    vec![
+        (
+            LogItem::Start(start),
+            "/start",
+            r#"{"time_us":1,"position_ecef_m":[2.5,3.5,4.5],"velocity_ecef_m_s":[5.5,6.5,7.5],"attitude_body_to_ecef_wxyz":[0.08,0.16,0.44,0.88],"sigmas":{"position_m":8.5,"velocity_m_s":9.5,"tilt_rad":10.5,"heading_rad":11.5,"accel_bias_m_s2":12.5,"gyro_bias_rad_s":13.5}}"#,
+        ),
+        (
+            sample(14, 15, SensorSample::Imu(increment)),
+            "/imu",
+            r#"{"measured_at_us":14,"available_at_us":15,"interval_us":16,"angle_rad":[17.5,18.5,19.5],"velocity_m_s":[20.5,21.5,22.5]}"#,
+        ),
+        (
+            sample(23, 24, SensorSample::ImuGap { until: Micros(25) }),
+            "/imu_gap",
+            r#"{"measured_at_us":23,"available_at_us":24,"until_us":25}"#,
+        ),
+        (
+            sample(26, 27, fix(FixVelocity::None)),
+            "/gnss",
+            r#"{"measured_at_us":26,"available_at_us":27,"position_ecef_m":[28.5,29.5,30.5],"position_covariance_ned_m2":[[31.0,32.0,33.0],[34.0,35.0,36.0],[37.0,38.0,39.0]],"velocity":{"kind":"none"}}"#,
+        ),
+        (
+            sample(26, 27, fix(ground)),
+            "/gnss",
+            r#"{"measured_at_us":26,"available_at_us":27,"position_ecef_m":[28.5,29.5,30.5],"position_covariance_ned_m2":[[31.0,32.0,33.0],[34.0,35.0,36.0],[37.0,38.0,39.0]],"velocity":{"kind":"ground","north_east_m_s":[40.5,41.5],"covariance_ne_m2_s2":[[42.0,43.0],[44.0,45.0]]}}"#,
+        ),
+        (
+            sample(26, 27, fix(full)),
+            "/gnss",
+            r#"{"measured_at_us":26,"available_at_us":27,"position_ecef_m":[28.5,29.5,30.5],"position_covariance_ned_m2":[[31.0,32.0,33.0],[34.0,35.0,36.0],[37.0,38.0,39.0]],"velocity":{"kind":"full","velocity_ecef_m_s":[46.5,47.5,48.5],"covariance_ned_m2_s2":[[49.0,50.0,51.0],[52.0,53.0,54.0],[55.0,56.0,57.0]]}}"#,
+        ),
+    ]
+}
+
+fn format_1_results() -> Vec<(LogItem, &'static str, &'static str)> {
+    let solution = NavSolution {
+        time: Micros(58),
+        position: Vec3::new(59.5, 60.5, 61.5),
+        velocity: Vec3::new(62.5, 63.5, 64.5),
+        attitude: rotation(-0.88, 0.44, -0.16, 0.08),
+        accel_bias: Vec3::new(65.5, 66.5, 67.5),
+        gyro_bias: Vec3::new(68.5, 69.5, 70.5),
+        position_covariance: matrix(71.0),
+        velocity_covariance: matrix(80.0),
+        attitude_covariance: matrix(89.0),
+    };
+    let report = |time, kind, nis, degrees_of_freedom, outcome| LogItem::Report {
+        name: "ukf".to_owned(),
+        report: MeasurementReport {
+            measured_at: Micros(time),
+            kind,
+            nis,
+            degrees_of_freedom,
+            outcome,
+        },
+    };
+    let (position, velocity) = (MeasurementKind::GnssPosition, MeasurementKind::GnssVelocity);
+    vec![
+        (
+            LogItem::Solution {
+                name: "ekf".to_owned(),
+                solution,
+            },
+            "/solution/ekf",
+            r#"{"time_us":58,"position_ecef_m":[59.5,60.5,61.5],"velocity_ecef_m_s":[62.5,63.5,64.5],"attitude_body_to_ecef_wxyz":[-0.88,0.44,-0.16,0.08],"accel_bias_m_s2":[65.5,66.5,67.5],"gyro_bias_rad_s":[68.5,69.5,70.5],"position_covariance_ned_m2":[[71.0,72.0,73.0],[74.0,75.0,76.0],[77.0,78.0,79.0]],"velocity_covariance_ned_m2_s2":[[80.0,81.0,82.0],[83.0,84.0,85.0],[86.0,87.0,88.0]],"attitude_covariance_ned_rad2":[[89.0,90.0,91.0],[92.0,93.0,94.0],[95.0,96.0,97.0]]}"#,
+        ),
+        (
+            report(98, position, Some(99.5), 3, Outcome::Accepted),
+            "/report/ukf",
+            r#"{"measured_at_us":98,"kind":"gnss_position","nis":99.5,"degrees_of_freedom":3,"outcome":"accepted"}"#,
+        ),
+        (
+            report(100, velocity, Some(101.5), 2, Outcome::Forced),
+            "/report/ukf",
+            r#"{"measured_at_us":100,"kind":"gnss_velocity","nis":101.5,"degrees_of_freedom":2,"outcome":"forced"}"#,
+        ),
+        (
+            report(102, position, Some(103.5), 3, Outcome::Rejected),
+            "/report/ukf",
+            r#"{"measured_at_us":102,"kind":"gnss_position","nis":103.5,"degrees_of_freedom":3,"outcome":"rejected"}"#,
+        ),
+        (
+            report(104, velocity, None, 2, Outcome::Unused),
+            "/report/ukf",
+            r#"{"measured_at_us":104,"kind":"gnss_velocity","nis":null,"degrees_of_freedom":2,"outcome":"unused"}"#,
+        ),
+    ]
+}
+
+#[test]
+fn messages_of_format_1_read_as_their_items() {
+    let path = scratch("format_1_read");
+    let messages: Vec<_> = format_1().iter().map(|(_, topic, json)| (*topic, *json)).collect();
+    foreign_log(&path, Some("1"), &messages);
+    let items: Vec<_> = format_1().into_iter().map(|(item, _, _)| item).collect();
+    assert_same_bits(&read_log(&path), &items);
+}
+
+#[test]
+fn items_are_written_as_messages_of_format_1() {
+    let path = scratch("format_1_written");
+    let items: Vec<_> = format_1().into_iter().map(|(item, _, _)| item).collect();
+    write_log(&path, &items);
+    let bytes = fs::read(&path).unwrap();
+    let written: Vec<_> = mcap::MessageStream::new(&bytes)
+        .unwrap()
+        .map(|message| {
+            let message = message.unwrap();
+            let json = String::from_utf8(message.data.into_owned()).unwrap();
+            (message.channel.topic.clone(), json)
+        })
+        .collect();
+    let expected: Vec<_> = format_1()
+        .iter()
+        .map(|(_, topic, json)| ((*topic).to_owned(), (*json).to_owned()))
+        .collect();
+    assert_eq!(written, expected);
 }
