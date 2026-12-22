@@ -247,7 +247,9 @@ fn attitude_row<T: RealField + Copy, const E: usize, const N: usize>(
 }
 
 /// The matrix that turns body axes into Earth-fixed axes.
-fn attitude_matrix<T: RealField + Copy, const E: usize, const N: usize>(state: &NavState<T, E, N>) -> Matrix3<f64> {
+pub(crate) fn attitude_matrix<T: RealField + Copy, const E: usize, const N: usize>(
+    state: &NavState<T, E, N>,
+) -> Matrix3<f64> {
     state.attitude.raw().to_rotation_matrix().into_inner()
 }
 
