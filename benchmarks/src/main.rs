@@ -1,0 +1,71 @@
+//! Runs the contenders over recordings and prints how each did.
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::Parser;
+use strapdown::Micros;
+use strapdown_benchmarks::contenders::CONTENDERS;
+use strapdown_benchmarks::harness::{Score, score};
+use strapdown_cli::score::Withhold;
+
+/// Compares strapdown with other published filters on the same recordings.
+///
+/// Each gets the noise that its authors document, and is compared with the GNSS fixes that it wasn't
+/// given. These are the same receiver's as the fixes that it was given, so the errors are distances
+/// from GNSS, not from the truth.
+#[derive(Debug, Parser)]
+struct Arguments {
+    /// Logs that `strapdown import` wrote.
+    #[arg(required = true)]
+    logs: Vec<PathBuf>,
+    /// Give them one fix in this many seconds, and withhold the others.
+    #[arg(long, value_name = "SECONDS", default_value = "5", value_parser = seconds)]
+    keep_every: Micros,
+    /// Instead, give them every fix for ON seconds, then none for OFF seconds, and so on.
+    #[arg(long, num_args = 2, value_names = ["ON", "OFF"], value_parser = seconds, conflicts_with = "keep_every")]
+    outage: Option<Vec<Micros>>,
+}
+
+fn seconds(text: &str) -> Result<Micros, String> {
+    let seconds = text.parse().map_err(|error| format!("{error}"))?;
+    Micros::from_seconds(seconds).ok_or_else(|| "it must be zero or more".to_owned())
+}
+
+impl Arguments {
+    fn withhold(&self) -> Withhold {
+        match self.outage.as_deref() {
+            Some(&[on, off]) => Withhold::Outage { on, off },
+            _ => Withhold::KeepEvery(self.keep_every),
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    let arguments = Arguments::parse();
+    let mut failed = false;
+    for log in &arguments.logs {
+        println!("{}", log.display());
+        println!(
+            "  {:<12}{:>8}{:>10}{:>10}{:>10}{:>10}{:>9}{:>12}",
+            "", "fixes", "median m", "rms m", "p95 m", "max m", "NIS/DOF", "not valid"
+        );
+        for contender in &CONTENDERS {
+            let scored = score(contender, &contender.documented_defaults, log, arguments.withhold());
+            failed |= scored.is_err();
+            let result = scored.map_or_else(|error| format!("  failed: {error}"), |score| row(&score));
+            println!("  {:<12}{result}", contender.name);
+        }
+    }
+    if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+}
+
+/// The numbers of `score`, under the headings that [`main`] prints.
+fn row(score: &Score) -> String {
+    let errors = &score.errors;
+    let not_valid = 100.0 * score.not_valid as f64 / score.solutions as f64;
+    format!(
+        "{:>8}{:>10.2}{:>10.2}{:>10.2}{:>10.2}{:>9.3}{:>10.1} %",
+        errors.count, errors.median, errors.rms, errors.p95, errors.max, score.nis_per_degree, not_valid
+    )
+}
