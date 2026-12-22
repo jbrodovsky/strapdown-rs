@@ -2,6 +2,7 @@
 
 use core::mem;
 
+use super::gates::Decision;
 use crate::{FixVelocity, GnssFix, MeasurementKind, MeasurementReport, Micros, Outcome};
 
 /// A fix and the time at which it was valid.
@@ -12,28 +13,28 @@ pub(super) struct StampedFix {
 }
 
 impl StampedFix {
-    /// Reports each measurement that the fix carries: as accepted if it has a NIS, and as unused
-    /// if it has none.
+    /// Reports each measurement that the fix carries: with the decision on it, or as unused if there
+    /// is none.
     pub(super) fn report(
         &self,
-        position_nis: Option<f64>,
-        velocity_nis: Option<f64>,
+        position: Option<Decision>,
+        velocity: Option<Decision>,
         report: &mut dyn FnMut(MeasurementReport),
     ) {
-        let mut send = |kind, degrees_of_freedom, nis: Option<f64>| {
+        let mut send = |kind, degrees_of_freedom, decision: Option<Decision>| {
             report(MeasurementReport {
                 measured_at: self.measured_at,
                 kind,
-                nis,
+                nis: decision.map(|decision| decision.nis),
                 degrees_of_freedom,
-                outcome: nis.map_or(Outcome::Unused, |_| Outcome::Accepted),
+                outcome: decision.map_or(Outcome::Unused, |decision| decision.outcome),
             });
         };
-        send(MeasurementKind::GnssPosition, 3, position_nis);
+        send(MeasurementKind::GnssPosition, 3, position);
         match self.fix.velocity {
             FixVelocity::None => {}
-            FixVelocity::Ground { .. } => send(MeasurementKind::GnssVelocity, 2, velocity_nis),
-            FixVelocity::Full { .. } => send(MeasurementKind::GnssVelocity, 3, velocity_nis),
+            FixVelocity::Ground { .. } => send(MeasurementKind::GnssVelocity, 2, velocity),
+            FixVelocity::Full { .. } => send(MeasurementKind::GnssVelocity, 3, velocity),
         }
     }
 }

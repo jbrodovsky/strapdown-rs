@@ -1,6 +1,6 @@
 //! What a filter must be able to do for [`Ins`](crate::Ins) to run it.
 
-use estimate::filter::{Predict, Update};
+use estimate::filter::{InflateObserved, Predict, Update};
 use estimate::gaussian::GaussianReport;
 use nalgebra::{Const, RealField};
 
@@ -12,6 +12,12 @@ use crate::{Coast, GroundVelocityModel, InsNoise, PositionModel, VelocityModel};
 /// is a [`Gaussian`](estimate::gaussian::Gaussian), and which accept the process models
 /// [`InsNoise`] and [`Coast`] and the measurement models [`PositionModel`], [`VelocityModel`] and
 /// [`GroundVelocityModel`]. Every such filter has this trait, and nothing else can.
+///
+/// Two things are there for the gate that an INS puts before each measurement:
+///
+/// - `Clone`: an update is made on a copy, which replaces the filter if the measurement is accepted.
+///   So each update with a gate needs memory for a second filter for a moment.
+/// - [`InflateObserved`]: after a rejection, the filter grows less sure of what was measured.
 pub trait InsFilter<T: RealField + Copy, const E: usize, const N: usize>:
     sealed::GaussianBelief<T, E, N>
     + Predict<InsNoise<E>>
@@ -19,6 +25,10 @@ pub trait InsFilter<T: RealField + Copy, const E: usize, const N: usize>:
     + Update<PositionModel<T>, Report = GaussianReport<T, Const<3>>>
     + Update<VelocityModel<T>, Report = GaussianReport<T, Const<3>>>
     + Update<GroundVelocityModel<T>, Report = GaussianReport<T, Const<2>>>
+    + InflateObserved<PositionModel<T>>
+    + InflateObserved<VelocityModel<T>>
+    + InflateObserved<GroundVelocityModel<T>>
+    + Clone
 {
 }
 
@@ -29,6 +39,10 @@ impl<F, T: RealField + Copy, const E: usize, const N: usize> InsFilter<T, E, N> 
         + Update<PositionModel<T>, Report = GaussianReport<T, Const<3>>>
         + Update<VelocityModel<T>, Report = GaussianReport<T, Const<3>>>
         + Update<GroundVelocityModel<T>, Report = GaussianReport<T, Const<2>>>
+        + InflateObserved<PositionModel<T>>
+        + InflateObserved<VelocityModel<T>>
+        + InflateObserved<GroundVelocityModel<T>>
+        + Clone
 {
 }
 
@@ -63,5 +77,25 @@ mod sealed {
         fn covariance(&self) -> SMatrix<T, N, N> {
             self.belief().covariance().dense()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use estimate::gaussian::{Ekf, Ukf};
+
+    use super::InsFilter;
+    use crate::{NavState15, NavState16};
+
+    /// This compiles only if they do.
+    #[test]
+    fn the_ekf_and_the_ukf_can_run_an_ins() {
+        const fn check<F: InsFilter<T, E, N>, T: nalgebra::RealField + Copy, const E: usize, const N: usize>() {}
+        check::<Ekf<NavState15<f64>>, f64, 0, 15>();
+        check::<Ekf<NavState15<f32>>, f32, 0, 15>();
+        check::<Ukf<NavState15<f64>>, f64, 0, 15>();
+        check::<Ukf<NavState15<f32>>, f32, 0, 15>();
+        check::<Ekf<NavState16<f32>>, f32, 1, 16>();
+        check::<Ukf<NavState16<f64>>, f64, 1, 16>();
     }
 }

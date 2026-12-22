@@ -42,7 +42,7 @@ pub use filter::InsFilter;
 pub use frames::{Body, Ecef, Frame, Ltp, Ned, Rot, TangentPlane, Vec3};
 pub use gnss::{EcefPoint, FixVelocity, GnssFix, GroundVelocityModel, PositionModel, VelocityModel};
 pub use imu::{ImuIncrement, Motion};
-pub use ins::{Ins, InsConfig};
+pub use ins::{GateConfig, Ins, InsConfig};
 pub use nalgebra;
 pub use process::{Coast, InsNoise};
 pub use start::{StartSigmas, StartState};

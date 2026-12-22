@@ -197,7 +197,7 @@ pub struct WithheldScore {
     /// counted.
     pub errors: ErrorSummary,
     /// The normalised innovation squared per degree of freedom of the positions that the estimator did
-    /// get, or NaN if it got none.
+    /// get, also of those that it rejected, or NaN if it got none.
     pub position_nis: f64,
 }
 
