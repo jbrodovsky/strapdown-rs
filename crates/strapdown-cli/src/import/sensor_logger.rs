@@ -11,7 +11,8 @@ use super::csv_file::{
     rows,
 };
 use super::{
-    FixReport, ImportError, ImportSummary, ImuPiece, Recording, Timed, force_is_reversed, micros, nearest, write_runs,
+    FixReport, ImportError, ImportSummary, ImuPiece, Recording, Timed, force_is_reversed, micros, nearest,
+    offset_in_microseconds, write_runs,
 };
 use crate::files::io_error;
 use crate::log::LogWriter;
@@ -22,6 +23,14 @@ const LONGEST_SPACING: i64 = 100_000;
 const AXES: [&str; 3] = ["x", "y", "z"];
 /// The first version of the app that changes the quaternions of an iPhone if it standardises them.
 const QUATERNIONS_CHANGE: [u32; 2] = [1, 51];
+
+/// How to read a folder of the Sensor Logger app. By default, its stamps are taken as they are.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SensorLoggerOptions {
+    /// How long after its stamp each fix was measured, in seconds. It is negative for a fix that was
+    /// measured before its stamp, and at most 10 either way.
+    pub fix_offset: f64,
+}
 
 /// Imports the recording in `folder`, as the Sensor Logger app exports it, into `out`. The files are
 /// only read.
@@ -39,7 +48,8 @@ const QUATERNIONS_CHANGE: [u32; 2] = [1, 51];
 /// | `Location.csv` | Fixes, if there is no `LocationGps.csv` |
 ///
 /// The body axes of the log are the phone's own axes. Time zero is the first gyroscope stamp, and
-/// times are rounded to microseconds.
+/// times are rounded to microseconds. A fix counts as measured at its stamp plus
+/// [`fix_offset`](SensorLoggerOptions::fix_offset).
 ///
 /// The orientation is taken as the phone reports it. On Android it is a rotation to east, north, up,
 /// from magnetic north, and on an iPhone one to north, west, up, from true north. That difference
@@ -61,11 +71,17 @@ const QUATERNIONS_CHANGE: [u32; 2] = [1, 51];
 ///
 /// # Errors
 ///
-/// Returns an [`ImportError`] that names the file if one is missing, has no rows or lacks a column,
-/// if a number of the gyroscope, accelerometer or orientation cannot be read, if it is not known
-/// which axes the orientation refers to, if the force at the start is not about that of gravity, if
-/// no fix can start a run, or if the log cannot be written.
-pub fn sensor_logger(folder: &Path, out: &mut LogWriter) -> Result<ImportSummary, ImportError> {
+/// Returns an [`ImportError`] that names the folder if the fix offset is not within 10 s. Otherwise
+/// it returns one that names the file if one is missing, has no rows or lacks a column, if a number
+/// of the gyroscope, accelerometer or orientation cannot be read, if it is not known which axes the
+/// orientation refers to, if the force at the start is not about that of gravity, if no fix can start
+/// a run, or if the log cannot be written.
+pub fn sensor_logger(
+    folder: &Path,
+    options: SensorLoggerOptions,
+    out: &mut LogWriter,
+) -> Result<ImportSummary, ImportError> {
+    let fix_offset = offset_in_microseconds(folder, options.fix_offset)?;
     let gyroscope = imu_rows(&folder.join("Gyroscope.csv"), AXES)?;
     let origin = gyroscope.first().map_or(0, |row| row.stamp);
     let gyroscope = Stream::new(gyroscope, origin);
@@ -73,7 +89,7 @@ pub fn sensor_logger(folder: &Path, out: &mut LogWriter) -> Result<ImportSummary
     let platform = Platform::read(&folder.join("Metadata.csv"))?;
     let attitudes = read_attitudes(&folder.join("Orientation.csv"), platform, origin)?;
     let fix_path = first_that_exists(folder, "LocationGps.csv", "Location.csv")?;
-    let fixes = read_fixes(&fix_path, origin)?;
+    let fixes = read_fixes(&fix_path, origin, fix_offset)?;
 
     let mut readings = accelerometer.at_the_stamps_of(&gyroscope);
     if readings.is_empty() {
@@ -347,12 +363,13 @@ fn read_attitudes(path: &Path, platform: Platform, origin: i64) -> Result<Vec<Ti
     Ok(in_order(attitudes))
 }
 
-/// The fixes in the file at `path`. A row without a usable time or position is `None`.
-fn read_fixes(path: &Path, origin: i64) -> Result<Vec<Option<Timed<GnssFix>>>, ImportError> {
+/// The fixes in the file at `path`, each at its stamp plus `offset` microseconds. A row without a
+/// usable time or position is `None`.
+fn read_fixes(path: &Path, origin: i64, offset: i64) -> Result<Vec<Option<Timed<GnssFix>>>, ImportError> {
     let fix = |row: Result<Row<i64, 8>, ImportError>| {
         let Row { stamp, numbers, .. } = row?;
         let report = FixReport::from_numbers(numbers);
-        let time = stamp.map(|stamp| since(stamp, origin));
+        let time = stamp.map(|stamp| since(stamp, origin).saturating_add(offset));
         Ok(time.zip(report.to_fix()).map(|(time, value)| Timed { time, value }))
     };
     rows(path, FIX_COLUMNS)?.map(fix).collect()

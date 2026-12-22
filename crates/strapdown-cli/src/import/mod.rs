@@ -23,6 +23,8 @@
 //!   is negated.
 //! - **Order:** events come in the order in which they became available, the IMU's first when two
 //!   come at once. A gap is available when the data resume.
+//! - **Fix offset:** some receivers stamp their fixes late. An offset of at most 10 s either way, 0
+//!   by default, is added to the stamp of each fix before any of these rules.
 
 mod csv_file;
 mod error;
@@ -43,7 +45,7 @@ use crate::log::{LogItem, LogWriter};
 
 pub use error::ImportError;
 pub use output::to_file;
-pub use sensor_logger::sensor_logger;
+pub use sensor_logger::{SensorLoggerOptions, sensor_logger};
 pub use table::{Stamps, TableOptions, table};
 
 /// The longest hole in the IMU data that becomes a gap, in microseconds.
@@ -60,6 +62,9 @@ const HEADING_SIGMA: f64 = 1.0;
 const SIGN_SAMPLES: usize = 400;
 /// The least vertical force that can be gravity, in m/s^2: half of standard gravity.
 const LEAST_GRAVITY: f64 = 0.5 * 9.806_65;
+/// The longest time that a fix can be from its stamp, in seconds. A longer one is a mistake, such as
+/// an offset in milliseconds.
+const LONGEST_FIX_OFFSET: f64 = 10.0;
 
 /// What stands in for an accuracy that a receiver did not give, and the best one believed.
 struct AccuracyLimits {
@@ -144,6 +149,19 @@ impl ImuPiece {
             sample,
         }
     }
+}
+
+/// The fix offset of `seconds` in microseconds, to the nearest one. `path` is the recording, which the
+/// error names.
+fn offset_in_microseconds(path: &Path, seconds: f64) -> Result<i64, ImportError> {
+    // Not true of a NaN.
+    let within = seconds.abs() <= LONGEST_FIX_OFFSET;
+    let size = Micros::from_seconds(seconds.abs()).and_then(|size| i64::try_from(size.0).ok());
+    let offset = size.map(|size| if seconds < 0.0 { size.saturating_neg() } else { size });
+    offset.filter(|_| within).ok_or_else(|| ImportError::FixOffset {
+        path: path.to_owned(),
+        seconds,
+    })
 }
 
 /// `time`, which is not before the first IMU stamp, as a time of the log.

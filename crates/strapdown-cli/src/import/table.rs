@@ -6,10 +6,13 @@ use std::path::Path;
 
 use jiff::Timestamp;
 use strapdown::nalgebra::{Quaternion, UnitQuaternion};
-use strapdown::{Body, ImuIncrement, Micros, Ned, Rot, Vec3};
+use strapdown::{Body, ImuIncrement, Ned, Rot, Vec3};
 
 use super::csv_file::{EastNorthUp, FIX_COLUMNS, Row, east_north_up_to_ned, in_order, rows};
-use super::{FixReport, ImportError, ImportSummary, ImuPiece, Recording, Timed, force_is_reversed, micros, write_runs};
+use super::{
+    FixReport, ImportError, ImportSummary, ImuPiece, Recording, Timed, force_is_reversed, micros,
+    offset_in_microseconds, write_runs,
+};
 use crate::log::LogWriter;
 
 /// The columns of the IMU, which every row needs.
@@ -23,9 +26,6 @@ const COLUMNS: usize = IMU_COLUMNS.len() + ORIENTATION_COLUMNS.len() + FIX_COLUM
 /// about `|1 - 2f|`, and a direction that is off by about `f / (1 - 2f)` times half the turn within the
 /// row. At 0.5, where `f` is 1/4, that is a quarter of the turn.
 pub(super) const SHORTEST_QUATERNION: f64 = 0.5;
-/// The longest time that a fix can be from its row's stamp, in seconds. A longer one is a mistake,
-/// such as an offset in milliseconds.
-pub(super) const LONGEST_FIX_OFFSET: f64 = 10.0;
 /// A spacing over this many times the median one is a hole.
 const HOLE: i64 = 3;
 
@@ -202,18 +202,6 @@ pub fn table(csv: &Path, options: TableOptions, out: &mut LogWriter) -> Result<I
         skipped_samples,
         force_sign_flipped,
         ..write_runs(&recording, out)?
-    })
-}
-
-/// The fix offset of `seconds`, to the nearest microsecond.
-fn offset_in_microseconds(path: &Path, seconds: f64) -> Result<i64, ImportError> {
-    // Not true of a NaN.
-    let within = seconds.abs() <= LONGEST_FIX_OFFSET;
-    let size = Micros::from_seconds(seconds.abs()).and_then(|size| i64::try_from(size.0).ok());
-    let offset = size.map(|size| if seconds < 0.0 { size.saturating_neg() } else { size });
-    offset.filter(|_| within).ok_or_else(|| ImportError::FixOffset {
-        path: path.to_owned(),
-        seconds,
     })
 }
 
