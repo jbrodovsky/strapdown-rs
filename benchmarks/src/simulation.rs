@@ -6,7 +6,8 @@
 //! once like that and once by its distance from the truth, which shows how much of a score is due to it.
 //!
 //! The numbers of the sensors were chosen before any filter was run with them. Each constant says where it
-//! is from. The route, in `route.rs`, is made up. "The tuning recordings" are the five of `recordings.toml` that no filter is scored on.
+//! is from. "The tuning recordings" are the five of `recordings.toml` that no filter is scored on. The route,
+//! in `route.rs`, is made up.
 
 use std::fs;
 use std::num::NonZeroUsize;

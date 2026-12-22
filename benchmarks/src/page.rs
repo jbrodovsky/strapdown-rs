@@ -19,6 +19,16 @@ pub const END: &str = "<!-- tables: end -->";
 
 /// What was seen of the recordings before the split. The head of `recordings.toml` says the same.
 const SEEN_BEFORE_THE_SPLIT: &str = "\
+- A prototype of this version was scored before the recordings were split, on 2025-03-01_16-46-39, which is tuned on, \
+and on three of those to score: 2023-08-04_21-47-58, 2025-07-04_17-24-46 and 2025-11-16_16-08-14. It was the same EKF \
+with the same 15 states in the same Earth-fixed frame, without a gate. It ran on each of the four with every fix, with \
+one fix every 5 s, and with 60 s without fixes after each 120 s with them, each time with two noise settings: those of \
+v1, and lower ones. With one fix every 5 s, the times of the fixes were also shifted by up to 1 s either way. The \
+errors were seen, those in the outages included.
+- The lower noise became strapdown's default after that, which is its documented noise here.
+- No error of this version at a withheld fix was computed on the other 19 before the final run, nor on any of the 22 \
+between the prototype and that run. No rival had been run on the 22.
+- The gate of strapdown was chosen on the tuning recordings only.
 - strapdown's EKF had been run on all 28 recordings that are not empty, with every fix given to it. Its NIS and its \
 distance to each next fix were seen, and the NIS of its UKF, which is not compared here.
 - Four values of the uncertainty of the starting heading were tried on the 28: 0.3, 0.6, 1 and 1.5 rad. By its NIS, 1 \
@@ -29,12 +39,9 @@ fusion-nav and EKF2+heading all get it.
 attitude. The one that is used gave the lower NIS on all six.
 - How late the fixes come was measured on the recordings, by how far their course lags behind the turns of the \
 gyroscope. The offsets of five of them, four to score, come from that.
-- No error of this version at a withheld fix was computed on any of the 22 to score before the final run. No rival had \
-been run on them.
-- The settings of strapdown that were chosen by such errors, which are its noise and its gate, were chosen on the \
-tuning recordings only.
-- The version of strapdown before this one, v1, was run on most of these recordings for the author's papers \
-(`papers/anom_combined`). Its errors at the recorded fixes were computed there, also with one fix a minute.
+- The version of strapdown before this one, v1, was run on 20 of the 22 for the author's papers \
+(`papers/anom_combined`). Its errors at the recorded fixes were computed there, with every fix and with one fix a \
+minute, to which errors had been added.
 ";
 
 /// What a page is that does not exist yet.
@@ -553,6 +560,9 @@ impl Results<'_> {
         let row = |recording: &Recording| {
             let used = match (&recording.reason, recording.purpose) {
                 (_, Use::Tune) => "tuned on".to_owned(),
+                (_, Use::Score) if self.compared_on == Use::Score && recording.prototype_was_scored => {
+                    "scored, and a prototype before".to_owned()
+                }
                 (_, Use::Score) if self.compared_on == Use::Score => "scored".to_owned(),
                 (_, Use::Score) => "to score, not opened".to_owned(),
                 (Some(reason), Use::LeaveOut) => format!("left out: {reason}"),
@@ -582,7 +592,7 @@ impl Results<'_> {
              They are named by when they began. The last columns count the fixes that were withheld. A schedule that \
              withholds nothing gives no number for any filter, so that recording is left out of it for all of them. \
              That happens to one that is short, or whose gaps start the filters again.\n\n\
-             This is what was seen of them before some were set aside for tuning and the others for scoring:\n\n\
+             This is what was seen of them before the final run:\n\n\
              {SEEN_BEFORE_THE_SPLIT}\n{}",
             table(2.., &headings, self.split.recordings.iter().map(row))
         )
@@ -1333,13 +1343,26 @@ mod tests {
             the phone's attitude",
             "How late the fixes come was measured on the recordings",
             "The offsets of five of them, four to score, come from that",
-            "No error of this version at a withheld fix was computed on any of the 22 to score before the final run",
-            "No rival had been run on them",
-            "were chosen on the tuning recordings only",
-            "The version of strapdown before this one, v1, was run on most of these recordings for the author's papers",
-            "with one fix a minute",
+            "A prototype of this version was scored before the recordings were split, on 2025-03-01_16-46-39, which is \
+             tuned on, and on three of those to score: 2023-08-04_21-47-58, 2025-07-04_17-24-46 and \
+             2025-11-16_16-08-14",
+            "with every fix, with one fix every 5 s, and with 60 s without fixes after each 120 s with them",
+            "with two noise settings: those of v1, and lower ones",
+            "the times of the fixes were also shifted by up to 1 s either way",
+            "The errors were seen, those in the outages included",
+            "The lower noise became strapdown's default after that, which is its documented noise here",
+            "No error of this version at a withheld fix was computed on the other 19 before the final run, nor on any of \
+             the 22 between the prototype and that run",
+            "No rival had been run on the 22",
+            "The gate of strapdown was chosen on the tuning recordings only",
+            "The version of strapdown before this one, v1, was run on 20 of the 22 for the author's papers",
+            "with every fix and with one fix a minute, to which errors had been added",
         ];
         says(&SCENE.tables(), "The recordings", &statements);
+        line(
+            &SCENE.tables(),
+            &["| 2025-07-04_17-24-46 | scored, and a prototype before |"],
+        );
         // The file that fixes the split says the same.
         let file = include_str!("../recordings.toml").replace("\n#", "");
         let file = file.split_whitespace().collect::<Vec<_>>().join(" ");
