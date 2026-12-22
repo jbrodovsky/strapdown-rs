@@ -12,7 +12,7 @@ use crate::{Body, Ecef, Micros, NavState, Rot, Vec3};
 ///
 /// ```
 /// use strapdown::nalgebra::SMatrix;
-/// use strapdown::{Geodetic, Micros, NavState15, Rot, StartSigmas, StartState, Vec3};
+/// use strapdown::{Body, Geodetic, Micros, NavState15, Ned, Rot, StartSigmas, StartState, Vec3};
 ///
 /// let place = Geodetic::from_degrees(45.0, -75.0, 100.0);
 /// let start = StartState {
@@ -20,7 +20,7 @@ use crate::{Body, Ecef, Micros, NavState, Rot, Vec3};
 ///     position: place.to_ecef(),
 ///     velocity: Vec3::zeros(),
 ///     // Level, and heading north.
-///     attitude: Rot::from_raw(*place.ned_to_ecef().raw()),
+///     attitude: place.ned_to_ecef() * Rot::<Body, Ned>::identity(),
 ///     sigmas: StartSigmas {
 ///         position: 2.0,
 ///         velocity: 0.2,

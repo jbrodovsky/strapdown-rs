@@ -138,8 +138,8 @@ impl<const E: usize> InsConfig<E> {
 /// use strapdown::estimate::covariance::Dense;
 /// use strapdown::estimate::gaussian::Ekf;
 /// use strapdown::{
-///     Estimator, Geodetic, ImuIncrement, Ins, InsConfig, InsNoise, Micros, NavState15, Rot, SensorEvent,
-///     SensorSample, StartSigmas, StartState, Vec3,
+///     Body, Estimator, Geodetic, ImuIncrement, Ins, InsConfig, InsNoise, Micros, NavState15, Ned, Rot,
+///     SensorEvent, SensorSample, StartSigmas, StartState, Vec3,
 /// };
 ///
 /// let place = Geodetic::from_degrees(45.0, -75.0, 100.0);
@@ -148,7 +148,7 @@ impl<const E: usize> InsConfig<E> {
 ///     position: place.to_ecef(),
 ///     velocity: Vec3::zeros(),
 ///     // Level, and heading north.
-///     attitude: Rot::from_raw(*place.ned_to_ecef().raw()),
+///     attitude: place.ned_to_ecef() * Rot::<Body, Ned>::identity(),
 ///     sigmas: StartSigmas {
 ///         position: 2.0,
 ///         velocity: 0.2,
