@@ -70,3 +70,17 @@ jobs:
             echo "::error::a dependency needs a C toolchain"
             exit 1
           fi
+
+  # `benchmarks/` is a workspace of its own, so the jobs above don't reach it.
+  benchmarks:
+    name: Benchmarks
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: benchmarks
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --release
