@@ -23,9 +23,12 @@ files of Android phones and of iPhones.
 
 What it doesn't do yet:
 
-- It reads no other format, and only the gyroscope, accelerometer, orientation and GNSS files.
+- It reads no other format, and only the gyroscope, accelerometer, orientation, GNSS and
+  metadata files.
 - It takes the phone's orientation as it is. In a vehicle, the heading can be far off, and nothing
   checks it.
+- It refuses an iPhone recording from version 1.51 of the app or later if "Standardise Units &
+  Frames" was on. The app then changes the orientation in a way it doesn't document.
 - The log's body axes are the phone's own, not the vehicle's.
 
 The rules in full are in the documentation of `strapdown_cli::import`.

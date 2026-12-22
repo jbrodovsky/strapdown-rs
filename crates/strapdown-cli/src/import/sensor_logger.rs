@@ -5,7 +5,7 @@ use std::iter;
 use std::path::{Path, PathBuf};
 use std::str::{self, FromStr};
 
-use csv::{ByteRecord, Position, ReaderBuilder};
+use csv::{ByteRecord, Position, Reader, ReaderBuilder};
 use strapdown::nalgebra::{Quaternion, UnitQuaternion};
 use strapdown::{Body, Frame, GnssFix, ImuIncrement, Ned, Rot, Vec3};
 
@@ -23,6 +23,8 @@ const LEAST_QUATERNION: f64 = 1e-3;
 const TIME: &str = "time";
 /// The columns of a sensor with three axes.
 const AXES: [&str; 3] = ["x", "y", "z"];
+/// The first version of the app that changes the quaternions of an iPhone if it standardises them.
+const QUATERNIONS_CHANGE: [u32; 2] = [1, 51];
 
 /// Imports the recording in `folder`, as the Sensor Logger app exports it, into `out`. The files are
 /// only read.
@@ -35,14 +37,20 @@ const AXES: [&str; 3] = ["x", "y", "z"];
 /// | `TotalAcceleration.csv` | Specific force |
 /// | `Accelerometer.csv` and `Gravity.csv` | Specific force, as their sum, if there is no `TotalAcceleration.csv`, as from an iPhone |
 /// | `Orientation.csv` | The orientation at the start of each run, and which way is up |
+/// | `Metadata.csv` | The axes that the orientation refers to |
 /// | `LocationGps.csv` | Fixes |
 /// | `Location.csv` | Fixes, if there is no `LocationGps.csv` |
 ///
 /// The body axes of the log are the phone's own axes. Time zero is the first gyroscope stamp, and
 /// times are rounded to microseconds.
 ///
-/// The orientation is taken as the phone reports it, as a rotation to east, north, up. Its heading
-/// comes from a compass, which can be far off in a vehicle.
+/// The orientation is taken as the phone reports it. On Android it is a rotation to east, north, up,
+/// from magnetic north, and on an iPhone one to north, west, up, from true north. That difference
+/// between the norths is ignored. The heading comes from a compass, which can be far off in a vehicle.
+///
+/// From version 1.51 on, the app changes an iPhone's quaternions if its setting "Standardise Units &
+/// Frames" is on, and does not say how. Such a recording is refused. So is one that may be such a
+/// recording, because its version or the setting cannot be read.
 ///
 /// The accelerometer is interpolated linearly to the gyroscope's stamps. An increment is the mean
 /// of the readings at the two ends of its interval, times the length of the interval. A spacing over
@@ -57,14 +65,16 @@ const AXES: [&str; 3] = ["x", "y", "z"];
 /// # Errors
 ///
 /// Returns an [`ImportError`] that names the file if one is missing, has no rows or lacks a column,
-/// if a number of the gyroscope, accelerometer or orientation cannot be read, if the force at the
-/// start is not about that of gravity, if no fix can start a run, or if the log cannot be written.
+/// if a number of the gyroscope, accelerometer or orientation cannot be read, if it is not known
+/// which axes the orientation refers to, if the force at the start is not about that of gravity, if
+/// no fix can start a run, or if the log cannot be written.
 pub fn sensor_logger(folder: &Path, out: &mut LogWriter) -> Result<ImportSummary, ImportError> {
     let gyroscope = imu_rows(&folder.join("Gyroscope.csv"), AXES)?;
     let origin = gyroscope.first().map_or(0, |row| row.stamp);
     let gyroscope = Stream::new(&gyroscope, origin);
     let accelerometer = Accelerometer::read(folder, origin)?;
-    let attitudes = read_attitudes(&folder.join("Orientation.csv"), origin)?;
+    let platform = Platform::read(&folder.join("Metadata.csv"))?;
+    let attitudes = read_attitudes(&folder.join("Orientation.csv"), platform, origin)?;
     let fix_path = first_that_exists(folder, "LocationGps.csv", "Location.csv")?;
     let fixes = read_fixes(&fix_path, origin)?;
 
@@ -115,30 +125,40 @@ struct Row<const N: usize> {
     numbers: [f64; N],
 }
 
+/// Makes an [`ImportError::Csv`] about `path`.
+fn csv_error(path: &Path) -> impl FnOnce(csv::Error) -> ImportError {
+    let path = path.to_owned();
+    move |cause| ImportError::Csv { path, cause }
+}
+
+/// Opens the CSV file at `path`, and reads its header.
+fn open_csv(path: &Path) -> Result<(Reader<File>, ByteRecord), ImportError> {
+    let file = File::open(path).map_err(io_error(path))?;
+    // A row may be cut short. Its missing cells are found when they are needed.
+    let mut reader = ReaderBuilder::new().flexible(true).from_reader(file);
+    let header = reader.byte_headers().map_err(csv_error(path))?.clone();
+    Ok((reader, header))
+}
+
+/// The place of `column` in the `header` of the file at `path`.
+fn place_of(path: &Path, header: &ByteRecord, column: &'static str) -> Result<usize, ImportError> {
+    let place = header.iter().position(|name| name == column.as_bytes());
+    place.ok_or_else(|| ImportError::MissingColumn {
+        path: path.to_owned(),
+        column,
+    })
+}
+
 /// The rows of the CSV file at `path`, with the numbers in `columns`.
 fn rows<const N: usize>(
     path: &Path,
     columns: [&'static str; N],
 ) -> Result<impl Iterator<Item = Result<Row<N>, ImportError>>, ImportError> {
-    let file = File::open(path).map_err(io_error(path))?;
-    let failed = |cause| ImportError::Csv {
-        path: path.to_owned(),
-        cause,
-    };
-    // A row may be cut short. Its missing cells are found when they are needed.
-    let mut reader = ReaderBuilder::new().flexible(true).from_reader(file);
-    let header = reader.byte_headers().map_err(failed)?.clone();
-    let place_of = |column: &'static str| {
-        let place = header.iter().position(|name| name == column.as_bytes());
-        place.ok_or_else(|| ImportError::MissingColumn {
-            path: path.to_owned(),
-            column,
-        })
-    };
-    let stamp_place = place_of(TIME)?;
+    let (mut reader, header) = open_csv(path)?;
+    let stamp_place = place_of(path, &header, TIME)?;
     let mut places = [0; N];
     for (place, column) in places.iter_mut().zip(columns) {
-        *place = place_of(column)?;
+        *place = place_of(path, &header, column)?;
     }
     let mut record = ByteRecord::new();
     Ok(iter::from_fn(move || match reader.read_byte_record(&mut record) {
@@ -151,7 +171,7 @@ fn rows<const N: usize>(
                 number.unwrap_or(f64::NAN)
             }),
         })),
-        Err(cause) => Some(Err(failed(cause))),
+        Err(cause) => Some(Err(csv_error(path)(cause))),
     }))
 }
 
@@ -314,18 +334,83 @@ fn pieces(readings: &[Timed<Reading>]) -> Vec<ImuPiece> {
     readings.iter().zip(readings.iter().skip(1)).map(between).collect()
 }
 
-/// The axes that the app's quaternions turn the phone's axes into: east, north, up.
+/// Axes that point east, north and up.
 struct EastNorthUp;
 
 impl Frame for EastNorthUp {}
+
+/// Axes that point north, west and up.
+struct NorthWestUp;
+
+impl Frame for NorthWestUp {}
 
 /// Half a turn about the line to the north-east swaps north with east, and up with down.
 fn east_north_up_to_ned() -> Rot<EastNorthUp, Ned> {
     Rot::from_raw(UnitQuaternion::from_quaternion(Quaternion::new(0.0, 1.0, 1.0, 0.0)))
 }
 
-fn read_attitudes(path: &Path, origin: i64) -> Result<Vec<Timed<Rot<Body, Ned>>>, ImportError> {
-    let to_ned = east_north_up_to_ned();
+/// Half a turn about the line to the north swaps west with east, and up with down.
+fn north_west_up_to_ned() -> Rot<NorthWestUp, Ned> {
+    Rot::from_raw(UnitQuaternion::from_quaternion(Quaternion::new(0.0, 1.0, 0.0, 0.0)))
+}
+
+/// The kind of phone, which decides the axes that its quaternions turn the phone's axes into.
+#[derive(Clone, Copy)]
+enum Platform {
+    Android,
+    Iphone,
+}
+
+impl Platform {
+    /// The platform in the `Metadata.csv` at `path`, if its quaternions can be used.
+    fn read(path: &Path) -> Result<Self, ImportError> {
+        let (mut reader, header) = open_csv(path)?;
+        let platform = place_of(path, &header, "platform")?;
+        let mut record = ByteRecord::new();
+        if !reader.read_byte_record(&mut record).map_err(csv_error(path))? {
+            return Err(ImportError::Empty { path: path.to_owned() });
+        }
+        let cell = |place: usize| String::from_utf8_lossy(record.get(place).unwrap_or_default()).into_owned();
+        // Early versions of the app do not write every column.
+        let optional = |column| place_of(path, &header, column).map_or_default(cell);
+        match cell(platform).as_str() {
+            "android" => Ok(Self::Android),
+            "ios" => {
+                let (version, standardisation) = (optional("appVersion"), optional("standardisation"));
+                if quaternions_may_be_changed(&version, &standardisation) {
+                    return Err(ImportError::ChangedOrientation {
+                        path: path.to_owned(),
+                        version,
+                        standardisation,
+                    });
+                }
+                Ok(Self::Iphone)
+            }
+            other => Err(ImportError::Platform {
+                path: path.to_owned(),
+                platform: other.to_owned(),
+            }),
+        }
+    }
+
+    /// The orientation that `quaternion` stands for on this platform.
+    fn attitude(self, quaternion: UnitQuaternion<f64>) -> Rot<Body, Ned> {
+        match self {
+            Self::Android => east_north_up_to_ned() * Rot::<Body, EastNorthUp>::from_raw(quaternion),
+            Self::Iphone => north_west_up_to_ned() * Rot::<Body, NorthWestUp>::from_raw(quaternion),
+        }
+    }
+}
+
+/// Whether the app may have changed the quaternions of an iPhone, going by its `version`, such as
+/// `1.43.3`, and the setting `standardisation`. What cannot be read counts as a yes.
+fn quaternions_may_be_changed(version: &str, standardisation: &str) -> bool {
+    let numbers: Option<Vec<u32>> = version.split('.').map(|number| number.parse().ok()).collect();
+    let recent = numbers.is_none_or(|numbers| numbers.as_slice() >= QUATERNIONS_CHANGE.as_slice());
+    recent && standardisation != "false"
+}
+
+fn read_attitudes(path: &Path, platform: Platform, origin: i64) -> Result<Vec<Timed<Rot<Body, Ned>>>, ImportError> {
     let attitude = |row: ImuRow<4>| {
         let [w, x, y, z] = row.numbers;
         let quaternion = UnitQuaternion::try_new(Quaternion::new(w, x, y, z), LEAST_QUATERNION);
@@ -335,7 +420,7 @@ fn read_attitudes(path: &Path, origin: i64) -> Result<Vec<Timed<Rot<Body, Ned>>>
         })?;
         Ok(Timed {
             time: since(row.stamp, origin),
-            value: to_ned * Rot::<Body, EastNorthUp>::from_raw(quaternion),
+            value: platform.attitude(quaternion),
         })
     };
     let rows = imu_rows(path, ["qw", "qx", "qy", "qz"])?;

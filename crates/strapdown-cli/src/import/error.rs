@@ -47,6 +47,32 @@ pub enum ImportError {
         /// The column's name.
         column: &'static str,
     },
+    /// The recording is not from a phone whose orientation can be read.
+    #[error(
+        "{}: `platform` is `{platform}`, but only for `android` and `ios` is it known which axes the orientation \
+         refers to",
+        path.display()
+    )]
+    Platform {
+        /// The file.
+        path: PathBuf,
+        /// What it says.
+        platform: String,
+    },
+    /// The app may have changed the quaternions of an iPhone.
+    #[error(
+        "{}: from version 1.51 on, the app changes an iPhone's quaternions if `standardisation` is on, and does not \
+         say how; here `appVersion` is `{version}` and `standardisation` is `{standardisation}`",
+        path.display()
+    )]
+    ChangedOrientation {
+        /// The file.
+        path: PathBuf,
+        /// The version of the app, as the file has it.
+        version: String,
+        /// Whether the setting was on, as the file has it.
+        standardisation: String,
+    },
     /// The four numbers of a quaternion are all about zero.
     #[error("{}: line {line}: the quaternion is zero, which is no orientation", path.display())]
     Orientation {
