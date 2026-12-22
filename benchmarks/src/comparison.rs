@@ -160,7 +160,7 @@ pub struct Rival {
     /// What the results call it.
     pub name: &'static str,
     /// Its places among [`CONTENDERS`](crate::contenders::CONTENDERS). The one with the lowest median error over
-    /// the drives of a [`Field`] stands for it there.
+    /// the drives of a [`Field`] stands for it there, and of equals the one that failed on fewer of them.
     pub entries: &'static [usize],
     /// A lead of less than this many centimetres in the median over the drives is no lead, for either side.
     pub margin_cm: u32,
@@ -262,7 +262,7 @@ impl Field {
             p95: error(|errors| errors.p95),
             max: error(|errors| errors.max),
             nis: of_those_that_ran(|score| score.nis_per_degree),
-            not_valid: of_those_that_ran(not_valid),
+            not_valid: of_those_that_ran(Score::share_not_valid),
             failed: outcomes.iter().filter(|outcome| outcome.is_err()).count(),
         }
     }
@@ -295,7 +295,11 @@ impl Field {
     /// strapdown against `rival`.
     pub fn duel(&self, rival: &Rival) -> Duel {
         let over_drives = |contender: usize| self.overall(contender).median;
-        let better = |a: &usize, b: &usize| over_drives(*a).total_cmp(&over_drives(*b));
+        // If both failed on most drives, both medians are infinite.
+        let better = |a: &usize, b: &usize| {
+            let (a, b) = (self.overall(*a), self.overall(*b));
+            a.median.total_cmp(&b.median).then(a.failed.cmp(&b.failed))
+        };
         let entry = rival.entries.iter().copied().min_by(better).unwrap_or(STRAPDOWN);
         let medians = [over_drives(STRAPDOWN), over_drives(entry)];
         let drives = self.drives.len();
@@ -329,9 +333,24 @@ pub(crate) fn median(mut values: Vec<f64>) -> f64 {
     }
 }
 
-/// The share of its solutions that a filter called not valid.
-pub(crate) fn not_valid(score: &Score) -> f64 {
-    score.not_valid as f64 / score.solutions as f64
+/// The smallest count that is rare by chance: of two filters that are equally good, one or the other does
+/// better on so many of `drives` in less than 5 % of cases, by a two-sided sign test. `None` if there are
+/// too few drives for that.
+pub fn smallest_rare_count(drives: usize) -> Option<usize> {
+    // Each drive goes to either side with the same chance. Of the 2^drives cases, these many give one side
+    // exactly `count`, and in `tail` that or more.
+    let mut cases = 1.0;
+    let mut tail = 0.0;
+    let mut rare = None;
+    for count in (0..=drives).rev() {
+        tail += cases;
+        if 2.0 * tail / 2_f64.powf(drives as f64) >= 0.05 {
+            break;
+        }
+        rare = Some(count);
+        cases *= count as f64 / (drives - count + 1) as f64;
+    }
+    rare
 }
 
 #[cfg(test)]
@@ -435,6 +454,51 @@ mod tests {
         };
         assert_eq!(field(&[&ours, &first, &second]).duel(&rival).entry, 2);
         assert_eq!(field(&[&ours, &second, &first]).duel(&rival).entry, 1);
+    }
+
+    /// With most drives lost, both medians are infinite.
+    #[test]
+    fn of_two_entries_that_mostly_fail_the_one_that_fails_less_stands_for_a_rival() {
+        let ours = [Some(3.0); 4];
+        let (three, all) = ([None, None, None, Some(9.0)], [None; 4]);
+        let rival = Rival {
+            name: "it",
+            entries: &[1, 2],
+            margin_cm: 0,
+        };
+        assert_eq!(field(&[&ours, &all, &three]).duel(&rival).entry, 2);
+        assert_eq!(field(&[&ours, &three, &all]).duel(&rival).entry, 1);
+    }
+
+    /// Worked out by hand. Of 22 drives, 17 or more go to one side in 26334 + 7315 + 1540 + 231 + 22 + 1 =
+    /// 35443 of 2^22 cases, and to either in 1.7 %. With the 74613 for 16 that is 5.2 %. Of 5 drives, all 5 go to
+    /// either side in 2 of 32 cases, 6.25 %, and of 6 in 2 of 64.
+    #[test]
+    fn a_count_is_rare_if_chance_gives_it_in_less_than_5_percent_of_cases() {
+        let counts = [0, 1, 5, 6, 20, 21, 22].map(smallest_rare_count);
+        assert_eq!(counts, [None, None, None, Some(6), Some(15), Some(16), Some(17)]);
+    }
+
+    #[test]
+    fn each_number_over_all_drives_is_the_median_of_its_own_kind() {
+        let mut field = field(&[&[Some(1.0); 3]]);
+        // The four are 1, 4.31, 7.8 and 9 times the first number.
+        for (outcome, size) in field.outcomes[0].iter_mut().zip([2.0, 1.0, 5.0]) {
+            let errors = [1.0, 1.0, 1.0, 3.0, 9.0].map(|error| error * size);
+            *outcome = outcome.clone().map(|score| Score {
+                errors: ErrorSummary::new(errors.to_vec()),
+                ..score
+            });
+        }
+        let overall = field.overall(0);
+        for (number, expected) in [
+            (overall.median, 2.0),
+            (overall.rms, 2.0 * 18.6_f64.sqrt()),
+            (overall.p95, 2.0 * 7.8),
+            (overall.max, 18.0),
+        ] {
+            assert!((number - expected).abs() < 1e-12, "{overall:?}");
+        }
     }
 
     #[test]

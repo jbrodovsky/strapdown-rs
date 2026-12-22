@@ -5,7 +5,7 @@
 
 use std::ops::RangeBounds;
 
-use crate::comparison::{Better, Count, Duel, Field, Noise, Outcome, RIVALS, STRAPDOWN, not_valid};
+use crate::comparison::{Better, Count, Duel, Field, Noise, Outcome, RIVALS, STRAPDOWN};
 use crate::contenders::{Contender, Tuning};
 use crate::harness::SCHEDULES;
 use crate::recordings::{Recording, Split, Use};
@@ -537,7 +537,7 @@ fn consistency(field: &Field, contender: usize, outcome: &Outcome) -> String {
     let Ok(score) = outcome else {
         return "failed".to_owned();
     };
-    let share = share_not_valid(contender, not_valid(score));
+    let share = share_not_valid(contender, score.share_not_valid());
     match field.noise {
         Noise::Documented => share,
         Noise::Tuned if contender == STRAPDOWN => nis(score.nis_per_degree),
