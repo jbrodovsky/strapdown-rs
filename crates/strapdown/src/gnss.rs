@@ -262,7 +262,10 @@ impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeMeasurement<N
 }
 
 /// `covariance`, given along north, east and down at `position`, along the Earth-fixed axes.
-fn ned_covariance_in_ecef(position: &Vec3<Ecef>, covariance: &Matrix3<f64>) -> Result<Matrix3<f64>, NavError> {
+pub(crate) fn ned_covariance_in_ecef(
+    position: &Vec3<Ecef>,
+    covariance: &Matrix3<f64>,
+) -> Result<Matrix3<f64>, NavError> {
     let axes = Geodetic::from_ecef(position)?.ned_to_ecef();
     let rotation = axes.raw().to_rotation_matrix().into_inner();
     Ok(rotation * covariance * rotation.transpose())
