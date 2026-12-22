@@ -5,8 +5,9 @@
 //! initial values in PX4's C++ instead, which are different for some, so [`apply_firmware_defaults`] sets
 //! these. Two others that apply here are left as the crate has them: `EKF2_DELAY_MAX` is 110 ms instead of
 //! 200 ms, and `EKF2_GPS_CHECK` is 1045 instead of 2047, which leaves out the checks of the dilution, the
-//! accuracy of the height, drift, speed and spoofing. On the public table PX4's values would change no
-//! error by more than 1 %. The only other changes are what the data call for:
+//! accuracy of the height, drift, speed and spoofing. On the recording in this repository
+//! (`crates/strapdown-cli/tests/fixtures/test_data.csv`) PX4's values would change no error by more than
+//! 1 %. The only other changes are what the data call for:
 //!
 //! - The GNSS delay is 0 instead of 110 ms, because a log has the time at which each fix was taken.
 //! - The accuracy that the receiver must claim for ten seconds before EKF2 begins to use it is 50 m
@@ -273,6 +274,9 @@ impl Ekf2 {
     /// to 2 degrees (`controlZeroInnovationHeadingUpdate`). Told before that is over, it would soon take
     /// the heading of the start to be that good. Later it does so only while its uncertainty is above some
     /// 17 degrees, which is therefore the most that it keeps for longer than a second.
+    ///
+    /// The heading is that of the newest sample, and the filter sets it at its delayed time, about 0.1 s
+    /// before. In a turn of 30 degrees a second that is 3 degrees, little beside the uncertainty of a start.
     fn tell_heading(&mut self) {
         let status = self.filter.control_status();
         if !status.contains(ControlStatus::TILT_ALIGN) || !self.filter.global_origin_valid() {
