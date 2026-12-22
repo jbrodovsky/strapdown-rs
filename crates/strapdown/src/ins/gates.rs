@@ -24,9 +24,10 @@ use crate::{NavError, Outcome};
 /// for long enough is therefore believed in the end.** The [`estimate::gate`] module describes both
 /// steps.
 ///
-/// A gate costs accuracy while the filter is surer of itself than it should be, because it then
-/// rejects good measurements and drifts until its uncertainty has caught up. On two of five phone
-/// recordings, the default gate made an RMS error on withheld fixes 14% and 160% larger.
+/// A gate costs accuracy while the filter is surer of itself than it should be, for example after a
+/// start with a badly wrong heading. It then rejects good measurements and drifts until its
+/// uncertainty has caught up. A gate is on by default because, averaged over five phone recordings,
+/// the errors were slightly smaller with it than without.
 ///
 /// # Examples
 ///
@@ -49,18 +50,15 @@ pub struct GateConfig {
     /// nearer to 1 than 0.999.
     pub probability: f64,
     /// The factor by which each rejection multiplies the filter's variance of what was measured: 1
-    /// or more. The larger it is, the sooner a filter that is wrong finds its way back, and the fewer
-    /// bad measurements in a row it takes until they are believed. At 1, a filter that is wrong and
-    /// sure of itself may reject every measurement from then on.
+    /// or more. The larger it is, the sooner a filter that is wrong finds its way back, but also the
+    /// sooner a run of bad measurements is believed. At 1, a filter that is wrong and sure of itself may
+    /// reject every measurement from then on.
     pub inflation: f64,
 }
 
 impl Default for GateConfig {
     /// A probability of 0.999, and after each rejection four times the variance, which is twice the
     /// standard deviation.
-    ///
-    /// Twice the variance was too slow a way back on phone recordings: some error on withheld fixes
-    /// became more than 10% larger than without a gate on four of five, against two with four times.
     fn default() -> Self {
         Self {
             probability: 0.999,

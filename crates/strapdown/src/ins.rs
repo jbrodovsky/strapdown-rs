@@ -1475,6 +1475,64 @@ mod tests {
         assert_rejects_an_outlier::<_, f32>(Ukf::new(start().mean(), covariance()).unwrap());
     }
 
+    /// It is the only kind of velocity that the phone importers write.
+    #[test]
+    fn a_bad_ground_velocity_is_rejected() {
+        let mut ins = ins_with(config());
+        handle_a_minute(&mut ins);
+        let now = ins.solution().time.0;
+        let fix = |north| GnssFix {
+            velocity: FixVelocity::Ground {
+                north_east: Vector2::new(north, 0.0),
+                covariance: Matrix2::from_diagonal_element(0.01),
+            },
+            ..fix(0.0)
+        };
+        let before = ins.solution().velocity;
+        let reports = handle_all(&mut ins, &[event(now, SensorSample::Gnss(fix(50.0)))]);
+        let expected = [
+            (now, MeasurementKind::GnssPosition, Outcome::Accepted),
+            (now, MeasurementKind::GnssVelocity, Outcome::Rejected),
+        ];
+        assert_eq!(summary(&reports), expected);
+        // The variance of the innovation is at least the fix's own and at most twice that.
+        let nis = reports[1].nis.unwrap();
+        assert!((0.5..1.0).contains(&(nis / (50.0 * 50.0 / 0.01))), "NIS {nis}");
+        let changed = (ins.solution().velocity - before).norm();
+        assert!(changed < 0.1, "changed by {changed} m/s");
+        // The next good one is fused again.
+        let next = now.saturating_add(STEP.0);
+        let reports = handle_all(&mut ins, &[imu(next), event(next, SensorSample::Gnss(fix(0.0)))]);
+        assert_eq!(summary(&reports), both(next, Outcome::Accepted));
+    }
+
+    #[test]
+    fn a_rejection_multiplies_the_variance_by_the_inflation() {
+        let growth = |inflation| {
+            // Without a lever arm, a fix measures the position itself.
+            let mut ins = ins_with(InsConfig {
+                gnss_lever_arm: Vec3::zeros(),
+                gate: Some(GateConfig {
+                    inflation,
+                    ..GateConfig::default()
+                }),
+                ..config()
+            });
+            let bad = GnssFix {
+                velocity: FixVelocity::None,
+                ..fix(500.0)
+            };
+            let before = ins.solution().position_covariance;
+            let reports = handle_all(&mut ins, &[event(0, SensorSample::Gnss(bad))]);
+            assert_eq!(reports[0].outcome, Outcome::Rejected);
+            ins.solution().position_covariance.trace() / before.trace()
+        };
+        for inflation in [1.0, 1.5, 9.0] {
+            let growth = growth(inflation);
+            assert!((growth - inflation).abs() < 1e-9, "{growth} times, not {inflation}");
+        }
+    }
+
     /// Checks that an INS with the default gate and `filter` follows when every fix is suddenly 200 m
     /// from where the ones before it were.
     fn assert_follows_a_jump<F: InsFilter<f64, 0, 15>>(filter: F) {
@@ -1554,6 +1612,21 @@ mod tests {
         let some = |second| (4..9).contains(&second);
         assert_eq!(decisions(some, third), [some, third].map(expected));
         assert_eq!(decisions(third, some), [third, some].map(expected));
+
+        // Each gate counts its own rejections. An accepted velocity would reset a shared count.
+        let mut ins = ins_with(config());
+        handle_a_minute(&mut ins);
+        let settled = ins.solution().time.0;
+        for step in 1..=3 {
+            let end = settled.saturating_add(STEP.0.saturating_mul(step));
+            handle_all(
+                &mut ins,
+                &[imu(end), event(end, SensorSample::Gnss(fix_displaced_by(5_000.0)))],
+            );
+        }
+        let gates = ins.gates.as_ref().unwrap();
+        assert_eq!(gates.position.consecutive_rejections(), 3);
+        assert_eq!(gates.velocity.consecutive_rejections(), 0);
     }
 
     /// Without a gate, the INS updates the filter with every measurement and does nothing else, as it

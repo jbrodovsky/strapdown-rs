@@ -296,7 +296,7 @@ impl EstimatorConfig {
         } else if !self.gate_probability.is_none_or(probability_is_good) {
             "gate_probability: it must be more than 0 and less than 1"
         } else if !self.gate_inflation.is_none_or(inflation_is_good) {
-            "gate_inflation: it must be 1 or more"
+            "gate_inflation: it must be finite and 1 or more"
         } else {
             return Ok(());
         };
