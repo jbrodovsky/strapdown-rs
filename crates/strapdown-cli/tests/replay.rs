@@ -1158,9 +1158,10 @@ fn any_estimator_can_be_scored() {
 }
 
 /// Two runs of 7 s at rest, in which the fix after n seconds is n metres off and has a NIS of 3 n.
-/// Every second fix is withheld.
+///
+/// While an estimator settles it gets every fix and nothing counts. The schedule begins after that.
 #[test]
-fn the_settling_time_of_every_run_is_left_out_of_its_score() {
+fn the_schedule_and_the_score_of_every_run_begin_when_the_estimator_has_settled() {
     let folder = empty_folder("settling");
     let run_from = |begin: u64| {
         let (start, mut events) = at_rest(origin(), 7);
@@ -1176,31 +1177,40 @@ fn the_settling_time_of_every_run_is_left_out_of_its_score() {
 
     let given = Rc::new(RefCell::new(Vec::new()));
     let parked = |start: &StartState| Ok(Parked::at(start, &given, |time| 3.0 * (time.as_seconds() % 100.0)));
-    let scored = |settling: u64| {
-        let withhold = Withhold::KeepEvery(Micros(2 * SECOND));
+    let scored = |withhold, settling, expected: &[u64]| {
         let score = score_estimator("parked", &log, withhold, Micros(settling), Vec3::zeros(), parked).unwrap();
-        // The estimator gets the fixes from the settling time all the same.
-        assert_eq!(
-            given.take(),
-            [2, 4, 6, 102, 104, 106].map(|second| Micros(SECOND * second))
-        );
+        let both_runs = expected
+            .iter()
+            .copied()
+            .chain(expected.iter().map(|second| 100 + second));
+        let expected: Vec<Micros> = both_runs.map(|second| Micros(SECOND * second)).collect();
+        assert_eq!(given.take(), expected, "{withhold:?} after {settling}");
         score
     };
-    // The settling time, the withheld fixes after it in each run, their mean, and that of the others.
-    for (settling, count, median, nis) in [
-        (0, 3, 3.0, 4.0),
-        (2 * SECOND, 2, 4.0, 4.0),
-        (2 * SECOND + 1, 2, 4.0, 5.0),
-        (3 * SECOND, 2, 4.0, 5.0),
-        (3 * SECOND + 1, 1, 5.0, 5.0),
+    let every_other = Withhold::KeepEvery(Micros(2 * SECOND));
+    let outages = Withhold::Outage {
+        on: Micros(2 * SECOND),
+        off: Micros(2 * SECOND),
+    };
+    // The schedule, the settling time, the fixes that the estimator gets, how many are withheld in each
+    // run, their mean, and the mean of those that it gets once it has settled.
+    for (withhold, settling, expected, count, median, nis) in [
+        (every_other, 0, [2, 4, 6].as_slice(), 3, 3.0, 4.0),
+        (every_other, 2 * SECOND, &[1, 2, 4, 6], 2, 4.0, 4.0),
+        (every_other, 2 * SECOND + 1, &[1, 2, 4, 6], 2, 4.0, 5.0),
+        (every_other, 3 * SECOND, &[1, 2, 3, 5], 2, 5.0, 4.0),
+        (every_other, 3 * SECOND + 1, &[1, 2, 3, 5], 2, 5.0, 5.0),
+        (outages, 0, &[1, 4, 5], 3, 3.0, 10.0 / 3.0),
+        (outages, 3 * SECOND / 2, &[1, 2, 3, 6], 2, 4.5, 11.0 / 3.0),
     ] {
-        let score = scored(settling);
-        assert_eq!(score.errors.count, 2 * count, "{settling}: {score:?}");
-        assert!((score.errors.median - median).abs() < 1e-6, "{settling}: {score:?}");
-        assert!((score.position_nis - nis).abs() < 1e-12, "{settling}: {score:?}");
+        let score = scored(withhold, settling, expected);
+        let of = format!("{withhold:?} after {settling}: {score:?}");
+        assert_eq!(score.errors.count, 2 * count, "{of}");
+        assert!((score.errors.median - median).abs() < 1e-6, "{of}");
+        assert!((score.position_nis - nis).abs() < 1e-12, "{of}");
     }
     // Nothing is left of runs that end before the settling time does.
-    let nothing = scored(1000 * SECOND);
+    let nothing = scored(every_other, 1000 * SECOND, &[1, 2, 3, 4, 5, 6]);
     assert!(
         nothing.errors.count == 0 && nothing.position_nis.is_nan(),
         "{nothing:?}"
