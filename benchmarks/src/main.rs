@@ -231,10 +231,15 @@ fn row(score: &Score) -> String {
         let settling = SETTLING.as_seconds();
         return format!("  nothing was scored: no fix was withheld after the first {settling} s of a run");
     }
-    let not_valid = 100.0 * score.not_valid as f64 / score.solutions as f64;
     format!(
         "{:>8}{:>10.2}{:>10.2}{:>10.2}{:>10.2}{:>9.3}{:>10.1} %",
-        errors.count, errors.median, errors.rms, errors.p95, errors.max, score.nis_per_degree, not_valid
+        errors.count,
+        errors.median,
+        errors.rms,
+        errors.p95,
+        errors.max,
+        score.nis_per_degree,
+        100.0 * score.share_not_valid()
     )
 }
 

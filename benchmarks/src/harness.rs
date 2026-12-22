@@ -126,6 +126,13 @@ pub struct Score {
     pub not_valid: usize,
 }
 
+impl Score {
+    /// The share of its solutions that the contender said not to use, from 0 to 1. NaN if it gave none.
+    pub fn share_not_valid(&self) -> f64 {
+        self.not_valid as f64 / self.solutions as f64
+    }
+}
+
 /// Runs `contender` with `tuning` over `log` without the fixes that `withhold` keeps back, and compares
 /// its track with those. The schedule begins after the first [`SETTLING`] of each run.
 ///
