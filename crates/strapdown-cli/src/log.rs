@@ -538,7 +538,15 @@ impl LogReader {
     /// data's end would otherwise pass for it, so its length is checked too.
     fn next_record(&mut self) -> Result<Option<u8>, LogError> {
         while let Some(event) = self.mcap.next_event() {
-            match event.map_err(|cause| damaged(&self.path, cause))? {
+            let event = event.map_err(|cause| match cause {
+                // The summary only looks damaged: without the end of the data, `mcap` takes its CRC
+                // over the data too.
+                McapError::BadSummaryCrc { .. } if !self.data_ended => LogError::DataEnd {
+                    path: self.path.clone(),
+                },
+                cause => damaged(&self.path, cause),
+            })?;
+            match event {
                 LinearReadEvent::ReadRequest(wanted) => self.fill(wanted)?,
                 LinearReadEvent::Record { opcode, data } => {
                     self.record.clear();
