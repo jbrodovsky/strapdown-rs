@@ -2,10 +2,16 @@
 //!
 //! [`v1`] compares it with its predecessor. [`contenders`] are other published filters, and
 //! [`harness`] scores them and strapdown on the same data.
-//! [`recordings`] says which recordings are for what, and keeps those to score closed until they are asked
-//! for.
+//!
+//! The published comparison goes like this. [`recordings`] says which recordings are for what, and keeps
+//! those to score closed until they are asked for. [`tune`] chooses the noise of each filter by the same
+//! search. [`comparison`] runs them all and counts who did better, and [`simulation`] does so where the truth
+//! is known.
 
+pub mod comparison;
 pub mod contenders;
 pub mod harness;
 pub mod recordings;
+pub mod simulation;
+pub mod tune;
 pub mod v1;
