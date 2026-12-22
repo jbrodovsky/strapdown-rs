@@ -1,5 +1,6 @@
 //! What the program refuses.
 
+use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -20,6 +21,7 @@ fn refusal(arguments: &[&str]) -> String {
 /// A folder with a file for every recording. None of them is a log, so opening one is an error of its own.
 fn folder(name: &str) -> String {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("program").join(name);
+    let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();
     let entries = include_str!("../recordings.toml").lines();
     for name in entries.filter_map(|line| line.strip_prefix("name = \"")?.strip_suffix('"')) {
@@ -40,6 +42,36 @@ fn a_recording_to_score_is_not_opened_without_the_option_for_it() {
     // The one before it on the command line is not run either.
     let own = format!("{folder}/own.mcap");
     assert!(run(&[&own, &to_score]).stdout.is_empty());
+}
+
+/// `named` is what a log of a recording to score could be called, below a folder of its own.
+#[test]
+fn a_recording_to_score_is_not_opened_under_a_changed_name_either() {
+    let folder = folder("renamed");
+    for named in [
+        "2023-08-04_21-47-58.mcap.bak",
+        "2023-08-04_21-47-58-b.mcap",
+        "2023-08-04_21-47-58/log.mcap",
+    ] {
+        let log = Path::new(&folder).join("copies").join(named);
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        std::fs::write(&log, "no log").unwrap();
+        let refused = refusal(&[log.to_str().unwrap()]);
+        assert!(refused.contains("--score"), "{named}: {refused}");
+    }
+}
+
+#[test]
+fn a_recording_to_tune_on_must_not_lead_to_one_to_score() {
+    let folder = folder("led");
+    let to_tune_on = Path::new(&folder).join("2023-08-09_16-37-41.mcap");
+    std::fs::remove_file(&to_tune_on).unwrap();
+    symlink(Path::new(&folder).join("2023-08-04_21-47-58.mcap"), &to_tune_on).unwrap();
+    let refused = refusal(&["--recordings", &folder]);
+    assert!(
+        refused.contains("2023-08-04_21-47-58") && refused.contains("--score"),
+        "{refused}"
+    );
 }
 
 #[test]

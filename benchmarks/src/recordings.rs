@@ -2,10 +2,10 @@
 //! logs.
 //!
 //! `recordings.toml` says which is which. It is part of the program, so a run cannot be given another
-//! split. [`Logs`] opens a recording that is to be scored only if it is told that this is the run that
-//! scores them: whoever works on a filter or on this program then can't look at them by accident.
+//! split. A recording that is to be scored is opened only in the run that scores them: whoever works on a
+//! filter or on this program then can't look at one by accident. It is known by its name, so a copy under an
+//! unrelated name is opened like any other log.
 
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -111,23 +111,26 @@ impl Split {
         Ok(split)
     }
 
-    /// Checks that `log`, by its name, may be opened: that it is no recording of this split, or one to
-    /// tune on, or one to score while `scoring`.
+    /// Checks that `log` may be opened: that it is no recording of this split, or one to tune on, or one to
+    /// score while `scoring`.
+    ///
+    /// A recording is known by its name, anywhere in the path or in what that leads to. A copy or a hard link
+    /// under a name that has nothing to do with it can't be recognised.
     ///
     /// # Errors
     ///
     /// Returns why it may not.
     pub fn check_may_open(&self, log: &Path, scoring: bool) -> Result<(), String> {
-        // A link may have another name than the log that it leads to.
-        let target = log.canonicalize().unwrap_or_else(|_| log.to_owned());
-        self.recordings
-            .iter()
-            .filter(|recording| {
-                [log, &target]
-                    .iter()
-                    .any(|path| path.file_stem() == Some(OsStr::new(&recording.name)))
-            })
+        self.recordings_in(log)
             .try_for_each(|recording| recording.check_may_open(scoring))
+    }
+
+    /// The recordings whose names are in the path `log` or in what that leads to.
+    fn recordings_in(&self, log: &Path) -> impl Iterator<Item = &Recording> {
+        let target = log.canonicalize().unwrap_or_else(|_| log.to_owned());
+        let paths = [log, &target].map(|path| path.to_string_lossy().into_owned());
+        let is_named = move |recording: &&Recording| paths.iter().any(|path| path.contains(&recording.name));
+        self.recordings.iter().filter(is_named)
     }
 }
 
@@ -149,7 +152,8 @@ impl Logs {
     ///
     /// # Errors
     ///
-    /// Returns why one of the logs may not be opened, or that it is missing and how to make it.
+    /// Returns why one of the logs may not be opened, that it is missing and how to make it, or that it is a
+    /// link to another recording.
     pub fn of(&self, purpose: Use) -> Result<Vec<(&Recording, PathBuf)>, String> {
         let mut logs = Vec::new();
         for recording in self
@@ -164,6 +168,10 @@ impl Logs {
                 let command = recording.import_command(Path::new("<the recordings>"), &self.folder);
                 return Err(format!("{} is missing. This makes it: {command}", log.display()));
             }
+            self.split.check_may_open(&log, self.scoring)?;
+            if let Some(other) = self.split.recordings_in(&log).find(|other| *other != recording) {
+                return Err(format!("{} leads to another recording: {}", log.display(), other.name));
+            }
             logs.push((recording, log));
         }
         Ok(logs)
@@ -173,6 +181,7 @@ impl Logs {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::os::unix::fs::symlink;
 
     use super::*;
 
@@ -247,6 +256,60 @@ mod tests {
         }
         // The recording that is shipped with the repository, or one of the reader's own.
         may_open("test_data.mcap", false).unwrap();
+    }
+
+    #[test]
+    fn a_recording_to_score_is_known_by_its_name_anywhere_in_a_path() {
+        let split = Split::new().unwrap();
+        for log in [
+            "logs/2023-08-04_21-47-58.mcap.bak",
+            "logs/2023-08-04_21-47-58-b.mcap",
+            "logs/copy of 2023-08-04_21-47-58.mcap",
+            "logs/2023-08-04_21-47-58/log.mcap",
+        ] {
+            let refused = split.check_may_open(Path::new(log), false).unwrap_err();
+            assert!(refused.contains("--score"), "{log}: {refused}");
+            split.check_may_open(Path::new(log), true).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_recording_to_score_is_known_by_where_a_link_leads() {
+        let folder = folder("link", &["2023-08-04_21-47-58"]);
+        let link = folder.join("own.mcap");
+        symlink(folder.join("2023-08-04_21-47-58.mcap"), &link).unwrap();
+        let split = Split::new().unwrap();
+        assert!(split.check_may_open(&link, false).unwrap_err().contains("--score"));
+        split.check_may_open(&link, true).unwrap();
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// The name of a log in the folder promises a recording, and a link can break that promise.
+    #[test]
+    fn a_log_that_leads_to_another_recording_is_refused() {
+        let split = Split::new().unwrap();
+        let everything: Vec<&str> = split
+            .recordings
+            .iter()
+            .map(|recording| recording.name.as_str())
+            .collect();
+        for (name, purpose, leads_to) in [
+            ("2025-03-01_16-46-39", Use::Tune, "2023-08-04_21-47-58"),
+            ("2025-03-01_16-46-39", Use::Tune, "2025-06-18_15-09-25"),
+            ("2023-08-04_21-47-58", Use::Score, "2025-03-01_16-46-39"),
+        ] {
+            let folder = folder("leads", &everything);
+            let log = folder.join(format!("{name}.mcap"));
+            fs::remove_file(&log).unwrap();
+            symlink(folder.join(format!("{leads_to}.mcap")), &log).unwrap();
+            for scoring in [false, true] {
+                let refused = Logs::new(split.clone(), folder.clone(), scoring)
+                    .of(purpose)
+                    .unwrap_err();
+                assert!(refused.contains(leads_to) || !scoring, "{refused}");
+            }
+            fs::remove_dir_all(folder).unwrap();
+        }
     }
 
     /// A folder with an empty file for each of `names`.
