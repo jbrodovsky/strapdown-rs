@@ -22,7 +22,8 @@ estimate = "=0.4.0"
 libm = "0.2"
 nalgebra = { version = "0.35", default-features = false, features = ["libm-force"] }
 # The random numbers of the simulated sensors. ChaCha gives the same stream on every platform and
-# in every version, so a seed names one run for good.
+# in every version. The normal draws made from it come from `rand_distr`, and may differ if a crate
+# in the build turns on the `std` feature of `num-traits`.
 rand_chacha = { version = "0.10", default-features = false }
 rand_core = { version = "0.10", default-features = false }
 rand_distr = { version = "0.6", default-features = false }
@@ -113,3 +114,7 @@ all = { level = "deny", priority = -1 }
 [workspace.lints.cargo]
 unused_dependencies = "deny"
 unused_workspace_dependencies = "deny"
+
+# The consistency tests take minutes without optimisation. Overflow is still checked.
+[profile.test]
+opt-level = 2

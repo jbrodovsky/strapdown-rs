@@ -109,7 +109,9 @@ impl<const E: usize> InsConfig<E> {
 /// - **Gap in the IMU data:** it must start at the current time, and the next IMU interval or gap
 ///   must start at its end. The state is carried across at constant velocity, with the noise of
 ///   [`coast`](InsConfig::coast). A fix inside the gap is fused at once, with the gyroscope rate
-///   taken as zero, and moves the current time to its own.
+///   taken as zero, and moves the current time to its own. A gap of more than about 1 s while the
+///   vehicle turns leaves the filter badly overconfident (see [`Coast`]): start afresh instead.
+///   For data with gaps, turn on the filter's covariance reset, `with_covariance_reset(true)`.
 ///
 /// The position of a fix is fused first, then its velocity if it has one, with one
 /// [`MeasurementReport`] each. [`SensorEvent::available_at`] is not used.
@@ -143,7 +145,9 @@ impl<const E: usize> InsConfig<E> {
 /// let noise = InsNoise { accel: 0.05, gyro: 1e-3, accel_bias: 1e-3, gyro_bias: 1e-5, extra: [] };
 ///
 /// // For an unscented filter, write `Ukf` here.
-/// let filter: Ekf<NavState15<f64>> = Ekf::new(start.mean(), Dense::new(start.covariance([]))?)?;
+/// // The covariance reset matters after a gap in the IMU data.
+/// let filter: Ekf<NavState15<f64>> =
+///     Ekf::new(start.mean(), Dense::new(start.covariance([]))?)?.with_covariance_reset(true);
 /// let mut ins = Ins::new(filter, start.time, InsConfig::new(noise))?;
 ///
 /// let sample = SensorEvent {
