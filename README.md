@@ -20,6 +20,7 @@ One crate, [`strapdown`](crates/strapdown/), which is `no_std` and has:
 - time in whole microseconds (`Micros`);
 - vectors and rotations that carry their reference frame in the type (`Vec3`, `Rot`, and the
   frames `Ecef`, `Ned`, `Ltp` and `Body`);
+- the WGS84 Earth model (`Geodetic`, `gravity`) and a local tangent plane (`TangentPlane`);
 - the error type (`NavError`).
 
 There is no navigation yet, and no command-line tool.

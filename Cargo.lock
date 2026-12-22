@@ -148,6 +148,7 @@ name = "strapdown"
 version = "0.1.0"
 dependencies = [
  "estimate",
+ "libm",
  "nalgebra",
 ]
 

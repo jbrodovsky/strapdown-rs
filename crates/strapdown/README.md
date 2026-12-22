@@ -4,8 +4,9 @@ Inertial navigation in the Earth-centred, Earth-fixed frame. `no_std`.
 
 This crate is part of strapdown v2, which is in development on the `v2` branch of
 [strapdown-rs](https://github.com/jbrodovsky/strapdown-rs). So far it has time (`Micros`), vectors
-and rotations that carry their reference frame in the type (`Vec3`, `Rot`) and the error type
-(`NavError`). It does not navigate yet.
+and rotations that carry their reference frame in the type (`Vec3`, `Rot`), the WGS84 Earth model
+(`Geodetic`, `gravity`), a local tangent plane (`TangentPlane`) and the error type (`NavError`). It
+does not navigate yet.
 
 ```rust
 use strapdown::{Body, Ned, Rot, Vec3};

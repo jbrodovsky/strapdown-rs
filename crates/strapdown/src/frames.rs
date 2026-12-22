@@ -1,10 +1,13 @@
-//! Reference frames, and vectors and rotations that carry their frame in the type.
+//! Reference frames, vectors and rotations that carry their frame in the type, and the local
+//! tangent plane.
 
 use core::fmt;
 use core::marker::PhantomData;
 use core::ops::{Add, Div, Mul, Neg, Sub};
 
 use nalgebra::{UnitQuaternion, Vector3};
+
+use crate::Geodetic;
 
 /// Marks a type as a reference frame for [`Vec3`] and [`Rot`].
 pub trait Frame {}
@@ -175,6 +178,14 @@ impl<F: Frame> Div<f64> for Vec3<F> {
 /// let forward = attitude * Vec3::<Body>::new(1.0, 0.0, 0.0);
 /// assert!((forward - Vec3::new(0.0, 1.0, 0.0)).norm() < 1e-15);
 /// ```
+///
+/// A rotation takes only vectors resolved in its source frame:
+///
+/// ```compile_fail,E0308
+/// use strapdown::{Body, Ecef, Ned, Rot, Vec3};
+///
+/// let wrong = Rot::<Ned, Ecef>::identity() * Vec3::<Body>::new(1.0, 0.0, 0.0);
+/// ```
 pub struct Rot<Source: Frame, Target: Frame> {
     quaternion: UnitQuaternion<f64>,
     frames: PhantomData<(Source, Target)>,
@@ -242,9 +253,56 @@ impl<Source: Frame, Target: Frame> Mul<Vec3<Source>> for Rot<Source, Target> {
     }
 }
 
+/// A flat north, east, down frame touching the ellipsoid at a fixed origin.
+///
+/// Unlike [`Ned`], it does not move with the vehicle: its axes stay those of the origin.
+///
+/// # Examples
+///
+/// ```
+/// use strapdown::{Geodetic, TangentPlane};
+///
+/// let origin = Geodetic::from_degrees(40.0, -75.0, 100.0);
+/// let plane = TangentPlane::new(origin);
+/// let above = Geodetic { height: 110.0, ..origin };
+/// let local = plane.to_local(&above.to_ecef());
+/// assert!((local.raw().z + 10.0).abs() < 1e-8); // Down is positive.
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TangentPlane {
+    origin: Vec3<Ecef>,
+    axes: Rot<Ltp, Ecef>,
+}
+
+impl TangentPlane {
+    /// The tangent plane whose origin is `origin`.
+    pub fn new(origin: Geodetic) -> Self {
+        Self {
+            origin: origin.to_ecef(),
+            axes: Rot::from_raw(*origin.ned_to_ecef().raw()),
+        }
+    }
+
+    /// The coordinates on this plane of an Earth-fixed `position`.
+    pub fn to_local(&self, position: &Vec3<Ecef>) -> Vec3<Ltp> {
+        self.axes.inverse() * (*position - self.origin)
+    }
+
+    /// The Earth-fixed position of the point `local` on this plane.
+    pub fn to_ecef(&self, local: &Vec3<Ltp>) -> Vec3<Ecef> {
+        self.origin + self.axes * *local
+    }
+
+    /// The rotation from the plane's axes to the Earth-fixed axes.
+    pub const fn axes(&self) -> Rot<Ltp, Ecef> {
+        self.axes
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Body, Ecef, Ned, Rot, Vec3};
+    use super::{Body, Ecef, Ltp, Ned, Rot, TangentPlane, Vec3};
+    use crate::Geodetic;
     use nalgebra::{UnitQuaternion, Vector3};
 
     /// A tag with no derives: the wrappers must not ask anything of their frame but `Frame`.
@@ -294,5 +352,31 @@ mod tests {
         fn check<T: Clone + Copy + core::fmt::Debug + PartialEq>() {}
         check::<Vec3<Bare>>();
         check::<Rot<Bare, Bare>>();
+    }
+
+    #[test]
+    fn plane_round_trip() {
+        let plane = TangentPlane::new(Geodetic::from_degrees(40.0, -75.0, 100.0));
+        for local in [
+            Vec3::<Ltp>::new(100e3, 0.0, 0.0),
+            Vec3::new(-60e3, 80e3, -500.0),
+            Vec3::zeros(),
+        ] {
+            assert!((plane.to_local(&plane.to_ecef(&local)) - local).norm() < 1e-8);
+        }
+    }
+
+    #[test]
+    fn plane_axes_are_north_east_down_at_the_origin() {
+        let origin = Geodetic::from_degrees(-33.5, 151.25, 2500.0);
+        let plane = TangentPlane::new(origin);
+        assert_eq!(plane.axes().raw(), origin.ned_to_ecef().raw());
+        assert_eq!(plane.to_ecef(&Vec3::zeros()), origin.to_ecef());
+        let above = Geodetic {
+            height: origin.height + 10.0,
+            ..origin
+        };
+        let local = plane.to_local(&above.to_ecef());
+        assert!((local - Vec3::new(0.0, 0.0, -10.0)).norm() < 1e-8);
     }
 }

@@ -18,6 +18,8 @@ rust-version = "1.100"
 # `estimate` and nalgebra are part of the public API, so both are pinned: two copies of either in
 # one build cannot exchange types.
 estimate = "=0.4.0"
+# `no_std` sin, cos, sqrt and similar.
+libm = "0.2"
 nalgebra = { version = "0.35", default-features = false, features = ["libm-force"] }
 
 [workspace.lints.rust]
