@@ -36,7 +36,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{BufWriter, ErrorKind, Read, Write};
+use std::io::{BufWriter, ErrorKind, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
 use mcap::records::{MessageHeader, Metadata, Record, op};
@@ -243,8 +243,13 @@ struct Encoded {
 /// ```
 pub struct LogWriter {
     path: PathBuf,
-    mcap: Writer<BufWriter<File>>,
+    mcap: Writer<Box<dyn Output>>,
 }
+
+/// What a log is written to: a file, or in a test something that fails like one.
+trait Output: Write + Seek + Send {}
+
+impl<W: Write + Seek + Send> Output for W {}
 
 impl std::fmt::Debug for LogWriter {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -270,11 +275,16 @@ impl LogWriter {
 
     /// Starts a log in `file`, which is empty and is at `path`.
     pub(crate) fn start(path: &Path, file: File) -> Result<Self, LogError> {
+        Self::start_in(path, Box::new(BufWriter::new(file)))
+    }
+
+    /// Starts a log in `output`, which errors call `path`.
+    fn start_in(path: &Path, output: Box<dyn Output>) -> Result<Self, LogError> {
         let failed = |cause| not_written(path, cause);
         let mut mcap = WriteOptions::new()
             .compression(None)
             .chunk_size(Some(CHUNK_BYTES))
-            .create(BufWriter::new(file))
+            .create(output)
             .map_err(failed)?;
         mcap.write_metadata(&Metadata {
             name: METADATA_NAME.to_owned(),
@@ -390,8 +400,13 @@ impl LogWriter {
 fn not_written(path: &Path, cause: McapError) -> LogError {
     let path = path.to_owned();
     match cause {
-        // The library's own message leaves out what the operating system said.
+        // The library's own messages for these two leave out what the operating system said. The second
+        // is that of a chunk's header, which could not be written. Nothing is parsed here.
         McapError::Io(cause) => LogError::Io { path, cause },
+        McapError::Parse(cause) => LogError::Io {
+            path,
+            cause: std::io::Error::other(cause),
+        },
         cause => LogError::Write { path, cause },
     }
 }
@@ -712,5 +727,95 @@ impl SensorSource for Segment<'_> {
             }
         }
         Ok(None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Cursor, Error, Result, Seek, SeekFrom, Write};
+    use std::path::Path;
+
+    use strapdown::{Geodetic, Micros, Rot, StartSigmas, StartState, Vec3};
+
+    use super::{CHUNK_BYTES, LogError, LogItem, LogWriter};
+
+    /// What the operating system says when a disk is full.
+    const DISK_FULL: &str = "No space left on device";
+
+    /// A file in memory that works for some calls, and then fails as on a full disk.
+    struct FailingFile {
+        file: Cursor<Vec<u8>>,
+        calls_left: usize,
+    }
+
+    impl FailingFile {
+        fn call(&mut self) -> Result<&mut Cursor<Vec<u8>>> {
+            self.calls_left = self.calls_left.checked_sub(1).ok_or_else(|| Error::other(DISK_FULL))?;
+            Ok(&mut self.file)
+        }
+    }
+
+    impl Write for FailingFile {
+        fn write(&mut self, bytes: &[u8]) -> Result<usize> {
+            self.call()?.write(bytes)
+        }
+
+        fn flush(&mut self) -> Result<()> {
+            self.call()?.flush()
+        }
+    }
+
+    impl Seek for FailingFile {
+        fn seek(&mut self, to: SeekFrom) -> Result<u64> {
+            self.call()?.seek(to)
+        }
+    }
+
+    fn start_state() -> LogItem {
+        LogItem::Start(StartState {
+            time: Micros(0),
+            position: Geodetic::from_degrees(45.0, 10.0, 100.0).to_ecef(),
+            velocity: Vec3::zeros(),
+            attitude: Rot::identity(),
+            sigmas: StartSigmas {
+                position: 2.0,
+                velocity: 0.2,
+                tilt: 0.02,
+                heading: 0.05,
+                accel_bias: 0.03,
+                gyro_bias: 1e-3,
+            },
+        })
+    }
+
+    /// Writes `items` to a file that fails after `calls` calls.
+    fn write_with(items: &[LogItem], calls: usize) -> std::result::Result<(), LogError> {
+        let file = FailingFile {
+            file: Cursor::default(),
+            calls_left: calls,
+        };
+        let mut writer = LogWriter::start_in(Path::new("full.mcap"), Box::new(file))?;
+        items.iter().try_for_each(|item| writer.write(item))?;
+        writer.finish()
+    }
+
+    /// The MCAP library reports a failed write in more than one way. So each call that it makes to write
+    /// a log fails here in turn, whichever part of the log that call is for.
+    #[test]
+    fn every_failed_write_names_the_reason() {
+        let items = vec![start_state(); 300];
+        let whole = LogWriter::start_in(Path::new("whole.mcap"), Box::new(Cursor::new(Vec::new()))).unwrap();
+        let sizes = items.iter().map(|item| whole.encode(item).unwrap().data.len() as u64);
+        assert!(
+            sizes.sum::<u64>() > CHUNK_BYTES,
+            "no chunk ends before the log is finished"
+        );
+        for calls in 0.. {
+            let Err(error) = write_with(&items, calls) else {
+                println!("a log takes {calls} calls");
+                return;
+            };
+            assert_eq!(error.to_string(), format!("full.mcap: {DISK_FULL}"), "call {calls}");
+        }
     }
 }

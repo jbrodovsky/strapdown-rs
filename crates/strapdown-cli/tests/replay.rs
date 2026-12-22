@@ -752,7 +752,8 @@ fn the_example_has_the_documented_defaults() {
     assert_eq!(ekf(), expected);
 }
 
-/// The kind after `kind`. A new kind does not compile until it has its place here, and so its test.
+/// The kind after `kind`. A new kind does not compile until it is listed here, which is the reminder to
+/// let the one before it lead to it. Only then is it tested.
 const fn next_kind(kind: EstimatorKind) -> Option<EstimatorKind> {
     match kind {
         EstimatorKind::Ekf => Some(EstimatorKind::Ukf),
