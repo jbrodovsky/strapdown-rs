@@ -9,9 +9,9 @@ use csv::{ByteRecord, Position, ReaderBuilder};
 use strapdown::nalgebra::{Quaternion, UnitQuaternion};
 use strapdown::{Body, Frame, GnssFix, ImuIncrement, Ned, Rot, Vec3};
 
+use super::error::io_error;
 use super::{
-    FixReport, ImportError, ImportSummary, ImuPiece, Recording, Timed, force_is_reversed, io_error, micros, nearest,
-    write_runs,
+    FixReport, ImportError, ImportSummary, ImuPiece, Recording, Timed, force_is_reversed, micros, nearest, write_runs,
 };
 use crate::log::LogWriter;
 
