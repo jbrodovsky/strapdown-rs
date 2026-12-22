@@ -181,7 +181,7 @@ impl<F: Frame> Div<f64> for Vec3<F> {
 ///
 /// A rotation takes only vectors resolved in its source frame:
 ///
-/// ```compile_fail,E0308
+/// ```compile_fail,E0277
 /// use strapdown::{Body, Ecef, Ned, Rot, Vec3};
 ///
 /// let wrong = Rot::<Ned, Ecef>::identity() * Vec3::<Body>::new(1.0, 0.0, 0.0);

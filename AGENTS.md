@@ -6,8 +6,8 @@ Stage 1 is planned in [docs/superpowers/plans](docs/superpowers/plans/).
 
 ## Layout
 
-- `crates/`: the Rust workspace. So far only `crates/strapdown/` (time, frames, Earth model,
-  errors).
+- `crates/`: the Rust workspace. So far only `crates/strapdown/` (time, frames, Earth model, IMU
+  corrections, mechanization, errors).
 - `docs/`: the design and plans. `papers/`: paper sources; their scripts need code on `main`.
 
 ## Commands
@@ -39,8 +39,9 @@ cargo tree --workspace -e normal,build --prefix none   # must list no cc, cmake 
 
 ## Data
 
-`data/raw` is read-only: it holds the only copy of the recordings. Never write to it, and never
-commit a private recording or anything derived from one that shows a location.
+Never write to `data/`. `data/raw` holds the only copy of the recordings, and another process may
+be rebuilding the rest of `data/`. Never commit a private recording or anything derived from one
+that shows a location.
 
 ## Branches and commits
 
