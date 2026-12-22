@@ -10,6 +10,9 @@
 //! for errors that persist from fix to fix, coasting over gaps, and its yaw estimator. That one changes a
 //! heading that the GNSS velocity contradicts, but does nothing else for a filter that is given one.
 //!
+//! It takes a sample longer than [`Config::max_predict_dt`], 0.1 s, to be the end of a gap, and does not
+//! use it. A log marks its gaps, and its long samples are measurements, so it gets those in parts.
+//!
 //! It navigates on a plane that touches the Earth at the start, without the Earth's rotation. Everything
 //! that it gets and gives is along the axes of that plane.
 
@@ -26,7 +29,7 @@ use strapdown::{
     NavError, NavSolution, Ned, Rot, SensorEvent, SensorSample, StartState, Vec3,
 };
 
-use super::{Contender, Navigator, Test, Tuning, fix_position, fix_velocity, report_of};
+use super::{Contender, Navigator, Test, Tuning, fix_position, fix_velocity, parts, report_of};
 
 /// fusion-nav, as its version 0.1.0 is published.
 pub(super) const CONTENDER: Contender = Contender {
@@ -148,8 +151,11 @@ impl Estimator for FusionNav {
     fn handle(&mut self, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
         match &event.sample {
             SensorSample::Imu(increment) => {
-                self.predict(event.measured_at, increment)?;
-                self.fuse_waiting(report)
+                for (time, part) in parts(event.measured_at, increment, self.longest_sample()) {
+                    self.predict(time, &part)?;
+                    self.fuse_waiting(report)?;
+                }
+                Ok(())
             }
             SensorSample::Gnss(fix) if self.is_last_chance(event.measured_at) => {
                 self.fuse(event.measured_at, fix, report)
@@ -207,6 +213,12 @@ impl Navigator for FusionNav {
 }
 
 impl FusionNav {
+    /// The longest sample that it uses. It takes a longer one to be the end of a gap and coasts over it.
+    fn longest_sample(&self) -> Micros {
+        let seconds = self.filter.config().max_predict_dt.as_secs();
+        Micros((f64::from(seconds) * 1e6) as u64)
+    }
+
     fn predict(&mut self, time: Micros, increment: &ImuIncrement) -> Result<(), NavError> {
         let interval = Seconds::from_secs(increment.interval.as_seconds() as f32);
         let propagation = self.filter.predict(ImuSample {

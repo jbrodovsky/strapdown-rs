@@ -10,8 +10,8 @@ mod fusion_nav;
 mod strapdown;
 
 use ::strapdown::{
-    Estimator, FixVelocity, Geodetic, GnssFix, MeasurementKind, MeasurementReport, Micros, NavError, Ned, Outcome,
-    StartState, Vec3,
+    Estimator, FixVelocity, Geodetic, GnssFix, ImuIncrement, MeasurementKind, MeasurementReport, Micros, NavError, Ned,
+    Outcome, StartState, Vec3,
 };
 
 /// The noise settings of a filter, in the same units for all of them.
@@ -57,6 +57,26 @@ pub struct Contender {
 
 /// Every filter that is compared.
 pub const CONTENDERS: [Contender; 3] = [strapdown::CONTENDER, fusion_nav::CONTENDER, ekf2::CONTENDER];
+
+/// `increment`, which ends at `time`, in equal parts of at most `longest`, each with its end.
+///
+/// A filter that is made for fast samples takes a long one for lost data, or cuts its interval short.
+/// In a log it is a measurement of all its interval: a hole in the data has an event of its own.
+fn parts(time: Micros, increment: &ImuIncrement, longest: Micros) -> impl Iterator<Item = (Micros, ImuIncrement)> {
+    let interval = increment.interval;
+    let count = interval.0.div_ceil(longest.0).max(1);
+    let share = 1.0 / count as f64;
+    let end = move |part: u64| interval.0 * part / count;
+    let (angle, velocity) = (increment.angle * share, increment.velocity * share);
+    (0..count).map(move |part| {
+        let increment = ImuIncrement {
+            angle,
+            velocity,
+            interval: Micros(end(part + 1) - end(part)),
+        };
+        (Micros(time.0.saturating_sub(interval.0 - end(part + 1))), increment)
+    })
+}
 
 /// The position of a fix, as receivers give it.
 struct FixPosition {
