@@ -38,8 +38,9 @@
 //! - Its position lags behind when the vehicle goes north or south. The crate's copy of PX4 calculates the
 //!   radius of the Earth along a meridian with a wrong power (`LatLonAlt::computeRadiiOfCurvature`), 0.25 %
 //!   too large at a latitude of 38 degrees, 0.34 % at 45 and 0.5 % at 60. At 25 m/s due north it trails by
-//!   0.5 to 0.8 m, which adds up to 0.2 m to the median error with a fix every 5 s. PX4 corrected this on
-//!   2026-10-14 (pull request 29171 of PX4-Autopilot). The crate, at 0.2.0, does not have that yet.
+//!   0.5 to 0.8 m, which adds up to 0.2 m to the median error with a fix every 5 s. Without fixes it goes on
+//!   growing: see [`RIVALS`](crate::comparison::RIVALS) for what that does to the comparison. PX4 corrected
+//!   this on 2026-10-14 (pull request 29171 of PX4-Autopilot). The crate, at 0.2.0, does not have that yet.
 //!
 //! What it does by itself stays on: its gates, its resets, its yaw estimator and its use of gravity
 //! while it has no position.

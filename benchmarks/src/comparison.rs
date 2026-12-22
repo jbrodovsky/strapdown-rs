@@ -162,8 +162,21 @@ pub struct Rival {
     /// Its places among [`CONTENDERS`](crate::contenders::CONTENDERS). The one with the lowest median error over
     /// the drives of a [`Field`] stands for it there, and of equals the one that failed on fewer of them.
     pub entries: &'static [usize],
-    /// A lead of less than this many centimetres in the median over the drives is no lead, for either side.
-    pub margin_cm: u32,
+    /// By how many centimetres, under each of the [`SCHEDULES`], strapdown's median over the drives has to be
+    /// lower than the rival's for strapdown to have the better errors. With 0 only the number of drives counts.
+    pub margins_cm: [u32; 2],
+}
+
+impl Rival {
+    /// The margin under `schedule`, in metres.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `schedule` is not one of the [`SCHEDULES`], which would be a mistake in this program.
+    pub fn margin(&self, schedule: &Schedule) -> f64 {
+        let number = SCHEDULES.iter().position(|one| one == schedule);
+        f64::from(self.margins_cm[number.expect("every field has one of the two schedules")]) / 100.0
+    }
 }
 
 /// The place of strapdown among [`CONTENDERS`](crate::contenders::CONTENDERS).
@@ -171,18 +184,25 @@ pub const STRAPDOWN: usize = 0;
 
 /// The filters that strapdown is measured against.
 ///
-/// The `ekf2` crate has a copy of PX4 with an error in the radius of the Earth that PX4 has since corrected.
-/// It adds up to 0.2 m to the median error with a fix every 5 s, so a smaller lead over EKF2 says nothing.
+/// Only a lead of strapdown over EKF2 needs a margin. The `ekf2` crate has a copy of PX4 with an error in the
+/// radius of the Earth along a meridian, which PX4 has since corrected. It makes EKF2 worse, so it can be why
+/// strapdown leads by a little, and never why EKF2 leads.
+///
+/// - **0.2 m with a fix every 5 s:** the most that it adds to EKF2's median error there (see the documentation
+///   of that contender).
+/// - **2 m with outages:** without fixes the error grows with the way along the meridian. It is e^2 sin^2(latitude)
+///   of that, which is 0.28 % at a latitude of 40 degrees. In the middle of an outage, after 30 s at 25 m/s due
+///   north or south, it is 2.1 m.
 pub const RIVALS: [Rival; 2] = [
     Rival {
         name: "fusion-nav",
         entries: &[1],
-        margin_cm: 0,
+        margins_cm: [0, 0],
     },
     Rival {
         name: "EKF2",
         entries: &[2, 3],
-        margin_cm: 20,
+        margins_cm: [20, 200],
     },
 ];
 
@@ -193,7 +213,7 @@ pub enum Better {
     Strapdown,
     /// The rival did.
     Rival,
-    /// Neither did on most drives, or the lead is too small to count.
+    /// Neither did on most drives, or strapdown did, but without the [`Rival::margins_cm`] that it needs.
     Neither,
 }
 
@@ -239,7 +259,8 @@ pub struct Duel {
     pub medians: [f64; 2],
     /// Who had the lower median error on how many of the drives.
     pub lower_error: Count,
-    /// Who did better by its errors.
+    /// Who did better by its errors: whoever had the lower one on most drives. strapdown also needs the rival's
+    /// margin between the medians.
     pub by_error: Better,
     /// Whose NIS was closer to 1 on how many of the drives.
     pub closer_nis: Count,
@@ -305,16 +326,16 @@ impl Field {
         let drives = self.drives.len();
         let lower_error = self.lower_error(entry);
         let closer_nis = Count::of(&self.nis_errors(STRAPDOWN), &self.nis_errors(entry));
-        let is_tie = (medians[0] - medians[1]).abs() < f64::from(rival.margin_cm) / 100.0;
+        let margin = rival.margin(&self.schedule);
+        let is_too_close = margin > 0.0 && medians[1] - medians[0] < margin;
         Duel {
             entry,
             drives,
             medians,
             lower_error,
-            by_error: if is_tie {
-                Better::Neither
-            } else {
-                lower_error.on_most_of(drives)
+            by_error: match lower_error.on_most_of(drives) {
+                Better::Strapdown if is_too_close => Better::Neither,
+                better => better,
             },
             closer_nis,
             by_nis: closer_nis.on_most_of(drives),
@@ -386,6 +407,30 @@ mod tests {
         }
     }
 
+    /// A rival of whom any lead counts, for both sides.
+    const RIVAL: Rival = Rival {
+        name: "it",
+        entries: &[1],
+        margins_cm: [0, 0],
+    };
+
+    /// The two values of the margin over EKF2 were fixed before any recording to score was opened for this
+    /// comparison. A change here is a change of the rules.
+    #[test]
+    fn only_a_lead_over_ekf2_has_to_be_of_some_size() {
+        let [fusion_nav, ekf2] = RIVALS;
+        assert_eq!(
+            (fusion_nav.name, fusion_nav.entries, fusion_nav.margins_cm),
+            ("fusion-nav", [1].as_slice(), [0, 0])
+        );
+        assert_eq!(
+            (ekf2.name, ekf2.entries, ekf2.margins_cm),
+            ("EKF2", [2, 3].as_slice(), [20, 200])
+        );
+        assert_eq!(SCHEDULES.map(|schedule| ekf2.margin(&schedule)), [0.2, 2.0]);
+        assert_eq!(SCHEDULES.map(|schedule| fusion_nav.margin(&schedule)), [0.0, 0.0]);
+    }
+
     #[test]
     fn the_rivals_are_every_contender_but_strapdown() {
         assert_eq!(CONTENDERS[STRAPDOWN].name, "strapdown");
@@ -434,11 +479,7 @@ mod tests {
     fn a_failure_of_strapdown_counts_too() {
         let field = field(&[&[None, None, Some(1.0)], &[Some(9.0), None, Some(2.0)]]);
         assert_eq!(field.lower_error(1), Count { strapdown: 1, rival: 1 });
-        let duel = field.duel(&Rival {
-            name: "it",
-            entries: &[1],
-            margin_cm: 0,
-        });
+        let duel = field.duel(&RIVAL);
         assert_eq!(duel.by_error, Better::Neither);
         assert_eq!(duel.closer_nis, Count { strapdown: 0, rival: 1 });
     }
@@ -448,9 +489,8 @@ mod tests {
         let (first, second) = ([Some(5.0), Some(6.0), Some(1.0)], [Some(4.0), Some(4.5), Some(9.0)]);
         let ours = [Some(3.0), Some(3.0), Some(3.0)];
         let rival = Rival {
-            name: "it",
             entries: &[1, 2],
-            margin_cm: 0,
+            ..RIVAL
         };
         assert_eq!(field(&[&ours, &first, &second]).duel(&rival).entry, 2);
         assert_eq!(field(&[&ours, &second, &first]).duel(&rival).entry, 1);
@@ -462,9 +502,8 @@ mod tests {
         let ours = [Some(3.0); 4];
         let (three, all) = ([None, None, None, Some(9.0)], [None; 4]);
         let rival = Rival {
-            name: "it",
             entries: &[1, 2],
-            margin_cm: 0,
+            ..RIVAL
         };
         assert_eq!(field(&[&ours, &all, &three]).duel(&rival).entry, 2);
         assert_eq!(field(&[&ours, &three, &all]).duel(&rival).entry, 1);
@@ -501,24 +540,88 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_small_lead_over_ekf2_is_a_tie_for_both_sides() {
-        let by_error = |ours: f64, theirs: f64, margin_cm| {
-            let field = field(&[&[Some(ours); 3], &[Some(theirs); 3]]);
-            field
-                .duel(&Rival {
-                    name: "it",
-                    entries: &[1],
-                    margin_cm,
-                })
-                .by_error
+    /// Who had the better errors under this one of the [`SCHEDULES`], by the median error on each drive. An
+    /// infinite one is a failure.
+    fn better_errors(rival: Rival, schedule: usize, ours: [f64; 3], theirs: [f64; 3]) -> Better {
+        let ran = |error: f64| error.is_finite().then_some(error);
+        let field = Field {
+            schedule: SCHEDULES[schedule],
+            ..field(&[&ours.map(ran), &theirs.map(ran)])
         };
-        assert_eq!(by_error(1.0, 1.19, 20), Better::Neither);
-        assert_eq!(by_error(1.19, 1.0, 20), Better::Neither);
-        assert_eq!(by_error(1.0, 1.21, 20), Better::Strapdown);
-        assert_eq!(by_error(1.21, 1.0, 20), Better::Rival);
-        assert_eq!(by_error(1.0, 1.01, 0), Better::Strapdown);
-        assert_eq!(by_error(1.0, 1.0, 0), Better::Neither);
+        field.duel(&rival).by_error
+    }
+
+    /// EKF2's margins, with one entry.
+    fn like_ekf2() -> Rival {
+        Rival {
+            margins_cm: RIVALS[1].margins_cm,
+            ..RIVAL
+        }
+    }
+
+    #[test]
+    fn strapdown_needs_a_lead_of_the_margin_over_ekf2() {
+        for (schedule, theirs, expected) in [
+            (0, 10.19, Better::Neither),
+            (0, 10.21, Better::Strapdown),
+            (1, 10.21, Better::Neither),
+            (1, 11.99, Better::Neither),
+            (1, 12.0, Better::Strapdown),
+        ] {
+            let better = better_errors(like_ekf2(), schedule, [10.0; 3], [theirs; 3]);
+            assert_eq!(better, expected, "{schedule}: {theirs}");
+        }
+    }
+
+    /// The error in the copy of PX4 makes EKF2 worse, so it can't be why EKF2 leads.
+    #[test]
+    fn any_lead_of_ekf2_counts() {
+        for schedule in [0, 1] {
+            let better = better_errors(like_ekf2(), schedule, [10.01; 3], [10.0; 3]);
+            assert_eq!(better, Better::Rival, "{schedule}");
+        }
+    }
+
+    /// Each has the lower error on two of the three drives, and the higher median over them.
+    #[test]
+    fn the_medians_over_the_drives_matter_only_where_strapdown_leads_ekf2() {
+        let (mostly_lower, mostly_higher) = ([1.0, 5.0, 9.0], [2.0, 6.0, 3.0]);
+        for schedule in [0, 1] {
+            let better = |rival, ours, theirs| better_errors(rival, schedule, ours, theirs);
+            assert_eq!(better(like_ekf2(), mostly_lower, mostly_higher), Better::Neither);
+            assert_eq!(better(like_ekf2(), mostly_higher, mostly_lower), Better::Rival);
+            assert_eq!(better(RIVAL, mostly_lower, mostly_higher), Better::Strapdown);
+            assert_eq!(better(RIVAL, mostly_higher, mostly_lower), Better::Rival);
+        }
+    }
+
+    #[test]
+    fn a_rival_that_mostly_fails_is_behind_by_more_than_any_margin() {
+        let (runs, lost) = ([10.0; 3], [10.0, f64::INFINITY, f64::INFINITY]);
+        for schedule in [0, 1] {
+            let better = |ours, theirs| better_errors(like_ekf2(), schedule, ours, theirs);
+            assert_eq!(better(runs, lost), Better::Strapdown);
+            assert_eq!(better(lost, runs), Better::Rival);
+            assert_eq!(better(lost, lost), Better::Neither);
+        }
+    }
+
+    /// strapdown did better on 2 of the 3 drives on which one of them did, which is not most of the 5.
+    #[test]
+    fn a_majority_is_one_of_all_drives() {
+        // Each number is both the error and the NIS.
+        let outcomes = |numbers: [f64; 4]| {
+            let ran = numbers.into_iter().map(|number| scored(number, number));
+            ran.chain([failed()]).collect()
+        };
+        let field = Field {
+            outcomes: vec![outcomes([1.0, 1.0, 3.0, 2.0]), outcomes([2.0; 4])],
+            ..field(&[&[None; 5]])
+        };
+        let duel = field.duel(&RIVAL);
+        let two_to_one = Count { strapdown: 2, rival: 1 };
+        assert_eq!((duel.lower_error, duel.by_error), (two_to_one, Better::Neither));
+        assert_eq!((duel.closer_nis, duel.by_nis), (two_to_one, Better::Neither));
     }
 
     /// Lower on most drives, not by the median over them.
@@ -528,15 +631,10 @@ mod tests {
             &[Some(1.0), Some(1.0), Some(9.0), Some(9.0)],
             &[Some(2.0), Some(2.0), Some(8.0), Some(8.0)],
         ]);
-        let rival = Rival {
-            name: "it",
-            entries: &[1],
-            margin_cm: 0,
-        };
-        assert_eq!(field.duel(&rival).by_error, Better::Neither);
+        assert_eq!(field.duel(&RIVAL).by_error, Better::Neither);
         let mut field = field;
         field.outcomes[0][2] = scored(7.0, 1.0);
-        let duel = field.duel(&rival);
+        let duel = field.duel(&RIVAL);
         assert_eq!(
             (duel.by_error, duel.lower_error),
             (Better::Strapdown, Count { strapdown: 3, rival: 1 })
@@ -552,11 +650,7 @@ mod tests {
             field.outcomes[0][drive] = scored(1.0, ours);
             field.outcomes[1][drive] = scored(1.0, theirs);
         }
-        let duel = field.duel(&Rival {
-            name: "it",
-            entries: &[1],
-            margin_cm: 0,
-        });
+        let duel = field.duel(&RIVAL);
         assert_eq!(
             (duel.closer_nis, duel.by_nis),
             (Count { strapdown: 2, rival: 2 }, Better::Neither)

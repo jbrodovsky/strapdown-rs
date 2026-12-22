@@ -186,7 +186,6 @@ impl Results<'_> {
             .fields
             .iter()
             .flat_map(|field| RIVALS.iter().map(move |rival| row(field, rival)));
-        let margin = RIVALS.iter().map(|rival| rival.margin_cm).max().unwrap_or(0);
         format!(
             "### Against each rival\n\n\
              The two columns in metres are medians over the recordings of the median horizontal error at the \
@@ -194,14 +193,13 @@ impl Results<'_> {
              One of them has the better errors if its median error is lower on more than half of the recordings, and \
              the better NIS if that is closer to 1 on more than half, by its ratio to 1. It beat the other if it has \
              both. A filter that failed on a recording did worse there.\n\n\
-             EKF2 ran in two ways. The one with the lower median over the recordings stands for it in each row. A \
-             difference of less than {:.1} m to EKF2 is a tie, whoever leads: a known error in the copy of PX4 that \
-             was used can add that much. The NIS is judged for the tuned noise only, because without tuning it says \
-             more about the accuracies that a phone states than about a filter.\n\n\
+             EKF2 ran in two ways. The one with the lower median over the recordings stands for it in each row. {}\n\n\
+             The NIS is judged for the tuned noise only, because without tuning it says more about the accuracies \
+             that a phone states than about a filter.\n\n\
              Two filters that are equally good still differ in these counts. For one of them to do better on so many \
              recordings by chance in less than 5 % of cases (a two-sided sign test), it takes {}. The verdict does \
              not ask for that many.\n\n{}",
-            f64::from(margin) / 100.0,
+            margin_over_ekf2(),
             self.rare_counts(),
             table(3..5, &headings, rows)
         )
@@ -547,6 +545,21 @@ impl Results<'_> {
             table(2.., &headings, self.split.recordings.iter().map(row))
         )
     }
+}
+
+/// What strapdown needs to have better errors than EKF2, and why.
+fn margin_over_ekf2() -> String {
+    let [_, ekf2] = RIVALS;
+    let margins = SCHEDULES.map(|schedule| (three_digits(ekf2.margin(&schedule)), schedule.name));
+    let [every_5_s, outages] = margins.map(|(margin, schedule)| format!("{margin} m ({schedule})"));
+    format!(
+        "For strapdown to have better errors than EKF2, more than half of the recordings are not enough: its median \
+         over the recordings must also be lower than EKF2's by at least {every_5_s} or {outages}. Otherwise it is a \
+         tie. EKF2 needs no such lead. The reason is a known error in the radius of the Earth in the copy of PX4 that \
+         was used, which PX4 has since corrected. At 25 m/s due north or south it makes EKF2 worse by about that much. \
+         So it can explain a small lead of strapdown, but never one of EKF2. This rule was fixed before any recording \
+         to score was opened for this comparison, and it can only cost strapdown a win."
+    )
 }
 
 /// `lines` below an empty one, or nothing if there are none.
@@ -964,6 +977,39 @@ mod tests {
         );
         let outages = ["120 s with fixes, 60 s without", "tuned", "fusion-nav"];
         assert_eq!(cells(&duels, &outages, ["Lower median error"]), ["21 to 0 of 21"]);
+    }
+
+    /// 1.5 m is more than strapdown needs over EKF2 with a fix every 5 s, and less than it needs with outages.
+    #[test]
+    fn only_strapdown_needs_a_margin_over_ekf2_and_a_larger_one_with_outages() {
+        let better = |medians| {
+            let tables = Scene { medians, ..SCENE }.tables();
+            let duels = table_after(&tables, &["### Against each rival"]);
+            let of = |schedule: Schedule, rival| cells(&duels, &[schedule.name, "tuned", rival], ["Better errors"])[0];
+            SCHEDULES.map(|schedule| [of(schedule, "fusion-nav"), of(schedule, "EKF2")].map(str::to_owned))
+        };
+        assert_eq!(
+            better([1.0, 1.1, 2.5, 9.0]),
+            [["strapdown", "strapdown"], ["strapdown", "tie"]]
+        );
+        assert_eq!(better([1.0, 1.1, 3.0, 9.0]), [["strapdown", "strapdown"]; 2]);
+        assert_eq!(better([1.0, 0.9, 0.9, 9.0]), [["rival", "rival"]; 2]);
+    }
+
+    #[test]
+    fn the_page_says_by_how_much_strapdown_has_to_lead_ekf2() {
+        says(
+            &SCENE.tables(),
+            "Against each rival",
+            &[
+                "its median over the recordings must also be lower than EKF2's by at least 0.2 m (a fix every 5 s) \
+                 or 2 m (120 s with fixes, 60 s without)",
+                "Otherwise it is a tie. EKF2 needs no such lead",
+                "it can explain a small lead of strapdown, but never one of EKF2",
+                "fixed before any recording to score was opened for this comparison",
+                "can only cost strapdown a win",
+            ],
+        );
     }
 
     #[test]
