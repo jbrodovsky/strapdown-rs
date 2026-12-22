@@ -1,0 +1,87 @@
+//! What an estimator is, and what it gives out.
+
+use nalgebra::Matrix3;
+
+use crate::{Body, Ecef, Micros, NavError, Rot, SensorEvent, Vec3};
+
+/// Turns sensor events into a navigation solution.
+///
+/// [`Ins`](crate::Ins) is the implementation in this library, and has an example.
+pub trait Estimator {
+    /// Takes in one event. Events are handled in the order in which they are given.
+    ///
+    /// `report` is called once for each measurement when the estimator has finished with it. That
+    /// can be during the call for a later event.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`NavError`] if the event cannot be used, or if a filter step that it called for
+    /// failed.
+    fn handle(&mut self, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError>;
+
+    /// The newest navigation solution.
+    fn solution(&self) -> NavSolution;
+}
+
+/// What became of one measurement.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeasurementReport {
+    /// When the measurement was valid.
+    pub measured_at: Micros,
+    /// What was measured.
+    pub kind: MeasurementKind,
+    /// The normalised innovation squared, or `None` if the measurement never reached the filter or
+    /// the filter failed on it.
+    pub nis: Option<f64>,
+    /// How many numbers the measurement has, which is the mean of the NIS in a consistent filter.
+    pub degrees_of_freedom: u8,
+    /// What was done with the measurement.
+    pub outcome: Outcome,
+}
+
+/// The kinds of measurement that a filter fuses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MeasurementKind {
+    /// The position of a GNSS fix.
+    GnssPosition,
+    /// The velocity of a GNSS fix.
+    GnssVelocity,
+}
+
+/// What an [`Estimator`] did with a measurement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// It was fused.
+    Accepted,
+    /// It was fused although it looked wrong, because too many before it had been rejected.
+    Forced,
+    /// It was not fused, because it looked wrong.
+    Rejected,
+    /// It was not fused for another reason: it came too late, it was dropped to make room for
+    /// newer ones, or the filter failed on it.
+    Unused,
+}
+
+/// Position, velocity, attitude and sensor biases at one time, with their uncertainty.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NavSolution {
+    /// The time that the solution is for.
+    pub time: Micros,
+    /// Position, in metres.
+    pub position: Vec3<Ecef>,
+    /// Velocity relative to the Earth, in m/s.
+    pub velocity: Vec3<Ecef>,
+    /// The rotation from the body axes to the Earth-fixed axes.
+    pub attitude: Rot<Body, Ecef>,
+    /// Accelerometer bias, in m/s^2: what the sensor reads above the truth.
+    pub accel_bias: Vec3<Body>,
+    /// Gyroscope bias, in rad/s: what the sensor reads above the truth.
+    pub gyro_bias: Vec3<Body>,
+    /// The covariance of the position, in m^2, along north, east and down.
+    pub position_covariance: Matrix3<f64>,
+    /// The covariance of the velocity, in (m/s)^2, along north, east and down.
+    pub velocity_covariance: Matrix3<f64>,
+    /// The covariance of the attitude error, in rad^2, about the north, east and down axes: tilt
+    /// about the first two and heading about the third.
+    pub attitude_covariance: Matrix3<f64>,
+}
