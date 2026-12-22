@@ -22,15 +22,18 @@ const COLUMNS: usize = IMU_COLUMNS.len() + ORIENTATION_COLUMNS.len() + FIX_COLUM
 /// stand for the same orientation: a fraction `f` of samples with the other sign leaves a length of
 /// about `|1 - 2f|`, and a direction that is off by about `f / (1 - 2f)` times half the turn within the
 /// row. At 0.5, where `f` is 1/4, that is a quarter of the turn.
-const SHORTEST_QUATERNION: f64 = 0.5;
+pub(super) const SHORTEST_QUATERNION: f64 = 0.5;
+/// The longest time that a fix can be from its row's stamp, in seconds. A longer one is a mistake,
+/// such as an offset in milliseconds.
+pub(super) const LONGEST_FIX_OFFSET: f64 = 10.0;
 /// A spacing over this many times the median one is a hole.
 const HOLE: i64 = 3;
 
 /// Which end of its interval a row's stamp is at.
 ///
 /// Each row of a table holds averages over an interval, and the table does not say which. The files
-/// that came with v1 are stamped at the start. Files that the `memsnav` package made since
-/// 2026-12-22 are stamped at the end.
+/// that came with v1 are stamped at the start, and so are those that the `memsnav` package made before
+/// 2026-12-22. Files that it made since are stamped at the end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stamps {
     /// A row covers from its stamp to the next row's.
@@ -44,7 +47,8 @@ pub enum Stamps {
 pub struct TableOptions {
     /// Which end of its interval each row's stamp is at.
     pub stamps: Stamps,
-    /// How long after its row's stamp each fix was measured, in seconds. It may be negative.
+    /// How long after its row's stamp each fix was measured, in seconds. It may be negative, and at
+    /// most 10 either way.
     pub fix_offset: f64,
 }
 
@@ -114,13 +118,15 @@ struct Interval {
 /// A row has no orientation if a cell of its quaternion is blank or not finite, or if the quaternion
 /// is shorter than 0.5. That is no error: its IMU data and fix are used as those of any row. Only the
 /// start of a run and the check of the force's sign need an orientation, and they take it from the rows
-/// that have one.
+/// that have one. A run starts with that of the nearest such row, if the row's middle is within 1 s of
+/// the start; if none is, the run starts at a later fix. So a table whose rows are more than 2 s apart
+/// cannot start a run.
 ///
 /// Nothing is written to `out` if the file cannot be read.
 ///
 /// # Errors
 ///
-/// Returns an [`ImportError`] that names the file if the fix offset is not finite, if the file cannot
+/// Returns an [`ImportError`] that names the file if the fix offset is not within 10 s, if the file cannot
 /// be read, lacks a column or has fewer than two rows, if a cell of the time, the gyroscope or the
 /// accelerometer cannot be read, if no row has an orientation, if the force at the start is not about
 /// that of gravity, if no fix can start a run, or if the log cannot be written.
@@ -201,9 +207,11 @@ pub fn table(csv: &Path, options: TableOptions, out: &mut LogWriter) -> Result<I
 
 /// The fix offset of `seconds`, to the nearest microsecond.
 fn offset_in_microseconds(path: &Path, seconds: f64) -> Result<i64, ImportError> {
+    // Not true of a NaN.
+    let within = seconds.abs() <= LONGEST_FIX_OFFSET;
     let size = Micros::from_seconds(seconds.abs()).and_then(|size| i64::try_from(size.0).ok());
     let offset = size.map(|size| if seconds < 0.0 { size.saturating_neg() } else { size });
-    offset.ok_or_else(|| ImportError::FixOffset {
+    offset.filter(|_| within).ok_or_else(|| ImportError::FixOffset {
         path: path.to_owned(),
         seconds,
     })
@@ -218,7 +226,11 @@ fn read_rows(path: &Path) -> Result<(Vec<TableRow>, usize), ImportError> {
     }
     let mut table: Vec<TableRow> = Vec::new();
     let mut skipped: usize = 0;
-    for row in rows::<Timestamp, COLUMNS>(path, columns)? {
+    let with_hint = |error| match error {
+        ImportError::MissingColumn { path, column } => ImportError::MissingTableColumn { path, column },
+        other => other,
+    };
+    for row in rows::<Timestamp, COLUMNS>(path, columns).map_err(with_hint)? {
         let row = table_row(path, &row?)?;
         if table.last().is_none_or(|last| last.stamp < row.stamp) {
             table.push(row);
