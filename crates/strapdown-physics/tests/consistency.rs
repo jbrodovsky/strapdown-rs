@@ -18,9 +18,9 @@ use std::thread;
 use rand_chacha::ChaCha12Rng;
 use rand_core::SeedableRng;
 use rand_distr::{Distribution, StandardNormal};
+use strapdown::estimate::consistency::{self, chi_squared_bounds};
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::{Ekf, Ukf};
-use strapdown::estimate::manifold::Manifold;
 use strapdown::nalgebra::{self, RealField, SMatrix, UnitQuaternion, Vector3};
 use strapdown::{
     Estimator, Geodetic, Ins, InsConfig, InsFilter, InsNoise, MeasurementKind, MeasurementReport, Micros, NavState15,
@@ -28,9 +28,7 @@ use strapdown::{
 };
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
 
-const RUNS: u64 = 100;
-/// The 95% chi-squared band for the mean of 100 runs of 15 states.
-const NEES_BAND: (f64, f64) = (13.946, 16.092);
+const RUNS: u32 = 100;
 /// Three degrees of freedom, about 12,000 fixes.
 const NIS_POSITION: core::ops::Range<f64> = 2.85..3.15;
 /// A velocity has three degrees of freedom too.
@@ -136,9 +134,8 @@ where
     T: RealField + Copy,
     F: InsFilter<T, 0, 15>,
 {
-    let error = truth.boxminus(&ins.state().cast());
     let covariance = ins.covariance().map(nalgebra::convert_unchecked::<T, f64>);
-    error.dot(&covariance.cholesky().unwrap().solve(&error))
+    consistency::nees(&ins.state().cast(), &covariance, truth).unwrap()
 }
 
 /// What the filter is given for `event` when the IMU data have `gap`. The events inside the gap
@@ -215,7 +212,13 @@ fn every_seed(run: impl Fn(u64) -> Run + Sync) -> Vec<Run> {
         // Every worker is started before the first is waited for.
         let mut workers = Vec::new();
         for first in 0..threads {
-            workers.push(scope.spawn(move || (0..RUNS).skip(first).step_by(threads).map(run).collect::<Vec<_>>()));
+            workers.push(scope.spawn(move || {
+                (0..u64::from(RUNS))
+                    .skip(first)
+                    .step_by(threads)
+                    .map(run)
+                    .collect::<Vec<_>>()
+            }));
         }
         workers.into_iter().flat_map(|worker| worker.join().unwrap()).collect()
     })
@@ -266,8 +269,13 @@ fn ukf<T: RealField + Copy>(mean: NavState15<T>, covariance: SMatrix<T, 15, 15>)
     Ukf::new(mean, Dense::new(covariance).unwrap()).unwrap()
 }
 
+/// Where the mean NEES of all the runs lies with a probability of 95%, if the filter is consistent.
+fn nees_band() -> (f64, f64) {
+    chi_squared_bounds(RUNS, 15, 0.95).unwrap()
+}
+
 fn assert_consistent(means: &Means) {
-    let (low, high) = NEES_BAND;
+    let (low, high) = nees_band();
     assert!(
         (low..=high).contains(&means.nees)
             && NIS_POSITION.contains(&means.position_nis)
@@ -298,8 +306,9 @@ fn ekf_after_gaps_at_every_phase_of_the_weave() {
     assert_consistent(&means);
     // Below the band is fine here: the filter is then cautious, because coasting adds more noise
     // than the motion needs.
+    let (_, high) = nees_band();
     assert!(
-        means.nees_after_gap.len() == AFTER_GAP.len() && means.nees_after_gap.iter().all(|nees| *nees <= NEES_BAND.1),
+        means.nees_after_gap.len() == AFTER_GAP.len() && means.nees_after_gap.iter().all(|nees| *nees <= high),
         "{means:?}"
     );
 }
