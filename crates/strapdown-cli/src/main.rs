@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use strapdown_cli::config::ReplayConfig;
-use strapdown_cli::import::{self, ImportError, ImportSummary, Stamps, TableOptions};
+use strapdown_cli::import::{self, ImportError, ImportSummary, SensorLoggerOptions, Stamps, TableOptions};
 use strapdown_cli::replay::{run, summary_table};
 
 /// Inertial navigation from recorded IMU and GNSS data.
@@ -53,8 +53,8 @@ struct ImportArguments {
     /// stamped at the end.
     #[arg(long, value_enum, required_if_eq("from", "table"))]
     stamps: Option<RowStamps>,
-    /// For table only: how long after its row's stamp each fix was measured, at most 10 either way
-    /// [default: 0].
+    /// How long after its stamp each fix was measured (in a table, its row's stamp), at most 10
+    /// either way. Negative if it was measured before its stamp [default: 0].
     #[arg(long, value_name = "SECONDS", allow_negative_numbers = true)]
     fix_offset: Option<f64>,
 }
@@ -95,15 +95,17 @@ fn refuse(kind: ErrorKind, message: &str) -> ! {
 fn import_recording(arguments: &ImportArguments) -> Result<ImportSummary, ImportError> {
     let recording = &arguments.recording;
     let output = &arguments.output;
+    let fix_offset = arguments.fix_offset.unwrap_or(0.0);
     match arguments.from {
         Origin::SensorLogger => {
-            if arguments.stamps.is_some() || arguments.fix_offset.is_some() {
+            if arguments.stamps.is_some() {
                 refuse(
                     ErrorKind::ArgumentConflict,
-                    "--stamps and --fix-offset are for --from table, not for --from sensor-logger",
+                    "--stamps is for --from table, not for --from sensor-logger",
                 );
             }
-            import::to_file(recording, output, |out| import::sensor_logger(recording, out))
+            let options = SensorLoggerOptions { fix_offset };
+            import::to_file(recording, output, |out| import::sensor_logger(recording, options, out))
         }
         Origin::Table => {
             // Clap has made sure that it is there.
@@ -112,7 +114,7 @@ fn import_recording(arguments: &ImportArguments) -> Result<ImportSummary, Import
             };
             let options = TableOptions {
                 stamps: stamps.into(),
-                fix_offset: arguments.fix_offset.unwrap_or(0.0),
+                fix_offset,
             };
             import::to_file(recording, output, |out| import::table(recording, options, out))
         }
