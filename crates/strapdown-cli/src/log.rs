@@ -33,6 +33,9 @@
 //! chunk, and only the CRC of all the data shows it, at the end of the data. **So the error can come
 //! after items from both sides of a hole have been given out. Trust what a log gave only once it has
 //! been read to its end without an error.**
+//!
+//! The same goes for a file that goes on after the end of its log, such as two logs joined into one.
+//! That is an error too, after the items of the first.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -178,6 +181,12 @@ pub enum LogError {
     /// The record that ends the data, with the CRC of all of it, is missing or is not one.
     #[error("{}: damaged: the data does not end with its CRC", path.display())]
     DataEnd {
+        /// The log.
+        path: PathBuf,
+    },
+    /// The file goes on after the end of the log, for example with a second one.
+    #[error("{}: there are more bytes after the end of the log, such as a second log: replay each by itself", path.display())]
+    BytesAfterEnd {
         /// The log.
         path: PathBuf,
     },
@@ -482,6 +491,8 @@ impl LogReader {
             .with_prevalidate_chunk_crcs(true)
             // Without this, `mcap` passes over a chunk whose opcode is damaged, without an error.
             .with_validate_data_section_crc(true)
+            // Of two logs joined into one file, it would read only the first.
+            .with_check_finishes_after_end_magic(true)
             .with_record_length_limit(LONGEST_RECORD);
         let mut reader = Self {
             path: path.to_owned(),
@@ -563,6 +574,9 @@ impl LogReader {
                 // The summary only looks damaged: without the end of the data, `mcap` takes its CRC
                 // over the data too.
                 McapError::BadSummaryCrc { .. } if !self.data_ended => LogError::DataEnd {
+                    path: self.path.clone(),
+                },
+                McapError::BytesAfterEndMagic => LogError::BytesAfterEnd {
                     path: self.path.clone(),
                 },
                 cause => damaged(&self.path, cause),

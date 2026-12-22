@@ -370,6 +370,27 @@ fn a_single_estimator_section_is_answered_with_what_to_write() {
     }
 }
 
+/// Two logs joined into one file must not pass for the first.
+#[test]
+fn a_log_with_another_behind_it_leaves_no_output() {
+    let folder = empty_folder("joined_logs");
+    let log = folder.join("joined.mcap");
+    write_log(&log, &items(&drive(5)));
+    let one = fs::read(&log).unwrap();
+    fs::write(&log, [one.clone(), one].concat()).unwrap();
+    let output = folder.join("out");
+    for error in [
+        run(&config(&log, &output, &[ekf()])).unwrap_err(),
+        score_withheld(&ekf(), &log, Withhold::None).unwrap_err(),
+    ] {
+        assert!(
+            text(&error).contains("joined.mcap") && text(&error).contains("after the end"),
+            "{error}"
+        );
+    }
+    assert_eq!(names(&output), [""; 0]);
+}
+
 #[test]
 fn output_never_overwrites_the_input() {
     let folder = empty_folder("overwrite");
