@@ -8,8 +8,9 @@ Stage 1 is planned in [docs/superpowers/plans](docs/superpowers/plans/).
 
 - `crates/`: the Rust workspace. So far `crates/strapdown/` (time, frames, Earth model, IMU
   corrections, mechanization, process models, GNSS measurement models, sensor events, the INS,
-  errors) and `crates/strapdown-physics/` (exactly known motion and ideal IMU increments, with the
-  tests that check the mechanization against them).
+  errors) and `crates/strapdown-physics/` (exactly known motion, ideal IMU increments and
+  simulated IMU and GNSS, with the tests that check the mechanization and the filter against
+  them).
 - `docs/`: the design and plans. `papers/`: paper sources; their scripts need code on `main`.
 - `attic/`: v1 as it was, to refer back to. Nothing builds, tests or publishes it.
 

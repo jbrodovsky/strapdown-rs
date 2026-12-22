@@ -29,10 +29,11 @@ Two crates, both `no_std`. [`strapdown`](crates/strapdown/) has:
 - the error type (`NavError`).
 
 [`strapdown-physics`](crates/strapdown-physics/) makes motion that is known exactly, with the IMU
-increments a perfect sensor would report along it. The mechanization is tested against it.
+increments a perfect sensor would report along it, and simulates an IMU and a GNSS receiver with
+errors. The mechanization is tested against the first. With the second, the uncertainty that the EKF
+and UKF state is checked against their real error over many runs.
 
-The filters have not been checked for consistency on simulated or recorded data yet, and there is no
-command-line tool.
+The filters have not been run on recorded data yet, and there is no command-line tool.
 
 ## Building
 
@@ -42,7 +43,7 @@ command.
 ```bash
 git clone --branch v2 https://github.com/jbrodovsky/strapdown-rs
 cd strapdown-rs
-cargo test --workspace
+cargo test --workspace --release
 ```
 
 ## Contributing
