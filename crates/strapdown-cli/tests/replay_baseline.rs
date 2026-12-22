@@ -2,7 +2,8 @@
 //!
 //! The test fails if a number is more than 10% worse than in `fixtures/replay_baseline.json`, and
 //! also if it is more than 25% better: an improvement that nobody records is one that the next change
-//! can undo unnoticed. After a change that is meant to move the numbers, record them with
+//! can undo unnoticed. A normalised innovation squared may not pass from one side of 1 to the other
+//! either. After a change that is meant to move the numbers, record them with
 //!
 //! ```text
 //! UPDATE_REPLAY_BASELINE=1 cargo test --release -p strapdown-cli --test replay_baseline
@@ -65,7 +66,8 @@ enum Rule {
     Same,
     /// The smaller the better.
     Small,
-    /// The closer to 1 the better.
+    /// The closer to 1 the better, on the same side of it: a filter that was too sure of itself and is
+    /// now too cautious has changed, even if it is no further off.
     NearOne,
 }
 
@@ -132,18 +134,23 @@ fn measure() -> Numbers {
 
 /// What is wrong with `measured` against `baseline`, if anything.
 fn judge(rule: Rule, baseline: f64, measured: f64) -> Option<&'static str> {
+    if !(baseline.is_finite() && measured.is_finite()) {
+        return Some("not a finite number");
+    }
     let (ideal, floor) = match rule {
         Rule::Same => return ((measured - baseline).abs() > 0.5).then_some("not the same"),
         Rule::Small => (0.0, 0.0),
         Rule::NearOne => (1.0, NIS_FLOOR),
     };
     let [before, now] = [baseline, measured].map(|value: f64| (value - ideal).abs());
-    if now <= before * (1.0 + WORSE) + floor && now >= before * (1.0 - BETTER) - floor {
+    let crossed = (baseline - ideal) * (measured - ideal) < 0.0;
+    if crossed && now > floor {
+        Some("on the other side of 1")
+    } else if now <= before * (1.0 + WORSE) + floor && now >= before * (1.0 - BETTER) - floor {
         None
     } else if now < before {
         Some("more than 25% better")
     } else {
-        // A NaN too.
         Some("more than 10% worse")
     }
 }
@@ -165,13 +172,23 @@ fn differences(measured: &Numbers, baseline: &BTreeMap<String, f64>) -> Vec<Stri
     differences
 }
 
-/// Writes `measured` to `path`, with four decimals.
-fn record(measured: &Numbers, path: &Path) {
+/// Writes `measured` to `path`, with four decimals. If a number isn't finite, it writes nothing and
+/// returns the names of those that aren't.
+fn record<'a>(measured: &'a Numbers, path: &Path) -> Result<(), Vec<&'a str>> {
+    let not_finite: Vec<_> = measured
+        .iter()
+        .filter(|(_, (_, value))| !value.is_finite())
+        .map(|(name, _)| name.as_str())
+        .collect();
+    if !not_finite.is_empty() {
+        return Err(not_finite);
+    }
     let rounded: BTreeMap<_, _> = measured
         .iter()
         .map(|(name, (_, value))| (name, (value * 1e4).round() / 1e4))
         .collect();
     fs::write(path, serde_json::to_string_pretty(&rounded).unwrap() + "\n").unwrap();
+    Ok(())
 }
 
 #[test]
@@ -183,7 +200,7 @@ fn the_replay_matches_its_baseline() {
     }
     let path = fixture("replay_baseline.json");
     if env::var_os("UPDATE_REPLAY_BASELINE").is_some() {
-        record(&measured, &path);
+        record(&measured, &path).expect("only finite numbers are recorded");
         return;
     }
     let baseline = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
@@ -210,14 +227,36 @@ fn a_number_may_be_a_tenth_worse_and_a_quarter_better() {
         (Rule::NearOne, 2.0, 1.7, false),
         (Rule::NearOne, 0.5, 0.46, true),
         (Rule::NearOne, 0.5, 0.43, false),
-        (Rule::NearOne, 0.5, 1.45, true),
         (Rule::NearOne, 1.0, 0.995, true),
         (Rule::NearOne, 1.0, 1.02, false),
+        // But it may not pass from one side to the other, unless it stays within a hundredth.
+        (Rule::NearOne, 0.5, 1.45, false),
+        (Rule::NearOne, 1.293, 0.721, false),
+        (Rule::NearOne, 1.02, 0.985, false),
+        (Rule::NearOne, 1.005, 0.995, true),
         (Rule::Same, 4292.0, 4292.0, true),
         (Rule::Same, 4292.0, 4291.0, false),
+        (Rule::Same, 4292.0, f64::NAN, false),
+        (Rule::Same, f64::NAN, 4292.0, false),
+        (Rule::Small, f64::INFINITY, 10.0, false),
+        (Rule::NearOne, f64::NAN, 1.0, false),
     ] {
         let verdict = judge(rule, baseline, measured);
         assert_eq!(verdict.is_none(), passes, "{rule:?} {baseline} {measured}: {verdict:?}");
+    }
+}
+
+#[test]
+fn a_number_that_is_not_finite_is_not_recorded() {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("not_finite.json");
+    fs::write(&path, "older").unwrap();
+    for bad in [f64::NAN, f64::INFINITY] {
+        let measured = Numbers::from([
+            ("good".to_owned(), (Rule::Small, 1.0)),
+            ("bad".to_owned(), (Rule::NearOne, bad)),
+        ]);
+        assert_eq!(record(&measured, &path), Err(vec!["bad"]));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "older");
     }
 }
 
