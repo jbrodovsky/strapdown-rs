@@ -48,3 +48,8 @@ pub use process::{Coast, InsNoise};
 pub use start::{StartSigmas, StartState};
 pub use state::{NavState, NavState15, NavState16, mechanize};
 pub use time::Micros;
+
+/// The README, so that its examples are compiled with the documentation tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
