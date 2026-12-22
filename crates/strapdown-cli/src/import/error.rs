@@ -107,11 +107,12 @@ pub enum ImportError {
         path: PathBuf,
         /// How many fixes it has.
         fixes: usize,
-        /// Fixes whose time, latitude, longitude or altitude cannot be used.
+        /// Fixes whose time, latitude, longitude or altitude cannot be used, or whose horizontal
+        /// accuracy is negative, which marks the position as invalid.
         without_position: usize,
         /// Of the others, those with no IMU data around them.
         outside_imu: usize,
-        /// Of the others, those without a speed or without a bearing.
+        /// Of the others, those without a valid speed or without a bearing.
         without_velocity: usize,
         /// Of the others, those without an orientation close enough in time.
         without_orientation: usize,

@@ -9,13 +9,16 @@
 //!   one starts after it.
 //! - **Start:** a run starts from its first fix that has a position, a ground velocity and an
 //!   orientation within 1 s, and that has IMU data around it. It starts at the first IMU stamp at or
-//!   after that fix. IMU data without such a fix are left out.
+//!   after that fix. IMU data without such a fix are left out. The standard deviation of the start's
+//!   position, in every direction, is the larger of the fix's two accuracies.
 //! - **Dropped fixes:** those that no run can use, because they have no position or come before a
 //!   run's start, after its last IMU stamp or inside a hole that ends it.
 //! - **Velocity:** a negative speed or bearing means that the receiver had none.
-//! - **Accuracy:** taken as one standard deviation. A missing one, which can also be written as a
-//!   negative number, counts as 15 m horizontally, 1000 m vertically and 100 m/s. Nothing is taken to
-//!   be better than 1 mm and 0.1 m/s.
+//! - **Accuracy:** taken as one standard deviation. A missing one counts as 15 m horizontally, 1000 m
+//!   vertically and 100 m/s. Nothing is taken to be better than 1 mm and 0.1 m/s.
+//! - **Invalid values:** a negative accuracy says that the value itself is invalid. With a negative
+//!   horizontal accuracy the fix has no position, and with a negative accuracy of the speed it has no
+//!   velocity. A negative vertical accuracy counts as 1000 m.
 //! - **Sign of the force:** if the accelerometer reads gravity upside down at the start, every force
 //!   is negated.
 //! - **Order:** events come in the order in which they became available, the IMU's first when two
@@ -179,8 +182,10 @@ struct FixReport {
 impl FixReport {
     /// The fix, or `None` if it has no usable position.
     fn to_fix(&self) -> Option<GnssFix> {
-        // Neither holds for a NaN.
-        if !(self.latitude.abs() <= 90.0 && self.longitude.abs() <= 180.0) {
+        // Neither of the first two holds for a NaN. A missing accuracy is NaN, and does not make the
+        // position invalid.
+        let on_earth = self.latitude.abs() <= 90.0 && self.longitude.abs() <= 180.0;
+        if !on_earth || self.horizontal_accuracy < 0.0 {
             return None;
         }
         let position = Geodetic::from_degrees(self.latitude, self.longitude, self.height).to_ecef();
@@ -199,6 +204,9 @@ impl FixReport {
         let (Some(speed), Some(bearing)) = (reported(self.speed), reported(self.bearing)) else {
             return FixVelocity::None;
         };
+        if self.speed_accuracy < 0.0 {
+            return FixVelocity::None;
+        }
         let (east, north) = bearing.to_radians().sin_cos();
         FixVelocity::Ground {
             north_east: Vector2::new(north, east) * speed,
@@ -207,7 +215,7 @@ impl FixReport {
     }
 }
 
-/// A number that a receiver gave. It writes a negative one, or none, for one that it does not have.
+/// A number that a receiver gave. It writes a negative one, or none, if it has none that is valid.
 fn reported(number: f64) -> Option<f64> {
     Some(number).filter(|number| number.is_finite() && *number >= 0.0)
 }
@@ -344,6 +352,8 @@ fn find_start(recording: &Recording, pieces: &[ImuPiece], refused: &mut Refused)
 /// [`FixReport::to_fix`] rules out.
 fn start_state(time: Micros, fix: &GnssFix, north_east: Vector2<f64>, attitude: Rot<Body, Ned>) -> Option<StartState> {
     let ned_to_ecef = Geodetic::from_ecef(&fix.position).ok()?.ned_to_ecef();
+    // One number holds for every direction, so it must cover the worst one.
+    let variance = fix.position_covariance.diagonal().max();
     Some(StartState {
         time,
         position: fix.position,
@@ -351,7 +361,7 @@ fn start_state(time: Micros, fix: &GnssFix, north_east: Vector2<f64>, attitude: 
         velocity: ned_to_ecef * Vec3::new(north_east.x, north_east.y, 0.0),
         attitude: ned_to_ecef * attitude,
         sigmas: StartSigmas {
-            position: fix.position_covariance.m11.sqrt(),
+            position: variance.sqrt(),
             velocity: 1.0,
             tilt: 0.3,
             heading: 0.3,

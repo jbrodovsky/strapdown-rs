@@ -800,7 +800,7 @@ fn a_fix_has_the_reported_accuracies() {
         }
     };
     set(10.0, ["4", "6", "0.5"]);
-    set(20.0, ["-1", "-1", "-1"]);
+    set(20.0, ["NaN", "-1", ""]);
     set(30.0, ["", "NaN", "inf"]);
     set(40.0, ["0", "0", "0"]);
     let (_, runs) = import("accuracies", &recording);
@@ -825,12 +825,55 @@ fn a_fix_has_the_reported_accuracies() {
     }
 }
 
+/// An iPhone writes a negative accuracy when the value itself is invalid.
+#[test]
+fn a_negative_accuracy_marks_an_invalid_value() {
+    let mut recording = android();
+    let location = &mut recording.location;
+    // A place that is far away would show if it were used.
+    for (row, column, value) in [
+        (0, "latitude", "0"),
+        (0, "longitude", "0"),
+        (0, "horizontalAccuracy", "-1"),
+        (1, "speedAccuracy", "-1"),
+        (20, "horizontalAccuracy", "-0.5"),
+        (30, "speedAccuracy", "-1"),
+    ] {
+        location.set(row, column, value);
+    }
+    let (summary, runs) = import("invalid", &recording);
+    // The fix at 1 s has no position and the one at 2 s no velocity, so the run starts at 3 s.
+    assert_eq!(runs[0].start.time, Micros(log_time(3.0)));
+    let truth = motion().truth(Micros(3_000_000));
+    assert!((runs[0].start.position - truth.position).norm() < 8.0);
+    // Those two, the one at 21 s and the one after the last gyro stamp.
+    assert_eq!(summary.dropped_fixes, 4);
+    assert_eq!(summary.fixes, FIXES - 4 - 1);
+    for (time, fix) in runs[0].fixes() {
+        assert_ne!(time, Micros(log_time(21.0)));
+        assert_eq!(fix.velocity == FixVelocity::None, time == Micros(log_time(31.0)));
+    }
+}
+
+/// One number stands for the position's uncertainty in every direction, the height included.
 #[test]
 fn the_start_has_the_stated_uncertainty() {
-    let mut recording = android();
-    recording.location.set(0, "horizontalAccuracy", "7.5");
-    let (_, runs) = import("sigmas", &recording);
-    let sigmas = runs[0].start.sigmas;
+    let sigmas = |name: &str, horizontal: &str, vertical: &str| {
+        let mut recording = android();
+        recording.location.set(0, "horizontalAccuracy", horizontal);
+        recording.location.set(0, "verticalAccuracy", vertical);
+        import(name, &recording).1[0].start.sigmas
+    };
+    for (name, horizontal, vertical, expected) in [
+        ("sigmas_vertical", "7.5", "20", 20.0),
+        ("sigmas_no_vertical", "7.5", "", 1000.0),
+        ("sigmas_bad_vertical", "7.5", "-1", 1000.0),
+        ("sigmas_no_horizontal", "", "3", 15.0),
+    ] {
+        let sigma = sigmas(name, horizontal, vertical).position;
+        assert!((sigma - expected).abs() < 1e-9, "{name}: {sigma}");
+    }
+    let sigmas = sigmas("sigmas_horizontal", "7.5", "3");
     assert!((sigmas.position - 7.5).abs() < 1e-12);
     let rest = [
         sigmas.velocity,
