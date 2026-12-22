@@ -20,7 +20,7 @@ use strapdown::{
 };
 use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
-use strapdown_cli::replay::{ReplayError, Summary, run, summary_table};
+use strapdown_cli::replay::{AnyIns, NamedEstimator, ReplayError, Summary, replay_estimators, run, summary_table};
 use strapdown_cli::score::{ErrorSummary, Track, Withhold, horizontal_errors, score_estimator, score_withheld};
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Stationary, Trajectory, Weave};
 
@@ -1162,6 +1162,109 @@ fn any_estimator_can_be_scored() {
         text(&error).contains("`parked`") && text(&error).contains("a gap"),
         "{error}"
     );
+}
+
+/// An estimator that no config names is replayed beside one that a config describes. The latter gives
+/// the same bits as in a replay by config, so there is one way through.
+#[test]
+fn any_estimator_can_be_replayed() {
+    let folder = empty_folder("any_estimator_replayed");
+    let log = folder.join("drive.mcap");
+    let recording = drive(5);
+    let second = later(drive(3), 100 * SECOND);
+    write_log(&log, &[items(&recording), items(&second)].concat());
+    let [by_config, by_makers, both] = ["by_config", "by_makers", "both"].map(|name| folder.join(name));
+    let expected = run(&config(&log, &by_config, &[ekf(), ukf()])).unwrap();
+
+    let make = |config: EstimatorConfig| {
+        NamedEstimator::new(config.name().to_owned(), move |start| {
+            Ok(Box::new(AnyIns::new(&config, start)?))
+        })
+    };
+    let summaries = replay_estimators(&log, vec![make(ekf()), make(ukf())], &Output::new(by_makers.clone())).unwrap();
+    assert_eq!(bits(&summaries), bits(&expected));
+    for name in ["replay.mcap", "track.svg"] {
+        let [ours, theirs] = [&by_makers, &by_config].map(|folder| fs::read(folder.join(name)).unwrap());
+        assert!(ours == theirs, "{name} differs");
+    }
+
+    let given = Rc::new(RefCell::new(Vec::new()));
+    let parked = NamedEstimator::new("parked", |start| Ok(Parked::at(start, &given, |_| 6.0)));
+    let every_solution = Output {
+        solution_interval_s: 0.0,
+        ..Output::new(both.clone())
+    };
+    let summaries = replay_estimators(&log, vec![make(ekf()), parked], &every_solution).unwrap();
+    assert_eq!(bits(&summaries[..1]), bits(&expected[..1]));
+    // A fix after each second but the last of 5 s and of 3 s.
+    let expected = Summary {
+        name: "parked".to_owned(),
+        segments: 2,
+        accepted: 6,
+        forced: 0,
+        rejected: 0,
+        // It reports nothing of the velocities, which are therefore left waiting.
+        unused: 6,
+        position_nis: 2.0,
+        velocity_nis: f64::NAN,
+    };
+    assert_eq!(bits(&summaries[1..]), bits(&[expected]));
+    assert_eq!(given.take().len(), 6);
+    assert_eq!(reports(&both, "parked").len(), 6);
+    let solutions = solutions(&both, "parked");
+    assert_eq!(solutions.len(), 800);
+    assert!(
+        solutions[..500]
+            .iter()
+            .all(|solution| solution.position == recording.0.position)
+    );
+    let svg = fs::read_to_string(both.join("track.svg")).unwrap();
+    assert!(svg.contains("ekf") && svg.contains("parked"));
+}
+
+#[test]
+fn estimators_need_names_that_differ() {
+    let folder = empty_folder("names");
+    let log = folder.join("rest.mcap");
+    write_log(&log, &items(&at_rest(origin(), 1)));
+    let output = Output::new(folder.join("out"));
+    let given = Rc::new(RefCell::new(Vec::new()));
+    for (names, expected) in [
+        (vec![], "no estimator"),
+        (vec!["mine", " "], "estimator 2"),
+        (vec!["mine", "yours", "mine"], "`mine`"),
+    ] {
+        let named = |name: &str| NamedEstimator::new(name, |start| Ok(Parked::at(start, &given, |_| 6.0)));
+        let estimators = names.into_iter().map(named).collect();
+        let error = text(&replay_estimators(&log, estimators, &output).unwrap_err());
+        assert!(error.contains(expected), "`{expected}` is not in: {error}");
+        assert!(!output.folder.exists());
+    }
+
+    // What goes wrong while one is made names it, and leaves no output.
+    let refuse = NamedEstimator::new("mine", |_| Err(NavError::Invalid { what: "no parking" }));
+    let error = text(&replay_estimators(&log, vec![refuse], &output).unwrap_err());
+    assert!(error.contains("`mine`") && error.contains("no parking"), "{error}");
+    assert_eq!(self::names(&output.folder), [""; 0]);
+}
+
+/// The settings of a config can be given to an INS around a filter of one's own.
+#[test]
+fn the_ins_settings_of_a_config_are_checked() {
+    let config = EstimatorConfig {
+        accel_noise: 0.2,
+        gnss_lever_arm_m: [1.0, 2.0, 3.0],
+        ..ekf()
+    };
+    let settings = config.ins_config().unwrap();
+    assert_eq!(settings.noise.accel.to_bits(), 0.2_f64.to_bits());
+    assert_eq!(settings.gnss_lever_arm, Vec3::new(1.0, 2.0, 3.0));
+    let negative = EstimatorConfig {
+        accel_noise: -0.2,
+        ..ekf()
+    };
+    let error = negative.ins_config().unwrap_err().to_string();
+    assert!(error.contains("accel_noise"), "{error}");
 }
 
 /// Two runs of 7 s at rest, in which the fix after n seconds is n metres off and has a NIS of 3 n.

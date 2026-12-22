@@ -149,12 +149,106 @@ Each segment of the log starts new estimators from its own start state.
 
 The same replay can be made in code, with `strapdown_cli::config` and `strapdown_cli::replay`, and
 gives the same bits. `strapdown_cli::score` keeps back some of the fixes and measures how far an
-estimator is from them. It takes the estimators that a config can name, and any other that implements
-`Estimator`. The fixes are the same receiver's as those that are used, so this shows agreement with
-GNSS, not the distance from the truth.
+estimator is from them. The fixes are the same receiver's as those that are used, so this shows
+agreement with GNSS, not the distance from the truth.
 
 A replay writes more than it reads: a six-hour log of 670 MB gave 1.2 GB with two estimators, in 21 s
 on a desktop computer and with 14 MB of memory.
+
+### Estimators of one's own
+
+A replay and a score take anything that implements `strapdown::Estimator`, made in your own program that
+depends on `strapdown` and `strapdown-cli`. Give it a name and a function that makes one at the start of each segment. This one takes the vehicle to
+move on as it did at the start, and jumps to each fix. It is replayed beside the default EKF:
+
+```rust,no_run
+use std::path::{Path, PathBuf};
+
+use strapdown::nalgebra::Matrix3;
+use strapdown::{
+    Estimator, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, Outcome, SensorEvent,
+    SensorSample, StartState, Vec3,
+};
+use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output};
+use strapdown_cli::replay::{AnyIns, NamedEstimator, ReplayError, replay_estimators, summary_table};
+use strapdown_cli::score::{Withhold, score_estimator};
+
+struct Jumper {
+    solution: NavSolution,
+}
+
+impl Jumper {
+    fn new(start: &StartState) -> Self {
+        let unknown = Matrix3::from_diagonal_element(1e6);
+        Self {
+            solution: NavSolution {
+                time: start.time,
+                position: start.position,
+                velocity: start.velocity,
+                attitude: start.attitude,
+                accel_bias: Vec3::zeros(),
+                gyro_bias: Vec3::zeros(),
+                position_covariance: unknown,
+                velocity_covariance: unknown,
+                attitude_covariance: unknown,
+            },
+        }
+    }
+}
+
+impl Estimator for Jumper {
+    fn handle(&mut self, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
+        match event.sample {
+            SensorSample::Imu(increment) => {
+                let moved = self.solution.velocity * increment.interval.as_seconds();
+                self.solution.position = self.solution.position + moved;
+                self.solution.time = event.measured_at;
+            }
+            SensorSample::Gnss(fix) => {
+                self.solution.position = fix.position;
+                report(MeasurementReport {
+                    measured_at: event.measured_at,
+                    kind: MeasurementKind::GnssPosition,
+                    nis: None,
+                    degrees_of_freedom: 3,
+                    outcome: Outcome::Accepted,
+                });
+            }
+            // A gap in the IMU data: the next sample starts at its end.
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn solution(&self) -> NavSolution {
+        self.solution
+    }
+}
+
+fn main() -> Result<(), ReplayError> {
+    let log = Path::new("drive.mcap");
+    let settings = EstimatorConfig::new(EstimatorKind::Ekf);
+    let estimators = vec![
+        NamedEstimator::new("ekf", |start| Ok(Box::new(AnyIns::new(&settings, start)?))),
+        NamedEstimator::new("jumper", |start| Ok(Box::new(Jumper::new(start)))),
+    ];
+    // Writes replay.mcap and track.svg to the folder, as the command does.
+    let summaries = replay_estimators(log, estimators, &Output::new(PathBuf::from("drive")))?;
+    print!("{}", summary_table(&summaries));
+
+    // How far it is from the fixes that it isn't given, with one in 5 s.
+    let withhold = Withhold::KeepEvery(Micros(5_000_000));
+    let score = score_estimator("jumper", log, withhold, Micros(0), Vec3::zeros(), |start| {
+        Ok(Box::new(Jumper::new(start)))
+    })?;
+    println!("{:.1} m RMS over {} fixes", score.errors.rms, score.errors.count);
+    Ok(())
+}
+```
+
+To keep the INS and change only its filter, make an `Ins` around your own instead. For the settings of a
+config, `EstimatorConfig::ins_config` gives those of the INS. The documentation of `replay_estimators` has
+an example.
 
 ## Logs
 
