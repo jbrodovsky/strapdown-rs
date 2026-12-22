@@ -9,8 +9,11 @@ use strapdown::{Ecef, Geodetic, Micros, TangentPlane, Vec3};
 /// The most points that a line or the fixes keep. A point takes about 15 bytes of a line and 40 of
 /// the fixes, so they take about 0.3 and 0.8 MB.
 const MOST_POINTS: usize = 20_000;
-/// The least time between two points at first.
-const FIRST_SPACING: Micros = Micros(1_000_000);
+/// The least time between two points of a line at first.
+const LINE_SPACING: Micros = Micros(1_000_000);
+/// The least time between two fixes at first. Those of a 1 Hz receiver come some milliseconds early or
+/// late, and all of them are to be drawn.
+const FIX_SPACING: Micros = Micros(500_000);
 
 /// The side of the square that the data are drawn in, in pixels.
 const SIDE: f64 = 900.0;
@@ -51,8 +54,8 @@ impl GroundTrack {
     pub(crate) fn new<'a>(names: impl Iterator<Item = &'a str>) -> Self {
         Self {
             plane: None,
-            fixes: Points::default(),
-            tracks: names.map(|name| (name.to_owned(), Points::default())).collect(),
+            fixes: Points::new(FIX_SPACING),
+            tracks: names.map(|name| (name.to_owned(), Points::new(LINE_SPACING))).collect(),
         }
     }
 
@@ -179,25 +182,24 @@ struct Points {
     run: usize,
 }
 
-impl Default for Points {
-    fn default() -> Self {
+impl Points {
+    /// No points yet, and at least `spacing` between those to come.
+    const fn new(spacing: Micros) -> Self {
         Self {
             points: Vec::new(),
-            spacing: FIRST_SPACING,
+            spacing,
             newest: None,
             run: 0,
         }
     }
-}
 
-impl Points {
     const fn start_run(&mut self) {
         self.run = self.run.saturating_add(1);
         self.newest = None;
     }
 
     /// Adds `position` if it is far enough in time from the newest point. When there are too many
-    /// points, every second one goes, and from then on they are twice as far apart.
+    /// points, every second one goes, and the least time between two doubles.
     fn push(&mut self, time: Micros, plane: &TangentPlane, position: &Vec3<Ecef>) {
         let too_soon = |newest| time.since(newest).is_none_or(|elapsed| elapsed < self.spacing);
         let local = *plane.to_local(position).raw();
@@ -356,7 +358,7 @@ fn escaped(text: &str) -> String {
 mod tests {
     use strapdown::{Geodetic, Micros, TangentPlane, Vec3};
 
-    use super::{GroundTrack, MOST_POINTS, Points, escaped, ticks};
+    use super::{GroundTrack, LINE_SPACING, MOST_POINTS, Points, escaped, ticks};
 
     const SECOND: u64 = 1_000_000;
 
@@ -372,7 +374,7 @@ mod tests {
     #[test]
     fn a_line_has_at_most_a_point_a_second() {
         let plane = TangentPlane::new(origin());
-        let mut points = Points::default();
+        let mut points = Points::new(LINE_SPACING);
         points.start_run();
         for sample in 0..1000_u32 {
             let time = Micros(u64::from(sample) * SECOND / 100);
@@ -385,10 +387,24 @@ mod tests {
         );
     }
 
+    /// A receiver's fixes come a few milliseconds early or late.
+    #[test]
+    fn every_fix_of_a_1_hz_receiver_is_drawn() {
+        let mut plot = GroundTrack::new(std::iter::once("ekf"));
+        plot.start_run(&origin().to_ecef());
+        for second in 0..600_u32 {
+            // From 5 ms early to 5 ms late, in no order.
+            let late = u64::from(second * 7919 % 11) * 1000;
+            let time = Micros(u64::from(second) * SECOND + late);
+            plot.add_fix(time, &place(f64::from(second), 0.0));
+        }
+        assert_eq!(plot.fixes.points.len(), 600);
+    }
+
     #[test]
     fn a_long_run_keeps_a_bounded_number_of_even_points() {
         let plane = TangentPlane::new(origin());
-        let mut points = Points::default();
+        let mut points = Points::new(LINE_SPACING);
         points.start_run();
         // 28 hours, with a point a second.
         for second in 0..100_000_u32 {
