@@ -40,15 +40,17 @@ const IMU_INTERVAL: Micros = Micros(10_000);
 /// the tuning recordings bear out. The differences of neighbouring samples there amount to noise densities of
 /// 0.008 to 0.054 m/s^2 and 1.6e-4 to 5.8e-3 rad/s per root hertz while the car drives faster than 8 m/s, with
 /// 0.015 and 1.4e-3 in the middle. With this factor they are 0.020 and 1.2e-3 here.
-const VIBRATION: f64 = 5.0;
+pub(crate) const VIBRATION: f64 = 5.0;
 
 /// The IMU of a phone.
 ///
-/// - **Noise and random walks:** the most that Android allows a phone that claims high-fidelity sensors
-///   (Android 11 Compatibility Definition, section 7.3.9, C-2-1 and C-2-3): 400 ug and 0.014 deg/s per root
-///   hertz, and 30 ug and 0.001 deg/s times root hertz. The noise is then multiplied by [`VIBRATION`].
+/// - **Noise:** the most that Android allows a phone that claims high-fidelity sensors, 400 ug and
+///   0.014 deg/s per root hertz (Android 11 Compatibility Definition, section 7.3.9, C-2-1 and C-2-3, which
+///   say "MUST"). It is then multiplied by [`VIBRATION`].
+/// - **Random walks:** what the same section recommends to stay below, 30 ug and 0.001 deg/s times root
+///   hertz. It says "SHOULD", so a phone may have more.
 /// - **Biases at the start:** what the log of every recording states as their uncertainty: see [`SIGMAS`].
-const IMU: ImuErrors = ImuErrors {
+pub(crate) const IMU: ImuErrors = ImuErrors {
     accel_noise: 400e-6 * GRAVITY,
     gyro_noise: 0.014_f64.to_radians(),
     accel_bias_walk: 30e-6 * GRAVITY,
@@ -317,7 +319,7 @@ pub fn simulate(
                 Field {
                     schedule,
                     noise: settings.noise,
-                    drives: seeds.iter().map(ToString::to_string).collect(),
+                    drives: seeds.iter().map(|seed| format!("drive {seed}")).collect(),
                     outcomes: (0..contenders.len()).map(of_contender).collect(),
                 }
             };
