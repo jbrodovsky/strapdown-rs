@@ -6,7 +6,7 @@
 //! once like that and once by its distance from the truth, which shows how much of a score is due to it.
 //!
 //! The numbers of the sensors were chosen before any filter was run with them. Each constant says where it
-//! is from. "The tuning recordings" are the five of `recordings.toml` that no filter is scored on.
+//! is from. The route, in `route.rs`, is made up. "The tuning recordings" are the five of `recordings.toml` that no filter is scored on.
 
 use std::fs;
 use std::num::NonZeroUsize;
@@ -67,7 +67,7 @@ const GRAVITY: f64 = 9.806_65;
 
 /// How uncertain a start states to be: the numbers that `strapdown import` gives the start of every phone
 /// recording, but for the position, which is as uncertain as the first fix.
-const SIGMAS: StartSigmas = StartSigmas {
+pub(crate) const SIGMAS: StartSigmas = StartSigmas {
     position: 0.0,
     velocity: 1.0,
     tilt: 0.3,
@@ -121,10 +121,13 @@ const RECEIVER: GnssErrors = GnssErrors {
     lever_arm: Vec3::new(0.0, 0.0, 0.0),
 };
 
-/// Where the drives start. It has no meaning, but EKF2's error in the radius of the Earth depends on the
-/// latitude: see the documentation of its contender.
+/// The latitude at which the drives start, in degrees. It has no meaning, but EKF2's error in the radius of the
+/// Earth depends on it: see the documentation of its contender.
+pub(crate) const LATITUDE: f64 = 45.0;
+
+/// Where the drives start.
 const fn origin() -> Geodetic {
-    Geodetic::from_degrees(45.0, 10.0, 100.0)
+    Geodetic::from_degrees(LATITUDE, 10.0, 100.0)
 }
 
 /// The part of the errors that `strapdown-physics` does not simulate: that of the start, and the lasting one
