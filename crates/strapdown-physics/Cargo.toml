@@ -1,0 +1,19 @@
+[package]
+name = "strapdown-physics"
+description = "Exactly known motion and ideal IMU increments for testing inertial navigation."
+readme = "README.md"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+categories.workspace = true
+keywords.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+libm.workspace = true
+strapdown.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,24 @@
+//! Exactly known motion and ideal IMU increments, for testing inertial navigation.
+//!
+//! A [`Trajectory`] gives position and attitude on a local tangent plane, with their
+//! derivatives, at any time. [`PrescribedMotion`] places it on the Earth and returns the true
+//! navigation state and the increments a perfect IMU would report.
+//!
+//! # Examples
+//!
+//! ```
+//! use strapdown::{Geodetic, Micros, Motion, mechanize};
+//! use strapdown_physics::{PrescribedMotion, Weave};
+//!
+//! let flight = PrescribedMotion::new(Geodetic::from_degrees(45.0, 10.0, 100.0), Weave::default());
+//! let step = Micros(10_000);
+//! let sample = flight.increment(Micros(0), step);
+//! let state = mechanize(&flight.truth(Micros(0)), &Motion::corrected(None, &sample));
+//! assert!((state.position - flight.truth(step).position).norm() < 1e-3);
+//! ```
+
+#![no_std]
+
+pub mod trajectory;
+
+pub use trajectory::{LocalMotion, PrescribedMotion, Stationary, Trajectory, Weave};
