@@ -5,18 +5,24 @@ use std::iter;
 use std::path::Path;
 
 use jiff::Timestamp;
+use strapdown::nalgebra::{Quaternion, UnitQuaternion};
 use strapdown::{Body, ImuIncrement, Micros, Ned, Rot, Vec3};
 
-use super::csv_file::{EastNorthUp, FIX_COLUMNS, Row, east_north_up_to_ned, in_order, quaternion, rows};
+use super::csv_file::{EastNorthUp, FIX_COLUMNS, Row, east_north_up_to_ned, in_order, rows};
 use super::{FixReport, ImportError, ImportSummary, ImuPiece, Recording, Timed, force_is_reversed, micros, write_runs};
 use crate::log::LogWriter;
 
-/// The columns of the IMU and the orientation, in every row.
-const IMU_COLUMNS: [&str; 10] = [
-    "gyro_x", "gyro_y", "gyro_z", "acc_x", "acc_y", "acc_z", "qw", "qx", "qy", "qz",
-];
+/// The columns of the IMU, which every row needs.
+const IMU_COLUMNS: [&str; 6] = ["gyro_x", "gyro_y", "gyro_z", "acc_x", "acc_y", "acc_z"];
+/// The columns of the orientation's quaternion.
+const ORIENTATION_COLUMNS: [&str; 4] = ["qw", "qx", "qy", "qz"];
 /// How many columns are read besides the time.
-const COLUMNS: usize = IMU_COLUMNS.len() + FIX_COLUMNS.len();
+const COLUMNS: usize = IMU_COLUMNS.len() + ORIENTATION_COLUMNS.len() + FIX_COLUMNS.len();
+/// A quaternion shorter than this is no orientation. A row's is the mean of its samples', and q and -q
+/// stand for the same orientation: a fraction `f` of samples with the other sign leaves a length of
+/// about `|1 - 2f|`, and a direction that is off by about `f / (1 - 2f)` times half the turn within the
+/// row. At 0.5, where `f` is 1/4, that is a quarter of the turn.
+const SHORTEST_QUATERNION: f64 = 0.5;
 /// A spacing over this many times the median one is a hole.
 const HOLE: i64 = 3;
 
@@ -50,7 +56,8 @@ struct TableRow {
     rate: Vec3<Body>,
     /// The mean specific force over the row's interval, in m/s^2.
     force: Vec3<Body>,
-    attitude: Rot<Body, Ned>,
+    /// The orientation, if the row has one.
+    attitude: Option<Rot<Body, Ned>>,
     /// The fix, if the row has one. It need not be usable.
     fix: Option<FixReport>,
 }
@@ -89,7 +96,8 @@ struct Interval {
 /// previous row's stamp to its own. Where the spacing of two rows is over 3 times the median one (of
 /// an even number, the lower of the two in the middle), there is a hole: the row beside it on the
 /// open side covers one median spacing, as the last row does, or with [`Stamps::End`] the first. What
-/// is left is a gap, or ends the run if it is over 1 s.
+/// is left is a gap, or ends the run if it is over 1 s. A spacing of up to 3 times the median is no
+/// hole, so one or two missing rows are covered by the row beside them.
 ///
 /// Time zero is the start of the first row's interval. A row's orientation counts as measured at
 /// the middle of its interval, and its fix at its stamp plus
@@ -100,17 +108,22 @@ struct Interval {
 /// the [module](super) for the rules on fixes, runs and gaps.
 ///
 /// A table that was made by averaging the quaternions of the samples in each row, as v1's were, has a
-/// poor orientation in a row where their sign changes. One that comes out as zero is refused, and any
-/// other is taken as it is, although it can be far off. It matters at the start of a run.
+/// poor orientation in a row where their sign changes. One that comes out shorter than 0.5 is left
+/// out, and any other is taken as it is, although it can be off.
+///
+/// A row has no orientation if a cell of its quaternion is blank or not finite, or if the quaternion
+/// is shorter than 0.5. That is no error: its IMU data and fix are used as those of any row. Only the
+/// start of a run and the check of the force's sign need an orientation, and they take it from the rows
+/// that have one.
 ///
 /// Nothing is written to `out` if the file cannot be read.
 ///
 /// # Errors
 ///
 /// Returns an [`ImportError`] that names the file if the fix offset is not finite, if the file cannot
-/// be read, lacks a column or has fewer than two rows, if a cell of the time, the gyroscope, the
-/// accelerometer or the orientation cannot be read, if a quaternion is zero, if the force at the
-/// start is not about that of gravity, if no fix can start a run, or if the log cannot be written.
+/// be read, lacks a column or has fewer than two rows, if a cell of the time, the gyroscope or the
+/// accelerometer cannot be read, if no row has an orientation, if the force at the start is not about
+/// that of gravity, if no fix can start a run, or if the log cannot be written.
 ///
 /// # Examples
 ///
@@ -132,7 +145,13 @@ pub fn table(csv: &Path, options: TableOptions, out: &mut LogWriter) -> Result<I
     let spacing = median_spacing(&table).ok_or_else(too_few)?;
     let intervals = intervals(&table, options.stamps, spacing);
 
-    let oriented = table.iter().map(|row| (row.force, row.attitude));
+    let mut oriented = table
+        .iter()
+        .filter_map(|row| Some((row.force, row.attitude?)))
+        .peekable();
+    if oriented.peek().is_none() {
+        return Err(ImportError::NoOrientation { path: csv.to_owned() });
+    }
     let force_sign_flipped = force_is_reversed(csv, oriented)?;
     if force_sign_flipped {
         for row in &mut table {
@@ -160,13 +179,15 @@ pub fn table(csv: &Path, options: TableOptions, out: &mut LogWriter) -> Result<I
         }
     }
 
-    let attitude = |(row, interval): (&TableRow, &Interval)| Timed {
-        time: interval.start.midpoint(interval.end),
-        value: row.attitude,
+    let attitude = |(row, interval): (&TableRow, &Interval)| {
+        Some(Timed {
+            time: interval.start.midpoint(interval.end),
+            value: row.attitude?,
+        })
     };
     let recording = Recording {
         imu: pieces(&table, &intervals),
-        attitudes: in_order(table.iter().zip(&intervals).map(attitude).collect()),
+        attitudes: in_order(table.iter().zip(&intervals).filter_map(attitude).collect()),
         fix_path: csv.to_owned(),
         fixes: in_order(fixes),
         fixes_without_position,
@@ -191,7 +212,8 @@ fn offset_in_microseconds(path: &Path, seconds: f64) -> Result<i64, ImportError>
 /// The rows of the table at `path`, each later than the one before it, and how many rows were not.
 fn read_rows(path: &Path) -> Result<(Vec<TableRow>, usize), ImportError> {
     let mut columns = [""; COLUMNS];
-    for (place, column) in columns.iter_mut().zip(IMU_COLUMNS.into_iter().chain(FIX_COLUMNS)) {
+    let names = IMU_COLUMNS.into_iter().chain(ORIENTATION_COLUMNS).chain(FIX_COLUMNS);
+    for (place, column) in columns.iter_mut().zip(names) {
         *place = column;
     }
     let mut table: Vec<TableRow> = Vec::new();
@@ -215,7 +237,7 @@ fn table_row(path: &Path, row: &Row<Timestamp, COLUMNS>) -> Result<TableRow, Imp
         line,
     })?;
     let [gyro_x, gyro_y, gyro_z, acc_x, acc_y, acc_z, qw, qx, qy, qz, report @ ..] = numbers;
-    let needed = [gyro_x, gyro_y, gyro_z, acc_x, acc_y, acc_z, qw, qx, qy, qz];
+    let needed = [gyro_x, gyro_y, gyro_z, acc_x, acc_y, acc_z];
     if let Some((column, _)) = IMU_COLUMNS.into_iter().zip(needed).find(|(_, number)| number.is_nan()) {
         return Err(ImportError::Number {
             path: path.to_owned(),
@@ -223,7 +245,6 @@ fn table_row(path: &Path, row: &Row<Timestamp, COLUMNS>) -> Result<TableRow, Imp
             column,
         });
     }
-    let orientation = quaternion(path, line, [qw, qx, qy, qz])?;
     let report = FixReport::from_numbers(report);
     // A blank cell is NaN. Without a place, nothing was measured.
     let measured = [report.latitude, report.longitude, report.height]
@@ -233,8 +254,19 @@ fn table_row(path: &Path, row: &Row<Timestamp, COLUMNS>) -> Result<TableRow, Imp
         stamp: stamp.as_microsecond(),
         rate: Vec3::new(gyro_x, gyro_y, gyro_z),
         force: Vec3::new(acc_x, acc_y, acc_z),
-        attitude: east_north_up_to_ned() * Rot::<Body, EastNorthUp>::from_raw(orientation),
+        attitude: orientation([qw, qx, qy, qz]),
         fix: measured.then_some(report),
+    })
+}
+
+/// The orientation that a row's quaternion, its w, x, y and z, stands for. `None` if a number is NaN
+/// or the quaternion is shorter than [`SHORTEST_QUATERNION`].
+fn orientation([w, x, y, z]: [f64; 4]) -> Option<Rot<Body, Ned>> {
+    let quaternion = Quaternion::new(w, x, y, z);
+    // Not true of a NaN.
+    (quaternion.norm() >= SHORTEST_QUATERNION).then(|| {
+        let turn = UnitQuaternion::new_normalize(quaternion);
+        east_north_up_to_ned() * Rot::<Body, EastNorthUp>::from_raw(turn)
     })
 }
 

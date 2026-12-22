@@ -546,8 +546,7 @@ fn a_bad_cell_is_an_error_that_names_the_line() {
     for (column, value) in [
         ("gyro_y", ""),
         ("acc_x", "NaN"),
-        ("qx", ""),
-        ("qw", "inf"),
+        ("acc_z", "inf"),
         ("time", ""),
         ("time", "yesterday"),
         ("time", "2025-01-01 00:00:03"),
@@ -561,13 +560,155 @@ fn a_bad_cell_is_an_error_that_names_the_line() {
             "{column} `{value}`: {message}"
         );
     }
+}
+
+/// The turn about the vertical of row `row` of a [`Table::turning`], in radians.
+fn turn_of(row: usize) -> f64 {
+    0.1 * row as f64
+}
+
+/// What can be wrong with a row's orientation, so that the row has none.
+#[derive(Clone, Copy, Debug)]
+enum Bad {
+    /// Quaternions of both signs averaged out, to all but zero.
+    Cancelled,
+    Zero,
+    /// Of length 0.4.
+    Short,
+    Blank,
+    NotFinite,
+}
+
+const BAD: [Bad; 5] = [Bad::Cancelled, Bad::Zero, Bad::Short, Bad::Blank, Bad::NotFinite];
+
+impl Table {
+    /// Gives each row another orientation, so that the start of a run shows which row it is from.
+    fn turning(mut self) -> Self {
+        for row in 0..self.rows.len() {
+            self.orient(row, 1.0);
+        }
+        self
+    }
+
+    /// Gives row `row` of a [`Table::turning`] its orientation, as a quaternion of `length`.
+    fn orient(&mut self, row: usize, length: f64) {
+        let half = turn_of(row) / 2.0;
+        self.set(row, "qw", &(length * half.cos()));
+        self.set(row, "qz", &(length * half.sin()));
+    }
+
+    fn spoil(&mut self, row: usize, bad: Bad) {
+        match bad {
+            Bad::Cancelled => {
+                for (column, value) in [("qw", "2e-4"), ("qx", "2e-4"), ("qy", "-2e-4"), ("qz", "2e-4")] {
+                    self.set(row, column, value);
+                }
+            }
+            Bad::Zero => {
+                self.set(row, "qw", "0");
+                self.set(row, "qz", "0");
+            }
+            Bad::Short => self.orient(row, 0.4),
+            Bad::Blank => {
+                for column in ["qw", "qx", "qy", "qz"] {
+                    self.set(row, column, "");
+                }
+            }
+            Bad::NotFinite => self.set(row, "qy", "inf"),
+        }
+    }
+}
+
+/// How far the start of `run` is turned from that of `reference`, in radians.
+fn turn_between(run: &Run, reference: &Run) -> f64 {
+    run.start.attitude.raw().angle_to(reference.start.attitude.raw())
+}
+
+/// A run of a table at 10 Hz that starts without any turn.
+fn unturned() -> Run {
+    let (_, mut runs) = import("unturned", &Table::still(30, 100_000), start_stamps(0.0));
+    runs.remove(0)
+}
+
+/// A row without an orientation is used for everything else.
+#[test]
+fn a_bad_orientation_in_the_middle_changes_nothing() {
+    let table = Table::still(30, 100_000).numbered().turning();
+    let (reference, expected) = import("middle_reference", &table, start_stamps(0.0));
+    for bad in BAD {
+        let mut spoiled = table.clone();
+        spoiled.spoil(15, bad);
+        let (summary, runs) = import(&format!("middle_{bad:?}"), &spoiled, start_stamps(0.0));
+        assert_eq!(summary, reference, "{bad:?}");
+        assert_eq!(runs[0].start, expected[0].start, "{bad:?}");
+        assert_eq!(runs[0].events, expected[0].events, "{bad:?}");
+    }
+}
+
+/// The run still starts at its first fix, with the orientation of the nearest row that has one.
+#[test]
+fn a_run_starts_with_the_nearest_good_orientation() {
+    let reference = unturned();
+    let table = Table::still(30, 100_000).turning();
+    for bad in BAD {
+        let mut spoiled = table.clone();
+        spoiled.spoil(0, bad);
+        let (_, runs) = import(&format!("first_{bad:?}"), &spoiled, start_stamps(0.0));
+        assert_eq!(runs[0].start.time, Micros(0), "{bad:?}");
+        let turn = turn_between(&runs[0], &reference);
+        assert!((turn - turn_of(1)).abs() < 1e-6, "{bad:?}: {turn}");
+
+        // A second run, after a hole, whose first row has none.
+        let mut spoiled = table.without(5, 20);
+        spoiled.spoil(5, bad);
+        let (_, runs) = import(&format!("second_{bad:?}"), &spoiled, start_stamps(0.0));
+        assert_eq!(runs[1].start.time, Micros(2_000_000), "{bad:?}");
+        let turn = turn_between(&runs[1], &reference);
+        assert!((turn - turn_of(21)).abs() < 1e-3, "{bad:?}: {turn}");
+    }
+}
+
+/// A quaternion of length 0.6 is still an orientation.
+#[test]
+fn a_quaternion_that_is_not_too_short_is_used() {
+    let reference = unturned();
+    let mut table = Table::still(30, 100_000);
+    // Rows 0 and 1 are turned by 1 rad and by nothing, and row 0 is shortened.
+    for (column, value) in [("qw", 0.6 * 0.5_f64.cos()), ("qz", 0.6 * 0.5_f64.sin())] {
+        table.set(0, column, &value);
+    }
+    let (_, runs) = import("short_enough", &table, start_stamps(0.0));
+    let turn = turn_between(&runs[0], &reference);
+    assert!((turn - 1.0).abs() < 1e-6, "{turn}");
+}
+
+/// The sign of the force comes from the first 400 rows that have an orientation.
+#[test]
+fn the_sign_check_passes_over_rows_without_an_orientation() {
+    let mut table = Table::still(900, 100_000);
+    for row in 0..900 {
+        if row < 450 {
+            table.spoil(row, Bad::Blank);
+        } else {
+            table.set(row, "acc_z", "-9.8");
+        }
+    }
+    let (summary, _) = import("sign_oriented", &table, start_stamps(0.0));
+    assert!(summary.force_sign_flipped);
+}
+
+#[test]
+fn a_table_without_any_orientation_is_an_error() {
     let mut table = Table::still(10, 1_000_000);
-    table.set(3, "qw", "0");
-    let message = import_error("zero_quaternion", &table);
+    for row in 0..10 {
+        table.spoil(row, BAD[row % BAD.len()]);
+    }
+    let message = import_error("no_orientation", &table);
     assert!(
-        message.contains("table.csv") && message.contains("line 5") && message.contains("quaternion"),
+        message.contains("table.csv") && message.contains("no row has an orientation"),
         "{message}"
     );
+    assert!(!message.contains("gravity") && !message.contains("NaN"), "{message}");
 }
 
 #[test]
