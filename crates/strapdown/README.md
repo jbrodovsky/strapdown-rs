@@ -9,7 +9,9 @@ and rotations that carry their reference frame in the type (`Vec3`, `Rot`), the 
 coning and sculling corrections (`ImuIncrement`, `Motion`), the navigation state and its
 mechanization (`NavState`, `mechanize`), the process models that let an `estimate` filter propagate
 that state (`InsNoise`, `Coast`), GNSS fixes with their measurement models (`GnssFix`,
-`PositionModel`, `VelocityModel`, `GroundVelocityModel`) and the error type (`NavError`).
+`PositionModel`, `VelocityModel`, `GroundVelocityModel`), time-stamped sensor events
+(`SensorEvent`), the starting state (`StartState`), an inertial navigation system that runs any
+Gaussian filter from `estimate` on those events (`Ins`) and the error type (`NavError`).
 
 ```rust
 use strapdown::{Body, Ned, Rot, Vec3};

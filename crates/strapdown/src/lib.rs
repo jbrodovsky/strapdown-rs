@@ -6,7 +6,9 @@
 //! their coning and sculling corrections ([`ImuIncrement`], [`Motion`]), the navigation state and
 //! its mechanization ([`NavState`], [`mechanize`]), the process models that let an `estimate`
 //! filter propagate that state ([`InsNoise`], [`Coast`]), GNSS fixes with their measurement models
-//! ([`GnssFix`], [`PositionModel`], [`VelocityModel`], [`GroundVelocityModel`]) and the error type
+//! ([`GnssFix`], [`PositionModel`], [`VelocityModel`], [`GroundVelocityModel`]), time-stamped sensor
+//! events ([`SensorEvent`]), the starting state ([`StartState`]), an inertial navigation system that
+//! runs any Gaussian filter from `estimate` on those events ([`Ins`]) and the error type
 //! ([`NavError`]).
 //!
 //! [`estimate`] and [`nalgebra`] appear in the public API, so both are re-exported: use these
@@ -19,20 +21,26 @@ extern crate std;
 
 pub mod earth;
 pub mod error;
+pub mod events;
 pub mod frames;
 pub mod gnss;
 pub mod imu;
+pub mod ins;
 pub mod process;
+pub mod start;
 pub mod state;
 pub mod time;
 
 pub use earth::{Geodetic, earth_rate, gravity, gravity_gradient};
 pub use error::NavError;
 pub use estimate;
+pub use events::{SensorEvent, SensorSample, SensorSource};
 pub use frames::{Body, Ecef, Frame, Ltp, Ned, Rot, TangentPlane, Vec3};
 pub use gnss::{EcefPoint, FixVelocity, GnssFix, GroundVelocityModel, PositionModel, VelocityModel};
 pub use imu::{ImuIncrement, Motion};
+pub use ins::{Estimator, Ins, InsConfig, InsFilter, MeasurementKind, MeasurementReport, NavSolution, Outcome};
 pub use nalgebra;
 pub use process::{Coast, InsNoise};
+pub use start::{StartSigmas, StartState};
 pub use state::{NavState, NavState15, NavState16, mechanize};
 pub use time::Micros;
