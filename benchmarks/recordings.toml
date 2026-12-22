@@ -13,8 +13,8 @@
 #   the phone's attitude. The one that is used gave the lower NIS on all six.
 # - How late the fixes come was measured on the recordings, by how far their course lags behind the turns of
 #   the gyroscope. The offsets of five of them, four to score, come from that.
-# - No error of this version at a withheld fix was computed on any of the 22 before the final run. No rival
-#   had been run on them.
+# - No error of this version at a withheld fix was computed on any of the 22 to score before the final run.
+#   No rival had been run on them.
 # - The settings of strapdown that were chosen by such errors, which are its noise and its gate, were
 #   chosen on the tuning recordings only.
 # - The version of strapdown before this one, v1, was run on most of these recordings for the author's
