@@ -514,7 +514,7 @@ The binary is `strapdown`; `main.rs` only parses arguments. Dependencies: `mcap`
   - Speed and bearing become `FixVelocity::Ground`. Missing accuracies default to 15 m horizontal, 1000 m vertical and 100 m/s; floors are 1e-3 m and 0.1 m/s.
   - A segment starts at the first IMU stamp at or after its first usable fix, with that fix's position and velocity and the nearest orientation. That fix isn't written again as an event. Starting uncertainty: the fix's horizontal accuracy, 1 m/s, 0.3 rad for tilt and heading, 0.1 m/s², 3.2e-3 rad/s.
 - [ ] **Step 4: Run the tests.** Expected: PASS.
-- [ ] **Step 5: Try the real recordings, read only.** Import every folder in `/home/james/Code/strapdown-rs/data/raw` into `target/recordings/`. Expected: 28 succeed; `2025-06-13_14-55-15` fails and names `Gyroscope.csv`; `2025-06-25_10-24-35` reports a flipped sign; `2025-06-11_20-34-24` and `2025-11-09_17-34-01` give 3 segments each. Then check that `git status` is clean and that nothing in `data/raw` has a new modification time.
+- [ ] **Step 5: Try the real recordings, read only.** Import every folder in `/home/james/Code/strapdown-rs/data/raw` into `target/recordings/`. Expected: 28 succeed; `2025-06-13_14-55-15` fails and names `Gyroscope.csv`; `2025-06-25_10-24-35` reports a flipped sign; `2025-06-11_20-34-24` gives 3 segments and `2025-11-09_17-34-01`, which also has a hole of 1.18 s, gives 4. Then check that `git status` is clean and that nothing in `data/raw` has a new modification time.
 - [ ] **Step 6: Commit** `"Import raw Sensor Logger recordings"`
 
 ---
