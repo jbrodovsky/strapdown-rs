@@ -153,6 +153,8 @@ fn with_scaled_fix(event: &SensorEvent, scale: f64) -> SensorEvent {
 /// How one estimator did over a whole log.
 ///
 /// A fix is one measurement of the position and, if it has a velocity, one of that.
+///
+/// Both NIS here are **per degree of freedom**, unlike the one of a [`MeasurementReport`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Summary {
     /// What the config calls the estimator.
@@ -175,7 +177,7 @@ pub struct Summary {
     ///
     /// Rejected measurements count too. Without them, a gate would make any filter look consistent.
     pub position_nis: f64,
-    /// The same for the velocities.
+    /// The NIS of the velocities, also per degree of freedom, and in the same way.
     pub velocity_nis: f64,
 }
 
