@@ -1,6 +1,6 @@
 [package]
 name = "strapdown-physics"
-description = "Exactly known motion and ideal IMU increments for testing inertial navigation."
+description = "Exactly known motion and simulated sensors for testing inertial navigation."
 readme = "README.md"
 version.workspace = true
 authors.workspace = true
@@ -13,6 +13,9 @@ rust-version.workspace = true
 
 [dependencies]
 libm.workspace = true
+rand_chacha.workspace = true
+rand_core.workspace = true
+rand_distr.workspace = true
 strapdown.workspace = true
 
 [lints]
