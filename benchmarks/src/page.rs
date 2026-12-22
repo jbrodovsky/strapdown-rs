@@ -3,6 +3,8 @@
 //!
 //! The same results give the same tables, byte for byte.
 
+use std::ops::RangeBounds;
+
 use crate::comparison::{Better, Count, Duel, Field, Noise, Outcome, RIVALS, STRAPDOWN, not_valid};
 use crate::contenders::{Contender, Tuning};
 use crate::harness::SCHEDULES;
@@ -68,11 +70,11 @@ fn percent(share: f64) -> String {
     }
 }
 
-/// A table. The first `texts` columns hold text, which stands to the left, and the others numbers.
-fn table(texts: usize, headings: &[&str], rows: impl IntoIterator<Item = Vec<String>>) -> String {
+/// A table. The columns in `numbers` stand to the right.
+fn table(numbers: impl RangeBounds<usize>, headings: &[&str], rows: impl IntoIterator<Item = Vec<String>>) -> String {
     let row = |cells: &[String]| format!("| {} |\n", cells.join(" | "));
     let headings: Vec<String> = headings.iter().map(|heading| (*heading).to_owned()).collect();
-    let line = |column| if column < texts { "---" } else { "---:" }.to_owned();
+    let line = |column| if numbers.contains(&column) { "---:" } else { "---" }.to_owned();
     let lines: Vec<String> = (0..headings.len()).map(line).collect();
     let rows: String = rows.into_iter().map(|cells| row(&cells)).collect();
     format!("{}{}{rows}", row(&headings), row(&lines))
@@ -197,7 +199,7 @@ impl Results<'_> {
              was used can add that much. The NIS is judged for the tuned noise only, because without tuning it says \
              more about the accuracies that a phone states than about a filter.\n\n{}",
             f64::from(margin) / 100.0,
-            table(3, &headings, rows)
+            table(3..5, &headings, rows)
         )
     }
 
@@ -207,7 +209,7 @@ impl Results<'_> {
              recordings. One outage in which a filter gets lost can decide the root mean square (RMS) of a recording: \
              read it beside the median and the largest error. NIS/DOF is the normalised innovation squared per \
              degree of freedom, and should be 1. \"Not valid\" is the share of its solutions that the filter itself \
-             said not to use. They count in the errors all the same. strapdown has no such notion.\n"
+             said not to use, by its own idea of that. They count in the errors all the same. strapdown never says so.\n"
             .to_owned();
         let headings = [
             "Filter",
@@ -235,7 +237,7 @@ impl Results<'_> {
                         metres(overall.p95),
                         metres(overall.max),
                         nis_if_tuned(field, overall.nis),
-                        percent(overall.not_valid),
+                        share_not_valid(number, overall.not_valid),
                         format!("{} of {drives}", overall.failed),
                         strapdown_lower_on(field, number),
                     ]
@@ -244,7 +246,7 @@ impl Results<'_> {
             text += &format!(
                 "\n**{}**, {drives} recordings:\n\n{}",
                 schedule.name,
-                table(2, &headings, rows)
+                table(2.., &headings, rows)
             );
             let failures: String = fields().flat_map(|field| self.failures(field)).collect();
             if !failures.is_empty() {
@@ -304,13 +306,13 @@ impl Results<'_> {
                         metres(overall.p95),
                         metres(overall.max),
                         metres(result.from_fixes.overall(number).median),
-                        nis(overall.nis),
-                        percent(overall.not_valid),
+                        nis_if_tuned(&result.from_truth, overall.nis),
+                        share_not_valid(number, overall.not_valid),
                         strapdown_lower_on(&result.from_truth, number),
                     ]
                 })
             });
-            text += &format!("\n**{}**:\n\n{}", schedule.name, table(2, &headings, rows));
+            text += &format!("\n**{}**:\n\n{}", schedule.name, table(2.., &headings, rows));
         }
         text
     }
@@ -364,7 +366,7 @@ impl Results<'_> {
              states. Each filter was tried with the same {SAMPLES} sets of factors from 0.1 to 10 on its documented \
              settings, the first of which changes nothing. The error is the geometric mean of its median errors on \
              the tuning recordings under both schedules, and the set with the lowest was chosen.\n\n{}",
-            table(2, &headings, rows)
+            table(2.., &headings, rows)
         )
     }
 
@@ -374,10 +376,11 @@ impl Results<'_> {
             .to_owned();
         for field in self.fields {
             let names: Vec<&str> = self.contenders.iter().map(|contender| contender.name).collect();
-            let rows = |cell: fn(&Field, &Outcome) -> String| {
+            let rows = |cell: fn(&Field, usize, &Outcome) -> String| {
                 field.drives.iter().enumerate().map(move |(number, drive)| {
                     let mut cells = vec![drive.clone(), self.fixes_withheld(field, drive)];
-                    cells.extend(field.outcomes.iter().map(|outcomes| cell(field, &outcomes[number])));
+                    let outcomes = field.outcomes.iter().enumerate();
+                    cells.extend(outcomes.map(|(contender, outcomes)| cell(field, contender, &outcomes[number])));
                     cells
                 })
             };
@@ -390,8 +393,8 @@ impl Results<'_> {
                 "\n<details>\n<summary>{}, {} noise</summary>\n\n{}\n{second}\n\n{}\n</details>\n",
                 field.schedule.name,
                 noise_name(field.noise),
-                table(1, &headings, rows(four_distances)),
-                table(1, &headings, rows(consistency)),
+                table(1.., &headings, rows(four_distances)),
+                table(1.., &headings, rows(consistency)),
             );
         }
         text
@@ -418,7 +421,8 @@ impl Results<'_> {
         let row = |recording: &Recording| {
             let used = match (&recording.reason, recording.purpose) {
                 (_, Use::Tune) => "tuned on".to_owned(),
-                (_, Use::Score) => "scored".to_owned(),
+                (_, Use::Score) if self.compared_on == Use::Score => "scored".to_owned(),
+                (_, Use::Score) => "to score, not opened".to_owned(),
                 (Some(reason), Use::LeaveOut) => format!("left out: {reason}"),
                 (None, Use::LeaveOut) => "left out".to_owned(),
             };
@@ -446,7 +450,7 @@ impl Results<'_> {
              They are named by when they began. The last columns count the fixes that were withheld. A schedule that \
              withholds nothing gives no number for any filter, so that recording is left out of it for all of them. \
              That happens to one that is short, or whose gaps start the filters again.\n\n{}",
-            table(2, &headings, self.split.recordings.iter().map(row))
+            table(2.., &headings, self.split.recordings.iter().map(row))
         )
     }
 }
@@ -460,6 +464,16 @@ fn settings(tuning: &Tuning) -> Vec<String> {
         format!("{:.2e}", tuning.gyro_bias_walk),
         format!("{:.2}", tuning.gnss_scale),
     ]
+}
+
+/// The share of its solutions that the filter in this place called not valid, and a dash for strapdown, which
+/// never does.
+fn share_not_valid(contender: usize, share: f64) -> String {
+    if contender == STRAPDOWN {
+        "–".to_owned()
+    } else {
+        percent(share)
+    }
 }
 
 /// The NIS of a run with tuned noise, and a dash for one without.
@@ -489,7 +503,7 @@ fn span(outcomes: &[Outcome]) -> String {
     format!("{} to {}", metres(lowest), metres(highest))
 }
 
-fn four_distances(_: &Field, outcome: &Outcome) -> String {
+fn four_distances(_: &Field, _: usize, outcome: &Outcome) -> String {
     outcome.as_ref().map_or_else(
         |_| "failed".to_owned(),
         |score| {
@@ -501,13 +515,14 @@ fn four_distances(_: &Field, outcome: &Outcome) -> String {
     )
 }
 
-fn consistency(field: &Field, outcome: &Outcome) -> String {
+fn consistency(field: &Field, contender: usize, outcome: &Outcome) -> String {
     let Ok(score) = outcome else {
         return "failed".to_owned();
     };
-    let share = percent(not_valid(score));
+    let share = share_not_valid(contender, not_valid(score));
     match field.noise {
         Noise::Documented => share,
+        Noise::Tuned if contender == STRAPDOWN => nis(score.nis_per_degree),
         Noise::Tuned => format!("{}, {share}", nis(score.nis_per_degree)),
     }
 }
@@ -563,8 +578,8 @@ mod tests {
         })
     }
 
-    /// The tables of results in which each contender has one error on every recording: strapdown 1 m, fusion-nav 2 m, and the
-    /// two EKF2 3 m and 1.1 m. The second recording has no outages, and fusion-nav fails on the third.
+    /// The tables of results in which each contender has one error on every recording: strapdown 1 m,
+    /// fusion-nav 2 m, and the two EKF2 3 m and 1.1 m. The second recording has no outages, and fusion-nav fails on the third.
     fn tables_of(compared_on: Use) -> String {
         let split = Split::new().unwrap();
         let recordings: Vec<&Recording> = split
@@ -682,12 +697,25 @@ mod tests {
         line(&tables, &["2025-06-13_14-55-15", "left out: it is empty"]);
     }
 
+    /// strapdown always calls its solutions valid, so a share of 0 % would be no merit of its own.
+    #[test]
+    fn strapdown_has_no_share_of_solutions_that_are_not_valid() {
+        let tables = tables_of(Use::Score);
+        for row in tables.lines().filter(|line| line.starts_with("| strapdown | ")) {
+            assert!(!row.contains('%'), "{row}");
+        }
+        assert!(tables.contains("| 0.500 | 1.500, 12.5 % |"), "{tables}");
+    }
+
     #[test]
     fn nis_is_given_for_tuned_runs_only() {
         let tables = tables_of(Use::Score);
         let overall = &tables[tables.find("Over all recordings").unwrap()..];
         assert!(line(overall, &["| strapdown | tuned |"]).contains("| 0.500 |"));
         assert!(!line(overall, &["| strapdown | documented |"]).contains("0.500"));
+        let simulated = &tables[tables.find("Simulated drives").unwrap()..];
+        assert!(line(simulated, &["| strapdown | tuned |"]).contains("| 0.500 |"));
+        assert!(!line(simulated, &["| strapdown | documented |"]).contains("0.500"));
     }
 
     #[test]
@@ -695,7 +723,9 @@ mod tests {
         let tables = tables_of(Use::Score);
         assert_eq!(tables, tables_of(Use::Score));
         assert!(!tables.contains("not results"), "{tables}");
-        assert!(tables_of(Use::Tune).contains("not results"));
+        let rehearsal = tables_of(Use::Tune);
+        assert!(rehearsal.contains("not results"));
+        line(&rehearsal, &["| 2023-08-06_14-48-05 | to score, not opened |"]);
     }
 
     /// A table whose rows differ in their number of cells is not shown as a table.

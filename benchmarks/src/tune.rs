@@ -82,7 +82,8 @@ impl Search {
         &self.samples[0]
     }
 
-    /// The best five sets, and how far the factors of the first are from the edges of the range.
+    /// The best five sets, how far the factors of the first are from the edges of the range, and why each set
+    /// that is out is.
     pub fn report(&self) -> String {
         let row = |label: &str, factors: &Factors| {
             let numbers: String = factors.iter().map(|factor| format!("{factor:>9.3}")).collect();
@@ -105,7 +106,13 @@ impl Search {
                 report += &row(&format!("{}: {error:.3}", sample.number), &sample.factors);
             }
         }
-        report + &row("room to an edge, times", &self.chosen().factors.map(room))
+        report += &row("room to an edge, times", &self.chosen().factors.map(room));
+        for sample in &self.samples {
+            if let Err(reason) = &sample.error {
+                report += &format!("  {} is out: {reason}\n", sample.number);
+            }
+        }
+        report
     }
 }
 
@@ -260,7 +267,7 @@ mod tests {
     }
 
     #[test]
-    fn a_report_has_the_best_five_and_the_room_of_the_chosen_factors() {
+    fn a_report_has_the_best_five_the_room_of_the_chosen_factors_and_why_sets_are_out() {
         let sample = |number, factor, error| Sample {
             number,
             factors: [1.0, factor, 1.0, 1.0, 1.0],
@@ -279,6 +286,7 @@ mod tests {
         println!("{report}");
         assert!(report.contains("6.000") && !report.contains("7.000"), "{report}");
         assert!(report.contains("1 of 7 are out"), "{report}");
+        assert!(report.contains("6 is out: lost"), "{report}");
         // 8 times could become 10 times: 1.25 times as much.
         assert!(report.contains("1.25"), "{report}");
     }
