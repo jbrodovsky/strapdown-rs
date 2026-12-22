@@ -18,6 +18,7 @@
 
 mod error;
 mod named;
+mod warning;
 
 use std::fmt::Write as _;
 use std::fs::{self, File};

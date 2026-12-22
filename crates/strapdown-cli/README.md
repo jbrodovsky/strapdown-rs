@@ -147,6 +147,10 @@ ended. The NIS per degree of freedom averages 1 if the uncertainty that the filt
 It covers rejected measurements too, because a gate would otherwise make any filter look consistent.
 Each segment of the log starts new estimators from its own start state.
 
+A warning follows the table for each estimator of which more than a quarter of the measurements were
+rejected, or whose NIS per degree of freedom is above 10 for the positions or the velocities. Then check
+the recording: its units (rad/s, m/s², degrees and m/s), its axes and the time of its fixes.
+
 The same replay can be made in code, with `strapdown_cli::config` and `strapdown_cli::replay`, and
 gives the same bits. `strapdown_cli::score` keeps back some of the fixes and measures how far an
 estimator is from them. The fixes are the same receiver's as those that are used, so this shows

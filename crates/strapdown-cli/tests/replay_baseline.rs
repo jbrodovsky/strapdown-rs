@@ -103,6 +103,7 @@ fn measure() -> Numbers {
     };
     let mut numbers = Numbers::new();
     for summary in run(&config).unwrap() {
+        assert_eq!(summary.warning(), None, "nothing is wrong with this recording");
         let mut add = |number: &str, rule, value| {
             numbers.insert(format!("{}/every_fix/{number}", summary.name), (rule, value));
         };
