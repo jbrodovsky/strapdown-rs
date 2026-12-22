@@ -449,8 +449,14 @@ mod tests {
 
     #[test]
     fn receiver_covariances_are_turned_into_the_earth_fixed_axes() {
-        let fix = fix_at_origin();
-        let expected = Matrix3::from_diagonal(&Vector3::new(9.0, 4.0, 1.0));
+        // At longitude 90 degrees east on the equator, north is +z, east is -x and down is -y.
+        // Unlike at longitude zero, turning the covariance the wrong way round gives another
+        // answer here: diag(9, 1, 4).
+        let fix = GnssFix {
+            position: Geodetic::from_degrees(0.0, 90.0, 0.0).to_ecef(),
+            ..fix_at_origin()
+        };
+        let expected = Matrix3::from_diagonal(&Vector3::new(4.0, 9.0, 1.0));
         let state = level_northbound();
         let position: PositionModel<f64> = PositionModel::new(&fix, LEVER_ARM).unwrap();
         assert!((position.measurement_noise(&state) - expected).amax() < 1e-12);
