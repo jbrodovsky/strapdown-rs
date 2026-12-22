@@ -2,6 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::table::{LONGEST_FIX_OFFSET, SHORTEST_QUATERNION};
 use crate::log::LogError;
 
 /// Why a recording could not be imported. Every message names the file.
@@ -37,10 +38,22 @@ pub enum ImportError {
         /// The file.
         path: PathBuf,
     },
+    /// A table lacks a column.
+    #[error(
+        "{}: it has no column `{column}`; a folder of raw Sensor Logger files needs `--from sensor-logger`",
+        path.display()
+    )]
+    MissingTableColumn {
+        /// The file.
+        path: PathBuf,
+        /// The column's name.
+        column: &'static str,
+    },
     /// Every row of a table lacks an orientation.
     #[error(
-        "{}: no row has an orientation: each quaternion is blank, not finite or shorter than 0.5",
-        path.display()
+        "{}: no row has an orientation: each quaternion is blank, not finite or shorter than {}",
+        path.display(),
+        SHORTEST_QUATERNION
     )]
     NoOrientation {
         /// The file.
@@ -63,8 +76,12 @@ pub enum ImportError {
         /// The line, counted from 1.
         line: u64,
     },
-    /// The offset of a table's fixes is not finite, or too large to count in microseconds.
-    #[error("{}: a fix offset of {seconds} s cannot be used", path.display())]
+    /// The offset of a table's fixes is not a number of seconds that a fix can be from its row's stamp.
+    #[error(
+        "{}: a fix offset of {seconds} s cannot be used: it is in seconds, and at most {} either way",
+        path.display(),
+        LONGEST_FIX_OFFSET
+    )]
     FixOffset {
         /// The table.
         path: PathBuf,

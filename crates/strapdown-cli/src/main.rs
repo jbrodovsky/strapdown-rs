@@ -36,11 +36,13 @@ struct ImportArguments {
     output: PathBuf,
     /// For table only, and needed there: which end of its interval each row's stamp is at.
     ///
-    /// The file does not say. The tables that came with v1 are stamped at the start of their rows.
-    /// Those that the memsnav package made since 2026-12-22 are stamped at the end.
+    /// The file does not say. The tables that came with v1 are stamped at the start of their rows,
+    /// and so are those that the memsnav package made before 2026-12-22. Those that it made since are
+    /// stamped at the end.
     #[arg(long, value_enum, required_if_eq("from", "table"))]
     stamps: Option<RowStamps>,
-    /// For table only: how long after its row's stamp each fix was measured [default: 0].
+    /// For table only: how long after its row's stamp each fix was measured, at most 10 either way
+    /// [default: 0].
     #[arg(long, value_name = "SECONDS", allow_negative_numbers = true)]
     fix_offset: Option<f64>,
 }
@@ -73,32 +75,36 @@ impl From<RowStamps> for Stamps {
     }
 }
 
-/// How to read the recording if it is a table, and `None` if it is a Sensor Logger folder. Exits
-/// with clap's message if an option of tables is given for a folder.
-fn table_options(arguments: &ImportArguments) -> Option<TableOptions> {
-    match (arguments.from, arguments.stamps, arguments.fix_offset) {
-        // Clap has made sure that a table has its stamps.
-        (Origin::Table, Some(stamps), fix_offset) => Some(TableOptions {
-            stamps: stamps.into(),
-            fix_offset: fix_offset.unwrap_or(0.0),
-        }),
-        (Origin::SensorLogger, None, None) | (Origin::Table, None, _) => None,
-        (Origin::SensorLogger, ..) => Arguments::command()
-            .error(
-                ErrorKind::ArgumentConflict,
-                "--stamps and --fix-offset are for --from table, not for --from sensor-logger",
-            )
-            .exit(),
-    }
+/// Exits with clap's message about `arguments` that do not go together.
+fn refuse(kind: ErrorKind, message: &str) -> ! {
+    Arguments::command().error(kind, message).exit()
 }
 
 fn import_recording(arguments: &ImportArguments) -> Result<ImportSummary, ImportError> {
     let recording = &arguments.recording;
-    let options = table_options(arguments);
-    import::to_file(recording, &arguments.output, |out| match options {
-        Some(options) => import::table(recording, options, out),
-        None => import::sensor_logger(recording, out),
-    })
+    let output = &arguments.output;
+    match arguments.from {
+        Origin::SensorLogger => {
+            if arguments.stamps.is_some() || arguments.fix_offset.is_some() {
+                refuse(
+                    ErrorKind::ArgumentConflict,
+                    "--stamps and --fix-offset are for --from table, not for --from sensor-logger",
+                );
+            }
+            import::to_file(recording, output, |out| import::sensor_logger(recording, out))
+        }
+        Origin::Table => {
+            // Clap has made sure that it is there.
+            let Some(stamps) = arguments.stamps else {
+                refuse(ErrorKind::MissingRequiredArgument, "--from table needs --stamps");
+            };
+            let options = TableOptions {
+                stamps: stamps.into(),
+                fix_offset: arguments.fix_offset.unwrap_or(0.0),
+            };
+            import::to_file(recording, output, |out| import::table(recording, options, out))
+        }
+    }
 }
 
 fn main() -> ExitCode {

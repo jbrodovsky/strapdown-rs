@@ -46,14 +46,16 @@ cargo run --release -p strapdown-cli -- import --from table --stamps start <file
 This reads a recording that was resampled into one CSV file with a fixed spacing between its rows.
 
 - `--stamps` says which end of its row each stamp is at, because the file doesn't. The tables that
-  came with v1 are stamped at the `start`; those that the `memsnav` package made since 2026-12-22 at
-  the `end`. The wrong one shifts the IMU data by a row against the fixes.
+  came with v1 are stamped at the `start`, and so are those that the `memsnav` package made before
+  2026-12-22; those that it made since are stamped at the `end`. The wrong one shifts the IMU data by a row against the fixes.
 - `--fix-offset <seconds>` says how long after its row's stamp each fix was measured. It is 0 if not
-  given, and may be negative. v1's 1 Hz test recording needs 0.805.
+  given, may be negative, and is at most 10 either way. v1's 1 Hz test recording needs 0.805.
 - **A table made from an iPhone recording must not be imported this way.** A table doesn't say which
   phone made it, and the orientation is read as Android reports it. Import the raw recording instead.
 - A row whose quaternion is blank, not finite or shorter than 0.5 has no orientation. Its IMU data and
-  fix are still used, and a run starts with the orientation of the nearest row that has one. v1's
+  fix are still used. A run starts with the orientation of the nearest row that has one, if that row's
+  middle is within 1 s of the start, and otherwise at a later fix. So a table whose rows are more than
+  2 s apart can't start a run. v1's
   preprocessing averaged the quaternions of each row, which shortens them where their sign changes. A
   longer one is taken as it is, although it can be off.
 - A blank cell of the gyroscope or the accelerometer is an error.
