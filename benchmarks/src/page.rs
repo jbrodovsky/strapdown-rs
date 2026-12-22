@@ -278,10 +278,10 @@ impl Results<'_> {
             "\n#### Without the recordings on which a prototype was scored\n\n\
              Before the recordings were split, a prototype of this version of strapdown was scored at withheld fixes \
              on {} of these recordings: {listed}. Its errors were seen, and the noise that became strapdown's default \
-             after that is the documented noise of these tables. That can favour strapdown on them. So here is every \
-             row once more, without these recordings. The medians, the better EKF2 and the lead over it are worked out \
-             afresh. To be rare by chance, a count has to be {} here. \"The recordings\" below says what the prototype \
-             was.\n\n{}\n{}",
+             after that is the documented noise of these tables, and the tuned noise was searched around it. That can \
+             favour strapdown on them. So here is every row once more, without these recordings. The medians, the \
+             better EKF2 and the lead over it are worked out afresh. To be rare by chance, a count has to be {} here. \
+             \"The recordings\" below says what the prototype was.\n\n{}\n{}",
             names.len(),
             rare_counts(&fields),
             differences(&self.duels(self.fields), &duels),
@@ -665,7 +665,10 @@ fn differences(before: &[Vec<String>], now: &[Vec<String>]) -> String {
         let changes: Vec<String> = differ
             .map(|column| {
                 let heading = DUEL_HEADINGS[column];
-                format!("\"{heading}\" is \"{}\" and not \"{}\"", now[column], before[column])
+                format!(
+                    "\"{heading}\" is \"{}\" here and \"{}\" above",
+                    now[column], before[column]
+                )
             })
             .collect();
         let row = format!("{}, {}, {} noise", rival.name, now[0], now[1]);
@@ -1323,15 +1326,15 @@ mod tests {
         let differences: Vec<&str> = text.lines().filter(|line| line.starts_with("- ")).collect();
         let row = |rival, schedule, noise, change| format!("- {rival}, {schedule}, {noise} noise: {change}");
         let (every_5_s, outages) = (SCHEDULES[0].name, SCHEDULES[1].name);
-        let to_rival = "\"Better errors\" is \"rival\" and not \"strapdown\"";
-        let to_tie = "\"Better errors\" is \"tie\" and not \"strapdown\"";
+        let to_rival = "\"Better errors\" is \"rival\" here and \"strapdown\" above";
+        let to_tie = "\"Better errors\" is \"tie\" here and \"strapdown\" above";
         let beaten = format!(
-            "{to_rival}; \"Better NIS\" is \"rival\" and not \"strapdown\"; \"Verdict\" is \"it beat strapdown\" and \
-             not \"strapdown beat it\""
+            "{to_rival}; \"Better NIS\" is \"rival\" here and \"strapdown\" above; \"Verdict\" is \"it beat strapdown\" here \
+             and \"strapdown beat it\" above"
         );
         let undecided = format!(
-            "{to_tie}; \"Better NIS\" is \"tie\" and not \"strapdown\"; \"Verdict\" is \"neither beat the other\" and \
-             not \"strapdown beat it\""
+            "{to_tie}; \"Better NIS\" is \"tie\" here and \"strapdown\" above; \"Verdict\" is \"neither beat the other\" \
+             here and \"strapdown beat it\" above"
         );
         let expected = [
             row("fusion-nav", every_5_s, "documented", to_rival),
@@ -1353,7 +1356,8 @@ mod tests {
             "The table after this one leaves out 3 of the recordings, on which a prototype of strapdown had been scored",
             "a prototype of this version of strapdown was scored at withheld fixes on 3 of these recordings: \
              2023-08-04_21-47-58, 2025-07-04_17-24-46 and 2025-11-16_16-08-14",
-            "the noise that became strapdown's default after that is the documented noise of these tables",
+            "the noise that became strapdown's default after that is the documented noise of these tables, and the \
+             tuned noise was searched around it",
             "15 of 19 (a fix every 5 s) and 14 of 18 (120 s with fixes, 60 s without)",
             "Nothing in \"Better errors\", \"Better NIS\" and \"Verdict\" differs from the table above",
         ];
