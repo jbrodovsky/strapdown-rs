@@ -643,7 +643,7 @@ assert!((0.08..0.10).contains(&floor));
 
 **Interfaces:**
 - Consumes: from the issues, `Gate<T, M>::new(probability, recovery)`, `Gate::update(&mut self, filter, model, measurement) -> Result<GateOutcome<GaussianReport<T, M>>, FilterError>`, `nees(...)` and `chi_squared_bounds(...)`. **First check the merged signatures:** the issues leave several choices open, so match what was released and don't add an adapter that copies its logic.
-- Produces: `InsConfig::gate: Option<GateConfig>` with `GateConfig { probability: f64, inflation: f64 }`, and matching `gate_probability` and `gate_inflation` config keys. Defaults: 0.999 and 2.0 **(my call: doubling the covariance recovered best in the trial recorded in #106)**.
+- Produces: `InsConfig::gate: Option<GateConfig>` with `GateConfig { probability: f64, inflation: f64 }`, and matching `gate_probability` and `gate_inflation` config keys. Defaults: 0.999 and 4.0, because 2.0, which recovered best in the trial recorded in #106, was too slow for phone recordings.
 
 - [ ] **Step 1: Point the workspace at the merged commit** (`git` plus `rev`) until `estimate` releases it.
 - [ ] **Step 2: Write the failing tests:** `an_outlier_is_rejected_and_reported` (one fix 500 m off: `Rejected` with its NIS, position moves under 1 m); `a_real_jump_is_recovered` (every fix moves 200 m for good: position is within 10 m after 30 fixes); `gates_are_independent` (rejecting positions doesn't change velocity decisions); `with_no_gate_nothing_changes` (bit-identical to before).

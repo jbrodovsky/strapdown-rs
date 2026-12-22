@@ -729,7 +729,10 @@ fn settings_that_cannot_be_used_are_refused_before_any_output() {
             gate_inflation: Some(inflation),
             ..ekf()
         };
-        refused(&config(&log, &output, &[estimator]), "gate_inflation");
+        refused(
+            &config(&log, &output, &[estimator]),
+            "gate_inflation: it must be finite and 1 or more",
+        );
     }
     // Settings of a gate that is off.
     for (setting, gate_probability, gate_inflation) in [
