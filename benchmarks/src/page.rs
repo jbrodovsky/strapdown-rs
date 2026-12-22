@@ -708,8 +708,9 @@ mod tests {
 
     /// Results in which each contender has one median error and one NIS everywhere.
     ///
-    /// The second recording has no outages. fusion-nav fails on the third, and EKF2 on the fourth simulated drive.
-    /// From the fixes, the errors on the simulated drives are 7 times those from the truth.
+    /// The second recording has no outages. Of those of each schedule, fusion-nav fails on the third and strapdown
+    /// on the fourth. Of the simulated drives, EKF2 fails on the fourth and strapdown on the sixth. From the
+    /// fixes, the errors on those drives are 7 times those from the truth.
     #[derive(Clone, Copy)]
     struct Scene {
         compared_on: Use,
@@ -753,11 +754,15 @@ mod tests {
                     let mut field = self.field((schedule, noise), scored.map(|(name, _)| name.clone()).collect(), 1.0);
                     field.outcomes[1][2] =
                         Err("estimator `fusion-nav`, at 12.000000 s: its position is lost".to_owned());
+                    field.outcomes[STRAPDOWN][3] =
+                        Err("estimator `strapdown`, at 56.000000 s: its attitude is lost".to_owned());
                     fields.push(field);
                     let of_seeds = |times| {
                         let drives = (1..=20).map(|seed| format!("drive {seed}")).collect();
                         let mut field = self.field((schedule, noise), drives, times);
                         field.outcomes[2][3] = Err("estimator `EKF2`, at 34.000000 s: it gave up".to_owned());
+                        field.outcomes[STRAPDOWN][5] =
+                            Err("estimator `strapdown`, at 78.000000 s: it gave up".to_owned());
                         field
                     };
                     simulated.push(Simulated {
@@ -853,21 +858,29 @@ mod tests {
         let others = ["NIS/DOF", "Not valid", "Failed on", "strapdown's median is lower on"];
         assert_eq!(
             cells(&table, &["strapdown", "tuned"], others),
-            ["0.500", "–", "0 of 22", "–"]
+            ["0.500", "–", "1 of 22", "–"]
         );
         assert_eq!(
             cells(&table, &["fusion-nav", "tuned"], others),
-            ["1.500", "12.5 %", "1 of 22", "22 of 22"]
+            ["1.500", "12.5 %", "1 of 22", "21 of 22"]
         );
         assert_eq!(
             cells(&table, &["EKF2", "documented"], others),
-            ["–", "12.5 %", "0 of 22", "22 of 22"]
+            ["–", "12.5 %", "0 of 22", "21 of 22"]
         );
         let outages = table_after(
             &tables,
             &["### Over all recordings", "**120 s with fixes, 60 s without**"],
         );
-        assert_eq!(cells(&outages, &["fusion-nav", "tuned"], ["Failed on"]), ["1 of 21"]);
+        for filter in ["strapdown", "fusion-nav"] {
+            for noise in ["documented", "tuned"] {
+                assert_eq!(
+                    cells(&outages, &[filter, noise], ["Failed on"]),
+                    ["1 of 21"],
+                    "{filter}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -888,14 +901,14 @@ mod tests {
         assert_eq!(
             cells(&table, &["strapdown", "tuned"], headings),
             [
-                "1.00 (1.00 to 1.00)",
+                "1.00 (1.00 to failed)",
                 "4.31",
                 "7.80",
                 "9.00",
                 "7.00",
                 "0.500",
                 "–",
-                "0 of 20",
+                "1 of 20",
                 "–"
             ]
         );
@@ -910,7 +923,7 @@ mod tests {
                 "–",
                 "12.5 %",
                 "1 of 20",
-                "20 of 20"
+                "19 of 20"
             ]
         );
     }
@@ -963,7 +976,7 @@ mod tests {
             [
                 "1.00",
                 "2.00",
-                "22 to 0 of 22",
+                "21 to 1 of 22",
                 "strapdown",
                 "1 to 21 of 22",
                 "rival",
@@ -973,10 +986,10 @@ mod tests {
         // The better one of the two, 0.1 m behind.
         assert_eq!(
             cells(&duels, &["a fix every 5 s", "documented", "EKF2+heading"], DUEL),
-            ["1.00", "1.10", "22 to 0 of 22", "tie", "–", "–", "not judged"]
+            ["1.00", "1.10", "21 to 1 of 22", "tie", "–", "–", "not judged"]
         );
         let outages = ["120 s with fixes, 60 s without", "tuned", "fusion-nav"];
-        assert_eq!(cells(&duels, &outages, ["Lower median error"]), ["21 to 0 of 21"]);
+        assert_eq!(cells(&duels, &outages, ["Lower median error"]), ["20 to 1 of 21"]);
     }
 
     /// 1.5 m is more than strapdown needs over EKF2 with a fix every 5 s, and less than it needs with outages.
@@ -1025,8 +1038,8 @@ mod tests {
         assert_eq!(
             verdicts([1.0, 2.0, 3.0, 4.0], [1.1, 3.0, 0.2, 1.0]),
             [
-                "22 to 0 of 22 | strapdown | 22 to 0 of 22 | strapdown | strapdown beat it",
-                "22 to 0 of 22 | strapdown | 22 to 0 of 22 | strapdown | strapdown beat it"
+                "21 to 1 of 22 | strapdown | 21 to 1 of 22 | strapdown | strapdown beat it",
+                "21 to 1 of 22 | strapdown | 21 to 1 of 22 | strapdown | strapdown beat it"
             ]
         );
         assert_eq!(
@@ -1040,8 +1053,8 @@ mod tests {
         assert_eq!(
             verdicts([2.0, 1.0, 3.0, 4.0], [1.1, 3.0, 1.0, 1.0]),
             [
-                "1 to 21 of 22 | rival | 22 to 0 of 22 | strapdown | neither beat the other",
-                "22 to 0 of 22 | strapdown | 0 to 22 of 22 | rival | neither beat the other"
+                "1 to 21 of 22 | rival | 21 to 1 of 22 | strapdown | neither beat the other",
+                "21 to 1 of 22 | strapdown | 0 to 22 of 22 | rival | neither beat the other"
             ]
         );
     }
@@ -1062,14 +1075,19 @@ mod tests {
         line(&tables, &["2025-06-13_14-55-15", "left out: it is empty"]);
     }
 
+    /// Those of strapdown above all: this is its own page.
     #[test]
-    fn a_failure_on_a_simulated_drive_is_named_too() {
+    fn every_failure_is_named_with_its_reason() {
         let tables = SCENE.tables();
-        let simulated = &tables[tables.find("### Simulated drives").unwrap()..];
-        for schedule in SCHEDULES {
+        let (recordings, simulated) = tables.split_once("### Simulated drives").unwrap();
+        let failed_on = ["2024-06-20_16-55-50", "2025-03-01_15-04-26"];
+        for (schedule, failed_on) in SCHEDULES.into_iter().zip(failed_on) {
             for noise in ["documented", "tuned"] {
                 let runs = format!("({}, {noise} noise)", schedule.name);
-                line(simulated, &["- EKF2 failed on drive 4", &runs, "it gave up"]);
+                let failure = format!("- strapdown failed on {failed_on} {runs}: ");
+                line(recordings, &[&failure, "its attitude is lost"]);
+                line(simulated, &["- strapdown failed on drive 6 ", &runs, "it gave up"]);
+                line(simulated, &["- EKF2 failed on drive 4 ", &runs, "it gave up"]);
             }
         }
     }
