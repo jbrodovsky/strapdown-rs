@@ -126,8 +126,9 @@ Each segment of the log starts new estimators from its own start state.
 
 The same replay can be made in code, with `strapdown_cli::config` and `strapdown_cli::replay`, and
 gives the same bits. `strapdown_cli::score` keeps back some of the fixes and measures how far an
-estimator is from them. Those fixes are the same receiver's, so that shows agreement with GNSS, not
-the distance from the truth.
+estimator is from them. It takes the estimators that a config can name, and any other that implements
+`Estimator`. The fixes are the same receiver's as those that are used, so this shows agreement with
+GNSS, not the distance from the truth.
 
 A replay writes more than it reads: a six-hour log of 670 MB gave 1.2 GB with two estimators, in 21 s
 on a desktop computer and with 14 MB of memory.

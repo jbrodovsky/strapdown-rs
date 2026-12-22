@@ -69,21 +69,17 @@ pub use error::ReplayError;
 /// # Ok::<(), strapdown::NavError>(())
 /// ```
 #[derive(Clone, Debug)]
-pub enum AnyIns {
-    /// With an extended Kalman filter.
-    Ekf {
-        /// The INS.
-        ins: Ins<Ekf<NavState15<f64>>, f64, 0, 15>,
-        /// What the standard deviations of the fixes are multiplied by.
-        gnss_scale: f64,
-    },
-    /// With an unscented Kalman filter.
-    Ukf {
-        /// The INS.
-        ins: Ins<Ukf<NavState15<f64>>, f64, 0, 15>,
-        /// What the standard deviations of the fixes are multiplied by.
-        gnss_scale: f64,
-    },
+pub struct AnyIns {
+    ins: InsByKind,
+    /// What the standard deviations of the fixes are multiplied by.
+    gnss_scale: f64,
+}
+
+/// An INS of each [`EstimatorKind`].
+#[derive(Clone, Debug)]
+enum InsByKind {
+    Ekf(Ins<Ekf<NavState15<f64>>, f64, 0, 15>),
+    Ukf(Ins<Ukf<NavState15<f64>>, f64, 0, 15>),
 }
 
 impl AnyIns {
@@ -95,21 +91,22 @@ impl AnyIns {
     /// [`NavError::Filter`] if the filter refuses the start state or its uncertainty.
     pub fn new(config: &EstimatorConfig, start: &StartState) -> Result<Self, NavError> {
         config.check()?;
-        let gnss_scale = config.gnss_scale;
         let ins_config = config.ins_config();
         let mean: NavState15<f64> = start.mean();
         let covariance = Dense::new(start.covariance([]))?;
-        Ok(match config.kind {
+        let ins = match config.kind {
             EstimatorKind::Ekf => {
                 let filter = Ekf::new(mean, covariance)?.with_covariance_reset(true);
-                let ins = Ins::new(filter, start.time, ins_config)?;
-                Self::Ekf { ins, gnss_scale }
+                InsByKind::Ekf(Ins::new(filter, start.time, ins_config)?)
             }
             EstimatorKind::Ukf => {
                 let filter = Ukf::new(mean, covariance)?.with_covariance_reset(true);
-                let ins = Ins::new(filter, start.time, ins_config)?;
-                Self::Ukf { ins, gnss_scale }
+                InsByKind::Ukf(Ins::new(filter, start.time, ins_config)?)
             }
+        };
+        Ok(Self {
+            ins,
+            gnss_scale: config.gnss_scale,
         })
     }
 }
@@ -118,16 +115,17 @@ impl Estimator for AnyIns {
     /// Takes in one event, as [`Ins`] does. The covariances of a fix are first multiplied by the
     /// square of the scale.
     fn handle(&mut self, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
-        match self {
-            Self::Ekf { ins, gnss_scale } => ins.handle(&with_scaled_fix(event, *gnss_scale), report),
-            Self::Ukf { ins, gnss_scale } => ins.handle(&with_scaled_fix(event, *gnss_scale), report),
+        let event = with_scaled_fix(event, self.gnss_scale);
+        match &mut self.ins {
+            InsByKind::Ekf(ins) => ins.handle(&event, report),
+            InsByKind::Ukf(ins) => ins.handle(&event, report),
         }
     }
 
     fn solution(&self) -> NavSolution {
-        match self {
-            Self::Ekf { ins, .. } => ins.solution(),
-            Self::Ukf { ins, .. } => ins.solution(),
+        match &self.ins {
+            InsByKind::Ekf(ins) => ins.solution(),
+            InsByKind::Ukf(ins) => ins.solution(),
         }
     }
 }
@@ -301,22 +299,23 @@ impl Tally {
 }
 
 /// One estimator during one run of a log.
-#[derive(Debug)]
 pub(crate) struct Running<'a> {
-    config: &'a EstimatorConfig,
-    ins: AnyIns,
+    name: &'a str,
+    estimator: Box<dyn Estimator>,
     tally: &'a mut Tally,
 }
 
 impl<'a> Running<'a> {
-    /// Starts the estimator that `config` asks for at `start`, and counts in `tally`.
+    /// Starts the estimator that `new_estimator` makes at `start`. Errors call it `name`, and what
+    /// becomes of its measurements is counted in `tally`.
     pub(crate) fn start(
-        config: &'a EstimatorConfig,
+        name: &'a str,
         start: &StartState,
         tally: &'a mut Tally,
+        new_estimator: impl FnOnce(&StartState) -> Result<Box<dyn Estimator>, NavError>,
     ) -> Result<Self, ReplayError> {
-        let ins = AnyIns::new(config, start).map_err(|cause| failed(config, start.time, cause))?;
-        Ok(Self { config, ins, tally })
+        let estimator = new_estimator(start).map_err(|cause| failed(name, start.time, cause))?;
+        Ok(Self { name, estimator, tally })
     }
 
     /// Gives `event` to the estimator, and its reports to `report`.
@@ -331,24 +330,24 @@ impl<'a> Running<'a> {
             tally.add(&measurement);
             report(measurement);
         };
-        self.ins
+        self.estimator
             .handle(event, &mut count_and_report)
-            .map_err(|cause| failed(self.config, event.measured_at, cause))
+            .map_err(|cause| failed(self.name, event.measured_at, cause))
     }
 
     pub(crate) fn solution(&self) -> NavSolution {
-        self.ins.solution()
+        self.estimator.solution()
     }
 
     /// Ends the run.
-    pub(crate) const fn end(self) {
+    pub(crate) fn end(self) {
         self.tally.end_run();
     }
 }
 
-fn failed(config: &EstimatorConfig, time: Micros, cause: NavError) -> ReplayError {
+fn failed(name: &str, time: Micros, cause: NavError) -> ReplayError {
     ReplayError::Estimator {
-        name: config.name().to_owned(),
+        name: name.to_owned(),
         time,
         cause,
     }
@@ -370,8 +369,8 @@ pub(crate) fn root_cause(error: ReplayError, log: &mut LogReader) -> ReplayError
 /// folder. See the [module](self) for what these are.
 ///
 /// Events are read one at a time, and the plot keeps a bounded number of points. So the memory needed
-/// hardly grows with the length of the log: only the index of the log that is written does, which is
-/// under 1% of its size.
+/// hardly grows with the length of the log: only the index of the log that is written does. It is held
+/// until the end, takes under 1% of the log's size, and lets other MCAP tools seek in it.
 ///
 /// # Errors
 ///
@@ -495,7 +494,9 @@ fn replay_runs(
         for (index, (config, tally)) in estimators.iter().zip(&mut *tallies).enumerate() {
             recorded.push(Recorded {
                 index,
-                running: Running::start(config, &start, tally)?,
+                running: Running::start(config.name(), &start, tally, |start| {
+                    Ok(Box::new(AnyIns::new(config, start)?))
+                })?,
                 written: None,
             });
         }
@@ -534,7 +535,7 @@ impl Recorded<'_> {
         let mut reports = Vec::new();
         self.running.handle(event, &mut |report| reports.push(report))?;
         for report in reports {
-            let name = self.running.config.name().to_owned();
+            let name = self.running.name.to_owned();
             recorder.log.write(&LogItem::Report { name, report })?;
         }
         if !matches!(event.sample, SensorSample::Imu(_)) {
@@ -564,7 +565,7 @@ impl Recorded<'_> {
     fn write(&mut self, solution: &NavSolution, recorder: &mut Recorder) -> Result<(), ReplayError> {
         let solution = *solution;
         self.written = Some(solution);
-        let name = self.running.config.name().to_owned();
+        let name = self.running.name.to_owned();
         recorder.log.write(&LogItem::Solution { name, solution })?;
         Ok(())
     }
