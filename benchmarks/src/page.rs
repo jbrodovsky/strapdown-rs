@@ -551,8 +551,8 @@ mod tests {
 
     use super::*;
     use crate::contenders::CONTENDERS;
-    use crate::harness::Score;
-    use crate::tune::Sample;
+    use crate::harness::{Schedule, Score};
+    use crate::tune::{Sample, scaled};
 
     #[test]
     fn the_text_around_the_tables_stays() {
@@ -587,86 +587,97 @@ mod tests {
         assert_eq!(written, ["0.12", "9.99", "12.3", "457", "5138", "failed", "–"]);
     }
 
-    fn scored(error: f64, nis: f64) -> Outcome {
+    /// A score with this median error. Its RMS, 95th percentile and largest error are 4.31, 7.8 and 9 times that.
+    fn scored(median: f64, nis: f64) -> Outcome {
         Ok(Score {
-            errors: ErrorSummary::new(vec![error, error, 10.0 * error]),
+            errors: ErrorSummary::new([1.0, 1.0, 1.0, 3.0, 9.0].map(|error| error * median).to_vec()),
             nis_per_degree: nis,
             solutions: 1000,
             not_valid: 125,
         })
     }
 
-    /// The tables of results in which each contender has one error on every recording: strapdown 1 m,
-    /// fusion-nav 2 m, and the two EKF2 3 m and 1.1 m. The second recording has no outages, and fusion-nav fails on the third.
-    fn tables_of(compared_on: Use) -> String {
-        let split = Split::new().unwrap();
-        let recordings: Vec<&Recording> = split
-            .recordings
-            .iter()
-            .filter(|recording| recording.purpose == compared_on)
-            .collect();
-        let withheld: Vec<(String, [usize; 2])> = recordings
-            .iter()
-            .enumerate()
-            .map(|(number, recording)| (recording.name.clone(), [800, if number == 1 { 0 } else { 300 }]))
-            .collect();
-        let mut fields = Vec::new();
-        let mut simulated = Vec::new();
-        for (number, schedule) in SCHEDULES.into_iter().enumerate() {
-            for noise in [Noise::Documented, Noise::Tuned] {
-                let names = withheld
-                    .iter()
-                    .filter(|(_, withheld)| withheld[number] > 0)
-                    .map(|(name, _)| name.clone());
-                let drives: Vec<String> = names.collect();
-                let of = |(contender, error): (usize, f64)| {
-                    let mut outcomes = vec![scored(error, 0.5 + contender as f64); drives.len()];
-                    if contender == 1 {
-                        outcomes[2] = Err("estimator `fusion-nav`, at 12.000000 s: its position is lost".to_owned());
-                    }
-                    outcomes
-                };
-                let outcomes = [1.0, 2.0, 3.0, 1.1].into_iter().enumerate().map(of).collect();
-                let field = Field {
-                    schedule,
-                    noise,
-                    drives,
-                    outcomes,
-                };
-                simulated.push(Simulated {
-                    from_truth: field.clone(),
-                    from_fixes: field.clone(),
-                });
-                fields.push(field);
+    /// Results in which each contender has one median error and one NIS everywhere.
+    ///
+    /// The second recording has no outages. fusion-nav fails on the third, and EKF2 on the fourth simulated drive.
+    /// From the fixes, the errors on the simulated drives are 7 times those from the truth.
+    #[derive(Clone, Copy)]
+    struct Scene {
+        compared_on: Use,
+        medians: [f64; 4],
+        nis: [f64; 4],
+    }
+
+    const SCENE: Scene = Scene {
+        compared_on: Use::Score,
+        medians: [1.0, 2.0, 3.0, 1.1],
+        nis: [0.5, 1.5, 2.5, 3.5],
+    };
+
+    impl Scene {
+        fn field(&self, (schedule, noise): (Schedule, Noise), drives: Vec<String>, times: f64) -> Field {
+            let of = |(median, nis)| vec![scored(median * times, nis); drives.len()];
+            Field {
+                schedule,
+                noise,
+                outcomes: self.medians.into_iter().zip(self.nis).map(of).collect(),
+                drives,
             }
         }
-        let searches = CONTENDERS.map(|contender| Search {
-            contender: contender.name,
-            samples: vec![
-                Sample {
-                    number: 5,
-                    factors: [2.0; 5],
-                    tuning: contender.documented_defaults,
-                    error: Ok(3.21),
-                },
-                Sample {
-                    number: 0,
-                    factors: [1.0; 5],
-                    tuning: contender.documented_defaults,
-                    error: Ok(4.56),
-                },
-            ],
-        });
-        let results = Results {
-            contenders: &CONTENDERS,
-            split: &split,
-            withheld: &withheld,
-            compared_on,
-            searches: &searches,
-            fields: &fields,
-            simulated: &simulated,
-        };
-        results.tables()
+
+        fn tables(&self) -> String {
+            let split = Split::new().unwrap();
+            let recordings = split
+                .recordings
+                .iter()
+                .filter(|recording| recording.purpose == self.compared_on);
+            let outages = |number| if number == 1 { 0 } else { 300 };
+            let withheld: Vec<(String, [usize; 2])> = recordings
+                .enumerate()
+                .map(|(number, recording)| (recording.name.clone(), [800, outages(number)]))
+                .collect();
+            let mut fields = Vec::new();
+            let mut simulated = Vec::new();
+            for (number, schedule) in SCHEDULES.into_iter().enumerate() {
+                for noise in [Noise::Documented, Noise::Tuned] {
+                    let scored = withheld.iter().filter(|(_, withheld)| withheld[number] > 0);
+                    let mut field = self.field((schedule, noise), scored.map(|(name, _)| name.clone()).collect(), 1.0);
+                    field.outcomes[1][2] =
+                        Err("estimator `fusion-nav`, at 12.000000 s: its position is lost".to_owned());
+                    fields.push(field);
+                    let of_seeds = |times| {
+                        let drives = (1..=20).map(|seed| format!("drive {seed}")).collect();
+                        let mut field = self.field((schedule, noise), drives, times);
+                        field.outcomes[2][3] = Err("estimator `EKF2`, at 34.000000 s: it gave up".to_owned());
+                        field
+                    };
+                    simulated.push(Simulated {
+                        from_truth: of_seeds(1.0),
+                        from_fixes: of_seeds(7.0),
+                    });
+                }
+            }
+            let sample = |contender: &Contender, number, factor, error| Sample {
+                number,
+                factors: [factor; 5],
+                tuning: scaled(&contender.documented_defaults, &[factor; 5]),
+                error: Ok(error),
+            };
+            let searches = CONTENDERS.map(|contender| Search {
+                contender: contender.name,
+                samples: vec![sample(&contender, 5, 2.0, 3.21), sample(&contender, 0, 1.0, 4.56)],
+            });
+            let results = Results {
+                contenders: &CONTENDERS,
+                split: &split,
+                withheld: &withheld,
+                compared_on: self.compared_on,
+                searches: &searches,
+                fields: &fields,
+                simulated: &simulated,
+            };
+            results.tables()
+        }
     }
 
     /// The first line of `tables` that has all of `parts`.
@@ -678,30 +689,212 @@ mod tests {
             .unwrap_or_else(|| panic!("no line with {parts:?} in\n{tables}"))
     }
 
+    /// The first table of `tables` after all of `headings`, which follow one another.
+    fn table_after<'a>(tables: &'a str, headings: &[&str]) -> Vec<Vec<&'a str>> {
+        let rest = headings.iter().fold(tables, |rest, heading| {
+            rest.split_once(heading)
+                .unwrap_or_else(|| panic!("no {heading} in\n{rest}"))
+                .1
+        });
+        let lines = rest
+            .lines()
+            .skip_while(|line| !line.starts_with('|'))
+            .take_while(|line| line.starts_with('|'));
+        lines
+            .map(|line| line.trim_matches('|').split('|').map(str::trim).collect())
+            .collect()
+    }
+
+    /// The cells of the row of `table` that begins with `start`, under these headings.
+    fn cells<'a, const COUNT: usize>(
+        table: &[Vec<&'a str>],
+        start: &[&str],
+        headings: [&str; COUNT],
+    ) -> [&'a str; COUNT] {
+        let row = table
+            .iter()
+            .find(|row| row.starts_with(start))
+            .unwrap_or_else(|| panic!("no {start:?} in {table:?}"));
+        headings.map(|heading| {
+            let column = table[0].iter().position(|name| *name == heading);
+            row[column.unwrap_or_else(|| panic!("no {heading} in {:?}", table[0]))]
+        })
+    }
+
+    const DISTANCES: [&str; 4] = ["Median, m", "RMS, m", "95th percentile, m", "Largest, m"];
+
+    #[test]
+    fn each_number_over_all_recordings_stands_under_its_heading() {
+        let tables = SCENE.tables();
+        let table = table_after(&tables, &["### Over all recordings", "**a fix every 5 s**"]);
+        for noise in ["documented", "tuned"] {
+            assert_eq!(
+                cells(&table, &["strapdown", noise], DISTANCES),
+                ["1.00", "4.31", "7.80", "9.00"]
+            );
+            assert_eq!(
+                cells(&table, &["fusion-nav", noise], DISTANCES),
+                ["2.00", "8.63", "15.6", "18.0"]
+            );
+            assert_eq!(
+                cells(&table, &["EKF2", noise], DISTANCES),
+                ["3.00", "12.9", "23.4", "27.0"]
+            );
+        }
+        let others = ["NIS/DOF", "Not valid", "Failed on", "strapdown's median is lower on"];
+        assert_eq!(
+            cells(&table, &["strapdown", "tuned"], others),
+            ["0.500", "–", "0 of 22", "–"]
+        );
+        assert_eq!(
+            cells(&table, &["fusion-nav", "tuned"], others),
+            ["1.500", "12.5 %", "1 of 22", "22 of 22"]
+        );
+        assert_eq!(
+            cells(&table, &["EKF2", "documented"], others),
+            ["–", "12.5 %", "0 of 22", "22 of 22"]
+        );
+        let outages = table_after(
+            &tables,
+            &["### Over all recordings", "**120 s with fixes, 60 s without**"],
+        );
+        assert_eq!(cells(&outages, &["fusion-nav", "tuned"], ["Failed on"]), ["1 of 21"]);
+    }
+
+    #[test]
+    fn each_number_of_the_simulated_drives_stands_under_its_heading() {
+        let tables = SCENE.tables();
+        let table = table_after(&tables, &["### Simulated drives", "**a fix every 5 s**"]);
+        let headings = [
+            "Median from the truth, m",
+            "RMS, m",
+            "95th percentile, m",
+            "Largest, m",
+            "Median from the fixes, m",
+            "NIS/DOF",
+            "Not valid",
+            "strapdown's median is lower on",
+        ];
+        assert_eq!(
+            cells(&table, &["strapdown", "tuned"], headings),
+            ["1.00 (1.00 to 1.00)", "4.31", "7.80", "9.00", "7.00", "0.500", "–", "–"]
+        );
+        assert_eq!(
+            cells(&table, &["EKF2", "documented"], headings),
+            [
+                "3.00 (3.00 to failed)",
+                "12.9",
+                "23.4",
+                "27.0",
+                "21.0",
+                "–",
+                "12.5 %",
+                "20 of 20"
+            ]
+        );
+    }
+
+    #[test]
+    fn the_four_distances_of_a_recording_are_in_the_order_that_the_text_says() {
+        let tables = SCENE.tables();
+        line(
+            &tables,
+            &["The four distances are the median, the RMS, the 95th percentile and the largest error"],
+        );
+        for summary in [
+            "a fix every 5 s, documented noise",
+            "120 s with fixes, 60 s without, tuned noise",
+        ] {
+            let table = table_after(&tables, &["### Each recording", summary]);
+            assert_eq!(
+                cells(
+                    &table,
+                    &["2023-08-04_21-47-58"],
+                    ["strapdown", "fusion-nav", "EKF2", "EKF2+heading"]
+                ),
+                [
+                    "1.00 / 4.31 / 7.80 / 9.00",
+                    "2.00 / 8.63 / 15.6 / 18.0",
+                    "3.00 / 12.9 / 23.4 / 27.0",
+                    "1.10 / 4.74 / 8.58 / 9.90"
+                ]
+            );
+        }
+    }
+
+    const DUEL: [&str; 7] = [
+        "strapdown, m",
+        "Rival, m",
+        "Lower median error",
+        "Better errors",
+        "NIS closer to 1",
+        "Better NIS",
+        "Verdict",
+    ];
+
     #[test]
     fn each_verdict_says_who_did_better_and_on_how_many_recordings() {
-        let tables = tables_of(Use::Score);
-        let against_fusion = line(&tables, &["| a fix every 5 s | tuned | fusion-nav |"]);
-        assert!(
-            against_fusion.contains("| 1.00 | 2.00 | 22 to 0 of 22 |"),
-            "{against_fusion}"
-        );
+        let tables = SCENE.tables();
+        let duels = table_after(&tables, &["### Against each rival"]);
         // 0.5 is farther from 1 than 1.5 is, but fusion-nav has no NIS where it failed.
-        assert!(against_fusion.contains("| 1 to 21 of 22 |"), "{against_fusion}");
-        assert!(against_fusion.contains("neither"), "{against_fusion}");
-        // The better one of the two, 0.1 m behind.
-        let against_ekf2 = line(&tables, &["| a fix every 5 s | documented | EKF2+heading |"]);
-        assert!(
-            against_ekf2.contains("| 1.00 | 1.10 | 22 to 0 of 22 | tie |"),
-            "{against_ekf2}"
+        assert_eq!(
+            cells(&duels, &["a fix every 5 s", "tuned", "fusion-nav"], DUEL),
+            [
+                "1.00",
+                "2.00",
+                "22 to 0 of 22",
+                "strapdown",
+                "1 to 21 of 22",
+                "rival",
+                "neither beat the other"
+            ]
         );
-        let in_outages = line(&tables, &["| 120 s with fixes, 60 s without | tuned | fusion-nav |"]);
-        assert!(in_outages.contains("21 to 0 of 21"), "{in_outages}");
+        // The better one of the two, 0.1 m behind.
+        assert_eq!(
+            cells(&duels, &["a fix every 5 s", "documented", "EKF2+heading"], DUEL),
+            ["1.00", "1.10", "22 to 0 of 22", "tie", "–", "–", "not judged"]
+        );
+        let outages = ["120 s with fixes, 60 s without", "tuned", "fusion-nav"];
+        assert_eq!(cells(&duels, &outages, ["Lower median error"]), ["21 to 0 of 21"]);
+    }
+
+    #[test]
+    fn the_verdict_names_the_one_that_beat_the_other() {
+        let verdicts = |medians, nis| {
+            let tables = Scene { medians, nis, ..SCENE }.tables();
+            let duels = table_after(&tables, &["### Against each rival"]);
+            ["fusion-nav", "EKF2"].map(|rival| {
+                let of_rival = |row: &&Vec<&str>| row[1] == "tuned" && row[2] == rival;
+                duels.iter().find(of_rival).unwrap()[5..].join(" | ")
+            })
+        };
+        assert_eq!(
+            verdicts([1.0, 2.0, 3.0, 4.0], [1.1, 3.0, 0.2, 1.0]),
+            [
+                "22 to 0 of 22 | strapdown | 22 to 0 of 22 | strapdown | strapdown beat it",
+                "22 to 0 of 22 | strapdown | 22 to 0 of 22 | strapdown | strapdown beat it"
+            ]
+        );
+        assert_eq!(
+            verdicts([3.0, 1.0, 2.0, 4.0], [3.0, 1.1, 0.9, 1.0]),
+            [
+                "1 to 21 of 22 | rival | 1 to 21 of 22 | rival | it beat strapdown",
+                "0 to 22 of 22 | rival | 0 to 22 of 22 | rival | it beat strapdown"
+            ]
+        );
+        // Each is better in one of the two.
+        assert_eq!(
+            verdicts([2.0, 1.0, 3.0, 4.0], [1.1, 3.0, 1.0, 1.0]),
+            [
+                "1 to 21 of 22 | rival | 22 to 0 of 22 | strapdown | neither beat the other",
+                "22 to 0 of 22 | strapdown | 0 to 22 of 22 | rival | neither beat the other"
+            ]
+        );
     }
 
     #[test]
     fn a_failure_and_a_recording_that_is_left_out_are_named() {
-        let tables = tables_of(Use::Score);
+        let tables = SCENE.tables();
         let failure = line(
             &tables,
             &["fusion-nav failed on 2023-08-09_12-47-42", "its position is lost"],
@@ -718,7 +911,7 @@ mod tests {
     /// strapdown always calls its solutions valid, so a share of 0 % would be no merit of its own.
     #[test]
     fn strapdown_has_no_share_of_solutions_that_are_not_valid() {
-        let tables = tables_of(Use::Score);
+        let tables = SCENE.tables();
         for row in tables.lines().filter(|line| line.starts_with("| strapdown | ")) {
             assert!(!row.contains('%'), "{row}");
         }
@@ -727,7 +920,7 @@ mod tests {
 
     #[test]
     fn nis_is_given_for_tuned_runs_only() {
-        let tables = tables_of(Use::Score);
+        let tables = SCENE.tables();
         let overall = &tables[tables.find("Over all recordings").unwrap()..];
         assert!(line(overall, &["| strapdown | tuned |"]).contains("| 0.500 |"));
         assert!(!line(overall, &["| strapdown | documented |"]).contains("0.500"));
@@ -738,10 +931,14 @@ mod tests {
 
     #[test]
     fn the_same_results_give_the_same_tables_and_a_rehearsal_says_that_it_is_one() {
-        let tables = tables_of(Use::Score);
-        assert_eq!(tables, tables_of(Use::Score));
+        let tables = SCENE.tables();
+        assert_eq!(tables, SCENE.tables());
         assert!(!tables.contains("not results"), "{tables}");
-        let rehearsal = tables_of(Use::Tune);
+        let rehearsal = Scene {
+            compared_on: Use::Tune,
+            ..SCENE
+        }
+        .tables();
         assert!(rehearsal.contains("not results"));
         line(&rehearsal, &["| 2023-08-06_14-48-05 | to score, not opened |"]);
     }
@@ -749,7 +946,7 @@ mod tests {
     /// A table whose rows differ in their number of cells is not shown as a table.
     #[test]
     fn every_row_of_a_table_has_the_same_number_of_cells() {
-        let tables = tables_of(Use::Score);
+        let tables = SCENE.tables();
         let mut cells = None;
         for line in tables.lines() {
             if !line.starts_with('|') {
