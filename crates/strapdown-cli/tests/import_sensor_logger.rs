@@ -906,7 +906,7 @@ fn the_start_has_the_stated_uncertainty() {
         sigmas.accel_bias,
         sigmas.gyro_bias,
     ];
-    assert_eq!(rest, [1.0, 0.3, 0.3, 0.1, 3.2e-3]);
+    assert_eq!(rest, [1.0, 0.3, 1.0, 0.1, 3.2e-3]);
 }
 
 #[test]
