@@ -25,6 +25,9 @@ Android phones and of iPhones.
   removes its own unfinished file and no other. One that is killed leaves it behind.
 - A hole of up to 1 s in the IMU data becomes a gap. After a longer one, a new segment starts at the
   first fix with a position, a speed and bearing, and an orientation.
+- A row of the gyroscope or the accelerometer that is not later than the one before it is skipped. If
+  that would cost more than 1 % of a file's rows, the import is refused and names the line: one stamp
+  that is an hour ahead would otherwise cost an hour of the recording. The same goes for a table.
 - If the accelerometer reads gravity upside down, every force is negated, and the summary says so.
 - `--fix-offset <seconds>` corrects fixes that the receiver stamped late or early. See below.
 
