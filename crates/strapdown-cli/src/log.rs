@@ -24,9 +24,15 @@
 //! Messages are written in chunks of 64 KiB, without compression, and a reader checks each chunk's
 //! CRC before it gives any of its messages. So a reader gives the messages of every complete chunk
 //! of a shortened file, and then an error. The same holds if the writing program was killed, so
-//! that [`LogWriter::finish`] never ran, and nothing from a damaged chunk is given. Beyond what was
-//! cut off, or never reached the file, the messages of at most one chunk are lost: 65 KiB, which is
-//! under 3 s of 100 Hz IMU data.
+//! that [`LogWriter::finish`] never ran. Beyond what was cut off, or never reached the file, the
+//! messages of at most one chunk are lost: 65 KiB, which is under 3 s of 100 Hz IMU data.
+//!
+//! # A damaged log
+//!
+//! Nothing from a damaged chunk is given. Damage between chunks can make a reader pass over a whole
+//! chunk, and only the CRC of all the data shows it, at the end of the data. **So the error can come
+//! after items from both sides of a hole have been given out. Trust what a log gave only once it has
+//! been read to its end without an error.**
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -148,7 +154,8 @@ pub enum LogError {
         /// What was wrong with it.
         cause: serde_json::Error,
     },
-    /// An item could not be written as JSON, which has no NaN and no infinity.
+    /// An item could not be written: JSON has no NaN and no infinity, and an attitude must be a
+    /// unit quaternion.
     #[error("{}: cannot write an item to {channel}: {cause}", path.display())]
     Encode {
         /// The log.
@@ -167,6 +174,12 @@ pub enum LogError {
         channel: String,
         /// The time.
         time: Micros,
+    },
+    /// The record that ends the data, with the CRC of all of it, is missing or is not one.
+    #[error("{}: damaged: the data does not end with its CRC", path.display())]
+    DataEnd {
+        /// The log.
+        path: PathBuf,
     },
     /// A kind of sensor sample that this version cannot write.
     #[error("{}: this version cannot log this kind of sensor sample", path.display())]
@@ -276,8 +289,9 @@ impl LogWriter {
     ///
     /// # Errors
     ///
-    /// Returns a [`LogError`] if the item holds a number that is not finite or a time too late for
-    /// nanoseconds, in which case nothing of it is written, or if the file cannot be written.
+    /// Returns a [`LogError`] if the item holds a number that is not finite, an attitude that is not
+    /// a unit quaternion or a time too late for nanoseconds, in which case nothing of it is written,
+    /// or if the file cannot be written.
     pub fn write(&mut self, item: &LogItem) -> Result<(), LogError> {
         let encoded = self.encode(item)?;
         let failed = |cause| LogError::Write {
@@ -376,9 +390,14 @@ impl LogWriter {
     }
 }
 
+/// The length of the record that ends the data: the CRC of all the data.
+const DATA_END_BYTES: usize = 4;
+
 /// Reads a log from its start to its end, holding only a small part of it in memory.
 ///
 /// As an iterator it gives every item in the order of the file. After an error it gives no more.
+/// Some damage is only found at the end of the file, after items around a hole have been given: see
+/// [a damaged log](self#a-damaged-log).
 /// [`next_segment`](Self::next_segment) gives the same file one run at a time.
 ///
 /// # Examples
@@ -410,6 +429,8 @@ pub struct LogReader {
     pending_start: Option<StartState>,
     /// Whether a start state has been read.
     started: bool,
+    /// Whether the end of the data has been read, and with it the CRC of the data checked.
+    data_ended: bool,
     /// Whether an error has been returned.
     failed: bool,
 }
@@ -438,6 +459,8 @@ impl LogReader {
         // damaged records, and can panic on a damaged record length.
         let options = LinearReaderOptions::default()
             .with_prevalidate_chunk_crcs(true)
+            // Without this, `mcap` passes over a chunk whose opcode is damaged, without an error.
+            .with_validate_data_section_crc(true)
             .with_record_length_limit(LONGEST_RECORD);
         let mut reader = Self {
             path: path.to_owned(),
@@ -447,6 +470,7 @@ impl LogReader {
             channels: BTreeMap::new(),
             pending_start: None,
             started: false,
+            data_ended: false,
             failed: false,
         };
         reader.check_format()?;
@@ -509,6 +533,9 @@ impl LogReader {
 
     /// Puts the body of the next record in `self.record` and returns its opcode, or `None` after
     /// the end of a complete file.
+    ///
+    /// The end of the data must have been found. A chunk whose opcode is damaged into that of the
+    /// data's end would otherwise pass for it, so its length is checked too.
     fn next_record(&mut self) -> Result<Option<u8>, LogError> {
         while let Some(event) = self.mcap.next_event() {
             match event.map_err(|cause| damaged(&self.path, cause))? {
@@ -516,11 +543,27 @@ impl LogReader {
                 LinearReadEvent::Record { opcode, data } => {
                     self.record.clear();
                     self.record.extend_from_slice(data);
+                    if opcode == op::DATA_END {
+                        if self.record.len() != DATA_END_BYTES {
+                            return Err(self.no_data_end());
+                        }
+                        self.data_ended = true;
+                    }
                     return Ok(Some(opcode));
                 }
             }
         }
-        Ok(None)
+        if self.data_ended {
+            Ok(None)
+        } else {
+            Err(self.no_data_end())
+        }
+    }
+
+    fn no_data_end(&self) -> LogError {
+        LogError::DataEnd {
+            path: self.path.clone(),
+        }
     }
 
     /// Reads more of the file into the MCAP reader. Nothing read tells it that the file has ended.
@@ -547,8 +590,8 @@ impl LogReader {
 
     fn read_item(&mut self) -> Result<Option<LogItem>, LogError> {
         while let Some(opcode) = self.next_record()? {
-            // The summary at the end of the file repeats the channels.
-            if opcode != op::CHANNEL && opcode != op::MESSAGE {
+            // The summary after the data repeats the channels, and holds no messages.
+            if self.data_ended || opcode != op::CHANNEL && opcode != op::MESSAGE {
                 continue;
             }
             match self.parse(opcode)? {

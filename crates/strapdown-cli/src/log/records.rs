@@ -54,19 +54,41 @@ const fn vector<F: Frame>(components: Triple) -> Vec3<F> {
 }
 
 /// The rotation from the body axes to the Earth-fixed axes, as `[w, x, y, z]`.
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, Deserialize)]
 #[serde(try_from = "[Number; 4]")]
 struct Attitude([Number; 4]);
+
+const NOT_UNIT: &str = "the attitude is not a unit quaternion";
+
+/// Whether a quaternion's length is within [`UNIT_TOLERANCE`] of one. True of one that holds a NaN,
+/// which [`Number`] refuses.
+fn is_unit(numbers: &[Number; 4]) -> bool {
+    let length_squared: f64 = numbers.iter().map(|number| number.0 * number.0).sum();
+    // The square of a length near one is off by twice as much as the length.
+    let off = (length_squared - 1.0).abs();
+    off.is_nan() || off <= 2.0 * UNIT_TOLERANCE
+}
+
+/// Writing refuses what reading would, so that a log can always be read back.
+impl Serialize for Attitude {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if is_unit(&self.0) {
+            self.0.serialize(serializer)
+        } else {
+            Err(ser::Error::custom(NOT_UNIT))
+        }
+    }
+}
 
 impl TryFrom<[Number; 4]> for Attitude {
     type Error = &'static str;
 
     fn try_from(numbers: [Number; 4]) -> Result<Self, Self::Error> {
-        let length_squared: f64 = numbers.iter().map(|number| number.0 * number.0).sum();
-        if (length_squared - 1.0).abs() > 2.0 * UNIT_TOLERANCE {
-            return Err("the attitude is not a unit quaternion");
+        if is_unit(&numbers) {
+            Ok(Self(numbers))
+        } else {
+            Err(NOT_UNIT)
         }
-        Ok(Self(numbers))
     }
 }
 
