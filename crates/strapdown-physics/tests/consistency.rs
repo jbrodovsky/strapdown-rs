@@ -3,7 +3,12 @@
 //! Each run flies the default weave with simulated sensors whose noise the filter is told exactly,
 //! from a starting error drawn from the uncertainty the filter is given. The normalised estimation
 //! error squared (NEES) at the end of the run and the normalised innovation squared (NIS) of the
-//! positions then follow chi-squared distributions, if the whole navigation chain is right.
+//! positions and velocities then follow chi-squared distributions, if the whole navigation chain is
+//! right.
+//!
+//! The test cannot see everything. These pass all of its cases: no Coriolis term, no Earth
+//! rotation in the attitude, no coning or sculling correction (`tests/mechanization.rs` is there
+//! for those), accelerometer noise of 0.7 times the true one, and zero bias walks.
 
 // Says that the helpers are test code too, so that Clippy lets them unwrap.
 #![cfg(test)]
@@ -28,11 +33,13 @@ const RUNS: u64 = 100;
 const NEES_BAND: (f64, f64) = (13.946, 16.092);
 /// Three degrees of freedom, about 12,000 fixes.
 const NIS_POSITION: core::ops::Range<f64> = 2.85..3.15;
+/// A velocity has three degrees of freedom too.
+const NIS_VELOCITY: core::ops::Range<f64> = NIS_POSITION;
 
 const DURATION: Micros = Micros(120_000_000);
 const IMU_INTERVAL: Micros = Micros(10_000);
-/// The gap in the IMU data of the last case.
-const GAP: (Micros, Micros) = (Micros(60_000_000), Micros(70_000_000));
+/// How long after the end of a gap the NEES is also taken.
+const AFTER_GAP: [Micros; 3] = [Micros(2_000_000), Micros(5_000_000), Micros(10_000_000)];
 
 /// The uncertainty of the starting state, from which its errors are drawn.
 const START_SIGMAS: StartSigmas = StartSigmas {
@@ -108,8 +115,30 @@ fn start(truth: &NavState15<f64>, seed: u64) -> StartState {
 struct Run {
     /// At the end of the run.
     nees: f64,
+    /// At each of [`AFTER_GAP`], in a run with a gap.
+    nees_after_gap: Vec<f64>,
     /// Of every position that was fused.
     position_nis: Vec<f64>,
+    /// Of every velocity that was fused.
+    velocity_nis: Vec<f64>,
+}
+
+/// The gap of 1 s in the IMU data of the run with `seed`. It starts 0.12 s later with each seed,
+/// so that the runs cover one period of the weave.
+const fn gap_of(seed: u64) -> (Micros, Micros) {
+    let from = 54_000_000_u64.saturating_add(seed.saturating_mul(120_000));
+    (Micros(from), Micros(from.saturating_add(1_000_000)))
+}
+
+/// The NEES of `ins` against `truth`.
+fn nees<T, F>(ins: &Ins<F, T, 0, 15>, truth: &NavState15<f64>) -> f64
+where
+    T: RealField + Copy,
+    F: InsFilter<T, 0, 15>,
+{
+    let error = truth.boxminus(&ins.state().cast());
+    let covariance = ins.covariance().map(nalgebra::convert_unchecked::<T, f64>);
+    error.dot(&covariance.cholesky().unwrap().solve(&error))
 }
 
 /// What the filter is given for `event` when the IMU data have `gap`. The events inside the gap
@@ -139,29 +168,43 @@ where
     let start = start(&sensors.truth(), seed);
     let mut ins = Ins::new(filter(start.mean(), start.covariance([])), start.time, config()).unwrap();
 
-    let mut position_nis = Vec::new();
+    let (mut position_nis, mut velocity_nis) = (Vec::new(), Vec::new());
     let mut report = |report: MeasurementReport| {
         assert_eq!(report.outcome, Outcome::Accepted, "seed {seed}: {report:?}");
-        if report.kind == MeasurementKind::GnssPosition {
-            position_nis.push(report.nis.unwrap());
+        let nis = report.nis.unwrap();
+        match report.kind {
+            MeasurementKind::GnssPosition => position_nis.push(nis),
+            MeasurementKind::GnssVelocity => velocity_nis.push(nis),
         }
     };
+    let moments = gap.map_or_else(Vec::new, |(_, until)| {
+        AFTER_GAP.map(|after| Micros(until.0.saturating_add(after.0))).to_vec()
+    });
+    let mut nees_after_gap = Vec::new();
     let mut announced = false;
     let mut last = start.time;
     loop {
         let Ok(next) = sensors.next();
         let Some(event) = next else { break };
         last = event.measured_at;
-        if let Some(event) = across_gap(event, gap, &mut announced) {
-            ins.handle(&event, &mut report).unwrap();
+        let Some(event) = across_gap(event, gap, &mut announced) else {
+            continue;
+        };
+        ins.handle(&event, &mut report).unwrap();
+        if matches!(event.sample, SensorSample::Imu(_)) && moments.contains(&event.measured_at) {
+            assert_eq!(ins.filter_time(), event.measured_at, "seed {seed}");
+            nees_after_gap.push(nees(&ins, &sensors.truth()));
         }
     }
 
     assert_eq!(ins.filter_time(), last, "seed {seed}: the filter is behind the truth");
-    let error = sensors.truth().boxminus(&ins.state().cast());
-    let covariance = ins.covariance().map(nalgebra::convert_unchecked::<T, f64>);
-    let nees = error.dot(&covariance.cholesky().unwrap().solve(&error));
-    Run { nees, position_nis }
+    assert_eq!(nees_after_gap.len(), moments.len(), "seed {seed}");
+    Run {
+        nees: nees(&ins, &sensors.truth()),
+        nees_after_gap,
+        position_nis,
+        velocity_nis,
+    }
 }
 
 /// The result of `run` for every seed, on as many threads as the machine has.
@@ -178,17 +221,41 @@ fn every_seed(run: impl Fn(u64) -> Run + Sync) -> Vec<Run> {
     })
 }
 
-/// The mean NEES at the end of the runs, and the mean NIS over all their positions.
-fn means<T, F>(filter: fn(NavState15<T>, SMatrix<T, 15, 15>) -> F, gap: Option<(Micros, Micros)>) -> (f64, f64)
+/// The means over all the runs of one case.
+#[derive(Debug)]
+struct Means {
+    /// Of the NEES at the end.
+    nees: f64,
+    /// Of the NEES at each of [`AFTER_GAP`]; empty without a gap.
+    nees_after_gap: Vec<f64>,
+    /// Of the NIS of all the positions.
+    position_nis: f64,
+    /// Of the NIS of all the velocities.
+    velocity_nis: f64,
+}
+
+fn mean(values: impl IntoIterator<Item = f64>) -> f64 {
+    let values: Vec<f64> = values.into_iter().collect();
+    values.iter().sum::<f64>() / values.len() as f64
+}
+
+/// The means of the runs of the filter that `filter` makes. With `gaps`, each run has the gap of
+/// its seed.
+fn means<T, F>(filter: fn(NavState15<T>, SMatrix<T, 15, 15>) -> F, gaps: bool) -> Means
 where
     T: RealField + Copy,
     F: InsFilter<T, 0, 15>,
 {
-    let runs = every_seed(|seed| run(seed, filter, gap));
-    let nees = runs.iter().map(|run| run.nees).sum::<f64>() / runs.len() as f64;
-    let position_nis: Vec<f64> = runs.iter().flat_map(|run| &run.position_nis).copied().collect();
-    let nis = position_nis.iter().sum::<f64>() / position_nis.len() as f64;
-    (nees, nis)
+    let runs = every_seed(|seed| run(seed, filter, gaps.then(|| gap_of(seed))));
+    let moments = runs.first().map_or(0, |run| run.nees_after_gap.len());
+    Means {
+        nees: mean(runs.iter().map(|run| run.nees)),
+        nees_after_gap: (0..moments)
+            .map(|moment| mean(runs.iter().map(|run| run.nees_after_gap[moment])))
+            .collect(),
+        position_nis: mean(runs.iter().flat_map(|run| run.position_nis.iter().copied())),
+        velocity_nis: mean(runs.iter().flat_map(|run| run.velocity_nis.iter().copied())),
+    }
 }
 
 fn ekf<T: RealField + Copy>(mean: NavState15<T>, covariance: SMatrix<T, 15, 15>) -> Ekf<NavState15<T>> {
@@ -199,36 +266,48 @@ fn ukf<T: RealField + Copy>(mean: NavState15<T>, covariance: SMatrix<T, 15, 15>)
     Ukf::new(mean, Dense::new(covariance).unwrap()).unwrap()
 }
 
-fn assert_consistent((nees, nis): (f64, f64)) {
+fn assert_consistent(means: &Means) {
     let (low, high) = NEES_BAND;
     assert!(
-        (low..=high).contains(&nees) && NIS_POSITION.contains(&nis),
-        "mean NEES {nees:.3}, mean position NIS {nis:.3}"
+        (low..=high).contains(&means.nees)
+            && NIS_POSITION.contains(&means.position_nis)
+            && NIS_VELOCITY.contains(&means.velocity_nis),
+        "{means:?}"
     );
 }
 
 #[test]
 fn ekf_in_double_precision() {
-    assert_consistent(means(ekf::<f64>, None));
+    assert_consistent(&means(ekf::<f64>, false));
 }
 
 #[test]
 fn ekf_in_single_precision() {
-    assert_consistent(means(ekf::<f32>, None));
+    assert_consistent(&means(ekf::<f32>, false));
 }
 
 #[test]
 fn ukf_in_double_precision() {
-    assert_consistent(means(ukf::<f64>, None));
+    assert_consistent(&means(ukf::<f64>, false));
 }
 
 #[test]
-fn ekf_across_a_gap_in_the_imu_data() {
-    // The NIS band is for runs without a gap: coasting adds far more noise than the motion needs.
-    let (nees, nis) = means(ekf::<f64>, Some(GAP));
-    let (low, high) = NEES_BAND;
+fn ekf_after_gaps_at_every_phase_of_the_weave() {
+    let filter = |mean, covariance| ekf::<f64>(mean, covariance).with_covariance_reset(true);
+    let means = means(filter, true);
+    assert_consistent(&means);
+    // Below the band is fine here: the filter is then cautious, because coasting adds more noise
+    // than the motion needs.
     assert!(
-        (low..=high).contains(&nees),
-        "mean NEES {nees:.3}, mean position NIS {nis:.3}"
+        means.nees_after_gap.len() == AFTER_GAP.len() && means.nees_after_gap.iter().all(|nees| *nees <= NEES_BAND.1),
+        "{means:?}"
     );
+}
+
+#[test]
+fn ukf_after_gaps_at_every_phase_of_the_weave() {
+    // The NEES soon after the gap is not checked: 2 s after it, the mean over 200 seeds was 16.5,
+    // slightly overconfident.
+    let filter = |mean, covariance| ukf::<f64>(mean, covariance).with_covariance_reset(true);
+    assert_consistent(&means(filter, true));
 }

@@ -52,13 +52,21 @@ pub struct InsNoise<const E: usize> {
 ///
 /// The process input is the length of the gap in seconds, which must not be negative.
 ///
+/// # How long a gap
+///
+/// The default densities were checked on gaps of 1 s while weaving at 6 m/s^2, where the heading
+/// changes by up to 14 degrees within a gap, with the filter's covariance reset on. A longer gap
+/// while the vehicle turns leaves the filter badly overconfident afterwards: its linear update
+/// cannot absorb so large a change of attitude. [`Ins`](crate::Ins) does not refuse such a gap.
+/// The remedy is to start afresh from a new [`StartState`](crate::StartState).
+///
 /// # Examples
 ///
 /// ```
 /// use strapdown::Coast;
 ///
 /// let coast = Coast::default();
-/// assert_eq!((coast.acceleration, coast.rotation), (5.0, 0.5));
+/// assert_eq!((coast.acceleration, coast.rotation), (5.0, 0.2));
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Coast {
@@ -72,7 +80,7 @@ impl Default for Coast {
     fn default() -> Self {
         Self {
             acceleration: 5.0,
-            rotation: 0.5,
+            rotation: 0.2,
         }
     }
 }
@@ -384,13 +392,13 @@ mod tests {
     #[test]
     fn coasting_adds_noise_to_position_velocity_and_attitude_only() {
         let coast = Coast::default();
-        assert_eq!((coast.acceleration, coast.rotation), (5.0, 0.5));
+        assert_eq!((coast.acceleration, coast.rotation), (5.0, 0.2));
         let noise: Matrix16 = coast.process_noise(&state(), &2.0);
         assert_is_a_covariance(&noise);
         assert!((noise[(0, 0)] - 25.0 * 8.0 / 3.0).abs() < 1e-12);
         assert!((noise[(0, 3)] - 25.0 * 2.0).abs() < 1e-12);
         assert!((noise[(3, 3)] - 25.0 * 2.0).abs() < 1e-12);
-        assert!((noise[(6, 6)] - 0.25 * 2.0).abs() < 1e-12);
+        assert!((noise[(6, 6)] - 0.04 * 2.0).abs() < 1e-12);
         assert_eq!(noise.fixed_view::<7, 7>(9, 9).amax().to_bits(), 0.0_f64.to_bits());
     }
 

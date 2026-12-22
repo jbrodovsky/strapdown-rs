@@ -2,7 +2,10 @@
 //!
 //! [`SimulatedSensors`] is a [`SensorSource`] that reports what an IMU and a GNSS receiver with
 //! [`ImuErrors`] and [`GnssErrors`] would along a [`PrescribedMotion`], and knows the true state
-//! behind each report. The errors are random, but a seed fixes them for good.
+//! behind each report. The errors are random, drawn from a seed: the same seed gives the same run
+//! in the same build. The stream of random bits never changes, but the normal draws made from it
+//! come from `rand_distr`, and may differ if a crate in the build turns on the `std` feature of
+//! `num-traits`.
 
 use core::convert::Infallible;
 
@@ -670,26 +673,63 @@ mod tests {
 
     #[test]
     fn readings_saturate() {
-        // Gravity and the roll of the weave are both far beyond these.
+        // Gravity, the roll of the weave, the biases and the noise all reach these limits.
         let imu = ImuErrors {
+            accel_noise: 0.1,
+            gyro_noise: 0.001,
+            accel_turn_on: 0.5,
+            gyro_turn_on: 0.005,
             accel_limit: 1.0,
             gyro_limit: 0.01,
             ..ImuErrors::PERFECT
         };
         let seconds = STEP.as_seconds();
-        let (mut peak_velocity, mut peak_angle) = (0.0_f64, 0.0_f64);
-        let mut lowest_velocity = 0.0_f64;
+        let (mut velocities, mut angles) = (Vec::new(), Vec::new());
         for event in events(simulate(imu, None, Micros(1_000_000), 0)) {
             let SensorSample::Imu(sample) = event.sample else {
                 panic!("not an IMU sample")
             };
-            peak_velocity = peak_velocity.max(sample.velocity.raw().amax());
-            peak_angle = peak_angle.max(sample.angle.raw().amax());
-            lowest_velocity = lowest_velocity.min(sample.velocity.raw().z);
+            velocities.extend(sample.velocity.raw().iter().copied());
+            angles.extend(sample.angle.raw().iter().copied());
         }
-        assert_eq!(peak_velocity.to_bits(), (1.0 * seconds).to_bits());
-        assert_eq!(peak_angle.to_bits(), (0.01 * seconds).to_bits());
-        assert_eq!(lowest_velocity.to_bits(), (-seconds).to_bits());
+        for (readings, limit) in [(velocities, imu.accel_limit), (angles, imu.gyro_limit)] {
+            let most = limit * seconds;
+            assert!(readings.iter().all(|reading| reading.abs() <= most), "beyond {most}");
+            // Both ends of the range are reached.
+            assert!(readings.iter().any(|reading| reading.to_bits() == most.to_bits()));
+            assert!(readings.iter().any(|reading| reading.to_bits() == (-most).to_bits()));
+        }
+    }
+
+    #[test]
+    fn the_gnss_noise_is_not_the_imus() {
+        // Unit deviations, so that the turn-on biases and the first fix's noise are the first six
+        // draws of their streams.
+        let imu = ImuErrors {
+            accel_turn_on: 1.0,
+            gyro_turn_on: 1.0,
+            ..ImuErrors::PERFECT
+        };
+        let gnss = GnssErrors {
+            position_ned: [1.0; 3],
+            velocity_ned: [1.0; 3],
+            ..gnss_errors()
+        };
+        let mut sensors = simulate(imu, Some(gnss), STEP, 0);
+        let drawn = sensors.truth();
+        let Ok(Some(event)) = sensors.next() else {
+            panic!("no event")
+        };
+        let SensorSample::Gnss(fix) = event.sample else {
+            panic!("not a fix")
+        };
+        let true_position = antenna(event.measured_at);
+        let to_ned = Geodetic::from_ecef(&Vec3::from_raw(true_position))
+            .unwrap()
+            .ned_to_ecef()
+            .inverse();
+        let noise = to_ned * (fix.position - Vec3::from_raw(true_position));
+        assert!((noise.raw() - drawn.accel_bias).norm() > 1e-3, "{noise:?}");
     }
 
     /// The true position of the antenna.

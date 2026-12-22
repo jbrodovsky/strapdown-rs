@@ -29,8 +29,8 @@ Two crates, both `no_std`. [`strapdown`](crates/strapdown/) has:
 
 [`strapdown-physics`](crates/strapdown-physics/) makes motion that is known exactly, with the IMU
 increments a perfect sensor would report along it, and simulates an IMU and a GNSS receiver with
-errors. The mechanization is tested against the first. With the second, the uncertainty that the EKF
-and UKF state is checked against their real error over many runs.
+errors. The mechanization is tested against the first. With the second, the EKF's and UKF's stated
+uncertainty is checked against their real error over many runs.
 
 The filters have not been run on recorded data yet, and there is no command-line tool.
 
