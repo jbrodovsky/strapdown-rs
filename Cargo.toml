@@ -15,11 +15,15 @@ keywords = ["navigation", "inertial", "ins", "gnss", "strapdown"]
 rust-version = "1.100"
 
 [workspace.dependencies]
+# The command line's arguments.
+clap = { version = "4", features = ["derive"] }
 # `estimate` and nalgebra are part of the public API, so both are pinned: two copies of either in
 # one build cannot exchange types.
 estimate = "=0.4.0"
 # `no_std` sin, cos, sqrt and similar.
 libm = "0.2"
+# Logs. Compression is off: zstd and lz4 need a C compiler.
+mcap = { version = "0.26", default-features = false }
 nalgebra = { version = "0.35", default-features = false, features = ["libm-force"] }
 # The random numbers of the simulated sensors. ChaCha gives the same stream on every platform and
 # in every version. The normal draws made from it come from `rand_distr`, and may differ if a crate
@@ -27,7 +31,12 @@ nalgebra = { version = "0.35", default-features = false, features = ["libm-force
 rand_chacha = { version = "0.10", default-features = false }
 rand_core = { version = "0.10", default-features = false }
 rand_distr = { version = "0.6", default-features = false }
+serde = { version = "1", features = ["derive"] }
+# `float_roundtrip` makes every number read back as the number that was written.
+serde_json = { version = "1", features = ["float_roundtrip"] }
 strapdown = { path = "crates/strapdown", version = "0.1.0" }
+strapdown-physics = { path = "crates/strapdown-physics", version = "0.1.0" }
+thiserror = "2"
 
 [workspace.lints.rust]
 unknown_lints = "allow"
@@ -103,6 +112,8 @@ doc_markdown = "allow"
 # Signature noise with no defect signal.
 must_use_candidate = "allow"
 module_name_repetitions = "allow"
+# The fields of a log record end in their unit, which can be the same for all of them.
+struct_field_names = "allow"
 
 # Every stable rustdoc lint: broken or private intra-doc links, invalid code blocks and
 # attributes, bare URLs, unescaped backticks, missing crate docs, invalid tables, footnotes.

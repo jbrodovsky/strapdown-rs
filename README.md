@@ -15,7 +15,8 @@ What the design describes is the goal, not what exists.
 
 ## What works today
 
-Two crates, both `no_std`. [`strapdown`](crates/strapdown/) has:
+Three crates. [`strapdown`](crates/strapdown/) and
+[`strapdown-physics`](crates/strapdown-physics/) are `no_std`. `strapdown` has:
 
 - time in whole microseconds (`Micros`);
 - vectors and rotations that carry their reference frame in the type (`Vec3`, `Rot`, and the
@@ -32,7 +33,10 @@ increments a perfect sensor would report along it, and simulates an IMU and a GN
 errors. The mechanization is tested against the first. With the second, the EKF's and UKF's stated
 uncertainty is checked against their real error over many runs.
 
-The filters have not been run on recorded data yet, and there is no command-line tool.
+[`strapdown-cli`](crates/strapdown-cli/) has the log format: MCAP files of start states, sensor
+events, solutions and measurement reports, written and read as a stream. Its command-line tool,
+`strapdown`, has no commands yet. Nothing imports a recording or replays a log, and the filters have
+not been run on recorded data.
 
 ## Building
 
