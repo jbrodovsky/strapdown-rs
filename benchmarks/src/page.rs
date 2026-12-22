@@ -178,19 +178,8 @@ impl Results<'_> {
             .to_owned()
     }
 
-    fn against_each_rival(&self) -> String {
-        let headings = [
-            "Schedule",
-            "Noise",
-            "Rival",
-            "strapdown, m",
-            "Rival, m",
-            "Lower median error",
-            "Better errors",
-            "NIS closer to 1",
-            "Better NIS",
-            "Verdict",
-        ];
+    /// A row for each of `fields` and each rival, under [`DUEL_HEADINGS`].
+    fn duels(&self, fields: &[Field]) -> Vec<Vec<String>> {
         let row = |field: &Field, rival| {
             let duel = field.duel(rival);
             let count = |count: Count| format!("{} to {} of {}", count.strapdown, count.rival, duel.drives);
@@ -209,10 +198,11 @@ impl Results<'_> {
             });
             cells
         };
-        let rows = self
-            .fields
-            .iter()
-            .flat_map(|field| RIVALS.iter().map(move |rival| row(field, rival)));
+        let of_field = |field| RIVALS.iter().map(move |rival| row(field, rival));
+        fields.iter().flat_map(of_field).collect()
+    }
+
+    fn against_each_rival(&self) -> String {
         let counts_in = |field: &Field| match field.noise {
             Noise::Documented => 1,
             Noise::Tuned => 2,
@@ -235,21 +225,68 @@ impl Results<'_> {
              Two filters that are equally good still differ in these counts. For one of them to do better on so many \
              recordings by chance in less than 5 % of cases (a two-sided sign test), it takes {}. The verdict does \
              not ask for that many. The 5 % holds for one count. This table has {counts}, and among so many one can \
-             reach it by chance.\n\n{}",
+             reach it by chance.{}\n\n{}{}",
             margin_over_ekf2(),
-            self.rare_counts(),
-            table(3..5, &headings, rows)
+            rare_counts(self.fields),
+            self.pointer_to_the_second_table(),
+            table_of_duels(self.duels(self.fields)),
+            self.without_those_of_the_prototype()
         )
     }
 
-    /// From which count on chance is unlikely, for each schedule.
-    fn rare_counts(&self) -> String {
-        let of_schedule = |schedule: Schedule| {
-            let field = self.fields.iter().find(|field| field.schedule == schedule);
-            let drives = field.map_or(0, |field| field.drives.len());
-            format!("{} of {drives} ({})", rare_count(drives), schedule.name)
+    /// The recordings that the filters were compared on and that a prototype had been scored on.
+    fn scored_with_the_prototype(&self) -> Vec<&str> {
+        let compared = |name: &str| {
+            self.fields
+                .iter()
+                .any(|field| field.drives.iter().any(|drive| drive == name))
         };
-        SCHEDULES.map(of_schedule).join(" and ")
+        let marked = self
+            .split
+            .recordings
+            .iter()
+            .filter(|recording| recording.prototype_was_scored);
+        let names = marked.map(|recording| recording.name.as_str());
+        names.filter(|name| compared(name)).collect()
+    }
+
+    fn pointer_to_the_second_table(&self) -> String {
+        match self.scored_with_the_prototype().len() {
+            0 => String::new(),
+            count => format!(
+                "\n\nThe table after this one leaves out {count} of the recordings, on which a prototype of strapdown \
+                 had been scored before."
+            ),
+        }
+    }
+
+    /// Every verdict once more, over the recordings on which no prototype had been scored. Nothing if that is all
+    /// of them.
+    fn without_those_of_the_prototype(&self) -> String {
+        let names = self.scored_with_the_prototype();
+        let Some((last, others)) = names.split_last() else {
+            return String::new();
+        };
+        let listed = match others {
+            [] => (*last).to_owned(),
+            _ => format!("{} and {last}", others.join(", ")),
+        };
+        let without = |field: &Field| field.without(|drive| names.contains(&drive));
+        let fields: Vec<Field> = self.fields.iter().map(without).collect();
+        let duels = self.duels(&fields);
+        format!(
+            "\n#### Without the recordings on which a prototype was scored\n\n\
+             Before the recordings were split, a prototype of this version of strapdown was scored at withheld fixes \
+             on {} of these recordings: {listed}. Its errors were seen, and the noise that became strapdown's default \
+             after that is the documented noise of these tables. That can favour strapdown on them. So here is every \
+             row once more, without these recordings. The medians, the better EKF2 and the lead over it are worked out \
+             afresh. To be rare by chance, a count has to be {} here. \"The recordings\" below says what the prototype \
+             was.\n\n{}\n{}",
+            names.len(),
+            rare_counts(&fields),
+            differences(&self.duels(self.fields), &duels),
+            table_of_duels(duels)
+        )
     }
 
     fn over_all_recordings(&self) -> String {
@@ -599,6 +636,59 @@ impl Results<'_> {
     }
 }
 
+/// The headings of a table of duels.
+const DUEL_HEADINGS: [&str; 10] = [
+    "Schedule",
+    "Noise",
+    "Rival",
+    "strapdown, m",
+    "Rival, m",
+    "Lower median error",
+    "Better errors",
+    "NIS closer to 1",
+    "Better NIS",
+    "Verdict",
+];
+
+/// Under which of the [`DUEL_HEADINGS`] it says who did better.
+const JUDGEMENTS: [usize; 3] = [6, 8, 9];
+
+fn table_of_duels(rows: Vec<Vec<String>>) -> String {
+    table(3..5, &DUEL_HEADINGS, rows)
+}
+
+/// What says something else in the rows `now` than in the same rows `before`, by name.
+fn differences(before: &[Vec<String>], now: &[Vec<String>]) -> String {
+    let rivals = RIVALS.iter().cycle();
+    let lines = before.iter().zip(now).zip(rivals).filter_map(|((before, now), rival)| {
+        let differ = JUDGEMENTS.into_iter().filter(|column| before[*column] != now[*column]);
+        let changes: Vec<String> = differ
+            .map(|column| {
+                let heading = DUEL_HEADINGS[column];
+                format!("\"{heading}\" is \"{}\" and not \"{}\"", now[column], before[column])
+            })
+            .collect();
+        let row = format!("{}, {}, {} noise", rival.name, now[0], now[1]);
+        (!changes.is_empty()).then(|| format!("- {row}: {}\n", changes.join("; ")))
+    });
+    let lines: String = lines.collect();
+    if lines.is_empty() {
+        let [errors, nis, verdict] = JUDGEMENTS.map(|column| DUEL_HEADINGS[column]);
+        return format!("Nothing in \"{errors}\", \"{nis}\" and \"{verdict}\" differs from the table above.\n");
+    }
+    format!("This differs from the table above:\n\n{lines}")
+}
+
+/// From which count on chance is unlikely in `fields`, for each schedule.
+fn rare_counts(fields: &[Field]) -> String {
+    let of_schedule = |schedule: Schedule| {
+        let field = fields.iter().find(|field| field.schedule == schedule);
+        let drives = field.map_or(0, |field| field.drives.len());
+        format!("{} of {drives} ({})", rare_count(drives), schedule.name)
+    };
+    SCHEDULES.map(of_schedule).join(" and ")
+}
+
 /// From which count of `drives` on chance is unlikely.
 fn rare_count(drives: usize) -> String {
     smallest_rare_count(drives).map_or_else(|| format!("more than {drives}"), |count| count.to_string())
@@ -809,6 +899,11 @@ mod tests {
         }
 
         fn tables(&self) -> String {
+            self.tables_after(|_| ())
+        }
+
+        /// The tables, with `change` made to each field of the recordings.
+        fn tables_after(&self, change: impl Fn(&mut Field)) -> String {
             let split = Split::new().unwrap();
             let recordings = split
                 .recordings
@@ -829,6 +924,7 @@ mod tests {
                         Err("estimator `fusion-nav`, at 12.000000 s: its position is lost".to_owned());
                     field.outcomes[STRAPDOWN][3] =
                         Err("estimator `strapdown`, at 56.000000 s: its attitude is lost".to_owned());
+                    change(&mut field);
                     fields.push(field);
                     let of_seeds = |times| {
                         let drives = (1..=20).map(|seed| format!("drive {seed}")).collect();
@@ -1140,6 +1236,151 @@ mod tests {
                 "21 to 1 of 22 | strapdown | 0 to 22 of 22 | rival | neither beat the other"
             ]
         );
+    }
+
+    const MARKED: [&str; 3] = ["2023-08-04_21-47-58", "2025-07-04_17-24-46", "2025-11-16_16-08-14"];
+    const WITHOUT: &str = "#### Without the recordings on which a prototype was scored";
+
+    /// Gives this contender an error of 1 m and a NIS of 1 on the three marked recordings of `field` and on nine
+    /// others, and 50 of each on the rest. It is good on 12 of 22, and without the marked ones on 9 of 19.
+    fn good_on_the_marked_and_nine_others(field: &mut Field, contender: usize) {
+        let mut others = 0;
+        for (drive, outcome) in field.drives.iter().zip(&mut field.outcomes[contender]) {
+            let is_good = MARKED.contains(&drive.as_str()) || {
+                others += 1;
+                others <= 9
+            };
+            *outcome = if is_good { scored(1.0, 1.0) } else { scored(50.0, 50.0) };
+        }
+    }
+
+    const FAR_APART: Scene = Scene {
+        medians: [1.0, 20.0, 30.0, 40.0],
+        nis: [1.0, 2.0, 2.0, 2.0],
+        ..SCENE
+    };
+
+    #[test]
+    fn every_verdict_is_given_again_without_the_marked_recordings() {
+        let tables = FAR_APART.tables_after(|field| good_on_the_marked_and_nine_others(field, STRAPDOWN));
+        let first = table_after(&tables, &["### Against each rival"]);
+        let second = table_after(&tables, &["### Against each rival", WITHOUT]);
+        assert_eq!((first[0].clone(), first.len()), (second[0].clone(), second.len()));
+        let tuned = ["a fix every 5 s", "tuned", "fusion-nav"];
+        let whole = "12 to 10 of 22";
+        assert_eq!(
+            cells(&first, &tuned, DUEL),
+            [
+                "1.00",
+                "20.0",
+                whole,
+                "strapdown",
+                whole,
+                "strapdown",
+                "strapdown beat it"
+            ]
+        );
+        let left = "9 to 10 of 19";
+        assert_eq!(
+            cells(&second, &tuned, DUEL),
+            ["50.0", "20.0", left, "rival", left, "rival", "it beat strapdown"]
+        );
+        let outages = ["120 s with fixes, 60 s without", "documented", "EKF2"];
+        let of = |table| cells(table, &outages, ["Lower median error", "Better errors", "Verdict"]);
+        assert_eq!(of(&first), ["12 to 9 of 21", "strapdown", "not judged"]);
+        assert_eq!(of(&second), ["9 to 9 of 18", "tie", "not judged"]);
+    }
+
+    /// Here `EKF2` has the lower median over all of them, and `EKF2+heading` without the marked ones.
+    #[test]
+    fn the_better_ekf2_is_chosen_afresh_without_the_marked_recordings() {
+        let scene = Scene {
+            medians: [1.0, 20.0, 30.0, 22.0],
+            ..FAR_APART
+        };
+        let tables = scene.tables_after(|field| good_on_the_marked_and_nine_others(field, 2));
+        let first = table_after(&tables, &["### Against each rival"]);
+        let second = table_after(&tables, &["### Against each rival", WITHOUT]);
+        for (table, ekf2, median) in [(first, "EKF2", "1.00"), (second, "EKF2+heading", "22.0")] {
+            for schedule in SCHEDULES {
+                assert_eq!(
+                    cells(&table, &[schedule.name, "tuned", ekf2], ["Rival, m"]),
+                    [median],
+                    "{ekf2}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_page_names_each_judgement_that_differs_without_the_marked_recordings() {
+        let tables = FAR_APART.tables_after(|field| good_on_the_marked_and_nine_others(field, STRAPDOWN));
+        let text = text_of(&tables, "Against each rival");
+        assert!(
+            text.contains("This differs from the table above:") && !text.contains("Nothing in"),
+            "{text}"
+        );
+        let differences: Vec<&str> = text.lines().filter(|line| line.starts_with("- ")).collect();
+        let row = |rival, schedule, noise, change| format!("- {rival}, {schedule}, {noise} noise: {change}");
+        let (every_5_s, outages) = (SCHEDULES[0].name, SCHEDULES[1].name);
+        let to_rival = "\"Better errors\" is \"rival\" and not \"strapdown\"";
+        let to_tie = "\"Better errors\" is \"tie\" and not \"strapdown\"";
+        let beaten = format!(
+            "{to_rival}; \"Better NIS\" is \"rival\" and not \"strapdown\"; \"Verdict\" is \"it beat strapdown\" and \
+             not \"strapdown beat it\""
+        );
+        let undecided = format!(
+            "{to_tie}; \"Better NIS\" is \"tie\" and not \"strapdown\"; \"Verdict\" is \"neither beat the other\" and \
+             not \"strapdown beat it\""
+        );
+        let expected = [
+            row("fusion-nav", every_5_s, "documented", to_rival),
+            row("EKF2", every_5_s, "documented", to_rival),
+            row("fusion-nav", every_5_s, "tuned", &beaten),
+            row("EKF2", every_5_s, "tuned", &beaten),
+            row("fusion-nav", outages, "documented", to_tie),
+            row("EKF2", outages, "documented", to_tie),
+            row("fusion-nav", outages, "tuned", &undecided),
+            row("EKF2", outages, "tuned", &undecided),
+        ];
+        assert_eq!(differences, expected);
+    }
+
+    #[test]
+    fn the_page_says_that_no_judgement_differs_without_the_marked_recordings() {
+        let tables = SCENE.tables();
+        let statements = [
+            "The table after this one leaves out 3 of the recordings, on which a prototype of strapdown had been scored",
+            "a prototype of this version of strapdown was scored at withheld fixes on 3 of these recordings: \
+             2023-08-04_21-47-58, 2025-07-04_17-24-46 and 2025-11-16_16-08-14",
+            "the noise that became strapdown's default after that is the documented noise of these tables",
+            "15 of 19 (a fix every 5 s) and 14 of 18 (120 s with fixes, 60 s without)",
+            "Nothing in \"Better errors\", \"Better NIS\" and \"Verdict\" differs from the table above",
+        ];
+        says(&tables, "Against each rival", &statements);
+        let text = text_of(&tables, "Against each rival");
+        assert!(!text.lines().any(|line| line.starts_with("- ")), "{text}");
+        let second = table_after(&tables, &["### Against each rival", WITHOUT]);
+        assert_eq!(
+            cells(
+                &second,
+                &["a fix every 5 s", "tuned", "fusion-nav"],
+                ["Lower median error"]
+            ),
+            ["18 to 1 of 19"]
+        );
+    }
+
+    /// None of the recordings to tune on has the mark.
+    #[test]
+    fn a_rehearsal_has_no_second_table_of_verdicts() {
+        let rehearsal = Scene {
+            compared_on: Use::Tune,
+            ..SCENE
+        }
+        .tables();
+        let text = text_of(&rehearsal, "Against each rival");
+        assert!(!text.contains("prototype") && !rehearsal.contains(WITHOUT), "{text}");
     }
 
     #[test]
