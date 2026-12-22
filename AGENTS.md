@@ -13,6 +13,7 @@ Stage 1 is planned in [docs/superpowers/plans](docs/superpowers/plans/).
   `crates/strapdown-cli/` (the `strapdown` binary with its `import` and `replay` commands, and
   behind them the MCAP log format, the importers, the replay's config and the scoring).
 - `examples/`: config files for `strapdown replay`.
+- `benchmarks/`: a separate, unpublished workspace that compares v2 with v1.
 - `docs/`: the design and plans. `papers/`: paper sources; their scripts need code on `main`.
 
 ## Commands
@@ -26,6 +27,7 @@ cargo test --workspace --release
 cargo docs        # cargo doc --workspace --no-deps
 cargo build -p strapdown -p strapdown-physics --target thumbv7em-none-eabihf
 cargo tree --workspace -e normal,build --prefix none   # must list no cc, cmake or bindgen
+(cd benchmarks && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test --release)
 ```
 
 ## Code
