@@ -49,7 +49,7 @@ use named::check_names;
 /// # Examples
 ///
 /// ```
-/// use strapdown::{Estimator, Geodetic, Micros, Rot, StartSigmas, StartState, Vec3};
+/// use strapdown::{Body, Estimator, Geodetic, Micros, Ned, Rot, StartSigmas, StartState, Vec3};
 /// use strapdown_cli::config::{EstimatorConfig, EstimatorKind};
 /// use strapdown_cli::replay::AnyIns;
 ///
@@ -59,7 +59,7 @@ use named::check_names;
 ///     position: place.to_ecef(),
 ///     velocity: Vec3::zeros(),
 ///     // Level, and heading north.
-///     attitude: Rot::from_raw(*place.ned_to_ecef().raw()),
+///     attitude: place.ned_to_ecef() * Rot::<Body, Ned>::identity(),
 ///     sigmas: StartSigmas {
 ///         position: 2.0,
 ///         velocity: 0.2,
