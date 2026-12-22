@@ -538,9 +538,16 @@ fn largest_difference(first: &Run, second: &Run) -> f64 {
     })
 }
 
-/// Checks that `run` starts with the phone's orientation, and that an EKF which replays it ends near
-/// the truth.
-fn check_attitudes_and_end(run: &Run) {
+/// The rotation from the axes of the ground at the start of `run` to those of the Earth.
+fn ned_at_start(run: &Run) -> UnitQuaternion<f64> {
+    *Geodetic::from_ecef(&run.start.position).unwrap().ned_to_ecef().raw()
+}
+
+/// Checks that `run` starts with the phone's orientation and without a vertical speed, which a phone
+/// does not report, and that an EKF which replays it ends near the truth.
+fn check_start_and_end(run: &Run) {
+    let vertical = (ned_at_start(run).inverse() * run.start.velocity.raw()).z;
+    assert!(vertical.abs() < 1e-9, "{vertical}");
     let truth = motion().truth(Micros(1_000_000));
     // The nearest orientation is 3 ms away.
     let phone_to_ecef = truth.attitude.raw() * mount().inverse();
@@ -583,7 +590,7 @@ fn an_android_folder_imports() {
     assert_eq!(run.start.time, Micros(log_time(1.0)));
     assert!((run.start.position - truth.position).norm() < 8.0);
     assert!((run.start.velocity - truth.velocity).norm() < 0.5);
-    check_attitudes_and_end(run);
+    check_start_and_end(run);
 }
 
 /// Each increment is the integral of what the sensors read, with the accelerometer interpolated to
@@ -614,7 +621,7 @@ fn an_iphone_folder_imports() {
     let (summary, iphone) = import("iphone", &iphone());
     assert_eq!(summary, expected);
     assert!(largest_difference(&android[0], &iphone[0]) < 1e-9);
-    check_attitudes_and_end(&iphone[0]);
+    check_start_and_end(&iphone[0]);
 }
 
 /// Without the platform, nothing says which axes the quaternions refer to.
@@ -685,12 +692,12 @@ fn iphone_quaternions_that_the_app_changed_are_refused() {
     .enumerate()
     {
         let (_, runs) = import(&format!("unchanged_{index}"), &with(text));
-        check_attitudes_and_end(&runs[0]);
+        check_start_and_end(&runs[0]);
     }
     let mut recording = android();
     recording.metadata = metadata("android", "1.51", "true");
     let (_, runs) = import("standardised_android", &recording);
-    check_attitudes_and_end(&runs[0]);
+    check_start_and_end(&runs[0]);
 }
 
 /// The iPhone's columns come in another order, and it adds the height above mean sea level.
@@ -743,20 +750,37 @@ fn the_sign_is_checked_once() {
     assert!(force(&runs[0]) > 5.0 && force(&runs[1]) < -5.0);
 }
 
+/// The first 400 samples end at 4 s. Fewer or more would give the other sign here.
 #[test]
-fn a_force_that_is_not_gravity_is_an_error() {
+fn the_sign_comes_from_the_first_400_samples() {
     let mut recording = android();
     let total = recording.total.as_mut().unwrap();
-    for row in 0..total.rows.len() {
-        for axis in ["x", "y", "z"] {
-            total.set(row, axis, &(total.number(row, axis) * 0.4));
-        }
+    // Reversed up to 0.5 s and from 4.1 s.
+    for from in [0.0, 0.5, 4.1] {
+        total.negate_from(from);
     }
-    let message = import_error("weightless", &recording);
+    let summary = import_folder(&write_folder("sign_400", &recording)).unwrap();
+    assert!(!summary.force_sign_flipped);
+}
+
+#[test]
+fn less_than_half_of_gravity_is_an_error() {
+    let scaled = |by: f64| {
+        let mut recording = android();
+        let total = recording.total.as_mut().unwrap();
+        for row in 0..total.rows.len() {
+            for axis in ["x", "y", "z"] {
+                total.set(row, axis, &(total.number(row, axis) * by));
+            }
+        }
+        recording
+    };
+    let message = import_error("weightless", &scaled(0.48));
     assert!(
         message.contains("TotalAcceleration.csv") && message.contains("gravity"),
         "{message}"
     );
+    assert!(import_folder(&write_folder("light", &scaled(0.52))).is_ok());
 }
 
 #[test]
@@ -937,12 +961,16 @@ fn holes_become_gaps_and_long_ones_restart() {
 #[test]
 fn the_limits_of_a_hole_are_exact() {
     // The accelerometer has a sample at each gyro stamp, so that only the gyro has the holes.
-    let hole = |name: &str, end: f64| {
+    let together = || {
         let mut recording = android();
         let total = recording.total.as_mut().unwrap();
         for row in &mut total.rows {
             row[0] = (row[0].parse::<i64>().unwrap() + 5_000_000).to_string();
         }
+        recording
+    };
+    let hole = |name: &str, end: f64| {
+        let mut recording = together();
         recording.gyroscope.cut(50.0, end);
         let (summary, _) = import(name, &recording);
         (summary.gaps, summary.segments)
@@ -951,6 +979,12 @@ fn the_limits_of_a_hole_are_exact() {
     assert_eq!(hole("limit_gap", 50.11), (1, 1));
     assert_eq!(hole("limit_long_gap", 51.0), (1, 1));
     assert_eq!(hole("limit_restart", 51.01), (0, 2));
+
+    // The accelerometer's samples at both ends of its hole are at gyro stamps, and count.
+    let mut recording = together();
+    recording.total.as_mut().unwrap().cut(50.0, 50.6);
+    let (_, runs) = import("limit_edges", &recording);
+    assert_eq!(runs[0].gaps(), [(log_time(50.0), log_time(50.6))]);
 }
 
 #[test]
@@ -1041,6 +1075,17 @@ fn a_row_out_of_order_is_skipped() {
     };
     assert_eq!(summary, skipped);
     assert!(largest_difference(&runs[0], &expected[0]) < 1e-300);
+
+    // An iPhone has two files for the force.
+    let mut recording = iphone();
+    for (table, copies) in [(&mut recording.accelerometer, 1), (&mut recording.gravity, 2)] {
+        let rows = &mut table.as_mut().unwrap().rows;
+        for _ in 0..copies {
+            rows.insert(700, rows[600].clone());
+        }
+    }
+    let (summary, _) = import("out_of_order_iphone", &recording);
+    assert_eq!(summary, skipped);
 }
 
 /// Two stamps can differ and still be the same microsecond, which leaves no interval between them.
@@ -1192,6 +1237,47 @@ fn a_run_starts_at_its_first_usable_fix() {
     assert_eq!(runs[0].fixes()[0].0, Micros(log_time(6.0)));
 }
 
+/// The orientation's stamps are 3, 13, 23, ... ms.
+#[test]
+fn a_run_starts_with_the_orientation_nearest_to_its_start() {
+    let check = |name: &str, recording: &Recording, start: i64, expected: i64| {
+        let (_, runs) = import(name, recording);
+        assert_eq!(runs[0].start.time, Micros(log_time(start as f64 / 1e6)));
+        let orientation = ned_at_start(&runs[0]).inverse() * runs[0].start.attitude.raw();
+        let error = orientation.angle_to(&phone_to_ned(expected));
+        assert!(error < 1e-6, "{name}: {error}");
+    };
+    check("nearest_after", &android(), 1_000_000, 1_003_000);
+
+    let mut recording = android();
+    recording.orientation.cut(0.994, 1.9);
+    check("nearest_before", &recording, 1_000_000, 993_000);
+
+    // The fix comes 8 ms before the start. Another orientation is nearer to the fix.
+    let mut recording = android();
+    recording.location.set(0, "time", &stamp(1_002_000));
+    check("nearest_to_start", &recording, 1_010_000, 1_013_000);
+
+    let mut recording = android();
+    recording.orientation.rows.reverse();
+    check("nearest_unsorted", &recording, 1_000_000, 1_003_000);
+}
+
+/// The limit counts from the start, not from the fix before it.
+#[test]
+fn an_orientation_a_second_from_the_start_is_near_enough() {
+    let start = |name: &str, first_orientation: i64| {
+        let mut recording = android();
+        // The run would start at 1.01 s.
+        recording.location.set(0, "time", &stamp(1_002_000));
+        recording.orientation.cut(0.0, 2.0);
+        recording.orientation.set(0, "time", &stamp(first_orientation));
+        import(name, &recording).1[0].start.time
+    };
+    assert_eq!(start("reach_inside", 2_010_000), Micros(log_time(1.01)));
+    assert_eq!(start("reach_outside", 2_011_000), Micros(log_time(2.0)));
+}
+
 /// A fix at the simulated run's start.
 fn fix_at_start() -> GnssFix {
     let truth = motion().truth(Micros(0));
@@ -1260,6 +1346,25 @@ fn a_recording_without_a_usable_fix_says_why() {
     assert!(message.contains("Location.csv"), "{message}");
     // The last fix is after the last gyro sample.
     for part in ["120 fixes", "2 have no position", "1 lie", "117 have no speed"] {
+        assert!(message.contains(part), "{part}: {message}");
+    }
+
+    let mut recording = android();
+    recording.location.set(5, "latitude", "");
+    for row in 7..10 {
+        recording.location.set(row, "bearing", "-1");
+    }
+    // The orientation starts long after the last fix.
+    for row in &mut recording.orientation.rows {
+        row[0] = (row[0].parse::<i64>().unwrap() + 500_000_000_000).to_string();
+    }
+    let message = import_error("no_orientation", &recording);
+    for part in [
+        "1 have no position",
+        "1 lie",
+        "3 have no speed",
+        "115 have no orientation",
+    ] {
         assert!(message.contains(part), "{part}: {message}");
     }
 
