@@ -687,3 +687,36 @@ impl Recorded<'_> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use strapdown::{MeasurementKind, MeasurementReport, Micros, Outcome};
+
+    use super::Tally;
+
+    /// Counts one report of each of `outcomes`.
+    fn counted(outcomes: &[Outcome]) -> (usize, usize, usize) {
+        let mut tally = Tally::default();
+        for outcome in outcomes {
+            tally.add(&MeasurementReport {
+                measured_at: Micros(0),
+                kind: MeasurementKind::GnssPosition,
+                nis: None,
+                degrees_of_freedom: 3,
+                outcome: *outcome,
+            });
+        }
+        (tally.accepted, tally.rejected, tally.unused)
+    }
+
+    #[test]
+    fn each_outcome_has_its_count() {
+        assert_eq!(counted(&[Outcome::Accepted]), (1, 0, 0));
+        // It looked wrong, but it was fused.
+        assert_eq!(counted(&[Outcome::Forced]), (1, 0, 0));
+        assert_eq!(counted(&[Outcome::Rejected]), (0, 1, 0));
+        assert_eq!(counted(&[Outcome::Unused]), (0, 0, 1));
+        let every = [Outcome::Accepted, Outcome::Forced, Outcome::Rejected, Outcome::Unused];
+        assert_eq!(counted(&every), (2, 1, 1));
+    }
+}
