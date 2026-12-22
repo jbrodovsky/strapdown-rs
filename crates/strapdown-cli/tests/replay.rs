@@ -1278,32 +1278,91 @@ fn the_summary_table_has_a_row_for_each_estimator() {
     assert!(lines.iter().all(|line| line.len() == lines[0].len()), "{table}");
 }
 
+/// `strapdown replay <config>`, to be run in `folder`.
+fn replay_command(folder: &Path, config: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_strapdown"));
+    command.args(["replay", config]).current_dir(folder);
+    command
+}
+
+/// A folder with a short log and `replay.toml`, which replays it into `out`.
+fn folder_to_replay(name: &str) -> PathBuf {
+    let folder = empty_folder(name);
+    write_log(&folder.join("drive.mcap"), &items(&drive(5)));
+    let toml = "[source]\nkind = \"recording\"\npath = \"drive.mcap\"\n[[estimator]]\nkind = \"ekf\"\n\
+                [output]\nfolder = \"out\"\n";
+    fs::write(folder.join("replay.toml"), toml).unwrap();
+    folder
+}
+
 #[test]
 fn the_command_prints_the_summary_or_the_error() {
-    let folder = empty_folder("command");
-    write_log(&folder.join("drive.mcap"), &items(&drive(5)));
+    let folder = folder_to_replay("command");
     // Paths are relative to the folder in which the command runs, not to the config.
     fs::create_dir(folder.join("configs")).unwrap();
-    let toml = "[source]\nkind = \"recording\"\npath = \"drive.mcap\"\n[[estimator]]\nkind = \"ekf\"\n\
-                [output]\nfolder = \"out/deep\"\n";
-    fs::write(folder.join("configs/replay.toml"), toml).unwrap();
-    let replay = |config: &str| {
-        Command::new(env!("CARGO_BIN_EXE_strapdown"))
-            .args(["replay", config])
-            .current_dir(&folder)
-            .output()
-            .unwrap()
-    };
-    let done = replay("configs/replay.toml");
+    fs::rename(folder.join("replay.toml"), folder.join("configs/replay.toml")).unwrap();
+    let done = replay_command(&folder, "configs/replay.toml").output().unwrap();
     let printed = String::from_utf8(done.stdout).unwrap();
-    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    assert!(
+        done.status.success() && done.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
     assert!(printed.contains("ekf") && printed.contains("NIS"), "{printed}");
-    assert_eq!(names(&folder.join("out/deep")), ["replay.mcap", "track.svg"]);
+    assert_eq!(names(&folder.join("out")), ["replay.mcap", "track.svg"]);
 
-    let failed = replay("missing.toml");
-    assert!(!failed.status.success());
+    let failed = replay_command(&folder, "missing.toml").output().unwrap();
+    assert_eq!(failed.status.code(), Some(1));
     let message = String::from_utf8(failed.stderr).unwrap();
     assert!(message.starts_with("error: missing.toml"), "{message}");
+}
+
+/// A pipe that nobody reads any more, as `| head` leaves one behind.
+#[cfg(unix)]
+fn closed_pipe() -> std::io::PipeWriter {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    writer
+}
+
+/// The results are in place by the time they are printed, so nothing went wrong.
+#[cfg(unix)]
+#[test]
+fn a_closed_pipe_ends_the_command_quietly() {
+    let folder = folder_to_replay("closed_pipe");
+    let done = replay_command(&folder, "replay.toml")
+        .stdout(closed_pipe())
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8(done.stderr).unwrap(), "");
+    assert_eq!(done.status.code(), Some(0));
+    assert_eq!(names(&folder.join("out")), ["replay.mcap", "track.svg"]);
+
+    // An error still shows in the exit code if there is nowhere to print it.
+    let failed = replay_command(&folder, "missing.toml")
+        .stderr(closed_pipe())
+        .output()
+        .unwrap();
+    assert_eq!(failed.status.code(), Some(1));
+}
+
+/// Writing to this device fails as on a full disk.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_summary_that_cannot_be_printed_is_an_error() {
+    let folder = folder_to_replay("full_device");
+    let full = || fs::File::options().write(true).open("/dev/full").unwrap();
+    let done = replay_command(&folder, "replay.toml").stdout(full()).output().unwrap();
+    let message = String::from_utf8(done.stderr).unwrap();
+    assert!(
+        message.starts_with("error: ") && message.contains("No space left on device"),
+        "{message}"
+    );
+    assert_eq!(done.status.code(), Some(1), "{message}");
+    assert_eq!(names(&folder.join("out")), ["replay.mcap", "track.svg"]);
+
+    let failed = replay_command(&folder, "missing.toml").stderr(full()).output().unwrap();
+    assert_eq!(failed.status.code(), Some(1));
 }
 
 /// A limit on the size of files makes writes fail as a full disk does.
