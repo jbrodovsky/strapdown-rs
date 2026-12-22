@@ -1,4 +1,4 @@
-//! Output files that appear under their names only once they are complete.
+//! Files: output that appears under its name only once it is complete, and what can go wrong.
 
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -20,19 +20,25 @@ pub(crate) struct Unfinished {
     in_place: bool,
 }
 
-/// Why an unfinished file could not be made or put in its place.
+/// What went wrong with a file. The errors of the importers and of the replay are made from it.
 #[derive(Debug)]
-pub(crate) enum UnfinishedError {
-    /// A file could not be created or renamed.
+pub(crate) enum FileError {
+    /// A file or folder could not be opened, read, made, written or renamed.
     Io { path: PathBuf, cause: std::io::Error },
     /// Every name that the file could have is taken: `path` and `others` more like it.
     NoFreeName { path: PathBuf, others: u32 },
 }
 
+/// Makes a [`FileError::Io`] about `path`.
+pub(crate) fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> FileError {
+    let path = path.to_owned();
+    move |cause| FileError::Io { path, cause }
+}
+
 impl Unfinished {
     /// Creates the file that is to become `output`, under the first name that nothing has:
     /// `<output>.partial`, `<output>.partial-1` and so on up to 9.
-    pub(crate) fn create(output: &Path) -> Result<(Self, File), UnfinishedError> {
+    pub(crate) fn create(output: &Path) -> Result<(Self, File), FileError> {
         let with_ending = |ending: &str| {
             let mut name = OsString::from(output);
             name.push(ending);
@@ -52,10 +58,10 @@ impl Unfinished {
                     return Ok((unfinished, file));
                 }
                 Err(cause) if cause.kind() == ErrorKind::AlreadyExists => {}
-                Err(cause) => return Err(UnfinishedError::Io { path, cause }),
+                Err(cause) => return Err(FileError::Io { path, cause }),
             }
         }
-        Err(UnfinishedError::NoFreeName {
+        Err(FileError::NoFreeName {
             path: first,
             others: OTHER_NAMES,
         })
@@ -67,11 +73,8 @@ impl Unfinished {
     }
 
     /// Gives the file its name, replacing any file that has it.
-    pub(crate) fn put_in_place(mut self) -> Result<(), UnfinishedError> {
-        fs::rename(&self.path, &self.output).map_err(|cause| UnfinishedError::Io {
-            path: self.output.clone(),
-            cause,
-        })?;
+    pub(crate) fn put_in_place(mut self) -> Result<(), FileError> {
+        fs::rename(&self.path, &self.output).map_err(io_error(&self.output))?;
         self.in_place = true;
         Ok(())
     }

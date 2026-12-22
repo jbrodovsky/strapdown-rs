@@ -4,10 +4,9 @@ use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::path::{Path, is_separator};
 
-use super::error::io_error;
 use super::{ImportError, ImportSummary};
+use crate::files::{Unfinished, io_error};
 use crate::log::LogWriter;
-use crate::unfinished::Unfinished;
 
 /// Runs `import` and puts the log it writes at `output`, replacing any file there. The log appears
 /// there only once it is complete.
@@ -92,7 +91,7 @@ fn refuse_inside(recording: &Path, output: &Path) -> Result<(), ImportError> {
         Ok(real) => real,
         // Nothing can be inside it, and the importer says better what is missing.
         Err(cause) if cause.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(cause) => return Err(io_error(recording)(cause)),
+        Err(cause) => return Err(io_error(recording)(cause).into()),
     };
     // The output itself can be a link that leads into the recording. If it does not exist yet, no
     // link leads to it.

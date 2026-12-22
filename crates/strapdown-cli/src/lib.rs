@@ -6,9 +6,9 @@
 //! See [`mod@replay`], and [`score`] for how far an estimator is from the fixes that it wasn't given.
 
 pub mod config;
+mod files;
 pub mod import;
 pub mod log;
 mod plot;
 pub mod replay;
 pub mod score;
-mod unfinished;
