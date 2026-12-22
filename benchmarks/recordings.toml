@@ -1,5 +1,15 @@
-# Which recordings the filters are tuned on and which they are scored on. This was committed before any
-# filter was scored on the second kind, so that no result could change the choice.
+# Which recordings the filters are tuned on and which they are scored on. The choice was committed before
+# any error at a withheld fix was computed on a recording to score, so no such error could change it.
+#
+# But they were not unseen. This is what was seen of them before:
+# - strapdown's EKF had been run on all 28 recordings that are not empty, with every fix given to it. Its
+#   NIS and its distance to each next fix were seen, and four values of the uncertainty of the starting
+#   heading were tried on them.
+# - The value that is used, 1 rad, is the size of the heading errors measured over the recordings, those
+#   to score included. strapdown, fusion-nav and EKF2+heading all get it.
+# - No error at a withheld fix was computed on any of the 22 to score. No rival had been run on them.
+# - The settings of strapdown that were chosen by such errors, which are its noise and its gate, were
+#   chosen on the recordings to tune on only.
 #
 # The recordings are private so far. Only their names are here, which are the times at which they began.
 #
@@ -8,7 +18,8 @@
 #   source of the table that is shipped with this repository
 #   (crates/strapdown-cli/tests/fixtures/test_data.csv). strapdown's default noise was chosen on that
 #   table, so a score on it would favour strapdown.
-# use = "score": every other usable recording. They are run once, when everything else is final.
+# use = "score": every other usable recording. The filters are compared on them once, when everything else
+#   is final.
 # use = "leave out": not usable, for the reason that is given.
 #
 # fix_offset_s: what the import adds to the time of every fix, in seconds (`strapdown import
