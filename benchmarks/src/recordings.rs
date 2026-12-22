@@ -6,7 +6,7 @@
 //! filter or on this program then can't look at one by accident. It is known by its name, so a copy under an
 //! unrelated name is opened like any other log.
 
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, absolute};
 
 use serde::Deserialize;
 
@@ -114,24 +114,53 @@ impl Split {
     /// Checks that `log` may be opened: that it is no recording of this split, or one to tune on, or one to
     /// score while `scoring`.
     ///
-    /// A recording is known by its name, anywhere in the path or in what that leads to. A copy or a hard link
-    /// under a name that has nothing to do with it can't be recognised.
+    /// A recording is known by its name, anywhere in the path or in one that a link on the way leads to. A copy
+    /// or a hard link under a name that has nothing to do with it can't be recognised.
     ///
     /// # Errors
     ///
     /// Returns why it may not.
     pub fn check_may_open(&self, log: &Path, scoring: bool) -> Result<(), String> {
-        self.recordings_in(log)
-            .try_for_each(|recording| recording.check_may_open(scoring))
+        let mut recordings = self.recordings_in(log)?.into_iter();
+        recordings.try_for_each(|recording| recording.check_may_open(scoring))
     }
 
-    /// The recordings whose names are in the path `log` or in what that leads to.
-    fn recordings_in(&self, log: &Path) -> impl Iterator<Item = &Recording> {
-        let target = log.canonicalize().unwrap_or_else(|_| log.to_owned());
-        let paths = [log, &target].map(|path| path.to_string_lossy().into_owned());
-        let is_named = move |recording: &&Recording| paths.iter().any(|path| path.contains(&recording.name));
-        self.recordings.iter().filter(is_named)
+    /// The recordings whose names are in the path `log` or in one that a link on the way leads to.
+    fn recordings_in(&self, log: &Path) -> Result<Vec<&Recording>, String> {
+        let paths = paths_on_the_way(log)?;
+        let is_named = |recording: &&Recording| paths.iter().any(|path| path.contains(&recording.name));
+        Ok(self.recordings.iter().filter(is_named).collect())
     }
+}
+
+/// How many links the way to a log may have, which is also the most that Linux follows.
+const MOST_LINKS: usize = 40;
+
+/// The path `log`, and what becomes of it as each link on the way is replaced by what that leads to. The last
+/// one has no links left.
+fn paths_on_the_way(log: &Path) -> Result<Vec<String>, String> {
+    let mut path = absolute(log).map_err(|error| format!("{}: {error}", log.display()))?;
+    let mut paths = vec![path.to_string_lossy().into_owned()];
+    while let Some(next) = without_first_link(&path) {
+        if paths.len() > MOST_LINKS {
+            return Err(format!("{} leads through more than {MOST_LINKS} links", log.display()));
+        }
+        paths.push(next.to_string_lossy().into_owned());
+        path = next;
+    }
+    Ok(paths)
+}
+
+/// `path` with the first link in it replaced by what that leads to, or `None` if it has none.
+fn without_first_link(path: &Path) -> Option<PathBuf> {
+    let from_the_root: Vec<&Path> = path.ancestors().collect();
+    from_the_root.into_iter().rev().find_map(|link| {
+        let leads_to = link.read_link().ok()?;
+        let rest = path.strip_prefix(link).ok()?;
+        let next = link.parent()?.join(leads_to).join(rest);
+        // Joining an empty rest leaves a slash at the end, and a link with that is no longer seen as one.
+        Some(next.components().collect())
+    })
 }
 
 /// The logs of the recordings of a [`Split`], in one folder.
@@ -169,7 +198,8 @@ impl Logs {
                 return Err(format!("{} is missing. This makes it: {command}", log.display()));
             }
             self.split.check_may_open(&log, self.scoring)?;
-            if let Some(other) = self.split.recordings_in(&log).find(|other| *other != recording) {
+            let recordings = self.split.recordings_in(&log)?;
+            if let Some(other) = recordings.into_iter().find(|other| *other != recording) {
                 return Err(format!("{} leads to another recording: {}", log.display(), other.name));
             }
             logs.push((recording, log));
@@ -282,6 +312,51 @@ mod tests {
         let split = Split::new().unwrap();
         assert!(split.check_may_open(&link, false).unwrap_err().contains("--score"));
         split.check_may_open(&link, true).unwrap();
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Neither the first name nor the last says what it is, only one on the way. Links can be relative, and a link
+    /// can be a folder on the way.
+    #[test]
+    fn a_recording_to_score_is_known_by_any_link_on_the_way() {
+        let folder = folder("chain", &[]);
+        let path = |name: &str| folder.join(name);
+        fs::write(path("blob1"), "").unwrap();
+        fs::create_dir(path("blobs")).unwrap();
+        fs::write(path("blobs/log.mcap"), "").unwrap();
+        for (from, to) in [
+            ("2023-08-04_21-47-58.mcap", "blob1"),
+            ("chain.mcap", "2023-08-04_21-47-58.mcap"),
+            ("longer.mcap", "chain.mcap"),
+            ("2023-08-04_21-47-58", "blobs"),
+            ("folder-2", "2023-08-04_21-47-58"),
+            ("harmless.mcap", "blob1"),
+        ] {
+            symlink(to, path(from)).unwrap();
+        }
+        symlink(path("chain.mcap"), path("absolute.mcap")).unwrap();
+        let split = Split::new().unwrap();
+        for log in ["chain.mcap", "longer.mcap", "absolute.mcap", "folder-2/log.mcap"] {
+            fs::read(path(log)).unwrap();
+            let refused = split.check_may_open(&path(log), false).unwrap_err();
+            assert!(refused.contains("--score"), "{log}: {refused}");
+            split.check_may_open(&path(log), true).unwrap();
+        }
+        split.check_may_open(&path("harmless.mcap"), false).unwrap();
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn links_that_never_end_are_refused() {
+        let folder = folder("circle", &[]);
+        let (one, other) = (folder.join("one.mcap"), folder.join("other.mcap"));
+        symlink(&one, &other).unwrap();
+        symlink(&other, &one).unwrap();
+        let refused = Split::new().unwrap().check_may_open(&one, true).unwrap_err();
+        assert!(
+            refused.contains("one.mcap") && refused.contains("40 links"),
+            "{refused}"
+        );
         fs::remove_dir_all(folder).unwrap();
     }
 

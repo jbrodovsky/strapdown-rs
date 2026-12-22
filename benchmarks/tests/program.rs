@@ -62,6 +62,21 @@ fn a_recording_to_score_is_not_opened_under_a_changed_name_either() {
 }
 
 #[test]
+fn a_recording_to_score_is_not_opened_through_a_chain_of_links_either() {
+    let folder = folder("chain");
+    let path = |name: &str| Path::new(&folder).join(name);
+    std::fs::rename(path("2023-08-04_21-47-58.mcap"), path("blob1")).unwrap();
+    symlink("blob1", path("2023-08-04_21-47-58.mcap")).unwrap();
+    symlink("2023-08-04_21-47-58.mcap", path("chain.mcap")).unwrap();
+    let chain = path("chain.mcap");
+    let refused = refusal(&[chain.to_str().unwrap()]);
+    assert!(
+        refused.contains("2023-08-04_21-47-58") && refused.contains("--score"),
+        "{refused}"
+    );
+}
+
+#[test]
 fn a_recording_to_tune_on_must_not_lead_to_one_to_score() {
     let folder = folder("led");
     let to_tune_on = Path::new(&folder).join("2023-08-09_16-37-41.mcap");
