@@ -1790,6 +1790,32 @@ mod tests {
         }
     }
 
+    /// A gap hides neither the failures before it nor those after it, but a new INS has seen none.
+    #[test]
+    fn failures_on_both_sides_of_a_gap_are_in_a_row() {
+        use Outcome::{Forced, Rejected};
+
+        let filter = || Ekf::new(start().mean(), Dense::new(start().covariance([])).unwrap()).unwrap();
+        for Outlier { kind, bad, .. } in outliers() {
+            let mut ins = settled_with(filter(), 5);
+            let (before, _) = outcomes_of(&mut ins, kind, &[bad; 3]);
+            let from = ins.solution().time.0;
+            handle_all(&mut ins, &[gap(from, from.saturating_add(500_000))]);
+            // The data resume, so that the next fix is a second after the end of the gap.
+            handle_all(&mut ins, &[imu(from.saturating_add(500_000 + STEP.0))]);
+            let (after, _) = outcomes_of(&mut ins, kind, &[bad; 2]);
+            assert_eq!(
+                [before, after].concat(),
+                [Rejected, Rejected, Rejected, Rejected, Forced],
+                "{kind:?}"
+            );
+
+            // The settings are the same, and the failures of the other INS are not counted.
+            let (outcomes, _) = outcomes_of(&mut settled_with(filter(), 5), kind, &[bad; 5]);
+            assert_eq!(outcomes, [Rejected, Rejected, Rejected, Rejected, Forced], "{kind:?}");
+        }
+    }
+
     /// What became of the positions and of the velocities of a fix a second for 20 s, after a minute
     /// at rest, if the fixes for which `bad_position` or `bad_velocity` is true have a bad one.
     fn decisions(bad_position: fn(u64) -> bool, bad_velocity: fn(u64) -> bool) -> [Vec<Outcome>; 2] {
