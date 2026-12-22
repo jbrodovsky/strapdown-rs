@@ -363,6 +363,7 @@ fn top_level_records(bytes: &[u8]) -> Vec<(u8, usize, usize)> {
 }
 
 const CHUNK: u8 = 0x06;
+const DATA_END: u8 = 0x0f;
 
 /// Values that a damaged byte may take: other opcodes, extremes, and each bit flipped.
 fn damaged_values(byte: u8) -> Vec<u8> {
@@ -456,6 +457,34 @@ fn a_chunk_with_a_damaged_opcode_is_an_error() {
             let (read, failed) = read_damaged(&path);
             assert!(failed, "chunk at {place} as {opcode}: {} items, no error", read.len());
         }
+    }
+}
+
+/// `mcap` passes over the record that ends the data if its opcode is damaged, and with it the check
+/// of the CRC. Every item before it is whole, so all are given, and only then the error.
+#[test]
+fn a_damaged_end_of_data_opcode_is_an_error_after_every_item() {
+    let items = minute()[..700].to_vec();
+    let path = scratch("damaged_data_end");
+    write_log(&path, &items);
+    let bytes = fs::read(&path).unwrap();
+    let ends: Vec<_> = top_level_records(&bytes)
+        .into_iter()
+        .filter(|record| record.0 == DATA_END)
+        .collect();
+    let [(_, place, _)] = ends[..] else {
+        panic!("{} records end the data", ends.len());
+    };
+    for opcode in [DATA_END ^ 0x10, DATA_END ^ 0x40, DATA_END ^ 0x80] {
+        let mut copy = bytes.clone();
+        copy[place] = opcode;
+        fs::write(&path, &copy).unwrap();
+        let mut reader = LogReader::open(&path).unwrap();
+        let read: Vec<_> = reader.by_ref().map_while(Result::ok).collect();
+        assert_same_bits(&read, &items);
+        let error = read_error(&path);
+        assert!(matches!(error, LogError::DataEnd { .. }), "opcode {opcode}: {error}");
+        assert!(reader.next().is_none());
     }
 }
 
