@@ -132,7 +132,8 @@ pub fn compare(
     Ok(fields)
 }
 
-/// What a contender did over all drives of a [`Field`]: the median over the drives of each number.
+/// What a contender did over all drives of a [`Field`]: the median over the drives of each number, but for the
+/// last two.
 ///
 /// A drive on which it failed counts as an infinite error. It has no NIS and no share of solutions that are
 /// not valid, so those are over the other drives.
@@ -150,6 +151,8 @@ pub struct Overall {
     pub nis: f64,
     /// Of the shares of solutions that the filter called not valid, from 0 to 1.
     pub not_valid: f64,
+    /// The largest error on any of the drives on which it ran, in metres. NaN if it ran on none.
+    pub largest: f64,
     /// On how many drives it failed.
     pub failed: usize,
 }
@@ -284,6 +287,11 @@ impl Field {
             max: error(|errors| errors.max),
             nis: of_those_that_ran(|score| score.nis_per_degree),
             not_valid: of_those_that_ran(Score::share_not_valid),
+            largest: outcomes
+                .iter()
+                .flatten()
+                .map(|score| score.errors.max)
+                .fold(f64::NAN, f64::max),
             failed: outcomes.iter().filter(|outcome| outcome.is_err()).count(),
         }
     }
@@ -535,9 +543,17 @@ mod tests {
             (overall.rms, 2.0 * 18.6_f64.sqrt()),
             (overall.p95, 2.0 * 7.8),
             (overall.max, 18.0),
+            (overall.largest, 45.0),
         ] {
             assert!((number - expected).abs() < 1e-12, "{overall:?}");
         }
+    }
+
+    #[test]
+    fn the_largest_error_of_all_is_that_of_the_drives_on_which_it_ran() {
+        let field = field(&[&[Some(4.0), None, Some(7.0), Some(5.0)], &[None; 4]]);
+        assert_eq!((field.overall(0).largest, field.overall(0).max), (7.0, 6.0));
+        assert!(field.overall(1).largest.is_nan());
     }
 
     /// Who had the better errors under this one of the [`SCHEDULES`], by the median error on each drive. An

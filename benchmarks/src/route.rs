@@ -1,4 +1,7 @@
 //! The route of the simulated drives.
+//!
+//! It is made up, and so is every number here: none is from a recording, a map or a publication. They are what
+//! seemed plausible for a car in a city.
 
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::Arc;

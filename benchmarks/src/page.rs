@@ -5,11 +5,11 @@
 
 use std::ops::RangeBounds;
 
-use crate::comparison::{Better, Count, Duel, Field, Noise, Outcome, RIVALS, STRAPDOWN, smallest_rare_count};
+use crate::comparison::{Better, Count, Duel, Field, Noise, Outcome, Overall, RIVALS, STRAPDOWN, smallest_rare_count};
 use crate::contenders::{Contender, EKF2_STEP, Tuning, px4_settings};
 use crate::harness::{SCHEDULES, Schedule};
 use crate::recordings::{Recording, Split, Use};
-use crate::simulation::{DRIVES, IMU, LASTING, LASTS, SECONDS, Simulated, VIBRATION, WHITE};
+use crate::simulation::{DRIVES, IMU, LASTING, LASTS, LATITUDE, SECONDS, SIGMAS, Simulated, VIBRATION, WHITE};
 use crate::tune::{SAMPLES, Search};
 
 /// The comment before the tables.
@@ -206,19 +206,29 @@ impl Results<'_> {
             .fields
             .iter()
             .flat_map(|field| RIVALS.iter().map(move |rival| row(field, rival)));
+        let counts_in = |field: &Field| match field.noise {
+            Noise::Documented => 1,
+            Noise::Tuned => 2,
+        };
+        let counts = RIVALS.len() * self.fields.iter().map(counts_in).sum::<usize>();
         format!(
             "### Against each rival\n\n\
-             The two columns in metres are medians over the recordings of the median horizontal error at the \
-             withheld fixes. \"14 to 8 of 22\" says that strapdown did better on 14 recordings and the rival on 8. \
-             One of them has the better errors if its median error is lower on more than half of the recordings, and \
-             the better NIS if that is closer to 1 on more than half, by its ratio to 1. It beat the other if it has \
-             both. A filter that failed on a recording did worse there.\n\n\
+             An error on a recording is the horizontal distance from a fix that the filter was not given. That fix is \
+             from the same receiver as those that it was given, so this is not the distance from the truth. The \
+             simulated drives below show how much that can matter.\n\n\
+             The two columns in metres are medians over the recordings of the median error on each. A count of \"6 to \
+             3 of 10\", for example, would say that strapdown did better on 6 recordings of 10, the rival on 3, and \
+             neither on 1. One of them has the better errors if its median error is lower on more than half of all \
+             recordings. It has the better NIS, the normalised innovation squared per degree of freedom, if that is \
+             closer to 1 on more than half, by its ratio to 1. It beat the other if it has both. A filter that failed \
+             on a recording did worse there.\n\n\
              EKF2 ran in two ways. The one with the lower median over the recordings stands for it in each row. {}\n\n\
              The NIS is judged for the tuned noise only, because without tuning it says more about the accuracies \
              that a phone states than about a filter.\n\n\
              Two filters that are equally good still differ in these counts. For one of them to do better on so many \
              recordings by chance in less than 5 % of cases (a two-sided sign test), it takes {}. The verdict does \
-             not ask for that many.\n\n{}",
+             not ask for that many. The 5 % holds for one count. This table has {counts}, and among so many one can \
+             reach it by chance.\n\n{}",
             margin_over_ekf2(),
             self.rare_counts(),
             table(3..5, &headings, rows)
@@ -230,23 +240,24 @@ impl Results<'_> {
         let of_schedule = |schedule: Schedule| {
             let field = self.fields.iter().find(|field| field.schedule == schedule);
             let drives = field.map_or(0, |field| field.drives.len());
-            let count = match smallest_rare_count(drives) {
-                Some(count) => format!("{count} of {drives}"),
-                None => format!("more than {drives} of {drives}"),
-            };
-            format!("{count} ({})", schedule.name)
+            format!("{} of {drives} ({})", rare_count(drives), schedule.name)
         };
         SCHEDULES.map(of_schedule).join(" and ")
     }
 
     fn over_all_recordings(&self) -> String {
         let mut text = "### Over all recordings\n\n\
-             Each number is the median over the recordings of that number, so those in a row can come from different \
-             recordings. One outage in which a filter gets lost can decide the root mean square (RMS) of a recording: \
-             read it beside the median and the largest error. NIS/DOF is the normalised innovation squared per \
-             degree of freedom, and should be 1. \"Not valid\" is the share of its solutions that the filter itself \
-             said not to use, by its own idea of that. They count in the errors all the same. strapdown never says so. A \
-             failure counts as an infinite error in these medians, and is left out of NIS/DOF and \"Not valid\".\n"
+             \"Largest of all\" is the largest error at any withheld fix of any recording. Every other number is the \
+             median over the recordings of that number on each, so those in a row can come from different recordings. \
+             One outage in which a filter gets lost can decide the root mean square (RMS) of a recording: read it \
+             beside the median and the largest errors. NIS/DOF is the normalised innovation squared per degree of \
+             freedom, and should be 1. \"Not valid\" is the share of its solutions that the filter itself said not to \
+             use, by its own idea of that. They count in the errors all the same. strapdown never says so.\n\n\
+             \"Failed on\" counts the recordings on which the filter refused to start, stopped with an error, or gave \
+             a position that is not a number. A filter that got lost and ran on did not fail: that shows only in its \
+             errors. A failure counts as an infinite error in these medians, and is left out of NIS/DOF and \"Not \
+             valid\". Beside it, \"Largest of all\" has the largest error on the recordings on which the filter \
+             ran.\n"
             .to_owned();
         let headings = [
             "Filter",
@@ -254,7 +265,8 @@ impl Results<'_> {
             "Median, m",
             "RMS, m",
             "95th percentile, m",
-            "Largest, m",
+            "Median of the largest, m",
+            "Largest of all, m",
             "NIS/DOF",
             "Not valid",
             "Failed on",
@@ -273,6 +285,7 @@ impl Results<'_> {
                         metres(overall.rms),
                         metres(overall.p95),
                         metres(overall.max),
+                        largest_of_all(&overall),
                         nis_if_tuned(field, overall.nis),
                         share_not_valid(number, overall.not_valid),
                         format!("{} of {drives}", overall.failed),
@@ -281,7 +294,7 @@ impl Results<'_> {
                 })
             });
             text += &format!(
-                "\n**{}**, {drives} recordings:\n\n{}",
+                "\n**{}**, medians over {drives} recordings:\n\n{}",
                 schedule.name,
                 table(2.., &headings, rows)
             );
@@ -309,21 +322,31 @@ impl Results<'_> {
     fn description_of_drives(&self) -> String {
         let [fusion_nav, ekf2] = RIVALS.map(|rival| rival.entries[0]);
         let documented = |contender: usize| self.contenders[contender].documented_defaults.accel_noise;
+        let rare = rare_count(DRIVES as usize);
         format!(
             "{DRIVES} drives of {} minutes through the same simulated city, with stops, straights and right-angled \
-             turns, up to 13 m/s, each with other errors. The IMU and the receiver are like a phone's. The error of a \
-             fix along north and along east has two parts: one of {} m that lasts for some {LASTS} s, and one of {} m \
-             that is new at each fix. `benchmarks/src/simulation.rs` says where each number is from, and which are \
-             assumptions. Here the truth is known. The errors are distances from it at the times of the withheld \
-             fixes, and one column has the distances from those fixes, which is how the recordings are scored. Each \
-             number is the median over the drives. The brackets have the lowest and the highest of the medians of \
-             single drives. The noise settings are the same as above: none was tuned on these drives.\n\n\
-             The noise of this IMU is close to what strapdown and EKF2 are documented with, and far below what \
-             fusion-nav is: {:.3} m/s²/√Hz for the accelerometer, against {} for strapdown, {} for EKF2 and {} for \
-             fusion-nav. That favours the first two. It rests on an assumed factor of {VIBRATION} for vibration.",
+             turns, up to 13 m/s, each with other errors. The route is made up: `benchmarks/src/route.rs` has it. The \
+             IMU and the receiver are like a phone's. The error of a fix along north and along east has two parts: one \
+             of {} m that lasts for some {LASTS} s, and one of {} m that is new at each fix. \
+             `benchmarks/src/simulation.rs` says where each number of the sensors is from, and which are assumptions. \
+             Here the truth is known. The errors are distances from it at the times of the withheld fixes, and one \
+             column has the distances from those fixes, which is how the recordings are scored. The brackets have the \
+             lowest and the highest of the medians of single drives. The other columns mean what they do above. The \
+             noise settings are the same as on the recordings: none was tuned on these drives.\n\n\
+             The heading that a drive starts with is off by {:.0} degrees RMS, about as much as was measured on the \
+             recordings. strapdown, fusion-nav and EKF2+heading take it, so each of them can get lost on a drive. The \
+             drives are at a latitude of {LATITUDE} degrees, where the error in the copy of PX4 that was used costs \
+             EKF2 something too. Nothing makes up for that here, as the tie rule does above. Of two filters that are \
+             equally good, one does better on {rare} or more of the {DRIVES} drives by chance in less than 5 % of \
+             cases.\n\n\
+             With documented noise, these drives favour strapdown and EKF2. The noise of the IMU is close to what \
+             those are documented with, and far below what fusion-nav is: {:.3} m/s²/√Hz for the accelerometer, \
+             against {} for strapdown, {} for EKF2 and {} for fusion-nav. The noise of the IMU rests on an assumption: \
+             that in a car it is {VIBRATION} times what it is at rest.",
             SECONDS / 60,
             LASTING[0],
             WHITE[0],
+            SIGMAS.heading.to_degrees(),
             IMU.accel_noise,
             three_digits(documented(STRAPDOWN)),
             three_digits(documented(ekf2)),
@@ -339,7 +362,8 @@ impl Results<'_> {
             "Median from the truth, m",
             "RMS, m",
             "95th percentile, m",
-            "Largest, m",
+            "Median of the largest, m",
+            "Largest of all, m",
             "Median from the fixes, m",
             "NIS/DOF",
             "Not valid",
@@ -365,6 +389,7 @@ impl Results<'_> {
                         metres(overall.rms),
                         metres(overall.p95),
                         metres(overall.max),
+                        largest_of_all(&overall),
                         metres(result.from_fixes.overall(number).median),
                         nis_if_tuned(&result.from_truth, overall.nis),
                         share_not_valid(number, overall.not_valid),
@@ -373,7 +398,11 @@ impl Results<'_> {
                     ]
                 })
             });
-            text += &format!("\n**{}**:\n\n{}", schedule.name, table(2.., &headings, rows));
+            text += &format!(
+                "\n**{}**, medians over {DRIVES} drives:\n\n{}",
+                schedule.name,
+                table(2.., &headings, rows)
+            );
             // A filter that fails does so whatever its track is compared with.
             text += &listed(results().flat_map(|result| self.failures(&result.from_truth)));
         }
@@ -428,7 +457,8 @@ impl Results<'_> {
              walks of their biases, in m/s²/√s and rad/s/√s, and the factor on the accuracies that the receiver \
              states. Each filter was tried with the same {SAMPLES} sets of factors from 0.1 to 10 on its documented \
              settings, the first of which changes nothing. The error is the geometric mean of its median errors on \
-             the tuning recordings under both schedules, and the set with the lowest was chosen.\n\n\
+             the tuning recordings under both schedules, and the set with the lowest was chosen. Nothing else was \
+             looked at, not even the NIS.\n\n\
              fusion-nav and EKF2 take the receiver to be no more accurate than 0.5 m and 0.3 m/s along the ground, \
              whatever it states: fusion-nav because its authors tell callers to, and EKF2 by default. strapdown has \
              no such limit. So a GNSS factor below 1 does less for them than for strapdown.\n\n{}\n{}",
@@ -486,7 +516,7 @@ impl Results<'_> {
                     cells
                 })
             };
-            let headings = [&["Recording", "Fixes"], names.as_slice()].concat();
+            let headings = [&["Recording", "Withheld fixes"], names.as_slice()].concat();
             let second = match field.noise {
                 Noise::Documented => "The share of solutions that the filter called not valid:",
                 Noise::Tuned => "NIS/DOF, and the share of solutions that the filter called not valid:",
@@ -559,6 +589,11 @@ impl Results<'_> {
     }
 }
 
+/// From which count of `drives` on chance is unlikely.
+fn rare_count(drives: usize) -> String {
+    smallest_rare_count(drives).map_or_else(|| format!("more than {drives}"), |count| count.to_string())
+}
+
 /// What strapdown needs to have better errors than EKF2, and why.
 fn margin_over_ekf2() -> String {
     let [_, ekf2] = RIVALS;
@@ -629,6 +664,15 @@ fn strapdown_lower_on(field: &Field, contender: usize) -> String {
         return "–".to_owned();
     }
     format!("{} of {}", field.lower_error(contender).strapdown, field.drives.len())
+}
+
+/// The largest error of a filter on any drive. If it failed on some, that is of the others.
+fn largest_of_all(overall: &Overall) -> String {
+    match overall.failed {
+        0 => metres(overall.largest),
+        _ if overall.largest.is_nan() => "failed".to_owned(),
+        _ => format!("failed, else {}", metres(overall.largest)),
+    }
 }
 
 /// The lowest and the highest median error in `outcomes`.
@@ -721,8 +765,9 @@ mod tests {
     /// Results in which each contender has one median error and one NIS everywhere.
     ///
     /// The second recording has no outages. Of those of each schedule, fusion-nav fails on the third and strapdown
-    /// on the fourth. Of the simulated drives, EKF2 fails on the fourth and strapdown on the sixth. From the
-    /// fixes, the errors on those drives are 7 times those from the truth.
+    /// on the fourth. Of the simulated drives, EKF2 fails on the fourth and strapdown on the sixth. The third of
+    /// both has the largest error of strapdown, 512 m, and of EKF2, 640 m. From the fixes, the errors on the
+    /// simulated drives are 7 times those from the truth.
     #[derive(Clone, Copy)]
     struct Scene {
         compared_on: Use,
@@ -739,10 +784,16 @@ mod tests {
     impl Scene {
         fn field(&self, (schedule, noise): (Schedule, Noise), drives: Vec<String>, times: f64) -> Field {
             let of = |(median, nis)| vec![scored(median * times, nis); drives.len()];
+            let mut outcomes: Vec<Vec<Outcome>> = self.medians.into_iter().zip(self.nis).map(of).collect();
+            for (contender, largest) in [(STRAPDOWN, 512.0), (2, 640.0)] {
+                if let Ok(score) = &mut outcomes[contender][2] {
+                    score.errors.max = largest;
+                }
+            }
             Field {
                 schedule,
                 noise,
-                outcomes: self.medians.into_iter().zip(self.nis).map(of).collect(),
+                outcomes,
                 drives,
             }
         }
@@ -847,7 +898,13 @@ mod tests {
         })
     }
 
-    const DISTANCES: [&str; 4] = ["Median, m", "RMS, m", "95th percentile, m", "Largest, m"];
+    const DISTANCES: [&str; 5] = [
+        "Median, m",
+        "RMS, m",
+        "95th percentile, m",
+        "Median of the largest, m",
+        "Largest of all, m",
+    ];
 
     #[test]
     fn each_number_over_all_recordings_stands_under_its_heading() {
@@ -856,15 +913,15 @@ mod tests {
         for noise in ["documented", "tuned"] {
             assert_eq!(
                 cells(&table, &["strapdown", noise], DISTANCES),
-                ["1.00", "4.31", "7.80", "9.00"]
+                ["1.00", "4.31", "7.80", "9.00", "failed, else 512"]
             );
             assert_eq!(
                 cells(&table, &["fusion-nav", noise], DISTANCES),
-                ["2.00", "8.63", "15.6", "18.0"]
+                ["2.00", "8.63", "15.6", "18.0", "failed, else 18.0"]
             );
             assert_eq!(
                 cells(&table, &["EKF2", noise], DISTANCES),
-                ["3.00", "12.9", "23.4", "27.0"]
+                ["3.00", "12.9", "23.4", "27.0", "640"]
             );
         }
         let others = ["NIS/DOF", "Not valid", "Failed on", "strapdown's median is lower on"];
@@ -903,7 +960,8 @@ mod tests {
             "Median from the truth, m",
             "RMS, m",
             "95th percentile, m",
-            "Largest, m",
+            "Median of the largest, m",
+            "Largest of all, m",
             "Median from the fixes, m",
             "NIS/DOF",
             "Not valid",
@@ -917,6 +975,7 @@ mod tests {
                 "4.31",
                 "7.80",
                 "9.00",
+                "failed, else 512",
                 "7.00",
                 "0.500",
                 "–",
@@ -931,6 +990,7 @@ mod tests {
                 "12.9",
                 "23.4",
                 "27.0",
+                "failed, else 640",
                 "21.0",
                 "–",
                 "12.5 %",
@@ -956,9 +1016,10 @@ mod tests {
                 cells(
                     &table,
                     &["2023-08-04_21-47-58"],
-                    ["strapdown", "fusion-nav", "EKF2", "EKF2+heading"]
+                    ["Withheld fixes", "strapdown", "fusion-nav", "EKF2", "EKF2+heading"]
                 ),
                 [
+                    if summary.starts_with("a fix") { "800" } else { "300" },
                     "1.00 / 4.31 / 7.80 / 9.00",
                     "2.00 / 8.63 / 15.6 / 18.0",
                     "3.00 / 12.9 / 23.4 / 27.0",
@@ -1140,11 +1201,48 @@ mod tests {
         says(&rehearsal, "Against each rival", &[rare]);
     }
 
+    /// 4 rows of each of two rivals count errors, and the 2 with tuned noise count the NIS too.
     #[test]
-    fn the_page_says_what_a_failure_counts_as() {
-        let statement =
-            "A failure counts as an infinite error in these medians, and is left out of NIS/DOF and \"Not valid\".";
-        says(&SCENE.tables(), "Over all recordings", &[statement]);
+    fn the_page_says_that_one_of_many_counts_can_be_rare_by_chance() {
+        let statement = "The 5 % holds for one count. This table has 12, and among so many one can reach it by chance";
+        says(&SCENE.tables(), "Against each rival", &[statement]);
+    }
+
+    #[test]
+    fn the_page_says_what_an_error_is_and_what_a_count_means() {
+        let statements = [
+            "An error on a recording is the horizontal distance from a fix that the filter was not given",
+            "the same receiver as those that it was given, so this is not the distance from the truth",
+            "A count of \"6 to 3 of 10\", for example, would say",
+            "more than half of all recordings",
+        ];
+        says(&SCENE.tables(), "Against each rival", &statements);
+    }
+
+    #[test]
+    fn the_page_says_what_a_failure_is_and_what_it_counts_as() {
+        let statements = [
+            "\"Failed on\" counts the recordings on which the filter refused to start, stopped with an error, or gave \
+            a position that is not a number",
+            "A filter that got lost and ran on did not fail: that shows only in its errors",
+            "A failure counts as an infinite error in these medians, and is left out of NIS/DOF and \"Not valid\"",
+        ];
+        says(&SCENE.tables(), "Over all recordings", &statements);
+    }
+
+    #[test]
+    fn the_page_says_which_largest_error_is_which() {
+        let statements = [
+            "\"Largest of all\" is the largest error at any withheld fix of any recording",
+            "Every other number is the median over the recordings",
+            "**a fix every 5 s**, medians over 22 recordings:",
+        ];
+        says(&SCENE.tables(), "Over all recordings", &statements);
+        says(
+            &SCENE.tables(),
+            "Simulated drives",
+            &["**a fix every 5 s**, medians over 20 drives:"],
+        );
     }
 
     #[test]
@@ -1154,8 +1252,33 @@ mod tests {
         says(
             &SCENE.tables(),
             "Simulated drives",
-            &[noise, "favours the first two", "an assumed factor of 5 for vibration"],
+            &[
+                "With documented noise, these drives favour strapdown and EKF2",
+                noise,
+                "rests on an assumption: that in a car it is 5 times what it is at rest",
+                "The noise settings are the same as on the recordings",
+            ],
         );
+    }
+
+    #[test]
+    fn the_page_says_what_else_decides_the_simulated_drives() {
+        let statements = [
+            "The heading that a drive starts with is off by 57 degrees RMS",
+            "strapdown, fusion-nav and EKF2+heading take it, so each of them can get lost on a drive",
+            "at a latitude of 45 degrees",
+            "Nothing makes up for that here, as the tie rule does above",
+            "15 or more of the 20 drives by chance in less than 5 % of cases",
+            "The route is made up: `benchmarks/src/route.rs` has it",
+            "`benchmarks/src/simulation.rs` says where each number of the sensors is from, and which are assumptions",
+        ];
+        says(&SCENE.tables(), "Simulated drives", &statements);
+    }
+
+    #[test]
+    fn the_page_says_that_the_noise_was_chosen_by_errors_only() {
+        let statement = "Nothing else was looked at, not even the NIS";
+        says(&SCENE.tables(), "Noise settings", &[statement]);
     }
 
     #[test]
