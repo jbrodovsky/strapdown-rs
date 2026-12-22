@@ -1,0 +1,321 @@
+//! Which recordings the filters are tuned on and which they are scored on, and the only way to their
+//! logs.
+//!
+//! `recordings.toml` says which is which. It is part of the program, so a run cannot be given another
+//! split. [`Logs`] opens a recording that is to be scored only if it is told that this is the run that
+//! scores them: whoever works on a filter or on this program then can't look at them by accident.
+
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+/// What a recording is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Use {
+    /// The noise settings of every filter are chosen on it.
+    Tune,
+    /// The filters are compared on it.
+    Score,
+    /// Nothing: it cannot be used.
+    #[serde(rename = "leave out")]
+    LeaveOut,
+}
+
+/// A recording, by an entry of `recordings.toml`.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Recording {
+    /// When it began, which is also the name of its folder and of its log.
+    pub name: String,
+    /// What it is for.
+    #[serde(rename = "use")]
+    pub purpose: Use,
+    /// Why it is left out, if it is.
+    pub reason: Option<String>,
+    /// What its import adds to the time of every fix, in seconds.
+    #[serde(default)]
+    pub fix_offset_s: f64,
+}
+
+impl Recording {
+    /// The command that makes its log in the folder `logs` from its folder in `raw`. It is to be run in
+    /// the root of the repository.
+    pub fn import_command(&self, raw: &Path, logs: &Path) -> String {
+        let offset = if self.fix_offset_s == 0.0 {
+            String::new()
+        } else {
+            format!("--fix-offset {} ", self.fix_offset_s)
+        };
+        format!(
+            "cargo run --release -p strapdown-cli -- import --from sensor-logger {offset}{} -o {}",
+            raw.join(&self.name).display(),
+            self.log_in(logs).display()
+        )
+    }
+
+    /// Where its log is in the folder `logs`.
+    fn log_in(&self, logs: &Path) -> PathBuf {
+        logs.join(format!("{}.mcap", self.name))
+    }
+
+    /// Checks that it may be opened, which a recording to score may only while `scoring`.
+    fn check_may_open(&self, scoring: bool) -> Result<(), String> {
+        let Self { name, reason, .. } = self;
+        match self.purpose {
+            Use::Tune => Ok(()),
+            Use::Score if scoring => Ok(()),
+            Use::Score => Err(format!(
+                "{name} is one of the recordings to score. They are opened only with --score, for the run that \
+                 compares the filters on them"
+            )),
+            Use::LeaveOut => Err(format!(
+                "{name} is left out: {}",
+                reason.as_deref().unwrap_or("no reason given")
+            )),
+        }
+    }
+}
+
+/// Every recording, and what each is for.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Split {
+    /// In the order of the file, which is that of time.
+    #[serde(rename = "recording")]
+    pub recordings: Vec<Recording>,
+}
+
+impl Split {
+    /// The split of `recordings.toml`.
+    ///
+    /// # Errors
+    ///
+    /// Returns what is wrong with that file.
+    pub fn new() -> Result<Self, String> {
+        Self::parse(include_str!("../recordings.toml"))
+    }
+
+    fn parse(text: &str) -> Result<Self, String> {
+        let split: Self = toml::from_str(text).map_err(|error| format!("recordings.toml: {error}"))?;
+        for (number, recording) in split.recordings.iter().enumerate() {
+            let name = &recording.name;
+            if split.recordings[..number].iter().any(|earlier| earlier.name == *name) {
+                return Err(format!("recordings.toml: {name} is there twice"));
+            }
+            if recording.purpose == Use::LeaveOut && recording.reason.is_none() {
+                return Err(format!("recordings.toml: {name} is left out without a reason"));
+            }
+        }
+        Ok(split)
+    }
+
+    /// Checks that `log`, by its name, may be opened: that it is no recording of this split, or one to
+    /// tune on, or one to score while `scoring`.
+    ///
+    /// # Errors
+    ///
+    /// Returns why it may not.
+    pub fn check_may_open(&self, log: &Path, scoring: bool) -> Result<(), String> {
+        // A link may have another name than the log that it leads to.
+        let target = log.canonicalize().unwrap_or_else(|_| log.to_owned());
+        self.recordings
+            .iter()
+            .filter(|recording| {
+                [log, &target]
+                    .iter()
+                    .any(|path| path.file_stem() == Some(OsStr::new(&recording.name)))
+            })
+            .try_for_each(|recording| recording.check_may_open(scoring))
+    }
+}
+
+/// The logs of the recordings of a [`Split`], in one folder.
+#[derive(Clone, Debug)]
+pub struct Logs {
+    split: Split,
+    folder: PathBuf,
+    scoring: bool,
+}
+
+impl Logs {
+    /// The logs in `folder`. Those of the recordings to score can be had only if `scoring`.
+    pub const fn new(split: Split, folder: PathBuf, scoring: bool) -> Self {
+        Self { split, folder, scoring }
+    }
+
+    /// The recordings that are for `purpose`, each with the path of its log.
+    ///
+    /// # Errors
+    ///
+    /// Returns why one of the logs may not be opened, or that it is missing and how to make it.
+    pub fn of(&self, purpose: Use) -> Result<Vec<(&Recording, PathBuf)>, String> {
+        let mut logs = Vec::new();
+        for recording in self
+            .split
+            .recordings
+            .iter()
+            .filter(|recording| recording.purpose == purpose)
+        {
+            recording.check_may_open(self.scoring)?;
+            let log = recording.log_in(&self.folder);
+            if !log.is_file() {
+                let command = recording.import_command(Path::new("<the recordings>"), &self.folder);
+                return Err(format!("{} is missing. This makes it: {command}", log.display()));
+            }
+            logs.push((recording, log));
+        }
+        Ok(logs)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    fn names(split: &Split, purpose: Use) -> Vec<&str> {
+        let recordings = split.recordings.iter().filter(|recording| recording.purpose == purpose);
+        recordings.map(|recording| recording.name.as_str()).collect()
+    }
+
+    /// The split was fixed before anything was scored. A change here is a change of the rules.
+    #[test]
+    fn five_recordings_are_tuned_on_and_the_other_22_are_scored() {
+        let split = Split::new().unwrap();
+        let tuned_on = [
+            "2023-08-09_16-37-41",
+            "2025-03-01_16-46-39",
+            "2025-06-18_15-09-25",
+            "2025-07-05_20-59-22",
+            "2025-09-27_18-10-16",
+        ];
+        assert_eq!(names(&split, Use::Tune), tuned_on);
+        assert_eq!(names(&split, Use::Score).len(), 22);
+        assert_eq!(
+            names(&split, Use::LeaveOut),
+            ["2025-06-08_20-39-13", "2025-06-13_14-55-15"]
+        );
+    }
+
+    #[test]
+    fn the_fixes_of_2023_and_2024_are_moved_and_no_others() {
+        let split = Split::new().unwrap();
+        let moved = split
+            .recordings
+            .iter()
+            .filter(|recording| recording.fix_offset_s != 0.0);
+        let moved: Vec<(&str, f64)> = moved
+            .map(|recording| (recording.name.as_str(), recording.fix_offset_s))
+            .collect();
+        let expected = [
+            ("2023-08-04_21-47-58", -0.65),
+            ("2023-08-06_14-48-05", -0.60),
+            ("2023-08-09_12-47-42", -0.65),
+            ("2023-08-09_16-37-41", -0.60),
+            ("2024-06-20_16-55-50", -0.75),
+        ];
+        assert_eq!(moved, expected);
+    }
+
+    #[test]
+    fn a_split_with_a_mistake_in_it_is_refused() {
+        let entry = |name: &str, rest: &str| format!("[[recording]]\nname = \"{name}\"\n{rest}\n");
+        let twice = entry("a", "use = \"tune\"") + &entry("a", "use = \"score\"");
+        assert!(Split::parse(&twice).unwrap_err().contains("a is there twice"));
+        let unexplained = Split::parse(&entry("a", "use = \"leave out\"")).unwrap_err();
+        assert!(unexplained.contains("a is left out without a reason"), "{unexplained}");
+        assert!(Split::parse(&entry("a", "use = \"tune\"\noffset = 1.0")).is_err());
+    }
+
+    #[test]
+    fn a_recording_to_score_is_opened_only_when_scoring() {
+        let split = Split::new().unwrap();
+        let may_open = |log: &str, scoring| split.check_may_open(Path::new(log), scoring);
+        let refused = may_open("logs/2023-08-04_21-47-58.mcap", false).unwrap_err();
+        assert!(
+            refused.contains("2023-08-04_21-47-58") && refused.contains("--score"),
+            "{refused}"
+        );
+        may_open("logs/2023-08-04_21-47-58.mcap", true).unwrap();
+        may_open("logs/2023-08-09_16-37-41.mcap", false).unwrap();
+        for scoring in [false, true] {
+            let refused = may_open("2025-06-08_20-39-13.mcap", scoring).unwrap_err();
+            assert!(refused.contains("2.5 minutes"), "{refused}");
+        }
+        // The recording that is shipped with the repository, or one of the reader's own.
+        may_open("test_data.mcap", false).unwrap();
+    }
+
+    /// A folder with an empty file for each of `names`.
+    fn folder(name: &str, names: &[&str]) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("strapdown-benchmarks-{}-{name}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        for name in names {
+            fs::write(folder.join(format!("{name}.mcap")), "").unwrap();
+        }
+        folder
+    }
+
+    #[test]
+    fn the_logs_to_score_can_be_had_only_when_scoring() {
+        let split = Split::new().unwrap();
+        let everything: Vec<&str> = split
+            .recordings
+            .iter()
+            .map(|recording| recording.name.as_str())
+            .collect();
+        let folder = folder("all", &everything);
+        let logs = |scoring| Logs::new(split.clone(), folder.clone(), scoring);
+        for scoring in [false, true] {
+            assert_eq!(logs(scoring).of(Use::Tune).unwrap().len(), 5);
+        }
+        assert!(logs(false).of(Use::Score).unwrap_err().contains("--score"));
+        let logs = logs(true);
+        let to_score = logs.of(Use::Score).unwrap();
+        assert_eq!(to_score.len(), 22);
+        assert!(
+            to_score
+                .iter()
+                .all(|(recording, log)| log.ends_with(format!("{}.mcap", recording.name)))
+        );
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_log_that_is_missing_is_named_with_the_command_that_makes_it() {
+        let folder = folder("one", &["2025-03-01_16-46-39"]);
+        let missing = Logs::new(Split::new().unwrap(), folder.clone(), false)
+            .of(Use::Tune)
+            .unwrap_err();
+        assert!(missing.contains("2023-08-09_16-37-41.mcap"), "{missing}");
+        assert!(missing.contains("import --from sensor-logger"), "{missing}");
+        assert!(missing.contains("--fix-offset -0.6 "), "{missing}");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn an_import_command_has_the_offset_if_there_is_one() {
+        let split = Split::new().unwrap();
+        let command = |name: &str| {
+            let recording = split
+                .recordings
+                .iter()
+                .find(|recording| recording.name == name)
+                .unwrap();
+            recording.import_command(Path::new("raw"), Path::new("logs"))
+        };
+        assert_eq!(
+            command("2024-06-20_16-55-50"),
+            "cargo run --release -p strapdown-cli -- import --from sensor-logger --fix-offset -0.75 \
+             raw/2024-06-20_16-55-50 -o logs/2024-06-20_16-55-50.mcap"
+        );
+        assert_eq!(
+            command("2025-03-01_15-04-26"),
+            "cargo run --release -p strapdown-cli -- import --from sensor-logger \
+             raw/2025-03-01_15-04-26 -o logs/2025-03-01_15-04-26.mcap"
+        );
+    }
+}
