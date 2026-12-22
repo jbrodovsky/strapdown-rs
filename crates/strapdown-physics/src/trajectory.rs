@@ -1,0 +1,343 @@
+//! Prescribed motion: a vehicle whose position, velocity and attitude are known exactly.
+//!
+//! A [`Trajectory`] is written on a local tangent plane as a function of time, with analytic
+//! derivatives. [`PrescribedMotion`] places the plane on the Earth and works out what a perfect
+//! strapdown IMU would report.
+
+use core::f64::consts::TAU;
+
+use strapdown::nalgebra::{SVector, UnitQuaternion, Vector3};
+use strapdown::{
+    Body, Ecef, Geodetic, ImuIncrement, Ltp, Micros, NavState, NavState15, Rot, TangentPlane, Vec3, earth_rate, gravity,
+};
+
+/// The longest piece of an interval that one quadrature covers.
+const LONGEST_PIECE: Micros = Micros(10_000);
+
+/// The nodes and weights of five-point Gauss-Legendre quadrature on [-1, 1].
+const QUADRATURE: [(f64, f64); 5] = [
+    (-0.906_179_845_938_664, 0.236_926_885_056_189_08),
+    (-0.538_469_310_105_683_1, 0.478_628_670_499_366_47),
+    (0.0, 0.568_888_888_888_888_9),
+    (0.538_469_310_105_683_1, 0.478_628_670_499_366_47),
+    (0.906_179_845_938_664, 0.236_926_885_056_189_08),
+];
+
+/// Where a trajectory is on its tangent plane at one instant, and how it is changing.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LocalMotion {
+    /// Position on the plane, in metres.
+    pub position: Vec3<Ltp>,
+    /// The rate of change of the position, in m/s.
+    pub velocity: Vec3<Ltp>,
+    /// The rate of change of the velocity, in m/s^2.
+    pub acceleration: Vec3<Ltp>,
+    /// Roll, pitch and yaw of the body relative to the plane, in radians. The rotation from the
+    /// body axes to the plane's axes is yaw about z, then pitch about y, then roll about x.
+    pub euler: Vector3<f64>,
+    /// The rates of change of roll, pitch and yaw, in rad/s.
+    pub euler_rate: Vector3<f64>,
+}
+
+/// Motion on a local tangent plane, known exactly at every time.
+pub trait Trajectory {
+    /// The motion `seconds` after the start of the run.
+    fn at(&self, seconds: f64) -> LocalMotion;
+}
+
+/// At rest at the origin of the plane.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stationary {
+    /// Roll, pitch and yaw held throughout, in radians.
+    pub euler: Vector3<f64>,
+}
+
+impl Trajectory for Stationary {
+    fn at(&self, _seconds: f64) -> LocalMotion {
+        LocalMotion {
+            position: Vec3::zeros(),
+            velocity: Vec3::zeros(),
+            acceleration: Vec3::zeros(),
+            euler: self.euler,
+            euler_rate: Vector3::zeros(),
+        }
+    }
+}
+
+/// A level weave: north at a steady speed while swinging east and west, heading along the
+/// direction of travel and rolling quickly from side to side.
+///
+/// It starts at the plane's origin. Pitch is zero throughout. The speed, the period and the roll
+/// frequency must be positive: the yaw and the roll are not defined otherwise, and come out as
+/// NaN.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Weave {
+    /// Speed towards the north, in m/s.
+    pub speed: f64,
+    /// Peak acceleration towards the east, in m/s^2.
+    pub acceleration: f64,
+    /// Time of one swing east and west, in seconds.
+    pub period: f64,
+    /// Peak roll rate, in rad/s.
+    pub roll_rate: f64,
+    /// Frequency of the roll, in Hz.
+    pub roll_frequency: f64,
+}
+
+impl Default for Weave {
+    /// 25 m/s north with a 6 m/s^2 weave of 12 s period, rolling at 2 Hz with a 0.6 rad/s peak.
+    fn default() -> Self {
+        Self {
+            speed: 25.0,
+            acceleration: 6.0,
+            period: 12.0,
+            roll_rate: 0.6,
+            roll_frequency: 2.0,
+        }
+    }
+}
+
+impl Trajectory for Weave {
+    fn at(&self, seconds: f64) -> LocalMotion {
+        let frequency = TAU / self.period;
+        let amplitude = self.acceleration / (frequency * frequency);
+        let (sin_swing, cos_swing) = libm::sincos(frequency * seconds);
+        let east_velocity = amplitude * frequency * cos_swing;
+        let east_acceleration = -self.acceleration * sin_swing;
+        // Yaw is the direction of travel, atan(east velocity / speed).
+        let yaw = libm::atan2(east_velocity, self.speed);
+        let yaw_rate = self.speed * east_acceleration / (self.speed * self.speed + east_velocity * east_velocity);
+        let roll_angular_frequency = TAU * self.roll_frequency;
+        let (sin_roll, cos_roll) = libm::sincos(roll_angular_frequency * seconds);
+        let roll = self.roll_rate / roll_angular_frequency * sin_roll;
+        LocalMotion {
+            position: Vec3::new(self.speed * seconds, amplitude * sin_swing, 0.0),
+            velocity: Vec3::new(self.speed, east_velocity, 0.0),
+            acceleration: Vec3::new(0.0, east_acceleration, 0.0),
+            euler: Vector3::new(roll, 0.0, yaw),
+            euler_rate: Vector3::new(self.roll_rate * cos_roll, 0.0, yaw_rate),
+        }
+    }
+}
+
+/// A [`Trajectory`] placed on the Earth: the truth it gives the navigation system, and the
+/// signals a perfect IMU would read along it.
+///
+/// The trajectory's plane touches the ellipsoid at the origin and turns with the Earth.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PrescribedMotion<M: Trajectory> {
+    plane: TangentPlane,
+    motion: M,
+}
+
+/// The ideal IMU signals at one instant, in body axes.
+#[derive(Debug, Clone, Copy)]
+struct Signals {
+    /// Angular rate relative to inertial space, in rad/s.
+    rate: Vec3<Body>,
+    /// Specific force, in m/s^2.
+    force: Vec3<Body>,
+}
+
+impl<M: Trajectory> PrescribedMotion<M> {
+    /// The motion of `motion` on the tangent plane at `origin`.
+    pub fn new(origin: Geodetic, motion: M) -> Self {
+        Self {
+            plane: TangentPlane::new(origin),
+            motion,
+        }
+    }
+
+    /// The true navigation state at `time`. The sensor biases are zero.
+    pub fn truth(&self, time: Micros) -> NavState15<f64> {
+        self.state_from(&self.motion.at(time.as_seconds()))
+    }
+
+    /// What a perfect IMU reports for the interval from `from` to `to`: the integrals of the
+    /// angular rate and specific force, each in the body axes of the moment.
+    ///
+    /// If `to` is not later than `from`, the increment is zero and so is its interval.
+    pub fn increment(&self, from: Micros, to: Micros) -> ImuIncrement {
+        let interval = to.since(from).unwrap_or_default();
+        // An empty interval has no pieces, so its length per piece is never used.
+        let pieces = interval.0.div_ceil(LONGEST_PIECE.0);
+        let piece = interval.as_seconds() / pieces.max(1) as f64;
+        let start = from.as_seconds();
+        let (mut angle, mut velocity) = (Vec3::zeros(), Vec3::zeros());
+        for index in 0..pieces {
+            let middle = (index as f64 + 0.5) * piece;
+            for (node, weight) in QUADRATURE {
+                // Offsets are from the start of the interval, so late intervals lose nothing.
+                let signals = self.signals(start + (middle + node * piece / 2.0));
+                let share = weight * piece / 2.0;
+                angle = angle + signals.rate * share;
+                velocity = velocity + signals.force * share;
+            }
+        }
+        ImuIncrement {
+            angle,
+            velocity,
+            interval,
+        }
+    }
+
+    /// The true angular rate of the body relative to inertial space at `time`, in rad/s.
+    pub fn angular_rate(&self, time: Micros) -> Vec3<Body> {
+        self.signals(time.as_seconds()).rate
+    }
+
+    /// The state that `local` describes on this plane.
+    fn state_from(&self, local: &LocalMotion) -> NavState15<f64> {
+        let axes = self.plane.axes();
+        let to_plane: Rot<Body, Ltp> = Rot::from_raw(quaternion(local.euler));
+        NavState {
+            position: self.plane.to_ecef(&local.position),
+            velocity: axes * local.velocity,
+            attitude: axes * to_plane,
+            accel_bias: Vector3::zeros(),
+            gyro_bias: Vector3::zeros(),
+            extra: SVector::zeros(),
+        }
+    }
+
+    /// The ideal IMU signals `seconds` after the start of the run.
+    fn signals(&self, seconds: f64) -> Signals {
+        let local = self.motion.at(seconds);
+        let state = self.state_from(&local);
+        let to_body = state.attitude.inverse();
+        let acceleration: Vec3<Ecef> = self.plane.axes() * local.acceleration;
+        // Seen from the turning Earth, the specific force also supplies the Coriolis term.
+        let force = acceleration - gravity(&state.position) + earth_rate().cross(state.velocity) * 2.0;
+        Signals {
+            rate: body_rate(local.euler, local.euler_rate) + to_body * earth_rate(),
+            force: to_body * force,
+        }
+    }
+}
+
+/// The rotation by roll, pitch and yaw, in the order of [`LocalMotion::euler`].
+fn quaternion(euler: Vector3<f64>) -> UnitQuaternion<f64> {
+    UnitQuaternion::from_euler_angles(euler.x, euler.y, euler.z)
+}
+
+/// The angular rate, in body axes, of a body whose roll, pitch and yaw are `euler` and are
+/// changing at `euler_rate`.
+fn body_rate(euler: Vector3<f64>, euler_rate: Vector3<f64>) -> Vec3<Body> {
+    let (sin_roll, cos_roll) = libm::sincos(euler.x);
+    let (sin_pitch, cos_pitch) = libm::sincos(euler.y);
+    Vec3::new(
+        euler_rate.x - sin_pitch * euler_rate.z,
+        cos_roll * euler_rate.y + sin_roll * cos_pitch * euler_rate.z,
+        -sin_roll * euler_rate.y + cos_roll * cos_pitch * euler_rate.z,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PrescribedMotion, Stationary, Trajectory, Weave, body_rate, quaternion};
+    use strapdown::nalgebra::Vector3;
+    use strapdown::{Geodetic, Micros, Vec3, earth_rate, gravity};
+
+    /// Times spread over several periods of the default weave, none at a zero of its sines.
+    const TIMES: [f64; 5] = [0.1, 1.7, 4.3, 8.9, 31.4];
+
+    /// The step for central differences, in seconds.
+    const STEP: f64 = 1e-4;
+
+    fn origin() -> Geodetic {
+        Geodetic::from_degrees(45.0, 10.0, 100.0)
+    }
+
+    fn still() -> Stationary {
+        Stationary {
+            euler: Vector3::new(0.1, -0.2, 1.0),
+        }
+    }
+
+    #[test]
+    fn weave_derivatives_match_central_differences() {
+        let weave = Weave::default();
+        for time in TIMES {
+            let (before, now, after) = (weave.at(time - STEP), weave.at(time), weave.at(time + STEP));
+            let velocity = (after.position - before.position) / (2.0 * STEP);
+            assert!((velocity - now.velocity).norm() < 1e-7, "velocity at {time} s");
+            let acceleration = (after.position - now.position * 2.0 + before.position) / (STEP * STEP);
+            assert!(
+                (acceleration - now.acceleration).norm() < 1e-4,
+                "acceleration at {time} s"
+            );
+            let euler_rate = (after.euler - before.euler) / (2.0 * STEP);
+            assert!((euler_rate - now.euler_rate).norm() < 1e-6, "Euler rates at {time} s");
+        }
+    }
+
+    #[test]
+    fn weave_starts_at_the_origin_heading_along_its_velocity() {
+        let start = Weave::default().at(0.0);
+        assert_eq!(start.position, Vec3::zeros());
+        // Peak east velocity is acceleration times period over a turn.
+        let east = 6.0 * 12.0 / core::f64::consts::TAU;
+        assert!((start.velocity - Vec3::new(25.0, east, 0.0)).norm() < 1e-12);
+        assert!((start.euler.z - libm::atan2(east, 25.0)).abs() < 1e-15);
+        assert_eq!(start.euler.xy(), Vector3::zeros().xy());
+    }
+
+    #[test]
+    fn body_rate_is_the_rotation_between_close_attitudes() {
+        let euler = Vector3::new(0.4, -0.7, 2.1);
+        let euler_rate = Vector3::new(0.3, -0.5, 0.8);
+        let before = quaternion(euler - euler_rate * STEP);
+        let after = quaternion(euler + euler_rate * STEP);
+        let turned = (before.inverse() * after).scaled_axis() / (2.0 * STEP);
+        assert!((body_rate(euler, euler_rate).raw() - turned).norm() < 1e-7);
+    }
+
+    #[test]
+    fn a_resting_imu_reads_gravity_and_the_earth_rotation() {
+        let motion = PrescribedMotion::new(origin(), still());
+        let truth = motion.truth(Micros(0));
+        let to_body = truth.attitude.inverse();
+        let rate = to_body * earth_rate();
+        let force = -(to_body * gravity(&truth.position));
+        assert!((motion.angular_rate(Micros(7)) - rate).norm() < 1e-18);
+        // 25 ms is three pieces.
+        let sample = motion.increment(Micros(1_000_000), Micros(1_025_000));
+        assert_eq!(sample.interval, Micros(25_000));
+        assert!((sample.angle - rate * 0.025).norm() < 1e-18);
+        assert!((sample.velocity - force * 0.025).norm() < 1e-14);
+    }
+
+    #[test]
+    fn a_long_increment_is_the_sum_of_short_ones() {
+        let motion = PrescribedMotion::new(origin(), Weave::default());
+        let start = 3_600_000_000_u64;
+        let whole = motion.increment(Micros(start), Micros(start + 1_000_000));
+        let (mut angle, mut velocity) = (Vec3::zeros(), Vec3::zeros());
+        for index in 0..1000 {
+            let from = start + index * 1_000;
+            let part = motion.increment(Micros(from), Micros(from + 1_000));
+            angle = angle + part.angle;
+            velocity = velocity + part.velocity;
+        }
+        assert!((whole.angle - angle).norm() < 1e-12);
+        assert!((whole.velocity - velocity).norm() < 1e-11);
+    }
+
+    #[test]
+    fn an_interval_that_does_not_advance_gives_a_zero_increment() {
+        let motion = PrescribedMotion::new(origin(), Weave::default());
+        for (from, to) in [(5_000, 5_000), (5_000, 4_000), (u64::MAX, 0)] {
+            let sample = motion.increment(Micros(from), Micros(to));
+            assert_eq!(sample.interval, Micros(0));
+            assert_eq!(sample.angle, Vec3::zeros());
+            assert_eq!(sample.velocity, Vec3::zeros());
+        }
+    }
+
+    #[test]
+    fn truth_has_no_sensor_biases() {
+        let truth = PrescribedMotion::new(origin(), Weave::default()).truth(Micros(2_000_000));
+        assert_eq!(truth.accel_bias, Vector3::zeros());
+        assert_eq!(truth.gyro_bias, Vector3::zeros());
+    }
+}

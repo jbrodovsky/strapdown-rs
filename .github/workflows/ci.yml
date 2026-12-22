@@ -54,7 +54,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: rustup show
-      - run: cargo build -p strapdown --target thumbv7em-none-eabihf
+      - run: cargo build -p strapdown -p strapdown-physics --target thumbv7em-none-eabihf
 
   no-c:
     name: No C toolchain

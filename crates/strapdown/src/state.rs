@@ -202,6 +202,25 @@ mod tests {
     }
 
     #[test]
+    fn one_long_step_matches_many_short_ones() {
+        let start = state_at(Vec3::new(200.0, -100.0, 50.0));
+        let whole = Motion {
+            rotation: Vec3::zeros(),
+            velocity: Vec3::new(2.0, 1.0, -1.5),
+            seconds: 0.1,
+        };
+        let part = Motion {
+            velocity: whole.velocity / 1000.0,
+            seconds: whole.seconds / 1000.0,
+            ..whole
+        };
+        let long = mechanize(&start, &whole);
+        let short = (0..1000).fold(start, |state, _| mechanize(&state, &part));
+        assert!((long.position - short.position).norm() < 1e-5);
+        assert!((long.velocity - short.velocity).norm() < 1e-6);
+    }
+
+    #[test]
     fn biases_are_removed_from_the_motion() {
         let unbiased = state_at(Vec3::new(10.0, 0.0, 0.0));
         let accel_bias = Vector3::new(0.5, -0.4, 0.3);

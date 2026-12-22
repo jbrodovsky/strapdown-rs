@@ -153,6 +153,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "strapdown-physics"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "strapdown",
+]
+
+[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

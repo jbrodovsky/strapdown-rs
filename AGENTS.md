@@ -6,8 +6,9 @@ Stage 1 is planned in [docs/superpowers/plans](docs/superpowers/plans/).
 
 ## Layout
 
-- `crates/`: the Rust workspace. So far only `crates/strapdown/` (time, frames, Earth model, IMU
-  corrections, mechanization, errors).
+- `crates/`: the Rust workspace. So far `crates/strapdown/` (time, frames, Earth model, IMU
+  corrections, mechanization, errors) and `crates/strapdown-physics/` (exactly known motion and
+  ideal IMU increments, with the tests that check the mechanization against them).
 - `docs/`: the design and plans. `papers/`: paper sources; their scripts need code on `main`.
 - `attic/`: v1 as it was, to refer back to. Nothing builds, tests or publishes it.
 
@@ -20,7 +21,7 @@ cargo fmt-check   # cargo fmt --all --check
 cargo lint        # cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --release
 cargo docs        # cargo doc --workspace --no-deps
-cargo build -p strapdown --target thumbv7em-none-eabihf
+cargo build -p strapdown -p strapdown-physics --target thumbv7em-none-eabihf
 cargo tree --workspace -e normal,build --prefix none   # must list no cc, cmake or bindgen
 ```
 
@@ -35,7 +36,7 @@ cargo tree --workspace -e normal,build --prefix none   # must list no cc, cmake 
 - Library code never panics: no `unwrap`, `expect` or `panic!` outside tests. Return `NavError`.
 - Lints are denied for the whole workspace. If one is wrong here, relax it once in
   `[workspace.lints]` with a reason, never with an `#[allow]` at the call site.
-- Crates under `crates/` need no C compiler. `strapdown` is `no_std`.
+- Crates under `crates/` need no C compiler. `strapdown` and `strapdown-physics` are `no_std`.
 - General algorithms (filters, gating, consistency statistics) belong in `estimate`, not here.
 
 ## Data
