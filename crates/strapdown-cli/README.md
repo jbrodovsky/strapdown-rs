@@ -114,8 +114,15 @@ key or part is an error, and nothing runs.
 | | `gate` | whether measurements that look wrong are rejected | `true` |
 | | `gate_probability` | probability that a good measurement is accepted, between 0 and 1; not with `gate = false` | 0.999 |
 | | `gate_inflation` | factor on the variance of what was measured after each rejection, 1 or more; not with `gate = false` | 4.0 |
+| | `gate_forced_after` | which failure in a row is fused all the same, a whole number: with 5, four are rejected and the fifth is fused; 0 never forces one; not with `gate = false` | 5 |
 | `[output]` | `folder` | where the results go; it is made if needed | required |
 | | `solution_interval_s` | least time between two solutions in the log, s; 0 writes one after every IMU sample | 0.1 |
+
+The gate has two ways back for an estimator that is itself wrong: each rejection makes it less sure of
+what was measured, and the fifth failure in a row is fused and counted as accepted. So a receiver that
+is wrong for five fixes in a row is believed at the fifth. The first way alone isn't enough, because
+the gates of positions and of velocities share one filter: while one of them rejects, what the other
+accepts can throw the estimate far off, for good.
 
 The folder gets two files:
 

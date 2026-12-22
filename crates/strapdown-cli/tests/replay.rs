@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::fs;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -247,7 +248,8 @@ fn code_and_config_give_identical_output() {
     let log = folder.join("drive.mcap");
     write_log(&log, &items(&recording));
     let settings = "accel_noise = 0.04\ngyro_noise = 2e-3\naccel_bias_walk = 3e-4\ngyro_bias_walk = 4e-6\n\
-                    gnss_lever_arm_m = [0.5, 0, -1]\ngate_probability = 0.5\ngate_inflation = 1.25\n";
+                    gnss_lever_arm_m = [0.5, 0, -1]\ngate_probability = 0.5\ngate_inflation = 1.25\n\
+                    gate_forced_after = 3\n";
     let toml = format!(
         "[source]\nkind = \"recording\"\npath = {log:?}\n\n\
          [[estimator]]\nkind = \"ekf\"\n{settings}\n[[estimator]]\nkind = \"ukf\"\n{settings}\n\
@@ -269,6 +271,7 @@ fn code_and_config_give_identical_output() {
         gate: Some(GateConfig {
             probability: 0.5,
             inflation: 1.25,
+            forced_after: NonZeroU32::new(3),
         }),
         ..InsConfig::new(noise)
     };
@@ -735,14 +738,16 @@ fn settings_that_cannot_be_used_are_refused_before_any_output() {
         );
     }
     // Settings of a gate that is off.
-    for (setting, gate_probability, gate_inflation) in [
-        ("gate_probability", Some(0.99), None),
-        ("gate_inflation", None, Some(3.0)),
+    for (setting, gate_probability, gate_inflation, gate_forced_after) in [
+        ("gate_probability", Some(0.99), None, None),
+        ("gate_inflation", None, Some(3.0), None),
+        ("gate_forced_after", None, None, Some(5)),
     ] {
         let estimator = EstimatorConfig {
             gate: false,
             gate_probability,
             gate_inflation,
+            gate_forced_after,
             ..ekf()
         };
         refused(&config(&log, &output, &[estimator]), setting);
@@ -787,6 +792,7 @@ fn the_example_has_the_documented_defaults() {
         gate: true,
         gate_probability: None,
         gate_inflation: None,
+        gate_forced_after: None,
     };
     assert_eq!(ekf(), expected);
 }

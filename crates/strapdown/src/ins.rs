@@ -128,7 +128,9 @@ impl<const E: usize> InsConfig<E> {
 /// is reported as [`Outcome::Rejected`](crate::Outcome::Rejected) with its normalised innovation
 /// squared. Positions, full velocities and ground velocities have a gate each. So if the position
 /// of a fix is rejected, its velocity is still tried. After a rejection the filter's uncertainty of
-/// what was measured grows, so that a filter that was itself wrong finds its way back.
+/// what was measured grows, and the fifth failure in a row of one kind is fused all the same,
+/// reported as [`Outcome::Forced`](crate::Outcome::Forced), so that a filter that was itself wrong
+/// finds its way back. [`GateConfig`] says why it takes both.
 ///
 /// # Examples
 ///
@@ -496,6 +498,8 @@ mod tests {
     use std::collections::VecDeque;
     use std::rc::Rc;
     use std::vec::Vec;
+
+    use core::num::NonZeroU32;
 
     use estimate::FilterError;
     use estimate::covariance::{Covariance, Dense};
@@ -1533,11 +1537,11 @@ mod tests {
         }
     }
 
-    /// Checks that an INS with the default gate and `filter` follows when every fix is suddenly 200 m
-    /// from where the ones before it were.
-    fn assert_follows_a_jump<F: InsFilter<f64, 0, 15>>(filter: F) {
-        let mut ins = Ins::new(filter, start().time, config()).unwrap();
-        handle_a_minute(&mut ins);
+    /// Checks that an INS with `filter`, whose gate forces the `forced_after`th failure (0 for never),
+    /// follows when every fix is suddenly 200 m from where the ones before it were. Returns what became
+    /// of the positions of the 30 fixes after the jump.
+    fn assert_follows_a_jump<F: InsFilter<f64, 0, 15>>(filter: F, forced_after: u32) -> Vec<Outcome> {
+        let mut ins = settled_with(filter, forced_after);
         let settled = ins.solution().time.0;
         let jumped = fix_displaced_by(200.0);
         let mut outcomes = Vec::new();
@@ -1551,17 +1555,104 @@ mod tests {
         }
         assert_eq!(outcomes.len(), 30);
         assert_eq!(outcomes[0], Outcome::Rejected);
-        assert!(outcomes.iter().all(|outcome| *outcome != Outcome::Forced));
         let antenna = ins.solution().position + ins.solution().attitude * config().gnss_lever_arm;
         let error = (antenna - jumped.position).norm();
         assert!(error < 10.0, "{error} m away after 30 fixes: {outcomes:?}");
+        outcomes
     }
 
     #[test]
     fn a_real_jump_is_recovered() {
+        use Outcome::{Forced, Rejected};
+
         let covariance = || Dense::new(start().covariance([])).unwrap();
-        assert_follows_a_jump(Ekf::new(start().mean(), covariance()).unwrap());
-        assert_follows_a_jump(Ukf::new(start().mean(), covariance()).unwrap());
+        let ekf = || Ekf::new(start().mean(), covariance()).unwrap();
+        let ukf = || Ukf::new(start().mean(), covariance()).unwrap();
+        // By default the fifth failure is forced.
+        for outcomes in [assert_follows_a_jump(ekf(), 5), assert_follows_a_jump(ukf(), 5)] {
+            assert_eq!(outcomes[..5], [Rejected, Rejected, Rejected, Rejected, Forced]);
+        }
+        // Inflation alone finds the way back here too.
+        for outcomes in [assert_follows_a_jump(ekf(), 0), assert_follows_a_jump(ukf(), 0)] {
+            assert!(outcomes.iter().all(|outcome| *outcome != Forced), "{outcomes:?}");
+        }
+    }
+
+    /// What became of the position of each of `offsets.len()` fixes, a second apart, that are off by
+    /// those many metres, and how far from the true position the INS was after each.
+    fn positions_of<F: InsFilter<f64, 0, 15>>(
+        ins: &mut Ins<F, f64, 0, 15>,
+        offsets: &[f64],
+    ) -> (Vec<Outcome>, Vec<f64>) {
+        let from = ins.solution().time.0;
+        let truth = start().position;
+        let mut outcomes = Vec::new();
+        let mut errors = Vec::new();
+        for (second, offset) in (1_u64..).zip(offsets) {
+            let end = from.saturating_add(second.saturating_mul(100 * STEP.0));
+            for step in (0..100).rev() {
+                handle_all(ins, &[imu(end.saturating_sub(STEP.0.saturating_mul(step)))]);
+            }
+            let reports = handle_all(ins, &[event(end, SensorSample::Gnss(fix_displaced_by(*offset)))]);
+            outcomes.push(reports[0].outcome);
+            errors.push((ins.solution().position - truth).norm());
+        }
+        (outcomes, errors)
+    }
+
+    /// How far off a fix is that keeps failing the gate, however much its rejections inflate.
+    const FAR: f64 = 5_000.0;
+
+    /// An INS with `filter` and a gate that forces the `forced_after`th failure, after a minute of good
+    /// fixes.
+    fn settled_with<F: InsFilter<f64, 0, 15>>(filter: F, forced_after: u32) -> Ins<F, f64, 0, 15> {
+        let gate = GateConfig {
+            forced_after: NonZeroU32::new(forced_after),
+            ..GateConfig::default()
+        };
+        let config = InsConfig {
+            gate: Some(gate),
+            ..config()
+        };
+        let mut ins = Ins::new(filter, start().time, config).unwrap();
+        handle_a_minute(&mut ins);
+        ins
+    }
+
+    /// Checks that the default gate rejects four failures and fuses the fifth, that an accepted fix
+    /// starts the count again, and that without forcing the fifth is rejected too.
+    fn assert_forces_the_fifth_failure<F: InsFilter<f64, 0, 15> + Clone>(filter: F) {
+        use Outcome::{Accepted, Forced, Rejected};
+
+        let mut ins = settled_with(filter.clone(), 5);
+        let (outcomes, errors) = positions_of(&mut ins, &[FAR; 5]);
+        assert_eq!(outcomes, [Rejected, Rejected, Rejected, Rejected, Forced]);
+        assert!(errors[..4].iter().all(|error| *error < 2.0), "{errors:?}");
+        assert!(
+            errors[4] > FAR / 2.0,
+            "the forced fix did not move the state: {errors:?}"
+        );
+
+        let mut ins = settled_with(filter.clone(), 5);
+        let mut offsets = [FAR; 10];
+        offsets[4] = 0.0;
+        let (outcomes, _) = positions_of(&mut ins, &offsets);
+        let expected = [
+            Rejected, Rejected, Rejected, Rejected, Accepted, Rejected, Rejected, Rejected, Rejected, Forced,
+        ];
+        assert_eq!(outcomes, expected);
+
+        let mut ins = settled_with(filter, 0);
+        let (outcomes, errors) = positions_of(&mut ins, &[FAR; 5]);
+        assert_eq!(outcomes, [Rejected; 5]);
+        assert!(errors[4] < 2.0, "{errors:?}");
+    }
+
+    #[test]
+    fn the_fifth_failure_in_a_row_is_forced() {
+        let covariance = || Dense::new(start().covariance([])).unwrap();
+        assert_forces_the_fifth_failure(Ekf::new(start().mean(), covariance()).unwrap());
+        assert_forces_the_fifth_failure(Ukf::new(start().mean(), covariance()).unwrap());
     }
 
     /// What became of the positions and of the velocities of a fix a second for 20 s, after a minute
@@ -1608,8 +1699,9 @@ mod tests {
             (1..=20).map(outcome).collect()
         };
         assert_eq!(decisions(never, third), [never, third].map(expected));
-        // Five bad positions in a row, whose recovery is not over when the good ones return.
-        let some = |second| (4..9).contains(&second);
+        // Four bad positions in a row, the most that the default gate rejects, whose recovery is not
+        // over when the good ones return.
+        let some = |second| (4..8).contains(&second);
         assert_eq!(decisions(some, third), [some, third].map(expected));
         assert_eq!(decisions(third, some), [third, some].map(expected));
 
@@ -1669,6 +1761,7 @@ mod tests {
         let gate = GateConfig {
             probability: 0.999,
             inflation: 4.0,
+            forced_after: NonZeroU32::new(5),
         };
         assert_eq!(InsConfig::new(config().noise).gate, Some(gate));
     }
