@@ -216,13 +216,22 @@ pub fn summary_table(summaries: &[Summary]) -> String {
 
 /// The NIS of some measurements, and their degrees of freedom.
 #[derive(Clone, Copy, Debug, Default)]
-struct NisTotal {
+pub(crate) struct NisTotal {
     nis: f64,
     degrees_of_freedom: f64,
 }
 
 impl NisTotal {
-    fn per_degree(self) -> f64 {
+    /// Counts the measurement in `report`, if it has a NIS.
+    pub(crate) fn add(&mut self, report: &MeasurementReport) {
+        if let Some(nis) = report.nis {
+            self.nis += nis;
+            self.degrees_of_freedom += f64::from(report.degrees_of_freedom);
+        }
+    }
+
+    /// The NIS per degree of freedom, or NaN if there is none.
+    pub(crate) fn per_degree(self) -> f64 {
         self.nis / self.degrees_of_freedom
     }
 }
@@ -260,13 +269,9 @@ impl Tally {
             Outcome::Unused => &mut self.unused,
         };
         *count = count.saturating_add(1);
-        if let Some(nis) = report.nis {
-            let total = match report.kind {
-                MeasurementKind::GnssPosition => &mut self.position,
-                MeasurementKind::GnssVelocity => &mut self.velocity,
-            };
-            total.nis += nis;
-            total.degrees_of_freedom += f64::from(report.degrees_of_freedom);
+        match report.kind {
+            MeasurementKind::GnssPosition => self.position.add(report),
+            MeasurementKind::GnssVelocity => self.velocity.add(report),
         }
     }
 
@@ -282,11 +287,6 @@ impl Tally {
         self.segments == 0
     }
 
-    /// The NIS of the positions per degree of freedom, or NaN if there is none.
-    pub(crate) fn position_nis(&self) -> f64 {
-        self.position.per_degree()
-    }
-
     fn summary(&self, name: &str) -> Summary {
         Summary {
             name: name.to_owned(),
@@ -294,7 +294,7 @@ impl Tally {
             accepted: self.accepted,
             rejected: self.rejected,
             unused: self.unused,
-            position_nis: self.position_nis(),
+            position_nis: self.position.per_degree(),
             velocity_nis: self.velocity.per_degree(),
         }
     }
