@@ -23,6 +23,7 @@
 //! config file. An unknown key or part is an error.
 
 use std::fs;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -137,6 +138,10 @@ pub struct EstimatorConfig {
     /// `None` is the default of [`GateConfig`], and the only choice without a gate.
     #[serde(default)]
     pub gate_inflation: Option<f64>,
+    /// Which failure in a row the gate fuses all the same, as [`GateConfig::forced_after`] describes.
+    /// 0 means never. `None` is the default of [`GateConfig`], and the only choice without a gate.
+    #[serde(default)]
+    pub gate_forced_after: Option<u32>,
 }
 
 const fn default_accel_noise() -> f64 {
@@ -251,6 +256,7 @@ impl EstimatorConfig {
             gate: default_gate(),
             gate_probability: None,
             gate_inflation: None,
+            gate_forced_after: None,
         }
     }
 
@@ -293,6 +299,8 @@ impl EstimatorConfig {
             "gate_probability: it has no use with `gate = false`"
         } else if !self.gate && self.gate_inflation.is_some() {
             "gate_inflation: it has no use with `gate = false`"
+        } else if !self.gate && self.gate_forced_after.is_some() {
+            "gate_forced_after: it has no use with `gate = false`"
         } else if !self.gate_probability.is_none_or(probability_is_good) {
             "gate_probability: it must be more than 0 and less than 1"
         } else if !self.gate_inflation.is_none_or(inflation_is_good) {
@@ -323,6 +331,10 @@ impl EstimatorConfig {
         let gate = GateConfig {
             probability: self.gate_probability.unwrap_or(default_gate.probability),
             inflation: self.gate_inflation.unwrap_or(default_gate.inflation),
+            // 0 is no number of a failure, which stands for never.
+            forced_after: self
+                .gate_forced_after
+                .map_or(default_gate.forced_after, NonZeroU32::new),
         };
         InsConfig {
             gnss_lever_arm: self.lever_arm(),
@@ -340,7 +352,9 @@ impl EstimatorConfig {
 
 #[cfg(test)]
 mod tests {
-    use strapdown::GateConfig;
+    use core::num::NonZeroU32;
+
+    use strapdown::{GateConfig, NavError};
 
     use super::EstimatorConfig;
 
@@ -364,6 +378,41 @@ mod tests {
         );
         assert_eq!(gate("gate_inflation = 1.5"), Some(GateConfig { inflation, ..default }));
         let both = "gate_inflation = 1.5\ngate_probability = 0.9";
-        assert_eq!(gate(both), Some(GateConfig { probability, inflation }));
+        let expected = GateConfig {
+            probability,
+            inflation,
+            ..default
+        };
+        assert_eq!(gate(both), Some(expected));
+        let forced_after = NonZeroU32::new(3);
+        assert_eq!(
+            gate("gate_forced_after = 3"),
+            Some(GateConfig {
+                forced_after,
+                ..default
+            })
+        );
+    }
+
+    #[test]
+    fn zero_means_that_no_failure_is_forced() {
+        let never = GateConfig {
+            forced_after: None,
+            ..GateConfig::default()
+        };
+        assert_eq!(gate("gate_forced_after = 0"), Some(never));
+    }
+
+    #[test]
+    fn a_failure_to_force_must_be_a_whole_number_and_needs_the_gate() {
+        for value in ["-1", "2.5", "\"5\""] {
+            let keys = format!("kind = \"ekf\"\ngate_forced_after = {value}");
+            let refusal = toml::from_str::<EstimatorConfig>(&keys).unwrap_err();
+            assert!(refusal.to_string().contains("gate_forced_after"), "{refusal}");
+        }
+        let without_a_gate: EstimatorConfig =
+            toml::from_str("kind = \"ekf\"\ngate = false\ngate_forced_after = 0").unwrap();
+        let what = "gate_forced_after: it has no use with `gate = false`";
+        assert_eq!(without_a_gate.check(), Err(NavError::Invalid { what }));
     }
 }
