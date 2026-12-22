@@ -21,12 +21,11 @@
 //! - **Order:** events come in the order in which they became available, the IMU's first when two
 //!   come at once. A gap is available when the data resume.
 
+mod error;
+mod output;
 mod sensor_logger;
 
-use std::ffi::OsString;
 use std::fmt;
-use std::fs;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use strapdown::nalgebra::{Matrix2, Matrix3, Vector2, Vector3};
@@ -35,8 +34,10 @@ use strapdown::{
     StartState, Vec3,
 };
 
-use crate::log::{LogError, LogItem, LogWriter};
+use crate::log::{LogItem, LogWriter};
 
+pub use error::ImportError;
+pub use output::to_file;
 pub use sensor_logger::sensor_logger;
 
 /// The longest hole in the IMU data that becomes a gap, in microseconds.
@@ -100,210 +101,6 @@ impl fmt::Display for ImportSummary {
         let flipped = if self.force_sign_flipped { "yes" } else { "no" };
         write!(f, "force sign flipped: {flipped}")
     }
-}
-
-/// Why a recording could not be imported. Every message names the file.
-#[derive(Debug, thiserror::Error)]
-pub enum ImportError {
-    /// A file or folder could not be opened, read, renamed or removed.
-    #[error("{}: {cause}", path.display())]
-    Io {
-        /// The file or folder.
-        path: PathBuf,
-        /// What the operating system said.
-        cause: std::io::Error,
-    },
-    /// A file could not be read as CSV.
-    #[error("{}: cannot read it as CSV: {cause}", path.display())]
-    Csv {
-        /// The file.
-        path: PathBuf,
-        /// What the CSV library said.
-        cause: csv::Error,
-    },
-    /// A CSV file lacks a column.
-    #[error("{}: it has no column `{column}`", path.display())]
-    MissingColumn {
-        /// The file.
-        path: PathBuf,
-        /// The column's name.
-        column: &'static str,
-    },
-    /// A CSV file has no rows.
-    #[error("{}: it has no rows", path.display())]
-    Empty {
-        /// The file.
-        path: PathBuf,
-    },
-    /// A cell that is needed is empty or not a finite number.
-    #[error("{}: line {line}: `{column}` is not a finite number", path.display())]
-    Number {
-        /// The file.
-        path: PathBuf,
-        /// The line, counted from 1.
-        line: u64,
-        /// The column's name.
-        column: &'static str,
-    },
-    /// The four numbers of a quaternion are all about zero.
-    #[error("{}: line {line}: the quaternion is zero, which is no orientation", path.display())]
-    Orientation {
-        /// The file.
-        path: PathBuf,
-        /// The line, counted from 1.
-        line: u64,
-    },
-    /// The accelerometer and the gyroscope were never recorded at the same time.
-    #[error("{}: no gyroscope sample falls between two of its samples at most 0.1 s apart", path.display())]
-    NoForce {
-        /// The accelerometer's file.
-        path: PathBuf,
-    },
-    /// The vertical force at the start of the recording is too small to tell which way it points.
-    #[error("{}: the mean vertical force at the start is {up:.2} m/s^2, which is not gravity", path.display())]
-    NoGravity {
-        /// The accelerometer's file.
-        path: PathBuf,
-        /// The mean force upwards, in m/s^2.
-        up: f64,
-    },
-    /// No fix could start a run.
-    #[error(
-        "{}: no run can start: of {fixes} fixes, {without_position} have no position, {outside_imu} lie outside \
-         the IMU data or in a gap, {without_velocity} have no speed and bearing, and {without_orientation} have \
-         no orientation within 1 s",
-        path.display()
-    )]
-    NoStart {
-        /// The file of the fixes.
-        path: PathBuf,
-        /// How many fixes it has.
-        fixes: usize,
-        /// Fixes whose time, latitude, longitude or altitude cannot be used.
-        without_position: usize,
-        /// Of the others, those with no IMU data around them.
-        outside_imu: usize,
-        /// Of the others, those without a speed or without a bearing.
-        without_velocity: usize,
-        /// Of the others, those without an orientation close enough in time.
-        without_orientation: usize,
-    },
-    /// The log would be written into the recording.
-    #[error("{}: this is inside the recording {}, where nothing may be written", output.display(), recording.display())]
-    OutputInside {
-        /// The log that was asked for.
-        output: PathBuf,
-        /// The recording.
-        recording: PathBuf,
-    },
-    /// The output is a path that names no file, such as `..`.
-    #[error("{}: this does not name a file", path.display())]
-    NotAFile {
-        /// The path.
-        path: PathBuf,
-    },
-    /// The log could not be written.
-    #[error(transparent)]
-    Log(#[from] LogError),
-}
-
-/// Makes an [`ImportError::Io`] about `path`.
-fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> ImportError {
-    let path = path.to_owned();
-    move |cause| ImportError::Io { path, cause }
-}
-
-/// Runs `import` and puts the log it writes at `output`, replacing any file there. The log appears
-/// there only once it is complete.
-///
-/// Until then it is in a file beside `output`, called `<output>.partial`. If the import fails, that
-/// file is removed and `output` is left as it was. A process that is killed leaves the partial file
-/// behind, and the next import to the same output replaces it.
-///
-/// `recording` is the file or folder that `import` reads. An `output` that is inside it, also by way
-/// of `..` or a symbolic link, is refused before anything is written.
-///
-/// # Errors
-///
-/// Returns an [`ImportError`] if `output` is inside `recording`, if its folder does not exist, if the
-/// log cannot be written, or if `import` fails.
-///
-/// # Examples
-///
-/// ```no_run
-/// use std::path::Path;
-///
-/// use strapdown_cli::import;
-///
-/// let folder = Path::new("2025-06-08_20-39-13");
-/// let summary = import::to_file(folder, Path::new("drive.mcap"), |out| import::sensor_logger(folder, out))?;
-/// println!("{summary}");
-/// # Ok::<(), import::ImportError>(())
-/// ```
-pub fn to_file(
-    recording: &Path,
-    output: &Path,
-    import: impl FnOnce(&mut LogWriter) -> Result<ImportSummary, ImportError>,
-) -> Result<ImportSummary, ImportError> {
-    refuse_inside(recording, output)?;
-    let mut partial = OsString::from(output);
-    partial.push(".partial");
-    let partial = PathBuf::from(partial);
-    // Creating a file writes through a link, which could lead into the recording. Removing it does
-    // not.
-    match fs::remove_file(&partial) {
-        Err(cause) if cause.kind() != ErrorKind::NotFound => return Err(io_error(&partial)(cause)),
-        _ => {}
-    }
-    let imported = write_log(&partial, import).and_then(|summary| {
-        fs::rename(&partial, output).map_err(io_error(output))?;
-        Ok(summary)
-    });
-    if imported.is_err() {
-        // There may be nothing to remove, and the first error is the one to report.
-        fs::remove_file(&partial).ok();
-    }
-    imported
-}
-
-/// Runs `import` on a new log at `path`, and closes the log.
-fn write_log(
-    path: &Path,
-    import: impl FnOnce(&mut LogWriter) -> Result<ImportSummary, ImportError>,
-) -> Result<ImportSummary, ImportError> {
-    let mut writer = LogWriter::create(path)?;
-    let summary = import(&mut writer)?;
-    writer.finish()?;
-    Ok(summary)
-}
-
-/// Fails if `output` is `recording` or anything inside it.
-fn refuse_inside(recording: &Path, output: &Path) -> Result<(), ImportError> {
-    let name = output.file_name().ok_or_else(|| ImportError::NotAFile {
-        path: output.to_owned(),
-    })?;
-    let folder = match output.parent() {
-        Some(parent) if parent != Path::new("") => parent,
-        _ => Path::new("."),
-    };
-    let real_folder = folder.canonicalize().map_err(io_error(folder))?;
-    let real_recording = match recording.canonicalize() {
-        Ok(real) => real,
-        // Nothing can be inside it, and the importer says better what is missing.
-        Err(cause) if cause.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(cause) => return Err(io_error(recording)(cause)),
-    };
-    // The output itself can be a link that leads into the recording.
-    let linked = output
-        .canonicalize()
-        .is_ok_and(|real| real.starts_with(&real_recording));
-    if linked || real_folder.join(name).starts_with(&real_recording) {
-        return Err(ImportError::OutputInside {
-            output: output.to_owned(),
-            recording: recording.to_owned(),
-        });
-    }
-    Ok(())
 }
 
 /// The IMU data between two stamps that follow each other. Times are in microseconds from the
