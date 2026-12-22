@@ -127,8 +127,8 @@ impl<const E: usize> InsConfig<E> {
 /// If the config has a [`gate`](InsConfig::gate), a measurement that looks wrong is not fused, and
 /// is reported as [`Outcome::Rejected`](crate::Outcome::Rejected) with its normalised innovation
 /// squared. Positions, full velocities and ground velocities have a gate each. So if the position
-/// of a fix is rejected, its velocity is still tried. After a rejection the filter's uncertainty of
-/// what was measured grows, and the fifth failure in a row of one kind is fused all the same,
+/// of a fix is rejected, its velocity is still tried. By default, a rejection also makes the filter
+/// less sure of what was measured, and the fifth failure in a row of one kind is fused all the same,
 /// reported as [`Outcome::Forced`](crate::Outcome::Forced), so that a filter that was itself wrong
 /// finds its way back. [`GateConfig`] says why it takes both.
 ///
@@ -1578,30 +1578,70 @@ mod tests {
         }
     }
 
-    /// What became of the position of each of `offsets.len()` fixes, a second apart, that are off by
-    /// those many metres, and how far from the true position the INS was after each.
-    fn positions_of<F: InsFilter<f64, 0, 15>>(
+    /// What became of the `kind` part of each of `fixes`, a second apart, and how far from the truth,
+    /// at rest, that part of the state was after each.
+    fn outcomes_of<F: InsFilter<f64, 0, 15>>(
         ins: &mut Ins<F, f64, 0, 15>,
-        offsets: &[f64],
+        kind: MeasurementKind,
+        fixes: &[GnssFix],
     ) -> (Vec<Outcome>, Vec<f64>) {
         let from = ins.solution().time.0;
-        let truth = start().position;
         let mut outcomes = Vec::new();
         let mut errors = Vec::new();
-        for (second, offset) in (1_u64..).zip(offsets) {
+        for (second, fix) in (1_u64..).zip(fixes) {
             let end = from.saturating_add(second.saturating_mul(100 * STEP.0));
             for step in (0..100).rev() {
                 handle_all(ins, &[imu(end.saturating_sub(STEP.0.saturating_mul(step)))]);
             }
-            let reports = handle_all(ins, &[event(end, SensorSample::Gnss(fix_displaced_by(*offset)))]);
-            outcomes.push(reports[0].outcome);
-            errors.push((ins.solution().position - truth).norm());
+            let reports = handle_all(ins, &[event(end, SensorSample::Gnss(*fix))]);
+            outcomes.extend(reports.iter().filter(|r| r.kind == kind).map(|r| r.outcome));
+            errors.push(match kind {
+                MeasurementKind::GnssPosition => (ins.solution().position - start().position).norm(),
+                MeasurementKind::GnssVelocity => ins.solution().velocity.norm(),
+            });
         }
         (outcomes, errors)
     }
 
-    /// How far off a fix is that keeps failing the gate, however much its rejections inflate.
-    const FAR: f64 = 5_000.0;
+    /// An outlier that keeps failing its gate however much its rejections inflate, and a good fix of
+    /// the same sort.
+    #[derive(Clone, Copy)]
+    struct Outlier {
+        kind: MeasurementKind,
+        good: GnssFix,
+        bad: GnssFix,
+        /// How far off the bad part is, in metres or m/s.
+        size: f64,
+    }
+
+    /// A bad position, a bad velocity and a bad ground velocity.
+    fn outliers() -> [Outlier; 3] {
+        let ground = |north| GnssFix {
+            velocity: FixVelocity::Ground {
+                north_east: Vector2::new(north, 0.0),
+                covariance: Matrix2::from_diagonal_element(0.01),
+            },
+            ..fix(0.0)
+        };
+        let full = |speed| GnssFix {
+            velocity: FixVelocity::Full {
+                velocity: Vec3::new(speed, 0.0, 0.0),
+                covariance: Matrix3::from_diagonal_element(0.01),
+            },
+            ..fix(0.0)
+        };
+        let outlier = |kind, good, bad, size| Outlier { kind, good, bad, size };
+        [
+            outlier(
+                MeasurementKind::GnssPosition,
+                fix(0.0),
+                fix_displaced_by(5_000.0),
+                5_000.0,
+            ),
+            outlier(MeasurementKind::GnssVelocity, full(0.0), full(50.0), 50.0),
+            outlier(MeasurementKind::GnssVelocity, ground(0.0), ground(50.0), 50.0),
+        ]
+    }
 
     /// An INS with `filter` and a gate that forces the `forced_after`th failure, after a minute of good
     /// fixes.
@@ -1619,40 +1659,46 @@ mod tests {
         ins
     }
 
-    /// Checks that the default gate rejects four failures and fuses the fifth, that an accepted fix
-    /// starts the count again, and that without forcing the fifth is rejected too.
-    fn assert_forces_the_fifth_failure<F: InsFilter<f64, 0, 15> + Clone>(filter: F) {
+    /// Checks that the default gate rejects four failures of `outlier` and fuses the fifth, that an
+    /// accepted fix starts the count again, and that without forcing the fifth is rejected too.
+    fn assert_forces_the_fifth_failure<F: InsFilter<f64, 0, 15> + Clone>(filter: F, outlier: &Outlier) {
         use Outcome::{Accepted, Forced, Rejected};
 
+        let Outlier { kind, good, bad, size } = *outlier;
+        // Rejected outliers leave the state within this of the truth.
+        let unmoved = size / 100.0;
+
         let mut ins = settled_with(filter.clone(), 5);
-        let (outcomes, errors) = positions_of(&mut ins, &[FAR; 5]);
-        assert_eq!(outcomes, [Rejected, Rejected, Rejected, Rejected, Forced]);
-        assert!(errors[..4].iter().all(|error| *error < 2.0), "{errors:?}");
+        let (outcomes, errors) = outcomes_of(&mut ins, kind, &[bad; 5]);
+        assert_eq!(outcomes, [Rejected, Rejected, Rejected, Rejected, Forced], "{kind:?}");
+        assert!(errors[..4].iter().all(|error| *error < unmoved), "{kind:?}: {errors:?}");
         assert!(
-            errors[4] > FAR / 2.0,
-            "the forced fix did not move the state: {errors:?}"
+            errors[4] > size / 2.0,
+            "{kind:?}: the forced fix did not move the state: {errors:?}"
         );
 
         let mut ins = settled_with(filter.clone(), 5);
-        let mut offsets = [FAR; 10];
-        offsets[4] = 0.0;
-        let (outcomes, _) = positions_of(&mut ins, &offsets);
+        let mut fixes = [bad; 10];
+        fixes[4] = good;
+        let (outcomes, _) = outcomes_of(&mut ins, kind, &fixes);
         let expected = [
             Rejected, Rejected, Rejected, Rejected, Accepted, Rejected, Rejected, Rejected, Rejected, Forced,
         ];
-        assert_eq!(outcomes, expected);
+        assert_eq!(outcomes, expected, "{kind:?}");
 
         let mut ins = settled_with(filter, 0);
-        let (outcomes, errors) = positions_of(&mut ins, &[FAR; 5]);
-        assert_eq!(outcomes, [Rejected; 5]);
-        assert!(errors[4] < 2.0, "{errors:?}");
+        let (outcomes, errors) = outcomes_of(&mut ins, kind, &[bad; 5]);
+        assert_eq!(outcomes, [Rejected; 5], "{kind:?}");
+        assert!(errors[4] < unmoved, "{kind:?}: {errors:?}");
     }
 
     #[test]
     fn the_fifth_failure_in_a_row_is_forced() {
         let covariance = || Dense::new(start().covariance([])).unwrap();
-        assert_forces_the_fifth_failure(Ekf::new(start().mean(), covariance()).unwrap());
-        assert_forces_the_fifth_failure(Ukf::new(start().mean(), covariance()).unwrap());
+        for outlier in outliers() {
+            assert_forces_the_fifth_failure(Ekf::new(start().mean(), covariance()).unwrap(), &outlier);
+            assert_forces_the_fifth_failure(Ukf::new(start().mean(), covariance()).unwrap(), &outlier);
+        }
     }
 
     /// What became of the positions and of the velocities of a fix a second for 20 s, after a minute

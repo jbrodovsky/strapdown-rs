@@ -22,10 +22,12 @@ use crate::{NavError, Outcome};
 /// allows, given how sure the filter and the receiver are. An outlier isn't fused, unless too many of
 /// its kind came in a row.
 ///
-/// The filter can also be the one that is wrong, so there are two ways back. With each rejection it
-/// becomes less sure of what the measurement observes, and by default the fifth failure in a row is
-/// fused whatever its NIS. **A receiver that is wrong for five fixes in a row is therefore believed
-/// at the fifth.** The [`estimate::gate`] module describes both steps.
+/// The filter can also be the one that is wrong, so there are two ways back. By default, with each
+/// rejection it becomes less sure of what the measurement observes, and the fifth failure in a row is
+/// fused whatever its NIS. **So a receiver that is wrong for five fixes in a row has the fifth
+/// fused.** How far that moves the estimate depends on how unsure the filter is: with an
+/// [`inflation`](Self::inflation) of 1, a filter that is sure of itself hardly moves. The
+/// [`estimate::gate`] module describes both steps.
 ///
 /// Growing less sure is not enough by itself, because the gates share one filter. While one rejects,
 /// the variance of what it observes grows, and with it the correlations with the rest of the state.
@@ -90,7 +92,8 @@ impl Default for GateConfig {
 }
 
 impl GateConfig {
-    /// Checks both settings. The error names the one that cannot be used.
+    /// Checks the probability and the inflation; the error names the one that cannot be used.
+    /// [`forced_after`](Self::forced_after) needs no check: its type holds only usable values.
     pub(super) fn check(&self) -> Result<(), NavError> {
         if !(self.probability > 0.0 && self.probability < 1.0) {
             return Err(BAD_PROBABILITY);
