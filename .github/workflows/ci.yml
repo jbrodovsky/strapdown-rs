@@ -38,7 +38,13 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: rustup show
+      # Without this, the commands below would bring an outdated Cargo.lock up to date and pass.
+      - name: Fail if Cargo.lock is out of date
+        run: cargo metadata --locked --format-version 1 > /dev/null
+      # The release profile, which users get, wraps around on overflow. Here it must panic.
       - run: cargo test --workspace --release
+        env:
+          CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: true
 
   doc:
     name: Docs

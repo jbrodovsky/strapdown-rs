@@ -140,6 +140,8 @@ all = { level = "deny", priority = -1 }
 unused_dependencies = "deny"
 unused_workspace_dependencies = "deny"
 
-# The consistency tests take minutes without optimisation. Overflow is still checked.
+# The consistency tests take minutes without optimisation. This is the profile of a plain `cargo test`,
+# which checks for overflow. `cargo test --release` uses the release profile, which doesn't, unless
+# CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true is set, as in CI.
 [profile.test]
 opt-level = 2
