@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use strapdown::nalgebra::{Matrix3, UnitQuaternion, Vector3};
 use strapdown::{
-    Body, Estimator, FixVelocity, Geodetic, GnssFix, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution,
-    NavState15, Outcome, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+    Body, Ecef, Estimator, FixVelocity, Geodetic, GnssFix, MeasurementKind, MeasurementReport, Micros, NavError,
+    NavSolution, NavState15, Outcome, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_benchmarks::contenders::{CONTENDERS, Contender, Navigator, Start, Tuning};
 use strapdown_benchmarks::harness::{Score, score};
@@ -194,7 +194,54 @@ fn position_reports(contender: &Contender, drive: &Drive) -> Vec<MeasurementRepo
 #[test]
 fn the_contenders_are_strapdown_and_the_published_filters() {
     let names = CONTENDERS.map(|contender| contender.name);
-    assert_eq!(names.as_slice(), ["strapdown", "fusion-nav", "EKF2"]);
+    assert_eq!(names.as_slice(), ["strapdown", "fusion-nav", "EKF2", "EKF2+heading"]);
+}
+
+/// Standing still, and turning on the spot at a steady rate, in rad/s.
+#[derive(Clone, Copy)]
+struct OnTheSpot(f64);
+
+impl Trajectory for OnTheSpot {
+    fn at(&self, seconds: f64) -> LocalMotion {
+        LocalMotion {
+            position: Vec3::zeros(),
+            velocity: Vec3::zeros(),
+            acceleration: Vec3::zeros(),
+            euler: Vector3::new(0.0, 0.0, self.0 * seconds),
+            euler_rate: Vector3::new(0.0, 0.0, self.0),
+        }
+    }
+}
+
+/// How far the heading of `solution` is to the right of the truth of `motion`, in degrees, and how far
+/// off the solution says that it may be.
+fn heading_error<M: Trajectory>(solution: &NavSolution, motion: &PrescribedMotion<M>) -> (f64, f64) {
+    let to_ned = origin().ned_to_ecef().inverse();
+    let heading = |attitude: Rot<Body, Ecef>| (to_ned * attitude).raw().euler_angles().2;
+    let error = heading(solution.attitude) - heading(motion.truth(solution.time).attitude);
+    let sigma = solution.attitude_covariance[(2, 2)].sqrt();
+    (error.sin().atan2(error.cos()).to_degrees(), sigma.to_degrees())
+}
+
+/// The start says a heading that is 30 degrees off. EKF2 begins to use the receiver at about 12 s, and only
+/// after that is its attitude its own. The second EKF2 must then have the heading that it was told, turned
+/// on with the vehicle, and be no surer of it than the start is, up to its own limit of some 17 degrees. The
+/// first must have nothing of it.
+#[test]
+fn only_the_second_ekf2_is_told_the_heading_of_the_start() {
+    let [_, _, alone, told] = &CONTENDERS;
+    for (rate, sigma, claimed) in [(0.0, 1.0, 10.0..18.0), (0.1, 0.1, 5.0..7.0)] {
+        let motion = PrescribedMotion::new(origin(), OnTheSpot(rate));
+        let mut drive = drive(motion, RECEIVER, 13);
+        let off = UnitQuaternion::from_euler_angles(0.0, 0.0, 30_f64.to_radians());
+        drive.start.attitude = drive.start.attitude * Rot::from_raw(off);
+        drive.start.sigmas.heading = sigma;
+        let [alone, told] =
+            [alone, told].map(|contender| heading_error(solutions(contender, &drive).last().unwrap(), &motion));
+        println!("turning at {rate} rad/s: {alone:?} by itself, {told:?} if told");
+        assert!((told.0 - 30.0).abs() < 1.0 && claimed.contains(&told.1), "{told:?}");
+        assert!((alone.0 - 30.0).abs() > 20.0, "{alone:?}");
+    }
 }
 
 #[test]
@@ -544,20 +591,26 @@ fn the_tilt_of_the_imu_changes_no_score() {
     }
 }
 
-/// The harness leaves a turn in the plane as it is, and only EKF2 answers to it. Its attitude differs by
-/// up to 2 degrees at first, and by less as time goes by. In these three minutes that moves its NIS by
-/// some 6 %, which has no limit here.
+/// The harness leaves a turn in the plane as it is, and only EKF2 answers to it. It starts at yaw 0 of the
+/// axes that it gets, wherever those point, and sets its yaw later. That clears only the correlations of
+/// the yaw itself. The rest of its covariance stays as it became with the wrong yaw.
 #[test]
 fn a_turn_of_the_imu_in_the_plane_changes_little() {
     let backwards = UnitQuaternion::from_euler_angles(0.0, 0.0, PI);
-    let [strapdown, fusion_nav, ekf2] = CONTENDERS
-        .each_ref()
-        .map(|contender| changes_by_mount(contender, "backwards", backwards));
-    assert!(
-        strapdown.iter().chain(&fusion_nav).all(|change| *change < 1e-3),
-        "{strapdown:?} {fusion_nav:?}"
-    );
-    assert!(ekf2[0] < 0.02, "{ekf2:?}");
+    for contender in &CONTENDERS {
+        let limits = if contender.name.starts_with("EKF2") {
+            [0.02, 0.1]
+        } else {
+            [1e-3, 1e-3]
+        };
+        let changes = changes_by_mount(contender, "backwards", backwards);
+        println!("{}: {changes:?}", contender.name);
+        assert!(
+            changes.iter().zip(limits).all(|(change, limit)| *change < limit),
+            "{}: {changes:?}",
+            contender.name
+        );
+    }
 }
 
 /// A navigator that stands still at the start, and does what a test needs besides.

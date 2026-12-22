@@ -3,7 +3,10 @@
 //! Its settings are the defaults of PX4's parameters `EKF2_...`, as they were in the version of PX4 that
 //! the crate contains. PX4 documents those and applies them when it boots. The crate starts from the
 //! initial values in PX4's C++ instead, which are different for some, so [`apply_firmware_defaults`] sets
-//! these. The only other changes are what the data call for:
+//! these. Two others that apply here are left as the crate has them: `EKF2_DELAY_MAX` is 110 ms instead of
+//! 200 ms, and `EKF2_GPS_CHECK` is 1045 instead of 2047, which leaves out the checks of the dilution, the
+//! accuracy of the height, drift, speed and spoofing. On the public table PX4's values would change no
+//! error by more than 1 %. The only other changes are what the data call for:
 //!
 //! - The GNSS delay is 0 instead of 110 ms, because a log has the time at which each fix was taken.
 //! - The accuracy that the receiver must claim for ten seconds before EKF2 begins to use it is 50 m
@@ -12,23 +15,30 @@
 //! - It is told that it flies, because it otherwise takes the vehicle to stand on the ground, and does not
 //!   let its yaw estimator run.
 //!
-//! Of the start state it gets only the time. It levels itself by the accelerometer, and has no way to be
-//! told its tilt. Its heading it finds by its yaw estimator (EKF-GSF), from the GNSS velocity once the
-//! vehicle accelerates, which is what PX4's guide says to rely on without a magnetometer. It could be
-//! given a heading instead, by `reset_heading_to_external_observation`. A recording knows its first
-//! heading to 1 rad, where the filter wants 15 degrees of its own yaw estimator before it uses that. In
-//! simulations with a fix every 2 to 5 s, a heading that was 60 degrees off left it lost more often than
-//! none did.
+//! It levels itself by the accelerometer, and has no way to be told its tilt. Its first heading can come
+//! from two sources, and each does well where the other does badly, so there are two contenders. What
+//! follows is from simulated drives with every fix for two minutes and then one every 5 s, or outages:
 //!
-//! Two things follow from its design, not from this adapter:
+//! - `EKF2` finds it by its yaw estimator (EKF-GSF), from the GNSS velocity once the vehicle accelerates.
+//!   PX4's guide says to rely on that without a magnetometer. It never got lost where the vehicle turned
+//!   sharply or weaved. On a road without a sharp turn it did in 53 of 64 runs: the estimator settled on a
+//!   wrong heading and was sure of it, and the filter kept resetting itself to that.
+//! - `EKF2+heading` is told the heading of the start and its uncertainty, as the other filters are. It never
+//!   got lost with a heading less than 78 degrees off, on any of the roads. With one that was 100 to 117
+//!   degrees off it did in half of the runs, also where the vehicle turned sharply.
+//!
+//! Three things follow from its design or its code, not from this adapter:
 //!
 //! - It has to stand still, or nearly, while it levels itself. Started in the middle of a hard manoeuvre
 //!   it can stay lost.
 //! - It is made for more fixes than a phone gives: `GNSS_MAX_INTERVAL` in its `common.h`, the "maximum
-//!   allowable time interval between GNSS measurements", is 0.5 s. With one a second it finds its heading
-//!   in ordinary driving, but may not where the vehicle never turns or brakes sharply, and it restarts its
-//!   use of the height at each fix, so it does not smooth that. With one in several seconds its yaw
-//!   estimator can settle on a wrong heading, and then the filter keeps resetting itself to that.
+//!   allowable time interval between GNSS measurements", is 0.5 s. With one a second or fewer it restarts
+//!   its use of the height at each fix, so it does not smooth that.
+//! - Its position lags behind when the vehicle goes north or south. The crate's copy of PX4 calculates the
+//!   radius of the Earth along a meridian with a wrong power (`LatLonAlt::computeRadiiOfCurvature`), 0.25 %
+//!   too large at a latitude of 38 degrees, 0.34 % at 45 and 0.5 % at 60. At 25 m/s due north it trails by
+//!   0.5 to 0.8 m, which adds up to 0.2 m to the median error with a fix every 5 s. PX4 corrected this on
+//!   2026-10-14 (pull request 29171 of PX4-Autopilot). The crate, at 0.2.0, does not have that yet.
 //!
 //! What it does by itself stays on: its gates, its resets, its yaw estimator and its use of gravity
 //! while it has no position.
@@ -36,7 +46,7 @@
 use std::collections::VecDeque;
 
 use ::ekf2::types::{GnssSample, ImuSample};
-use ::ekf2::{ControlStatus, Ekf, GnssControl, HeightReference, ImuControl};
+use ::ekf2::{ControlStatus, Ekf, GnssControl, HeightReference, ImuControl, SolnStatus};
 use strapdown::nalgebra::{Matrix3, Quaternion, UnitQuaternion, Vector3};
 use strapdown::{
     Body, Ecef, Estimator, Frame, Geodetic, GnssFix, ImuIncrement, MeasurementKind, MeasurementReport, Micros,
@@ -45,7 +55,7 @@ use strapdown::{
 
 use super::{Contender, Navigator, Test, Tuning, fix_position, fix_velocity, parts, report_of};
 
-/// PX4's EKF2, in the version that `ekf2` 0.2.0 contains.
+/// PX4's EKF2, in the version that `ekf2` 0.2.0 contains, which finds its heading by itself.
 pub(super) const CONTENDER: Contender = Contender {
     name: "EKF2",
     // `EKF2_ACC_NOISE` 0.35 m/s^2, `EKF2_GYR_NOISE` 0.015 rad/s, `EKF2_ACC_B_NOISE` 0.003 m/s^3 and
@@ -57,7 +67,19 @@ pub(super) const CONTENDER: Contender = Contender {
         gyro_bias_walk: 1e-4,
         gnss_scale: 1.0,
     },
-    start,
+    start: |start, tuning| Ok(Box::new(Ekf2::new(start, tuning)?)),
+};
+
+/// The same filter, told the heading of the start and how uncertain that is.
+pub(super) const CONTENDER_TOLD_HEADING: Contender = Contender {
+    name: "EKF2+heading",
+    start: |start, tuning| {
+        let mut ekf2 = Ekf2::new(start, tuning)?;
+        let to_ned = Geodetic::from_ecef(&start.position)?.ned_to_ecef().inverse();
+        ekf2.untold = Some(to_ned * start.attitude);
+        Ok(Box::new(ekf2))
+    },
+    ..CONTENDER
 };
 
 /// The time between EKF2's predictions, `EKF2_PREDICT_US`.
@@ -85,36 +107,14 @@ struct Ekf2 {
     waiting: VecDeque<Waiting>,
     /// The time, on its clock, of the last fix that it tested.
     tested_at: u64,
+    /// The attitude of the start, turned on with the gyroscope since then, until the filter has been told
+    /// its heading. `None` if it finds that by itself.
+    untold: Option<Rot<Body, Ned>>,
 }
 
 struct Waiting {
     measured_at: Micros,
     has_velocity: bool,
-}
-
-fn start(start: &StartState, tuning: &Tuning) -> Result<Box<dyn Navigator>, NavError> {
-    let mut filter = Ekf::new().map_err(|_| NavError::Invalid {
-        what: "the memory for EKF2",
-    })?;
-    apply_firmware_defaults(&mut filter);
-    let mut params = filter.params_mut();
-    params.set_accel_noise(per_step(tuning.accel_noise));
-    params.set_gyro_noise(per_step(tuning.gyro_noise));
-    params.set_accel_bias_noise(per_step(tuning.accel_bias_walk));
-    params.set_gyro_bias_noise(per_step(tuning.gyro_bias_walk));
-    params.set_gps_delay_ms(0.0);
-    params.set_required_eph_m(50.0);
-    params.set_required_sacc_m_s(5.0);
-    filter.set_in_air_status(true);
-    Ok(Box::new(Ekf2 {
-        filter,
-        gnss_scale: tuning.gnss_scale,
-        start: *start,
-        time: start.time,
-        resumes_at: start.time,
-        waiting: VecDeque::new(),
-        tested_at: 0,
-    }))
 }
 
 /// EKF2's setting for the noise that has this density.
@@ -179,13 +179,42 @@ impl Estimator for Ekf2 {
 }
 
 impl Navigator for Ekf2 {
-    /// Whether it has a global position that it does not take for lost.
+    /// Whether it does not take its horizontal position for lost, which it does after about 5 s without a
+    /// measurement of position or velocity. How large the uncertainty is plays no part.
+    ///
+    /// `global_position_valid` would ask the same of the height, which no score here is about.
     fn is_valid(&self) -> bool {
-        self.filter.global_position_valid()
+        self.filter.soln_status().contains(SolnStatus::POS_HORIZ_ABS)
     }
 }
 
 impl Ekf2 {
+    fn new(start: &StartState, tuning: &Tuning) -> Result<Self, NavError> {
+        let mut filter = Ekf::new().map_err(|_| NavError::Invalid {
+            what: "the memory for EKF2",
+        })?;
+        apply_firmware_defaults(&mut filter);
+        let mut params = filter.params_mut();
+        params.set_accel_noise(per_step(tuning.accel_noise));
+        params.set_gyro_noise(per_step(tuning.gyro_noise));
+        params.set_accel_bias_noise(per_step(tuning.accel_bias_walk));
+        params.set_gyro_bias_noise(per_step(tuning.gyro_bias_walk));
+        params.set_gps_delay_ms(0.0);
+        params.set_required_eph_m(50.0);
+        params.set_required_sacc_m_s(5.0);
+        filter.set_in_air_status(true);
+        Ok(Self {
+            filter,
+            gnss_scale: tuning.gnss_scale,
+            start: *start,
+            time: start.time,
+            resumes_at: start.time,
+            waiting: VecDeque::new(),
+            tested_at: 0,
+            untold: None,
+        })
+    }
+
     /// Gives the filter an IMU sample that ends at `time`, in parts if it is too long for it.
     fn predict(&mut self, time: Micros, increment: &ImuIncrement, report: &mut dyn FnMut(MeasurementReport)) {
         let longest = if increment.interval <= LONGEST_SAMPLE {
@@ -228,8 +257,36 @@ impl Ekf2 {
             seconds,
         ));
         self.time = end;
+        if let Some(attitude) = &mut self.untold {
+            *attitude = *attitude * Rot::from_raw(UnitQuaternion::from_scaled_axis(*motion.angle.raw()));
+        }
         if self.filter.update() {
+            self.tell_heading();
             self.report_tested(report);
+        }
+    }
+
+    /// Tells the filter its heading, if it is to be told, once it has levelled itself and begun to use the
+    /// receiver.
+    ///
+    /// While it levels itself it fuses its own heading again and again, as if that were a measurement good
+    /// to 2 degrees (`controlZeroInnovationHeadingUpdate`). Told before that is over, it would soon take
+    /// the heading of the start to be that good. Later it does so only while its uncertainty is above some
+    /// 17 degrees, which is therefore the most that it keeps for longer than a second.
+    fn tell_heading(&mut self) {
+        let status = self.filter.control_status();
+        if !status.contains(ControlStatus::TILT_ALIGN) || !self.filter.global_origin_valid() {
+            return;
+        }
+        // If it took so long that it has found its heading by itself, that is the better one.
+        if let Some(attitude) = self.untold.take()
+            && !status.contains(ControlStatus::YAW_ALIGN)
+        {
+            let heading = attitude.raw().euler_angles().2;
+            // The second number is called an accuracy, but it is used as a variance.
+            let variance = self.start.sigmas.heading.powi(2);
+            self.filter
+                .reset_heading_to_external_observation(heading as f32, variance as f32);
         }
     }
 

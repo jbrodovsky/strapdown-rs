@@ -35,7 +35,8 @@ pub struct Tuning {
 
 /// An estimator that can say that its solution should not be used.
 pub trait Navigator: Estimator {
-    /// Whether the filter itself takes its newest position for valid.
+    /// Whether the filter itself takes its newest horizontal position for valid. Each has its own idea of
+    /// what that means.
     fn is_valid(&self) -> bool;
 }
 
@@ -56,7 +57,14 @@ pub struct Contender {
 }
 
 /// Every filter that is compared.
-pub const CONTENDERS: [Contender; 3] = [strapdown::CONTENDER, fusion_nav::CONTENDER, ekf2::CONTENDER];
+///
+/// EKF2 is there twice: it finds its heading by itself, or is told that of the start as the others are.
+pub const CONTENDERS: [Contender; 4] = [
+    strapdown::CONTENDER,
+    fusion_nav::CONTENDER,
+    ekf2::CONTENDER,
+    ekf2::CONTENDER_TOLD_HEADING,
+];
 
 /// `increment`, which ends at `time`, in equal parts of at most `longest`, each with its end.
 ///
