@@ -15,6 +15,7 @@ use estimate::manifold::{Manifold, Tangent};
 use estimate::model::{GaussianMeasurement, LinearizeMeasurement, MeasurementModel};
 use nalgebra::{Const, Matrix2, Matrix3, RealField, SMatrix, Vector2, Vector3};
 
+use crate::process::attitude_matrix;
 use crate::state::{narrow, wide};
 use crate::{Body, Ecef, Geodetic, NavError, NavState, Vec3, earth_rate};
 
@@ -252,7 +253,9 @@ impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeMeasurement<N
     for GroundVelocityModel<T>
 {
     fn observation_jacobian(&self, state: &NavState<T, E, N>) -> Result<SMatrix<T, 2, N>, FilterError> {
-        // The dependence of the axes on position, about 1 part in 6 million per metre, is left out.
+        // The dependence of the axes on position is left out. Moving north turns them by 1/R, about
+        // 1 part in 6 million per metre. Moving east turns them by about tan(latitude)/R, which is
+        // no more than that up to 45 degrees but grows without limit towards the poles.
         let rows = north_east_rows(state, self.lever_arm).ok_or(FilterError::NonFinite)?;
         Ok((rows * velocity_jacobian(state, self.lever_arm, self.rate)).map(narrow))
     }
@@ -300,7 +303,7 @@ fn velocity_jacobian<T: RealField + Copy, const E: usize, const N: usize>(
     rate: Vec3<Body>,
 ) -> SMatrix<f64, 3, N> {
     let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
-    let attitude = state.attitude.raw().to_rotation_matrix().into_inner();
+    let attitude = attitude_matrix(state);
     let arm = attitude * lever_arm.raw();
     let swing = attitude * body_rate(state, rate).cross(lever_arm).raw();
     let turn = earth_rate().raw().cross_matrix() * arm.cross_matrix() - swing.cross_matrix();
@@ -387,6 +390,9 @@ mod tests {
         let velocity: VelocityModel<f64> =
             VelocityModel::new(&fix_at_origin().position, &Matrix3::identity(), LEVER_ARM, RATE).unwrap();
         assert_jacobian_matches("velocity", &velocity);
+        // This one's largest difference, 7e-6, is close to the limit. The Jacobian leaves out how the
+        // axes depend on position, on purpose, and what that misses grows with speed: a faster
+        // sample state would exceed the limit without a bug.
         let ground: GroundVelocityModel<f64> = GroundVelocityModel::new(&Matrix2::identity(), LEVER_ARM, RATE);
         assert_jacobian_matches("ground velocity", &ground);
     }
