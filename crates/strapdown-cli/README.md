@@ -31,7 +31,7 @@ What it doesn't do yet:
 
 - From a folder, it reads only the gyroscope, accelerometer, orientation, GNSS and metadata files.
 - It takes the phone's orientation as it is. In a vehicle, the heading can be far off, and nothing
-  checks it.
+  checks it. The log states it with a standard deviation of 1 rad.
 - It refuses an iPhone recording from version 1.51 of the app or later if "Standardise Units &
   Frames" was on, because the app then changes the orientation and doesn't say how. It also refuses
   one that may be such a recording, because its version or that setting can't be read.

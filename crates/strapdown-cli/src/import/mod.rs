@@ -50,6 +50,12 @@ pub use table::{Stamps, TableOptions, table};
 const LONGEST_GAP: i64 = 1_000_000;
 /// How far from a run's start its orientation may have been measured, in microseconds.
 const ORIENTATION_REACH: i64 = 1_000_000;
+/// The standard deviation of a run's starting heading, in rad.
+///
+/// The heading comes from the phone's compass, which is inside a vehicle. On 28 phone recordings, the
+/// first five minutes of IMU data against GNSS put its error at 40 degrees RMS on iPhones and 62 to 66
+/// on Android phones, which is 0.7 to 1.15 rad.
+const HEADING_SIGMA: f64 = 1.0;
 /// How many samples the sign of the force is taken from.
 const SIGN_SAMPLES: usize = 400;
 /// The least vertical force that can be gravity, in m/s^2: half of standard gravity.
@@ -367,7 +373,7 @@ fn start_state(time: Micros, fix: &GnssFix, north_east: Vector2<f64>, attitude: 
             position: variance.sqrt(),
             velocity: 1.0,
             tilt: 0.3,
-            heading: 0.3,
+            heading: HEADING_SIGMA,
             accel_bias: 0.1,
             gyro_bias: 3.2e-3,
         },
