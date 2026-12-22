@@ -1,0 +1,231 @@
+//! How the default EKF and UKF do on the shipped recording, held against recorded numbers.
+//!
+//! The test fails if a number is more than 10% worse than in `fixtures/replay_baseline.json`, and
+//! also if it is more than 25% better: an improvement that nobody records is one that the next change
+//! can undo unnoticed. After a change that is meant to move the numbers, record them with
+//!
+//! ```text
+//! UPDATE_REPLAY_BASELINE=1 cargo test --release -p strapdown-cli --test replay_baseline
+//! ```
+//!
+//! and say in the commit why each one moved.
+//!
+//! # What the numbers show, and what they don't
+//!
+//! - **The horizontal errors are not errors from the truth.** They are distances from fixes that the
+//!   estimator wasn't given, and these are the same receiver's as the ones that it was given. The
+//!   receiver states 3.8 m along north and along east for its own errors, so even a perfect navigator
+//!   would not score zero. An error that both kinds of fix share doesn't show at all.
+//! - **`keep_every_5_s`** has at most 4 s between a scored fix and one that was used. It shows whether
+//!   frames, times and signs are right, more than how good the inertial navigation is.
+//! - **`outage_120_s_60_s`** has up to 60 s of inertial navigation alone, so it depends on attitude and
+//!   biases. When this was written, 5 of the 30 outages made up half of the mean square, so the RMS is
+//!   mostly about the worst ones, and the median about the usual one. The 95th percentile and the
+//!   maximum are left out, because they hang on even fewer.
+//! - **`every_fix`** has the normalised innovation squared (NIS) per degree of freedom, which is 1 if
+//!   the stated uncertainty fits the innovations. It isn't expected to be 1 here: a receiver's errors
+//!   last from one fix to the next, and the filter takes them for independent.
+//! - The recording is a table of 1 s averages, so none of this is what the 100 Hz recording would
+//!   give. It is also the recording on which the default noise was chosen, so it says nothing about
+//!   how well those defaults suit another.
+//!
+//! The numbers do not depend on the platform: moving every input by its last bit changes them by less
+//! than one part in a hundred million.
+
+// Says that the helpers are test code too, so that Clippy lets them unwrap.
+#![cfg(test)]
+
+use std::collections::BTreeMap;
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use strapdown::Micros;
+use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
+use strapdown_cli::import::{self, Stamps, TableOptions};
+use strapdown_cli::replay::run;
+use strapdown_cli::score::{Withhold, score_withheld};
+
+const UPDATE_COMMAND: &str = "UPDATE_REPLAY_BASELINE=1 cargo test --release -p strapdown-cli --test replay_baseline";
+/// How much worse than the baseline a number may be, as a fraction.
+const WORSE: f64 = 0.10;
+/// How much better.
+const BETTER: f64 = 0.25;
+/// How far the NIS per degree of freedom may always move, so that a baseline close to 1 leaves some
+/// room.
+const NIS_FLOOR: f64 = 0.01;
+/// The RMS error with one fix in five, in metres, above which something is wrong with the navigation.
+/// A baseline above it is never recorded.
+const SANE: f64 = 12.0;
+
+/// How a number is compared with its baseline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rule {
+    /// It must be the same.
+    Same,
+    /// The smaller the better.
+    Small,
+    /// The closer to 1 the better.
+    NearOne,
+}
+
+/// The names of the numbers, with the rule and the value of each.
+type Numbers = BTreeMap<String, (Rule, f64)>;
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
+}
+
+/// The shipped recording as a log in `folder`.
+fn import_recording(folder: &Path) -> PathBuf {
+    let table = fixture("test_data.csv");
+    let log = folder.join("test_data.mcap");
+    let options = TableOptions {
+        stamps: Stamps::Start,
+        fix_offset: 0.805,
+    };
+    import::to_file(&table, &log, |out| import::table(&table, options, out)).unwrap();
+    log
+}
+
+/// Replays the recording in every way that the baseline has.
+fn measure() -> Numbers {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay_baseline");
+    fs::create_dir_all(&folder).unwrap();
+    let log = import_recording(&folder);
+    let estimators = [EstimatorKind::Ekf, EstimatorKind::Ukf].map(EstimatorConfig::new);
+    let config = ReplayConfig {
+        source: Source::Recording { path: log.clone() },
+        estimator: estimators.to_vec(),
+        output: Output::new(folder.join("output")),
+    };
+    let mut numbers = Numbers::new();
+    for summary in run(&config).unwrap() {
+        let mut add = |number: &str, rule, value| {
+            numbers.insert(format!("{}/every_fix/{number}", summary.name), (rule, value));
+        };
+        add("measurements", Rule::Same, summary.accepted as f64);
+        add("position_nis", Rule::NearOne, summary.position_nis);
+        add("velocity_nis", Rule::NearOne, summary.velocity_nis);
+    }
+    let seconds = |seconds: u64| Micros(seconds.saturating_mul(1_000_000));
+    let outage = Withhold::Outage {
+        on: seconds(120),
+        off: seconds(60),
+    };
+    for estimator in &estimators {
+        for (schedule, withhold) in [
+            ("keep_every_5_s", Withhold::KeepEvery(seconds(5))),
+            ("outage_120_s_60_s", outage),
+        ] {
+            let errors = score_withheld(estimator, &log, withhold).unwrap().errors;
+            let mut add = |number: &str, rule, value| {
+                numbers.insert(format!("{}/{schedule}/{number}", estimator.name()), (rule, value));
+            };
+            add("scored_fixes", Rule::Same, errors.count as f64);
+            add("rms_m", Rule::Small, errors.rms);
+            add("median_m", Rule::Small, errors.median);
+        }
+    }
+    numbers
+}
+
+/// What is wrong with `measured` against `baseline`, if anything.
+fn judge(rule: Rule, baseline: f64, measured: f64) -> Option<&'static str> {
+    let (ideal, floor) = match rule {
+        Rule::Same => return ((measured - baseline).abs() > 0.5).then_some("not the same"),
+        Rule::Small => (0.0, 0.0),
+        Rule::NearOne => (1.0, NIS_FLOOR),
+    };
+    let [before, now] = [baseline, measured].map(|value: f64| (value - ideal).abs());
+    if now <= before * (1.0 + WORSE) + floor && now >= before * (1.0 - BETTER) - floor {
+        None
+    } else if now < before {
+        Some("more than 25% better")
+    } else {
+        // A NaN too.
+        Some("more than 10% worse")
+    }
+}
+
+/// Every difference between `measured` and `baseline` that is too large.
+fn differences(measured: &Numbers, baseline: &BTreeMap<String, f64>) -> Vec<String> {
+    let mut differences: Vec<_> = measured
+        .iter()
+        .filter_map(|(name, &(rule, value))| {
+            let Some(&recorded) = baseline.get(name) else {
+                return Some(format!("{name}: {value:.4}, not in the baseline"));
+            };
+            let verdict = judge(rule, recorded, value)?;
+            Some(format!("{name}: {value:.4}, was {recorded}: {verdict}"))
+        })
+        .collect();
+    let gone = baseline.keys().filter(|name| !measured.contains_key(*name));
+    differences.extend(gone.map(|name| format!("{name}: in the baseline, but not measured")));
+    differences
+}
+
+/// Writes `measured` to `path`, with four decimals.
+fn record(measured: &Numbers, path: &Path) {
+    let rounded: BTreeMap<_, _> = measured
+        .iter()
+        .map(|(name, (_, value))| (name, (value * 1e4).round() / 1e4))
+        .collect();
+    fs::write(path, serde_json::to_string_pretty(&rounded).unwrap() + "\n").unwrap();
+}
+
+#[test]
+fn the_replay_matches_its_baseline() {
+    let measured = measure();
+    println!("{measured:#?}");
+    for name in ["ekf/keep_every_5_s/rms_m", "ukf/keep_every_5_s/rms_m"] {
+        assert!(measured[name].1 < SANE, "{name}: {:.1} m", measured[name].1);
+    }
+    let path = fixture("replay_baseline.json");
+    if env::var_os("UPDATE_REPLAY_BASELINE").is_some() {
+        record(&measured, &path);
+        return;
+    }
+    let baseline = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let differences = differences(&measured, &baseline);
+    assert!(
+        differences.is_empty(),
+        "the replay differs from {}:\n  {}\nIf that is meant, record the new numbers with\n  {UPDATE_COMMAND}",
+        path.display(),
+        differences.join("\n  ")
+    );
+}
+
+#[test]
+fn a_number_may_be_a_tenth_worse_and_a_quarter_better() {
+    for (rule, baseline, measured, passes) in [
+        (Rule::Small, 10.0, 10.9, true),
+        (Rule::Small, 10.0, 11.1, false),
+        (Rule::Small, 10.0, 7.6, true),
+        (Rule::Small, 10.0, 7.4, false),
+        (Rule::Small, 10.0, f64::NAN, false),
+        // On either side of 1, the distance from it counts.
+        (Rule::NearOne, 2.0, 2.1, true),
+        (Rule::NearOne, 2.0, 2.12, false),
+        (Rule::NearOne, 2.0, 1.7, false),
+        (Rule::NearOne, 0.5, 0.46, true),
+        (Rule::NearOne, 0.5, 0.43, false),
+        (Rule::NearOne, 0.5, 1.45, true),
+        (Rule::NearOne, 1.0, 0.995, true),
+        (Rule::NearOne, 1.0, 1.02, false),
+        (Rule::Same, 4292.0, 4292.0, true),
+        (Rule::Same, 4292.0, 4291.0, false),
+    ] {
+        let verdict = judge(rule, baseline, measured);
+        assert_eq!(verdict.is_none(), passes, "{rule:?} {baseline} {measured}: {verdict:?}");
+    }
+}
+
+#[test]
+fn numbers_that_are_missing_on_either_side_are_differences() {
+    let measured = Numbers::from([("new".to_owned(), (Rule::Small, 1.0))]);
+    let baseline = BTreeMap::from([("old".to_owned(), 1.0)]);
+    let differences = differences(&measured, &baseline);
+    assert_eq!(differences.len(), 2, "{differences:?}");
+    assert!(differences[0].starts_with("new") && differences[1].starts_with("old"));
+}

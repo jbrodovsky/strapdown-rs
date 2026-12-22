@@ -26,6 +26,7 @@ serde.workspace = true
 serde_json.workspace = true
 strapdown.workspace = true
 thiserror.workspace = true
+toml.workspace = true
 
 [dev-dependencies]
 strapdown-physics.workspace = true

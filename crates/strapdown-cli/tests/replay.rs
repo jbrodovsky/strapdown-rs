@@ -1,0 +1,1038 @@
+//! Replays through the public interface.
+
+// Says that the helpers are test code too, so that Clippy lets them unwrap.
+#![cfg(test)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use strapdown::estimate::covariance::Dense;
+use strapdown::estimate::gaussian::{Ekf, Ukf};
+use strapdown::nalgebra::{Matrix2, Matrix3, Vector2, Vector3};
+use strapdown::{
+    Estimator, FixVelocity, Geodetic, GnssFix, Ins, InsConfig, InsFilter, InsNoise, MeasurementReport, Micros,
+    NavSolution, NavState15, Ned, Outcome, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+};
+use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
+use strapdown_cli::log::{LogItem, LogReader, LogWriter};
+use strapdown_cli::replay::{ReplayError, Summary, run, summary_table};
+use strapdown_cli::score::{ErrorSummary, Track, Withhold, horizontal_errors, score_withheld};
+use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Stationary, Trajectory, Weave};
+
+/// The time between IMU samples: 10 ms.
+const STEP: u64 = 10_000;
+const SECOND: u64 = 1_000_000;
+
+/// The uncertainty of every start here.
+const SIGMAS: StartSigmas = StartSigmas {
+    position: 2.0,
+    velocity: 0.2,
+    tilt: 0.02,
+    heading: 0.05,
+    accel_bias: 0.03,
+    gyro_bias: 1e-3,
+};
+
+const fn origin() -> Geodetic {
+    Geodetic::from_degrees(45.0, 10.0, 100.0)
+}
+
+/// An empty folder for one test. Each test needs its own name.
+fn empty_folder(name: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay").join(name);
+    if folder.exists() {
+        fs::remove_dir_all(&folder).unwrap();
+    }
+    fs::create_dir_all(&folder).unwrap();
+    folder
+}
+
+/// The names in `folder`, in order.
+fn names(folder: &Path) -> Vec<String> {
+    let entries = fs::read_dir(folder).unwrap();
+    let mut names: Vec<_> = entries
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+fn write_log(path: &Path, items: &[LogItem]) {
+    let mut writer = LogWriter::create(path).unwrap();
+    for item in items {
+        writer.write(item).unwrap();
+    }
+    writer.finish().unwrap();
+}
+
+fn read_log(path: &Path) -> Vec<LogItem> {
+    LogReader::open(path).unwrap().collect::<Result<_, _>>().unwrap()
+}
+
+/// The solutions that the estimator called `name` wrote to the log in `folder`.
+fn solutions(folder: &Path, name: &str) -> Vec<NavSolution> {
+    let of_name = |item| match item {
+        LogItem::Solution { name: from, solution } if from == name => Some(solution),
+        _ => None,
+    };
+    read_log(&folder.join("replay.mcap"))
+        .into_iter()
+        .filter_map(of_name)
+        .collect()
+}
+
+/// The reports that the estimator called `name` wrote to the log in `folder`.
+fn reports(folder: &Path, name: &str) -> Vec<MeasurementReport> {
+    let of_name = |item| match item {
+        LogItem::Report { name: from, report } if from == name => Some(report),
+        _ => None,
+    };
+    read_log(&folder.join("replay.mcap"))
+        .into_iter()
+        .filter_map(of_name)
+        .collect()
+}
+
+/// A replay of `log` into `folder`.
+fn config(log: &Path, folder: &Path, estimators: &[EstimatorConfig]) -> ReplayConfig {
+    ReplayConfig {
+        source: Source::Recording { path: log.to_owned() },
+        estimator: estimators.to_vec(),
+        output: Output::new(folder.to_owned()),
+    }
+}
+
+const fn ekf() -> EstimatorConfig {
+    EstimatorConfig::new(EstimatorKind::Ekf)
+}
+
+const fn ukf() -> EstimatorConfig {
+    EstimatorConfig::new(EstimatorKind::Ukf)
+}
+
+/// A receiver with a fix a second, each 4 ms after an IMU sample.
+const fn receiver() -> GnssErrors {
+    GnssErrors {
+        position_ned: [1.5, 1.5, 3.0],
+        velocity_ned: [0.1, 0.1, 0.2],
+        interval: Micros(SECOND),
+        first_at: Micros(1_004_000),
+        lever_arm: Vec3::new(0.0, 0.0, 0.0),
+    }
+}
+
+/// The true start of `motion`, and what the sensors report along it.
+fn record<M: Trajectory>(
+    motion: PrescribedMotion<M>,
+    imu: ImuErrors,
+    receiver: Option<GnssErrors>,
+    seconds: u64,
+) -> (StartState, Vec<SensorEvent>) {
+    let duration = Micros(seconds.saturating_mul(SECOND));
+    let mut sensors = SimulatedSensors::new(motion, imu, Micros(STEP), receiver, duration, 7).unwrap();
+    let truth = sensors.truth();
+    let start = StartState {
+        time: Micros(0),
+        position: truth.position,
+        velocity: truth.velocity,
+        attitude: truth.attitude,
+        sigmas: SIGMAS,
+    };
+    let mut events = Vec::new();
+    while let Ok(Some(event)) = sensors.next() {
+        events.push(event);
+    }
+    (start, events)
+}
+
+/// A drive along a weave, with the errors of a good IMU.
+fn drive(seconds: u64) -> (StartState, Vec<SensorEvent>) {
+    let motion = PrescribedMotion::new(origin(), Weave::default());
+    record(motion, ImuErrors::BMI088, Some(receiver()), seconds)
+}
+
+/// A vehicle at rest at `place` with a perfect IMU and no receiver.
+fn at_rest(place: Geodetic, seconds: u64) -> (StartState, Vec<SensorEvent>) {
+    let motion = PrescribedMotion::new(
+        place,
+        Stationary {
+            euler: Vector3::zeros(),
+        },
+    );
+    record(motion, ImuErrors::PERFECT, None, seconds)
+}
+
+/// The run as it would be `by` microseconds later.
+fn later((mut start, mut events): (StartState, Vec<SensorEvent>), by: u64) -> (StartState, Vec<SensorEvent>) {
+    let delay = |time: &mut Micros| time.0 = time.0.saturating_add(by);
+    delay(&mut start.time);
+    for event in &mut events {
+        delay(&mut event.measured_at);
+        delay(&mut event.available_at);
+    }
+    (start, events)
+}
+
+fn items((start, events): &(StartState, Vec<SensorEvent>)) -> Vec<LogItem> {
+    let events = events.iter().copied().map(LogItem::Event);
+    std::iter::once(LogItem::Start(*start)).chain(events).collect()
+}
+
+/// A fix at `time`, `[north, east, down]` metres from `position`, whose position has a standard
+/// deviation of `sigma` along every axis.
+fn fix_near(position: &Vec3<strapdown::Ecef>, offset: [f64; 3], sigma: f64) -> GnssFix {
+    let [north, east, down] = offset;
+    let axes = Geodetic::from_ecef(position).unwrap().ned_to_ecef();
+    GnssFix {
+        position: *position + axes * Vec3::<Ned>::new(north, east, down),
+        position_covariance: Matrix3::from_diagonal_element(sigma * sigma),
+        velocity: FixVelocity::None,
+    }
+}
+
+fn with_velocity(fix: GnssFix) -> GnssFix {
+    GnssFix {
+        velocity: FixVelocity::Full {
+            velocity: Vec3::zeros(),
+            covariance: Matrix3::from_diagonal_element(0.01),
+        },
+        ..fix
+    }
+}
+
+fn at(time: u64, sample: SensorSample) -> SensorEvent {
+    SensorEvent {
+        measured_at: Micros(time),
+        available_at: Micros(time),
+        sample,
+    }
+}
+
+/// `Debug` prints every `f64` with the digits that tell it from any other, so equal text means equal
+/// bits.
+fn bits<T: std::fmt::Debug>(values: &[T]) -> Vec<String> {
+    values.iter().map(|value| format!("{value:?}")).collect()
+}
+
+fn text(error: &ReplayError) -> String {
+    error.to_string()
+}
+
+/// What an INS built in code around `filter` gives: its solution after every IMU sample, and its
+/// reports.
+fn by_hand<F: InsFilter<f64, 0, 15>>(
+    filter: F,
+    config: InsConfig<0>,
+    (start, events): &(StartState, Vec<SensorEvent>),
+) -> (Vec<NavSolution>, Vec<MeasurementReport>) {
+    let mut ins = Ins::new(filter, start.time, config).unwrap();
+    let (mut solutions, mut reports) = (Vec::new(), Vec::new());
+    for event in events {
+        ins.handle(event, &mut |report| reports.push(report)).unwrap();
+        if matches!(event.sample, SensorSample::Imu(_)) {
+            solutions.push(ins.solution());
+        }
+    }
+    (solutions, reports)
+}
+
+#[test]
+fn code_and_config_give_identical_output() {
+    let folder = empty_folder("code_and_config");
+    let recording = drive(30);
+    let log = folder.join("drive.mcap");
+    write_log(&log, &items(&recording));
+    let settings = "accel_noise = 0.04\ngyro_noise = 2e-3\naccel_bias_walk = 3e-4\ngyro_bias_walk = 4e-6\n\
+                    gnss_lever_arm_m = [0.5, 0, -1]\n";
+    let toml = format!(
+        "[source]\nkind = \"recording\"\npath = {log:?}\n\n\
+         [[estimator]]\nkind = \"ekf\"\n{settings}\n[[estimator]]\nkind = \"ukf\"\n{settings}\n\
+         [output]\nfolder = {folder:?}\nsolution_interval_s = 0\n"
+    );
+    let path = folder.join("replay.toml");
+    fs::write(&path, toml).unwrap();
+    run(&ReplayConfig::read(&path).unwrap()).unwrap();
+
+    let noise = InsNoise {
+        accel: 0.04,
+        gyro: 2e-3,
+        accel_bias: 3e-4,
+        gyro_bias: 4e-6,
+        extra: [],
+    };
+    let config = InsConfig {
+        gnss_lever_arm: Vec3::new(0.5, 0.0, -1.0),
+        ..InsConfig::new(noise)
+    };
+    let mean: NavState15<f64> = recording.0.mean();
+    let covariance = Dense::new(recording.0.covariance([])).unwrap();
+    let ekf = Ekf::new(mean, covariance.clone()).unwrap().with_covariance_reset(true);
+    let ukf = Ukf::new(mean, covariance).unwrap().with_covariance_reset(true);
+    for (name, (expected, expected_reports)) in [
+        ("ekf", by_hand(ekf, config, &recording)),
+        ("ukf", by_hand(ukf, config, &recording)),
+    ] {
+        assert_eq!(expected.len(), 3000);
+        assert_eq!(expected_reports.len(), 2 * 29);
+        assert_eq!(bits(&solutions(&folder, name)), bits(&expected), "{name}");
+        assert_eq!(bits(&reports(&folder, name)), bits(&expected_reports), "{name}");
+    }
+    assert_ne!(bits(&solutions(&folder, "ekf")), bits(&solutions(&folder, "ukf")));
+}
+
+#[test]
+fn replaying_twice_gives_the_same_file() {
+    let folder = empty_folder("twice");
+    let recording = drive(20);
+    let log = folder.join("drive.mcap");
+    write_log(&log, &items(&recording));
+    let [first, second, third] = ["first", "second", "third"].map(|name| folder.join(name));
+    run(&config(&log, &first, &[ekf(), ukf()])).unwrap();
+    run(&config(&log, &second, &[ekf(), ukf()])).unwrap();
+    // The log of a replay holds what the estimators were given, so it can be replayed too.
+    run(&config(&first.join("replay.mcap"), &third, &[ekf(), ukf()])).unwrap();
+    for name in ["replay.mcap", "track.svg"] {
+        let expected = fs::read(first.join(name)).unwrap();
+        for other in [&second, &third] {
+            assert!(fs::read(other.join(name)).unwrap() == expected, "{name} differs");
+        }
+    }
+    assert_eq!(names(&first), ["replay.mcap", "track.svg"]);
+
+    // Everything that was consumed is there, in its order.
+    let consumed: Vec<_> = read_log(&first.join("replay.mcap"))
+        .into_iter()
+        .filter(|item| matches!(item, LogItem::Start(_) | LogItem::Event(_)))
+        .collect();
+    assert_eq!(bits(&consumed), bits(&items(&recording)));
+}
+
+#[test]
+fn unknown_keys_and_parts_stop_before_running() {
+    let folder = empty_folder("unknown");
+    let log = folder.join("drive.mcap");
+    write_log(&log, &items(&at_rest(origin(), 1)));
+    let output = folder.join("out");
+    let good = format!(
+        "[source]\nkind = \"recording\"\npath = {log:?}\n\n[[estimator]]\nkind = \"ekf\"\naccel_noise = 0.05\n\n\
+         [output]\nfolder = {output:?}\n"
+    );
+    let path = folder.join("replay.toml");
+    let read = |toml: &str| {
+        fs::write(&path, toml).unwrap();
+        ReplayConfig::read(&path)
+    };
+    read(&good).unwrap();
+
+    for (from, to, named) in [
+        ("accel_noise", "acel_noise", "acel_noise"),
+        ("\"recording\"", "\"simulator\"", "simulator"),
+        ("\"ekf\"", "\"akf\"", "akf"),
+        ("folder", "solution_interval = 1\nfolder", "solution_interval"),
+        ("path =", "speed = 2\npath =", "speed"),
+        ("[output]", "[plot]\n[output]", "plot"),
+        ("kind = \"ekf\"\n", "", "kind"),
+    ] {
+        let toml = good.replacen(from, to, 1);
+        assert_ne!(toml, good, "{from}");
+        let error = text(&read(&toml).unwrap_err());
+        assert!(error.contains(named) && error.contains("replay.toml"), "{to}: {error}");
+    }
+    let missing = text(&ReplayConfig::read(&folder.join("none.toml")).unwrap_err());
+    assert!(missing.contains("none.toml"), "{missing}");
+    assert!(!output.exists());
+}
+
+#[test]
+fn output_never_overwrites_the_input() {
+    let folder = empty_folder("overwrite");
+    let log = folder.join("replay.mcap");
+    write_log(&log, &items(&at_rest(origin(), 1)));
+    let before = fs::read(&log).unwrap();
+    let refused = |source: &Path, output: &Path| {
+        let error = text(&run(&config(source, output, &[ekf()])).unwrap_err());
+        assert!(
+            error.contains("replay.mcap") && error.contains("the replay reads"),
+            "{error}"
+        );
+        assert_eq!(fs::read(&log).unwrap(), before);
+    };
+    refused(&log, &folder);
+    refused(&folder.join("../overwrite/replay.mcap"), &folder);
+    #[cfg(unix)]
+    {
+        // A link to the log that would be written over, and one in the place of the output.
+        let link = folder.join("link.mcap");
+        std::os::unix::fs::symlink(&log, &link).unwrap();
+        refused(&link, &folder);
+        let other = folder.join("other");
+        fs::create_dir(&other).unwrap();
+        std::os::unix::fs::symlink(&log, other.join("replay.mcap")).unwrap();
+        refused(&log, &other);
+        assert_eq!(names(&other), ["replay.mcap"]);
+        assert_eq!(names(&folder), ["link.mcap", "other", "replay.mcap"]);
+    }
+}
+
+#[test]
+fn an_output_that_is_a_folder_is_refused_before_the_replay() {
+    let folder = empty_folder("output_is_a_folder");
+    let log = folder.join("drive.mcap");
+    write_log(&log, &items(&at_rest(origin(), 1)));
+    let output = folder.join("out");
+    fs::create_dir_all(output.join("track.svg")).unwrap();
+    let error = text(&run(&config(&log, &output, &[ekf()])).unwrap_err());
+    assert!(error.contains("track.svg") && error.contains("folder"), "{error}");
+    assert_eq!(names(&output), ["track.svg"]);
+}
+
+/// The places of the chunks in the bytes of a log.
+fn chunks(bytes: &[u8]) -> Vec<usize> {
+    const MAGIC: usize = 8;
+    const HEAD: usize = 9;
+    const CHUNK: u8 = 0x06;
+    let end = bytes.len().saturating_sub(MAGIC);
+    let next = |&place: &usize| {
+        let length = bytes[place..].iter().skip(1).take(8);
+        let length = length.rev().fold(0, |length, &byte| length << 8 | u64::from(byte));
+        Some(
+            place
+                .saturating_add(HEAD)
+                .saturating_add(usize::try_from(length).unwrap()),
+        )
+    };
+    std::iter::successors(Some(MAGIC), next)
+        .take_while(|&place| place < end)
+        .filter(|&place| bytes[place] == CHUNK)
+        .collect()
+}
+
+/// The reader passes over a chunk whose opcode is damaged, and says so only at the end of the log.
+/// In the middle of the log an estimator stumbles over the hole first, but the damage is what the
+/// error must name. After a lost last chunk no estimator notices anything.
+#[test]
+fn a_damaged_log_leaves_no_output_and_an_older_one_untouched() {
+    let folder = empty_folder("damaged");
+    let log = folder.join("drive.mcap");
+    write_log(&log, &items(&drive(10)));
+    let bytes = fs::read(&log).unwrap();
+    let chunks = chunks(&bytes);
+    assert!(chunks.len() > 4, "{chunks:?}");
+    let older = folder.join("older");
+    fs::create_dir(&older).unwrap();
+    for name in ["replay.mcap", "track.svg", "replay.mcap.partial"] {
+        fs::write(older.join(name), name).unwrap();
+    }
+    for place in [chunks[2], *chunks.last().unwrap()] {
+        let mut damaged = bytes.clone();
+        damaged[place] = 0x86;
+        fs::write(&log, damaged).unwrap();
+        let new = folder.join("new");
+        for output in [&new, &older] {
+            let error = run(&config(&log, output, &[ekf(), ukf()])).unwrap_err();
+            assert!(matches!(error, ReplayError::Log(_)), "{error}");
+            assert!(text(&error).contains("drive.mcap"), "{error}");
+        }
+        assert_eq!(names(&new), [""; 0]);
+        assert_eq!(names(&older), ["replay.mcap", "replay.mcap.partial", "track.svg"]);
+        for name in names(&older) {
+            assert_eq!(fs::read_to_string(older.join(&name)).unwrap(), name);
+        }
+        let error = score_withheld(&ekf(), &log, Withhold::None).unwrap_err();
+        assert!(matches!(error, ReplayError::Log(_)), "{error}");
+    }
+}
+
+#[test]
+fn a_log_without_a_run_is_an_error() {
+    let folder = empty_folder("no_run");
+    let log = folder.join("empty.mcap");
+    write_log(&log, &[]);
+    let output = folder.join("out");
+    for error in [
+        run(&config(&log, &output, &[ekf()])).unwrap_err(),
+        score_withheld(&ekf(), &log, Withhold::None).unwrap_err(),
+    ] {
+        assert!(text(&error).contains("empty.mcap"), "{error}");
+    }
+    assert_eq!(names(&output), [""; 0]);
+}
+
+#[test]
+fn an_estimator_that_fails_is_named_with_the_time() {
+    let folder = empty_folder("estimator_fails");
+    let log = folder.join("hole.mcap");
+    let (start, mut events) = at_rest(origin(), 2);
+    // The sample that ends at 1.05 s, and with it the ones after it, no longer follow on.
+    events.retain(|event| !(SECOND + 1..SECOND + 50_000).contains(&event.measured_at.0));
+    write_log(&log, &items(&(start, events)));
+    let mut estimator = ukf();
+    estimator.name = Some("mine".to_owned());
+    let output = folder.join("out");
+    for error in [
+        run(&config(&log, &output, &[estimator.clone()])).unwrap_err(),
+        score_withheld(&estimator, &log, Withhold::None).unwrap_err(),
+    ] {
+        assert!(matches!(error, ReplayError::Estimator { .. }), "{error}");
+        let error = text(&error);
+        assert!(error.contains("`mine`") && error.contains("1.05"), "{error}");
+    }
+    assert_eq!(names(&output), [""; 0]);
+}
+
+#[test]
+fn fixes_that_still_wait_at_the_end_count_as_unused() {
+    let folder = empty_folder("waiting");
+    let log = folder.join("rest.mcap");
+    let (start, mut events) = at_rest(origin(), 1);
+    let fix = fix_near(&start.position, [0.0; 3], 2.0);
+    let both = with_velocity(fix);
+    // One that is fused, one that comes too late, and two from after the last IMU sample.
+    events.insert(50, at(500_000, SensorSample::Gnss(both)));
+    events.push(at(200_000, SensorSample::Gnss(both)));
+    events.push(at(1_004_000, SensorSample::Gnss(both)));
+    events.push(at(1_200_000, SensorSample::Gnss(fix)));
+    let first = (start, events);
+    // A second run must not get to see the fixes that the first one left waiting.
+    let second = later(at_rest(origin(), 2), SECOND);
+    write_log(&log, &[items(&first), items(&second)].concat());
+
+    let output = folder.join("out");
+    let summaries = run(&config(&log, &output, &[ekf(), ukf()])).unwrap();
+    for (summary, name) in summaries.iter().zip(["ekf", "ukf"]) {
+        let Summary {
+            segments,
+            accepted,
+            rejected,
+            unused,
+            ..
+        } = *summary;
+        // Positions and velocities count one each: 2 fused, 2 too late, and 2 and 1 left waiting.
+        assert_eq!((summary.name.as_str(), segments), (name, 2));
+        assert_eq!((accepted, rejected, unused), (2, 0, 5));
+        let outcomes: Vec<_> = reports(&output, name).iter().map(|report| report.outcome).collect();
+        assert_eq!(
+            outcomes,
+            [Outcome::Accepted, Outcome::Accepted, Outcome::Unused, Outcome::Unused]
+        );
+    }
+}
+
+/// What the `d` of each path in the plot in `folder` holds: one path per estimator.
+fn paths(folder: &Path) -> Vec<String> {
+    let svg = fs::read_to_string(folder.join("track.svg")).unwrap();
+    let paths = svg.split("<path d=\"").skip(1);
+    paths.map(|rest| rest.split('"').next().unwrap().to_owned()).collect()
+}
+
+#[test]
+fn every_segment_starts_fresh_estimators_and_no_track_joins_them() {
+    let folder = empty_folder("segments");
+    let first = drive(5);
+    // 11 km further north, 95 s after the first one ended.
+    let motion = PrescribedMotion::new(Geodetic::from_degrees(45.1, 10.0, 100.0), Weave::default());
+    let second = later(record(motion, ImuErrors::BMI088, Some(receiver()), 5), 100 * SECOND);
+    let mut with_stray = first.clone();
+    // A fix from between the runs, where a joined track would pass 5 km away.
+    let stray = fix_near(&first.0.position, [0.0; 3], 2.0);
+    with_stray.1.push(at(50 * SECOND, SensorSample::Gnss(stray)));
+
+    let log = folder.join("both.mcap");
+    write_log(&log, &[items(&with_stray), items(&second)].concat());
+    let alone = folder.join("second.mcap");
+    write_log(&alone, &items(&second));
+    let (both, only) = (folder.join("both"), folder.join("only"));
+    let summaries = run(&config(&log, &both, &[ekf(), ukf()])).unwrap();
+    run(&config(&alone, &only, &[ekf(), ukf()])).unwrap();
+    for summary in &summaries {
+        // 4 fixes in each run, and the position of the stray.
+        assert_eq!((summary.segments, summary.accepted, summary.unused), (2, 16, 1));
+        let after: Vec<_> = solutions(&both, &summary.name)
+            .into_iter()
+            .filter(|solution| solution.time.0 > 100 * SECOND)
+            .collect();
+        assert_eq!(bits(&after), bits(&solutions(&only, &summary.name)));
+    }
+
+    // Every line lifts its pen between the runs.
+    let paths = paths(&both);
+    assert_eq!(paths.len(), 2);
+    for path in paths {
+        assert_eq!(path.matches('M').count(), 2, "{path}");
+    }
+
+    // The outage withholds the fixes of 2 and 3 s after each start, and the stray. Joined tracks would
+    // score the stray too.
+    let outage = Withhold::Outage {
+        on: Micros(2 * SECOND),
+        off: Micros(2 * SECOND),
+    };
+    assert!(!outage.keeps(Micros(50 * SECOND)));
+    let score = score_withheld(&ekf(), &log, outage).unwrap();
+    assert_eq!(score.errors.count, 4);
+    assert!(score.errors.max < 20.0, "{score:?}");
+}
+
+/// A vehicle at rest, known to a tenth of a millimetre, gets one fix 30 m north of it with a standard
+/// deviation of 10 m. The innovation is then 30 m, and its variance all measurement noise: 100 m^2.
+/// So the NIS is 9, over 3 numbers. The fix's velocity is 5 m/s off with a deviation of 1 m/s, so its
+/// NIS is 25, over as many numbers as the velocity has. The position moves the velocity by next to
+/// nothing before that.
+#[test]
+fn the_gnss_scale_multiplies_the_stated_deviations() {
+    let folder = empty_folder("gnss_scale");
+    let (mut start, events) = at_rest(origin(), 1);
+    start.sigmas = StartSigmas {
+        position: 1e-4,
+        velocity: 1e-4,
+        tilt: 1e-6,
+        heading: 1e-6,
+        accel_bias: 1e-6,
+        gyro_bias: 1e-9,
+    };
+    let scaled = |kind, gnss_scale| EstimatorConfig {
+        name: Some(format!("{kind:?} {gnss_scale}")),
+        accel_noise: 1e-6,
+        gyro_noise: 1e-9,
+        gnss_scale,
+        ..EstimatorConfig::new(kind)
+    };
+    let kinds = [EstimatorKind::Ekf, EstimatorKind::Ukf];
+    let estimators: Vec<_> = kinds
+        .iter()
+        .flat_map(|kind| [1.0, 2.0].map(|scale| scaled(*kind, scale)))
+        .collect();
+
+    let axes = Geodetic::from_ecef(&start.position).unwrap().ned_to_ecef();
+    let full = FixVelocity::Full {
+        velocity: axes * Vec3::<Ned>::new(0.0, 5.0, 0.0),
+        covariance: Matrix3::identity(),
+    };
+    let ground = FixVelocity::Ground {
+        north_east: Vector2::new(0.0, 5.0),
+        covariance: Matrix2::identity(),
+    };
+    for (name, velocity, numbers) in [("full", full, 3.0), ("ground", ground, 2.0)] {
+        let fix = GnssFix {
+            velocity,
+            ..fix_near(&start.position, [30.0, 0.0, 0.0], 10.0)
+        };
+        let fix = at(200_000, SensorSample::Gnss(fix));
+        let mut events = events.clone();
+        events.insert(20, fix);
+        let log = folder.join(format!("{name}.mcap"));
+        write_log(&log, &items(&(start, events)));
+        let output = folder.join(name);
+        let summaries = run(&config(&log, &output, &estimators)).unwrap();
+        for (summary, scale) in summaries.iter().zip([1.0, 2.0, 1.0, 2.0]) {
+            let (position, velocity) = (9.0 / 3.0 / (scale * scale), 25.0 / numbers / (scale * scale));
+            assert!((summary.position_nis - position).abs() < 1e-4, "{name}: {summary:?}");
+            assert!((summary.velocity_nis - velocity).abs() < 1e-3, "{name}: {summary:?}");
+        }
+        // The log holds the fix as it came, not as it was scaled.
+        assert!(read_log(&output.join("replay.mcap")).contains(&LogItem::Event(fix)));
+    }
+}
+
+/// The times of the solutions of a replay of 1 s of 100 Hz IMU data that writes one every `interval`
+/// seconds, in milliseconds.
+fn solution_times(folder: &Path, log: &Path, interval: f64) -> Vec<u64> {
+    let mut config = config(log, folder, &[ekf()]);
+    config.output.solution_interval_s = interval;
+    run(&config).unwrap();
+    solutions(folder, "ekf")
+        .iter()
+        .map(|solution| solution.time.0 / 1000)
+        .collect()
+}
+
+#[test]
+fn solutions_are_written_at_the_interval_and_at_the_end() {
+    let folder = empty_folder("interval");
+    let log = folder.join("rest.mcap");
+    let mut recording = at_rest(origin(), 1);
+    write_log(&log, &items(&recording));
+    assert!((Output::new(folder.clone()).solution_interval_s - 0.1).abs() < f64::EPSILON);
+    assert_eq!(
+        solution_times(&folder, &log, 0.1),
+        [10, 110, 210, 310, 410, 510, 610, 710, 810, 910, 1000]
+    );
+    assert_eq!(solution_times(&folder, &log, 0.25), [10, 260, 510, 760, 1000]);
+    assert_eq!(solution_times(&folder, &log, 0.99), [10, 1000]);
+    assert_eq!(solution_times(&folder, &log, 60.0), [10, 1000]);
+    let every = solution_times(&folder, &log, 0.0);
+    assert_eq!(every, (1..=100).map(|sample| sample * 10).collect::<Vec<_>>());
+
+    // A fix at the time of the last sample changes the solution once more.
+    let fix = fix_near(&recording.0.position, [5.0, 0.0, 0.0], 1.0);
+    recording.1.push(at(SECOND, SensorSample::Gnss(fix)));
+    write_log(&log, &items(&recording));
+    assert_eq!(solution_times(&folder, &log, 0.25), [10, 260, 510, 760, 1000]);
+    let moved = *solutions(&folder, "ekf").last().unwrap();
+    assert!((moved.position - recording.0.position).norm() > 1.0);
+    assert_eq!(solution_times(&folder, &log, 0.0).len(), 101);
+}
+
+#[test]
+fn settings_that_cannot_be_used_are_refused_before_any_output() {
+    let folder = empty_folder("settings");
+    let log = folder.join("rest.mcap");
+    write_log(&log, &items(&at_rest(origin(), 1)));
+    let output = folder.join("out");
+    let refused = |config: &ReplayConfig, named: &str| {
+        let error = text(&run(config).unwrap_err());
+        assert!(error.contains(named), "`{named}` is not in: {error}");
+        assert!(!output.exists(), "{error}");
+    };
+    let named = |name: &str| EstimatorConfig {
+        name: Some(name.to_owned()),
+        ..ukf()
+    };
+
+    refused(&config(&log, &output, &[]), "no estimator");
+    refused(&config(&log, &output, &[ekf(), ukf(), ekf()]), "`ekf`");
+    refused(&config(&log, &output, &[ekf(), named("ekf")]), "`ekf`");
+    refused(&config(&log, &output, &[ekf(), named("")]), "estimator 2");
+    refused(&config(&log, &output, &[named(" ")]), "estimator 1");
+    for gnss_scale in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        let estimator = EstimatorConfig {
+            gnss_scale,
+            ..named("scaled")
+        };
+        refused(&config(&log, &output, &[ekf(), estimator.clone()]), "gnss_scale");
+        let error = text(&score_withheld(&estimator, &log, Withhold::None).unwrap_err());
+        assert!(error.contains("`scaled`") && error.contains("gnss_scale"), "{error}");
+    }
+    for gyro_noise in [-1e-3, f64::NAN] {
+        let estimator = EstimatorConfig { gyro_noise, ..ekf() };
+        refused(&config(&log, &output, &[estimator]), "gyro_noise");
+    }
+    let crooked = EstimatorConfig {
+        gnss_lever_arm_m: [0.0, f64::NAN, 0.0],
+        ..ekf()
+    };
+    refused(&config(&log, &output, &[crooked]), "gnss_lever_arm_m");
+    for interval in [-0.1, f64::NAN, f64::INFINITY] {
+        let mut config = config(&log, &output, &[ekf()]);
+        config.output.solution_interval_s = interval;
+        refused(&config, "solution_interval_s");
+    }
+
+    // A config file without an estimator says the same.
+    let path = folder.join("replay.toml");
+    let toml = format!("[source]\nkind = \"recording\"\npath = {log:?}\n[output]\nfolder = {output:?}\n");
+    fs::write(&path, toml).unwrap();
+    refused(&ReplayConfig::read(&path).unwrap(), "no estimator");
+    let missing = folder.join("missing.mcap");
+    refused(&config(&missing, &output, &[ekf()]), "missing.mcap");
+}
+
+#[test]
+fn the_example_has_the_documented_defaults() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/replay.toml");
+    let config = ReplayConfig::read(&example).unwrap();
+    let path = PathBuf::from("target/test_data.mcap");
+    assert_eq!(config.source, Source::Recording { path });
+    assert_eq!(config.output, Output::new(PathBuf::from("target/replay")));
+    assert_eq!(config.estimator, [ekf(), ukf()]);
+    let expected = EstimatorConfig {
+        name: None,
+        kind: EstimatorKind::Ekf,
+        accel_noise: 0.05,
+        gyro_noise: 1e-3,
+        accel_bias_walk: 1e-3,
+        gyro_bias_walk: 1e-5,
+        gnss_scale: 1.0,
+        gnss_lever_arm_m: [0.0; 3],
+    };
+    assert_eq!(ekf(), expected);
+}
+
+/// Which of the fixes at `times` (in microseconds since the start) are kept, by their index.
+fn kept(withhold: Withhold, times: impl Iterator<Item = u64>) -> Vec<usize> {
+    times
+        .enumerate()
+        .filter(|(_, time)| withhold.keeps(Micros(*time)))
+        .map(|(index, _)| index)
+        .collect()
+}
+
+#[test]
+fn withholding_follows_the_schedule() {
+    let each_second = || (0..600).map(|second| second * SECOND);
+    assert_eq!(kept(Withhold::None, each_second()).len(), 600);
+    let every_fifth: Vec<_> = (0..600).step_by(5).collect();
+    let keep = Withhold::KeepEvery(Micros(5 * SECOND));
+    assert_eq!(kept(keep, each_second()), every_fifth);
+    let outage = Withhold::Outage {
+        on: Micros(120 * SECOND),
+        off: Micros(60 * SECOND),
+    };
+    let expected: Vec<_> = (0..600).filter(|second| second % 180 < 120).collect();
+    assert_eq!(kept(outage, each_second()), expected);
+    assert!(outage.keeps(Micros(119_999_999)) && !outage.keeps(Micros(120 * SECOND)));
+    assert!(!outage.keeps(Micros(179_999_999)) && outage.keeps(Micros(180 * SECOND)));
+}
+
+#[test]
+fn withholding_holds_off_the_grid() {
+    let keep = Withhold::KeepEvery(Micros(5 * SECOND));
+    // Whatever the phase of a 1 Hz receiver, one fix in five, evenly spaced.
+    for phase in (0..SECOND).step_by(9_973).chain([499_999, 500_000, 999_999]) {
+        let kept = kept(keep, (0..500).map(|second| second * SECOND + phase));
+        assert_eq!(kept.len(), 100, "phase {phase}");
+        assert!(kept.windows(2).all(|pair| pair[1] - pair[0] == 5), "phase {phase}");
+    }
+    // Within half a second of a multiple of 5 s.
+    for (time, expected) in [
+        (0, true),
+        (499_999, true),
+        (500_000, false),
+        (4_499_999, false),
+        (4_500_000, true),
+        (5_499_999, true),
+        (5_500_000, false),
+    ] {
+        assert_eq!(keep.keeps(Micros(time)), expected, "{time}");
+    }
+    // A phone's fixes come a few milliseconds early or late, which must not change which are kept.
+    let jittered = (1..100).map(|second| second * SECOND + second * 7_919 % 40_000 - 20_000);
+    assert_eq!(kept(keep, jittered), (4..99).step_by(5).collect::<Vec<_>>());
+    // Ten fixes a second come in bursts, the same share of them.
+    assert_eq!(kept(keep, (0..5000).map(|index| index * SECOND / 10)).len(), 1000);
+    // Lengths that leave nothing to withhold.
+    for all in [
+        Withhold::KeepEvery(Micros(0)),
+        Withhold::KeepEvery(Micros(SECOND)),
+        Withhold::Outage {
+            on: Micros(0),
+            off: Micros(0),
+        },
+        Withhold::Outage {
+            on: Micros(u64::MAX),
+            off: Micros(u64::MAX),
+        },
+    ] {
+        assert_eq!(kept(all, (0..100).map(|index| index * 123_457)).len(), 100, "{all:?}");
+    }
+}
+
+/// A track eastwards at 20 m/s with a point a second, for 10 s from 100 s on.
+fn straight_track() -> (Track, impl Fn(f64) -> Vec3<strapdown::Ecef>) {
+    let axes = origin().ned_to_ecef();
+    let place = move |seconds: f64| origin().to_ecef() + axes * Vec3::<Ned>::new(0.0, 20.0 * seconds, 0.0);
+    let mut track = Track::default();
+    for second in 0..=10_u8 {
+        let time = Micros(u64::from(second).saturating_add(100).saturating_mul(SECOND));
+        track.push(time, place(f64::from(second)));
+    }
+    (track, place)
+}
+
+#[test]
+fn errors_are_measured_at_the_fix_time() {
+    let (track, place) = straight_track();
+    let exact = (Micros(103_500_000), fix_near(&place(3.5), [0.0; 3], 1.0));
+    let errors = horizontal_errors(&track, &[exact]);
+    assert_eq!(errors.count, 1);
+    assert!(errors.max < 1e-6 && errors.rms < 1e-6, "{errors:?}");
+
+    // Height does not count. A fix at a point of the track is measured against that point.
+    let off = |time, seconds, offset| (Micros(time), fix_near(&place(seconds), offset, 1.0));
+    let high = off(103_250_000, 3.25, [3.0, 4.0, -100.0]);
+    let at_a_point = off(105_000_000, 5.0, [0.0, -5.0, 0.0]);
+    for fix in [high, at_a_point] {
+        let errors = horizontal_errors(&track, &[fix]);
+        assert!((errors.max - 5.0).abs() < 1e-3, "{errors:?}");
+    }
+
+    // The ends of the track count, and nothing beyond them.
+    let fixes = [
+        off(99_999_999, 0.0, [0.0; 3]),
+        off(100_000_000, 0.0, [0.0; 3]),
+        off(110_000_000, 10.0, [0.0; 3]),
+        off(110_000_001, 10.0, [0.0; 3]),
+    ];
+    let errors = horizontal_errors(&track, &fixes);
+    assert_eq!(errors.count, 2);
+    assert!(errors.max < 1e-6, "{errors:?}");
+    let ErrorSummary {
+        count,
+        rms,
+        median,
+        p95,
+        max,
+    } = horizontal_errors(&Track::default(), &fixes);
+    assert_eq!(count, 0);
+    assert!([rms, median, p95, max].iter().all(|value| value.is_nan()));
+}
+
+#[test]
+fn the_summary_of_errors_is_that_of_their_distances() {
+    let (track, place) = straight_track();
+    // 20, 19, ... 1 m off, at times inside the track.
+    let fixes: Vec<_> = (0..20_u8)
+        .map(|index| {
+            let seconds = f64::from(index) / 4.0;
+            let time = Micros(100 * SECOND + u64::from(index) * 250_000);
+            (time, fix_near(&place(seconds), [f64::from(20 - index), 0.0, 0.0], 1.0))
+        })
+        .collect();
+    let errors = horizontal_errors(&track, &fixes);
+    assert_eq!(errors.count, 20);
+    // The mean of 1, 4, ... 400 is 143.5. The 95th percentile lies 0.95 * 19 = 18.05 steps above the
+    // smallest.
+    for (value, expected) in [
+        (errors.rms, 143.5_f64.sqrt()),
+        (errors.median, 10.5),
+        (errors.p95, 19.05),
+        (errors.max, 20.0),
+    ] {
+        assert!((value - expected).abs() < 1e-3, "{errors:?}: {expected}");
+    }
+}
+
+#[test]
+fn a_track_takes_its_points_in_the_order_of_time() {
+    let (mut track, place) = straight_track();
+    // An older point is left out. Otherwise the vehicle would seem to have come from there.
+    track.push(Micros(104 * SECOND), place(1000.0));
+    track.push(Micros(111 * SECOND), place(11.0));
+    let fixes = [3.5, 9.5, 10.5].map(|seconds| {
+        let time = Micros::from_seconds(100.0 + seconds).unwrap();
+        (time, fix_near(&place(seconds), [0.0; 3], 1.0))
+    });
+    let errors = horizontal_errors(&track, &fixes);
+    assert!(errors.count == 3 && errors.max < 1e-6, "{errors:?}");
+}
+
+#[test]
+fn withheld_fixes_are_scored_and_never_given_to_the_estimator() {
+    let folder = empty_folder("withheld");
+    let log = folder.join("drive.mcap");
+    // The clock of the log is not the time since the start.
+    let recording = later(drive(120), 3_333_333);
+    write_log(&log, &items(&recording));
+    let withhold = Withhold::KeepEvery(Micros(5 * SECOND));
+    let score = score_withheld(&ekf(), &log, withhold).unwrap();
+    // 119 fixes, from 1.004 s to 119.004 s, of which those near 5, 10, ... 115 s are kept.
+    assert_eq!(score.errors.count, 119 - 23);
+    assert!(score.errors.rms > 1.0 && score.errors.rms < 6.0, "{score:?}");
+
+    let mut thinned = recording.clone();
+    thinned.1.retain(|event| {
+        !matches!(event.sample, SensorSample::Gnss(_))
+            || withhold.keeps(event.measured_at.since(recording.0.time).unwrap())
+    });
+    let short = folder.join("thinned.mcap");
+    write_log(&short, &items(&thinned));
+    let summary = &run(&config(&short, &folder.join("out"), &[ekf()])).unwrap()[0];
+    assert_eq!(summary.accepted, 2 * 23);
+    assert_eq!(score.position_nis.to_bits(), summary.position_nis.to_bits());
+
+    let every = score_withheld(&ekf(), &log, Withhold::None).unwrap();
+    assert_eq!(every.errors.count, 0);
+    assert!(every.errors.rms.is_nan() && every.position_nis.is_finite());
+}
+
+/// The fixes are of the antenna, so it is the antenna's track that they are compared with.
+#[test]
+fn withheld_fixes_are_compared_with_the_antenna() {
+    let folder = empty_folder("antenna");
+    let log = folder.join("drive.mcap");
+    let receiver = GnssErrors {
+        position_ned: [0.05, 0.05, 0.05],
+        lever_arm: Vec3::new(0.0, 8.0, 0.0),
+        ..receiver()
+    };
+    let motion = PrescribedMotion::new(origin(), Weave::default());
+    write_log(&log, &items(&record(motion, ImuErrors::BMI088, Some(receiver), 60)));
+    let estimator = EstimatorConfig {
+        gnss_lever_arm_m: [0.0, 8.0, 0.0],
+        ..ekf()
+    };
+    let score = score_withheld(&estimator, &log, Withhold::KeepEvery(Micros(2 * SECOND))).unwrap();
+    assert!(score.errors.count > 20 && score.errors.rms < 1.0, "{score:?}");
+}
+
+#[test]
+fn the_plot_shows_metres_from_the_start_and_never_a_position() {
+    let folder = empty_folder("plot");
+    let log = folder.join("drive.mcap");
+    write_log(&log, &items(&drive(60)));
+    let named = EstimatorConfig {
+        name: Some("<b> & \"c\"".to_owned()),
+        ..ukf()
+    };
+    let output = folder.join("out");
+    run(&config(&log, &output, &[ekf(), named])).unwrap();
+    let svg = fs::read_to_string(output.join("track.svg")).unwrap();
+    assert!(svg.starts_with("<svg") && svg.trim_end().ends_with("</svg>"));
+    assert!(svg.contains("&lt;b&gt; &amp; &quot;c&quot;") && !svg.contains("<b>"));
+    assert!(svg.contains("ekf") && svg.contains("GNSS fixes") && svg.contains("(m)"));
+    assert!(!svg.contains("NaN") && !svg.contains("inf"));
+    // A dot for each of the 59 fixes, and about a point a second for each line.
+    let dots = svg.matches("<circle").count();
+    assert!((59..=60).contains(&dots), "{dots}");
+    for path in paths(&output) {
+        let points = path.split_whitespace().count();
+        assert!((59..=62).contains(&points), "{points}: {path}");
+    }
+    // Nothing of the latitude, the longitude or the Earth-fixed coordinates.
+    let place = origin().to_ecef();
+    for value in [45.0, 10.0, place.raw().x, place.raw().y, place.raw().z] {
+        let digits = format!("{value:.0}.");
+        let shown = |part: &str| part.starts_with(&digits);
+        assert!(value < 100.0 || !svg.split(['"', ' ', ',', '>']).any(shown), "{digits}");
+    }
+}
+
+#[test]
+fn the_summary_table_has_a_row_for_each_estimator() {
+    let summary = |name: &str, position_nis| Summary {
+        name: name.to_owned(),
+        segments: 3,
+        accepted: 12_345,
+        rejected: 0,
+        unused: 7,
+        position_nis,
+        velocity_nis: f64::NAN,
+    };
+    let table = summary_table(&[summary("ekf", 0.98765), summary("a longer name", 1.0)]);
+    let lines: Vec<_> = table.lines().collect();
+    assert_eq!(lines.len(), 3, "{table}");
+    let cells: Vec<_> = lines[1].split_whitespace().collect();
+    assert_eq!(cells, ["ekf", "3", "12345", "0", "7", "0.988", "-"]);
+    assert!(lines[2].starts_with("a longer name"));
+    // The columns line up.
+    assert!(lines.iter().all(|line| line.len() == lines[0].len()), "{table}");
+}
+
+#[test]
+fn the_command_prints_the_summary_or_the_error() {
+    let folder = empty_folder("command");
+    write_log(&folder.join("drive.mcap"), &items(&drive(5)));
+    // Paths are relative to the folder in which the command runs, not to the config.
+    fs::create_dir(folder.join("configs")).unwrap();
+    let toml = "[source]\nkind = \"recording\"\npath = \"drive.mcap\"\n[[estimator]]\nkind = \"ekf\"\n\
+                [output]\nfolder = \"out/deep\"\n";
+    fs::write(folder.join("configs/replay.toml"), toml).unwrap();
+    let replay = |config: &str| {
+        Command::new(env!("CARGO_BIN_EXE_strapdown"))
+            .args(["replay", config])
+            .current_dir(&folder)
+            .output()
+            .unwrap()
+    };
+    let done = replay("configs/replay.toml");
+    let printed = String::from_utf8(done.stdout).unwrap();
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    assert!(printed.contains("ekf") && printed.contains("NIS"), "{printed}");
+    assert_eq!(names(&folder.join("out/deep")), ["replay.mcap", "track.svg"]);
+
+    let failed = replay("missing.toml");
+    assert!(!failed.status.success());
+    let message = String::from_utf8(failed.stderr).unwrap();
+    assert!(message.starts_with("error: missing.toml"), "{message}");
+}

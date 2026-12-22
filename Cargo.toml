@@ -41,6 +41,8 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 strapdown = { path = "crates/strapdown", version = "0.1.0" }
 strapdown-physics = { path = "crates/strapdown-physics", version = "0.1.0" }
 thiserror = "2"
+# Config files.
+toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
 
 [workspace.lints.rust]
 unknown_lints = "allow"
@@ -113,6 +115,9 @@ many_single_char_names = "allow"
 suboptimal_flops = "allow"
 # False positives on filter acronyms (EKF, UKF) and math notation in docs.
 doc_markdown = "allow"
+# Contradicts `unreachable_pub`, denied above: in a private module, it wants the `pub` that the other
+# one refuses.
+redundant_pub_crate = "allow"
 # Signature noise with no defect signal.
 must_use_candidate = "allow"
 module_name_repetitions = "allow"

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use super::table::{LONGEST_FIX_OFFSET, SHORTEST_QUATERNION};
 use crate::log::LogError;
+use crate::unfinished::UnfinishedError;
 
 /// Why a recording could not be imported. Every message names the file.
 #[derive(Debug, thiserror::Error)]
@@ -200,6 +201,15 @@ pub enum ImportError {
     /// The log could not be written.
     #[error(transparent)]
     Log(#[from] LogError),
+}
+
+impl From<UnfinishedError> for ImportError {
+    fn from(error: UnfinishedError) -> Self {
+        match error {
+            UnfinishedError::Io { path, cause } => Self::Io { path, cause },
+            UnfinishedError::NoFreeName { path, others } => Self::NoFreeName { path, others },
+        }
+    }
 }
 
 /// Makes an [`ImportError::Io`] about `path`.
