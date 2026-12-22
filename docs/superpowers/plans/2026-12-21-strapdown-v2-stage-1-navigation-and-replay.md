@@ -489,7 +489,7 @@ The binary is `strapdown`; `main.rs` only parses arguments. Dependencies: `mcap`
 
 **Interfaces:**
 - Consumes: Task 9; `SimulatedSensors` in tests.
-- Produces: `import::sensor_logger(folder: &Path, out: &mut LogWriter) -> Result<ImportSummary, ImportError>`; `ImportSummary { imu_samples, fixes, gaps, segments, dropped_fixes: usize, force_sign_flipped: bool }`; command `strapdown import --from sensor-logger <folder> -o <file.mcap>`.
+- Produces: `import::sensor_logger(folder: &Path, options: SensorLoggerOptions, out: &mut LogWriter) -> Result<ImportSummary, ImportError>` with `SensorLoggerOptions { fix_offset: f64 }`; `ImportSummary { imu_samples, fixes, gaps, segments, dropped_fixes: usize, force_sign_flipped: bool }`; command `strapdown import --from sensor-logger <folder> -o <file.mcap>`.
 
 - [ ] **Step 1: Write the failing tests.** A helper writes a Sensor Logger folder in a temporary directory from 120 s of `SimulatedSensors`: one CSV per sensor with columns `time,seconds_elapsed,z,y,x` in nanoseconds, plus `Orientation.csv` and `Location.csv`. Each test changes one thing.
 
@@ -665,19 +665,16 @@ assert!((0.08..0.10).contains(&floor));
 
 ```rust
 pub struct Tuning { pub accel_noise: f64, pub gyro_noise: f64, pub accel_bias_walk: f64, pub gyro_bias_walk: f64, pub gnss_scale: f64 }
-pub trait Contender {
-    fn name(&self) -> &'static str;
-    fn documented_defaults(&self) -> Tuning;
-    fn start(&mut self, start: &StartState, tuning: &Tuning) -> Result<(), String>;
-    fn imu(&mut self, at: Micros, increment: &ImuIncrement);
-    fn gap(&mut self, from: Micros, until: Micros);
-    fn fix(&mut self, at: Micros, fix: &GnssFix);
-    fn drain_position_nis(&mut self, into: &mut Vec<f64>); // since the last call; 3 degrees of freedom each
-    fn position(&self) -> Option<Vec3<Ecef>>;
+pub struct Contender {
+    pub name: &'static str,
+    pub documented_defaults: Tuning,
+    pub start: fn(&StartState, &Tuning) -> Result<Box<dyn Estimator>, NavError>,
 }
-pub fn score(contender: &mut dyn Contender, tuning: &Tuning, log: &Path, withhold: Withhold) -> Result<Score, String>;
+pub fn score(contender: &Contender, tuning: &Tuning, log: &Path, withhold: Withhold) -> Result<Score, String>;
 pub struct Score { pub errors: ErrorSummary, pub nis_per_degree: f64 }
 ```
+
+The adapters of both rivals implement strapdown's own `Estimator`, so `score_estimator` from Task 12 scores all three. It gains a settling time, whose errors and NIS are left out.
 
 - [ ] **Step 1: Check that `ekf2` 0.2 builds here** in an empty test crate. It compiles PX4's C++ and needs a C++ compiler and `libclang`. **It hasn't been built on this machine yet.** If it can't be, finish the other two and report exactly what is missing. Don't replace it with published numbers.
 - [ ] **Step 2: Write the failing test** `each_contender_tracks_a_clean_simulated_run`: 300 s of the weave with BMI088 noise and every fix used. Each contender's median horizontal error over the last 60 s is under 3 m.
@@ -709,7 +706,7 @@ pub struct Score { pub errors: ErrorSummary, pub nis_per_degree: f64 }
 - Consumes: Tasks 10, 14 and 15.
 - Produces: `tune(contender, recordings, seed) -> Tuning`; the command `cargo run --release -- --recordings ../target/recordings`, which rewrites the tables in `RESULTS.md` between two marker comments.
 
-- [ ] **Step 1: Fix the split before any scoring,** and commit `recordings.toml` alone. Tune on five, one from each phone that made more than one usable recording: `2023-08-09_16-37-41`, `2025-03-01_16-46-39`, `2025-06-18_15-09-25`, `2025-07-05_20-59-22`, `2025-09-27_18-10-16`. The second is the source of the shipped `test_data.csv`, which strapdown's default noise values were chosen on, so scoring it would favour us. Score the other 22 usable ones. Leave out `2025-06-08_20-39-13`, whose IMU stops after 2.5 minutes, and `2025-06-13_14-55-15`, which is empty.
+- [ ] **Step 1: Fix the split before any scoring,** and commit `recordings.toml` alone. Tune on five, one from each phone that made more than one usable recording: `2023-08-09_16-37-41`, `2025-03-01_16-46-39`, `2025-06-18_15-09-25`, `2025-07-05_20-59-22`, `2025-09-27_18-10-16`. The second is the source of the shipped `test_data.csv`, which strapdown's default noise values were chosen on, so scoring it would favour us. Score the other 22 usable ones. Leave out `2025-06-08_20-39-13`, whose IMU stops after 2.5 minutes, and `2025-06-13_14-55-15`, which is empty. The file also states each recording's `--fix-offset`, by a rule that involves no filter: where the GNSS course lags the gyroscope's turn rate by at least 0.3 s, with a correlation of at least 0.94, the fixes are moved earlier by that lag. That is so in the five recordings of 2023 and 2024 (0.60 to 0.75 s). All three filters get the same logs.
 - [ ] **Step 2: Test the tuner:** the same seed gives the same result, and it never opens a recording outside the tuning list.
 - [ ] **Step 3: Implement the tuner:** 64 random samples, the same for all three. Each of the five `Tuning` values is that contender's documented default times a log-uniform factor from 0.1 to 10. Pick the lowest median horizontal error over the tuning recordings, averaged over both ways of withholding fixes.
 - [ ] **Step 4: Run everything:** documented defaults and tuned, `KeepEvery(5 s)` and `Outage { 120 s, 60 s }`, 22 recordings, three contenders. Add a second table from `SimulatedSensors` with exact truth and the same two schedules.
