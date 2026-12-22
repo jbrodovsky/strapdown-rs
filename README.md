@@ -6,9 +6,10 @@ Inertial navigation in Rust.
 > `strapdown-sim` and `strapdown-geonav`) lives on the
 > [`main` branch](https://github.com/jbrodovsky/strapdown-rs/tree/main).
 
-strapdown v2 is a toolkit of navigation and autopilot parts, built on the
-[`estimate`](https://github.com/jbrodovsky/estimate) filtering crate. It is a rewrite: v1's design
-is not kept, and no compatibility with it is offered.
+strapdown v2 is a toolkit of navigation parts, built on the
+[`estimate`](https://github.com/jbrodovsky/estimate) filtering crate. Guidance, control and a standard
+autopilot made of such parts are planned, and none of them exists yet. It is a rewrite: v1's design is
+not kept, and no compatibility with it is offered.
 
 The plan is written down in the [design](docs/superpowers/specs/2026-12-21-strapdown-v2-design.md).
 What the design describes is the goal, not what exists.
