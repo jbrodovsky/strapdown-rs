@@ -1,11 +1,14 @@
 //! The `strapdown` command-line tool.
 
+use std::error::Error;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
+use strapdown_cli::config::ReplayConfig;
 use strapdown_cli::import::{self, ImportError, ImportSummary, Stamps, TableOptions};
+use strapdown_cli::replay::{run, summary_table};
 
 /// Inertial navigation from recorded IMU and GNSS data.
 #[derive(Debug, Parser)]
@@ -22,6 +25,15 @@ enum Command {
     /// The recording is only read. The log appears once it is complete: a failed import leaves an
     /// older one as it was.
     Import(ImportArguments),
+    /// Run a log through the estimators that a config file names, and print how they did.
+    ///
+    /// The config also names a folder. Once the replay is complete, it holds replay.mcap, a log with
+    /// the events, solutions and reports, and track.svg, a plot in metres from the start. replay.mcap
+    /// contains the positions of the recording. A failed replay leaves older ones as they were.
+    Replay {
+        /// The TOML config file. Paths in it are relative to the folder in which this command runs.
+        config: PathBuf,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -107,11 +119,18 @@ fn import_recording(arguments: &ImportArguments) -> Result<ImportSummary, Import
     }
 }
 
+/// Does what `command` says, and returns what to print.
+fn execute(command: &Command) -> Result<String, Box<dyn Error>> {
+    Ok(match command {
+        Command::Import(arguments) => format!("{}\n", import_recording(arguments)?),
+        Command::Replay { config } => summary_table(&run(&ReplayConfig::read(config)?)?),
+    })
+}
+
 fn main() -> ExitCode {
-    let Command::Import(arguments) = Arguments::parse().command;
-    match import_recording(&arguments) {
-        Ok(summary) => {
-            println!("{summary}");
+    match execute(&Arguments::parse().command) {
+        Ok(printed) => {
+            print!("{printed}");
             ExitCode::SUCCESS
         }
         Err(error) => {

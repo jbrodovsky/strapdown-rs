@@ -1,8 +1,14 @@
-//! The parts of the `strapdown` command-line tool: so far its log format and its importers.
+//! The parts of the `strapdown` command-line tool: its log format, its importers and its replay.
 //!
 //! A log is an [MCAP](https://mcap.dev) file that holds a recording's start states and sensor
 //! events, and the solutions and reports of a replay. See [`log`]. An importer turns a recording
-//! into one. See [`import`].
+//! into one. See [`import`]. A replay runs a log through the estimators that a [`config`] names.
+//! See [`mod@replay`], and [`score`] for how far an estimator is from the fixes that it wasn't given.
 
+pub mod config;
 pub mod import;
 pub mod log;
+mod plot;
+pub mod replay;
+pub mod score;
+mod unfinished;

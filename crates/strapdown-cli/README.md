@@ -1,8 +1,8 @@
 # strapdown-cli
 
 The command-line tool of [strapdown](https://github.com/jbrodovsky/strapdown-rs/tree/v2), in
-development. The binary is `strapdown`, and its only command so far is `import`, of a Sensor Logger
-folder or of a table as v1 replayed it. It can't replay a log yet.
+development. The binary is `strapdown`. It has two commands: `import` turns a recording into a log,
+and `replay` runs a log through any number of estimators.
 
 ## Importing a recording
 
@@ -61,6 +61,76 @@ This reads a recording that was resampled into one CSV file with a fixed spacing
 - A blank cell of the gyroscope or the accelerometer is an error.
 
 The rules in full are in the documentation of `strapdown_cli::import`.
+
+## Replaying a log
+
+```bash
+cargo run --release -p strapdown-cli -- replay examples/replay.toml
+```
+
+This runs a log through the estimators that a config file names, and prints a row for each.
+[`examples/replay.toml`](../../examples/replay.toml) replays the shipped recording with an EKF and a
+UKF, and says how to import it first.
+
+```toml
+[source]
+kind = "recording"
+path = "drive.mcap"
+
+[[estimator]]               # one section for each estimator
+kind = "ekf"
+
+[[estimator]]
+name = "ukf, cautious"
+kind = "ukf"
+gnss_scale = 2.0
+
+[output]
+folder = "drive"
+```
+
+**Paths are relative to the folder in which the command runs**, not to that of the config. An unknown
+key or part is an error, and nothing runs.
+
+| Section | Key | What it is | Default |
+|---|---|---|---|
+| `[source]` | `kind` | `"recording"`, the only one so far | required |
+| | `path` | the log | required |
+| `[[estimator]]` | `kind` | `"ekf"` or `"ukf"` | required |
+| | `name` | what the output calls it; no two may be the same | its kind |
+| | `accel_noise` | accelerometer noise, m/s²/√Hz | 0.05 |
+| | `gyro_noise` | gyroscope noise, rad/s/√Hz | 1e-3 |
+| | `accel_bias_walk` | random walk of the accelerometer bias, m/s²/√s | 1e-3 |
+| | `gyro_bias_walk` | random walk of the gyroscope bias, rad/s/√s | 1e-5 |
+| | `gnss_scale` | factor on the standard deviations that the receiver states, for position and velocity | 1.0 |
+| | `gnss_lever_arm_m` | from the point that is navigated to the antenna, m along the body axes: `[x, y, z]` | `[0, 0, 0]` |
+| `[output]` | `folder` | where the results go; it is made if needed | required |
+| | `solution_interval_s` | least time between two solutions in the log, s; 0 writes one after every IMU sample | 0.1 |
+
+The folder gets two files:
+
+- **`replay.mcap`**, a log with the events that the estimators were given, their solutions and what
+  they did with each measurement. **It contains the positions of the recording**, so treat it like the
+  recording itself. It can be replayed again.
+- **`track.svg`**, a plot of the tracks and the fixes in metres north and east of the first start. It
+  has no latitude or longitude, but it does show the shape of the route.
+
+Both appear only when the whole log has been read without an error. Until then they are called
+`<name>.partial`. A failed replay removes those and leaves older results as they were. A `folder` in
+which `replay.mcap` is the log being replayed is refused.
+
+In the table on the terminal, a fix counts as one measurement of the position and, if it has a
+velocity, one of that. `unused` includes fixes that were still waiting for IMU data when their run
+ended. The NIS per degree of freedom averages 1 if the uncertainty that the filter states is right.
+Each segment of the log starts new estimators from its own start state.
+
+The same replay can be made in code, with `strapdown_cli::config` and `strapdown_cli::replay`, and
+gives the same bits. `strapdown_cli::score` keeps back some of the fixes and measures how far an
+estimator is from them. Those fixes are the same receiver's, so that shows agreement with GNSS, not
+the distance from the truth.
+
+A replay writes more than it reads: a six-hour log of 670 MB gave 1.2 GB with two estimators, in 21 s
+on a desktop computer and with 14 MB of memory.
 
 ## Logs
 
