@@ -11,6 +11,7 @@
 use std::fs;
 use std::num::NonZeroUsize;
 use std::path::Path;
+use std::process;
 
 use rand_chacha::ChaCha12Rng;
 use rand_core::SeedableRng;
@@ -283,16 +284,36 @@ impl SimulatedDrive {
 
 /// Runs each of `contenders` with each of `settings` under both [`SCHEDULES`] on `drives` drives of `seconds`.
 ///
-/// `folder` holds the logs while they are needed.
+/// The logs are in a folder of this process in `folder` while they are needed, so two runs at once do not
+/// disturb each other.
 ///
 /// # Errors
 ///
-/// Returns why a log could not be written.
+/// Returns why a log could not be written or removed.
 pub fn simulate(
     contenders: &[Contender],
     settings: &[Settings],
     (drives, seconds): (u64, u64),
     folder: &Path,
+    threads: NonZeroUsize,
+) -> Result<Vec<Simulated>, String> {
+    let folder = folder.join(format!("simulated-{}", process::id()));
+    let results = simulate_in(&folder, contenders, settings, (drives, seconds), threads);
+    let removed = remove(&folder);
+    results.and_then(|results| removed.map(|()| results))
+}
+
+/// Removes `folder` with everything in it.
+fn remove(folder: &Path) -> Result<(), String> {
+    fs::remove_dir_all(folder).map_err(|error| format!("{}: {error}", folder.display()))
+}
+
+/// Does the work of [`simulate`] with the logs in `folder`.
+fn simulate_in(
+    folder: &Path,
+    contenders: &[Contender],
+    settings: &[Settings],
+    (drives, seconds): (u64, u64),
     threads: NonZeroUsize,
 ) -> Result<Vec<Simulated>, String> {
     let seeds: Vec<u64> = (1..=drives).collect();
@@ -301,7 +322,7 @@ pub fn simulate(
         let folder = folder.join(format!("drive-{seed}"));
         let outcomes = run_drive(contenders, settings, &SimulatedDrive::new(seconds, *seed), &folder);
         // The logs are large, and the next drive needs the space.
-        let removed = fs::remove_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()));
+        let removed = remove(&folder);
         outcomes.and_then(|outcomes| removed.map(|()| outcomes))
     });
     let of_drives = of_drives.into_iter().collect::<Result<Vec<_>, String>>()?;

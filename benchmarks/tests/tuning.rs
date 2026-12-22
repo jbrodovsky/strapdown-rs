@@ -282,6 +282,8 @@ fn a_simulated_drive_is_scored_from_the_truth_and_from_the_fixes() {
     noisier.noise = Noise::Tuned;
     noisier.tunings.iter_mut().for_each(|tuning| tuning.accel_noise *= 5.0);
     let folder = folder("simulated");
+    // What another run keeps beside it is none of its business.
+    fs::write(folder.join("drive-1"), "of another run").unwrap();
     let run = |threads| {
         simulate(
             &contenders,
@@ -296,6 +298,7 @@ fn a_simulated_drive_is_scored_from_the_truth_and_from_the_fixes() {
     for (number, result) in results.iter().enumerate() {
         assert_eq!(result.from_truth.noise, [Noise::Documented, Noise::Tuned][number % 2]);
         assert_eq!(result.from_truth.schedule, result.from_fixes.schedule);
+        assert_eq!(result.from_truth.drives, ["drive 1", "drive 2", "drive 3"]);
         for contender in 0..contenders.len() {
             for (truth, fixes) in result.from_truth.outcomes[contender]
                 .iter()
@@ -331,5 +334,9 @@ fn a_simulated_drive_is_scored_from_the_truth_and_from_the_fixes() {
     let again = run(threads(2)).unwrap();
     let truths = |results: &[Simulated]| format!("{results:?}");
     assert_eq!(truths(&results), truths(&again));
-    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0, "the logs are removed");
+    let left: Vec<_> = fs::read_dir(&folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["drive-1"], "only the logs are removed");
 }

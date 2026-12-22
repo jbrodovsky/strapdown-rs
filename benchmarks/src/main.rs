@@ -50,7 +50,8 @@ struct Arguments {
     /// tuned on, to try out the program.
     #[arg(long)]
     score: bool,
-    /// The page whose tables to write [default: RESULTS.md with --score; without it they are printed].
+    /// The page whose tables to write [default: RESULTS.md beside the manifest of this program with --score;
+    /// without it they are printed].
     #[arg(long, value_name = "FILE", requires = "recordings")]
     page: Option<PathBuf>,
     /// Only print the commands that make the logs from the raw recordings in this folder.
@@ -75,9 +76,12 @@ impl Arguments {
     }
 
     /// The page to write, if any.
-    fn page(&self) -> Option<&Path> {
-        let default = self.score.then(|| Path::new("RESULTS.md"));
-        self.page.as_deref().or(default)
+    fn page(&self) -> Option<PathBuf> {
+        let default = || {
+            self.score
+                .then(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("RESULTS.md"))
+        };
+        self.page.clone().or_else(default)
     }
 
     fn threads(&self) -> NonZeroUsize {
@@ -145,11 +149,18 @@ fn write_results(arguments: &Arguments, folder: &Path) -> Result<(), String> {
     let progress = |what: &str| eprintln!("{:>5.0} s  {what}", began.elapsed().as_secs_f64());
     let threads = arguments.threads();
     // A page that can't be written is better found now than after everything has run.
-    let old_page = arguments.page().map(read_page).transpose()?;
+    let path = arguments.page();
+    let old_page = path.as_deref().map(read_page).transpose()?;
     page::insert(old_page.as_ref().and_then(Option::as_deref), "")?;
 
     let split = Split::new()?;
     let logs = Logs::new(split.clone(), folder.to_owned(), arguments.score);
+    // The same goes for a log that is missing.
+    let to_score = if arguments.score {
+        logs.of(Use::Score)?
+    } else {
+        Vec::new()
+    };
     progress("counting the fixes of the recordings to tune on");
     let to_tune_on = tuning_drives(&logs)?;
     let mut searches = Vec::new();
@@ -170,8 +181,9 @@ fn write_results(arguments: &Arguments, folder: &Path) -> Result<(), String> {
     ];
     let (compared_on, to_compare_on) = if arguments.score {
         progress("counting the fixes of the recordings to score");
-        let to_score = logs.of(Use::Score)?.into_iter();
-        let drives = to_score.map(|(recording, log)| Drive::new(&recording.name, log));
+        let drives = to_score
+            .into_iter()
+            .map(|(recording, log)| Drive::new(&recording.name, log));
         (Use::Score, drives.collect::<Result<_, String>>()?)
     } else {
         (Use::Tune, to_tune_on.clone())
@@ -179,8 +191,8 @@ fn write_results(arguments: &Arguments, folder: &Path) -> Result<(), String> {
     progress(&format!("comparing on {} recordings", to_compare_on.len()));
     let fields = compare(&CONTENDERS, &settings, &to_compare_on, threads)?;
     progress(&format!("comparing on {DRIVES} simulated drives"));
-    let simulated = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/simulated");
-    let simulated = simulate(&CONTENDERS, &settings, (DRIVES, SECONDS), &simulated, threads)?;
+    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+    let simulated = simulate(&CONTENDERS, &settings, (DRIVES, SECONDS), &target, threads)?;
 
     let counted = to_tune_on.iter().chain(&to_compare_on);
     let withheld: Vec<(String, [usize; 2])> = counted.map(|drive| (drive.name.clone(), drive.withheld)).collect();
@@ -194,9 +206,9 @@ fn write_results(arguments: &Arguments, folder: &Path) -> Result<(), String> {
         simulated: &simulated,
     };
     let tables = results.tables();
-    if let (Some(path), Some(old_page)) = (arguments.page(), old_page) {
+    if let (Some(path), Some(old_page)) = (path, old_page) {
         let page = page::insert(old_page.as_deref(), &tables)?;
-        if let Err(error) = fs::write(path, page) {
+        if let Err(error) = fs::write(&path, page) {
             // The run was long, so nothing of it should be lost.
             println!("{tables}");
             return Err(format!("{}: {error}", path.display()));
@@ -248,6 +260,20 @@ mod tests {
     use strapdown_cli::score::ErrorSummary;
 
     use super::*;
+
+    #[test]
+    fn the_page_is_beside_the_manifest_unless_another_is_named() {
+        let page = |options: &[&str]| {
+            let program = ["program", "--recordings", "logs"];
+            let arguments = Arguments::parse_from(program.iter().chain(options));
+            arguments.page()
+        };
+        let beside_the_manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("RESULTS.md");
+        assert!(beside_the_manifest.is_absolute());
+        assert_eq!(page(&["--score"]), Some(beside_the_manifest));
+        assert_eq!(page(&[]), None);
+        assert_eq!(page(&["--score", "--page", "mine.md"]), Some(PathBuf::from("mine.md")));
+    }
 
     fn score_of(errors: Vec<f64>, solutions: usize) -> Score {
         Score {
