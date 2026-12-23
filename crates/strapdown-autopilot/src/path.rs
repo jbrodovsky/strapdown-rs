@@ -110,6 +110,11 @@ impl PathPoint {
     fn is_finite(&self) -> bool {
         self.north.is_finite() && self.east.is_finite() && self.height.is_finite()
     }
+
+    /// Whether `other` is so close over the ground that no line can be followed from one to the other.
+    pub(crate) fn is_beside(&self, other: &Self) -> bool {
+        (other.ground() - self.ground()).norm() < SHORTEST_LINE
+    }
 }
 
 /// Which way an orbit is flown.
@@ -199,9 +204,7 @@ impl Leg {
         let reason = match self {
             _ if speed <= 0.0 => "the speed is not positive",
             _ if max_course_rate <= 0.0 => "the vehicle can't turn at this speed",
-            Self::Line { from, to } if (to.ground() - from.ground()).norm() < SHORTEST_LINE => {
-                "the leg is shorter than 1 m over the ground"
-            }
+            Self::Line { from, to } if from.is_beside(to) => "the leg is shorter than 1 m over the ground",
             Self::Orbit { radius, .. } if radius.get::<length::meter>() <= 0.0 => {
                 "the radius of the orbit is not positive"
             }
