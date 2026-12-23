@@ -1,0 +1,116 @@
+site_name: strapdown
+site_description: Inertial navigation and autopilots in Rust, written the way the math is written.
+site_url: https://jbrodovsky.github.io/strapdown-rs/
+repo_url: https://github.com/jbrodovsky/strapdown-rs
+repo_name: jbrodovsky/strapdown-rs
+edit_uri: edit/v2/docs/
+exclude_docs: |
+  requirements.txt
+  superpowers/
+
+copyright: >-
+  strapdown is built on three no_std GNC crates that share its conventions:
+  <a href="https://jbrodovsky.github.io/estimate/">estimate</a>, <a href="https://jbrodovsky.github.io/regulate/">regulate</a> and <a href="https://jbrodovsky.github.io/orientate/">orientate</a>. MIT or Apache-2.0.
+
+# A link to a heading that isn't there fails the build, too.
+validation:
+  links:
+    anchors: warn
+
+theme:
+  name: material
+  logo: assets/brand/logo.svg
+  favicon: assets/brand/logo.svg
+  icon:
+    repo: fontawesome/brands/github
+  font:
+    text: IBM Plex Sans
+    code: IBM Plex Mono
+  features:
+    - navigation.sections
+    - navigation.indexes
+    - navigation.footer
+    - content.code.copy
+    - search.highlight
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.superfences
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  # Pulls compiled code into pages: `--8<-- "path:section"` (sections marked in the source).
+  - pymdownx.snippets:
+      base_path: ["."]
+      check_paths: true
+      dedent_subsections: true
+  - pymdownx.tabbed:
+      alternate_style: true
+  # Equations: $...$ inline, $$...$$ display, rendered by KaTeX.
+  - pymdownx.arithmatex:
+      generic: true
+
+extra_javascript:
+  - javascripts/katex.js
+  - https://unpkg.com/katex@0/dist/katex.min.js
+  - https://unpkg.com/katex@0/dist/contrib/auto-render.min.js
+
+extra_css:
+  - https://unpkg.com/katex@0/dist/katex.min.css
+  - stylesheets/brand.css
+  - stylesheets/layout.css
+
+nav:
+  - Home: index.md
+  - Getting started: getting-started.md
+  - Concepts:
+      - How the parts fit: concepts/parts.md
+      - Frames and units: concepts/frames-and-units.md
+      - Time and sensor events: concepts/time-and-events.md
+  - Navigation:
+      - navigation/index.md
+      - IMU increments: navigation/increments.md
+      - Mechanization: navigation/mechanization.md
+      - The error state and the filter: navigation/filter.md
+      - GNSS outages: navigation/outages.md
+      - Gates and wrong fixes: navigation/gates.md
+      - Barometer and magnetometer: navigation/barometer-magnetometer.md
+      - Alignment at rest: navigation/alignment.md
+  - Flight:
+      - flight/index.md
+      - Path following: flight/paths.md
+      - Multirotor: flight/multirotor.md
+      - Fixed-wing: flight/fixed-wing.md
+      - Missions and failsafes: flight/missions.md
+  - The simulator: simulator.md
+  - The command-line tool:
+      - tool/index.md
+      - Fly: tool/fly.md
+      - Plan: tool/plan.md
+      - Import and replay: tool/replay.md
+  - Making it yours:
+      - Parts of your own: extending/parts.md
+      - Firmware and messages: extending/firmware.md
+  - Comparison: comparison.md
+  - Design decisions: design.md

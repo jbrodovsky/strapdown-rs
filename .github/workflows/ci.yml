@@ -74,6 +74,15 @@ jobs:
       - run: rustup show
       - run: cargo doc --workspace --no-deps
 
+  user-guide:
+    name: User guide
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      # setup-uv publishes no floating major tag, so it is pinned exactly.
+      - uses: astral-sh/setup-uv@v10.4.0
+      - run: uvx --with-requirements docs/requirements.txt mkdocs build --strict
+
   embedded:
     name: Build for thumbv7em-none-eabihf
     runs-on: ubuntu-latest

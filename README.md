@@ -50,6 +50,9 @@ is a trait to implement, and takes between 10 and 60 lines:
 [here is an example of each](crates/strapdown-autopilot/README.md#parts-of-your-own).
 [`strapdown-cli`](crates/strapdown-cli/README.md#flying-in-the-simulator) explains the config and the results.
 
+The user guide in [`docs/`](docs/index.md) explains the theory and each part, with examples. It goes online when v2
+does. Until then, `uvx --with-requirements docs/requirements.txt mkdocs serve` shows it on your computer.
+
 ## Which crate does what
 
 | Crate | What it does | `no_std` |

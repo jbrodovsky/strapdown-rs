@@ -1,0 +1,36 @@
+# Navigation
+
+An IMU measures 100 times a second or more, never loses its signal, and drifts. A GNSS receiver is off by metres and can
+lose its signal, but doesn't drift. An inertial navigation system joins them: the IMU carries the state from one fix to
+the next, and each fix takes away the drift.
+
+`Ins` is that system. With each event, one of two things happens:
+
+```text
+IMU sample ---> correct the increment ---> mechanize ---> predict the uncertainty
+other sample -> what should it have been? -> gate -> correct the state and its biases
+```
+
+| Page | What it explains | Types |
+|---|---|---|
+| [IMU increments](increments.md) | what a vehicle does during one sample | `ImuIncrement`, `Motion` |
+| [Mechanization](mechanization.md) | from one state to the next, and how errors grow | `NavState`, `mechanize`, `gravity` |
+| [The error state and the filter](filter.md) | how uncertain the state is, and what a fix does to it | `Ins`, `InsNoise`, `Ekf`, `Ukf` |
+| [GNSS outages](outages.md) | what is left without fixes | `NavSolution` |
+| [Gates and wrong fixes](gates.md) | what happens to a measurement that can't be right | `GateConfig`, `MeasurementReport` |
+| [Barometer and magnetometer](barometer-magnetometer.md) | two sensors with a bias of their own | `NavState16`, `NavState19` |
+| [Alignment at rest](alignment.md) | where the navigation starts | `Alignment`, `Standstill` |
+
+## Which state to choose
+
+| State | Holds | For |
+|---|---|---|
+| `NavState15` | position, velocity, attitude, the biases of the accelerometers and gyroscopes | GNSS and IMU only |
+| `NavState16` | and the bias of a barometer | a steadier height |
+| `NavState19` | and the biases of a magnetometer along its three axes | a vehicle that hovers or stands |
+
+## Can the solution be trusted?
+
+An estimator always gives a solution, however wrong it is. A `NavHealth` takes in the solutions and the reports, and says
+for the position, the height, the velocity, the tilt and the heading whether each can be trusted, and if not, why. Wait
+until a doubt has lasted for some seconds before you act on it, because a good fix is rejected by chance now and then.

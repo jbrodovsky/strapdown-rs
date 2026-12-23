@@ -1,0 +1,74 @@
+# Alignment at rest
+
+## Theory
+
+A filter needs a start. A vehicle that stands still shows much of it: the accelerometers measure gravity, and so the
+tilt. The gyroscopes measure their own bias. The fixes average to the position.
+
+**What it doesn't show is the heading.** The Earth's rate of 15° an hour is hidden in the bias of a small gyroscope, and a fix
+shows a heading only when the vehicle accelerates. Without a magnetometer, somebody has to say where the nose points.
+
+A filter should then stay unsure of the heading. It doesn't: noise in the fixes looks to it like small motions, and it takes a bit of heading
+from each of them. This is a known fault of filters that take their own estimate for the truth when they work out what a fix can show. An EKF and a UKF
+both have it.
+
+## In strapdown
+
+Don't run a filter while the vehicle stands. An `Alignment` takes its place. It averages what the sensors measured in the last
+10 s, and makes a `StartState` of it:
+
+| Part | From |
+|---|---|
+| Tilt | the mean specific force |
+| Heading | the magnetometer, or a `StatedHeading` |
+| Position, and the bias of the barometer | the mean of the fixes |
+| Velocity | zero, to within 0.1 m/s |
+| Bias of the gyroscopes | the mean rate, less that of the Earth |
+
+It gets the same events as an `Ins`, and gives a start whenever you ask:
+
+```rust
+--8<-- "crates/strapdown-examples/examples/at_rest.rs:feed"
+```
+
+```rust
+--8<-- "crates/strapdown-examples/examples/at_rest.rs:start"
+```
+
+As long as something is missing, `start` returns a `NotAligned` that says all of it, such as a sensor that was silent, a vehicle that moved or
+a fix that is far from the others. **It needs a fix at least every 5 s**, and 5 to 6 s of each sensor.
+
+## Example
+
+```bash
+cargo run --release -p strapdown-examples --example at_rest
+```
+
+40 vehicles without a magnetometer stand for two minutes. Their start is 50° off in heading, and says so. Each has a filter
+that runs from the start, and an alignment:
+
+```rust
+--8<-- "crates/strapdown-examples/examples/at_rest.rs:alignment"
+```
+
+```text
+40 vehicles after 2 minutes at rest (RMS, in degrees):
+                           off  stated
+filter, heading           73.4    10.2
+alignment, heading        50.0    50.0
+alignment, tilt           0.19    0.18
+```
+
+![What the filter states falls from 50 to 10 degrees, while its heading gets worse, from 50 to 73 degrees](../figures/at_rest.svg)
+
+The alignment doesn't know the heading either. But it says so, and the filter that starts from it can still find the
+heading when the vehicle sets off.
+
+## What it can't see
+
+A slow turn about the vertical looks like a bias of the gyroscope. With a stated heading, no such turn is found at
+all. The documentation of the `align` module has the numbers, from thousands of simulated vehicles.
+
+## Next
+
+- [Flight](../flight/index.md): the autopilot aligns itself like this before it arms.
