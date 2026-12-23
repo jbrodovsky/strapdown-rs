@@ -156,7 +156,7 @@ fn source_kind(text: &str) -> Option<String> {
 ///     ..EstimatorConfig::new(EstimatorKind::Ukf)
 /// };
 /// let config = ReplayConfig {
-///     source: Source::Recording { path: PathBuf::from("target/test_data.mcap"), date: None },
+///     source: Source::Recording { path: PathBuf::from("target/test_data.mcap"), date: None, align: false },
 ///     estimator: vec![EstimatorConfig::new(EstimatorKind::Ekf), cautious],
 ///     output: Output::new(PathBuf::from("target/replay")),
 /// };
@@ -226,6 +226,19 @@ pub enum Source {
         /// field](crate::magnetic_field), which changes from year to year.
         #[serde(default)]
         date: Option<Date>,
+        /// Whether to find the start of each run while the vehicle is at rest, instead of taking the one that the log
+        /// has. It is meant for a run that begins at rest, where a filter [grows sure of a heading that nothing
+        /// measures](strapdown::Ins#standing-still).
+        ///
+        /// An [`Alignment`](strapdown::Alignment) takes in the events until the vehicle moves, and the estimators start
+        /// 3 s before that. It uses the noise, the lever arm and the scale of the first estimator, and the deviations of
+        /// the biases that the log's start states. The heading is from the magnetometer if that estimator uses one, and
+        /// otherwise that of the log's start, with its deviation.
+        ///
+        /// A run that doesn't begin at rest, or not for long enough, keeps the log's start.
+        /// [`Summary::aligned`](crate::replay::Summary::aligned) counts the others.
+        #[serde(default)]
+        align: bool,
     },
 }
 
