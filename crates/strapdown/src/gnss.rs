@@ -23,6 +23,20 @@ use crate::{Body, Ecef, Geodetic, NavError, NavState, Vec3, earth_rate};
 ///
 /// Its covariances must be symmetric, within rounding, and positive definite. An
 /// [`Ins`](crate::Ins) refuses a fix with any other.
+///
+/// A covariance that was calculated in `f32` can be further from symmetric than rounding in `f64`
+/// allows. Average it with its transpose first.
+///
+/// # Examples
+///
+/// ```
+/// use strapdown::nalgebra::Matrix3;
+///
+/// // From a receiver that calculates in `f32`, whose two halves differ a little.
+/// let reported = Matrix3::<f32>::new(4.0, 1.000_01, 0.0, 1.0, 4.0, 0.0, 0.0, 0.0, 9.0).cast::<f64>();
+/// let matrix = (reported + reported.transpose()) / 2.0;
+/// assert!(matrix == matrix.transpose());
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GnssFix {
     /// The antenna's position, in metres.
