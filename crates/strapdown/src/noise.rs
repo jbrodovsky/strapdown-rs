@@ -1,4 +1,4 @@
-//! How noisy an inertial sensor is, in the units of its datasheet.
+//! How noisy an inertial sensor is, and how fast the bias of a sensor changes, in the units of a datasheet.
 //!
 //! The integral of white noise, and a random walk, grow with the root of time, so their units hold the root
 //! of a hertz, a second or an hour. `uom` can't express that. Each has a type of its own instead, whose
@@ -14,6 +14,8 @@
 //! | [`AccelBiasWalk`] | acceleration random walk | m/s^2 per root second | [`per_root_second`](AccelBiasWalk::per_root_second) |
 //! | [`GyroBiasWalk`] | rate random walk | deg/s per root second | [`per_root_second`](GyroBiasWalk::per_root_second) |
 //! | | rate random walk | deg/h per root hour | [`per_root_hour`](GyroBiasWalk::per_root_hour) |
+//! | [`BaroBiasWalk`] | none (the weather) | m per root hour | [`per_root_hour`](BaroBiasWalk::per_root_hour) |
+//! | [`MagBiasWalk`] | none (the vehicle) | uT per root hour | [`per_root_hour`](MagBiasWalk::per_root_hour) |
 //!
 //! `uom` has no ug, mg or degree per hour. [`units`](crate::units) has them: `micro_standard_gravity`,
 //! `milli_standard_gravity` and `degree_per_hour`.
@@ -41,7 +43,9 @@
 
 use core::ops::Mul;
 
-use crate::quantity::{AngularRate, LinearAcceleration, LinearVelocity, RotationVector, UnitOf};
+use crate::quantity::{
+    AngularRate, LinearAcceleration, LinearVelocity, MagneticField, Position, RotationVector, UnitOf,
+};
 
 /// The root of a hertz in SI units.
 const ROOT_HERTZ: f64 = 1.0;
@@ -212,13 +216,66 @@ densities! {
         /// `number` of the rate `U` per root hour, which is divided by 60 to be per root second.
         per_root_hour: AngularRate / ROOT_HOUR,
     }
+
+    /// The random walk of a barometer's bias, as a height. The SI unit is m per root second.
+    ///
+    /// After `t` seconds, the bias has changed by a standard deviation of this number times the root of `t`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use strapdown::BaroBiasWalk;
+    /// use strapdown::uom::si::length;
+    ///
+    /// // As much as the weather may do.
+    /// let per_hour = BaroBiasWalk::per_root_hour::<length::meter>(6.0);
+    /// assert_eq!(per_hour, BaroBiasWalk::per_root_second::<length::centimeter>(10.0));
+    /// ```
+    BaroBiasWalk {
+        /// `number` of the length `U` per root second.
+        per_root_second: Position / ROOT_SECOND,
+        /// `number` of the length `U` per root hour, which is divided by 60 to be per root second.
+        per_root_hour: Position / ROOT_HOUR,
+    }
+
+    /// The random walk of a magnetometer's bias. The SI unit is T per root second.
+    ///
+    /// After `t` seconds, the bias has changed by a standard deviation of this number times the root of `t`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use strapdown::MagBiasWalk;
+    /// use strapdown::uom::si::magnetic_flux_density;
+    ///
+    /// let per_hour = MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(6.0);
+    /// assert!((per_hour.si() - 1e-7).abs() < 1e-20);
+    /// // Nothing on board changes its field.
+    /// let constant = MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.0);
+    /// assert_eq!(constant.si(), 0.0);
+    /// ```
+    ///
+    /// A length per root hour is the walk of a barometer's bias:
+    ///
+    /// ```compile_fail,E0277
+    /// use strapdown::MagBiasWalk;
+    /// use strapdown::uom::si::length;
+    ///
+    /// let walk = MagBiasWalk::per_root_hour::<length::meter>(6.0);
+    /// ```
+    MagBiasWalk {
+        /// `number` of the flux density `U` per root second.
+        per_root_second: MagneticField / ROOT_SECOND,
+        /// `number` of the flux density `U` per root hour, which is divided by 60 to be per root second.
+        per_root_hour: MagneticField / ROOT_HOUR,
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use uom::si::{acceleration, angle, angular_velocity, velocity};
+    use uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, velocity};
 
-    use super::{AccelBiasWalk, AccelNoise, GyroBiasWalk, GyroNoise};
+    use super::{AccelBiasWalk, AccelNoise, BaroBiasWalk, GyroBiasWalk, GyroNoise, MagBiasWalk};
 
     /// Asserts that two numbers have the same bits.
     fn assert_same(found: f64, expected: f64) {
@@ -251,6 +308,14 @@ mod tests {
         assert_same(gyro.si(), 0.001_f64.to_radians());
         let gyro = GyroBiasWalk::per_root_hour::<angular_velocity::degree_per_second>(0.3);
         assert_same(gyro.si(), 0.3_f64.to_radians() / 60.0);
+        let baro = BaroBiasWalk::per_root_second::<length::meter>(0.1);
+        assert_same(baro.si(), 0.1);
+        let baro = BaroBiasWalk::per_root_hour::<length::meter>(6.0);
+        assert_same(baro.si(), 0.1);
+        let mag = MagBiasWalk::per_root_second::<magnetic_flux_density::tesla>(3e-8);
+        assert_same(mag.si(), 3e-8);
+        let mag = MagBiasWalk::per_root_hour::<magnetic_flux_density::tesla>(6e-6);
+        assert_same(mag.si(), 6e-6 / 60.0);
     }
 
     #[test]

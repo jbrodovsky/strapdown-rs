@@ -36,8 +36,8 @@ use serde::{Deserialize, Deserializer};
 use strapdown::uom::si::f64::Time;
 use strapdown::uom::si::{acceleration, angular_velocity, length, time};
 use strapdown::{
-    AccelBiasWalk, AccelNoise, Body, GateConfig, GyroBiasWalk, GyroNoise, InsConfig, InsNoise, Micros, NavError,
-    Position, Vec3,
+    AccelBiasWalk, AccelNoise, BaroBiasWalk, Body, GateConfig, GyroBiasWalk, GyroNoise, InsConfig, InsNoise,
+    MagBiasWalk, Micros, NavError, Position, Vec3,
 };
 
 use crate::files::io_error;
@@ -357,7 +357,7 @@ impl EstimatorConfig {
     ///
     /// Returns [`NavError::Invalid`] or [`NavError::NonFinite`], which name the setting, if one of the
     /// estimator's cannot be used.
-    pub fn ins_config(&self) -> Result<InsConfig<0>, NavError> {
+    pub fn ins_config(&self) -> Result<InsConfig, NavError> {
         self.check()?;
         let default_gate = GateConfig::default();
         let gate = GateConfig {
@@ -384,7 +384,9 @@ impl EstimatorConfig {
                 gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(
                     self.gyro_bias_walk_rad_s_per_sqrt_s,
                 ),
-                extra: [],
+                // The filters of a replay have no states for these.
+                baro_bias: BaroBiasWalk::from_si(0.0),
+                mag_bias: MagBiasWalk::from_si(0.0),
             })
         })
     }

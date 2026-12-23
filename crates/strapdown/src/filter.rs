@@ -4,14 +4,14 @@ use estimate::filter::{InflateObserved, Predict, Update};
 use estimate::gaussian::GaussianReport;
 use nalgebra::{Const, RealField};
 
-use crate::{Coast, GroundVelocityModel, InsNoise, PositionModel, VelocityModel};
+use crate::{BaroModel, Coast, GroundVelocityModel, InsNoise, MagModel, PositionModel, VelocityModel};
 
 /// A filter that [`Ins`](crate::Ins) can run.
 ///
 /// These are the `estimate` filters whose state is a [`NavState`](crate::NavState), whose belief
 /// is a [`Gaussian`](estimate::gaussian::Gaussian), and which accept the process models
-/// [`InsNoise`] and [`Coast`] and the measurement models [`PositionModel`], [`VelocityModel`] and
-/// [`GroundVelocityModel`]. Every such filter has this trait, and nothing else can.
+/// [`InsNoise`] and [`Coast`] and the measurement models [`PositionModel`], [`VelocityModel`],
+/// [`GroundVelocityModel`], [`BaroModel`] and [`MagModel`]. Every such filter has this trait, and nothing else can.
 ///
 /// Two things are there for the gate that an INS puts before each measurement:
 ///
@@ -20,28 +20,36 @@ use crate::{Coast, GroundVelocityModel, InsNoise, PositionModel, VelocityModel};
 /// - [`InflateObserved`]: after a rejection, the filter grows less sure of what was measured.
 pub trait InsFilter<T: RealField + Copy, const E: usize, const N: usize>:
     sealed::GaussianBelief<T, E, N>
-    + Predict<InsNoise<E>>
+    + Predict<InsNoise>
     + Predict<Coast>
     + Update<PositionModel<T>, Report = GaussianReport<T, Const<3>>>
     + Update<VelocityModel<T>, Report = GaussianReport<T, Const<3>>>
     + Update<GroundVelocityModel<T>, Report = GaussianReport<T, Const<2>>>
+    + Update<BaroModel<T>, Report = GaussianReport<T, Const<1>>>
+    + Update<MagModel<T>, Report = GaussianReport<T, Const<1>>>
     + InflateObserved<PositionModel<T>>
     + InflateObserved<VelocityModel<T>>
     + InflateObserved<GroundVelocityModel<T>>
+    + InflateObserved<BaroModel<T>>
+    + InflateObserved<MagModel<T>>
     + Clone
 {
 }
 
 impl<F, T: RealField + Copy, const E: usize, const N: usize> InsFilter<T, E, N> for F where
     F: sealed::GaussianBelief<T, E, N>
-        + Predict<InsNoise<E>>
+        + Predict<InsNoise>
         + Predict<Coast>
         + Update<PositionModel<T>, Report = GaussianReport<T, Const<3>>>
         + Update<VelocityModel<T>, Report = GaussianReport<T, Const<3>>>
         + Update<GroundVelocityModel<T>, Report = GaussianReport<T, Const<2>>>
+        + Update<BaroModel<T>, Report = GaussianReport<T, Const<1>>>
+        + Update<MagModel<T>, Report = GaussianReport<T, Const<1>>>
         + InflateObserved<PositionModel<T>>
         + InflateObserved<VelocityModel<T>>
         + InflateObserved<GroundVelocityModel<T>>
+        + InflateObserved<BaroModel<T>>
+        + InflateObserved<MagModel<T>>
         + Clone
 {
 }
@@ -85,7 +93,7 @@ mod tests {
     use estimate::gaussian::{Ekf, Ukf};
 
     use super::InsFilter;
-    use crate::{NavState15, NavState16};
+    use crate::{NavState15, NavState16, NavState19};
 
     /// This compiles only if they do.
     #[test]
@@ -97,5 +105,7 @@ mod tests {
         check::<Ukf<NavState15<f32>>, f32, 0, 15>();
         check::<Ekf<NavState16<f32>>, f32, 1, 16>();
         check::<Ukf<NavState16<f64>>, f64, 1, 16>();
+        check::<Ekf<NavState19<f64>>, f64, 4, 19>();
+        check::<Ukf<NavState19<f32>>, f32, 4, 19>();
     }
 }

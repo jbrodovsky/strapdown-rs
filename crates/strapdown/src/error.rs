@@ -77,6 +77,15 @@ pub(crate) fn check_zero_or_more(number: f64, what: &'static str) -> Result<(), 
     Ok(())
 }
 
+/// Checks that `number` is finite and more than zero. An error calls it `what`.
+pub(crate) fn check_more_than_zero(number: f64, what: &'static str) -> Result<(), NavError> {
+    check_zero_or_more(number, what)?;
+    if number <= 0.0 {
+        return Err(NavError::Invalid { what });
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::NavError;

@@ -49,7 +49,7 @@ use named::check_names;
 /// # Examples
 ///
 /// ```
-/// use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
+/// use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
 /// use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 /// use strapdown::{
 ///     Body, Estimator, Geodetic, LatitudeLongitude, Micros, Ned, Rot, StartSigmas, StartState, Vec3,
@@ -77,6 +77,8 @@ use named::check_names;
 ///         heading: Angle::new::<angle::degree>(3.0),
 ///         accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
 ///         gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
+///         baro_bias: Length::default(),
+///         mag_bias: MagneticFluxDensity::default(),
 ///     },
 /// };
 /// let ins = AnyIns::new(&EstimatorConfig::new(EstimatorKind::Ukf), &start)?;
@@ -108,7 +110,7 @@ impl AnyIns {
     pub fn new(config: &EstimatorConfig, start: &StartState) -> Result<Self, NavError> {
         let ins_config = config.ins_config()?;
         let mean: NavState15<f64> = start.mean();
-        let covariance = Dense::new(start.covariance([])?)?;
+        let covariance = Dense::new(start.covariance()?)?;
         let ins = match config.kind {
             EstimatorKind::Ekf => {
                 let filter = Ekf::new(mean, covariance)?.with_covariance_reset(true);
@@ -163,7 +165,9 @@ fn with_scaled_fix(event: &SensorEvent, scale: f64) -> SensorEvent {
 
 /// How one estimator did over a whole log.
 ///
-/// A fix is one measurement of the position and, if it has a velocity, one of that.
+/// A fix is one measurement of the position and, if it has a velocity, one of that. **Only those are counted.** A
+/// barometer or a magnetometer measures so often that the fixes would be lost among its samples. The log has the
+/// reports on them.
 ///
 /// Both NIS here are **per degree of freedom**, unlike the one of a [`MeasurementReport`].
 #[derive(Clone, Debug, PartialEq)]
@@ -258,7 +262,7 @@ impl NisTotal {
     }
 }
 
-/// What has become of the measurements that one estimator was given, over all runs so far.
+/// What has become of the fixes that one estimator was given, over all runs so far.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Tally {
     segments: usize,
@@ -273,7 +277,7 @@ pub(crate) struct Tally {
 }
 
 impl Tally {
-    /// Counts the measurements in `event`, which the estimator is about to get.
+    /// Counts the parts of the fix in `event`, if it has one, which the estimator is about to get.
     const fn give(&mut self, event: &SensorEvent) {
         if let SensorSample::Gnss(fix) = &event.sample {
             let measurements = match fix.velocity {
@@ -284,7 +288,13 @@ impl Tally {
         }
     }
 
+    /// Counts the part of a fix that `report` is about. Nothing else is counted.
     fn add(&mut self, report: &MeasurementReport) {
+        match report.kind {
+            MeasurementKind::GnssPosition => self.position.add(report),
+            MeasurementKind::GnssVelocity => self.velocity.add(report),
+            _ => return,
+        }
         self.waiting = self.waiting.saturating_sub(1);
         let count = match report.outcome {
             Outcome::Accepted => &mut self.accepted,
@@ -293,12 +303,6 @@ impl Tally {
             Outcome::Unused => &mut self.unused,
         };
         *count = count.saturating_add(1);
-        match report.kind {
-            MeasurementKind::GnssPosition => self.position.add(report),
-            MeasurementKind::GnssVelocity => self.velocity.add(report),
-            // Counted above. The summary has no NIS of another kind.
-            _ => {}
-        }
     }
 
     /// Ends the present run: what is still waiting will never be fused.
@@ -465,7 +469,7 @@ pub fn run(config: &ReplayConfig) -> Result<Vec<Summary>, ReplayError> {
 /// let settings = EstimatorConfig::new(EstimatorKind::Ekf);
 /// let without_reset = NamedEstimator::new("ekf, no reset", |start: &StartState| {
 ///     let mean: NavState15<f64> = start.mean();
-///     let filter = Ekf::new(mean, Dense::new(start.covariance([])?)?)?;
+///     let filter = Ekf::new(mean, Dense::new(start.covariance()?)?)?;
 ///     Ok(Box::new(Ins::new(filter, start.time, settings.ins_config()?)?))
 /// });
 /// let output = Output::new(PathBuf::from("drive"));
@@ -675,6 +679,31 @@ mod tests {
             });
         }
         (tally.accepted, tally.forced, tally.rejected, tally.unused)
+    }
+
+    /// There can be a hundred of them for each fix, and nobody would find the fixes among them.
+    #[test]
+    fn only_the_parts_of_fixes_are_counted() {
+        let mut tally = Tally {
+            waiting: 1,
+            ..Tally::default()
+        };
+        for kind in [MeasurementKind::BaroHeight, MeasurementKind::MagHeading] {
+            for outcome in [Outcome::Accepted, Outcome::Forced, Outcome::Rejected, Outcome::Unused] {
+                tally.add(&MeasurementReport {
+                    measured_at: Micros(0),
+                    kind,
+                    nis: Some(1.0),
+                    degrees_of_freedom: 1,
+                    outcome,
+                });
+            }
+        }
+        // The part of a fix that is still waiting is not taken for one of them.
+        tally.end_run();
+        let summary = tally.summary("ekf");
+        let counts = (summary.accepted, summary.forced, summary.rejected, summary.unused);
+        assert_eq!(counts, (0, 0, 0, 1));
     }
 
     #[test]

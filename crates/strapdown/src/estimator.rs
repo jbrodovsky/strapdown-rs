@@ -12,7 +12,8 @@ pub trait Estimator {
     /// Takes in one event. Events are handled in the order in which they are given.
     ///
     /// `report` is called once for each measurement when the estimator has finished with it. That
-    /// can be during the call for a later event.
+    /// can be during the call for a later event. A sample that no [`MeasurementKind`] stands for gets no
+    /// report.
     ///
     /// # Errors
     ///
@@ -43,7 +44,7 @@ pub struct MeasurementReport {
     pub outcome: Outcome,
 }
 
-/// The kinds of measurement that a filter fuses.
+/// The kinds of measurement that a filter can fuse.
 ///
 /// The enum is `#[non_exhaustive]`: later versions may add kinds without a breaking change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +54,10 @@ pub enum MeasurementKind {
     GnssPosition,
     /// The velocity of a GNSS fix.
     GnssVelocity,
+    /// The height that a barometer's pressure gives.
+    BaroHeight,
+    /// The turn about the vertical that a magnetometer shows.
+    MagHeading,
 }
 
 /// What an [`Estimator`] did with a measurement.
@@ -60,12 +65,13 @@ pub enum MeasurementKind {
 pub enum Outcome {
     /// It was fused.
     Accepted,
-    /// It was fused although it looked wrong, because too many before it had been rejected.
+    /// It was fused although it looked wrong, because too many before it had been rejected. This only happens to the
+    /// position and velocity of a fix.
     Forced,
     /// It was not fused, because it looked wrong.
     Rejected,
-    /// It was not fused for another reason: it came too late, too many others were waiting, or the
-    /// filter failed on it.
+    /// It was not fused for another reason: it came too late, too many others were waiting, the filter
+    /// failed on it, or the estimator can't use its kind.
     Unused,
 }
 
@@ -90,5 +96,11 @@ pub struct NavSolution {
     pub velocity_covariance: Covariance<Ned, LinearVelocity>,
     /// The covariance of the attitude error about the north, east and down axes: tilt about the first
     /// two and heading about the third.
+    ///
+    /// **The heading can be wrong by far more than this says while the vehicle hovers or stands still.** With a
+    /// magnetometer, that is so if the field on board changes: in simulated hovers with an [`Ins`](crate::Ins),
+    /// 5 uT that were added left the heading 13 degrees off, and this stated 1.75. No sample was rejected, so the
+    /// [`MeasurementReport`]s don't show it either. Don't let a failsafe rely on this alone. Without a magnetometer,
+    /// see [what `Ins` says about standing still](crate::Ins#standing-still).
     pub attitude_covariance: Covariance<Ned, RotationVector>,
 }
