@@ -4,11 +4,13 @@
 //! and the centrifugal acceleration of the turning frame.
 
 use core::f64::consts::FRAC_PI_2;
+use core::fmt;
 
 use nalgebra::{Matrix3, UnitQuaternion, Vector3};
 use uom::si::f64::{Angle, Length};
 use uom::si::{angle, length};
 
+use crate::frames::{Shown, in_degrees};
 use crate::{AngularRate, Ecef, LinearAcceleration, NavError, Ned, Position, Rot, Vec3};
 
 /// WGS84 semi-major axis, in metres.
@@ -46,12 +48,21 @@ const CENTRE_EXCLUSION_RADIUS: f64 = 50_000.0;
 ///     longitude: Angle::new::<angle::degree>(-75.0),
 /// };
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct LatitudeLongitude {
     /// The geodetic latitude, positive north.
     pub latitude: Angle,
     /// The longitude, positive east. It may be any finite angle: 190 degrees east is 170 degrees west.
     pub longitude: Angle,
+}
+
+impl fmt::Debug for LatitudeLongitude {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LatitudeLongitude")
+            .field("latitude", &in_degrees(self.latitude))
+            .field("longitude", &in_degrees(self.longitude))
+            .finish()
+    }
 }
 
 /// A position given by WGS84 latitude, longitude and height.
@@ -74,11 +85,21 @@ pub struct LatitudeLongitude {
 /// assert!((back.height() - position.height()).get::<length::meter>().abs() < 1e-8);
 /// # Ok::<(), strapdown::NavError>(())
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Geodetic {
     latitude: Angle,
     longitude: Angle,
     height: Length,
+}
+
+impl fmt::Debug for Geodetic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Geodetic")
+            .field("latitude", &in_degrees(self.latitude))
+            .field("longitude", &in_degrees(self.longitude))
+            .field("height", &Shown(self.height.get::<length::meter>(), " m"))
+            .finish()
+    }
 }
 
 impl Geodetic {
@@ -268,6 +289,7 @@ mod tests {
     use nalgebra::{Matrix3, Vector3};
     use rand_chacha::ChaCha12Rng;
     use rand_chacha::rand_core::{Rng, SeedableRng};
+    use std::format;
     use uom::si::f64::{Angle, Length};
     use uom::si::{acceleration, angle, angular_velocity, length};
 
@@ -301,6 +323,22 @@ mod tests {
         assert_eq!(g.latitude().value.to_bits(), 45_f64.to_radians().to_bits());
         assert_eq!(g.longitude().value.to_bits(), 10_f64.to_radians().to_bits());
         assert_eq!(g.height(), Length::new::<length::meter>(100.0));
+    }
+
+    #[test]
+    fn a_place_is_printed_in_degrees_and_metres() {
+        let philadelphia = LatitudeLongitude {
+            latitude: Angle::new::<angle::degree>(40.0),
+            longitude: Angle::new::<angle::degree>(-75.0),
+        };
+        assert_eq!(
+            format!("{philadelphia:?}"),
+            "LatitudeLongitude { latitude: 40°, longitude: -75° }"
+        );
+        assert_eq!(
+            format!("{:?}", place(40.0, -75.0, 100.0)),
+            "Geodetic { latitude: 40°, longitude: -75°, height: 100 m }"
+        );
     }
 
     #[test]

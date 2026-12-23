@@ -131,7 +131,9 @@ impl<F: Frame, Q: Quantity, const D: usize> Copy for Covariance<F, Q, D> {}
 
 impl<F: Frame, Q: Quantity, const D: usize> fmt::Debug for Covariance<F, Q, D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("Covariance").field(&self.matrix).finish()
+        f.write_str("Covariance(")?;
+        self.matrix.fmt(f)?;
+        write!(f, " {})", Q::SI_UNIT_SQUARED)
     }
 }
 
@@ -159,6 +161,7 @@ mod tests {
     use nalgebra::{Matrix2, Matrix3, UnitQuaternion, Vector3};
     use rand_chacha::ChaCha12Rng;
     use rand_chacha::rand_core::{Rng, SeedableRng};
+    use std::format;
     use uom::si::{angle, length, velocity};
 
     use crate::{Covariance, Ecef, LinearVelocity, Ned, Position, Rot, RotationVector};
@@ -186,6 +189,12 @@ mod tests {
         let ground =
             Covariance::<Ned, LinearVelocity, 2>::from_standard_deviations::<velocity::meter_per_second>([0.5, 2.0]);
         assert_eq!(ground.si(), &Matrix2::new(0.25, 0.0, 0.0, 4.0));
+    }
+
+    #[test]
+    fn what_is_printed_says_its_unit() {
+        let ground = Covariance::<Ned, LinearVelocity, 2>::from_si(Matrix2::new(0.25, 0.0, 0.0, 4.0));
+        assert_eq!(format!("{ground:?}"), "Covariance([[0.25, 0.0], [0.0, 4.0]] (m/s)^2)");
     }
 
     /// Squared, it would look like a good one.

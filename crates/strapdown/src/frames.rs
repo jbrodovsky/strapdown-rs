@@ -282,7 +282,9 @@ impl<F: Frame, Q: Quantity> Copy for Vec3<F, Q> {}
 
 impl<F: Frame, Q: Quantity> fmt::Debug for Vec3<F, Q> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("Vec3").field(&self.components).finish()
+        f.write_str("Vec3(")?;
+        <[f64; 3]>::from(self.components).fmt(f)?;
+        write!(f, " {})", Q::SI_UNIT)
     }
 }
 
@@ -363,7 +365,7 @@ impl<F: Frame, Q: Quantity> Div<f64> for Vec3<F, Q> {
 ///     ..RollPitchHeading::default()
 /// };
 /// ```
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct RollPitchHeading {
     /// About the forward axis, positive with the right side down.
     pub roll: Angle,
@@ -371,6 +373,31 @@ pub struct RollPitchHeading {
     pub pitch: Angle,
     /// The direction of the forward axis, from north towards east.
     pub heading: Angle,
+}
+
+impl fmt::Debug for RollPitchHeading {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RollPitchHeading")
+            .field("roll", &in_degrees(self.roll))
+            .field("pitch", &in_degrees(self.pitch))
+            .field("heading", &in_degrees(self.heading))
+            .finish()
+    }
+}
+
+/// A number that `{:?}` shows with its unit.
+pub(crate) struct Shown(pub f64, pub &'static str);
+
+impl fmt::Debug for Shown {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Display::fmt(&self.0, f)?;
+        f.write_str(self.1)
+    }
+}
+
+/// `angle` as `{:?}` shows it: `uom` would print it in radians, and without saying so.
+pub(crate) fn in_degrees(angle: Angle) -> Shown {
+    Shown(angle.get::<angle::degree>(), "°")
 }
 
 /// Up to this cosine of the pitch, the forward axis is vertical as far as rounding can tell.
@@ -628,6 +655,7 @@ mod tests {
     use nalgebra::{UnitQuaternion, Vector3};
     use rand_chacha::ChaCha12Rng;
     use rand_chacha::rand_core::{Rng, SeedableRng};
+    use std::format;
     use uom::si::f64::{Angle, Length};
     use uom::si::{angle, length};
 
@@ -717,6 +745,19 @@ mod tests {
         assert_eq!(vehicle.si(), &meters);
         assert_eq!(Vec3::imu_axes::<length::meter>(1.0, 2.0, 3.0), vehicle);
         assert_eq!(Vec3::earth_fixed::<length::meter>(1.0, 2.0, 3.0).si(), &meters);
+    }
+
+    #[test]
+    fn what_is_printed_says_its_unit() {
+        let angles = degrees(10.5, -20.0, 130.0);
+        assert_eq!(
+            format!("{angles:?}"),
+            "RollPitchHeading { roll: 10.5°, pitch: -20°, heading: 130° }"
+        );
+        let position = Vec3::earth_fixed::<length::kilometer>(1.0, -0.5, f64::NAN);
+        assert_eq!(format!("{position:?}"), "Vec3([1000.0, -500.0, NaN] m)");
+        let rate = Vec3::<Body, AngularRate>::from_si(Vector3::new(0.0, 0.25, 1.0));
+        assert_eq!(format!("{rate:.1?}"), "Vec3([0.0, 0.2, 1.0] rad/s)");
     }
 
     #[test]

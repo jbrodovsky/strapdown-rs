@@ -91,19 +91,27 @@ pub trait Cross<R: Quantity>: Quantity {
 
 /// What keeps the traits above from being implemented elsewhere.
 mod sealed {
-    pub trait Quantity {}
+    pub trait Quantity {
+        /// The SI unit, for `{:?}`.
+        const SI_UNIT: &'static str;
+        /// The unit of a variance.
+        const SI_UNIT_SQUARED: &'static str;
+    }
     pub trait UnitOf<Q> {}
 }
 
-/// Declares the quantities: the name of each, with the module of `uom` that has its units and the type of
-/// a single number there.
+/// Declares the quantities: the name of each, with the module of `uom` that has its units, the type of a
+/// single number there, the SI unit and the square of that.
 macro_rules! quantities {
-    ($($(#[$doc:meta])* $name:ident: $module:ident::$scalar:ident,)*) => {$(
+    ($($(#[$doc:meta])* $name:ident: $module:ident::$scalar:ident, $unit:literal, $squared:literal;)*) => {$(
         $(#[$doc])*
         #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
         pub struct $name;
 
-        impl sealed::Quantity for $name {}
+        impl sealed::Quantity for $name {
+            const SI_UNIT: &'static str = $unit;
+            const SI_UNIT_SQUARED: &'static str = $squared;
+        }
 
         impl Quantity for $name {
             type Dimension = $module::Dimension;
@@ -155,15 +163,15 @@ macro_rules! cross_products {
 
 quantities! {
     /// A position, or the displacement from one point to another, such as a lever arm. The SI unit is the metre.
-    Position: length::Length,
+    Position: length::Length, "m", "m^2";
     /// A velocity, or a change of one. The SI unit is m/s.
-    LinearVelocity: velocity::Velocity,
+    LinearVelocity: velocity::Velocity, "m/s", "(m/s)^2";
     /// An acceleration, a specific force or an accelerometer's bias. The SI unit is m/s^2.
-    LinearAcceleration: acceleration::Acceleration,
+    LinearAcceleration: acceleration::Acceleration, "m/s^2", "(m/s^2)^2";
     /// A rotation vector: its direction is the axis, and its length the angle. The SI unit is the radian.
-    RotationVector: angle::Angle,
+    RotationVector: angle::Angle, "rad", "rad^2";
     /// An angular rate or a gyroscope's bias. The SI unit is rad/s.
-    AngularRate: angular_velocity::AngularVelocity,
+    AngularRate: angular_velocity::AngularVelocity, "rad/s", "(rad/s)^2";
 }
 
 rates! {
