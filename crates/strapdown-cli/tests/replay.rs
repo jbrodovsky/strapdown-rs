@@ -20,6 +20,7 @@ use strapdown::{
     MagBiasWalk, MagSample, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, NavState15, Outcome,
     Position, RangeSample, RollPitchHeading, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
 };
+use strapdown_cli::OutcomeCounts;
 use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
 use strapdown_cli::replay::{AnyIns, NamedEstimator, ReplayError, Summary, replay_estimators, run, summary_table};
@@ -122,7 +123,10 @@ fn reports(folder: &Path, name: &str) -> Vec<MeasurementReport> {
 /// A replay of `log` into `folder`.
 fn config(log: &Path, folder: &Path, estimators: &[EstimatorConfig]) -> ReplayConfig {
     ReplayConfig {
-        source: Source::Recording { path: log.to_owned() },
+        source: Source::Recording {
+            path: log.to_owned(),
+            date: None,
+        },
         estimator: estimators.to_vec(),
         output: Output::new(folder.to_owned()),
     }
@@ -602,22 +606,24 @@ fn fixes_that_still_wait_at_the_end_count_as_unused() {
     let output = folder.join("out");
     let summaries = run(&config(&log, &output, &[ekf(), ukf()])).unwrap();
     for (summary, name) in summaries.iter().zip(["ekf", "ukf"]) {
-        let Summary {
-            segments,
-            accepted,
-            forced,
-            rejected,
-            unused,
-            ..
-        } = *summary;
         // Positions and velocities count one each: 2 fused, 2 too late, and 2 and 1 left waiting.
-        assert_eq!((summary.name.as_str(), segments), (name, 2));
-        assert_eq!((accepted, forced, rejected, unused), (2, 0, 0, 5));
+        assert_eq!((summary.name.as_str(), summary.segments), (name, 2));
+        assert_eq!(summary.counts, counts([2, 0, 0, 5]));
         let outcomes: Vec<_> = reports(&output, name).iter().map(|report| report.outcome).collect();
         assert_eq!(
             outcomes,
             [Outcome::Accepted, Outcome::Accepted, Outcome::Unused, Outcome::Unused]
         );
+    }
+}
+
+/// How many measurements were accepted, forced, rejected and unused.
+fn counts([accepted, forced, rejected, unused]: [usize; 4]) -> OutcomeCounts {
+    OutcomeCounts {
+        accepted,
+        forced,
+        rejected,
+        unused,
     }
 }
 
@@ -732,7 +738,10 @@ fn every_segment_starts_fresh_estimators_and_no_track_joins_them() {
     run(&config(&alone, &only, &[ekf(), ukf()])).unwrap();
     for summary in &summaries {
         // 4 fixes in each run, and the position of the stray.
-        assert_eq!((summary.segments, summary.accepted, summary.unused), (2, 16, 1));
+        assert_eq!(
+            (summary.segments, summary.counts.accepted, summary.counts.unused),
+            (2, 16, 1)
+        );
         let after: Vec<_> = solutions(&both, &summary.name)
             .into_iter()
             .filter(|solution| solution.time.0 > 100 * SECOND)
@@ -780,7 +789,7 @@ fn failures_of_the_gate_are_counted_anew_in_every_run() {
         write_log(&log, &log_items);
         for summary in run(&config(&log, &folder.join(name), &[ekf(), ukf()])).unwrap() {
             assert_eq!(
-                (summary.rejected, summary.forced),
+                (summary.counts.rejected, summary.counts.forced),
                 (rejected, forced),
                 "{name}: {summary:?}"
             );
@@ -992,7 +1001,7 @@ fn the_example_has_the_documented_defaults() {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/replay.toml");
     let config = ReplayConfig::read(&example).unwrap();
     let path = PathBuf::from("target/test_data.mcap");
-    assert_eq!(config.source, Source::Recording { path });
+    assert_eq!(config.source, Source::Recording { path, date: None });
     assert_eq!(config.output, Output::new(PathBuf::from("target/replay")));
     assert_eq!(config.estimator, [ekf(), ukf()]);
     let expected = EstimatorConfig {
@@ -1008,6 +1017,11 @@ fn the_example_has_the_documented_defaults() {
         gate_probability: None,
         gate_inflation: None,
         gate_forced_after: None,
+        baro: false,
+        baro_bias_walk_m_per_sqrt_h: None,
+        mag: false,
+        mag_bias_walk_ut_per_sqrt_h: None,
+        unmodeled_magnetic_field_ut: None,
     };
     assert_eq!(ekf(), expected);
 }
@@ -1028,7 +1042,9 @@ fn a_rejected_fix_counts_towards_the_nis() {
     };
     let output = folder.join("out");
     let summaries = run(&config(&log, &output, &[ekf(), without.clone()])).unwrap();
-    let counts = summaries.iter().map(|summary| (summary.accepted, summary.rejected));
+    let counts = summaries
+        .iter()
+        .map(|summary| (summary.counts.accepted, summary.counts.rejected));
     assert_eq!(counts.collect::<Vec<_>>(), [(1, 1), (2, 0)]);
     let [gated, free] = [&summaries[0], &summaries[1]].map(|summary| summary.position_nis_per_degree_of_freedom);
     assert!(gated > 1_000.0, "{gated}");
@@ -1249,7 +1265,7 @@ fn withheld_fixes_are_scored_and_never_given_to_the_estimator() {
     let short = folder.join("thinned.mcap");
     write_log(&short, &items(&thinned));
     let summary = &run(&config(&short, &folder.join("out"), &[ekf()])).unwrap()[0];
-    assert_eq!(summary.accepted, 2 * 23);
+    assert_eq!(summary.counts.accepted, 2 * 23);
     assert_eq!(
         score.position_nis_per_degree_of_freedom.to_bits(),
         summary.position_nis_per_degree_of_freedom.to_bits()
@@ -1410,7 +1426,7 @@ fn any_estimator_can_be_replayed() {
 
     let make = |config: EstimatorConfig| {
         NamedEstimator::new(config.name().to_owned(), move |start| {
-            Ok(Box::new(AnyIns::new(&config, start)?))
+            Ok(Box::new(AnyIns::new(&config, start, None)?))
         })
     };
     let summaries = replay_estimators(&log, vec![make(ekf()), make(ukf())], &Output::new(by_makers.clone())).unwrap();
@@ -1432,11 +1448,8 @@ fn any_estimator_can_be_replayed() {
     let expected = Summary {
         name: "parked".to_owned(),
         segments: 2,
-        accepted: 6,
-        forced: 0,
-        rejected: 0,
         // It reports nothing of the velocities, which are therefore left waiting.
-        unused: 6,
+        counts: counts([6, 0, 0, 6]),
         position_nis_per_degree_of_freedom: 2.0,
         velocity_nis_per_degree_of_freedom: f64::NAN,
     };
@@ -1596,10 +1609,7 @@ fn the_summary_table_has_a_row_for_each_estimator() {
     let summary = |name: &str, nis| Summary {
         name: name.to_owned(),
         segments: 3,
-        accepted: 12_345,
-        forced: 42,
-        rejected: 0,
-        unused: 7,
+        counts: counts([12_345, 42, 0, 7]),
         position_nis_per_degree_of_freedom: nis,
         velocity_nis_per_degree_of_freedom: f64::NAN,
     };
@@ -1618,10 +1628,7 @@ fn good_summary() -> Summary {
     Summary {
         name: "mine".to_owned(),
         segments: 1,
-        accepted: 80,
-        forced: 0,
-        rejected: 0,
-        unused: 0,
+        counts: counts([80, 0, 0, 0]),
         position_nis_per_degree_of_freedom: 1.0,
         velocity_nis_per_degree_of_freedom: 1.0,
     }
@@ -1634,10 +1641,7 @@ fn a_summary_warns_above_its_limits_only() {
         good.clone(),
         // Exactly a quarter, of all that were given.
         Summary {
-            accepted: 60,
-            forced: 10,
-            rejected: 25,
-            unused: 5,
+            counts: counts([60, 10, 25, 5]),
             ..good.clone()
         },
         Summary {
@@ -1647,7 +1651,7 @@ fn a_summary_warns_above_its_limits_only() {
         },
         // Nothing was measured.
         Summary {
-            accepted: 0,
+            counts: OutcomeCounts::default(),
             position_nis_per_degree_of_freedom: f64::NAN,
             velocity_nis_per_degree_of_freedom: f64::NAN,
             ..good.clone()
@@ -1656,10 +1660,7 @@ fn a_summary_warns_above_its_limits_only() {
         assert_eq!(silent.warning(), None, "{silent:?}");
     }
     let rejected = Summary {
-        accepted: 59,
-        forced: 10,
-        rejected: 26,
-        unused: 5,
+        counts: counts([59, 10, 26, 5]),
         ..good.clone()
     };
     let position = Summary {

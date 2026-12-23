@@ -100,7 +100,10 @@ fn measure() -> Numbers {
     let log = import_recording(&folder);
     let estimators = [EstimatorKind::Ekf, EstimatorKind::Ukf].map(EstimatorConfig::new);
     let config = ReplayConfig {
-        source: Source::Recording { path: log.clone() },
+        source: Source::Recording {
+            path: log.clone(),
+            date: None,
+        },
         estimator: estimators.to_vec(),
         output: Output::new(folder.join("output")),
     };
@@ -110,7 +113,7 @@ fn measure() -> Numbers {
         let mut add = |number: &str, rule, value| {
             numbers.insert(format!("{}/every_fix/{number}", summary.name), (rule, value));
         };
-        let fused = summary.accepted.saturating_add(summary.forced);
+        let fused = summary.counts.accepted.saturating_add(summary.counts.forced);
         add("measurements", Rule::Same, fused as f64);
         add(
             "position_nis",

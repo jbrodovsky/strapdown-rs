@@ -15,12 +15,10 @@ impl Summary {
     /// NIS per degree of freedom is above 10. With the default settings, the worst of five phone
     /// recordings had 5 % rejected and a NIS per degree of freedom of 3.1.
     pub fn warning(&self) -> Option<String> {
-        let given = [self.accepted, self.forced, self.rejected, self.unused]
-            .into_iter()
-            .fold(0, usize::saturating_add);
+        let (given, rejected) = (self.counts.total(), self.counts.rejected);
         let mut signs = Vec::new();
-        if self.rejected.saturating_mul(REJECTED_ONE_IN) > given {
-            signs.push(format!("{} of its {given} measurements were rejected", self.rejected));
+        if rejected.saturating_mul(REJECTED_ONE_IN) > given {
+            signs.push(format!("{rejected} of its {given} measurements were rejected"));
         }
         for (what, nis) in [
             ("position", self.position_nis_per_degree_of_freedom),

@@ -145,7 +145,8 @@ pub trait SensorSource {
 /// so closing a control loop around a recording does not compile.
 pub trait Plant: SensorSource {
     type Actuators;
-    fn command(&mut self, at: Micros, actuators: &Self::Actuators) -> Result<(), Self::Error>;
+    /// From the present time on. To allow for computing time, advance first.
+    fn command(&mut self, actuators: &Self::Actuators) -> Result<(), Self::Error>;
     fn advance(&mut self, until: Micros) -> Result<(), Self::Error>;
 }
 
@@ -242,7 +243,7 @@ A real Aerosonde has no landing gear: it launches from a mount on a car roof and
 | Attitude lost, or a part keeps failing for 100 ms | Motors off | Motor off, control surfaces centred |
 | Navigation unhealthy at arming | Refuse to arm | Refuse to arm |
 
-The actions and both thresholds are **my call**. While a part has been failing for less than 100 ms, the last good actuator settings are held.
+The actions and both thresholds are **my call**. While the path, or the vehicle in `attitude_and_thrust`, has been failing for less than 100 ms, the last wanted attitude and thrust are held. The last good actuator settings are held only while there is no present state, or while the attitude controller or the allocation fails.
 
 - **Return** climbs to a set height and flies the mission's legs backwards to the start. Both vehicles then land. This needs nothing from Linux, and it avoids the geofences because those legs were checked before upload **(my call)**.
 - **Geofences** are polygons, either keep-in or keep-out.

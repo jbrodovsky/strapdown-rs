@@ -282,11 +282,11 @@ pub trait FromPath { fn from_path(setpoint: &PathSetpoint, now: &FlightState) ->
 
 ### Task 12: The standard autopilot
 
-**Files:** create `crates/strapdown-autopilot/src/autopilot.rs`, `crates/strapdown-physics/src/plant.rs`, `crates/strapdown-autopilot/tests/closed_loop.rs`; modify `crates/strapdown/src/events.rs` for the `Plant` trait.
+**Files:** create `crates/strapdown-autopilot/src/autopilot.rs`, `crates/strapdown-physics/src/plant.rs`, `crates/strapdown-autopilot/tests/closed_loop/`; modify `crates/strapdown/src/events.rs` for the `Plant` trait.
 
 **Produces:** `Autopilot::new(estimator, law, attitude_law, vehicle, plane, AutopilotConfig)`, `follow(leg, speed)` and `step(&mut self, now: Micros, events: &[SensorEvent]) -> Output { actuators, status }`, in the design's order: events, path, vehicle, controller, allocation. Guidance and the vehicle's outer loop run at 50 Hz, attitude and allocation with every IMU sample, by counting samples. `Simulator` joins `FlightDynamics` and `SensorSuite` and implements `Plant`.
 
-- `step` never fails. While a part returns errors, the last good actuators are held, and the status says which part and for how long. Modes and failsafes come in stage 3.
+- `step` never fails. While the path or the vehicle's command returns errors, the last wanted attitude and thrust are held. The last good actuators are held only while there is no state for the present time, or while the attitude controller or the allocation returns errors. The status says which part, why and since when. Modes and failsafes come in stage 3.
 - [ ] **Tests first:** both vehicles hold height, follow a line and turn on the **estimated** state with BMI088 noise times five; the estimator is swapped by changing one constructor; two runs give the same bytes; a part that fails for 50 ms doesn't disturb the outputs; `Plant` can't be implemented by a recording (`compile_fail`); `step` builds for the board, and its size is in the report.
 - [ ] Commit `"Assemble the parts into one autopilot step"`.
 

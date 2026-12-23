@@ -435,7 +435,7 @@ fn start_state(
             heading: Angle::new::<angle::radian>(HEADING_SIGMA),
             accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.1),
             gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(3.2e-3),
-            // A log doesn't keep these.
+            // A recording doesn't say how good its barometer and its magnetometer are. The log leaves these out.
             baro_bias: Length::default(),
             mag_bias: MagneticFluxDensity::default(),
         },

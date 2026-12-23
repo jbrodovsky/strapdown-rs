@@ -1,0 +1,86 @@
+# A flight of PX4's x500, a quadrotor of 2 kg, in the simulator. Run it from the root of the repository:
+#
+#     cargo run --release -p strapdown-cli -- fly examples/multirotor.toml
+#
+# It takes a few seconds and leaves target/multirotor/flight.mcap, track.svg and height-airspeed.svg. An unknown key or part
+# is an error. crates/strapdown-cli/README.md lists all keys with their defaults.
+
+[source]
+kind = "simulator"
+seed = 1            # another number gives other sensor errors and gusts
+date = 2026-06-21   # for the Earth's magnetic field
+
+[source.start]      # in the air already, with the nose along the course
+latitude_deg = 45.0
+longitude_deg = 10.0
+height_m = 250.0    # above the ellipsoid, like every height here
+course_deg = 0.0
+speed_m_s = 0.0
+
+[source.wind]       # 5 m/s from the south-east, with gusts
+kind = "gusts"
+to_north_m_s = 3.0
+to_east_m_s = -4.0
+speed_at_20_feet_m_s = 4.0
+height_above_ground_m = 50.0
+airspeed_m_s = 7.0
+
+[source.sensors]    # all sensors have errors, and these are the ones to play with
+gnss_interval_s = 1.0
+gnss_position_m = [1.5, 1.5, 3.0]     # standard deviations to the north, to the east and down
+
+[vehicle]
+kind = "multirotor"
+
+# The same keys as in `[[estimator]]` of a replay. The noise is that of the simulated IMU.
+[estimator]
+kind = "ekf"        # or "ukf"
+accel_noise_m_s2_per_sqrt_hz = 8.6e-3
+gyro_noise_rad_s_per_sqrt_hz = 1.2e-3
+accel_bias_walk_m_s2_per_sqrt_s = 1e-4
+gyro_bias_walk_rad_s_per_sqrt_s = 1e-6
+gnss_lever_arm_m = [0.0, 0.0, -0.1]
+baro = true
+baro_bias_walk_m_per_sqrt_h = 12.0
+mag = true
+
+[guidance]          # or "vector-field", "integral-line-of-sight", "pure-pursuit"
+kind = "line-of-sight"
+
+[controller]        # or "pid"
+kind = "geometric"
+
+# The legs, in metres north and east of the start. A line begins where the last leg ended.
+[[leg]]
+kind = "line"
+north_m = 150.0
+east_m = 0.0
+height_m = 260.0
+speed_m_s = 5.0     # over the ground
+
+[[leg]]
+kind = "line"
+north_m = 150.0
+east_m = 100.0
+height_m = 260.0
+speed_m_s = 5.0
+
+[[leg]]             # around a point 25 m to the south of the last one
+kind = "orbit"
+north_m = 125.0
+east_m = 100.0
+height_m = 260.0
+radius_m = 25.0
+direction = "right"
+turns = 1.5
+speed_m_s = 5.0
+
+[[leg]]
+kind = "line"
+north_m = 0.0
+east_m = 0.0
+height_m = 250.0
+speed_m_s = 5.0
+
+[output]
+folder = "target/multirotor"

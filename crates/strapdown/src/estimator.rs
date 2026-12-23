@@ -8,6 +8,19 @@ use crate::{
 /// Turns sensor events into a navigation solution.
 ///
 /// [`Ins`](crate::Ins) is the implementation in this library, and has an example.
+///
+/// # IMU data without holes
+///
+/// Whoever flies with an estimator has to fill the holes that lost IMU samples leave, and must know where they are. So
+/// an estimator of one's own has to keep these rules:
+///
+/// - The IMU data begin at the time of its first [`solution`](Self::solution), and each
+///   [sample](crate::SensorSample::Imu) or [gap](crate::SensorSample::ImuGap) has to start where the last one ended. It
+///   takes in both.
+/// - It refuses one that starts elsewhere with a [`NavError::TimeMismatch`]. There, `expected` is the
+///   [`measured_at`](SensorEvent::measured_at) that would have fitted.
+/// - If it has taken in a sample but a step of its filter failed, it returns the error, and the time of its solution
+///   moves on all the same.
 pub trait Estimator {
     /// Takes in one event. Events are handled in the order in which they are given.
     ///

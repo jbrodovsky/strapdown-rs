@@ -11,7 +11,8 @@
 //! filter propagate that state ([`InsNoise`], [`Coast`]), GNSS fixes with their measurement models
 //! ([`GnssFix`], [`PositionModel`], [`VelocityModel`], [`GroundVelocityModel`]), the measurement models of a
 //! barometer ([`BaroModel`]) and a magnetometer ([`MagModel`]), time-stamped sensor events
-//! ([`SensorEvent`]), the starting state ([`StartState`]), an inertial navigation system that runs any
+//! ([`SensorEvent`]), the sources that they come from ([`SensorSource`]) and those that can be flown
+//! ([`Plant`]), the starting state ([`StartState`]), an inertial navigation system that runs any
 //! Gaussian filter from `estimate` on those events ([`Ins`]) and the error type ([`NavError`]).
 //!
 //! [`estimate`], [`nalgebra`] and [`uom`] appear in the public API, so all three are re-exported: use
@@ -61,7 +62,7 @@ pub use earth::{Geodetic, LatitudeLongitude, earth_rate, gravity};
 pub use error::NavError;
 pub use estimate;
 pub use estimator::{Estimator, MeasurementKind, MeasurementReport, NavSolution, Outcome};
-pub use events::{AirspeedSample, BaroSample, MagSample, RangeSample, SensorEvent, SensorSample, SensorSource};
+pub use events::{AirspeedSample, BaroSample, MagSample, Plant, RangeSample, SensorEvent, SensorSample, SensorSource};
 pub use filter::InsFilter;
 pub use frames::{Body, Ecef, Frame, Ltp, Ned, NorthEastDown, RollPitchHeading, Rot, TangentPlane, Vec3};
 pub use gnss::{EcefPoint, FixVelocity, GnssFix, GroundVelocityModel, PositionModel, VelocityModel};

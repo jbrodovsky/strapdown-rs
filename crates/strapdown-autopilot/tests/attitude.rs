@@ -6,12 +6,13 @@
 // Says that the helpers are test code too, so that Clippy lets them unwrap.
 #![cfg(test)]
 
-use strapdown::nalgebra::{Matrix3, UnitQuaternion, Vector3};
+use strapdown::nalgebra::{UnitQuaternion, Vector3};
 use strapdown::uom::si::f64::{Force, Length, Time};
 use strapdown::uom::si::{force, length, time, torque};
 use strapdown::{Body, Micros, Rot, TorqueVector, Vec3};
 use strapdown_autopilot::regulate::geometric::{AttitudeController, AttitudeGains};
 use strapdown_autopilot::regulate::pid::{Gains, Pid};
+use strapdown_autopilot::x500::{inertia_kg_m2, spare_torque};
 use strapdown_autopilot::{AttitudeLaw, AttitudeThrust, FlightState, PidAttitude, torque_and_thrust, torque_limits};
 
 /// The time between two IMU samples, in seconds.
@@ -19,25 +20,12 @@ const SAMPLE: f64 = 0.004;
 /// The time step of the simulated body, in seconds: a quarter of a sample.
 const STEP: f64 = SAMPLE / 4.0;
 
-/// The inertia of PX4's x500, in kg m^2.
-fn inertia() -> Matrix3<f64> {
-    Matrix3::from_diagonal(&Vector3::new(0.0217, 0.0217, 0.0400))
-}
-
-/// The torque that the x500's motors have to spare in a hover.
-///
-/// Each of the four gives 4.90 N of its 8.55 N then, so all can change by 3.65 N either way. That acts on an
-/// arm of 0.174 m for roll and pitch, and through a drag of 0.016 N m per newton for yaw.
-fn max_torque() -> Vec3<Body, TorqueVector> {
-    Vec3::forward_right_down::<torque::newton_meter>(2.5, 2.5, 0.23)
-}
-
 fn geometric() -> AttitudeController<f64> {
     let gains = AttitudeGains {
         attitude: 1.0,
         rate: 0.4,
     };
-    AttitudeController::new(gains, inertia(), torque_limits(max_torque()).unwrap()).unwrap()
+    AttitudeController::new(gains, inertia_kg_m2(), torque_limits(spare_torque()).unwrap()).unwrap()
 }
 
 fn pid() -> PidAttitude {
@@ -45,7 +33,7 @@ fn pid() -> PidAttitude {
 }
 
 fn pid_with_yaw_integral(yaw_integral: f64) -> PidAttitude {
-    let [max_roll, max_pitch, max_yaw] = torque_limits(max_torque()).unwrap();
+    let [max_roll, max_pitch, max_yaw] = torque_limits(spare_torque()).unwrap();
     let roll_and_pitch = Gains::parallel(0.45, 0.45, 0.0).unwrap();
     let yaw = Gains::parallel(0.8, yaw_integral, 0.0).unwrap();
     let rate = [
@@ -73,7 +61,7 @@ impl FreeBody {
             attitude,
             rate: Vector3::zeros(),
             disturbance: Vector3::zeros(),
-            available: max_torque(),
+            available: spare_torque(),
         }
     }
 
@@ -94,7 +82,7 @@ impl FreeBody {
     fn steer(&mut self, law: &mut impl AttitudeLaw, wanted: &AttitudeThrust) -> Vec3<Body, TorqueVector> {
         let demand = torque_and_thrust(law, wanted, &self.state(), Time::new::<time::second>(SAMPLE)).unwrap();
         assert_eq!(demand.thrust, wanted.thrust);
-        let (asked, max) = (demand.torque.si(), max_torque());
+        let (asked, max) = (demand.torque.si(), spare_torque());
         assert!(
             asked.iter().zip(max.si()).all(|(asked, max)| asked.abs() <= *max),
             "{asked:?} is beyond the limits"
@@ -108,8 +96,8 @@ impl FreeBody {
 
     /// Euler's equations over one time step.
     fn step(&mut self, torque: &Vector3<f64>) {
-        let gyroscopic = self.rate.cross(&(inertia() * self.rate));
-        self.rate += inertia().try_inverse().unwrap() * (torque - gyroscopic) * STEP;
+        let gyroscopic = self.rate.cross(&(inertia_kg_m2() * self.rate));
+        self.rate += inertia_kg_m2().try_inverse().unwrap() * (torque - gyroscopic) * STEP;
         self.attitude *= UnitQuaternion::from_scaled_axis(self.rate * STEP);
     }
 }
@@ -221,10 +209,10 @@ fn overshoot_after_a_lack_of_yaw_torque(mut law: PidAttitude, is_told: bool) -> 
     let turn = 3_f64.to_radians();
     let goal = holding(UnitQuaternion::from_scaled_axis(Vector3::new(0.0, 0.0, turn)));
     let mut body = FreeBody::at_rest(UnitQuaternion::identity());
-    let [roll, pitch, _] = max_torque().get::<torque::newton_meter>().into();
+    let [roll, pitch, _] = spare_torque().get::<torque::newton_meter>().into();
     let mut farthest = 0.0_f64;
     for sample in 0..2500 {
-        let yaw = if sample < 1250 { 0.0 } else { max_torque().si().z };
+        let yaw = if sample < 1250 { 0.0 } else { spare_torque().si().z };
         body.available = Vec3::forward_right_down::<torque::newton_meter>(roll, pitch, yaw);
         let missing = body.steer(&mut law, &goal);
         if is_told {

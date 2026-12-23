@@ -1,8 +1,9 @@
 # strapdown-cli
 
 The command-line tool of [strapdown](https://github.com/jbrodovsky/strapdown-rs/tree/v2), in
-development. The binary is `strapdown`. It has two commands: `import` turns a recording into a log,
-and `replay` runs a log through any number of estimators.
+development. The binary is `strapdown`. It has three commands: `import` turns a recording into a log,
+`replay` runs a log through any number of estimators, and `fly` flies a multirotor or a fixed-wing
+aircraft in a simulator.
 
 ## Importing a recording
 
@@ -104,8 +105,9 @@ key or part is an error, and nothing runs.
 
 | Section | Key | What it is | Default |
 |---|---|---|---|
-| `[source]` | `kind` | `"recording"`, the only one so far | required |
-| | `path` | the log | required |
+| `[source]` | `kind` | `"recording"`; one with `"simulator"` is for [`fly`](#flying-in-the-simulator) | required |
+| | `path` | the log, of a recording or of a flight | required |
+| | `date` | the day of the recording, without quotes: `date = 2026-06-21`. Only `mag` needs it, for the Earth's magnetic field; it must be in 2020 to 2029 | none |
 | `[[estimator]]` | `kind` | `"ekf"` or `"ukf"` | required |
 | | `name` | what the output calls it; no two may be the same | its kind |
 | | `accel_noise_m_s2_per_sqrt_hz` | accelerometer noise, m/s²/√Hz | 0.05 |
@@ -118,6 +120,11 @@ key or part is an error, and nothing runs.
 | | `gate_probability` | probability that a good measurement is accepted, between 0 and 1; not with `gate = false` | 0.999 |
 | | `gate_inflation` | factor on the variance of what was measured after each rejection, 1 or more; not with `gate = false` | 4.0 |
 | | `gate_forced_after` | which failure in a row is fused all the same, a whole number: with 5, four are rejected and the fifth is fused; 0 never forces one; not with `gate = false` | 5 |
+| | `baro` | whether a barometer corrects the height | `false` |
+| | `baro_bias_walk_m_per_sqrt_h` | random walk of the barometer's bias, m/√h; only with `baro = true` | 6.0 |
+| | `mag` | whether a magnetometer corrects the heading | `false` |
+| | `mag_bias_walk_ut_per_sqrt_h` | random walk of the magnetometer's bias, µT/√h; only with `mag = true` | 0.0 |
+| | `unmodeled_magnetic_field_ut` | how far the field may be from the one that the estimator expects, for all reasons but noise, µT; only with `mag = true` | 5.0 |
 | `[output]` | `folder` | where the results go; it is made if needed | required |
 | | `solution_interval_s` | least time between two solutions in the log, s; 0 writes one after every IMU sample | 0.1 |
 
@@ -127,6 +134,10 @@ receiver that is wrong for five fixes in a row has the fifth fused. With `gate_i
 estimator that is sure of itself hardly moves when that happens. Growing less sure isn't enough by
 itself, because the gates of positions and of velocities share one filter: while one of them rejects,
 what the other accepts can throw the estimate far off, for good.
+
+With `baro = true` or `mag = true`, the log's start must state the standard deviation of that sensor's bias:
+`baro_bias_m` or `mag_bias_t`. The importers don't write these, because a recording doesn't say how good its
+sensors are. An estimator that needs one that is missing stops at the start and names it.
 
 The folder gets two files:
 
@@ -241,7 +252,7 @@ fn main() -> Result<(), ReplayError> {
     let log = Path::new("drive.mcap");
     let settings = EstimatorConfig::new(EstimatorKind::Ekf);
     let estimators = vec![
-        NamedEstimator::new("ekf", |start| Ok(Box::new(AnyIns::new(&settings, start)?))),
+        NamedEstimator::new("ekf", |start| Ok(Box::new(AnyIns::new(&settings, start, None)?))),
         NamedEstimator::new("jumper", |start| Ok(Box::new(Jumper::new(start)))),
     ];
     // Writes replay.mcap and track.svg to the folder, as the command does.
@@ -263,11 +274,167 @@ To keep the INS and change only its filter, make an `Ins` around your own instea
 config, `EstimatorConfig::ins_config` gives those of the INS. The documentation of `replay_estimators` has
 an example.
 
+## Flying in the simulator
+
+```bash
+cargo run --release -p strapdown-cli -- fly examples/multirotor.toml
+cargo run --release -p strapdown-cli -- fly examples/fixed-wing.toml
+```
+
+This flies a vehicle along the legs that a config file names. The autopilot gets only what the simulated sensors
+measure, and it flies on what its estimator makes of that. The first example is PX4's x500, a quadrotor, in
+gusts. The second is the Aerosonde, a small aircraft, in a steady wind. Each takes a few seconds and prints a
+summary like this one:
+
+```text
+The flight took 127.3 s.
+
+leg  until (s)  off the leg, RMS (m)  largest (m)  off its height, RMS (m)  largest (m)
+1         30.6                  0.46         1.24                     0.57         1.73
+2         51.4                  0.89         3.43                     0.38         0.78
+3         98.8                  0.44         1.16                     0.45         1.01
+4        127.3                  0.58         2.14                     0.28         0.77
+
+navigation error      RMS  largest  RMS in standard deviations
+position (m)        0.830    3.368                        0.98
+velocity (m/s)      0.120    0.422                        0.93
+attitude (degrees)  0.815    2.460                        1.24
+
+measurements   accepted  forced  rejected  unused
+barometer          3178       0         5       0
+magnetometer       1273       0         0       0
+GNSS position       127       0         0       0
+GNSS velocity       127       0         0       0
+
+No part of the autopilot failed.
+```
+
+- **How far off a leg** the vehicle was is measured from its true place, not from the one that it believed. The way to
+  an orbit belongs to that orbit's leg, so from far away it counts as off the leg, and off its height too if that is
+  another one.
+- **The errors of the navigation** are lengths in all three directions together. The last column is about 1 if the
+  estimator knows how wrong it is, and larger if it is too sure of itself.
+- If measurements of a kind were unused, a sentence says how many. If a part of the autopilot failed on the way, the
+  last lines say which one, when and why.
+
+A line ends when no way is left on it, and an orbit when the vehicle has gone round as often as the file says,
+both by where the estimator believes the vehicle to be. The flight ends with its last leg. If it ends badly before
+that, the command prints the summary up to there and then the reason. A flight of more than an hour of simulated time
+says first how long it will be and how large its log gets.
+
+### The config of a flight
+
+The two examples have every section, with comments. Paths, unknown keys and unknown parts are treated as in the
+config of a replay. A number that can't be used stops the command before the first step, with a message that names
+the section and the key.
+
+So does **what the vehicle can't fly**: a speed that is too low or too high, a leg that climbs or descends too
+steeply, and an orbit that is too tight. The message says what is possible. The limits are those of the vehicle at
+the highest point of the leg and in the mean wind, without its gusts. For the speed, the wind counts as against the
+vehicle, whatever the course of the leg. In still air at 250 m, the multirotor flies at up to 20 m/s, and goes up and
+down at up to 3 m/s and by no more than 3 m for each metre along the leg. The aircraft flies at 21.3 to 31.6 m/s,
+and at 25 m/s it climbs at up to 5.1 m/s and descends at up to 7.3 m/s. **The least radius of an orbit doesn't count
+the wind or the height yet**, so give an orbit in wind more room.
+
+A wind from ahead that leaves the aircraft less than about 10 m/s over the ground isn't refused, but the aircraft can
+then be more than 3 m off its leg, and tens of metres with `"pure-pursuit"`. On an orbit at another height, a vehicle
+climbs or descends as fast as it can from the start, and not evenly over the turns, and near the limit it can still
+lack some metres at the end. The turns count from the start of the leg, by the bearing from the centre. So from far
+outside the circle, a part of a turn can be over before the vehicle has reached the circle or the height.
+
+**The vehicle starts in the air**, in steady flight on its course. Places are in metres north and east of the
+start. Heights are above the ellipsoid. A `speed_m_s` is that over the ground for the multirotor, and that
+through the air for the aircraft.
+
+| Section | Key | What it is | Default |
+|---|---|---|---|
+| `[source]` | `kind` | `"simulator"` | required |
+| | `seed` | a whole number, which sets the errors of the sensors and the gusts | required |
+| | `date` | the day of the flight, without quotes, for the Earth's magnetic field; it must be in 2020 to 2029 | required |
+| `[source.start]` | `latitude_deg`, `longitude_deg` | where the flight starts | required |
+| | `height_m` | the height there, from -900 to 19900 | required |
+| | `course_deg` | the course over the ground, clockwise from north | required |
+| | `speed_m_s` | the speed | 0 for the multirotor, 25 for the aircraft |
+| `[source.wind]` | `kind` | `"none"`, `"steady"` or `"gusts"` | `"none"` |
+| | `to_north_m_s`, `to_east_m_s` | how fast the air moves to the north and to the east; not with `"none"` | required |
+| | `speed_at_20_feet_m_s` | only with `"gusts"`: the wind speed at 20 feet above the ground, which sets how strong they are; 7.7 is light, 15.4 moderate and 23.2 severe | required |
+| | `height_above_ground_m` | only with `"gusts"`: the vehicle's height above the ground, up to 304.8. It is one for the whole flight, because the flight knows only its height above the ellipsoid | required |
+| | `airspeed_m_s` | only with `"gusts"`: how fast the vehicle flies through the air, one for the whole flight. For a multirotor that hovers, that is the speed of the wind | required |
+| `[source.sensors]` | `imu_vibration` | factor on the noise of the IMU, a Bosch BMI088; 1 is one on a table | 5.0 |
+| | `gnss`, `baro`, `mag` | whether there is such a sensor | `true` |
+| | `airspeed` | whether there is an airspeed sensor | `true` for the aircraft |
+| | `gnss_interval_s` | time from one fix to the next, from 0.001 to 1000000 | 1.0 |
+| | `gnss_position_m` | standard deviations of a fix's position to the north, to the east and down | `[1.5, 1.5, 3.0]` |
+| | `gnss_velocity_m_s` | the same for its velocity | `[0.1, 0.1, 0.2]` |
+| | `gnss_lever_arm_m` | from the centre of mass to the antenna, forward, to the right and down | `[0, 0, -0.1]` |
+| `[vehicle]` | `kind` | `"multirotor"` or `"fixed-wing"` | required |
+| `[estimator]` | | the keys of [`[[estimator]]`](#replaying-a-log) in a replay, with the same defaults. Those of the noise are for a phone, so state the noise of the simulated IMU, as the examples do | |
+| `[guidance]` | `kind` | the law that steers along a leg: `"vector-field"`, `"line-of-sight"`, `"integral-line-of-sight"` or `"pure-pursuit"` | required |
+| | `lookahead_m` | not with `"vector-field"`: how far ahead it aims | the way of 1.25 s, or 3 s with `"pure-pursuit"`; for the aircraft that of 4 s |
+| | `integral_gain_m_s` | only with `"integral-line-of-sight"`: how quickly its integral grows | 0.15 times the speed |
+| | `approach_angle_deg` | only with `"vector-field"`: the angle to the leg from far away, up to 90 | 60, or 45 for the aircraft |
+| | `gain_per_m` | only with `"vector-field"`: how soon that angle gets smaller | 1 over the way of 1.25 s, or of 2 s for the aircraft |
+| `[controller]` | `kind` | what holds the attitude: `"geometric"` or `"pid"` | required |
+| `[[leg]]` | `kind` | `"line"` or `"orbit"`; one section for each leg, in their order | required |
+| | `north_m`, `east_m` | the end of a line, which begins where the last leg ended; the centre of an orbit | required |
+| | `height_m` | the height at the end of a line, or that of the whole orbit, from -900 to 19900 | required |
+| | `speed_m_s` | the speed | required |
+| | `radius_m` | only with `"orbit"`: the distance from the centre | required |
+| | `direction` | only with `"orbit"`: `"right"`, clockwise from above, or `"left"` | required |
+| | `turns` | only with `"orbit"`: how often to go round, such as 1.5 | required |
+| `[output]` | | the keys of a replay | |
+
+Every measurement is available at once: a sensor with a delay has to wait until an estimator can use late measurements
+([issue #450](https://github.com/jbrodovsky/strapdown-rs/issues/450)).
+
+The defaults of `[guidance]` are for the speed of the fastest leg. An aircraft can't turn on the spot, so let each
+of its legs lead straight into the next one, as the example does. After a right angle at 25 m/s, it was up to 78 m
+off and needed 440 m to get back.
+
+### What a flight leaves
+
+The folder gets three files:
+
+- **`flight.mcap`**, a log. It has everything that the estimator was given, its solutions and what it did with each
+  measurement. Beside them it has the truth, the actuators and what the path asked for. The estimator never sees
+  these.
+- **`track.svg`**, a plot of the legs, the true track, the estimated one and the fixes from above.
+- **`height-airspeed.svg`**, a plot of the height and the airspeed over time.
+
+They appear when the flight has come to its end, as those of a replay do. A flight that ends badly leaves older ones
+as they were, and **its log is kept as `failed-flight.mcap`**. That happens if the vehicle doesn't get to the end of
+its legs in 30 s more than twice the time that these should take, or if the simulation fails.
+
+**The same config gives the same files, bit for bit.** A replay of `flight.mcap` with the estimator of the flight
+gives the same solutions and reports, also bit for bit. So other estimators can be compared on the flight, with this
+config for `replay`:
+
+```toml
+[source]
+kind = "recording"
+path = "target/multirotor/flight.mcap"
+date = 2026-06-21           # the day of the flight
+
+[[estimator]]               # the keys of the flight's [estimator], or others
+kind = "ukf"
+baro = true
+mag = true
+
+[output]
+folder = "target/multirotor-replay"
+```
+
+Give the replay a folder of its own: in that of the flight, its `track.svg` would replace the flight's.
+
+A flight can also be made in code, with `strapdown_cli::config::FlightConfig` and `strapdown_cli::fly`. To fly with a
+part of one's own, put an autopilot together from the parts of
+[`strapdown-autopilot`](../strapdown-autopilot/) instead.
+
 ## Logs
 
 The library half also has the log format, in `strapdown_cli::log`. A log is an
 [MCAP](https://mcap.dev) file that holds a recording's start states and sensor events, and the
-solutions and reports of a replay, as JSON messages. `LogWriter` writes one and `LogReader` reads
+solutions and reports of a replay or a flight, as JSON messages. `LogWriter` writes one and `LogReader` reads
 it back a piece at a time, so a long recording is never in memory whole.
 
 - Every number reads back bit for bit. NaN and infinity are refused when written.
@@ -278,10 +445,11 @@ it back a piece at a time, so a long recording is never in memory whole.
 - So does a file that goes on after the end of its log, such as two logs joined with `cat`. Replay each by
   itself.
 - Besides IMU data and fixes, a log can hold samples of a barometer, a magnetometer, an airspeed sensor and
-  a range finder. `replay` copies those into its own log. A config has no settings for them yet, so its
-  estimators use none of them, and the log says `unused` for each sample of the first two. An estimator of
-  one's own can use them. It has to set `baro_bias` and `mag_bias` in the start's `StartSigmas`, since a log
-  doesn't keep these two.
+  a range finder. `replay` copies those into its own log. An estimator uses the first two if its config says so,
+  and otherwise the log says `unused` for each of their samples. Nothing uses the other two yet.
+- A log leaves out the standard deviation of a barometer's or a magnetometer's bias if the start's `StartSigmas`
+  have zero for it. A reader gives zero for one that isn't there.
+- Only the log of a flight has the truth, the actuators and what the path asked for. `replay` passes over them.
 - A log takes about 300 bytes per message, so an hour of 100 Hz IMU data is about 100 MB. Logs are
   not compressed, because the compressors that MCAP names need a C compiler.
 

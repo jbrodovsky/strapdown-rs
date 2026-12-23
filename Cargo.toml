@@ -45,6 +45,7 @@ serde = { version = "1", features = ["derive"] }
 # `float_roundtrip` makes every number read back as the number that was written.
 serde_json = { version = "1", features = ["float_roundtrip"] }
 strapdown = { path = "crates/strapdown", version = "0.1.0" }
+strapdown-autopilot = { path = "crates/strapdown-autopilot", version = "0.1.0" }
 strapdown-physics = { path = "crates/strapdown-physics", version = "0.1.0" }
 thiserror = "2"
 # Config files.
@@ -52,6 +53,9 @@ toml = { version = "1", default-features = false, features = ["parse", "serde", 
 # Units for the numbers in the public API. `autoconvert` stays off, since it is for base units other
 # than those of the SI, and `std` would leave out microcontrollers.
 uom = { version = "0.38", default-features = false, features = ["f64", "si"] }
+# The Earth's magnetic field. The version is exact because another set of coefficients changes the field, and so
+# what a filter with a magnetometer computes.
+world_magnetic_model = "=1.2025.0"
 
 [workspace.lints.rust]
 unknown_lints = "allow"
@@ -120,12 +124,18 @@ missing_safety_doc = "deny"
 as_conversions = "allow"
 # The same conversion: `f64` is exact up to 2^53 microseconds, which is 285 years.
 cast_precision_loss = "allow"
+# Serde's derive writes an enum with the keys of each variant, and a variant with braces and no key, which is how one
+# refuses every key, gives an empty one.
+empty_enums = "allow"
 # Equations are transcribed with parallel names (prior/posterior, gain/gain_matrix) on purpose.
 similar_names = "allow"
 many_single_char_names = "allow"
 # Rewrites a*b + c as mul_add, which makes equations unreadable and changes the rounding.
 # Where fused multiply-add matters numerically, use it deliberately.
 suboptimal_flops = "allow"
+# `world_magnetic_model` turns on `f32` in uom, whose macro then also makes an `f32` conversion of each of our units
+# from the same number. That number has the digits of an `f64`.
+excessive_precision = "allow"
 # False positives on filter acronyms (EKF, UKF) and math notation in docs.
 doc_markdown = "allow"
 # Contradicts `unreachable_pub`, denied above: in a private module, it wants the `pub` that the other

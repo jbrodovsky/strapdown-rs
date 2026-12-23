@@ -15,6 +15,9 @@
 //! [`BodyState`] and [`AirRelative`] are the true state that comes out. Two airframes are here: the
 //! [`Multirotor`] and the [`Aerosonde`], a small fixed-wing aircraft.
 //!
+//! A [`Simulator`] is such a vehicle with a [`SensorSuite`] on board. It is a [`Plant`](strapdown::Plant): it gives
+//! sensor events and takes commands, so an autopilot can fly it.
+//!
 //! # Examples
 //!
 //! ```
@@ -50,6 +53,7 @@ pub mod environment;
 pub mod fixed_wing;
 pub mod gusts;
 pub mod multirotor;
+pub mod plant;
 pub mod sensors;
 pub mod trajectory;
 
@@ -59,6 +63,7 @@ pub use environment::{Earth, Environment, Wind};
 pub use fixed_wing::{Aerosonde, FixedWingActuators};
 pub use gusts::{GustConditions, Gusts};
 pub use multirotor::{Multirotor, Rotors};
+pub use plant::{Simulator, SimulatorConfig};
 pub use sensors::{
     AirspeedErrors, BaroErrors, GnssErrors, ImuErrors, MagErrors, RangeErrors, ReadingErrors, SensorErrors,
     SensorSuite, SimulatedSensors, Truth,

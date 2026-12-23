@@ -2,18 +2,19 @@
 
 use std::error::Error;
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use strapdown::uom::si::f64::Time;
 use strapdown::uom::si::time;
-use strapdown_cli::config::ReplayConfig;
+use strapdown_cli::config::{FlightConfig, ReplayConfig};
+use strapdown_cli::fly::{self, FlightError};
 use strapdown_cli::import::{self, ImportError, ImportSummary, SensorLoggerOptions, Stamps, TableOptions};
 use strapdown_cli::replay::{Summary, run, summary_table};
 
-/// Inertial navigation from recorded IMU and GNSS data.
+/// Inertial navigation from recorded IMU and GNSS data, and flights in a simulator.
 #[derive(Debug, Parser)]
 #[command(name = "strapdown", version, arg_required_else_help = true)]
 struct Arguments {
@@ -34,6 +35,16 @@ enum Command {
     /// the events, solutions and reports, and track.svg, a plot in metres from the start. replay.mcap
     /// contains the positions of the recording. A failed replay leaves older ones as they were.
     Replay {
+        /// The TOML config file. Paths in it are relative to the folder in which this command runs.
+        config: PathBuf,
+    },
+    /// Fly a multirotor or a fixed-wing along the legs that a config file names, in a simulator, and print how it went.
+    ///
+    /// The config also names a folder. Once the flight is over, it holds flight.mcap, a log with what the estimator was
+    /// given, its solutions and reports, the truth and the actuators, and two plots, track.svg and height-airspeed.svg.
+    /// The log can be replayed. A flight that ends badly leaves older ones as they were, and its log is
+    /// failed-flight.mcap. It also prints how it went until then.
+    Fly {
         /// The TOML config file. Paths in it are relative to the folder in which this command runs.
         config: PathBuf,
     },
@@ -146,7 +157,26 @@ fn execute(command: &Command) -> Result<Done, Box<dyn Error>> {
                 warnings: summaries.iter().filter_map(Summary::warning).collect(),
             }
         }
+        Command::Fly { config } => Done {
+            results: fly_legs(config)?,
+            warnings: Vec::new(),
+        },
     })
+}
+
+/// Flies as the config file at `config` says. If that takes long, it says so first. Returns the summary, or prints how
+/// it went so far if the flight ends badly.
+fn fly_legs(config: &Path) -> Result<String, Box<dyn Error>> {
+    let config = FlightConfig::read(config)?;
+    if let Some(warning) = fly::warning(&config)? {
+        print_to(io::stderr().lock(), &format!("warning: {warning}\n"))?;
+    }
+    let flown = fly::run(&config);
+    if let Err(FlightError::EndedBadly { summary, .. }) = &flown {
+        // If this can't be printed, the error still says why the flight ended.
+        print_to(io::stdout().lock(), &format!("{summary}\n")).ok();
+    }
+    Ok(format!("{}\n", flown?))
 }
 
 /// Prints `text` to `stream`. That nobody reads a pipe any more, as after `| head`, is no error.

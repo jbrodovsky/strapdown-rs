@@ -1,10 +1,15 @@
 # strapdown-autopilot
 
-From a navigation solution towards actuator settings, with parts that can be swapped. `no_std`.
+From sensor events to actuator settings, with parts that can be swapped. `no_std`.
 
 This crate is part of strapdown v2, which is in development on the `v2` branch of
 [strapdown-rs](https://github.com/jbrodovsky/strapdown-rs). It has:
 
+- the standard autopilot (`Autopilot`): one step from sensor events to actuator settings, made of an
+  estimator of `strapdown` and the parts below. It follows a leg, or holds a command such as a place to
+  hover at. When a part fails, the vehicle goes on with what it had last, and the step says which part it is
+  and since when. When an IMU sample is lost, the motion of the last one stands in for it. There are no flight
+  modes, no arming and no failsafes yet;
 - the state that control works on, relative to a local tangent plane (`FlightState`), made from a
   navigation solution of `strapdown` and a gyroscope's rate;
 - the interface of a class of vehicle (`Vehicle`): from its command to an attitude and a thrust, and from
@@ -14,15 +19,26 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
   which is made of three of its PIDs. They are told which torque the actuators could not give, so that an
   integral doesn't run on;
 - a multirotor with four rotors (`Multirotor`). It follows a `TrajectoryPoint`: a position, a velocity, an
-  acceleration and a heading. In tests, a simulated x500 flies circles, holds its place in wind and
-  descends to a point below it, on its true state;
+  acceleration and a heading;
 - a fixed-wing aircraft with ailerons, an elevator, a rudder and one propeller (`FixedWing`). It follows a
   `CourseSpeedHeight`: a course and how fast it turns, an airspeed, and a height and how fast it climbs. It
   keeps its airspeed before anything else, and flies on if the airspeed sensor fails. In tests, a simulated
   Aerosonde turns at 45 degrees of bank, climbs, and follows lines and orbits in a wind of a quarter of its
-  airspeed, on its true state.
+  airspeed, on its true state;
+- path following (`PathFollower`): how to get onto a line or an orbit and stay on it, with any law from
+  [`orientate`](https://github.com/jbrodovsky/orientate) that steers along a path (`CourseLaw`). There are
+  four: `LineOfSight`, `IntegralLineOfSight`, `VectorField` and `PurePursuit`. A multirotor holds its leg with
+  its position control, so there the choice matters little;
+- settings of all these parts for two vehicles, PX4's x500 (`x500`) and the Aerosonde (`aerosonde`).
 
-Path following is not in here yet.
+In [tests](tests/closed_loop/), the same autopilot flies a simulated x500 and a simulated Aerosonde on the state
+that it estimates from an IMU, a GNSS receiver, a barometer and a magnetometer with noise:
+
+- The x500 hovers in a wind of 5 m/s, and it follows a climbing line, an orbit and a corner between two lines.
+  It stays within 2 m RMS of all of them.
+- The Aerosonde has a pitot tube too. In still air and in a wind of a quarter of its airspeed, it follows a
+  climbing line, an orbit and a corner between two lines, and stays within 3 m RMS of them. On the line, it
+  makes no difference if the pitot tube fails for 40 s.
 
 Here a multirotor hangs 10 degrees to the right, and both controllers roll it back to the left:
 
