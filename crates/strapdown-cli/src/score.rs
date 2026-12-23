@@ -18,8 +18,8 @@ use crate::config::EstimatorConfig;
 use crate::log::{LogReader, Segment};
 use crate::replay::{AnyIns, NisTotal, ReplayError, Running, Tally, root_cause};
 
-/// How near the beginning of a [`Withhold::KeepEvery`] schedule, in microseconds, a fix is given
-/// although a period has not passed.
+/// How near the beginning of a [`Withhold::KeepEvery`] schedule, in microseconds, the first fix is
+/// given although a period has not passed.
 const AT_THE_BEGINNING: u64 = 500_000;
 
 /// How much short of a period, in microseconds, the time between two fixes of a
@@ -38,11 +38,12 @@ pub enum Withhold {
     ///
     /// - A fix that is up to 0.1 s early still counts, so that a receiver's jitter does not lengthen
     ///   the time between fixes.
-    /// - The beginning of the schedule counts as a fix given, and a fix within half a second of it is
-    ///   given too.
+    /// - The beginning of the schedule counts as a fix given, except that the first fix is also given
+    ///   if it comes within half a second of it.
     /// - From a receiver with one fix a second, that is 1 in 5 for 5 s, whatever fraction of a second
     ///   its fixes come at.
-    /// - A receiver slower than the period gets every fix.
+    /// - A receiver slower than the period gets every fix, save a first one that comes before the
+    ///   period has passed.
     KeepEvery(Micros),
     /// It gets every fix for some time, then none for some time, and so on.
     Outage {
@@ -68,8 +69,8 @@ pub enum Withhold {
 #[derive(Clone, Copy, Debug)]
 pub struct Withholding {
     withhold: Withhold,
-    /// When the last fix was given, after the schedule began.
-    last_given: Micros,
+    /// When the last fix was given, after the schedule began, if one was.
+    last_given: Option<Micros>,
 }
 
 impl Withholding {
@@ -77,20 +78,26 @@ impl Withholding {
     pub const fn new(withhold: Withhold) -> Self {
         Self {
             withhold,
-            last_given: Micros(0),
+            last_given: None,
         }
     }
 
     /// Whether the estimator gets the fix that was measured `since_beginning` after the schedule
-    /// began. Ask once for each fix, in the order of time.
+    /// began.
+    ///
+    /// Ask about the fixes in the order of time. Asking again about the last fix that was given gets
+    /// the same answer, and a time before it gets `false`.
     pub const fn keeps(&mut self, since_beginning: Micros) -> bool {
         match self.withhold {
             Withhold::None => true,
             Withhold::KeepEvery(period) => {
-                let due = self.last_given.0.saturating_add(period.0.saturating_sub(EARLY));
-                let given = since_beginning.0 < AT_THE_BEGINNING || since_beginning.0 >= due;
+                let wait = period.0.saturating_sub(EARLY);
+                let given = match self.last_given {
+                    None => since_beginning.0 < AT_THE_BEGINNING || since_beginning.0 >= wait,
+                    Some(last) => since_beginning.0 == last.0 || since_beginning.0 >= last.0.saturating_add(wait),
+                };
                 if given {
-                    self.last_given = since_beginning;
+                    self.last_given = Some(since_beginning);
                 }
                 given
             }

@@ -1024,7 +1024,8 @@ fn a_fix_is_given_once_a_period_has_passed_since_the_last() {
     assert_eq!(kept(keep, jittered), (4..99).step_by(5).collect::<Vec<_>>());
     // Ten fixes a second: one a period, not a burst of them.
     let fast = kept(keep, (0..5000).map(|index| index * SECOND / 10));
-    assert!(fast.windows(2).skip(5).all(|pair| pair[1] - pair[0] == 49), "{fast:?}");
+    assert_eq!(fast[0], 0);
+    assert!(fast.windows(2).all(|pair| pair[1] - pair[0] == 49), "{fast:?}");
 }
 
 /// Regression test for <https://github.com/jbrodovsky/strapdown-rs/issues/452>: a receiver with one
@@ -1035,6 +1036,14 @@ fn a_receiver_with_sparse_fixes_gets_one_about_every_period() {
     let sparse = (0..100).map(|index| 2 * SECOND + index * 5_010_000);
     let given = kept(keep, sparse);
     assert_eq!(given, (1..100).collect::<Vec<_>>());
+}
+
+#[test]
+fn asking_again_about_the_last_fix_given_gets_the_same_answer() {
+    let mut schedule = Withholding::new(Withhold::KeepEvery(Micros(5 * SECOND)));
+    assert!(schedule.keeps(Micros(10 * SECOND)) && schedule.keeps(Micros(10 * SECOND)));
+    assert!(!schedule.keeps(Micros(3 * SECOND)));
+    assert!(!schedule.keeps(Micros(14 * SECOND)) && schedule.keeps(Micros(15 * SECOND)));
 }
 
 #[test]
