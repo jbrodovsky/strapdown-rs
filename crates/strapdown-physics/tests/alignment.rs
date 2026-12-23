@@ -19,8 +19,8 @@ use strapdown::uom::si::{angle, angular_velocity, length, time, velocity};
 use strapdown::{
     Alignment, AlignmentConfig, BiasSigmas, Doubt, Estimator, FixVelocity, Geodetic, HealthLimits, HiddenMovement,
     ImuIncrement, Ins, InsConfig, InsFilter, InsNoise, LatitudeLongitude, MagneticField, MeasurementKind, Micros,
-    Missing, Movement, NavHealth, NavQuantity, NavState19, Ned, RollPitchHeading, SensorEvent, SensorSample,
-    Standstill, StartState, StatedHeading, Vec3, standard_atmosphere,
+    Missing, Movement, NavHealth, NavQuantity, NavState19, Ned, RollPitchHeading, SensorEvent, SensorProblem,
+    SensorSample, Standstill, StartState, StatedHeading, Vec3, standard_atmosphere,
 };
 use strapdown_physics::{
     Aerosonde, AirRelative, Airframe, BodyState, Earth, Environment, FixedWingActuators, FlightDynamics, Ground,
@@ -835,7 +835,7 @@ fn a_fix_every_few_seconds_is_enough() {
 }
 
 #[test]
-fn a_field_or_a_fix_that_is_wrong_gives_no_wrong_start() {
+fn a_measurement_that_is_far_off_gives_no_wrong_start() {
     let rests = Creeping::default();
     assert_no_wrong_start("20 uT after a minute", looks(61 - 11), rests, |rig, event| {
         if event.measured_at > seconds(60) {
@@ -846,6 +846,15 @@ fn a_field_or_a_fix_that_is_wrong_gives_no_wrong_start() {
     // Without it there would be ten seconds more.
     assert_no_wrong_start("a fix far off", looks(120 - 12 - 4), rests, |_, event| {
         put_far_off(event, seconds(6)..seconds(7));
+        true
+    });
+    assert_no_wrong_start("a pressure far off", looks(120 - 12 - 4), rests, |_, event| {
+        let is_the_one = (seconds(6)..seconds(7)).contains(&event.measured_at);
+        if let SensorSample::Baro(sample) = &mut event.sample
+            && is_the_one
+        {
+            sample.pressure *= 0.9;
+        }
         true
     });
 }
@@ -950,7 +959,7 @@ fn ten_minutes_without_a_magnetometer_show_no_heading() {
         let missing = start_after(minutes, None).unwrap_err();
         assert_eq!(
             missing.reasons().collect::<Vec<_>>(),
-            [Missing::MagSamples { heard: Micros(0) }]
+            [Missing::MagSamples(SensorProblem::Silent)]
         );
         // Whoever knows it can say so, and it doesn't get better by waiting either.
         let start = start_after(minutes, Some(stated)).unwrap();
