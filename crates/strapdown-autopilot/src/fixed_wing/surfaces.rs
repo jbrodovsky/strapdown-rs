@@ -53,6 +53,11 @@ impl Surfaces {
         })
     }
 
+    /// The elevator in rad that holds the nose in level flight with this `dynamic_pressure` in Pa.
+    pub(super) fn level_elevator(&self, dynamic_pressure: f64) -> f64 {
+        self.steady_elevator.at(1.0 / dynamic_pressure)
+    }
+
     /// The angles that turn the aircraft with this `torque` in N m, and how much of the torque is missing. The wing
     /// carries the weight `load` times.
     pub(super) fn allocate(

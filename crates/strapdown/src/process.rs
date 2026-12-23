@@ -55,10 +55,22 @@ pub struct InsNoise {
     ///
     /// A filter without a [state](NavState#extra-states) for the bias ignores this.
     pub baro_bias: BaroBiasWalk,
-    /// The random walk of a magnetometer's bias along each axis: zero, if nothing on board changes its field.
+    /// The random walk of a magnetometer's bias along each axis: **zero for a vehicle that hovers**, also if the field
+    /// on board changes.
     ///
-    /// A walk makes the filter forget where north is, unless it can see its heading in how it accelerates. In simulated
-    /// hovers, 6 uT per root hour left the heading 5 degrees off (RMS) after 10 minutes, and 1.9 without a walk.
+    /// A walk makes the filter forget where north is, unless it can see its heading in how it accelerates. This is how
+    /// far the heading was off after 10 minutes in 400 simulated hovers, though no field was added on board:
+    ///
+    /// | Walk | Error (RMS) | Stated |
+    /// |---|---|---|
+    /// | 0 | 2.0 degrees | 1.7 degrees |
+    /// | 6 uT per root hour | 5.8 degrees | 5.2 degrees |
+    /// | 15 uT per root hour | 19 degrees | 7.1 degrees |
+    ///
+    /// In return, the filter takes a field that is added for bias, as soon as the vehicle accelerates. In [the dash
+    /// with 15 uT and the gentle weave](crate::InsConfig::unmodeled_magnetic_field), a walk of 15 uT per root hour left
+    /// the position within 4.5 m in 99 of 100 dashes instead of 2, and in all weaves. The worst of 1,000 dashes was
+    /// 9.6 m off, though. So a walk is for a vehicle whose field changes and that hardly ever hovers or flies straight.
     ///
     /// A filter without [states](NavState#extra-states) for the bias ignores this.
     pub mag_bias: MagBiasWalk,

@@ -34,9 +34,11 @@
 //! ```
 //! use strapdown_autopilot::regulate::geometric::{AttitudeController, AttitudeGains};
 //! use strapdown_autopilot::strapdown::nalgebra::{Matrix3, Vector3};
-//! use strapdown_autopilot::strapdown::uom::si::f64::{Angle, AngularVelocity, Force, Length, Mass, Time, Velocity};
+//! use strapdown_autopilot::strapdown::uom::si::f64::{
+//!     Angle, AngularVelocity, Force, Length, Mass, MassRate, Time, Velocity,
+//! };
 //! use strapdown_autopilot::strapdown::uom::si::{
-//!     angle, angular_velocity, force, length, mass, time, torque, velocity,
+//!     angle, angular_velocity, force, length, mass, mass_rate, time, torque, velocity,
 //! };
 //! use strapdown_autopilot::strapdown::{Micros, Rot, Vec3};
 //! use strapdown_autopilot::{
@@ -50,6 +52,7 @@
 //!     max_rotor_speed: AngularVelocity::new::<angular_velocity::radian_per_second>(1000.0),
 //!     max_rotor_thrust: Force::new::<force::newton>(8.55),
 //!     torque_per_thrust: Length::new::<length::meter>(0.016),
+//!     max_drag_per_airspeed: MassRate::new::<mass_rate::kilogram_per_second>(0.081),
 //! };
 //! let response = MultirotorResponse {
 //!     position_time: Time::new::<time::second>(0.6),
@@ -98,10 +101,11 @@ use regulate::loops::Inhibit;
 use regulate::pid::{Gains, Pid};
 use regulate::{ControlError, Controller, OutputLimits};
 use strapdown::nalgebra::{Matrix4, Vector3, Vector4};
-use strapdown::uom::si::f64::{Angle, AngularVelocity, Force, Length, Mass, Time, Velocity};
-use strapdown::uom::si::{force, length, time};
+use strapdown::uom::si::f64::{Angle, AngularVelocity, Force, Length, Mass, MassRate, Time, Velocity};
+use strapdown::uom::si::{angular_velocity, force, length, time, velocity};
 use strapdown::{LinearAcceleration, LinearVelocity, Ltp, Position, Rot, Vec3};
 
+use crate::vehicle::PART_OF_COURSE_RATE;
 use crate::{
     Allocated, AttitudeThrust, ControlFault, FlightState, FromPath, PathPoint, PathSetpoint, TorqueThrust, Vehicle,
 };
@@ -137,6 +141,14 @@ const LEAST_WIND_TIME: f64 = 4.5;
 /// The largest force against the wind that the vehicle learns, along each axis, as a part of its weight. For PX4's
 /// x500, it is the drag in a wind of 20 m/s.
 const MOST_WIND_FORCE: f64 = 0.25;
+
+/// The steepest path that the vehicle flies, up or down, in metres of height for each metre along the ground.
+///
+/// The vehicle takes its height from the closest point of its path. So if it is wrong about its place along the path,
+/// its height is wrong by this many times as much. It should stay within 2 m RMS of its height. In simulation, an x500
+/// whose fixes had errors of 1.5 m to the north and to the east was off by 1.7 m RMS with this slope, by 2.0 m with a
+/// slope of 4, and by 4.2 m with one of 10.
+const STEEPEST: f64 = 3.0;
 
 /// How much it counts that the motors give the roll and pitch, the thrust, and the yaw that are asked for. Each is
 /// in newtons of a motor's thrust, and the allocation squares them, so roll and pitch come about 1000 times before
@@ -221,6 +233,10 @@ pub struct MultirotorProperties {
     pub max_rotor_thrust: Force,
     /// The torque of a rotor about its axis, over its thrust.
     pub torque_per_thrust: Length,
+    /// The drag of one rotor at the highest speed, over the speed of the air across it. The unit kg/s is N per m/s.
+    ///
+    /// Only [`Multirotor::max_airspeed`] needs it. In flight, the vehicle learns the force of the air.
+    pub max_drag_per_airspeed: MassRate,
 }
 
 /// How quickly a [`Multirotor`] gets to where it should be.
@@ -281,6 +297,9 @@ pub struct Multirotor {
     /// What all four motors give together, in N.
     max_thrust: f64,
     max_rotor_speed: AngularVelocity,
+    /// The drag of all four rotors together at their highest speed, over the speed of the air, in kg/s.
+    max_drag_per_airspeed: f64,
+    approach_speed: Velocity,
     /// How far away a point may count as being, in m.
     farthest_way: f64,
     translation: TranslationController<f64>,
@@ -334,6 +353,8 @@ impl Multirotor {
             mass,
             max_thrust: 4.0 * max_rotor_thrust,
             max_rotor_speed: properties.max_rotor_speed,
+            max_drag_per_airspeed: 4.0 * properties.max_drag_per_airspeed.value,
+            approach_speed: response.approach_speed,
             farthest_way: response.approach_speed.value * position_time,
             translation: TranslationController::new(gains, mass, Vector3::new(0.0, 0.0, GRAVITY), unlimited)?,
             pointing: PointingFrame::new(-Vector3::z(), Vector3::x())?,
@@ -358,6 +379,37 @@ impl Multirotor {
             motors_are_limited: false,
         })
     }
+
+    /// The fastest that the vehicle flies through the air, in any direction. For PX4's x500, that is 20.1 m/s.
+    ///
+    /// There the drag of the rotors in a hover is a quarter of the weight, which is the largest force of the air that
+    /// the vehicle learns to push against. Faster than that, it falls behind its point.
+    pub fn max_airspeed(&self) -> Velocity {
+        let weight = self.mass * GRAVITY;
+        // The drag of a rotor goes with its speed, and its thrust with the square of that.
+        let part_of_speed = libm::sqrt(weight / self.max_thrust);
+        let drag_per_airspeed = self.max_drag_per_airspeed * part_of_speed;
+        Velocity::new::<velocity::meter_per_second>(MOST_WIND_FORCE * weight / drag_per_airspeed)
+    }
+
+    /// The fastest that the vehicle climbs, and descends, along a path that it flies at this `speed` over the ground.
+    /// For PX4's x500, that is 3 m/s, and less below 1 m/s.
+    ///
+    /// It is the [`approach_speed`](MultirotorResponse::approach_speed), at which the vehicle goes to an orbit at
+    /// another height. Along a line, an x500 could climb a tenth faster, but one limit is easier to understand than
+    /// two. And it is no more than three times `speed`: on a path that is almost upright, a small error of the place
+    /// along it is a large one of the height.
+    pub fn max_climb_rate(&self, speed: Velocity) -> Velocity {
+        self.approach_speed.min(STEEPEST * speed)
+    }
+
+    /// The largest push to the side in N next to a push of `up`, within the limits of the tilt and of the thrust.
+    fn most_sideways(&self, up: f64) -> f64 {
+        let most = MOST_THRUST * self.max_thrust;
+        let by_tilt = up * libm::tan(MOST_TILT.to_radians());
+        let by_thrust = libm::sqrt(most * most - up * up);
+        by_tilt.min(by_thrust)
+    }
 }
 
 fn check_that_all_are_positive(
@@ -370,6 +422,7 @@ fn check_that_all_are_positive(
         max_rotor_speed,
         max_rotor_thrust,
         torque_per_thrust,
+        max_drag_per_airspeed,
     } = properties;
     let MultirotorResponse {
         position_time,
@@ -383,6 +436,10 @@ fn check_that_all_are_positive(
         (max_rotor_speed.value, "max_rotor_speed isn't a positive number"),
         (max_rotor_thrust.value, "max_rotor_thrust isn't a positive number"),
         (torque_per_thrust.value, "torque_per_thrust isn't a positive number"),
+        (
+            max_drag_per_airspeed.value,
+            "max_drag_per_airspeed isn't a positive number",
+        ),
         (position_time.value, "position_time isn't a positive number"),
         (velocity_time.value, "velocity_time isn't a positive number"),
         (wind_time.value, "wind_time isn't a positive number"),
@@ -397,12 +454,7 @@ fn check_that_all_are_positive(
 
 /// Refuses a vehicle that can't hover, and a response that would make it miss its point or swing.
 fn check_that_it_can_fly(properties: &MultirotorProperties, response: &MultirotorResponse) -> Result<(), ControlFault> {
-    let most_acceleration = 4.0 * properties.max_rotor_thrust.value / properties.mass.value;
-    // In a hover, the force is the weight, straight up. From there, it may change by this much in any direction before
-    // it comes to the most thrust, the least thrust or the most tilt.
-    let spare_acceleration = (MOST_THRUST * most_acceleration - GRAVITY)
-        .min(GRAVITY - LEAST_THRUST * most_acceleration)
-        .min(GRAVITY * libm::sin(MOST_TILT.to_radians()));
+    let spare_acceleration = spare_acceleration(properties);
     let [position_time, velocity_time] = [response.position_time, response.velocity_time].map(|time| time.value);
     let fastest_approach = spare_acceleration * position_time;
 
@@ -418,6 +470,17 @@ fn check_that_it_can_fly(properties: &MultirotorProperties, response: &Multiroto
         return Ok(());
     };
     Err(ControlFault::Setting(reason))
+}
+
+/// How fast a hovering vehicle can get faster in any direction, in m/s^2.
+///
+/// In a hover, the force is the weight, straight up. From there, it may change by this much in any direction before it
+/// comes to the most thrust, the least thrust or the most tilt.
+fn spare_acceleration(properties: &MultirotorProperties) -> f64 {
+    let most_acceleration = 4.0 * properties.max_rotor_thrust.value / properties.mass.value;
+    (MOST_THRUST * most_acceleration - GRAVITY)
+        .min(GRAVITY - LEAST_THRUST * most_acceleration)
+        .min(GRAVITY * libm::sin(MOST_TILT.to_radians()))
 }
 
 /// Whether `number` is below `bound` by more than a rounding error: as an `f64`, 0.6 is below 3 * 0.2.
@@ -479,11 +542,20 @@ impl Vehicle for Multirotor {
         self.motors_are_limited |= missing != Vector4::zeros();
         Ok(Allocated {
             actuators: thrusts.map(|thrust| self.speed_for(thrust)).into(),
-            missing: TorqueThrust {
-                torque: Vec3::from_si(missing.xyz()),
-                thrust: Force::new::<force::newton>(missing.w),
-            },
+            missing_torque: Vec3::from_si(missing.xyz()),
         })
+    }
+
+    /// 80 % of what the vehicle can do while it moves at `speed` over the ground and holds its height. The tilt limits
+    /// that, and for a heavy vehicle the thrust. Wind takes some of the tilt too. The `height` doesn't count, because
+    /// [`MultirotorProperties`] have one thrust for all heights.
+    ///
+    /// For a speed of zero it is infinite, since a vehicle that stands still can set off in any direction.
+    fn max_course_rate(&self, speed: Velocity, _height: Length) -> Result<AngularVelocity, ControlFault> {
+        let push = PART_OF_COURSE_RATE * self.most_sideways(self.mass * GRAVITY);
+        Ok(AngularVelocity::new::<angular_velocity::radian_per_second>(
+            push / self.mass / speed.value,
+        ))
     }
 }
 
@@ -541,9 +613,7 @@ impl Multirotor {
     fn within_limits(&self, wanted: &Vector3<f64>) -> Vector3<f64> {
         let [least, most] = [LEAST_THRUST, MOST_THRUST].map(|part| part * self.max_thrust);
         let up = (-wanted.z).clamp(least, most);
-        let most_by_tilt = up * libm::tan(MOST_TILT.to_radians());
-        let most_by_thrust = libm::sqrt(most * most - up * up);
-        let sideways = wanted.xy().cap_magnitude(most_by_tilt.min(most_by_thrust));
+        let sideways = wanted.xy().cap_magnitude(self.most_sideways(up));
         sideways.push(-up)
     }
 
@@ -618,7 +688,8 @@ fn direction(heading: f64) -> Vector3<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Multirotor, MultirotorProperties, MultirotorResponse, TrajectoryPoint};
+    use super::{GRAVITY, Multirotor, MultirotorProperties, MultirotorResponse, TrajectoryPoint};
+    use crate::x500::{properties, response};
     use crate::{AttitudeThrust, ControlFault, FlightState, TorqueThrust, Vehicle};
     use regulate::ControlError;
     use std::format;
@@ -632,28 +703,52 @@ mod tests {
     const LEAST: f64 = 3.4196;
     const MOST: f64 = 30.7764;
 
-    /// PX4's x500.
-    fn properties() -> MultirotorProperties {
-        MultirotorProperties {
-            mass: Mass::new::<mass::kilogram>(2.0),
-            rotor_offset: Length::new::<length::meter>(0.174),
-            max_rotor_speed: AngularVelocity::new::<angular_velocity::radian_per_second>(1000.0),
-            max_rotor_thrust: Force::new::<force::newton>(8.549),
-            torque_per_thrust: Length::new::<length::meter>(0.016),
-        }
-    }
-
-    fn response() -> MultirotorResponse {
-        MultirotorResponse {
-            position_time: seconds(0.6),
-            velocity_time: seconds(0.2),
-            wind_time: seconds(2.0),
-            approach_speed: Velocity::new::<velocity::meter_per_second>(3.0),
-        }
-    }
-
     fn vehicle() -> Multirotor {
         Multirotor::new(&properties(), &response()).unwrap()
+    }
+
+    /// The course turns with the push to the side, which is the weight times the tangent of the tilt. A path gets 80 %
+    /// of that.
+    #[test]
+    fn the_tilt_limits_how_fast_the_course_turns() {
+        let rate = |vehicle: &Multirotor, speed| {
+            let speed = Velocity::new::<velocity::meter_per_second>(speed);
+            let rate = vehicle.max_course_rate(speed, Length::default()).unwrap();
+            rate.get::<angular_velocity::radian_per_second>()
+        };
+        for speed in [0.5, 5.0, 20.0] {
+            assert!((rate(&vehicle(), speed) * speed - 0.8 * GRAVITY).abs() < 1e-12);
+        }
+        // With 90 % of the thrust, one of 3 kg can only push with 30.78 N in all, of which 29.42 N carry it.
+        let heavy = MultirotorProperties {
+            mass: Mass::new::<mass::kilogram>(3.0),
+            ..properties()
+        };
+        let slow = MultirotorResponse {
+            approach_speed: Velocity::new::<velocity::meter_per_second>(0.1),
+            ..response()
+        };
+        let heavy = Multirotor::new(&heavy, &slow).unwrap();
+        let sideways = (MOST * MOST - (3.0 * GRAVITY) * (3.0 * GRAVITY)).sqrt() / 3.0;
+        assert!((rate(&heavy, 5.0) * 5.0 - 0.8 * sideways).abs() < 1e-12);
+    }
+
+    /// In a hover, the rotors of an x500 turn at 75.7 % of their highest speed and have a drag of 0.2443 N for each m/s
+    /// of the air. A quarter of the weight is 4.903 N.
+    #[test]
+    fn its_fastest_airspeed_has_the_drag_that_it_can_learn() {
+        let fastest = vehicle().max_airspeed().get::<velocity::meter_per_second>();
+        assert!((fastest - 20.071).abs() < 1e-3, "{fastest}");
+    }
+
+    /// The approach speed of this one is 3 m/s. On a slow leg, three times the speed is less than that.
+    #[test]
+    fn it_climbs_as_fast_as_it_approaches_and_not_too_steeply() {
+        for (speed, expected) in [(20.0, 3.0), (1.1, 3.0), (0.9, 2.7), (0.1, 0.3), (0.0, 0.0)] {
+            let most = vehicle().max_climb_rate(Velocity::new::<velocity::meter_per_second>(speed));
+            let most = most.get::<velocity::meter_per_second>();
+            assert!((most - expected).abs() < 1e-12, "at {speed} m/s: {most}");
+        }
     }
 
     fn seconds(number: f64) -> Time {
@@ -856,7 +951,7 @@ mod tests {
             let expected = asked.torque.si().push(asked.thrust.value);
             let found = given(allocated.actuators);
             assert!((found - expected).amax() < 2.7e-5, "{found:?} and not {expected:?}");
-            assert_eq!(allocated.missing, demand(0.0, 0.0, 0.0, 0.0));
+            assert_eq!(allocated.missing_torque, Vec3::zeros());
         }
     }
 
@@ -880,11 +975,10 @@ mod tests {
             // Up to 0.1 % of the 2.97 N m and the 34.2 N that the motors can give.
             assert!(left.xy().amax() < 0.001 * 2.97, "{left:?}");
             assert!(left.w.abs() < 0.001 * 34.2, "{left:?}");
-            let missing = allocated.missing;
-            assert_eq!((missing.torque.si().x, missing.torque.si().y), (0.0, 0.0));
-            assert_eq!(missing.thrust.value, 0.0);
-            assert!((missing.torque.si().z - left.z).abs() < 1e-9);
-            assert!(missing.torque.si().z * direction > 0.2, "{missing:?}");
+            let missing = allocated.missing_torque.si();
+            assert_eq!((missing.x, missing.y), (0.0, 0.0));
+            assert!((missing.z - left.z).abs() < 1e-9);
+            assert!(missing.z * direction > 0.2, "{missing:?}");
         }
     }
 

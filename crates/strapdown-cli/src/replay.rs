@@ -20,22 +20,26 @@ mod error;
 mod named;
 mod warning;
 
-use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::Write as _;
 use std::path::Path;
 
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::{Ekf, Ukf};
+use strapdown::uom::si::f64::{Length, MagneticFluxDensity, Time};
+use strapdown::uom::si::{length, magnetic_flux_density, time};
 use strapdown::{
     Covariance, Estimator, FixVelocity, Ins, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution,
-    NavState15, Outcome, SensorEvent, SensorSample, SensorSource, StartState,
+    NavState, NavState15, NavState19, Outcome, SensorEvent, SensorSample, SensorSource, StartState,
 };
 
-use crate::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
+use crate::config::{Date, EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
 use crate::files::{Unfinished, io_error};
-use crate::log::{LogItem, LogReader, LogWriter, Segment};
-use crate::plot::GroundTrack;
+use crate::log::{LogItem, LogReader, LogWriter, Segment, SolutionInterval};
+use crate::magnetic_field::earth_magnetic_field;
+use crate::outcomes::OutcomeCounts;
+use crate::plot::{GroundTrack, REPLAY_SPACING};
+use crate::table::table;
 
 pub use error::ReplayError;
 pub use named::NamedEstimator;
@@ -44,7 +48,9 @@ use named::check_names;
 
 /// An INS whose filter was chosen when the program ran, by an [`EstimatorConfig`].
 ///
-/// Both filters have the covariance reset on, which matters after a gap in the IMU data.
+/// Every filter has the covariance reset on, which matters after a gap in the IMU data. It has states for the biases of
+/// a barometer and a magnetometer only if the config asks for one of these sensors. It reports the samples of a sensor
+/// that isn't asked for as unused.
 ///
 /// # Examples
 ///
@@ -81,7 +87,8 @@ use named::check_names;
 ///         mag_bias: MagneticFluxDensity::default(),
 ///     },
 /// };
-/// let ins = AnyIns::new(&EstimatorConfig::new(EstimatorKind::Ukf), &start)?;
+/// // Only an estimator that uses a magnetometer needs the date.
+/// let ins = AnyIns::new(&EstimatorConfig::new(EstimatorKind::Ukf), &start, None)?;
 /// assert_eq!(ins.solution().position, start.position);
 /// # Ok::<(), strapdown::NavError>(())
 /// ```
@@ -90,52 +97,115 @@ pub struct AnyIns {
     ins: InsByKind,
     /// What the standard deviations of the fixes are multiplied by.
     gnss_scale: f64,
+    /// Whether the INS gets the samples of a barometer.
+    baro: bool,
 }
 
-/// An INS of each [`EstimatorKind`].
+/// An INS of each [`EstimatorKind`], without and with states for the biases of a barometer and a magnetometer.
 #[derive(Clone, Debug)]
 enum InsByKind {
     Ekf(Ins<Ekf<NavState15<f64>>, f64, 0, 15>),
     Ukf(Ins<Ukf<NavState15<f64>>, f64, 0, 15>),
+    AidedEkf(Ins<Ekf<NavState19<f64>>, f64, 4, 19>),
+    AidedUkf(Ins<Ukf<NavState19<f64>>, f64, 4, 19>),
 }
 
 impl AnyIns {
-    /// The INS that `config` asks for, at `start`.
+    /// The INS that `config` asks for, at `start`. `date` is the day of the start, which only a magnetometer needs: the
+    /// INS takes the [Earth's magnetic field](earth_magnetic_field) from the start to its end.
     ///
     /// # Errors
     ///
     /// Returns [`NavError::Invalid`] or [`NavError::NonFinite`] if a setting or a standard deviation of
-    /// `start` cannot be used, and says which. Returns [`NavError::NearEarthCentre`] if `start` is within
+    /// `start` cannot be used, and says which. A deviation of zero for the bias of a barometer or a magnetometer that
+    /// `config` uses is one: it means that nobody stated it, and a filter that believed it would be wrong without
+    /// knowing. Returns [`NavError::Invalid`] too if `config` uses a magnetometer and `date` is `None` or not in the
+    /// years of the [model](earth_magnetic_field). Returns [`NavError::NearEarthCentre`] if `start` is within
     /// 50 km of the Earth's centre, and [`NavError::Filter`] if the filter refuses the start.
-    pub fn new(config: &EstimatorConfig, start: &StartState) -> Result<Self, NavError> {
-        let ins_config = config.ins_config()?;
-        let mean: NavState15<f64> = start.mean();
-        let covariance = Dense::new(start.covariance()?)?;
-        let ins = match config.kind {
-            EstimatorKind::Ekf => {
-                let filter = Ekf::new(mean, covariance)?.with_covariance_reset(true);
-                InsByKind::Ekf(Ins::new(filter, start.time, ins_config)?)
+    pub fn new(config: &EstimatorConfig, start: &StartState, date: Option<Date>) -> Result<Self, NavError> {
+        let mut ins_config = config.ins_config()?;
+        if config.mag {
+            let date = date.ok_or(NavError::Invalid {
+                what: "mag: the Earth's magnetic field needs a day, so state the `date` in `[source]`",
+            })?;
+            ins_config.magnetic_field = Some(earth_magnetic_field(&start.position, date)?);
+        }
+        let ins = if config.baro || config.mag {
+            let start = with_both_biases(start, config)?;
+            match config.kind {
+                EstimatorKind::Ekf => InsByKind::AidedEkf(Ins::new(ekf(&start)?, start.time, ins_config)?),
+                EstimatorKind::Ukf => InsByKind::AidedUkf(Ins::new(ukf(&start)?, start.time, ins_config)?),
             }
-            EstimatorKind::Ukf => {
-                let filter = Ukf::new(mean, covariance)?.with_covariance_reset(true);
-                InsByKind::Ukf(Ins::new(filter, start.time, ins_config)?)
+        } else {
+            match config.kind {
+                EstimatorKind::Ekf => InsByKind::Ekf(Ins::new(ekf(start)?, start.time, ins_config)?),
+                EstimatorKind::Ukf => InsByKind::Ukf(Ins::new(ukf(start)?, start.time, ins_config)?),
             }
         };
         Ok(Self {
             ins,
             gnss_scale: config.gnss_scale,
+            baro: config.baro,
         })
     }
+}
+
+fn ekf<const E: usize, const N: usize>(start: &StartState) -> Result<Ekf<NavState<f64, E, N>>, NavError> {
+    let covariance = Dense::new(start.covariance()?)?;
+    Ok(Ekf::new(start.mean(), covariance)?.with_covariance_reset(true))
+}
+
+fn ukf<const E: usize, const N: usize>(start: &StartState) -> Result<Ukf<NavState<f64, E, N>>, NavError> {
+    let covariance = Dense::new(start.covariance()?)?;
+    Ok(Ukf::new(start.mean(), covariance)?.with_covariance_reset(true))
+}
+
+/// `start` for a filter with states for the biases of a barometer and a magnetometer, of which `config` uses one or
+/// both.
+///
+/// An unscented filter needs a deviation above zero for each state. That of a sensor that isn't used is set to 1, whatever
+/// the start says: nothing measures that bias, so it tells the filter nothing about the other states.
+fn with_both_biases(start: &StartState, config: &EstimatorConfig) -> Result<StartState, NavError> {
+    let mut start = *start;
+    let sigmas = &mut start.sigmas;
+    if !config.baro {
+        sigmas.baro_bias = Length::new::<length::meter>(1.0);
+    } else if sigmas.baro_bias == Length::default() {
+        return Err(NavError::Invalid {
+            what: "baro: the start doesn't state the deviation of the barometer's bias (`baro_bias_m` in a log)",
+        });
+    }
+    if !config.mag {
+        sigmas.mag_bias = MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(1.0);
+    } else if sigmas.mag_bias == MagneticFluxDensity::default() {
+        return Err(NavError::Invalid {
+            what: "mag: the start doesn't state the deviation of the magnetometer's bias (`mag_bias_t` in a log)",
+        });
+    }
+    Ok(start)
 }
 
 impl Estimator for AnyIns {
     /// Takes in one event, as [`Ins`] does. The covariances of a fix are first multiplied by the
     /// square of the scale.
     fn handle(&mut self, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
+        // An INS would use it if its filter has a state for the bias, which it also has for a magnetometer alone.
+        if matches!(event.sample, SensorSample::Baro(_)) && !self.baro {
+            report(MeasurementReport {
+                measured_at: event.measured_at,
+                kind: MeasurementKind::BaroHeight,
+                nis: None,
+                degrees_of_freedom: 1,
+                outcome: Outcome::Unused,
+            });
+            return Ok(());
+        }
         let event = with_scaled_fix(event, self.gnss_scale);
         match &mut self.ins {
             InsByKind::Ekf(ins) => ins.handle(&event, report),
             InsByKind::Ukf(ins) => ins.handle(&event, report),
+            InsByKind::AidedEkf(ins) => ins.handle(&event, report),
+            InsByKind::AidedUkf(ins) => ins.handle(&event, report),
         }
     }
 
@@ -143,6 +213,8 @@ impl Estimator for AnyIns {
         match &self.ins {
             InsByKind::Ekf(ins) => ins.solution(),
             InsByKind::Ukf(ins) => ins.solution(),
+            InsByKind::AidedEkf(ins) => ins.solution(),
+            InsByKind::AidedUkf(ins) => ins.solution(),
         }
     }
 }
@@ -176,16 +248,9 @@ pub struct Summary {
     pub name: String,
     /// How many runs the log has. Each started a new estimator.
     pub segments: usize,
-    /// How many measurements were fused, not counting the forced ones.
-    pub accepted: usize,
-    /// How many measurements were fused although they looked wrong, because too many of their kind
-    /// before them had been rejected.
-    pub forced: usize,
-    /// How many measurements a gate kept out.
-    pub rejected: usize,
-    /// How many measurements were not fused for another reason, including those that were still
-    /// waiting for IMU data when their run ended. The log has no report of the latter.
-    pub unused: usize,
+    /// What became of the positions and velocities. Those that were still waiting for IMU data when their run ended
+    /// count as unused, and the log has no report of them.
+    pub counts: OutcomeCounts,
     /// The normalised innovation squared (NIS) of the positions per degree of freedom: the sum of the
     /// NIS over the sum of the degrees of freedom. It averages 1 if the uncertainty that the filter
     /// states is right, and is NaN if there is no NIS.
@@ -215,29 +280,22 @@ pub fn summary_table(summaries: &[Summary]) -> String {
             format!("{value:.3}")
         }
     };
-    let mut rows = vec![headings.map(str::to_owned)];
-    rows.extend(summaries.iter().map(|summary| {
-        [
-            summary.name.clone(),
-            summary.segments.to_string(),
-            summary.accepted.to_string(),
-            summary.forced.to_string(),
-            summary.rejected.to_string(),
-            summary.unused.to_string(),
-            nis(summary.position_nis_per_degree_of_freedom),
-            nis(summary.velocity_nis_per_degree_of_freedom),
-        ]
-    }));
-    let name_width = rows.iter().map(|[name, ..]| name.chars().count()).max().unwrap_or(0);
-    let mut table = String::new();
-    for [name, numbers @ ..] in &rows {
-        write!(table, "{name:<name_width$}").ok();
-        for (number, heading) in numbers.iter().zip(headings.iter().skip(1)) {
-            write!(table, "  {number:>width$}", width = heading.len()).ok();
-        }
-        table.push('\n');
-    }
-    table
+    let rows: Vec<_> = summaries
+        .iter()
+        .map(|summary| {
+            [
+                summary.name.clone(),
+                summary.segments.to_string(),
+                summary.counts.accepted.to_string(),
+                summary.counts.forced.to_string(),
+                summary.counts.rejected.to_string(),
+                summary.counts.unused.to_string(),
+                nis(summary.position_nis_per_degree_of_freedom),
+                nis(summary.velocity_nis_per_degree_of_freedom),
+            ]
+        })
+        .collect();
+    table(headings, &rows)
 }
 
 /// The NIS of some measurements, and their degrees of freedom.
@@ -266,10 +324,7 @@ impl NisTotal {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Tally {
     segments: usize,
-    accepted: usize,
-    forced: usize,
-    rejected: usize,
-    unused: usize,
+    counts: OutcomeCounts,
     /// Given to the estimator of the present run, and not reported yet.
     waiting: usize,
     position: NisTotal,
@@ -296,19 +351,13 @@ impl Tally {
             _ => return,
         }
         self.waiting = self.waiting.saturating_sub(1);
-        let count = match report.outcome {
-            Outcome::Accepted => &mut self.accepted,
-            Outcome::Forced => &mut self.forced,
-            Outcome::Rejected => &mut self.rejected,
-            Outcome::Unused => &mut self.unused,
-        };
-        *count = count.saturating_add(1);
+        self.counts.add(report.outcome);
     }
 
     /// Ends the present run: what is still waiting will never be fused.
     const fn end_run(&mut self) {
         self.segments = self.segments.saturating_add(1);
-        self.unused = self.unused.saturating_add(self.waiting);
+        self.counts.unused = self.counts.unused.saturating_add(self.waiting);
         self.waiting = 0;
     }
 
@@ -321,10 +370,7 @@ impl Tally {
         Summary {
             name: name.to_owned(),
             segments: self.segments,
-            accepted: self.accepted,
-            forced: self.forced,
-            rejected: self.rejected,
-            unused: self.unused,
+            counts: self.counts,
             position_nis_per_degree_of_freedom: self.position.per_degree(),
             velocity_nis_per_degree_of_freedom: self.velocity.per_degree(),
         }
@@ -424,12 +470,12 @@ pub fn run(config: &ReplayConfig) -> Result<Vec<Summary>, ReplayError> {
     for estimator in &config.estimator {
         estimator.check_named()?;
     }
+    let Source::Recording { path, date } = &config.source;
     let any_ins = config.estimator.iter().map(|estimator| {
         NamedEstimator::new(estimator.name(), move |start| {
-            Ok(Box::new(AnyIns::new(estimator, start)?))
+            Ok(Box::new(AnyIns::new(estimator, start, *date)?))
         })
     });
-    let Source::Recording { path } = &config.source;
     replay_estimators(path, any_ins.collect(), &config.output)
 }
 
@@ -486,12 +532,20 @@ pub fn replay_estimators(
         return Err(ReplayError::NoEstimator { log: log.to_owned() });
     }
     check_names(&estimators)?;
-    let solution_interval = output.solution_interval()?;
+    let solution_interval = output
+        .solution_interval()
+        .ok_or_else(|| ReplayError::SolutionInterval {
+            folder: output.folder.clone(),
+            interval: Time::new::<time::second>(output.solution_interval_s),
+        })?;
     let mut reader = LogReader::open(log)?;
     let files = OutputFiles::create(&output.folder, log)?;
     let mut recorder = Recorder {
         log: LogWriter::start(files.log.path(), files.log_file)?,
-        plot: GroundTrack::new(estimators.iter().map(|estimator| estimator.name.as_str())),
+        plot: GroundTrack::new(
+            estimators.iter().map(|estimator| estimator.name.as_str()),
+            REPLAY_SPACING,
+        ),
         solution_interval,
     };
     let mut tallies = vec![Tally::default(); estimators.len()];
@@ -525,8 +579,8 @@ struct OutputFiles {
 }
 
 impl OutputFiles {
-    /// Makes both files in `folder`, and the folder if it does not exist. Nothing is made if either
-    /// would take the place of `input` or of a folder.
+    /// Makes both files in `folder`, and the folder if it does not exist. Neither may take the place of `input` or of
+    /// a folder.
     fn create(folder: &Path, input: &Path) -> Result<Self, ReplayError> {
         let outputs = ["replay.mcap", "track.svg"].map(|name| folder.join(name));
         let real_input = input.canonicalize().map_err(io_error(input))?;
@@ -537,9 +591,6 @@ impl OutputFiles {
                     output: output.clone(),
                     log: input.to_owned(),
                 });
-            }
-            if output.is_dir() {
-                return Err(ReplayError::NotAFile { path: output.clone() });
             }
         }
         fs::create_dir_all(folder).map_err(io_error(folder))?;
@@ -568,8 +619,7 @@ struct Recorded<'a> {
     /// Its place among the estimators of the replay.
     index: usize,
     running: Running<'a>,
-    /// The last solution in the log.
-    written: Option<NavSolution>,
+    solution_interval: SolutionInterval,
 }
 
 /// Replays every run of `log` through new estimators.
@@ -586,7 +636,7 @@ fn replay_runs(
             recorded.push(Recorded {
                 index,
                 running: Running::start(name, &start, tally, new_estimator)?,
-                written: None,
+                solution_interval: SolutionInterval::new(recorder.solution_interval),
             });
         }
         replay_run(&start, &mut events, recorded, recorder)?;
@@ -634,27 +684,24 @@ impl Recorded<'_> {
         recorder
             .plot
             .add_solution(self.index, solution.time, &solution.position);
-        let since_written = self.written.and_then(|written| solution.time.since(written.time));
-        if since_written.is_none_or(|elapsed| elapsed >= recorder.solution_interval) {
+        if self.solution_interval.is_due(&solution) {
             self.write(&solution, recorder)?;
         }
         Ok(())
     }
 
     /// Ends the run, and writes its last solution if the log does not have it.
-    fn end(mut self, recorder: &mut Recorder) -> Result<(), ReplayError> {
+    fn end(self, recorder: &mut Recorder) -> Result<(), ReplayError> {
         let solution = self.running.solution();
-        if self.written != Some(solution) {
+        if self.solution_interval.lacks(&solution) {
             self.write(&solution, recorder)?;
         }
         self.running.end();
         Ok(())
     }
 
-    fn write(&mut self, solution: &NavSolution, recorder: &mut Recorder) -> Result<(), ReplayError> {
-        let solution = *solution;
-        self.written = Some(solution);
-        let name = self.running.name.to_owned();
+    fn write(&self, solution: &NavSolution, recorder: &mut Recorder) -> Result<(), ReplayError> {
+        let (name, solution) = (self.running.name.to_owned(), *solution);
         recorder.log.write(&LogItem::Solution { name, solution })?;
         Ok(())
     }
@@ -664,22 +711,7 @@ impl Recorded<'_> {
 mod tests {
     use strapdown::{MeasurementKind, MeasurementReport, Micros, Outcome};
 
-    use super::Tally;
-
-    /// Counts one report of each of `outcomes`.
-    fn counted(outcomes: &[Outcome]) -> (usize, usize, usize, usize) {
-        let mut tally = Tally::default();
-        for outcome in outcomes {
-            tally.add(&MeasurementReport {
-                measured_at: Micros(0),
-                kind: MeasurementKind::GnssPosition,
-                nis: None,
-                degrees_of_freedom: 3,
-                outcome: *outcome,
-            });
-        }
-        (tally.accepted, tally.forced, tally.rejected, tally.unused)
-    }
+    use super::{OutcomeCounts, Tally};
 
     /// There can be a hundred of them for each fix, and nobody would find the fixes among them.
     #[test]
@@ -701,18 +733,10 @@ mod tests {
         }
         // The part of a fix that is still waiting is not taken for one of them.
         tally.end_run();
-        let summary = tally.summary("ekf");
-        let counts = (summary.accepted, summary.forced, summary.rejected, summary.unused);
-        assert_eq!(counts, (0, 0, 0, 1));
-    }
-
-    #[test]
-    fn each_outcome_has_its_count() {
-        assert_eq!(counted(&[Outcome::Accepted]), (1, 0, 0, 0));
-        assert_eq!(counted(&[Outcome::Forced]), (0, 1, 0, 0));
-        assert_eq!(counted(&[Outcome::Rejected]), (0, 0, 1, 0));
-        assert_eq!(counted(&[Outcome::Unused]), (0, 0, 0, 1));
-        let every = [Outcome::Accepted, Outcome::Forced, Outcome::Rejected, Outcome::Unused];
-        assert_eq!(counted(&every), (1, 1, 1, 1));
+        let one_unused = OutcomeCounts {
+            unused: 1,
+            ..OutcomeCounts::default()
+        };
+        assert_eq!(tally.summary("ekf").counts, one_unused);
     }
 }

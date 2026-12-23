@@ -8,12 +8,12 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
 - the standard autopilot (`Autopilot`): one step from sensor events to actuator settings, made of an
   estimator of `strapdown` and the parts below. It follows a leg, or holds a command such as a place to
   hover at. When a part fails, the vehicle goes on with what it had last, and the step says which part it is
-  and since when. When an IMU sample is lost, it tells the estimator, which bridges the gap. There are no flight
-  modes, no arming and no failsafes yet;
+  and since when. It also says when a vehicle has to do without its airspeed. When an IMU sample is lost, it
+  tells the estimator, which bridges the gap. There are no flight modes, no arming and no failsafes yet;
 - the state that control works on, relative to a local tangent plane (`FlightState`), made from a
   navigation solution of `strapdown` and a gyroscope's rate;
-- the interface of a class of vehicle (`Vehicle`): from its command to an attitude and a thrust, and from
-  a torque and a thrust to its actuators;
+- the interface of a class of vehicle (`Vehicle`): from its command to an attitude and a thrust, from
+  a torque and a thrust to its actuators, and how fast a path may turn it;
 - attitude control in between (`AttitudeLaw`), with two controllers from the parts of
   [`regulate`](https://github.com/jbrodovsky/regulate): its own `AttitudeController`, and `PidAttitude`,
   which is made of three of its PIDs. They are told which torque the actuators could not give, so that an
@@ -25,19 +25,50 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
   keeps its airspeed before anything else, and flies on if the airspeed sensor fails. In tests, a simulated
   Aerosonde turns at 45 degrees of bank, climbs, and follows lines and orbits in a wind of a quarter of its
   airspeed, on its true state;
-- path following (`PathFollower`): how to get onto a line or an orbit and stay on it, with any law from
+- path following (`PathFollower`): how to get onto a line or an orbit, stay on it, and know how far it is to
+  its end, with any law from
   [`orientate`](https://github.com/jbrodovsky/orientate) that steers along a path (`CourseLaw`). There are
   four: `LineOfSight`, `IntegralLineOfSight`, `VectorField` and `PurePursuit`. A multirotor holds its leg with
-  its position control, so there the choice matters little.
+  its position control, so there the choice matters little;
+- settings of all these parts for two vehicles, PX4's x500 (`x500`) and the Aerosonde (`aerosonde`).
 
 In [tests](tests/closed_loop/), the same autopilot flies a simulated x500 and a simulated Aerosonde on the state
 that it estimates from an IMU, a GNSS receiver, a barometer and a magnetometer with noise:
 
-- The x500 hovers in a wind of 5 m/s, and it follows a climbing line, an orbit and a corner between two lines.
-  It stays within 2 m RMS of all of them.
-- The Aerosonde has a pitot tube too. In still air and in a wind of a quarter of its airspeed, it follows a
-  climbing line, an orbit and a corner between two lines, and stays within 3 m RMS of them. On the line, it
-  makes no difference if the pitot tube fails for 40 s.
+- **Every combination of parts flies:** an EKF or a UKF, four path laws, two attitude controllers and two
+  vehicles, which makes 32. Each follows a line, turns into a climb and flies round an orbit, in wind with moderate
+  gusts.
+- In three runs of each combination, the x500 stays within 2 m RMS of its legs in a wind of 5 m/s, and the Aerosonde
+  within 3 m RMS in a wind of a quarter of its airspeed. The
+  [design](../../docs/superpowers/specs/2026-12-21-strapdown-v2-design.md#what-flying-both-vehicles-changed) has the
+  numbers of 40 runs.
+- The x500 also hovers in that wind.
+- The Aerosonde has a pitot tube too. On a line, it makes no difference if that fails for 40 s.
+
+This flies the 32 combinations and prints how far each one was from its legs:
+
+```bash
+cargo test --release -p strapdown-autopilot --test closed_loop every_combination -- --nocapture
+```
+
+To fly one of them without writing code, use [`strapdown fly`](../strapdown-cli/README.md#flying-in-the-simulator).
+
+## Parts of your own
+
+No part knows which others it works with, so you can swap each one alone. The examples are in the documentation,
+and the last one is a test. The vehicle's is both: the tests fly it with each path law.
+
+| Part | What to implement | Lines in the example | Where it is |
+|---|---|---|---|
+| Path law | `orientate`'s `Guidance` | 13 | `CourseLaw` |
+| Attitude law | `regulate`'s `Controller`, and `AttitudeLaw` | 21 | `AttitudeLaw` |
+| Class of vehicle | `Vehicle`, and `FromPath` for its command | 59 | `Vehicle` |
+| Estimator | `strapdown`'s `Estimator`, or a filter that an `Ins` runs | 9 to 43 | [`own_estimators.rs`](tests/closed_loop/own_estimators.rs) |
+
+The settings do depend on each other: an attitude law has to be fast enough for its vehicle, and how far ahead a
+path law should aim depends on the vehicle and its speed. The settings that were flown are in `x500` and `aerosonde`.
+
+## Example
 
 Here a multirotor hangs 10 degrees to the right, and both controllers roll it back to the left:
 

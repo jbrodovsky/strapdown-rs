@@ -2,19 +2,14 @@
 //!
 //! It starts in the air and at rest, in a steady wind of 5 m/s.
 
-use std::f64::consts::FRAC_PI_3;
-
-use strapdown::nalgebra::{Matrix3, SVector, Vector2, Vector3};
+use strapdown::nalgebra::{SVector, Vector2};
 use strapdown::uom::si::f64::{Angle, AngularVelocity};
-use strapdown::uom::si::{angle, angular_velocity, length, torque, velocity};
+use strapdown::uom::si::{angle, angular_velocity, length};
 use strapdown::{Estimator, InsFilter, Micros, RollPitchHeading, Rot, Vec3, earth_rate};
-use strapdown_autopilot::orientate::vehicle::path::{IntegralLineOfSight, LineOfSight, PurePursuit, VectorField};
-use strapdown_autopilot::regulate::OutputLimits;
-use strapdown_autopilot::regulate::geometric::{AttitudeController, AttitudeGains};
-use strapdown_autopilot::regulate::pid::{Gains, Pid};
+use strapdown_autopilot::orientate::vehicle::path::LineOfSight;
+use strapdown_autopilot::regulate::geometric::AttitudeController;
 use strapdown_autopilot::{
-    AttitudeLaw, CourseLaw, FromPath, Leg, Multirotor, MultirotorProperties, MultirotorResponse, PathFollower,
-    PidAttitude, TrajectoryPoint, Turn, Vehicle, torque_limits,
+    AttitudeLaw, CourseLaw, FromPath, Leg, Multirotor, PathLaws, PidAttitude, TrajectoryPoint, Turn, Vehicle, x500,
 };
 use strapdown_physics as physics;
 use strapdown_physics::{BodyState, Earth, Environment, FlightDynamics, SensorSuite, Simulator, SimulatorConfig, Wind};
@@ -22,11 +17,11 @@ use strapdown_physics::{BodyState, Earth, Environment, FlightDynamics, SensorSui
 use crate::flight::{Flight, HEIGHT_LIMIT, Moment, Parts, assert_all_healthy, check_limits, ground, point, rms};
 use crate::sensing::{
     EXTRA_STATES, STATES, State, StateCovariance, add_field, ekf, ins, magnetic_field, meters, meters_per_second,
-    plane, seconds, sensor_errors, ukf,
+    plane, sensor_errors, steady_wind, ukf,
 };
 
 /// The speed on every leg, in m/s.
-const SPEED: f64 = 5.0;
+pub(crate) const SPEED: f64 = 5.0;
 
 /// The design's limit for the RMS distance from the leg, in metres.
 ///
@@ -37,23 +32,16 @@ pub(crate) const CROSS_TRACK_LIMIT: f64 = 2.0;
 
 pub(crate) type World = Simulator<physics::Multirotor, 4>;
 
-/// The speed of the rotors at which an x500 hovers.
-fn hover_speed() -> AngularVelocity {
-    AngularVelocity::new::<angular_velocity::radian_per_second>(757.0)
-}
-
 /// How the air moves to the north and to the east, in m/s.
 pub(crate) const WIND: [f64; 2] = [3.0, -4.0];
 
-/// The [`world_in`] a steady [`WIND`].
+/// The [`world_in`] a steady wind of 5 m/s.
 pub(crate) fn world(seed: u64) -> World {
-    let [north, east] = WIND;
-    let wind = Vec3::north_east_down::<velocity::meter_per_second>(north, east, 0.0);
-    world_in(Wind::Steady(wind), seed)
+    world_in(seed, steady_wind(WIND))
 }
 
 /// An x500 at rest, 250 m above the ellipsoid and over the origin of the plane, with its nose to the north.
-pub(crate) fn world_in(wind: Wind, seed: u64) -> World {
+pub(crate) fn world_in(seed: u64, wind: Wind) -> World {
     let attitude = plane().axes() * Rot::from_roll_pitch_heading(RollPitchHeading::default());
     let at_rest = BodyState {
         position: plane().to_ecef(&Vec3::north_east_down::<length::meter>(0.0, 0.0, -50.0)),
@@ -66,60 +54,34 @@ pub(crate) fn world_in(wind: Wind, seed: u64) -> World {
         wind,
         magnetic_field: magnetic_field(),
     };
-    let rotor_speeds = SVector::repeat(hover_speed().get::<angular_velocity::radian_per_second>());
+    let rotor_speeds = SVector::repeat(x500::hover_speed().get::<angular_velocity::radian_per_second>());
     let x500 = physics::Multirotor::x500().unwrap();
     let dynamics = FlightDynamics::new(x500, environment, at_rest, rotor_speeds, Micros(0));
     let sensors = SensorSuite::new(sensor_errors(), seed).unwrap();
-    Simulator::new(dynamics, sensors, [hover_speed(); 4], SimulatorConfig::default()).unwrap()
+    Simulator::new(dynamics, sensors, [x500::hover_speed(); 4], SimulatorConfig::default()).unwrap()
 }
 
 // The parts of the autopilot.
 
-/// The control of the x500, with the numbers of its airframe.
+/// The control of the x500.
 pub(crate) fn x500() -> Multirotor {
-    let physics::Multirotor { mass, rotors } = physics::Multirotor::x500().unwrap();
-    let properties = MultirotorProperties {
-        mass: mass.mass(),
-        rotor_offset: rotors.offset,
-        max_rotor_speed: rotors.max_speed,
-        max_rotor_thrust: rotors.max_thrust,
-        torque_per_thrust: rotors.torque_per_thrust,
-    };
-    let response = MultirotorResponse {
-        position_time: seconds(0.6),
-        velocity_time: seconds(0.2),
-        wind_time: seconds(2.0),
-        approach_speed: meters_per_second(3.0),
-    };
-    Multirotor::new(&properties, &response).unwrap()
+    Multirotor::new(&x500::properties(), &x500::response()).unwrap()
 }
 
-/// The torque that the motors have to spare in a hover, as `tests/attitude.rs` calculates it, in N m.
-fn spare_torque() -> [OutputLimits<f64>; 3] {
-    torque_limits(Vec3::forward_right_down::<torque::newton_meter>(2.5, 2.5, 0.23)).unwrap()
-}
-
-/// The gains are those of `tests/multirotor.rs`, which says why they fit.
 pub(crate) fn geometric() -> AttitudeController<f64> {
-    let gains = AttitudeGains {
-        attitude: 3.0,
-        rate: 0.5,
-    };
-    let inertia = Matrix3::from_diagonal(&Vector3::new(0.0217, 0.0217, 0.0400));
-    AttitudeController::new(gains, inertia, spare_torque()).unwrap()
+    x500::geometric().unwrap()
 }
 
-/// The same gains, and an integral.
-fn pid() -> PidAttitude {
-    let gains = Gains::parallel(0.5, 0.5, 0.0).unwrap();
-    PidAttitude::new(seconds(0.5 / 3.0), spare_torque().map(|limit| Pid::new(gains, limit))).unwrap()
+pub(crate) fn pid() -> PidAttitude {
+    x500::pid().unwrap()
 }
 
-/// How far ahead the vehicle aims, in metres: the way of 1.25 s.
-const LOOKAHEAD: f64 = 1.25 * SPEED;
+pub(crate) fn path_laws() -> PathLaws {
+    x500::path_laws(meters_per_second(SPEED)).unwrap()
+}
 
 pub(crate) fn line_of_sight() -> LineOfSight<f64> {
-    LineOfSight::new(LOOKAHEAD).unwrap()
+    path_laws().line_of_sight
 }
 
 /// A flight in `world` with these parts. Any vehicle with four motors can be given in the place of [`x500`].
@@ -136,16 +98,19 @@ where
     A: AttitudeLaw,
     V: Vehicle<Actuators = [AngularVelocity; 4], Command: FromPath>,
 {
-    let max_course_rate = AngularVelocity::new::<angular_velocity::radian_per_second>(1.0);
     let parts = Parts {
         estimator,
-        follower: PathFollower::new(path_law, max_course_rate).unwrap(),
+        path_law,
         attitude_law,
         vehicle,
     };
-    Flight::new(world, parts, [hover_speed(); 4], meters_per_second(SPEED), |speeds| {
-        *speeds
-    })
+    Flight::new(
+        world,
+        parts,
+        [x500::hover_speed(); 4],
+        meters_per_second(SPEED),
+        |speeds| *speeds,
+    )
 }
 
 /// The flight of a minute and more along one leg, which must stay within the limits, and in which no part may fail.
@@ -182,7 +147,8 @@ fn orbit(turn: Turn) -> Leg {
     Leg::Orbit {
         center: point(20.0, 0.0, 250.0),
         radius: meters(20.0),
-        turn,
+        direction: turn,
+        turns: None,
     }
 }
 
@@ -194,9 +160,9 @@ fn it_follows_a_climbing_line_with_an_ekf_and_with_a_ukf() {
 
 #[test]
 fn it_flies_round_an_orbit_either_way() {
-    let vector_field = VectorField::new(FRAC_PI_3, 1.0 / LOOKAHEAD).unwrap();
+    let vector_field = path_laws().vector_field;
     check_leg("VectorField, PID", ekf, vector_field, pid(), orbit(Turn::Right));
-    let integral = IntegralLineOfSight::new(LOOKAHEAD, 0.15 * SPEED).unwrap();
+    let integral = path_laws().integral_line_of_sight;
     check_leg("IntegralLineOfSight", ekf, integral, geometric(), orbit(Turn::Left));
 }
 
@@ -204,7 +170,7 @@ fn it_flies_round_an_orbit_either_way() {
 /// course. Otherwise the vehicle swings across the leg, and gets only 373 m ahead instead of 400 m.
 #[test]
 fn it_follows_a_line_with_pure_pursuit() {
-    let pure_pursuit = PurePursuit::new(3.0 * SPEED).unwrap();
+    let pure_pursuit = path_laws().pure_pursuit;
     check_leg("PurePursuit", ekf, pure_pursuit, geometric(), climb());
 }
 
@@ -293,7 +259,7 @@ fn it_hovers_between_two_legs() {
     };
     let world = world(1);
     let estimator = ins(ekf, &world);
-    let path_law = IntegralLineOfSight::new(LOOKAHEAD, 0.15 * SPEED).unwrap();
+    let path_law = path_laws().integral_line_of_sight;
     let mut flight = flight(world, estimator, path_law, geometric(), x500());
 
     flight.follow(there);

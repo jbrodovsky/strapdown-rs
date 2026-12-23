@@ -33,18 +33,39 @@
 //! aircraft settles near it.
 //!
 //! **With that bank, it can't hold a tight orbit.** The radius has to be at least v^2 / (g * tan 30 degrees), with the
-//! speed v over the ground. At 25 m/s, that is 110 m in still air, and 172 m where a wind of a quarter of that comes
-//! from behind. In such a wind, an Aerosonde got up to 103 m off an orbit of 120 m, and up to 7 m off one of 175 m.
+//! speed v over the ground. At 25 m/s, that is 110 m in still air. In a wind of a quarter of that, it is 172 m:
+//! [`PathFollower::start`](crate::PathFollower::start) says why. In such a wind, an Aerosonde got up to 131 m off an
+//! orbit of 120 m, and up to 8 m off one of 175 m.
 //!
-//! **Nothing in the [`Status`](crate::Status) says that readings are missing or not believed.** Every part is healthy
-//! all the time, also that far off the orbit. Whoever has to know must watch the sensor.
+//! **[`Status::airspeed`](crate::Status::airspeed) says that readings are missing or not believed.** All other parts
+//! are healthy all the time, also that far off the orbit.
 //!
-//! **A reading below 60 % of the stall speed counts as none.** In the air, it means either that the sensor is dead, or
+//! **A reading below 60 % of the stall speed isn't believed, and counts as none.** So the status shows a failure until
+//! the aircraft is fast enough in its take-off. In the air, such a reading means either that the sensor is dead, or
 //! that the aircraft has stopped flying. The same is right for both. A simulated Aerosonde that is let go at rest flies
 //! again after it has lost 40 m, with a sensor that works and with one that is stuck at zero.
 //!
-//! **A sensor that is stuck at a believable airspeed isn't noticed.** Stuck at 28 m/s with 25 m/s asked for, an
-//! Aerosonde slows down to 20.9 m/s and flies 7 m too low.
+//! **A reading that is higher than any steady flight can reach isn't believed either.** The fastest one goes down the
+//! steepest path that the control asks for, 30 degrees, with full throttle: the drag is then as large as the thrust and
+//! the pull of the weight together. In thin air the motor has less thrust, so the limit is lower. For an Aerosonde, it
+//! is 1192 Pa at sea level, which is 44 m/s, and 970 Pa in 4 km. In level flight at sea level it reaches 32 m/s, which
+//! leaves room for gusts.
+//!
+//! A pitot tube gives such a reading when water or ice blocks it in a climb: it keeps its pressure, while that of the
+//! air around it falls. In climbs of 2.5 m/s that began between 250 m and 4 km, it took 33 to 54 s until that was
+//! noticed, and the aircraft was up to 40 m too low by then. In climbs of 1 m/s, it took up to 138 s.
+//!
+//! **A wrong reading between these limits isn't noticed, and the status shows nothing.** The sensor of an Aerosonde was
+//! stuck for 150 s at 250 m, in level flight and in a climb of 2.5 m/s, with either attitude controller and with 25 m/s
+//! asked for:
+//!
+//! - With a reading that is too high, the aircraft flies too low, and mostly slower too. The slowest were 18.0 m/s,
+//!   with a reading of 26 m/s, and the lowest 28 m below the climb, with one just below the limit. **With 22 m/s asked
+//!   for, it got as slow as 15.9 m/s, which is below its stall speed.**
+//! - With one that is too low, it flies too fast, at up to 33 m/s, and up to 27 m too high.
+//! - **In the climb, a reading from 19 to 24 m/s leaves it no power to climb as it should.** It then falls behind by up
+//!   to 2.4 m in each second, for as long as the climb goes on. Just below the upper limit it falls behind too, until
+//!   the limit has come down to the reading. At 28 m/s in 2.5 km, it was 87 m too low by then.
 //!
 //! # When the motor fails
 //!
@@ -66,9 +87,9 @@
 //! 1.8 m in a turn at 47 degrees of bank, and with 20 N m/rad 6 m. In `regulate`'s `AttitudeController`, this is the
 //! attitude gain. In [`PidAttitude`](crate::PidAttitude), it is the proportional gain over the attitude's time.
 //!
-//! One with an integral, like [`PidAttitude`](crate::PidAttitude), needs a strong one about the yaw axis: in N m/rad,
-//! about as much as the fin has for each rad of air from the side. With a weaker one, the aircraft slips sideways for
-//! many seconds after a turn.
+//! **About the yaw axis, leave the integral out**, also in a controller that has one about the other axes. The fin
+//! turns the nose into the air, and an integral works against it: [`aerosonde::pid`](crate::aerosonde::pid) says what
+//! that costs.
 //!
 //! # Examples
 //!
@@ -161,9 +182,10 @@ mod turn;
 use regulate::ControlError;
 use strapdown::nalgebra::Vector2;
 use strapdown::uom::si::f64::{Angle, AngularVelocity, Force, Length, Mass, Time, Velocity};
-use strapdown::uom::si::{angle, angular_velocity, force, time};
+use strapdown::uom::si::{angle, angular_velocity, force, time, velocity};
 use strapdown::{AngularRate, Body, Ltp, RollPitchHeading, Rot, TorqueVector, Vec3, standard_atmosphere};
 
+use crate::vehicle::PART_OF_COURSE_RATE;
 use crate::{Allocated, AttitudeThrust, ControlFault, FlightState, FromPath, PathSetpoint, TorqueThrust, Vehicle};
 use energy::EnergyControl;
 use surfaces::Surfaces;
@@ -193,14 +215,17 @@ pub struct CourseSpeedHeight {
     /// If the wind is faster than the aircraft, it can't fly every course. Where it can't, it keeps its airspeed and
     /// its height, and may circle.
     pub course: Angle,
-    /// How fast the course turns, positive to the right. The aircraft can follow up to
-    /// [`FixedWing::max_course_rate`].
+    /// How fast the course turns, positive to the right. The aircraft can follow up to its
+    /// [`max_course_rate`](Vehicle::max_course_rate), and a little more.
     pub course_rate: AngularVelocity,
     /// The true airspeed. One below 1.2 times the stall speed counts as that. One that the motor can't give is flown as
     /// closely as the motor allows, at the wanted height.
     ///
     /// In gusts and in rising air, the aircraft flies faster than this. For an Aerosonde in air that rises at 4 m/s, it
     /// is up to 2.4 m/s, and 5 m/s without an airspeed sensor.
+    ///
+    /// Ask for no more than [`FixedWing::max_airspeed`]. With more, a steep descent gets so fast that the reading of
+    /// the airspeed is believed and not believed in turn, and the aircraft pulls up each time, with up to 3.5 g.
     pub airspeed: Velocity,
     /// The height above the ellipsoid, as in [`FlightState::height`].
     pub height: Length,
@@ -390,36 +415,97 @@ impl FixedWing {
         })
     }
 
-    /// The fastest that the course can turn in steady flight at this `airspeed`, in still air at sea level. It is zero
-    /// below the stall speed, and for an airspeed that is negative or not a number.
+    /// The least airspeed that the aircraft is flown at in the air at this `height`: 1.2 times the stall speed there. A
+    /// command with a lower one is flown at this one.
     ///
-    /// Give a path follower less than this. It needs about 20 % to spare, and with the wind from behind, the course
-    /// turns slower than the heading by a factor of `airspeed / (airspeed + wind speed)`. Higher up the wing carries
-    /// less: in 1 km, an Aerosonde at 25 m/s turns 12 % slower than at sea level.
-    pub fn max_course_rate(&self, airspeed: Velocity) -> AngularVelocity {
-        // One that is negative or not a number becomes zero here.
-        let dynamic_pressure = sea_level_pressure(airspeed.max(Velocity::default())).max(self.least_reading);
-        let air = Airflow {
-            density: SEA_LEVEL_DENSITY,
-            dynamic_pressure,
-            airspeed: airspeed_at(dynamic_pressure, SEA_LEVEL_DENSITY),
-            is_measured: true,
-        };
-        AngularVelocity::new::<angular_velocity::radian_per_second>(turn::heading_rate(self.turn.most_bank(&air), &air))
+    /// The thinner the air, the faster the aircraft must fly: an Aerosonde at 21.0 m/s at sea level, and at 25.7 m/s
+    /// at a height of 4 km.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ControlFault::Navigation`] for a height that the [`standard_atmosphere`] doesn't have. The three
+    /// methods below do too.
+    pub fn min_airspeed(&self, height: Length) -> Result<Velocity, ControlFault> {
+        Ok(meters_per_second(self.energy.least_airspeed(density_at(height)?)))
+    }
+
+    /// The highest airspeed that the motor can hold in level flight at this `height`, with a twentieth of its thrust to
+    /// spare. A command with a higher one is flown as fast as the motor can.
+    ///
+    /// Where this is less than [`min_airspeed`](Self::min_airspeed), the air is too thin for the aircraft.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`min_airspeed`](Self::min_airspeed).
+    pub fn max_airspeed(&self, height: Length) -> Result<Velocity, ControlFault> {
+        Ok(meters_per_second(self.energy.highest_airspeed(density_at(height)?)))
+    }
+
+    /// How fast the aircraft can climb at this `airspeed` and `height` for as long as it likes, with a twentieth of its
+    /// thrust to spare. It is below zero for an airspeed that the motor can't hold.
+    ///
+    /// On a steeper path, the aircraft keeps its airspeed and falls behind the height.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`min_airspeed`](Self::min_airspeed).
+    pub fn max_climb_rate(&self, airspeed: Velocity, height: Length) -> Result<Velocity, ControlFault> {
+        let climb_rate = self.energy.highest_climb_rate(airspeed.value, density_at(height)?);
+        Ok(meters_per_second(climb_rate))
+    }
+
+    /// How fast the aircraft can descend at this `airspeed` and `height` without getting faster. It is a positive
+    /// number.
+    ///
+    /// It descends with the throttle closed then, and counts on 80 % of the drag that its properties give, since a real
+    /// propeller may brake less.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`min_airspeed`](Self::min_airspeed).
+    pub fn max_descent_rate(&self, airspeed: Velocity, height: Length) -> Result<Velocity, ControlFault> {
+        let descent_rate = self.energy.highest_descent_rate(airspeed.value, density_at(height)?);
+        Ok(meters_per_second(descent_rate))
+    }
+
+    /// Straight and level flight at this `airspeed`, for the air at sea level, as the two flights in the properties give
+    /// it. A flight that starts in the air can start like this.
+    ///
+    /// Above the airspeed that the motor can hold, the throttle is 1.
+    pub fn level_flight(&self, airspeed: Velocity) -> LevelFlight {
+        let dynamic_pressure = sea_level_pressure(airspeed);
+        let (pitch, throttle) = self.energy.level_flight(dynamic_pressure);
+        LevelFlight {
+            airspeed,
+            pitch: Angle::new::<angle::radian>(pitch),
+            elevator: Angle::new::<angle::radian>(self.surfaces.level_elevator(dynamic_pressure)),
+            throttle,
+        }
     }
 
     /// How the air comes at the aircraft, as its sensor says, or as in cruise without a reading.
     fn airflow(&self, now: &FlightState) -> Result<Airflow, ControlFault> {
-        let density = standard_atmosphere(now.height)?.density.value;
-        let reading = now.dynamic_pressure.map(|reading| reading.value);
-        let believed = reading.filter(|reading| reading.is_finite() && *reading >= self.least_reading);
+        let density = density_at(now.height)?;
+        let believed = self.believed_reading(now, density);
         let dynamic_pressure = believed.unwrap_or(self.cruise_pressure);
         Ok(Airflow {
             density,
             dynamic_pressure,
             airspeed: airspeed_at(dynamic_pressure, density),
-            is_measured: believed.is_some(),
+            is_measured: believed.is_ok(),
         })
+    }
+
+    /// The dynamic pressure that the airspeed sensor read, in Pa, if the aircraft can fly like that in air of this
+    /// `density`.
+    fn believed_reading(&self, now: &FlightState, density: f64) -> Result<f64, ControlFault> {
+        let reading = now.dynamic_pressure.ok_or(ControlFault::AirspeedMissing)?.value;
+        let highest_reading = self.energy.pressure_in_the_fastest_dive(density);
+        if reading.is_finite() && (self.least_reading..=highest_reading).contains(&reading) {
+            Ok(reading)
+        } else {
+            Err(ControlFault::AirspeedNotBelieved)
+        }
     }
 
     /// The bank that the aircraft has now, in rad, but no more than the largest in which the wing can carry it. Beyond
@@ -477,7 +563,7 @@ impl Vehicle for FixedWing {
         let air = self.airflow(now)?;
         let load = 1.0 / libm::cos(self.present_bank(now, &air));
         let (angles, missing_torque) = self.surfaces.allocate(demand.torque.si(), load, &air)?;
-        let (throttle, missing_thrust) = self.energy.throttle(demand.thrust.get::<force::newton>(), &air)?;
+        let throttle = self.energy.throttle(demand.thrust.get::<force::newton>(), &air)?;
         let [aileron, elevator, rudder] = angles.map(Angle::new::<angle::radian>).into();
         Ok(Allocated {
             actuators: FixedWingActuators {
@@ -486,11 +572,39 @@ impl Vehicle for FixedWing {
                 rudder,
                 throttle,
             },
-            missing: TorqueThrust {
-                torque: Vec3::from_si(missing_torque),
-                thrust: Force::new::<force::newton>(missing_thrust),
-            },
+            missing_torque: Vec3::from_si(missing_torque),
         })
+    }
+
+    /// 80 % of what the aircraft can do in steady flight at this `airspeed` and `height`, in still air. It is zero
+    /// below the stall speed there, and for an airspeed that is negative or not a number.
+    ///
+    /// Higher up the wing carries less: in 1 km, an Aerosonde at 25 m/s turns 12 % slower than at sea level.
+    ///
+    /// **An orbit that takes this whole rate can be flown, but not exactly**, because little is left to correct the
+    /// course with. In still air at sea level, a simulated Aerosonde was off the smallest orbit of 45 m by up to 5.2 m
+    /// RMS at 25 m/s, and off that of 41 m by up to 14.6 m at 31.5 m/s, depending on the path law and the attitude
+    /// controller. At its cruise speed of 25 m/s, twice the radius is enough: it was then off by 2.3 m RMS at most.
+    /// Faster, it takes more than that. The status shows no failure in any of these flights.
+    fn max_course_rate(&self, airspeed: Velocity, height: Length) -> Result<AngularVelocity, ControlFault> {
+        let density = density_at(height)?;
+        // An airspeed that is negative or not a number becomes zero here.
+        let dynamic_pressure = pressure_at(airspeed.value.max(0.0), density).max(self.least_reading);
+        let air = Airflow {
+            density,
+            dynamic_pressure,
+            airspeed: airspeed_at(dynamic_pressure, density),
+            is_measured: true,
+        };
+        let most = turn::heading_rate(self.turn.most_bank(&air), &air);
+        Ok(AngularVelocity::new::<angular_velocity::radian_per_second>(
+            PART_OF_COURSE_RATE * most,
+        ))
+    }
+
+    fn check_airspeed(&self, now: &FlightState) -> Result<(), ControlFault> {
+        let density = density_at(now.height)?;
+        self.believed_reading(now, density).map(|_| ())
     }
 }
 
@@ -507,20 +621,28 @@ struct Airflow {
     is_measured: bool,
 }
 
-impl Airflow {
-    /// The true airspeed that has this `dynamic_pressure` in the same air, in m/s.
-    fn airspeed_at(&self, dynamic_pressure: f64) -> f64 {
-        airspeed_at(dynamic_pressure, self.density)
-    }
+/// The density of the air at `height`, in kg/m^3.
+fn density_at(height: Length) -> Result<f64, ControlFault> {
+    Ok(standard_atmosphere(height)?.density.value)
 }
 
+/// The true airspeed that has this `dynamic_pressure` in Pa in air of this `density`, in m/s.
 fn airspeed_at(dynamic_pressure: f64, density: f64) -> f64 {
     libm::sqrt(2.0 * dynamic_pressure / density)
 }
 
+/// The dynamic pressure at this `airspeed` in air of this `density`, in Pa.
+fn pressure_at(airspeed: f64, density: f64) -> f64 {
+    density * airspeed * airspeed / 2.0
+}
+
 /// The dynamic pressure at this `airspeed` at sea level, in Pa.
 fn sea_level_pressure(airspeed: Velocity) -> f64 {
-    SEA_LEVEL_DENSITY * airspeed.value * airspeed.value / 2.0
+    pressure_at(airspeed.value, SEA_LEVEL_DENSITY)
+}
+
+fn meters_per_second(number: f64) -> Velocity {
+    Velocity::new::<velocity::meter_per_second>(number)
 }
 
 /// A number that changes evenly with another one.
@@ -664,13 +786,12 @@ fn check_that_all_are_finite(command: &CourseSpeedHeight, now: &FlightState) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        CourseSpeedHeight, FixedWing, FixedWingProperties, FixedWingResponse, GRAVITY, LevelFlight, sea_level_pressure,
-    };
+    use super::{CourseSpeedHeight, FixedWing, FixedWingProperties, FixedWingResponse, GRAVITY, sea_level_pressure};
+    use crate::aerosonde::{properties, response};
     use crate::{ControlFault, FlightState, TorqueThrust, Vehicle};
     use strapdown::nalgebra::Vector3;
-    use strapdown::uom::si::f64::{Angle, AngularVelocity, Force, Length, Mass, Pressure, Time, Velocity};
-    use strapdown::uom::si::{angle, angular_velocity, force, length, mass, pressure, time, torque, velocity};
+    use strapdown::uom::si::f64::{Angle, AngularVelocity, Force, Length, Pressure, Time, Velocity};
+    use strapdown::uom::si::{angle, angular_velocity, force, length, pressure, time, torque, velocity};
     use strapdown::{Body, Ltp, Micros, RollPitchHeading, Rot, TorqueVector, Vec3, standard_atmosphere};
 
     /// The standard atmosphere works out a density for sea level that is 7 parts in 10^7 from 1.225 kg/m^3. That
@@ -691,40 +812,6 @@ mod tests {
 
     fn newton_meters(roll: f64, pitch: f64, yaw: f64) -> Vec3<Body, TorqueVector> {
         Vec3::forward_right_down::<torque::newton_meter>(roll, pitch, yaw)
-    }
-
-    /// An Aerosonde.
-    fn properties() -> FixedWingProperties {
-        FixedWingProperties {
-            mass: Mass::new::<mass::kilogram>(11.0),
-            stall_speed: meters_per_second(17.5),
-            cruise: LevelFlight {
-                airspeed: meters_per_second(25.0),
-                pitch: degrees(3.09),
-                elevator: degrees(-7.76),
-                throttle: 0.781,
-            },
-            fast: LevelFlight {
-                airspeed: meters_per_second(30.0),
-                pitch: degrees(1.38),
-                elevator: degrees(-3.03),
-                throttle: 0.928,
-            },
-            static_thrust: Force::new::<force::newton>(66.0),
-            surface_limit: degrees(30.0),
-            aileron_torque: newton_meters(54.3, 0.0, -3.5),
-            elevator_torque: newton_meters(0.0, -20.7, 0.0),
-            rudder_torque: newton_meters(0.8, 0.0, -22.0),
-        }
-    }
-
-    fn response() -> FixedWingResponse {
-        FixedWingResponse {
-            course_time: seconds(2.0),
-            height_time: seconds(4.0),
-            airspeed_time: seconds(3.0),
-            learning_time: seconds(6.0),
-        }
     }
 
     fn vehicle() -> FixedWing {
@@ -777,6 +864,95 @@ mod tests {
             pitch.get::<angle::degree>(),
             wanted.thrust.get::<force::newton>(),
         ]
+    }
+
+    /// Between the two and beyond them, the lift stays the weight: the nose is lower the faster it flies.
+    #[test]
+    fn it_knows_level_flight_at_any_airspeed_from_two() {
+        let level = |airspeed| vehicle().level_flight(meters_per_second(airspeed));
+        for known in [properties().cruise, properties().fast] {
+            let found = vehicle().level_flight(known.airspeed);
+            assert!((found.pitch - known.pitch).value.abs() < 1e-12);
+            assert!((found.elevator - known.elevator).value.abs() < 1e-12);
+            assert!((found.throttle - known.throttle).abs() < 1e-12);
+        }
+        let [slow, cruise, between, fast] = [21.0, 25.0, 27.0, 30.0].map(level);
+        assert!(slow.pitch > cruise.pitch && cruise.pitch > between.pitch && between.pitch > fast.pitch);
+        assert!(cruise.throttle < between.throttle && between.throttle < fast.throttle);
+        // Faster than its motor can fly it.
+        assert_eq!(level(60.0).throttle, 1.0);
+    }
+
+    /// In thin air, the wing needs more airspeed for the same lift, and the propeller pulls less. The numbers are
+    /// worked out by hand from the settings and the density: 1.225 kg/m^3 at sea level, and 0.81935 at 4000 m.
+    #[test]
+    fn its_airspeeds_depend_on_the_height() {
+        for (height, least, most) in [(0.0, 21.0, 31.579), (4_000.0, 25.677, 31.242)] {
+            let height = Length::new::<length::meter>(height);
+            let slowest = vehicle().min_airspeed(height).unwrap();
+            let fastest = vehicle().max_airspeed(height).unwrap();
+            assert!((slowest - meters_per_second(least)).value.abs() < 1e-3, "{slowest:?}");
+            assert!((fastest - meters_per_second(most)).value.abs() < 1e-3, "{fastest:?}");
+        }
+    }
+
+    /// Worked out in the same way. At 25 m/s and sea level, the drag is 40.26 N and 95 % of the thrust 62.7 N. The
+    /// difference lifts 107.87 N at 5.20 m/s, and 80 % of the drag lets them down at 7.46 m/s.
+    #[test]
+    fn it_climbs_with_the_thrust_and_descends_with_the_drag() {
+        for (airspeed, height, up, down) in [
+            (25.0, 0.0, 5.201, 7.464),
+            (28.0, 0.0, 3.337, 10.350),
+            (28.0, 4_000.0, 2.011, 7.100),
+        ] {
+            let (airspeed, height) = (meters_per_second(airspeed), Length::new::<length::meter>(height));
+            let climb = vehicle().max_climb_rate(airspeed, height).unwrap();
+            let descent = vehicle().max_descent_rate(airspeed, height).unwrap();
+            assert!((climb - meters_per_second(up)).value.abs() < 1e-3, "{climb:?}");
+            assert!((descent - meters_per_second(down)).value.abs() < 1e-3, "{descent:?}");
+        }
+    }
+
+    /// At its fastest, the motor has nothing left to climb with. Faster than that, the aircraft would sink.
+    #[test]
+    fn it_does_not_climb_at_its_fastest() {
+        let height = Length::new::<length::meter>(1_000.0);
+        let fastest = vehicle().max_airspeed(height).unwrap();
+        let climb = |airspeed| vehicle().max_climb_rate(airspeed, height).unwrap().value;
+        assert!(climb(fastest).abs() < 1e-9);
+        assert!(climb(fastest + meters_per_second(1.0)) < 0.0);
+    }
+
+    /// A strong motor could pull it up more steeply than the control ever asks for.
+    #[test]
+    fn it_never_climbs_or_descends_more_steeply_than_30_degrees() {
+        let strong = FixedWingProperties {
+            static_thrust: Force::new::<force::newton>(660.0),
+            ..properties()
+        };
+        let vehicle = FixedWing::new(&strong, &response()).unwrap();
+        let (airspeed, height) = (meters_per_second(25.0), Length::default());
+        assert_eq!(vehicle.max_climb_rate(airspeed, height), Ok(airspeed * 0.5));
+        assert_eq!(vehicle.max_descent_rate(airspeed, height), Ok(airspeed * 0.5));
+    }
+
+    #[test]
+    fn it_knows_nothing_of_a_height_without_air() {
+        let (airspeed, space) = (meters_per_second(25.0), Length::new::<length::kilometer>(100.0));
+        let vehicle = vehicle();
+        for answer in [
+            vehicle.min_airspeed(space),
+            vehicle.max_airspeed(space),
+            vehicle.max_climb_rate(airspeed, space),
+            vehicle.max_descent_rate(airspeed, space),
+        ] {
+            assert!(matches!(answer, Err(ControlFault::Navigation(_))), "{answer:?}");
+        }
+        let course_rate = vehicle.max_course_rate(airspeed, space);
+        assert!(
+            matches!(course_rate, Err(ControlFault::Navigation(_))),
+            "{course_rate:?}"
+        );
     }
 
     #[test]
@@ -861,13 +1037,33 @@ mod tests {
         assert!((first(&turning, &flying(25.0))[0] - most).abs() < ROUNDING);
         assert!(first(&turning, &flying(17.5))[0].abs() < 1e-5);
         assert_eq!(first(&turning, &flying(15.0))[0], 0.0);
-        let rate = vehicle().max_course_rate(meters_per_second(25.0));
-        let expected = GRAVITY * libm::tan(most.to_radians()) / 25.0;
-        assert!((rate.value - expected).abs() < ROUNDING);
+        // A path gets 80 % of that.
+        let expected = 0.8 * GRAVITY * libm::tan(most.to_radians()) / 25.0;
+        assert!((max_course_rate(25.0, 0.0) - expected).abs() < ROUNDING);
         for airspeed in [0.0, 17.0, -25.0, f64::NAN] {
-            let rate = vehicle().max_course_rate(meters_per_second(airspeed));
-            assert_eq!(rate.value, 0.0, "{airspeed} m/s");
+            assert_eq!(max_course_rate(airspeed, 0.0), 0.0, "{airspeed} m/s");
         }
+    }
+
+    /// In rad/s, at an airspeed in m/s and a height in metres.
+    fn max_course_rate(airspeed: f64, height: f64) -> f64 {
+        let height = Length::new::<length::meter>(height);
+        let rate = vehicle().max_course_rate(meters_per_second(airspeed), height);
+        rate.unwrap().get::<angular_velocity::radian_per_second>()
+    }
+
+    /// In 4 km, the air has a density of 0.8191 kg/m^3. So at 28 m/s, the wing carries 28^2 * 0.8191 / (17.5^2 * 1.225)
+    /// = 1.712 times the weight, and the tightest turn has a radius of 28^2 / (g * sqrt(1.712^2 - 1)) = 57.5 m. At sea
+    /// level, it is 33.9 m.
+    #[test]
+    fn it_turns_slower_in_thin_air() {
+        for (height, tightest) in [(0.0, 33.9), (4_000.0, 57.5)] {
+            let radius = 28.0 / (max_course_rate(28.0, height) / 0.8);
+            assert!((radius - tightest).abs() < 0.05, "{radius} m at {height} m");
+        }
+        // It stalls at 21.4 m/s there.
+        assert_eq!(max_course_rate(21.0, 4_000.0), 0.0);
+        assert!(max_course_rate(21.0, 0.0) > 0.0);
     }
 
     #[test]
@@ -1099,6 +1295,55 @@ mod tests {
         assert_eq!(first(&turning, &slow)[0], 0.0);
     }
 
+    /// It believes 60 % of the stall speed and more, which is 10.5 m/s, and up to 44.1 m/s. The drag of the two flights
+    /// is 66 N * 0.781^2 = 40.3 N at 383 Pa and 66 N * 0.928^2 = 56.8 N at 551 Pa. So it grows by 0.0984 N for each Pa,
+    /// and at 1192 Pa it is 119.9 N: the thrust of 66 N, and half the weight of 107.9 N.
+    #[test]
+    fn it_says_why_it_flies_without_a_reading() {
+        let check = |dynamic_pressure| {
+            vehicle().check_airspeed(&FlightState {
+                dynamic_pressure,
+                ..flying(25.0)
+            })
+        };
+        assert_eq!(check(None), Err(ControlFault::AirspeedMissing));
+        for (airspeed, expected) in [
+            (0.0, Err(ControlFault::AirspeedNotBelieved)),
+            (10.4, Err(ControlFault::AirspeedNotBelieved)),
+            (f64::NAN, Err(ControlFault::AirspeedNotBelieved)),
+            (10.6, Ok(())),
+            (25.0, Ok(())),
+            (44.0, Ok(())),
+            (44.2, Err(ControlFault::AirspeedNotBelieved)),
+            (f64::INFINITY, Err(ControlFault::AirspeedNotBelieved)),
+        ] {
+            assert_eq!(check(flying(airspeed).dynamic_pressure), expected, "{airspeed} m/s");
+        }
+    }
+
+    /// In 4 km, the thrust is 66 N * 0.8194 / 1.225 = 44.1 N, and half the weight 53.9 N. The drag is 98.1 N at 970 Pa.
+    #[test]
+    fn it_believes_less_dynamic_pressure_in_thin_air() {
+        let check = |dynamic_pressure| {
+            vehicle().check_airspeed(&FlightState {
+                height: Length::new::<length::meter>(4_000.0),
+                dynamic_pressure: Some(Pressure::new::<pressure::pascal>(dynamic_pressure)),
+                ..flying(25.0)
+            })
+        };
+        assert_eq!(check(965.0), Ok(()));
+        assert_eq!(check(975.0), Err(ControlFault::AirspeedNotBelieved));
+    }
+
+    /// If the drag doesn't grow with the airspeed, there is no fastest dive.
+    #[test]
+    fn it_believes_any_high_reading_if_it_knows_of_no_fastest_flight() {
+        let mut properties = properties();
+        properties.fast.throttle = properties.cruise.throttle;
+        let vehicle = FixedWing::new(&properties, &response()).unwrap();
+        assert_eq!(vehicle.check_airspeed(&flying(200.0)), Ok(()));
+    }
+
     #[test]
     fn it_wants_the_attitude_and_the_rate_of_a_coordinated_turn() {
         // The same true airspeed is a lower dynamic pressure higher up.
@@ -1142,8 +1387,8 @@ mod tests {
         let now = banked(&flying(25.0), 85.0);
         let wanted = vehicle().attitude_and_thrust(&straight(), &now, seconds(0.02)).unwrap();
         let rate = (wanted.attitude * wanted.rate).si().z;
-        let most = vehicle().max_course_rate(meters_per_second(25.0));
-        assert!((rate - most.value).abs() < ROUNDING, "{rate}");
+        let most = max_course_rate(25.0, 0.0) / 0.8;
+        assert!((rate - most).abs() < ROUNDING, "{rate}");
     }
 
     /// Without a reading, the airspeed counts as that of cruise. When the sensor comes back with another one, the
@@ -1166,22 +1411,30 @@ mod tests {
     }
 
     #[test]
-    fn only_a_torque_and_a_thrust_that_matter_are_missing() {
-        let missing = |torque, thrust| {
+    fn only_a_torque_that_matters_is_missing() {
+        let missing = |torque| {
             let demand = TorqueThrust {
                 torque,
+                thrust: Force::new::<force::newton>(10.0),
+            };
+            vehicle().allocate(&demand, &flying(25.0)).unwrap().missing_torque
+        };
+        assert_eq!(missing(newton_meters(20.0, 5.0, -5.0)), Vec3::zeros());
+        let much = missing(newton_meters(100.0, 0.0, 0.0));
+        assert!(much.si().x > 40.0, "{much:?}");
+    }
+
+    #[test]
+    fn the_throttle_stays_between_closed_and_full() {
+        let throttle = |thrust| {
+            let demand = TorqueThrust {
+                torque: Vec3::zeros(),
                 thrust: Force::new::<force::newton>(thrust),
             };
-            vehicle().allocate(&demand, &flying(25.0)).unwrap().missing
+            vehicle().allocate(&demand, &flying(25.0)).unwrap().actuators.throttle
         };
-        let none = missing(newton_meters(20.0, 5.0, -5.0), 10.0);
-        assert_eq!(none.torque, Vec3::zeros());
-        assert_eq!(none.thrust.value, 0.0);
         // The thrust goes from zero to 66 N.
-        let much = missing(newton_meters(100.0, 0.0, 0.0), 80.0);
-        assert!(much.torque.si().x > 40.0, "{much:?}");
-        assert!((much.thrust.value - 14.0).abs() < ROUNDING, "{much:?}");
-        assert!((missing(Vec3::zeros(), -10.0).thrust.value + 10.0).abs() < ROUNDING);
+        assert_eq!([-10.0, 80.0].map(throttle), [0.0, 1.0]);
     }
 
     #[test]

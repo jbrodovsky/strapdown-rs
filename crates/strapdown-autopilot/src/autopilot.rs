@@ -24,6 +24,7 @@
 //! | The path, or the vehicle with its command | The vehicle stays at the attitude and thrust that it wanted last |
 //! | The attitude law or the allocation | The actuators stay as they were set last |
 //! | There is no state for the present time | The actuators stay as they were set last |
+//! | The airspeed, for a vehicle that needs it | Everything, as [below](self#when-the-airspeed-sensor-fails) |
 //!
 //! This bridges a short failure. After a longer one, something else has to act, and the status says when. For that,
 //! [`Status::state`] counts, and not [`Status::event`]: a sensor whose samples are always refused doesn't stop a
@@ -75,8 +76,8 @@
 //!
 //! A reading that is older than 0.3 s counts as none, and [`FlightState::dynamic_pressure`] is `None` then. A
 //! [`FixedWing`](crate::FixedWing) flies on without it, and [says how](crate::fixed_wing#without-an-airspeed-sensor).
-//! It can't hold a tight orbit then, and **the [`Status`] doesn't show that readings are missing**. A reading that
-//! isn't a number, or that was measured in the future, is refused, and the last good one stays.
+//! It can't hold a tight orbit then. [`Status::airspeed`] says that a vehicle has to do without its airspeed, and since
+//! when. A reading that isn't a number, or that was measured in the future, is refused, and the last good one stays.
 //!
 //! # Before the first leg or command
 //!
@@ -149,6 +150,12 @@ pub struct Status {
     pub attitude: Option<Failure>,
     /// [`Vehicle::allocate`] failed.
     pub allocation: Option<Failure>,
+    /// The vehicle has to do without its airspeed: [`Vehicle::check_airspeed`] says why. A vehicle that doesn't need
+    /// its airspeed never has a failure here.
+    ///
+    /// A reading that swings around the limit of what is believed makes this come and go with each sample. So whoever
+    /// reacts to it should wait until it has stayed for a while.
+    pub airspeed: Option<Failure>,
     /// What the path asked for last, with the distance from the leg and the way that is left. `None` until the path
     /// has been worked out for the leg given to [`Autopilot::follow`] last, and while the vehicle holds a command.
     pub setpoint: Option<PathSetpoint>,
@@ -181,7 +188,6 @@ pub struct Failure {
 /// ```
 /// use strapdown_autopilot::orientate::vehicle::path::LineOfSight;
 /// use strapdown_autopilot::regulate::geometric::AttitudeController;
-/// use strapdown_autopilot::strapdown::uom::si::angular_velocity;
 /// use strapdown_autopilot::strapdown::uom::si::f64::{AngularVelocity, Velocity};
 /// use strapdown_autopilot::strapdown::{Estimator, Micros, SensorEvent};
 /// use strapdown_autopilot::{Autopilot, AutopilotConfig, ControlFault, Leg, Multirotor, PathFollower};
@@ -197,9 +203,7 @@ pub struct Failure {
 ///     events: &[SensorEvent],
 /// ) -> Result<[AngularVelocity; 4], ControlFault> {
 ///     let path_law = LineOfSight::new(6.25)?;
-///     let max_course_rate = AngularVelocity::new::<angular_velocity::radian_per_second>(1.0);
-///     let follower = PathFollower::new(path_law, max_course_rate)?;
-///     let mut autopilot = Autopilot::new(estimator, follower, attitude_law, vehicle, config)?;
+///     let mut autopilot = Autopilot::new(estimator, PathFollower::new(path_law), attitude_law, vehicle, config)?;
 ///     autopilot.follow(leg, speed)?;
 ///
 ///     // From here on, with every IMU sample.
@@ -322,15 +326,25 @@ where
         })
     }
 
+    /// The estimator, with the solution that the last step worked with.
+    pub const fn estimator(&self) -> &E {
+        &self.estimator
+    }
+
     /// Follows `leg` from now on, at `speed`. **That is the speed over the ground for a multirotor, and the true
-    /// airspeed for a fixed-wing.** [`PathFollower::start`], which this calls, says more about it, and what it doesn't
-    /// check about an orbit in wind.
+    /// airspeed for a fixed-wing.** The course turns by up to the vehicle's
+    /// [`max_course_rate`](Vehicle::max_course_rate) at that speed, and at the height of the leg's highest point.
+    /// [`PathFollower::start`], which this calls, says more about both, and how much more room an orbit needs in wind.
+    ///
+    /// **Call this once for each leg.** The same leg given again starts anew, and so do the path law and the count of
+    /// an orbit's turns. An orbit that is given with every step never ends.
     ///
     /// # Errors
     ///
-    /// Those of [`PathFollower::start`]. The vehicle then goes on with what it does.
+    /// Those of [`Vehicle::max_course_rate`] and [`PathFollower::start`]. The vehicle then goes on with what it does.
     pub fn follow(&mut self, leg: Leg, speed: Velocity) -> Result<(), ControlFault> {
-        self.follower.start(leg, speed)?;
+        let max_course_rate = self.vehicle.max_course_rate(speed, leg.highest())?;
+        self.follower.start(leg, speed, max_course_rate)?;
         self.progress.path.failure = None;
         self.setpoint = None;
         self.command = None;
@@ -521,6 +535,9 @@ where
 
     /// From the state to the actuators. The IMU has a sample every `sample_time`.
     fn control(&mut self, state: &FlightState, sample_time: Time) {
+        self.progress
+            .airspeed
+            .note(state.time, self.vehicle.check_airspeed(state));
         if self.samples_since_command >= self.config.samples_per_command {
             self.samples_since_command = 0;
             let command_time = sample_time * f64::from(self.config.samples_per_command);
@@ -577,7 +594,7 @@ where
         let Some(allocated) = self.progress.allocation.note(now, allocated) else {
             return;
         };
-        self.attitude_law.hold(&allocated.missing.torque);
+        self.attitude_law.hold_integrals(&allocated.missing_torque);
         self.actuators = allocated.actuators;
     }
 
@@ -589,6 +606,7 @@ where
             command,
             attitude,
             allocation,
+            airspeed,
         } = &self.progress;
         Status {
             event: event.failure,
@@ -597,6 +615,7 @@ where
             command: command.failure,
             attitude: attitude.failure,
             allocation: allocation.failure,
+            airspeed: airspeed.failure,
             setpoint: self.setpoint,
             without_imu_data: self.without_imu_data,
         }
@@ -624,6 +643,7 @@ struct Progress {
     command: PartProgress,
     attitude: PartProgress,
     allocation: PartProgress,
+    airspeed: PartProgress,
 }
 
 /// When a part worked last, and why it doesn't any more.
@@ -662,7 +682,7 @@ mod tests {
     use super::{Autopilot, AutopilotConfig, Failure, Output, Status};
     use crate::{
         Allocated, AttitudeLaw, AttitudeThrust, ControlFault, CourseLaw, FlightState, FromPath, Leg, PathFollower,
-        PathPoint, PathSetpoint, TorqueThrust, Vehicle,
+        PathPoint, PathSetpoint, TorqueThrust, Turn, Vehicle,
     };
     use orientate::vehicle::path::{CourseSetpoint, IntegralLineOfSight, PathState};
     use orientate::{Guidance, GuidanceError};
@@ -701,6 +721,7 @@ mod tests {
         Command,
         Attitude,
         Allocation,
+        Airspeed,
     }
 
     /// The parts of these tests do nothing but fail when they are told to, and count or keep what they are given.
@@ -810,7 +831,7 @@ mod tests {
     }
 
     impl AttitudeLaw for NoTorque {
-        fn hold(&mut self, missing: &Vec3<Body, TorqueVector>) {
+        fn hold_integrals(&mut self, missing: &Vec3<Body, TorqueVector>) {
             self.missing = *missing;
             self.holds = self.holds.saturating_add(1);
         }
@@ -858,6 +879,10 @@ mod tests {
         }
     }
 
+    /// Above this many metres, the [`CountingVehicle`] doesn't know how fast it can turn.
+    const HIGHEST: f64 = 1_000.0;
+    const TOO_HIGH: ControlFault = ControlFault::Navigation(NavError::Invalid { what: "height" });
+
     impl Vehicle for CountingVehicle {
         type Command = Order;
         type Actuators = Setting;
@@ -889,11 +914,24 @@ mod tests {
                     allocation: self.allocations,
                     thrust: demand.thrust,
                 },
-                missing: TorqueThrust {
-                    torque: missing_torque(),
-                    thrust: Force::new::<force::newton>(0.0),
-                },
+                missing_torque: missing_torque(),
             })
+        }
+
+        /// At a height of 100 m, it can push itself sideways with 10 m/s^2, and with half as much twice as high.
+        fn max_course_rate(&self, speed: Velocity, height: Length) -> Result<AngularVelocity, ControlFault> {
+            let (speed, height) = (speed.get::<velocity::meter_per_second>(), height.get::<length::meter>());
+            if height > HIGHEST {
+                return Err(TOO_HIGH);
+            }
+            let push = 10.0 * 100.0 / height;
+            Ok(AngularVelocity::new::<angular_velocity::radian_per_second>(
+                push / speed,
+            ))
+        }
+
+        fn check_airspeed(&self, _: &FlightState) -> Result<(), ControlFault> {
+            self.switch.check(Trouble::Airspeed, ControlFault::AirspeedNotBelieved)
         }
     }
 
@@ -942,7 +980,6 @@ mod tests {
                 velocity_covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([0.1; 3]),
                 attitude_covariance: Covariance::from_standard_deviations::<angle::degree>([1.0; 3]),
             };
-            let max_course_rate = AngularVelocity::new::<angular_velocity::radian_per_second>(1.0);
             let autopilot = Autopilot::new(
                 AtRest {
                     switch: switch.clone(),
@@ -950,7 +987,7 @@ mod tests {
                     data_end: None,
                     given: Vec::new(),
                 },
-                PathFollower::new(path_law, max_course_rate).unwrap(),
+                PathFollower::new(path_law),
                 NoTorque {
                     switch: switch.clone(),
                     elapsed: Vec::new(),
@@ -1260,6 +1297,16 @@ mod tests {
         check_failure(Trouble::OldSolution, setting(6, 2.0), status, 11, fault.into());
     }
 
+    #[test]
+    fn an_airspeed_that_the_vehicle_cannot_use_stops_nothing() {
+        let status = |failure| Status {
+            airspeed: Some(failure),
+            ..Status::default()
+        };
+        let fault = ControlFault::AirspeedNotBelieved;
+        check_failure(Trouble::Airspeed, setting(16, 4.0), status, 11, fault);
+    }
+
     /// Whoever waits for the loss of the state must see when it began, whatever else is refused before and after.
     #[test]
     fn a_refused_event_does_not_hide_the_loss_of_the_state() {
@@ -1343,6 +1390,13 @@ mod tests {
             ..Status::default()
         };
         check_failure(Trouble::Allocation, after, status, 11, ALLOCATION_ERROR);
+    }
+
+    #[test]
+    fn its_estimator_can_be_read() {
+        let mut bench = Bench::new();
+        bench.step();
+        assert_eq!(bench.autopilot.estimator().solution().time, time_of(1));
     }
 
     #[test]
@@ -1719,6 +1773,46 @@ mod tests {
         bench.switch.0.set(Trouble::None);
         let state = bench.autopilot.state(time_of(5)).unwrap();
         assert!(state.rate.get::<angular_velocity::radian_per_second>().norm() < 1.001);
+    }
+
+    /// In metres.
+    fn place(north: f64, height: f64) -> PathPoint {
+        PathPoint {
+            north: Length::new::<length::meter>(north),
+            east: Length::new::<length::meter>(20.0),
+            height: Length::new::<length::meter>(height),
+        }
+    }
+
+    /// At its speed, the vehicle can turn on 2.5 m at a height of 100 m, and on 5 m at 200 m.
+    #[test]
+    fn a_leg_may_turn_as_fast_as_the_vehicle_can_at_its_speed_and_height() {
+        let mut bench = Bench::new();
+        let orbit = |radius, height| Leg::Orbit {
+            center: place(0.0, height),
+            radius: Length::new::<length::meter>(radius),
+            direction: Turn::Right,
+            turns: None,
+        };
+        assert_eq!(bench.autopilot.follow(orbit(2.6, 100.0), speed()), Ok(()));
+        let tight = ControlFault::Path("the orbit is tighter than the course rate allows");
+        assert_eq!(bench.autopilot.follow(orbit(2.4, 100.0), speed()), Err(tight));
+        assert_eq!(bench.autopilot.follow(orbit(2.4, 100.0), speed() * 0.9), Ok(()));
+        assert_eq!(bench.autopilot.follow(orbit(4.8, 200.0), speed()), Err(tight));
+        assert_eq!(bench.autopilot.follow(orbit(5.2, 200.0), speed()), Ok(()));
+    }
+
+    /// Up or down, the highest point of a line counts.
+    #[test]
+    fn a_leg_that_goes_too_high_is_refused() {
+        let mut bench = Bench::new();
+        let mut follow = |from, to| {
+            let (from, to) = (place(0.0, from), place(100.0, to));
+            bench.autopilot.follow(Leg::Line { from, to }, speed())
+        };
+        assert_eq!(follow(HIGHEST, HIGHEST - 10.0), Ok(()));
+        assert_eq!(follow(HIGHEST + 1.0, HIGHEST - 10.0), Err(TOO_HIGH));
+        assert_eq!(follow(HIGHEST - 10.0, HIGHEST + 1.0), Err(TOO_HIGH));
     }
 
     /// Whoever waits for the end of a leg must not take the way that was left of the last one for that of the new one.

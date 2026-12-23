@@ -1,0 +1,75 @@
+# A flight of the Aerosonde, an aircraft of 11 kg with a wingspan of 2.9 m, in the simulator. Run it from the root of the
+# repository:
+#
+#     cargo run --release -p strapdown-cli -- fly examples/fixed-wing.toml
+#
+# It takes a few seconds and leaves target/fixed-wing/flight.mcap, track.svg and height-airspeed.svg. An unknown key or part
+# is an error. crates/strapdown-cli/README.md lists all keys with their defaults.
+
+[source]
+kind = "simulator"
+seed = 1            # another number gives other sensor errors
+date = 2026-06-21   # for the Earth's magnetic field
+
+[source.start]      # in the air already
+latitude_deg = 45.0
+longitude_deg = 10.0
+height_m = 250.0    # above the ellipsoid, like every height here
+course_deg = 0.0
+speed_m_s = 25.0    # through the air
+
+[source.wind]       # a quarter of the airspeed, from the south-east
+kind = "steady"
+to_north_m_s = 3.75
+to_east_m_s = -5.0
+
+[vehicle]
+kind = "fixed-wing"
+
+# The same keys as in `[[estimator]]` of a replay. The noise is that of the simulated IMU.
+[estimator]
+kind = "ekf"        # or "ukf"
+accel_noise_m_s2_per_sqrt_hz = 8.6e-3
+gyro_noise_rad_s_per_sqrt_hz = 1.2e-3
+accel_bias_walk_m_s2_per_sqrt_s = 1e-4
+gyro_bias_walk_rad_s_per_sqrt_s = 1e-6
+gnss_lever_arm_m = [0.0, 0.0, -0.1]
+baro = true
+baro_bias_walk_m_per_sqrt_h = 12.0
+mag = true
+
+[guidance]          # or "line-of-sight", "integral-line-of-sight", "pure-pursuit"
+kind = "vector-field"
+
+[controller]        # or "geometric"
+kind = "pid"
+
+# The legs, in metres north and east of the start. A line begins where the last leg ended.
+[[leg]]             # a climb of 60 m
+kind = "line"
+north_m = 1500.0
+east_m = 0.0
+height_m = 310.0
+speed_m_s = 25.0    # through the air
+
+# One and a half circles to the right. An aircraft can't turn on the spot, so each leg leads straight into the next one: the
+# centre is one radius to the right of the end of the first line, and the last line begins on the other side.
+[[leg]]
+kind = "orbit"
+north_m = 1500.0
+east_m = 150.0
+height_m = 310.0
+radius_m = 150.0
+direction = "right"
+turns = 1.5
+speed_m_s = 25.0
+
+[[leg]]             # back to the south, and down again
+kind = "line"
+north_m = 0.0
+east_m = 300.0
+height_m = 250.0
+speed_m_s = 25.0
+
+[output]
+folder = "target/fixed-wing"

@@ -20,13 +20,35 @@ pub(crate) struct Unfinished {
     in_place: bool,
 }
 
-/// What went wrong with a file. The errors of the importers and of the replay are made from it.
-#[derive(Debug)]
-pub(crate) enum FileError {
-    /// A file or folder could not be opened, read, made, written or renamed.
-    Io { path: PathBuf, cause: std::io::Error },
-    /// Every name that the file could have is taken: `path` and `others` more like it.
-    NoFreeName { path: PathBuf, others: u32 },
+/// What went wrong with a file of an import, a replay or a flight.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum FileError {
+    /// A file or folder could not be opened, read, made, written, renamed or removed.
+    #[error("{}: {cause}", path.display())]
+    Io {
+        /// The file or folder.
+        path: PathBuf,
+        /// What the operating system said.
+        cause: std::io::Error,
+    },
+    /// There is a folder where a file of the output belongs, or the path can only name one, such as `..`.
+    #[error("{}: this names a folder, not a file", path.display())]
+    NotAFile {
+        /// The folder.
+        path: PathBuf,
+    },
+    /// Every name that an unfinished file could have is taken.
+    #[error(
+        "{}: this file and {others} more like it exist; remove those that `strapdown` left when it was killed",
+        path.display()
+    )]
+    NoFreeName {
+        /// The first of the names.
+        path: PathBuf,
+        /// How many others were tried.
+        others: u32,
+    },
 }
 
 /// Makes a [`FileError::Io`] about `path`.
@@ -37,8 +59,13 @@ pub(crate) fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> FileError 
 
 impl Unfinished {
     /// Creates the file that is to become `output`, under the first name that nothing has:
-    /// `<output>.partial`, `<output>.partial-1` and so on up to 9.
+    /// `<output>.partial`, `<output>.partial-1` and so on up to 9. A folder that is called `output` is refused.
     pub(crate) fn create(output: &Path) -> Result<(Self, File), FileError> {
+        if output.is_dir() {
+            return Err(FileError::NotAFile {
+                path: output.to_owned(),
+            });
+        }
         let with_ending = |ending: &str| {
             let mut name = OsString::from(output);
             name.push(ending);
@@ -73,8 +100,14 @@ impl Unfinished {
     }
 
     /// Gives the file its name, replacing any file that has it.
-    pub(crate) fn put_in_place(mut self) -> Result<(), FileError> {
-        fs::rename(&self.path, &self.output).map_err(io_error(&self.output))?;
+    pub(crate) fn put_in_place(self) -> Result<(), FileError> {
+        let output = self.output.clone();
+        self.put_at(&output)
+    }
+
+    /// Gives the file another name than the one that it was created for, replacing any file that has it.
+    pub(crate) fn put_at(mut self, output: &Path) -> Result<(), FileError> {
+        fs::rename(&self.path, output).map_err(io_error(output))?;
         self.in_place = true;
         Ok(())
     }

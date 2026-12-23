@@ -8,23 +8,22 @@
 use core::f64::consts::PI;
 
 use strapdown::nalgebra::{Vector2, Vector3};
-use strapdown::uom::si::f64::{Angle, AngularVelocity, Force, Length, Pressure, Time, Velocity};
-use strapdown::uom::si::{angle, angular_velocity, force, length, pressure, time, torque, velocity};
+use strapdown::uom::si::f64::{Angle, AngularVelocity, Force, Length, Pressure, Velocity};
+use strapdown::uom::si::{angle, angular_velocity, force, length, pressure, torque, velocity};
 use strapdown::{
     Body, Geodetic, LatitudeLongitude, LinearVelocity, Ltp, Micros, RollPitchHeading, Rot, TangentPlane, TorqueVector,
     Vec3, earth_rate, standard_atmosphere,
 };
+use strapdown_autopilot::aerosonde::properties;
 use strapdown_autopilot::orientate::Guidance;
 use strapdown_autopilot::orientate::vehicle::path::{
     CourseRateLimiter, CourseSetpoint, Line, Orbit, Path, PathState, PurePursuit, VectorField,
 };
 use strapdown_autopilot::orientate::vehicle::{Turn, VehicleState};
-use strapdown_autopilot::regulate::OutputLimits;
-use strapdown_autopilot::regulate::geometric::{AttitudeController, AttitudeGains};
-use strapdown_autopilot::regulate::pid::{Gains, Pid};
+use strapdown_autopilot::regulate::geometric::AttitudeController;
 use strapdown_autopilot::{
-    AttitudeLaw, CourseSpeedHeight, FixedWing, FixedWingActuators, FixedWingProperties, FixedWingResponse, FlightState,
-    LevelFlight, PidAttitude, TorqueThrust, Vehicle, torque_and_thrust, torque_limits,
+    AttitudeLaw, CourseSpeedHeight, FixedWing, FixedWingActuators, FixedWingProperties, FlightState, LevelFlight,
+    PidAttitude, TorqueThrust, Vehicle, aerosonde, torque_and_thrust,
 };
 use strapdown_physics as physics;
 use strapdown_physics::{Aerosonde, AirRelative, Airframe, BodyState, Earth, Environment, FlightDynamics, Loads, Wind};
@@ -65,10 +64,6 @@ fn meters_per_second(number: f64) -> Velocity {
     Velocity::new::<velocity::meter_per_second>(number)
 }
 
-fn seconds(number: f64) -> Time {
-    Time::new::<time::second>(number)
-}
-
 fn newtons(number: f64) -> Force {
     Force::new::<force::newton>(number)
 }
@@ -77,78 +72,17 @@ fn newton_meters(roll: f64, pitch: f64, yaw: f64) -> Vec3<Body, TorqueVector> {
     Vec3::forward_right_down::<torque::newton_meter>(roll, pitch, yaw)
 }
 
-/// The Aerosonde, from the trims and the coefficients of its airframe.
-///
-/// With 0.55 m^2 of wing, 1 rad of a surface with a coefficient of 1 has a force of 382.8 Pa * 0.55 m^2 = 210.5 N at
-/// 25 m/s. The surfaces go to 0.5236 rad. The elevator acts on a chord of 0.18994 m, and the others on a span of
-/// 2.8956 m:
-///
-/// ```text
-/// elevator   210.5 * 0.5236 * 0.18994 * -0.99                 = -20.7 N m
-/// ailerons   210.5 * 0.5236 * 2.8956 * 0.17, and * -0.011     =  54.3 and -3.5 N m
-/// rudder     210.5 * 0.5236 * 2.8956 * -0.069, and * 0.0024   = -22.0 and 0.8 N m
-/// ```
-///
-/// The steepest climb at 25 m/s is 13.8 degrees, so the thrust is 107.9 N * sin(13.8 degrees) / (1 - 0.7807^2) = 66 N.
-fn properties() -> FixedWingProperties {
-    FixedWingProperties {
-        mass: Aerosonde::new().unwrap().mass().mass(),
-        stall_speed: meters_per_second(17.5),
-        cruise: LevelFlight {
-            airspeed: meters_per_second(25.0),
-            pitch: degrees(3.09),
-            elevator: degrees(-7.76),
-            throttle: 0.781,
-        },
-        fast: LevelFlight {
-            airspeed: meters_per_second(30.0),
-            pitch: degrees(1.38),
-            elevator: degrees(-3.03),
-            throttle: 0.928,
-        },
-        static_thrust: newtons(66.0),
-        surface_limit: degrees(30.0),
-        aileron_torque: newton_meters(54.3, 0.0, -3.5),
-        elevator_torque: newton_meters(0.0, -20.7, 0.0),
-        rudder_torque: newton_meters(0.8, 0.0, -22.0),
-    }
-}
-
+/// The control of an aircraft that gets to where it should be as quickly as the Aerosonde.
 fn vehicle(properties: &FixedWingProperties) -> FixedWing {
-    let response = FixedWingResponse {
-        course_time: seconds(2.0),
-        height_time: seconds(4.0),
-        airspeed_time: seconds(3.0),
-        learning_time: seconds(6.0),
-    };
-    FixedWing::new(properties, &response).unwrap()
+    FixedWing::new(properties, &aerosonde::response()).unwrap()
 }
 
-/// About what the surfaces can give at 25 m/s.
-fn surface_torque() -> [OutputLimits<f64>; 3] {
-    torque_limits(newton_meters(54.0, 20.0, 22.0)).unwrap()
-}
-
-/// These gains use the whole elevator for an error of 0.2 rad, or 11 degrees.
 fn geometric() -> AttitudeController<f64> {
-    let gains = AttitudeGains {
-        attitude: 100.0,
-        rate: 10.0,
-    };
-    let inertia = *Aerosonde::new().unwrap().mass().inertia_kg_m2();
-    AttitudeController::new(gains, inertia, surface_torque()).unwrap()
+    aerosonde::geometric().unwrap()
 }
 
-/// The same gains, and an integral.
-///
-/// In a turn, the integral of the yaw axis builds up against the fin, which turns the nose into the air that comes from
-/// the side. If it is weaker than the fin, it takes long to go back, and the aircraft slips sideways until then. The
-/// fin has 0.073 * 210.5 N * 2.8956 m = 45 N m for each rad.
 fn pid() -> PidAttitude {
-    let limits = surface_torque();
-    let axis = |integral: f64, limit| Pid::new(Gains::parallel(10.0, integral, 0.0).unwrap(), limit);
-    let axes = [axis(10.0, limits[0]), axis(10.0, limits[1]), axis(45.0, limits[2])];
-    PidAttitude::new(seconds(0.1), axes).unwrap()
+    aerosonde::pid().unwrap()
 }
 
 /// What the airframe is told to do. It has a type of its own.
@@ -284,7 +218,7 @@ impl<L: AttitudeLaw> Flight<L> {
             let now = self.state();
             let demand = torque_and_thrust(&mut self.law, &wanted, &now, SAMPLE.as_time()).unwrap();
             let allocated = self.vehicle.allocate(&demand, &now).unwrap();
-            self.law.hold(&allocated.missing.torque);
+            self.law.hold_integrals(&allocated.missing_torque);
             self.body.step(&for_airframe(&allocated.actuators), SAMPLE).unwrap();
         }
     }
@@ -640,6 +574,35 @@ fn a_dead_airspeed_sensor_leaves_it_level_and_flying() {
     }
 }
 
+/// Down a path of 30 degrees in 4 km, at 45.5 m/s. That is 848 Pa, and the most that is believed there is 970 Pa. The
+/// drag is 86 N there: 54 N are the pull of the weight, and the motor gives the rest with 85 % of its throttle.
+#[test]
+fn a_fast_dive_in_thin_air_is_believed() {
+    let (height, airspeed) = (4_000.0, 45.5);
+    let sink = airspeed / 2.0;
+    let attitude = RollPitchHeading {
+        pitch: degrees(-30.0),
+        ..RollPitchHeading::default()
+    };
+    let ahead = airspeed * 30.0_f64.to_radians().cos();
+    let through_air = Vec3::north_east_down::<velocity::meter_per_second>(ahead, 0.0, sink);
+    let trim = physics::FixedWingActuators {
+        throttle: 0.85,
+        ..physics::FixedWingActuators::default()
+    };
+    let mut flight = Flight::from_attitude(geometric(), attitude, through_air, &trim, WINDS[0], height);
+    let control = vehicle(&properties());
+    let flown = flight.fly(10, |time, now| {
+        assert_eq!(control.check_airspeed(now), Ok(()), "after {time} s: {now:?}");
+        CourseSpeedHeight {
+            climb_rate: meters_per_second(-sink),
+            ..straight(0.0, airspeed, height - sink * time)
+        }
+    });
+    println!("{flown:?}");
+    assert!(flown.airspeed[0] > 44.5, "{flown:?}");
+}
+
 /// Let go at rest, with the nose level, almost straight up and almost straight down. The pitot tube reads zero at first
 /// either way, so a dead one makes little difference.
 ///
@@ -677,8 +640,9 @@ where
     G: Guidance<Scalar = f64, State = PathState<f64>, Setpoint = CourseSetpoint<f64>>,
 {
     // With 20 % to spare, as a path follower needs it.
-    let max_course_rate = 0.8 * flight.vehicle.max_course_rate(meters_per_second(CRUISE));
-    let max_course_rate = max_course_rate.get::<angular_velocity::radian_per_second>();
+    let height = Length::new::<length::meter>(START);
+    let max_course_rate = flight.vehicle.max_course_rate(meters_per_second(CRUISE), height);
+    let max_course_rate = max_course_rate.unwrap().get::<angular_velocity::radian_per_second>();
     let mut limiter = CourseRateLimiter::new(max_course_rate).unwrap();
     let elapsed = COMMAND.as_seconds();
     let (mut sum, mut count) = (0.0, 0.0);

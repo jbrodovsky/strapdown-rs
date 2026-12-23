@@ -13,6 +13,10 @@ use crate::{BaroModel, GroundVelocityModel, InsNoise, MagModel, PositionModel, V
 /// [`InsNoise`] and the measurement models [`PositionModel`], [`VelocityModel`],
 /// [`GroundVelocityModel`], [`BaroModel`] and [`MagModel`]. Every such filter has this trait, and nothing else can.
 ///
+/// **For a process model of one's own,** wrap one of `estimate`'s filters in a type that has the same traits. In its
+/// `Predict<InsNoise>` it may do what it likes with the state. In all others it calls the filter inside. That takes
+/// about 45 lines, and `tests/closed_loop/own_estimators.rs` in `strapdown-autopilot` has an example.
+///
 /// Two things are there for the gate that an INS puts before each measurement:
 ///
 /// - `Clone`: an update is made on a copy, which replaces the filter if the measurement is accepted.

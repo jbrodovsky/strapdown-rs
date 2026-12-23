@@ -1,5 +1,5 @@
 //! Logs: MCAP files that hold start states, sensor events, and the solutions and reports of a
-//! replay.
+//! replay or a flight.
 //!
 //! # File layout, format 1
 //!
@@ -12,6 +12,12 @@
 //! | `/imu`, `/imu_gap`, `/gnss`, `/baro`, `/mag`, `/airspeed`, `/range` | [`LogItem::Event`], by its sample |
 //! | `/solution/<name>` | [`LogItem::Solution`] |
 //! | `/report/<name>` | [`LogItem::Report`] |
+//! | `/truth` | [`LogItem::Truth`] |
+//! | `/actuators` | [`LogItem::Actuators`] |
+//! | `/path` | [`LogItem::Path`] |
+//!
+//! Only a simulated flight has the last three. A replay passes over them, as it does over solutions and reports, so
+//! that no estimator ever sees the truth.
 //!
 //! A channel is in the file only if it has a message. A reader refuses one that it doesn't know, by name, so a
 //! new kind of sensor needs no new format.
@@ -50,14 +56,22 @@ use mcap::sans_io::{LinearReadEvent, LinearReader, LinearReaderOptions};
 use mcap::{McapError, WriteOptions, Writer};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use strapdown::uom::si::f64::{AngularVelocity, Velocity};
 use strapdown::{MeasurementReport, Micros, NavSolution, SensorEvent, SensorSample, SensorSource, StartState};
+use strapdown_autopilot::{FixedWingActuators, PathSetpoint};
+use strapdown_physics::BodyState;
 
+pub(crate) use solution_interval::SolutionInterval;
+
+use flight_records::{ActuatorsRecord, PathRecord, TruthRecord};
 use records::{
     AirspeedRecord, BaroRecord, GapRecord, GnssRecord, ImuRecord, MagRecord, RangeRecord, ReportRecord, SolutionRecord,
     StartRecord,
 };
 
+mod flight_records;
 mod records;
+mod solution_interval;
 
 /// The name of the metadata record that marks a log.
 const METADATA_NAME: &str = "strapdown";
@@ -76,6 +90,9 @@ const AIRSPEED: &str = "/airspeed";
 const RANGE: &str = "/range";
 const SOLUTION: &str = "/solution/";
 const REPORT: &str = "/report/";
+const TRUTH: &str = "/truth";
+const ACTUATORS: &str = "/actuators";
+const PATH: &str = "/path";
 
 /// The size past which a chunk is closed, in bytes.
 const CHUNK_BYTES: u64 = 64 * 1024;
@@ -90,8 +107,9 @@ const LONGEST_RECORD: usize = 1024 * 1024;
 pub enum LogItem {
     /// The state in which a run starts. The events that follow belong to it.
     ///
-    /// **A log doesn't keep how uncertain the biases of a barometer and a magnetometer are**, since `strapdown replay`
-    /// only fuses GNSS. [`LogReader`] gives zero for both. Set them before you start a filter with states for them.
+    /// **A deviation of zero for the bias of a barometer or a magnetometer stands for one that nobody stated**, as in
+    /// every log from an importer. It isn't written, and a [`LogReader`] gives zero for one that isn't there. An
+    /// estimator that uses the sensor [refuses such a start](crate::replay::AnyIns::new).
     Start(StartState),
     /// A sensor event.
     Event(SensorEvent),
@@ -109,6 +127,44 @@ pub enum LogItem {
         /// The report.
         report: MeasurementReport,
     },
+    /// What a simulated vehicle truly did.
+    Truth(FlightTruth),
+    /// What the autopilot of a flight set the actuators to.
+    Actuators {
+        /// From when on.
+        time: Micros,
+        /// The settings.
+        settings: ActuatorSettings,
+    },
+    /// What the path of a flight asked for.
+    Path {
+        /// When.
+        time: Micros,
+        /// Which leg it was, counted from 1.
+        leg: usize,
+        /// The setpoint.
+        setpoint: PathSetpoint,
+    },
+}
+
+/// The true state of a simulated vehicle at one time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FlightTruth {
+    /// The time.
+    pub time: Micros,
+    /// Where the vehicle is and how it moves.
+    pub state: BodyState,
+    /// How fast it moves through the air.
+    pub airspeed: Velocity,
+}
+
+/// What the actuators of a vehicle are set to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ActuatorSettings {
+    /// The speed of each rotor of a multirotor, in the order of [`strapdown_autopilot::multirotor`].
+    Multirotor([AngularVelocity; 4]),
+    /// The control surfaces and the throttle of a fixed-wing.
+    FixedWing(FixedWingActuators),
 }
 
 /// Why a log could not be written or read. Every message starts with the path of the file.
@@ -385,6 +441,15 @@ impl LogWriter {
                 let channel = format!("{REPORT}{name}");
                 self.encoded(channel, report.measured_at, report.measured_at, &record)
             }
+            LogItem::Truth(truth) => self.encoded(TRUTH.to_owned(), truth.time, truth.time, &TruthRecord::from(truth)),
+            LogItem::Actuators { time, settings } => {
+                let record = ActuatorsRecord::new(*time, settings);
+                self.encoded(ACTUATORS.to_owned(), *time, *time, &record)
+            }
+            LogItem::Path { time, leg, setpoint } => {
+                let record = PathRecord::new(*time, *leg, setpoint);
+                self.encoded(PATH.to_owned(), *time, *time, &record)
+            }
         }
     }
 
@@ -542,8 +607,8 @@ impl LogReader {
     }
 
     /// The start state of the next run, with the sensor events that belong to it. `None` at the
-    /// end of the log. Solutions and reports are passed over, as are the events left in a
-    /// [`Segment`] that was dropped before its end.
+    /// end of the log. Everything else is passed over, as are the events left in a [`Segment`] that was dropped before
+    /// its end.
     ///
     /// # Errors
     ///
@@ -697,6 +762,9 @@ impl LogReader {
             MAG => LogItem::Event(self.json::<MagRecord>(channel, data)?.into()),
             AIRSPEED => LogItem::Event(self.json::<AirspeedRecord>(channel, data)?.into()),
             RANGE => LogItem::Event(self.json::<RangeRecord>(channel, data)?.into()),
+            TRUTH => LogItem::Truth(self.json::<TruthRecord>(channel, data)?.into()),
+            ACTUATORS => self.json::<ActuatorsRecord>(channel, data)?.into(),
+            PATH => self.json::<PathRecord>(channel, data)?.into(),
             _ => {
                 if let Some(name) = channel.strip_prefix(SOLUTION) {
                     LogItem::Solution {
@@ -763,7 +831,7 @@ pub struct Segment<'a> {
 impl SensorSource for Segment<'_> {
     type Error = LogError;
 
-    /// The next sensor event of the run. Solutions and reports are passed over.
+    /// The next sensor event of the run. Everything else is passed over.
     fn next(&mut self) -> Result<Option<SensorEvent>, LogError> {
         while !self.ended {
             match self.reader.next().transpose()? {

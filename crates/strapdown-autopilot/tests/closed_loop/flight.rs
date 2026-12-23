@@ -14,8 +14,8 @@ use strapdown_physics::{Airframe, Simulator};
 use crate::sensing::{meters, plane};
 
 /// The time from one IMU sample to the next.
-const SAMPLE: Micros = Micros(4_000);
-const SAMPLES_PER_SECOND: usize = 250;
+pub(crate) const SAMPLE: Micros = Micros(4_000);
+pub(crate) const SAMPLES_PER_SECOND: usize = 250;
 
 /// The limit for the RMS error of the height, in metres.
 ///
@@ -53,7 +53,7 @@ where
 /// The parts of an autopilot.
 pub(crate) struct Parts<E, L, A, V> {
     pub(crate) estimator: E,
-    pub(crate) follower: PathFollower<L>,
+    pub(crate) path_law: L,
     pub(crate) attitude_law: A,
     pub(crate) vehicle: V,
 }
@@ -90,7 +90,7 @@ where
     ) -> Self {
         let Parts {
             estimator,
-            follower,
+            path_law,
             attitude_law,
             vehicle,
         } = parts;
@@ -99,7 +99,7 @@ where
             start_actuators,
             samples_per_command: 5,
         };
-        let autopilot = Autopilot::new(estimator, follower, attitude_law, vehicle, config).unwrap();
+        let autopilot = Autopilot::new(estimator, PathFollower::new(path_law), attitude_law, vehicle, config).unwrap();
         Self {
             world,
             autopilot,

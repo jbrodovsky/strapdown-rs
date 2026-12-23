@@ -14,7 +14,9 @@ use strapdown::{
     MagBiasWalk, MagneticField, Micros, NavState, Ned, Rot, SensorEvent, SensorSample, StartSigmas, StartState,
     TangentPlane, Vec3,
 };
-use strapdown_physics::{Airframe, BaroErrors, GnssErrors, ImuErrors, MagErrors, SensorErrors, Simulator};
+use strapdown_physics::{
+    Airframe, BaroErrors, GnssErrors, GustConditions, Gusts, ImuErrors, MagErrors, SensorErrors, Simulator, Wind,
+};
 
 /// The filter's extra states: the bias of the barometer, and that of the magnetometer along each axis.
 pub(crate) const EXTRA_STATES: usize = 4;
@@ -44,13 +46,16 @@ pub(crate) fn microtesla(number: f64) -> MagneticFluxDensity {
     MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(number)
 }
 
-/// Where the plane touches the Earth, at a height of 200 m.
+/// The height at which the plane touches the Earth, in metres.
+pub(crate) const PLANE_HEIGHT: f64 = 200.0;
+
+/// Where the plane touches the Earth.
 pub(crate) fn origin() -> Geodetic {
     let origin = LatitudeLongitude {
         latitude: Angle::new::<angle::degree>(45.0),
         longitude: Angle::new::<angle::degree>(10.0),
     };
-    Geodetic::new(origin, meters(200.0)).unwrap()
+    Geodetic::new(origin, meters(PLANE_HEIGHT)).unwrap()
 }
 
 pub(crate) fn plane() -> TangentPlane {
@@ -59,6 +64,22 @@ pub(crate) fn plane() -> TangentPlane {
 
 pub(crate) fn magnetic_field() -> Vec3<Ned, MagneticField> {
     Vec3::north_east_down::<magnetic_flux_density::microtesla>(21.0, 1.5, 43.0)
+}
+
+/// A wind that moves the air to the north and to the east, in m/s, and nothing else.
+pub(crate) fn steady_wind([north, east]: [f64; 2]) -> Wind {
+    Wind::Steady(Vec3::north_east_down::<velocity::meter_per_second>(north, east, 0.0))
+}
+
+/// The same wind with moderate gusts, for a flight at this airspeed. The ground is 50 m below the start.
+pub(crate) fn moderate_gusts([north, east]: [f64; 2], airspeed: f64, seed: u64) -> Wind {
+    let conditions = GustConditions {
+        mean: Vec3::north_east_down::<velocity::meter_per_second>(north, east, 0.0),
+        speed_at_20_feet: Velocity::new::<velocity::knot>(30.0),
+        height_above_ground: meters(50.0),
+        airspeed: meters_per_second(airspeed),
+    };
+    Wind::Gusts(Gusts::new(conditions, seed).unwrap())
 }
 
 /// How uncertain the start is, and the biases of the sensors.

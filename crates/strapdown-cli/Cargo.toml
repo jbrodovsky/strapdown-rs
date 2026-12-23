@@ -21,15 +21,16 @@ doc = false
 clap.workspace = true
 csv.workspace = true
 jiff.workspace = true
+libm.workspace = true
 mcap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 strapdown.workspace = true
+strapdown-autopilot.workspace = true
+strapdown-physics.workspace = true
 thiserror.workspace = true
 toml.workspace = true
-
-[dev-dependencies]
-strapdown-physics.workspace = true
+world_magnetic_model.workspace = true
 
 [lints]
 workspace = true

@@ -37,6 +37,10 @@ pub enum ControlFault {
     Path(&'static str),
     /// The numbers that describe a vehicle, or how it should fly, cannot work. The text says which.
     Setting(&'static str),
+    /// The vehicle needs its airspeed, and there is no reading, or only an old one.
+    AirspeedMissing,
+    /// The vehicle needs its airspeed, and doesn't believe what the sensor reads.
+    AirspeedNotBelieved,
 }
 
 impl fmt::Display for ControlFault {
@@ -47,6 +51,8 @@ impl fmt::Display for ControlFault {
             Self::Navigation(error) => write!(f, "navigation: {error}"),
             Self::Path(reason) => write!(f, "path: {reason}"),
             Self::Setting(reason) => write!(f, "setting: {reason}"),
+            Self::AirspeedMissing => write!(f, "airspeed: there is no reading, or only an old one"),
+            Self::AirspeedNotBelieved => write!(f, "airspeed: the vehicle doesn't believe the reading"),
         }
     }
 }
@@ -97,6 +103,14 @@ mod tests {
             (
                 ControlFault::Path("there is no leg to follow"),
                 "path: there is no leg to follow",
+            ),
+            (
+                ControlFault::AirspeedMissing,
+                "airspeed: there is no reading, or only an old one",
+            ),
+            (
+                ControlFault::AirspeedNotBelieved,
+                "airspeed: the vehicle doesn't believe the reading",
             ),
             (
                 ControlFault::Setting("mass isn't a positive number"),

@@ -38,9 +38,11 @@ use strapdown::{
 use strapdown_autopilot::{AttitudeLaw, CourseLaw, FromPath, Leg, Vehicle};
 use strapdown_physics::Airframe;
 
-use crate::consistency::{Nees, band_of_all, band_of_the_tilt, drawn_start, every_flight, gusts, mean, true_state};
+use crate::consistency::{Nees, band_of_all, band_of_the_tilt, drawn_start, every_flight, mean, true_state};
 use crate::flight::{Flight, point};
-use crate::sensing::{EXTRA_STATES, InsWith, STATES, State, StateCovariance, ekf, ins_from, plane, ukf};
+use crate::sensing::{
+    EXTRA_STATES, InsWith, STATES, State, StateCovariance, ekf, ins_from, moderate_gusts, plane, ukf,
+};
 use crate::{fixed_wing, multirotor};
 
 const FLIGHTS: u32 = 200;
@@ -164,7 +166,7 @@ where
 }
 
 fn record_a_multirotor(seed: u64) -> Vec<Step> {
-    let world = multirotor::world_in(gusts(multirotor::WIND, 5.0, seed), seed);
+    let world = multirotor::world_in(seed, moderate_gusts(multirotor::WIND, 5.0, seed));
     let known = Rc::new(RefCell::new(solution_of(&true_state(&world), world.time())));
     let flight = multirotor::flight(
         world,
@@ -178,7 +180,7 @@ fn record_a_multirotor(seed: u64) -> Vec<Step> {
 
 fn record_an_aircraft(seed: u64) -> Vec<Step> {
     let [_, wind] = fixed_wing::WINDS;
-    let world = fixed_wing::world_in(wind, gusts(wind, 25.0, seed), seed);
+    let world = fixed_wing::world(seed, wind, moderate_gusts(wind, 25.0, seed));
     let known = Rc::new(RefCell::new(solution_of(&true_state(&world), world.time())));
     let flight = fixed_wing::flight_in(
         world,

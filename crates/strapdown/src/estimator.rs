@@ -9,6 +9,18 @@ use crate::{
 ///
 /// [`Ins`](crate::Ins) is the implementation in this library, and has an example.
 ///
+/// # An estimator of one's own
+///
+/// How much of an [`Ins`](crate::Ins) can stay depends on what should be different:
+///
+/// - **What goes in or comes out**, such as IMU samples with a known scale error, or a position without jumps: wrap an
+///   `Ins`, or any other estimator, in a type that implements this trait.
+/// - **How the state and its uncertainty change with time:** write a filter with a process model of its own, and let an
+///   `Ins` run it. [`InsFilter`](crate::InsFilter) says how.
+/// - **The states themselves**, or everything: implement this trait from scratch. It has two functions.
+///
+/// `strapdown-autopilot` flies one of each in `tests/closed_loop/own_estimators.rs`.
+///
 /// # IMU data without holes
 ///
 /// Whoever flies with an estimator has to fill the holes that lost IMU samples leave, and must know where they are. So
@@ -110,5 +122,11 @@ pub struct NavSolution {
     pub velocity_covariance: Covariance<Ned, LinearVelocity>,
     /// The covariance of the attitude error about the north, east and down axes: tilt about the first
     /// two and heading about the third.
+    ///
+    /// **The heading can be wrong by far more than this says while the vehicle hovers or stands still.** With a
+    /// magnetometer, that is so if the field on board changes: in simulated hovers with an [`Ins`](crate::Ins),
+    /// 5 uT that were added left the heading 13 degrees off, and this stated 1.75. No sample was rejected, so the
+    /// [`MeasurementReport`]s don't show it either. Don't let a failsafe rely on this alone. Without a magnetometer,
+    /// see [what `Ins` says about standing still](crate::Ins#standing-still).
     pub attitude_covariance: Covariance<Ned, RotationVector>,
 }

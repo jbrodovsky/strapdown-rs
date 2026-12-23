@@ -8,10 +8,11 @@ use std::thread;
 
 use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::Vector3;
-use strapdown::uom::si::f64::{AngularVelocity, Time};
+use strapdown::uom::si::f64::{AngularVelocity, Length, Time, Velocity};
+use strapdown::uom::si::pressure;
 use strapdown::{
     BaroSample, Body, Estimator, MeasurementReport, Micros, NavError, NavSolution, SensorEvent, SensorSample,
-    TorqueVector, Vec3,
+    TorqueVector, Vec3, standard_atmosphere,
 };
 use strapdown_autopilot::orientate::vehicle::path::LineOfSight;
 use strapdown_autopilot::regulate::geometric::{AttitudeController, AttitudeReference, AttitudeState};
@@ -21,14 +22,14 @@ use strapdown_autopilot::{
     Status, TorqueThrust, Vehicle,
 };
 use strapdown_physics as physics;
-use strapdown_physics::Airframe;
+use strapdown_physics::{Aerosonde, Airframe, Simulator};
 
 use crate::fixed_wing;
 use crate::flight::{
-    Flight, HEIGHT_LIMIT, Moment, assert_all_healthy, assert_healthy, cross_track, height_of, point, rms,
+    Flight, HEIGHT_LIMIT, Moment, SAMPLE, assert_all_healthy, assert_healthy, cross_track, height_of, point, rms,
 };
 use crate::multirotor::{CROSS_TRACK_LIMIT, World, climb, flight, geometric, line_of_sight, world, x500};
-use crate::sensing::{InsWith, State, ekf, ins, pascals};
+use crate::sensing::{InsWith, State, ekf, ins, meters, meters_per_second, pascals, steady_wind};
 
 /// A part that fails for as long as its switch is on, and works like the one inside it otherwise.
 struct Unreliable<P> {
@@ -93,8 +94,8 @@ impl<A: AttitudeLaw> Controller for Unreliable<A> {
 }
 
 impl<A: AttitudeLaw> AttitudeLaw for Unreliable<A> {
-    fn hold(&mut self, missing: &Vec3<Body, TorqueVector>) {
-        self.part.hold(missing);
+    fn hold_integrals(&mut self, missing: &Vec3<Body, TorqueVector>) {
+        self.part.hold_integrals(missing);
     }
 }
 
@@ -116,6 +117,10 @@ impl<V: Vehicle> Vehicle for Unreliable<V> {
         self.check(PART_ERROR)?;
         self.part.allocate(demand, now)
     }
+
+    fn max_course_rate(&self, speed: Velocity, height: Length) -> Result<AngularVelocity, ControlFault> {
+        self.part.max_course_rate(speed, height)
+    }
 }
 
 /// A vehicle whose outer loop fails for as long as the switch is on. Its actuators still get their settings.
@@ -136,6 +141,10 @@ impl<V: Vehicle> Vehicle for UnreliableOuterLoop<V> {
 
     fn allocate(&mut self, demand: &TorqueThrust, now: &FlightState) -> Result<Allocated<V::Actuators>, ControlFault> {
         self.0.part.allocate(demand, now)
+    }
+
+    fn max_course_rate(&self, speed: Velocity, height: Length) -> Result<AngularVelocity, ControlFault> {
+        self.0.part.max_course_rate(speed, height)
     }
 }
 
@@ -594,28 +603,144 @@ fn stick_airspeed_at_zero(events: &mut Vec<SensorEvent>) {
     }
 }
 
+/// At sea level, an airspeed of 50 m/s has this dynamic pressure.
+fn stick_airspeed_at_50_meters_per_second(events: &mut Vec<SensorEvent>) {
+    for event in events {
+        if let SensorSample::Airspeed(reading) = &mut event.sample {
+            reading.dynamic_pressure = pascals(1_531.0);
+        }
+    }
+}
+
 fn lose_airspeed(events: &mut Vec<SensorEvent>) {
     events.retain(|event| !matches!(event.sample, SensorSample::Airspeed(_)));
 }
 
 /// The pitot tube fails after 20 s of a climb, for 40 s, and then it works again. All the time, the aircraft keeps to
-/// the usual limits, and none of its parts fails.
+/// the usual limits, and only the status of the airspeed shows the failure.
 #[test]
 fn without_an_airspeed_the_aircraft_stays_on_its_leg_and_fast_enough() {
-    let failure = Micros(20_000_000)..Micros(60_000_000);
-    for (name, change) in [
-        (
-            "airspeed stuck at zero",
-            stick_airspeed_at_zero as fn(&mut Vec<SensorEvent>),
-        ),
-        ("no airspeed", lose_airspeed),
-    ] {
+    // With the step after it, the next good reading comes.
+    let failure = Micros(20_000_000)..Micros(60_004_000);
+    // A dead sensor is noticed once its last reading is 0.3 s old. There is one every 20 ms.
+    let stuck = (
+        "airspeed stuck at zero",
+        stick_airspeed_at_zero as fn(&mut Vec<SensorEvent>),
+        ControlFault::AirspeedNotBelieved,
+        Micros(20_000_000),
+    );
+    let far_too_high = (
+        "airspeed stuck at 50 m/s",
+        stick_airspeed_at_50_meters_per_second as fn(&mut Vec<SensorEvent>),
+        ControlFault::AirspeedNotBelieved,
+        Micros(20_000_000),
+    );
+    let dead = (
+        "no airspeed",
+        lose_airspeed as fn(&mut Vec<SensorEvent>),
+        ControlFault::AirspeedMissing,
+        Micros(20_280_000),
+    );
+    for (name, change, fault, noticed) in [stuck, far_too_high, dead] {
         for wind in fixed_wing::WINDS {
             let mut flight = fixed_wing::flight(ekf, fixed_wing::line_of_sight(), fixed_wing::geometric(), wind);
             flight.follow(fixed_wing::climb());
-            let moments = flight.fly_with_changed_events(failure.clone(), Micros(80_000_000), change);
-            assert_all_healthy(&moments);
+            let mut moments = flight.fly_with_changed_events(failure.clone(), Micros(80_000_000), change);
             fixed_wing::check_flight(&format!("{name}, wind {wind:?}"), &moments, fixed_wing::climb());
+
+            let failures: Vec<_> = moments
+                .iter_mut()
+                .filter_map(|moment| moment.output.status.airspeed.take())
+                .collect();
+            assert_all_healthy(&moments);
+            let first = failures.first().unwrap();
+            let late = first.since.since(noticed).unwrap();
+            assert!(late < Micros(20_000), "{name}: {first:?}");
+            assert_eq!(first.fault, fault);
+            assert!(failures.iter().all(|failure| failure == first), "{name}");
+            // From then on until the sensor works again.
+            let lasted = Micros(60_004_000).since(first.since).unwrap();
+            assert_eq!(failures.len(), usize::try_from(lasted.0 / SAMPLE.0).unwrap(), "{name}");
         }
+    }
+}
+
+/// Water or ice blocks the front of the pitot tube after 20 s of a climb, and its static port stays open. So the tube
+/// holds the pressure that it has. That of the air around falls with each metre, and the reading grows.
+///
+/// While it is believed, the aircraft takes itself for too fast and flies too low. The limits are those of a failure
+/// that a person on the ground can still handle: never more than 40 m too low, and back to 10 m at the `end`. The
+/// aircraft in `world` is on its `leg` already, with this `airspeed` in m/s.
+fn check_blocked_tube(name: &str, world: Simulator<Aerosonde, 4>, airspeed: f64, leg: Leg, end: Micros) {
+    let air = |height: f64| standard_atmosphere(meters(height)).unwrap();
+    let static_pressure = |height: f64| air(height).pressure.get::<pressure::pascal>();
+    let estimator = ins(ekf, &world);
+    let mut flight = fixed_wing::flight_in(world, estimator, fixed_wing::line_of_sight(), fixed_wing::geometric());
+    flight.leg_speed = meters_per_second(airspeed);
+    flight.follow(leg);
+    let mut moments = flight.fly(20);
+    let mut height = moments.last().unwrap().height;
+    let held = static_pressure(height) + air(height).density.value / 2.0 * airspeed * airspeed;
+    while flight.world.time() < end {
+        let reading = held - static_pressure(height);
+        let moment = flight.step_with(|events| {
+            for event in events {
+                if let SensorSample::Airspeed(sample) = &mut event.sample {
+                    sample.dynamic_pressure = pascals(reading);
+                }
+            }
+        });
+        height = moment.height;
+        moments.push(moment);
+    }
+
+    let below = |moment: &Moment<_>| height_of(&leg, &moment.position) - moment.height;
+    let lowest = moments.iter().map(below).fold(0.0, f64::max);
+    let last = moments.last().unwrap();
+    let airspeeds = moments.iter().map(|moment| moment.airspeed);
+    let slowest = airspeeds.fold(f64::INFINITY, f64::min);
+    let failure = last.output.status.airspeed;
+    println!(
+        "{name}: {lowest:.1} m too low at most, {:.1} m at the end, {slowest:.1} m/s at least, noticed at {:?}",
+        below(last),
+        failure.map(|failure| failure.since),
+    );
+    assert!(lowest < 40.0, "{name}: {lowest} m too low");
+    assert!(below(last).abs() < 10.0, "{name}: {} m too low", below(last));
+    assert!(slowest > fixed_wing::SLOWEST, "{name}: {slowest} m/s");
+    assert_eq!(failure.unwrap().fault, ControlFault::AirspeedNotBelieved, "{name}");
+}
+
+#[test]
+fn a_pitot_tube_that_blocks_in_a_climb_is_found_out() {
+    for wind in fixed_wing::WINDS {
+        let world = fixed_wing::world(1, wind, steady_wind(wind));
+        let name = format!("blocked, wind {wind:?}");
+        check_blocked_tube(
+            &name,
+            world,
+            fixed_wing::AIRSPEED,
+            fixed_wing::climb(),
+            Micros(120_000_000),
+        );
+    }
+}
+
+/// The motor pulls less there, so the aircraft has no power left to climb at a lower reading than near the ground. If
+/// that reading is still believed, the aircraft stops climbing, the reading stops growing, and nobody notices.
+///
+/// 28 m/s in 2.5 km has the dynamic pressure of 25 m/s in 250 m. The aircraft climbs by 7 m in 100 m, which is about as
+/// steep as its motor allows there with the wind from behind.
+#[test]
+fn a_pitot_tube_that_blocks_in_a_climb_in_thin_air_is_found_out() {
+    let airspeed = 28.0;
+    let leg = Leg::Line {
+        from: point(0.0, 0.0, 2_500.0),
+        to: point(6_000.0, 0.0, 2_920.0),
+    };
+    for wind in fixed_wing::WINDS {
+        let world = fixed_wing::world_at(2_500.0, airspeed, 1, wind, steady_wind(wind));
+        let name = format!("blocked in thin air, wind {wind:?}");
+        check_blocked_tube(&name, world, airspeed, leg, Micros(160_000_000));
     }
 }

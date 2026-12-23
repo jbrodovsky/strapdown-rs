@@ -22,19 +22,18 @@ use rand_core::SeedableRng;
 use rand_distr::{Distribution, StandardNormal};
 use strapdown::estimate::consistency::{chi_squared_bounds, projected_nees};
 use strapdown::nalgebra::{SMatrix, UnitQuaternion, Vector3};
-use strapdown::uom::si::f64::Velocity;
-use strapdown::uom::si::{length, velocity};
+use strapdown::uom::si::length;
 use strapdown::{
     Estimator, Geodetic, InsFilter, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, Outcome, Rot,
     SensorEvent, StartState, Vec3, pressure_height,
 };
 use strapdown_autopilot::{AttitudeLaw, CourseLaw, FromPath, Leg, PathPoint, Turn, Vehicle};
-use strapdown_physics::{Airframe, GustConditions, Gusts, Simulator, Wind};
+use strapdown_physics::{Airframe, Simulator};
 
 use crate::flight::{Flight, point};
 use crate::sensing::{
-    EXTRA_STATES, InsWith, STATES, State, StateCovariance, ekf, ins_from, meters, meters_per_second, plane,
-    start_sigmas, ukf,
+    EXTRA_STATES, InsWith, STATES, State, StateCovariance, ekf, ins_from, meters, moderate_gusts, plane, start_sigmas,
+    ukf,
 };
 use crate::{fixed_wing, multirotor};
 
@@ -46,17 +45,6 @@ const COUNTED: usize = STATES - 3;
 /// The largest share of the fixes that the gates may reject: 1 in 1,000, with room for chance. There are 6,600 positions
 /// and velocities in 100 flights.
 const MOST_REJECTED: f64 = 0.002;
-
-/// Moderate gusts around this `mean`, to the north and to the east in m/s, for a vehicle that flies at `airspeed`.
-pub(crate) fn gusts([north, east]: [f64; 2], airspeed: f64, seed: u64) -> Wind {
-    let conditions = GustConditions {
-        mean: Vec3::north_east_down::<velocity::meter_per_second>(north, east, 0.0),
-        speed_at_20_feet: Velocity::new::<velocity::knot>(30.0),
-        height_above_ground: meters(50.0),
-        airspeed: meters_per_second(airspeed),
-    };
-    Wind::Gusts(Gusts::new(conditions, seed).unwrap())
-}
 
 /// Everything that the filter estimates, as it really is.
 pub(crate) fn true_state<F: Airframe<4>>(world: &Simulator<F, 4>) -> State {
@@ -237,7 +225,8 @@ fn leg<F: Airframe<4>>(index: usize, world: &Simulator<F, 4>, radius: f64) -> Le
         2 => Leg::Orbit {
             center: point(north - radius, east, height),
             radius: meters(radius),
-            turn: Turn::Right,
+            direction: Turn::Right,
+            turns: None,
         },
         _ => line_to(point(north + 3_000.0, east + 4_000.0, height + 500.0)),
     }
@@ -304,7 +293,7 @@ fn fly_a_multirotor<K>(filter: fn(State, &StateCovariance) -> K, seed: u64) -> O
 where
     K: InsFilter<f64, EXTRA_STATES, STATES>,
 {
-    let world = multirotor::world_in(gusts(multirotor::WIND, 5.0, seed), seed);
+    let world = multirotor::world_in(seed, moderate_gusts(multirotor::WIND, 5.0, seed));
     let estimator = watched(filter, &world, seed);
     let flight = multirotor::flight(
         world,
@@ -321,7 +310,7 @@ where
     K: InsFilter<f64, EXTRA_STATES, STATES>,
 {
     let [_, wind] = fixed_wing::WINDS;
-    let world = fixed_wing::world_in(wind, gusts(wind, 25.0, seed), seed);
+    let world = fixed_wing::world(seed, wind, moderate_gusts(wind, 25.0, seed));
     let estimator = watched(filter, &world, seed);
     let flight = fixed_wing::flight_in(
         world,

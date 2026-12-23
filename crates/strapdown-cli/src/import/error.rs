@@ -14,14 +14,9 @@ use crate::log::LogError;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ImportError {
-    /// A file or folder could not be opened, read, renamed or removed.
-    #[error("{}: {cause}", path.display())]
-    Io {
-        /// The file or folder.
-        path: PathBuf,
-        /// What the operating system said.
-        cause: std::io::Error,
-    },
+    /// Something went wrong with a file or a folder.
+    #[error(transparent)]
+    File(#[from] FileError),
     /// A file could not be read as CSV.
     #[error("{}: cannot read it as CSV: {cause}", path.display())]
     Csv {
@@ -225,33 +220,7 @@ pub enum ImportError {
         /// The recording.
         recording: PathBuf,
     },
-    /// The output is a folder, or a path that can only name one, such as `..`.
-    #[error("{}: this names a folder, not a file", path.display())]
-    NotAFile {
-        /// The path.
-        path: PathBuf,
-    },
-    /// Every name that the unfinished log could have is taken.
-    #[error(
-        "{}: this file and {others} more like it exist; remove those that imports left when they were killed",
-        path.display()
-    )]
-    NoFreeName {
-        /// The first of the names.
-        path: PathBuf,
-        /// How many others were tried.
-        others: u32,
-    },
     /// The log could not be written.
     #[error(transparent)]
     Log(#[from] LogError),
-}
-
-impl From<FileError> for ImportError {
-    fn from(error: FileError) -> Self {
-        match error {
-            FileError::Io { path, cause } => Self::Io { path, cause },
-            FileError::NoFreeName { path, others } => Self::NoFreeName { path, others },
-        }
-    }
 }

@@ -1,17 +1,23 @@
-//! The plot of a replay: ground tracks and fixes in metres north and east of the first start.
+//! Plots as SVG files.
 //!
-//! The file has no latitude, longitude or Earth-fixed coordinates.
+//! A [`GroundTrack`] is the plot of a replay or a flight from above: tracks and fixes in metres north and east of the
+//! first start. The file has no latitude, longitude or Earth-fixed coordinates. A [`TimePlot`] has numbers over time.
+
+mod over_time;
 
 use std::fmt::Write as _;
 
+use strapdown::nalgebra::Vector2;
 use strapdown::uom::si::length;
 use strapdown::{Ecef, Geodetic, Micros, Position, TangentPlane, Vec3};
+
+pub(crate) use over_time::TimePlot;
 
 /// The most points that a line or the fixes keep. A point takes about 15 bytes of a line and 40 of
 /// the fixes, so they take about 0.3 and 0.8 MB.
 const MOST_POINTS: usize = 20_000;
-/// The least time between two points of a line at first.
-const LINE_SPACING: Micros = Micros(1_000_000);
+/// The least time between two points of a line in the plot of a replay at first.
+pub(crate) const REPLAY_SPACING: Micros = Micros(1_000_000);
 /// The least time between two fixes at first. Those of a 1 Hz receiver come some milliseconds early or
 /// late, and all of them are to be drawn.
 const FIX_SPACING: Micros = Micros(500_000);
@@ -51,12 +57,12 @@ pub(crate) struct GroundTrack {
 }
 
 impl GroundTrack {
-    /// A plot with one line for each of `names`.
-    pub(crate) fn new<'a>(names: impl Iterator<Item = &'a str>) -> Self {
+    /// A plot with one line for each of `names`, whose points are at least `spacing` apart.
+    pub(crate) fn new<'a>(names: impl Iterator<Item = &'a str>, spacing: Micros) -> Self {
         Self {
             plane: None,
             fixes: Points::new(FIX_SPACING),
-            tracks: names.map(|name| (name.to_owned(), Points::new(LINE_SPACING))).collect(),
+            tracks: names.map(|name| (name.to_owned(), Points::new(spacing))).collect(),
         }
     }
 
@@ -75,14 +81,27 @@ impl GroundTrack {
     /// Adds a fix.
     pub(crate) fn add_fix(&mut self, time: Micros, position: &Vec3<Ecef, Position>) {
         if let Some(plane) = &self.plane {
-            self.fixes.push(time, plane, position);
+            self.fixes.push(time, on_plane(plane, position));
         }
     }
 
     /// Adds where the estimator at `index` among the names was at `time`.
     pub(crate) fn add_solution(&mut self, index: usize, time: Micros, position: &Vec3<Ecef, Position>) {
         if let (Some(plane), Some((_, track))) = (&self.plane, self.tracks.get_mut(index)) {
-            track.push(time, plane, position);
+            track.push(time, on_plane(plane, position));
+        }
+    }
+
+    /// Adds a whole line of its own to the track at `index`, through `points` north and east of the first start in metres.
+    pub(crate) fn add_line(&mut self, index: usize, points: &[Vector2<f64>]) {
+        if let Some((_, track)) = self.tracks.get_mut(index) {
+            track.start_run();
+            for point in points {
+                track.add(Place {
+                    right: point.y,
+                    up: point.x,
+                });
+            }
         }
     }
 
@@ -97,28 +116,17 @@ impl GroundTrack {
     fn draw(&self, svg: &mut String) -> std::fmt::Result {
         let lines_of_legend = self.tracks.len().saturating_add(1);
         let top = TITLE + LEGEND_LINE * lines_of_legend as f64 + 10.0;
-        let (width, height) = (LEFT + SIDE + 30.0, top + SIDE + 60.0);
-        writeln!(
-            svg,
-            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {width} {height}\" width=\"{width}\" \
-             height=\"{height}\" font-family=\"system-ui, sans-serif\" font-size=\"13\" fill=\"{LABEL}\">\n\
-             <rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>\n\
-             <text x=\"{LEFT}\" y=\"26\" font-size=\"16\" fill=\"{INK}\">Ground track from the first start</text>"
-        )?;
+        draw_page(svg, top + SIDE + 60.0, "Ground track from the first start")?;
         self.draw_legend(svg)?;
-        let view = View::around(self.points(), top);
-        view.draw_axes(svg)?;
+        let view = View::ground(self.points(), top);
+        view.draw_axes(svg, "East of the start (m)", "North of the start (m)")?;
         writeln!(svg, "<g fill=\"{FIX}\">")?;
         for point in &self.fixes.points {
-            let (x, y) = view.place(point);
+            let (x, y) = view.pixels(&point.place);
             writeln!(svg, "<circle cx=\"{x:.1}\" cy=\"{y:.1}\" r=\"4\"/>")?;
         }
         writeln!(svg, "</g>")?;
-        for (index, (_, track)) in self.tracks.iter().enumerate() {
-            write!(svg, "<path d=\"")?;
-            track.draw(&view, svg)?;
-            writeln!(svg, "\" fill=\"none\" {}/>", self.stroke(index))?;
-        }
+        draw_lines(&self.tracks, &view, svg)?;
         writeln!(svg, "</svg>")
     }
 
@@ -128,48 +136,89 @@ impl GroundTrack {
     }
 
     fn draw_legend(&self, svg: &mut String) -> std::fmt::Result {
-        let mut y = TITLE + LEGEND_LINE / 2.0;
+        let y = TITLE + LEGEND_LINE / 2.0;
         let (middle, text) = (LEFT + 15.0, LEFT + 40.0);
         writeln!(
             svg,
             "<circle cx=\"{middle}\" cy=\"{y}\" r=\"4\" fill=\"{FIX}\"/>\n\
              <text x=\"{text}\" y=\"{y}\" dy=\"4\">GNSS fixes</text>"
         )?;
-        for (index, (name, _)) in self.tracks.iter().enumerate() {
-            y += LEGEND_LINE;
-            let right = LEFT + 30.0;
-            writeln!(
-                svg,
-                "<line x1=\"{LEFT}\" y1=\"{y}\" x2=\"{right}\" y2=\"{y}\" {}/>\n\
-                 <text x=\"{text}\" y=\"{y}\" dy=\"4\">{}</text>",
-                self.stroke(index),
-                escaped(name)
-            )?;
-        }
-        Ok(())
-    }
-
-    /// How the line of the track at `index` looks. Each is thinner than the one under it, so that all
-    /// can be seen where they coincide.
-    fn stroke(&self, index: usize) -> String {
-        let above = self.tracks.len().saturating_sub(index).saturating_sub(1);
-        let width = 1.5 + 2.0 * above.min(3) as f64;
-        let mut looks = DASHES
-            .iter()
-            .flat_map(|dashes| LINES.iter().map(move |colour| (colour, dashes)))
-            .cycle();
-        let (colour, dashes) = looks.nth(index).unwrap_or((&INK, &"none"));
-        format!("stroke=\"{colour}\" stroke-width=\"{width}\" stroke-dasharray=\"{dashes}\" stroke-linejoin=\"round\"")
+        draw_names(&self.tracks, y + LEGEND_LINE, svg)
     }
 }
 
-/// A point of the plot, in metres from the first start.
+/// `position` as a point north and east on `plane`.
+fn on_plane(plane: &TangentPlane, position: &Vec3<Ecef, Position>) -> Place {
+    let local = plane.to_local(position).get::<length::meter>();
+    Place {
+        right: local.y,
+        up: local.x,
+    }
+}
+
+/// Begins a page of this `height` with its `title`.
+fn draw_page(svg: &mut String, height: f64, title: &str) -> std::fmt::Result {
+    let width = LEFT + SIDE + 30.0;
+    writeln!(
+        svg,
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {width} {height}\" width=\"{width}\" \
+         height=\"{height}\" font-family=\"system-ui, sans-serif\" font-size=\"13\" fill=\"{LABEL}\">\n\
+         <rect width=\"100%\" height=\"100%\" fill=\"#ffffff\"/>\n\
+         <text x=\"{LEFT}\" y=\"26\" font-size=\"16\" fill=\"{INK}\">{title}</text>"
+    )
+}
+
+/// Draws the names of `lines` under each other, the first one at the height `y`.
+fn draw_names(lines: &[(String, Points)], mut y: f64, svg: &mut String) -> std::fmt::Result {
+    let (right, text) = (LEFT + 30.0, LEFT + 40.0);
+    for (index, (name, _)) in lines.iter().enumerate() {
+        writeln!(
+            svg,
+            "<line x1=\"{LEFT}\" y1=\"{y}\" x2=\"{right}\" y2=\"{y}\" {}/>\n\
+             <text x=\"{text}\" y=\"{y}\" dy=\"4\">{}</text>",
+            stroke(index, lines.len()),
+            escaped(name)
+        )?;
+        y += LEGEND_LINE;
+    }
+    Ok(())
+}
+
+fn draw_lines(lines: &[(String, Points)], view: &View, svg: &mut String) -> std::fmt::Result {
+    for (index, (_, points)) in lines.iter().enumerate() {
+        write!(svg, "<path d=\"")?;
+        points.draw(view, svg)?;
+        writeln!(svg, "\" fill=\"none\" {}/>", stroke(index, lines.len()))?;
+    }
+    Ok(())
+}
+
+/// How the line at `index` of `count` looks. Each is thinner than the one under it, so that all can be seen where they
+/// coincide.
+fn stroke(index: usize, count: usize) -> String {
+    let above = count.saturating_sub(index).saturating_sub(1);
+    let width = 1.5 + 2.0 * above.min(3) as f64;
+    let mut looks = DASHES
+        .iter()
+        .flat_map(|dashes| LINES.iter().map(move |colour| (colour, dashes)))
+        .cycle();
+    let (colour, dashes) = looks.nth(index).unwrap_or((&INK, &"none"));
+    format!("stroke=\"{colour}\" stroke-width=\"{width}\" stroke-dasharray=\"{dashes}\" stroke-linejoin=\"round\"")
+}
+
+/// A place in a plot. In a ground track, it is so many metres to the east and to the north of the first start.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Place {
+    right: f64,
+    up: f64,
+}
+
+/// A point of a line, or a fix.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Point {
     /// Which run it is from.
     run: usize,
-    north: f64,
-    east: f64,
+    place: Place,
 }
 
 /// Points in the order of time, no more than [`MOST_POINTS`] however long the run.
@@ -199,13 +248,11 @@ impl Points {
         self.newest = None;
     }
 
-    /// Adds `position` if it is far enough in time from the newest point. When there are too many
-    /// points, every second one goes, and the least time between two doubles.
-    fn push(&mut self, time: Micros, plane: &TangentPlane, position: &Vec3<Ecef, Position>) {
+    /// Adds `place` if it is far enough in time from the newest point. When there are too many points, every second one
+    /// goes, and the least time between two doubles.
+    fn push(&mut self, time: Micros, place: Place) {
         let too_soon = |newest| time.since(newest).is_none_or(|elapsed| elapsed < self.spacing);
-        let local = plane.to_local(position).get::<length::meter>();
-        let on_the_plane = local.x.is_finite() && local.y.is_finite();
-        if self.newest.is_some_and(too_soon) || !on_the_plane {
+        if self.newest.is_some_and(too_soon) || !place.right.is_finite() || !place.up.is_finite() {
             return;
         }
         if self.points.len() >= MOST_POINTS {
@@ -217,18 +264,18 @@ impl Points {
             self.spacing = Micros(self.spacing.0.saturating_mul(2));
         }
         self.newest = Some(time);
-        self.points.push(Point {
-            run: self.run,
-            north: local.x,
-            east: local.y,
-        });
+        self.add(place);
+    }
+
+    fn add(&mut self, place: Place) {
+        self.points.push(Point { run: self.run, place });
     }
 
     /// Writes the data of a path through the points, which lifts the pen between two runs.
     fn draw(&self, view: &View, svg: &mut String) -> std::fmt::Result {
         let mut run = None;
         for point in &self.points {
-            let (x, y) = view.place(point);
+            let (x, y) = view.pixels(&point.place);
             let space = if run.is_some() { " " } else { "" };
             let command = if run == Some(point.run) { "" } else { "M" };
             write!(svg, "{space}{command}{x:.1},{y:.1}")?;
@@ -238,94 +285,117 @@ impl Points {
     }
 }
 
-/// Where on the page a point is drawn. Both axes have the same scale.
+/// Where on the page a place is drawn.
 struct View {
     /// The place that is drawn in the middle.
-    north: f64,
-    east: f64,
-    /// How many metres the side of the square covers.
-    extent: f64,
-    /// Where the square starts, from the top of the page.
+    middle: Place,
+    /// How much the width of the drawing covers.
+    width: f64,
+    /// How much its height covers.
+    height: f64,
+    /// Where the drawing starts, from the top of the page.
     top: f64,
+    /// How high it is, in pixels.
+    pixels: f64,
 }
 
 impl View {
-    /// The view that shows all of `points`.
-    fn around<'a>(points: impl Iterator<Item = &'a Point>, top: f64) -> Self {
+    /// The view from above that shows all of `points`. Both axes have the same scale.
+    fn ground<'a>(points: impl Iterator<Item = &'a Point>, top: f64) -> Self {
         // The start itself is at the origin.
-        let (mut south, mut north, mut west, mut east) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
-        for point in points {
-            south = south.min(point.north);
-            north = north.max(point.north);
-            west = west.min(point.east);
-            east = east.max(point.east);
-        }
+        let origin = Place { right: 0.0, up: 0.0 };
+        let (least, most) = corners(points.map(|point| point.place), origin);
+        let extent = (most.up - least.up).max(most.right - least.right).max(LEAST_EXTENT) / FILLED;
         Self {
-            north: f64::midpoint(south, north),
-            east: f64::midpoint(west, east),
-            extent: (north - south).max(east - west).max(LEAST_EXTENT) / FILLED,
+            middle: midpoint(least, most),
+            width: extent,
+            height: extent,
             top,
+            pixels: SIDE,
         }
     }
 
-    fn x(&self, east: f64) -> f64 {
-        LEFT + SIDE * (0.5 + (east - self.east) / self.extent)
+    fn x(&self, right: f64) -> f64 {
+        LEFT + SIDE * (0.5 + (right - self.middle.right) / self.width)
     }
 
-    fn y(&self, north: f64) -> f64 {
-        self.top + SIDE * (0.5 - (north - self.north) / self.extent)
+    fn y(&self, up: f64) -> f64 {
+        self.top + self.pixels * (0.5 - (up - self.middle.up) / self.height)
     }
 
-    fn place(&self, point: &Point) -> (f64, f64) {
-        (self.x(point.east), self.y(point.north))
+    fn pixels(&self, place: &Place) -> (f64, f64) {
+        (self.x(place.right), self.y(place.up))
     }
 
-    /// Draws the grid with its labels in metres, and the names of the axes.
-    fn draw_axes(&self, svg: &mut String) -> std::fmt::Result {
-        let (right, bottom) = (LEFT + SIDE, self.top + SIDE);
+    /// Draws the grid with its labels, and the names of the axes.
+    fn draw_axes(&self, svg: &mut String, name_right: &str, name_up: &str) -> std::fmt::Result {
+        let (right, bottom) = (LEFT + SIDE, self.top + self.pixels);
         writeln!(svg, "<g stroke=\"{GRID}\">")?;
-        for east in ticks(self.east, self.extent) {
-            let x = self.x(east);
+        for tick in ticks(self.middle.right, self.width) {
+            let x = self.x(tick);
             writeln!(
                 svg,
                 "<line x1=\"{x:.1}\" y1=\"{}\" x2=\"{x:.1}\" y2=\"{bottom}\"/>",
                 self.top
             )?;
         }
-        for north in ticks(self.north, self.extent) {
-            let y = self.y(north);
+        for tick in ticks(self.middle.up, self.height) {
+            let y = self.y(tick);
             writeln!(svg, "<line x1=\"{LEFT}\" y1=\"{y:.1}\" x2=\"{right}\" y2=\"{y:.1}\"/>")?;
         }
         writeln!(svg, "</g>\n<g text-anchor=\"middle\">")?;
-        for east in ticks(self.east, self.extent) {
+        for tick in ticks(self.middle.right, self.width) {
             writeln!(
                 svg,
-                "<text x=\"{:.1}\" y=\"{}\">{east}</text>",
-                self.x(east),
+                "<text x=\"{:.1}\" y=\"{}\">{tick}</text>",
+                self.x(tick),
                 bottom + 18.0
             )?;
         }
-        let (middle_x, middle_y) = (LEFT + SIDE / 2.0, self.top + SIDE / 2.0);
+        let (middle_x, middle_y) = (LEFT + SIDE / 2.0, self.top + self.pixels / 2.0);
         writeln!(
             svg,
-            "<text x=\"{middle_x}\" y=\"{}\">East of the start (m)</text>\n\
-             <text transform=\"translate(16 {middle_y}) rotate(-90)\">North of the start (m)</text>\n\
+            "<text x=\"{middle_x}\" y=\"{}\">{name_right}</text>\n\
+             <text transform=\"translate(16 {middle_y}) rotate(-90)\">{name_up}</text>\n\
              </g>\n<g text-anchor=\"end\">",
             bottom + 42.0
         )?;
-        for north in ticks(self.north, self.extent) {
+        for tick in ticks(self.middle.up, self.height) {
             writeln!(
                 svg,
-                "<text x=\"{}\" y=\"{:.1}\" dy=\"4\">{north}</text>",
+                "<text x=\"{}\" y=\"{:.1}\" dy=\"4\">{tick}</text>",
                 LEFT - 8.0,
-                self.y(north)
+                self.y(tick)
             )?;
         }
         writeln!(svg, "</g>")
     }
 }
 
-/// Round numbers of metres, 4 to 10 of them, that lie within `extent / 2` of `middle`.
+/// The lower left and the upper right corner of what holds `first` and all `places`.
+fn corners(places: impl Iterator<Item = Place>, first: Place) -> (Place, Place) {
+    places.fold((first, first), |(least, most), place| {
+        (
+            Place {
+                right: least.right.min(place.right),
+                up: least.up.min(place.up),
+            },
+            Place {
+                right: most.right.max(place.right),
+                up: most.up.max(place.up),
+            },
+        )
+    })
+}
+
+const fn midpoint(least: Place, most: Place) -> Place {
+    Place {
+        right: f64::midpoint(least.right, most.right),
+        up: f64::midpoint(least.up, most.up),
+    }
+}
+
+/// Round numbers, 4 to 10 of them, that lie within `extent / 2` of `middle`.
 fn ticks(middle: f64, extent: f64) -> impl Iterator<Item = f64> {
     let power = 10_f64.powf((extent / 10.0).log10().floor());
     let steps = [1.0, 2.0, 5.0, 10.0].map(|factor| factor * power);
@@ -361,7 +431,7 @@ mod tests {
     use strapdown::uom::si::{angle, length};
     use strapdown::{Geodetic, LatitudeLongitude, Micros, Position, TangentPlane, Vec3};
 
-    use super::{GroundTrack, LINE_SPACING, MOST_POINTS, Points, escaped, ticks};
+    use super::{GroundTrack, MOST_POINTS, Points, REPLAY_SPACING, escaped, on_plane, ticks};
 
     const SECOND: u64 = 1_000_000;
 
@@ -384,13 +454,13 @@ mod tests {
     #[test]
     fn a_line_has_at_most_a_point_a_second() {
         let plane = TangentPlane::new(origin());
-        let mut points = Points::new(LINE_SPACING);
+        let mut points = Points::new(REPLAY_SPACING);
         points.start_run();
         for sample in 0..1000_u32 {
             let time = Micros(u64::from(sample) * SECOND / 100);
-            points.push(time, &plane, &place(f64::from(sample), 0.0));
+            points.push(time, on_plane(&plane, &place(f64::from(sample), 0.0)));
         }
-        let north: Vec<_> = points.points.iter().map(|point| point.north.round()).collect();
+        let north: Vec<_> = points.points.iter().map(|point| point.place.up.round()).collect();
         assert_eq!(
             north,
             (0..10_u32).map(|second| f64::from(second * 100)).collect::<Vec<_>>()
@@ -400,7 +470,7 @@ mod tests {
     /// A receiver's fixes come a few milliseconds early or late.
     #[test]
     fn every_fix_of_a_1_hz_receiver_is_drawn() {
-        let mut plot = GroundTrack::new(std::iter::once("ekf"));
+        let mut plot = GroundTrack::new(std::iter::once("ekf"), REPLAY_SPACING);
         plot.start_run(&origin().to_ecef());
         for second in 0..600_u32 {
             // From 5 ms early to 5 ms late, in no order.
@@ -414,26 +484,23 @@ mod tests {
     #[test]
     fn a_long_run_keeps_a_bounded_number_of_even_points() {
         let plane = TangentPlane::new(origin());
-        let mut points = Points::new(LINE_SPACING);
+        let mut points = Points::new(REPLAY_SPACING);
         points.start_run();
         // 28 hours, with a point a second.
         for second in 0..100_000_u32 {
-            points.push(
-                Micros(u64::from(second) * SECOND),
-                &plane,
-                &place(f64::from(second), 0.0),
-            );
+            let position = place(f64::from(second), 0.0);
+            points.push(Micros(u64::from(second) * SECOND), on_plane(&plane, &position));
             assert!(points.points.len() <= MOST_POINTS);
         }
         assert!(points.points.len() > MOST_POINTS / 2);
-        let steps = points.points.windows(2).map(|pair| pair[1].north - pair[0].north);
+        let steps = points.points.windows(2).map(|pair| pair[1].place.up - pair[0].place.up);
         assert!(steps.into_iter().all(|step| (step - 8.0).abs() < 1e-3));
-        assert!(points.points.last().unwrap().north > 99_990.0);
+        assert!(points.points.last().unwrap().place.up > 99_990.0);
     }
 
     #[test]
     fn a_long_plot_stays_within_a_few_megabytes() {
-        let mut plot = GroundTrack::new(["ekf", "ukf"].into_iter());
+        let mut plot = GroundTrack::new(["ekf", "ukf"].into_iter(), REPLAY_SPACING);
         plot.start_run(&origin().to_ecef());
         for second in 0..MOST_POINTS {
             let (time, position) = (Micros(second as u64 * SECOND), place(second as f64, -(second as f64)));
@@ -447,7 +514,7 @@ mod tests {
 
     #[test]
     fn north_is_up_and_east_is_right_at_one_scale() {
-        let mut plot = GroundTrack::new(std::iter::once("ekf"));
+        let mut plot = GroundTrack::new(std::iter::once("ekf"), REPLAY_SPACING);
         plot.start_run(&origin().to_ecef());
         plot.add_solution(0, Micros(0), &place(0.0, 0.0));
         plot.add_solution(0, Micros(SECOND), &place(100.0, 0.0));
@@ -475,7 +542,7 @@ mod tests {
 
     #[test]
     fn a_plot_without_points_is_still_a_plot() {
-        let svg = GroundTrack::new(std::iter::once("ekf")).svg();
+        let svg = GroundTrack::new(std::iter::once("ekf"), REPLAY_SPACING).svg();
         assert!(svg.ends_with("</svg>\n") && !svg.contains("NaN"), "{svg}");
     }
 
