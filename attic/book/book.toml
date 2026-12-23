@@ -1,0 +1,40 @@
+[book]
+title = "Strapdown-rs Documentation"
+authors = ["James Brodovsky"]
+description = "A Rust library for strapdown inertial navigation systems"
+language = "en"
+src = "src"
+
+[build]
+build-dir = "book"
+# A page listed in SUMMARY.md but absent fails the build. With this on, mdBook created an
+# empty file for it instead, which is how 36 of the 54 pages on `main` came to be blank.
+create-missing = false
+
+[output.html]
+mathjax-support = true
+git-repository-url = "https://github.com/jbrodovsky/strapdown-rs"
+edit-url-template = "https://github.com/jbrodovsky/strapdown-rs/edit/main/book/{path}"
+site-url = "/strapdown-rs/"
+default-theme = "light"
+preferred-dark-theme = "navy"
+no-section-label = false
+additional-css = ["custom.css"]
+
+[output.html.fold]
+enable = true
+level = 1
+
+[output.html.playground]
+editable = false
+copyable = true
+line-numbers = true
+
+[output.html.search]
+enable = true
+limit-results = 30
+use-boolean-and = true
+
+[preprocessor.links]
+
+[preprocessor.index]
