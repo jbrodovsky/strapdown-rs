@@ -9,9 +9,9 @@ use strapdown::nalgebra::{UnitQuaternion, Vector3};
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Frequency, Length, Time, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, frequency, length, time, velocity};
 use strapdown::{
-    AngularRate, Body, Covariance, Ecef, Estimator, FixVelocity, Geodetic, GnssFix, LinearAcceleration,
-    MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, NavState15, Ned, Outcome, RollPitchHeading, Rot,
-    SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+    AngularRate, Body, Covariance, Ecef, Estimator, FixVelocity, Geodetic, GnssFix, LatitudeLongitude,
+    LinearAcceleration, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, NavState15, Ned, Outcome,
+    RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_benchmarks::contenders::{CONTENDERS, Contender, Navigator, Start, Tuning};
 use strapdown_benchmarks::harness::{Score, score};
@@ -50,8 +50,10 @@ fn receiver() -> GnssErrors {
 
 fn origin() -> Geodetic {
     Geodetic::new(
-        Angle::new::<angle::degree>(45.0),
-        Angle::new::<angle::degree>(10.0),
+        LatitudeLongitude {
+            latitude: Angle::new::<angle::degree>(45.0),
+            longitude: Angle::new::<angle::degree>(10.0),
+        },
         Length::new::<length::meter>(100.0),
     )
     .unwrap()

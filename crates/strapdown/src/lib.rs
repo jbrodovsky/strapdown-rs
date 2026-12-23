@@ -48,7 +48,7 @@ pub mod time;
 pub mod units;
 
 pub use covariance::Covariance;
-pub use earth::{Geodetic, earth_rate, gravity};
+pub use earth::{Geodetic, LatitudeLongitude, earth_rate, gravity};
 pub use error::NavError;
 pub use estimate;
 pub use estimator::{Estimator, MeasurementKind, MeasurementReport, NavSolution, Outcome};

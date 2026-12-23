@@ -47,8 +47,8 @@ use std::path::{Path, PathBuf};
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Time, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, time, velocity};
 use strapdown::{
-    Body, Covariance, FixVelocity, Geodetic, GnssFix, ImuIncrement, LinearAcceleration, LinearVelocity, Micros, Ned,
-    Rot, SensorEvent, SensorSample, StartSigmas, StartState, Vec3,
+    Body, Covariance, FixVelocity, Geodetic, GnssFix, ImuIncrement, LatitudeLongitude, LinearAcceleration,
+    LinearVelocity, Micros, Ned, Rot, SensorEvent, SensorSample, StartSigmas, StartState, Vec3,
 };
 
 use crate::log::{LogItem, LogWriter};
@@ -227,8 +227,10 @@ impl FixReport {
         }
         // Fails if the latitude is beyond 90 degrees, or if one of the three is not finite.
         let place = Geodetic::new(
-            Angle::new::<angle::degree>(self.latitude),
-            Angle::new::<angle::degree>(self.longitude),
+            LatitudeLongitude {
+                latitude: Angle::new::<angle::degree>(self.latitude),
+                longitude: Angle::new::<angle::degree>(self.longitude),
+            },
             Length::new::<length::meter>(self.height),
         );
         let position = place.ok()?.to_ecef();

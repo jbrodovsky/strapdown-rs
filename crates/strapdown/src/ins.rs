@@ -166,13 +166,15 @@ impl<const E: usize> InsConfig<E> {
 /// use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 /// use strapdown::{
 ///     AccelBiasWalk, AccelNoise, Body, Estimator, Geodetic, GyroBiasWalk, GyroNoise, ImuIncrement, Ins,
-///     InsConfig, InsNoise, Micros, NavState15, Ned, Rot, SensorEvent, SensorSample, StartSigmas, StartState,
-///     Vec3,
+///     InsConfig, InsNoise, LatitudeLongitude, Micros, NavState15, Ned, Rot, SensorEvent, SensorSample,
+///     StartSigmas, StartState, Vec3,
 /// };
 ///
 /// let place = Geodetic::new(
-///     Angle::new::<angle::degree>(45.0),
-///     Angle::new::<angle::degree>(-75.0),
+///     LatitudeLongitude {
+///         latitude: Angle::new::<angle::degree>(45.0),
+///         longitude: Angle::new::<angle::degree>(-75.0),
+///     },
 ///     Length::new::<length::meter>(100.0),
 /// )?;
 /// let start = StartState {
@@ -569,10 +571,10 @@ mod tests {
     use crate::state::narrow;
     use crate::{
         AccelBiasWalk, AccelNoise, AngularRate, Body, Coast, Covariance, EcefPoint, Estimator, FixVelocity, Geodetic,
-        GnssFix, GroundVelocityModel, GyroBiasWalk, GyroNoise, ImuIncrement, InsFilter, InsNoise, MeasurementKind,
-        MeasurementReport, Micros, Motion, NavError, NavSolution, NavState15, NavState16, Ned, Outcome, PositionModel,
-        RollPitchHeading, Rot, SensorEvent, SensorSample, StartSigmas, StartState, Vec3, VelocityModel, earth_rate,
-        gravity, mechanize,
+        GnssFix, GroundVelocityModel, GyroBiasWalk, GyroNoise, ImuIncrement, InsFilter, InsNoise, LatitudeLongitude,
+        MeasurementKind, MeasurementReport, Micros, Motion, NavError, NavSolution, NavState15, NavState16, Ned,
+        Outcome, PositionModel, RollPitchHeading, Rot, SensorEvent, SensorSample, StartSigmas, StartState, Vec3,
+        VelocityModel, earth_rate, gravity, mechanize,
     };
 
     type State = NavState15<f64>;
@@ -585,8 +587,10 @@ mod tests {
     /// A vehicle at rest at 45 degrees north, level and heading north-east.
     fn start() -> StartState {
         let place = Geodetic::new(
-            Angle::new::<angle::degree>(45.0),
-            Angle::new::<angle::degree>(-75.0),
+            LatitudeLongitude {
+                latitude: Angle::new::<angle::degree>(45.0),
+                longitude: Angle::new::<angle::degree>(-75.0),
+            },
             Length::new::<length::meter>(100.0),
         )
         .unwrap();

@@ -41,11 +41,13 @@ use crate::{
 /// ```
 /// use strapdown::uom::si::f64::{Angle, Length, Velocity};
 /// use strapdown::uom::si::{angle, length, velocity};
-/// use strapdown::{Covariance, FixVelocity, Geodetic, GnssFix};
+/// use strapdown::{Covariance, FixVelocity, Geodetic, GnssFix, LatitudeLongitude};
 ///
 /// let place = Geodetic::new(
-///     Angle::new::<angle::degree>(40.0),
-///     Angle::new::<angle::degree>(-75.0),
+///     LatitudeLongitude {
+///         latitude: Angle::new::<angle::degree>(40.0),
+///         longitude: Angle::new::<angle::degree>(-75.0),
+///     },
 ///     Length::new::<length::meter>(100.0),
 /// )?;
 /// let fix = GnssFix {
@@ -124,11 +126,13 @@ impl GnssFix {
 /// ```
 /// use strapdown::uom::si::f64::{Angle, Length};
 /// use strapdown::uom::si::{angle, length, velocity};
-/// use strapdown::{Covariance, FixVelocity, Geodetic, Vec3};
+/// use strapdown::{Covariance, FixVelocity, Geodetic, LatitudeLongitude, Vec3};
 ///
 /// let place = Geodetic::new(
-///     Angle::new::<angle::degree>(40.0),
-///     Angle::new::<angle::degree>(-75.0),
+///     LatitudeLongitude {
+///         latitude: Angle::new::<angle::degree>(40.0),
+///         longitude: Angle::new::<angle::degree>(-75.0),
+///     },
 ///     Length::new::<length::meter>(100.0),
 /// )?;
 /// let velocity = FixVelocity::Full {
@@ -143,11 +147,13 @@ impl GnssFix {
 /// ```compile_fail,E0277
 /// use strapdown::uom::si::f64::{Angle, Length};
 /// use strapdown::uom::si::{angle, length, velocity};
-/// use strapdown::{Covariance, FixVelocity, Geodetic, Vec3};
+/// use strapdown::{Covariance, FixVelocity, Geodetic, LatitudeLongitude, Vec3};
 ///
 /// let place = Geodetic::new(
-///     Angle::new::<angle::degree>(40.0),
-///     Angle::new::<angle::degree>(-75.0),
+///     LatitudeLongitude {
+///         latitude: Angle::new::<angle::degree>(40.0),
+///         longitude: Angle::new::<angle::degree>(-75.0),
+///     },
 ///     Length::new::<length::meter>(100.0),
 /// )?;
 /// let velocity = FixVelocity::Full {
@@ -190,11 +196,13 @@ pub enum FixVelocity {
 /// use strapdown::estimate::manifold::Manifold;
 /// use strapdown::uom::si::f64::{Angle, Length};
 /// use strapdown::uom::si::{angle, length};
-/// use strapdown::{EcefPoint, Geodetic, Vec3};
+/// use strapdown::{EcefPoint, Geodetic, LatitudeLongitude, Vec3};
 ///
 /// let place = Geodetic::new(
-///     Angle::new::<angle::degree>(40.0),
-///     Angle::new::<angle::degree>(-75.0),
+///     LatitudeLongitude {
+///         latitude: Angle::new::<angle::degree>(40.0),
+///         longitude: Angle::new::<angle::degree>(-75.0),
+///     },
 ///     Length::new::<length::meter>(100.0),
 /// )?;
 /// let here = place.to_ecef();
@@ -504,14 +512,16 @@ mod tests {
     use super::{EcefPoint, FixVelocity, GnssFix, GroundVelocityModel, PositionModel, VelocityModel};
     use crate::process::sample_state;
     use crate::{
-        AngularRate, Body, Covariance, Geodetic, LinearVelocity, NavError, NavState, NavState15, NavState16, Ned,
-        Position, Rot, Vec3, earth_rate,
+        AngularRate, Body, Covariance, Geodetic, LatitudeLongitude, LinearVelocity, NavError, NavState, NavState15,
+        NavState16, Ned, Position, Rot, Vec3, earth_rate,
     };
 
     fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
         Geodetic::new(
-            Angle::new::<angle::degree>(latitude_degrees),
-            Angle::new::<angle::degree>(longitude_degrees),
+            LatitudeLongitude {
+                latitude: Angle::new::<angle::degree>(latitude_degrees),
+                longitude: Angle::new::<angle::degree>(longitude_degrees),
+            },
             Length::new::<length::meter>(height_meters),
         )
         .unwrap()

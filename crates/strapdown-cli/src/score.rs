@@ -89,12 +89,14 @@ impl Withhold {
 /// ```
 /// use strapdown::uom::si::f64::{Angle, Length};
 /// use strapdown::uom::si::{angle, length};
-/// use strapdown::{Covariance, FixVelocity, Geodetic, GnssFix, Micros, Vec3};
+/// use strapdown::{Covariance, FixVelocity, Geodetic, GnssFix, LatitudeLongitude, Micros, Vec3};
 /// use strapdown_cli::score::{Track, horizontal_errors};
 ///
 /// let start = Geodetic::new(
-///     Angle::new::<angle::degree>(45.0),
-///     Angle::new::<angle::degree>(-75.0),
+///     LatitudeLongitude {
+///         latitude: Angle::new::<angle::degree>(45.0),
+///         longitude: Angle::new::<angle::degree>(-75.0),
+///     },
 ///     Length::new::<length::meter>(100.0),
 /// )?;
 /// let place = |east: f64| {

@@ -359,7 +359,7 @@ fn escaped(text: &str) -> String {
 mod tests {
     use strapdown::uom::si::f64::{Angle, Length};
     use strapdown::uom::si::{angle, length};
-    use strapdown::{Geodetic, Micros, Position, TangentPlane, Vec3};
+    use strapdown::{Geodetic, LatitudeLongitude, Micros, Position, TangentPlane, Vec3};
 
     use super::{GroundTrack, LINE_SPACING, MOST_POINTS, Points, escaped, ticks};
 
@@ -367,8 +367,10 @@ mod tests {
 
     fn origin() -> Geodetic {
         Geodetic::new(
-            Angle::new::<angle::degree>(45.0),
-            Angle::new::<angle::degree>(10.0),
+            LatitudeLongitude {
+                latitude: Angle::new::<angle::degree>(45.0),
+                longitude: Angle::new::<angle::degree>(10.0),
+            },
             Length::new::<length::meter>(100.0),
         )
         .unwrap()

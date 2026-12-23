@@ -11,17 +11,19 @@ use strapdown::nalgebra::{Matrix2, Matrix3, Quaternion, UnitQuaternion};
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
-    Body, Covariance, FixVelocity, Geodetic, GnssFix, ImuIncrement, MeasurementKind, MeasurementReport, Micros,
-    NavSolution, Ned, Outcome, Quantity, RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas,
-    StartState, Vec3,
+    Body, Covariance, FixVelocity, Geodetic, GnssFix, ImuIncrement, LatitudeLongitude, MeasurementKind,
+    MeasurementReport, Micros, NavSolution, Ned, Outcome, Quantity, RollPitchHeading, Rot, SensorEvent, SensorSample,
+    SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_cli::log::{LogError, LogItem, LogReader, LogWriter};
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
 
 fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
     Geodetic::new(
-        Angle::new::<angle::degree>(latitude_degrees),
-        Angle::new::<angle::degree>(longitude_degrees),
+        LatitudeLongitude {
+            latitude: Angle::new::<angle::degree>(latitude_degrees),
+            longitude: Angle::new::<angle::degree>(longitude_degrees),
+        },
         Length::new::<length::meter>(height_meters),
     )
     .unwrap()

@@ -279,8 +279,10 @@ pub(crate) fn sample_state() -> crate::NavState16<f64> {
     use uom::si::{acceleration, angle, angular_velocity, length, velocity};
 
     let origin = crate::Geodetic::new(
-        Angle::new::<angle::radian>(0.7),
-        Angle::new::<angle::radian>(-1.3),
+        crate::LatitudeLongitude {
+            latitude: Angle::new::<angle::radian>(0.7),
+            longitude: Angle::new::<angle::radian>(-1.3),
+        },
         Length::new::<length::meter>(100.0),
     )
     .unwrap();

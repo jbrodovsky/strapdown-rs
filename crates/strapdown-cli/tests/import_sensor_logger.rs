@@ -16,8 +16,8 @@ use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Time
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, time, velocity};
 use strapdown::{
     AccelBiasWalk, AccelNoise, Body, Covariance, Estimator, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise,
-    ImuIncrement, Ins, InsConfig, InsNoise, Ltp, Micros, NavState15, Ned, RollPitchHeading, Rot, SensorEvent,
-    SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+    ImuIncrement, Ins, InsConfig, InsNoise, LatitudeLongitude, Ltp, Micros, NavState15, Ned, RollPitchHeading, Rot,
+    SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_cli::import::{self, ImportError, ImportSummary, SensorLoggerOptions};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
@@ -71,8 +71,10 @@ fn motion() -> PrescribedMotion<Turned> {
     let weave = Weave::default();
     PrescribedMotion::new(
         Geodetic::new(
-            Angle::new::<angle::degree>(45.0),
-            Angle::new::<angle::degree>(10.0),
+            LatitudeLongitude {
+                latitude: Angle::new::<angle::degree>(45.0),
+                longitude: Angle::new::<angle::degree>(10.0),
+            },
             Length::new::<length::meter>(100.0),
         )
         .unwrap(),

@@ -570,16 +570,21 @@ impl<Source: Frame, Target: Frame, Q: Quantity> Mul<Vec3<Source, Q>> for Rot<Sou
 /// ```
 /// use strapdown::uom::si::f64::{Angle, Length};
 /// use strapdown::uom::si::{angle, length};
-/// use strapdown::{Geodetic, TangentPlane};
+/// use strapdown::{Geodetic, LatitudeLongitude, TangentPlane};
 ///
 /// let origin = Geodetic::new(
-///     Angle::new::<angle::degree>(40.0),
-///     Angle::new::<angle::degree>(-75.0),
+///     LatitudeLongitude {
+///         latitude: Angle::new::<angle::degree>(40.0),
+///         longitude: Angle::new::<angle::degree>(-75.0),
+///     },
 ///     Length::new::<length::meter>(100.0),
 /// )?;
 /// let plane = TangentPlane::new(origin);
 /// let height = origin.height() + Length::new::<length::meter>(10.0);
-/// let above = Geodetic::new(origin.latitude(), origin.longitude(), height)?;
+/// let above = Geodetic::new(
+///     LatitudeLongitude { latitude: origin.latitude(), longitude: origin.longitude() },
+///     height,
+/// )?;
 /// let local = plane.to_local(&above.to_ecef()).get::<length::meter>();
 /// assert!((local.z + 10.0).abs() < 1e-8); // Down is positive.
 /// # Ok::<(), strapdown::NavError>(())
@@ -618,8 +623,8 @@ impl TangentPlane {
 #[cfg(test)]
 mod tests {
     use super::{Body, Ecef, Ltp, Ned, RollPitchHeading, Rot, TangentPlane, Vec3};
-    use crate::Geodetic;
     use crate::quantity::{AngularRate, LinearVelocity, Position};
+    use crate::{Geodetic, LatitudeLongitude};
     use nalgebra::{UnitQuaternion, Vector3};
     use rand_chacha::ChaCha12Rng;
     use rand_chacha::rand_core::{Rng, SeedableRng};
@@ -659,8 +664,10 @@ mod tests {
 
     fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
         Geodetic::new(
-            Angle::new::<angle::degree>(latitude_degrees),
-            Angle::new::<angle::degree>(longitude_degrees),
+            LatitudeLongitude {
+                latitude: Angle::new::<angle::degree>(latitude_degrees),
+                longitude: Angle::new::<angle::degree>(longitude_degrees),
+            },
             Length::new::<length::meter>(height_meters),
         )
         .unwrap()
@@ -761,7 +768,14 @@ mod tests {
         assert_eq!(plane.axes().raw(), origin.ned_to_ecef().raw());
         assert_eq!(plane.to_ecef(&Vec3::zeros()), origin.to_ecef());
         let height = origin.height() + Length::new::<length::meter>(10.0);
-        let above = Geodetic::new(origin.latitude(), origin.longitude(), height).unwrap();
+        let above = Geodetic::new(
+            LatitudeLongitude {
+                latitude: origin.latitude(),
+                longitude: origin.longitude(),
+            },
+            height,
+        )
+        .unwrap();
         let local = plane.to_local(&above.to_ecef());
         assert!(
             (local - Vec3::north_east_down::<length::meter>(0.0, 0.0, -10.0))

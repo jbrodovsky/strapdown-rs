@@ -311,12 +311,14 @@ impl Receiver {
 /// ```
 /// use strapdown::uom::si::f64::{Angle, Length};
 /// use strapdown::uom::si::{angle, length};
-/// use strapdown::{Geodetic, Micros, SensorSource};
+/// use strapdown::{Geodetic, LatitudeLongitude, Micros, SensorSource};
 /// use strapdown_physics::{ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
 ///
 /// let start = Geodetic::new(
-///     Angle::new::<angle::degree>(45.0),
-///     Angle::new::<angle::degree>(10.0),
+///     LatitudeLongitude {
+///         latitude: Angle::new::<angle::degree>(45.0),
+///         longitude: Angle::new::<angle::degree>(10.0),
+///     },
 ///     Length::new::<length::meter>(100.0),
 /// )?;
 /// let flight = PrescribedMotion::new(start, Weave::default());
@@ -450,8 +452,8 @@ mod tests {
     use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Time, Velocity};
     use strapdown::uom::si::{acceleration, angle, angular_velocity, length, time, velocity};
     use strapdown::{
-        AccelBiasWalk, AccelNoise, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, Micros, NavError,
-        RollPitchHeading, SensorEvent, SensorSample, SensorSource, Vec3, earth_rate,
+        AccelBiasWalk, AccelNoise, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, LatitudeLongitude, Micros,
+        NavError, RollPitchHeading, SensorEvent, SensorSample, SensorSource, Vec3, earth_rate,
     };
 
     use super::{GnssErrors, ImuErrors, SimulatedSensors};
@@ -461,8 +463,10 @@ mod tests {
 
     fn origin() -> Geodetic {
         Geodetic::new(
-            Angle::new::<angle::degree>(45.0),
-            Angle::new::<angle::degree>(10.0),
+            LatitudeLongitude {
+                latitude: Angle::new::<angle::degree>(45.0),
+                longitude: Angle::new::<angle::degree>(10.0),
+            },
             Length::new::<length::meter>(100.0),
         )
         .unwrap()

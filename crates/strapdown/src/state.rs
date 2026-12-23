@@ -264,8 +264,8 @@ mod tests {
     use super::{NavState, NavState15, NavState16, mechanize, narrow, wide};
     use crate::{
         AngularRate, Body, Covariance, Ecef, EcefPoint, FixVelocity, Geodetic, GnssFix, ImuIncrement,
-        LinearAcceleration, LinearVelocity, Micros, Motion, Ned, PositionModel, RollPitchHeading, Rot, Vec3,
-        earth_rate, gravity,
+        LatitudeLongitude, LinearAcceleration, LinearVelocity, Micros, Motion, Ned, PositionModel, RollPitchHeading,
+        Rot, Vec3, earth_rate, gravity,
     };
     use estimate::covariance::{Covariance as _, Dense};
     use estimate::filter::{Filter, Update};
@@ -277,8 +277,10 @@ mod tests {
 
     fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
         Geodetic::new(
-            Angle::new::<angle::degree>(latitude_degrees),
-            Angle::new::<angle::degree>(longitude_degrees),
+            LatitudeLongitude {
+                latitude: Angle::new::<angle::degree>(latitude_degrees),
+                longitude: Angle::new::<angle::degree>(longitude_degrees),
+            },
             Length::new::<length::meter>(height_meters),
         )
         .unwrap()

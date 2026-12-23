@@ -56,12 +56,14 @@ use crate::{Frame, Quantity, Rot, UnitOf};
 /// ```
 /// use strapdown::uom::si::f64::{Angle, Length};
 /// use strapdown::uom::si::{angle, length};
-/// use strapdown::{Covariance, Ecef, Geodetic, Ned, Position};
+/// use strapdown::{Covariance, Ecef, Geodetic, LatitudeLongitude, Ned, Position};
 ///
 /// // On the equator at longitude zero, up is along the first Earth-fixed axis.
 /// let place = Geodetic::new(
-///     Angle::new::<angle::degree>(0.0),
-///     Angle::new::<angle::degree>(0.0),
+///     LatitudeLongitude {
+///         latitude: Angle::new::<angle::degree>(0.0),
+///         longitude: Angle::new::<angle::degree>(0.0),
+///     },
 ///     Length::new::<length::meter>(0.0),
 /// )?;
 /// let along_ned = Covariance::<Ned, Position>::from_standard_deviations::<length::meter>([1.0, 1.0, 3.0]);

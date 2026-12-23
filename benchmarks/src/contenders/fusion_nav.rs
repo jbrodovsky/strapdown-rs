@@ -27,8 +27,9 @@ use strapdown::nalgebra::{Matrix3, Quaternion as RawQuaternion, UnitQuaternion, 
 use strapdown::uom::si::f64::{Angle, Length};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
-    Body, Ecef, Estimator, Frame, Geodetic, GnssFix, ImuIncrement, LinearVelocity, MeasurementKind, MeasurementReport,
-    Micros, NavError, NavSolution, Ned, Quantity, Rot, SensorEvent, SensorSample, StartState, UnitOf, Vec3,
+    Body, Ecef, Estimator, Frame, Geodetic, GnssFix, ImuIncrement, LatitudeLongitude, LinearVelocity, MeasurementKind,
+    MeasurementReport, Micros, NavError, NavSolution, Ned, Quantity, Rot, SensorEvent, SensorSample, StartState,
+    UnitOf, Vec3,
 };
 
 use super::{Contender, Navigator, Test, Tuning, fix_position, fix_velocity, parts, report_of};
@@ -327,8 +328,10 @@ impl FusionNav {
     fn position(&self) -> Vec3<Ecef, strapdown::Position> {
         let place = self.filter.geodetic_position().and_then(|place| {
             Geodetic::new(
-                Angle::new::<angle::radian>(place.latitude_rad()),
-                Angle::new::<angle::radian>(place.longitude_rad()),
+                LatitudeLongitude {
+                    latitude: Angle::new::<angle::radian>(place.latitude_rad()),
+                    longitude: Angle::new::<angle::radian>(place.longitude_rad()),
+                },
                 Length::new::<length::meter>(place.height()),
             )
             .ok()

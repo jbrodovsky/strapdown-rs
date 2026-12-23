@@ -16,9 +16,9 @@ use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velo
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
     AccelBiasWalk, AccelNoise, Covariance, Estimator, FixVelocity, GateConfig, Geodetic, GnssFix, GyroBiasWalk,
-    GyroNoise, Ins, InsConfig, InsFilter, InsNoise, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution,
-    NavState15, Outcome, Position, RollPitchHeading, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState,
-    Vec3,
+    GyroNoise, Ins, InsConfig, InsFilter, InsNoise, LatitudeLongitude, MeasurementKind, MeasurementReport, Micros,
+    NavError, NavSolution, NavState15, Outcome, Position, RollPitchHeading, SensorEvent, SensorSample, SensorSource,
+    StartSigmas, StartState, Vec3,
 };
 use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
@@ -28,8 +28,10 @@ use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensor
 
 fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
     Geodetic::new(
-        Angle::new::<angle::degree>(latitude_degrees),
-        Angle::new::<angle::degree>(longitude_degrees),
+        LatitudeLongitude {
+            latitude: Angle::new::<angle::degree>(latitude_degrees),
+            longitude: Angle::new::<angle::degree>(longitude_degrees),
+        },
         Length::new::<length::meter>(height_meters),
     )
     .unwrap()

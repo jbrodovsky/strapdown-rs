@@ -54,9 +54,9 @@ use strapdown::nalgebra::{Matrix3, Quaternion, UnitQuaternion, Vector3, Vector4}
 use strapdown::uom::si::f64::{Angle, Length};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
-    AngularRate, Body, Covariance, Ecef, Estimator, Frame, Geodetic, GnssFix, ImuIncrement, LinearAcceleration,
-    LinearVelocity, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, Ned, Position, Quantity, Rot,
-    SensorEvent, SensorSample, StartState, UnitOf, Vec3,
+    AngularRate, Body, Covariance, Ecef, Estimator, Frame, Geodetic, GnssFix, ImuIncrement, LatitudeLongitude,
+    LinearAcceleration, LinearVelocity, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, Ned,
+    Position, Quantity, Rot, SensorEvent, SensorSample, StartState, UnitOf, Vec3,
 };
 
 use super::{Contender, Navigator, Test, Tuning, fix_position, fix_velocity, parts, report_of};
@@ -530,8 +530,10 @@ fn place_and_axes(
         (latitude_degrees, longitude_degrees)
     };
     let place = Geodetic::new(
-        Angle::new::<angle::degree>(latitude),
-        Angle::new::<angle::degree>(longitude),
+        LatitudeLongitude {
+            latitude: Angle::new::<angle::degree>(latitude),
+            longitude: Angle::new::<angle::degree>(longitude),
+        },
         Length::new::<length::meter>(height_meters),
     )
     .ok()?;

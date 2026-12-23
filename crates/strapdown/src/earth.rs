@@ -28,18 +28,46 @@ const ROTATION_RATE: f64 = 7.292_115e-5;
 /// aren't unique, and Bowring's iteration can give a latitude beyond 90 degrees.
 const CENTRE_EXCLUSION_RADIUS: f64 = 50_000.0;
 
+/// A place on the ellipsoid, by its two angles. With a height, it is a [`Geodetic`].
+///
+/// Most places are still one with the two swapped, so no check would find that mistake. That is why each has
+/// its name here.
+///
+/// # Examples
+///
+/// ```
+/// use strapdown::LatitudeLongitude;
+/// use strapdown::uom::si::angle;
+/// use strapdown::uom::si::f64::Angle;
+///
+/// // 40 degrees north and 75 degrees west.
+/// let philadelphia = LatitudeLongitude {
+///     latitude: Angle::new::<angle::degree>(40.0),
+///     longitude: Angle::new::<angle::degree>(-75.0),
+/// };
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LatitudeLongitude {
+    /// The geodetic latitude, positive north.
+    pub latitude: Angle,
+    /// The longitude, positive east. It may be any finite angle: 190 degrees east is 170 degrees west.
+    pub longitude: Angle,
+}
+
 /// A position given by WGS84 latitude, longitude and height.
 ///
 /// # Examples
 ///
 /// ```
-/// use strapdown::Geodetic;
+/// use strapdown::{Geodetic, LatitudeLongitude};
 /// use strapdown::uom::si::f64::{Angle, Length};
 /// use strapdown::uom::si::{angle, length};
 ///
 /// let position = Geodetic::new(
-///     Angle::new::<angle::degree>(40.0),
-///     Angle::new::<angle::degree>(-75.0),
+///     LatitudeLongitude {
+///         latitude: Angle::new::<angle::degree>(40.0),
+///         longitude: Angle::new::<angle::degree>(-75.0),
+///     },
 ///     Length::new::<length::meter>(100.0),
 /// )?;
 /// let back = Geodetic::from_ecef(&position.to_ecef())?;
@@ -54,10 +82,7 @@ pub struct Geodetic {
 }
 
 impl Geodetic {
-    /// The position at `latitude`, positive north, `longitude`, positive east, and `height` above the
-    /// ellipsoid, positive up.
-    ///
-    /// The longitude may be any finite angle: 190 degrees east is 170 degrees west.
+    /// The position `height` above `place` on the ellipsoid, or below it if that is negative.
     ///
     /// # Errors
     ///
@@ -67,29 +92,34 @@ impl Geodetic {
     /// # Examples
     ///
     /// ```
-    /// use strapdown::Geodetic;
+    /// use strapdown::{Geodetic, LatitudeLongitude};
     /// use strapdown::uom::si::f64::{Angle, Length};
     /// use strapdown::uom::si::{angle, length};
     ///
-    /// let longitude = Angle::new::<angle::degree>(10.0);
-    /// let height = Length::new::<length::meter>(100.0);
-    /// let position = Geodetic::new(Angle::new::<angle::degree>(45.0), longitude, height)?;
+    /// let place = LatitudeLongitude {
+    ///     latitude: Angle::new::<angle::degree>(45.0),
+    ///     longitude: Angle::new::<angle::degree>(10.0),
+    /// };
+    /// let position = Geodetic::new(place, Length::new::<length::meter>(100.0))?;
     /// # Ok::<(), strapdown::NavError>(())
     /// ```
     ///
     /// A bare number does not say whether it is in degrees or in radians:
     ///
     /// ```compile_fail,E0308
-    /// use strapdown::Geodetic;
+    /// use strapdown::{Geodetic, LatitudeLongitude};
     /// use strapdown::uom::si::f64::{Angle, Length};
     /// use strapdown::uom::si::{angle, length};
     ///
-    /// let longitude = Angle::new::<angle::degree>(10.0);
-    /// let height = Length::new::<length::meter>(100.0);
-    /// let position = Geodetic::new(45.0, longitude, height)?;
+    /// let place = LatitudeLongitude {
+    ///     latitude: 45.0,
+    ///     longitude: Angle::new::<angle::degree>(10.0),
+    /// };
+    /// let position = Geodetic::new(place, Length::new::<length::meter>(100.0))?;
     /// # Ok::<(), strapdown::NavError>(())
     /// ```
-    pub fn new(latitude: Angle, longitude: Angle, height: Length) -> Result<Self, NavError> {
+    pub fn new(place: LatitudeLongitude, height: Length) -> Result<Self, NavError> {
+        let LatitudeLongitude { latitude, longitude } = place;
         if !(latitude.value.is_finite() && longitude.value.is_finite() && height.value.is_finite()) {
             return Err(NavError::NonFinite {
                 what: "geodetic position",
@@ -158,11 +188,11 @@ impl Geodetic {
         // Unlike `from_axis / cos_latitude - radius`, this form holds at the poles.
         let height = from_axis * cos_latitude + r.z * sin_latitude
             - SEMI_MAJOR_AXIS * libm::sqrt(1.0 - ECCENTRICITY_SQUARED * sin_latitude * sin_latitude);
-        Self::new(
-            Angle::new::<angle::radian>(latitude),
-            Angle::new::<angle::radian>(libm::atan2(r.y, r.x)),
-            Length::new::<length::meter>(height),
-        )
+        let place = LatitudeLongitude {
+            latitude: Angle::new::<angle::radian>(latitude),
+            longitude: Angle::new::<angle::radian>(libm::atan2(r.y, r.x)),
+        };
+        Self::new(place, Length::new::<length::meter>(height))
     }
 
     /// The rotation from north, east, down at this position to the Earth-fixed axes
@@ -233,7 +263,7 @@ pub(crate) fn gravity_gradient(position: &Vec3<Ecef, Position>) -> Matrix3<f64> 
 
 #[cfg(test)]
 mod tests {
-    use super::{Geodetic, earth_rate, gravity, gravity_gradient};
+    use super::{Geodetic, LatitudeLongitude, earth_rate, gravity, gravity_gradient};
     use crate::{NavError, Vec3};
     use nalgebra::{Matrix3, Vector3};
     use rand_chacha::ChaCha12Rng;
@@ -288,8 +318,10 @@ mod tests {
 
     fn new_in_degrees(latitude: f64, longitude: f64, height: f64) -> Result<Geodetic, NavError> {
         Geodetic::new(
-            Angle::new::<angle::degree>(latitude),
-            Angle::new::<angle::degree>(longitude),
+            LatitudeLongitude {
+                latitude: Angle::new::<angle::degree>(latitude),
+                longitude: Angle::new::<angle::degree>(longitude),
+            },
             Length::new::<length::meter>(height),
         )
     }

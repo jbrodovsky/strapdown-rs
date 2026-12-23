@@ -334,7 +334,9 @@ mod tests {
     use strapdown::nalgebra::Vector3;
     use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Frequency, Length, Time, Velocity};
     use strapdown::uom::si::{acceleration, angle, angular_velocity, frequency, length, time, velocity};
-    use strapdown::{Body, Geodetic, Ltp, Micros, NavError, RollPitchHeading, Rot, Vec3, earth_rate, gravity};
+    use strapdown::{
+        Body, Geodetic, LatitudeLongitude, Ltp, Micros, NavError, RollPitchHeading, Rot, Vec3, earth_rate, gravity,
+    };
 
     /// Times spread over several periods of the default weave, none at a zero of its sines.
     const TIMES: [f64; 5] = [0.1, 1.7, 4.3, 8.9, 31.4];
@@ -344,8 +346,10 @@ mod tests {
 
     fn origin() -> Geodetic {
         Geodetic::new(
-            Angle::new::<angle::degree>(45.0),
-            Angle::new::<angle::degree>(10.0),
+            LatitudeLongitude {
+                latitude: Angle::new::<angle::degree>(45.0),
+                longitude: Angle::new::<angle::degree>(10.0),
+            },
             Length::new::<length::meter>(100.0),
         )
         .unwrap()

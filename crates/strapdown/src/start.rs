@@ -19,11 +19,15 @@ use crate::{
 /// use strapdown::nalgebra::SMatrix;
 /// use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
 /// use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
-/// use strapdown::{Body, Geodetic, Micros, NavState15, Ned, Rot, StartSigmas, StartState, Vec3};
+/// use strapdown::{
+///     Body, Geodetic, LatitudeLongitude, Micros, NavState15, Ned, Rot, StartSigmas, StartState, Vec3,
+/// };
 ///
 /// let place = Geodetic::new(
-///     Angle::new::<angle::degree>(45.0),
-///     Angle::new::<angle::degree>(-75.0),
+///     LatitudeLongitude {
+///         latitude: Angle::new::<angle::degree>(45.0),
+///         longitude: Angle::new::<angle::degree>(-75.0),
+///     },
 ///     Length::new::<length::meter>(100.0),
 /// )?;
 /// let start = StartState {
@@ -207,12 +211,16 @@ mod tests {
     use uom::si::{acceleration, angle, angular_velocity, length, velocity};
 
     use super::{StartSigmas, StartState};
-    use crate::{Body, Geodetic, Micros, NavError, NavState15, NavState16, Ned, RollPitchHeading, Rot, Vec3};
+    use crate::{
+        Body, Geodetic, LatitudeLongitude, Micros, NavError, NavState15, NavState16, Ned, RollPitchHeading, Rot, Vec3,
+    };
 
     fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
         Geodetic::new(
-            Angle::new::<angle::degree>(latitude_degrees),
-            Angle::new::<angle::degree>(longitude_degrees),
+            LatitudeLongitude {
+                latitude: Angle::new::<angle::degree>(latitude_degrees),
+                longitude: Angle::new::<angle::degree>(longitude_degrees),
+            },
             Length::new::<length::meter>(height_meters),
         )
         .unwrap()

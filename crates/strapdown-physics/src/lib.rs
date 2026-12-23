@@ -11,12 +11,14 @@
 //! ```
 //! use strapdown::uom::si::f64::{Angle, Length};
 //! use strapdown::uom::si::{angle, length};
-//! use strapdown::{Geodetic, Micros, Motion, mechanize};
+//! use strapdown::{Geodetic, LatitudeLongitude, Micros, Motion, mechanize};
 //! use strapdown_physics::{PrescribedMotion, Weave};
 //!
 //! let start = Geodetic::new(
-//!     Angle::new::<angle::degree>(45.0),
-//!     Angle::new::<angle::degree>(10.0),
+//!     LatitudeLongitude {
+//!         latitude: Angle::new::<angle::degree>(45.0),
+//!         longitude: Angle::new::<angle::degree>(10.0),
+//!     },
 //!     Length::new::<length::meter>(100.0),
 //! )?;
 //! let flight = PrescribedMotion::new(start, Weave::default());
