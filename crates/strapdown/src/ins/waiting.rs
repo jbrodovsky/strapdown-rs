@@ -3,11 +3,8 @@
 use core::mem;
 
 use super::gates::Decision;
-use crate::error::check_more_than_zero;
-use crate::gnss::is_finite;
 use crate::{
     BaroSample, FixVelocity, GnssFix, MagSample, MeasurementKind, MeasurementReport, Micros, NavError, Outcome,
-    pressure_height,
 };
 
 /// What a sensor other than the IMU measured.
@@ -23,18 +20,8 @@ impl Measurement {
     pub(super) fn check(&self) -> Result<(), NavError> {
         match self {
             Self::Gnss(fix) => fix.check(),
-            Self::Baro(sample) => {
-                pressure_height(sample.pressure)?;
-                check_more_than_zero(sample.sigma.value, "barometer sigma")
-            }
-            Self::Mag(sample) => {
-                if !is_finite(sample.field.si()) {
-                    return Err(NavError::NonFinite {
-                        what: "magnetometer field",
-                    });
-                }
-                check_more_than_zero(sample.sigma.value, "magnetometer sigma")
-            }
+            Self::Baro(sample) => sample.check(),
+            Self::Mag(sample) => sample.check(),
         }
     }
 

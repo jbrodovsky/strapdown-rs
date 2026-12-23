@@ -12,9 +12,9 @@
 //! ([`GnssFix`], [`PositionModel`], [`VelocityModel`], [`GroundVelocityModel`]), the measurement models of a
 //! barometer ([`BaroModel`]) and a magnetometer ([`MagModel`]), time-stamped sensor events
 //! ([`SensorEvent`]), the sources that they come from ([`SensorSource`]) and those that can be flown
-//! ([`Plant`]), the starting state ([`StartState`]), a detector of vehicles that stand still ([`Standstill`]), an
-//! inertial navigation system that runs any Gaussian filter from `estimate` on those events ([`Ins`]) and the error
-//! type ([`NavError`]).
+//! ([`Plant`]), the starting state ([`StartState`]), a detector of vehicles that stand still ([`Standstill`]), the
+//! alignment that finds the starting state of one ([`Alignment`]), an inertial navigation system that runs any
+//! Gaussian filter from `estimate` on those events ([`Ins`]) and the error type ([`NavError`]).
 //!
 //! [`estimate`], [`nalgebra`] and [`uom`] appear in the public API, so all three are re-exported: use
 //! these re-exports to get matching versions.
@@ -35,6 +35,7 @@ extern crate std;
 #[macro_use]
 pub extern crate uom;
 
+pub mod align;
 pub mod atmosphere;
 pub mod baro;
 pub mod covariance;
@@ -57,6 +58,7 @@ pub mod state;
 pub mod time;
 pub mod units;
 
+pub use align::{Alignment, AlignmentConfig, Missing, NotAligned, StatedHeading};
 pub use atmosphere::{Air, pressure_height, standard_atmosphere};
 pub use baro::BaroModel;
 pub use covariance::Covariance;
@@ -79,7 +81,7 @@ pub use quantity::{
     RotationVector, Scalar, TorqueVector, UnitOf,
 };
 pub use standstill::{Movement, Standstill};
-pub use start::{BiasSigmas, StartSigmas, StartState};
+pub use start::{BiasSigmas, StartBiases, StartSigmas, StartState};
 pub use state::{NavState, NavState15, NavState16, NavState19, mechanize};
 pub use time::Micros;
 

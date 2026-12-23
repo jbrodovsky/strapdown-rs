@@ -292,7 +292,7 @@ fn to_level_axes(start: &StartState) -> Result<Rot<Body, Body>, NavError> {
 mod tests {
     use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
     use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
-    use strapdown::{Covariance, FixVelocity, GnssFix, ImuIncrement, LatitudeLongitude, StartSigmas};
+    use strapdown::{Covariance, FixVelocity, GnssFix, ImuIncrement, LatitudeLongitude, StartBiases, StartSigmas};
     use strapdown_cli::log::{LogItem, LogWriter};
 
     use super::*;
@@ -336,6 +336,7 @@ mod tests {
             position: place.to_ecef(),
             velocity: Vec3::zeros(),
             attitude: Rot::from_raw(*place.ned_to_ecef().raw()),
+            biases: StartBiases::default(),
             sigmas,
         };
         let event = |second: u64, sample| {

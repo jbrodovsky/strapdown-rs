@@ -11,7 +11,7 @@
 //! # What it can't see
 //!
 //! **Smooth, straight flight at a constant speed looks the same as standing**, and so does a calm hover. No IMU can
-//! tell them apart. An `Alignment` also looks at the velocities of GNSS, which can.
+//! tell them apart. An [`Alignment`](crate::Alignment) also looks at the velocities of GNSS, which can.
 //!
 //! **Neither does it see a turn slower than the limit of [`gyro_mean`](Movement::gyro_mean)**, if the turn is about
 //! the vertical, since a gyroscope with a bias reads the same. In simulation, a small IMU with a bias of 1e-3 rad/s and

@@ -30,7 +30,7 @@ use strapdown::uom::si::{
 use strapdown::{
     AccelBiasWalk, BaroBiasWalk, Body, Estimator, Geodetic, GyroBiasWalk, Ins, InsConfig, InsFilter, InsNoise,
     LatitudeLongitude, MagBiasWalk, MagneticField, MeasurementKind, MeasurementReport, Micros, NavState19, Ned,
-    Outcome, RollPitchHeading, Rot, StartSigmas, StartState, Vec3, pressure_height, standard_atmosphere,
+    Outcome, RollPitchHeading, Rot, StartBiases, StartSigmas, StartState, Vec3, pressure_height, standard_atmosphere,
 };
 use strapdown_physics::{
     AirRelative, BaroErrors, BodyState, GnssErrors, ImuErrors, LocalMotion, MagErrors, PrescribedMotion,
@@ -262,6 +262,7 @@ impl<M: Trajectory> Flight<M> {
             position,
             velocity,
             attitude: Rot::from_raw(UnitQuaternion::from_scaled_axis(turn) * truth.attitude.raw()),
+            biases: StartBiases::default(),
             sigmas,
         }
     }

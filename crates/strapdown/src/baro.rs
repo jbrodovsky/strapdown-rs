@@ -88,13 +88,18 @@ impl<T: RealField + Copy> BaroModel<T> {
     /// [`NavError::Invalid`] if `height` is below -1 km or above 20 km, and if `sigma` is not more than zero.
     pub fn new(height: Length, sigma: Pressure) -> Result<Self, NavError> {
         check_more_than_zero(sigma.value, "barometer sigma")?;
-        // The pressure falls by the weight of the air on the way up. Gravity is 0.6 % less than this at 20 km.
-        let weight = standard_atmosphere(height)?.density * Acceleration::new::<acceleration::standard_gravity>(1.0);
-        let deviation: Length = sigma / weight;
+        let deviation = height_deviation(height, sigma)?;
         Ok(Self {
             noise: narrow(deviation.value * deviation.value),
         })
     }
+}
+
+/// How far a height is off if the pressure there is off by `sigma`.
+pub(crate) fn height_deviation(height: Length, sigma: Pressure) -> Result<Length, NavError> {
+    // The pressure falls by the weight of the air on the way up. Gravity is 0.6 % less than this at 20 km.
+    let weight = standard_atmosphere(height)?.density * Acceleration::new::<acceleration::standard_gravity>(1.0);
+    Ok(sigma / weight)
 }
 
 impl<T: RealField + Copy, const E: usize, const N: usize> MeasurementModel<NavState<T, E, N>> for BaroModel<T> {
