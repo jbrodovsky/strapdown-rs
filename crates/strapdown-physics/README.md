@@ -20,7 +20,9 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
   `Airframe`, which you write. Its true state is a `BodyState`, and it returns the increments of a perfect
   IMU;
 - `Environment`, with what is around that body: gravity and air (`Earth`), wind that is steady, changes with
-  the height or has gusts (`Wind`), and the magnetic field.
+  the height or has gusts (`Wind`), and the magnetic field;
+- `Simulator`, which joins `FlightDynamics` and `SensorSuite` into one vehicle that flies. It implements
+  `strapdown::Plant`: it gives sensor events and takes commands, so an autopilot can fly it.
 
 NASA has compared six flight simulators on the same simple flights. In ten of these, each 30 s long,
 `FlightDynamics` stays within 1.4 mm of the simulator that it agrees with best. [NASA.md](NASA.md) has the results,

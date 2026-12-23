@@ -2,6 +2,9 @@
 //!
 //! Every source of sensor data, whether a recording, a simulator or real hardware, produces
 //! [`SensorEvent`]s. Nothing after it needs to know which one it was.
+//!
+//! One that also takes commands is a [`Plant`]. A control loop needs that, and so can't be closed around a
+//! recording.
 
 use uom::si::f64::{Length, MagneticFluxDensity, Pressure};
 
@@ -153,11 +156,86 @@ pub trait SensorSource {
     /// Why the next event could not be produced.
     type Error;
 
-    /// The next event, or `None` if there are no more.
+    /// The next event, or `None` if there are no more. For a [`Plant`], that means no more for now: others can
+    /// come after the next [`advance`](Plant::advance).
     ///
     /// # Errors
     ///
     /// Returns [`Self::Error`] if the event could not be produced, for example because a file is
     /// damaged.
     fn next(&mut self) -> Result<Option<SensorEvent>, Self::Error>;
+}
+
+/// A source of sensor data that also takes commands: a simulator, or a real vehicle.
+///
+/// A control loop takes the events that are available, works out a command from them, gives it, and lets time pass.
+/// Then it starts again.
+///
+/// # Examples
+///
+/// A loop that flies whatever it is given, and leaves what to do to `decide`:
+///
+/// ```
+/// use strapdown::{Micros, Plant, SensorEvent};
+///
+/// fn fly<P: Plant>(
+///     plant: &mut P,
+///     mut decide: impl FnMut(&SensorEvent) -> P::Actuators,
+///     times: impl Iterator<Item = Micros>,
+/// ) -> Result<(), P::Error> {
+///     for time in times {
+///         while let Some(event) = plant.next()? {
+///             plant.command(&decide(&event))?;
+///         }
+///         plant.advance(time)?;
+///     }
+///     Ok(())
+/// }
+/// ```
+///
+/// A recording can't be flown, since nothing that is done now changes what it reports. It is a [`SensorSource`]
+/// and no plant, so this doesn't compile:
+///
+/// ```compile_fail,E0277
+/// use strapdown::{Micros, Plant, SensorEvent, SensorSource};
+///
+/// struct Recording;
+///
+/// impl SensorSource for Recording {
+///     type Error = core::convert::Infallible;
+///
+///     fn next(&mut self) -> Result<Option<SensorEvent>, Self::Error> {
+///         Ok(None)
+///     }
+/// }
+///
+/// fn fly<P: Plant>(plant: &mut P) -> Result<(), P::Error> {
+///     while let Some(_) = plant.next()? {}
+///     plant.advance(Micros(1_000))
+/// }
+///
+/// fly(&mut Recording);
+/// ```
+pub trait Plant: SensorSource {
+    /// What the actuators can be told to do.
+    type Actuators;
+
+    /// Tells the actuators what to do from the plant's present time on, until the next command.
+    ///
+    /// To allow for the time that it takes to work out a command, let that time pass first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Self::Error`](SensorSource::Error) if the command could not be given.
+    fn command(&mut self, actuators: &Self::Actuators) -> Result<(), Self::Error>;
+
+    /// Lets time pass until `until`. A simulator works out what happens until then, and a real vehicle waits.
+    ///
+    /// The events that become available on the way come from [`next`](SensorSource::next) afterwards.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Self::Error`](SensorSource::Error) if `until` is in the past, or if something goes wrong before
+    /// it. Time may have passed then, up to the moment when it did.
+    fn advance(&mut self, until: Micros) -> Result<(), Self::Error>;
 }

@@ -14,6 +14,9 @@
 //! wind from an [`Environment`]. The vehicle is an [`Airframe`]: it says how heavy it is and what acts on it.
 //! [`BodyState`] and [`AirRelative`] are the true state that comes out.
 //!
+//! A [`Simulator`] is such a vehicle with a [`SensorSuite`] on board. It is a [`Plant`](strapdown::Plant): it gives
+//! sensor events and takes commands, so an autopilot can fly it.
+//!
 //! # Examples
 //!
 //! ```
@@ -47,6 +50,7 @@ pub mod body;
 pub mod dynamics;
 pub mod environment;
 pub mod gusts;
+pub mod plant;
 pub mod sensors;
 pub mod trajectory;
 
@@ -54,6 +58,7 @@ pub use body::{AirRelative, BodyState};
 pub use dynamics::{Airframe, FlightDynamics, Loads, MassProperties};
 pub use environment::{Earth, Environment, Wind};
 pub use gusts::{GustConditions, Gusts};
+pub use plant::{Simulator, SimulatorConfig};
 pub use sensors::{
     AirspeedErrors, BaroErrors, GnssErrors, ImuErrors, MagErrors, RangeErrors, ReadingErrors, SensorErrors,
     SensorSuite, SimulatedSensors, Truth,

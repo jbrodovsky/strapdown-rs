@@ -178,6 +178,7 @@ impl SensorSuite {
     ///
     /// A sensor measures at the first call at or after each of its times, and its event has the time of the call.
     /// So call this at least as often as the fastest sensor measures.
+    /// A second call at the same time, without an increment, measures nothing.
     ///
     /// Take the events that are available after every call. There is room for 32, which is enough for those that
     /// are still on their way and those of one call, but not for those of many.

@@ -399,6 +399,24 @@ fn the_same_seed_gives_the_same_events() {
 }
 
 #[test]
+fn a_second_call_at_the_same_time_measures_nothing() {
+    let mut once = SensorSuite::new(every_sensor(), 5).unwrap();
+    let mut twice = once.clone();
+    let events = |suite: &mut SensorSuite, calls| {
+        let mut events = Vec::new();
+        for time in (0..=SECOND.0).step_by(TICK).map(Micros) {
+            suite.sample(time, &level(), increment(time)).unwrap();
+            for _ in 1..calls {
+                suite.sample(time, &level(), None).unwrap();
+            }
+            events.extend(suite.by_ref());
+        }
+        events
+    };
+    assert_eq!(events(&mut twice, 2), events(&mut once, 1));
+}
+
+#[test]
 fn adding_a_sensor_leaves_the_numbers_of_the_others_unchanged() {
     let all = fly(&every_sensor(), SECOND);
     for added in [Kind::Gnss, Kind::Baro, Kind::Mag, Kind::Airspeed, Kind::Range] {
