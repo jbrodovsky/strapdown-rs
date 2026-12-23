@@ -35,46 +35,67 @@
 //! An [`Ins`](strapdown::Ins) refuses an IMU sample that doesn't follow on from the last one. In a recording, such a
 //! hole means that something is wrong. In flight, it is a lost message or a sample that was refused. So the autopilot
 //! tells the estimator of it with an [`ImuGap`](SensorSample::ImuGap) before the next sample, and the flight goes on.
-//! The docs of the [`Ins`](strapdown::Ins#gaps-in-the-imu-data) say how it gets across, and when it has to start afresh.
+//! The docs of the [`Ins`](strapdown::Ins#gaps-in-the-imu-data) say how it gets across, and when it has to start
+//! afresh.
 //!
 //! **If you write a driver, take the interval of each sample from its stamp and the one before it**, because every hole
 //! costs the filter two predictions, even one of a microsecond.
 //!
-//! **During the hole, the vehicle isn't turned any more.** It keeps its thrust, but nobody knows what a torque would do
-//! to it by now. This needs a step with no IMU sample, so it only helps if a clock calls [`Autopilot::step`]. Where the
-//! IMU does, the actuators stay as they are until it comes back, and the numbers below don't hold.
+//! **Call [`Autopilot::step`] from a clock, also while no sample comes.** Then the vehicle isn't turned any more until
+//! the hole is over: it keeps its thrust, but nobody knows what a torque would do to it by now. If the IMU drives the
+//! loop instead, there is no step during the hole, and the actuators stay as they are. After a few lost samples, that
+//! makes no difference. After 100 ms, it can decide whether the vehicle turns over.
 //!
-//! This is how far an x500 got from the same flight without the loss, in 300 simulated flights for each row, at 250 Hz.
-//! **On a straight line**, while it climbed:
+//! This is how far an x500 with such a clock got from the same flight without the loss, in simulation at 250 Hz. **On a
+//! straight line**, while it climbed, in 300 flights for each row:
 //!
 //! | Lost on a straight line | Half of the flights | 95 % | The worst |
 //! |---|---|---|---|
-//! | One sample | below 0.013 m | below 0.019 m | 0.026 m |
-//! | Three samples in a row | below 0.013 m | below 0.028 m | 0.041 m |
-//! | Ten samples in a row, or 40 ms | below 0.08 m | below 0.30 m | 0.69 m |
-//! | 25 samples in a row, or 100 ms | below 0.27 m | below 0.61 m | 1.10 m |
+//! | One sample | below 0.013 m | below 0.018 m | 0.024 m |
+//! | Three samples in a row | below 0.011 m | below 0.025 m | 0.036 m |
+//! | Ten samples in a row, or 40 ms | below 0.04 m | below 0.11 m | 0.25 m |
+//! | 25 samples in a row, or 100 ms | below 0.18 m | below 0.46 m | 0.90 m |
+//! | 75 samples in a row, or 300 ms | below 0.35 m | below 0.69 m | 1.2 m |
 //!
 //! With every second sample lost for a minute, the vehicle stayed as close to its leg as without a loss.
 //!
 //! **Just after a corner of 90 degrees**, the motion changes fastest, and a hole does more harm. It began 20 or 60 ms
-//! after the corner, and each row has the worse of the two:
+//! after the corner, and each number is that of the worse of the two. A vehicle that was more than 50 m off within 10 s
+//! counts as lost for good:
 //!
 //! | Lost just after a corner | Half of the flights | The worst | Turned over | Lost for good |
 //! |---|---|---|---|---|
-//! | 12 ms | below 0.08 m | 0.78 m | none of 300 | none |
-//! | 40 ms | below 0.40 m | 1.3 m | none of 300 | none |
-//! | 60 ms | below 0.85 m | 6.7 m | none of 1000 | none |
-//! | 80 ms | below 2.4 m | 230 m | 27 of 1000 | 2 |
-//! | 100 ms | below 6.6 m | 470 m | 964 of 1000 | 18 |
+//! | 12 ms | below 0.10 m | 0.69 m | none of 300 | none |
+//! | 40 ms | below 0.29 m | 1.1 m | none of 300 | none |
+//! | 60 ms | below 0.43 m | 1.5 m | none of 1000 | none |
+//! | 80 ms | below 0.56 m | 1.8 m | none of 1000 | none |
+//! | 100 ms | below 0.69 m | 2.6 m | none of 1000 | none |
+//! | 140 ms | below 0.92 m | 7.8 m | none of 300 | none |
+//! | 200 ms | below 1.5 m | 130 m | 1 of 300 | 1 |
 //!
-//! **So this is good for messages that get lost, even for many of them. It is no help if the IMU stops:** the actuators
-//! stay as they are during the hole, so the vehicle goes on turning. After 80 ms an x500 can turn over. It mostly
-//! catches itself after that, but it needs the height for it. On a straight line, 300 ms lost more than half of the flights
-//! for good.
+//! **Without a clock**, the same holes did this:
 //!
-//! A failsafe has to watch for that, and **just after a corner it has about 60 ms**. A healthy status isn't enough:
-//! where the IMU drives the loop, there is no step while nothing comes. So the failsafe needs a clock of its own. The
-//! next step bridges the hole, and [`Status::without_imu_data`] says how long it was.
+//! | Lost without a clock | Half of the flights | The worst | Turned over | Lost for good |
+//! |---|---|---|---|---|
+//! | 40 ms after a corner | below 0.37 m | 1.2 m | none of 300 | none |
+//! | 60 ms after a corner | below 0.78 m | 2.6 m | none of 1000 | none |
+//! | 80 ms after a corner | below 3.5 m | 7.6 m | none of 1000 | none |
+//! | 100 ms after a corner | below 7.8 m | 360 m | all of 1000 | 7 |
+//! | 140 ms after a corner | below 370 m | 690 m | all of 300 | 218 |
+//! | 300 ms on a straight line | below 280 m | 730 m | 168 of 300 | 160 |
+//!
+//! An aircraft is steady by itself, and turns more slowly. Up to 100 ms, a clock made little difference to an
+//! Aerosonde: it was 3 m off at most. After 300 ms it was 12 m off at most with a clock, and 19 m without. A second
+//! without data turned all of 100 over without a clock, and none with one.
+//!
+//! **So this is good for messages that get lost, even for many of them. It is no help if the IMU stops:** without a
+//! torque, a vehicle still goes on turning as fast as it did. A failsafe has to watch for that. **Just after a corner,
+//! it has about 140 ms with a clock, and 80 ms without one.** When the IMU never came back, the first x500 turned over
+//! 0.33 s after its last sample with a clock, and 0.16 s without one.
+//!
+//! The clock is also what tells the failsafe. While nothing comes, [`Status::state`] says since when there has been no
+//! state. Where the IMU drives the loop, there is no step in that time, and so no status. The first step after the hole
+//! bridges it, and [`Status::without_imu_data`] says how long it was.
 //!
 //! # When the airspeed sensor fails
 //!
@@ -407,8 +428,11 @@ where
 
     /// Goes through all parts once, as the [module](self) says, and gives what the actuators should do from `now` on.
     ///
-    /// Call it once per IMU sample, with all `events` that have become available since the last call, the oldest
-    /// first. `report` gets what [`Estimator::handle`] reports of the measurements.
+    /// Call it once per IMU sample, and just as often while no sample comes. A clock that does this should tick just
+    /// after the samples are due, because a sample that comes too late for its step counts as missing in that one.
+    ///
+    /// Give it all `events` that have become available since the last call, the oldest first. `report` gets what
+    /// [`Estimator::handle`] reports of the measurements.
     ///
     /// **`now` must be on the clock that stamps the IMU samples, and no earlier than the end of the newest one.**
     /// Samples that end after `now` are refused, since their stamp must be wrong. Nor may the newest sample be older

@@ -233,7 +233,7 @@ autopilot.follow(leg, speed)?;            // or autopilot.command(command), whic
 let output = autopilot.step(now, &events, &mut |report| { /* one measurement */ });
 ```
 
-`step` is an ordinary synchronous function: no threads, `async`, allocation, clock or I/O. It runs once per IMU sample, always in this order:
+`step` is an ordinary synchronous function: no threads, `async`, allocation, clock or I/O. It runs once per IMU sample, and a clock goes on calling it while no sample comes. Its order is always this:
 
 1. Handle sensor events, oldest first. A lost IMU sample goes to the estimator as a gap, and the estimator bridges it.
 2. Follow the path and produce the vehicle's command, unless one was given.
@@ -296,7 +296,7 @@ A real Aerosonde has no landing gear: it launches from a mount on a car roof and
 | Attitude lost, or a part keeps failing for 100 ms | Motors off | Motor off, control surfaces centred |
 | Navigation unhealthy at arming | Refuse to arm, or give up before the take-off | Refuse to arm, or give up before the launch |
 
-The actions and both thresholds are **my call**. While the path, or the vehicle in `attitude_and_thrust`, has been failing for less than 100 ms, the last wanted attitude and thrust are held. The last good actuator settings are held only while the attitude controller or the allocation fails. While there is no present state, the last thrust goes on without a torque. That is much better than the last settings: with 100 ms of IMU data lost at the worst moment after a corner, 5 of 300 simulated x500s turned over, and with the last settings all of 100 did.
+The actions and both thresholds are **my call**. While the path, or the vehicle in `attitude_and_thrust`, has been failing for less than 100 ms, the last wanted attitude and thrust are held. The last good actuator settings are held only while the attitude controller or the allocation fails. While there is no present state, the last thrust goes on without a torque. That is much better than the last settings: with 100 ms of IMU data lost just after a corner, none of 1,000 simulated x500s turned over, and with the last settings all of them did. But only a clock can tell the autopilot that no sample came. **So a program must call the step from a clock, and not only when a sample comes.** Without one, a failsafe that waits for 100 ms comes too late.
 
 - **Return** climbs to a set height and flies the mission's legs backwards to the start. Both vehicles then land. This needs nothing from Linux, and it avoids the geofences because those legs were checked before upload **(my call)**.
 - **Geofences** are polygons, either keep-in or keep-out.

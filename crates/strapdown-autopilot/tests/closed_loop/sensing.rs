@@ -196,7 +196,6 @@ where
     K: InsFilter<f64, EXTRA_STATES, STATES>,
 {
     let covariance = start.covariance().unwrap();
-
     Ins::new(filter(start.mean(), &covariance), start.time, ins_config()).unwrap()
 }
 

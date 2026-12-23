@@ -221,7 +221,8 @@ where
     /// Decides what to do, does it, and gives what the actuators should do from `now` on.
     ///
     /// The rules for `now`, `events` and `report` are those of [`Autopilot::step`](crate::Autopilot::step): call it
-    /// once per IMU sample, with all events that have become available since the last call.
+    /// once per IMU sample, and just as often while none comes, with all events that have become available since the
+    /// last call.
     pub fn step(
         &mut self,
         now: Micros,
