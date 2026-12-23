@@ -410,7 +410,7 @@ Each stage ends with something usable.
 3. **Missions.** Ground contact and the launcher, take-off, loiter and landing for both vehicles, then failsafes, planning and messages. *Done when* the demo mission passes every check. **This is v2.0.**
 4. **Real board, after 2.0.** The Copper trial, then timing, drivers and hardware in the loop.
 
-v2 is built at the repository root on a base branch named `v2`. Every feature is merged there first, and the whole branch goes into `main` as one bulk change. v1's code is removed at the start of that branch, so the comparison with v1's mechanization fetches v1 from a fixed commit on `main`. The comparison feeds both the same IMU increments directly, not through v1's table reader, so it doesn't depend on how v1's rows are stamped ([#426](https://github.com/jbrodovsky/strapdown-rs/issues/426)).
+v2 is built at the repository root on a base branch named `v2`. Every feature is merged there first, and the whole branch goes into `main` as one bulk change. v1's code moves to `attic/` at the start of that branch, where nothing builds or publishes it. The comparison with v1's mechanization fetches v1 from a fixed commit on `main`. The comparison feeds both the same IMU increments directly, not through v1's table reader, so it doesn't depend on how v1's rows are stamped ([#426](https://github.com/jbrodovsky/strapdown-rs/issues/426)).
 
 ### What happens to v1's code
 
@@ -419,7 +419,7 @@ v2 is built at the repository root on a base branch named `v2`. Every feature is
 | Move to `estimate` | Gating, NEES/NIS statistics, general health checks, the shared-covariance particle filter |
 | Port into v2 | Earth model, calibration, alignment, stationary detection, lever-arm maths, the baseline test that fails on unrecorded gains as well as losses |
 | Rewrite | Mechanization, measurement models, events, errors, command-line tool |
-| Leave behind with v1 (on `main` until the bulk merge, then on `release/1.x`) | GNSS fault scenarios, HDF5 and NetCDF output, `conf/`, the book, `analysis/`, `geonav` until map aiding returns |
+| Leave behind with v1 (in `attic/`, and on `main` until the bulk merge, then on `release/1.x`) | GNSS fault scenarios, HDF5 and NetCDF output, `conf/`, the book, `analysis/`, `geonav` until map aiding returns |
 
 ### Needed from the other crates
 
@@ -440,7 +440,7 @@ This is separate work, done in each crate's own repository through its own issue
 
 - "v2.0" is the project milestone. The crates start at **0.1** under the new name `strapdown`, which is free on crates.io **(my call)**. They expose three pre-1.0 crates in their API, so a 2.0.0 would promise more stability than they have.
 - v2 stays on the `v2` branch until the JOSS review closes, because the review looks at `main`. Then: tag v1.0.0, publish v1, cut `release/1.x`, merge `v2` into `main` in bulk, and rename the repository last.
-- Licence: MIT OR Apache-2.0, matching the sibling crates. The only outside human contribution in the history is a one-line URL change to `core/Cargo.toml`, which v2 doesn't carry over.
+- Licence: MIT OR Apache-2.0, matching the sibling crates. The only outside human contribution in the history is a one-line URL change to `core/Cargo.toml`, which v2 doesn't carry over. `attic/` still has it and stays under v1's MIT licence.
 - PX4 and Lapwing code may be adapted with attribution. ArduPilot, Paparazzi, KF-GINS and the fixed-wing textbook's code are GPL and are used for comparison only.
 
 ## Risks
