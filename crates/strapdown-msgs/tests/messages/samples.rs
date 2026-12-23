@@ -1,9 +1,9 @@
 //! Messages of every kind, with everything that can be in them.
 
 use strapdown_msgs::message::{
-    Armed, CommanderStatus, Disarmed, Doubt, Doubted, Doubts, Failure, Failures, Fault, HiddenMovement, Manoeuvre,
-    Missing, MissionAnswer, MissionItem, MissionRefusal, Mode, NotReady, NumberedItem, Obstacle, Refusal, Request,
-    RequestAnswer, SensorProblem, Solution, Stage, Status,
+    Armed, CommanderStatus, Disarmed, Doubt, Doubted, Doubts, Failsafe, Failure, Failures, Fault, HiddenMovement,
+    Manoeuvre, Missing, MissionAnswer, MissionItem, MissionRefusal, Mode, NotReady, NumberedItem, Obstacle, Refusal,
+    Request, RequestAnswer, SensorProblem, Solution, Stage, Status,
 };
 use strapdown_msgs::{FromVehicle, Message, ToVehicle};
 
@@ -17,7 +17,7 @@ pub(crate) const USUAL: [(&str, Message); 7] = [
     ("Mission item", item(waypoint(800.0))),
     ("Answer to a request", answer(Request::Hold, Ok(()))),
     ("Answer to a mission", mission_answer(Ok(()))),
-    ("Status", armed(FLYING)),
+    ("Status", armed(&FLYING)),
     ("Solution", solution(HOUR_US, 1.0)),
 ];
 
@@ -34,7 +34,7 @@ pub(crate) const LONGEST: [(&str, Message); 7] = [
         "Answer to a mission",
         mission_answer(Err(MissionRefusal::NotNow(Refusal::NotReady(LONGEST_NOT_READY)))),
     ),
-    ("Status", armed(LONGEST_ARMED)),
+    ("Status", armed(&LONGEST_ARMED)),
     ("Solution", solution(u64::MAX, f32::MAX)),
 ];
 
@@ -45,6 +45,7 @@ const FLYING: Armed = Armed {
         manoeuvre: Manoeuvre::Line,
     },
     held: None,
+    failsafe: None,
     is_on_the_ground: false,
     is_committed: false,
     doubts: same_doubts(None),
@@ -55,6 +56,7 @@ const FLYING: Armed = Armed {
 const LONGEST_ARMED: Armed = Armed {
     stage: LONGEST_STAGE,
     held: Some(LONGEST_STAGE),
+    failsafe: Some(Failsafe::CannotFollow(LONGEST_FAILURE)),
     is_on_the_ground: true,
     is_committed: false,
     doubts: LONGEST_DOUBTS,
@@ -113,17 +115,23 @@ const fn mission_answer(result: Result<(), MissionRefusal>) -> Message {
     Message::FromVehicle(FromVehicle::MissionAnswer(MissionAnswer { mission, result }))
 }
 
-const fn status(commander: CommanderStatus) -> Message {
-    let time_us = HOUR_US;
-    Message::FromVehicle(FromVehicle::Status(Status { time_us, commander }))
+const fn status(commander: &CommanderStatus) -> Message {
+    Message::FromVehicle(FromVehicle::Status(Status {
+        time_us: HOUR_US,
+        commander: *commander,
+    }))
 }
 
-const fn armed(armed: Armed) -> Message {
-    status(CommanderStatus::Armed(armed))
+const fn armed(armed: &Armed) -> Message {
+    status(&CommanderStatus::Armed(*armed))
 }
 
 const fn disarmed(ready: Result<(), NotReady>, gave_up: Option<Doubts>) -> Message {
-    status(CommanderStatus::Disarmed(Disarmed { ready, gave_up }))
+    status(&CommanderStatus::Disarmed(Disarmed {
+        ready,
+        gave_up,
+        failed: None,
+    }))
 }
 
 const fn solution(time_us: u64, number: f32) -> Message {
@@ -202,6 +210,14 @@ const FAULTS: [Fault; 7] = [
     Fault::AirspeedNotBelieved,
 ];
 
+const FAILSAFES: [Failsafe; 5] = [
+    Failsafe::PartFails(LONGEST_FAILURE),
+    Failsafe::NavigationLost,
+    Failsafe::CannotFollow(LONGEST_FAILURE),
+    Failsafe::LosesHeight,
+    Failsafe::OutsideFence { fence: 8 },
+];
+
 const DOUBTS: [Doubt; 4] = [
     Doubt::Stopped { since_us: HOUR_US },
     Doubt::Rejected,
@@ -265,6 +281,24 @@ const fn not_ready(obstacle: Obstacle) -> NotReady {
     NotReady([Some(obstacle), None, None, None, Some(Obstacle::NoMission)])
 }
 
+/// What a vehicle says when something goes wrong.
+fn failsafes() -> Vec<Message> {
+    let mut all = FAILSAFES
+        .map(|failsafe| {
+            armed(&Armed {
+                failsafe: Some(failsafe),
+                ..FLYING
+            })
+        })
+        .to_vec();
+    all.push(status(&CommanderStatus::Disarmed(Disarmed {
+        ready: Err(not_ready(Obstacle::CrossesFence { item: 3, fence: 2 })),
+        gave_up: None,
+        failed: Some(LONGEST_FAILURE),
+    })));
+    all
+}
+
 /// Every kind of message, with every variant of everything that can be in it.
 pub(crate) fn all() -> Vec<Message> {
     let mut refusals = vec![
@@ -274,6 +308,7 @@ pub(crate) fn all() -> Vec<Message> {
         Refusal::InTheAir,
         Refusal::Committed,
         Refusal::NothingHeld,
+        Refusal::OutsideFence,
     ];
     refusals.extend(MODES.map(Refusal::Already));
     refusals.extend(FAULTS.map(Refusal::Fault));
@@ -311,7 +346,7 @@ pub(crate) fn all() -> Vec<Message> {
             })),
             None,
         ));
-        all.push(armed(Armed {
+        all.push(armed(&Armed {
             stage,
             refused_leg: failure,
             ..FLYING
@@ -321,18 +356,19 @@ pub(crate) fn all() -> Vec<Message> {
         let since_us = 1_234_567;
         let doubts = same_doubts(Some(Doubted { since_us, doubt }));
         all.push(disarmed(Ok(()), Some(doubts)));
-        all.push(armed(Armed { doubts, ..FLYING }));
+        all.push(armed(&Armed { doubts, ..FLYING }));
     }
+    all.extend(failsafes());
     // One at a time, here and below, so that no two of the fields can change places.
-    all.push(armed(Armed {
+    all.push(armed(&Armed {
         is_on_the_ground: true,
         ..FLYING
     }));
-    all.push(armed(Armed {
+    all.push(armed(&Armed {
         is_committed: true,
         ..FLYING
     }));
-    all.push(armed(Armed {
+    all.push(armed(&Armed {
         held: Some(LONGEST_STAGE),
         ..FLYING
     }));
@@ -347,7 +383,7 @@ pub(crate) fn all() -> Vec<Message> {
             allocation: only(5),
             airspeed: only(6),
         };
-        all.push(armed(Armed { failures, ..FLYING }));
+        all.push(armed(&Armed { failures, ..FLYING }));
         let doubted = Doubted {
             since_us: 5,
             doubt: Doubt::Rejected,
@@ -360,7 +396,7 @@ pub(crate) fn all() -> Vec<Message> {
             tilt: only(3),
             heading: only(4),
         };
-        all.push(armed(Armed { doubts, ..FLYING }));
+        all.push(armed(&Armed { doubts, ..FLYING }));
     }
     all
 }

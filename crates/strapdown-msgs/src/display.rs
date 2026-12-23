@@ -5,7 +5,7 @@ use core::fmt;
 use strapdown::NavQuantity;
 use strapdown_autopilot as autopilot;
 
-use crate::message::{Doubts, Fault, Missing, MissionRefusal, Mode, NotReady, Obstacle, Refusal};
+use crate::message::{Doubts, Failsafe, Fault, Missing, MissionRefusal, Mode, NotReady, Obstacle, Refusal};
 
 /// Writes each of `items`, with "; " in between.
 fn write_list(f: &mut fmt::Formatter<'_>, items: impl Iterator<Item: fmt::Display>) -> fmt::Result {
@@ -27,6 +27,7 @@ impl fmt::Display for Refusal {
             Self::InTheAir => autopilot::Refusal::InTheAir,
             Self::Committed => autopilot::Refusal::Committed,
             Self::NothingHeld => autopilot::Refusal::NothingHeld,
+            Self::OutsideFence => autopilot::Refusal::OutsideFence,
             Self::Already(mode) => autopilot::Refusal::Already(mode.into()),
         };
         write!(f, "{original}")
@@ -79,6 +80,25 @@ impl fmt::Display for Obstacle {
                     "{way_back}item {} of the mission can't be flown: {fault}",
                     stage.item
                 )
+            }
+            Self::CrossesFence { item, fence } => {
+                let (item, fence) = (usize::from(*item), usize::from(*fence));
+                write!(f, "{}", autopilot::Obstacle::CrossesFence { item, fence })
+            }
+        }
+    }
+}
+
+impl fmt::Display for Failsafe {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::PartFails(failure) => write!(f, "a part of the autopilot fails: {}", failure.fault),
+            Self::NavigationLost => write!(f, "the navigation is lost"),
+            Self::CannotFollow(failure) => write!(f, "the vehicle can't follow its path: {}", failure.fault),
+            Self::LosesHeight => write!(f, "{}", autopilot::Failsafe::LosesHeight),
+            Self::OutsideFence { fence } => {
+                let fence = usize::from(*fence);
+                write!(f, "{}", autopilot::Failsafe::OutsideFence { fence })
             }
         }
     }

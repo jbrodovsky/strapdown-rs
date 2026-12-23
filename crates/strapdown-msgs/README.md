@@ -24,7 +24,7 @@ before there is a board.
 |---|---|
 | Answer to a request | `Ok`, or the reason with its numbers |
 | Answer to a mission | `Ok`, or the item that is wrong |
-| Status | Mode, item, what is doubted and since when, what keeps it from arming, what fails |
+| Status | Mode, item, what is doubted and since when, what keeps it from arming, what fails, and what it does about that |
 | Solution | Position, velocity, attitude, and how uncertain each is |
 
 - **There is no request to take off.** Arming starts the mission.
@@ -66,7 +66,7 @@ proposals: this crate sends nothing by itself.
 | Mission item | 42 | 42 | now and then | |
 | Answer to a request | 12 | 108 | now and then | |
 | Answer to a mission | 16 | 113 | now and then | |
-| Status | 35 | 231 | 2 times a second | 1.2 % |
+| Status | 36 | 244 | 2 times a second | 1.2 % |
 | Solution | 95 | 100 | 5 times a second | 8.2 % |
 
 A frame has at most 256 bytes. The longest mission has 32 items, which take a quarter of a second.
