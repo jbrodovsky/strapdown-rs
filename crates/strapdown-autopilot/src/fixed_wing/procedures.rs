@@ -1,8 +1,8 @@
 //! The numbers that decide how a fixed-wing flies its manoeuvres. [`aerosonde::procedures`](crate::aerosonde::procedures)
 //! has those of an aircraft, with the reasons.
 
-use strapdown::uom::si::angle;
 use strapdown::uom::si::f64::{Angle, Length, Time, Velocity};
+use strapdown::uom::si::{angle, length};
 
 use super::FixedWing;
 use crate::ControlFault;
@@ -80,6 +80,16 @@ impl LandingProcedure {
 }
 
 impl FixedWingProcedures {
+    /// How far a landing takes the aircraft from its place, in any wind. The ground has to be level within this distance,
+    /// and nothing may stand there.
+    ///
+    /// It is the far side of the circle that leads onto the slope.
+    pub fn landing_area(&self) -> Length {
+        let slope = self.landing.slope_length + self.landing.float;
+        let to_the_center = libm::hypot(slope.value, self.circle_radius.value);
+        Length::new::<length::meter>(to_the_center) + self.circle_radius
+    }
+
     /// Refuses numbers with which `aircraft` can't fly at all. Whether it has the room for a manoeuvre depends on how
     /// high up that is, so this is checked before each flight.
     pub(super) fn check(&self, aircraft: &FixedWing) -> Result<(), ControlFault> {

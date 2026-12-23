@@ -32,6 +32,9 @@ mcap = { version = "0.26", default-features = false }
 nalgebra = { version = "0.35", default-features = false, features = ["libm-force"] }
 # Guidance, which is part of the autopilot's public API. `std` would leave out microcontrollers.
 orientate = { version = "=0.4.1", default-features = false }
+# The search for a route. The version is exact because another one could choose another of two routes that cost the same.
+# It turns on the `std` feature of `num-traits` in `strapdown-cli`.
+pathfinding = "=4.17.0"
 # The random numbers of the simulated sensors. ChaCha gives the same stream on every platform and
 # in every version. The normal draws made from it come from `rand_distr`, and may differ if a crate
 # in the build turns on the `std` feature of `num-traits`.

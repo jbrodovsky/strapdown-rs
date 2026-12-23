@@ -23,6 +23,7 @@ csv.workspace = true
 jiff.workspace = true
 libm.workspace = true
 mcap.workspace = true
+pathfinding.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 strapdown.workspace = true
@@ -31,6 +32,10 @@ strapdown-physics.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 world_magnetic_model.workspace = true
+
+[dev-dependencies]
+rand_chacha.workspace = true
+rand_core.workspace = true
 
 [lints]
 workspace = true

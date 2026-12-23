@@ -1,9 +1,9 @@
 # strapdown-cli
 
 The command-line tool of [strapdown](https://github.com/jbrodovsky/strapdown-rs/tree/v2), in
-development. The binary is `strapdown`. It has three commands: `import` turns a recording into a log,
-`replay` runs a log through any number of estimators, and `fly` flies a multirotor or a fixed-wing
-aircraft in a simulator.
+development. The binary is `strapdown`. It has four commands: `import` turns a recording into a log,
+`replay` runs a log through any number of estimators, `fly` flies a multirotor or a fixed-wing
+aircraft in a simulator, and `plan` finds a route for one of them around forbidden areas and hills.
 
 ## Importing a recording
 
@@ -412,9 +412,9 @@ They appear when the flight has come to its end, as those of a replay do. A flig
 as they were, and **its log is kept as `failed-flight.mcap`**. That happens if the vehicle doesn't get to the end of
 its legs in 30 s more than twice the time that these should take, or if the simulation fails.
 
-**The same config gives the same files, bit for bit.** A replay of `flight.mcap` with the estimator of the flight
-gives the same solutions and reports, also bit for bit. So other estimators can be compared on the flight, with this
-config for `replay`:
+**The same config gives the same files, bit for bit, on the same machine.** On another platform, the last bits may
+differ. A replay of `flight.mcap` with the estimator of the flight gives the same solutions and reports, also bit for
+bit. So other estimators can be compared on the flight, with this config for `replay`:
 
 ```toml
 [source]
@@ -436,6 +436,58 @@ Give the replay a folder of its own: in that of the flight, its `track.svg` woul
 A flight can also be made in code, with `strapdown_cli::config::FlightConfig` and `strapdown_cli::fly`. To fly with a
 part of one's own, put an autopilot together from the parts of
 [`strapdown-autopilot`](../strapdown-autopilot/) instead.
+
+## Planning a mission
+
+```bash
+cargo run --release -p strapdown-cli -- plan examples/route.toml -o target/mission.toml
+```
+
+This plans a flight to a goal and back: take off, fly around forbidden areas and hills, loiter at the goal, return the
+same way and land. The route file names the vehicle, the goal, the wind to expect, the hills and the fences. If there is
+no way, the error says what is in it. The [example](../../examples/route.toml) explains each key.
+
+The mission file has the items of the mission and the fences, in metres from the start:
+
+```toml
+[[item]]
+kind = "take-off"
+height_m = 60
+
+[[item]]
+kind = "waypoint"
+north_m = 800
+east_m = 300
+height_m = 100
+
+[[item]]
+kind = "loiter"
+seconds = 60
+radius_m = 200      # a fixed-wing circles, and a multirotor hovers
+
+[[item]]
+kind = "return"
+
+[[item]]
+kind = "land"
+
+[[fence]]
+kind = "keep-in"    # or "keep-out"
+corners_m = [[-1500, -1500], [2500, -1500], [2500, 1500], [-1500, 1500]]
+```
+
+`strapdown fly` can't read it yet. In code, `strapdown_cli::plan::plan_mission` does the same, and `plan_route` finds
+only the way from one place to another.
+
+One rule says whether a leg can be flown: it stays far enough from every fence and from the ground, it isn't too steep,
+and it is long enough for the vehicle to settle on it. All of that comes from what the vehicle's autopilot says that it
+can do. A vehicle turns only when it has passed a corner and then swings out, further with the wind from behind, so the
+distance from the fences is two radii of its turn, 1.5 s of flight and the clearance that is asked for.
+
+A fixed-wing also needs room for its circle round the goal, and level ground around the start. Its landing begins on a
+circle and goes against the wind, whichever way that blows, so nothing may be within 770 m of the start, plus the room to
+turn. The way back follows the same route, but higher: if a vehicle is told to return, it first climbs where it is. The
+plan doesn't leave a fixed-wing room to circle there.
 
 ## Logs
 

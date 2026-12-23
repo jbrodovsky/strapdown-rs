@@ -19,6 +19,8 @@
 //! The command can come from a [`PathFollower`]. It follows a line or an orbit with any [`CourseLaw`], and the
 //! [`path`] module says which there are.
 //!
+//! A [`Geofence`] says where a vehicle may be, and how far a straight leg stays from the border of that area.
+//!
 //! All of them work on a [`FlightState`], which comes from a `strapdown` navigation solution. A part that fails
 //! returns a [`ControlFault`], and the autopilot's [`Status`] says which one that is, and since when.
 //!
@@ -58,6 +60,7 @@ pub mod doubts;
 pub mod fault;
 pub mod fixed_wing;
 mod flight;
+pub mod geofence;
 pub mod manoeuvre;
 pub mod mission;
 pub mod mode;
@@ -81,6 +84,7 @@ pub use fixed_wing::{
     FixedWingProcedures, FixedWingProperties, FixedWingResponse, LandingProcedure, LevelFlight,
 };
 pub use flight::Armed;
+pub use geofence::{Geofence, GeofenceError, MOST_CORNERS, Place};
 pub use manoeuvre::{Instruction, Manoeuvre, Manoeuvres, Progress, Situation};
 pub use mission::{MOST_ITEMS, Mission, MissionError, MissionItem};
 pub use mode::{Mode, Refusal, Request};

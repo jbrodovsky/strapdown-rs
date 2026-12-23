@@ -33,6 +33,9 @@ pub(super) trait SimulatedVehicle {
 
     fn airframe() -> Result<Self::Airframe, NavError>;
 
+    /// How it flies missions.
+    fn mission_style() -> MissionStyle;
+
     fn control() -> Result<Self::Control, ControlFault>;
 
     /// The attitude controller of this `kind`, with gains for this vehicle.
@@ -74,6 +77,17 @@ pub(super) trait SimulatedVehicle {
     fn for_log(actuators: &Actuators<Self>) -> ActuatorSettings;
 }
 
+/// What a mission has to leave room for, beside the way itself.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct MissionStyle {
+    /// The speed of a mission.
+    pub(crate) speed: Velocity,
+    /// How far a landing takes the vehicle from its place. The ground has to be level there.
+    pub(crate) landing_area: Length,
+    /// Whether it circles round a place to stay there.
+    pub(crate) circles: bool,
+}
+
 /// What the autopilot sets the actuators of `V` to.
 pub(super) type Actuators<V> = <<V as SimulatedVehicle>::Control as Vehicle>::Actuators;
 
@@ -100,6 +114,14 @@ impl SimulatedVehicle for X500 {
 
     fn airframe() -> Result<physics::Multirotor, NavError> {
         physics::Multirotor::x500()
+    }
+
+    fn mission_style() -> MissionStyle {
+        MissionStyle {
+            speed: x500::manoeuvres().line_speed,
+            landing_area: Length::default(),
+            circles: false,
+        }
     }
 
     fn control() -> Result<Multirotor, ControlFault> {
@@ -172,6 +194,15 @@ impl SimulatedVehicle for Aerosonde {
 
     fn airframe() -> Result<physics::Aerosonde, NavError> {
         physics::Aerosonde::new()
+    }
+
+    fn mission_style() -> MissionStyle {
+        let procedures = aerosonde::procedures();
+        MissionStyle {
+            speed: procedures.airspeed,
+            landing_area: procedures.landing_area(),
+            circles: true,
+        }
     }
 
     fn control() -> Result<FixedWing, ControlFault> {
