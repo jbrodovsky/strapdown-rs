@@ -819,6 +819,8 @@ fn consistency(field: &Field, contender: usize, outcome: &Outcome) -> String {
 
 #[cfg(test)]
 mod tests {
+    use strapdown::uom::si::f64::Length;
+    use strapdown::uom::si::length;
     use strapdown_cli::score::ErrorSummary;
 
     use super::*;
@@ -861,8 +863,9 @@ mod tests {
 
     /// A score with this median error. Its RMS, 95th percentile and largest error are 4.31, 7.8 and 9 times that.
     fn scored(median: f64, nis: f64) -> Outcome {
+        let errors = [1.0, 1.0, 1.0, 3.0, 9.0].map(|error| Length::new::<length::meter>(error * median));
         Ok(Score {
-            errors: ErrorSummary::new([1.0, 1.0, 1.0, 3.0, 9.0].map(|error| error * median).to_vec()),
+            errors: ErrorSummary::new(errors.to_vec()).into(),
             nis_per_degree: nis,
             solutions: 1000,
             not_valid: 125,

@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use strapdown::nalgebra::{UnitQuaternion, Vector3};
+use strapdown::uom::si::length;
 use strapdown::{
     Body, Estimator, Geodetic, MeasurementReport, Micros, NavError, NavSolution, Rot, SensorEvent, SensorSample,
     SensorSource, StartState, Vec3,
@@ -112,11 +113,38 @@ pub(crate) fn in_parallel<Job: Sync, Done: Send>(
     done.into_iter().map(|(_, result)| result).collect()
 }
 
+/// An [`ErrorSummary`] as plain numbers. The distances are in metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ErrorsInMetres {
+    /// How many distances there are.
+    pub count: usize,
+    /// The root of their mean square.
+    pub rms: f64,
+    /// The one in the middle, or the mean of the two there.
+    pub median: f64,
+    /// The 95th percentile, on a straight line between the two distances around it.
+    pub p95: f64,
+    /// The largest.
+    pub max: f64,
+}
+
+impl From<ErrorSummary> for ErrorsInMetres {
+    fn from(errors: ErrorSummary) -> Self {
+        Self {
+            count: errors.count,
+            rms: errors.rms.get::<length::meter>(),
+            median: errors.median.get::<length::meter>(),
+            p95: errors.p95.get::<length::meter>(),
+            max: errors.max.get::<length::meter>(),
+        }
+    }
+}
+
 /// How a contender did on one recording, without the first [`SETTLING`] of each run.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Score {
     /// The horizontal errors at the fixes that were withheld.
-    pub errors: ErrorSummary,
+    pub errors: ErrorsInMetres,
     /// The normalised innovation squared per degree of freedom of the positions that it was given, by
     /// its own account, or NaN if it gave none.
     pub nis_per_degree: f64,
@@ -152,7 +180,7 @@ pub fn score(contender: &Contender, tuning: &Tuning, log: &Path, withhold: Withh
     let scored = scored.map_err(|error| with_causes(&error))?;
     let Validity { solutions, not_valid } = validity.get();
     Ok(Score {
-        errors: scored.errors,
+        errors: scored.errors.into(),
         nis_per_degree: scored.position_nis_per_degree_of_freedom,
         solutions,
         not_valid,

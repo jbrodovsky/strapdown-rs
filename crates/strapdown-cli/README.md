@@ -252,7 +252,8 @@ fn main() -> Result<(), ReplayError> {
     let score = score_estimator("jumper", log, withhold, Micros(0), Vec3::zeros(), |start| {
         Ok(Box::new(Jumper::new(start)))
     })?;
-    println!("{:.1} m RMS over {} fixes", score.errors.rms, score.errors.count);
+    let rms = score.errors.rms.get::<length::meter>();
+    println!("{rms:.1} m RMS over {} fixes", score.errors.count);
     Ok(())
 }
 ```

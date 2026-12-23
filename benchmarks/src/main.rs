@@ -257,6 +257,8 @@ fn row(score: &Score) -> String {
 
 #[cfg(test)]
 mod tests {
+    use strapdown::uom::si::f64::Length;
+    use strapdown::uom::si::length;
     use strapdown_cli::score::ErrorSummary;
 
     use super::*;
@@ -275,9 +277,12 @@ mod tests {
         assert_eq!(page(&["--score", "--page", "mine.md"]), Some(PathBuf::from("mine.md")));
     }
 
-    fn score_of(errors: Vec<f64>, solutions: usize) -> Score {
+    fn score_of(errors_in_metres: &[f64], solutions: usize) -> Score {
+        let errors = errors_in_metres
+            .iter()
+            .map(|error| Length::new::<length::meter>(*error));
         Score {
-            errors: ErrorSummary::new(errors),
+            errors: ErrorSummary::new(errors.collect()).into(),
             nis_per_degree: 1.0,
             solutions,
             not_valid: solutions / 4,
@@ -286,7 +291,7 @@ mod tests {
 
     #[test]
     fn a_row_has_the_errors_and_how_often_the_filter_said_not_to_use_it() {
-        let row = row(&score_of(vec![1.0, 2.0, 3.0], 200));
+        let row = row(&score_of(&[1.0, 2.0, 3.0], 200));
         let numbers: Vec<&str> = row.split_whitespace().collect();
         assert_eq!(numbers, ["3", "2.00", "2.16", "2.90", "3.00", "1.000", "25.0", "%"]);
     }
@@ -295,7 +300,7 @@ mod tests {
     #[test]
     fn a_row_without_errors_says_that_nothing_was_scored() {
         for solutions in [0, 200] {
-            let row = row(&score_of(Vec::new(), solutions));
+            let row = row(&score_of(&[], solutions));
             assert!(row.contains("nothing was scored") && !row.contains("NaN"), "{row}");
         }
     }

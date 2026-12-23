@@ -44,7 +44,7 @@ use std::path::{Path, PathBuf};
 
 use strapdown::Micros;
 use strapdown::uom::si::f64::Time;
-use strapdown::uom::si::time;
+use strapdown::uom::si::{length, time};
 use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
 use strapdown_cli::import::{self, Stamps, TableOptions};
 use strapdown_cli::replay::run;
@@ -138,8 +138,8 @@ fn measure() -> Numbers {
                 numbers.insert(format!("{}/{schedule}/{number}", estimator.name()), (rule, value));
             };
             add("scored_fixes", Rule::Same, errors.count as f64);
-            add("rms_m", Rule::Small, errors.rms);
-            add("median_m", Rule::Small, errors.median);
+            add("rms_m", Rule::Small, errors.rms.get::<length::meter>());
+            add("median_m", Rule::Small, errors.median.get::<length::meter>());
         }
     }
     numbers
