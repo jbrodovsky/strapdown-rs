@@ -25,21 +25,20 @@
 //! filter is right. More than 1,500 means are checked here, so that many would leave a band of 95 % by chance.
 
 use std::array;
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
 
-use strapdown::nalgebra::Matrix3;
 use strapdown::uom::si::{angle, length};
 use strapdown::{
-    Covariance, Estimator, Geodetic, InsFilter, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution,
-    Outcome, SensorEvent, SensorSample,
+    Estimator, Geodetic, InsFilter, MeasurementKind, Micros, NavSolution, Outcome, SensorEvent, SensorSample,
 };
 use strapdown_autopilot::{AttitudeLaw, CourseLaw, FromPath, Leg, Vehicle};
-use strapdown_physics::Airframe;
+use strapdown_physics::{Airframe, Simulator};
 
-use crate::consistency::{Nees, band_of_all, band_of_the_tilt, drawn_start, every_flight, mean, true_state};
+use crate::consistency::{Nees, band_of_all, band_of_the_tilt, delay, drawn_start, every_flight, mean, true_state};
 use crate::flight::{Flight, point};
+use crate::own_estimators::{Truth, solution_of};
 use crate::sensing::{
     EXTRA_STATES, InsWith, STATES, State, StateCovariance, ekf, ins_from, moderate_gusts, plane, ukf,
 };
@@ -75,31 +74,13 @@ const STRAIGHT_AHEAD: i64 = -4_000;
 const X500: &str = "x500";
 const AEROSONDE: &str = "Aerosonde";
 
-/// An estimator that knows the truth.
-struct Truthful(Rc<RefCell<NavSolution>>);
-
-impl Estimator for Truthful {
-    fn handle(&mut self, _: &SensorEvent, _: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
-        Ok(())
-    }
-
-    fn solution(&self) -> NavSolution {
-        *self.0.borrow()
-    }
-}
-
-/// `truth` as a solution. Nobody asks how uncertain it is.
-fn solution_of(truth: &State, time: Micros) -> NavSolution {
+/// The truth as a solution, with the true biases.
+fn truth_of<F: Airframe<4>>(world: &Simulator<F, 4>) -> NavSolution {
+    let (accel_bias, gyro_bias) = world.sensors().imu_biases();
     NavSolution {
-        time,
-        position: truth.position,
-        velocity: truth.velocity,
-        attitude: truth.attitude,
-        accel_bias: truth.accel_bias(),
-        gyro_bias: truth.gyro_bias(),
-        position_covariance: Covariance::from_si(Matrix3::zeros()),
-        velocity_covariance: Covariance::from_si(Matrix3::zeros()),
-        attitude_covariance: Covariance::from_si(Matrix3::zeros()),
+        accel_bias,
+        gyro_bias,
+        ..solution_of(world.time(), world.state())
     }
 }
 
@@ -115,18 +96,12 @@ fn later(time: Micros, by: Micros) -> Micros {
     Micros(time.0.saturating_add(by.0))
 }
 
-/// How much later the corner and the gaps of the flight with this seed come. The fixes come once a second, so that over
-/// 25 flights the gaps have every place between two of them.
-fn delay(seed: u64) -> Micros {
-    Micros((seed % 25).saturating_mul(40_000))
-}
-
 fn corner(seed: u64) -> Micros {
     later(CORNER, delay(seed))
 }
 
 /// Records a flight to the north and then to the east, until there have been three fixes after the last gap.
-fn record<F, L, A, V>(mut flight: Flight<F, Truthful, L, A, V>, known: &RefCell<NavSolution>, seed: u64) -> Vec<Step>
+fn record<F, L, A, V>(mut flight: Flight<F, Truth, L, A, V>, known: &Cell<NavSolution>, seed: u64) -> Vec<Step>
 where
     F: Airframe<4>,
     L: CourseLaw,
@@ -142,7 +117,7 @@ where
             flight.follow(line_from_here(&flight, [0.0, 1.0]));
         }
         let truth = true_state(&flight.world);
-        known.replace(solution_of(&truth, time));
+        known.set(truth_of(&flight.world));
         let mut events = Vec::new();
         let _ = flight.step_with(|sent| events.clone_from(sent));
         steps.push(Step { time, truth, events });
@@ -167,10 +142,10 @@ where
 
 fn record_a_multirotor(seed: u64) -> Vec<Step> {
     let world = multirotor::world_in(seed, moderate_gusts(multirotor::WIND, 5.0, seed));
-    let known = Rc::new(RefCell::new(solution_of(&true_state(&world), world.time())));
+    let known = Rc::new(Cell::new(truth_of(&world)));
     let flight = multirotor::flight(
         world,
-        Truthful(Rc::clone(&known)),
+        Truth(Rc::clone(&known)),
         multirotor::line_of_sight(),
         multirotor::geometric(),
         multirotor::x500(),
@@ -181,10 +156,10 @@ fn record_a_multirotor(seed: u64) -> Vec<Step> {
 fn record_an_aircraft(seed: u64) -> Vec<Step> {
     let [_, wind] = fixed_wing::WINDS;
     let world = fixed_wing::world(seed, wind, moderate_gusts(wind, 25.0, seed));
-    let known = Rc::new(RefCell::new(solution_of(&true_state(&world), world.time())));
+    let known = Rc::new(Cell::new(truth_of(&world)));
     let flight = fixed_wing::flight_in(
         world,
-        Truthful(Rc::clone(&known)),
+        Truth(Rc::clone(&known)),
         fixed_wing::line_of_sight(),
         fixed_wing::geometric(),
     );
