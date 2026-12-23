@@ -750,8 +750,14 @@ fn the_gnss_scale_multiplies_the_stated_deviations() {
         let summaries = run(&config(&log, &output, &estimators)).unwrap();
         for (summary, scale) in summaries.iter().zip([1.0, 2.0, 1.0, 2.0]) {
             let (position, velocity) = (9.0 / 3.0 / (scale * scale), 25.0 / numbers / (scale * scale));
-            assert!((summary.position_nis - position).abs() < 1e-4, "{name}: {summary:?}");
-            assert!((summary.velocity_nis - velocity).abs() < 1e-3, "{name}: {summary:?}");
+            assert!(
+                (summary.position_nis_per_degree_of_freedom - position).abs() < 1e-4,
+                "{name}: {summary:?}"
+            );
+            assert!(
+                (summary.velocity_nis_per_degree_of_freedom - velocity).abs() < 1e-3,
+                "{name}: {summary:?}"
+            );
         }
         // The log holds the fix as it came, not as it was scaled.
         assert!(read_log(&output.join("replay.mcap")).contains(&LogItem::Event(fix)));
@@ -930,7 +936,7 @@ fn a_rejected_fix_counts_towards_the_nis() {
     let summaries = run(&config(&log, &output, &[ekf(), without.clone()])).unwrap();
     let counts = summaries.iter().map(|summary| (summary.accepted, summary.rejected));
     assert_eq!(counts.collect::<Vec<_>>(), [(1, 1), (2, 0)]);
-    let [gated, free] = [&summaries[0], &summaries[1]].map(|summary| summary.position_nis);
+    let [gated, free] = [&summaries[0], &summaries[1]].map(|summary| summary.position_nis_per_degree_of_freedom);
     assert!(gated > 1_000.0, "{gated}");
     assert_eq!(gated.to_bits(), free.to_bits());
     let rejected = reports(&output, "ekf")[0];
@@ -941,7 +947,7 @@ fn a_rejected_fix_counts_towards_the_nis() {
 
     for estimator in [ekf(), without] {
         let score = score_withheld(&estimator, &log, Withhold::None).unwrap();
-        assert_eq!(score.position_nis.to_bits(), gated.to_bits());
+        assert_eq!(score.position_nis_per_degree_of_freedom.to_bits(), gated.to_bits());
     }
 }
 
@@ -1143,11 +1149,14 @@ fn withheld_fixes_are_scored_and_never_given_to_the_estimator() {
     write_log(&short, &items(&thinned));
     let summary = &run(&config(&short, &folder.join("out"), &[ekf()])).unwrap()[0];
     assert_eq!(summary.accepted, 2 * 23);
-    assert_eq!(score.position_nis.to_bits(), summary.position_nis.to_bits());
+    assert_eq!(
+        score.position_nis_per_degree_of_freedom.to_bits(),
+        summary.position_nis_per_degree_of_freedom.to_bits()
+    );
 
     let every = score_withheld(&ekf(), &log, Withhold::None).unwrap();
     assert_eq!(every.errors.count, 0);
-    assert!(every.errors.rms.is_nan() && every.position_nis.is_finite());
+    assert!(every.errors.rms.is_nan() && every.position_nis_per_degree_of_freedom.is_finite());
 }
 
 /// The fixes are of the antenna, so it is the antenna's track that they are compared with.
@@ -1256,7 +1265,10 @@ fn any_estimator_can_be_scored() {
         assert_eq!(score.errors.count, 4);
         assert!((score.errors.rms - distance).abs() < 1e-6, "{score:?}");
         assert!((score.errors.max - distance).abs() < 1e-6, "{score:?}");
-        assert!((score.position_nis - 2.0).abs() < 1e-12, "{score:?}");
+        assert!(
+            (score.position_nis_per_degree_of_freedom - 2.0).abs() < 1e-12,
+            "{score:?}"
+        );
         assert_eq!(given.take(), [2, 102].map(|second| Micros(SECOND * second)));
     }
 
@@ -1321,8 +1333,8 @@ fn any_estimator_can_be_replayed() {
         rejected: 0,
         // It reports nothing of the velocities, which are therefore left waiting.
         unused: 6,
-        position_nis: 2.0,
-        velocity_nis: f64::NAN,
+        position_nis_per_degree_of_freedom: 2.0,
+        velocity_nis_per_degree_of_freedom: f64::NAN,
     };
     assert_eq!(bits(&summaries[1..]), bits(&[expected]));
     assert_eq!(given.take().len(), 6);
@@ -1433,12 +1445,12 @@ fn the_schedule_and_the_score_of_every_run_begin_when_the_estimator_has_settled(
         let of = format!("{withhold:?} after {settling}: {score:?}");
         assert_eq!(score.errors.count, 2 * count, "{of}");
         assert!((score.errors.median - median).abs() < 1e-6, "{of}");
-        assert!((score.position_nis - nis).abs() < 1e-12, "{of}");
+        assert!((score.position_nis_per_degree_of_freedom - nis).abs() < 1e-12, "{of}");
     }
     // Nothing is left of runs that end before the settling time does.
     let nothing = scored(every_other, 1000 * SECOND, &[1, 2, 3, 4, 5, 6]);
     assert!(
-        nothing.errors.count == 0 && nothing.position_nis.is_nan(),
+        nothing.errors.count == 0 && nothing.position_nis_per_degree_of_freedom.is_nan(),
         "{nothing:?}"
     );
 }
@@ -1477,15 +1489,15 @@ fn the_plot_shows_metres_from_the_start_and_never_a_position() {
 
 #[test]
 fn the_summary_table_has_a_row_for_each_estimator() {
-    let summary = |name: &str, position_nis| Summary {
+    let summary = |name: &str, nis| Summary {
         name: name.to_owned(),
         segments: 3,
         accepted: 12_345,
         forced: 42,
         rejected: 0,
         unused: 7,
-        position_nis,
-        velocity_nis: f64::NAN,
+        position_nis_per_degree_of_freedom: nis,
+        velocity_nis_per_degree_of_freedom: f64::NAN,
     };
     let table = summary_table(&[summary("ekf", 0.98765), summary("a longer name", 1.0)]);
     let lines: Vec<_> = table.lines().collect();
@@ -1506,8 +1518,8 @@ fn good_summary() -> Summary {
         forced: 0,
         rejected: 0,
         unused: 0,
-        position_nis: 1.0,
-        velocity_nis: 1.0,
+        position_nis_per_degree_of_freedom: 1.0,
+        velocity_nis_per_degree_of_freedom: 1.0,
     }
 }
 
@@ -1525,15 +1537,15 @@ fn a_summary_warns_above_its_limits_only() {
             ..good.clone()
         },
         Summary {
-            position_nis: 10.0,
-            velocity_nis: 10.0,
+            position_nis_per_degree_of_freedom: 10.0,
+            velocity_nis_per_degree_of_freedom: 10.0,
             ..good.clone()
         },
         // Nothing was measured.
         Summary {
             accepted: 0,
-            position_nis: f64::NAN,
-            velocity_nis: f64::NAN,
+            position_nis_per_degree_of_freedom: f64::NAN,
+            velocity_nis_per_degree_of_freedom: f64::NAN,
             ..good.clone()
         },
     ] {
@@ -1547,11 +1559,11 @@ fn a_summary_warns_above_its_limits_only() {
         ..good.clone()
     };
     let position = Summary {
-        position_nis: 10.01,
+        position_nis_per_degree_of_freedom: 10.01,
         ..good.clone()
     };
     let velocity = Summary {
-        velocity_nis: f64::INFINITY,
+        velocity_nis_per_degree_of_freedom: f64::INFINITY,
         ..good
     };
     for (summary, reason, others) in [

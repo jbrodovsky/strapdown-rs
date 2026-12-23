@@ -209,7 +209,7 @@ pub struct WithheldScore {
     /// The normalised innovation squared (NIS) **per degree of freedom** of the positions that the
     /// estimator did get, also of those that it rejected, or NaN if it got none. The NIS of a
     /// [`MeasurementReport`](strapdown::MeasurementReport) is not divided in this way.
-    pub position_nis: f64,
+    pub position_nis_per_degree_of_freedom: f64,
 }
 
 /// Replays `log` through the estimator that `config` asks for without the fixes that `withhold` keeps
@@ -295,7 +295,7 @@ pub fn score_withheld(config: &EstimatorConfig, log: &Path, withhold: Withhold) 
 ///     let filter = Ekf::new(mean, Dense::new(start.covariance([])?)?)?;
 ///     Ok(Box::new(Ins::new(filter, start.time, InsConfig::new(noise))?))
 /// })?;
-/// println!("position NIS: {:.2} per degree of freedom", score.position_nis);
+/// println!("position NIS: {:.2} per degree of freedom", score.position_nis_per_degree_of_freedom);
 /// # Ok::<(), ReplayError>(())
 /// ```
 pub fn score_estimator(
@@ -320,7 +320,7 @@ pub fn score_estimator(
     }
     Ok(WithheldScore {
         errors: ErrorSummary::new(compared.distances),
-        position_nis: compared.position_nis.per_degree(),
+        position_nis_per_degree_of_freedom: compared.position_nis.per_degree(),
     })
 }
 

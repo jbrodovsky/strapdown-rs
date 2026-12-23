@@ -112,8 +112,16 @@ fn measure() -> Numbers {
         };
         let fused = summary.accepted.saturating_add(summary.forced);
         add("measurements", Rule::Same, fused as f64);
-        add("position_nis", Rule::NearOne, summary.position_nis);
-        add("velocity_nis", Rule::NearOne, summary.velocity_nis);
+        add(
+            "position_nis",
+            Rule::NearOne,
+            summary.position_nis_per_degree_of_freedom,
+        );
+        add(
+            "velocity_nis",
+            Rule::NearOne,
+            summary.velocity_nis_per_degree_of_freedom,
+        );
     }
     let seconds = |seconds: u64| Micros(seconds.saturating_mul(1_000_000));
     let outage = Withhold::Outage {

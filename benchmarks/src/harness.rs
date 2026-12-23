@@ -153,7 +153,7 @@ pub fn score(contender: &Contender, tuning: &Tuning, log: &Path, withhold: Withh
     let Validity { solutions, not_valid } = validity.get();
     Ok(Score {
         errors: scored.errors,
-        nis_per_degree: scored.position_nis,
+        nis_per_degree: scored.position_nis_per_degree_of_freedom,
         solutions,
         not_valid,
     })
