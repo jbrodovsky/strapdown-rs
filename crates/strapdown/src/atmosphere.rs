@@ -29,7 +29,7 @@ const HIGHEST: f64 = 20_000.0;
 const GRAVITY: f64 = 9.806_65;
 /// The standard's radius of the Earth, in metres.
 const EARTH_RADIUS: f64 = 6_356_766.0;
-/// What a kilogram of air has of the gas constant, in J/(kg K): the standard's R* over its mean molar mass M0.
+/// The gas constant of air, in J/(kg K): the standard's R* over its mean molar mass M0.
 const GAS_CONSTANT_OF_AIR: f64 = 8_314.32 / 28.9644;
 
 /// The temperature at the level of the sea, in kelvins.
@@ -119,7 +119,8 @@ pub fn pressure_height(pressure: Pressure) -> Result<Length, NavError> {
     let least = pressure_at(geopotential_height(HIGHEST));
     let greatest = pressure_at(geopotential_height(LOWEST));
     check_within(pressure, least..=greatest, "pressure in the standard atmosphere")?;
-    let height = geometric_height(geopotential_at(pressure));
+    // At a limit, rounding can take the height just past it, where `standard_atmosphere` would refuse it.
+    let height = geometric_height(geopotential_at(pressure)).clamp(LOWEST, HIGHEST);
     Ok(Length::new::<length::meter>(height))
 }
 
@@ -213,7 +214,9 @@ mod tests {
 
     #[test]
     fn matches_the_published_tables() {
-        // By geometric height. In the tables by geopotential height, 11 km has 216.650 K.
+        // By geometric height. In the tables by geopotential height, 11 km has 216.650 K. The row for 5 km is from
+        // PDAS, "Tables of the U.S. Standard Atmosphere, 1976", with five digits. The others are from the table in
+        // the tests of the Python package `ambiance`, with six.
         let table = [
             (0.0, [288.150, 1.013_25e5, 1.2250]),
             (5_000.0, [255.676, 5.4048e4, 7.3643e-1]),
@@ -249,6 +252,15 @@ mod tests {
             let air = standard_atmosphere(meters(height)).unwrap();
             let found = pressure_height(air.pressure).unwrap();
             assert!((found - meters(height)).abs() < meters(1e-3), "{height} m");
+        }
+    }
+
+    #[test]
+    fn the_height_of_a_pressure_at_a_limit_is_accepted() {
+        for limit in [-1_000.0, 20_000.0] {
+            let air = standard_atmosphere(meters(limit)).unwrap();
+            let found = pressure_height(air.pressure).unwrap();
+            assert!(standard_atmosphere(found).is_ok(), "{limit} m became {found:?}");
         }
     }
 
