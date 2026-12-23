@@ -6,8 +6,8 @@ use strapdown::uom::si::{length, velocity};
 use super::error::{FlightError, Section};
 use super::vehicle::SimulatedVehicle;
 
-/// Refuses the `speed_m_s` of `section` if the vehicle can't fly at this `speed` and `height` in a wind of
-/// `wind_speed`.
+/// Refuses the `speed_m_s` of `section` if the vehicle can't fly at this `speed` and `height` along any course in a
+/// wind of `wind_speed`.
 pub(super) fn check_speed<V: SimulatedVehicle>(
     control: &V::Control,
     section: &Section,
@@ -30,7 +30,8 @@ pub(super) fn check_speed<V: SimulatedVehicle>(
         )
     };
     Err(section.refuse(format!(
-        "speed_m_s: at a height of {:.0} m and in a wind of {:.1} m/s, the vehicle can fly {what_flies}",
+        "speed_m_s: at a height of {:.0} m, with the wind of {:.1} m/s counted as against it, the vehicle can fly \
+         {what_flies}",
         height.get::<length::meter>(),
         meters_per_second(wind_speed)
     )))

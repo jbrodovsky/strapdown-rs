@@ -58,8 +58,9 @@ pub(super) trait SimulatedVehicle {
         height: Length,
     ) -> Result<RangeInclusive<Velocity>, ControlFault>;
 
-    /// The least speed over the ground of a leg that is flown at `speed`.
-    fn least_ground_speed(speed: Velocity, wind_speed: Velocity) -> Velocity;
+    /// The speed over the ground of a leg that is flown at `speed` straight against the wind. With a wind from behind,
+    /// `headwind` is below zero.
+    fn ground_speed(speed: Velocity, headwind: Velocity) -> Velocity;
 
     /// How the vehicle flies along `course` at `speed` in this `wind`.
     fn steady_flight(
@@ -129,12 +130,12 @@ impl SimulatedVehicle for X500 {
         Ok(Velocity::default()..=control.max_airspeed() - wind_speed)
     }
 
-    fn climb_rates(control: &Multirotor, _: Velocity, _: Length) -> Result<RangeInclusive<Velocity>, ControlFault> {
-        let most = control.max_climb_rate();
+    fn climb_rates(control: &Multirotor, speed: Velocity, _: Length) -> Result<RangeInclusive<Velocity>, ControlFault> {
+        let most = control.max_climb_rate(speed);
         Ok(-most..=most)
     }
 
-    fn least_ground_speed(speed: Velocity, _: Velocity) -> Velocity {
+    fn ground_speed(speed: Velocity, _: Velocity) -> Velocity {
         speed
     }
 
@@ -218,9 +219,8 @@ impl SimulatedVehicle for Aerosonde {
         Ok(-control.max_descent_rate(speed, height)?..=control.max_climb_rate(speed, height)?)
     }
 
-    /// Straight against the wind.
-    fn least_ground_speed(speed: Velocity, wind_speed: Velocity) -> Velocity {
-        speed - wind_speed
+    fn ground_speed(speed: Velocity, headwind: Velocity) -> Velocity {
+        speed - headwind
     }
 
     /// Its nose points into the wind by as much as it takes to stay on the course.
