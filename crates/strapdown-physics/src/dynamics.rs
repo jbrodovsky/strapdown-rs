@@ -1,0 +1,423 @@
+//! A rigid body that moves by the forces and torques on it.
+//!
+//! The vehicle is an [`Airframe`]: it says how heavy it is and which [`Loads`] act on it. [`FlightDynamics`] adds
+//! gravity and integrates the motion. It works along the axes of the turning Earth, so nothing in it depends on
+//! where on the Earth the vehicle is.
+//!
+//! # Equations
+//!
+//! With the position `p`, the velocity `v`, the quaternion `q` and the rotation `C` from the body's axes to the
+//! Earth's, the rate `w` relative to inertial space, the rate `e` of the Earth, the mass `m`, the inertia `I`,
+//! the force `f` and the torque `M`:
+//!
+//! ```text
+//! p' = v
+//! v' = C f / m + g(p) - 2 e x v        g has the centrifugal acceleration
+//! q' = q (w - C^T e) / 2               a quaternion product
+//! w' = I^-1 (M - w x I w)
+//! ```
+//!
+//! One step is one step of the fourth-order Runge-Kutta method, with the quaternion brought back to length 1.
+//!
+//! # Examples
+//!
+//! A ball with drag, dropped from 1 km. It has no actuators and nothing that lags behind them:
+//!
+//! ```
+//! use strapdown::nalgebra::{Matrix3, SVector};
+//! use strapdown::uom::si::f64::{Angle, Length, Mass};
+//! use strapdown::uom::si::{angle, length, mass, velocity};
+//! use strapdown::{AngularRate, Body, Geodetic, Micros, Rot, Vec3, earth_rate};
+//! use strapdown_physics::{
+//!     AirRelative, Airframe, BodyState, Earth, Environment, FlightDynamics, Loads, MassProperties, Wind,
+//! };
+//!
+//! struct Ball(MassProperties);
+//!
+//! impl Airframe<0> for Ball {
+//!     type Actuators = ();
+//!
+//!     fn mass(&self) -> &MassProperties {
+//!         &self.0
+//!     }
+//!
+//!     fn lag_rate(&self, _: &SVector<f64, 0>, _: &()) -> SVector<f64, 0> {
+//!         SVector::zeros()
+//!     }
+//!
+//!     fn loads(&self, _: &Vec3<Body, AngularRate>, _: &SVector<f64, 0>, air: &AirRelative) -> Loads {
+//!         // Half the density times the area of 100 cm^2 times a drag coefficient of 0.5.
+//!         let speed = air.velocity.norm().get::<velocity::meter_per_second>();
+//!         let drag = air.velocity.si() * (-0.5 * air.air.density.value * 0.01 * 0.5 * speed);
+//!         Loads { force: Vec3::from_si(drag), torque: Vec3::zeros() }
+//!     }
+//! }
+//!
+//! let place = Geodetic::new(
+//!     Angle::new::<angle::degree>(45.0),
+//!     Angle::new::<angle::degree>(10.0),
+//!     Length::new::<length::kilometer>(1.0),
+//! )?;
+//! let attitude = Rot::identity();
+//! let at_rest = BodyState {
+//!     position: place.to_ecef(),
+//!     velocity: Vec3::zeros(),
+//!     attitude,
+//!     rate: attitude.inverse() * earth_rate(),
+//! };
+//! let calm = Environment { earth: Earth::wgs84(), wind: Wind::Calm, magnetic_field: Vec3::zeros() };
+//! let ball = Ball(MassProperties::new(Mass::new::<mass::kilogram>(0.4), Matrix3::identity() * 5e-4)?);
+//!
+//! let mut dynamics = FlightDynamics::new(ball, calm, at_rest, SVector::zeros(), Micros(0));
+//! for _ in 0..10_000 {
+//!     dynamics.step(&(), Micros(1_000))?;
+//! }
+//! // By now, the drag carries nearly all of its weight.
+//! let speed = dynamics.state().velocity.norm();
+//! assert!((speed.get::<velocity::meter_per_second>() - 37.0).abs() < 1.0);
+//! # Ok::<(), strapdown::NavError>(())
+//! ```
+
+use strapdown::nalgebra::{Matrix3, Quaternion, SVector, UnitQuaternion, Vector3};
+use strapdown::uom::si::f64::{Mass, Time};
+use strapdown::{
+    AngularRate, Body, Ecef, ForceVector, ImuIncrement, LinearAcceleration, LinearVelocity, Micros, NavError, Rot,
+    TorqueVector, Vec3,
+};
+
+use crate::{AirRelative, BodyState, Environment};
+
+/// How far an inertia matrix may be from symmetric, as a part of its largest element. Rounding leaves that much
+/// when a matrix is turned to other axes.
+const ASYMMETRY: f64 = 1e-9;
+
+/// The mass of a body and how it is spread.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MassProperties {
+    mass: Mass,
+    /// In kg m^2.
+    inertia: Matrix3<f64>,
+    /// Its inverse, in 1/(kg m^2).
+    inverse_inertia: Matrix3<f64>,
+}
+
+impl MassProperties {
+    /// A body with this `mass` and this inertia about its centre of mass, along the body's axes, **in kg m^2**.
+    ///
+    /// The elements beside the diagonal are the products of inertia **with a minus sign**: the one of the
+    /// forward and the down axis is the sum of `-x z` over the mass.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NavError::NonFinite`] if one of the numbers is a NaN or an infinity, and [`NavError::Invalid`]
+    /// if the mass isn't more than zero or the inertia isn't symmetric and positive definite.
+    pub fn new(mass: Mass, inertia_kg_m2: Matrix3<f64>) -> Result<Self, NavError> {
+        let inertia = inertia_kg_m2;
+        if !mass.value.is_finite() {
+            return Err(NavError::NonFinite { what: "mass" });
+        }
+        if mass.value <= 0.0 {
+            return Err(NavError::Invalid { what: "mass" });
+        }
+        if !inertia.iter().all(|element| element.is_finite()) {
+            return Err(NavError::NonFinite { what: "inertia" });
+        }
+        if (inertia - inertia.transpose()).amax() > ASYMMETRY * inertia.amax() {
+            return Err(NavError::Invalid { what: "inertia" });
+        }
+        let factor = inertia.cholesky().ok_or(NavError::Invalid { what: "inertia" })?;
+        Ok(Self {
+            mass,
+            inertia,
+            inverse_inertia: factor.inverse(),
+        })
+    }
+
+    /// The mass.
+    pub const fn mass(&self) -> Mass {
+        self.mass
+    }
+
+    /// The inertia about the centre of mass, along the body's axes, in kg m^2.
+    pub const fn inertia_kg_m2(&self) -> &Matrix3<f64> {
+        &self.inertia
+    }
+}
+
+/// The force and the torque on a body, gravity left out.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Loads {
+    /// The sum of all forces but gravity.
+    pub force: Vec3<Body, ForceVector>,
+    /// The sum of their torques about the centre of mass.
+    pub torque: Vec3<Body, TorqueVector>,
+}
+
+/// A vehicle's shape: what acts on it, given how it moves and what its actuators do.
+///
+/// `A` numbers lag behind the actuators: the speeds of the rotors, or the motor and the surfaces. An airframe
+/// gives them their meaning and their units. Without any, `A` is zero.
+///
+/// The [module](self) has an example.
+pub trait Airframe<const A: usize> {
+    /// What the actuators are told to do.
+    type Actuators: Copy;
+
+    /// The mass and the inertia.
+    fn mass(&self) -> &MassProperties;
+
+    /// How fast the lagging numbers `lag` change, per second, while the actuators are told to do `actuators`.
+    fn lag_rate(&self, lag: &SVector<f64, A>, actuators: &Self::Actuators) -> SVector<f64, A>;
+
+    /// The force and the torque on the vehicle, gravity left out.
+    ///
+    /// `rate` is the one relative to inertial space, that of [`BodyState`]. The air turns with the Earth, so
+    /// relative to the air, a vehicle turns up to 0.004 deg/s faster or slower.
+    fn loads(&self, rate: &Vec3<Body, AngularRate>, lag: &SVector<f64, A>, air: &AirRelative) -> Loads;
+}
+
+/// A vehicle in flight: its shape, what is around it and how it moves.
+///
+/// The [module](self) has the equations and an example.
+#[derive(Debug, Clone)]
+pub struct FlightDynamics<F, const A: usize> {
+    airframe: F,
+    environment: Environment,
+    moving: Moving<A>,
+    time: Micros,
+    /// What an IMU has measured since it was last read.
+    increment: ImuIncrement,
+}
+
+/// An increment over no time.
+const NO_INCREMENT: ImuIncrement = ImuIncrement {
+    angle: Vec3::from_si(Vector3::new(0.0, 0.0, 0.0)),
+    velocity: Vec3::from_si(Vector3::new(0.0, 0.0, 0.0)),
+    interval: Micros(0),
+};
+
+impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
+    /// The vehicle `airframe` in `environment`, which starts at `time` in the state `start` with the lagging
+    /// numbers `lag`.
+    pub const fn new(
+        airframe: F,
+        environment: Environment,
+        start: BodyState,
+        lag: SVector<f64, A>,
+        time: Micros,
+    ) -> Self {
+        Self {
+            airframe,
+            environment,
+            moving: Moving { body: start, lag },
+            time,
+            increment: NO_INCREMENT,
+        }
+    }
+
+    /// Lets `duration` pass, in one step, while the actuators are told to do `actuators`.
+    ///
+    /// Steps of 1 ms are short enough for small vehicles, whose motors lag by 5 ms or more. Gusts are held over a
+    /// step.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NavError::Invalid`] if the vehicle leaves the heights of
+    /// [`standard_atmosphere`](strapdown::standard_atmosphere), [`NavError::NearEarthCentre`] if it gets that
+    /// far down, and [`NavError::NonFinite`] if a number of its state would no longer be finite. Nothing has
+    /// changed then.
+    pub fn step(&mut self, actuators: &F::Actuators, duration: Micros) -> Result<(), NavError> {
+        let start = &self.moving;
+        let whole = duration.as_time();
+        let half = whole / 2.0;
+        let first = self.slope(start, actuators)?;
+        let second = self.slope(&start.after(&first, half)?, actuators)?;
+        let third = self.slope(&start.after(&second, half)?, actuators)?;
+        let fourth = self.slope(&start.after(&third, whole)?, actuators)?;
+        let sum = first.plus(&second, 2.0).plus(&third, 2.0).plus(&fourth, 1.0);
+        let sixth = whole / 6.0;
+        self.moving = start.after(&sum, sixth)?;
+        self.time = Micros(self.time.0.saturating_add(duration.0));
+        self.increment = ImuIncrement {
+            angle: self.increment.angle + sum.rate * sixth,
+            velocity: self.increment.velocity + sum.specific_force * sixth,
+            interval: Micros(self.increment.interval.0.saturating_add(duration.0)),
+        };
+        self.environment.wind.advance(duration);
+        Ok(())
+    }
+
+    /// What a perfect IMU at the centre of mass has measured since the last call: the integrals of the specific
+    /// force and of the rate relative to inertial space, each along the body's axes of the moment.
+    ///
+    /// `None` if there has been no step since.
+    pub fn take_increment(&mut self) -> Option<ImuIncrement> {
+        let increment = core::mem::replace(&mut self.increment, NO_INCREMENT);
+        (increment.interval > Micros(0)).then_some(increment)
+    }
+
+    /// Where the vehicle is and how it moves.
+    pub const fn state(&self) -> &BodyState {
+        &self.moving.body
+    }
+
+    /// The time that this state is for.
+    pub const fn time(&self) -> Micros {
+        self.time
+    }
+
+    /// The air at the vehicle and how it moves through it, gusts included.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`step`](Self::step), for the place where the vehicle is.
+    pub fn air(&self) -> Result<AirRelative, NavError> {
+        self.environment.air_at(&self.moving.body)
+    }
+
+    /// The equations of motion.
+    fn slope(&self, moving: &Moving<A>, actuators: &F::Actuators) -> Result<Slope<A>, NavError> {
+        let Moving { body, lag } = moving;
+        let air = self.environment.air_at(body)?;
+        let Loads { force, torque } = self.airframe.loads(&body.rate, lag, &air);
+        let MassProperties {
+            mass,
+            inertia,
+            inverse_inertia,
+        } = self.airframe.mass();
+        let earth = self.environment.earth;
+        let earth_rate = Vec3::<Ecef, AngularRate>::from_si(Vector3::new(0.0, 0.0, earth.rate.value));
+        let specific_force = Vec3::<Body, LinearAcceleration>::from_si(force.si() / mass.value);
+        let coriolis = earth_rate.cross(body.velocity) * -2.0;
+        let rate = body.rate.si();
+        let rate_to_earth = body.rate - body.attitude.inverse() * earth_rate;
+        Ok(Slope {
+            velocity: body.velocity,
+            acceleration: body.attitude * specific_force + (earth.gravity)(&body.position) + coriolis,
+            attitude: body.attitude.raw().into_inner() * Quaternion::from_imag(rate_to_earth.si() / 2.0),
+            angular_acceleration: inverse_inertia * (torque.si() - rate.cross(&(inertia * rate))),
+            lag: self.airframe.lag_rate(lag, actuators),
+            rate: body.rate,
+            specific_force,
+        })
+    }
+}
+
+/// Everything that the equations of motion change.
+#[derive(Debug, Clone, Copy)]
+struct Moving<const A: usize> {
+    body: BodyState,
+    lag: SVector<f64, A>,
+}
+
+impl<const A: usize> Moving<A> {
+    /// Where this gets if it changes with `slope` for `duration`. It is an error if a number of that isn't finite.
+    fn after(&self, slope: &Slope<A>, duration: Time) -> Result<Self, NavError> {
+        let Self { body, lag } = self;
+        let seconds = duration.value;
+        let attitude = body.attitude.raw().into_inner() + slope.attitude * seconds;
+        let after = Self {
+            body: BodyState {
+                position: body.position + slope.velocity * duration,
+                velocity: body.velocity + slope.acceleration * duration,
+                attitude: Rot::from_raw(UnitQuaternion::new_normalize(attitude)),
+                rate: body.rate + Vec3::from_si(slope.angular_acceleration * seconds),
+            },
+            lag: lag + slope.lag * seconds,
+        };
+        if after.is_finite() {
+            Ok(after)
+        } else {
+            Err(NavError::NonFinite {
+                what: "state of the simulated body",
+            })
+        }
+    }
+
+    fn is_finite(&self) -> bool {
+        let BodyState {
+            position,
+            velocity,
+            attitude,
+            rate,
+        } = &self.body;
+        let vectors = [position.si(), velocity.si(), rate.si()];
+        vectors.into_iter().flatten().all(|number| number.is_finite())
+            && attitude.raw().coords.iter().all(|number| number.is_finite())
+            && self.lag.iter().all(|number| number.is_finite())
+    }
+}
+
+/// How fast a [`Moving`] changes, and what an IMU on it measures.
+#[derive(Debug, Clone, Copy)]
+struct Slope<const A: usize> {
+    velocity: Vec3<Ecef, LinearVelocity>,
+    acceleration: Vec3<Ecef, LinearAcceleration>,
+    /// Of the quaternion, per second.
+    attitude: Quaternion<f64>,
+    /// In rad/s^2.
+    angular_acceleration: Vector3<f64>,
+    /// Per second.
+    lag: SVector<f64, A>,
+    /// Relative to inertial space.
+    rate: Vec3<Body, AngularRate>,
+    specific_force: Vec3<Body, LinearAcceleration>,
+}
+
+impl<const A: usize> Slope<A> {
+    /// The sum of this and `weight` times `other`.
+    fn plus(&self, other: &Self, weight: f64) -> Self {
+        Self {
+            velocity: self.velocity + other.velocity * weight,
+            acceleration: self.acceleration + other.acceleration * weight,
+            attitude: self.attitude + other.attitude * weight,
+            angular_acceleration: self.angular_acceleration + other.angular_acceleration * weight,
+            lag: self.lag + other.lag * weight,
+            rate: self.rate + other.rate * weight,
+            specific_force: self.specific_force + other.specific_force * weight,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use strapdown::NavError;
+    use strapdown::nalgebra::Matrix3;
+    use strapdown::uom::si::f64::Mass;
+    use strapdown::uom::si::mass;
+
+    use super::MassProperties;
+
+    fn properties(kilograms: f64, inertia: Matrix3<f64>) -> Result<MassProperties, NavError> {
+        MassProperties::new(Mass::new::<mass::kilogram>(kilograms), inertia)
+    }
+
+    #[test]
+    fn a_body_needs_a_mass_and_an_inertia_that_exist() {
+        let good = Matrix3::new(0.02, -0.003, 0.0, -0.003, 0.05, 0.0, 0.0, 0.0, 0.06);
+        assert!(properties(2.0, good).is_ok());
+        for bad in [0.0, -1.0] {
+            assert_eq!(properties(bad, good), Err(NavError::Invalid { what: "mass" }));
+        }
+        assert_eq!(properties(f64::NAN, good), Err(NavError::NonFinite { what: "mass" }));
+
+        let mut lopsided = good;
+        lopsided.m12 = 0.003;
+        let not_positive = Matrix3::from_diagonal(&[0.02, 0.05, -0.01].into());
+        for bad in [lopsided, not_positive, Matrix3::zeros()] {
+            assert_eq!(properties(2.0, bad), Err(NavError::Invalid { what: "inertia" }));
+        }
+        let mut unknown = good;
+        unknown.m33 = f64::NAN;
+        assert_eq!(properties(2.0, unknown), Err(NavError::NonFinite { what: "inertia" }));
+    }
+
+    #[test]
+    fn rounding_does_not_make_an_inertia_lopsided() {
+        let turn = strapdown::nalgebra::Rotation3::from_euler_angles(0.3, -0.8, 1.7);
+        let principal = Matrix3::from_diagonal(&[0.02, 0.05, 0.06].into());
+        let turned = turn.matrix() * principal * turn.matrix().transpose();
+        assert_ne!(turned, turned.transpose());
+        assert!(properties(2.0, turned).is_ok());
+    }
+}

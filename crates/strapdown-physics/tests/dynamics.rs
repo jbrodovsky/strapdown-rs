@@ -1,0 +1,434 @@
+//! The rigid body, checked against what physics says about it and against the mechanization of `strapdown`.
+//!
+//! Two small airframes are enough: a body with a motor and drag, and one that shakes itself.
+
+// Says that the helpers are test code too, so that Clippy lets them unwrap.
+#![cfg(test)]
+
+use strapdown::nalgebra::{Matrix3, UnitQuaternion, Vector1, Vector2, Vector3};
+use strapdown::uom::si::f64::{Angle, Length, Mass, Velocity};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, mass, velocity};
+use strapdown::{
+    AngularRate, Body, Geodetic, ImuIncrement, LinearVelocity, Micros, Motion, NavError, NavState, NavState15, Ned,
+    RollPitchHeading, Rot, Vec3, earth_rate, gravity, mechanize,
+};
+use strapdown_physics::{
+    AirRelative, Airframe, BodyState, Earth, Environment, FlightDynamics, GustConditions, Gusts, Loads, MassProperties,
+    Wind,
+};
+
+/// The step that the simulator takes by default.
+const STEP: Micros = Micros(1_000);
+/// In rad/s.
+const EARTH_RATE: f64 = 7.292_115e-5;
+
+// Airframes.
+
+/// A body with drag, and with a motor that pushes and twists it.
+///
+/// The actuator is the setting of the motor, and the one lag state is what the motor does. At 1 it gives `full`.
+#[derive(Clone, Copy)]
+struct Pushed {
+    mass: MassProperties,
+    full: Loads,
+    /// In N for each m/s.
+    drag: f64,
+}
+
+impl Airframe<1> for Pushed {
+    type Actuators = f64;
+
+    fn mass(&self) -> &MassProperties {
+        &self.mass
+    }
+
+    fn lag_rate(&self, lag: &Vector1<f64>, setting: &f64) -> Vector1<f64> {
+        // A time constant of 0.2 s.
+        Vector1::new((setting - lag.x) / 0.2)
+    }
+
+    fn loads(&self, _: &Vec3<Body, AngularRate>, lag: &Vector1<f64>, air: &AirRelative) -> Loads {
+        Loads {
+            force: self.full.force * lag.x + Vec3::from_si(air.velocity.si() * -self.drag),
+            torque: self.full.torque * lag.x,
+        }
+    }
+}
+
+/// A body that shakes itself three times a second, held up against its weight.
+///
+/// Its lag states are the cosine and the sine of the shaking. The axis of its rate goes round the forward and
+/// the right axis with them, which is coning, and so does a part of its force.
+struct Shaken {
+    mass: MassProperties,
+}
+
+impl Shaken {
+    /// The shaking, in rad/s.
+    const FREQUENCY: f64 = 3.0 * core::f64::consts::TAU;
+    /// The rate about the axis that goes round, in rad/s.
+    const RATE: f64 = 2.0;
+
+    /// Where the shaking starts.
+    fn start() -> Vector2<f64> {
+        Vector2::new(1.0, 0.0)
+    }
+}
+
+impl Airframe<2> for Shaken {
+    type Actuators = ();
+
+    fn mass(&self) -> &MassProperties {
+        &self.mass
+    }
+
+    fn lag_rate(&self, lag: &Vector2<f64>, (): &()) -> Vector2<f64> {
+        Vector2::new(-lag.y, lag.x) * Self::FREQUENCY
+    }
+
+    fn loads(&self, _: &Vec3<Body, AngularRate>, lag: &Vector2<f64>, _: &AirRelative) -> Loads {
+        let (cosine, sine) = (lag.x, lag.y);
+        let angular_acceleration = Vector3::new(-sine, cosine, 0.0) * (Self::RATE * Self::FREQUENCY);
+        // In m/s^2.
+        let specific_force = Vector3::new(4.0 * cosine, 4.0 * sine, 4.0 * sine - 9.8);
+        Loads {
+            force: Vec3::from_si(specific_force * self.mass.mass().get::<mass::kilogram>()),
+            torque: Vec3::from_si(self.mass.inertia_kg_m2() * angular_acceleration),
+        }
+    }
+}
+
+// Helpers.
+
+fn kilograms(number: f64) -> Mass {
+    Mass::new::<mass::kilogram>(number)
+}
+
+/// Two kilograms that turn equally well about every axis.
+fn ball() -> MassProperties {
+    MassProperties::new(kilograms(2.0), Matrix3::identity() * 0.02).unwrap()
+}
+
+/// Two kilograms that turn differently about every axis, none of which is a principal axis.
+fn uneven() -> MassProperties {
+    let inertia = Matrix3::new(0.02, -0.003, 0.001, -0.003, 0.05, 0.002, 0.001, 0.002, 0.06);
+    MassProperties::new(kilograms(2.0), inertia).unwrap()
+}
+
+/// A force in N and a torque in N m.
+fn loads(force: [f64; 3], torque: [f64; 3]) -> Loads {
+    Loads {
+        force: Vec3::from_si(force.into()),
+        torque: Vec3::from_si(torque.into()),
+    }
+}
+
+fn no_loads() -> Loads {
+    loads([0.0; 3], [0.0; 3])
+}
+
+/// A body that nothing but gravity acts on.
+fn free(mass: MassProperties) -> Pushed {
+    Pushed {
+        mass,
+        full: no_loads(),
+        drag: 0.0,
+    }
+}
+
+fn environment(wind: Wind) -> Environment {
+    Environment {
+        earth: Earth::wgs84(),
+        wind,
+        magnetic_field: Vec3::zeros(),
+    }
+}
+
+fn wind(north: f64, east: f64, down: f64) -> Vec3<Ned, LinearVelocity> {
+    Vec3::new::<velocity::meter_per_second>(north, east, down)
+}
+
+/// 45 degrees north, 10 degrees east and 5 km up.
+fn place() -> Geodetic {
+    Geodetic::new(
+        Angle::new::<angle::degree>(45.0),
+        Angle::new::<angle::degree>(10.0),
+        Length::new::<length::kilometer>(5.0),
+    )
+    .unwrap()
+}
+
+/// A body at [`place`], tilted, with a velocity along north, east and down in m/s and a rate relative to the
+/// Earth in rad/s.
+fn body(velocity: [f64; 3], rate: [f64; 3]) -> BodyState {
+    let angles = RollPitchHeading {
+        roll: Angle::new::<angle::radian>(0.1),
+        pitch: Angle::new::<angle::radian>(-0.2),
+        heading: Angle::new::<angle::radian>(1.0),
+    };
+    let to_ecef = place().ned_to_ecef();
+    let attitude = to_ecef * Rot::<Body, Ned>::from_roll_pitch_heading(angles);
+    let ([north, east, down], [x, y, z]) = (velocity, rate);
+    BodyState {
+        position: place().to_ecef(),
+        velocity: to_ecef * wind(north, east, down),
+        attitude,
+        rate: Vec3::new::<angular_velocity::radian_per_second>(x, y, z) + attitude.inverse() * earth_rate(),
+    }
+}
+
+/// The flight of `airframe` with its motor at `setting` from the start.
+fn fly(airframe: Pushed, wind: Wind, start: BodyState, setting: f64) -> FlightDynamics<Pushed, 1> {
+    let lag = Vector1::new(setting);
+    FlightDynamics::new(airframe, environment(wind), start, lag, Micros(0))
+}
+
+/// Takes steps of `step` until `duration` has passed.
+fn steps<F: Airframe<A>, const A: usize>(
+    dynamics: &mut FlightDynamics<F, A>,
+    actuators: F::Actuators,
+    step: Micros,
+    duration: Micros,
+) {
+    for _ in 0..duration.0.checked_div(step.0).unwrap() {
+        dynamics.step(&actuators, step).unwrap();
+    }
+}
+
+const SECOND: Micros = Micros(1_000_000);
+
+// What a free body keeps.
+
+/// The potential of [`gravity`], the centrifugal acceleration included, in J/kg.
+fn potential(position: &Vector3<f64>) -> f64 {
+    let (constant, radius, j2) = (3.986_004_418e14, 6_378_137.0, 1.082_627e-3);
+    let distance = position.norm();
+    let sine = position.z / distance;
+    let oblateness = j2 * (radius / distance).powi(2) * (3.0 * sine * sine - 1.0) / 2.0;
+    let from_axis_squared = position.x * position.x + position.y * position.y;
+    -constant / distance * (1.0 - oblateness) - EARTH_RATE * EARTH_RATE * from_axis_squared / 2.0
+}
+
+/// What stays the same while no force but gravity acts on a body.
+struct Kept {
+    /// The energy of the path relative to the turning Earth, in J/kg. The potential has the centrifugal part,
+    /// since the Earth's axes turn. The Coriolis acceleration does no work.
+    path_energy: f64,
+    /// The angular momentum of the path about the Earth's axis, relative to inertial space, in m^2/s. The pull of
+    /// an Earth that is round about its axis has no torque about it. This one needs the Coriolis acceleration.
+    path_momentum: f64,
+    /// The energy of the turning relative to inertial space, in J.
+    turning_energy: f64,
+    /// The angular momentum about the centre of mass, along axes that don't turn, in N m s.
+    turning_momentum: Vector3<f64>,
+}
+
+impl Kept {
+    fn of(state: &BodyState, mass: &MassProperties, seconds: f64) -> Self {
+        let (p, v, rate) = (state.position.si(), state.velocity.si(), state.rate.si());
+        let momentum = mass.inertia_kg_m2() * rate;
+        let to_inertial = UnitQuaternion::from_scaled_axis(Vector3::z() * (EARTH_RATE * seconds));
+        Self {
+            path_energy: v.norm_squared() / 2.0 + potential(p),
+            path_momentum: p.x * v.y - p.y * v.x + EARTH_RATE * (p.x * p.x + p.y * p.y),
+            turning_energy: rate.dot(&momentum) / 2.0,
+            turning_momentum: to_inertial * state.attitude.raw() * momentum,
+        }
+    }
+}
+
+#[test]
+fn a_free_body_keeps_its_energy_and_its_angular_momentum() {
+    let start = body([50.0, 30.0, -300.0], [1.0, -2.0, 3.0]);
+    let mut dynamics = fly(free(uneven()), Wind::Calm, start, 0.0);
+    let first = Kept::of(&start, &uneven(), 0.0);
+    // The potential is counted from the centre of the Earth, which would hide an error behind a large number.
+    let path_energy = start.velocity.si().norm_squared() / 2.0;
+    for second in 1..=60 {
+        steps(&mut dynamics, 0.0, STEP, SECOND);
+        let now = Kept::of(dynamics.state(), &uneven(), f64::from(second));
+        let off = [
+            (now.path_energy - first.path_energy) / path_energy,
+            now.path_momentum / first.path_momentum - 1.0,
+            now.turning_energy / first.turning_energy - 1.0,
+            (now.turning_momentum - first.turning_momentum).norm() / first.turning_momentum.norm(),
+        ];
+        assert!(off.iter().all(|off| off.abs() < 1e-10), "after {second} s: {off:?}");
+    }
+}
+
+#[test]
+fn a_body_whose_weight_is_carried_stays_where_it_is() {
+    let start = body([0.0; 3], [0.0; 3]);
+    let weight = start.attitude.inverse() * gravity(&start.position);
+    // It has two kilograms.
+    let carried = Pushed {
+        full: loads((weight.si() * -2.0).into(), [0.0; 3]),
+        ..free(ball())
+    };
+    let mut dynamics = fly(carried, Wind::Calm, start, 1.0);
+    for second in 1..=60 {
+        steps(&mut dynamics, 1.0, STEP, SECOND);
+        let off = (dynamics.state().position - start.position).norm();
+        assert!(
+            off < Length::new::<length::millimeter>(1.0),
+            "after {second} s: {off:?}"
+        );
+        // An IMU at rest feels what carries it, and turns with the Earth.
+        let read = dynamics.take_increment().unwrap();
+        assert_eq!(read.interval, SECOND);
+        let force = read.velocity / SECOND.as_time() + weight;
+        assert!(force.norm().get::<acceleration::meter_per_second_squared>() < 1e-9);
+        let rate = read.angle / SECOND.as_time() - start.attitude.inverse() * earth_rate();
+        assert!(rate.norm().get::<angular_velocity::radian_per_second>() < 1e-12);
+    }
+}
+
+// The method.
+
+/// A body that tumbles through a wind that depends on the height, while its motor starts: position, velocity,
+/// attitude and rate after 5 s in steps of `step`, and then the two integrals of the increment, in SI units.
+fn tumble(step: Micros) -> [Vector3<f64>; 6] {
+    let airframe = Pushed {
+        mass: uneven(),
+        full: loads([1.0, 2.0, -20.0], [0.01, -0.02, 0.005]),
+        drag: 0.2,
+    };
+    let shear = Wind::Shear {
+        ground: wind(0.0, 0.0, 0.0),
+        aloft: wind(10.0, -20.0, 0.0),
+        height: Length::new::<length::kilometer>(5.0),
+    };
+    let start = body([10.0, 5.0, 0.0], [1.0, -2.0, 3.0]);
+    let mut dynamics = fly(airframe, shear, start, 0.0);
+    steps(&mut dynamics, 1.0, step, Micros(5_000_000));
+    let increment = dynamics.take_increment().unwrap();
+    let state = dynamics.state();
+    [
+        *state.position.si(),
+        *state.velocity.si(),
+        (start.attitude.inverse() * state.attitude).raw().scaled_axis(),
+        *state.rate.si(),
+        *increment.velocity.si(),
+        *increment.angle.si(),
+    ]
+}
+
+#[test]
+fn halving_the_step_cuts_the_error_sixteen_times() {
+    let exact = tumble(STEP);
+    let coarse = tumble(Micros(20_000));
+    let fine = tumble(Micros(10_000));
+    for (index, exact) in exact.iter().enumerate() {
+        let ratio = (coarse[index] - exact).norm() / (fine[index] - exact).norm();
+        assert!((12.0..20.0).contains(&ratio), "number {index}: {ratio}");
+    }
+}
+
+// The increments.
+
+#[test]
+fn the_mechanization_follows_a_coning_body() {
+    let start = body([10.0, 5.0, 0.0], [Shaken::RATE, 0.0, 0.0]);
+    let calm = environment(Wind::Calm);
+    let mut dynamics = FlightDynamics::new(Shaken { mass: ball() }, calm, start, Shaken::start(), Micros(0));
+    let mut found: NavState15<f64> = NavState::new(start.position, start.velocity, start.attitude);
+    let mut previous: Option<ImuIncrement> = None;
+    let mut peak = 0.0_f64;
+    // An IMU at 500 Hz. At 200 Hz, the mechanization's own correction for coning is no longer good for 1 mm.
+    let interval = Micros(2_000);
+    for _ in 0..60_000_000 / interval.0 {
+        steps(&mut dynamics, (), STEP, interval);
+        let current = dynamics.take_increment().unwrap();
+        assert_eq!(current.interval, interval);
+        found = mechanize(&found, &Motion::corrected(previous.as_ref(), &current));
+        previous = Some(current);
+        let error = (found.position - dynamics.state().position).norm();
+        let error = error.get::<length::millimeter>();
+        // `f64::max` would drop a NaN.
+        assert!(error.is_finite());
+        peak = peak.max(error);
+    }
+    assert!(peak < 1.0, "{peak} mm");
+}
+
+#[test]
+fn there_is_no_increment_without_a_step() {
+    let mut dynamics = fly(free(ball()), Wind::Calm, body([0.0; 3], [0.0; 3]), 0.0);
+    assert_eq!(dynamics.take_increment(), None);
+    steps(&mut dynamics, 0.0, STEP, Micros(3_000));
+    assert_eq!(dynamics.take_increment().unwrap().interval, Micros(3_000));
+    assert_eq!(dynamics.time(), Micros(3_000));
+    assert_eq!(dynamics.take_increment(), None);
+}
+
+// The air.
+
+#[test]
+fn the_wind_takes_a_body_with_drag_along() {
+    let draggy = Pushed {
+        drag: 2.0,
+        ..free(ball())
+    };
+    let steady = Wind::Steady(wind(-3.0, 8.0, 0.0));
+    let mut dynamics = fly(draggy, steady, body([0.0; 3], [0.0; 3]), 0.0);
+    // It stands still, so the air comes at it as fast as the wind blows.
+    let before = dynamics.air().unwrap().velocity.norm();
+    assert!((before.get::<velocity::meter_per_second>() - 73.0_f64.sqrt()).abs() < 1e-12);
+    steps(&mut dynamics, 0.0, STEP, Micros(20_000_000));
+    let over_ground = place().ned_to_ecef().inverse() * dynamics.state().velocity;
+    // The Coriolis acceleration, up to 2e-3 m/s^2 at 13 m/s, holds it off the wind's velocity. Its drag is
+    // 1 m/s^2 for each m/s.
+    let off = over_ground.si().xy() - Vector2::new(-3.0, 8.0);
+    assert!(off.norm() < 3e-3, "{over_ground:?}");
+}
+
+#[test]
+fn a_seed_gives_the_same_flight_again() {
+    let flight = |seed| {
+        let conditions = GustConditions {
+            mean: wind(5.0, 0.0, 0.0),
+            speed_at_20_feet: Velocity::new::<velocity::meter_per_second>(7.5),
+            height_above_ground: Length::new::<length::meter>(50.0),
+            airspeed: Velocity::new::<velocity::meter_per_second>(15.0),
+        };
+        let draggy = Pushed {
+            drag: 0.2,
+            ..free(ball())
+        };
+        let gusts = Wind::Gusts(Gusts::new(conditions, seed).unwrap());
+        let mut dynamics = fly(draggy, gusts, body([0.0; 3], [0.0; 3]), 0.0);
+        steps(&mut dynamics, 0.0, STEP, SECOND);
+        *dynamics.state()
+    };
+    assert_eq!(flight(1), flight(1));
+    assert_ne!(flight(1), flight(2));
+}
+
+// What is refused.
+
+#[test]
+fn a_step_that_fails_changes_nothing() {
+    // The standard atmosphere ends at 20 km.
+    let (latitude, longitude) = (place().latitude(), place().longitude());
+    let high = Geodetic::new(latitude, longitude, Length::new::<length::kilometer>(20.1)).unwrap();
+    let here = body([0.0; 3], [0.0; 3]);
+    let above = BodyState {
+        position: high.to_ecef(),
+        ..here
+    };
+    let too_high = NavError::Invalid {
+        what: "height in the standard atmosphere",
+    };
+    let not_a_number = NavError::NonFinite {
+        what: "state of the simulated body",
+    };
+    let cases = [(above, 0.0, too_high), (here, f64::NAN, not_a_number)];
+    for (start, setting, error) in cases {
+        let mut dynamics = fly(free(ball()), Wind::Calm, start, 0.0);
+        assert_eq!(dynamics.step(&setting, STEP), Err(error));
+        assert_eq!(dynamics.state(), &start);
+        assert_eq!(dynamics.time(), Micros(0));
+        assert_eq!(dynamics.take_increment(), None);
+    }
+}
