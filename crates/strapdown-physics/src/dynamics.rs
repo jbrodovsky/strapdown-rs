@@ -19,6 +19,9 @@
 //!
 //! One step is one step of the fourth-order Runge-Kutta method, with the quaternion brought back to length 1.
 //!
+//! [`FlightDynamics::with_ground`] puts [ground](crate::ground) below the vehicle. Its forces and torques are then
+//! part of `f` and `M`.
+//!
 //! # Examples
 //!
 //! A ball with drag, dropped from 1 km. It has no actuators and nothing that lags behind them:
@@ -80,6 +83,8 @@
 //! # Ok::<(), strapdown::NavError>(())
 //! ```
 
+use core::iter;
+
 use strapdown::nalgebra::{Matrix3, Quaternion, SVector, UnitQuaternion, Vector3};
 use strapdown::uom::si::f64::{Mass, Time};
 use strapdown::{
@@ -87,7 +92,8 @@ use strapdown::{
     TorqueVector, Vec3,
 };
 
-use crate::{AirRelative, BodyState, Environment};
+use crate::ground::Footing;
+use crate::{AirRelative, BodyState, ContactPoint, Environment, Ground};
 
 /// How far an inertia matrix may be from symmetric, as a part of its largest element. Rounding leaves that much
 /// when a matrix is turned to other axes.
@@ -176,6 +182,11 @@ pub trait Airframe<const A: usize> {
     /// `rate` is the one relative to inertial space, that of [`BodyState`]. The air turns with the Earth, so
     /// relative to the air, a vehicle turns up to 0.004 deg/s faster or slower.
     fn loads(&self, rate: &Vec3<Body, AngularRate>, lag: &SVector<f64, A>, air: &AirRelative) -> Loads;
+
+    /// The points with which it touches the ground, up to 8. Without any, it falls through.
+    fn contact_points(&self) -> impl Iterator<Item = ContactPoint> {
+        iter::empty()
+    }
 }
 
 /// A vehicle in flight: its shape, what is around it and how it moves.
@@ -185,6 +196,8 @@ pub trait Airframe<const A: usize> {
 pub struct FlightDynamics<F, const A: usize> {
     airframe: F,
     environment: Environment,
+    /// `None` if there is no ground.
+    footing: Option<Footing>,
     moving: Moving<A>,
     time: Micros,
     /// What an IMU has measured since the last call of `take_increment`.
@@ -211,16 +224,32 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
         Self {
             airframe,
             environment,
+            footing: None,
             moving: Moving { body: start, lag },
             time,
             increment: NO_INCREMENT,
         }
     }
 
+    /// Puts `ground` below the vehicle. Without it, there is none, and a vehicle can fall for ever.
+    ///
+    /// The [`ground`](crate::ground) module has the forces and an example.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NavError::NonFinite`] if a number of `ground` or of the airframe's
+    /// [contact points](Airframe::contact_points) is a NaN or an infinity, and [`NavError::Invalid`] if a friction, a
+    /// stiffness or a damping is negative, or if there are more than 8 points.
+    pub fn with_ground(mut self, ground: Ground) -> Result<Self, NavError> {
+        self.footing = Some(Footing::new(ground, self.airframe.contact_points())?);
+        Ok(self)
+    }
+
     /// Lets `duration` pass, in one step, while the actuators are told to do `actuators`.
     ///
-    /// Steps of 1 ms are short enough for small vehicles, whose motors lag by 5 ms or more. Gusts are held over a
-    /// step.
+    /// Steps of 1 ms are short enough for small vehicles, whose motors lag by 5 ms or more. They are short enough for
+    /// the [ground](crate::ground) too: after a landing, both vehicles of this crate lie within 1.5 mm of where shorter
+    /// steps put them. Gusts are held over a step.
     ///
     /// # Errors
     ///
@@ -238,7 +267,12 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
         let fourth = self.slope(&start.after(&third, whole)?, actuators)?;
         let sum = first.plus(&second, 2.0).plus(&third, 2.0).plus(&fourth, 1.0);
         let sixth = whole / 6.0;
-        self.moving = start.after(&sum, sixth)?;
+        let end = start.after(&sum, sixth)?;
+        if let Some(footing) = &mut self.footing {
+            let place = self.environment.place_of(&end.body)?;
+            footing.take_hold(&end.body, &place, self.environment.earth.rate);
+        }
+        self.moving = end;
         self.time = Micros(self.time.0.saturating_add(duration.0));
         self.increment = ImuIncrement {
             angle: self.increment.angle + sum.rate * sixth,
@@ -280,7 +314,8 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
     ///
     /// The same as [`step`](Self::step), for the place where the vehicle is.
     pub fn air(&self) -> Result<AirRelative, NavError> {
-        self.environment.air_at(&self.moving.body)
+        let body = &self.moving.body;
+        self.environment.air_at(&self.environment.place_of(body)?, body)
     }
 
     /// What is around the vehicle, with the gusts of the moment.
@@ -288,17 +323,28 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
         &self.environment
     }
 
+    /// The ground below the vehicle, if there is one.
+    pub fn ground(&self) -> Option<&Ground> {
+        self.footing.as_ref().map(Footing::ground)
+    }
+
     /// The equations of motion.
     fn slope(&self, moving: &Moving<A>, actuators: &F::Actuators) -> Result<Slope<A>, NavError> {
         let Moving { body, lag } = moving;
-        let air = self.environment.air_at(body)?;
-        let Loads { force, torque } = self.airframe.loads(&body.rate, lag, &air);
+        let place = self.environment.place_of(body)?;
+        let air = self.environment.air_at(&place, body)?;
+        let earth = self.environment.earth;
+        let Loads { mut force, mut torque } = self.airframe.loads(&body.rate, lag, &air);
+        if let Some(footing) = &self.footing {
+            let from_ground = footing.loads(body, &place, earth.rate);
+            force = force + from_ground.force;
+            torque = torque + from_ground.torque;
+        }
         let MassProperties {
             mass,
             inertia,
             inverse_inertia,
         } = self.airframe.mass();
-        let earth = self.environment.earth;
         let earth_rate = Vec3::<Ecef, AngularRate>::from_si(Vector3::new(0.0, 0.0, earth.rate.value));
         let specific_force = Vec3::<Body, LinearAcceleration>::from_si(force.si() / mass.value);
         let coriolis = earth_rate.cross(body.velocity) * -2.0;

@@ -30,10 +30,16 @@
 //! - the torque that air across a rotor has on it (`rollingMomentCoefficient` in PX4's model),
 //! - the gyroscopic torque of the turning rotors.
 //!
+//! # On the ground
+//!
+//! It stands on four feet, and lies on its four rotors if it is on its back. Every [`Multirotor`] has the feet of the
+//! x500. Each foot and each rotor sinks in by 5 mm when it carries a quarter of the weight. This is our choice: the
+//! softer the ground, the longer the steps can be that the simulator takes.
+//!
 //! # Where the numbers come from
 //!
 //! [`Multirotor::x500`] has those of PX4's x500, out of the files `models/x500_base/model.sdf` (mass, inertia, places
-//! of the rotors) and `models/x500/model.sdf` (motors) of
+//! of the rotors and the feet) and `models/x500/model.sdf` (motors) of
 //! [PX4-gazebo-models](https://github.com/PX4/PX4-gazebo-models). Copyright (c) 2022, PX4 Autopilot for Drones,
 //! under the BSD 3-Clause License. Only the numbers are from there.
 //!
@@ -82,7 +88,7 @@ use strapdown::uom::si::f64::{AngularVelocity, Force, Length, Mass, MassRate, Ti
 use strapdown::uom::si::{angular_velocity, force, length, mass, mass_rate, time};
 use strapdown::{AngularRate, Body, NavError, Vec3};
 
-use crate::{AirRelative, Airframe, Loads, MassProperties};
+use crate::{AirRelative, Airframe, ContactPoint, Loads, MassProperties};
 
 /// A multirotor with four rotors in an X. The [module](self) says which motor is where, and has the equations.
 ///
@@ -179,6 +185,14 @@ const PLACES: [Place; 4] = [
     },
 ];
 
+/// Where the feet of the x500 are, in front of and beside the centre of mass and below it, in m.
+///
+/// Its skids are two bars along the forward axis, 250 mm long and 15 mm thick, whose middles are 132 mm to the side
+/// and 219.5 mm down. The feet are the ends of their lower edges.
+const FEET_FRONT: f64 = 0.125;
+const FEET_RIGHT: f64 = 0.132;
+const FEET_DOWN: f64 = 0.227;
+
 impl Airframe<4> for Multirotor {
     /// The commanded speed of each rotor, in the order of the [module](self).
     type Actuators = [AngularVelocity; 4];
@@ -224,6 +238,21 @@ impl Airframe<4> for Multirotor {
             force: Vec3::from_si(force),
             torque: Vec3::from_si(torque),
         }
+    }
+
+    /// Four feet, and the four rotors for a vehicle on its back.
+    fn contact_points(&self) -> impl Iterator<Item = ContactPoint> {
+        let Rotors { offset, height, .. } = self.rotors;
+        let feet = (FEET_FRONT, FEET_RIGHT, FEET_DOWN);
+        let rotors = (offset.value, offset.value, -height.value);
+        let load = self.mass.mass() / 4.0;
+        let sink = Length::new::<length::millimeter>(5.0);
+        [feet, rotors].into_iter().flat_map(move |(front, right, down)| {
+            PLACES.iter().map(move |place| {
+                let place = Vec3::forward_right_down::<length::meter>(place.front * front, place.right * right, down);
+                ContactPoint::new(place, load, sink)
+            })
+        })
     }
 }
 

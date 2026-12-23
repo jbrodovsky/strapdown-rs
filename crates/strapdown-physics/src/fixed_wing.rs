@@ -33,6 +33,16 @@
 //! The air that the propeller blows over the tail is left out, so the surfaces do nothing at rest. The
 //! coefficients of the side are linear in the sideslip, and so good for small angles only.
 //!
+//! # On the ground
+//!
+//! It has no wheels. It lies on its belly, which has a point under the nose and one at the back, and leans on one wing
+//! tip by 8.5 degrees. The other points are the second wing tip and the tail. Each sinks in by 5 mm when it carries its
+//! share of the weight.
+//!
+//! **These points are ours.** No source says where the belly is. They fit the
+//! [published length](https://www.designation-systems.net/dusrm/app2/q-19.html) of the Aerosonde, 1.74 m, with the
+//! centre of mass at a third of it, and the wingspan below.
+//!
 //! # Where the numbers come from
 //!
 //! **From tables E.1 and E.2 of the authors' draft of the book's second edition**, `uavbook.pdf` of 2 October 2025.
@@ -119,11 +129,11 @@
 use core::f64::consts::{PI, TAU};
 
 use strapdown::nalgebra::{Matrix3, SVector, Vector3, Vector4};
-use strapdown::uom::si::f64::{Angle, Mass};
-use strapdown::uom::si::mass;
+use strapdown::uom::si::f64::{Angle, Length, Mass};
+use strapdown::uom::si::{length, mass};
 use strapdown::{AngularRate, Body, NavError, Vec3};
 
-use crate::{AirRelative, Airframe, Loads, MassProperties};
+use crate::{AirRelative, Airframe, ContactPoint, Loads, MassProperties};
 
 // The airframe.
 
@@ -139,6 +149,19 @@ const WING_AREA: f64 = 0.55;
 const WING_SPAN: f64 = 2.8956;
 /// Of the wing, front to back, in m.
 const CHORD: f64 = 0.189_94;
+
+/// Where it touches the ground, forward, right and down from the centre of mass, in m. With each point is the mass, in
+/// kg, under whose weight it sinks in by 5 mm.
+const CONTACT_POINTS: [([f64; 3], f64); 5] = [
+    // The belly, which carries the aircraft: under the nose, and at the back of the fuselage.
+    ([0.55, 0.0, 0.12], MASS / 2.0),
+    ([-0.35, 0.0, 0.12], MASS / 2.0),
+    // The tips of the wing.
+    ([0.0, -WING_SPAN / 2.0, -0.1], 1.0),
+    ([0.0, WING_SPAN / 2.0, -0.1], 1.0),
+    // The tail.
+    ([-1.19, 0.0, -0.1], 1.0),
+];
 
 // The coefficients of the air's forces and torques. They have no unit, and all angles are in rad.
 
@@ -368,6 +391,15 @@ impl Airframe<4> for Aerosonde {
             force: Vec3::from_si(force),
             torque: Vec3::from_si(torque),
         }
+    }
+
+    /// The two ends of the belly, the two tips of the wing and the tail.
+    fn contact_points(&self) -> impl Iterator<Item = ContactPoint> {
+        CONTACT_POINTS.into_iter().map(|([front, right, down], kilograms)| {
+            let place = Vec3::forward_right_down::<length::meter>(front, right, down);
+            let load = Mass::new::<mass::kilogram>(kilograms);
+            ContactPoint::new(place, load, Length::new::<length::millimeter>(5.0))
+        })
     }
 }
 

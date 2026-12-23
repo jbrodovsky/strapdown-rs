@@ -13,7 +13,8 @@
 //! [`FlightDynamics`] simulates a vehicle that moves by the forces and torques on it, with gravity, air and
 //! wind from an [`Environment`]. The vehicle is an [`Airframe`]: it says how heavy it is and what acts on it.
 //! [`BodyState`] and [`AirRelative`] are the true state that comes out. Two airframes are here: the
-//! [`Multirotor`] and the [`Aerosonde`], a small fixed-wing aircraft.
+//! [`Multirotor`] and the [`Aerosonde`], a small fixed-wing aircraft. Both can stand on flat [`Ground`], land on it
+//! and slide over it.
 //!
 //! A [`Simulator`] is such a vehicle with a [`SensorSuite`] on board. It is a [`Plant`](strapdown::Plant): it gives
 //! sensor events and takes commands, so an autopilot can fly it.
@@ -51,6 +52,7 @@ pub mod body;
 pub mod dynamics;
 pub mod environment;
 pub mod fixed_wing;
+pub mod ground;
 pub mod gusts;
 pub mod multirotor;
 pub mod plant;
@@ -61,6 +63,7 @@ pub use body::{AirRelative, BodyState};
 pub use dynamics::{Airframe, FlightDynamics, Loads, MassProperties};
 pub use environment::{Earth, Environment, Wind};
 pub use fixed_wing::{Aerosonde, FixedWingActuators};
+pub use ground::{ContactPoint, Ground};
 pub use gusts::{GustConditions, Gusts};
 pub use multirotor::{Multirotor, Rotors};
 pub use plant::{Simulator, SimulatorConfig};
