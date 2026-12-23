@@ -11,6 +11,7 @@ use crate::stand_in::Word;
 fn a_refused_request_changes_nothing() {
     use Request::{Arm, Continue, Disarm, Hold, Land, Return};
     let on_the_ground = [Hold, Continue, Return, Land].map(|request| (request, Refusal::OnTheGround));
+    let committed = [Disarm, Hold, Continue, Return, Land].map(|request| (request, Refusal::Committed));
     let line = [(Disarm, Refusal::InTheAir), (Continue, Refusal::NothingHeld)];
     let cases = [
         ("TakeOff 1, wait, on the ground", &on_the_ground[..]),
@@ -21,6 +22,7 @@ fn a_refused_request_changes_nothing() {
             &[(Return, Refusal::Already(Mode::Return))],
         ),
         ("Land 1, land, in the air", &[(Land, Refusal::Already(Mode::Land))]),
+        ("Land 1, land, committed", &committed),
         ("Land 1, land, on the ground", &on_the_ground),
     ];
     let (mut asked, mut left_alone) = (Bench::ready(), Bench::ready());

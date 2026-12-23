@@ -71,7 +71,7 @@ and the last one is a test. Those of the vehicles are both: the tests fly them, 
 | Path law | `orientate`'s `Guidance` | 13 | `CourseLaw` |
 | Attitude law | `regulate`'s `Controller`, and `AttitudeLaw` | 21 | `AttitudeLaw` |
 | Class of vehicle | `Vehicle`, and `FromPath` for its command | 59 | `Vehicle` |
-| Class of vehicle, for whole missions | `Manoeuvres` as well | 39 | `Manoeuvres` |
+| Class of vehicle, for whole missions | `Manoeuvres` as well | 40 | `Manoeuvres` |
 | Estimator | `strapdown`'s `Estimator`, or a filter that an `Ins` runs | 9 to 43 | [`own_estimators.rs`](tests/closed_loop/own_estimators.rs) |
 
 The settings do depend on each other: an attitude law has to be fast enough for its vehicle, and how far ahead a

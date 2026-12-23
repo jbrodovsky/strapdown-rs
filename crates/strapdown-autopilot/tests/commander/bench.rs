@@ -151,8 +151,8 @@ pub(crate) struct Bench<V: Manoeuvres = StandIn> {
     pub(crate) time: Micros,
     /// While GNSS is silent.
     pub(crate) without_gnss: Range<Micros>,
-    /// What comes with the next step beside the usual events.
-    pub(crate) more: Vec<SensorSample>,
+    /// What comes with the next step beside the usual events, and how long before it was measured.
+    pub(crate) late: Vec<(SensorSample, Micros)>,
 }
 
 impl Bench {
@@ -181,19 +181,26 @@ where
             commander: Commander::new(alignment(), make_estimator, follower, NoTorque, vehicle, config()).unwrap(),
             time: Micros(0),
             without_gnss: Micros(0)..Micros(0),
-            more: Vec::new(),
+            late: Vec::new(),
         }
     }
 
     /// The step after the next IMU sample. A fix comes every second.
     pub(crate) fn step(&mut self) -> CommanderOutput<Word> {
         self.time = after(self.time, SAMPLE);
-        let mut samples = vec![imu_sample()];
+        let mut samples = vec![(imu_sample(), Micros(0))];
         if self.time.0.is_multiple_of(1_000_000) && !self.without_gnss.contains(&self.time) {
-            samples.push(fix());
+            samples.push((fix(), Micros(0)));
         }
-        samples.append(&mut self.more);
-        let events: Vec<_> = samples.into_iter().map(|sample| event(self.time, sample)).collect();
+        samples.append(&mut self.late);
+        let events: Vec<_> = samples
+            .into_iter()
+            .map(|(sample, age)| SensorEvent {
+                measured_at: self.time.since(age).unwrap(),
+                available_at: self.time,
+                sample,
+            })
+            .collect();
         self.commander.step(self.time, &events, &mut |_| {})
     }
 
@@ -258,6 +265,8 @@ pub(crate) fn in_words(status: &CommanderStatus) -> String {
     };
     let whereabouts = if armed.is_on_the_ground {
         "on the ground"
+    } else if armed.is_committed {
+        "committed"
     } else {
         "in the air"
     };
@@ -288,6 +297,9 @@ fn ins_config() -> InsConfig {
     })
 }
 
+/// Where the nose of the vehicle points, in degrees.
+pub(crate) const HEADING: f64 = 30.0;
+
 /// For a vehicle whose heading is known, with nothing but an IMU and GNSS.
 pub(crate) fn alignment() -> Alignment {
     let ins = ins_config();
@@ -299,7 +311,7 @@ pub(crate) fn alignment() -> Alignment {
     };
     let config = AlignmentConfig {
         heading: Some(StatedHeading {
-            heading: Angle::new::<angle::degree>(0.0),
+            heading: Angle::new::<angle::degree>(HEADING),
             sigma: Angle::new::<angle::degree>(5.0),
         }),
         needs_barometer: false,
@@ -332,12 +344,4 @@ fn fix() -> SensorSample {
         position_covariance: Covariance::from_standard_deviations::<length::meter>([3.0; 3]),
         velocity: FixVelocity::None,
     })
-}
-
-fn event(measured_at: Micros, sample: SensorSample) -> SensorEvent {
-    SensorEvent {
-        measured_at,
-        available_at: measured_at,
-        sample,
-    }
 }

@@ -9,4 +9,5 @@ mod arming;
 mod bench;
 mod flights;
 mod requests;
+mod rules;
 mod stand_in;

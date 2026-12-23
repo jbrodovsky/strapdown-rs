@@ -90,7 +90,8 @@ impl Manoeuvres for StandIn {
     }
 }
 
-/// It is on the ground in the first quarter of a second of a take-off, and in the last one of a landing.
+/// It is on the ground in the first quarter of a second of a take-off, and in the last one of a landing. In the one
+/// before that, it can't break off the landing any more.
 fn progress(manoeuvre: &Manoeuvre, elapsed: f64) -> Progress {
     match manoeuvre {
         Manoeuvre::Loiter { duration: None, .. } => Progress::InTheAir,
@@ -98,6 +99,7 @@ fn progress(manoeuvre: &Manoeuvre, elapsed: f64) -> Progress {
         Manoeuvre::Wait => Progress::OnTheGround,
         Manoeuvre::TakeOff { .. } if elapsed < 0.25 => Progress::OnTheGround,
         Manoeuvre::Land { .. } if elapsed >= 0.75 => Progress::OnTheGround,
+        Manoeuvre::Land { .. } if elapsed >= 0.5 => Progress::Committed,
         _ => Progress::InTheAir,
     }
 }

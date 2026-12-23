@@ -270,7 +270,7 @@ let output = autopilot.step(now, &events, &mut |report| { /* one measurement */ 
 Three separate pieces, each a pure function of its inputs so it can be tested exhaustively:
 
 - **Arming:** disarmed or armed. Arming requires that the alignment has found where the vehicle is and how it stands, and a mission that it can fly, the way back included. All that is missing is said at once. Both vehicles arm at rest on the ground, the fixed-wing on its launcher.
-- **After arming,** the mission begins by itself. The vehicle waits with its motors idle until the navigation can be trusted for a take-off, which takes 2 to 3 s. After 5 s it gives up, disarms and says why. After the landing it disarms and aligns again.
+- **After arming,** the mission begins by itself. The vehicle waits with its motors idle until the navigation can be trusted for a take-off, which takes 2 to 3 s. If something that a take-off needs is doubted for 5 s before the vehicle has left the ground, it gives up, disarms and says why. That also holds for an aircraft that is ready on its launcher, so whoever launches it looks at its stage and its doubts first. After the landing it disarms and aligns again.
 - **Mode:** Take-off, Mission, Hold, Return, Land, Descend. Both vehicles have all six, and each does them its own way:
 
 | Mode | Multirotor | Fixed-wing |
@@ -280,7 +280,7 @@ Three separate pieces, each a pure function of its inputs so it can be tested ex
 | Land | Descends slowly until it detects touchdown | Lines up into the wind, descends, flares and touches down on its belly |
 | Descend | Level, at a set sink rate | Level glide |
 
-- **Requests:** hold, continue, return and land, in the air only. A mission that was held goes on where it was. Disarming in the air is refused, and so is a new mission while the vehicle is armed.
+- **Requests:** hold, continue, return and land, in the air only. What was held goes on where it was, except a landing: that begins anew, because the vehicle has to line up again. Disarming in the air is refused, and so is a new mission while the vehicle is armed. While a vehicle does something that it can't break off, such as a flare, it refuses every request.
 - **Layers:** a request leads to a mode, a mode to one manoeuvre after another, and the vehicle turns each manoeuvre into a leg, a command or actuator settings. Modes and manoeuvres are the same for both vehicles.
 
 A real Aerosonde has no landing gear: it launches from a mount on a car roof and [lands on its belly](https://airbornescience.nasa.gov/aircraft/Mk_44_Aerosonde). PX4's fixed-wing take-off also defaults to a [catapult or hand launch](https://docs.px4.io/main/en/flight_modes_fw/takeoff). Following them avoids inventing landing gear and a steered ground roll.

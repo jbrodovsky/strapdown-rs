@@ -19,12 +19,16 @@
 //! | Disarmed | **Arms**, if it is ready | no | no | no | no | no |
 //! | Armed, still or again on the ground | no | **Disarms** | no | no | no | no |
 //! | In the air: `TakeOff`, `Mission` | no | no | **Holds** | no | **Returns** | **Lands** |
-//! | In the air: `Hold` | no | no | no | **Goes on** with what it held | **Returns** | **Lands** |
+//! | In the air: `Hold` | no | no | no | **Goes on** where it was, but a landing begins anew | **Returns** | **Lands** |
 //! | In the air: `Return` | no | no | **Holds** | no | no | **Lands** |
 //! | In the air: `Land` | no | no | **Holds** | no | **Returns** | no |
 //! | In the air: `Descend` | no | no | no | no | no | no |
+//! | In the air: anything that it can't break off now | no | no | no | no | no | no |
 //!
 //! Each "no" is a [`Refusal`] with the reason, and changes nothing.
+//!
+//! The vehicle itself says when it can't break off what it does, with
+//! [`Progress::Committed`](crate::Progress::Committed). The last seconds before a touchdown are an example.
 
 use core::fmt;
 
@@ -104,6 +108,8 @@ pub(crate) enum Activity {
     Disarmed,
     /// It is armed, but hasn't left the ground yet or is back on it.
     OnTheGround,
+    /// It is in the air, and can't break off what it does.
+    Committed,
     InTheAir(Mode),
 }
 
@@ -113,14 +119,16 @@ pub(crate) enum Decision {
     /// Arm if the vehicle is ready.
     Arm,
     Disarm,
-    Begin(Mode),
+    Hold,
     /// Go on with what is held.
     GoOn,
+    Return,
+    Land,
 }
 
 /// The answer to `request`. This is the table of the [module](self).
 pub(crate) const fn answer(activity: Activity, request: Request) -> Result<Decision, Refusal> {
-    use Activity::{Disarmed, InTheAir, OnTheGround};
+    use Activity::{Committed, Disarmed, InTheAir, OnTheGround};
     match (activity, request) {
         (Disarmed, Request::Arm) => Ok(Decision::Arm),
         (Disarmed, _) => Err(Refusal::Disarmed),
@@ -128,6 +136,7 @@ pub(crate) const fn answer(activity: Activity, request: Request) -> Result<Decis
 
         (OnTheGround, Request::Disarm) => Ok(Decision::Disarm),
         (OnTheGround, _) => Err(Refusal::OnTheGround),
+        (Committed, _) => Err(Refusal::Committed),
         (InTheAir(_), Request::Disarm) => Err(Refusal::InTheAir),
 
         (InTheAir(mode @ Mode::Descend), _)
@@ -135,9 +144,9 @@ pub(crate) const fn answer(activity: Activity, request: Request) -> Result<Decis
         | (InTheAir(mode @ Mode::Return), Request::Return)
         | (InTheAir(mode @ Mode::Land), Request::Land) => Err(Refusal::Already(mode)),
 
-        (InTheAir(_), Request::Hold) => Ok(Decision::Begin(Mode::Hold)),
-        (InTheAir(_), Request::Return) => Ok(Decision::Begin(Mode::Return)),
-        (InTheAir(_), Request::Land) => Ok(Decision::Begin(Mode::Land)),
+        (InTheAir(_), Request::Hold) => Ok(Decision::Hold),
+        (InTheAir(_), Request::Return) => Ok(Decision::Return),
+        (InTheAir(_), Request::Land) => Ok(Decision::Land),
         (InTheAir(Mode::Hold), Request::Continue) => Ok(Decision::GoOn),
         (InTheAir(_), Request::Continue) => Err(Refusal::NothingHeld),
     }
@@ -154,6 +163,8 @@ pub enum Refusal {
     OnTheGround,
     /// It is in the air.
     InTheAir,
+    /// It is in the air, and can't break off what it does now. A little later, it may do what it was asked.
+    Committed,
     /// It doesn't hold, so there is nothing to go on with.
     NothingHeld,
     /// It is doing that already, or it comes down and can do nothing else.
@@ -171,6 +182,7 @@ impl fmt::Display for Refusal {
             Self::Armed => write!(f, "the vehicle is already armed"),
             Self::OnTheGround => write!(f, "the vehicle is on the ground"),
             Self::InTheAir => write!(f, "the vehicle is in the air"),
+            Self::Committed => write!(f, "the vehicle can't break off what it does now"),
             Self::NothingHeld => write!(f, "the vehicle holds nothing that could go on"),
             Self::Already(mode) => write!(f, "the vehicle is already {mode}"),
             Self::NotReady(reasons) => write!(f, "the vehicle isn't ready: {reasons}"),
@@ -194,6 +206,7 @@ mod tests {
         when      | Arm   | Disarm   | Hold            | Continue        | Return          | Land
         disarmed  | ARMS  | disarmed | disarmed        | disarmed        | disarmed        | disarmed
         on ground | armed | DISARMS  | on ground       | on ground       | on ground       | on ground
+        committed | armed | not now  | not now         | not now         | not now         | not now
         TakeOff   | armed | in air   | HOLDS           | nothing held    | RETURNS         | LANDS
         Mission   | armed | in air   | HOLDS           | nothing held    | RETURNS         | LANDS
         Hold      | armed | in air   | already Hold    | GOES ON         | RETURNS         | LANDS
@@ -212,15 +225,15 @@ mod tests {
         match answer {
             Ok(Decision::Arm) => "ARMS".to_string(),
             Ok(Decision::Disarm) => "DISARMS".to_string(),
-            Ok(Decision::Begin(Mode::Hold)) => "HOLDS".to_string(),
-            Ok(Decision::Begin(Mode::Return)) => "RETURNS".to_string(),
-            Ok(Decision::Begin(Mode::Land)) => "LANDS".to_string(),
-            Ok(Decision::Begin(mode)) => std::format!("BEGINS {mode:?}"),
+            Ok(Decision::Hold) => "HOLDS".to_string(),
             Ok(Decision::GoOn) => "GOES ON".to_string(),
+            Ok(Decision::Return) => "RETURNS".to_string(),
+            Ok(Decision::Land) => "LANDS".to_string(),
             Err(Refusal::Disarmed) => "disarmed".to_string(),
             Err(Refusal::Armed) => "armed".to_string(),
             Err(Refusal::OnTheGround) => "on ground".to_string(),
             Err(Refusal::InTheAir) => "in air".to_string(),
+            Err(Refusal::Committed) => "not now".to_string(),
             Err(Refusal::NothingHeld) => "nothing held".to_string(),
             Err(Refusal::Already(mode)) => std::format!("already {mode:?}"),
             Err(Refusal::NotReady(_) | Refusal::Fault(_)) => "can't start".to_string(),
@@ -248,6 +261,7 @@ mod tests {
         let mut activities = std::vec![
             ("disarmed".to_string(), Activity::Disarmed),
             ("on ground".to_string(), Activity::OnTheGround),
+            ("committed".to_string(), Activity::Committed),
         ];
         activities.extend(modes.map(|mode| (std::format!("{mode:?}"), Activity::InTheAir(mode))));
 
@@ -283,6 +297,7 @@ mod tests {
             (Refusal::Armed, "the vehicle is already armed"),
             (Refusal::OnTheGround, "the vehicle is on the ground"),
             (Refusal::InTheAir, "the vehicle is in the air"),
+            (Refusal::Committed, "the vehicle can't break off what it does now"),
             (Refusal::NothingHeld, "the vehicle holds nothing that could go on"),
             (Refusal::Already(Mode::TakeOff), "the vehicle is already taking off"),
             (Refusal::Already(Mode::Mission), "the vehicle is already on its mission"),
