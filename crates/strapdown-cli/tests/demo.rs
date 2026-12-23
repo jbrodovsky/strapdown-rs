@@ -340,6 +340,7 @@ fn code_and_file_give_the_same_bytes_and_so_does_a_replay() {
         source: Source::Recording {
             path: flown.clone(),
             date: Some(config.source.date),
+            align: false,
         },
         estimator: vec![config.estimator],
         output: Output::new(folder.join("replay")),
@@ -385,7 +386,11 @@ fn the_estimator_of_the_demo_replays_a_real_recording() {
         ..demo(VehicleKind::Multirotor, &folder).estimator
     };
     let summaries = replay::run(&ReplayConfig {
-        source: Source::Recording { path: log, date: None },
+        source: Source::Recording {
+            path: log,
+            date: None,
+            align: false,
+        },
         estimator: vec![estimator],
         output: Output::new(folder.join("replay")),
     })

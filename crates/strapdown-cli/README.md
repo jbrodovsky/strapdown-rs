@@ -108,6 +108,7 @@ key or part is an error, and nothing runs.
 | `[source]` | `kind` | `"recording"`; one with `"simulator"` is for [`fly`](#flying-in-the-simulator) | required |
 | | `path` | the log, of a recording or of a flight | required |
 | | `date` | the day of the recording, without quotes: `date = 2026-06-21`. Only `mag` needs it, for the Earth's magnetic field; it must be in 2020 to 2029 | none |
+| | `align` | whether to find the start of each run [at rest](#a-recording-that-begins-at-rest) | `false` |
 | `[[estimator]]` | `kind` | `"ekf"` or `"ukf"` | required |
 | | `name` | what the output calls it; no two may be the same | its kind |
 | | `accel_noise_m_s2_per_sqrt_hz` | accelerometer noise, m/s²/√Hz | 0.05 |
@@ -156,12 +157,12 @@ velocity, one of that. The samples of other sensors aren't counted. `forced` cou
 wrong and were fused all the same, which `accepted` leaves out; `replay.mcap` marks each one. `unused`
 includes fixes that were still waiting for IMU data when their run ended. The NIS per degree of freedom averages 1 if the uncertainty that the filter states is right.
 It covers rejected measurements too, because a gate would otherwise make any filter look consistent.
-Each segment of the log starts new estimators from its own start state.
+Each segment of the log starts new estimators from its own start state, unless `align` finds a better one.
 
 **Don't trust the stated uncertainty of the heading after the vehicle has stood still.** It is too small
 then, and far too small if the log starts at rest with a heading that isn't known, as from a phone in a
 vehicle: at rest nothing shows the heading, but the filter becomes sure of it all the same. So let a
-recording start when the vehicle moves, or give the start state a heading that is known. The
+recording start when the vehicle moves, set `align = true`, or give the start state a heading that is known. The
 documentation of `strapdown::Ins` says more.
 
 A warning follows the table for each estimator of which more than a quarter of the measurements were
@@ -175,6 +176,21 @@ agreement with GNSS, not the distance from the truth.
 
 A replay writes more than it reads: a six-hour log of 670 MB gave 1.2 GB with two estimators, in 21 s
 on a desktop computer and with 14 MB of memory.
+
+### A recording that begins at rest
+
+With `align = true` in `[source]`, the estimators don't run while the vehicle stands. Instead, the replay finds out how
+it stands, as an autopilot does before it arms: the tilt, the position and the biases of the gyroscope and the
+barometer. The estimators start with that, 3 s before the vehicle moves, and get nothing from before then.
+
+- **The heading** is from the magnetometer if the first `[[estimator]]` has `mag = true`. Otherwise it is that of the
+  log's start, with its deviation. After 2 minutes at rest in a simulation, with a start that was 50° off and said so, an
+  EKF stated 28° at the departure and was 71° off. With `align` it stated 57° and was 49° off.
+- The noise, the lever arm and `gnss_scale` are those of the first `[[estimator]]`, for all of them. How large the biases
+  can be is from the log's start.
+- **A run has to begin at rest,** for some 12 s and with a fix at least every 5 s. A phone that is still in somebody's hand
+  doesn't count. Any other run starts as the log says, and a warning counts these.
+- The log is read twice, so a replay takes longer.
 
 ### Estimators of one's own
 

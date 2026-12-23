@@ -9,7 +9,7 @@ use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use strapdown::uom::si::f64::Time;
 use strapdown::uom::si::time;
-use strapdown_cli::config::{FlightConfig, ItemConfig, MissionConfig, ReplayConfig, RouteConfig};
+use strapdown_cli::config::{FlightConfig, ItemConfig, MissionConfig, ReplayConfig, RouteConfig, Source};
 use strapdown_cli::fly::{self, FlightError};
 use strapdown_cli::import::{self, ImportError, ImportSummary, SensorLoggerOptions, Stamps, TableOptions};
 use strapdown_cli::plan::{plan_mission, write_mission};
@@ -165,10 +165,13 @@ fn execute(command: &Command) -> Result<Done, Box<dyn Error>> {
             warnings: Vec::new(),
         },
         Command::Replay { config } => {
-            let summaries = run(&ReplayConfig::read(config)?)?;
+            let config = ReplayConfig::read(config)?;
+            let summaries = run(&config)?;
+            let mut warnings: Vec<_> = summaries.iter().filter_map(Summary::warning).collect();
+            warnings.extend(summaries.first().and_then(|summary| not_aligned(&config, summary)));
             Done {
                 results: summary_table(&summaries),
-                warnings: summaries.iter().filter_map(Summary::warning).collect(),
+                warnings,
             }
         }
         Command::Fly { config } => Done {
@@ -202,6 +205,19 @@ fn describe(mission: &MissionConfig) -> String {
     }
     let waypoints = if count == 1 { "waypoint" } else { "waypoints" };
     format!("{count} {waypoints}, {:.2} km to the goal", length / 1e3)
+}
+
+/// What to say if `config` asked for starts at rest, and some runs had none.
+fn not_aligned(config: &ReplayConfig, summary: &Summary) -> Option<String> {
+    let Source::Recording { align, .. } = config.source;
+    let (runs, aligned) = (summary.segments, summary.aligned);
+    (align && aligned < runs).then(|| {
+        format!(
+            "{} of {runs} runs start as the log says, because they don't begin with some 12 s at rest in which every \
+             sensor that is needed was heard",
+            runs.saturating_sub(aligned)
+        )
+    })
 }
 
 /// Flies as the config file at `config` says. If that takes long, it says so first. Returns the summary, or prints how

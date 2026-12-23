@@ -2,7 +2,8 @@
 //!
 //! [`run`] gives every sensor event of a log to every estimator of a [`ReplayConfig`].
 //! [`replay_estimators`] does the same with estimators that no config names, such as your own. Each run
-//! of the log starts new estimators from its start state. In the output folder they write:
+//! of the log starts new estimators from its start state, or from one that the replay finds while the vehicle
+//! is at rest, if the config says [`align`](crate::config::Source::Recording::align). In the output folder they write:
 //!
 //! - `replay.mcap`, a [log](crate::log) of the start states and events that the estimators were
 //!   given, with their solutions and reports. **It contains the positions of the recording.** It can
@@ -16,6 +17,7 @@
 //! older one as it was. A folder that it made stays, empty. A replay that is killed leaves the
 //! temporary files behind.
 
+mod at_rest;
 mod error;
 mod named;
 mod warning;
@@ -29,13 +31,13 @@ use strapdown::estimate::gaussian::{Ekf, Ukf};
 use strapdown::uom::si::f64::{Length, MagneticFluxDensity, Time};
 use strapdown::uom::si::{length, magnetic_flux_density, time};
 use strapdown::{
-    Covariance, Estimator, FixVelocity, Ins, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution,
-    NavState, NavState15, NavState19, Outcome, SensorEvent, SensorSample, SensorSource, StartState,
+    Covariance, Estimator, FixVelocity, Ins, InsConfig, MeasurementKind, MeasurementReport, Micros, NavError,
+    NavSolution, NavState, NavState15, NavState19, Outcome, SensorEvent, SensorSample, SensorSource, StartState,
 };
 
 use crate::config::{Date, EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
 use crate::files::{Unfinished, io_error};
-use crate::log::{LogItem, LogReader, LogWriter, Segment, SolutionInterval};
+use crate::log::{LogError, LogItem, LogReader, LogWriter, Segment, SolutionInterval};
 use crate::magnetic_field::earth_magnetic_field;
 use crate::outcomes::OutcomeCounts;
 use crate::plot::{GroundTrack, REPLAY_SPACING};
@@ -44,6 +46,7 @@ use crate::table::table;
 pub use error::ReplayError;
 pub use named::NamedEstimator;
 
+use at_rest::starts_at_rest;
 use named::check_names;
 
 /// An INS whose filter was chosen when the program ran, by an [`EstimatorConfig`].
@@ -124,13 +127,7 @@ impl AnyIns {
     /// years of the [model](earth_magnetic_field). Returns [`NavError::NearEarthCentre`] if `start` is within
     /// 50 km of the Earth's centre, and [`NavError::Filter`] if the filter refuses the start.
     pub fn new(config: &EstimatorConfig, start: &StartState, date: Option<Date>) -> Result<Self, NavError> {
-        let mut ins_config = config.ins_config()?;
-        if config.mag {
-            let date = date.ok_or(NavError::Invalid {
-                what: "mag: the Earth's magnetic field needs a day, so state the `date` in `[source]`",
-            })?;
-            ins_config.magnetic_field = Some(earth_magnetic_field(&start.position, date)?);
-        }
+        let ins_config = ins_config(config, start, date)?;
         let ins = if config.baro || config.mag {
             let start = with_both_biases(start, config)?;
             match config.kind {
@@ -149,6 +146,18 @@ impl AnyIns {
             baro: config.baro,
         })
     }
+}
+
+/// The settings of the INS that `config` asks for, at `start` and on the day `date`.
+fn ins_config(config: &EstimatorConfig, start: &StartState, date: Option<Date>) -> Result<InsConfig, NavError> {
+    let mut ins_config = config.ins_config()?;
+    if config.mag {
+        let date = date.ok_or(NavError::Invalid {
+            what: "mag: the Earth's magnetic field needs a day, so state the `date` in `[source]`",
+        })?;
+        ins_config.magnetic_field = Some(earth_magnetic_field(&start.position, date)?);
+    }
+    Ok(ins_config)
 }
 
 fn ekf<const E: usize, const N: usize>(start: &StartState) -> Result<Ekf<NavState<f64, E, N>>, NavError> {
@@ -249,6 +258,9 @@ pub struct Summary {
     pub name: String,
     /// How many runs the log has. Each started a new estimator.
     pub segments: usize,
+    /// How many of these began with a start that the replay found at rest, because the config said
+    /// [`align`](Source::Recording::align). The others began with the start of the log.
+    pub aligned: usize,
     /// What became of the positions and velocities. Those that were still waiting for IMU data when their run ended
     /// count as unused, and the log has no report of them.
     pub counts: OutcomeCounts,
@@ -325,6 +337,7 @@ impl NisTotal {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Tally {
     segments: usize,
+    aligned: usize,
     counts: OutcomeCounts,
     /// Given to the estimator of the present run, and not reported yet.
     waiting: usize,
@@ -371,6 +384,7 @@ impl Tally {
         Summary {
             name: name.to_owned(),
             segments: self.segments,
+            aligned: self.aligned,
             counts: self.counts,
             position_nis_per_degree_of_freedom: self.position.per_degree(),
             velocity_nis_per_degree_of_freedom: self.velocity.per_degree(),
@@ -448,7 +462,8 @@ pub(crate) fn root_cause(error: ReplayError, log: &mut LogReader) -> ReplayError
 /// Runs the log that `config` names through its estimators, and writes the results to its output
 /// folder. See the [module](self) for what these are.
 ///
-/// It is [`replay_estimators`] with an [`AnyIns`] for each estimator of the config.
+/// It is [`replay_estimators`] with an [`AnyIns`] for each estimator of the config. If the config says
+/// [`align`](Source::Recording::align), it also reads the log once before that, to find the starts.
 ///
 /// # Errors
 ///
@@ -471,13 +486,17 @@ pub fn run(config: &ReplayConfig) -> Result<Vec<Summary>, ReplayError> {
     for estimator in &config.estimator {
         estimator.check_named()?;
     }
-    let Source::Recording { path, date } = &config.source;
+    let Source::Recording { path, date, align } = &config.source;
     let any_ins = config.estimator.iter().map(|estimator| {
         NamedEstimator::new(estimator.name(), move |start| {
             Ok(Box::new(AnyIns::new(estimator, start, *date)?))
         })
     });
-    replay_estimators(path, any_ins.collect(), &config.output)
+    let starts = match config.estimator.first() {
+        Some(estimator) if *align => starts_at_rest(path, estimator, *date)?,
+        _ => Vec::new(),
+    };
+    replay_from(&starts, path, any_ins.collect(), &config.output)
 }
 
 /// Does what [`run`] does for any estimators: runs `log` through each of `estimators`, and writes the
@@ -526,6 +545,17 @@ pub fn run(config: &ReplayConfig) -> Result<Vec<Summary>, ReplayError> {
 /// ```
 pub fn replay_estimators(
     log: &Path,
+    estimators: Vec<NamedEstimator<'_>>,
+    output: &Output,
+) -> Result<Vec<Summary>, ReplayError> {
+    replay_from(&[], log, estimators, output)
+}
+
+/// Does what [`replay_estimators`] does, but begins each run at its start in `starts`, if there is one. The log's own
+/// start and the events up to that time are left out.
+fn replay_from(
+    starts: &[Option<StartState>],
+    log: &Path,
     mut estimators: Vec<NamedEstimator<'_>>,
     output: &Output,
 ) -> Result<Vec<Summary>, ReplayError> {
@@ -550,7 +580,7 @@ pub fn replay_estimators(
         solution_interval,
     };
     let mut tallies = vec![Tally::default(); estimators.len()];
-    replay_runs(&mut estimators, &mut reader, &mut tallies, &mut recorder)
+    replay_runs(starts, &mut estimators, &mut reader, &mut tallies, &mut recorder)
         .map_err(|error| root_cause(error, &mut reader))?;
     if tallies.iter().all(Tally::is_empty) {
         return Err(ReplayError::NoRun { path: log.to_owned() });
@@ -623,14 +653,23 @@ struct Recorded<'a> {
     solution_interval: SolutionInterval,
 }
 
-/// Replays every run of `log` through new estimators.
+/// Replays every run of `log` through new estimators, from its start in `starts` if there is one.
 fn replay_runs(
+    starts: &[Option<StartState>],
     estimators: &mut [NamedEstimator<'_>],
     log: &mut LogReader,
     tallies: &mut [Tally],
     recorder: &mut Recorder,
 ) -> Result<(), ReplayError> {
-    while let Some((start, mut events)) = log.next_segment()? {
+    let mut starts = starts.iter().copied();
+    while let Some((mut start, mut events)) = log.next_segment()? {
+        if let Some(at_rest) = starts.next().flatten() {
+            start = at_rest;
+            pass_over(&mut events, start.time)?;
+            for tally in &mut *tallies {
+                tally.aligned = tally.aligned.saturating_add(1);
+            }
+        }
         let mut recorded = Vec::new();
         for (index, (estimator, tally)) in estimators.iter_mut().zip(&mut *tallies).enumerate() {
             let NamedEstimator { name, new_estimator } = estimator;
@@ -641,6 +680,16 @@ fn replay_runs(
             });
         }
         replay_run(&start, &mut events, recorded, recorder)?;
+    }
+    Ok(())
+}
+
+/// Passes over the `events` up to the IMU data that end at `time`.
+fn pass_over(events: &mut Segment<'_>, time: Micros) -> Result<(), LogError> {
+    while let Some(event) = events.next()? {
+        if matches!(event.sample, SensorSample::Imu(_)) && event.measured_at >= time {
+            break;
+        }
     }
     Ok(())
 }

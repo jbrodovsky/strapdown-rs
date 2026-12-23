@@ -103,6 +103,7 @@ fn measure() -> Numbers {
         source: Source::Recording {
             path: log.clone(),
             date: None,
+            align: false,
         },
         estimator: estimators.to_vec(),
         output: Output::new(folder.join("output")),

@@ -154,6 +154,7 @@ fn config(log: &Path, estimator: EstimatorConfig) -> ReplayConfig {
         source: Source::Recording {
             path: log.to_owned(),
             date: Some(DATE),
+            align: false,
         },
         estimator: vec![estimator],
         output: Output {
@@ -324,6 +325,7 @@ fn a_magnetometer_needs_a_date_that_the_model_has() {
         source: Source::Recording {
             path: log.clone(),
             date,
+            align: false,
         },
         ..config(&log, aided(EstimatorKind::Ekf, false, true))
     };
@@ -374,6 +376,7 @@ fn a_date_is_read_from_a_config_file() {
     let source = |date| Source::Recording {
         path: PathBuf::from("a.mcap"),
         date,
+        align: false,
     };
     assert_eq!(read("date = 2026-06-21").unwrap().source, source(Some(DATE)));
     assert_eq!(read("").unwrap().source, source(None));

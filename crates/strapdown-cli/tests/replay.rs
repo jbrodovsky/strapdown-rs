@@ -127,6 +127,7 @@ fn config(log: &Path, folder: &Path, estimators: &[EstimatorConfig]) -> ReplayCo
         source: Source::Recording {
             path: log.to_owned(),
             date: None,
+            align: false,
         },
         estimator: estimators.to_vec(),
         output: Output::new(folder.to_owned()),
@@ -1003,7 +1004,14 @@ fn the_example_has_the_documented_defaults() {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/replay.toml");
     let config = ReplayConfig::read(&example).unwrap();
     let path = PathBuf::from("target/test_data.mcap");
-    assert_eq!(config.source, Source::Recording { path, date: None });
+    assert_eq!(
+        config.source,
+        Source::Recording {
+            path,
+            date: None,
+            align: false
+        }
+    );
     assert_eq!(config.output, Output::new(PathBuf::from("target/replay")));
     assert_eq!(config.estimator, [ekf(), ukf()]);
     let expected = EstimatorConfig {
@@ -1450,6 +1458,7 @@ fn any_estimator_can_be_replayed() {
     let expected = Summary {
         name: "parked".to_owned(),
         segments: 2,
+        aligned: 0,
         // It reports nothing of the velocities, which are therefore left waiting.
         counts: counts([6, 0, 0, 6]),
         position_nis_per_degree_of_freedom: 2.0,
@@ -1611,6 +1620,7 @@ fn the_summary_table_has_a_row_for_each_estimator() {
     let summary = |name: &str, nis| Summary {
         name: name.to_owned(),
         segments: 3,
+        aligned: 0,
         counts: counts([12_345, 42, 0, 7]),
         position_nis_per_degree_of_freedom: nis,
         velocity_nis_per_degree_of_freedom: f64::NAN,
@@ -1630,6 +1640,7 @@ fn good_summary() -> Summary {
     Summary {
         name: "mine".to_owned(),
         segments: 1,
+        aligned: 0,
         counts: counts([80, 0, 0, 0]),
         position_nis_per_degree_of_freedom: 1.0,
         velocity_nis_per_degree_of_freedom: 1.0,
