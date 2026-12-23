@@ -480,12 +480,7 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
 
     /// Checks the numbers of an IMU sample, and that its interval follows on from what came before.
     fn check_imu(&self, end: Micros, increment: &ImuIncrement) -> Result<(), NavError> {
-        if !is_finite(increment.angle.si()) || !is_finite(increment.velocity.si()) {
-            return Err(NavError::NonFinite { what: "imu" });
-        }
-        if increment.interval == Micros(0) {
-            return Err(NavError::Invalid { what: "imu interval" });
-        }
+        increment.check()?;
         let start = self.next_start();
         if end.since(increment.interval) == Some(start) {
             return Ok(());

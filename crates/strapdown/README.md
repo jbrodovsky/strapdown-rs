@@ -15,8 +15,9 @@ random walks of biases (`AccelNoise`, `GyroNoise`, `AccelBiasWalk`, `GyroBiasWal
 filter propagate that state (`InsNoise`, `Coast`), GNSS fixes with their measurement models (`GnssFix`,
 `PositionModel`, `VelocityModel`, `GroundVelocityModel`), the measurement models of a barometer
 (`BaroModel`) and a magnetometer (`MagModel`), time-stamped sensor events (`SensorEvent`), the starting
-state (`StartState`), an inertial navigation system that runs any Gaussian filter from `estimate` on
-those events (`Ins`) and the error type (`NavError`).
+state (`StartState`), a detector of vehicles that stand still (`Standstill`), an inertial navigation
+system that runs any Gaussian filter from `estimate` on those events (`Ins`) and the error type
+(`NavError`).
 
 ```rust
 use strapdown::uom::si::f64::Time;

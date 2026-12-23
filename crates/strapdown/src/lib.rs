@@ -12,8 +12,9 @@
 //! ([`GnssFix`], [`PositionModel`], [`VelocityModel`], [`GroundVelocityModel`]), the measurement models of a
 //! barometer ([`BaroModel`]) and a magnetometer ([`MagModel`]), time-stamped sensor events
 //! ([`SensorEvent`]), the sources that they come from ([`SensorSource`]) and those that can be flown
-//! ([`Plant`]), the starting state ([`StartState`]), an inertial navigation system that runs any
-//! Gaussian filter from `estimate` on those events ([`Ins`]) and the error type ([`NavError`]).
+//! ([`Plant`]), the starting state ([`StartState`]), a detector of vehicles that stand still ([`Standstill`]), an
+//! inertial navigation system that runs any Gaussian filter from `estimate` on those events ([`Ins`]) and the error
+//! type ([`NavError`]).
 //!
 //! [`estimate`], [`nalgebra`] and [`uom`] appear in the public API, so all three are re-exported: use
 //! these re-exports to get matching versions.
@@ -50,6 +51,7 @@ pub mod mag;
 pub mod noise;
 pub mod process;
 pub mod quantity;
+pub mod standstill;
 pub mod start;
 pub mod state;
 pub mod time;
@@ -76,7 +78,8 @@ pub use quantity::{
     AngularRate, Cross, ForceVector, LinearAcceleration, LinearVelocity, MagneticField, Position, Quantity,
     RotationVector, Scalar, TorqueVector, UnitOf,
 };
-pub use start::{StartSigmas, StartState};
+pub use standstill::{Movement, Standstill};
+pub use start::{BiasSigmas, StartSigmas, StartState};
 pub use state::{NavState, NavState15, NavState16, NavState19, mechanize};
 pub use time::Micros;
 

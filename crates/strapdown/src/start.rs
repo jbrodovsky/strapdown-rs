@@ -172,6 +172,38 @@ pub struct StartSigmas {
     pub mag_bias: MagneticFluxDensity,
 }
 
+/// How large the biases of the sensors can be, as standard deviations along every axis: what is known of them before a
+/// vehicle has stood still.
+///
+/// These are the four of [`StartSigmas`] that an `Alignment` has to be told. It finds the rest.
+///
+/// # Examples
+///
+/// ```
+/// use strapdown::BiasSigmas;
+/// use strapdown::uom::si::f64::{Acceleration, AngularVelocity, Length, MagneticFluxDensity};
+/// use strapdown::uom::si::{acceleration, angular_velocity, length, magnetic_flux_density};
+///
+/// let biases = BiasSigmas {
+///     accel: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
+///     gyro: AngularVelocity::new::<angular_velocity::degree_per_second>(0.05),
+///     baro: Length::new::<length::meter>(100.0),
+///     mag: MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(1.0),
+/// };
+/// assert_eq!(biases.baro.value, 100.0);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BiasSigmas {
+    /// Of the [accelerometer's bias](StartSigmas::accel_bias).
+    pub accel: Acceleration,
+    /// Of the [gyroscope's bias](StartSigmas::gyro_bias).
+    pub gyro: AngularVelocity,
+    /// Of the [barometer's bias](StartSigmas::baro_bias).
+    pub baro: Length,
+    /// Of the [magnetometer's bias](StartSigmas::mag_bias).
+    pub mag: MagneticFluxDensity,
+}
+
 impl StartSigmas {
     /// Checks that these are finite and not negative. The error names the bad one.
     fn check(&self) -> Result<(), NavError> {

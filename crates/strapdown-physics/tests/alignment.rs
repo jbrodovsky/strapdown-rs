@@ -1,0 +1,520 @@
+//! What a vehicle at rest finds out about itself, checked against the truth of simulated ones: whether it stands, and the
+//! state it starts from.
+//!
+//! The sensors and their errors are those of the flights in `aiding.rs`.
+
+// Says that the helpers are test code too, so that Clippy lets them unwrap.
+#![cfg(test)]
+
+use std::f64::consts::TAU;
+use std::thread;
+
+use strapdown::nalgebra::{SVector, Vector3};
+use strapdown::uom::si::f64::{
+    Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Time, Velocity,
+};
+use strapdown::uom::si::{
+    acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, time, velocity,
+};
+use strapdown::{
+    AccelBiasWalk, BaroBiasWalk, BiasSigmas, Geodetic, GyroBiasWalk, ImuIncrement, InsNoise, LatitudeLongitude,
+    MagBiasWalk, MagneticField, Micros, Movement, Ned, RollPitchHeading, SensorEvent, SensorSample, Standstill, Vec3,
+    pressure_height, standard_atmosphere,
+};
+use strapdown_physics::{
+    Aerosonde, AirRelative, Airframe, BaroErrors, BodyState, Earth, Environment, FixedWingActuators, FlightDynamics,
+    GnssErrors, Ground, ImuErrors, Launcher, LocalMotion, MagErrors, Multirotor, PrescribedMotion,
+    RollPitchHeadingRate, SensorErrors, SensorSuite, Trajectory, Truth, Wind,
+};
+
+/// The time between two looks at the sensors. The IMU measures at every second one, and the others between them.
+const TICK: Micros = Micros(5_000);
+const IMU_INTERVAL: Micros = Micros(10_000);
+/// The step of a simulated vehicle.
+const STEP: Micros = Micros(1_000);
+const SECOND: Micros = Micros(1_000_000);
+
+fn seconds(number: u32) -> Micros {
+    Micros::from_seconds(f64::from(number)).unwrap()
+}
+
+fn meters(number: f64) -> Length {
+    Length::new::<length::meter>(number)
+}
+
+fn degrees(number: f64) -> Angle {
+    Angle::new::<angle::degree>(number)
+}
+
+fn microteslas(number: f64) -> MagneticFluxDensity {
+    MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(number)
+}
+
+fn somewhere() -> LatitudeLongitude {
+    LatitudeLongitude {
+        latitude: degrees(45.0),
+        longitude: degrees(10.0),
+    }
+}
+
+fn origin() -> Geodetic {
+    Geodetic::new(somewhere(), meters(100.0)).unwrap()
+}
+
+/// The Earth's field at [`origin`], about: 21 uT along the ground, and a dip of 64 degrees.
+fn earth_field() -> Vec3<Ned, MagneticField> {
+    Vec3::north_east_down::<magnetic_flux_density::microtesla>(21.0, 1.5, 43.0)
+}
+
+// The sensors.
+
+/// The deviations of the biases that the sensors have, which the filter and the alignment are told.
+fn biases() -> BiasSigmas {
+    BiasSigmas {
+        accel: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
+        gyro: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
+        baro: height_bias(-baro_errors().bias),
+        mag: microteslas(1.0),
+    }
+}
+
+/// A barometer that is off by the weather: by 5 hPa, which are 42 m, with a day in which it changes.
+fn baro_errors() -> BaroErrors {
+    BaroErrors {
+        noise: Pressure::new::<pressure::pascal>(2.0),
+        bias: Pressure::new::<pressure::pascal>(500.0),
+        bias_time_constant: Time::new::<time::hour>(24.0),
+        limit: Pressure::new::<pressure::pascal>(125_000.0),
+        interval: Micros(40_000),
+        first_at: TICK,
+        delay: Micros(0),
+    }
+}
+
+fn sensor_errors() -> SensorErrors {
+    SensorErrors {
+        gnss: Some(GnssErrors {
+            position_ned: [1.5, 1.5, 3.0].map(meters),
+            velocity_ned: [0.1, 0.1, 0.2].map(Velocity::new::<velocity::meter_per_second>),
+            interval: SECOND,
+            first_at: Micros(1_005_000),
+            lever_arm: Vec3::forward_right_down::<length::meter>(0.3, 0.1, -0.2),
+        }),
+        baro: Some(baro_errors()),
+        mag: Some(MagErrors {
+            noise: microteslas(0.5),
+            bias: biases().mag,
+            bias_time_constant: Time::new::<time::hour>(1_000.0),
+            limit: microteslas(4_900.0),
+            interval: Micros(100_000),
+            first_at: Micros(15_000),
+            delay: Micros(0),
+        }),
+        ..SensorErrors::new(ImuErrors {
+            accel_bias_walk: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(1e-4),
+            gyro_bias_walk: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-6),
+            accel_turn_on: biases().accel,
+            gyro_turn_on: biases().gyro,
+            ..ImuErrors::bmi088().with_vibration(5.0)
+        })
+    }
+}
+
+/// How far the height that a barometer gives at [`origin`] is off if its pressure is off by `bias`. A pressure that is
+/// too high gives a height that is too low.
+fn height_bias(bias: Pressure) -> Length {
+    let truth = standard_atmosphere(origin().height()).unwrap().pressure;
+    pressure_height(truth + bias).unwrap() - origin().height()
+}
+
+/// The noise that was simulated.
+fn noise() -> InsNoise {
+    let imu = sensor_errors().imu;
+    // What the documentation of `ReadingErrors` says about a bias that a filter takes for a random walk.
+    let per_root_second = (2.0 / baro_errors().bias_time_constant.get::<time::second>()).sqrt();
+    InsNoise {
+        accel: imu.accel_noise,
+        gyro: imu.gyro_noise,
+        accel_bias: imu.accel_bias_walk,
+        gyro_bias: imu.gyro_bias_walk,
+        baro_bias: BaroBiasWalk::per_root_second::<length::meter>(biases().baro.value * per_root_second),
+        // Nothing changes the bias of the magnetometer here.
+        mag_bias: MagBiasWalk::from_si(0.0),
+    }
+}
+
+// The vehicles.
+
+/// Something whose motion is known.
+trait World {
+    /// Goes on until `time`, and returns the state there.
+    fn go_on(&mut self, time: Micros) -> BodyState;
+
+    /// What an IMU without errors measures from `from` until `to`, which is where the world is.
+    fn increment(&mut self, from: Micros, to: Micros) -> ImuIncrement;
+}
+
+impl<M: Trajectory> World for PrescribedMotion<M> {
+    fn go_on(&mut self, time: Micros) -> BodyState {
+        let state = self.truth(time);
+        BodyState {
+            position: state.position,
+            velocity: state.velocity,
+            attitude: state.attitude,
+            rate: self.angular_rate(time),
+        }
+    }
+
+    fn increment(&mut self, from: Micros, to: Micros) -> ImuIncrement {
+        Self::increment(self, from, to)
+    }
+}
+
+/// A simulated vehicle, and what its motors and surfaces do at each time.
+struct Simulated<F: Airframe<4>> {
+    dynamics: FlightDynamics<F, 4>,
+    actuators: fn(Micros) -> F::Actuators,
+    /// When it is launched, if it waits on a launcher.
+    launch: Option<Micros>,
+}
+
+impl<F: Airframe<4>> World for Simulated<F> {
+    fn go_on(&mut self, time: Micros) -> BodyState {
+        while self.dynamics.time() < time {
+            if self.launch == Some(self.dynamics.time()) {
+                self.dynamics.launch().unwrap();
+            }
+            let actuators = (self.actuators)(self.dynamics.time());
+            self.dynamics.step(&actuators, STEP).unwrap();
+        }
+        *self.dynamics.state()
+    }
+
+    fn increment(&mut self, _: Micros, _: Micros) -> ImuIncrement {
+        self.dynamics.take_increment().unwrap()
+    }
+}
+
+/// A day without wind.
+fn calm() -> Environment {
+    Environment {
+        earth: Earth::wgs84(),
+        wind: Wind::Calm,
+        magnetic_field: earth_field(),
+    }
+}
+
+fn rotors_at(speed: f64) -> [AngularVelocity; 4] {
+    [AngularVelocity::new::<angular_velocity::radian_per_second>(speed); 4]
+}
+
+/// An x500 on its feet, whose rotors turn as fast as `rotors` says, in rad/s.
+fn x500_on_grass(rotors: fn(Micros) -> [AngularVelocity; 4]) -> Simulated<Multirotor> {
+    let (airframe, grass) = (Multirotor::x500().unwrap(), Ground::grass(origin().height()));
+    let still = SVector::zeros();
+    Simulated {
+        dynamics: FlightDynamics::on_ground(airframe, calm(), grass, somewhere(), degrees(40.0), still, Micros(0))
+            .unwrap(),
+        actuators: rotors,
+        launch: None,
+    }
+}
+
+/// An Aerosonde on its belly and a wing tip, with a bank of 8.5 degrees.
+fn aerosonde_on_grass() -> Simulated<Aerosonde> {
+    let (airframe, grass) = (Aerosonde::new().unwrap(), Ground::grass(origin().height()));
+    let still = SVector::zeros();
+    Simulated {
+        dynamics: FlightDynamics::on_ground(airframe, calm(), grass, somewhere(), degrees(-110.0), still, Micros(0))
+            .unwrap(),
+        actuators: |_| FixedWingActuators::default(),
+        launch: None,
+    }
+}
+
+/// An Aerosonde on a rail that points up by 15 degrees.
+fn aerosonde_on_launcher(launch: Option<Micros>) -> Simulated<Aerosonde> {
+    let launcher = Launcher {
+        place: origin(),
+        elevation: degrees(15.0),
+        course: degrees(200.0),
+        length: meters(3.0),
+        speed: Velocity::new::<velocity::meter_per_second>(20.0),
+    };
+    let still = SVector::zeros();
+    Simulated {
+        dynamics: FlightDynamics::on_launcher(Aerosonde::new().unwrap(), calm(), launcher, still, Micros(0)).unwrap(),
+        actuators: |_| FixedWingActuators::default(),
+        launch,
+    }
+}
+
+/// A vehicle that someone moves by hand.
+#[derive(Clone, Copy)]
+struct Moved {
+    /// From when on.
+    from: Micros,
+    /// For how long.
+    duration: Micros,
+    /// How far, in m, along north, east and down.
+    by: Vector3<f64>,
+    /// By which angle about the vertical.
+    turn: Angle,
+}
+
+impl Trajectory for Moved {
+    fn at(&self, time: Time) -> LocalMotion {
+        let duration = self.duration.as_seconds();
+        let since = (time.get::<time::second>() - self.from.as_seconds()).clamp(0.0, duration);
+        // The speed grows and falls as a swing of a cosine, so that the acceleration doesn't jump.
+        let (sin, cos) = (TAU * since / duration).sin_cos();
+        let moves = 0.0 < since && since < duration;
+        let turn = if moves { self.turn } else { degrees(0.0) };
+        LocalMotion {
+            position: Vec3::from_si(self.by * (since / duration - sin / TAU)),
+            velocity: Vec3::from_si(self.by * ((1.0 - cos) / duration)),
+            acceleration: Vec3::from_si(self.by * (TAU * sin / duration / duration)),
+            attitude: RollPitchHeading {
+                roll: degrees(2.0),
+                pitch: degrees(-3.0),
+                heading: degrees(70.0) + self.turn * (since / duration),
+            },
+            attitude_rate: RollPitchHeadingRate {
+                heading: (turn / self.duration.as_time()).into(),
+                ..RollPitchHeadingRate::default()
+            },
+        }
+    }
+}
+
+/// The ways in which a vehicle rests in these tests.
+fn poses() -> [fn() -> Box<dyn World>; 3] {
+    [
+        || Box::new(x500_on_grass(|_| rotors_at(0.0))),
+        || Box::new(aerosonde_on_grass()),
+        || Box::new(aerosonde_on_launcher(None)),
+    ]
+}
+
+/// A vehicle with its sensors.
+struct Rig {
+    world: Box<dyn World>,
+    sensors: SensorSuite,
+    time: Micros,
+}
+
+impl Rig {
+    fn new(world: Box<dyn World>, seed: u64) -> Self {
+        Self::with_sensors(world, &sensor_errors(), seed)
+    }
+
+    fn with_sensors(world: Box<dyn World>, errors: &SensorErrors, seed: u64) -> Self {
+        Self {
+            world,
+            sensors: SensorSuite::new(*errors, seed).unwrap(),
+            time: Micros(0),
+        }
+    }
+
+    /// Gives `handle` everything that the sensors measure from now until `end`.
+    fn run(&mut self, end: Micros, mut handle: impl FnMut(&SensorEvent)) {
+        while self.time < end {
+            self.time = Micros(self.time.0.saturating_add(TICK.0));
+            let state = self.world.go_on(self.time);
+            let from = self.time.since(IMU_INTERVAL);
+            let from = from.filter(|_| self.time.0.is_multiple_of(IMU_INTERVAL.0));
+            let increment = from.map(|from| self.world.increment(from, self.time));
+            self.sensors.sample(self.time, &seen(state), increment).unwrap();
+            for event in &mut self.sensors {
+                handle(&event);
+            }
+        }
+    }
+}
+
+/// What the sensors see of a vehicle in `state`.
+fn seen(state: BodyState) -> Truth {
+    let place = Geodetic::from_ecef(&state.position).unwrap();
+    Truth {
+        state,
+        air: AirRelative {
+            velocity: state.attitude.inverse() * state.velocity,
+            air: standard_atmosphere(place.height()).unwrap(),
+        },
+        magnetic_field: earth_field(),
+        height_above_ground: place.height(),
+    }
+}
+
+/// The result of `run` for each seed below `runs`, on as many threads as the machine has.
+fn every_seed<R: Send>(runs: u32, run: impl Fn(u64) -> R + Sync) -> Vec<R> {
+    let threads = thread::available_parallelism().map_or(1, usize::from);
+    let run = &run;
+    thread::scope(|scope| {
+        // Every worker is started before the first is waited for.
+        let mut workers = Vec::new();
+        for first in 0..threads {
+            let seeds = (0..u64::from(runs)).skip(first).step_by(threads);
+            workers.push(scope.spawn(move || seeds.map(run).collect::<Vec<_>>()));
+        }
+        workers.into_iter().flat_map(|worker| worker.join().unwrap()).collect()
+    })
+}
+
+const RUNS: u32 = 100;
+
+// Whether it stands.
+
+/// Runs `rig` until `end`. Returns when the answer of `standstill` changed.
+fn watch(rig: &mut Rig, standstill: &mut Standstill, end: Micros) -> Vec<Micros> {
+    let mut changes = Vec::new();
+    rig.run(end, |event| {
+        if let SensorSample::Imu(increment) = event.sample {
+            let before = standstill.is_still();
+            standstill.update(&increment).unwrap();
+            if standstill.is_still() != before {
+                changes.push(event.measured_at);
+            }
+        }
+    });
+    changes
+}
+
+fn default_standstill() -> Standstill {
+    Standstill::new(Movement::limits(&noise(), &biases())).unwrap()
+}
+
+/// 42,000 looks at vehicles that rest. If each number goes over its limit once in a million looks, at most 0.2 looks go
+/// wrong.
+#[test]
+fn a_vehicle_at_rest_is_found_to_stand_and_goes_on_standing() {
+    for pose in poses() {
+        for changes in every_seed(RUNS, |seed| {
+            watch(&mut Rig::new(pose(), seed), &mut default_standstill(), seconds(30))
+        }) {
+            assert_eq!(changes, [seconds(2)]);
+        }
+    }
+}
+
+/// Nobody can count what happens once in a million looks. This counts what happens once in a hundred, with limits that
+/// are made for that.
+#[test]
+fn chance_goes_over_a_limit_as_often_as_promised() {
+    // The numbers that the squares are below with a probability of 99 %, over those of the default limits.
+    let spread = (46.963_f64 / 77.188).sqrt();
+    let limits = Movement::limits(&noise(), &biases());
+    let over: Vec<[u32; 2]> = every_seed(RUNS, |seed| {
+        let mut rig = Rig::new(Box::new(x500_on_grass(|_| rotors_at(0.0))), seed);
+        let mut standstill = default_standstill();
+        let mut over = [0; 2];
+        // Every window once.
+        for window in 1..=50 {
+            watch(&mut rig, &mut standstill, seconds(2 * window));
+            let movement = standstill.movement().unwrap();
+            over[0] += u32::from(movement.accel_spread > limits.accel_spread * spread);
+            over[1] += u32::from(movement.gyro_spread > limits.gyro_spread * spread);
+        }
+        over
+    });
+    // Of 5,000 windows 50, with a deviation of 7.
+    for index in 0..2 {
+        let count: u32 = over.iter().map(|over| over[index]).sum();
+        assert!((29..=71).contains(&count), "{count}");
+    }
+}
+
+/// How long after `from` a vehicle that stood until then is found to move, for each of [`RUNS`] seeds, sorted.
+fn found_after(from: Micros, end: Micros, world: impl Fn() -> Box<dyn World> + Sync) -> Vec<Micros> {
+    let mut found = every_seed(RUNS, |seed| {
+        let changes = watch(&mut Rig::new(world(), seed), &mut default_standstill(), end);
+        assert_eq!(changes[0], seconds(2), "seed {seed}");
+        assert!(changes.len() > 1, "seed {seed}: it wasn't found");
+        changes[1].since(from).unwrap()
+    });
+    found.sort();
+    found
+}
+
+const FROM: Micros = Micros(10_000_000);
+
+/// Someone who moves the vehicle by hand, from [`FROM`] on.
+fn moved(duration: Micros, by: [f64; 3], turn: f64) -> impl Fn() -> Box<dyn World> {
+    let motion = Moved {
+        from: FROM,
+        duration,
+        by: Vector3::from(by),
+        turn: degrees(turn),
+    };
+    move || Box::new(PrescribedMotion::new(origin(), motion))
+}
+
+#[test]
+fn a_push_a_lift_and_a_launch_are_found_at_once() {
+    let block = Micros(200_000);
+    let pushed_by_20_cm = found_after(FROM, seconds(11), moved(SECOND, [0.2, 0.0, 0.0], 0.0));
+    assert_eq!(pushed_by_20_cm.last(), Some(&block));
+    let lifted_by_1_m = found_after(FROM, seconds(12), moved(seconds(2), [0.0, 0.0, -1.0], 0.0));
+    assert_eq!(lifted_by_1_m.last(), Some(&block));
+    let launched = found_after(FROM, seconds(11), || Box::new(aerosonde_on_launcher(Some(FROM))));
+    assert_eq!(launched.last(), Some(&block));
+    let turned_by_a_degree = found_after(FROM, seconds(11), moved(SECOND, [0.0; 3], 1.0));
+    assert!(turned_by_a_degree.last() <= Some(&seconds(1)), "{turned_by_a_degree:?}");
+}
+
+/// The rate is only a little over the limit of 0.42 degrees per second, so a gyroscope whose bias is against it hides it
+/// for some time. The documentation of `standstill` has these numbers.
+#[test]
+fn a_turn_of_half_a_degree_per_second_is_found_within_seconds() {
+    for turn in [30.0, -30.0] {
+        let found = found_after(FROM, seconds(70), moved(seconds(60), [0.0; 3], turn));
+        let (median, worst) = (found[found.len() / 2], found[found.len() - 1]);
+        assert!(median <= seconds(2), "{median:?}");
+        assert!(worst <= seconds(11), "{worst:?}");
+    }
+}
+
+/// The rotors of an x500 carry it from 757 rad/s on.
+#[test]
+fn motors_that_idle_do_not_disturb_and_a_take_off_does() {
+    let idling =
+        || -> Box<dyn World> { Box::new(x500_on_grass(|time| rotors_at(if time < FROM { 0.0 } else { 400.0 }))) };
+    let changes = every_seed(RUNS, |seed| {
+        watch(&mut Rig::new(idling(), seed), &mut default_standstill(), seconds(20))
+    });
+    assert!(changes.iter().all(|changes| changes[..] == [seconds(2)]), "{changes:?}");
+    let taking_off =
+        || -> Box<dyn World> { Box::new(x500_on_grass(|time| rotors_at(if time < FROM { 0.0 } else { 800.0 }))) };
+    let found = found_after(FROM, seconds(12), taking_off);
+    assert!(found.last() <= Some(&Micros(400_000)), "{found:?}");
+}
+
+/// The simulated motors don't shake the vehicle. Here the IMU has four times the noise that the filter is told, as if
+/// they did.
+#[test]
+fn a_vehicle_that_shakes_more_than_it_is_told_needs_higher_limits() {
+    let errors = SensorErrors {
+        imu: sensor_errors().imu.with_vibration(4.0),
+        ..sensor_errors()
+    };
+    let on_grass = || Box::new(x500_on_grass(|_| rotors_at(400.0)));
+    let limits = Movement::limits(&noise(), &biases());
+    every_seed(RUNS, |seed| {
+        let mut rig = Rig::with_sensors(on_grass(), &errors, seed);
+        assert_eq!(watch(&mut rig, &mut default_standstill(), seconds(20)), []);
+    });
+
+    // Its user tells the limits what noise there is, and leaves that of the filter as it is.
+    let shaken = InsNoise {
+        accel: errors.imu.accel_noise,
+        gyro: errors.imu.gyro_noise,
+        ..noise()
+    };
+    let raised = Movement::limits(&shaken, &biases());
+    assert!(raised.accel_spread > limits.accel_spread * 3.9);
+    every_seed(RUNS, |seed| {
+        let mut rig = Rig::with_sensors(on_grass(), &errors, seed);
+        let mut standstill = Standstill::new(raised).unwrap();
+        assert_eq!(watch(&mut rig, &mut standstill, seconds(20)), [seconds(2)]);
+    });
+}
