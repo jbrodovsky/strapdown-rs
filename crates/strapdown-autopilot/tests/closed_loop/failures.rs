@@ -498,11 +498,11 @@ fn check_spread(name: &str, distances: &[f64], median_limit: f64, limit: f64) {
 }
 
 /// **These limits guard a measured spread. They don't come from a calculation.** With 300 seeds, one lost sample took
-/// the vehicle 0.013 m from the flight without the loss (median), and 0.035 m at most. It is the same whether the
-/// sample is lost after a fix or just before the next one. The motion of the last sample stands in for the lost one.
+/// the vehicle 0.012 m from the flight without the loss (median), and 0.026 m at most. It is the same whether the
+/// sample is lost after a fix or just before the next one.
 ///
-/// Ten lost samples are more than the autopilot fills in, so the estimator gets a gap. With 300 seeds that made 0.061 m
-/// (median), 0.14 m or more in one of 20 flights, and 0.25 m at most.
+/// The limit for ten lost samples comes from a filter that didn't allow for a turn that begins inside the gap. With 300
+/// seeds that made 0.061 m (median), and 0.25 m at most. Now it is 0.073 m, and 0.69 m at most.
 #[test]
 fn lost_imu_samples_move_the_vehicle_no_farther_than_measured() {
     let [after_a_fix, before_a_fix, ten] = with_many_seeds(|seed| {
