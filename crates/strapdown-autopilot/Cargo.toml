@@ -1,0 +1,20 @@
+[package]
+name = "strapdown-autopilot"
+description = "Control for multirotors and fixed-wing aircraft on a strapdown navigation solution."
+readme = "README.md"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+categories.workspace = true
+keywords.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+orientate.workspace = true
+regulate.workspace = true
+strapdown.workspace = true
+
+[lints]
+workspace = true

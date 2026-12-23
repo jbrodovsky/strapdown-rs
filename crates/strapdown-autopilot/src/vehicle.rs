@@ -1,0 +1,140 @@
+//! What every class of vehicle does for the autopilot, and what it exchanges with the attitude controller.
+
+use strapdown::uom::si::f64::{Force, Time};
+use strapdown::{AngularRate, Body, Ltp, Rot, TorqueVector, Vec3};
+
+use crate::{ControlFault, FlightState};
+
+/// The attitude and thrust that a vehicle needs to follow its command.
+///
+/// Every class of vehicle can fly this, so the same attitude controllers work for all of them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct AttitudeThrust {
+    /// The wanted attitude.
+    pub attitude: Rot<Body, Ltp>,
+    /// How fast the wanted attitude itself turns, along the body axes that the vehicle has when it is in that
+    /// attitude.
+    pub rate: Vec3<Body, AngularRate>,
+    /// The force along the vehicle's own thrust axis, positive in the direction in which the vehicle pushes
+    /// itself: up for a multirotor, forward for a fixed-wing.
+    pub thrust: Force,
+}
+
+/// The torque and thrust that the actuators should give.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TorqueThrust {
+    /// The torque about the centre of mass.
+    pub torque: Vec3<Body, TorqueVector>,
+    /// The force along the vehicle's own thrust axis, with the sign that [`AttitudeThrust::thrust`] has.
+    pub thrust: Force,
+}
+
+/// Settings of the actuators, and what they leave undone.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Allocated<A> {
+    /// The settings.
+    pub actuators: A,
+    /// The torque and thrust that were asked for, minus those that the settings give. Zero unless an actuator
+    /// is at its limit.
+    pub missing: TorqueThrust,
+}
+
+/// A class of vehicle: how it follows a command, and which actuators it has.
+///
+/// The autopilot calls both functions in turn, with the attitude controller between them:
+/// [`torque_and_thrust`](crate::torque_and_thrust) turns the result of the first into the argument of the
+/// second.
+///
+/// # Examples
+///
+/// An airship with one propeller on each side, which can only turn to a heading and push:
+///
+/// ```
+/// use strapdown_autopilot::strapdown::uom::si::f64::{Angle, Force, Length, Time};
+/// use strapdown_autopilot::strapdown::uom::si::{angle, force, length, torque};
+/// use strapdown_autopilot::strapdown::{Micros, RollPitchHeading, Rot, Vec3};
+/// use strapdown_autopilot::{Allocated, AttitudeThrust, ControlFault, FlightState, TorqueThrust, Vehicle};
+///
+/// struct Airship {
+///     /// From the middle to each propeller.
+///     arm: Length,
+///     cruise_thrust: Force,
+/// }
+///
+/// #[derive(Clone, Copy)]
+/// struct Propellers {
+///     left: Force,
+///     right: Force,
+/// }
+///
+/// impl Vehicle for Airship {
+///     /// The heading to fly.
+///     type Command = Angle;
+///     type Actuators = Propellers;
+///
+///     fn attitude_and_thrust(
+///         &mut self,
+///         command: &Angle,
+///         _now: &FlightState,
+///         _elapsed: Time,
+///     ) -> Result<AttitudeThrust, ControlFault> {
+///         let level = RollPitchHeading { heading: *command, ..RollPitchHeading::default() };
+///         Ok(AttitudeThrust {
+///             attitude: Rot::from_roll_pitch_heading(level),
+///             rate: Vec3::zeros(),
+///             thrust: self.cruise_thrust,
+///         })
+///     }
+///
+///     fn allocate(
+///         &mut self,
+///         demand: &TorqueThrust,
+///         _now: &FlightState,
+///     ) -> Result<Allocated<Propellers>, ControlFault> {
+///         let [roll, pitch, yaw] = demand.torque.get::<torque::newton_meter>().into();
+///         let difference = Force::new::<force::newton>(yaw / self.arm.get::<length::meter>());
+///         Ok(Allocated {
+///             // More push on the left turns it to the right.
+///             actuators: Propellers {
+///                 left: (demand.thrust + difference) / 2.0,
+///                 right: (demand.thrust - difference) / 2.0,
+///             },
+///             // Nothing turns it about the other two axes.
+///             missing: TorqueThrust {
+///                 torque: Vec3::new::<torque::newton_meter>(roll, pitch, 0.0),
+///                 thrust: Force::new::<force::newton>(0.0),
+///             },
+///         })
+///     }
+/// }
+/// ```
+pub trait Vehicle {
+    /// What this class of vehicle can follow.
+    type Command;
+    /// The settings of its actuators.
+    type Actuators: Copy;
+
+    /// The attitude and thrust with which the vehicle follows `command`. `elapsed` is the time since the last
+    /// call.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ControlFault`] if the command or the state cannot be used.
+    fn attitude_and_thrust(
+        &mut self,
+        command: &Self::Command,
+        now: &FlightState,
+        elapsed: Time,
+    ) -> Result<AttitudeThrust, ControlFault>;
+
+    /// The settings of the actuators that come closest to `demand`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ControlFault`] if the demand or the state cannot be used.
+    fn allocate(
+        &mut self,
+        demand: &TorqueThrust,
+        now: &FlightState,
+    ) -> Result<Allocated<Self::Actuators>, ControlFault>;
+}
