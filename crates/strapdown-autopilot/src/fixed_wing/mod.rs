@@ -32,6 +32,13 @@
 //! and height are, with a bank of up to 30 degrees. The thrust is the one that the climb needs at that airspeed, so the
 //! aircraft settles near it.
 //!
+//! **With that bank, it can't hold a tight orbit.** The radius has to be at least v^2 / (g * tan 30 degrees), with the
+//! speed v over the ground. At 25 m/s, that is 110 m in still air, and 172 m where a wind of a quarter of that comes
+//! from behind. In such a wind, an Aerosonde got up to 103 m off an orbit of 120 m, and up to 7 m off one of 175 m.
+//!
+//! **Nothing in the [`Status`](crate::Status) says that readings are missing or not believed.** Every part is healthy
+//! all the time, also that far off the orbit. Whoever has to know must watch the sensor.
+//!
 //! **A reading below 60 % of the stall speed counts as none.** In the air, it means either that the sensor is dead, or
 //! that the aircraft has stopped flying. The same is right for both. A simulated Aerosonde that is let go at rest flies
 //! again after it has lost 40 m, with a sensor that works and with one that is stuck at zero.
