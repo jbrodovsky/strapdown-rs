@@ -30,7 +30,7 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
   four: `LineOfSight`, `IntegralLineOfSight`, `VectorField` and `PurePursuit`. A multirotor holds its leg with
   its position control, so there the choice matters little.
 
-In [tests](tests/closed_loop.rs), the autopilot flies a simulated x500 on the state that it estimates from an
+In [tests](tests/closed_loop/), the autopilot flies a simulated x500 on the state that it estimates from an
 IMU, a GNSS receiver, a barometer and a magnetometer with noise. In a wind of 5 m/s it hovers, and it follows
 a climbing line, an orbit and a corner between two lines. It stays within 2 m RMS of all of them.
 

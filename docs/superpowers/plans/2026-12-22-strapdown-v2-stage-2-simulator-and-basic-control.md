@@ -282,7 +282,7 @@ pub trait FromPath { fn from_path(setpoint: &PathSetpoint, now: &FlightState) ->
 
 ### Task 12: The standard autopilot
 
-**Files:** create `crates/strapdown-autopilot/src/autopilot.rs`, `crates/strapdown-physics/src/plant.rs`, `crates/strapdown-autopilot/tests/closed_loop.rs`; modify `crates/strapdown/src/events.rs` for the `Plant` trait.
+**Files:** create `crates/strapdown-autopilot/src/autopilot.rs`, `crates/strapdown-physics/src/plant.rs`, `crates/strapdown-autopilot/tests/closed_loop/`; modify `crates/strapdown/src/events.rs` for the `Plant` trait.
 
 **Produces:** `Autopilot::new(estimator, law, attitude_law, vehicle, plane, AutopilotConfig)`, `follow(leg, speed)` and `step(&mut self, now: Micros, events: &[SensorEvent]) -> Output { actuators, status }`, in the design's order: events, path, vehicle, controller, allocation. Guidance and the vehicle's outer loop run at 50 Hz, attitude and allocation with every IMU sample, by counting samples. `Simulator` joins `FlightDynamics` and `SensorSuite` and implements `Plant`.
 
