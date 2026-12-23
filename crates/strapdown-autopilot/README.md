@@ -13,9 +13,14 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
   [`regulate`](https://github.com/jbrodovsky/regulate): its own `AttitudeController`, and `PidAttitude`,
   which is made of three of its PIDs. They are told which torque the actuators could not give, so that an
   integral doesn't run on;
-- one vehicle, a multirotor with four rotors (`Multirotor`). It follows a `TrajectoryPoint`: a position, a
-  velocity, an acceleration and a heading. In tests, a simulated x500 flies circles, holds its place in
-  wind and descends to a point below it, on its true state.
+- a multirotor with four rotors (`Multirotor`). It follows a `TrajectoryPoint`: a position, a velocity, an
+  acceleration and a heading. In tests, a simulated x500 flies circles, holds its place in wind and
+  descends to a point below it, on its true state;
+- a fixed-wing aircraft with ailerons, an elevator, a rudder and one propeller (`FixedWing`). It follows a
+  `CourseSpeedHeight`: a course and how fast it turns, an airspeed, and a height and how fast it climbs. It
+  keeps its airspeed before anything else, and flies on if the airspeed sensor fails. In tests, a simulated
+  Aerosonde turns at 45 degrees of bank, climbs, and follows lines and orbits in a wind of a quarter of its
+  airspeed, on its true state.
 
 Path following is not in here yet.
 

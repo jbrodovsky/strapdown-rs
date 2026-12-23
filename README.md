@@ -41,8 +41,8 @@ increments a perfect sensor would report along it, and simulates an IMU and a GN
 errors. The mechanization is tested against the first. With the second, the EKF's and UKF's stated
 uncertainty is checked against their real error over many runs. It also simulates a vehicle that
 moves by the forces and torques on it, in wind and over the real Earth, and compares that with
-[NASA's reference flights](crates/strapdown-physics/NASA.md). There is one vehicle, a multirotor with
-the numbers of PX4's x500.
+[NASA's reference flights](crates/strapdown-physics/NASA.md). Two vehicles are there: a multirotor
+with the numbers of PX4's x500, and the Aerosonde, a small fixed-wing aircraft.
 
 [`strapdown-autopilot`](crates/strapdown-autopilot/) has the state that control works on, the interface
 that each class of vehicle implements, and two attitude controllers that can be swapped: `regulate`'s
