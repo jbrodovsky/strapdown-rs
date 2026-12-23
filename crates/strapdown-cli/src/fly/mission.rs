@@ -106,6 +106,7 @@ struct MissionFlight<V: SimulatedVehicle> {
     world: Simulator<V::Airframe, 4>,
     commander: AnyCommander<V>,
     link: Link,
+    is_launched: bool,
     /// Where the estimator of the flight started.
     estimator_start: Rc<Cell<Option<StartState>>>,
     outage: Option<Outage>,
@@ -139,6 +140,7 @@ impl<V: SimulatedVehicle> MissionFlight<V> {
             world,
             commander,
             link: Link::new(&mission),
+            is_launched: false,
             estimator_start,
             outage,
             recorder: Recorder::create(&config.output, config.estimator.name())?,
@@ -225,9 +227,10 @@ impl<V: SimulatedVehicle> MissionFlight<V> {
 
     /// Somebody stands beside the launcher, and goes by what the vehicle said over the line.
     fn launch_if_ready(&mut self, now: Micros) -> Result<(), BadEnd> {
-        let waited = self.link.companion().takes_off_for(now);
-        if V::LAUNCH_SPEED.is_some() && waited == Some(LAUNCH_AFTER) {
+        let has_waited = self.link.companion().takes_off_for(now) >= Some(LAUNCH_AFTER);
+        if V::LAUNCH_SPEED.is_some() && has_waited && !self.is_launched {
             self.world.launch()?;
+            self.is_launched = true;
         }
         Ok(())
     }

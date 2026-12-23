@@ -307,6 +307,29 @@ fn without_a_position_and_across_a_fence_it_comes_down_first() {
     bench.go_on_until(is_disarmed);
 }
 
+/// While it comes down, nobody knows where it is, so no fence can hold it. It returns as soon as it knows.
+#[test]
+fn a_descent_that_drifts_across_a_fence_ends_in_a_return() {
+    let (mut bench, script) = listen();
+    bench.commander.request(Request::Disarm).unwrap();
+    bench.commander.set_fences(fences()).unwrap();
+    bench.get_ready();
+    bench.commander.request(Request::Arm).unwrap();
+    bench.go_on_until(|status| in_words(status) == "Mission 2, line, in the air");
+    script.progress.set(Some(Progress::InTheAir));
+    believe(&bench, |belief| belief.sigma = LOST);
+    bench.go_on_until(|status| armed(status).stage.mode == Mode::Descend);
+    believe(&bench, |belief| belief.north = 150.0);
+    assert_eq!(armed(&bench.go_on(5.0).status).stage.mode, Mode::Descend);
+    believe(&bench, |belief| belief.sigma = 0.1);
+    bench.go_on_until(|status| armed(status).stage.mode != Mode::Descend);
+    let status = *armed(&bench.step().status);
+    assert_eq!(
+        (status.stage.mode, status.failsafe),
+        (Mode::Return, Some(Failsafe::OutsideFence { fence: 1 }))
+    );
+}
+
 /// It has no airspeed sensor that could be wrong.
 #[test]
 fn far_below_its_line_it_comes_down() {

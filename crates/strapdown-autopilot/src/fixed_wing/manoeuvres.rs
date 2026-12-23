@@ -215,6 +215,13 @@ impl FixedWingPilot {
         Ok(())
     }
 
+    /// Whether the aircraft is above the turning height. A range finder knows that best, but one that is stuck would keep
+    /// the aircraft from ever turning. So twice that height above the start is enough, whatever it says.
+    fn is_high_enough_to_turn(&self, above_the_start: Length, above_ground: Option<Length>) -> bool {
+        let turning_height = self.procedures.turning_height;
+        above_ground.unwrap_or(above_the_start) >= turning_height || above_the_start >= turning_height * 2.0
+    }
+
     /// The airspeed of all manoeuvres, if the aircraft can fly it at this height.
     fn airspeed_at(&self, height: Length) -> Result<Velocity, ControlFault> {
         let airspeed = self.procedures.airspeed;
@@ -236,8 +243,7 @@ impl Manoeuvres for FixedWingPilot {
 
     fn fly(&self, manoeuvre: &Manoeuvre, now: &Situation, memory: &mut FixedWingMemory) -> Told {
         let above_the_start = now.state.height - now.start.height;
-        let height = now.height_above_ground.unwrap_or(above_the_start);
-        memory.may_turn |= height >= self.procedures.turning_height;
+        memory.may_turn |= self.is_high_enough_to_turn(above_the_start, now.height_above_ground);
         match *manoeuvre {
             Manoeuvre::Wait => Self::stay(),
             Manoeuvre::TakeOff { to } => self.take_off(to, now, memory),

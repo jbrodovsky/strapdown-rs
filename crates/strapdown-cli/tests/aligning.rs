@@ -258,9 +258,9 @@ fn a_run_that_does_not_begin_at_rest_keeps_the_start_of_the_log() {
     assert!(first(&aligned).len() > 400);
 }
 
-/// A gentle push isn't noticed at once, and no start may be from after it.
+/// A gentle push isn't noticed at once. The start is from before it was noticed, and at most 2 s after it began.
 #[test]
-fn a_start_is_from_before_a_gentle_push() {
+fn a_start_is_from_before_a_gentle_push_was_noticed() {
     let (start, mut events) = recording(20, 0.0, 3.0);
     // 0.1 m/s^2 forward, from 5 s before the end of the log.
     events.retain(|event| event.measured_at <= Micros(20 * SECOND));

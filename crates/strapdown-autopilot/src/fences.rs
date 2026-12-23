@@ -39,7 +39,8 @@ impl Fences {
 
     /// Checks that no part of `mission` is forbidden. A return follows the same lines backwards.
     ///
-    /// A circle of a loiter isn't checked, because not every vehicle circles.
+    /// A circle of a loiter isn't checked, because not every vehicle circles. A line may come as close to a fence as it
+    /// likes.
     ///
     /// # Errors
     ///

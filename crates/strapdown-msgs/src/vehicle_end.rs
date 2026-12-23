@@ -7,6 +7,9 @@ use crate::message::{MissionAnswer, NumberedItem, Request, RequestAnswer};
 use crate::{FrameError, FromVehicle, Message, Reader, ToVehicle, Upload};
 
 /// Who decides on what Linux asks for: a [`Commander`].
+///
+/// **Fences can't be sent.** The firmware has to give them to [`Commander::set_fences`] itself, before the vehicle is
+/// armed.
 pub trait Decides {
     /// Does what is asked, or says why not.
     ///

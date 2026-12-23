@@ -59,6 +59,9 @@ fn alignment(settings: &EstimatorConfig, start: &StartState, date: Option<Date>)
 }
 
 /// The newest start that is from before the vehicle moved, as far as anybody can tell.
+///
+/// The rest also ends where the alignment has no start any more for another reason, such as fixes that stay away. The
+/// start is from before that then, so the run is only longer.
 fn end_of_rest(
     mut alignment: Alignment,
     events: &mut Segment<'_>,
