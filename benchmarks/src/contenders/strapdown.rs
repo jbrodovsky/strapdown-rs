@@ -30,10 +30,10 @@ fn start(start: &StartState, tuning: &Tuning) -> Result<Box<dyn Navigator>, NavE
 /// The settings that `tuning` stands for.
 fn config(tuning: &Tuning) -> EstimatorConfig {
     EstimatorConfig {
-        accel_noise: tuning.accel_noise,
-        gyro_noise: tuning.gyro_noise,
-        accel_bias_walk: tuning.accel_bias_walk,
-        gyro_bias_walk: tuning.gyro_bias_walk,
+        accel_noise_m_s2_per_sqrt_hz: tuning.accel_noise,
+        gyro_noise_rad_s_per_sqrt_hz: tuning.gyro_noise,
+        accel_bias_walk_m_s2_per_sqrt_s: tuning.accel_bias_walk,
+        gyro_bias_walk_rad_s_per_sqrt_s: tuning.gyro_bias_walk,
         gnss_scale: tuning.gnss_scale,
         ..EstimatorConfig::new(EstimatorKind::Ekf)
     }

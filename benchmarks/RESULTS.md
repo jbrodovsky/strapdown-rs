@@ -656,7 +656,7 @@ repository, this runs all filters on the recording that is shipped here, with do
 fix every 5 s:
 
 ```bash
-cargo run --release -p strapdown-cli -- import --from table --stamps start --fix-offset 0.805 \
+cargo run --release -p strapdown-cli -- import --from table --stamps start --fix-offset-s 0.805 \
   crates/strapdown-cli/tests/fixtures/test_data.csv -o target/test_data.mcap
 cd benchmarks
 cargo run --release -- ../target/test_data.mcap

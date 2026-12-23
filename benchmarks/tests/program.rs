@@ -125,7 +125,7 @@ fn the_import_command_of_every_usable_recording_is_printed() {
     assert!(output.status.success(), "{output:?}");
     let printed = String::from_utf8(output.stdout).unwrap();
     assert_eq!(printed.lines().filter(|line| line.starts_with("cargo run")).count(), 27);
-    let command = "cargo run --release -p strapdown-cli -- import --from sensor-logger --fix-offset -0.75 \
+    let command = "cargo run --release -p strapdown-cli -- import --from sensor-logger --fix-offset-s -0.75 \
                    raw/2024-06-20_16-55-50 -o logs/2024-06-20_16-55-50.mcap";
     assert!(printed.lines().any(|line| line == command), "{printed}");
     assert!(

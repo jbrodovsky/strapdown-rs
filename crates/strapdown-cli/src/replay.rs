@@ -183,9 +183,9 @@ pub struct Summary {
     /// states is right, and is NaN if there is no NIS.
     ///
     /// Rejected measurements count too. Without them, a gate would make any filter look consistent.
-    pub position_nis: f64,
+    pub position_nis_per_degree_of_freedom: f64,
     /// The NIS of the velocities, also per degree of freedom, and in the same way.
-    pub velocity_nis: f64,
+    pub velocity_nis_per_degree_of_freedom: f64,
 }
 
 /// `summaries` as a table for a terminal, with a dash for a NIS that there is not.
@@ -216,8 +216,8 @@ pub fn summary_table(summaries: &[Summary]) -> String {
             summary.forced.to_string(),
             summary.rejected.to_string(),
             summary.unused.to_string(),
-            nis(summary.position_nis),
-            nis(summary.velocity_nis),
+            nis(summary.position_nis_per_degree_of_freedom),
+            nis(summary.velocity_nis_per_degree_of_freedom),
         ]
     }));
     let name_width = rows.iter().map(|[name, ..]| name.chars().count()).max().unwrap_or(0);
@@ -317,8 +317,8 @@ impl Tally {
             forced: self.forced,
             rejected: self.rejected,
             unused: self.unused,
-            position_nis: self.position.per_degree(),
-            velocity_nis: self.velocity.per_degree(),
+            position_nis_per_degree_of_freedom: self.position.per_degree(),
+            velocity_nis_per_degree_of_freedom: self.velocity.per_degree(),
         }
     }
 }

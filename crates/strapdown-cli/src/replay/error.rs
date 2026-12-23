@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 
+use strapdown::uom::si::f64::Time;
+use strapdown::uom::si::time;
 use strapdown::{Micros, NavError};
 
 use crate::files::FileError;
@@ -56,14 +58,15 @@ pub enum ReplayError {
     },
     /// The interval between solutions cannot be used.
     #[error(
-        "{}: a `solution_interval_s` of {seconds} cannot be used: it must be zero or more seconds",
-        folder.display()
+        "{}: a `solution_interval_s` of {} cannot be used: it must be zero or more seconds",
+        folder.display(),
+        interval.get::<time::second>()
     )]
     SolutionInterval {
         /// The output folder.
         folder: PathBuf,
         /// The interval that was asked for.
-        seconds: f64,
+        interval: Time,
     },
     /// The output would be written over the log that is replayed.
     #[error(

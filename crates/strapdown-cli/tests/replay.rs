@@ -55,6 +55,10 @@ fn origin() -> Geodetic {
     place(45.0, 10.0, 100.0)
 }
 
+fn in_meters(length: Length) -> f64 {
+    length.get::<length::meter>()
+}
+
 /// An empty folder for one test. Each test needs its own name.
 fn empty_folder(name: &str) -> PathBuf {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay").join(name);
@@ -260,7 +264,8 @@ fn code_and_config_give_identical_output() {
     let recording = drive(30);
     let log = folder.join("drive.mcap");
     write_log(&log, &items(&recording));
-    let settings = "accel_noise = 0.04\ngyro_noise = 2e-3\naccel_bias_walk = 3e-4\ngyro_bias_walk = 4e-6\n\
+    let settings = "accel_noise_m_s2_per_sqrt_hz = 0.04\ngyro_noise_rad_s_per_sqrt_hz = 2e-3\n\
+                    accel_bias_walk_m_s2_per_sqrt_s = 3e-4\ngyro_bias_walk_rad_s_per_sqrt_s = 4e-6\n\
                     gnss_lever_arm_m = [0.5, 0, -1]\ngate_probability = 0.5\ngate_inflation = 1.25\n\
                     gate_forced_after = 3\n";
     let toml = format!(
@@ -340,8 +345,8 @@ fn unknown_keys_and_parts_stop_before_running() {
     write_log(&log, &items(&at_rest(origin(), 1)));
     let output = folder.join("out");
     let good = format!(
-        "[source]\nkind = \"recording\"\npath = {log:?}\n\n[[estimator]]\nkind = \"ekf\"\naccel_noise = 0.05\n\n\
-         [output]\nfolder = {output:?}\n"
+        "[source]\nkind = \"recording\"\npath = {log:?}\n\n[[estimator]]\nkind = \"ekf\"\n\
+         accel_noise_m_s2_per_sqrt_hz = 0.05\n\n[output]\nfolder = {output:?}\n"
     );
     let path = folder.join("replay.toml");
     let read = |toml: &str| {
@@ -663,7 +668,7 @@ fn every_segment_starts_fresh_estimators_and_no_track_joins_them() {
     assert!(!outage.keeps(Micros(50 * SECOND)));
     let score = score_withheld(&ekf(), &log, outage).unwrap();
     assert_eq!(score.errors.count, 4);
-    assert!(score.errors.max < 20.0, "{score:?}");
+    assert!(in_meters(score.errors.max) < 20.0, "{score:?}");
 }
 
 /// The fifth position in a row that fails its gate is fused, unless a new run began in between.
@@ -714,8 +719,8 @@ fn the_gnss_scale_multiplies_the_stated_deviations() {
     };
     let scaled = |kind, gnss_scale| EstimatorConfig {
         name: Some(format!("{kind:?} {gnss_scale}")),
-        accel_noise: 1e-6,
-        gyro_noise: 1e-9,
+        accel_noise_m_s2_per_sqrt_hz: 1e-6,
+        gyro_noise_rad_s_per_sqrt_hz: 1e-9,
         gnss_scale,
         ..EstimatorConfig::new(kind)
     };
@@ -749,8 +754,14 @@ fn the_gnss_scale_multiplies_the_stated_deviations() {
         let summaries = run(&config(&log, &output, &estimators)).unwrap();
         for (summary, scale) in summaries.iter().zip([1.0, 2.0, 1.0, 2.0]) {
             let (position, velocity) = (9.0 / 3.0 / (scale * scale), 25.0 / numbers / (scale * scale));
-            assert!((summary.position_nis - position).abs() < 1e-4, "{name}: {summary:?}");
-            assert!((summary.velocity_nis - velocity).abs() < 1e-3, "{name}: {summary:?}");
+            assert!(
+                (summary.position_nis_per_degree_of_freedom - position).abs() < 1e-4,
+                "{name}: {summary:?}"
+            );
+            assert!(
+                (summary.velocity_nis_per_degree_of_freedom - velocity).abs() < 1e-3,
+                "{name}: {summary:?}"
+            );
         }
         // The log holds the fix as it came, not as it was scaled.
         assert!(read_log(&output.join("replay.mcap")).contains(&LogItem::Event(fix)));
@@ -826,9 +837,12 @@ fn settings_that_cannot_be_used_are_refused_before_any_output() {
         let error = text(&score_withheld(&estimator, &log, Withhold::None).unwrap_err());
         assert!(error.contains("`scaled`") && error.contains("gnss_scale"), "{error}");
     }
-    for gyro_noise in [-1e-3, f64::NAN] {
-        let estimator = EstimatorConfig { gyro_noise, ..ekf() };
-        refused(&config(&log, &output, &[estimator]), "gyro_noise");
+    for density in [-1e-3, f64::NAN] {
+        let estimator = EstimatorConfig {
+            gyro_noise_rad_s_per_sqrt_hz: density,
+            ..ekf()
+        };
+        refused(&config(&log, &output, &[estimator]), "gyro_noise_rad_s_per_sqrt_hz:");
     }
     for probability in [0.0, 1.0, 1.5, f64::NAN] {
         let estimator = EstimatorConfig {
@@ -870,7 +884,8 @@ fn settings_that_cannot_be_used_are_refused_before_any_output() {
     for interval in [-0.1, f64::NAN, f64::INFINITY] {
         let mut config = config(&log, &output, &[ekf()]);
         config.output.solution_interval_s = interval;
-        refused(&config, "solution_interval_s");
+        let message = format!("a `solution_interval_s` of {interval} cannot be used: it must be zero or more seconds");
+        refused(&config, &message);
     }
 
     // A config file without an estimator says the same.
@@ -893,10 +908,10 @@ fn the_example_has_the_documented_defaults() {
     let expected = EstimatorConfig {
         name: None,
         kind: EstimatorKind::Ekf,
-        accel_noise: 0.05,
-        gyro_noise: 1e-3,
-        accel_bias_walk: 1e-3,
-        gyro_bias_walk: 1e-5,
+        accel_noise_m_s2_per_sqrt_hz: 0.05,
+        gyro_noise_rad_s_per_sqrt_hz: 1e-3,
+        accel_bias_walk_m_s2_per_sqrt_s: 1e-3,
+        gyro_bias_walk_rad_s_per_sqrt_s: 1e-5,
         gnss_scale: 1.0,
         gnss_lever_arm_m: [0.0; 3],
         gate: true,
@@ -925,7 +940,7 @@ fn a_rejected_fix_counts_towards_the_nis() {
     let summaries = run(&config(&log, &output, &[ekf(), without.clone()])).unwrap();
     let counts = summaries.iter().map(|summary| (summary.accepted, summary.rejected));
     assert_eq!(counts.collect::<Vec<_>>(), [(1, 1), (2, 0)]);
-    let [gated, free] = [&summaries[0], &summaries[1]].map(|summary| summary.position_nis);
+    let [gated, free] = [&summaries[0], &summaries[1]].map(|summary| summary.position_nis_per_degree_of_freedom);
     assert!(gated > 1_000.0, "{gated}");
     assert_eq!(gated.to_bits(), free.to_bits());
     let rejected = reports(&output, "ekf")[0];
@@ -936,7 +951,7 @@ fn a_rejected_fix_counts_towards_the_nis() {
 
     for estimator in [ekf(), without] {
         let score = score_withheld(&estimator, &log, Withhold::None).unwrap();
-        assert_eq!(score.position_nis.to_bits(), gated.to_bits());
+        assert_eq!(score.position_nis_per_degree_of_freedom.to_bits(), gated.to_bits());
     }
 }
 
@@ -1045,7 +1060,10 @@ fn errors_are_measured_at_the_fix_time() {
     let exact = (Micros(103_500_000), fix_near(&place(3.5), [0.0; 3], 1.0));
     let errors = horizontal_errors(&track, &[exact]);
     assert_eq!(errors.count, 1);
-    assert!(errors.max < 1e-6 && errors.rms < 1e-6, "{errors:?}");
+    assert!(
+        in_meters(errors.max) < 1e-6 && in_meters(errors.rms) < 1e-6,
+        "{errors:?}"
+    );
 
     // Height does not count. A fix at a point of the track is measured against that point.
     let off = |time, seconds, offset| (Micros(time), fix_near(&place(seconds), offset, 1.0));
@@ -1053,7 +1071,7 @@ fn errors_are_measured_at_the_fix_time() {
     let at_a_point = off(105_000_000, 5.0, [0.0, -5.0, 0.0]);
     for fix in [high, at_a_point] {
         let errors = horizontal_errors(&track, &[fix]);
-        assert!((errors.max - 5.0).abs() < 1e-3, "{errors:?}");
+        assert!((in_meters(errors.max) - 5.0).abs() < 1e-3, "{errors:?}");
     }
 
     // The ends of the track count, and nothing beyond them.
@@ -1065,7 +1083,7 @@ fn errors_are_measured_at_the_fix_time() {
     ];
     let errors = horizontal_errors(&track, &fixes);
     assert_eq!(errors.count, 2);
-    assert!(errors.max < 1e-6, "{errors:?}");
+    assert!(in_meters(errors.max) < 1e-6, "{errors:?}");
     let ErrorSummary {
         count,
         rms,
@@ -1093,10 +1111,10 @@ fn the_summary_of_errors_is_that_of_their_distances() {
     // The mean of 1, 4, ... 400 is 143.5. The 95th percentile lies 0.95 * 19 = 18.05 steps above the
     // smallest.
     for (value, expected) in [
-        (errors.rms, 143.5_f64.sqrt()),
-        (errors.median, 10.5),
-        (errors.p95, 19.05),
-        (errors.max, 20.0),
+        (in_meters(errors.rms), 143.5_f64.sqrt()),
+        (in_meters(errors.median), 10.5),
+        (in_meters(errors.p95), 19.05),
+        (in_meters(errors.max), 20.0),
     ] {
         assert!((value - expected).abs() < 1e-3, "{errors:?}: {expected}");
     }
@@ -1113,7 +1131,7 @@ fn a_track_takes_its_points_in_the_order_of_time() {
         (time, fix_near(&place(seconds), [0.0; 3], 1.0))
     });
     let errors = horizontal_errors(&track, &fixes);
-    assert!(errors.count == 3 && errors.max < 1e-6, "{errors:?}");
+    assert!(errors.count == 3 && in_meters(errors.max) < 1e-6, "{errors:?}");
 }
 
 #[test]
@@ -1127,7 +1145,10 @@ fn withheld_fixes_are_scored_and_never_given_to_the_estimator() {
     let score = score_withheld(&ekf(), &log, withhold).unwrap();
     // 119 fixes, from 1.004 s to 119.004 s, of which those near 5, 10, ... 115 s are kept.
     assert_eq!(score.errors.count, 119 - 23);
-    assert!(score.errors.rms > 1.0 && score.errors.rms < 6.0, "{score:?}");
+    assert!(
+        in_meters(score.errors.rms) > 1.0 && in_meters(score.errors.rms) < 6.0,
+        "{score:?}"
+    );
 
     let mut thinned = recording.clone();
     thinned.1.retain(|event| {
@@ -1138,11 +1159,14 @@ fn withheld_fixes_are_scored_and_never_given_to_the_estimator() {
     write_log(&short, &items(&thinned));
     let summary = &run(&config(&short, &folder.join("out"), &[ekf()])).unwrap()[0];
     assert_eq!(summary.accepted, 2 * 23);
-    assert_eq!(score.position_nis.to_bits(), summary.position_nis.to_bits());
+    assert_eq!(
+        score.position_nis_per_degree_of_freedom.to_bits(),
+        summary.position_nis_per_degree_of_freedom.to_bits()
+    );
 
     let every = score_withheld(&ekf(), &log, Withhold::None).unwrap();
     assert_eq!(every.errors.count, 0);
-    assert!(every.errors.rms.is_nan() && every.position_nis.is_finite());
+    assert!(every.errors.rms.is_nan() && every.position_nis_per_degree_of_freedom.is_finite());
 }
 
 /// The fixes are of the antenna, so it is the antenna's track that they are compared with.
@@ -1162,7 +1186,10 @@ fn withheld_fixes_are_compared_with_the_antenna() {
         ..ekf()
     };
     let score = score_withheld(&estimator, &log, Withhold::KeepEvery(Micros(2 * SECOND))).unwrap();
-    assert!(score.errors.count > 20 && score.errors.rms < 1.0, "{score:?}");
+    assert!(
+        score.errors.count > 20 && in_meters(score.errors.rms) < 1.0,
+        "{score:?}"
+    );
 }
 
 /// An estimator that takes the vehicle to be parked where it started.
@@ -1249,9 +1276,12 @@ fn any_estimator_can_be_scored() {
         let lever_arm = Vec3::new::<length::meter>(x, y, z);
         let score = score_estimator("parked", &log, withhold, Micros(0), lever_arm, parked).unwrap();
         assert_eq!(score.errors.count, 4);
-        assert!((score.errors.rms - distance).abs() < 1e-6, "{score:?}");
-        assert!((score.errors.max - distance).abs() < 1e-6, "{score:?}");
-        assert!((score.position_nis - 2.0).abs() < 1e-12, "{score:?}");
+        assert!((in_meters(score.errors.rms) - distance).abs() < 1e-6, "{score:?}");
+        assert!((in_meters(score.errors.max) - distance).abs() < 1e-6, "{score:?}");
+        assert!(
+            (score.position_nis_per_degree_of_freedom - 2.0).abs() < 1e-12,
+            "{score:?}"
+        );
         assert_eq!(given.take(), [2, 102].map(|second| Micros(SECOND * second)));
     }
 
@@ -1316,8 +1346,8 @@ fn any_estimator_can_be_replayed() {
         rejected: 0,
         // It reports nothing of the velocities, which are therefore left waiting.
         unused: 6,
-        position_nis: 2.0,
-        velocity_nis: f64::NAN,
+        position_nis_per_degree_of_freedom: 2.0,
+        velocity_nis_per_degree_of_freedom: f64::NAN,
     };
     assert_eq!(bits(&summaries[1..]), bits(&[expected]));
     assert_eq!(given.take().len(), 6);
@@ -1363,7 +1393,7 @@ fn estimators_need_names_that_differ() {
 #[test]
 fn the_ins_settings_of_a_config_are_checked() {
     let config = EstimatorConfig {
-        accel_noise: 0.2,
+        accel_noise_m_s2_per_sqrt_hz: 0.2,
         gnss_lever_arm_m: [1.0, 2.0, 3.0],
         ..ekf()
     };
@@ -1371,11 +1401,11 @@ fn the_ins_settings_of_a_config_are_checked() {
     assert_eq!(settings.noise.accel.si().to_bits(), 0.2_f64.to_bits());
     assert_eq!(settings.gnss_lever_arm, Vec3::new::<length::meter>(1.0, 2.0, 3.0));
     let negative = EstimatorConfig {
-        accel_noise: -0.2,
+        accel_noise_m_s2_per_sqrt_hz: -0.2,
         ..ekf()
     };
     let error = negative.ins_config().unwrap_err().to_string();
-    assert!(error.contains("accel_noise"), "{error}");
+    assert!(error.contains("accel_noise_m_s2_per_sqrt_hz:"), "{error}");
 }
 
 /// Two runs of 7 s at rest, in which the fix after n seconds is n metres off and has a NIS of 3 n.
@@ -1427,13 +1457,13 @@ fn the_schedule_and_the_score_of_every_run_begin_when_the_estimator_has_settled(
         let score = scored(withhold, settling, expected);
         let of = format!("{withhold:?} after {settling}: {score:?}");
         assert_eq!(score.errors.count, 2 * count, "{of}");
-        assert!((score.errors.median - median).abs() < 1e-6, "{of}");
-        assert!((score.position_nis - nis).abs() < 1e-12, "{of}");
+        assert!((in_meters(score.errors.median) - median).abs() < 1e-6, "{of}");
+        assert!((score.position_nis_per_degree_of_freedom - nis).abs() < 1e-12, "{of}");
     }
     // Nothing is left of runs that end before the settling time does.
     let nothing = scored(every_other, 1000 * SECOND, &[1, 2, 3, 4, 5, 6]);
     assert!(
-        nothing.errors.count == 0 && nothing.position_nis.is_nan(),
+        nothing.errors.count == 0 && nothing.position_nis_per_degree_of_freedom.is_nan(),
         "{nothing:?}"
     );
 }
@@ -1472,15 +1502,15 @@ fn the_plot_shows_metres_from_the_start_and_never_a_position() {
 
 #[test]
 fn the_summary_table_has_a_row_for_each_estimator() {
-    let summary = |name: &str, position_nis| Summary {
+    let summary = |name: &str, nis| Summary {
         name: name.to_owned(),
         segments: 3,
         accepted: 12_345,
         forced: 42,
         rejected: 0,
         unused: 7,
-        position_nis,
-        velocity_nis: f64::NAN,
+        position_nis_per_degree_of_freedom: nis,
+        velocity_nis_per_degree_of_freedom: f64::NAN,
     };
     let table = summary_table(&[summary("ekf", 0.98765), summary("a longer name", 1.0)]);
     let lines: Vec<_> = table.lines().collect();
@@ -1501,8 +1531,8 @@ fn good_summary() -> Summary {
         forced: 0,
         rejected: 0,
         unused: 0,
-        position_nis: 1.0,
-        velocity_nis: 1.0,
+        position_nis_per_degree_of_freedom: 1.0,
+        velocity_nis_per_degree_of_freedom: 1.0,
     }
 }
 
@@ -1520,15 +1550,15 @@ fn a_summary_warns_above_its_limits_only() {
             ..good.clone()
         },
         Summary {
-            position_nis: 10.0,
-            velocity_nis: 10.0,
+            position_nis_per_degree_of_freedom: 10.0,
+            velocity_nis_per_degree_of_freedom: 10.0,
             ..good.clone()
         },
         // Nothing was measured.
         Summary {
             accepted: 0,
-            position_nis: f64::NAN,
-            velocity_nis: f64::NAN,
+            position_nis_per_degree_of_freedom: f64::NAN,
+            velocity_nis_per_degree_of_freedom: f64::NAN,
             ..good.clone()
         },
     ] {
@@ -1542,11 +1572,11 @@ fn a_summary_warns_above_its_limits_only() {
         ..good.clone()
     };
     let position = Summary {
-        position_nis: 10.01,
+        position_nis_per_degree_of_freedom: 10.01,
         ..good.clone()
     };
     let velocity = Summary {
-        velocity_nis: f64::INFINITY,
+        velocity_nis_per_degree_of_freedom: f64::INFINITY,
         ..good
     };
     for (summary, reason, others) in [
@@ -1627,6 +1657,39 @@ fn the_command_prints_the_summary_or_the_error() {
     assert_eq!(failed.status.code(), Some(1));
     let message = String::from_utf8(failed.stderr).unwrap();
     assert!(message.starts_with("error: missing.toml"), "{message}");
+}
+
+/// The keys of the noise used to have no unit. A config with such a key, or with a number that a new one can't
+/// have, says what to write and runs nothing.
+#[test]
+fn a_noise_key_needs_its_unit_and_a_number_that_noise_can_have() {
+    let folder = folder_to_replay("noise_keys");
+    let good = fs::read_to_string(folder.join("replay.toml")).unwrap();
+    let refusal = |line: &str| {
+        let toml = good.replace("kind = \"ekf\"\n", &format!("kind = \"ekf\"\n{line}\n"));
+        assert_ne!(toml, good);
+        fs::write(folder.join("replay.toml"), toml).unwrap();
+        let done = replay_command(&folder, "replay.toml").output().unwrap();
+        assert_eq!(done.status.code(), Some(1), "{line}");
+        assert!(!folder.join("out").exists(), "{line}");
+        String::from_utf8(done.stderr).unwrap()
+    };
+    for (without_unit, key) in [
+        ("accel_noise", "accel_noise_m_s2_per_sqrt_hz"),
+        ("gyro_noise", "gyro_noise_rad_s_per_sqrt_hz"),
+        ("accel_bias_walk", "accel_bias_walk_m_s2_per_sqrt_s"),
+        ("gyro_bias_walk", "gyro_bias_walk_rad_s_per_sqrt_s"),
+    ] {
+        let message = refusal(&format!("{without_unit} = 0.01"));
+        for part in [format!("unknown field `{without_unit}`"), format!("`{key}`")] {
+            assert!(message.contains(&part), "no {part} in: {message}");
+        }
+        let message = refusal(&format!("{key} = -1"));
+        assert!(
+            message.contains(&format!("{key}: it must be zero or more")),
+            "{key}: {message}"
+        );
+    }
 }
 
 /// A pipe that nobody reads any more, as `| head` leaves one behind.

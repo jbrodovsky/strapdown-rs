@@ -43,6 +43,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use strapdown::Micros;
+use strapdown::uom::si::f64::Time;
+use strapdown::uom::si::{length, time};
 use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
 use strapdown_cli::import::{self, Stamps, TableOptions};
 use strapdown_cli::replay::run;
@@ -85,7 +87,7 @@ fn import_recording(folder: &Path) -> PathBuf {
     let log = folder.join("test_data.mcap");
     let options = TableOptions {
         stamps: Stamps::Start,
-        fix_offset: 0.805,
+        fix_offset: Time::new::<time::second>(0.805),
     };
     import::to_file(&table, &log, |out| import::table(&table, options, out)).unwrap();
     log
@@ -110,8 +112,16 @@ fn measure() -> Numbers {
         };
         let fused = summary.accepted.saturating_add(summary.forced);
         add("measurements", Rule::Same, fused as f64);
-        add("position_nis", Rule::NearOne, summary.position_nis);
-        add("velocity_nis", Rule::NearOne, summary.velocity_nis);
+        add(
+            "position_nis",
+            Rule::NearOne,
+            summary.position_nis_per_degree_of_freedom,
+        );
+        add(
+            "velocity_nis",
+            Rule::NearOne,
+            summary.velocity_nis_per_degree_of_freedom,
+        );
     }
     let seconds = |seconds: u64| Micros(seconds.saturating_mul(1_000_000));
     let outage = Withhold::Outage {
@@ -128,8 +138,8 @@ fn measure() -> Numbers {
                 numbers.insert(format!("{}/{schedule}/{number}", estimator.name()), (rule, value));
             };
             add("scored_fixes", Rule::Same, errors.count as f64);
-            add("rms_m", Rule::Small, errors.rms);
-            add("median_m", Rule::Small, errors.median);
+            add("rms_m", Rule::Small, errors.rms.get::<length::meter>());
+            add("median_m", Rule::Small, errors.median.get::<length::meter>());
         }
     }
     numbers

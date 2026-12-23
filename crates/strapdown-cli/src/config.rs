@@ -21,6 +21,9 @@
 //!
 //! **A path in a config is relative to the folder in which the program runs**, not to that of the
 //! config file. An unknown key or part is an error.
+//!
+//! **The name of a key ends in the unit of its number**, if it has one: `_m_s2_per_sqrt_hz` stands for m/s^2
+//! per square root of a hertz.
 
 use std::fmt;
 use std::fs;
@@ -30,7 +33,8 @@ use std::path::{Path, PathBuf};
 use serde::de::value::SeqAccessDeserializer;
 use serde::de::{SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use strapdown::uom::si::{acceleration, angular_velocity, length};
+use strapdown::uom::si::f64::Time;
+use strapdown::uom::si::{acceleration, angular_velocity, length, time};
 use strapdown::{
     AccelBiasWalk, AccelNoise, Body, GateConfig, GyroBiasWalk, GyroNoise, InsConfig, InsNoise, Micros, NavError,
     Position, Vec3,
@@ -136,16 +140,16 @@ pub struct EstimatorConfig {
     pub kind: EstimatorKind,
     /// Accelerometer noise, in m/s^2 per square root of a hertz.
     #[serde(default = "default_accel_noise")]
-    pub accel_noise: f64,
+    pub accel_noise_m_s2_per_sqrt_hz: f64,
     /// Gyroscope noise, in rad/s per square root of a hertz.
     #[serde(default = "default_gyro_noise")]
-    pub gyro_noise: f64,
+    pub gyro_noise_rad_s_per_sqrt_hz: f64,
     /// The random walk of the accelerometer bias, in m/s^2 per square root of a second.
     #[serde(default = "default_accel_bias_walk")]
-    pub accel_bias_walk: f64,
+    pub accel_bias_walk_m_s2_per_sqrt_s: f64,
     /// The random walk of the gyroscope bias, in rad/s per square root of a second.
     #[serde(default = "default_gyro_bias_walk")]
-    pub gyro_bias_walk: f64,
+    pub gyro_bias_walk_rad_s_per_sqrt_s: f64,
     /// What the standard deviations that the GNSS receiver states are multiplied by, for position
     /// and velocity. It must be positive.
     #[serde(default = "default_gnss_scale")]
@@ -225,7 +229,7 @@ impl Output {
     pub(crate) fn solution_interval(&self) -> Result<Micros, ReplayError> {
         Micros::from_seconds(self.solution_interval_s).ok_or_else(|| ReplayError::SolutionInterval {
             folder: self.folder.clone(),
-            seconds: self.solution_interval_s,
+            interval: Time::new::<time::second>(self.solution_interval_s),
         })
     }
 }
@@ -253,10 +257,10 @@ impl EstimatorConfig {
         Self {
             name: None,
             kind,
-            accel_noise: default_accel_noise(),
-            gyro_noise: default_gyro_noise(),
-            accel_bias_walk: default_accel_bias_walk(),
-            gyro_bias_walk: default_gyro_bias_walk(),
+            accel_noise_m_s2_per_sqrt_hz: default_accel_noise(),
+            gyro_noise_rad_s_per_sqrt_hz: default_gyro_noise(),
+            accel_bias_walk_m_s2_per_sqrt_s: default_accel_bias_walk(),
+            gyro_bias_walk_rad_s_per_sqrt_s: default_gyro_bias_walk(),
             gnss_scale: default_gnss_scale(),
             gnss_lever_arm_m: [0.0; 3],
             gate: default_gate(),
@@ -274,10 +278,22 @@ impl EstimatorConfig {
     /// Checks that the settings can be used. The error names the setting.
     fn check(&self) -> Result<(), NavError> {
         let densities = [
-            (self.accel_noise, "accel_noise: it must be zero or more"),
-            (self.gyro_noise, "gyro_noise: it must be zero or more"),
-            (self.accel_bias_walk, "accel_bias_walk: it must be zero or more"),
-            (self.gyro_bias_walk, "gyro_bias_walk: it must be zero or more"),
+            (
+                self.accel_noise_m_s2_per_sqrt_hz,
+                "accel_noise_m_s2_per_sqrt_hz: it must be zero or more",
+            ),
+            (
+                self.gyro_noise_rad_s_per_sqrt_hz,
+                "gyro_noise_rad_s_per_sqrt_hz: it must be zero or more",
+            ),
+            (
+                self.accel_bias_walk_m_s2_per_sqrt_s,
+                "accel_bias_walk_m_s2_per_sqrt_s: it must be zero or more",
+            ),
+            (
+                self.gyro_bias_walk_rad_s_per_sqrt_s,
+                "gyro_bias_walk_rad_s_per_sqrt_s: it must be zero or more",
+            ),
         ];
         for (density, what) in densities {
             if !(density.is_finite() && density >= 0.0) {
@@ -355,12 +371,18 @@ impl EstimatorConfig {
             gnss_lever_arm: self.lever_arm(),
             gate: self.gate.then_some(gate),
             ..InsConfig::new(InsNoise {
-                accel: AccelNoise::per_root_hertz::<acceleration::meter_per_second_squared>(self.accel_noise),
-                gyro: GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(self.gyro_noise),
-                accel_bias: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(
-                    self.accel_bias_walk,
+                accel: AccelNoise::per_root_hertz::<acceleration::meter_per_second_squared>(
+                    self.accel_noise_m_s2_per_sqrt_hz,
                 ),
-                gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(self.gyro_bias_walk),
+                gyro: GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(
+                    self.gyro_noise_rad_s_per_sqrt_hz,
+                ),
+                accel_bias: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(
+                    self.accel_bias_walk_m_s2_per_sqrt_s,
+                ),
+                gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(
+                    self.gyro_bias_walk_rad_s_per_sqrt_s,
+                ),
                 extra: [],
             })
         })
@@ -379,6 +401,28 @@ mod tests {
     fn gate(keys: &str) -> Option<GateConfig> {
         let config: EstimatorConfig = toml::from_str(&format!("kind = \"ekf\"\n{keys}")).unwrap();
         config.ins_config().unwrap().gate
+    }
+
+    /// The bits of the four noise settings of an INS with `keys` in its section of a config file, in SI units:
+    /// those of the accelerometer and the gyroscope, then those of their biases.
+    fn noise(keys: &str) -> [u64; 4] {
+        let config: EstimatorConfig = toml::from_str(&format!("kind = \"ekf\"\n{keys}")).unwrap();
+        let noise = config.ins_config().unwrap().noise;
+        [
+            noise.accel.si(),
+            noise.gyro.si(),
+            noise.accel_bias.si(),
+            noise.gyro_bias.si(),
+        ]
+        .map(f64::to_bits)
+    }
+
+    #[test]
+    fn each_noise_key_reaches_its_setting_unchanged() {
+        let keys = "gyro_bias_walk_rad_s_per_sqrt_s = 4.7e-6\naccel_bias_walk_m_s2_per_sqrt_s = 3.3e-4\n\
+                    gyro_noise_rad_s_per_sqrt_hz = 2.1e-3\naccel_noise_m_s2_per_sqrt_hz = 0.13";
+        assert_eq!(noise(keys), [0.13, 2.1e-3, 3.3e-4, 4.7e-6].map(f64::to_bits));
+        assert_eq!(noise(""), [0.05, 1e-3, 1e-3, 1e-5].map(f64::to_bits));
     }
 
     #[test]

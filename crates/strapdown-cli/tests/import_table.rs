@@ -153,17 +153,19 @@ fn write_table(name: &str, table: &Table) -> PathBuf {
     path
 }
 
-const fn start_stamps(fix_offset: f64) -> TableOptions {
+/// For a table that is stamped at the start of its rows, with fixes `offset_seconds` after their stamps.
+fn start_stamps(offset_seconds: f64) -> TableOptions {
     TableOptions {
         stamps: Stamps::Start,
-        fix_offset,
+        fix_offset: Time::new::<time::second>(offset_seconds),
     }
 }
 
-const fn end_stamps(fix_offset: f64) -> TableOptions {
+/// The same for one that is stamped at their ends.
+fn end_stamps(offset_seconds: f64) -> TableOptions {
     TableOptions {
         stamps: Stamps::End,
-        fix_offset,
+        fix_offset: Time::new::<time::second>(offset_seconds),
     }
 }
 
@@ -358,19 +360,20 @@ fn an_offset_that_is_not_finite_is_an_error() {
     }
 }
 
-/// An offset is in seconds: one over 10 either way is taken for a mistake, such as milliseconds.
+/// One over 10 s either way is taken for a mistake, such as milliseconds that were called seconds.
 #[test]
 fn an_offset_of_more_than_ten_seconds_is_an_error() {
     let path = write_table("offset_limit", &Table::still(30, 1_000_000));
     for offset in [10.0, -10.0] {
         import_file(&path, start_stamps(offset)).unwrap();
     }
-    for offset in [10.000_001, -10.000_001, 805.0, -805.0] {
+    for offset in [10.000_001, -10.000_001, 11.0, 805.0, -805.0] {
         let message = import_file(&path, start_stamps(offset)).unwrap_err().to_string();
-        assert!(
-            message.contains(&format!("{offset} s")) && message.contains("seconds"),
-            "{message}"
+        let expected = format!(
+            "{}: a fix offset of {offset} s cannot be used: it is in seconds, and at most 10 either way",
+            path.display()
         );
+        assert_eq!(message, expected);
     }
 }
 
@@ -918,16 +921,35 @@ fn options_that_cannot_be_used_are_refused() {
     assert!(message.contains("middle"), "{message}");
     let message = refusal(
         "nan_offset",
-        &["--from", "table", "--stamps", "start", "--fix-offset", "NaN"],
+        &["--from", "table", "--stamps", "start", "--fix-offset-s", "NaN"],
     );
-    assert!(message.contains("offset"), "{message}");
+    assert!(message.contains("a fix offset of NaN s"), "{message}");
+}
+
+/// The option used to have no unit. Clap answers with the one that has it.
+#[test]
+fn the_offset_option_needs_its_unit() {
+    let message = refusal(
+        "offset_without_unit",
+        &["--from", "table", "--stamps", "start", "--fix-offset", "0.8"],
+    );
+    for part in ["unexpected argument '--fix-offset'", "'--fix-offset-s'"] {
+        assert!(message.contains(part), "no {part} in: {message}");
+    }
+
+    let path = write_table("offset_with_unit", &Table::still(5, 1_000_000));
+    let output = path.with_extension("mcap");
+    let arguments = ["--from", "table", "--stamps", "start", "--fix-offset-s", "0.8"];
+    let done = run_command(&arguments, &path, &output);
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    assert_eq!(read_runs(&output)[0].fix_times()[0], 1_800_000);
 }
 
 #[test]
 fn the_command_imports_a_table_and_prints_the_counts() {
     let path = write_table("command", &Table::still(5, 1_000_000));
     let output = path.with_extension("mcap");
-    let arguments = ["--from", "table", "--stamps", "end", "--fix-offset", "-0.5"];
+    let arguments = ["--from", "table", "--stamps", "end", "--fix-offset-s", "-0.5"];
     let done = run_command(&arguments, &path, &output);
     assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
     let printed = String::from_utf8(done.stdout).unwrap();

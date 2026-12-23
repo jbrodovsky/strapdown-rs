@@ -6,6 +6,7 @@ use std::path::Path;
 
 use jiff::Timestamp;
 use strapdown::nalgebra::{Quaternion, UnitQuaternion};
+use strapdown::uom::si::f64::Time;
 use strapdown::uom::si::{acceleration, angular_velocity};
 use strapdown::{AngularRate, Body, ImuIncrement, LinearAcceleration, Ned, Rot, Vec3};
 
@@ -49,9 +50,9 @@ pub enum Stamps {
 pub struct TableOptions {
     /// Which end of its interval each row's stamp is at.
     pub stamps: Stamps,
-    /// How long after its row's stamp each fix was measured, in seconds. It may be negative, and at
-    /// most 10 either way.
-    pub fix_offset: f64,
+    /// How long after its row's stamp each fix was measured. It may be negative, and at most 10 s
+    /// either way.
+    pub fix_offset: Time,
 }
 
 /// What one row says.
@@ -141,10 +142,15 @@ struct Interval {
 /// ```no_run
 /// use std::path::Path;
 ///
+/// use strapdown::uom::si::f64::Time;
+/// use strapdown::uom::si::time;
 /// use strapdown_cli::import::{self, Stamps, TableOptions};
 ///
 /// let csv = Path::new("2025-03-01_16-46-39.csv");
-/// let options = TableOptions { stamps: Stamps::Start, fix_offset: 0.0 };
+/// let options = TableOptions {
+///     stamps: Stamps::Start,
+///     fix_offset: Time::new::<time::second>(0.0),
+/// };
 /// let summary = import::to_file(csv, Path::new("drive.mcap"), |out| import::table(csv, options, out))?;
 /// println!("{summary}");
 /// # Ok::<(), import::ImportError>(())

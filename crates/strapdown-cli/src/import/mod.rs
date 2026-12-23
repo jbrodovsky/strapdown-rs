@@ -44,8 +44,8 @@ mod table;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
-use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Time, Velocity};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, time, velocity};
 use strapdown::{
     Body, Covariance, FixVelocity, Geodetic, GnssFix, ImuIncrement, LinearAcceleration, LinearVelocity, Micros, Ned,
     Rot, SensorEvent, SensorSample, StartSigmas, StartState, Vec3,
@@ -161,16 +161,16 @@ impl ImuPiece {
     }
 }
 
-/// The fix offset of `seconds` in microseconds, to the nearest one. `path` is the recording, which the
-/// error names.
-fn offset_in_microseconds(path: &Path, seconds: f64) -> Result<i64, ImportError> {
+/// `fix_offset` in microseconds, to the nearest one. `path` is the recording, which the error names.
+fn offset_in_microseconds(path: &Path, fix_offset: Time) -> Result<i64, ImportError> {
+    let seconds = fix_offset.get::<time::second>();
     // Not true of a NaN.
     let within = seconds.abs() <= LONGEST_FIX_OFFSET;
     let size = Micros::from_seconds(seconds.abs()).and_then(|size| i64::try_from(size.0).ok());
     let offset = size.map(|size| if seconds < 0.0 { size.saturating_neg() } else { size });
     offset.filter(|_| within).ok_or_else(|| ImportError::FixOffset {
         path: path.to_owned(),
-        seconds,
+        fix_offset,
     })
 }
 
@@ -293,7 +293,7 @@ fn force_is_reversed(
     } else {
         Err(ImportError::NoGravity {
             path: path.to_owned(),
-            up,
+            up: Acceleration::new::<acceleration::meter_per_second_squared>(up),
         })
     }
 }

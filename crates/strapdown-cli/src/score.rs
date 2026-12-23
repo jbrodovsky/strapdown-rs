@@ -7,6 +7,7 @@
 
 use std::path::Path;
 
+use strapdown::uom::si::f64::Length;
 use strapdown::uom::si::length;
 use strapdown::{
     Body, Ecef, Estimator, Geodetic, GnssFix, MeasurementKind, Micros, NavError, NavSolution, Position, SensorEvent,
@@ -108,7 +109,7 @@ impl Withhold {
 ///     velocity: FixVelocity::None,
 /// };
 /// let errors = horizontal_errors(&track, &[(Micros(500_000), fix)]);
-/// assert!((errors.max - 3.0).abs() < 1e-6);
+/// assert!((errors.max.get::<length::meter>() - 3.0).abs() < 1e-6);
 /// # Ok::<(), strapdown::NavError>(())
 /// ```
 #[derive(Clone, Debug, Default)]
@@ -139,33 +140,38 @@ impl Track {
     }
 }
 
-/// Distances in metres, in a few numbers. All but the count are NaN if there are none.
+/// Distances, in a few numbers. All but the count are NaN if there are none.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ErrorSummary {
     /// How many distances there are.
     pub count: usize,
     /// The root of their mean square.
-    pub rms: f64,
+    pub rms: Length,
     /// The one in the middle, or the mean of the two there.
-    pub median: f64,
+    pub median: Length,
     /// The 95th percentile, on a straight line between the two distances around it.
-    pub p95: f64,
+    pub p95: Length,
     /// The largest.
-    pub max: f64,
+    pub max: Length,
 }
 
 impl ErrorSummary {
     /// The summary of `distances`, for example those that [`horizontal_distances`] gives for each run
     /// of a log.
-    pub fn new(mut distances: Vec<f64>) -> Self {
+    pub fn new(distances: Vec<Length>) -> Self {
+        let mut distances: Vec<f64> = distances
+            .into_iter()
+            .map(|distance| distance.get::<length::meter>())
+            .collect();
         distances.sort_by(f64::total_cmp);
         let squares: f64 = distances.iter().map(|distance| distance * distance).sum();
+        let meters = Length::new::<length::meter>;
         Self {
             count: distances.len(),
-            rms: (squares / distances.len() as f64).sqrt(),
-            median: percentile(&distances, 50),
-            p95: percentile(&distances, 95),
-            max: percentile(&distances, 100),
+            rms: meters((squares / distances.len() as f64).sqrt()),
+            median: meters(percentile(&distances, 50)),
+            p95: meters(percentile(&distances, 95)),
+            max: meters(percentile(&distances, 100)),
         }
     }
 }
@@ -180,16 +186,16 @@ fn percentile(sorted: &[f64], percent: usize) -> f64 {
 }
 
 /// How far `track` is from each of `fixes` at the time of the fix, in the plane of north and east
-/// there, in metres.
+/// there.
 ///
 /// A fix from before the track's first point or after its last one has no distance, so there may be
 /// fewer distances than fixes.
-pub fn horizontal_distances(track: &Track, fixes: &[(Micros, GnssFix)]) -> Vec<f64> {
+pub fn horizontal_distances(track: &Track, fixes: &[(Micros, GnssFix)]) -> Vec<Length> {
     let distance = |(time, fix): &(Micros, GnssFix)| {
         let to_ned = Geodetic::from_ecef(&fix.position).ok()?.ned_to_ecef().inverse();
         let off = to_ned * (track.at(*time)? - fix.position);
         let off = off.get::<length::meter>();
-        Some(off.x.hypot(off.y))
+        Some(Length::new::<length::meter>(off.x.hypot(off.y)))
     };
     fixes.iter().filter_map(distance).collect()
 }
@@ -209,7 +215,7 @@ pub struct WithheldScore {
     /// The normalised innovation squared (NIS) **per degree of freedom** of the positions that the
     /// estimator did get, also of those that it rejected, or NaN if it got none. The NIS of a
     /// [`MeasurementReport`](strapdown::MeasurementReport) is not divided in this way.
-    pub position_nis: f64,
+    pub position_nis_per_degree_of_freedom: f64,
 }
 
 /// Replays `log` through the estimator that `config` asks for without the fixes that `withhold` keeps
@@ -235,13 +241,15 @@ pub struct WithheldScore {
 /// use std::path::Path;
 ///
 /// use strapdown::Micros;
+/// use strapdown::uom::si::length;
 /// use strapdown_cli::config::{EstimatorConfig, EstimatorKind};
 /// use strapdown_cli::replay::ReplayError;
 /// use strapdown_cli::score::{Withhold, score_withheld};
 ///
 /// let ekf = EstimatorConfig::new(EstimatorKind::Ekf);
 /// let score = score_withheld(&ekf, Path::new("drive.mcap"), Withhold::KeepEvery(Micros(5_000_000)))?;
-/// println!("{:.1} m RMS over {} fixes", score.errors.rms, score.errors.count);
+/// let rms = score.errors.rms.get::<length::meter>();
+/// println!("{rms:.1} m RMS over {} fixes", score.errors.count);
 /// # Ok::<(), ReplayError>(())
 /// ```
 pub fn score_withheld(config: &EstimatorConfig, log: &Path, withhold: Withhold) -> Result<WithheldScore, ReplayError> {
@@ -295,7 +303,7 @@ pub fn score_withheld(config: &EstimatorConfig, log: &Path, withhold: Withhold) 
 ///     let filter = Ekf::new(mean, Dense::new(start.covariance([])?)?)?;
 ///     Ok(Box::new(Ins::new(filter, start.time, InsConfig::new(noise))?))
 /// })?;
-/// println!("position NIS: {:.2} per degree of freedom", score.position_nis);
+/// println!("position NIS: {:.2} per degree of freedom", score.position_nis_per_degree_of_freedom);
 /// # Ok::<(), ReplayError>(())
 /// ```
 pub fn score_estimator(
@@ -320,7 +328,7 @@ pub fn score_estimator(
     }
     Ok(WithheldScore {
         errors: ErrorSummary::new(compared.distances),
-        position_nis: compared.position_nis.per_degree(),
+        position_nis_per_degree_of_freedom: compared.position_nis.per_degree(),
     })
 }
 
@@ -361,7 +369,7 @@ impl Method {
 #[derive(Default)]
 struct Compared {
     /// The horizontal distances at the withheld fixes.
-    distances: Vec<f64>,
+    distances: Vec<Length>,
     /// The NIS of the positions that the estimator got.
     position_nis: NisTotal,
 }

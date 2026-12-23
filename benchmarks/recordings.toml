@@ -46,7 +46,7 @@
 #   is given twice: over all recordings to score, and without these.
 #
 # fix_offset_s: what the import adds to the time of every fix, in seconds (`strapdown import
-#   --fix-offset`), or 0 if it is not given. The receivers of 2023 and 2024 stamped their fixes late. The
+#   --fix-offset-s`), or 0 if it is not given. The receivers of 2023 and 2024 stamped their fixes late. The
 #   rule involves no filter: where the course of the GNSS fixes lags behind the turn rate of the gyroscope
 #   by at least 0.3 s, with a correlation of at least 0.94, the fixes are moved earlier by that lag. A
 #   recording can have two location files. The lag is that of the one with the higher correlation. Every

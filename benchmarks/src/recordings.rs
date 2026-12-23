@@ -50,7 +50,7 @@ impl Recording {
         let offset = if self.fix_offset_s == 0.0 {
             String::new()
         } else {
-            format!("--fix-offset {} ", self.fix_offset_s)
+            format!("--fix-offset-s {} ", self.fix_offset_s)
         };
         format!(
             "cargo run --release -p strapdown-cli -- import --from sensor-logger {offset}{} -o {}",
@@ -458,7 +458,7 @@ mod tests {
             .unwrap_err();
         assert!(missing.contains("2023-08-09_16-37-41.mcap"), "{missing}");
         assert!(missing.contains("import --from sensor-logger"), "{missing}");
-        assert!(missing.contains("--fix-offset -0.6 "), "{missing}");
+        assert!(missing.contains("--fix-offset-s -0.6 "), "{missing}");
         fs::remove_dir_all(folder).unwrap();
     }
 
@@ -475,7 +475,7 @@ mod tests {
         };
         assert_eq!(
             command("2024-06-20_16-55-50"),
-            "cargo run --release -p strapdown-cli -- import --from sensor-logger --fix-offset -0.75 \
+            "cargo run --release -p strapdown-cli -- import --from sensor-logger --fix-offset-s -0.75 \
              raw/2024-06-20_16-55-50 -o logs/2024-06-20_16-55-50.mcap"
         );
         assert_eq!(

@@ -3,10 +3,8 @@
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
-use strapdown_cli::score::ErrorSummary;
-
 use crate::contenders::{Contender, Tuning};
-use crate::harness::{SCHEDULES, Schedule, Score, in_parallel, score, withheld_fixes};
+use crate::harness::{ErrorsInMetres, SCHEDULES, Schedule, Score, in_parallel, score, withheld_fixes};
 
 /// How a contender did on one drive, or how it failed.
 pub type Outcome = Result<Score, String>;
@@ -275,7 +273,7 @@ impl Field {
     /// What the contender in this place did over all drives.
     pub fn overall(&self, contender: usize) -> Overall {
         let outcomes = &self.outcomes[contender];
-        let error = |of: fn(&ErrorSummary) -> f64| median(self.errors(contender, of));
+        let error = |of: fn(&ErrorsInMetres) -> f64| median(self.errors(contender, of));
         let of_those_that_ran = |of: fn(&Score) -> f64| {
             let numbers = outcomes.iter().flatten().map(of);
             median(numbers.filter(|number| !number.is_nan()).collect())
@@ -308,7 +306,7 @@ impl Field {
     }
 
     /// A number of the errors of a contender on each drive, which is infinite where it failed.
-    fn errors(&self, contender: usize, of: fn(&ErrorSummary) -> f64) -> Vec<f64> {
+    fn errors(&self, contender: usize, of: fn(&ErrorsInMetres) -> f64) -> Vec<f64> {
         let outcomes = self.outcomes[contender].iter();
         let error = |outcome: &Outcome| outcome.as_ref().map_or(f64::INFINITY, |score| of(&score.errors));
         outcomes.map(error).collect()
@@ -401,13 +399,17 @@ pub fn smallest_rare_count(drives: usize) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    use strapdown::uom::si::f64::Length;
+    use strapdown::uom::si::length;
+    use strapdown_cli::score::ErrorSummary;
+
     use super::*;
     use crate::contenders::CONTENDERS;
 
     /// A score with this error at every fix and this NIS.
     fn scored(error: f64, nis: f64) -> Outcome {
         Ok(Score {
-            errors: ErrorSummary::new(vec![error]),
+            errors: ErrorSummary::new(vec![Length::new::<length::meter>(error)]).into(),
             nis_per_degree: nis,
             solutions: 100,
             not_valid: 25,
@@ -568,9 +570,9 @@ mod tests {
         let mut field = field(&[&[Some(1.0); 3]]);
         // The four are 1, 4.31, 7.8 and 9 times the first number.
         for (outcome, size) in field.outcomes[0].iter_mut().zip([2.0, 1.0, 5.0]) {
-            let errors = [1.0, 1.0, 1.0, 3.0, 9.0].map(|error| error * size);
+            let errors = [1.0, 1.0, 1.0, 3.0, 9.0].map(|error| Length::new::<length::meter>(error * size));
             *outcome = outcome.clone().map(|score| Score {
-                errors: ErrorSummary::new(errors.to_vec()),
+                errors: ErrorSummary::new(errors.to_vec()).into(),
                 ..score
             });
         }

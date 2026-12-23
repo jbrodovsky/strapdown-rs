@@ -55,7 +55,7 @@ side. It writes a log of their solutions, a plot of their tracks and a summary t
 the recording that is shipped here:
 
 ```bash
-cargo run --release -p strapdown-cli -- import --from table --stamps start --fix-offset 0.805 \
+cargo run --release -p strapdown-cli -- import --from table --stamps start --fix-offset-s 0.805 \
   crates/strapdown-cli/tests/fixtures/test_data.csv -o target/test_data.mcap
 cargo run --release -p strapdown-cli -- replay examples/replay.toml
 ```

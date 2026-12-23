@@ -22,7 +22,10 @@ impl Summary {
         if self.rejected.saturating_mul(REJECTED_ONE_IN) > given {
             signs.push(format!("{} of its {given} measurements were rejected", self.rejected));
         }
-        for (what, nis) in [("position", self.position_nis), ("velocity", self.velocity_nis)] {
+        for (what, nis) in [
+            ("position", self.position_nis_per_degree_of_freedom),
+            ("velocity", self.velocity_nis_per_degree_of_freedom),
+        ] {
             // Not true of a NaN, which stands for no NIS.
             if nis > HIGHEST_NIS {
                 signs.push(format!("its {what} NIS per degree of freedom is {nis:.2}"));

@@ -2,6 +2,9 @@
 
 use std::path::PathBuf;
 
+use strapdown::uom::si::f64::{Acceleration, Time};
+use strapdown::uom::si::{acceleration, time};
+
 use super::LONGEST_FIX_OFFSET;
 use super::table::SHORTEST_QUATERNION;
 use crate::files::FileError;
@@ -113,17 +116,18 @@ pub enum ImportError {
         /// How many rows the file has.
         rows: usize,
     },
-    /// The fix offset is not a number of seconds that a fix can be from its stamp.
+    /// The fix offset is not a time that a fix can be from its stamp.
     #[error(
-        "{}: a fix offset of {seconds} s cannot be used: it is in seconds, and at most {} either way",
+        "{}: a fix offset of {} s cannot be used: it is in seconds, and at most {} either way",
         path.display(),
+        fix_offset.get::<time::second>(),
         LONGEST_FIX_OFFSET
     )]
     FixOffset {
         /// The table, or the folder of a Sensor Logger recording.
         path: PathBuf,
         /// The offset that was asked for.
-        seconds: f64,
+        fix_offset: Time,
     },
     /// A cell that is needed is empty or not a finite number.
     #[error("{}: line {line}: `{column}` is not a finite number", path.display())]
@@ -176,12 +180,16 @@ pub enum ImportError {
         path: PathBuf,
     },
     /// The vertical force at the start of the recording is too small to tell which way it points.
-    #[error("{}: the mean vertical force at the start is {up:.2} m/s^2, which is not gravity", path.display())]
+    #[error(
+        "{}: the mean vertical force at the start is {:.2} m/s^2, which is not gravity",
+        path.display(),
+        up.get::<acceleration::meter_per_second_squared>()
+    )]
     NoGravity {
         /// The accelerometer's file.
         path: PathBuf,
-        /// The mean force upwards, in m/s^2.
-        up: f64,
+        /// The mean force upwards.
+        up: Acceleration,
     },
     /// No fix could start a run.
     #[error(
