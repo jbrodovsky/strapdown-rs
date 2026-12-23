@@ -408,6 +408,27 @@ impl FixedWing {
         AngularVelocity::new::<angular_velocity::radian_per_second>(turn::heading_rate(self.turn.most_bank(&air), &air))
     }
 
+    /// The least airspeed that the aircraft is flown at, for the air at sea level: 1.2 times the stall speed. A command
+    /// with a lower one is flown at this one.
+    pub fn min_airspeed(&self) -> Velocity {
+        self.energy.min_airspeed()
+    }
+
+    /// Straight and level flight at this `airspeed`, for the air at sea level, as the two flights in the properties give
+    /// it. A flight that starts in the air can start like this.
+    ///
+    /// Above the airspeed that the motor can hold, the throttle is 1.
+    pub fn level_flight(&self, airspeed: Velocity) -> LevelFlight {
+        let dynamic_pressure = sea_level_pressure(airspeed);
+        let (pitch, throttle) = self.energy.level_flight(dynamic_pressure);
+        LevelFlight {
+            airspeed,
+            pitch: Angle::new::<angle::radian>(pitch),
+            elevator: Angle::new::<angle::radian>(self.surfaces.level_elevator(dynamic_pressure)),
+            throttle,
+        }
+    }
+
     /// How the air comes at the aircraft, as its sensor says, or as in cruise without a reading.
     fn airflow(&self, now: &FlightState) -> Result<Airflow, ControlFault> {
         let density = standard_atmosphere(now.height)?.density.value;
@@ -664,13 +685,12 @@ fn check_that_all_are_finite(command: &CourseSpeedHeight, now: &FlightState) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        CourseSpeedHeight, FixedWing, FixedWingProperties, FixedWingResponse, GRAVITY, LevelFlight, sea_level_pressure,
-    };
+    use super::{CourseSpeedHeight, FixedWing, FixedWingProperties, FixedWingResponse, GRAVITY, sea_level_pressure};
+    use crate::aerosonde::{properties, response};
     use crate::{ControlFault, FlightState, TorqueThrust, Vehicle};
     use strapdown::nalgebra::Vector3;
-    use strapdown::uom::si::f64::{Angle, AngularVelocity, Force, Length, Mass, Pressure, Time, Velocity};
-    use strapdown::uom::si::{angle, angular_velocity, force, length, mass, pressure, time, torque, velocity};
+    use strapdown::uom::si::f64::{Angle, AngularVelocity, Force, Length, Pressure, Time, Velocity};
+    use strapdown::uom::si::{angle, angular_velocity, force, length, pressure, time, torque, velocity};
     use strapdown::{Body, Ltp, Micros, RollPitchHeading, Rot, TorqueVector, Vec3, standard_atmosphere};
 
     /// The standard atmosphere works out a density for sea level that is 7 parts in 10^7 from 1.225 kg/m^3. That
@@ -691,40 +711,6 @@ mod tests {
 
     fn newton_meters(roll: f64, pitch: f64, yaw: f64) -> Vec3<Body, TorqueVector> {
         Vec3::forward_right_down::<torque::newton_meter>(roll, pitch, yaw)
-    }
-
-    /// An Aerosonde.
-    fn properties() -> FixedWingProperties {
-        FixedWingProperties {
-            mass: Mass::new::<mass::kilogram>(11.0),
-            stall_speed: meters_per_second(17.5),
-            cruise: LevelFlight {
-                airspeed: meters_per_second(25.0),
-                pitch: degrees(3.09),
-                elevator: degrees(-7.76),
-                throttle: 0.781,
-            },
-            fast: LevelFlight {
-                airspeed: meters_per_second(30.0),
-                pitch: degrees(1.38),
-                elevator: degrees(-3.03),
-                throttle: 0.928,
-            },
-            static_thrust: Force::new::<force::newton>(66.0),
-            surface_limit: degrees(30.0),
-            aileron_torque: newton_meters(54.3, 0.0, -3.5),
-            elevator_torque: newton_meters(0.0, -20.7, 0.0),
-            rudder_torque: newton_meters(0.8, 0.0, -22.0),
-        }
-    }
-
-    fn response() -> FixedWingResponse {
-        FixedWingResponse {
-            course_time: seconds(2.0),
-            height_time: seconds(4.0),
-            airspeed_time: seconds(3.0),
-            learning_time: seconds(6.0),
-        }
     }
 
     fn vehicle() -> FixedWing {
@@ -777,6 +763,29 @@ mod tests {
             pitch.get::<angle::degree>(),
             wanted.thrust.get::<force::newton>(),
         ]
+    }
+
+    /// Between the two and beyond them, the lift stays the weight: the nose is lower the faster it flies.
+    #[test]
+    fn it_knows_level_flight_at_any_airspeed_from_two() {
+        let level = |airspeed| vehicle().level_flight(meters_per_second(airspeed));
+        for known in [properties().cruise, properties().fast] {
+            let found = vehicle().level_flight(known.airspeed);
+            assert!((found.pitch - known.pitch).value.abs() < 1e-12);
+            assert!((found.elevator - known.elevator).value.abs() < 1e-12);
+            assert!((found.throttle - known.throttle).abs() < 1e-12);
+        }
+        let [slow, cruise, between, fast] = [21.0, 25.0, 27.0, 30.0].map(level);
+        assert!(slow.pitch > cruise.pitch && cruise.pitch > between.pitch && between.pitch > fast.pitch);
+        assert!(cruise.throttle < between.throttle && between.throttle < fast.throttle);
+        // Faster than its motor can fly it.
+        assert_eq!(level(60.0).throttle, 1.0);
+    }
+
+    #[test]
+    fn it_is_flown_at_a_fifth_above_its_stall_speed_or_faster() {
+        let least = vehicle().min_airspeed() / meters_per_second(17.5);
+        assert!((least.value - 1.2).abs() < 1e-12, "{least:?}");
     }
 
     #[test]

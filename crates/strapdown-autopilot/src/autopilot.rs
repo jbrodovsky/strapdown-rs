@@ -341,6 +341,11 @@ where
         })
     }
 
+    /// The estimator, with the solution that the last step worked with.
+    pub const fn estimator(&self) -> &E {
+        &self.estimator
+    }
+
     /// Follows `leg` from now on, at `speed`. **That is the speed over the ground for a multirotor, and the true
     /// airspeed for a fixed-wing.** [`PathFollower::start`], which this calls, says more about it, and what it doesn't
     /// check about an orbit in wind.
@@ -1383,6 +1388,13 @@ mod tests {
             ..Status::default()
         };
         check_failure(Trouble::Allocation, after, status, 11, ALLOCATION_ERROR);
+    }
+
+    #[test]
+    fn its_estimator_can_be_read() {
+        let mut bench = Bench::new();
+        bench.step();
+        assert_eq!(bench.autopilot.estimator().solution().time, time_of(1));
     }
 
     #[test]

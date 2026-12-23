@@ -5,21 +5,19 @@
 
 use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::Vector2;
-use strapdown::uom::si::f64::{Angle, AngularVelocity, Force};
-use strapdown::uom::si::{angle, angular_velocity, force, length, torque, velocity};
-use strapdown::{Body, InsFilter, Micros, RollPitchHeading, Rot, TorqueVector, Vec3, earth_rate};
-use strapdown_autopilot::orientate::vehicle::path::{IntegralLineOfSight, LineOfSight, PurePursuit, VectorField};
-use strapdown_autopilot::regulate::OutputLimits;
-use strapdown_autopilot::regulate::geometric::{AttitudeController, AttitudeGains};
-use strapdown_autopilot::regulate::pid::{Gains, Pid};
+use strapdown::uom::si::f64::{Angle, AngularVelocity};
+use strapdown::uom::si::{angle, angular_velocity, length, velocity};
+use strapdown::{InsFilter, Micros, RollPitchHeading, Rot, Vec3, earth_rate};
+use strapdown_autopilot::orientate::vehicle::path::LineOfSight;
+use strapdown_autopilot::regulate::geometric::AttitudeController;
 use strapdown_autopilot::{
-    AttitudeLaw, CourseLaw, CourseSpeedHeight, FixedWing, FixedWingActuators, FixedWingProperties, FixedWingResponse,
-    Leg, LevelFlight, PathFollower, PidAttitude, Turn, torque_limits,
+    AttitudeLaw, CourseLaw, CourseSpeedHeight, FixedWing, FixedWingActuators, Leg, PathFollower, PathLaws, PidAttitude,
+    Turn, aerosonde,
 };
 use strapdown_physics as physics;
 use strapdown_physics::{
-    Aerosonde, Airframe, AirspeedErrors, BodyState, Earth, Environment, FlightDynamics, SensorErrors, SensorSuite,
-    Simulator, SimulatorConfig, Wind,
+    Aerosonde, AirspeedErrors, BodyState, Earth, Environment, FlightDynamics, SensorErrors, SensorSuite, Simulator,
+    SimulatorConfig, Wind,
 };
 
 use crate::flight::{Flight, HEIGHT_LIMIT, Moment, Parts, assert_all_healthy, check_limits, point, rms};
@@ -62,16 +60,6 @@ fn sensors_with_airspeed() -> SensorErrors {
     }
 }
 
-/// What the actuators do in level flight at 25 m/s.
-fn trim() -> FixedWingActuators {
-    FixedWingActuators {
-        elevator: degrees(-7.76),
-        aileron: degrees(0.36),
-        rudder: degrees(-0.06),
-        throttle: 0.781,
-    }
-}
-
 /// An Aerosonde in level flight to the north, over the origin of the plane. Its nose points into the wind by as much as
 /// it takes to fly to the north over the ground.
 fn world(seed: u64, [wind_north, wind_east]: [f64; 2]) -> Simulator<Aerosonde, 4> {
@@ -98,7 +86,7 @@ fn world(seed: u64, [wind_north, wind_east]: [f64; 2]) -> Simulator<Aerosonde, 4
         )),
         magnetic_field: magnetic_field(),
     };
-    let actuators = for_airframe(&trim());
+    let actuators = for_airframe(&aerosonde::cruise_actuators());
     let aircraft = Aerosonde::new().unwrap();
     let dynamics = FlightDynamics::new(aircraft, environment, start, Aerosonde::settled(&actuators), Micros(0));
     let sensors = SensorSuite::new(sensors_with_airspeed(), seed).unwrap();
@@ -121,77 +109,26 @@ fn for_airframe(actuators: &FixedWingActuators) -> physics::FixedWingActuators {
     }
 }
 
-// The parts of the autopilot. Their numbers are those of `tests/fixed_wing.rs`, which says where they come from.
+// The parts of the autopilot.
 
 fn degrees(number: f64) -> Angle {
     Angle::new::<angle::degree>(number)
 }
 
-fn newton_meters(roll: f64, pitch: f64, yaw: f64) -> Vec3<Body, TorqueVector> {
-    Vec3::forward_right_down::<torque::newton_meter>(roll, pitch, yaw)
-}
-
-fn aerosonde() -> FixedWing {
-    let properties = FixedWingProperties {
-        mass: Aerosonde::new().unwrap().mass().mass(),
-        stall_speed: meters_per_second(17.5),
-        cruise: LevelFlight {
-            airspeed: meters_per_second(25.0),
-            pitch: degrees(3.09),
-            elevator: degrees(-7.76),
-            throttle: 0.781,
-        },
-        fast: LevelFlight {
-            airspeed: meters_per_second(30.0),
-            pitch: degrees(1.38),
-            elevator: degrees(-3.03),
-            throttle: 0.928,
-        },
-        static_thrust: Force::new::<force::newton>(66.0),
-        surface_limit: degrees(30.0),
-        aileron_torque: newton_meters(54.3, 0.0, -3.5),
-        elevator_torque: newton_meters(0.0, -20.7, 0.0),
-        rudder_torque: newton_meters(0.8, 0.0, -22.0),
-    };
-    let response = FixedWingResponse {
-        course_time: seconds(2.0),
-        height_time: seconds(4.0),
-        airspeed_time: seconds(3.0),
-        learning_time: seconds(6.0),
-    };
-    FixedWing::new(&properties, &response).unwrap()
-}
-
-fn surface_torque() -> [OutputLimits<f64>; 3] {
-    torque_limits(newton_meters(54.0, 20.0, 22.0)).unwrap()
-}
-
 pub(crate) fn geometric() -> AttitudeController<f64> {
-    let gains = AttitudeGains {
-        attitude: 100.0,
-        rate: 10.0,
-    };
-    let inertia = *Aerosonde::new().unwrap().mass().inertia_kg_m2();
-    AttitudeController::new(gains, inertia, surface_torque()).unwrap()
+    aerosonde::geometric().unwrap()
 }
 
 fn pid() -> PidAttitude {
-    let limits = surface_torque();
-    let axis = |integral: f64, limit| Pid::new(Gains::parallel(10.0, integral, 0.0).unwrap(), limit);
-    let axes = [axis(10.0, limits[0]), axis(10.0, limits[1]), axis(45.0, limits[2])];
-    PidAttitude::new(seconds(0.1), axes).unwrap()
+    aerosonde::pid().unwrap()
 }
 
-/// How far ahead the aircraft aims, in metres: the way of 4 s, twice its `course_time`.
-const LOOKAHEAD: f64 = 4.0 * AIRSPEED;
+fn path_laws() -> PathLaws {
+    aerosonde::path_laws(meters_per_second(AIRSPEED)).unwrap()
+}
 
 pub(crate) fn line_of_sight() -> LineOfSight<f64> {
-    LineOfSight::new(LOOKAHEAD).unwrap()
-}
-
-/// Near the leg, it steers like [`line_of_sight`]: 2 / pi * 45 degrees * 2 / lookahead = 1 rad / lookahead.
-fn vector_field() -> VectorField<f64> {
-    VectorField::new(45.0_f64.to_radians(), 2.0 / LOOKAHEAD).unwrap()
+    path_laws().line_of_sight
 }
 
 /// A flight with these parts in this wind, to the north and to the east in m/s.
@@ -207,7 +144,7 @@ where
     A: AttitudeLaw,
 {
     let world = world(1, wind);
-    let vehicle = aerosonde();
+    let vehicle = FixedWing::new(&aerosonde::properties(), &aerosonde::response()).unwrap();
     // A path follower needs 20 % to spare.
     let max_course_rate = 0.8 * vehicle.max_course_rate(meters_per_second(AIRSPEED));
     let parts = Parts {
@@ -216,7 +153,13 @@ where
         attitude_law,
         vehicle,
     };
-    Flight::new(world, parts, trim(), meters_per_second(AIRSPEED), for_airframe)
+    Flight::new(
+        world,
+        parts,
+        aerosonde::cruise_actuators(),
+        meters_per_second(AIRSPEED),
+        for_airframe,
+    )
 }
 
 /// The flight of a minute and more along one leg, which must stay within the limits, and in which no part may fail.
@@ -282,14 +225,14 @@ fn it_follows_a_climbing_line_with_an_ekf_and_with_a_ukf() {
     let [calm, wind] = WINDS;
     let with_ekf = flight(ekf, line_of_sight(), geometric(), calm);
     check_leg("EKF, calm", with_ekf, climb());
-    let with_ukf = flight(ukf, vector_field(), pid(), wind);
+    let with_ukf = flight(ukf, path_laws().vector_field, pid(), wind);
     check_leg("UKF, VectorField, PID, wind", with_ukf, climb());
 }
 
 #[test]
 fn it_flies_round_an_orbit_either_way() {
-    let integral = IntegralLineOfSight::new(LOOKAHEAD, 0.15 * AIRSPEED).unwrap();
-    let pure_pursuit = PurePursuit::new(LOOKAHEAD).unwrap();
+    let integral = path_laws().integral_line_of_sight;
+    let pure_pursuit = path_laws().pure_pursuit;
     for wind in WINDS {
         let to_the_right = flight(ekf, integral, geometric(), wind);
         check_leg(

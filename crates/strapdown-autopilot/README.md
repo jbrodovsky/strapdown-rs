@@ -28,7 +28,8 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
 - path following (`PathFollower`): how to get onto a line or an orbit and stay on it, with any law from
   [`orientate`](https://github.com/jbrodovsky/orientate) that steers along a path (`CourseLaw`). There are
   four: `LineOfSight`, `IntegralLineOfSight`, `VectorField` and `PurePursuit`. A multirotor holds its leg with
-  its position control, so there the choice matters little.
+  its position control, so there the choice matters little;
+- settings of all these parts for two vehicles, PX4's x500 (`x500`) and the Aerosonde (`aerosonde`).
 
 In [tests](tests/closed_loop/), the same autopilot flies a simulated x500 and a simulated Aerosonde on the state
 that it estimates from an IMU, a GNSS receiver, a barometer and a magnetometer with noise:

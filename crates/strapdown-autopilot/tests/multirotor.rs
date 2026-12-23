@@ -5,19 +5,18 @@
 // Says that the helpers are test code too, so that Clippy lets them unwrap.
 #![cfg(test)]
 
-use strapdown::nalgebra::{Matrix3, SVector, Vector3};
-use strapdown::uom::si::f64::{Angle, AngularVelocity, Force, Length, Time, Velocity};
+use strapdown::nalgebra::{SVector, Vector3};
+use strapdown::uom::si::f64::{Angle, AngularVelocity, Force, Length, Time};
 use strapdown::uom::si::{angle, angular_velocity, force, length, time, torque, velocity};
 use strapdown::{
     AngularRate, Body, Geodetic, LatitudeLongitude, Ltp, Micros, RollPitchHeading, Rot, TangentPlane, TorqueVector,
     Vec3, earth_rate, standard_atmosphere,
 };
-use strapdown_autopilot::regulate::OutputLimits;
-use strapdown_autopilot::regulate::geometric::{AttitudeController, AttitudeGains};
+use strapdown_autopilot::regulate::geometric::AttitudeController;
 use strapdown_autopilot::regulate::pid::{Gains, Pid};
 use strapdown_autopilot::{
-    AttitudeLaw, FlightState, Multirotor, MultirotorProperties, MultirotorResponse, PidAttitude, TorqueThrust,
-    TrajectoryPoint, Vehicle, torque_and_thrust, torque_limits,
+    AttitudeLaw, FlightState, Multirotor, PidAttitude, TorqueThrust, TrajectoryPoint, Vehicle, torque_and_thrust,
+    torque_limits, x500,
 };
 use strapdown_physics as physics;
 use strapdown_physics::{
@@ -59,45 +58,13 @@ impl Airframe<4> for Lopsided {
     }
 }
 
-/// The control of the x500, with the numbers of its airframe.
+/// The control of the x500.
 fn vehicle() -> Multirotor {
-    let physics::Multirotor { mass, rotors } = physics::Multirotor::x500().unwrap();
-    let properties = MultirotorProperties {
-        mass: mass.mass(),
-        rotor_offset: rotors.offset,
-        max_rotor_speed: rotors.max_speed,
-        max_rotor_thrust: rotors.max_thrust,
-        torque_per_thrust: rotors.torque_per_thrust,
-    };
-    let response = MultirotorResponse {
-        position_time: seconds(0.6),
-        velocity_time: seconds(0.2),
-        wind_time: seconds(2.0),
-        approach_speed: Velocity::new::<velocity::meter_per_second>(3.0),
-    };
-    Multirotor::new(&properties, &response).unwrap()
+    Multirotor::new(&x500::properties(), &x500::response()).unwrap()
 }
 
-/// The torque that the motors have to spare in a hover, as `tests/attitude.rs` calculates it, in N m.
-fn spare_torque() -> [OutputLimits<f64>; 3] {
-    torque_limits(Vec3::forward_right_down::<torque::newton_meter>(2.5, 2.5, 0.23)).unwrap()
-}
-
-/// With the x500's inertia of 0.0217 kg m^2, these gains turn it at `sqrt(3 / 0.0217)` = 11.8 rad/s, well damped.
-/// That is more than twice the 5 rad/s of the vehicle's `velocity_time`.
 fn geometric() -> AttitudeController<f64> {
-    let gains = AttitudeGains {
-        attitude: 3.0,
-        rate: 0.5,
-    };
-    let inertia = Matrix3::from_diagonal(&Vector3::new(0.0217, 0.0217, 0.0400));
-    AttitudeController::new(gains, inertia, spare_torque()).unwrap()
-}
-
-/// The same gains, and an integral.
-fn pid(limits: [OutputLimits<f64>; 3]) -> PidAttitude {
-    let gains = Gains::parallel(0.5, 0.5, 0.0).unwrap();
-    PidAttitude::new(seconds(0.5 / 3.0), limits.map(|limit| Pid::new(gains, limit))).unwrap()
+    x500::geometric().unwrap()
 }
 
 fn seconds(number: f64) -> Time {
@@ -273,7 +240,7 @@ fn check_circle(name: &str, law: impl AttitudeLaw) {
 #[test]
 fn a_circle_of_2_m_at_4_m_per_second_is_met_to_10_cm() {
     check_circle("geometric", geometric());
-    check_circle("PID", pid(spare_torque()));
+    check_circle("PID", x500::pid().unwrap());
 }
 
 /// Without the rate of the wanted attitude, the nose would hang 19 degrees behind: 2 rad/s * 0.5 / 3. With it, the nose
@@ -400,7 +367,9 @@ fn with_one_motor_at_its_limit_it_keeps_roll_and_pitch_and_gives_up_yaw() {
     let goal = hover_at(0.0, 0.0, 0.0);
     // The controller may ask for more yaw torque than the motors have.
     let limits = torque_limits(Vec3::forward_right_down::<torque::newton_meter>(2.5, 2.5, 0.5)).unwrap();
-    let mut flight = Flight::new(pid(limits), &goal, Wind::Calm, torque);
+    let gains = Gains::parallel(0.5, 0.5, 0.0).unwrap();
+    let pid = PidAttitude::new(seconds(0.5 / 3.0), limits.map(|limit| Pid::new(gains, limit))).unwrap();
+    let mut flight = Flight::new(pid, &goal, Wind::Calm, torque);
     let mut turned = 0.0_f64;
     for _ in 0..15 * COMMANDS_PER_SECOND {
         let missing = flight.follow(&goal).get::<torque::newton_meter>();

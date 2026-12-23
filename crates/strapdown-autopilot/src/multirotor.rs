@@ -99,7 +99,7 @@ use regulate::pid::{Gains, Pid};
 use regulate::{ControlError, Controller, OutputLimits};
 use strapdown::nalgebra::{Matrix4, Vector3, Vector4};
 use strapdown::uom::si::f64::{Angle, AngularVelocity, Force, Length, Mass, Time, Velocity};
-use strapdown::uom::si::{force, length, time};
+use strapdown::uom::si::{angular_velocity, force, length, time};
 use strapdown::{LinearAcceleration, LinearVelocity, Ltp, Position, Rot, Vec3};
 
 use crate::{
@@ -358,6 +358,25 @@ impl Multirotor {
             motors_are_limited: false,
         })
     }
+
+    /// The fastest that the course can turn in still air while the vehicle moves at `speed` over the ground and holds
+    /// its height. The tilt limits it, and for a heavy vehicle the thrust.
+    ///
+    /// Give a path follower less than this. About 20 % to spare is what brings a vehicle back to its leg, and wind takes
+    /// some of the tilt too. For a speed of zero it is infinite, since a vehicle that stands still can set off in any
+    /// direction.
+    pub fn max_course_rate(&self, speed: Velocity) -> AngularVelocity {
+        let push = self.most_sideways(self.mass * GRAVITY);
+        AngularVelocity::new::<angular_velocity::radian_per_second>(push / self.mass / speed.value)
+    }
+
+    /// The largest push to the side in N next to a push of `up`, within the limits of the tilt and of the thrust.
+    fn most_sideways(&self, up: f64) -> f64 {
+        let most = MOST_THRUST * self.max_thrust;
+        let by_tilt = up * libm::tan(MOST_TILT.to_radians());
+        let by_thrust = libm::sqrt(most * most - up * up);
+        by_tilt.min(by_thrust)
+    }
 }
 
 fn check_that_all_are_positive(
@@ -541,9 +560,7 @@ impl Multirotor {
     fn within_limits(&self, wanted: &Vector3<f64>) -> Vector3<f64> {
         let [least, most] = [LEAST_THRUST, MOST_THRUST].map(|part| part * self.max_thrust);
         let up = (-wanted.z).clamp(least, most);
-        let most_by_tilt = up * libm::tan(MOST_TILT.to_radians());
-        let most_by_thrust = libm::sqrt(most * most - up * up);
-        let sideways = wanted.xy().cap_magnitude(most_by_tilt.min(most_by_thrust));
+        let sideways = wanted.xy().cap_magnitude(self.most_sideways(up));
         sideways.push(-up)
     }
 
@@ -618,7 +635,8 @@ fn direction(heading: f64) -> Vector3<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Multirotor, MultirotorProperties, MultirotorResponse, TrajectoryPoint};
+    use super::{GRAVITY, Multirotor, MultirotorProperties, MultirotorResponse, TrajectoryPoint};
+    use crate::x500::{properties, response};
     use crate::{AttitudeThrust, ControlFault, FlightState, TorqueThrust, Vehicle};
     use regulate::ControlError;
     use std::format;
@@ -632,28 +650,32 @@ mod tests {
     const LEAST: f64 = 3.4196;
     const MOST: f64 = 30.7764;
 
-    /// PX4's x500.
-    fn properties() -> MultirotorProperties {
-        MultirotorProperties {
-            mass: Mass::new::<mass::kilogram>(2.0),
-            rotor_offset: Length::new::<length::meter>(0.174),
-            max_rotor_speed: AngularVelocity::new::<angular_velocity::radian_per_second>(1000.0),
-            max_rotor_thrust: Force::new::<force::newton>(8.549),
-            torque_per_thrust: Length::new::<length::meter>(0.016),
-        }
-    }
-
-    fn response() -> MultirotorResponse {
-        MultirotorResponse {
-            position_time: seconds(0.6),
-            velocity_time: seconds(0.2),
-            wind_time: seconds(2.0),
-            approach_speed: Velocity::new::<velocity::meter_per_second>(3.0),
-        }
-    }
-
     fn vehicle() -> Multirotor {
         Multirotor::new(&properties(), &response()).unwrap()
+    }
+
+    /// The course turns with the push to the side, which is the weight times the tangent of the tilt.
+    #[test]
+    fn the_tilt_limits_how_fast_the_course_turns() {
+        let rate = |vehicle: &Multirotor, speed| {
+            let rate = vehicle.max_course_rate(Velocity::new::<velocity::meter_per_second>(speed));
+            rate.get::<angular_velocity::radian_per_second>()
+        };
+        for speed in [0.5, 5.0, 20.0] {
+            assert!((rate(&vehicle(), speed) * speed - GRAVITY).abs() < 1e-12);
+        }
+        // With 90 % of the thrust, one of 3 kg can only push with 30.78 N in all, of which 29.42 N carry it.
+        let heavy = MultirotorProperties {
+            mass: Mass::new::<mass::kilogram>(3.0),
+            ..properties()
+        };
+        let slow = MultirotorResponse {
+            approach_speed: Velocity::new::<velocity::meter_per_second>(0.1),
+            ..response()
+        };
+        let heavy = Multirotor::new(&heavy, &slow).unwrap();
+        let sideways = (MOST * MOST - (3.0 * GRAVITY) * (3.0 * GRAVITY)).sqrt() / 3.0;
+        assert!((rate(&heavy, 5.0) * 5.0 - sideways).abs() < 1e-12);
     }
 
     fn seconds(number: f64) -> Time {

@@ -33,9 +33,11 @@
 
 use regulate::pid::{Gains, Pid};
 use regulate::{ControlError, Controller, OutputLimits};
+use strapdown::uom::si::f64::Velocity;
+use strapdown::uom::si::velocity;
 
 use super::{Airflow, CourseSpeedHeight, FixedWingProperties, FixedWingResponse, GRAVITY, LEAST_AIRSPEED, Line};
-use super::{LevelFlight, SEA_LEVEL_DENSITY, sea_level_pressure};
+use super::{LevelFlight, SEA_LEVEL_DENSITY, airspeed_at, sea_level_pressure};
 use crate::FlightState;
 
 /// The steepest path that is asked for, up or down, as the climb rate over the airspeed: 30 degrees. The motor's power
@@ -112,6 +114,17 @@ impl EnergyControl {
             learned_pitch: Pid::new(learn, OutputLimits::symmetric(MOST_LEARNED_PITCH.to_radians())?),
             asked: None,
         })
+    }
+
+    /// The pitch in rad and the throttle of level flight at sea level with this `dynamic_pressure` in Pa.
+    pub(super) fn level_flight(&self, dynamic_pressure: f64) -> (f64, f64) {
+        let throttle = libm::sqrt(self.drag.at(dynamic_pressure) / self.static_thrust);
+        (self.angle_of_attack.at(1.0 / dynamic_pressure), throttle.min(1.0))
+    }
+
+    /// The least airspeed that is flown, for the air at sea level.
+    pub(super) fn min_airspeed(&self) -> Velocity {
+        Velocity::new::<velocity::meter_per_second>(airspeed_at(self.least_pressure, SEA_LEVEL_DENSITY))
     }
 
     /// The pitch in rad and the thrust in N with which the aircraft gets to the height and the airspeed of `command`,

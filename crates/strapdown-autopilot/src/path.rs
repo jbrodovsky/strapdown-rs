@@ -7,10 +7,10 @@
 //!
 //! | Law | Is made with | Good to know |
 //! |---|---|---|
-//! | [`LineOfSight`](orientate::vehicle::path::LineOfSight) | how far ahead it aims, in m | |
-//! | [`IntegralLineOfSight`](orientate::vehicle::path::IntegralLineOfSight) | the same, and a gain | gets rid of a steady offset, over time |
-//! | [`VectorField`](orientate::vehicle::path::VectorField) | the angle at which it approaches, in rad, and a gain in 1/m | |
-//! | [`PurePursuit`](orientate::vehicle::path::PurePursuit) | how far ahead it aims, in m: more than it can be off | steers through [`PathSetpoint::course_rate`] alone, and nothing in it removes a steady offset |
+//! | [`LineOfSight`] | how far ahead it aims, in m | |
+//! | [`IntegralLineOfSight`] | the same, and a gain | gets rid of a steady offset, over time |
+//! | [`VectorField`] | the angle at which it approaches, in rad, and a gain in 1/m | |
+//! | [`PurePursuit`] | how far ahead it aims, in m: more than it can be off | steers through [`PathSetpoint::course_rate`] alone, and nothing in it removes a steady offset |
 //!
 //! Which law it is matters for a fixed-wing, which gets to its leg by its course alone. A multirotor
 //! [holds its leg with its position control](crate::TrajectoryPoint#method.from_path), and there it matters little.
@@ -18,7 +18,10 @@
 //! `orientate`'s paths are flat and have no end. The height along a leg and the way that is left are added here.
 
 use orientate::vehicle::VehicleState;
-use orientate::vehicle::path::{CourseRateLimiter, CourseSetpoint, Line, Orbit, PathPoint as GroundPoint, PathState};
+use orientate::vehicle::path::{
+    CourseRateLimiter, CourseSetpoint, IntegralLineOfSight, Line, LineOfSight, Orbit, PathPoint as GroundPoint,
+    PathState, PurePursuit, VectorField,
+};
 use orientate::{Guidance, GuidanceError};
 use strapdown::nalgebra::Vector2;
 use strapdown::uom::si::f64::{Angle, AngularVelocity, Length, Time, Velocity};
@@ -186,6 +189,22 @@ fn line_profile(from: &PathPoint, to: &PathPoint, place: &GroundPoint<f64>) -> P
         slope,
         remaining: Some(Length::new::<length::meter>(remaining)),
     }
+}
+
+/// One of each path law, with settings that suit the same vehicle at the same speed.
+///
+/// [`x500::path_laws`](crate::x500::path_laws) and [`aerosonde::path_laws`](crate::aerosonde::path_laws) make them for
+/// those two vehicles.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PathLaws {
+    /// Aims at a point of the leg ahead of the vehicle.
+    pub line_of_sight: LineOfSight<f64>,
+    /// The same with an integral, which takes out a steady distance from the leg.
+    pub integral_line_of_sight: IntegralLineOfSight<f64>,
+    /// Crosses towards the leg at an angle that gets smaller the closer the vehicle is.
+    pub vector_field: VectorField<f64>,
+    /// Flies an arc to a point of the leg that is a fixed distance away.
+    pub pure_pursuit: PurePursuit<f64>,
 }
 
 /// What a path asks for at one moment, before a vehicle makes a command of its own from it.
@@ -430,10 +449,9 @@ fn motion_is_finite(now: &FlightState) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{Leg, PathFollower, PathPoint, Turn};
+    use super::{IntegralLineOfSight, Leg, LineOfSight, PathFollower, PathPoint, Turn};
     use crate::{ControlFault, FlightState};
     use orientate::GuidanceError;
-    use orientate::vehicle::path::{IntegralLineOfSight, LineOfSight};
     use std::string::ToString;
     use strapdown::nalgebra::Vector3;
     use strapdown::uom::si::f64::{AngularVelocity, Length, Time, Velocity};

@@ -18,7 +18,8 @@
 //! All of them work on a [`FlightState`], which comes from a `strapdown` navigation solution. A part that fails
 //! returns a [`ControlFault`], and the autopilot's [`Status`] says which one that is, and since when.
 //!
-//! Two classes of vehicle are in here, the [`Multirotor`] and the [`FixedWing`].
+//! Two classes of vehicle are in here, the [`Multirotor`] and the [`FixedWing`]. For one of each, the [`x500`] and the
+//! [`aerosonde`], there are settings of every part.
 //!
 //! [`strapdown`], [`regulate`] and [`orientate`] appear in the public API, so all three are re-exported: use
 //! these re-exports to get matching versions. The general control and guidance laws are theirs. What depends
@@ -29,6 +30,7 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod aerosonde;
 pub mod attitude;
 pub mod autopilot;
 pub mod fault;
@@ -37,6 +39,7 @@ pub mod multirotor;
 pub mod path;
 pub mod state;
 pub mod vehicle;
+pub mod x500;
 
 pub use attitude::{AttitudeLaw, PidAttitude, torque_and_thrust, torque_limits};
 pub use autopilot::{Autopilot, AutopilotConfig, Failure, Output, Status};
@@ -46,7 +49,7 @@ pub use fixed_wing::{
 };
 pub use multirotor::{Multirotor, MultirotorProperties, MultirotorResponse, TrajectoryPoint};
 pub use orientate;
-pub use path::{CourseLaw, FromPath, Leg, PathFollower, PathPoint, PathSetpoint, Turn};
+pub use path::{CourseLaw, FromPath, Leg, PathFollower, PathLaws, PathPoint, PathSetpoint, Turn};
 pub use regulate;
 pub use state::FlightState;
 pub use strapdown;
