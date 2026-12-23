@@ -17,6 +17,10 @@ rust-version = "1.100"
 [workspace.dependencies]
 # The command line's arguments.
 clap = { version = "4", features = ["derive"] }
+# Marks where a message on the serial line begins and ends. `postcard` uses the same version of it.
+cobs = { version = "0.3", default-features = false }
+# The checksums of these messages.
+crc = "3.4"
 # Recordings.
 csv = "1"
 # `estimate` and nalgebra are part of the public API, and two copies of either in one build cannot
@@ -35,6 +39,8 @@ orientate = { version = "=0.4.1", default-features = false }
 # The search for a route. The version is exact because another one could choose another of two routes that cost the same.
 # It turns on the `std` feature of `num-traits` in `strapdown-cli`.
 pathfinding = "=4.17.0"
+# Writes the messages on the serial line. Its default features would bring in an unmaintained version of `heapless`.
+postcard = { version = "1.2", default-features = false, features = ["use-crc"] }
 # The random numbers of the simulated sensors. ChaCha gives the same stream on every platform and
 # in every version. The normal draws made from it come from `rand_distr`, and may differ if a crate
 # in the build turns on the `std` feature of `num-traits`.
@@ -44,7 +50,8 @@ rand_distr = { version = "0.6", default-features = false }
 # Control, which is part of the autopilot's public API. `std` would leave out microcontrollers, and without it,
 # the attitude controller needs `libm`.
 regulate = { version = "=0.7.0", default-features = false, features = ["libm"] }
-serde = { version = "1", features = ["derive"] }
+# `std` would leave out microcontrollers.
+serde = { version = "1", default-features = false, features = ["derive"] }
 # `float_roundtrip` makes every number read back as the number that was written.
 serde_json = { version = "1", features = ["float_roundtrip"] }
 strapdown = { path = "crates/strapdown", version = "0.1.0" }

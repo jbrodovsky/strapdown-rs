@@ -68,6 +68,9 @@ Around it, a `Commander` takes a vehicle through a whole mission, from aligning 
 disarming there. A simulated x500 and a simulated Aerosonde each take off, fly to a waypoint, loiter there, return and
 land like that. There are no failsafes yet.
 
+[`strapdown-msgs`](crates/strapdown-msgs/) has the messages between the microcontroller that flies and a Linux computer
+that plans: missions and requests one way, answers, status and solution the other. It is `no_std`, too.
+
 [`strapdown-cli`](crates/strapdown-cli/) has the log format: MCAP files of start states, sensor
 events, solutions and measurement reports, written and read as a stream. Its command-line tool,
 `strapdown`, has three commands. `import` turns a recording into a log. It reads a folder of the Sensor
