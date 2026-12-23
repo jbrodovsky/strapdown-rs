@@ -36,7 +36,7 @@ uncertainty is checked against their real error over many runs.
 
 [`strapdown-cli`](crates/strapdown-cli/) has the log format: MCAP files of start states, sensor
 events, solutions and measurement reports, written and read as a stream. Its command-line tool,
-`strapdown`, has one command, which turns a recording into a log. It reads a folder of the Sensor
+`strapdown`, has two commands. `import` turns a recording into a log. It reads a folder of the Sensor
 Logger phone app, or a table as v1 replayed it:
 
 ```bash
@@ -48,8 +48,17 @@ cargo run --release -p strapdown-cli -- import --from table --stamps start <file
 iPhone recordings have another orientation frame and must not be imported this way; their raw
 recordings can be. See [`strapdown-cli`](crates/strapdown-cli/).
 
-There is no command that replays a log through a filter yet, and no published result on recorded
-data.
+`replay` runs a log through the estimators that a config file names, such as an EKF and a UKF side by
+side. It writes a log of their solutions, a plot of their tracks and a summary table. This does it with
+the recording that is shipped here:
+
+```bash
+cargo run --release -p strapdown-cli -- import --from table --stamps start --fix-offset 0.805 \
+  crates/strapdown-cli/tests/fixtures/test_data.csv -o target/test_data.mcap
+cargo run --release -p strapdown-cli -- replay examples/replay.toml
+```
+
+The plot is then in `target/replay/track.svg`. There is no published comparison with other filters yet.
 
 ## Building
 

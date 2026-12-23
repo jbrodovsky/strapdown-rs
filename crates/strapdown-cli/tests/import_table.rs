@@ -641,8 +641,8 @@ fn turn_between(run: &Run, reference: &Run) -> f64 {
 }
 
 /// A run of a table at 10 Hz that starts without any turn.
-fn unturned() -> Run {
-    let (_, mut runs) = import("unturned", &Table::still(30, 100_000), start_stamps(0.0));
+fn unturned(name: &str) -> Run {
+    let (_, mut runs) = import(name, &Table::still(30, 100_000), start_stamps(0.0));
     runs.remove(0)
 }
 
@@ -664,7 +664,7 @@ fn a_bad_orientation_in_the_middle_changes_nothing() {
 /// The run still starts at its first fix, with the orientation of the nearest row that has one.
 #[test]
 fn a_run_starts_with_the_nearest_good_orientation() {
-    let reference = unturned();
+    let reference = unturned("nearest_reference");
     let table = Table::still(30, 100_000).turning();
     for bad in BAD {
         let mut spoiled = table.clone();
@@ -687,7 +687,7 @@ fn a_run_starts_with_the_nearest_good_orientation() {
 /// A quaternion of length 0.6 is still an orientation.
 #[test]
 fn a_quaternion_that_is_not_too_short_is_used() {
-    let reference = unturned();
+    let reference = unturned("short_reference");
     let mut table = Table::still(30, 100_000);
     // Rows 0 and 1 are turned by 1 rad and by nothing, and row 0 is shortened.
     for (column, value) in [("qw", 0.6 * 0.5_f64.cos()), ("qz", 0.6 * 0.5_f64.sin())] {

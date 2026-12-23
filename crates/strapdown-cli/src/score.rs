@@ -1,0 +1,348 @@
+//! How far an estimator is from fixes that it was not given.
+//!
+//! [`score_withheld`] keeps back some of a recording's fixes by a schedule ([`Withhold`]), and
+//! compares the estimator's track with them. **The withheld fixes are the same receiver's as those
+//! that are used, so the result measures agreement with GNSS, not the distance from the truth.** An
+//! error that lasts longer than the fixes are withheld, such as that of reflected signals, is in both.
+
+use std::path::Path;
+
+use strapdown::{
+    Body, Ecef, Estimator, Geodetic, GnssFix, Micros, NavError, NavSolution, SensorEvent, SensorSample, SensorSource,
+    StartState, Vec3,
+};
+
+use crate::config::EstimatorConfig;
+use crate::log::{LogReader, Segment};
+use crate::replay::{AnyIns, ReplayError, Running, Tally, root_cause};
+
+/// How wide a grid point of [`Withhold::KeepEvery`] is, in microseconds: the time between the fixes
+/// of a 1 Hz receiver.
+const KEPT_WIDTH: u64 = 1_000_000;
+
+/// Which fixes an estimator is not given.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Withhold {
+    /// It gets every fix.
+    None,
+    /// It gets a fix once in this period.
+    ///
+    /// This is judged on a fixed grid, the multiples of the period since the start: a fix is kept from
+    /// half a second before a multiple until just under half a second after it. So:
+    ///
+    /// - From a receiver with one fix a second, exactly one is kept at each multiple, the one closest
+    ///   to it, whatever fraction of a second its fixes come at. With 5 s, that is 1 in 5. The first
+    ///   multiple is the start itself.
+    /// - Fixes that come some milliseconds early or late change nothing, unless they come about half
+    ///   way between whole seconds since the start. There, two can be kept at one multiple and none
+    ///   at another.
+    /// - Of a faster receiver, all the fixes in that second are kept: the same share, in bursts. Of a
+    ///   slower one, some multiples get none.
+    /// - A period of 1 s or less keeps every fix.
+    KeepEvery(Micros),
+    /// It gets every fix for some time, then none for some time, and so on from the start.
+    Outage {
+        /// How long it gets the fixes. The end of this time is part of the outage.
+        on: Micros,
+        /// How long it gets none.
+        off: Micros,
+    },
+}
+
+impl Withhold {
+    /// Whether the estimator gets a fix that was measured `since_start` after the run's start.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use strapdown::Micros;
+    /// use strapdown_cli::score::Withhold;
+    ///
+    /// let schedule = Withhold::KeepEvery(Micros(5_000_000));
+    /// let kept: Vec<u64> = (0..12).filter(|second| schedule.keeps(Micros(second * 1_000_000))).collect();
+    /// assert_eq!(kept, [0, 5, 10]);
+    /// ```
+    pub const fn keeps(&self, since_start: Micros) -> bool {
+        let (time, period, kept) = match self {
+            Self::None => return true,
+            Self::KeepEvery(period) => (since_start.0.saturating_add(KEPT_WIDTH / 2), period.0, KEPT_WIDTH),
+            Self::Outage { on, off } => (since_start.0, on.0.saturating_add(off.0), on.0),
+        };
+        match time.checked_rem(period) {
+            Some(into_period) => into_period < kept,
+            // Nothing is withheld in a period of no length.
+            None => true,
+        }
+    }
+}
+
+/// Where a vehicle was during one run, from which its position at any time between is found.
+///
+/// A track must not cross from one run to the next: make a new one for each.
+///
+/// # Examples
+///
+/// ```
+/// use strapdown::nalgebra::Matrix3;
+/// use strapdown::{FixVelocity, Geodetic, GnssFix, Micros, Vec3};
+/// use strapdown_cli::score::{Track, horizontal_errors};
+///
+/// let start = Geodetic::from_degrees(45.0, -75.0, 100.0);
+/// let place = |east: f64| start.to_ecef() + start.ned_to_ecef() * Vec3::new(0.0, east, 0.0);
+/// let mut track = Track::default();
+/// track.push(Micros(0), place(0.0));
+/// track.push(Micros(1_000_000), place(20.0));
+///
+/// // Half way in time, the vehicle was at 10 m. This fix says 13 m.
+/// let fix = GnssFix {
+///     position: place(13.0),
+///     position_covariance: Matrix3::identity(),
+///     velocity: FixVelocity::None,
+/// };
+/// let errors = horizontal_errors(&track, &[(Micros(500_000), fix)]);
+/// assert!((errors.max - 3.0).abs() < 1e-6);
+/// ```
+#[derive(Clone, Debug, Default)]
+pub struct Track {
+    /// In the order of time.
+    points: Vec<(Micros, Vec3<Ecef>)>,
+}
+
+impl Track {
+    /// Adds where the vehicle was at `time`. A point from before the newest one is left out.
+    pub fn push(&mut self, time: Micros, position: Vec3<Ecef>) {
+        if self.points.last().is_none_or(|(newest, _)| time >= *newest) {
+            self.points.push((time, position));
+        }
+    }
+
+    /// Where the vehicle was at `time`, on a straight line between the points around it. `None`
+    /// before the first point and after the last.
+    fn at(&self, time: Micros) -> Option<Vec3<Ecef>> {
+        let next = self.points.partition_point(|(point, _)| *point < time);
+        let (later, there) = *self.points.get(next)?;
+        if later == time {
+            return Some(there);
+        }
+        let (earlier, here) = *self.points.get(next.checked_sub(1)?)?;
+        let fraction = time.since(earlier)?.as_seconds() / later.since(earlier)?.as_seconds();
+        Some(here + (there - here) * fraction)
+    }
+}
+
+/// Distances in metres, in a few numbers. All but the count are NaN if there are none.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ErrorSummary {
+    /// How many distances there are.
+    pub count: usize,
+    /// The root of their mean square.
+    pub rms: f64,
+    /// The one in the middle, or the mean of the two there.
+    pub median: f64,
+    /// The 95th percentile, on a straight line between the two distances around it.
+    pub p95: f64,
+    /// The largest.
+    pub max: f64,
+}
+
+impl ErrorSummary {
+    /// The summary of `distances`, for example those that [`horizontal_distances`] gives for each run
+    /// of a log.
+    pub fn new(mut distances: Vec<f64>) -> Self {
+        distances.sort_by(f64::total_cmp);
+        let squares: f64 = distances.iter().map(|distance| distance * distance).sum();
+        Self {
+            count: distances.len(),
+            rms: (squares / distances.len() as f64).sqrt(),
+            median: percentile(&distances, 50),
+            p95: percentile(&distances, 95),
+            max: percentile(&distances, 100),
+        }
+    }
+}
+
+/// The value that `percent` of the way through `sorted` lies, or NaN if that is empty.
+fn percentile(sorted: &[f64], percent: usize) -> f64 {
+    let hundredths = sorted.len().saturating_sub(1).saturating_mul(percent);
+    let (index, rest) = (hundredths / 100, hundredths % 100);
+    let below = sorted.get(index).copied().unwrap_or(f64::NAN);
+    let above = sorted.get(index.saturating_add(1)).copied().unwrap_or(below);
+    below + (above - below) * (rest as f64 / 100.0)
+}
+
+/// How far `track` is from each of `fixes` at the time of the fix, in the plane of north and east
+/// there, in metres.
+///
+/// A fix from before the track's first point or after its last one has no distance, so there may be
+/// fewer distances than fixes.
+pub fn horizontal_distances(track: &Track, fixes: &[(Micros, GnssFix)]) -> Vec<f64> {
+    let distance = |(time, fix): &(Micros, GnssFix)| {
+        let to_ned = Geodetic::from_ecef(&fix.position).ok()?.ned_to_ecef().inverse();
+        let off = to_ned * (track.at(*time)? - fix.position);
+        Some(off.raw().x.hypot(off.raw().y))
+    };
+    fixes.iter().filter_map(distance).collect()
+}
+
+/// The summary of the [`horizontal_distances`] of `track` from `fixes`. Its count says how many of the
+/// fixes lie within the track.
+pub fn horizontal_errors(track: &Track, fixes: &[(Micros, GnssFix)]) -> ErrorSummary {
+    ErrorSummary::new(horizontal_distances(track, fixes))
+}
+
+/// How an estimator did without some of the fixes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WithheldScore {
+    /// The horizontal errors at the withheld fixes. Those outside the track of their run are not
+    /// counted.
+    pub errors: ErrorSummary,
+    /// The normalised innovation squared per degree of freedom of the positions that the estimator did
+    /// get, or NaN if it got none.
+    pub position_nis: f64,
+}
+
+/// Replays `log` through the estimator that `config` asks for without the fixes that `withhold` keeps
+/// back, and compares the track with those.
+///
+/// Each run starts a new estimator, a new schedule and a new track. The track is that of the GNSS
+/// antenna, which is what the fixes measure. It is held in memory for one run at a time.
+///
+/// Between two solutions, which are one IMU interval apart, the track is a straight line. So a withheld
+/// fix that is followed by a used one in the same interval is compared with a point that already knows
+/// of that later fix.
+///
+/// [`score_estimator`] does the same for an estimator that no config names.
+///
+/// # Errors
+///
+/// Returns a [`ReplayError`] if a setting cannot be used, if the log cannot be read, is damaged or
+/// has no start state, or if the estimator fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// use std::path::Path;
+///
+/// use strapdown::Micros;
+/// use strapdown_cli::config::{EstimatorConfig, EstimatorKind};
+/// use strapdown_cli::replay::ReplayError;
+/// use strapdown_cli::score::{Withhold, score_withheld};
+///
+/// let ekf = EstimatorConfig::new(EstimatorKind::Ekf);
+/// let score = score_withheld(&ekf, Path::new("drive.mcap"), Withhold::KeepEvery(Micros(5_000_000)))?;
+/// println!("{:.1} m RMS over {} fixes", score.errors.rms, score.errors.count);
+/// # Ok::<(), ReplayError>(())
+/// ```
+pub fn score_withheld(config: &EstimatorConfig, log: &Path, withhold: Withhold) -> Result<WithheldScore, ReplayError> {
+    config.check_named()?;
+    score_estimator(config.name(), log, withhold, config.lever_arm(), |start| {
+        Ok(Box::new(AnyIns::new(config, start)?))
+    })
+}
+
+/// Does what [`score_withheld`] does for any estimator: `new_estimator` makes one at the start state of
+/// each run.
+///
+/// Errors call the estimator `name`. `lever_arm` leads from the point that it navigates to the GNSS
+/// antenna.
+///
+/// # Errors
+///
+/// Returns a [`ReplayError`] if the log cannot be read, is damaged or has no start state, or if the
+/// estimator cannot be made or fails.
+///
+/// # Examples
+///
+/// ```no_run
+/// use std::path::Path;
+///
+/// use strapdown::estimate::covariance::Dense;
+/// use strapdown::estimate::gaussian::Ekf;
+/// use strapdown::{Ins, InsConfig, InsNoise, NavState15, StartState, Vec3};
+/// use strapdown_cli::replay::ReplayError;
+/// use strapdown_cli::score::{Withhold, score_estimator};
+///
+/// // An EKF without the covariance reset, which a config cannot ask for.
+/// let noise = InsNoise { accel: 0.05, gyro: 1e-3, accel_bias: 1e-3, gyro_bias: 1e-5, extra: [] };
+/// let score = score_estimator("ekf, no reset", Path::new("drive.mcap"), Withhold::None, Vec3::zeros(), |start| {
+///     let mean: NavState15<f64> = start.mean();
+///     let filter = Ekf::new(mean, Dense::new(start.covariance([]))?)?;
+///     Ok(Box::new(Ins::new(filter, start.time, InsConfig::new(noise))?))
+/// })?;
+/// println!("position NIS: {:.2} per degree of freedom", score.position_nis);
+/// # Ok::<(), ReplayError>(())
+/// ```
+pub fn score_estimator(
+    name: &str,
+    log: &Path,
+    withhold: Withhold,
+    lever_arm: Vec3<Body>,
+    new_estimator: impl FnMut(&StartState) -> Result<Box<dyn Estimator>, NavError>,
+) -> Result<WithheldScore, ReplayError> {
+    let mut reader = LogReader::open(log)?;
+    let mut tally = Tally::default();
+    let distances = score_runs(name, &mut reader, withhold, lever_arm, &mut tally, new_estimator)
+        .map_err(|error| root_cause(error, &mut reader))?;
+    if tally.is_empty() {
+        return Err(ReplayError::NoRun { path: log.to_owned() });
+    }
+    Ok(WithheldScore {
+        errors: ErrorSummary::new(distances),
+        position_nis: tally.position_nis(),
+    })
+}
+
+/// The horizontal distances at the withheld fixes of every run of `log`.
+fn score_runs(
+    name: &str,
+    log: &mut LogReader,
+    withhold: Withhold,
+    lever_arm: Vec3<Body>,
+    tally: &mut Tally,
+    mut new_estimator: impl FnMut(&StartState) -> Result<Box<dyn Estimator>, NavError>,
+) -> Result<Vec<f64>, ReplayError> {
+    let mut distances = Vec::new();
+    while let Some((start, mut events)) = log.next_segment()? {
+        let estimator = Running::start(name, &start, tally, &mut new_estimator)?;
+        let (track, withheld) = track_without(estimator, &start, &mut events, withhold, lever_arm)?;
+        distances.extend(horizontal_distances(&track, &withheld));
+    }
+    Ok(distances)
+}
+
+/// The antenna's track over one run, in which `estimator` gets the `events` but for the fixes that
+/// `withhold` keeps back, and those fixes.
+fn track_without(
+    mut estimator: Running<'_>,
+    start: &StartState,
+    events: &mut Segment<'_>,
+    withhold: Withhold,
+    lever_arm: Vec3<Body>,
+) -> Result<(Track, Vec<(Micros, GnssFix)>), ReplayError> {
+    let antenna = |solution: NavSolution| (solution.time, solution.position + solution.attitude * lever_arm);
+    let mut track = Track::default();
+    let mut withheld = Vec::new();
+    let (time, position) = antenna(estimator.solution());
+    track.push(time, position);
+    while let Some(event) = events.next()? {
+        if let Some(fix) = fix_kept_back(&event, start.time, withhold) {
+            withheld.push((event.measured_at, fix));
+            continue;
+        }
+        estimator.handle(&event, &mut |_| {})?;
+        let (time, position) = antenna(estimator.solution());
+        track.push(time, position);
+    }
+    estimator.end();
+    Ok((track, withheld))
+}
+
+/// The fix in `event`, if it has one that `withhold` keeps back in a run that began at `start`. One
+/// from before the start is not kept back.
+fn fix_kept_back(event: &SensorEvent, start: Micros, withhold: Withhold) -> Option<GnssFix> {
+    let SensorSample::Gnss(fix) = event.sample else {
+        return None;
+    };
+    let since_start = event.measured_at.since(start)?;
+    (!withhold.keeps(since_start)).then_some(fix)
+}

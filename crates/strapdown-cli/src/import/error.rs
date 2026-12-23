@@ -1,8 +1,9 @@
 //! What can go wrong in an import.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::table::{LONGEST_FIX_OFFSET, SHORTEST_QUATERNION};
+use crate::files::FileError;
 use crate::log::LogError;
 
 /// Why a recording could not be imported. Every message names the file.
@@ -202,8 +203,11 @@ pub enum ImportError {
     Log(#[from] LogError),
 }
 
-/// Makes an [`ImportError::Io`] about `path`.
-pub(super) fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> ImportError {
-    let path = path.to_owned();
-    move |cause| ImportError::Io { path, cause }
+impl From<FileError> for ImportError {
+    fn from(error: FileError) -> Self {
+        match error {
+            FileError::Io { path, cause } => Self::Io { path, cause },
+            FileError::NoFreeName { path, others } => Self::NoFreeName { path, others },
+        }
+    }
 }

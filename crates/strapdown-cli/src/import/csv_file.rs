@@ -10,8 +10,8 @@ use csv::{ByteRecord, Position, Reader, ReaderBuilder};
 use strapdown::nalgebra::{Quaternion, UnitQuaternion};
 use strapdown::{Frame, Ned, Rot};
 
-use super::error::io_error;
 use super::{FixReport, ImportError, Timed};
+use crate::files::io_error;
 
 /// A quaternion shorter than this has no direction.
 const LEAST_QUATERNION: f64 = 1e-3;

@@ -1,17 +1,12 @@
 //! Where the log of an import goes.
 
-use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::ErrorKind;
-use std::iter;
-use std::path::{Path, PathBuf, is_separator};
+use std::path::{Path, is_separator};
 
-use super::error::io_error;
 use super::{ImportError, ImportSummary};
+use crate::files::{Unfinished, io_error};
 use crate::log::LogWriter;
-
-/// How many names are tried for the unfinished log after the first one.
-const OTHER_NAMES: u32 = 9;
 
 /// Runs `import` and puts the log it writes at `output`, replacing any file there. The log appears
 /// there only once it is complete.
@@ -50,39 +45,10 @@ pub fn to_file(
 ) -> Result<ImportSummary, ImportError> {
     refuse_folder(output)?;
     refuse_inside(recording, output)?;
-    let (partial, file) = create_beside(output)?;
-    let imported = write_log(&partial, file, import).and_then(|summary| {
-        fs::rename(&partial, output).map_err(io_error(output))?;
-        Ok(summary)
-    });
-    if imported.is_err() {
-        // The first error is the one to report.
-        fs::remove_file(&partial).ok();
-    }
-    imported
-}
-
-/// Creates a file for the unfinished log beside `output`, under the first name that nothing has.
-fn create_beside(output: &Path) -> Result<(PathBuf, File), ImportError> {
-    let with_ending = |ending: &str| {
-        let mut name = OsString::from(output);
-        name.push(ending);
-        PathBuf::from(name)
-    };
-    let first = with_ending(".partial");
-    let others = (1..=OTHER_NAMES).map(|number| with_ending(&format!(".partial-{number}")));
-    for path in iter::once(first.clone()).chain(others) {
-        // This does not open a file that exists, and does not follow a link.
-        match File::create_new(&path) {
-            Ok(file) => return Ok((path, file)),
-            Err(cause) if cause.kind() == ErrorKind::AlreadyExists => {}
-            Err(cause) => return Err(io_error(&path)(cause)),
-        }
-    }
-    Err(ImportError::NoFreeName {
-        path: first,
-        others: OTHER_NAMES,
-    })
+    let (partial, file) = Unfinished::create(output)?;
+    let summary = write_log(partial.path(), file, import)?;
+    partial.put_in_place()?;
+    Ok(summary)
 }
 
 /// Runs `import` on a new log in `file`, which is at `path`, and closes the log.
@@ -125,7 +91,7 @@ fn refuse_inside(recording: &Path, output: &Path) -> Result<(), ImportError> {
         Ok(real) => real,
         // Nothing can be inside it, and the importer says better what is missing.
         Err(cause) if cause.kind() == ErrorKind::NotFound => return Ok(()),
-        Err(cause) => return Err(io_error(recording)(cause)),
+        Err(cause) => return Err(io_error(recording)(cause).into()),
     };
     // The output itself can be a link that leads into the recording. If it does not exist yet, no
     // link leads to it.
