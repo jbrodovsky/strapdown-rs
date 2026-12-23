@@ -11,7 +11,7 @@
 //! All three work on a [`FlightState`], which comes from a `strapdown` navigation solution. A part that fails
 //! returns a [`ControlFault`].
 //!
-//! One class of vehicle is in here so far, the [`Multirotor`]. Path following is not.
+//! Two classes of vehicle are in here, the [`Multirotor`] and the [`FixedWing`]. Path following is not in here yet.
 //!
 //! [`strapdown`], [`regulate`] and [`orientate`] appear in the public API, so all three are re-exported: use
 //! these re-exports to get matching versions. The general control and guidance laws are theirs. What depends
@@ -24,12 +24,16 @@ extern crate std;
 
 pub mod attitude;
 pub mod fault;
+pub mod fixed_wing;
 pub mod multirotor;
 pub mod state;
 pub mod vehicle;
 
 pub use attitude::{AttitudeLaw, PidAttitude, torque_and_thrust, torque_limits};
 pub use fault::ControlFault;
+pub use fixed_wing::{
+    CourseSpeedHeight, FixedWing, FixedWingActuators, FixedWingProperties, FixedWingResponse, LevelFlight,
+};
 pub use multirotor::{Multirotor, MultirotorProperties, MultirotorResponse, TrajectoryPoint};
 pub use orientate;
 pub use regulate;
