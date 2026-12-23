@@ -58,14 +58,17 @@ impl SimulatorConfig {
 ///
 /// # Taking the events
 ///
-/// Take all that are available **at least once per interval of the IMU**. Then there is always room for the next
-/// ones, if no other sensor is faster than the IMU. There is room for 32, and those that are still on their way
-/// need some of it.
+/// Take all that are available **at least once per interval of the fastest sensor**, which usually is the IMU. Then
+/// there is always room for the next ones. There is room for 32, and those that are still on their way need some of
+/// it.
 ///
 /// # After an error
 ///
 /// Nothing is lost. The simulator stands at the end of the last step that the vehicle could take, and the next
-/// [`advance`](Plant::advance) goes on from there. What the sensors could not measure there, they measure first.
+/// [`advance`](Plant::advance) goes on from there. What the sensors could not measure there, they measure first, so
+/// events of that moment may come only after it.
+///
+/// A flight that has left the atmosphere is over: from then on, every call fails.
 ///
 /// # Examples
 ///
@@ -146,8 +149,8 @@ impl<F: Airframe<A>, const A: usize> Simulator<F, A> {
     ///
     /// To start in steady flight, give `dynamics` the state of that flight, and here the actuators that keep it.
     ///
-    /// The flight starts at the time of `dynamics`. The sensors have measured there when this returns, all but the
-    /// IMU, which has its first interval ahead of it.
+    /// The flight starts at the time of `dynamics`. When this returns, the sensors that are due then have measured.
+    /// The IMU has its first interval ahead of it.
     ///
     /// # Errors
     ///
@@ -221,7 +224,7 @@ impl<F: Airframe<A>, const A: usize> Simulator<F, A> {
 impl<F: Airframe<A>, const A: usize> SensorSource for Simulator<F, A> {
     type Error = NavError;
 
-    /// The next event that is available at the present time. This never fails.
+    /// The next event that is available. This never fails.
     fn next(&mut self) -> Result<Option<SensorEvent>, NavError> {
         Ok(self.sensors.next())
     }
@@ -245,7 +248,8 @@ impl<F: Airframe<A>, const A: usize> Plant for Simulator<F, A> {
     ///   steps. Nothing has changed then.
     /// - [`NavError::Invalid`] if there may not be room for the next events, because too many weren't taken. Take
     ///   those that are available, and call again.
-    /// - The errors of [`FlightDynamics::step`]. They end a flight, unless another command helps.
+    /// - The errors of [`FlightDynamics::step`]. They end a flight, unless the command was at fault and another one
+    ///   takes its place.
     fn advance(&mut self, until: Micros) -> Result<(), NavError> {
         let now = self.time();
         let duration = until.since(now).ok_or(NavError::TimeMismatch {
