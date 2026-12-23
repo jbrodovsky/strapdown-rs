@@ -5,7 +5,7 @@ use std::io::ErrorKind;
 use std::path::{Path, is_separator};
 
 use super::{ImportError, ImportSummary};
-use crate::files::{Unfinished, io_error};
+use crate::files::{FileError, Unfinished, io_error};
 use crate::log::LogWriter;
 
 /// Runs `import` and puts the log it writes at `output`, replacing any file there. The log appears
@@ -65,7 +65,7 @@ fn write_log(
 }
 
 /// Fails if `output` is a folder, or can only name one because it ends in a separator.
-fn refuse_folder(output: &Path) -> Result<(), ImportError> {
+fn refuse_folder(output: &Path) -> Result<(), FileError> {
     let last = output.as_os_str().as_encoded_bytes().last();
     let ends_in_separator = last.is_some_and(|byte| is_separator(char::from(*byte)));
     if ends_in_separator || output.is_dir() {
@@ -74,8 +74,8 @@ fn refuse_folder(output: &Path) -> Result<(), ImportError> {
     Ok(())
 }
 
-fn not_a_file(output: &Path) -> ImportError {
-    ImportError::NotAFile {
+fn not_a_file(output: &Path) -> FileError {
+    FileError::NotAFile {
         path: output.to_owned(),
     }
 }

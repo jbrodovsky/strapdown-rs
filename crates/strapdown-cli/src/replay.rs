@@ -35,8 +35,9 @@ use strapdown::{
 
 use crate::config::{Date, EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
 use crate::files::{Unfinished, io_error};
-use crate::log::{LogItem, LogReader, LogWriter, Segment};
+use crate::log::{LogItem, LogReader, LogWriter, Segment, SolutionInterval};
 use crate::magnetic_field::earth_magnetic_field;
+use crate::outcomes::OutcomeCounts;
 use crate::plot::{GroundTrack, REPLAY_SPACING};
 use crate::table::table;
 
@@ -247,16 +248,9 @@ pub struct Summary {
     pub name: String,
     /// How many runs the log has. Each started a new estimator.
     pub segments: usize,
-    /// How many measurements were fused, not counting the forced ones.
-    pub accepted: usize,
-    /// How many measurements were fused although they looked wrong, because too many of their kind
-    /// before them had been rejected.
-    pub forced: usize,
-    /// How many measurements a gate kept out.
-    pub rejected: usize,
-    /// How many measurements were not fused for another reason, including those that were still
-    /// waiting for IMU data when their run ended. The log has no report of the latter.
-    pub unused: usize,
+    /// What became of the positions and velocities. Those that were still waiting for IMU data when their run ended
+    /// count as unused, and the log has no report of them.
+    pub counts: OutcomeCounts,
     /// The normalised innovation squared (NIS) of the positions per degree of freedom: the sum of the
     /// NIS over the sum of the degrees of freedom. It averages 1 if the uncertainty that the filter
     /// states is right, and is NaN if there is no NIS.
@@ -292,10 +286,10 @@ pub fn summary_table(summaries: &[Summary]) -> String {
             [
                 summary.name.clone(),
                 summary.segments.to_string(),
-                summary.accepted.to_string(),
-                summary.forced.to_string(),
-                summary.rejected.to_string(),
-                summary.unused.to_string(),
+                summary.counts.accepted.to_string(),
+                summary.counts.forced.to_string(),
+                summary.counts.rejected.to_string(),
+                summary.counts.unused.to_string(),
                 nis(summary.position_nis_per_degree_of_freedom),
                 nis(summary.velocity_nis_per_degree_of_freedom),
             ]
@@ -330,10 +324,7 @@ impl NisTotal {
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Tally {
     segments: usize,
-    accepted: usize,
-    forced: usize,
-    rejected: usize,
-    unused: usize,
+    counts: OutcomeCounts,
     /// Given to the estimator of the present run, and not reported yet.
     waiting: usize,
     position: NisTotal,
@@ -360,19 +351,13 @@ impl Tally {
             _ => return,
         }
         self.waiting = self.waiting.saturating_sub(1);
-        let count = match report.outcome {
-            Outcome::Accepted => &mut self.accepted,
-            Outcome::Forced => &mut self.forced,
-            Outcome::Rejected => &mut self.rejected,
-            Outcome::Unused => &mut self.unused,
-        };
-        *count = count.saturating_add(1);
+        self.counts.add(report.outcome);
     }
 
     /// Ends the present run: what is still waiting will never be fused.
     const fn end_run(&mut self) {
         self.segments = self.segments.saturating_add(1);
-        self.unused = self.unused.saturating_add(self.waiting);
+        self.counts.unused = self.counts.unused.saturating_add(self.waiting);
         self.waiting = 0;
     }
 
@@ -385,10 +370,7 @@ impl Tally {
         Summary {
             name: name.to_owned(),
             segments: self.segments,
-            accepted: self.accepted,
-            forced: self.forced,
-            rejected: self.rejected,
-            unused: self.unused,
+            counts: self.counts,
             position_nis_per_degree_of_freedom: self.position.per_degree(),
             velocity_nis_per_degree_of_freedom: self.velocity.per_degree(),
         }
@@ -637,8 +619,7 @@ struct Recorded<'a> {
     /// Its place among the estimators of the replay.
     index: usize,
     running: Running<'a>,
-    /// The last solution in the log.
-    written: Option<NavSolution>,
+    solution_interval: SolutionInterval,
 }
 
 /// Replays every run of `log` through new estimators.
@@ -655,7 +636,7 @@ fn replay_runs(
             recorded.push(Recorded {
                 index,
                 running: Running::start(name, &start, tally, new_estimator)?,
-                written: None,
+                solution_interval: SolutionInterval::new(recorder.solution_interval),
             });
         }
         replay_run(&start, &mut events, recorded, recorder)?;
@@ -703,27 +684,24 @@ impl Recorded<'_> {
         recorder
             .plot
             .add_solution(self.index, solution.time, &solution.position);
-        let since_written = self.written.and_then(|written| solution.time.since(written.time));
-        if since_written.is_none_or(|elapsed| elapsed >= recorder.solution_interval) {
+        if self.solution_interval.is_due(&solution) {
             self.write(&solution, recorder)?;
         }
         Ok(())
     }
 
     /// Ends the run, and writes its last solution if the log does not have it.
-    fn end(mut self, recorder: &mut Recorder) -> Result<(), ReplayError> {
+    fn end(self, recorder: &mut Recorder) -> Result<(), ReplayError> {
         let solution = self.running.solution();
-        if self.written != Some(solution) {
+        if self.solution_interval.lacks(&solution) {
             self.write(&solution, recorder)?;
         }
         self.running.end();
         Ok(())
     }
 
-    fn write(&mut self, solution: &NavSolution, recorder: &mut Recorder) -> Result<(), ReplayError> {
-        let solution = *solution;
-        self.written = Some(solution);
-        let name = self.running.name.to_owned();
+    fn write(&self, solution: &NavSolution, recorder: &mut Recorder) -> Result<(), ReplayError> {
+        let (name, solution) = (self.running.name.to_owned(), *solution);
         recorder.log.write(&LogItem::Solution { name, solution })?;
         Ok(())
     }
@@ -733,22 +711,7 @@ impl Recorded<'_> {
 mod tests {
     use strapdown::{MeasurementKind, MeasurementReport, Micros, Outcome};
 
-    use super::Tally;
-
-    /// Counts one report of each of `outcomes`.
-    fn counted(outcomes: &[Outcome]) -> (usize, usize, usize, usize) {
-        let mut tally = Tally::default();
-        for outcome in outcomes {
-            tally.add(&MeasurementReport {
-                measured_at: Micros(0),
-                kind: MeasurementKind::GnssPosition,
-                nis: None,
-                degrees_of_freedom: 3,
-                outcome: *outcome,
-            });
-        }
-        (tally.accepted, tally.forced, tally.rejected, tally.unused)
-    }
+    use super::{OutcomeCounts, Tally};
 
     /// There can be a hundred of them for each fix, and nobody would find the fixes among them.
     #[test]
@@ -770,18 +733,10 @@ mod tests {
         }
         // The part of a fix that is still waiting is not taken for one of them.
         tally.end_run();
-        let summary = tally.summary("ekf");
-        let counts = (summary.accepted, summary.forced, summary.rejected, summary.unused);
-        assert_eq!(counts, (0, 0, 0, 1));
-    }
-
-    #[test]
-    fn each_outcome_has_its_count() {
-        assert_eq!(counted(&[Outcome::Accepted]), (1, 0, 0, 0));
-        assert_eq!(counted(&[Outcome::Forced]), (0, 1, 0, 0));
-        assert_eq!(counted(&[Outcome::Rejected]), (0, 0, 1, 0));
-        assert_eq!(counted(&[Outcome::Unused]), (0, 0, 0, 1));
-        let every = [Outcome::Accepted, Outcome::Forced, Outcome::Rejected, Outcome::Unused];
-        assert_eq!(counted(&every), (1, 1, 1, 1));
+        let one_unused = OutcomeCounts {
+            unused: 1,
+            ..OutcomeCounts::default()
+        };
+        assert_eq!(tally.summary("ekf").counts, one_unused);
     }
 }

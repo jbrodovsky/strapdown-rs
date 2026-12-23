@@ -20,6 +20,7 @@ fn the_x500_has_the_numbers_of_its_airframe() {
         max_rotor_speed: rotors.max_speed,
         max_rotor_thrust: rotors.max_thrust,
         torque_per_thrust: rotors.torque_per_thrust,
+        max_drag_per_airspeed: rotors.max_drag_per_airspeed,
     };
     assert_eq!(x500::properties(), of_the_airframe);
     assert_eq!(x500::inertia_kg_m2(), *mass.inertia_kg_m2());

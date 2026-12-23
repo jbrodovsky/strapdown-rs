@@ -9,8 +9,8 @@ use orientate::vehicle::path::{IntegralLineOfSight, LineOfSight, PurePursuit, Ve
 use regulate::geometric::{AttitudeController, AttitudeGains};
 use regulate::pid::{Gains, Pid};
 use strapdown::nalgebra::{Matrix3, Vector3};
-use strapdown::uom::si::f64::{AngularVelocity, Force, Length, Mass, Time, Velocity};
-use strapdown::uom::si::{angular_velocity, force, length, mass, time, torque, velocity};
+use strapdown::uom::si::f64::{AngularVelocity, Force, Length, Mass, MassRate, Time, Velocity};
+use strapdown::uom::si::{angular_velocity, force, length, mass, mass_rate, time, torque, velocity};
 use strapdown::{Body, TorqueVector, Vec3};
 
 use crate::{ControlFault, MultirotorProperties, MultirotorResponse, PathLaws, PidAttitude, torque_limits};
@@ -30,6 +30,7 @@ pub fn properties() -> MultirotorProperties {
         max_rotor_speed: AngularVelocity::new::<angular_velocity::radian_per_second>(1000.0),
         max_rotor_thrust: Force::new::<force::newton>(8.549),
         torque_per_thrust: Length::new::<length::meter>(0.016),
+        max_drag_per_airspeed: MassRate::new::<mass_rate::kilogram_per_second>(0.080_642_8),
     }
 }
 

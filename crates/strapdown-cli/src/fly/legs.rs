@@ -3,14 +3,15 @@
 use std::f64::consts::TAU;
 
 use strapdown::nalgebra::Vector2;
-use strapdown::uom::si::f64::{AngularVelocity, Length, Time, Velocity};
-use strapdown::uom::si::{angular_velocity, length, time, velocity};
-use strapdown::{Ltp, Position, Vec3};
+use strapdown::uom::si::f64::{Angle, AngularVelocity, Length, Time, Velocity};
+use strapdown::uom::si::{angle, angular_velocity, length, time, velocity};
+use strapdown::{LinearVelocity, Ltp, Ned, Position, Vec3};
 use strapdown_autopilot::orientate::vehicle::path::{Loiter, LoiterLimit, Orbit};
 use strapdown_autopilot::orientate::{self, Guidance, GuidanceError};
 use strapdown_autopilot::{Leg, PathFollower, PathPoint, Turn};
 
 use super::error::{FlightError, Section};
+use super::limits::{check_climb, check_speed};
 use super::parts::AnyCourseLaw;
 use super::vehicle::SimulatedVehicle;
 use crate::config::{GuidanceConfig, LegConfig, OrbitDirection};
@@ -26,6 +27,8 @@ const LINES_PER_ORBIT: u8 = 90;
 pub(super) struct PlannedLeg {
     pub(super) leg: Leg,
     pub(super) speed: Velocity,
+    /// The height at the end of the last leg.
+    begin_height: Length,
     /// Where the leg ends if it is flown exactly.
     end: PathPoint,
     /// Points along the leg, north and east in metres, that a plot can join with straight lines.
@@ -71,7 +74,7 @@ impl PlannedLeg {
         let place = PathPoint {
             north: meters(section.finite("north_m", north_m)?),
             east: meters(section.finite("east_m", east_m)?),
-            height: meters(section.finite("height_m", height_m)?),
+            height: section.height(height_m)?,
         };
         let speed = section.more_than_zero("speed_m_s", speed_m_s)?;
         let speed = Velocity::new::<velocity::meter_per_second>(speed);
@@ -94,6 +97,7 @@ impl PlannedLeg {
         Self {
             leg: Leg::Line { from: begin, to: end },
             speed,
+            begin_height: begin.height,
             end,
             outline: vec![ground(&begin), ground(&end)],
             length: meters((ground(&end) - ground(&begin)).norm()),
@@ -143,6 +147,7 @@ impl PlannedLeg {
                 turn,
             },
             speed,
+            begin_height: last_end.height,
             end: after(turns),
             outline: outline.collect(),
             length: meters((distance - radius).abs() + turns * TAU * radius),
@@ -150,9 +155,22 @@ impl PlannedLeg {
         })
     }
 
-    /// How long the leg takes at this speed over the ground.
-    pub(super) fn duration(&self, ground_speed: Velocity) -> Time {
+    /// How long the leg takes in this `wind`. An orbit counts as if the wind were always against the vehicle.
+    pub(super) fn duration<V: SimulatedVehicle>(&self, control: &V::Control, wind: Vec3<Ned, LinearVelocity>) -> Time {
+        let ground_speed = match &self.leg {
+            Leg::Line { from, to } => {
+                let way = ground(to) - ground(from);
+                let course = Angle::new::<angle::radian>(libm::atan2(way.y, way.x));
+                V::steady_flight(control, course, self.speed, wind).velocity.norm()
+            }
+            Leg::Orbit { .. } => V::least_ground_speed(self.speed, wind.norm()),
+        };
         self.length / ground_speed
+    }
+
+    /// The height of its highest point, where the air is thinnest.
+    fn highest(&self) -> Length {
+        self.begin_height.max(self.end.height)
     }
 
     /// Whether the leg is over for a vehicle at `position` that has `remaining` left of a line. `elapsed` is the time
@@ -174,18 +192,17 @@ impl PlannedLeg {
 
 /// The path follower for `legs`, with the law that `guidance` asks for.
 ///
-/// Refuses a leg that the vehicle can't fly at its speed, or not in a wind of `wind_speed`.
+/// Refuses a leg that the vehicle can't fly in this `wind`: at its speed, as tightly or as steeply.
 pub(super) fn follower<V: SimulatedVehicle>(
     legs: &[PlannedLeg],
     guidance: &GuidanceConfig,
     control: &V::Control,
-    wind_speed: Velocity,
+    wind: Vec3<Ned, LinearVelocity>,
 ) -> Result<PathFollower<AnyCourseLaw>, FlightError> {
     let mut fastest = Velocity::default();
     let mut course_rate = AngularVelocity::new::<angular_velocity::radian_per_second>(f64::MAX);
     for (leg, number) in legs.iter().zip(1..) {
-        V::check_speed(control, leg.speed, wind_speed)
-            .map_err(|problem| Section::leg(number).refuse(format!("speed_m_s: {problem}")))?;
+        check_speed::<V>(control, &Section::leg(number), leg.speed, leg.highest(), wind.norm())?;
         fastest = fastest.max(leg.speed);
         course_rate = course_rate.min(PART_OF_COURSE_RATE * V::max_course_rate(control, leg.speed));
     }
@@ -206,6 +223,8 @@ pub(super) fn follower<V: SimulatedVehicle>(
             Section::leg(number).refuse(problem)
         };
         follower.clone().start(leg.leg, leg.speed).map_err(refuse)?;
+        let climb_rate = (leg.end.height - leg.begin_height) / leg.duration::<V>(control, wind);
+        check_climb::<V>(control, &Section::leg(number), climb_rate, leg.speed, leg.highest())?;
     }
     Ok(follower)
 }

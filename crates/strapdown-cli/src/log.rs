@@ -61,6 +61,8 @@ use strapdown::{MeasurementReport, Micros, NavSolution, SensorEvent, SensorSampl
 use strapdown_autopilot::{FixedWingActuators, PathSetpoint};
 use strapdown_physics::BodyState;
 
+pub(crate) use solution_interval::SolutionInterval;
+
 use flight_records::{ActuatorsRecord, PathRecord, TruthRecord};
 use records::{
     AirspeedRecord, BaroRecord, GapRecord, GnssRecord, ImuRecord, MagRecord, RangeRecord, ReportRecord, SolutionRecord,
@@ -69,6 +71,7 @@ use records::{
 
 mod flight_records;
 mod records;
+mod solution_interval;
 
 /// The name of the metadata record that marks a log.
 const METADATA_NAME: &str = "strapdown";

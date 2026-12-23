@@ -20,15 +20,35 @@ pub(crate) struct Unfinished {
     in_place: bool,
 }
 
-/// What went wrong with a file. The errors of the importers, of the replay and of a flight are made from it.
-#[derive(Debug)]
-pub(crate) enum FileError {
-    /// A file or folder could not be opened, read, made, written or renamed.
-    Io { path: PathBuf, cause: std::io::Error },
-    /// There is a folder where the file belongs.
-    NotAFile { path: PathBuf },
-    /// Every name that the file could have is taken: `path` and `others` more like it.
-    NoFreeName { path: PathBuf, others: u32 },
+/// What went wrong with a file of an import, a replay or a flight.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum FileError {
+    /// A file or folder could not be opened, read, made, written, renamed or removed.
+    #[error("{}: {cause}", path.display())]
+    Io {
+        /// The file or folder.
+        path: PathBuf,
+        /// What the operating system said.
+        cause: std::io::Error,
+    },
+    /// There is a folder where a file of the output belongs, or the path can only name one, such as `..`.
+    #[error("{}: this names a folder, not a file", path.display())]
+    NotAFile {
+        /// The folder.
+        path: PathBuf,
+    },
+    /// Every name that an unfinished file could have is taken.
+    #[error(
+        "{}: this file and {others} more like it exist; remove those that `strapdown` left when it was killed",
+        path.display()
+    )]
+    NoFreeName {
+        /// The first of the names.
+        path: PathBuf,
+        /// How many others were tried.
+        others: u32,
+    },
 }
 
 /// Makes a [`FileError::Io`] about `path`.

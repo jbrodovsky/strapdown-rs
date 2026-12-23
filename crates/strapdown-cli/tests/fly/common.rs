@@ -3,11 +3,13 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use strapdown::MeasurementKind;
 use strapdown_cli::config::{
     ControllerConfig, ControllerKind, Date, EstimatorConfig, EstimatorKind, FlightConfig, GuidanceConfig, LegConfig,
     OrbitDirection, Output, SensorsConfig, SimulatorKind, SimulatorSource, StartConfig, VehicleConfig, VehicleKind,
     WindConfig,
 };
+use strapdown_cli::fly::FlightSummary;
 use strapdown_cli::log::{LogItem, LogReader};
 
 /// A new empty folder for the output of one test. Each test needs its own name.
@@ -63,7 +65,7 @@ height_above_ground_m = 50
 airspeed_m_s = {speed}
 
 [source.sensors]
-gnss_delay_s = 0.1
+gnss_interval_s = 0.5
 
 [vehicle]
 kind = "{kind}"
@@ -134,7 +136,7 @@ pub(crate) fn in_code(vehicle: VehicleKind, output: &Path) -> FlightConfig {
                 airspeed_m_s: speed_m_s,
             },
             sensors: SensorsConfig {
-                gnss_delay_s: 0.1,
+                gnss_interval_s: 0.5,
                 ..SensorsConfig::default()
             },
         },
@@ -172,6 +174,22 @@ pub(crate) fn in_code(vehicle: VehicleKind, output: &Path) -> FlightConfig {
     }
 }
 
+/// Checks that the estimator of `config` fused at least one measurement of each kind that the vehicle has a sensor for
+/// and that the estimator uses.
+pub(crate) fn assert_all_kinds_accepted(config: &FlightConfig, summary: &FlightSummary) {
+    let (sensors, estimator) = (&config.source.sensors, &config.estimator);
+    for (kind, is_used) in [
+        (MeasurementKind::GnssPosition, sensors.gnss),
+        (MeasurementKind::GnssVelocity, sensors.gnss),
+        (MeasurementKind::BaroHeight, sensors.baro && estimator.baro),
+        (MeasurementKind::MagHeading, sensors.mag && estimator.mag),
+    ] {
+        let mut of_this_kind = summary.measurements.iter().filter(|summary| summary.kind == kind);
+        let accepted = of_this_kind.next().map_or(0, |summary| summary.counts.accepted);
+        assert_eq!(accepted > 0, is_used, "{kind:?}: {summary}");
+    }
+}
+
 /// A flight of the default parts along one level line to the north, which takes so many seconds or a little more.
 pub(crate) fn one_line(vehicle: VehicleKind, seconds: f64, output: &Path) -> FlightConfig {
     let speed_m_s = match vehicle {
@@ -180,7 +198,7 @@ pub(crate) fn one_line(vehicle: VehicleKind, seconds: f64, output: &Path) -> Fli
     };
     let mut config = in_code(vehicle, output);
     config.source.start.course_deg = 0.0;
-    config.source.wind = WindConfig::None;
+    config.source.wind = WindConfig::None {};
     config.source.sensors = SensorsConfig::default();
     config.estimator = EstimatorConfig {
         baro: true,

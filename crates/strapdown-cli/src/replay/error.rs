@@ -14,14 +14,9 @@ use crate::log::LogError;
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum ReplayError {
-    /// A file or folder could not be read, made, written or renamed.
-    #[error("{}: {cause}", path.display())]
-    Io {
-        /// The file or folder.
-        path: PathBuf,
-        /// What the operating system said.
-        cause: std::io::Error,
-    },
+    /// Something went wrong with a file or a folder.
+    #[error(transparent)]
+    File(#[from] FileError),
     /// The config file cannot be used.
     #[error(transparent)]
     Config(#[from] ConfigError),
@@ -75,23 +70,6 @@ pub enum ReplayError {
         /// The log.
         log: PathBuf,
     },
-    /// There is a folder where a file of the output belongs.
-    #[error("{}: this is a folder, but the replay writes a file there", path.display())]
-    NotAFile {
-        /// The folder.
-        path: PathBuf,
-    },
-    /// Every name that an unfinished file could have is taken.
-    #[error(
-        "{}: this file and {others} more like it exist; remove those that replays left when they were killed",
-        path.display()
-    )]
-    NoFreeName {
-        /// The first of the names.
-        path: PathBuf,
-        /// How many others were tried.
-        others: u32,
-    },
     /// The log has no start state, and so nothing to replay.
     #[error("{}: the log has no start state, so there is nothing to replay", path.display())]
     NoRun {
@@ -111,14 +89,4 @@ pub enum ReplayError {
     /// The log could not be read, or the new one could not be written.
     #[error(transparent)]
     Log(#[from] LogError),
-}
-
-impl From<FileError> for ReplayError {
-    fn from(error: FileError) -> Self {
-        match error {
-            FileError::Io { path, cause } => Self::Io { path, cause },
-            FileError::NotAFile { path } => Self::NotAFile { path },
-            FileError::NoFreeName { path, others } => Self::NoFreeName { path, others },
-        }
-    }
 }

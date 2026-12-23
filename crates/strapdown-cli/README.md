@@ -309,19 +309,31 @@ GNSS velocity       127       0         0       0
 No part of the autopilot failed.
 ```
 
-- **How far off a leg** the vehicle was is measured from its true place, not from the one that it believed.
+- **How far off a leg** the vehicle was is measured from its true place, not from the one that it believed. The way to
+  an orbit belongs to that orbit's leg, so from far away it counts as off the leg, and off its height too if that is
+  another one.
 - **The errors of the navigation** are lengths in all three directions together. The last column is about 1 if the
   estimator knows how wrong it is, and larger if it is too sure of itself.
-- If a part of the autopilot failed on the way, the last lines say which one, when and why.
+- If measurements of a kind were unused, a sentence says how many. If a part of the autopilot failed on the way, the
+  last lines say which one, when and why.
 
 A line ends when no way is left on it, and an orbit when the vehicle has gone round as often as the file says,
-both by where the estimator believes the vehicle to be. The flight ends with its last leg.
+both by where the estimator believes the vehicle to be. The flight ends with its last leg. If it ends badly before
+that, the command prints the summary up to there and then the reason. A flight of more than an hour of simulated time
+says first how long it will be and how large its log gets.
 
 ### The config of a flight
 
 The two examples have every section, with comments. Paths, unknown keys and unknown parts are treated as in the
-config of a replay. A number that can't be used, a speed that the aircraft can't fly at or an orbit that is too
-tight stops the command before the first step, with a message that names the key.
+config of a replay. A number that can't be used stops the command before the first step, with a message that names
+the section and the key.
+
+So does **what the vehicle can't fly**: a speed that is too low or too high, a leg that climbs or descends too
+steeply, and an orbit that is too tight. The message says what is possible. The limits are those of the vehicle at
+the highest point of the leg and in the mean wind, without its gusts. In still air at 250 m, the multirotor flies at
+up to 20 m/s, and goes up and down at up to 3.3 m/s. The aircraft flies at 21.3 to 31.6 m/s, and at 25 m/s it climbs
+at up to 5.1 m/s and descends at up to 7.3 m/s. **The least radius of an orbit doesn't count the wind or the height
+yet**, so give an orbit in wind more room.
 
 **The vehicle starts in the air**, in steady flight on its course. Places are in metres north and east of the
 start. Heights are above the ellipsoid. A `speed_m_s` is that over the ground for the multirotor, and that
@@ -333,7 +345,7 @@ through the air for the aircraft.
 | | `seed` | a whole number, which sets the errors of the sensors and the gusts | required |
 | | `date` | the day of the flight, without quotes, for the Earth's magnetic field; it must be in 2020 to 2029 | required |
 | `[source.start]` | `latitude_deg`, `longitude_deg` | where the flight starts | required |
-| | `height_m` | the height there | required |
+| | `height_m` | the height there, from -900 to 19900 | required |
 | | `course_deg` | the course over the ground, clockwise from north | required |
 | | `speed_m_s` | the speed | 0 for the multirotor, 25 for the aircraft |
 | `[source.wind]` | `kind` | `"none"`, `"steady"` or `"gusts"` | `"none"` |
@@ -344,8 +356,7 @@ through the air for the aircraft.
 | `[source.sensors]` | `imu_vibration` | factor on the noise of the IMU, a Bosch BMI088; 1 is one on a table | 5.0 |
 | | `gnss`, `baro`, `mag` | whether there is such a sensor | `true` |
 | | `airspeed` | whether there is an airspeed sensor | `true` for the aircraft |
-| | `gnss_interval_s` | time from one fix to the next, 0.001 or more | 1.0 |
-| | `gnss_delay_s` | how long after it was measured a fix is available | 0.0 |
+| | `gnss_interval_s` | time from one fix to the next, from 0.001 to 1000000 | 1.0 |
 | | `gnss_position_m` | standard deviations of a fix's position to the north, to the east and down | `[1.5, 1.5, 3.0]` |
 | | `gnss_velocity_m_s` | the same for its velocity | `[0.1, 0.1, 0.2]` |
 | | `gnss_lever_arm_m` | from the centre of mass to the antenna, forward, to the right and down | `[0, 0, -0.1]` |
@@ -359,12 +370,15 @@ through the air for the aircraft.
 | `[controller]` | `kind` | what holds the attitude: `"geometric"` or `"pid"` | required |
 | `[[leg]]` | `kind` | `"line"` or `"orbit"`; one section for each leg, in their order | required |
 | | `north_m`, `east_m` | the end of a line, which begins where the last leg ended; the centre of an orbit | required |
-| | `height_m` | the height at the end of a line, or that of the whole orbit | required |
+| | `height_m` | the height at the end of a line, or that of the whole orbit, from -900 to 19900 | required |
 | | `speed_m_s` | the speed | required |
 | | `radius_m` | only with `"orbit"`: the distance from the centre | required |
 | | `direction` | only with `"orbit"`: `"right"`, clockwise from above, or `"left"` | required |
 | | `turns` | only with `"orbit"`: how often to go round, such as 1.5 | required |
 | `[output]` | | the keys of a replay | |
+
+Every measurement is available at once: a sensor with a delay has to wait until an estimator can use late measurements
+([issue #450](https://github.com/jbrodovsky/strapdown-rs/issues/450)).
 
 The defaults of `[guidance]` are for the speed of the fastest leg. An aircraft can't turn on the spot, so let each
 of its legs lead straight into the next one, as the example does. After a right angle at 25 m/s, it was up to 78 m
@@ -402,6 +416,8 @@ mag = true
 [output]
 folder = "target/multirotor-replay"
 ```
+
+Give the replay a folder of its own: in that of the flight, its `track.svg` would replace the flight's.
 
 A flight can also be made in code, with `strapdown_cli::config::FlightConfig` and `strapdown_cli::fly`. To fly with a
 part of one's own, put an autopilot together from the parts of

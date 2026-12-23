@@ -9,17 +9,34 @@ use strapdown::{Geodetic, LatitudeLongitude, MeasurementKind, Micros, NavSolutio
 use strapdown_cli::config::{FlightConfig, LegConfig, VehicleKind, WindConfig};
 use strapdown_cli::fly::{self, BadEnd, FlightError};
 use strapdown_cli::log::{ActuatorSettings, FlightTruth, LogItem};
+use strapdown_cli::{FileError, OutcomeCounts};
 
 use crate::common::{file, folder, names, one_line, read_log};
 
-/// A flight that can't get to the end of its leg: the wind blows the x500 away.
+/// Gusts of a wind of 200 m/s, which no storm on Earth has. They blow the x500 away.
+const STORM: WindConfig = WindConfig::Gusts {
+    to_north_m_s: -14.0,
+    to_east_m_s: 0.0,
+    speed_at_20_feet_m_s: 200.0,
+    height_above_ground_m: 100.0,
+    airspeed_m_s: 10.0,
+};
+
+/// A flight that can't get to the end of its leg.
 fn blown_away(output: &Path) -> FlightConfig {
     let mut config = one_line(VehicleKind::Multirotor, 1.0, output);
-    config.source.wind = WindConfig::Steady {
-        to_north_m_s: -80.0,
-        to_east_m_s: 0.0,
-    };
+    config.source.wind = STORM;
     config
+}
+
+/// Leaves the estimator only the IMU.
+const fn without_measurements(config: &mut FlightConfig) {
+    let FlightConfig { source, estimator, .. } = config;
+    source.sensors.gnss = false;
+    source.sensors.baro = false;
+    source.sensors.mag = false;
+    estimator.baro = false;
+    estimator.mag = false;
 }
 
 /// The truth and the solution at each time that the log has both for.
@@ -106,7 +123,13 @@ fn the_summary_says_what_the_log_shows() {
     };
     assert_eq!(summary.measurements.len(), 4);
     for summary in &summary.measurements {
-        let count = summary.accepted + summary.forced + summary.rejected + summary.unused;
+        let OutcomeCounts {
+            accepted,
+            forced,
+            rejected,
+            unused,
+        } = summary.counts;
+        let count = accepted + forced + rejected + unused;
         assert_eq!(count, reported(summary.kind), "{summary:?}");
     }
     assert!(reported(MeasurementKind::BaroHeight) >= 120);
@@ -118,9 +141,7 @@ fn an_error_is_also_given_in_standard_deviations() {
     let folder = folder("deviations");
     let mut config = one_line(VehicleKind::Multirotor, 0.2, &folder);
     // Without any measurement, the start's error stays.
-    config.source.sensors.gnss = false;
-    config.source.sensors.baro = false;
-    config.source.sensors.mag = false;
+    without_measurements(&mut config);
     let summary = fly::run(&config).unwrap();
     let error = 12.0_f64.sqrt();
     assert!(
@@ -217,13 +238,20 @@ fn a_flight_that_ends_badly_keeps_its_log_and_older_output() {
         leg: 1,
         time,
         cause: BadEnd::TooLate { .. },
-        log,
+        summary,
+        log: Ok(log),
     } = &error
     else {
         panic!("{error}");
     };
     // The leg takes 1 s.
     assert_eq!(*time, Micros(32_000_000));
+    // How it went until then isn't lost: the storm has blown the vehicle away.
+    assert_eq!(summary.duration, *time);
+    let [leg] = &summary.legs[..] else {
+        panic!("{summary}");
+    };
+    assert!(leg.distance.largest.get::<length::meter>() > 10.0, "{summary}");
     assert_eq!(*log, folder.join("failed-flight.mcap"));
     let message = error.to_string();
     for part in ["leg 1", "32.000 s", "failed-flight.mcap"] {
@@ -240,20 +268,20 @@ fn a_flight_that_ends_badly_keeps_its_log_and_older_output() {
     assert_eq!(last.time, *time);
 }
 
-/// The atmosphere of the simulator ends 1 km below the ellipsoid, and this leg goes on below it.
+/// The atmosphere of the simulator ends 1 km below the ellipsoid. Without any measurement, the estimated height drifts
+/// further and further away, and the vehicle sinks below that before the leg is over.
 #[test]
 fn a_simulation_that_fails_is_a_bad_end_too() {
     let folder = folder("fallen");
-    let mut config = one_line(VehicleKind::Multirotor, 1.0, &folder);
-    config.source.start.height_m = -980.0;
-    config.leg = vec![LegConfig::Line {
-        north_m: 50.0,
-        east_m: 0.0,
-        height_m: -1020.0,
-        speed_m_s: 5.0,
-    }];
+    let mut config = one_line(VehicleKind::Multirotor, 200.0, &folder);
+    without_measurements(&mut config);
+    config.source.seed = 3;
+    config.source.start.height_m = -890.0;
+    let [LegConfig::Line { height_m, .. }] = &mut config.leg[..] else {
+        panic!("{:?}", config.leg);
+    };
+    *height_m = -890.0;
     let error = fly::run(&config).unwrap_err();
-    println!("{error}");
     assert!(
         matches!(
             &error,
@@ -271,13 +299,81 @@ fn a_simulation_that_fails_is_a_bad_end_too() {
     );
 }
 
+/// The estimator gets a sensor's samples and has no use for them. Fixes that it can't use would be named in the same
+/// way.
+#[test]
+fn the_summary_says_in_words_what_was_not_used() {
+    let folder = folder("unused");
+    let mut config = one_line(VehicleKind::Multirotor, 2.0, &folder);
+    config.estimator.baro = false;
+    let summary = fly::run(&config).unwrap();
+    let samples = |summary: &fly::MeasurementSummary| {
+        let is_baro = summary.kind == MeasurementKind::BaroHeight;
+        is_baro.then_some(summary.counts.unused)
+    };
+    let samples = summary.measurements.iter().find_map(samples).unwrap();
+    let sentence = format!("\nThe estimator left {samples} of {samples} barometer measurements unused.\n");
+    let printed = summary.to_string();
+    assert!(samples > 40 && printed.contains(&sentence), "{printed}");
+    assert_eq!(printed.matches("The estimator left").count(), 1, "{printed}");
+}
+
+/// With numbers this large, the filter can't take in the first sample of the IMU. That is no bug of the simulator.
+#[test]
+fn an_estimator_that_refuses_the_imu_data_ends_the_flight() {
+    for change in [
+        |config: &mut FlightConfig| config.estimator.accel_noise_m_s2_per_sqrt_hz = 1e160,
+        |config: &mut FlightConfig| config.estimator.gyro_noise_rad_s_per_sqrt_hz = 1e160,
+    ] {
+        let mut config = one_line(VehicleKind::Multirotor, 1.0, &folder("refused_imu_data"));
+        change(&mut config);
+        let error = fly::run(&config).unwrap_err();
+        let FlightError::EndedBadly { summary, .. } = &error else {
+            panic!("{error}");
+        };
+        let message = error.to_string();
+        assert!(
+            message.contains("it refused them") && !message.contains("bug"),
+            "{message}"
+        );
+        let printed = summary.to_string();
+        assert!(printed.contains("\nThe estimator failed at 0.00"), "{printed}");
+    }
+}
+
+/// Nobody should wait for hours, or fill a disk, without having been told.
+#[test]
+fn a_flight_of_more_than_an_hour_is_announced() {
+    let warning = |hours: f64, solution_interval_s: f64| {
+        let mut config = one_line(VehicleKind::Multirotor, hours * 3600.0, Path::new("never_made"));
+        config.output.solution_interval_s = solution_interval_s;
+        let warning = fly::warning(&config).unwrap();
+        assert!(!Path::new("never_made").exists());
+        warning
+    };
+    assert_eq!(warning(0.99, 0.0), None);
+    let long = warning(10.0, 1.0).unwrap();
+    assert!(long.contains("10.0 hours") && long.contains("3.3 GB"), "{long}");
+    // Each sample of the IMU has a solution, and there are no more than those.
+    for interval in [0.004, 0.0] {
+        let detailed = warning(1.5, interval).unwrap();
+        assert!(
+            detailed.contains("1.5 hours") && detailed.contains("3.5 GB"),
+            "{detailed}"
+        );
+    }
+}
+
 #[test]
 fn a_folder_in_the_place_of_an_output_is_refused_before_the_flight() {
     for name in ["flight.mcap", "failed-flight.mcap", "track.svg", "height-airspeed.svg"] {
         let folder = folder("folder_in_place");
         fs::create_dir(folder.join(name)).unwrap();
         let error = fly::run(&one_line(VehicleKind::Multirotor, 1.0, &folder)).unwrap_err();
-        assert!(matches!(&error, FlightError::NotAFile { .. }), "{error}");
+        assert!(
+            matches!(&error, FlightError::File(FileError::NotAFile { .. })),
+            "{error}"
+        );
         assert!(error.to_string().contains(name), "{error}");
         assert_eq!(names(&folder), [name]);
     }
@@ -316,16 +412,38 @@ fn the_command_prints_the_summary_or_the_error() {
         ["flight.mcap", "height-airspeed.svg", "track.svg"]
     );
 
-    fs::write(
-        folder.join("flight.toml"),
-        toml.replace("to_north_m_s = 1.5", "to_north_m_s = -80"),
-    )
-    .unwrap();
+    let storm = toml
+        .replace("to_north_m_s = 1.5", "to_north_m_s = -14")
+        .replace("speed_at_20_feet_m_s = 2", "speed_at_20_feet_m_s = 400");
+    fs::write(folder.join("flight.toml"), storm).unwrap();
     let failed = fly_command(&folder);
     assert_eq!(failed.status.code(), Some(1));
+    // First how it went until then, and then why it ended.
+    let printed = String::from_utf8(failed.stdout).unwrap();
+    for part in ["The flight took", "off the leg", "position (m)", "GNSS position"] {
+        assert!(printed.contains(part), "no {part} in: {printed}");
+    }
     let message = String::from_utf8(failed.stderr).unwrap();
     assert!(
         message.starts_with("error: leg 1") && message.contains("out/failed-flight.mcap"),
         "{message}"
     );
+}
+
+/// The first leg takes more than an hour. The flight doesn't begin, because a folder is in the way.
+#[test]
+fn the_command_announces_a_long_flight_first() {
+    let folder = folder("long_flight");
+    let toml = file(VehicleKind::Multirotor, Path::new("out")).replacen("north_m = 30", "north_m = 30000", 1);
+    fs::write(folder.join("flight.toml"), toml).unwrap();
+    fs::create_dir_all(folder.join("out/flight.mcap")).unwrap();
+    let printed = String::from_utf8(fly_command(&folder).stderr).unwrap();
+    let [warning, error] = printed.lines().collect::<Vec<_>>()[..] else {
+        panic!("{printed}");
+    };
+    assert!(
+        warning.starts_with("warning: the flight takes about 3.3 hours"),
+        "{printed}"
+    );
+    assert!(error.starts_with("error: out/flight.mcap: "), "{printed}");
 }

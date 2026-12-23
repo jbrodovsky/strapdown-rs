@@ -5,13 +5,14 @@ use std::fmt;
 use strapdown::nalgebra::{Matrix3, Vector3};
 use strapdown::uom::si::f64::{Angle, Length, Velocity};
 use strapdown::uom::si::{angle, length, velocity};
-use strapdown::{Geodetic, MeasurementKind, MeasurementReport, Micros, NavError, Outcome};
+use strapdown::{Geodetic, MeasurementKind, MeasurementReport, Micros, NavError};
 use strapdown_autopilot::{ControlFault, Failure, LegDistance, Status};
 
 use super::recorder::Moment;
+use crate::outcomes::OutcomeCounts;
 use crate::table::table;
 
-/// How a flight went that came to the end of its last leg.
+/// How a flight went, up to the end of its last leg or to the moment when it ended badly.
 ///
 /// Its `Display` is what `strapdown fly` prints.
 #[derive(Clone, Debug, PartialEq)]
@@ -62,19 +63,13 @@ pub struct NavigationError<Q> {
     pub standard_deviations: f64,
 }
 
-/// What became of the measurements of one kind. A [`Summary`](crate::replay::Summary) of a replay has the same counts.
+/// What became of the measurements of one kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MeasurementSummary {
     /// The kind.
     pub kind: MeasurementKind,
-    /// How many were fused, not counting the forced ones.
-    pub accepted: usize,
-    /// How many were fused although they looked wrong.
-    pub forced: usize,
-    /// How many a gate kept out.
-    pub rejected: usize,
-    /// How many were not fused for another reason, such as that the estimator doesn't use the sensor.
-    pub unused: usize,
+    /// How many had each outcome.
+    pub counts: OutcomeCounts,
 }
 
 /// A part of the autopilot that failed during the flight. The flight went on.
@@ -190,28 +185,16 @@ impl FlightTotal {
 
     /// Counts the measurement that `report` is about.
     pub(super) fn add_report(&mut self, report: &MeasurementReport) {
-        let known = self.measurements.iter().any(|summary| summary.kind == report.kind);
-        if !known {
+        let mut summaries = self.measurements.iter_mut();
+        if let Some(of_this_kind) = summaries.find(|summary| summary.kind == report.kind) {
+            of_this_kind.counts.add(report.outcome);
+        } else {
+            let mut counts = OutcomeCounts::default();
+            counts.add(report.outcome);
             self.measurements.push(MeasurementSummary {
                 kind: report.kind,
-                accepted: 0,
-                forced: 0,
-                rejected: 0,
-                unused: 0,
+                counts,
             });
-        }
-        let of_this_kind = self
-            .measurements
-            .iter_mut()
-            .filter(|summary| summary.kind == report.kind);
-        for summary in of_this_kind {
-            let count = match report.outcome {
-                Outcome::Accepted => &mut summary.accepted,
-                Outcome::Forced => &mut summary.forced,
-                Outcome::Rejected => &mut summary.rejected,
-                Outcome::Unused => &mut summary.unused,
-            };
-            *count = count.saturating_add(1);
         }
     }
 
@@ -271,31 +254,47 @@ fn note_failure(failures: &mut Vec<PartFailure>, part: &'static str, since: Micr
 
 impl fmt::Display for FlightSummary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        writeln!(f, "The flight took {:.1} s.\n", self.duration.as_seconds())?;
-        writeln!(f, "{}", self.legs_table())?;
-        writeln!(f, "{}", self.errors_table())?;
-        write!(f, "{}", self.measurements_table())?;
-        for failure in &self.failures {
-            let PartFailure {
-                part,
-                first,
-                times,
-                fault,
-            } = failure;
-            let first = first.as_seconds();
-            if *times == 1 {
-                write!(f, "\nThe {part} failed at {first:.3} s: {fault}")?;
-            } else {
-                write!(
-                    f,
-                    "\nThe {part} failed {times} times, first at {first:.3} s and last with: {fault}"
-                )?;
+        if self.legs.is_empty() {
+            writeln!(f, "The flight ended in its first step.")?;
+        } else {
+            writeln!(f, "The flight took {:.1} s.\n", self.duration.as_seconds())?;
+            writeln!(f, "{}", self.legs_table())?;
+            writeln!(f, "{}", self.errors_table())?;
+            write!(f, "{}", self.measurements_table())?;
+        }
+        for MeasurementSummary { kind, counts } in &self.measurements {
+            let (kind, unused, all) = (kind_name(*kind), counts.unused, counts.total());
+            if unused > 0 {
+                write!(f, "\nThe estimator left {unused} of {all} {kind} measurements unused.")?;
             }
+        }
+        for failure in &self.failures {
+            write!(f, "\n{failure}")?;
         }
         if self.failures.is_empty() {
             write!(f, "\nNo part of the autopilot failed.")?;
         }
         Ok(())
+    }
+}
+
+impl fmt::Display for PartFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            part,
+            first,
+            times,
+            fault,
+        } = self;
+        let first = first.as_seconds();
+        if *times == 1 {
+            write!(f, "The {part} failed at {first:.3} s: {fault}")
+        } else {
+            write!(
+                f,
+                "The {part} failed {times} times, first at {first:.3} s and last with: {fault}"
+            )
+        }
     }
 }
 
@@ -356,13 +355,13 @@ impl FlightSummary {
         let rows: Vec<_> = self
             .measurements
             .iter()
-            .map(|summary| {
+            .map(|MeasurementSummary { kind, counts }| {
                 [
-                    kind_name(summary.kind).to_owned(),
-                    summary.accepted.to_string(),
-                    summary.forced.to_string(),
-                    summary.rejected.to_string(),
-                    summary.unused.to_string(),
+                    kind_name(*kind).to_owned(),
+                    counts.accepted.to_string(),
+                    counts.forced.to_string(),
+                    counts.rejected.to_string(),
+                    counts.unused.to_string(),
                 ]
             })
             .collect();
@@ -382,7 +381,105 @@ const fn kind_name(kind: MeasurementKind) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use strapdown::nalgebra::UnitQuaternion;
+    use strapdown::{Covariance, Outcome, Rot, Vec3};
+
+    use super::super::made_up::{moment, plane};
     use super::*;
+
+    /// How many metres the vehicle is to the right of its leg and above it.
+    fn from_leg(right: f64, above: f64) -> LegDistance {
+        LegDistance {
+            cross_track: Length::new::<length::meter>(right),
+            above: Length::new::<length::meter>(above),
+        }
+    }
+
+    /// Adds `count` measurements of `kind` with this `outcome`.
+    fn add_reports(total: &mut FlightTotal, kind: MeasurementKind, outcome: Outcome, count: usize) {
+        for _ in 0..count {
+            total.add_report(&MeasurementReport {
+                measured_at: Micros(0),
+                kind,
+                nis: None,
+                degrees_of_freedom: 3,
+                outcome,
+            });
+        }
+    }
+
+    /// A flight of three moments, two on the first leg and one on the second.
+    #[test]
+    fn the_summary_of_a_flight_that_can_be_worked_out_by_hand() {
+        // To the north, to the east and down: in metres, m/s and degrees.
+        let position_errors = [[2.0, 0.0, 0.0], [0.0, -4.0, 0.0], [0.0, 0.0, 4.0]];
+        let velocity_errors = [[0.3, 0.0, 0.0], [0.0, 0.3, 0.0], [0.0, 0.0, -0.6]];
+        let attitude_errors = [[1.0, 0.0, 0.0], [0.0, -2.0, 0.0], [0.0, 0.0, 2.0]];
+        // To the right of the leg and above it, and which leg it is.
+        let distances = [(3.0, 6.0, 1), (-4.0, -8.0, 1), (1.0, -2.0, 2)];
+
+        let mut total = FlightTotal::default();
+        let axes = plane().axes();
+        for (index, (right, above, leg)) in distances.into_iter().enumerate() {
+            let mut moment = moment(index as u64 + 1);
+            moment.leg = leg;
+            let solution = &mut moment.solution;
+            let [north, east, down] = position_errors[index];
+            solution.position = solution.position + axes * Vec3::north_east_down::<length::meter>(north, east, down);
+            let [north, east, down] = velocity_errors[index];
+            let error = Vec3::north_east_down::<velocity::meter_per_second>(north, east, down);
+            solution.velocity = solution.velocity + axes * error;
+            let turn = Vector3::from(attitude_errors[index]).map(f64::to_radians);
+            let turn = UnitQuaternion::from_scaled_axis(axes.raw() * turn);
+            solution.attitude = Rot::from_raw(turn * solution.attitude.raw());
+            // The position is off by 2, 1 and 1 standard deviations, the velocity by 1.5, 1.5 and 3, and the attitude
+            // by a half, 1 and 1.
+            solution.position_covariance = Covariance::from_standard_deviations::<length::meter>([1.0, 4.0, 4.0]);
+            solution.velocity_covariance = Covariance::from_standard_deviations::<velocity::meter_per_second>([0.2; 3]);
+            solution.attitude_covariance = Covariance::from_standard_deviations::<angle::degree>([2.0; 3]);
+            total.add_moment(&moment, &from_leg(right, above)).unwrap();
+        }
+        add_reports(&mut total, MeasurementKind::GnssPosition, Outcome::Accepted, 12);
+        add_reports(&mut total, MeasurementKind::GnssPosition, Outcome::Forced, 3);
+        add_reports(&mut total, MeasurementKind::GnssPosition, Outcome::Rejected, 4);
+        add_reports(&mut total, MeasurementKind::GnssPosition, Outcome::Unused, 1);
+        add_reports(&mut total, MeasurementKind::BaroHeight, Outcome::Unused, 7);
+        add_reports(&mut total, MeasurementKind::MagHeading, Outcome::Accepted, 5);
+
+        // The first leg has the roots of (9 + 16) / 2 and of (36 + 64) / 2. The errors have those of (4 + 16 + 16) / 3,
+        // of (0.09 + 0.09 + 0.36) / 3 and of (1 + 4 + 4) / 3. In standard deviations and per direction, of which there
+        // are three, they have those of (4 + 1 + 1) / 9, of (2.25 + 2.25 + 9) / 9 and of (0.25 + 1 + 1) / 9.
+        let expected = "\
+The flight took 3.0 s.
+
+leg  until (s)  off the leg, RMS (m)  largest (m)  off its height, RMS (m)  largest (m)
+1          2.0                  3.54         4.00                     7.07         8.00
+2          3.0                  1.00         1.00                     2.00         2.00
+
+navigation error      RMS  largest  RMS in standard deviations
+position (m)        3.464    4.000                        0.82
+velocity (m/s)      0.424    0.600                        1.22
+attitude (degrees)  1.732    2.000                        0.50
+
+measurements   accepted  forced  rejected  unused
+GNSS position        12       3         4       1
+barometer             0       0         0       7
+magnetometer          5       0         0       0
+
+The estimator left 1 of 20 GNSS position measurements unused.
+The estimator left 7 of 7 barometer measurements unused.
+No part of the autopilot failed.";
+        assert_eq!(total.summary().to_string(), expected);
+    }
+
+    #[test]
+    fn a_flight_without_a_moment_has_no_numbers() {
+        let summary = FlightTotal::default().summary().to_string();
+        assert_eq!(
+            summary,
+            "The flight ended in its first step.\n\nNo part of the autopilot failed."
+        );
+    }
 
     /// The status of a step in which the path law has failed since `since`, in seconds, or hasn't failed.
     fn status(since: Option<u64>, reason: &'static str) -> Status {

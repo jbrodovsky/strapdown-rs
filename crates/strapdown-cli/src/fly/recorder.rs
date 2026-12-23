@@ -15,7 +15,7 @@ use super::error::{FlightError, Section};
 use super::legs::PlannedLeg;
 use crate::config::Output;
 use crate::files::{FileError, Unfinished, io_error};
-use crate::log::{ActuatorSettings, FlightTruth, LogError, LogItem, LogWriter};
+use crate::log::{ActuatorSettings, FlightTruth, LogError, LogItem, LogWriter, SolutionInterval};
 use crate::plot::{GroundTrack, TimePlot};
 
 /// The least time between two points of a line in the plots. A multirotor flies 1 m in it, and an aircraft 5 m.
@@ -26,6 +26,9 @@ const PLOT_SPACING: Micros = Micros(200_000);
 const TRUTH: usize = 0;
 const LEGS: usize = 1;
 const ESTIMATE: usize = 2;
+
+/// The names of the lines under the estimator's.
+pub(super) const OTHER_LINES: [&str; 2] = ["truth", "legs"];
 
 // The panels of the plot over time.
 const HEIGHT: usize = 0;
@@ -62,11 +65,8 @@ pub(super) struct Recorder {
     over_time: TimePlot,
     /// What the log calls the estimator.
     name: String,
-    solution_interval: Micros,
-    /// The time of the last solution in the log.
-    written: Option<Micros>,
-    /// The last moment, if the log doesn't have it.
-    unwritten: Option<Moment>,
+    solution_interval: SolutionInterval,
+    last_moment: Option<Moment>,
 }
 
 impl Recorder {
@@ -85,7 +85,8 @@ impl Recorder {
         let (unfinished_log, log_file) = Unfinished::create(&folder.join("flight.mcap"))?;
         let (track, track_file) = Unfinished::create(&folder.join("track.svg"))?;
         let (over_time, over_time_file) = Unfinished::create(&folder.join("height-airspeed.svg"))?;
-        let names = ["truth", "legs", name];
+        let [truth, legs] = OTHER_LINES;
+        let names = [truth, legs, name];
         Ok(Self {
             log: LogWriter::start(unfinished_log.path(), log_file)?,
             plot_files: [track_file, over_time_file],
@@ -97,9 +98,8 @@ impl Recorder {
                 .with_panel("Height above the ellipsoid (m)", &names, PLOT_SPACING)
                 .with_panel("Airspeed (m/s)", &["truth"], PLOT_SPACING),
             name: name.to_owned(),
-            solution_interval,
-            written: None,
-            unwritten: None,
+            solution_interval: SolutionInterval::new(solution_interval),
+            last_moment: None,
         })
     }
 
@@ -135,12 +135,18 @@ impl Recorder {
     /// Records `moment` in the plots, and in the log if it is time for another solution, as in a replay.
     pub(super) fn add_moment(&mut self, moment: &Moment) -> Result<(), LogError> {
         self.plot(moment);
-        let since_written = self.written.and_then(|written| moment.solution.time.since(written));
-        if since_written.is_none_or(|elapsed| elapsed >= self.solution_interval) {
-            self.write(moment)
-        } else {
-            self.unwritten = Some(*moment);
-            Ok(())
+        self.last_moment = Some(*moment);
+        if self.solution_interval.is_due(&moment.solution) {
+            self.write(moment)?;
+        }
+        Ok(())
+    }
+
+    /// Writes the last moment, if the log doesn't have it.
+    fn write_last(&mut self) -> Result<(), LogError> {
+        match self.last_moment {
+            Some(moment) if self.solution_interval.lacks(&moment.solution) => self.write(&moment),
+            _ => Ok(()),
         }
     }
 
@@ -164,8 +170,6 @@ impl Recorder {
 
     /// Writes `moment` to the log: the solution, the truth, the actuators and what the path asked for.
     fn write(&mut self, moment: &Moment) -> Result<(), LogError> {
-        self.unwritten = None;
-        self.written = Some(moment.solution.time);
         let time = moment.truth.time;
         let (name, solution) = (self.name.clone(), moment.solution);
         self.log.write(&LogItem::Solution { name, solution })?;
@@ -185,9 +189,7 @@ impl Recorder {
 
     /// Writes the last moment and the plots, and gives all three files their names.
     pub(super) fn finish(mut self) -> Result<(), FlightError> {
-        if let Some(moment) = self.unwritten {
-            self.write(&moment)?;
-        }
+        self.write_last()?;
         self.log.finish()?;
         let plots = [self.track.svg(), self.over_time.svg()];
         for ((plot, mut file), unfinished) in plots.iter().zip(self.plot_files).zip(&self.unfinished_plots) {
@@ -204,12 +206,190 @@ impl Recorder {
     /// Writes the last moment, and keeps the log under a name that says that the flight failed. Files of older flights that
     /// came to their end stay as they are. Returns where the log is.
     pub(super) fn keep_failed_log(mut self) -> Result<PathBuf, FlightError> {
-        if let Some(moment) = self.unwritten {
-            // The log may refuse it, and that is why the flight ended.
-            self.write(&moment).ok();
-        }
+        // The log may refuse it, and that is why the flight ended.
+        self.write_last().ok();
         self.log.finish()?;
         self.unfinished_log.put_at(&self.failed_log)?;
         Ok(self.failed_log)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use strapdown::uom::si::f64::{Angle, AngularVelocity, Velocity};
+    use strapdown::uom::si::{angle, angular_velocity};
+    use strapdown::{Covariance, FixVelocity, GnssFix};
+    use strapdown_autopilot::{FixedWingActuators, PathPoint};
+
+    use super::super::legs;
+    use super::super::made_up::{moment, plane, scratch};
+    use super::super::world::start_sigmas;
+    use super::*;
+    use crate::config::LegConfig;
+    use crate::log::LogReader;
+
+    fn meters(number: f64) -> Length {
+        Length::new::<length::meter>(number)
+    }
+
+    /// A place in metres to the north and to the east of the start, and above it.
+    fn place(north: f64, east: f64, above: f64) -> Vec3<Ecef, Position> {
+        plane().to_ecef(&Vec3::north_east_down::<length::meter>(north, east, -above))
+    }
+
+    /// `number` seconds into a flight to the north that climbs and gets slower over the ground, but faster through the
+    /// air. The estimate is 200 m further east, and sinks. The leg stays at one height.
+    fn distinct_moment(number: u32) -> Moment {
+        let seconds = f64::from(number);
+        let radians = Angle::new::<angle::radian>;
+        let speed = Velocity::new::<velocity::meter_per_second>;
+        let mut moment = moment(number.into());
+        moment.truth.state.position = place(10.0 * seconds, 0.0, 10.0 * seconds);
+        let ground_speed = 30.0 - seconds;
+        moment.truth.state.velocity =
+            plane().axes() * Vec3::north_east_down::<velocity::meter_per_second>(ground_speed, 0.0, 0.0);
+        moment.truth.airspeed = speed(20.0 + seconds);
+        moment.height = meters(250.0 + 10.0 * seconds);
+        moment.solution.position = place(10.0 * seconds, 200.0, -10.0 * seconds);
+        moment.actuators = ActuatorSettings::FixedWing(FixedWingActuators {
+            elevator: radians(0.1 + seconds),
+            aileron: radians(0.2 + seconds),
+            rudder: radians(0.3 + seconds),
+            throttle: 0.4 + seconds,
+        });
+        moment.leg = 3;
+        moment.setpoint = Some(PathSetpoint {
+            closest: PathPoint {
+                north: meters(10.0 * seconds),
+                east: meters(100.0),
+                height: meters(250.0),
+            },
+            cross_track: meters(-100.0),
+            remaining: Some(meters(50.0 - 10.0 * seconds)),
+            leg_course: radians(0.01),
+            course: radians(0.02),
+            course_rate: AngularVelocity::new::<angular_velocity::radian_per_second>(0.03),
+            speed: speed(25.5),
+            climb_rate: speed(0.5),
+        });
+        moment
+    }
+
+    /// The pixels of the line at `index` of a plot, to the right and down.
+    fn line(svg: &str, index: usize) -> Vec<(f64, f64)> {
+        let path = svg.split("<path d=\"").skip(1).nth(index).unwrap();
+        let points = path.split('"').next().unwrap().split(' ');
+        let pixels = |point: &str| {
+            let (right, down) = point.trim_start_matches('M').split_once(',').unwrap();
+            (right.parse().unwrap(), down.parse().unwrap())
+        };
+        points.map(pixels).collect()
+    }
+
+    /// Records a flight of 5 s in which everything that could be taken for something else is different from it.
+    #[test]
+    fn everything_is_logged_and_drawn_as_what_it_is() {
+        let folder = scratch("recorder");
+        let output = Output {
+            solution_interval_s: 2.0,
+            ..Output::new(folder.clone())
+        };
+        let start = StartState {
+            time: Micros(0),
+            position: place(1.0, 2.0, 3.0),
+            velocity: Vec3::zeros(),
+            attitude: moment(0).truth.state.attitude,
+            sigmas: start_sigmas(),
+        };
+        let fix = SensorEvent {
+            measured_at: Micros(1_002_000),
+            available_at: Micros(1_002_000),
+            sample: SensorSample::Gnss(GnssFix {
+                position: place(10.0, 300.0, 0.0),
+                position_covariance: Covariance::from_standard_deviations::<length::meter>([1.0; 3]),
+                velocity: FixVelocity::None,
+            }),
+        };
+        let leg = LegConfig::Line {
+            north_m: 50.0,
+            east_m: 100.0,
+            height_m: 250.0,
+            speed_m_s: 25.0,
+        };
+        let begin = PathPoint {
+            north: meters(0.0),
+            east: meters(100.0),
+            height: meters(250.0),
+        };
+
+        let mut recorder = Recorder::create(&output, "mine").unwrap();
+        let legs = legs::plan(&[leg], begin).unwrap();
+        recorder.start(&start, &place(0.0, 0.0, 0.0), &legs).unwrap();
+        recorder.add_events(&[fix], &[]).unwrap();
+        for number in 0..=5 {
+            recorder.add_moment(&distinct_moment(number)).unwrap();
+        }
+        recorder.finish().unwrap();
+
+        // The solutions are 2 s apart, and the last one is always there.
+        let mut expected = vec![LogItem::Start(start), LogItem::Event(fix)];
+        for moment in [0, 2, 4, 5].map(distinct_moment) {
+            let (time, setpoint) = (moment.truth.time, moment.setpoint.unwrap());
+            expected.extend([
+                LogItem::Solution {
+                    name: "mine".to_owned(),
+                    solution: moment.solution,
+                },
+                LogItem::Truth(moment.truth),
+                LogItem::Actuators {
+                    time,
+                    settings: moment.actuators,
+                },
+                LogItem::Path { time, leg: 3, setpoint },
+            ]);
+        }
+        let log = LogReader::open(&folder.join("flight.mcap")).unwrap();
+        assert_eq!(log.collect::<Result<Vec<_>, _>>().unwrap(), expected);
+
+        // From above, from west to east: the truth, the leg, the estimate and the fix, 100 m from each to the next.
+        let track = fs::read_to_string(folder.join("track.svg")).unwrap();
+        let [truth, leg, estimate] = [0, 1, 2].map(|index| line(&track, index));
+        assert_eq!([truth.len(), leg.len(), estimate.len()], [6, 2, 6]);
+        let fix = track.split("<circle cx=\"").nth(2).unwrap().split('"').next().unwrap();
+        let hundred_meters = leg[0].0 - truth[0].0;
+        assert!(hundred_meters > 100.0, "{track}");
+        for (right, hundreds) in [
+            (truth[5].0, 0.0),
+            (leg[1].0, 1.0),
+            (estimate[0].0, 2.0),
+            (estimate[5].0, 2.0),
+            (fix.parse().unwrap(), 3.0),
+        ] {
+            assert!((right - truth[0].0 - hundreds * hundred_meters).abs() < 0.5, "{track}");
+        }
+
+        // Over time: the true height rises, that of the leg stays and the estimated one sinks. The airspeed rises.
+        let over_time = fs::read_to_string(folder.join("height-airspeed.svg")).unwrap();
+        let rises = [0, 1, 2, 3].map(|index| {
+            let line = line(&over_time, index);
+            assert_eq!(line.len(), 6);
+            // Downwards is more in an SVG.
+            line[0].1 - line[5].1
+        });
+        let [truth, leg, estimate, airspeed] = rises;
+        assert!(truth > 100.0 && leg.abs() < 0.5 && estimate < -100.0, "{rises:?}");
+        assert!(airspeed > 100.0, "{rises:?}");
+
+        // The names have the order of the lines.
+        for (plot, names) in [
+            (&track, vec!["GNSS fixes", "truth", "legs", "mine"]),
+            (&over_time, vec!["truth", "legs", "mine", "truth"]),
+        ] {
+            let parts = plot.split("dy=\"4\">").skip(1);
+            let written = parts.map(|part| part.split('<').next().unwrap());
+            let written: Vec<_> = written.filter(|name| name.parse::<f64>().is_err()).collect();
+            assert_eq!(written, names);
+        }
+        fs::remove_dir_all(&folder).unwrap();
     }
 }

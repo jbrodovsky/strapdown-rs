@@ -1,13 +1,15 @@
 //! What can go wrong with a flight.
 
 use std::fmt::Display;
+use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
-use strapdown::uom::si::f64::Time;
-use strapdown::uom::si::time;
+use strapdown::uom::si::f64::{Length, Time};
+use strapdown::uom::si::{length, time};
 use strapdown::{Micros, NavError};
 use strapdown_autopilot::ControlFault;
 
+use super::summary::FlightSummary;
 use crate::config::ConfigError;
 use crate::files::FileError;
 use crate::log::LogError;
@@ -27,36 +29,14 @@ pub enum FlightError {
         /// Which key, and why.
         problem: String,
     },
-    /// A file or folder of the output could not be made, written or renamed.
-    #[error("{}: {cause}", path.display())]
-    Io {
-        /// The file or folder.
-        path: PathBuf,
-        /// What the operating system said.
-        cause: std::io::Error,
-    },
-    /// There is a folder where a file of the output belongs.
-    #[error("{}: this is a folder, but the flight writes a file there", path.display())]
-    NotAFile {
-        /// The folder.
-        path: PathBuf,
-    },
-    /// Every name that an unfinished file could have is taken.
-    #[error(
-        "{}: this file and {others} more like it exist; remove those that flights left when they were killed",
-        path.display()
-    )]
-    NoFreeName {
-        /// The first of the names.
-        path: PathBuf,
-        /// How many others were tried.
-        others: u32,
-    },
+    /// Something went wrong with a file or a folder.
+    #[error(transparent)]
+    File(#[from] FileError),
     /// The log could not be written.
     #[error(transparent)]
     Log(#[from] LogError),
-    /// The flight has not come to the end of its last leg. Its log is there all the same, under another name.
-    #[error("leg {leg}, at {:.3} s: {cause}. The log up to there is {}", time.as_seconds(), log.display())]
+    /// The flight has not come to the end of its last leg.
+    #[error("leg {leg}, at {:.3} s: {cause}. {}", time.as_seconds(), what_is_left(log))]
     EndedBadly {
         /// The leg that the vehicle was on, counted from 1.
         leg: usize,
@@ -64,9 +44,20 @@ pub enum FlightError {
         time: Micros,
         /// Why it ended.
         cause: BadEnd,
-        /// The log.
-        log: PathBuf,
+        /// How it went until then.
+        summary: Box<FlightSummary>,
+        /// The log up to there, which has another name than that of a flight that ended well. Or else why it couldn't
+        /// be kept.
+        log: Result<PathBuf, Box<Self>>,
     },
+}
+
+/// What a message says about the log of a flight that ended badly.
+fn what_is_left(log: &Result<PathBuf, Box<FlightError>>) -> String {
+    match log {
+        Ok(path) => format!("The log up to there is {}", path.display()),
+        Err(error) => format!("The log up to there is lost: {error}"),
+    }
 }
 
 /// Why a flight ended before the end of its last leg.
@@ -82,9 +73,10 @@ pub enum BadEnd {
         /// How long the flight could take.
         limit: Time,
     },
-    /// The autopilot has bridged a hole in the IMU data. The simulator makes none, and a replay of the log would not give
-    /// what the autopilot's estimator gave.
-    #[error("the autopilot had no IMU data for {} us, which the simulator doesn't do: this is a bug", missing.0)]
+    /// The autopilot has bridged a hole in the IMU data, so a replay of the log would not give what the autopilot's
+    /// estimator gave. The simulator loses no data, but the estimator refuses them if it can't compute with them.
+    #[error("the estimator had no IMU data for {} us. The simulator loses none, so it refused them: \
+        the summary says why it failed", missing.0)]
     WithoutImuData {
         /// How long the hole is.
         missing: Micros,
@@ -100,15 +92,9 @@ pub enum BadEnd {
     Log(#[from] LogError),
 }
 
-impl From<FileError> for FlightError {
-    fn from(error: FileError) -> Self {
-        match error {
-            FileError::Io { path, cause } => Self::Io { path, cause },
-            FileError::NotAFile { path } => Self::NotAFile { path },
-            FileError::NoFreeName { path, others } => Self::NoFreeName { path, others },
-        }
-    }
-}
+/// The heights at which a flight can be, in metres above the ellipsoid. They leave 100 m to the ends of the standard
+/// atmosphere, since a vehicle doesn't hold its height exactly.
+const HEIGHTS: RangeInclusive<f64> = -900.0..=19_900.0;
 
 /// A section of a config, for the errors about its keys.
 #[derive(Clone, Debug)]
@@ -140,6 +126,21 @@ impl Section {
         } else {
             Err(self.refuse(format!("{key}: it must be finite")))
         }
+    }
+
+    /// `number`, if it is in `range`.
+    pub(super) fn within(&self, key: &str, number: f64, range: &RangeInclusive<f64>) -> Result<f64, FlightError> {
+        if range.contains(&number) {
+            Ok(number)
+        } else {
+            Err(self.refuse(format!("{key}: it must be from {} to {}", range.start(), range.end())))
+        }
+    }
+
+    /// The `height_m` of this section, if there is air at it.
+    pub(super) fn height(&self, height_m: f64) -> Result<Length, FlightError> {
+        let height = self.within("height_m", height_m, &HEIGHTS)?;
+        Ok(Length::new::<length::meter>(height))
     }
 
     /// `number`, if it is finite and zero or more.
