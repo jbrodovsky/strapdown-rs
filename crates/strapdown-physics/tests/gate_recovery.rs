@@ -27,7 +27,7 @@ use strapdown::uom::si::{acceleration, angle, angular_velocity, frequency, lengt
 use strapdown::{
     AccelBiasWalk, AccelNoise, BaroBiasWalk, Covariance, Estimator, FixVelocity, GateConfig, Geodetic, GnssFix,
     GyroBiasWalk, Ins, InsConfig, InsNoise, LatitudeLongitude, MagBiasWalk, Micros, NavState15, Outcome, Rot,
-    SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+    SensorEvent, SensorSample, SensorSource, StartBiases, StartSigmas, StartState, Vec3,
 };
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
 
@@ -108,6 +108,7 @@ fn start(truth: &NavState15<f64>) -> StartState {
         position: truth.position,
         velocity: truth.velocity,
         attitude: Rot::from_raw(UnitQuaternion::from_scaled_axis(about_down) * truth.attitude.raw()),
+        biases: StartBiases::default(),
         sigmas: StartSigmas {
             position: Length::new::<length::meter>(2.0),
             velocity: Velocity::new::<velocity::meter_per_second>(0.2),

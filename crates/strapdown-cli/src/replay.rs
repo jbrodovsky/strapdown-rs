@@ -58,7 +58,7 @@ use named::check_names;
 /// use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
 /// use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 /// use strapdown::{
-///     Body, Estimator, Geodetic, LatitudeLongitude, Micros, Ned, Rot, StartSigmas, StartState, Vec3,
+///     Body, Estimator, Geodetic, LatitudeLongitude, Micros, Ned, Rot, StartBiases, StartSigmas, StartState, Vec3,
 /// };
 /// use strapdown_cli::config::{EstimatorConfig, EstimatorKind};
 /// use strapdown_cli::replay::AnyIns;
@@ -76,6 +76,7 @@ use named::check_names;
 ///     velocity: Vec3::zeros(),
 ///     // Level, and heading north.
 ///     attitude: place.ned_to_ecef() * Rot::<Body, Ned>::identity(),
+///     biases: StartBiases::default(),
 ///     sigmas: StartSigmas {
 ///         position: Length::new::<length::meter>(2.0),
 ///         velocity: Velocity::new::<velocity::meter_per_second>(0.2),

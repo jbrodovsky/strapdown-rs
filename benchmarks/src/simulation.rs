@@ -23,7 +23,7 @@ use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity
 use strapdown::{
     AccelBiasWalk, AccelNoise, Covariance, Ecef, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise,
     LatitudeLongitude, LinearVelocity, Micros, NavState15, Ned, Position, Rot, SensorEvent, SensorSample, SensorSource,
-    StartSigmas, StartState, Vec3,
+    StartBiases, StartSigmas, StartState, Vec3,
 };
 use strapdown_cli::log::{LogItem, LogWriter};
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors};
@@ -195,6 +195,7 @@ impl Errors {
             position: truth.position + to_ecef * position,
             velocity: truth.velocity + to_ecef * Vec3::<Ned, LinearVelocity>::from_si(speed),
             attitude: to_ecef * turn * to_ecef.inverse() * truth.attitude,
+            biases: StartBiases::default(),
             sigmas: sigmas(),
         }
     }

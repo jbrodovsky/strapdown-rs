@@ -25,7 +25,7 @@ use strapdown::nalgebra::{SMatrix, UnitQuaternion, Vector3};
 use strapdown::uom::si::length;
 use strapdown::{
     Estimator, Geodetic, InsFilter, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, Outcome, Rot,
-    SensorEvent, StartState, Vec3, pressure_height,
+    SensorEvent, StartBiases, StartState, Vec3, pressure_height,
 };
 use strapdown_autopilot::{AttitudeLaw, CourseLaw, FromPath, Leg, PathPoint, Turn, Vehicle};
 use strapdown_physics::{Airframe, Simulator};
@@ -75,6 +75,7 @@ pub(crate) fn drawn_start(truth: &State, time: Micros, seed: u64) -> StartState 
         position,
         velocity,
         attitude: Rot::from_raw(UnitQuaternion::from_scaled_axis(turn) * truth.attitude.raw()),
+        biases: StartBiases::default(),
         sigmas,
     }
 }

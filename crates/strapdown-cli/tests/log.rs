@@ -13,7 +13,7 @@ use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic
 use strapdown::{
     AirspeedSample, BaroSample, Body, Covariance, FixVelocity, Geodetic, GnssFix, ImuIncrement, LatitudeLongitude,
     MagSample, MeasurementKind, MeasurementReport, Micros, NavSolution, Ned, Outcome, Quantity, RangeSample,
-    RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+    RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource, StartBiases, StartSigmas, StartState, Vec3,
 };
 use strapdown_autopilot::{FixedWingActuators, PathPoint, PathSetpoint};
 use strapdown_cli::log::{ActuatorSettings, FlightTruth, LogError, LogItem, LogReader, LogWriter};
@@ -72,6 +72,7 @@ fn start(time: u64) -> StartState {
         position: place.to_ecef(),
         velocity: Vec3::earth_fixed::<velocity::meter_per_second>(1.0 / 3.0, -0.0, 5e-324),
         attitude: Rot::from_raw(turn(0.1, -0.2, 3.0)),
+        biases: StartBiases::default(),
         sigmas: StartSigmas {
             position: Length::new::<length::meter>(2.0),
             velocity: Velocity::new::<velocity::meter_per_second>(0.2),
@@ -280,6 +281,7 @@ fn minute() -> Vec<LogItem> {
         position: truth.position,
         velocity: truth.velocity,
         attitude: truth.attitude,
+        biases: StartBiases::default(),
         sigmas: start(0).sigmas,
     })];
     while let Ok(Some(event)) = sensors.next() {
@@ -1037,6 +1039,7 @@ fn format_1_starts() -> Vec<(LogItem, &'static str, &'static str)> {
         position: Vec3::earth_fixed::<length::meter>(2.5, 3.5, 4.5),
         velocity: Vec3::earth_fixed::<velocity::meter_per_second>(5.5, 6.5, 7.5),
         attitude: rotation(0.08, 0.16, 0.44, 0.88),
+        biases: StartBiases::default(),
         sigmas: StartSigmas {
             position: Length::new::<length::meter>(8.5),
             velocity: Velocity::new::<velocity::meter_per_second>(9.5),

@@ -8,7 +8,9 @@
 
 use uom::si::f64::{Length, MagneticFluxDensity, Pressure};
 
-use crate::{Body, GnssFix, ImuIncrement, MagneticField, Micros, Vec3};
+use crate::error::check_more_than_zero;
+use crate::gnss::is_finite;
+use crate::{Body, GnssFix, ImuIncrement, MagneticField, Micros, NavError, Vec3, pressure_height};
 
 /// One sensor report and its times.
 ///
@@ -96,6 +98,14 @@ pub struct BaroSample {
     pub sigma: Pressure,
 }
 
+impl BaroSample {
+    /// Checks that the pressure has a height, and that the deviation can be one.
+    pub(crate) fn check(&self) -> Result<(), NavError> {
+        pressure_height(self.pressure)?;
+        check_more_than_zero(self.sigma.value, "barometer sigma")
+    }
+}
+
 /// The magnetic field that a magnetometer read.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MagSample {
@@ -103,6 +113,18 @@ pub struct MagSample {
     pub field: Vec3<Body, MagneticField>,
     /// The standard deviation of the noise on each axis, [without a bias](BaroSample).
     pub sigma: MagneticFluxDensity,
+}
+
+impl MagSample {
+    /// Checks that the field is finite, and that the deviation can be one.
+    pub(crate) fn check(&self) -> Result<(), NavError> {
+        if !is_finite(self.field.si()) {
+            return Err(NavError::NonFinite {
+                what: "magnetometer field",
+            });
+        }
+        check_more_than_zero(self.sigma.value, "magnetometer sigma")
+    }
 }
 
 /// The dynamic pressure that an airspeed sensor read: half the density of the air times the square of the

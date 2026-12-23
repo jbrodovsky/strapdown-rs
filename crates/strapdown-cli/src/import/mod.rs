@@ -49,7 +49,7 @@ use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Magn
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, time, velocity};
 use strapdown::{
     Body, Covariance, FixVelocity, Geodetic, GnssFix, ImuIncrement, LatitudeLongitude, LinearAcceleration,
-    LinearVelocity, Micros, Ned, Rot, SensorEvent, SensorSample, StartSigmas, StartState, Vec3,
+    LinearVelocity, Micros, Ned, Rot, SensorEvent, SensorSample, StartBiases, StartSigmas, StartState, Vec3,
 };
 
 use crate::log::{LogItem, LogWriter};
@@ -428,6 +428,7 @@ fn start_state(
         position: fix.position,
         velocity: ned_to_ecef * velocity,
         attitude: ned_to_ecef * attitude,
+        biases: StartBiases::default(),
         sigmas: StartSigmas {
             position: Length::new::<length::meter>(variance.sqrt()),
             velocity: Velocity::new::<velocity::meter_per_second>(1.0),

@@ -872,7 +872,7 @@ mod tests {
 
     use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
     use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
-    use strapdown::{Geodetic, LatitudeLongitude, Micros, Rot, StartSigmas, StartState, Vec3};
+    use strapdown::{Geodetic, LatitudeLongitude, Micros, Rot, StartBiases, StartSigmas, StartState, Vec3};
 
     use super::{CHUNK_BYTES, LogError, LogItem, LogWriter};
 
@@ -922,6 +922,7 @@ mod tests {
             .to_ecef(),
             velocity: Vec3::zeros(),
             attitude: Rot::identity(),
+            biases: StartBiases::default(),
             sigmas: StartSigmas {
                 position: Length::new::<length::meter>(2.0),
                 velocity: Velocity::new::<velocity::meter_per_second>(0.2),

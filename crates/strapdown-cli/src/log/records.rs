@@ -10,7 +10,7 @@ use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic
 use strapdown::{
     AirspeedSample, BaroSample, Body, Covariance, Ecef, FixVelocity, Frame, GnssFix, ImuIncrement, MagSample,
     MeasurementKind, MeasurementReport, Micros, NavSolution, Outcome, Quantity, RangeSample, Rot, SensorEvent,
-    SensorSample, StartSigmas, StartState, UnitOf, Vec3,
+    SensorSample, StartBiases, StartSigmas, StartState, UnitOf, Vec3,
 };
 
 /// How far the length of a quaternion may be from one.
@@ -178,6 +178,8 @@ impl From<StartRecord> for StartState {
             position: vector::<length::meter, _, _>(record.position_ecef_m),
             velocity: vector::<velocity::meter_per_second, _, _>(record.velocity_ecef_m_s),
             attitude: record.attitude_body_to_ecef_wxyz.into(),
+            // A log doesn't keep these.
+            biases: StartBiases::default(),
             sigmas: StartSigmas {
                 position: Length::new::<length::meter>(sigmas.position_m.0),
                 velocity: Velocity::new::<velocity::meter_per_second>(sigmas.velocity_m_s.0),
