@@ -102,6 +102,16 @@ pub struct PathPoint {
 }
 
 impl PathPoint {
+    /// Where the plane touches the Earth, at this height above the ellipsoid.
+    pub(crate) fn start(height: Length) -> Self {
+        let zero = Length::new::<length::meter>(0.0);
+        Self {
+            north: zero,
+            east: zero,
+            height,
+        }
+    }
+
     /// The point seen from above: north and east, in metres.
     fn ground(&self) -> Vector2<f64> {
         Vector2::new(self.north.get::<length::meter>(), self.east.get::<length::meter>())

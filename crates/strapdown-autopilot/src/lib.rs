@@ -49,10 +49,12 @@ pub mod attitude;
 pub mod autopilot;
 pub mod fault;
 pub mod fixed_wing;
+pub mod manoeuvre;
 pub mod mission;
 pub mod mode;
 pub mod multirotor;
 pub mod path;
+pub mod route;
 pub mod state;
 #[cfg(test)]
 mod testing;
@@ -65,12 +67,14 @@ pub use fault::ControlFault;
 pub use fixed_wing::{
     CourseSpeedHeight, FixedWing, FixedWingActuators, FixedWingProperties, FixedWingResponse, LevelFlight,
 };
+pub use manoeuvre::{Instruction, Manoeuvre, Manoeuvres, Progress, Situation};
 pub use mission::{MOST_ITEMS, Mission, MissionError, MissionItem};
 pub use mode::{Mode, Refusal, Request};
 pub use multirotor::{Multirotor, MultirotorProperties, MultirotorResponse, TrajectoryPoint};
 pub use orientate;
 pub use path::{CourseLaw, FromPath, Leg, LegDistance, PathFollower, PathLaws, PathPoint, PathSetpoint, Turn};
 pub use regulate;
+pub use route::Stage;
 pub use state::FlightState;
 pub use strapdown;
 pub use vehicle::{Allocated, AttitudeThrust, TorqueThrust, Vehicle};

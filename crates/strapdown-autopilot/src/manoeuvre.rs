@@ -1,0 +1,136 @@
+//! What a vehicle can be told to fly, one manoeuvre at a time, and how it flies it.
+//!
+//! A [`Manoeuvre`] is the same for all vehicles, and says nothing of how it is done. A vehicle that implements
+//! [`Manoeuvres`] knows how: with every step it looks at its [`Situation`], gives the autopilot an [`Instruction`], and
+//! says how far it has got.
+
+use strapdown::uom::si::f64::{Length, Time, Velocity};
+
+use crate::{ControlFault, FlightState, Leg, PathPoint, PathSetpoint, Vehicle};
+
+/// One part of a flight, such as a climb or a line. Heights are above the ellipsoid, as those of every [`PathPoint`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Manoeuvre {
+    /// Stand on the ground, armed and ready to take off. The motors are idle or off, and the vehicle doesn't move.
+    ///
+    /// This isn't over when the vehicle says so, but when its navigation can be trusted.
+    Wait,
+    /// Leave the ground, and climb to a place above the start.
+    TakeOff {
+        /// The place.
+        to: PathPoint,
+    },
+    /// Fly straight from one place to another. The height changes evenly on the way.
+    ///
+    /// The vehicle can be anywhere when this begins, as after a [`Hold`](crate::Mode::Hold) or when it turns back in the
+    /// middle of a line.
+    Line {
+        /// Where the line starts.
+        from: PathPoint,
+        /// Where it ends.
+        to: PathPoint,
+    },
+    /// Stay at a place: hover there, or circle round it.
+    Loiter {
+        /// The place. For a vehicle that is told to hold, this is where it is at that moment, however fast it flies.
+        center: PathPoint,
+        /// The radius of the circle. With `None`, the vehicle takes one that suits it.
+        radius: Option<Length>,
+        /// For how long. `None` is until the vehicle is told something else.
+        duration: Option<Time>,
+    },
+    /// Climb to a place straight above. A vehicle that can't goes up in circles.
+    Climb {
+        /// The place.
+        to: PathPoint,
+    },
+    /// Land at a place on the ground, and stand still there.
+    ///
+    /// The height of the place is that of the start, so it is a guess for any other place, and is as good as the
+    /// alignment for the start itself. [`Situation::height_above_ground`] is better, if there is one.
+    Land {
+        /// The place.
+        place: PathPoint,
+    },
+    /// Come down level to the ground, wherever that is, without a position.
+    Descend,
+}
+
+/// What a vehicle tells the autopilot to do for a manoeuvre. `C` is its [command](Vehicle::Command), and `A` is what its
+/// [actuators](Vehicle::Actuators) are set to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Instruction<C, A> {
+    /// Follow this leg.
+    ///
+    /// Give the same leg and speed again for as long as the vehicle should stay on it. It is started once, when it
+    /// differs from the last one, or when a manoeuvre begins.
+    Follow {
+        /// The leg.
+        leg: Leg,
+        /// The speed: over the ground for a multirotor, and through the air for a fixed-wing.
+        speed: Velocity,
+    },
+    /// Hold this command.
+    Command(C),
+    /// Set the actuators to this, with no control at all: for motors that are off or idle on the ground.
+    Actuators(A),
+}
+
+/// How far a vehicle has got with its manoeuvre.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Progress {
+    /// It is under way, and stands on the ground: it hasn't lifted off yet, or has just touched down. So it can be
+    /// disarmed.
+    OnTheGround,
+    /// It is under way in the air.
+    InTheAir,
+    /// The manoeuvre is over, and the next one can begin. After a landing, the vehicle is disarmed.
+    Done,
+}
+
+/// All that a vehicle can go by when it flies a manoeuvre.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Situation {
+    /// Where the vehicle is and how it moves. This is from the step before, one IMU sample ago.
+    pub state: FlightState,
+    /// What the path asked for last, with the way that is left. `None` until the leg that was given last in this
+    /// manoeuvre has been worked out, and while the vehicle holds a command.
+    pub setpoint: Option<PathSetpoint>,
+    /// The height above the ground that the range finder shows. `None` without a reading from the last 0.3 s, or while
+    /// it doesn't look down.
+    pub height_above_ground: Option<Length>,
+    /// Where the vehicle stood when it was armed.
+    pub start: PathPoint,
+    /// For how long the manoeuvre has been going on. The time for which it was held isn't counted.
+    pub elapsed: Time,
+}
+
+/// How a class of vehicle flies each [`Manoeuvre`].
+///
+/// This is all that a commander needs to know of a vehicle beyond [`Vehicle`].
+pub trait Manoeuvres: Vehicle {
+    /// What the vehicle has to remember while it flies a manoeuvre, such as since when it has been touching the ground.
+    /// Use `()` for nothing.
+    ///
+    /// Every manoeuvre begins with a new one, also when it goes on after a hold.
+    type Memory: Default;
+
+    /// What to do now for `manoeuvre`, and how far the vehicle has got with it.
+    ///
+    /// This is called with every IMU sample, as long as there is a state for the present time.
+    fn fly(
+        &self,
+        manoeuvre: &Manoeuvre,
+        now: &Situation,
+        memory: &mut Self::Memory,
+    ) -> (Instruction<Self::Command, Self::Actuators>, Progress);
+
+    /// Says whether the vehicle can fly `manoeuvre`. Before it is armed, it is asked for each one of the mission and of
+    /// the way back. This happens with every step on the ground, so it should be quick.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ControlFault`] that says what it can't do, such as a line that is too steep or a circle that is too
+    /// tight.
+    fn check(&self, manoeuvre: &Manoeuvre) -> Result<(), ControlFault>;
+}

@@ -207,7 +207,7 @@ impl core::error::Error for MissionError {}
 #[cfg(test)]
 mod tests {
     use super::{MOST_ITEMS, Mission, MissionItem, TOO_CLOSE};
-    use crate::testing::{meters, seconds};
+    use crate::testing::{demo_mission, meters, seconds, waypoint};
     use std::string::ToString;
     use std::vec;
     use std::vec::Vec;
@@ -217,14 +217,6 @@ mod tests {
 
     fn take_off() -> MissionItem {
         MissionItem::TakeOff { height: meters(60.0) }
-    }
-
-    fn waypoint(north: f64, east: f64, height: f64) -> MissionItem {
-        MissionItem::Waypoint {
-            north: meters(north),
-            east: meters(east),
-            height: meters(height),
-        }
     }
 
     fn loiter(duration: f64, radius: f64) -> MissionItem {
@@ -246,8 +238,7 @@ mod tests {
     fn a_good_mission_keeps_its_items() {
         let far = waypoint(800.0, 300.0, 100.0);
         let missions = [
-            // That of the design's demo.
-            vec![take_off(), far, loiter(60.0, 120.0), RETURN, LAND],
+            demo_mission().to_vec(),
             // The shortest one.
             vec![take_off(), LAND],
             // It lands somewhere else.
