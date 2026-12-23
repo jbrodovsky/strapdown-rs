@@ -13,7 +13,7 @@ use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::{Matrix3, UnitQuaternion, Vector3};
 use strapdown::{
     Estimator, FixVelocity, Geodetic, GnssFix, ImuIncrement, Ins, InsConfig, InsNoise, MeasurementKind,
-    MeasurementReport, Micros, NavState15, SensorEvent, SensorSample, SensorSource, StartState, Vec3,
+    MeasurementReport, Micros, NavState15, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_cli::import::{self, ImportError, ImportSummary, Stamps, TableOptions};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
@@ -415,6 +415,21 @@ fn a_fix_has_what_the_row_says() {
     assert!((covariance[(0, 0)] - 0.25).abs() < 1e-12);
     let expected = Matrix3::from_diagonal(&Vector3::new(16.0, 16.0, 9.0));
     assert!((fixes[1].1.position_covariance - expected).amax() < 1e-12);
+}
+
+/// The heading is far less certain than the tilt, which gravity shows.
+#[test]
+fn a_start_states_its_uncertainty() {
+    let (_, runs) = import("uncertainty", &Table::still(2, 1_000_000), start_stamps(0.0));
+    let expected = StartSigmas {
+        position: 4.0,
+        velocity: 1.0,
+        tilt: 0.3,
+        heading: 1.0,
+        accel_bias: 0.1,
+        gyro_bias: 3.2e-3,
+    };
+    assert_eq!(runs[0].start.sigmas, expected);
 }
 
 /// At 10 Hz, rows 21 to 25 leave a hole of 0.5 s, and rows 21 to 70 one of 5 s. In the log, both

@@ -267,8 +267,7 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 [[package]]
 name = "estimate"
 version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "07b48d61acafc4510ebbb358351bdbcca69a14e0a686c9cab8a4e9b55ceb832e"
+source = "git+https://github.com/jbrodovsky/estimate?rev=5026a92c7429c8ea87fb25981c9380e22faa1053#5026a92c7429c8ea87fb25981c9380e22faa1053"
 dependencies = [
  "nalgebra",
  "rand_core",

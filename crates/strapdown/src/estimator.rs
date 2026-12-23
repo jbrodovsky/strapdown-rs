@@ -30,8 +30,8 @@ pub struct MeasurementReport {
     pub measured_at: Micros,
     /// What was measured.
     pub kind: MeasurementKind,
-    /// The normalised innovation squared, or `None` if the measurement never reached the filter or
-    /// the filter failed on it.
+    /// The normalised innovation squared, also of a measurement that was rejected. `None` if the
+    /// measurement never reached the filter or the filter failed on it.
     pub nis: Option<f64>,
     /// How many numbers the measurement has, which is the mean of the NIS in a consistent filter.
     pub degrees_of_freedom: u8,
