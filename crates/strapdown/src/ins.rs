@@ -529,7 +529,7 @@ mod tests {
     use estimate::gaussian::{Ekf, Gaussian, GaussianReport, Ukf};
     use estimate::manifold::Manifold;
     use estimate::model::{MeasurementModel, ProcessModel};
-    use nalgebra::{Const, Matrix2, Matrix3, RealField, Rotation3, SMatrix, UnitQuaternion, Vector2, Vector3};
+    use nalgebra::{Const, Matrix2, Matrix3, RealField, Rotation3, SMatrix, Vector2, Vector3};
     use uom::si::f64::{Angle, Length};
     use uom::si::{angle, length, velocity};
 
@@ -549,16 +549,6 @@ mod tests {
     /// The usual IMU interval: 10 ms.
     const STEP: Micros = Micros(10_000);
 
-    /// The rotation by these angles, in radians.
-    fn turn(roll: f64, pitch: f64, heading: f64) -> UnitQuaternion<f64> {
-        let angles = RollPitchHeading {
-            roll: Angle::new::<angle::radian>(roll),
-            pitch: Angle::new::<angle::radian>(pitch),
-            heading: Angle::new::<angle::radian>(heading),
-        };
-        *Rot::<Body, Ned>::from_roll_pitch_heading(angles).raw()
-    }
-
     /// A vehicle at rest at 45 degrees north, level and heading north-east.
     fn start() -> StartState {
         let place = Geodetic::new(
@@ -567,11 +557,15 @@ mod tests {
             Length::new::<length::meter>(100.0),
         )
         .unwrap();
+        let north_east = RollPitchHeading {
+            heading: Angle::new::<angle::radian>(0.8),
+            ..RollPitchHeading::default()
+        };
         StartState {
             time: Micros(0),
             position: place.to_ecef(),
             velocity: Vec3::zeros(),
-            attitude: Rot::from_raw(place.ned_to_ecef().raw() * turn(0.0, 0.0, 0.8)),
+            attitude: place.ned_to_ecef() * Rot::<Body, Ned>::from_roll_pitch_heading(north_east),
             sigmas: StartSigmas {
                 position: 2.0,
                 velocity: 0.2,

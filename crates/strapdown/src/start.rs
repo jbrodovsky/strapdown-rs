@@ -128,7 +128,7 @@ impl StartState {
 #[cfg(test)]
 mod tests {
     use estimate::manifold::Manifold;
-    use nalgebra::{Matrix3, SMatrix, UnitQuaternion, Vector1, Vector3};
+    use nalgebra::{Matrix3, SMatrix, Vector1, Vector3};
     use uom::si::f64::{Angle, Length};
     use uom::si::{angle, length, velocity};
 
@@ -153,22 +153,17 @@ mod tests {
         gyro_bias: 1e-3,
     };
 
-    /// The rotation by these angles, in radians.
-    fn turn(roll: f64, pitch: f64, heading: f64) -> UnitQuaternion<f64> {
-        let angles = RollPitchHeading {
-            roll: Angle::new::<angle::radian>(roll),
-            pitch: Angle::new::<angle::radian>(pitch),
-            heading: Angle::new::<angle::radian>(heading),
-        };
-        *Rot::<Body, Ned>::from_roll_pitch_heading(angles).raw()
-    }
-
     fn start_at(place: Geodetic) -> StartState {
+        let angles = RollPitchHeading {
+            roll: Angle::new::<angle::radian>(0.1),
+            pitch: Angle::new::<angle::radian>(-0.2),
+            heading: Angle::new::<angle::radian>(0.7),
+        };
         StartState {
             time: Micros(5),
             position: place.to_ecef(),
             velocity: Vec3::new::<velocity::meter_per_second>(1.0, 2.0, 3.0),
-            attitude: Rot::from_raw(place.ned_to_ecef().raw() * turn(0.1, -0.2, 0.7)),
+            attitude: place.ned_to_ecef() * Rot::<Body, Ned>::from_roll_pitch_heading(angles),
             sigmas: SIGMAS,
         }
     }
@@ -219,8 +214,13 @@ mod tests {
         let place = place(45.0, -75.0, 100.0);
         let start = start_at(place);
         let mean: NavState15<f64> = start.mean();
+        let heading_error = RollPitchHeading {
+            heading: Angle::new::<angle::radian>(SIGMAS.heading),
+            ..RollPitchHeading::default()
+        };
+        // A turn about the down axis, from north, east and down to north, east and down.
         let turned = place.ned_to_ecef().raw()
-            * turn(0.0, 0.0, SIGMAS.heading)
+            * Rot::<Body, Ned>::from_roll_pitch_heading(heading_error).raw()
             * place.ned_to_ecef().raw().inverse()
             * start.attitude.raw();
         let error = NavState15 {

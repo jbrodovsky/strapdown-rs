@@ -266,8 +266,6 @@ pub struct RollPitchHeading {
     pub heading: Angle,
 }
 
-/// Below this cosine of the pitch, [`Rot::roll_pitch_heading`] takes formulas that hold up near the vertical.
-const NEAR_VERTICAL: f64 = 1e-3;
 /// Up to this cosine of the pitch, the forward axis is vertical as far as rounding can tell.
 const VERTICAL: f64 = 1e-12;
 
@@ -369,26 +367,22 @@ impl<Local: NorthEastDown> Rot<Body, Local> {
     /// ```
     pub fn roll_pitch_heading(self) -> RollPitchHeading {
         let matrix = self.quaternion.to_rotation_matrix();
-        // The cosine of the pitch, without its sign.
-        let level = libm::hypot(matrix[(0, 0)], matrix[(1, 0)]);
-        let (roll, pitch, heading) = if level > NEAR_VERTICAL {
-            matrix.euler_angles()
+        // Without its sign, since the pitch is within 90 degrees.
+        let cos_pitch = libm::hypot(matrix[(0, 0)], matrix[(1, 0)]);
+        let pitch = libm::atan2(-matrix[(2, 0)], cos_pitch);
+        // A NaN fails this comparison, so it goes to the second branch and stays a NaN.
+        let (roll, heading) = if cos_pitch <= VERTICAL {
+            // `-matrix[(2, 0)]` is 1 straight up and -1 straight down.
+            (libm::atan2(-matrix[(2, 0)] * matrix[(0, 1)], matrix[(1, 1)]), 0.0)
         } else {
-            // nalgebra divides by the cosine of the pitch here, which leaves only rounding errors.
-            let pitch = libm::atan2(-matrix[(2, 0)], level);
-            if level > VERTICAL {
-                let roll = libm::atan2(matrix[(2, 1)], matrix[(2, 2)]);
-                let (sin, cos) = libm::sincos(roll);
-                let heading = libm::atan2(
-                    sin * matrix[(0, 2)] - cos * matrix[(0, 1)],
-                    cos * matrix[(1, 1)] - sin * matrix[(1, 2)],
-                );
-                (roll, pitch, heading)
-            } else {
-                // `-matrix[(2, 0)]` is 1 straight up and -1 straight down.
-                let roll = libm::atan2(-matrix[(2, 0)] * matrix[(0, 1)], matrix[(1, 1)]);
-                (roll, pitch, 0.0)
-            }
+            let roll = libm::atan2(matrix[(2, 1)], matrix[(2, 2)]);
+            let (sin_roll, cos_roll) = libm::sincos(roll);
+            // With the roll undone, the second column is (-sin heading, cos heading, 0).
+            let heading = libm::atan2(
+                sin_roll * matrix[(0, 2)] - cos_roll * matrix[(0, 1)],
+                cos_roll * matrix[(1, 1)] - sin_roll * matrix[(1, 2)],
+            );
+            (roll, heading)
         };
         RollPitchHeading {
             roll: Angle::new::<angle::radian>(roll),
@@ -662,6 +656,16 @@ mod tests {
             (degrees(90.0, 0.0, 0.0), [0.0, 1.0, 0.0], Vector3::new(0.0, 0.0, 1.0)),
         ] {
             assert!((pointed(angles, axis) - expected).amax() < 1e-15, "{angles:?}");
+        }
+    }
+
+    #[test]
+    fn an_attitude_with_a_nan_has_no_angles() {
+        let from_angles = Rot::<Body, Ned>::from_roll_pitch_heading(degrees(f64::NAN, 0.0, 0.0));
+        let raw = UnitQuaternion::new_unchecked(nalgebra::Quaternion::new(1.0, 0.0, f64::NAN, 0.0));
+        for attitude in [from_angles, Rot::from_raw(raw)] {
+            let found = attitude.roll_pitch_heading();
+            assert!(radians(found).iter().all(|angle| angle.is_nan()), "{found:?}");
         }
     }
 
