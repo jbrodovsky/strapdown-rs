@@ -22,6 +22,13 @@ pub enum Obstacle {
         /// What the vehicle says about it.
         fault: ControlFault,
     },
+    /// The mission leads across a fence.
+    CrossesFence {
+        /// The number of the item that does. It is 1 if the start is in a forbidden place.
+        item: usize,
+        /// The number of the fence.
+        fence: usize,
+    },
 }
 
 impl fmt::Display for Obstacle {
@@ -41,6 +48,7 @@ impl fmt::Display for Obstacle {
                     stage.item
                 )
             }
+            Self::CrossesFence { item, fence } => write!(f, "item {item} of the mission leads across fence {fence}"),
         }
     }
 }
@@ -72,12 +80,14 @@ impl fmt::Display for NotReady {
 
 impl core::error::Error for NotReady {}
 
-/// What `vehicle` starts from and what it flies, or all that keeps it from that. `return_height` is above the start.
+/// What `vehicle` starts from and what it flies, or all that keeps it from that. `return_height` is above the start, and
+/// `crossed_fence` is what the fences say to the mission.
 ///
 /// While the height of the start isn't known, the mission is checked as if that was on the ellipsoid.
 pub(crate) fn check(
     aligned: Result<StartState, NotAligned>,
     mission: Option<&Mission>,
+    crossed_fence: Option<Obstacle>,
     return_height: Length,
     vehicle: &impl Manoeuvres,
 ) -> Result<(StartState, Route), NotReady> {
@@ -88,7 +98,7 @@ pub(crate) fn check(
         let route = Route::new(mission, height, return_height);
         let cannot_fly = |(stage, fault)| Obstacle::CannotFly { stage, fault };
         route.check(vehicle).map_err(cannot_fly)?;
-        Ok(route)
+        crossed_fence.map_or(Ok(route), Err)
     });
     match (aligned, route) {
         (Ok(start), Ok(route)) => Ok((start, route)),

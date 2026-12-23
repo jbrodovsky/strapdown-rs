@@ -59,9 +59,17 @@ impl Doubts {
 
     /// Whether one of `quantities` has been doubted for [`LASTING_DOUBT`] by now.
     pub(crate) fn have_lasted(&self, quantities: &[NavQuantity], now: Micros) -> bool {
-        let has_lasted = |doubted: &Doubted| now.since(doubted.since).is_some_and(|time| time >= LASTING_DOUBT);
-        self.iter()
-            .any(|doubted| quantities.contains(&doubted.quantity) && has_lasted(doubted))
+        self.lasting(now).any(|doubted| quantities.contains(&doubted.quantity))
+    }
+
+    /// The first quantity that has been doubted for [`LASTING_DOUBT`] by now.
+    pub(crate) fn first_lasting(&self, now: Micros) -> Option<Doubted> {
+        self.lasting(now).next().copied()
+    }
+
+    fn lasting(&self, now: Micros) -> impl Iterator<Item = &Doubted> {
+        let has_lasted = move |doubted: &&Doubted| now.since(doubted.since).is_some_and(|time| time >= LASTING_DOUBT);
+        self.iter().filter(has_lasted)
     }
 
     /// Asks `health` what it doubts `now`. What was doubted before keeps its time.

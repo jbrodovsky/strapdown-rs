@@ -27,6 +27,9 @@
 //!
 //! Each "no" is a [`Refusal`] with the reason, and changes nothing.
 //!
+//! On the wrong side of a [fence](crate::Fences), a vehicle can't be asked to hold or to go on. When something goes
+//! wrong, the vehicle can change its mode by itself: [`failsafe`](crate::failsafe) has the table.
+//!
 //! The vehicle itself says when it can't break off what it does, with
 //! [`Progress::Committed`](crate::Progress::Committed). The last seconds before a touchdown are an example.
 
@@ -167,6 +170,8 @@ pub enum Refusal {
     Committed,
     /// It doesn't hold, so there is nothing to go on with.
     NothingHeld,
+    /// It is where a fence forbids it to be, so it can't stay there.
+    OutsideFence,
     /// It is doing that already, or it comes down and can do nothing else.
     Already(Mode),
     /// It can't be armed yet, for all these reasons.
@@ -184,6 +189,7 @@ impl fmt::Display for Refusal {
             Self::InTheAir => write!(f, "the vehicle is in the air"),
             Self::Committed => write!(f, "the vehicle can't break off what it does now"),
             Self::NothingHeld => write!(f, "the vehicle holds nothing that could go on"),
+            Self::OutsideFence => write!(f, "the vehicle is on the wrong side of a fence"),
             Self::Already(mode) => write!(f, "the vehicle is already {mode}"),
             Self::NotReady(reasons) => write!(f, "the vehicle isn't ready: {reasons}"),
             Self::Fault(fault) => write!(f, "the vehicle can't start: {fault}"),
@@ -236,7 +242,7 @@ mod tests {
             Err(Refusal::Committed) => "not now".to_string(),
             Err(Refusal::NothingHeld) => "nothing held".to_string(),
             Err(Refusal::Already(mode)) => std::format!("already {mode:?}"),
-            Err(Refusal::NotReady(_) | Refusal::Fault(_)) => "can't start".to_string(),
+            Err(Refusal::OutsideFence | Refusal::NotReady(_) | Refusal::Fault(_)) => "something else".to_string(),
         }
     }
 
@@ -299,6 +305,7 @@ mod tests {
             (Refusal::InTheAir, "the vehicle is in the air"),
             (Refusal::Committed, "the vehicle can't break off what it does now"),
             (Refusal::NothingHeld, "the vehicle holds nothing that could go on"),
+            (Refusal::OutsideFence, "the vehicle is on the wrong side of a fence"),
             (Refusal::Already(Mode::TakeOff), "the vehicle is already taking off"),
             (Refusal::Already(Mode::Mission), "the vehicle is already on its mission"),
             (Refusal::Already(Mode::Hold), "the vehicle is already holding"),

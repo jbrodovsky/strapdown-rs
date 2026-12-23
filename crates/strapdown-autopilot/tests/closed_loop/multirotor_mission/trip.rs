@@ -14,9 +14,10 @@ use strapdown::{
 use strapdown_autopilot::orientate::vehicle::path::LineOfSight;
 use strapdown_autopilot::regulate::geometric::AttitudeController;
 use strapdown_autopilot::{
-    Allocated, Armed, AttitudeThrust, Commander, CommanderConfig, CommanderStatus, ControlFault, Disarmed, FlightState,
-    Instruction, Manoeuvre, Manoeuvres, Mission, MissionItem, Mode, MultirotorCommand, MultirotorMemory,
-    MultirotorPilot, PathFollower, Progress, Request, Situation, TorqueThrust, Vehicle, x500,
+    Allocated, Armed, AttitudeThrust, Commander, CommanderConfig, CommanderStatus, ControlFault, Disarmed, Failsafe,
+    Fences, FlightState, Instruction, Manoeuvre, Manoeuvres, Mission, MissionItem, Mode, MultirotorCommand,
+    MultirotorMemory, MultirotorPilot, PathFollower, Progress, Request, Situation, TorqueThrust, Vehicle, lost_limits,
+    x500,
 };
 use strapdown_physics::{
     AirRelative, Airframe, BodyState, ContactPoint, Earth, Environment, FlightDynamics, Ground, Loads, MassProperties,
@@ -27,8 +28,8 @@ use crate::flight::{SAMPLE, SAMPLES_PER_SECOND, assert_healthy};
 use crate::multirotor::{geometric, line_of_sight, x500 as control};
 use crate::own_estimators::solution_of;
 use crate::sensing::{
-    InsWith, State, ekf, ins_config, ins_from, magnetic_field, meters, moderate_gusts, origin, plane, seconds,
-    sensor_errors, start_sigmas,
+    InsWith, State, ekf, ins_config, ins_from, magnetic_field, meters, moderate_gusts, off_by_sigmas, origin, plane,
+    seconds, sensor_errors, start_sigmas,
 };
 
 type Motors = [AngularVelocity; 4];
@@ -207,12 +208,19 @@ pub(crate) struct Moment {
     /// How far it leans, in degrees.
     pub(crate) tilt: f64,
     pub(crate) touches: bool,
+    pub(crate) failsafe: Option<Failsafe>,
+    /// See [`off_by_sigmas`]. Zero while it is disarmed.
+    pub(crate) off_by_sigmas: f64,
 }
 
 impl Moment {
     pub(crate) fn is_landing(&self) -> bool {
         self.armed
             .is_some_and(|doing| matches!(doing.manoeuvre, Manoeuvre::Land { .. }))
+    }
+
+    pub(crate) fn is_in(&self, mode: Mode) -> bool {
+        self.armed.is_some_and(|doing| doing.mode == mode)
     }
 }
 
@@ -290,6 +298,7 @@ pub(crate) struct Trip {
     pub(crate) range_finder: RangeFinder,
     range_finder_has_stopped: bool,
     pub(crate) gnss_fails: bool,
+    pub(crate) imu_fails: bool,
     pub(crate) moments: Vec<Moment>,
     /// The first contact with the ground in a landing.
     first_touch: Option<Touch>,
@@ -384,6 +393,7 @@ fn commander(truth: Option<Rc<Cell<NavSolution>>>, descends: bool) -> X500Comman
         actuators_off: off(),
         samples_per_command: 5,
         health_limits: HealthLimits::default(),
+        lost_limits: lost_limits(),
         return_height: meters(80.0),
     };
     Commander::new(
@@ -427,6 +437,7 @@ impl Trip {
             range_finder: RangeFinder::Good,
             range_finder_has_stopped: false,
             gnss_fails: false,
+            imu_fails: false,
             moments: Vec::new(),
             first_touch: None,
         }
@@ -448,7 +459,7 @@ impl Trip {
     }
 
     /// Arms the vehicle as soon as it is ready. That may take a minute at most.
-    fn arm(mut self) -> Self {
+    pub(crate) fn arm(mut self) -> Self {
         let ready =
             |status: &CommanderStatus| matches!(status, CommanderStatus::Disarmed(Disarmed { ready: Ok(()), .. }));
         loop {
@@ -488,6 +499,7 @@ impl Trip {
     fn sensed(&mut self, mut event: SensorEvent) -> Option<SensorEvent> {
         match &mut event.sample {
             SensorSample::Gnss(_) if self.gnss_fails => return None,
+            SensorSample::Imu(_) if self.imu_fails => return None,
             SensorSample::Range(range) => match self.range_finder {
                 RangeFinder::Good => {}
                 RangeFinder::None => return None,
@@ -510,16 +522,19 @@ impl Trip {
     /// Keeps what is true now. No part of the autopilot may ever fail.
     fn note(&mut self, status: &CommanderStatus) {
         let (place, _, tilt) = seen_from_the_start(self.world.state());
-        let (armed, known_height) = match status {
+        let (armed, known_height, failsafe) = match status {
             CommanderStatus::Armed(Armed {
                 stage,
                 state,
                 refused_leg,
                 autopilot,
+                failsafe,
                 ..
             }) => {
                 assert_eq!(*refused_leg, None);
-                assert_healthy(autopilot);
+                if !self.imu_fails {
+                    assert_healthy(autopilot);
+                }
                 let doing = Doing {
                     mode: stage.mode,
                     item: stage.item,
@@ -528,10 +543,13 @@ impl Trip {
                 (
                     Some(doing),
                     state.map_or(0.0, |state| -state.position.si().z - STANDING),
+                    *failsafe,
                 )
             }
-            CommanderStatus::Disarmed(_) => (None, 0.0),
+            CommanderStatus::Disarmed(_) => (None, 0.0, None),
         };
+        let estimator = self.commander.estimator();
+        let off_by_sigmas = estimator.map(|estimator| off_by_sigmas(&estimator.solution(), self.world.state()));
         let moment = Moment {
             time: self.world.time(),
             armed,
@@ -539,10 +557,12 @@ impl Trip {
             known_height,
             tilt,
             touches: self.world.is_on_ground(),
+            failsafe,
+            off_by_sigmas: off_by_sigmas.unwrap_or(0.0),
         };
         // Also asked for while it doesn't land, because it touches the ground when it takes off.
         let touchdown = self.world.take_touchdown();
-        if moment.is_landing() && self.first_touch.is_none() {
+        if (moment.is_landing() || moment.is_in(Mode::Descend)) && self.first_touch.is_none() {
             self.first_touch = touchdown.map(|touchdown| {
                 let (place, velocity, tilt) = seen_from_the_start(&touchdown.state);
                 Touch {
@@ -554,6 +574,12 @@ impl Trip {
             });
         }
         self.moments.push(moment);
+    }
+
+    /// Puts up fences. The vehicle must be disarmed.
+    pub(crate) fn with_fences(mut self, fences: &Fences) -> Self {
+        self.commander.set_fences(*fences).unwrap();
+        self
     }
 
     /// The last moment. There has to be one.
@@ -601,6 +627,8 @@ impl Trip {
                 known_height: 0.0,
                 tilt,
                 touches: self.world.is_on_ground(),
+                failsafe: None,
+                off_by_sigmas: 0.0,
             });
             self.move_on(speeds);
         }

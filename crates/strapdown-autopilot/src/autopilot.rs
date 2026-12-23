@@ -299,6 +299,8 @@ pub struct Autopilot<E, L, A, V: Vehicle> {
     samples_since_command: u32,
     /// When the newest good airspeed sample was measured, and what it read.
     airspeed_reading: Option<(Micros, Pressure)>,
+    /// Whether the airspeed sensor isn't believed any more.
+    ignores_airspeed: bool,
     task: Task<V::Command>,
     /// For the present leg.
     setpoint: Option<PathSetpoint>,
@@ -357,6 +359,7 @@ where
             without_imu_data: Micros(0),
             samples_since_command: 0,
             airspeed_reading: None,
+            ignores_airspeed: false,
             task: Task::FollowLeg,
             setpoint: None,
             wanted: None,
@@ -419,6 +422,14 @@ where
         self.wanted = None;
         self.task = Task::LeaveActuators;
         self.actuators = actuators;
+    }
+
+    /// Doesn't use the airspeed sensor any more, for the rest of the flight. A vehicle that needs its airspeed then does
+    /// without, as after a sensor that has gone silent.
+    ///
+    /// Do this for a sensor that still gives readings, but wrong ones.
+    pub const fn ignore_airspeed(&mut self) {
+        self.ignores_airspeed = true;
     }
 
     fn stop_following(&mut self) {
@@ -602,7 +613,7 @@ where
 
     /// What the airspeed sensor read last, if that isn't too old.
     fn dynamic_pressure(&self, now: Micros) -> Option<Pressure> {
-        let (measured_at, reading) = self.airspeed_reading?;
+        let (measured_at, reading) = self.airspeed_reading.filter(|_| !self.ignores_airspeed)?;
         let age = now.since(measured_at)?;
         (age <= OLDEST_AIRSPEED).then_some(reading)
     }

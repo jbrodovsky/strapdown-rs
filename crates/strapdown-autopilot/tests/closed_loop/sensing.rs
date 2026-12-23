@@ -11,11 +11,12 @@ use strapdown::uom::si::{
 };
 use strapdown::{
     AccelBiasWalk, BaroBiasWalk, Geodetic, GyroBiasWalk, Ins, InsConfig, InsFilter, InsNoise, LatitudeLongitude,
-    MagBiasWalk, MagneticField, Micros, NavState, Ned, Rot, SensorEvent, SensorSample, StartBiases, StartSigmas,
-    StartState, TangentPlane, Vec3,
+    MagBiasWalk, MagneticField, Micros, NavSolution, NavState, Ned, Rot, SensorEvent, SensorSample, StartBiases,
+    StartSigmas, StartState, TangentPlane, Vec3,
 };
 use strapdown_physics::{
-    Airframe, BaroErrors, GnssErrors, GustConditions, Gusts, ImuErrors, MagErrors, SensorErrors, Simulator, Wind,
+    Airframe, BaroErrors, BodyState, GnssErrors, GustConditions, Gusts, ImuErrors, MagErrors, SensorErrors, Simulator,
+    Wind,
 };
 
 /// The filter's extra states: the bias of the barometer, and that of the magnetometer along each axis.
@@ -208,4 +209,11 @@ pub(crate) fn add_field(event: &mut SensorEvent, begin: Micros, forward: f64, ri
         let added = Vec3::forward_right_down::<magnetic_flux_density::microtesla>(forward, right, 0.0);
         sample.field = sample.field + added;
     }
+}
+
+/// How far beside its true place an estimator thinks it is, over the uncertainty that it states (RMS).
+pub(crate) fn off_by_sigmas(solution: &NavSolution, truth: &BodyState) -> f64 {
+    let error = plane().to_local(&solution.position) - plane().to_local(&truth.position);
+    let [north, east, _] = solution.position_covariance.standard_deviations::<length::meter>();
+    error.get::<length::meter>().xy().norm() / north.hypot(east)
 }

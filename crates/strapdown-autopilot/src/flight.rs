@@ -10,12 +10,14 @@ use strapdown::{
     StartState, TangentPlane,
 };
 
+use crate::failsafe::{self, Problems, Reaction};
+use crate::height_watch::HeightWatch;
 use crate::mode::Activity;
 use crate::route::Route;
 use crate::{
-    AttitudeLaw, Autopilot, AutopilotConfig, CommanderConfig, ControlFault, CourseLaw, Doubts, Failure, FlightState,
-    FromPath, Instruction, Leg, Manoeuvre, Manoeuvres, Mode, Output, PathFollower, PathPoint, Progress, Situation,
-    Stage, Status,
+    AttitudeLaw, Autopilot, AutopilotConfig, CommanderConfig, ControlFault, CourseLaw, Doubts, Failsafe, Failure,
+    Fences, FlightState, FromPath, Instruction, Leg, Manoeuvre, Manoeuvres, Mode, Output, PathFollower, PathPoint,
+    Progress, Situation, Stage, Status,
 };
 
 /// How old a reading of the range finder may be. A vehicle that lands at 1 m/s comes 0.3 m closer to the ground in this
@@ -30,6 +32,9 @@ pub struct Armed {
     /// While the vehicle holds: what it was doing before, and does again after a
     /// [`Request::Continue`](crate::Request::Continue).
     pub held: Option<Stage>,
+    /// Why the vehicle does something else than it was asked to do. This stays until the problem is over, or until the
+    /// vehicle does what it is asked next.
+    pub failsafe: Option<Failsafe>,
     /// Whether the vehicle says that it stands on the ground. Then it can be disarmed.
     pub is_on_the_ground: bool,
     /// Whether the vehicle says that it can't break off what it does now. Then it refuses every request.
@@ -40,9 +45,8 @@ pub struct Armed {
     pub doubts: Doubts,
     /// The vehicle asked for a leg that can't be followed, for this reason.
     ///
-    /// **It flies on along the old line, past its end,** or goes on with the last command if it had one. That lasts
-    /// until someone acts, for instance with a [`Request`](crate::Request), or until the vehicle asks for something
-    /// else.
+    /// **It flies on along the old line, past its end,** or goes on with the last command if it had one. If
+    /// that lasts, it [comes down](Failsafe::CannotFollow).
     pub refused_leg: Option<Failure>,
     /// How the autopilot is getting on.
     pub autopilot: Status,
@@ -55,6 +59,8 @@ pub(crate) enum End {
     Landed,
     /// It hasn't taken off, because of these doubts.
     GaveUp(Doubts),
+    /// A part has failed for so long that the actuators have to go off.
+    Failed(Failure),
 }
 
 /// The parts of an autopilot that each flight begins with.
@@ -70,6 +76,18 @@ struct Held<M> {
     stage: Stage,
     elapsed: Micros,
     memory: M,
+}
+
+/// What is wrong, and what the vehicle does about it.
+struct Watch {
+    /// With the wide limits. It isn't told of measurements: what counts is how uncertain the navigation is.
+    health: NavHealth,
+    lost: Doubts,
+    height: HeightWatch,
+    loses_height: bool,
+    /// Whether a fence forbids the place where the vehicle was in the last step.
+    is_outside: bool,
+    failsafe: Option<Failsafe>,
 }
 
 /// An armed vehicle.
@@ -88,6 +106,10 @@ pub(crate) struct Flight<E, L, A, V: Manoeuvres> {
     refused_leg: Option<Failure>,
     /// While the vehicle holds: what it goes on with.
     held: Option<Held<V::Memory>>,
+    /// While the vehicle comes down because its navigation is lost, and until it is high enough again: what it goes on
+    /// with.
+    interrupted: Option<Held<V::Memory>>,
+    watch: Watch,
     /// What the vehicle said last.
     progress: Progress,
     /// Where the vehicle was armed.
@@ -109,10 +131,11 @@ impl<E, L, A, V: Manoeuvres> Flight<E, L, A, V> {
         &self.stage
     }
 
+    /// While nobody knows where the vehicle is, what it said last is old. It may have left the ground.
     pub(crate) const fn activity(&self) -> Activity {
         match self.progress {
-            Progress::OnTheGround => Activity::OnTheGround,
-            Progress::Committed => Activity::Committed,
+            Progress::OnTheGround if self.autopilot_status.state.is_none() => Activity::OnTheGround,
+            Progress::OnTheGround | Progress::Committed => Activity::Committed,
             Progress::InTheAir | Progress::Done => Activity::InTheAir(self.stage.mode),
         }
     }
@@ -140,6 +163,14 @@ where
     ) -> Result<Self, ControlFault> {
         let origin = Geodetic::from_ecef(&start.position)?;
         let health = NavHealth::new(config.health_limits, &estimator.solution())?;
+        let watch = Watch {
+            health: NavHealth::new(config.lost_limits, &estimator.solution())?,
+            lost: Doubts::default(),
+            height: HeightWatch::default(),
+            loses_height: false,
+            is_outside: false,
+            failsafe: None,
+        };
         let mut doubts = Doubts::default();
         doubts.update(&health, start.time);
         let plane = TangentPlane::new(origin);
@@ -166,6 +197,8 @@ where
             leg: None,
             refused_leg: None,
             held: None,
+            interrupted: None,
+            watch,
             progress: Progress::OnTheGround,
             start: start_place,
             start_heading: start_attitude.roll_pitch_heading().heading,
@@ -180,21 +213,36 @@ where
         self.autopilot.estimator()
     }
 
-    /// Stays where the vehicle is, until it goes on with what it does now.
-    pub(crate) fn hold(&mut self, now: Micros) {
-        self.held = Some(Held {
+    /// Whether the vehicle was on the wrong side of a fence in the last step.
+    pub(crate) const fn is_outside_fence(&self) -> bool {
+        self.watch.is_outside
+    }
+
+    /// What the vehicle does now, to go on with it later.
+    fn interrupt(&mut self, now: Micros) -> Held<V::Memory> {
+        Held {
             stage: self.stage,
             elapsed: self.elapsed(now),
             memory: mem::take(&mut self.memory),
-        });
+        }
+    }
+
+    /// Stays where the vehicle is, until it goes on with what it does now.
+    pub(crate) fn hold(&mut self, now: Micros) {
+        self.watch.failsafe = None;
+        self.held = Some(self.interrupt(now));
         self.begin(Route::hold(self.stage.item, self.place), now);
     }
 
     /// Goes on with what is held. A landing begins anew, because the vehicle has to line up again.
     pub(crate) fn go_on(&mut self, now: Micros) {
-        let Some(Held { stage, elapsed, memory }) = self.held.take() else {
-            return;
-        };
+        if let Some(held) = self.held.take() {
+            self.resume(held, now);
+        }
+    }
+
+    fn resume(&mut self, held: Held<V::Memory>, now: Micros) {
+        let Held { stage, elapsed, memory } = held;
         self.begin(stage, now);
         if stage.mode != Mode::Land {
             self.begun = now.since(elapsed).unwrap_or(now);
@@ -204,14 +252,89 @@ where
 
     /// Flies back to the start from where the vehicle is.
     pub(crate) fn turn_back(&mut self, now: Micros) {
-        self.held = None;
+        self.forget();
         self.begin(self.route.turn_back(self.stage.item, self.place), now);
     }
 
     /// Lands where the vehicle is.
     pub(crate) fn land(&mut self, now: Micros) {
-        self.held = None;
+        self.forget();
         self.begin(self.route.land(self.stage.item, self.place), now);
+    }
+
+    /// There is nothing to go on with any more.
+    fn forget(&mut self) {
+        self.watch.failsafe = None;
+        self.held = None;
+        self.interrupted = None;
+    }
+
+    /// Comes down level. What the vehicle does now can go on later.
+    fn descend(&mut self, now: Micros) {
+        if self.interrupted.is_none() {
+            self.interrupted = Some(self.interrupt(now));
+        }
+        self.begin(Route::descend(self.stage.item), now);
+    }
+
+    /// After a descent, climbs back to the height of what was interrupted.
+    fn climb_back(&mut self, now: Micros) {
+        self.watch.failsafe = None;
+        let climb = self
+            .interrupted
+            .as_ref()
+            .map(|held| self.route.climb_back(&held.stage, self.place));
+        match climb {
+            Some(Some(climb)) => self.begin(climb, now),
+            _ => self.go_on_with_interrupted(now),
+        }
+    }
+
+    fn go_on_with_interrupted(&mut self, now: Micros) {
+        if let Some(held) = self.interrupted.take() {
+            self.resume(held, now);
+        }
+    }
+
+    /// Whether the vehicle comes down because its navigation was lost, but could go on now.
+    fn has_found_back(&self) -> bool {
+        let Some(interrupted) = &self.interrupted else {
+            return false;
+        };
+        self.activity() == Activity::InTheAir(Mode::Descend)
+            && matches!(self.watch.failsafe, Some(Failsafe::NavigationLost(_)))
+            && self.watch.lost.iter().next().is_none()
+            && !self.doubts.concern(interrupted.stage.mode.needs())
+    }
+
+    fn problems(&self, now: Micros, fences: &Fences) -> Problems {
+        let path = self.refused_leg.or(self.autopilot_status.path);
+        Problems {
+            part: failsafe::lasting_failure(&self.autopilot_status, now),
+            navigation: self.watch.lost.first_lasting(now),
+            path: path.filter(|failure| failsafe::has_lasted(failure, now)),
+            loses_height: self.watch.loses_height,
+            fence: fences.forbidding(self.place.into()),
+        }
+    }
+
+    /// Does what the table of [`failsafe`] says. This returns the end of the flight, if that is it.
+    fn react(&mut self, now: Micros, fences: &Fences) -> Option<End> {
+        let problems = self.problems(now, fences);
+        self.watch.is_outside = problems.fence.is_some();
+        let Some((failsafe, reaction)) = problems.reaction(self.activity()) else {
+            if self.has_found_back() {
+                self.climb_back(now);
+            }
+            return None;
+        };
+        match reaction {
+            Reaction::SwitchOff => return problems.part.map(End::Failed),
+            Reaction::Descend => self.descend(now),
+            Reaction::Return => self.turn_back(now),
+        }
+        self.watch.failsafe = Some(failsafe);
+        None
     }
 
     fn begin(&mut self, stage: Stage, now: Micros) {
@@ -230,11 +353,15 @@ where
     /// says whether the flight is over.
     ///
     /// If a manoeuvre is over, the next one begins, but the vehicle is asked for its instruction only in the next step.
-    pub(crate) fn decide(&mut self, now: Micros) -> Option<End> {
+    pub(crate) fn decide(&mut self, now: Micros, fences: &Fences) -> Option<End> {
         let needs = self.stage.mode.needs();
         let has_not_left = self.stage.mode == Mode::TakeOff && self.progress == Progress::OnTheGround;
         if has_not_left && self.doubts.have_lasted(needs, now) {
             return Some(End::GaveUp(self.doubts));
+        }
+
+        if let Some(end) = self.react(now, fences) {
+            return Some(end);
         }
 
         let state = self.state?;
@@ -246,7 +373,9 @@ where
             (progress, progress == Progress::Done)
         };
         self.progress = progress;
-        if is_over {
+        if is_over && self.interrupted.is_some() && self.stage.mode != Mode::Descend {
+            self.go_on_with_interrupted(now);
+        } else if is_over {
             let Some(next) = self.route.next(&self.stage) else {
                 return Some(End::Landed);
             };
@@ -311,20 +440,44 @@ where
             health.add_report(&measurement);
             report(measurement);
         });
-        health.add_solution(&autopilot.estimator().solution());
+        let solution = autopilot.estimator().solution();
+        health.add_solution(&solution);
         self.doubts.update(&self.health, now);
+        self.watch.health.add_solution(&solution);
+        self.watch.lost.update(&self.watch.health, now);
         self.note_range(now, events);
         self.place = state.as_ref().map_or(self.place, PathPoint::of);
         self.state = state;
         self.autopilot_status = status;
+        self.watch_height(now);
         (actuators, self.armed())
+    }
+
+    /// If the vehicle loses height, its airspeed sensor may be to blame, so that isn't believed any more. If it still
+    /// loses height then, there is nothing left to try.
+    fn watch_height(&mut self, now: Micros) {
+        let follows_leg = self.leg.is_some() && self.refused_leg.is_none();
+        let setpoint = self.autopilot_status.setpoint.filter(|_| follows_leg);
+        let below = setpoint
+            .zip(self.state)
+            .map(|(leg, state)| leg.closest.height - state.height);
+        if !self.watch.height.sees_a_loss(now, below) {
+            return;
+        }
+        if self.state.is_some_and(|state| state.dynamic_pressure.is_some()) {
+            self.autopilot.ignore_airspeed();
+            self.watch.height = HeightWatch::default();
+        } else {
+            self.watch.loses_height = true;
+        }
     }
 
     fn armed(&self) -> Armed {
         Armed {
             stage: self.stage,
             held: self.held.as_ref().map(|held| held.stage),
-            is_on_the_ground: self.progress == Progress::OnTheGround,
+            failsafe: self.watch.failsafe,
+            is_on_the_ground: self.activity() == Activity::OnTheGround,
             is_committed: self.progress == Progress::Committed,
             state: self.state,
             doubts: self.doubts,

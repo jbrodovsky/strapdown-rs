@@ -64,9 +64,10 @@ cargo test --release -p strapdown-autopilot --test closed_loop every_combination
 A part of your own takes between 10 and 60 lines, and the documentation has
 [an example of each](crates/strapdown-autopilot/README.md#parts-of-your-own).
 
-Around it, a `Commander` takes a vehicle through a whole mission, from aligning and arming on the ground to
-disarming there. A simulated x500 and a simulated Aerosonde each take off, fly to a waypoint, loiter there, return and
-land like that. There are no failsafes yet.
+Around it, a `Commander` takes a vehicle through a whole mission, from aligning and arming on the ground to disarming
+there. A simulated x500 and a simulated Aerosonde each take off, fly to a waypoint, loiter there, return and land like
+that. Without GNSS they fly on for half a minute and more, and come down level once their position is too uncertain.
+They turn back at a geofence.
 
 [`strapdown-msgs`](crates/strapdown-msgs/) has the messages between the microcontroller that flies and a Linux computer
 that plans: missions and requests one way, answers, status and solution the other. It is `no_std`, too.
