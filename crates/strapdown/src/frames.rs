@@ -453,18 +453,22 @@ const VERTICAL: f64 = 1e-12;
 ///
 /// ```
 /// use strapdown::uom::si::length;
-/// use strapdown::{Ecef, Ned, Rot, Vec3};
+/// use strapdown::{Ecef, Ned, Position, Rot, Vec3};
 ///
-/// let right = Rot::<Ned, Ecef>::identity() * Vec3::<Ned, _>::north_east_down::<length::meter>(1.0, 0.0, 0.0);
+/// fn one_metre_north(to_ecef: Rot<Ned, Ecef>) -> Vec3<Ecef, Position> {
+///     to_ecef * Vec3::north_east_down::<length::meter>(1.0, 0.0, 0.0)
+/// }
 /// ```
 ///
 /// and this does not:
 ///
 /// ```compile_fail,E0277
 /// use strapdown::uom::si::length;
-/// use strapdown::{Ecef, Ned, Rot, Vec3};
+/// use strapdown::{Ecef, Ned, Position, Rot, Vec3};
 ///
-/// let wrong = Rot::<Ned, Ecef>::identity() * Vec3::forward_right_down::<length::meter>(1.0, 0.0, 0.0);
+/// fn one_metre_ahead(to_ecef: Rot<Ned, Ecef>) -> Vec3<Ecef, Position> {
+///     to_ecef * Vec3::forward_right_down::<length::meter>(1.0, 0.0, 0.0)
+/// }
 /// ```
 pub struct Rot<Source: Frame, Target: Frame> {
     quaternion: UnitQuaternion<f64>,

@@ -3,6 +3,7 @@
 // Says that the helpers are test code too, so that Clippy lets them unwrap.
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -1921,6 +1922,31 @@ fn no_offset_changes_nothing() {
         fs::read(folder.with_extension("mcap")).unwrap()
     };
     assert!(log("offset_default", SensorLoggerOptions::default()) == log("offset_zero", offset(0.0)));
+}
+
+/// So two logs of one recording can be told apart. Without an offset there is no such record.
+#[test]
+fn the_log_notes_the_fix_offset() {
+    let noted = |name: &str, seconds| {
+        let folder = write_folder(name, &android());
+        import_folder_with(&folder, offset(seconds)).unwrap();
+        let bytes = fs::read(folder.with_extension("mcap")).unwrap();
+        mcap::read::LinearReader::new(&bytes)
+            .unwrap()
+            .filter_map(|record| match record.unwrap() {
+                mcap::records::Record::Metadata(record) if record.name == "import" => Some(record.metadata),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(noted("offset_noted_none", 0.0), []);
+    for (name, seconds, microseconds) in [
+        ("offset_noted_early", -0.65, "-650000"),
+        ("offset_noted_late", 0.25, "250000"),
+    ] {
+        let expected = BTreeMap::from([("fix_offset_us".to_owned(), microseconds.to_owned())]);
+        assert_eq!(noted(name, seconds), [expected]);
+    }
 }
 
 #[test]

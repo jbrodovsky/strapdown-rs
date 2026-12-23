@@ -32,7 +32,8 @@
 //!   rows, the import is refused: one stamp that is too far ahead can cost most of a recording. So no
 //!   row may be out of order in a file of fewer than 100.
 //! - **Fix offset:** some receivers stamp their fixes late. An offset of at most 10 s either way, 0
-//!   by default, is added to the stamp of each fix before any of these rules.
+//!   by default, is added to the stamp of each fix before any of these rules. The log notes one that
+//!   isn't 0.
 
 mod csv_file;
 mod error;
@@ -313,6 +314,8 @@ struct Recording {
     fixes: Vec<Timed<GnssFix>>,
     /// How many fixes have no position.
     fixes_without_position: usize,
+    /// What was added to the time of each fix, in microseconds.
+    fix_offset: i64,
 }
 
 /// Why fixes could not start a run.
@@ -334,6 +337,9 @@ struct RunStart {
 /// Divides `recording` into runs and writes them. The fields of the summary that are not about runs
 /// are left for the caller.
 fn write_runs(recording: &Recording, out: &mut LogWriter) -> Result<ImportSummary, ImportError> {
+    if recording.fix_offset != 0 {
+        out.note_fix_offset(recording.fix_offset)?;
+    }
     let mut summary = ImportSummary::default();
     let mut refused = Refused::default();
     for pieces in recording.imu.split(ImuPiece::ends_the_run) {

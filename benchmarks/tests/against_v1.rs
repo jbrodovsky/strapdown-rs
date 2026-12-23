@@ -11,6 +11,11 @@ fn v2_and_v1_agree_better_as_the_sample_rate_rises() {
     // 25, 50, 100, 200, 400 and 1,000 Hz.
     let intervals = [40_000, 20_000, 10_000, 5_000, 2_500, 1_000].map(Micros);
     let differences = intervals.map(|interval| largest_difference(interval, DURATION));
+    // 0.544 m at 25 Hz when this was written. The band leaves room for another platform's rounding.
+    assert!(
+        (0.4..0.7).contains(&differences[0]),
+        "differences in metres at {intervals:?}: {differences:?}"
+    );
     // The value at 1 kHz, the last, is set by the gravity models and is left out of this check.
     assert!(
         differences[..differences.len() - 1]

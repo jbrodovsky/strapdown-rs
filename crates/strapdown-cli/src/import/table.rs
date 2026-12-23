@@ -208,6 +208,7 @@ pub fn table(csv: &Path, options: TableOptions, out: &mut LogWriter) -> Result<I
         fix_path: csv.to_owned(),
         fixes: in_order(fixes),
         fixes_without_position,
+        fix_offset,
     };
     Ok(ImportSummary {
         skipped_samples,
