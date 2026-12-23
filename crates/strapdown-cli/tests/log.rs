@@ -8,12 +8,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use strapdown::nalgebra::{Matrix2, Matrix3, Quaternion, UnitQuaternion};
-use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
-use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Velocity};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, velocity};
 use strapdown::{
-    Body, Covariance, FixVelocity, Geodetic, GnssFix, ImuIncrement, LatitudeLongitude, MeasurementKind,
-    MeasurementReport, Micros, NavSolution, Ned, Outcome, Quantity, RollPitchHeading, Rot, SensorEvent, SensorSample,
-    SensorSource, StartSigmas, StartState, Vec3,
+    AirspeedSample, BaroSample, Body, Covariance, FixVelocity, Geodetic, GnssFix, ImuIncrement, LatitudeLongitude,
+    MagSample, MeasurementKind, MeasurementReport, Micros, NavSolution, Ned, Outcome, Quantity, RangeSample,
+    RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_cli::log::{LogError, LogItem, LogReader, LogWriter};
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
@@ -78,6 +78,8 @@ fn start(time: u64) -> StartState {
             heading: Angle::new::<angle::radian>(0.05),
             accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
             gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
+            baro_bias: Length::default(),
+            mag_bias: MagneticFluxDensity::default(),
         },
     }
 }
@@ -161,6 +163,38 @@ fn ground_velocity_report(name: &str, time: u64) -> LogItem {
     }
 }
 
+/// A barometer sample, with its numbers in pascals.
+fn baro(pressure: f64, sigma: f64) -> SensorSample {
+    SensorSample::Baro(BaroSample {
+        pressure: Pressure::new::<pressure::pascal>(pressure),
+        sigma: Pressure::new::<pressure::pascal>(sigma),
+    })
+}
+
+/// A magnetometer sample, with its numbers in teslas.
+fn mag([x, y, z]: [f64; 3], sigma: f64) -> SensorSample {
+    SensorSample::Mag(MagSample {
+        field: Vec3::forward_right_down::<magnetic_flux_density::tesla>(x, y, z),
+        sigma: MagneticFluxDensity::new::<magnetic_flux_density::tesla>(sigma),
+    })
+}
+
+/// An airspeed sample, with its numbers in pascals.
+fn airspeed(dynamic_pressure: f64, sigma: f64) -> SensorSample {
+    SensorSample::Airspeed(AirspeedSample {
+        dynamic_pressure: Pressure::new::<pressure::pascal>(dynamic_pressure),
+        sigma: Pressure::new::<pressure::pascal>(sigma),
+    })
+}
+
+/// A range sample, with its numbers in metres.
+fn range(distance: f64, sigma: f64) -> SensorSample {
+    SensorSample::Range(RangeSample {
+        distance: Length::new::<length::meter>(distance),
+        sigma: Length::new::<length::meter>(sigma),
+    })
+}
+
 /// An item of every kind, with every choice that an item holds.
 fn every_kind() -> Vec<LogItem> {
     vec![
@@ -188,6 +222,10 @@ fn every_kind() -> Vec<LogItem> {
                 covariance: Covariance::from_si(Matrix3::new(0.9, 0.1, 0.2, 0.3, 0.8, 0.4, 0.5, 0.6, 0.7)),
             },
         ),
+        event(52_000, baro(101_325.0 / 3.0, 0.1 + 0.2)),
+        event(54_000, mag([2.1e-5, -0.0, 4.4e-5 / 3.0], 5e-324)),
+        event(56_000, airspeed(-1.0 / 3.0, f64::MIN_POSITIVE)),
+        event(58_000, range(f64::MAX, 0.02)),
         solution("ekf", 60_000),
         solution("with/a/slash", 60_000),
         report(
@@ -814,6 +852,10 @@ fn messages_carry_their_channels_and_times_in_nanoseconds() {
             imu(10_000),
             event(20_000, SensorSample::ImuGap { until: Micros(30_000) }),
             gnss(30_000, FixVelocity::None),
+            event(40_000, baro(1.0, 1.0)),
+            event(40_000, mag([1.0; 3], 1.0)),
+            event(40_000, airspeed(1.0, 1.0)),
+            event(40_000, range(1.0, 1.0)),
             solution("ekf", 60_000),
             report("ekf", 70_000, None, MeasurementKind::GnssPosition, Outcome::Unused),
         ],
@@ -832,11 +874,35 @@ fn messages_carry_their_channels_and_times_in_nanoseconds() {
         ("/imu", 10_007_000, 10_000_000),
         ("/imu_gap", 20_007_000, 20_000_000),
         ("/gnss", 30_007_000, 30_000_000),
+        ("/baro", 40_007_000, 40_000_000),
+        ("/mag", 40_007_000, 40_000_000),
+        ("/airspeed", 40_007_000, 40_000_000),
+        ("/range", 40_007_000, 40_000_000),
         ("/solution/ekf", 60_000_000, 60_000_000),
         ("/report/ekf", 70_000_000, 70_000_000),
     ]
     .map(|(topic, logged, published)| (topic.to_owned(), logged, published));
     assert_eq!(headers, expected);
+}
+
+/// A log without a kind of sensor doesn't mention it, so a new kind changes no byte of the logs that lack it.
+#[test]
+fn a_channel_is_in_the_file_only_if_it_has_a_message() {
+    let path = scratch("channels");
+    write_log(
+        &path,
+        &[LogItem::Start(start(0)), imu(10_000), event(20_000, range(1.0, 1.0))],
+    );
+    let bytes = fs::read(&path).unwrap();
+    let summary = mcap::Summary::read(&bytes).unwrap().unwrap();
+    let mut topics: Vec<_> = summary
+        .channels
+        .values()
+        .map(|channel| channel.topic.as_str())
+        .collect();
+    topics.sort_unstable();
+    assert_eq!(topics, ["/imu", "/range", "/start"]);
+    assert!(summary.schemas.is_empty());
 }
 
 /// Writes a file as another program might: the given format record, then one message per channel.
@@ -972,6 +1038,8 @@ fn format_1_starts_and_events() -> Vec<(LogItem, &'static str, &'static str)> {
             heading: Angle::new::<angle::radian>(11.5),
             accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(12.5),
             gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(13.5),
+            baro_bias: Length::default(),
+            mag_bias: MagneticFluxDensity::default(),
         },
     };
     let sample = |measured_at, available_at, sample| {
@@ -1033,6 +1101,26 @@ fn format_1_starts_and_events() -> Vec<(LogItem, &'static str, &'static str)> {
             "/gnss",
             r#"{"measured_at_us":26,"available_at_us":27,"position_ecef_m":[28.5,29.5,30.5],"position_covariance_ned_m2":[[31.0,32.0,33.0],[34.0,35.0,36.0],[37.0,38.0,39.0]],"velocity":{"kind":"full","velocity_ecef_m_s":[46.5,47.5,48.5],"covariance_ned_m2_s2":[[49.0,50.0,51.0],[52.0,53.0,54.0],[55.0,56.0,57.0]]}}"#,
         ),
+        (
+            sample(105, 106, baro(107.5, 108.5)),
+            "/baro",
+            r#"{"measured_at_us":105,"available_at_us":106,"pressure_pa":107.5,"sigma_pa":108.5}"#,
+        ),
+        (
+            sample(109, 110, mag([111.5, 112.5, 113.5], 114.5)),
+            "/mag",
+            r#"{"measured_at_us":109,"available_at_us":110,"field_body_t":[111.5,112.5,113.5],"sigma_t":114.5}"#,
+        ),
+        (
+            sample(115, 116, airspeed(117.5, 118.5)),
+            "/airspeed",
+            r#"{"measured_at_us":115,"available_at_us":116,"dynamic_pressure_pa":117.5,"sigma_pa":118.5}"#,
+        ),
+        (
+            sample(119, 120, range(121.5, 122.5)),
+            "/range",
+            r#"{"measured_at_us":119,"available_at_us":120,"distance_m":121.5,"sigma_m":122.5}"#,
+        ),
     ]
 }
 
@@ -1087,6 +1175,16 @@ fn format_1_results() -> Vec<(LogItem, &'static str, &'static str)> {
             report(104, velocity, None, 2, Outcome::Unused),
             "/report/ukf",
             r#"{"measured_at_us":104,"kind":"gnss_velocity","nis":null,"degrees_of_freedom":2,"outcome":"unused"}"#,
+        ),
+        (
+            report(106, MeasurementKind::BaroHeight, Some(107.5), 1, Outcome::Accepted),
+            "/report/ukf",
+            r#"{"measured_at_us":106,"kind":"baro_height","nis":107.5,"degrees_of_freedom":1,"outcome":"accepted"}"#,
+        ),
+        (
+            report(108, MeasurementKind::MagHeading, None, 1, Outcome::Unused),
+            "/report/ukf",
+            r#"{"measured_at_us":108,"kind":"mag_heading","nis":null,"degrees_of_freedom":1,"outcome":"unused"}"#,
         ),
     ]
 }

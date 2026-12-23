@@ -158,7 +158,7 @@ Densities and covariances carry a unit but aren't checked where they are made. C
 | `gravity_gradient` | `Matrix3<f64>` | `pub(crate)`; only the filter's Jacobian uses it | | 2 |
 | `Geodetic::{latitude, longitude, height}` | `f64` | `Angle`, `Angle`, `Length` | **private** | 3 |
 | `Geodetic::from_degrees` | 3 × `f64` | goes; `Geodetic::new(Angle, Angle, Length) -> Result` | | 3 |
-| `InsNoise::{accel, gyro, accel_bias, gyro_bias}` | `f64` | `AccelNoise`, `GyroNoise`, `AccelBiasWalk`, `GyroBiasWalk` | public, checked by `Ins::new` | 5 |
+| `InsNoise::{accel, gyro, accel_bias, gyro_bias, baro_bias, mag_bias}` | `f64` | `AccelNoise`, `GyroNoise`, `AccelBiasWalk`, `GyroBiasWalk`, `BaroBiasWalk`, `MagBiasWalk` | public, checked by `Ins::new` | 5 |
 | `Coast::{acceleration, rotation}`, its input | `f64` | `AccelNoise`, `GyroNoise`; input `Micros` | public, checked by `Ins::new` | 5 |
 | `InsConfig::gnss_lever_arm` | `Vec3<Body>` | `Vec3<Body, Position>` | public, checked by `Ins::new` | 2 |
 | `GnssFix::{position, position_covariance}` | `Vec3<Ecef>`, `Matrix3<f64>` | `Vec3<Ecef, Position>`, `Covariance<Ned, Position>` | public, checked by `Ins::handle` | 2, 6 |
@@ -169,7 +169,7 @@ Densities and covariances carry a unit but aren't checked where they are made. C
 | `NavState::{position, velocity}` | `Vec3<Ecef>` | with `Position`, `LinearVelocity` | public | 2 |
 | `NavState::{accel_bias, gyro_bias}` | `Vector3<T>` | getters and `with_biases`, with `Vec3<Body, LinearAcceleration>`, `Vec3<Body, AngularRate>` | **private** | 6 |
 | `StartState::{position, velocity}` | `Vec3<Ecef>` | with `Position`, `LinearVelocity` | public | 2 |
-| `StartSigmas::{position, velocity, tilt, heading, accel_bias, gyro_bias}` | `f64` | `Length`, `Velocity`, `Angle`, `Angle`, `Acceleration`, `AngularVelocity` | public, checked by `StartState::covariance` | 6 |
+| `StartSigmas::{position, velocity, tilt, heading, accel_bias, gyro_bias, baro_bias, mag_bias}` | `f64` | `Length`, `Velocity`, `Angle`, `Angle`, `Acceleration`, `AngularVelocity`, `Length`, `MagneticFluxDensity` | public, checked by `StartState::covariance` | 6 |
 | `NavSolution::{position, velocity, accel_bias, gyro_bias}` | `Vec3<_>` | with their quantity | public | 2 |
 | `NavSolution::*_covariance` | `Matrix3<f64>` | `Covariance<Ned, Position>`, `<Ned, LinearVelocity>`, `<Ned, RotationVector>` | public | 6 |
 
@@ -201,14 +201,15 @@ Densities and covariances carry a unit but aren't checked where they are made. C
 | `--fix-offset <SECONDS>` | `f64` | `--fix-offset-s <SECONDS>` | 8 |
 | `EstimatorConfig::{accel_noise, gyro_noise, accel_bias_walk, gyro_bias_walk}` | `f64` | `f64`, renamed: see Task 8 | 8 |
 
+Stage 2 added the biases of the barometer and of the magnetometer to `InsNoise` and `StartSigmas`. They take the place of `InsNoise::extra` and of the `extra` argument of `StartState::covariance`, which the tasks below still have.
+
 ### Stays bare, and why
 
 | Item | Reason |
 |---|---|
 | `MeasurementReport::nis`, `GateConfig::{probability, inflation}`, `gnss_scale`, `ImuErrors::with_vibration(factor)`, `Vec3 * f64` | Ratios. They have no unit to mix up. |
-| `Ins::covariance`, the result and the `extra` argument of `StartState::covariance` | Rows of five quantities in one matrix, which is what `estimate` takes. The docs give the order and SI units. |
+| `Ins::covariance`, the result of `StartState::covariance` | Rows of up to seven quantities in one matrix, which is what `estimate` takes. The docs give the order and SI units. |
 | `MeasurementModel::Z` (`Vector3<T>`, `Vector2<T>`) | `estimate` asks for a type that it can calculate with. |
-| `NavState::extra`, `InsNoise::extra` | Only the caller knows what they are. |
 | `EstimatorConfig` and `Output` | Their fields are the keys of the config file. The unit is in the name, and `EstimatorConfig` turns into types in one function. |
 | `Micros(u64)`, `as_seconds`, `from_seconds` | The name says the unit. |
 | `Rot::{from_raw, raw}` | A unit quaternion has no unit. The frames are in the type. |

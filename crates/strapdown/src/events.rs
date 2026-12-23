@@ -3,7 +3,9 @@
 //! Every source of sensor data, whether a recording, a simulator or real hardware, produces
 //! [`SensorEvent`]s. Nothing after it needs to know which one it was.
 
-use crate::{GnssFix, ImuIncrement, Micros};
+use uom::si::f64::{Length, MagneticFluxDensity, Pressure};
+
+use crate::{Body, GnssFix, ImuIncrement, MagneticField, Micros, Vec3};
 
 /// One sensor report and its times.
 ///
@@ -51,6 +53,73 @@ pub enum SensorSample {
     },
     /// A GNSS fix.
     Gnss(GnssFix),
+    /// What a barometer read.
+    Baro(BaroSample),
+    /// What a magnetometer read.
+    Mag(MagSample),
+    /// What an airspeed sensor read.
+    Airspeed(AirspeedSample),
+    /// What a downward range finder read.
+    Range(RangeSample),
+}
+
+/// The pressure that a barometer read.
+///
+/// `sigma` in this and the other samples is that of the noise alone, which is independent from one sample to the
+/// next. **It leaves out a bias, also one that drifts**: averaging doesn't make that smaller, so a filter has to
+/// estimate it or allow for it. An [`Ins`](crate::Ins) estimates those of a barometer and a magnetometer, as
+/// [extra states](crate::NavState#extra-states).
+///
+/// # Examples
+///
+/// ```
+/// use strapdown::uom::si::f64::Pressure;
+/// use strapdown::uom::si::{length, pressure};
+/// use strapdown::{BaroSample, pressure_height};
+///
+/// let sample = BaroSample {
+///     pressure: Pressure::new::<pressure::hectopascal>(1001.29),
+///     sigma: Pressure::new::<pressure::pascal>(1.5),
+/// };
+/// let height = pressure_height(sample.pressure)?;
+/// assert_eq!(height.get::<length::meter>().round(), 100.0);
+/// # Ok::<(), strapdown::NavError>(())
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BaroSample {
+    /// The static pressure of the air.
+    pub pressure: Pressure,
+    /// The standard deviation of the noise.
+    pub sigma: Pressure,
+}
+
+/// The magnetic field that a magnetometer read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MagSample {
+    /// The field along the body axes.
+    pub field: Vec3<Body, MagneticField>,
+    /// The standard deviation of the noise on each axis, [without a bias](BaroSample).
+    pub sigma: MagneticFluxDensity,
+}
+
+/// The dynamic pressure that an airspeed sensor read: half the density of the air times the square of the
+/// airspeed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AirspeedSample {
+    /// The dynamic pressure. Noise can make it negative at a low airspeed.
+    pub dynamic_pressure: Pressure,
+    /// The standard deviation of the noise, [without a bias](BaroSample).
+    pub sigma: Pressure,
+}
+
+/// The distance to the ground that a range finder read.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RangeSample {
+    /// The distance along the body's down axis. If the vehicle is tilted, that is more than its height. Noise can
+    /// make it negative near the ground.
+    pub distance: Length,
+    /// The standard deviation of the noise, [without a bias](BaroSample).
+    pub sigma: Length,
 }
 
 /// Something that produces sensor events, such as a recording or a simulator.

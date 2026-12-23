@@ -32,8 +32,8 @@ Four crates. [`strapdown`](crates/strapdown/), [`strapdown-physics`](crates/stra
 - the noise of inertial sensors in the units of a datasheet (`AccelNoise`, `GyroNoise`,
   `AccelBiasWalk`, `GyroBiasWalk`);
 - the navigation state and its Earth-frame mechanization (`NavState`, `mechanize`);
-- an inertial navigation system (`Ins`) that takes IMU and GNSS events and runs any Gaussian filter
-  from `estimate`, such as an EKF or a UKF;
+- an inertial navigation system (`Ins`) that takes the events of an IMU, a GNSS receiver, a barometer and
+  a magnetometer and runs any Gaussian filter from `estimate`, such as an EKF or a UKF;
 - the error type (`NavError`).
 
 [`strapdown-physics`](crates/strapdown-physics/) makes motion that is known exactly, with the IMU

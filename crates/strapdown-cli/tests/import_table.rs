@@ -11,12 +11,14 @@ use std::process::{Command, Output};
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::{Matrix3, UnitQuaternion, Vector3};
-use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Frequency, Length, Time, Velocity};
+use strapdown::uom::si::f64::{
+    Acceleration, Angle, AngularVelocity, Frequency, Length, MagneticFluxDensity, Time, Velocity,
+};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, frequency, length, time, velocity};
 use strapdown::{
-    AccelBiasWalk, AccelNoise, Body, Estimator, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, ImuIncrement,
-    Ins, InsConfig, InsNoise, LatitudeLongitude, MeasurementKind, MeasurementReport, Micros, NavState15, Ned,
-    RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+    AccelBiasWalk, AccelNoise, BaroBiasWalk, Body, Estimator, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise,
+    ImuIncrement, Ins, InsConfig, InsNoise, LatitudeLongitude, MagBiasWalk, MeasurementKind, MeasurementReport, Micros,
+    NavState15, Ned, RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_cli::import::{self, ImportError, ImportSummary, Stamps, TableOptions};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
@@ -241,9 +243,10 @@ fn replay(run: &Run, mut report: impl FnMut(&MeasurementReport, &EkfIns)) -> Ekf
         gyro: GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(1e-3),
         accel_bias: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(1e-3),
         gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-5),
-        extra: [],
+        baro_bias: BaroBiasWalk::from_si(0.0),
+        mag_bias: MagBiasWalk::from_si(0.0),
     };
-    let filter: Ekf<NavState15<f64>> = Ekf::new(start.mean(), Dense::new(start.covariance([]).unwrap()).unwrap())
+    let filter: Ekf<NavState15<f64>> = Ekf::new(start.mean(), Dense::new(start.covariance().unwrap()).unwrap())
         .unwrap()
         .with_covariance_reset(true);
     let mut ins = Ins::new(filter, start.time, InsConfig::new(noise)).unwrap();
@@ -446,6 +449,8 @@ fn a_start_states_its_uncertainty() {
         heading: Angle::new::<angle::radian>(1.0),
         accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.1),
         gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(3.2e-3),
+        baro_bias: Length::default(),
+        mag_bias: MagneticFluxDensity::default(),
     };
     assert_eq!(runs[0].start.sigmas, expected);
 }

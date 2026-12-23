@@ -11,6 +11,11 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
 - `SimulatedSensors`, which adds IMU noise, biases and saturation (`ImuErrors`, with the BMI088's
   datasheet values) and GNSS fixes with noise and a lever arm (`GnssErrors`), and produces sensor
   events from a seed, with the true state behind each;
+- `SensorSuite`, the sensors of a vehicle that a simulator flies: the same IMU and receiver, whose
+  fixes can come late here, and a barometer, a magnetometer, an airspeed sensor and a downward range
+  finder. Each of those four has noise, a bias that drifts, a limit and a delay (`BaroErrors`,
+  `MagErrors`, `AirspeedErrors`, `RangeErrors`). Every sensor has its own random numbers, so adding
+  one leaves what the others report unchanged.
 - `FlightDynamics`, a rigid body with six degrees of freedom that moves by the forces and torques of an
   `Airframe`. Its true state is a `BodyState`, and it returns the increments of a perfect IMU;
 - `Multirotor`, an airframe with four rotors that lag, push and drag, with the numbers of PX4's x500. Any
@@ -22,9 +27,9 @@ NASA has compared six flight simulators on the same simple flights. In ten of th
 `FlightDynamics` stays within 1.4 mm of the simulator that it agrees with best. [NASA.md](NASA.md) has the results,
 also against the other five.
 
-Fixes are available as soon as they are measured: there is no latency yet. The crate's tests check
-the mechanization against the exact motion, and the filter's stated uncertainty against its real
-error over 100 simulated runs.
+`SimulatedSensors` has no delays: a fix is available as soon as it is measured. The crate's tests
+check the mechanization against the exact motion, and the filter's stated uncertainty against its
+real error over 100 simulated runs.
 
 ```rust
 use strapdown::uom::si::f64::{Angle, Length};
