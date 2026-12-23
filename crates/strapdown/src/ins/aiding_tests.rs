@@ -11,8 +11,8 @@ use uom::si::f64::{Angle, Length, MagneticFluxDensity, Pressure};
 use uom::si::{angle, length, magnetic_flux_density, pressure};
 
 use super::tests::{
-    Unreliable, both, config, config_with_extra, ekf, ekf_with_extra, event, gap, gnss, handle_all, imu, moving, start,
-    summary, try_handle,
+    Unreliable, both, config, ekf, ekf_with_baro_bias, event, gap, gnss, handle_all, imu, moving, start, summary,
+    try_handle,
 };
 use super::{Ins, InsConfig};
 use crate::{
@@ -40,25 +40,20 @@ fn earth_field() -> Vec3<Ned, MagneticField> {
 }
 
 /// The settings of an INS that can fuse everything.
-fn aided_config() -> InsConfig<4> {
+fn aided_config() -> InsConfig {
     InsConfig {
         magnetic_field: Some(earth_field()),
-        gnss_lever_arm: config().gnss_lever_arm,
-        ..config_with_extra([0.1, 0.0, 0.0, 0.0])
+        ..config()
     }
 }
 
-/// How far the magnetometer may be off on each axis, as a standard deviation in teslas.
-const MAG_BIAS: f64 = 0.4e-6;
-
-/// An EKF with the states of both sensors. The barometer may be off by 0.5 m.
+/// An EKF with the states of both sensors.
 fn aided_ekf() -> AidedEkf {
-    let covariance = start().covariance([0.5, MAG_BIAS, MAG_BIAS, MAG_BIAS]).unwrap();
-    Ekf::new(start().mean(), Dense::new(covariance).unwrap()).unwrap()
+    Ekf::new(start().mean(), Dense::new(start().covariance().unwrap()).unwrap()).unwrap()
 }
 
 /// An INS that can fuse everything.
-fn aided_with(config: InsConfig<4>) -> AidedIns {
+fn aided_with(config: InsConfig) -> AidedIns {
     Ins::new(aided_ekf(), start().time, config).unwrap()
 }
 
@@ -145,7 +140,7 @@ fn a_magnetometer_needs_the_field_of_the_earth() {
 
 #[test]
 fn a_barometer_needs_no_magnetometer() {
-    let mut ins = Ins::new(ekf_with_extra(), start().time, config_with_extra([0.1])).unwrap();
+    let mut ins = Ins::new(ekf_with_baro_bias(), start().time, config()).unwrap();
     let reports = handle_all(&mut ins, &[imu(10_000), baro(10_000, 0.2), mag(10_000, 0.0)]);
     let expected = [(10_000, HEIGHT, Outcome::Accepted), (10_000, HEADING, Outcome::Unused)];
     assert_eq!(summary(&reports), expected);
@@ -492,7 +487,10 @@ fn a_turn_is_shared_between_the_vehicle_and_the_magnetometer() {
     let magnetometer = -earth.si().xy().perp(&bias.si().xy()) / (horizontal * horizontal);
 
     let vehicle = start().sigmas.heading.get::<angle::radian>().powi(2);
-    let (own, noise) = ((MAG_BIAS / horizontal).powi(2), (0.5e-6 / horizontal).powi(2));
+    let (own, noise) = (
+        (start().sigmas.mag_bias.value / horizontal).powi(2),
+        (0.5e-6 / horizontal).powi(2),
+    );
     let gain = 1.0_f64.to_radians() / (vehicle + own + noise);
     // In 10 ms, the noise of the gyroscope adds a hundred-thousandth to the variances of the vehicle. The update
     // moves the attitude by a few thousandths, so that the axes of the bias aren't quite those from before.
@@ -503,26 +501,12 @@ fn a_turn_is_shared_between_the_vehicle_and_the_magnetometer() {
 /// Without states for the magnetometer's bias, a filter would take a wrong field for a turn and be sure of it.
 #[test]
 fn a_field_for_a_filter_without_the_magnetometers_bias_is_refused() {
-    fn with_field<const E: usize>(config: InsConfig<E>) -> InsConfig<E> {
-        InsConfig {
-            magnetic_field: Some(earth_field()),
-            ..config
-        }
-    }
     let refusal = Some(NavError::Invalid {
         what: "magnetic field for a filter without a magnetometer's bias",
     });
     let time = start().time;
-    assert_eq!(Ins::new(ekf(), time, with_field(config())).err(), refusal);
-    let with_baro = with_field(config_with_extra([0.1]));
-    assert_eq!(Ins::new(ekf_with_extra(), time, with_baro).err(), refusal);
-    // These would hold the bias along forward and right only.
-    let without_down: Ekf<NavState<f64, 3, 18>> = {
-        let covariance = start().covariance([0.5, MAG_BIAS, MAG_BIAS]).unwrap();
-        Ekf::new(start().mean(), Dense::new(covariance).unwrap()).unwrap()
-    };
-    let config = with_field(config_with_extra([0.1, 0.0, 0.0]));
-    assert_eq!(Ins::new(without_down, time, config).err(), refusal);
+    assert_eq!(Ins::new(ekf(), time, aided_config()).err(), refusal);
+    assert_eq!(Ins::new(ekf_with_baro_bias(), time, aided_config()).err(), refusal);
     assert_eq!(Ins::new(aided_ekf(), time, aided_config()).err(), None);
 }
 

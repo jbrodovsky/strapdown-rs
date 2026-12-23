@@ -33,7 +33,8 @@ pub use gates::GateConfig;
 /// use strapdown::uom::si::f64::MagneticFluxDensity;
 /// use strapdown::uom::si::{acceleration, angular_velocity, length, magnetic_flux_density};
 /// use strapdown::{
-///     AccelBiasWalk, AccelNoise, GyroBiasWalk, GyroNoise, InsConfig, InsNoise, Micros, Vec3,
+///     AccelBiasWalk, AccelNoise, BaroBiasWalk, GyroBiasWalk, GyroNoise, InsConfig, InsNoise, MagBiasWalk, Micros,
+///     Vec3,
 /// };
 ///
 /// let noise = InsNoise {
@@ -41,7 +42,8 @@ pub use gates::GateConfig;
 ///     gyro: GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(1e-3),
 ///     accel_bias: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(1e-3),
 ///     gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-5),
-///     extra: [],
+///     baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(6.0),
+///     mag_bias: MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.0),
 /// };
 /// let config = InsConfig {
 ///     gnss_lever_arm: Vec3::forward_right_down::<length::meter>(0.3, 0.0, -0.2),
@@ -52,9 +54,9 @@ pub use gates::GateConfig;
 /// assert_eq!(config.unmodeled_magnetic_field, allowance);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct InsConfig<const E: usize> {
-    /// The noise of the inertial sensors and of the extra states.
-    pub noise: InsNoise<E>,
+pub struct InsConfig {
+    /// The noise of the inertial sensors and the random walks of all biases.
+    pub noise: InsNoise,
     /// The motion to allow for while there are no IMU data.
     pub coast: Coast,
     /// From the point the state describes to the GNSS antenna, along the axes of the IMU data: forward, right
@@ -81,7 +83,7 @@ pub struct InsConfig<const E: usize> {
     /// An error in its direction turns the heading by as much, and the filter doesn't know of it. The bias of the
     /// magnetometer is another matter: the filter needs the four [extra states](NavState#extra-states) that hold it
     /// and that of a barometer. How large it may be is no setting here, but the
-    /// [deviation of those states at the start](crate::StartState::covariance) and their [walk](InsNoise::extra).
+    /// [deviation of those states at the start](crate::StartSigmas::mag_bias) and their [walk](InsNoise::mag_bias).
     pub magnetic_field: Option<Vec3<Ned, MagneticField>>,
     /// How far a magnetometer is off on each axis for reasons other than its noise and its bias, as a standard
     /// deviation. As a variance, it is added to that of each sample's `sigma`.
@@ -101,10 +103,10 @@ pub struct InsConfig<const E: usize> {
     pub unmodeled_magnetic_field: MagneticFluxDensity,
 }
 
-impl<const E: usize> InsConfig<E> {
+impl InsConfig {
     /// The settings for sensors with `noise`: the default [`Coast`], no lever arm, a filter interval
     /// of 10 ms, the default gate, no magnetic field, and 5 uT that it doesn't model.
-    pub fn new(noise: InsNoise<E>) -> Self {
+    pub fn new(noise: InsNoise) -> Self {
         Self {
             noise,
             coast: Coast::default(),
@@ -124,12 +126,13 @@ impl<const E: usize> InsConfig<E> {
             (noise.gyro.si(), "gyroscope noise"),
             (noise.accel_bias.si(), "accelerometer bias walk"),
             (noise.gyro_bias.si(), "gyroscope bias walk"),
+            (noise.baro_bias.si(), "barometer bias walk"),
+            (noise.mag_bias.si(), "magnetometer bias walk"),
             (coast.acceleration.si(), "coasting acceleration"),
             (coast.rotation.si(), "coasting rotation"),
             (self.unmodeled_magnetic_field.value, "unmodeled magnetic field"),
         ];
-        let extra = noise.extra.iter().map(|density| (*density, "extra state noise"));
-        for (density, what) in densities.into_iter().chain(extra) {
+        for (density, what) in densities {
             check_zero_or_more(density, what)?;
         }
         if !is_finite(self.gnss_lever_arm.si()) {
@@ -137,12 +140,6 @@ impl<const E: usize> InsConfig<E> {
         }
         if self.magnetic_field.is_some_and(|field| !is_finite(field.si())) {
             return Err(NavError::NonFinite { what: "magnetic field" });
-        }
-        // The second to fourth extra states are the bias of the magnetometer.
-        if self.magnetic_field.is_some() && E < 4 {
-            return Err(NavError::Invalid {
-                what: "magnetic field for a filter without a magnetometer's bias",
-            });
         }
         if self.filter_interval == Micros(0) {
             return Err(NavError::Invalid {
@@ -170,7 +167,7 @@ impl<const E: usize> InsConfig<E> {
 ///   ahead by mistake cannot keep good ones out. It is reported as
 ///   [`Outcome::Unused`](crate::Outcome::Unused), and so is a fix from before the current time.
 /// - **Barometer and magnetometer:** a sample is fused, waits or is too late as a fix is, and up to four of each
-///   sensor wait. A barometer needs a filter with one [extra state](NavState#extra-states), for its bias. A
+///   sensor wait. A barometer needs a filter with an [extra state](NavState#extra-states) for its bias. A
 ///   magnetometer needs three more, for its bias along each axis, and the Earth's field in
 ///   [`magnetic_field`](InsConfig::magnetic_field). Without them, every sample is reported as unused, and its
 ///   numbers aren't looked at. The magnetometer corrects the heading, but [not the
@@ -222,12 +219,12 @@ impl<const E: usize> InsConfig<E> {
 /// ```
 /// use strapdown::estimate::covariance::Dense;
 /// use strapdown::estimate::gaussian::Ekf;
-/// use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
-/// use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
+/// use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
+/// use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, velocity};
 /// use strapdown::{
-///     AccelBiasWalk, AccelNoise, Body, Estimator, Geodetic, GyroBiasWalk, GyroNoise, ImuIncrement, Ins,
-///     InsConfig, InsNoise, LatitudeLongitude, Micros, NavState15, Ned, Rot, SensorEvent, SensorSample,
-///     StartSigmas, StartState, Vec3,
+///     AccelBiasWalk, AccelNoise, BaroBiasWalk, Body, Estimator, Geodetic, GyroBiasWalk, GyroNoise, ImuIncrement,
+///     Ins, InsConfig, InsNoise, LatitudeLongitude, MagBiasWalk, Micros, NavState15, Ned, Rot, SensorEvent,
+///     SensorSample, StartSigmas, StartState, Vec3,
 /// };
 ///
 /// let place = Geodetic::new(
@@ -250,6 +247,9 @@ impl<const E: usize> InsConfig<E> {
 ///         heading: Angle::new::<angle::degree>(3.0),
 ///         accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
 ///         gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
+///         // A filter with 15 states ignores these two, and their walks below.
+///         baro_bias: Length::new::<length::meter>(100.0),
+///         mag_bias: MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(1.0),
 ///     },
 /// };
 /// let noise = InsNoise {
@@ -257,13 +257,14 @@ impl<const E: usize> InsConfig<E> {
 ///     gyro: GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(1e-3),
 ///     accel_bias: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(1e-3),
 ///     gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-5),
-///     extra: [],
+///     baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(6.0),
+///     mag_bias: MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.0),
 /// };
 ///
 /// // For an unscented filter, write `Ukf` here.
 /// // The covariance reset matters after a gap in the IMU data.
 /// let filter: Ekf<NavState15<f64>> =
-///     Ekf::new(start.mean(), Dense::new(start.covariance([])?)?)?.with_covariance_reset(true);
+///     Ekf::new(start.mean(), Dense::new(start.covariance()?)?)?.with_covariance_reset(true);
 /// let mut ins = Ins::new(filter, start.time, InsConfig::new(noise))?;
 ///
 /// let sample = SensorEvent {
@@ -296,7 +297,7 @@ impl<const E: usize> InsConfig<E> {
 #[derive(Clone, Debug)]
 pub struct Ins<F, T, const E: usize, const N: usize> {
     filter: F,
-    config: InsConfig<E>,
+    config: InsConfig,
     gates: Option<Gates<T>>,
     /// The time of the filter's state.
     filter_time: Micros,
@@ -323,8 +324,13 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     /// [states](NavState#extra-states) for the bias of the magnetometer, if the filter interval is zero, if the gate's
     /// probability is not between 0 and 1 or rounds to one of them in `T`, and if its inflation is below 1 or not
     /// finite. Both say which one it is.
-    pub fn new(filter: F, start: Micros, config: InsConfig<E>) -> Result<Self, NavError> {
+    pub fn new(filter: F, start: Micros, config: InsConfig) -> Result<Self, NavError> {
         config.check()?;
+        if config.magnetic_field.is_some() && E < 4 {
+            return Err(NavError::Invalid {
+                what: "magnetic field for a filter without a magnetometer's bias",
+            });
+        }
         Ok(Self {
             filter,
             gates: config.gate.as_ref().map(Gates::new).transpose()?,
@@ -446,8 +452,7 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     fn can_use(&self, measurement: &Measurement) -> bool {
         match measurement {
             Measurement::Gnss(_) => true,
-            // The first extra state is the barometer's bias. The next three are the magnetometer's, and
-            // `InsConfig::check` lets no filter without them have a field.
+            // `Ins::new` lets no filter without states for the magnetometer's bias have a field.
             Measurement::Baro(_) => E > 0,
             Measurement::Mag(_) => self.config.magnetic_field.and_then(horizontal).is_some(),
         }
@@ -712,17 +717,17 @@ mod tests {
     use estimate::manifold::Manifold;
     use estimate::model::{MeasurementModel, ProcessModel};
     use nalgebra::{Matrix2, Matrix3, RealField, Rotation3, SMatrix, Vector2, Vector3};
-    use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Pressure, Velocity};
-    use uom::si::{acceleration, angle, angular_velocity, length, pressure, velocity};
+    use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Velocity};
+    use uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, velocity};
 
     use super::{GateConfig, Ins, InsConfig};
     use crate::state::narrow;
     use crate::{
-        AccelBiasWalk, AccelNoise, AirspeedSample, AngularRate, Body, Coast, Covariance, EcefPoint, Estimator,
-        FixVelocity, Geodetic, GnssFix, GroundVelocityModel, GyroBiasWalk, GyroNoise, ImuIncrement, InsFilter,
-        InsNoise, LatitudeLongitude, MeasurementKind, MeasurementReport, Micros, Motion, NavError, NavSolution,
-        NavState15, NavState16, Ned, Outcome, PositionModel, RangeSample, RollPitchHeading, Rot, SensorEvent,
-        SensorSample, StartSigmas, StartState, Vec3, VelocityModel, earth_rate, gravity, mechanize,
+        AccelBiasWalk, AccelNoise, AirspeedSample, AngularRate, BaroBiasWalk, Body, Coast, Covariance, EcefPoint,
+        Estimator, FixVelocity, Geodetic, GnssFix, GroundVelocityModel, GyroBiasWalk, GyroNoise, ImuIncrement,
+        InsFilter, InsNoise, LatitudeLongitude, MagBiasWalk, MeasurementKind, MeasurementReport, Micros, Motion,
+        NavError, NavSolution, NavState15, NavState16, Ned, Outcome, PositionModel, RangeSample, RollPitchHeading, Rot,
+        SensorEvent, SensorSample, StartSigmas, StartState, Vec3, VelocityModel, earth_rate, gravity, mechanize,
     };
 
     type State = NavState15<f64>;
@@ -758,11 +763,13 @@ mod tests {
                 heading: Angle::new::<angle::radian>(0.03),
                 accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
                 gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
+                baro_bias: Length::new::<length::meter>(0.5),
+                mag_bias: MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(0.4),
             },
         }
     }
 
-    pub(super) fn config() -> InsConfig<0> {
+    pub(super) fn config() -> InsConfig {
         InsConfig {
             gnss_lever_arm: Vec3::forward_right_down::<length::meter>(0.3, 0.1, -0.2),
             ..InsConfig::new(InsNoise {
@@ -770,32 +777,21 @@ mod tests {
                 gyro: GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(1e-3),
                 accel_bias: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(1e-3),
                 gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-5),
-                extra: [],
+                baro_bias: BaroBiasWalk::per_root_second::<length::meter>(0.1),
+                mag_bias: MagBiasWalk::from_si(0.0),
             })
         }
     }
 
     pub(super) fn ekf() -> Ekf<State> {
-        Ekf::new(start().mean(), Dense::new(start().covariance([]).unwrap()).unwrap()).unwrap()
+        Ekf::new(start().mean(), Dense::new(start().covariance().unwrap()).unwrap()).unwrap()
     }
 
-    /// The usual noise, and extra states with random walks of `extra`.
-    pub(super) fn config_with_extra<const E: usize>(extra: [f64; E]) -> InsConfig<E> {
-        let noise = config().noise;
-        InsConfig::new(InsNoise {
-            accel: noise.accel,
-            gyro: noise.gyro,
-            accel_bias: noise.accel_bias,
-            gyro_bias: noise.gyro_bias,
-            extra,
-        })
+    pub(super) fn ekf_with_baro_bias() -> Ekf<NavState16<f64>> {
+        Ekf::new(start().mean(), Dense::new(start().covariance().unwrap()).unwrap()).unwrap()
     }
 
-    pub(super) fn ekf_with_extra() -> Ekf<NavState16<f64>> {
-        Ekf::new(start().mean(), Dense::new(start().covariance([0.5]).unwrap()).unwrap()).unwrap()
-    }
-
-    fn ins_with(config: InsConfig<0>) -> EkfIns {
+    fn ins_with(config: InsConfig) -> EkfIns {
         Ins::new(ekf(), start().time, config).unwrap()
     }
 
@@ -948,7 +944,7 @@ mod tests {
 
     #[test]
     fn ekf_and_ukf_differ_by_one_constructor() {
-        let covariance = || Dense::new(start().covariance([]).unwrap()).unwrap();
+        let covariance = || Dense::new(start().covariance().unwrap()).unwrap();
         let ekf = solution_after_a_minute(Ekf::new(start().mean(), covariance()).unwrap());
         let ukf = solution_after_a_minute(Ukf::new(start().mean(), covariance()).unwrap());
         let difference = (ekf.position - ukf.position).norm().get::<length::meter>();
@@ -961,7 +957,7 @@ mod tests {
     #[test]
     fn a_single_precision_filter_agrees_with_a_double_one() {
         let filter: Ekf<NavState15<f32>> =
-            Ekf::new(start().mean(), Dense::new(start().covariance([]).unwrap()).unwrap()).unwrap();
+            Ekf::new(start().mean(), Dense::new(start().covariance().unwrap()).unwrap()).unwrap();
         let mut single = Ins::new(filter, start().time, config()).unwrap();
         let mut double = ins_with(config());
         for ins in [&mut single as &mut dyn Estimator, &mut double] {
@@ -1687,7 +1683,7 @@ mod tests {
             velocity: Vec3::earth_fixed::<velocity::meter_per_second>(12.0, -16.0, 0.0),
             ..start()
         };
-        let filter = Ekf::new(start.mean(), Dense::new(start.covariance([]).unwrap()).unwrap()).unwrap();
+        let filter = Ekf::new(start.mean(), Dense::new(start.covariance().unwrap()).unwrap()).unwrap();
         let config = InsConfig {
             filter_interval: Micros(50_000),
             ..config()
@@ -1749,11 +1745,11 @@ mod tests {
     }
 
     /// Sets one number of a config, in SI units.
-    type Set = fn(&mut InsConfig<1>, f64);
+    type Set = fn(&mut InsConfig, f64);
 
     #[test]
     fn a_noise_that_is_negative_or_not_finite_is_refused_by_name() {
-        let noises: [(&str, Set); 7] = [
+        let noises: [(&str, Set); 8] = [
             ("accelerometer noise", |config, number| {
                 config.noise.accel = AccelNoise::from_si(number);
             }),
@@ -1766,7 +1762,12 @@ mod tests {
             ("gyroscope bias walk", |config, number| {
                 config.noise.gyro_bias = GyroBiasWalk::from_si(number);
             }),
-            ("extra state noise", |config, number| config.noise.extra = [number]),
+            ("barometer bias walk", |config, number| {
+                config.noise.baro_bias = BaroBiasWalk::from_si(number);
+            }),
+            ("magnetometer bias walk", |config, number| {
+                config.noise.mag_bias = MagBiasWalk::from_si(number);
+            }),
             ("coasting acceleration", |config, number| {
                 config.coast.acceleration = AccelNoise::from_si(number);
             }),
@@ -1776,9 +1777,10 @@ mod tests {
         ];
         for (what, set) in noises {
             let refusal = |number| {
-                let mut config = config_with_extra([2.0]);
+                let mut config = config();
                 set(&mut config, number);
-                Ins::<_, f64, 1, 16>::new(ekf_with_extra(), start().time, config).err()
+                // Also with a filter that has no state for it.
+                Ins::new(ekf(), start().time, config).err()
             };
             for number in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
                 assert_eq!(refusal(number), Some(NavError::NonFinite { what }), "{number}");
@@ -1820,7 +1822,7 @@ mod tests {
         let inflation = |inflation| with_gate(GateConfig { inflation, ..gate });
         let in_double = |config| Ins::<_, f64, 0, 15>::new(ekf(), start().time, config).err();
         let in_single = |config| {
-            let covariance = Dense::new(start().covariance([]).unwrap()).unwrap();
+            let covariance = Dense::new(start().covariance().unwrap()).unwrap();
             let filter: Ekf<NavState15<f32>> = Ekf::new(start().mean(), covariance).unwrap();
             Ins::<_, f32, 0, 15>::new(filter, start().time, config).err()
         };
@@ -1886,10 +1888,10 @@ mod tests {
 
     #[test]
     fn an_outlier_is_rejected_and_reported() {
-        let covariance = || Dense::new(start().covariance([]).unwrap()).unwrap();
+        let covariance = || Dense::new(start().covariance().unwrap()).unwrap();
         assert_rejects_an_outlier::<_, f64>(Ekf::new(start().mean(), covariance()).unwrap());
         assert_rejects_an_outlier::<_, f64>(Ukf::new(start().mean(), covariance()).unwrap());
-        let covariance = || Dense::new(start().covariance([]).unwrap()).unwrap();
+        let covariance = || Dense::new(start().covariance().unwrap()).unwrap();
         assert_rejects_an_outlier::<_, f32>(Ekf::new(start().mean(), covariance()).unwrap());
         assert_rejects_an_outlier::<_, f32>(Ukf::new(start().mean(), covariance()).unwrap());
     }
@@ -1979,7 +1981,7 @@ mod tests {
     fn a_real_jump_is_recovered() {
         use Outcome::{Forced, Rejected};
 
-        let covariance = || Dense::new(start().covariance([]).unwrap()).unwrap();
+        let covariance = || Dense::new(start().covariance().unwrap()).unwrap();
         let ekf = || Ekf::new(start().mean(), covariance()).unwrap();
         let ukf = || Ukf::new(start().mean(), covariance()).unwrap();
         // By default the fifth failure is forced.
@@ -2108,7 +2110,7 @@ mod tests {
 
     #[test]
     fn the_fifth_failure_in_a_row_is_forced() {
-        let covariance = || Dense::new(start().covariance([]).unwrap()).unwrap();
+        let covariance = || Dense::new(start().covariance().unwrap()).unwrap();
         for outlier in outliers() {
             assert_forces_the_fifth_failure(Ekf::new(start().mean(), covariance()).unwrap(), &outlier);
             assert_forces_the_fifth_failure(Ukf::new(start().mean(), covariance()).unwrap(), &outlier);
@@ -2120,7 +2122,7 @@ mod tests {
     fn failures_on_both_sides_of_a_gap_are_in_a_row() {
         use Outcome::{Forced, Rejected};
 
-        let filter = || Ekf::new(start().mean(), Dense::new(start().covariance([]).unwrap()).unwrap()).unwrap();
+        let filter = || Ekf::new(start().mean(), Dense::new(start().covariance().unwrap()).unwrap()).unwrap();
         for Outlier { kind, bad, .. } in outliers() {
             let mut ins = settled_with(filter(), 5);
             let (before, _) = outcomes_of(&mut ins, kind, &[bad; 3]);
@@ -2257,8 +2259,10 @@ mod tests {
     }
 
     #[test]
-    fn extra_states_have_their_own_noise() {
-        let mut ins: Ins<_, f64, 1, 16> = Ins::new(ekf_with_extra(), start().time, config_with_extra([2.0])).unwrap();
+    fn the_bias_of_the_barometer_has_its_own_noise() {
+        let mut config = config();
+        config.noise.baro_bias = BaroBiasWalk::per_root_second::<length::meter>(2.0);
+        let mut ins = Ins::new(ekf_with_baro_bias(), start().time, config).unwrap();
         handle_all(&mut ins, &[imu(10_000)]);
         assert!((ins.covariance()[(15, 15)] - (0.25 + 4.0 * 0.01)).abs() < 1e-12);
     }

@@ -89,6 +89,9 @@ const LONGEST_RECORD: usize = 1024 * 1024;
 #[derive(Clone, Debug, PartialEq)]
 pub enum LogItem {
     /// The state in which a run starts. The events that follow belong to it.
+    ///
+    /// **A log doesn't keep how uncertain the biases of a barometer and a magnetometer are**, since `strapdown replay`
+    /// only fuses GNSS. [`LogReader`] gives zero for both. Set them before you start a filter with states for them.
     Start(StartState),
     /// A sensor event.
     Event(SensorEvent),
@@ -782,7 +785,7 @@ mod tests {
     use std::io::{Cursor, Error, Result, Seek, SeekFrom, Write};
     use std::path::Path;
 
-    use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
+    use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
     use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
     use strapdown::{Geodetic, LatitudeLongitude, Micros, Rot, StartSigmas, StartState, Vec3};
 
@@ -841,6 +844,8 @@ mod tests {
                 heading: Angle::new::<angle::radian>(0.05),
                 accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
                 gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
+                baro_bias: Length::default(),
+                mag_bias: MagneticFluxDensity::default(),
             },
         })
     }

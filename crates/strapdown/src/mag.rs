@@ -12,9 +12,9 @@
 //!
 //! # What the bias covers
 //!
-//! Iron and currents on board add a field that turns with the vehicle. That is the magnetometer's bias, the second to
-//! fourth extra states of a [`NavState`]. It doesn't average out, and while the vehicle keeps its heading, the
-//! magnetometer alone can't tell it from a turn. When the vehicle turns, it can.
+//! Iron and currents on board add a field that turns with the vehicle. That is the magnetometer's bias, three of the
+//! [extra states](NavState#extra-states) of a [`NavState`]. It doesn't average out, and while the vehicle keeps its
+//! heading, the magnetometer alone can't tell it from a turn. When the vehicle turns, it can.
 //!
 //! **The prediction is only right for a small bias**, because it leaves out that a bias along the field changes the
 //! field's strength. For 1 uT across and as much along, it is 0.13 degrees off. For 5 uT it is 0.25 degrees off if all
@@ -76,8 +76,8 @@ const LEAST_HORIZONTAL_FIELD: f64 = 2e-6;
 
 /// Predicts how far a vehicle is turned about the vertical, against the attitude that the filter had.
 ///
-/// The magnetometer's bias is the second to fourth extra states of the [`NavState`], which [`NavState::mag_bias`]
-/// gives. A state without them has none, and then the field is taken as it is.
+/// [`NavState::mag_bias`] is the magnetometer's bias. A state without it has none, and then the field is taken as it
+/// is.
 ///
 /// The [module](self) says what this measures and what it leaves out. A model is for one update: make a new one from
 /// the filter's state for each sample.
@@ -207,7 +207,7 @@ impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeMeasurement<N
         let down = self.to_ned.inverse().raw() * Vector3::z_axis();
         let mut jacobian = SMatrix::<f64, 1, N>::zeros();
         jacobian.fixed_view_mut::<1, 3>(0, 6).copy_from(&down.transpose());
-        // The bias is the second to fourth of the extra states, if they are there.
+        // The error state ends with this bias, if there is one.
         if state.mag_bias().is_some() {
             jacobian
                 .fixed_view_mut::<1, 3>(0, 16)
@@ -276,10 +276,9 @@ mod tests {
 
     /// The state with the biases of a barometer and a magnetometer that is otherwise `state`.
     fn with_mag_bias(state: &NavState15<f64>, bias: Vec3<Body, MagneticField>) -> NavState19<f64> {
-        let mut with_bias = NavState::new(state.position, state.velocity, state.attitude);
-        let [forward, right, down] = (*bias.si()).into();
-        with_bias.extra = [70.0, forward, right, down].into();
-        with_bias
+        NavState::new(state.position, state.velocity, state.attitude)
+            .with_baro_bias(Length::new::<length::meter>(70.0))
+            .with_mag_bias(bias)
     }
 
     fn along_body(forward: f64, right: f64, down: f64) -> Vec3<Body, MagneticField> {
@@ -390,8 +389,10 @@ mod tests {
     #[test]
     fn a_state_without_the_magnetometers_bias_has_none() {
         fn assert_has_no_bias<const E: usize, const N: usize>(believed: &NavState15<f64>) {
-            let mut state: NavState<f64, E, N> = NavState::new(believed.position, believed.velocity, believed.attitude);
-            state.extra = [1e-5; E].into();
+            let state: NavState<f64, E, N> = NavState::new(believed.position, believed.velocity, believed.attitude);
+            let state = state
+                .with_baro_bias(Length::new::<length::meter>(3.0))
+                .with_mag_bias(along_body(10.0, 10.0, 10.0));
             let model = model(believed, field());
             assert!(model.observe(&state).radians().abs() < 1e-12);
             let jacobian = model.observation_jacobian(&state).unwrap();
@@ -407,8 +408,6 @@ mod tests {
         let believed = state_at(5.0, -3.0, 70.0);
         assert_has_no_bias::<0, 15>(&believed);
         assert_has_no_bias::<1, 16>(&believed);
-        // Three states would hold the bias along forward and right only.
-        assert_has_no_bias::<3, 18>(&believed);
     }
 
     /// The UKF never asks for the Jacobian, so the prediction itself must not know about tilt.
@@ -558,10 +557,11 @@ mod tests {
                 heading: Angle::new::<angle::radian>(heading),
                 accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
                 gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
+                baro_bias: Length::new::<length::meter>(100.0),
+                mag_bias: microteslas(mag_bias),
             },
         };
-        let bias = microteslas(mag_bias).value;
-        start.covariance([100.0, bias, bias, bias]).unwrap()
+        start.covariance().unwrap()
     }
 
     /// Checks that `filter`, which believes that it is at `believed`, shares a disturbance between its heading and the

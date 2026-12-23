@@ -58,9 +58,9 @@ use crate::{NavError, Outcome};
 ///
 /// ```
 /// use core::num::NonZeroU32;
-/// use strapdown::uom::si::{acceleration, angular_velocity};
+/// use strapdown::uom::si::{acceleration, angular_velocity, length, magnetic_flux_density};
 /// use strapdown::{
-///     AccelBiasWalk, AccelNoise, GateConfig, GyroBiasWalk, GyroNoise, InsConfig, InsNoise,
+///     AccelBiasWalk, AccelNoise, BaroBiasWalk, GateConfig, GyroBiasWalk, GyroNoise, InsConfig, InsNoise, MagBiasWalk,
 /// };
 ///
 /// let noise = InsNoise {
@@ -68,7 +68,8 @@ use crate::{NavError, Outcome};
 ///     gyro: GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(1e-3),
 ///     accel_bias: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(1e-3),
 ///     gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-5),
-///     extra: [],
+///     baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(6.0),
+///     mag_bias: MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.0),
 /// };
 /// let default = GateConfig { probability: 0.999, inflation: 4.0, forced_after: NonZeroU32::new(5) };
 /// assert_eq!(InsConfig::new(noise).gate, Some(default));

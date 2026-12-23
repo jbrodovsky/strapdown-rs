@@ -3,7 +3,7 @@
 //! [`pressure_height`](crate::pressure_height) turns the pressure into the height at which a standard day has it.
 //! The air is never quite that of a standard day, and the standard counts from the level of the sea instead of
 //! the ellipsoid. So this height is off from the true one by the weather and by the geoid, **together up to a
-//! hundred metres or more**. The error changes slowly. The filter estimates it as the first extra state of its
+//! hundred metres or more**. The error changes slowly. The filter estimates it as an extra state of its
 //! [`NavState`], and GNSS shows it how large the error is. What a barometer adds is how the height changes between
 //! the fixes, with much less noise than theirs.
 //!
@@ -25,8 +25,7 @@ use crate::{Geodetic, NavError, NavState, standard_atmosphere};
 
 /// Predicts the height that a barometer gives: that of the vehicle, plus the bias.
 ///
-/// The bias is the first extra state of the [`NavState`], which [`NavState::baro_bias`] gives. A state without
-/// extra states has none, and then the height is taken as it is.
+/// [`NavState::baro_bias`] is the bias. A state without it has none, and then the height is taken as it is.
 ///
 /// If the position has no latitude, being within 50 km of the Earth's centre or not finite, the prediction is NaN
 /// and the Jacobian is an error, so the filter refuses the update.
@@ -121,7 +120,7 @@ impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeMeasurement<N
         let down = place.ned_to_ecef().raw() * Vector3::z_axis();
         let mut jacobian = SMatrix::<f64, 1, N>::zeros();
         jacobian.fixed_view_mut::<1, 3>(0, 0).copy_from(&-down.transpose());
-        // The bias is the first of the extra states, if there are any.
+        // The bias of the barometer comes right after the 15 states that all have, if there is one.
         if let Some(bias) = jacobian.get_mut(15) {
             *bias = 1.0;
         }
@@ -160,7 +159,7 @@ mod tests {
 
     #[test]
     fn the_prediction_is_the_height_and_the_bias() {
-        // The sample state is 100 m above the ellipsoid, and its first extra state is 3.
+        // The sample state is 100 m above the ellipsoid, and the bias of the barometer 3 m.
         let state = sample_state();
         assert!((model::<f64>().observe(&state).x - 103.0).abs() < 1e-6);
         assert_eq!(state.baro_bias(), Some(meters(3.0)));

@@ -15,10 +15,10 @@ use strapdown::estimate::gaussian::{Ekf, Ukf};
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, velocity};
 use strapdown::{
-    AccelBiasWalk, AccelNoise, AirspeedSample, BaroSample, Covariance, Estimator, FixVelocity, GateConfig, Geodetic,
-    GnssFix, GyroBiasWalk, GyroNoise, Ins, InsConfig, InsFilter, InsNoise, LatitudeLongitude, MagSample,
-    MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, NavState15, Outcome, Position, RangeSample,
-    RollPitchHeading, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+    AccelBiasWalk, AccelNoise, AirspeedSample, BaroBiasWalk, BaroSample, Covariance, Estimator, FixVelocity,
+    GateConfig, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, Ins, InsConfig, InsFilter, InsNoise, LatitudeLongitude,
+    MagBiasWalk, MagSample, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, NavState15, Outcome,
+    Position, RangeSample, RollPitchHeading, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
@@ -50,6 +50,8 @@ fn sigmas() -> StartSigmas {
         heading: Angle::new::<angle::radian>(0.05),
         accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
         gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
+        baro_bias: Length::default(),
+        mag_bias: MagneticFluxDensity::default(),
     }
 }
 
@@ -246,7 +248,7 @@ fn text(error: &ReplayError) -> String {
 /// reports.
 fn by_hand<F: InsFilter<f64, 0, 15>>(
     filter: F,
-    config: InsConfig<0>,
+    config: InsConfig,
     (start, events): &(StartState, Vec<SensorEvent>),
 ) -> (Vec<NavSolution>, Vec<MeasurementReport>) {
     let mut ins = Ins::new(filter, start.time, config).unwrap();
@@ -284,7 +286,8 @@ fn code_and_config_give_identical_output() {
         gyro: GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(2e-3),
         accel_bias: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(3e-4),
         gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(4e-6),
-        extra: [],
+        baro_bias: BaroBiasWalk::from_si(0.0),
+        mag_bias: MagBiasWalk::from_si(0.0),
     };
     let config = InsConfig {
         gnss_lever_arm: Vec3::forward_right_down::<length::meter>(0.5, 0.0, -1.0),
@@ -296,7 +299,7 @@ fn code_and_config_give_identical_output() {
         ..InsConfig::new(noise)
     };
     let mean: NavState15<f64> = recording.0.mean();
-    let covariance = Dense::new(recording.0.covariance([]).unwrap()).unwrap();
+    let covariance = Dense::new(recording.0.covariance().unwrap()).unwrap();
     let ekf = Ekf::new(mean, covariance.clone()).unwrap().with_covariance_reset(true);
     let ukf = Ukf::new(mean, covariance).unwrap().with_covariance_reset(true);
     for (name, (expected, expected_reports)) in [
@@ -801,6 +804,8 @@ fn the_gnss_scale_multiplies_the_stated_deviations() {
         heading: Angle::new::<angle::radian>(1e-6),
         accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(1e-6),
         gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-9),
+        baro_bias: Length::default(),
+        mag_bias: MagneticFluxDensity::default(),
     };
     let scaled = |kind, gnss_scale| EstimatorConfig {
         name: Some(format!("{kind:?} {gnss_scale}")),

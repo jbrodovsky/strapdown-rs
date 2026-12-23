@@ -18,7 +18,7 @@ use rand_distr::{Distribution, StandardNormal};
 use strapdown::estimate::consistency::{self, chi_squared_bounds};
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::{Ekf, Ukf};
-use strapdown::nalgebra::{SMatrix, UnitQuaternion, Vector3, Vector4};
+use strapdown::nalgebra::{SMatrix, UnitQuaternion, Vector3};
 use strapdown::uom::si::f64::{
     Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Time, Velocity,
 };
@@ -26,9 +26,9 @@ use strapdown::uom::si::{
     acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, time, velocity,
 };
 use strapdown::{
-    AccelBiasWalk, Body, Estimator, Geodetic, GyroBiasWalk, Ins, InsConfig, InsFilter, InsNoise, LatitudeLongitude,
-    MagneticField, MeasurementKind, MeasurementReport, Micros, NavState19, Ned, Outcome, RollPitchHeading, Rot,
-    StartSigmas, StartState, Vec3, pressure_height, standard_atmosphere,
+    AccelBiasWalk, BaroBiasWalk, Body, Estimator, Geodetic, GyroBiasWalk, Ins, InsConfig, InsFilter, InsNoise,
+    LatitudeLongitude, MagBiasWalk, MagneticField, MeasurementKind, MeasurementReport, Micros, NavState19, Ned,
+    Outcome, RollPitchHeading, Rot, StartSigmas, StartState, Vec3, pressure_height, standard_atmosphere,
 };
 use strapdown_physics::{
     AirRelative, BaroErrors, BodyState, GnssErrors, ImuErrors, MagErrors, PrescribedMotion, SensorErrors, SensorSuite,
@@ -73,8 +73,8 @@ fn mag_bias() -> MagneticFluxDensity {
     microteslas(1.0)
 }
 
-/// The uncertainty of the starting state, from which its errors are drawn. Those of the extra states aren't here:
-/// [`baro_errors`] and [`mag_bias`] have them.
+/// The uncertainty of the starting state. The errors of its navigation states are drawn from this, and those of its
+/// biases from [`sensor_errors`], which has the same numbers.
 fn start_sigmas() -> StartSigmas {
     StartSigmas {
         position: meters(2.0),
@@ -83,6 +83,8 @@ fn start_sigmas() -> StartSigmas {
         heading: Angle::new::<angle::degree>(2.0),
         accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
         gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
+        baro_bias: height_bias(-baro_errors().bias),
+        mag_bias: mag_bias(),
     }
 }
 
@@ -133,23 +135,19 @@ fn sensor_errors() -> SensorErrors {
     }
 }
 
-/// How far the height that a barometer gives at [`origin`] is off if its pressure is off by `bias`, in metres. A
-/// pressure that is too high gives a height that is too low.
-fn height_bias(bias: Pressure) -> f64 {
+/// How far the height that a barometer gives at [`origin`] is off if its pressure is off by `bias`. A pressure that is
+/// too high gives a height that is too low.
+fn height_bias(bias: Pressure) -> Length {
     let truth = standard_atmosphere(origin().height()).unwrap().pressure;
-    (pressure_height(truth + bias).unwrap() - origin().height()).get::<length::meter>()
-}
-
-/// The deviation of the barometer's bias at the start, in metres.
-fn start_height_bias() -> f64 {
-    height_bias(-baro_errors().bias)
+    pressure_height(truth + bias).unwrap() - origin().height()
 }
 
 /// The filter's settings: what was simulated, and the defaults for the rest.
-fn config() -> InsConfig<4> {
+fn config() -> InsConfig {
     let SensorErrors { imu, gnss, .. } = sensor_errors();
     // What the documentation of `ReadingErrors` says about a bias that a filter takes for a random walk.
-    let baro_walk = start_height_bias() * (2.0 / baro_errors().bias_time_constant.value).sqrt();
+    let per_root_second = (2.0 / baro_errors().bias_time_constant.get::<time::second>()).sqrt();
+    let baro_walk = start_sigmas().baro_bias.get::<length::meter>() * per_root_second;
     InsConfig {
         gnss_lever_arm: gnss.unwrap().lever_arm,
         magnetic_field: Some(earth_field()),
@@ -158,8 +156,9 @@ fn config() -> InsConfig<4> {
             gyro: imu.gyro_noise,
             accel_bias: imu.accel_bias_walk,
             gyro_bias: imu.gyro_bias_walk,
+            baro_bias: BaroBiasWalk::per_root_second::<length::meter>(baro_walk),
             // Nothing changes the bias of the magnetometer in these flights.
-            extra: [baro_walk, 0.0, 0.0, 0.0],
+            mag_bias: MagBiasWalk::from_si(0.0),
         })
     }
 }
@@ -237,12 +236,10 @@ impl<M: Trajectory> Flight<M> {
     fn state(&self, time: Micros) -> NavState19<f64> {
         let truth = self.motion.truth(time);
         let (accel_bias, gyro_bias) = self.sensors.imu_biases();
-        let mut state =
-            NavState19::new(truth.position, truth.velocity, truth.attitude).with_biases(accel_bias, gyro_bias);
-        let mag_bias = self.sensors.mag_bias().unwrap();
-        let [forward, right, down] = (*mag_bias.si()).into();
-        state.extra = Vector4::new(height_bias(self.sensors.baro_bias().unwrap()), forward, right, down);
-        state
+        NavState19::new(truth.position, truth.velocity, truth.attitude)
+            .with_biases(accel_bias, gyro_bias)
+            .with_baro_bias(height_bias(self.sensors.baro_bias().unwrap()))
+            .with_mag_bias(self.sensors.mag_bias().unwrap())
     }
 
     /// The true state at the start, moved by errors with the deviations of [`start_sigmas`].
@@ -300,19 +297,13 @@ fn ukf(mean: NavState19<f64>, covariance: &Matrix19) -> Ukf<NavState19<f64>> {
     Ukf::new(mean, Dense::new(*covariance).unwrap()).unwrap()
 }
 
-/// The INS that begins at `start` with the filter that `filter` makes. It is told that the magnetometer has a bias with
-/// the deviation `mag_bias` on each axis.
+/// The INS that begins at `start` with the filter that `filter` makes.
 fn ins_from<F: InsFilter<f64, 4, 19>>(
     start: &StartState,
-    mag_bias: MagneticFluxDensity,
     filter: fn(NavState19<f64>, &Matrix19) -> F,
-    config: InsConfig<4>,
+    config: InsConfig,
 ) -> Ins<F, f64, 4, 19> {
-    let mag_bias = mag_bias.get::<magnetic_flux_density::tesla>();
-    let covariance = start
-        .covariance([start_height_bias(), mag_bias, mag_bias, mag_bias])
-        .unwrap();
-    Ins::new(filter(start.mean(), &covariance), start.time, config).unwrap()
+    Ins::new(filter(start.mean(), &start.covariance().unwrap()), start.time, config).unwrap()
 }
 
 /// Leaning into the wind, with the nose to the south-east.
@@ -350,12 +341,13 @@ const TEN_MINUTES: Micros = Micros(600_000_000);
 /// The IMU samples of a minute.
 const PER_MINUTE: usize = 6_000;
 
-/// The attitude after each IMU sample of a hover of ten minutes, for a filter that is told of `mag_bias`.
+/// The attitude after each IMU sample of a hover of ten minutes, for a filter that is told that the magnetometer has a
+/// bias with the deviation `told` on each axis.
 fn hover(
     seed: u64,
     disturbance: Vec3<Ned, MagneticField>,
-    mag_bias: MagneticFluxDensity,
-    config: InsConfig<4>,
+    told: MagneticFluxDensity,
+    config: InsConfig,
 ) -> Vec<Attitude> {
     let mut flight = Flight::new(leaning(), seed);
     flight.disturbance = Disturbance {
@@ -363,7 +355,9 @@ fn hover(
         field: Rot::<Body, Ned>::from_roll_pitch_heading(leaning().attitude).inverse() * disturbance,
         ..Disturbance::none()
     };
-    let mut ins = ins_from(&flight.start(seed), mag_bias, ekf, config);
+    let mut start = flight.start(seed);
+    start.sigmas.mag_bias = told;
+    let mut ins = ins_from(&start, ekf, config);
     let truth = flight.state(Micros(0)).attitude;
     let to_ned = origin().ned_to_ecef().inverse();
     let mut attitudes = Vec::new();
@@ -506,7 +500,7 @@ fn assert_keeps_its_position<F: InsFilter<f64, 4, 19>>(
 ) {
     let mut flight = Flight::new(Weave::default(), seed);
     flight.disturbance = disturbance.clone();
-    let mut ins = ins_from(&flight.start(seed), mag_bias(), filter, config());
+    let mut ins = ins_from(&flight.start(seed), filter, config());
     flight.fly(&mut ins, ONE_MINUTE, &mut |_| {}, |_| {});
     let to_ned = origin().ned_to_ecef().inverse();
     let motion = PrescribedMotion::new(origin(), Weave::default());
@@ -565,7 +559,7 @@ fn assert_finds_its_heading<F: InsFilter<f64, 4, 19>>(
     let turn = origin().ned_to_ecef().raw() * Vector3::new(0.0, 0.0, error.to_radians());
     start.attitude = Rot::from_raw(UnitQuaternion::from_scaled_axis(turn) * start.attitude.raw());
     start.sigmas.heading = Angle::new::<angle::degree>(told);
-    let mut ins = ins_from(&start, mag_bias(), filter, config());
+    let mut ins = ins_from(&start, filter, config());
     flight.fly(&mut ins, Micros(10_000_000), &mut |_| {}, |_| {});
     let motion = PrescribedMotion::new(origin(), Weave::default());
     let to_ned = origin().ned_to_ecef().inverse();
@@ -609,7 +603,7 @@ struct Run {
 /// One minute along the weave, with the filter that `filter` makes and the default gate.
 fn weave<F: InsFilter<f64, 4, 19>>(seed: u64, filter: fn(NavState19<f64>, &Matrix19) -> F) -> Run {
     let mut flight = Flight::new(Weave::default(), seed);
-    let mut ins = ins_from(&flight.start(seed), mag_bias(), filter, config());
+    let mut ins = ins_from(&flight.start(seed), filter, config());
     let mut reports = Vec::new();
     flight.fly(&mut ins, ONE_MINUTE, &mut |report| reports.push(report), |_| {});
     assert_eq!(

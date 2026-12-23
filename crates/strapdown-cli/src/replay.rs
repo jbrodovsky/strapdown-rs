@@ -49,7 +49,7 @@ use named::check_names;
 /// # Examples
 ///
 /// ```
-/// use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
+/// use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
 /// use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 /// use strapdown::{
 ///     Body, Estimator, Geodetic, LatitudeLongitude, Micros, Ned, Rot, StartSigmas, StartState, Vec3,
@@ -77,6 +77,8 @@ use named::check_names;
 ///         heading: Angle::new::<angle::degree>(3.0),
 ///         accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
 ///         gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
+///         baro_bias: Length::default(),
+///         mag_bias: MagneticFluxDensity::default(),
 ///     },
 /// };
 /// let ins = AnyIns::new(&EstimatorConfig::new(EstimatorKind::Ukf), &start)?;
@@ -108,7 +110,7 @@ impl AnyIns {
     pub fn new(config: &EstimatorConfig, start: &StartState) -> Result<Self, NavError> {
         let ins_config = config.ins_config()?;
         let mean: NavState15<f64> = start.mean();
-        let covariance = Dense::new(start.covariance([])?)?;
+        let covariance = Dense::new(start.covariance()?)?;
         let ins = match config.kind {
             EstimatorKind::Ekf => {
                 let filter = Ekf::new(mean, covariance)?.with_covariance_reset(true);
@@ -467,7 +469,7 @@ pub fn run(config: &ReplayConfig) -> Result<Vec<Summary>, ReplayError> {
 /// let settings = EstimatorConfig::new(EstimatorKind::Ekf);
 /// let without_reset = NamedEstimator::new("ekf, no reset", |start: &StartState| {
 ///     let mean: NavState15<f64> = start.mean();
-///     let filter = Ekf::new(mean, Dense::new(start.covariance([])?)?)?;
+///     let filter = Ekf::new(mean, Dense::new(start.covariance()?)?)?;
 ///     Ok(Box::new(Ins::new(filter, start.time, settings.ins_config()?)?))
 /// });
 /// let output = Output::new(PathBuf::from("drive"));
