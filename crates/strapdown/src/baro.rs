@@ -139,7 +139,7 @@ mod tests {
 
     use super::BaroModel;
     use crate::process::{assert_jacobian_matches, sample_state};
-    use crate::{Geodetic, NavError, NavState15, NavState16, Vec3, pressure_height, standard_atmosphere};
+    use crate::{Geodetic, NavError, NavState15, NavState16, NavState19, Vec3, pressure_height, standard_atmosphere};
 
     fn meters(number: f64) -> Length {
         Length::new::<length::meter>(number)
@@ -160,7 +160,7 @@ mod tests {
 
     #[test]
     fn the_prediction_is_the_height_and_the_bias() {
-        // The sample state is 100 m above the ellipsoid, and its extra state is 3.
+        // The sample state is 100 m above the ellipsoid, and its first extra state is 3.
         let state = sample_state();
         assert!((model::<f64>().observe(&state).x - 103.0).abs() < 1e-6);
         assert_eq!(state.baro_bias(), Some(meters(3.0)));
@@ -193,7 +193,7 @@ mod tests {
         state.position = Vec3::zeros();
         assert!(Geodetic::from_ecef(&state.position).is_err());
         assert!(model::<f64>().observe(&state).x.is_nan());
-        let jacobian = LinearizeMeasurement::<NavState16<f64>>::observation_jacobian(&model::<f64>(), &state);
+        let jacobian = LinearizeMeasurement::<NavState19<f64>>::observation_jacobian(&model::<f64>(), &state);
         assert_eq!(jacobian, Err(FilterError::NonFinite));
     }
 

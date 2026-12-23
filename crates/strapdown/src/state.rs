@@ -10,8 +10,8 @@ use uom::si::f64::{Length, Time};
 use uom::si::length;
 
 use crate::{
-    AngularRate, Body, Ecef, LinearAcceleration, LinearVelocity, Motion, Position, Rot, RotationVector, Vec3,
-    earth_rate, gravity,
+    AngularRate, Body, Ecef, LinearAcceleration, LinearVelocity, MagneticField, Motion, Position, Rot, RotationVector,
+    Vec3, earth_rate, gravity,
 };
 
 /// The state of the navigation system.
@@ -23,13 +23,20 @@ use crate::{
 ///
 /// # Extra states
 ///
-/// **The first extra state is the bias of a barometer**, in metres: how far the height that its pressure gives is
-/// above the true one. [`BaroModel`](crate::BaroModel) uses it, and an [`Ins`](crate::Ins) fuses a barometer only
-/// if there is one. No model in this library uses any other.
+/// A sensor that is wrong by something that stays about the same has extra states for it:
 ///
-/// The filter needs its standard deviation at the start and its random walk. **The deviation has to be large: 100 m,
-/// if nothing better is known.** The bias holds what the weather and the geoid do to
-/// [`pressure_height`](crate::pressure_height).
+/// - The first is **the bias of a barometer**, in metres: how far the height that its pressure gives is above the
+///   true one. It holds what the weather and the geoid do to [`pressure_height`](crate::pressure_height).
+/// - The second to fourth are **the bias of a magnetometer**, in teslas along forward, right and down: what it reads
+///   above the Earth's field. It holds the field of iron and currents on board, which turns with the vehicle.
+///
+/// [`BaroModel`](crate::BaroModel) uses the first and [`MagModel`](crate::MagModel) the others. An [`Ins`](crate::Ins)
+/// fuses a sensor only if its states are there. No model in this library uses any further ones.
+///
+/// A filter needs the standard deviation of each at the start, and
+/// [`StartState::covariance`](crate::StartState::covariance) says how large those have to be. It also needs their
+/// random walks, which are in [`InsNoise::extra`](crate::InsNoise::extra). A filter with a magnetometer but no
+/// barometer has the first state too, with any deviation above zero.
 ///
 /// # Error state
 ///
@@ -85,8 +92,8 @@ pub struct NavState<T: RealField + Copy, const E: usize, const N: usize> {
     accel_bias: Vector3<T>,
     /// In rad/s, along the body axes.
     gyro_bias: Vector3<T>,
-    /// Further states, which the mechanization holds constant. The first is the
-    /// [bias of a barometer](Self#extra-states) in metres. The units of any others are the caller's.
+    /// Further states, which the mechanization holds constant: the [biases of a barometer and of a
+    /// magnetometer](Self#extra-states). The units of any others are the caller's.
     pub extra: SVector<T, E>,
 }
 
@@ -95,6 +102,9 @@ pub type NavState15<T> = NavState<T, 0, 15>;
 
 /// A [`NavState`] with one extra state.
 pub type NavState16<T> = NavState<T, 1, 16>;
+
+/// A [`NavState`] with four extra states: the biases of a barometer and of a magnetometer.
+pub type NavState19<T> = NavState<T, 4, 19>;
 
 impl<T: RealField + Copy, const E: usize, const N: usize> NavState<T, E, N> {
     /// Fails the build if `N` is not the number of error states. Every function that relies on
@@ -143,6 +153,13 @@ impl<T: RealField + Copy, const E: usize, const N: usize> NavState<T, E, N> {
     /// [extra state](Self#extra-states), and `None` if there are none.
     pub fn baro_bias(&self) -> Option<Length> {
         self.extra.get(0).map(|bias| Length::new::<length::meter>(wide(*bias)))
+    }
+
+    /// Magnetometer bias: what the sensor reads above the Earth's field. It is the second to fourth [extra
+    /// state](Self#extra-states), and `None` if there are fewer.
+    pub fn mag_bias(&self) -> Option<Vec3<Body, MagneticField>> {
+        let [forward, right, down] = [1, 2, 3].map(|index| self.extra.get(index).copied().map(wide));
+        Some(Vec3::from_si(Vector3::new(forward?, right?, down?)))
     }
 
     /// This state with its biases and extra states converted to the scalar type `U`, for example
@@ -279,7 +296,7 @@ fn advance_attitude(
 
 #[cfg(test)]
 mod tests {
-    use super::{NavState, NavState15, NavState16, mechanize, narrow, wide};
+    use super::{NavState, NavState15, NavState16, NavState19, mechanize, narrow, wide};
     use crate::{
         AngularRate, Body, Covariance, Ecef, EcefPoint, FixVelocity, Geodetic, GnssFix, ImuIncrement,
         LatitudeLongitude, LinearAcceleration, LinearVelocity, Micros, Motion, Ned, PositionModel, RollPitchHeading,
@@ -291,7 +308,7 @@ mod tests {
     use estimate::manifold::{Manifold, axioms};
     use nalgebra::{RealField, SMatrix, SVector, UnitQuaternion, Vector1, Vector3};
     use uom::si::f64::{Angle, Length, Time};
-    use uom::si::{acceleration, angle, angular_velocity, length, time, velocity};
+    use uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, time, velocity};
 
     fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
         Geodetic::new(
@@ -340,6 +357,7 @@ mod tests {
     fn the_error_state_satisfies_the_manifold_axioms() {
         check_axioms::<0, 15>();
         check_axioms::<1, 16>();
+        check_axioms::<4, 19>();
     }
 
     #[test]
@@ -376,6 +394,25 @@ mod tests {
         assert_eq!(state.accel_bias(), Vec3::zeros());
         assert_eq!(state.gyro_bias(), Vec3::zeros());
         assert_eq!(state.extra, Vector1::zeros());
+    }
+
+    #[test]
+    fn the_extra_states_are_the_biases_of_the_barometer_and_the_magnetometer() {
+        fn state<const E: usize, const N: usize>(extra: [f64; E]) -> NavState<f64, E, N> {
+            let mut state = NavState::new(place(45.0, -75.0, 100.0).to_ecef(), Vec3::zeros(), Rot::identity());
+            state.extra = extra.into();
+            state
+        }
+        let baro = Length::new::<length::meter>(3.0);
+        let mag = Vec3::forward_right_down::<magnetic_flux_density::tesla>(1e-6, -2e-6, 5e-7);
+        let none: NavState15<f64> = state([]);
+        assert_eq!((none.baro_bias(), none.mag_bias()), (None, None));
+        let one: NavState16<f64> = state([3.0]);
+        assert_eq!((one.baro_bias(), one.mag_bias()), (Some(baro), None));
+        let without_down: NavState<f64, 3, 18> = state([3.0, 1e-6, -2e-6]);
+        assert_eq!((without_down.baro_bias(), without_down.mag_bias()), (Some(baro), None));
+        let all: NavState19<f64> = state([3.0, 1e-6, -2e-6, 5e-7]);
+        assert_eq!((all.baro_bias(), all.mag_bias()), (Some(baro), Some(mag)));
     }
 
     #[test]

@@ -8,7 +8,6 @@
 // Says that the helpers are test code too, so that Clippy lets them unwrap.
 #![cfg(test)]
 
-use std::array;
 use std::cell::Cell;
 use std::f64::consts::FRAC_PI_3;
 use std::rc::Rc;
@@ -43,8 +42,8 @@ use strapdown_physics::{
     SensorSuite, Simulator, SimulatorConfig, Wind,
 };
 
-/// The filter's extra states. The first is the barometer's bias, and any others are the magnetometer's.
-const EXTRA_STATES: usize = 1;
+/// The filter's extra states: the bias of the barometer, and that of the magnetometer along each axis.
+const EXTRA_STATES: usize = 4;
 const STATES: usize = 15 + EXTRA_STATES;
 
 type State = NavState<f64, EXTRA_STATES, STATES>;
@@ -123,6 +122,18 @@ fn start_sigmas() -> StartSigmas {
     }
 }
 
+/// The magnetometer's bias along each axis, which stays the same throughout a flight.
+fn mag_bias() -> MagneticFluxDensity {
+    microtesla(1.0)
+}
+
+/// What the filter is told of the magnetometer's noise: more than there is. It doesn't know that an error of its tilt
+/// turns the heading too, and would be too sure of its heading in turns. `crates/strapdown-physics/tests/aiding.rs` shows
+/// that it is consistent with this.
+fn told_mag_noise() -> MagneticFluxDensity {
+    microtesla(2.5)
+}
+
 /// A BMI088 on a vehicle that vibrates, and usual sensors beside it. Nothing comes late.
 fn sensor_errors() -> SensorErrors {
     let imu = ImuErrors {
@@ -149,9 +160,9 @@ fn sensor_errors() -> SensorErrors {
         delay: Micros(0),
     };
     let mag = MagErrors {
-        noise: microtesla(5.0),
-        bias: microtesla(0.0),
-        bias_time_constant: Time::new::<time::hour>(1.0),
+        noise: microtesla(0.5),
+        bias: mag_bias(),
+        bias_time_constant: Time::new::<time::hour>(1_000.0),
         limit: microtesla(4_900.0),
         interval: Micros(100_000),
         first_at: Micros(3_000),
@@ -213,10 +224,10 @@ fn ins<F: InsFilter<f64, EXTRA_STATES, STATES>>(filter: fn(State, &StateCovarian
         attitude: Rot::from_raw(UnitQuaternion::from_scaled_axis(axes.raw() * turn) * truth.attitude.raw()),
         sigmas: start_sigmas(),
     };
-    // The 500 Pa of the barometer are 42 m, and change with a time constant of a day. The magnetometer has teslas.
-    let (baro_bias, mag_bias) = (42.0, 5e-7);
-    let (baro_walk, mag_walk) = (baro_bias * (2.0_f64 / 86_400.0).sqrt(), 1e-9);
-    let covariance = start.covariance(extra_states(baro_bias, mag_bias)).unwrap();
+    // The 500 Pa of the barometer are 42 m, and change with a time constant of a day.
+    let baro_bias = 42.0;
+    let baro_walk = baro_bias * (2.0_f64 / 86_400.0).sqrt();
+    let covariance = start.covariance(extra_states(baro_bias, mag_bias().value)).unwrap();
 
     let SensorErrors { imu, gnss, .. } = sensor_errors();
     let noise = InsNoise {
@@ -224,7 +235,7 @@ fn ins<F: InsFilter<f64, EXTRA_STATES, STATES>>(filter: fn(State, &StateCovarian
         gyro: imu.gyro_noise,
         accel_bias: imu.accel_bias_walk,
         gyro_bias: imu.gyro_bias_walk,
-        extra: extra_states(baro_walk, mag_walk),
+        extra: extra_states(baro_walk, 0.0),
     };
     let config = InsConfig {
         gnss_lever_arm: gnss.unwrap().lever_arm,
@@ -235,7 +246,7 @@ fn ins<F: InsFilter<f64, EXTRA_STATES, STATES>>(filter: fn(State, &StateCovarian
 }
 
 fn extra_states(baro: f64, mag: f64) -> [f64; EXTRA_STATES] {
-    array::from_fn(|index| if index == 0 { baro } else { mag })
+    [baro, mag, mag, mag]
 }
 
 /// The control of the x500, with the numbers of its airframe.
@@ -330,7 +341,10 @@ where
     /// Flies until the next IMU sample. `change` may change the events of the sensors before the autopilot gets them.
     fn step_with(&mut self, change: impl FnOnce(&mut Vec<SensorEvent>)) -> Moment {
         let mut events = Vec::new();
-        while let Some(event) = self.world.next().unwrap() {
+        while let Some(mut event) = self.world.next().unwrap() {
+            if let SensorSample::Mag(sample) = &mut event.sample {
+                sample.sigma = told_mag_noise();
+            }
             events.push(event);
         }
         change(&mut events);

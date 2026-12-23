@@ -210,11 +210,11 @@ pub enum ControlFault { Control(ControlError), Guidance(GuidanceError), Navigati
 
 **Files:** create `crates/strapdown/src/{baro.rs,mag.rs}`; modify `crates/strapdown/src/{ins.rs,ins/gates.rs,estimator.rs,lib.rs}`; create `crates/strapdown-physics/tests/aiding.rs`.
 
-**Produces:** `BaroModel` (the height from `pressure_height`; the first extra state is its bias, so `E = 1`); `MagModel` (heading only: the direction of the horizontal field, so that a disturbance can't tilt the vehicle); `MeasurementKind::{BaroHeight, MagHeading}`; `InsConfig::magnetic_field: Option<Vec3<Ned, MagneticField>>`.
+**Produces:** `BaroModel` (the height from `pressure_height`; the first extra state is its bias); `MagModel` (heading only: the direction of the horizontal field, so that a disturbance can't tilt the vehicle; the second to fourth extra states are the magnetometer's bias along the vehicle's axes, so `E = 4`); `MeasurementKind::{BaroHeight, MagHeading}`; `InsConfig::magnetic_field: Option<Vec3<Ned, MagneticField>>`.
 
 - An `Ins` without the bias state reports a barometer event as `Unused`, and so does one without a magnetic field in its config for a magnetometer event. Airspeed and range samples get no report, since nothing fuses them.
-- The magnetometer's own bias gets no state. The docs say what it does to the heading.
-- [ ] **Tests first:** Jacobians against differences, as in stage 1; in a hover of 10 min with IMU, GNSS, barometer and magnetometer the heading stays within its 3σ and under 5°, and without the magnetometer its stated uncertainty grows; NEES over 100 runs with `E = 1` is inside the 95 % band; stage 1's results are unchanged, bit for bit.
+- An `Ins` refuses a magnetic field for a filter without the states of the magnetometer's bias. The docs say how large their deviation at the start should be, and that an error of the Earth's field itself isn't covered.
+- [ ] **Tests first:** Jacobians against differences, as in stage 1; in a hover of 10 min with IMU, GNSS, barometer and magnetometer the heading stays within its 3σ and under 5°, and without the magnetometer its stated uncertainty grows; NEES over 100 runs with `E = 4` is inside the 95 % band; stage 1's results are unchanged, bit for bit.
 - [ ] Commit `"Fuse barometer and magnetometer in the INS"`.
 
 ### Task 7: Multirotor
