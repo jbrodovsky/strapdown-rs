@@ -67,5 +67,6 @@ pub(super) fn moment(seconds: u64) -> Moment {
         }),
         leg: 1,
         setpoint: None,
+        on_the_path: None,
     }
 }

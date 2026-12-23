@@ -1,0 +1,27 @@
+# The mission of the demo, which both vehicles fly. All places and heights are in metres from the start.
+
+[[item]]
+kind = "take-off"
+height_m = 60
+
+[[item]]
+kind = "waypoint"
+north_m = 800
+east_m = 300
+height_m = 100
+
+[[item]]
+kind = "loiter"
+seconds = 60
+radius_m = 200      # the fixed-wing circles; the multirotor hovers
+
+[[item]]
+kind = "return"
+
+[[item]]
+kind = "land"
+
+# Neither vehicle gets near it. If one did, it would return.
+[[fence]]
+kind = "keep-in"
+corners_m = [[-1500, -1500], [2500, -1500], [2500, 1500], [-1500, 1500]]

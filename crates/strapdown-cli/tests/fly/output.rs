@@ -7,7 +7,7 @@ use std::process::{Command, Output as Printed};
 use strapdown::uom::si::{length, velocity};
 use strapdown::{Geodetic, LatitudeLongitude, MeasurementKind, Micros, NavSolution, SensorSample, TangentPlane};
 use strapdown_cli::config::{FlightConfig, LegConfig, VehicleKind, WindConfig};
-use strapdown_cli::fly::{self, BadEnd, FlightError};
+use strapdown_cli::fly::{self, BadEnd, FlightError, FlightPart};
 use strapdown_cli::log::{ActuatorSettings, FlightTruth, LogItem};
 use strapdown_cli::{FileError, OutcomeCounts};
 
@@ -216,7 +216,7 @@ fn a_flight_leaves_three_files_with_a_line_for_the_legs() {
     let out = folder.join("new/out");
     assert_eq!(names(&out), ["flight.mcap", "height-airspeed.svg", "track.svg"]);
     let track = fs::read_to_string(out.join("track.svg")).unwrap();
-    for name in ["GNSS fixes", "truth", "legs", "ekf"] {
+    for name in ["GNSS fixes", "truth", "path", "ekf"] {
         assert!(track.contains(&format!(">{name}</text>")), "{name}");
     }
     // The leg is one straight line.
@@ -235,7 +235,7 @@ fn a_flight_that_ends_badly_keeps_its_log_and_older_output() {
 
     let error = fly::run(&blown_away(&folder)).unwrap_err();
     let FlightError::EndedBadly {
-        leg: 1,
+        part: FlightPart::Leg(1),
         time,
         cause: BadEnd::TooLate { .. },
         summary,

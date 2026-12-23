@@ -14,7 +14,7 @@ use strapdown::{
 use strapdown_autopilot::PathPoint;
 use strapdown_physics::{
     AirspeedErrors, BaroErrors, BodyState, Earth, Environment, FlightDynamics, GnssErrors, GustConditions, Gusts,
-    ImuErrors, MagErrors, SensorErrors, SensorSuite, Simulator, SimulatorConfig, Wind,
+    ImuErrors, MagErrors, RangeErrors, SensorErrors, SensorSuite, Simulator, SimulatorConfig, Wind,
 };
 
 use super::error::{FlightError, Section};
@@ -32,8 +32,21 @@ pub(super) struct Start {
 }
 
 impl Start {
-    /// The start that `config` asks for, for the vehicle `V`. Whether it can fly at this speed isn't checked.
-    pub(super) fn new<V: SimulatedVehicle>(config: &StartConfig) -> Result<Self, FlightError> {
+    /// The start in the air that `config` asks for, for the vehicle `V`. Whether it can fly at this speed isn't checked.
+    pub(super) fn in_the_air<V: SimulatedVehicle>(config: &StartConfig) -> Result<Self, FlightError> {
+        Self::new(config, V::START_SPEED)
+    }
+
+    /// The start on the ground that `config` asks for. The speed is the one at the end of the launcher.
+    pub(super) fn on_the_ground<V: SimulatedVehicle>(config: &StartConfig) -> Result<Self, FlightError> {
+        if V::LAUNCH_SPEED.is_none() && config.speed_m_s.is_some_and(|speed| speed != 0.0) {
+            let section = Section::new("[source.start]");
+            return Err(section.refuse("speed_m_s: a multirotor begins its mission at rest"));
+        }
+        Self::new(config, V::LAUNCH_SPEED.unwrap_or_default())
+    }
+
+    fn new(config: &StartConfig, default_speed: f64) -> Result<Self, FlightError> {
         let section = Section::new("[source.start]");
         let place = LatitudeLongitude {
             latitude: Angle::new::<angle::degree>(section.within(
@@ -50,13 +63,21 @@ impl Start {
         let height = section.height(config.height_m)?;
         let place = Geodetic::new(place, height).map_err(|error| section.refuse(error))?;
         let course = section.within("course_deg", config.course_deg, &(-360.0..=360.0))?;
-        let speed = section.zero_or_more("speed_m_s", config.speed_m_s.unwrap_or(V::START_SPEED))?;
+        let speed = section.zero_or_more("speed_m_s", config.speed_m_s.unwrap_or(default_speed))?;
         Ok(Self {
             plane: TangentPlane::new(place),
             place,
             course: Angle::new::<angle::degree>(course),
             speed: Velocity::new::<velocity::meter_per_second>(speed),
         })
+    }
+
+    /// The place without its height.
+    pub(super) fn below(&self) -> LatitudeLongitude {
+        LatitudeLongitude {
+            latitude: self.place.latitude(),
+            longitude: self.place.longitude(),
+        }
     }
 
     /// Where the first leg begins.
@@ -122,8 +143,46 @@ fn wind(config: &WindConfig, seed: u64) -> Result<Wind, FlightError> {
     }
 }
 
+/// When there is no GNSS.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Outage {
+    pub(super) begin: Micros,
+    pub(super) end: Micros,
+}
+
+impl Outage {
+    /// The outage that `config` asks for, if there is one.
+    pub(super) fn new(config: &SensorsConfig) -> Result<Option<Self>, FlightError> {
+        let Some(outage) = config.gnss_outage else {
+            return Ok(None);
+        };
+        let section = Section::new("[source.sensors]");
+        let begin = section.zero_or_more("gnss_outage.begin_s", outage.begin_s)?;
+        let duration = section.more_than_zero("gnss_outage.duration_s", outage.duration_s)?;
+        let micros = |seconds| {
+            Micros::from_seconds(seconds)
+                .ok_or_else(|| section.refuse("gnss_outage: it can't be counted in microseconds"))
+        };
+        Ok(Some(Self {
+            begin: micros(begin)?,
+            end: micros(begin + duration)?,
+        }))
+    }
+
+    pub(super) fn contains(&self, time: Micros) -> bool {
+        (self.begin..self.end).contains(&time)
+    }
+}
+
+/// What a flight needs of its sensors where the config doesn't say.
+#[derive(Clone, Copy, Debug)]
+struct Needs {
+    airspeed: bool,
+    range: bool,
+}
+
 /// The sensors that `config` asks for, with the errors of the autopilot's own tests where it doesn't say.
-fn sensors(config: &SensorsConfig, needs_airspeed: bool, seed: u64) -> Result<SensorSuite, FlightError> {
+fn sensors(config: &SensorsConfig, needs: Needs, seed: u64) -> Result<SensorSuite, FlightError> {
     let section = Section::new("[source.sensors]");
     let vibration = section.zero_or_more("imu_vibration", config.imu_vibration)?;
     let sigmas = start_sigmas();
@@ -162,11 +221,21 @@ fn sensors(config: &SensorsConfig, needs_airspeed: bool, seed: u64) -> Result<Se
         first_at: Micros(3_000),
         delay: Micros(0),
     };
+    let range = RangeErrors {
+        noise: Length::new::<length::meter>(0.03),
+        bias: Length::new::<length::meter>(0.02),
+        bias_time_constant: Time::new::<time::second>(60.0),
+        limit: Length::new::<length::meter>(40.0),
+        interval: Micros(20_000),
+        first_at: Micros(3_000),
+        delay: Micros(0),
+    };
     let errors = SensorErrors {
         gnss: config.gnss.then(|| receiver(config, &section)).transpose()?,
         baro: config.baro.then_some(baro),
         mag: config.mag.then_some(mag),
-        airspeed: config.airspeed.unwrap_or(needs_airspeed).then_some(airspeed),
+        airspeed: config.airspeed.unwrap_or(needs.airspeed).then_some(airspeed),
+        range: config.range.unwrap_or(needs.range).then_some(range),
         ..SensorErrors::new(imu)
     };
     SensorSuite::new(errors, seed).map_err(|error| section.refuse(error))
@@ -193,6 +262,34 @@ fn receiver(config: &SensorsConfig, section: &Section) -> Result<GnssErrors, Fli
     })
 }
 
+/// What is around the vehicle that starts at `start`.
+fn environment(config: &SimulatorSource, start: &Start) -> Result<Environment, FlightError> {
+    let magnetic_field = earth_magnetic_field(&start.place.to_ecef(), config.date)
+        .map_err(|error| Section::new("[source]").refuse(error))?;
+    Ok(Environment {
+        earth: Earth::wgs84(),
+        wind: wind(&config.wind, config.seed)?,
+        magnetic_field,
+    })
+}
+
+/// The vehicle at rest at `start` before its mission, with everything around it.
+pub(super) fn simulator_at_rest<V: SimulatedVehicle>(
+    config: &SimulatorSource,
+    start: &Start,
+) -> Result<Simulator<V::Airframe, 4>, FlightError> {
+    let needs = Needs {
+        airspeed: V::NEEDS_AIRSPEED,
+        range: true,
+    };
+    let sensors = sensors(&config.sensors, needs, config.seed)?;
+    let dynamics =
+        V::at_rest(environment(config, start)?, start).map_err(|error| Section::new("[source.start]").refuse(error))?;
+    let off = V::for_airframe(&V::actuators_off());
+    Simulator::new(dynamics, sensors, off, SimulatorConfig::default())
+        .map_err(|error| Section::new("[source]").refuse(error))
+}
+
 /// The vehicle in `steady_flight` from `start`, with everything around it.
 pub(super) fn simulator<V: SimulatedVehicle>(
     config: &SimulatorSource,
@@ -201,11 +298,7 @@ pub(super) fn simulator<V: SimulatedVehicle>(
 ) -> Result<Simulator<V::Airframe, 4>, FlightError> {
     let source = Section::new("[source]");
     let position = start.place.to_ecef();
-    let environment = Environment {
-        earth: Earth::wgs84(),
-        wind: wind(&config.wind, config.seed)?,
-        magnetic_field: earth_magnetic_field(&position, config.date).map_err(|error| source.refuse(error))?,
-    };
+    let environment = environment(config, start)?;
     let attitude = start.place.ned_to_ecef() * steady_flight.attitude;
     let state = BodyState {
         position,
@@ -214,7 +307,11 @@ pub(super) fn simulator<V: SimulatedVehicle>(
         // It turns with the Earth.
         rate: attitude.inverse() * earth_rate(),
     };
-    let sensors = sensors(&config.sensors, V::NEEDS_AIRSPEED, config.seed)?;
+    let needs = Needs {
+        airspeed: V::NEEDS_AIRSPEED,
+        range: false,
+    };
+    let sensors = sensors(&config.sensors, needs, config.seed)?;
     let airframe = V::airframe().map_err(|error| source.refuse(error))?;
     let dynamics = FlightDynamics::new(airframe, environment, state, steady_flight.lag, Micros(0));
     let actuators = V::for_airframe(&steady_flight.actuators);

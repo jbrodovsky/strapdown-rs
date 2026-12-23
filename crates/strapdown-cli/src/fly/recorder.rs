@@ -21,14 +21,17 @@ use crate::plot::{GroundTrack, TimePlot};
 /// The least time between two points of a line in the plots. A multirotor flies 1 m in it, and an aircraft 5 m.
 const PLOT_SPACING: Micros = Micros(200_000);
 
+/// The path goes on elsewhere if its closest point is this much further away after one step, in metres.
+const JUMP: f64 = 5.0;
+
 // The lines from above, and those of the panel for the height. The last one is on top. The airspeed has only the first,
 // so that the truth has the same colour everywhere.
 const TRUTH: usize = 0;
-const LEGS: usize = 1;
+const PATH: usize = 1;
 const ESTIMATE: usize = 2;
 
 /// The names of the lines under the estimator's.
-pub(super) const OTHER_LINES: [&str; 2] = ["truth", "legs"];
+pub(super) const OTHER_LINES: [&str; 2] = ["truth", "path"];
 
 // The panels of the plot over time.
 const HEIGHT: usize = 0;
@@ -45,6 +48,9 @@ pub(super) struct Moment {
     /// Which leg the vehicle is on, counted from 1.
     pub(super) leg: usize,
     pub(super) setpoint: Option<PathSetpoint>,
+    /// In a mission, the point below or above the closest one of the path. The legs of other flights are drawn whole when
+    /// they begin.
+    pub(super) on_the_path: Option<Vec3<Ecef, Position>>,
 }
 
 /// Collects the log and the plots of a flight, in files with temporary names.
@@ -67,6 +73,8 @@ pub(super) struct Recorder {
     name: String,
     solution_interval: SolutionInterval,
     last_moment: Option<Moment>,
+    /// Where the path was last closest to the vehicle.
+    last_on_the_path: Option<Vec3<Ecef, Position>>,
 }
 
 impl Recorder {
@@ -100,6 +108,7 @@ impl Recorder {
             name: name.to_owned(),
             solution_interval: SolutionInterval::new(solution_interval),
             last_moment: None,
+            last_on_the_path: None,
         })
     }
 
@@ -112,7 +121,7 @@ impl Recorder {
     ) -> Result<(), LogError> {
         self.track.start_run(truth);
         for leg in legs {
-            self.track.add_line(LEGS, &leg.outline);
+            self.track.add_line(PATH, &leg.outline);
         }
         self.log.write(&LogItem::Start(*start))
     }
@@ -155,10 +164,19 @@ impl Recorder {
         let time = truth.time;
         self.track.add_solution(TRUTH, time, &truth.state.position);
         self.track.add_solution(ESTIMATE, time, &solution.position);
+        if let Some(point) = &moment.on_the_path {
+            // Within a leg, the closest point moves as fast as the vehicle. From one leg to the next, it can jump.
+            let jump = Length::new::<length::meter>(JUMP);
+            if self.last_on_the_path.is_some_and(|last| (*point - last).norm() > jump) {
+                self.track.break_line(PATH);
+            }
+            self.track.add_solution(PATH, time, point);
+            self.last_on_the_path = Some(*point);
+        }
 
         let meters = |height: Length| height.get::<length::meter>();
         if let Some(setpoint) = &moment.setpoint {
-            self.over_time.add(HEIGHT, LEGS, time, meters(setpoint.closest.height));
+            self.over_time.add(HEIGHT, PATH, time, meters(setpoint.closest.height));
         }
         self.over_time.add(HEIGHT, TRUTH, time, meters(moment.height));
         if let Ok(place) = Geodetic::from_ecef(&solution.position) {
@@ -237,6 +255,17 @@ mod tests {
         plane().to_ecef(&Vec3::north_east_down::<length::meter>(north, east, -above))
     }
 
+    fn start_state() -> StartState {
+        StartState {
+            time: Micros(0),
+            position: place(1.0, 2.0, 3.0),
+            velocity: Vec3::zeros(),
+            attitude: moment(0).truth.state.attitude,
+            sigmas: start_sigmas(),
+            biases: StartBiases::default(),
+        }
+    }
+
     /// `number` seconds into a flight to the north that climbs and gets slower over the ground, but faster through the
     /// air. The estimate is 200 m further east, and sinks. The leg stays at one height.
     fn distinct_moment(number: u32) -> Moment {
@@ -286,6 +315,28 @@ mod tests {
         points.map(pixels).collect()
     }
 
+    /// The path to the north is followed by one that begins 100 m to the east.
+    #[test]
+    fn the_paths_of_a_mission_are_lines_of_their_own() {
+        let folder = scratch("mission_paths");
+        let mut recorder = Recorder::create(&Output::new(folder.clone()), "ekf").unwrap();
+        recorder.start(&start_state(), &place(0.0, 0.0, 0.0), &[]).unwrap();
+        for number in 0..7_u32 {
+            let mut moment = distinct_moment(number);
+            let east = if number < 3 { 0.0 } else { 100.0 };
+            // Between two paths, a vehicle can follow none for a moment.
+            moment.on_the_path = (number != 3).then(|| place(f64::from(number), east, 0.0));
+            recorder.add_moment(&moment).unwrap();
+        }
+        recorder.finish().unwrap();
+        let svg = fs::read_to_string(folder.join("track.svg")).unwrap();
+        let legs = svg.split("<path d=\"").nth(2).unwrap().split('"').next().unwrap();
+        // Each line begins with an `M`.
+        assert_eq!(legs.matches('M').count(), 2, "{legs}");
+        assert_eq!(legs.split(' ').count(), 6, "{legs}");
+        fs::remove_dir_all(&folder).unwrap();
+    }
+
     /// Records a flight of 5 s in which everything that could be taken for something else is different from it.
     #[test]
     fn everything_is_logged_and_drawn_as_what_it_is() {
@@ -294,14 +345,7 @@ mod tests {
             solution_interval_s: 2.0,
             ..Output::new(folder.clone())
         };
-        let start = StartState {
-            time: Micros(0),
-            position: place(1.0, 2.0, 3.0),
-            velocity: Vec3::zeros(),
-            attitude: moment(0).truth.state.attitude,
-            sigmas: start_sigmas(),
-            biases: StartBiases::default(),
-        };
+        let start = start_state();
         let fix = SensorEvent {
             measured_at: Micros(1_002_000),
             available_at: Micros(1_002_000),
@@ -383,8 +427,8 @@ mod tests {
 
         // The names have the order of the lines.
         for (plot, names) in [
-            (&track, vec!["GNSS fixes", "truth", "legs", "mine"]),
-            (&over_time, vec!["truth", "legs", "mine", "truth"]),
+            (&track, vec!["GNSS fixes", "truth", "path", "mine"]),
+            (&over_time, vec!["truth", "path", "mine", "truth"]),
         ] {
             let parts = plot.split("dy=\"4\">").skip(1);
             let written = parts.map(|part| part.split('<').next().unwrap());

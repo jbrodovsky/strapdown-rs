@@ -1,6 +1,7 @@
-//! What a flight in the simulator does: the world that it is in, the autopilot's parts and the legs to fly.
+//! What a flight in the simulator does: the world that it is in, the autopilot's parts, and the legs or the mission to
+//! fly.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Deserializer};
 
@@ -41,6 +42,7 @@ use super::{ConfigError, Date, EstimatorConfig, Output, REPLAY, estimator_sectio
 ///     guidance: GuidanceConfig::LineOfSight { lookahead_m: None },
 ///     controller: ControllerConfig { kind: ControllerKind::Geometric },
 ///     leg: vec![LegConfig::Line { north_m: 200.0, east_m: 0.0, height_m: 260.0, speed_m_s: 5.0 }],
+///     mission: None,
 ///     output: Output::new(PathBuf::from("target/flight")),
 /// };
 /// let file = r#"
@@ -99,9 +101,12 @@ pub struct FlightConfig {
     pub guidance: GuidanceConfig,
     /// What holds the attitude.
     pub controller: ControllerConfig,
-    /// The legs, in the order in which they are flown. There must be at least one.
+    /// The legs, in the order in which they are flown. A flight has legs or a mission, and not both.
     #[serde(default, deserialize_with = "leg_sections")]
     pub leg: Vec<LegConfig>,
+    /// The mission to fly in place of legs, from the ground to the ground.
+    #[serde(default)]
+    pub mission: Option<MissionSource>,
     /// Where the results go.
     pub output: Output,
 }
@@ -116,6 +121,15 @@ impl FlightConfig {
     pub fn read(path: &Path) -> Result<Self, ConfigError> {
         read(path, REPLAY)
     }
+}
+
+/// Where a flight has its mission from.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MissionSource {
+    /// The mission file, which [`MissionConfig`](super::MissionConfig) describes. The path is relative to the folder in
+    /// which the program runs.
+    pub file: PathBuf,
 }
 
 fn leg_sections<'de, D: Deserializer<'de>>(sections: D) -> Result<Vec<LegConfig>, D::Error> {
@@ -151,7 +165,10 @@ pub enum SimulatorKind {
     Simulator,
 }
 
-/// Where a flight starts, and how. The vehicle is in the air already, in steady flight.
+/// Where a flight starts, and how.
+///
+/// With legs, the vehicle is in the air already, in steady flight. With a mission, it stands on the ground: a multirotor
+/// on its feet, and a fixed-wing on a launcher.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StartConfig {
@@ -159,12 +176,16 @@ pub struct StartConfig {
     pub latitude_deg: f64,
     /// The longitude, in degrees.
     pub longitude_deg: f64,
-    /// The height above the ellipsoid, in metres.
+    /// The height above the ellipsoid, in metres. With a mission, it is that of the ground.
     pub height_m: f64,
-    /// The course over the ground, in degrees clockwise from north. The nose of a multirotor points there too.
+    /// The course over the ground, in degrees clockwise from north. The nose of a multirotor points there too, and so
+    /// does the launcher of a fixed-wing.
     pub course_deg: f64,
     /// The speed, in m/s: over the ground for a multirotor, and through the air for a fixed-wing. `None` is 0 for the
     /// first, and 25 for the second.
+    ///
+    /// With a mission, it is how fast a fixed-wing leaves its launcher, over the ground, and `None` is 24. A multirotor
+    /// has none then.
     #[serde(default)]
     pub speed_m_s: Option<f64>,
 }
@@ -238,12 +259,28 @@ pub struct SensorsConfig {
     /// From the centre of mass to the antenna, in metres forward, to the right and down. The key of the same name in
     /// the estimator is what the estimator believes.
     pub gnss_lever_arm_m: [f64; 3],
+    /// A time in which the receiver gives nothing.
+    pub gnss_outage: Option<OutageConfig>,
     /// Whether there is a barometer.
     pub baro: bool,
     /// Whether there is a magnetometer.
     pub mag: bool,
     /// Whether there is an airspeed sensor. `None` is yes for a fixed-wing, and no for a multirotor, which doesn't use it.
     pub airspeed: Option<bool>,
+    /// Whether there is a range finder that looks down and sees the ground from 40 m on. `None` is yes for a mission,
+    /// which needs one to land well, and no for legs.
+    pub range: Option<bool>,
+}
+
+/// A time without GNSS.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutageConfig {
+    /// When it begins, in seconds from the start of the simulation. A mission begins some time later than that, when the
+    /// vehicle has found out how it stands.
+    pub begin_s: f64,
+    /// How long it is, in seconds.
+    pub duration_s: f64,
 }
 
 impl Default for SensorsConfig {
@@ -255,9 +292,11 @@ impl Default for SensorsConfig {
             gnss_position_m: [1.5, 1.5, 3.0],
             gnss_velocity_m_s: [0.1, 0.1, 0.2],
             gnss_lever_arm_m: [0.0, 0.0, -0.1],
+            gnss_outage: None,
             baro: true,
             mag: true,
             airspeed: None,
+            range: None,
         }
     }
 }

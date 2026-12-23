@@ -1055,6 +1055,14 @@ fn format_1_starts() -> Vec<(LogItem, &'static str, &'static str)> {
     let mut with_biases = start;
     with_biases.sigmas.baro_bias = Length::new::<length::meter>(14.5);
     with_biases.sigmas.mag_bias = MagneticFluxDensity::new::<magnetic_flux_density::tesla>(15.5);
+    // The biases themselves are there only if the start has any.
+    let mut with_all = with_biases;
+    with_all.biases = StartBiases {
+        accel: Vec3::forward_right_down::<acceleration::meter_per_second_squared>(16.5, 17.5, 18.5),
+        gyro: Vec3::forward_right_down::<angular_velocity::radian_per_second>(19.5, 20.5, 21.5),
+        baro: Length::new::<length::meter>(22.5),
+        mag: Vec3::forward_right_down::<magnetic_flux_density::tesla>(23.5, 24.5, 25.5),
+    };
     vec![
         (
             LogItem::Start(start),
@@ -1065,6 +1073,11 @@ fn format_1_starts() -> Vec<(LogItem, &'static str, &'static str)> {
             LogItem::Start(with_biases),
             "/start",
             r#"{"time_us":1,"position_ecef_m":[2.5,3.5,4.5],"velocity_ecef_m_s":[5.5,6.5,7.5],"attitude_body_to_ecef_wxyz":[0.08,0.16,0.44,0.88],"sigmas":{"position_m":8.5,"velocity_m_s":9.5,"tilt_rad":10.5,"heading_rad":11.5,"accel_bias_m_s2":12.5,"gyro_bias_rad_s":13.5,"baro_bias_m":14.5,"mag_bias_t":15.5}}"#,
+        ),
+        (
+            LogItem::Start(with_all),
+            "/start",
+            r#"{"time_us":1,"position_ecef_m":[2.5,3.5,4.5],"velocity_ecef_m_s":[5.5,6.5,7.5],"attitude_body_to_ecef_wxyz":[0.08,0.16,0.44,0.88],"biases":{"accel_m_s2":[16.5,17.5,18.5],"gyro_rad_s":[19.5,20.5,21.5],"baro_m":22.5,"mag_t":[23.5,24.5,25.5]},"sigmas":{"position_m":8.5,"velocity_m_s":9.5,"tilt_rad":10.5,"heading_rad":11.5,"accel_bias_m_s2":12.5,"gyro_bias_rad_s":13.5,"baro_bias_m":14.5,"mag_bias_t":15.5}}"#,
         ),
     ]
 }
