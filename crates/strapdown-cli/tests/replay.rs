@@ -25,7 +25,9 @@ use strapdown_cli::OutcomeCounts;
 use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
 use strapdown_cli::replay::{AnyIns, NamedEstimator, ReplayError, Summary, replay_estimators, run, summary_table};
-use strapdown_cli::score::{ErrorSummary, Track, Withhold, horizontal_errors, score_estimator, score_withheld};
+use strapdown_cli::score::{
+    ErrorSummary, Track, Withhold, Withholding, horizontal_errors, score_estimator, score_withheld,
+};
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Stationary, Trajectory, Weave};
 
 fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
@@ -765,7 +767,7 @@ fn every_segment_starts_fresh_estimators_and_no_track_joins_them() {
         on: Micros(2 * SECOND),
         off: Micros(2 * SECOND),
     };
-    assert!(!outage.keeps(Micros(50 * SECOND)));
+    assert!(!Withholding::new(outage).keeps(Micros(50 * SECOND)));
     let score = score_withheld(&ekf(), &log, outage).unwrap();
     assert_eq!(score.errors.count, 4);
     assert!(in_metres(score.errors.max) < 20.0, "{score:?}");
@@ -1090,9 +1092,10 @@ fn every_kind_is_read_by_its_name() {
 
 /// Which of the fixes at `times` (in microseconds since the start) are kept, by their index.
 fn kept(withhold: Withhold, times: impl Iterator<Item = u64>) -> Vec<usize> {
+    let mut schedule = Withholding::new(withhold);
     times
         .enumerate()
-        .filter(|(_, time)| withhold.keeps(Micros(*time)))
+        .filter(|(_, time)| schedule.keeps(Micros(*time)))
         .map(|(index, _)| index)
         .collect()
 }
@@ -1110,40 +1113,58 @@ fn withholding_follows_the_schedule() {
     };
     let expected: Vec<_> = (0..600).filter(|second| second % 180 < 120).collect();
     assert_eq!(kept(outage, each_second()), expected);
-    assert!(outage.keeps(Micros(119_999_999)) && !outage.keeps(Micros(120 * SECOND)));
-    assert!(!outage.keeps(Micros(179_999_999)) && outage.keeps(Micros(180 * SECOND)));
+    assert!(
+        Withholding::new(outage).keeps(Micros(119_999_999)) && !Withholding::new(outage).keeps(Micros(120 * SECOND))
+    );
+    assert!(
+        !Withholding::new(outage).keeps(Micros(179_999_999)) && Withholding::new(outage).keeps(Micros(180 * SECOND))
+    );
 }
 
 #[test]
-fn withholding_holds_off_the_grid() {
+fn a_fix_is_given_once_a_period_has_passed_since_the_last() {
     let keep = Withhold::KeepEvery(Micros(5 * SECOND));
     // Whatever the phase of a 1 Hz receiver, one fix in five, evenly spaced.
     for phase in (0..SECOND).step_by(9_973).chain([499_999, 500_000, 999_999]) {
         let kept = kept(keep, (0..500).map(|second| second * SECOND + phase));
-        assert_eq!(kept.len(), 100, "phase {phase}");
-        assert!(kept.windows(2).all(|pair| pair[1] - pair[0] == 5), "phase {phase}");
-    }
-    // Within half a second of a multiple of 5 s.
-    for (time, expected) in [
-        (0, true),
-        (499_999, true),
-        (500_000, false),
-        (4_499_999, false),
-        (4_500_000, true),
-        (5_499_999, true),
-        (5_500_000, false),
-    ] {
-        assert_eq!(keep.keeps(Micros(time)), expected, "{time}");
+        assert!((99..=100).contains(&kept.len()), "phase {phase}: {}", kept.len());
+        assert!(
+            kept.windows(2).skip(1).all(|pair| pair[1] - pair[0] == 5),
+            "phase {phase}"
+        );
     }
     // A phone's fixes come a few milliseconds early or late, which must not change which are kept.
     let jittered = (1..100).map(|second| second * SECOND + second * 7_919 % 40_000 - 20_000);
     assert_eq!(kept(keep, jittered), (4..99).step_by(5).collect::<Vec<_>>());
-    // Ten fixes a second come in bursts, the same share of them.
-    assert_eq!(kept(keep, (0..5000).map(|index| index * SECOND / 10)).len(), 1000);
+    // Ten fixes a second: one a period, not a burst of them.
+    let fast = kept(keep, (0..5000).map(|index| index * SECOND / 10));
+    assert_eq!(fast[0], 0);
+    assert!(fast.windows(2).all(|pair| pair[1] - pair[0] == 49), "{fast:?}");
+}
+
+/// Regression test for <https://github.com/jbrodovsky/strapdown-rs/issues/452>: a receiver with one
+/// fix in about 5 s missed every slot of the old grid.
+#[test]
+fn a_receiver_with_sparse_fixes_gets_one_about_every_period() {
+    let keep = Withhold::KeepEvery(Micros(5 * SECOND));
+    let sparse = (0..100).map(|index| 2 * SECOND + index * 5_010_000);
+    let given = kept(keep, sparse);
+    assert_eq!(given, (1..100).collect::<Vec<_>>());
+}
+
+#[test]
+fn asking_again_about_the_last_fix_given_gets_the_same_answer() {
+    let mut schedule = Withholding::new(Withhold::KeepEvery(Micros(5 * SECOND)));
+    assert!(schedule.keeps(Micros(10 * SECOND)) && schedule.keeps(Micros(10 * SECOND)));
+    assert!(!schedule.keeps(Micros(3 * SECOND)));
+    assert!(!schedule.keeps(Micros(14 * SECOND)) && schedule.keeps(Micros(15 * SECOND)));
+}
+
+#[test]
+fn a_period_of_a_second_or_less_keeps_every_fix_of_a_1_hz_receiver() {
     // Lengths that leave nothing to withhold.
     for all in [
         Withhold::KeepEvery(Micros(0)),
-        Withhold::KeepEvery(Micros(SECOND)),
         Withhold::Outage {
             on: Micros(0),
             off: Micros(0),
@@ -1155,6 +1176,8 @@ fn withholding_holds_off_the_grid() {
     ] {
         assert_eq!(kept(all, (0..100).map(|index| index * 123_457)).len(), 100, "{all:?}");
     }
+    let one_second = Withhold::KeepEvery(Micros(SECOND));
+    assert_eq!(kept(one_second, (0..100).map(|second| second * SECOND)).len(), 100);
 }
 
 /// A track eastwards at 20 m/s with a point a second, for 10 s from 100 s on.
@@ -1267,10 +1290,11 @@ fn withheld_fixes_are_scored_and_never_given_to_the_estimator() {
         "{score:?}"
     );
 
+    let mut schedule = Withholding::new(withhold);
     let mut thinned = recording.clone();
     thinned.1.retain(|event| {
         !matches!(event.sample, SensorSample::Gnss(_))
-            || withhold.keeps(event.measured_at.since(recording.0.time).unwrap())
+            || schedule.keeps(event.measured_at.since(recording.0.time).unwrap())
     });
     let short = folder.join("thinned.mcap");
     write_log(&short, &items(&thinned));
