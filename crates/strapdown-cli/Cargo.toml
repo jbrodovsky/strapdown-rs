@@ -23,7 +23,7 @@ csv.workspace = true
 jiff.workspace = true
 libm.workspace = true
 mcap.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["std"] }
 serde_json.workspace = true
 strapdown.workspace = true
 strapdown-autopilot.workspace = true
