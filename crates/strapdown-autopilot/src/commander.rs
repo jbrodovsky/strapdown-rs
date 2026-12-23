@@ -33,10 +33,17 @@
 //! mission begins by itself:
 //!
 //! 1. The vehicle waits with its motors idle until the position and all else that a take-off needs can be trusted. With
-//!    a fix every second, that takes 2 to 3 s. After [`LASTING_DOUBT`](crate::LASTING_DOUBT), it gives up and disarms,
-//!    and [`Disarmed::gave_up`] says why.
+//!    a fix every second, that takes 2 to 3 s.
 //! 2. It flies one manoeuvre after the other.
 //! 3. When it has landed, it disarms, and begins to align again.
+//!
+//! **As long as it hasn't left the ground, it can give up.** If something that a take-off needs has been doubted for
+//! [`LASTING_DOUBT`](crate::LASTING_DOUBT), it disarms, and [`Disarmed::gave_up`] says why. That also holds for an
+//! aircraft that stands on its launcher, ready for its launch.
+//!
+//! **If you launch an aircraft, look at its [`Armed`] first:** at the [`stage`](Armed::stage), which has to have come
+//! to [`Manoeuvre::TakeOff`](crate::Manoeuvre::TakeOff), and at the [`doubts`](Armed::doubts), of which there should be
+//! none. While it still waits, or once it has given up, its motor doesn't start.
 //!
 //! In each step, the commander decides first what to do, from what was known after the last step, and then the
 //! autopilot does it. So a decision is one IMU sample old.
@@ -47,9 +54,7 @@
 use core::fmt;
 
 use strapdown::uom::si::f64::Length;
-use strapdown::{
-    Alignment, Estimator, HealthLimits, MeasurementReport, Micros, NavError, SensorEvent, SensorSample, StartState,
-};
+use strapdown::{Alignment, Estimator, HealthLimits, MeasurementReport, Micros, NavError, SensorEvent, StartState};
 
 use crate::flight::{End, Flight, Parts};
 use crate::mode::{Activity, Decision, answer};
@@ -144,8 +149,11 @@ where
     ///
     /// # Errors
     ///
-    /// Returns a [`ControlFault::Setting`] if `samples_per_command` is zero, or if `return_height` isn't a number of
-    /// zero or more.
+    /// Returns a [`ControlFault`] if a setting can't work:
+    ///
+    /// - a [`Setting`](ControlFault::Setting) if `samples_per_command` is zero, or if `return_height` isn't a number of
+    ///   zero or more;
+    /// - a [`Navigation`](ControlFault::Navigation) if one of the `health_limits` isn't a number above zero.
     pub fn new(
         alignment: Alignment,
         make_estimator: F,
@@ -160,6 +168,7 @@ where
         if !config.return_height.is_finite() || config.return_height < Length::default() {
             return Err(ControlFault::Setting("return_height isn't zero or more"));
         }
+        config.health_limits.check()?;
         Ok(Self {
             alignment,
             make_estimator,
@@ -199,16 +208,16 @@ where
     /// goes on as if nothing had been asked.
     pub fn request(&mut self, request: Request) -> Result<(), Refusal> {
         let now = self.now;
-        let activity = match &self.flight {
-            None => Activity::Disarmed,
-            Some(flight) if flight.is_on_the_ground() => Activity::OnTheGround,
-            Some(flight) => Activity::InTheAir(flight.stage().mode),
-        };
+        let activity = self.flight.as_ref().map_or(Activity::Disarmed, Flight::activity);
         match (answer(activity, request)?, &mut self.flight) {
             (Decision::Arm, _) => self.arm()?,
-            (Decision::Begin(mode), Some(flight)) => flight.begin_mode(mode, now),
+            (Decision::Disarm, _) => self.disarm(),
+            (Decision::Hold, Some(flight)) => flight.hold(now),
             (Decision::GoOn, Some(flight)) => flight.go_on(now),
-            (Decision::Disarm, _) | (_, None) => self.disarm(),
+            (Decision::Return, Some(flight)) => flight.turn_back(now),
+            (Decision::Land, Some(flight)) => flight.land(now),
+            // A disarmed vehicle has refused all of these.
+            (_, None) => {}
         }
         Ok(())
     }
@@ -221,7 +230,8 @@ where
     /// Decides what to do, does it, and gives what the actuators should do from `now` on.
     ///
     /// The rules for `now`, `events` and `report` are those of [`Autopilot::step`](crate::Autopilot::step): call it
-    /// once per IMU sample, with all events that have become available since the last call.
+    /// once per IMU sample, and just as often while none comes, with all events that have become available since the
+    /// last call.
     pub fn step(
         &mut self,
         now: Micros,
@@ -258,13 +268,7 @@ where
     /// Ends the flight. The alignment has heard nothing since its beginning, so it starts over.
     fn disarm(&mut self) {
         self.flight = None;
-        let gap = SensorEvent {
-            measured_at: self.now,
-            available_at: self.now,
-            sample: SensorSample::ImuGap { until: self.now },
-        };
-        // It never refuses a gap.
-        let _ = self.alignment.handle(&gap);
+        self.alignment.start_over();
     }
 
     /// The alignment takes in `events`, also those after one that it refuses.

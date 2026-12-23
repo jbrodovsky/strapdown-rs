@@ -1,6 +1,6 @@
 //! When a vehicle can be armed, and all that keeps it from that.
 
-use strapdown::{Micros, NavError};
+use strapdown::{HealthLimits, Micros, NavError};
 use strapdown_autopilot::orientate::vehicle::path::LineOfSight;
 use strapdown_autopilot::{
     Commander, CommanderConfig, ControlFault, Mission, MissionItem, PathFollower, Refusal, Request,
@@ -119,24 +119,34 @@ fn settings_that_cannot_work_are_refused() {
                 samples_per_command: 0,
                 ..config()
             },
-            "samples_per_command is zero",
+            ControlFault::Setting("samples_per_command is zero"),
         ),
         (
             CommanderConfig {
                 return_height: meters(-1.0),
                 ..config()
             },
-            "return_height isn't zero or more",
+            ControlFault::Setting("return_height isn't zero or more"),
         ),
         (
             CommanderConfig {
                 return_height: meters(f64::NAN),
                 ..config()
             },
-            "return_height isn't zero or more",
+            ControlFault::Setting("return_height isn't zero or more"),
+        ),
+        (
+            CommanderConfig {
+                health_limits: HealthLimits {
+                    position: meters(0.0),
+                    ..HealthLimits::default()
+                },
+                ..config()
+            },
+            ControlFault::Navigation(NavError::Invalid { what: "position limit" }),
         ),
     ];
-    for (config, problem) in cases {
+    for (config, fault) in cases {
         let make_estimator: MakeEstimator = Box::new(|_| Err(NavError::NearEarthCentre));
         let follower = PathFollower::new(LineOfSight::new(20.0).unwrap());
         let refused = Commander::new(
@@ -147,6 +157,6 @@ fn settings_that_cannot_work_are_refused() {
             StandIn::default(),
             config,
         );
-        assert_eq!(refused.err(), Some(ControlFault::Setting(problem)));
+        assert_eq!(refused.err(), Some(fault));
     }
 }

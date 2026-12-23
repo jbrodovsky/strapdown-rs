@@ -1,17 +1,21 @@
 //! An armed vehicle, from the first moment to the last: which manoeuvre it flies now, and what the autopilot is told.
 
+use core::mem;
+
 use strapdown::nalgebra::Vector3;
-use strapdown::uom::si::f64::{Length, Velocity};
+use strapdown::uom::si::f64::{Angle, Length, Velocity};
+use strapdown::uom::si::length;
 use strapdown::{
     Body, Estimator, Geodetic, Ltp, MeasurementReport, Micros, NavHealth, RangeSample, Rot, SensorEvent, SensorSample,
     StartState, TangentPlane,
 };
 
+use crate::mode::Activity;
 use crate::route::Route;
 use crate::{
     AttitudeLaw, Autopilot, AutopilotConfig, CommanderConfig, ControlFault, CourseLaw, Doubts, Failure, FlightState,
-    FromPath, Instruction, LASTING_DOUBT, Leg, Manoeuvre, Manoeuvres, Mode, Output, PathFollower, PathPoint, Progress,
-    Situation, Stage, Status,
+    FromPath, Instruction, Leg, Manoeuvre, Manoeuvres, Mode, Output, PathFollower, PathPoint, Progress, Situation,
+    Stage, Status,
 };
 
 /// How old a reading of the range finder may be. A vehicle that lands at 1 m/s comes 0.3 m closer to the ground in this
@@ -23,14 +27,23 @@ const OLDEST_RANGE: Micros = Micros(300_000);
 pub struct Armed {
     /// How far the flight is.
     pub stage: Stage,
+    /// While the vehicle holds: what it was doing before, and does again after a
+    /// [`Request::Continue`](crate::Request::Continue).
+    pub held: Option<Stage>,
     /// Whether the vehicle says that it stands on the ground. Then it can be disarmed.
     pub is_on_the_ground: bool,
+    /// Whether the vehicle says that it can't break off what it does now. Then it refuses every request.
+    pub is_committed: bool,
     /// Where it is and how it moves, from its start. `None` while the autopilot's [`Status::state`] has a failure.
     pub state: Option<FlightState>,
     /// What can't be trusted of that.
     pub doubts: Doubts,
-    /// The vehicle asked for a leg that can't be followed. It goes on with what it did before.
-    pub instruction: Option<Failure>,
+    /// The vehicle asked for a leg that can't be followed, for this reason.
+    ///
+    /// **It flies on along the old line, past its end,** or goes on with the last command if it had one. That lasts
+    /// until someone acts, for instance with a [`Request`](crate::Request), or until the vehicle asks for something
+    /// else.
+    pub refused_leg: Option<Failure>,
     /// How the autopilot is getting on.
     pub autopilot: Status,
 }
@@ -52,11 +65,11 @@ pub(crate) struct Parts<L, A, V> {
     pub(crate) vehicle: V,
 }
 
-/// A stage that was interrupted, and for how long it had been going on.
-#[derive(Debug, Clone, Copy)]
-struct Held {
+/// A stage that was interrupted, for how long it had been going on, and what the vehicle remembers of it.
+struct Held<M> {
     stage: Stage,
     elapsed: Micros,
+    memory: M,
 }
 
 /// An armed vehicle.
@@ -71,19 +84,23 @@ pub(crate) struct Flight<E, L, A, V: Manoeuvres> {
     memory: V::Memory,
     /// The leg that the autopilot was given for this manoeuvre, if that was the last instruction.
     leg: Option<(Leg, Velocity)>,
-    instruction: Option<Failure>,
+    /// Why the autopilot refused that leg, if it did.
+    refused_leg: Option<Failure>,
     /// While the vehicle holds: what it goes on with.
-    held: Option<Held>,
-    is_on_the_ground: bool,
+    held: Option<Held<V::Memory>>,
+    /// What the vehicle said last.
+    progress: Progress,
     /// Where the vehicle was armed.
     start: PathPoint,
+    /// Where its nose pointed then.
+    start_heading: Angle,
     /// Where it is, or was when that was known last.
     place: PathPoint,
     /// When the range finder measured last, and how far away the ground was.
     range: Option<(Micros, Length)>,
     /// What the autopilot said in the last step.
     state: Option<FlightState>,
-    status: Status,
+    autopilot_status: Status,
 }
 
 impl<E, L, A, V: Manoeuvres> Flight<E, L, A, V> {
@@ -92,8 +109,12 @@ impl<E, L, A, V: Manoeuvres> Flight<E, L, A, V> {
         &self.stage
     }
 
-    pub(crate) const fn is_on_the_ground(&self) -> bool {
-        self.is_on_the_ground
+    pub(crate) const fn activity(&self) -> Activity {
+        match self.progress {
+            Progress::OnTheGround => Activity::OnTheGround,
+            Progress::Committed => Activity::Committed,
+            Progress::InTheAir | Progress::Done => Activity::InTheAir(self.stage.mode),
+        }
     }
 }
 
@@ -121,8 +142,10 @@ where
         let health = NavHealth::new(config.health_limits, &estimator.solution())?;
         let mut doubts = Doubts::default();
         doubts.update(&health, start.time);
+        let plane = TangentPlane::new(origin);
+        let start_attitude: Rot<Body, Ltp> = plane.axes().inverse() * start.attitude;
         let autopilot_config = AutopilotConfig {
-            plane: TangentPlane::new(origin),
+            plane,
             start_actuators: config.actuators_off,
             samples_per_command: config.samples_per_command,
         };
@@ -141,14 +164,15 @@ where
             begun: start.time,
             memory: V::Memory::default(),
             leg: None,
-            instruction: None,
+            refused_leg: None,
             held: None,
-            is_on_the_ground: true,
+            progress: Progress::OnTheGround,
             start: start_place,
+            start_heading: start_attitude.roll_pitch_heading().heading,
             place: start_place,
             range: None,
             state: None,
-            status: Status::default(),
+            autopilot_status: Status::default(),
         })
     }
 
@@ -156,21 +180,38 @@ where
         self.autopilot.estimator()
     }
 
-    /// Begins `mode` where the vehicle is.
-    pub(crate) fn begin_mode(&mut self, mode: Mode, now: Micros) {
-        self.held = (mode == Mode::Hold).then(|| Held {
+    /// Stays where the vehicle is, until it goes on with what it does now.
+    pub(crate) fn hold(&mut self, now: Micros) {
+        self.held = Some(Held {
             stage: self.stage,
             elapsed: self.elapsed(now),
+            memory: mem::take(&mut self.memory),
         });
-        self.begin(self.route.begin(mode, self.stage.item, self.place), now);
+        self.begin(Route::hold(self.stage.item, self.place), now);
     }
 
-    /// Goes on with what is held.
+    /// Goes on with what is held. A landing begins anew, because the vehicle has to line up again.
     pub(crate) fn go_on(&mut self, now: Micros) {
-        if let Some(Held { stage, elapsed }) = self.held.take() {
-            self.begin(stage, now);
+        let Some(Held { stage, elapsed, memory }) = self.held.take() else {
+            return;
+        };
+        self.begin(stage, now);
+        if stage.mode != Mode::Land {
             self.begun = now.since(elapsed).unwrap_or(now);
+            self.memory = memory;
         }
+    }
+
+    /// Flies back to the start from where the vehicle is.
+    pub(crate) fn turn_back(&mut self, now: Micros) {
+        self.held = None;
+        self.begin(self.route.turn_back(self.stage.item, self.place), now);
+    }
+
+    /// Lands where the vehicle is.
+    pub(crate) fn land(&mut self, now: Micros) {
+        self.held = None;
+        self.begin(self.route.land(self.stage.item, self.place), now);
     }
 
     fn begin(&mut self, stage: Stage, now: Micros) {
@@ -178,7 +219,7 @@ where
         self.begun = now;
         self.memory = V::Memory::default();
         self.leg = None;
-        self.instruction = None;
+        self.refused_leg = None;
     }
 
     fn elapsed(&self, now: Micros) -> Micros {
@@ -190,16 +231,21 @@ where
     ///
     /// If a manoeuvre is over, the next one begins, but the vehicle is asked for its instruction only in the next step.
     pub(crate) fn decide(&mut self, now: Micros) -> Option<End> {
-        let waits = self.stage.manoeuvre == Manoeuvre::Wait;
-        let is_trusted = !self.doubts.concern(self.stage.mode.needs());
-        if waits && !is_trusted && self.elapsed(now) >= LASTING_DOUBT {
+        let needs = self.stage.mode.needs();
+        let has_not_left = self.stage.mode == Mode::TakeOff && self.progress == Progress::OnTheGround;
+        if has_not_left && self.doubts.have_lasted(needs, now) {
             return Some(End::GaveUp(self.doubts));
         }
 
         let state = self.state?;
         let progress = self.fly(state, now);
-        self.is_on_the_ground = waits || progress == Progress::OnTheGround;
-        let is_over = if waits { is_trusted } else { progress == Progress::Done };
+        // A vehicle that waits just stands there. Its navigation decides when that is over, whatever the vehicle says.
+        let (progress, is_over) = if self.stage.manoeuvre == Manoeuvre::Wait {
+            (Progress::OnTheGround, !self.doubts.concern(needs))
+        } else {
+            (progress, progress == Progress::Done)
+        };
+        self.progress = progress;
         if is_over {
             let Some(next) = self.route.next(&self.stage) else {
                 return Some(End::Landed);
@@ -211,12 +257,17 @@ where
 
     /// Asks the vehicle how to fly the present manoeuvre, and tells the autopilot.
     fn fly(&mut self, state: FlightState, now: Micros) -> Progress {
+        // If there is no leg, or a refused one, the autopilot's setpoint is still that of a leg before.
+        let follows_leg = self.leg.is_some() && self.refused_leg.is_none();
+        let deviations = self.estimator().solution().position_covariance;
+        let [_, _, height_deviation] = deviations.standard_deviations::<length::meter>();
         let situation = Situation {
             state,
-            // Without a leg, it is still that of the manoeuvre before.
-            setpoint: self.status.setpoint.filter(|_| self.leg.is_some()),
+            setpoint: self.autopilot_status.setpoint.filter(|_| follows_leg),
+            height_deviation: Length::new::<length::meter>(height_deviation),
             height_above_ground: self.height_above_ground(&state, now),
             start: self.start,
+            start_heading: self.start_heading,
             elapsed: self.elapsed(now).as_time(),
         };
         let vehicle = self.autopilot.vehicle();
@@ -240,7 +291,7 @@ where
             }
         };
         let followed = leg.map_or(Ok(()), |(leg, speed)| self.autopilot.follow(leg, speed));
-        self.instruction = followed.err().map(|fault| Failure { since: now, fault });
+        self.refused_leg = followed.err().map(|fault| Failure { since: now, fault });
         self.leg = leg;
     }
 
@@ -265,30 +316,34 @@ where
         self.note_range(now, events);
         self.place = state.as_ref().map_or(self.place, PathPoint::of);
         self.state = state;
-        self.status = status;
-        (actuators, self.status())
+        self.autopilot_status = status;
+        (actuators, self.armed())
     }
 
-    const fn status(&self) -> Armed {
+    fn armed(&self) -> Armed {
         Armed {
             stage: self.stage,
-            is_on_the_ground: self.is_on_the_ground,
+            held: self.held.as_ref().map(|held| held.stage),
+            is_on_the_ground: self.progress == Progress::OnTheGround,
+            is_committed: self.progress == Progress::Committed,
             state: self.state,
             doubts: self.doubts,
-            instruction: self.instruction,
-            autopilot: self.status,
+            refused_leg: self.refused_leg,
+            autopilot: self.autopilot_status,
         }
     }
 
-    /// Keeps the last good reading of the range finder.
+    /// Keeps the good reading of the range finder that was measured last.
     fn note_range(&mut self, now: Micros, events: &[SensorEvent]) {
-        let newest = events.iter().rev().find_map(|event| match event.sample {
-            SensorSample::Range(RangeSample { distance, .. }) if event.measured_at <= now && distance.is_finite() => {
-                Some((event.measured_at, distance))
+        for event in events {
+            if let SensorSample::Range(RangeSample { distance, .. }) = event.sample
+                && distance.is_finite()
+                && event.measured_at <= now
+                && self.range.is_none_or(|(newest, _)| event.measured_at >= newest)
+            {
+                self.range = Some((event.measured_at, distance));
             }
-            _ => None,
-        });
-        self.range = newest.or(self.range);
+        }
     }
 
     fn height_above_ground(&self, state: &FlightState, now: Micros) -> Option<Length> {

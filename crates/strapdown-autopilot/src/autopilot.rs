@@ -34,52 +34,69 @@
 //!
 //! An [`Ins`](strapdown::Ins) refuses an IMU sample that doesn't follow on from the last one. In a recording, such a
 //! hole means that something is wrong. In flight, it is a lost message or a sample that was refused. So the autopilot
-//! bridges it, and the flight goes on:
+//! tells the estimator of it with an [`ImuGap`](SensorSample::ImuGap) before the next sample, and the flight goes on.
+//! The docs of the [`Ins`](strapdown::Ins#gaps-in-the-imu-data) say how it gets across, and when it has to start
+//! afresh.
 //!
-//! - **Up to 14 ms** are filled with the motion of the last sample, as if the vehicle had gone on like that.
-//! - **Over a longer hole** the estimator gets an [`ImuGap`](SensorSample::ImuGap) and coasts. That costs it most of
-//!   what it knew of its velocity, so it follows the next fixes more closely for some seconds. For this, turn on the
-//!   filter's covariance reset, `with_covariance_reset(true)`, as the docs of the `Ins` recommend.
+//! **If you write a driver, let each sample begin just where the one before it ended**, because every hole costs the
+//! filter two predictions, even one of a microsecond. But if a sample was lost, keep the usual interval, so that the
+//! hole shows.
 //!
-//! **During the hole, the vehicle isn't turned any more.** It keeps its thrust, but nobody knows what a torque would do
-//! to it by now. This needs a step with no IMU sample, so it only helps if a clock calls [`Autopilot::step`]. Where the
-//! IMU does, the actuators stay as they are until it comes back, and the numbers below don't hold.
+//! **Call [`Autopilot::step`] from a clock, also while no sample comes.** Then the vehicle isn't turned any more until
+//! the hole is over: it keeps its thrust, but nobody knows what a torque would do to it by now. If the IMU drives the
+//! loop instead, there is no step during the hole, and the actuators stay as they are. After a few lost samples, that
+//! makes no difference. After 100 ms, it can decide whether the vehicle turns over.
 //!
-//! This is how far an x500 got from the same flight without the loss, in 300 simulated flights for each row, at 250 Hz.
-//! **On a straight line**, while it climbed:
+//! This is how far an x500 with such a clock got from the same flight without the loss, in simulation at 250 Hz. **On a
+//! straight line**, while it climbed, in 300 flights for each row:
 //!
 //! | Lost on a straight line | Half of the flights | 95 % | The worst |
 //! |---|---|---|---|
-//! | One sample | below 0.013 m | below 0.018 m | 0.02 m |
-//! | Three samples in a row | below 0.015 m | below 0.032 m | 0.05 m |
-//! | Ten samples in a row | below 0.33 m | below 0.71 m | 1.1 m |
+//! | One sample | below 0.013 m | below 0.018 m | 0.024 m |
+//! | Three samples in a row | below 0.011 m | below 0.025 m | 0.036 m |
+//! | Ten samples in a row, or 40 ms | below 0.04 m | below 0.11 m | 0.25 m |
+//! | 25 samples in a row, or 100 ms | below 0.18 m | below 0.46 m | 0.90 m |
+//! | 75 samples in a row, or 300 ms | below 0.35 m | below 0.69 m | 1.2 m |
 //!
-//! With other seeds, a few lost samples can cost more: once, it was 0.63 m. A fix had just passed a gate of the filter
-//! without the loss, and just failed with it. Any small disturbance can do that, and then two flights differ by more.
 //! With every second sample lost for a minute, the vehicle stayed as close to its leg as without a loss.
 //!
-//! **Just after a corner of 90 degrees**, the motion changes fastest, and a hole does far more harm. It began 20 or 60
-//! ms after the corner, and each row has the worse of the two:
+//! **Just after a corner of 90 degrees**, the motion changes fastest, and a hole does more harm. It began 20 or 60 ms
+//! after the corner, and each number is that of the worse of the two. A vehicle that was more than 50 m off within 10 s
+//! counts as lost for good:
 //!
-//! | Lost just after a corner | Half of the flights | 95 % | The worst | Turned over |
+//! | Lost just after a corner | Half of the flights | The worst | Turned over | Lost for good |
 //! |---|---|---|---|---|
-//! | 12 ms | below 0.31 m | below 0.35 m | 0.95 m | none |
-//! | 40 ms | below 1.7 m | below 4.3 m | 7.7 m | none |
-//! | 60 ms | below 5.3 m | below 8.0 m | 16 m | none |
-//! | 80 ms | below 9.0 m | below 14 m | 40 m | none |
-//! | 100 ms | below 12 m | below 26 m | 170 m | 5 of 300 |
+//! | 12 ms | below 0.10 m | 0.69 m | none of 300 | none |
+//! | 40 ms | below 0.29 m | 1.1 m | none of 300 | none |
+//! | 60 ms | below 0.43 m | 1.5 m | none of 1000 | none |
+//! | 80 ms | below 0.56 m | 1.8 m | none of 1000 | none |
+//! | 100 ms | below 0.69 m | 2.6 m | none of 1000 | none |
+//! | 140 ms | below 0.92 m | 7.8 m | none of 300 | none |
+//! | 200 ms | below 1.5 m | 130 m | 1 of 300 | 1 |
 //!
-//! With actuators that stayed as they were, all 100 flights turned over that lost 100 ms from 20 ms after the corner
-//! on. An aircraft gains even more, because it is steady by itself: an Aerosonde that lost a second just after a corner
-//! got 18 m off its way at most, and 193 m with its control surfaces left as they were.
+//! **Without a clock**, the same holes did this:
 //!
-//! **So this is good for messages that get lost, even for many of them. It is no help if the IMU stops: after 100 ms, a
-//! multirotor can be lost for good.** After the hole, the estimator can be more wrong about the attitude than it
-//! believes, and then its gates refuse the good fixes.
+//! | Lost without a clock | Half of the flights | The worst | Turned over | Lost for good |
+//! |---|---|---|---|---|
+//! | 40 ms after a corner | below 0.37 m | 1.2 m | none of 300 | none |
+//! | 60 ms after a corner | below 0.78 m | 2.6 m | none of 1000 | none |
+//! | 80 ms after a corner | below 3.5 m | 7.6 m | none of 1000 | none |
+//! | 100 ms after a corner | below 7.8 m | 360 m | all of 1000 | 7 |
+//! | 140 ms after a corner | below 370 m | 690 m | all of 300 | 218 |
+//! | 300 ms on a straight line | below 280 m | 730 m | 168 of 300 | 160 |
 //!
-//! A failsafe has to watch for that. A healthy status isn't enough, and just after a corner there is less than 100 ms.
-//! The step after the hole bridges it, and [`Status::without_imu_data`] says how long it was. After more than about a
-//! second, the estimator has to start afresh.
+//! An aircraft is steady by itself, and turns more slowly. Up to 100 ms, a clock made little difference to an
+//! Aerosonde: it was 3 m off at most. After 300 ms it was 12 m off at most with a clock, and 19 m without. A second
+//! without data turned all of 100 over without a clock, and none with one.
+//!
+//! **So this is good for messages that get lost, even for many of them. It is no help if the IMU stops:** without a
+//! torque, a vehicle still goes on turning as fast as it did. A failsafe has to watch for that. **Just after a corner,
+//! it has about 140 ms with a clock, and 80 ms without one.** When the IMU never came back, the first x500 turned over
+//! 0.33 s after its last sample with a clock, and 0.16 s without one.
+//!
+//! The clock is also what tells the failsafe. While nothing comes, [`Status::state`] says since when there has been no
+//! state. Where the IMU drives the loop, there is no step in that time, and so no status. The first step after the hole
+//! bridges it, and [`Status::without_imu_data`] says how long it was.
 //!
 //! # When the airspeed sensor fails
 //!
@@ -103,23 +120,6 @@ use crate::{
     AttitudeLaw, AttitudeThrust, ControlFault, CourseLaw, FlightState, FromPath, Leg, PathFollower, PathSetpoint,
     TorqueThrust, Vehicle, torque_and_thrust,
 };
-
-/// The longest hole in the IMU data that is filled with the motion of the last sample. Over a longer one, the estimator
-/// coasts.
-///
-/// Repeating a motion is right as long as it hardly changes. It changes fastest just after a corner between two legs.
-/// An x500 has torque for 115 rad/s^2 there. The rate of the last sample is the one in the middle of its 4 ms, so 12 ms
-/// after it, the rate can be wrong by 115 * 0.014 = 1.6 rad/s, and the tilt by 115 * 0.012 * (0.012 + 0.004) / 2 =
-/// 0.011 rad. The estimator doesn't know of this error. After 40 ms it would be 0.10 rad, or 6 degrees. Coasting always
-/// costs the estimator much of what it knew of its velocity and tilt, but it knows that.
-///
-/// In simulated flights with 60 seeds, an x500 just after a corner got about as far off its way with either one after
-/// 12 ms, and repeating was worse from 16 ms on. For an Aerosonde it was worse from 24 ms on. On a straight leg,
-/// repeating 12 ms was better by a factor of 18 for the x500, and of 20 for the Aerosonde.
-///
-/// The border is 14 ms and not 12, because the clock of an IMU is never exact. Three lost samples of 4 ms can take a
-/// microsecond more, and they should be filled all the same.
-const LONGEST_REPEATED: Micros = Micros(14_000);
 
 /// How old a reading of the airspeed may be. An older one counts as none.
 ///
@@ -429,8 +429,11 @@ where
 
     /// Goes through all parts once, as the [module](self) says, and gives what the actuators should do from `now` on.
     ///
-    /// Call it once per IMU sample, with all `events` that have become available since the last call, the oldest
-    /// first. `report` gets what [`Estimator::handle`] reports of the measurements.
+    /// Call it once per IMU sample, and just as often while no sample comes. A clock that does this should tick just
+    /// after the samples are due, because a sample that comes too late for its step counts as missing in that one.
+    ///
+    /// Give it all `events` that have become available since the last call, the oldest first. `report` gets what
+    /// [`Estimator::handle`] reports of the measurements.
     ///
     /// **`now` must be on the clock that stamps the IMU samples, and no earlier than the end of the newest one.**
     /// Samples that end after `now` are refused, since their stamp must be wrong. Nor may the newest sample be older
@@ -521,8 +524,7 @@ where
         bridged.and(handled)
     }
 
-    /// The estimator takes in a hole in the IMU data, from the time of `gap` to `until`: as a repetition of the last
-    /// motion if it is short, or else as a gap.
+    /// The estimator takes in a hole in the IMU data, from the time of `gap` to `until`.
     fn bridge(
         &mut self,
         now: Micros,
@@ -531,29 +533,9 @@ where
         report: &mut dyn FnMut(MeasurementReport),
     ) -> Result<(), NavError> {
         check_not_after(now, until)?;
-        let repeated = until
-            .since(gap.measured_at)
-            .and_then(|hole| self.repeated_motion(hole))
-            .map(|motion| SensorEvent {
-                measured_at: until,
-                available_at: gap.available_at,
-                sample: SensorSample::Imu(motion),
-            });
-        let (added, handled) = self.take_in_motion(&repeated.unwrap_or(*gap), until, report);
+        let (added, handled) = self.take_in_motion(gap, until, report);
         self.without_imu_data = Micros(self.without_imu_data.0.saturating_add(added.0));
         handled
-    }
-
-    /// The motion in a `hole`, if the vehicle has gone on as in the last IMU sample. `None` if the hole is too long for
-    /// that, or if there was no sample yet.
-    fn repeated_motion(&self, hole: Micros) -> Option<ImuIncrement> {
-        let last = self.newest_sample.filter(|_| hole <= LONGEST_REPEATED)?;
-        let times = hole.as_seconds() / last.interval.as_seconds();
-        Some(ImuIncrement {
-            angle: last.angle * times,
-            velocity: last.velocity * times,
-            interval: hole,
-        })
     }
 
     /// The estimator takes in an IMU sample or a gap that lasts until `end`. This gives how much longer the IMU data
@@ -1737,62 +1719,43 @@ mod tests {
         event(end, imu_sample())
     }
 
-    /// The motion of so many IMU samples in one, which stands in for a hole until `end`.
-    fn repeated(samples: u32, end: Micros) -> SensorEvent {
-        let mut filled = SensorEvent {
-            available_at: Micros(end.0.saturating_add(INTERVAL.0)),
-            ..sample(end)
-        };
-        if let SensorSample::Imu(motion) = &mut filled.sample {
-            motion.angle = motion.angle * f64::from(samples);
-            motion.velocity = motion.velocity * f64::from(samples);
-            motion.interval = Micros(INTERVAL.0.saturating_mul(samples.into()));
-        }
-        filled
-    }
-
     #[test]
-    fn a_short_hole_in_the_imu_data_is_filled_with_the_last_motion() {
+    fn a_hole_in_the_imu_data_is_a_gap_for_the_estimator() {
         let mut bench = Bench::new();
         bench.step_with(time_of(1), &[sample(time_of(1))]);
-        let output = bench.step_with(time_of(5), &[sample(time_of(5))]);
+        let output = bench.step_with(time_of(3), &[sample(time_of(3))]);
         let expected = Status {
-            without_imu_data: Micros(12_000),
+            without_imu_data: INTERVAL,
             ..Status::default()
         };
         assert_eq!(output.status, expected);
-        let expected = [sample(time_of(1)), repeated(3, time_of(4)), sample(time_of(5))];
+        let expected = [sample(time_of(1)), gap(time_of(1), time_of(2)), sample(time_of(3))];
         assert_eq!(bench.autopilot.estimator.given, expected);
         // The time without data belongs to one step.
-        let output = bench.step_with(time_of(6), &[sample(time_of(6))]);
+        let output = bench.step_with(time_of(4), &[sample(time_of(4))]);
         assert_eq!(output.status, Status::default());
     }
 
-    /// The clock of an IMU is never exact, so three lost samples of 4 ms can take a little more than 12 ms.
     #[test]
-    fn a_hole_that_is_a_microsecond_longer_than_three_samples_is_filled_too() {
+    fn a_step_tells_the_sum_of_its_holes() {
         let mut bench = Bench::new();
-        bench.step_with(time_of(1), &[sample(time_of(1))]);
-        let late = Micros(20_001);
-        bench.step_with(late, &[sample(late)]);
-        let filled = bench.autopilot.estimator.given.get(1).map(|event| event.sample);
-        let Some(SensorSample::Imu(motion)) = filled else {
-            panic!("the hole wasn't filled: {filled:?}");
-        };
-        assert_eq!(motion.interval, Micros(12_001));
+        let output = bench.step_with(time_of(5), &[1, 3, 5].map(|number| sample(time_of(number))));
+        assert_eq!(output.status.without_imu_data, time_of(2));
+        assert_eq!(output.status.event, None);
     }
 
+    /// The estimator refuses a sample that doesn't begin where its data end, by however little.
     #[test]
-    fn over_a_longer_hole_the_estimator_coasts() {
+    fn a_hole_of_a_microsecond_is_a_gap_too() {
         let mut bench = Bench::new();
-        bench.step_with(time_of(1), &[sample(time_of(1))]);
-        let output = bench.step_with(time_of(6), &[sample(time_of(6))]);
-        assert_eq!(output.status.without_imu_data, Micros(16_000));
-        let expected = [sample(time_of(1)), gap(time_of(1), time_of(5)), sample(time_of(6))];
+        let (hole_end, end) = (Micros(4_001), Micros(8_001));
+        let output = bench.step_with(end, &[sample(time_of(1)), sample(end)]);
+        assert_eq!(output.status.without_imu_data, Micros(1));
+        let expected = [sample(time_of(1)), gap(time_of(1), hole_end), sample(end)];
         assert_eq!(bench.autopilot.estimator.given, expected);
     }
 
-    /// Also the first one after the start may be missing. There is no motion yet that could stand in for it.
+    /// Also the first one after the start may be missing.
     #[test]
     fn the_imu_data_begin_at_the_time_of_the_solution() {
         let mut bench = Bench::new();
@@ -1802,7 +1765,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_imu_sample_is_filled_in() {
+    fn a_refused_imu_sample_leaves_a_gap() {
         let mut bench = Bench::new();
         bench.step();
         bench.switch.0.set(Trouble::Refusal);
@@ -1822,7 +1785,7 @@ mod tests {
         let expected = [
             sample(time_of(1)),
             sample(time_of(2)),
-            repeated(1, time_of(2)),
+            gap(time_of(1), time_of(2)),
             sample(time_of(3)),
         ];
         assert_eq!(bench.autopilot.estimator.given, expected);
@@ -1849,8 +1812,8 @@ mod tests {
         bench.autopilot.estimator.data_end = Some(Micros(4_500));
         let status = bench.step_with(time_of(3), &[sample(time_of(3))]).status;
         let error = NavError::TimeMismatch {
-            expected: Micros(8_500),
-            found: time_of(2),
+            expected: Micros(4_500),
+            found: time_of(1),
         };
         assert_eq!(status.event.unwrap().fault, error.into());
     }
@@ -1862,7 +1825,7 @@ mod tests {
         let events = [sample(time_of(1)), gap(time_of(1), time_of(3)), sample(time_of(4))];
         let output = bench.step_with(time_of(4), &events);
         assert_eq!(output.status.without_imu_data, Micros(8_000));
-        let expected = [sample(time_of(1)), repeated(2, time_of(3)), sample(time_of(4))];
+        let expected = [sample(time_of(1)), gap(time_of(1), time_of(3)), sample(time_of(4))];
         assert_eq!(bench.autopilot.estimator.given, expected);
     }
 
@@ -1886,7 +1849,7 @@ mod tests {
             assert_eq!(status.event.unwrap().fault, error.into());
             let status = bench.step_with(time_of(3), &[sample(time_of(3))]).status;
             assert_eq!((status.event, status.state), (None, None));
-            let expected = [sample(time_of(1)), repeated(1, time_of(2)), sample(time_of(3))];
+            let expected = [sample(time_of(1)), gap(time_of(1), time_of(2)), sample(time_of(3))];
             assert_eq!(bench.autopilot.estimator.given, expected);
         }
     }
@@ -1905,7 +1868,7 @@ mod tests {
             assert_eq!((status.event, status.state), (None, None), "{number}");
             assert_eq!(bench.autopilot.estimator.data_end, Some(time_of(data_end)));
         }
-        assert_eq!(bench.autopilot.estimator.given[2], repeated(1, time_of(4)));
+        assert_eq!(bench.autopilot.estimator.given[2], gap(time_of(3), time_of(4)));
     }
 
     /// After a hole, the solution is older than the IMU data that the estimator has. A sample that it refuses then, for
@@ -1922,7 +1885,7 @@ mod tests {
         bench.step_with(time_of(4), &[sample(time_of(4))]);
         assert_eq!(
             bench.autopilot.estimator.given[3..],
-            [repeated(1, time_of(3)), sample(time_of(4))]
+            [gap(time_of(2), time_of(3)), sample(time_of(4))]
         );
     }
 

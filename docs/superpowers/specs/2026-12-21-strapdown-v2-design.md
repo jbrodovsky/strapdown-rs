@@ -205,9 +205,9 @@ What the first sketches had wrong:
 
 - **A path setpoint needs two courses:** the one that the law steers, and that of the leg itself. A multirotor that takes the law's course for its velocity swings across the leg with `PurePursuit`, whose course is the vehicle's own.
 - **Following a leg isn't all that a vehicle does.** It can also be given a command directly, which is how a multirotor hovers.
-- **How fast a path may turn is up to the vehicle, at the speed and the height of the leg.** One number for the whole flight made a slow, tight orbit impossible because of a fast line after it. In thin air a wing turns less tightly: at 28 m/s, an Aerosonde needs 34 m at sea level and 58 m in 4 km. Of a leg that climbs or descends, the highest point counts.
+- **How fast a path may turn is up to the vehicle, at the speed and the height of the leg.** One number for the whole flight made a slow, tight orbit impossible because of a fast line after it. In thin air a wing turns less tightly: at 28 m/s, the least radius for an Aerosonde is 42.4 m at sea level and 71.9 m in 4 km. Of a leg that climbs or descends, the highest point counts.
 - **An orbit ends after a number of turns**, or goes on for ever. The path follower counts them. Before that, each program had to count for itself.
-- **An airspeed that is missing or not believed is no failure of a part**, since a fixed-wing flies on without it. So it needs a place of its own in the status, which only the vehicle can fill. Not believed is what no steady flight has: less than 60 % of the stall speed, and more than in the steepest dive with full throttle. The second is how a pitot tube reads that has frozen shut in a climb. A wrong reading in between isn't noticed yet.
+- **An airspeed that is missing or not believed is no failure of a part**, since a fixed-wing flies on without it. So it needs a place of its own in the status, which only the vehicle can fill. Not believed is what no steady flight has: less than 60 % of the stall speed, and more than in the steepest dive with full throttle, which is less in thin air. The second is how a pitot tube reads that has frozen shut in a climb. A wrong reading in between isn't noticed yet.
 - **Only missing torque is reported.** Missing thrust concerns the vehicle's own integrals and nobody else.
 
 The parts can be swapped alone, **but their settings depend on each other**: an attitude law has to be fast enough for the vehicle, and how far ahead a path law aims depends on the vehicle and its speed. The settings that were flown are in the modules `x500` and `aerosonde`.
@@ -221,9 +221,9 @@ The parts can be swapped alone, **but their settings depend on each other**: an 
 | Vehicle | 59 | docs of `Vehicle`, flown in the closed-loop tests |
 | Estimator from scratch: passes on what someone else knows | 9 | `own_estimators.rs`, in the closed-loop tests |
 | Estimator that wraps an `Ins` | 22 | the same |
-| Filter with a process model of its own, run by an `Ins` | 43 | the same |
+| Filter with a process model of its own, run by an `Ins` | 38 | the same |
 
-**`Ins` has no type parameter for the process model.** A filter of one's own can do all that such a parameter could: it does what it likes in its prediction, and hands everything else to the filter inside. The `Ins` doesn't notice, and goes on with the gates, the gaps and the split at a fix. A parameter would show up in every type that names an `Ins`, for something that few need. Other states take an `Estimator` of one's own either way, because a measurement model depends on them too. The 43 lines are mostly the four traits that hand things on.
+**`Ins` has no type parameter for the process model.** A filter of one's own can do all that such a parameter could: it does what it likes in its prediction, and hands everything else to the filter inside. The `Ins` doesn't notice, and goes on with the gates, the gaps and the split at a fix. A parameter would show up in every type that names an `Ins`, for something that few need. Other states take an `Estimator` of one's own either way, because a measurement model depends on them too. The 38 lines are mostly the three traits that hand things on.
 
 ### The standard autopilot
 
@@ -233,9 +233,9 @@ autopilot.follow(leg, speed)?;            // or autopilot.command(command), whic
 let output = autopilot.step(now, &events, &mut |report| { /* one measurement */ });
 ```
 
-`step` is an ordinary synchronous function: no threads, `async`, allocation, clock or I/O. It runs once per IMU sample, always in this order:
+`step` is an ordinary synchronous function: no threads, `async`, allocation, clock or I/O. It runs once per IMU sample, and a clock goes on calling it while no sample comes. Its order is always this:
 
-1. Handle sensor events, oldest first. Lost IMU samples are bridged here.
+1. Handle sensor events, oldest first. A lost IMU sample goes to the estimator as a gap, and the estimator bridges it.
 2. Follow the path and produce the vehicle's command, unless one was given.
 3. Vehicle: command to attitude and thrust.
 4. Attitude law: attitude to torque.
@@ -253,6 +253,7 @@ let output = autopilot.step(now, &events, &mut |report| { /* one measurement */ 
 - **State:** position, velocity, attitude, accelerometer bias and gyro bias (15 error states), plus a compile-time choice of extra ones: none, one for the bias of the barometer, or that and three for the bias of the magnetometer. Flight uses all four. The public interface has them by name and with units.
 - **Attitude error:** in ECEF axes, `So3<_, Left>` in `estimate` **(my call)**. It matches Groves' published matrices, so the Jacobians can be checked line by line. The prototype used body axes, so its Jacobians don't carry over.
 - **Rates:** the mechanization runs on every IMU sample. The filter is predicted on increments combined over about 10 ms, and the full-rate output is the mechanization run forward from the last filter state **(my call)**. This needs no change in `estimate`.
+- **Gaps in the IMU data:** filled with samples made up from the two around the gap. They are trusted less, the longer the gap, the faster the vehicle turned and accelerated, and the noisier those two samples. If the tilt is uncertain by more than 5° after a gap, as after about 0.1 s in a hard turn, the application has to start afresh. No filter can know of a motion that begins and ends inside the gap.
 - **Late measurements:** recordings don't say when a fix arrived, so stage 1 treats each fix as arriving on time and uses a plain filter. A fix that falls between two IMU samples splits the IMU step at its own time; assuming constant speed over even 4 ms biased the filter in a test. From stage 2 the simulator adds delay, and strapdown uses `estimate`'s `Rollback` on the desktop and `DelayedHorizon` where memory is tight. Both need changes upstream first (see [Needed from the other crates](#needed-from-the-other-crates)).
 - **Gating:** the gate and recovery logic comes from `estimate` ([#106](https://github.com/jbrodovsky/estimate/issues/106)). strapdown chooses the limits. By default a rejected position or velocity grows the covariance, and the fifth failure in a row is fused whatever it says. Inflation alone isn't enough, because the gates of positions and velocities share one filter and can take turns until it is lost. Only GNSS can force its way in. It is the reference, and a barometer or magnetometer that is wrong for a second must not outvote it, so their rejected samples are dropped.
 - **Aiding in flight:** GNSS, barometer and magnetometer, with airspeed going to the fixed-wing controller. The magnetometer is required for the multirotor, because yaw can't be observed in a steady hover from GNSS and IMU alone.
@@ -269,7 +270,7 @@ let output = autopilot.step(now, &events, &mut |report| { /* one measurement */ 
 Three separate pieces, each a pure function of its inputs so it can be tested exhaustively:
 
 - **Arming:** disarmed or armed. Arming requires that the alignment has found where the vehicle is and how it stands, and a mission that it can fly, the way back included. All that is missing is said at once. Both vehicles arm at rest on the ground, the fixed-wing on its launcher.
-- **After arming,** the mission begins by itself. The vehicle waits with its motors idle until the navigation can be trusted for a take-off, which takes 2 to 3 s. After 5 s it gives up, disarms and says why. After the landing it disarms and aligns again.
+- **After arming,** the mission begins by itself. The vehicle waits with its motors idle until the navigation can be trusted for a take-off, which takes 2 to 3 s. If something that a take-off needs is doubted for 5 s before the vehicle has left the ground, it gives up, disarms and says why. That also holds for an aircraft that is ready on its launcher, so whoever launches it looks at its stage and its doubts first. After the landing it disarms and aligns again.
 - **Mode:** Take-off, Mission, Hold, Return, Land, Descend. Both vehicles have all six, and each does them its own way:
 
 | Mode | Multirotor | Fixed-wing |
@@ -279,7 +280,7 @@ Three separate pieces, each a pure function of its inputs so it can be tested ex
 | Land | Descends slowly until it detects touchdown | Lines up into the wind, descends, flares and touches down on its belly |
 | Descend | Level, at a set sink rate | Level glide |
 
-- **Requests:** hold, continue, return and land, in the air only. A mission that was held goes on where it was. Disarming in the air is refused, and so is a new mission while the vehicle is armed.
+- **Requests:** hold, continue, return and land, in the air only. What was held goes on where it was, except a landing: that begins anew, because the vehicle has to line up again. Disarming in the air is refused, and so is a new mission while the vehicle is armed. While a vehicle does something that it can't break off, such as a flare, it refuses every request.
 - **Layers:** a request leads to a mode, a mode to one manoeuvre after another, and the vehicle turns each manoeuvre into a leg, a command or actuator settings. Modes and manoeuvres are the same for both vehicles.
 
 A real Aerosonde has no landing gear: it launches from a mount on a car roof and [lands on its belly](https://airbornescience.nasa.gov/aircraft/Mk_44_Aerosonde). PX4's fixed-wing take-off also defaults to a [catapult or hand launch](https://docs.px4.io/main/en/flight_modes_fw/takeoff). Following them avoids inventing landing gear and a steered ground roll.
@@ -295,7 +296,7 @@ A real Aerosonde has no landing gear: it launches from a mount on a car roof and
 | Attitude lost, or a part keeps failing for 100 ms | Motors off | Motor off, control surfaces centred |
 | Navigation unhealthy at arming | Refuse to arm, or give up before the take-off | Refuse to arm, or give up before the launch |
 
-The actions and both thresholds are **my call**. While the path, or the vehicle in `attitude_and_thrust`, has been failing for less than 100 ms, the last wanted attitude and thrust are held. The last good actuator settings are held only while the attitude controller or the allocation fails. While there is no present state, the last thrust goes on without a torque. That is much better than the last settings: with 100 ms of IMU data lost at the worst moment after a corner, 5 of 300 simulated x500s turned over, and with the last settings all of 100 did.
+The actions and both thresholds are **my call**. While the path, or the vehicle in `attitude_and_thrust`, has been failing for less than 100 ms, the last wanted attitude and thrust are held. The last good actuator settings are held only while the attitude controller or the allocation fails. While there is no present state, the last thrust goes on without a torque. That is much better than the last settings: with 100 ms of IMU data lost just after a corner, none of 1,000 simulated x500s turned over, and with the last settings all of them did. But only a clock can tell the autopilot that no sample came. **So a program must call the step from a clock, and not only when a sample comes.** Without one, a failsafe that waits for 100 ms comes too late.
 
 - **Return** climbs to a set height and flies the mission's legs backwards to the start. Both vehicles then land. This needs nothing from Linux, and it avoids the geofences because those legs were checked before upload **(my call)**.
 - **Geofences** are polygons, either keep-in or keep-out.

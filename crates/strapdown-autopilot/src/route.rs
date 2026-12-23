@@ -29,7 +29,11 @@ pub struct Stage {
     /// What the vehicle is doing.
     pub mode: Mode,
     /// The number of the mission's item that it flies, or was flying when it was told to do something else. The
-    /// take-off is number 1. On the way back, this is the waypoint that it comes from, so it counts down.
+    /// take-off is number 1.
+    ///
+    /// On the way back, this is the waypoint that the vehicle comes from, so it counts down. A landing keeps the number
+    /// of the item that led to its place, and not that of [`MissionItem::Land`]. So the landing at the start, after a
+    /// return, has number 1.
     pub item: usize,
     /// The manoeuvre that it flies for that.
     pub manoeuvre: Manoeuvre,
@@ -77,31 +81,44 @@ impl Route {
         }
     }
 
-    /// Begins `mode` at the place `here`, for a vehicle that has come to `item`.
-    pub(crate) fn begin(&self, mode: Mode, item: usize, here: PathPoint) -> Stage {
-        let manoeuvre = match mode {
-            Mode::TakeOff | Mode::Mission => return self.begin_item(item),
-            Mode::Hold => Manoeuvre::Loiter {
+    /// Stays at the place `here`, for a vehicle that has come to `item`.
+    pub(crate) const fn hold(item: usize, here: PathPoint) -> Stage {
+        Stage {
+            mode: Mode::Hold,
+            item,
+            manoeuvre: Manoeuvre::Loiter {
                 center: here,
                 radius: None,
                 duration: None,
             },
-            Mode::Return if here.height < self.return_height && self.has_way_back(item) => {
-                let height = self.return_height;
-                Manoeuvre::Climb {
-                    to: PathPoint { height, ..here },
-                }
-            }
-            Mode::Return => return self.fly_back(item),
-            Mode::Land => {
-                let height = self.start;
-                Manoeuvre::Land {
-                    place: PathPoint { height, ..here },
-                }
-            }
-            Mode::Descend => Manoeuvre::Descend,
-        };
-        Stage { mode, item, manoeuvre }
+        }
+    }
+
+    /// Turns back at the place `here`, for a vehicle that has come to `item`.
+    pub(crate) fn turn_back(&self, item: usize, here: PathPoint) -> Stage {
+        if here.height >= self.return_height || !self.has_way_back(item) {
+            return self.fly_back(item);
+        }
+        let height = self.return_height;
+        Stage {
+            mode: Mode::Return,
+            item,
+            manoeuvre: Manoeuvre::Climb {
+                to: PathPoint { height, ..here },
+            },
+        }
+    }
+
+    /// Lands below the place `here`, for a vehicle that has come to `item`.
+    pub(crate) const fn land(&self, item: usize, here: PathPoint) -> Stage {
+        let height = self.start;
+        Stage {
+            mode: Mode::Land,
+            item,
+            manoeuvre: Manoeuvre::Land {
+                place: PathPoint { height, ..here },
+            },
+        }
     }
 
     /// Asks `vehicle` whether it can fly all manoeuvres of the mission, and those of the way back from its last place.
@@ -112,7 +129,7 @@ impl Route {
     pub(crate) fn check(&self, vehicle: &impl Manoeuvres) -> Result<(), (Stage, ControlFault)> {
         // The last item is the landing.
         let last = self.mission.items().len().saturating_sub(1);
-        let way_back = self.begin(Mode::Return, last, self.place_after(last));
+        let way_back = self.turn_back(last, self.place_after(last));
         self.all_from(self.first())
             .chain(self.all_from(way_back))
             .try_for_each(|stage| vehicle.check(&stage.manoeuvre).map_err(|fault| (stage, fault)))
@@ -141,8 +158,8 @@ impl Route {
                 };
                 (Mode::Mission, loiter)
             }
-            Some(MissionItem::Return) => return self.begin(Mode::Return, before, here),
-            Some(MissionItem::Land) | None => return self.begin(Mode::Land, before, here),
+            Some(MissionItem::Return) => return self.turn_back(before, here),
+            Some(MissionItem::Land) | None => return self.land(before, here),
         };
         Stage { mode, item, manoeuvre }
     }
@@ -152,7 +169,7 @@ impl Route {
     fn fly_back(&self, item: usize) -> Stage {
         let mut places = self.places_back_from(item);
         let (Some((item, from)), Some((_, to))) = (places.next(), places.next()) else {
-            return self.begin(Mode::Land, 1, self.place_after(0));
+            return self.land(1, self.place_after(0));
         };
         let raised = |place: PathPoint| PathPoint {
             height: place.height.max(self.return_height),
@@ -190,7 +207,7 @@ impl Route {
 mod tests {
     use super::{Route, Stage};
     use crate::testing::{demo_mission, meters, seconds, waypoint};
-    use crate::{Manoeuvre, Mission, MissionItem, Mode, PathPoint};
+    use crate::{Manoeuvre, Mission, MissionItem, PathPoint};
     use std::string::String;
     use std::vec::Vec;
     use std::{format, vec};
@@ -310,7 +327,7 @@ mod tests {
             ),
         ];
         for (item, here, expected) in cases {
-            let stage = route.begin(Mode::Return, item, here);
+            let stage = route.turn_back(item, here);
             assert_eq!(all_from(&route, stage), expected, "from item {item}");
         }
     }
@@ -334,22 +351,12 @@ mod tests {
     }
 
     #[test]
-    fn what_begins_here_ends_as_its_mode_says() {
+    fn a_hold_has_no_end_and_a_landing_ends_the_flight() {
         let route = route(&three_waypoints());
         let here = point(150.0, 5.0, 295.0);
-        let cases = [
-            (
-                Mode::Hold,
-                "Hold 3: stay at (150, 5, 295)",
-                Some("Hold 3: stay at (150, 5, 295)"),
-            ),
-            (Mode::Land, "Land 3: land at (150, 5, 200)", None),
-            (Mode::Descend, "Descend 3: descend", None),
-        ];
-        for (mode, begins, then) in cases {
-            let stage = route.begin(mode, 3, here);
-            assert_eq!(in_words(&stage), begins);
-            assert_eq!(route.next(&stage).as_ref().map(in_words).as_deref(), then);
-        }
+        let hold = Route::hold(3, here);
+        assert_eq!(in_words(&hold), "Hold 3: stay at (150, 5, 295)");
+        assert_eq!(route.next(&hold), Some(hold));
+        assert_eq!(all_from(&route, route.land(3, here)), ["Land 3: land at (150, 5, 200)"]);
     }
 }

@@ -50,9 +50,9 @@ pub(super) struct Moment {
 /// Collects the log and the plots of a flight, in files with temporary names.
 ///
 /// The log holds the events that the estimator was given, in their order, so a replay of it gives the same solutions and
-/// reports, bit for bit. **That holds only as long as the estimator was given nothing else.** Over a hole in the IMU data,
-/// the autopilot makes up samples, or tells the estimator of a gap, and the log has neither. The simulator loses no sample,
-/// and a flight ends with an error if the autopilot says that one was missing.
+/// reports, bit for bit. **That holds only as long as the estimator was given nothing else.** The autopilot tells it of
+/// a hole in the IMU data as a gap, which the log doesn't have. The simulator loses no sample, and a flight ends with
+/// an error if the autopilot says that one was missing.
 pub(super) struct Recorder {
     log: LogWriter,
     // The open files come before the unfinished ones, so that they are closed before those are removed.

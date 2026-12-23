@@ -12,6 +12,9 @@ use strapdown::{Doubt, Micros, NavHealth, NavQuantity};
 /// A vehicle that was armed also has this long until all that a take-off needs can be trusted. In simulation, an x500
 /// got there with its third fix after it was armed, in each of 398 flights. That is 3 s later at the most, so two of
 /// its fixes can get lost.
+///
+/// If one of these is doubted for this long before the vehicle has left the ground, it gives up its take-off. An
+/// aircraft that is ready on its launcher does so too.
 pub const LASTING_DOUBT: Micros = Micros(5_000_000);
 
 const QUANTITIES: [NavQuantity; 5] = [
@@ -52,6 +55,13 @@ impl Doubts {
     /// Whether one of `quantities` is doubted.
     pub fn concern(&self, quantities: &[NavQuantity]) -> bool {
         self.iter().any(|doubted| quantities.contains(&doubted.quantity))
+    }
+
+    /// Whether one of `quantities` has been doubted for [`LASTING_DOUBT`] by now.
+    pub(crate) fn have_lasted(&self, quantities: &[NavQuantity], now: Micros) -> bool {
+        let has_lasted = |doubted: &Doubted| now.since(doubted.since).is_some_and(|time| time >= LASTING_DOUBT);
+        self.iter()
+            .any(|doubted| quantities.contains(&doubted.quantity) && has_lasted(doubted))
     }
 
     /// Asks `health` what it doubts `now`. What was doubted before keeps its time.

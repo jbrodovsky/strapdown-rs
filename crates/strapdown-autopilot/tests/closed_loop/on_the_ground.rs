@@ -6,8 +6,8 @@ use strapdown::nalgebra::{SVector, Vector3};
 use strapdown::uom::si::f64::{Angle, AngularVelocity, Length, Time, Velocity};
 use strapdown::uom::si::{angle, angular_velocity, length};
 use strapdown::{
-    Alignment, AlignmentConfig, BiasSigmas, HealthLimits, Ins, LatitudeLongitude, Micros, NavError, Plant,
-    SensorSource, StartState,
+    Alignment, AlignmentConfig, BiasSigmas, HealthLimits, LatitudeLongitude, Micros, NavError, Plant, SensorSource,
+    StartState,
 };
 use strapdown_autopilot::orientate::vehicle::path::LineOfSight;
 use strapdown_autopilot::regulate::geometric::AttitudeController;
@@ -22,7 +22,8 @@ use strapdown_physics::{Earth, Environment, FlightDynamics, Ground, SensorSuite,
 use crate::flight::{SAMPLE, assert_healthy};
 use crate::multirotor::{WIND, World, geometric, line_of_sight, x500};
 use crate::sensing::{
-    InsWith, State, ekf, ins_config, magnetic_field, meters, origin, plane, sensor_errors, start_sigmas, steady_wind,
+    InsWith, State, ekf, ins_config, ins_from, magnetic_field, meters, origin, plane, sensor_errors, start_sigmas,
+    steady_wind,
 };
 
 type Motors = [AngularVelocity; 4];
@@ -101,11 +102,6 @@ fn world(seed: u64) -> World {
 type Estimator = InsWith<Ekf<State>>;
 type MakeEstimator = fn(&StartState) -> Result<Estimator, NavError>;
 
-fn make_estimator(start: &StartState) -> Result<Estimator, NavError> {
-    let filter = ekf(start.mean(), &start.covariance()?);
-    Ins::new(filter, start.time, ins_config())
-}
-
 /// A vehicle that stands in a simulated world, and its commander.
 struct Stand {
     world: World,
@@ -128,9 +124,10 @@ impl Stand {
             health_limits: HealthLimits::default(),
             return_height: meters(30.0),
         };
+        let make_estimator: MakeEstimator = |start| Ok(ins_from(ekf, start));
         let mut commander = Commander::new(
             Alignment::new(ins, AlignmentConfig::new(&ins.noise, biases)).unwrap(),
-            make_estimator as MakeEstimator,
+            make_estimator,
             PathFollower::new(line_of_sight()),
             geometric(),
             Standing(x500()),

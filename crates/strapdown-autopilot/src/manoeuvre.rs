@@ -4,7 +4,7 @@
 //! [`Manoeuvres`] knows how: with every step it looks at its [`Situation`], gives the autopilot an [`Instruction`], and
 //! says how far it has got.
 
-use strapdown::uom::si::f64::{Length, Time, Velocity};
+use strapdown::uom::si::f64::{Angle, Length, Time, Velocity};
 
 use crate::{ControlFault, FlightState, Leg, PathPoint, PathSetpoint, Vehicle};
 
@@ -84,6 +84,12 @@ pub enum Progress {
     OnTheGround,
     /// It is under way in the air.
     InTheAir,
+    /// It is under way in the air, and can't be broken off now. Until the vehicle says something else, it
+    /// [refuses](crate::Refusal::Committed) every request.
+    ///
+    /// An aircraft can say this while it flares, because it is slow then and close to the ground, and for the first
+    /// seconds after its launch. A vehicle that can always stop, as a multirotor can, never needs it.
+    Committed,
     /// The manoeuvre is over, and the next one can begin. After a landing, the vehicle is disarmed.
     Done,
 }
@@ -94,14 +100,21 @@ pub struct Situation {
     /// Where the vehicle is and how it moves. This is from the step before, one IMU sample ago.
     pub state: FlightState,
     /// What the path asked for last, with the way that is left. `None` until the leg that was given last in this
-    /// manoeuvre has been worked out, and while the vehicle holds a command.
+    /// manoeuvre has been worked out, for as long as that leg [can't be followed](crate::Armed::refused_leg), and while
+    /// the vehicle holds a command.
     pub setpoint: Option<PathSetpoint>,
+    /// How uncertain the height of the state is: one standard deviation, as the estimator states it.
+    pub height_deviation: Length,
     /// The height above the ground that the range finder shows. `None` without a reading from the last 0.3 s, or while
     /// it doesn't look down.
     pub height_above_ground: Option<Length>,
     /// Where the vehicle stood when it was armed.
     pub start: PathPoint,
-    /// For how long the manoeuvre has been going on. The time for which it was held isn't counted.
+    /// Where its nose pointed then, from north towards east. For an aircraft on its launcher, that is the way in which
+    /// it is launched.
+    pub start_heading: Angle,
+    /// For how long the manoeuvre has been going on. The time for which it was held isn't counted, and a landing that
+    /// was held begins at zero again.
     pub elapsed: Time,
 }
 
@@ -120,12 +133,19 @@ pub trait Manoeuvres: Vehicle {
     /// What the vehicle has to remember while it flies a manoeuvre, such as since when it has been touching the ground.
     /// Use `()` for nothing.
     ///
-    /// Every manoeuvre begins with a new one, also when it goes on after a hold.
+    /// Every manoeuvre begins with a new one. One that goes on after a hold has the one from before, as it has the time
+    /// in [`Situation::elapsed`]. **Only a landing begins anew after a hold,** with a new memory and at the time zero,
+    /// because the vehicle has to line up again.
     type Memory: Default;
 
     /// What to do now for `manoeuvre`, and how far the vehicle has got with it.
     ///
     /// This is called with every IMU sample, as long as there is a state for the present time.
+    ///
+    /// It is called on the vehicle that the autopilot flies. So what [`Vehicle::attitude_and_thrust`] and the other
+    /// functions of [`Vehicle`] have kept in it is there to be read, such as the thrust that was wanted last.
+    /// [`check`](Self::check) is asked of another copy, the one that was given to
+    /// [`Commander::new`](crate::Commander::new) and has never flown.
     fn fly(
         &self,
         manoeuvre: &Manoeuvre,
