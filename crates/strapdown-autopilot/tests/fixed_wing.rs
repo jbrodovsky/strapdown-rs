@@ -89,8 +89,7 @@ fn newton_meters(roll: f64, pitch: f64, yaw: f64) -> Vec3<Body, TorqueVector> {
 /// rudder     210.5 * 0.5236 * 2.8956 * -0.069, and * 0.0024   = -22.0 and 0.8 N m
 /// ```
 ///
-/// The propeller neither pulls nor brakes at a throttle of 0.67 at 25 m/s, so with full throttle that is at 25 / 0.67 =
-/// 37 m/s. The steepest climb at 25 m/s is 13.8 degrees: 107.9 N * sin(13.8 degrees) / (1 - 0.7807^2) = 66 N.
+/// The steepest climb at 25 m/s is 13.8 degrees, so the thrust is 107.9 N * sin(13.8 degrees) / (1 - 0.7807^2) = 66 N.
 fn properties() -> FixedWingProperties {
     FixedWingProperties {
         mass: Aerosonde::new().unwrap().mass().mass(),
@@ -108,7 +107,6 @@ fn properties() -> FixedWingProperties {
             throttle: 0.928,
         },
         static_thrust: newtons(66.0),
-        pitch_speed: meters_per_second(37.4),
         surface_limit: degrees(30.0),
         aileron_torque: newton_meters(54.3, 0.0, -3.5),
         elevator_torque: newton_meters(0.0, -20.7, 0.0),
@@ -192,6 +190,11 @@ struct Flight<L> {
 impl<L: AttitudeLaw> Flight<L> {
     /// Level flight to the north at 25 m/s through air that moves as `wind` says, in m/s to the north, east and down.
     fn new(law: L, wind: [f64; 3]) -> Self {
+        Self::at_height(law, wind, START)
+    }
+
+    /// The same flight at another height, in m.
+    fn at_height(law: L, wind: [f64; 3], height: f64) -> Self {
         let level = RollPitchHeading {
             pitch: degrees(3.086),
             ..RollPitchHeading::default()
@@ -203,7 +206,7 @@ impl<L: AttitudeLaw> Flight<L> {
             rudder: degrees(-0.057),
             throttle: 0.7807,
         };
-        Self::from_attitude(law, level, through_air, &trim, wind)
+        Self::from_attitude(law, level, through_air, &trim, wind, height)
     }
 
     /// Any other start, with this velocity through the air.
@@ -213,12 +216,13 @@ impl<L: AttitudeLaw> Flight<L> {
         through_air: Vec3<Ltp, LinearVelocity>,
         actuators: &physics::FixedWingActuators,
         [north, east, down]: [f64; 3],
+        height: f64,
     ) -> Self {
         let below = LatitudeLongitude {
             latitude: degrees(45.0),
             longitude: degrees(10.0),
         };
-        let origin = Geodetic::new(below, meters(START)).unwrap();
+        let origin = Geodetic::new(below, meters(height)).unwrap();
         let plane = TangentPlane::new(origin);
         let wind = Vec3::north_east_down::<velocity::meter_per_second>(north, east, down);
         let attitude = plane.axes() * Rot::from_roll_pitch_heading(attitude);
@@ -451,6 +455,9 @@ fn a_climb_of_50_m_keeps_the_airspeed_within_a_tenth() {
 
 /// Asks for a climb at 20 m/s to 1 km higher, and for a turn of 2 rad/s, which takes 79 degrees of bank and a wing that
 /// carries five times the weight. First for each alone and then for both, and also at an airspeed below the stall.
+///
+/// It must still do what it can. At 1.2 stall speeds, the slowest that it flies, the wing can carry it at a bank whose
+/// cosine is 1 / 1.2^2, or 46 degrees. With 1 degree for the attitude controller, that leaves 45.
 fn check_that_it_never_gets_slow(name: &str, law: impl AttitudeLaw + Copy) {
     for (climb_rate, side, airspeed) in [
         (20.0, 0.0, CRUISE),
@@ -480,7 +487,7 @@ fn check_that_it_never_gets_slow(name: &str, law: impl AttitudeLaw + Copy) {
         }
         if side != 0.0 {
             let bank = side * flight.bank();
-            assert!(bank > 30.0, "{case}: {bank} degrees of bank");
+            assert!(bank > 45.0, "{case}: {bank} degrees of bank");
         }
     }
 }
@@ -491,21 +498,110 @@ fn a_climb_beyond_the_motor_and_a_turn_beyond_the_stall_keep_the_airspeed() {
     check_that_it_never_gets_slow("PID", pid());
 }
 
+/// Climbs for 20 s at the least airspeed, and is then told to fly level or 20 m lower, straight on or in a turn.
+///
+/// The nose needs a moment to come down from the climb. If the throttle closes at once, the aircraft climbs on without
+/// power.
+#[test]
+fn the_end_of_a_climb_keeps_the_airspeed() {
+    fn check(name: &str, law: impl AttitudeLaw + Copy) {
+        for (lower, side) in [0.0, 20.0]
+            .iter()
+            .flat_map(|lower| [0.0, 1.0, -1.0].map(|side| (*lower, side)))
+        {
+            let mut flight = Flight::new(law, WINDS[0]);
+            let climb = flight.fly(20, |_, now| turning(now, 2.0 * side, 10.0, START + 1_000.0));
+            let end = flight.height() - lower;
+            let after = flight.fly(20, |_, now| turning(now, 2.0 * side, 10.0, end));
+            for flown in [climb, after] {
+                assert!(
+                    flown.airspeed[0] > SLOWEST,
+                    "{name}, {lower} m lower, side {side}: {flown:?}"
+                );
+            }
+        }
+    }
+    check("geometric", geometric());
+    check("PID", pid());
+}
+
+/// Climbs and sinks by 100 m every 10 s, in a turn at the least airspeed.
+#[test]
+fn climbs_and_descents_in_turn_keep_the_airspeed() {
+    let mut flight = Flight::new(geometric(), WINDS[0]);
+    let flown = flight.fly(80, |time, now| {
+        let height = if time % 20.0 < 10.0 { START + 100.0 } else { START };
+        turning(now, 2.0, 10.0, height)
+    });
+    assert!(flown.airspeed[0] > SLOWEST, "{flown:?}");
+}
+
+/// Numbers that look random and are the same in each run: the SplitMix64 generator.
+struct Dice(u64);
+
+impl Dice {
+    /// The next number, from `low` to `high`.
+    fn between(&mut self, low: f64, high: f64) -> f64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mixed = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        low + (high - low) * (mixed ^ (mixed >> 31)) as f64 / u64::MAX as f64
+    }
+}
+
+/// Any command may follow any other. Each flight gets 12 of them, 5 s each, from one end of what can be asked for to
+/// the other and beyond.
+///
+/// In 3 km, the air has 0.74 times the density of that at sea level. The stall and the limit are 1 / 0.74^0.5 times as
+/// fast there.
+#[test]
+fn random_commands_keep_the_airspeed() {
+    fn check(name: &str, law: impl AttitudeLaw + Copy, start: f64) {
+        let density = standard_atmosphere(meters(start)).unwrap().density.value;
+        let slowest = SLOWEST * (1.225 / density).sqrt();
+        for seed in 0..20 {
+            let mut dice = Dice(seed);
+            let mut flight = Flight::at_height(law, WINDS[0], start);
+            for _ in 0..12 {
+                let (course, airspeed) = (dice.between(-PI, PI), dice.between(0.0, 35.0));
+                let (rate, climb_rate) = (dice.between(-1.0, 1.0), dice.between(-5.0, 5.0));
+                let height = start + dice.between(-200.0, 200.0);
+                let flown = flight.fly(5, |_, _| CourseSpeedHeight {
+                    course_rate: AngularVelocity::new::<angular_velocity::radian_per_second>(rate),
+                    climb_rate: meters_per_second(climb_rate),
+                    ..straight(course, airspeed, height)
+                });
+                assert!(
+                    flown.airspeed[0] > slowest,
+                    "{name}, seed {seed}, from {start} m: {flown:?}"
+                );
+            }
+        }
+    }
+    for start in [START, 3_000.0] {
+        check("geometric", geometric(), start);
+        check("PID", pid(), start);
+    }
+}
+
 /// The motor can give 32.4 m/s in level flight, and the stall speed is 17.5 m/s. Asked for 40 or for 10 m/s, the
 /// aircraft must stay at its height, and not dive for the one or fall out of the other. In straight flight, a fifth of
 /// the 5 m that the design allows a turn has to do.
+///
+/// The slowest that it flies is 1.2 * 17.5 = 21 m/s at sea level. In 100 m, that is 0.5 % more, because the air is 1 %
+/// thinner. Another 0.5 % come from the pitot tube: it only measures the part of the airspeed along the nose, which
+/// points 5.6 degrees above the path. That makes 21.2 m/s.
 #[test]
 fn an_airspeed_out_of_reach_costs_no_height() {
-    for (asked, expected) in [(40.0, 32.4), (10.0, 1.2 * 17.5)] {
+    for (asked, expected) in [(40.0, 32.4), (10.0, 21.2)] {
         let mut flight = Flight::new(geometric(), WINDS[0]);
         let flown = flight.fly(60, |_, _| straight(0.0, asked, START));
         assert!(flown.airspeed[0] > SLOWEST, "{asked} m/s: {flown:?}");
         assert!(flown.height[0] > START - 1.0, "{asked} m/s: {flown:?}");
         assert!(flown.height[1] < START + 1.0, "{asked} m/s: {flown:?}");
-        // The air is 0.5 % less dense than at sea level, which makes the stall 0.1 m/s faster.
         let airspeed = flight.airspeed();
         assert!(
-            (airspeed - expected).abs() < 0.3,
+            (airspeed - expected).abs() < 0.1,
             "{asked} m/s: flies at {airspeed} m/s"
         );
     }
@@ -560,7 +656,7 @@ fn it_flies_again_after_it_has_stopped() {
                 ..RollPitchHeading::default()
             };
             let off = physics::FixedWingActuators::default();
-            let mut flight = Flight::from_attitude(geometric(), attitude, Vec3::zeros(), &off, WINDS[0]);
+            let mut flight = Flight::from_attitude(geometric(), attitude, Vec3::zeros(), &off, WINDS[0], START);
             flight.pitot = pitot;
             let flown = flight.fly(40, |_, _| straight(0.0, CRUISE, START));
             assert!(flown.height[0] > START - 95.0, "from {pitch} degrees: {flown:?}");
@@ -702,12 +798,12 @@ fn airframe(flight: &LevelFlight, torque: Vec3<Body, TorqueVector>, thrust: f64)
 #[test]
 fn the_airframe_does_what_the_control_wants_of_its_surfaces() {
     for flight in [properties().cruise, properties().fast] {
-        let (_, steady) = airframe(&flight, Vec3::zeros(), 10.0);
+        let (_, steady) = airframe(&flight, Vec3::zeros(), 40.0);
         // The elevator alone holds the nose. The angles are rounded to 0.01 degrees. At 30 m/s, 1 degree of the
         // elevator makes 1.0 N m, and 1 degree of the pitch 2.7 N m. Half of 0.01 degrees of both is 0.02 N m.
         assert!(steady.y.abs() < 0.02, "{steady:?}");
         for [roll, pitch, yaw] in [[10.0, 0.0, 0.0], [0.0, 5.0, 0.0], [0.0, 0.0, 5.0], [-20.0, -8.0, 3.0]] {
-            let (_, torque) = airframe(&flight, newton_meters(roll, pitch, yaw), 10.0);
+            let (_, torque) = airframe(&flight, newton_meters(roll, pitch, yaw), 40.0);
             let off = (torque - steady - Vector3::new(roll, pitch, yaw)).amax();
             // The torques of the properties are rounded to 0.1 N m of 20.
             assert!(off < 0.1, "asked for {roll}, {pitch}, {yaw} N m and got {torque:?}");
@@ -719,7 +815,8 @@ fn the_airframe_does_what_the_control_wants_of_its_surfaces() {
 /// has left. The control learns the rest as drag.
 #[test]
 fn the_propeller_pulls_as_the_control_thinks() {
-    for (flight, thrust) in [(properties().cruise, 10.8), (properties().fast, 14.4)] {
+    for flight in [properties().cruise, properties().fast] {
+        let thrust = 66.0 * flight.throttle * flight.throttle;
         let pull = |more: f64| airframe(&flight, Vec3::zeros(), thrust + more).0;
         let more_pull = pull(9.0) - pull(0.0);
         assert!((more_pull - 9.0).abs() < 0.9, "9 N more pull is {more_pull}");

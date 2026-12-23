@@ -13,14 +13,18 @@
 //!
 //! The first two are [`Vehicle::attitude_and_thrust`], and the last is [`Vehicle::allocate`].
 //!
-//! # Airspeeds
+//! # Airspeeds and height
 //!
 //! The airspeed of a [`CourseSpeedHeight`] is the true one: how fast the aircraft moves through the air. It is worked
 //! out from the dynamic pressure and the density of the standard atmosphere at [`FlightState::height`].
 //!
-//! Those that describe the aircraft, in [`FixedWingProperties`], are **for the air at sea level**. What the wing and
-//! the surfaces do depends on the dynamic pressure, so an aircraft that stalls at 17.5 m/s there stalls at 18.4 m/s in
-//! 1 km.
+//! The numbers that describe the aircraft, in [`FixedWingProperties`], are **for the air at sea level**, and the
+//! control works out what they are higher up. The wing, the surfaces and the drag depend on the dynamic pressure, so an
+//! aircraft that stalls at 17.5 m/s at sea level stalls at 18.4 m/s in 1 km. The thrust falls with the density of the
+//! air.
+//!
+//! The standard atmosphere goes from -1 km to 20 km. Outside of that, both steps return an error, and there are no
+//! settings for the actuators.
 //!
 //! # Without an airspeed sensor
 //!
@@ -31,6 +35,15 @@
 //! **A reading below 60 % of the stall speed counts as none.** In the air, it means either that the sensor is dead, or
 //! that the aircraft has stopped flying. The same is right for both. A simulated Aerosonde that is let go at rest flies
 //! again after it has lost 40 m, with a sensor that works and with one that is stuck at zero.
+//!
+//! **A sensor that is stuck at a believable airspeed isn't noticed.** Stuck at 28 m/s with 25 m/s asked for, an
+//! Aerosonde slows down to 20.9 m/s and flies 7 m too low.
+//!
+//! # When the motor fails
+//!
+//! **The aircraft doesn't notice that the motor is gone, and gets slower than its stall speed.** It goes on holding its
+//! height with a thrust that isn't there. An Aerosonde falls to 14 or 15 m/s within 6 s, and then glides at 16 m/s. It
+//! can't turn, because it doesn't bank below the stall speed.
 //!
 //! # The attitude controller
 //!
@@ -90,7 +103,6 @@
 //!         throttle: 0.93,
 //!     },
 //!     static_thrust: Force::new::<force::newton>(66.0),
-//!     pitch_speed: meters_per_second(37.4),
 //!     surface_limit: degrees(30.0),
 //!     aileron_torque: Vec3::forward_right_down::<torque::newton_meter>(54.3, 0.0, -3.5),
 //!     elevator_torque: Vec3::forward_right_down::<torque::newton_meter>(0.0, -20.7, 0.0),
@@ -169,12 +181,18 @@ const LEAST_READING: f64 = 0.6;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CourseSpeedHeight {
     /// The direction over the ground, clockwise from north. In wind, the nose points beside it.
+    ///
+    /// If the wind is faster than the aircraft, it can't fly every course. Where it can't, it keeps its airspeed and
+    /// its height, and may circle.
     pub course: Angle,
     /// How fast the course turns, positive to the right. The aircraft can follow up to
     /// [`FixedWing::max_course_rate`].
     pub course_rate: AngularVelocity,
     /// The true airspeed. One below 1.2 times the stall speed counts as that. One that the motor can't give is flown as
     /// closely as the motor allows, at the wanted height.
+    ///
+    /// In gusts and in rising air, the aircraft flies faster than this. For an Aerosonde in air that rises at 4 m/s, it
+    /// is up to 2.4 m/s, and 5 m/s without an airspeed sensor.
     pub airspeed: Velocity,
     /// The height above the ellipsoid, as in [`FlightState::height`].
     pub height: Length,
@@ -201,8 +219,11 @@ pub struct FixedWingActuators {
 /// A steady flight, straight and level.
 ///
 /// Two of these at different airspeeds are all that the control has to know about the wing. In steady flight, the lift
-/// is the weight, or more in a turn. Both the angle of attack and the elevator change evenly with that lift over the
-/// dynamic pressure, so two flights give them for every airspeed and bank.
+/// is the weight, or more in a turn. The angle of attack changes evenly with that lift over the dynamic pressure, so
+/// two flights give it for every airspeed and bank.
+///
+/// The elevator does too, but only nearly in a turn, since the turn itself also holds the nose down. For an Aerosonde
+/// at 47 degrees of bank, the two flights give -15.3 degrees, and it takes -16.8 degrees. The control learns the rest.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LevelFlight {
     /// The airspeed, for the air at sea level.
@@ -222,6 +243,16 @@ pub struct LevelFlight {
 ///
 /// The numbers don't have to be exact: the control learns up to 5 degrees of pitch, and a drag of up to a quarter of
 /// the static thrust, while it flies.
+///
+/// All of them are for the air at sea level. Those that were measured higher up have to be converted, with the density
+/// of the air there over the 1.225 kg/m^3 at sea level:
+///
+/// - Multiply the true airspeeds and the throttles by the square root of that ratio. An indicated airspeed is one for
+///   sea level already.
+/// - Divide `static_thrust` by the ratio.
+/// - The angles and the torques stay as they are.
+///
+/// In 1 km, the ratio is 0.91 and its root 0.95.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FixedWingProperties {
     /// The mass of the whole aircraft.
@@ -234,9 +265,17 @@ pub struct FixedWingProperties {
     pub stall_speed: Velocity,
     /// Level flight at the usual airspeed, which is at least 1.2 times the stall speed.
     pub cruise: LevelFlight,
-    /// Level flight at a higher airspeed.
+    /// Level flight at a higher airspeed, by a fifth or more. The nose is lower than in cruise, and the elevator
+    /// further down, or in the same place if the aircraft is only just stable. If the elevator is further up, it may
+    /// have the wrong sign, or the aircraft isn't stable.
+    ///
+    /// The closer the two flights are, the more an error in reading this one counts. In a turn at 60 degrees of bank,
+    /// it counts 3 times if this flight is a fifth faster, and 6 times if it is a tenth faster.
     pub fast: LevelFlight,
-    /// The first number of the propeller: `thrust = static_thrust * (throttle^2 - (airspeed / pitch_speed)^2)`.
+    /// The thrust with full throttle, for the air at sea level. With less throttle, it is `static_thrust * throttle^2`.
+    ///
+    /// This is the thrust of a propeller that isn't moving through the air. In flight it pulls less, and what is
+    /// missing counts as drag.
     ///
     /// It is found best in a steady climb at the cruise airspeed with full throttle, as
     /// `weight * climb rate / airspeed / (1 - cruise throttle^2)`. The thrust of the aircraft held still on the ground
@@ -245,11 +284,6 @@ pub struct FixedWingProperties {
     /// If in doubt, take less. With too much, the aircraft climbs too steeply at first, and gets slower than it should
     /// until it has learned that.
     pub static_thrust: Force,
-    /// The second number of the propeller: the airspeed, for the air at sea level, at which it stops pulling with full
-    /// throttle. That is about the propeller's pitch times its turns per second.
-    ///
-    /// It matters little. An error in it changes the thrust and the drag by the same amount.
-    pub pitch_speed: Velocity,
     /// How far each control surface goes to either side.
     pub surface_limit: Angle,
     /// The torque of the ailerons at `surface_limit`, at the cruise airspeed. It rolls the aircraft to the right.
@@ -286,7 +320,10 @@ pub struct FixedWingResponse {
 /// the steps and an example.
 ///
 /// It keeps its airspeed first. Asked to climb faster than the motor allows, or to turn tighter than the wing can carry
-/// it, it climbs and turns as well as it can without getting too slow.
+/// it, it climbs and turns as well as it can without getting too slow. That takes a motor that works.
+///
+/// The thrust in its [`AttitudeThrust`] is that of a propeller standing still. For an Aerosonde in cruise it is 40 N,
+/// of which the aircraft feels 11 N.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FixedWing {
     /// The dynamic pressure at the cruise airspeed, in Pa.
@@ -306,8 +343,10 @@ impl FixedWing {
     /// Returns a [`ControlFault::Setting`] that names the number that can't work:
     ///
     /// - one that is not finite, or not more than zero where it has to be,
-    /// - a cruise airspeed below 1.2 times the stall speed, or a `fast` one that isn't above it,
-    /// - a throttle above 1 in level flight, or one at which the propeller doesn't pull,
+    /// - a cruise airspeed below 1.2 times the stall speed,
+    /// - a throttle above 1 in level flight,
+    /// - a `fast` flight that isn't faster than the one in cruise, or in which the nose isn't lower, or in which the
+    ///   elevator is further up,
     /// - a surface that turns the aircraft the other way than [`FixedWingActuators`] says.
     pub fn new(properties: &FixedWingProperties, response: &FixedWingResponse) -> Result<Self, ControlFault> {
         check_that_all_are_usable(properties, response)?;
@@ -324,13 +363,14 @@ impl FixedWing {
     }
 
     /// The fastest that the course can turn in steady flight at this `airspeed`, in still air at sea level. It is zero
-    /// below the stall speed.
+    /// below the stall speed, and for an airspeed that is negative or not a number.
     ///
     /// Give a path follower less than this. It needs about 20 % to spare, and with the wind from behind, the course
     /// turns slower than the heading by a factor of `airspeed / (airspeed + wind speed)`. Higher up the wing carries
     /// less: in 1 km, an Aerosonde at 25 m/s turns 12 % slower than at sea level.
     pub fn max_course_rate(&self, airspeed: Velocity) -> AngularVelocity {
-        let dynamic_pressure = sea_level_pressure(airspeed).max(self.least_reading);
+        // One that is negative or not a number becomes zero here.
+        let dynamic_pressure = sea_level_pressure(airspeed.max(Velocity::default())).max(self.least_reading);
         let air = Airflow {
             density: SEA_LEVEL_DENSITY,
             dynamic_pressure,
@@ -354,8 +394,8 @@ impl FixedWing {
         })
     }
 
-    /// The bank that the aircraft has now, in rad. One in which the wing can't carry it counts as the largest in which
-    /// it can, since only then is the flight a steady turn.
+    /// The bank that the aircraft has now, in rad, but no more than the largest in which the wing can carry it. Beyond
+    /// that it sinks and hardly turns faster, so more bank needs no more elevator and rudder.
     fn present_bank(&self, now: &FlightState, air: &Airflow) -> f64 {
         let most = self.turn.most_bank(air);
         now.attitude.roll_pitch_heading().roll.value.clamp(-most, most)
@@ -488,7 +528,6 @@ fn check_that_all_are_usable(
         cruise,
         fast,
         static_thrust,
-        pitch_speed,
         surface_limit,
         aileron_torque,
         elevator_torque,
@@ -508,7 +547,6 @@ fn check_that_all_are_usable(
         (fast.airspeed.value, "fast.airspeed isn't a positive number"),
         (fast.throttle, "fast.throttle isn't a positive number"),
         (static_thrust.value, "static_thrust isn't a positive number"),
-        (pitch_speed.value, "pitch_speed isn't a positive number"),
         (surface_limit.value, "surface_limit isn't a positive number"),
         (course_time.value, "course_time isn't a positive number"),
         (height_time.value, "height_time isn't a positive number"),
@@ -535,17 +573,14 @@ fn check_that_all_are_usable(
     Ok(())
 }
 
-/// Refuses level flights that an aircraft with this wing and this propeller can't fly.
+/// Refuses level flights that no aircraft can fly, or none that is stable.
 fn check_that_it_can_fly(properties: &FixedWingProperties) -> Result<(), ControlFault> {
     let FixedWingProperties {
         stall_speed,
         cruise,
         fast,
-        pitch_speed,
         ..
     } = properties;
-    // The propeller pulls if it pushes the air back faster than the aircraft flies.
-    let pulls = |flight: &LevelFlight| *pitch_speed * flight.throttle > flight.airspeed;
     let reason = if cruise.airspeed < *stall_speed * LEAST_AIRSPEED {
         "cruise.airspeed is less than 1.2 times stall_speed"
     } else if fast.airspeed <= cruise.airspeed {
@@ -554,8 +589,13 @@ fn check_that_it_can_fly(properties: &FixedWingProperties) -> Result<(), Control
         "cruise.throttle is more than 1"
     } else if fast.throttle > 1.0 {
         "fast.throttle is more than 1"
-    } else if !pulls(cruise) || !pulls(fast) {
-        "pitch_speed is so low that the propeller doesn't pull in level flight"
+    } else if fast.pitch >= cruise.pitch {
+        // The faster the air, the smaller the angle at which the wing carries the weight.
+        "fast.pitch isn't less than cruise.pitch"
+    } else if fast.elevator < cruise.elevator {
+        // A stable aircraft lifts its nose if it gets faster, and the elevator has to go down to hold it. If it is only
+        // just stable, both readings may be the same.
+        "fast.elevator is less than cruise.elevator: check its sign, positive is down"
     } else {
         return Ok(());
     };
@@ -643,7 +683,6 @@ mod tests {
                 throttle: 0.928,
             },
             static_thrust: Force::new::<force::newton>(66.0),
-            pitch_speed: meters_per_second(37.4),
             surface_limit: degrees(30.0),
             aileron_torque: newton_meters(54.3, 0.0, -3.5),
             elevator_torque: newton_meters(0.0, -20.7, 0.0),
@@ -797,7 +836,10 @@ mod tests {
         let rate = vehicle().max_course_rate(meters_per_second(25.0));
         let expected = GRAVITY * libm::tan(most.to_radians()) / 25.0;
         assert!((rate.value - expected).abs() < ROUNDING);
-        assert_eq!(vehicle().max_course_rate(meters_per_second(0.0)).value, 0.0);
+        for airspeed in [0.0, 17.0, -25.0, f64::NAN] {
+            let rate = vehicle().max_course_rate(meters_per_second(airspeed));
+            assert_eq!(rate.value, 0.0, "{airspeed} m/s");
+        }
     }
 
     #[test]
@@ -814,6 +856,117 @@ mod tests {
         };
         assert!((first(&climbing, &flying(25.0))[1] - expected).abs() < ROUNDING);
         assert!((first(&higher, &flying(25.0))[1] - expected).abs() < ROUNDING);
+    }
+
+    #[test]
+    fn it_gets_the_power_that_the_airspeed_takes() {
+        let faster = CourseSpeedHeight {
+            airspeed: meters_per_second(26.0),
+            ..straight()
+        };
+        // The power over the weight is the change of V^2 / 2g over the `airspeed_time` of 3 s. As a thrust, it is that
+        // times weight / airspeed.
+        let power = (26.0_f64.powi(2) - 25.0_f64.powi(2)) / (2.0 * GRAVITY * 3.0);
+        let more = first(&faster, &flying(25.0))[2] - first(&straight(), &flying(25.0))[2];
+        assert!((more - 11.0 * GRAVITY / 25.0 * power).abs() < ROUNDING, "{more}");
+    }
+
+    /// The nose is still up from a climb at 3 m/s, though level flight is asked for.
+    fn still_climbing() -> FlightState {
+        FlightState {
+            velocity: Vec3::north_east_down::<velocity::meter_per_second>(25.0, 0.0, -3.0),
+            ..flying(25.0)
+        }
+    }
+
+    #[test]
+    fn the_climb_that_is_left_gets_its_power_with_and_without_a_reading() {
+        // As a thrust, a climb rate is that times weight / airspeed.
+        let expected = 11.0 * GRAVITY / 25.0 * 3.0;
+        for dynamic_pressure in [flying(25.0).dynamic_pressure, None] {
+            let [climbing, level] = [still_climbing(), flying(25.0)].map(|now| FlightState {
+                dynamic_pressure,
+                ..now
+            });
+            let more = first(&straight(), &climbing)[2] - first(&straight(), &level)[2];
+            assert!((more - expected).abs() < ROUNDING, "{dynamic_pressure:?}: {more}");
+        }
+    }
+
+    /// The aircraft climbs on with just the power that it got for that, so there is no more drag than it thought.
+    #[test]
+    fn the_power_for_the_climb_that_is_left_teaches_no_drag() {
+        let mut vehicle = vehicle();
+        let mut next_thrust = || {
+            let wanted = vehicle.attitude_and_thrust(&straight(), &still_climbing(), seconds(0.02));
+            wanted.unwrap().thrust.value
+        };
+        let (before, after) = (next_thrust(), next_thrust());
+        assert!((after - before).abs() < ROUNDING, "{before} and then {after}");
+    }
+
+    #[test]
+    fn it_climbs_through_the_air_and_not_over_the_ground() {
+        // 25 m/s through the air, with a wind of 6.25 m/s from behind.
+        let now = FlightState {
+            velocity: flying(31.25).velocity,
+            ..flying(25.0)
+        };
+        let climbing = CourseSpeedHeight {
+            climb_rate: meters_per_second(2.0),
+            ..straight()
+        };
+        let [_, level_pitch, level_thrust] = first(&straight(), &now);
+        let [_, pitch, thrust] = first(&climbing, &now);
+        assert!((pitch - level_pitch - libm::asin(2.0 / 25.0).to_degrees()).abs() < ROUNDING);
+        assert!((thrust - level_thrust - 11.0 * GRAVITY / 25.0 * 2.0).abs() < ROUNDING);
+    }
+
+    /// The drag, the least airspeed and the torque of the surfaces are those of the dynamic pressure. The true airspeed
+    /// is 16 % higher in 3 km than at sea level.
+    #[test]
+    fn the_same_dynamic_pressure_is_the_same_flight_at_any_height() {
+        let [low, high] = [0.0, 3_000.0].map(|height| {
+            let height = Length::new::<length::meter>(height);
+            let now = FlightState { height, ..flying(21.0) };
+            // At 1.2 times the stall speed, which is the least airspeed that is flown, there is nothing to speed up.
+            let command = CourseSpeedHeight {
+                airspeed: meters_per_second(0.0),
+                height,
+                ..straight()
+            };
+            let demand = TorqueThrust {
+                torque: newton_meters(5.0, 1.0, 1.0),
+                thrust: Force::new::<force::newton>(0.0),
+            };
+            let actuators = vehicle().allocate(&demand, &now).unwrap().actuators;
+            let angles = [actuators.aileron, actuators.elevator, actuators.rudder];
+            (
+                first(&command, &now)[2],
+                angles.map(|angle| angle.get::<angle::degree>()),
+            )
+        });
+        assert!((low.0 - high.0).abs() < ROUNDING, "{low:?} and {high:?}");
+        for (low, high) in low.1.into_iter().zip(high.1) {
+            assert!((low - high).abs() < ROUNDING, "{low} and {high} degrees");
+        }
+    }
+
+    #[test]
+    fn it_takes_more_throttle_in_thinner_air() {
+        let throttle = |height| {
+            let demand = TorqueThrust {
+                torque: Vec3::zeros(),
+                thrust: Force::new::<force::newton>(33.0),
+            };
+            let now = FlightState { height, ..flying(25.0) };
+            vehicle().allocate(&demand, &now).unwrap().actuators.throttle
+        };
+        let [low, high] = [0.0, 3_000.0].map(Length::new::<length::meter>);
+        let density = standard_atmosphere(high).unwrap().density.value;
+        // Half of the 66 N of full throttle, and more than that where the air is thinner.
+        assert!((throttle(low) - 0.5_f64.sqrt()).abs() < ROUNDING);
+        assert!((throttle(high) - (0.5 * 1.225 / density).sqrt()).abs() < ROUNDING);
     }
 
     #[test]
@@ -883,7 +1036,7 @@ mod tests {
         // 3 m/s / 25 m/s * 0.02 s / 6 s = 0.023 degrees, and 3 m/s * 107.9 N / 25 m/s * 0.02 s / 6 s = 0.043 N.
         let pitch = level.attitude.roll_pitch_heading().pitch;
         assert!((pitch - degrees(3.09 + 5.0)).abs() < degrees(0.023), "{pitch:?}");
-        let expected = 66.0 * (0.781_f64.powi(2) - (25.0_f64 / 37.4).powi(2) + 0.25);
+        let expected = 66.0 * (0.781_f64.powi(2) + 0.25);
         assert!((level.thrust.value - expected).abs() < 0.043, "{:?}", level.thrust);
     }
 
@@ -957,6 +1110,34 @@ mod tests {
     }
 
     #[test]
+    fn a_bank_in_which_the_wing_cannot_carry_it_turns_it_no_faster() {
+        let now = banked(&flying(25.0), 85.0);
+        let wanted = vehicle().attitude_and_thrust(&straight(), &now, seconds(0.02)).unwrap();
+        let rate = (wanted.attitude * wanted.rate).si().z;
+        let most = vehicle().max_course_rate(meters_per_second(25.0));
+        assert!((rate - most.value).abs() < ROUNDING, "{rate}");
+    }
+
+    /// Without a reading, the airspeed counts as that of cruise. When the sensor comes back with another one, the
+    /// aircraft hasn't slowed down in that moment, so it must not take that for drag.
+    #[test]
+    fn a_sensor_that_comes_back_teaches_no_drag() {
+        let without = FlightState {
+            dynamic_pressure: None,
+            ..flying(22.0)
+        };
+        let mut vehicle = vehicle();
+        vehicle
+            .attitude_and_thrust(&straight(), &without, seconds(0.02))
+            .unwrap();
+        let wanted = vehicle
+            .attitude_and_thrust(&straight(), &flying(22.0), seconds(0.02))
+            .unwrap();
+        let expected = first(&straight(), &flying(22.0))[2];
+        assert!((wanted.thrust.value - expected).abs() < ROUNDING, "{:?}", wanted.thrust);
+    }
+
+    #[test]
     fn only_a_torque_and_a_thrust_that_matter_are_missing() {
         let missing = |torque, thrust| {
             let demand = TorqueThrust {
@@ -968,11 +1149,11 @@ mod tests {
         let none = missing(newton_meters(20.0, 5.0, -5.0), 10.0);
         assert_eq!(none.torque, Vec3::zeros());
         assert_eq!(none.thrust.value, 0.0);
-        // The propeller gives 66 * (1 - (25 / 37.4)^2) = 36.5 N at most, and brakes with 29.5 N at most.
-        let much = missing(newton_meters(100.0, 0.0, 0.0), 50.0);
+        // The thrust goes from zero to 66 N.
+        let much = missing(newton_meters(100.0, 0.0, 0.0), 80.0);
         assert!(much.torque.si().x > 40.0, "{much:?}");
-        assert!((much.thrust.value - 13.5).abs() < 0.1, "{much:?}");
-        assert!((missing(Vec3::zeros(), -40.0).thrust.value + 10.5).abs() < 0.1);
+        assert!((much.thrust.value - 14.0).abs() < ROUNDING, "{much:?}");
+        assert!((missing(Vec3::zeros(), -10.0).thrust.value + 10.0).abs() < ROUNDING);
     }
 
     #[test]
@@ -1011,11 +1192,11 @@ mod tests {
             velocity: flying(nan).velocity,
             ..flying(25.0)
         };
-        let nowhere = FlightState {
-            height: Length::new::<length::meter>(nan),
+        let [nowhere, too_low, too_high] = [nan, -1_001.0, 20_001.0].map(|height| FlightState {
+            height: Length::new::<length::meter>(height),
             ..flying(25.0)
-        };
-        for now in [lost, nowhere] {
+        });
+        for now in [lost, nowhere, too_low, too_high] {
             assert!(vehicle.attitude_and_thrust(&straight(), &now, seconds(0.02)).is_err());
         }
         for elapsed in [0.0, -0.02, nan] {
@@ -1035,10 +1216,18 @@ mod tests {
         assert_eq!(vehicle, before);
     }
 
+    /// If an aircraft is only just stable, its elevator hardly moves between the two flights.
+    #[test]
+    fn the_same_elevator_in_both_level_flights_is_accepted() {
+        let mut properties = properties();
+        properties.fast.elevator = properties.cruise.elevator;
+        assert!(FixedWing::new(&properties, &response()).is_ok());
+    }
+
     #[test]
     fn a_setting_that_cannot_work_is_refused_by_name() {
         type Change = fn(&mut FixedWingProperties, &mut FixedWingResponse);
-        let cases: [(Change, &str); 14] = [
+        let cases: [(Change, &str); 16] = [
             (|aircraft, _| aircraft.mass = -aircraft.mass, "mass"),
             (
                 |aircraft, _| aircraft.stall_speed = meters_per_second(0.0),
@@ -1054,11 +1243,20 @@ mod tests {
             ),
             (|aircraft, _| aircraft.cruise.pitch = degrees(f64::NAN), "cruise.pitch"),
             (|aircraft, _| aircraft.fast.throttle = 1.1, "fast.throttle"),
-            (|aircraft, _| aircraft.static_thrust *= f64::INFINITY, "static_thrust"),
+            (|aircraft, _| aircraft.fast.pitch = aircraft.cruise.pitch, "fast.pitch"),
             (
-                |aircraft, _| aircraft.pitch_speed = meters_per_second(30.0),
-                "pitch_speed",
+                |aircraft, _| aircraft.fast.elevator = aircraft.cruise.elevator - degrees(1.0),
+                "fast.elevator",
             ),
+            // Both with the sign of an elevator that is positive when it is up.
+            (
+                |aircraft, _| {
+                    aircraft.cruise.elevator = -aircraft.cruise.elevator;
+                    aircraft.fast.elevator = -aircraft.fast.elevator;
+                },
+                "fast.elevator",
+            ),
+            (|aircraft, _| aircraft.static_thrust *= f64::INFINITY, "static_thrust"),
             (|aircraft, _| aircraft.surface_limit = degrees(0.0), "surface_limit"),
             (
                 |aircraft, _| aircraft.aileron_torque = newton_meters(-54.3, 0.0, 0.0),
