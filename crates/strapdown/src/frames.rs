@@ -327,14 +327,22 @@ impl<Source: Frame, Target: Frame, Q: Quantity> Mul<Vec3<Source, Q>> for Rot<Sou
 /// # Examples
 ///
 /// ```
+/// use strapdown::uom::si::f64::{Angle, Length};
+/// use strapdown::uom::si::angle;
 /// use strapdown::uom::si::length;
 /// use strapdown::{Geodetic, TangentPlane};
 ///
-/// let origin = Geodetic::from_degrees(40.0, -75.0, 100.0);
+/// let origin = Geodetic::new(
+///     Angle::new::<angle::degree>(40.0),
+///     Angle::new::<angle::degree>(-75.0),
+///     Length::new::<length::meter>(100.0),
+/// )?;
 /// let plane = TangentPlane::new(origin);
-/// let above = Geodetic { height: 110.0, ..origin };
+/// let height = origin.height() + Length::new::<length::meter>(10.0);
+/// let above = Geodetic::new(origin.latitude(), origin.longitude(), height)?;
 /// let local = plane.to_local(&above.to_ecef()).get::<length::meter>();
 /// assert!((local.z + 10.0).abs() < 1e-8); // Down is positive.
+/// # Ok::<(), strapdown::NavError>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TangentPlane {
@@ -373,8 +381,17 @@ mod tests {
     use crate::Geodetic;
     use crate::quantity::{AngularRate, LinearVelocity, Position};
     use nalgebra::{UnitQuaternion, Vector3};
-    use uom::si::f64::Length;
-    use uom::si::length;
+    use uom::si::f64::{Angle, Length};
+    use uom::si::{angle, length};
+
+    fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
+        Geodetic::new(
+            Angle::new::<angle::degree>(latitude_degrees),
+            Angle::new::<angle::degree>(longitude_degrees),
+            Length::new::<length::meter>(height_meters),
+        )
+        .unwrap()
+    }
 
     /// A tag with no derives: the wrappers must not ask anything of their frame but `Frame`.
     struct Bare;
@@ -432,7 +449,7 @@ mod tests {
 
     #[test]
     fn plane_round_trip() {
-        let plane = TangentPlane::new(Geodetic::from_degrees(40.0, -75.0, 100.0));
+        let plane = TangentPlane::new(place(40.0, -75.0, 100.0));
         for local in [
             Vec3::<Ltp, Position>::new::<length::meter>(100e3, 0.0, 0.0),
             Vec3::new::<length::meter>(-60e3, 80e3, -500.0),
@@ -449,14 +466,12 @@ mod tests {
 
     #[test]
     fn plane_axes_are_north_east_down_at_the_origin() {
-        let origin = Geodetic::from_degrees(-33.5, 151.25, 2500.0);
+        let origin = place(-33.5, 151.25, 2500.0);
         let plane = TangentPlane::new(origin);
         assert_eq!(plane.axes().raw(), origin.ned_to_ecef().raw());
         assert_eq!(plane.to_ecef(&Vec3::zeros()), origin.to_ecef());
-        let above = Geodetic {
-            height: origin.height + 10.0,
-            ..origin
-        };
+        let height = origin.height() + Length::new::<length::meter>(10.0);
+        let above = Geodetic::new(origin.latitude(), origin.longitude(), height).unwrap();
         let local = plane.to_local(&above.to_ecef());
         assert!(
             (local - Vec3::new::<length::meter>(0.0, 0.0, -10.0))

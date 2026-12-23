@@ -11,10 +11,16 @@ use crate::{Body, Ecef, LinearVelocity, Micros, NavState, Position, Rot, Vec3};
 /// # Examples
 ///
 /// ```
+/// use strapdown::uom::si::f64::{Angle, Length};
+/// use strapdown::uom::si::{angle, length};
 /// use strapdown::nalgebra::SMatrix;
 /// use strapdown::{Body, Geodetic, Micros, NavState15, Ned, Rot, StartSigmas, StartState, Vec3};
 ///
-/// let place = Geodetic::from_degrees(45.0, -75.0, 100.0);
+/// let place = Geodetic::new(
+///     Angle::new::<angle::degree>(45.0),
+///     Angle::new::<angle::degree>(-75.0),
+///     Length::new::<length::meter>(100.0),
+/// )?;
 /// let start = StartState {
 ///     time: Micros(0),
 ///     position: place.to_ecef(),
@@ -34,6 +40,7 @@ use crate::{Body, Ecef, LinearVelocity, Micros, NavState, Position, Rot, Vec3};
 /// let covariance: SMatrix<f64, 15, 15> = start.covariance([]);
 /// assert_eq!(mean.position, start.position);
 /// assert_eq!(covariance[(0, 0)], 4.0);
+/// # Ok::<(), strapdown::NavError>(())
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct StartState {
@@ -122,10 +129,20 @@ impl StartState {
 mod tests {
     use estimate::manifold::Manifold;
     use nalgebra::{Matrix3, SMatrix, UnitQuaternion, Vector1, Vector3};
-    use uom::si::velocity;
+    use uom::si::f64::{Angle, Length};
+    use uom::si::{angle, length, velocity};
 
     use super::{StartSigmas, StartState};
     use crate::{Geodetic, Micros, NavState15, NavState16, Rot, Vec3};
+
+    fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
+        Geodetic::new(
+            Angle::new::<angle::degree>(latitude_degrees),
+            Angle::new::<angle::degree>(longitude_degrees),
+            Length::new::<length::meter>(height_meters),
+        )
+        .unwrap()
+    }
 
     const SIGMAS: StartSigmas = StartSigmas {
         position: 2.0,
@@ -148,7 +165,7 @@ mod tests {
 
     #[test]
     fn the_mean_has_no_biases() {
-        let start = start_at(Geodetic::from_degrees(45.0, -75.0, 100.0));
+        let start = start_at(place(45.0, -75.0, 100.0));
         let mean: NavState16<f32> = start.mean();
         assert_eq!(mean.position, start.position);
         assert_eq!(mean.velocity, start.velocity);
@@ -160,7 +177,7 @@ mod tests {
 
     #[test]
     fn sigmas_become_variances_in_the_order_of_the_error_state() {
-        let start = start_at(Geodetic::from_degrees(45.0, -75.0, 100.0));
+        let start = start_at(place(45.0, -75.0, 100.0));
         let covariance: SMatrix<f64, 16, 16> = start.covariance([0.5]);
         assert!((covariance - covariance.transpose()).amax() < 1e-15);
         for (first, sigma) in [(0, 2.0), (3, 0.2), (9, 0.03), (12, 1e-3)] {
@@ -181,7 +198,7 @@ mod tests {
     #[test]
     fn heading_is_about_the_down_axis() {
         // At longitude 90 degrees east on the equator, north is +z, east is -x and down is -y.
-        let start = start_at(Geodetic::from_degrees(0.0, 90.0, 0.0));
+        let start = start_at(place(0.0, 90.0, 0.0));
         let covariance: SMatrix<f64, 15, 15> = start.covariance([]);
         let expected = Matrix3::from_diagonal(&Vector3::new(1e-4, 1e-2, 1e-4));
         assert!((covariance.fixed_view::<3, 3>(6, 6) - expected).amax() < 1e-15);
@@ -189,7 +206,7 @@ mod tests {
 
     #[test]
     fn a_heading_error_turns_the_vehicle_by_the_heading_sigma() {
-        let place = Geodetic::from_degrees(45.0, -75.0, 100.0);
+        let place = place(45.0, -75.0, 100.0);
         let start = start_at(place);
         let mean: NavState15<f64> = start.mean();
         let turned = place.ned_to_ecef().raw()
@@ -212,7 +229,7 @@ mod tests {
     fn a_start_without_a_latitude_has_no_attitude_covariance() {
         let start = StartState {
             position: Vec3::zeros(),
-            ..start_at(Geodetic::from_degrees(45.0, -75.0, 100.0))
+            ..start_at(place(45.0, -75.0, 100.0))
         };
         let covariance: SMatrix<f64, 15, 15> = start.covariance([]);
         assert!(covariance.fixed_view::<3, 3>(6, 6).iter().all(|value| value.is_nan()));

@@ -4,6 +4,7 @@
 //! separates them is how they integrate those increments and which Earth they assume.
 
 use nalgebra34::{Matrix3, Rotation3, Vector3};
+use strapdown::uom::si::f64::{Angle, Length};
 use strapdown::uom::si::{angle, length, velocity};
 use strapdown::{Body, Ecef, Geodetic, Micros, Motion, NavState15, Position, Quantity, UnitOf, Vec3, mechanize};
 use strapdown_physics::{PrescribedMotion, Weave};
@@ -20,10 +21,16 @@ use strapdown_v1 as v1;
 ///
 /// # Panics
 ///
-/// If `interval` is zero, or if v1 refuses a sample or its propagation fails. A flight along the
-/// weave gives it no reason to.
+/// If `interval` is zero, or if v1 refuses a sample, its propagation fails or it leaves the latitudes
+/// of the Earth. A flight along the weave gives it no reason to.
 pub fn largest_difference(interval: Micros, duration: Micros) -> f64 {
-    let flight = PrescribedMotion::new(Geodetic::from_degrees(45.0, 10.0, 100.0), Weave::default());
+    let start = Geodetic::new(
+        Angle::new::<angle::degree>(45.0),
+        Angle::new::<angle::degree>(10.0),
+        Length::new::<length::meter>(100.0),
+    )
+    .expect("the start is a place on the Earth");
+    let flight = PrescribedMotion::new(start, Weave::default());
     let samples = duration.0.checked_div(interval.0).expect("the sample interval is zero");
     let mut state = flight.truth(Micros(0));
     let mut old_state = local_level(&state);
@@ -55,9 +62,9 @@ fn local_level(state: &NavState15<f64>) -> v1::StrapdownState {
     let velocity = (to_ned * state.velocity).get::<velocity::meter_per_second>();
     let attitude = (to_ned * state.attitude).raw().to_rotation_matrix();
     v1::StrapdownState {
-        latitude: geodetic.latitude,
-        longitude: geodetic.longitude,
-        altitude: geodetic.height,
+        latitude: geodetic.latitude().get::<angle::radian>(),
+        longitude: geodetic.longitude().get::<angle::radian>(),
+        altitude: geodetic.height().get::<length::meter>(),
         velocity_north: velocity.x,
         velocity_east: velocity.y,
         velocity_vertical: velocity.z,
@@ -69,11 +76,12 @@ fn local_level(state: &NavState15<f64>) -> v1::StrapdownState {
 
 /// The Earth-fixed position of a v1 state.
 fn ecef(state: &v1::StrapdownState) -> Vec3<Ecef, Position> {
-    Geodetic {
-        latitude: state.latitude,
-        longitude: state.longitude,
-        height: state.altitude,
-    }
+    Geodetic::new(
+        Angle::new::<angle::radian>(state.latitude),
+        Angle::new::<angle::radian>(state.longitude),
+        Length::new::<length::meter>(state.altitude),
+    )
+    .expect("v1 left the latitudes of the Earth")
     .to_ecef()
 }
 

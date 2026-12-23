@@ -11,6 +11,7 @@ use std::process::{Command, Output};
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::{Matrix3, UnitQuaternion, Vector3};
+use strapdown::uom::si::f64::{Angle, Length};
 use strapdown::uom::si::{angle, length, velocity};
 use strapdown::{
     Estimator, FixVelocity, Geodetic, GnssFix, ImuIncrement, Ins, InsConfig, InsNoise, MeasurementKind,
@@ -393,6 +394,11 @@ fn blank_gnss_cells_give_no_fix() {
     table.set(10, "horizontalAccuracy", "-1");
     let (summary, _) = import("invalid_gnss", &table, start_stamps(0.0));
     assert_eq!((summary.fixes, summary.dropped_fixes), (6, 1));
+
+    // A latitude beyond the pole is no position, but the row has a fix.
+    table.set(11, "latitude", "95");
+    let (summary, _) = import("beyond_the_pole", &table, start_stamps(0.0));
+    assert_eq!((summary.fixes, summary.dropped_fixes), (5, 2));
 }
 
 /// A blank speed leaves a fix without a velocity, which cannot start a run.
@@ -983,7 +989,15 @@ fn motion() -> PrescribedMotion<Weave> {
         roll_rate: 0.0,
         ..Weave::default()
     };
-    PrescribedMotion::new(Geodetic::from_degrees(45.0, 10.0, 100.0), weave)
+    PrescribedMotion::new(
+        Geodetic::new(
+            Angle::new::<angle::degree>(45.0),
+            Angle::new::<angle::degree>(10.0),
+            Length::new::<length::meter>(100.0),
+        )
+        .unwrap(),
+        weave,
+    )
 }
 
 /// What a 100 Hz IMU and a receiver report, as a table of the kind that v1 replayed: each row holds
@@ -1042,9 +1056,9 @@ fn simulated_table() -> Table {
                 let along_ned = place.ned_to_ecef().inverse() * velocity;
                 let (north, east) = (along_ned.si().x, along_ned.si().y);
                 for (column, value) in [
-                    ("latitude", place.latitude.to_degrees()),
-                    ("longitude", place.longitude.to_degrees()),
-                    ("altitude", place.height),
+                    ("latitude", place.latitude().get::<angle::degree>()),
+                    ("longitude", place.longitude().get::<angle::degree>()),
+                    ("altitude", place.height().get::<length::meter>()),
                     ("horizontalAccuracy", POSITION_NOISE[0]),
                     ("verticalAccuracy", POSITION_NOISE[2]),
                     ("speed", north.hypot(east)),

@@ -6,7 +6,8 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use strapdown::nalgebra::{Matrix3, UnitQuaternion, Vector3};
-use strapdown::uom::si::{acceleration, length, velocity};
+use strapdown::uom::si::f64::{Angle, Length};
+use strapdown::uom::si::{acceleration, angle, length, velocity};
 use strapdown::{
     AngularRate, Body, Ecef, Estimator, FixVelocity, Geodetic, GnssFix, LinearAcceleration, MeasurementKind,
     MeasurementReport, Micros, NavError, NavSolution, NavState15, Outcome, Rot, SensorEvent, SensorSample,
@@ -41,8 +42,13 @@ const RECEIVER: GnssErrors = GnssErrors {
     lever_arm: Vec3::from_si(Vector3::new(0.0, 0.0, 0.0)),
 };
 
-const fn origin() -> Geodetic {
-    Geodetic::from_degrees(45.0, 10.0, 100.0)
+fn origin() -> Geodetic {
+    Geodetic::new(
+        Angle::new::<angle::degree>(45.0),
+        Angle::new::<angle::degree>(10.0),
+        Length::new::<length::meter>(100.0),
+    )
+    .unwrap()
 }
 
 /// A motion that begins at rest: 10 s of standing still, then 20 s until it is up to speed.
@@ -285,7 +291,7 @@ fn the_height_velocity_and_attitude_of_each_contender_are_right() {
             median(errors)
         };
         let height = error(|solution, truth| {
-            let height = |position| Geodetic::from_ecef(position).unwrap().height;
+            let height = |position| Geodetic::from_ecef(position).unwrap().height().get::<length::meter>();
             (height(&solution.position) - height(&truth.position)).abs()
         });
         let velocity = error(|solution, truth| {

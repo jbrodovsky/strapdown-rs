@@ -49,11 +49,17 @@ use named::check_names;
 /// # Examples
 ///
 /// ```
+/// use strapdown::uom::si::f64::{Angle, Length};
+/// use strapdown::uom::si::{angle, length};
 /// use strapdown::{Body, Estimator, Geodetic, Micros, Ned, Rot, StartSigmas, StartState, Vec3};
 /// use strapdown_cli::config::{EstimatorConfig, EstimatorKind};
 /// use strapdown_cli::replay::AnyIns;
 ///
-/// let place = Geodetic::from_degrees(45.0, -75.0, 100.0);
+/// let place = Geodetic::new(
+///     Angle::new::<angle::degree>(45.0),
+///     Angle::new::<angle::degree>(-75.0),
+///     Length::new::<length::meter>(100.0),
+/// )?;
 /// let start = StartState {
 ///     time: Micros(0),
 ///     position: place.to_ecef(),

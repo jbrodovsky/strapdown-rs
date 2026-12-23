@@ -282,11 +282,18 @@ impl Receiver {
 /// # Examples
 ///
 /// ```
+/// use strapdown::uom::si::f64::{Angle, Length};
+/// use strapdown::uom::si::angle;
 /// use strapdown::uom::si::length;
 /// use strapdown::{Geodetic, Micros, SensorSource};
 /// use strapdown_physics::{ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
 ///
-/// let flight = PrescribedMotion::new(Geodetic::from_degrees(45.0, 10.0, 100.0), Weave::default());
+/// let start = Geodetic::new(
+///     Angle::new::<angle::degree>(45.0),
+///     Angle::new::<angle::degree>(10.0),
+///     Length::new::<length::meter>(100.0),
+/// )?;
+/// let flight = PrescribedMotion::new(start, Weave::default());
 /// let (interval, duration, seed) = (Micros(10_000), Micros(1_000_000), 7);
 /// let mut sensors = SimulatedSensors::new(flight, ImuErrors::BMI088, interval, None, duration, seed)?;
 /// let mut samples = 0;
@@ -416,7 +423,8 @@ mod tests {
     use std::vec::Vec;
 
     use strapdown::nalgebra::{Matrix3, Vector3};
-    use strapdown::uom::si::{length, velocity};
+    use strapdown::uom::si::f64::{Angle, Length};
+    use strapdown::uom::si::{angle, length, velocity};
     use strapdown::{
         Body, FixVelocity, Geodetic, GnssFix, Micros, NavError, SensorEvent, SensorSample, SensorSource, Vec3,
         earth_rate,
@@ -428,7 +436,12 @@ mod tests {
     const STEP: Micros = Micros(10_000);
 
     fn origin() -> Geodetic {
-        Geodetic::from_degrees(45.0, 10.0, 100.0)
+        Geodetic::new(
+            Angle::new::<angle::degree>(45.0),
+            Angle::new::<angle::degree>(10.0),
+            Length::new::<length::meter>(100.0),
+        )
+        .unwrap()
     }
 
     fn weave() -> PrescribedMotion<Weave> {

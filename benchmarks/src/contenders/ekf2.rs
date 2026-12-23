@@ -49,8 +49,9 @@ use std::collections::VecDeque;
 
 use ::ekf2::types::{GnssSample, ImuSample};
 use ::ekf2::{ControlStatus, Ekf, GnssControl, HeightReference, ImuControl, SolnStatus};
-use strapdown::nalgebra::{Matrix3, Quaternion, UnitQuaternion, Vector3};
-use strapdown::uom::si::{acceleration, angle, angular_velocity, velocity};
+use strapdown::nalgebra::{Matrix3, Quaternion, UnitQuaternion, Vector3, Vector4};
+use strapdown::uom::si::f64::{Angle, Length};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
     AngularRate, Body, Ecef, Estimator, Frame, Geodetic, GnssFix, ImuIncrement, LinearAcceleration, LinearVelocity,
     MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, Ned, Position, Quantity, Rot, SensorEvent,
@@ -331,9 +332,9 @@ impl Ekf2 {
         });
         self.filter.set_gps_data(&GnssSample::new(
             self.clock(time),
-            position.place.latitude.to_degrees(),
-            position.place.longitude.to_degrees(),
-            position.place.height as f32,
+            position.place.latitude().get::<angle::degree>(),
+            position.place.longitude().get::<angle::degree>(),
+            position.place.height().get::<length::meter>() as f32,
             velocity,
             position.horizontal_sigma as f32,
             position.vertical_sigma as f32,
@@ -422,13 +423,23 @@ impl Ekf2 {
         }
     }
 
-    /// The newest that it has, or the start until its first fix has told it where it is.
+    /// The newest that it has, or the start until its first fix has told it where it is. Not a number
+    /// throughout if what it gives is not a place on the Earth.
     fn position_velocity_attitude(&self) -> (Vec3<Ecef, Position>, Vec3<Ecef, LinearVelocity>, Rot<Body, Ecef>) {
         if !self.filter.global_origin_valid() {
             return (self.start.position, self.start.velocity, self.start.attitude);
         }
         let (latitude, longitude, height) = self.filter.lat_lon_alt();
-        let place = Geodetic::from_degrees(latitude, longitude, f64::from(height));
+        let place = Geodetic::new(
+            Angle::new::<angle::degree>(latitude),
+            Angle::new::<angle::degree>(longitude),
+            Length::new::<length::meter>(f64::from(height)),
+        );
+        let Ok(place) = place else {
+            let nowhere = Vector3::repeat(f64::NAN);
+            let attitude = UnitQuaternion::new_unchecked(Quaternion::from_vector(Vector4::repeat(f64::NAN)));
+            return (Vec3::from_si(nowhere), Vec3::from_si(nowhere), Rot::from_raw(attitude));
+        };
         let to_ecef = place.ned_to_ecef();
         let velocity = vector::<velocity::meter_per_second, Ned, _>(self.filter.velocity_ned());
         (place.to_ecef(), to_ecef * velocity, to_ecef * self.attitude())

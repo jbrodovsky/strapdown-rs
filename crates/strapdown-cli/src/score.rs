@@ -86,12 +86,18 @@ impl Withhold {
 /// # Examples
 ///
 /// ```
+/// use strapdown::uom::si::f64::{Angle, Length};
+/// use strapdown::uom::si::angle;
 /// use strapdown::nalgebra::Matrix3;
 /// use strapdown::uom::si::length;
 /// use strapdown::{FixVelocity, Geodetic, GnssFix, Micros, Vec3};
 /// use strapdown_cli::score::{Track, horizontal_errors};
 ///
-/// let start = Geodetic::from_degrees(45.0, -75.0, 100.0);
+/// let start = Geodetic::new(
+///     Angle::new::<angle::degree>(45.0),
+///     Angle::new::<angle::degree>(-75.0),
+///     Length::new::<length::meter>(100.0),
+/// )?;
 /// let place = |east: f64| start.to_ecef() + start.ned_to_ecef() * Vec3::new::<length::meter>(0.0, east, 0.0);
 /// let mut track = Track::default();
 /// track.push(Micros(0), place(0.0));
@@ -105,6 +111,7 @@ impl Withhold {
 /// };
 /// let errors = horizontal_errors(&track, &[(Micros(500_000), fix)]);
 /// assert!((errors.max - 3.0).abs() < 1e-6);
+/// # Ok::<(), strapdown::NavError>(())
 /// ```
 #[derive(Clone, Debug, Default)]
 pub struct Track {

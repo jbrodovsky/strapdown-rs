@@ -20,7 +20,8 @@
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::{UnitQuaternion, Vector2, Vector3};
-use strapdown::uom::si::length;
+use strapdown::uom::si::f64::{Angle, Length};
+use strapdown::uom::si::{angle, length};
 use strapdown::{
     Estimator, FixVelocity, GateConfig, Geodetic, GnssFix, Ins, InsConfig, InsNoise, Micros, NavState15, Outcome, Rot,
     SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
@@ -61,8 +62,13 @@ const DRIVE: Weave = Weave {
     roll_frequency: 0.2,
 };
 
-const fn origin() -> Geodetic {
-    Geodetic::from_degrees(45.0, 10.0, 100.0)
+fn origin() -> Geodetic {
+    Geodetic::new(
+        Angle::new::<angle::degree>(45.0),
+        Angle::new::<angle::degree>(10.0),
+        Length::new::<length::meter>(100.0),
+    )
+    .unwrap()
 }
 
 fn imu_errors() -> ImuErrors {

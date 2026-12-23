@@ -29,7 +29,8 @@ use strapdown::estimate::consistency::{self, chi_squared_bounds};
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::{Ekf, Ukf};
 use strapdown::nalgebra::{self, RealField, SMatrix, UnitQuaternion, Vector3};
-use strapdown::uom::si::length;
+use strapdown::uom::si::f64::{Angle, Length};
+use strapdown::uom::si::{angle, length};
 use strapdown::{
     Estimator, GateConfig, Geodetic, Ins, InsConfig, InsFilter, InsNoise, MeasurementKind, MeasurementReport, Micros,
     NavState15, Outcome, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
@@ -60,8 +61,13 @@ const START_SIGMAS: StartSigmas = StartSigmas {
     gyro_bias: 1e-3,
 };
 
-const fn origin() -> Geodetic {
-    Geodetic::from_degrees(45.0, 10.0, 100.0)
+fn origin() -> Geodetic {
+    Geodetic::new(
+        Angle::new::<angle::degree>(45.0),
+        Angle::new::<angle::degree>(10.0),
+        Length::new::<length::meter>(100.0),
+    )
+    .unwrap()
 }
 
 const fn imu_errors() -> ImuErrors {

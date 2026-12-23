@@ -256,13 +256,22 @@ mod tests {
     use estimate::gaussian::Ekf;
     use estimate::manifold::{Manifold, axioms};
     use nalgebra::{Matrix3, RealField, SMatrix, SVector, UnitQuaternion, Vector1, Vector3};
-    use uom::si::f64::Time;
+    use uom::si::f64::{Angle, Length, Time};
     use uom::si::{angle, length, time, velocity};
+
+    fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
+        Geodetic::new(
+            Angle::new::<angle::degree>(latitude_degrees),
+            Angle::new::<angle::degree>(longitude_degrees),
+            Length::new::<length::meter>(height_meters),
+        )
+        .unwrap()
+    }
 
     /// Checks both manifold axioms between two states that differ in every part.
     fn check_axioms<const E: usize, const N: usize>() {
         let base: NavState<f64, E, N> = NavState {
-            position: Geodetic::from_degrees(45.0, -75.0, 100.0).to_ecef(),
+            position: place(45.0, -75.0, 100.0).to_ecef(),
             velocity: Vec3::new::<velocity::meter_per_second>(200.0, -100.0, 50.0),
             attitude: Rot::from_raw(UnitQuaternion::from_euler_angles(0.3, -0.2, 1.1)),
             accel_bias: Vector3::new(0.1, -0.2, 0.3),
@@ -299,7 +308,7 @@ mod tests {
 
     fn state_at(velocity: Vec3<crate::Ecef, LinearVelocity>) -> NavState15<f64> {
         NavState {
-            position: Geodetic::from_degrees(45.0, -75.0, 100.0).to_ecef(),
+            position: place(45.0, -75.0, 100.0).to_ecef(),
             velocity,
             attitude: Rot::from_raw(UnitQuaternion::from_euler_angles(0.3, -0.2, 1.1)),
             accel_bias: Vector3::zeros(),
@@ -457,7 +466,7 @@ mod tests {
     #[test]
     fn mechanizing_leaves_biases_and_extra_states_alone() {
         let state: NavState16<f32> = NavState {
-            position: Geodetic::from_degrees(0.0, 0.0, 0.0).to_ecef(),
+            position: place(0.0, 0.0, 0.0).to_ecef(),
             velocity: Vec3::zeros(),
             attitude: Rot::identity(),
             accel_bias: Vector3::new(0.1, 0.2, 0.3),

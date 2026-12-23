@@ -12,6 +12,7 @@ use std::sync::OnceLock;
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::{Matrix2, Matrix3, UnitQuaternion, Vector2, Vector3};
+use strapdown::uom::si::f64::{Angle, Length};
 use strapdown::uom::si::{angle, length, velocity};
 use strapdown::{
     Estimator, FixVelocity, Geodetic, GnssFix, ImuIncrement, Ins, InsConfig, InsNoise, Micros, NavState15, SensorEvent,
@@ -60,7 +61,12 @@ impl Trajectory for Turned {
 fn motion() -> PrescribedMotion<Turned> {
     let weave = Weave::default();
     PrescribedMotion::new(
-        Geodetic::from_degrees(45.0, 10.0, 100.0),
+        Geodetic::new(
+            Angle::new::<angle::degree>(45.0),
+            Angle::new::<angle::degree>(10.0),
+            Length::new::<length::meter>(100.0),
+        )
+        .unwrap(),
         Turned { weave, heading: 2.0 },
     )
 }
@@ -271,9 +277,9 @@ fn location_cells(time: i64, fix: &GnssFix) -> Vec<String> {
         1.5,
         north.hypot(east),
         east.atan2(north).to_degrees().rem_euclid(360.0),
-        place.height,
-        place.longitude.to_degrees(),
-        place.latitude.to_degrees(),
+        place.height().get::<length::meter>(),
+        place.longitude().get::<angle::degree>(),
+        place.latitude().get::<angle::degree>(),
     ];
     cells(time, &numbers)
 }
@@ -1296,6 +1302,16 @@ fn a_fix_without_a_usable_place_is_dropped() {
     let (summary, _) = import("no_place", &recording);
     assert_eq!(summary.dropped_fixes, 1 + bad.len());
     assert_eq!(summary.fixes, FIXES - 2 - bad.len());
+}
+
+#[test]
+fn a_fix_beyond_the_pole_has_no_position() {
+    let mut recording = android();
+    let (unchanged, _) = import("latitude_in_range", &recording);
+    recording.location.set(10, "latitude", "95");
+    let (summary, _) = import("latitude_beyond_the_pole", &recording);
+    assert_eq!(summary.dropped_fixes, unchanged.dropped_fixes + 1);
+    assert_eq!(summary.fixes, unchanged.fixes - 1);
 }
 
 /// The run starts at the first fix that has a velocity and an orientation, not before.

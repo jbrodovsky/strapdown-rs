@@ -150,6 +150,8 @@ impl<const E: usize> InsConfig<E> {
 /// # Examples
 ///
 /// ```
+/// use strapdown::uom::si::f64::{Angle, Length};
+/// use strapdown::uom::si::{angle, length};
 /// use strapdown::estimate::covariance::Dense;
 /// use strapdown::estimate::gaussian::Ekf;
 /// use strapdown::uom::si::velocity;
@@ -158,7 +160,11 @@ impl<const E: usize> InsConfig<E> {
 ///     SensorEvent, SensorSample, StartSigmas, StartState, Vec3,
 /// };
 ///
-/// let place = Geodetic::from_degrees(45.0, -75.0, 100.0);
+/// let place = Geodetic::new(
+///     Angle::new::<angle::degree>(45.0),
+///     Angle::new::<angle::degree>(-75.0),
+///     Length::new::<length::meter>(100.0),
+/// )?;
 /// let start = StartState {
 ///     time: Micros(0),
 ///     position: place.to_ecef(),
@@ -524,6 +530,7 @@ mod tests {
     use estimate::manifold::Manifold;
     use estimate::model::{MeasurementModel, ProcessModel};
     use nalgebra::{Const, Matrix2, Matrix3, RealField, Rotation3, SMatrix, UnitQuaternion, Vector2, Vector3};
+    use uom::si::f64::{Angle, Length};
     use uom::si::{angle, length, velocity};
 
     use super::{GateConfig, Ins, InsConfig};
@@ -544,7 +551,12 @@ mod tests {
 
     /// A vehicle at rest at 45 degrees north, level and heading north-east.
     fn start() -> StartState {
-        let place = Geodetic::from_degrees(45.0, -75.0, 100.0);
+        let place = Geodetic::new(
+            Angle::new::<angle::degree>(45.0),
+            Angle::new::<angle::degree>(-75.0),
+            Length::new::<length::meter>(100.0),
+        )
+        .unwrap();
         StartState {
             time: Micros(0),
             position: place.to_ecef(),

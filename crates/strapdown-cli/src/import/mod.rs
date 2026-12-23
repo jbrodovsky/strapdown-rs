@@ -20,6 +20,8 @@
 //! - **Invalid values:** a negative accuracy says that the value itself is invalid. With a negative
 //!   horizontal accuracy the fix has no position, and with a negative accuracy of the speed it has no
 //!   velocity. A negative vertical accuracy counts as 1000 m.
+//! - **Invalid places:** a fix has no position either if its latitude is beyond 90 degrees or its
+//!   longitude beyond 180 either way, or if one of its coordinates is not finite.
 //! - **Sign of the force:** if the accelerometer reads gravity upside down at the start, every force
 //!   is negated.
 //! - **Order:** events come in the order in which they became available, the IMU's first when two
@@ -42,7 +44,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use strapdown::nalgebra::{Matrix2, Matrix3, Vector2, Vector3};
-use strapdown::uom::si::{acceleration, velocity};
+use strapdown::uom::si::f64::{Angle, Length};
+use strapdown::uom::si::{acceleration, angle, length, velocity};
 use strapdown::{
     Body, FixVelocity, Geodetic, GnssFix, ImuIncrement, LinearAcceleration, Micros, Ned, Rot, SensorEvent,
     SensorSample, StartSigmas, StartState, Vec3,
@@ -216,14 +219,20 @@ struct FixReport {
 impl FixReport {
     /// The fix, or `None` if it has no usable position.
     fn to_fix(&self) -> Option<GnssFix> {
-        // Neither of the first two holds for a NaN. A missing accuracy is NaN, and does not make the
-        // position invalid.
-        let on_earth = self.latitude.abs() <= 90.0 && self.longitude.abs() <= 180.0;
+        // The first does not hold for a NaN. A missing accuracy is NaN, and does not make the position
+        // invalid.
+        let on_earth = self.longitude.abs() <= 180.0;
         if !on_earth || self.horizontal_accuracy < 0.0 {
             return None;
         }
-        let position = Geodetic::from_degrees(self.latitude, self.longitude, self.height).to_ecef();
-        // Fails if the height is not finite, or at the Earth's centre.
+        // Fails if the latitude is beyond 90 degrees, or if one of the three is not finite.
+        let place = Geodetic::new(
+            Angle::new::<angle::degree>(self.latitude),
+            Angle::new::<angle::degree>(self.longitude),
+            Length::new::<length::meter>(self.height),
+        );
+        let position = place.ok()?.to_ecef();
+        // Fails at the Earth's centre.
         Geodetic::from_ecef(&position).ok()?;
         let horizontal = variance(self.horizontal_accuracy, &HORIZONTAL);
         let vertical = variance(self.vertical_accuracy, &VERTICAL);

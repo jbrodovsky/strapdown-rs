@@ -18,7 +18,8 @@ use rand_chacha::ChaCha12Rng;
 use rand_core::SeedableRng;
 use rand_distr::{Distribution, StandardNormal};
 use strapdown::nalgebra::{Matrix2, Matrix3, UnitQuaternion, Vector3};
-use strapdown::uom::si::velocity;
+use strapdown::uom::si::f64::{Angle, Length};
+use strapdown::uom::si::{angle, length, velocity};
 use strapdown::{
     Ecef, FixVelocity, Geodetic, GnssFix, LinearVelocity, Micros, NavState15, Ned, Position, Rot, SensorEvent,
     SensorSample, SensorSource, StartSigmas, StartState, Vec3,
@@ -128,8 +129,13 @@ const RECEIVER: GnssErrors = GnssErrors {
 pub(crate) const LATITUDE: f64 = 45.0;
 
 /// Where the drives start.
-const fn origin() -> Geodetic {
-    Geodetic::from_degrees(LATITUDE, 10.0, 100.0)
+fn origin() -> Geodetic {
+    Geodetic::new(
+        Angle::new::<angle::degree>(LATITUDE),
+        Angle::new::<angle::degree>(10.0),
+        Length::new::<length::meter>(100.0),
+    )
+    .expect("the constants above are a place on the Earth")
 }
 
 /// The part of the errors that `strapdown-physics` does not simulate: that of the start, and the lasting one

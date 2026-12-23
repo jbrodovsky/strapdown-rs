@@ -110,8 +110,10 @@ struct Interval {
 /// [`fix_offset`](TableOptions::fix_offset). Times are whole microseconds.
 ///
 /// A row that is not later than the row before it is skipped and counted, and a table that would lose
-/// more than 1 % of its rows in this way is refused. A row has no fix if its latitude, longitude or altitude is blank or not finite, and no dropped fix is counted for it. See
-/// the [module](super) for the rules on fixes, runs and gaps.
+/// more than 1 % of its rows in this way is refused. A row has no fix if its latitude, longitude or
+/// altitude is blank or not finite, and no dropped fix is counted for it. A latitude beyond 90 degrees
+/// or a longitude beyond 180, either way, makes a fix without a position, which is counted as dropped.
+/// See the [module](super) for the rules on fixes, runs and gaps.
 ///
 /// A table that was made by averaging the quaternions of the samples in each row, as v1's were, has a
 /// poor orientation in a row where their sign changes. One that comes out shorter than 0.5 is left

@@ -9,16 +9,24 @@
 //! # Examples
 //!
 //! ```
+//! use strapdown::uom::si::f64::{Angle, Length};
+//! use strapdown::uom::si::angle;
 //! use strapdown::uom::si::length;
 //! use strapdown::{Geodetic, Micros, Motion, mechanize};
 //! use strapdown_physics::{PrescribedMotion, Weave};
 //!
-//! let flight = PrescribedMotion::new(Geodetic::from_degrees(45.0, 10.0, 100.0), Weave::default());
+//! let start = Geodetic::new(
+//!     Angle::new::<angle::degree>(45.0),
+//!     Angle::new::<angle::degree>(10.0),
+//!     Length::new::<length::meter>(100.0),
+//! )?;
+//! let flight = PrescribedMotion::new(start, Weave::default());
 //! let step = Micros(10_000);
 //! let sample = flight.increment(Micros(0), step);
 //! let state = mechanize(&flight.truth(Micros(0)), &Motion::corrected(None, &sample));
 //! let error = state.position - flight.truth(step).position;
 //! assert!(error.norm().get::<length::meter>() < 1e-3);
+//! # Ok::<(), strapdown::NavError>(())
 //! ```
 
 #![no_std]

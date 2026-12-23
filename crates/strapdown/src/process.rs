@@ -268,11 +268,15 @@ pub(crate) fn attitude_matrix<T: RealField + Copy, const E: usize, const N: usiz
 /// A tilted, moving, biased state with one extra state, for the tests of the models.
 #[cfg(test)]
 pub(crate) fn sample_state() -> crate::NavState16<f64> {
-    let origin = crate::Geodetic {
-        latitude: 0.7,
-        longitude: -1.3,
-        height: 100.0,
-    };
+    use uom::si::f64::{Angle, Length};
+    use uom::si::{angle, length};
+
+    let origin = crate::Geodetic::new(
+        Angle::new::<angle::radian>(0.7),
+        Angle::new::<angle::radian>(-1.3),
+        Length::new::<length::meter>(100.0),
+    )
+    .unwrap();
     let tilt = nalgebra::UnitQuaternion::from_scaled_axis(nalgebra::Vector3::new(0.3, -0.8, 1.7));
     NavState {
         position: origin.to_ecef(),

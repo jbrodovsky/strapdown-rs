@@ -263,6 +263,8 @@ fn to_level_axes(start: &StartState) -> Result<Rot<Body, Body>, NavError> {
 #[cfg(test)]
 mod tests {
     use strapdown::nalgebra::Matrix3;
+    use strapdown::uom::si::f64::{Angle, Length};
+    use strapdown::uom::si::{angle, length};
     use strapdown::{FixVelocity, GnssFix, ImuIncrement, StartSigmas};
     use strapdown_cli::log::{LogItem, LogWriter};
 
@@ -284,7 +286,12 @@ mod tests {
     /// The track of a filter ends with the IMU data, so a fix after that has no error.
     #[test]
     fn only_withheld_fixes_that_the_imu_data_reach_are_counted() {
-        let place = Geodetic::from_degrees(45.0, 10.0, 100.0);
+        let place = Geodetic::new(
+            Angle::new::<angle::degree>(45.0),
+            Angle::new::<angle::degree>(10.0),
+            Length::new::<length::meter>(100.0),
+        )
+        .unwrap();
         let sigmas = StartSigmas {
             position: 1.0,
             velocity: 1.0,

@@ -357,15 +357,21 @@ fn escaped(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use strapdown::uom::si::length;
+    use strapdown::uom::si::f64::{Angle, Length};
+    use strapdown::uom::si::{angle, length};
     use strapdown::{Geodetic, Micros, Position, TangentPlane, Vec3};
 
     use super::{GroundTrack, LINE_SPACING, MOST_POINTS, Points, escaped, ticks};
 
     const SECOND: u64 = 1_000_000;
 
-    const fn origin() -> Geodetic {
-        Geodetic::from_degrees(45.0, 10.0, 100.0)
+    fn origin() -> Geodetic {
+        Geodetic::new(
+            Angle::new::<angle::degree>(45.0),
+            Angle::new::<angle::degree>(10.0),
+            Length::new::<length::meter>(100.0),
+        )
+        .unwrap()
     }
 
     /// The place `north` and `east` metres from the origin.

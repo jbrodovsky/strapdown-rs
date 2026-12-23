@@ -250,8 +250,8 @@ fn body_rate(euler: Vector3<f64>, euler_rate: Vector3<f64>) -> Vec3<Body, Angula
 mod tests {
     use super::{PrescribedMotion, Stationary, Trajectory, Weave, body_rate, quaternion};
     use strapdown::nalgebra::Vector3;
-    use strapdown::uom::si::f64::Time;
-    use strapdown::uom::si::{acceleration, angle, angular_velocity, time, velocity};
+    use strapdown::uom::si::f64::{Angle, Length, Time};
+    use strapdown::uom::si::{acceleration, angle, angular_velocity, length, time, velocity};
     use strapdown::{Geodetic, Micros, Vec3, earth_rate, gravity};
 
     /// Times spread over several periods of the default weave, none at a zero of its sines.
@@ -261,7 +261,12 @@ mod tests {
     const STEP: f64 = 1e-4;
 
     fn origin() -> Geodetic {
-        Geodetic::from_degrees(45.0, 10.0, 100.0)
+        Geodetic::new(
+            Angle::new::<angle::degree>(45.0),
+            Angle::new::<angle::degree>(10.0),
+            Length::new::<length::meter>(100.0),
+        )
+        .unwrap()
     }
 
     fn still() -> Stationary {

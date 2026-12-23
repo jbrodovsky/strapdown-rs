@@ -24,7 +24,8 @@ use fusion_nav::{
     SigmaBounds, State, Timestamp, Velocity, VelocityNoise,
 };
 use strapdown::nalgebra::{Matrix3, Quaternion as RawQuaternion, UnitQuaternion, Vector3};
-use strapdown::uom::si::{acceleration, angle, angular_velocity, velocity};
+use strapdown::uom::si::f64::{Angle, Length};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
     Body, Ecef, Estimator, Frame, Geodetic, GnssFix, ImuIncrement, LinearVelocity, MeasurementKind, MeasurementReport,
     Micros, NavError, NavSolution, Ned, Quantity, Rot, SensorEvent, SensorSample, StartState, UnitOf, Vec3,
@@ -70,7 +71,11 @@ struct FusionNav {
 
 fn start(start: &StartState, tuning: &Tuning) -> Result<Box<dyn Navigator>, NavError> {
     let place = Geodetic::from_ecef(&start.position)?;
-    let origin = fusion_nav::Geodetic::from_radians(place.latitude, place.longitude, place.height);
+    let origin = fusion_nav::Geodetic::from_radians(
+        place.latitude().get::<angle::radian>(),
+        place.longitude().get::<angle::radian>(),
+        place.height().get::<length::meter>(),
+    );
     let mut filter = Eskf::new(config(tuning, origin.normal_gravity())).map_err(|_| NavError::Invalid {
         what: "the tuning, to fusion-nav",
     })?;
@@ -182,7 +187,7 @@ impl Estimator for FusionNav {
         let variance = self.filter.attitude_variance();
         NavSolution {
             time: self.time,
-            position: self.place().to_ecef(),
+            position: self.position(),
             velocity: self.axes * vector::<velocity::meter_per_second, _, _>(state.velocity.to_array()),
             attitude: self.axes * attitude,
             accel_bias: vector::<acceleration::meter_per_second_squared, _, _>(state.accel_bias.to_array()),
@@ -274,7 +279,11 @@ impl FusionNav {
         let gates = self.filter.config().gates;
         let GnssFusion { horizontal, height } = self.filter.fuse_gnss_geodetic(
             timestamp(time),
-            fusion_nav::Geodetic::from_radians(place.latitude, place.longitude, place.height),
+            fusion_nav::Geodetic::from_radians(
+                place.latitude().get::<angle::radian>(),
+                place.longitude().get::<angle::radian>(),
+                place.height().get::<length::meter>(),
+            ),
             PositionNoise::clamped(
                 position.horizontal_sigma as f32,
                 position.vertical_sigma as f32,
@@ -312,20 +321,17 @@ impl FusionNav {
         Ok(())
     }
 
-    /// Where it is, or not a number if it can't say.
-    fn place(&self) -> Geodetic {
-        self.filter.geodetic_position().map_or(
-            Geodetic {
-                latitude: f64::NAN,
-                longitude: f64::NAN,
-                height: f64::NAN,
-            },
-            |place| Geodetic {
-                latitude: place.latitude_rad(),
-                longitude: place.longitude_rad(),
-                height: place.height(),
-            },
-        )
+    /// Where it is, or not a number if it can't say, or if what it says is not a place on the Earth.
+    fn position(&self) -> Vec3<Ecef, strapdown::Position> {
+        let place = self.filter.geodetic_position().and_then(|place| {
+            Geodetic::new(
+                Angle::new::<angle::radian>(place.latitude_rad()),
+                Angle::new::<angle::radian>(place.longitude_rad()),
+                Length::new::<length::meter>(place.height()),
+            )
+            .ok()
+        });
+        place.map_or_else(|| Vec3::from_si(Vector3::repeat(f64::NAN)), |place| place.to_ecef())
     }
 
     /// The covariance of three of its states.

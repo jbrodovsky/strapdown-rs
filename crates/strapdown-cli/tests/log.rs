@@ -8,6 +8,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use strapdown::nalgebra::{Matrix2, Matrix3, Quaternion, UnitQuaternion, Vector2};
+use strapdown::uom::si::f64::{Angle, Length};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
     FixVelocity, Geodetic, GnssFix, ImuIncrement, MeasurementKind, MeasurementReport, Micros, NavSolution, Outcome,
@@ -15,6 +16,15 @@ use strapdown::{
 };
 use strapdown_cli::log::{LogError, LogItem, LogReader, LogWriter};
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
+
+fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
+    Geodetic::new(
+        Angle::new::<angle::degree>(latitude_degrees),
+        Angle::new::<angle::degree>(longitude_degrees),
+        Length::new::<length::meter>(height_meters),
+    )
+    .unwrap()
+}
 
 /// A path for one test's log. Each test needs its own name.
 fn scratch(name: &str) -> PathBuf {
@@ -42,7 +52,7 @@ fn read_error(path: &Path) -> LogError {
 }
 
 fn start(time: u64) -> StartState {
-    let place = Geodetic::from_degrees(45.0, -75.0, 100.0);
+    let place = place(45.0, -75.0, 100.0);
     StartState {
         time: Micros(time),
         position: place.to_ecef(),
@@ -78,7 +88,7 @@ fn imu(time: u64) -> LogItem {
 
 fn gnss(time: u64, velocity: FixVelocity) -> LogItem {
     let fix = GnssFix {
-        position: Geodetic::from_degrees(45.0, -75.0, 100.0).to_ecef(),
+        position: place(45.0, -75.0, 100.0).to_ecef(),
         // Not symmetric, so that a transposed matrix would show.
         position_covariance: Matrix3::new(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0),
         velocity,
@@ -194,7 +204,7 @@ fn every_kind() -> Vec<LogItem> {
 
 /// A start state and 60 s of 100 Hz IMU and 1 Hz GNSS events.
 fn minute() -> Vec<LogItem> {
-    let motion = PrescribedMotion::new(Geodetic::from_degrees(45.0, 10.0, 100.0), Weave::default());
+    let motion = PrescribedMotion::new(place(45.0, 10.0, 100.0), Weave::default());
     let receiver = GnssErrors {
         position_ned: [1.5, 1.5, 3.0],
         velocity_ned: [0.1, 0.1, 0.2],

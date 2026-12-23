@@ -103,13 +103,20 @@ pub enum FixVelocity {
 ///
 /// ```
 /// use strapdown::estimate::manifold::Manifold;
-/// use strapdown::uom::si::length;
+/// use strapdown::uom::si::f64::{Angle, Length};
+/// use strapdown::uom::si::{angle, length};
 /// use strapdown::{EcefPoint, Geodetic, Vec3};
 ///
-/// let here = Geodetic::from_degrees(40.0, -75.0, 100.0).to_ecef();
+/// let place = Geodetic::new(
+///     Angle::new::<angle::degree>(40.0),
+///     Angle::new::<angle::degree>(-75.0),
+///     Length::new::<length::meter>(100.0),
+/// )?;
+/// let here = place.to_ecef();
 /// let first: EcefPoint<f32> = EcefPoint::new(here);
 /// let second = EcefPoint::new(here + Vec3::new::<length::meter>(0.001, 0.0, 0.0));
 /// assert!((second.boxminus(&first).x - 0.001).abs() < 1e-6);
+/// # Ok::<(), strapdown::NavError>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EcefPoint<T: RealField + Copy> {
@@ -402,13 +409,23 @@ mod tests {
     use estimate::manifold::{Manifold, axioms};
     use estimate::model::{GaussianMeasurement, LinearizeMeasurement, MeasurementModel};
     use nalgebra::{Matrix2, Matrix3, SMatrix, SVector, Vector2, Vector3};
-    use uom::si::{angular_velocity, length, velocity};
+    use uom::si::f64::{Angle, Length};
+    use uom::si::{angle, angular_velocity, length, velocity};
 
     use super::{EcefPoint, FixVelocity, GnssFix, GroundVelocityModel, PositionModel, VelocityModel};
     use crate::process::sample_state;
     use crate::{
         AngularRate, Body, Geodetic, NavError, NavState, NavState15, NavState16, Position, Rot, Vec3, earth_rate,
     };
+
+    fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
+        Geodetic::new(
+            Angle::new::<angle::degree>(latitude_degrees),
+            Angle::new::<angle::degree>(longitude_degrees),
+            Length::new::<length::meter>(height_meters),
+        )
+        .unwrap()
+    }
 
     const LEVER_ARM: Vec3<Body, Position> = Vec3::from_si(Vector3::new(0.4, -0.2, -0.9));
     const RATE: Vec3<Body, AngularRate> = Vec3::from_si(Vector3::new(0.5, -1.0, 0.7));
@@ -417,7 +434,7 @@ mod tests {
     /// a different variance along each of north, east and down.
     fn fix_at_origin() -> GnssFix {
         GnssFix {
-            position: Geodetic::from_degrees(0.0, 0.0, 0.0).to_ecef(),
+            position: place(0.0, 0.0, 0.0).to_ecef(),
             position_covariance: Matrix3::from_diagonal(&Vector3::new(1.0, 4.0, 9.0)),
             velocity: FixVelocity::None,
         }
@@ -472,7 +489,7 @@ mod tests {
     /// A level vehicle heading north at latitude and longitude zero, moving at 1 m/s north,
     /// 2 m/s east and 3 m/s down.
     fn level_northbound() -> NavState15<f64> {
-        let origin = Geodetic::from_degrees(0.0, 0.0, 0.0);
+        let origin = place(0.0, 0.0, 0.0);
         NavState {
             position: origin.to_ecef(),
             velocity: Vec3::new::<velocity::meter_per_second>(-3.0, 2.0, 1.0),
@@ -536,7 +553,7 @@ mod tests {
         // Unlike at longitude zero, turning the covariance the wrong way round gives another
         // answer here: diag(9, 1, 4).
         let fix = GnssFix {
-            position: Geodetic::from_degrees(0.0, 90.0, 0.0).to_ecef(),
+            position: place(0.0, 90.0, 0.0).to_ecef(),
             ..fix_at_origin()
         };
         let expected = Matrix3::from_diagonal(&Vector3::new(4.0, 9.0, 1.0));
@@ -584,7 +601,7 @@ mod tests {
 
     #[test]
     fn f32_position_measurement_keeps_millimetres() {
-        let start = Geodetic::from_degrees(45.0, -75.0, 100.0).to_ecef();
+        let start = place(45.0, -75.0, 100.0).to_ecef();
         let base: EcefPoint<f32> = EcefPoint::new(start);
         let moved: EcefPoint<f32> = EcefPoint::new(start + Vec3::new::<length::meter>(0.001, 0.0, 0.0));
         let innovation = moved.boxminus(&base);
@@ -594,7 +611,7 @@ mod tests {
 
     #[test]
     fn measured_positions_satisfy_the_manifold_axioms() {
-        let base: EcefPoint<f64> = EcefPoint::new(Geodetic::from_degrees(45.0, -75.0, 100.0).to_ecef());
+        let base: EcefPoint<f64> = EcefPoint::new(place(45.0, -75.0, 100.0).to_ecef());
         let target = EcefPoint::new(base.position + Vec3::new::<length::meter>(10.0, -20.0, 30.0));
         axioms::check(&base, &target, &Vector3::new(0.1, 0.2, -0.3), 1e-8).unwrap();
     }

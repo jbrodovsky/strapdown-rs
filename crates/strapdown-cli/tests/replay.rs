@@ -13,7 +13,8 @@ use std::rc::Rc;
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::{Ekf, Ukf};
 use strapdown::nalgebra::{Matrix2, Matrix3, Vector2, Vector3};
-use strapdown::uom::si::{length, velocity};
+use strapdown::uom::si::f64::{Angle, Length};
+use strapdown::uom::si::{angle, length, velocity};
 use strapdown::{
     Estimator, FixVelocity, GateConfig, Geodetic, GnssFix, Ins, InsConfig, InsFilter, InsNoise, MeasurementKind,
     MeasurementReport, Micros, NavError, NavSolution, NavState15, Ned, Outcome, Position, SensorEvent, SensorSample,
@@ -24,6 +25,15 @@ use strapdown_cli::log::{LogItem, LogReader, LogWriter};
 use strapdown_cli::replay::{AnyIns, NamedEstimator, ReplayError, Summary, replay_estimators, run, summary_table};
 use strapdown_cli::score::{ErrorSummary, Track, Withhold, horizontal_errors, score_estimator, score_withheld};
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Stationary, Trajectory, Weave};
+
+fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
+    Geodetic::new(
+        Angle::new::<angle::degree>(latitude_degrees),
+        Angle::new::<angle::degree>(longitude_degrees),
+        Length::new::<length::meter>(height_meters),
+    )
+    .unwrap()
+}
 
 /// The time between IMU samples: 10 ms.
 const STEP: u64 = 10_000;
@@ -39,8 +49,8 @@ const SIGMAS: StartSigmas = StartSigmas {
     gyro_bias: 1e-3,
 };
 
-const fn origin() -> Geodetic {
-    Geodetic::from_degrees(45.0, 10.0, 100.0)
+fn origin() -> Geodetic {
+    place(45.0, 10.0, 100.0)
 }
 
 /// An empty folder for one test. Each test needs its own name.
@@ -580,7 +590,7 @@ fn every_segment_starts_fresh_estimators_and_no_track_joins_them() {
     let folder = empty_folder("segments");
     let first = drive(5);
     // 11 km further north, 95 s after the first one ended.
-    let motion = PrescribedMotion::new(Geodetic::from_degrees(45.1, 10.0, 100.0), Weave::default());
+    let motion = PrescribedMotion::new(place(45.1, 10.0, 100.0), Weave::default());
     let second = later(record(motion, ImuErrors::BMI088, Some(receiver()), 5), 100 * SECOND);
     let mut with_stray = first.clone();
     // A fix from between the runs, where a joined track would pass 5 km away.
@@ -1192,7 +1202,7 @@ fn any_estimator_can_be_scored() {
         (start, events)
     };
     let first = with_fixes(origin());
-    let second = later(with_fixes(Geodetic::from_degrees(-30.0, 100.0, 0.0)), 100 * SECOND);
+    let second = later(with_fixes(place(-30.0, 100.0, 0.0)), 100 * SECOND);
     let log = folder.join("parked.mcap");
     write_log(&log, &[items(&first), items(&second)].concat());
 
