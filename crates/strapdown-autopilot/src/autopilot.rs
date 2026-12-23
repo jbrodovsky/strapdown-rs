@@ -438,7 +438,7 @@ where
     /// step has control, and [`Status::event`] or [`Status::state`] says so.
     ///
     /// In a call without a new IMU sample the actuators stay as they are, but its events count. Once a sample is
-    /// missing, the torque goes to zero, [as said above](self#when-an-imu-sample-is-lost).
+    /// missing, the torque goes to zero, as the [module](self#when-an-imu-sample-is-lost) says.
     pub fn step(
         &mut self,
         now: Micros,
