@@ -11,17 +11,18 @@ use uom::si::f64::{Angle, Length, MagneticFluxDensity, Pressure};
 use uom::si::{angle, length, magnetic_flux_density, pressure};
 
 use super::tests::{
-    Unreliable, both, config, config_with_extra, ekf_with_extra, event, gap, gnss, handle_all, imu, moving, start,
-    summary, try_handle,
+    Unreliable, both, config, ekf, ekf_with_baro_bias, event, gap, gnss, handle_all, imu, moving, start, summary,
+    try_handle,
 };
 use super::{Ins, InsConfig};
 use crate::{
     BaroModel, BaroSample, Body, Estimator, Geodetic, InsFilter, MagModel, MagSample, MagneticField, MeasurementKind,
-    Micros, Motion, NavError, NavSolution, NavState, NavState16, Ned, Outcome, RollPitchHeading, Rot, SensorEvent,
+    Micros, Motion, NavError, NavSolution, NavState, NavState19, Ned, Outcome, RollPitchHeading, Rot, SensorEvent,
     SensorSample, Vec3, pressure_height, standard_atmosphere,
 };
 
-type AidedIns = Ins<Ekf<NavState16<f64>>, f64, 1, 16>;
+type AidedEkf = Ekf<NavState19<f64>>;
+type AidedIns = Ins<AidedEkf, f64, 4, 19>;
 
 /// Makes a sample stamped at a time in microseconds.
 type SampleAt = fn(u64) -> SensorEvent;
@@ -39,17 +40,21 @@ fn earth_field() -> Vec3<Ned, MagneticField> {
 }
 
 /// The settings of an INS that can fuse everything.
-fn aided_config() -> InsConfig<1> {
+fn aided_config() -> InsConfig {
     InsConfig {
         magnetic_field: Some(earth_field()),
-        gnss_lever_arm: config().gnss_lever_arm,
-        ..config_with_extra(0.1)
+        ..config()
     }
 }
 
-/// An INS that can fuse everything, whose barometer may be off by a deviation of 0.5 m.
-fn aided_with(config: InsConfig<1>) -> AidedIns {
-    Ins::new(ekf_with_extra(), start().time, config).unwrap()
+/// An EKF with the states of both sensors.
+fn aided_ekf() -> AidedEkf {
+    Ekf::new(start().mean(), Dense::new(start().covariance().unwrap()).unwrap()).unwrap()
+}
+
+/// An INS that can fuse everything.
+fn aided_with(config: InsConfig) -> AidedIns {
+    Ins::new(aided_ekf(), start().time, config).unwrap()
 }
 
 /// What a barometer reads `offset` metres above the start.
@@ -128,7 +133,17 @@ fn a_magnetometer_needs_the_field_of_the_earth() {
         ..aided_config()
     };
     assert_eq!(InsConfig::new(config().noise).magnetic_field, None);
-    assert_unused(aided_with(without_field), HEADING, &samples.map(SensorSample::Mag));
+    let samples = samples.map(SensorSample::Mag);
+    assert_unused(aided_with(without_field), HEADING, &samples);
+    assert_unused(Unreliable::ins(&[]), HEADING, &samples);
+}
+
+#[test]
+fn a_barometer_needs_no_magnetometer() {
+    let mut ins = Ins::new(ekf_with_baro_bias(), start().time, config()).unwrap();
+    let reports = handle_all(&mut ins, &[imu(10_000), baro(10_000, 0.2), mag(10_000, 0.0)]);
+    let expected = [(10_000, HEIGHT, Outcome::Accepted), (10_000, HEADING, Outcome::Unused)];
+    assert_eq!(summary(&reports), expected);
 }
 
 /// As at a magnetic pole, or as a dead sensor reads it.
@@ -155,22 +170,23 @@ fn a_field_without_a_horizontal_part_shows_no_heading() {
 }
 
 /// Updates `filter` with `sample` by hand, and returns the NIS.
-fn fuse_height(filter: &mut Ekf<NavState16<f64>>, sample: &BaroSample) -> f64 {
+fn fuse_height(filter: &mut AidedEkf, sample: &BaroSample) -> f64 {
     let height = pressure_height(sample.pressure).unwrap();
     let model = BaroModel::new(height, sample.sigma).unwrap();
     let measured = Vector1::new(height.get::<length::meter>());
     filter.update(&model, &measured).unwrap().nis()
 }
 
-/// The same for a magnetometer.
-fn fuse_heading(filter: &mut Ekf<NavState16<f64>>, sample: &MagSample) -> f64 {
-    let model = MagModel::new(filter.belief().mean(), earth_field(), sample.sigma).unwrap();
+/// The same for a magnetometer. The noise of the sample is 0.5 uT, and the settings allow for 5 uT more.
+fn fuse_heading(filter: &mut AidedEkf, sample: &MagSample) -> f64 {
+    let sigma = MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(25.25_f64.sqrt());
+    let model = MagModel::new(filter.belief().mean(), earth_field(), sigma).unwrap();
     let measured = model.measured_turn(sample.field).unwrap();
     filter.update(&model, &measured).unwrap().nis()
 }
 
 /// Checks the state and covariance of `ins` against a filter that was run by hand.
-fn assert_matches(ins: &AidedIns, by_hand: &Ekf<NavState16<f64>>) {
+fn assert_matches(ins: &AidedIns, by_hand: &AidedEkf) {
     let error = ins.state().boxminus(by_hand.belief().mean()).amax();
     assert!(error < 1e-8, "state differs by {error:e}");
     let error = (ins.covariance() - by_hand.belief().covariance().dense()).amax();
@@ -194,7 +210,7 @@ fn a_sample_is_fused_at_its_own_time() {
         ],
     );
     let noise = aided_config().noise;
-    let mut by_hand = ekf_with_extra();
+    let mut by_hand = aided_ekf();
     by_hand.predict(&noise, &Motion::corrected(None, &a)).unwrap();
     let (first, rest) = Motion::corrected(Some(&a), &b).split(0.4);
     let (second, third) = rest.split(0.5);
@@ -233,10 +249,19 @@ fn samples_are_late_or_in_a_gap_as_fixes_are() {
     assert_eq!(summary(&late), expected);
     assert_eq!(snapshot(&ins), before);
 
-    // One waits for the gap to open over it, and the other comes when it is open.
-    let reports = handle_all(&mut ins, &[baro(30_000, 0.0), gap(10_000, 100_000), mag(60_000, 0.0)]);
+    // Two wait for the gap to open over them, and the others come when it is open.
+    let events = [
+        baro(30_000, 0.0),
+        mag(40_000, 0.0),
+        gap(10_000, 100_000),
+        baro(50_000, 0.0),
+        mag(60_000, 0.0),
+    ];
+    let reports = handle_all(&mut ins, &events);
     let expected = [
         (30_000, HEIGHT, Outcome::Accepted),
+        (40_000, HEADING, Outcome::Accepted),
+        (50_000, HEIGHT, Outcome::Accepted),
         (60_000, HEADING, Outcome::Accepted),
     ];
     assert_eq!(summary(&reports), expected);
@@ -279,6 +304,49 @@ fn a_fast_sensor_keeps_no_other_from_waiting() {
     assert_eq!(accepted, expected);
 }
 
+/// A fix that waits may be later than all of them.
+#[test]
+fn a_fast_sensor_throws_out_no_sample_of_another() {
+    let mut ins = aided_with(aided_config());
+    handle_all(&mut ins, &[imu(10_000), gnss(19_000)]);
+    let samples = [11_000, 12_000, 13_000, 14_000, 15_000].map(|at| mag(at, 0.0));
+    assert_eq!(
+        summary(&handle_all(&mut ins, &samples)),
+        [(15_000, HEADING, Outcome::Unused)]
+    );
+    let reports = summary(&handle_all(&mut ins, &[imu(20_000)]));
+    assert_eq!(reports[4..], both(19_000, Outcome::Accepted));
+}
+
+/// Whatever waited in between and is gone.
+#[test]
+fn samples_of_the_same_time_are_fused_in_the_order_in_which_they_came() {
+    let (fix, height, heading) = (gnss(29_000), baro(29_000, 0.0), mag(29_000, 0.0));
+    let of_fix = both(29_000, Outcome::Accepted).to_vec();
+    let of_height = Vec::from([(29_000, HEIGHT, Outcome::Accepted)]);
+    let of_heading = Vec::from([(29_000, HEADING, Outcome::Accepted)]);
+    let orders = [
+        ([fix, height, heading], [&of_fix, &of_height, &of_heading]),
+        ([heading, height, fix], [&of_heading, &of_height, &of_fix]),
+        ([height, heading, fix], [&of_height, &of_heading, &of_fix]),
+    ];
+    for (events, expected) in orders {
+        for earlier in [Vec::new(), Vec::from([baro(12_000, 0.0), mag(12_000, 0.0)])] {
+            let mut ins = aided_with(aided_config());
+            handle_all(&mut ins, &[imu(10_000)]);
+            handle_all(&mut ins, &earlier);
+            // The first of the three waits together with the earlier samples, and the others come after those.
+            handle_all(&mut ins, &events[..1]);
+            handle_all(&mut ins, &[imu(20_000)]);
+            handle_all(&mut ins, &events[1..]);
+            assert_eq!(
+                summary(&handle_all(&mut ins, &[imu(30_000)])),
+                expected.map(Vec::clone).concat()
+            );
+        }
+    }
+}
+
 /// What became of one sample of each sensor per 10 ms at rest, if the heights are `height` metres off and the
 /// magnetometer is turned by `degrees`.
 fn outcomes_with(height: f64, degrees: f64) -> [Vec<Outcome>; 2] {
@@ -296,16 +364,29 @@ fn outcomes_with(height: f64, degrees: f64) -> [Vec<Outcome>; 2] {
 
 #[test]
 fn each_kind_has_a_gate_of_its_own() {
-    use Outcome::{Accepted, Forced, Rejected};
-
-    let good = [Accepted; 6].to_vec();
-    let bad = [Rejected, Rejected, Rejected, Rejected, Forced];
+    let (good, bad) = (Vec::from([Outcome::Accepted; 6]), Vec::from([Outcome::Rejected; 6]));
     assert_eq!(outcomes_with(0.0, 0.0), [good.clone(), good.clone()]);
-    let [height, heading] = outcomes_with(5_000.0, 0.0);
-    assert_eq!((&height[..5], &heading), (&bad[..], &good));
-    // The start knows the heading to 1.7 degrees.
-    let [height, heading] = outcomes_with(0.0, 170.0);
-    assert_eq!((&height, &heading[..4]), (&good, &bad[..4]));
+    assert_eq!(outcomes_with(5_000.0, 0.0), [bad.clone(), good.clone()]);
+    // The start knows the heading to 1.7 degrees, and the settings allow the magnetometer another 14.
+    assert_eq!(outcomes_with(0.0, 170.0), [good, bad]);
+}
+
+/// GNSS is the reference, and the others only help. One that is wrong mustn't make the filter unsure of what GNSS says.
+#[test]
+fn a_rejected_height_or_heading_changes_nothing() {
+    let mut ins = aided_with(aided_config());
+    handle_all(&mut ins, &[imu(10_000)]);
+    let before = snapshot(&ins);
+    // More than it takes to force a fix.
+    for _ in 0..20 {
+        let reports = handle_all(&mut ins, &[baro(10_000, 5_000.0), mag(10_000, 170.0)]);
+        let expected = [
+            (10_000, HEIGHT, Outcome::Rejected),
+            (10_000, HEADING, Outcome::Rejected),
+        ];
+        assert_eq!(summary(&reports), expected);
+        assert_eq!(snapshot(&ins), before);
+    }
 }
 
 #[test]
@@ -356,55 +437,90 @@ fn a_bad_sample_is_refused_and_forgotten() {
 }
 
 #[test]
+fn an_allowance_that_is_negative_or_not_finite_is_refused() {
+    let what = "unmodeled magnetic field";
+    let refusal = |teslas| {
+        let config = InsConfig {
+            unmodeled_magnetic_field: MagneticFluxDensity::new::<magnetic_flux_density::tesla>(teslas),
+            ..aided_config()
+        };
+        Ins::new(aided_ekf(), start().time, config).err()
+    };
+    for number in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(refusal(number), Some(NavError::NonFinite { what }), "{number}");
+    }
+    assert_eq!(refusal(-1e-6), Some(NavError::Invalid { what }));
+    assert_eq!(refusal(0.0), None);
+}
+
+#[test]
 fn a_field_that_is_not_finite_is_refused() {
     for number in [f64::NAN, f64::INFINITY] {
         let config = InsConfig {
             magnetic_field: Some(along_ned(17.0, number, 50.0)),
             ..aided_config()
         };
-        let refusal = Ins::<_, f64, 1, 16>::new(ekf_with_extra(), start().time, config).err();
+        let refusal = Ins::new(aided_ekf(), start().time, config).err();
         assert_eq!(refusal, Some(NavError::NonFinite { what: "magnetic field" }));
     }
 }
 
-/// An INS without the state for the barometer's bias can still take its heading from a magnetometer.
+/// The filter can't tell which of them is wrong, so each takes its share by how uncertain it was.
 #[test]
-fn a_heading_needs_no_extra_state() {
-    let config = InsConfig {
-        magnetic_field: Some(earth_field()),
-        ..config()
+fn a_turn_is_shared_between_the_vehicle_and_the_magnetometer() {
+    let only_noise = InsConfig {
+        unmodeled_magnetic_field: MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(0.0),
+        ..aided_config()
     };
-    let filter = Ekf::new(start().mean(), Dense::new(start().covariance([]).unwrap()).unwrap()).unwrap();
-    let mut ins = Ins::<_, f64, 0, 15>::new(filter, start().time, config).unwrap();
+    let mut ins = aided_with(only_noise);
     let reports = handle_all(&mut ins, &[imu(10_000), mag(10_000, 1.0)]);
     assert_eq!(summary(&reports), [(10_000, HEADING, Outcome::Accepted)]);
-    let place = Geodetic::from_ecef(&ins.solution().position).unwrap();
-    let heading = (place.ned_to_ecef().inverse() * ins.solution().attitude)
-        .roll_pitch_heading()
-        .heading;
-    // To the right, by a part of the one degree.
-    let turned = heading.get::<angle::radian>() - 0.8;
-    assert!(
-        (0.2..1.0).contains(&turned.to_degrees()),
-        "{} degrees",
-        turned.to_degrees()
+    let to_ned = Geodetic::from_ecef(&ins.solution().position)
+        .unwrap()
+        .ned_to_ecef()
+        .inverse();
+    let attitude = to_ned * ins.solution().attitude;
+    let heading = attitude.roll_pitch_heading().heading.get::<angle::radian>() - 0.8;
+    let bias = attitude * ins.state().mag_bias().unwrap();
+    // What the bias along the ground turns the measurement by. Further to the right is a turn to the left.
+    let (earth, horizontal) = (earth_field(), 17.0_f64.hypot(4.0) * 1e-6);
+    let magnetometer = -earth.si().xy().perp(&bias.si().xy()) / (horizontal * horizontal);
+
+    let vehicle = start().sigmas.heading.get::<angle::radian>().powi(2);
+    let (own, noise) = (
+        (start().sigmas.mag_bias.value / horizontal).powi(2),
+        (0.5e-6 / horizontal).powi(2),
     );
+    let gain = 1.0_f64.to_radians() / (vehicle + own + noise);
+    // In 10 ms, the noise of the gyroscope adds a hundred-thousandth to the variances of the vehicle. The update
+    // moves the attitude by a few thousandths, so that the axes of the bias aren't quite those from before.
+    assert!((heading / (gain * vehicle) - 1.0).abs() < 1e-2, "{heading}");
+    assert!((magnetometer / (gain * own) - 1.0).abs() < 1e-2, "{magnetometer}");
+}
+
+/// Without states for the magnetometer's bias, a filter would take a wrong field for a turn and be sure of it.
+#[test]
+fn a_field_for_a_filter_without_the_magnetometers_bias_is_refused() {
+    let refusal = Some(NavError::Invalid {
+        what: "magnetic field for a filter without a magnetometer's bias",
+    });
+    let time = start().time;
+    assert_eq!(Ins::new(ekf(), time, aided_config()).err(), refusal);
+    assert_eq!(Ins::new(ekf_with_baro_bias(), time, aided_config()).err(), refusal);
+    assert_eq!(Ins::new(aided_ekf(), time, aided_config()).err(), None);
 }
 
 #[test]
 fn a_failed_update_leaves_the_sample_unused() {
     let failure = estimate::FilterError::Degenerate;
-    let mut ins = Unreliable::ins_with(
-        &[Some(failure)],
-        InsConfig {
-            magnetic_field: Some(earth_field()),
-            ..config()
-        },
-    );
-    let (reports, result) = try_handle(&mut ins, &mag(0, 0.0));
-    assert_eq!(result, Err(NavError::Filter(failure)));
-    assert_eq!(summary(&reports), [(0, HEADING, Outcome::Unused)]);
-    assert_eq!(reports[0].nis, None);
-    let reports = handle_all(&mut ins, &[mag(0, 0.0)]);
-    assert_eq!(summary(&reports), [(0, HEADING, Outcome::Accepted)]);
+    for (sample, kind) in [(baro(0, 0.0), HEIGHT), (mag(0, 0.0), HEADING)] {
+        let filter = Unreliable::new(aided_ekf(), &[Some(failure)]);
+        let mut ins = Ins::new(filter, start().time, aided_config()).unwrap();
+        let (reports, result) = try_handle(&mut ins, &sample);
+        assert_eq!(result, Err(NavError::Filter(failure)));
+        assert_eq!(summary(&reports), [(0, kind, Outcome::Unused)]);
+        assert_eq!(reports[0].nis, None);
+        let reports = handle_all(&mut ins, &[sample]);
+        assert_eq!(summary(&reports), [(0, kind, Outcome::Accepted)]);
+    }
 }

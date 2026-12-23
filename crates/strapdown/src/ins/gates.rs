@@ -19,22 +19,35 @@ use crate::{NavError, Outcome};
 /// When a measurement counts as an outlier, and what is done about it.
 ///
 /// A measurement is an outlier if its normalised innovation squared (NIS) is larger than chance
-/// allows, given how sure the filter and the sensor are. An outlier isn't fused, unless too many of
+/// allows, given how sure the filter and the sensor are. An outlier isn't fused, unless it is from GNSS and too many of
 /// its kind came in a row.
 ///
-/// The filter can also be the one that is wrong, so there are two ways back. By default, with each
-/// rejection it becomes less sure of what the measurement observes, and the fifth failure in a row is
+/// # The ways back, for GNSS only
+///
+/// The filter can also be the one that is wrong, so a fix has two ways back. By default, with each
+/// rejection the filter becomes less sure of what the measurement observes, and the fifth failure in a row is
 /// fused whatever its NIS. **So a receiver that is wrong for five fixes in a row has the fifth
 /// fused.** How far that moves the estimate depends on how unsure the filter is: with an
 /// [`inflation`](Self::inflation) of 1, a filter that is sure of itself hardly moves. The
-/// [`estimate::gate`] module describes both steps. A fast sensor, such as a magnetometer, needs only a fraction of a
-/// second for five samples.
+/// [`estimate::gate`] module describes both steps.
 ///
 /// Growing less sure is not enough by itself, because the gates share one filter. While one rejects,
 /// the variance of what it observes grows, and with it the correlations with the rest of the state.
 /// A measurement of another kind that is accepted then can throw what was rejected far off, and the
 /// two gates can take turns at this until the filter is lost for good. A receiver that states
 /// standard deviations much smaller than its errors can bring this about.
+///
+/// **A barometer and a magnetometer have no way back**, because GNSS is the reference and they only help. A sample of
+/// theirs that is rejected is dropped, and changes nothing. They take part again when they fit, or when the filter's
+/// own uncertainty has grown enough. They are fast, so five bad samples can come within a fraction of a second. If the
+/// fifth were forced, the filter would then reject good fixes, and the gates would take turns: in simulated flights, a
+/// barometer that was 30 m off for 5 seconds then cost up to 236 m of height.
+///
+/// The price is that a sensor can stay shut out for minutes or for good, if its bias at the start is further off than
+/// the start says. With deviations that are right, this happened to the barometer in one simulated start of 1,000. The
+/// filter then goes on without it.
+///
+/// # What a gate costs
 ///
 /// A gate costs accuracy while the filter is surer of itself than it should be, for example after a
 /// start with a badly wrong heading. It then rejects good measurements and drifts until its
@@ -45,9 +58,9 @@ use crate::{NavError, Outcome};
 ///
 /// ```
 /// use core::num::NonZeroU32;
-/// use strapdown::uom::si::{acceleration, angular_velocity};
+/// use strapdown::uom::si::{acceleration, angular_velocity, length, magnetic_flux_density};
 /// use strapdown::{
-///     AccelBiasWalk, AccelNoise, GateConfig, GyroBiasWalk, GyroNoise, InsConfig, InsNoise,
+///     AccelBiasWalk, AccelNoise, BaroBiasWalk, GateConfig, GyroBiasWalk, GyroNoise, InsConfig, InsNoise, MagBiasWalk,
 /// };
 ///
 /// let noise = InsNoise {
@@ -55,7 +68,8 @@ use crate::{NavError, Outcome};
 ///     gyro: GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(1e-3),
 ///     accel_bias: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(1e-3),
 ///     gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-5),
-///     extra: [],
+///     baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(6.0),
+///     mag_bias: MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.0),
 /// };
 /// let default = GateConfig { probability: 0.999, inflation: 4.0, forced_after: NonZeroU32::new(5) };
 /// assert_eq!(InsConfig::new(noise).gate, Some(default));
@@ -72,17 +86,19 @@ pub struct GateConfig {
     /// In `f32`, the limit on the NIS is only accurate to several percent for a probability much
     /// nearer to 1 than 0.999.
     pub probability: f64,
-    /// The factor by which each rejection multiplies the filter's variance of what was measured: 1
-    /// or more. The larger it is, the sooner a filter that is wrong finds its way back, but also the
-    /// sooner a run of bad measurements is believed. At 1, a filter that is wrong and sure of itself may
+    /// The factor by which each rejection of a position or velocity multiplies the filter's variance of what was
+    /// measured: 1 or more. It isn't for a height or a heading, which [have no way
+    /// back](Self#the-ways-back-for-gnss-only). The larger it is, the sooner a filter that is wrong finds its way back,
+    /// but also the sooner a run of bad measurements is believed. At 1, a filter that is wrong and sure of itself may
     /// reject every measurement until one is [forced](Self::forced_after).
     pub inflation: f64,
-    /// Which failure in a row is fused all the same, and reported as
+    /// Which failure in a row of a position or velocity is fused all the same, and reported as
     /// [`Outcome::Forced`]: with 5, four measurements are rejected and the fifth is fused. 1 fuses
     /// every measurement, and only reports the outliers as forced. `None` never forces one, and then
     /// a filter that is wrong may never find its way back.
     ///
-    /// Each kind of measurement is counted by itself, and any that is accepted starts its count again.
+    /// Each kind of measurement is counted by itself, and any that is accepted starts its count again. A height or a
+    /// heading is never forced.
     pub forced_after: Option<NonZeroU32>,
 }
 
@@ -90,7 +106,7 @@ pub struct GateConfig {
 const DEFAULT_FORCED_AFTER: u32 = 5;
 
 impl Default for GateConfig {
-    /// A probability of 0.999, after each rejection four times the variance, which is twice the
+    /// A probability of 0.999. For GNSS, after each rejection four times the variance, which is twice the
     /// standard deviation, and the fifth failure in a row forced.
     fn default() -> Self {
         Self {
@@ -123,8 +139,9 @@ const BAD_FORCED_AFTER: NavError = NavError::Invalid {
     what: "gate forced after",
 };
 
-/// A gate for each kind of measurement, so that each kind is judged and counted by itself. They
+/// A gate for each kind of measurement, so that each kind is judged and counted by itself. Those of GNSS
 /// share the filter: a rejection also makes it less sure of what is correlated with the measurement.
+/// Those of the other sensors only reject.
 #[derive(Clone, Debug)]
 pub(super) struct Gates<T> {
     pub(super) position: Gate<T, Const<3>>,
@@ -147,13 +164,14 @@ impl<T: RealField + Copy> Gates<T> {
                 .map_err(|_| BAD_FORCED_AFTER)?;
         }
         let probability = narrow(config.probability);
+        let only_reject = GateRecovery::none();
         let refused = |_| BAD_PROBABILITY;
         Ok(Self {
             position: Gate::new(probability, recovery).map_err(refused)?,
             velocity: Gate::new(probability, recovery).map_err(refused)?,
             ground_velocity: Gate::new(probability, recovery).map_err(refused)?,
-            height: Gate::new(probability, recovery).map_err(refused)?,
-            heading: Gate::new(probability, recovery).map_err(refused)?,
+            height: Gate::new(probability, only_reject).map_err(refused)?,
+            heading: Gate::new(probability, only_reject).map_err(refused)?,
         })
     }
 }

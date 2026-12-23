@@ -2,7 +2,7 @@
 
 use strapdown::uom::si::f64::MagneticFluxDensity;
 use strapdown::uom::si::magnetic_flux_density;
-use strapdown::{MagSample, Micros, NavError, SensorSample, Vec3};
+use strapdown::{Body, MagSample, MagneticField, Micros, NavError, SensorSample, Vec3};
 
 use super::suite::Sensor;
 use super::{Gauge, MAG_STREAM, ReadingErrors, Truth};
@@ -21,6 +21,11 @@ impl Magnetometer {
     pub(super) fn new(errors: MagErrors, seed: u64) -> Result<Self, NavError> {
         let errors = errors.map(|field| field.value);
         Gauge::new(errors, "magnetometer errors", seed, MAG_STREAM).map(Self)
+    }
+
+    /// The bias at the last measurement, or that of turning it on before the first.
+    pub(super) fn bias(&self) -> Vec3<Body, MagneticField> {
+        Vec3::from_si(self.0.bias().into())
     }
 }
 

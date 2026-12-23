@@ -288,8 +288,8 @@ pub fn score_withheld(config: &EstimatorConfig, log: &Path, withhold: Withhold) 
 /// use strapdown::estimate::gaussian::Ekf;
 /// use strapdown::uom::si::{acceleration, angular_velocity};
 /// use strapdown::{
-///     AccelBiasWalk, AccelNoise, GyroBiasWalk, GyroNoise, Ins, InsConfig, InsNoise, Micros, NavState15,
-///     StartState, Vec3,
+///     AccelBiasWalk, AccelNoise, BaroBiasWalk, GyroBiasWalk, GyroNoise, Ins, InsConfig, InsNoise, MagBiasWalk,
+///     Micros, NavState15, StartState, Vec3,
 /// };
 /// use strapdown_cli::replay::ReplayError;
 /// use strapdown_cli::score::{Withhold, score_estimator};
@@ -300,12 +300,13 @@ pub fn score_withheld(config: &EstimatorConfig, log: &Path, withhold: Withhold) 
 ///     gyro: GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(1e-3),
 ///     accel_bias: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(1e-3),
 ///     gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-5),
-///     extra: [],
+///     baro_bias: BaroBiasWalk::from_si(0.0),
+///     mag_bias: MagBiasWalk::from_si(0.0),
 /// };
 /// let log = Path::new("drive.mcap");
 /// let score = score_estimator("ekf, no reset", log, Withhold::None, Micros(0), Vec3::zeros(), |start| {
 ///     let mean: NavState15<f64> = start.mean();
-///     let filter = Ekf::new(mean, Dense::new(start.covariance([])?)?)?;
+///     let filter = Ekf::new(mean, Dense::new(start.covariance()?)?)?;
 ///     Ok(Box::new(Ins::new(filter, start.time, InsConfig::new(noise))?))
 /// })?;
 /// println!("position NIS: {:.2} per degree of freedom", score.position_nis_per_degree_of_freedom);

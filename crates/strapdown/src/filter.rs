@@ -20,7 +20,7 @@ use crate::{BaroModel, Coast, GroundVelocityModel, InsNoise, MagModel, PositionM
 /// - [`InflateObserved`]: after a rejection, the filter grows less sure of what was measured.
 pub trait InsFilter<T: RealField + Copy, const E: usize, const N: usize>:
     sealed::GaussianBelief<T, E, N>
-    + Predict<InsNoise<E>>
+    + Predict<InsNoise>
     + Predict<Coast>
     + Update<PositionModel<T>, Report = GaussianReport<T, Const<3>>>
     + Update<VelocityModel<T>, Report = GaussianReport<T, Const<3>>>
@@ -38,7 +38,7 @@ pub trait InsFilter<T: RealField + Copy, const E: usize, const N: usize>:
 
 impl<F, T: RealField + Copy, const E: usize, const N: usize> InsFilter<T, E, N> for F where
     F: sealed::GaussianBelief<T, E, N>
-        + Predict<InsNoise<E>>
+        + Predict<InsNoise>
         + Predict<Coast>
         + Update<PositionModel<T>, Report = GaussianReport<T, Const<3>>>
         + Update<VelocityModel<T>, Report = GaussianReport<T, Const<3>>>
@@ -93,7 +93,7 @@ mod tests {
     use estimate::gaussian::{Ekf, Ukf};
 
     use super::InsFilter;
-    use crate::{NavState15, NavState16};
+    use crate::{NavState15, NavState16, NavState19};
 
     /// This compiles only if they do.
     #[test]
@@ -105,5 +105,7 @@ mod tests {
         check::<Ukf<NavState15<f32>>, f32, 0, 15>();
         check::<Ekf<NavState16<f32>>, f32, 1, 16>();
         check::<Ukf<NavState16<f64>>, f64, 1, 16>();
+        check::<Ekf<NavState19<f64>>, f64, 4, 19>();
+        check::<Ukf<NavState19<f32>>, f32, 4, 19>();
     }
 }

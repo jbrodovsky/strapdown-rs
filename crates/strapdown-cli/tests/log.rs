@@ -78,6 +78,8 @@ fn start(time: u64) -> StartState {
             heading: Angle::new::<angle::radian>(0.05),
             accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
             gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
+            baro_bias: Length::default(),
+            mag_bias: MagneticFluxDensity::default(),
         },
     }
 }
@@ -1036,6 +1038,8 @@ fn format_1_starts_and_events() -> Vec<(LogItem, &'static str, &'static str)> {
             heading: Angle::new::<angle::radian>(11.5),
             accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(12.5),
             gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(13.5),
+            baro_bias: Length::default(),
+            mag_bias: MagneticFluxDensity::default(),
         },
     };
     let sample = |measured_at, available_at, sample| {

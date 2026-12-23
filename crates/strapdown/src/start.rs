@@ -1,12 +1,12 @@
 //! Where a filter starts, and how sure it is of that.
 
-use nalgebra::{RealField, SMatrix, SVector};
+use nalgebra::{RealField, SMatrix};
 use uom::si::angle;
-use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
+use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
 
 use crate::error::check_zero_or_more;
 use crate::gnss::ned_covariance_in_ecef;
-use crate::state::narrow;
+use crate::state::{first_states, narrow};
 use crate::{
     Body, Covariance, Ecef, LinearVelocity, Micros, NavError, NavState, Ned, Position, Rot, RotationVector, Vec3,
 };
@@ -17,8 +17,8 @@ use crate::{
 ///
 /// ```
 /// use strapdown::nalgebra::SMatrix;
-/// use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
-/// use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
+/// use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
+/// use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, velocity};
 /// use strapdown::{
 ///     Body, Geodetic, LatitudeLongitude, Micros, NavState15, Ned, Rot, StartSigmas, StartState, Vec3,
 /// };
@@ -43,10 +43,13 @@ use crate::{
 ///         heading: Angle::new::<angle::degree>(3.0),
 ///         accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
 ///         gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
+///         // The filter below has no states for these two, and ignores them.
+///         baro_bias: Length::new::<length::meter>(100.0),
+///         mag_bias: MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(1.0),
 ///     },
 /// };
 /// let mean: NavState15<f64> = start.mean();
-/// let covariance: SMatrix<f64, 15, 15> = start.covariance([])?;
+/// let covariance: SMatrix<f64, 15, 15> = start.covariance()?;
 /// assert_eq!(mean.position, start.position);
 /// // In m^2.
 /// assert_eq!(covariance[(0, 0)], 4.0);
@@ -74,8 +77,8 @@ pub struct StartState {
 /// [`StartState::covariance`] refuses those that are negative or not finite. To an EKF, zero says that a part
 /// of the state is known exactly.
 ///
-/// A UKF needs every deviation to be above zero, so give it a small one instead. With a zero it is made
-/// without an error, but fails at the first IMU sample: "covariance is not positive definite". A zero tilt or
+/// A UKF needs the deviation of each of its states to be above zero, so give it a small one instead. With a zero it is
+/// made without an error, but fails at the first IMU sample: "covariance is not positive definite". A zero tilt or
 /// heading may get past that, depending on how it is rounded.
 ///
 /// # Examples
@@ -84,8 +87,8 @@ pub struct StartState {
 ///
 /// ```
 /// use strapdown::StartSigmas;
-/// use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
-/// use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
+/// use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
+/// use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, velocity};
 ///
 /// let sigmas = StartSigmas {
 ///     position: Length::new::<length::meter>(5.0),
@@ -94,6 +97,8 @@ pub struct StartState {
 ///     heading: Angle::new::<angle::degree>(60.0),
 ///     accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.1),
 ///     gyro_bias: AngularVelocity::new::<angular_velocity::degree_per_second>(0.2),
+///     baro_bias: Length::new::<length::meter>(100.0),
+///     mag_bias: MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(1.0),
 /// };
 /// ```
 ///
@@ -101,8 +106,8 @@ pub struct StartState {
 ///
 /// ```compile_fail,E0308
 /// use strapdown::StartSigmas;
-/// use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
-/// use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
+/// use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
+/// use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, velocity};
 ///
 /// let sigmas = StartSigmas {
 ///     position: Length::new::<length::meter>(5.0),
@@ -111,6 +116,8 @@ pub struct StartState {
 ///     heading: Angle::new::<angle::degree>(60.0),
 ///     accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.1),
 ///     gyro_bias: AngularVelocity::new::<angular_velocity::degree_per_second>(0.2),
+///     baro_bias: Length::new::<length::meter>(100.0),
+///     mag_bias: MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(1.0),
 /// };
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -122,17 +129,52 @@ pub struct StartSigmas {
     /// Of the attitude about the north axis and about the east axis.
     pub tilt: Angle,
     /// Of the attitude about the down axis.
+    ///
+    /// **State how uncertain it really is.** A filter that is told too little rejects whatever would put it right. In
+    /// simulated weaves with a magnetometer, an EKF that was told 60 degrees came right within 7 s, even from 179
+    /// degrees off. When it was told 2 degrees, it took minutes from 90 degrees off, and was up to 392 m away in the
+    /// meantime. In a hover it rarely came right at all.
+    ///
+    /// A UKF with a magnetometer needs [less than 41 degrees](crate::mag#with-an-unscented-filter). When it was told
+    /// 30, it came right within 7 s from 90 degrees off, but took up to two minutes from 179.
     pub heading: Angle,
     /// Of the accelerometer bias along every axis.
     pub accel_bias: Acceleration,
     /// Of the gyroscope bias along every axis.
     pub gyro_bias: AngularVelocity,
+    /// Of the [bias of a barometer](NavState::baro_bias). **100 m, if nothing better is known:** the weather and the
+    /// geoid can be that large together.
+    ///
+    /// A filter without a [state](NavState#extra-states) for it ignores this.
+    pub baro_bias: Length,
+    /// Of the [bias of a magnetometer](NavState::mag_bias) along every axis: what a calibration leaves of the field on
+    /// board, with the motors running. 1 uT across the horizontal part of the Earth's field, which is 21 uT at 45
+    /// degrees north, turns the heading by 2.7 degrees.
+    ///
+    /// **A filter that is told too little is sure of a wrong heading**, because a bias doesn't average out. In
+    /// simulation, the magnetometer had a bias with a deviation of 1 uT on each axis. This is how many of 600 hovers of
+    /// 10 minutes left three of the standard deviations that the filter stated, and how far the heading was off at
+    /// their end:
+    ///
+    /// | Told | Hovers outside | Error at the end (RMS) |
+    /// |---|---|---|
+    /// | 0 | 73 % | 2.9 degrees |
+    /// | 0.5 uT | 17 % | 2.2 degrees |
+    /// | 1 uT | 2 % | 1.9 degrees |
+    /// | 2 uT | 2 % | 2.2 degrees |
+    /// | 5 uT | 2 % | 2.4 degrees |
+    ///
+    /// So tell it what is expected, rather more than less. Without a calibration, a small sensor can be tens of
+    /// microteslas off. Telling the filter so doesn't help, because it [only handles a small
+    /// bias](crate::mag#what-the-bias-covers).
+    ///
+    /// A filter without [states](NavState#extra-states) for it ignores this.
+    pub mag_bias: MagneticFluxDensity,
 }
 
 impl StartSigmas {
-    /// Checks that these and those of the `extra` states are finite and not negative. The error names the bad
-    /// one.
-    fn check(&self, extra: &[f64]) -> Result<(), NavError> {
+    /// Checks that these are finite and not negative. The error names the bad one.
+    fn check(&self) -> Result<(), NavError> {
         let named = [
             (self.position.value, "start position sigma"),
             (self.velocity.value, "start velocity sigma"),
@@ -140,46 +182,49 @@ impl StartSigmas {
             (self.heading.value, "start heading sigma"),
             (self.accel_bias.value, "start accelerometer bias sigma"),
             (self.gyro_bias.value, "start gyroscope bias sigma"),
+            (self.baro_bias.value, "start barometer bias sigma"),
+            (self.mag_bias.value, "start magnetometer bias sigma"),
         ];
-        let extra = extra.iter().map(|deviation| (*deviation, "start extra sigma"));
         named
             .into_iter()
-            .chain(extra)
             .try_for_each(|(deviation, what)| check_zero_or_more(deviation, what))
     }
 }
 
 impl StartState {
-    /// The mean a filter starts from. The biases and the extra states are zero.
+    /// The mean a filter starts from. All biases are zero.
     pub fn mean<T: RealField + Copy, const E: usize, const N: usize>(&self) -> NavState<T, E, N> {
         let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
         NavState::new(self.position, self.velocity, self.attitude)
     }
 
-    /// The covariance a filter starts from, in the order of the error state of [`NavState`] and in SI
-    /// units. `extra` holds the standard deviations of the extra states. The first is that of a barometer's
-    /// [bias](NavState#extra-states) in metres, and has to be large: 100 m, if nothing better is known.
+    /// The covariance a filter starts from, in the order of the error state of [`NavState`] and in SI units. `N` is the
+    /// number of its error states: 15, 16 or 19. A program with another `N` does not build:
+    ///
+    /// ```compile_fail,E0080
+    /// use strapdown::StartState;
+    /// use strapdown::nalgebra::SMatrix;
+    ///
+    /// let covariance: fn(&StartState) -> Result<SMatrix<f64, 17, 17>, _> = StartState::covariance;
+    /// ```
     ///
     /// # Errors
     ///
-    /// Returns [`NavError::NonFinite`] if a standard deviation, also one of `extra`, or the position holds a
-    /// NaN or an infinity, and [`NavError::Invalid`] if a standard deviation is negative. Both name it. Returns
-    /// [`NavError::NearEarthCentre`] if the position is within 50 km of the Earth's centre, where tilt and
-    /// heading have no meaning.
-    pub fn covariance<T: RealField + Copy, const E: usize, const N: usize>(
-        &self,
-        extra: [f64; E],
-    ) -> Result<SMatrix<T, N, N>, NavError> {
-        let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
-        self.sigmas.check(&extra)?;
+    /// Returns [`NavError::NonFinite`] if a standard deviation or the position holds a NaN or an infinity, and
+    /// [`NavError::Invalid`] if a standard deviation is negative. Both name it. That holds for all of
+    /// [`StartSigmas`], also for those that the filter has no state for. Returns [`NavError::NearEarthCentre`] if the
+    /// position is within 50 km of the Earth's centre, where tilt and heading have no meaning.
+    pub fn covariance<T: RealField + Copy, const N: usize>(&self) -> Result<SMatrix<T, N, N>, NavError> {
+        self.sigmas.check()?;
         let square = |sigma: f64| sigma * sigma;
         let sigmas = &self.sigmas;
-        let mut covariance = SMatrix::<f64, N, N>::zeros();
+        let mut covariance = SMatrix::<f64, 19, 19>::zeros();
         for (start, sigma) in [
             (0, sigmas.position.value),
             (3, sigmas.velocity.value),
             (9, sigmas.accel_bias.value),
             (12, sigmas.gyro_bias.value),
+            (16, sigmas.mag_bias.value),
         ] {
             covariance
                 .fixed_view_mut::<3, 3>(start, start)
@@ -188,11 +233,10 @@ impl StartState {
         covariance
             .fixed_view_mut::<3, 3>(6, 6)
             .copy_from(self.attitude_covariance()?.si());
-        let extra = SVector::<f64, E>::from(extra).map(square);
         covariance
-            .fixed_view_mut::<E, E>(15, 15)
-            .copy_from(&SMatrix::from_diagonal(&extra));
-        Ok(covariance.map(narrow))
+            .fixed_view_mut::<1, 1>(15, 15)
+            .fill(square(sigmas.baro_bias.value));
+        Ok(first_states::<N>(&covariance).map(narrow))
     }
 
     /// The covariance of the attitude error along the Earth-fixed axes.
@@ -207,13 +251,13 @@ impl StartState {
 #[cfg(test)]
 mod tests {
     use estimate::manifold::Manifold;
-    use nalgebra::{Matrix3, SMatrix, Vector1, Vector3};
-    use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
-    use uom::si::{acceleration, angle, angular_velocity, length, velocity};
+    use nalgebra::{Matrix3, SMatrix, Vector3};
+    use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
+    use uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, velocity};
 
     use super::{StartSigmas, StartState};
     use crate::{
-        Body, Geodetic, LatitudeLongitude, Micros, NavError, NavState15, NavState16, Ned, RollPitchHeading, Rot, Vec3,
+        Body, Geodetic, LatitudeLongitude, Micros, NavError, NavState15, NavState19, Ned, RollPitchHeading, Rot, Vec3,
     };
 
     fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
@@ -235,6 +279,8 @@ mod tests {
             heading: Angle::new::<angle::radian>(0.1),
             accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
             gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
+            baro_bias: Length::new::<length::meter>(0.5),
+            mag_bias: MagneticFluxDensity::new::<magnetic_flux_density::tesla>(2e-6),
         }
     }
 
@@ -256,29 +302,30 @@ mod tests {
     #[test]
     fn the_mean_has_no_biases() {
         let start = start_at(place(45.0, -75.0, 100.0));
-        let mean: NavState16<f32> = start.mean();
+        let mean: NavState19<f32> = start.mean();
         assert_eq!(mean.position, start.position);
         assert_eq!(mean.velocity, start.velocity);
         assert_eq!(mean.attitude, start.attitude);
         assert_eq!(mean.accel_bias(), Vec3::zeros());
         assert_eq!(mean.gyro_bias(), Vec3::zeros());
-        assert_eq!(mean.extra, Vector1::zeros());
+        assert_eq!(mean.baro_bias(), Some(Length::default()));
+        assert_eq!(mean.mag_bias(), Some(Vec3::zeros()));
     }
 
     #[test]
     fn sigmas_become_variances_in_the_order_of_the_error_state() {
         let start = start_at(place(45.0, -75.0, 100.0));
-        let covariance: SMatrix<f64, 16, 16> = start.covariance([0.5]).unwrap();
+        let covariance: SMatrix<f64, 19, 19> = start.covariance().unwrap();
         assert!((covariance - covariance.transpose()).amax() < 1e-15);
-        for (first, sigma) in [(0, 2.0), (3, 0.2), (9, 0.03), (12, 1e-3)] {
+        for (first, sigma) in [(0, 2.0), (3, 0.2), (9, 0.03), (12, 1e-3), (16, 2e-6)] {
             let expected = Matrix3::from_diagonal_element(sigma * sigma);
             let error = (covariance.fixed_view::<3, 3>(first, first) - expected).amax();
-            assert!(error < 1e-15, "block {first}: {error:e}");
+            assert!(error <= 1e-15 * sigma * sigma, "block {first}: {error:e}");
         }
         assert!((covariance[(15, 15)] - 0.25).abs() < 1e-15);
         // Nothing couples the blocks.
         let mut rest = covariance;
-        for first in [0, 3, 6, 9, 12] {
+        for first in [0, 3, 6, 9, 12, 16] {
             rest.fixed_view_mut::<3, 3>(first, first).fill(0.0);
         }
         rest[(15, 15)] = 0.0;
@@ -286,10 +333,20 @@ mod tests {
     }
 
     #[test]
+    fn a_filter_without_a_state_ignores_its_deviation() {
+        let start = start_at(place(45.0, -75.0, 100.0));
+        let all: SMatrix<f64, 19, 19> = start.covariance().unwrap();
+        let with_baro: SMatrix<f64, 16, 16> = start.covariance().unwrap();
+        assert_eq!(with_baro, all.fixed_view::<16, 16>(0, 0).into_owned());
+        let with_neither: SMatrix<f64, 15, 15> = start.covariance().unwrap();
+        assert_eq!(with_neither, all.fixed_view::<15, 15>(0, 0).into_owned());
+    }
+
+    #[test]
     fn heading_is_about_the_down_axis() {
         // At longitude 90 degrees east on the equator, north is +z, east is -x and down is -y.
         let start = start_at(place(0.0, 90.0, 0.0));
-        let covariance: SMatrix<f64, 15, 15> = start.covariance([]).unwrap();
+        let covariance: SMatrix<f64, 15, 15> = start.covariance().unwrap();
         let expected = Matrix3::from_diagonal(&Vector3::new(1e-4, 1e-2, 1e-4));
         assert!((covariance.fixed_view::<3, 3>(6, 6) - expected).amax() < 1e-15);
     }
@@ -312,47 +369,52 @@ mod tests {
                 * start.attitude.raw(),
         );
         let error = turned.boxminus(&mean);
-        let covariance: SMatrix<f64, 15, 15> = start.covariance([]).unwrap();
+        let covariance: SMatrix<f64, 15, 15> = start.covariance().unwrap();
         let attitude_error = error.fixed_rows::<3>(6).into_owned();
         let information = covariance.fixed_view::<3, 3>(6, 6).try_inverse().unwrap();
         // One standard deviation away.
         assert!(((attitude_error.transpose() * information * attitude_error).x - 1.0).abs() < 1e-9);
     }
 
-    /// Sets one deviation of a start in the SI unit, or that of its extra state.
-    type Set = fn(&mut StartSigmas, &mut f64, f64);
+    /// Sets one deviation of a start in the SI unit.
+    type Set = fn(&mut StartSigmas, f64);
 
     /// Every deviation, with what an error calls it.
-    const DEVIATIONS: [(&str, Set); 7] = [
-        ("start position sigma", |sigmas, _, x| {
+    const DEVIATIONS: [(&str, Set); 8] = [
+        ("start position sigma", |sigmas, x| {
             sigmas.position = Length::new::<length::meter>(x);
         }),
-        ("start velocity sigma", |sigmas, _, x| {
+        ("start velocity sigma", |sigmas, x| {
             sigmas.velocity = Velocity::new::<velocity::meter_per_second>(x);
         }),
-        ("start tilt sigma", |sigmas, _, x| {
+        ("start tilt sigma", |sigmas, x| {
             sigmas.tilt = Angle::new::<angle::radian>(x);
         }),
-        ("start heading sigma", |sigmas, _, x| {
+        ("start heading sigma", |sigmas, x| {
             sigmas.heading = Angle::new::<angle::radian>(x);
         }),
-        ("start accelerometer bias sigma", |sigmas, _, x| {
+        ("start accelerometer bias sigma", |sigmas, x| {
             sigmas.accel_bias = Acceleration::new::<acceleration::meter_per_second_squared>(x);
         }),
-        ("start gyroscope bias sigma", |sigmas, _, x| {
+        ("start gyroscope bias sigma", |sigmas, x| {
             sigmas.gyro_bias = AngularVelocity::new::<angular_velocity::radian_per_second>(x);
         }),
-        ("start extra sigma", |_, extra, x| *extra = x),
+        ("start barometer bias sigma", |sigmas, x| {
+            sigmas.baro_bias = Length::new::<length::meter>(x);
+        }),
+        ("start magnetometer bias sigma", |sigmas, x| {
+            sigmas.mag_bias = MagneticFluxDensity::new::<magnetic_flux_density::tesla>(x);
+        }),
     ];
 
     #[test]
     fn a_deviation_that_is_negative_or_not_finite_is_refused_by_name() {
         for (what, set) in DEVIATIONS {
-            let covariance = |deviation| -> Result<SMatrix<f64, 16, 16>, NavError> {
+            // Also by a filter that has no state for it.
+            let covariance = |deviation| -> Result<SMatrix<f64, 15, 15>, NavError> {
                 let mut start = start_at(place(45.0, -75.0, 100.0));
-                let mut extra = 0.5;
-                set(&mut start.sigmas, &mut extra, deviation);
-                start.covariance([extra])
+                set(&mut start.sigmas, deviation);
+                start.covariance()
             };
             for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
                 let error = covariance(bad).unwrap_err();
@@ -372,7 +434,7 @@ mod tests {
                 position,
                 ..start_at(place(45.0, -75.0, 100.0))
             };
-            start.covariance([])
+            start.covariance()
         };
         assert_eq!(covariance(Vec3::zeros()), Err(NavError::NearEarthCentre));
         let lost = Vec3::earth_fixed::<length::meter>(f64::NAN, 0.0, 0.0);

@@ -280,7 +280,8 @@ it back a piece at a time, so a long recording is never in memory whole.
 - Besides IMU data and fixes, a log can hold samples of a barometer, a magnetometer, an airspeed sensor and
   a range finder. `replay` copies those into its own log. A config has no settings for them yet, so its
   estimators use none of them, and the log says `unused` for each sample of the first two. An estimator of
-  one's own can use them.
+  one's own can use them. It has to set `baro_bias` and `mag_bias` in the start's `StartSigmas`, since a log
+  doesn't keep these two.
 - A log takes about 300 bytes per message, so an hour of 100 Hz IMU data is about 100 MB. Logs are
   not compressed, because the compressors that MCAP names need a C compiler.
 

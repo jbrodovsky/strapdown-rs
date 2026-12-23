@@ -9,8 +9,9 @@ same (`Covariance`), rotations that carry their frames (`Rot`), attitudes from r
 (`RollPitchHeading`), the WGS84 Earth model (`Geodetic`, `gravity`), the 1976 standard atmosphere
 (`standard_atmosphere`, `pressure_height`), a local tangent plane (`TangentPlane`), raw IMU increments
 with their coning and sculling corrections (`ImuIncrement`, `Motion`), the navigation state and its
-mechanization (`NavState`, `mechanize`), the noise of inertial sensors in the units of a datasheet
-(`AccelNoise`, `GyroNoise`, `AccelBiasWalk`, `GyroBiasWalk`), the process models that let an `estimate`
+mechanization (`NavState`, `mechanize`), the noise of inertial sensors in the units of a datasheet and the
+random walks of biases (`AccelNoise`, `GyroNoise`, `AccelBiasWalk`, `GyroBiasWalk`, `BaroBiasWalk`,
+`MagBiasWalk`), the process models that let an `estimate`
 filter propagate that state (`InsNoise`, `Coast`), GNSS fixes with their measurement models (`GnssFix`,
 `PositionModel`, `VelocityModel`, `GroundVelocityModel`), the measurement models of a barometer
 (`BaroModel`) and a magnetometer (`MagModel`), time-stamped sensor events (`SensorEvent`), the starting

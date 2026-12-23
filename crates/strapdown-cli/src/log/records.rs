@@ -168,6 +168,9 @@ impl From<StartRecord> for StartState {
                 heading: Angle::new::<angle::radian>(sigmas.heading_rad.0),
                 accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(sigmas.accel_bias_m_s2.0),
                 gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(sigmas.gyro_bias_rad_s.0),
+                // `LogItem::Start` says that a log doesn't keep these.
+                baro_bias: Length::default(),
+                mag_bias: MagneticFluxDensity::default(),
             },
         }
     }

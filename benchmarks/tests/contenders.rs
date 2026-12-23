@@ -6,7 +6,9 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use strapdown::nalgebra::{UnitQuaternion, Vector3};
-use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Frequency, Length, Time, Velocity};
+use strapdown::uom::si::f64::{
+    Acceleration, Angle, AngularVelocity, Frequency, Length, MagneticFluxDensity, Time, Velocity,
+};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, frequency, length, time, velocity};
 use strapdown::{
     AngularRate, Body, Covariance, Ecef, Estimator, FixVelocity, Geodetic, GnssFix, LatitudeLongitude,
@@ -34,6 +36,8 @@ fn sigmas() -> StartSigmas {
         heading: Angle::new::<angle::radian>(0.05),
         accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.05),
         gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(2e-3),
+        baro_bias: Length::default(),
+        mag_bias: MagneticFluxDensity::default(),
     }
 }
 
