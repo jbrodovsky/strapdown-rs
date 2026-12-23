@@ -6,6 +6,14 @@
 //! attitude says. That angle is the measurement. It isn't a heading, which has no meaning when the vehicle points
 //! straight up. The angle always has one.
 //!
+//! # The magnetometer's own turn
+//!
+//! Iron and currents on board, or an error in the Earth's field, turn what the magnetometer sees, and that looks as
+//! if the vehicle had turned. The error stays about the same, so it doesn't average out. The filter estimates it as the
+//! second extra state of its [`NavState`], and the measurement is the sum of both turns. A magnetometer alone can't
+//! tell them apart. What the filter knew of the heading at the start can, and so can GNSS once the vehicle
+//! accelerates.
+//!
 //! # What the model leaves out
 //!
 //! A magnetometer near a motor or above a steel roof reads a field that is wrong in strength and direction. If the
@@ -13,9 +21,16 @@
 //! the vertical, and nothing about tilt. That has a price, since the field points steeply into the ground in most
 //! places: **an error in the filter's tilt turns the measured angle**. An error about the horizontal direction of
 //! the field turns it by the tangent of the field's dip, times that error. The dip is 64 degrees at 45 degrees
-//! north in Europe, so there it is twice the error in tilt, and more the nearer the magnetic poles are. The filter
-//! doesn't know of this and takes it for a turn. The deviation of a sample has to allow for it, and
-//! [`InsConfig::magnetic_field`](crate::InsConfig::magnetic_field) says how large that makes it.
+//! north in Europe, so there it is twice the error in tilt, and more the nearer the magnetic poles are.
+//!
+//! The filter doesn't know of this, so it is too sure of its heading. In simulation, with a noise of 0.5 uT:
+//!
+//! - In hovers of 10 minutes, where the filter was told of twice the error that the magnetometer had, the square of the
+//!   heading's error was on average 1.26 times the variance that the filter stated. A part of that isn't from the
+//!   tilt, but from [standing still](crate::Ins#standing-still).
+//! - In flights whose heading swung by 25 degrees to either side every 12 s, it was 2.2 times that variance, because
+//!   there the tilt's error keeps changing. A [walk](crate::InsNoise::extra) of the magnetometer's turn of 0.2 to 0.4
+//!   degrees per root second covers most of it, and leaves 1.1 to 1.2. In a hover, so large a walk loses the heading.
 //!
 //! # Near the magnetic poles
 //!
@@ -42,6 +57,9 @@ use crate::{Body, Ecef, Geodetic, MagneticField, NavError, NavState, Ned, Rot, R
 const LEAST_HORIZONTAL_FIELD: f64 = 2e-6;
 
 /// Predicts how far a vehicle is turned about the vertical, against the attitude that the filter had.
+///
+/// It adds the magnetometer's own turn, the second extra state of the [`NavState`], which [`NavState::mag_turn`]
+/// gives. A state without it has none, and then the measured turn is taken for that of the vehicle.
 ///
 /// The [module](self) says what this measures and what it leaves out. A model is for one update: make a new one from
 /// the filter's state for each sample.
@@ -94,7 +112,7 @@ impl<T: RealField + Copy> MagModel<T> {
     /// The model for a filter whose mean is `state`, where the Earth's field is `field`, and for a magnetometer
     /// whose noise has the standard deviation `sigma` on each axis.
     ///
-    /// The deviation of the turn, in radians, is that divided by the horizontal part of `field`.
+    /// The deviation of the measured turn, in radians, is that divided by the horizontal part of `field`.
     ///
     /// # Errors
     ///
@@ -123,7 +141,7 @@ impl<T: RealField + Copy> MagModel<T> {
     }
 
     /// How far the vehicle is turned about the down axis if the magnetometer reads `measured`, from the attitude in
-    /// the model. It is positive from north towards east.
+    /// the model. It is positive from north towards east. The magnetometer's own turn is still in it.
     ///
     /// `None` if the horizontal part of `measured` is under 2 uT, and shows no direction.
     pub fn measured_turn(&self, measured: Vec3<Body, MagneticField>) -> Option<So2<T>> {
@@ -148,7 +166,8 @@ impl<T: RealField + Copy, const E: usize, const N: usize> GaussianMeasurement<Na
         let attitude = |attitude: Rot<Body, Ecef>| So3::<f64, Left>::from_unit_quaternion(*attitude.raw());
         let turn = attitude(state.attitude).boxminus(&attitude(self.attitude));
         let about_ned = self.to_ned * Vec3::<Ecef, RotationVector>::from_si(turn);
-        So2::from_radians(narrow(about_ned.si().z))
+        let own_turn = state.mag_turn().unwrap_or_default();
+        So2::from_radians(narrow(about_ned.si().z + own_turn.value))
     }
 
     fn measurement_noise(&self, _: &NavState<T, E, N>) -> Matrix1<T> {
@@ -162,6 +181,10 @@ impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeMeasurement<N
         let down = self.to_ned.inverse().raw() * Vector3::z_axis();
         let mut jacobian = SMatrix::<f64, 1, N>::zeros();
         jacobian.fixed_view_mut::<1, 3>(0, 6).copy_from(&down.transpose());
+        // The magnetometer's own turn is the second of the extra states, if there is one.
+        if let Some(own_turn) = jacobian.get_mut(16) {
+            *own_turn = 1.0;
+        }
         Ok(jacobian.map(narrow))
     }
 }
@@ -182,8 +205,8 @@ mod tests {
     use super::MagModel;
     use crate::process::{assert_jacobian_matches, sample_state};
     use crate::{
-        Body, Ecef, Geodetic, InsFilter, MagneticField, Micros, NavError, NavState15, Ned, RollPitchHeading, Rot,
-        StartSigmas, StartState, Vec3,
+        Body, Ecef, Geodetic, InsFilter, MagneticField, Micros, NavError, NavState, NavState15, NavState16, NavState17,
+        Ned, RollPitchHeading, Rot, StartSigmas, StartState, Vec3,
     };
 
     fn microteslas(number: f64) -> MagneticFluxDensity {
@@ -279,6 +302,36 @@ mod tests {
         // On either side of south, a filter sees the short way too.
         let difference = So2::from_degrees(-179.5).boxminus(&So2::<f64>::from_degrees(179.5)).x;
         assert!((difference - PI / 180.0).abs() < 1e-12);
+    }
+
+    /// The state with 0, 1 or 2 extra states that is otherwise `state`.
+    fn with_extra<const E: usize, const N: usize>(state: &NavState15<f64>, extra: [f64; E]) -> NavState<f64, E, N> {
+        let mut with_extra = NavState::new(state.position, state.velocity, state.attitude);
+        with_extra.extra = extra.into();
+        with_extra
+    }
+
+    /// A magnetometer that shows the vehicle further to the right than it is sees the field further to the left.
+    #[test]
+    fn the_magnetometers_own_turn_adds_to_that_of_the_vehicle() {
+        let off = 0.3;
+        let (sin, cos) = f64::sin_cos(-off);
+        let seen = along_ned(21.0 * cos - 1.5 * sin, 21.0 * sin + 1.5 * cos, 43.0);
+        for [roll, pitch, heading] in ATTITUDES {
+            let believed = state_at(roll, pitch, heading);
+            let model = model(&believed, field());
+            for turn in [0.0, 0.1, -3.0] {
+                let truth = turned(&believed, [0.0, 0.0, turn]);
+                let measured = model.measured_turn(reading(&truth, seen)).unwrap();
+                assert!(So2::from_radians(turn + off).boxminus(&measured).x.abs() < 1e-9);
+
+                let with_both: NavState17<f64> = with_extra(&truth, [70.0, off]);
+                assert!(model.observe(&with_both).boxminus(&measured).x.abs() < 1e-9);
+                // Without a state for it, the turn is taken as that of the vehicle.
+                let with_bias: NavState16<f64> = with_extra(&truth, [70.0]);
+                assert!(model.observe(&with_bias).boxminus(&So2::from_radians(turn)).x.abs() < 1e-9);
+            }
+        }
     }
 
     /// The UKF never asks for the Jacobian, so the prediction itself must not know about tilt.

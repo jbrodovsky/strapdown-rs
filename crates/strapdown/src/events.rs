@@ -67,8 +67,8 @@ pub enum SensorSample {
 ///
 /// `sigma` in this and the other samples is that of the noise alone, which is independent from one sample to the
 /// next. **It leaves out a bias, also one that drifts**: averaging doesn't make that smaller, so a filter has to
-/// estimate it or allow for it. An [`Ins`](crate::Ins) estimates that of a barometer. For a magnetometer it
-/// can't, so there [the sigma has to be larger](crate::InsConfig::magnetic_field) than the noise.
+/// estimate it or allow for it. An [`Ins`](crate::Ins) estimates those of a barometer and a magnetometer, as
+/// [extra states](crate::NavState#extra-states).
 ///
 /// # Examples
 ///

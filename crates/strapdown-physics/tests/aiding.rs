@@ -1,19 +1,24 @@
 //! The barometer and the magnetometer in the filter, checked against the truth of simulated flights.
 //!
-//! The filter is told exactly the noise that is simulated. So the magnetometer has white noise only: the filter has
-//! no state for a bias of it.
+//! Each of the two sensors is wrong by something that stays about the same, and the filter has a state for each: the
+//! bias of the barometer, and the turn by which the magnetometer is off.
 //!
-//! # Why the magnetometer is this noisy
+//! # Why the weave has a noisier magnetometer than there is
 //!
-//! A magnetometer alone has a noise of about 0.5 uT, but the flights here have 2 and 5 uT. **That is on purpose.** An
-//! error in the filter's tilt turns the heading that it measures by the tangent of the field's dip times that error,
-//! here by twice as much, and the model leaves this out (see `strapdown::mag`). The filter averages the noise of many
-//! samples, but it can't average this. If the noise is small, the filter soon becomes surer of its heading than its
-//! tilt allows.
+//! A real magnetometer has a noise of about 0.5 uT, as in the hovers here. The weaves have 2 uT. **That is on
+//! purpose.** An error in the filter's tilt turns the heading that it measures by the tangent of the field's dip times
+//! that error, here by twice as much, and the model leaves this out (see `strapdown::mag`). In the weave this error
+//! changes all the time, so that no constant turn stands for it. With little noise, the filter becomes surer of its
+//! heading than its tilt allows. The mean NEES of the 17 states, where chance allows 15.9 to 18.2:
 //!
-//! In the weave, the turns show the filter its tilt, and 2 uT is enough. In a hover, a bias of the accelerometer
-//! looks just like a tilt: 0.03 m/s^2 is 0.18 degrees, which turn the heading by 0.36. It takes 5 uT to cover that.
-//! With 0.5 uT the mean NEES of the weave is 19, where 17.1 is the most that chance allows.
+//! | Noise | NEES |
+//! |---|---|
+//! | 0.5 uT | 24.0 |
+//! | 1 uT | 20.0 |
+//! | 1.5 uT | 18.6 |
+//! | 2 uT | 18.0 |
+//! | 0.5 uT, in a field without dip | 17.3 |
+//! | 0.5 uT, and a walk of 0.2 degrees per root second for the magnetometer's turn | 17.8 |
 
 // Says that the helpers are test code too, so that Clippy lets them unwrap.
 #![cfg(test)]
@@ -26,7 +31,7 @@ use rand_distr::{Distribution, StandardNormal};
 use strapdown::estimate::consistency::{self, chi_squared_bounds};
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::{Ekf, Ukf};
-use strapdown::nalgebra::{SMatrix, UnitQuaternion, Vector1, Vector3};
+use strapdown::nalgebra::{SMatrix, UnitQuaternion, Vector2, Vector3};
 use strapdown::uom::si::f64::{
     Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Time, Velocity,
 };
@@ -35,7 +40,7 @@ use strapdown::uom::si::{
 };
 use strapdown::{
     AccelBiasWalk, Estimator, Geodetic, GyroBiasWalk, Ins, InsConfig, InsFilter, InsNoise, LatitudeLongitude,
-    MagneticField, MeasurementKind, MeasurementReport, Micros, NavState16, Ned, Outcome, RollPitchHeading, Rot,
+    MagneticField, MeasurementKind, MeasurementReport, Micros, NavState17, Ned, Outcome, RollPitchHeading, Rot,
     StartSigmas, StartState, Vec3, pressure_height, standard_atmosphere,
 };
 use strapdown_physics::{
@@ -75,8 +80,14 @@ fn earth_field() -> Vec3<Ned, MagneticField> {
     Vec3::north_east_down::<magnetic_flux_density::microtesla>(21.0, 1.5, 43.0)
 }
 
-/// The uncertainty of the starting state, from which its errors are drawn. That of the barometer's bias isn't here:
-/// it is the bias of [`baro_errors`].
+/// How far the turn of a magnetometer goes if `error` of the field is across the Earth's, along the ground.
+fn turn_across(error: MagneticFluxDensity) -> Angle {
+    let field = earth_field();
+    Angle::new::<angle::radian>(error.value / field.si().xy().norm())
+}
+
+/// The uncertainty of the starting state, from which its errors are drawn. Those of the two extra states aren't here:
+/// [`baro_errors`] has that of the barometer's bias, and each test says how far its magnetometer may be off.
 fn start_sigmas() -> StartSigmas {
     StartSigmas {
         position: meters(2.0),
@@ -101,12 +112,12 @@ fn baro_errors() -> BaroErrors {
     }
 }
 
-/// A magnetometer with white noise only.
-fn mag_errors(noise: MagneticFluxDensity) -> MagErrors {
+/// A magnetometer whose bias stays the same throughout a flight.
+fn mag_errors(noise: MagneticFluxDensity, bias: MagneticFluxDensity) -> MagErrors {
     MagErrors {
         noise,
-        bias: microteslas(0.0),
-        bias_time_constant: Time::new::<time::hour>(1.0),
+        bias,
+        bias_time_constant: Time::new::<time::hour>(1_000.0),
         limit: microteslas(4_900.0),
         interval: Micros(100_000),
         first_at: Micros(15_000),
@@ -114,7 +125,7 @@ fn mag_errors(noise: MagneticFluxDensity) -> MagErrors {
     }
 }
 
-fn sensor_errors(mag_noise: MagneticFluxDensity) -> SensorErrors {
+fn sensor_errors(mag: MagErrors) -> SensorErrors {
     SensorErrors {
         gnss: Some(GnssErrors {
             position_ned: [1.5, 1.5, 3.0].map(meters),
@@ -124,7 +135,7 @@ fn sensor_errors(mag_noise: MagneticFluxDensity) -> SensorErrors {
             lever_arm: Vec3::forward_right_down::<length::meter>(0.3, 0.1, -0.2),
         }),
         baro: Some(baro_errors()),
-        mag: Some(mag_errors(mag_noise)),
+        mag: Some(mag),
         ..SensorErrors::new(ImuErrors {
             accel_bias_walk: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(1e-4),
             gyro_bias_walk: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-6),
@@ -149,8 +160,8 @@ fn start_height_bias() -> f64 {
 
 /// The filter's settings: what was simulated. The noise of the magnetometer isn't among them, since each sample
 /// states it.
-fn config() -> InsConfig<1> {
-    let SensorErrors { imu, gnss, .. } = sensor_errors(microteslas(0.0));
+fn config() -> InsConfig<2> {
+    let SensorErrors { imu, gnss, .. } = sensor_errors(mag_errors(microteslas(0.0), microteslas(0.0)));
     // What the documentation of `ReadingErrors` says about a bias that a filter takes for a random walk.
     let baro_walk = start_height_bias() * (2.0 / baro_errors().bias_time_constant.value).sqrt();
     InsConfig {
@@ -161,26 +172,43 @@ fn config() -> InsConfig<1> {
             gyro: imu.gyro_noise,
             accel_bias: imu.accel_bias_walk,
             gyro_bias: imu.gyro_bias_walk,
-            extra: [baro_walk],
+            // Nothing changes the turn of the magnetometer in these flights.
+            extra: [baro_walk, 0.0],
         })
     }
+}
+
+/// Draws numbers with a mean of 0 and a deviation of 1, for the errors of a start.
+fn start_errors(seed: u64) -> impl FnMut() -> f64 {
+    let mut rng = ChaCha12Rng::seed_from_u64(seed);
+    // The simulation uses streams 0 to 2 and 4 to 7 of the same seed, and leaves this one to the start.
+    rng.set_stream(3);
+    move || StandardNormal.sample(&mut rng)
 }
 
 /// A vehicle in the air with its sensors.
 struct Flight<M: Trajectory> {
     motion: PrescribedMotion<M>,
     sensors: SensorSuite,
-    /// What the magnetometer sees.
-    magnetic_field: Vec3<Ned, MagneticField>,
+    /// How much further to the right the magnetometer shows the heading than it is, because the Earth's field isn't
+    /// where the filter expects it. The bias of the magnetometer comes on top.
+    mag_turn: Angle,
 }
 
 impl<M: Trajectory> Flight<M> {
-    fn new(motion: M, errors: &SensorErrors, seed: u64) -> Self {
+    fn new(motion: M, errors: &SensorErrors, mag_turn: Angle, seed: u64) -> Self {
         Self {
             motion: PrescribedMotion::new(origin(), motion),
             sensors: SensorSuite::new(*errors, seed).unwrap(),
-            magnetic_field: earth_field(),
+            mag_turn,
         }
+    }
+
+    /// The field at the vehicle. If it points further to the left than expected, the vehicle seems to have turned to
+    /// the right.
+    fn magnetic_field(&self) -> Vec3<Ned, MagneticField> {
+        let to_the_left = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), -self.mag_turn.value);
+        Vec3::from_si(to_the_left * earth_field().si())
     }
 
     /// What the sensors see at `time`, on a day without wind.
@@ -198,27 +226,24 @@ impl<M: Trajectory> Flight<M> {
                 velocity: state.attitude.inverse() * state.velocity,
                 air: standard_atmosphere(height).unwrap(),
             },
-            magnetic_field: self.magnetic_field,
+            magnetic_field: self.magnetic_field(),
             height_above_ground: height,
         }
     }
 
     /// What a filter without errors would have as its state at `time`, that of the last measurements.
-    fn state(&self, time: Micros) -> NavState16<f64> {
+    fn state(&self, time: Micros) -> NavState17<f64> {
         let truth = self.motion.truth(time);
         let (accel_bias, gyro_bias) = self.sensors.imu_biases();
         let mut state =
-            NavState16::new(truth.position, truth.velocity, truth.attitude).with_biases(accel_bias, gyro_bias);
-        state.extra = Vector1::new(height_bias(self.sensors.baro_bias().unwrap()));
+            NavState17::new(truth.position, truth.velocity, truth.attitude).with_biases(accel_bias, gyro_bias);
+        state.extra = Vector2::new(height_bias(self.sensors.baro_bias().unwrap()), self.mag_turn.value);
         state
     }
 
     /// The true state at the start, moved by errors with the deviations of [`start_sigmas`].
-    fn start(&self, seed: u64) -> StartState {
-        let mut rng = ChaCha12Rng::seed_from_u64(seed);
-        // The simulation uses streams 0 to 2 and 4 to 7 of the same seed, and leaves this one to the start.
-        rng.set_stream(3);
-        let mut draw = || Vector3::from_fn(|_, _| StandardNormal.sample(&mut rng));
+    fn start(&self, mut error: impl FnMut() -> f64) -> StartState {
+        let mut draw = || Vector3::from_fn(|_, _| error());
         let (truth, sigmas) = (self.state(Micros(0)), start_sigmas());
         let position = truth.position + Vec3::from_si(draw() * sigmas.position.value);
         let velocity = truth.velocity + Vec3::from_si(draw() * sigmas.velocity.value);
@@ -235,12 +260,12 @@ impl<M: Trajectory> Flight<M> {
 
     /// Gives `ins` everything that the sensors measure from the start until `end`, and calls `look` after each IMU
     /// sample.
-    fn fly<F: InsFilter<f64, 1, 16>>(
+    fn fly<F: InsFilter<f64, 2, 17>>(
         &mut self,
-        ins: &mut Ins<F, f64, 1, 16>,
+        ins: &mut Ins<F, f64, 2, 17>,
         end: Micros,
         report: &mut dyn FnMut(MeasurementReport),
-        mut look: impl FnMut(&Ins<F, f64, 1, 16>),
+        mut look: impl FnMut(&Ins<F, f64, 2, 17>),
     ) {
         for time in (TICK.0..=end.0).step_by(5_000).map(Micros) {
             let from = time
@@ -259,25 +284,29 @@ impl<M: Trajectory> Flight<M> {
     }
 }
 
-type Matrix16 = SMatrix<f64, 16, 16>;
+type Matrix17 = SMatrix<f64, 17, 17>;
 
-fn ekf(mean: NavState16<f64>, covariance: &Matrix16) -> Ekf<NavState16<f64>> {
+fn ekf(mean: NavState17<f64>, covariance: &Matrix17) -> Ekf<NavState17<f64>> {
     Ekf::new(mean, Dense::new(*covariance).unwrap()).unwrap()
 }
 
-fn ukf(mean: NavState16<f64>, covariance: &Matrix16) -> Ukf<NavState16<f64>> {
+fn ukf(mean: NavState17<f64>, covariance: &Matrix17) -> Ukf<NavState17<f64>> {
     Ukf::new(mean, Dense::new(*covariance).unwrap()).unwrap()
 }
 
-/// The INS that starts `flight` with the filter that `filter` makes.
-fn ins_for<M: Trajectory, F: InsFilter<f64, 1, 16>>(
+/// The INS that starts `flight` with the filter that `filter` makes. It is told that the magnetometer may be off by
+/// `mag_turn_sigma`.
+fn ins_for<M: Trajectory, F: InsFilter<f64, 2, 17>>(
     flight: &Flight<M>,
-    seed: u64,
-    filter: fn(NavState16<f64>, &Matrix16) -> F,
-    config: InsConfig<1>,
-) -> Ins<F, f64, 1, 16> {
-    let start = flight.start(seed);
-    let covariance = start.covariance([start_height_bias()]).unwrap();
+    start_error: impl FnMut() -> f64,
+    mag_turn_sigma: Angle,
+    filter: fn(NavState17<f64>, &Matrix17) -> F,
+    config: InsConfig<2>,
+) -> Ins<F, f64, 2, 17> {
+    let start = flight.start(start_error);
+    let covariance = start
+        .covariance([start_height_bias(), mag_turn_sigma.get::<angle::radian>()])
+        .unwrap();
     Ins::new(filter(start.mean(), &covariance), start.time, config).unwrap()
 }
 
@@ -302,15 +331,12 @@ struct Heading {
 }
 
 const TEN_MINUTES: Micros = Micros(600_000_000);
-/// The IMU samples of half of that.
-const FIVE_MINUTES: usize = 30_000;
+/// The IMU samples of a minute.
+const PER_MINUTE: usize = 6_000;
 
-/// The heading after each IMU sample of a hover of ten minutes, where the magnetometer sees `seen_field`.
-fn hover(config: InsConfig<1>, seen_field: Vec3<Ned, MagneticField>) -> Vec<Heading> {
-    let seed = 0;
-    let mut flight = Flight::new(leaning(), &sensor_errors(microteslas(5.0)), seed);
-    flight.magnetic_field = seen_field;
-    let mut ins = ins_for(&flight, seed, ekf, config);
+/// The heading after each IMU sample of a hover of ten minutes in `flight`.
+fn hover(seed: u64, mut flight: Flight<Stationary>, mag_turn_sigma: Angle, config: InsConfig<2>) -> Vec<Heading> {
+    let mut ins = ins_for(&flight, start_errors(seed), mag_turn_sigma, ekf, config);
     let truth = flight.state(Micros(0)).attitude;
     let to_ned = origin().ned_to_ecef().inverse();
     let mut headings = Vec::new();
@@ -326,17 +352,47 @@ fn hover(config: InsConfig<1>, seen_field: Vec3<Ned, MagneticField>) -> Vec<Head
     headings
 }
 
-/// Even a filter that is right leaves its three standard deviations at one or another of the 60,000 moments in about
-/// one hover of four. So this is one hover, with the first seed, and
-/// [`the_uncertainty_is_right_with_an_ekf`] is there for the statistics.
+/// How far each test tells the filter that its magnetometer may be off: by an error of 1 uT across the Earth's field,
+/// which is 2.7 degrees.
+fn mag_turn_sigma() -> Angle {
+    turn_across(microteslas(1.0))
+}
+
+const HOVERS: u32 = 50;
+/// How many of [`HOVERS`] may leave their limits.
+///
+/// Even a filter that is right leaves three standard deviations now and then: at a given moment in 0.27 % of all
+/// hovers, and at one or another of the 60,000 moments of a hover in 0.9 %. It isn't more because most of the error is
+/// that of the magnetometer, which stays the same. The 0.9 % come from a simulation of the heading alone, with the
+/// uncertainties here: 2 degrees for the heading at the start and 2.7 for the turn of the magnetometer, a gyroscope
+/// that drifts by 0.07 degrees in 1 s, and noise of 1.4 degrees at 10 Hz. Five degrees are more than three standard
+/// deviations, so they add nothing.
+///
+/// Of 50 such hovers, more than 3 leave their limits with a probability of 0.1 %, and more than 2 with 1 %.
+const MOST_OUTSIDE: usize = 3;
+
+/// Whether the heading was ever more than three standard deviations off, or 5 degrees after the first minute. Before
+/// that, the start can be further off than 5 degrees.
+fn leaves_its_limits(headings: &[Heading]) -> bool {
+    headings.iter().enumerate().any(|(index, heading)| {
+        let error = heading.error.abs();
+        error > 3.0 * heading.sigma || (index >= PER_MINUTE && error > 5.0)
+    })
+}
+
+/// A real magnetometer, which has noise and a bias of 0.5 uT each. The filter is told of twice that bias, to allow for
+/// the tilt too.
 #[test]
 fn a_magnetometer_holds_the_heading_of_a_hover() {
-    let headings = hover(config(), earth_field());
-    assert_eq!(headings.len(), 60_000);
-    for (index, heading) in headings.iter().enumerate() {
-        let largest = (3.0 * heading.sigma).min(5.0);
-        assert!(heading.error.abs() < largest, "IMU sample {index}: {heading:?}");
-    }
+    let errors = sensor_errors(mag_errors(microteslas(0.5), microteslas(0.5)));
+    let outside = every_seed(HOVERS, |seed| {
+        let flight = Flight::new(leaning(), &errors, Angle::default(), seed);
+        let headings = hover(seed, flight, mag_turn_sigma(), config());
+        assert_eq!(headings.len(), 10 * PER_MINUTE);
+        leaves_its_limits(&headings).then_some(seed)
+    });
+    let outside: Vec<_> = outside.into_iter().flatten().collect();
+    assert!(outside.len() <= MOST_OUTSIDE, "seeds {outside:?} leave their limits");
 }
 
 /// The stated uncertainty grows, though by far less than the error does: `Ins` describes that under "Standing still".
@@ -346,34 +402,35 @@ fn without_a_magnetometer_the_heading_of_a_hover_gets_lost() {
         magnetic_field: None,
         ..config()
     };
-    let headings = hover(without_field, earth_field());
+    let errors = sensor_errors(mag_errors(microteslas(0.5), microteslas(0.5)));
+    let flight = Flight::new(leaning(), &errors, Angle::default(), 0);
+    let headings = hover(0, flight, mag_turn_sigma(), without_field);
     assert!((headings[0].sigma - 2.0).abs() < 0.01);
     // The noise of the gyroscope alone, 0.07 degrees after 1 s and 1.71 after 600 s, takes 2 degrees to 2.6.
     let last = headings.last().unwrap();
     assert!(last.sigma > 2.6 && last.error.abs() > 5.0, "{last:?}");
 }
 
-/// What the documentation of `InsConfig::magnetic_field` says about an error that stays the same: the filter follows
-/// it, and doesn't know.
+/// Two microteslas along the ground, across the Earth's field. A filter that is told of such an error knows how little
+/// it knows. One that is told of none follows the magnetometer and is sure of it.
 #[test]
-fn a_constant_error_of_the_field_turns_the_heading() {
-    let (north, east) = (earth_field().si().x, earth_field().si().y);
-    let strength = north.hypot(east);
-    // 2 uT along the ground, to the right of the Earth's field.
-    let disturbance = microteslas(2.0).value / strength;
-    let disturbed = earth_field() + Vec3::from_si(Vector3::new(-east, north, 0.0) * disturbance);
-    let headings = hover(config(), disturbed);
-    let settled = &headings[FIVE_MINUTES..];
-    let mean = |number: fn(&Heading) -> f64| settled.iter().map(number).sum::<f64>() / settled.len() as f64;
-    let (error, sigma) = (mean(|heading| heading.error), mean(|heading| heading.sigma));
-    // The field seems to have turned to the right, so the vehicle seems to have turned to the left.
-    let expected = -disturbance.atan().to_degrees();
-    assert!((-5.5..-5.3).contains(&expected));
-    assert!((error - expected).abs() < 1.0, "{error} degrees, not {expected}");
-    assert!(
-        3.0 * sigma < error.abs(),
-        "{error} degrees, and the filter states {sigma}"
-    );
+fn a_constant_error_of_the_field_has_to_be_in_the_uncertainty_of_the_start() {
+    let turn = turn_across(microteslas(2.0));
+    let settled = |mag_turn_sigma| {
+        let errors = sensor_errors(mag_errors(microteslas(0.5), microteslas(0.0)));
+        let flight = Flight::new(leaning(), &errors, turn, 0);
+        hover(0, flight, mag_turn_sigma, config()).split_off(PER_MINUTE)
+    };
+    for heading in settled(turn) {
+        assert!(heading.error.abs() < 3.0 * heading.sigma, "{heading:?}");
+    }
+    let turn = turn.get::<angle::degree>();
+    assert!((5.4..5.5).contains(&turn));
+    // The error in tilt turns the heading too, with a deviation of 0.36 degrees, and four of those are 1.5.
+    for heading in settled(Angle::default()) {
+        assert!((heading.error - turn).abs() < 1.5, "{heading:?}, not {turn}");
+        assert!(heading.error > 3.0 * heading.sigma, "{heading:?}");
+    }
 }
 
 const RUNS: u32 = 100;
@@ -383,7 +440,7 @@ const ONE_MINUTE: Micros = Micros(60_000_000);
 const NIS_HEIGHT: core::ops::Range<f64> = 0.98..1.02;
 /// The deviation is 0.006 for the 60,000 headings, and their mean is a little above 1. Noise of 2 uT across a field of
 /// 21 makes an angle whose variance is 1.4 % larger than the model has it, since an angle isn't quite proportional to
-/// the noise. The tilt that the filter doesn't know yet in the first seconds adds about as much.
+/// the noise. The error in tilt, which the model leaves out, adds about 1 %.
 const NIS_HEADING: core::ops::Range<f64> = 0.98..1.05;
 /// The default gate rejects one good measurement in 1,000.
 const REJECTED: core::ops::Range<f64> = 0.0005..0.002;
@@ -395,10 +452,13 @@ struct Run {
     reports: Vec<MeasurementReport>,
 }
 
-/// One minute along the weave, with the filter that `filter` makes and the default gate.
-fn weave<F: InsFilter<f64, 1, 16>>(seed: u64, filter: fn(NavState16<f64>, &Matrix16) -> F) -> Run {
-    let mut flight = Flight::new(Weave::default(), &sensor_errors(microteslas(2.0)), seed);
-    let mut ins = ins_for(&flight, seed, filter, config());
+/// One minute along the weave, with the filter that `filter` makes and the default gate. The magnetometer is off by a
+/// turn that is drawn from what the filter is told.
+fn weave<F: InsFilter<f64, 2, 17>>(seed: u64, filter: fn(NavState17<f64>, &Matrix17) -> F) -> Run {
+    let errors = sensor_errors(mag_errors(microteslas(2.0), microteslas(0.0)));
+    let mut start_error = start_errors(seed);
+    let mut flight = Flight::new(Weave::default(), &errors, mag_turn_sigma() * start_error(), seed);
+    let mut ins = ins_for(&flight, start_error, mag_turn_sigma(), filter, config());
     let mut reports = Vec::new();
     flight.fly(&mut ins, ONE_MINUTE, &mut |report| reports.push(report), |_| {});
     assert_eq!(
@@ -413,15 +473,15 @@ fn weave<F: InsFilter<f64, 1, 16>>(seed: u64, filter: fn(NavState16<f64>, &Matri
     }
 }
 
-/// The result of `run` for every seed, on as many threads as the machine has.
-fn every_seed(run: impl Fn(u64) -> Run + Sync) -> Vec<Run> {
+/// The result of `run` for each seed below `runs`, on as many threads as the machine has.
+fn every_seed<R: Send>(runs: u32, run: impl Fn(u64) -> R + Sync) -> Vec<R> {
     let threads = thread::available_parallelism().map_or(1, usize::from);
     let run = &run;
     thread::scope(|scope| {
         // Every worker is started before the first is waited for.
         let mut workers = Vec::new();
         for first in 0..threads {
-            let seeds = (0..u64::from(RUNS)).skip(first).step_by(threads);
+            let seeds = (0..u64::from(runs)).skip(first).step_by(threads);
             workers.push(scope.spawn(move || seeds.map(run).collect::<Vec<_>>()));
         }
         workers.into_iter().flat_map(|worker| worker.join().unwrap()).collect()
@@ -434,10 +494,10 @@ fn mean(values: impl IntoIterator<Item = f64>) -> f64 {
 }
 
 /// Checks that the errors of 100 flights are as large as the filter that `filter` makes says.
-fn assert_consistent<F: InsFilter<f64, 1, 16>>(filter: fn(NavState16<f64>, &Matrix16) -> F) {
-    let runs = every_seed(|seed| weave(seed, filter));
+fn assert_consistent<F: InsFilter<f64, 2, 17>>(filter: fn(NavState17<f64>, &Matrix17) -> F) {
+    let runs = every_seed(RUNS, |seed| weave(seed, filter));
     // Where the mean of all runs lies with a probability of 95 %, if the filter is consistent.
-    let (low, high) = chi_squared_bounds(RUNS, 16, 0.95).unwrap();
+    let (low, high) = chi_squared_bounds(RUNS, 17, 0.95).unwrap();
     let nees = mean(runs.iter().map(|run| run.nees));
     assert!((low..=high).contains(&nees), "NEES {nees}, not in {low}..{high}");
 

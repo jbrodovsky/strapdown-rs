@@ -73,21 +73,10 @@ pub struct InsConfig<const E: usize> {
     /// or so over 100 km, and by more near the magnetic poles, so take the field of the middle of a run. If the part
     /// along the ground is under 2 uT, as it is close to those poles, no sample is fused.
     ///
-    /// # How large the deviation of a sample has to be
-    ///
-    /// The filter takes the errors of successive samples as independent, and averages them. It has no state for one
-    /// that stays the same: it follows that error and becomes sure of a wrong heading. **So the
-    /// [`sigma`](MagSample::sigma) of a sample has to cover more than the noise of the sensor.** Two errors stay:
-    ///
-    /// - What calibration leaves of the field of the vehicle itself, with its motors running. At 45 degrees north,
-    ///   the Earth's field is 21 uT along the ground, and 2 uT across it turn the heading by 5 degrees.
-    /// - The error of the filter's tilt, which turns the heading by the tangent of the field's dip times itself
-    ///   ([why](crate::mag#what-the-model-leaves-out)). In a hover, a bias of the accelerometer of 0.03 m/s^2 passes
-    ///   for a tilt of 0.18 degrees, and that is 0.36 degrees of heading at 45 degrees north.
-    ///
-    /// A deviation of 5 uT is a good start, and PX4's EKF2 has the same. In simulated hovers of 10 minutes with that
-    /// bias and a sample every 0.1 s, the square of the heading's error was on average 1.1 times the stated variance
-    /// with 5 uT, but 3 times with 1 uT.
+    /// The filter needs a second [extra state](NavState#extra-states) for the turn by which the magnetometer is off.
+    /// How far that may be is no setting here: it is the
+    /// [deviation of that state at the start](crate::StartState::covariance) and its
+    /// [walk](InsNoise::extra).
     pub magnetic_field: Option<Vec3<Ned, MagneticField>>,
 }
 
@@ -126,6 +115,12 @@ impl<const E: usize> InsConfig<E> {
         if self.magnetic_field.is_some_and(|field| !is_finite(field.si())) {
             return Err(NavError::NonFinite { what: "magnetic field" });
         }
+        // The second extra state is the turn by which the magnetometer is off.
+        if self.magnetic_field.is_some() && E < 2 {
+            return Err(NavError::Invalid {
+                what: "magnetic field for a filter without a second extra state",
+            });
+        }
         if self.filter_interval == Micros(0) {
             return Err(NavError::Invalid {
                 what: "filter interval",
@@ -152,10 +147,10 @@ impl<const E: usize> InsConfig<E> {
 ///   ahead by mistake cannot keep good ones out. It is reported as
 ///   [`Outcome::Unused`](crate::Outcome::Unused), and so is a fix from before the current time.
 /// - **Barometer and magnetometer:** a sample is fused, waits or is too late as a fix is, and up to four of each
-///   sensor wait. A barometer needs a filter with an [extra state](NavState#extra-states), which is its bias. A
-///   magnetometer needs the Earth's field in [`magnetic_field`](InsConfig::magnetic_field), which also says how
-///   large the deviation of a sample has to be. Without them, every sample is reported as unused, and its numbers
-///   aren't looked at.
+///   sensor wait. A barometer needs a filter with one [extra state](NavState#extra-states), for its bias. A
+///   magnetometer needs a second one, for the turn by which it is off, and the Earth's field in
+///   [`magnetic_field`](InsConfig::magnetic_field). Without them, every sample is reported as unused, and its
+///   numbers aren't looked at.
 /// - **Gap in the IMU data:** it must start at the current time, and the next IMU interval or gap
 ///   must start at its end. The state is carried across at constant velocity, with the noise of
 ///   [`coast`](InsConfig::coast). A measurement inside the gap is fused at once, with the gyroscope rate
@@ -184,7 +179,7 @@ impl<const E: usize> InsConfig<E> {
 ///
 /// So start when the vehicle moves, or give the start a heading that is known and don't leave the
 /// vehicle at rest for minutes. A hover is no better than standing still. A magnetometer holds the heading in
-/// both.
+/// both, as well as it is known how far the magnetometer is off.
 ///
 /// # Outliers
 ///
@@ -298,6 +293,7 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     ///
     /// Returns [`NavError::NonFinite`] if a noise, a coasting density, the lever arm or the magnetic field in
     /// `config` is a NaN or an infinity. Returns [`NavError::Invalid`] if a noise or a coasting density is negative,
+    /// if the config has a magnetic field but the filter no second [extra state](NavState#extra-states),
     /// if the filter interval is zero, if the gate's probability is not between 0 and 1 or rounds to one
     /// of them in `T`, and if its inflation is below 1 or not finite. Both say which one it is.
     pub fn new(filter: F, start: Micros, config: InsConfig<E>) -> Result<Self, NavError> {
@@ -423,7 +419,8 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     fn can_use(&self, measurement: &Measurement) -> bool {
         match measurement {
             Measurement::Gnss(_) => true,
-            // The first extra state is the barometer's bias.
+            // The first extra state is the barometer's bias. The second is the turn of the magnetometer, and
+            // `InsConfig::check` lets no filter without it have a field.
             Measurement::Baro(_) => E > 0,
             Measurement::Mag(_) => self.config.magnetic_field.and_then(horizontal).is_some(),
         }
@@ -682,10 +679,10 @@ mod tests {
     use estimate::FilterError;
     use estimate::covariance::{Covariance as _, Dense};
     use estimate::filter::{Filter, InflateObserved, Predict, Update, UpdateReport};
-    use estimate::gaussian::{Ekf, Gaussian, Ukf};
+    use estimate::gaussian::{Ekf, Ukf};
     use estimate::manifold::Manifold;
     use estimate::model::{MeasurementModel, ProcessModel};
-    use nalgebra::{Const, Matrix2, Matrix3, RealField, Rotation3, SMatrix, Vector2, Vector3};
+    use nalgebra::{Matrix2, Matrix3, RealField, Rotation3, SMatrix, Vector2, Vector3};
     use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Pressure, Velocity};
     use uom::si::{acceleration, angle, angular_velocity, length, pressure, velocity};
 
@@ -749,19 +746,19 @@ mod tests {
         }
     }
 
-    fn ekf() -> Ekf<State> {
+    pub(super) fn ekf() -> Ekf<State> {
         Ekf::new(start().mean(), Dense::new(start().covariance([]).unwrap()).unwrap()).unwrap()
     }
 
-    /// The usual noise, and one extra state with a random walk of `extra`.
-    pub(super) fn config_with_extra(extra: f64) -> InsConfig<1> {
+    /// The usual noise, and extra states with random walks of `extra`.
+    pub(super) fn config_with_extra<const E: usize>(extra: [f64; E]) -> InsConfig<E> {
         let noise = config().noise;
         InsConfig::new(InsNoise {
             accel: noise.accel,
             gyro: noise.gyro,
             accel_bias: noise.accel_bias,
             gyro_bias: noise.gyro_bias,
-            extra: [extra],
+            extra,
         })
     }
 
@@ -1750,7 +1747,7 @@ mod tests {
         ];
         for (what, set) in noises {
             let refusal = |number| {
-                let mut config = config_with_extra(2.0);
+                let mut config = config_with_extra([2.0]);
                 set(&mut config, number);
                 Ins::<_, f64, 1, 16>::new(ekf_with_extra(), start().time, config).err()
             };
@@ -2232,15 +2229,15 @@ mod tests {
 
     #[test]
     fn extra_states_have_their_own_noise() {
-        let mut ins: Ins<_, f64, 1, 16> = Ins::new(ekf_with_extra(), start().time, config_with_extra(2.0)).unwrap();
+        let mut ins: Ins<_, f64, 1, 16> = Ins::new(ekf_with_extra(), start().time, config_with_extra([2.0])).unwrap();
         handle_all(&mut ins, &[imu(10_000)]);
         assert!((ins.covariance()[(15, 15)] - (0.25 + 4.0 * 0.01)).abs() < 1e-12);
     }
 
-    /// An EKF whose steps fail when told to.
+    /// A filter whose steps fail when told to.
     #[derive(Debug, Clone)]
-    pub(super) struct Unreliable {
-        filter: Ekf<State>,
+    pub(super) struct Unreliable<F = Ekf<State>> {
+        filter: F,
         /// What the next updates return, if not their own result. Later updates succeed. Copies of
         /// the filter share it, because a gate makes each update on a copy.
         update_errors: Rc<RefCell<VecDeque<Option<FilterError>>>>,
@@ -2248,37 +2245,32 @@ mod tests {
         prediction_errors: VecDeque<Option<FilterError>>,
     }
 
-    impl Unreliable {
-        pub(in crate::ins) fn ins(update_errors: &[Option<FilterError>]) -> Ins<Self, f64, 0, 15> {
-            Self::ins_with(update_errors, config())
-        }
-
-        pub(in crate::ins) fn ins_with(
-            update_errors: &[Option<FilterError>],
-            config: InsConfig<0>,
-        ) -> Ins<Self, f64, 0, 15> {
-            let filter = Self {
-                filter: ekf(),
+    impl<F> Unreliable<F> {
+        pub(in crate::ins) fn new(filter: F, update_errors: &[Option<FilterError>]) -> Self {
+            Self {
+                filter,
                 update_errors: Rc::new(RefCell::new(update_errors.iter().copied().collect())),
                 prediction_errors: VecDeque::new(),
-            };
-            Ins::new(filter, start().time, config).unwrap()
+            }
         }
     }
 
-    impl Filter for Unreliable {
-        type State = State;
-        type Belief = Gaussian<State, Dense<f64, Const<15>>>;
+    impl Unreliable {
+        pub(in crate::ins) fn ins(update_errors: &[Option<FilterError>]) -> Ins<Self, f64, 0, 15> {
+            Ins::new(Self::new(ekf(), update_errors), start().time, config()).unwrap()
+        }
+    }
+
+    impl<F: Filter> Filter for Unreliable<F> {
+        type State = F::State;
+        type Belief = F::Belief;
 
         fn belief(&self) -> &Self::Belief {
             self.filter.belief()
         }
     }
 
-    impl<P: ProcessModel<State>> Predict<P> for Unreliable
-    where
-        Ekf<State>: Predict<P>,
-    {
+    impl<P: ProcessModel<F::State>, F: Predict<P>> Predict<P> for Unreliable<F> {
         fn predict(&mut self, model: &P, input: &P::Input) -> Result<(), FilterError> {
             match self.prediction_errors.pop_front().flatten() {
                 Some(error) => Err(error),
@@ -2287,11 +2279,8 @@ mod tests {
         }
     }
 
-    impl<H: MeasurementModel<State>> Update<H> for Unreliable
-    where
-        Ekf<State>: Update<H>,
-    {
-        type Report = <Ekf<State> as Update<H>>::Report;
+    impl<H: MeasurementModel<F::State>, F: Update<H>> Update<H> for Unreliable<F> {
+        type Report = F::Report;
 
         fn update(&mut self, model: &H, z: &H::Z) -> Result<Self::Report, FilterError> {
             let error = self.update_errors.borrow_mut().pop_front().flatten();
@@ -2302,10 +2291,7 @@ mod tests {
         }
     }
 
-    impl<H: MeasurementModel<State>> InflateObserved<H> for Unreliable
-    where
-        Ekf<State>: InflateObserved<H>,
-    {
+    impl<H: MeasurementModel<F::State>, F: InflateObserved<H>> InflateObserved<H> for Unreliable<F> {
         fn inflate_observed(
             &mut self,
             model: &H,

@@ -76,7 +76,7 @@ pub use quantity::{
     RotationVector, Scalar, TorqueVector, UnitOf,
 };
 pub use start::{StartSigmas, StartState};
-pub use state::{NavState, NavState15, NavState16, mechanize};
+pub use state::{NavState, NavState15, NavState16, NavState17, mechanize};
 pub use time::Micros;
 
 /// The README, so that its examples are compiled with the documentation tests.

@@ -157,8 +157,34 @@ impl StartState {
     }
 
     /// The covariance a filter starts from, in the order of the error state of [`NavState`] and in SI
-    /// units. `extra` holds the standard deviations of the extra states. The first is that of a barometer's
-    /// [bias](NavState#extra-states) in metres, and has to be large: 100 m, if nothing better is known.
+    /// units. `extra` holds the standard deviations of the [extra states](NavState#extra-states).
+    ///
+    /// # How large those have to be
+    ///
+    /// **The bias of a barometer:** 100 m, if nothing better is known. The weather and the geoid can be that large
+    /// together.
+    ///
+    /// **The turn of a magnetometer:** as large as the error of the field across the Earth's, along the ground, over
+    /// the horizontal part of the Earth's field. At 45 degrees north, 1 uT across 21 uT is 0.048 rad, or 2.7 degrees.
+    /// These come together in it:
+    ///
+    /// - what calibration leaves of iron and currents on board, with the motors running;
+    /// - the error of the declination in [`magnetic_field`](crate::InsConfig::magnetic_field);
+    /// - what the filter's error in tilt [does to the heading](crate::mag#what-the-model-leaves-out). In a hover, a
+    ///   bias of the accelerometer of 0.03 m/s^2 passes for 0.18 degrees of tilt, and turns the heading by 0.36.
+    ///
+    /// **A filter that is told too little is sure of a wrong heading**, because the error doesn't average out. In 96
+    /// simulated hovers of 10 minutes, the magnetometer had a bias with a deviation of 0.5 uT on each axis. So many
+    /// left three of the standard deviations that the filter stated:
+    ///
+    /// | Told | Outside |
+    /// |---|---|
+    /// | 0 | 96 |
+    /// | 0.5 uT | 15 |
+    /// | 1 uT | 3 |
+    /// | 2 uT | 7 |
+    ///
+    /// So allow for about twice the error that is expected. Allowing for more didn't help.
     ///
     /// # Errors
     ///
