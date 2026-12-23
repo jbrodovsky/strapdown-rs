@@ -4,7 +4,7 @@ use std::ops::Range;
 
 use strapdown::nalgebra::{Vector2, Vector3};
 use strapdown::uom::si::f64::Velocity;
-use strapdown::uom::si::length;
+use strapdown::uom::si::{length, velocity};
 use strapdown::{Estimator, Geodetic, Micros, Plant, SensorEvent, SensorSample, SensorSource};
 use strapdown_autopilot::{
     AttitudeLaw, Autopilot, AutopilotConfig, CourseLaw, FromPath, Leg, Output, PathFollower, PathPoint, Status, Vehicle,
@@ -61,8 +61,12 @@ pub(crate) struct Moment<A> {
     pub(crate) time: Micros,
     /// North, east and down on the plane, in metres.
     pub(crate) position: Vector3<f64>,
+    /// Over the ground to the north and east, in m/s.
+    pub(crate) velocity: Vector2<f64>,
     /// Above the ellipsoid, in metres.
     pub(crate) height: f64,
+    /// Through the air, in m/s.
+    pub(crate) airspeed: f64,
     pub(crate) output: Output<A>,
 }
 
@@ -120,13 +124,17 @@ where
         let output = self.autopilot.step(time, &events, &mut |_| {});
 
         let state = self.world.state();
+        let velocity = plane().axes().inverse() * state.velocity;
+        let through_the_air = self.world.air().unwrap().velocity;
         let moment = Moment {
             time,
             position: plane().to_local(&state.position).get::<length::meter>(),
+            velocity: velocity.get::<velocity::meter_per_second>().xy(),
             height: Geodetic::from_ecef(&state.position)
                 .unwrap()
                 .height()
                 .get::<length::meter>(),
+            airspeed: through_the_air.norm().get::<velocity::meter_per_second>(),
             output,
         };
         self.world.command(&(self.for_airframe)(&output.actuators)).unwrap();

@@ -56,6 +56,12 @@
 //! bridges the hole. [`Status::without_imu_data`] says how long it was. After more than about a second, the estimator
 //! has to start afresh.
 //!
+//! # When the airspeed sensor fails
+//!
+//! A reading that is older than 0.3 s counts as none, and [`FlightState::dynamic_pressure`] is `None` then. A
+//! [`FixedWing`](crate::FixedWing) flies on without it, and [says how](crate::fixed_wing#without-an-airspeed-sensor).
+//! A reading that isn't a number, or that was measured in the future, is refused, and the last good one stays.
+//!
 //! # Before the first leg or command
 //!
 //! The actuators stay at [`AutopilotConfig::start_actuators`]. For a vehicle on the ground, those are motors that
@@ -84,6 +90,15 @@ use crate::{
 /// 12 ms, and repeating was worse from 16 ms on. For an Aerosonde it was worse from 24 ms on. On a straight leg,
 /// repeating 12 ms was better by a factor of 18 for the x500, and of 20 for the Aerosonde.
 const LONGEST_REPEATED: Micros = Micros(12_000);
+
+/// How old a reading of the airspeed may be. An older one counts as none.
+///
+/// The steepest path on which a [`FixedWing`](crate::FixedWing) flies goes up or down by 30 degrees. There, gravity
+/// alone changes the airspeed by 4.9 m/s each second, and by 1.5 m/s in this time. The aircraft keeps a fifth of its
+/// stall speed as its margin, which is 1.5 m/s for one that stalls at 7.4 m/s. So for one that stalls at that or
+/// faster, a reading of this age can't hide that it is about to stall. And a sensor with 10 readings per second may
+/// lose two.
+const OLDEST_AIRSPEED: Micros = Micros(300_000);
 
 /// The settings of an [`Autopilot`]. `A` is what the vehicle's actuators are set to.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -114,7 +129,7 @@ pub struct Output<A> {
 /// few samples, so a failure of theirs stays here until the next time.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Status {
-    /// The estimator refused an event, or failed on it. Everything else goes on, as long as there is a [`state`].
+    /// An event was refused, or the estimator failed on it. Everything else goes on, as long as there is a [`state`].
     ///
     /// If several events of a step fail, this is the first error. A sensor whose samples are always refused stays here,
     /// so this alone is no reason to give up a flight.
@@ -247,8 +262,8 @@ pub struct Autopilot<E, L, A, V: Vehicle> {
     /// How much of that was bridged in this step.
     without_imu_data: Micros,
     samples_since_command: u32,
-    /// From the newest airspeed sample.
-    dynamic_pressure: Option<Pressure>,
+    /// When the newest good airspeed sample was measured, and what it read.
+    airspeed_reading: Option<(Micros, Pressure)>,
     /// What the vehicle holds. `None` while it follows a leg, and before the first leg.
     command: Option<V::Command>,
     /// For the present leg.
@@ -295,7 +310,7 @@ where
             newest_sample: None,
             without_imu_data: Micros(0),
             samples_since_command: 0,
-            dynamic_pressure: None,
+            airspeed_reading: None,
             command: None,
             setpoint: None,
             wanted: None,
@@ -304,7 +319,9 @@ where
         })
     }
 
-    /// Follows `leg` from now on, at `speed`: that of [`PathFollower::start`], which this calls.
+    /// Follows `leg` from now on, at `speed`. **That is the speed over the ground for a multirotor, and the true
+    /// airspeed for a fixed-wing.** [`PathFollower::start`], which this calls, says more about it, and what it doesn't
+    /// check about an orbit in wind.
     ///
     /// # Errors
     ///
@@ -319,8 +336,9 @@ where
 
     /// Holds `command` from now on, instead of following a leg.
     ///
-    /// This is how a multirotor hovers: with a [`TrajectoryPoint`](crate::TrajectoryPoint) that stands still. A leg
-    /// after that begins like the first one.
+    /// This is how a multirotor hovers: with a [`TrajectoryPoint`](crate::TrajectoryPoint) that stands still. A
+    /// fixed-wing flies straight on with a [`CourseSpeedHeight`](crate::CourseSpeedHeight). A leg after that begins
+    /// like the first one.
     pub fn command(&mut self, command: V::Command) {
         self.follower.stop();
         self.progress.path = PartProgress::default();
@@ -375,8 +393,9 @@ where
                 SensorSample::Imu(sample) => self.take_in_sample(now, event, &sample, report),
                 SensorSample::ImuGap { until } => self.bridge(now, event, until, report),
                 SensorSample::Airspeed(sample) => {
-                    self.dynamic_pressure = Some(sample.dynamic_pressure);
-                    self.estimator.handle(event, report)
+                    let noted = self.note_airspeed(now, event.measured_at, sample.dynamic_pressure);
+                    let handled = self.estimator.handle(event, report);
+                    noted.and(handled)
                 }
                 _ => self.estimator.handle(event, report),
             };
@@ -495,8 +514,27 @@ where
             &solution,
             gyro_rate,
             &self.config.plane,
-            self.dynamic_pressure,
+            self.dynamic_pressure(now),
         )?)
+    }
+
+    /// Keeps a `reading` of the airspeed sensor, unless there is a newer one already.
+    fn note_airspeed(&mut self, now: Micros, measured_at: Micros, reading: Pressure) -> Result<(), NavError> {
+        check_not_after(now, measured_at)?;
+        if !reading.is_finite() {
+            return Err(NavError::NonFinite { what: "airspeed" });
+        }
+        if self.airspeed_reading.is_none_or(|(newest, _)| measured_at >= newest) {
+            self.airspeed_reading = Some((measured_at, reading));
+        }
+        Ok(())
+    }
+
+    /// What the airspeed sensor read last, if that isn't too old.
+    fn dynamic_pressure(&self, now: Micros) -> Option<Pressure> {
+        let (measured_at, reading) = self.airspeed_reading?;
+        let age = now.since(measured_at)?;
+        (age <= OLDEST_AIRSPEED).then_some(reading)
     }
 
     /// From the state to the actuators. The IMU has a sample every `sample_time`.
@@ -583,8 +621,8 @@ where
     }
 }
 
-/// An error if IMU data that last until `end` can't be true, because `now` is earlier. An estimator that took them in
-/// would refuse all that come until then.
+/// An error if data that last until `end` can't be true, because `now` is earlier. Whoever took them in would take all
+/// that come until then for old ones.
 const fn check_not_after(now: Micros, end: Micros) -> Result<(), NavError> {
     if end.0 > now.0 {
         return Err(NavError::TimeMismatch {
@@ -1079,6 +1117,84 @@ mod tests {
         assert!(turn.norm() < 1e-4, "{turn:?}");
         assert_eq!(state.dynamic_pressure, Some(Pressure::new::<pressure::pascal>(200.0)));
         assert_eq!(state.time, now);
+    }
+
+    /// The airspeed that the vehicle knew of at each command, with the time of the command.
+    fn known_airspeeds(bench: &Bench) -> Vec<(Micros, Option<Pressure>)> {
+        let commands = bench.autopilot.vehicle.commands.iter();
+        commands
+            .map(|command| (command.state.time, command.state.dynamic_pressure))
+            .collect()
+    }
+
+    /// The sensor dies after its first reading, and comes back after a second.
+    #[test]
+    fn an_old_reading_of_the_airspeed_counts_as_none() {
+        let reading = |pascals| Some(Pressure::new::<pressure::pascal>(pascals));
+        let mut bench = Bench::new();
+        let died_at = Micros(1_000);
+        bench.step_with(died_at, &[event(died_at, airspeed_sample(100.0))]);
+        bench.steps(250);
+        let back_at = Micros(1_001_000);
+        bench.step_with(back_at, &[event(back_at, airspeed_sample(200.0))]);
+        bench.steps(5);
+
+        let expected = |time| match time {
+            Micros(..=301_000) => reading(100.0),
+            Micros(..=1_001_000) => None,
+            _ => reading(200.0),
+        };
+        let known = known_airspeeds(&bench);
+        assert_eq!(known.len(), 51);
+        for (time, airspeed) in known {
+            assert_eq!(airspeed, expected(time), "{time:?}");
+        }
+    }
+
+    /// What counts is when it was measured, and not when it came.
+    #[test]
+    fn a_reading_of_the_airspeed_that_comes_too_late_counts_as_none() {
+        let mut bench = Bench::new();
+        bench.steps(249);
+        let now = time_of(250);
+        let late = event(Micros(690_000), airspeed_sample(100.0));
+        bench.step_with(now, &[event(now, imu_sample()), late]);
+        assert_eq!(known_airspeeds(&bench).last(), Some(&(now, None)));
+    }
+
+    /// The good reading stays, and the next good one replaces it. A time in the future would make each of them an old
+    /// one.
+    #[test]
+    fn only_a_newer_good_reading_of_the_airspeed_replaces_a_good_one() {
+        let now = Micros(20_000);
+        let not_a_number = ControlFault::Navigation(NavError::NonFinite { what: "airspeed" });
+        let in_the_future = ControlFault::Navigation(NavError::TimeMismatch {
+            expected: now,
+            found: Micros(60_000_000),
+        });
+        for (measured_at, pascals, fault) in [
+            (now, f64::NAN, Some(not_a_number)),
+            (Micros(60_000_000), 300.0, Some(in_the_future)),
+            (Micros(10_000), 300.0, None),
+        ] {
+            let mut bench = Bench::new();
+            bench.steps(4);
+            let events = [
+                event(now, imu_sample()),
+                event(Micros(18_000), airspeed_sample(100.0)),
+                event(measured_at, airspeed_sample(pascals)),
+            ];
+            let status = bench.step_with(now, &events).status;
+            assert_eq!(status.event.map(|failure| failure.fault), fault);
+            bench.samples = 5;
+            bench.steps(4);
+            let next = time_of(10);
+            let events = [event(next, imu_sample()), event(Micros(38_000), airspeed_sample(200.0))];
+            bench.step_with(next, &events);
+            let pressures: Vec<_> = known_airspeeds(&bench).iter().map(|(_, pressure)| *pressure).collect();
+            let good = [100.0, 200.0].map(|number| Some(Pressure::new::<pressure::pascal>(number)));
+            assert_eq!(pressures, good, "{pascals} Pa at {measured_at:?}");
+        }
     }
 
     #[test]

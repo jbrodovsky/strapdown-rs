@@ -9,6 +9,7 @@
 #![cfg(test)]
 
 mod failures;
+mod fixed_wing;
 mod flight;
 mod multirotor;
 mod sensing;

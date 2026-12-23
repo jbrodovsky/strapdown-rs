@@ -17,11 +17,13 @@ use strapdown_autopilot::orientate::vehicle::path::LineOfSight;
 use strapdown_autopilot::regulate::geometric::{AttitudeController, AttitudeReference, AttitudeState};
 use strapdown_autopilot::regulate::{ControlError, Controller};
 use strapdown_autopilot::{
-    Allocated, AttitudeLaw, AttitudeThrust, ControlFault, Failure, FlightState, FromPath, Leg, Multirotor, Status,
-    TorqueThrust, Vehicle,
+    Allocated, AttitudeLaw, AttitudeThrust, ControlFault, CourseLaw, Failure, FlightState, FromPath, Leg, Multirotor,
+    Status, TorqueThrust, Vehicle,
 };
 use strapdown_physics as physics;
+use strapdown_physics::Airframe;
 
+use crate::fixed_wing;
 use crate::flight::{
     Flight, HEIGHT_LIMIT, Moment, assert_all_healthy, assert_healthy, cross_track, height_of, point, rms,
 };
@@ -335,10 +337,22 @@ fn climbing(seed: u64) -> Climb {
     flight
 }
 
-/// How far the vehicle gets from the flight without the change within 5 s after `changed`, in metres. All the time but
+/// How far the vehicle gets from the flight without the change within 10 s after `changed`, in metres. All the time but
 /// then, no part may fail.
-fn distance_after(before: &Climb, changed: Range<Micros>, change: fn(&mut Vec<SensorEvent>)) -> f64 {
-    let end = Micros(changed.end.0.saturating_add(5_000_000));
+fn distance_after<F, E, L, A, V>(
+    before: &Flight<F, E, L, A, V>,
+    changed: Range<Micros>,
+    change: fn(&mut Vec<SensorEvent>),
+) -> f64
+where
+    F: Airframe<4>,
+    E: Estimator,
+    L: CourseLaw,
+    A: AttitudeLaw,
+    V: Vehicle<Command: FromPath>,
+    Flight<F, E, L, A, V>: Clone,
+{
+    let end = Micros(changed.end.0.saturating_add(10_000_000));
     let positions = |changed| before.clone().fly_with_changed_events(changed, end, change);
     let (undisturbed, disturbed) = (positions(end..end), positions(changed));
     let distances = undisturbed
@@ -531,4 +545,51 @@ fn it_flies_on_with_three_quarters_of_the_imu_data() {
         CROSS_TRACK_LIMIT,
     );
     check_spread("one in four lost, in height", &heights, HEIGHT_LIMIT, HEIGHT_LIMIT);
+}
+
+/// An aircraft loses as much of its motion with a sample as a multirotor. With 300 seeds it got 0.008 m away from the
+/// flight without the loss (median), and 0.035 m at most. So the same limit guards it.
+#[test]
+fn one_lost_imu_sample_moves_an_aircraft_no_farther_than_a_multirotor() {
+    let [_, wind] = fixed_wing::WINDS;
+    let mut before = fixed_wing::flight(ekf, fixed_wing::line_of_sight(), fixed_wing::geometric(), wind);
+    before.follow(fixed_wing::climb());
+    let _ = before.fly(15);
+    let distance = distance_after(&before, FAILS_FROM..Micros(15_028_000), lose_imu_sample);
+    println!("missing, fixed-wing: {distance:.4} m away");
+    assert!(distance > 0.0 && distance < LOST_SAMPLE_LIMIT, "{distance}");
+}
+
+fn stick_airspeed_at_zero(events: &mut Vec<SensorEvent>) {
+    for event in events {
+        if let SensorSample::Airspeed(reading) = &mut event.sample {
+            reading.dynamic_pressure = pascals(0.0);
+        }
+    }
+}
+
+fn lose_airspeed(events: &mut Vec<SensorEvent>) {
+    events.retain(|event| !matches!(event.sample, SensorSample::Airspeed(_)));
+}
+
+/// The pitot tube fails after 20 s of a climb, for 40 s, and then it works again. All the time, the aircraft keeps to
+/// the usual limits, and none of its parts fails.
+#[test]
+fn without_an_airspeed_the_aircraft_stays_on_its_leg_and_fast_enough() {
+    let failure = Micros(20_000_000)..Micros(60_000_000);
+    for (name, change) in [
+        (
+            "airspeed stuck at zero",
+            stick_airspeed_at_zero as fn(&mut Vec<SensorEvent>),
+        ),
+        ("no airspeed", lose_airspeed),
+    ] {
+        for wind in fixed_wing::WINDS {
+            let mut flight = fixed_wing::flight(ekf, fixed_wing::line_of_sight(), fixed_wing::geometric(), wind);
+            flight.follow(fixed_wing::climb());
+            let moments = flight.fly_with_changed_events(failure.clone(), Micros(80_000_000), change);
+            assert_all_healthy(&moments);
+            fixed_wing::check_flight(&format!("{name}, wind {wind:?}"), &moments, fixed_wing::climb());
+        }
+    }
 }

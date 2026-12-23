@@ -30,9 +30,14 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
   four: `LineOfSight`, `IntegralLineOfSight`, `VectorField` and `PurePursuit`. A multirotor holds its leg with
   its position control, so there the choice matters little.
 
-In [tests](tests/closed_loop/), the autopilot flies a simulated x500 on the state that it estimates from an
-IMU, a GNSS receiver, a barometer and a magnetometer with noise. In a wind of 5 m/s it hovers, and it follows
-a climbing line, an orbit and a corner between two lines. It stays within 2 m RMS of all of them.
+In [tests](tests/closed_loop/), the same autopilot flies a simulated x500 and a simulated Aerosonde on the state
+that it estimates from an IMU, a GNSS receiver, a barometer and a magnetometer with noise:
+
+- The x500 hovers in a wind of 5 m/s, and it follows a climbing line, an orbit and a corner between two lines.
+  It stays within 2 m RMS of all of them.
+- The Aerosonde has a pitot tube too. In still air and in a wind of a quarter of its airspeed, it follows a
+  climbing line, an orbit and a corner between two lines, and stays within 3 m RMS of them. On the line, it
+  makes no difference if the pitot tube fails for 40 s.
 
 Here a multirotor hangs 10 degrees to the right, and both controllers roll it back to the left:
 

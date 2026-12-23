@@ -18,13 +18,14 @@
 use std::f64::consts::FRAC_PI_3;
 
 use strapdown::nalgebra::{Vector2, Vector3};
-use strapdown::uom::si::f64::{Angle, AngularVelocity, Length, Time, Velocity};
+use strapdown::uom::si::f64::{AngularVelocity, Length, Time, Velocity};
 use strapdown::uom::si::{angle, angular_velocity, length, time, velocity};
 use strapdown::{Micros, Rot, Vec3};
 use strapdown_autopilot::orientate::vehicle::path::{IntegralLineOfSight, LineOfSight, PurePursuit, VectorField};
 use strapdown_autopilot::orientate::vehicle::wrap_angle;
 use strapdown_autopilot::{
-    CourseLaw, FlightState, FromPath, Leg, PathFollower, PathPoint, PathSetpoint, TrajectoryPoint, Turn,
+    CourseLaw, CourseSpeedHeight, FlightState, FromPath, Leg, PathFollower, PathPoint, PathSetpoint, TrajectoryPoint,
+    Turn,
 };
 
 /// The time between two setpoints, in seconds.
@@ -404,30 +405,6 @@ fn the_course_of_the_leg_is_its_direction_at_the_closest_point() {
     }
 }
 
-/// What a fixed-wing follows.
-#[derive(Debug, PartialEq)]
-struct CourseSpeedHeight {
-    course: Angle,
-    course_rate: AngularVelocity,
-    airspeed: Velocity,
-    height: Length,
-    climb_rate: Velocity,
-}
-
-impl FromPath for CourseSpeedHeight {
-    /// It takes the speed as its airspeed, because that keeps it in the air. In wind it is faster or slower over
-    /// the ground.
-    fn from_path(setpoint: &PathSetpoint, _now: &FlightState) -> Self {
-        Self {
-            course: setpoint.course,
-            course_rate: setpoint.course_rate,
-            airspeed: setpoint.speed,
-            height: setpoint.closest.height,
-            climb_rate: setpoint.climb_rate,
-        }
-    }
-}
-
 /// Halfway along a line to the east that climbs from 120 m to 220 m, 10 m to the right of it and 10 m below it. It
 /// moves at 5 m/s, 4 to the east and 3 to the south.
 ///
@@ -473,9 +450,25 @@ fn a_fixed_wing_makes_its_command_from_a_setpoint() {
     );
     let course_rate = command.course_rate.get::<angular_velocity::radian_per_second>();
     assert!((course_rate + 0.15).abs() < 1e-15, "{command:?}");
+    // The speed of the leg, whatever the vehicle has over the ground.
     assert_eq!(command.airspeed, meters_per_second(5.0));
     assert_eq!(command.height, meters(170.0));
-    assert_eq!(command.climb_rate, meters_per_second(0.5));
+}
+
+/// The leg climbs by 1 in 10 for each metre that the aircraft gets ahead. With the wind from behind that is more than
+/// its airspeed, and across the leg or back it is none or less than none.
+#[test]
+fn a_fixed_wing_climbs_as_fast_as_it_gets_ahead_on_its_leg() {
+    let (setpoint, mut now) = setpoint_beside_a_line();
+    for (north, east, climb_rate) in [(-3.0, 4.0, 0.4), (0.0, 7.0, 0.7), (6.0, 0.0, 0.0), (0.0, -5.0, -0.5)] {
+        now.velocity = Vec3::north_east_down::<velocity::meter_per_second>(north, east, 0.0);
+        let command = CourseSpeedHeight::from_path(&setpoint, &now);
+        let found = command.climb_rate.get::<velocity::meter_per_second>();
+        assert!(
+            (found - climb_rate).abs() < 1e-12,
+            "{north} m/s north, {east} m/s east: {found} m/s"
+        );
+    }
 }
 
 /// A mass that accelerates as its command says, and by the errors of velocity and position times 2/s and 1/s^2, up

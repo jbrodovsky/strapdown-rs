@@ -215,9 +215,11 @@ pub struct PathSetpoint {
     ///
     /// While [`course`](Self::course) catches up with that of the law, this is not the rate of `course`.
     pub course_rate: AngularVelocity,
-    /// The speed over the ground that was given to [`PathFollower::start`].
+    /// The speed that was given to [`PathFollower::start`]: over the ground for a multirotor, and through the air for a
+    /// fixed-wing.
     pub speed: Velocity,
-    /// How fast the leg climbs under a vehicle that moves along it at [`speed`](Self::speed). Negative downwards.
+    /// How fast the leg climbs under a vehicle that moves along it at [`speed`](Self::speed) over the ground. Negative
+    /// downwards. One that is faster along the leg, as with the wind from behind, has to climb faster too.
     pub climb_rate: Velocity,
 }
 
@@ -323,14 +325,18 @@ impl<L: CourseLaw> PathFollower<L> {
         })
     }
 
-    /// Follows `leg` from now on, at `speed` over the ground.
+    /// Follows `leg` from now on, at `speed`.
+    ///
+    /// **That is the speed over the ground for a multirotor, and the true airspeed for a fixed-wing**, since the
+    /// airspeed is what keeps it flying. Another vehicle's [`FromPath`] says which one it takes.
     ///
     /// The law starts afresh, but the course of a vehicle that moves doesn't jump: it turns from the last one
     /// towards the new leg. After a [`stop`](Self::stop), there is no last one.
     ///
-    /// An orbit is checked at `speed`. A vehicle that is faster over the ground, such as a fixed-wing in a tail
-    /// wind, needs a radius of at least (speed + wind) / `max_course_rate`. Its heading then has to turn faster than
-    /// its course, by a factor of (speed + wind) / speed.
+    /// **An orbit is checked for still air**, since the follower doesn't know the wind. Where the wind comes from
+    /// behind, a fixed-wing is faster over the ground, so its course has to turn faster than the check says: by a
+    /// factor of (speed + wind) / speed. Its heading has to turn faster than its course by the same factor. So in a
+    /// wind of a quarter of its airspeed, it needs 1.25^2 = 1.6 times the radius that it needs in still air.
     ///
     /// # Errors
     ///

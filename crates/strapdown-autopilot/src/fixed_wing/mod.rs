@@ -152,11 +152,12 @@ mod surfaces;
 mod turn;
 
 use regulate::ControlError;
+use strapdown::nalgebra::Vector2;
 use strapdown::uom::si::f64::{Angle, AngularVelocity, Force, Length, Mass, Time, Velocity};
 use strapdown::uom::si::{angle, angular_velocity, force, time};
 use strapdown::{AngularRate, Body, Ltp, RollPitchHeading, Rot, TorqueVector, Vec3, standard_atmosphere};
 
-use crate::{Allocated, AttitudeThrust, ControlFault, FlightState, TorqueThrust, Vehicle};
+use crate::{Allocated, AttitudeThrust, ControlFault, FlightState, FromPath, PathSetpoint, TorqueThrust, Vehicle};
 use energy::EnergyControl;
 use surfaces::Surfaces;
 use turn::TurnControl;
@@ -198,6 +199,26 @@ pub struct CourseSpeedHeight {
     pub height: Length,
     /// How fast `height` itself goes up: zero for level flight. The aircraft climbs no faster than the motor allows.
     pub climb_rate: Velocity,
+}
+
+impl FromPath for CourseSpeedHeight {
+    /// The aircraft steers the course of the law, at the height of the leg where it is closest. So **the path law is
+    /// what brings a fixed-wing to its leg and holds it there**, unlike with a multirotor.
+    ///
+    /// The speed of the leg is the airspeed, because that is what keeps the aircraft flying. In wind it is faster or
+    /// slower over the ground, and it climbs with the leg as fast as it gets ahead on it there.
+    fn from_path(setpoint: &PathSetpoint, now: &FlightState) -> Self {
+        let leg_course = setpoint.leg_course.value;
+        let along_the_leg = Vector2::new(libm::cos(leg_course), libm::sin(leg_course));
+        let ground_speed_along_the_leg = now.velocity.si().xy().dot(&along_the_leg);
+        Self {
+            course: setpoint.course,
+            course_rate: setpoint.course_rate,
+            airspeed: setpoint.speed,
+            height: setpoint.closest.height,
+            climb_rate: setpoint.climb_rate * (ground_speed_along_the_leg / setpoint.speed.value),
+        }
+    }
 }
 
 /// The settings of a fixed-wing's control surfaces and motor.
