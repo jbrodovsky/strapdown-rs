@@ -347,7 +347,7 @@ kind = "ukf"
 - The config file offers a fixed list of parts. CI flies all 32 combinations of the tested parts, so every pairing on the list works. Unknown keys and incompatible parts stop with a clear error before the run starts. To use your own part, you write a short program against the library.
 - Desktop code picks parts with an `enum`; flight code uses generics. Both run the same `step`.
 - **Recordings:** import reads the raw Sensor Logger streams and keeps their native rates. It pairs accelerometer and gyro samples, checks the sign of gravity (one of 28 recordings has it reversed), marks holes of up to 1 s in the IMU data as gaps, ends the run at a longer one and starts afresh after it (a filter that bridges a longer hole while the vehicle turns is badly overconfident afterwards), and treats negative speed or bearing as missing, because some phones report invalid values that way (three recordings here). A second reader takes v1's resampled tables. Recorded ones stamp the *start* of each averaging interval today, and that may change ([strapdown-rs #426](https://github.com/jbrodovsky/strapdown-rs/issues/426)), so the config must say which convention a file uses. Neither ever writes to `data/raw`.
-- **Logs:** MCAP, uncompressed so that no C compiler is needed, holding exactly the events the navigator consumed plus its outputs. A log from `fly` can be replayed. Rerun viewing is optional and kept out of the library crates.
+- **Logs:** MCAP, uncompressed so that no C compiler is needed, holding exactly the events the navigator consumed plus its outputs. A log from `fly` can be replayed. With `align = true`, `replay` finds out by itself how the vehicle stood, if a run begins at rest, and doesn't start from the attitude in the recording. Rerun viewing is optional and kept out of the library crates.
 - **Planning:** `pathfinding`'s A* searches a height grid and the geofences. In 2.0 the grid is made up, and the simulator checks clearance against the same grid. Real elevation data waits, because it also needs a sea-level-to-ellipsoid height model **(my call)**. The result is smoothed, checked against the vehicle's turn radius and climb limits, and saved as a mission file.
 
 ### Microcontroller and Linux
@@ -365,6 +365,16 @@ Linux sends missions and measurements, never actuator commands, and the vehicle 
 | Code, built for speed / for size | 206 / 121 kB | 223 / 136 kB | 194 / 117 kB | 211 / 132 kB |
 | `Autopilot` in memory | 8.5 kB | 8.5 kB | 7.9 kB | 8.0 kB |
 | Stack at most, built for speed / for size | 63 / 77 kB | 65 / 68 kB | 61 / 76 kB | 63 / 66 kB |
+
+With the commander of stage 3 around it, which takes the vehicle through a whole mission, that is:
+
+| | x500, EKF | x500, UKF | Aerosonde, EKF | Aerosonde, UKF |
+|---|---|---|---|---|
+| Code, built for speed / for size | 300 / 180 kB | 313 / 194 kB | 296 / 183 kB | 310 / 196 kB |
+| `Commander` in memory | 22.8 kB | 22.8 kB | 22.8 kB | 22.8 kB |
+| Stack at most, built for speed / for size | 63 / 84 kB | 65 / 75 kB | 63 / 84 kB | 65 / 75 kB |
+
+The commander also has the alignment (5.9 kB), the mission (1 kB) and the fences (2.1 kB). The messages aren't in the code. The deepest calls are still those of the filter.
 
 The stack is the deepest chain of calls in the machine code, with the frames of all functions on it. The code contains the arithmetic for `f64`, which a Cortex-M4F doesn't have. All of this was compiled, never run.
 
@@ -433,29 +443,29 @@ The mission says what to do, and each vehicle decides how. Speeds, launch and la
 
 ## How we'll know it works
 
-The limits are proposals to be tightened after the first baseline.
+Each limit has a test, named beside it. The folders are those of `crates/`, without the `strapdown-` in front.
 
-| Goal | Check | Limit |
-|---|---|---|
-| Swappable | The demo mission with all 32 combinations: 2 estimators, 4 guidance laws, 2 controllers, 2 vehicles | Every run finishes within the mission limits below |
-| Mission | Every item completed in order, from armed on the ground to disarmed on the ground | Both vehicles, no failsafe triggered |
-| Mission | Cross-track error once the line or the circle is reached (within 5 m and 5° of its course), outside the GNSS outage | Multirotor under 2 m RMS; fixed-wing under 3 m RMS |
-| Mission | Loiter for the full time | Multirotor within 3 m of the point; fixed-wing within 5 m of the circle |
-| Mission | Landing | Multirotor within 3 m of home and under 1 m/s down. Fixed-wing within 60 m along and 10 m across the aim point, under 1.5 m/s down, wings within 10° of level |
-| Mission | Navigation error during the 30 s outage | Within the filter's own 3σ |
-| Swappable | Same run chosen in code and from config | Identical output |
-| No algorithms in strapdown | Review item on every pull request | None added |
-| Navigation maths | Stationary for 1 h, including at the poles | Under 5 mm |
-| Navigation maths | 600 s hard manoeuvre at 100 Hz | Under 0.2 m |
-| Navigation maths | Same increments through v1 and v2, away from the poles | Agreement improves with sample rate |
-| Consistency | NEES over at least 100 runs, on prescribed motion in stage 1 and on flights from stage 2 | Inside the 95% chi-squared band |
-| Simulator | NASA cases 1–10, against their simulator 04 | 0.01 ft, 0.001 ft/s, 0.005° |
-| Multirotor | 2 m circle at 4 m/s, true state | Under 0.10 m RMS |
-| Fixed-wing | Line and orbit in 25% wind | Mean cross-track under one wingspan |
-| Fixed-wing | 45° bank turn; 50 m climb | Height loss under 5 m; speed within 10% |
-| Planning | The same mission with a keep-out area between home and the waypoint | The planned route goes round it, and both vehicles stay clear |
-| Failsafes | Linux side cut mid-mission; geofence crossed; GNSS lost for good | Listed action taken. After permanent GNSS loss, the vehicle stays level and descends to the ground at its set sink rate |
-| Replay | Replay a log from `fly` on the same machine | Identical navigation output |
+| Goal | Check | Limit | Test |
+|---|---|---|---|
+| Swappable | The demo mission with all 32 combinations: 2 estimators, 4 guidance laws, 2 controllers, 2 vehicles | Every run finishes within the mission limits below | `cli/tests/demo.rs`: `all_32_combinations_fly_the_demo_within_the_limits` |
+| Mission | Every item completed in order, from armed on the ground to disarmed on the ground | Both vehicles, no failsafe triggered | `cli/tests/demo.rs`: `both_vehicles_fly_the_demo_within_the_limits` |
+| Mission | Cross-track error once the line or the circle is reached (within 5 m and 5° of its course), outside the GNSS outage | Multirotor under 2 m RMS; fixed-wing under 3 m RMS | the same, and `the_aircraft_reaches_its_line_on_the_way_there_too` |
+| Mission | Loiter for the full time | Multirotor within 3 m of the point; fixed-wing within 5 m of the circle | the same as for the first line of the mission |
+| Mission | Landing | Multirotor within 3 m of home and under 1 m/s down. Fixed-wing within 60 m along and 10 m across the aim point, under 1.5 m/s down, wings within 10° of level | the same |
+| Mission | Navigation error during the 30 s outage | Within the filter's own 3σ | the same |
+| Swappable | Same run chosen in code and from config | Identical output | `cli/tests/demo.rs`: `code_and_file_give_the_same_bytes_and_so_does_a_replay` |
+| No algorithms in strapdown | Review item on every pull request | None added | none: a person has to look |
+| Navigation maths | Stationary for 1 h, including at the poles | Under 5 mm | `physics/tests/mechanization.rs`: `standing_still_for_an_hour_…` |
+| Navigation maths | 600 s hard manoeuvre at 100 Hz | Under 0.2 m | the same file: `hard_manoeuvre_for_ten_minutes` |
+| Navigation maths | Same increments through v1 and v2, away from the poles | Agreement improves with sample rate | `benchmarks/tests/against_v1.rs`: `v2_and_v1_agree_better_as_the_sample_rate_rises` |
+| Consistency | NEES over at least 100 runs, on prescribed motion in stage 1 and on flights from stage 2 | Inside the 95% chi-squared band | `physics/tests/consistency.rs`; `autopilot/tests/closed_loop/consistency.rs` |
+| Simulator | NASA cases 1–10, against their simulator 04 | 0.01 ft, 0.001 ft/s, 0.005° | `physics/tests/nasa.rs` |
+| Multirotor | 2 m circle at 4 m/s, true state | Under 0.10 m RMS | `autopilot/tests/multirotor.rs`: `a_circle_of_2_m_at_4_m_per_second_is_met_to_10_cm` |
+| Fixed-wing | Line and orbit in 25% wind | Mean cross-track under one wingspan | `autopilot/tests/fixed_wing.rs`: `a_line_and_an_orbit_are_met_within_a_wingspan_in_wind` |
+| Fixed-wing | 45° bank turn; 50 m climb | Height loss under 5 m; speed within 10% | the same file: `a_turn_at_45_degrees_loses_less_than_5_m`, `a_climb_of_50_m_keeps_the_airspeed_within_a_tenth` |
+| Planning | The same mission with a keep-out area between home and the waypoint, which is farther away here because an aircraft needs about 1 km of room to land | The planned route goes round it, and both vehicles stay clear | `cli/tests/demo.rs`: `both_vehicles_fly_a_planned_mission_round_a_forbidden_area` |
+| Failsafes | Linux side cut mid-mission; geofence crossed; GNSS lost for good | Listed action taken. After permanent GNSS loss, the vehicle stays level and descends to the ground at its set sink rate | Linux: `msgs/tests/flight`: `the_demo_mission_is_loaded_and_flown_over_the_line`. The others: `autopilot/tests/closed_loop`: `a_gust_takes_it_over_a_fence_and_it_turns_back`, `a_circle_takes_it_over_a_fence_and_it_turns_back`, and `when_its_position_is_lost_it_comes_down_level` for each vehicle |
+| Replay | Replay a log from `fly` on the same machine | Identical navigation output | `cli/tests/demo.rs`, as above; `cli/tests/fly/replays.rs` for every estimator |
 
 - Both vehicles must act on the commanded turn rate and not just hold a heading. `PurePursuit` steers through turn rate alone, and `orientate` documents that a heading-hold loop can't fly it in wind.
 - NEES needs realistic starting uncertainty. The prototype scored 1.24 times the ideal with loose starting values and 0.99 with tight ones.

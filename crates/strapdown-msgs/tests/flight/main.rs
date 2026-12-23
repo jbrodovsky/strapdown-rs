@@ -125,6 +125,7 @@ fn words_of(status: &Status) -> String {
     )
 }
 
+/// Linux says nothing more after it has had the vehicle armed, not even that it is there. The vehicle finishes its mission.
 #[test]
 fn the_demo_mission_is_loaded_and_flown_over_the_line() {
     let mut line = Line::new(Bench::new());
@@ -146,6 +147,7 @@ fn the_demo_mission_is_loaded_and_flown_over_the_line() {
     assert_eq!(line.load(&demo_mission()), answer_to(&demo_mission(), Ok(())));
     line.bench.get_ready();
     assert_eq!(line.ask(Request::Arm), Some(answer(Request::Arm, Ok(()))));
+    let armed_at = line.bench.time;
 
     let mut said: Vec<String> = Vec::new();
     loop {
@@ -170,6 +172,7 @@ fn the_demo_mission_is_loaded_and_flown_over_the_line() {
         "disarmed",
     ];
     assert_eq!(said, expected);
+    assert_eq!(line.vehicle.last_heard(), Some(armed_at));
 }
 
 #[test]

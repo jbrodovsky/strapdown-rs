@@ -6,7 +6,7 @@
 
 use strapdown::Micros;
 use strapdown_autopilot::{CommanderStatus, Mission};
-use strapdown_msgs::message::{self, Manoeuvre, Refusal, Request, RequestAnswer, Status};
+use strapdown_msgs::message::{self, Doubts, Manoeuvre, Refusal, Request, RequestAnswer, Status};
 use strapdown_msgs::vehicle_end::Decides;
 use strapdown_msgs::{FromVehicle, LONGEST_FRAME, Message, Reader, ToVehicle, VehicleEnd, upload, write};
 
@@ -100,7 +100,7 @@ pub(super) struct Companion {
     next_heartbeat: Micros,
     /// What keeps the vehicle from being armed, by its last status.
     not_ready: Option<message::NotReady>,
-    /// Since when the vehicle has been ready to leave the ground, or has been leaving it.
+    /// Since when the vehicle has been ready to leave the ground, and has trusted its navigation.
     taking_off_since: Option<Micros>,
 }
 
@@ -121,7 +121,7 @@ impl Companion {
         self.not_ready
     }
 
-    /// For how long the vehicle has said that it takes off, at the time `now`.
+    /// For how long the vehicle has said that it can leave the ground and doubts nothing, at the time `now`.
     pub(super) fn takes_off_for(&self, now: Micros) -> Option<Micros> {
         now.since(self.taking_off_since?)
     }
@@ -174,13 +174,18 @@ impl Companion {
                     return Some(ToVehicle::Request(Request::Arm));
                 }
             }
-            message::CommanderStatus::Armed(armed) if armed.stage.manoeuvre == Manoeuvre::TakeOff => {
+            message::CommanderStatus::Armed(armed) if waits_for_its_launch(armed) => {
                 self.taking_off_since.get_or_insert(now);
             }
             message::CommanderStatus::Armed(_) => self.taking_off_since = None,
         }
         None
     }
+}
+
+/// Whether an aircraft on its launcher would now start its motor when it is launched, and could fly.
+fn waits_for_its_launch(armed: &message::Armed) -> bool {
+    armed.stage.manoeuvre == Manoeuvre::TakeOff && armed.is_on_the_ground && armed.doubts == Doubts::default()
 }
 
 #[cfg(test)]
@@ -274,6 +279,46 @@ mod tests {
                 failed: None,
             }),
         })
+    }
+
+    fn on_the_launcher(doubts: Doubts) -> FromVehicle {
+        let stage = message::Stage {
+            mode: message::Mode::TakeOff,
+            item: 1,
+            manoeuvre: Manoeuvre::TakeOff,
+        };
+        FromVehicle::Status(Status {
+            time_us: 0,
+            commander: message::CommanderStatus::Armed(message::Armed {
+                stage,
+                held: None,
+                failsafe: None,
+                is_on_the_ground: true,
+                is_committed: false,
+                doubts,
+                refused_leg: None,
+                failures: message::Failures::default(),
+            }),
+        })
+    }
+
+    #[test]
+    fn an_aircraft_that_doubts_its_position_is_not_launched() {
+        let doubted = message::Doubted {
+            since_us: 0,
+            doubt: message::Doubt::TooUncertain,
+        };
+        let doubts = Doubts {
+            position: Some(doubted),
+            ..Doubts::default()
+        };
+        let mut companion = Companion::new(&mission());
+        say(&mut companion, Micros(1), &on_the_launcher(Doubts::default()));
+        assert_eq!(companion.takes_off_for(Micros(5)), Some(Micros(4)));
+        say(&mut companion, Micros(6), &on_the_launcher(doubts));
+        assert_eq!(companion.takes_off_for(Micros(7)), None);
+        say(&mut companion, Micros(8), &on_the_launcher(Doubts::default()));
+        assert_eq!(companion.takes_off_for(Micros(10)), Some(Micros(2)));
     }
 
     #[test]
