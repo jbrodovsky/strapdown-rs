@@ -1,0 +1,209 @@
+//! What can go wrong in an import.
+
+use std::path::{Path, PathBuf};
+
+use super::table::{LONGEST_FIX_OFFSET, SHORTEST_QUATERNION};
+use crate::log::LogError;
+
+/// Why a recording could not be imported. Every message names the file.
+#[derive(Debug, thiserror::Error)]
+pub enum ImportError {
+    /// A file or folder could not be opened, read, renamed or removed.
+    #[error("{}: {cause}", path.display())]
+    Io {
+        /// The file or folder.
+        path: PathBuf,
+        /// What the operating system said.
+        cause: std::io::Error,
+    },
+    /// A file could not be read as CSV.
+    #[error("{}: cannot read it as CSV: {cause}", path.display())]
+    Csv {
+        /// The file.
+        path: PathBuf,
+        /// What the CSV library said.
+        cause: csv::Error,
+    },
+    /// A CSV file lacks a column.
+    #[error("{}: it has no column `{column}`", path.display())]
+    MissingColumn {
+        /// The file.
+        path: PathBuf,
+        /// The column's name.
+        column: &'static str,
+    },
+    /// A CSV file has no rows.
+    #[error("{}: it has no rows", path.display())]
+    Empty {
+        /// The file.
+        path: PathBuf,
+    },
+    /// A table lacks a column.
+    #[error(
+        "{}: it has no column `{column}`; a folder of raw Sensor Logger files needs `--from sensor-logger`",
+        path.display()
+    )]
+    MissingTableColumn {
+        /// The file.
+        path: PathBuf,
+        /// The column's name.
+        column: &'static str,
+    },
+    /// Every row of a table lacks an orientation.
+    #[error(
+        "{}: no row has an orientation: each quaternion is blank, not finite or shorter than {}",
+        path.display(),
+        SHORTEST_QUATERNION
+    )]
+    NoOrientation {
+        /// The file.
+        path: PathBuf,
+    },
+    /// A table has too few rows to tell how far apart they are.
+    #[error("{}: a table needs at least two rows, each later than the one before it", path.display())]
+    TooFewRows {
+        /// The file.
+        path: PathBuf,
+    },
+    /// The time of a table's row cannot be read.
+    #[error(
+        "{}: line {line}: `time` is not a date and time with its offset from UTC, such as `2025-03-01 16:46:41+00:00`",
+        path.display()
+    )]
+    Time {
+        /// The file.
+        path: PathBuf,
+        /// The line, counted from 1.
+        line: u64,
+    },
+    /// The offset of a table's fixes is not a number of seconds that a fix can be from its row's stamp.
+    #[error(
+        "{}: a fix offset of {seconds} s cannot be used: it is in seconds, and at most {} either way",
+        path.display(),
+        LONGEST_FIX_OFFSET
+    )]
+    FixOffset {
+        /// The table.
+        path: PathBuf,
+        /// The offset that was asked for.
+        seconds: f64,
+    },
+    /// A cell that is needed is empty or not a finite number.
+    #[error("{}: line {line}: `{column}` is not a finite number", path.display())]
+    Number {
+        /// The file.
+        path: PathBuf,
+        /// The line, counted from 1.
+        line: u64,
+        /// The column's name.
+        column: &'static str,
+    },
+    /// The recording is not from a phone whose orientation can be read.
+    #[error(
+        "{}: `platform` is `{platform}`, but only for `android` and `ios` is it known which axes the orientation \
+         refers to",
+        path.display()
+    )]
+    Platform {
+        /// The file.
+        path: PathBuf,
+        /// What it says.
+        platform: String,
+    },
+    /// The app may have changed the quaternions of an iPhone.
+    #[error(
+        "{}: from version 1.51 on, the app changes an iPhone's quaternions if `standardisation` is on, and does not \
+         say how; here `appVersion` is `{version}` and `standardisation` is `{standardisation}`",
+        path.display()
+    )]
+    ChangedOrientation {
+        /// The file.
+        path: PathBuf,
+        /// The version of the app, as the file has it.
+        version: String,
+        /// Whether the setting was on, as the file has it.
+        standardisation: String,
+    },
+    /// The four numbers of a quaternion are all about zero.
+    #[error("{}: line {line}: the quaternion is zero, which is no orientation", path.display())]
+    Orientation {
+        /// The file.
+        path: PathBuf,
+        /// The line, counted from 1.
+        line: u64,
+    },
+    /// The accelerometer and the gyroscope were never recorded at the same time.
+    #[error("{}: no gyroscope sample falls between two of its samples at most 0.1 s apart", path.display())]
+    NoForce {
+        /// The accelerometer's file.
+        path: PathBuf,
+    },
+    /// The vertical force at the start of the recording is too small to tell which way it points.
+    #[error("{}: the mean vertical force at the start is {up:.2} m/s^2, which is not gravity", path.display())]
+    NoGravity {
+        /// The accelerometer's file.
+        path: PathBuf,
+        /// The mean force upwards, in m/s^2.
+        up: f64,
+    },
+    /// No fix could start a run.
+    #[error(
+        "{}: no run can start: of {fixes} fixes, {without_position} have no position, {outside_imu} lie outside \
+         the IMU data or in a gap, {without_velocity} have no speed and bearing, and {without_orientation} have \
+         no orientation within 1 s",
+        path.display()
+    )]
+    NoStart {
+        /// The file of the fixes.
+        path: PathBuf,
+        /// How many fixes it has.
+        fixes: usize,
+        /// Fixes whose time, latitude, longitude or altitude cannot be used, or whose horizontal
+        /// accuracy is negative, which marks the position as invalid.
+        without_position: usize,
+        /// Of the others, those with no IMU data around them.
+        outside_imu: usize,
+        /// Of the others, those without a valid speed or without a bearing.
+        without_velocity: usize,
+        /// Of the others, those without an orientation close enough in time.
+        without_orientation: usize,
+    },
+    /// The log would be written into the recording, or over a file that one of its links leads to.
+    #[error(
+        "{}: this is inside the recording {}, or a link in it leads there, so it may not be written",
+        output.display(),
+        recording.display()
+    )]
+    OutputInside {
+        /// The log that was asked for.
+        output: PathBuf,
+        /// The recording.
+        recording: PathBuf,
+    },
+    /// The output is a folder, or a path that can only name one, such as `..`.
+    #[error("{}: this names a folder, not a file", path.display())]
+    NotAFile {
+        /// The path.
+        path: PathBuf,
+    },
+    /// Every name that the unfinished log could have is taken.
+    #[error(
+        "{}: this file and {others} more like it exist; remove those that imports left when they were killed",
+        path.display()
+    )]
+    NoFreeName {
+        /// The first of the names.
+        path: PathBuf,
+        /// How many others were tried.
+        others: u32,
+    },
+    /// The log could not be written.
+    #[error(transparent)]
+    Log(#[from] LogError),
+}
+
+/// Makes an [`ImportError::Io`] about `path`.
+pub(super) fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> ImportError {
+    let path = path.to_owned();
+    move |cause| ImportError::Io { path, cause }
+}

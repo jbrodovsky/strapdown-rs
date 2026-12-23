@@ -16,7 +16,8 @@ What the design describes is the goal, not what exists.
 
 ## What works today
 
-Two crates, both `no_std`. [`strapdown`](crates/strapdown/) has:
+Three crates. [`strapdown`](crates/strapdown/) and
+[`strapdown-physics`](crates/strapdown-physics/) are `no_std`. `strapdown` has:
 
 - time in whole microseconds (`Micros`);
 - vectors and rotations that carry their reference frame in the type (`Vec3`, `Rot`, and the
@@ -33,7 +34,22 @@ increments a perfect sensor would report along it, and simulates an IMU and a GN
 errors. The mechanization is tested against the first. With the second, the EKF's and UKF's stated
 uncertainty is checked against their real error over many runs.
 
-The filters have not been run on recorded data yet, and there is no command-line tool.
+[`strapdown-cli`](crates/strapdown-cli/) has the log format: MCAP files of start states, sensor
+events, solutions and measurement reports, written and read as a stream. Its command-line tool,
+`strapdown`, has one command, which turns a recording into a log. It reads a folder of the Sensor
+Logger phone app, or a table as v1 replayed it:
+
+```bash
+cargo run --release -p strapdown-cli -- import --from sensor-logger <folder> -o drive.mcap
+cargo run --release -p strapdown-cli -- import --from table --stamps start <file.csv> -o drive.mcap
+```
+
+`--stamps` says whether each row of the table is stamped at its start or its end. Tables made from
+iPhone recordings have another orientation frame and must not be imported this way; their raw
+recordings can be. See [`strapdown-cli`](crates/strapdown-cli/).
+
+There is no command that replays a log through a filter yet, and no published result on recorded
+data.
 
 ## Building
 

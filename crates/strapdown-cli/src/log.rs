@@ -1,0 +1,715 @@
+//! Logs: MCAP files that hold start states, sensor events, and the solutions and reports of a
+//! replay.
+//!
+//! # File layout, format 1
+//!
+//! The file starts with a metadata record `strapdown` whose `format` is `1`. Each message is one
+//! [`LogItem`] as a JSON object, on the channel of its kind:
+//!
+//! | Channel | Item |
+//! |---|---|
+//! | `/start` | [`LogItem::Start`] |
+//! | `/imu`, `/imu_gap`, `/gnss` | [`LogItem::Event`], by its sample |
+//! | `/solution/<name>` | [`LogItem::Solution`] |
+//! | `/report/<name>` | [`LogItem::Report`] |
+//!
+//! The names of the JSON fields carry their units. Matrices are lists of rows, and quaternions are
+//! `[w, x, y, z]`. Times are whole microseconds in the JSON, which is what a [`LogReader`] reads.
+//! For other MCAP tools, each message also has a `log_time` and a `publish_time` in nanoseconds:
+//! when a sensor event became available and when it was measured, or for the other items their
+//! time, twice.
+//!
+//! # A log that was cut short
+//!
+//! Messages are written in chunks of 64 KiB, without compression, and a reader checks each chunk's
+//! CRC before it gives any of its messages. So a reader gives the messages of every complete chunk
+//! of a shortened file, and then an error. The same holds if the writing program was killed, so
+//! that [`LogWriter::finish`] never ran. Beyond what was cut off, or never reached the file, the
+//! messages of at most one chunk are lost: 65 KiB, which is under 3 s of 100 Hz IMU data.
+//!
+//! # A damaged log
+//!
+//! Nothing from a damaged chunk is given. Damage between chunks can make a reader pass over a whole
+//! chunk, and only the CRC of all the data shows it, at the end of the data. **So the error can come
+//! after items from both sides of a hole have been given out. Trust what a log gave only once it has
+//! been read to its end without an error.**
+
+use std::collections::BTreeMap;
+use std::fs::File;
+use std::io::{BufWriter, ErrorKind, Read, Write};
+use std::path::{Path, PathBuf};
+
+use mcap::records::{MessageHeader, Metadata, Record, op};
+use mcap::sans_io::{LinearReadEvent, LinearReader, LinearReaderOptions};
+use mcap::{McapError, WriteOptions, Writer};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use strapdown::{MeasurementReport, Micros, NavSolution, SensorEvent, SensorSample, SensorSource, StartState};
+
+use records::{GapRecord, GnssRecord, ImuRecord, ReportRecord, SolutionRecord, StartRecord};
+
+mod records;
+
+/// The name of the metadata record that marks a log.
+const METADATA_NAME: &str = "strapdown";
+/// The key of the format number in that record.
+const FORMAT_KEY: &str = "format";
+/// The format that this version writes and reads.
+const FORMAT: &str = "1";
+const MESSAGE_ENCODING: &str = "json";
+const START: &str = "/start";
+const IMU: &str = "/imu";
+const IMU_GAP: &str = "/imu_gap";
+const GNSS: &str = "/gnss";
+const SOLUTION: &str = "/solution/";
+const REPORT: &str = "/report/";
+
+/// The size past which a chunk is closed, in bytes.
+const CHUNK_BYTES: u64 = 64 * 1024;
+/// How much of the file a reader asks for at a time, in bytes.
+const READ_BYTES: usize = 64 * 1024;
+/// The longest record a reader accepts, in bytes, so that a damaged length cannot make it allocate
+/// without bound. The records of a log are far shorter.
+const LONGEST_RECORD: usize = 1024 * 1024;
+
+/// One thing that a log holds.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LogItem {
+    /// The state in which a run starts. The events that follow belong to it.
+    Start(StartState),
+    /// A sensor event.
+    Event(SensorEvent),
+    /// A navigation solution of the estimator called `name`.
+    Solution {
+        /// Which estimator it is from.
+        name: String,
+        /// The solution.
+        solution: NavSolution,
+    },
+    /// What the estimator called `name` did with a measurement.
+    Report {
+        /// Which estimator it is from.
+        name: String,
+        /// The report.
+        report: MeasurementReport,
+    },
+}
+
+/// Why a log could not be written or read. Every message starts with the path of the file.
+#[derive(Debug, thiserror::Error)]
+pub enum LogError {
+    /// The file could not be created, opened, read or written.
+    #[error("{}: {cause}", path.display())]
+    Io {
+        /// The log.
+        path: PathBuf,
+        /// What the operating system said.
+        cause: std::io::Error,
+    },
+    /// The MCAP library could not write the file.
+    #[error("{}: cannot write the log: {cause}", path.display())]
+    Write {
+        /// The log.
+        path: PathBuf,
+        /// What the MCAP library said.
+        cause: McapError,
+    },
+    /// The file is not MCAP, or it is damaged or cut short.
+    #[error("{}: not MCAP, damaged or cut short: {cause}", path.display())]
+    Read {
+        /// The log.
+        path: PathBuf,
+        /// What the MCAP library said.
+        cause: McapError,
+    },
+    /// The file is MCAP, but has no `strapdown` metadata record before its messages.
+    #[error("{}: not a strapdown log: it has no `strapdown` record with a format before its messages", path.display())]
+    NotALog {
+        /// The file.
+        path: PathBuf,
+    },
+    /// The log is in another format than this version's.
+    #[error("{}: the log is in format {found}, but this version reads format {FORMAT}", path.display())]
+    Format {
+        /// The log.
+        path: PathBuf,
+        /// The format number that the log states.
+        found: String,
+    },
+    /// The log has a message on a channel that this version does not know.
+    #[error("{}: unknown channel {channel}", path.display())]
+    UnknownChannel {
+        /// The log.
+        path: PathBuf,
+        /// The channel.
+        channel: String,
+    },
+    /// A message is not the JSON object that its channel holds.
+    #[error("{}: cannot read a message on {channel}: {cause}", path.display())]
+    Message {
+        /// The log.
+        path: PathBuf,
+        /// The message's channel.
+        channel: String,
+        /// What was wrong with it.
+        cause: serde_json::Error,
+    },
+    /// An item could not be written: JSON has no NaN and no infinity, and an attitude must be a
+    /// unit quaternion.
+    #[error("{}: cannot write an item to {channel}: {cause}", path.display())]
+    Encode {
+        /// The log.
+        path: PathBuf,
+        /// The item's channel.
+        channel: String,
+        /// What was wrong with it.
+        cause: serde_json::Error,
+    },
+    /// An item's time, in microseconds, is too late to be written in nanoseconds.
+    #[error("{}: the time {} us of an item for {channel} does not fit in nanoseconds", path.display(), time.0)]
+    Time {
+        /// The log.
+        path: PathBuf,
+        /// The item's channel.
+        channel: String,
+        /// The time.
+        time: Micros,
+    },
+    /// The record that ends the data, with the CRC of all of it, is missing or is not one.
+    #[error("{}: damaged: the data does not end with its CRC", path.display())]
+    DataEnd {
+        /// The log.
+        path: PathBuf,
+    },
+    /// A kind of sensor sample that this version cannot write.
+    #[error("{}: this version cannot log this kind of sensor sample", path.display())]
+    UnknownSample {
+        /// The log.
+        path: PathBuf,
+    },
+    /// A sensor event comes before any start state.
+    #[error("{}: a message on {channel} comes before the first one on /start", path.display())]
+    EventBeforeStart {
+        /// The log.
+        path: PathBuf,
+        /// The event's channel.
+        channel: &'static str,
+    },
+}
+
+/// The channel of a sensor sample, or `None` for a kind that this version does not know.
+const fn event_channel(sample: &SensorSample) -> Option<&'static str> {
+    match sample {
+        SensorSample::Imu(_) => Some(IMU),
+        SensorSample::ImuGap { .. } => Some(IMU_GAP),
+        SensorSample::Gnss(_) => Some(GNSS),
+        _ => None,
+    }
+}
+
+/// One item, ready to be written.
+struct Encoded {
+    channel: String,
+    log_time: u64,
+    publish_time: u64,
+    data: Vec<u8>,
+}
+
+/// Writes a log.
+///
+/// Call [`finish`](Self::finish) at the end. A writer that is only dropped also closes the file,
+/// but cannot report an error.
+///
+/// The same items written in the same order give the same file, byte for byte.
+///
+/// Logs are not compressed: 100 Hz IMU data take about 100 MB per hour.
+///
+/// # Examples
+///
+/// ```no_run
+/// use std::path::Path;
+///
+/// use strapdown::{Micros, SensorEvent, SensorSample};
+/// use strapdown_cli::log::{LogError, LogItem, LogWriter};
+///
+/// let mut writer = LogWriter::create(Path::new("run.mcap"))?;
+/// writer.write(&LogItem::Event(SensorEvent {
+///     measured_at: Micros(0),
+///     available_at: Micros(0),
+///     sample: SensorSample::ImuGap { until: Micros(1_000_000) },
+/// }))?;
+/// writer.finish()?;
+/// # Ok::<(), LogError>(())
+/// ```
+pub struct LogWriter {
+    path: PathBuf,
+    mcap: Writer<BufWriter<File>>,
+}
+
+impl std::fmt::Debug for LogWriter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LogWriter")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
+}
+
+impl LogWriter {
+    /// Starts a log at `path`, replacing any file there.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`LogError`] if the file cannot be created or written.
+    pub fn create(path: &Path) -> Result<Self, LogError> {
+        let file = File::create(path).map_err(|cause| LogError::Io {
+            path: path.to_owned(),
+            cause,
+        })?;
+        Self::start(path, file)
+    }
+
+    /// Starts a log in `file`, which is empty and is at `path`.
+    pub(crate) fn start(path: &Path, file: File) -> Result<Self, LogError> {
+        let failed = |cause| LogError::Write {
+            path: path.to_owned(),
+            cause,
+        };
+        let mut mcap = WriteOptions::new()
+            .compression(None)
+            .chunk_size(Some(CHUNK_BYTES))
+            .create(BufWriter::new(file))
+            .map_err(failed)?;
+        mcap.write_metadata(&Metadata {
+            name: METADATA_NAME.to_owned(),
+            metadata: BTreeMap::from([(FORMAT_KEY.to_owned(), FORMAT.to_owned())]),
+        })
+        .map_err(failed)?;
+        Ok(Self {
+            path: path.to_owned(),
+            mcap,
+        })
+    }
+
+    /// Adds `item` to the log.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`LogError`] if the item holds a number that is not finite, an attitude that is not
+    /// a unit quaternion or a time too late for nanoseconds, in which case nothing of it is written,
+    /// or if the file cannot be written.
+    pub fn write(&mut self, item: &LogItem) -> Result<(), LogError> {
+        let encoded = self.encode(item)?;
+        let failed = |cause| LogError::Write {
+            path: self.path.clone(),
+            cause,
+        };
+        let channel_id = self
+            .mcap
+            .add_channel(0, &encoded.channel, MESSAGE_ENCODING, &BTreeMap::new())
+            .map_err(failed)?;
+        let header = MessageHeader {
+            channel_id,
+            sequence: 0,
+            log_time: encoded.log_time,
+            publish_time: encoded.publish_time,
+        };
+        self.mcap.write_to_known_channel(&header, &encoded.data).map_err(failed)
+    }
+
+    /// Ends the log and closes the file.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`LogError`] if the file cannot be written.
+    pub fn finish(mut self) -> Result<(), LogError> {
+        self.mcap.finish().map_err(|cause| LogError::Write {
+            path: self.path.clone(),
+            cause,
+        })?;
+        self.mcap
+            .into_inner()
+            .flush()
+            .map_err(|cause| LogError::Io { path: self.path, cause })
+    }
+
+    fn encode(&self, item: &LogItem) -> Result<Encoded, LogError> {
+        match item {
+            LogItem::Start(start) => {
+                let record = StartRecord::from(start);
+                self.encoded(START.to_owned(), start.time, start.time, &record)
+            }
+            LogItem::Event(event) => self.encode_event(event),
+            LogItem::Solution { name, solution } => {
+                let record = SolutionRecord::from(solution);
+                let channel = format!("{SOLUTION}{name}");
+                self.encoded(channel, solution.time, solution.time, &record)
+            }
+            LogItem::Report { name, report } => {
+                let record = ReportRecord::from(report);
+                let channel = format!("{REPORT}{name}");
+                self.encoded(channel, report.measured_at, report.measured_at, &record)
+            }
+        }
+    }
+
+    fn encode_event(&self, event: &SensorEvent) -> Result<Encoded, LogError> {
+        let unknown = || LogError::UnknownSample {
+            path: self.path.clone(),
+        };
+        let channel = event_channel(&event.sample).ok_or_else(unknown)?.to_owned();
+        let (logged, published) = (event.available_at, event.measured_at);
+        match &event.sample {
+            SensorSample::Imu(increment) => self.encoded(channel, logged, published, &ImuRecord::new(event, increment)),
+            SensorSample::ImuGap { until } => self.encoded(channel, logged, published, &GapRecord::new(event, *until)),
+            SensorSample::Gnss(fix) => self.encoded(channel, logged, published, &GnssRecord::new(event, fix)),
+            _ => Err(unknown()),
+        }
+    }
+
+    fn encoded(
+        &self,
+        channel: String,
+        logged: Micros,
+        published: Micros,
+        record: &impl Serialize,
+    ) -> Result<Encoded, LogError> {
+        let nanoseconds = |time: Micros| {
+            time.0.checked_mul(1000).ok_or_else(|| LogError::Time {
+                path: self.path.clone(),
+                channel: channel.clone(),
+                time,
+            })
+        };
+        let (log_time, publish_time) = (nanoseconds(logged)?, nanoseconds(published)?);
+        let data = serde_json::to_vec(record).map_err(|cause| LogError::Encode {
+            path: self.path.clone(),
+            channel: channel.clone(),
+            cause,
+        })?;
+        Ok(Encoded {
+            channel,
+            log_time,
+            publish_time,
+            data,
+        })
+    }
+}
+
+/// The length of the record that ends the data: the CRC of all the data.
+const DATA_END_BYTES: usize = 4;
+
+/// Reads a log from its start to its end, holding only a small part of it in memory.
+///
+/// As an iterator it gives every item in the order of the file. After an error it gives no more.
+/// Some damage is only found at the end of the file, after items around a hole have been given: see
+/// [a damaged log](self#a-damaged-log).
+/// [`next_segment`](Self::next_segment) gives the same file one run at a time.
+///
+/// # Examples
+///
+/// ```no_run
+/// use std::path::Path;
+///
+/// use strapdown::SensorSource;
+/// use strapdown_cli::log::{LogError, LogReader};
+///
+/// let mut reader = LogReader::open(Path::new("run.mcap"))?;
+/// while let Some((start, mut events)) = reader.next_segment()? {
+///     println!("a run starts at {} us", start.time.0);
+///     while let Some(event) = events.next()? {
+///         println!("{event:?}");
+///     }
+/// }
+/// # Ok::<(), LogError>(())
+/// ```
+pub struct LogReader {
+    path: PathBuf,
+    file: File,
+    mcap: LinearReader,
+    /// The body of the record read last.
+    record: Vec<u8>,
+    /// The topic of each channel, by its number.
+    channels: BTreeMap<u16, String>,
+    /// A start state that ended a segment and has not been given out.
+    pending_start: Option<StartState>,
+    /// Whether a start state has been read.
+    started: bool,
+    /// Whether the end of the data has been read, and with it the CRC of the data checked.
+    data_ended: bool,
+    /// Whether an error has been returned.
+    failed: bool,
+}
+
+impl std::fmt::Debug for LogReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LogReader")
+            .field("path", &self.path)
+            .finish_non_exhaustive()
+    }
+}
+
+impl LogReader {
+    /// Opens the log at `path` and checks its format.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`LogError`] if the file cannot be read, is not MCAP, is not a strapdown log, or
+    /// is a log in another format.
+    pub fn open(path: &Path) -> Result<Self, LogError> {
+        let file = File::open(path).map_err(|cause| LogError::Io {
+            path: path.to_owned(),
+            cause,
+        })?;
+        // A chunk is checked whole before anything in it is read: `mcap` would otherwise hand out
+        // damaged records, and can panic on a damaged record length.
+        let options = LinearReaderOptions::default()
+            .with_prevalidate_chunk_crcs(true)
+            // Without this, `mcap` passes over a chunk whose opcode is damaged, without an error.
+            .with_validate_data_section_crc(true)
+            .with_record_length_limit(LONGEST_RECORD);
+        let mut reader = Self {
+            path: path.to_owned(),
+            file,
+            mcap: LinearReader::new_with_options(options),
+            record: Vec::new(),
+            channels: BTreeMap::new(),
+            pending_start: None,
+            started: false,
+            data_ended: false,
+            failed: false,
+        };
+        reader.check_format()?;
+        Ok(reader)
+    }
+
+    /// The start state of the next run, with the sensor events that belong to it. `None` at the
+    /// end of the log. Solutions and reports are passed over, as are the events left in a
+    /// [`Segment`] that was dropped before its end.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`LogError`] if the log cannot be read, or has a sensor event before its first
+    /// start state.
+    pub fn next_segment(&mut self) -> Result<Option<(StartState, Segment<'_>)>, LogError> {
+        while let Some(item) = self.next().transpose()? {
+            match item {
+                LogItem::Start(start) => {
+                    let segment = Segment {
+                        reader: self,
+                        ended: false,
+                    };
+                    return Ok(Some((start, segment)));
+                }
+                LogItem::Event(event) if !self.started => {
+                    self.failed = true;
+                    return Err(LogError::EventBeforeStart {
+                        path: self.path.clone(),
+                        channel: event_channel(&event.sample).unwrap_or_default(),
+                    });
+                }
+                _ => {}
+            }
+        }
+        Ok(None)
+    }
+
+    /// Reads up to the metadata record that marks a log, and checks the format it states.
+    fn check_format(&mut self) -> Result<(), LogError> {
+        while let Some(opcode) = self.next_record()? {
+            match self.parse(opcode)? {
+                Record::Metadata(metadata) if metadata.name == METADATA_NAME => {
+                    return match metadata.metadata.get(FORMAT_KEY) {
+                        Some(format) if format == FORMAT => Ok(()),
+                        Some(format) => Err(LogError::Format {
+                            path: self.path.clone(),
+                            found: format.clone(),
+                        }),
+                        None => break,
+                    };
+                }
+                Record::Message { .. } => break,
+                _ => {}
+            }
+        }
+        Err(LogError::NotALog {
+            path: self.path.clone(),
+        })
+    }
+
+    /// Puts the body of the next record in `self.record` and returns its opcode, or `None` after
+    /// the end of a complete file.
+    ///
+    /// The end of the data must have been found. A chunk whose opcode is damaged into that of the
+    /// data's end would otherwise pass for it, so its length is checked too.
+    fn next_record(&mut self) -> Result<Option<u8>, LogError> {
+        while let Some(event) = self.mcap.next_event() {
+            let event = event.map_err(|cause| match cause {
+                // The summary only looks damaged: without the end of the data, `mcap` takes its CRC
+                // over the data too.
+                McapError::BadSummaryCrc { .. } if !self.data_ended => LogError::DataEnd {
+                    path: self.path.clone(),
+                },
+                cause => damaged(&self.path, cause),
+            })?;
+            match event {
+                LinearReadEvent::ReadRequest(wanted) => self.fill(wanted)?,
+                LinearReadEvent::Record { opcode, data } => {
+                    self.record.clear();
+                    self.record.extend_from_slice(data);
+                    if opcode == op::DATA_END {
+                        if self.record.len() != DATA_END_BYTES {
+                            return Err(self.no_data_end());
+                        }
+                        self.data_ended = true;
+                    }
+                    return Ok(Some(opcode));
+                }
+            }
+        }
+        if self.data_ended {
+            Ok(None)
+        } else {
+            Err(self.no_data_end())
+        }
+    }
+
+    fn no_data_end(&self) -> LogError {
+        LogError::DataEnd {
+            path: self.path.clone(),
+        }
+    }
+
+    /// Reads more of the file into the MCAP reader. Nothing read tells it that the file has ended.
+    fn fill(&mut self, wanted: usize) -> Result<(), LogError> {
+        let buffer = self.mcap.insert(wanted.max(READ_BYTES));
+        let read = loop {
+            match self.file.read(buffer) {
+                // A signal arrived before anything was read.
+                Err(cause) if cause.kind() == ErrorKind::Interrupted => {}
+                read => break read,
+            }
+        }
+        .map_err(|cause| LogError::Io {
+            path: self.path.clone(),
+            cause,
+        })?;
+        self.mcap.notify_read(read);
+        Ok(())
+    }
+
+    fn parse(&self, opcode: u8) -> Result<Record<'_>, LogError> {
+        mcap::parse_record(opcode, &self.record).map_err(|cause| damaged(&self.path, cause))
+    }
+
+    fn read_item(&mut self) -> Result<Option<LogItem>, LogError> {
+        while let Some(opcode) = self.next_record()? {
+            // The summary after the data repeats the channels, and holds no messages.
+            if self.data_ended || opcode != op::CHANNEL && opcode != op::MESSAGE {
+                continue;
+            }
+            match self.parse(opcode)? {
+                Record::Channel(channel) => {
+                    let (id, topic) = (channel.id, channel.topic);
+                    self.channels.insert(id, topic);
+                }
+                Record::Message { header, data } => {
+                    let topic = self.channels.get(&header.channel_id).ok_or_else(|| {
+                        let unknown = McapError::UnknownChannel(header.sequence, header.channel_id);
+                        damaged(&self.path, unknown)
+                    })?;
+                    return self.decode(topic, &data).map(Some);
+                }
+                _ => {}
+            }
+        }
+        Ok(None)
+    }
+
+    fn decode(&self, channel: &str, data: &[u8]) -> Result<LogItem, LogError> {
+        let item = match channel {
+            START => LogItem::Start(self.json::<StartRecord>(channel, data)?.into()),
+            IMU => LogItem::Event(self.json::<ImuRecord>(channel, data)?.into()),
+            IMU_GAP => LogItem::Event(self.json::<GapRecord>(channel, data)?.into()),
+            GNSS => LogItem::Event(self.json::<GnssRecord>(channel, data)?.into()),
+            _ => {
+                if let Some(name) = channel.strip_prefix(SOLUTION) {
+                    LogItem::Solution {
+                        name: name.to_owned(),
+                        solution: self.json::<SolutionRecord>(channel, data)?.into(),
+                    }
+                } else if let Some(name) = channel.strip_prefix(REPORT) {
+                    LogItem::Report {
+                        name: name.to_owned(),
+                        report: self.json::<ReportRecord>(channel, data)?.into(),
+                    }
+                } else {
+                    return Err(LogError::UnknownChannel {
+                        path: self.path.clone(),
+                        channel: channel.to_owned(),
+                    });
+                }
+            }
+        };
+        Ok(item)
+    }
+
+    fn json<R: DeserializeOwned>(&self, channel: &str, data: &[u8]) -> Result<R, LogError> {
+        serde_json::from_slice(data).map_err(|cause| LogError::Message {
+            path: self.path.clone(),
+            channel: channel.to_owned(),
+            cause,
+        })
+    }
+}
+
+fn damaged(path: &Path, cause: McapError) -> LogError {
+    LogError::Read {
+        path: path.to_owned(),
+        cause,
+    }
+}
+
+impl Iterator for LogReader {
+    type Item = Result<LogItem, LogError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if let Some(start) = self.pending_start.take() {
+            return Some(Ok(LogItem::Start(start)));
+        }
+        if self.failed {
+            return None;
+        }
+        let item = self.read_item();
+        self.failed = item.is_err();
+        self.started |= matches!(item, Ok(Some(LogItem::Start(_))));
+        item.transpose()
+    }
+}
+
+/// The sensor events of one run: those from its start state to the next one.
+/// [`LogReader::next_segment`] makes it.
+#[derive(Debug)]
+pub struct Segment<'a> {
+    reader: &'a mut LogReader,
+    ended: bool,
+}
+
+impl SensorSource for Segment<'_> {
+    type Error = LogError;
+
+    /// The next sensor event of the run. Solutions and reports are passed over.
+    fn next(&mut self) -> Result<Option<SensorEvent>, LogError> {
+        while !self.ended {
+            match self.reader.next().transpose()? {
+                Some(LogItem::Event(event)) => return Ok(Some(event)),
+                Some(LogItem::Start(start)) => {
+                    self.reader.pending_start = Some(start);
+                    self.ended = true;
+                }
+                Some(_) => {}
+                None => self.ended = true,
+            }
+        }
+        Ok(None)
+    }
+}

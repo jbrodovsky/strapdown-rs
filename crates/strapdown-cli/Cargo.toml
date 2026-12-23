@@ -1,0 +1,34 @@
+[package]
+name = "strapdown-cli"
+description = "Command-line tool and log format for strapdown."
+readme = "README.md"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+categories = ["science::robotics", "command-line-utilities"]
+keywords.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "strapdown"
+path = "src/main.rs"
+# Its pages would overwrite those of the `strapdown` library.
+doc = false
+
+[dependencies]
+clap.workspace = true
+csv.workspace = true
+jiff.workspace = true
+mcap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+strapdown.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+strapdown-physics.workspace = true
+
+[lints]
+workspace = true
