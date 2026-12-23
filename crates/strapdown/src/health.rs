@@ -232,16 +232,17 @@ impl HealthLimits {
 /// ```
 /// use strapdown::uom::si::{angle, length, velocity};
 /// use strapdown::{
-///     Covariance, Doubt, HealthLimits, MeasurementKind, MeasurementReport, Micros, NavError, NavHealth, NavQuantity,
-///     NavSolution, Outcome, Rot, Vec3,
+///     Covariance, Doubt, Geodetic, HealthLimits, MeasurementKind, MeasurementReport, Micros, NavError, NavHealth,
+///     NavQuantity, NavSolution, Outcome, Rot, Vec3,
 /// };
 ///
 /// // Any estimator gives these.
+/// let position = Vec3::earth_fixed::<length::meter>(6_378_137.0, 0.0, 0.0);
 /// let solution = NavSolution {
 ///     time: Micros(0),
-///     position: Vec3::earth_fixed::<length::meter>(6_378_137.0, 0.0, 0.0),
+///     position,
 ///     velocity: Vec3::zeros(),
-///     attitude: Rot::identity(),
+///     attitude: Geodetic::from_ecef(&position)?.ned_to_ecef() * Rot::level_north(),
 ///     accel_bias: Vec3::zeros(),
 ///     gyro_bias: Vec3::zeros(),
 ///     position_covariance: Covariance::from_standard_deviations::<length::meter>([0.5, 0.5, 2.0]),
@@ -524,8 +525,8 @@ mod tests {
 
     use super::{Doubt, HealthLimits, NavHealth, NavQuantity};
     use crate::{
-        Body, Covariance, Geodetic, LatitudeLongitude, MeasurementKind, MeasurementReport, Micros, NavError,
-        NavSolution, Ned, Outcome, Rot, Vec3,
+        Covariance, Geodetic, LatitudeLongitude, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution,
+        Outcome, Rot, Vec3,
     };
 
     use MeasurementKind::{BaroHeight, GnssPosition, GnssVelocity, MagHeading};
@@ -565,7 +566,7 @@ mod tests {
             time,
             position: place().to_ecef(),
             velocity: to_ecef * Vec3::north_east_down::<velocity::meter_per_second>(north, east, 0.0),
-            attitude: to_ecef * Rot::<Body, Ned>::identity(),
+            attitude: to_ecef * Rot::level_north(),
             accel_bias: Vec3::zeros(),
             gyro_bias: Vec3::zeros(),
             position_covariance: Covariance::from_standard_deviations::<length::meter>([0.5; 3]),

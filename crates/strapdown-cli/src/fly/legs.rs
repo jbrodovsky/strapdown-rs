@@ -279,7 +279,7 @@ mod tests {
                 time: Micros(0),
                 position: Vec3::from_si(Vector3::new(100.0, -90.0, 0.0)),
                 velocity: Vec3::from_si(Vector3::new(30.0, 0.0, 0.0)),
-                attitude: Rot::identity(),
+                attitude: Rot::level_north(),
                 rate: Vec3::zeros(),
                 height: meters(250.0),
                 dynamic_pressure: None,

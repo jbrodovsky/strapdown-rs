@@ -97,7 +97,7 @@ struct Flight<L> {
 impl<L: AttitudeLaw> Flight<L> {
     /// Level and at rest at `start`, with rotors that just carry the weight.
     fn new(law: L, start: &TrajectoryPoint, wind: Wind, torque: Vec3<Body, TorqueVector>) -> Self {
-        Self::from_attitude(law, Rot::identity(), start, wind, torque)
+        Self::from_attitude(law, Rot::level_north(), start, wind, torque)
     }
 
     /// The same, but with another attitude than a level one.

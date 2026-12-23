@@ -126,7 +126,7 @@ mod tests {
             time: Micros(0),
             position: Vec3::zeros(),
             velocity: Vec3::north_east_down::<velocity::meter_per_second>(22.0, 0.0, 0.0),
-            attitude: Rot::identity(),
+            attitude: Rot::level_north(),
             rate: Vec3::zeros(),
             height: Length::default(),
             dynamic_pressure: Some(Pressure::new::<pressure::pascal>(0.5 * 1.225 * 22.0 * 22.0)),

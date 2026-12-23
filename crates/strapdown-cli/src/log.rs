@@ -909,19 +909,19 @@ mod tests {
     }
 
     fn start_state() -> LogItem {
+        let place = Geodetic::new(
+            LatitudeLongitude {
+                latitude: Angle::new::<angle::degree>(45.0),
+                longitude: Angle::new::<angle::degree>(10.0),
+            },
+            Length::new::<length::meter>(100.0),
+        )
+        .unwrap();
         LogItem::Start(StartState {
             time: Micros(0),
-            position: Geodetic::new(
-                LatitudeLongitude {
-                    latitude: Angle::new::<angle::degree>(45.0),
-                    longitude: Angle::new::<angle::degree>(10.0),
-                },
-                Length::new::<length::meter>(100.0),
-            )
-            .unwrap()
-            .to_ecef(),
+            position: place.to_ecef(),
             velocity: Vec3::zeros(),
-            attitude: Rot::identity(),
+            attitude: place.ned_to_ecef() * Rot::level_north(),
             biases: StartBiases::default(),
             sigmas: StartSigmas {
                 position: Length::new::<length::meter>(2.0),

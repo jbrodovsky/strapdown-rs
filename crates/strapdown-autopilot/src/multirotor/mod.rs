@@ -75,7 +75,7 @@
 //!     time: Micros(0),
 //!     position: Vec3::north_east_down::<length::meter>(0.0, 0.0, -100.0),
 //!     velocity: Vec3::zeros(),
-//!     attitude: Rot::identity(),
+//!     attitude: Rot::level_north(),
 //!     rate: Vec3::zeros(),
 //!     height: Length::new::<length::meter>(300.0),
 //!     dynamic_pressure: None,
@@ -797,7 +797,7 @@ mod tests {
     }
 
     fn level() -> FlightState {
-        at_rest(Rot::identity())
+        at_rest(Rot::level_north())
     }
 
     /// What the vehicle wants after one call.

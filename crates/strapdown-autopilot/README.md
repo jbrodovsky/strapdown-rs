@@ -122,7 +122,7 @@ let now = FlightState {
     dynamic_pressure: None,
 };
 let level = AttitudeThrust {
-    attitude: Rot::identity(),
+    attitude: Rot::level_north(),
     rate: Vec3::zeros(),
     thrust: Force::new::<force::newton>(19.6),
 };

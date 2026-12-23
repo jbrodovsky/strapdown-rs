@@ -1009,7 +1009,7 @@ mod tests {
                 elapsed: elapsed.get::<time::second>(),
             });
             Ok(AttitudeThrust {
-                attitude: Rot::identity(),
+                attitude: Rot::level_north(),
                 rate: Vec3::forward_right_down::<angular_velocity::radian_per_second>(0.0, 0.0, 1.0),
                 thrust: Force::new::<force::newton>(self.commands.len() as f64),
             })
@@ -1083,7 +1083,7 @@ mod tests {
                 time: Micros(0),
                 position: plane().to_ecef(&Vec3::zeros()),
                 velocity: Vec3::zeros(),
-                attitude: plane().axes() * Rot::identity(),
+                attitude: plane().axes() * Rot::level_north(),
                 accel_bias: Vec3::forward_right_down::<acceleration::meter_per_second_squared>(0.0, 0.0, 0.0),
                 gyro_bias: Vec3::zeros(),
                 position_covariance: Covariance::from_standard_deviations::<length::meter>([1.0; 3]),

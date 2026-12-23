@@ -161,7 +161,7 @@ fn flight_state(place: Vector2<f64>, height: f64, velocity: Vector2<f64>) -> Fli
         time: Micros(0),
         position: Vec3::north_east_down::<length::meter>(place.x, place.y, -height),
         velocity: Vec3::north_east_down::<velocity::meter_per_second>(velocity.x, velocity.y, 0.0),
-        attitude: Rot::identity(),
+        attitude: Rot::level_north(),
         rate: Vec3::zeros(),
         height: meters(height),
         dynamic_pressure: None,

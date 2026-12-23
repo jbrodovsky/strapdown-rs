@@ -87,14 +87,17 @@ mod tests {
     use super::{Doubted, Doubts};
     use std::vec::Vec;
     use strapdown::uom::si::{angle, length, velocity};
-    use strapdown::{Covariance, Doubt, HealthLimits, Micros, NavHealth, NavQuantity, NavSolution, Rot, Vec3};
+    use strapdown::{
+        Covariance, Doubt, Geodetic, HealthLimits, Micros, NavHealth, NavQuantity, NavSolution, Rot, Vec3,
+    };
 
     fn solution(time: Micros, position_sigma: f64) -> NavSolution {
+        let position = Vec3::earth_fixed::<length::meter>(6_378_137.0, 0.0, 0.0);
         NavSolution {
             time,
-            position: Vec3::earth_fixed::<length::meter>(6_378_137.0, 0.0, 0.0),
+            position,
             velocity: Vec3::zeros(),
-            attitude: Rot::identity(),
+            attitude: Geodetic::from_ecef(&position).unwrap().ned_to_ecef() * Rot::level_north(),
             accel_bias: Vec3::zeros(),
             gyro_bias: Vec3::zeros(),
             position_covariance: Covariance::from_standard_deviations::<length::meter>([position_sigma; 3]),
