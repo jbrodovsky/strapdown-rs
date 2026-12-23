@@ -44,7 +44,7 @@ pub(crate) const WINDS: [[f64; 2]; 2] = [[0.0, 0.0], [3.75, -5.0]];
 // The simulated world.
 
 /// The sensors that every vehicle has, and a pitot tube. At 25 m/s, 3 Pa are 0.1 m/s.
-fn sensors_with_airspeed() -> SensorErrors {
+pub(crate) fn sensors_with_airspeed() -> SensorErrors {
     let airspeed = AirspeedErrors {
         noise: pascals(3.0),
         bias: pascals(5.0),
@@ -105,7 +105,7 @@ pub(crate) fn world_at(
 }
 
 /// The airframe has a type of its own for its actuators, with the same signs.
-fn for_airframe(actuators: &FixedWingActuators) -> physics::FixedWingActuators {
+pub(crate) fn for_airframe(actuators: &FixedWingActuators) -> physics::FixedWingActuators {
     let FixedWingActuators {
         elevator,
         aileron,
@@ -122,7 +122,7 @@ fn for_airframe(actuators: &FixedWingActuators) -> physics::FixedWingActuators {
 
 // The parts of the autopilot.
 
-fn degrees(number: f64) -> Angle {
+pub(crate) fn degrees(number: f64) -> Angle {
     Angle::new::<angle::degree>(number)
 }
 

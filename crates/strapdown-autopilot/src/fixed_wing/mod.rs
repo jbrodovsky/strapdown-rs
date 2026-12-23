@@ -140,6 +140,7 @@
 //!     height_time: seconds(4.0),
 //!     airspeed_time: seconds(3.0),
 //!     learning_time: seconds(6.0),
+//!     climb_gain: 2.0,
 //! };
 //! let mut vehicle = FixedWing::new(&properties, &response)?;
 //! let limits = torque_limits(Vec3::forward_right_down::<torque::newton_meter>(54.0, 20.0, 22.0))?;
@@ -174,9 +175,14 @@
 //! # Ok::<(), strapdown_autopilot::ControlFault>(())
 //! ```
 
+mod commands;
 mod energy;
+pub mod landing;
+pub mod manoeuvres;
+pub mod procedures;
 mod surfaces;
 mod turn;
+pub mod wind;
 
 use regulate::ControlError;
 use strapdown::nalgebra::Vector2;
@@ -186,7 +192,10 @@ use strapdown::{AngularRate, Body, Ltp, RollPitchHeading, Rot, TorqueVector, Vec
 
 use crate::vehicle::PART_OF_COURSE_RATE;
 use crate::{Allocated, AttitudeThrust, ControlFault, FlightState, FromPath, PathSetpoint, TorqueThrust, Vehicle};
+pub use commands::FixedWingCommand;
 use energy::EnergyControl;
+pub use manoeuvres::{FixedWingMemory, FixedWingPilot};
+pub use procedures::{FixedWingProcedures, LandingProcedure};
 use surfaces::Surfaces;
 use turn::TurnControl;
 
@@ -366,6 +375,11 @@ pub struct FixedWingResponse {
     pub airspeed_time: Time,
     /// The time over which the aircraft learns its drag and its pitch, where they aren't as its properties say.
     pub learning_time: Time,
+    /// How much more climb is asked for at once, for each m/s that was asked for before and didn't come. Zero or more.
+    ///
+    /// With zero, the aircraft goes up and down with the air, and only makes up for the height that this costs. The
+    /// larger the number, the better it holds its climb rate in gusts, until the nose begins to swing.
+    pub climb_gain: f64,
 }
 
 /// The control of a fixed-wing aircraft with ailerons, an elevator, a rudder and one propeller. The [module](self) has
@@ -507,6 +521,37 @@ impl FixedWing {
         }
     }
 
+    /// What the attitude controller should do for a bank and a pitch in rad and a thrust in N. `elapsed` is the time until
+    /// the next call, in s.
+    fn with_this_attitude(
+        &self,
+        bank: f64,
+        pitch: f64,
+        thrust: f64,
+        now: &FlightState,
+        air: &Airflow,
+        elapsed: f64,
+    ) -> AttitudeThrust {
+        // The aircraft turns with the bank that it has, and not yet with the one that it should have.
+        let heading_rate = turn::heading_rate(self.present_bank(now, air), air);
+        // An aircraft has no heading of its own to want, so it gets the present one. The attitude is held until the
+        // next call, though, and the aircraft turns on. So it is the heading in the middle of that time: with the one
+        // at its start, the rudder would hold the turn back.
+        let heading = now.attitude.roll_pitch_heading().heading.value + heading_rate * elapsed / 2.0;
+        let attitude = Rot::from_roll_pitch_heading(RollPitchHeading {
+            roll: Angle::new::<angle::radian>(bank),
+            pitch: Angle::new::<angle::radian>(pitch),
+            heading: Angle::new::<angle::radian>(heading),
+        });
+        let turning =
+            Vec3::<Ltp, AngularRate>::north_east_down::<angular_velocity::radian_per_second>(0.0, 0.0, heading_rate);
+        AttitudeThrust {
+            attitude,
+            rate: attitude.inverse() * turning,
+            thrust: Force::new::<force::newton>(thrust),
+        }
+    }
+
     /// The bank that the aircraft has now, in rad, but no more than the largest in which the wing can carry it. Beyond
     /// that it sinks and hardly turns faster, so more bank needs no more elevator and rudder.
     fn present_bank(&self, now: &FlightState, air: &Airflow) -> f64 {
@@ -531,27 +576,11 @@ impl Vehicle for FixedWing {
         let bank = self.turn.bank(command, now, &air);
         // On a copy, since a vehicle that fails must stay as it was.
         let mut energy = self.energy;
-        let (pitch, thrust) = energy.pitch_and_thrust(command, now, &air, bank, elapsed)?;
+        let most_thrust = energy.full_thrust(air.density);
+        let (pitch, thrust) = energy.pitch_and_thrust(command, now, &air, bank, most_thrust, elapsed)?;
         self.energy = energy;
 
-        // The aircraft turns with the bank that it has, and not yet with the one that it should have.
-        let heading_rate = turn::heading_rate(self.present_bank(now, &air), &air);
-        // An aircraft has no heading of its own to want, so it gets the present one. The attitude is held until the
-        // next call, though, and the aircraft turns on. So it is the heading in the middle of that time: with the one
-        // at its start, the rudder would hold the turn back.
-        let heading = now.attitude.roll_pitch_heading().heading.value + heading_rate * elapsed / 2.0;
-        let attitude = Rot::from_roll_pitch_heading(RollPitchHeading {
-            roll: Angle::new::<angle::radian>(bank),
-            pitch: Angle::new::<angle::radian>(pitch),
-            heading: Angle::new::<angle::radian>(heading),
-        });
-        let turning =
-            Vec3::<Ltp, AngularRate>::north_east_down::<angular_velocity::radian_per_second>(0.0, 0.0, heading_rate);
-        Ok(AttitudeThrust {
-            attitude,
-            rate: attitude.inverse() * turning,
-            thrust: Force::new::<force::newton>(thrust),
-        })
+        Ok(self.with_this_attitude(bank, pitch, thrust, now, &air, elapsed))
     }
 
     fn allocate(
@@ -689,6 +718,7 @@ fn check_that_all_are_usable(
         height_time,
         airspeed_time,
         learning_time,
+        climb_gain,
     } = response;
     for (number, reason) in [
         (mass.value, "mass isn't a positive number"),
@@ -720,6 +750,9 @@ fn check_that_all_are_usable(
         if !number.is_finite() {
             return Err(ControlFault::Setting(reason));
         }
+    }
+    if !climb_gain.is_finite() || *climb_gain < 0.0 {
+        return Err(ControlFault::Setting("climb_gain isn't zero or more"));
     }
     Ok(())
 }
@@ -1240,6 +1273,26 @@ mod tests {
         assert!((pitch - expected).abs() < ROUNDING, "{pitch} instead of {expected}");
     }
 
+    /// The aircraft is asked to climb at 3 m/s, and doesn't climb at all. With a gain of 2, the next call asks for a path
+    /// that climbs at 3 + 2 * 3 = 9 m/s.
+    #[test]
+    fn it_answers_a_climb_that_did_not_come_at_once() {
+        let climbing = CourseSpeedHeight {
+            climb_rate: meters_per_second(3.0),
+            ..straight()
+        };
+        let mut vehicle = vehicle();
+        let mut pitch = || {
+            let wanted = vehicle.attitude_and_thrust(&climbing, &flying(25.0), seconds(0.02));
+            let angles = wanted.unwrap().attitude.roll_pitch_heading();
+            angles.pitch.get::<angle::degree>()
+        };
+        let path = |climb: f64| 3.09 + libm::asin(climb / 25.0).to_degrees();
+        assert!((pitch() - path(3.0)).abs() < ROUNDING);
+        // It has begun to learn, too: up to 0.023 degrees in a step, as below.
+        assert!((pitch() - path(9.0)).abs() < 0.03);
+    }
+
     /// For a minute, the aircraft is asked to climb and stays where it is, as in a strong downdraught.
     #[test]
     fn it_learns_only_so_much() {
@@ -1247,7 +1300,12 @@ mod tests {
             climb_rate: meters_per_second(3.0),
             ..straight()
         };
-        let mut vehicle = vehicle();
+        // What it has learned shows alone if it doesn't answer the last call at once.
+        let response = FixedWingResponse {
+            climb_gain: 0.0,
+            ..response()
+        };
+        let mut vehicle = FixedWing::new(&properties(), &response).unwrap();
         for _ in 0..3_000 {
             vehicle
                 .attitude_and_thrust(&climbing, &flying(25.0), seconds(0.02))
@@ -1509,7 +1567,7 @@ mod tests {
     #[test]
     fn a_setting_that_cannot_work_is_refused_by_name() {
         type Change = fn(&mut FixedWingProperties, &mut FixedWingResponse);
-        let cases: [(Change, &str); 16] = [
+        let cases: [(Change, &str); 18] = [
             (|aircraft, _| aircraft.mass = -aircraft.mass, "mass"),
             (
                 |aircraft, _| aircraft.stall_speed = meters_per_second(0.0),
@@ -1557,6 +1615,8 @@ mod tests {
                 |_, response| response.learning_time = seconds(f64::NAN),
                 "learning_time",
             ),
+            (|_, response| response.climb_gain = -1.0, "climb_gain"),
+            (|_, response| response.climb_gain = f64::NAN, "climb_gain"),
         ];
         for (change, name) in cases {
             let (mut properties, mut response) = (properties(), response());

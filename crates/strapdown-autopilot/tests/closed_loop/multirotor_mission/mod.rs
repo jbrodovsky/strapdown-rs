@@ -13,7 +13,9 @@ mod requests;
 mod standing;
 mod trip;
 
-pub(crate) use trip::{BOTH, Knowledge, Landing, Moment, RangeFinder, Trip, for_seeds, up, waypoint};
+pub(crate) use trip::{BOTH, Knowledge, Landing, Moment, RangeFinder, Trip, up, waypoint};
+
+pub(crate) use crate::flight::for_seeds;
 
 /// Every test flies these many seeds of the gusts and of the noise of the sensors.
 const SEEDS: u64 = 20;
