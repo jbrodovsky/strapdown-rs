@@ -1,0 +1,915 @@
+//! The tests of the alignment.
+
+use std::string::ToString;
+use std::vec::Vec;
+
+use nalgebra::Vector3;
+use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Velocity};
+use uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, velocity};
+
+use super::{Alignment, AlignmentConfig, Missing, StatedHeading};
+use crate::{
+    AccelBiasWalk, AccelNoise, AngularRate, BaroBiasWalk, BaroSample, BiasSigmas, Body, Covariance, FixVelocity,
+    Geodetic, GnssFix, GyroBiasWalk, GyroNoise, ImuIncrement, InsConfig, InsNoise, LatitudeLongitude,
+    LinearAcceleration, MagBiasWalk, MagSample, MagneticField, Micros, NavError, Ned, Position, RollPitchHeading, Rot,
+    SensorEvent, SensorSample, StartState, Vec3, earth_rate, gravity, standard_atmosphere,
+};
+
+fn degrees(number: f64) -> Angle {
+    Angle::new::<angle::degree>(number)
+}
+
+fn meters(number: f64) -> Length {
+    Length::new::<length::meter>(number)
+}
+
+fn microteslas(number: f64) -> MagneticFluxDensity {
+    MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(number)
+}
+
+fn place() -> Geodetic {
+    let below = LatitudeLongitude {
+        latitude: degrees(45.0),
+        longitude: degrees(10.0),
+    };
+    Geodetic::new(below, meters(100.0)).unwrap()
+}
+
+fn field(north: f64, east: f64, down: f64) -> Vec3<Ned, MagneticField> {
+    Vec3::north_east_down::<magnetic_flux_density::microtesla>(north, east, down)
+}
+
+/// The Earth's field at [`place`], about.
+fn earth_field() -> Vec3<Ned, MagneticField> {
+    field(21.0, 1.5, 43.0)
+}
+
+fn ins() -> InsConfig {
+    InsConfig {
+        magnetic_field: Some(earth_field()),
+        gnss_lever_arm: Vec3::forward_right_down::<length::meter>(0.3, 0.1, -0.2),
+        ..InsConfig::new(InsNoise {
+            accel: AccelNoise::from_si(1e-2),
+            gyro: GyroNoise::from_si(1e-3),
+            accel_bias: AccelBiasWalk::from_si(1e-4),
+            gyro_bias: GyroBiasWalk::from_si(1e-5),
+            baro_bias: BaroBiasWalk::from_si(0.1),
+            mag_bias: MagBiasWalk::from_si(0.0),
+        })
+    }
+}
+
+fn config() -> AlignmentConfig {
+    let biases = BiasSigmas {
+        accel: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
+        gyro: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
+        baro: meters(100.0),
+        mag: microteslas(1.0),
+    };
+    AlignmentConfig::new(&ins().noise, biases)
+}
+
+fn event(measured_at: Micros, sample: SensorSample) -> SensorEvent {
+    SensorEvent {
+        measured_at,
+        available_at: measured_at,
+        sample,
+    }
+}
+
+/// The velocity of a fix, in m/s along north, east and down.
+fn moving_at(north: f64, east: f64, down: f64) -> FixVelocity {
+    FixVelocity::Full {
+        velocity: place().ned_to_ecef() * Vec3::north_east_down::<velocity::meter_per_second>(north, east, down),
+        covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([0.1, 0.1, 0.2]),
+    }
+}
+
+/// Says of a sample whether its sensor works.
+type Works = fn(&SensorSample) -> bool;
+
+/// A vehicle at [`place`] whose sensors have no noise.
+#[derive(Clone, Copy)]
+struct Vehicle {
+    attitude: RollPitchHeading,
+    gyro_bias: Vec3<Body, AngularRate>,
+    /// How much too high the barometer is.
+    baro_bias: Length,
+    /// The field that is there, which the alignment may not know of.
+    field: Vec3<Ned, MagneticField>,
+    /// What moves it.
+    push: Vec3<Body, LinearAcceleration>,
+    /// How far its fixes are from [`place`].
+    offset: Vec3<Ned, Position>,
+    fix_velocity: FixVelocity,
+    /// Which sensors work.
+    works: Works,
+    time: Micros,
+}
+
+impl Vehicle {
+    fn with_attitude(roll: f64, pitch: f64, heading: f64) -> Self {
+        Self {
+            attitude: RollPitchHeading {
+                roll: degrees(roll),
+                pitch: degrees(pitch),
+                heading: degrees(heading),
+            },
+            gyro_bias: Vec3::forward_right_down::<angular_velocity::radian_per_second>(1e-3, -2e-3, 5e-4),
+            baro_bias: meters(30.0),
+            field: earth_field(),
+            push: Vec3::zeros(),
+            offset: Vec3::zeros(),
+            fix_velocity: moving_at(0.0, 0.0, 0.0),
+            works: |_| true,
+            time: Micros(0),
+        }
+    }
+
+    fn leaning() -> Self {
+        Self::with_attitude(8.5, -3.0, 130.0)
+    }
+
+    fn to_ned(self) -> Rot<Body, Ned> {
+        Rot::from_roll_pitch_heading(self.attitude)
+    }
+
+    /// What the IMU measures over the 10 ms until now.
+    fn increment(&self) -> ImuIncrement {
+        let to_body = (place().ned_to_ecef() * self.to_ned()).inverse();
+        let interval = Micros(10_000);
+        let force = self.push - to_body * gravity(&place().to_ecef());
+        ImuIncrement {
+            angle: (to_body * earth_rate() + self.gyro_bias) * interval.as_time(),
+            velocity: force * interval.as_time(),
+            interval,
+        }
+    }
+
+    fn fix(&self) -> GnssFix {
+        let attitude = place().ned_to_ecef() * self.to_ned();
+        GnssFix {
+            position: place().to_ecef() + place().ned_to_ecef() * self.offset + attitude * ins().gnss_lever_arm,
+            position_covariance: Covariance::from_standard_deviations::<length::meter>([1.5, 1.0, 3.0]),
+            velocity: self.fix_velocity,
+        }
+    }
+
+    fn baro(&self) -> BaroSample {
+        BaroSample {
+            pressure: standard_atmosphere(place().height() + self.baro_bias).unwrap().pressure,
+            sigma: Pressure::new::<pressure::pascal>(2.0),
+        }
+    }
+
+    fn mag(&self) -> MagSample {
+        MagSample {
+            field: self.to_ned().inverse() * self.field,
+            sigma: microteslas(0.5),
+        }
+    }
+
+    /// Lets the 10 ms until the next IMU sample pass.
+    const fn go_on(&mut self) {
+        self.time = Micros(self.time.0.saturating_add(10_000));
+    }
+
+    /// Lets `alignment` measure for `seconds`: the IMU at 100 Hz, and the others once a second.
+    fn measure(&mut self, alignment: &mut Alignment, seconds: u32) {
+        for sample in 1..=seconds.checked_mul(100).unwrap() {
+            self.go_on();
+            let handle = |sample| alignment.handle(&event(self.time, sample)).unwrap();
+            [
+                Some(SensorSample::Imu(self.increment())),
+                sample.is_multiple_of(100).then(|| SensorSample::Gnss(self.fix())),
+                sample.is_multiple_of(100).then(|| SensorSample::Baro(self.baro())),
+                sample.is_multiple_of(100).then(|| SensorSample::Mag(self.mag())),
+            ]
+            .into_iter()
+            .flatten()
+            .filter(self.works)
+            .for_each(handle);
+        }
+    }
+}
+
+fn alignment() -> Alignment {
+    Alignment::new(ins(), config()).unwrap()
+}
+
+fn aligned(mut vehicle: Vehicle, config: AlignmentConfig) -> Result<StartState, Vec<Missing>> {
+    let mut alignment = Alignment::new(ins(), config).unwrap();
+    vehicle.measure(&mut alignment, 20);
+    alignment
+        .start(vehicle.time)
+        .map_err(|missing| missing.reasons().collect())
+}
+
+/// What is missing now.
+fn reasons(alignment: &Alignment, vehicle: &Vehicle) -> Vec<Missing> {
+    let start = alignment.start(vehicle.time);
+    start.map_or_else(|missing| missing.reasons().collect(), |_| Vec::new())
+}
+
+/// How far the attitude is off, in radians.
+fn turned(start: &StartState, vehicle: &Vehicle) -> f64 {
+    let truth = place().ned_to_ecef() * vehicle.to_ned();
+    (truth.inverse() * start.attitude).raw().angle()
+}
+
+#[test]
+fn it_finds_the_state_of_a_vehicle_at_rest() {
+    for [roll, pitch, heading] in [
+        [0.0, 0.0, 0.0],
+        [8.5, 0.0, -110.0],
+        [0.0, 15.0, 60.0],
+        [-20.0, -30.0, 179.0],
+        // On its tail, and on its back.
+        [10.0, 89.0, 30.0],
+        [180.0, 0.0, 90.0],
+    ] {
+        let vehicle = Vehicle::with_attitude(roll, pitch, heading);
+        let start = aligned(vehicle, config()).unwrap();
+        let pose = [roll, pitch, heading];
+        assert_eq!(start.time, Micros(20_000_000));
+        // Gravity isn't quite square to the ellipsoid.
+        assert!(turned(&start, &vehicle) < 1e-5, "{pose:?}: {start:?}");
+        let off = (start.position - place().to_ecef()).norm();
+        assert!(off < meters(1e-5), "{pose:?}: {off:?}");
+        assert_eq!(start.velocity, Vec3::zeros());
+        let gyro = (start.biases.gyro - vehicle.gyro_bias).norm().value;
+        assert!(gyro < 1e-9, "{pose:?}: {gyro} rad/s");
+        let baro = (start.biases.baro - vehicle.baro_bias).abs();
+        assert!(baro < meters(1e-3), "{pose:?}: {baro:?}");
+        assert_eq!(start.biases.accel, Vec3::zeros());
+        assert_eq!(start.biases.mag, Vec3::zeros());
+    }
+}
+
+fn assert_near(found: f64, expected: f64) {
+    assert!((found / expected - 1.0).abs() < 2e-3, "{found:e} is not {expected:e}");
+}
+
+/// Worked out by hand. The newest 10 s are averaged, in which each of the slow sensors measured 11 times.
+#[test]
+fn every_deviation_is_the_one_of_the_table() {
+    let start = aligned(Vehicle::with_attitude(0.0, 0.0, 0.0), config()).unwrap();
+    let sigmas = start.sigmas;
+    // 1e-2 / sqrt(10) = 3.16e-3 of noise, and 1e-4 * sqrt(10 / 3) = 1.8e-4 of the walk, over 9.806 m/s^2.
+    assert_near(sigmas.tilt.value, 0.030_17 / 9.806);
+    // sqrt(1^2 + 5^2 + 0.5^2 / 11 + (3.08e-3 * 43)^2) uT over 21.05.
+    assert_near(sigmas.heading.value, 5.103 / 21.053);
+    assert_near(sigmas.position.value, 3.0);
+    assert_near(sigmas.velocity.value, 0.1);
+    // The noise and the walk.
+    assert_near(sigmas.gyro_bias.value, (1e-6_f64 / 10.0 + 1e-10 * 10.0 / 3.0).sqrt());
+    // 2 Pa are 0.168 m, and the walk is 0.1 * sqrt(10 / 3).
+    assert_near(
+        sigmas.baro_bias.value,
+        (9.0 + 0.168_f64.powi(2) / 11.0 + 0.01 * 10.0 / 3.0).sqrt(),
+    );
+    assert_near(sigmas.accel_bias.value, 0.03);
+    assert_near(sigmas.mag_bias.value, 1e-6);
+}
+
+/// The settings for an accelerometer with this bias in m/s^2, and a magnetometer with that one in microteslas.
+fn with_biases(accel: f64, mag: f64) -> AlignmentConfig {
+    let biases = BiasSigmas {
+        accel: Acceleration::new::<acceleration::meter_per_second_squared>(accel),
+        mag: microteslas(mag),
+        ..config().biases
+    };
+    AlignmentConfig::new(&ins().noise, biases)
+}
+
+/// With this bias of the accelerometer the tilt may be off by 0.051 radians, which move 2.19 uT of the field along
+/// down into the one along the ground, and 1.07 uT the other way round.
+#[test]
+fn a_tilt_that_is_off_makes_the_field_uncertain_too() {
+    let config = with_biases(0.5, 1.0);
+    let nearby = |down| {
+        let vehicle = Vehicle {
+            field: earth_field() + field(0.0, 0.0, down),
+            ..Vehicle::with_attitude(0.0, 0.0, 0.0)
+        };
+        aligned(vehicle, config)
+    };
+    let heading = nearby(0.0).unwrap().sigmas.heading;
+    assert_near(heading.value, (1.0_f64 + 25.0 + 0.023 + 2.194 * 2.194).sqrt() / 21.053);
+    // The square root of 9.21 times 1.012 and 1.074, squared and added.
+    assert!(nearby(4.4).is_ok());
+    assert!(nearby(4.6).is_err());
+}
+
+/// A heading that is off by 0.24 radians turns 1.25e-5 rad/s of the Earth's rate, more than the noise of this one.
+#[test]
+fn a_good_gyroscope_is_only_as_good_as_the_heading() {
+    let mut ins = ins();
+    ins.noise.gyro = GyroNoise::from_si(1e-6);
+    ins.noise.gyro_bias = GyroBiasWalk::from_si(1e-8);
+    let mut alignment = Alignment::new(ins, config()).unwrap();
+    let mut vehicle = Vehicle::with_attitude(0.0, 0.0, 0.0);
+    vehicle.measure(&mut alignment, 20);
+    let sigma = alignment.start(vehicle.time).unwrap().sigmas.gyro_bias;
+    assert_near(sigma.value, 5.103 / 21.053 * 5.156e-5);
+}
+
+/// The mean over 10 s is as old as their middle, and a bias has gone on since. Its walk over 10 s, times the root of
+/// a third, is more than all else here.
+#[test]
+fn a_bias_that_walks_fast_is_less_certain() {
+    let mut ins = ins();
+    ins.noise.accel_bias = AccelBiasWalk::from_si(0.05);
+    ins.noise.gyro_bias = GyroBiasWalk::from_si(0.01);
+    let mut alignment = Alignment::new(ins, config()).unwrap();
+    let mut vehicle = Vehicle::with_attitude(0.0, 0.0, 0.0);
+    vehicle.measure(&mut alignment, 20);
+    let sigmas = alignment.start(vehicle.time).unwrap().sigmas;
+    let walked = (10.01_f64 / 3.0).sqrt();
+    assert_near(sigmas.gyro_bias.value, 0.01 * walked);
+    assert_near(sigmas.tilt.value, (0.05 * walked).hypot(0.030_17) / 9.806);
+}
+
+#[test]
+fn it_says_all_that_is_missing_at_every_stage() {
+    let (mut alignment, mut vehicle) = (alignment(), Vehicle::leaning());
+    assert_eq!(reasons(&alignment, &vehicle), [Missing::ImuData]);
+    vehicle.measure(&mut alignment, 1);
+    // The vehicle isn't said to stand yet, so nothing else counts.
+    assert_eq!(reasons(&alignment, &vehicle), [Missing::ImuData]);
+    vehicle.works = |sample| matches!(sample, SensorSample::Imu(_));
+    vehicle.measure(&mut alignment, 2);
+    let since = Micros(1_990_000);
+    let nothing = [
+        Missing::Time { since },
+        Missing::Fix,
+        Missing::MagSample,
+        Missing::BaroSample,
+    ];
+    assert_eq!(reasons(&alignment, &vehicle), nothing);
+    vehicle.works = |_| true;
+    vehicle.measure(&mut alignment, 8);
+    assert_eq!(reasons(&alignment, &vehicle), [Missing::Time { since }]);
+    vehicle.measure(&mut alignment, 1);
+    assert!(alignment.start(vehicle.time).is_ok());
+}
+
+#[test]
+fn a_vehicle_that_is_pushed_starts_over_and_says_so() {
+    let (mut alignment, mut vehicle) = (alignment(), Vehicle::leaning());
+    vehicle.measure(&mut alignment, 20);
+    assert!(alignment.start(vehicle.time).is_ok());
+    vehicle.push = Vec3::forward_right_down::<acceleration::meter_per_second_squared>(0.5, 0.0, 0.0);
+    vehicle.measure(&mut alignment, 1);
+    vehicle.push = Vec3::zeros();
+    let [Missing::Moving(movement)] = reasons(&alignment, &vehicle)[..] else {
+        panic!("{:?}", alignment.start(vehicle.time));
+    };
+    assert!(movement.accel_spread > config().limits.accel_spread);
+    vehicle.measure(&mut alignment, 5);
+    let since = Micros(22_990_000);
+    assert_eq!(reasons(&alignment, &vehicle), [Missing::Time { since }]);
+    vehicle.measure(&mut alignment, 7);
+    assert_eq!(reasons(&alignment, &vehicle), []);
+}
+
+/// Smooth, straight flight, which no IMU can tell from standing.
+#[test]
+fn a_fix_that_moves_starts_it_over() {
+    let north = |speed| Velocity::new::<velocity::meter_per_second>(speed);
+    let ground = |speed| FixVelocity::Ground {
+        north: north(speed),
+        east: north(0.0),
+        covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([0.1, 0.1]),
+    };
+    let rising = |speed: f64| moving_at(0.0, 0.0, -speed);
+    let missing_after = |before, fix_velocity, seconds| {
+        let (mut alignment, mut vehicle) = (alignment(), Vehicle::leaning());
+        vehicle.measure(&mut alignment, before);
+        vehicle.fix_velocity = fix_velocity;
+        vehicle.measure(&mut alignment, seconds);
+        reasons(&alignment, &vehicle)
+    };
+    let moves = |missing: Vec<Missing>| matches!(missing[..], [Missing::MovingByGnss(_)]);
+    // Of one fix, 5.5 deviations are beyond doubt. Down, the receiver is less certain.
+    assert!(moves(missing_after(20, ground(0.6), 1)));
+    assert!(moves(missing_after(20, rising(1.2), 1)));
+    // Of ten, a third of that is enough.
+    assert!(moves(missing_after(0, ground(0.18), 12)));
+    assert!(moves(missing_after(0, rising(0.36), 12)));
+    assert_eq!(missing_after(0, ground(0.17), 30), []);
+    assert_eq!(missing_after(0, rising(0.34), 30), []);
+}
+
+#[test]
+fn a_receiver_that_gives_no_velocity_is_enough() {
+    let vehicle = Vehicle {
+        fix_velocity: FixVelocity::None,
+        ..Vehicle::leaning()
+    };
+    assert!(aligned(vehicle, config()).is_ok());
+}
+
+/// Lets `vehicle` measure until something is missing, for at most a minute, and changes it by `change` each second.
+/// Returns what is missing, and when.
+fn first_missing(
+    alignment: &mut Alignment,
+    vehicle: &mut Vehicle,
+    change: impl Fn(&mut Vehicle),
+) -> (Vec<Missing>, Micros) {
+    for _ in 0..60 {
+        change(vehicle);
+        vehicle.measure(alignment, 1);
+        let missing = reasons(alignment, vehicle);
+        if !missing.is_empty() {
+            return (missing, vehicle.time);
+        }
+    }
+    (Vec::new(), vehicle.time)
+}
+
+/// The IMU finds none of these, since each step is within its noise. The clock has run for 11 days, which mustn't
+/// matter to the walks of the biases.
+#[test]
+fn a_vehicle_that_moves_slowly_starts_over_and_says_so() {
+    let creeps = |fix_velocity, change: fn(&mut Vehicle)| {
+        let vehicle = Vehicle {
+            fix_velocity,
+            time: Micros(1_000_000_000_000),
+            ..Vehicle::leaning()
+        };
+        let (mut alignment, mut vehicle) = (alignment(), vehicle);
+        vehicle.measure(&mut alignment, 20);
+        assert_eq!(reasons(&alignment, &vehicle), []);
+        let began = vehicle.time;
+        let (missing, at) = first_missing(&mut alignment, &mut vehicle, change);
+        (missing, at.since(began).unwrap())
+    };
+    // 0.1 degrees per second. Means over 5 s differ by 0.2 degrees at most by chance.
+    let (missing, after) = creeps(FixVelocity::None, |vehicle| vehicle.attitude.roll += degrees(0.1));
+    assert!(
+        matches!(missing[..], [Missing::Tilted(angle)] if angle > degrees(0.2) && angle < degrees(0.35)),
+        "{missing:?}"
+    );
+    assert!(after <= Micros(6_000_000), "{after:?}");
+    // One fix may be off by 1.5 m along north, and the differences of two by 12 at most by chance.
+    let north = |vehicle: &mut Vehicle| {
+        vehicle.offset = vehicle.offset + Vec3::north_east_down::<length::meter>(1.0, 0.0, 0.0);
+    };
+    let (missing, after) = creeps(FixVelocity::None, north);
+    assert!(
+        matches!(missing[..], [Missing::Displaced(distance)] if distance > meters(11.7) && distance < meters(13.0)),
+        "{missing:?}"
+    );
+    assert!(after <= Micros(16_000_000), "{after:?}");
+    // The means of five samples of 0.5 uT differ by 0.32 uT along each axis, and by 1.75 at most by chance.
+    let nearby = |vehicle: &mut Vehicle| vehicle.field = earth_field() + field(0.0, 4.0, 0.0);
+    let (missing, after) = creeps(moving_at(0.0, 0.0, 0.0), nearby);
+    assert!(
+        matches!(missing[..], [Missing::FieldChanged(change)] if change > microteslas(1.75)),
+        "{missing:?}"
+    );
+    assert!(after <= Micros(4_000_000), "{after:?}");
+}
+
+/// Whoever has sensors that warm up states a larger walk, so that they don't start it over.
+#[test]
+fn the_walk_of_a_bias_explains_a_change() {
+    let changes = |ins| {
+        let mut alignment = Alignment::new(ins, config()).unwrap();
+        let mut vehicle = Vehicle::leaning();
+        vehicle.measure(&mut alignment, 20);
+        // As much as 0.5 degrees of tilt, and 2 uT.
+        vehicle.push = Vec3::forward_right_down::<acceleration::meter_per_second_squared>(0.0, 0.085, 0.0);
+        vehicle.field = earth_field() + field(0.0, 2.0, 0.0);
+        first_missing(&mut alignment, &mut vehicle, |_| {}).0
+    };
+    let mut warms_up = ins();
+    assert!(matches!(changes(warms_up)[..], [Missing::Tilted(_)]));
+    warms_up.noise.accel_bias = AccelBiasWalk::from_si(0.01);
+    assert!(matches!(changes(warms_up)[..], [Missing::FieldChanged(_)]));
+    warms_up.noise.mag_bias = MagBiasWalk::from_si(1e-7);
+    assert_eq!(changes(warms_up), []);
+}
+
+/// A receiver may take minutes to its first fix. What it says then is compared with that.
+#[test]
+fn a_sensor_that_begins_late_shows_a_movement_too() {
+    let drifts = |vehicle: &mut Vehicle| {
+        vehicle.offset = vehicle.offset + Vec3::north_east_down::<length::meter>(0.5, 0.0, 0.0);
+    };
+    let turns = |vehicle: &mut Vehicle| vehicle.attitude.heading += degrees(0.2);
+    for (creeps, displaced) in [(drifts as fn(&mut Vehicle), true), (turns, false)] {
+        let vehicle = Vehicle {
+            fix_velocity: FixVelocity::None,
+            works: |sample| matches!(sample, SensorSample::Imu(_)),
+            ..Vehicle::leaning()
+        };
+        let (mut alignment, mut vehicle) = (alignment(), vehicle);
+        vehicle.measure(&mut alignment, 60);
+        vehicle.works = |_| true;
+        vehicle.measure(&mut alignment, 12);
+        let (missing, _) = first_missing(&mut alignment, &mut vehicle, creeps);
+        let named = match missing[..] {
+            [Missing::Displaced(_)] => displaced,
+            [Missing::FieldChanged(_)] => !displaced,
+            _ => false,
+        };
+        assert!(named, "{missing:?}");
+    }
+}
+
+/// Nothing is said to have moved, so the alignment goes on. But what is long past doesn't count.
+#[test]
+fn the_newest_ten_seconds_count() {
+    let (mut alignment, mut vehicle) = (alignment(), Vehicle::leaning());
+    vehicle.measure(&mut alignment, 60);
+    vehicle.baro_bias = meters(-10.0);
+    vehicle.measure(&mut alignment, 11);
+    let bias = alignment.start(vehicle.time).unwrap().biases.baro;
+    assert!((bias - vehicle.baro_bias).abs() < meters(1e-3), "{bias:?}");
+}
+
+#[test]
+fn a_fix_that_is_far_off_holds_it_back_for_ten_seconds() {
+    let (mut alignment, mut vehicle) = (alignment(), Vehicle::leaning());
+    for (before, long_enough) in [(5, false), (15, true)] {
+        vehicle.measure(&mut alignment, before);
+        vehicle.offset = Vec3::north_east_down::<length::meter>(0.0, -1_000.0, 0.0);
+        vehicle.measure(&mut alignment, 1);
+        vehicle.offset = Vec3::zeros();
+        if long_enough {
+            assert!(matches!(reasons(&alignment, &vehicle)[..], [Missing::FixesDisagree(_)]));
+        }
+        vehicle.measure(&mut alignment, 9);
+        let missing = reasons(&alignment, &vehicle);
+        assert!(
+            matches!(missing[..], [Missing::FixesDisagree(off)] if (off - meters(1_000.0)).abs() < meters(1.0)),
+            "{missing:?}"
+        );
+        vehicle.measure(&mut alignment, 2);
+        let start = alignment.start(vehicle.time).unwrap();
+        let off = (start.position - place().to_ecef()).norm();
+        assert!(off < meters(1e-5), "{off:?}");
+    }
+}
+
+/// Smooth, straight flight again, but the receiver gives no velocity.
+#[test]
+fn fixes_that_are_far_apart_are_no_start() {
+    let vehicle = Vehicle {
+        fix_velocity: FixVelocity::None,
+        ..Vehicle::leaning()
+    };
+    let (mut alignment, mut vehicle) = (alignment(), vehicle);
+    for _ in 0..60 {
+        vehicle.offset = vehicle.offset + Vec3::north_east_down::<length::meter>(20.0, 0.0, 0.0);
+        vehicle.measure(&mut alignment, 1);
+        assert!(!reasons(&alignment, &vehicle).is_empty(), "{:?}", vehicle.time);
+    }
+    assert!(matches!(reasons(&alignment, &vehicle)[..], [Missing::FixesDisagree(_)]));
+}
+
+#[test]
+fn a_sensor_that_stops_is_named() {
+    let after_it_stopped = |works, seconds| {
+        let (mut alignment, mut vehicle) = (alignment(), Vehicle::leaning());
+        vehicle.measure(&mut alignment, 20);
+        vehicle.works = works;
+        vehicle.measure(&mut alignment, seconds);
+        reasons(&alignment, &vehicle)
+    };
+    let without: [(Works, Missing); 3] = [
+        (|sample| !matches!(sample, SensorSample::Gnss(_)), Missing::Fix),
+        (|sample| !matches!(sample, SensorSample::Baro(_)), Missing::BaroSample),
+        (|sample| !matches!(sample, SensorSample::Mag(_)), Missing::MagSample),
+    ];
+    for (works, missing) in without {
+        assert_eq!(after_it_stopped(works, 9), []);
+        assert_eq!(after_it_stopped(works, 12), [missing]);
+    }
+    let since = Micros(20_000_000);
+    let without_imu = |sample: &SensorSample| !matches!(sample, SensorSample::Imu(_));
+    assert_eq!(after_it_stopped(without_imu, 1), [Missing::ImuSilent { since }]);
+}
+
+#[test]
+fn a_vehicle_without_a_barometer_aligns_if_nobody_needs_one() {
+    let start = |needs_barometer| {
+        let config = AlignmentConfig {
+            needs_barometer,
+            ..config()
+        };
+        let vehicle = Vehicle {
+            works: |sample| !matches!(sample, SensorSample::Baro(_)),
+            ..Vehicle::leaning()
+        };
+        aligned(vehicle, config)
+    };
+    assert_eq!(start(true), Err([Missing::BaroSample].to_vec()));
+    let start = start(false).unwrap();
+    assert_eq!(start.biases.baro, meters(0.0));
+    assert_eq!(start.sigmas.baro_bias, meters(100.0));
+}
+
+#[test]
+fn there_is_no_heading_without_a_magnetometer_unless_it_is_stated() {
+    let without_field = InsConfig {
+        magnetic_field: None,
+        ..ins()
+    };
+    let stated = StatedHeading {
+        heading: degrees(131.0),
+        sigma: degrees(4.0),
+    };
+    for (heading, expected) in [
+        (None, Err([Missing::MagneticModel].to_vec())),
+        (Some(stated), Ok(stated.sigma)),
+    ] {
+        let config = AlignmentConfig { heading, ..config() };
+        let mut vehicle = Vehicle::leaning();
+        let mut alignment = Alignment::new(without_field, config).unwrap();
+        vehicle.measure(&mut alignment, 600);
+        let start = alignment
+            .start(vehicle.time)
+            .map_err(|missing| missing.reasons().collect());
+        assert_eq!(start.clone().map(|start| start.sigmas.heading), expected);
+        if let Ok(start) = start {
+            assert!((turned(&start, &vehicle) - 1.0_f64.to_radians()).abs() < 1e-5);
+        }
+    }
+}
+
+#[test]
+fn a_stated_heading_beats_the_magnetometer() {
+    let stated = StatedHeading {
+        heading: degrees(10.0),
+        sigma: degrees(4.0),
+    };
+    let config = AlignmentConfig {
+        heading: Some(stated),
+        ..config()
+    };
+    let mut vehicle = Vehicle::leaning();
+    let mut alignment = Alignment::new(ins(), config).unwrap();
+    vehicle.measure(&mut alignment, 20);
+    // Nobody asks it now, so it doesn't matter what comes near.
+    vehicle.field = field(-60.0, 0.0, 0.0);
+    let missing = first_missing(&mut alignment, &mut vehicle, |_| {}).0;
+    assert_eq!(missing, []);
+    let start = alignment.start(vehicle.time).unwrap();
+    let heading = (place().ned_to_ecef().inverse() * start.attitude)
+        .roll_pitch_heading()
+        .heading;
+    assert!((heading - stated.heading).abs() < degrees(1e-4), "{heading:?}");
+}
+
+/// What is missing, or the deviation of the heading, where `north` microteslas are along the ground.
+fn heading_with(north: f64, config: AlignmentConfig) -> Result<Angle, Vec<Missing>> {
+    let ins = InsConfig {
+        magnetic_field: Some(field(north, 0.0, 58.0)),
+        ..ins()
+    };
+    let mut vehicle = Vehicle {
+        field: field(north, 0.0, 58.0),
+        ..Vehicle::leaning()
+    };
+    let mut alignment = Alignment::new(ins, config).unwrap();
+    vehicle.measure(&mut alignment, 15);
+    let start = alignment.start(vehicle.time);
+    start
+        .map(|start| start.sigmas.heading)
+        .map_err(|missing| missing.reasons().collect())
+}
+
+#[test]
+fn there_is_no_heading_near_a_magnetic_pole() {
+    // 5.1 uT over 9.6 and over 9.8 are 30.4 and 29.8 degrees, and 5 uT over 9.6 are 29.8.
+    for north in [0.0, 1.0, 9.4] {
+        let missing = heading_with(north, config()).unwrap_err();
+        assert!(
+            matches!(missing[..], [Missing::FieldTooWeak { .. }]),
+            "{north}: {missing:?}"
+        );
+    }
+    assert!(heading_with(9.8, config()).unwrap() < degrees(30.0));
+    // The tilt alone may be off by 0.051 radians here, which turn 3 uT of the field along down.
+    let missing = heading_with(10.5, with_biases(0.5, 1.0)).unwrap_err();
+    assert!(matches!(missing[..], [Missing::FieldTooWeak { .. }]), "{missing:?}");
+}
+
+#[test]
+fn a_magnetometer_that_may_be_far_off_shows_no_heading_and_that_is_the_reason() {
+    // sqrt(5^2 + 10^2) uT over 21 are 30.5 degrees.
+    let missing = heading_with(21.0, with_biases(0.03, 10.0)).unwrap_err();
+    let [Missing::MagBiasTooLarge { sigma }] = missing[..] else {
+        panic!("{missing:?}");
+    };
+    assert!((sigma - degrees(30.5)).abs() < degrees(0.05), "{sigma:?}");
+    assert!(heading_with(21.0, with_biases(0.03, 9.7)).is_ok());
+    // Here the field is weak too, but with a better magnetometer there would be a heading.
+    let missing = heading_with(9.8, with_biases(0.03, 3.0)).unwrap_err();
+    assert!(matches!(missing[..], [Missing::MagBiasTooLarge { .. }]), "{missing:?}");
+}
+
+#[test]
+fn a_field_that_is_too_strong_or_too_weak_gives_no_heading() {
+    let nearby = |north, east, down| {
+        let vehicle = Vehicle {
+            field: earth_field() + field(north, east, down),
+            ..Vehicle::leaning()
+        };
+        aligned(vehicle, config()).map_err(|missing| match missing[..] {
+            [Missing::Disturbed { horizontal, vertical }] => [horizontal, vertical]
+                .map(|strength| (strength.get::<magnetic_flux_density::microtesla>() * 10.0).round() / 10.0),
+            _ => panic!("{missing:?}"),
+        })
+    };
+    // The limit is three deviations of 1 uT. The 5 uT that aren't modeled don't widen it.
+    assert_eq!(nearby(0.0, 0.0, 3.2).unwrap_err(), [0.0, 3.2]);
+    assert_eq!(nearby(0.0, 0.0, -3.2).unwrap_err(), [0.0, -3.2]);
+    assert_eq!(nearby(3.2, 0.0, 0.0).unwrap_err(), [3.2, 0.0]);
+    assert_eq!(nearby(-3.2, 0.0, 0.0).unwrap_err(), [-3.2, 0.0]);
+    assert_eq!(nearby(2.5, 0.0, 2.5).unwrap_err(), [2.5, 2.5]);
+    assert!(nearby(0.0, 0.0, 2.9).is_ok());
+    // Across the Earth's field, 10 uT turn it by 25 degrees, and make it stronger by 2.9.
+    assert!(nearby(0.0, 10.0, 0.0).is_ok());
+    assert_eq!(nearby(0.0, 16.0, 0.0).unwrap_err(), [6.3, 0.0]);
+}
+
+/// The field that is left shows no direction, though its strength is within the limit of a bad magnetometer.
+#[test]
+fn a_field_that_is_cancelled_gives_no_heading() {
+    let ins = InsConfig {
+        magnetic_field: Some(field(14.0, 0.0, 50.0)),
+        ..ins()
+    };
+    let mut config = config();
+    config.biases.mag = microteslas(5.0);
+    let missing = |north| {
+        let mut vehicle = Vehicle {
+            field: field(north, 0.0, 50.0),
+            ..Vehicle::leaning()
+        };
+        let mut alignment = Alignment::new(ins, config).unwrap();
+        vehicle.measure(&mut alignment, 15);
+        alignment
+            .start(vehicle.time)
+            .map(|_| ())
+            .map_err(|missing| missing.reasons().collect::<Vec<_>>())
+    };
+    assert_eq!(missing(2.1), Ok(()));
+    assert!(matches!(missing(1.9).unwrap_err()[..], [Missing::Disturbed { .. }]));
+}
+
+#[test]
+fn a_measurement_from_before_it_stood_is_left_out() {
+    let (mut alignment, mut vehicle) = (alignment(), Vehicle::leaning());
+    vehicle.measure(&mut alignment, 2);
+    let late = Vehicle {
+        baro_bias: meters(500.0),
+        ..vehicle
+    };
+    let sample = SensorSample::Baro(late.baro());
+    alignment.handle(&event(Micros(1_900_000), sample)).unwrap();
+    // The first start, for which everything still counts.
+    vehicle.measure(&mut alignment, 10);
+    let bias = alignment.start(vehicle.time).unwrap().biases.baro;
+    assert!((bias - vehicle.baro_bias).abs() < meters(1e-3), "{bias:?}");
+}
+
+#[test]
+fn a_gap_in_the_imu_data_starts_it_over() {
+    let (mut alignment, mut vehicle) = (alignment(), Vehicle::leaning());
+    vehicle.measure(&mut alignment, 20);
+    let until = Micros(25_000_000);
+    alignment
+        .handle(&event(vehicle.time, SensorSample::ImuGap { until }))
+        .unwrap();
+    assert_eq!(reasons(&alignment, &vehicle), [Missing::ImuData]);
+    vehicle.time = until;
+    vehicle.measure(&mut alignment, 13);
+    assert_eq!(alignment.start(vehicle.time).unwrap().time, Micros(38_000_000));
+}
+
+/// The same as a gap, but nobody said that there is one. This also has times that go backwards.
+#[test]
+fn imu_data_that_do_not_follow_on_start_it_over_and_it_comes_back() {
+    for jump in [25_000_000, 3_000_000] {
+        let (mut alignment, mut vehicle) = (alignment(), Vehicle::leaning());
+        vehicle.measure(&mut alignment, 20);
+        let refused = event(Micros(jump), SensorSample::Imu(vehicle.increment()));
+        let error = NavError::TimeMismatch {
+            expected: Micros(20_010_000),
+            found: Micros(jump),
+        };
+        assert_eq!(alignment.handle(&refused), Err(error));
+        vehicle.time = Micros(jump);
+        assert_eq!(reasons(&alignment, &vehicle), [Missing::ImuData]);
+        vehicle.measure(&mut alignment, 13);
+        assert_eq!(alignment.start(vehicle.time).unwrap().time, Micros(jump + 13_000_000));
+    }
+}
+
+#[test]
+fn a_number_that_cannot_be_used_is_refused_and_does_no_harm() {
+    let vehicle = Vehicle::leaning();
+    let nan = Vector3::repeat(f64::NAN);
+    let cases = [
+        (
+            SensorSample::Gnss(GnssFix {
+                position: Vec3::from_si(nan),
+                ..vehicle.fix()
+            }),
+            "gnss position",
+        ),
+        (
+            SensorSample::Baro(BaroSample {
+                pressure: Pressure::new::<pressure::pascal>(f64::NAN),
+                ..vehicle.baro()
+            }),
+            "pressure in the standard atmosphere",
+        ),
+        (
+            SensorSample::Mag(MagSample {
+                field: Vec3::from_si(nan),
+                ..vehicle.mag()
+            }),
+            "magnetometer field",
+        ),
+    ];
+    let (mut alignment, mut vehicle) = (alignment(), vehicle);
+    vehicle.measure(&mut alignment, 20);
+    let before = alignment.start(vehicle.time);
+    for (sample, what) in cases {
+        let error = alignment.handle(&event(vehicle.time, sample)).unwrap_err();
+        assert_eq!(error, NavError::NonFinite { what });
+        assert_eq!(alignment.start(vehicle.time), before);
+    }
+
+    // Nobody knows what the vehicle did during an IMU sample that is lost.
+    let lost = ImuIncrement {
+        angle: Vec3::from_si(nan),
+        ..vehicle.increment()
+    };
+    let lost = event(Micros(20_010_000), SensorSample::Imu(lost));
+    assert_eq!(alignment.handle(&lost), Err(NavError::NonFinite { what: "imu" }));
+    assert_eq!(reasons(&alignment, &vehicle), [Missing::ImuData]);
+    vehicle.time = Micros(20_010_000);
+    vehicle.measure(&mut alignment, 13);
+    assert!(alignment.start(vehicle.time).is_ok());
+}
+
+#[test]
+fn a_setting_that_cannot_be_used_is_refused_by_name() {
+    let refusal = |ins, config| Alignment::new(ins, config).map(|_| ()).unwrap_err();
+    let unmodeled = InsConfig {
+        unmodeled_magnetic_field: microteslas(-1.0),
+        ..ins()
+    };
+    let what = "unmodeled magnetic field";
+    assert_eq!(refusal(unmodeled, config()), NavError::Invalid { what });
+    let bias = AlignmentConfig {
+        biases: BiasSigmas {
+            mag: microteslas(f64::NAN),
+            ..config().biases
+        },
+        ..config()
+    };
+    let what = "magnetometer bias sigma";
+    assert_eq!(refusal(ins(), bias), NavError::NonFinite { what });
+    let stated = |heading, sigma| AlignmentConfig {
+        heading: Some(StatedHeading { heading, sigma }),
+        ..config()
+    };
+    let what = "stated heading";
+    let error = refusal(ins(), stated(degrees(f64::NAN), degrees(1.0)));
+    assert_eq!(error, NavError::NonFinite { what });
+    let what = "stated heading sigma";
+    let error = refusal(ins(), stated(degrees(1.0), degrees(-1.0)));
+    assert_eq!(error, NavError::Invalid { what });
+    let limits = AlignmentConfig {
+        limits: crate::Movement {
+            gyro_mean: AngularVelocity::new::<angular_velocity::radian_per_second>(-1.0),
+            ..config().limits
+        },
+        ..config()
+    };
+    let what = "standstill gyroscope mean";
+    assert_eq!(refusal(ins(), limits), NavError::Invalid { what });
+}
+
+#[test]
+fn what_is_missing_prints_as_sentences() {
+    let vehicle = Vehicle {
+        field: earth_field() + field(0.0, 0.0, 20.0),
+        ..Vehicle::leaning()
+    };
+    let (mut alignment, mut vehicle) = (alignment(), vehicle);
+    vehicle.measure(&mut alignment, 5);
+    assert_eq!(
+        alignment.start(vehicle.time).unwrap_err().to_string(),
+        "the vehicle stands only since 2.0 s; no heading: the magnetic field is +0.0 uT too strong along the ground \
+         and +20.0 uT along down, so something nearby disturbs it, or the magnetometer needs a calibration"
+    );
+}
