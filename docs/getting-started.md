@@ -23,7 +23,7 @@ and for 30 s there is no GNSS. The flight takes some seconds to simulate. The co
 ```text
 The flight took 511.4 s.
 ...
-It touched the ground at 522.8 s, 0.7 m from its place (0.1 m along its way and 0.7 m across), at 0.46 m/s down and with a bank of 2 degrees.
+It touched the ground at 522.8 s, 0.7 m from its place (0.1 m along its way and 0.6 m across), at 0.46 m/s down and with a bank of 2 degrees.
 ...
 Without GNSS from 100.0 s to 130.0 s, the position was up to 32.2 m off, or 2.8 standard deviations.
 No part of the autopilot failed.
