@@ -243,7 +243,7 @@ fn heading_error<M: Trajectory>(solution: &NavSolution, motion: &PrescribedMotio
     let to_ned = origin().ned_to_ecef().inverse();
     let heading = |attitude: Rot<Body, Ecef>| (to_ned * attitude).roll_pitch_heading().heading.get::<angle::radian>();
     let error = heading(solution.attitude) - heading(motion.truth(solution.time).attitude);
-    let sigma = solution.attitude_covariance.si()[(2, 2)].sqrt();
+    let [_, _, sigma] = solution.attitude_covariance.standard_deviations::<angle::radian>();
     (error.sin().atan2(error.cos()).to_degrees(), sigma.to_degrees())
 }
 

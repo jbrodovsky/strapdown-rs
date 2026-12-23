@@ -25,8 +25,9 @@ use crate::{
 
 /// What a GNSS receiver reports at one time.
 ///
-/// Its covariances must be symmetric, within rounding, and positive definite. An
-/// [`Ins`](crate::Ins) refuses a fix with any other.
+/// Its covariances must be symmetric and positive definite. An [`Ins`](crate::Ins) refuses a fix with any
+/// other. It leaves room for rounding: the two elements that a pair of axes has may differ by a millionth of
+/// the product of the two standard deviations.
 ///
 /// A covariance that was calculated in `f32` can be further from symmetric than that. Average it with its
 /// transpose first.

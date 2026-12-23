@@ -30,6 +30,17 @@ use crate::{Frame, Quantity, Rot, UnitOf};
 /// assert_eq!(covariance.si()[(0, 0)], 0.25);
 /// ```
 ///
+/// They are read in any unit too, here to say how good a heading is:
+///
+/// ```
+/// use strapdown::uom::si::angle;
+/// use strapdown::{Covariance, Ned, RotationVector};
+///
+/// let attitude = Covariance::<Ned, RotationVector>::from_standard_deviations::<angle::radian>([0.01, 0.01, 0.05]);
+/// let [_, _, heading] = attitude.standard_deviations::<angle::degree>();
+/// assert_eq!(format!("{heading:.1} degrees"), "2.9 degrees");
+/// ```
+///
 /// Along north, east and down is not along the Earth-fixed axes:
 ///
 /// ```compile_fail,E0308
@@ -67,12 +78,25 @@ pub struct Covariance<F: Frame, Q: Quantity, const D: usize = 3> {
 impl<F: Frame, Q: Quantity, const D: usize> Covariance<F, Q, D> {
     /// The covariance of components that have the standard deviations `deviations`, in the unit `U`, and are
     /// independent of each other.
+    ///
+    /// A negative deviation gives a negative variance, so that the mistake can still be found: an
+    /// [`Ins`](crate::Ins) refuses a fix that has one. Some receivers give an accuracy of -1 to a value that
+    /// they don't have.
     pub fn from_standard_deviations<U: UnitOf<Q>>(deviations: [f64; D]) -> Self {
         let variances = deviations.map(|deviation| {
             let deviation = U::to_si(deviation);
-            deviation * deviation
+            deviation * deviation.abs()
         });
         Self::from_si(SMatrix::from_diagonal(&variances.into()))
+    }
+
+    /// The standard deviation of each component, in the unit `U`: the root of its variance. NaN for a negative
+    /// variance.
+    ///
+    /// They leave out how the components depend on each other.
+    pub fn standard_deviations<U: UnitOf<Q>>(&self) -> [f64; D] {
+        let variances: [f64; D] = self.matrix.diagonal().into();
+        variances.map(|variance| U::from_si(libm::sqrt(variance)))
     }
 
     /// Declares that `matrix` is a covariance along the axes of `F`, in the square of the SI unit of `Q`.
@@ -128,12 +152,14 @@ impl<Source: Frame, Target: Frame, Q: Quantity> Mul<Covariance<Source, Q>> for R
 
 #[cfg(test)]
 mod tests {
+    use core::f64::consts::PI;
+
     use nalgebra::{Matrix2, Matrix3, UnitQuaternion, Vector3};
     use rand_chacha::ChaCha12Rng;
     use rand_chacha::rand_core::{Rng, SeedableRng};
-    use uom::si::{length, velocity};
+    use uom::si::{angle, length, velocity};
 
-    use crate::{Covariance, Ecef, LinearVelocity, Ned, Position, Rot};
+    use crate::{Covariance, Ecef, LinearVelocity, Ned, Position, Rot, RotationVector};
 
     /// Rotations and correlated covariances, with variances between about 0.1 and 300.
     fn random_turns(seed: u64) -> impl Iterator<Item = (Rot<Ned, Ecef>, Matrix3<f64>)> {
@@ -158,6 +184,36 @@ mod tests {
         let ground =
             Covariance::<Ned, LinearVelocity, 2>::from_standard_deviations::<velocity::meter_per_second>([0.5, 2.0]);
         assert_eq!(ground.si(), &Matrix2::new(0.25, 0.0, 0.0, 4.0));
+    }
+
+    /// Squared, it would look like a good one.
+    #[test]
+    fn a_negative_deviation_gives_a_negative_variance() {
+        let covariance = Covariance::<Ned, Position>::from_standard_deviations::<length::meter>([-1.0, 2.0, -3.0]);
+        assert_eq!(covariance.si(), &Matrix3::from_diagonal(&Vector3::new(-1.0, 4.0, -9.0)));
+    }
+
+    #[test]
+    fn deviations_are_read_as_they_were_given() {
+        let given = [50.0, 0.0, 123.4];
+        let covariance = Covariance::<Ned, Position>::from_standard_deviations::<length::centimeter>(given);
+        let read = covariance.standard_deviations::<length::centimeter>();
+        for (read, given) in read.into_iter().zip(given) {
+            assert!((read - given).abs() <= 1e-12 * given, "{read} is not {given}");
+        }
+        // Tilt, tilt and heading.
+        let attitude = Covariance::<Ned, RotationVector>::from_standard_deviations::<angle::radian>([0.1, 0.1, PI]);
+        let [_, _, heading] = attitude.standard_deviations::<angle::degree>();
+        assert!((heading - 180.0).abs() < 1e-12, "{heading}");
+    }
+
+    #[test]
+    fn a_variance_that_none_can_be_has_no_deviation() {
+        let matrix = Matrix2::new(-4.0, 1.0, 1.0, 9.0);
+        let covariance = Covariance::<Ned, LinearVelocity, 2>::from_si(matrix);
+        let [north, east] = covariance.standard_deviations::<velocity::meter_per_second>();
+        assert!(north.is_nan(), "{north}");
+        assert_eq!(east, 3.0);
     }
 
     #[test]

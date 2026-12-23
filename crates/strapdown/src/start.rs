@@ -64,8 +64,12 @@ pub struct StartState {
 
 /// The standard deviations of the errors of a [`StartState`].
 ///
-/// [`StartState::covariance`] refuses those that are negative or not finite. Zero says that a part of the
-/// state is known exactly.
+/// [`StartState::covariance`] refuses those that are negative or not finite. To an EKF, zero says that a part
+/// of the state is known exactly.
+///
+/// A UKF needs every deviation to be above zero, so give it a small one instead. With a zero it is made
+/// without an error, but fails at the first IMU sample: "covariance is not positive definite". A zero tilt or
+/// heading may get past that, depending on how it is rounded.
 ///
 /// # Examples
 ///
@@ -119,26 +123,29 @@ pub struct StartSigmas {
 }
 
 impl StartSigmas {
-    /// Checks that these and those of the `extra` states are finite and not negative.
+    /// Checks that these and those of the `extra` states are finite and not negative. The error names the bad
+    /// one.
     fn check(&self, extra: &[f64]) -> Result<(), NavError> {
         let named = [
-            self.position.value,
-            self.velocity.value,
-            self.tilt.value,
-            self.heading.value,
-            self.accel_bias.value,
-            self.gyro_bias.value,
+            (self.position.value, "start position sigma"),
+            (self.velocity.value, "start velocity sigma"),
+            (self.tilt.value, "start tilt sigma"),
+            (self.heading.value, "start heading sigma"),
+            (self.accel_bias.value, "start accel bias sigma"),
+            (self.gyro_bias.value, "start gyro bias sigma"),
         ];
+        let extra = extra.iter().map(|deviation| (*deviation, "start extra sigma"));
         named
-            .iter()
+            .into_iter()
             .chain(extra)
-            .try_for_each(|deviation| check_zero_or_more(*deviation, "start sigmas"))
+            .try_for_each(|(deviation, what)| check_zero_or_more(deviation, what))
     }
 }
 
 impl StartState {
     /// The mean a filter starts from. The biases and the extra states are zero.
     pub fn mean<T: RealField + Copy, const E: usize, const N: usize>(&self) -> NavState<T, E, N> {
+        let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
         NavState::new(self.position, self.velocity, self.attitude)
     }
 
@@ -148,7 +155,7 @@ impl StartState {
     /// # Errors
     ///
     /// Returns [`NavError::NonFinite`] if a standard deviation, also one of `extra`, or the position holds a
-    /// NaN or an infinity, and [`NavError::Invalid`] if a standard deviation is negative. Returns
+    /// NaN or an infinity, and [`NavError::Invalid`] if a standard deviation is negative. Both name it. Returns
     /// [`NavError::NearEarthCentre`] if the position is within 50 km of the Earth's centre, where tilt and
     /// heading have no meaning.
     pub fn covariance<T: RealField + Copy, const E: usize, const N: usize>(
@@ -303,20 +310,32 @@ mod tests {
     /// Sets one deviation of a start in the SI unit, or that of its extra state.
     type Set = fn(&mut StartSigmas, &mut f64, f64);
 
-    const DEVIATIONS: [Set; 7] = [
-        |sigmas, _, x| sigmas.position = Length::new::<length::meter>(x),
-        |sigmas, _, x| sigmas.velocity = Velocity::new::<velocity::meter_per_second>(x),
-        |sigmas, _, x| sigmas.tilt = Angle::new::<angle::radian>(x),
-        |sigmas, _, x| sigmas.heading = Angle::new::<angle::radian>(x),
-        |sigmas, _, x| sigmas.accel_bias = Acceleration::new::<acceleration::meter_per_second_squared>(x),
-        |sigmas, _, x| sigmas.gyro_bias = AngularVelocity::new::<angular_velocity::radian_per_second>(x),
-        |_, extra, x| *extra = x,
+    /// Every deviation, with what an error calls it.
+    const DEVIATIONS: [(&str, Set); 7] = [
+        ("start position sigma", |sigmas, _, x| {
+            sigmas.position = Length::new::<length::meter>(x);
+        }),
+        ("start velocity sigma", |sigmas, _, x| {
+            sigmas.velocity = Velocity::new::<velocity::meter_per_second>(x);
+        }),
+        ("start tilt sigma", |sigmas, _, x| {
+            sigmas.tilt = Angle::new::<angle::radian>(x);
+        }),
+        ("start heading sigma", |sigmas, _, x| {
+            sigmas.heading = Angle::new::<angle::radian>(x);
+        }),
+        ("start accel bias sigma", |sigmas, _, x| {
+            sigmas.accel_bias = Acceleration::new::<acceleration::meter_per_second_squared>(x);
+        }),
+        ("start gyro bias sigma", |sigmas, _, x| {
+            sigmas.gyro_bias = AngularVelocity::new::<angular_velocity::radian_per_second>(x);
+        }),
+        ("start extra sigma", |_, extra, x| *extra = x),
     ];
 
     #[test]
-    fn a_deviation_that_is_negative_or_not_finite_is_refused() {
-        let what = "start sigmas";
-        for (index, set) in DEVIATIONS.into_iter().enumerate() {
+    fn a_deviation_that_is_negative_or_not_finite_is_refused_by_name() {
+        for (what, set) in DEVIATIONS {
             let covariance = |deviation| -> Result<SMatrix<f64, 16, 16>, NavError> {
                 let mut start = start_at(place(45.0, -75.0, 100.0));
                 let mut extra = 0.5;
@@ -325,12 +344,12 @@ mod tests {
             };
             for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
                 let error = covariance(bad).unwrap_err();
-                assert_eq!(error, NavError::NonFinite { what }, "deviation {index} is {bad}");
+                assert_eq!(error, NavError::NonFinite { what }, "{bad}");
             }
             let error = covariance(-1.0).unwrap_err();
-            assert_eq!(error, NavError::Invalid { what }, "deviation {index}");
+            assert_eq!(error, NavError::Invalid { what });
             let exact = covariance(0.0).unwrap();
-            assert!(exact.iter().all(|value| value.is_finite()), "deviation {index}");
+            assert!(exact.iter().all(|value| value.is_finite()), "{what}");
         }
     }
 

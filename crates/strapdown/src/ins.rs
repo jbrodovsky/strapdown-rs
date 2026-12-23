@@ -1263,15 +1263,46 @@ mod tests {
             north_and_east(0.5, 0.0) * 1e-12,
         ] {
             for fix in fixes_with_covariance(covariance) {
-                assert_refused(
-                    &mut ins,
-                    &event(10_000, SensorSample::Gnss(fix)),
-                    NavError::Invalid {
-                        what: "gnss covariance",
-                    },
-                );
+                assert_not_a_covariance(&mut ins, fix);
             }
         }
+    }
+
+    /// An iPhone gives an accuracy of -1 to a value that it doesn't have.
+    #[test]
+    fn a_negative_accuracy_is_refused() {
+        let mut ins = ins_with(config());
+        handle_all(&mut ins, &[imu(10_000)]);
+        let full = |deviations| FixVelocity::Full {
+            velocity: Vec3::zeros(),
+            covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>(deviations),
+        };
+        for deviations in [[-1.0, -1.0, 2.0], [2.0, 2.0, -1.0], [-1.0; 3]] {
+            let position = GnssFix {
+                position_covariance: Covariance::from_standard_deviations::<length::meter>(deviations),
+                ..fix(0.0)
+            };
+            let velocity = GnssFix {
+                velocity: full(deviations),
+                ..fix(0.0)
+            };
+            for fix in [position, velocity] {
+                assert_not_a_covariance(&mut ins, fix);
+            }
+        }
+        let ground = GnssFix {
+            velocity: over_ground(3.0, 4.0, -1.0),
+            ..fix(0.0)
+        };
+        assert_not_a_covariance(&mut ins, ground);
+    }
+
+    /// Checks that `ins` refuses `fix` for a covariance that none can be, and that nothing changes.
+    fn assert_not_a_covariance(ins: &mut EkfIns, fix: GnssFix) {
+        let error = NavError::Invalid {
+            what: "gnss covariance",
+        };
+        assert_refused(ins, &event(10_000, SensorSample::Gnss(fix)), error);
     }
 
     /// One that was turned between axes is symmetric only within rounding.

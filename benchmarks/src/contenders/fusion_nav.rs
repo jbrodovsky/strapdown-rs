@@ -203,6 +203,7 @@ impl Estimator for FusionNav {
                 ErrorState::VelocityEast,
                 ErrorState::VelocityDown,
             ]),
+            // Along the axes of its plane too: see `block`.
             attitude_covariance: strapdown::Covariance::from_si(Matrix3::from_diagonal(&Vector3::new(
                 f64::from(variance.tilt_north),
                 f64::from(variance.tilt_east),

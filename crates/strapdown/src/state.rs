@@ -18,7 +18,7 @@ use crate::{
 /// Position, velocity and attitude are always `f64`. The sensor biases and the `E` extra states
 /// have the filter's scalar type `T`. `N` is the number of dimensions of the error state and must
 /// be `15 + E`: three each for position, velocity, attitude, accelerometer bias and gyroscope
-/// bias, then the extra states. A state with another `N` does not compile.
+/// bias, then the extra states. A program with another `N` does not build.
 ///
 /// # Error state
 ///
@@ -52,7 +52,7 @@ use crate::{
 /// assert_eq!(state.gyro_bias(), Vec3::zeros());
 /// ```
 ///
-/// With 15, it does not compile:
+/// With 15, it does not build:
 ///
 /// ```compile_fail,E0080
 /// use strapdown::uom::si::length;

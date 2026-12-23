@@ -551,7 +551,7 @@ fn a_start_that_cannot_be_used_is_named_with_the_time_and_the_reason() {
     let mut centre = later(at_rest(origin(), 1), 5 * SECOND);
     centre.0.position = Vec3::new::<length::meter>(1.0, 2.0, 3.0);
     for (name, bad, reason) in [
-        ("negative", negative, "invalid start sigmas"),
+        ("negative", negative, "invalid start tilt sigma"),
         ("centre", centre, "too close to the Earth's centre"),
     ] {
         let log = folder.join(format!("{name}.mcap"));

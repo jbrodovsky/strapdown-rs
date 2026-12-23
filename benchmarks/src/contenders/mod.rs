@@ -11,7 +11,7 @@ mod strapdown;
 
 pub(crate) use ekf2::{STEP as EKF2_STEP, px4_settings};
 
-use ::strapdown::uom::si::velocity;
+use ::strapdown::uom::si::{length, velocity};
 use ::strapdown::{
     Covariance, Estimator, FixVelocity, Geodetic, GnssFix, ImuIncrement, LinearVelocity, MeasurementKind,
     MeasurementReport, Micros, NavError, Ned, Outcome, Quantity, StartState, Vec3,
@@ -100,10 +100,11 @@ struct FixPosition {
 
 /// The position of `fix`, with its standard deviations multiplied by `scale`.
 fn fix_position(fix: &GnssFix, scale: f64) -> Result<FixPosition, NavError> {
+    let [_, _, vertical] = fix.position_covariance.standard_deviations::<length::meter>();
     Ok(FixPosition {
         place: Geodetic::from_ecef(&fix.position)?,
         horizontal_sigma: scale * horizontal_deviation(&fix.position_covariance),
-        vertical_sigma: scale * fix.position_covariance.si()[(2, 2)].sqrt(),
+        vertical_sigma: scale * vertical,
     })
 }
 
@@ -134,11 +135,14 @@ fn fix_velocity(fix: &GnssFix, scale: f64) -> Result<Option<VelocityOfFix>, NavE
             horizontal_sigma: scale * horizontal_deviation(covariance),
             vertical_sigma: None,
         }),
-        FixVelocity::Full { velocity, covariance } => Some(VelocityOfFix {
-            velocity: Geodetic::from_ecef(&fix.position)?.ned_to_ecef().inverse() * *velocity,
-            horizontal_sigma: scale * horizontal_deviation(covariance),
-            vertical_sigma: Some(scale * covariance.si()[(2, 2)].sqrt()),
-        }),
+        FixVelocity::Full { velocity, covariance } => {
+            let [_, _, vertical] = covariance.standard_deviations::<velocity::meter_per_second>();
+            Some(VelocityOfFix {
+                velocity: Geodetic::from_ecef(&fix.position)?.ned_to_ecef().inverse() * *velocity,
+                horizontal_sigma: scale * horizontal_deviation(covariance),
+                vertical_sigma: Some(scale * vertical),
+            })
+        }
     })
 }
 
