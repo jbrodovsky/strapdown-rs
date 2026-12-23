@@ -29,12 +29,12 @@ use strapdown::estimate::consistency::{self, chi_squared_bounds};
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::{Ekf, Ukf};
 use strapdown::nalgebra::{self, RealField, SMatrix, UnitQuaternion, Vector3};
-use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
-    AccelBiasWalk, Estimator, GateConfig, Geodetic, GyroBiasWalk, Ins, InsConfig, InsFilter, InsNoise,
-    LatitudeLongitude, MeasurementKind, MeasurementReport, Micros, NavState15, Outcome, Rot, SensorEvent, SensorSample,
-    SensorSource, StartSigmas, StartState, Vec3,
+    AccelBiasWalk, BaroBiasWalk, Estimator, GateConfig, Geodetic, GyroBiasWalk, Ins, InsConfig, InsFilter, InsNoise,
+    LatitudeLongitude, MagBiasWalk, MeasurementKind, MeasurementReport, Micros, NavState15, Outcome, Rot, SensorEvent,
+    SensorSample, SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
 
@@ -61,6 +61,8 @@ fn start_sigmas() -> StartSigmas {
         heading: Angle::new::<angle::degree>(2.0),
         accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
         gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
+        baro_bias: Length::default(),
+        mag_bias: MagneticFluxDensity::default(),
     }
 }
 
@@ -97,7 +99,7 @@ fn gnss_errors() -> GnssErrors {
 }
 
 /// The filter's settings: what was simulated, and `gate`.
-fn config(gate: Option<GateConfig>) -> InsConfig<0> {
+fn config(gate: Option<GateConfig>) -> InsConfig {
     let imu = imu_errors();
     InsConfig {
         gnss_lever_arm: gnss_errors().lever_arm,
@@ -107,7 +109,8 @@ fn config(gate: Option<GateConfig>) -> InsConfig<0> {
             gyro: imu.gyro_noise,
             accel_bias: imu.accel_bias_walk,
             gyro_bias: imu.gyro_bias_walk,
-            extra: [],
+            baro_bias: BaroBiasWalk::from_si(0.0),
+            mag_bias: MagBiasWalk::from_si(0.0),
         })
     }
 }
@@ -198,7 +201,7 @@ where
     let mut sensors = SimulatedSensors::new(motion, imu_errors(), IMU_INTERVAL, gnss, DURATION, seed).unwrap();
     let start = start(&sensors.truth(), seed);
     let mut ins = Ins::new(
-        filter(start.mean(), start.covariance([]).unwrap()),
+        filter(start.mean(), start.covariance().unwrap()),
         start.time,
         config(gate),
     )

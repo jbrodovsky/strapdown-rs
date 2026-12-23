@@ -20,7 +20,7 @@ use crate::{BaroModel, Coast, GroundVelocityModel, InsNoise, MagModel, PositionM
 /// - [`InflateObserved`]: after a rejection, the filter grows less sure of what was measured.
 pub trait InsFilter<T: RealField + Copy, const E: usize, const N: usize>:
     sealed::GaussianBelief<T, E, N>
-    + Predict<InsNoise<E>>
+    + Predict<InsNoise>
     + Predict<Coast>
     + Update<PositionModel<T>, Report = GaussianReport<T, Const<3>>>
     + Update<VelocityModel<T>, Report = GaussianReport<T, Const<3>>>
@@ -38,7 +38,7 @@ pub trait InsFilter<T: RealField + Copy, const E: usize, const N: usize>:
 
 impl<F, T: RealField + Copy, const E: usize, const N: usize> InsFilter<T, E, N> for F where
     F: sealed::GaussianBelief<T, E, N>
-        + Predict<InsNoise<E>>
+        + Predict<InsNoise>
         + Predict<Coast>
         + Update<PositionModel<T>, Report = GaussianReport<T, Const<3>>>
         + Update<VelocityModel<T>, Report = GaussianReport<T, Const<3>>>

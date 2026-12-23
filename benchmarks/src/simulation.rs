@@ -18,7 +18,7 @@ use rand_chacha::ChaCha12Rng;
 use rand_core::SeedableRng;
 use rand_distr::{Distribution, StandardNormal};
 use strapdown::nalgebra::{Matrix3, UnitQuaternion, Vector3};
-use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
     AccelBiasWalk, AccelNoise, Covariance, Ecef, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise,
@@ -79,6 +79,8 @@ pub(crate) fn sigmas() -> StartSigmas {
         heading: Angle::new::<angle::radian>(1.0),
         accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.1),
         gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(3.2e-3),
+        baro_bias: Length::default(),
+        mag_bias: MagneticFluxDensity::default(),
     }
 }
 

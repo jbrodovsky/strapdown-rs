@@ -12,9 +12,9 @@
 //!
 //! # What the bias covers
 //!
-//! Iron and currents on board add a field that turns with the vehicle. That is the magnetometer's bias, the second to
-//! fourth extra states of a [`NavState`]. It doesn't average out, and while the vehicle keeps its heading, the
-//! magnetometer alone can't tell it from a turn. When the vehicle turns, it can.
+//! Iron and currents on board add a field that turns with the vehicle. That is the magnetometer's bias, three of the
+//! [extra states](NavState#extra-states) of a [`NavState`]. It doesn't average out, and while the vehicle keeps its
+//! heading, the magnetometer alone can't tell it from a turn. When the vehicle turns, it can.
 //!
 //! **The prediction is only right for a small bias**, because it leaves out that a bias along the field changes the
 //! field's strength. For 1 uT across and as much along, it is 0.13 degrees off. For 5 uT it is 0.25 degrees off if all
@@ -30,11 +30,25 @@
 //! **An error in the filter's tilt turns the measurement too**, by the tangent of the field's dip times that error.
 //! That is twice the error at 45 degrees north. The prediction leaves this out, because a filter that knows of it
 //! corrects its tilt with the magnetometer: in simulated hovers, a motor that added 5 uT to the field then tilted the
-//! vehicle by 5 degrees, and without it by 0.1. The price is that the filter is too sure of its heading while the
-//! vehicle keeps turning: with a noise of 0.5 uT, it stated 0.20 degrees and was 0.30 off.
+//! vehicle by 5 degrees, and without it by 0.1.
 //!
-//! The heading follows such a change of the field, by 13 degrees for 5 uT across the Earth's, and the filter doesn't
-//! notice.
+//! **So the noise has to allow for it.** An [`Ins`](crate::Ins) adds
+//! [`unmodeled_magnetic_field`](crate::InsConfig::unmodeled_magnetic_field) to the noise of each sample. With a noise
+//! of 0.5 uT and nothing else, a filter is soon too sure of its heading, of the magnetometer's bias and of the
+//! gyroscope's bias about the vertical while the vehicle keeps turning. After a minute along a simulated weave, it
+//! stated 0.20 degrees for its heading and was 0.29 off. With 5 uT more, it stated 0.29 and was 0.30 off.
+//!
+//! **The heading follows a change of the field on board** while the vehicle keeps its heading, and the filter doesn't
+//! notice. In simulated hovers, 5 uT across the Earth's field turned it by 3 degrees in 10 s and by 11 in a minute.
+//! In the end it is 13 degrees off.
+//!
+//! # With an unscented filter
+//!
+//! A UKF tries out states as far away as the square root of the number of states times each deviation: 4.4 deviations
+//! for the 19 states of a filter with both biases. If one of them turns the prediction by more than half a circle, the
+//! filter takes it for a turn the other way, and corrects itself in the wrong direction. **So the deviation of the
+//! heading has to stay under 41 degrees**, and that of the magnetometer's bias under 0.72 of the Earth's horizontal
+//! field: 15 uT where that is 21 uT. An EKF has no such limits.
 //!
 //! # Near the magnetic poles
 //!
@@ -62,8 +76,8 @@ const LEAST_HORIZONTAL_FIELD: f64 = 2e-6;
 
 /// Predicts how far a vehicle is turned about the vertical, against the attitude that the filter had.
 ///
-/// The magnetometer's bias is the second to fourth extra states of the [`NavState`], which [`NavState::mag_bias`]
-/// gives. A state without them has none, and then the field is taken as it is.
+/// [`NavState::mag_bias`] is the magnetometer's bias. A state without it has none, and then the field is taken as it
+/// is.
 ///
 /// The [module](self) says what this measures and what it leaves out. A model is for one update: make a new one from
 /// the filter's state for each sample.
@@ -113,8 +127,9 @@ pub struct MagModel<T: RealField + Copy> {
 }
 
 impl<T: RealField + Copy> MagModel<T> {
-    /// The model for a filter whose mean is `state`, where the Earth's field is `field`, and for a magnetometer
-    /// whose noise has the standard deviation `sigma` on each axis.
+    /// The model for a filter whose mean is `state`, where the Earth's field is `field`. `sigma` is the standard
+    /// deviation, on each axis, of everything that makes the magnetometer wrong but its bias: its noise and [what the
+    /// model leaves out](self#what-the-model-leaves-out).
     ///
     /// The deviation of the measured turn, in radians, is that divided by the horizontal part of `field`.
     ///
@@ -192,7 +207,7 @@ impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeMeasurement<N
         let down = self.to_ned.inverse().raw() * Vector3::z_axis();
         let mut jacobian = SMatrix::<f64, 1, N>::zeros();
         jacobian.fixed_view_mut::<1, 3>(0, 6).copy_from(&down.transpose());
-        // The bias is the second to fourth of the extra states, if they are there.
+        // The error state ends with this bias, if there is one.
         if state.mag_bias().is_some() {
             jacobian
                 .fixed_view_mut::<1, 3>(0, 16)
@@ -211,7 +226,7 @@ mod tests {
     use estimate::manifold::Manifold;
     use estimate::manifold::so2::So2;
     use estimate::model::{GaussianMeasurement, LinearizeMeasurement};
-    use nalgebra::{SMatrix, SVector, Vector3};
+    use nalgebra::{SMatrix, SVector, Vector2, Vector3};
     use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
     use uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, velocity};
 
@@ -261,10 +276,9 @@ mod tests {
 
     /// The state with the biases of a barometer and a magnetometer that is otherwise `state`.
     fn with_mag_bias(state: &NavState15<f64>, bias: Vec3<Body, MagneticField>) -> NavState19<f64> {
-        let mut with_bias = NavState::new(state.position, state.velocity, state.attitude);
-        let [forward, right, down] = (*bias.si()).into();
-        with_bias.extra = [70.0, forward, right, down].into();
-        with_bias
+        NavState::new(state.position, state.velocity, state.attitude)
+            .with_baro_bias(Length::new::<length::meter>(70.0))
+            .with_mag_bias(bias)
     }
 
     fn along_body(forward: f64, right: f64, down: f64) -> Vec3<Body, MagneticField> {
@@ -375,8 +389,10 @@ mod tests {
     #[test]
     fn a_state_without_the_magnetometers_bias_has_none() {
         fn assert_has_no_bias<const E: usize, const N: usize>(believed: &NavState15<f64>) {
-            let mut state: NavState<f64, E, N> = NavState::new(believed.position, believed.velocity, believed.attitude);
-            state.extra = [1e-5; E].into();
+            let state: NavState<f64, E, N> = NavState::new(believed.position, believed.velocity, believed.attitude);
+            let state = state
+                .with_baro_bias(Length::new::<length::meter>(3.0))
+                .with_mag_bias(along_body(10.0, 10.0, 10.0));
             let model = model(believed, field());
             assert!(model.observe(&state).radians().abs() < 1e-12);
             let jacobian = model.observation_jacobian(&state).unwrap();
@@ -392,8 +408,6 @@ mod tests {
         let believed = state_at(5.0, -3.0, 70.0);
         assert_has_no_bias::<0, 15>(&believed);
         assert_has_no_bias::<1, 16>(&believed);
-        // Three states would hold the bias along forward and right only.
-        assert_has_no_bias::<3, 18>(&believed);
     }
 
     /// The UKF never asks for the Jacobian, so the prediction itself must not know about tilt.
@@ -462,28 +476,48 @@ mod tests {
         );
     }
 
-    /// Checks that `filter` can update with a field that has a direction.
-    fn assert_updates<F: InsFilter<f64, 4, 19>>(mut filter: F) {
-        let before = filter.mean();
-        let model = MagModel::new(&before, field(), microteslas(0.5)).unwrap();
-        let measured = model.measured_turn(along_body(20.0, 5.0, 40.0)).unwrap();
+    /// Updates `filter`, which believes that the vehicle is level and heads north, with a sample that shows a turn of
+    /// 11 degrees to the right. Returns how far it turns to the right, in degrees, and by how much more it takes the
+    /// magnetometer to be off to the left, in microteslas.
+    fn turn_and_bias<F: InsFilter<f64, 4, 19>>(mut filter: F) -> Vector2<f64> {
+        let (before, earth) = (filter.mean(), along_ned(21.0, 0.0, 43.0));
+        let model = MagModel::new(&before, earth, microteslas(0.5)).unwrap();
+        let measured = model.measured_turn(along_body(21.0, -4.0, 43.0)).unwrap();
         filter.update(&model, &measured).unwrap();
-        assert!(filter.mean().boxminus(&before).iter().all(|change| change.is_finite()));
-        assert_ne!(filter.mean(), before);
+        let change = filter.mean().boxminus(&before);
+        let turn = to_ecef().raw().inverse() * change.fixed_rows::<3>(6).into_owned();
+        Vector2::new(turn.z.to_degrees(), -1e6 * change[17])
     }
 
-    /// Also if the bias cancels the horizontal part of the Earth's field, and if it may be that large. A UKF looks at
-    /// states where it is.
+    /// What an EKF and a UKF make of it, for these deviations of the heading in degrees and of the bias in
+    /// microteslas. They believe in a bias that cancels the horizontal part of the Earth's field.
+    fn with_ekf_and_ukf(heading: f64, mag_bias: f64) -> [Vector2<f64>; 2] {
+        let state = with_mag_bias(&state_at(0.0, 0.0, 0.0), along_body(-21.0, 0.0, 0.0));
+        let covariance = || Dense::new(covariance(heading.to_radians(), mag_bias)).unwrap();
+        [
+            turn_and_bias(Ekf::new(state, covariance()).unwrap()),
+            turn_and_bias(Ukf::new(state, covariance()).unwrap()),
+        ]
+    }
+
+    /// Also if the bias may be nearly as large as the horizontal part of the Earth's field, and is believed to cancel
+    /// it. The model is linear in the turn and in the bias, so both filters should do the same.
     #[test]
     fn a_large_bias_leaves_a_prediction() {
-        let believed = state_at(10.0, 20.0, 30.0);
-        let cancels = reading(&believed, along_ned(-21.0, -1.5, 0.0));
-        for bias in [Vec3::zeros(), cancels] {
-            let state = with_mag_bias(&believed, bias);
-            let covariance = || Dense::new(covariance(40.0)).unwrap();
-            assert_updates(Ekf::new(state, covariance()).unwrap());
-            assert_updates(Ukf::new(state, covariance()).unwrap());
+        for (heading, mag_bias) in [(6.0, 1.0), (41.0, 1.0), (6.0, 15.0), (41.0, 15.0)] {
+            let [ekf, ukf] = with_ekf_and_ukf(heading, mag_bias);
+            assert!((ekf - ukf).amax() < 1e-6, "{heading}, {mag_bias}: {ekf} {ukf}");
+            assert!(ekf.x > 0.0 && ekf.y > 0.0, "{heading}, {mag_bias}: {ekf}");
         }
+    }
+
+    /// The limits in the documentation. Beyond them, a UKF turns the vehicle or the bias the wrong way.
+    #[test]
+    fn a_ukf_goes_wrong_where_the_documentation_says_so() {
+        let [ekf, ukf] = with_ekf_and_ukf(42.0, 1.0);
+        assert!(ekf.x > 10.0 && ukf.x < -10.0, "{ekf} {ukf}");
+        let [ekf, ukf] = with_ekf_and_ukf(6.0, 16.0);
+        assert!(ekf.y > 3.0 && ukf.y < -3.0, "{ekf} {ukf}");
     }
 
     #[test]
@@ -508,9 +542,9 @@ mod tests {
     const TILT: f64 = 0.02;
     const HEADING: f64 = 0.1;
 
-    /// The uncertainty of a filter that knows its tilt better than its heading. That of the magnetometer's bias on each
-    /// axis is in microteslas.
-    fn covariance(mag_bias: f64) -> SMatrix<f64, 19, 19> {
+    /// The uncertainty of a filter that knows its tilt better than its heading. The deviation of the heading is in
+    /// radians, and that of the magnetometer's bias on each axis in microteslas.
+    fn covariance(heading: f64, mag_bias: f64) -> SMatrix<f64, 19, 19> {
         let start = StartState {
             time: Micros(0),
             position: sample_state().position,
@@ -520,13 +554,14 @@ mod tests {
                 position: Length::new::<length::meter>(2.0),
                 velocity: Velocity::new::<velocity::meter_per_second>(0.2),
                 tilt: Angle::new::<angle::radian>(TILT),
-                heading: Angle::new::<angle::radian>(HEADING),
+                heading: Angle::new::<angle::radian>(heading),
                 accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
                 gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
+                baro_bias: Length::new::<length::meter>(100.0),
+                mag_bias: microteslas(mag_bias),
             },
         };
-        let bias = microteslas(mag_bias).value;
-        start.covariance([100.0, bias, bias, bias]).unwrap()
+        start.covariance().unwrap()
     }
 
     /// Checks that `filter`, which believes that it is at `believed`, shares a disturbance between its heading and the
@@ -561,7 +596,7 @@ mod tests {
     fn a_disturbed_field_turns_the_vehicle_and_does_not_tilt_it() {
         for [roll, pitch, heading] in ATTITUDES {
             let believed = with_mag_bias(&state_at(roll, pitch, heading), Vec3::zeros());
-            let covariance = || Dense::new(covariance(2.0)).unwrap();
+            let covariance = || Dense::new(covariance(HEADING, 2.0)).unwrap();
             assert_turns_and_does_not_tilt(Ekf::new(believed, covariance()).unwrap(), &believed);
             assert_turns_and_does_not_tilt(Ukf::new(believed, covariance()).unwrap(), &believed);
         }

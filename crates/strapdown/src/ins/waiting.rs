@@ -104,40 +104,46 @@ const PER_SENSOR: usize = 4;
 /// would fill every slot and keep out all good ones.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Waiting {
-    /// Enough for all three sensors.
-    slots: [Option<Stamped>; 3 * PER_SENSOR],
+    /// In the order in which they came, with the free slots at the end. There are enough for all three sensors, and
+    /// one for a measurement that is one too many.
+    slots: [Option<Stamped>; 3 * PER_SENSOR + 1],
 }
 
 impl Waiting {
-    /// Adds a measurement. If its sensor has no slot left, the latest of its five measurements is returned
-    /// instead of kept.
+    /// Adds a measurement. If its sensor now has five, the latest of them is removed and returned.
     pub(super) fn insert(&mut self, stamped: Stamped) -> Option<Stamped> {
-        let of_its_sensor = |other: &&mut Stamped| other.has_the_sensor_of(&stamped);
-        if self.slots.iter_mut().flatten().filter(of_its_sensor).count() < PER_SENSOR
-            && let Some(free) = self.slots.iter_mut().find(|slot| slot.is_none())
-        {
-            *free = Some(stamped);
+        let Some(free) = self.slots.iter_mut().find(|slot| slot.is_none()) else {
+            return Some(stamped);
+        };
+        *free = Some(stamped);
+        let of_its_sensor = || self.waiting().filter(|(_, other)| other.has_the_sensor_of(&stamped));
+        if of_its_sensor().count() <= PER_SENSOR {
             return None;
         }
-        let latest = self
-            .slots
-            .iter_mut()
-            .flatten()
-            .filter(of_its_sensor)
-            .max_by_key(|other| other.measured_at);
-        let dropped = latest
-            .filter(|latest| latest.measured_at > stamped.measured_at)
-            .map_or(stamped, |latest| mem::replace(latest, stamped));
-        Some(dropped)
+        let (latest, _) = of_its_sensor().max_by_key(|(_, other)| other.measured_at)?;
+        self.remove(latest)
     }
 
-    /// Removes and returns the oldest measurement, if it is no later than `time`.
+    /// Removes and returns the oldest measurement, if it is no later than `time`. Of several with the same stamp, it
+    /// is the one that came first.
     pub(super) fn take_oldest_until(&mut self, time: Micros) -> Option<Stamped> {
-        let stamp = |slot: &Option<Stamped>| slot.as_ref().map(|stamped| stamped.measured_at);
-        self.slots
-            .iter_mut()
-            .filter(|slot| stamp(slot).is_some_and(|measured_at| measured_at <= time))
-            .min_by_key(|slot| stamp(slot))?
-            .take()
+        let (oldest, stamped) = self.waiting().min_by_key(|(_, stamped)| stamped.measured_at)?;
+        if stamped.measured_at > time {
+            return None;
+        }
+        self.remove(oldest)
+    }
+
+    /// The measurements in the order in which they came, each with the index of its slot.
+    fn waiting(&self) -> impl Iterator<Item = (usize, &Stamped)> {
+        let slots = self.slots.iter().enumerate();
+        slots.filter_map(|(index, slot)| Some((index, slot.as_ref()?)))
+    }
+
+    /// Empties a slot and moves the ones after it up.
+    fn remove(&mut self, index: usize) -> Option<Stamped> {
+        let from_there = self.slots.get_mut(index..)?;
+        from_there.rotate_left(1);
+        from_there.last_mut()?.take()
     }
 }

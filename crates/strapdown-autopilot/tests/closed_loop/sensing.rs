@@ -10,8 +10,8 @@ use strapdown::uom::si::{
     acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, time, velocity,
 };
 use strapdown::{
-    AccelBiasWalk, Geodetic, GyroBiasWalk, Ins, InsConfig, InsFilter, InsNoise, LatitudeLongitude, MagneticField,
-    Micros, NavState, Ned, Rot, StartSigmas, StartState, TangentPlane, Vec3,
+    AccelBiasWalk, BaroBiasWalk, Geodetic, GyroBiasWalk, Ins, InsConfig, InsFilter, InsNoise, LatitudeLongitude,
+    MagBiasWalk, MagneticField, Micros, NavState, Ned, Rot, StartSigmas, StartState, TangentPlane, Vec3,
 };
 use strapdown_physics::{Airframe, BaroErrors, GnssErrors, ImuErrors, MagErrors, SensorErrors, Simulator};
 
@@ -60,7 +60,7 @@ pub(crate) fn magnetic_field() -> Vec3<Ned, MagneticField> {
     Vec3::north_east_down::<magnetic_flux_density::microtesla>(21.0, 1.5, 43.0)
 }
 
-/// How uncertain the start is, and the turn-on biases of the IMU.
+/// How uncertain the start is, and the biases of the sensors.
 pub(crate) fn start_sigmas() -> StartSigmas {
     StartSigmas {
         position: meters(2.0),
@@ -69,12 +69,10 @@ pub(crate) fn start_sigmas() -> StartSigmas {
         heading: Angle::new::<angle::degree>(2.0),
         accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
         gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
+        // The barometer's 500 Pa.
+        baro_bias: meters(42.0),
+        mag_bias: microtesla(1.0),
     }
-}
-
-/// The magnetometer's bias along each axis, which stays the same throughout a flight.
-pub(crate) fn mag_bias() -> MagneticFluxDensity {
-    microtesla(1.0)
 }
 
 /// What the filter is told of the magnetometer's noise: more than there is. It doesn't know that an error of its tilt
@@ -111,7 +109,7 @@ pub(crate) fn sensor_errors() -> SensorErrors {
     };
     let mag = MagErrors {
         noise: microtesla(0.5),
-        bias: mag_bias(),
+        bias: start_sigmas().mag_bias,
         bias_time_constant: Time::new::<time::hour>(1_000.0),
         limit: microtesla(4_900.0),
         interval: Micros(100_000),
@@ -153,18 +151,18 @@ where
         attitude: Rot::from_raw(UnitQuaternion::from_scaled_axis(axes.raw() * turn) * truth.attitude.raw()),
         sigmas: start_sigmas(),
     };
-    // The 500 Pa of the barometer are 42 m, and change with a time constant of a day.
-    let baro_bias = 42.0;
-    let baro_walk = baro_bias * (2.0_f64 / 86_400.0).sqrt();
-    let covariance = start.covariance(extra_states(baro_bias, mag_bias().value)).unwrap();
+    let covariance = start.covariance().unwrap();
 
     let SensorErrors { imu, gnss, .. } = sensor_errors();
+    // The barometer's bias changes with a time constant of a day. The magnetometer's stays the same.
+    let baro_walk = start_sigmas().baro_bias * (2.0_f64 / 24.0).sqrt();
     let noise = InsNoise {
         accel: imu.accel_noise,
         gyro: imu.gyro_noise,
         accel_bias: imu.accel_bias_walk,
         gyro_bias: imu.gyro_bias_walk,
-        extra: extra_states(baro_walk, 0.0),
+        baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(baro_walk.value),
+        mag_bias: MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.0),
     };
     let config = InsConfig {
         gnss_lever_arm: gnss.unwrap().lever_arm,
@@ -172,8 +170,4 @@ where
         ..InsConfig::new(noise)
     };
     Ins::new(filter(start.mean(), &covariance), world.time(), config).unwrap()
-}
-
-pub(crate) fn extra_states(baro: f64, mag: f64) -> [f64; EXTRA_STATES] {
-    [baro, mag, mag, mag]
 }
