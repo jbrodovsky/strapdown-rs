@@ -236,6 +236,8 @@ mod tests {
     use super::{Geodetic, earth_rate, gravity, gravity_gradient};
     use crate::{Ecef, NavError, Ned, Vec3};
     use nalgebra::{Matrix3, Vector3};
+    use rand_chacha::ChaCha12Rng;
+    use rand_chacha::rand_core::{Rng, SeedableRng};
     use uom::si::f64::{Angle, Length};
     use uom::si::{acceleration, angle, angular_velocity, length};
 
@@ -269,6 +271,19 @@ mod tests {
         assert_eq!(g.latitude().value.to_bits(), 45_f64.to_radians().to_bits());
         assert_eq!(g.longitude().value.to_bits(), 10_f64.to_radians().to_bits());
         assert_eq!(g.height(), Length::new::<length::meter>(100.0));
+    }
+
+    #[test]
+    fn degrees_are_read_with_the_bits_of_to_degrees() {
+        let mut random = ChaCha12Rng::seed_from_u64(1);
+        let mut within = |degrees: f64| (f64::from(random.next_u32()) / f64::from(u32::MAX) * 2.0 - 1.0) * degrees;
+        for _ in 0..10_000 {
+            let g = place(within(90.0), within(180.0), 0.0);
+            for angle in [g.latitude(), g.longitude()] {
+                let degrees = angle.get::<angle::degree>();
+                assert_eq!(degrees.to_bits(), angle.value.to_degrees().to_bits(), "{degrees}");
+            }
+        }
     }
 
     fn new_in_degrees(latitude: f64, longitude: f64, height: f64) -> Result<Geodetic, NavError> {
@@ -309,15 +324,16 @@ mod tests {
         }
     }
 
+    /// Rounding doesn't take the latitude beyond 90 degrees there.
     #[test]
     fn a_pole_found_from_coordinates_is_a_place() {
         for latitude in [-90.0, 90.0] {
-            let found = Geodetic::from_ecef(&place(latitude, 30.0, 100.0).to_ecef()).unwrap();
-            assert!(Geodetic::new(found.latitude(), found.longitude(), found.height()).is_ok());
+            let found = Geodetic::from_ecef(&place(latitude, 30.0, 100.0).to_ecef());
+            assert!(found.is_ok(), "{latitude}: {found:?}");
         }
         for z in [-7e6, 7e6] {
-            let found = Geodetic::from_ecef(&Vec3::new::<length::meter>(0.0, 0.0, z)).unwrap();
-            assert!(Geodetic::new(found.latitude(), found.longitude(), found.height()).is_ok());
+            let found = Geodetic::from_ecef(&Vec3::new::<length::meter>(0.0, 0.0, z));
+            assert!(found.is_ok(), "{z}: {found:?}");
         }
     }
 
@@ -349,7 +365,7 @@ mod tests {
 
     /// Every half degree from pole to pole, the equator among them.
     #[test]
-    fn a_position_that_is_not_refused_has_a_latitude_that_new_accepts() {
+    fn a_position_outside_50_km_has_a_latitude() {
         for half_degrees in -180..=180 {
             let (sine, cosine) = (f64::from(half_degrees) / 2.0).to_radians().sin_cos();
             let at = |distance: f64| {
@@ -357,11 +373,8 @@ mod tests {
             };
             // A millimetre further out, so that rounding can't bring the first one inside.
             for distance in [50_000.001, 51_000.0, 100_000.0, 6_000_000.0] {
-                let found = at(distance).unwrap();
-                assert!(
-                    Geodetic::new(found.latitude(), found.longitude(), found.height()).is_ok(),
-                    "{half_degrees} half degrees at {distance} m: {found:?}"
-                );
+                let found = at(distance);
+                assert!(found.is_ok(), "{half_degrees} half degrees at {distance} m: {found:?}");
             }
             assert_eq!(at(49_900.0), Err(NavError::NearEarthCentre));
         }

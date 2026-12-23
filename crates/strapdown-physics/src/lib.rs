@@ -10,8 +10,7 @@
 //!
 //! ```
 //! use strapdown::uom::si::f64::{Angle, Length};
-//! use strapdown::uom::si::angle;
-//! use strapdown::uom::si::length;
+//! use strapdown::uom::si::{angle, length};
 //! use strapdown::{Geodetic, Micros, Motion, mechanize};
 //! use strapdown_physics::{PrescribedMotion, Weave};
 //!

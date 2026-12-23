@@ -480,9 +480,9 @@ impl<T: RealField + Copy, const E: usize, const N: usize> NavState<T, E, N> {
 impl StartState { pub fn covariance<T, const E: usize, const N: usize>(&self, extra: [f64; E]) -> Result<SMatrix<T, N, N>, NavError>; }
 ```
 
-- `from_si` doesn't check a covariance, and its docs say so. `Ins::handle` goes on refusing a fix whose covariance isn't symmetric and positive definite.
+- `from_si` doesn't check a covariance, and its docs say so. `from_standard_deviations` gives a negative deviation a negative variance: squared, a receiver's −1 for "no accuracy" would look like a good one. `Ins::handle` goes on refusing a fix whose covariance isn't symmetric and positive definite.
 - A covariance turns by the expression that `ned_covariance_in_ecef` and `Ins::solution` have now: `rotation * covariance * rotation.transpose()`, from left to right.
-- `StartState::covariance` refuses a deviation, also an extra one, that isn't finite (`NonFinite { what: "start sigmas" }`) or is negative (`Invalid`, the same `what`), and passes on the error of a position without a latitude. Until now that gave NaNs, which the filter then refused without saying why. Zero is allowed; `benchmarks/` uses it. Callers write `Dense::new(start.covariance([])?)?`.
+- `StartState::covariance` refuses a deviation, also an extra one, that isn't finite (`NonFinite`) or is negative (`Invalid`), and says which one: `what` is one of `"start position sigma"`, `"start velocity sigma"`, `"start tilt sigma"`, `"start heading sigma"`, `"start accel bias sigma"`, `"start gyro bias sigma"`, `"start extra sigma"`. It passes on the error of a position without a latitude. Until now that gave NaNs, which the filter then refused without saying why. Zero is allowed; `benchmarks/` uses it. Callers write `Dense::new(start.covariance([])?)?`.
 - `Ins::solution` can't fail. Its covariances stay NaN if there is no latitude, as documented.
 - The biases in `NavState` stay `Vector3<T>` inside, because `Vec3` has no scalar type yet. Stage 2 adds one; see the end.
 

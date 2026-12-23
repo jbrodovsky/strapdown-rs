@@ -677,7 +677,7 @@ fn upside_down_gravity_is_corrected() {
         runs[0]
             .increments()
             .iter()
-            .all(|(_, sample)| sample.velocity.si().z > 9.0)
+            .all(|(_, sample)| sample.velocity.get::<velocity::meter_per_second>().z > 9.0)
     );
 }
 
@@ -1064,8 +1064,8 @@ fn simulated_table() -> Table {
         let time = event.measured_at.0;
         match event.sample {
             SensorSample::Imu(increment) => {
-                angle += increment.angle.si();
-                velocity += increment.velocity.si();
+                angle += increment.angle.get::<angle::radian>();
+                velocity += increment.velocity.get::<velocity::meter_per_second>();
                 if time % 1_000_000 != 0 {
                     continue;
                 }
@@ -1095,8 +1095,8 @@ fn simulated_table() -> Table {
                 let FixVelocity::Full { velocity, .. } = fix.velocity else {
                     panic!("the simulated receiver reports every component of the velocity");
                 };
-                let along_ned = place.ned_to_ecef().inverse() * velocity;
-                let (north, east) = (along_ned.si().x, along_ned.si().y);
+                let along_ned = (place.ned_to_ecef().inverse() * velocity).get::<velocity::meter_per_second>();
+                let (north, east) = (along_ned.x, along_ned.y);
                 for (column, value) in [
                     ("latitude", place.latitude().get::<angle::degree>()),
                     ("longitude", place.longitude().get::<angle::degree>()),

@@ -5,7 +5,7 @@
 //!
 //! | Quantity | SI unit | Units | Also for |
 //! |---|---|---|---|
-//! | [`Position`] | m | [`uom::si::length`] | the way between two points, a lever arm |
+//! | [`Position`] | m | [`uom::si::length`] | a displacement, a lever arm |
 //! | [`LinearVelocity`] | m/s | [`uom::si::velocity`] | a change of velocity |
 //! | [`LinearAcceleration`] | m/s^2 | [`uom::si::acceleration`] | a specific force, an accelerometer's bias |
 //! | [`RotationVector`] | rad | [`uom::si::angle`] | an IMU's angle increment |
@@ -21,6 +21,12 @@
 //! | and each as a division by `Time` | `RotationVector` x `LinearVelocity` = `LinearVelocity`, and the other way round |
 //!
 //! For any other product, take the numbers with [`Vec3::si`] and name the result with [`Vec3::from_si`].
+//!
+//! [`uom::si::length`]: https://docs.rs/uom/0.38.0/uom/si/length/index.html
+//! [`uom::si::velocity`]: https://docs.rs/uom/0.38.0/uom/si/velocity/index.html
+//! [`uom::si::acceleration`]: https://docs.rs/uom/0.38.0/uom/si/acceleration/index.html
+//! [`uom::si::angle`]: https://docs.rs/uom/0.38.0/uom/si/angle/index.html
+//! [`uom::si::angular_velocity`]: https://docs.rs/uom/0.38.0/uom/si/angular_velocity/index.html
 
 use core::marker::PhantomData;
 use core::ops::{Div, Mul};
@@ -42,6 +48,8 @@ pub trait Quantity: sealed::Quantity + 'static {
 
 /// A single number that measures the same as the components of a [`Vec3`] of `Q`: a `uom` length for a
 /// [`Position`], for example.
+///
+/// [`Vec3::norm`] gives one. `get` reads it in any unit, as in `norm().get::<length::meter>()`.
 pub type Scalar<Q> = uom::si::Quantity<<Q as Quantity>::Dimension, uom::si::SI<f64>, f64>;
 
 /// `number`, which is in the SI unit of `Q`, with its quantity.
@@ -54,6 +62,9 @@ pub(crate) const fn scalar_from_si<Q: Quantity>(number: f64) -> Scalar<Q> {
 }
 
 /// A unit of the quantity `Q`: any that `uom` or [`units`](crate::units) has for it.
+///
+/// It is the `U` of [`Vec3::new`] and [`Vec3::get`], which take and give the numbers of a vector in that unit:
+/// `Vec3::new::<length::meter>(1.0, 2.0, 3.0)`.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a unit of `{Q}`",
     label = "this unit measures something else",
@@ -143,7 +154,7 @@ macro_rules! cross_products {
 }
 
 quantities! {
-    /// A position, or the way from one point to another, such as a lever arm. The SI unit is the metre.
+    /// A position, or the displacement from one point to another, such as a lever arm. The SI unit is the metre.
     Position: length::Length,
     /// A velocity, or a change of one. The SI unit is m/s.
     LinearVelocity: velocity::Velocity,
@@ -216,6 +227,16 @@ mod tests {
         }
     }
 
+    /// Asserts that every component of `found` has the bits of `expected`. A NaN only has to be one: arithmetic may
+    /// give it other bits, and does so without optimisation.
+    fn assert_same(found: &Vector3<f64>, expected: f64) {
+        if expected.is_nan() {
+            assert!(found.iter().all(|component| component.is_nan()), "{found:?}");
+        } else {
+            assert_eq!(bits(found), [expected.to_bits(); 3], "{expected:e}");
+        }
+    }
+
     /// The SI unit `U` leaves every number as it is, on the way in and on the way out.
     fn check_si_unit<Q: Quantity, U: UnitOf<Q>>() {
         let special = [
@@ -229,8 +250,8 @@ mod tests {
         ];
         for x in special.into_iter().chain(random_numbers(2).take(10_000)) {
             let vector = Vec3::<Body, Q>::new::<U>(x, x, x);
-            assert_eq!(bits(vector.si()), [x.to_bits(); 3], "{x:e}");
-            assert_eq!(bits(&vector.get::<U>()), [x.to_bits(); 3], "{x:e}");
+            assert_same(vector.si(), x);
+            assert_same(&vector.get::<U>(), x);
         }
     }
 
@@ -252,9 +273,9 @@ mod tests {
             assert_eq!(turn.si(), &(numbers * 2.0));
             assert_eq!(turn / duration, rate);
             let velocity = Vec3::<Body, LinearVelocity>::from_si(numbers);
-            let way: Vec3<Body, Position> = velocity * duration;
-            assert_eq!(way.si(), &(numbers * 2.0));
-            assert_eq!(way / duration, velocity);
+            let displacement: Vec3<Body, Position> = velocity * duration;
+            assert_eq!(displacement.si(), &(numbers * 2.0));
+            assert_eq!(displacement / duration, velocity);
             let acceleration = Vec3::<Body, LinearAcceleration>::from_si(numbers);
             let change: Vec3<Body, LinearVelocity> = acceleration * duration;
             assert_eq!(change.si(), &(numbers * 2.0));

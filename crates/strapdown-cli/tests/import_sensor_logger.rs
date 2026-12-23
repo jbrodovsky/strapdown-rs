@@ -282,8 +282,8 @@ fn location_cells(time: i64, fix: &GnssFix) -> Vec<String> {
     let FixVelocity::Full { velocity, .. } = fix.velocity else {
         panic!("the simulated receiver reports every component of the velocity");
     };
-    let along_ned = place.ned_to_ecef().inverse() * velocity;
-    let (north, east) = (along_ned.si().x, along_ned.si().y);
+    let along_ned = (place.ned_to_ecef().inverse() * velocity).get::<velocity::meter_per_second>();
+    let (north, east) = (along_ned.x, along_ned.y);
     let numbers = [
         5.0,
         0.1,
@@ -336,10 +336,11 @@ fn simulate(errors: ImuErrors) -> Recording {
             SensorSample::Imu(increment) => {
                 if let Some((middle, first)) = before {
                     if middle % SAMPLE == 0 {
-                        let rate = mount() * (first.angle + increment.angle).si() / 0.01;
+                        let rate = mount() * (first.angle + increment.angle).get::<angle::radian>() / 0.01;
                         push_vector(&mut recording.gyroscope, middle, &rate);
                     } else {
-                        let force = mount() * (first.velocity + increment.velocity).si() / 0.01;
+                        let force =
+                            mount() * (first.velocity + increment.velocity).get::<velocity::meter_per_second>() / 0.01;
                         // What the phone takes for gravity, pointing up as the app reports it.
                         let up = phone_to_ned(middle).inverse() * Vector3::new(0.0, 0.0, -9.806_65);
                         push_vector(&mut total, middle, &force);
@@ -1313,6 +1314,8 @@ fn a_fix_without_a_usable_place_is_dropped() {
         ("latitude", ""),
         ("longitude", "NaN"),
         ("altitude", "inf"),
+        // 37 km from the Earth's centre.
+        ("altitude", "-6330000"),
         ("latitude", "90.5"),
         ("longitude", "-180.5"),
         ("time", ""),
@@ -1323,16 +1326,6 @@ fn a_fix_without_a_usable_place_is_dropped() {
     let (summary, _) = import("no_place", &recording);
     assert_eq!(summary.dropped_fixes, 1 + bad.len());
     assert_eq!(summary.fixes, FIXES - 2 - bad.len());
-}
-
-#[test]
-fn a_fix_beyond_the_pole_has_no_position() {
-    let mut recording = android();
-    let (unchanged, _) = import("latitude_in_range", &recording);
-    recording.location.set(10, "latitude", "95");
-    let (summary, _) = import("latitude_beyond_the_pole", &recording);
-    assert_eq!(summary.dropped_fixes, unchanged.dropped_fixes + 1);
-    assert_eq!(summary.fixes, unchanged.fixes - 1);
 }
 
 /// The run starts at the first fix that has a velocity and an orientation, not before.

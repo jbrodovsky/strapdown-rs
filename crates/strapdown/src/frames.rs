@@ -45,10 +45,9 @@ impl NorthEastDown for Ltp {}
 
 /// A three-component vector of the quantity `Q`, resolved along the axes of frame `F`.
 ///
-/// Vectors add and subtract only within one frame and one quantity. A rate times a
-/// [`Time`](uom::si::f64::Time) is a change, a change divided by one is a rate, and some
-/// [cross products](Self::cross) have a quantity too: [`quantity`](crate::quantity) lists them all. A
-/// [`Rot`] takes a vector from one frame to another.
+/// Vectors add and subtract only within one frame and one quantity. A rate times a [`Time`] is a change, a
+/// change divided by one is a rate, and some [cross products](Self::cross) have a quantity too:
+/// [`quantity`](crate::quantity) lists them all. A [`Rot`] takes a vector from one frame to another.
 ///
 /// # Examples
 ///
@@ -72,7 +71,7 @@ impl NorthEastDown for Ltp {}
 /// let lever_arm: Vec3<Body, Position> = Vec3::new::<angle::degree>(50.0, -25.0, -100.0);
 /// ```
 ///
-/// A velocity over a minute is a way, which adds to a position:
+/// A velocity over a minute is a displacement, which adds to a position:
 ///
 /// ```
 /// use strapdown::uom::si::f64::Time;
@@ -107,6 +106,8 @@ impl NorthEastDown for Ltp {}
 /// let velocity = Vec3::<Ned, _>::new::<velocity::meter_per_second>(0.0, 50.0, 0.0);
 /// let later = position + velocity * Time::new::<time::second>(60.0);
 /// ```
+///
+/// [`Time`]: https://docs.rs/uom/0.38.0/uom/si/f64/type.Time.html
 pub struct Vec3<F: Frame, Q: Quantity> {
     /// In the SI unit of `Q`.
     components: Vector3<f64>,
@@ -147,7 +148,17 @@ impl<F: Frame, Q: Quantity> Vec3<F, Q> {
         &self.components
     }
 
-    /// The Euclidean length.
+    /// The Euclidean length, as a single number with its unit.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use strapdown::uom::si::length;
+    /// use strapdown::{Body, Position, Vec3};
+    ///
+    /// let lever_arm = Vec3::<Body, Position>::new::<length::meter>(2.0, -3.0, -6.0);
+    /// assert_eq!(lever_arm.norm().get::<length::meter>(), 7.0);
+    /// ```
     pub fn norm(self) -> Scalar<Q> {
         scalar_from_si::<Q>(self.components.norm())
     }
@@ -462,8 +473,7 @@ impl<Source: Frame, Target: Frame, Q: Quantity> Mul<Vec3<Source, Q>> for Rot<Sou
 ///
 /// ```
 /// use strapdown::uom::si::f64::{Angle, Length};
-/// use strapdown::uom::si::angle;
-/// use strapdown::uom::si::length;
+/// use strapdown::uom::si::{angle, length};
 /// use strapdown::{Geodetic, TangentPlane};
 ///
 /// let origin = Geodetic::new(

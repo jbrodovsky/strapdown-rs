@@ -188,8 +188,9 @@ fn percentile(sorted: &[f64], percent: usize) -> f64 {
 /// How far `track` is from each of `fixes` at the time of the fix, in the plane of north and east
 /// there.
 ///
-/// A fix from before the track's first point or after its last one has no distance, so there may be
-/// fewer distances than fixes.
+/// Some fixes have no distance, so there may be fewer distances than fixes: one from before the track's
+/// first point or after its last one, and one within 50 km of the Earth's centre, where no direction is
+/// north ([`NavError::NearEarthCentre`]).
 pub fn horizontal_distances(track: &Track, fixes: &[(Micros, GnssFix)]) -> Vec<Length> {
     let distance = |(time, fix): &(Micros, GnssFix)| {
         let to_ned = Geodetic::from_ecef(&fix.position).ok()?.ned_to_ecef().inverse();

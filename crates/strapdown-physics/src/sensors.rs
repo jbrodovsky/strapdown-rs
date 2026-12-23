@@ -309,8 +309,7 @@ impl Receiver {
 ///
 /// ```
 /// use strapdown::uom::si::f64::{Angle, Length};
-/// use strapdown::uom::si::angle;
-/// use strapdown::uom::si::length;
+/// use strapdown::uom::si::{angle, length};
 /// use strapdown::{Geodetic, Micros, SensorSource};
 /// use strapdown_physics::{ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
 ///

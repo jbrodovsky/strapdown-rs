@@ -436,11 +436,10 @@ mod tests {
                 error.norm().get::<velocity::meter_per_second>() < 1e-7,
                 "velocity at {time} s"
             );
-            let error = (after.position - now.position * 2.0 + before.position) / step / step - now.acceleration;
-            assert!(
-                error.norm().get::<acceleration::meter_per_second_squared>() < 1e-4,
-                "acceleration at {time} s"
-            );
+            let second_difference = (after.position - now.position * 2.0 + before.position).get::<length::meter>();
+            let acceleration = now.acceleration.get::<acceleration::meter_per_second_squared>();
+            let error = second_difference / (STEP * STEP) - acceleration;
+            assert!(error.norm() < 1e-4, "acceleration at {time} s");
             let rate = (radians(after.attitude) - radians(before.attitude)) / (2.0 * STEP);
             let error = rate - radians_per_second(now.attitude_rate);
             assert!(error.norm() < 1e-6, "angle rates at {time} s");
