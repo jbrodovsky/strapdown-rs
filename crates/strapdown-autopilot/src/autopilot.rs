@@ -45,30 +45,30 @@
 //!
 //! | Lost on a straight line | Half of 300 flights | 95 % | The worst of 300 |
 //! |---|---|---|---|
-//! | One sample | below 0.013 m | below 0.020 m | 0.031 m |
-//! | Three samples in a row | below 0.016 m | below 0.035 m | 0.64 m |
-//! | Ten samples in a row | below 0.34 m | below 0.72 m | 1.16 m |
+//! | One sample | below 0.013 m | below 0.019 m | 0.035 m |
+//! | Three samples in a row | below 0.015 m | below 0.035 m | 0.63 m |
+//! | Ten samples in a row | below 0.34 m | below 0.72 m | 1.11 m |
 //!
-//! The 0.64 m come from a gate of the filter: a fix just passed it without the loss, and just failed with it. Any small
+//! The 0.63 m come from a gate of the filter: a fix just passed it without the loss, and just failed with it. Any small
 //! disturbance can tip a gate, and then two flights differ by more. With every second sample lost for a minute, the
 //! vehicle stayed as close to its leg as without a loss.
 //!
-//! **Just after a corner of 90 degrees**, the motion changes fastest, and a hole does far more harm. These began 20 or
-//! 60 ms after the corner:
+//! **Just after a corner of 90 degrees**, the motion changes fastest, and a hole does far more harm. It began 20 or 60
+//! ms after the corner, and each row has the worse of the two:
 //!
 //! | Lost just after a corner | Half of the flights | The worst | Turned over |
 //! |---|---|---|---|
 //! | 12 ms | below 0.43 m | 0.9 m | none of 100 |
-//! | 40 ms | below 1.7 m | 8.1 m | none of 400 |
-//! | 60 ms | below 6.2 m | 146 m | 1 of 500 |
-//! | 80 ms | below 13 m | over 1 km | 7 of 100 |
-//! | 100 ms | below 28 m | over 500 m | all 100 |
+//! | 40 ms | below 1.6 m | 7.7 m | none of 400 |
+//! | 60 ms | below 5.7 m | 16 m | none of 2000 |
+//! | 80 ms | below 14 m | over 400 m | 3 of 300 |
+//! | 100 ms | below 38 m | over 400 m | all 100 |
 //!
-//! **So this is good for messages that get lost, even for many of them. It is no help if the IMU stops: after 60 ms, a
+//! **So this is good for messages that get lost, even for many of them. It is no help if the IMU stops: after 80 ms, a
 //! flight can be lost for good.** The actuators stay as they are during the hole, so the vehicle goes on turning. After
 //! it, the estimator can be more wrong about the attitude than it believes, and then its gates refuse the good fixes.
 //!
-//! A failsafe has to watch for that, and **just after a corner it has about 40 ms**. A healthy status isn't enough:
+//! A failsafe has to watch for that, and **just after a corner it has about 60 ms**. A healthy status isn't enough:
 //! where the IMU drives the loop, there is no step while nothing comes. So the failsafe needs a clock of its own. The
 //! next step bridges the hole, and [`Status::without_imu_data`] says how long it was. After more than about a second,
 //! the estimator has to start afresh.

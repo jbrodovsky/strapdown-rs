@@ -5,13 +5,13 @@ use std::ops::Range;
 use strapdown::nalgebra::{Vector2, Vector3};
 use strapdown::uom::si::f64::Velocity;
 use strapdown::uom::si::{length, velocity};
-use strapdown::{Estimator, Geodetic, Micros, Plant, SensorEvent, SensorSample, SensorSource};
+use strapdown::{Estimator, Geodetic, Micros, Plant, SensorEvent, SensorSource};
 use strapdown_autopilot::{
     AttitudeLaw, Autopilot, AutopilotConfig, CourseLaw, FromPath, Leg, Output, PathFollower, PathPoint, Status, Vehicle,
 };
 use strapdown_physics::{Airframe, Simulator};
 
-use crate::sensing::{meters, plane, told_mag_noise};
+use crate::sensing::{meters, plane};
 
 /// The time from one IMU sample to the next.
 const SAMPLE: Micros = Micros(4_000);
@@ -29,7 +29,9 @@ pub(crate) struct Flight<F: Airframe<4>, E, L, A, V: Vehicle> {
     pub(crate) world: Simulator<F, 4>,
     pub(crate) autopilot: Autopilot<E, L, A, V>,
     /// The speed on every leg.
-    leg_speed: Velocity,
+    pub(crate) leg_speed: Velocity,
+    /// Changes the events of the sensors before the autopilot gets them.
+    pub(crate) disturbance: fn(&mut SensorEvent),
     /// What the airframe is told if the autopilot wants this. Each has a type of its own.
     for_airframe: fn(&V::Actuators) -> F::Actuators,
 }
@@ -102,6 +104,7 @@ where
             world,
             autopilot,
             leg_speed,
+            disturbance: |_| {},
             for_airframe,
         }
     }
@@ -114,9 +117,7 @@ where
     pub(crate) fn step_with(&mut self, change: impl FnOnce(&mut Vec<SensorEvent>)) -> Moment<V::Actuators> {
         let mut events = Vec::new();
         while let Some(mut event) = self.world.next().unwrap() {
-            if let SensorSample::Mag(sample) = &mut event.sample {
-                sample.sigma = told_mag_noise();
-            }
+            (self.disturbance)(&mut event);
             events.push(event);
         }
         change(&mut events);

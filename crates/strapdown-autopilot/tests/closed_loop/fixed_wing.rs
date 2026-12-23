@@ -3,6 +3,7 @@
 //! It starts in steady flight at 25 m/s, on its leg or on the way that it is told to hold. Each kind of flight is in
 //! still air and in a wind of a quarter of its airspeed.
 
+use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::Vector2;
 use strapdown::uom::si::f64::{Angle, AngularVelocity, Force};
 use strapdown::uom::si::{angle, angular_velocity, force, length, torque, velocity};
@@ -23,8 +24,8 @@ use strapdown_physics::{
 
 use crate::flight::{Flight, HEIGHT_LIMIT, Moment, Parts, assert_all_healthy, check_limits, point, rms};
 use crate::sensing::{
-    EXTRA_STATES, InsWith, STATES, State, StateCovariance, ekf, ins, magnetic_field, meters, meters_per_second,
-    pascals, plane, seconds, sensor_errors, ukf,
+    EXTRA_STATES, InsWith, STATES, State, StateCovariance, add_field, ekf, ins, magnetic_field, meters,
+    meters_per_second, pascals, plane, seconds, sensor_errors, ukf,
 };
 
 /// The airspeed on every leg, in m/s.
@@ -305,43 +306,64 @@ fn it_flies_round_an_orbit_either_way() {
     }
 }
 
-/// 1 km to the north, and then to the east.
+/// The aircraft flies to the north as far as `corner`, in metres, and then to the east.
 ///
-/// An aircraft can't turn on the spot. The course may turn at 0.56 rad/s, so a quarter turn takes 2.8 s, and the
-/// aircraft follows it with its `course_time` of 2 s. At 28 m/s over the ground, it gets no farther than 28 * 4.8 = 134
-/// m past the new leg. Then the distance shrinks to a third in the time in which it flies its lookahead: 100 m at 19.7
-/// m/s against the wind, or 5.1 s. After 30 s, 134 * exp(-25.2 / 5.1) = 1 m is left, and the limits hold again.
+/// It can't turn on the spot. The course may turn at 0.56 rad/s, so a quarter turn takes 2.8 s, and the aircraft
+/// follows it with its `course_time` of 2 s. At 28 m/s over the ground, it gets no farther than 28 * 4.8 = 134 m past
+/// the new leg. Then the distance shrinks to a third in the time in which it flies its lookahead: 100 m at 19.7 m/s
+/// against the wind, or 5.1 s. After 30 s, 134 * exp(-25.2 / 5.1) = 1 m is left, and the limits hold again.
 ///
 /// All the time, it must keep its height to the 5 m that the design allows a turn.
-#[test]
-fn it_turns_from_one_leg_into_the_next() {
-    let corner = point(1_000.0, 0.0, START_HEIGHT);
+fn check_turn(
+    name: &str,
+    mut flight: Flight<Aerosonde, InsWith<Ekf<State>>, LineOfSight<f64>, AttitudeController<f64>, FixedWing>,
+    corner: f64,
+) {
     let to_the_north = Leg::Line {
         from: point(0.0, 0.0, START_HEIGHT),
-        to: corner,
+        to: point(corner, 0.0, START_HEIGHT),
     };
     let to_the_east = Leg::Line {
-        from: corner,
-        to: point(1_000.0, 2_000.0, START_HEIGHT),
+        from: point(corner, 0.0, START_HEIGHT),
+        to: point(corner, 2_000.0, START_HEIGHT),
     };
+    flight.follow(to_the_north);
+    let before = flight.fly_to_the_end();
+    flight.follow(to_the_east);
+    let turn = flight.fly(30);
+    let after = flight.fly(40);
+    for moments in [&before, &turn, &after] {
+        assert_all_healthy(moments);
+    }
+    check_flight(&format!("before the {name}"), &before, to_the_north);
+    check_flight(&format!("after the {name}"), &after, to_the_east);
+
+    check_airspeed(name, &turn);
+    let heights = turn.iter().map(|moment| (moment.height - START_HEIGHT).abs());
+    let off = heights.fold(0.0, f64::max);
+    println!("{name}: {off:.2} m off its height at most");
+    assert!(off < 5.0, "{name}: {off} m");
+}
+
+#[test]
+fn it_turns_from_one_leg_into_the_next() {
+    for wind in WINDS {
+        let flight = flight(ekf, line_of_sight(), geometric(), wind);
+        check_turn(&format!("turn, wind {wind:?}"), flight, 1_000.0);
+    }
+}
+
+/// After 20 s on a straight leg, a field of 5 uT on board begins. It is across the Earth's 21 uT and turns the measured
+/// heading by 13 degrees. For the next 50 to 60 s, nothing else shows the filter its heading. Then comes the turn.
+///
+/// With 100 seeds in wind, the RMS distance after the turn was 0.90 m (median) and 2.06 m at most. Without the field it
+/// was 0.81 m and 1.90 m.
+#[test]
+fn it_turns_into_the_next_leg_with_a_field_on_board() {
     for wind in WINDS {
         let mut flight = flight(ekf, line_of_sight(), geometric(), wind);
-        flight.follow(to_the_north);
-        let before = flight.fly_to_the_end();
-        flight.follow(to_the_east);
-        let turn = flight.fly(30);
-        let after = flight.fly(40);
-        for moments in [&before, &turn, &after] {
-            assert_all_healthy(moments);
-        }
-        check_flight(&format!("before the turn, wind {wind:?}"), &before, to_the_north);
-        check_flight(&format!("after the turn, wind {wind:?}"), &after, to_the_east);
-
-        check_airspeed(&format!("turn, wind {wind:?}"), &turn);
-        let heights = turn.iter().map(|moment| (moment.height - START_HEIGHT).abs());
-        let off = heights.fold(0.0, f64::max);
-        println!("turn, wind {wind:?}: {off:.2} m off its height at most");
-        assert!(off < 5.0, "turn, wind {wind:?}: {off} m");
+        flight.disturbance = |event| add_field(event, Micros(20_000_000), 0.0, 5.0);
+        check_turn(&format!("turn with a field, wind {wind:?}"), flight, 2_000.0);
     }
 }
 

@@ -11,7 +11,8 @@ use strapdown::uom::si::{
 };
 use strapdown::{
     AccelBiasWalk, BaroBiasWalk, Geodetic, GyroBiasWalk, Ins, InsConfig, InsFilter, InsNoise, LatitudeLongitude,
-    MagBiasWalk, MagneticField, Micros, NavState, Ned, Rot, StartSigmas, StartState, TangentPlane, Vec3,
+    MagBiasWalk, MagneticField, Micros, NavState, Ned, Rot, SensorEvent, SensorSample, StartSigmas, StartState,
+    TangentPlane, Vec3,
 };
 use strapdown_physics::{Airframe, BaroErrors, GnssErrors, ImuErrors, MagErrors, SensorErrors, Simulator};
 
@@ -73,13 +74,6 @@ pub(crate) fn start_sigmas() -> StartSigmas {
         baro_bias: meters(42.0),
         mag_bias: microtesla(1.0),
     }
-}
-
-/// What the filter is told of the magnetometer's noise: more than there is. It doesn't know that an error of its tilt
-/// turns the heading too, and would be too sure of its heading in turns. `crates/strapdown-physics/tests/aiding.rs`
-/// shows that it is consistent with this.
-pub(crate) fn told_mag_noise() -> MagneticFluxDensity {
-    microtesla(2.5)
 }
 
 /// A BMI088 on a vehicle that vibrates, and usual sensors beside it. Nothing comes late.
@@ -170,4 +164,15 @@ where
         ..InsConfig::new(noise)
     };
     Ins::new(filter(start.mean(), &covariance), world.time(), config).unwrap()
+}
+
+/// From `begin` on, the magnetometer also measures a field of so many microteslas to the front and to the right, which
+/// comes from a current on board.
+pub(crate) fn add_field(event: &mut SensorEvent, begin: Micros, forward: f64, right: f64) {
+    if let SensorSample::Mag(sample) = &mut event.sample
+        && event.measured_at >= begin
+    {
+        let added = Vec3::forward_right_down::<magnetic_flux_density::microtesla>(forward, right, 0.0);
+        sample.field = sample.field + added;
+    }
 }

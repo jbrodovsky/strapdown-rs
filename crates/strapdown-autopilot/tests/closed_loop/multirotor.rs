@@ -21,8 +21,8 @@ use strapdown_physics::{BodyState, Earth, Environment, FlightDynamics, SensorSui
 
 use crate::flight::{Flight, HEIGHT_LIMIT, Moment, Parts, assert_all_healthy, check_limits, ground, point, rms};
 use crate::sensing::{
-    EXTRA_STATES, STATES, State, StateCovariance, ekf, ins, magnetic_field, meters, meters_per_second, plane, seconds,
-    sensor_errors, ukf,
+    EXTRA_STATES, STATES, State, StateCovariance, add_field, ekf, ins, magnetic_field, meters, meters_per_second,
+    plane, seconds, sensor_errors, ukf,
 };
 
 /// The speed on every leg, in m/s.
@@ -300,6 +300,36 @@ fn it_hovers_between_two_legs() {
     let moments = flight.fly_to_the_end();
     assert_all_healthy(&moments);
     check_limits("back", &moments, CROSS_TRACK_LIMIT, |_| back);
+}
+
+/// A minute of hover, a second one with a field of 5 uT on board, and then a dash to the north at 10 m/s.
+///
+/// The nose points to the east, so the field is across the Earth's 21 uT and turns the measured heading by 13 degrees.
+/// In a hover, nothing else shows the filter its heading. When the vehicle accelerates, the wrong one makes it reject
+/// good fixes for some seconds.
+///
+/// With 100 seeds, that made an RMS distance from the leg of 0.64 m (median) and 1.09 m at most. Without the field it
+/// was 0.35 m and 0.92 m.
+#[test]
+fn it_stays_at_its_leg_when_a_field_on_board_begins_in_a_hover() {
+    let world = world(1);
+    let estimator = ins(ekf, &world);
+    let mut flight = flight(world, estimator, line_of_sight(), geometric(), x500());
+    flight.leg_speed = meters_per_second(10.0);
+    flight.disturbance = |event| add_field(event, Micros(60_000_000), 5.0, 0.0);
+    flight.autopilot.command(hover_at(0.0, 0.0));
+    let moments = flight.fly(120);
+    assert_all_healthy(&moments);
+    check_hover("hover with a field", &moments, 0.0, 0.0);
+
+    let dash = Leg::Line {
+        from: point(0.0, 0.0, 250.0),
+        to: point(500.0, 0.0, 250.0),
+    };
+    flight.follow(dash);
+    let moments = flight.fly(40);
+    assert_all_healthy(&moments);
+    check_limits("dash with a field", &moments, CROSS_TRACK_LIMIT, |_| dash);
 }
 
 #[test]
