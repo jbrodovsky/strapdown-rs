@@ -89,7 +89,7 @@ pub enum ImportError {
     TimeJumpsAhead {
         /// The file.
         path: PathBuf,
-        /// The line of the jump that costs the most rows, counted from 1.
+        /// The line of the jump that is named, counted from 1.
         line: u64,
         /// How many rows would be skipped.
         skipped: usize,
@@ -106,7 +106,7 @@ pub enum ImportError {
     NotInOrder {
         /// The file.
         path: PathBuf,
-        /// The line of the first row that would be skipped, counted from 1.
+        /// The line at which the fault begins that is named, counted from 1.
         line: u64,
         /// How many rows would be skipped.
         skipped: usize,
