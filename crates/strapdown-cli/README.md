@@ -372,7 +372,7 @@ item         part  until (s)  off the way, RMS (m)  largest (m)  off its height,
 2      flies back      463.5                  0.37         0.88                     0.55         1.17
 1           lands      523.4                     -            -                        -            -
 
-It touched the ground at 522.8 s, 0.7 m from its place (0.1 m along its way and 0.7 m across), at 0.46 m/s down and with a bank of 2 degrees.
+It touched the ground at 522.8 s, 0.7 m from its place (0.1 m along its way and 0.6 m across), at 0.46 m/s down and with a bank of 2 degrees.
 
 navigation error      RMS  largest  RMS in standard deviations
 position (m)        3.287   32.260                        0.92
@@ -380,7 +380,7 @@ velocity (m/s)      0.345    2.690                        1.07
 attitude (degrees)  0.919    2.325                        1.67
 
 measurements   accepted  forced  rejected  unused
-barometer         12772       0        11       0
+barometer         12773       0        11       0
 magnetometer       5113       0         0       0
 GNSS position       481       0         0       0
 GNSS velocity       480       0         1       0
