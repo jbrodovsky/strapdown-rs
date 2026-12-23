@@ -70,6 +70,9 @@ pub struct LandingProcedure {
     pub settling_time: Time,
     /// A slower aircraft stands still.
     pub standstill_speed: Velocity,
+    /// An aircraft that has touched the ground for this long stands still, whatever its navigation says. Without GNSS,
+    /// that may show a speed that isn't there.
+    pub longest_slide: Time,
 }
 
 impl LandingProcedure {
@@ -126,6 +129,10 @@ impl FixedWingProcedures {
             (
                 landing.standstill_speed.value,
                 "landing.standstill_speed isn't more than zero",
+            ),
+            (
+                landing.longest_slide.value,
+                "landing.longest_slide isn't more than zero",
             ),
         ];
         let zero_or_more = [

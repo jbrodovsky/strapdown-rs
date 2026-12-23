@@ -104,3 +104,43 @@ impl FixedWing {
             .map(|Airflow { airspeed, .. }| airspeed)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::FixedWingCommand;
+    use crate::{FixedWing, FlightState, aerosonde};
+    use strapdown::uom::si::f64::{Angle, Length, Pressure, Time, Velocity};
+    use strapdown::uom::si::{angle, pressure, time, velocity};
+    use strapdown::{Micros, Rot, Vec3};
+
+    fn meters_per_second(number: f64) -> Velocity {
+        Velocity::new::<velocity::meter_per_second>(number)
+    }
+
+    /// With its motor off, it can't hold any airspeed without sinking. So it sinks faster for a higher one, also if it
+    /// is already faster than the least that it flies at.
+    #[test]
+    fn a_glide_points_the_nose_lower_for_a_higher_airspeed() {
+        // 22 m/s at sea level.
+        let now = FlightState {
+            time: Micros(0),
+            position: Vec3::zeros(),
+            velocity: Vec3::north_east_down::<velocity::meter_per_second>(22.0, 0.0, 0.0),
+            attitude: Rot::identity(),
+            rate: Vec3::zeros(),
+            height: Length::default(),
+            dynamic_pressure: Some(Pressure::new::<pressure::pascal>(0.5 * 1.225 * 22.0 * 22.0)),
+        };
+        let pitch = |airspeed| {
+            let mut aircraft = FixedWing::new(&aerosonde::properties(), &aerosonde::response()).unwrap();
+            let glide = FixedWingCommand::Glide {
+                airspeed: meters_per_second(airspeed),
+            };
+            let wanted = aircraft.obey(&glide, &now, Time::new::<time::second>(0.02)).unwrap();
+            assert!(wanted.thrust.value < 1e-9, "{:?}", wanted.thrust);
+            wanted.attitude.roll_pitch_heading().pitch
+        };
+        let lower = pitch(22.0) - pitch(26.0);
+        assert!(lower > Angle::new::<angle::degree>(5.0), "{lower:?}");
+    }
+}

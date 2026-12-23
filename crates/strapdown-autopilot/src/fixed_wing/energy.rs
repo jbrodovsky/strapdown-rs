@@ -254,16 +254,20 @@ impl EnergyControl {
     /// If the last call got less power than it asked for, there is more drag than it thought. If it got less climb,
     /// the nose has to be higher. Limits don't disturb this, since what was asked for is always within them.
     fn learn(&mut self, climb: f64, air: &Airflow, elapsed: f64) -> Result<(f64, f64), ControlError> {
-        let (mut missing_power, mut missing_climb) = (0.0, 0.0);
+        let (mut missing_thrust, mut missing_climb) = (0.0, 0.0);
+        if !air.is_measured {
+            // Nobody knows how much power the airspeed takes. The sensor may have been wrong for long before anybody
+            // noticed, so what it taught doesn't count any more.
+            self.learned_drag.reset();
+        }
         if let Some(asked) = self.asked {
             missing_climb = asked.climb - climb;
-            // Without a reading, nobody knows how much power the airspeed took.
             if asked.air.is_measured && air.is_measured {
                 let into_airspeed = power_between(asked.air.airspeed, air.airspeed, elapsed);
-                missing_power = asked.power - climb - into_airspeed;
+                let missing_power = asked.power - climb - into_airspeed;
+                missing_thrust = missing_power * self.weight / air.airspeed;
             }
         }
-        let missing_thrust = missing_power * self.weight / air.airspeed;
         let missing_slope = missing_climb / air.airspeed;
         Ok((
             self.learned_drag.update(&missing_thrust, &0.0, elapsed)?,
@@ -286,7 +290,8 @@ impl EnergyControl {
     /// motor's power goes from `least`, with the throttle closed, to `most`.
     ///
     /// If the motor has too little power even to hold the height, the airspeed stays below the wanted one: the aircraft
-    /// sinks for the least airspeed only. In the same way, it doesn't climb to get slower.
+    /// sinks for the least airspeed only. In the same way, it doesn't climb to get slower. A glide with the motor off
+    /// always sinks as fast as the wanted airspeed takes.
     ///
     /// This counts on a motor that works. If it is dead, `most` is far too high, so the aircraft doesn't sink in time
     /// and gets slower than the least airspeed.
@@ -294,7 +299,12 @@ impl EnergyControl {
         let for_least_airspeed = power_between(air.airspeed, self.least_airspeed(air.density), self.airspeed_time);
         let left_at_wanted_airspeed = most - for_airspeed;
         let left_at_least_airspeed = most - for_least_airspeed;
-        let highest = left_at_wanted_airspeed.max(left_at_least_airspeed.min(0.0));
+        let glides = most <= least;
+        let highest = if glides {
+            left_at_wanted_airspeed
+        } else {
+            left_at_wanted_airspeed.max(left_at_least_airspeed.min(0.0))
+        };
         let lowest = (least - for_airspeed).min(0.0);
         wanted.max(lowest).min(highest)
     }
