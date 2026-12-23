@@ -7,37 +7,49 @@
 //! (thrust - drag) * airspeed / weight  =  climb rate + airspeed * acceleration / gravity
 //! ```
 //!
-//! So the thrust sets both together, and the pitch only sets how they share the power. This is the total energy
-//! control of A. A. Lambregts, *Vertical Flight Path and Speed Control Autopilot Design Using Total Energy
-//! Principles*, AIAA paper 83-2239, 1983. All powers in this file are over the weight. The steps, in the order of the
-//! file:
+//! So the thrust sets both together, and the pitch only sets how they share the power. Others call this a total energy
+//! control system, or TECS. It is from A. A. Lambregts, *Vertical Flight Path and Speed Control Autopilot Design Using
+//! Total Energy Principles*, AIAA paper 83-2239, 1983. All powers in this file are over the weight. The steps, in the
+//! order of the file:
 //!
 //! 1. **Learn** what the numbers of the aircraft get wrong, from what came of the last call.
 //! 2. **Ask** for the climb rate that makes up the height, and for the power that brings the airspeed to the wanted
 //!    one.
 //! 3. **Share** the power that the motor has: the airspeed comes first, and the climb gets what is left.
-//! 4. **The sum of both is the thrust, and the climb is the pitch.**
+//! 4. **The climb is the pitch, and the sum of both is the thrust.** When a climb ends, the nose needs a moment to come
+//!    down. Until then the aircraft climbs on, and gets the power for that.
+//!
+//! # The propeller
+//!
+//! A propeller pulls less the faster it flies. The first edition of Beard and McLain's *Small Unmanned Aircraft* has
+//! this form for it in chapter 4:
+//!
+//! ```text
+//! pull = static thrust * throttle^2 - number * airspeed^2
+//! ```
+//!
+//! Both parts fall with the density of the air. The second one grows with the dynamic pressure, as the drag does. So it
+//! counts as drag here, and the thrust is the first part alone.
 
 use regulate::pid::{Gains, Pid};
 use regulate::{ControlError, Controller, OutputLimits};
 
 use super::{Airflow, CourseSpeedHeight, FixedWingProperties, FixedWingResponse, GRAVITY, LEAST_AIRSPEED, Line};
-use super::{LevelFlight, sea_level_pressure};
+use super::{LevelFlight, SEA_LEVEL_DENSITY, sea_level_pressure};
 use crate::FlightState;
 
 /// The steepest path that is asked for, up or down, as the climb rate over the airspeed: 30 degrees. The motor's power
 /// sets a lower limit in normal flight.
 const STEEPEST: f64 = 0.5;
 
-/// The most drag that is learned, as a part of the static thrust. For an Aerosonde, that is one and a half times its
-/// drag in cruise. Gliding with the throttle closed takes half of it, since the propeller brakes less than
-/// [`Propeller`] says.
+/// The most drag that is learned, as a part of the static thrust: 16.5 N for an Aerosonde. Gliding with the throttle
+/// closed takes half of it, since the propeller brakes 8 N less then than the form above says.
 const MOST_LEARNED_DRAG: f64 = 0.25;
 
 /// The most pitch that is learned, in degrees.
 const MOST_LEARNED_PITCH: f64 = 5.0;
 
-/// A missing thrust below this part of the static thrust is too small to matter, and counts as none.
+/// A missing thrust below this part of the most that the motor can give is too small to matter, and counts as none.
 const TOO_SMALL: f64 = 0.01;
 
 /// The energy control of a fixed-wing.
@@ -51,8 +63,9 @@ pub(super) struct EnergyControl {
     airspeed_time: f64,
     /// The dynamic pressure at the least airspeed that is flown, in Pa.
     least_pressure: f64,
-    propeller: Propeller,
-    /// The drag in level flight in N, for each dynamic pressure in Pa.
+    /// The thrust with full throttle at sea level, in N.
+    static_thrust: f64,
+    /// The drag in level flight in N, with that of the propeller, for each dynamic pressure in Pa.
     drag: Line,
     /// The angle of attack in rad, for each load over dynamic pressure in 1/Pa.
     angle_of_attack: Line,
@@ -63,7 +76,7 @@ pub(super) struct EnergyControl {
     asked: Option<Asked>,
 }
 
-/// What the last call asked for, and the airspeed that the aircraft had then.
+/// What one call asked for, and how the air came at the aircraft then. The next call compares it with what came of it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Asked {
     /// For climbing and for getting faster together, in m/s.
@@ -75,15 +88,12 @@ struct Asked {
 
 impl EnergyControl {
     pub(super) fn new(properties: &FixedWingProperties, response: &FixedWingResponse) -> Result<Self, ControlError> {
-        let propeller = Propeller {
-            static_thrust: properties.static_thrust.value,
-            pitch_speed: properties.pitch_speed.value,
-        };
-        // In level flight, the propeller pulls just as hard as the air brakes.
+        let static_thrust = properties.static_thrust.value;
+        // In level flight, the thrust is just as large as the drag.
         let drag = |flight: &LevelFlight| {
             [
                 sea_level_pressure(flight.airspeed),
-                propeller.thrust(flight.throttle, flight.airspeed.value),
+                static_thrust * flight.throttle * flight.throttle,
             ]
         };
         // In level flight, the nose is above the path by the angle of attack, and the wing carries the weight once.
@@ -95,13 +105,10 @@ impl EnergyControl {
             height_time: response.height_time.value,
             airspeed_time: response.airspeed_time.value,
             least_pressure: LEAST_AIRSPEED * LEAST_AIRSPEED * sea_level_pressure(properties.stall_speed),
-            propeller,
+            static_thrust,
             drag: Line::through(drag(cruise), drag(fast)),
             angle_of_attack: Line::through(angle_of_attack(cruise), angle_of_attack(fast)),
-            learned_drag: Pid::new(
-                learn,
-                OutputLimits::symmetric(MOST_LEARNED_DRAG * propeller.static_thrust)?,
-            ),
+            learned_drag: Pid::new(learn, OutputLimits::symmetric(MOST_LEARNED_DRAG * static_thrust)?),
             learned_pitch: Pid::new(learn, OutputLimits::symmetric(MOST_LEARNED_PITCH.to_radians())?),
             asked: None,
         })
@@ -117,16 +124,17 @@ impl EnergyControl {
         bank: f64,
         elapsed: f64,
     ) -> Result<(f64, f64), ControlError> {
-        let (learned_drag, learned_pitch) = self.learn(-now.velocity.si().z, air, elapsed)?;
+        let present_climb = -now.velocity.si().z;
+        let (learned_drag, learned_pitch) = self.learn(present_climb, air, elapsed)?;
         let drag = self.drag.at(air.dynamic_pressure) + learned_drag;
         let thrust_per_power = self.weight / air.airspeed;
-        let [least, most] =
-            [0.0, 1.0].map(|throttle| (self.propeller.thrust(throttle, air.airspeed) - drag) / thrust_per_power);
+        let [least, most] = [0.0, self.full_thrust(air)].map(|thrust| (thrust - drag) / thrust_per_power);
 
         let wanted_climb = command.climb_rate.value + (command.height - now.height).value / self.height_time;
         let for_airspeed = self.power_for_airspeed(command, air);
         let climb = self.share_for_climb(wanted_climb, for_airspeed, [least, most], air);
-        let power = (climb + for_airspeed).max(least).min(most);
+        // While the nose still comes down from a climb, the climb that is left takes its power too.
+        let power = (climb.max(present_climb) + for_airspeed).max(least).min(most);
         self.asked = Some(Asked {
             power,
             climb,
@@ -181,7 +189,9 @@ impl EnergyControl {
     /// sinks for the least airspeed only. In the same way, it doesn't climb to get slower.
     fn share_for_climb(&self, wanted: f64, for_airspeed: f64, [least, most]: [f64; 2], air: &Airflow) -> f64 {
         let for_least_airspeed = power_between(air.airspeed, self.least_airspeed(air), self.airspeed_time);
-        let highest = (most - for_airspeed).max((most - for_least_airspeed).min(0.0));
+        let left_at_wanted_airspeed = most - for_airspeed;
+        let left_at_least_airspeed = most - for_least_airspeed;
+        let highest = left_at_wanted_airspeed.max(left_at_least_airspeed.min(0.0));
         let lowest = (least - for_airspeed).min(0.0);
         wanted.max(lowest).min(highest)
     }
@@ -196,40 +206,21 @@ impl EnergyControl {
         if !thrust.is_finite() {
             return Err(ControlError::NonFinite);
         }
-        let throttle = self.propeller.throttle(thrust, air.airspeed);
-        let missing = thrust - self.propeller.thrust(throttle, air.airspeed);
-        let matters = missing.abs() >= TOO_SMALL * self.propeller.static_thrust;
+        let full = self.full_thrust(air);
+        let given = thrust.max(0.0).min(full);
+        let missing = thrust - given;
+        let matters = missing.abs() >= TOO_SMALL * full;
+        let throttle = libm::sqrt(given / full);
         Ok((throttle, if matters { missing } else { 0.0 }))
+    }
+
+    /// The thrust with full throttle in this air, in N.
+    fn full_thrust(&self, air: &Airflow) -> f64 {
+        self.static_thrust * air.density / SEA_LEVEL_DENSITY
     }
 }
 
 /// The power over the weight that takes the airspeed `from` one `to` another, both in m/s, in `duration` seconds.
 fn power_between(from: f64, to: f64, duration: f64) -> f64 {
     (to * to - from * from) / (2.0 * GRAVITY * duration)
-}
-
-/// The propeller of an electric motor: `thrust = static_thrust * (throttle^2 - (airspeed / pitch_speed)^2)`.
-///
-/// This is the form that the first edition of Beard and McLain's *Small Unmanned Aircraft* has in chapter 4. The
-/// propeller pushes the air back as fast as the throttle says, and pulls if that is faster than the aircraft flies.
-#[derive(Debug, Clone, Copy, PartialEq)]
-struct Propeller {
-    /// In N.
-    static_thrust: f64,
-    /// In m/s.
-    pitch_speed: f64,
-}
-
-impl Propeller {
-    /// The thrust in N at a `throttle` from 0 to 1.
-    fn thrust(&self, throttle: f64, airspeed: f64) -> f64 {
-        let slip = airspeed / self.pitch_speed;
-        self.static_thrust * (throttle * throttle - slip * slip)
-    }
-
-    /// The throttle that gives this `thrust`, or comes closest.
-    fn throttle(&self, thrust: f64, airspeed: f64) -> f64 {
-        let slip = airspeed / self.pitch_speed;
-        libm::sqrt((thrust / self.static_thrust + slip * slip).max(0.0)).min(1.0)
-    }
 }
