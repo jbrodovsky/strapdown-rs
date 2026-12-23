@@ -10,14 +10,12 @@
 //! | [`LineOfSight`](orientate::vehicle::path::LineOfSight) | how far ahead it aims, in m | |
 //! | [`IntegralLineOfSight`](orientate::vehicle::path::IntegralLineOfSight) | the same, and a gain | gets rid of a steady offset, over time |
 //! | [`VectorField`](orientate::vehicle::path::VectorField) | the angle at which it approaches, in rad, and a gain in 1/m | |
-//! | [`PurePursuit`](orientate::vehicle::path::PurePursuit) | how far ahead it aims, in m: more than it can be off | steers through [`PathSetpoint::course_rate`] alone, and nothing in it removes a steady offset |
+//! | [`PurePursuit`](orientate::vehicle::path::PurePursuit) | how far ahead it aims, in m: more than it can be off | steers through [`PathSetpoint::course_rate`] alone, and nothing in it removes a steady offset. It doesn't suit a multirotor that drifts as it sets off: from a tenth of the wanted speed on, it takes the drift for the course |
 //!
 //! `orientate`'s paths are flat and have no end. The height along a leg and the way that is left are added here.
 
 use orientate::vehicle::VehicleState;
-use orientate::vehicle::path::{
-    CourseRateLimiter, CourseSetpoint, Line, Orbit, Path, PathPoint as GroundPoint, PathState,
-};
+use orientate::vehicle::path::{CourseRateLimiter, CourseSetpoint, Line, Orbit, PathPoint as GroundPoint, PathState};
 use orientate::{Guidance, GuidanceError};
 use strapdown::nalgebra::Vector2;
 use strapdown::uom::si::f64::{Angle, AngularVelocity, Length, Time, Velocity};
@@ -30,6 +28,13 @@ use crate::{ControlFault, FlightState};
 /// The direction of so slow a motion is mostly noise. `PurePursuit` would take it for the course, and send a
 /// multirotor away from its leg as it sets off.
 const STANDSTILL: f64 = 0.1;
+
+/// The shortest line that is followed, in metres over the ground.
+///
+/// Two points straight above each other are not quite so on the plane, because the Earth is round: 10 km from the
+/// plane's origin, 100 m of height moves a point by 0.16 m. Such a line has no direction worth following, and it
+/// would ask for a climb rate of hundreds of times the speed.
+const SHORTEST_LINE: f64 = 1.0;
 
 /// Any `orientate` law from a place beside a path to a course.
 ///
@@ -55,6 +60,10 @@ impl PathPoint {
     /// The point seen from above: north and east, in metres.
     fn ground(&self) -> Vector2<f64> {
         Vector2::new(self.north.get::<length::meter>(), self.east.get::<length::meter>())
+    }
+
+    fn is_finite(&self) -> bool {
+        self.north.is_finite() && self.east.is_finite() && self.height.is_finite()
     }
 }
 
@@ -91,29 +100,48 @@ pub enum Leg {
 }
 
 impl Leg {
-    /// Refuses a leg that cannot be flown at `speed`.
-    fn check(&self, speed: Velocity) -> Result<(), ControlFault> {
+    /// Refuses a leg that cannot be flown at `speed` with a course that turns by up to `max_course_rate`, in rad/s.
+    fn check(&self, speed: Velocity, max_course_rate: f64) -> Result<(), ControlFault> {
+        if !self.is_finite() || !speed.is_finite() {
+            return Err(GuidanceError::NonFinite.into());
+        }
+        let speed = speed.get::<velocity::meter_per_second>();
         let reason = match self {
-            Self::Line { from, to } if from.ground() == to.ground() => "the leg has no length over the ground",
-            Self::Orbit { radius, .. } if *radius <= Length::default() => "the radius of the orbit is not positive",
-            _ if speed <= Velocity::default() => "the speed is not positive",
-            _ => return self.check_finite(speed).map_err(ControlFault::Guidance),
+            _ if speed <= 0.0 => "the speed is not positive",
+            Self::Line { from, to } if (to.ground() - from.ground()).norm() < SHORTEST_LINE => {
+                "the leg is shorter than 1 m over the ground"
+            }
+            Self::Orbit { radius, .. } if radius.get::<length::meter>() <= 0.0 => {
+                "the radius of the orbit is not positive"
+            }
+            Self::Orbit { radius, .. } if speed / radius.get::<length::meter>() > max_course_rate => {
+                "the orbit is tighter than the course rate allows"
+            }
+            _ => return Ok(()),
         };
         Err(ControlFault::Path(reason))
     }
 
-    /// Refuses a NaN and an infinity.
-    fn check_finite(&self, speed: Velocity) -> Result<(), GuidanceError> {
-        // This checks all numbers of the leg but its heights.
-        self.project(&Vector2::zeros())?;
-        let heights_are_finite = match self {
-            Self::Line { from, to } => from.height.is_finite() && to.height.is_finite(),
-            Self::Orbit { center, .. } => center.height.is_finite(),
-        };
-        if heights_are_finite && speed.is_finite() {
-            Ok(())
-        } else {
-            Err(GuidanceError::NonFinite)
+    fn is_finite(&self) -> bool {
+        match self {
+            Self::Line { from, to } => from.is_finite() && to.is_finite(),
+            Self::Orbit { center, radius, .. } => center.is_finite() && radius.is_finite(),
+        }
+    }
+
+    /// Where `vehicle` is beside this leg, both seen from above.
+    fn locate(&self, vehicle: &VehicleState<f64, 2>) -> Result<PathState<f64>, GuidanceError> {
+        match self {
+            Self::Line { from, to } => PathState::new(vehicle, &Line::new(from.ground(), to.ground())?),
+            Self::Orbit { center, radius, turn } => {
+                let turn = match turn {
+                    // `orientate` counts angles from north to east, so this is clockwise.
+                    Turn::Right => orientate::vehicle::Turn::Positive,
+                    Turn::Left => orientate::vehicle::Turn::Negative,
+                };
+                let orbit = Orbit::new(center.ground(), radius.get::<length::meter>(), turn)?;
+                PathState::new(vehicle, &orbit)
+            }
         }
     }
 
@@ -157,30 +185,12 @@ fn line_profile(from: &PathPoint, to: &PathPoint, place: &GroundPoint<f64>) -> P
     }
 }
 
-impl Path for Leg {
-    type Scalar = f64;
-
-    /// The point of the leg that is closest to `position`, both seen from above, in metres.
-    fn project(&self, position: &Vector2<f64>) -> Result<GroundPoint<f64>, GuidanceError> {
-        match self {
-            Self::Line { from, to } => Line::new(from.ground(), to.ground())?.project(position),
-            Self::Orbit { center, radius, turn } => {
-                let turn = match turn {
-                    // `orientate` counts angles from north to east, so this is clockwise.
-                    Turn::Right => orientate::vehicle::Turn::Positive,
-                    Turn::Left => orientate::vehicle::Turn::Negative,
-                };
-                Orbit::new(center.ground(), radius.get::<length::meter>(), turn)?.project(position)
-            }
-        }
-    }
-}
-
 /// What a path asks for at one moment, before a vehicle makes a command of its own from it.
 ///
-/// A vehicle must follow both [`course`](Self::course) and [`course_rate`](Self::course_rate). `PurePursuit` steers
-/// through the rate alone: its course is the one that the vehicle has already. The other laws steer through the
-/// course, and their rate says how that turns.
+/// A vehicle must follow both [`course`](Self::course) and [`course_rate`](Self::course_rate): it turns at the rate,
+/// and faster or slower by as much as its own course is off. The rate alone would not do, because it doesn't say
+/// how far the course still has to turn after a jump. The course alone would not do with `PurePursuit`, which
+/// gives the one that the vehicle has already and steers through the rate.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PathSetpoint {
     /// The point of the leg that is closest to the vehicle, seen from above, with the height of the leg there.
@@ -191,8 +201,13 @@ pub struct PathSetpoint {
     /// `None` on an orbit, which has no end.
     pub remaining: Option<Length>,
     /// The compass course to steer over the ground, clockwise from north, from -180 to 180 degrees.
+    ///
+    /// Where the law's course jumps, as at a corner between two legs, this one turns as fast as the limit allows
+    /// until it has caught up.
     pub course: Angle,
-    /// How fast the course should turn. Positive to the right.
+    /// How fast the law's course turns, up to the limit. Positive to the right.
+    ///
+    /// While [`course`](Self::course) catches up with that of the law, this is not the rate of `course`.
     pub course_rate: AngularVelocity,
     /// The speed over the ground that was given to [`PathFollower::start`].
     pub speed: Velocity,
@@ -298,35 +313,46 @@ impl<L: CourseLaw> PathFollower<L> {
     ///
     /// # Errors
     ///
-    /// Returns a [`ControlFault::Path`] if the leg has no length over the ground, as one that goes straight up, if
-    /// its radius is not positive, or if the speed isn't. Returns a [`ControlFault::Guidance`] if a number is a
-    /// NaN or an infinity. The follower then stays on the leg that it has.
+    /// Returns a [`ControlFault::Path`] if
+    ///
+    /// - a line is shorter than 1 m over the ground, as one that goes straight up;
+    /// - the radius of an orbit is not positive, or so small that the course would have to turn faster than the
+    ///   limit;
+    /// - the speed is not positive.
+    ///
+    /// Returns a [`ControlFault::Guidance`] if a number is a NaN or an infinity. The follower then stays on the
+    /// leg that it has.
     pub fn start(&mut self, leg: Leg, speed: Velocity) -> Result<(), ControlFault> {
-        leg.check(speed)?;
+        leg.check(speed, self.limiter.max_course_rate())?;
         self.law.reset();
         self.current = Some((leg, speed));
         Ok(())
     }
 
-    /// What the vehicle should do `now`. `elapsed` is the time since the last call.
+    /// What the vehicle should do `now`.
     ///
-    /// Below a tenth of its speed over the ground, a vehicle counts as standing still. Each law then gives it a
-    /// course back to the leg, and that course may jump.
+    /// `elapsed` is the time since the last call. For the first call and after a pause, pass the usual time between
+    /// two calls: `IntegralLineOfSight` would count the pause as time off the leg.
+    ///
+    /// Below a tenth of the speed given to [`start`](Self::start), a vehicle counts as standing still. Each law then
+    /// gives it a course back to the leg, and that course may jump.
     ///
     /// # Errors
     ///
-    /// Returns a [`ControlFault::Path`] before the first leg, and a [`ControlFault::Guidance`] if the position or
-    /// the velocity is not finite or `elapsed` is not positive.
+    /// Returns a [`ControlFault::Path`] before the first leg, and a [`ControlFault::Guidance`] if the position, the
+    /// velocity or the height is not finite or `elapsed` is not positive.
     pub fn update(&mut self, now: &FlightState, elapsed: Time) -> Result<PathSetpoint, ControlFault> {
         let (leg, speed) = self.current.ok_or(ControlFault::Path("there is no leg to follow"))?;
+        if !motion_is_finite(now) {
+            return Err(GuidanceError::NonFinite.into());
+        }
         let mut over_ground = now.velocity.si().xy();
         if over_ground.norm() < STANDSTILL * speed.get::<velocity::meter_per_second>() {
             over_ground = Vector2::zeros();
             // It can set off in any direction at once.
             self.limiter.reset();
         }
-        let vehicle = VehicleState::new(now.position.si().xy(), over_ground);
-        let state = PathState::new(&vehicle, &leg)?;
+        let state = leg.locate(&VehicleState::new(now.position.si().xy(), over_ground))?;
         let steering = self.steer(&state, elapsed.get::<time::second>())?;
         let closest = state.path_point();
         let profile = leg.profile(closest);
@@ -357,6 +383,12 @@ impl<L: CourseLaw> PathFollower<L> {
     }
 }
 
+/// Whether the position, the velocity and the height have no NaN and no infinity.
+fn motion_is_finite(now: &FlightState) -> bool {
+    let mut numbers = now.position.si().iter().chain(now.velocity.si());
+    now.height.is_finite() && numbers.all(|number| number.is_finite())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Leg, PathFollower, PathPoint, Turn};
@@ -364,6 +396,7 @@ mod tests {
     use orientate::GuidanceError;
     use orientate::vehicle::path::{IntegralLineOfSight, LineOfSight};
     use std::string::ToString;
+    use strapdown::nalgebra::Vector3;
     use strapdown::uom::si::f64::{AngularVelocity, Length, Time, Velocity};
     use strapdown::uom::si::{angle, angular_velocity, length, time, velocity};
     use strapdown::{Micros, Rot, Vec3};
@@ -436,15 +469,30 @@ mod tests {
     #[test]
     fn a_leg_that_cannot_be_flown_is_refused_with_a_reason() {
         let start = point(10.0, 20.0, 100.0);
-        let above = point(10.0, 20.0, 200.0);
+        // 100 m above the start on the ellipsoid, 10 km from the origin of the plane.
+        let above = point(10.157, 20.0, 200.0);
         let cases = [
-            (line(start, start), 10.0, "path: the leg has no length over the ground"),
-            (line(start, above), 10.0, "path: the leg has no length over the ground"),
+            (
+                line(start, start),
+                10.0,
+                "path: the leg is shorter than 1 m over the ground",
+            ),
+            (
+                line(start, above),
+                10.0,
+                "path: the leg is shorter than 1 m over the ground",
+            ),
             (orbit(start, 0.0), 10.0, "path: the radius of the orbit is not positive"),
             (
                 orbit(start, -50.0),
                 10.0,
                 "path: the radius of the orbit is not positive",
+            ),
+            // The course turns by up to 0.5 rad/s.
+            (
+                orbit(start, 39.9),
+                20.0,
+                "path: the orbit is tighter than the course rate allows",
             ),
             (north(), 0.0, "path: the speed is not positive"),
             (orbit(start, 50.0), -10.0, "path: the speed is not positive"),
@@ -456,7 +504,17 @@ mod tests {
     }
 
     #[test]
-    fn numbers_that_are_not_finite_are_refused() {
+    fn the_shortest_line_and_the_tightest_orbit_can_be_flown() {
+        let start = point(10.0, 20.0, 100.0);
+        assert_eq!(
+            follower().start(line(start, point(11.0, 20.0, 101.0)), speed(10.0)),
+            Ok(())
+        );
+        assert_eq!(follower().start(orbit(start, 40.0), speed(20.0)), Ok(()));
+    }
+
+    #[test]
+    fn legs_and_speeds_that_are_not_finite_are_refused() {
         let good = point(10.0, 20.0, 100.0);
         for bad in [f64::NAN, f64::INFINITY] {
             let cases = [
@@ -476,11 +534,42 @@ mod tests {
                     "{leg:?}"
                 );
             }
-            let mut follower = follower();
-            follower.start(north(), speed(10.0)).unwrap();
-            let refused = follower.update(&at(bad, 0.0), seconds(0.1));
-            assert_eq!(refused, Err(ControlFault::Guidance(GuidanceError::NonFinite)));
         }
+    }
+
+    #[test]
+    fn a_state_that_is_not_finite_is_refused_and_changes_nothing() {
+        let mut follower = follower();
+        follower.start(north(), speed(10.0)).unwrap();
+        follower.update(&at(0.0, 5.0), seconds(0.1)).unwrap();
+        let before = follower;
+        let good = at(0.0, 5.0);
+        for bad in [f64::NAN, f64::INFINITY] {
+            for axis in 0..3 {
+                let mut numbers = Vector3::zeros();
+                numbers[axis] = bad;
+                let (position, velocity) = (Vec3::from_si(numbers), Vec3::from_si(numbers));
+                for state in [FlightState { position, ..good }, FlightState { velocity, ..good }] {
+                    let refused = follower.update(&state, seconds(0.1));
+                    assert_eq!(
+                        refused,
+                        Err(ControlFault::Guidance(GuidanceError::NonFinite)),
+                        "{state:?}"
+                    );
+                }
+            }
+            let state = FlightState {
+                height: meters(bad),
+                ..good
+            };
+            let refused = follower.update(&state, seconds(0.1));
+            assert_eq!(
+                refused,
+                Err(ControlFault::Guidance(GuidanceError::NonFinite)),
+                "{state:?}"
+            );
+        }
+        assert_eq!(follower, before);
     }
 
     #[test]
