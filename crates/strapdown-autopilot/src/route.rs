@@ -28,8 +28,8 @@ use crate::{ControlFault, Manoeuvre, Manoeuvres, Mission, MissionItem, Mode, Pat
 pub struct Stage {
     /// What the vehicle is doing.
     pub mode: Mode,
-    /// The number of the mission's item that it flies, or was flying when it was told to do something else. The take-off
-    /// is number 1. On the way back, this is the waypoint that it comes from, so it counts down.
+    /// The number of the mission's item that it flies, or was flying when it was told to do something else. The
+    /// take-off is number 1. On the way back, this is the waypoint that it comes from, so it counts down.
     pub item: usize,
     /// The manoeuvre that it flies for that.
     pub manoeuvre: Manoeuvre,
@@ -47,9 +47,9 @@ pub(crate) struct Route {
 
 impl Route {
     /// `start` is the height of the start above the ellipsoid, and `return_height` is above the start.
-    pub(crate) fn new(mission: Mission, start: Length, return_height: Length) -> Self {
+    pub(crate) fn new(mission: &Mission, start: Length, return_height: Length) -> Self {
         Self {
-            mission,
+            mission: *mission,
             start,
             return_height: start + return_height,
         }
@@ -197,7 +197,7 @@ mod tests {
 
     /// The start is 200 m above the ellipsoid, and a return is at least 80 m above the start.
     fn route(items: &[MissionItem]) -> Route {
-        Route::new(Mission::new(items).unwrap(), meters(200.0), meters(80.0))
+        Route::new(&Mission::new(items).unwrap(), meters(200.0), meters(80.0))
     }
 
     fn point(north: f64, east: f64, height: f64) -> PathPoint {

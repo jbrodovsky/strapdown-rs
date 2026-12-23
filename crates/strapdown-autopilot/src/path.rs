@@ -112,6 +112,16 @@ impl PathPoint {
         }
     }
 
+    /// Where the vehicle is.
+    pub(crate) fn of(state: &FlightState) -> Self {
+        let position = state.position.si();
+        Self {
+            north: Length::new::<length::meter>(position.x),
+            east: Length::new::<length::meter>(position.y),
+            height: state.height,
+        }
+    }
+
     /// The point seen from above: north and east, in metres.
     fn ground(&self) -> Vector2<f64> {
         Vector2::new(self.north.get::<length::meter>(), self.east.get::<length::meter>())

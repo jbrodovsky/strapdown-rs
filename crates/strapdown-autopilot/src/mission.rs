@@ -41,7 +41,8 @@ pub enum MissionItem {
         /// The radius of the circle.
         radius: Length,
     },
-    /// Fly the waypoints backwards to the start.
+    /// Fly the waypoints backwards to the start, no lower than at the commander's
+    /// [`return_height`](crate::CommanderConfig::return_height).
     Return,
     /// Land at the place before. After a [`Return`](Self::Return), that is the start.
     Land,
@@ -96,7 +97,8 @@ impl MissionItem {
 
 /// What a vehicle is to do from its take-off to its landing: up to 32 [`MissionItem`]s, checked once.
 ///
-/// Whether a certain vehicle can fly it is another question.
+/// Whether a certain vehicle can fly it is another question. Its [`Commander`](crate::Commander) asks it that on the
+/// ground, and doesn't arm it for a mission that it can't fly.
 ///
 /// # Examples
 ///

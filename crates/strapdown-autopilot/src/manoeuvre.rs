@@ -22,8 +22,8 @@ pub enum Manoeuvre {
     },
     /// Fly straight from one place to another. The height changes evenly on the way.
     ///
-    /// The vehicle can be anywhere when this begins, as after a [`Hold`](crate::Mode::Hold) or when it turns back in the
-    /// middle of a line.
+    /// The vehicle can be anywhere when this begins, as after a [`Hold`](crate::Mode::Hold) or when it turns back in
+    /// the middle of a line.
     Line {
         /// Where the line starts.
         from: PathPoint,
@@ -56,8 +56,8 @@ pub enum Manoeuvre {
     Descend,
 }
 
-/// What a vehicle tells the autopilot to do for a manoeuvre. `C` is its [command](Vehicle::Command), and `A` is what its
-/// [actuators](Vehicle::Actuators) are set to.
+/// What a vehicle tells the autopilot to do for a manoeuvre. `C` is its [command](Vehicle::Command), and `A` is what
+/// its [actuators](Vehicle::Actuators) are set to.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Instruction<C, A> {
     /// Follow this leg.
@@ -107,7 +107,15 @@ pub struct Situation {
 
 /// How a class of vehicle flies each [`Manoeuvre`].
 ///
-/// This is all that a commander needs to know of a vehicle beyond [`Vehicle`].
+/// This is all that a [`Commander`](crate::Commander) needs to know of a vehicle beyond [`Vehicle`].
+///
+/// # Examples
+///
+/// A vehicle that only pretends to fly. This crate's tests send this very code through whole missions:
+///
+/// ```
+#[doc = include_str!("../tests/commander/stand_in.rs")]
+/// ```
 pub trait Manoeuvres: Vehicle {
     /// What the vehicle has to remember while it flies a manoeuvre, such as since when it has been touching the ground.
     /// Use `()` for nothing.

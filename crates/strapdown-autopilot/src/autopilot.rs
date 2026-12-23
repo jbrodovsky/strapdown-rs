@@ -69,9 +69,9 @@
 //! | 80 ms | below 9.0 m | below 14 m | 40 m | none |
 //! | 100 ms | below 12 m | below 26 m | 170 m | 5 of 300 |
 //!
-//! With actuators that stayed as they were, all flights turned over that lost 100 ms from 20 ms after the corner on. An
-//! aircraft gains even more, because it is steady by itself: an Aerosonde that lost a second just after a corner got 18 m
-//! off its way at most, and 193 m with its control surfaces left as they were.
+//! With actuators that stayed as they were, all 100 flights turned over that lost 100 ms from 20 ms after the corner
+//! on. An aircraft gains even more, because it is steady by itself: an Aerosonde that lost a second just after a corner
+//! got 18 m off its way at most, and 193 m with its control surfaces left as they were.
 //!
 //! **So this is good for messages that get lost, even for many of them. It is no help if the IMU stops: after 100 ms, a
 //! multirotor can be lost for good.** After the hole, the estimator can be more wrong about the attitude than it

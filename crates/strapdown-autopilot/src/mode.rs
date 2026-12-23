@@ -11,8 +11,8 @@
 //! | [`Land`](Mode::Land) | It lands | It disarms |
 //! | [`Descend`](Mode::Descend) | It comes down level, without knowing where it is | It disarms |
 //!
-//! A person or a computer on board changes that with a [`Request`]. The answer comes at once, and depends on nothing but
-//! this:
+//! A person or a computer on board changes that with a [`Request`]. The answer comes at once, and depends on nothing
+//! but this:
 //!
 //! | | Arm | Disarm | Hold | Continue | Return | Land |
 //! |---|---|---|---|---|---|---|
@@ -29,6 +29,8 @@
 use core::fmt;
 
 use strapdown::NavQuantity;
+
+use crate::{ControlFault, NotReady};
 
 /// What an armed vehicle is doing. The [module](self) has a table of all.
 ///
@@ -142,7 +144,7 @@ pub(crate) const fn answer(activity: Activity, request: Request) -> Result<Decis
 }
 
 /// Why a vehicle doesn't do what it was asked to do. It goes on as if nothing had been asked.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Refusal {
     /// It is disarmed.
     Disarmed,
@@ -156,6 +158,10 @@ pub enum Refusal {
     NothingHeld,
     /// It is doing that already, or it comes down and can do nothing else.
     Already(Mode),
+    /// It can't be armed yet, for all these reasons.
+    NotReady(NotReady),
+    /// Its estimator or its autopilot couldn't be made. A setting is wrong.
+    Fault(ControlFault),
 }
 
 impl fmt::Display for Refusal {
@@ -167,6 +173,8 @@ impl fmt::Display for Refusal {
             Self::InTheAir => write!(f, "the vehicle is in the air"),
             Self::NothingHeld => write!(f, "the vehicle holds nothing that could go on"),
             Self::Already(mode) => write!(f, "the vehicle is already {mode}"),
+            Self::NotReady(reasons) => write!(f, "the vehicle isn't ready: {reasons}"),
+            Self::Fault(fault) => write!(f, "the vehicle can't start: {fault}"),
         }
     }
 }
@@ -215,6 +223,7 @@ mod tests {
             Err(Refusal::InTheAir) => "in air".to_string(),
             Err(Refusal::NothingHeld) => "nothing held".to_string(),
             Err(Refusal::Already(mode)) => std::format!("already {mode:?}"),
+            Err(Refusal::NotReady(_) | Refusal::Fault(_)) => "can't start".to_string(),
         }
     }
 
