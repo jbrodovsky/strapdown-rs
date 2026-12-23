@@ -6,17 +6,18 @@
 #![cfg(test)]
 
 use strapdown::nalgebra::{Matrix3, SVector, Vector3};
-use strapdown::uom::si::f64::{Angle, AngularVelocity, Length, Time, Velocity};
-use strapdown::uom::si::{angle, length, time, torque, velocity};
+use strapdown::uom::si::f64::{Angle, AngularVelocity, Force, Length, Time, Velocity};
+use strapdown::uom::si::{angle, angular_velocity, force, length, time, torque, velocity};
 use strapdown::{
-    AngularRate, Body, Geodetic, LatitudeLongitude, Ltp, Micros, Rot, TangentPlane, TorqueVector, Vec3, earth_rate,
+    AngularRate, Body, Geodetic, LatitudeLongitude, Ltp, Micros, RollPitchHeading, Rot, TangentPlane, TorqueVector,
+    Vec3, earth_rate, standard_atmosphere,
 };
 use strapdown_autopilot::regulate::OutputLimits;
 use strapdown_autopilot::regulate::geometric::{AttitudeController, AttitudeGains};
 use strapdown_autopilot::regulate::pid::{Gains, Pid};
 use strapdown_autopilot::{
-    AttitudeLaw, FlightState, Multirotor, MultirotorProperties, MultirotorResponse, PidAttitude, TrajectoryPoint,
-    Vehicle, torque_and_thrust, torque_limits,
+    AttitudeLaw, FlightState, Multirotor, MultirotorProperties, MultirotorResponse, PidAttitude, TorqueThrust,
+    TrajectoryPoint, Vehicle, torque_and_thrust, torque_limits,
 };
 use strapdown_physics as physics;
 use strapdown_physics::{
@@ -129,6 +130,17 @@ struct Flight<L> {
 impl<L: AttitudeLaw> Flight<L> {
     /// Level and at rest at `start`, with rotors that just carry the weight.
     fn new(law: L, start: &TrajectoryPoint, wind: Wind, torque: Vec3<Body, TorqueVector>) -> Self {
+        Self::from_attitude(law, Rot::identity(), start, wind, torque)
+    }
+
+    /// The same, but with another attitude than a level one.
+    fn from_attitude(
+        law: L,
+        attitude: Rot<Body, Ltp>,
+        start: &TrajectoryPoint,
+        wind: Wind,
+        torque: Vec3<Body, TorqueVector>,
+    ) -> Self {
         let origin = Geodetic::new(
             LatitudeLongitude {
                 latitude: Angle::new::<angle::degree>(45.0),
@@ -137,7 +149,7 @@ impl<L: AttitudeLaw> Flight<L> {
             Length::new::<length::meter>(200.0),
         );
         let plane = TangentPlane::new(origin.unwrap());
-        let attitude = plane.axes() * Rot::<Body, Ltp>::identity();
+        let attitude = plane.axes() * attitude;
         let at_rest = BodyState {
             position: plane.to_ecef(&start.position),
             velocity: Vec3::zeros(),
@@ -264,7 +276,9 @@ fn a_circle_of_2_m_at_4_m_per_second_is_met_to_10_cm() {
     check_circle("PID", pid(spare_torque()));
 }
 
-/// Without the rate of the wanted attitude, the nose would hang 19 degrees behind: 2 rad/s * 0.5 / 3.
+/// Without the rate of the wanted attitude, the nose would hang 19 degrees behind: 2 rad/s * 0.5 / 3. With it, the nose
+/// is behind only because a command is up to 20 ms old, in which the circle goes on 2.3 degrees. The limit is twice
+/// that.
 #[test]
 fn the_nose_follows_the_circle_too() {
     let along = |now| {
@@ -281,7 +295,7 @@ fn the_nose_follows_the_circle_too() {
     }
     let wanted = along(flight.time()).heading.get::<angle::degree>();
     let behind = (wanted - flight.heading() + 540.0).rem_euclid(360.0) - 180.0;
-    assert!(behind.abs() < 5.0, "{behind} degrees behind");
+    assert!(behind.abs() < 4.6, "{behind} degrees behind");
 }
 
 /// Sends the vehicle to a point 30 m below it, and as far to the side as `north` and `east` say.
@@ -310,6 +324,25 @@ fn a_point_30_m_below_is_reached_upright() {
     check_descent(20.0, -20.0);
 }
 
+/// The attitude controller turns it at 11.8 rad/s, so after 4 / 11.8 = 0.34 s only a tenth of the roll is left. A free
+/// fall until then takes 0.57 m and ends at 3.3 m/s, and stopping with the 5.58 m/s^2 that the thrust has to spare
+/// takes 0.99 m more.
+#[test]
+fn it_gets_upright_from_120_degrees_of_roll() {
+    let start = hover_at(0.0, 0.0, 0.0);
+    let on_its_back = Rot::from_roll_pitch_heading(RollPitchHeading {
+        roll: Angle::new::<angle::degree>(120.0),
+        ..RollPitchHeading::default()
+    });
+    let mut flight = Flight::from_attitude(geometric(), on_its_back, &start, Wind::Calm, Vec3::zeros());
+    let mut lost = 0.0_f64;
+    for _ in 0..5 * COMMANDS_PER_SECOND {
+        flight.follow(&start);
+        lost = lost.max(flight.off(&start).z);
+    }
+    assert!(lost < 1.56, "{lost} m lower");
+}
+
 /// In a hover, the rotors of the x500 have a drag of 0.244 N per m/s. A wind of 5 m/s pushes it with 1.22 N, and its
 /// controller has 2 kg / 0.6 s / 0.2 s = 16.7 N/m. So it would stay at least 7 cm off if it didn't learn the force, or
 /// if it learned from the plain error of the velocity, which is zero once it stands still.
@@ -327,7 +360,9 @@ fn a_steady_wind_does_not_keep_it_from_its_point() {
 /// The wind needs a tilt of 3.6 degrees, whose direction must turn the other way round under the vehicle.
 ///
 /// The attitude error alone would hold it upright less and less, and not at all halfway round: it would tilt by 41
-/// degrees.
+/// degrees. With at most 30 degrees of turn at a time, it turns with 3 / 0.5 * 0.52 = 3.1 rad/s. The tilt lags by
+/// 0.5 / 3 s, so its direction is up to 30 degrees behind, and the tilt is wrong by 2 * sin(15 degrees) * 3.6 = 1.9
+/// degrees. That is 0.64 N of force, and 0.04 m with the 16.7 N/m of the test above.
 #[test]
 fn it_turns_round_in_the_wind_without_leaving_its_point() {
     let start = hover_at(0.0, 0.0, 0.0);
@@ -342,8 +377,8 @@ fn it_turns_round_in_the_wind_without_leaving_its_point() {
     for _ in 0..10 * COMMANDS_PER_SECOND {
         flight.follow(&turned);
         let (now, tilt, off) = (flight.time(), flight.tilt(), flight.off(&turned).norm());
-        assert!(tilt < 10.0, "{tilt} degrees of tilt at {now} s");
-        assert!(off < 0.10, "{off} m off at {now} s");
+        assert!(tilt < 5.5, "{tilt} degrees of tilt at {now} s");
+        assert!(off < 0.04, "{off} m off at {now} s");
     }
     let left = 180.0 - flight.heading().abs();
     assert!(left < 2.0, "{left} degrees left to turn");
@@ -351,10 +386,14 @@ fn it_turns_round_in_the_wind_without_leaving_its_point() {
 
 /// A weight off centre rolls the vehicle to the right with 0.2 N m, and a bent rotor turns it to the right with
 /// 0.22 N m. Rolling back takes 0.29 N more or less from each motor, which leaves `4 * (8.55 - 4.90 - 0.29) * 0.016`
-/// = 0.215 N m against the turn. So one motor is at its limit all the time, and the vehicle slowly turns.
+/// = 0.215 N m against the turn. So one motor is at its limit all the time, and the vehicle turns.
 ///
-/// It must stay level and at its point all the same. If the integral for roll stopped because of what is missing
-/// for yaw, the vehicle would hang up to 0.2 N m / (3 N m/rad) = 3.8 degrees to the side.
+/// It must stay level and at its point all the same. If the integral for roll stopped because of what is missing for
+/// yaw, the vehicle would hang up to 0.2 N m / (3 N m/rad) = 3.8 degrees to the side, and that pushes it 19.6 N *
+/// tan(3.8 degrees) / (16.7 N/m) = 0.078 m away. The limits are an eighth of that tilt and a third of that way.
+///
+/// The turn is only 2 % more than the motors can hold, and the test only 15 s long, because nothing in the airframe
+/// damps a turn. It gets faster until the vehicle tips over: after 46 s, and with 0.24 N m already after 17 s.
 #[test]
 fn with_one_motor_at_its_limit_it_keeps_roll_and_pitch_and_gives_up_yaw() {
     let torque = Vec3::forward_right_down::<torque::newton_meter>(0.2, 0.0, 0.22);
@@ -370,9 +409,39 @@ fn with_one_motor_at_its_limit_it_keeps_roll_and_pitch_and_gives_up_yaw() {
         assert_eq!((missing.x, missing.y), (0.0, 0.0), "at {now} s");
         // The integral needs a moment to find the 0.2 N m.
         if now > 5.0 {
-            assert!(tilt < 0.5, "{tilt} degrees of tilt at {now} s");
-            assert!(off < 0.03, "{off} m off at {now} s");
+            assert!(tilt < 0.48, "{tilt} degrees of tilt at {now} s");
+            assert!(off < 0.026, "{off} m off at {now} s");
         }
     }
     assert!(turned > 90.0, "it only turned {turned} degrees");
+}
+
+/// The control and the airframe each have a table of the motors. What the control wants must be what the airframe does.
+#[test]
+fn the_airframe_does_what_the_control_wants_of_its_motors() {
+    let x500 = physics::Multirotor::x500().unwrap();
+    let still_air = AirRelative {
+        velocity: Vec3::zeros(),
+        air: standard_atmosphere(Length::new::<length::meter>(0.0)).unwrap(),
+    };
+    let mut flight = Flight::new(geometric(), &hover_at(0.0, 0.0, 0.0), Wind::Calm, Vec3::zeros());
+    let now = flight.state();
+    for [roll, pitch, yaw, thrust] in [
+        [0.0, 0.0, 0.0, 19.6],
+        [0.4, 0.0, 0.0, 19.6],
+        [0.0, 0.4, 0.0, 19.6],
+        [0.0, 0.0, 0.1, 19.6],
+        [-0.3, 0.2, -0.05, 25.0],
+    ] {
+        let demand = TorqueThrust {
+            torque: Vec3::forward_right_down::<torque::newton_meter>(roll, pitch, yaw),
+            thrust: Force::new::<force::newton>(thrust),
+        };
+        let speeds = flight.vehicle.allocate(&demand, &now).unwrap().actuators;
+        let speeds = SVector::from(speeds.map(|speed| speed.get::<angular_velocity::radian_per_second>()));
+        let Loads { force, torque } = x500.loads(&Vec3::zeros(), &speeds, &still_air);
+        let [force, torque] = [force.get::<force::newton>(), torque.get::<torque::newton_meter>()];
+        assert!((force - Vector3::new(0.0, 0.0, -thrust)).amax() < 1e-3, "{force:?}");
+        assert!((torque - Vector3::new(roll, pitch, yaw)).amax() < 1e-3, "{torque:?}");
+    }
 }

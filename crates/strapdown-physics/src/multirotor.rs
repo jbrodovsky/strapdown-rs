@@ -23,8 +23,12 @@
 //! drag = -d w v                 only from the v across the rotor, not along its axis
 //! ```
 //!
-//! Thrust and drag act at the rotor, which is above the centre of mass, so drag tilts the vehicle too. Left out are
-//! the drag of the body, the density of the air, and what the vehicle's own turning adds to the air at a rotor.
+//! Thrust and drag act at the rotor, which is above the centre of mass, so drag tilts the vehicle too. Left out are:
+//!
+//! - the drag of the body, and the density of the air,
+//! - what the vehicle's own turning adds to the air at a rotor, so nothing slows a vehicle that spins,
+//! - the torque that air across a rotor has on it (`rollingMomentCoefficient` in PX4's model),
+//! - the gyroscopic torque of the turning rotors.
 //!
 //! # Where the numbers come from
 //!

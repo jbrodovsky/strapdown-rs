@@ -123,6 +123,14 @@ const MOST_TILT: f64 = 45.0;
 /// 180. So a vehicle that has to turn round, or that can't hold its heading, would fall over.
 const MOST_TURN: f64 = 30.0;
 
+/// The least position time, in velocity times. With this, an x500 goes past its point by 5 % of the way, and with two
+/// velocity times by 21 %.
+const LEAST_POSITION_TIME: f64 = 3.0;
+
+/// The least wind time, in velocity times. An attitude controller that just fits lags by about one velocity time. Then
+/// the vehicle swings for good with a wind time below 2.1, by Routh's criterion, and this is about twice that.
+const LEAST_WIND_TIME: f64 = 4.5;
+
 /// The largest force against the wind that the vehicle learns, along each axis, as a part of its weight. For PX4's
 /// x500, it is the drag in a wind of 20 m/s.
 const MOST_WIND_FORCE: f64 = 0.25;
@@ -134,7 +142,9 @@ const TILT_PRIORITY: f64 = 1000.0;
 const THRUST_PRIORITY: f64 = 30.0;
 const YAW_PRIORITY: f64 = 1.0;
 
-/// How much more it counts to give what is asked for than to do it with little thrust.
+/// How much more it counts to give what is asked for than to do it with little thrust. The allocation always gives a
+/// little less because of that. With this number it is under 0.01 % of the most, far less than what is
+/// [`TOO_SMALL`].
 const DEMAND_OVER_EFFORT: f64 = 1e4;
 
 /// A missing torque or thrust below this part of the most that the motors can give is too small to matter, and
@@ -145,6 +155,9 @@ const TOO_SMALL: f64 = 0.01;
 /// A point of a trajectory: where to be at this moment, and how to move there.
 ///
 /// A vehicle that should stay in one place gets zeros for the velocity and the acceleration.
+///
+/// The point of a fast trajectory must move steadily, and not jump. On a circle of 2 m radius at 4 m/s, a simulated
+/// x500 whose point jumped ahead by half a second stayed 1.8 m away from it for good.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TrajectoryPoint {
     /// Where to be, on the tangent plane of [`FlightState::position`].
@@ -181,20 +194,40 @@ pub struct MultirotorProperties {
 
 /// How quickly a [`Multirotor`] gets to where it should be.
 ///
-/// The attitude controller has to be at least twice as fast as `velocity_time`, since the vehicle must tilt before it
-/// can move. With one that is barely faster, the vehicle swings.
+/// The numbers depend on each other. [`Multirotor::new`] refuses those that break a bound given here.
+///
+/// It can't check the attitude controller, which has to be fast enough too, since the vehicle must tilt before it can
+/// move. Otherwise the vehicle swings. For roll and for pitch:
+///
+/// ```text
+/// attitude gain / inertia >= (2 / velocity_time)^2
+/// ```
+///
+/// The attitude gain is the torque per angle, in N m/rad. For `regulate`'s `AttitudeController` it is
+/// `AttitudeGains::attitude`. For a [`PidAttitude`](crate::PidAttitude) it is the proportional gain over the time
+/// constant.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MultirotorResponse {
-    /// An error of the position shrinks to about a third in this time. If it isn't at least three times
-    /// `velocity_time`, the vehicle swings past the point.
+    /// An error of the position shrinks to about a third in this time.
+    ///
+    /// At least 3 times `velocity_time`. With less, the vehicle swings past its point.
     pub position_time: Time,
     /// An error of the velocity shrinks to about a third in this time.
     pub velocity_time: Time,
-    /// The time over which the vehicle learns the force of a steady wind. Longer than `position_time`.
+    /// The time over which the vehicle learns the force of a steady wind.
+    ///
+    /// At least 4.5 times `velocity_time`. With half of that, the vehicle can swing for good.
     pub wind_time: Time,
     /// How fast the vehicle closes in on a point that is far away. The velocity of the point itself comes on top.
     ///
-    /// Without this limit, it would fall towards a point far below it for so long that it couldn't stop there.
+    /// At most `position_time` times the acceleration with which the vehicle can stop in every direction, or it goes
+    /// past its point. That acceleration is the least of three:
+    ///
+    /// - to stop on the way down: 90 % of the thrust of all motors over the mass, minus gravity,
+    /// - to stop on the way up: gravity, minus 10 % of that thrust over the mass,
+    /// - to stop without too much tilt: gravity times the sine of 45 degrees.
+    ///
+    /// PX4's x500 has 5.6 m/s^2. With a position time of 0.6 s, that makes 3.3 m/s.
     pub approach_speed: Velocity,
 }
 
@@ -210,10 +243,8 @@ pub struct Multirotor {
     /// What all four motors give together, in N.
     max_thrust: f64,
     max_rotor_speed: AngularVelocity,
-    /// In s.
-    position_time: f64,
-    /// In m/s.
-    approach_speed: f64,
+    /// How far away a point may count as being, in m.
+    farthest_way: f64,
     translation: TranslationController<f64>,
     pointing: PointingFrame<f64>,
     /// What 1 N of each motor gives. The columns are the motors, and the rows roll, pitch and yaw in N m, and thrust.
@@ -227,19 +258,8 @@ pub struct Multirotor {
     last_command: Option<TrajectoryPoint>,
     /// Whether the last force was more than the limits allow.
     force_is_limited: bool,
-    /// Whether the motors gave less than was last asked of them.
+    /// Whether the motors gave less than was asked of them at any time since the last command.
     motors_are_limited: bool,
-}
-
-/// `number`, if it is finite and more than zero.
-fn positive(number: f64) -> Result<f64, ControlError> {
-    if !number.is_finite() {
-        Err(ControlError::NonFinite)
-    } else if number > 0.0 {
-        Ok(number)
-    } else {
-        Err(ControlError::InvalidParameter)
-    }
 }
 
 impl Multirotor {
@@ -247,20 +267,21 @@ impl Multirotor {
     ///
     /// # Errors
     ///
-    /// Returns [`ControlError::NonFinite`] if a number is a NaN or an infinity, and
-    /// [`ControlError::InvalidParameter`] if one is not positive.
-    pub fn new(properties: &MultirotorProperties, response: &MultirotorResponse) -> Result<Self, ControlError> {
-        let mass = positive(properties.mass.value)?;
-        let offset = positive(properties.rotor_offset.value)?;
-        let torque_per_thrust = positive(properties.torque_per_thrust.value)?;
-        let max_rotor_thrust = positive(properties.max_rotor_thrust.value)?;
-        positive(properties.max_rotor_speed.value)?;
-        let position_time = positive(response.position_time.value)?;
-        let velocity_time = positive(response.velocity_time.value)?;
-        let wind_time = positive(response.wind_time.value)?;
-        let approach_speed = positive(response.approach_speed.value)?;
+    /// Returns a [`ControlFault::Setting`] that names the number that can't work:
+    ///
+    /// - one that is not finite or not more than zero,
+    /// - a mass that the vehicle can't hold in the air with between 10 % and 90 % of the thrust of all motors,
+    /// - one of the `response` beyond the bound in its documentation.
+    pub fn new(properties: &MultirotorProperties, response: &MultirotorResponse) -> Result<Self, ControlFault> {
+        check_that_all_are_positive(properties, response)?;
+        check_that_it_can_fly(properties, response)?;
+        let mass = properties.mass.value;
+        let offset = properties.rotor_offset.value;
+        let torque_per_thrust = properties.torque_per_thrust.value;
+        let max_rotor_thrust = properties.max_rotor_thrust.value;
+        let position_time = response.position_time.value;
 
-        let velocity_gain = mass / velocity_time;
+        let velocity_gain = mass / response.velocity_time.value;
         let gains = PositionGains {
             position: velocity_gain / position_time,
             velocity: velocity_gain,
@@ -268,15 +289,14 @@ impl Multirotor {
         // The controller can limit each axis for itself only. Step 2 limits the whole force instead.
         let unlimited = [OutputLimits::symmetric(f64::MAX)?; 3];
         let against_wind = Pid::new(
-            Gains::parallel(0.0, velocity_gain / wind_time, 0.0)?,
+            Gains::parallel(0.0, 1.0 / response.wind_time.value, 0.0)?,
             OutputLimits::symmetric(MOST_WIND_FORCE * mass * GRAVITY)?,
         );
         Ok(Self {
             mass,
             max_thrust: 4.0 * max_rotor_thrust,
             max_rotor_speed: properties.max_rotor_speed,
-            position_time,
-            approach_speed,
+            farthest_way: response.approach_speed.value * position_time,
             translation: TranslationController::new(gains, mass, Vector3::new(0.0, 0.0, GRAVITY), unlimited)?,
             pointing: PointingFrame::new(-Vector3::z(), Vector3::x())?,
             effect: effect_of_motors(offset, torque_per_thrust),
@@ -300,6 +320,71 @@ impl Multirotor {
             motors_are_limited: false,
         })
     }
+}
+
+fn check_that_all_are_positive(
+    properties: &MultirotorProperties,
+    response: &MultirotorResponse,
+) -> Result<(), ControlFault> {
+    let MultirotorProperties {
+        mass,
+        rotor_offset,
+        max_rotor_speed,
+        max_rotor_thrust,
+        torque_per_thrust,
+    } = properties;
+    let MultirotorResponse {
+        position_time,
+        velocity_time,
+        wind_time,
+        approach_speed,
+    } = response;
+    for (number, reason) in [
+        (mass.value, "mass isn't a positive number"),
+        (rotor_offset.value, "rotor_offset isn't a positive number"),
+        (max_rotor_speed.value, "max_rotor_speed isn't a positive number"),
+        (max_rotor_thrust.value, "max_rotor_thrust isn't a positive number"),
+        (torque_per_thrust.value, "torque_per_thrust isn't a positive number"),
+        (position_time.value, "position_time isn't a positive number"),
+        (velocity_time.value, "velocity_time isn't a positive number"),
+        (wind_time.value, "wind_time isn't a positive number"),
+        (approach_speed.value, "approach_speed isn't a positive number"),
+    ] {
+        if !number.is_finite() || number <= 0.0 {
+            return Err(ControlFault::Setting(reason));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses a vehicle that can't hover, and a response that would make it miss its point or swing.
+fn check_that_it_can_fly(properties: &MultirotorProperties, response: &MultirotorResponse) -> Result<(), ControlFault> {
+    let most_acceleration = 4.0 * properties.max_rotor_thrust.value / properties.mass.value;
+    // In a hover, the force is the weight, straight up. From there, it may change by this much in any direction before
+    // it comes to the most thrust, the least thrust or the most tilt.
+    let spare_acceleration = (MOST_THRUST * most_acceleration - GRAVITY)
+        .min(GRAVITY - LEAST_THRUST * most_acceleration)
+        .min(GRAVITY * libm::sin(MOST_TILT.to_radians()));
+    let [position_time, velocity_time] = [response.position_time, response.velocity_time].map(|time| time.value);
+    let fastest_approach = spare_acceleration * position_time;
+
+    let reason = if spare_acceleration <= 0.0 {
+        "mass is too high or too low to hover with 10 % to 90 % of the thrust"
+    } else if is_below(fastest_approach, response.approach_speed.value) {
+        "approach_speed is too high to stop within position_time"
+    } else if is_below(position_time, LEAST_POSITION_TIME * velocity_time) {
+        "position_time is less than 3 times velocity_time"
+    } else if is_below(response.wind_time.value, LEAST_WIND_TIME * velocity_time) {
+        "wind_time is less than 4.5 times velocity_time"
+    } else {
+        return Ok(());
+    };
+    Err(ControlFault::Setting(reason))
+}
+
+/// Whether `number` is below `bound` by more than a rounding error: as an `f64`, 0.6 is below 3 * 0.2.
+fn is_below(number: f64, bound: f64) -> bool {
+    number < bound * (1.0 - 1e-9)
 }
 
 /// What 1 N of each motor does, in the order of the module's table. It rolls or pitches the vehicle by `tilt` and
@@ -335,6 +420,7 @@ impl Vehicle for Multirotor {
         let wanted = self.attitude_along(&force, command, now, elapsed)?;
         let thrust = self.thrust_along(&force, now)?;
         next.force_is_limited = force != wanted_force;
+        next.motors_are_limited = false;
         next.last_command = Some(*command);
         *self = next;
         Ok(AttitudeThrust {
@@ -352,7 +438,7 @@ impl Vehicle for Multirotor {
         let wanted = demand.torque.si().push(demand.thrust.get::<force::newton>());
         let thrusts = weighted_least_squares(&self.priorities, &self.effect, &wanted, &self.motor_limits)?;
         let missing = self.missing(&wanted, &thrusts);
-        self.motors_are_limited = missing != Vector4::zeros();
+        self.motors_are_limited |= missing != Vector4::zeros();
         Ok(Allocated {
             actuators: thrusts.map(|thrust| self.speed_for(thrust)).into(),
             missing: TorqueThrust {
@@ -367,6 +453,9 @@ impl Vehicle for Multirotor {
 /// third one points down.
 impl Multirotor {
     /// Step 1: the force that takes the vehicle to its point and carries its weight against the wind.
+    ///
+    /// The controller adds a correction to the force that the command itself needs. A correction that lasts means that
+    /// something pushes the vehicle, and the vehicle learns to push back.
     fn force_towards(
         &mut self,
         command: &TrajectoryPoint,
@@ -377,38 +466,35 @@ impl Multirotor {
             position: *now.position.si(),
             velocity: *now.velocity.si(),
         };
-        // A point that is far away counts as one that is only so far as the approach speed takes it.
-        let way = command.position.si() - state.position;
-        let way = way.cap_magnitude(self.approach_speed * self.position_time);
+        // The controller asks for the speed that makes up the way in the position time. A point that is far away counts
+        // as a closer one, so that this is never more than the approach speed.
+        let way = (command.position.si() - state.position).cap_magnitude(self.farthest_way);
         let reference = TranslationReference {
             position: state.position + way,
             velocity: *command.velocity.si(),
             acceleration: *command.acceleration.si(),
         };
         let force = self.translation.update(&reference, &state, elapsed)?;
-        // The velocity with which it also makes up its way. The error against this one is zero only at the point: that
-        // against the command's velocity is also zero for a vehicle that the wind holds still beside it.
-        let wanted_velocity = reference.velocity + way / self.position_time;
-        Ok(force + self.force_against_wind(&wanted_velocity, &state.velocity, elapsed)?)
+        let correction = force - self.force_for(command);
+        Ok(force + self.force_against_wind(&correction, elapsed)?)
     }
 
-    /// The force that the vehicle has learned to need beyond that of the controller: an integral of the error of the
-    /// velocity. It learns nothing while a limit is what keeps the vehicle from its velocity.
-    fn force_against_wind(
-        &mut self,
-        wanted_velocity: &Vector3<f64>,
-        velocity: &Vector3<f64>,
-        elapsed: f64,
-    ) -> Result<Vector3<f64>, ControlError> {
+    /// The force that a vehicle at its point needs to move as `command` says, without wind.
+    fn force_for(&self, command: &TrajectoryPoint) -> Vector3<f64> {
+        (command.acceleration.si() - Vector3::new(0.0, 0.0, GRAVITY)) * self.mass
+    }
+
+    /// The force that the vehicle has learned to need against the wind: an integral of the `correction`. It learns
+    /// nothing while a limit is what keeps the vehicle from its point.
+    fn force_against_wind(&mut self, correction: &Vector3<f64>, elapsed: f64) -> Result<Vector3<f64>, ControlError> {
         let hold = self.force_is_limited || self.motors_are_limited;
         let mut force = Vector3::zeros();
-        let axes = force.iter_mut().zip(&mut self.against_wind);
-        for ((force, pid), (wanted, actual)) in axes.zip(wanted_velocity.iter().zip(velocity)) {
+        for ((force, pid), correction) in force.iter_mut().zip(&mut self.against_wind).zip(correction) {
             if hold {
                 // A `Pid` can be held in one direction only, so hold it in the one in which it would go.
-                pid.inhibit(Saturation::from_commands(*wanted, *actual));
+                pid.inhibit(Saturation::from_commands(*correction, 0.0));
             }
-            *force = pid.update(wanted, actual, elapsed)?;
+            *force = pid.update(correction, &0.0, elapsed)?;
         }
         Ok(force)
     }
@@ -425,9 +511,10 @@ impl Multirotor {
 
     /// Step 3: the attitude with the up axis along `force` and the nose along the heading, and how fast it turns.
     ///
-    /// How fast it turns comes from the change of the command since the last call. The change of `force` itself would
-    /// be a little closer, but it has the noise of the velocity in it, divided by the short time between two calls:
-    /// with 5 cm/s of noise at 50 Hz, the attitude controller would ask for ten times the torque.
+    /// How fast it turns comes from the command alone: from the change of the force that it needs, and of its heading,
+    /// since the last call. The change of `force` would be a little closer, but it has the noise of the velocity in
+    /// it, divided by the short time between two calls: with 5 cm/s of noise at 50 Hz, the attitude controller would
+    /// ask for nine times the torque.
     fn attitude_along(
         &self,
         force: &Vector3<f64>,
@@ -436,9 +523,10 @@ impl Multirotor {
         elapsed: f64,
     ) -> Result<AttitudeReference<f64>, ControlError> {
         let last = self.last_command.unwrap_or(*command);
+        let [last_force, next_force] = [&last, command].map(|command| self.within_limits(&self.force_for(command)));
         self.pointing.reference(
             &VectorDerivatives {
-                rate: (command.acceleration - last.acceleration).si() * (self.mass / elapsed),
+                rate: (next_force - last_force) / elapsed,
                 ..VectorDerivatives::constant(*force)
             },
             &VectorDerivatives {
@@ -476,10 +564,10 @@ impl Multirotor {
 
 /// The heading to turn to now on the way to the `wanted` one, in rad.
 fn heading_within_reach(wanted: Angle, now: &FlightState) -> f64 {
-    // Level, and at a right angle to the vehicle's right side. That is the heading as `PointingFrame` takes it, and
-    // in a tilt it isn't quite where the nose points.
-    let right = now.attitude.raw() * Vector3::y();
-    let present = libm::atan2(-right.x, right.y);
+    // The heading that the vehicle has once it has rolled and pitched upright the shortest way. The nose itself would
+    // point backwards for a vehicle on its back.
+    let attitude = now.attitude.raw();
+    let present = 2.0 * libm::atan2(attitude.k, attitude.w);
     let most = MOST_TURN.to_radians();
     present + wrap_angle(wanted.value - present).clamp(-most, most)
 }
@@ -495,6 +583,8 @@ mod tests {
     use super::{Multirotor, MultirotorProperties, MultirotorResponse, TrajectoryPoint};
     use crate::{AttitudeThrust, ControlFault, FlightState, TorqueThrust, Vehicle};
     use regulate::ControlError;
+    use std::format;
+    use std::string::ToString;
     use strapdown::nalgebra::{Vector3, Vector4};
     use strapdown::uom::si::f64::{Angle, AngularVelocity, Force, Length, Mass, Time, Velocity};
     use strapdown::uom::si::{acceleration, angle, angular_velocity, force, length, mass, time, torque, velocity};
@@ -663,37 +753,58 @@ mod tests {
         }
     }
 
-    /// The tilt that the vehicle still wants when the point has come to it, after a second in which it was 1000 m
-    /// away and `prepare` ran before every call. That tilt comes from what it has learned about the wind.
-    fn learned_tilt(command: &TrajectoryPoint, prepare: impl Fn(&mut Multirotor)) -> f64 {
+    /// The tilt that a vehicle at its point wants after it has followed `command` for this many calls of 20 ms, with
+    /// `prepare` before each. That tilt comes from what it has learned about the wind.
+    fn learned_tilt(calls: usize, command: &TrajectoryPoint, prepare: impl Fn(&mut Multirotor)) -> f64 {
         let mut vehicle = vehicle();
-        for _ in 0..50 {
+        for _ in 0..calls {
             prepare(&mut vehicle);
             wanted(&mut vehicle, command, &level());
         }
         tilt(&wanted(&mut vehicle, &stay_at(0.0, 0.0, 0.0), &level()))
     }
 
-    /// The integral has 2 kg / 0.2 s / 2 s = 5 N per metre. With 0.5 m/s missing for a second, it learns 2.5 N,
-    /// which is a tilt of 7.3 degrees.
-    #[test]
-    fn it_learns_the_wind_unless_a_limit_holds_it_back() {
-        let drift = TrajectoryPoint {
+    /// A point that moves away with 0.5 m/s. Against that, the controller of a vehicle that stays where it is adds
+    /// 2 kg / 0.2 s * 0.5 m/s = 5 N, of which the vehicle learns 2.5 N in each second.
+    fn moving_away() -> TrajectoryPoint {
+        TrajectoryPoint {
             velocity: Vec3::north_east_down::<velocity::meter_per_second>(0.5, 0.0, 0.0),
             ..stay_at(0.0, 0.0, 0.0)
-        };
-        let free = learned_tilt(&drift, |_| {});
+        }
+    }
+
+    #[test]
+    fn it_learns_the_wind_unless_a_limit_holds_it_back() {
+        // 2.5 N to the side of 19.6 N.
+        let free = learned_tilt(50, &moving_away(), |_| {});
         assert!((free - 7.3).abs() < 0.2, "{free} degrees");
         // More yaw torque than there is.
-        let motors_at_their_limit = learned_tilt(&drift, |vehicle| {
+        let motors_at_their_limit = learned_tilt(50, &moving_away(), |vehicle| {
             vehicle.allocate(&demand(0.0, 0.0, 1.0, 19.6), &level()).unwrap();
         });
         assert!(motors_at_their_limit < 1e-6, "{motors_at_their_limit} degrees");
+        // The motors are asked several times between two commands. One time at their limit is enough.
+        let only_for_a_moment = learned_tilt(50, &moving_away(), |vehicle| {
+            vehicle.allocate(&demand(0.0, 0.0, 1.0, 19.6), &level()).unwrap();
+            vehicle.allocate(&demand(0.0, 0.0, 0.0, 19.6), &level()).unwrap();
+        });
+        assert!(only_for_a_moment < 1e-6, "{only_for_a_moment} degrees");
         // The 30 N for 3 m/s need more than 45 degrees. Only the first call doesn't know that yet: 3 m/s * 0.02 s.
-        let too_far = learned_tilt(&stay_at(1000.0, 0.0, 0.0), |_| {});
+        let too_far = learned_tilt(50, &stay_at(1000.0, 0.0, 0.0), |_| {});
         assert!((too_far - 0.9).abs() < 0.1, "{too_far} degrees");
     }
 
+    /// The vehicle would learn 25 N in 10 s, and stops at a quarter of its weight: a tilt of atan(0.25) = 14.04
+    /// degrees. It learns 0.05 N with each call, and stops at the last one that still fits: 0.14 degrees below that at
+    /// most.
+    #[test]
+    fn it_learns_no_more_than_a_quarter_of_its_weight() {
+        let tilt = learned_tilt(500, &moving_away(), |_| {});
+        assert!((13.90..14.04).contains(&tilt), "{tilt} degrees");
+    }
+
+    /// The little that they leave undone to save effort must be under 0.01 % of the most that they can give. That is
+    /// the least for yaw: 0.01 % of 0.274 N m.
     #[test]
     fn the_motors_give_what_is_asked_for() {
         for asked in [
@@ -706,7 +817,7 @@ mod tests {
             let allocated = vehicle().allocate(&asked, &level()).unwrap();
             let expected = asked.torque.si().push(asked.thrust.value);
             let found = given(allocated.actuators);
-            assert!((found - expected).amax() < 1e-3, "{found:?} and not {expected:?}");
+            assert!((found - expected).amax() < 2.7e-5, "{found:?} and not {expected:?}");
             assert_eq!(allocated.missing, demand(0.0, 0.0, 0.0, 0.0));
         }
     }
@@ -773,29 +884,111 @@ mod tests {
     }
 
     #[test]
-    fn numbers_that_are_not_positive_are_refused() {
-        let with = |change: fn(&mut MultirotorProperties, &mut MultirotorResponse, f64), number| {
-            let (mut properties, mut response) = (properties(), response());
-            change(&mut properties, &mut response, number);
-            Multirotor::new(&properties, &response).err()
+    fn a_command_that_no_vehicle_can_fly_does_not_spoil_the_next_one() {
+        let mut vehicle = vehicle();
+        let absurd = TrajectoryPoint {
+            acceleration: Vec3::north_east_down::<acceleration::meter_per_second_squared>(1e155, 0.0, 0.0),
+            ..stay_at(0.0, 0.0, 0.0)
         };
-        let changes: [fn(&mut MultirotorProperties, &mut MultirotorResponse, f64); 9] = [
-            |properties, _, number| properties.mass.value = number,
-            |properties, _, number| properties.rotor_offset.value = number,
-            |properties, _, number| properties.max_rotor_speed.value = number,
-            |properties, _, number| properties.max_rotor_thrust.value = number,
-            |properties, _, number| properties.torque_per_thrust.value = number,
-            |_, response, number| response.position_time.value = number,
-            |_, response, number| response.velocity_time.value = number,
-            |_, response, number| response.wind_time.value = number,
-            |_, response, number| response.approach_speed.value = number,
+        assert!(vehicle.attitude_and_thrust(&absurd, &level(), seconds(0.02)).is_ok());
+        let next = wanted(&mut vehicle, &stay_at(0.0, 0.0, 0.0), &level());
+        assert!(tilt(&next) < 1e-6, "{} degrees", tilt(&next));
+    }
+
+    /// What `new` says about the x500 of these tests after `change` has put `number` into it.
+    fn refusal(change: Change, number: f64) -> Option<ControlFault> {
+        let (mut properties, mut response) = (properties(), response());
+        change(&mut properties, &mut response, number);
+        Multirotor::new(&properties, &response).err()
+    }
+
+    type Change = fn(&mut MultirotorProperties, &mut MultirotorResponse, f64);
+
+    #[test]
+    fn numbers_that_are_not_positive_are_refused_by_name() {
+        let changes: [(&str, Change); 9] = [
+            ("mass", |properties, _, number| properties.mass.value = number),
+            ("rotor_offset", |properties, _, number| {
+                properties.rotor_offset.value = number;
+            }),
+            ("max_rotor_speed", |properties, _, number| {
+                properties.max_rotor_speed.value = number;
+            }),
+            ("max_rotor_thrust", |properties, _, number| {
+                properties.max_rotor_thrust.value = number;
+            }),
+            ("torque_per_thrust", |properties, _, number| {
+                properties.torque_per_thrust.value = number;
+            }),
+            ("position_time", |_, response, number| {
+                response.position_time.value = number;
+            }),
+            ("velocity_time", |_, response, number| {
+                response.velocity_time.value = number;
+            }),
+            ("wind_time", |_, response, number| response.wind_time.value = number),
+            ("approach_speed", |_, response, number| {
+                response.approach_speed.value = number;
+            }),
         ];
-        for change in changes {
-            assert_eq!(with(change, 1.0), None);
-            assert_eq!(with(change, 0.0), Some(ControlError::InvalidParameter));
-            assert_eq!(with(change, -1.0), Some(ControlError::InvalidParameter));
-            assert_eq!(with(change, f64::NAN), Some(ControlError::NonFinite));
-            assert_eq!(with(change, f64::INFINITY), Some(ControlError::NonFinite));
+        for (name, change) in changes {
+            for number in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+                let refusal = refusal(change, number).unwrap().to_string();
+                let expected = format!("setting: {name} isn't a positive number");
+                assert_eq!(refusal, expected, "for {number}");
+            }
+        }
+    }
+
+    /// The x500 can hover with 34.2 N * 0.9 / 9.807 m/s^2 = 3.14 kg at most, and 34.2 N * 0.1 / 9.807 m/s^2 = 0.349 kg
+    /// at least. With its 2 kg, it has 15.39 - 9.81 = 5.58 m/s^2 to spare, which stops 3.349 m/s in 0.6 s.
+    #[test]
+    fn settings_that_do_not_fit_together_are_refused_by_name() {
+        let hover = "mass is too high or too low to hover with 10 % to 90 % of the thrust";
+        let approach = "approach_speed is too high to stop within position_time";
+        let position = "position_time is less than 3 times velocity_time";
+        let wind = "wind_time is less than 4.5 times velocity_time";
+        let with_mass: Change = |properties, response, number| {
+            properties.mass.value = number;
+            response.approach_speed.value = 1e-3;
+        };
+        let with_approach: Change = |_, response, number| response.approach_speed.value = number;
+        let with_position: Change = |_, response, number| response.position_time.value = number;
+        let with_velocity: Change = |_, response, number| response.velocity_time.value = number;
+        let with_wind: Change = |_, response, number| response.wind_time.value = number;
+        for (change, fits, does_not_fit, reason) in [
+            (with_mass, 3.13, 3.15, hover),
+            (with_mass, 0.35, 0.34, hover),
+            (with_approach, 3.34, 3.36, approach),
+            (with_position, 0.60, 0.53, approach),
+            (with_velocity, 0.20, 0.21, position),
+            (with_wind, 0.90, 0.89, wind),
+        ] {
+            assert_eq!(refusal(change, fits), None, "{fits}");
+            assert_eq!(
+                refusal(change, does_not_fit),
+                Some(ControlFault::Setting(reason)),
+                "{does_not_fit}"
+            );
+        }
+    }
+
+    /// The tightest of the three limits depends on the thrust. Thrust over mass is 25.0 m/s^2 with 1.37 kg, where the
+    /// tilt is the limit: 9.81 * sin(45 degrees) = 6.93 m/s^2. It is 39.3 m/s^2 with 0.87 kg, and 10 % of that leaves
+    /// 9.81 - 3.93 = 5.88 m/s^2 to stop a climb. The position time is 0.6 s.
+    #[test]
+    fn a_stronger_vehicle_must_stop_in_every_direction_too() {
+        let with_mass_of_1_37_kg: Change = |properties, response, number| {
+            properties.mass.value = 1.37;
+            response.approach_speed.value = number;
+        };
+        let with_mass_of_0_87_kg: Change = |properties, response, number| {
+            properties.mass.value = 0.87;
+            response.approach_speed.value = number;
+        };
+        for (change, acceleration) in [(with_mass_of_1_37_kg, 6.93), (with_mass_of_0_87_kg, 5.88)] {
+            assert_eq!(refusal(change, 0.6 * acceleration - 0.02), None, "{acceleration}");
+            assert!(refusal(change, 0.6 * acceleration + 0.02).is_some(), "{acceleration}");
         }
     }
 }
