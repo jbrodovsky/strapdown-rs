@@ -399,8 +399,8 @@ No part of the autopilot failed.
 - Where it touched the ground is measured from where it should: the start.
 - If a failsafe acted, a line says which one and when.
 
-The flight ends badly if the vehicle doesn't get ready, if it refuses the mission, if it never disarms, or if the
-simulation fails.
+The flight ends badly if the vehicle doesn't get ready, if it refuses the mission, if it never disarms, if it flies
+into the ground, or if the simulation fails.
 
 ### The config of a flight
 

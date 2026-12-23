@@ -15,7 +15,7 @@ use crate::message::{MissionItem, MissionRefusal, NumberedItem};
 /// CRC-32, and not the CRC-32C of a frame. The same one would miss just the damage that the frame's has missed.
 const CHECKSUM: Crc<u32> = Crc::<u32>::new(&CRC_32_ISO_HDLC);
 
-/// The messages that bring `mission` to the vehicle.
+/// The messages that bring `mission` to the vehicle. There are none for its fences.
 pub fn upload(mission: &Mission) -> impl Iterator<Item = ToVehicle> {
     let checksum = mission_checksum(mission);
     let items = mission.items();

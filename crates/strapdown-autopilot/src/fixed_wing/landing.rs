@@ -40,7 +40,9 @@
 //!
 //! # Where the ground is
 //!
-//! The range finder says how high the aircraft is above the ground. If it stops, the ground stays where it was last
+//! The range finder says how high the aircraft is above the ground. Readings that put the ground more than 2 m elsewhere
+//! than before only count once they have agreed with each other for 0.2 s, and one of zero never does. **A sensor that
+//! sticks at a small distance begins the flare too early,** and nothing breaks that off. If it stops, the ground stays where it was last
 //! seen. If it has never seen the ground, the ground is at the height of the place, and the landing is as hard as the
 //! navigation's height is wrong.
 //!

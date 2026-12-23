@@ -485,3 +485,22 @@ fn a_vehicle_that_never_gets_ready_says_why() {
     assert_eq!(summary.duration, Micros(0));
     assert_eq!(summary.mission.unwrap().stages, []);
 }
+
+/// Nothing in the summary would show it otherwise, because the vehicle bounces and flies on.
+#[test]
+fn a_flight_into_the_ground_ends_there() {
+    let folder = folder("into_the_ground");
+    let mission = fs::read_to_string(demo_folder().join("mission.toml")).unwrap();
+    let path = folder.join("mission.toml");
+    let low = mission.replacen("height_m = 100", "height_m = 0.05", 1);
+    assert_ne!(mission, low);
+    fs::write(&path, low).unwrap();
+    let mut config = demo(VehicleKind::Multirotor, &folder);
+    config.mission = Some(MissionSource { file: path });
+    let error = fly::run(&config).unwrap_err();
+    assert!(error.to_string().contains("hit the ground at"), "{error}");
+    let FlightError::EndedBadly { part, .. } = error else {
+        panic!("{error}");
+    };
+    assert!(matches!(part, FlightPart::Item(2 | 3)), "{part:?}");
+}

@@ -11,6 +11,7 @@ use strapdown::{
 };
 
 use crate::failsafe::{self, Problems, Reaction};
+use crate::ground_watch::GroundWatch;
 use crate::height_watch::HeightWatch;
 use crate::mode::Activity;
 use crate::route::Route;
@@ -19,10 +20,6 @@ use crate::{
     Fences, FlightState, FromPath, Instruction, Leg, Manoeuvre, Manoeuvres, Mode, Output, PathFollower, PathPoint,
     Progress, Situation, Stage, Status,
 };
-
-/// How old a reading of the range finder may be. A vehicle that lands at 1 m/s comes 0.3 m closer to the ground in this
-/// time.
-const OLDEST_RANGE: Micros = Micros(300_000);
 
 /// What an armed vehicle is doing, and how it is getting on.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -109,6 +106,8 @@ pub(crate) struct Flight<E, L, A, V: Manoeuvres> {
     /// While the vehicle comes down because its navigation is lost, and until it is high enough again: what it goes on
     /// with.
     interrupted: Option<Held<V::Memory>>,
+    /// Whether the vehicle has come down like that, and isn't high enough again.
+    is_low: bool,
     watch: Watch,
     /// What the vehicle said last.
     progress: Progress,
@@ -118,8 +117,10 @@ pub(crate) struct Flight<E, L, A, V: Manoeuvres> {
     start_heading: Angle,
     /// Where it is, or was when that was known last.
     place: PathPoint,
-    /// When the range finder measured last, and how far away the ground was.
-    range: Option<(Micros, Length)>,
+    /// Where the range finder sees the ground.
+    ground: GroundWatch,
+    /// When it measured last.
+    range_at: Option<Micros>,
     /// What the autopilot said in the last step.
     state: Option<FlightState>,
     autopilot_status: Status,
@@ -198,12 +199,14 @@ where
             refused_leg: None,
             held: None,
             interrupted: None,
+            is_low: false,
             watch,
             progress: Progress::OnTheGround,
             start: start_place,
             start_heading: start_attitude.roll_pitch_heading().heading,
             place: start_place,
-            range: None,
+            ground: GroundWatch::default(),
+            range_at: None,
             state: None,
             autopilot_status: Status::default(),
         })
@@ -227,20 +230,30 @@ where
         }
     }
 
-    /// Stays where the vehicle is, until it goes on with what it does now.
+    /// Stays where the vehicle is, until it goes on with what it does now. If it climbs back to something, that is what
+    /// it goes on with.
     pub(crate) fn hold(&mut self, now: Micros) {
         self.watch.failsafe = None;
-        self.held = Some(self.interrupt(now));
+        let held = self.interrupted.take().unwrap_or_else(|| self.interrupt(now));
+        self.held = Some(held);
         self.begin(Route::hold(self.stage.item, self.place), now);
     }
 
-    /// Goes on with what is held. A landing begins anew, because the vehicle has to line up again.
+    /// Goes on with what is held. If the vehicle is low after a descent, it climbs first.
     pub(crate) fn go_on(&mut self, now: Micros) {
-        if let Some(held) = self.held.take() {
+        let Some(held) = self.held.take() else {
+            return;
+        };
+        if self.is_low {
+            // If it was climbing back to its hold, nobody needs that any more.
+            self.interrupted = Some(held);
+            self.climb_back(now);
+        } else {
             self.resume(held, now);
         }
     }
 
+    /// Goes on with `held` where it was interrupted. A landing begins anew, because the vehicle has to line up again.
     fn resume(&mut self, held: Held<V::Memory>, now: Micros) {
         let Held { stage, elapsed, memory } = held;
         self.begin(stage, now);
@@ -267,6 +280,7 @@ where
         self.watch.failsafe = None;
         self.held = None;
         self.interrupted = None;
+        self.is_low = false;
     }
 
     /// Comes down level. What the vehicle does now can go on later.
@@ -274,6 +288,7 @@ where
         if self.interrupted.is_none() {
             self.interrupted = Some(self.interrupt(now));
         }
+        self.is_low = true;
         self.begin(Route::descend(self.stage.item), now);
     }
 
@@ -291,6 +306,7 @@ where
     }
 
     fn go_on_with_interrupted(&mut self, now: Micros) {
+        self.is_low = false;
         if let Some(held) = self.interrupted.take() {
             self.resume(held, now);
         }
@@ -343,6 +359,7 @@ where
         self.memory = V::Memory::default();
         self.leg = None;
         self.refused_leg = None;
+        self.watch.height = HeightWatch::default();
     }
 
     fn elapsed(&self, now: Micros) -> Micros {
@@ -394,7 +411,7 @@ where
             state,
             setpoint: self.autopilot_status.setpoint.filter(|_| follows_leg),
             height_deviation: Length::new::<length::meter>(height_deviation),
-            height_above_ground: self.height_above_ground(&state, now),
+            height_above_ground: self.ground.above(now),
             start: self.start,
             start_heading: self.start_heading,
             elapsed: self.elapsed(now).as_time(),
@@ -445,7 +462,9 @@ where
         self.doubts.update(&self.health, now);
         self.watch.health.add_solution(&solution);
         self.watch.lost.update(&self.watch.health, now);
-        self.note_range(now, events);
+        if let Some(state) = &state {
+            self.look_for_ground(now, events, state);
+        }
         self.place = state.as_ref().map_or(self.place, PathPoint::of);
         self.state = state;
         self.autopilot_status = status;
@@ -486,23 +505,19 @@ where
         }
     }
 
-    /// Keeps the good reading of the range finder that was measured last.
-    fn note_range(&mut self, now: Micros, events: &[SensorEvent]) {
+    /// Takes in what the range finder measured, each reading once and in the order of their times.
+    fn look_for_ground(&mut self, now: Micros, events: &[SensorEvent], state: &FlightState) {
         for event in events {
-            if let SensorSample::Range(RangeSample { distance, .. }) = event.sample
-                && distance.is_finite()
-                && event.measured_at <= now
-                && self.range.is_none_or(|(newest, _)| event.measured_at >= newest)
-            {
-                self.range = Some((event.measured_at, distance));
+            let SensorSample::Range(RangeSample { distance, .. }) = event.sample else {
+                continue;
+            };
+            let is_newer = self.range_at.is_none_or(|newest| event.measured_at > newest);
+            let above = height_of_range(distance, &state.attitude);
+            if let Some(above) = above.filter(|_| is_newer && event.measured_at <= now) {
+                self.range_at = Some(event.measured_at);
+                self.ground.add(event.measured_at, above, state.height);
             }
         }
-    }
-
-    fn height_above_ground(&self, state: &FlightState, now: Micros) -> Option<Length> {
-        let (measured_at, distance) = self.range?;
-        let is_new = now.since(measured_at).is_some_and(|age| age <= OLDEST_RANGE);
-        height_of_range(distance, &state.attitude).filter(|_| is_new)
     }
 }
 

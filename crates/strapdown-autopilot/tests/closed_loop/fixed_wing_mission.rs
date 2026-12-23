@@ -225,6 +225,24 @@ fn a_bad_range_finder_makes_a_landing_harder_and_no_more() {
     check_with("1 m too little", |events, _| add_to_range(events, -1.0), LIMITS);
 }
 
+/// Such as from a bird, a cloud of dust or a reflection. Without the flare, nothing would begin again.
+#[test]
+fn wrong_readings_on_the_way_down_change_nothing() {
+    fn read_now_and_then(events: &mut [SensorEvent], now: &Moment, distance: f64) {
+        let is_wrong = now.stage.mode == Mode::Land && now.height > 5.0 && now.time % 1.0 < 0.1;
+        for event in events {
+            if let SensorSample::Range(range) = &mut event.sample
+                && is_wrong
+            {
+                range.distance = meters(distance);
+            }
+        }
+    }
+    check_with("zero", |events, now| read_now_and_then(events, now, 0.0), LIMITS);
+    check_with("too close", |events, now| read_now_and_then(events, now, 0.5), LIMITS);
+    check_with("too far", |events, now| read_now_and_then(events, now, 39.0), LIMITS);
+}
+
 /// It doesn't know the wind then, so it lands as it was launched, with the wind from the side.
 #[test]
 fn without_an_airspeed_sensor_it_lands_less_precisely() {

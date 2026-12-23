@@ -224,6 +224,12 @@ fn the_vehicle_knows_the_newest_good_reading_of_its_range_finder() {
     let height = || script.told.borrow().last().unwrap().situation.height_above_ground;
     bench.go_on(0.1);
     assert_eq!(height(), None);
+    // It has to agree with itself for 0.2 s.
+    for _ in 0..50 {
+        bench.late = vec![(range(5.0), Micros(0)), (range(f64::NAN), Micros(0))];
+        bench.step();
+        assert_eq!(height(), None);
+    }
     bench.late = vec![(range(5.0), Micros(0)), (range(f64::NAN), Micros(0))];
     // A step is told of what was measured until the one before.
     bench.step();

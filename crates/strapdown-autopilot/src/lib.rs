@@ -63,6 +63,7 @@ pub mod fences;
 pub mod fixed_wing;
 mod flight;
 pub mod geofence;
+mod ground_watch;
 mod height_watch;
 pub mod manoeuvre;
 pub mod mission;

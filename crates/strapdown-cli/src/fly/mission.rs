@@ -15,9 +15,9 @@ use strapdown::{
 };
 use strapdown_autopilot::{
     Armed, Commander, CommanderConfig, CommanderStatus, Disarmed, Fences, Manoeuvre, Mission, MissionItem, Mode,
-    PathFollower, lost_limits,
+    PathFollower, Stage, lost_limits,
 };
-use strapdown_physics::Simulator;
+use strapdown_physics::{Simulator, Touchdown};
 
 use super::error::{BadEnd, FlightError, FlightPart, Section};
 use super::link::Link;
@@ -39,6 +39,8 @@ const LONGEST_WAIT: Micros = Micros(120_000_000);
 const LAUNCH_AFTER: Micros = Micros(1_000_000);
 /// How high above the start a return is flown at least, in metres.
 const RETURN_HEIGHT: f64 = 80.0;
+/// How fast a vehicle may touch the ground again right after it has left it, in m/s.
+const HOP: f64 = 1.0;
 /// About how long a take-off or a landing takes, in seconds. A fixed-wing flies some circles for its landing.
 const NEAR_THE_GROUND: f64 = 60.0;
 
@@ -282,15 +284,30 @@ impl<V: SimulatedVehicle> MissionFlight<V> {
         };
         self.recorder.add_moment(&moment)?;
         self.total.add_moment(&moment)?;
-        // Also asked for in the take-off, which touches the ground too.
-        let touchdown = self.world.take_touchdown();
-        if let Some(touchdown) = touchdown.filter(|_| matches!(armed.stage.mode, Mode::Land | Mode::Descend)) {
-            let place = match armed.stage.manoeuvre {
-                Manoeuvre::Land { place } => Some(place),
-                _ => None,
-            };
-            self.mission.touch(&touchdown, place);
+        if let Some(touchdown) = self.world.take_touchdown() {
+            self.touch(&touchdown, &armed.stage)?;
         }
+        Ok(())
+    }
+
+    /// The vehicle has come down onto the ground while it was in this `stage`.
+    fn touch(&mut self, touchdown: &Touchdown, stage: &Stage) -> Result<(), BadEnd> {
+        let place = match (stage.mode, stage.manoeuvre) {
+            (Mode::Land, Manoeuvre::Land { place }) => Some(place),
+            (Mode::Land | Mode::Descend, _) => None,
+            // A vehicle that takes off may touch the ground again.
+            (Mode::TakeOff, _)
+                if touchdown.state.velocity.norm() < Velocity::new::<velocity::meter_per_second>(HOP) =>
+            {
+                return Ok(());
+            }
+            _ => {
+                return Err(BadEnd::HitTheGround {
+                    speed: touchdown.state.velocity.norm(),
+                });
+            }
+        };
+        self.mission.touch(touchdown, place);
         Ok(())
     }
 }

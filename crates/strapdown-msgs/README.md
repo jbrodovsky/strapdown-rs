@@ -76,6 +76,8 @@ A frame has at most 256 bytes. The longest mission has 32 items, which take a qu
 - **Numbers of the leg and texts of faults.** The mission says where the item in the status is, and a fault goes as its
   kind. The whole of both is in the vehicle's log.
 - **A position from map matching.** The estimator can't take one yet.
+- **Fences.** No message brings them, so the program on the vehicle sets them with `Commander::set_fences`. If a mission
+  file has fences, uploading the mission leaves them behind, and the vehicle's answer doesn't show it.
 - **Two clocks.** All times are those of the vehicle's clock. On a real line, Linux has to find out how far its own
   clock is off before it compares the two.
 - **A serial port.** The program that uses this crate moves the bytes, and sends again what gets no answer.
