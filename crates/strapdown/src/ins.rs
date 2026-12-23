@@ -38,7 +38,10 @@ pub use gates::GateConfig;
 ///     gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-5),
 ///     extra: [],
 /// };
-/// let config = InsConfig { gnss_lever_arm: Vec3::new::<length::meter>(0.3, 0.0, -0.2), ..InsConfig::new(noise) };
+/// let config = InsConfig {
+///     gnss_lever_arm: Vec3::forward_right_down::<length::meter>(0.3, 0.0, -0.2),
+///     ..InsConfig::new(noise)
+/// };
 /// assert_eq!(config.filter_interval, Micros(10_000));
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -47,7 +50,8 @@ pub struct InsConfig<const E: usize> {
     pub noise: InsNoise<E>,
     /// The motion to allow for while there are no IMU data.
     pub coast: Coast,
-    /// From the point the state describes to the GNSS antenna, along the body axes.
+    /// From the point the state describes to the GNSS antenna, along the axes of the IMU data: forward, right
+    /// and down, or those of the IMU itself if its mounting isn't known (see [`Body`]).
     pub gnss_lever_arm: Vec3<Body, Position>,
     /// IMU samples are joined until they span at least this long, and then the filter predicts
     /// over all of them at once.
@@ -205,7 +209,7 @@ impl<const E: usize> InsConfig<E> {
 ///     available_at: Micros(10_000),
 ///     sample: SensorSample::Imu(ImuIncrement {
 ///         angle: Vec3::zeros(),
-///         velocity: Vec3::new::<velocity::meter_per_second>(0.0, 0.0, -0.0981),
+///         velocity: Vec3::forward_right_down::<velocity::meter_per_second>(0.0, 0.0, -0.0981),
 ///         interval: Micros(10_000),
 ///     }),
 /// };
@@ -608,7 +612,7 @@ mod tests {
 
     fn config() -> InsConfig<0> {
         InsConfig {
-            gnss_lever_arm: Vec3::new::<length::meter>(0.3, 0.1, -0.2),
+            gnss_lever_arm: Vec3::forward_right_down::<length::meter>(0.3, 0.1, -0.2),
             ..InsConfig::new(InsNoise {
                 accel: AccelNoise::per_root_hertz::<acceleration::meter_per_second_squared>(0.05),
                 gyro: GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(1e-3),
@@ -670,8 +674,8 @@ mod tests {
     fn moving(index: u32) -> ImuIncrement {
         let index = f64::from(index);
         ImuIncrement {
-            angle: Vec3::new::<angle::radian>(0.004 - 0.001 * index, -0.006, 0.01 + 0.002 * index),
-            velocity: Vec3::new::<velocity::meter_per_second>(0.05, 0.02 * index, -0.1),
+            angle: Vec3::forward_right_down::<angle::radian>(0.004 - 0.001 * index, -0.006, 0.01 + 0.002 * index),
+            velocity: Vec3::forward_right_down::<velocity::meter_per_second>(0.05, 0.02 * index, -0.1),
             interval: STEP,
         }
     }
@@ -680,10 +684,10 @@ mod tests {
     fn fix(offset: f64) -> GnssFix {
         let antenna = start().position + start().attitude * config().gnss_lever_arm;
         GnssFix {
-            position: antenna + Vec3::new::<length::meter>(offset, -offset, offset),
+            position: antenna + Vec3::earth_fixed::<length::meter>(offset, -offset, offset),
             position_covariance: Covariance::from_standard_deviations::<length::meter>([1.5, 1.5, 3.0]),
             velocity: FixVelocity::Full {
-                velocity: Vec3::new::<velocity::meter_per_second>(0.05 * offset, 0.0, -0.05 * offset),
+                velocity: Vec3::earth_fixed::<velocity::meter_per_second>(0.05 * offset, 0.0, -0.05 * offset),
                 covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([0.1, 0.1, 0.2]),
             },
         }
@@ -1126,7 +1130,7 @@ mod tests {
         };
         let velocities = [
             full(
-                Vec3::new::<velocity::meter_per_second>(0.0, f64::NAN, 0.0),
+                Vec3::earth_fixed::<velocity::meter_per_second>(0.0, f64::NAN, 0.0),
                 Matrix3::identity(),
             ),
             full(Vec3::zeros(), bad),
@@ -1136,7 +1140,7 @@ mod tests {
         ];
         let [a, b, c, d, e] = velocities.map(|velocity| GnssFix { velocity, ..fix(0.0) });
         let position = GnssFix {
-            position: Vec3::new::<length::meter>(f64::NAN, 0.0, 0.0),
+            position: Vec3::earth_fixed::<length::meter>(f64::NAN, 0.0, 0.0),
             ..fix(0.0)
         };
         let position_covariance = GnssFix {
@@ -1153,11 +1157,11 @@ mod tests {
         let mut untouched = ins.clone();
         let before = snapshot(&ins);
         let bad_angle = ImuIncrement {
-            angle: Vec3::new::<angle::radian>(0.0, f64::NAN, 0.0),
+            angle: Vec3::forward_right_down::<angle::radian>(0.0, f64::NAN, 0.0),
             ..rest(STEP)
         };
         let bad_velocity = ImuIncrement {
-            velocity: Vec3::new::<velocity::meter_per_second>(0.0, 0.0, f64::INFINITY),
+            velocity: Vec3::forward_right_down::<velocity::meter_per_second>(0.0, 0.0, f64::INFINITY),
             ..rest(STEP)
         };
         for increment in [bad_angle, bad_velocity] {
@@ -1485,7 +1489,7 @@ mod tests {
     #[test]
     fn the_solution_runs_at_the_imu_rate() {
         let start = StartState {
-            velocity: Vec3::new::<velocity::meter_per_second>(12.0, -16.0, 0.0),
+            velocity: Vec3::earth_fixed::<velocity::meter_per_second>(12.0, -16.0, 0.0),
             ..start()
         };
         let filter = Ekf::new(start.mean(), Dense::new(start.covariance([]).unwrap()).unwrap()).unwrap();
@@ -1535,7 +1539,7 @@ mod tests {
     #[test]
     fn a_solution_without_a_latitude_has_no_covariances() {
         let mut centre: State = start().mean();
-        centre.position = Vec3::new::<length::meter>(1.0, 2.0, 3.0);
+        centre.position = Vec3::earth_fixed::<length::meter>(1.0, 2.0, 3.0);
         let filter = Ekf::new(centre, Dense::new(Matrix15::identity()).unwrap()).unwrap();
         let ins: EkfIns = Ins::new(filter, start().time, config()).unwrap();
         let solution = ins.solution();
@@ -1593,7 +1597,7 @@ mod tests {
     fn a_bad_config_is_refused() {
         let refusal = |config| Ins::<_, f64, 0, 15>::new(ekf(), start().time, config).err();
         let endless = InsConfig {
-            gnss_lever_arm: Vec3::new::<length::meter>(0.0, f64::INFINITY, 0.0),
+            gnss_lever_arm: Vec3::forward_right_down::<length::meter>(0.0, f64::INFINITY, 0.0),
             ..config()
         };
         assert_eq!(refusal(endless), Some(NavError::NonFinite { what: "gnss lever arm" }));
@@ -1652,7 +1656,7 @@ mod tests {
     /// A good fix, but for a position `offset` metres off.
     fn fix_displaced_by(offset: f64) -> GnssFix {
         GnssFix {
-            position: fix(0.0).position + Vec3::new::<length::meter>(offset, 0.0, 0.0),
+            position: fix(0.0).position + Vec3::earth_fixed::<length::meter>(offset, 0.0, 0.0),
             ..fix(0.0)
         }
     }
@@ -1839,7 +1843,7 @@ mod tests {
         };
         let full = |speed| GnssFix {
             velocity: FixVelocity::Full {
-                velocity: Vec3::new::<velocity::meter_per_second>(speed, 0.0, 0.0),
+                velocity: Vec3::earth_fixed::<velocity::meter_per_second>(speed, 0.0, 0.0),
                 covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([0.1; 3]),
             },
             ..fix(0.0)
@@ -1958,7 +1962,11 @@ mod tests {
             let second = step / 100;
             let fix = GnssFix {
                 velocity: FixVelocity::Full {
-                    velocity: Vec3::new::<velocity::meter_per_second>(bad(bad_velocity(second), 50.0), 0.0, 0.0),
+                    velocity: Vec3::earth_fixed::<velocity::meter_per_second>(
+                        bad(bad_velocity(second), 50.0),
+                        0.0,
+                        0.0,
+                    ),
                     covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([0.1; 3]),
                 },
                 ..fix_displaced_by(bad(bad_position(second), 5_000.0))

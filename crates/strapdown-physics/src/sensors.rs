@@ -139,7 +139,8 @@ pub struct GnssErrors {
     pub interval: Micros,
     /// The time of the first fix.
     pub first_at: Micros,
-    /// From the point the navigation state describes to the antenna, along the body axes.
+    /// From the point the navigation state describes to the antenna, along the body axes: forward, right and
+    /// down.
     pub lever_arm: Vec3<Body, Position>,
 }
 
@@ -449,7 +450,7 @@ mod tests {
     use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Time, Velocity};
     use strapdown::uom::si::{acceleration, angle, angular_velocity, length, time, velocity};
     use strapdown::{
-        AccelBiasWalk, AccelNoise, Body, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, Micros, NavError,
+        AccelBiasWalk, AccelNoise, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, Micros, NavError,
         RollPitchHeading, SensorEvent, SensorSample, SensorSource, Vec3, earth_rate,
     };
 
@@ -502,7 +503,7 @@ mod tests {
             velocity_ned: [0.1, 0.15, 0.2].map(Velocity::new::<velocity::meter_per_second>),
             interval: Micros(100_000),
             first_at: Micros(4_000),
-            lever_arm: Vec3::new::<length::meter>(0.3, 0.1, -0.2),
+            lever_arm: Vec3::forward_right_down::<length::meter>(0.3, 0.1, -0.2),
         }
     }
 
@@ -935,7 +936,7 @@ mod tests {
             check(refusal(good, STEP, Some(gnss)));
         }
         let gnss = GnssErrors {
-            lever_arm: Vec3::<Body, _>::new::<length::meter>(0.0, f64::NAN, 0.0),
+            lever_arm: Vec3::forward_right_down::<length::meter>(0.0, f64::NAN, 0.0),
             ..gnss_errors()
         };
         assert!(matches!(refusal(good, STEP, Some(gnss)), NavError::NonFinite { .. }));

@@ -97,7 +97,9 @@ impl Withhold {
 ///     Angle::new::<angle::degree>(-75.0),
 ///     Length::new::<length::meter>(100.0),
 /// )?;
-/// let place = |east: f64| start.to_ecef() + start.ned_to_ecef() * Vec3::new::<length::meter>(0.0, east, 0.0);
+/// let place = |east: f64| {
+///     start.to_ecef() + start.ned_to_ecef() * Vec3::north_east_down::<length::meter>(0.0, east, 0.0)
+/// };
 /// let mut track = Track::default();
 /// track.push(Micros(0), place(0.0));
 /// track.push(Micros(1_000_000), place(20.0));
@@ -264,7 +266,7 @@ pub fn score_withheld(config: &EstimatorConfig, log: &Path, withhold: Withhold) 
 /// each run.
 ///
 /// Errors call the estimator `name`. `lever_arm` leads from the point that it navigates to the GNSS
-/// antenna.
+/// antenna, along the axes of the log's IMU data.
 ///
 /// An estimator may need time to find its attitude. During the first `settling` of each run it gets
 /// every fix, and nothing counts. After that `withhold` begins, as if the run started there, and

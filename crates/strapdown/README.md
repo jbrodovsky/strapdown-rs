@@ -22,9 +22,10 @@ use strapdown::uom::si::{length, time, velocity};
 use strapdown::{Body, LinearVelocity, Ned, Position, Rot, Vec3};
 
 let attitude: Rot<Body, Ned> = Rot::identity();
-let forward: Vec3<Body, LinearVelocity> = Vec3::new::<velocity::kilometer_per_hour>(90.0, 0.0, 0.0);
+let forward: Vec3<Body, LinearVelocity> =
+    Vec3::forward_right_down::<velocity::kilometer_per_hour>(90.0, 0.0, 0.0);
 let north: Vec3<Ned, Position> = attitude * forward * Time::new::<time::second>(4.0);
-assert_eq!(north, Vec3::new::<length::meter>(100.0, 0.0, 0.0));
+assert_eq!(north, Vec3::north_east_down::<length::meter>(100.0, 0.0, 0.0));
 ```
 
 It re-exports `estimate`, `nalgebra` and `uom`, whose types appear in its API.

@@ -52,9 +52,12 @@ use crate::{
 pub struct StartState {
     /// When the run starts.
     pub time: Micros,
-    /// Position.
+    /// Position along the Earth-fixed axes.
     pub position: Vec3<Ecef, Position>,
-    /// Velocity relative to the Earth.
+    /// Velocity relative to the Earth, along the Earth-fixed axes. [`Geodetic::ned_to_ecef`] turns one that is
+    /// along north, east and down.
+    ///
+    /// [`Geodetic::ned_to_ecef`]: crate::Geodetic::ned_to_ecef
     pub velocity: Vec3<Ecef, LinearVelocity>,
     /// The rotation from the body axes to the Earth-fixed axes.
     pub attitude: Rot<Body, Ecef>,
@@ -235,7 +238,7 @@ mod tests {
         StartState {
             time: Micros(5),
             position: place.to_ecef(),
-            velocity: Vec3::new::<velocity::meter_per_second>(1.0, 2.0, 3.0),
+            velocity: Vec3::earth_fixed::<velocity::meter_per_second>(1.0, 2.0, 3.0),
             attitude: place.ned_to_ecef() * Rot::<Body, Ned>::from_roll_pitch_heading(angles),
             sigmas: sigmas(),
         }
@@ -363,7 +366,7 @@ mod tests {
             start.covariance([])
         };
         assert_eq!(covariance(Vec3::zeros()), Err(NavError::NearEarthCentre));
-        let lost = Vec3::new::<length::meter>(f64::NAN, 0.0, 0.0);
+        let lost = Vec3::earth_fixed::<length::meter>(f64::NAN, 0.0, 0.0);
         assert_eq!(covariance(lost), Err(NavError::NonFinite { what: "position" }));
     }
 }

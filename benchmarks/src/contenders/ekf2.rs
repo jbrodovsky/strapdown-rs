@@ -253,7 +253,7 @@ impl Ekf2 {
         while let Some(left) = time.since(self.time).filter(|left| left.0 > 0) {
             let interval = left.min(STEP);
             let duration = interval.as_time();
-            let up = Vec3::new::<acceleration::meter_per_second_squared>(0.0, 0.0, -GRAVITY);
+            let up = Vec3::north_east_down::<acceleration::meter_per_second_squared>(0.0, 0.0, -GRAVITY);
             let up = self.attitude().inverse() * up;
             let (accel_bias, gyro_bias) = self.biases();
             let still = ImuIncrement {
@@ -502,8 +502,7 @@ fn components<U: UnitOf<Q>, F: Frame, Q: Quantity>(vector: Vec3<F, Q>) -> [f32; 
 
 /// The vector with `components` in the unit `U`, which must be the one that the filter documents.
 fn vector<U: UnitOf<Q>, F: Frame, Q: Quantity>(components: [f32; 3]) -> Vec3<F, Q> {
-    let [x, y, z] = components.map(f64::from);
-    Vec3::new::<U>(x, y, z)
+    Vec3::from_si(Vector3::from(components.map(f64::from)).map(U::to_si))
 }
 
 /// The covariance with these variances, which are in SI units, and without any correlation.

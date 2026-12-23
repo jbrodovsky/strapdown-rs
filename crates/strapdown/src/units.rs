@@ -21,7 +21,7 @@
 //! ```
 //! use strapdown::{AngularRate, Body, Vec3, units};
 //!
-//! let bias = Vec3::<Body, AngularRate>::new::<units::degree_per_hour>(1.8, 0.0, 0.0);
+//! let bias = Vec3::<Body, AngularRate>::forward_right_down::<units::degree_per_hour>(1.8, 0.0, 0.0);
 //! ```
 //!
 //! And of nothing else:
@@ -29,7 +29,7 @@
 //! ```compile_fail,E0277
 //! use strapdown::{Body, RotationVector, Vec3, units};
 //!
-//! let bias = Vec3::<Body, RotationVector>::new::<units::degree_per_hour>(1.8, 0.0, 0.0);
+//! let bias = Vec3::<Body, RotationVector>::forward_right_down::<units::degree_per_hour>(1.8, 0.0, 0.0);
 //! ```
 
 unit! {
@@ -73,7 +73,7 @@ mod tests {
 
     #[test]
     fn a_vector_and_the_noise_types_take_degrees_per_hour() {
-        let rate = Vec3::<Body, AngularRate>::new::<degree_per_hour>(1.8, -3600.0, 0.0);
+        let rate = Vec3::<Body, AngularRate>::forward_right_down::<degree_per_hour>(1.8, -3600.0, 0.0);
         assert_near(rate.si().x, 1.8 * DEGREE_PER_HOUR, 1e-15);
         assert_near(rate.si().y, -1.0_f64.to_radians(), 1e-15);
         let noise = GyroNoise::per_root_hertz::<degree_per_hour>(1.8);

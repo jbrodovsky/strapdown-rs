@@ -128,7 +128,7 @@ impl Geodetic {
         // Radius of curvature in the prime vertical (Groves eq. 2.106).
         let radius = SEMI_MAJOR_AXIS / libm::sqrt(1.0 - ECCENTRICITY_SQUARED * sin_latitude * sin_latitude);
         let from_axis = (radius + height) * cos_latitude;
-        Vec3::new::<length::meter>(
+        Vec3::earth_fixed::<length::meter>(
             from_axis * cos_longitude,
             from_axis * sin_longitude,
             (radius * (1.0 - ECCENTRICITY_SQUARED) + height) * sin_latitude,
@@ -234,7 +234,7 @@ pub(crate) fn gravity_gradient(position: &Vec3<Ecef, Position>) -> Matrix3<f64> 
 #[cfg(test)]
 mod tests {
     use super::{Geodetic, earth_rate, gravity, gravity_gradient};
-    use crate::{Ecef, NavError, Ned, Vec3};
+    use crate::{NavError, Vec3};
     use nalgebra::{Matrix3, Vector3};
     use rand_chacha::ChaCha12Rng;
     use rand_chacha::rand_core::{Rng, SeedableRng};
@@ -248,7 +248,7 @@ mod tests {
     #[test]
     fn matches_independent_ecef_points() {
         let near = |g: Geodetic, x, y, z| {
-            let expected = Vec3::new::<length::meter>(x, y, z);
+            let expected = Vec3::earth_fixed::<length::meter>(x, y, z);
             assert!((g.to_ecef() - expected).norm().get::<length::meter>() < 1e-6);
         };
         near(
@@ -332,7 +332,7 @@ mod tests {
             assert!(found.is_ok(), "{latitude}: {found:?}");
         }
         for z in [-7e6, 7e6] {
-            let found = Geodetic::from_ecef(&Vec3::new::<length::meter>(0.0, 0.0, z));
+            let found = Geodetic::from_ecef(&Vec3::earth_fixed::<length::meter>(0.0, 0.0, z));
             assert!(found.is_ok(), "{z}: {found:?}");
         }
     }
@@ -357,10 +357,10 @@ mod tests {
     #[test]
     fn positions_within_50_km_of_the_centre_are_refused() {
         assert_eq!(
-            Geodetic::from_ecef(&Vec3::new::<length::meter>(0.0, 0.0, 49_999.0)),
+            Geodetic::from_ecef(&Vec3::earth_fixed::<length::meter>(0.0, 0.0, 49_999.0)),
             Err(NavError::NearEarthCentre)
         );
-        assert!(Geodetic::from_ecef(&Vec3::new::<length::meter>(0.0, 0.0, 50_001.0)).is_ok());
+        assert!(Geodetic::from_ecef(&Vec3::earth_fixed::<length::meter>(0.0, 0.0, 50_001.0)).is_ok());
     }
 
     /// Every half degree from pole to pole, the equator among them.
@@ -369,7 +369,11 @@ mod tests {
         for half_degrees in -180..=180 {
             let (sine, cosine) = (f64::from(half_degrees) / 2.0).to_radians().sin_cos();
             let at = |distance: f64| {
-                Geodetic::from_ecef(&Vec3::new::<length::meter>(distance * cosine, 0.0, distance * sine))
+                Geodetic::from_ecef(&Vec3::earth_fixed::<length::meter>(
+                    distance * cosine,
+                    0.0,
+                    distance * sine,
+                ))
             };
             // A millimetre further out, so that rounding can't bring the first one inside.
             for distance in [50_000.001, 51_000.0, 100_000.0, 6_000_000.0] {
@@ -383,7 +387,7 @@ mod tests {
     #[test]
     fn a_position_too_far_for_its_height_to_be_a_number_is_refused() {
         assert_eq!(
-            Geodetic::from_ecef(&Vec3::new::<length::meter>(f64::MAX, f64::MAX, f64::MAX)),
+            Geodetic::from_ecef(&Vec3::earth_fixed::<length::meter>(f64::MAX, f64::MAX, f64::MAX)),
             Err(NavError::NonFinite {
                 what: "geodetic position"
             })
@@ -394,9 +398,9 @@ mod tests {
     fn non_finite_positions_are_refused() {
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             for r in [
-                Vec3::new::<length::meter>(bad, 0.0, 0.0),
-                Vec3::new::<length::meter>(7e6, bad, 0.0),
-                Vec3::new::<length::meter>(7e6, 0.0, bad),
+                Vec3::earth_fixed::<length::meter>(bad, 0.0, 0.0),
+                Vec3::earth_fixed::<length::meter>(7e6, bad, 0.0),
+                Vec3::earth_fixed::<length::meter>(7e6, 0.0, bad),
             ] {
                 assert_eq!(Geodetic::from_ecef(&r), Err(NavError::NonFinite { what: "position" }));
             }
@@ -406,7 +410,9 @@ mod tests {
     #[test]
     fn ned_axes_point_north_east_and_down() {
         let axes = place(0.0, 0.0, 0.0).ned_to_ecef();
-        let along = |x, y, z| (axes * Vec3::<Ned, _>::new::<length::meter>(x, y, z)).get::<length::meter>();
+        let along = |north, east, down| {
+            (axes * Vec3::north_east_down::<length::meter>(north, east, down)).get::<length::meter>()
+        };
         assert!((along(1.0, 0.0, 0.0) - Vector3::new(0.0, 0.0, 1.0)).norm() < 1e-15);
         assert!((along(0.0, 1.0, 0.0) - Vector3::new(0.0, 1.0, 0.0)).norm() < 1e-15);
         assert!((along(0.0, 0.0, 1.0) - Vector3::new(-1.0, 0.0, 0.0)).norm() < 1e-15);
@@ -416,7 +422,7 @@ mod tests {
     fn ned_down_points_against_height() {
         for lat in [-90.0, -33.5, 0.0, 40.0, 90.0] {
             let start = place(lat, -75.0, 100.0);
-            let step = start.ned_to_ecef() * Vec3::<Ned, _>::new::<length::meter>(0.0, 0.0, -1.0);
+            let step = start.ned_to_ecef() * Vec3::north_east_down::<length::meter>(0.0, 0.0, -1.0);
             let raised = Geodetic::from_ecef(&(start.to_ecef() + step)).unwrap();
             assert!(((raised.height() - start.height()).get::<length::meter>() - 1.0).abs() < 1e-6);
         }
@@ -424,7 +430,7 @@ mod tests {
 
     #[test]
     fn earth_turns_about_the_polar_axis() {
-        let expected = Vec3::<Ecef, _>::new::<angular_velocity::radian_per_second>(0.0, 0.0, 7.292_115e-5);
+        let expected = Vec3::earth_fixed::<angular_velocity::radian_per_second>(0.0, 0.0, 7.292_115e-5);
         assert_eq!(earth_rate(), expected);
     }
 

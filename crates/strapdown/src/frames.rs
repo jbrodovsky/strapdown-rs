@@ -28,6 +28,10 @@ pub struct Ned;
 pub struct Ltp;
 
 /// The vehicle's own axes: forward, right, down.
+///
+/// They are the IMU's own axes instead, whichever way those point, in a log from an IMU whose mounting isn't
+/// known, such as that of a phone. An attitude is then that of the IMU. [`Vec3::imu_axes`] makes a vector from
+/// such data, and [`Vec3::forward_right_down`] one along the axes of a vehicle.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Body;
 
@@ -38,6 +42,10 @@ impl Frame for Body {}
 
 /// A frame whose axes point north, east and down, so that roll, pitch and heading have a meaning: [`Ned`]
 /// and [`Ltp`].
+#[diagnostic::on_unimplemented(
+    message = "the axes of `{Self}` do not point north, east and down",
+    note = "a `Rot` turns a vector to other axes: `Geodetic::ned_to_ecef` has the one to the Earth-fixed axes"
+)]
 pub trait NorthEastDown: Frame {}
 
 impl NorthEastDown for Ned {}
@@ -49,6 +57,16 @@ impl NorthEastDown for Ltp {}
 /// change divided by one is a rate, and some [cross products](Self::cross) have a quantity too:
 /// [`quantity`](crate::quantity) lists them all. A [`Rot`] takes a vector from one frame to another.
 ///
+/// The constructor names the axes that the numbers are along:
+///
+/// | Frame | Constructor |
+/// |---|---|
+/// | [`Ned`], [`Ltp`] | [`north_east_down`](Self::north_east_down) |
+/// | [`Body`], of a vehicle | [`forward_right_down`](Self::forward_right_down) |
+/// | [`Body`], of an IMU whose mounting isn't known | [`imu_axes`](Self::imu_axes) |
+/// | [`Ecef`] | [`earth_fixed`](Self::earth_fixed) |
+/// | One of your own | [`north_east_down`](Self::north_east_down) if it is [`NorthEastDown`], else [`from_si`](Self::from_si) |
+///
 /// # Examples
 ///
 /// Numbers go in and out with their unit, which also settles the quantity:
@@ -58,7 +76,7 @@ impl NorthEastDown for Ltp {}
 /// use strapdown::uom::si::length;
 /// use strapdown::{Body, Position, Vec3};
 ///
-/// let lever_arm: Vec3<Body, Position> = Vec3::new::<length::centimeter>(50.0, -25.0, -100.0);
+/// let lever_arm: Vec3<Body, Position> = Vec3::forward_right_down::<length::centimeter>(50.0, -25.0, -100.0);
 /// assert_eq!(lever_arm.get::<length::meter>(), Vector3::new(0.5, -0.25, -1.0));
 /// ```
 ///
@@ -68,30 +86,30 @@ impl NorthEastDown for Ltp {}
 /// use strapdown::uom::si::angle;
 /// use strapdown::{Body, Position, Vec3};
 ///
-/// let lever_arm: Vec3<Body, Position> = Vec3::new::<angle::degree>(50.0, -25.0, -100.0);
+/// let lever_arm: Vec3<Body, Position> = Vec3::forward_right_down::<angle::degree>(50.0, -25.0, -100.0);
 /// ```
 ///
 /// A velocity over a minute is a displacement, which adds to a position:
 ///
 /// ```
+/// use strapdown::Vec3;
 /// use strapdown::uom::si::f64::Time;
 /// use strapdown::uom::si::{length, time, velocity};
-/// use strapdown::{Ecef, Vec3};
 ///
-/// let position = Vec3::<Ecef, _>::new::<length::kilometer>(6378.0, 0.0, 0.0);
-/// let velocity = Vec3::<Ecef, _>::new::<velocity::meter_per_second>(0.0, 50.0, 0.0);
+/// let position = Vec3::earth_fixed::<length::kilometer>(6378.0, 0.0, 0.0);
+/// let velocity = Vec3::earth_fixed::<velocity::meter_per_second>(0.0, 50.0, 0.0);
 /// let later = position + velocity * Time::new::<time::second>(60.0);
-/// assert_eq!(later, Vec3::new::<length::kilometer>(6378.0, 3.0, 0.0));
+/// assert_eq!(later, Vec3::earth_fixed::<length::kilometer>(6378.0, 3.0, 0.0));
 /// ```
 ///
 /// The velocity itself does not:
 ///
 /// ```compile_fail,E0308
+/// use strapdown::Vec3;
 /// use strapdown::uom::si::{length, velocity};
-/// use strapdown::{Ecef, Vec3};
 ///
-/// let position = Vec3::<Ecef, _>::new::<length::kilometer>(6378.0, 0.0, 0.0);
-/// let velocity = Vec3::<Ecef, _>::new::<velocity::meter_per_second>(0.0, 50.0, 0.0);
+/// let position = Vec3::earth_fixed::<length::kilometer>(6378.0, 0.0, 0.0);
+/// let velocity = Vec3::earth_fixed::<velocity::meter_per_second>(0.0, 50.0, 0.0);
 /// let later = position + velocity;
 /// ```
 ///
@@ -100,10 +118,10 @@ impl NorthEastDown for Ltp {}
 /// ```compile_fail,E0308
 /// use strapdown::uom::si::f64::Time;
 /// use strapdown::uom::si::{length, time, velocity};
-/// use strapdown::{Ecef, Ned, Vec3};
+/// use strapdown::{Ned, Vec3};
 ///
-/// let position = Vec3::<Ecef, _>::new::<length::kilometer>(6378.0, 0.0, 0.0);
-/// let velocity = Vec3::<Ned, _>::new::<velocity::meter_per_second>(0.0, 50.0, 0.0);
+/// let position = Vec3::earth_fixed::<length::kilometer>(6378.0, 0.0, 0.0);
+/// let velocity = Vec3::<Ned, _>::north_east_down::<velocity::meter_per_second>(0.0, 50.0, 0.0);
 /// let later = position + velocity * Time::new::<time::second>(60.0);
 /// ```
 ///
@@ -114,9 +132,86 @@ pub struct Vec3<F: Frame, Q: Quantity> {
     marker: PhantomData<(F, Q)>,
 }
 
+impl<F: NorthEastDown, Q: Quantity> Vec3<F, Q> {
+    /// The vector with these components along north, east and down, in the unit `U`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use strapdown::uom::si::velocity;
+    /// use strapdown::{LinearVelocity, Ned, Vec3};
+    ///
+    /// // To the south-east, and climbing.
+    /// let velocity: Vec3<Ned, LinearVelocity> =
+    ///     Vec3::north_east_down::<velocity::kilometer_per_hour>(-30.0, 40.0, -5.0);
+    /// ```
+    pub fn north_east_down<U: UnitOf<Q>>(north: f64, east: f64, down: f64) -> Self {
+        Self::in_unit::<U>(north, east, down)
+    }
+}
+
+impl<Q: Quantity> Vec3<Body, Q> {
+    /// The vector with these components along the axes of a vehicle, in the unit `U`: `forward`, to the
+    /// `right`, and `down` through its floor.
+    ///
+    /// [`imu_axes`](Self::imu_axes) is for the numbers of an IMU whose mounting isn't known.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use strapdown::Vec3;
+    /// use strapdown::uom::si::length;
+    ///
+    /// // An antenna on the roof, half a metre ahead of the IMU and a metre above it.
+    /// let lever_arm = Vec3::forward_right_down::<length::centimeter>(50.0, 0.0, -100.0);
+    /// ```
+    pub fn forward_right_down<U: UnitOf<Q>>(forward: f64, right: f64, down: f64) -> Self {
+        Self::in_unit::<U>(forward, right, down)
+    }
+
+    /// The vector with components `x`, `y` and `z` along an IMU's own axes, in the unit `U`.
+    ///
+    /// This is for data whose body axes are those of the IMU, whichever way it is mounted, such as a
+    /// recording that a phone made. The attitude that belongs to them is that of the IMU too. See [`Body`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use strapdown::Vec3;
+    /// use strapdown::uom::si::acceleration;
+    ///
+    /// // At rest on its back, a phone reads 1 g along its z axis, which points out of the screen.
+    /// let force = Vec3::imu_axes::<acceleration::meter_per_second_squared>(0.0, 0.0, 9.81);
+    /// ```
+    pub fn imu_axes<U: UnitOf<Q>>(x: f64, y: f64, z: f64) -> Self {
+        Self::in_unit::<U>(x, y, z)
+    }
+}
+
+impl<Q: Quantity> Vec3<Ecef, Q> {
+    /// The vector with components `x`, `y` and `z` along the Earth-fixed axes, in the unit `U`.
+    ///
+    /// From the Earth's centre, `x` points to where the equator crosses the prime meridian, `y` to the
+    /// equator at 90 degrees east, and `z` to the North Pole. So these are not a vehicle's north, east and
+    /// down: [`Geodetic::ned_to_ecef`] has the rotation from those.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use strapdown::Vec3;
+    /// use strapdown::uom::si::length;
+    ///
+    /// let north_pole = Vec3::earth_fixed::<length::kilometer>(0.0, 0.0, 6356.752);
+    /// ```
+    pub fn earth_fixed<U: UnitOf<Q>>(x: f64, y: f64, z: f64) -> Self {
+        Self::in_unit::<U>(x, y, z)
+    }
+}
+
 impl<F: Frame, Q: Quantity> Vec3<F, Q> {
-    /// The vector with components `x`, `y` and `z` along the axes of `F`, in the unit `U`.
-    pub fn new<U: UnitOf<Q>>(x: f64, y: f64, z: f64) -> Self {
+    /// The vector with components `x`, `y` and `z` along the axes of `F`, in the unit `U`. The public
+    /// constructors say which axes those are.
+    fn in_unit<U: UnitOf<Q>>(x: f64, y: f64, z: f64) -> Self {
         Self::from_si(Vector3::new(x, y, z).map(U::to_si))
     }
 
@@ -133,7 +228,8 @@ impl<F: Frame, Q: Quantity> Vec3<F, Q> {
     /// Declares that `components` are along the axes of `F` and in the SI unit of `Q`. Nothing checks that
     /// they are.
     ///
-    /// This is for constants and for matrix arithmetic. [`new`](Self::new) names the unit.
+    /// This is for constants, for matrix arithmetic and for frames of your own. The other constructors name
+    /// the axes and the unit.
     pub const fn from_si(components: Vector3<f64>) -> Self {
         Self {
             components,
@@ -153,10 +249,10 @@ impl<F: Frame, Q: Quantity> Vec3<F, Q> {
     /// # Examples
     ///
     /// ```
+    /// use strapdown::Vec3;
     /// use strapdown::uom::si::length;
-    /// use strapdown::{Body, Position, Vec3};
     ///
-    /// let lever_arm = Vec3::<Body, Position>::new::<length::meter>(2.0, -3.0, -6.0);
+    /// let lever_arm = Vec3::forward_right_down::<length::meter>(2.0, -3.0, -6.0);
     /// assert_eq!(lever_arm.norm().get::<length::meter>(), 7.0);
     /// ```
     pub fn norm(self) -> Scalar<Q> {
@@ -297,8 +393,8 @@ const VERTICAL: f64 = 1e-12;
 ///     ..RollPitchHeading::default()
 /// };
 /// let attitude = Rot::<Body, Ned>::from_roll_pitch_heading(east_heading);
-/// let forward = attitude * Vec3::<Body, _>::new::<length::meter>(1.0, 0.0, 0.0);
-/// let east = Vec3::<Ned, _>::new::<length::meter>(0.0, 1.0, 0.0);
+/// let forward = attitude * Vec3::forward_right_down::<length::meter>(1.0, 0.0, 0.0);
+/// let east = Vec3::north_east_down::<length::meter>(0.0, 1.0, 0.0);
 /// assert!((forward - east).norm() < Length::new::<length::meter>(1e-15));
 /// ```
 ///
@@ -308,16 +404,16 @@ const VERTICAL: f64 = 1e-12;
 /// use strapdown::uom::si::length;
 /// use strapdown::{Ecef, Ned, Rot, Vec3};
 ///
-/// let right = Rot::<Ned, Ecef>::identity() * Vec3::<Ned, _>::new::<length::meter>(1.0, 0.0, 0.0);
+/// let right = Rot::<Ned, Ecef>::identity() * Vec3::<Ned, _>::north_east_down::<length::meter>(1.0, 0.0, 0.0);
 /// ```
 ///
 /// and this does not:
 ///
 /// ```compile_fail,E0277
 /// use strapdown::uom::si::length;
-/// use strapdown::{Body, Ecef, Ned, Rot, Vec3};
+/// use strapdown::{Ecef, Ned, Rot, Vec3};
 ///
-/// let wrong = Rot::<Ned, Ecef>::identity() * Vec3::<Body, _>::new::<length::meter>(1.0, 0.0, 0.0);
+/// let wrong = Rot::<Ned, Ecef>::identity() * Vec3::forward_right_down::<length::meter>(1.0, 0.0, 0.0);
 /// ```
 pub struct Rot<Source: Frame, Target: Frame> {
     quaternion: UnitQuaternion<f64>,
@@ -332,15 +428,15 @@ impl<Local: NorthEastDown> Rot<Body, Local> {
     /// ```
     /// use strapdown::uom::si::f64::{Angle, Length};
     /// use strapdown::uom::si::{angle, length};
-    /// use strapdown::{Body, Ned, Position, RollPitchHeading, Rot, Vec3};
+    /// use strapdown::{Body, Ned, RollPitchHeading, Rot, Vec3};
     ///
     /// let east = RollPitchHeading {
     ///     heading: Angle::new::<angle::degree>(90.0),
     ///     ..RollPitchHeading::default()
     /// };
-    /// let forward = Vec3::<Body, Position>::new::<length::meter>(1.0, 0.0, 0.0);
+    /// let forward = Vec3::forward_right_down::<length::meter>(1.0, 0.0, 0.0);
     /// let pointed = Rot::<Body, Ned>::from_roll_pitch_heading(east) * forward;
-    /// let off = pointed - Vec3::new::<length::meter>(0.0, 1.0, 0.0);
+    /// let off = pointed - Vec3::north_east_down::<length::meter>(0.0, 1.0, 0.0);
     /// assert!(off.norm() < Length::new::<length::meter>(1e-15));
     /// ```
     pub fn from_roll_pitch_heading(angles: RollPitchHeading) -> Self {
@@ -546,7 +642,7 @@ mod tests {
     /// Where the attitude with `angles` points the body axis `axis`.
     fn pointed(angles: RollPitchHeading, axis: [f64; 3]) -> Vector3<f64> {
         let [x, y, z] = axis;
-        (Rot::<Body, Ned>::from_roll_pitch_heading(angles) * Vec3::<Body, Position>::new::<length::meter>(x, y, z))
+        (Rot::<Body, Ned>::from_roll_pitch_heading(angles) * Vec3::forward_right_down::<length::meter>(x, y, z))
             .get::<length::meter>()
     }
 
@@ -578,25 +674,42 @@ mod tests {
     fn rotations_compose_and_invert() {
         let a: Rot<Body, Ned> = Rot::from_raw(UnitQuaternion::from_euler_angles(0.1, -0.2, 0.3));
         let b: Rot<Ned, Ecef> = Rot::from_raw(UnitQuaternion::from_euler_angles(-1.0, 0.4, 2.0));
-        let v = Vec3::<Body, Position>::new::<length::meter>(1.0, 2.0, 3.0);
+        let v = Vec3::forward_right_down::<length::meter>(1.0, 2.0, 3.0);
         assert!(((b * a) * v - b * (a * v)).norm().get::<length::meter>() < 1e-14);
         assert!(((b * a).inverse() * ((b * a) * v) - v).norm().get::<length::meter>() < 1e-14);
     }
 
     #[test]
     fn vector_arithmetic_matches_nalgebra() {
-        let a = Vec3::<Ned, Position>::new::<length::meter>(1.0, 2.0, 3.0);
-        let b = Vec3::<Ned, Position>::new::<length::meter>(-4.0, 5.0, 0.5);
-        assert_eq!(a + b, Vec3::new::<length::meter>(-3.0, 7.0, 3.5));
-        assert_eq!(a - b, Vec3::new::<length::meter>(5.0, -3.0, 2.5));
-        assert_eq!(-a, Vec3::new::<length::meter>(-1.0, -2.0, -3.0));
-        assert_eq!(a * 2.0, Vec3::new::<length::meter>(2.0, 4.0, 6.0));
-        assert_eq!(a / 2.0, Vec3::new::<length::meter>(0.5, 1.0, 1.5));
+        let a = Vec3::<Ned, Position>::north_east_down::<length::meter>(1.0, 2.0, 3.0);
+        let b = Vec3::<Ned, Position>::north_east_down::<length::meter>(-4.0, 5.0, 0.5);
+        assert_eq!(a + b, Vec3::north_east_down::<length::meter>(-3.0, 7.0, 3.5));
+        assert_eq!(a - b, Vec3::north_east_down::<length::meter>(5.0, -3.0, 2.5));
+        assert_eq!(-a, Vec3::north_east_down::<length::meter>(-1.0, -2.0, -3.0));
+        assert_eq!(a * 2.0, Vec3::north_east_down::<length::meter>(2.0, 4.0, 6.0));
+        assert_eq!(a / 2.0, Vec3::north_east_down::<length::meter>(0.5, 1.0, 1.5));
         let rate = Vec3::<Ned, AngularRate>::from_si(*a.si());
         let turned: Vec3<Ned, LinearVelocity> = rate.cross(b);
         assert_eq!(turned.si(), &Vector3::new(-14.0, -12.5, 13.0));
-        let diagonal = Vec3::<Ned, Position>::new::<length::meter>(2.0, 3.0, 6.0);
+        let diagonal = Vec3::<Ned, Position>::north_east_down::<length::meter>(2.0, 3.0, 6.0);
         assert_eq!(diagonal.norm(), Length::new::<length::meter>(7.0));
+    }
+
+    /// `north_east_down` also serves a local frame that someone else declares.
+    #[test]
+    fn a_constructor_puts_each_number_on_the_axis_it_names() {
+        struct Runway;
+        impl super::Frame for Runway {}
+        impl super::NorthEastDown for Runway {}
+        let meters = Vector3::new(1.0, 2.0, 3.0);
+        let runway = Vec3::<Runway, _>::north_east_down::<length::kilometer>(0.001, 0.002, 0.003);
+        assert_eq!(runway.si(), &meters);
+        let local = Vec3::<Ltp, _>::north_east_down::<length::meter>(1.0, 2.0, 3.0);
+        assert_eq!(local.si(), &meters);
+        let vehicle = Vec3::forward_right_down::<length::meter>(1.0, 2.0, 3.0);
+        assert_eq!(vehicle.si(), &meters);
+        assert_eq!(Vec3::imu_axes::<length::meter>(1.0, 2.0, 3.0), vehicle);
+        assert_eq!(Vec3::earth_fixed::<length::meter>(1.0, 2.0, 3.0).si(), &meters);
     }
 
     #[test]
@@ -610,10 +723,10 @@ mod tests {
 
     #[test]
     fn identity_leaves_a_vector_alone() {
-        let v = Vec3::<Body, Position>::new::<length::meter>(1.0, 2.0, 3.0);
+        let v = Vec3::forward_right_down::<length::meter>(1.0, 2.0, 3.0);
         assert_eq!(
             Rot::<Body, Ned>::identity() * v,
-            Vec3::new::<length::meter>(1.0, 2.0, 3.0)
+            Vec3::north_east_down::<length::meter>(1.0, 2.0, 3.0)
         );
     }
 
@@ -628,8 +741,8 @@ mod tests {
     fn plane_round_trip() {
         let plane = TangentPlane::new(place(40.0, -75.0, 100.0));
         for local in [
-            Vec3::<Ltp, Position>::new::<length::meter>(100e3, 0.0, 0.0),
-            Vec3::new::<length::meter>(-60e3, 80e3, -500.0),
+            Vec3::<Ltp, Position>::north_east_down::<length::meter>(100e3, 0.0, 0.0),
+            Vec3::north_east_down::<length::meter>(-60e3, 80e3, -500.0),
             Vec3::zeros(),
         ] {
             assert!(
@@ -651,7 +764,7 @@ mod tests {
         let above = Geodetic::new(origin.latitude(), origin.longitude(), height).unwrap();
         let local = plane.to_local(&above.to_ecef());
         assert!(
-            (local - Vec3::new::<length::meter>(0.0, 0.0, -10.0))
+            (local - Vec3::north_east_down::<length::meter>(0.0, 0.0, -10.0))
                 .norm()
                 .get::<length::meter>()
                 < 1e-8

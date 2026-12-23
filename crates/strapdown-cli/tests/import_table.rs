@@ -288,9 +288,9 @@ fn check_increments(run: &Run, spacing: u64) {
         let row = usize::try_from(end.div_euclid(spacing).saturating_sub(1)).unwrap();
         let seconds = spacing as f64 / 1e6;
         assert_eq!(increment.interval, Micros(spacing), "row {row}");
-        let error = increment.angle - Vec3::new::<angle::radian>(0.0, 0.0, rate_of(row) * seconds);
+        let error = increment.angle - Vec3::imu_axes::<angle::radian>(0.0, 0.0, rate_of(row) * seconds);
         assert!(error.norm().get::<angle::radian>() < 1e-15, "row {row}");
-        let error = increment.velocity - Vec3::new::<velocity::meter_per_second>(0.0, 0.0, 9.8 * seconds);
+        let error = increment.velocity - Vec3::imu_axes::<velocity::meter_per_second>(0.0, 0.0, 9.8 * seconds);
         assert!(error.norm().get::<velocity::meter_per_second>() < 1e-14, "row {row}");
     }
 }

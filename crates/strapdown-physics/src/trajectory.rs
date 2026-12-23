@@ -205,9 +205,9 @@ impl Trajectory for Weave {
         let (sin_roll, cos_roll) = libm::sincos(roll_angular_frequency * seconds);
         let roll = roll_rate / roll_angular_frequency * sin_roll;
         LocalMotion {
-            position: Vec3::new::<length::meter>(speed * seconds, amplitude * sin_swing, 0.0),
-            velocity: Vec3::new::<velocity::meter_per_second>(speed, east_velocity, 0.0),
-            acceleration: Vec3::new::<acceleration::meter_per_second_squared>(0.0, east_acceleration, 0.0),
+            position: Vec3::north_east_down::<length::meter>(speed * seconds, amplitude * sin_swing, 0.0),
+            velocity: Vec3::north_east_down::<velocity::meter_per_second>(speed, east_velocity, 0.0),
+            acceleration: Vec3::north_east_down::<acceleration::meter_per_second_squared>(0.0, east_acceleration, 0.0),
             attitude: RollPitchHeading {
                 roll: Angle::new::<angle::radian>(roll),
                 heading: Angle::new::<angle::radian>(heading),
@@ -321,7 +321,7 @@ fn body_rate(attitude: RollPitchHeading, rate: RollPitchHeadingRate) -> Vec3<Bod
     let (sin_pitch, cos_pitch) = libm::sincos(attitude.pitch.value);
     // In rad/s.
     let (roll, pitch, heading) = (rate.roll.value, rate.pitch.value, rate.heading.value);
-    Vec3::new::<angular_velocity::radian_per_second>(
+    Vec3::forward_right_down::<angular_velocity::radian_per_second>(
         roll - sin_pitch * heading,
         cos_roll * pitch + sin_roll * cos_pitch * heading,
         -sin_roll * pitch + cos_roll * cos_pitch * heading,

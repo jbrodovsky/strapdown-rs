@@ -90,7 +90,7 @@ fn gnss_errors() -> GnssErrors {
         velocity_ned: [0.1, 0.1, 0.2].map(Velocity::new::<velocity::meter_per_second>),
         interval: Micros(1_000_000),
         first_at: Micros(1_004_000),
-        lever_arm: Vec3::new::<length::meter>(0.3, 0.1, -0.2),
+        lever_arm: Vec3::forward_right_down::<length::meter>(0.3, 0.1, -0.2),
     }
 }
 

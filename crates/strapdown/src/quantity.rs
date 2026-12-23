@@ -63,8 +63,8 @@ pub(crate) const fn scalar_from_si<Q: Quantity>(number: f64) -> Scalar<Q> {
 
 /// A unit of the quantity `Q`: any that `uom` or [`units`](crate::units) has for it.
 ///
-/// It is the `U` of [`Vec3::new`] and [`Vec3::get`], which take and give the numbers of a vector in that unit:
-/// `Vec3::new::<length::meter>(1.0, 2.0, 3.0)`.
+/// It is the `U` of [`Vec3::get`] and of the constructors of a [`Vec3`], which give and take its numbers in
+/// that unit: `Vec3::earth_fixed::<length::meter>(1.0, 2.0, 3.0)`.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a unit of `{Q}`",
     label = "this unit measures something else",
@@ -211,17 +211,17 @@ mod tests {
 
     #[test]
     fn a_vector_is_given_and_read_in_any_unit() {
-        let arm = Vec3::<Body, Position>::new::<length::centimeter>(50.0, -25.0, -100.0);
+        let arm = Vec3::<Body, Position>::forward_right_down::<length::centimeter>(50.0, -25.0, -100.0);
         assert_eq!(arm.get::<length::meter>(), Vector3::new(0.5, -0.25, -1.0));
         assert_eq!(arm.get::<length::millimeter>(), Vector3::new(500.0, -250.0, -1000.0));
-        let speed = Vec3::<Body, LinearVelocity>::new::<velocity::kilometer_per_hour>(36.0, 0.0, -72.0);
+        let speed = Vec3::<Body, LinearVelocity>::forward_right_down::<velocity::kilometer_per_hour>(36.0, 0.0, -72.0);
         assert!((speed.get::<velocity::meter_per_second>() - Vector3::new(10.0, 0.0, -20.0)).norm() < 1e-14);
     }
 
     #[test]
     fn degrees_have_the_bits_of_to_radians() {
         for x in random_numbers(1).filter(|x| !x.is_nan()).take(10_000) {
-            let turn = Vec3::<Body, RotationVector>::new::<angle::degree>(x, -x, 0.0);
+            let turn = Vec3::<Body, RotationVector>::forward_right_down::<angle::degree>(x, -x, 0.0);
             assert_eq!(turn.si().x.to_bits(), x.to_radians().to_bits(), "{x:e}");
             assert_eq!(turn.si().y.to_bits(), (-x).to_radians().to_bits(), "{x:e}");
         }
@@ -249,7 +249,7 @@ mod tests {
             5e-324,
         ];
         for x in special.into_iter().chain(random_numbers(2).take(10_000)) {
-            let vector = Vec3::<Body, Q>::new::<U>(x, x, x);
+            let vector = Vec3::<Body, Q>::forward_right_down::<U>(x, x, x);
             assert_same(vector.si(), x);
             assert_same(&vector.get::<U>(), x);
         }

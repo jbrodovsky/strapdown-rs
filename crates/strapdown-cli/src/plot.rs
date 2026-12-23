@@ -376,7 +376,7 @@ mod tests {
 
     /// The place `north` and `east` metres from the origin.
     fn place(north: f64, east: f64) -> Vec3<strapdown::Ecef, Position> {
-        TangentPlane::new(origin()).to_ecef(&Vec3::new::<length::meter>(north, east, 0.0))
+        TangentPlane::new(origin()).to_ecef(&Vec3::north_east_down::<length::meter>(north, east, 0.0))
     }
 
     #[test]
@@ -451,7 +451,11 @@ mod tests {
         plot.add_solution(0, Micros(SECOND), &place(100.0, 0.0));
         plot.add_solution(0, Micros(2 * SECOND), &place(100.0, 50.0));
         // Neither is a place.
-        plot.add_solution(0, Micros(3 * SECOND), &Vec3::new::<length::meter>(f64::NAN, 0.0, 0.0));
+        plot.add_solution(
+            0,
+            Micros(3 * SECOND),
+            &Vec3::earth_fixed::<length::meter>(f64::NAN, 0.0, 0.0),
+        );
         plot.add_solution(9, Micros(3 * SECOND), &place(0.0, 0.0));
         let svg = plot.svg();
         let path = svg.split("d=\"M").nth(1).unwrap().split('"').next().unwrap();

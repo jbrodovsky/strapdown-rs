@@ -389,7 +389,7 @@ fn find_start(recording: &Recording, pieces: &[ImuPiece], refused: &mut Refused)
             continue;
         };
         // A phone reports no vertical speed.
-        let velocity = Vec3::new::<velocity::meter_per_second>(
+        let velocity = Vec3::north_east_down::<velocity::meter_per_second>(
             north.get::<velocity::meter_per_second>(),
             east.get::<velocity::meter_per_second>(),
             0.0,
