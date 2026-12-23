@@ -6,9 +6,10 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
 [strapdown-rs](https://github.com/jbrodovsky/strapdown-rs). So far it has time (`Micros`), vectors
 that carry their reference frame and what they measure in the type (`Vec3`), covariances that do the
 same (`Covariance`), rotations that carry their frames (`Rot`), the WGS84 Earth model (`Geodetic`,
-`gravity`), a local tangent plane (`TangentPlane`), raw IMU increments with their coning and sculling
-corrections (`ImuIncrement`, `Motion`), the navigation state and its mechanization (`NavState`,
-`mechanize`), the noise of inertial sensors in the units of a datasheet (`AccelNoise`, `GyroNoise`,
+`gravity`), the 1976 standard atmosphere (`standard_atmosphere`, `pressure_height`), a local tangent
+plane (`TangentPlane`), raw IMU increments with their coning and sculling corrections
+(`ImuIncrement`, `Motion`), the navigation state and its mechanization (`NavState`, `mechanize`),
+the noise of inertial sensors in the units of a datasheet (`AccelNoise`, `GyroNoise`,
 `AccelBiasWalk`, `GyroBiasWalk`), the process models that let an `estimate` filter propagate that
 state (`InsNoise`, `Coast`), GNSS fixes with their measurement models (`GnssFix`, `PositionModel`,
 `VelocityModel`, `GroundVelocityModel`), time-stamped sensor events (`SensorEvent`), the starting
