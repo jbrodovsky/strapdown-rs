@@ -1048,11 +1048,33 @@ fn withheld_fixes_are_compared_with_the_antenna() {
     assert!(score.errors.count > 20 && score.errors.rms < 1.0, "{score:?}");
 }
 
-/// An estimator that takes the vehicle to be parked where it started, and gives every fix a NIS of 6.
+/// An estimator that takes the vehicle to be parked where it started.
 struct Parked {
     solution: NavSolution,
     /// The times of the fixes that all of these were given.
     given: Rc<RefCell<Vec<Micros>>>,
+    /// The NIS of a fix, by its time.
+    nis: fn(Micros) -> f64,
+}
+
+impl Parked {
+    fn at(start: &StartState, given: &Rc<RefCell<Vec<Micros>>>, nis: fn(Micros) -> f64) -> Box<dyn Estimator> {
+        Box::new(Self {
+            solution: NavSolution {
+                time: start.time,
+                position: start.position,
+                velocity: start.velocity,
+                attitude: start.attitude,
+                position_covariance: Matrix3::identity(),
+                velocity_covariance: Matrix3::identity(),
+                attitude_covariance: Matrix3::identity(),
+                accel_bias: Vec3::zeros(),
+                gyro_bias: Vec3::zeros(),
+            },
+            given: Rc::clone(given),
+            nis,
+        })
+    }
 }
 
 impl Estimator for Parked {
@@ -1064,7 +1086,7 @@ impl Estimator for Parked {
                 report(MeasurementReport {
                     measured_at: event.measured_at,
                     kind: MeasurementKind::GnssPosition,
-                    nis: Some(6.0),
+                    nis: Some((self.nis)(event.measured_at)),
                     degrees_of_freedom: 3,
                     outcome: Outcome::Accepted,
                 });
@@ -1102,27 +1124,12 @@ fn any_estimator_can_be_scored() {
     write_log(&log, &[items(&first), items(&second)].concat());
 
     let given = Rc::new(RefCell::new(Vec::new()));
-    let parked = |start: &StartState| -> Result<Box<dyn Estimator>, NavError> {
-        Ok(Box::new(Parked {
-            solution: NavSolution {
-                time: start.time,
-                position: start.position,
-                velocity: start.velocity,
-                attitude: start.attitude,
-                position_covariance: Matrix3::identity(),
-                velocity_covariance: Matrix3::identity(),
-                attitude_covariance: Matrix3::identity(),
-                accel_bias: Vec3::zeros(),
-                gyro_bias: Vec3::zeros(),
-            },
-            given: Rc::clone(&given),
-        }))
-    };
+    let parked = |start: &StartState| Ok(Parked::at(start, &given, |_| 6.0));
     // It gets the fix after 2 s of each run, and is 3 m off if the antenna is 4 m to the right.
     let withhold = Withhold::KeepEvery(Micros(2 * SECOND));
     for (lever_arm, distance) in [([0.0; 3], 5.0), ([0.0, 4.0, 0.0], 3.0)] {
         let [x, y, z] = lever_arm;
-        let score = score_estimator("parked", &log, withhold, Vec3::new(x, y, z), parked).unwrap();
+        let score = score_estimator("parked", &log, withhold, Micros(0), Vec3::new(x, y, z), parked).unwrap();
         assert_eq!(score.errors.count, 4);
         assert!((score.errors.rms - distance).abs() < 1e-6, "{score:?}");
         assert!((score.errors.max - distance).abs() < 1e-6, "{score:?}");
@@ -1132,7 +1139,7 @@ fn any_estimator_can_be_scored() {
 
     // What goes wrong names the estimator, whether it is while it is made or while it runs.
     let refuse = |_: &StartState| Err(NavError::Invalid { what: "no parking" });
-    let error = score_estimator("parked", &log, withhold, Vec3::zeros(), refuse).unwrap_err();
+    let error = score_estimator("parked", &log, withhold, Micros(0), Vec3::zeros(), refuse).unwrap_err();
     assert!(
         text(&error).contains("`parked`") && text(&error).contains("no parking"),
         "{error}"
@@ -1143,10 +1150,70 @@ fn any_estimator_can_be_scored() {
     let mut with_gap = first;
     with_gap.1.push(at(4 * SECOND, gap));
     write_log(&log, &items(&with_gap));
-    let error = score_estimator("parked", &log, withhold, Vec3::zeros(), parked).unwrap_err();
+    let error = score_estimator("parked", &log, withhold, Micros(0), Vec3::zeros(), parked).unwrap_err();
     assert!(
         text(&error).contains("`parked`") && text(&error).contains("a gap"),
         "{error}"
+    );
+}
+
+/// Two runs of 7 s at rest, in which the fix after n seconds is n metres off and has a NIS of 3 n.
+///
+/// While an estimator settles it gets every fix and nothing counts. The schedule begins after that.
+#[test]
+fn the_schedule_and_the_score_of_every_run_begin_when_the_estimator_has_settled() {
+    let folder = empty_folder("settling");
+    let run_from = |begin: u64| {
+        let (start, mut events) = at_rest(origin(), 7);
+        for second in (1..=6_u8).rev() {
+            let fix = fix_near(&start.position, [f64::from(second), 0.0, 0.0], 1.0);
+            let index = usize::from(second) * 100;
+            events.insert(index, at(SECOND * u64::from(second), SensorSample::Gnss(fix)));
+        }
+        items(&later((start, events), begin * SECOND))
+    };
+    let log = folder.join("parked.mcap");
+    write_log(&log, &[run_from(0), run_from(100)].concat());
+
+    let given = Rc::new(RefCell::new(Vec::new()));
+    let parked = |start: &StartState| Ok(Parked::at(start, &given, |time| 3.0 * (time.as_seconds() % 100.0)));
+    let scored = |withhold, settling, expected: &[u64]| {
+        let score = score_estimator("parked", &log, withhold, Micros(settling), Vec3::zeros(), parked).unwrap();
+        let both_runs = expected
+            .iter()
+            .copied()
+            .chain(expected.iter().map(|second| 100 + second));
+        let expected: Vec<Micros> = both_runs.map(|second| Micros(SECOND * second)).collect();
+        assert_eq!(given.take(), expected, "{withhold:?} after {settling}");
+        score
+    };
+    let every_other = Withhold::KeepEvery(Micros(2 * SECOND));
+    let outages = Withhold::Outage {
+        on: Micros(2 * SECOND),
+        off: Micros(2 * SECOND),
+    };
+    // The schedule, the settling time, the fixes that the estimator gets, how many are withheld in each
+    // run, their mean, and the mean of those that it gets once it has settled.
+    for (withhold, settling, expected, count, median, nis) in [
+        (every_other, 0, [2, 4, 6].as_slice(), 3, 3.0, 4.0),
+        (every_other, 2 * SECOND, &[1, 2, 4, 6], 2, 4.0, 4.0),
+        (every_other, 2 * SECOND + 1, &[1, 2, 4, 6], 2, 4.0, 5.0),
+        (every_other, 3 * SECOND, &[1, 2, 3, 5], 2, 5.0, 4.0),
+        (every_other, 3 * SECOND + 1, &[1, 2, 3, 5], 2, 5.0, 5.0),
+        (outages, 0, &[1, 4, 5], 3, 3.0, 10.0 / 3.0),
+        (outages, 3 * SECOND / 2, &[1, 2, 3, 6], 2, 4.5, 11.0 / 3.0),
+    ] {
+        let score = scored(withhold, settling, expected);
+        let of = format!("{withhold:?} after {settling}: {score:?}");
+        assert_eq!(score.errors.count, 2 * count, "{of}");
+        assert!((score.errors.median - median).abs() < 1e-6, "{of}");
+        assert!((score.position_nis - nis).abs() < 1e-12, "{of}");
+    }
+    // Nothing is left of runs that end before the settling time does.
+    let nothing = scored(every_other, 1000 * SECOND, &[1, 2, 3, 4, 5, 6]);
+    assert!(
+        nothing.errors.count == 0 && nothing.position_nis.is_nan(),
+        "{nothing:?}"
     );
 }
 

@@ -1,0 +1,72 @@
+//! strapdown itself, with its EKF: the closest match to the other two, which are error-state EKFs.
+//!
+//! Its settings are the defaults of `strapdown replay`, and its noise settings are the densities of
+//! [`Tuning`] as they are.
+
+use strapdown::{Estimator, MeasurementReport, NavError, NavSolution, SensorEvent, StartState};
+use strapdown_cli::config::{EstimatorConfig, EstimatorKind};
+use strapdown_cli::replay::AnyIns;
+
+use super::{Contender, Navigator, Tuning};
+
+/// strapdown's EKF.
+pub(super) const CONTENDER: Contender = Contender {
+    name: "strapdown",
+    // The defaults of `EstimatorConfig`, which a test compares these with.
+    documented_defaults: Tuning {
+        accel_noise: 0.05,
+        gyro_noise: 1e-3,
+        accel_bias_walk: 1e-3,
+        gyro_bias_walk: 1e-5,
+        gnss_scale: 1.0,
+    },
+    start,
+};
+
+fn start(start: &StartState, tuning: &Tuning) -> Result<Box<dyn Navigator>, NavError> {
+    Ok(Box::new(Strapdown(AnyIns::new(&config(tuning), start)?)))
+}
+
+/// The settings that `tuning` stands for.
+fn config(tuning: &Tuning) -> EstimatorConfig {
+    EstimatorConfig {
+        accel_noise: tuning.accel_noise,
+        gyro_noise: tuning.gyro_noise,
+        accel_bias_walk: tuning.accel_bias_walk,
+        gyro_bias_walk: tuning.gyro_bias_walk,
+        gnss_scale: tuning.gnss_scale,
+        ..EstimatorConfig::new(EstimatorKind::Ekf)
+    }
+}
+
+struct Strapdown(AnyIns);
+
+impl Estimator for Strapdown {
+    fn handle(&mut self, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
+        self.0.handle(event, report)
+    }
+
+    fn solution(&self) -> NavSolution {
+        self.0.solution()
+    }
+}
+
+impl Navigator for Strapdown {
+    /// It never says that its solution is not valid: that is for its stated uncertainty to say.
+    fn is_valid(&self) -> bool {
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_documented_defaults_are_those_of_a_replay() {
+        assert_eq!(
+            config(&CONTENDER.documented_defaults),
+            EstimatorConfig::new(EstimatorKind::Ekf)
+        );
+    }
+}

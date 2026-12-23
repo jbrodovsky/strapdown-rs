@@ -1,0 +1,702 @@
+//! The contenders of the head-to-head comparison, on simulated drives whose truth is known.
+
+use std::f64::consts::{FRAC_PI_2, PI};
+use std::fs;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+use strapdown::nalgebra::{Matrix3, UnitQuaternion, Vector3};
+use strapdown::{
+    Body, Ecef, Estimator, FixVelocity, Geodetic, GnssFix, MeasurementKind, MeasurementReport, Micros, NavError,
+    NavSolution, NavState15, Outcome, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+};
+use strapdown_benchmarks::contenders::{CONTENDERS, Contender, Navigator, Start, Tuning};
+use strapdown_benchmarks::harness::{Score, score};
+use strapdown_cli::log::{LogItem, LogWriter};
+use strapdown_cli::score::Withhold;
+use strapdown_physics::{GnssErrors, ImuErrors, LocalMotion, PrescribedMotion, SimulatedSensors, Trajectory, Weave};
+
+const SECOND: u64 = 1_000_000;
+/// The time between IMU samples: 10 ms.
+const STEP: Micros = Micros(10_000);
+
+/// How well the start is known.
+const SIGMAS: StartSigmas = StartSigmas {
+    position: 2.0,
+    velocity: 0.2,
+    tilt: 0.02,
+    heading: 0.05,
+    accel_bias: 0.05,
+    gyro_bias: 2e-3,
+};
+
+/// A receiver like a phone's: a fix a second, each 4 ms after an IMU sample.
+const RECEIVER: GnssErrors = GnssErrors {
+    position_ned: [2.0, 2.0, 3.0],
+    velocity_ned: [0.2, 0.2, 0.3],
+    interval: Micros(SECOND),
+    first_at: Micros(1_004_000),
+    lever_arm: Vec3::new(0.0, 0.0, 0.0),
+};
+
+const fn origin() -> Geodetic {
+    Geodetic::from_degrees(45.0, 10.0, 100.0)
+}
+
+/// A motion that begins at rest: 10 s of standing still, then 20 s until it is up to speed.
+///
+/// EKF2 levels itself by the accelerometer and takes the vehicle to stand still while it does. Started
+/// in the middle of a hard weave, it never finds its attitude.
+#[derive(Clone, Copy)]
+struct FromRest<M>(M);
+
+impl<M: Trajectory> Trajectory for FromRest<M> {
+    fn at(&self, seconds: f64) -> LocalMotion {
+        const REST: f64 = 10.0;
+        const SETTING_OFF: f64 = 20.0;
+        // How far along the motion it is, how fast it goes through it, and how that changes.
+        let since = (seconds - REST).max(0.0);
+        let (sin, cos) = (PI * since / SETTING_OFF).sin_cos();
+        let (time, speed, change) = if since < SETTING_OFF {
+            let time = (since - SETTING_OFF / PI * sin) / 2.0;
+            (time, (1.0 - cos) / 2.0, PI / SETTING_OFF * sin / 2.0)
+        } else {
+            (since - SETTING_OFF / 2.0, 1.0, 0.0)
+        };
+        let motion = self.0.at(time);
+        LocalMotion {
+            velocity: motion.velocity * speed,
+            acceleration: motion.acceleration * (speed * speed) + motion.velocity * change,
+            euler_rate: motion.euler_rate * speed,
+            ..motion
+        }
+    }
+}
+
+fn weave() -> PrescribedMotion<FromRest<Weave>> {
+    PrescribedMotion::new(origin(), FromRest(Weave::default()))
+}
+
+/// A recording: the true start, and what the sensors report from there.
+#[derive(Clone)]
+struct Drive {
+    start: StartState,
+    events: Vec<SensorEvent>,
+}
+
+/// `seconds` of `motion` with the noise of a good IMU.
+fn drive<M: Trajectory>(motion: PrescribedMotion<M>, receiver: GnssErrors, seconds: u64) -> Drive {
+    drive_in_steps(STEP, motion, receiver, seconds)
+}
+
+/// The same with an IMU sample every `step`.
+fn drive_in_steps<M: Trajectory>(
+    step: Micros,
+    motion: PrescribedMotion<M>,
+    receiver: GnssErrors,
+    seconds: u64,
+) -> Drive {
+    let duration = Micros(seconds * SECOND);
+    let mut sensors = SimulatedSensors::new(motion, ImuErrors::BMI088, step, Some(receiver), duration, 7).unwrap();
+    let truth = sensors.truth();
+    let start = StartState {
+        time: Micros(0),
+        position: truth.position,
+        velocity: truth.velocity,
+        attitude: truth.attitude,
+        sigmas: SIGMAS,
+    };
+    let mut events = Vec::new();
+    while let Ok(Some(event)) = sensors.next() {
+        events.push(event);
+    }
+    Drive { start, events }
+}
+
+impl Drive {
+    /// The same drive with the IMU mounted differently: `mount` turns its old axes into the new ones.
+    fn mounted(mut self, mount: UnitQuaternion<f64>) -> Self {
+        let mount: Rot<Body, Body> = Rot::from_raw(mount);
+        self.start.attitude = self.start.attitude * mount.inverse();
+        for event in &mut self.events {
+            if let SensorSample::Imu(increment) = &mut event.sample {
+                increment.angle = mount * increment.angle;
+                increment.velocity = mount * increment.velocity;
+            }
+        }
+        self
+    }
+
+    fn fixes(&self) -> impl Iterator<Item = &SensorEvent> {
+        self.events
+            .iter()
+            .filter(|event| matches!(event.sample, SensorSample::Gnss(_)))
+    }
+
+    /// Writes the drive to a log with this name. Each test needs its own.
+    fn write(&self, name: &str) -> PathBuf {
+        let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("contenders");
+        fs::create_dir_all(&folder).unwrap();
+        let path = folder.join(format!("{name}.mcap"));
+        let mut log = LogWriter::create(&path).unwrap();
+        log.write(&LogItem::Start(self.start)).unwrap();
+        for event in &self.events {
+            log.write(&LogItem::Event(*event)).unwrap();
+        }
+        log.finish().unwrap();
+        path
+    }
+}
+
+/// The middle one of `values`.
+fn median(mut values: Vec<f64>) -> f64 {
+    values.sort_by(f64::total_cmp);
+    values[values.len() / 2]
+}
+
+/// The horizontal distance of `solution` from the truth of `motion` at its time, in metres.
+fn horizontal_error<M: Trajectory>(solution: &NavSolution, motion: &PrescribedMotion<M>) -> f64 {
+    let truth = motion.truth(solution.time).position;
+    let to_ned = Geodetic::from_ecef(&truth).unwrap().ned_to_ecef().inverse();
+    let error = to_ned * (solution.position - truth);
+    error.raw().x.hypot(error.raw().y)
+}
+
+/// A contender with its documented defaults, at the start of `drive`.
+fn started(contender: &Contender, drive: &Drive) -> Box<dyn Navigator> {
+    (contender.start)(&drive.start, &contender.documented_defaults).unwrap()
+}
+
+/// The solution after each IMU sample of `drive`.
+fn solutions(contender: &Contender, drive: &Drive) -> Vec<NavSolution> {
+    let mut navigator = started(contender, drive);
+    let mut solutions = Vec::new();
+    for event in &drive.events {
+        navigator.handle(event, &mut |_| {}).unwrap();
+        if matches!(event.sample, SensorSample::Imu(_)) {
+            solutions.push(navigator.solution());
+        }
+    }
+    solutions
+}
+
+/// What `contender` reported of the positions in `drive`.
+fn position_reports(contender: &Contender, drive: &Drive) -> Vec<MeasurementReport> {
+    let mut navigator = started(contender, drive);
+    let mut reports = Vec::new();
+    for event in &drive.events {
+        navigator.handle(event, &mut |report| reports.push(report)).unwrap();
+    }
+    reports.retain(|report| report.kind == MeasurementKind::GnssPosition);
+    reports
+}
+
+#[test]
+fn the_contenders_are_strapdown_and_the_published_filters() {
+    let names = CONTENDERS.map(|contender| contender.name);
+    assert_eq!(names.as_slice(), ["strapdown", "fusion-nav", "EKF2", "EKF2+heading"]);
+}
+
+/// Standing still, and turning on the spot at a steady rate, in rad/s.
+#[derive(Clone, Copy)]
+struct OnTheSpot(f64);
+
+impl Trajectory for OnTheSpot {
+    fn at(&self, seconds: f64) -> LocalMotion {
+        LocalMotion {
+            position: Vec3::zeros(),
+            velocity: Vec3::zeros(),
+            acceleration: Vec3::zeros(),
+            euler: Vector3::new(0.0, 0.0, self.0 * seconds),
+            euler_rate: Vector3::new(0.0, 0.0, self.0),
+        }
+    }
+}
+
+/// How far the heading of `solution` is to the right of the truth of `motion`, in degrees, and how far
+/// off the solution says that it may be.
+fn heading_error<M: Trajectory>(solution: &NavSolution, motion: &PrescribedMotion<M>) -> (f64, f64) {
+    let to_ned = origin().ned_to_ecef().inverse();
+    let heading = |attitude: Rot<Body, Ecef>| (to_ned * attitude).raw().euler_angles().2;
+    let error = heading(solution.attitude) - heading(motion.truth(solution.time).attitude);
+    let sigma = solution.attitude_covariance[(2, 2)].sqrt();
+    (error.sin().atan2(error.cos()).to_degrees(), sigma.to_degrees())
+}
+
+/// The start says a heading that is 30 degrees off. EKF2 begins to use the receiver at about 12 s, and only
+/// after that is its attitude its own. The second EKF2 must then have the heading that it was told, turned
+/// on with the vehicle, and be no surer of it than the start is, up to its own limit of some 17 degrees. The
+/// first must have nothing of it.
+#[test]
+fn only_the_second_ekf2_is_told_the_heading_of_the_start() {
+    let [_, _, alone, told] = &CONTENDERS;
+    for (rate, sigma, claimed) in [(0.0, 1.0, 10.0..18.0), (0.1, 0.1, 5.0..7.0)] {
+        let motion = PrescribedMotion::new(origin(), OnTheSpot(rate));
+        let mut drive = drive(motion, RECEIVER, 13);
+        let off = UnitQuaternion::from_euler_angles(0.0, 0.0, 30_f64.to_radians());
+        drive.start.attitude = drive.start.attitude * Rot::from_raw(off);
+        drive.start.sigmas.heading = sigma;
+        let [alone, told] =
+            [alone, told].map(|contender| heading_error(solutions(contender, &drive).last().unwrap(), &motion));
+        println!("turning at {rate} rad/s: {alone:?} by itself, {told:?} if told");
+        assert!((told.0 - 30.0).abs() < 1.0 && claimed.contains(&told.1), "{told:?}");
+        assert!((alone.0 - 30.0).abs() > 20.0, "{alone:?}");
+    }
+}
+
+#[test]
+fn each_contender_tracks_a_clean_simulated_run() {
+    let drive = drive(weave(), RECEIVER, 300);
+    for contender in &CONTENDERS {
+        let solutions = solutions(contender, &drive);
+        let last_minute = &solutions[solutions.len() - 6000..];
+        assert_eq!(
+            last_minute.last().unwrap().time,
+            Micros(300 * SECOND),
+            "{}",
+            contender.name
+        );
+        let errors = last_minute
+            .iter()
+            .map(|solution| horizontal_error(solution, &weave()))
+            .collect();
+        let median = median(errors);
+        println!("{}: median horizontal error {median:.3} m", contender.name);
+        assert!(median < 3.0, "{}: {median} m", contender.name);
+    }
+}
+
+/// The scores only need the horizontal position. The rest shows that an adapter reads its filter rightly.
+#[test]
+fn the_height_velocity_and_attitude_of_each_contender_are_right() {
+    let drive = drive(weave(), RECEIVER, 300);
+    for contender in &CONTENDERS {
+        let solutions = solutions(contender, &drive);
+        let last_minute = &solutions[solutions.len() - 6000..];
+        let error = |of: fn(&NavSolution, &NavState15<f64>) -> f64| {
+            let errors = last_minute
+                .iter()
+                .map(|solution| of(solution, &weave().truth(solution.time)))
+                .collect();
+            median(errors)
+        };
+        let height = error(|solution, truth| {
+            let height = |position| Geodetic::from_ecef(position).unwrap().height;
+            (height(&solution.position) - height(&truth.position)).abs()
+        });
+        let velocity = error(|solution, truth| (solution.velocity - truth.velocity).norm());
+        let attitude = error(|solution, truth| solution.attitude.raw().angle_to(truth.attitude.raw()).to_degrees());
+        println!(
+            "{}: median errors {height:.3} m, {velocity:.3} m/s and {attitude:.3} degrees",
+            contender.name
+        );
+        assert!(height < 3.0, "{}: {height} m", contender.name);
+        assert!(velocity < 0.5, "{}: {velocity} m/s", contender.name);
+        assert!(attitude < 2.0, "{}: {attitude} degrees", contender.name);
+    }
+}
+
+/// `drive` with an IMU that reads `accel_bias`, in m/s^2, and `gyro_bias`, in rad/s, too much.
+fn biased(mut drive: Drive, accel_bias: Vec3<Body>, gyro_bias: Vec3<Body>) -> Drive {
+    for event in &mut drive.events {
+        if let SensorSample::Imu(increment) = &mut event.sample {
+            let seconds = increment.interval.as_seconds();
+            increment.velocity = increment.velocity + accel_bias * seconds;
+            increment.angle = increment.angle + gyro_bias * seconds;
+        }
+    }
+    drive
+}
+
+/// How far `found` went along the unit vector `axis`, and how far at right angles to it.
+fn along_and_across(found: Vec3<Body>, axis: Vec3<Body>) -> (f64, f64) {
+    let along = found.dot(axis);
+    (along, (found - axis * along).norm())
+}
+
+/// A bias on each axis in turn must move the estimate along that axis, in that direction: a wrong unit,
+/// sign or axis in an adapter would not. The same drive without the bias takes out what comes from the
+/// noise. How much of a bias is found depends on the filter's noise settings.
+#[test]
+fn each_contender_finds_the_biases_of_the_imu() {
+    const ACCEL_BIAS: f64 = 0.05;
+    const GYRO_BIAS: f64 = 0.01;
+    let axes = [
+        Vec3::new(1.0, 0.0, 0.0),
+        Vec3::new(0.0, 1.0, 0.0),
+        Vec3::new(0.0, 0.0, 1.0),
+    ];
+    let clean = drive(weave(), RECEIVER, 300);
+    for contender in &CONTENDERS {
+        let without = *solutions(contender, &clean).last().unwrap();
+        for axis in 0..3 {
+            let (accel_axis, gyro_axis) = (axes[axis], axes[(axis + 1) % 3]);
+            let drive = biased(clean.clone(), accel_axis * ACCEL_BIAS, gyro_axis * GYRO_BIAS);
+            let with = *solutions(contender, &drive).last().unwrap();
+            let accel = along_and_across((with.accel_bias - without.accel_bias) / ACCEL_BIAS, accel_axis);
+            let gyro = along_and_across((with.gyro_bias - without.gyro_bias) / GYRO_BIAS, gyro_axis);
+            println!(
+                "{}: of an accelerometer bias on axis {axis} it found {:.2} there and {:.2} elsewhere, \
+                 and of a gyroscope bias on axis {} {:.2} and {:.2}",
+                contender.name,
+                accel.0,
+                accel.1,
+                (axis + 1) % 3,
+                gyro.0,
+                gyro.1
+            );
+            for (along, across) in [accel, gyro] {
+                assert!(
+                    (0.0..1.5).contains(&along) && across < 0.5 * along,
+                    "{}",
+                    contender.name
+                );
+            }
+        }
+    }
+}
+
+/// A wrong time, or a fix that got lost, would show here.
+#[test]
+fn each_position_is_reported_once_at_its_own_time() {
+    let drive = drive(weave(), RECEIVER, 300);
+    let fixes: Vec<Micros> = drive.fixes().map(|event| event.measured_at).collect();
+    for contender in &CONTENDERS {
+        let reports = position_reports(contender, &drive);
+        let reported: Vec<Micros> = reports.iter().map(|report| report.measured_at).collect();
+        assert_eq!(reported, fixes, "{}", contender.name);
+        let last = reports.last().unwrap();
+        assert_eq!(last.outcome, Outcome::Accepted, "{}: {last:?}", contender.name);
+    }
+}
+
+#[test]
+fn each_contender_rejects_an_outlier_and_says_how_far_off_it_was() {
+    let mut drive = drive(weave(), RECEIVER, 200);
+    let outlier = Micros(150 * SECOND + 4000);
+    let event = drive
+        .events
+        .iter_mut()
+        .find(|event| matches!(event.sample, SensorSample::Gnss(_)) && event.measured_at == outlier);
+    let SensorSample::Gnss(fix) = &mut event.unwrap().sample else {
+        unreachable!()
+    };
+    fix.position = fix.position + Vec3::new(0.0, 100.0, 0.0);
+    for contender in &CONTENDERS {
+        let reports = position_reports(contender, &drive);
+        let report = reports.iter().find(|report| report.measured_at == outlier).unwrap();
+        println!("{}: {report:?}", contender.name);
+        assert_eq!(report.outcome, Outcome::Rejected, "{}: {report:?}", contender.name);
+        assert!(report.nis.unwrap() > 100.0, "{}: {report:?}", contender.name);
+        let last = *solutions(contender, &drive).last().unwrap();
+        let error = horizontal_error(&last, &weave());
+        assert!(error < 5.0, "{}: {error} m", contender.name);
+    }
+}
+
+/// Half a second without IMU data, in a fast turn. The fix at 200.004 s is just inside.
+#[test]
+fn each_contender_carries_on_after_a_gap_in_the_imu_data() {
+    let (from, until) = (Micros(200 * SECOND), Micros(200 * SECOND + SECOND / 2));
+    let mut drive = drive(weave(), RECEIVER, 240);
+    let lost = |event: &SensorEvent| {
+        matches!(event.sample, SensorSample::Imu(_)) && from < event.measured_at && event.measured_at <= until
+    };
+    drive.events.retain(|event| !lost(event));
+    let first_after = drive.events.iter().position(|event| event.measured_at > from).unwrap();
+    let gap = SensorEvent {
+        measured_at: from,
+        available_at: from,
+        sample: SensorSample::ImuGap { until },
+    };
+    drive.events.insert(first_after, gap);
+    for contender in &CONTENDERS {
+        let reports = position_reports(contender, &drive);
+        let accepted = reports
+            .iter()
+            .filter(|report| report.outcome == Outcome::Accepted && report.measured_at > from);
+        assert_eq!(accepted.count(), 40, "{}", contender.name);
+        let solutions = solutions(contender, &drive);
+        let last_seconds = &solutions[solutions.len() - 3000..];
+        let error = median(
+            last_seconds
+                .iter()
+                .map(|solution| horizontal_error(solution, &weave()))
+                .collect(),
+        );
+        assert!(error < 3.0, "{}: {error} m", contender.name);
+    }
+}
+
+/// A long IMU sample is a measurement like any other, not a gap. Without fixes for 10 s, a filter that
+/// passed over such samples would go straight on where the road turns.
+#[test]
+fn each_contender_uses_imu_samples_that_are_long() {
+    let gentle = Weave {
+        acceleration: 1.0,
+        period: 40.0,
+        roll_rate: 0.05,
+        ..Weave::default()
+    };
+    let motion = PrescribedMotion::new(origin(), FromRest(gentle));
+    let mut drive = drive_in_steps(Micros(SECOND / 5), motion, RECEIVER, 260);
+    drive
+        .events
+        .retain(|event| !matches!(event.sample, SensorSample::Gnss(_)) || event.measured_at < Micros(250 * SECOND));
+    for contender in &CONTENDERS {
+        let last = *solutions(contender, &drive).last().unwrap();
+        let error = horizontal_error(&last, &motion);
+        println!("{}: {error:.2} m after 10 s without fixes", contender.name);
+        assert!(error < 15.0, "{}: {error} m", contender.name);
+    }
+}
+
+/// Changes the velocity of the fixes of `drive` between two times, in seconds.
+fn with_velocities(mut drive: Drive, seconds: Range<u64>, change: fn(&GnssFix) -> FixVelocity) -> Drive {
+    let times = Micros(seconds.start * SECOND)..Micros(seconds.end * SECOND);
+    for event in &mut drive.events {
+        if let SensorSample::Gnss(fix) = &mut event.sample
+            && times.contains(&event.measured_at)
+        {
+            fix.velocity = change(fix);
+        }
+    }
+    drive
+}
+
+/// The velocity over ground, which is all that a phone gives.
+fn over_ground(fix: &GnssFix) -> FixVelocity {
+    let FixVelocity::Full { velocity, covariance } = &fix.velocity else {
+        return fix.velocity;
+    };
+    let to_ned = Geodetic::from_ecef(&fix.position).unwrap().ned_to_ecef().inverse();
+    FixVelocity::Ground {
+        north_east: (to_ned * *velocity).raw().xy(),
+        covariance: covariance.fixed_view::<2, 2>(0, 0).into_owned(),
+    }
+}
+
+/// A phone gives no vertical velocity, and here it gives none at all for a minute.
+#[test]
+fn each_contender_does_without_the_velocities_that_a_fix_lacks() {
+    let drive = with_velocities(drive(weave(), RECEIVER, 300), 0..300, over_ground);
+    let drive = with_velocities(drive, 180..240, |_| FixVelocity::None);
+    for contender in &CONTENDERS {
+        let mut navigator = started(contender, &drive);
+        let (mut errors, mut velocities, mut tested_positions) = (Vec::new(), Vec::new(), 0);
+        for event in &drive.events {
+            let mut report = |report: MeasurementReport| {
+                if report.kind == MeasurementKind::GnssVelocity {
+                    velocities.push(report.measured_at.0 / SECOND);
+                } else if report.nis.is_some() && report.measured_at > Micros(120 * SECOND) {
+                    tested_positions += 1;
+                }
+            };
+            navigator.handle(event, &mut report).unwrap();
+            if event.measured_at > Micros(120 * SECOND) {
+                errors.push(horizontal_error(&navigator.solution(), &weave()));
+            }
+        }
+        let expected: Vec<u64> = (1..180).chain(240..300).collect();
+        assert_eq!(velocities, expected, "{}", contender.name);
+        assert_eq!(tested_positions, 180, "{}", contender.name);
+        let median = median(errors);
+        println!("{}: median horizontal error {median:.3} m", contender.name);
+        assert!(median < 3.0, "{}: {median} m", contender.name);
+    }
+}
+
+/// A weave towards the east at a steady height above the curved Earth.
+#[derive(Clone, Copy)]
+struct AroundTheEarth(Weave);
+
+impl Trajectory for AroundTheEarth {
+    fn at(&self, seconds: f64) -> LocalMotion {
+        /// Of the Earth from west to east at the latitude of [`origin`], in metres.
+        const RADIUS: f64 = 6_388_838.0;
+        let level = self.0.at(seconds);
+        let (position, velocity, acceleration) = (level.position.raw(), level.velocity.raw(), level.acceleration.raw());
+        // Forward is east and right is south, and forward bends down with the Earth.
+        let (sin, cos) = (position.x / RADIUS).sin_cos();
+        let turning = velocity.x * velocity.x / RADIUS;
+        LocalMotion {
+            position: Vec3::new(-position.y, RADIUS * sin, RADIUS * (1.0 - cos)),
+            velocity: Vec3::new(-velocity.y, velocity.x * cos, velocity.x * sin),
+            acceleration: Vec3::new(-acceleration.y, -turning * sin, turning * cos),
+            euler: level.euler + Vector3::new(0.0, 0.0, FRAC_PI_2),
+            ..level
+        }
+    }
+}
+
+/// Two of the filters calculate in `f32`, and one on a plane that touches the Earth at the start.
+#[test]
+fn fifty_kilometres_from_the_start_each_contender_is_as_good_as_near_it() {
+    let motion = PrescribedMotion::new(origin(), FromRest(AroundTheEarth(Weave::default())));
+    let drive = drive(motion, RECEIVER, 2000);
+    for contender in &CONTENDERS {
+        let solutions = solutions(contender, &drive);
+        let error = |from: usize, to: usize| {
+            let part = &solutions[from * 100..to * 100];
+            median(
+                part.iter()
+                    .map(|solution| horizontal_error(solution, &motion))
+                    .collect(),
+            )
+        };
+        let (near, far) = (error(100, 500), error(1600, 2000));
+        println!(
+            "{}: {near:.3} m within 12 km, {far:.3} m from 40 to 50 km",
+            contender.name
+        );
+        assert!(far < 1.3 * near, "{}: {near} m, then {far} m", contender.name);
+    }
+}
+
+/// How much the errors and the NIS of `contender` change if the IMU is mounted by `mount`, as shares of
+/// what they are without it. The logs are named after `name`.
+fn changes_by_mount(contender: &Contender, name: &str, mount: UnitQuaternion<f64>) -> [f64; 2] {
+    let level = drive(weave(), RECEIVER, 180);
+    let withhold = Withhold::KeepEvery(Micros(5 * SECOND));
+    let drives = [("level", level.clone()), ("mounted", level.mounted(mount))];
+    let [level, mounted] = drives.map(|(which, drive)| {
+        let log = drive.write(&format!("{name}_{}_{which}", contender.name));
+        let score = score(contender, &contender.documented_defaults, &log, withhold).unwrap();
+        // Fixes from 120.004 s to 179.004 s. Those near 120, 125, ... 175 s are used.
+        assert_eq!(score.errors.count, 60 - 12, "{}: {score:?}", contender.name);
+        assert_eq!(score.solutions, 6001, "{}: {score:?}", contender.name);
+        score
+    });
+    [
+        (mounted.errors.rms / level.errors.rms - 1.0).abs(),
+        (mounted.nis_per_degree / level.nis_per_degree - 1.0).abs(),
+    ]
+}
+
+/// The harness turns the body axes so that the vehicle starts level. How far the IMU was tilted when it
+/// was mounted then makes no difference. What is left is rounding, much of it in `f32`.
+#[test]
+fn the_tilt_of_the_imu_changes_no_score() {
+    let upside_down = UnitQuaternion::from_euler_angles(PI, 0.0, 0.0);
+    let on_edge = UnitQuaternion::from_scaled_axis(Vector3::new(0.6, 0.8, 0.0) * 1.7);
+    for contender in &CONTENDERS {
+        for (name, mount) in [("upside_down", upside_down), ("on_edge", on_edge)] {
+            let changes = changes_by_mount(contender, name, mount);
+            assert!(
+                changes.iter().all(|change| *change < 1e-3),
+                "{}: {changes:?}",
+                contender.name
+            );
+        }
+    }
+}
+
+/// The harness leaves a turn in the plane as it is, and only EKF2 answers to it. It starts at yaw 0 of the
+/// axes that it gets, wherever those point, and sets its yaw later. That clears only the correlations of
+/// the yaw itself. The rest of its covariance stays as it became with the wrong yaw.
+#[test]
+fn a_turn_of_the_imu_in_the_plane_changes_little() {
+    let backwards = UnitQuaternion::from_euler_angles(0.0, 0.0, PI);
+    for contender in &CONTENDERS {
+        let limits = if contender.name.starts_with("EKF2") {
+            [0.02, 0.1]
+        } else {
+            [1e-3, 1e-3]
+        };
+        let changes = changes_by_mount(contender, "backwards", backwards);
+        println!("{}: {changes:?}", contender.name);
+        assert!(
+            changes.iter().zip(limits).all(|(change, limit)| *change < limit),
+            "{}: {changes:?}",
+            contender.name
+        );
+    }
+}
+
+/// A navigator that stands still at the start, and does what a test needs besides.
+struct Still {
+    solution: NavSolution,
+    valid_until: Micros,
+    lost_at: Micros,
+}
+
+impl Still {
+    fn boxed(start: &StartState, valid_until: u64, lost_at: u64) -> Box<dyn Navigator> {
+        Box::new(Self {
+            solution: NavSolution {
+                time: start.time,
+                position: start.position,
+                velocity: start.velocity,
+                attitude: start.attitude,
+                accel_bias: Vec3::zeros(),
+                gyro_bias: Vec3::zeros(),
+                position_covariance: Matrix3::identity(),
+                velocity_covariance: Matrix3::identity(),
+                attitude_covariance: Matrix3::identity(),
+            },
+            valid_until: Micros(valid_until),
+            lost_at: Micros(lost_at),
+        })
+    }
+}
+
+impl Estimator for Still {
+    fn handle(&mut self, event: &SensorEvent, _report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
+        self.solution.time = event.measured_at;
+        if event.measured_at >= self.lost_at {
+            self.solution.position = Vec3::new(f64::NAN, 0.0, 0.0);
+        }
+        Ok(())
+    }
+
+    fn solution(&self) -> NavSolution {
+        self.solution
+    }
+}
+
+impl Navigator for Still {
+    fn is_valid(&self) -> bool {
+        self.solution.time < self.valid_until
+    }
+}
+
+const NO_TUNING: Tuning = Tuning {
+    accel_noise: 0.0,
+    gyro_noise: 0.0,
+    accel_bias_walk: 0.0,
+    gyro_bias_walk: 0.0,
+    gnss_scale: 1.0,
+};
+
+/// The score of a [`Contender`] that `start` makes, over 150 s.
+fn score_of(start: Start, log: &str) -> Result<Score, String> {
+    let contender = Contender {
+        name: "still",
+        documented_defaults: NO_TUNING,
+        start,
+    };
+    let log = drive(weave(), RECEIVER, 150).write(log);
+    score(&contender, &NO_TUNING, &log, Withhold::KeepEvery(Micros(5 * SECOND)))
+}
+
+#[test]
+fn solutions_that_are_not_valid_are_counted_after_the_settling_time() {
+    let still = |start: &StartState, _: &Tuning| Ok(Still::boxed(start, 140 * SECOND, u64::MAX));
+    let score = score_of(still, "validity").unwrap();
+    // One after each IMU sample from 120 s to 150 s, and those from 140 s are not valid.
+    assert_eq!((score.solutions, score.not_valid), (3001, 1001));
+    // It stood still while the vehicle went on at 25 m/s, and had no NIS.
+    assert!(score.errors.median > 1000.0, "{score:?}");
+    assert!(score.nis_per_degree.is_nan(), "{score:?}");
+}
+
+#[test]
+fn a_contender_that_fails_is_named_with_the_reason() {
+    let refuse = |_: &StartState, _: &Tuning| Err(NavError::Invalid { what: "no thanks" });
+    let error = score_of(refuse, "refusal").unwrap_err();
+    assert!(error.contains("still") && error.contains("no thanks"), "{error}");
+
+    let lost = |start: &StartState, _: &Tuning| Ok(Still::boxed(start, u64::MAX, 130 * SECOND));
+    let error = score_of(lost, "lost").unwrap_err();
+    assert!(error.contains("still") && error.contains("position"), "{error}");
+}

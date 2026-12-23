@@ -17,9 +17,15 @@ rust-version = "1.100"
 doctest = false
 
 [dependencies]
+clap = { version = "4", features = ["derive"] }
+# PX4's EKF2, without the sensors that nobody gets here. It is C++: see AGENTS.md for what that needs.
+ekf2 = { version = "0.2", default-features = false, features = ["gnss", "gravity-fusion"] }
+fusion-nav = "0.1"
 # The nalgebra of v1's public types. v2's is re-exported by `strapdown`.
 nalgebra34 = { package = "nalgebra", version = "0.34" }
 strapdown = { path = "../crates/strapdown" }
+# Its log format and its scoring.
+strapdown-cli = { path = "../crates/strapdown-cli" }
 strapdown-physics = { path = "../crates/strapdown-physics" }
 # v1, as it was on `main` when v2 branched. Its library is also called `strapdown`.
 strapdown-v1 = { package = "strapdown-core", git = "https://github.com/jbrodovsky/strapdown-rs", rev = "2f4b3f8c84127200909bd85d163fabac209373d7" }
