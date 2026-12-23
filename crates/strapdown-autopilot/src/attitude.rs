@@ -285,10 +285,11 @@ mod tests {
     }
 
     /// The torque of `law`, which has an integral of 1 N m per rad and nothing else, after 0.01 s in which the
-    /// vehicle is 1 rad/s too slow about every axis. An integral that runs adds 0.01 N m.
-    fn integrated(law: &mut PidAttitude) -> Vector3<f64> {
+    /// vehicle is 1 rad/s too slow about every axis: to the right for a `direction` of 1 and to the left for -1. An
+    /// integral that runs adds 0.01 N m in that direction.
+    fn integrated(law: &mut PidAttitude, direction: f64) -> Vector3<f64> {
         let turning = AttitudeReference {
-            angular_velocity: Vector3::new(1.0, 1.0, 1.0),
+            angular_velocity: Vector3::repeat(direction),
             ..level()
         };
         let still = AttitudeState {
@@ -298,22 +299,49 @@ mod tests {
         law.update(&turning, &still, 0.01).unwrap()
     }
 
+    /// A law that was told that 0.1 N m is missing about `axis`, in this `direction`.
+    fn held(axis: usize, direction: f64) -> PidAttitude {
+        let mut missing = Vector3::zeros();
+        missing[axis] = 0.1 * direction;
+        let mut law = pid(0.0, 1.0);
+        law.hold(&Vec3::from_si(missing));
+        law
+    }
+
     #[test]
     fn a_hold_stops_an_integral_that_asks_for_more_of_what_is_missing() {
-        let mut law = pid(0.0, 1.0);
-        // Pitch lacks a torque the other way, so its integral goes in a direction that can be met.
-        law.hold(&newton_meters(0.1, -0.1, 0.0));
-        assert_eq!(integrated(&mut law), Vector3::new(0.0, 0.01, 0.01));
-        // Nobody called for another hold.
-        assert_eq!(integrated(&mut law), Vector3::new(0.01, 0.02, 0.02));
+        for axis in 0..3 {
+            for direction in [1.0, -1.0] {
+                let every_axis = Vector3::repeat(0.01 * direction);
+                let mut others = every_axis;
+                others[axis] = 0.0;
+                let mut law = held(axis, direction);
+                assert_eq!(integrated(&mut law, direction), others);
+                // Nobody called for another hold.
+                assert_eq!(integrated(&mut law, direction), others + every_axis);
+            }
+        }
+    }
+
+    #[test]
+    fn a_hold_leaves_an_integral_that_asks_for_less_of_what_is_missing() {
+        for axis in 0..3 {
+            for direction in [1.0, -1.0] {
+                let mut law = held(axis, direction);
+                assert_eq!(integrated(&mut law, -direction), Vector3::repeat(-0.01 * direction));
+            }
+        }
     }
 
     #[test]
     fn a_hold_lifts_when_nothing_is_missing_any_more() {
-        let mut law = pid(0.0, 1.0);
-        law.hold(&newton_meters(0.1, 0.1, 0.1));
-        law.hold(&Vec3::zeros());
-        assert_eq!(integrated(&mut law), Vector3::new(0.01, 0.01, 0.01));
+        for axis in 0..3 {
+            for direction in [1.0, -1.0] {
+                let mut law = held(axis, direction);
+                law.hold(&Vec3::zeros());
+                assert_eq!(integrated(&mut law, direction), Vector3::repeat(0.01 * direction));
+            }
+        }
     }
 
     #[test]

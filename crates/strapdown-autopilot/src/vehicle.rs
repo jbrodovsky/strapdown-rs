@@ -40,9 +40,11 @@ pub struct Allocated<A> {
     /// The torque and thrust that were asked for, minus those that the settings give.
     ///
     /// Each axis of the torque, and the thrust, is zero unless an actuator at its limit, or the lack of one, keeps
-    /// the demand from being met. An allocation that weighs effort against the demand leaves a small rest even
-    /// without a limit. Report that rest as zero: the attitude controller stops an integral for as long as
-    /// anything is missing on its axis, and would stop it for good.
+    /// a part of the demand that matters from being met. Report a rest that is too small to matter as zero, on each
+    /// axis for itself and whether or not an actuator is at its limit. An allocation that weighs one axis against
+    /// another, or effort against the demand, always leaves such rests: when it gives up yaw, a little of roll and
+    /// pitch is missing too. The attitude controller stops an integral for as long as anything is missing on its
+    /// axis, so a rest that stays would stop it for good.
     pub missing: TorqueThrust,
 }
 
