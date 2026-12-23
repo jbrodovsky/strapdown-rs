@@ -37,18 +37,19 @@
 //! tells the estimator of it with an [`ImuGap`](SensorSample::ImuGap) before the next sample, and the flight goes on.
 //! The docs of the [`Ins`](strapdown::Ins#gaps-in-the-imu-data) say how it gets across, and when it has to start afresh.
 //!
-//! **If you write a driver, take the interval of each sample from its stamp and the one before it**, because every hole
-//! costs the filter two predictions, even one of a microsecond.
+//! **If you write a driver, let each sample begin just where the one before it ended**, because every hole costs the
+//! filter two predictions, even one of a microsecond. But if a sample was lost, keep the usual interval, so that the
+//! hole shows.
 //!
 //! This is how far an x500 got from the same flight without the loss, in simulation at 250 Hz. **On a straight line**,
 //! while it climbed:
 //!
 //! | Lost on a straight line | Half of 300 flights | 95 % | The worst of 300 |
 //! |---|---|---|---|
-//! | One sample | below 0.013 m | below 0.019 m | 0.026 m |
-//! | Three samples in a row | below 0.013 m | below 0.028 m | 0.041 m |
-//! | Ten samples in a row, or 40 ms | below 0.08 m | below 0.30 m | 0.69 m |
-//! | 25 samples in a row, or 100 ms | below 0.27 m | below 0.61 m | 1.10 m |
+//! | One sample | below 0.013 m | below 0.019 m | 0.024 m |
+//! | Three samples in a row | below 0.013 m | below 0.028 m | 0.043 m |
+//! | Ten samples in a row, or 40 ms | below 0.08 m | below 0.31 m | 0.70 m |
+//! | 25 samples in a row, or 100 ms | below 0.27 m | below 0.61 m | 1.13 m |
 //!
 //! With every second sample lost for a minute, the vehicle stayed as close to its leg as without a loss.
 //!
@@ -57,11 +58,11 @@
 //!
 //! | Lost just after a corner | Half of the flights | The worst | Turned over | Lost for good |
 //! |---|---|---|---|---|
-//! | 12 ms | below 0.08 m | 0.78 m | none of 300 | none |
+//! | 12 ms | below 0.08 m | 0.80 m | none of 300 | none |
 //! | 40 ms | below 0.40 m | 1.3 m | none of 300 | none |
-//! | 60 ms | below 0.85 m | 6.7 m | none of 1000 | none |
-//! | 80 ms | below 2.4 m | 230 m | 27 of 1000 | 2 |
-//! | 100 ms | below 6.6 m | 470 m | 964 of 1000 | 18 |
+//! | 60 ms | below 0.80 m | 6.1 m | none of 1000 | none |
+//! | 80 ms | below 2.7 m | 210 m | 28 of 1000 | 1 |
+//! | 100 ms | below 6.9 m | 350 m | 968 of 1000 | 24 |
 //!
 //! **So this is good for messages that get lost, even for many of them. It is no help if the IMU stops:** the actuators
 //! stay as they are during the hole, so the vehicle goes on turning. After 80 ms an x500 can turn over. It mostly

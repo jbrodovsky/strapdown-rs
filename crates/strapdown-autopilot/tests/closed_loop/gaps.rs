@@ -9,17 +9,17 @@
 //!
 //! - **The turn begins in the last 20 ms of the gap.** The sample after it then shows only how the turn begins. The tilt
 //!   can be 1.3 times as wrong as stated. The worst that was found are 40 ms from 28 ms before the corner on. The mean
-//!   NEES of all states was 1.16 there.
+//!   NEES of all states was 1.18 there.
 //! - **An x500 loses 80 ms from 20 ms after the corner on.** After the second fix, its tilt is 1.2 times as wrong as
 //!   stated.
 //! - **An x500 loses 100 ms.** The filter isn't too sure at the end of the gap, but it gets so with the next fixes. After
-//!   the second one, the tilt can be 1.5 times as wrong as stated. An Aerosonde turns more slowly and needs no exception.
+//!   the second one, the tilt can be 1.6 times as wrong as stated. An Aerosonde turns more slowly and needs no exception.
 //! - **The gap has 300 ms.** The attitude is lost. The solution states a tilt that is uncertain by more than 5 degrees,
 //!   and an application has to start afresh.
 //!
 //! In the second and third of them, the magnetometer makes the filter too sure. The tilt is wrong by several degrees
 //! then, which turns the measured field, and the filter [doesn't count that](strapdown::mag#what-the-model-leaves-out).
-//! Without a magnetometer, the tilt was at most as wrong as stated after each fix.
+//! In these two, without a magnetometer, the tilt was at most as wrong as stated after each fix.
 //!
 //! **How it is measured:** the mean NEES over 200 flights has to be in the band that holds 99.9 % of such means if the
 //! filter is right. More than 1,500 means are checked here, so that many would leave a band of 95 % by chance.
@@ -310,22 +310,24 @@ impl Limits {
         let (at_the_end, after_a_fix) = match (vehicle, start, length.0 / 1_000) {
             (_, STRAIGHT_AHEAD, _) => (right, right),
             (_, _, 300) => return None,
-            // The turn begins in the last 20 ms: 1.08 and 1.61.
+            // The turn begins in the last 20 ms: 1.08 and 1.62.
             (X500, -60, 80) | (X500, -40, 60) | (X500, -20, 40) => (both(1.1, 1.7), both(1.1, 1.7)),
             // The same: 1.03 and 1.33.
             (AEROSONDE, -60, 80) | (AEROSONDE, -40, 60) => (tilt(1.4), tilt(1.4)),
-            // The magnetometer: 1.04 and 1.35.
+            // The magnetometer: 1.04 and 1.41.
             (X500, 20, 80) => (right, tilt(1.45)),
-            // The magnetometer: 1.15 and 1.69.
-            (X500, -60 | -40 | -20 | 0, 100) => (right, both(1.2, 1.8)),
-            // The magnetometer: 1.22 and 2.36.
-            (X500, 20, 100) => (right, both(1.25, 2.5)),
-            // The magnetometer: 1.05 and 1.64.
-            (X500, 40, 100) => (right, tilt(1.8)),
+            // The magnetometer: 1.17 and 1.74.
+            (X500, -60 | -40 | 0, 100) => (right, both(1.2, 1.8)),
+            // The magnetometer: 1.12 and 1.13.
+            (X500, -20, 100) => (right, Largest { of_all: 1.2, ..right }),
+            // The magnetometer: 1.26 and 2.57.
+            (X500, 20, 100) => (right, both(1.3, 2.7)),
+            // The magnetometer: 1.08 and 1.85.
+            (X500, 40, 100) => (right, tilt(1.95)),
             _ => (right, right),
         };
         let rejected = match (vehicle, start, length.0 / 1_000) {
-            // 7 were measured.
+            // 10 were measured.
             (X500, 20, 100) => 10,
             // It should be 1.2 of them, and it is more than 5 in one of 700 cases.
             _ => 5,

@@ -205,7 +205,7 @@ impl InsConfig {
 /// [`StartState`](crate::StartState).** The [`attitude_covariance`](NavSolution::attitude_covariance) of the solution
 /// says how uncertain it is. Beyond that, the filter rejects good fixes, and it may never find its way back. A while
 /// after a hard turn began, the filter states several times the real error, so this can also be for nothing: when a gap
-/// of 100 ms began 100 ms after a corner, an x500 stated 6.9 degrees and was off by 1.3.
+/// of 100 ms began 100 ms after a corner, an x500 stated 7.1 degrees and was off by 1.6.
 ///
 /// An x500 and an Aerosonde flew straight ahead, turned hard and weaved in simulation, with 7,000 gaps of 4 ms to 1 s.
 /// This is what an EKF made of the ten seconds after them, and a UKF was no better:

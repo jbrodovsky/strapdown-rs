@@ -507,10 +507,10 @@ fn check_spread(name: &str, distances: &[f64], median_limit: f64, limit: f64) {
 }
 
 /// **These limits guard a measured spread. They don't come from a calculation.** With 300 seeds, one lost sample took
-/// the vehicle 0.012 m from the flight without the loss (median), and 0.026 m at most. It is the same whether the
+/// the vehicle 0.012 m from the flight without the loss (median), and 0.030 m at most. It is the same whether the
 /// sample is lost after a fix or just before the next one.
 ///
-/// Ten lost samples made 0.073 m (median), and 0.69 m at most. The spread is that wide because a fix has just moved the
+/// Ten lost samples made 0.074 m (median), and 0.70 m at most. The spread is that wide because a fix has just moved the
 /// estimate: the vehicle turns to correct for it, and the filter can't tell this turn from one that began inside the gap.
 #[test]
 fn lost_imu_samples_move_the_vehicle_no_farther_than_measured() {
@@ -532,7 +532,7 @@ fn lost_imu_samples_move_the_vehicle_no_farther_than_measured() {
 /// 60 ms are missing, from 20 ms after a corner on. The motors stay as they are for all this time, and the vehicle turns
 /// ever faster. After it, the filter must know the attitude well enough for the vehicle to fly on.
 ///
-/// These limits guard a measured spread too. With 300 seeds, the vehicle got 0.77 m from the flight without the loss
+/// These limits guard a measured spread too. With 300 seeds, the vehicle got 0.76 m from the flight without the loss
 /// (median), and 1.6 m at most.
 #[test]
 fn a_hole_in_a_corner_moves_the_vehicle_no_farther_than_measured() {
@@ -582,8 +582,8 @@ fn it_flies_on_with_three_quarters_of_the_imu_data() {
     check_spread("one in four lost, in height", &heights, HEIGHT_LIMIT, HEIGHT_LIMIT);
 }
 
-/// An aircraft loses as much of its motion with a sample as a multirotor. With 300 seeds it got 0.008 m away from the
-/// flight without the loss (median), and 0.035 m at most. So the same limit guards it.
+/// An aircraft loses as much of its motion with a sample as a multirotor. With 300 seeds it got 0.007 m away from the
+/// flight without the loss (median), and 0.021 m at most. So the same limit guards it.
 #[test]
 fn one_lost_imu_sample_moves_an_aircraft_no_farther_than_a_multirotor() {
     let [_, wind] = fixed_wing::WINDS;
