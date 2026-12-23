@@ -277,7 +277,13 @@ fn a_height_at_which_the_aircraft_can_not_fly_so_slowly() {
 fn a_speed_that_the_multirotor_can_not_fly() {
     // The wind blows at 2.5 m/s, and the x500 flies at 20.07 m/s through the air.
     let fast = "height_m = 252\nspeed_m_s = 60";
-    let parts = ["`[[leg]]` number 1", "speed_m_s", "60.00 m/s", "0.00 to 17.57 m/s"];
+    let parts = [
+        "`[[leg]]` number 1",
+        "speed_m_s",
+        "60.00 m/s",
+        "with the wind of 2.5 m/s counted as against it",
+        "0.00 to 17.57 m/s",
+    ];
     refused("height_m = 252\nspeed_m_s = 5", fast, &parts);
     refused(
         "to_north_m_s = 1.5",
@@ -293,14 +299,20 @@ fn a_climb_that_the_vehicle_can_not_fly() {
     // The first leg takes 6.1 s for 30 m to the north and 5 m to the east.
     let height = "height_m = 252";
     let multirotor = |to, parts: &[&str]| assert_refused(VehicleKind::Multirotor, &[(height, to)], parts);
-    multirotor("height_m = 1250", &[first, "height_m", "up at 164.40 m/s", "3.35 m/s"]);
-    multirotor("height_m = 150", &[first, "height_m", "down at 16.44 m/s", "3.35 m/s"]);
+    multirotor("height_m = 1250", &[first, "height_m", "up at 164.40 m/s", "3.00 m/s"]);
+    multirotor("height_m = 150", &[first, "height_m", "down at 16.44 m/s", "3.00 m/s"]);
+    // However slowly, it goes up by no more than 3 m for each metre along the leg: here 150 m over 30.4 m.
+    refused(
+        "height_m = 252\nspeed_m_s = 5",
+        "height_m = 400\nspeed_m_s = 0.5",
+        &[first, "height_m", "up at 2.47 m/s", "flying at 0.50 m/s", "1.50 m/s"],
+    );
     // The orbit takes 2.5 s, and the way to it is short.
     let on_the_orbit = "east_m = 20\nheight_m = 252";
     refused(
         on_the_orbit,
         "east_m = 20\nheight_m = 300",
-        &[second, "height_m", "up at", "3.35 m/s"],
+        &[second, "height_m", "up at", "3.00 m/s"],
     );
 
     let steep = |to, parts: &[&str]| assert_refused(VehicleKind::FixedWing, &[(height, to)], parts);
