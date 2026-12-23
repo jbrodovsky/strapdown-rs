@@ -11,9 +11,12 @@
 use estimate::FilterError;
 use estimate::model::{GaussianProcess, LinearizeProcess, ProcessModel};
 use nalgebra::{Matrix3, RealField, SMatrix, SVector};
+use uom::si::f64::Time;
+use uom::si::time;
 
+use crate::earth::gravity_gradient;
 use crate::state::{narrow, wide};
-use crate::{Motion, NavState, earth_rate, gravity_gradient, mechanize};
+use crate::{Motion, NavState, earth_rate, mechanize};
 
 /// The noise of the inertial sensors, and of the extra states.
 ///
@@ -97,7 +100,7 @@ impl<T: RealField + Copy, const E: usize, const N: usize> GaussianProcess<NavSta
 
     fn process_noise(&self, _: &NavState<T, E, N>, motion: &Motion) -> SMatrix<T, N, N> {
         let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
-        noise_matrix::<E, N>(self, motion.seconds).map(narrow)
+        noise_matrix::<E, N>(self, motion.duration.value).map(narrow)
     }
 }
 
@@ -116,7 +119,7 @@ impl<T: RealField + Copy, const E: usize, const N: usize> GaussianProcess<NavSta
     fn transition(&self, state: &NavState<T, E, N>, seconds: &f64) -> NavState<T, E, N> {
         let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
         NavState {
-            position: state.position + state.velocity * *seconds,
+            position: state.position + state.velocity * Time::new::<time::second>(*seconds),
             ..*state
         }
     }
@@ -201,7 +204,7 @@ fn ins_jacobian<T: RealField + Copy, const E: usize, const N: usize>(
 ) -> SMatrix<f64, N, N> {
     let velocity = velocity_row(state, motion);
     let mut jacobian = SMatrix::<f64, N, N>::identity();
-    position_row(&velocity, motion.seconds).write(&mut jacobian, 0);
+    position_row(&velocity, motion.duration.value).write(&mut jacobian, 0);
     velocity.write(&mut jacobian, 3);
     attitude_row(state, motion).write(&mut jacobian, 6);
     jacobian
@@ -212,16 +215,16 @@ fn velocity_row<T: RealField + Copy, const E: usize, const N: usize>(
     state: &NavState<T, E, N>,
     motion: &Motion,
 ) -> Row {
-    let seconds = motion.seconds;
+    let seconds = motion.duration.value;
     let attitude = attitude_matrix(state);
     let bias_change = state.accel_bias.map(wide) * seconds;
-    let specific_force_change = attitude * (motion.velocity.raw() - bias_change);
+    let specific_force_change = attitude * (motion.velocity.si() - bias_change);
     Row {
         position: gravity_gradient(&state.position) * seconds,
-        velocity: Matrix3::identity() - earth_rate().raw().cross_matrix() * (2.0 * seconds),
+        velocity: Matrix3::identity() - earth_rate().si().cross_matrix() * (2.0 * seconds),
         attitude: -specific_force_change.cross_matrix(),
         accel_bias: -attitude * seconds,
-        gyro_bias: attitude * motion.velocity.raw().cross_matrix() * (seconds / 2.0),
+        gyro_bias: attitude * motion.velocity.si().cross_matrix() * (seconds / 2.0),
     }
 }
 
@@ -243,13 +246,13 @@ fn attitude_row<T: RealField + Copy, const E: usize, const N: usize>(
     state: &NavState<T, E, N>,
     motion: &Motion,
 ) -> Row {
-    let seconds = motion.seconds;
-    let rotation = motion.rotation.raw() - state.gyro_bias.map(wide) * seconds;
+    let seconds = motion.duration.value;
+    let rotation = motion.rotation.si() - state.gyro_bias.map(wide) * seconds;
     let turned = Matrix3::identity() + rotation.cross_matrix() * 0.5;
     Row {
         position: Matrix3::zeros(),
         velocity: Matrix3::zeros(),
-        attitude: Matrix3::identity() - earth_rate().raw().cross_matrix() * seconds,
+        attitude: Matrix3::identity() - earth_rate().si().cross_matrix() * seconds,
         accel_bias: Matrix3::zeros(),
         gyro_bias: -attitude_matrix(state) * turned * seconds,
     }
@@ -273,7 +276,7 @@ pub(crate) fn sample_state() -> crate::NavState16<f64> {
     let tilt = nalgebra::UnitQuaternion::from_scaled_axis(nalgebra::Vector3::new(0.3, -0.8, 1.7));
     NavState {
         position: origin.to_ecef(),
-        velocity: crate::Vec3::new(40.0, -25.0, 13.0),
+        velocity: crate::Vec3::new::<uom::si::velocity::meter_per_second>(40.0, -25.0, 13.0),
         attitude: crate::Rot::from_raw(origin.ned_to_ecef().raw() * tilt),
         accel_bias: nalgebra::Vector3::new(0.05, 0.02, -0.1),
         gyro_bias: nalgebra::Vector3::new(0.01, 0.002, -0.01),
@@ -286,6 +289,8 @@ mod tests {
     use estimate::manifold::Manifold;
     use estimate::model::{GaussianProcess, LinearizeProcess};
     use nalgebra::{SMatrix, SVector};
+    use uom::si::f64::Time;
+    use uom::si::{angle, time, velocity};
 
     use super::{Coast, InsNoise, sample_state as state};
     use crate::state::narrow;
@@ -303,9 +308,9 @@ mod tests {
 
     fn motion() -> Motion {
         Motion {
-            rotation: Vec3::new(0.01, -0.03, 0.02),
-            velocity: Vec3::new(0.03, 0.05, -0.12),
-            seconds: 0.01,
+            rotation: Vec3::new::<angle::radian>(0.01, -0.03, 0.02),
+            velocity: Vec3::new::<velocity::meter_per_second>(0.03, 0.05, -0.12),
+            duration: Time::new::<time::second>(0.01),
         }
     }
 
@@ -356,7 +361,7 @@ mod tests {
         assert_eq!(NOISE.transition(&start, &motion()), mechanize(&start, &motion()));
         let coasted = Coast::default().transition(&start, &2.0);
         let expected = NavState {
-            position: start.position + start.velocity * 2.0,
+            position: start.position + start.velocity * Time::new::<time::second>(2.0),
             ..start
         };
         assert_eq!(coasted, expected);
@@ -371,7 +376,11 @@ mod tests {
     #[test]
     fn noise_has_the_given_densities() {
         let seconds = 0.1;
-        let noise: Matrix16 = NOISE.process_noise(&state(), &Motion { seconds, ..motion() });
+        let motion = Motion {
+            duration: Time::new::<time::second>(seconds),
+            ..motion()
+        };
+        let noise: Matrix16 = NOISE.process_noise(&state(), &motion);
         assert_is_a_covariance(&noise);
         let variances = [
             (0, 0.05 * 0.05 * seconds * seconds * seconds / 3.0),
@@ -419,8 +428,8 @@ mod tests {
         // No measured rotation, and a 1 g specific force.
         let whole = Motion {
             rotation: Vec3::zeros(),
-            velocity: Vec3::new(0.0, 0.0, -0.981),
-            seconds: 0.1,
+            velocity: Vec3::new::<velocity::meter_per_second>(0.0, 0.0, -0.981),
+            duration: Time::new::<time::second>(0.1),
         };
         let (first, second) = whole.split(0.5);
         let start = state();

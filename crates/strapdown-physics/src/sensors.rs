@@ -14,8 +14,8 @@ use rand_core::SeedableRng;
 use rand_distr::{Distribution, StandardNormal};
 use strapdown::nalgebra::{Matrix3, Vector3};
 use strapdown::{
-    Body, Ecef, FixVelocity, Geodetic, GnssFix, ImuIncrement, Micros, NavError, NavState, NavState15, SensorEvent,
-    SensorSample, SensorSource, Vec3, earth_rate,
+    Body, Ecef, FixVelocity, Geodetic, GnssFix, ImuIncrement, LinearVelocity, Micros, NavError, NavState, NavState15,
+    Position, SensorEvent, SensorSample, SensorSource, Vec3, earth_rate,
 };
 
 use crate::{PrescribedMotion, Trajectory};
@@ -126,16 +126,15 @@ pub struct GnssErrors {
     pub interval: Micros,
     /// The time of the first fix.
     pub first_at: Micros,
-    /// From the point the navigation state describes to the antenna, in metres along the body
-    /// axes.
-    pub lever_arm: Vec3<Body>,
+    /// From the point the navigation state describes to the antenna, along the body axes.
+    pub lever_arm: Vec3<Body, Position>,
 }
 
 impl GnssErrors {
     /// Checks that the interval is not zero and that the numbers can be used.
     fn check(&self) -> Result<(), NavError> {
         check_interval("gnss interval", self.interval)?;
-        if !self.lever_arm.raw().iter().all(|component| component.is_finite()) {
+        if !self.lever_arm.si().iter().all(|component| component.is_finite()) {
             return Err(NavError::NonFinite { what: "gnss lever arm" });
         }
         check_magnitudes("gnss errors", &self.position_ned)?;
@@ -208,15 +207,15 @@ impl Imu {
         self.gyro_bias = self.step_bias(self.gyro_bias, errors.gyro_bias_walk, seconds);
         let root = libm::sqrt(seconds);
         let velocity =
-            ideal.velocity.raw() + self.accel_bias * seconds + normals(&mut self.rng) * (errors.accel_noise * root);
-        let angle = ideal.angle.raw() + self.gyro_bias * seconds + normals(&mut self.rng) * (errors.gyro_noise * root);
+            ideal.velocity.si() + self.accel_bias * seconds + normals(&mut self.rng) * (errors.accel_noise * root);
+        let angle = ideal.angle.si() + self.gyro_bias * seconds + normals(&mut self.rng) * (errors.gyro_noise * root);
         let saturate = |reading: Vector3<f64>, limit: f64| {
             let most = limit * seconds;
-            Vec3::from_raw(reading.map(|component| component.clamp(-most, most)))
+            reading.map(|component| component.clamp(-most, most))
         };
         ImuIncrement {
-            angle: saturate(angle, errors.gyro_limit),
-            velocity: saturate(velocity, errors.accel_limit),
+            angle: Vec3::from_si(saturate(angle, errors.gyro_limit)),
+            velocity: Vec3::from_si(saturate(velocity, errors.accel_limit)),
             interval: ideal.interval,
         }
     }
@@ -248,22 +247,21 @@ impl Receiver {
     ///
     /// A position within 1 km of the Earth's centre, or not finite, has no north, east and down.
     /// The fix is then NaN, which an estimator refuses.
-    fn measure(&mut self, position: Vec3<Ecef>, velocity: Vec3<Ecef>) -> GnssFix {
+    fn measure(&mut self, position: Vec3<Ecef, Position>, velocity: Vec3<Ecef, LinearVelocity>) -> GnssFix {
         let ned_to_ecef = Geodetic::from_ecef(&position).map_or_else(
             |_| Matrix3::repeat(f64::NAN),
             |place| place.ned_to_ecef().raw().to_rotation_matrix().into_inner(),
         );
-        let mut noise = |deviations: [f64; 3]| {
-            Vec3::from_raw(ned_to_ecef * normals(&mut self.rng).component_mul(&Vector3::from(deviations)))
-        };
+        let mut noise =
+            |deviations: [f64; 3]| ned_to_ecef * normals(&mut self.rng).component_mul(&Vector3::from(deviations));
         let variances = |deviations: [f64; 3]| {
             Matrix3::from_diagonal(&Vector3::from(deviations).map(|deviation| deviation * deviation))
         };
         GnssFix {
-            position: position + noise(self.errors.position_ned),
+            position: position + Vec3::from_si(noise(self.errors.position_ned)),
             position_covariance: variances(self.errors.position_ned),
             velocity: FixVelocity::Full {
-                velocity: velocity + noise(self.errors.velocity_ned),
+                velocity: velocity + Vec3::from_si(noise(self.errors.velocity_ned)),
                 covariance: variances(self.errors.velocity_ned),
             },
         }
@@ -284,6 +282,7 @@ impl Receiver {
 /// # Examples
 ///
 /// ```
+/// use strapdown::uom::si::length;
 /// use strapdown::{Geodetic, Micros, SensorSource};
 /// use strapdown_physics::{ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
 ///
@@ -295,7 +294,8 @@ impl Receiver {
 ///     samples += 1;
 /// }
 /// assert_eq!(samples, 100);
-/// assert!((sensors.truth().position - flight.truth(duration).position).norm() < 1e-9);
+/// let difference = sensors.truth().position - flight.truth(duration).position;
+/// assert!(difference.norm().get::<length::meter>() < 1e-9);
 /// # Ok::<(), strapdown::NavError>(())
 /// ```
 #[derive(Clone, Debug)]
@@ -416,6 +416,7 @@ mod tests {
     use std::vec::Vec;
 
     use strapdown::nalgebra::{Matrix3, Vector3};
+    use strapdown::uom::si::{length, velocity};
     use strapdown::{
         Body, FixVelocity, Geodetic, GnssFix, Micros, NavError, SensorEvent, SensorSample, SensorSource, Vec3,
         earth_rate,
@@ -461,7 +462,7 @@ mod tests {
             velocity_ned: [0.1, 0.15, 0.2],
             interval: Micros(100_000),
             first_at: Micros(4_000),
-            lever_arm: Vec3::new(0.3, 0.1, -0.2),
+            lever_arm: Vec3::new::<length::meter>(0.3, 0.1, -0.2),
         }
     }
 
@@ -575,7 +576,7 @@ mod tests {
         let (angles, velocities): (Vec<_>, Vec<_>) = events(sensors)
             .iter()
             .map(|event| match event.sample {
-                SensorSample::Imu(sample) => (*sample.angle.raw(), *sample.velocity.raw()),
+                SensorSample::Imu(sample) => (*sample.angle.si(), *sample.velocity.si()),
                 _ => panic!("not an IMU sample"),
             })
             .unzip();
@@ -667,8 +668,8 @@ mod tests {
         let ideal = weave().increment(Micros(0), STEP);
         let truth = sensors.truth();
         let seconds = STEP.as_seconds();
-        assert!((sample.velocity.raw() - ideal.velocity.raw() - truth.accel_bias * seconds).norm() < 1e-15);
-        assert!((sample.angle.raw() - ideal.angle.raw() - truth.gyro_bias * seconds).norm() < 1e-15);
+        assert!((sample.velocity.si() - ideal.velocity.si() - truth.accel_bias * seconds).norm() < 1e-15);
+        assert!((sample.angle.si() - ideal.angle.si() - truth.gyro_bias * seconds).norm() < 1e-15);
     }
 
     #[test]
@@ -689,8 +690,8 @@ mod tests {
             let SensorSample::Imu(sample) = event.sample else {
                 panic!("not an IMU sample")
             };
-            velocities.extend(sample.velocity.raw().iter().copied());
-            angles.extend(sample.angle.raw().iter().copied());
+            velocities.extend(sample.velocity.si().iter().copied());
+            angles.extend(sample.angle.si().iter().copied());
         }
         for (readings, limit) in [(velocities, imu.accel_limit), (angles, imu.gyro_limit)] {
             let most = limit * seconds;
@@ -724,18 +725,18 @@ mod tests {
             panic!("not a fix")
         };
         let true_position = antenna(event.measured_at);
-        let to_ned = Geodetic::from_ecef(&Vec3::from_raw(true_position))
+        let to_ned = Geodetic::from_ecef(&Vec3::from_si(true_position))
             .unwrap()
             .ned_to_ecef()
             .inverse();
-        let noise = to_ned * (fix.position - Vec3::from_raw(true_position));
-        assert!((noise.raw() - drawn.accel_bias).norm() > 1e-3, "{noise:?}");
+        let noise = to_ned * (fix.position - Vec3::from_si(true_position));
+        assert!((noise.si() - drawn.accel_bias).norm() > 1e-3, "{noise:?}");
     }
 
     /// The true position of the antenna.
     fn antenna(time: Micros) -> Vector3<f64> {
         let truth = weave().truth(time);
-        *(truth.position + truth.attitude * exact_gnss().lever_arm).raw()
+        *(truth.position + truth.attitude * exact_gnss().lever_arm).si()
     }
 
     #[test]
@@ -745,21 +746,22 @@ mod tests {
         assert_eq!(fixes.len(), 10);
         let half = Micros(100);
         for (time, fix) in fixes {
-            assert!((fix.position.raw() - antenna(time)).norm() < 1e-8);
+            assert!((fix.position.si() - antenna(time)).norm() < 1e-8);
             let FixVelocity::Full { velocity, covariance } = fix.velocity else {
                 panic!("no velocity")
             };
             // The central difference takes in the lever arm and the Earth's rotation.
             let (before, after) = (Micros(time.0 - half.0), Micros(time.0 + half.0));
             let expected = (antenna(after) - antenna(before)) / (2.0 * half.as_seconds());
-            let error = (velocity.raw() - expected).norm();
+            let error = (velocity.si() - expected).norm();
             assert!(error < 1e-4, "{error} m/s at {time:?}");
             assert_eq!(covariance, Matrix3::zeros());
             assert_eq!(fix.position_covariance, Matrix3::zeros());
         }
         // The lever arm's own motion is far larger than that limit.
         let rate = weave().angular_rate(Micros(4_000)) - weave().truth(Micros(4_000)).attitude.inverse() * earth_rate();
-        assert!(rate.cross(exact_gnss().lever_arm).norm() > 0.05);
+        let swing = rate.cross(exact_gnss().lever_arm);
+        assert!(swing.norm().get::<velocity::meter_per_second>() > 0.05);
     }
 
     #[test]
@@ -799,8 +801,8 @@ mod tests {
                     Matrix3::from_diagonal(&Vector3::new(2.25, 4.0, 9.0))
                 );
                 (
-                    *(to_ned * (noisy.position - exact.position)).raw(),
-                    *(to_ned * (velocity - true_velocity)).raw(),
+                    *(to_ned * (noisy.position - exact.position)).si(),
+                    *(to_ned * (velocity - true_velocity)).si(),
                 )
             })
             .unzip();
@@ -882,7 +884,7 @@ mod tests {
             check(refusal(good, STEP, Some(gnss)));
         }
         let gnss = GnssErrors {
-            lever_arm: Vec3::<Body>::new(0.0, f64::NAN, 0.0),
+            lever_arm: Vec3::<Body, _>::new::<length::meter>(0.0, f64::NAN, 0.0),
             ..gnss_errors()
         };
         assert!(matches!(refusal(good, STEP, Some(gnss)), NavError::NonFinite { .. }));

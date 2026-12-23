@@ -2,7 +2,9 @@
 
 use nalgebra::Matrix3;
 
-use crate::{Body, Ecef, Micros, NavError, Rot, SensorEvent, Vec3};
+use crate::{
+    AngularRate, Body, Ecef, LinearAcceleration, LinearVelocity, Micros, NavError, Position, Rot, SensorEvent, Vec3,
+};
 
 /// Turns sensor events into a navigation solution.
 ///
@@ -73,16 +75,16 @@ pub enum Outcome {
 pub struct NavSolution {
     /// The time that the solution is for.
     pub time: Micros,
-    /// Position, in metres.
-    pub position: Vec3<Ecef>,
-    /// Velocity relative to the Earth, in m/s.
-    pub velocity: Vec3<Ecef>,
+    /// Position.
+    pub position: Vec3<Ecef, Position>,
+    /// Velocity relative to the Earth.
+    pub velocity: Vec3<Ecef, LinearVelocity>,
     /// The rotation from the body axes to the Earth-fixed axes.
     pub attitude: Rot<Body, Ecef>,
-    /// Accelerometer bias, in m/s^2: what the sensor reads above the truth.
-    pub accel_bias: Vec3<Body>,
-    /// Gyroscope bias, in rad/s: what the sensor reads above the truth.
-    pub gyro_bias: Vec3<Body>,
+    /// Accelerometer bias: what the sensor reads above the truth.
+    pub accel_bias: Vec3<Body, LinearAcceleration>,
+    /// Gyroscope bias: what the sensor reads above the truth.
+    pub gyro_bias: Vec3<Body, AngularRate>,
     /// The covariance of the position, in m^2, along north, east and down.
     pub position_covariance: Matrix3<f64>,
     /// The covariance of the velocity, in (m/s)^2, along north, east and down.

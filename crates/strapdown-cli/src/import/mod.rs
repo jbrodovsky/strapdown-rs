@@ -42,9 +42,10 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use strapdown::nalgebra::{Matrix2, Matrix3, Vector2, Vector3};
+use strapdown::uom::si::{acceleration, velocity};
 use strapdown::{
-    Body, FixVelocity, Geodetic, GnssFix, ImuIncrement, Micros, Ned, Rot, SensorEvent, SensorSample, StartSigmas,
-    StartState, Vec3,
+    Body, FixVelocity, Geodetic, GnssFix, ImuIncrement, LinearAcceleration, Micros, Ned, Rot, SensorEvent,
+    SensorSample, StartSigmas, StartState, Vec3,
 };
 
 use crate::log::{LogItem, LogWriter};
@@ -268,11 +269,11 @@ fn variance(accuracy: f64, limits: &AccuracyLimits) -> f64 {
 /// recording. The mean of the first 400 decides.
 fn force_is_reversed(
     path: &Path,
-    samples: impl Iterator<Item = (Vec3<Body>, Rot<Body, Ned>)>,
+    samples: impl Iterator<Item = (Vec3<Body, LinearAcceleration>, Rot<Body, Ned>)>,
 ) -> Result<bool, ImportError> {
     let upwards: Vec<f64> = samples
         .take(SIGN_SAMPLES)
-        .map(|(force, attitude)| -(attitude * force).raw().z)
+        .map(|(force, attitude)| -(attitude * force).get::<acceleration::meter_per_second_squared>().z)
         .collect();
     let up = upwards.iter().sum::<f64>() / upwards.len() as f64;
     // Not true of a NaN.
@@ -396,7 +397,7 @@ fn start_state(time: Micros, fix: &GnssFix, north_east: Vector2<f64>, attitude: 
         time,
         position: fix.position,
         // A phone reports no vertical speed.
-        velocity: ned_to_ecef * Vec3::new(north_east.x, north_east.y, 0.0),
+        velocity: ned_to_ecef * Vec3::new::<velocity::meter_per_second>(north_east.x, north_east.y, 0.0),
         attitude: ned_to_ecef * attitude,
         sigmas: StartSigmas {
             position: variance.sqrt(),

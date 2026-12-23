@@ -6,9 +6,11 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use strapdown::nalgebra::{Matrix3, UnitQuaternion, Vector3};
+use strapdown::uom::si::{acceleration, length, velocity};
 use strapdown::{
-    Body, Ecef, Estimator, FixVelocity, Geodetic, GnssFix, MeasurementKind, MeasurementReport, Micros, NavError,
-    NavSolution, NavState15, Outcome, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+    AngularRate, Body, Ecef, Estimator, FixVelocity, Geodetic, GnssFix, LinearAcceleration, MeasurementKind,
+    MeasurementReport, Micros, NavError, NavSolution, NavState15, Outcome, Rot, SensorEvent, SensorSample,
+    SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_benchmarks::contenders::{CONTENDERS, Contender, Navigator, Start, Tuning};
 use strapdown_benchmarks::harness::{Score, score};
@@ -36,7 +38,7 @@ const RECEIVER: GnssErrors = GnssErrors {
     velocity_ned: [0.2, 0.2, 0.3],
     interval: Micros(SECOND),
     first_at: Micros(1_004_000),
-    lever_arm: Vec3::new(0.0, 0.0, 0.0),
+    lever_arm: Vec3::from_si(Vector3::new(0.0, 0.0, 0.0)),
 };
 
 const fn origin() -> Geodetic {
@@ -64,9 +66,11 @@ impl<M: Trajectory> Trajectory for FromRest<M> {
             (since - SETTING_OFF / 2.0, 1.0, 0.0)
         };
         let motion = self.0.at(time);
+        // `change` is in 1/s, and there is no quantity for that.
+        let setting_off = Vec3::from_si(motion.velocity.si() * change);
         LocalMotion {
             velocity: motion.velocity * speed,
-            acceleration: motion.acceleration * (speed * speed) + motion.velocity * change,
+            acceleration: motion.acceleration * (speed * speed) + setting_off,
             euler_rate: motion.euler_rate * speed,
             ..motion
         }
@@ -158,8 +162,8 @@ fn median(mut values: Vec<f64>) -> f64 {
 fn horizontal_error<M: Trajectory>(solution: &NavSolution, motion: &PrescribedMotion<M>) -> f64 {
     let truth = motion.truth(solution.time).position;
     let to_ned = Geodetic::from_ecef(&truth).unwrap().ned_to_ecef().inverse();
-    let error = to_ned * (solution.position - truth);
-    error.raw().x.hypot(error.raw().y)
+    let error = (to_ned * (solution.position - truth)).get::<length::meter>();
+    error.x.hypot(error.y)
 }
 
 /// A contender with its documented defaults, at the start of `drive`.
@@ -284,7 +288,10 @@ fn the_height_velocity_and_attitude_of_each_contender_are_right() {
             let height = |position| Geodetic::from_ecef(position).unwrap().height;
             (height(&solution.position) - height(&truth.position)).abs()
         });
-        let velocity = error(|solution, truth| (solution.velocity - truth.velocity).norm());
+        let velocity = error(|solution, truth| {
+            let error = solution.velocity - truth.velocity;
+            error.norm().get::<velocity::meter_per_second>()
+        });
         let attitude = error(|solution, truth| solution.attitude.raw().angle_to(truth.attitude.raw()).to_degrees());
         println!(
             "{}: median errors {height:.3} m, {velocity:.3} m/s and {attitude:.3} degrees",
@@ -296,21 +303,21 @@ fn the_height_velocity_and_attitude_of_each_contender_are_right() {
     }
 }
 
-/// `drive` with an IMU that reads `accel_bias`, in m/s^2, and `gyro_bias`, in rad/s, too much.
-fn biased(mut drive: Drive, accel_bias: Vec3<Body>, gyro_bias: Vec3<Body>) -> Drive {
+/// `drive` with an IMU that reads `accel_bias` and `gyro_bias` too much.
+fn biased(mut drive: Drive, accel_bias: Vec3<Body, LinearAcceleration>, gyro_bias: Vec3<Body, AngularRate>) -> Drive {
     for event in &mut drive.events {
         if let SensorSample::Imu(increment) = &mut event.sample {
-            let seconds = increment.interval.as_seconds();
-            increment.velocity = increment.velocity + accel_bias * seconds;
-            increment.angle = increment.angle + gyro_bias * seconds;
+            let duration = increment.interval.as_time();
+            increment.velocity = increment.velocity + accel_bias * duration;
+            increment.angle = increment.angle + gyro_bias * duration;
         }
     }
     drive
 }
 
 /// How far `found` went along the unit vector `axis`, and how far at right angles to it.
-fn along_and_across(found: Vec3<Body>, axis: Vec3<Body>) -> (f64, f64) {
-    let along = found.dot(axis);
+fn along_and_across(found: Vector3<f64>, axis: Vector3<f64>) -> (f64, f64) {
+    let along = found.dot(&axis);
     (along, (found - axis * along).norm())
 }
 
@@ -319,22 +326,22 @@ fn along_and_across(found: Vec3<Body>, axis: Vec3<Body>) -> (f64, f64) {
 /// noise. How much of a bias is found depends on the filter's noise settings.
 #[test]
 fn each_contender_finds_the_biases_of_the_imu() {
+    /// In m/s^2.
     const ACCEL_BIAS: f64 = 0.05;
+    /// In rad/s.
     const GYRO_BIAS: f64 = 0.01;
-    let axes = [
-        Vec3::new(1.0, 0.0, 0.0),
-        Vec3::new(0.0, 1.0, 0.0),
-        Vec3::new(0.0, 0.0, 1.0),
-    ];
+    let axes = [Vector3::x(), Vector3::y(), Vector3::z()];
     let clean = drive(weave(), RECEIVER, 300);
     for contender in &CONTENDERS {
         let without = *solutions(contender, &clean).last().unwrap();
         for axis in 0..3 {
             let (accel_axis, gyro_axis) = (axes[axis], axes[(axis + 1) % 3]);
-            let drive = biased(clean.clone(), accel_axis * ACCEL_BIAS, gyro_axis * GYRO_BIAS);
+            let accel_bias = Vec3::from_si(accel_axis * ACCEL_BIAS);
+            let gyro_bias = Vec3::from_si(gyro_axis * GYRO_BIAS);
+            let drive = biased(clean.clone(), accel_bias, gyro_bias);
             let with = *solutions(contender, &drive).last().unwrap();
-            let accel = along_and_across((with.accel_bias - without.accel_bias) / ACCEL_BIAS, accel_axis);
-            let gyro = along_and_across((with.gyro_bias - without.gyro_bias) / GYRO_BIAS, gyro_axis);
+            let accel = along_and_across((with.accel_bias - without.accel_bias).si() / ACCEL_BIAS, accel_axis);
+            let gyro = along_and_across((with.gyro_bias - without.gyro_bias).si() / GYRO_BIAS, gyro_axis);
             println!(
                 "{}: of an accelerometer bias on axis {axis} it found {:.2} there and {:.2} elsewhere, \
                  and of a gyroscope bias on axis {} {:.2} and {:.2}",
@@ -381,7 +388,7 @@ fn each_contender_rejects_an_outlier_and_says_how_far_off_it_was() {
     let SensorSample::Gnss(fix) = &mut event.unwrap().sample else {
         unreachable!()
     };
-    fix.position = fix.position + Vec3::new(0.0, 100.0, 0.0);
+    fix.position = fix.position + Vec3::new::<length::meter>(0.0, 100.0, 0.0);
     for contender in &CONTENDERS {
         let reports = position_reports(contender, &drive);
         let report = reports.iter().find(|report| report.measured_at == outlier).unwrap();
@@ -471,7 +478,7 @@ fn over_ground(fix: &GnssFix) -> FixVelocity {
     };
     let to_ned = Geodetic::from_ecef(&fix.position).unwrap().ned_to_ecef().inverse();
     FixVelocity::Ground {
-        north_east: (to_ned * *velocity).raw().xy(),
+        north_east: (to_ned * *velocity).get::<velocity::meter_per_second>().xy(),
         covariance: covariance.fixed_view::<2, 2>(0, 0).into_owned(),
     }
 }
@@ -515,14 +522,20 @@ impl Trajectory for AroundTheEarth {
         /// Of the Earth from west to east at the latitude of [`origin`], in metres.
         const RADIUS: f64 = 6_388_838.0;
         let level = self.0.at(seconds);
-        let (position, velocity, acceleration) = (level.position.raw(), level.velocity.raw(), level.acceleration.raw());
+        let position = level.position.get::<length::meter>();
+        let velocity = level.velocity.get::<velocity::meter_per_second>();
+        let acceleration = level.acceleration.get::<acceleration::meter_per_second_squared>();
         // Forward is east and right is south, and forward bends down with the Earth.
         let (sin, cos) = (position.x / RADIUS).sin_cos();
         let turning = velocity.x * velocity.x / RADIUS;
         LocalMotion {
-            position: Vec3::new(-position.y, RADIUS * sin, RADIUS * (1.0 - cos)),
-            velocity: Vec3::new(-velocity.y, velocity.x * cos, velocity.x * sin),
-            acceleration: Vec3::new(-acceleration.y, -turning * sin, turning * cos),
+            position: Vec3::new::<length::meter>(-position.y, RADIUS * sin, RADIUS * (1.0 - cos)),
+            velocity: Vec3::new::<velocity::meter_per_second>(-velocity.y, velocity.x * cos, velocity.x * sin),
+            acceleration: Vec3::new::<acceleration::meter_per_second_squared>(
+                -acceleration.y,
+                -turning * sin,
+                turning * cos,
+            ),
             euler: level.euler + Vector3::new(0.0, 0.0, FRAC_PI_2),
             ..level
         }
@@ -644,7 +657,7 @@ impl Estimator for Still {
     fn handle(&mut self, event: &SensorEvent, _report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
         self.solution.time = event.measured_at;
         if event.measured_at >= self.lost_at {
-            self.solution.position = Vec3::new(f64::NAN, 0.0, 0.0);
+            self.solution.position = Vec3::new::<length::meter>(f64::NAN, 0.0, 0.0);
         }
         Ok(())
     }

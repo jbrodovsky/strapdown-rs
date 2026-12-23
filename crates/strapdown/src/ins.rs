@@ -11,9 +11,9 @@ use nalgebra::{Matrix3, RealField, SMatrix};
 use crate::gnss::is_finite;
 use crate::state::{narrow, wide};
 use crate::{
-    Body, Coast, EcefPoint, Estimator, FixVelocity, Geodetic, GnssFix, GroundVelocityModel, ImuIncrement, InsFilter,
-    InsNoise, MeasurementReport, Micros, Motion, NavError, NavSolution, NavState, PositionModel, SensorEvent,
-    SensorSample, Vec3, VelocityModel, mechanize,
+    AngularRate, Body, Coast, EcefPoint, Estimator, FixVelocity, Geodetic, GnssFix, GroundVelocityModel, ImuIncrement,
+    InsFilter, InsNoise, MeasurementReport, Micros, Motion, NavError, NavSolution, NavState, Position, PositionModel,
+    SensorEvent, SensorSample, Vec3, VelocityModel, mechanize,
 };
 use gates::{Decision, Gates};
 use waiting::{StampedFix, WaitingFixes};
@@ -25,10 +25,11 @@ pub use gates::GateConfig;
 /// # Examples
 ///
 /// ```
+/// use strapdown::uom::si::length;
 /// use strapdown::{InsConfig, InsNoise, Micros, Vec3};
 ///
 /// let noise = InsNoise { accel: 0.05, gyro: 1e-3, accel_bias: 1e-3, gyro_bias: 1e-5, extra: [] };
-/// let config = InsConfig { gnss_lever_arm: Vec3::new(0.3, 0.0, -0.2), ..InsConfig::new(noise) };
+/// let config = InsConfig { gnss_lever_arm: Vec3::new::<length::meter>(0.3, 0.0, -0.2), ..InsConfig::new(noise) };
 /// assert_eq!(config.filter_interval, Micros(10_000));
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -37,8 +38,8 @@ pub struct InsConfig<const E: usize> {
     pub noise: InsNoise<E>,
     /// The motion to allow for while there are no IMU data.
     pub coast: Coast,
-    /// From the point the state describes to the GNSS antenna, in metres along the body axes.
-    pub gnss_lever_arm: Vec3<Body>,
+    /// From the point the state describes to the GNSS antenna, along the body axes.
+    pub gnss_lever_arm: Vec3<Body, Position>,
     /// IMU samples are joined until they span at least this long, and then the filter predicts
     /// over all of them at once.
     ///
@@ -83,7 +84,7 @@ impl<const E: usize> InsConfig<E> {
             self.coast.rotation,
         ];
         let finite = densities.iter().chain(extra).all(|density| density.is_finite());
-        if !finite || !is_finite(self.gnss_lever_arm.raw()) {
+        if !finite || !is_finite(self.gnss_lever_arm.si()) {
             return Err(NavError::NonFinite { what: "ins config" });
         }
         if self.filter_interval == Micros(0) {
@@ -151,6 +152,7 @@ impl<const E: usize> InsConfig<E> {
 /// ```
 /// use strapdown::estimate::covariance::Dense;
 /// use strapdown::estimate::gaussian::Ekf;
+/// use strapdown::uom::si::velocity;
 /// use strapdown::{
 ///     Body, Estimator, Geodetic, ImuIncrement, Ins, InsConfig, InsNoise, Micros, NavState15, Ned, Rot,
 ///     SensorEvent, SensorSample, StartSigmas, StartState, Vec3,
@@ -185,7 +187,7 @@ impl<const E: usize> InsConfig<E> {
 ///     available_at: Micros(10_000),
 ///     sample: SensorSample::Imu(ImuIncrement {
 ///         angle: Vec3::zeros(),
-///         velocity: Vec3::new(0.0, 0.0, -0.0981),
+///         velocity: Vec3::new::<velocity::meter_per_second>(0.0, 0.0, -0.0981),
 ///         interval: Micros(10_000),
 ///     }),
 /// };
@@ -338,7 +340,7 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
 
     /// Checks the numbers of an IMU sample, and that its interval follows on from what came before.
     fn check_imu(&self, end: Micros, increment: &ImuIncrement) -> Result<(), NavError> {
-        if !is_finite(increment.angle.raw()) || !is_finite(increment.velocity.raw()) {
+        if !is_finite(increment.angle.si()) || !is_finite(increment.velocity.si()) {
             return Err(NavError::NonFinite { what: "imu" });
         }
         if increment.interval == Micros(0) {
@@ -429,16 +431,16 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
             FixVelocity::Full { velocity, covariance } => {
                 let model = VelocityModel::new(&fix.position, covariance, lever_arm, rate)?;
                 let gate = self.gates.as_mut().map(|gates| &mut gates.velocity);
-                gates::update(&mut self.filter, gate, &model, &velocity.raw().map(narrow))?
+                gates::update(&mut self.filter, gate, &model, &velocity.si().map(narrow))?
             }
         };
         Ok(Some(decision))
     }
 
-    /// What the gyroscope read over the newest IMU interval, in rad/s, or zero in a gap.
-    fn gyro_rate(&self) -> Vec3<Body> {
+    /// What the gyroscope read over the newest IMU interval, or zero in a gap.
+    fn gyro_rate(&self) -> Vec3<Body, AngularRate> {
         self.previous
-            .map_or_else(Vec3::zeros, |sample| sample.angle / sample.interval.as_seconds())
+            .map_or_else(Vec3::zeros, |sample| sample.angle / sample.interval.as_time())
     }
 }
 
@@ -497,8 +499,8 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
             position: state.position,
             velocity: state.velocity,
             attitude: state.attitude,
-            accel_bias: Vec3::from_raw(state.accel_bias.map(wide)),
-            gyro_bias: Vec3::from_raw(state.gyro_bias.map(wide)),
+            accel_bias: Vec3::from_si(state.accel_bias.map(wide)),
+            gyro_bias: Vec3::from_si(state.gyro_bias.map(wide)),
             position_covariance: block(0),
             velocity_covariance: block(3),
             attitude_covariance: block(6),
@@ -522,13 +524,14 @@ mod tests {
     use estimate::manifold::Manifold;
     use estimate::model::{MeasurementModel, ProcessModel};
     use nalgebra::{Const, Matrix2, Matrix3, RealField, Rotation3, SMatrix, UnitQuaternion, Vector2, Vector3};
+    use uom::si::{angle, length, velocity};
 
     use super::{GateConfig, Ins, InsConfig};
     use crate::state::narrow;
     use crate::{
-        Body, Coast, EcefPoint, Estimator, FixVelocity, Geodetic, GnssFix, GroundVelocityModel, ImuIncrement,
-        InsFilter, InsNoise, MeasurementKind, MeasurementReport, Micros, Motion, NavError, NavSolution, NavState15,
-        NavState16, Outcome, PositionModel, Rot, SensorEvent, SensorSample, StartSigmas, StartState, Vec3,
+        AngularRate, Body, Coast, EcefPoint, Estimator, FixVelocity, Geodetic, GnssFix, GroundVelocityModel,
+        ImuIncrement, InsFilter, InsNoise, MeasurementKind, MeasurementReport, Micros, Motion, NavError, NavSolution,
+        NavState15, NavState16, Outcome, PositionModel, Rot, SensorEvent, SensorSample, StartSigmas, StartState, Vec3,
         VelocityModel, earth_rate, gravity, mechanize,
     };
 
@@ -560,7 +563,7 @@ mod tests {
 
     fn config() -> InsConfig<0> {
         InsConfig {
-            gnss_lever_arm: Vec3::new(0.3, 0.1, -0.2),
+            gnss_lever_arm: Vec3::new::<length::meter>(0.3, 0.1, -0.2),
             ..InsConfig::new(InsNoise {
                 accel: 0.05,
                 gyro: 1e-3,
@@ -591,8 +594,8 @@ mod tests {
     fn rest(interval: Micros) -> ImuIncrement {
         let to_body = start().attitude.inverse();
         ImuIncrement {
-            angle: to_body * earth_rate() * interval.as_seconds(),
-            velocity: to_body * -gravity(&start().position) * interval.as_seconds(),
+            angle: to_body * earth_rate() * interval.as_time(),
+            velocity: to_body * -gravity(&start().position) * interval.as_time(),
             interval,
         }
     }
@@ -606,8 +609,8 @@ mod tests {
     fn moving(index: u32) -> ImuIncrement {
         let index = f64::from(index);
         ImuIncrement {
-            angle: Vec3::new(0.004 - 0.001 * index, -0.006, 0.01 + 0.002 * index),
-            velocity: Vec3::new(0.05, 0.02 * index, -0.1),
+            angle: Vec3::new::<angle::radian>(0.004 - 0.001 * index, -0.006, 0.01 + 0.002 * index),
+            velocity: Vec3::new::<velocity::meter_per_second>(0.05, 0.02 * index, -0.1),
             interval: STEP,
         }
     }
@@ -616,10 +619,10 @@ mod tests {
     fn fix(offset: f64) -> GnssFix {
         let antenna = start().position + start().attitude * config().gnss_lever_arm;
         GnssFix {
-            position: antenna + Vec3::new(offset, -offset, offset),
+            position: antenna + Vec3::new::<length::meter>(offset, -offset, offset),
             position_covariance: Matrix3::from_diagonal(&Vector3::new(2.25, 2.25, 9.0)),
             velocity: FixVelocity::Full {
-                velocity: Vec3::new(0.05 * offset, 0.0, -0.05 * offset),
+                velocity: Vec3::new::<velocity::meter_per_second>(0.05 * offset, 0.0, -0.05 * offset),
                 covariance: Matrix3::from_diagonal(&Vector3::new(0.01, 0.01, 0.04)),
             },
         }
@@ -676,7 +679,7 @@ mod tests {
     }
 
     /// Fuses `fix` with a filter that is run by hand; returns the NIS of its two parts.
-    fn fuse_by_hand(filter: &mut Ekf<State>, fix: &GnssFix, rate: Vec3<Body>) -> [f64; 2] {
+    fn fuse_by_hand(filter: &mut Ekf<State>, fix: &GnssFix, rate: Vec3<Body, AngularRate>) -> [f64; 2] {
         let lever_arm = config().gnss_lever_arm;
         let model = PositionModel::new(fix, lever_arm).unwrap();
         let position = filter.update(&model, &EcefPoint::new(fix.position)).unwrap();
@@ -684,7 +687,7 @@ mod tests {
             panic!("the fix needs a full velocity");
         };
         let model = VelocityModel::new(&fix.position, &covariance, lever_arm, rate).unwrap();
-        let velocity = filter.update(&model, velocity.raw()).unwrap();
+        let velocity = filter.update(&model, velocity.si()).unwrap();
         [position.nis(), velocity.nis()]
     }
 
@@ -719,10 +722,10 @@ mod tests {
         let covariance = || Dense::new(start().covariance([])).unwrap();
         let ekf = solution_after_a_minute(Ekf::new(start().mean(), covariance()).unwrap());
         let ukf = solution_after_a_minute(Ukf::new(start().mean(), covariance()).unwrap());
-        let difference = (ekf.position - ukf.position).norm();
+        let difference = (ekf.position - ukf.position).norm().get::<length::meter>();
         assert!(difference < 0.01, "positions differ by {difference:e} m");
         assert!(difference > 0.0, "the two filters are the same");
-        let error = (ekf.position - start().position).norm();
+        let error = (ekf.position - start().position).norm().get::<length::meter>();
         assert!(error < 1.0, "{error} m from the truth");
     }
 
@@ -737,7 +740,9 @@ mod tests {
                 ins.handle(&event, &mut |report| assert!(report.nis.is_some())).unwrap();
             }
         }
-        let difference = (single.solution().position - double.solution().position).norm();
+        let difference = (single.solution().position - double.solution().position)
+            .norm()
+            .get::<length::meter>();
         assert!(difference < 1e-4, "positions differ by {difference:e} m");
     }
 
@@ -773,7 +778,7 @@ mod tests {
         by_hand.predict(&config().noise, &Motion::corrected(None, &a)).unwrap();
         let (before, after) = Motion::corrected(Some(&a), &b).split(0.4);
         by_hand.predict(&config().noise, &before).unwrap();
-        let nis = fuse_by_hand(&mut by_hand, &fix(0.5), b.angle / 0.01);
+        let nis = fuse_by_hand(&mut by_hand, &fix(0.5), b.angle / STEP.as_time());
         assert_matches(&ins, &by_hand);
         for (report, nis) in reports.iter().zip(nis) {
             assert!(report.nis.is_some_and(|reported| (reported - nis).abs() < 1e-9));
@@ -818,7 +823,7 @@ mod tests {
         let mut by_hand = ekf();
         for part in [first, second, third, fourth] {
             by_hand.predict(&config().noise, &part).unwrap();
-            fuse_by_hand(&mut by_hand, &fix(0.5), c.angle / 0.01);
+            fuse_by_hand(&mut by_hand, &fix(0.5), c.angle / STEP.as_time());
         }
         assert_matches(&ins, &by_hand);
     }
@@ -840,7 +845,7 @@ mod tests {
         by_hand
             .predict(&config().noise, &Motion::corrected(Some(&a), &b))
             .unwrap();
-        fuse_by_hand(&mut by_hand, &fix(0.5), b.angle / 0.01);
+        fuse_by_hand(&mut by_hand, &fix(0.5), b.angle / STEP.as_time());
         assert_eq!(ins.state(), *by_hand.belief().mean());
         assert_eq!(ins.covariance(), by_hand.belief().covariance().dense());
         // There is no remainder: the solution is the filter's own.
@@ -871,7 +876,7 @@ mod tests {
         let mut by_hand = ekf();
         let joined = Motion::corrected(None, &a).then(&Motion::corrected(Some(&a), &b));
         by_hand.predict(&config().noise, &joined).unwrap();
-        fuse_by_hand(&mut by_hand, &fix(0.5), b.angle / 0.02);
+        fuse_by_hand(&mut by_hand, &fix(0.5), b.angle / b.interval.as_time());
         assert_matches(&ins, &by_hand);
     }
 
@@ -897,8 +902,13 @@ mod tests {
 
             let (without, with) = (without.solution(), with.solution());
             assert_eq!(without.time, with.time);
-            assert!((without.position - with.position).norm() < 1e-6);
-            assert!((without.velocity - with.velocity).norm() < 1e-6);
+            assert!((without.position - with.position).norm().get::<length::meter>() < 1e-6);
+            assert!(
+                (without.velocity - with.velocity)
+                    .norm()
+                    .get::<velocity::meter_per_second>()
+                    < 1e-6
+            );
             assert!(without.attitude.raw().angle_to(with.attitude.raw()) < 1e-6);
         }
     }
@@ -1029,7 +1039,7 @@ mod tests {
         let lever_arm = config().gnss_lever_arm;
         let model = PositionModel::new(&fix, lever_arm).unwrap();
         by_hand.update(&model, &EcefPoint::new(fix.position)).unwrap();
-        let model = GroundVelocityModel::new(&velocity.1, lever_arm, moving(0).angle / 0.01);
+        let model = GroundVelocityModel::new(&velocity.1, lever_arm, moving(0).angle / STEP.as_time());
         by_hand.update(&model, &velocity.0).unwrap();
         assert_matches(&ins, &by_hand);
     }
@@ -1041,14 +1051,17 @@ mod tests {
         let full = |velocity, covariance| FixVelocity::Full { velocity, covariance };
         let ground = |north_east, covariance| FixVelocity::Ground { north_east, covariance };
         let velocities = [
-            full(Vec3::new(0.0, f64::NAN, 0.0), Matrix3::identity()),
+            full(
+                Vec3::new::<velocity::meter_per_second>(0.0, f64::NAN, 0.0),
+                Matrix3::identity(),
+            ),
             full(Vec3::zeros(), covariance),
             ground(Vector2::new(f64::NEG_INFINITY, 0.0), Matrix2::identity()),
             ground(Vector2::zeros(), Matrix2::repeat(f64::NAN)),
         ];
         let [a, b, c, d] = velocities.map(|velocity| GnssFix { velocity, ..fix(0.0) });
         let position = GnssFix {
-            position: Vec3::new(f64::NAN, 0.0, 0.0),
+            position: Vec3::new::<length::meter>(f64::NAN, 0.0, 0.0),
             ..fix(0.0)
         };
         let position_covariance = GnssFix {
@@ -1065,11 +1078,11 @@ mod tests {
         let mut untouched = ins.clone();
         let before = snapshot(&ins);
         let bad_angle = ImuIncrement {
-            angle: Vec3::new(0.0, f64::NAN, 0.0),
+            angle: Vec3::new::<angle::radian>(0.0, f64::NAN, 0.0),
             ..rest(STEP)
         };
         let bad_velocity = ImuIncrement {
-            velocity: Vec3::new(0.0, 0.0, f64::INFINITY),
+            velocity: Vec3::new::<velocity::meter_per_second>(0.0, 0.0, f64::INFINITY),
             ..rest(STEP)
         };
         for increment in [bad_angle, bad_velocity] {
@@ -1361,7 +1374,7 @@ mod tests {
     #[test]
     fn the_solution_runs_at_the_imu_rate() {
         let start = StartState {
-            velocity: Vec3::new(12.0, -16.0, 0.0),
+            velocity: Vec3::new::<velocity::meter_per_second>(12.0, -16.0, 0.0),
             ..start()
         };
         let filter = Ekf::new(start.mean(), Dense::new(start.covariance([])).unwrap()).unwrap();
@@ -1383,7 +1396,9 @@ mod tests {
             previous = Some(sample);
             // The vehicle moves 0.2 m per sample. Joining samples before they are mechanized costs a
             // few millimetres here.
-            let error = (ins.solution().position - expected.position).norm();
+            let error = (ins.solution().position - expected.position)
+                .norm()
+                .get::<length::meter>();
             assert!(error < 0.01, "sample {index}: {error:e} m");
         }
     }
@@ -1406,7 +1421,7 @@ mod tests {
     #[test]
     fn a_solution_without_a_latitude_has_no_covariances() {
         let centre = State {
-            position: Vec3::new(1.0, 2.0, 3.0),
+            position: Vec3::new::<length::meter>(1.0, 2.0, 3.0),
             ..start().mean()
         };
         let filter = Ekf::new(centre, Dense::new(Matrix15::identity()).unwrap()).unwrap();
@@ -1463,7 +1478,7 @@ mod tests {
                 ..config()
             },
             InsConfig {
-                gnss_lever_arm: Vec3::new(0.0, f64::INFINITY, 0.0),
+                gnss_lever_arm: Vec3::new::<length::meter>(0.0, f64::INFINITY, 0.0),
                 ..config()
             },
         ];
@@ -1525,7 +1540,7 @@ mod tests {
     /// A good fix, but for a position `offset` metres off.
     fn fix_displaced_by(offset: f64) -> GnssFix {
         GnssFix {
-            position: fix(0.0).position + Vec3::new(offset, 0.0, 0.0),
+            position: fix(0.0).position + Vec3::new::<length::meter>(offset, 0.0, 0.0),
             ..fix(0.0)
         }
     }
@@ -1551,7 +1566,7 @@ mod tests {
         // The variance of the innovation is at least the fix's own and at most twice that.
         let nis = reports[0].nis.unwrap();
         assert!((0.5..1.0).contains(&(nis / (500.0 * 500.0 / 2.25))), "NIS {nis}");
-        let moved = (ins.solution().position - before).norm();
+        let moved = (ins.solution().position - before).norm().get::<length::meter>();
         assert!(moved < 1.0, "moved by {moved} m");
         // The next good fix is fused again.
         let next = now.saturating_add(STEP.0);
@@ -1591,7 +1606,9 @@ mod tests {
         // The variance of the innovation is at least the fix's own and at most twice that.
         let nis = reports[1].nis.unwrap();
         assert!((0.5..1.0).contains(&(nis / (50.0 * 50.0 / 0.01))), "NIS {nis}");
-        let changed = (ins.solution().velocity - before).norm();
+        let changed = (ins.solution().velocity - before)
+            .norm()
+            .get::<velocity::meter_per_second>();
         assert!(changed < 0.1, "changed by {changed} m/s");
         // The next good one is fused again.
         let next = now.saturating_add(STEP.0);
@@ -1645,7 +1662,7 @@ mod tests {
         assert_eq!(outcomes.len(), 30);
         assert_eq!(outcomes[0], Outcome::Rejected);
         let antenna = ins.solution().position + ins.solution().attitude * config().gnss_lever_arm;
-        let error = (antenna - jumped.position).norm();
+        let error = (antenna - jumped.position).norm().get::<length::meter>();
         assert!(error < 10.0, "{error} m away after 30 fixes: {outcomes:?}");
         outcomes
     }
@@ -1685,8 +1702,10 @@ mod tests {
             let reports = handle_all(ins, &[event(end, SensorSample::Gnss(*fix))]);
             outcomes.extend(reports.iter().filter(|r| r.kind == kind).map(|r| r.outcome));
             errors.push(match kind {
-                MeasurementKind::GnssPosition => (ins.solution().position - start().position).norm(),
-                MeasurementKind::GnssVelocity => ins.solution().velocity.norm(),
+                MeasurementKind::GnssPosition => (ins.solution().position - start().position)
+                    .norm()
+                    .get::<length::meter>(),
+                MeasurementKind::GnssVelocity => ins.solution().velocity.norm().get::<velocity::meter_per_second>(),
             });
         }
         (outcomes, errors)
@@ -1714,7 +1733,7 @@ mod tests {
         };
         let full = |speed| GnssFix {
             velocity: FixVelocity::Full {
-                velocity: Vec3::new(speed, 0.0, 0.0),
+                velocity: Vec3::new::<velocity::meter_per_second>(speed, 0.0, 0.0),
                 covariance: Matrix3::from_diagonal_element(0.01),
             },
             ..fix(0.0)
@@ -1833,7 +1852,7 @@ mod tests {
             let second = step / 100;
             let fix = GnssFix {
                 velocity: FixVelocity::Full {
-                    velocity: Vec3::new(bad(bad_velocity(second), 50.0), 0.0, 0.0),
+                    velocity: Vec3::new::<velocity::meter_per_second>(bad(bad_velocity(second), 50.0), 0.0, 0.0),
                     covariance: Matrix3::from_diagonal_element(0.01),
                 },
                 ..fix_displaced_by(bad(bad_position(second), 5_000.0))
@@ -1906,7 +1925,7 @@ mod tests {
 
             let motion = Motion::corrected(previous.as_ref(), &sample);
             by_hand.predict(&config().noise, &motion).unwrap();
-            let nis = fuse_by_hand(&mut by_hand, &fix, sample.angle / 0.01);
+            let nis = fuse_by_hand(&mut by_hand, &fix, sample.angle / STEP.as_time());
             previous = Some(sample);
             assert_eq!(summary(&reports), both(end, Outcome::Accepted));
             assert_eq!([reports[0].nis, reports[1].nis], nis.map(Some));
@@ -2060,7 +2079,12 @@ mod tests {
         let mut without = ins_with(config());
         handle_all(&mut without, &[imu(10_000), imu(20_000)]);
         assert_eq!(ins.solution().time, Micros(20_000));
-        assert!((ins.solution().position - without.solution().position).norm() < 1e-6);
+        assert!(
+            (ins.solution().position - without.solution().position)
+                .norm()
+                .get::<length::meter>()
+                < 1e-6
+        );
         // The fixes are not tried again, and the next ones are fused.
         let reports = handle_all(&mut ins, &[imu(30_000), gnss(30_000)]);
         assert_eq!(summary(&reports), both(30_000, Outcome::Accepted));

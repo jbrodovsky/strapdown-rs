@@ -211,7 +211,7 @@ impl Estimator for Jumper {
     fn handle(&mut self, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
         match event.sample {
             SensorSample::Imu(increment) => {
-                let moved = self.solution.velocity * increment.interval.as_seconds();
+                let moved = self.solution.velocity * increment.interval.as_time();
                 self.solution.position = self.solution.position + moved;
                 self.solution.time = event.measured_at;
             }

@@ -7,8 +7,11 @@
 use core::f64::consts::TAU;
 
 use strapdown::nalgebra::{SVector, UnitQuaternion, Vector3};
+use strapdown::uom::si::f64::Time;
+use strapdown::uom::si::{acceleration, angular_velocity, length, time, velocity};
 use strapdown::{
-    Body, Ecef, Geodetic, ImuIncrement, Ltp, Micros, NavState, NavState15, Rot, TangentPlane, Vec3, earth_rate, gravity,
+    AngularRate, Body, Ecef, Geodetic, ImuIncrement, LinearAcceleration, LinearVelocity, Ltp, Micros, NavState,
+    NavState15, Position, Rot, TangentPlane, Vec3, earth_rate, gravity,
 };
 
 /// The longest piece of an interval that one quadrature covers.
@@ -26,12 +29,12 @@ const QUADRATURE: [(f64, f64); 5] = [
 /// Where a trajectory is on its tangent plane at one instant, and how it is changing.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LocalMotion {
-    /// Position on the plane, in metres.
-    pub position: Vec3<Ltp>,
-    /// The rate of change of the position, in m/s.
-    pub velocity: Vec3<Ltp>,
-    /// The rate of change of the velocity, in m/s^2.
-    pub acceleration: Vec3<Ltp>,
+    /// Position on the plane.
+    pub position: Vec3<Ltp, Position>,
+    /// The rate of change of the position.
+    pub velocity: Vec3<Ltp, LinearVelocity>,
+    /// The rate of change of the velocity.
+    pub acceleration: Vec3<Ltp, LinearAcceleration>,
     /// Roll, pitch and yaw of the body relative to the plane, in radians. The rotation from the
     /// body axes to the plane's axes is yaw about z, then pitch about y, then roll about x.
     pub euler: Vector3<f64>,
@@ -122,9 +125,9 @@ impl Trajectory for Weave {
         let (sin_roll, cos_roll) = libm::sincos(roll_angular_frequency * seconds);
         let roll = self.roll_rate / roll_angular_frequency * sin_roll;
         LocalMotion {
-            position: Vec3::new(self.speed * seconds, amplitude * sin_swing, 0.0),
-            velocity: Vec3::new(self.speed, east_velocity, 0.0),
-            acceleration: Vec3::new(0.0, east_acceleration, 0.0),
+            position: Vec3::new::<length::meter>(self.speed * seconds, amplitude * sin_swing, 0.0),
+            velocity: Vec3::new::<velocity::meter_per_second>(self.speed, east_velocity, 0.0),
+            acceleration: Vec3::new::<acceleration::meter_per_second_squared>(0.0, east_acceleration, 0.0),
             euler: Vector3::new(roll, 0.0, yaw),
             euler_rate: Vector3::new(self.roll_rate * cos_roll, 0.0, yaw_rate),
         }
@@ -144,10 +147,10 @@ pub struct PrescribedMotion<M: Trajectory> {
 /// The ideal IMU signals at one instant, in body axes.
 #[derive(Debug, Clone, Copy)]
 struct Signals {
-    /// Angular rate relative to inertial space, in rad/s.
-    rate: Vec3<Body>,
-    /// Specific force, in m/s^2.
-    force: Vec3<Body>,
+    /// Angular rate relative to inertial space.
+    rate: Vec3<Body, AngularRate>,
+    /// Specific force.
+    force: Vec3<Body, LinearAcceleration>,
 }
 
 impl<M: Trajectory> PrescribedMotion<M> {
@@ -180,7 +183,7 @@ impl<M: Trajectory> PrescribedMotion<M> {
             for (node, weight) in QUADRATURE {
                 // Offsets are from the start of the interval, so late intervals lose nothing.
                 let signals = self.signals(start + (middle + node * piece / 2.0));
-                let share = weight * piece / 2.0;
+                let share = Time::new::<time::second>(weight * piece / 2.0);
                 angle = angle + signals.rate * share;
                 velocity = velocity + signals.force * share;
             }
@@ -192,8 +195,8 @@ impl<M: Trajectory> PrescribedMotion<M> {
         }
     }
 
-    /// The true angular rate of the body relative to inertial space at `time`, in rad/s.
-    pub fn angular_rate(&self, time: Micros) -> Vec3<Body> {
+    /// The true angular rate of the body relative to inertial space at `time`.
+    pub fn angular_rate(&self, time: Micros) -> Vec3<Body, AngularRate> {
         self.signals(time.as_seconds()).rate
     }
 
@@ -216,7 +219,7 @@ impl<M: Trajectory> PrescribedMotion<M> {
         let local = self.motion.at(seconds);
         let state = self.state_from(&local);
         let to_body = state.attitude.inverse();
-        let acceleration: Vec3<Ecef> = self.plane.axes() * local.acceleration;
+        let acceleration: Vec3<Ecef, LinearAcceleration> = self.plane.axes() * local.acceleration;
         // Seen from the turning Earth, the specific force also supplies the Coriolis term.
         let force = acceleration - gravity(&state.position) + earth_rate().cross(state.velocity) * 2.0;
         Signals {
@@ -233,10 +236,10 @@ fn quaternion(euler: Vector3<f64>) -> UnitQuaternion<f64> {
 
 /// The angular rate, in body axes, of a body whose roll, pitch and yaw are `euler` and are
 /// changing at `euler_rate`.
-fn body_rate(euler: Vector3<f64>, euler_rate: Vector3<f64>) -> Vec3<Body> {
+fn body_rate(euler: Vector3<f64>, euler_rate: Vector3<f64>) -> Vec3<Body, AngularRate> {
     let (sin_roll, cos_roll) = libm::sincos(euler.x);
     let (sin_pitch, cos_pitch) = libm::sincos(euler.y);
-    Vec3::new(
+    Vec3::new::<angular_velocity::radian_per_second>(
         euler_rate.x - sin_pitch * euler_rate.z,
         cos_roll * euler_rate.y + sin_roll * cos_pitch * euler_rate.z,
         -sin_roll * euler_rate.y + cos_roll * cos_pitch * euler_rate.z,
@@ -247,6 +250,8 @@ fn body_rate(euler: Vector3<f64>, euler_rate: Vector3<f64>) -> Vec3<Body> {
 mod tests {
     use super::{PrescribedMotion, Stationary, Trajectory, Weave, body_rate, quaternion};
     use strapdown::nalgebra::Vector3;
+    use strapdown::uom::si::f64::Time;
+    use strapdown::uom::si::{acceleration, angle, angular_velocity, time, velocity};
     use strapdown::{Geodetic, Micros, Vec3, earth_rate, gravity};
 
     /// Times spread over several periods of the default weave, none at a zero of its sines.
@@ -268,13 +273,17 @@ mod tests {
     #[test]
     fn weave_derivatives_match_central_differences() {
         let weave = Weave::default();
+        let step = Time::new::<time::second>(STEP);
         for time in TIMES {
             let (before, now, after) = (weave.at(time - STEP), weave.at(time), weave.at(time + STEP));
-            let velocity = (after.position - before.position) / (2.0 * STEP);
-            assert!((velocity - now.velocity).norm() < 1e-7, "velocity at {time} s");
-            let acceleration = (after.position - now.position * 2.0 + before.position) / (STEP * STEP);
+            let error = (after.position - before.position) / (2.0 * step) - now.velocity;
             assert!(
-                (acceleration - now.acceleration).norm() < 1e-4,
+                error.norm().get::<velocity::meter_per_second>() < 1e-7,
+                "velocity at {time} s"
+            );
+            let error = (after.position - now.position * 2.0 + before.position) / step / step - now.acceleration;
+            assert!(
+                error.norm().get::<acceleration::meter_per_second_squared>() < 1e-4,
                 "acceleration at {time} s"
             );
             let euler_rate = (after.euler - before.euler) / (2.0 * STEP);
@@ -288,7 +297,8 @@ mod tests {
         assert_eq!(start.position, Vec3::zeros());
         // Peak east velocity is acceleration times period over a turn.
         let east = 6.0 * 12.0 / core::f64::consts::TAU;
-        assert!((start.velocity - Vec3::new(25.0, east, 0.0)).norm() < 1e-12);
+        let velocity = start.velocity.get::<velocity::meter_per_second>();
+        assert!((velocity - Vector3::new(25.0, east, 0.0)).norm() < 1e-12);
         assert!((start.euler.z - libm::atan2(east, 25.0)).abs() < 1e-15);
         assert_eq!(start.euler.xy(), Vector3::zeros().xy());
     }
@@ -300,7 +310,7 @@ mod tests {
         let before = quaternion(euler - euler_rate * STEP);
         let after = quaternion(euler + euler_rate * STEP);
         let turned = (before.inverse() * after).scaled_axis() / (2.0 * STEP);
-        assert!((body_rate(euler, euler_rate).raw() - turned).norm() < 1e-7);
+        assert!((body_rate(euler, euler_rate).si() - turned).norm() < 1e-7);
     }
 
     #[test]
@@ -310,12 +320,16 @@ mod tests {
         let to_body = truth.attitude.inverse();
         let rate = to_body * earth_rate();
         let force = -(to_body * gravity(&truth.position));
-        assert!((motion.angular_rate(Micros(7)) - rate).norm() < 1e-18);
+        let error = motion.angular_rate(Micros(7)) - rate;
+        assert!(error.norm().get::<angular_velocity::radian_per_second>() < 1e-18);
         // 25 ms is three pieces.
         let sample = motion.increment(Micros(1_000_000), Micros(1_025_000));
         assert_eq!(sample.interval, Micros(25_000));
-        assert!((sample.angle - rate * 0.025).norm() < 1e-18);
-        assert!((sample.velocity - force * 0.025).norm() < 1e-14);
+        let duration = sample.interval.as_time();
+        let error = sample.angle - rate * duration;
+        assert!(error.norm().get::<angle::radian>() < 1e-18);
+        let error = sample.velocity - force * duration;
+        assert!(error.norm().get::<velocity::meter_per_second>() < 1e-14);
     }
 
     #[test]
@@ -330,8 +344,8 @@ mod tests {
             angle = angle + part.angle;
             velocity = velocity + part.velocity;
         }
-        assert!((whole.angle - angle).norm() < 1e-12);
-        assert!((whole.velocity - velocity).norm() < 1e-11);
+        assert!((whole.angle - angle).norm().get::<angle::radian>() < 1e-12);
+        assert!((whole.velocity - velocity).norm().get::<velocity::meter_per_second>() < 1e-11);
     }
 
     #[test]

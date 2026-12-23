@@ -6,8 +6,12 @@
 use estimate::manifold::so3::{Left, So3};
 use estimate::manifold::{Manifold, Tangent};
 use nalgebra::{Const, RealField, SVector, UnitQuaternion, Vector3};
+use uom::si::f64::Time;
 
-use crate::{Body, Ecef, Motion, Rot, Vec3, earth_rate, gravity};
+use crate::{
+    AngularRate, Body, Ecef, LinearAcceleration, LinearVelocity, Motion, Position, Rot, RotationVector, Vec3,
+    earth_rate, gravity,
+};
 
 /// The state of the navigation system.
 ///
@@ -23,30 +27,54 @@ use crate::{Body, Ecef, Motion, Rot, Vec3, earth_rate, gravity};
 /// attitude, accelerometer bias, gyroscope bias, extra states. All but the attitude add. The
 /// attitude error `psi` is a rotation vector about the Earth-fixed axes: `q+ = Exp(psi) q`.
 ///
-/// ```compile_fail,E0080
-/// use strapdown::nalgebra::{SVector, Vector3};
-/// use strapdown::{Motion, NavState, Rot, Vec3, mechanize};
+/// With one extra state there are 16 dimensions:
 ///
-/// // One extra state needs 16 dimensions, not 15.
-/// let state: NavState<f64, 1, 15> = NavState {
-///     position: Vec3::new(6_378_137.0, 0.0, 0.0),
+/// ```
+/// use strapdown::estimate::manifold::Manifold;
+/// use strapdown::nalgebra::{SVector, Vector3};
+/// use strapdown::uom::si::length;
+/// use strapdown::{Micros, Motion, NavState, Rot, Vec3, mechanize};
+///
+/// let state: NavState<f64, 1, 16> = NavState {
+///     position: Vec3::new::<length::meter>(6_378_137.0, 0.0, 0.0),
 ///     velocity: Vec3::zeros(),
 ///     attitude: Rot::identity(),
 ///     accel_bias: Vector3::zeros(),
 ///     gyro_bias: Vector3::zeros(),
 ///     extra: SVector::zeros(),
 /// };
-/// let motion = Motion { rotation: Vec3::zeros(), velocity: Vec3::zeros(), seconds: 0.01 };
+/// let motion = Motion { rotation: Vec3::zeros(), velocity: Vec3::zeros(), duration: Micros(10_000).as_time() };
+/// mechanize(&state, &motion);
+/// state.boxplus(&SVector::zeros());
+/// ```
+///
+/// With 15, neither of the two compiles:
+///
+/// ```compile_fail,E0080
+/// use strapdown::nalgebra::{SVector, Vector3};
+/// use strapdown::uom::si::length;
+/// use strapdown::{Micros, Motion, NavState, Rot, Vec3, mechanize};
+///
+/// let state: NavState<f64, 1, 15> = NavState {
+///     position: Vec3::new::<length::meter>(6_378_137.0, 0.0, 0.0),
+///     velocity: Vec3::zeros(),
+///     attitude: Rot::identity(),
+///     accel_bias: Vector3::zeros(),
+///     gyro_bias: Vector3::zeros(),
+///     extra: SVector::zeros(),
+/// };
+/// let motion = Motion { rotation: Vec3::zeros(), velocity: Vec3::zeros(), duration: Micros(10_000).as_time() };
 /// mechanize(&state, &motion);
 /// ```
 ///
 /// ```compile_fail,E0080
 /// use strapdown::estimate::manifold::Manifold;
 /// use strapdown::nalgebra::{SVector, Vector3};
+/// use strapdown::uom::si::length;
 /// use strapdown::{NavState, Rot, Vec3};
 ///
 /// let state: NavState<f64, 1, 15> = NavState {
-///     position: Vec3::new(6_378_137.0, 0.0, 0.0),
+///     position: Vec3::new::<length::meter>(6_378_137.0, 0.0, 0.0),
 ///     velocity: Vec3::zeros(),
 ///     attitude: Rot::identity(),
 ///     accel_bias: Vector3::zeros(),
@@ -57,10 +85,10 @@ use crate::{Body, Ecef, Motion, Rot, Vec3, earth_rate, gravity};
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NavState<T: RealField + Copy, const E: usize, const N: usize> {
-    /// Position, in metres.
-    pub position: Vec3<Ecef>,
-    /// Velocity relative to the Earth, in m/s.
-    pub velocity: Vec3<Ecef>,
+    /// Position.
+    pub position: Vec3<Ecef, Position>,
+    /// Velocity relative to the Earth.
+    pub velocity: Vec3<Ecef, LinearVelocity>,
     /// The rotation from the body axes to the Earth-fixed axes.
     pub attitude: Rot<Body, Ecef>,
     /// Accelerometer bias in body axes, in m/s^2: what the sensor reads above the truth.
@@ -107,8 +135,8 @@ impl<T: RealField + Copy, const E: usize, const N: usize> Manifold for NavState<
         let turn: Vector3<f64> = part(6).map(wide);
         let attitude = So3::<f64, Left>::from_unit_quaternion(*self.attitude.raw()).boxplus(&turn);
         Self {
-            position: self.position + Vec3::from_raw(part(0).map(wide)),
-            velocity: self.velocity + Vec3::from_raw(part(3).map(wide)),
+            position: self.position + Vec3::from_si(part(0).map(wide)),
+            velocity: self.velocity + Vec3::from_si(part(3).map(wide)),
             attitude: Rot::from_raw(*attitude.unit_quaternion()),
             accel_bias: self.accel_bias + part(9),
             gyro_bias: self.gyro_bias + part(12),
@@ -120,8 +148,8 @@ impl<T: RealField + Copy, const E: usize, const N: usize> Manifold for NavState<
         let () = Self::DIMENSIONS_AGREE;
         // The large coordinates are subtracted in `f64`, and only the differences narrowed.
         let attitude = |state: &Self| So3::<f64, Left>::from_unit_quaternion(*state.attitude.raw());
-        let position = (self.position - base.position).raw().map(narrow);
-        let velocity = (self.velocity - base.velocity).raw().map(narrow);
+        let position = (self.position - base.position).si().map(narrow);
+        let velocity = (self.velocity - base.velocity).si().map(narrow);
         let turn = attitude(self).boxminus(&attitude(base)).map(narrow);
         let mut error = SVector::<T, N>::zeros();
         error.fixed_rows_mut::<3>(0).copy_from(&position);
@@ -159,17 +187,17 @@ pub fn mechanize<T: RealField + Copy, const E: usize, const N: usize>(
     motion: &Motion,
 ) -> NavState<T, E, N> {
     let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
-    let seconds = motion.seconds;
+    let duration = motion.duration;
     let (rotation, velocity_change) = remove_biases(state, motion);
     // The specific force is turned into the Earth-fixed axes at the middle of the interval, to
     // first order in the Earth's rotation.
     let turned = state.attitude * velocity_change;
-    let specific_force_change = turned - earth_rate().cross(turned) * (seconds / 2.0);
-    let velocity = advance_velocity(state, specific_force_change, seconds);
+    let specific_force_change = turned - earth_rate().cross(turned) * (duration / 2.0);
+    let velocity = advance_velocity(state, specific_force_change, duration);
     NavState {
-        position: state.position + (state.velocity + velocity) * (seconds / 2.0),
+        position: state.position + (state.velocity + velocity) * (duration / 2.0),
         velocity,
-        attitude: advance_attitude(state.attitude, rotation, seconds),
+        attitude: advance_attitude(state.attitude, rotation, duration),
         ..*state
     }
 }
@@ -178,9 +206,11 @@ pub fn mechanize<T: RealField + Copy, const E: usize, const N: usize>(
 fn remove_biases<T: RealField + Copy, const E: usize, const N: usize>(
     state: &NavState<T, E, N>,
     motion: &Motion,
-) -> (Vec3<Body>, Vec3<Body>) {
-    let bias_turn = Vec3::<Body>::from_raw(state.gyro_bias.map(wide)) * motion.seconds;
-    let bias_change = Vec3::<Body>::from_raw(state.accel_bias.map(wide)) * motion.seconds;
+) -> (Vec3<Body, RotationVector>, Vec3<Body, LinearVelocity>) {
+    let gyro_bias = Vec3::<Body, AngularRate>::from_si(state.gyro_bias.map(wide));
+    let accel_bias = Vec3::<Body, LinearAcceleration>::from_si(state.accel_bias.map(wide));
+    let bias_turn = gyro_bias * motion.duration;
+    let bias_change = accel_bias * motion.duration;
     let rotation = motion.rotation - bias_turn;
     // The last term takes the gyroscope bias out of the rotation correction already applied.
     let velocity = motion.velocity - bias_change - bias_turn.cross(motion.velocity) * 0.5;
@@ -191,21 +221,25 @@ fn remove_biases<T: RealField + Copy, const E: usize, const N: usize>(
 /// Coriolis acceleration at its middle velocity.
 fn advance_velocity<T: RealField + Copy, const E: usize, const N: usize>(
     state: &NavState<T, E, N>,
-    specific_force_change: Vec3<Ecef>,
-    seconds: f64,
-) -> Vec3<Ecef> {
+    specific_force_change: Vec3<Ecef, LinearVelocity>,
+    duration: Time,
+) -> Vec3<Ecef, LinearVelocity> {
     let start = state.velocity;
-    let gravity = gravity(&(state.position + start * (seconds / 2.0)));
+    let gravity = gravity(&(state.position + start * (duration / 2.0)));
     let acceleration_at = |velocity| gravity - earth_rate().cross(velocity) * 2.0;
-    let middle = start + (specific_force_change + acceleration_at(start) * seconds) * 0.5;
-    start + specific_force_change + acceleration_at(middle) * seconds
+    let middle = start + (specific_force_change + acceleration_at(start) * duration) * 0.5;
+    start + specific_force_change + acceleration_at(middle) * duration
 }
 
 /// The attitude after the body has turned by `rotation` relative to inertial space while the
-/// Earth turned for `seconds`.
-fn advance_attitude(attitude: Rot<Body, Ecef>, rotation: Vec3<Body>, seconds: f64) -> Rot<Body, Ecef> {
-    let earth = UnitQuaternion::from_scaled_axis(earth_rate().raw() * -seconds);
-    let body = UnitQuaternion::from_scaled_axis(*rotation.raw());
+/// Earth turned for `duration`.
+fn advance_attitude(
+    attitude: Rot<Body, Ecef>,
+    rotation: Vec3<Body, RotationVector>,
+    duration: Time,
+) -> Rot<Body, Ecef> {
+    let earth = UnitQuaternion::from_scaled_axis(*(earth_rate() * -duration).si());
+    let body = UnitQuaternion::from_scaled_axis(*rotation.si());
     let turned = earth * attitude.raw() * body;
     Rot::from_raw(UnitQuaternion::new_normalize(turned.into_inner()))
 }
@@ -214,27 +248,30 @@ fn advance_attitude(attitude: Rot<Body, Ecef>, rotation: Vec3<Body>, seconds: f6
 mod tests {
     use super::{NavState, NavState15, NavState16, mechanize, narrow, wide};
     use crate::{
-        Body, Ecef, EcefPoint, Geodetic, ImuIncrement, Micros, Motion, PositionModel, Rot, Vec3, earth_rate, gravity,
+        Body, Ecef, EcefPoint, FixVelocity, Geodetic, GnssFix, ImuIncrement, LinearVelocity, Micros, Motion,
+        PositionModel, Rot, RotationVector, Vec3, earth_rate, gravity,
     };
     use estimate::covariance::{Covariance, Dense};
     use estimate::filter::{Filter, Update};
     use estimate::gaussian::Ekf;
     use estimate::manifold::{Manifold, axioms};
     use nalgebra::{Matrix3, RealField, SMatrix, SVector, UnitQuaternion, Vector1, Vector3};
+    use uom::si::f64::Time;
+    use uom::si::{angle, length, time, velocity};
 
     /// Checks both manifold axioms between two states that differ in every part.
     fn check_axioms<const E: usize, const N: usize>() {
         let base: NavState<f64, E, N> = NavState {
             position: Geodetic::from_degrees(45.0, -75.0, 100.0).to_ecef(),
-            velocity: Vec3::new(200.0, -100.0, 50.0),
+            velocity: Vec3::new::<velocity::meter_per_second>(200.0, -100.0, 50.0),
             attitude: Rot::from_raw(UnitQuaternion::from_euler_angles(0.3, -0.2, 1.1)),
             accel_bias: Vector3::new(0.1, -0.2, 0.3),
             gyro_bias: Vector3::new(0.01, 0.02, -0.03),
             extra: SVector::repeat(2.0),
         };
         let target = NavState {
-            position: base.position + Vec3::new(-300.0, 20.0, 5.0),
-            velocity: Vec3::new(-3.0, 4.0, 5.0),
+            position: base.position + Vec3::new::<length::meter>(-300.0, 20.0, 5.0),
+            velocity: Vec3::new::<velocity::meter_per_second>(-3.0, 4.0, 5.0),
             attitude: Rot::from_raw(UnitQuaternion::from_euler_angles(-1.0, 0.7, -2.0)),
             accel_bias: Vector3::zeros(),
             gyro_bias: Vector3::zeros(),
@@ -260,7 +297,7 @@ mod tests {
         assert!(turned.attitude.raw().angle_to(&(turn * state.attitude.raw())) < 1e-12);
     }
 
-    fn state_at(velocity: Vec3<crate::Ecef>) -> NavState15<f64> {
+    fn state_at(velocity: Vec3<crate::Ecef, LinearVelocity>) -> NavState15<f64> {
         NavState {
             position: Geodetic::from_degrees(45.0, -75.0, 100.0).to_ecef(),
             velocity,
@@ -284,8 +321,8 @@ mod tests {
     /// The covariance diagonal and the size of the attitude correction after an `Ekf` with the
     /// scalar type `T` takes one position fix, whose antenna the attitude error moves.
     fn update_with_reset<T: RealField + Copy>() -> (SVector<f64, 15>, f64) {
-        let start = state_at(Vec3::new(20.0, -10.0, 5.0));
-        let lever_arm = Vec3::new(2.0, 0.5, -1.0);
+        let start = state_at(Vec3::new::<velocity::meter_per_second>(20.0, -10.0, 5.0));
+        let lever_arm = Vec3::new::<length::meter>(2.0, 0.5, -1.0);
         let turned = start.attitude.raw() * UnitQuaternion::from_euler_angles(0.2, -0.3, 0.4);
         let measured = start.position + Rot::<Body, Ecef>::from_raw(turned) * lever_arm;
         let deviations = [1.0, 1.0, 0.3, 0.1, 0.01];
@@ -294,10 +331,12 @@ mod tests {
         let mut filter = Ekf::new(start.cast::<T>(), covariance)
             .unwrap()
             .with_covariance_reset(true);
-        let model = PositionModel {
-            lever_arm,
-            noise: Matrix3::identity() * narrow::<T>(0.01),
+        let fix = GnssFix {
+            position: measured,
+            position_covariance: Matrix3::from_diagonal_element(0.01),
+            velocity: FixVelocity::None,
         };
+        let model = PositionModel::new(&fix, lever_arm).unwrap();
         filter.update(&model, &EcefPoint::new(measured)).unwrap();
         let belief = filter.belief();
         let correction = belief.mean().attitude.raw().angle_to(start.attitude.raw());
@@ -319,7 +358,7 @@ mod tests {
     /// Earth-relative velocity, so that its end position is known exactly.
     fn cruise_for_a_minute(start: NavState15<f64>) -> NavState15<f64> {
         let interval = Micros(10_000);
-        let dt = interval.as_seconds();
+        let dt = interval.as_time();
         let to_body = start.attitude.inverse();
         let mut state = start;
         let mut previous = None;
@@ -341,42 +380,53 @@ mod tests {
     fn standing_still_stays_still() {
         let start = state_at(Vec3::zeros());
         let end = cruise_for_a_minute(start);
-        assert!((end.position - start.position).norm() < 1e-4);
-        assert!(end.velocity.norm() < 1e-5);
+        assert!((end.position - start.position).norm().get::<length::meter>() < 1e-4);
+        assert!(end.velocity.norm().get::<velocity::meter_per_second>() < 1e-5);
         assert!(end.attitude.raw().angle_to(start.attitude.raw()) < 1e-10);
     }
 
     #[test]
     fn a_steady_cruise_follows_a_straight_earth_fixed_line() {
-        let start = state_at(Vec3::new(200.0, -100.0, 50.0));
+        let start = state_at(Vec3::new::<velocity::meter_per_second>(200.0, -100.0, 50.0));
         let end = cruise_for_a_minute(start);
-        assert!((end.position - (start.position + start.velocity * 60.0)).norm() < 1e-3);
-        assert!((end.velocity - start.velocity).norm() < 1e-5);
+        let expected = start.position + start.velocity * Time::new::<time::second>(60.0);
+        assert!((end.position - expected).norm().get::<length::meter>() < 1e-3);
+        assert!(
+            (end.velocity - start.velocity)
+                .norm()
+                .get::<velocity::meter_per_second>()
+                < 1e-5
+        );
         assert!(end.attitude.raw().angle_to(start.attitude.raw()) < 1e-10);
     }
 
     #[test]
     fn one_long_step_matches_many_short_ones() {
-        let start = state_at(Vec3::new(200.0, -100.0, 50.0));
+        let start = state_at(Vec3::new::<velocity::meter_per_second>(200.0, -100.0, 50.0));
         let whole = Motion {
             rotation: Vec3::zeros(),
-            velocity: Vec3::new(2.0, 1.0, -1.5),
-            seconds: 0.1,
+            velocity: Vec3::new::<velocity::meter_per_second>(2.0, 1.0, -1.5),
+            duration: Time::new::<time::second>(0.1),
         };
         let part = Motion {
             velocity: whole.velocity / 1000.0,
-            seconds: whole.seconds / 1000.0,
+            duration: whole.duration / 1000.0,
             ..whole
         };
         let long = mechanize(&start, &whole);
         let short = (0..1000).fold(start, |state, _| mechanize(&state, &part));
-        assert!((long.position - short.position).norm() < 1e-5);
-        assert!((long.velocity - short.velocity).norm() < 1e-6);
+        assert!((long.position - short.position).norm().get::<length::meter>() < 1e-5);
+        assert!(
+            (long.velocity - short.velocity)
+                .norm()
+                .get::<velocity::meter_per_second>()
+                < 1e-6
+        );
     }
 
     #[test]
     fn biases_are_removed_from_the_motion() {
-        let unbiased = state_at(Vec3::new(10.0, 0.0, 0.0));
+        let unbiased = state_at(Vec3::new::<velocity::meter_per_second>(10.0, 0.0, 0.0));
         let accel_bias = Vector3::new(0.5, -0.4, 0.3);
         let gyro_bias = Vector3::new(-0.2, 0.3, 0.1);
         let biased = NavState {
@@ -386,15 +436,15 @@ mod tests {
         };
         let dt = 0.01;
         let raw = Motion {
-            rotation: Vec3::new(0.02, -0.05, 0.01),
-            velocity: Vec3::new(0.1, 0.3, -0.98),
-            seconds: dt,
+            rotation: Vec3::new::<angle::radian>(0.02, -0.05, 0.01),
+            velocity: Vec3::new::<velocity::meter_per_second>(0.1, 0.3, -0.98),
+            duration: Time::new::<time::second>(dt),
         };
-        let turned = Vec3::<Body>::from_raw(gyro_bias * dt).cross(raw.velocity);
+        let turned = Vec3::<Body, RotationVector>::from_si(gyro_bias * dt).cross(raw.velocity);
         let clean = Motion {
-            rotation: raw.rotation - Vec3::from_raw(gyro_bias * dt),
-            velocity: raw.velocity - Vec3::from_raw(accel_bias * dt) - turned * 0.5,
-            seconds: dt,
+            rotation: raw.rotation - Vec3::from_si(gyro_bias * dt),
+            velocity: raw.velocity - Vec3::from_si(accel_bias * dt) - turned * 0.5,
+            duration: Time::new::<time::second>(dt),
         };
         let expected = NavState {
             accel_bias,
@@ -417,7 +467,7 @@ mod tests {
         let motion = Motion {
             rotation: Vec3::zeros(),
             velocity: Vec3::zeros(),
-            seconds: 0.01,
+            duration: Time::new::<time::second>(0.01),
         };
         let next = mechanize(&state, &motion);
         assert_eq!(next.accel_bias, state.accel_bias);
@@ -429,8 +479,8 @@ mod tests {
     #[test]
     fn casting_changes_only_the_precision_of_biases_and_extra_states() {
         let double: NavState16<f64> = NavState {
-            position: Vec3::new(1_000_000.1, -2.0, 3.0),
-            velocity: Vec3::new(0.1, 0.2, 0.3),
+            position: Vec3::new::<length::meter>(1_000_000.1, -2.0, 3.0),
+            velocity: Vec3::new::<velocity::meter_per_second>(0.1, 0.2, 0.3),
             attitude: Rot::from_raw(UnitQuaternion::from_euler_angles(0.1, 0.2, 0.3)),
             accel_bias: Vector3::new(0.5, -0.25, 0.1),
             gyro_bias: Vector3::new(0.125, 0.2, -1.0),

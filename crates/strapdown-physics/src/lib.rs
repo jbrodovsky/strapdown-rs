@@ -9,6 +9,7 @@
 //! # Examples
 //!
 //! ```
+//! use strapdown::uom::si::length;
 //! use strapdown::{Geodetic, Micros, Motion, mechanize};
 //! use strapdown_physics::{PrescribedMotion, Weave};
 //!
@@ -16,7 +17,8 @@
 //! let step = Micros(10_000);
 //! let sample = flight.increment(Micros(0), step);
 //! let state = mechanize(&flight.truth(Micros(0)), &Motion::corrected(None, &sample));
-//! assert!((state.position - flight.truth(step).position).norm() < 1e-3);
+//! let error = state.position - flight.truth(step).position;
+//! assert!(error.norm().get::<length::meter>() < 1e-3);
 //! ```
 
 #![no_std]

@@ -29,6 +29,7 @@ use strapdown::estimate::consistency::{self, chi_squared_bounds};
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::{Ekf, Ukf};
 use strapdown::nalgebra::{self, RealField, SMatrix, UnitQuaternion, Vector3};
+use strapdown::uom::si::length;
 use strapdown::{
     Estimator, GateConfig, Geodetic, Ins, InsConfig, InsFilter, InsNoise, MeasurementKind, MeasurementReport, Micros,
     NavState15, Outcome, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
@@ -74,13 +75,13 @@ const fn imu_errors() -> ImuErrors {
 }
 
 /// A fix a second, between IMU samples.
-const fn gnss_errors() -> GnssErrors {
+fn gnss_errors() -> GnssErrors {
     GnssErrors {
         position_ned: [1.5, 1.5, 3.0],
         velocity_ned: [0.1, 0.1, 0.2],
         interval: Micros(1_000_000),
         first_at: Micros(1_004_000),
-        lever_arm: Vec3::new(0.3, 0.1, -0.2),
+        lever_arm: Vec3::new::<length::meter>(0.3, 0.1, -0.2),
     }
 }
 
@@ -107,8 +108,8 @@ fn start(truth: &NavState15<f64>, seed: u64) -> StartState {
     rng.set_stream(3);
     let mut draw = || Vector3::from_fn(|_, _| StandardNormal.sample(&mut rng));
     let sigmas = START_SIGMAS;
-    let position = truth.position + Vec3::from_raw(draw() * sigmas.position);
-    let velocity = truth.velocity + Vec3::from_raw(draw() * sigmas.velocity);
+    let position = truth.position + Vec3::from_si(draw() * sigmas.position);
+    let velocity = truth.velocity + Vec3::from_si(draw() * sigmas.velocity);
     let about_ned = draw().component_mul(&Vector3::new(sigmas.tilt, sigmas.tilt, sigmas.heading));
     let turn = origin().ned_to_ecef().raw() * about_ned;
     StartState {

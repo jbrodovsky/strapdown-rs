@@ -30,7 +30,8 @@ use std::path::{Path, PathBuf};
 use serde::de::value::SeqAccessDeserializer;
 use serde::de::{SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use strapdown::{Body, GateConfig, InsConfig, InsNoise, Micros, NavError, Vec3};
+use strapdown::uom::si::length;
+use strapdown::{Body, GateConfig, InsConfig, InsNoise, Micros, NavError, Position, Vec3};
 
 use crate::files::io_error;
 use crate::replay::ReplayError;
@@ -322,9 +323,9 @@ impl EstimatorConfig {
     }
 
     /// From the point that the estimator navigates to the GNSS antenna.
-    pub(crate) const fn lever_arm(&self) -> Vec3<Body> {
+    pub(crate) fn lever_arm(&self) -> Vec3<Body, Position> {
         let [x, y, z] = self.gnss_lever_arm_m;
-        Vec3::new(x, y, z)
+        Vec3::new::<length::meter>(x, y, z)
     }
 
     /// The settings of the INS, for one that is made around a filter that no config names.

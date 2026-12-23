@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 use strapdown::Vec3;
 use strapdown::nalgebra::{Vector2, Vector3};
+use strapdown::uom::si::{acceleration, length, velocity};
 use strapdown_physics::{LocalMotion, Trajectory};
 
 /// A smooth change of a number, by half a wave of a cosine.
@@ -146,11 +147,10 @@ impl Trajectory for City {
         let (sin, cos) = going.course.sin_cos();
         let acceleration =
             Vector2::new(cos, sin) * going.acceleration + Vector2::new(-velocity.y, velocity.x) * going.turning;
-        let level = |vector: Vector2<f64>| Vec3::new(vector.x, vector.y, 0.0);
         LocalMotion {
-            position: level(place),
-            velocity: level(velocity),
-            acceleration: level(acceleration),
+            position: Vec3::new::<length::meter>(place.x, place.y, 0.0),
+            velocity: Vec3::new::<velocity::meter_per_second>(velocity.x, velocity.y, 0.0),
+            acceleration: Vec3::new::<acceleration::meter_per_second_squared>(acceleration.x, acceleration.y, 0.0),
             euler: Vector3::new(0.0, 0.0, going.course),
             euler_rate: Vector3::new(0.0, 0.0, going.turning),
         }
@@ -159,20 +159,27 @@ impl Trajectory for City {
 
 #[cfg(test)]
 mod tests {
+    use strapdown::uom::si::f64::Time;
+    use strapdown::uom::si::time;
+
     use super::*;
 
     #[test]
     fn the_drive_is_what_its_derivatives_say() {
         const H: f64 = 1e-4;
         let city = City::new(300);
+        let step = Time::new::<time::second>(2.0 * H);
         // In a stop, in each change of speed, in a turn each way, at a change of the table, and far on.
         for time in [5.0, 15.3, 31.2, 38.1, 43.7, 52.6, 60.0, 172.57, 239.123, 290.0] {
             let (before, now, after) = (city.at(time - H), city.at(time), city.at(time + H));
-            let velocity = (after.position - before.position) / (2.0 * H);
-            assert!((velocity - now.velocity).norm() < 1e-6, "velocity at {time} s");
-            let acceleration = (after.velocity - before.velocity) / (2.0 * H);
+            let error = (after.position - before.position) / step - now.velocity;
             assert!(
-                (acceleration - now.acceleration).norm() < 1e-6,
+                error.norm().get::<velocity::meter_per_second>() < 1e-6,
+                "velocity at {time} s"
+            );
+            let error = (after.velocity - before.velocity) / step - now.acceleration;
+            assert!(
+                error.norm().get::<acceleration::meter_per_second_squared>() < 1e-6,
                 "acceleration at {time} s"
             );
             let turning = (after.euler - before.euler) / (2.0 * H);
@@ -183,7 +190,7 @@ mod tests {
     #[test]
     fn the_drive_stops_goes_straight_and_turns_right_twice_then_left_twice() {
         let city = City::new(400);
-        let speed = |time| city.at(time).velocity.norm();
+        let speed = |time| city.at(time).velocity.norm().get::<velocity::meter_per_second>();
         let course = |time: f64| (city.at(time).euler.z - FIRST_COURSE) / FRAC_PI_2;
         for block in 0..5 {
             let begins = FIRST_STOP + BLOCK * f64::from(block);
@@ -195,8 +202,8 @@ mod tests {
             assert!((speed(begins + 26.0) - 6.0).abs() < 1e-12, "block {block}");
             // It goes where it looks.
             let motion = city.at(begins + 25.0);
-            let across =
-                motion.velocity.raw().y * motion.euler.z.cos() - motion.velocity.raw().x * motion.euler.z.sin();
+            let velocity = motion.velocity.get::<velocity::meter_per_second>();
+            let across = velocity.y * motion.euler.z.cos() - velocity.x * motion.euler.z.sin();
             assert!(across.abs() < 1e-12, "block {block}");
         }
         let courses = [0.0, 1.0, 2.0, 1.0, 0.0, 1.0];

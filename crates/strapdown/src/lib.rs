@@ -1,18 +1,22 @@
 //! Inertial navigation in the Earth-centred, Earth-fixed frame.
 //!
-//! This is strapdown v2, which is in development. So far it has time ([`Micros`]), vectors and
-//! rotations that carry their frame in the type ([`Vec3`], [`Rot`]), the WGS84 Earth model
-//! ([`Geodetic`], [`gravity`]), the local tangent plane ([`TangentPlane`]), IMU increments with
-//! their coning and sculling corrections ([`ImuIncrement`], [`Motion`]), the navigation state and
-//! its mechanization ([`NavState`], [`mechanize`]), the process models that let an `estimate`
-//! filter propagate that state ([`InsNoise`], [`Coast`]), GNSS fixes with their measurement models
-//! ([`GnssFix`], [`PositionModel`], [`VelocityModel`], [`GroundVelocityModel`]), time-stamped sensor
-//! events ([`SensorEvent`]), the starting state ([`StartState`]), an inertial navigation system that
-//! runs any Gaussian filter from `estimate` on those events ([`Ins`]) and the error type
-//! ([`NavError`]).
+//! This is strapdown v2, which is in development. So far it has time ([`Micros`]), vectors that carry
+//! their frame and what they measure in the type ([`Vec3`], [`quantity`]), rotations that carry their
+//! frames ([`Rot`]), the WGS84 Earth model ([`Geodetic`], [`gravity`]), the local tangent plane
+//! ([`TangentPlane`]), IMU increments with their coning and sculling corrections ([`ImuIncrement`],
+//! [`Motion`]), the navigation state and its mechanization ([`NavState`], [`mechanize`]), the process
+//! models that let an `estimate` filter propagate that state ([`InsNoise`], [`Coast`]), GNSS fixes with
+//! their measurement models ([`GnssFix`], [`PositionModel`], [`VelocityModel`],
+//! [`GroundVelocityModel`]), time-stamped sensor events ([`SensorEvent`]), the starting state
+//! ([`StartState`]), an inertial navigation system that runs any Gaussian filter from `estimate` on
+//! those events ([`Ins`]) and the error type ([`NavError`]).
 //!
-//! [`estimate`] and [`nalgebra`] appear in the public API, so both are re-exported: use these
-//! re-exports to get matching versions.
+//! [`estimate`], [`nalgebra`] and [`uom`] appear in the public API, so all three are re-exported: use
+//! these re-exports to get matching versions.
+//!
+//! [`uom`] has the units. Import its modules, as in `use strapdown::uom::si::{length, time};`, and write
+//! `length::meter` and `time::second`. A unit is a value too, so one that is imported by its own name
+//! gets in the way of a variable of that name.
 
 #![no_std]
 
@@ -29,11 +33,12 @@ pub mod gnss;
 pub mod imu;
 pub mod ins;
 pub mod process;
+pub mod quantity;
 pub mod start;
 pub mod state;
 pub mod time;
 
-pub use earth::{Geodetic, earth_rate, gravity, gravity_gradient};
+pub use earth::{Geodetic, earth_rate, gravity};
 pub use error::NavError;
 pub use estimate;
 pub use estimator::{Estimator, MeasurementKind, MeasurementReport, NavSolution, Outcome};
@@ -45,9 +50,13 @@ pub use imu::{ImuIncrement, Motion};
 pub use ins::{GateConfig, Ins, InsConfig};
 pub use nalgebra;
 pub use process::{Coast, InsNoise};
+pub use quantity::{
+    AngularRate, Cross, LinearAcceleration, LinearVelocity, Position, Quantity, RotationVector, Scalar, UnitOf,
+};
 pub use start::{StartSigmas, StartState};
 pub use state::{NavState, NavState15, NavState16, mechanize};
 pub use time::Micros;
+pub use uom;
 
 /// The README, so that its examples are compiled with the documentation tests.
 #[cfg(doctest)]

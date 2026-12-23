@@ -4,7 +4,7 @@ use nalgebra::{Matrix3, RealField, SMatrix, SVector, Vector3};
 
 use crate::gnss::ned_covariance_in_ecef;
 use crate::state::narrow;
-use crate::{Body, Ecef, Micros, NavState, Rot, Vec3};
+use crate::{Body, Ecef, LinearVelocity, Micros, NavState, Position, Rot, Vec3};
 
 /// The state in which a run starts, and its uncertainty.
 ///
@@ -39,10 +39,10 @@ use crate::{Body, Ecef, Micros, NavState, Rot, Vec3};
 pub struct StartState {
     /// When the run starts.
     pub time: Micros,
-    /// Position, in metres.
-    pub position: Vec3<Ecef>,
-    /// Velocity relative to the Earth, in m/s.
-    pub velocity: Vec3<Ecef>,
+    /// Position.
+    pub position: Vec3<Ecef, Position>,
+    /// Velocity relative to the Earth.
+    pub velocity: Vec3<Ecef, LinearVelocity>,
     /// The rotation from the body axes to the Earth-fixed axes.
     pub attitude: Rot<Body, Ecef>,
     /// How uncertain the state is.
@@ -122,6 +122,7 @@ impl StartState {
 mod tests {
     use estimate::manifold::Manifold;
     use nalgebra::{Matrix3, SMatrix, UnitQuaternion, Vector1, Vector3};
+    use uom::si::velocity;
 
     use super::{StartSigmas, StartState};
     use crate::{Geodetic, Micros, NavState15, NavState16, Rot, Vec3};
@@ -139,7 +140,7 @@ mod tests {
         StartState {
             time: Micros(5),
             position: place.to_ecef(),
-            velocity: Vec3::new(1.0, 2.0, 3.0),
+            velocity: Vec3::new::<velocity::meter_per_second>(1.0, 2.0, 3.0),
             attitude: Rot::from_raw(place.ned_to_ecef().raw() * UnitQuaternion::from_euler_angles(0.1, -0.2, 0.7)),
             sigmas: SIGMAS,
         }

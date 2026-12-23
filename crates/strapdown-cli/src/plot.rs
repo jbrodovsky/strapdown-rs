@@ -4,7 +4,8 @@
 
 use std::fmt::Write as _;
 
-use strapdown::{Ecef, Geodetic, Micros, TangentPlane, Vec3};
+use strapdown::uom::si::length;
+use strapdown::{Ecef, Geodetic, Micros, Position, TangentPlane, Vec3};
 
 /// The most points that a line or the fixes keep. A point takes about 15 bytes of a line and 40 of
 /// the fixes, so they take about 0.3 and 0.8 MB.
@@ -60,7 +61,7 @@ impl GroundTrack {
     }
 
     /// Begins a run at `position`. No line joins it to the one before it.
-    pub(crate) fn start_run(&mut self, position: &Vec3<Ecef>) {
+    pub(crate) fn start_run(&mut self, position: &Vec3<Ecef, Position>) {
         if self.plane.is_none() {
             // A position without a latitude has no plane, but no estimator starts there either.
             self.plane = Geodetic::from_ecef(position).ok().map(TangentPlane::new);
@@ -72,14 +73,14 @@ impl GroundTrack {
     }
 
     /// Adds a fix.
-    pub(crate) fn add_fix(&mut self, time: Micros, position: &Vec3<Ecef>) {
+    pub(crate) fn add_fix(&mut self, time: Micros, position: &Vec3<Ecef, Position>) {
         if let Some(plane) = &self.plane {
             self.fixes.push(time, plane, position);
         }
     }
 
     /// Adds where the estimator at `index` among the names was at `time`.
-    pub(crate) fn add_solution(&mut self, index: usize, time: Micros, position: &Vec3<Ecef>) {
+    pub(crate) fn add_solution(&mut self, index: usize, time: Micros, position: &Vec3<Ecef, Position>) {
         if let (Some(plane), Some((_, track))) = (&self.plane, self.tracks.get_mut(index)) {
             track.push(time, plane, position);
         }
@@ -200,9 +201,9 @@ impl Points {
 
     /// Adds `position` if it is far enough in time from the newest point. When there are too many
     /// points, every second one goes, and the least time between two doubles.
-    fn push(&mut self, time: Micros, plane: &TangentPlane, position: &Vec3<Ecef>) {
+    fn push(&mut self, time: Micros, plane: &TangentPlane, position: &Vec3<Ecef, Position>) {
         let too_soon = |newest| time.since(newest).is_none_or(|elapsed| elapsed < self.spacing);
-        let local = *plane.to_local(position).raw();
+        let local = plane.to_local(position).get::<length::meter>();
         let on_the_plane = local.x.is_finite() && local.y.is_finite();
         if self.newest.is_some_and(too_soon) || !on_the_plane {
             return;
@@ -356,7 +357,8 @@ fn escaped(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use strapdown::{Geodetic, Micros, TangentPlane, Vec3};
+    use strapdown::uom::si::length;
+    use strapdown::{Geodetic, Micros, Position, TangentPlane, Vec3};
 
     use super::{GroundTrack, LINE_SPACING, MOST_POINTS, Points, escaped, ticks};
 
@@ -367,8 +369,8 @@ mod tests {
     }
 
     /// The place `north` and `east` metres from the origin.
-    fn place(north: f64, east: f64) -> Vec3<strapdown::Ecef> {
-        TangentPlane::new(origin()).to_ecef(&Vec3::new(north, east, 0.0))
+    fn place(north: f64, east: f64) -> Vec3<strapdown::Ecef, Position> {
+        TangentPlane::new(origin()).to_ecef(&Vec3::new::<length::meter>(north, east, 0.0))
     }
 
     #[test]
@@ -443,7 +445,7 @@ mod tests {
         plot.add_solution(0, Micros(SECOND), &place(100.0, 0.0));
         plot.add_solution(0, Micros(2 * SECOND), &place(100.0, 50.0));
         // Neither is a place.
-        plot.add_solution(0, Micros(3 * SECOND), &Vec3::new(f64::NAN, 0.0, 0.0));
+        plot.add_solution(0, Micros(3 * SECOND), &Vec3::new::<length::meter>(f64::NAN, 0.0, 0.0));
         plot.add_solution(9, Micros(3 * SECOND), &place(0.0, 0.0));
         let svg = plot.svg();
         let path = svg.split("d=\"M").nth(1).unwrap().split('"').next().unwrap();

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use strapdown::nalgebra::Matrix3;
+use strapdown::uom::si::length;
 use strapdown::{Estimator, Geodetic, MeasurementReport, NavError, NavSolution, SensorEvent, StartState, Vec3};
 use strapdown_benchmarks::comparison::{Drive, Noise, STRAPDOWN, Settings, compare};
 use strapdown_benchmarks::contenders::{CONTENDERS, Contender, Navigator, Tuning};
@@ -70,7 +71,7 @@ impl Estimator for Knowing {
             return Err(NavError::Invalid { what: "this tuning" });
         }
         let truth = ROUTE.position(event.measured_at);
-        let north = Geodetic::from_ecef(&truth)?.ned_to_ecef() * Vec3::new(self.off, 0.0, 0.0);
+        let north = Geodetic::from_ecef(&truth)?.ned_to_ecef() * Vec3::new::<length::meter>(self.off, 0.0, 0.0);
         self.solution.time = event.measured_at;
         self.solution.position = truth + north;
         Ok(())

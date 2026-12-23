@@ -25,4 +25,7 @@ arithmetic-side-effects-allowed = [
     "frames::Rot",
     "strapdown::Vec3",
     "strapdown::Rot",
+    # `uom`'s quantities. Only those with floats are used here: its integer ones are switched off.
+    "uom::si::Quantity",
+    "strapdown::uom::si::Quantity",
 ]

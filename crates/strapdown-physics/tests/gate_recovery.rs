@@ -20,6 +20,7 @@
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::{UnitQuaternion, Vector2, Vector3};
+use strapdown::uom::si::length;
 use strapdown::{
     Estimator, FixVelocity, GateConfig, Geodetic, GnssFix, Ins, InsConfig, InsNoise, Micros, NavState15, Outcome, Rot,
     SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
@@ -75,13 +76,13 @@ fn imu_errors() -> ImuErrors {
     }
 }
 
-const fn gnss_errors() -> GnssErrors {
+fn gnss_errors() -> GnssErrors {
     GnssErrors {
         position_ned: [4.0, 4.0, 8.0],
         velocity_ned: [0.1, 0.1, 0.2],
         interval: Micros(1_000_000),
         first_at: Micros(1_004_000),
-        lever_arm: Vec3::new(0.0, 0.0, 0.0),
+        lever_arm: Vec3::zeros(),
     }
 }
 
@@ -116,7 +117,7 @@ fn as_reported(fix: GnssFix) -> GnssFix {
     GnssFix {
         position_covariance: fix.position_covariance * variance_share,
         velocity: FixVelocity::Ground {
-            north_east: Vector2::new(velocity.raw().x, velocity.raw().y),
+            north_east: Vector2::new(velocity.si().x, velocity.si().y),
             // The deviations along north and east are equal, so this needs no turning.
             covariance: covariance.fixed_view::<2, 2>(0, 0).into_owned() * variance_share,
         },
@@ -160,7 +161,8 @@ fn drive(gate: Option<GateConfig>) -> (Vec<f64>, usize) {
             forced = forced.saturating_add(usize::from(report.outcome == Outcome::Forced));
         });
         if matches!(event.sample, SensorSample::Gnss(_)) {
-            errors.push((ins.solution().position - sensors.truth().position).norm());
+            let error = ins.solution().position - sensors.truth().position;
+            errors.push(error.norm().get::<length::meter>());
         }
         if handled.is_err() {
             break;

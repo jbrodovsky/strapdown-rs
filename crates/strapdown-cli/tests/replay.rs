@@ -13,9 +13,10 @@ use std::rc::Rc;
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::{Ekf, Ukf};
 use strapdown::nalgebra::{Matrix2, Matrix3, Vector2, Vector3};
+use strapdown::uom::si::{length, velocity};
 use strapdown::{
     Estimator, FixVelocity, GateConfig, Geodetic, GnssFix, Ins, InsConfig, InsFilter, InsNoise, MeasurementKind,
-    MeasurementReport, Micros, NavError, NavSolution, NavState15, Ned, Outcome, SensorEvent, SensorSample,
+    MeasurementReport, Micros, NavError, NavSolution, NavState15, Ned, Outcome, Position, SensorEvent, SensorSample,
     SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
@@ -116,13 +117,13 @@ const fn ukf() -> EstimatorConfig {
 }
 
 /// A receiver with a fix a second, each 4 ms after an IMU sample.
-const fn receiver() -> GnssErrors {
+fn receiver() -> GnssErrors {
     GnssErrors {
         position_ned: [1.5, 1.5, 3.0],
         velocity_ned: [0.1, 0.1, 0.2],
         interval: Micros(SECOND),
         first_at: Micros(1_004_000),
-        lever_arm: Vec3::new(0.0, 0.0, 0.0),
+        lever_arm: Vec3::zeros(),
     }
 }
 
@@ -185,11 +186,11 @@ fn items((start, events): &(StartState, Vec<SensorEvent>)) -> Vec<LogItem> {
 
 /// A fix at `time`, `[north, east, down]` metres from `position`, whose position has a standard
 /// deviation of `sigma` along every axis.
-fn fix_near(position: &Vec3<strapdown::Ecef>, offset: [f64; 3], sigma: f64) -> GnssFix {
+fn fix_near(position: &Vec3<strapdown::Ecef, Position>, offset: [f64; 3], sigma: f64) -> GnssFix {
     let [north, east, down] = offset;
     let axes = Geodetic::from_ecef(position).unwrap().ned_to_ecef();
     GnssFix {
-        position: *position + axes * Vec3::<Ned>::new(north, east, down),
+        position: *position + axes * Vec3::<Ned, _>::new::<length::meter>(north, east, down),
         position_covariance: Matrix3::from_diagonal_element(sigma * sigma),
         velocity: FixVelocity::None,
     }
@@ -267,7 +268,7 @@ fn code_and_config_give_identical_output() {
         extra: [],
     };
     let config = InsConfig {
-        gnss_lever_arm: Vec3::new(0.5, 0.0, -1.0),
+        gnss_lever_arm: Vec3::new::<length::meter>(0.5, 0.0, -1.0),
         gate: Some(GateConfig {
             probability: 0.5,
             inflation: 1.25,
@@ -683,7 +684,7 @@ fn the_gnss_scale_multiplies_the_stated_deviations() {
 
     let axes = Geodetic::from_ecef(&start.position).unwrap().ned_to_ecef();
     let full = FixVelocity::Full {
-        velocity: axes * Vec3::<Ned>::new(0.0, 5.0, 0.0),
+        velocity: axes * Vec3::<Ned, _>::new::<velocity::meter_per_second>(0.0, 5.0, 0.0),
         covariance: Matrix3::identity(),
     };
     let ground = FixVelocity::Ground {
@@ -747,7 +748,7 @@ fn solutions_are_written_at_the_interval_and_at_the_end() {
     write_log(&log, &items(&recording));
     assert_eq!(solution_times(&folder, &log, 0.25), [10, 260, 510, 760, 1000]);
     let moved = *solutions(&folder, "ekf").last().unwrap();
-    assert!((moved.position - recording.0.position).norm() > 1.0);
+    assert!((moved.position - recording.0.position).norm().get::<length::meter>() > 1.0);
     assert_eq!(solution_times(&folder, &log, 0.0).len(), 101);
 }
 
@@ -982,9 +983,10 @@ fn withholding_holds_off_the_grid() {
 }
 
 /// A track eastwards at 20 m/s with a point a second, for 10 s from 100 s on.
-fn straight_track() -> (Track, impl Fn(f64) -> Vec3<strapdown::Ecef>) {
+fn straight_track() -> (Track, impl Fn(f64) -> Vec3<strapdown::Ecef, Position>) {
     let axes = origin().ned_to_ecef();
-    let place = move |seconds: f64| origin().to_ecef() + axes * Vec3::<Ned>::new(0.0, 20.0 * seconds, 0.0);
+    let place =
+        move |seconds: f64| origin().to_ecef() + axes * Vec3::<Ned, _>::new::<length::meter>(0.0, 20.0 * seconds, 0.0);
     let mut track = Track::default();
     for second in 0..=10_u8 {
         let time = Micros(u64::from(second).saturating_add(100).saturating_mul(SECOND));
@@ -1106,7 +1108,7 @@ fn withheld_fixes_are_compared_with_the_antenna() {
     let log = folder.join("drive.mcap");
     let receiver = GnssErrors {
         position_ned: [0.05, 0.05, 0.05],
-        lever_arm: Vec3::new(0.0, 8.0, 0.0),
+        lever_arm: Vec3::new::<length::meter>(0.0, 8.0, 0.0),
         ..receiver()
     };
     let motion = PrescribedMotion::new(origin(), Weave::default());
@@ -1200,7 +1202,8 @@ fn any_estimator_can_be_scored() {
     let withhold = Withhold::KeepEvery(Micros(2 * SECOND));
     for (lever_arm, distance) in [([0.0; 3], 5.0), ([0.0, 4.0, 0.0], 3.0)] {
         let [x, y, z] = lever_arm;
-        let score = score_estimator("parked", &log, withhold, Micros(0), Vec3::new(x, y, z), parked).unwrap();
+        let lever_arm = Vec3::new::<length::meter>(x, y, z);
+        let score = score_estimator("parked", &log, withhold, Micros(0), lever_arm, parked).unwrap();
         assert_eq!(score.errors.count, 4);
         assert!((score.errors.rms - distance).abs() < 1e-6, "{score:?}");
         assert!((score.errors.max - distance).abs() < 1e-6, "{score:?}");
@@ -1322,7 +1325,7 @@ fn the_ins_settings_of_a_config_are_checked() {
     };
     let settings = config.ins_config().unwrap();
     assert_eq!(settings.noise.accel.to_bits(), 0.2_f64.to_bits());
-    assert_eq!(settings.gnss_lever_arm, Vec3::new(1.0, 2.0, 3.0));
+    assert_eq!(settings.gnss_lever_arm, Vec3::new::<length::meter>(1.0, 2.0, 3.0));
     let negative = EstimatorConfig {
         accel_noise: -0.2,
         ..ekf()
@@ -1415,8 +1418,8 @@ fn the_plot_shows_metres_from_the_start_and_never_a_position() {
         assert!((59..=62).contains(&points), "{points}: {path}");
     }
     // Nothing of the latitude, the longitude or the Earth-fixed coordinates.
-    let place = origin().to_ecef();
-    for value in [45.0, 10.0, place.raw().x, place.raw().y, place.raw().z] {
+    let place = origin().to_ecef().get::<length::meter>();
+    for value in [45.0, 10.0, place.x, place.y, place.z] {
         let digits = format!("{value:.0}.");
         let shown = |part: &str| part.starts_with(&digits);
         assert!(value < 100.0 || !svg.split(['"', ' ', ',', '>']).any(shown), "{digits}");

@@ -11,9 +11,10 @@ mod strapdown;
 
 pub(crate) use ekf2::{STEP as EKF2_STEP, px4_settings};
 
+use ::strapdown::uom::si::velocity;
 use ::strapdown::{
-    Estimator, FixVelocity, Geodetic, GnssFix, ImuIncrement, MeasurementKind, MeasurementReport, Micros, NavError, Ned,
-    Outcome, StartState, Vec3,
+    Estimator, FixVelocity, Geodetic, GnssFix, ImuIncrement, LinearVelocity, MeasurementKind, MeasurementReport,
+    Micros, NavError, Ned, Outcome, StartState, Vec3,
 };
 
 /// The noise settings of a filter, in the same units for all of them.
@@ -110,7 +111,7 @@ fn fix_position(fix: &GnssFix, scale: f64) -> Result<FixPosition, NavError> {
 /// The velocity of a fix, as receivers give it.
 struct VelocityOfFix {
     /// Zero downwards if the receiver did not measure that.
-    velocity: Vec3<Ned>,
+    velocity: Vec3<Ned, LinearVelocity>,
     /// The standard deviation along north and along east, in m/s.
     horizontal_sigma: f64,
     /// The standard deviation along down, in m/s, if the receiver measured that.
@@ -122,7 +123,7 @@ fn fix_velocity(fix: &GnssFix, scale: f64) -> Result<Option<VelocityOfFix>, NavE
     Ok(match &fix.velocity {
         FixVelocity::None => None,
         FixVelocity::Ground { north_east, covariance } => Some(VelocityOfFix {
-            velocity: Vec3::new(north_east.x, north_east.y, 0.0),
+            velocity: Vec3::new::<velocity::meter_per_second>(north_east.x, north_east.y, 0.0),
             horizontal_sigma: scale * f64::midpoint(covariance[(0, 0)], covariance[(1, 1)]).sqrt(),
             vertical_sigma: None,
         }),

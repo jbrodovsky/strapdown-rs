@@ -11,7 +11,7 @@ use std::thread;
 
 use strapdown::nalgebra::{UnitQuaternion, Vector3};
 use strapdown::{
-    Body, Estimator, Geodetic, MeasurementReport, Micros, NavError, NavSolution, Ned, Rot, SensorEvent, SensorSample,
+    Body, Estimator, Geodetic, MeasurementReport, Micros, NavError, NavSolution, Rot, SensorEvent, SensorSample,
     SensorSource, StartState, Vec3,
 };
 use strapdown_cli::log::{LogError, LogReader};
@@ -210,7 +210,7 @@ impl Entrant {
     /// Checks the navigator's newest solution, and counts it if the filter has settled.
     fn check_solution(&self) -> Result<(), NavError> {
         let solution = self.navigator.solution();
-        if !solution.position.raw().iter().all(|component| component.is_finite()) {
+        if !solution.position.si().iter().all(|component| component.is_finite()) {
             return Err(NavError::NonFinite { what: "its position" });
         }
         if solution.time >= self.settled_at {
@@ -253,8 +253,8 @@ impl Estimator for Entrant {
 /// The smallest turn of the body axes after which the vehicle is level in `start`.
 fn to_level_axes(start: &StartState) -> Result<Rot<Body, Body>, NavError> {
     let to_ned = Geodetic::from_ecef(&start.position)?.ned_to_ecef().inverse();
-    let down = (to_ned * start.attitude).inverse() * Vec3::<Ned>::new(0.0, 0.0, 1.0);
-    let turn = UnitQuaternion::rotation_between(down.raw(), &Vector3::z())
+    let down = (to_ned * start.attitude).inverse().raw() * Vector3::z();
+    let turn = UnitQuaternion::rotation_between(&down, &Vector3::z())
         // Of an IMU that is upside down, which way to turn it over is a matter of choice.
         .unwrap_or_else(|| UnitQuaternion::from_axis_angle(&Vector3::x_axis(), PI));
     Ok(Rot::from_raw(turn))

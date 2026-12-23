@@ -18,9 +18,10 @@ use rand_chacha::ChaCha12Rng;
 use rand_core::SeedableRng;
 use rand_distr::{Distribution, StandardNormal};
 use strapdown::nalgebra::{Matrix2, Matrix3, UnitQuaternion, Vector3};
+use strapdown::uom::si::velocity;
 use strapdown::{
-    Ecef, FixVelocity, Geodetic, GnssFix, Micros, NavState15, Ned, Rot, SensorEvent, SensorSample, SensorSource,
-    StartSigmas, StartState, Vec3,
+    Ecef, FixVelocity, Geodetic, GnssFix, LinearVelocity, Micros, NavState15, Ned, Position, Rot, SensorEvent,
+    SensorSample, SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_cli::log::{LogItem, LogWriter};
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors};
@@ -119,7 +120,7 @@ const RECEIVER: GnssErrors = GnssErrors {
     interval: Micros(1_000_000),
     // A fix rarely comes just when an IMU sample does.
     first_at: Micros(1_004_000),
-    lever_arm: Vec3::new(0.0, 0.0, 0.0),
+    lever_arm: Vec3::from_si(Vector3::new(0.0, 0.0, 0.0)),
 };
 
 /// The latitude at which the drives start, in degrees. It has no meaning, but EKF2's error in the radius of the
@@ -153,20 +154,20 @@ impl Errors {
     }
 
     /// The lasting error at `time`, which must not be before the last.
-    fn lasting_at(&mut self, time: Micros) -> Vec3<Ned> {
+    fn lasting_at(&mut self, time: Micros) -> Vec3<Ned, Position> {
         let since = time.since(self.time).unwrap_or_default().as_seconds();
         let left = (-since / LASTS).exp();
         let new = draws(&mut self.rng, LASTING);
         self.lasting = self.lasting * left + new * (1.0 - left * left).sqrt();
         self.time = time;
-        Vec3::from_raw(self.lasting)
+        Vec3::from_si(self.lasting)
     }
 
     /// A start as a phone gives it: at its first fix, with the attitude of its compass and its gyroscope.
     fn start(&mut self, truth: &NavState15<f64>) -> StartState {
         let to_ecef = origin().ned_to_ecef();
         let new = draws(&mut self.rng, WHITE);
-        let position = self.lasting_at(Micros(0)) + Vec3::from_raw(new);
+        let position = self.lasting_at(Micros(0)) + Vec3::from_si(new);
         // A phone gives no vertical velocity, and an import then takes it to be zero.
         let speed = draws(&mut self.rng, [VELOCITY, VELOCITY, 0.0]);
         let tilt = draws(&mut self.rng, [TILT_ERROR, TILT_ERROR, 0.0]);
@@ -176,7 +177,7 @@ impl Errors {
         StartState {
             time: Micros(0),
             position: truth.position + to_ecef * position,
-            velocity: truth.velocity + to_ecef * Vec3::<Ned>::from_raw(speed),
+            velocity: truth.velocity + to_ecef * Vec3::<Ned, LinearVelocity>::from_si(speed),
             attitude: to_ecef * turn * to_ecef.inverse() * truth.attitude,
             sigmas: StartSigmas {
                 // One number holds for every direction, so it is that of the worst.
@@ -193,7 +194,7 @@ impl Errors {
         let variance = |axis: usize| WHITE[axis].powi(2) + LASTING[axis].powi(2);
         let velocity = match &fix.velocity {
             FixVelocity::Full { velocity, .. } => FixVelocity::Ground {
-                north_east: (to_ecef.inverse() * *velocity).raw().xy(),
+                north_east: (to_ecef.inverse() * *velocity).get::<velocity::meter_per_second>().xy(),
                 covariance: Matrix2::from_diagonal_element(VELOCITY * VELOCITY),
             },
             other => *other,
@@ -242,7 +243,7 @@ impl SimulatedDrive {
     }
 
     /// Where the phone was at `time`.
-    pub fn position(&self, time: Micros) -> Vec3<Ecef> {
+    pub fn position(&self, time: Micros) -> Vec3<Ecef, Position> {
         self.motion.truth(time).position
     }
 
@@ -391,6 +392,8 @@ pub struct Simulated {
 
 #[cfg(test)]
 mod tests {
+    use strapdown::uom::si::length;
+
     use super::*;
 
     /// The errors of the fixes of a drive, along north, east and down.
@@ -401,7 +404,7 @@ mod tests {
         });
         let to_ned = origin().ned_to_ecef().inverse();
         fixes
-            .map(|(time, fix)| *(to_ned * (fix.position - drive.position(time))).raw())
+            .map(|(time, fix)| (to_ned * (fix.position - drive.position(time))).get::<length::meter>())
             .collect()
     }
 

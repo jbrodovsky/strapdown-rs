@@ -11,6 +11,7 @@ use std::process::{Command, Output};
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::{Matrix3, UnitQuaternion, Vector3};
+use strapdown::uom::si::{angle, length, velocity};
 use strapdown::{
     Estimator, FixVelocity, Geodetic, GnssFix, ImuIncrement, Ins, InsConfig, InsNoise, MeasurementKind,
     MeasurementReport, Micros, NavState15, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
@@ -283,10 +284,10 @@ fn check_increments(run: &Run, spacing: u64) {
         let row = usize::try_from(end.div_euclid(spacing).saturating_sub(1)).unwrap();
         let seconds = spacing as f64 / 1e6;
         assert_eq!(increment.interval, Micros(spacing), "row {row}");
-        let angle = Vec3::new(0.0, 0.0, rate_of(row) * seconds);
-        assert!((increment.angle - angle).norm() < 1e-15, "row {row}");
-        let velocity = Vec3::new(0.0, 0.0, 9.8 * seconds);
-        assert!((increment.velocity - velocity).norm() < 1e-14, "row {row}");
+        let error = increment.angle - Vec3::new::<angle::radian>(0.0, 0.0, rate_of(row) * seconds);
+        assert!(error.norm().get::<angle::radian>() < 1e-15, "row {row}");
+        let error = increment.velocity - Vec3::new::<velocity::meter_per_second>(0.0, 0.0, 9.8 * seconds);
+        assert!(error.norm().get::<velocity::meter_per_second>() < 1e-14, "row {row}");
     }
 }
 
@@ -656,7 +657,7 @@ fn upside_down_gravity_is_corrected() {
         runs[0]
             .increments()
             .iter()
-            .all(|(_, sample)| sample.velocity.raw().z > 9.0)
+            .all(|(_, sample)| sample.velocity.si().z > 9.0)
     );
 }
 
@@ -1007,8 +1008,8 @@ fn simulated_table() -> Table {
         let time = event.measured_at.0;
         match event.sample {
             SensorSample::Imu(increment) => {
-                angle += increment.angle.raw();
-                velocity += increment.velocity.raw();
+                angle += increment.angle.si();
+                velocity += increment.velocity.si();
                 if time % 1_000_000 != 0 {
                     continue;
                 }
@@ -1039,7 +1040,7 @@ fn simulated_table() -> Table {
                     panic!("the simulated receiver reports every component of the velocity");
                 };
                 let along_ned = place.ned_to_ecef().inverse() * velocity;
-                let (north, east) = (along_ned.raw().x, along_ned.raw().y);
+                let (north, east) = (along_ned.si().x, along_ned.si().y);
                 for (column, value) in [
                     ("latitude", place.latitude.to_degrees()),
                     ("longitude", place.longitude.to_degrees()),
@@ -1082,8 +1083,10 @@ fn score(run: &Run, shift: u64) -> Score {
             let solution = ins.solution();
             let truth = motion().truth(Micros(solution.time.0.saturating_sub(shift)));
             position_nis += report.nis.unwrap();
-            position_squares += (solution.position - truth.position).norm().powi(2);
-            velocity_squares += (solution.velocity - truth.velocity).norm().powi(2);
+            let position_error = (solution.position - truth.position).norm();
+            position_squares += position_error.get::<length::meter>().powi(2);
+            let velocity_error = (solution.velocity - truth.velocity).norm();
+            velocity_squares += velocity_error.get::<velocity::meter_per_second>().powi(2);
             positions = u32::saturating_add(positions, 1);
         } else {
             velocity_nis += report.nis.unwrap();

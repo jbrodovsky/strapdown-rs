@@ -24,9 +24,10 @@ use fusion_nav::{
     SigmaBounds, State, Timestamp, Velocity, VelocityNoise,
 };
 use strapdown::nalgebra::{Matrix3, Quaternion as RawQuaternion, UnitQuaternion, Vector3};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, velocity};
 use strapdown::{
-    Body, Ecef, Estimator, Frame, Geodetic, GnssFix, ImuIncrement, MeasurementKind, MeasurementReport, Micros,
-    NavError, NavSolution, Ned, Rot, SensorEvent, SensorSample, StartState, Vec3,
+    Body, Ecef, Estimator, Frame, Geodetic, GnssFix, ImuIncrement, LinearVelocity, MeasurementKind, MeasurementReport,
+    Micros, NavError, NavSolution, Ned, Quantity, Rot, SensorEvent, SensorSample, StartState, UnitOf, Vec3,
 };
 
 use super::{Contender, Navigator, Test, Tuning, fix_position, fix_velocity, parts, report_of};
@@ -182,10 +183,10 @@ impl Estimator for FusionNav {
         NavSolution {
             time: self.time,
             position: self.place().to_ecef(),
-            velocity: self.axes * vector(state.velocity.to_array()),
+            velocity: self.axes * vector::<velocity::meter_per_second, _, _>(state.velocity.to_array()),
             attitude: self.axes * attitude,
-            accel_bias: vector(state.accel_bias.to_array()),
-            gyro_bias: vector(state.gyro_bias.to_array()),
+            accel_bias: vector::<acceleration::meter_per_second_squared, _, _>(state.accel_bias.to_array()),
+            gyro_bias: vector::<angular_velocity::radian_per_second, _, _>(state.gyro_bias.to_array()),
             position_covariance: self.block([
                 ErrorState::PositionNorth,
                 ErrorState::PositionEast,
@@ -223,9 +224,11 @@ impl FusionNav {
         let interval = Seconds::from_secs(increment.interval.as_seconds() as f32);
         let propagation = self.filter.predict(ImuSample {
             time: timestamp(time),
-            delta_angle: DeltaAngle::<NavBody>::from_array(components(increment.angle)),
+            delta_angle: DeltaAngle::<NavBody>::from_array(components::<angle::radian, _, _>(increment.angle)),
             angle_interval: interval,
-            delta_velocity: DeltaVelocity::<NavBody>::from_array(components(increment.velocity)),
+            delta_velocity: DeltaVelocity::<NavBody>::from_array(components::<velocity::meter_per_second, _, _>(
+                increment.velocity,
+            )),
             velocity_interval: interval,
         });
         match propagation {
@@ -354,16 +357,19 @@ const fn timestamp(time: Micros) -> Timestamp {
     Timestamp::from_micros(time.0)
 }
 
-fn components<F: Frame>(vector: Vec3<F>) -> [f32; 3] {
-    vector.raw().cast::<f32>().into()
+/// The components of `vector` in the unit `U`, which must be the one that the filter documents.
+fn components<U: UnitOf<Q>, F: Frame, Q: Quantity>(vector: Vec3<F, Q>) -> [f32; 3] {
+    vector.get::<U>().cast::<f32>().into()
 }
 
-fn vector<F: Frame>(components: [f32; 3]) -> Vec3<F> {
-    Vec3::from_raw(Vector3::from(components).cast())
+/// The vector with `components` in the unit `U`, which must be the one that the filter documents.
+fn vector<U: UnitOf<Q>, F: Frame, Q: Quantity>(components: [f32; 3]) -> Vec3<F, Q> {
+    let [x, y, z] = components.map(f64::from);
+    Vec3::new::<U>(x, y, z)
 }
 
-fn to_velocity(velocity: Vec3<Ned>) -> Velocity<NavNed> {
-    Velocity::from_array(components(velocity))
+fn to_velocity(velocity: Vec3<Ned, LinearVelocity>) -> Velocity<NavNed> {
+    Velocity::from_array(components::<velocity::meter_per_second, _, _>(velocity))
 }
 
 fn to_attitude(attitude: Rot<Body, Ned>) -> Attitude {

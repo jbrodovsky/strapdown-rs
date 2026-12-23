@@ -7,8 +7,9 @@
 
 use std::path::Path;
 
+use strapdown::uom::si::length;
 use strapdown::{
-    Body, Ecef, Estimator, Geodetic, GnssFix, MeasurementKind, Micros, NavError, NavSolution, SensorEvent,
+    Body, Ecef, Estimator, Geodetic, GnssFix, MeasurementKind, Micros, NavError, NavSolution, Position, SensorEvent,
     SensorSample, SensorSource, StartState, Vec3,
 };
 
@@ -86,11 +87,12 @@ impl Withhold {
 ///
 /// ```
 /// use strapdown::nalgebra::Matrix3;
+/// use strapdown::uom::si::length;
 /// use strapdown::{FixVelocity, Geodetic, GnssFix, Micros, Vec3};
 /// use strapdown_cli::score::{Track, horizontal_errors};
 ///
 /// let start = Geodetic::from_degrees(45.0, -75.0, 100.0);
-/// let place = |east: f64| start.to_ecef() + start.ned_to_ecef() * Vec3::new(0.0, east, 0.0);
+/// let place = |east: f64| start.to_ecef() + start.ned_to_ecef() * Vec3::new::<length::meter>(0.0, east, 0.0);
 /// let mut track = Track::default();
 /// track.push(Micros(0), place(0.0));
 /// track.push(Micros(1_000_000), place(20.0));
@@ -107,12 +109,12 @@ impl Withhold {
 #[derive(Clone, Debug, Default)]
 pub struct Track {
     /// In the order of time.
-    points: Vec<(Micros, Vec3<Ecef>)>,
+    points: Vec<(Micros, Vec3<Ecef, Position>)>,
 }
 
 impl Track {
     /// Adds where the vehicle was at `time`. A point from before the newest one is left out.
-    pub fn push(&mut self, time: Micros, position: Vec3<Ecef>) {
+    pub fn push(&mut self, time: Micros, position: Vec3<Ecef, Position>) {
         if self.points.last().is_none_or(|(newest, _)| time >= *newest) {
             self.points.push((time, position));
         }
@@ -120,7 +122,7 @@ impl Track {
 
     /// Where the vehicle was at `time`, on a straight line between the points around it. `None`
     /// before the first point and after the last.
-    fn at(&self, time: Micros) -> Option<Vec3<Ecef>> {
+    fn at(&self, time: Micros) -> Option<Vec3<Ecef, Position>> {
         let next = self.points.partition_point(|(point, _)| *point < time);
         let (later, there) = *self.points.get(next)?;
         if later == time {
@@ -181,7 +183,8 @@ pub fn horizontal_distances(track: &Track, fixes: &[(Micros, GnssFix)]) -> Vec<f
     let distance = |(time, fix): &(Micros, GnssFix)| {
         let to_ned = Geodetic::from_ecef(&fix.position).ok()?.ned_to_ecef().inverse();
         let off = to_ned * (track.at(*time)? - fix.position);
-        Some(off.raw().x.hypot(off.raw().y))
+        let off = off.get::<length::meter>();
+        Some(off.x.hypot(off.y))
     };
     fixes.iter().filter_map(distance).collect()
 }
@@ -285,7 +288,7 @@ pub fn score_estimator(
     log: &Path,
     withhold: Withhold,
     settling: Micros,
-    lever_arm: Vec3<Body>,
+    lever_arm: Vec3<Body, Position>,
     new_estimator: impl FnMut(&StartState) -> Result<Box<dyn Estimator>, NavError>,
 ) -> Result<WithheldScore, ReplayError> {
     let mut reader = LogReader::open(log)?;
@@ -313,12 +316,12 @@ struct Method {
     /// How long at the beginning of each run the estimator gets every fix and nothing counts.
     settling: Micros,
     /// From the point that the estimator navigates to the antenna.
-    lever_arm: Vec3<Body>,
+    lever_arm: Vec3<Body, Position>,
 }
 
 impl Method {
     /// The antenna's place in `solution`, with its time.
-    fn antenna(&self, solution: &NavSolution) -> (Micros, Vec3<Ecef>) {
+    fn antenna(&self, solution: &NavSolution) -> (Micros, Vec3<Ecef, Position>) {
         (solution.time, solution.position + solution.attitude * self.lever_arm)
     }
 

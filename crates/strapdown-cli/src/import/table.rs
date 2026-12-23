@@ -6,7 +6,8 @@ use std::path::Path;
 
 use jiff::Timestamp;
 use strapdown::nalgebra::{Quaternion, UnitQuaternion};
-use strapdown::{Body, ImuIncrement, Ned, Rot, Vec3};
+use strapdown::uom::si::{acceleration, angular_velocity};
+use strapdown::{AngularRate, Body, ImuIncrement, LinearAcceleration, Ned, Rot, Vec3};
 
 use super::csv_file::{EastNorthUp, FIX_COLUMNS, Row, east_north_up_to_ned, in_order, rows};
 use super::order::TimeOrder;
@@ -57,10 +58,10 @@ pub struct TableOptions {
 struct TableRow {
     /// In microseconds since 1970.
     stamp: i64,
-    /// The mean rate over the row's interval, in rad/s.
-    rate: Vec3<Body>,
-    /// The mean specific force over the row's interval, in m/s^2.
-    force: Vec3<Body>,
+    /// The mean rate over the row's interval.
+    rate: Vec3<Body, AngularRate>,
+    /// The mean specific force over the row's interval.
+    force: Vec3<Body, LinearAcceleration>,
     /// The orientation, if the row has one.
     attitude: Option<Rot<Body, Ned>>,
     /// The fix, if the row has one. It need not be usable.
@@ -255,8 +256,8 @@ fn table_row(path: &Path, row: &Row<Timestamp, COLUMNS>) -> Result<TableRow, Imp
         .all(|number| !number.is_nan());
     Ok(TableRow {
         stamp: stamp.as_microsecond(),
-        rate: Vec3::new(gyro_x, gyro_y, gyro_z),
-        force: Vec3::new(acc_x, acc_y, acc_z),
+        rate: Vec3::new::<angular_velocity::radian_per_second>(gyro_x, gyro_y, gyro_z),
+        force: Vec3::new::<acceleration::meter_per_second_squared>(acc_x, acc_y, acc_z),
         attitude: orientation([qw, qx, qy, qz]),
         fix: measured.then_some(report),
     })
@@ -333,13 +334,13 @@ fn pieces(table: &[TableRow], intervals: &[Interval]) -> Vec<ImuPiece> {
             });
         }
         let interval = micros(end.saturating_sub(start));
-        let seconds = interval.as_seconds();
+        let duration = interval.as_time();
         pieces.push(ImuPiece {
             start,
             end,
             increment: Some(ImuIncrement {
-                angle: row.rate * seconds,
-                velocity: row.force * seconds,
+                angle: row.rate * duration,
+                velocity: row.force * duration,
                 interval,
             }),
         });

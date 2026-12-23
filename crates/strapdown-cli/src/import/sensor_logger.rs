@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 
 use csv::ByteRecord;
 use strapdown::nalgebra::{Quaternion, UnitQuaternion};
-use strapdown::{Body, Frame, GnssFix, ImuIncrement, Ned, Rot, Vec3};
+use strapdown::uom::si::{acceleration, angular_velocity};
+use strapdown::{
+    AngularRate, Body, Frame, GnssFix, ImuIncrement, LinearAcceleration, Ned, Quantity, Rot, UnitOf, Vec3,
+};
 
 use super::csv_file::{
     EastNorthUp, FIX_COLUMNS, Row, TIME, csv_error, east_north_up_to_ned, in_order, open_csv, place_of, quaternion,
@@ -87,7 +90,7 @@ pub fn sensor_logger(
     let gyroscope_path = folder.join("Gyroscope.csv");
     let gyroscope = imu_rows(&gyroscope_path, AXES)?;
     let origin = gyroscope.first().map_or(0, |row| row.stamp);
-    let gyroscope = Stream::new(&gyroscope_path, gyroscope, origin)?;
+    let gyroscope = Stream::new::<angular_velocity::radian_per_second>(&gyroscope_path, gyroscope, origin)?;
     let accelerometer = Accelerometer::read(folder, origin)?;
     let platform = Platform::read(&folder.join("Metadata.csv"))?;
     let attitudes = read_attitudes(&folder.join("Orientation.csv"), platform, origin)?;
@@ -167,21 +170,22 @@ const fn since(stamp: i64, origin: i64) -> i64 {
 }
 
 /// What one sensor measured along the phone's three axes.
-struct Stream {
+struct Stream<Q: Quantity> {
     /// Each later than the one before it.
-    samples: Vec<Timed<Vec3<Body>>>,
+    samples: Vec<Timed<Vec3<Body, Q>>>,
     /// How many rows were not later than the row before them.
     skipped: usize,
 }
 
-impl Stream {
-    fn read(path: &Path, origin: i64) -> Result<Self, ImportError> {
-        Self::new(path, imu_rows(path, AXES)?, origin)
+impl<Q: Quantity> Stream<Q> {
+    /// The samples in the file at `path`, whose numbers are in the unit `U`.
+    fn read<U: UnitOf<Q>>(path: &Path, origin: i64) -> Result<Self, ImportError> {
+        Self::new::<U>(path, imu_rows(path, AXES)?, origin)
     }
 
-    /// The samples in `rows`, which are those of the file at `path`. It is an error if too many of them
-    /// are out of order.
-    fn new(path: &Path, rows: Vec<ImuRow<3>>, origin: i64) -> Result<Self, ImportError> {
+    /// The samples in `rows`, which are those of the file at `path`, in the unit `U`. It is an error if too
+    /// many of them are out of order.
+    fn new<U: UnitOf<Q>>(path: &Path, rows: Vec<ImuRow<3>>, origin: i64) -> Result<Self, ImportError> {
         let mut order = TimeOrder::new(path);
         let mut samples = Vec::with_capacity(rows.len());
         for row in rows {
@@ -190,7 +194,7 @@ impl Stream {
                 let [x, y, z] = row.numbers;
                 samples.push(Timed {
                     time,
-                    value: Vec3::new(x, y, z),
+                    value: Vec3::new::<U>(x, y, z),
                 });
             }
         }
@@ -202,7 +206,7 @@ impl Stream {
 
     /// The value at `time`, on a straight line between the samples around it. `None` before the
     /// first sample, after the last one and inside a hole.
-    fn at(&self, time: i64) -> Option<Vec3<Body>> {
+    fn at(&self, time: i64) -> Option<Vec3<Body, Q>> {
         let place = self.samples.partition_point(|sample| sample.time < time);
         let after = self.samples.get(place)?;
         if after.time == time {
@@ -223,15 +227,16 @@ struct Accelerometer {
     /// The file to name if the force is wrong.
     path: PathBuf,
     /// The force is the sum of these. An iPhone writes gravity apart from the rest.
-    parts: Vec<Stream>,
+    parts: Vec<Stream<LinearAcceleration>>,
 }
 
 impl Accelerometer {
     fn read(folder: &Path, origin: i64) -> Result<Self, ImportError> {
         let path = first_that_exists(folder, "TotalAcceleration.csv", "Accelerometer.csv")?;
-        let mut parts = vec![Stream::read(&path, origin)?];
+        let read = Stream::read::<acceleration::meter_per_second_squared>;
+        let mut parts = vec![read(&path, origin)?];
         if path.ends_with("Accelerometer.csv") {
-            parts.push(Stream::read(&folder.join("Gravity.csv"), origin)?);
+            parts.push(read(&folder.join("Gravity.csv"), origin)?);
         }
         Ok(Self { path, parts })
     }
@@ -240,7 +245,7 @@ impl Accelerometer {
         self.parts.iter().map(|part| part.skipped).sum()
     }
 
-    fn at(&self, time: i64) -> Option<Vec3<Body>> {
+    fn at(&self, time: i64) -> Option<Vec3<Body, LinearAcceleration>> {
         self.parts
             .iter()
             .try_fold(Vec3::zeros(), |sum, part| Some(sum + part.at(time)?))
@@ -248,8 +253,8 @@ impl Accelerometer {
 
     /// The readings of both sensors at the stamps of `gyroscope`, without those at which the force is
     /// not known. So a hole in the accelerometer leaves one here.
-    fn at_the_stamps_of(&self, gyroscope: &Stream) -> Vec<Timed<Reading>> {
-        let reading = |sample: &Timed<Vec3<Body>>| {
+    fn at_the_stamps_of(&self, gyroscope: &Stream<AngularRate>) -> Vec<Timed<Reading>> {
+        let reading = |sample: &Timed<Vec3<Body, AngularRate>>| {
             Some(Timed {
                 time: sample.time,
                 value: Reading {
@@ -265,17 +270,15 @@ impl Accelerometer {
 /// What the IMU read at one time.
 #[derive(Clone, Copy)]
 struct Reading {
-    /// In rad/s.
-    rate: Vec3<Body>,
-    /// In m/s^2.
-    force: Vec3<Body>,
+    rate: Vec3<Body, AngularRate>,
+    force: Vec3<Body, LinearAcceleration>,
 }
 
 /// The increments and the holes between `readings`.
 fn pieces(readings: &[Timed<Reading>]) -> Vec<ImuPiece> {
     let between = |(start, end): (&Timed<Reading>, &Timed<Reading>)| {
         let interval = micros(end.time.saturating_sub(start.time));
-        let half = interval.as_seconds() / 2.0;
+        let half = interval.as_time() / 2.0;
         let increment = ImuIncrement {
             angle: (start.value.rate + end.value.rate) * half,
             velocity: (start.value.force + end.value.force) * half,

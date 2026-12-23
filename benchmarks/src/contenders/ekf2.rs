@@ -50,9 +50,11 @@ use std::collections::VecDeque;
 use ::ekf2::types::{GnssSample, ImuSample};
 use ::ekf2::{ControlStatus, Ekf, GnssControl, HeightReference, ImuControl, SolnStatus};
 use strapdown::nalgebra::{Matrix3, Quaternion, UnitQuaternion, Vector3};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, velocity};
 use strapdown::{
-    Body, Ecef, Estimator, Frame, Geodetic, GnssFix, ImuIncrement, MeasurementKind, MeasurementReport, Micros,
-    NavError, NavSolution, Ned, Rot, SensorEvent, SensorSample, StartState, Vec3,
+    AngularRate, Body, Ecef, Estimator, Frame, Geodetic, GnssFix, ImuIncrement, LinearAcceleration, LinearVelocity,
+    MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, Ned, Position, Quantity, Rot, SensorEvent,
+    SensorSample, StartState, UnitOf, Vec3,
 };
 
 use super::{Contender, Navigator, Test, Tuning, fix_position, fix_velocity, parts, report_of};
@@ -173,8 +175,7 @@ impl Estimator for Ekf2 {
     }
 
     fn solution(&self) -> NavSolution {
-        let accel_bias = vector(self.filter.accel_bias());
-        let gyro_bias = vector(self.filter.gyro_bias());
+        let (accel_bias, gyro_bias) = self.biases();
         let (position, velocity, attitude) = self.position_velocity_attitude();
         NavSolution {
             time: self.time,
@@ -249,11 +250,13 @@ impl Ekf2 {
     fn coast(&mut self, time: Micros, report: &mut dyn FnMut(MeasurementReport)) {
         while let Some(left) = time.since(self.time).filter(|left| left.0 > 0) {
             let interval = left.min(STEP);
-            let seconds = interval.as_seconds();
-            let up: Vec3<Body> = self.attitude().inverse() * Vec3::<Ned>::new(0.0, 0.0, -GRAVITY);
+            let duration = interval.as_time();
+            let up = Vec3::new::<acceleration::meter_per_second_squared>(0.0, 0.0, -GRAVITY);
+            let up = self.attitude().inverse() * up;
+            let (accel_bias, gyro_bias) = self.biases();
             let still = ImuIncrement {
-                angle: vector(self.filter.gyro_bias()) * seconds,
-                velocity: (up + vector(self.filter.accel_bias())) * seconds,
+                angle: gyro_bias * duration,
+                velocity: (up + accel_bias) * duration,
                 interval,
             };
             self.step(Micros(self.time.0 + interval.0), &still, report);
@@ -265,14 +268,14 @@ impl Ekf2 {
         let seconds = motion.interval.as_seconds() as f32;
         self.filter.set_imu_data(&ImuSample::new(
             self.clock(end),
-            components(motion.angle),
-            components(motion.velocity),
+            components::<angle::radian, _, _>(motion.angle),
+            components::<velocity::meter_per_second, _, _>(motion.velocity),
             seconds,
             seconds,
         ));
         self.time = end;
         if let Some(attitude) = &mut self.untold {
-            *attitude = *attitude * Rot::from_raw(UnitQuaternion::from_scaled_axis(*motion.angle.raw()));
+            *attitude = *attitude * Rot::from_raw(UnitQuaternion::from_scaled_axis(*motion.angle.si()));
         }
         if self.filter.update() {
             self.tell_heading();
@@ -323,7 +326,8 @@ impl Ekf2 {
         // A receiver states one accuracy for its velocity. EKF2 takes the vertical part to be 1.5 times
         // as uncertain, also if there is none and it is zero here.
         let (velocity, speed_sigma) = velocity.map_or(([f32::NAN; 3], 0.0), |velocity| {
-            (components(velocity.velocity), velocity.horizontal_sigma)
+            let components = components::<velocity::meter_per_second, _, _>(velocity.velocity);
+            (components, velocity.horizontal_sigma)
         });
         self.filter.set_gps_data(&GnssSample::new(
             self.clock(time),
@@ -419,15 +423,23 @@ impl Ekf2 {
     }
 
     /// The newest that it has, or the start until its first fix has told it where it is.
-    fn position_velocity_attitude(&self) -> (Vec3<Ecef>, Vec3<Ecef>, Rot<Body, Ecef>) {
+    fn position_velocity_attitude(&self) -> (Vec3<Ecef, Position>, Vec3<Ecef, LinearVelocity>, Rot<Body, Ecef>) {
         if !self.filter.global_origin_valid() {
             return (self.start.position, self.start.velocity, self.start.attitude);
         }
         let (latitude, longitude, height) = self.filter.lat_lon_alt();
         let place = Geodetic::from_degrees(latitude, longitude, f64::from(height));
         let to_ecef = place.ned_to_ecef();
-        let velocity: Vec3<Ned> = vector(self.filter.velocity_ned());
+        let velocity = vector::<velocity::meter_per_second, Ned, _>(self.filter.velocity_ned());
         (place.to_ecef(), to_ecef * velocity, to_ecef * self.attitude())
+    }
+
+    /// Those of the accelerometer and the gyroscope.
+    fn biases(&self) -> (Vec3<Body, LinearAcceleration>, Vec3<Body, AngularRate>) {
+        (
+            vector::<acceleration::meter_per_second_squared, _, _>(self.filter.accel_bias()),
+            vector::<angular_velocity::radian_per_second, _, _>(self.filter.gyro_bias()),
+        )
     }
 
     fn attitude(&self) -> Rot<Body, Ned> {
@@ -477,12 +489,15 @@ impl Tested<'_> {
     }
 }
 
-fn components<F: Frame>(vector: Vec3<F>) -> [f32; 3] {
-    vector.raw().cast::<f32>().into()
+/// The components of `vector` in the unit `U`, which must be the one that the filter documents.
+fn components<U: UnitOf<Q>, F: Frame, Q: Quantity>(vector: Vec3<F, Q>) -> [f32; 3] {
+    vector.get::<U>().cast::<f32>().into()
 }
 
-fn vector<F: Frame>(components: [f32; 3]) -> Vec3<F> {
-    Vec3::from_raw(Vector3::from(components).cast())
+/// The vector with `components` in the unit `U`, which must be the one that the filter documents.
+fn vector<U: UnitOf<Q>, F: Frame, Q: Quantity>(components: [f32; 3]) -> Vec3<F, Q> {
+    let [x, y, z] = components.map(f64::from);
+    Vec3::new::<U>(x, y, z)
 }
 
 fn diagonal(variances: [f32; 3]) -> Matrix3<f64> {

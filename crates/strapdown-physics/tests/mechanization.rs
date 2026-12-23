@@ -4,6 +4,7 @@
 //! drift is the mechanization's own error.
 
 use strapdown::nalgebra::Vector3;
+use strapdown::uom::si::length;
 use strapdown::{Geodetic, Micros, Motion, mechanize};
 use strapdown_physics::{PrescribedMotion, Stationary, Trajectory, Weave};
 
@@ -21,7 +22,8 @@ fn peak_error<M: Trajectory>(motion: &PrescribedMotion<M>, interval: Micros, dur
         let current = motion.increment(Micros(start), end);
         state = mechanize(&state, &Motion::corrected(previous.as_ref(), &current));
         previous = Some(current);
-        let error = (state.position - motion.truth(end).position).norm();
+        let error = state.position - motion.truth(end).position;
+        let error = error.norm().get::<length::meter>();
         // `f64::max` would drop a NaN.
         assert!(error.is_finite(), "the position error at {end:?} is {error}");
         peak = peak.max(error);
