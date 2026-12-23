@@ -618,7 +618,7 @@ fn fixes_that_still_wait_at_the_end_count_as_unused() {
     }
 }
 
-/// One sample of each kind that no estimator uses.
+/// One sample of each sensor that the estimators of a config don't use.
 fn unused_samples() -> [SensorSample; 4] {
     let (pascals, meters) = (Pressure::new::<pressure::pascal>, Length::new::<length::meter>);
     [
@@ -639,6 +639,14 @@ fn unused_samples() -> [SensorSample; 4] {
             sigma: meters(0.03),
         }),
     ]
+}
+
+/// Whether `report` is on a part of a fix.
+fn is_of_a_fix(report: &MeasurementReport) -> bool {
+    matches!(
+        report.kind,
+        MeasurementKind::GnssPosition | MeasurementKind::GnssVelocity
+    )
 }
 
 #[test]
@@ -664,7 +672,26 @@ fn samples_that_no_estimator_uses_are_copied_and_change_nothing() {
     assert_eq!(summaries, expected);
     for name in ["ekf", "ukf"] {
         assert_eq!(bits(&solutions(&with, name)), bits(&solutions(&without, name)));
-        assert_eq!(bits(&reports(&with, name)), bits(&reports(&without, name)));
+        let (of_fixes, others): (Vec<_>, Vec<_>) = reports(&with, name).into_iter().partition(is_of_a_fix);
+        assert_eq!(bits(&of_fixes), bits(&reports(&without, name)));
+        // The log says of each height and each heading that it wasn't used. There are no reports on the other two.
+        let unused = |sample: &SensorEvent| {
+            let kind = match sample.sample {
+                SensorSample::Baro(_) => MeasurementKind::BaroHeight,
+                SensorSample::Mag(_) => MeasurementKind::MagHeading,
+                _ => return None,
+            };
+            Some(MeasurementReport {
+                measured_at: sample.measured_at,
+                kind,
+                nis: None,
+                degrees_of_freedom: 1,
+                outcome: Outcome::Unused,
+            })
+        };
+        let expected: Vec<_> = with_samples.iter().filter_map(unused).collect();
+        assert_eq!(expected.len(), 2 * events.len().div_ceil(50));
+        assert_eq!(others, expected);
     }
     let plot = |folder: &Path| fs::read(folder.join("track.svg")).unwrap();
     assert!(plot(&with) == plot(&without));

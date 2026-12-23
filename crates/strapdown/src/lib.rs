@@ -9,10 +9,10 @@
 //! [`Motion`]), the navigation state and its mechanization ([`NavState`], [`mechanize`]), the noise of
 //! inertial sensors in the units of a datasheet ([`noise`]), the process models that let an `estimate`
 //! filter propagate that state ([`InsNoise`], [`Coast`]), GNSS fixes with their measurement models
-//! ([`GnssFix`], [`PositionModel`], [`VelocityModel`], [`GroundVelocityModel`]), time-stamped sensor
-//! events ([`SensorEvent`]), the starting state ([`StartState`]), an inertial navigation system that
-//! runs any Gaussian filter from `estimate` on those events ([`Ins`]) and the error type
-//! ([`NavError`]).
+//! ([`GnssFix`], [`PositionModel`], [`VelocityModel`], [`GroundVelocityModel`]), the measurement models of a
+//! barometer ([`BaroModel`]) and a magnetometer ([`MagModel`]), time-stamped sensor events
+//! ([`SensorEvent`]), the starting state ([`StartState`]), an inertial navigation system that runs any
+//! Gaussian filter from `estimate` on those events ([`Ins`]) and the error type ([`NavError`]).
 //!
 //! [`estimate`], [`nalgebra`] and [`uom`] appear in the public API, so all three are re-exported: use
 //! these re-exports to get matching versions.
@@ -34,6 +34,7 @@ extern crate std;
 pub extern crate uom;
 
 pub mod atmosphere;
+pub mod baro;
 pub mod covariance;
 pub mod earth;
 pub mod error;
@@ -44,6 +45,7 @@ pub mod frames;
 pub mod gnss;
 pub mod imu;
 pub mod ins;
+pub mod mag;
 pub mod noise;
 pub mod process;
 pub mod quantity;
@@ -53,6 +55,7 @@ pub mod time;
 pub mod units;
 
 pub use atmosphere::{Air, pressure_height, standard_atmosphere};
+pub use baro::BaroModel;
 pub use covariance::Covariance;
 pub use earth::{Geodetic, LatitudeLongitude, earth_rate, gravity};
 pub use error::NavError;
@@ -64,6 +67,7 @@ pub use frames::{Body, Ecef, Frame, Ltp, Ned, NorthEastDown, RollPitchHeading, R
 pub use gnss::{EcefPoint, FixVelocity, GnssFix, GroundVelocityModel, PositionModel, VelocityModel};
 pub use imu::{ImuIncrement, Motion};
 pub use ins::{GateConfig, Ins, InsConfig};
+pub use mag::MagModel;
 pub use nalgebra;
 pub use noise::{AccelBiasWalk, AccelNoise, GyroBiasWalk, GyroNoise};
 pub use process::{Coast, InsNoise};

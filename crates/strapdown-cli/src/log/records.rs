@@ -519,6 +519,8 @@ pub(super) struct ReportRecord {
 enum KindRecord {
     GnssPosition,
     GnssVelocity,
+    BaroHeight,
+    MagHeading,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -536,6 +538,8 @@ impl ReportRecord {
         let kind = match report.kind {
             MeasurementKind::GnssPosition => KindRecord::GnssPosition,
             MeasurementKind::GnssVelocity => KindRecord::GnssVelocity,
+            MeasurementKind::BaroHeight => KindRecord::BaroHeight,
+            MeasurementKind::MagHeading => KindRecord::MagHeading,
             _ => return None,
         };
         Some(Self {
@@ -560,6 +564,8 @@ impl From<ReportRecord> for MeasurementReport {
             kind: match record.kind {
                 KindRecord::GnssPosition => MeasurementKind::GnssPosition,
                 KindRecord::GnssVelocity => MeasurementKind::GnssVelocity,
+                KindRecord::BaroHeight => MeasurementKind::BaroHeight,
+                KindRecord::MagHeading => MeasurementKind::MagHeading,
             },
             nis: record.nis.map(|nis| nis.0),
             degrees_of_freedom: record.degrees_of_freedom,

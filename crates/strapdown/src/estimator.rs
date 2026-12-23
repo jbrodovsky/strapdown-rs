@@ -12,8 +12,8 @@ pub trait Estimator {
     /// Takes in one event. Events are handled in the order in which they are given.
     ///
     /// `report` is called once for each measurement when the estimator has finished with it. That
-    /// can be during the call for a later event. A sample of a kind that the estimator doesn't use
-    /// gets no report.
+    /// can be during the call for a later event. A sample that no [`MeasurementKind`] stands for gets no
+    /// report.
     ///
     /// # Errors
     ///
@@ -44,7 +44,7 @@ pub struct MeasurementReport {
     pub outcome: Outcome,
 }
 
-/// The kinds of measurement that a filter fuses.
+/// The kinds of measurement that a filter can fuse.
 ///
 /// The enum is `#[non_exhaustive]`: later versions may add kinds without a breaking change.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,6 +54,10 @@ pub enum MeasurementKind {
     GnssPosition,
     /// The velocity of a GNSS fix.
     GnssVelocity,
+    /// The height that a barometer's pressure gives.
+    BaroHeight,
+    /// The turn about the vertical that a magnetometer shows.
+    MagHeading,
 }
 
 /// What an [`Estimator`] did with a measurement.
@@ -65,8 +69,8 @@ pub enum Outcome {
     Forced,
     /// It was not fused, because it looked wrong.
     Rejected,
-    /// It was not fused for another reason: it came too late, too many others were waiting, or the
-    /// filter failed on it.
+    /// It was not fused for another reason: it came too late, too many others were waiting, the filter
+    /// failed on it, or the estimator can't use its kind.
     Unused,
 }
 

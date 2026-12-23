@@ -1172,6 +1172,16 @@ fn format_1_results() -> Vec<(LogItem, &'static str, &'static str)> {
             "/report/ukf",
             r#"{"measured_at_us":104,"kind":"gnss_velocity","nis":null,"degrees_of_freedom":2,"outcome":"unused"}"#,
         ),
+        (
+            report(106, MeasurementKind::BaroHeight, Some(107.5), 1, Outcome::Accepted),
+            "/report/ukf",
+            r#"{"measured_at_us":106,"kind":"baro_height","nis":107.5,"degrees_of_freedom":1,"outcome":"accepted"}"#,
+        ),
+        (
+            report(108, MeasurementKind::MagHeading, None, 1, Outcome::Unused),
+            "/report/ukf",
+            r#"{"measured_at_us":108,"kind":"mag_heading","nis":null,"degrees_of_freedom":1,"outcome":"unused"}"#,
+        ),
     ]
 }
 

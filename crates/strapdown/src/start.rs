@@ -157,7 +157,8 @@ impl StartState {
     }
 
     /// The covariance a filter starts from, in the order of the error state of [`NavState`] and in SI
-    /// units. `extra` holds the standard deviations of the extra states.
+    /// units. `extra` holds the standard deviations of the extra states. The first is that of a barometer's
+    /// [bias](NavState#extra-states) in metres, and has to be large: 100 m, if nothing better is known.
     ///
     /// # Errors
     ///
