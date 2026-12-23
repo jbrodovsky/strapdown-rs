@@ -1,7 +1,7 @@
 //! What a [`Vec3`] measures, and in which units it is written down.
 //!
 //! A [`Vec3`] has one of five quantities in its type. Its numbers go in and out in any unit that `uom`
-//! has for that quantity:
+//! or [`units`](crate::units) has for that quantity:
 //!
 //! | Quantity | SI unit | Units | Also for |
 //! |---|---|---|---|
@@ -53,7 +53,7 @@ pub(crate) const fn scalar_from_si<Q: Quantity>(number: f64) -> Scalar<Q> {
     }
 }
 
-/// A unit of the quantity `Q`: any that `uom` has for it.
+/// A unit of the quantity `Q`: any that `uom` or [`units`](crate::units) has for it.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a unit of `{Q}`",
     label = "this unit measures something else",

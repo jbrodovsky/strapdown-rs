@@ -234,8 +234,8 @@ impl Imu {
         }
     }
 
-    /// `bias` after `seconds`, driven by a random walk of density `walk`, all in SI units. With a time constant,
-    /// this is the exact step of the first-order Gauss-Markov process, whatever the interval.
+    /// `bias` after `seconds`, driven by a random walk of density `walk`, all in SI units. With a time
+    /// constant, this is the exact step of the first-order Gauss-Markov process, whatever the interval.
     fn step_bias(&mut self, bias: Vector3<f64>, walk: f64, seconds: f64) -> Vector3<f64> {
         let (kept, variance) = self.errors.bias_time_constant.map_or((1.0, seconds), |time_constant| {
             let time_constant = time_constant.value;

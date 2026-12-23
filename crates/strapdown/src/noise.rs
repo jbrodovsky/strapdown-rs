@@ -1,23 +1,39 @@
 //! How noisy an inertial sensor is, in the units of its datasheet.
 //!
-//! White noise and random walks grow with the root of time, so their units hold the root of a hertz, a
-//! second or an hour. `uom` can't express that. Each has a type of its own instead, whose constructors name
-//! both parts of the unit:
+//! The integral of white noise, and a random walk, grow with the root of time, so their units hold the root
+//! of a hertz, a second or an hour. `uom` can't express that. Each has a type of its own instead, whose
+//! constructors name both parts of the unit:
 //!
 //! | Type | Line of a datasheet | Typical unit | Constructor |
 //! |---|---|---|---|
 //! | [`AccelNoise`] | noise density | ug per root hertz | [`per_root_hertz`](AccelNoise::per_root_hertz) |
 //! | | velocity random walk | m/s per root hour | [`per_root_hour`](AccelNoise::per_root_hour) |
 //! | [`GyroNoise`] | noise density | deg/s per root hertz | [`per_root_hertz`](GyroNoise::per_root_hertz) |
+//! | | noise density | deg/h per root hertz | [`per_root_hertz`](GyroNoise::per_root_hertz) |
 //! | | angular random walk | deg per root hour | [`per_root_hour`](GyroNoise::per_root_hour) |
 //! | [`AccelBiasWalk`] | acceleration random walk | m/s^2 per root second | [`per_root_second`](AccelBiasWalk::per_root_second) |
 //! | [`GyroBiasWalk`] | rate random walk | deg/s per root second | [`per_root_second`](GyroBiasWalk::per_root_second) |
+//! | | rate random walk | deg/h per root hour | [`per_root_hour`](GyroBiasWalk::per_root_hour) |
+//!
+//! `uom` has no degree per hour: that unit is [`units::degree_per_hour`](crate::units::degree_per_hour).
 //!
 //! **A bias instability is none of these.** It is an acceleration or a rate, in ug or in deg/h, without the
 //! root of anything. Many datasheets have it and no line for the random walk of the bias, but the one can't
 //! be converted into the other.
 //!
 //! A root hour is 60 root seconds, since an hour is 3600 s. So `per_root_hour` divides by 60.
+//!
+//! # A density and a random walk of the same sensor
+//!
+//! `per_root_hertz` takes the number as it stands, so that the integral of the noise grows with the number
+//! times the root of `t`. But the datasheets of MEMS sensors usually give a one-sided density, which counts
+//! only positive frequencies. The integral of that noise grows with the number times the root of `t / 2`. A
+//! density of this kind therefore overstates the random walk by the root of 2, which makes a filter a little
+//! too careful rather than too sure of itself.
+//!
+//! **If a datasheet has both lines, take the random walk.** It needs no such assumption.
+//!
+//! # Checks
 //!
 //! Any number can be made into one of these. [`Ins::new`](crate::Ins::new) refuses those that are negative or
 //! not finite.
@@ -174,16 +190,16 @@ densities! {
     ///
     /// # Examples
     ///
-    /// A rate random walk is often in deg/h per root hour. The division by 60 only takes care of the root hour,
-    /// and `uom` has no degree per hour, so the 3600 seconds of the other hour have to be written:
+    /// A rate random walk is often in deg/h per root hour. The unit takes care of the one hour, and the
+    /// constructor of the other:
     ///
     /// ```
-    /// use strapdown::GyroBiasWalk;
     /// use strapdown::uom::si::angular_velocity;
+    /// use strapdown::{GyroBiasWalk, units};
     ///
-    /// // 1.8 deg/h per root hour.
-    /// let walk = GyroBiasWalk::per_root_hour::<angular_velocity::degree_per_second>(1.8 / 3600.0);
-    /// assert!((walk.si() - 1.45e-7).abs() < 1e-9);
+    /// let per_hour = GyroBiasWalk::per_root_hour::<units::degree_per_hour>(1.8);
+    /// let per_second = GyroBiasWalk::per_root_second::<angular_velocity::degree_per_second>(1.8 / 3600.0 / 60.0);
+    /// assert!((per_hour.si() / per_second.si() - 1.0).abs() < 1e-15);
     /// ```
     GyroBiasWalk {
         /// `number` of the rate `U` per root second.
