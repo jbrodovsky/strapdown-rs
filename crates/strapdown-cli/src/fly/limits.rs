@@ -1,10 +1,16 @@
 //! What a vehicle can fly, against what a config asks for.
 
+use std::ops::RangeInclusive;
+
 use strapdown::uom::si::f64::{Length, Velocity};
 use strapdown::uom::si::{length, velocity};
 
 use super::error::{FlightError, Section};
 use super::vehicle::SimulatedVehicle;
+
+/// How far outside a limit a speed may be and still count as within it, in m/s. A speed that is meant to be the limit
+/// can come out higher or lower by a rounding error.
+const ROUNDING: f64 = 1e-9;
 
 /// Refuses the `speed_m_s` of `section` if the vehicle can't fly at this `speed` and `height` along any course in a
 /// wind of `wind_speed`.
@@ -16,7 +22,7 @@ pub(super) fn check_speed<V: SimulatedVehicle>(
     wind_speed: Velocity,
 ) -> Result<(), FlightError> {
     let possible = V::speeds(control, height, wind_speed).map_err(|fault| section.refuse(fault))?;
-    if possible.contains(&speed) {
+    if is_within(&possible, speed) {
         return Ok(());
     }
     let what_flies = if possible.is_empty() {
@@ -47,7 +53,7 @@ pub(super) fn check_climb<V: SimulatedVehicle>(
     height: Length,
 ) -> Result<(), FlightError> {
     let possible = V::climb_rates(control, speed, height).map_err(|fault| section.refuse(fault))?;
-    if possible.contains(&climb_rate) {
+    if is_within(&possible, climb_rate) {
         return Ok(());
     }
     let (direction, most) = if climb_rate > Velocity::default() {
@@ -61,6 +67,11 @@ pub(super) fn check_climb<V: SimulatedVehicle>(
         meters_per_second(speed),
         meters_per_second(most.abs())
     )))
+}
+
+fn is_within(possible: &RangeInclusive<Velocity>, speed: Velocity) -> bool {
+    let room = Velocity::new::<velocity::meter_per_second>(ROUNDING);
+    (*possible.start() - room..=*possible.end() + room).contains(&speed)
 }
 
 fn meters_per_second(speed: Velocity) -> f64 {

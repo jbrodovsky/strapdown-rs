@@ -299,8 +299,8 @@ fn a_climb_that_the_vehicle_can_not_fly() {
     // The first leg takes 6.1 s for 30 m to the north and 5 m to the east.
     let height = "height_m = 252";
     let multirotor = |to, parts: &[&str]| assert_refused(VehicleKind::Multirotor, &[(height, to)], parts);
-    multirotor("height_m = 1250", &[first, "height_m", "up at 164.40 m/s", "3.35 m/s"]);
-    multirotor("height_m = 150", &[first, "height_m", "down at 16.44 m/s", "3.35 m/s"]);
+    multirotor("height_m = 1250", &[first, "height_m", "up at 164.40 m/s", "3.00 m/s"]);
+    multirotor("height_m = 150", &[first, "height_m", "down at 16.44 m/s", "3.00 m/s"]);
     // However slowly, it goes up by no more than 3 m for each metre along the leg: here 150 m over 30.4 m.
     refused(
         "height_m = 252\nspeed_m_s = 5",
@@ -312,7 +312,7 @@ fn a_climb_that_the_vehicle_can_not_fly() {
     refused(
         on_the_orbit,
         "east_m = 20\nheight_m = 300",
-        &[second, "height_m", "up at", "3.35 m/s"],
+        &[second, "height_m", "up at", "3.00 m/s"],
     );
 
     let steep = |to, parts: &[&str]| assert_refused(VehicleKind::FixedWing, &[(height, to)], parts);

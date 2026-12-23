@@ -298,8 +298,7 @@ pub struct Multirotor {
     max_rotor_speed: AngularVelocity,
     /// The drag of all four rotors together at their highest speed, over the speed of the air, in kg/s.
     max_drag_per_airspeed: f64,
-    /// In m/s, up and down alike.
-    max_climb_rate: f64,
+    approach_speed: Velocity,
     /// How far away a point may count as being, in m.
     farthest_way: f64,
     translation: TranslationController<f64>,
@@ -354,7 +353,7 @@ impl Multirotor {
             max_thrust: 4.0 * max_rotor_thrust,
             max_rotor_speed: properties.max_rotor_speed,
             max_drag_per_airspeed: 4.0 * properties.max_drag_per_airspeed.value,
-            max_climb_rate: spare_acceleration(properties) * position_time,
+            approach_speed: response.approach_speed,
             farthest_way: response.approach_speed.value * position_time,
             translation: TranslationController::new(gains, mass, Vector3::new(0.0, 0.0, GRAVITY), unlimited)?,
             pointing: PointingFrame::new(-Vector3::z(), Vector3::x())?,
@@ -403,15 +402,15 @@ impl Multirotor {
         Velocity::new::<velocity::meter_per_second>(MOST_WIND_FORCE * weight / drag_per_airspeed)
     }
 
-    /// The fastest that the vehicle climbs along a path that it flies at this `speed` over the ground, and descends.
-    /// For PX4's x500, that is 3.3 m/s, and less below 1.1 m/s.
+    /// The fastest that the vehicle climbs, and descends, along a path that it flies at this `speed` over the ground.
+    /// For PX4's x500, that is 3 m/s, and less below 1 m/s.
     ///
-    /// It is the speed that the vehicle can start and stop within its position time. After a faster climb, it goes past
-    /// the height at the end. [`MultirotorResponse::approach_speed`] has the same limit for the same reason. And it is
-    /// no more than three times `speed`: on a path that is almost upright, a small error of the place along it is a
-    /// large one of the height.
+    /// It is the [`approach_speed`](MultirotorResponse::approach_speed), at which the vehicle goes to an orbit at
+    /// another height. Along a line, an x500 could climb a tenth faster, but one limit is easier to understand than
+    /// two. And it is no more than three times `speed`: on a path that is almost upright, a small error of the place
+    /// along it is a large one of the height.
     pub fn max_climb_rate(&self, speed: Velocity) -> Velocity {
-        Velocity::new::<velocity::meter_per_second>(self.max_climb_rate).min(STEEPEST * speed)
+        self.approach_speed.min(STEEPEST * speed)
     }
 
     /// The largest push to the side in N next to a push of `up`, within the limits of the tilt and of the thrust.
@@ -741,14 +740,13 @@ mod tests {
         assert!((fastest - 20.071).abs() < 1e-3, "{fastest}");
     }
 
-    /// With 90 % of its thrust, an x500 accelerates upwards at 5.58 m/s^2, for a position time of 0.6 s. On a slow leg,
-    /// three times the speed is less than that.
+    /// The approach speed of this one is 3 m/s. On a slow leg, three times the speed is less than that.
     #[test]
-    fn it_climbs_as_fast_as_it_can_start_and_stop_and_not_too_steeply() {
-        for (speed, expected) in [(20.0, 3.349), (1.2, 3.349), (1.0, 3.0), (0.1, 0.3), (0.0, 0.0)] {
+    fn it_climbs_as_fast_as_it_approaches_and_not_too_steeply() {
+        for (speed, expected) in [(20.0, 3.0), (1.1, 3.0), (0.9, 2.7), (0.1, 0.3), (0.0, 0.0)] {
             let most = vehicle().max_climb_rate(Velocity::new::<velocity::meter_per_second>(speed));
             let most = most.get::<velocity::meter_per_second>();
-            assert!((most - expected).abs() < 1e-3, "at {speed} m/s: {most}");
+            assert!((most - expected).abs() < 1e-12, "at {speed} m/s: {most}");
         }
     }
 

@@ -118,18 +118,11 @@ fn a_flight_against_the_wind_may_take_its_time() {
     assert_on_its_legs(&summary);
 }
 
-/// A flight of the aircraft at 25 m/s from a height of 250 m, in a steady wind to the north in m/s. It has an orbit to
-/// the right, whose `center` is given in metres to the north and to the east, at a height that is `climb` metres
-/// higher. After it comes a level line.
-fn orbit(name: &str, wind: f64, center: [f64; 2], radius_m: f64, turns: f64, climb: f64) -> FlightConfig {
-    let mut config = one_line(VehicleKind::FixedWing, SECONDS, &folder(name));
-    config.source.wind = WindConfig::Steady {
-        to_north_m_s: wind,
-        to_east_m_s: 0.0,
-    };
+/// The legs of [`orbit`], at `speed_m_s`.
+fn orbit_and_line(center: [f64; 2], radius_m: f64, turns: f64, climb: f64, speed_m_s: f64) -> Vec<LegConfig> {
     let [north_m, east_m] = center;
-    let (height_m, speed_m_s) = (250.0 + climb, 25.0);
-    config.leg = vec![
+    let height_m = 250.0 + climb;
+    vec![
         LegConfig::Orbit {
             north_m,
             east_m,
@@ -145,7 +138,19 @@ fn orbit(name: &str, wind: f64, center: [f64; 2], radius_m: f64, turns: f64, cli
             height_m,
             speed_m_s,
         },
-    ];
+    ]
+}
+
+/// A flight of the aircraft at 25 m/s from a height of 250 m, in a steady wind to the north in m/s. It has an orbit to
+/// the right, whose `center` is given in metres to the north and to the east, at a height that is `climb` metres
+/// higher. After it comes a level line.
+fn orbit(name: &str, wind: f64, center: [f64; 2], radius_m: f64, turns: f64, climb: f64) -> FlightConfig {
+    let mut config = one_line(VehicleKind::FixedWing, SECONDS, &folder(name));
+    config.source.wind = WindConfig::Steady {
+        to_north_m_s: wind,
+        to_east_m_s: 0.0,
+    };
+    config.leg = orbit_and_line(center, radius_m, turns, climb, 25.0);
     config
 }
 
@@ -182,4 +187,42 @@ fn an_orbit_in_wind_may_take_its_time() {
     config.leg.truncate(1);
     let summary = fly::run(&config).unwrap();
     assert!(summary.duration.as_seconds() > 232.0, "{summary}");
+}
+
+/// Three turns take 377 s. On an orbit, a multirotor goes to the new height at its approach speed, 3 m/s.
+#[test]
+fn a_multirotor_climbs_on_an_orbit_no_faster_than_it_approaches() {
+    let climbs = |climb| {
+        let mut config = one_line(VehicleKind::Multirotor, SECONDS, &folder("multirotor_orbit"));
+        config.leg = orbit_and_line([0.0, 200.0], 200.0, 3.0, climb, 10.0);
+        config
+    };
+    assert_refused(&climbs(1240.0), "height_m: ");
+    let summary = fly::run(&climbs(1100.0)).unwrap();
+    assert!(summary.legs[1].height.rms < meters(2.0), "{summary}");
+}
+
+/// The number that a message gives is one that can be flown, also if it comes out a rounding error higher or lower.
+#[test]
+fn a_limit_itself_is_not_refused() {
+    // The steepest slope, 3 m up for each metre along the leg, at many speeds.
+    for tenths in 1..=10 {
+        let speed = f64::from(tenths) / 10.0;
+        let mut config = line(VehicleKind::Multirotor, 250.0, speed, 0.0);
+        config.leg = vec![LegConfig::Line {
+            north_m: 10.0,
+            east_m: 0.0,
+            height_m: 280.0,
+            speed_m_s: speed,
+        }];
+        // This plans the flight and doesn't fly it.
+        assert_eq!(fly::warning(&config).unwrap(), None);
+    }
+    // The wind blows at 22.9 m/s, and the aircraft must be 1 m/s faster.
+    let mut config = line(VehicleKind::FixedWing, 250.0, 23.9, 0.0);
+    config.source.wind = WindConfig::Steady {
+        to_north_m_s: 6.0,
+        to_east_m_s: 22.1,
+    };
+    assert_eq!(fly::warning(&config).unwrap(), None);
 }
