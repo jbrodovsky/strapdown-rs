@@ -62,7 +62,8 @@ pub use nalgebra;
 pub use noise::{AccelBiasWalk, AccelNoise, GyroBiasWalk, GyroNoise};
 pub use process::{Coast, InsNoise};
 pub use quantity::{
-    AngularRate, Cross, LinearAcceleration, LinearVelocity, Position, Quantity, RotationVector, Scalar, UnitOf,
+    AngularRate, Cross, ForceVector, LinearAcceleration, LinearVelocity, MagneticField, Position, Quantity,
+    RotationVector, Scalar, TorqueVector, UnitOf,
 };
 pub use start::{StartSigmas, StartState};
 pub use state::{NavState, NavState15, NavState16, mechanize};

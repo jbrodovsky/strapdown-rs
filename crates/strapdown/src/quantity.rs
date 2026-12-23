@@ -1,6 +1,6 @@
 //! What a [`Vec3`] measures, and in which units it is written down.
 //!
-//! A [`Vec3`] has one of five quantities in its type. Its numbers go in and out in any unit that `uom`
+//! A [`Vec3`] has one of eight quantities in its type. Its numbers go in and out in any unit that `uom`
 //! or [`units`](crate::units) has for that quantity:
 //!
 //! | Quantity | SI unit | Units | Also for |
@@ -10,6 +10,9 @@
 //! | [`LinearAcceleration`] | m/s^2 | [`uom::si::acceleration`] | a specific force, an accelerometer's bias |
 //! | [`RotationVector`] | rad | [`uom::si::angle`] | an IMU's angle increment |
 //! | [`AngularRate`] | rad/s | [`uom::si::angular_velocity`] | a gyroscope's bias |
+//! | [`ForceVector`] | N | [`uom::si::force`] | a thrust, a weight |
+//! | [`TorqueVector`] | N m | [`uom::si::torque`] | a moment |
+//! | [`MagneticField`] | T | [`uom::si::magnetic_flux_density`] | what a magnetometer reads |
 //!
 //! Vectors of one quantity add and subtract. These products of two quantities have a name:
 //!
@@ -19,6 +22,7 @@
 //! | `LinearAcceleration * Time = LinearVelocity` | `AngularRate` x `LinearVelocity` = `LinearAcceleration` |
 //! | `AngularRate * Time = RotationVector` | `RotationVector` x `RotationVector` = `RotationVector` |
 //! | and each as a division by `Time` | `RotationVector` x `LinearVelocity` = `LinearVelocity`, and the other way round |
+//! | | `Position` x `ForceVector` = `TorqueVector` |
 //!
 //! For any other product, take the numbers with [`Vec3::si`] and name the result with [`Vec3::from_si`].
 
@@ -27,7 +31,7 @@ use core::ops::{Div, Mul};
 
 use uom::Conversion;
 use uom::si::f64::Time;
-use uom::si::{acceleration, angle, angular_velocity, length, velocity};
+use uom::si::{acceleration, angle, angular_velocity, force, length, magnetic_flux_density, torque, velocity};
 
 use crate::{Frame, Vec3};
 
@@ -68,7 +72,7 @@ pub trait UnitOf<Q: Quantity>: sealed::UnitOf<Q> {
 
 /// A quantity whose vectors have a cross product with those of `R`, which is [`Vec3::cross`].
 ///
-/// Only the products that inertial navigation uses have a name. The [module](self) lists them.
+/// Only the products that navigation and the motion of a vehicle use have a name. The [module](self) lists them.
 #[diagnostic::on_unimplemented(
     message = "the cross product of `{Self}` and `{R}` has no name in this library",
     note = "take the numbers with `Vec3::si` and name the result with `Vec3::from_si`"
@@ -153,6 +157,37 @@ quantities! {
     RotationVector: angle::Angle,
     /// An angular rate or a gyroscope's bias. The SI unit is rad/s.
     AngularRate: angular_velocity::AngularVelocity,
+    /// A force. The SI unit is the newton.
+    ForceVector: force::Force,
+    /// A torque: its direction is the axis that it turns a body about. The SI unit is the newton metre.
+    ///
+    /// # Examples
+    ///
+    /// A force that acts beside a point has a torque about it:
+    ///
+    /// ```
+    /// use strapdown::uom::si::{force, length, torque};
+    /// use strapdown::{Body, ForceVector, Position, TorqueVector, Vec3};
+    ///
+    /// // A weight on the nose turns it down: the pitch, about the right axis, is positive upwards.
+    /// let nose = Vec3::<Body, Position>::new::<length::centimeter>(50.0, 0.0, 0.0);
+    /// let weight = Vec3::<Body, ForceVector>::new::<force::newton>(0.0, 0.0, 10.0);
+    /// let torque: Vec3<Body, TorqueVector> = nose.cross(weight);
+    /// assert_eq!(torque, Vec3::new::<torque::newton_meter>(0.0, -5.0, 0.0));
+    /// ```
+    ///
+    /// An energy has the same dimension, but its units are not units of a torque:
+    ///
+    /// ```compile_fail,E0277
+    /// use strapdown::uom::si::energy;
+    /// use strapdown::{Body, TorqueVector, Vec3};
+    ///
+    /// let torque = Vec3::<Body, TorqueVector>::new::<energy::joule>(0.0, -5.0, 0.0);
+    /// ```
+    TorqueVector: torque::Torque,
+    /// A magnetic field, as a flux density. The SI unit is the tesla. The Earth's field has about
+    /// 20 to 70 uT at the surface.
+    MagneticField: magnetic_flux_density::MagneticFluxDensity,
 }
 
 rates! {
@@ -168,6 +203,8 @@ cross_products! {
     RotationVector x RotationVector = RotationVector,
     RotationVector x LinearVelocity = LinearVelocity,
     LinearVelocity x RotationVector = LinearVelocity,
+    // The torque of a force that acts at a lever arm.
+    Position x ForceVector = TorqueVector,
 }
 
 #[cfg(test)]
@@ -176,9 +213,14 @@ mod tests {
     use rand_chacha::ChaCha12Rng;
     use rand_chacha::rand_core::{Rng, SeedableRng};
     use uom::si::f64::Time;
-    use uom::si::{acceleration, angle, angular_velocity, length, time, velocity};
+    use uom::si::{
+        acceleration, angle, angular_velocity, force, length, magnetic_flux_density, time, torque, velocity,
+    };
 
-    use super::{AngularRate, Cross, LinearAcceleration, LinearVelocity, Position, Quantity, RotationVector, UnitOf};
+    use super::{
+        AngularRate, Cross, ForceVector, LinearAcceleration, LinearVelocity, MagneticField, Position, Quantity,
+        RotationVector, TorqueVector, UnitOf,
+    };
     use crate::{Body, Vec3};
 
     /// Numbers of every size and sign, and now and then a NaN: any 64 bits are one.
@@ -241,6 +283,9 @@ mod tests {
         check_si_unit::<LinearAcceleration, acceleration::meter_per_second_squared>();
         check_si_unit::<RotationVector, angle::radian>();
         check_si_unit::<AngularRate, angular_velocity::radian_per_second>();
+        check_si_unit::<ForceVector, force::newton>();
+        check_si_unit::<TorqueVector, torque::newton_meter>();
+        check_si_unit::<MagneticField, magnetic_flux_density::tesla>();
     }
 
     #[test]
@@ -277,5 +322,6 @@ mod tests {
         check_cross::<RotationVector, RotationVector, RotationVector>();
         check_cross::<RotationVector, LinearVelocity, LinearVelocity>();
         check_cross::<LinearVelocity, RotationVector, LinearVelocity>();
+        check_cross::<Position, ForceVector, TorqueVector>();
     }
 }
