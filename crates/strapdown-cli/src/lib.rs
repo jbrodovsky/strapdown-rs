@@ -9,6 +9,7 @@ pub mod config;
 mod files;
 pub mod import;
 pub mod log;
+pub mod magnetic_field;
 mod plot;
 pub mod replay;
 pub mod score;

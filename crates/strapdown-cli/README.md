@@ -106,6 +106,7 @@ key or part is an error, and nothing runs.
 |---|---|---|---|
 | `[source]` | `kind` | `"recording"`, the only one so far | required |
 | | `path` | the log | required |
+| | `date` | the day of the recording, without quotes: `date = 2026-06-21`. Only `mag` needs it, for the Earth's magnetic field; it must be in 2020 to 2029 | none |
 | `[[estimator]]` | `kind` | `"ekf"` or `"ukf"` | required |
 | | `name` | what the output calls it; no two may be the same | its kind |
 | | `accel_noise_m_s2_per_sqrt_hz` | accelerometer noise, m/s²/√Hz | 0.05 |
@@ -118,6 +119,11 @@ key or part is an error, and nothing runs.
 | | `gate_probability` | probability that a good measurement is accepted, between 0 and 1; not with `gate = false` | 0.999 |
 | | `gate_inflation` | factor on the variance of what was measured after each rejection, 1 or more; not with `gate = false` | 4.0 |
 | | `gate_forced_after` | which failure in a row is fused all the same, a whole number: with 5, four are rejected and the fifth is fused; 0 never forces one; not with `gate = false` | 5 |
+| | `baro` | whether a barometer corrects the height | `false` |
+| | `baro_bias_walk_m_per_sqrt_h` | random walk of the barometer's bias, m/√h; only with `baro = true` | 6.0 |
+| | `mag` | whether a magnetometer corrects the heading | `false` |
+| | `mag_bias_walk_ut_per_sqrt_h` | random walk of the magnetometer's bias, µT/√h; only with `mag = true` | 0.0 |
+| | `unmodeled_magnetic_field_ut` | how far the field may be from the one that the estimator expects, for all reasons but noise, µT; only with `mag = true` | 5.0 |
 | `[output]` | `folder` | where the results go; it is made if needed | required |
 | | `solution_interval_s` | least time between two solutions in the log, s; 0 writes one after every IMU sample | 0.1 |
 
@@ -127,6 +133,10 @@ receiver that is wrong for five fixes in a row has the fifth fused. With `gate_i
 estimator that is sure of itself hardly moves when that happens. Growing less sure isn't enough by
 itself, because the gates of positions and of velocities share one filter: while one of them rejects,
 what the other accepts can throw the estimate far off, for good.
+
+With `baro = true` or `mag = true`, the log's start must state the standard deviation of that sensor's bias:
+`baro_bias_m` or `mag_bias_t`. The importers don't write these, because a recording doesn't say how good its
+sensors are. An estimator that needs one that is missing stops at the start and names it.
 
 The folder gets two files:
 
@@ -241,7 +251,7 @@ fn main() -> Result<(), ReplayError> {
     let log = Path::new("drive.mcap");
     let settings = EstimatorConfig::new(EstimatorKind::Ekf);
     let estimators = vec![
-        NamedEstimator::new("ekf", |start| Ok(Box::new(AnyIns::new(&settings, start)?))),
+        NamedEstimator::new("ekf", |start| Ok(Box::new(AnyIns::new(&settings, start, None)?))),
         NamedEstimator::new("jumper", |start| Ok(Box::new(Jumper::new(start)))),
     ];
     // Writes replay.mcap and track.svg to the folder, as the command does.
@@ -278,10 +288,10 @@ it back a piece at a time, so a long recording is never in memory whole.
 - So does a file that goes on after the end of its log, such as two logs joined with `cat`. Replay each by
   itself.
 - Besides IMU data and fixes, a log can hold samples of a barometer, a magnetometer, an airspeed sensor and
-  a range finder. `replay` copies those into its own log. A config has no settings for them yet, so its
-  estimators use none of them, and the log says `unused` for each sample of the first two. An estimator of
-  one's own can use them. It has to set `baro_bias` and `mag_bias` in the start's `StartSigmas`, since a log
-  doesn't keep these two.
+  a range finder. `replay` copies those into its own log. An estimator uses the first two if its config says so,
+  and otherwise the log says `unused` for each of their samples. Nothing uses the other two yet.
+- A log leaves out the standard deviation of a barometer's or a magnetometer's bias if the start's `StartSigmas`
+  have zero for it. A reader gives zero for one that isn't there.
 - A log takes about 300 bytes per message, so an hour of 100 Hz IMU data is about 100 MB. Logs are
   not compressed, because the compressors that MCAP names need a C compiler.
 

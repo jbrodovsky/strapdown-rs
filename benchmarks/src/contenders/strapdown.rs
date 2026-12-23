@@ -24,7 +24,7 @@ pub(super) const CONTENDER: Contender = Contender {
 };
 
 fn start(start: &StartState, tuning: &Tuning) -> Result<Box<dyn Navigator>, NavError> {
-    Ok(Box::new(Strapdown(AnyIns::new(&config(tuning), start)?)))
+    Ok(Box::new(Strapdown(AnyIns::new(&config(tuning), start, None)?)))
 }
 
 /// The settings that `tuning` stands for.

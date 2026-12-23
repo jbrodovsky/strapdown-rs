@@ -100,7 +100,10 @@ fn measure() -> Numbers {
     let log = import_recording(&folder);
     let estimators = [EstimatorKind::Ekf, EstimatorKind::Ukf].map(EstimatorConfig::new);
     let config = ReplayConfig {
-        source: Source::Recording { path: log.clone() },
+        source: Source::Recording {
+            path: log.clone(),
+            date: None,
+        },
         estimator: estimators.to_vec(),
         output: Output::new(folder.join("output")),
     };

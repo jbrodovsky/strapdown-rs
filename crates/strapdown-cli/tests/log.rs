@@ -1010,7 +1010,8 @@ fn an_attitude_that_is_not_a_unit_quaternion_is_refused() {
 /// One message of format 1 on each channel, with every kind of velocity, measurement and outcome,
 /// beside the item it stands for. No two numbers of a message are equal, and no matrix is symmetric.
 fn format_1() -> Vec<(LogItem, &'static str, &'static str)> {
-    let mut messages = format_1_starts_and_events();
+    let mut messages = format_1_starts();
+    messages.extend(format_1_events());
     messages.extend(format_1_results());
     messages
 }
@@ -1025,7 +1026,7 @@ fn covariance<Q: Quantity>(first: f64) -> Covariance<Ned, Q> {
     Covariance::from_si(Matrix3::from_row_slice(&elements))
 }
 
-fn format_1_starts_and_events() -> Vec<(LogItem, &'static str, &'static str)> {
+fn format_1_starts() -> Vec<(LogItem, &'static str, &'static str)> {
     let start = StartState {
         time: Micros(1),
         position: Vec3::earth_fixed::<length::meter>(2.5, 3.5, 4.5),
@@ -1042,6 +1043,25 @@ fn format_1_starts_and_events() -> Vec<(LogItem, &'static str, &'static str)> {
             mag_bias: MagneticFluxDensity::default(),
         },
     };
+    // Those of the two biases are in the message only if they are stated.
+    let mut with_biases = start;
+    with_biases.sigmas.baro_bias = Length::new::<length::meter>(14.5);
+    with_biases.sigmas.mag_bias = MagneticFluxDensity::new::<magnetic_flux_density::tesla>(15.5);
+    vec![
+        (
+            LogItem::Start(start),
+            "/start",
+            r#"{"time_us":1,"position_ecef_m":[2.5,3.5,4.5],"velocity_ecef_m_s":[5.5,6.5,7.5],"attitude_body_to_ecef_wxyz":[0.08,0.16,0.44,0.88],"sigmas":{"position_m":8.5,"velocity_m_s":9.5,"tilt_rad":10.5,"heading_rad":11.5,"accel_bias_m_s2":12.5,"gyro_bias_rad_s":13.5}}"#,
+        ),
+        (
+            LogItem::Start(with_biases),
+            "/start",
+            r#"{"time_us":1,"position_ecef_m":[2.5,3.5,4.5],"velocity_ecef_m_s":[5.5,6.5,7.5],"attitude_body_to_ecef_wxyz":[0.08,0.16,0.44,0.88],"sigmas":{"position_m":8.5,"velocity_m_s":9.5,"tilt_rad":10.5,"heading_rad":11.5,"accel_bias_m_s2":12.5,"gyro_bias_rad_s":13.5,"baro_bias_m":14.5,"mag_bias_t":15.5}}"#,
+        ),
+    ]
+}
+
+fn format_1_events() -> Vec<(LogItem, &'static str, &'static str)> {
     let sample = |measured_at, available_at, sample| {
         LogItem::Event(SensorEvent {
             measured_at: Micros(measured_at),
@@ -1071,11 +1091,6 @@ fn format_1_starts_and_events() -> Vec<(LogItem, &'static str, &'static str)> {
         covariance: covariance(49.0),
     };
     vec![
-        (
-            LogItem::Start(start),
-            "/start",
-            r#"{"time_us":1,"position_ecef_m":[2.5,3.5,4.5],"velocity_ecef_m_s":[5.5,6.5,7.5],"attitude_body_to_ecef_wxyz":[0.08,0.16,0.44,0.88],"sigmas":{"position_m":8.5,"velocity_m_s":9.5,"tilt_rad":10.5,"heading_rad":11.5,"accel_bias_m_s2":12.5,"gyro_bias_rad_s":13.5}}"#,
-        ),
         (
             sample(14, 15, SensorSample::Imu(increment)),
             "/imu",

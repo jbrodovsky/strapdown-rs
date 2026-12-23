@@ -23,7 +23,7 @@
 //! config file. An unknown key or part is an error.
 //!
 //! **The name of a key ends in the unit of its number**, if it has one: `_m_s2_per_sqrt_hz` stands for m/s^2
-//! per square root of a hertz.
+//! per square root of a hertz, and `_ut` for microteslas.
 
 use std::fmt;
 use std::fs;
@@ -33,7 +33,8 @@ use std::path::{Path, PathBuf};
 use serde::de::value::SeqAccessDeserializer;
 use serde::de::{SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use strapdown::uom::si::f64::Time;
+use strapdown::uom::si::f64::{MagneticFluxDensity, Time};
+use strapdown::uom::si::magnetic_flux_density::microtesla;
 use strapdown::uom::si::{acceleration, angular_velocity, length, time};
 use strapdown::{
     AccelBiasWalk, AccelNoise, BaroBiasWalk, Body, GateConfig, GyroBiasWalk, GyroNoise, InsConfig, InsNoise,
@@ -42,6 +43,9 @@ use strapdown::{
 
 use crate::files::io_error;
 use crate::replay::ReplayError;
+
+/// A day. A config file has it without quotes: `date = 2026-06-21`.
+pub use toml::value::Date;
 
 /// The settings of a replay.
 ///
@@ -58,7 +62,7 @@ use crate::replay::ReplayError;
 ///     ..EstimatorConfig::new(EstimatorKind::Ukf)
 /// };
 /// let config = ReplayConfig {
-///     source: Source::Recording { path: PathBuf::from("target/test_data.mcap") },
+///     source: Source::Recording { path: PathBuf::from("target/test_data.mcap"), date: None },
 ///     estimator: vec![EstimatorConfig::new(EstimatorKind::Ekf), cautious],
 ///     output: Output::new(PathBuf::from("target/replay")),
 /// };
@@ -105,6 +109,10 @@ pub enum Source {
     Recording {
         /// The log.
         path: PathBuf,
+        /// The day of the recording. Only an estimator that uses a magnetometer needs it, for the [Earth's magnetic
+        /// field](crate::magnetic_field), which changes from year to year.
+        #[serde(default)]
+        date: Option<Date>,
     },
 }
 
@@ -173,6 +181,26 @@ pub struct EstimatorConfig {
     /// 0 means never. `None` is the default of [`GateConfig`], and the only choice without a gate.
     #[serde(default)]
     pub gate_forced_after: Option<u32>,
+    /// Whether a barometer corrects the height. The log's start must state how uncertain the
+    /// [bias](strapdown::StartSigmas::baro_bias) is.
+    #[serde(default)]
+    pub baro: bool,
+    /// The random walk of the barometer's bias, in metres per square root of an hour. `None` is 6, as
+    /// [`InsNoise::baro_bias`] suggests for the weather, and the only choice without `baro`.
+    #[serde(default)]
+    pub baro_bias_walk_m_per_sqrt_h: Option<f64>,
+    /// Whether a magnetometer corrects the heading. The log's start must state how uncertain the
+    /// [bias](strapdown::StartSigmas::mag_bias) is, and the source needs a date.
+    #[serde(default)]
+    pub mag: bool,
+    /// The random walk of the magnetometer's bias, in microteslas per square root of an hour. `None` is 0, for a bias
+    /// that stays the same, and the only choice without `mag`.
+    #[serde(default)]
+    pub mag_bias_walk_ut_per_sqrt_h: Option<f64>,
+    /// How far the field at the magnetometer may be from the one that the filter expects, for all reasons but noise, in
+    /// microteslas. `None` is the default of [`InsConfig::unmodeled_magnetic_field`], and the only choice without `mag`.
+    #[serde(default)]
+    pub unmodeled_magnetic_field_ut: Option<f64>,
 }
 
 const fn default_accel_noise() -> f64 {
@@ -198,6 +226,11 @@ const fn default_gnss_scale() -> f64 {
 const fn default_gate() -> bool {
     true
 }
+
+/// The default of [`EstimatorConfig::baro_bias_walk_m_per_sqrt_h`].
+const BARO_BIAS_WALK: f64 = 6.0;
+/// The default of [`EstimatorConfig::mag_bias_walk_ut_per_sqrt_h`].
+const MAG_BIAS_WALK: f64 = 0.0;
 
 /// Where the results of a replay go.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -252,7 +285,7 @@ impl ReplayConfig {
 
 impl EstimatorConfig {
     /// An estimator of `kind` with the default settings: noise that suits a phone, the receiver's own
-    /// standard deviations, no lever arm and the default gate.
+    /// standard deviations, no lever arm, the default gate, and neither a barometer nor a magnetometer.
     pub const fn new(kind: EstimatorKind) -> Self {
         Self {
             name: None,
@@ -267,6 +300,11 @@ impl EstimatorConfig {
             gate_probability: None,
             gate_inflation: None,
             gate_forced_after: None,
+            baro: false,
+            baro_bias_walk_m_per_sqrt_h: None,
+            mag: false,
+            mag_bias_walk_ut_per_sqrt_h: None,
+            unmodeled_magnetic_field_ut: None,
         }
     }
 
@@ -310,7 +348,8 @@ impl EstimatorConfig {
                 what: "gnss_lever_arm_m",
             });
         }
-        self.check_gate()
+        self.check_gate()?;
+        self.check_baro_and_mag()
     }
 
     /// Checks the settings of the gate, which only make sense if it is on.
@@ -327,6 +366,28 @@ impl EstimatorConfig {
             "gate_probability: it must be more than 0 and less than 1"
         } else if !self.gate_inflation.is_none_or(inflation_is_good) {
             "gate_inflation: it must be finite and 1 or more"
+        } else {
+            return Ok(());
+        };
+        Err(NavError::Invalid { what })
+    }
+
+    /// Checks the settings of the barometer and of the magnetometer, which only make sense with that sensor.
+    fn check_baro_and_mag(&self) -> Result<(), NavError> {
+        let without_use = |used: bool, setting: Option<f64>| !used && setting.is_some();
+        let is_bad = |setting: Option<f64>| !setting.is_none_or(|number| number.is_finite() && number >= 0.0);
+        let what = if without_use(self.baro, self.baro_bias_walk_m_per_sqrt_h) {
+            "baro_bias_walk_m_per_sqrt_h: it has no use without `baro = true`"
+        } else if without_use(self.mag, self.mag_bias_walk_ut_per_sqrt_h) {
+            "mag_bias_walk_ut_per_sqrt_h: it has no use without `mag = true`"
+        } else if without_use(self.mag, self.unmodeled_magnetic_field_ut) {
+            "unmodeled_magnetic_field_ut: it has no use without `mag = true`"
+        } else if is_bad(self.baro_bias_walk_m_per_sqrt_h) {
+            "baro_bias_walk_m_per_sqrt_h: it must be finite and zero or more"
+        } else if is_bad(self.mag_bias_walk_ut_per_sqrt_h) {
+            "mag_bias_walk_ut_per_sqrt_h: it must be finite and zero or more"
+        } else if is_bad(self.unmodeled_magnetic_field_ut) {
+            "unmodeled_magnetic_field_ut: it must be finite and zero or more"
         } else {
             return Ok(());
         };
@@ -350,8 +411,12 @@ impl EstimatorConfig {
 
     /// The settings of the INS, for one that is made around a filter that no config names.
     ///
-    /// They leave out [`gnss_scale`](Self::gnss_scale), which is not the INS's: an
-    /// [`AnyIns`](crate::replay::AnyIns) scales each fix before the INS gets it.
+    /// They leave out what is not the INS's, or not known here:
+    ///
+    /// - [`gnss_scale`](Self::gnss_scale): an [`AnyIns`](crate::replay::AnyIns) scales each fix before the INS gets it.
+    /// - [`baro`](Self::baro): an INS uses a barometer if its filter has a state for the bias.
+    /// - [`mag`](Self::mag): the INS also needs the [Earth's magnetic
+    ///   field](crate::magnetic_field::earth_magnetic_field) at the start.
     ///
     /// # Errors
     ///
@@ -368,7 +433,9 @@ impl EstimatorConfig {
                 .gate_forced_after
                 .map_or(default_gate.forced_after, NonZeroU32::new),
         };
-        Ok(InsConfig {
+        let baro_bias_walk = self.baro_bias_walk_m_per_sqrt_h.unwrap_or(BARO_BIAS_WALK);
+        let mag_bias_walk = self.mag_bias_walk_ut_per_sqrt_h.unwrap_or(MAG_BIAS_WALK);
+        let mut config = InsConfig {
             gnss_lever_arm: self.lever_arm(),
             gate: self.gate.then_some(gate),
             ..InsConfig::new(InsNoise {
@@ -384,11 +451,14 @@ impl EstimatorConfig {
                 gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(
                     self.gyro_bias_walk_rad_s_per_sqrt_s,
                 ),
-                // The filters of a replay have no states for these.
-                baro_bias: BaroBiasWalk::from_si(0.0),
-                mag_bias: MagBiasWalk::from_si(0.0),
+                baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(baro_bias_walk),
+                mag_bias: MagBiasWalk::per_root_hour::<microtesla>(mag_bias_walk),
             })
-        })
+        };
+        if let Some(field) = self.unmodeled_magnetic_field_ut {
+            config.unmodeled_magnetic_field = MagneticFluxDensity::new::<microtesla>(field);
+        }
+        Ok(config)
     }
 }
 

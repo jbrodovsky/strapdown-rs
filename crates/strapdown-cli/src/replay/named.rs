@@ -26,7 +26,7 @@ impl<'a> NamedEstimator<'a> {
     /// use strapdown_cli::replay::{AnyIns, NamedEstimator};
     ///
     /// let config = EstimatorConfig::new(EstimatorKind::Ekf);
-    /// let ekf = NamedEstimator::new("ekf", |start| Ok(Box::new(AnyIns::new(&config, start)?)));
+    /// let ekf = NamedEstimator::new("ekf", |start| Ok(Box::new(AnyIns::new(&config, start, None)?)));
     /// ```
     pub fn new(
         name: impl Into<String>,

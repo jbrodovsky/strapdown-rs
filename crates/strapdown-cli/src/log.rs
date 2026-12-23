@@ -90,8 +90,9 @@ const LONGEST_RECORD: usize = 1024 * 1024;
 pub enum LogItem {
     /// The state in which a run starts. The events that follow belong to it.
     ///
-    /// **A log doesn't keep how uncertain the biases of a barometer and a magnetometer are**, since `strapdown replay`
-    /// only fuses GNSS. [`LogReader`] gives zero for both. Set them before you start a filter with states for them.
+    /// **A deviation of zero for the bias of a barometer or a magnetometer stands for one that nobody stated**, as in
+    /// every log from an importer. It isn't written, and a [`LogReader`] gives zero for one that isn't there. An
+    /// estimator that uses the sensor [refuses such a start](crate::replay::AnyIns::new).
     Start(StartState),
     /// A sensor event.
     Event(SensorEvent),

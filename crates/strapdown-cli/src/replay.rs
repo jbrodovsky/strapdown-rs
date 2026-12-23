@@ -27,14 +27,17 @@ use std::path::Path;
 
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::{Ekf, Ukf};
+use strapdown::uom::si::f64::{Length, MagneticFluxDensity};
+use strapdown::uom::si::{length, magnetic_flux_density};
 use strapdown::{
     Covariance, Estimator, FixVelocity, Ins, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution,
-    NavState15, Outcome, SensorEvent, SensorSample, SensorSource, StartState,
+    NavState, NavState15, NavState19, Outcome, SensorEvent, SensorSample, SensorSource, StartState,
 };
 
-use crate::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
+use crate::config::{Date, EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
 use crate::files::{Unfinished, io_error};
 use crate::log::{LogItem, LogReader, LogWriter, Segment};
+use crate::magnetic_field::earth_magnetic_field;
 use crate::plot::GroundTrack;
 
 pub use error::ReplayError;
@@ -44,7 +47,9 @@ use named::check_names;
 
 /// An INS whose filter was chosen when the program ran, by an [`EstimatorConfig`].
 ///
-/// Both filters have the covariance reset on, which matters after a gap in the IMU data.
+/// Every filter has the covariance reset on, which matters after a gap in the IMU data. It has states for the biases of
+/// a barometer and a magnetometer only if the config asks for one of these sensors. It reports the samples of a sensor
+/// that isn't asked for as unused.
 ///
 /// # Examples
 ///
@@ -81,7 +86,8 @@ use named::check_names;
 ///         mag_bias: MagneticFluxDensity::default(),
 ///     },
 /// };
-/// let ins = AnyIns::new(&EstimatorConfig::new(EstimatorKind::Ukf), &start)?;
+/// // Only an estimator that uses a magnetometer needs the date.
+/// let ins = AnyIns::new(&EstimatorConfig::new(EstimatorKind::Ukf), &start, None)?;
 /// assert_eq!(ins.solution().position, start.position);
 /// # Ok::<(), strapdown::NavError>(())
 /// ```
@@ -90,52 +96,115 @@ pub struct AnyIns {
     ins: InsByKind,
     /// What the standard deviations of the fixes are multiplied by.
     gnss_scale: f64,
+    /// Whether the INS gets the samples of a barometer.
+    baro: bool,
 }
 
-/// An INS of each [`EstimatorKind`].
+/// An INS of each [`EstimatorKind`], without and with states for the biases of a barometer and a magnetometer.
 #[derive(Clone, Debug)]
 enum InsByKind {
     Ekf(Ins<Ekf<NavState15<f64>>, f64, 0, 15>),
     Ukf(Ins<Ukf<NavState15<f64>>, f64, 0, 15>),
+    AidedEkf(Ins<Ekf<NavState19<f64>>, f64, 4, 19>),
+    AidedUkf(Ins<Ukf<NavState19<f64>>, f64, 4, 19>),
 }
 
 impl AnyIns {
-    /// The INS that `config` asks for, at `start`.
+    /// The INS that `config` asks for, at `start`. `date` is the day of the start, which only a magnetometer needs: the
+    /// INS takes the [Earth's magnetic field](earth_magnetic_field) from the start to its end.
     ///
     /// # Errors
     ///
     /// Returns [`NavError::Invalid`] or [`NavError::NonFinite`] if a setting or a standard deviation of
-    /// `start` cannot be used, and says which. Returns [`NavError::NearEarthCentre`] if `start` is within
+    /// `start` cannot be used, and says which. A deviation of zero for the bias of a barometer or a magnetometer that
+    /// `config` uses is one: it means that nobody stated it, and a filter that believed it would be wrong without
+    /// knowing. Returns [`NavError::Invalid`] too if `config` uses a magnetometer and `date` is `None` or not in the
+    /// years of the [model](earth_magnetic_field). Returns [`NavError::NearEarthCentre`] if `start` is within
     /// 50 km of the Earth's centre, and [`NavError::Filter`] if the filter refuses the start.
-    pub fn new(config: &EstimatorConfig, start: &StartState) -> Result<Self, NavError> {
-        let ins_config = config.ins_config()?;
-        let mean: NavState15<f64> = start.mean();
-        let covariance = Dense::new(start.covariance()?)?;
-        let ins = match config.kind {
-            EstimatorKind::Ekf => {
-                let filter = Ekf::new(mean, covariance)?.with_covariance_reset(true);
-                InsByKind::Ekf(Ins::new(filter, start.time, ins_config)?)
+    pub fn new(config: &EstimatorConfig, start: &StartState, date: Option<Date>) -> Result<Self, NavError> {
+        let mut ins_config = config.ins_config()?;
+        if config.mag {
+            let date = date.ok_or(NavError::Invalid {
+                what: "mag: the Earth's magnetic field needs a day, so state the `date` in `[source]`",
+            })?;
+            ins_config.magnetic_field = Some(earth_magnetic_field(&start.position, date)?);
+        }
+        let ins = if config.baro || config.mag {
+            let start = with_both_biases(start, config)?;
+            match config.kind {
+                EstimatorKind::Ekf => InsByKind::AidedEkf(Ins::new(ekf(&start)?, start.time, ins_config)?),
+                EstimatorKind::Ukf => InsByKind::AidedUkf(Ins::new(ukf(&start)?, start.time, ins_config)?),
             }
-            EstimatorKind::Ukf => {
-                let filter = Ukf::new(mean, covariance)?.with_covariance_reset(true);
-                InsByKind::Ukf(Ins::new(filter, start.time, ins_config)?)
+        } else {
+            match config.kind {
+                EstimatorKind::Ekf => InsByKind::Ekf(Ins::new(ekf(start)?, start.time, ins_config)?),
+                EstimatorKind::Ukf => InsByKind::Ukf(Ins::new(ukf(start)?, start.time, ins_config)?),
             }
         };
         Ok(Self {
             ins,
             gnss_scale: config.gnss_scale,
+            baro: config.baro,
         })
     }
+}
+
+fn ekf<const E: usize, const N: usize>(start: &StartState) -> Result<Ekf<NavState<f64, E, N>>, NavError> {
+    let covariance = Dense::new(start.covariance()?)?;
+    Ok(Ekf::new(start.mean(), covariance)?.with_covariance_reset(true))
+}
+
+fn ukf<const E: usize, const N: usize>(start: &StartState) -> Result<Ukf<NavState<f64, E, N>>, NavError> {
+    let covariance = Dense::new(start.covariance()?)?;
+    Ok(Ukf::new(start.mean(), covariance)?.with_covariance_reset(true))
+}
+
+/// `start` for a filter with states for the biases of a barometer and a magnetometer, of which `config` uses one or
+/// both.
+///
+/// An unscented filter needs a deviation above zero for each state. That of a sensor that isn't used is set to 1, whatever
+/// the start says: nothing measures that bias, so it tells the filter nothing about the other states.
+fn with_both_biases(start: &StartState, config: &EstimatorConfig) -> Result<StartState, NavError> {
+    let mut start = *start;
+    let sigmas = &mut start.sigmas;
+    if !config.baro {
+        sigmas.baro_bias = Length::new::<length::meter>(1.0);
+    } else if sigmas.baro_bias == Length::default() {
+        return Err(NavError::Invalid {
+            what: "baro: the start doesn't state the deviation of the barometer's bias (`baro_bias_m` in a log)",
+        });
+    }
+    if !config.mag {
+        sigmas.mag_bias = MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(1.0);
+    } else if sigmas.mag_bias == MagneticFluxDensity::default() {
+        return Err(NavError::Invalid {
+            what: "mag: the start doesn't state the deviation of the magnetometer's bias (`mag_bias_t` in a log)",
+        });
+    }
+    Ok(start)
 }
 
 impl Estimator for AnyIns {
     /// Takes in one event, as [`Ins`] does. The covariances of a fix are first multiplied by the
     /// square of the scale.
     fn handle(&mut self, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
+        // An INS would use it if its filter has a state for the bias, which it also has for a magnetometer alone.
+        if matches!(event.sample, SensorSample::Baro(_)) && !self.baro {
+            report(MeasurementReport {
+                measured_at: event.measured_at,
+                kind: MeasurementKind::BaroHeight,
+                nis: None,
+                degrees_of_freedom: 1,
+                outcome: Outcome::Unused,
+            });
+            return Ok(());
+        }
         let event = with_scaled_fix(event, self.gnss_scale);
         match &mut self.ins {
             InsByKind::Ekf(ins) => ins.handle(&event, report),
             InsByKind::Ukf(ins) => ins.handle(&event, report),
+            InsByKind::AidedEkf(ins) => ins.handle(&event, report),
+            InsByKind::AidedUkf(ins) => ins.handle(&event, report),
         }
     }
 
@@ -143,6 +212,8 @@ impl Estimator for AnyIns {
         match &self.ins {
             InsByKind::Ekf(ins) => ins.solution(),
             InsByKind::Ukf(ins) => ins.solution(),
+            InsByKind::AidedEkf(ins) => ins.solution(),
+            InsByKind::AidedUkf(ins) => ins.solution(),
         }
     }
 }
@@ -424,12 +495,12 @@ pub fn run(config: &ReplayConfig) -> Result<Vec<Summary>, ReplayError> {
     for estimator in &config.estimator {
         estimator.check_named()?;
     }
+    let Source::Recording { path, date } = &config.source;
     let any_ins = config.estimator.iter().map(|estimator| {
         NamedEstimator::new(estimator.name(), move |start| {
-            Ok(Box::new(AnyIns::new(estimator, start)?))
+            Ok(Box::new(AnyIns::new(estimator, start, *date)?))
         })
     });
-    let Source::Recording { path } = &config.source;
     replay_estimators(path, any_ins.collect(), &config.output)
 }
 

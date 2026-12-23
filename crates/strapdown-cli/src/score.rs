@@ -233,7 +233,8 @@ pub struct WithheldScore {
 /// fix that is followed by a used one in the same interval is compared with a point that already knows
 /// of that later fix.
 ///
-/// [`score_estimator`] does the same for an estimator that no config names.
+/// [`score_estimator`] does the same for an estimator that no config names, and for one that uses a magnetometer: an
+/// [`AnyIns`] needs the date of the log for that, which this function doesn't have.
 ///
 /// # Errors
 ///
@@ -260,7 +261,7 @@ pub struct WithheldScore {
 pub fn score_withheld(config: &EstimatorConfig, log: &Path, withhold: Withhold) -> Result<WithheldScore, ReplayError> {
     config.check_named()?;
     score_estimator(config.name(), log, withhold, Micros(0), config.lever_arm(), |start| {
-        Ok(Box::new(AnyIns::new(config, start)?))
+        Ok(Box::new(AnyIns::new(config, start, None)?))
     })
 }
 

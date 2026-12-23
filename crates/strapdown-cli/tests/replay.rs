@@ -122,7 +122,10 @@ fn reports(folder: &Path, name: &str) -> Vec<MeasurementReport> {
 /// A replay of `log` into `folder`.
 fn config(log: &Path, folder: &Path, estimators: &[EstimatorConfig]) -> ReplayConfig {
     ReplayConfig {
-        source: Source::Recording { path: log.to_owned() },
+        source: Source::Recording {
+            path: log.to_owned(),
+            date: None,
+        },
         estimator: estimators.to_vec(),
         output: Output::new(folder.to_owned()),
     }
@@ -992,7 +995,7 @@ fn the_example_has_the_documented_defaults() {
     let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/replay.toml");
     let config = ReplayConfig::read(&example).unwrap();
     let path = PathBuf::from("target/test_data.mcap");
-    assert_eq!(config.source, Source::Recording { path });
+    assert_eq!(config.source, Source::Recording { path, date: None });
     assert_eq!(config.output, Output::new(PathBuf::from("target/replay")));
     assert_eq!(config.estimator, [ekf(), ukf()]);
     let expected = EstimatorConfig {
@@ -1008,6 +1011,11 @@ fn the_example_has_the_documented_defaults() {
         gate_probability: None,
         gate_inflation: None,
         gate_forced_after: None,
+        baro: false,
+        baro_bias_walk_m_per_sqrt_h: None,
+        mag: false,
+        mag_bias_walk_ut_per_sqrt_h: None,
+        unmodeled_magnetic_field_ut: None,
     };
     assert_eq!(ekf(), expected);
 }
@@ -1410,7 +1418,7 @@ fn any_estimator_can_be_replayed() {
 
     let make = |config: EstimatorConfig| {
         NamedEstimator::new(config.name().to_owned(), move |start| {
-            Ok(Box::new(AnyIns::new(&config, start)?))
+            Ok(Box::new(AnyIns::new(&config, start, None)?))
         })
     };
     let summaries = replay_estimators(&log, vec![make(ekf()), make(ukf())], &Output::new(by_makers.clone())).unwrap();

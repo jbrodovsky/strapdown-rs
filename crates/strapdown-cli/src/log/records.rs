@@ -131,6 +131,21 @@ struct SigmasRecord {
     heading_rad: Number,
     accel_bias_m_s2: Number,
     gyro_bias_rad_s: Number,
+    // Many recordings have no barometer or no magnetometer, and importers don't state these.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    baro_bias_m: Option<Number>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mag_bias_t: Option<Number>,
+}
+
+/// A number that a log leaves out if it is zero.
+fn unless_zero(number: f64) -> Option<Number> {
+    (number != 0.0).then_some(Number(number))
+}
+
+/// The number that [`unless_zero`] made `number` from.
+fn or_zero(number: Option<Number>) -> f64 {
+    number.map_or(0.0, |number| number.0)
 }
 
 impl From<&StartState> for StartRecord {
@@ -148,6 +163,8 @@ impl From<&StartState> for StartRecord {
                 heading_rad: Number(sigmas.heading.get::<angle::radian>()),
                 accel_bias_m_s2: Number(sigmas.accel_bias.get::<acceleration::meter_per_second_squared>()),
                 gyro_bias_rad_s: Number(sigmas.gyro_bias.get::<angular_velocity::radian_per_second>()),
+                baro_bias_m: unless_zero(sigmas.baro_bias.get::<length::meter>()),
+                mag_bias_t: unless_zero(sigmas.mag_bias.get::<magnetic_flux_density::tesla>()),
             },
         }
     }
@@ -168,9 +185,8 @@ impl From<StartRecord> for StartState {
                 heading: Angle::new::<angle::radian>(sigmas.heading_rad.0),
                 accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(sigmas.accel_bias_m_s2.0),
                 gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(sigmas.gyro_bias_rad_s.0),
-                // `LogItem::Start` says that a log doesn't keep these.
-                baro_bias: Length::default(),
-                mag_bias: MagneticFluxDensity::default(),
+                baro_bias: Length::new::<length::meter>(or_zero(sigmas.baro_bias_m)),
+                mag_bias: MagneticFluxDensity::new::<magnetic_flux_density::tesla>(or_zero(sigmas.mag_bias_t)),
             },
         }
     }
