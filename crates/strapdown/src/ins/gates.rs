@@ -3,6 +3,8 @@
 //! The gating itself is [`estimate`]'s. This chooses its limits, and keeps a gate for each kind of
 //! measurement.
 
+use core::num::NonZeroU32;
+
 use estimate::FilterError;
 use estimate::filter::{InflateObserved, Update};
 use estimate::gate::{Gate, GateOutcome, GateRecovery};
@@ -17,25 +19,36 @@ use crate::{NavError, Outcome};
 /// When a GNSS measurement counts as an outlier, and what is done about it.
 ///
 /// A measurement is an outlier if its normalised innovation squared (NIS) is larger than chance
-/// allows, given how sure the filter and the receiver are. An outlier isn't fused.
+/// allows, given how sure the filter and the receiver are. An outlier isn't fused, unless too many of
+/// its kind came in a row.
 ///
-/// The filter can also be the one that is wrong. So with each outlier it becomes less sure of what
-/// the measurement observes, until it accepts such measurements again. **A receiver that is wrong
-/// for long enough is therefore believed in the end.** The [`estimate::gate`] module describes both
-/// steps.
+/// The filter can also be the one that is wrong, so there are two ways back. By default, with each
+/// rejection it becomes less sure of what the measurement observes, and the fifth failure in a row is
+/// fused whatever its NIS. **So a receiver that is wrong for five fixes in a row has the fifth
+/// fused.** How far that moves the estimate depends on how unsure the filter is: with an
+/// [`inflation`](Self::inflation) of 1, a filter that is sure of itself hardly moves. The
+/// [`estimate::gate`] module describes both steps.
+///
+/// Growing less sure is not enough by itself, because the gates share one filter. While one rejects,
+/// the variance of what it observes grows, and with it the correlations with the rest of the state.
+/// A measurement of another kind that is accepted then can throw what was rejected far off, and the
+/// two gates can take turns at this until the filter is lost for good. A receiver that states
+/// standard deviations much smaller than its errors can bring this about.
 ///
 /// A gate costs accuracy while the filter is surer of itself than it should be, for example after a
 /// start with a badly wrong heading. It then rejects good measurements and drifts until its
-/// uncertainty has caught up. A gate is on by default because, averaged over five phone recordings,
-/// the errors were slightly smaller with it than without.
+/// uncertainty has caught up or a measurement is forced. A gate is on by default because, averaged
+/// over five phone recordings, the errors were slightly smaller with it than without.
 ///
 /// # Examples
 ///
 /// ```
+/// use core::num::NonZeroU32;
 /// use strapdown::{GateConfig, InsConfig, InsNoise};
 ///
 /// let noise = InsNoise { accel: 0.05, gyro: 1e-3, accel_bias: 1e-3, gyro_bias: 1e-5, extra: [] };
-/// assert_eq!(InsConfig::new(noise).gate, Some(GateConfig { probability: 0.999, inflation: 4.0 }));
+/// let default = GateConfig { probability: 0.999, inflation: 4.0, forced_after: NonZeroU32::new(5) };
+/// assert_eq!(InsConfig::new(noise).gate, Some(default));
 /// let stricter = GateConfig { probability: 0.99, ..GateConfig::default() };
 /// let config = InsConfig { gate: Some(stricter), ..InsConfig::new(noise) };
 /// let without_a_gate = InsConfig { gate: None, ..config };
@@ -52,23 +65,35 @@ pub struct GateConfig {
     /// The factor by which each rejection multiplies the filter's variance of what was measured: 1
     /// or more. The larger it is, the sooner a filter that is wrong finds its way back, but also the
     /// sooner a run of bad measurements is believed. At 1, a filter that is wrong and sure of itself may
-    /// reject every measurement from then on.
+    /// reject every measurement until one is [forced](Self::forced_after).
     pub inflation: f64,
+    /// Which failure in a row is fused all the same, and reported as
+    /// [`Outcome::Forced`]: with 5, four measurements are rejected and the fifth is fused. 1 fuses
+    /// every measurement, and only reports the outliers as forced. `None` never forces one, and then
+    /// a filter that is wrong may never find its way back.
+    ///
+    /// Each kind of measurement is counted by itself, and any that is accepted starts its count again.
+    pub forced_after: Option<NonZeroU32>,
 }
 
+/// The failure in a row that the default gate fuses.
+const DEFAULT_FORCED_AFTER: u32 = 5;
+
 impl Default for GateConfig {
-    /// A probability of 0.999, and after each rejection four times the variance, which is twice the
-    /// standard deviation.
+    /// A probability of 0.999, after each rejection four times the variance, which is twice the
+    /// standard deviation, and the fifth failure in a row forced.
     fn default() -> Self {
         Self {
             probability: 0.999,
             inflation: 4.0,
+            forced_after: NonZeroU32::new(DEFAULT_FORCED_AFTER),
         }
     }
 }
 
 impl GateConfig {
-    /// Checks both settings. The error names the one that cannot be used.
+    /// Checks the probability and the inflation; the error names the one that cannot be used.
+    /// [`forced_after`](Self::forced_after) needs no check: its type holds only usable values.
     pub(super) fn check(&self) -> Result<(), NavError> {
         if !(self.probability > 0.0 && self.probability < 1.0) {
             return Err(BAD_PROBABILITY);
@@ -84,6 +109,9 @@ const BAD_PROBABILITY: NavError = NavError::Invalid {
     what: "gate probability",
 };
 const BAD_INFLATION: NavError = NavError::Invalid { what: "gate inflation" };
+const BAD_FORCED_AFTER: NavError = NavError::Invalid {
+    what: "gate forced after",
+};
 
 /// A gate for each kind of GNSS measurement, so that each kind is judged and counted by itself. They
 /// share the filter: a rejection also makes it less sure of what is correlated with the measurement.
@@ -97,9 +125,15 @@ pub(super) struct Gates<T> {
 impl<T: RealField + Copy> Gates<T> {
     /// The gates that `config` asks for. A probability that `T` cannot tell from 0 or 1 is refused.
     pub(super) fn new(config: &GateConfig) -> Result<Self, NavError> {
-        let recovery = GateRecovery::none()
+        let mut recovery = GateRecovery::none()
             .with_inflation(narrow(config.inflation))
             .map_err(|_| BAD_INFLATION)?;
+        if let Some(failure) = config.forced_after {
+            // Only zero is refused, which the type rules out.
+            recovery = recovery
+                .with_forced_update(failure.get())
+                .map_err(|_| BAD_FORCED_AFTER)?;
+        }
         let probability = narrow(config.probability);
         let refused = |_| BAD_PROBABILITY;
         Ok(Self {

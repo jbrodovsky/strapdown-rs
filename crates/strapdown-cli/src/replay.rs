@@ -155,8 +155,11 @@ pub struct Summary {
     pub name: String,
     /// How many runs the log has. Each started a new estimator.
     pub segments: usize,
-    /// How many measurements were fused, including any that looked wrong and were forced.
+    /// How many measurements were fused, not counting the forced ones.
     pub accepted: usize,
+    /// How many measurements were fused although they looked wrong, because too many of their kind
+    /// before them had been rejected.
+    pub forced: usize,
     /// How many measurements a gate kept out.
     pub rejected: usize,
     /// How many measurements were not fused for another reason, including those that were still
@@ -178,6 +181,7 @@ pub fn summary_table(summaries: &[Summary]) -> String {
         "estimator",
         "segments",
         "accepted",
+        "forced",
         "rejected",
         "unused",
         "position NIS/DOF",
@@ -196,6 +200,7 @@ pub fn summary_table(summaries: &[Summary]) -> String {
             summary.name.clone(),
             summary.segments.to_string(),
             summary.accepted.to_string(),
+            summary.forced.to_string(),
             summary.rejected.to_string(),
             summary.unused.to_string(),
             nis(summary.position_nis),
@@ -241,6 +246,7 @@ impl NisTotal {
 pub(crate) struct Tally {
     segments: usize,
     accepted: usize,
+    forced: usize,
     rejected: usize,
     unused: usize,
     /// Given to the estimator of the present run, and not reported yet.
@@ -264,7 +270,8 @@ impl Tally {
     fn add(&mut self, report: &MeasurementReport) {
         self.waiting = self.waiting.saturating_sub(1);
         let count = match report.outcome {
-            Outcome::Accepted | Outcome::Forced => &mut self.accepted,
+            Outcome::Accepted => &mut self.accepted,
+            Outcome::Forced => &mut self.forced,
             Outcome::Rejected => &mut self.rejected,
             Outcome::Unused => &mut self.unused,
         };
@@ -292,6 +299,7 @@ impl Tally {
             name: name.to_owned(),
             segments: self.segments,
             accepted: self.accepted,
+            forced: self.forced,
             rejected: self.rejected,
             unused: self.unused,
             position_nis: self.position.per_degree(),
@@ -580,7 +588,7 @@ mod tests {
     use super::Tally;
 
     /// Counts one report of each of `outcomes`.
-    fn counted(outcomes: &[Outcome]) -> (usize, usize, usize) {
+    fn counted(outcomes: &[Outcome]) -> (usize, usize, usize, usize) {
         let mut tally = Tally::default();
         for outcome in outcomes {
             tally.add(&MeasurementReport {
@@ -591,17 +599,16 @@ mod tests {
                 outcome: *outcome,
             });
         }
-        (tally.accepted, tally.rejected, tally.unused)
+        (tally.accepted, tally.forced, tally.rejected, tally.unused)
     }
 
     #[test]
     fn each_outcome_has_its_count() {
-        assert_eq!(counted(&[Outcome::Accepted]), (1, 0, 0));
-        // It looked wrong, but it was fused.
-        assert_eq!(counted(&[Outcome::Forced]), (1, 0, 0));
-        assert_eq!(counted(&[Outcome::Rejected]), (0, 1, 0));
-        assert_eq!(counted(&[Outcome::Unused]), (0, 0, 1));
+        assert_eq!(counted(&[Outcome::Accepted]), (1, 0, 0, 0));
+        assert_eq!(counted(&[Outcome::Forced]), (0, 1, 0, 0));
+        assert_eq!(counted(&[Outcome::Rejected]), (0, 0, 1, 0));
+        assert_eq!(counted(&[Outcome::Unused]), (0, 0, 0, 1));
         let every = [Outcome::Accepted, Outcome::Forced, Outcome::Rejected, Outcome::Unused];
-        assert_eq!(counted(&every), (2, 1, 1));
+        assert_eq!(counted(&every), (1, 1, 1, 1));
     }
 }

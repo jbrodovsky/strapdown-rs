@@ -114,8 +114,16 @@ key or part is an error, and nothing runs.
 | | `gate` | whether measurements that look wrong are rejected | `true` |
 | | `gate_probability` | probability that a good measurement is accepted, between 0 and 1; not with `gate = false` | 0.999 |
 | | `gate_inflation` | factor on the variance of what was measured after each rejection, 1 or more; not with `gate = false` | 4.0 |
+| | `gate_forced_after` | which failure in a row is fused all the same, a whole number: with 5, four are rejected and the fifth is fused; 0 never forces one; not with `gate = false` | 5 |
 | `[output]` | `folder` | where the results go; it is made if needed | required |
 | | `solution_interval_s` | least time between two solutions in the log, s; 0 writes one after every IMU sample | 0.1 |
+
+The gate has two ways back for an estimator that is itself wrong. By default, each rejection makes it
+less sure of what was measured, and the fifth failure in a row is forced: fused whatever it says. So a
+receiver that is wrong for five fixes in a row has the fifth fused. With `gate_inflation = 1`, an
+estimator that is sure of itself hardly moves when that happens. Growing less sure isn't enough by
+itself, because the gates of positions and of velocities share one filter: while one of them rejects,
+what the other accepts can throw the estimate far off, for good.
 
 The folder gets two files:
 
@@ -130,7 +138,8 @@ Both appear only when the whole log has been read without an error. Until then t
 which `replay.mcap` is the log being replayed is refused.
 
 In the table on the terminal, a fix counts as one measurement of the position and, if it has a
-velocity, one of that. `unused` includes fixes that were still waiting for IMU data when their run
+velocity, one of that. `forced` counts those that looked wrong and were fused all the same, which
+`accepted` leaves out; `replay.mcap` marks each one. `unused` includes fixes that were still waiting for IMU data when their run
 ended. The NIS per degree of freedom averages 1 if the uncertainty that the filter states is right.
 It covers rejected measurements too, because a gate would otherwise make any filter look consistent.
 Each segment of the log starts new estimators from its own start state.

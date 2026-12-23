@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::fs;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -247,7 +248,8 @@ fn code_and_config_give_identical_output() {
     let log = folder.join("drive.mcap");
     write_log(&log, &items(&recording));
     let settings = "accel_noise = 0.04\ngyro_noise = 2e-3\naccel_bias_walk = 3e-4\ngyro_bias_walk = 4e-6\n\
-                    gnss_lever_arm_m = [0.5, 0, -1]\ngate_probability = 0.5\ngate_inflation = 1.25\n";
+                    gnss_lever_arm_m = [0.5, 0, -1]\ngate_probability = 0.5\ngate_inflation = 1.25\n\
+                    gate_forced_after = 3\n";
     let toml = format!(
         "[source]\nkind = \"recording\"\npath = {log:?}\n\n\
          [[estimator]]\nkind = \"ekf\"\n{settings}\n[[estimator]]\nkind = \"ukf\"\n{settings}\n\
@@ -269,6 +271,7 @@ fn code_and_config_give_identical_output() {
         gate: Some(GateConfig {
             probability: 0.5,
             inflation: 1.25,
+            forced_after: NonZeroU32::new(3),
         }),
         ..InsConfig::new(noise)
     };
@@ -513,13 +516,14 @@ fn fixes_that_still_wait_at_the_end_count_as_unused() {
         let Summary {
             segments,
             accepted,
+            forced,
             rejected,
             unused,
             ..
         } = *summary;
         // Positions and velocities count one each: 2 fused, 2 too late, and 2 and 1 left waiting.
         assert_eq!((summary.name.as_str(), segments), (name, 2));
-        assert_eq!((accepted, rejected, unused), (2, 0, 5));
+        assert_eq!((accepted, forced, rejected, unused), (2, 0, 0, 5));
         let outcomes: Vec<_> = reports(&output, name).iter().map(|report| report.outcome).collect();
         assert_eq!(
             outcomes,
@@ -735,14 +739,16 @@ fn settings_that_cannot_be_used_are_refused_before_any_output() {
         );
     }
     // Settings of a gate that is off.
-    for (setting, gate_probability, gate_inflation) in [
-        ("gate_probability", Some(0.99), None),
-        ("gate_inflation", None, Some(3.0)),
+    for (setting, gate_probability, gate_inflation, gate_forced_after) in [
+        ("gate_probability", Some(0.99), None, None),
+        ("gate_inflation", None, Some(3.0), None),
+        ("gate_forced_after", None, None, Some(5)),
     ] {
         let estimator = EstimatorConfig {
             gate: false,
             gate_probability,
             gate_inflation,
+            gate_forced_after,
             ..ekf()
         };
         refused(&config(&log, &output, &[estimator]), setting);
@@ -787,6 +793,7 @@ fn the_example_has_the_documented_defaults() {
         gate: true,
         gate_probability: None,
         gate_inflation: None,
+        gate_forced_after: None,
     };
     assert_eq!(ekf(), expected);
 }
@@ -1255,6 +1262,7 @@ fn the_summary_table_has_a_row_for_each_estimator() {
         name: name.to_owned(),
         segments: 3,
         accepted: 12_345,
+        forced: 42,
         rejected: 0,
         unused: 7,
         position_nis,
@@ -1264,7 +1272,7 @@ fn the_summary_table_has_a_row_for_each_estimator() {
     let lines: Vec<_> = table.lines().collect();
     assert_eq!(lines.len(), 3, "{table}");
     let cells: Vec<_> = lines[1].split_whitespace().collect();
-    assert_eq!(cells, ["ekf", "3", "12345", "0", "7", "0.988", "-"]);
+    assert_eq!(cells, ["ekf", "3", "12345", "42", "0", "7", "0.988", "-"]);
     assert!(lines[2].starts_with("a longer name"));
     // The columns line up.
     assert!(lines.iter().all(|line| line.len() == lines[0].len()), "{table}");
