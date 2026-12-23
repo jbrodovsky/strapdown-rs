@@ -4,7 +4,8 @@ Inertial navigation in Rust.
 
 > **This is the `v2` branch. v2 is in development and is not usable yet.** v1 (`strapdown-core`,
 > `strapdown-sim` and `strapdown-geonav`) lives on the
-> [`main` branch](https://github.com/jbrodovsky/strapdown-rs/tree/main).
+> [`main` branch](https://github.com/jbrodovsky/strapdown-rs/tree/main). A copy of its code is in
+> [`attic/`](attic/), to refer back to.
 
 strapdown v2 is a toolkit of navigation and autopilot parts, built on the
 [`estimate`](https://github.com/jbrodovsky/estimate) filtering crate. It is a rewrite: v1's design
@@ -72,3 +73,5 @@ Licensed under either the [Apache License, Version 2.0](LICENSE-APACHE) or the
 [MIT license](LICENSE-MIT), at your option. Unless you state otherwise, any contribution you
 intentionally submit for inclusion in this work is dual licensed in the same way, without any
 additional terms or conditions.
+
+The code in `attic/` stays under v1's [MIT license](attic/LICENSE).

@@ -13,6 +13,7 @@ Stage 1 is planned in [docs/superpowers/plans](docs/superpowers/plans/).
   `crates/strapdown-cli/` (the `strapdown` binary with its `import` command, the importers of Sensor
   Logger folders and of v1's tables, and the MCAP log format).
 - `docs/`: the design and plans. `papers/`: paper sources; their scripts need code on `main`.
+- `attic/`: v1 as it was, to refer back to. Nothing builds, tests or publishes it.
 
 ## Commands
 
