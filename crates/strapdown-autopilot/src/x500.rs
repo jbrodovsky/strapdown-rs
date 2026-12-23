@@ -13,7 +13,9 @@ use strapdown::uom::si::f64::{AngularVelocity, Force, Length, Mass, MassRate, Ti
 use strapdown::uom::si::{angular_velocity, force, length, mass, mass_rate, time, torque, velocity};
 use strapdown::{Body, TorqueVector, Vec3};
 
-use crate::{ControlFault, MultirotorProperties, MultirotorResponse, PathLaws, PidAttitude, torque_limits};
+use crate::{
+    ControlFault, MultirotorManoeuvres, MultirotorProperties, MultirotorResponse, PathLaws, PidAttitude, torque_limits,
+};
 
 /// How much torque each radian of an attitude error asks for, in N m/rad, and each rad/s of a wrong rate.
 ///
@@ -42,6 +44,46 @@ pub fn response() -> MultirotorResponse {
         velocity_time: seconds(0.2),
         wind_time: seconds(2.0),
         approach_speed: Velocity::new::<velocity::meter_per_second>(3.0),
+    }
+}
+
+/// How the vehicle takes off, flies along lines and lands.
+///
+/// PX4's numbers are the defaults of its release 1.15, or those of its simulated x500. The [`response`] sets how fast
+/// the vehicle can stop, and the default [`HealthLimits`](strapdown::HealthLimits) how well it knows where it is.
+pub fn manoeuvres() -> MultirotorManoeuvres {
+    let meters = Length::new::<length::meter>;
+    let seconds = Time::new::<time::second>;
+    let meters_per_second = Velocity::new::<velocity::meter_per_second>;
+    MultirotorManoeuvres {
+        // The slowest speed that PX4 gives a motor that is armed. All four together lift 4 % of the weight.
+        idle_speed: AngularVelocity::new::<angular_velocity::radian_per_second>(150.0),
+        // In this time it is some 20 cm up, and its feet are clear of the ground.
+        lift_off_time: seconds(0.25),
+        // PX4's speed for a take-off, and half of the approach speed.
+        climb_speed: meters_per_second(1.5),
+        // PX4's speed for missions.
+        line_speed: meters_per_second(5.0),
+        // It slows down to the approach speed of 3 m/s in the first two metres, and stops in the others.
+        braking_distance: meters(4.0),
+        // A fix can move the known position by a metre, so a closer limit would take long to meet.
+        arrival_distance: meters(1.0),
+        // The velocity is trusted up to a deviation of 0.5 m/s.
+        arrival_speed: meters_per_second(0.5),
+        // PX4's speed down in a mission.
+        descent_speed: meters_per_second(1.5),
+        // One metre to slow down, and two for the height of the start, which is known no better than that.
+        landing_height: meters(3.0),
+        // Half of what the design allows at the first contact. The rest is for gusts.
+        landing_speed: meters_per_second(0.5),
+        // A tenth of the approach speed. When the known position jumps, this asks for no more than 9 degrees of tilt.
+        landing_side_speed: meters_per_second(0.3),
+        // Half of the landing speed, and what PX4 calls no motion up or down.
+        least_sink_rate: meters_per_second(0.25),
+        // Just above the least thrust that keeps it level, which is 17 % of the weight. It falls with 0.8 g.
+        let_go_thrust: 0.2,
+        // In the air it falls 1 m in this time. PX4 takes a second in all, and the design wants less.
+        touchdown_time: seconds(0.5),
     }
 }
 

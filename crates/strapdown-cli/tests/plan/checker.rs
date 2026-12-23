@@ -34,7 +34,7 @@ impl Ability {
                 Self {
                     ground_speed: map.speed,
                     course_rate: per_second(control.max_course_rate(speed, height).unwrap()),
-                    climb_rate: control.max_climb_rate().get::<velocity::meter_per_second>(),
+                    climb_rate: control.max_climb_rate(speed).get::<velocity::meter_per_second>(),
                 }
             }
             VehicleKind::FixedWing => {

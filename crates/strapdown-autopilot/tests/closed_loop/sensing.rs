@@ -46,13 +46,16 @@ pub(crate) fn microtesla(number: f64) -> MagneticFluxDensity {
     MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(number)
 }
 
-/// Where the plane touches the Earth, at a height of 200 m.
+/// The height at which the plane touches the Earth, in metres.
+pub(crate) const PLANE_HEIGHT: f64 = 200.0;
+
+/// Where the plane touches the Earth.
 pub(crate) fn origin() -> Geodetic {
     let origin = LatitudeLongitude {
         latitude: Angle::new::<angle::degree>(45.0),
         longitude: Angle::new::<angle::degree>(10.0),
     };
-    Geodetic::new(origin, meters(200.0)).unwrap()
+    Geodetic::new(origin, meters(PLANE_HEIGHT)).unwrap()
 }
 
 pub(crate) fn plane() -> TangentPlane {
@@ -147,6 +150,26 @@ pub(crate) fn ukf(mean: State, covariance: &StateCovariance) -> Ukf<State> {
     filter.with_covariance_reset(true)
 }
 
+/// The settings of an INS with the noise of the [`sensor_errors`].
+pub(crate) fn ins_config() -> InsConfig {
+    let SensorErrors { imu, gnss, .. } = sensor_errors();
+    // The barometer's bias changes with a time constant of a day. The magnetometer's stays the same.
+    let baro_walk = start_sigmas().baro_bias * (2.0_f64 / 24.0).sqrt();
+    let noise = InsNoise {
+        accel: imu.accel_noise,
+        gyro: imu.gyro_noise,
+        accel_bias: imu.accel_bias_walk,
+        gyro_bias: imu.gyro_bias_walk,
+        baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(baro_walk.value),
+        mag_bias: MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.0),
+    };
+    InsConfig {
+        gnss_lever_arm: gnss.unwrap().lever_arm,
+        magnetic_field: Some(magnetic_field()),
+        ..InsConfig::new(noise)
+    }
+}
+
 /// An estimator that starts one standard deviation away from the true state, in each direction.
 pub(crate) fn ins<K, F>(filter: fn(State, &StateCovariance) -> K, world: &Simulator<F, 4>) -> InsWith<K>
 where
@@ -164,25 +187,16 @@ where
         sigmas: start_sigmas(),
         biases: StartBiases::default(),
     };
-    let covariance = start.covariance().unwrap();
+    ins_from(filter, &start)
+}
 
-    let SensorErrors { imu, gnss, .. } = sensor_errors();
-    // The barometer's bias changes with a time constant of a day. The magnetometer's stays the same.
-    let baro_walk = start_sigmas().baro_bias * (2.0_f64 / 24.0).sqrt();
-    let noise = InsNoise {
-        accel: imu.accel_noise,
-        gyro: imu.gyro_noise,
-        accel_bias: imu.accel_bias_walk,
-        gyro_bias: imu.gyro_bias_walk,
-        baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(baro_walk.value),
-        mag_bias: MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.0),
-    };
-    let config = InsConfig {
-        gnss_lever_arm: gnss.unwrap().lever_arm,
-        magnetic_field: Some(magnetic_field()),
-        ..InsConfig::new(noise)
-    };
-    Ins::new(filter(start.mean(), &covariance), world.time(), config).unwrap()
+/// An estimator that starts from `start` and knows how much noise the sensors make.
+pub(crate) fn ins_from<K>(filter: fn(State, &StateCovariance) -> K, start: &StartState) -> InsWith<K>
+where
+    K: InsFilter<f64, EXTRA_STATES, STATES>,
+{
+    let covariance = start.covariance().unwrap();
+    Ins::new(filter(start.mean(), &covariance), start.time, ins_config()).unwrap()
 }
 
 /// From `begin` on, the magnetometer also measures a field of so many microteslas to the front and to the right, which

@@ -47,19 +47,24 @@
 //!
 //! **A reading that is higher than any steady flight can reach isn't believed either.** The fastest one goes down the
 //! steepest path that the control asks for, 30 degrees, with full throttle: the drag is then as large as the thrust and
-//! the pull of the weight together. For an Aerosonde, that is 44 m/s at sea level. In level flight it reaches 32 m/s,
-//! which leaves room for gusts. A pitot tube gives such a reading when water or ice blocks it in a climb: it keeps its
-//! pressure, while that of the air around it falls. In a climb of 2.5 m/s, it took up to 37 s until that was noticed,
-//! and the aircraft was 24 m too low by then.
+//! the pull of the weight together. In thin air the motor has less thrust, so the limit is lower. For an Aerosonde, it
+//! is 1192 Pa at sea level, which is 44 m/s, and 970 Pa in 4 km. In level flight at sea level it reaches 32 m/s, which
+//! leaves room for gusts.
+//!
+//! A pitot tube gives such a reading when water or ice blocks it in a climb: it keeps its pressure, while that of the
+//! air around it falls. In simulated climbs that began at up to 5 km, in still air and in moderate gusts, an Aerosonde
+//! got up to 80 m too low. The slower the climb, the later it is noticed: after some minutes at 0.5 m/s or less.
 //!
 //! **A wrong reading between these limits isn't noticed, and the status shows nothing.** The sensor of an Aerosonde was
-//! stuck for a minute, in level flight and in a climb of 2.5 m/s, with 25 m/s asked for:
+//! stuck for 150 s at 250 m in still air, in level flight and in a climb of 2.5 m/s, with either attitude controller
+//! and with 25 m/s asked for:
 //!
-//! - With a reading that is too high, the aircraft flies too low, and slower too if the reading is below 38 m/s. At
-//!   28 m/s, it slowed down to 20.8 m/s and got 8 m too low. The worst were 20.1 m/s, and 24 m too low in the climb.
-//! - With one that is too low, it flies too fast, at up to 33 m/s, and up to 27 m too high. **From 19 to 24 m/s, it has
-//!   no power left to climb as it should.** It then falls behind by about 1 m in each second, for as long as the climb
-//!   goes on.
+//! - With a reading that is too high, the aircraft flies up to 30 m too low, and mostly slower too, down to 18 m/s.
+//!   **With 22 m/s asked for, it got slower than its stall speed.**
+//! - With one that is too low, it flies too fast, at up to 33 m/s, and up to 30 m too high.
+//! - **In the climb, a reading from 19 to 24 m/s leaves it no power to climb as it should.** It then falls behind by up
+//!   to 2.4 m in each second, for as long as the climb goes on. Just below the upper limit it falls behind too, until
+//!   the limit has come down to the reading. If the climb begins high up, that can be hundreds of metres.
 //!
 //! # When the motor fails
 //!
@@ -135,6 +140,7 @@
 //!     height_time: seconds(4.0),
 //!     airspeed_time: seconds(3.0),
 //!     learning_time: seconds(6.0),
+//!     climb_gain: 2.0,
 //! };
 //! let mut vehicle = FixedWing::new(&properties, &response)?;
 //! let limits = torque_limits(Vec3::forward_right_down::<torque::newton_meter>(54.0, 20.0, 22.0))?;
@@ -169,9 +175,14 @@
 //! # Ok::<(), strapdown_autopilot::ControlFault>(())
 //! ```
 
+mod commands;
 mod energy;
+pub mod landing;
+pub mod manoeuvres;
+pub mod procedures;
 mod surfaces;
 mod turn;
+pub mod wind;
 
 use regulate::ControlError;
 use strapdown::nalgebra::Vector2;
@@ -181,7 +192,10 @@ use strapdown::{AngularRate, Body, Ltp, RollPitchHeading, Rot, TorqueVector, Vec
 
 use crate::vehicle::PART_OF_COURSE_RATE;
 use crate::{Allocated, AttitudeThrust, ControlFault, FlightState, FromPath, PathSetpoint, TorqueThrust, Vehicle};
+pub use commands::FixedWingCommand;
 use energy::EnergyControl;
+pub use manoeuvres::{FixedWingMemory, FixedWingPilot};
+pub use procedures::{FixedWingProcedures, LandingProcedure};
 use surfaces::Surfaces;
 use turn::TurnControl;
 
@@ -217,6 +231,9 @@ pub struct CourseSpeedHeight {
     ///
     /// In gusts and in rising air, the aircraft flies faster than this. For an Aerosonde in air that rises at 4 m/s, it
     /// is up to 2.4 m/s, and 5 m/s without an airspeed sensor.
+    ///
+    /// Ask for no more than [`FixedWing::max_airspeed`]. With more, a steep descent gets so fast that the reading of
+    /// the airspeed is believed and not believed in turn, and the aircraft pulls up each time, with several g.
     pub airspeed: Velocity,
     /// The height above the ellipsoid, as in [`FlightState::height`].
     pub height: Length,
@@ -358,6 +375,11 @@ pub struct FixedWingResponse {
     pub airspeed_time: Time,
     /// The time over which the aircraft learns its drag and its pitch, where they aren't as its properties say.
     pub learning_time: Time,
+    /// How much more climb is asked for at once, for each m/s that was asked for before and didn't come. Zero or more.
+    ///
+    /// With zero, the aircraft goes up and down with the air, and only makes up for the height that this costs. The
+    /// larger the number, the better it holds its climb rate in gusts, until the nose begins to swing.
+    pub climb_gain: f64,
 }
 
 /// The control of a fixed-wing aircraft with ailerons, an elevator, a rudder and one propeller. The [module](self) has
@@ -374,8 +396,6 @@ pub struct FixedWing {
     cruise_pressure: f64,
     /// The dynamic pressure at the least airspeed that is believed, in Pa.
     least_reading: f64,
-    /// The same at the highest one.
-    highest_reading: f64,
     turn: TurnControl,
     energy: EnergyControl,
     surfaces: Surfaces,
@@ -399,13 +419,11 @@ impl FixedWing {
         check_that_it_can_fly(properties)?;
         check_that_the_surfaces_turn_it_the_right_way(properties)?;
         let stall_pressure = sea_level_pressure(properties.stall_speed);
-        let energy = EnergyControl::new(properties, response)?;
         Ok(Self {
             cruise_pressure: sea_level_pressure(properties.cruise.airspeed),
             least_reading: LEAST_READING * LEAST_READING * stall_pressure,
-            highest_reading: energy.pressure_in_the_fastest_dive(),
             turn: TurnControl::new(stall_pressure, response),
-            energy,
+            energy: EnergyControl::new(properties, response)?,
             surfaces: Surfaces::new(properties)?,
         })
     }
@@ -481,7 +499,7 @@ impl FixedWing {
     /// How the air comes at the aircraft, as its sensor says, or as in cruise without a reading.
     fn airflow(&self, now: &FlightState) -> Result<Airflow, ControlFault> {
         let density = density_at(now.height)?;
-        let believed = self.believed_reading(now);
+        let believed = self.believed_reading(now, density);
         let dynamic_pressure = believed.unwrap_or(self.cruise_pressure);
         Ok(Airflow {
             density,
@@ -491,13 +509,46 @@ impl FixedWing {
         })
     }
 
-    /// The dynamic pressure that the airspeed sensor read, in Pa, if the aircraft can fly like that.
-    fn believed_reading(&self, now: &FlightState) -> Result<f64, ControlFault> {
+    /// The dynamic pressure that the airspeed sensor read, in Pa, if the aircraft can fly like that in air of this
+    /// `density`.
+    fn believed_reading(&self, now: &FlightState, density: f64) -> Result<f64, ControlFault> {
         let reading = now.dynamic_pressure.ok_or(ControlFault::AirspeedMissing)?.value;
-        if reading.is_finite() && (self.least_reading..=self.highest_reading).contains(&reading) {
+        let highest_reading = self.energy.pressure_in_the_fastest_dive(density);
+        if reading.is_finite() && (self.least_reading..=highest_reading).contains(&reading) {
             Ok(reading)
         } else {
             Err(ControlFault::AirspeedNotBelieved)
+        }
+    }
+
+    /// What the attitude controller should do for a bank and a pitch in rad and a thrust in N. `elapsed` is the time until
+    /// the next call, in s.
+    fn with_this_attitude(
+        &self,
+        bank: f64,
+        pitch: f64,
+        thrust: f64,
+        now: &FlightState,
+        air: &Airflow,
+        elapsed: f64,
+    ) -> AttitudeThrust {
+        // The aircraft turns with the bank that it has, and not yet with the one that it should have.
+        let heading_rate = turn::heading_rate(self.present_bank(now, air), air);
+        // An aircraft has no heading of its own to want, so it gets the present one. The attitude is held until the
+        // next call, though, and the aircraft turns on. So it is the heading in the middle of that time: with the one
+        // at its start, the rudder would hold the turn back.
+        let heading = now.attitude.roll_pitch_heading().heading.value + heading_rate * elapsed / 2.0;
+        let attitude = Rot::from_roll_pitch_heading(RollPitchHeading {
+            roll: Angle::new::<angle::radian>(bank),
+            pitch: Angle::new::<angle::radian>(pitch),
+            heading: Angle::new::<angle::radian>(heading),
+        });
+        let turning =
+            Vec3::<Ltp, AngularRate>::north_east_down::<angular_velocity::radian_per_second>(0.0, 0.0, heading_rate);
+        AttitudeThrust {
+            attitude,
+            rate: attitude.inverse() * turning,
+            thrust: Force::new::<force::newton>(thrust),
         }
     }
 
@@ -525,27 +576,11 @@ impl Vehicle for FixedWing {
         let bank = self.turn.bank(command, now, &air);
         // On a copy, since a vehicle that fails must stay as it was.
         let mut energy = self.energy;
-        let (pitch, thrust) = energy.pitch_and_thrust(command, now, &air, bank, elapsed)?;
+        let most_thrust = energy.full_thrust(air.density);
+        let (pitch, thrust) = energy.pitch_and_thrust(command, now, &air, bank, most_thrust, elapsed)?;
         self.energy = energy;
 
-        // The aircraft turns with the bank that it has, and not yet with the one that it should have.
-        let heading_rate = turn::heading_rate(self.present_bank(now, &air), &air);
-        // An aircraft has no heading of its own to want, so it gets the present one. The attitude is held until the
-        // next call, though, and the aircraft turns on. So it is the heading in the middle of that time: with the one
-        // at its start, the rudder would hold the turn back.
-        let heading = now.attitude.roll_pitch_heading().heading.value + heading_rate * elapsed / 2.0;
-        let attitude = Rot::from_roll_pitch_heading(RollPitchHeading {
-            roll: Angle::new::<angle::radian>(bank),
-            pitch: Angle::new::<angle::radian>(pitch),
-            heading: Angle::new::<angle::radian>(heading),
-        });
-        let turning =
-            Vec3::<Ltp, AngularRate>::north_east_down::<angular_velocity::radian_per_second>(0.0, 0.0, heading_rate);
-        Ok(AttitudeThrust {
-            attitude,
-            rate: attitude.inverse() * turning,
-            thrust: Force::new::<force::newton>(thrust),
-        })
+        Ok(self.with_this_attitude(bank, pitch, thrust, now, &air, elapsed))
     }
 
     fn allocate(
@@ -573,6 +608,14 @@ impl Vehicle for FixedWing {
     /// below the stall speed there, and for an airspeed that is negative or not a number.
     ///
     /// Higher up the wing carries less: in 1 km, an Aerosonde at 25 m/s turns 12 % slower than at sea level.
+    ///
+    /// **An orbit that takes this whole rate can be flown, but not exactly**, because little is left to correct the
+    /// course with, above all on the way into the circle. The status shows no failure. So give an orbit more room.
+    ///
+    /// A simulated Aerosonde flew one turn at sea level in still air, after a line that leads onto the circle, with
+    /// each path law and attitude controller. At its cruise speed of 25 m/s, it was off the smallest orbit by up to
+    /// 11 m RMS, and by up to 3 m with twice the radius. The turns after the first are closer. Faster, it needs more
+    /// room: at 31.5 m/s, it was off the smallest orbit by up to 24 m.
     fn max_course_rate(&self, airspeed: Velocity, height: Length) -> Result<AngularVelocity, ControlFault> {
         let density = density_at(height)?;
         // An airspeed that is negative or not a number becomes zero here.
@@ -590,7 +633,8 @@ impl Vehicle for FixedWing {
     }
 
     fn check_airspeed(&self, now: &FlightState) -> Result<(), ControlFault> {
-        self.believed_reading(now).map(|_| ())
+        let density = density_at(now.height)?;
+        self.believed_reading(now, density).map(|_| ())
     }
 }
 
@@ -674,6 +718,7 @@ fn check_that_all_are_usable(
         height_time,
         airspeed_time,
         learning_time,
+        climb_gain,
     } = response;
     for (number, reason) in [
         (mass.value, "mass isn't a positive number"),
@@ -705,6 +750,9 @@ fn check_that_all_are_usable(
         if !number.is_finite() {
             return Err(ControlFault::Setting(reason));
         }
+    }
+    if !climb_gain.is_finite() || *climb_gain < 0.0 {
+        return Err(ControlFault::Setting("climb_gain isn't zero or more"));
     }
     Ok(())
 }
@@ -1225,6 +1273,26 @@ mod tests {
         assert!((pitch - expected).abs() < ROUNDING, "{pitch} instead of {expected}");
     }
 
+    /// The aircraft is asked to climb at 3 m/s, and doesn't climb at all. With a gain of 2, the next call asks for a path
+    /// that climbs at 3 + 2 * 3 = 9 m/s.
+    #[test]
+    fn it_answers_a_climb_that_did_not_come_at_once() {
+        let climbing = CourseSpeedHeight {
+            climb_rate: meters_per_second(3.0),
+            ..straight()
+        };
+        let mut vehicle = vehicle();
+        let mut pitch = || {
+            let wanted = vehicle.attitude_and_thrust(&climbing, &flying(25.0), seconds(0.02));
+            let angles = wanted.unwrap().attitude.roll_pitch_heading();
+            angles.pitch.get::<angle::degree>()
+        };
+        let path = |climb: f64| 3.09 + libm::asin(climb / 25.0).to_degrees();
+        assert!((pitch() - path(3.0)).abs() < ROUNDING);
+        // It has begun to learn, too: up to 0.023 degrees in a step, as below.
+        assert!((pitch() - path(9.0)).abs() < 0.03);
+    }
+
     /// For a minute, the aircraft is asked to climb and stays where it is, as in a strong downdraught.
     #[test]
     fn it_learns_only_so_much() {
@@ -1232,7 +1300,12 @@ mod tests {
             climb_rate: meters_per_second(3.0),
             ..straight()
         };
-        let mut vehicle = vehicle();
+        // What it has learned shows alone if it doesn't answer the last call at once.
+        let response = FixedWingResponse {
+            climb_gain: 0.0,
+            ..response()
+        };
+        let mut vehicle = FixedWing::new(&properties(), &response).unwrap();
         for _ in 0..3_000 {
             vehicle
                 .attitude_and_thrust(&climbing, &flying(25.0), seconds(0.02))
@@ -1305,6 +1378,20 @@ mod tests {
         ] {
             assert_eq!(check(flying(airspeed).dynamic_pressure), expected, "{airspeed} m/s");
         }
+    }
+
+    /// In 4 km, the thrust is 66 N * 0.8194 / 1.225 = 44.1 N, and half the weight 53.9 N. The drag is 98.1 N at 970 Pa.
+    #[test]
+    fn it_believes_less_dynamic_pressure_in_thin_air() {
+        let check = |dynamic_pressure| {
+            vehicle().check_airspeed(&FlightState {
+                height: Length::new::<length::meter>(4_000.0),
+                dynamic_pressure: Some(Pressure::new::<pressure::pascal>(dynamic_pressure)),
+                ..flying(25.0)
+            })
+        };
+        assert_eq!(check(965.0), Ok(()));
+        assert_eq!(check(975.0), Err(ControlFault::AirspeedNotBelieved));
     }
 
     /// If the drag doesn't grow with the airspeed, there is no fastest dive.
@@ -1480,7 +1567,7 @@ mod tests {
     #[test]
     fn a_setting_that_cannot_work_is_refused_by_name() {
         type Change = fn(&mut FixedWingProperties, &mut FixedWingResponse);
-        let cases: [(Change, &str); 16] = [
+        let cases: [(Change, &str); 18] = [
             (|aircraft, _| aircraft.mass = -aircraft.mass, "mass"),
             (
                 |aircraft, _| aircraft.stall_speed = meters_per_second(0.0),
@@ -1528,6 +1615,8 @@ mod tests {
                 |_, response| response.learning_time = seconds(f64::NAN),
                 "learning_time",
             ),
+            (|_, response| response.climb_gain = -1.0, "climb_gain"),
+            (|_, response| response.climb_gain = f64::NAN, "climb_gain"),
         ];
         for (change, name) in cases {
             let (mut properties, mut response) = (properties(), response());

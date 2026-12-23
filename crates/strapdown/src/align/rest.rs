@@ -4,7 +4,7 @@
 //! by the [`Standstill`](crate::Standstill) shows there, if one waits long enough.
 
 use estimate::consistency::nees;
-use nalgebra::{Matrix3, Vector3};
+use nalgebra::{Matrix1, Matrix3, Vector1, Vector3};
 use uom::si::angle::radian;
 use uom::si::f64::{Angle, Length, MagneticFluxDensity, Velocity};
 use uom::si::length::meter;
@@ -12,7 +12,7 @@ use uom::si::magnetic_flux_density::tesla;
 use uom::si::velocity::meter_per_second;
 
 use super::averages::{Averages, Mean};
-use super::missing::{HiddenMovement, Missing};
+use super::missing::{HiddenMovement, Missing, SensorProblem};
 use crate::standstill::MOST_OF_THREE;
 use crate::{Geodetic, ImuIncrement, InsNoise, Micros, Vec3};
 
@@ -24,8 +24,18 @@ const SECOND: Micros = Micros(1_000_000);
 const SECONDS: usize = 11;
 /// The first five seconds are compared with the newest five.
 const HALF: usize = 5;
+/// For how long a vehicle has to stand, so that all but the second that goes on are over.
+pub(super) const STOOD_ENOUGH: Micros = Micros(10_000_000);
 /// For how long a sensor has to be heard, so that it has measured in both halves of the newest ten seconds.
 pub(super) const HEARD_ENOUGH: Micros = Micros(5_000_000);
+/// How much the height of a barometer changes with the wind and with doors, as a deviation in m. 4 m are 48 Pa.
+///
+/// It takes 22 m to be [`beyond_doubt`] then, or 270 Pa, which is all the pressure of a wind of 21 m/s. One second that
+/// is off by less puts the mean of all of them off by 2 m, and the height of a fix is hardly known as well as that.
+const PRESSURE_VARIES: f64 = 4.0;
+
+/// How far two means of one sensor are apart, if its errors don't explain it.
+type Apart<const D: usize> = fn(&Mean<D>, &Mean<D>) -> Option<Length>;
 
 /// What was measured since a vehicle came to stand: the newest ten seconds, and the first five to compare them with.
 #[derive(Clone, Copy, Debug)]
@@ -100,35 +110,62 @@ impl Rest {
         Averages::of_all(&self.seconds)
     }
 
-    /// The mean of what a sensor measured in the newest ten seconds. `None` if it hasn't measured in both halves of
-    /// them, because there is nothing then to hold its newest measurements against.
+    /// For how long the vehicle has stood.
+    pub(super) fn stood(&self) -> Micros {
+        let [.., current] = &self.seconds;
+        current.end().since(self.since).unwrap_or(Micros(0))
+    }
+
+    /// Why this rest is too short for a start, if it is.
+    pub(super) fn too_short(&self) -> Option<Missing> {
+        (!self.is_long_enough()).then(|| Missing::Time {
+            stood: self.stood(),
+            after: self.after,
+        })
+    }
+
+    /// The mean position of the fixes, and how uncertain one of them is.
+    pub(super) fn position(&self) -> Result<(Vector3<f64>, Matrix3<f64>), SensorProblem> {
+        let fixes = self.mean_of(|second| &second.antenna, positions_apart)?;
+        fixes.with_covariance_of_one().ok_or(SensorProblem::Silent)
+    }
+
+    /// The mean height that the barometer gave, and how uncertain that is.
+    pub(super) fn baro_height(&self) -> Result<(Vector1<f64>, Matrix1<f64>), SensorProblem> {
+        let samples = self.mean_of(|second| &second.baro_height, heights_apart)?;
+        samples.with_covariance().ok_or(SensorProblem::Silent)
+    }
+
+    /// The mean magnetic field, and how uncertain that is. A stray sample [shows as a change](field_changed).
+    pub(super) fn field(&self) -> Result<(Vector3<f64>, Matrix3<f64>), SensorProblem> {
+        let samples = self.mean_of(|second| &second.field, |_, _| None)?;
+        samples.with_covariance().ok_or(SensorProblem::Silent)
+    }
+
+    /// The mean of what a sensor measured in the newest ten seconds.
     ///
-    /// Until ten seconds are over, the newer half is enough. There is no start by then anyway.
-    pub(super) fn mean_of<const D: usize>(&self, sensor: fn(&Averages) -> &Mean<D>) -> Option<Mean<D>> {
+    /// It has to have measured in both halves of them, because there is nothing otherwise to hold its newest measurements
+    /// against. Until ten seconds are over, the newer half is enough. There is no start by then anyway.
+    fn mean_of<const D: usize>(
+        &self,
+        sensor: fn(&Averages) -> &Mean<D>,
+        apart: Apart<D>,
+    ) -> Result<Mean<D>, SensorProblem> {
         let (older, newer) = self.seconds.split_at(HALF);
         let has_measured = |half: &[Averages]| half.iter().any(|second| !sensor(second).is_empty());
-        let is_enough = has_measured(newer) && (has_measured(older) || !self.is_long_enough());
-        is_enough.then(|| Mean::of_all(self.seconds.iter().map(sensor)))
-    }
-
-    /// For how many full seconds a sensor has been heard that has no [mean](Self::mean_of): those after the second of
-    /// its first measurement in the newer half, without the one that goes on.
-    pub(super) fn heard<const D: usize>(&self, sensor: fn(&Averages) -> &Mean<D>) -> Micros {
-        let newer = self.seconds.iter().skip(HALF);
-        let since_the_first = newer.skip_while(|second| sensor(second).is_empty());
-        Micros(since_the_first.skip(2).map(|_| SECOND.0).sum())
-    }
-
-    /// Why this rest isn't enough for a start yet.
-    pub(super) fn doubt(&self) -> Option<Missing> {
-        if self.is_long_enough() {
-            self.stray_fix().map(Missing::FixesDisagree)
-        } else {
-            Some(Missing::Time {
-                since: self.since,
-                after: self.after,
-            })
+        if !has_measured(newer) {
+            return Err(SensorProblem::Silent);
         }
+        if self.is_long_enough() && !has_measured(older) {
+            // The second of its first measurement and the one that goes on aren't full ones.
+            let since_the_first = newer.iter().skip_while(|second| sensor(second).is_empty());
+            let full_seconds = since_the_first.skip(2).map(|_| SECOND.0);
+            return Err(SensorProblem::HeardFor(Micros(full_seconds.sum())));
+        }
+        if let Some(distance) = self.stray_second(sensor, apart) {
+            return Err(SensorProblem::Disagrees(distance));
+        }
+        Ok(Mean::of_all(self.seconds.iter().map(sensor)))
     }
 
     /// What is different now from when the vehicle came to stand, if noise, the walk of the biases and the errors of the
@@ -145,22 +182,26 @@ impl Rest {
     /// How far the vehicle is from where it came to stand. A stray fix is no movement: that holds the start back for as
     /// long as it is among the newest.
     fn displaced(&self, first: &Averages, newest: &Averages) -> Option<HiddenMovement> {
-        let displaced = distance(&first.antenna, &newest.antenna)?;
+        let displaced = positions_apart(&first.antenna, &newest.antenna)?;
         self.stray_fix()
             .is_none()
             .then_some(HiddenMovement::Distance(displaced))
     }
 
-    /// How far the fixes of one second are from all others, if their errors don't explain it. The largest such distance.
-    fn stray_fix(&self) -> Option<Length> {
-        let seconds = || self.seconds.iter().enumerate();
-        let to_others = |(index, second): (usize, &Averages)| {
+    /// How far what a sensor measured in one second is [`Apart`] from all the rest. The largest such distance.
+    fn stray_second<const D: usize>(&self, sensor: fn(&Averages) -> &Mean<D>, apart: Apart<D>) -> Option<Length> {
+        let seconds = || self.seconds.iter().map(sensor).enumerate();
+        let from_others = |(index, second): (usize, &Mean<D>)| {
             let others = seconds().filter(|(other, _)| *other != index);
-            distance(&second.antenna, &Mean::of_all(others.map(|(_, other)| &other.antenna)))
+            apart(second, &Mean::of_all(others.map(|(_, other)| other)))
         };
         seconds()
-            .filter_map(to_others)
+            .filter_map(from_others)
             .max_by(|one, other| one.value.total_cmp(&other.value))
+    }
+
+    fn stray_fix(&self) -> Option<Length> {
+        self.stray_second(|second| &second.antenna, positions_apart)
     }
 }
 
@@ -205,10 +246,20 @@ fn walked_between(first: &Averages, newest: &Averages, walk: f64) -> f64 {
 }
 
 /// How far two means of positions are apart, if the errors of single fixes don't explain it.
-fn distance(here: &Mean<3>, there: &Mean<3>) -> Option<Length> {
+fn positions_apart(here: &Mean<3>, there: &Mean<3>) -> Option<Length> {
     let (here, uncertain_here) = here.with_covariance_of_one()?;
     let (there, uncertain_there) = there.with_covariance_of_one()?;
     let to_ned = Geodetic::from_ecef(&Vec3::from_si(here)).ok()?.ned_to_ecef().inverse();
     let apart = to_ned.raw() * (there - here);
     beyond_doubt(&apart, &(uncertain_here + uncertain_there)).map(Length::new::<meter>)
+}
+
+/// How far two means of heights are apart, if neither their noise nor wind and doors explain it.
+fn heights_apart(here: &Mean<1>, there: &Mean<1>) -> Option<Length> {
+    let (here, uncertain_here) = here.with_covariance()?;
+    let (there, uncertain_there) = there.with_covariance()?;
+    let weather = Matrix1::new(PRESSURE_VARIES * PRESSURE_VARIES);
+    let variance = uncertain_here + uncertain_there + weather;
+    let apart = Vector3::new(there.x - here.x, 0.0, 0.0);
+    beyond_doubt(&apart, &Matrix3::from_diagonal_element(variance.x)).map(Length::new::<meter>)
 }

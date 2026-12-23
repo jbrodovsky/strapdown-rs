@@ -1,6 +1,10 @@
 //! From sensor events to actuator settings, with parts that can be swapped.
 //!
-//! An [`Autopilot`] puts them all together: an estimator from [`strapdown`], a path follower, an attitude controller
+//! A [`Commander`] takes a vehicle through a whole [`Mission`], from disarmed on the ground to disarmed on the ground.
+//! The [`commander`] module shows its layers, from what a person asks for down to the actuators. The lowest one is an
+//! [`Autopilot`], which can also be used alone: it follows one leg or holds one command.
+//!
+//! An [`Autopilot`] puts these parts together: an estimator from [`strapdown`], a path follower, an attitude controller
 //! and a vehicle. Its [`step`](Autopilot::step) is called with every IMU sample. The [`autopilot`] module says what
 //! it does, also when a part fails.
 //!
@@ -37,6 +41,7 @@
 //! | Path law | `orientate`'s [`Guidance`](orientate::Guidance) | at [`CourseLaw`] |
 //! | Attitude law | `regulate`'s [`Controller`](regulate::Controller), and [`AttitudeLaw`] | at [`AttitudeLaw`] |
 //! | Vehicle | [`Vehicle`], and [`FromPath`] for its command | at [`Vehicle`] |
+//! | Vehicle for whole missions | [`Manoeuvres`] as well | at [`Manoeuvres`] |
 //!
 //! The settings do depend on each other. The attitude law must be fast enough for the vehicle, as
 //! [`MultirotorResponse`] says, and [`aerosonde::path_laws`] says what its path laws need.
@@ -47,28 +52,50 @@
 extern crate std;
 
 pub mod aerosonde;
+pub mod arming;
 pub mod attitude;
 pub mod autopilot;
+pub mod commander;
+pub mod doubts;
 pub mod fault;
 pub mod fixed_wing;
+mod flight;
 pub mod geofence;
+pub mod manoeuvre;
+pub mod mission;
+pub mod mode;
 pub mod multirotor;
 pub mod path;
+pub mod route;
 pub mod state;
+#[cfg(test)]
+mod testing;
 pub mod vehicle;
 pub mod x500;
 
+pub use arming::{NotReady, Obstacle};
 pub use attitude::{AttitudeLaw, PidAttitude, torque_and_thrust, torque_limits};
 pub use autopilot::{Autopilot, AutopilotConfig, Failure, Output, Status};
+pub use commander::{Commander, CommanderConfig, CommanderOutput, CommanderStatus, Disarmed};
+pub use doubts::{Doubted, Doubts, LASTING_DOUBT};
 pub use fault::ControlFault;
 pub use fixed_wing::{
-    CourseSpeedHeight, FixedWing, FixedWingActuators, FixedWingProperties, FixedWingResponse, LevelFlight,
+    CourseSpeedHeight, FixedWing, FixedWingActuators, FixedWingCommand, FixedWingMemory, FixedWingPilot,
+    FixedWingProcedures, FixedWingProperties, FixedWingResponse, LandingProcedure, LevelFlight,
 };
+pub use flight::Armed;
 pub use geofence::{Geofence, GeofenceError, MOST_CORNERS, Place};
-pub use multirotor::{Multirotor, MultirotorProperties, MultirotorResponse, TrajectoryPoint};
+pub use manoeuvre::{Instruction, Manoeuvre, Manoeuvres, Progress, Situation};
+pub use mission::{MOST_ITEMS, Mission, MissionError, MissionItem};
+pub use mode::{Mode, Refusal, Request};
+pub use multirotor::{
+    Multirotor, MultirotorCommand, MultirotorManoeuvres, MultirotorMemory, MultirotorPilot, MultirotorProperties,
+    MultirotorResponse, TrajectoryPoint,
+};
 pub use orientate;
 pub use path::{CourseLaw, FromPath, Leg, LegDistance, PathFollower, PathLaws, PathPoint, PathSetpoint, Turn};
 pub use regulate;
+pub use route::Stage;
 pub use state::FlightState;
 pub use strapdown;
 pub use vehicle::{Allocated, AttitudeThrust, TorqueThrust, Vehicle};

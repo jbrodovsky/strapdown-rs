@@ -1,6 +1,7 @@
 //! A flight: an autopilot in a simulated world, and how well it flies there.
 
 use std::ops::Range;
+use std::thread;
 
 use strapdown::nalgebra::{Vector2, Vector3};
 use strapdown::uom::si::f64::Velocity;
@@ -263,4 +264,23 @@ pub(crate) fn height_of(leg: &Leg, position: &Vector3<f64>) -> f64 {
         }
         Leg::Orbit { center, .. } => center.height.get::<length::meter>(),
     }
+}
+
+/// What `fly` gives for each seed from 1 on. The flights are shared out among all threads of the machine.
+pub(crate) fn for_seeds<T: Send>(seeds: u64, fly: impl Fn(u64) -> T + Sync) -> Vec<T> {
+    let threads = thread::available_parallelism().map_or(1, usize::from);
+    let fly = &fly;
+    let mut results = Vec::new();
+    thread::scope(|scope| {
+        let mut workers = Vec::new();
+        for first in 0..threads {
+            let own = (1..=seeds).skip(first).step_by(threads);
+            workers.push(scope.spawn(move || own.map(|seed| (seed, fly(seed))).collect::<Vec<_>>()));
+        }
+        for worker in workers {
+            results.extend(worker.join().unwrap());
+        }
+    });
+    results.sort_by_key(|(seed, _)| *seed);
+    results.into_iter().map(|(_, result)| result).collect()
 }

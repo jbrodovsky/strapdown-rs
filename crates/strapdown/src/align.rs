@@ -29,13 +29,32 @@
 //!
 //! # How long a sensor has to be heard
 //!
-//! One measurement alone may be wrong, and nothing would show it. So a start needs some of every sensor from both
-//! halves of the last 10 s. If a sensor begins after the IMU, as GNSS does after a cold start, or if it was silent for
-//! long, the start comes 5 to 6 s after its first measurement. It is gone again when the newest one is 5 to 6 s old,
-//! its delay included. Until then, whatever only that sensor would show stays hidden.
+//! One measurement alone may be wrong, and there is nothing to [hold it against](#a-measurement-that-is-far-off). So a
+//! start needs some of every sensor from both halves of the last 10 s. If a sensor begins after the IMU, as GNSS does
+//! after a cold start, or if it was silent for long, the start comes 5 to 6 s after its first measurement. It is gone
+//! again when the newest one is 5 to 6 s old, its delay included. Until then, whatever only that sensor would show stays
+//! hidden.
 //!
-//! **A fix every 5 s is enough.** In simulation, a vehicle at rest had a start for 88 % of the time with a fix every
-//! 5.5 s, for 74 % with one every 6 s, and for 4 % with one every 10 s.
+//! **A fix every 5 s is enough if none is lost.** In simulation, a vehicle at rest had a start for 88 % of the time with
+//! a fix every 5.5 s, for 74 % with one every 6 s, and for 4 % with one every 10 s. If one fix in ten was lost, a fix
+//! every second was still enough for all of the time, but one every 3 s for 95 % and one every 5 s for 82 %.
+//!
+//! # A measurement that is far off
+//!
+//! It [holds the start back](SensorProblem::Disagrees) until it is more than 10 s old.
+//!
+//! - **A fix** is found if it is further from the others than the errors of two fixes explain. That is about 12 m along
+//!   the ground and 23 m up or down, if they are good to 1.5 and 3 m.
+//! - **The barometer** is found if its mean over one second is about 22 m off the rest, which is 270 Pa. Less may be the
+//!   wind, or a door that opens. In simulation, a wind of 10 m/s that pressed onto the sensor with all its strength never
+//!   held a start back, one of 15 m/s did for 0.03 % of the time, and one of 20 m/s for 3 to 8 %.
+//! - **The magnetometer** seems to show [another field](HiddenMovement::FieldChange), so the alignment starts over.
+//!
+//! What stays below that isn't noticed. If the barometer is off for one second, the start has its bias wrong by up to 2 m
+//! then, and states 3. But if the pressure changes for good, the bias lags behind for the next 10 s, and a start can have
+//! it wrong by up to 20 m. That takes a change of less than 40 m, or 480 Pa, because a larger one holds the start back
+//! all that time. A sensor that is off by the same amount for longer can't be found either. For the barometer, that is what
+//! its bias is for.
 //!
 //! # A vehicle that moves slowly
 //!
@@ -169,10 +188,10 @@ use crate::{
     Movement, NavError, Ned, RollPitchHeading, Rot, SensorEvent, SensorSample, Standstill, StartBiases, StartSigmas,
     StartState, Vec3, earth_rate,
 };
-use averages::{Averages, Mean};
-use rest::{Rest, beyond_doubt};
+use averages::Averages;
+use rest::{HEARD_ENOUGH, Rest, beyond_doubt};
 
-pub use missing::{HiddenMovement, Missing, NotAligned};
+pub use missing::{HiddenMovement, Missing, NotAligned, SensorProblem};
 
 /// How old the newest IMU data may be, so that the vehicle is still said to stand.
 const IMU_SILENCE: Micros = Micros(500_000);
@@ -204,8 +223,9 @@ pub struct AlignmentConfig {
     /// The heading, if it is known from elsewhere. The magnetometer isn't asked then, so
     /// [no slow turn is found](self#a-vehicle-that-moves-slowly). State one only for a vehicle that can't turn meanwhile.
     pub heading: Option<StatedHeading>,
-    /// Whether to wait until the barometer has been heard [for long enough](self#how-long-a-sensor-has-to-be-heard).
-    /// Without it, the start state has the deviation in `biases` for its bias.
+    /// Whether to wait until the barometer has been heard [for long enough](self#how-long-a-sensor-has-to-be-heard)
+    /// and [agrees with itself](self#a-measurement-that-is-far-off). Without it, the start state has the deviation in
+    /// `biases` for its bias.
     pub needs_barometer: bool,
 }
 
@@ -264,7 +284,7 @@ impl AlignmentConfig {
 /// use strapdown::{
 ///     AccelBiasWalk, AccelNoise, Alignment, AlignmentConfig, BaroBiasWalk, BiasSigmas, Covariance, FixVelocity,
 ///     Geodetic, GnssFix, GyroBiasWalk, GyroNoise, ImuIncrement, InsConfig, InsNoise, LatitudeLongitude, MagBiasWalk,
-///     Micros, Missing, SensorEvent, SensorSample, StatedHeading, Vec3, earth_rate,
+///     Micros, Missing, SensorEvent, SensorProblem, SensorSample, StatedHeading, Vec3, earth_rate,
 /// };
 ///
 /// let ins = InsConfig::new(InsNoise {
@@ -303,8 +323,8 @@ impl AlignmentConfig {
 ///     alignment.handle(&event(Micros(hundredth * 10_000), increment))?;
 /// }
 /// let missing = alignment.start(Micros(15_000_000)).unwrap_err();
-/// assert_eq!(missing.reasons().collect::<Vec<_>>(), [Missing::Fixes { heard: Micros(0) }]);
-/// assert_eq!(missing.to_string(), "GNSS has been heard for only 0 s, and has to be for 5 s");
+/// assert_eq!(missing.reasons().collect::<Vec<_>>(), [Missing::Fixes(SensorProblem::Silent)]);
+/// assert_eq!(missing.to_string(), "nothing from GNSS in the last 5 s");
 ///
 /// // Then the receiver begins to give a fix every second. The first ones have to agree before there is a start.
 /// let place = Geodetic::new(
@@ -384,10 +404,7 @@ impl Alignment {
     pub fn handle(&mut self, event: &SensorEvent) -> Result<(), NavError> {
         match &event.sample {
             SensorSample::Imu(increment) => return self.handle_imu(event.measured_at, increment),
-            SensorSample::ImuGap { .. } => {
-                self.time = None;
-                self.start_over(Missing::ImuData);
-            }
+            SensorSample::ImuGap { .. } => self.start_over(),
             SensorSample::Gnss(fix) => return self.handle_fix(event.measured_at, fix),
             SensorSample::Baro(sample) => {
                 sample.check()?;
@@ -408,32 +425,43 @@ impl Alignment {
         Ok(())
     }
 
+    /// Forgets all measurements, for instance because the vehicle has flown since the last one. The next IMU sample may
+    /// begin at any time.
+    pub fn start_over(&mut self) {
+        self.time = None;
+        self.start_over_because(Missing::ImuData);
+    }
+
     /// The state of the vehicle at the end of the newest IMU data. `now` is the present time on the clock of the
     /// events. It shows whether the IMU still measures. That is [missing](Missing::ImuSilent) after half a second
     /// without data, and any other sensor [after 5 to 6 s](self#how-long-a-sensor-has-to-be-heard).
     ///
     /// # Errors
     ///
-    /// Returns all that is still missing for it, each with its reason. While the vehicle doesn't stand, that is the
-    /// only one. If it was a [movement that the IMU doesn't show](HiddenMovement), the reason goes on to say so until
-    /// the vehicle has stood for 10 s again.
+    /// Returns all that is still missing for it, each with its reason. While the vehicle doesn't stand, and in the first
+    /// 5 s after it came to stand, that is the only one. If it was a
+    /// [movement that the IMU doesn't show](HiddenMovement), the reason goes on to say so until the vehicle has stood for
+    /// 10 s again.
     pub fn start(&self, now: Micros) -> Result<StartState, NotAligned> {
         let rest = self.rest(now).map_err(NotAligned::because)?;
+        if let Some(time) = rest.too_short().filter(|_| rest.stood() < HEARD_ENOUGH) {
+            // The other sensors haven't had the time to be heard.
+            return Err(NotAligned::because(time));
+        }
         let averages = rest.newest();
         let tilt = self.tilt(&averages);
-        let fixes = rest.mean_of(|second| &second.antenna);
-        let antenna = fixes.and_then(|fixes| Antenna::from_mean(&fixes));
+        let antenna = rest.position().and_then(Antenna::new);
         let heading = self.heading(rest, &tilt);
         let baro_height = self.baro_height(rest);
-        match (rest.doubt(), antenna, heading, baro_height) {
-            (None, Some(antenna), Ok(heading), Ok(baro_height)) => {
+        match (rest.too_short(), antenna, heading, baro_height) {
+            (None, Ok(antenna), Ok(heading), Ok(baro_height)) => {
                 Ok(self.state(&averages, &tilt, &antenna, heading, baro_height))
             }
             (standing, antenna, heading, baro_height) => Err(NotAligned {
                 standing,
-                fixes_heard: antenna.is_none().then(|| rest.heard(|second| &second.antenna)),
+                fixes: antenna.err(),
                 heading: heading.err(),
-                baro_heard: baro_height.err(),
+                baro_samples: baro_height.err(),
             }),
         }
     }
@@ -451,7 +479,7 @@ impl Alignment {
     fn handle_imu(&mut self, end: Micros, increment: &ImuIncrement) -> Result<(), NavError> {
         let follows = self.check_imu(end, increment);
         if follows.is_err() {
-            self.start_over(Missing::ImuData);
+            self.start_over_because(Missing::ImuData);
         }
         self.time = None;
         self.standstill.update(increment)?;
@@ -463,7 +491,7 @@ impl Alignment {
             }
             let rest = self.standing.as_mut().ok();
             if let Some(moved) = rest.and_then(|rest| rest.add_increment(increment, &self.ins.noise)) {
-                self.start_over(Missing::HiddenMovement(moved));
+                self.start_over_because(Missing::HiddenMovement(moved));
             }
         } else if let Some(movement) = self.standstill.movement() {
             self.standing = Err(Missing::Moving(movement));
@@ -488,14 +516,14 @@ impl Alignment {
         let speed = velocity.and_then(|(velocity, covariance)| beyond_doubt(&velocity, &covariance));
         if let Some(speed) = speed {
             let speed = HiddenMovement::Speed(Velocity::new::<meter_per_second>(speed));
-            self.start_over(Missing::HiddenMovement(speed));
+            self.start_over_because(Missing::HiddenMovement(speed));
         } else if let Some(second) = self.second_of(measured_at) {
             second.add_fix(fix, velocity);
         }
         Ok(())
     }
 
-    fn start_over(&mut self, reason: Missing) {
+    fn start_over_because(&mut self, reason: Missing) {
         self.standstill.start_over();
         self.standing = Err(reason);
     }
@@ -526,13 +554,7 @@ impl Alignment {
             return Ok(stated);
         }
         let earth = self.ins.magnetic_field.ok_or(Missing::MagneticModel)?;
-        let samples = rest.mean_of(|second| &second.field);
-        let (measured, noise) =
-            samples
-                .and_then(|samples| samples.with_covariance())
-                .ok_or_else(|| Missing::MagSamples {
-                    heard: rest.heard(|second| &second.field),
-                })?;
+        let (measured, noise) = rest.field().map_err(Missing::MagSamples)?;
         let measured = tilt.levelled * Vec3::<Body, MagneticField>::from_si(measured);
         let off = FieldSigmas {
             sensor: libm::hypot(self.config.biases.mag.value, libm::sqrt(noise.m11)),
@@ -546,16 +568,15 @@ impl Alignment {
     ///
     /// # Errors
     ///
-    /// Returns for how long it has been heard, if that is too short and the barometer is needed.
-    fn baro_height(&self, rest: &Rest) -> Result<Option<(f64, f64)>, Micros> {
-        let samples = rest.mean_of(|second| &second.baro_height);
-        match samples.and_then(|samples| samples.with_covariance()) {
-            Some((height, noise)) => {
+    /// Returns what is wrong with its samples, if the barometer is needed.
+    fn baro_height(&self, rest: &Rest) -> Result<Option<(f64, f64)>, SensorProblem> {
+        match rest.baro_height() {
+            Ok((height, noise)) => {
                 let walked = rest.newest().walked(self.ins.noise.baro_bias.si());
                 Ok(Some((height.x, noise.x + walked)))
             }
-            None if self.config.needs_barometer => Err(rest.heard(|second| &second.baro_height)),
-            None => Ok(None),
+            Err(problem) if self.config.needs_barometer => Err(problem),
+            Err(_) => Ok(None),
         }
     }
 
@@ -627,11 +648,9 @@ struct Antenna {
 }
 
 impl Antenna {
-    /// `None` if there was no fix.
-    fn from_mean(fixes: &Mean<3>) -> Option<Self> {
-        let (position, covariance) = fixes.with_covariance_of_one()?;
-        let place = Geodetic::from_ecef(&Vec3::from_si(position)).ok()?;
-        Some(Self { place, covariance })
+    fn new((position, covariance): (Vector3<f64>, Matrix3<f64>)) -> Result<Self, SensorProblem> {
+        let place = Geodetic::from_ecef(&Vec3::from_si(position)).map_err(|_| SensorProblem::Silent)?;
+        Ok(Self { place, covariance })
     }
 }
 

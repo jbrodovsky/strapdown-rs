@@ -188,7 +188,12 @@ impl Default for HealthLimits {
 }
 
 impl HealthLimits {
-    fn check(&self) -> Result<(), NavError> {
+    /// Checks that every limit can be used, as [`NavHealth::new`] does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NavError::NonFinite`] or [`NavError::Invalid`] if a limit isn't a number above zero, and says which.
+    pub fn check(&self) -> Result<(), NavError> {
         let named = [
             (self.position.value, "position limit"),
             (self.height.value, "height limit"),

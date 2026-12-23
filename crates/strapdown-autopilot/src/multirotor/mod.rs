@@ -90,6 +90,10 @@
 //! # Ok::<(), strapdown_autopilot::ControlFault>(())
 //! ```
 
+pub mod manoeuvres;
+
+pub use manoeuvres::{MultirotorCommand, MultirotorManoeuvres, MultirotorMemory, MultirotorPilot};
+
 use orientate::vehicle::wrap_angle;
 use regulate::allocation::{WlsConfig, weighted_least_squares};
 use regulate::geometric::{
@@ -119,6 +123,12 @@ const GRAVITY: f64 = 9.806_65;
 const LEAST_THRUST: f64 = 0.1;
 const MOST_THRUST: f64 = 0.9;
 
+/// The part of the most thrust that is kept for a push to the side, if one is needed. Upwards, that costs 5 % at most.
+///
+/// Without it, a vehicle that needs all its thrust to stop sinking has nothing left against the wind: an x500 that was
+/// told to hold in a strong downdraft drifted 5 m. This is also the default of PX4 (`MPC_THR_XY_MARG`).
+const KEPT_FOR_THE_SIDE: f64 = 0.3;
+
 /// The largest tilt that the vehicle asks for, in degrees.
 const MOST_TILT: f64 = 45.0;
 
@@ -141,6 +151,14 @@ const LEAST_WIND_TIME: f64 = 4.5;
 /// The largest force against the wind that the vehicle learns, along each axis, as a part of its weight. For PX4's
 /// x500, it is the drag in a wind of 20 m/s.
 const MOST_WIND_FORCE: f64 = 0.25;
+
+/// The steepest path that the vehicle flies, up or down, in metres of height for each metre along the ground.
+///
+/// The vehicle takes its height from the closest point of its path. So if it is wrong about its place along the path,
+/// its height is wrong by this many times as much. It should stay within 2 m RMS of its height. In simulation, an x500
+/// whose fixes had errors of 1.5 m to the north and to the east was off by 1.7 m RMS with this slope, by 2.0 m with a
+/// slope of 4, and by 4.2 m with one of 10.
+const STEEPEST: f64 = 3.0;
 
 /// How much it counts that the motors give the roll and pitch, the thrust, and the yaw that are asked for. Each is
 /// in newtons of a motor's thrust, and the allocation squares them, so roll and pitch come about 1000 times before
@@ -291,10 +309,10 @@ pub struct Multirotor {
     max_rotor_speed: AngularVelocity,
     /// The drag of all four rotors together at their highest speed, over the speed of the air, in kg/s.
     max_drag_per_airspeed: f64,
-    /// In m/s, up and down alike.
-    max_climb_rate: f64,
+    approach_speed: Velocity,
     /// How far away a point may count as being, in m.
     farthest_way: f64,
+    position_time: Time,
     translation: TranslationController<f64>,
     pointing: PointingFrame<f64>,
     /// What 1 N of each motor gives. The columns are the motors, and the rows roll, pitch and yaw in N m, and thrust.
@@ -347,8 +365,9 @@ impl Multirotor {
             max_thrust: 4.0 * max_rotor_thrust,
             max_rotor_speed: properties.max_rotor_speed,
             max_drag_per_airspeed: 4.0 * properties.max_drag_per_airspeed.value,
-            max_climb_rate: spare_acceleration(properties) * position_time,
+            approach_speed: response.approach_speed,
             farthest_way: response.approach_speed.value * position_time,
+            position_time: response.position_time,
             translation: TranslationController::new(gains, mass, Vector3::new(0.0, 0.0, GRAVITY), unlimited)?,
             pointing: PointingFrame::new(-Vector3::z(), Vector3::x())?,
             effect: effect_of_motors(offset, torque_per_thrust),
@@ -385,12 +404,15 @@ impl Multirotor {
         Velocity::new::<velocity::meter_per_second>(MOST_WIND_FORCE * weight / drag_per_airspeed)
     }
 
-    /// The fastest that the vehicle climbs along a path, and descends. For PX4's x500, that is 3.3 m/s.
+    /// The fastest that the vehicle climbs, and descends, along a path that it flies at this `speed` over the ground.
+    /// For PX4's x500, that is 3 m/s, and less below 1 m/s.
     ///
-    /// It is the speed that the vehicle can start and stop within its position time. After a faster climb, it goes past
-    /// the height at the end. [`MultirotorResponse::approach_speed`] has the same limit for the same reason.
-    pub fn max_climb_rate(&self) -> Velocity {
-        Velocity::new::<velocity::meter_per_second>(self.max_climb_rate)
+    /// It is the [`approach_speed`](MultirotorResponse::approach_speed), at which the vehicle goes to an orbit at
+    /// another height. Along a line, an x500 could climb a tenth faster, but one limit is easier to understand than
+    /// two. And it is no more than three times `speed`: on a path that is almost upright, a small error of the place
+    /// along it is a large one of the height.
+    pub fn max_climb_rate(&self, speed: Velocity) -> Velocity {
+        self.approach_speed.min(STEEPEST * speed)
     }
 
     /// The largest push to the side in N next to a push of `up`, within the limits of the tilt and of the thrust.
@@ -599,10 +621,12 @@ impl Multirotor {
         Ok(force)
     }
 
-    /// Step 2: the closest force that the vehicle can give, with the upward part first.
+    /// Step 2: the closest force that the vehicle can give, with the upward part first but for
+    /// [what is kept](KEPT_FOR_THE_SIDE) for the side.
     fn within_limits(&self, wanted: &Vector3<f64>) -> Vector3<f64> {
         let [least, most] = [LEAST_THRUST, MOST_THRUST].map(|part| part * self.max_thrust);
-        let up = (-wanted.z).clamp(least, most);
+        let kept = wanted.xy().norm().min(KEPT_FOR_THE_SIDE * most);
+        let up = (-wanted.z).clamp(least, libm::sqrt(most * most - kept * kept));
         let sideways = wanted.xy().cap_magnitude(self.most_sideways(up));
         sideways.push(-up)
     }
@@ -731,11 +755,14 @@ mod tests {
         assert!((fastest - 20.071).abs() < 1e-3, "{fastest}");
     }
 
-    /// With 90 % of its thrust, an x500 accelerates upwards at 5.58 m/s^2, for a position time of 0.6 s.
+    /// The approach speed of this one is 3 m/s. On a slow leg, three times the speed is less than that.
     #[test]
-    fn it_climbs_as_fast_as_it_can_start_and_stop() {
-        let fastest = vehicle().max_climb_rate().get::<velocity::meter_per_second>();
-        assert!((fastest - 3.349).abs() < 1e-3, "{fastest}");
+    fn it_climbs_as_fast_as_it_approaches_and_not_too_steeply() {
+        for (speed, expected) in [(20.0, 3.0), (1.1, 3.0), (0.9, 2.7), (0.1, 0.3), (0.0, 0.0)] {
+            let most = vehicle().max_climb_rate(Velocity::new::<velocity::meter_per_second>(speed));
+            let most = most.get::<velocity::meter_per_second>();
+            assert!((most - expected).abs() < 1e-12, "at {speed} m/s: {most}");
+        }
     }
 
     fn seconds(number: f64) -> Time {
@@ -814,7 +841,17 @@ mod tests {
                 [20.0, 15.0, -25.0],
                 [0.8 * beside, 0.6 * beside, -25.0],
             ),
-            ("too much upwards alone", [20.0, 0.0, -100.0], [0.0, 0.0, -MOST]),
+            ("too much upwards alone", [0.0, 0.0, -100.0], [0.0, 0.0, -MOST]),
+            (
+                "too much upwards and little to the side",
+                [0.0, 5.0, -100.0],
+                [0.0, 5.0, -(MOST * MOST - 5.0 * 5.0).sqrt()],
+            ),
+            (
+                "too much of both",
+                [100.0, 0.0, -100.0],
+                [0.3 * MOST, 0.0, -MOST * (1.0_f64 - 0.3 * 0.3).sqrt()],
+            ),
         ];
         for (what, force, expected) in cases {
             let limited = vehicle().within_limits(&force.into());

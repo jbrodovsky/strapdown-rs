@@ -33,6 +33,7 @@ use crate::{
 ///   [`measured_at`](SensorEvent::measured_at) that would have fitted.
 /// - If it has taken in a sample but a step of its filter failed, it returns the error, and the time of its solution
 ///   moves on all the same.
+/// - After a gap, its solution may stay where the gap began until the next sample comes.
 pub trait Estimator {
     /// Takes in one event. Events are handled in the order in which they are given.
     ///

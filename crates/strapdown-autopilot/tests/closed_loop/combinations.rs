@@ -217,7 +217,8 @@ impl TestVehicle for Aerosonde {
     {
         let [_, wind] = fixed_wing::WINDS;
         let world = fixed_wing::world(seed, wind, moderate_gusts(wind, fixed_wing::AIRSPEED, seed));
-        fixed_wing::flight_in(world, filter, path_law, attitude_law)
+        let estimator = ins(filter, &world);
+        fixed_wing::flight_in(world, estimator, path_law, attitude_law)
     }
 }
 

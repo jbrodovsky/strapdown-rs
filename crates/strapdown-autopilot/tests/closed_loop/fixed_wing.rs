@@ -7,7 +7,7 @@ use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::Vector2;
 use strapdown::uom::si::f64::{Angle, AngularVelocity};
 use strapdown::uom::si::{angle, angular_velocity, length, velocity};
-use strapdown::{InsFilter, Micros, RollPitchHeading, Rot, Vec3, earth_rate};
+use strapdown::{Estimator, InsFilter, Micros, RollPitchHeading, Rot, Vec3, earth_rate};
 use strapdown_autopilot::orientate::vehicle::path::LineOfSight;
 use strapdown_autopilot::regulate::geometric::AttitudeController;
 use strapdown_autopilot::{
@@ -22,7 +22,7 @@ use strapdown_physics::{
 
 use crate::flight::{Flight, HEIGHT_LIMIT, Moment, Parts, assert_all_healthy, check_limits, point, rms};
 use crate::sensing::{
-    EXTRA_STATES, InsWith, STATES, State, StateCovariance, add_field, ekf, ins, magnetic_field, meters,
+    EXTRA_STATES, InsWith, PLANE_HEIGHT, STATES, State, StateCovariance, add_field, ekf, ins, magnetic_field, meters,
     meters_per_second, pascals, plane, seconds, sensor_errors, steady_wind, ukf,
 };
 
@@ -44,7 +44,7 @@ pub(crate) const WINDS: [[f64; 2]; 2] = [[0.0, 0.0], [3.75, -5.0]];
 // The simulated world.
 
 /// The sensors that every vehicle has, and a pitot tube. At 25 m/s, 3 Pa are 0.1 m/s.
-fn sensors_with_airspeed() -> SensorErrors {
+pub(crate) fn sensors_with_airspeed() -> SensorErrors {
     let airspeed = AirspeedErrors {
         noise: pascals(3.0),
         bias: pascals(5.0),
@@ -63,8 +63,20 @@ fn sensors_with_airspeed() -> SensorErrors {
 /// An Aerosonde in level flight to the north, over the origin of the plane. Its nose points into the wind by as much as
 /// it takes to fly to the north over the ground. `mean_wind` is that of `wind` without its gusts.
 pub(crate) fn world(seed: u64, mean_wind: [f64; 2], wind: Wind) -> Simulator<Aerosonde, 4> {
+    world_at(START_HEIGHT, AIRSPEED, seed, mean_wind, wind)
+}
+
+/// The same at another height in metres and airspeed in m/s. The dynamic pressure should be about the same, because the
+/// attitude and the actuators are.
+pub(crate) fn world_at(
+    height: f64,
+    airspeed: f64,
+    seed: u64,
+    mean_wind: [f64; 2],
+    wind: Wind,
+) -> Simulator<Aerosonde, 4> {
     let [wind_north, wind_east] = mean_wind;
-    let heading = (-wind_east / AIRSPEED).asin();
+    let heading = (-wind_east / airspeed).asin();
     let level = Rot::from_roll_pitch_heading(RollPitchHeading {
         pitch: degrees(3.09),
         heading: Angle::new::<angle::radian>(heading),
@@ -72,10 +84,10 @@ pub(crate) fn world(seed: u64, mean_wind: [f64; 2], wind: Wind) -> Simulator<Aer
     });
     let of_the_air = Vec3::north_east_down::<velocity::meter_per_second>(wind_north, wind_east, 0.0);
     let through_the_air =
-        Vec3::north_east_down::<velocity::meter_per_second>(AIRSPEED * heading.cos(), AIRSPEED * heading.sin(), 0.0);
+        Vec3::north_east_down::<velocity::meter_per_second>(airspeed * heading.cos(), airspeed * heading.sin(), 0.0);
     let attitude = plane().axes() * level;
     let start = BodyState {
-        position: plane().to_ecef(&Vec3::north_east_down::<length::meter>(0.0, 0.0, -50.0)),
+        position: plane().to_ecef(&Vec3::north_east_down::<length::meter>(0.0, 0.0, PLANE_HEIGHT - height)),
         velocity: plane().axes() * (through_the_air + of_the_air),
         attitude,
         rate: attitude.inverse() * earth_rate(),
@@ -93,7 +105,7 @@ pub(crate) fn world(seed: u64, mean_wind: [f64; 2], wind: Wind) -> Simulator<Aer
 }
 
 /// The airframe has a type of its own for its actuators, with the same signs.
-fn for_airframe(actuators: &FixedWingActuators) -> physics::FixedWingActuators {
+pub(crate) fn for_airframe(actuators: &FixedWingActuators) -> physics::FixedWingActuators {
     let FixedWingActuators {
         elevator,
         aileron,
@@ -110,7 +122,7 @@ fn for_airframe(actuators: &FixedWingActuators) -> physics::FixedWingActuators {
 
 // The parts of the autopilot.
 
-fn degrees(number: f64) -> Angle {
+pub(crate) fn degrees(number: f64) -> Angle {
     Angle::new::<angle::degree>(number)
 }
 
@@ -143,24 +155,25 @@ where
     A: AttitudeLaw,
 {
     let world = world(1, wind, steady_wind(wind));
-    flight_in(world, filter, path_law, attitude_law)
+    let estimator = ins(filter, &world);
+    flight_in(world, estimator, path_law, attitude_law)
 }
 
 /// A flight in `world` with these parts.
-pub(crate) fn flight_in<K, L, A>(
+pub(crate) fn flight_in<E, L, A>(
     world: Simulator<Aerosonde, 4>,
-    filter: fn(State, &StateCovariance) -> K,
+    estimator: E,
     path_law: L,
     attitude_law: A,
-) -> Flight<Aerosonde, InsWith<K>, L, A, FixedWing>
+) -> Flight<Aerosonde, E, L, A, FixedWing>
 where
-    K: InsFilter<f64, EXTRA_STATES, STATES>,
+    E: Estimator,
     L: CourseLaw,
     A: AttitudeLaw,
 {
     let vehicle = FixedWing::new(&aerosonde::properties(), &aerosonde::response()).unwrap();
     let parts = Parts {
-        estimator: ins(filter, &world),
+        estimator,
         path_law,
         attitude_law,
         vehicle,

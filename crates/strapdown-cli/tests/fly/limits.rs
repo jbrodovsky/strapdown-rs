@@ -65,8 +65,9 @@ fn check_climbs(vehicle: VehicleKind, start_height: f64, speed: f64, up: Velocit
 #[test]
 fn a_multirotor_flies_the_steepest_climb_that_is_not_refused() {
     let control = Multirotor::new(&x500::properties(), &x500::response()).unwrap();
-    let most = control.max_climb_rate();
-    for speed in [2.0, 5.0, 12.0] {
+    // At 1 m/s, the leg is as steep as it may be.
+    for speed in [1.0, 2.0, 5.0, 12.0] {
+        let most = control.max_climb_rate(Velocity::new::<velocity::meter_per_second>(speed));
         check_climbs(VehicleKind::Multirotor, 250.0, speed, most, most);
     }
 }
@@ -134,4 +135,113 @@ fn a_flight_to_an_orbit_far_away_may_take_its_time() {
     let summary = fly::run(&config).unwrap();
     assert!(summary.duration.as_seconds() > 100.0, "{summary}");
     assert!(summary.failures.is_empty(), "{summary}");
+}
+
+/// The legs of [`orbit`], at `speed_m_s`.
+fn orbit_and_line(center: [f64; 2], radius_m: f64, turns: f64, climb: f64, speed_m_s: f64) -> Vec<LegConfig> {
+    let [north_m, east_m] = center;
+    let height_m = 250.0 + climb;
+    vec![
+        LegConfig::Orbit {
+            north_m,
+            east_m,
+            height_m,
+            speed_m_s,
+            radius_m,
+            direction: OrbitDirection::Right,
+            turns,
+        },
+        LegConfig::Line {
+            north_m: north_m + 1500.0,
+            east_m: 0.0,
+            height_m,
+            speed_m_s,
+        },
+    ]
+}
+
+/// A flight of the aircraft at 25 m/s from a height of 250 m, in a steady wind to the north in m/s. It has an orbit to
+/// the right, whose `center` is given in metres to the north and to the east, at a height that is `climb` metres
+/// higher. After it comes a level line.
+fn orbit(name: &str, wind: f64, center: [f64; 2], radius_m: f64, turns: f64, climb: f64) -> FlightConfig {
+    let mut config = one_line(VehicleKind::FixedWing, SECONDS, &folder(name));
+    config.source.wind = WindConfig::Steady {
+        to_north_m_s: wind,
+        to_east_m_s: 0.0,
+    };
+    config.leg = orbit_and_line(center, radius_m, turns, climb, 25.0);
+    config
+}
+
+/// A turn of 200 m radius takes 50 s in still air, and about 60 s in a wind of 12 m/s. But only for a part of it the
+/// wind is against the vehicle, and it climbs no better in wind.
+#[test]
+fn an_orbit_in_wind_climbs_no_steeper_than_in_still_air() {
+    // The start is on the circle.
+    let one_turn = |wind, climb| orbit("one_turn", wind, [0.0, 200.0], 200.0, 1.0, climb);
+    for wind in [0.0, 12.0] {
+        assert_refused(&one_turn(wind, 400.0), "height_m: ");
+        assert_refused(&one_turn(wind, -600.0), "height_m: ");
+        // 4.4 m/s, and the aircraft can do 4.9 m/s.
+        let summary = fly::run(&one_turn(wind, 220.0)).unwrap();
+        // It is at the new height at the end of the orbit.
+        assert!(summary.legs[1].height.rms < meters(2.0), "{summary}");
+    }
+}
+
+/// The way of 1 km to the orbit takes 40 s in still air, and 27 s with a wind of 12 m/s from behind.
+#[test]
+fn the_way_to_an_orbit_may_be_with_the_wind() {
+    let far = |wind| orbit("far_orbit", wind, [1400.0, 0.0], 400.0, 0.05, 190.0);
+    let summary = fly::run(&far(0.0)).unwrap();
+    assert!(summary.legs[1].height.rms < meters(2.0), "{summary}");
+    assert_refused(&far(12.0), "height_m: ");
+}
+
+/// In a wind of 22 m/s, a turn at 25 m/s takes more than three times as long as the 100 s in still air. If the flight
+/// didn't count the wind, it would have only 230 s for the orbit, and would end badly.
+#[test]
+fn an_orbit_in_wind_may_take_its_time() {
+    let mut config = orbit("orbit_in_strong_wind", 22.0, [0.0, 400.0], 400.0, 1.0, 0.0);
+    config.leg.truncate(1);
+    let summary = fly::run(&config).unwrap();
+    assert!(summary.duration.as_seconds() > 232.0, "{summary}");
+}
+
+/// Three turns take 377 s. On an orbit, a multirotor goes to the new height at its approach speed, 3 m/s.
+#[test]
+fn a_multirotor_climbs_on_an_orbit_no_faster_than_it_approaches() {
+    let climbs = |climb| {
+        let mut config = one_line(VehicleKind::Multirotor, SECONDS, &folder("multirotor_orbit"));
+        config.leg = orbit_and_line([0.0, 200.0], 200.0, 3.0, climb, 10.0);
+        config
+    };
+    assert_refused(&climbs(1240.0), "height_m: ");
+    let summary = fly::run(&climbs(1100.0)).unwrap();
+    assert!(summary.legs[1].height.rms < meters(2.0), "{summary}");
+}
+
+/// The number that a message gives is one that can be flown, also if it comes out a rounding error higher or lower.
+#[test]
+fn a_limit_itself_is_not_refused() {
+    // The steepest slope, 3 m up for each metre along the leg, at many speeds.
+    for tenths in 1..=10 {
+        let speed = f64::from(tenths) / 10.0;
+        let mut config = line(VehicleKind::Multirotor, 250.0, speed, 0.0);
+        config.leg = vec![LegConfig::Line {
+            north_m: 10.0,
+            east_m: 0.0,
+            height_m: 280.0,
+            speed_m_s: speed,
+        }];
+        // This plans the flight and doesn't fly it.
+        assert_eq!(fly::warning(&config).unwrap(), None);
+    }
+    // The wind blows at 22.9 m/s, and the aircraft must be 1 m/s faster.
+    let mut config = line(VehicleKind::FixedWing, 250.0, 23.9, 0.0);
+    config.source.wind = WindConfig::Steady {
+        to_north_m_s: 6.0,
+        to_east_m_s: 22.1,
+    };
+    assert_eq!(fly::warning(&config).unwrap(), None);
 }

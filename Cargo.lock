@@ -844,6 +844,7 @@ dependencies = [
  "orientate",
  "rand_chacha",
  "rand_core",
+ "rand_distr",
  "regulate",
  "strapdown",
  "strapdown-physics",

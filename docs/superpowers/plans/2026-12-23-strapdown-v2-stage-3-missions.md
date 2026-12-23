@@ -39,8 +39,8 @@ Tasks in one row touch different files and are built at the same time, each in a
 | `v2-missions` | 3 | #455 | Commander, arming, modes, missions |
 | `v2-multirotor-mission` | 4 | #456 | The multirotor's take-off, loiter and landing |
 | `v2-fixed-wing-mission` | 5 | #457 | The fixed-wing's |
-| `v2-failsafes` | 6 | #458 | Failsafes and geofences |
-| `v2-planning` | 7 | #459 | `strapdown plan` |
+| `v2-failsafes` | 6 | #458 | Failsafes, geofences among them |
+| `v2-planning` | 7 | #459 | Geofences as shapes, and `strapdown plan` |
 | `v2-messages` | 8 | #460 | `strapdown-msgs` |
 | `v2-demo` | 9, 10 | #461 | The demo in one command, all 32 combinations, final check |
 
@@ -48,12 +48,14 @@ Tasks in one row touch different files and are built at the same time, each in a
 
 These change what the design says, and the tasks below build on them.
 
-1. **100 ms is too late.** The design lets a part fail for 100 ms before the motors go off. If the IMU data stop just after a corner, an x500 has turned over by then in all of 100 flights. After 80 ms 3 of 300 are lost, and after 60 ms none of 2,000. The commander needs a clock of its own, because no step runs while no data come (Task 6).
+1. **A clock has to call the step, not the IMU.** The design lets a part fail for 100 ms before the motors go off. If the IMU data stop just after a corner, an x500 turned over within that time in all of 1,000 flights, because its motors stayed as they were. Since Task 3, the autopilot lets go of the torque while no data come. With that and a clock, none of 1,000 turned over after 100 ms, and none of 300 after 140 ms. Without a clock there are 80 ms (Task 6).
 2. **A heading's stated deviation can't be trusted alone.** A magnetic disturbance of 5 uT in a hover turns the heading by 13 degrees within five minutes, while the filter states 2 (Tasks 2 and 6).
-3. **After a hole in the IMU data, the GNSS gates also reject good fixes** (Task 6, unless stage 2's last task has settled it).
+3. **After a hole in the IMU data, the GNSS gates also rejected good fixes.** Stage 2's last task has settled that up to about 100 ms. Above a stated tilt of 5 degrees, the filter has to start afresh (Task 6).
 4. **The fixed-wing doesn't notice a dead motor,** and gets slower than its stall speed (Task 6, with the level glide).
 5. **A UKF needs a heading that is known to about 40 degrees** (Task 2).
-6. **The Aerosonde rests on one wing tip,** at 8.5 degrees of bank, and the tip touches first from 8.6 degrees on. "Wings within 10 degrees" is measured at the first contact (Task 5).
+6. **An airspeed sensor that sticks at a believable value isn't noticed.** In a climb the aircraft got up to 354 m too low that way. What notices it is a watch on the height that was asked for (Task 6).
+7. **A tight loiter is flown metres off its circle.** At twice the least radius, an Aerosonde was still up to 6 m off on the way in, and the design allows 5 (Task 5).
+8. **The Aerosonde rests on one wing tip,** at 8.5 degrees of bank, and the tip touches first from 8.6 degrees on. "Wings within 10 degrees" is measured at the first contact (Task 5).
 
 ## Review Focus
 
@@ -79,12 +81,14 @@ Built ahead of this plan, since it depends on nothing in it. `FlightDynamics::on
 - **The filter starts when the vehicle arms,** not before. At rest, an INS without a magnetometer grows sure of a heading that nothing measures. So the alignment runs until then and hands over its newest result, and the commander makes the estimator from it (Task 3). This answers the second point of #453 without touching the filter.
 - **`NavHealth`** says for position, velocity, tilt, heading and height whether each can be trusted, and if not, why: too uncertain, rejected too often, or not measured for too long. It is a part of its own that is fed the reports and the solution, so it works with any `Estimator`. It uses `estimate::health` where that fits. The heading counts as trusted only while the magnetometer or the motion confirms it (see finding 2 above).
 - [ ] **Tests first:** both vehicles at rest on the ground, level and leaning, with sensor errors as in stage 2, 100 seeds: the start state's errors are inside its own deviations at the rate that the statistics allow; a start that is moved, bumped or turned starts over; the stated heading deviation doesn't shrink in ten minutes without a magnetometer; a disturbed magnetometer; a launcher at 15 degrees; near a magnetic pole.
-- [ ] Recordings: `strapdown replay` can align itself, as an option. The hashes of the existing replays stay the same without it. This comes last, once `strapdown fly` is merged, because both change the same files.
+- [ ] **Step 2b, recordings:** `strapdown replay` can align itself, as an option. The hashes of the existing replays stay the same without it. This comes last, once `strapdown fly` is merged, because both change the same files.
 - [ ] Commits `"Tell when a vehicle stands still"`, `"Align the INS at rest"`, `"Say what in a solution can be trusted"`.
 
 ### Task 3: Commander, modes and missions
 
-**Files:** create `crates/strapdown-autopilot/src/{commander,arming,mode,mission}.rs`.
+**Files:** create `crates/strapdown-autopilot/src/{commander,flight,arming,doubts,mode,route,manoeuvre,mission}.rs`.
+
+**As built:** a request leads to a mode (`mode.rs`, one table), a mode to one manoeuvre after another (`route.rs`, one table), and the vehicle turns each manoeuvre into a leg, a command or actuator settings (`manoeuvre.rs`, one trait). Arming starts the mission, so there is no request to take off. A vehicle can say that it can't break off what it does, as in a flare, and then every request is refused.
 
 - **`Mission`** is a list of at most 32 items, without allocation: `TakeOff { height }`, `Waypoint { north, east, height }`, `Loiter { duration, radius }`, `Return`, `Land`. It is checked once, when it is loaded, and the error names the item. Heights are above the start, as in the design's file.
 - **`Mode`:** `TakeOff`, `Mission`, `Hold`, `Return`, `Land`, `Descend`. One function: from the present mode, a request and what the vehicle reports, to the next mode or a refusal with its reason. One table lists which of `NavHealth`'s quantities each mode needs; arming and Task 6 read it too.
@@ -114,19 +118,23 @@ Built ahead of this plan, since it depends on nothing in it. `FlightDynamics::on
 
 ### Task 6: Failsafes and geofences
 
-**Files:** create `crates/strapdown-autopilot/src/{failsafe,geofence}.rs`; modify `commander.rs` and both `manoeuvres.rs`.
+**Files:** create `crates/strapdown-autopilot/src/failsafe.rs`; modify `flight.rs`, `commander.rs` and both `manoeuvres.rs`. The shapes of the fences come from Task 7.
 
 - The design's table, as one pure function from problems to an action, with the order in which they win. The user's mode is kept and comes back when the problem ends, unless the vehicle is already coming down for good.
-- **Missing IMU data** (finding 1): `Commander::step` is called by a clock, not only by data. While there is no state, the actuators go to the last thrust without a torque, instead of staying as they were. Measure first how much time beyond the 60 ms this wins, then set the time after which the motors stop. Correct the design's 100 ms.
+- **Missing IMU data** (finding 1): `Commander::step` is called by a clock, not only by data. Set the time after which the motors stop from the 140 ms that were measured, and correct the design's 100 ms. If the data come back earlier and the tilt is stated as uncertain by more than 5 degrees, decide whether the filter can start afresh in the air.
+- **Height or airspeed that doesn't get where it should** (finding 6): a watch on how far off the vehicle is, and for how long.
+- **Two decisions are open:** what a request does while a failsafe flies, and how the vehicle gets back to its line afterwards without leaving the checked lines.
 - **`Descend`** needs no position: level, at a set sink rate; for the fixed-wing a level glide that keeps its airspeed with the motor off (finding 4).
-- **Geofences** are polygons, keep-in or keep-out, with at most 16 corners. Crossing one makes it return.
+- **Geofences:** crossing one makes the vehicle return.
 - [ ] **Tests first:** every pair of problems; the design's four failsafe flights; GNSS that comes back in a descent; a fence that lies across the way home.
 - [ ] Commits `"Decide what to do when something fails"`, `"Keep a vehicle inside its fences"`, `"Come down level without GNSS"`.
 
 ### Task 7: Route planning
 
-**Files:** create `crates/strapdown-cli/src/plan/{mod,grid,route,mission_file}.rs`; modify `main.rs`.
+**Files:** create `crates/strapdown-autopilot/src/geofence.rs`, `crates/strapdown-cli/src/plan.rs` and `plan/`; modify `main.rs`.
 
+- **Part 1, built beside Task 3:** geofences as polygons, keep-in or keep-out, with at most 16 corners, and the planner itself. The planner and the failsafes use the same shapes, so both mean the same by "inside".
+- **Part 2, after Task 3:** the mission file and the command.
 - `strapdown plan route.toml -o mission.toml`: A* from `pathfinding` over a grid of made-up heights, around the fences grown by the vehicle's turn radius; smoothed into legs; checked against turn radius and climb angle. The mission file is the design's, and `fly` reads the same one.
 - [ ] **Tests first:** a keep-out area in the way; hills; no route; a start inside a fence; a climb that is too steep. The reason is in the message. The route's distance from fences and ground is checked by a second, simpler program than the planner's.
 - [ ] Commits `"Read and write mission files"`, `"Plan a route around fences and hills"`.
@@ -135,7 +143,7 @@ Built ahead of this plan, since it depends on nothing in it. `FlightDynamics::on
 
 **Files:** create `crates/strapdown-msgs/`.
 
-- Frames with a length, a checksum and a protocol version around `postcard`. To the vehicle: the items of a mission one by one with a count and a checksum over all, requests, position measurements for later map matching, a heartbeat. From it: status, solution, answers. Its types are its own and convert to those of the other crates, so a change there can't silently change the link.
+- Frames with a length, a checksum and a protocol version around `postcard`. To the vehicle: the items of a mission one by one with a count and a checksum over all, requests, a heartbeat, and position measurements for later map matching if a type that exists can carry them. From it: status, solution, answers. Its types are its own and convert to those of the other crates, so a change there can't silently change the link.
 - A mission counts only once it is complete and checked. Until then the old one stays.
 - [ ] **Tests first:** every message there and back; each bit of a frame flipped; frames cut, doubled and out of order; another version; a mission whose upload stops halfway; random bytes.
 - [ ] Commit `"Send missions and status over a serial link"`.

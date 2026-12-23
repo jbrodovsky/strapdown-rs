@@ -3,6 +3,7 @@
 //! [`Ins`] is the standard [`Estimator`]. It works with any Gaussian filter from `estimate` that
 //! accepts this library's models ([`InsFilter`]), and knows nothing about which one it has.
 
+mod gap;
 mod gates;
 mod waiting;
 
@@ -15,11 +16,12 @@ use crate::gnss::is_finite;
 use crate::mag::horizontal;
 use crate::state::{narrow, wide};
 use crate::{
-    AngularRate, BaroModel, BaroSample, Body, Coast, Covariance, Ecef, EcefPoint, Estimator, FixVelocity, Geodetic,
-    GnssFix, GroundVelocityModel, ImuIncrement, InsFilter, InsNoise, MagModel, MagSample, MagneticField,
-    MeasurementReport, Micros, Motion, NavError, NavSolution, NavState, Ned, Position, PositionModel, Quantity, Rot,
-    SensorEvent, SensorSample, Vec3, VelocityModel, mechanize, pressure_height,
+    AngularRate, BaroModel, BaroSample, Body, Covariance, Ecef, EcefPoint, Estimator, FixVelocity, Geodetic, GnssFix,
+    GroundVelocityModel, ImuIncrement, InsFilter, InsNoise, MagModel, MagSample, MagneticField, MeasurementReport,
+    Micros, Motion, NavError, NavSolution, NavState, Ned, Position, PositionModel, Quantity, Rot, SensorEvent,
+    SensorSample, Vec3, VelocityModel, mechanize, pressure_height,
 };
+use gap::{Gap, OpenGap};
 use gates::{Decision, Gates};
 use waiting::{Decisions, Measurement, Stamped, Waiting};
 
@@ -57,8 +59,6 @@ pub use gates::GateConfig;
 pub struct InsConfig {
     /// The noise of the inertial sensors and the random walks of all biases.
     pub noise: InsNoise,
-    /// The motion to allow for while there are no IMU data.
-    pub coast: Coast,
     /// From the point the state describes to the GNSS antenna, along the axes of the IMU data: forward, right
     /// and down, or those of the IMU itself if its mounting isn't known (see [`Body`]).
     pub gnss_lever_arm: Vec3<Body, Position>,
@@ -119,12 +119,11 @@ pub struct InsConfig {
 }
 
 impl InsConfig {
-    /// The settings for sensors with `noise`: the default [`Coast`], no lever arm, a filter interval
+    /// The settings for sensors with `noise`: no lever arm, a filter interval
     /// of 10 ms, the default gate, no magnetic field, and 5 uT that it doesn't model.
     pub fn new(noise: InsNoise) -> Self {
         Self {
             noise,
-            coast: Coast::default(),
             gnss_lever_arm: Vec3::zeros(),
             filter_interval: Micros(10_000),
             gate: Some(GateConfig::default()),
@@ -135,7 +134,7 @@ impl InsConfig {
 
     /// Checks that every number can be used.
     pub(crate) fn check(&self) -> Result<(), NavError> {
-        let Self { noise, coast, .. } = self;
+        let noise = &self.noise;
         let densities = [
             (noise.accel.si(), "accelerometer noise"),
             (noise.gyro.si(), "gyroscope noise"),
@@ -143,8 +142,6 @@ impl InsConfig {
             (noise.gyro_bias.si(), "gyroscope bias walk"),
             (noise.baro_bias.si(), "barometer bias walk"),
             (noise.mag_bias.si(), "magnetometer bias walk"),
-            (coast.acceleration.si(), "coasting acceleration"),
-            (coast.rotation.si(), "coasting rotation"),
             (self.unmodeled_magnetic_field.value, "unmodeled magnetic field"),
         ];
         for (density, what) in densities {
@@ -189,18 +186,58 @@ impl InsConfig {
 ///   tilt](crate::mag#what-the-model-leaves-out).
 /// - **Several measurements with the same stamp** are fused in the order in which they came.
 /// - **Gap in the IMU data:** it must start at the current time, and the next IMU interval or gap
-///   must start at its end. The state is carried across at constant velocity, with the noise of
-///   [`coast`](InsConfig::coast). A measurement inside the gap is fused at once, with the gyroscope rate
-///   taken as zero, and moves the current time to its own. A gap of more than about 1 s while the
-///   vehicle turns leaves the filter overconfident, the more so the longer the gap (see
-///   [`Coast`]): start afresh instead. For data with gaps, turn on the filter's covariance reset,
-///   `with_covariance_reset(true)`.
+///   must start at its end. The first sample after it says how to [get across](#gaps-in-the-imu-data). Until that
+///   comes, the solution stays where the gap begins, and measurements inside the gap wait.
 /// - **Airspeed and range:** nothing fuses these yet. They change nothing, and there is no report on them,
 ///   because no [`MeasurementKind`](crate::MeasurementKind) stands for them.
 ///
 /// The position of a fix is fused first, then its velocity if it has one, with one
 /// [`MeasurementReport`] each. A sample of a barometer or a magnetometer has one too.
 /// [`SensorEvent::available_at`] is not used.
+///
+/// # Gaps in the IMU data
+///
+/// A gap is filled with samples made up from the two around it: the motion goes from the one to the other in a straight
+/// line, but in a gap of more than 0.4 s the turning dies down in between. These samples are trusted less, the
+/// longer the gap, the faster the vehicle turned and accelerated on either side of it, and the noisier the two samples.
+/// However long the gap is, it costs at most ten predictions, and one more for each measurement that waits inside it.
+///
+/// **If the tilt is uncertain by more than 5 degrees after a gap, start afresh from a new
+/// [`StartState`](crate::StartState).** The [`attitude_covariance`](NavSolution::attitude_covariance) of the solution
+/// says how uncertain it is. Beyond that, the filter rejects good fixes, and it may never find its way back. A while
+/// after a hard turn began, the filter states several times the real error, so this can also be for nothing: when a gap
+/// of 100 ms began 100 ms after a corner, an x500 stated 7.1 degrees and was off by 1.6.
+///
+/// An x500 and an Aerosonde flew straight ahead, turned hard and weaved in simulation, with 7,000 gaps of 4 ms to 1 s.
+/// This is what an EKF made of the ten seconds after them, and a UKF was no better:
+///
+/// | The tilt is uncertain by | Good positions and velocities rejected | Largest error of the position |
+/// |---|---|---|
+/// | up to 5 degrees | 1 in 1,900 | 2.7 m |
+/// | 5 to 8 degrees | 1 in 270 | 8 m |
+/// | more | 1 in 13 | over 700 m |
+///
+/// It depends on the turning how soon that is. Just after a corner, 100 ms made the tilt of the x500 uncertain by 6
+/// degrees, and that of the Aerosonde by 3. While they flew straight ahead, 1 s made it at most 2 and 5 degrees.
+///
+/// **This was measured in those flights and is no promise for others.** All that the filter knows of the motion in the
+/// gap is one sample on each side of it. If these two mislead it, the stated tilt can be too small, and stay below the 5
+/// degrees:
+///
+/// - **A motion that begins and ends inside the gap shows in neither sample.** If a vehicle swings to and fro, a gap can
+///   hide that from about a quarter of a swing on. One that swung five times a second, by 6 degrees to each side, was
+///   still well after 60 ms. After 100 ms its tilt was off by 9 degrees, with 3.6 stated, and the filter rejected 1 in
+///   46 good positions and velocities.
+/// - **Two samples don't show when a turn reversed between them.** A vehicle that rolled at 1 rad/s and rolled back as
+///   fast within 30 ms had a tilt that was 1.5 times as wrong as stated after a gap of 40 ms.
+/// - **A bad sample next to the gap counts for the whole gap.** One that was wrong by 5 m/s² and 0.5 rad/s made the tilt
+///   1.6 times as wrong as stated after a gap of 60 ms. With 20 m/s² and 2 rad/s, it was 2.9 times after 20 ms.
+///
+/// If gaps can be long, turn on the filter's covariance reset, `with_covariance_reset(true)`. It helps when the tilt has
+/// become uncertain by a few degrees.
+///
+/// **Of each sensor, only four measurements can wait for the end of the gap.** Those that come after them are reported
+/// as unused, although they are the freshest. With a fix every 0.1 s, a gap of 1 s uses the first four.
 ///
 /// # Standing still
 ///
@@ -283,7 +320,7 @@ impl InsConfig {
 /// };
 ///
 /// // For an unscented filter, write `Ukf` here.
-/// // The covariance reset matters after a gap in the IMU data.
+/// // The covariance reset helps after a long gap in the IMU data.
 /// let filter: Ekf<NavState15<f64>> =
 ///     Ekf::new(start.mean(), Dense::new(start.covariance()?)?)?.with_covariance_reset(true);
 /// let mut ins = Ins::new(filter, start.time, InsConfig::new(noise))?;
@@ -322,14 +359,14 @@ pub struct Ins<F, T, const E: usize, const N: usize> {
     gates: Option<Gates<T>>,
     /// The time of the filter's state.
     filter_time: Micros,
-    /// The end of the newest IMU interval or, in a gap, the time coasted to so far.
+    /// The end of the newest IMU interval, also while a gap after it is open.
     current: Micros,
     /// The motion from `filter_time` to `current`, if they differ.
     pending: Option<Motion>,
-    /// The newest raw IMU sample, unless a gap came after it.
+    /// The newest raw IMU sample.
     previous: Option<ImuIncrement>,
-    /// The end of the gap in the IMU data that is open.
-    gap_end: Option<Micros>,
+    /// The gap in the IMU data that began at `current`, until the filter is across it.
+    gap: Option<OpenGap>,
     /// Never holds a measurement from before `current`.
     waiting: Waiting,
 }
@@ -339,12 +376,11 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     ///
     /// # Errors
     ///
-    /// Returns [`NavError::NonFinite`] if a noise, a coasting density, the lever arm, the magnetic field or the part of
-    /// it that isn't modeled is a NaN or an infinity in `config`. Returns [`NavError::Invalid`] if a noise, a coasting
-    /// density or the part that isn't modeled is negative, if the config has a magnetic field but the filter no
-    /// [states](NavState#extra-states) for the bias of the magnetometer, if the filter interval is zero, if the gate's
-    /// probability is not between 0 and 1 or rounds to one of them in `T`, and if its inflation is below 1 or not
-    /// finite. Both say which one it is.
+    /// Returns [`NavError::NonFinite`] if a noise, the lever arm, the magnetic field or the part of it that isn't
+    /// modeled is a NaN or an infinity in `config`. Returns [`NavError::Invalid`] if a noise or the part that isn't
+    /// modeled is negative, if the config has a magnetic field but the filter no [states](NavState#extra-states) for
+    /// the bias of the magnetometer, if the filter interval is zero, if the gate's probability is not between 0 and 1
+    /// or rounds to one of them in `T`, and if its inflation is below 1 or not finite. Both say which one it is.
     pub fn new(filter: F, start: Micros, config: InsConfig) -> Result<Self, NavError> {
         config.check()?;
         if config.magnetic_field.is_some() && E < 4 {
@@ -360,7 +396,7 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
             current: start,
             pending: None,
             previous: None,
-            gap_end: None,
+            gap: None,
             waiting: Waiting::default(),
         })
     }
@@ -382,8 +418,7 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
         self.filter_time
     }
 
-    /// Takes in the motion over the interval of `increment`, which ends at `end`, and fuses the
-    /// waiting measurements inside it.
+    /// Takes in an IMU sample whose interval ends at `end`. If a gap came before it, that is bridged first.
     fn handle_imu(
         &mut self,
         end: Micros,
@@ -391,16 +426,61 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
         report: &mut dyn FnMut(MeasurementReport),
     ) -> Result<(), NavError> {
         self.check_imu(end, increment)?;
-        if let Some(gap_end) = self.gap_end {
-            self.predict_to(gap_end)?;
-            self.gap_end = None;
+        let mut outcome = Ok(());
+        if let Some(gap) = self.gap {
+            outcome = self.bridge(&gap, increment, report);
+            if self.filter_time < gap.end {
+                // A prediction failed. The next sample tries again from there.
+                return outcome;
+            }
+            self.gap = None;
         }
+        let noise = self.config.noise;
+        let taken_in = self.take_in(end, increment, &noise, report);
+        outcome.and(taken_in)
+    }
+
+    /// Takes the filter to the end of the gap with samples made up from the one before it and the one `after` it, and
+    /// fuses the waiting measurements inside it. If it got stuck in the gap before, it goes on from there.
+    fn bridge(
+        &mut self,
+        open: &OpenGap,
+        after: &ImuIncrement,
+        report: &mut dyn FnMut(MeasurementReport),
+    ) -> Result<(), NavError> {
+        let sensors = self.config.noise;
+        if self.filter_time < open.start {
+            self.predict(&sensors)?;
+        }
+        let gap = Gap::new(open, after, &self.filter.mean());
+        let noise = gap.noise(&sensors);
+        let mut outcome = Ok(());
+        for (end, sample) in gap.samples(self.current, self.config.filter_interval) {
+            let taken_in = self.take_in(end, &sample, &noise, report);
+            outcome = outcome.and(taken_in);
+            if self.current < end {
+                return outcome;
+            }
+        }
+        let predicted = self.predict(&noise);
+        outcome.and(predicted)
+    }
+
+    /// Takes in the motion over the interval of `increment`, which ends at `end`, and fuses the
+    /// waiting measurements inside it.
+    fn take_in(
+        &mut self,
+        end: Micros,
+        increment: &ImuIncrement,
+        noise: &InsNoise,
+        report: &mut dyn FnMut(MeasurementReport),
+    ) -> Result<(), NavError> {
         let mut rest = Some(Motion::corrected(self.previous.as_ref(), increment));
         self.previous = Some(*increment);
         let mut outcome = Ok(());
         while let Some(stamped) = self.waiting.take_oldest_until(end) {
             rest = self.advance(rest, stamped.measured_at, end);
-            if let Err(error) = self.predict_to_measurement(&stamped, report) {
+            if let Err(error) = self.predict_to_measurement(&stamped, noise, report) {
                 return outcome.and(Err(error));
             }
             let fused = self.fuse(&stamped, report);
@@ -409,20 +489,14 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
         self.advance(rest, end, end);
         let lag = self.current.since(self.filter_time);
         if lag.is_some_and(|lag| lag >= self.config.filter_interval) {
-            let predicted = self.predict_to(end);
+            let predicted = self.predict(noise);
             outcome = outcome.and(predicted);
         }
         outcome
     }
 
-    /// Opens a gap in the IMU data from `start` to `until`, and fuses the waiting measurements inside
-    /// it.
-    fn handle_gap(
-        &mut self,
-        start: Micros,
-        until: Micros,
-        report: &mut dyn FnMut(MeasurementReport),
-    ) -> Result<(), NavError> {
+    /// Notes a gap in the IMU data from `start` to `until`. The first sample after it says how to bridge it.
+    fn handle_gap(&mut self, start: Micros, until: Micros) -> Result<(), NavError> {
         if until <= start {
             return Err(NavError::Invalid { what: "imu gap" });
         }
@@ -430,20 +504,13 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
         if start != expected {
             return Err(NavError::TimeMismatch { expected, found: start });
         }
-        self.predict_to(start)?;
-        self.gap_end = None;
-        self.previous = None;
-        let mut outcome = Ok(());
-        while let Some(stamped) = self.waiting.take_oldest_until(until) {
-            if let Err(error) = self.predict_to_measurement(&stamped, report) {
-                return outcome.and(Err(error));
-            }
-            let fused = self.fuse(&stamped, report);
-            outcome = outcome.and(fused);
-        }
-        // Only now: if the filter cannot be predicted into the gap, the gap does not open.
-        self.gap_end = Some(until);
-        outcome
+        let gap = self.gap.get_or_insert(OpenGap {
+            start,
+            end: until,
+            before: self.previous,
+        });
+        gap.end = until;
+        Ok(())
     }
 
     /// Fuses a measurement if its time has come, keeps it if that is still ahead, and drops it if it has
@@ -460,8 +527,9 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
         stamped.measurement.check()?;
         if stamped.measured_at < self.current {
             stamped.report_unused(report);
-        } else if stamped.measured_at <= self.gap_end.unwrap_or(self.current) {
-            self.predict_to_measurement(&stamped, report)?;
+        } else if stamped.measured_at == self.current {
+            let noise = self.config.noise;
+            self.predict_to_measurement(&stamped, &noise, report)?;
             self.fuse(&stamped, report)?;
         } else if let Some(dropped) = self.waiting.insert(stamped) {
             dropped.report_unused(report);
@@ -481,7 +549,7 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
 
     /// When the next IMU interval or gap must start.
     fn next_start(&self) -> Micros {
-        self.gap_end.unwrap_or(self.current)
+        self.gap.map_or(self.current, |gap| gap.end)
     }
 
     /// Checks the numbers of an IMU sample, and that its interval follows on from what came before.
@@ -515,30 +583,25 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
         rest
     }
 
-    /// Predicts the filter through the pending motion and then, in a gap, on to `time` without any.
-    /// Outside a gap, `time` is the current time.
-    fn predict_to(&mut self, time: Micros) -> Result<(), NavError> {
+    /// Predicts the filter through the pending motion, whose samples have this `noise`, to the current time.
+    fn predict(&mut self, noise: &InsNoise) -> Result<(), NavError> {
         if let Some(motion) = self.pending {
-            self.filter.predict(&self.config.noise, &motion)?;
+            self.filter.predict(noise, &motion)?;
             self.pending = None;
             self.filter_time = self.current;
-        }
-        if let Some(unmeasured) = time.since(self.filter_time).filter(|time| *time > Micros(0)) {
-            self.filter.predict(&self.config.coast, &unmeasured)?;
-            self.filter_time = time;
-            self.current = time;
         }
         Ok(())
     }
 
-    /// Predicts the filter to the time of a measurement. If that fails, the measurement is reported as unused.
+    /// Predicts the filter to the time of a measurement, which is the current time. If that fails, the measurement is
+    /// reported as unused.
     fn predict_to_measurement(
         &mut self,
         stamped: &Stamped,
+        noise: &InsNoise,
         report: &mut dyn FnMut(MeasurementReport),
     ) -> Result<(), NavError> {
-        self.predict_to(stamped.measured_at)
-            .inspect_err(|_| stamped.report_unused(report))
+        self.predict(noise).inspect_err(|_| stamped.report_unused(report))
     }
 
     /// Updates the filter, which is at the time of the measurement, with each part of it, and reports them.
@@ -622,7 +685,7 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
         Ok(Some(gates::update(&mut self.filter, gate, &model, &turn)?))
     }
 
-    /// What the gyroscope read over the newest IMU interval, or zero in a gap.
+    /// What the gyroscope read over the newest IMU interval.
     fn gyro_rate(&self) -> Vec3<Body, AngularRate> {
         self.previous
             .map_or_else(Vec3::zeros, |sample| sample.angle / sample.interval.as_time())
@@ -658,7 +721,7 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
         let measured_at = event.measured_at;
         let measurement = match event.sample {
             SensorSample::Imu(increment) => return self.handle_imu(measured_at, &increment, report),
-            SensorSample::ImuGap { until } => return self.handle_gap(measured_at, until, report),
+            SensorSample::ImuGap { until } => return self.handle_gap(measured_at, until),
             SensorSample::Gnss(fix) => Measurement::Gnss(fix),
             SensorSample::Baro(sample) => Measurement::Baro(sample),
             SensorSample::Mag(sample) => Measurement::Mag(sample),
@@ -673,8 +736,7 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     }
 
     /// The filter's mean, carried forward by the mechanization to the end of the newest IMU
-    /// interval. In a gap it is the state at the gap's start or, if later, at the last measurement fused
-    /// inside it.
+    /// interval. While a gap is open, that is where the gap begins.
     ///
     /// The covariances are the filter's own, at [`filter_time`](Ins::filter_time), turned into
     /// north, east and down at the solution's position. They are NaN if that position has no
@@ -718,6 +780,9 @@ fn block_along_ned<Q: Quantity, const N: usize>(
 mod aiding_tests;
 
 #[cfg(test)]
+mod gap_tests;
+
+#[cfg(test)]
 mod tests {
     use std::cell::RefCell;
     use std::collections::VecDeque;
@@ -739,17 +804,17 @@ mod tests {
     use super::{GateConfig, Ins, InsConfig};
     use crate::state::narrow;
     use crate::{
-        AccelBiasWalk, AccelNoise, AirspeedSample, AngularRate, BaroBiasWalk, Body, Coast, Covariance, EcefPoint,
-        Estimator, FixVelocity, Geodetic, GnssFix, GroundVelocityModel, GyroBiasWalk, GyroNoise, ImuIncrement,
-        InsFilter, InsNoise, LatitudeLongitude, MagBiasWalk, MeasurementKind, MeasurementReport, Micros, Motion,
-        NavError, NavSolution, NavState15, NavState16, Ned, Outcome, PositionModel, RangeSample, RollPitchHeading, Rot,
+        AccelBiasWalk, AccelNoise, AirspeedSample, AngularRate, BaroBiasWalk, Body, Covariance, EcefPoint, Estimator,
+        FixVelocity, Geodetic, GnssFix, GroundVelocityModel, GyroBiasWalk, GyroNoise, ImuIncrement, InsFilter,
+        InsNoise, LatitudeLongitude, MagBiasWalk, MeasurementKind, MeasurementReport, Micros, Motion, NavError,
+        NavSolution, NavState15, NavState16, Ned, Outcome, PositionModel, RangeSample, RollPitchHeading, Rot,
         SensorEvent, SensorSample, StartBiases, StartSigmas, StartState, Vec3, VelocityModel, earth_rate, gravity,
         mechanize,
     };
 
-    type State = NavState15<f64>;
-    type Matrix15 = SMatrix<f64, 15, 15>;
-    type EkfIns = Ins<Ekf<State>, f64, 0, 15>;
+    pub(super) type State = NavState15<f64>;
+    pub(super) type Matrix15 = SMatrix<f64, 15, 15>;
+    pub(super) type EkfIns = Ins<Ekf<State>, f64, 0, 15>;
 
     /// The usual IMU interval: 10 ms.
     pub(super) const STEP: Micros = Micros(10_000);
@@ -809,7 +874,7 @@ mod tests {
         Ekf::new(start().mean(), Dense::new(start().covariance().unwrap()).unwrap()).unwrap()
     }
 
-    fn ins_with(config: InsConfig) -> EkfIns {
+    pub(super) fn ins_with(config: InsConfig) -> EkfIns {
         Ins::new(ekf(), start().time, config).unwrap()
     }
 
@@ -822,7 +887,7 @@ mod tests {
     }
 
     /// What an IMU at rest reports over `interval`.
-    fn rest(interval: Micros) -> ImuIncrement {
+    pub(super) fn rest(interval: Micros) -> ImuIncrement {
         let to_body = start().attitude.inverse();
         ImuIncrement {
             angle: to_body * earth_rate() * interval.as_time(),
@@ -847,7 +912,7 @@ mod tests {
     }
 
     /// A fix with a full velocity from a receiver on the vehicle at rest, `offset` metres off.
-    fn fix(offset: f64) -> GnssFix {
+    pub(super) fn fix(offset: f64) -> GnssFix {
         let antenna = start().position + start().attitude * config().gnss_lever_arm;
         GnssFix {
             position: antenna + Vec3::earth_fixed::<length::meter>(offset, -offset, offset),
@@ -909,7 +974,9 @@ mod tests {
     }
 
     /// Everything about an INS that an ignored event must not change.
-    fn snapshot<F: InsFilter<f64, 0, 15>>(ins: &Ins<F, f64, 0, 15>) -> (State, Matrix15, Micros, NavSolution) {
+    pub(super) fn snapshot<F: InsFilter<f64, 0, 15>>(
+        ins: &Ins<F, f64, 0, 15>,
+    ) -> (State, Matrix15, Micros, NavSolution) {
         (ins.state(), ins.covariance(), ins.filter_time(), ins.solution())
     }
 
@@ -1546,13 +1613,13 @@ mod tests {
     }
 
     /// Checks that `ins` refuses `event` with `error`, and that nothing changes.
-    fn assert_refused(ins: &mut EkfIns, event: &SensorEvent, error: NavError) {
+    pub(super) fn assert_refused(ins: &mut EkfIns, event: &SensorEvent, error: NavError) {
         let before = snapshot(ins);
         assert_eq!(try_handle(ins, event), (Vec::new(), Err(error)));
         assert_eq!(snapshot(ins), before);
     }
 
-    fn mismatch(expected: u64, found: u64) -> NavError {
+    pub(super) fn mismatch(expected: u64, found: u64) -> NavError {
         NavError::TimeMismatch {
             expected: Micros(expected),
             found: Micros(found),
@@ -1588,111 +1655,8 @@ mod tests {
         for end in [u64::MAX, 4_999] {
             assert_refused(&mut ins, &imu(end), mismatch(u64::MAX, end));
         }
-        assert_eq!(handle_all(&mut ins, &[gnss(u64::MAX)]), []);
-        let reports = handle_all(&mut ins, &[gap(late, u64::MAX)]);
-        assert_eq!(summary(&reports), both(u64::MAX, Outcome::Accepted));
+        assert_eq!(handle_all(&mut ins, &[gnss(u64::MAX), gap(late, u64::MAX)]), []);
         assert_refused(&mut ins, &imu(u64::MAX), mismatch(u64::MAX, u64::MAX));
-    }
-
-    #[test]
-    fn an_explicit_gap_is_bridged() {
-        let mut ins = ins_with(config());
-        handle_all(&mut ins, &[imu(10_000), gnss(10_000)]);
-        let sigma = |ins: &EkfIns| ins.solution().position_covariance.si().trace().sqrt();
-        let before = sigma(&ins);
-
-        let mut bridged = ins.clone();
-        handle_all(&mut bridged, &[gap(10_000, 10_010_000), imu(10_020_000)]);
-        assert_eq!(bridged.solution().time, Micros(10_020_000));
-        assert!(sigma(&bridged) > 10.0 * before);
-
-        let reports = handle_all(&mut ins, &[gap(10_000, 10_010_000), gnss(8_000_000)]);
-        assert_eq!(summary(&reports), both(8_000_000, Outcome::Accepted));
-        assert_eq!(ins.solution().time, Micros(8_000_000));
-        handle_all(&mut ins, &[imu(10_020_000)]);
-        assert_eq!(ins.solution().time, Micros(10_020_000));
-        assert!(sigma(&ins) < sigma(&bridged));
-    }
-
-    #[test]
-    fn a_gap_is_coasted_without_the_gyroscope() {
-        let (a, b) = (moving(0), moving(1));
-        let mut ins = ins_with(InsConfig {
-            filter_interval: Micros(20_000),
-            ..config()
-        });
-        let events = [
-            event(10_000, SensorSample::Imu(a)),
-            gap(10_000, 5_000_000),
-            gnss(2_000_000),
-            event(5_010_000, SensorSample::Imu(b)),
-        ];
-        handle_all(&mut ins, &events);
-        assert_eq!(ins.filter_time(), Micros(5_000_000));
-
-        let mut by_hand = ekf();
-        by_hand.predict(&config().noise, &Motion::corrected(None, &a)).unwrap();
-        by_hand.predict(&Coast::default(), &Micros(1_990_000)).unwrap();
-        fuse_by_hand(&mut by_hand, &fix(0.5), Vec3::zeros());
-        by_hand.predict(&Coast::default(), &Micros(3_000_000)).unwrap();
-        assert_matches(&ins, &by_hand);
-
-        // The sample after the gap is corrected without the one before it.
-        let joined = Motion::corrected(None, &b).then(&Motion::corrected(Some(&b), &a));
-        handle_all(&mut ins, &[event(5_020_000, SensorSample::Imu(a))]);
-        by_hand.predict(&config().noise, &joined).unwrap();
-        assert_matches(&ins, &by_hand);
-    }
-
-    #[test]
-    fn a_waiting_fix_is_fused_when_a_gap_opens_over_it() {
-        let mut ins = ins_with(config());
-        let waiting = [imu(10_000), gnss(6_000_000), gnss(5_000_000), gnss(2_000_000)];
-        assert_eq!(handle_all(&mut ins, &waiting), []);
-        let reports = handle_all(&mut ins, &[gap(10_000, 5_000_000)]);
-        // One is at the very end of the gap, and one is after it and goes on waiting.
-        let expected = [both(2_000_000, Outcome::Accepted), both(5_000_000, Outcome::Accepted)].concat();
-        assert_eq!(summary(&reports), expected);
-        assert_eq!(ins.solution().time, Micros(5_000_000));
-        // So does one that arrives while the gap is open.
-        assert_eq!(handle_all(&mut ins, &[gnss(5_500_000)]), []);
-        let second = event(6_000_000, SensorSample::Imu(rest(Micros(1_000_000))));
-        let expected = [both(5_500_000, Outcome::Accepted), both(6_000_000, Outcome::Accepted)].concat();
-        assert_eq!(summary(&handle_all(&mut ins, &[second])), expected);
-    }
-
-    #[test]
-    fn fixes_inside_a_gap_only_move_forwards() {
-        let mut ins = ins_with(config());
-        handle_all(&mut ins, &[imu(10_000), gap(10_000, 5_000_000), gnss(3_000_000)]);
-        let reports = handle_all(&mut ins, &[gnss(2_000_000), gnss(3_000_000), gnss(5_000_000)]);
-        let expected = [
-            both(2_000_000, Outcome::Unused),
-            both(3_000_000, Outcome::Accepted),
-            both(5_000_000, Outcome::Accepted),
-        ];
-        assert_eq!(summary(&reports), expected.concat());
-    }
-
-    #[test]
-    fn a_gap_follows_on_from_what_came_before() {
-        let mut ins = ins_with(config());
-        handle_all(&mut ins, &[imu(10_000)]);
-        for until in [10_000, 5_000] {
-            let error = NavError::Invalid { what: "imu gap" };
-            assert_refused(&mut ins, &gap(10_000, until), error);
-        }
-        assert_refused(&mut ins, &gap(20_000, 90_000), mismatch(10_000, 20_000));
-        assert_refused(&mut ins, &gap(5_000, 90_000), mismatch(10_000, 5_000));
-        handle_all(&mut ins, &[gap(10_000, 1_000_000)]);
-        assert_eq!(ins.solution().time, Micros(10_000));
-        // While a gap is open, what comes next must start at its end.
-        assert_refused(&mut ins, &gap(500_000, 2_000_000), mismatch(1_000_000, 500_000));
-        assert_refused(&mut ins, &imu(20_000), mismatch(1_010_000, 20_000));
-        handle_all(&mut ins, &[gap(1_000_000, 2_000_000)]);
-        assert_eq!(ins.solution().time, Micros(1_000_000));
-        handle_all(&mut ins, &[imu(2_010_000)]);
-        assert_eq!(ins.solution().time, Micros(2_010_000));
     }
 
     #[test]
@@ -1767,7 +1731,7 @@ mod tests {
 
     #[test]
     fn a_noise_that_is_negative_or_not_finite_is_refused_by_name() {
-        let noises: [(&str, Set); 8] = [
+        let noises: [(&str, Set); 6] = [
             ("accelerometer noise", |config, number| {
                 config.noise.accel = AccelNoise::from_si(number);
             }),
@@ -1785,12 +1749,6 @@ mod tests {
             }),
             ("magnetometer bias walk", |config, number| {
                 config.noise.mag_bias = MagBiasWalk::from_si(number);
-            }),
-            ("coasting acceleration", |config, number| {
-                config.coast.acceleration = AccelNoise::from_si(number);
-            }),
-            ("coasting rotation", |config, number| {
-                config.coast.rotation = GyroNoise::from_si(number);
             }),
         ];
         for (what, set) in noises {
@@ -2293,7 +2251,7 @@ mod tests {
         /// the filter share it, because a gate makes each update on a copy.
         update_errors: Rc<RefCell<VecDeque<Option<FilterError>>>>,
         /// The same for predictions.
-        prediction_errors: VecDeque<Option<FilterError>>,
+        pub(super) prediction_errors: VecDeque<Option<FilterError>>,
     }
 
     impl<F> Unreliable<F> {
@@ -2393,31 +2351,20 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_update_does_not_stop_a_gap_from_opening() {
-        let error = FilterError::NotPositiveDefinite;
-        let mut ins = Unreliable::ins(&[Some(error)]);
-        handle_all(&mut ins, &[gnss(1_000_000), gnss(2_000_000)]);
-        let (reports, result) = try_handle(&mut ins, &gap(0, 3_000_000));
-        assert_eq!(result, Err(NavError::Filter(error)));
-        let expected = [both(1_000_000, Outcome::Unused), both(2_000_000, Outcome::Accepted)].concat();
-        assert_eq!(summary(&reports), expected);
-        handle_all(&mut ins, &[imu(3_010_000)]);
-    }
-
-    #[test]
     fn the_first_of_several_errors_is_returned() {
         let (first, second) = (FilterError::NotPositiveDefinite, FilterError::Degenerate);
         let long_sample = event(20_000, SensorSample::Imu(rest(Micros(20_000))));
         // The update at 4 ms always fails. Then a prediction does: the one to the fix at 7 ms in an
-        // IMU interval or in a gap, or the one to the end of the interval.
+        // IMU interval or in a gap before it, or the one to the end of the interval.
         let cases = [
-            (imu(10_000), &[None, Some(second)][..], 7_000),
-            (gap(0, 10_000), &[None, Some(second)], 4_000),
-            (long_sample, &[None, None, Some(second)], 20_000),
+            (&[][..], imu(10_000), &[None, Some(second)][..], 7_000),
+            (&[gap(0, 10_000)], imu(20_000), &[None, Some(second)], 7_000),
+            (&[], long_sample, &[None, None, Some(second)], 20_000),
         ];
-        for (event, prediction_errors, reached) in cases {
+        for (before, event, prediction_errors, reached) in cases {
             let mut ins = Unreliable::ins(&[Some(first)]);
             handle_all(&mut ins, &[gnss(4_000), gnss(7_000)]);
+            handle_all(&mut ins, before);
             ins.filter.prediction_errors.extend(prediction_errors);
             let (reports, result) = try_handle(&mut ins, &event);
             assert_eq!(result, Err(NavError::Filter(first)));
@@ -2468,54 +2415,22 @@ mod tests {
         // The fix that needed the prediction is used up, and the other still waits.
         assert_eq!(summary(&reports), both(14_000, Outcome::Unused));
         assert_eq!(ins.solution().time, Micros(14_000));
-        // A gap from where the motion ends carries on, and none of the motion up to there is lost.
-        let events = [gap(14_000, 1_000_000), event(1_010_000, SensorSample::Imu(c))];
-        assert_eq!(summary(&handle_all(&mut ins, &events)), both(17_000, Outcome::Accepted));
+        // A sample from where the motion ends carries on, and none of the motion up to there is lost.
+        let shorter = ImuIncrement {
+            interval: Micros(6_000),
+            ..c
+        };
+        let reports = handle_all(&mut ins, &[event(20_000, SensorSample::Imu(shorter))]);
+        assert_eq!(summary(&reports), both(17_000, Outcome::Accepted));
+        assert_eq!(ins.filter_time(), Micros(17_000));
 
         let mut by_hand = ekf();
         let (before, _) = Motion::corrected(Some(&a), &b).split(0.4);
-        by_hand.predict(&config().noise, &Motion::corrected(None, &a)).unwrap();
-        by_hand.predict(&config().noise, &before).unwrap();
-        by_hand.predict(&Coast::default(), &Micros(3_000)).unwrap();
-        fuse_by_hand(&mut by_hand, &fix(0.5), Vec3::zeros());
-        by_hand.predict(&Coast::default(), &Micros(983_000)).unwrap();
-        by_hand.predict(&config().noise, &Motion::corrected(None, &c)).unwrap();
-        assert_matches(&ins, &by_hand);
-    }
-
-    #[test]
-    fn a_gap_that_cannot_be_coasted_into_does_not_open() {
-        let error = FilterError::NotPositiveDefinite;
-        let mut ins = Unreliable::ins(&[]);
-        handle_all(&mut ins, &[gnss(1_000_000), gnss(2_000_000)]);
-        ins.filter.prediction_errors.push_back(Some(error));
-        let (reports, result) = try_handle(&mut ins, &gap(0, 3_000_000));
-        assert_eq!(result, Err(NavError::Filter(error)));
-        assert_eq!(summary(&reports), both(1_000_000, Outcome::Unused));
-        assert_eq!(ins.solution().time, Micros(0));
-        let reports = handle_all(&mut ins, &[gap(0, 3_000_000)]);
-        assert_eq!(summary(&reports), both(2_000_000, Outcome::Accepted));
-    }
-
-    #[test]
-    fn a_gap_that_cannot_be_coasted_through_stays_open() {
-        let (a, b) = (moving(0), moving(1));
-        let mut ins = Unreliable::ins(&[]);
-        handle_all(&mut ins, &[event(10_000, SensorSample::Imu(a)), gap(10_000, 1_010_000)]);
-        let resume = event(1_020_000, SensorSample::Imu(b));
-        for event in [resume, gap(1_010_000, 2_000_000)] {
-            let error = FilterError::NotPositiveDefinite;
-            ins.filter.prediction_errors.push_back(Some(error));
-            let before = snapshot(&ins);
-            assert_eq!(try_handle(&mut ins, &event), (Vec::new(), Err(NavError::Filter(error))));
-            assert_eq!(snapshot(&ins), before);
+        let (after, _) = Motion::corrected(Some(&b), &shorter).split(0.5);
+        for motion in [Motion::corrected(None, &a), before.then(&after)] {
+            by_hand.predict(&config().noise, &motion).unwrap();
         }
-        handle_all(&mut ins, &[resume]);
-
-        let mut by_hand = ekf();
-        by_hand.predict(&config().noise, &Motion::corrected(None, &a)).unwrap();
-        by_hand.predict(&Coast::default(), &Micros(1_000_000)).unwrap();
-        by_hand.predict(&config().noise, &Motion::corrected(None, &b)).unwrap();
+        fuse_by_hand(&mut by_hand, &fix(0.5), shorter.angle / shorter.interval.as_time());
         assert_matches(&ins, &by_hand);
     }
 }

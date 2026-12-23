@@ -249,7 +249,7 @@ fn samples_are_late_or_in_a_gap_as_fixes_are() {
     assert_eq!(summary(&late), expected);
     assert_eq!(snapshot(&ins), before);
 
-    // Two wait for the gap to open over them, and the others come when it is open.
+    // Two are there before the gap opens, and the others come when it is open. All wait for its end.
     let events = [
         baro(30_000, 0.0),
         mag(40_000, 0.0),
@@ -257,7 +257,8 @@ fn samples_are_late_or_in_a_gap_as_fixes_are() {
         baro(50_000, 0.0),
         mag(60_000, 0.0),
     ];
-    let reports = handle_all(&mut ins, &events);
+    assert_eq!(handle_all(&mut ins, &events), []);
+    let reports = handle_all(&mut ins, &[imu(110_000)]);
     let expected = [
         (30_000, HEIGHT, Outcome::Accepted),
         (40_000, HEADING, Outcome::Accepted),
@@ -265,8 +266,6 @@ fn samples_are_late_or_in_a_gap_as_fixes_are() {
         (60_000, HEADING, Outcome::Accepted),
     ];
     assert_eq!(summary(&reports), expected);
-    assert_eq!(ins.solution().time, Micros(60_000));
-    assert_eq!(handle_all(&mut ins, &[imu(110_000)]), []);
 }
 
 /// Four of each sensor can wait, however many of another there are.

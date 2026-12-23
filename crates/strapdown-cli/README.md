@@ -330,10 +330,24 @@ the section and the key.
 
 So does **what the vehicle can't fly**: a speed that is too low or too high, a leg that climbs or descends too
 steeply, and an orbit that is too tight. The message says what is possible. The limits are those of the vehicle at
-the highest point of the leg and in the mean wind, without its gusts. In still air at 250 m, the multirotor flies at
-up to 20 m/s, and goes up and down at up to 3.3 m/s. The aircraft flies at 21.3 to 31.6 m/s, and at 25 m/s it climbs
-at up to 5.1 m/s and descends at up to 7.3 m/s. **The least radius of an orbit doesn't count the wind**, so give an
-orbit more room there: in a wind of a quarter of its airspeed, the aircraft needs 1.6 times the radius.
+the highest point of the leg and in the mean wind, without its gusts. For the speed, the wind counts as against the
+vehicle, whatever the course of the leg. In still air at 250 m, the multirotor flies at up to 20 m/s, and goes up and
+down at up to 3 m/s and by no more than 3 m for each metre along the leg. The aircraft flies at 21.3 to 31.6 m/s,
+and at 25 m/s it climbs at up to 5.1 m/s and descends at up to 7.3 m/s. **The least radius of an orbit doesn't count
+the wind**, so give an orbit more room there: in a wind of a quarter of its airspeed, the aircraft needs 1.6 times the
+radius.
+
+**The aircraft flies an orbit of the least radius metres off, and the summary shows that only as its distance from
+the leg**, not as a failure. So give an orbit more room. For one turn at 25 m/s, at sea level in still air and after a
+line that leads onto the circle, it was up to 11 m RMS with the least radius of 45 m, and up to 3 m with twice that,
+whatever the path law and the attitude controller. The turns after the first are closer. Faster, it needs more room:
+at 31.5 m/s, it was up to 24 m with the least radius.
+
+A wind from ahead that leaves the aircraft less than about 10 m/s over the ground isn't refused, but the aircraft can
+then be more than 3 m off its leg, and tens of metres with `"pure-pursuit"`. On an orbit at another height, a vehicle
+climbs or descends as fast as it can from the start, and not evenly over the turns, and near the limit it can still
+lack some metres at the end. The turns count from the start of the leg, by the bearing from the centre. So from far
+outside the circle, a part of a turn can be over before the vehicle has reached the circle or the height.
 
 **The vehicle starts in the air**, in steady flight on its course. Places are in metres north and east of the
 start. Heights are above the ellipsoid. A `speed_m_s` is that over the ground for the multirotor, and that
