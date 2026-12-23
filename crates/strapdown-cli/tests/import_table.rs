@@ -802,14 +802,12 @@ fn stamps_must_be_stated() {
 }
 
 #[test]
-fn options_of_tables_are_refused_for_other_recordings() {
-    for option in [["--stamps", "start"], ["--fix-offset", "0.5"]] {
-        let message = refusal("folder_option", &[&["--from", "sensor-logger"][..], &option].concat());
-        assert!(
-            message.contains(option[0]) && message.contains("sensor-logger"),
-            "{message}"
-        );
-    }
+fn options_that_cannot_be_used_are_refused() {
+    let message = refusal("folder_option", &["--from", "sensor-logger", "--stamps", "start"]);
+    assert!(
+        message.contains("--stamps") && message.contains("sensor-logger"),
+        "{message}"
+    );
     let message = refusal("bad_stamps", &["--from", "table", "--stamps", "middle"]);
     assert!(message.contains("middle"), "{message}");
     let message = refusal(

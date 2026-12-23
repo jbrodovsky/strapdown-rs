@@ -31,10 +31,11 @@ use crate::log::LogWriter;
 /// ```no_run
 /// use std::path::Path;
 ///
-/// use strapdown_cli::import;
+/// use strapdown_cli::import::{self, SensorLoggerOptions};
 ///
 /// let folder = Path::new("2025-06-08_20-39-13");
-/// let summary = import::to_file(folder, Path::new("drive.mcap"), |out| import::sensor_logger(folder, out))?;
+/// let options = SensorLoggerOptions::default();
+/// let summary = import::to_file(folder, Path::new("drive.mcap"), |out| import::sensor_logger(folder, options, out))?;
 /// println!("{summary}");
 /// # Ok::<(), import::ImportError>(())
 /// ```

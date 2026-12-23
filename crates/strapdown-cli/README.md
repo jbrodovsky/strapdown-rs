@@ -26,6 +26,7 @@ Android phones and of iPhones.
 - A hole of up to 1 s in the IMU data becomes a gap. After a longer one, a new segment starts at the
   first fix with a position, a speed and bearing, and an orientation.
 - If the accelerometer reads gravity upside down, every force is negated, and the summary says so.
+- `--fix-offset <seconds>` corrects fixes that the receiver stamped late or early. See below.
 
 What it doesn't do yet:
 
@@ -36,6 +37,13 @@ What it doesn't do yet:
   Frames" was on, because the app then changes the orientation and doesn't say how. It also refuses
   one that may be such a recording, because its version or that setting can't be read.
 - The log's body axes are the phone's own, not the vehicle's.
+
+### Fixes that are stamped late
+
+`--fix-offset <seconds>` works with both sources. It is added to each fix's stamp, so it is negative
+if the fix was measured before its stamp, as in `--fix-offset -0.65`. It is 0 if not given and at most
+10 either way, and it moves nothing but the fixes. A recording needs a negative one if its GNSS course
+turns later than its gyroscope does. The log notes the offset, in its metadata record `import`.
 
 ### Tables, as version 1 replayed them
 
@@ -48,8 +56,7 @@ This reads a recording that was resampled into one CSV file with a fixed spacing
 - `--stamps` says which end of its row each stamp is at, because the file doesn't. The tables that
   came with v1 are stamped at the `start`, and so are those that the `memsnav` package made before
   2026-12-22; those that it made since are stamped at the `end`. The wrong one shifts the IMU data by a row against the fixes.
-- `--fix-offset <seconds>` says how long after its row's stamp each fix was measured. It is 0 if not
-  given, may be negative, and is at most 10 either way. v1's 1 Hz test recording needs 0.805.
+- `--fix-offset` here counts from the fix's row stamp (see above). v1's 1 Hz test recording needs 0.805.
 - **A table made from an iPhone recording must not be imported this way.** A table doesn't say which
   phone made it, and the orientation is read as Android reports it. Import the raw recording instead.
 - A row whose quaternion is blank, not finite or shorter than 0.5 has no orientation. Its IMU data and

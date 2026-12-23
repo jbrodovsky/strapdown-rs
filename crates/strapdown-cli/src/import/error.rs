@@ -2,7 +2,8 @@
 
 use std::path::PathBuf;
 
-use super::table::{LONGEST_FIX_OFFSET, SHORTEST_QUATERNION};
+use super::LONGEST_FIX_OFFSET;
+use super::table::SHORTEST_QUATERNION;
 use crate::files::FileError;
 use crate::log::LogError;
 
@@ -77,14 +78,14 @@ pub enum ImportError {
         /// The line, counted from 1.
         line: u64,
     },
-    /// The offset of a table's fixes is not a number of seconds that a fix can be from its row's stamp.
+    /// The fix offset is not a number of seconds that a fix can be from its stamp.
     #[error(
         "{}: a fix offset of {seconds} s cannot be used: it is in seconds, and at most {} either way",
         path.display(),
         LONGEST_FIX_OFFSET
     )]
     FixOffset {
-        /// The table.
+        /// The table, or the folder of a Sensor Logger recording.
         path: PathBuf,
         /// The offset that was asked for.
         seconds: f64,

@@ -3,6 +3,7 @@
 // Says that the helpers are test code too, so that Clippy lets them unwrap.
 #![cfg(test)]
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -16,7 +17,7 @@ use strapdown::{
     Estimator, FixVelocity, Geodetic, GnssFix, ImuIncrement, Ins, InsConfig, InsNoise, Micros, NavState15, SensorEvent,
     SensorSample, SensorSource, StartState, Vec3,
 };
-use strapdown_cli::import::{self, ImportError, ImportSummary};
+use strapdown_cli::import::{self, ImportError, ImportSummary, SensorLoggerOptions};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
 use strapdown_physics::{GnssErrors, ImuErrors, LocalMotion, PrescribedMotion, SimulatedSensors, Trajectory, Weave};
 
@@ -421,8 +422,12 @@ fn write_folder(name: &str, recording: &Recording) -> PathBuf {
 
 /// Imports a folder into a log beside it.
 fn import_folder(folder: &Path) -> Result<ImportSummary, ImportError> {
+    import_folder_with(folder, SensorLoggerOptions::default())
+}
+
+fn import_folder_with(folder: &Path, options: SensorLoggerOptions) -> Result<ImportSummary, ImportError> {
     let mut writer = LogWriter::create(&folder.with_extension("mcap")).unwrap();
-    let summary = import::sensor_logger(folder, &mut writer);
+    let summary = import::sensor_logger(folder, options, &mut writer);
     writer.finish().unwrap();
     summary
 }
@@ -477,8 +482,13 @@ fn read_runs(log: &Path) -> Vec<Run> {
 
 /// Writes, imports and reads back a recording that can be imported.
 fn import(name: &str, recording: &Recording) -> (ImportSummary, Vec<Run>) {
+    import_with(name, recording, SensorLoggerOptions::default())
+}
+
+/// [`import`] with other options than the default ones.
+fn import_with(name: &str, recording: &Recording, options: SensorLoggerOptions) -> (ImportSummary, Vec<Run>) {
     let folder = write_folder(name, recording);
-    let summary = import_folder(&folder).unwrap();
+    let summary = import_folder_with(&folder, options).unwrap();
     let runs = read_runs(&folder.with_extension("mcap"));
     // Every run must be one that an INS takes from its start to its end.
     for run in &runs {
@@ -1021,7 +1031,9 @@ fn a_missing_or_empty_folder_names_the_file() {
     let missing = folder.join("missing");
     for folder in [folder, missing] {
         let mut writer = LogWriter::create(&empty_folder("empty_log").join("log.mcap")).unwrap();
-        let message = import::sensor_logger(&folder, &mut writer).unwrap_err().to_string();
+        let message = import::sensor_logger(&folder, SensorLoggerOptions::default(), &mut writer)
+            .unwrap_err()
+            .to_string();
         assert!(message.contains("Gyroscope.csv"), "{message}");
     }
 }
@@ -1504,7 +1516,7 @@ fn an_error_in_the_middle_of_writing_leaves_no_log() {
     let output = folder.join("half.mcap");
     let half = write_folder("half_written_source", &android());
     let result = import::to_file(&half, &output, |out| {
-        import::sensor_logger(&half, out)?;
+        import::sensor_logger(&half, SensorLoggerOptions::default(), out)?;
         Err(ImportError::Empty { path: half.clone() })
     });
     assert!(result.is_err());
@@ -1681,7 +1693,10 @@ fn a_recording_can_be_a_file() {
     let file = folder.join("Location.csv");
     let output = folder.with_file_name("log.mcap");
     fs::write(&output, "an older file").unwrap();
-    import::to_file(&file, &output, |out| import::sensor_logger(&folder, out)).unwrap();
+    import::to_file(&file, &output, |out| {
+        import::sensor_logger(&folder, SensorLoggerOptions::default(), out)
+    })
+    .unwrap();
     assert_eq!(read_runs(&output).len(), 1);
 
     let before = contents(&folder);
@@ -1728,4 +1743,142 @@ fn a_speed_of_zero_is_a_velocity() {
     let (_, runs) = import("zero_speed", &recording);
     let (_, fix) = runs[0].fixes()[8];
     assert!(matches!(fix.velocity, FixVelocity::Ground { north_east, .. } if north_east == Vector2::zeros()));
+}
+
+const fn offset(fix_offset: f64) -> SensorLoggerOptions {
+    SensorLoggerOptions { fix_offset }
+}
+
+/// Events come in the order in which they became available.
+fn check_order(run: &Run) {
+    assert!(
+        run.events
+            .windows(2)
+            .all(|pair| pair[0].available_at <= pair[1].available_at)
+    );
+}
+
+#[test]
+fn the_fix_offset_moves_only_fixes() {
+    let (reference, plain) = import("offset_none", &android());
+    // The first fix is at the run's first stamp. 4 ms earlier, it gives the same start.
+    for (name, seconds, moved) in [("offset_early", -0.004, -4_000), ("offset_late", 0.25, 250_000)] {
+        let (summary, runs) = import_with(name, &android(), offset(seconds));
+        let run = &runs[0];
+        check_order(run);
+        assert_eq!(run.start.time.0, log_time(if moved < 0 { 1.0 } else { 1.25 }));
+        assert_eq!(run.start.position, plain[0].start.position);
+        let skipped = reference.imu_samples - summary.imu_samples;
+        assert_eq!(run.increments(), plain[0].increments()[skipped..]);
+        // Every fix moved by the offset. The one of 120 s is still after the IMU data.
+        let expected: Vec<_> = plain[0]
+            .fixes()
+            .iter()
+            .map(|(time, fix)| (Micros(time.0.checked_add_signed(moved).unwrap()), *fix))
+            .collect();
+        assert_eq!(run.fixes(), expected);
+        for event in &run.events {
+            assert_eq!(event.measured_at, event.available_at);
+        }
+    }
+}
+
+/// A fix that moves to before the IMU data is dropped. Its time is neither cut off at the first stamp
+/// nor mirrored about it.
+#[test]
+fn a_negative_fix_offset_can_change_the_start() {
+    let (_, plain) = import("start_offset_none", &android());
+    let (summary, runs) = import_with("start_offset", &android(), offset(-1.5));
+    let run = &runs[0];
+    check_order(run);
+    // The fix of 1 s is now at -0.5 s, and the one of 2 s at 0.5 s.
+    assert_eq!(run.start.time, Micros(log_time(0.5)));
+    let (time, second) = plain[0].fixes()[0];
+    assert_eq!(time, Micros(log_time(2.0)));
+    assert_eq!(run.start.position, second.position);
+    let orientation = ned_at_start(run).inverse() * run.start.attitude.raw();
+    let error = orientation.angle_to(&phone_to_ned(503_000));
+    assert!(error < 1e-6, "{error}");
+    assert_eq!(run.fixes()[0].0, Micros(log_time(1.5)));
+    assert_eq!((summary.fixes, summary.dropped_fixes), (FIXES - 2, 1));
+}
+
+#[test]
+fn no_offset_changes_nothing() {
+    let log = |name: &str, options| {
+        let folder = write_folder(name, &android());
+        import_folder_with(&folder, options).unwrap();
+        fs::read(folder.with_extension("mcap")).unwrap()
+    };
+    assert!(log("offset_default", SensorLoggerOptions::default()) == log("offset_zero", offset(0.0)));
+}
+
+/// So two logs of one recording can be told apart. Without an offset there is no such record.
+#[test]
+fn the_log_notes_the_fix_offset() {
+    let noted = |name: &str, seconds| {
+        let folder = write_folder(name, &android());
+        import_folder_with(&folder, offset(seconds)).unwrap();
+        let bytes = fs::read(folder.with_extension("mcap")).unwrap();
+        mcap::read::LinearReader::new(&bytes)
+            .unwrap()
+            .filter_map(|record| match record.unwrap() {
+                mcap::records::Record::Metadata(record) if record.name == "import" => Some(record.metadata),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(noted("offset_noted_none", 0.0), []);
+    for (name, seconds, microseconds) in [
+        ("offset_noted_early", -0.65, "-650000"),
+        ("offset_noted_late", 0.25, "250000"),
+    ] {
+        let expected = BTreeMap::from([("fix_offset_us".to_owned(), microseconds.to_owned())]);
+        assert_eq!(noted(name, seconds), [expected]);
+    }
+}
+
+#[test]
+fn too_large_an_offset_is_refused() {
+    let folder = write_folder("offset_limit", &android());
+    for seconds in [10.0, -10.0] {
+        import_folder_with(&folder, offset(seconds)).unwrap();
+    }
+    for seconds in [10.000_001, -10.000_001, 650.0, f64::NAN] {
+        let message = import_folder_with(&folder, offset(seconds)).unwrap_err().to_string();
+        assert!(
+            message.contains(&folder.display().to_string())
+                && message.contains(&format!("{seconds} s"))
+                && message.contains("at most 10 either way"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn the_command_takes_a_fix_offset_and_refuses_stamps() {
+    let folder = write_folder("command_offset", &android());
+    let run = |option: [&str; 2], output: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_strapdown"))
+            .args(["import", "--from", "sensor-logger"])
+            .args(option)
+            .arg(&folder)
+            .arg("-o")
+            .arg(output)
+            .output()
+            .unwrap()
+    };
+    let output = folder.with_file_name("offset.mcap");
+    let done = run(["--fix-offset", "-0.65"], &output);
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    assert_eq!(read_runs(&output)[0].start.time, Micros(log_time(0.35)));
+
+    let refused = folder.with_file_name("stamps.mcap");
+    let done = run(["--stamps", "start"], &refused);
+    assert!(!done.status.success() && !refused.exists());
+    let message = String::from_utf8(done.stderr).unwrap();
+    assert!(
+        message.contains("--stamps") && message.contains("sensor-logger") && !message.contains("--fix-offset"),
+        "{message}"
+    );
 }
