@@ -512,6 +512,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
+name = "orientate"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2cfd850a66d8907f6c047a40c641e0627d90666130c40a3d1c7efac3a461d0f3"
+dependencies = [
+ "estimate",
+ "nalgebra",
+]
+
+[[package]]
 name = "owo-colors"
 version = "4.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -601,6 +611,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "regulate"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b3877ab955b8c3bba9cc33281c59e89f003314e99a8b32980a4de7431ec3a889"
+dependencies = [
+ "libm",
+ "nalgebra",
+]
+
+[[package]]
 name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -685,6 +705,17 @@ dependencies = [
  "nalgebra",
  "rand_chacha",
  "uom",
+]
+
+[[package]]
+name = "strapdown-autopilot"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "orientate",
+ "regulate",
+ "strapdown",
+ "strapdown-physics",
 ]
 
 [[package]]

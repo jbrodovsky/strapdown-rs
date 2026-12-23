@@ -25,6 +25,8 @@ arithmetic-side-effects-allowed = [
     "strapdown::nalgebra::Matrix",
     "strapdown::nalgebra::Quaternion",
     "strapdown::nalgebra::Unit",
+    # `strapdown-autopilot` also reaches nalgebra through `regulate`, and Clippy sees that path.
+    "regulate::nalgebra::Matrix",
     # The first pair inside `strapdown`, the second in every crate that uses it.
     "frames::Vec3",
     "frames::Rot",

@@ -8,8 +8,8 @@
 //!
 //! [`FlightDynamics`] simulates a vehicle that moves by the forces and torques on it, with gravity, air and
 //! wind from an [`Environment`]. The vehicle is an [`Airframe`]: it says how heavy it is and what acts on it.
-//! [`Aerosonde`] is one, a small fixed-wing aircraft. [`BodyState`] and [`AirRelative`] are the true state that
-//! comes out.
+//! [`BodyState`] and [`AirRelative`] are the true state that comes out. Two airframes are here: the
+//! [`Multirotor`] and the [`Aerosonde`], a small fixed-wing aircraft.
 //!
 //! # Examples
 //!
@@ -45,6 +45,7 @@ pub mod dynamics;
 pub mod environment;
 pub mod fixed_wing;
 pub mod gusts;
+pub mod multirotor;
 pub mod sensors;
 pub mod trajectory;
 
@@ -53,6 +54,7 @@ pub use dynamics::{Airframe, FlightDynamics, Loads, MassProperties};
 pub use environment::{Earth, Environment, Wind};
 pub use fixed_wing::{Aerosonde, FixedWingActuators};
 pub use gusts::{GustConditions, Gusts};
+pub use multirotor::{Multirotor, Rotors};
 pub use sensors::{GnssErrors, ImuErrors, SimulatedSensors};
 pub use trajectory::{LocalMotion, PrescribedMotion, RollPitchHeadingRate, Stationary, Trajectory, Weave};
 
