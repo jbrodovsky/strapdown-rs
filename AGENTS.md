@@ -17,6 +17,7 @@ Stage 1 is planned in [docs/superpowers/plans](docs/superpowers/plans/).
   published filters, `fusion-nav` and PX4's EKF2. `src/contenders/` has an adapter for each filter, and
   the program scores them all on the same logs.
 - `docs/`: the design and plans. `papers/`: paper sources; their scripts need code on `main`.
+- `attic/`: v1 as it was, to refer back to. Nothing builds, tests or publishes it.
 
 ## Commands
 

@@ -1,0 +1,4 @@
+{
+  "name": "baseline",
+  "args": ["--sched", "passthrough", "--fault", "none", "--seed", "42"]
+}
