@@ -281,7 +281,8 @@ cargo run --release -p strapdown-cli -- fly examples/multirotor.toml
 cargo run --release -p strapdown-cli -- fly examples/fixed-wing.toml
 ```
 
-This flies a vehicle along the legs that a config file names. The autopilot gets only what the simulated sensors
+This flies a vehicle along the legs that a config file names, or through [a whole mission](#flying-a-mission). The
+autopilot gets only what the simulated sensors
 measure, and it flies on what its estimator makes of that. The first example is PX4's x500, a quadrotor, in
 gusts. The second is the Aerosonde, a small aircraft, in a steady wind. Each takes a few seconds and prints a
 summary like this one:
@@ -322,6 +323,69 @@ both by where the estimator believes the vehicle to be. The flight ends with its
 that, the command prints the summary up to there and then the reason. A flight of more than an hour of simulated time
 says first how long it will be and how large its log gets.
 
+### Flying a mission
+
+```bash
+cargo run --release -p strapdown-cli -- fly examples/demo/multirotor.toml
+cargo run --release -p strapdown-cli -- fly examples/demo/fixed-wing.toml
+```
+
+With a `[mission]` in place of legs, the vehicle starts at rest on the ground and ends there. The section names a
+[mission file](#planning-a-mission), such as one that `strapdown plan` wrote. Both vehicles of the demo fly the same one.
+
+Two programs take part, as on a real vehicle. One is the autopilot with its `Commander`, which aligns itself, arms, flies
+the mission and watches for failures. The other stands for the computer beside it: it uploads the mission, asks to arm
+and to begin, and then sends a sign of life every second. They only talk in the messages of
+[`strapdown-msgs`](../strapdown-msgs/), as bytes. The fences are part of the autopilot's settings, because there is no
+message for them.
+
+The aircraft stands on a launcher, which points along `course_deg` and throws it at `speed_m_s`, 1 s after the take-off
+began. The range finder of either vehicle sees the ground from 40 m on. Without
+one it lands by the height of its navigation, which can be metres off, and so it can touch down harder.
+
+The summary has a line for each part of the mission:
+
+```text
+The flight took 511.4 s.
+
+item         part  until (s)  off the way, RMS (m)  largest (m)  off its height, RMS (m)  largest (m)
+1           waits       15.0                     -            -                        -            -
+1       takes off       55.0                     -            -                        -            -
+2     flies there      232.3                  0.31         0.89                     0.59         1.26
+3         loiters      292.3                  0.43         0.86                     0.36         0.66
+2      flies back      463.5                  0.37         0.88                     0.55         1.17
+1           lands      523.4                     -            -                        -            -
+
+It touched the ground at 522.8 s, 0.7 m from its place (0.1 m along its way and 0.7 m across), at 0.46 m/s down and with a bank of 2 degrees.
+
+navigation error      RMS  largest  RMS in standard deviations
+position (m)        3.287   32.260                        0.92
+velocity (m/s)      0.345    2.690                        1.07
+attitude (degrees)  0.919    2.325                        1.67
+
+measurements   accepted  forced  rejected  unused
+barometer         12772       0        11       0
+magnetometer       5113       0         0       0
+GNSS position       481       0         0       0
+GNSS velocity       480       0         1       0
+
+Without GNSS from 100.0 s to 130.0 s, the position was up to 32.2 m off, or 2.8 standard deviations.
+No part of the autopilot failed.
+```
+
+- The times are those of the simulation, which begins before the vehicle has aligned itself. The flight takes from
+  arming to disarming.
+- `item` counts the items of the mission file. On the way back, the numbers go down again.
+- **How far off the way** the vehicle was counts from when it has first reached its line, within 5 m and 5° of its
+  course, or its circle for the time of the loiter. How it gets there isn't an error: an aircraft that turns at a
+  corner swings out. Without GNSS nothing counts, and afterwards only from when the vehicle is back on the line. A dash
+  says that nothing counted, as on the aircraft's way there in the demo, most of which it flies without GNSS.
+- Where it touched the ground is measured from where it should: the start.
+- If a failsafe acted, a line says which one and when.
+
+The flight ends badly if the vehicle doesn't get ready, if it refuses the mission, if it never disarms, or if the
+simulation fails.
+
 ### The config of a flight
 
 The two examples have every section, with comments. Paths, unknown keys and unknown parts are treated as in the
@@ -349,19 +413,21 @@ climbs or descends as fast as it can from the start, and not evenly over the tur
 lack some metres at the end. The turns count from the start of the leg, by the bearing from the centre. So from far
 outside the circle, a part of a turn can be over before the vehicle has reached the circle or the height.
 
-**The vehicle starts in the air**, in steady flight on its course. Places are in metres north and east of the
+**With legs, the vehicle starts in the air**, in steady flight on its course. With a mission, it starts on level ground at
+`height_m`. Places are in metres north and east of the
 start. Heights are above the ellipsoid. A `speed_m_s` is that over the ground for the multirotor, and that
 through the air for the aircraft.
 
 | Section | Key | What it is | Default |
 |---|---|---|---|
+| `[mission]` | `file` | the mission file, in place of every `[[leg]]` | no mission |
 | `[source]` | `kind` | `"simulator"` | required |
 | | `seed` | a whole number, which sets the errors of the sensors and the gusts | required |
 | | `date` | the day of the flight, without quotes, for the Earth's magnetic field; it must be in 2020 to 2029 | required |
 | `[source.start]` | `latitude_deg`, `longitude_deg` | where the flight starts | required |
 | | `height_m` | the height there, from -900 to 19900 | required |
-| | `course_deg` | the course over the ground, clockwise from north | required |
-| | `speed_m_s` | the speed | 0 for the multirotor, 25 for the aircraft |
+| | `course_deg` | the course over the ground, clockwise from north; with a mission, where the nose or the launcher points | required |
+| | `speed_m_s` | the speed; with a mission, that at which the launcher throws the aircraft, over the ground | 0 for the multirotor, 25 for the aircraft |
 | `[source.wind]` | `kind` | `"none"`, `"steady"` or `"gusts"` | `"none"` |
 | | `to_north_m_s`, `to_east_m_s` | how fast the air moves to the north and to the east; not with `"none"` | required |
 | | `speed_at_20_feet_m_s` | only with `"gusts"`: the wind speed at 20 feet above the ground, which sets how strong they are; 7.7 is light, 15.4 moderate and 23.2 severe | required |
@@ -370,6 +436,8 @@ through the air for the aircraft.
 | `[source.sensors]` | `imu_vibration` | factor on the noise of the IMU, a Bosch BMI088; 1 is one on a table | 5.0 |
 | | `gnss`, `baro`, `mag` | whether there is such a sensor | `true` |
 | | `airspeed` | whether there is an airspeed sensor. The aircraft flies without one too, but not on a tight orbit, and the summary says that it is missing | `true` for the aircraft |
+| | `range` | whether there is a range finder that looks down, for a landing | `true` with a mission |
+| | `gnss_outage` | a time without fixes, such as `{ begin_s = 100, duration_s = 30 }`, from when the simulation begins | none |
 | | `gnss_interval_s` | time from one fix to the next, from 0.001 to 1000000 | 1.0 |
 | | `gnss_position_m` | standard deviations of a fix's position to the north, to the east and down | `[1.5, 1.5, 3.0]` |
 | | `gnss_velocity_m_s` | the same for its velocity | `[0.1, 0.1, 0.2]` |
@@ -382,7 +450,7 @@ through the air for the aircraft.
 | | `approach_angle_deg` | only with `"vector-field"`: the angle to the leg from far away, up to 90 | 60, or 45 for the aircraft |
 | | `gain_per_m` | only with `"vector-field"`: how soon that angle gets smaller | 1 over the way of 1.25 s, or of 1.5 s for the aircraft |
 | `[controller]` | `kind` | what holds the attitude: `"geometric"` or `"pid"` | required |
-| `[[leg]]` | `kind` | `"line"` or `"orbit"`; one section for each leg, in their order | required |
+| `[[leg]]` | `kind` | `"line"` or `"orbit"`; one section for each leg, in their order | required without a mission |
 | | `north_m`, `east_m` | the end of a line, which begins where the last leg ended; the centre of an orbit | required |
 | | `height_m` | the height at the end of a line, or that of the whole orbit, from -900 to 19900 | required |
 | | `speed_m_s` | the speed | required |
@@ -405,12 +473,12 @@ The folder gets three files:
 - **`flight.mcap`**, a log. It has everything that the estimator was given, its solutions and what it did with each
   measurement. Beside them it has the truth, the actuators and what the path asked for. The estimator never sees
   these.
-- **`track.svg`**, a plot of the legs, the true track, the estimated one and the fixes from above.
+- **`track.svg`**, a plot of the path, the true track, the estimated one and the fixes from above.
 - **`height-airspeed.svg`**, a plot of the height and the airspeed over time.
 
 They appear when the flight has come to its end, as those of a replay do. A flight that ends badly leaves older ones
 as they were, and **its log is kept as `failed-flight.mcap`**. That happens if the vehicle doesn't get to the end of
-its legs in 30 s more than twice the time that these should take, or if the simulation fails.
+its way in 30 s more than twice the time that this should take, or if the simulation fails.
 
 **The same config gives the same files, bit for bit, on the same machine.** On another platform, the last bits may
 differ. A replay of `flight.mcap` with the estimator of the flight gives the same solutions and reports, also bit for
@@ -476,7 +544,7 @@ kind = "keep-in"    # or "keep-out"
 corners_m = [[-1500, -1500], [2500, -1500], [2500, 1500], [-1500, 1500]]
 ```
 
-`strapdown fly` can't read it yet. In code, `strapdown_cli::plan::plan_mission` does the same, and `plan_route` finds
+To fly it, name it under `[mission]` in the config of a [flight](#flying-a-mission). In code, `strapdown_cli::plan::plan_mission` does the same, and `plan_route` finds
 only the way from one place to another.
 
 One rule says whether a leg can be flown: it stays far enough from every fence and from the ground, it isn't too steep,
@@ -506,6 +574,8 @@ it back a piece at a time, so a long recording is never in memory whole.
 - Besides IMU data and fixes, a log can hold samples of a barometer, a magnetometer, an airspeed sensor and
   a range finder. `replay` copies those into its own log. An estimator uses the first two if its config says so,
   and otherwise the log says `unused` for each of their samples. Nothing uses the other two yet.
+- The start of a mission's log has the `biases` that the estimator learned while it aligned itself on the ground. A log
+  leaves them out if all are zero, as in a recording.
 - A log leaves out the standard deviation of a barometer's or a magnetometer's bias if the start's `StartSigmas`
   have zero for it. A reader gives zero for one that isn't there.
 - Only the log of a flight has the truth, the actuators and what the path asked for. `replay` passes over them.

@@ -4,15 +4,17 @@ use std::ops::RangeInclusive;
 
 use strapdown::nalgebra::{SVector, Vector3};
 use strapdown::uom::si::f64::{Angle, AngularVelocity, Length, Velocity};
-use strapdown::uom::si::{angle, angular_velocity, velocity};
-use strapdown::{Body, LinearVelocity, NavError, Ned, RollPitchHeading, Rot, Vec3};
+use strapdown::uom::si::{angle, angular_velocity, length, velocity};
+use strapdown::{Body, Geodetic, LinearVelocity, Micros, NavError, Ned, RollPitchHeading, Rot, Vec3};
 use strapdown_autopilot::{
-    ControlFault, FixedWing, FixedWingActuators, FromPath, Multirotor, PathLaws, Vehicle, aerosonde, x500,
+    ControlFault, FixedWing, FixedWingActuators, FixedWingPilot, FromPath, Manoeuvres, Multirotor, MultirotorPilot,
+    PathLaws, Vehicle, aerosonde, x500,
 };
 use strapdown_physics as physics;
-use strapdown_physics::Airframe;
+use strapdown_physics::{Airframe, Environment, FlightDynamics, Ground, Launcher};
 
 use super::parts::AnyAttitudeLaw;
+use super::world::Start;
 use crate::config::ControllerKind;
 use crate::log::ActuatorSettings;
 
@@ -25,18 +27,31 @@ pub(super) trait SimulatedVehicle {
     type Airframe: Airframe<4>;
     /// How the autopilot controls it.
     type Control: Vehicle<Command: FromPath>;
+    /// How it flies the parts of a mission.
+    type Pilot: Manoeuvres<Actuators = Actuators<Self>, Command: FromPath> + Clone;
 
     /// Whether it needs an airspeed sensor.
     const NEEDS_AIRSPEED: bool;
     /// The speed at which it starts if the config doesn't say, in m/s.
     const START_SPEED: f64;
+    /// How fast it leaves its launcher if the config doesn't say, in m/s over the ground. `None` for a vehicle that takes
+    /// off by itself.
+    const LAUNCH_SPEED: Option<f64>;
 
     fn airframe() -> Result<Self::Airframe, NavError>;
+
+    /// The vehicle at rest before a mission. It is on the ground at `start`, or on a launcher there.
+    fn at_rest(environment: Environment, start: &Start) -> Result<FlightDynamics<Self::Airframe, 4>, NavError>;
 
     /// How it flies missions.
     fn mission_style() -> MissionStyle;
 
     fn control() -> Result<Self::Control, ControlFault>;
+
+    fn pilot(control: Self::Control) -> Result<Self::Pilot, ControlFault>;
+
+    /// What its actuators are set to while it is disarmed.
+    fn actuators_off() -> Actuators<Self>;
 
     /// The attitude controller of this `kind`, with gains for this vehicle.
     fn attitude_law(kind: ControllerKind) -> Result<AnyAttitudeLaw, ControlFault>;
@@ -108,12 +123,28 @@ pub(super) struct X500;
 impl SimulatedVehicle for X500 {
     type Airframe = physics::Multirotor;
     type Control = Multirotor;
+    type Pilot = MultirotorPilot;
 
     const NEEDS_AIRSPEED: bool = false;
     const START_SPEED: f64 = 0.0;
+    const LAUNCH_SPEED: Option<f64> = None;
 
     fn airframe() -> Result<physics::Multirotor, NavError> {
         physics::Multirotor::x500()
+    }
+
+    fn at_rest(environment: Environment, start: &Start) -> Result<FlightDynamics<physics::Multirotor, 4>, NavError> {
+        let ground = Ground::grass(start.place.height());
+        let motors = SVector::zeros();
+        FlightDynamics::on_ground(
+            Self::airframe()?,
+            environment,
+            ground,
+            start.below(),
+            start.course,
+            motors,
+            Micros(0),
+        )
     }
 
     fn mission_style() -> MissionStyle {
@@ -126,6 +157,14 @@ impl SimulatedVehicle for X500 {
 
     fn control() -> Result<Multirotor, ControlFault> {
         Multirotor::new(&x500::properties(), &x500::response())
+    }
+
+    fn pilot(control: Multirotor) -> Result<MultirotorPilot, ControlFault> {
+        MultirotorPilot::new(control, x500::manoeuvres())
+    }
+
+    fn actuators_off() -> [AngularVelocity; 4] {
+        [AngularVelocity::default(); 4]
     }
 
     fn attitude_law(kind: ControllerKind) -> Result<AnyAttitudeLaw, ControlFault> {
@@ -188,12 +227,29 @@ pub(super) struct Aerosonde;
 impl SimulatedVehicle for Aerosonde {
     type Airframe = physics::Aerosonde;
     type Control = FixedWing;
+    type Pilot = FixedWingPilot;
 
     const NEEDS_AIRSPEED: bool = true;
     const START_SPEED: f64 = 25.0;
+    const LAUNCH_SPEED: Option<f64> = Some(24.0);
 
     fn airframe() -> Result<physics::Aerosonde, NavError> {
         physics::Aerosonde::new()
+    }
+
+    /// On a rail of 4 m that points up by 15 degrees. The aircraft is 1.5 m above the ground there.
+    fn at_rest(environment: Environment, start: &Start) -> Result<FlightDynamics<physics::Aerosonde, 4>, NavError> {
+        let meters = |number| Length::new::<length::meter>(number);
+        let launcher = Launcher {
+            place: Geodetic::new(start.below(), start.place.height() + meters(1.5))?,
+            elevation: Angle::new::<angle::degree>(15.0),
+            course: start.course,
+            length: meters(4.0),
+            speed: start.speed,
+        };
+        let still = physics::Aerosonde::settled(&Self::for_airframe(&Self::actuators_off()));
+        FlightDynamics::on_launcher(Self::airframe()?, environment, launcher, still, Micros(0))?
+            .with_ground(Ground::grass(start.place.height()))
     }
 
     fn mission_style() -> MissionStyle {
@@ -207,6 +263,14 @@ impl SimulatedVehicle for Aerosonde {
 
     fn control() -> Result<FixedWing, ControlFault> {
         FixedWing::new(&aerosonde::properties(), &aerosonde::response())
+    }
+
+    fn pilot(control: FixedWing) -> Result<FixedWingPilot, ControlFault> {
+        FixedWingPilot::new(control, aerosonde::procedures())
+    }
+
+    fn actuators_off() -> FixedWingActuators {
+        FixedWingActuators::default()
     }
 
     fn attitude_law(kind: ControllerKind) -> Result<AnyAttitudeLaw, ControlFault> {

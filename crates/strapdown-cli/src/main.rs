@@ -39,7 +39,9 @@ enum Command {
         /// The TOML config file. Paths in it are relative to the folder in which this command runs.
         config: PathBuf,
     },
-    /// Fly a multirotor or a fixed-wing along the legs that a config file names, in a simulator, and print how it went.
+    /// Fly a multirotor or a fixed-wing in a simulator, as a config file says, and print how it went.
+    ///
+    /// The config names legs to fly in the air, or a mission file from `plan` to fly from the ground to the ground.
     ///
     /// The config also names a folder. Once the flight is over, it holds flight.mcap, a log with what the estimator was
     /// given, its solutions and reports, the truth and the actuators, and two plots, track.svg and height-airspeed.svg.
@@ -170,7 +172,7 @@ fn execute(command: &Command) -> Result<Done, Box<dyn Error>> {
             }
         }
         Command::Fly { config } => Done {
-            results: fly_legs(config)?,
+            results: fly_as(config)?,
             warnings: Vec::new(),
         },
         Command::Plan { route, output } => {
@@ -204,7 +206,7 @@ fn describe(mission: &MissionConfig) -> String {
 
 /// Flies as the config file at `config` says. If that takes long, it says so first. Returns the summary, or prints how
 /// it went so far if the flight ends badly.
-fn fly_legs(config: &Path) -> Result<String, Box<dyn Error>> {
+fn fly_as(config: &Path) -> Result<String, Box<dyn Error>> {
     let config = FlightConfig::read(config)?;
     if let Some(warning) = fly::warning(&config)? {
         print_to(io::stderr().lock(), &format!("warning: {warning}\n"))?;

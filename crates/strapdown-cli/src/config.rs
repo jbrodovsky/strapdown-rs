@@ -50,8 +50,8 @@ use strapdown::{
 use crate::replay::ReplayError;
 
 pub use flight::{
-    ControllerConfig, ControllerKind, FlightConfig, GuidanceConfig, LegConfig, OrbitDirection, SensorsConfig,
-    SimulatorKind, SimulatorSource, StartConfig, VehicleConfig, VehicleKind, WindConfig,
+    ControllerConfig, ControllerKind, FlightConfig, GuidanceConfig, LegConfig, MissionSource, OrbitDirection,
+    OutageConfig, SensorsConfig, SimulatorKind, SimulatorSource, StartConfig, VehicleConfig, VehicleKind, WindConfig,
 };
 pub(crate) use mission::geofences;
 pub use mission::{FenceConfig, FenceError, FenceKind, ItemConfig, MissionConfig};

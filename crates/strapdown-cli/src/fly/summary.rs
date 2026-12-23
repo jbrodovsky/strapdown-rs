@@ -8,25 +8,31 @@ use strapdown::uom::si::{angle, length, velocity};
 use strapdown::{Geodetic, MeasurementKind, MeasurementReport, Micros, NavError};
 use strapdown_autopilot::{ControlFault, Failure, LegDistance, Status};
 
+use super::mission_total::MissionSummary;
 use super::recorder::Moment;
+use super::world::Outage;
 use crate::outcomes::OutcomeCounts;
 use crate::table::table;
 
-/// How a flight went, up to the end of its last leg or to the moment when it ended badly.
+/// How a flight went, up to the end of its last leg or its mission or to the moment when it ended badly.
 ///
 /// Its `Display` is what `strapdown fly` prints.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FlightSummary {
     /// How long the flight took.
     pub duration: Micros,
-    /// How close the vehicle was to each leg, in the order of the legs.
+    /// How close the vehicle was to each leg, in the order of the legs. A mission has none.
     pub legs: Vec<LegSummary>,
+    /// How the mission went, if that is what was flown.
+    pub mission: Option<MissionSummary>,
     /// How far the estimated position was from the true one.
     pub position_error: NavigationError<Length>,
     /// How far the estimated velocity was from the true one.
     pub velocity_error: NavigationError<Velocity>,
     /// How far the estimated attitude was turned from the true one.
     pub attitude_error: NavigationError<Angle>,
+    /// How far the vehicle was wrong about its place while it had no GNSS, if there was such a time.
+    pub outage: Option<OutageSummary>,
     /// What became of the measurements, for each kind that there was.
     pub measurements: Vec<MeasurementSummary>,
     /// The parts of the autopilot that failed, if any.
@@ -63,6 +69,20 @@ pub struct NavigationError<Q> {
     pub standard_deviations: f64,
 }
 
+/// How far an estimator was wrong while it had no GNSS.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OutageSummary {
+    /// When it began.
+    pub begin: Micros,
+    /// When it was over.
+    pub end: Micros,
+    /// The largest error of the position, in all three directions together.
+    pub position_error: Length,
+    /// The largest error of the position to the north, to the east or down, in standard deviations that the estimator
+    /// stated for that direction.
+    pub standard_deviations: f64,
+}
+
 /// What became of the measurements of one kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MeasurementSummary {
@@ -87,14 +107,14 @@ pub struct PartFailure {
 
 /// Adds up numbers for a [`Size`].
 #[derive(Clone, Copy, Debug, Default)]
-struct SizeTotal {
+pub(super) struct SizeTotal {
     count: f64,
     squares: f64,
     largest: f64,
 }
 
 impl SizeTotal {
-    fn add(&mut self, number: f64) {
+    pub(super) fn add(&mut self, number: f64) {
         self.count += 1.0;
         self.squares += number * number;
         self.largest = self.largest.max(number.abs());
@@ -102,6 +122,11 @@ impl SizeTotal {
 
     fn rms(&self) -> f64 {
         (self.squares / self.count).sqrt()
+    }
+
+    /// As [`size`](Self::size), or `None` if there were no numbers.
+    pub(super) fn any_size<Q>(&self, unit: impl Fn(f64) -> Q) -> Option<Size<Q>> {
+        (self.count > 0.0).then(|| self.size(unit))
     }
 
     /// The size of numbers that `unit` gives their unit.
@@ -148,9 +173,42 @@ impl ErrorTotal {
     }
 }
 
+/// Finds the largest errors in a time without GNSS.
+#[derive(Clone, Copy, Debug)]
+struct OutageTotal {
+    outage: Outage,
+    /// `None` as long as the flight hasn't come to it.
+    largest: Option<(f64, f64)>,
+}
+
+impl OutageTotal {
+    /// Adds an `error` in metres to the north, to the east and down that the estimator took to have this `covariance`.
+    fn add(&mut self, time: Micros, error: &Vector3<f64>, covariance: &Matrix3<f64>) {
+        if self.outage.contains(time) {
+            let deviations = covariance.diagonal().map(f64::sqrt);
+            let (error, sigmas) = (error.norm(), error.component_div(&deviations).amax());
+            let (largest_error, most_sigmas) = self.largest.unwrap_or_default();
+            self.largest = Some((largest_error.max(error), most_sigmas.max(sigmas)));
+        }
+    }
+
+    fn summary(&self) -> Option<OutageSummary> {
+        let (error, standard_deviations) = self.largest?;
+        Some(OutageSummary {
+            begin: self.outage.begin,
+            end: self.outage.end,
+            position_error: Length::new::<length::meter>(error),
+            standard_deviations,
+        })
+    }
+}
+
 /// Adds up everything that a [`FlightSummary`] says, step by step.
 #[derive(Clone, Debug, Default)]
 pub(super) struct FlightTotal {
+    begin: Micros,
+    end: Micros,
+    outage: Option<OutageTotal>,
     legs: Vec<LegTotal>,
     position: ErrorTotal,
     velocity: ErrorTotal,
@@ -162,15 +220,32 @@ pub(super) struct FlightTotal {
 }
 
 impl FlightTotal {
-    /// Adds what is true at `moment`, when the vehicle is so far from its leg.
-    pub(super) fn add_moment(&mut self, moment: &Moment, from_leg: &LegDistance) -> Result<(), NavError> {
+    pub(super) fn new(outage: Option<Outage>) -> Self {
+        Self {
+            outage: outage.map(|outage| OutageTotal { outage, largest: None }),
+            ..Self::default()
+        }
+    }
+
+    /// The flight begins only now, and not at zero.
+    pub(super) const fn begin(&mut self, time: Micros) {
+        self.begin = time;
+        self.end = time;
+    }
+
+    /// Adds how far the vehicle is from its leg at `moment`.
+    pub(super) fn add_leg_distance(&mut self, moment: &Moment, from_leg: &LegDistance) {
         self.legs.resize(moment.leg, LegTotal::default());
         if let Some(leg) = self.legs.last_mut() {
             leg.end = moment.truth.time;
             leg.distance.add(from_leg.cross_track.get::<length::meter>());
             leg.height.add(from_leg.above.get::<length::meter>());
         }
+    }
 
+    /// Adds what is true at `moment`, and what the estimator took to be true.
+    pub(super) fn add_moment(&mut self, moment: &Moment) -> Result<(), NavError> {
+        self.end = moment.truth.time;
         let (truth, solution) = (&moment.truth.state, &moment.solution);
         let to_ned = Geodetic::from_ecef(&truth.position)?.ned_to_ecef().inverse();
         let position = to_ned * (solution.position - truth.position);
@@ -178,6 +253,9 @@ impl FlightTotal {
         let turned = solution.attitude.raw() * truth.attitude.raw().inverse();
         let attitude = to_ned.raw() * turned.scaled_axis();
         self.position.add(position.si(), solution.position_covariance.si());
+        if let Some(outage) = &mut self.outage {
+            outage.add(self.end, position.si(), solution.position_covariance.si());
+        }
         self.velocity.add(velocity.si(), solution.velocity_covariance.si());
         self.attitude.add(&attitude, solution.attitude_covariance.si());
         Ok(())
@@ -219,7 +297,8 @@ impl FlightTotal {
         }
     }
 
-    pub(super) fn summary(&self) -> FlightSummary {
+    /// How the flight went, with what is only known of a mission.
+    pub(super) fn summary(&self, mission: Option<MissionSummary>) -> FlightSummary {
         let meters = |number| Length::new::<length::meter>(number);
         let legs = self.legs.iter().map(|leg| LegSummary {
             end: leg.end,
@@ -227,11 +306,13 @@ impl FlightTotal {
             height: leg.height.size(meters),
         });
         FlightSummary {
-            duration: self.legs.last().map_or(Micros(0), |leg| leg.end),
+            duration: self.end.since(self.begin).unwrap_or_default(),
             legs: legs.collect(),
+            mission,
             position_error: self.position.summary(meters),
             velocity_error: self.velocity.summary(Velocity::new::<velocity::meter_per_second>),
             attitude_error: self.attitude.summary(Angle::new::<angle::radian>),
+            outage: self.outage.and_then(|outage| outage.summary()),
             measurements: self.measurements.clone(),
             failures: self.failures.clone(),
         }
@@ -255,13 +336,19 @@ fn note_failure(failures: &mut Vec<PartFailure>, part: &'static str, since: Micr
 
 impl fmt::Display for FlightSummary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.legs.is_empty() {
-            writeln!(f, "The flight ended in its first step.")?;
+        if self.duration == Micros(0) {
+            writeln!(f, "The flight ended before its first step was over.")?;
         } else {
             writeln!(f, "The flight took {:.1} s.\n", self.duration.as_seconds())?;
-            writeln!(f, "{}", self.legs_table())?;
+            match &self.mission {
+                Some(mission) => writeln!(f, "{mission}\n")?,
+                None => writeln!(f, "{}", self.legs_table())?,
+            }
             writeln!(f, "{}", self.errors_table())?;
             write!(f, "{}", self.measurements_table())?;
+        }
+        if let Some(outage) = &self.outage {
+            write!(f, "\n{outage}")?;
         }
         for MeasurementSummary { kind, counts } in &self.measurements {
             let (kind, unused, all) = (kind_name(*kind), counts.unused, counts.total());
@@ -276,6 +363,19 @@ impl fmt::Display for FlightSummary {
             write!(f, "\nNo part of the autopilot failed.")?;
         }
         Ok(())
+    }
+}
+
+impl fmt::Display for OutageSummary {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "Without GNSS from {:.1} s to {:.1} s, the position was up to {:.1} m off, or {:.1} standard deviations.",
+            self.begin.as_seconds(),
+            self.end.as_seconds(),
+            self.position_error.get::<length::meter>(),
+            self.standard_deviations
+        )
     }
 }
 
@@ -438,7 +538,8 @@ mod tests {
             solution.position_covariance = Covariance::from_standard_deviations::<length::meter>([1.0, 4.0, 4.0]);
             solution.velocity_covariance = Covariance::from_standard_deviations::<velocity::meter_per_second>([0.2; 3]);
             solution.attitude_covariance = Covariance::from_standard_deviations::<angle::degree>([2.0; 3]);
-            total.add_moment(&moment, &from_leg(right, above)).unwrap();
+            total.add_leg_distance(&moment, &from_leg(right, above));
+            total.add_moment(&moment).unwrap();
         }
         add_reports(&mut total, MeasurementKind::GnssPosition, Outcome::Accepted, 12);
         add_reports(&mut total, MeasurementKind::GnssPosition, Outcome::Forced, 3);
@@ -470,15 +571,43 @@ magnetometer          5       0         0       0
 The estimator left 1 of 20 GNSS position measurements unused.
 The estimator left 7 of 7 barometer measurements unused.
 No part of the autopilot failed.";
-        assert_eq!(total.summary().to_string(), expected);
+        assert_eq!(total.summary(None).to_string(), expected);
+    }
+
+    /// The aircraft is wrong by 1 m more with each second, and more so down than to the side. Its deviations are 1 m.
+    #[test]
+    fn only_the_errors_in_an_outage_count_for_it() {
+        let outage = Outage {
+            begin: Micros(2_000_000),
+            end: Micros(4_000_000),
+        };
+        let mut total = FlightTotal::new(Some(outage));
+        for seconds in 0..=5_u32 {
+            if seconds == 2 {
+                assert_eq!(total.summary(None).outage, None);
+            }
+            let mut moment = moment(seconds.into());
+            let (east, down) = (0.6 * f64::from(seconds), -0.8 * f64::from(seconds));
+            let error = plane().axes() * Vec3::north_east_down::<length::meter>(0.0, east, down);
+            moment.solution.position = moment.solution.position + error;
+            total.add_moment(&moment).unwrap();
+        }
+        let summary = total.summary(None).outage.unwrap();
+        assert_eq!((summary.begin, summary.end), (outage.begin, outage.end));
+        assert!((summary.position_error.get::<length::meter>() - 3.0).abs() < 1e-6);
+        assert!((summary.standard_deviations - 2.4).abs() < 1e-6);
+        assert_eq!(
+            summary.to_string(),
+            "Without GNSS from 2.0 s to 4.0 s, the position was up to 3.0 m off, or 2.4 standard deviations."
+        );
     }
 
     #[test]
     fn a_flight_without_a_moment_has_no_numbers() {
-        let summary = FlightTotal::default().summary().to_string();
+        let summary = FlightTotal::default().summary(None).to_string();
         assert_eq!(
             summary,
-            "The flight ended in its first step.\n\nNo part of the autopilot failed."
+            "The flight ended before its first step was over.\n\nNo part of the autopilot failed."
         );
     }
 
@@ -500,7 +629,7 @@ No part of the autopilot failed.";
         total.add_status(&status(None, ""));
         assert!(
             total
-                .summary()
+                .summary(None)
                 .to_string()
                 .ends_with("No part of the autopilot failed.")
         );
@@ -508,7 +637,7 @@ No part of the autopilot failed.";
         for _ in 0..3 {
             total.add_status(&status(Some(2), "too far"));
         }
-        let summary = total.summary().to_string();
+        let summary = total.summary(None).to_string();
         assert!(
             summary.ends_with("The path law failed at 2.000 s: path: too far"),
             "{summary}"
@@ -516,7 +645,7 @@ No part of the autopilot failed.";
 
         total.add_status(&status(None, ""));
         total.add_status(&status(Some(5), "too close"));
-        let summary = total.summary();
+        let summary = total.summary(None);
         let [failure] = &summary.failures[..] else {
             panic!("{summary}");
         };

@@ -170,6 +170,7 @@ pub(crate) fn in_code(vehicle: VehicleKind, output: &Path) -> FlightConfig {
                 turns: 0.1,
             },
         ],
+        mission: None,
         output: Output::new(output.to_owned()),
     }
 }

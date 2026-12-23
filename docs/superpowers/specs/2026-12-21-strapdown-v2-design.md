@@ -406,7 +406,7 @@ height_m = 100
 [[item]]
 kind = "loiter"
 seconds = 60
-radius_m = 120        # the fixed-wing circles; the multirotor hovers
+radius_m = 200        # the fixed-wing circles; the multirotor hovers
 
 [[item]]
 kind = "return"
@@ -415,7 +415,7 @@ kind = "return"
 kind = "land"
 ```
 
-The mission says what to do, and each vehicle decides how. Speeds, launch and landing settings live in the vehicle's config. The distances are placeholders.
+The mission says what to do, and each vehicle decides how. Speeds, launch and landing settings live in the vehicle's config. The circle has to be wide enough for the fixed-wing in the wind; the autopilot refuses 120 m there, at a quarter of its airspeed. The files are in `examples/demo`.
 
 | Part | Choice |
 |---|---|
@@ -424,7 +424,7 @@ The mission says what to do, and each vehicle decides how. Speeds, launch and la
 | Controller | `regulate`'s geometric attitude controller |
 | Vehicles | x500 multirotor, Aerosonde fixed-wing |
 | Mission | Take-off, waypoint, loiter, return, land, from one file |
-| Conditions | Wind at 25% of the fixed-wing's airspeed; one 30 s GNSS outage on the way to the waypoint, flown through on inertial navigation; fixed seed |
+| Conditions | Steady wind at 25% of the fixed-wing's airspeed, from the north-west; one 30 s GNSS outage on the way to the waypoint, flown through on inertial navigation; fixed seed |
 | Simulated IMU | BMI088 datasheet noise, times five for vibration **(my call)** |
 
 "Validated" means it passes every check below in CI. A recording replay ships beside it with the same estimator settings except noise values. It uses v1's `core/tests/test_data.csv`, the one recording already public in this repository. That is a 1 Hz table, so it can't show native-rate import until the recordings are published.
@@ -439,7 +439,7 @@ The limits are proposals to be tightened after the first baseline.
 |---|---|---|
 | Swappable | The demo mission with all 32 combinations: 2 estimators, 4 guidance laws, 2 controllers, 2 vehicles | Every run finishes within the mission limits below |
 | Mission | Every item completed in order, from armed on the ground to disarmed on the ground | Both vehicles, no failsafe triggered |
-| Mission | Cross-track error, outside the GNSS outage | Multirotor under 2 m RMS; fixed-wing under 3 m RMS |
+| Mission | Cross-track error once the line or the circle is reached (within 5 m and 5° of its course), outside the GNSS outage | Multirotor under 2 m RMS; fixed-wing under 3 m RMS |
 | Mission | Loiter for the full time | Multirotor within 3 m of the point; fixed-wing within 5 m of the circle |
 | Mission | Landing | Multirotor within 3 m of home and under 1 m/s down. Fixed-wing within 60 m along and 10 m across the aim point, under 1.5 m/s down, wings within 10° of level |
 | Mission | Navigation error during the 30 s outage | Within the filter's own 3σ |

@@ -901,6 +901,7 @@ dependencies = [
  "serde_json",
  "strapdown",
  "strapdown-autopilot",
+ "strapdown-msgs",
  "strapdown-physics",
  "thiserror",
  "toml",

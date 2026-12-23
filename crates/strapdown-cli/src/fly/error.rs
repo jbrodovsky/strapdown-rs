@@ -1,13 +1,14 @@
 //! What can go wrong with a flight.
 
-use std::fmt::Display;
+use std::fmt::{self, Display};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
 use strapdown::uom::si::f64::{Length, Time};
 use strapdown::uom::si::{length, time};
 use strapdown::{Micros, NavError};
-use strapdown_autopilot::ControlFault;
+use strapdown_autopilot::{ControlFault, Failure};
+use strapdown_msgs::{FrameError, TooLong, message};
 
 use super::summary::FlightSummary;
 use crate::config::ConfigError;
@@ -35,11 +36,11 @@ pub enum FlightError {
     /// The log could not be written.
     #[error(transparent)]
     Log(#[from] LogError),
-    /// The flight has not come to the end of its last leg.
-    #[error("leg {leg}, at {:.3} s: {cause}. {}", time.as_seconds(), what_is_left(log))]
+    /// The flight has not come to the end of its last leg or its mission.
+    #[error("{part}, at {:.3} s: {cause}. {}", time.as_seconds(), what_is_left(log))]
     EndedBadly {
-        /// The leg that the vehicle was on, counted from 1.
-        leg: usize,
+        /// How far the vehicle had come.
+        part: FlightPart,
         /// When the flight ended.
         time: Micros,
         /// Why it ended.
@@ -52,6 +53,27 @@ pub enum FlightError {
     },
 }
 
+/// How far a flight was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlightPart {
+    /// The vehicle was on this leg, counted from 1.
+    Leg(usize),
+    /// It stood on the ground before its mission.
+    OnTheGround,
+    /// It flew this item of its mission, counted from 1.
+    Item(usize),
+}
+
+impl Display for FlightPart {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Leg(number) => write!(f, "leg {number}"),
+            Self::OnTheGround => write!(f, "on the ground"),
+            Self::Item(number) => write!(f, "item {number} of the mission"),
+        }
+    }
+}
+
 /// What a message says about the log of a flight that ended badly.
 fn what_is_left(log: &Result<PathBuf, Box<FlightError>>) -> String {
     match log {
@@ -60,12 +82,12 @@ fn what_is_left(log: &Result<PathBuf, Box<FlightError>>) -> String {
     }
 }
 
-/// Why a flight ended before the end of its last leg.
+/// Why a flight ended before the end of its last leg or its mission.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum BadEnd {
-    /// The legs have taken far longer than their lengths and speeds say.
-    #[error("the vehicle hasn't come to the end of its legs in {:.0} s, and they should take {:.0} s",
+    /// The legs or the mission have taken far longer than their lengths and speeds say.
+    #[error("the vehicle hasn't come to the end of its way in {:.0} s, and that should take {:.0} s",
         limit.get::<time::second>(), expected.get::<time::second>())]
     TooLate {
         /// How long the legs take at their speeds.
@@ -84,12 +106,41 @@ pub enum BadEnd {
     /// The simulated world came to an end, as when the vehicle leaves the atmosphere.
     #[error("the simulation failed: {0}")]
     Simulation(#[from] NavError),
+    /// The vehicle can't be armed for its mission.
+    #[error("the vehicle doesn't get ready: {}", why_not(reasons.as_ref()))]
+    NotReady {
+        /// What keeps it from that.
+        reasons: Option<message::NotReady>,
+    },
+    /// The vehicle doesn't take the mission.
+    #[error("the vehicle refused the mission: {0}")]
+    MissionRefused(message::MissionRefusal),
+    /// The vehicle said that it was ready, but refused to be armed.
+    #[error("the vehicle refused to be armed: {0}")]
+    NotArmed(message::Refusal),
+    /// The vehicle gave up its take-off, because it couldn't trust its navigation any more.
+    #[error("the vehicle gave up its take-off, because it couldn't trust its navigation")]
+    GaveUp,
+    /// A part of the autopilot has failed for so long that the commander switched the vehicle off.
+    #[error("the vehicle was switched off, because a part had failed since {:.3} s: {}",
+        .0.since.as_seconds(), .0.fault)]
+    PartFailed(Failure),
+    /// A message between the two computers couldn't be read.
+    #[error("the serial line failed: {0}")]
+    Line(#[from] FrameError),
+    /// A message between the two computers is too long.
+    #[error("the serial line failed: {0}")]
+    TooLong(#[from] TooLong),
     /// The autopilot refused a leg.
     #[error("the autopilot refused the leg: {0}")]
     Leg(ControlFault),
     /// Something can't be written to the log, such as a number that is not finite.
     #[error("the log refused what happened: {0}")]
     Log(#[from] LogError),
+}
+
+fn why_not(reasons: Option<&message::NotReady>) -> String {
+    reasons.map_or_else(|| "it didn't say why".to_owned(), ToString::to_string)
 }
 
 /// The heights at which a flight can be, in metres above the ellipsoid. They leave 100 m to the ends of the standard

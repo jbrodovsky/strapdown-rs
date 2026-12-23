@@ -1,16 +1,17 @@
 //! Flights in the simulator: an autopilot of the parts that a [`FlightConfig`] names, against a simulated world.
 //!
-//! [`run`] flies along the legs of the config, one after the other, and says how close the vehicle stayed to them and how
-//! well its estimator knew where it was. In the output folder it writes:
+//! [`run`] flies along the legs of the config, one after the other, or through a whole mission from the ground to the
+//! ground. It says how close the vehicle stayed to its way and how well its estimator knew where it was. In the output
+//! folder it writes:
 //!
 //! - `flight.mcap`, a [log](crate::log) with everything that the estimator was given, its solutions and reports, and
 //!   beside them the truth, the actuators and what the path asked for. A [replay](mod@crate::replay) of it with the same
 //!   estimator gives the same solutions and reports, bit for bit.
-//! - `track.svg`, a plot of the legs, the true track, the estimated one and the fixes from above.
+//! - `track.svg`, a plot of the path, the true track, the estimated one and the fixes from above.
 //! - `height-airspeed.svg`, a plot of the height and the airspeed over time.
 //!
 //! All three have temporary names, `<name>.partial` or `<name>.partial-1` and so on, until the flight has come to the end
-//! of its last leg. A flight that ends badly removes them, and leaves the output of an older one as it was. Its log is
+//! of its way. A flight that ends badly removes them, and leaves the output of an older one as it was. Its log is
 //! kept as **`failed-flight.mcap`**, because it shows what went wrong, and the error has the summary up to there.
 //!
 //! The same config gives the same files, bit for bit, on the same machine. On another platform, the last bits may differ,
@@ -20,8 +21,11 @@ mod abilities;
 mod error;
 mod legs;
 mod limits;
+mod link;
 #[cfg(test)]
 mod made_up;
+mod mission;
+mod mission_total;
 mod parts;
 mod recorder;
 mod summary;
@@ -39,13 +43,14 @@ use strapdown::{
 use strapdown_autopilot::{Autopilot, AutopilotConfig, Output, PathFollower};
 use strapdown_physics::Simulator;
 
-use crate::config::{FlightConfig, VehicleKind};
+use crate::config::{FlightConfig, MissionSource, VehicleKind};
 use crate::log::FlightTruth;
 use crate::replay::AnyIns;
 
 pub(crate) use abilities::{Abilities, mission_style};
-pub use error::{BadEnd, FlightError};
-pub use summary::{FlightSummary, LegSummary, MeasurementSummary, NavigationError, PartFailure, Size};
+pub use error::{BadEnd, FlightError, FlightPart};
+pub use mission_total::{MissionSummary, StageSummary, TouchdownSummary};
+pub use summary::{FlightSummary, LegSummary, MeasurementSummary, NavigationError, OutageSummary, PartFailure, Size};
 
 use error::Section;
 use legs::PlannedLeg;
@@ -53,7 +58,7 @@ use parts::{AnyAttitudeLaw, AnyCourseLaw};
 use recorder::{Moment, Recorder};
 use summary::FlightTotal;
 use vehicle::{Actuators, Aerosonde, SimulatedVehicle, X500};
-use world::Start;
+use world::{Outage, Start};
 
 /// The time from one sample of the IMU to the next, which is also that from one step of the autopilot to the next.
 const SAMPLE: Micros = Micros(4_000);
@@ -104,8 +109,8 @@ pub fn run(config: &FlightConfig) -> Result<FlightSummary, FlightError> {
 /// Returns a [`FlightError`] if a setting of the start, the wind, the legs or the guidance can't be used.
 pub fn warning(config: &FlightConfig) -> Result<Option<String>, FlightError> {
     let expected = match config.vehicle.kind {
-        VehicleKind::Multirotor => Plan::<X500>::new(config)?.expected,
-        VehicleKind::FixedWing => Plan::<Aerosonde>::new(config)?.expected,
+        VehicleKind::Multirotor => expected::<X500>(config)?,
+        VehicleKind::FixedWing => expected::<Aerosonde>(config)?,
     };
     let hours = expected.get::<time::hour>();
     let gigabytes = log_bytes(expected, config.output.solution_interval_s) / 1e9;
@@ -114,6 +119,22 @@ pub fn warning(config: &FlightConfig) -> Result<Option<String>, FlightError> {
             "the flight takes about {hours:.1} hours of simulated time, and its log will have about {gigabytes:.1} GB"
         )
     }))
+}
+
+/// How long the flight of `config` should take.
+fn expected<V: SimulatedVehicle>(config: &FlightConfig) -> Result<Time, FlightError> {
+    match mission_of(config)? {
+        Some(source) => mission::expected::<V>(config, source),
+        None => Ok(Plan::<V>::new(config)?.expected),
+    }
+}
+
+/// The mission that `config` asks for, if it has no legs.
+fn mission_of(config: &FlightConfig) -> Result<Option<&MissionSource>, FlightError> {
+    if config.mission.is_some() && !config.leg.is_empty() {
+        return Err(Section::new("[mission]").refuse("there is a `[[leg]]` too, and a flight has one or the other"));
+    }
+    Ok(config.mission.as_ref())
 }
 
 /// About how many bytes the log of a flight has that takes the `expected` time. That is 90 kB per second for what the
@@ -127,6 +148,9 @@ fn log_bytes(expected: Time, solution_interval_s: f64) -> f64 {
 type AnyAutopilot<V> = Autopilot<AnyIns, AnyCourseLaw, AnyAttitudeLaw, <V as SimulatedVehicle>::Control>;
 
 fn fly<V: SimulatedVehicle>(config: &FlightConfig) -> Result<FlightSummary, FlightError> {
+    if let Some(source) = mission_of(config)? {
+        return mission::fly::<V>(config, source);
+    }
     let plan = Plan::<V>::new(config)?;
     Flight::take_off(config, plan)?.fly()
 }
@@ -144,7 +168,7 @@ struct Plan<V: SimulatedVehicle> {
 
 impl<V: SimulatedVehicle> Plan<V> {
     fn new(config: &FlightConfig) -> Result<Self, FlightError> {
-        let start = Start::new::<V>(&config.source.start)?;
+        let start = Start::in_the_air::<V>(&config.source.start)?;
         let wind = world::mean_wind(&config.source.wind)?;
         let control = V::control().map_err(|fault| Section::new("[vehicle]").refuse(fault))?;
         let section = Section::new("[source.start]");
@@ -190,6 +214,7 @@ struct Flight<V: SimulatedVehicle> {
     world: Simulator<V::Airframe, 4>,
     autopilot: AnyAutopilot<V>,
     plane: TangentPlane,
+    outage: Option<Outage>,
     recorder: Recorder,
     total: FlightTotal,
     legs: Vec<PlannedLeg>,
@@ -223,6 +248,7 @@ impl<V: SimulatedVehicle> Flight<V> {
         };
         let autopilot = Autopilot::new(estimator, follower, attitude_law, control, settings)
             .map_err(|fault| Section::new("[vehicle]").refuse(fault))?;
+        let outage = Outage::new(&config.source.sensors)?;
 
         let mut recorder = Recorder::create(&config.output, config.estimator.name())?;
         recorder.start(&estimator_start, &world.state().position, &legs)?;
@@ -230,8 +256,9 @@ impl<V: SimulatedVehicle> Flight<V> {
             world,
             autopilot,
             plane: start.plane,
+            outage,
             recorder,
-            total: FlightTotal::default(),
+            total: FlightTotal::new(outage),
             legs,
             expected,
             leg: 0,
@@ -241,14 +268,14 @@ impl<V: SimulatedVehicle> Flight<V> {
     /// Flies to the end of the last leg, and leaves the results in the output folder.
     fn fly(mut self) -> Result<FlightSummary, FlightError> {
         let flown = self.fly_legs();
-        let summary = self.total.summary();
+        let summary = self.total.summary(None);
         match flown {
             Ok(()) => {
                 self.recorder.finish()?;
                 Ok(summary)
             }
             Err(cause) => Err(FlightError::EndedBadly {
-                leg: self.leg,
+                part: FlightPart::Leg(self.leg),
                 time: self.world.time(),
                 cause,
                 summary: Box::new(summary),
@@ -278,7 +305,7 @@ impl<V: SimulatedVehicle> Flight<V> {
     fn step(&mut self, leg: &PlannedLeg) -> Result<bool, BadEnd> {
         let time = Micros(self.world.time().0.saturating_add(SAMPLE.0));
         self.world.advance(time)?;
-        let events = events_up_to_sample(&mut self.world)?;
+        let events = events_up_to_sample(&mut self.world, self.outage.as_ref())?;
         let mut reports = Vec::new();
         let output = self.autopilot.step(time, &events, &mut |report| reports.push(report));
         self.record(&events, &reports, &output, leg)?;
@@ -319,13 +346,15 @@ impl<V: SimulatedVehicle> Flight<V> {
             actuators: V::for_log(&output.actuators),
             leg: self.leg,
             setpoint: output.status.setpoint,
+            on_the_path: None,
         };
         self.recorder.add_moment(&moment)?;
         let from_leg = leg
             .leg
             .distance(&self.plane.to_local(&state.position), moment.height)
             .map_err(BadEnd::Leg)?;
-        self.total.add_moment(&moment, &from_leg)?;
+        self.total.add_leg_distance(&moment, &from_leg);
+        self.total.add_moment(&moment)?;
         Ok(())
     }
 }
@@ -333,11 +362,18 @@ impl<V: SimulatedVehicle> Flight<V> {
 /// The events that are available, up to the next sample of the IMU.
 ///
 /// One that becomes available together with the sample, but comes after it, waits for the next step. So the solution after
-/// a step is the one after its sample, which is the one that a replay writes.
-fn events_up_to_sample(world: &mut impl SensorSource<Error = NavError>) -> Result<Vec<SensorEvent>, NavError> {
+/// a step is the one after its sample, which is the one that a replay writes. The fixes of an `outage` are left out.
+fn events_up_to_sample(
+    world: &mut impl SensorSource<Error = NavError>,
+    outage: Option<&Outage>,
+) -> Result<Vec<SensorEvent>, NavError> {
     let mut events = Vec::new();
     while let Some(event) = world.next()? {
-        events.push(event);
+        let is_withheld = matches!(event.sample, SensorSample::Gnss(_))
+            && outage.is_some_and(|outage| outage.contains(event.measured_at));
+        if !is_withheld {
+            events.push(event);
+        }
         if matches!(event.sample, SensorSample::Imu(_)) {
             break;
         }
@@ -368,7 +404,7 @@ mod tests {
         let error = flight.fly().unwrap_err();
         let message = error.to_string();
         for part in [
-            "hasn't come to the end of its legs in 30 s",
+            "hasn't come to the end of its way in 30 s",
             "The log up to there is lost",
             &failed_log.display().to_string(),
         ] {

@@ -63,6 +63,7 @@ fn flight(map: &Map, route: &[[f64; 3]], bearing: f64, guidance: GuidanceConfig,
             kind: ControllerKind::Geometric,
         },
         leg: route[1..].iter().map(line).collect(),
+        mission: None,
         output: Output::new(folder.to_owned()),
     }
 }

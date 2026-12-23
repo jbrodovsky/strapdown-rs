@@ -120,7 +120,40 @@ pub(super) struct StartRecord {
     position_ecef_m: Triple,
     velocity_ecef_m_s: Triple,
     attitude_body_to_ecef_wxyz: Attitude,
+    // Only the start of a flight has any: its alignment has measured some of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    biases: Option<BiasesRecord>,
     sigmas: SigmasRecord,
+}
+
+#[derive(Serialize, Deserialize)]
+struct BiasesRecord {
+    accel_m_s2: Triple,
+    gyro_rad_s: Triple,
+    baro_m: Number,
+    mag_t: Triple,
+}
+
+impl From<StartBiases> for BiasesRecord {
+    fn from(biases: StartBiases) -> Self {
+        Self {
+            accel_m_s2: components::<acceleration::meter_per_second_squared, _, _>(biases.accel),
+            gyro_rad_s: components::<angular_velocity::radian_per_second, _, _>(biases.gyro),
+            baro_m: Number(biases.baro.get::<length::meter>()),
+            mag_t: components::<magnetic_flux_density::tesla, _, _>(biases.mag),
+        }
+    }
+}
+
+impl From<BiasesRecord> for StartBiases {
+    fn from(record: BiasesRecord) -> Self {
+        Self {
+            accel: vector::<acceleration::meter_per_second_squared, _, _>(record.accel_m_s2),
+            gyro: vector::<angular_velocity::radian_per_second, _, _>(record.gyro_rad_s),
+            baro: Length::new::<length::meter>(record.baro_m.0),
+            mag: vector::<magnetic_flux_density::tesla, _, _>(record.mag_t),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -156,6 +189,7 @@ impl From<&StartState> for StartRecord {
             position_ecef_m: components::<length::meter, _, _>(start.position),
             velocity_ecef_m_s: components::<velocity::meter_per_second, _, _>(start.velocity),
             attitude_body_to_ecef_wxyz: start.attitude.into(),
+            biases: (start.biases != StartBiases::default()).then(|| start.biases.into()),
             sigmas: SigmasRecord {
                 position_m: Number(sigmas.position.get::<length::meter>()),
                 velocity_m_s: Number(sigmas.velocity.get::<velocity::meter_per_second>()),
@@ -178,8 +212,7 @@ impl From<StartRecord> for StartState {
             position: vector::<length::meter, _, _>(record.position_ecef_m),
             velocity: vector::<velocity::meter_per_second, _, _>(record.velocity_ecef_m_s),
             attitude: record.attitude_body_to_ecef_wxyz.into(),
-            // A log doesn't keep these.
-            biases: StartBiases::default(),
+            biases: record.biases.map_or_else(StartBiases::default, StartBiases::from),
             sigmas: StartSigmas {
                 position: Length::new::<length::meter>(sigmas.position_m.0),
                 velocity: Velocity::new::<velocity::meter_per_second>(sigmas.velocity_m_s.0),

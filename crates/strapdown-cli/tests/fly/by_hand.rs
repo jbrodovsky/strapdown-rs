@@ -399,6 +399,9 @@ fn assert_no_defaults(config: &FlightConfig) {
         baro: _,
         mag: _,
         airspeed,
+        // The demo is the test of these.
+        gnss_outage: _,
+        range: _,
     } = config.source.sensors;
     let default = SensorsConfig::default();
     assert_ne!(imu_vibration.to_bits(), default.imu_vibration.to_bits());

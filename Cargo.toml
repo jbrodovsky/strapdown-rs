@@ -56,6 +56,7 @@ serde = { version = "1", default-features = false, features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 strapdown = { path = "crates/strapdown", version = "0.1.0" }
 strapdown-autopilot = { path = "crates/strapdown-autopilot", version = "0.1.0" }
+strapdown-msgs = { path = "crates/strapdown-msgs", version = "0.1.0" }
 strapdown-physics = { path = "crates/strapdown-physics", version = "0.1.0" }
 thiserror = "2"
 # Config files.

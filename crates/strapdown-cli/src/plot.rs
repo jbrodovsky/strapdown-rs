@@ -92,6 +92,13 @@ impl GroundTrack {
         }
     }
 
+    /// Breaks the line at `index`: nothing joins its next point to the last one.
+    pub(crate) fn break_line(&mut self, index: usize) {
+        if let Some((_, track)) = self.tracks.get_mut(index) {
+            track.start_run();
+        }
+    }
+
     /// Adds a whole line of its own to the track at `index`, through `points` north and east of the first start in metres.
     pub(crate) fn add_line(&mut self, index: usize, points: &[Vector2<f64>]) {
         if let Some((_, track)) = self.tracks.get_mut(index) {
