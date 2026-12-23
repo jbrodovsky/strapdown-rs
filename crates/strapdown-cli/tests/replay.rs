@@ -20,7 +20,7 @@ use strapdown::{
 };
 use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
-use strapdown_cli::replay::{ReplayError, Summary, run, summary_table};
+use strapdown_cli::replay::{AnyIns, NamedEstimator, ReplayError, Summary, replay_estimators, run, summary_table};
 use strapdown_cli::score::{ErrorSummary, Track, Withhold, horizontal_errors, score_estimator, score_withheld};
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Stationary, Trajectory, Weave};
 
@@ -356,6 +356,41 @@ fn unknown_keys_and_parts_stop_before_running() {
     assert!(!output.exists());
 }
 
+/// One pair of brackets makes a single section, where a list of them belongs.
+#[test]
+fn a_single_estimator_section_is_answered_with_what_to_write() {
+    let folder = empty_folder("single_section");
+    let path = folder.join("replay.toml");
+    let toml = "[source]\nkind = \"recording\"\npath = \"drive.mcap\"\n\n[estimator]\nkind = \"ekf\"\n\n\
+                [output]\nfolder = \"out\"\n";
+    fs::write(&path, toml).unwrap();
+    let error = text(&ReplayConfig::read(&path).unwrap_err());
+    for part in ["replay.toml", "line 5", "`[[estimator]]`"] {
+        assert!(error.contains(part), "no `{part}` in: {error}");
+    }
+}
+
+/// Two logs joined into one file must not pass for the first.
+#[test]
+fn a_log_with_another_behind_it_leaves_no_output() {
+    let folder = empty_folder("joined_logs");
+    let log = folder.join("joined.mcap");
+    write_log(&log, &items(&drive(5)));
+    let one = fs::read(&log).unwrap();
+    fs::write(&log, [one.clone(), one].concat()).unwrap();
+    let output = folder.join("out");
+    for error in [
+        run(&config(&log, &output, &[ekf()])).unwrap_err(),
+        score_withheld(&ekf(), &log, Withhold::None).unwrap_err(),
+    ] {
+        assert!(
+            text(&error).contains("joined.mcap") && text(&error).contains("after the end"),
+            "{error}"
+        );
+    }
+    assert_eq!(names(&output), [""; 0]);
+}
+
 #[test]
 fn output_never_overwrites_the_input() {
     let folder = empty_folder("overwrite");
@@ -585,6 +620,35 @@ fn every_segment_starts_fresh_estimators_and_no_track_joins_them() {
     let score = score_withheld(&ekf(), &log, outage).unwrap();
     assert_eq!(score.errors.count, 4);
     assert!(score.errors.max < 20.0, "{score:?}");
+}
+
+/// The fifth position in a row that fails its gate is fused, unless a new run began in between.
+#[test]
+fn failures_of_the_gate_are_counted_anew_in_every_run() {
+    let folder = empty_folder("failures_in_two_runs");
+    // Every fix is 5 km off. There is one a second, but none at the start.
+    let displaced = |seconds| {
+        let mut run = drive(seconds);
+        for event in &mut run.1 {
+            if let SensorSample::Gnss(fix) = &mut event.sample {
+                *fix = fix_near(&fix.position, [5_000.0, 0.0, 0.0], 1.0);
+            }
+        }
+        run
+    };
+    let one = items(&displaced(6));
+    let two = [items(&displaced(5)), items(&later(displaced(5), 100 * SECOND))].concat();
+    for (name, log_items, rejected, forced) in [("one", one, 4, 1), ("two", two, 8, 0)] {
+        let log = folder.join(format!("{name}.mcap"));
+        write_log(&log, &log_items);
+        for summary in run(&config(&log, &folder.join(name), &[ekf(), ukf()])).unwrap() {
+            assert_eq!(
+                (summary.rejected, summary.forced),
+                (rejected, forced),
+                "{name}: {summary:?}"
+            );
+        }
+    }
 }
 
 /// A vehicle at rest, known to a tenth of a millimetre, gets one fix 30 m north of it with a standard
@@ -1164,6 +1228,109 @@ fn any_estimator_can_be_scored() {
     );
 }
 
+/// An estimator that no config names is replayed beside one that a config describes. The latter gives
+/// the same bits as in a replay by config, so there is one way through.
+#[test]
+fn any_estimator_can_be_replayed() {
+    let folder = empty_folder("any_estimator_replayed");
+    let log = folder.join("drive.mcap");
+    let recording = drive(5);
+    let second = later(drive(3), 100 * SECOND);
+    write_log(&log, &[items(&recording), items(&second)].concat());
+    let [by_config, by_makers, both] = ["by_config", "by_makers", "both"].map(|name| folder.join(name));
+    let expected = run(&config(&log, &by_config, &[ekf(), ukf()])).unwrap();
+
+    let make = |config: EstimatorConfig| {
+        NamedEstimator::new(config.name().to_owned(), move |start| {
+            Ok(Box::new(AnyIns::new(&config, start)?))
+        })
+    };
+    let summaries = replay_estimators(&log, vec![make(ekf()), make(ukf())], &Output::new(by_makers.clone())).unwrap();
+    assert_eq!(bits(&summaries), bits(&expected));
+    for name in ["replay.mcap", "track.svg"] {
+        let [ours, theirs] = [&by_makers, &by_config].map(|folder| fs::read(folder.join(name)).unwrap());
+        assert!(ours == theirs, "{name} differs");
+    }
+
+    let given = Rc::new(RefCell::new(Vec::new()));
+    let parked = NamedEstimator::new("parked", |start| Ok(Parked::at(start, &given, |_| 6.0)));
+    let every_solution = Output {
+        solution_interval_s: 0.0,
+        ..Output::new(both.clone())
+    };
+    let summaries = replay_estimators(&log, vec![make(ekf()), parked], &every_solution).unwrap();
+    assert_eq!(bits(&summaries[..1]), bits(&expected[..1]));
+    // A fix after each second but the last of 5 s and of 3 s.
+    let expected = Summary {
+        name: "parked".to_owned(),
+        segments: 2,
+        accepted: 6,
+        forced: 0,
+        rejected: 0,
+        // It reports nothing of the velocities, which are therefore left waiting.
+        unused: 6,
+        position_nis: 2.0,
+        velocity_nis: f64::NAN,
+    };
+    assert_eq!(bits(&summaries[1..]), bits(&[expected]));
+    assert_eq!(given.take().len(), 6);
+    assert_eq!(reports(&both, "parked").len(), 6);
+    let solutions = solutions(&both, "parked");
+    assert_eq!(solutions.len(), 800);
+    assert!(
+        solutions[..500]
+            .iter()
+            .all(|solution| solution.position == recording.0.position)
+    );
+    let svg = fs::read_to_string(both.join("track.svg")).unwrap();
+    assert!(svg.contains("ekf") && svg.contains("parked"));
+}
+
+#[test]
+fn estimators_need_names_that_differ() {
+    let folder = empty_folder("names");
+    let log = folder.join("rest.mcap");
+    write_log(&log, &items(&at_rest(origin(), 1)));
+    let output = Output::new(folder.join("out"));
+    let given = Rc::new(RefCell::new(Vec::new()));
+    for (names, expected) in [
+        (vec![], "no estimator"),
+        (vec!["mine", " "], "estimator 2"),
+        (vec!["mine", "yours", "mine"], "`mine`"),
+    ] {
+        let named = |name: &str| NamedEstimator::new(name, |start| Ok(Parked::at(start, &given, |_| 6.0)));
+        let estimators = names.into_iter().map(named).collect();
+        let error = text(&replay_estimators(&log, estimators, &output).unwrap_err());
+        assert!(error.contains(expected), "`{expected}` is not in: {error}");
+        assert!(!output.folder.exists());
+    }
+
+    // What goes wrong while one is made names it, and leaves no output.
+    let refuse = NamedEstimator::new("mine", |_| Err(NavError::Invalid { what: "no parking" }));
+    let error = text(&replay_estimators(&log, vec![refuse], &output).unwrap_err());
+    assert!(error.contains("`mine`") && error.contains("no parking"), "{error}");
+    assert_eq!(self::names(&output.folder), [""; 0]);
+}
+
+/// The settings of a config can be given to an INS around a filter of one's own.
+#[test]
+fn the_ins_settings_of_a_config_are_checked() {
+    let config = EstimatorConfig {
+        accel_noise: 0.2,
+        gnss_lever_arm_m: [1.0, 2.0, 3.0],
+        ..ekf()
+    };
+    let settings = config.ins_config().unwrap();
+    assert_eq!(settings.noise.accel.to_bits(), 0.2_f64.to_bits());
+    assert_eq!(settings.gnss_lever_arm, Vec3::new(1.0, 2.0, 3.0));
+    let negative = EstimatorConfig {
+        accel_noise: -0.2,
+        ..ekf()
+    };
+    let error = negative.ins_config().unwrap_err().to_string();
+    assert!(error.contains("accel_noise"), "{error}");
+}
+
 /// Two runs of 7 s at rest, in which the fix after n seconds is n metres off and has a NIS of 3 n.
 ///
 /// While an estimator settles it gets every fix and nothing counts. The schedule begins after that.
@@ -1278,32 +1445,189 @@ fn the_summary_table_has_a_row_for_each_estimator() {
     assert!(lines.iter().all(|line| line.len() == lines[0].len()), "{table}");
 }
 
+/// A summary with nothing to warn of.
+fn good_summary() -> Summary {
+    Summary {
+        name: "mine".to_owned(),
+        segments: 1,
+        accepted: 80,
+        forced: 0,
+        rejected: 0,
+        unused: 0,
+        position_nis: 1.0,
+        velocity_nis: 1.0,
+    }
+}
+
+#[test]
+fn a_summary_warns_above_its_limits_only() {
+    let good = good_summary();
+    for silent in [
+        good.clone(),
+        // Exactly a quarter, of all that were given.
+        Summary {
+            accepted: 60,
+            forced: 10,
+            rejected: 25,
+            unused: 5,
+            ..good.clone()
+        },
+        Summary {
+            position_nis: 10.0,
+            velocity_nis: 10.0,
+            ..good.clone()
+        },
+        // Nothing was measured.
+        Summary {
+            accepted: 0,
+            position_nis: f64::NAN,
+            velocity_nis: f64::NAN,
+            ..good.clone()
+        },
+    ] {
+        assert_eq!(silent.warning(), None, "{silent:?}");
+    }
+    let rejected = Summary {
+        accepted: 59,
+        forced: 10,
+        rejected: 26,
+        unused: 5,
+        ..good.clone()
+    };
+    let position = Summary {
+        position_nis: 10.01,
+        ..good.clone()
+    };
+    let velocity = Summary {
+        velocity_nis: f64::INFINITY,
+        ..good
+    };
+    for (summary, reason, others) in [
+        (rejected, "26 of its 100 measurements were rejected", "NIS"),
+        (position, "its position NIS per degree of freedom is 10.01", "velocity"),
+        (velocity, "its velocity NIS per degree of freedom is inf", "position"),
+    ] {
+        let warning = summary.warning().unwrap();
+        let causes = ["rad/s", "m/s²", "degrees", "axes", "time of the fixes"];
+        for part in ["`mine`", reason].iter().chain(&causes) {
+            assert!(warning.contains(part), "no `{part}` in: {warning}");
+        }
+        assert!(!warning.contains(others) && !warning.contains('\n'), "{warning}");
+    }
+}
+
+/// The gyroscope of this log is in degrees per second.
+#[test]
+fn the_command_warns_when_the_numbers_make_no_sense() {
+    let folder = folder_to_replay("warning");
+    let (start, mut events) = drive(60);
+    for event in &mut events {
+        if let SensorSample::Imu(increment) = &mut event.sample {
+            increment.angle = increment.angle * 1.0_f64.to_degrees();
+        }
+    }
+    write_log(&folder.join("drive.mcap"), &items(&(start, events)));
+    let toml = fs::read_to_string(folder.join("replay.toml")).unwrap();
+    fs::write(
+        folder.join("replay.toml"),
+        format!("{toml}[[estimator]]\nkind = \"ukf\"\n"),
+    )
+    .unwrap();
+    let done = replay_command(&folder, "replay.toml").output().unwrap();
+    // The replay itself went as it was asked to.
+    assert!(done.status.success());
+    let warnings = String::from_utf8(done.stderr).unwrap();
+    let names: Vec<_> = warnings.lines().map(|line| line.split('`').nth(1).unwrap()).collect();
+    assert_eq!(names, ["ekf", "ukf"], "{warnings}");
+    assert!(warnings.lines().all(|line| line.starts_with("warning: ")), "{warnings}");
+    assert_eq!(String::from_utf8(done.stdout).unwrap().lines().count(), 3);
+}
+
+/// `strapdown replay <config>`, to be run in `folder`.
+fn replay_command(folder: &Path, config: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_strapdown"));
+    command.args(["replay", config]).current_dir(folder);
+    command
+}
+
+/// A folder with a short log and `replay.toml`, which replays it into `out`.
+fn folder_to_replay(name: &str) -> PathBuf {
+    let folder = empty_folder(name);
+    write_log(&folder.join("drive.mcap"), &items(&drive(5)));
+    let toml = "[source]\nkind = \"recording\"\npath = \"drive.mcap\"\n[[estimator]]\nkind = \"ekf\"\n\
+                [output]\nfolder = \"out\"\n";
+    fs::write(folder.join("replay.toml"), toml).unwrap();
+    folder
+}
+
 #[test]
 fn the_command_prints_the_summary_or_the_error() {
-    let folder = empty_folder("command");
-    write_log(&folder.join("drive.mcap"), &items(&drive(5)));
+    let folder = folder_to_replay("command");
     // Paths are relative to the folder in which the command runs, not to the config.
     fs::create_dir(folder.join("configs")).unwrap();
-    let toml = "[source]\nkind = \"recording\"\npath = \"drive.mcap\"\n[[estimator]]\nkind = \"ekf\"\n\
-                [output]\nfolder = \"out/deep\"\n";
-    fs::write(folder.join("configs/replay.toml"), toml).unwrap();
-    let replay = |config: &str| {
-        Command::new(env!("CARGO_BIN_EXE_strapdown"))
-            .args(["replay", config])
-            .current_dir(&folder)
-            .output()
-            .unwrap()
-    };
-    let done = replay("configs/replay.toml");
+    fs::rename(folder.join("replay.toml"), folder.join("configs/replay.toml")).unwrap();
+    let done = replay_command(&folder, "configs/replay.toml").output().unwrap();
     let printed = String::from_utf8(done.stdout).unwrap();
-    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    assert!(
+        done.status.success() && done.stderr.is_empty(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
     assert!(printed.contains("ekf") && printed.contains("NIS"), "{printed}");
-    assert_eq!(names(&folder.join("out/deep")), ["replay.mcap", "track.svg"]);
+    assert_eq!(names(&folder.join("out")), ["replay.mcap", "track.svg"]);
 
-    let failed = replay("missing.toml");
-    assert!(!failed.status.success());
+    let failed = replay_command(&folder, "missing.toml").output().unwrap();
+    assert_eq!(failed.status.code(), Some(1));
     let message = String::from_utf8(failed.stderr).unwrap();
     assert!(message.starts_with("error: missing.toml"), "{message}");
+}
+
+/// A pipe that nobody reads any more, as `| head` leaves one behind.
+#[cfg(unix)]
+fn closed_pipe() -> std::io::PipeWriter {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    writer
+}
+
+/// The results are in place by the time they are printed, so nothing went wrong.
+#[cfg(unix)]
+#[test]
+fn a_closed_pipe_ends_the_command_quietly() {
+    let folder = folder_to_replay("closed_pipe");
+    let done = replay_command(&folder, "replay.toml")
+        .stdout(closed_pipe())
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8(done.stderr).unwrap(), "");
+    assert_eq!(done.status.code(), Some(0));
+    assert_eq!(names(&folder.join("out")), ["replay.mcap", "track.svg"]);
+
+    // An error still shows in the exit code if there is nowhere to print it.
+    let failed = replay_command(&folder, "missing.toml")
+        .stderr(closed_pipe())
+        .output()
+        .unwrap();
+    assert_eq!(failed.status.code(), Some(1));
+}
+
+/// Writing to this device fails as on a full disk.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_summary_that_cannot_be_printed_is_an_error() {
+    let folder = folder_to_replay("full_device");
+    let full = || fs::File::options().write(true).open("/dev/full").unwrap();
+    let done = replay_command(&folder, "replay.toml").stdout(full()).output().unwrap();
+    let message = String::from_utf8(done.stderr).unwrap();
+    assert!(
+        message.starts_with("error: ") && message.contains("No space left on device"),
+        "{message}"
+    );
+    assert_eq!(done.status.code(), Some(1), "{message}");
+    assert_eq!(names(&folder.join("out")), ["replay.mcap", "track.svg"]);
+
+    let failed = replay_command(&folder, "missing.toml").stderr(full()).output().unwrap();
+    assert_eq!(failed.status.code(), Some(1));
 }
 
 /// A limit on the size of files makes writes fail as a full disk does.

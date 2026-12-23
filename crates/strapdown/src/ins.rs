@@ -122,6 +122,20 @@ impl<const E: usize> InsConfig<E> {
 /// The position of a fix is fused first, then its velocity if it has one, with one
 /// [`MeasurementReport`] each. [`SensorEvent::available_at`] is not used.
 ///
+/// # Standing still
+///
+/// **After standing still, the filter states too small an uncertainty of the heading.** At rest,
+/// nothing that it measures shows the heading. Yet the stated uncertainty shrinks if the start left the
+/// heading open, and grows too slowly if it was known. In simulation, an EKF and a UKF both did this:
+///
+/// | Uncertainty at the start | Time at rest | Stated after it | Real error (RMS) |
+/// |---|---|---|---|
+/// | 1 rad | 2 min | about 8 degrees | about 60 degrees |
+/// | 2 degrees | 10 min | under 10 degrees | about 45 degrees |
+///
+/// So start when the vehicle moves, or give the start a heading that is known and don't leave the
+/// vehicle at rest for minutes.
+///
 /// # Outliers
 ///
 /// If the config has a [`gate`](InsConfig::gate), a measurement that looks wrong is not fused, and
@@ -138,8 +152,8 @@ impl<const E: usize> InsConfig<E> {
 /// use strapdown::estimate::covariance::Dense;
 /// use strapdown::estimate::gaussian::Ekf;
 /// use strapdown::{
-///     Estimator, Geodetic, ImuIncrement, Ins, InsConfig, InsNoise, Micros, NavState15, Rot, SensorEvent,
-///     SensorSample, StartSigmas, StartState, Vec3,
+///     Body, Estimator, Geodetic, ImuIncrement, Ins, InsConfig, InsNoise, Micros, NavState15, Ned, Rot,
+///     SensorEvent, SensorSample, StartSigmas, StartState, Vec3,
 /// };
 ///
 /// let place = Geodetic::from_degrees(45.0, -75.0, 100.0);
@@ -148,7 +162,7 @@ impl<const E: usize> InsConfig<E> {
 ///     position: place.to_ecef(),
 ///     velocity: Vec3::zeros(),
 ///     // Level, and heading north.
-///     attitude: Rot::from_raw(*place.ned_to_ecef().raw()),
+///     attitude: place.ned_to_ecef() * Rot::<Body, Ned>::identity(),
 ///     sigmas: StartSigmas {
 ///         position: 2.0,
 ///         velocity: 0.2,
@@ -438,8 +452,8 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     /// - [`NavError::NonFinite`] if the event holds a NaN or an infinity.
     /// - [`NavError::TimeMismatch`] if IMU data or a gap do not follow on from what came before.
     ///   It gives the stamp that was needed and the one that was found.
-    /// - [`NavError::Invalid`] if an IMU interval or a gap is empty, or if a variance of a fix is
-    ///   not positive.
+    /// - [`NavError::Invalid`] if an IMU interval or a gap is empty, or if a covariance of a fix is not
+    ///   symmetric, within rounding, and positive definite.
     /// - [`NavError::NearEarthCentre`] if a fix is within 1 km of the Earth's centre.
     ///
     /// [`NavError::Filter`] means that a step of the filter failed:
@@ -507,9 +521,10 @@ mod tests {
     use estimate::gaussian::{Ekf, Gaussian, GaussianReport, Ukf};
     use estimate::manifold::Manifold;
     use estimate::model::{MeasurementModel, ProcessModel};
-    use nalgebra::{Const, Matrix2, Matrix3, RealField, SMatrix, UnitQuaternion, Vector2, Vector3};
+    use nalgebra::{Const, Matrix2, Matrix3, RealField, Rotation3, SMatrix, UnitQuaternion, Vector2, Vector3};
 
     use super::{GateConfig, Ins, InsConfig};
+    use crate::state::narrow;
     use crate::{
         Body, Coast, EcefPoint, Estimator, FixVelocity, Geodetic, GnssFix, GroundVelocityModel, ImuIncrement,
         InsFilter, InsNoise, MeasurementKind, MeasurementReport, Micros, Motion, NavError, NavSolution, NavState15,
@@ -1119,6 +1134,80 @@ mod tests {
         assert_eq!(handle_all(&mut ins, &[imu(20_000)]), []);
     }
 
+    /// `covariance` as that of a position, a full velocity and, without its last axis, a ground
+    /// velocity.
+    fn fixes_with_covariance(covariance: Matrix3<f64>) -> [GnssFix; 3] {
+        let with_velocity = |velocity| GnssFix { velocity, ..fix(0.0) };
+        [
+            GnssFix {
+                position_covariance: covariance,
+                ..fix(0.0)
+            },
+            with_velocity(FixVelocity::Full {
+                velocity: Vec3::zeros(),
+                covariance,
+            }),
+            with_velocity(FixVelocity::Ground {
+                north_east: Vector2::zeros(),
+                covariance: covariance.fixed_view::<2, 2>(0, 0).into_owned(),
+            }),
+        ]
+    }
+
+    #[test]
+    fn a_covariance_that_none_can_be_is_refused() {
+        let mut ins = ins_with(config());
+        handle_all(&mut ins, &[imu(10_000)]);
+        let north_and_east = |first, second| Matrix3::new(1.0, first, 0.0, second, 1.0, 0.0, 0.0, 0.0, 1.0);
+        for covariance in [
+            // More correlated than two numbers can be, or exactly the same number twice.
+            north_and_east(1.2, 1.2),
+            north_and_east(-1.2, -1.2),
+            north_and_east(1.0, 1.0),
+            // Not symmetric. A filter that reads one half would not notice.
+            north_and_east(0.5, 0.0),
+            north_and_east(0.0, 0.5),
+            north_and_east(0.5, 0.5001),
+            // The same in small units.
+            north_and_east(1.2, 1.2) * 1e-12,
+            north_and_east(0.5, 0.0) * 1e-12,
+        ] {
+            for fix in fixes_with_covariance(covariance) {
+                assert_refused(
+                    &mut ins,
+                    &event(10_000, SensorSample::Gnss(fix)),
+                    NavError::Invalid {
+                        what: "gnss covariance",
+                    },
+                );
+            }
+        }
+    }
+
+    /// One that was turned between axes is symmetric only within rounding.
+    #[test]
+    fn a_covariance_may_be_correlated_and_rounded() {
+        let turn = *Rotation3::from_euler_angles(0.3, -0.7, 1.9).matrix();
+        for variances in [
+            Vector3::new(1.0, 2.0, 900.0),
+            Vector3::new(0.25, 1e4, 1.0),
+            Vector3::new(1e-12, 2e-12, 3e-12),
+        ] {
+            let covariance = turn * Matrix3::from_diagonal(&variances) * turn.transpose();
+            assert_ne!(covariance, covariance.transpose(), "nothing was rounded");
+            // As from a receiver that reports in single precision.
+            let single = covariance.map(|value| f64::from(narrow::<f32>(value)));
+            for covariance in [covariance, single] {
+                for fix in fixes_with_covariance(covariance) {
+                    let mut ins = ins_with(config());
+                    handle_all(&mut ins, &[imu(10_000)]);
+                    let (_, result) = try_handle(&mut ins, &event(10_000, SensorSample::Gnss(fix)));
+                    assert_eq!(result, Ok(()), "{covariance}");
+                }
+            }
+        }
+    }
+
     /// Checks that `ins` refuses `event` with `error`, and that nothing changes.
     fn assert_refused(ins: &mut EkfIns, event: &SensorEvent, error: NavError) {
         let before = snapshot(ins);
@@ -1698,6 +1787,32 @@ mod tests {
         for outlier in outliers() {
             assert_forces_the_fifth_failure(Ekf::new(start().mean(), covariance()).unwrap(), &outlier);
             assert_forces_the_fifth_failure(Ukf::new(start().mean(), covariance()).unwrap(), &outlier);
+        }
+    }
+
+    /// A gap hides neither the failures before it nor those after it, but a new INS has seen none.
+    #[test]
+    fn failures_on_both_sides_of_a_gap_are_in_a_row() {
+        use Outcome::{Forced, Rejected};
+
+        let filter = || Ekf::new(start().mean(), Dense::new(start().covariance([])).unwrap()).unwrap();
+        for Outlier { kind, bad, .. } in outliers() {
+            let mut ins = settled_with(filter(), 5);
+            let (before, _) = outcomes_of(&mut ins, kind, &[bad; 3]);
+            let from = ins.solution().time.0;
+            handle_all(&mut ins, &[gap(from, from.saturating_add(500_000))]);
+            // The data resume, so that the next fix is a second after the end of the gap.
+            handle_all(&mut ins, &[imu(from.saturating_add(500_000 + STEP.0))]);
+            let (after, _) = outcomes_of(&mut ins, kind, &[bad; 2]);
+            assert_eq!(
+                [before, after].concat(),
+                [Rejected, Rejected, Rejected, Rejected, Forced],
+                "{kind:?}"
+            );
+
+            // The settings are the same, and the failures of the other INS are not counted.
+            let (outcomes, _) = outcomes_of(&mut settled_with(filter(), 5), kind, &[bad; 5]);
+            assert_eq!(outcomes, [Rejected, Rejected, Rejected, Rejected, Forced], "{kind:?}");
         }
     }
 

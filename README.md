@@ -7,9 +7,10 @@ Inertial navigation in Rust.
 > [`main` branch](https://github.com/jbrodovsky/strapdown-rs/tree/main). A copy of its code is in
 > [`attic/`](attic/), to refer back to.
 
-strapdown v2 is a toolkit of navigation and autopilot parts, built on the
-[`estimate`](https://github.com/jbrodovsky/estimate) filtering crate. It is a rewrite: v1's design
-is not kept, and no compatibility with it is offered.
+strapdown v2 is a toolkit of navigation parts, built on the
+[`estimate`](https://github.com/jbrodovsky/estimate) filtering crate. Guidance, control and a standard
+autopilot made of such parts are planned, and none of them exists yet. It is a rewrite: v1's design is
+not kept, and no compatibility with it is offered.
 
 The plan is written down in the [design](docs/superpowers/specs/2026-12-21-strapdown-v2-design.md).
 What the design describes is the goal, not what exists.
@@ -58,7 +59,18 @@ cargo run --release -p strapdown-cli -- import --from table --stamps start --fix
 cargo run --release -p strapdown-cli -- replay examples/replay.toml
 ```
 
-The plot is then in `target/replay/track.svg`. There is no published comparison with other filters yet.
+The plot is then in `target/replay/track.svg`.
+
+In a [first comparison](benchmarks/RESULTS.md) on 22 phone recordings of drives, none of strapdown's
+EKF, `fusion-nav` and PX4's EKF2 was the best throughout. With tuned noise settings, strapdown and
+`fusion-nav` had about the same errors. strapdown was closer than EKF2 to the GNSS fixes that were
+withheld, but with a fix every 5 s EKF2 stated its own uncertainty better, and on simulated drives,
+where the truth is known, EKF2 had lower errors than strapdown through 60 s without fixes. With the
+noise settings that each filter's authors document, strapdown had the lowest errors through such
+outages on the recordings. But its settings were picked after a prototype had been tried on three of
+these recordings, and on one other it got lost. All errors on the recordings are distances from fixes
+of the same receiver, not from the truth. The recordings aren't public yet, so nobody else can repeat
+the comparison.
 
 ## Building
 

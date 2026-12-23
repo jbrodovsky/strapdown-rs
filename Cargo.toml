@@ -95,6 +95,10 @@ unreachable = "deny"
 string_slice = "deny"
 # A fn that returns Result must report failure through it, not with `assert!` or `panic!`.
 panic_in_result_fn = "deny"
+# `print!` and `eprint!` panic if their stream is closed or its disk is full, and a library has nothing
+# to print. Write to a locked stream and handle the error. Tests are exempted in clippy.toml.
+print_stdout = "deny"
+print_stderr = "deny"
 # `std::process::exit` tears down the caller's process; a library never decides that.
 exit = "deny"
 
@@ -136,6 +140,8 @@ all = { level = "deny", priority = -1 }
 unused_dependencies = "deny"
 unused_workspace_dependencies = "deny"
 
-# The consistency tests take minutes without optimisation. Overflow is still checked.
+# The consistency tests take minutes without optimisation. This is the profile of a plain `cargo test`,
+# which checks for overflow. `cargo test --release` uses the release profile, which doesn't, unless
+# CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true is set, as in CI.
 [profile.test]
 opt-level = 2

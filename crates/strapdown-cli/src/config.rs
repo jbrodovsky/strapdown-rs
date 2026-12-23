@@ -22,11 +22,14 @@
 //! **A path in a config is relative to the folder in which the program runs**, not to that of the
 //! config file. An unknown key or part is an error.
 
+use std::fmt;
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::de::value::SeqAccessDeserializer;
+use serde::de::{SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 use strapdown::{Body, GateConfig, InsConfig, InsNoise, Micros, NavError, Vec3};
 
 use crate::files::io_error;
@@ -60,10 +63,30 @@ pub struct ReplayConfig {
     pub source: Source,
     /// The estimators to run, each on every event. There must be at least one, and their names must
     /// differ.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "estimator_sections")]
     pub estimator: Vec<EstimatorConfig>,
     /// Where the results go.
     pub output: Output,
+}
+
+/// Reads the `[[estimator]]` sections. It is a `Vec` in every way but that the error for `[estimator]`
+/// says what to write.
+fn estimator_sections<'de, D: Deserializer<'de>>(sections: D) -> Result<Vec<EstimatorConfig>, D::Error> {
+    struct Sections;
+
+    impl<'de> Visitor<'de> for Sections {
+        type Value = Vec<EstimatorConfig>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a list: write `[[estimator]]`, with two brackets, above the keys of each estimator")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, sections: A) -> Result<Self::Value, A::Error> {
+            Vec::deserialize(SeqAccessDeserializer::new(sections))
+        }
+    }
+
+    sections.deserialize_seq(Sections)
 }
 
 /// Where the sensor events of a replay come from. In a config file, `kind` says which.
@@ -217,27 +240,6 @@ impl ReplayConfig {
             cause,
         })
     }
-
-    /// Checks that there are estimators, that their names differ and that their settings can be used.
-    pub(crate) fn check_estimators(&self) -> Result<(), ReplayError> {
-        if self.estimator.is_empty() {
-            let Source::Recording { path } = &self.source;
-            return Err(ReplayError::NoEstimator { log: path.clone() });
-        }
-        for (index, estimator) in self.estimator.iter().enumerate() {
-            let name = estimator.name();
-            if name.trim().is_empty() {
-                return Err(ReplayError::EmptyName {
-                    number: index.saturating_add(1),
-                });
-            }
-            if self.estimator.iter().take(index).any(|other| other.name() == name) {
-                return Err(ReplayError::DuplicateName { name: name.to_owned() });
-            }
-            estimator.check_named()?;
-        }
-        Ok(())
-    }
 }
 
 impl EstimatorConfig {
@@ -266,7 +268,7 @@ impl EstimatorConfig {
     }
 
     /// Checks that the settings can be used. The error names the setting.
-    pub(crate) fn check(&self) -> Result<(), NavError> {
+    fn check(&self) -> Result<(), NavError> {
         let densities = [
             (self.accel_noise, "accel_noise: it must be zero or more"),
             (self.gyro_noise, "gyro_noise: it must be zero or more"),
@@ -325,8 +327,17 @@ impl EstimatorConfig {
         Vec3::new(x, y, z)
     }
 
-    /// The settings of the INS.
-    pub(crate) fn ins_config(&self) -> InsConfig<0> {
+    /// The settings of the INS, for one that is made around a filter that no config names.
+    ///
+    /// They leave out [`gnss_scale`](Self::gnss_scale), which is not the INS's: an
+    /// [`AnyIns`](crate::replay::AnyIns) scales each fix before the INS gets it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NavError::Invalid`] or [`NavError::NonFinite`], which name the setting, if one of the
+    /// estimator's cannot be used.
+    pub fn ins_config(&self) -> Result<InsConfig<0>, NavError> {
+        self.check()?;
         let default_gate = GateConfig::default();
         let gate = GateConfig {
             probability: self.gate_probability.unwrap_or(default_gate.probability),
@@ -336,7 +347,7 @@ impl EstimatorConfig {
                 .gate_forced_after
                 .map_or(default_gate.forced_after, NonZeroU32::new),
         };
-        InsConfig {
+        Ok(InsConfig {
             gnss_lever_arm: self.lever_arm(),
             gate: self.gate.then_some(gate),
             ..InsConfig::new(InsNoise {
@@ -346,7 +357,7 @@ impl EstimatorConfig {
                 gyro_bias: self.gyro_bias_walk,
                 extra: [],
             })
-        }
+        })
     }
 }
 
@@ -361,8 +372,7 @@ mod tests {
     /// The gate of an INS with `keys` in its section of a config file.
     fn gate(keys: &str) -> Option<GateConfig> {
         let config: EstimatorConfig = toml::from_str(&format!("kind = \"ekf\"\n{keys}")).unwrap();
-        config.check().unwrap();
-        config.ins_config().gate
+        config.ins_config().unwrap().gate
     }
 
     #[test]

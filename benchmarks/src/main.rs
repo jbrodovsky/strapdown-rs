@@ -1,31 +1,65 @@
-//! Runs the contenders over recordings and prints how each did.
+//! Runs the contenders over recordings and prints how each did, or writes the results page.
 
-use std::path::PathBuf;
+use std::fs;
+use std::io::ErrorKind;
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::thread;
+use std::time::Instant;
 
 use clap::Parser;
 use strapdown::Micros;
+use strapdown_benchmarks::comparison::{Drive, Noise, Settings, compare};
 use strapdown_benchmarks::contenders::CONTENDERS;
 use strapdown_benchmarks::harness::{SETTLING, Score, score};
+use strapdown_benchmarks::page::{self, Results};
+use strapdown_benchmarks::recordings::{Logs, Split, Use};
+use strapdown_benchmarks::simulation::{DRIVES, SECONDS, simulate};
+use strapdown_benchmarks::tune::{SEED, factors, tune, tuning_drives};
 use strapdown_cli::score::Withhold;
 
 /// Compares strapdown with other published filters on the same recordings.
 ///
-/// Each gets the noise that its authors document, and is compared with the GNSS fixes that it wasn't
-/// given. These are the same receiver's as the fixes that it was given, so the errors are distances
-/// from GNSS, not from the truth. For the first 120 s of each run they all get every fix and nothing
-/// counts.
+/// Each filter is compared with the GNSS fixes that it wasn't given. These are the same receiver's as the
+/// fixes that it was given, so the errors are distances from GNSS, not from the truth. For the first 120 s
+/// of each run they all get every fix and nothing counts.
+///
+/// Given logs, it runs each filter on them with the noise that its authors document, and prints how they
+/// did. Given --recordings, it does the published comparison: it tunes each filter on the recordings that
+/// recordings.toml names for that, compares them, runs them on simulated drives too, and writes the tables of
+/// the results page.
 #[derive(Debug, Parser)]
 struct Arguments {
     /// Logs that `strapdown import` wrote.
-    #[arg(required = true)]
+    #[arg(required_unless_present = "recordings", conflicts_with = "recordings")]
     logs: Vec<PathBuf>,
     /// Give them one fix in this many seconds, and withhold the others.
-    #[arg(long, value_name = "SECONDS", default_value = "5", value_parser = seconds)]
+    #[arg(long, value_name = "SECONDS", default_value = "5", value_parser = seconds, conflicts_with = "recordings")]
     keep_every: Micros,
     /// Instead, give them every fix for ON seconds, then none for OFF seconds, and so on.
-    #[arg(long, num_args = 2, value_names = ["ON", "OFF"], value_parser = seconds, conflicts_with = "keep_every")]
+    #[arg(long, num_args = 2, value_names = ["ON", "OFF"], value_parser = seconds,
+          conflicts_with_all = ["keep_every", "recordings"])]
     outage: Option<Vec<Micros>>,
+    /// The folder with the logs of the recordings in recordings.toml, for the published comparison.
+    #[arg(long, value_name = "FOLDER")]
+    recordings: Option<PathBuf>,
+    /// Open the recordings that the filters are scored on, and compare them on those.
+    ///
+    /// Without it none of them is opened, and the filters are compared on the recordings that they were
+    /// tuned on, to try out the program.
+    #[arg(long)]
+    score: bool,
+    /// The page whose tables to write [default: RESULTS.md beside the manifest of this program with --score;
+    /// without it they are printed].
+    #[arg(long, value_name = "FILE", requires = "recordings")]
+    page: Option<PathBuf>,
+    /// Only print the commands that make the logs from the raw recordings in this folder.
+    #[arg(long, value_name = "RAW", requires = "recordings")]
+    import_commands: Option<PathBuf>,
+    /// How many threads to use [default: one for each core].
+    #[arg(long, value_name = "NUMBER", requires = "recordings")]
+    threads: Option<NonZeroUsize>,
 }
 
 fn seconds(text: &str) -> Result<Micros, String> {
@@ -40,11 +74,46 @@ impl Arguments {
             _ => Withhold::KeepEvery(self.keep_every),
         }
     }
+
+    /// The page to write, if any.
+    fn page(&self) -> Option<PathBuf> {
+        let default = || {
+            self.score
+                .then(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("RESULTS.md"))
+        };
+        self.page.clone().or_else(default)
+    }
+
+    fn threads(&self) -> NonZeroUsize {
+        let cores = || thread::available_parallelism().unwrap_or(NonZeroUsize::MIN);
+        self.threads.unwrap_or_else(cores)
+    }
 }
 
 fn main() -> ExitCode {
     let arguments = Arguments::parse();
-    let mut failed = false;
+    let done = match (&arguments.recordings, &arguments.import_commands) {
+        (Some(logs), Some(raw)) => print_import_commands(raw, logs).map(|()| true),
+        (Some(logs), None) => write_results(&arguments, logs).map(|()| true),
+        (None, _) => print_scores(&arguments),
+    };
+    match done {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Runs every contender with its documented noise on the logs in `arguments` and prints how they did.
+/// Returns whether none failed.
+fn print_scores(arguments: &Arguments) -> Result<bool, String> {
+    let split = Split::new()?;
+    let may_open = |log: &PathBuf| split.check_may_open(log, arguments.score);
+    arguments.logs.iter().try_for_each(may_open)?;
+    let mut none_failed = true;
     for log in &arguments.logs {
         println!("{}", log.display());
         println!(
@@ -53,25 +122,136 @@ fn main() -> ExitCode {
         );
         for contender in &CONTENDERS {
             let scored = score(contender, &contender.documented_defaults, log, arguments.withhold());
-            failed |= scored.is_err();
+            none_failed &= scored.is_ok();
             let result = scored.map_or_else(|error| format!("  failed: {error}"), |score| row(&score));
             println!("  {:<14}{result}", contender.name);
         }
     }
-    if failed { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+    Ok(none_failed)
 }
 
-/// The numbers of `score`, under the headings that [`main`] prints.
+/// Prints how to make each log in `logs` from the recordings in `raw`.
+fn print_import_commands(raw: &Path, logs: &Path) -> Result<(), String> {
+    for recording in Split::new()?.recordings {
+        if recording.purpose == Use::LeaveOut {
+            let reason = recording.reason.as_deref().unwrap_or("no reason given");
+            println!("# {} is left out: {reason}", recording.name);
+        } else {
+            println!("{}", recording.import_command(raw, logs));
+        }
+    }
+    Ok(())
+}
+
+/// Tunes the contenders on the recordings for that in `folder`, compares them, and writes or prints the tables.
+fn write_results(arguments: &Arguments, folder: &Path) -> Result<(), String> {
+    let began = Instant::now();
+    let progress = |what: &str| eprintln!("{:>5.0} s  {what}", began.elapsed().as_secs_f64());
+    let threads = arguments.threads();
+    // A page that can't be written is better found now than after everything has run.
+    let path = arguments.page();
+    let old_page = path.as_deref().map(read_page).transpose()?;
+    page::insert(old_page.as_ref().and_then(Option::as_deref), "")?;
+
+    let split = Split::new()?;
+    let logs = Logs::new(split.clone(), folder.to_owned(), arguments.score);
+    // The same goes for a log that is missing.
+    let to_score = if arguments.score {
+        logs.of(Use::Score)?
+    } else {
+        Vec::new()
+    };
+    progress("counting the fixes of the recordings to tune on");
+    let to_tune_on = tuning_drives(&logs)?;
+    let mut searches = Vec::new();
+    let sets = factors(SEED);
+    for contender in &CONTENDERS {
+        progress(&format!("tuning {}", contender.name));
+        let search = tune(contender, &to_tune_on, &sets, threads)?;
+        println!("{}", search.report());
+        searches.push(search);
+    }
+
+    let settings = [
+        Settings::documented(&CONTENDERS),
+        Settings {
+            noise: Noise::Tuned,
+            tunings: searches.iter().map(|search| search.chosen().tuning).collect(),
+        },
+    ];
+    let (compared_on, to_compare_on) = if arguments.score {
+        progress("counting the fixes of the recordings to score");
+        let drives = to_score
+            .into_iter()
+            .map(|(recording, log)| Drive::new(&recording.name, log));
+        (Use::Score, drives.collect::<Result<_, String>>()?)
+    } else {
+        (Use::Tune, to_tune_on.clone())
+    };
+    progress(&format!("comparing on {} recordings", to_compare_on.len()));
+    let fields = compare(&CONTENDERS, &settings, &to_compare_on, threads)?;
+    progress(&format!("comparing on {DRIVES} simulated drives"));
+    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+    let simulated = simulate(&CONTENDERS, &settings, (DRIVES, SECONDS), &target, threads)?;
+
+    let counted = to_tune_on.iter().chain(&to_compare_on);
+    let withheld: Vec<(String, [usize; 2])> = counted.map(|drive| (drive.name.clone(), drive.withheld)).collect();
+    let results = Results {
+        contenders: &CONTENDERS,
+        split: &split,
+        withheld: &withheld,
+        compared_on,
+        searches: &searches,
+        fields: &fields,
+        simulated: &simulated,
+    };
+    let tables = results.tables();
+    if let (Some(path), Some(old_page)) = (path, old_page) {
+        let page = page::insert(old_page.as_deref(), &tables)?;
+        if let Err(error) = fs::write(&path, page) {
+            // The run was long, so nothing of it should be lost.
+            println!("{tables}");
+            return Err(format!("{}: {error}", path.display()));
+        }
+        progress(&format!("wrote {}", path.display()));
+    } else {
+        println!("{tables}");
+        progress("done");
+    }
+    Ok(())
+}
+
+/// What the page at `path` says now, or `None` if there is none in that folder.
+fn read_page(path: &Path) -> Result<Option<String>, String> {
+    // The parent of a bare name is empty, and stands for the present folder.
+    if let Some(folder) = path.parent().filter(|folder| !folder.as_os_str().is_empty())
+        && !folder.is_dir()
+    {
+        return Err(format!("{}: there is no such folder", folder.display()));
+    }
+    match fs::read_to_string(path) {
+        Ok(page) => Ok(Some(page)),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
+/// The numbers of `score`, under the headings that [`print_scores`] prints.
 fn row(score: &Score) -> String {
     let errors = &score.errors;
     if errors.count == 0 {
         let settling = SETTLING.as_seconds();
         return format!("  nothing was scored: no fix was withheld after the first {settling} s of a run");
     }
-    let not_valid = 100.0 * score.not_valid as f64 / score.solutions as f64;
     format!(
         "{:>8}{:>10.2}{:>10.2}{:>10.2}{:>10.2}{:>9.3}{:>10.1} %",
-        errors.count, errors.median, errors.rms, errors.p95, errors.max, score.nis_per_degree, not_valid
+        errors.count,
+        errors.median,
+        errors.rms,
+        errors.p95,
+        errors.max,
+        score.nis_per_degree,
+        100.0 * score.share_not_valid()
     )
 }
 
@@ -80,6 +260,20 @@ mod tests {
     use strapdown_cli::score::ErrorSummary;
 
     use super::*;
+
+    #[test]
+    fn the_page_is_beside_the_manifest_unless_another_is_named() {
+        let page = |options: &[&str]| {
+            let program = ["program", "--recordings", "logs"];
+            let arguments = Arguments::parse_from(program.iter().chain(options));
+            arguments.page()
+        };
+        let beside_the_manifest = Path::new(env!("CARGO_MANIFEST_DIR")).join("RESULTS.md");
+        assert!(beside_the_manifest.is_absolute());
+        assert_eq!(page(&["--score"]), Some(beside_the_manifest));
+        assert_eq!(page(&[]), None);
+        assert_eq!(page(&["--score", "--page", "mine.md"]), Some(PathBuf::from("mine.md")));
+    }
 
     fn score_of(errors: Vec<f64>, solutions: usize) -> Score {
         Score {

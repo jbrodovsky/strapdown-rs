@@ -29,3 +29,8 @@ pub mod trajectory;
 
 pub use sensors::{GnssErrors, ImuErrors, SimulatedSensors};
 pub use trajectory::{LocalMotion, PrescribedMotion, Stationary, Trajectory, Weave};
+
+/// The README, so that its examples are compiled with the documentation tests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;

@@ -38,8 +38,9 @@
 //! - Its position lags behind when the vehicle goes north or south. The crate's copy of PX4 calculates the
 //!   radius of the Earth along a meridian with a wrong power (`LatLonAlt::computeRadiiOfCurvature`), 0.25 %
 //!   too large at a latitude of 38 degrees, 0.34 % at 45 and 0.5 % at 60. At 25 m/s due north it trails by
-//!   0.5 to 0.8 m, which adds up to 0.2 m to the median error with a fix every 5 s. PX4 corrected this on
-//!   2026-10-14 (pull request 29171 of PX4-Autopilot). The crate, at 0.2.0, does not have that yet.
+//!   0.5 to 0.8 m, which adds up to 0.2 m to the median error with a fix every 5 s. Without fixes it goes on
+//!   growing: see [`RIVALS`](crate::comparison::RIVALS) for what that does to the comparison. PX4 corrected
+//!   this on 2026-10-14 (pull request 29171 of PX4-Autopilot). The crate, at 0.2.0, does not have that yet.
 //!
 //! What it does by itself stays on: its gates, its resets, its yaw estimator and its use of gravity
 //! while it has no position.
@@ -84,7 +85,7 @@ pub(super) const CONTENDER_TOLD_HEADING: Contender = Contender {
 };
 
 /// The time between EKF2's predictions, `EKF2_PREDICT_US`.
-const STEP: Micros = Micros(10_000);
+pub(crate) const STEP: Micros = Micros(10_000);
 
 /// The longest IMU sample that EKF2 takes as it is. It would cut the interval of a longer one to this, as
 /// if the rest of the time had not passed.
@@ -126,6 +127,16 @@ struct Waiting {
 /// setting is the density divided by the root of the time step.
 fn per_step(density: f64) -> f32 {
     (density / STEP.as_seconds().sqrt()) as f32
+}
+
+/// PX4's four noise parameters for `tuning`, each with its name and its unit.
+pub(crate) fn px4_settings(tuning: &Tuning) -> [(&'static str, &'static str, f32); 4] {
+    [
+        ("EKF2_ACC_NOISE", "m/s²", per_step(tuning.accel_noise)),
+        ("EKF2_GYR_NOISE", "rad/s", per_step(tuning.gyro_noise)),
+        ("EKF2_ACC_B_NOISE", "m/s³", per_step(tuning.accel_bias_walk)),
+        ("EKF2_GYR_B_NOISE", "rad/s²", per_step(tuning.gyro_bias_walk)),
+    ]
 }
 
 /// Sets the parameters for which the crate's initial value is not PX4's default, of those that matter here.
@@ -196,10 +207,12 @@ impl Ekf2 {
         })?;
         apply_firmware_defaults(&mut filter);
         let mut params = filter.params_mut();
-        params.set_accel_noise(per_step(tuning.accel_noise));
-        params.set_gyro_noise(per_step(tuning.gyro_noise));
-        params.set_accel_bias_noise(per_step(tuning.accel_bias_walk));
-        params.set_gyro_bias_noise(per_step(tuning.gyro_bias_walk));
+        let [accel_noise, gyro_noise, accel_bias_noise, gyro_bias_noise] =
+            px4_settings(tuning).map(|(_, _, setting)| setting);
+        params.set_accel_noise(accel_noise);
+        params.set_gyro_noise(gyro_noise);
+        params.set_accel_bias_noise(accel_bias_noise);
+        params.set_gyro_bias_noise(gyro_bias_noise);
         params.set_gps_delay_ms(0.0);
         params.set_required_eph_m(50.0);
         params.set_required_sacc_m_s(5.0);
@@ -482,12 +495,14 @@ mod tests {
 
     #[test]
     fn the_documented_defaults_are_those_of_px4() {
-        let defaults = CONTENDER.documented_defaults;
-        // EKF2_ACC_NOISE, EKF2_GYR_NOISE, EKF2_ACC_B_NOISE and EKF2_GYR_B_NOISE
-        assert_eq!(per_step(defaults.accel_noise), 0.35);
-        assert_eq!(per_step(defaults.gyro_noise), 0.015);
-        assert_eq!(per_step(defaults.accel_bias_walk), 0.003);
-        assert_eq!(per_step(defaults.gyro_bias_walk), 0.001);
+        let settings = px4_settings(&CONTENDER.documented_defaults).map(|(name, _, setting)| (name, setting));
+        let documented = [
+            ("EKF2_ACC_NOISE", 0.35),
+            ("EKF2_GYR_NOISE", 0.015),
+            ("EKF2_ACC_B_NOISE", 0.003),
+            ("EKF2_GYR_B_NOISE", 0.001),
+        ];
+        assert_eq!(settings, documented);
     }
 
     #[test]

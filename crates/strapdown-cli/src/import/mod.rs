@@ -15,7 +15,8 @@
 //!   run's start, after its last IMU stamp or inside a hole that ends it.
 //! - **Velocity:** a negative speed or bearing means that the receiver had none.
 //! - **Accuracy:** taken as one standard deviation. A missing one counts as 15 m horizontally, 1000 m
-//!   vertically and 100 m/s. Nothing is taken to be better than 1 mm and 0.1 m/s.
+//!   vertically and 100 m/s. So does one of exactly 0, which is what Android gives where it has none.
+//!   Nothing is taken to be better than 1 mm and 0.1 m/s.
 //! - **Invalid values:** a negative accuracy says that the value itself is invalid. With a negative
 //!   horizontal accuracy the fix has no position, and with a negative accuracy of the speed it has no
 //!   velocity. A negative vertical accuracy counts as 1000 m.
@@ -23,12 +24,17 @@
 //!   is negated.
 //! - **Order:** events come in the order in which they became available, the IMU's first when two
 //!   come at once. A gap is available when the data resume.
+//! - **Rows out of order:** of the gyroscope and the accelerometer, or of a table, a row that is not
+//!   later than the one before it is skipped and counted. If that would cost more than 1 % of a file's
+//!   rows, the import is refused: one stamp that is too far ahead can cost most of a recording. So no
+//!   row may be out of order in a file of fewer than 100.
 //! - **Fix offset:** some receivers stamp their fixes late. An offset of at most 10 s either way, 0
 //!   by default, is added to the stamp of each fix before any of these rules. The log notes one that
 //!   isn't 0.
 
 mod csv_file;
 mod error;
+mod order;
 mod output;
 mod sensor_logger;
 mod table;
@@ -248,8 +254,13 @@ fn reported(number: f64) -> Option<f64> {
     Some(number).filter(|number| number.is_finite() && *number >= 0.0)
 }
 
+/// The variance that an `accuracy` stands for. One of exactly 0 is missing: Android gives that where
+/// it has none.
 fn variance(accuracy: f64, limits: &AccuracyLimits) -> f64 {
-    let sigma = reported(accuracy).unwrap_or(limits.missing).max(limits.floor);
+    let sigma = reported(accuracy)
+        .filter(|sigma| *sigma > 0.0)
+        .unwrap_or(limits.missing)
+        .max(limits.floor);
     sigma * sigma
 }
 

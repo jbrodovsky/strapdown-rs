@@ -198,8 +198,9 @@ pub struct WithheldScore {
     /// The horizontal errors at the withheld fixes. Those outside the track of their run are not
     /// counted.
     pub errors: ErrorSummary,
-    /// The normalised innovation squared per degree of freedom of the positions that the estimator did
-    /// get, also of those that it rejected, or NaN if it got none.
+    /// The normalised innovation squared (NIS) **per degree of freedom** of the positions that the
+    /// estimator did get, also of those that it rejected, or NaN if it got none. The NIS of a
+    /// [`MeasurementReport`](strapdown::MeasurementReport) is not divided in this way.
     pub position_nis: f64,
 }
 

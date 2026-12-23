@@ -35,6 +35,9 @@
 //! chunk, and only the CRC of all the data shows it, at the end of the data. **So the error can come
 //! after items from both sides of a hole have been given out. Trust what a log gave only once it has
 //! been read to its end without an error.**
+//!
+//! The same goes for a file that goes on after the end of its log, such as two logs joined into one.
+//! That is an error too, after the items of the first.
 
 use std::collections::BTreeMap;
 use std::fs::File;
@@ -103,6 +106,7 @@ pub enum LogItem {
 
 /// Why a log could not be written or read. Every message starts with the path of the file.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum LogError {
     /// The file could not be created, opened, read or written.
     #[error("{}: {cause}", path.display())]
@@ -187,9 +191,21 @@ pub enum LogError {
         /// The log.
         path: PathBuf,
     },
+    /// The file goes on after the end of the log, for example with a second one.
+    #[error("{}: there are more bytes after the end of the log, such as a second log: replay each by itself", path.display())]
+    BytesAfterEnd {
+        /// The log.
+        path: PathBuf,
+    },
     /// A kind of sensor sample that this version cannot write.
     #[error("{}: this version cannot log this kind of sensor sample", path.display())]
     UnknownSample {
+        /// The log.
+        path: PathBuf,
+    },
+    /// A report of a kind of measurement that this version cannot write.
+    #[error("{}: this version cannot log a report of this kind of measurement", path.display())]
+    UnknownMeasurement {
         /// The log.
         path: PathBuf,
     },
@@ -363,7 +379,9 @@ impl LogWriter {
                 self.encoded(channel, solution.time, solution.time, &record)
             }
             LogItem::Report { name, report } => {
-                let record = ReportRecord::from(report);
+                let record = ReportRecord::new(report).ok_or_else(|| LogError::UnknownMeasurement {
+                    path: self.path.clone(),
+                })?;
                 let channel = format!("{REPORT}{name}");
                 self.encoded(channel, report.measured_at, report.measured_at, &record)
             }
@@ -499,6 +517,8 @@ impl LogReader {
             .with_prevalidate_chunk_crcs(true)
             // Without this, `mcap` passes over a chunk whose opcode is damaged, without an error.
             .with_validate_data_section_crc(true)
+            // Of two logs joined into one file, it would read only the first.
+            .with_check_finishes_after_end_magic(true)
             .with_record_length_limit(LONGEST_RECORD);
         let mut reader = Self {
             path: path.to_owned(),
@@ -580,6 +600,9 @@ impl LogReader {
                 // The summary only looks damaged: without the end of the data, `mcap` takes its CRC
                 // over the data too.
                 McapError::BadSummaryCrc { .. } if !self.data_ended => LogError::DataEnd {
+                    path: self.path.clone(),
+                },
+                McapError::BytesAfterEndMagic => LogError::BytesAfterEnd {
                     path: self.path.clone(),
                 },
                 cause => damaged(&self.path, cause),

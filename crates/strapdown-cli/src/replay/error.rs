@@ -9,6 +9,7 @@ use crate::log::LogError;
 
 /// Why a replay failed. Every message names the file or the estimator that it is about.
 #[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
 pub enum ReplayError {
     /// A file or folder could not be read, made, written or renamed.
     #[error("{}: {cause}", path.display())]
@@ -27,14 +28,14 @@ pub enum ReplayError {
         /// Where it is wrong, and how.
         cause: toml::de::Error,
     },
-    /// The config names no estimator.
-    #[error("{}: there is no estimator to replay it with: the config needs at least one `[[estimator]]`", log.display())]
+    /// The config names no estimator, or none was given.
+    #[error("{}: there is no estimator to replay it with: a config needs at least one `[[estimator]]`", log.display())]
     NoEstimator {
         /// The log that was to be replayed.
         log: PathBuf,
     },
     /// The name of an estimator is empty or blank.
-    #[error("estimator {number} of the config has an empty name")]
+    #[error("estimator {number} has an empty name")]
     EmptyName {
         /// Its place among the estimators, counted from 1.
         number: usize,

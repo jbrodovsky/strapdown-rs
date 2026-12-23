@@ -1,8 +1,8 @@
-//! Replays: a log run through any number of configured estimators.
+//! Replays: a log run through any number of estimators.
 //!
-//! [`run`] gives every sensor event of a log to every estimator of a
-//! [`ReplayConfig`]. Each run of the log starts new estimators from its start
-//! state. In the output folder it writes:
+//! [`run`] gives every sensor event of a log to every estimator of a [`ReplayConfig`].
+//! [`replay_estimators`] does the same with estimators that no config names, such as your own. Each run
+//! of the log starts new estimators from its start state. In the output folder they write:
 //!
 //! - `replay.mcap`, a [log](crate::log) of the start states and events that the estimators were
 //!   given, with their solutions and reports. **It contains the positions of the recording.** It can
@@ -17,6 +17,8 @@
 //! temporary files behind.
 
 mod error;
+mod named;
+mod warning;
 
 use std::fmt::Write as _;
 use std::fs::{self, File};
@@ -30,12 +32,15 @@ use strapdown::{
     Outcome, SensorEvent, SensorSample, SensorSource, StartState,
 };
 
-use crate::config::{EstimatorConfig, EstimatorKind, ReplayConfig, Source};
+use crate::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
 use crate::files::{Unfinished, io_error};
 use crate::log::{LogItem, LogReader, LogWriter, Segment};
 use crate::plot::GroundTrack;
 
 pub use error::ReplayError;
+pub use named::NamedEstimator;
+
+use named::check_names;
 
 /// An INS whose filter was chosen when the program ran, by an [`EstimatorConfig`].
 ///
@@ -44,7 +49,7 @@ pub use error::ReplayError;
 /// # Examples
 ///
 /// ```
-/// use strapdown::{Estimator, Geodetic, Micros, Rot, StartSigmas, StartState, Vec3};
+/// use strapdown::{Body, Estimator, Geodetic, Micros, Ned, Rot, StartSigmas, StartState, Vec3};
 /// use strapdown_cli::config::{EstimatorConfig, EstimatorKind};
 /// use strapdown_cli::replay::AnyIns;
 ///
@@ -54,7 +59,7 @@ pub use error::ReplayError;
 ///     position: place.to_ecef(),
 ///     velocity: Vec3::zeros(),
 ///     // Level, and heading north.
-///     attitude: Rot::from_raw(*place.ned_to_ecef().raw()),
+///     attitude: place.ned_to_ecef() * Rot::<Body, Ned>::identity(),
 ///     sigmas: StartSigmas {
 ///         position: 2.0,
 ///         velocity: 0.2,
@@ -90,8 +95,7 @@ impl AnyIns {
     /// Returns [`NavError::Invalid`] or [`NavError::NonFinite`] if a setting cannot be used, and
     /// [`NavError::Filter`] if the filter refuses the start state or its uncertainty.
     pub fn new(config: &EstimatorConfig, start: &StartState) -> Result<Self, NavError> {
-        config.check()?;
-        let ins_config = config.ins_config();
+        let ins_config = config.ins_config()?;
         let mean: NavState15<f64> = start.mean();
         let covariance = Dense::new(start.covariance([]))?;
         let ins = match config.kind {
@@ -149,6 +153,8 @@ fn with_scaled_fix(event: &SensorEvent, scale: f64) -> SensorEvent {
 /// How one estimator did over a whole log.
 ///
 /// A fix is one measurement of the position and, if it has a velocity, one of that.
+///
+/// Both NIS here are **per degree of freedom**, unlike the one of a [`MeasurementReport`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct Summary {
     /// What the config calls the estimator.
@@ -171,7 +177,7 @@ pub struct Summary {
     ///
     /// Rejected measurements count too. Without them, a gate would make any filter look consistent.
     pub position_nis: f64,
-    /// The same for the velocities.
+    /// The NIS of the velocities, also per degree of freedom, and in the same way.
     pub velocity_nis: f64,
 }
 
@@ -279,6 +285,8 @@ impl Tally {
         match report.kind {
             MeasurementKind::GnssPosition => self.position.add(report),
             MeasurementKind::GnssVelocity => self.velocity.add(report),
+            // Counted above. The summary has no NIS of another kind.
+            _ => {}
         }
     }
 
@@ -378,18 +386,12 @@ pub(crate) fn root_cause(error: ReplayError, log: &mut LogReader) -> ReplayError
 /// Runs the log that `config` names through its estimators, and writes the results to its output
 /// folder. See the [module](self) for what these are.
 ///
-/// Events are read one at a time, and the plot keeps a bounded number of points. So the memory needed
-/// hardly grows with the length of the log: only the index of the log that is written does. It is held
-/// until the end, takes under 1% of the log's size, and lets other MCAP tools seek in it.
+/// It is [`replay_estimators`] with an [`AnyIns`] for each estimator of the config.
 ///
 /// # Errors
 ///
-/// Returns a [`ReplayError`], and leaves no output, if:
-///
-/// - `config` names no estimator, two with the same name, or a setting that cannot be used;
-/// - the log cannot be read, is damaged or has no start state;
-/// - the output would be written over the log, or cannot be written;
-/// - an estimator fails.
+/// Returns a [`ReplayError`], and leaves no output, if a setting of an estimator cannot be used, or if
+/// [`replay_estimators`] fails.
 ///
 /// # Examples
 ///
@@ -404,21 +406,84 @@ pub(crate) fn root_cause(error: ReplayError, log: &mut LogReader) -> ReplayError
 /// # Ok::<(), ReplayError>(())
 /// ```
 pub fn run(config: &ReplayConfig) -> Result<Vec<Summary>, ReplayError> {
-    config.check_estimators()?;
-    let solution_interval = config.output.solution_interval()?;
+    for estimator in &config.estimator {
+        estimator.check_named()?;
+    }
+    let any_ins = config.estimator.iter().map(|estimator| {
+        NamedEstimator::new(estimator.name(), move |start| {
+            Ok(Box::new(AnyIns::new(estimator, start)?))
+        })
+    });
     let Source::Recording { path } = &config.source;
-    let mut log = LogReader::open(path)?;
-    let files = OutputFiles::create(&config.output.folder, path)?;
+    replay_estimators(path, any_ins.collect(), &config.output)
+}
+
+/// Does what [`run`] does for any estimators: runs `log` through each of `estimators`, and writes the
+/// results to `output`. The summaries are in the order of `estimators`.
+///
+/// [`score_estimator`](crate::score::score_estimator) scores such an estimator.
+///
+/// Events are read one at a time, and the plot keeps a bounded number of points. So the memory needed
+/// hardly grows with the length of the log: only the index of the log that is written does. It is held
+/// until the end, takes under 1% of the log's size, and lets other MCAP tools seek in it.
+///
+/// # Errors
+///
+/// Returns a [`ReplayError`], and leaves no output, if:
+///
+/// - there is no estimator, one has an empty name or two have the same;
+/// - the interval between solutions cannot be used;
+/// - the log cannot be read, is damaged or has no start state;
+/// - the output would be written over the log, or cannot be written;
+/// - an estimator cannot be made or fails.
+///
+/// # Examples
+///
+/// The README of this crate replays an estimator that it writes itself. This is an EKF without the
+/// covariance reset, which a config cannot ask for:
+///
+/// ```no_run
+/// use std::path::{Path, PathBuf};
+///
+/// use strapdown::estimate::covariance::Dense;
+/// use strapdown::estimate::gaussian::Ekf;
+/// use strapdown::{Ins, NavState15, StartState};
+/// use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output};
+/// use strapdown_cli::replay::{NamedEstimator, ReplayError, replay_estimators, summary_table};
+///
+/// let settings = EstimatorConfig::new(EstimatorKind::Ekf);
+/// let without_reset = NamedEstimator::new("ekf, no reset", |start: &StartState| {
+///     let mean: NavState15<f64> = start.mean();
+///     let filter = Ekf::new(mean, Dense::new(start.covariance([]))?)?;
+///     Ok(Box::new(Ins::new(filter, start.time, settings.ins_config()?)?))
+/// });
+/// let output = Output::new(PathBuf::from("drive"));
+/// let summaries = replay_estimators(Path::new("drive.mcap"), vec![without_reset], &output)?;
+/// print!("{}", summary_table(&summaries));
+/// # Ok::<(), ReplayError>(())
+/// ```
+pub fn replay_estimators(
+    log: &Path,
+    mut estimators: Vec<NamedEstimator<'_>>,
+    output: &Output,
+) -> Result<Vec<Summary>, ReplayError> {
+    if estimators.is_empty() {
+        return Err(ReplayError::NoEstimator { log: log.to_owned() });
+    }
+    check_names(&estimators)?;
+    let solution_interval = output.solution_interval()?;
+    let mut reader = LogReader::open(log)?;
+    let files = OutputFiles::create(&output.folder, log)?;
     let mut recorder = Recorder {
         log: LogWriter::start(files.log.path(), files.log_file)?,
-        plot: GroundTrack::new(config.estimator.iter().map(EstimatorConfig::name)),
+        plot: GroundTrack::new(estimators.iter().map(|estimator| estimator.name.as_str())),
         solution_interval,
     };
-    let mut tallies = vec![Tally::default(); config.estimator.len()];
-    replay_runs(&config.estimator, &mut log, &mut tallies, &mut recorder)
-        .map_err(|error| root_cause(error, &mut log))?;
+    let mut tallies = vec![Tally::default(); estimators.len()];
+    replay_runs(&mut estimators, &mut reader, &mut tallies, &mut recorder)
+        .map_err(|error| root_cause(error, &mut reader))?;
     if tallies.iter().all(Tally::is_empty) {
-        return Err(ReplayError::NoRun { path: path.clone() });
+        return Err(ReplayError::NoRun { path: log.to_owned() });
     }
 
     let Recorder { log, plot, .. } = recorder;
@@ -431,8 +496,8 @@ pub fn run(config: &ReplayConfig) -> Result<Vec<Summary>, ReplayError> {
     // Neither has the name of a folder, so the second is as good as sure to follow the first.
     files.log.put_in_place()?;
     files.plot.put_in_place()?;
-    let names = config.estimator.iter().map(EstimatorConfig::name);
-    Ok(names.zip(&tallies).map(|(name, tally)| tally.summary(name)).collect())
+    let summary = |(estimator, tally): (&NamedEstimator<'_>, &Tally)| tally.summary(&estimator.name);
+    Ok(estimators.iter().zip(&tallies).map(summary).collect())
 }
 
 /// The files of a replay, while they have temporary names.
@@ -485,7 +550,7 @@ struct Recorder {
 
 /// An estimator during a run, with what the log has of it.
 struct Recorded<'a> {
-    /// Its place among the estimators of the config.
+    /// Its place among the estimators of the replay.
     index: usize,
     running: Running<'a>,
     /// The last solution in the log.
@@ -494,19 +559,18 @@ struct Recorded<'a> {
 
 /// Replays every run of `log` through new estimators.
 fn replay_runs(
-    estimators: &[EstimatorConfig],
+    estimators: &mut [NamedEstimator<'_>],
     log: &mut LogReader,
     tallies: &mut [Tally],
     recorder: &mut Recorder,
 ) -> Result<(), ReplayError> {
     while let Some((start, mut events)) = log.next_segment()? {
         let mut recorded = Vec::new();
-        for (index, (config, tally)) in estimators.iter().zip(&mut *tallies).enumerate() {
+        for (index, (estimator, tally)) in estimators.iter_mut().zip(&mut *tallies).enumerate() {
+            let NamedEstimator { name, new_estimator } = estimator;
             recorded.push(Recorded {
                 index,
-                running: Running::start(config.name(), &start, tally, |start| {
-                    Ok(Box::new(AnyIns::new(config, start)?))
-                })?,
+                running: Running::start(name, &start, tally, new_estimator)?,
                 written: None,
             });
         }

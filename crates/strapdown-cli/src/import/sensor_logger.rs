@@ -10,6 +10,7 @@ use super::csv_file::{
     EastNorthUp, FIX_COLUMNS, Row, TIME, csv_error, east_north_up_to_ned, in_order, open_csv, place_of, quaternion,
     rows,
 };
+use super::order::TimeOrder;
 use super::{
     FixReport, ImportError, ImportSummary, ImuPiece, Recording, Timed, force_is_reversed, micros, nearest,
     offset_in_microseconds, write_runs,
@@ -65,7 +66,7 @@ pub struct SensorLoggerOptions {
 /// before it that the accelerometer covers to the first one after it.
 ///
 /// Rows of the gyroscope and the accelerometer that are not later than the row before them are
-/// skipped and counted. See the [module](super) for the rules on fixes, runs and gaps.
+/// skipped and counted, and a file that would lose more than 1 % of its rows in this way is refused. See the [module](super) for the rules on fixes, runs and gaps.
 ///
 /// Nothing is written to `out` if a file cannot be read.
 ///
@@ -73,7 +74,8 @@ pub struct SensorLoggerOptions {
 ///
 /// Returns an [`ImportError`] that names the folder if the fix offset is not within 10 s. Otherwise
 /// it returns one that names the file if one is missing, has no rows or lacks a column, if a number
-/// of the gyroscope, accelerometer or orientation cannot be read, if it is not known which axes the
+/// of the gyroscope, accelerometer or orientation cannot be read, if more than 1 % of the rows of the
+/// gyroscope or the accelerometer are not later than the row before them, if it is not known which axes the
 /// orientation refers to, if the force at the start is not about that of gravity, if no fix can start
 /// a run, or if the log cannot be written.
 pub fn sensor_logger(
@@ -82,9 +84,10 @@ pub fn sensor_logger(
     out: &mut LogWriter,
 ) -> Result<ImportSummary, ImportError> {
     let fix_offset = offset_in_microseconds(folder, options.fix_offset)?;
-    let gyroscope = imu_rows(&folder.join("Gyroscope.csv"), AXES)?;
+    let gyroscope_path = folder.join("Gyroscope.csv");
+    let gyroscope = imu_rows(&gyroscope_path, AXES)?;
     let origin = gyroscope.first().map_or(0, |row| row.stamp);
-    let gyroscope = Stream::new(gyroscope, origin);
+    let gyroscope = Stream::new(&gyroscope_path, gyroscope, origin)?;
     let accelerometer = Accelerometer::read(folder, origin)?;
     let platform = Platform::read(&folder.join("Metadata.csv"))?;
     let attitudes = read_attitudes(&folder.join("Orientation.csv"), platform, origin)?;
@@ -174,15 +177,17 @@ struct Stream {
 
 impl Stream {
     fn read(path: &Path, origin: i64) -> Result<Self, ImportError> {
-        Ok(Self::new(imu_rows(path, AXES)?, origin))
+        Self::new(path, imu_rows(path, AXES)?, origin)
     }
 
-    fn new(rows: Vec<ImuRow<3>>, origin: i64) -> Self {
-        let count = rows.len();
-        let mut samples: Vec<Timed<Vec3<Body>>> = Vec::with_capacity(count);
+    /// The samples in `rows`, which are those of the file at `path`. It is an error if too many of them
+    /// are out of order.
+    fn new(path: &Path, rows: Vec<ImuRow<3>>, origin: i64) -> Result<Self, ImportError> {
+        let mut order = TimeOrder::new(path);
+        let mut samples = Vec::with_capacity(rows.len());
         for row in rows {
             let time = since(row.stamp, origin);
-            if samples.last().is_none_or(|last| last.time < time) {
+            if order.keeps(row.line, time) {
                 let [x, y, z] = row.numbers;
                 samples.push(Timed {
                     time,
@@ -190,10 +195,10 @@ impl Stream {
                 });
             }
         }
-        Self {
-            skipped: count.saturating_sub(samples.len()),
+        Ok(Self {
             samples,
-        }
+            skipped: order.finish()?,
+        })
     }
 
     /// The value at `time`, on a straight line between the samples around it. `None` before the

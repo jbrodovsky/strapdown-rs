@@ -1357,10 +1357,15 @@ dependencies = [
  "ekf2",
  "fusion-nav",
  "nalgebra 0.34.2",
+ "rand_chacha 0.10.1",
+ "rand_core 0.10.1",
+ "rand_distr 0.6.0",
+ "serde",
  "strapdown",
  "strapdown-cli",
  "strapdown-core",
  "strapdown-physics",
+ "toml 1.2.3+spec-1.1.0",
 ]
 
 [[package]]

@@ -25,6 +25,9 @@ Android phones and of iPhones.
   removes its own unfinished file and no other. One that is killed leaves it behind.
 - A hole of up to 1 s in the IMU data becomes a gap. After a longer one, a new segment starts at the
   first fix with a position, a speed and bearing, and an orientation.
+- A row of the gyroscope or the accelerometer that is not later than the one before it is skipped. If
+  that would cost more than 1 % of a file's rows, the import is refused and names the line: one stamp
+  that is an hour ahead would otherwise cost an hour of the recording. The same goes for a table.
 - If the accelerometer reads gravity upside down, every force is negated, and the summary says so.
 - `--fix-offset <seconds>` corrects fixes that the receiver stamped late or early. See below.
 
@@ -139,19 +142,124 @@ which `replay.mcap` is the log being replayed is refused.
 
 In the table on the terminal, a fix counts as one measurement of the position and, if it has a
 velocity, one of that. `forced` counts those that looked wrong and were fused all the same, which
-`accepted` leaves out; `replay.mcap` marks each one. `unused` includes fixes that were still waiting for IMU data when their run
-ended. The NIS per degree of freedom averages 1 if the uncertainty that the filter states is right.
+`accepted` leaves out; `replay.mcap` marks each one. `unused` includes fixes that were still waiting
+for IMU data when their run ended. The NIS per degree of freedom averages 1 if the uncertainty that the filter states is right.
 It covers rejected measurements too, because a gate would otherwise make any filter look consistent.
 Each segment of the log starts new estimators from its own start state.
 
+**Don't trust the stated uncertainty of the heading after the vehicle has stood still.** It is too small
+then, and far too small if the log starts at rest with a heading that isn't known, as from a phone in a
+vehicle: at rest nothing shows the heading, but the filter becomes sure of it all the same. So let a
+recording start when the vehicle moves, or give the start state a heading that is known. The
+documentation of `strapdown::Ins` says more.
+
+A warning follows the table for each estimator of which more than a quarter of the measurements were
+rejected, or whose NIS per degree of freedom is above 10 for the positions or the velocities. Then check
+the recording: its units (rad/s, m/s², degrees and m/s), its axes and the time of its fixes.
+
 The same replay can be made in code, with `strapdown_cli::config` and `strapdown_cli::replay`, and
 gives the same bits. `strapdown_cli::score` keeps back some of the fixes and measures how far an
-estimator is from them. It takes the estimators that a config can name, and any other that implements
-`Estimator`. The fixes are the same receiver's as those that are used, so this shows agreement with
-GNSS, not the distance from the truth.
+estimator is from them. The fixes are the same receiver's as those that are used, so this shows
+agreement with GNSS, not the distance from the truth.
 
 A replay writes more than it reads: a six-hour log of 670 MB gave 1.2 GB with two estimators, in 21 s
 on a desktop computer and with 14 MB of memory.
+
+### Estimators of one's own
+
+A replay and a score take anything that implements `strapdown::Estimator`, made in your own program that
+depends on `strapdown` and `strapdown-cli`. Give it a name and a function that makes one at the start of
+each segment. This one takes the vehicle to move on as it did at the start, and jumps to each fix. It is
+replayed beside the default EKF:
+
+```rust,no_run
+use std::path::{Path, PathBuf};
+
+use strapdown::nalgebra::Matrix3;
+use strapdown::{
+    Estimator, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, Outcome, SensorEvent,
+    SensorSample, StartState, Vec3,
+};
+use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output};
+use strapdown_cli::replay::{AnyIns, NamedEstimator, ReplayError, replay_estimators, summary_table};
+use strapdown_cli::score::{Withhold, score_estimator};
+
+struct Jumper {
+    solution: NavSolution,
+}
+
+impl Jumper {
+    fn new(start: &StartState) -> Self {
+        let unknown = Matrix3::from_diagonal_element(1e6);
+        Self {
+            solution: NavSolution {
+                time: start.time,
+                position: start.position,
+                velocity: start.velocity,
+                attitude: start.attitude,
+                accel_bias: Vec3::zeros(),
+                gyro_bias: Vec3::zeros(),
+                position_covariance: unknown,
+                velocity_covariance: unknown,
+                attitude_covariance: unknown,
+            },
+        }
+    }
+}
+
+impl Estimator for Jumper {
+    fn handle(&mut self, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
+        match event.sample {
+            SensorSample::Imu(increment) => {
+                let moved = self.solution.velocity * increment.interval.as_seconds();
+                self.solution.position = self.solution.position + moved;
+                self.solution.time = event.measured_at;
+            }
+            SensorSample::Gnss(fix) => {
+                self.solution.position = fix.position;
+                report(MeasurementReport {
+                    measured_at: event.measured_at,
+                    kind: MeasurementKind::GnssPosition,
+                    nis: None,
+                    degrees_of_freedom: 3,
+                    outcome: Outcome::Accepted,
+                });
+            }
+            // A gap in the IMU data: the next sample starts at its end.
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn solution(&self) -> NavSolution {
+        self.solution
+    }
+}
+
+fn main() -> Result<(), ReplayError> {
+    let log = Path::new("drive.mcap");
+    let settings = EstimatorConfig::new(EstimatorKind::Ekf);
+    let estimators = vec![
+        NamedEstimator::new("ekf", |start| Ok(Box::new(AnyIns::new(&settings, start)?))),
+        NamedEstimator::new("jumper", |start| Ok(Box::new(Jumper::new(start)))),
+    ];
+    // Writes replay.mcap and track.svg to the folder, as the command does.
+    let summaries = replay_estimators(log, estimators, &Output::new(PathBuf::from("drive")))?;
+    print!("{}", summary_table(&summaries));
+
+    // How far it is from the fixes that it isn't given, with one in 5 s.
+    let withhold = Withhold::KeepEvery(Micros(5_000_000));
+    let score = score_estimator("jumper", log, withhold, Micros(0), Vec3::zeros(), |start| {
+        Ok(Box::new(Jumper::new(start)))
+    })?;
+    println!("{:.1} m RMS over {} fixes", score.errors.rms, score.errors.count);
+    Ok(())
+}
+```
+
+To keep the INS and change only its filter, make an `Ins` around your own instead. For the settings of a
+config, `EstimatorConfig::ins_config` gives those of the INS. The documentation of `replay_estimators` has
+an example.
 
 ## Logs
 
@@ -165,6 +273,8 @@ it back a piece at a time, so a long recording is never in memory whole.
   chunk and then an error. At most one chunk is lost: 65 KiB, under 3 s of 100 Hz IMU data.
 - A damaged log gives an error. It can come at the end of the file, after items around a lost chunk,
   so trust what a log gave only once all of it has been read.
+- So does a file that goes on after the end of its log, such as two logs joined with `cat`. Replay each by
+  itself.
 - A log takes about 300 bytes per message, so an hour of 100 Hz IMU data is about 100 MB. Logs are
   not compressed, because the compressors that MCAP names need a C compiler.
 

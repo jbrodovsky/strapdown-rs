@@ -389,14 +389,17 @@ enum OutcomeRecord {
     Unused,
 }
 
-impl From<&MeasurementReport> for ReportRecord {
-    fn from(report: &MeasurementReport) -> Self {
-        Self {
+impl ReportRecord {
+    /// `report` as a record, or `None` if this version does not know its kind of measurement.
+    pub(super) fn new(report: &MeasurementReport) -> Option<Self> {
+        let kind = match report.kind {
+            MeasurementKind::GnssPosition => KindRecord::GnssPosition,
+            MeasurementKind::GnssVelocity => KindRecord::GnssVelocity,
+            _ => return None,
+        };
+        Some(Self {
             measured_at_us: report.measured_at.0,
-            kind: match report.kind {
-                MeasurementKind::GnssPosition => KindRecord::GnssPosition,
-                MeasurementKind::GnssVelocity => KindRecord::GnssVelocity,
-            },
+            kind,
             nis: report.nis.map(Number),
             degrees_of_freedom: report.degrees_of_freedom,
             outcome: match report.outcome {
@@ -405,7 +408,7 @@ impl From<&MeasurementReport> for ReportRecord {
                 Outcome::Rejected => OutcomeRecord::Rejected,
                 Outcome::Unused => OutcomeRecord::Unused,
             },
-        }
+        })
     }
 }
 

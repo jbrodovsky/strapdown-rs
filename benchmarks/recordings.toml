@@ -1,0 +1,179 @@
+# Which recordings the filters are tuned on and which they are scored on. The choice was committed before the
+# filters were compared, but after a prototype of this version of strapdown had been scored on four of the
+# recordings. Three of those are to score, and are marked with prototype_was_scored below.
+#
+# This is what was seen of the recordings before the final run:
+# - A prototype of this version was scored before the recordings were split, on 2025-03-01_16-46-39, which
+#   is tuned on, and on three of those to score: 2023-08-04_21-47-58, 2025-07-04_17-24-46 and
+#   2025-11-16_16-08-14. It was an EKF of the same library with the same 15 states in the same Earth-fixed
+#   frame, with its attitude error in other axes and without a gate. It ran on each of the four with every
+#   fix, with one fix every 5 s, and with 60 s without fixes after each 120 s with them, each time with two
+#   noise settings: those of v1, and another set. With one fix every 5 s, the times of the fixes were also
+#   shifted by up to 1 s either way. With every fix, it was also tried without the velocity of the fixes,
+#   and with fixes that came 0.2 s late. The errors and the NIS were seen, those with withheld fixes
+#   included.
+# - The other set became strapdown's default after that, which is its documented noise here.
+# - No error of this version at a withheld fix was computed on the other 19 before the final run, nor on any
+#   of the 22 between the prototype and that run. No rival had been run on the 22.
+# - The gate of strapdown was chosen on the tuning recordings only.
+# - strapdown's EKF had been run on all 28 recordings that are not empty, with every fix given to it. Its
+#   NIS and its distance to each next fix were seen, and the NIS of its UKF, which is not compared here.
+# - Four values of the uncertainty of the starting heading were tried on the 28: 0.3, 0.6, 1 and 1.5 rad. By
+#   its NIS, 1 rad did no better than 0.3: over the first 5 minutes that of the velocity was no higher on
+#   only 13 of the 28. 1 rad is used because it is the size of the heading errors measured over the recordings,
+#   those to score included. strapdown, fusion-nav and EKF2+heading all get it.
+# - The velocity NIS of the six iPhone recordings, five of them to score, was compared for two readings of
+#   the phone's attitude. The one that is used gave the lower NIS on all six.
+# - How late the fixes come was measured on the recordings, by how far their course lags behind the turns of
+#   the gyroscope. The offsets of five of them, four to score, come from that.
+# - The version of strapdown before this one, v1, was run on 20 of the 22 for the author's papers
+#   (papers/anom_combined). Its errors at the recorded fixes were computed there, with every fix and with one
+#   fix a minute, to which errors had been added.
+#
+# The recordings are private so far. Only their names are here, which are the times at which they began.
+#
+# use = "tune": the noise settings of every filter are chosen on these. There are five: one from each
+#   phone that made more than one usable recording. 2025-03-01_16-46-39 is among them because it is the
+#   source of the table that is shipped with this repository and replayed by its tests
+#   (crates/strapdown-cli/tests/fixtures/test_data.csv). strapdown's default noise was chosen after a
+#   prototype had been scored on it and on the three that are marked, so a score on any of these four can
+#   favour strapdown.
+# use = "score": every other usable recording. The filters are compared on them once, when everything else
+#   is final.
+# use = "leave out": not usable, for the reason that is given.
+#
+# prototype_was_scored = true: on a recording to score, that the prototype had been scored on it. Every verdict
+#   is given twice: over all recordings to score, and without these.
+#
+# fix_offset_s: what the import adds to the time of every fix, in seconds (`strapdown import
+#   --fix-offset`), or 0 if it is not given. The receivers of 2023 and 2024 stamped their fixes late. The
+#   rule involves no filter: where the course of the GNSS fixes lags behind the turn rate of the gyroscope
+#   by at least 0.3 s, with a correlation of at least 0.94, the fixes are moved earlier by that lag. A
+#   recording can have two location files. The lag is that of the one with the higher correlation. Every
+#   filter gets the same log.
+
+[[recording]]
+name = "2023-08-04_21-47-58"
+use = "score"
+prototype_was_scored = true
+fix_offset_s = -0.65
+
+[[recording]]
+name = "2023-08-06_14-48-05"
+use = "score"
+fix_offset_s = -0.60
+
+[[recording]]
+name = "2023-08-09_12-47-42"
+use = "score"
+fix_offset_s = -0.65
+
+[[recording]]
+name = "2023-08-09_16-37-41"
+use = "tune"
+fix_offset_s = -0.60
+
+[[recording]]
+name = "2024-06-20_16-55-50"
+use = "score"
+fix_offset_s = -0.75
+
+[[recording]]
+name = "2025-03-01_15-04-26"
+use = "score"
+
+[[recording]]
+name = "2025-03-01_16-46-39"
+use = "tune"
+
+[[recording]]
+name = "2025-06-08_20-39-13"
+use = "leave out"
+reason = "its IMU stops after 2.5 minutes"
+
+[[recording]]
+name = "2025-06-11_20-34-24"
+use = "score"
+
+[[recording]]
+name = "2025-06-13_14-55-15"
+use = "leave out"
+reason = "it is empty"
+
+[[recording]]
+name = "2025-06-14_21-17-02"
+use = "score"
+
+[[recording]]
+name = "2025-06-18_15-09-25"
+use = "tune"
+
+[[recording]]
+name = "2025-06-18_16-52-32"
+use = "score"
+
+[[recording]]
+name = "2025-06-25_10-24-35"
+use = "score"
+
+[[recording]]
+name = "2025-06-26_19-07-51"
+use = "score"
+
+[[recording]]
+name = "2025-06-27_11-54-35"
+use = "score"
+
+[[recording]]
+name = "2025-07-04_17-24-46"
+use = "score"
+prototype_was_scored = true
+
+[[recording]]
+name = "2025-07-05_20-59-22"
+use = "tune"
+
+[[recording]]
+name = "2025-07-08_14-12-53"
+use = "score"
+
+[[recording]]
+name = "2025-07-11_13-33-16"
+use = "score"
+
+[[recording]]
+name = "2025-07-18_23-13-43"
+use = "score"
+
+[[recording]]
+name = "2025-07-31_23-36-03"
+use = "score"
+
+[[recording]]
+name = "2025-08-03_18-15-59"
+use = "score"
+
+[[recording]]
+name = "2025-09-26_19-03-38"
+use = "score"
+
+[[recording]]
+name = "2025-09-27_12-54-35"
+use = "score"
+
+[[recording]]
+name = "2025-09-27_18-10-16"
+use = "tune"
+
+[[recording]]
+name = "2025-09-28_20-23-16"
+use = "score"
+
+[[recording]]
+name = "2025-11-09_17-34-01"
+use = "score"
+
+[[recording]]
+name = "2025-11-16_16-08-14"
+use = "score"
+prototype_was_scored = true
