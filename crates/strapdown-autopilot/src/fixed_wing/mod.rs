@@ -52,20 +52,19 @@
 //! leaves room for gusts.
 //!
 //! A pitot tube gives such a reading when water or ice blocks it in a climb: it keeps its pressure, while that of the
-//! air around it falls. In climbs of 2.5 m/s that began between 250 m and 4 km, it took 33 to 54 s until that was
-//! noticed, and the aircraft was up to 40 m too low by then. In climbs of 1 m/s, it took up to 138 s.
+//! air around it falls. In simulated climbs that began at up to 5 km, in still air and in moderate gusts, an Aerosonde
+//! got up to 80 m too low. The slower the climb, the later it is noticed: after some minutes at 0.5 m/s or less.
 //!
 //! **A wrong reading between these limits isn't noticed, and the status shows nothing.** The sensor of an Aerosonde was
-//! stuck for 150 s at 250 m, in level flight and in a climb of 2.5 m/s, with either attitude controller and with 25 m/s
-//! asked for:
+//! stuck for 150 s at 250 m in still air, in level flight and in a climb of 2.5 m/s, with either attitude controller
+//! and with 25 m/s asked for:
 //!
-//! - With a reading that is too high, the aircraft flies too low, and mostly slower too. The slowest were 18.0 m/s,
-//!   with a reading of 26 m/s, and the lowest 28 m below the climb, with one just below the limit. **With 22 m/s asked
-//!   for, it got as slow as 15.9 m/s, which is below its stall speed.**
-//! - With one that is too low, it flies too fast, at up to 33 m/s, and up to 27 m too high.
+//! - With a reading that is too high, the aircraft flies up to 30 m too low, and mostly slower too, down to 18 m/s.
+//!   **With 22 m/s asked for, it got slower than its stall speed.**
+//! - With one that is too low, it flies too fast, at up to 33 m/s, and up to 30 m too high.
 //! - **In the climb, a reading from 19 to 24 m/s leaves it no power to climb as it should.** It then falls behind by up
 //!   to 2.4 m in each second, for as long as the climb goes on. Just below the upper limit it falls behind too, until
-//!   the limit has come down to the reading. At 28 m/s in 2.5 km, it was 87 m too low by then.
+//!   the limit has come down to the reading. If the climb begins high up, that can be hundreds of metres.
 //!
 //! # When the motor fails
 //!
@@ -225,7 +224,7 @@ pub struct CourseSpeedHeight {
     /// is up to 2.4 m/s, and 5 m/s without an airspeed sensor.
     ///
     /// Ask for no more than [`FixedWing::max_airspeed`]. With more, a steep descent gets so fast that the reading of
-    /// the airspeed is believed and not believed in turn, and the aircraft pulls up each time, with up to 3.5 g.
+    /// the airspeed is believed and not believed in turn, and the aircraft pulls up each time, with several g.
     pub airspeed: Velocity,
     /// The height above the ellipsoid, as in [`FlightState::height`].
     pub height: Length,
@@ -582,10 +581,12 @@ impl Vehicle for FixedWing {
     /// Higher up the wing carries less: in 1 km, an Aerosonde at 25 m/s turns 12 % slower than at sea level.
     ///
     /// **An orbit that takes this whole rate can be flown, but not exactly**, because little is left to correct the
-    /// course with. In still air at sea level, a simulated Aerosonde was off the smallest orbit of 45 m by up to 5.2 m
-    /// RMS at 25 m/s, and off that of 41 m by up to 14.6 m at 31.5 m/s, depending on the path law and the attitude
-    /// controller. At its cruise speed of 25 m/s, twice the radius is enough: it was then off by 2.3 m RMS at most.
-    /// Faster, it takes more than that. The status shows no failure in any of these flights.
+    /// course with, above all on the way into the circle. The status shows no failure. So give an orbit more room.
+    ///
+    /// A simulated Aerosonde flew one turn at sea level in still air, after a line that leads onto the circle, with
+    /// each path law and attitude controller. At its cruise speed of 25 m/s, it was off the smallest orbit by up to
+    /// 11 m RMS, and by up to 3 m with twice the radius. The turns after the first are closer. Faster, it needs more
+    /// room: at 31.5 m/s, it was off the smallest orbit by up to 24 m.
     fn max_course_rate(&self, airspeed: Velocity, height: Length) -> Result<AngularVelocity, ControlFault> {
         let density = density_at(height)?;
         // An airspeed that is negative or not a number becomes zero here.
