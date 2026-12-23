@@ -181,12 +181,14 @@ impl Airframe<1> for Plate {
 /// position is rounded to 0.93 nm, so a step of 1 ms can leave up to 0.47 um/s along each axis that are never seen,
 /// which are 0.8 um/s in all.
 ///
-/// The IMU feels what holds the vehicle, and turns with the Earth. Its sum can be off by the change of that speed, up
-/// to 1.6 um/s, and by the rounding of 600 000 additions: at most 5e-13 m/s each for the 5.9 km/s that add up, and
-/// 3.5e-18 rad for the 0.044 rad.
+/// The IMU feels what holds the vehicle, and turns with the Earth. Its sums can be off by 600 000 times the rounding of
+/// one step:
 ///
-/// The limit of the angle leaves out the rounding of the attitude. If that always went the same way, it would add up to
-/// 1.3e-10 rad: 2.2e-16 rad in each step, which the springs turn back. The x500 is 3.9e-12 rad off in all.
+/// - The velocity by at most 5e-13 m/s for each addition to the 5.9 km/s, and by the change of the speed above, which
+///   is up to 1.6 um/s in all.
+/// - The angle by at most 2.22e-16 rad for the attitude, 1.33e-10 rad in all. That is twice the rounding of its four
+///   numbers, 5.6e-17 each. A vehicle that turns by less than that in a step never seems to turn, and the IMU still
+///   adds it up. The additions themselves are at most 3.5e-18 rad off each, which is 2e-12 rad in all.
 fn check_that_it_stands<F: Airframe<4>>(airframe: F, actuators: &F::Actuators) {
     let duration = seconds(600);
     let heading = Angle::new::<angle::degree>(40.0);
@@ -214,7 +216,7 @@ fn check_that_it_stands<F: Airframe<4>>(airframe: F, actuators: &F::Actuators) {
     assert!(off < 2e-6, "{off} m/s");
     let expected_angle = (to_body * earth_rate()).si() * duration.as_seconds();
     let off = (sum.angle.si() - expected_angle).norm();
-    assert!(off < 4e-12, "{off} rad");
+    assert!(off < 1.4e-10, "{off} rad");
 }
 
 /// Its only drag is that of its rotors, which goes with their speed. So they turn here, too slowly to lift it: with

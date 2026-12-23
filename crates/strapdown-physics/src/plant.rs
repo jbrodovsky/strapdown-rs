@@ -197,9 +197,10 @@ impl<F: Airframe<A>, const A: usize> Simulator<F, A> {
         self.dynamics.is_on_ground()
     }
 
-    /// How the vehicle truly last came down onto the ground. The same as [`FlightDynamics::last_touchdown`].
-    pub fn last_touchdown(&self) -> Option<&Touchdown> {
-        self.dynamics.last_touchdown()
+    /// The first time that the vehicle truly came down onto the ground since the last call. The same as
+    /// [`FlightDynamics::take_touchdown`], which says how to judge a landing with it.
+    pub fn take_touchdown(&mut self) -> Option<Touchdown> {
+        self.dynamics.take_touchdown()
     }
 
     /// Launches the aircraft that waits on a [launcher](crate::launcher).

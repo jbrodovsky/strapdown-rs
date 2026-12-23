@@ -255,7 +255,8 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
     /// # Errors
     ///
     /// The same as [`with_ground`](Self::with_ground). Also returns [`NavError::NonFinite`] if `heading` isn't finite,
-    /// and [`NavError::Invalid`] if the airframe has no [points](Airframe::contact_points) that can carry it, or if
+    /// and [`NavError::Invalid`] if the airframe has no [points](Airframe::contact_points) that can carry it, if it
+    /// falls over because they aren't around its centre of mass, if they are so stiff that they hardly give, or if
     /// `below` isn't a place on the Earth.
     pub fn on_ground(
         airframe: F,
@@ -434,12 +435,16 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
         self.footing.as_ref().is_some_and(Footing::is_on_ground)
     }
 
-    /// How the vehicle last came down from the air onto the ground, or `None` if it hasn't.
+    /// The first time that the vehicle came down from the air onto the ground since the last call.
     ///
-    /// A vehicle that bounces comes down more than once, and this is only the last time. The first is usually the
-    /// hardest. To judge a landing by it, look here after every sample of the IMU, and keep the first.
-    pub fn last_touchdown(&self) -> Option<&Touchdown> {
-        self.footing.as_ref().and_then(Footing::last_touchdown)
+    /// `None` if it hasn't come down since. Standing on the ground from the start doesn't count.
+    ///
+    /// To judge a landing, call this when the landing begins, and again when the vehicle is at rest. The second call
+    /// gives the first touch of the landing, and not one of the bounces after it, which are usually softer. The first
+    /// call drops what came before: a vehicle can hop at take-off, as the x500 does in gusty wind, and without that
+    /// call, the end of the hop would be taken for the landing.
+    pub fn take_touchdown(&mut self) -> Option<Touchdown> {
+        self.footing.as_mut().and_then(Footing::take_touchdown)
     }
 
     /// The equations of motion of a free vehicle.

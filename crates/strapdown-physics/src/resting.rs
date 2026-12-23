@@ -4,6 +4,10 @@
 //! springs of its [contact points](crate::ContactPoint) push them, again and again, until they no longer push. The x500
 //! takes some 400 rounds, and the Aerosonde, which first has to tip over onto a wing, 20 000. That is less work than
 //! 0.1 s of flight.
+//!
+//! This is walking downhill on the energy of the weight and the springs, in steps that are short enough for any points.
+//! So it ends where the vehicle would end up if it could only fall slowly. If its points aren't around its centre of
+//! mass, it falls over.
 
 use strapdown::nalgebra::Vector3;
 use strapdown::uom::si::f64::{Acceleration, Angle, Force, Length, Mass};
@@ -17,10 +21,15 @@ use crate::{BodyState, Earth};
 /// that side, and rounding doesn't decide it.
 const FIRST_BANK: f64 = 1.0;
 
+/// The pitch with which the search starts, in degrees. Together with the bank, it tips over a vehicle that is only
+/// balanced, such as one on two feet. It isn't the same as the bank, or two feet on a diagonal could stay up.
+const FIRST_PITCH: f64 = 0.3;
+
 /// The search ends when a round moves the vehicle by less than this, in m and in rad.
 const SMALLEST_MOVE: f64 = 1e-12;
 
-/// If there is still no rest after so many rounds, there is none.
+/// The search gives up after so many rounds. The stiffer the points are, the more it takes. The Aerosonde's would have
+/// to sink in by less than about 0.1 mm for this.
 const MOST_ROUNDS: usize = 1_000_000;
 
 /// The state of a vehicle of this `mass` that lies on the points of `footing`, above the place `below` and with this
@@ -78,9 +87,8 @@ impl Pose {
         let rise_per_force = 0.5 / stiffness;
         let turn_per_torque = rise_per_force / (farthest * farthest);
 
-        let (sin, cos) = libm::sincos(FIRST_BANK.to_radians());
         // Which way is down, along the body's axes.
-        let mut down = Vector3::new(0.0, sin, cos);
+        let mut down = Vector3::new(-FIRST_PITCH.to_radians(), FIRST_BANK.to_radians(), 1.0).normalize();
         let mut height = 0.0;
         for _ in 0..MOST_ROUNDS {
             let mut push = 0.0;
@@ -98,20 +106,28 @@ impl Pose {
             height += rise;
             down = (down - turn).normalize();
             if rise.abs() < SMALLEST_MOVE && turn.norm() < SMALLEST_MOVE {
-                return Ok(Self::new(height, &down));
+                return Self::upright(height, &down);
             }
         }
         Err(NavError::Invalid {
-            what: "contact points: no rest on them",
+            what: "contact points: too stiff to find out how the vehicle stands",
         })
     }
 
     /// The pose at this height, in m, in which `down` is down along the body's axes.
-    fn new(height: f64, down: &Vector3<f64>) -> Self {
-        Self {
+    ///
+    /// Only the points touch the ground. So a vehicle that falls over goes through it, and in the end hangs from its
+    /// points, with its centre of mass below the ground.
+    fn upright(height: f64, down: &Vector3<f64>) -> Result<Self, NavError> {
+        if height <= 0.0 {
+            return Err(NavError::Invalid {
+                what: "contact points: the vehicle falls over on them",
+            });
+        }
+        Ok(Self {
             height: Length::new::<length::meter>(height),
             roll: Angle::new::<angle::radian>(libm::atan2(down.y, down.z)),
             pitch: Angle::new::<angle::radian>(-libm::asin(down.x.clamp(-1.0, 1.0))),
-        }
+        })
     }
 }

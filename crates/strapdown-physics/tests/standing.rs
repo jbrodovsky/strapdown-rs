@@ -103,7 +103,7 @@ fn check_that_it_starts_at_rest<F: Airframe<4>>(airframe: F, actuators: &F::Actu
         assert!(turned < 3e-7, "{turned} rad");
     }
     assert!(dynamics.is_on_ground());
-    assert_eq!(dynamics.last_touchdown(), None);
+    assert_eq!(dynamics.take_touchdown(), None);
 
     let sum = dynamics.take_increment().unwrap();
     let to_body = start.attitude.inverse();
@@ -190,11 +190,21 @@ fn jump(time: Micros) -> [AngularVelocity; 4] {
     rotors_at(if time < Micros(200_000) { 1_000.0 } else { 0.0 })
 }
 
-/// The touchdowns of a jump, taken after every step, and how the vehicle was before each step that ended one.
+/// After this time, a vehicle that has jumped lies still again.
+const JUMP: Micros = Micros(3_000_000);
+
+/// Jumps from the ground, and waits until the vehicle lies still again.
+fn jump_once(dynamics: &mut FlightDynamics<Multirotor, 4>) {
+    for time in (0..JUMP.0).step_by(1_000) {
+        dynamics.step(&jump(Micros(time)), STEP).unwrap();
+    }
+}
+
+/// The touchdowns of a jump, taken after every step. Each is how the vehicle was before the step that ended it.
 fn touchdowns_of_a_jump() -> Vec<Touchdown> {
     let mut dynamics = on_grass(x500());
     let mut touchdowns = Vec::new();
-    while dynamics.time() < Micros(3_000_000) {
+    while dynamics.time() < JUMP {
         let before = Touchdown {
             time: dynamics.time(),
             state: *dynamics.state(),
@@ -204,11 +214,9 @@ fn touchdowns_of_a_jump() -> Vec<Touchdown> {
 
         let touches = lowest_point(&x500(), dynamics.state()) < 0.0;
         assert_eq!(dynamics.is_on_ground(), touches, "{:?}", dynamics.time());
-        if !was_on_ground && touches {
-            assert_eq!(dynamics.last_touchdown(), Some(&before));
-            touchdowns.push(before);
-        }
-        assert_eq!(dynamics.last_touchdown(), touchdowns.last());
+        let touchdown = (!was_on_ground && touches).then_some(before);
+        assert_eq!(dynamics.take_touchdown(), touchdown);
+        touchdowns.extend(touchdown);
     }
     touchdowns
 }
@@ -233,6 +241,60 @@ fn every_touchdown_is_noted_with_the_last_state_in_the_air() {
     assert!(sink_rates[0] > 1.0, "{sink_rates:?}");
 }
 
+/// The bounces after it are softer, and would hide a hard landing.
+#[test]
+fn a_landing_is_judged_by_its_first_touch() {
+    let mut dynamics = on_grass(x500());
+    jump_once(&mut dynamics);
+    let first = touchdowns_of_a_jump()[0];
+    assert_eq!(dynamics.take_touchdown(), Some(first));
+    assert_eq!(dynamics.take_touchdown(), None);
+}
+
+/// A vehicle that hops at take-off has touched down before it lands. Taking that away when the landing begins leaves
+/// the first touch of the landing.
+#[test]
+fn a_hop_at_take_off_is_not_taken_for_the_landing() {
+    let mut dynamics = on_grass(x500());
+    jump_once(&mut dynamics);
+    let landing_begins = dynamics.time();
+    let hop = dynamics.take_touchdown().unwrap();
+    assert!(hop.time < landing_begins);
+    jump_once(&mut dynamics);
+    let landing = dynamics.take_touchdown().unwrap();
+    // Both jumps are the same, but for how still the vehicle stood before.
+    let first = landing_begins.0 + touchdowns_of_a_jump()[0].time.0;
+    assert!(
+        landing.time.0.abs_diff(first) <= STEP.0,
+        "{:?}, not {first} us",
+        landing.time
+    );
+}
+
+/// Neither the one that waits to be taken, nor the one that the step would have found.
+#[test]
+fn a_step_that_fails_leaves_the_touchdown_as_it_was() {
+    let mut dynamics = on_grass(x500());
+    let not_a_number = rotors_at(f64::NAN);
+    let [first, second] = touchdowns_of_a_jump()[..2] else {
+        panic!("it bounces")
+    };
+    while dynamics.time() < first.time {
+        dynamics.step(&jump(dynamics.time()), STEP).unwrap();
+    }
+    dynamics.step(&not_a_number, STEP).unwrap_err();
+    assert_eq!(dynamics.clone().take_touchdown(), None);
+    while dynamics.time() < second.time {
+        dynamics.step(&jump(dynamics.time()), STEP).unwrap();
+    }
+    dynamics.step(&not_a_number, STEP).unwrap_err();
+    assert_eq!(dynamics.take_touchdown(), Some(first));
+    dynamics.step(&not_a_number, STEP).unwrap_err();
+    assert_eq!(dynamics.take_touchdown(), None);
+    dynamics.step(&jump(dynamics.time()), STEP).unwrap();
+    assert_eq!(dynamics.take_touchdown(), Some(second));
+}
+
 /// The simulator takes four steps at a time here.
 #[test]
 fn the_simulator_reports_the_same_touchdowns() {
@@ -240,20 +302,16 @@ fn the_simulator_reports_the_same_touchdowns() {
     let config = SimulatorConfig::default();
     let mut simulator = Simulator::new(on_grass(x500()), sensors, rotors_at(0.0), config).unwrap();
     assert!(simulator.is_on_ground());
-    assert_eq!(simulator.last_touchdown(), None);
 
     let mut touchdowns = Vec::new();
     let mut was_in_the_air = false;
-    while simulator.time() < Micros(3_000_000) {
+    while simulator.time() < JUMP {
         simulator.command(&jump(simulator.time())).unwrap();
         let next = simulator.time().0.checked_add(4_000).unwrap();
         simulator.advance(Micros(next)).unwrap();
         while simulator.next().unwrap().is_some() {}
         was_in_the_air |= !simulator.is_on_ground();
-        let last = simulator.last_touchdown().copied();
-        if last != touchdowns.last().copied() {
-            touchdowns.extend(last);
-        }
+        touchdowns.extend(simulator.take_touchdown());
     }
     assert!(was_in_the_air);
     assert_eq!(touchdowns, touchdowns_of_a_jump());
@@ -302,37 +360,67 @@ fn boxed(points: Vec<ContactPoint>, ground: Ground, heading: f64) -> Result<Flig
     )
 }
 
+/// A foot of the [`Box`] this far to the front and to the right, in m.
+fn foot(front: f64, right: f64) -> ContactPoint {
+    let place = Vec3::forward_right_down::<length::meter>(front, right, 0.1);
+    ContactPoint::new(place, Mass::new::<mass::kilogram>(1.0), meters(0.005))
+}
+
 #[test]
 fn a_vehicle_that_cannot_stand_is_refused_by_name() {
     let refused = |points, ground, heading| boxed(points, ground, heading).map(|_| ()).unwrap_err();
-    let place = Vec3::forward_right_down::<length::meter>(0.0, 0.0, 0.1);
-    let foot = ContactPoint::new(place, Mass::new::<mass::kilogram>(1.0), meters(0.005));
     let nothing = NavError::Invalid {
         what: "contact points: none that carries the vehicle",
     };
     assert_eq!(refused(vec![], grass(), 0.0), nothing);
     let limp = ContactPoint {
         stiffness: SurfaceTension::default(),
-        ..foot
+        ..foot(0.0, 0.0)
     };
     assert_eq!(refused(vec![limp], grass(), 0.0), nothing);
+    let like_stone = [foot(0.1, 0.1), foot(0.1, -0.1), foot(-0.2, 0.0)].map(|foot| ContactPoint {
+        stiffness: foot.stiffness * 1e6,
+        ..foot
+    });
+    let too_stiff = NavError::Invalid {
+        what: "contact points: too stiff to find out how the vehicle stands",
+    };
+    assert_eq!(refused(like_stone.to_vec(), grass(), 0.0), too_stiff);
 
     assert_eq!(
-        refused(vec![foot], grass(), f64::NAN),
+        refused(vec![foot(0.0, 0.0)], grass(), f64::NAN),
         NavError::NonFinite { what: "heading" }
     );
     let nowhere = Ground::grass(meters(f64::NAN));
     assert_eq!(
-        refused(vec![foot], nowhere, 0.0),
+        refused(vec![foot(0.0, 0.0)], nowhere, 0.0),
         NavError::NonFinite { what: "ground height" }
     );
 }
 
-/// It falls over, and hangs from its foot. That is where it is at rest, since only its points touch the ground.
+/// Its feet have to be around its centre of mass. On fewer than three, it is balanced at best.
 #[test]
-fn a_box_on_one_foot_hangs_from_it() {
-    let place = Vec3::forward_right_down::<length::meter>(0.0, 0.0, 0.1);
-    let foot = ContactPoint::new(place, Mass::new::<mass::kilogram>(1.0), meters(0.005));
-    let (height, _) = pose(boxed(vec![foot], grass(), 0.0).unwrap().state());
-    assert!((height + 0.105).abs() < 1e-6, "{height} m");
+fn a_vehicle_that_falls_over_is_refused() {
+    let falls_over = NavError::Invalid {
+        what: "contact points: the vehicle falls over on them",
+    };
+    for (name, feet) in [
+        ("one foot", vec![foot(0.0, 0.0)]),
+        ("two side by side", vec![foot(0.0, 0.1), foot(0.0, -0.1)]),
+        ("two in a row", vec![foot(0.1, 0.0), foot(-0.1, 0.0)]),
+        ("two on a diagonal", vec![foot(0.1, 0.1), foot(-0.1, -0.1)]),
+        ("two on the other diagonal", vec![foot(0.1, -0.1), foot(-0.1, 0.1)]),
+        ("three in front", vec![foot(0.1, 0.1), foot(0.1, -0.1), foot(0.2, 0.0)]),
+    ] {
+        assert_eq!(boxed(feet, grass(), 0.0).map(|_| ()), Err(falls_over), "{name}");
+    }
+
+    let around = vec![foot(0.1, 0.1), foot(0.1, -0.1), foot(-0.2, 0.0)];
+    let (height, attitude) = pose(boxed(around, grass(), 0.0).unwrap().state());
+    // Each of the three carries a third of what it is made for.
+    assert!((height - (0.1 - 0.005 / 3.0)).abs() < 1e-6, "{height} m");
+    assert!(
+        attitude.roll.abs() + attitude.pitch.abs() < degrees(1e-6),
+        "{attitude:?}"
+    );
 }

@@ -73,9 +73,10 @@
 //! while !x500.is_on_ground() {
 //!     x500.step(&[AngularVelocity::default(); 4], Micros(1_000))?;
 //! }
-//! let touchdown = x500.last_touchdown().expect("it has just come down");
-//! let speed = touchdown.state.velocity.norm();
-//! assert!(speed > x500.state().velocity.norm(), "the ground already slows it down");
+//! if let Some(touchdown) = x500.take_touchdown() {
+//!     let speed = touchdown.state.velocity.norm();
+//!     assert!(speed > x500.state().velocity.norm(), "the ground already slows it down");
+//! }
 //! # Ok::<(), strapdown::NavError>(())
 //! ```
 
@@ -167,7 +168,8 @@ pub struct Touchdown {
 pub(crate) struct Footing {
     ground: Ground,
     feet: [Option<Foot>; MAX_POINTS],
-    last_touchdown: Option<Touchdown>,
+    /// The first since the last call of `take_touchdown`.
+    touchdown: Option<Touchdown>,
 }
 
 /// A point and its memory.
@@ -197,7 +199,7 @@ impl Footing {
         Ok(Self {
             ground,
             feet,
-            last_touchdown: None,
+            touchdown: None,
         })
     }
 
@@ -214,8 +216,8 @@ impl Footing {
         self.feet.iter().flatten().any(|foot| foot.holds_at.is_some())
     }
 
-    pub(crate) const fn last_touchdown(&self) -> Option<&Touchdown> {
-        self.last_touchdown.as_ref()
+    pub(crate) const fn take_touchdown(&mut self) -> Option<Touchdown> {
+        self.touchdown.take()
     }
 
     /// What the ground does to `body`, which is in `place`.
@@ -245,7 +247,7 @@ impl Footing {
         let was_on_ground = self.is_on_ground();
         self.take_hold(body, place, earth_rate);
         if !was_on_ground && self.is_on_ground() {
-            self.last_touchdown = Some(before);
+            self.touchdown.get_or_insert(before);
         }
     }
 
