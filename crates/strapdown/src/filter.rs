@@ -93,7 +93,7 @@ mod tests {
     use estimate::gaussian::{Ekf, Ukf};
 
     use super::InsFilter;
-    use crate::{NavState15, NavState16, NavState17};
+    use crate::{NavState15, NavState16, NavState19};
 
     /// This compiles only if they do.
     #[test]
@@ -105,7 +105,7 @@ mod tests {
         check::<Ukf<NavState15<f32>>, f32, 0, 15>();
         check::<Ekf<NavState16<f32>>, f32, 1, 16>();
         check::<Ukf<NavState16<f64>>, f64, 1, 16>();
-        check::<Ekf<NavState17<f64>>, f64, 2, 17>();
-        check::<Ukf<NavState17<f32>>, f32, 2, 17>();
+        check::<Ekf<NavState19<f64>>, f64, 4, 19>();
+        check::<Ukf<NavState19<f32>>, f32, 4, 19>();
     }
 }

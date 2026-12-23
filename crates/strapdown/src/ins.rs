@@ -73,10 +73,10 @@ pub struct InsConfig<const E: usize> {
     /// or so over 100 km, and by more near the magnetic poles, so take the field of the middle of a run. If the part
     /// along the ground is under 2 uT, as it is close to those poles, no sample is fused.
     ///
-    /// The filter needs a second [extra state](NavState#extra-states) for the turn by which the magnetometer is off.
-    /// How far that may be is no setting here: it is the
-    /// [deviation of that state at the start](crate::StartState::covariance) and its
-    /// [walk](InsNoise::extra).
+    /// An error in its direction turns the heading by as much, and the filter doesn't know of it. The bias of the
+    /// magnetometer is another matter: the filter needs the four [extra states](NavState#extra-states) that hold it
+    /// and that of a barometer. How large it may be is no setting here, but the
+    /// [deviation of those states at the start](crate::StartState::covariance) and their [walk](InsNoise::extra).
     pub magnetic_field: Option<Vec3<Ned, MagneticField>>,
 }
 
@@ -115,10 +115,10 @@ impl<const E: usize> InsConfig<E> {
         if self.magnetic_field.is_some_and(|field| !is_finite(field.si())) {
             return Err(NavError::NonFinite { what: "magnetic field" });
         }
-        // The second extra state is the turn by which the magnetometer is off.
-        if self.magnetic_field.is_some() && E < 2 {
+        // The second to fourth extra states are the bias of the magnetometer.
+        if self.magnetic_field.is_some() && E < 4 {
             return Err(NavError::Invalid {
-                what: "magnetic field for a filter without a second extra state",
+                what: "magnetic field for a filter without a magnetometer's bias",
             });
         }
         if self.filter_interval == Micros(0) {
@@ -148,9 +148,10 @@ impl<const E: usize> InsConfig<E> {
 ///   [`Outcome::Unused`](crate::Outcome::Unused), and so is a fix from before the current time.
 /// - **Barometer and magnetometer:** a sample is fused, waits or is too late as a fix is, and up to four of each
 ///   sensor wait. A barometer needs a filter with one [extra state](NavState#extra-states), for its bias. A
-///   magnetometer needs a second one, for the turn by which it is off, and the Earth's field in
+///   magnetometer needs three more, for its bias along each axis, and the Earth's field in
 ///   [`magnetic_field`](InsConfig::magnetic_field). Without them, every sample is reported as unused, and its
-///   numbers aren't looked at.
+///   numbers aren't looked at. If the field on board changes in flight, the magnetometer
+///   [tilts the vehicle](crate::mag#when-the-field-on-board-changes).
 /// - **Gap in the IMU data:** it must start at the current time, and the next IMU interval or gap
 ///   must start at its end. The state is carried across at constant velocity, with the noise of
 ///   [`coast`](InsConfig::coast). A measurement inside the gap is fused at once, with the gyroscope rate
@@ -179,7 +180,7 @@ impl<const E: usize> InsConfig<E> {
 ///
 /// So start when the vehicle moves, or give the start a heading that is known and don't leave the
 /// vehicle at rest for minutes. A hover is no better than standing still. A magnetometer holds the heading in
-/// both, as well as it is known how far the magnetometer is off.
+/// both, as well as its bias is known.
 ///
 /// # Outliers
 ///
@@ -293,9 +294,9 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     ///
     /// Returns [`NavError::NonFinite`] if a noise, a coasting density, the lever arm or the magnetic field in
     /// `config` is a NaN or an infinity. Returns [`NavError::Invalid`] if a noise or a coasting density is negative,
-    /// if the config has a magnetic field but the filter no second [extra state](NavState#extra-states),
-    /// if the filter interval is zero, if the gate's probability is not between 0 and 1 or rounds to one
-    /// of them in `T`, and if its inflation is below 1 or not finite. Both say which one it is.
+    /// if the config has a magnetic field but the filter no [states](NavState#extra-states) for the bias of the
+    /// magnetometer, if the filter interval is zero, if the gate's probability is not between 0 and 1 or rounds to
+    /// one of them in `T`, and if its inflation is below 1 or not finite. Both say which one it is.
     pub fn new(filter: F, start: Micros, config: InsConfig<E>) -> Result<Self, NavError> {
         config.check()?;
         Ok(Self {
@@ -419,8 +420,8 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     fn can_use(&self, measurement: &Measurement) -> bool {
         match measurement {
             Measurement::Gnss(_) => true,
-            // The first extra state is the barometer's bias. The second is the turn of the magnetometer, and
-            // `InsConfig::check` lets no filter without it have a field.
+            // The first extra state is the barometer's bias. The next three are the magnetometer's, and
+            // `InsConfig::check` lets no filter without them have a field.
             Measurement::Baro(_) => E > 0,
             Measurement::Mag(_) => self.config.magnetic_field.and_then(horizontal).is_some(),
         }

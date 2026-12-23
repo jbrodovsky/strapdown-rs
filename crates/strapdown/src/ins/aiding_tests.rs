@@ -17,12 +17,12 @@ use super::tests::{
 use super::{Ins, InsConfig};
 use crate::{
     BaroModel, BaroSample, Body, Estimator, Geodetic, InsFilter, MagModel, MagSample, MagneticField, MeasurementKind,
-    Micros, Motion, NavError, NavSolution, NavState, NavState17, Ned, Outcome, RollPitchHeading, Rot, SensorEvent,
+    Micros, Motion, NavError, NavSolution, NavState, NavState19, Ned, Outcome, RollPitchHeading, Rot, SensorEvent,
     SensorSample, Vec3, pressure_height, standard_atmosphere,
 };
 
-type AidedEkf = Ekf<NavState17<f64>>;
-type AidedIns = Ins<AidedEkf, f64, 2, 17>;
+type AidedEkf = Ekf<NavState19<f64>>;
+type AidedIns = Ins<AidedEkf, f64, 4, 19>;
 
 /// Makes a sample stamped at a time in microseconds.
 type SampleAt = fn(u64) -> SensorEvent;
@@ -40,25 +40,25 @@ fn earth_field() -> Vec3<Ned, MagneticField> {
 }
 
 /// The settings of an INS that can fuse everything.
-fn aided_config() -> InsConfig<2> {
+fn aided_config() -> InsConfig<4> {
     InsConfig {
         magnetic_field: Some(earth_field()),
         gnss_lever_arm: config().gnss_lever_arm,
-        ..config_with_extra([0.1, 0.0])
+        ..config_with_extra([0.1, 0.0, 0.0, 0.0])
     }
 }
 
-/// How far the magnetometer may be off, as a standard deviation in radians.
-const MAG_TURN: f64 = 0.02;
+/// How far the magnetometer may be off on each axis, as a standard deviation in teslas.
+const MAG_BIAS: f64 = 0.4e-6;
 
 /// An EKF with the states of both sensors. The barometer may be off by 0.5 m.
 fn aided_ekf() -> AidedEkf {
-    let covariance = start().covariance([0.5, MAG_TURN]).unwrap();
+    let covariance = start().covariance([0.5, MAG_BIAS, MAG_BIAS, MAG_BIAS]).unwrap();
     Ekf::new(start().mean(), Dense::new(covariance).unwrap()).unwrap()
 }
 
 /// An INS that can fuse everything.
-fn aided_with(config: InsConfig<2>) -> AidedIns {
+fn aided_with(config: InsConfig<4>) -> AidedIns {
     Ins::new(aided_ekf(), start().time, config).unwrap()
 }
 
@@ -387,33 +387,37 @@ fn a_field_that_is_not_finite_is_refused() {
     }
 }
 
-/// The filter can't tell which of the two has turned, so each takes its share by how uncertain it was.
+/// The filter can't tell which of them is wrong, so each takes its share by how uncertain it was.
 #[test]
 fn a_turn_is_shared_between_the_vehicle_and_the_magnetometer() {
     let mut ins = aided_with(aided_config());
     let reports = handle_all(&mut ins, &[imu(10_000), mag(10_000, 1.0)]);
     assert_eq!(summary(&reports), [(10_000, HEADING, Outcome::Accepted)]);
-    let place = Geodetic::from_ecef(&ins.solution().position).unwrap();
-    let heading = (place.ned_to_ecef().inverse() * ins.solution().attitude)
-        .roll_pitch_heading()
-        .heading;
-    let heading = heading.get::<angle::radian>() - 0.8;
-    let magnetometer = ins.state().mag_turn().unwrap().get::<angle::radian>();
+    let to_ned = Geodetic::from_ecef(&ins.solution().position)
+        .unwrap()
+        .ned_to_ecef()
+        .inverse();
+    let attitude = to_ned * ins.solution().attitude;
+    let heading = attitude.roll_pitch_heading().heading.get::<angle::radian>() - 0.8;
+    let bias = attitude * ins.state().mag_bias().unwrap();
+    // What the bias along the ground turns the measurement by. Further to the right is a turn to the left.
+    let (earth, horizontal) = (earth_field(), 17.0_f64.hypot(4.0) * 1e-6);
+    let magnetometer = -earth.si().xy().perp(&bias.si().xy()) / (horizontal * horizontal);
+
     let vehicle = start().sigmas.heading.get::<angle::radian>().powi(2);
-    let noise = (0.5 / 17.0_f64.hypot(4.0)).powi(2);
-    let measured = 1.0_f64.to_radians();
-    let gain = measured / (vehicle + MAG_TURN * MAG_TURN + noise);
-    // In 10 ms, the noise of the gyroscope adds a hundred-thousandth to the first of these variances.
-    assert!((heading / (gain * vehicle) - 1.0).abs() < 1e-3, "{heading}");
-    assert!(
-        (magnetometer / (gain * MAG_TURN * MAG_TURN) - 1.0).abs() < 1e-3,
-        "{magnetometer}"
-    );
+    // An error in tilt about the horizontal part of the field turns it by the tangent of the dip.
+    let tilt = (start().sigmas.tilt.get::<angle::radian>() * earth.si().z / horizontal).powi(2);
+    let (own, noise) = ((MAG_BIAS / horizontal).powi(2), (0.5e-6 / horizontal).powi(2));
+    let gain = 1.0_f64.to_radians() / (vehicle + tilt + own + noise);
+    // In 10 ms, the noise of the gyroscope adds a hundred-thousandth to the variances of the vehicle. The update
+    // moves the attitude by a few thousandths, so that the axes of the bias aren't quite those from before.
+    assert!((heading / (gain * vehicle) - 1.0).abs() < 1e-2, "{heading}");
+    assert!((magnetometer / (gain * own) - 1.0).abs() < 1e-2, "{magnetometer}");
 }
 
-/// Without a state for the magnetometer's own error, a filter would take a wrong field for a turn and be sure of it.
+/// Without states for the magnetometer's bias, a filter would take a wrong field for a turn and be sure of it.
 #[test]
-fn a_field_for_a_filter_without_the_magnetometers_state_is_refused() {
+fn a_field_for_a_filter_without_the_magnetometers_bias_is_refused() {
     fn with_field<const E: usize>(config: InsConfig<E>) -> InsConfig<E> {
         InsConfig {
             magnetic_field: Some(earth_field()),
@@ -421,12 +425,19 @@ fn a_field_for_a_filter_without_the_magnetometers_state_is_refused() {
         }
     }
     let refusal = Some(NavError::Invalid {
-        what: "magnetic field for a filter without a second extra state",
+        what: "magnetic field for a filter without a magnetometer's bias",
     });
     let time = start().time;
     assert_eq!(Ins::new(ekf(), time, with_field(config())).err(), refusal);
-    let with_bias = with_field(config_with_extra([0.1]));
-    assert_eq!(Ins::new(ekf_with_extra(), time, with_bias).err(), refusal);
+    let with_baro = with_field(config_with_extra([0.1]));
+    assert_eq!(Ins::new(ekf_with_extra(), time, with_baro).err(), refusal);
+    // These would hold the bias along forward and right only.
+    let without_down: Ekf<NavState<f64, 3, 18>> = {
+        let covariance = start().covariance([0.5, MAG_BIAS, MAG_BIAS]).unwrap();
+        Ekf::new(start().mean(), Dense::new(covariance).unwrap()).unwrap()
+    };
+    let config = with_field(config_with_extra([0.1, 0.0, 0.0]));
+    assert_eq!(Ins::new(without_down, time, config).err(), refusal);
     assert_eq!(Ins::new(aided_ekf(), time, aided_config()).err(), None);
 }
 

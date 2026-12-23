@@ -4,7 +4,8 @@ use core::mem;
 
 use strapdown::uom::si::f64::Pressure;
 use strapdown::{
-    AngularRate, Body, ImuIncrement, LinearAcceleration, Micros, NavError, SensorEvent, SensorSample, Vec3,
+    AngularRate, Body, ImuIncrement, LinearAcceleration, MagneticField, Micros, NavError, SensorEvent, SensorSample,
+    Vec3,
 };
 
 use super::airspeed::AirspeedSensor;
@@ -239,6 +240,12 @@ impl SensorSuite {
     /// it on before the first. `None` if there is no barometer.
     pub fn baro_bias(&self) -> Option<Pressure> {
         self.baro.as_ref().map(|baro| baro.sensor.bias())
+    }
+
+    /// The true bias of the magnetometer at its last measurement, which may still be on its way, or that of turning
+    /// it on before the first. `None` if there is no magnetometer.
+    pub fn mag_bias(&self) -> Option<Vec3<Body, MagneticField>> {
+        self.mag.as_ref().map(|mag| mag.sensor.bias())
     }
 
     /// The most events that can be on their way at once, if all that are available are taken after each call.

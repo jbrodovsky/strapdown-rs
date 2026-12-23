@@ -53,15 +53,9 @@ pub struct InsNoise<const E: usize> {
     ///
     /// **The bias of a barometer**, in m/√s: 0.1 lets it change by 6 m in an hour, as the weather does.
     ///
-    /// **The turn of a magnetometer**, in rad/√s. Iron and currents on board turn with the vehicle, so the error that
-    /// they cause stays the same only while the heading does. In turns, the walk has to follow it. But a walk also
-    /// makes the filter forget where north is, unless it can see its heading in how it accelerates:
-    ///
-    /// - In simulated flights whose heading swung by 25 degrees to either side every 12 s, with an error of 0.5 uT
-    ///   fixed to the vehicle, 0.4 degrees per root second made the stated uncertainty right, which is 0.007. With no
-    ///   walk, the square of the error of this state was 28 times what the filter stated.
-    /// - In simulated hovers, that walk lost the heading: it was 9 degrees off after 10 minutes. 0.05 degrees per root
-    ///   second did no harm there, and zero is right.
+    /// **The bias of a magnetometer** along each axis, in T/√s: zero, if nothing on board changes its field. A walk
+    /// makes the filter forget where north is, unless it can see its heading in how it accelerates. In simulated
+    /// hovers, 0.1 uT/√s left the heading 5 degrees off after 10 minutes.
     pub extra: [f64; E],
 }
 
@@ -284,9 +278,9 @@ pub(crate) fn attitude_matrix<T: RealField + Copy, const E: usize, const N: usiz
     state.attitude.raw().to_rotation_matrix().into_inner()
 }
 
-/// A tilted, moving, biased state with one extra state, for the tests of the models.
+/// A tilted, moving state with every bias, for the tests of the models.
 #[cfg(test)]
-pub(crate) fn sample_state() -> crate::NavState17<f64> {
+pub(crate) fn sample_state() -> crate::NavState19<f64> {
     use uom::si::f64::{Angle, Length};
     use uom::si::{acceleration, angle, angular_velocity, length, velocity};
 
@@ -308,27 +302,29 @@ pub(crate) fn sample_state() -> crate::NavState17<f64> {
         crate::Vec3::forward_right_down::<acceleration::meter_per_second_squared>(0.05, 0.02, -0.1),
         crate::Vec3::forward_right_down::<angular_velocity::radian_per_second>(0.01, 0.002, -0.01),
     );
-    state.extra = nalgebra::Vector2::new(3.0, 0.2);
+    state.extra = nalgebra::Vector4::new(3.0, 4e-6, -3e-6, 5e-6);
     state
 }
 
 /// The Jacobian of `model` at [`sample_state`], by central differences through `boxplus` and `boxminus`.
 #[cfg(test)]
-fn measurement_differences<M, const R: usize>(model: &M) -> SMatrix<f64, R, 17>
+fn measurement_differences<M, const R: usize>(model: &M) -> SMatrix<f64, R, 19>
 where
-    M: estimate::model::GaussianMeasurement<crate::NavState17<f64>>,
+    M: estimate::model::GaussianMeasurement<crate::NavState19<f64>>,
     M::Z: estimate::manifold::Manifold<Scalar = f64, Dim = nalgebra::Const<R>>,
 {
     use estimate::manifold::Manifold;
 
-    let mut jacobian = SMatrix::<f64, R, 17>::zeros();
+    let mut jacobian = SMatrix::<f64, R, 19>::zeros();
     for (index, mut column) in jacobian.column_iter_mut().enumerate() {
         let size = match index {
             0..3 => 10.0,
             3..6 => 0.01,
+            // The bias of a magnetometer, which is a few 1e-6 T.
+            16..19 => 1e-10,
             _ => 1e-4,
         };
-        let mut step = SVector::<f64, 17>::zeros();
+        let mut step = SVector::<f64, 19>::zeros();
         step[index] = size;
         let forward = model.observe(&sample_state().boxplus(&step));
         let backward = model.observe(&sample_state().boxplus(&-step));
@@ -341,7 +337,7 @@ where
 #[cfg(test)]
 pub(crate) fn assert_jacobian_matches<M, const R: usize>(name: &str, model: &M)
 where
-    M: estimate::model::LinearizeMeasurement<crate::NavState17<f64>>,
+    M: estimate::model::LinearizeMeasurement<crate::NavState19<f64>>,
     M::Z: estimate::manifold::Manifold<Scalar = f64, Dim = nalgebra::Const<R>>,
 {
     let analytic = model.observation_jacobian(&sample_state()).unwrap();
@@ -360,19 +356,19 @@ mod tests {
     use super::{Coast, InsNoise, sample_state as state};
     use crate::state::narrow;
     use crate::{
-        AccelBiasWalk, AccelNoise, GyroBiasWalk, GyroNoise, Micros, Motion, NavState, NavState15, NavState17, Vec3,
+        AccelBiasWalk, AccelNoise, GyroBiasWalk, GyroNoise, Micros, Motion, NavState, NavState15, NavState19, Vec3,
         mechanize,
     };
 
-    type Matrix17 = SMatrix<f64, 17, 17>;
+    type Matrix19 = SMatrix<f64, 19, 19>;
 
     /// The numbers are in SI units.
-    const NOISE: InsNoise<2> = InsNoise {
+    const NOISE: InsNoise<4> = InsNoise {
         accel: AccelNoise::from_si(0.05),
         gyro: GyroNoise::from_si(1e-3),
         accel_bias: AccelBiasWalk::from_si(1e-3),
         gyro_bias: GyroBiasWalk::from_si(1e-5),
-        extra: [0.2, 0.03],
+        extra: [0.2, 3e-8, 4e-8, 5e-8],
     };
 
     const TWO_SECONDS: Micros = Micros(2_000_000);
@@ -386,15 +382,15 @@ mod tests {
     }
 
     /// The transition Jacobian by central differences through `boxplus` and `boxminus`.
-    fn differences(start: &NavState17<f64>, transition: impl Fn(&NavState17<f64>) -> NavState17<f64>) -> Matrix17 {
-        let mut jacobian = Matrix17::zeros();
+    fn differences(start: &NavState19<f64>, transition: impl Fn(&NavState19<f64>) -> NavState19<f64>) -> Matrix19 {
+        let mut jacobian = Matrix19::zeros();
         for (index, mut column) in jacobian.column_iter_mut().enumerate() {
             let size = match index {
                 0..3 => 10.0,
                 3..6 => 0.01,
                 _ => 1e-4,
             };
-            let mut step = SVector::<f64, 17>::zeros();
+            let mut step = SVector::<f64, 19>::zeros();
             step[index] = size;
             let forward = transition(&start.boxplus(&step));
             let backward = transition(&start.boxplus(&-step));
@@ -420,7 +416,7 @@ mod tests {
     fn coast_jacobian_matches_differences() {
         let coast = Coast::default();
         let gap = Micros(500_000);
-        let analytic: Matrix17 = coast.transition_jacobian(&state(), &gap).unwrap();
+        let analytic: Matrix19 = coast.transition_jacobian(&state(), &gap).unwrap();
         let differences = differences(&state(), |state| coast.transition(state, &gap));
         // Rounding the large Earth-fixed coordinates limits the differences to a few 1e-8.
         let error = (analytic - differences).amax();
@@ -437,7 +433,7 @@ mod tests {
         assert_eq!(coasted, expected);
     }
 
-    fn assert_is_a_covariance(noise: &Matrix17) {
+    fn assert_is_a_covariance(noise: &Matrix19) {
         assert_eq!(*noise, noise.transpose());
         let smallest = noise.symmetric_eigen().eigenvalues.min();
         assert!(smallest > -1e-12 * noise.amax(), "eigenvalue {smallest}");
@@ -450,7 +446,7 @@ mod tests {
             duration: Time::new::<time::second>(seconds),
             ..motion()
         };
-        let noise: Matrix17 = NOISE.process_noise(&state(), &motion);
+        let noise: Matrix19 = NOISE.process_noise(&state(), &motion);
         assert_is_a_covariance(&noise);
         let variances = [
             (0, 0.05 * 0.05 * seconds * seconds * seconds / 3.0),
@@ -467,7 +463,9 @@ mod tests {
         let covariance = 0.05 * 0.05 * seconds * seconds / 2.0;
         assert!((noise[(0, 3)] - covariance).abs() <= 1e-12 * covariance);
         assert!((noise[(15, 15)] - 0.04 * seconds).abs() < 1e-15);
-        assert!((noise[(16, 16)] - 9e-4 * seconds).abs() < 1e-15);
+        for (index, variance) in [(16, 9e-16), (17, 16e-16), (18, 25e-16)] {
+            assert!((noise[(index, index)] / (variance * seconds) - 1.0).abs() < 1e-12);
+        }
     }
 
     #[test]
@@ -477,18 +475,18 @@ mod tests {
             (coast.acceleration, coast.rotation),
             (AccelNoise::from_si(5.0), GyroNoise::from_si(0.2))
         );
-        let noise: Matrix17 = coast.process_noise(&state(), &TWO_SECONDS);
+        let noise: Matrix19 = coast.process_noise(&state(), &TWO_SECONDS);
         assert_is_a_covariance(&noise);
         assert!((noise[(0, 0)] - 25.0 * 8.0 / 3.0).abs() < 1e-12);
         assert!((noise[(0, 3)] - 25.0 * 2.0).abs() < 1e-12);
         assert!((noise[(3, 3)] - 25.0 * 2.0).abs() < 1e-12);
         assert!((noise[(6, 6)] - 0.04 * 2.0).abs() < 1e-12);
-        assert_eq!(noise.fixed_view::<8, 8>(9, 9).amax().to_bits(), 0.0_f64.to_bits());
+        assert_eq!(noise.fixed_view::<10, 10>(9, 9).amax().to_bits(), 0.0_f64.to_bits());
     }
 
     /// Checks that the noise of two half steps, the first pushed through the second's transition,
     /// is that of one whole step in the position and velocity blocks.
-    fn assert_halves_add_up(half: &Matrix17, transition: &Matrix17, whole: &Matrix17, tolerance: f64) {
+    fn assert_halves_add_up(half: &Matrix19, transition: &Matrix19, whole: &Matrix19, tolerance: f64) {
         let halves = transition * half * transition.transpose() + half;
         for (row, column) in [(0, 0), (0, 3), (3, 0), (3, 3)] {
             let expected = whole.fixed_view::<3, 3>(row, column);

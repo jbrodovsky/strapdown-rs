@@ -1063,7 +1063,7 @@ fn the_true_biases_are_those_in_the_last_measurements() {
     let mut simulated = SimulatedSensors::new(motion(), imu_errors(), IMU_INTERVAL, None, SECOND, 5).unwrap();
     while let Ok(Some(_)) = simulated.next() {}
     let mut suite = SensorSuite::new(SensorErrors::new(imu_errors()), 5).unwrap();
-    assert_eq!(suite.baro_bias(), None);
+    assert_eq!((suite.baro_bias(), suite.mag_bias()), (None, None));
     let turn_on = suite.imu_biases();
     for time in (0..=SECOND.0).step_by(TICK).map(Micros) {
         suite
@@ -1077,14 +1077,18 @@ fn the_true_biases_are_those_in_the_last_measurements() {
 
     // Without noise, the bias is all that a reading is off by.
     let mut suite = SensorSuite::new(only_bias(), 5).unwrap();
-    let pressure = level().air.air.pressure;
     for index in 0..10 {
         suite.sample(Micros(index * SECOND.0), &level(), None).unwrap();
-        let bias = suite.baro_bias().unwrap();
-        let event = suite.by_ref().find(|event| kind(event) == Kind::Baro).unwrap();
-        assert_eq!(reading(&event).0, [(pressure + bias).value]);
-        assert_ne!(bias, pascals(0.0));
-        suite.by_ref().for_each(drop);
+        let baro = vec![suite.baro_bias().unwrap().value];
+        let mag = suite.mag_bias().unwrap().si().iter().copied().collect();
+        let events: Vec<_> = suite.by_ref().collect();
+        for (sensor, bias) in [(Kind::Baro, baro), (Kind::Mag, mag)] {
+            let event = events.iter().find(|event| kind(event) == sensor).unwrap();
+            let truth = exact_reading(sensor, &level()).unwrap();
+            let expected: Vec<_> = truth.iter().zip(&bias).map(|(truth, bias)| truth + bias).collect();
+            assert_eq!(reading(event).0, expected);
+            assert!(bias.iter().all(|bias| bias.abs() > 0.0));
+        }
     }
 }
 

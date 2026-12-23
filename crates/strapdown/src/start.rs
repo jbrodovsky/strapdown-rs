@@ -164,27 +164,25 @@ impl StartState {
     /// **The bias of a barometer:** 100 m, if nothing better is known. The weather and the geoid can be that large
     /// together.
     ///
-    /// **The turn of a magnetometer:** as large as the error of the field across the Earth's, along the ground, over
-    /// the horizontal part of the Earth's field. At 45 degrees north, 1 uT across 21 uT is 0.048 rad, or 2.7 degrees.
-    /// These come together in it:
+    /// **The bias of a magnetometer**, along each axis: what a calibration leaves of the field on board, with the
+    /// motors running. 1 uT across the horizontal part of the Earth's field, which is 21 uT at 45 degrees north,
+    /// turns the heading by 2.7 degrees.
     ///
-    /// - what calibration leaves of iron and currents on board, with the motors running;
-    /// - the error of the declination in [`magnetic_field`](crate::InsConfig::magnetic_field);
-    /// - what the filter's error in tilt [does to the heading](crate::mag#what-the-model-leaves-out). In a hover, a
-    ///   bias of the accelerometer of 0.03 m/s^2 passes for 0.18 degrees of tilt, and turns the heading by 0.36.
+    /// **A filter that is told too little is sure of a wrong heading**, because a bias doesn't average out. In
+    /// simulation, the magnetometer had a bias with a deviation of 1 uT on each axis. This is how many of 96 hovers of
+    /// 10 minutes left three of the standard deviations that the filter stated, and how large the error of the bias
+    /// was after a minute of turns, squared, against the variance that the filter stated:
     ///
-    /// **A filter that is told too little is sure of a wrong heading**, because the error doesn't average out. In 96
-    /// simulated hovers of 10 minutes, the magnetometer had a bias with a deviation of 0.5 uT on each axis. So many
-    /// left three of the standard deviations that the filter stated:
+    /// | Told | Hovers outside | Error of the bias in turns |
+    /// |---|---|---|
+    /// | 0 | 81 | |
+    /// | 0.5 uT | 23 | 1.72 |
+    /// | 1 uT | 4 | 1.02 |
+    /// | 2 uT | 4 | 0.97 |
     ///
-    /// | Told | Outside |
-    /// |---|---|
-    /// | 0 | 96 |
-    /// | 0.5 uT | 15 |
-    /// | 1 uT | 3 |
-    /// | 2 uT | 7 |
-    ///
-    /// So allow for about twice the error that is expected. Allowing for more didn't help.
+    /// So tell it what is expected, or up to twice that. Without a calibration, a small sensor can be tens of
+    /// microteslas off, which is too much: above a fifth of the horizontal part of the Earth's field, a `Ukf` refuses
+    /// samples. It also predicts for states that are 4.4 deviations away, and there the bias cancels that field.
     ///
     /// # Errors
     ///
