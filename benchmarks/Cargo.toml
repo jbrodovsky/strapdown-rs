@@ -1,0 +1,25 @@
+# A workspace of its own: what it compares v2 with may be large or need a C compiler, and neither
+# belongs in the root workspace or its lock file.
+[workspace]
+
+[package]
+name = "strapdown-benchmarks"
+version = "0.1.0"
+authors = ["James Brodovsky"]
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+rust-version = "1.100"
+
+[lib]
+# The workspace root's `.cargo/config.toml` gives rustdoc a header by a path relative to that
+# root, which is not found from here.
+doctest = false
+
+[dependencies]
+# The nalgebra of v1's public types. v2's is re-exported by `strapdown`.
+nalgebra34 = { package = "nalgebra", version = "0.34" }
+strapdown = { path = "../crates/strapdown" }
+strapdown-physics = { path = "../crates/strapdown-physics" }
+# v1, as it was on `main` when v2 branched. Its library is also called `strapdown`.
+strapdown-v1 = { package = "strapdown-core", git = "https://github.com/jbrodovsky/strapdown-rs", rev = "2f4b3f8c84127200909bd85d163fabac209373d7" }
