@@ -22,6 +22,10 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
   - `Multirotor`, with four rotors that lag, push and drag, and the numbers of PX4's x500;
   - `Aerosonde`, a fixed-wing aircraft of 11 kg that stalls, with a propeller and its motor, from published
     numbers;
+- `Ground`, flat and with friction, on which such a body can stand, land and slide. It touches the ground with the
+  `ContactPoint`s of its `Airframe`. It can start at rest there, and says when it touched down, and how;
+- `Launcher`, a rail that brings a fixed-wing aircraft up to flying speed. The aircraft lies still on it until it is
+  launched;
 - `Environment`, with what is around that body: gravity and air (`Earth`), wind that is steady, changes with
   the height or has gusts (`Wind`), and the magnetic field;
 - `Simulator`, which joins `FlightDynamics` and `SensorSuite` into one vehicle that flies. It implements

@@ -101,7 +101,8 @@ pub struct InsConfig {
     ///
     /// - **In a hover, nothing shows it.** Five minutes after 5 uT were added across the Earth's field, the heading was
     ///   13 degrees off, and the filter stated 1.75. No sample was rejected, nor with 10 uT. So neither the stated
-    ///   deviation nor the reports can tell a failsafe that the heading is wrong.
+    ///   deviation nor the reports can tell a failsafe that the heading is wrong. [`NavHealth`](crate::health) has more
+    ///   numbers.
     /// - **When the vehicle then accelerates, it costs position**, because the filter rejects good velocities. After a
     ///   minute of hover with the field, a dash to 10 m/s within 4 s cost up to 5 m with 5 uT, 9 m with 10 uT and 14 m
     ///   with 15 uT. The error was under 4.5 m again within 15 s.
@@ -133,7 +134,7 @@ impl InsConfig {
     }
 
     /// Checks that every number can be used.
-    fn check(&self) -> Result<(), NavError> {
+    pub(crate) fn check(&self) -> Result<(), NavError> {
         let Self { noise, coast, .. } = self;
         let densities = [
             (noise.accel.si(), "accelerometer noise"),
@@ -213,11 +214,15 @@ impl InsConfig {
 /// | 1 rad | 2 min | about 8 degrees | about 60 degrees |
 /// | 2 degrees | 10 min | under 10 degrees | about 45 degrees |
 ///
-/// So start when the vehicle moves, or give the start a heading that is known and don't leave the
-/// vehicle at rest for minutes. A hover is no better than standing still. A magnetometer holds the heading in
-/// both, as well as its bias is known, and [as long as the field on board stays the
-/// same](InsConfig::unmodeled_magnetic_field). But it doesn't put right a heading that is off by much more than the
-/// [start says](crate::StartSigmas::heading): the gate then rejects its samples until the vehicle accelerates.
+/// **So don't run a filter while the vehicle stands.** An [`Alignment`](crate::Alignment) takes its place there. It finds
+/// the start state from the same events, stays as uncertain as it has to be, and hands over when the vehicle is to move.
+/// Without a magnetometer it finds no heading either, and says so.
+///
+/// A hover is no better than standing still. A magnetometer holds the heading in both, as well as its bias is known, and
+/// [as long as the field on board stays the same](InsConfig::unmodeled_magnetic_field). But it doesn't put right a
+/// heading that is off by much more than the [start says](crate::StartSigmas::heading): the gate then rejects its
+/// samples until the vehicle accelerates. In the air, ask a [`NavHealth`](crate::NavHealth) whether anything has shown
+/// the heading lately.
 ///
 /// # Outliers
 ///
@@ -239,7 +244,7 @@ impl InsConfig {
 /// use strapdown::{
 ///     AccelBiasWalk, AccelNoise, BaroBiasWalk, Body, Estimator, Geodetic, GyroBiasWalk, GyroNoise, ImuIncrement,
 ///     Ins, InsConfig, InsNoise, LatitudeLongitude, MagBiasWalk, Micros, NavState15, Ned, Rot, SensorEvent,
-///     SensorSample, StartSigmas, StartState, Vec3,
+///     SensorSample, StartBiases, StartSigmas, StartState, Vec3,
 /// };
 ///
 /// let place = Geodetic::new(
@@ -255,6 +260,7 @@ impl InsConfig {
 ///     velocity: Vec3::zeros(),
 ///     // Level, and heading north.
 ///     attitude: place.ned_to_ecef() * Rot::<Body, Ned>::identity(),
+///     biases: StartBiases::default(),
 ///     sigmas: StartSigmas {
 ///         position: Length::new::<length::meter>(2.0),
 ///         velocity: Velocity::new::<velocity::meter_per_second>(0.2),
@@ -480,12 +486,7 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
 
     /// Checks the numbers of an IMU sample, and that its interval follows on from what came before.
     fn check_imu(&self, end: Micros, increment: &ImuIncrement) -> Result<(), NavError> {
-        if !is_finite(increment.angle.si()) || !is_finite(increment.velocity.si()) {
-            return Err(NavError::NonFinite { what: "imu" });
-        }
-        if increment.interval == Micros(0) {
-            return Err(NavError::Invalid { what: "imu interval" });
-        }
+        increment.check()?;
         let start = self.next_start();
         if end.since(increment.interval) == Some(start) {
             return Ok(());
@@ -742,7 +743,8 @@ mod tests {
         Estimator, FixVelocity, Geodetic, GnssFix, GroundVelocityModel, GyroBiasWalk, GyroNoise, ImuIncrement,
         InsFilter, InsNoise, LatitudeLongitude, MagBiasWalk, MeasurementKind, MeasurementReport, Micros, Motion,
         NavError, NavSolution, NavState15, NavState16, Ned, Outcome, PositionModel, RangeSample, RollPitchHeading, Rot,
-        SensorEvent, SensorSample, StartSigmas, StartState, Vec3, VelocityModel, earth_rate, gravity, mechanize,
+        SensorEvent, SensorSample, StartBiases, StartSigmas, StartState, Vec3, VelocityModel, earth_rate, gravity,
+        mechanize,
     };
 
     type State = NavState15<f64>;
@@ -771,6 +773,7 @@ mod tests {
             position: place.to_ecef(),
             velocity: Vec3::zeros(),
             attitude: place.ned_to_ecef() * Rot::<Body, Ned>::from_roll_pitch_heading(north_east),
+            biases: StartBiases::default(),
             sigmas: StartSigmas {
                 position: Length::new::<length::meter>(2.0),
                 velocity: Velocity::new::<velocity::meter_per_second>(0.2),

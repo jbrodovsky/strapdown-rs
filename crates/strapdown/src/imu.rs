@@ -7,7 +7,8 @@
 use nalgebra::UnitQuaternion;
 use uom::si::f64::Time;
 
-use crate::{Body, LinearVelocity, Micros, Rot, RotationVector, Vec3};
+use crate::gnss::is_finite;
+use crate::{Body, LinearVelocity, Micros, NavError, Rot, RotationVector, Vec3};
 
 /// One sample of raw IMU output: increments over an interval that ends at the sample.
 ///
@@ -33,6 +34,19 @@ pub struct ImuIncrement {
     pub velocity: Vec3<Body, LinearVelocity>,
     /// The length of the interval.
     pub interval: Micros,
+}
+
+impl ImuIncrement {
+    /// Checks that the numbers are finite and that the interval isn't empty.
+    pub(crate) fn check(&self) -> Result<(), NavError> {
+        if !is_finite(self.angle.si()) || !is_finite(self.velocity.si()) {
+            return Err(NavError::NonFinite { what: "imu" });
+        }
+        if self.interval == Micros(0) {
+            return Err(NavError::Invalid { what: "imu interval" });
+        }
+        Ok(())
+    }
 }
 
 /// The motion over an interval, corrected for coning and sculling and resolved in the body axes

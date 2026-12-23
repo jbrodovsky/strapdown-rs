@@ -19,7 +19,7 @@ use strapdown::uom::si::velocity::meter_per_second;
 use strapdown::uom::si::{acceleration, angular_velocity, time};
 use strapdown::{
     AccelBiasWalk, Estimator, Geodetic, GyroBiasWalk, LatitudeLongitude, LinearVelocity, Ltp, Micros, Plant,
-    RollPitchHeading, Rot, SensorSource, StartSigmas, StartState, TangentPlane, Vec3, earth_rate,
+    RollPitchHeading, Rot, SensorSource, StartBiases, StartSigmas, StartState, TangentPlane, Vec3, earth_rate,
 };
 use strapdown_autopilot::orientate::vehicle::path::{IntegralLineOfSight, LineOfSight, PurePursuit, VectorField};
 use strapdown_autopilot::{
@@ -116,6 +116,7 @@ fn estimator_start(plane: &TangentPlane, truth: &BodyState) -> StartState {
         position: truth.position + axes * Vec3::north_east_down::<meter>(2.0, -2.0, 2.0),
         velocity: truth.velocity + axes * Vec3::north_east_down::<meter_per_second>(-0.2, 0.2, 0.2),
         attitude: Rot::from_raw(UnitQuaternion::from_scaled_axis(axes.raw() * turn) * truth.attitude.raw()),
+        biases: StartBiases::default(),
         sigmas: StartSigmas {
             position: Length::new::<meter>(2.0),
             velocity: Velocity::new::<meter_per_second>(0.2),

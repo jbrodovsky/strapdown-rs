@@ -13,7 +13,7 @@ use strapdown_physics::Airframe;
 
 #[test]
 fn the_x500_has_the_numbers_of_its_airframe() {
-    let physics::Multirotor { mass, rotors } = physics::Multirotor::x500().unwrap();
+    let physics::Multirotor { mass, rotors, .. } = physics::Multirotor::x500().unwrap();
     let of_the_airframe = MultirotorProperties {
         mass: mass.mass(),
         rotor_offset: rotors.offset,

@@ -11,8 +11,8 @@ use strapdown::uom::si::{
 };
 use strapdown::{
     AccelBiasWalk, BaroBiasWalk, Geodetic, GyroBiasWalk, Ins, InsConfig, InsFilter, InsNoise, LatitudeLongitude,
-    MagBiasWalk, MagneticField, Micros, NavState, Ned, Rot, SensorEvent, SensorSample, StartSigmas, StartState,
-    TangentPlane, Vec3,
+    MagBiasWalk, MagneticField, Micros, NavState, Ned, Rot, SensorEvent, SensorSample, StartBiases, StartSigmas,
+    StartState, TangentPlane, Vec3,
 };
 use strapdown_physics::{
     Airframe, BaroErrors, GnssErrors, GustConditions, Gusts, ImuErrors, MagErrors, SensorErrors, Simulator, Wind,
@@ -162,6 +162,7 @@ where
         velocity: truth.velocity + axes * Vec3::north_east_down::<velocity::meter_per_second>(-0.2, 0.2, 0.2),
         attitude: Rot::from_raw(UnitQuaternion::from_scaled_axis(axes.raw() * turn) * truth.attitude.raw()),
         sigmas: start_sigmas(),
+        biases: StartBiases::default(),
     };
     let covariance = start.covariance().unwrap();
 

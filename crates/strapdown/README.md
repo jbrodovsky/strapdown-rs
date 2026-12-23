@@ -15,8 +15,10 @@ random walks of biases (`AccelNoise`, `GyroNoise`, `AccelBiasWalk`, `GyroBiasWal
 filter propagate that state (`InsNoise`, `Coast`), GNSS fixes with their measurement models (`GnssFix`,
 `PositionModel`, `VelocityModel`, `GroundVelocityModel`), the measurement models of a barometer
 (`BaroModel`) and a magnetometer (`MagModel`), time-stamped sensor events (`SensorEvent`), the starting
-state (`StartState`), an inertial navigation system that runs any Gaussian filter from `estimate` on
-those events (`Ins`) and the error type (`NavError`).
+state (`StartState`), a detector of vehicles that stand still (`Standstill`), the alignment that finds the
+starting state of one (`Alignment`), an inertial navigation system that runs any Gaussian filter from
+`estimate` on those events (`Ins`), a judge of what in its solution can be trusted (`NavHealth`) and the
+error type (`NavError`).
 
 Two parts can be your own. Whatever turns events into a solution is an `Estimator`, and its documentation says
 how much of an `Ins` you can keep. Whatever gives events is a `SensorSource`, or a `Plant` if it takes commands too,

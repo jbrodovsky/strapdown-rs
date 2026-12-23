@@ -18,7 +18,8 @@ use strapdown::{
     AccelBiasWalk, AccelNoise, AirspeedSample, BaroBiasWalk, BaroSample, Covariance, Estimator, FixVelocity,
     GateConfig, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, Ins, InsConfig, InsFilter, InsNoise, LatitudeLongitude,
     MagBiasWalk, MagSample, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, NavState15, Outcome,
-    Position, RangeSample, RollPitchHeading, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+    Position, RangeSample, RollPitchHeading, SensorEvent, SensorSample, SensorSource, StartBiases, StartSigmas,
+    StartState, Vec3,
 };
 use strapdown_cli::OutcomeCounts;
 use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
@@ -166,6 +167,7 @@ fn record<M: Trajectory>(
         position: truth.position,
         velocity: truth.velocity,
         attitude: truth.attitude,
+        biases: StartBiases::default(),
         sigmas: sigmas(),
     };
     let mut events = Vec::new();

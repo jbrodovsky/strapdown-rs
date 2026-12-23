@@ -13,8 +13,8 @@ use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic
 use strapdown::{
     AccelBiasWalk, AccelNoise, BaroBiasWalk, BaroSample, Estimator, Geodetic, GyroBiasWalk, GyroNoise, Ins, InsConfig,
     InsFilter, InsNoise, LatitudeLongitude, MagBiasWalk, MagSample, MagneticField, MeasurementKind, MeasurementReport,
-    Micros, NavSolution, Ned, Outcome, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
-    standard_atmosphere,
+    Micros, NavSolution, Ned, Outcome, SensorEvent, SensorSample, SensorSource, StartBiases, StartSigmas, StartState,
+    Vec3, standard_atmosphere,
 };
 use strapdown_cli::config::{Date, EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
@@ -71,6 +71,7 @@ fn drive(seconds: u64) -> (StartState, Vec<SensorEvent>) {
         position: truth.position,
         velocity: truth.velocity,
         attitude: truth.attitude,
+        biases: StartBiases::default(),
         sigmas: StartSigmas {
             position: meters(2.0),
             velocity: Velocity::new::<velocity::meter_per_second>(0.2),

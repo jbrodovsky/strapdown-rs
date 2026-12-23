@@ -125,7 +125,8 @@ pub struct NavSolution {
     /// **The heading can be wrong by far more than this says while the vehicle hovers or stands still.** With a
     /// magnetometer, that is so if the field on board changes: in simulated hovers with an [`Ins`](crate::Ins),
     /// 5 uT that were added left the heading 13 degrees off, and this stated 1.75. No sample was rejected, so the
-    /// [`MeasurementReport`]s don't show it either. Don't let a failsafe rely on this alone. Without a magnetometer,
-    /// see [what `Ins` says about standing still](crate::Ins#standing-still).
+    /// [`MeasurementReport`]s don't show it either. Without a magnetometer, see [what `Ins` says about standing
+    /// still](crate::Ins#standing-still). Don't let a failsafe rely on this alone. A [`NavHealth`](crate::NavHealth)
+    /// finds the second case, though [not the first](crate::health).
     pub attitude_covariance: Covariance<Ned, RotationVector>,
 }

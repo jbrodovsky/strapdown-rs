@@ -45,7 +45,8 @@ barometer, a magnetometer, an airspeed sensor and a range finder. The mechanizat
 first. With the second, the EKF's and UKF's stated uncertainty is checked against their real error over many
 runs. It also simulates a vehicle that moves by the forces and torques on it, in wind and over the real
 Earth, and compares that with [NASA's reference flights](crates/strapdown-physics/NASA.md). Two vehicles are
-there: a multirotor with the numbers of PX4's x500, and the Aerosonde, a small fixed-wing aircraft.
+there: a multirotor with the numbers of PX4's x500, and the Aerosonde, a small fixed-wing aircraft. Both can
+stand on flat ground, land on it and slide over it, and a launcher brings the aircraft up to flying speed.
 
 [`strapdown-autopilot`](crates/strapdown-autopilot/) has the standard autopilot (`Autopilot`): one step from
 sensor events to actuator settings. Its parts can be swapped: the estimator, the law that steers along a

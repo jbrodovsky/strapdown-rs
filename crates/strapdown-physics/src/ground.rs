@@ -1,0 +1,353 @@
+//! Flat ground that a vehicle can stand on, land on and slide over.
+//!
+//! The ground is a [`Ground`]: how high it is, and how much friction it has. A vehicle touches it with a few
+//! [`ContactPoint`]s, such as its feet, which its [`Airframe`](crate::Airframe) names. Only these points touch.
+//! Everything between them goes through the ground.
+//!
+//! # Equations
+//!
+//! Each point is on two springs with dampers. One pushes it up, out of the ground. The other pulls it along the
+//! ground, back to the place where it holds on. For a point that is `d` below the ground and `s` away from that place,
+//! and that moves down at `w` and along the ground at `v`:
+//!
+//! ```text
+//! push = stiffness d + damping w           straight up, and never less than zero
+//! grip = -(stiffness s + damping v)        along the ground, and never more than friction * push
+//! ```
+//!
+//! Up is square to the ellipsoid. A point that isn't below the ground has neither force.
+//!
+//! # Where a point holds on
+//!
+//! A point holds on where it touched down. If the spring along the ground would then have to pull with more than the
+//! friction, the point slides, and drags that place along behind it. So a vehicle that is pushed a little gives by a
+//! few millimetres and stays there, for as long as it takes. If the grip only grew with the speed, it would creep.
+//!
+//! The places change between the [steps](crate::FlightDynamics::step) of the motion, and stay where they are during
+//! one. A step looks at the forces four times, twice of them at guesses of where the vehicle will be. A guess must not
+//! drag anything along. A step that fails also has nothing to undo then.
+//!
+//! # What to expect of it
+//!
+//! - **A vehicle that starts on the ground** lies still from the first step on if
+//!   [`FlightDynamics::on_ground`](crate::FlightDynamics::on_ground) puts it there.
+//! - **A vehicle that starts below the ground** starts with its springs pressed together, and they throw it out. It
+//!   can fly up many times as high as it was deep.
+//! - **A vehicle on its back** lies on whichever points are then the lowest. If it had none up there, it would hang
+//!   from its feet, with the rest of it below the ground.
+//! - **A landing bounces.** The vehicle comes back up with about 30 % of the speed that it came down with if it lands
+//!   level, and with up to two thirds if a single point below its centre of mass takes it all.
+//! - **A hard landing breaks nothing.** The springs take any speed. At 50 m/s, the points sink half a metre into the
+//!   ground, where a real vehicle would be a wreck. Whether a landing was too hard is for the user of the simulator to
+//!   say.
+//!
+//! # Examples
+//!
+//! An x500 that stands on grass, takes a jump, and comes down again:
+//!
+//! ```
+//! use strapdown::nalgebra::SVector;
+//! use strapdown::uom::si::f64::{Angle, AngularVelocity, Length};
+//! use strapdown::uom::si::{angle, length, velocity};
+//! use strapdown::{LatitudeLongitude, Micros, Vec3};
+//! use strapdown_physics::{Earth, Environment, FlightDynamics, Ground, Multirotor, Wind};
+//!
+//! let meters = Length::new::<length::meter>;
+//! let below = LatitudeLongitude {
+//!     latitude: Angle::new::<angle::degree>(45.0),
+//!     longitude: Angle::new::<angle::degree>(10.0),
+//! };
+//! let grass = Ground::grass(meters(100.0));
+//! let north = Angle::default();
+//! let calm = Environment { earth: Earth::wgs84(), wind: Wind::Calm, magnetic_field: Vec3::zeros() };
+//! let motors_off = SVector::zeros();
+//!
+//! let vehicle = Multirotor::x500()?;
+//! let full_speed = [vehicle.rotors.max_speed; 4];
+//! let mut x500 = FlightDynamics::on_ground(vehicle, calm, grass, below, north, motors_off, Micros(0))?;
+//! assert!(x500.is_on_ground());
+//! for _ in 0..200 {
+//!     x500.step(&full_speed, Micros(1_000))?;
+//! }
+//! assert!(!x500.is_on_ground());
+//! while !x500.is_on_ground() {
+//!     x500.step(&[AngularVelocity::default(); 4], Micros(1_000))?;
+//! }
+//! if let Some(touchdown) = x500.take_touchdown() {
+//!     let speed = touchdown.state.velocity.norm();
+//!     assert!(speed > x500.state().velocity.norm(), "the ground already slows it down");
+//! }
+//! # Ok::<(), strapdown::NavError>(())
+//! ```
+
+use strapdown::nalgebra::Vector3;
+use strapdown::uom::si::f64::{Acceleration, Length, Mass, MassRate, SurfaceTension};
+use strapdown::uom::si::{acceleration, mass_rate, surface_tension};
+use strapdown::{AngularRate, Body, Ecef, LinearVelocity, Micros, NavError, Ned, Position, Rot, Vec3};
+
+use crate::environment::Place;
+use crate::sensors::check_magnitudes;
+use crate::{BodyState, Loads};
+
+/// The most points with which a vehicle can touch the ground.
+const MAX_POINTS: usize = 8;
+
+/// Flat ground at one height.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ground {
+    /// The height above the ellipsoid.
+    pub height: Length,
+    /// The coefficient of friction: how hard the ground can hold on to a point, over how hard it pushes it up.
+    pub friction: f64,
+}
+
+impl Ground {
+    /// A meadow at `height`, with a friction of 0.45.
+    ///
+    /// That was measured on a natural rugby pitch, with a sled on two steel tubes that weighed 3 to 55 kg: N. P.
+    /// Linthorne and J. E. Cooper, "Effect of the coefficient of friction of a running surface on sprint time in a
+    /// sled-towing exercise", *Sports Biomechanics* 12(2), 2013, table I.
+    ///
+    /// The sled was moving. Here, the same number says how hard the ground can hold on to a point that stands still,
+    /// although a thing that stands is usually a little harder to move than one that slides.
+    pub const fn grass(height: Length) -> Self {
+        Self { height, friction: 0.45 }
+    }
+}
+
+/// A point of a vehicle that the ground can push on. The [module](self) has the equations.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ContactPoint {
+    /// Where it is, from the centre of mass.
+    pub place: Vec3<Body, Position>,
+    /// The force for each metre that the ground gives. `uom` files N/m under surface tension.
+    pub stiffness: SurfaceTension,
+    /// The force for each m/s. The unit kg/s is N per m/s.
+    pub damping: MassRate,
+}
+
+impl ContactPoint {
+    /// A point at `place` that sinks in by `sink` when it carries the weight of `load`, and that bounces back from the
+    /// ground with 30 % of its speed.
+    ///
+    /// This holds for a mass of `load` on the point alone. The spring has the stiffness `k = load g / sink`. Its
+    /// damping is `sqrt(k load)`, half of the critical damping. Then the speed after a bounce, which ends when the
+    /// ground stops pushing, is `exp(-2 pi / sqrt(27))` = 0.298 times that before.
+    pub fn new(place: Vec3<Body, Position>, load: Mass, sink: Length) -> Self {
+        let stiffness = load * Acceleration::new::<acceleration::standard_gravity>(1.0) / sink;
+        let damping = libm::sqrt((stiffness * load).value);
+        Self {
+            place,
+            stiffness: SurfaceTension::new::<surface_tension::newton_per_meter>(stiffness.value),
+            damping: MassRate::new::<mass_rate::kilogram_per_second>(damping),
+        }
+    }
+
+    fn check(&self) -> Result<(), NavError> {
+        if !self.place.si().iter().all(|number| number.is_finite()) {
+            return Err(NavError::NonFinite {
+                what: "contact point: place",
+            });
+        }
+        check_magnitudes("contact point: stiffness", &[self.stiffness.value])?;
+        check_magnitudes("contact point: damping", &[self.damping.value])
+    }
+}
+
+/// How a vehicle came down from the air onto the ground.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Touchdown {
+    /// The time of `state`. The first point touched less than one step later.
+    pub time: Micros,
+    /// The last state in the air, with the speed and the attitude that the ground had not changed yet.
+    pub state: BodyState,
+}
+
+/// The points of a vehicle on the ground, and where each of them holds on.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Footing {
+    ground: Ground,
+    feet: [Option<Foot>; MAX_POINTS],
+    /// The first since the last call of `take_touchdown`.
+    touchdown: Option<Touchdown>,
+}
+
+/// A point and its memory.
+#[derive(Debug, Clone, Copy)]
+struct Foot {
+    point: ContactPoint,
+    /// Where it holds on to the ground. `None` in the air.
+    holds_at: Option<Vec3<Ecef, Position>>,
+}
+
+impl Footing {
+    /// The `points` of a vehicle that has not touched `ground` yet.
+    pub(crate) fn new(ground: Ground, points: impl Iterator<Item = ContactPoint>) -> Result<Self, NavError> {
+        if !ground.height.value.is_finite() {
+            return Err(NavError::NonFinite { what: "ground height" });
+        }
+        check_magnitudes("ground friction", &[ground.friction])?;
+
+        let mut points = points.fuse();
+        let feet = [(); MAX_POINTS].map(|()| points.next().map(|point| Foot { point, holds_at: None }));
+        if points.next().is_some() {
+            return Err(NavError::Invalid {
+                what: "contact points: more than 8",
+            });
+        }
+        feet.iter().flatten().try_for_each(|foot| foot.point.check())?;
+        Ok(Self {
+            ground,
+            feet,
+            touchdown: None,
+        })
+    }
+
+    pub(crate) const fn ground(&self) -> &Ground {
+        &self.ground
+    }
+
+    pub(crate) fn points(&self) -> impl Iterator<Item = &ContactPoint> {
+        self.feet.iter().flatten().map(|foot| &foot.point)
+    }
+
+    /// Whether any of the points touches the ground.
+    pub(crate) fn is_on_ground(&self) -> bool {
+        self.feet.iter().flatten().any(|foot| foot.holds_at.is_some())
+    }
+
+    pub(crate) const fn take_touchdown(&mut self) -> Option<Touchdown> {
+        self.touchdown.take()
+    }
+
+    /// What the ground does to `body`, which is in `place`.
+    pub(crate) fn loads(&self, body: &BodyState, place: &Place, earth_rate: Vec3<Ecef, AngularRate>) -> Loads {
+        let above = AboveGround::new(&self.ground, body, place, earth_rate);
+        let mut loads = Loads {
+            force: Vec3::zeros(),
+            torque: Vec3::zeros(),
+        };
+        for foot in self.feet.iter().flatten() {
+            let Some(touch) = above.touch(foot) else { continue };
+            let force = above.to_ned.inverse() * Vec3::from_si(touch.force(&foot.point, self.ground.friction));
+            loads.force = loads.force + force;
+            loads.torque = loads.torque + foot.point.place.cross(force);
+        }
+        loads
+    }
+
+    /// Follows a step that has brought the vehicle from `before` to `body`.
+    pub(crate) fn follow(
+        &mut self,
+        before: Touchdown,
+        body: &BodyState,
+        place: &Place,
+        earth_rate: Vec3<Ecef, AngularRate>,
+    ) {
+        let was_on_ground = self.is_on_ground();
+        self.take_hold(body, place, earth_rate);
+        if !was_on_ground && self.is_on_ground() {
+            self.touchdown.get_or_insert(before);
+        }
+    }
+
+    /// With the vehicle at `body`, its points let go, take hold, or drag along the place where they hold.
+    pub(crate) fn take_hold(&mut self, body: &BodyState, place: &Place, earth_rate: Vec3<Ecef, AngularRate>) {
+        let above = AboveGround::new(&self.ground, body, place, earth_rate);
+        for foot in self.feet.iter_mut().flatten() {
+            foot.holds_at = above.touch(foot).map(|touch| {
+                let dragged = Vec3::<Ned, Position>::from_si(touch.dragged(&foot.point, self.ground.friction));
+                foot.holds_at.unwrap_or(touch.position) + above.ned_to_ecef * dragged
+            });
+        }
+    }
+}
+
+/// Where a body is above the ground, and how it moves over it.
+struct AboveGround {
+    /// Of the centre of mass.
+    position: Vec3<Ecef, Position>,
+    /// Of the centre of mass, in m.
+    height: f64,
+    to_ned: Rot<Body, Ned>,
+    ned_to_ecef: Rot<Ned, Ecef>,
+    velocity: Vec3<Ned, LinearVelocity>,
+    /// Relative to the ground, which turns with the Earth.
+    rate: Vec3<Body, AngularRate>,
+}
+
+/// A point below the ground. The bare numbers are in SI units, and along north, east and down.
+struct Touch {
+    /// Where it is on the Earth.
+    position: Vec3<Ecef, Position>,
+    depth: f64,
+    velocity: Vector3<f64>,
+    /// How far it is along the ground from where it holds on.
+    stretch: Vector3<f64>,
+}
+
+impl AboveGround {
+    fn new(ground: &Ground, body: &BodyState, place: &Place, earth_rate: Vec3<Ecef, AngularRate>) -> Self {
+        let ecef_to_ned = place.ned_to_ecef.inverse();
+        Self {
+            position: body.position,
+            height: (place.height - ground.height).value,
+            to_ned: ecef_to_ned * body.attitude,
+            ned_to_ecef: place.ned_to_ecef,
+            velocity: ecef_to_ned * body.velocity,
+            rate: body.rate - body.attitude.inverse() * earth_rate,
+        }
+    }
+
+    /// How `foot` touches the ground, or `None` if it is in the air.
+    fn touch(&self, foot: &Foot) -> Option<Touch> {
+        let arm = self.to_ned * foot.point.place;
+        let depth = arm.si().z - self.height;
+        if depth <= 0.0 {
+            return None;
+        }
+        let velocity = self.velocity + self.to_ned * self.rate.cross(foot.point.place);
+        let position = self.position + self.ned_to_ecef * arm;
+        let from_hold = foot.holds_at.map_or_else(Vec3::zeros, |held_at| position - held_at);
+        let stretch = *(self.ned_to_ecef.inverse() * from_hold).si();
+        Some(Touch {
+            position,
+            depth,
+            velocity: *velocity.si(),
+            stretch: Vector3::new(stretch.x, stretch.y, 0.0),
+        })
+    }
+}
+
+impl Touch {
+    /// How hard the ground pushes the point up, in N.
+    fn push(&self, point: &ContactPoint) -> f64 {
+        (point.stiffness.value * self.depth + point.damping.value * self.velocity.z).max(0.0)
+    }
+
+    /// The force of the ground on the point, in N.
+    fn force(&self, point: &ContactPoint, friction: f64) -> Vector3<f64> {
+        let push = self.push(point);
+        let along_ground = Vector3::new(self.velocity.x, self.velocity.y, 0.0);
+        let hold = self.stretch * -point.stiffness.value - along_ground * point.damping.value;
+        let grip = shortened(hold, friction * push);
+        Vector3::new(grip.x, grip.y, -push)
+    }
+
+    /// How far the point drags along the place where it holds on, in m: as far as the spring is stretched beyond what
+    /// the friction holds.
+    fn dragged(&self, point: &ContactPoint, friction: f64) -> Vector3<f64> {
+        let longest = friction * self.push(point) / point.stiffness.value;
+        self.stretch - shortened(self.stretch, longest)
+    }
+}
+
+/// `vector`, or as much of it as has the length `longest`.
+fn shortened(vector: Vector3<f64>, longest: f64) -> Vector3<f64> {
+    let length = vector.norm();
+    if length > longest {
+        vector * (longest / length)
+    } else {
+        vector
+    }
+}
