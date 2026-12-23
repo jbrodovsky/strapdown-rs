@@ -11,9 +11,12 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
   a torque and a thrust to its actuators;
 - attitude control in between, with any controller from
   [`regulate`](https://github.com/jbrodovsky/regulate) that fits (`AttitudeLaw`). There are two:
-  `regulate`'s own `AttitudeController`, and `PidAttitude`, which is made of three of its PIDs.
+  `regulate`'s own `AttitudeController`, and `PidAttitude`, which is made of three of its PIDs;
+- path following (`PathFollower`): how to get onto a line or an orbit and stay on it, with any law from
+  [`orientate`](https://github.com/jbrodovsky/orientate) that steers along a path (`CourseLaw`). There are
+  four: `LineOfSight`, `IntegralLineOfSight`, `VectorField` and `PurePursuit`.
 
-No vehicle is in here yet, and neither is path following.
+No vehicle is in here yet.
 
 Here a multirotor hangs 10 degrees to the right, and both controllers roll it back to the left:
 

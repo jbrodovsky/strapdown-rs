@@ -7,10 +7,13 @@
 //!    [`torque_and_thrust`] calls it. The [`attitude`] module says which there are.
 //! 3. The [`Vehicle`] turns the torque and thrust into settings of its actuators ([`Allocated`]).
 //!
-//! All three work on a [`FlightState`], which comes from a `strapdown` navigation solution. A part that fails
+//! The command can come from a [`PathFollower`]. It follows a line or an orbit with any [`CourseLaw`], and the
+//! [`path`] module says which there are.
+//!
+//! All of them work on a [`FlightState`], which comes from a `strapdown` navigation solution. A part that fails
 //! returns a [`ControlFault`].
 //!
-//! No vehicle is in here yet, and neither is path following.
+//! No vehicle is in here yet.
 //!
 //! [`strapdown`], [`regulate`] and [`orientate`] appear in the public API, so all three are re-exported: use
 //! these re-exports to get matching versions. The general control and guidance laws are theirs. What depends
@@ -23,12 +26,14 @@ extern crate std;
 
 pub mod attitude;
 pub mod fault;
+pub mod path;
 pub mod state;
 pub mod vehicle;
 
 pub use attitude::{AttitudeLaw, PidAttitude, torque_and_thrust, torque_limits};
 pub use fault::ControlFault;
 pub use orientate;
+pub use path::{CourseLaw, FromPath, Leg, PathFollower, PathPoint, PathSetpoint, Turn};
 pub use regulate;
 pub use state::FlightState;
 pub use strapdown;
