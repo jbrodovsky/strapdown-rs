@@ -488,7 +488,6 @@ fn a_damaged_end_of_data_opcode_is_an_error_after_every_item() {
     }
 }
 
-/// The same bound as for a killed writer, at cuts all through a log of many chunks.
 /// Joined with `cat`, two logs would otherwise pass for the first alone.
 #[test]
 fn bytes_after_the_end_are_an_error() {
@@ -512,6 +511,7 @@ fn bytes_after_the_end_are_an_error() {
     }
 }
 
+/// The same bound as for a killed writer, at cuts all through a log of many chunks.
 #[test]
 fn a_cut_loses_at_most_one_chunk() {
     let path = scratch("cut_bound");
