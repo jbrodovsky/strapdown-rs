@@ -72,13 +72,13 @@ impl<M: Trajectory> Trajectory for FromRest<M> {
         // How far along the motion it is, how fast it goes through it, and how that changes.
         let since = (seconds - REST).max(0.0);
         let (sin, cos) = (PI * since / SETTING_OFF).sin_cos();
-        let (time, speed, change) = if since < SETTING_OFF {
-            let time = (since - SETTING_OFF / PI * sin) / 2.0;
-            (time, (1.0 - cos) / 2.0, PI / SETTING_OFF * sin / 2.0)
+        let (seconds_along, speed, change) = if since < SETTING_OFF {
+            let seconds_along = (since - SETTING_OFF / PI * sin) / 2.0;
+            (seconds_along, (1.0 - cos) / 2.0, PI / SETTING_OFF * sin / 2.0)
         } else {
             (since - SETTING_OFF / 2.0, 1.0, 0.0)
         };
-        let motion = self.0.at(Time::new::<time::second>(time));
+        let motion = self.0.at(Time::new::<time::second>(seconds_along));
         // `change` is in 1/s, and there is no quantity for that.
         let setting_off = Vec3::from_si(motion.velocity.si() * change);
         LocalMotion {

@@ -55,7 +55,7 @@ fn origin() -> Geodetic {
     place(45.0, 10.0, 100.0)
 }
 
-fn in_meters(length: Length) -> f64 {
+fn in_metres(length: Length) -> f64 {
     length.get::<length::meter>()
 }
 
@@ -668,7 +668,7 @@ fn every_segment_starts_fresh_estimators_and_no_track_joins_them() {
     assert!(!outage.keeps(Micros(50 * SECOND)));
     let score = score_withheld(&ekf(), &log, outage).unwrap();
     assert_eq!(score.errors.count, 4);
-    assert!(in_meters(score.errors.max) < 20.0, "{score:?}");
+    assert!(in_metres(score.errors.max) < 20.0, "{score:?}");
 }
 
 /// The fifth position in a row that fails its gate is fused, unless a new run began in between.
@@ -1061,7 +1061,7 @@ fn errors_are_measured_at_the_fix_time() {
     let errors = horizontal_errors(&track, &[exact]);
     assert_eq!(errors.count, 1);
     assert!(
-        in_meters(errors.max) < 1e-6 && in_meters(errors.rms) < 1e-6,
+        in_metres(errors.max) < 1e-6 && in_metres(errors.rms) < 1e-6,
         "{errors:?}"
     );
 
@@ -1071,7 +1071,7 @@ fn errors_are_measured_at_the_fix_time() {
     let at_a_point = off(105_000_000, 5.0, [0.0, -5.0, 0.0]);
     for fix in [high, at_a_point] {
         let errors = horizontal_errors(&track, &[fix]);
-        assert!((in_meters(errors.max) - 5.0).abs() < 1e-3, "{errors:?}");
+        assert!((in_metres(errors.max) - 5.0).abs() < 1e-3, "{errors:?}");
     }
 
     // The ends of the track count, and nothing beyond them.
@@ -1083,7 +1083,7 @@ fn errors_are_measured_at_the_fix_time() {
     ];
     let errors = horizontal_errors(&track, &fixes);
     assert_eq!(errors.count, 2);
-    assert!(in_meters(errors.max) < 1e-6, "{errors:?}");
+    assert!(in_metres(errors.max) < 1e-6, "{errors:?}");
     let ErrorSummary {
         count,
         rms,
@@ -1111,10 +1111,10 @@ fn the_summary_of_errors_is_that_of_their_distances() {
     // The mean of 1, 4, ... 400 is 143.5. The 95th percentile lies 0.95 * 19 = 18.05 steps above the
     // smallest.
     for (value, expected) in [
-        (in_meters(errors.rms), 143.5_f64.sqrt()),
-        (in_meters(errors.median), 10.5),
-        (in_meters(errors.p95), 19.05),
-        (in_meters(errors.max), 20.0),
+        (in_metres(errors.rms), 143.5_f64.sqrt()),
+        (in_metres(errors.median), 10.5),
+        (in_metres(errors.p95), 19.05),
+        (in_metres(errors.max), 20.0),
     ] {
         assert!((value - expected).abs() < 1e-3, "{errors:?}: {expected}");
     }
@@ -1131,7 +1131,7 @@ fn a_track_takes_its_points_in_the_order_of_time() {
         (time, fix_near(&place(seconds), [0.0; 3], 1.0))
     });
     let errors = horizontal_errors(&track, &fixes);
-    assert!(errors.count == 3 && in_meters(errors.max) < 1e-6, "{errors:?}");
+    assert!(errors.count == 3 && in_metres(errors.max) < 1e-6, "{errors:?}");
 }
 
 #[test]
@@ -1146,7 +1146,7 @@ fn withheld_fixes_are_scored_and_never_given_to_the_estimator() {
     // 119 fixes, from 1.004 s to 119.004 s, of which those near 5, 10, ... 115 s are kept.
     assert_eq!(score.errors.count, 119 - 23);
     assert!(
-        in_meters(score.errors.rms) > 1.0 && in_meters(score.errors.rms) < 6.0,
+        in_metres(score.errors.rms) > 1.0 && in_metres(score.errors.rms) < 6.0,
         "{score:?}"
     );
 
@@ -1187,7 +1187,7 @@ fn withheld_fixes_are_compared_with_the_antenna() {
     };
     let score = score_withheld(&estimator, &log, Withhold::KeepEvery(Micros(2 * SECOND))).unwrap();
     assert!(
-        score.errors.count > 20 && in_meters(score.errors.rms) < 1.0,
+        score.errors.count > 20 && in_metres(score.errors.rms) < 1.0,
         "{score:?}"
     );
 }
@@ -1276,8 +1276,8 @@ fn any_estimator_can_be_scored() {
         let lever_arm = Vec3::new::<length::meter>(x, y, z);
         let score = score_estimator("parked", &log, withhold, Micros(0), lever_arm, parked).unwrap();
         assert_eq!(score.errors.count, 4);
-        assert!((in_meters(score.errors.rms) - distance).abs() < 1e-6, "{score:?}");
-        assert!((in_meters(score.errors.max) - distance).abs() < 1e-6, "{score:?}");
+        assert!((in_metres(score.errors.rms) - distance).abs() < 1e-6, "{score:?}");
+        assert!((in_metres(score.errors.max) - distance).abs() < 1e-6, "{score:?}");
         assert!(
             (score.position_nis_per_degree_of_freedom - 2.0).abs() < 1e-12,
             "{score:?}"
@@ -1457,7 +1457,7 @@ fn the_schedule_and_the_score_of_every_run_begin_when_the_estimator_has_settled(
         let score = scored(withhold, settling, expected);
         let of = format!("{withhold:?} after {settling}: {score:?}");
         assert_eq!(score.errors.count, 2 * count, "{of}");
-        assert!((in_meters(score.errors.median) - median).abs() < 1e-6, "{of}");
+        assert!((in_metres(score.errors.median) - median).abs() < 1e-6, "{of}");
         assert!((score.position_nis_per_degree_of_freedom - nis).abs() < 1e-12, "{of}");
     }
     // Nothing is left of runs that end before the settling time does.

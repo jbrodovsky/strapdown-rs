@@ -165,13 +165,13 @@ impl ErrorSummary {
             .collect();
         distances.sort_by(f64::total_cmp);
         let squares: f64 = distances.iter().map(|distance| distance * distance).sum();
-        let meters = Length::new::<length::meter>;
+        let metres = Length::new::<length::meter>;
         Self {
             count: distances.len(),
-            rms: meters((squares / distances.len() as f64).sqrt()),
-            median: meters(percentile(&distances, 50)),
-            p95: meters(percentile(&distances, 95)),
-            max: meters(percentile(&distances, 100)),
+            rms: metres((squares / distances.len() as f64).sqrt()),
+            median: metres(percentile(&distances, 50)),
+            p95: metres(percentile(&distances, 95)),
+            max: metres(percentile(&distances, 100)),
         }
     }
 }
