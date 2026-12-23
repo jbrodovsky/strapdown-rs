@@ -1,0 +1,67 @@
+# cargo-deny configuration. In CI: the `deny` job in ci.yml, and audit.yml.
+# Reference: https://embarkstudios.github.io/cargo-deny/checks/cfg.html
+
+[graph]
+# Every feature and, with no `targets` listed, every platform: a dependency that only builds on
+# Windows is still a dependency.
+all-features = true
+
+# --- Licenses ---------------------------------------------------------------------------------------
+# An allow list: any license not named here fails. That is what keeps copyleft out: GPL, LGPL, AGPL
+# and MPL are not listed, and neither is any license nobody has thought about yet. A crate offered
+# under a choice ("MIT OR LGPL-2.1") passes when one of the choices is listed.
+#
+# Don't add a copyleft license, or an exception for a crate under one, without the maintainer's
+# explicit approval.
+[licenses]
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+# Dev-dependencies are skipped by default; the rule covers them too.
+include-dev = true
+# The list is shared by the sibling crates, so not every entry is in use here.
+unused-allowed-license = "allow"
+
+# --- Bans -------------------------------------------------------------------------------------------
+[bans]
+# Duplicates are mostly other people's version skew (the embedded and Windows crates), so they are
+# allowed in general and denied below where they break something.
+multiple-versions = "allow"
+# `foo = "*"` accepts any future breaking release, and crates.io refuses it.
+wildcards = "deny"
+# The unpublished crates of this workspace depend on each other by path, without a version.
+allow-wildcard-paths = true
+deny = [
+    # Its types are in the public API, and two copies in one build cannot exchange matrices.
+    { crate = "nalgebra", deny-multiple-versions = true },
+    # Its manifold traits tie the crates together, and two copies are two unrelated sets of traits.
+    { crate = "estimate", deny-multiple-versions = true },
+]
+
+# --- Sources ----------------------------------------------------------------------------------------
+[sources]
+# crates.io only. A published crate can't have a git dependency, so catch one before release day.
+unknown-registry = "deny"
+unknown-git = "deny"
+# Until the root Cargo.toml pins a release of `estimate` instead of a commit. Then delete this line.
+allow-git = ["https://github.com/jbrodovsky/estimate"]
+
+# --- Advisories -------------------------------------------------------------------------------------
+# Checked by audit.yml, not ci.yml: a new advisory should not fail an unrelated pull request.
+[advisories]
+# Vulnerabilities and unsound code always fail. A yanked version fails too.
+yanked = "deny"
+unsound = "all"
+# Unmaintained crates fail only when this workspace depends on them directly: the rest are for
+# their own dependents to replace.
+unmaintained = "workspace"
