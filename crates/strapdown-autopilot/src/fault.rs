@@ -6,9 +6,9 @@ use orientate::GuidanceError;
 use regulate::ControlError;
 use strapdown::NavError;
 
-/// Why a part of the autopilot failed: the error of the crate that found it.
+/// Why a part of the autopilot failed: the error of the crate that found it, or what is wrong with a path.
 ///
-/// Each error becomes a fault with `?`.
+/// Each error of the crates becomes a fault with `?`.
 ///
 /// # Examples
 ///
@@ -32,6 +32,8 @@ pub enum ControlFault {
     Guidance(GuidanceError),
     /// The navigation solution cannot be used.
     Navigation(NavError),
+    /// There is no leg to follow, or it is one that cannot be flown. The text says what is wrong.
+    Path(&'static str),
 }
 
 impl fmt::Display for ControlFault {
@@ -40,6 +42,7 @@ impl fmt::Display for ControlFault {
             Self::Control(error) => write!(f, "control: {error}"),
             Self::Guidance(error) => write!(f, "guidance: {error}"),
             Self::Navigation(error) => write!(f, "navigation: {error}"),
+            Self::Path(reason) => write!(f, "path: {reason}"),
         }
     }
 }
@@ -86,6 +89,10 @@ mod tests {
             (
                 ControlFault::from(NavError::NonFinite { what: "position" }),
                 "navigation: position is not finite",
+            ),
+            (
+                ControlFault::Path("there is no leg to follow"),
+                "path: there is no leg to follow",
             ),
         ];
         for (fault, message) in faults {
