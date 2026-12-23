@@ -113,6 +113,9 @@ pub fn geometric() -> Result<AttitudeController<f64>, ControlFault> {
 /// integral would hold the nose where it is, against the fin. After each gust, the aircraft would then slip sideways
 /// for some seconds: with a gain of 45 N m/rad, as strong as the fin, it got twice as far off a line in moderate gusts.
 ///
+/// Leaving it out has a price in still air: the aircraft was 1.36 m off an orbit of 120 m (RMS), instead of 0.77 m. In
+/// a steady wind of a quarter of its airspeed, it was 1.4 m off either way.
+///
 /// # Errors
 ///
 /// None in practice: the numbers pass the checks of [`PidAttitude::new`].
@@ -135,10 +138,8 @@ pub fn pid() -> Result<PidAttitude, ControlFault> {
 /// half farther off an orbit in moderate gusts. Near the leg, the vector field steers like the line of sight:
 /// 2 / pi * 45 degrees * 2 / lookahead = 1 rad / lookahead.
 ///
-/// The gain of the integral line of sight is half the airspeed. After a corner, its integral is wrong, and the aircraft
-/// flies beside the leg until the integral has gone back. With this gain, that is as quick as it can be without a swing
-/// across the leg: the damping ratio is sqrt(airspeed / gain) / 2 = 0.71. From half a minute after a corner on, the
-/// aircraft was 1 m off its leg (RMS), but 4 m with a gain of 0.15 times the airspeed.
+/// The gain of the integral line of sight is half the airspeed. With less, it takes longer to get back to the leg after
+/// a corner.
 ///
 /// # Errors
 ///
@@ -148,6 +149,10 @@ pub fn path_laws(airspeed: Velocity) -> Result<PathLaws, ControlFault> {
     let lookahead = 3.0 * airspeed;
     Ok(PathLaws {
         line_of_sight: LineOfSight::new(lookahead)?,
+        // After a corner, the integral is wrong, and the aircraft flies beside the leg until it has gone back. With
+        // this gain, that is as quick as it can be without a swing across the leg: the damping ratio is
+        // sqrt(airspeed / gain) / 2 = 0.71. From half a minute after a corner on, the aircraft was 1 m off its leg
+        // (RMS), but 4 m with a gain of 0.15 times the airspeed.
         integral_line_of_sight: IntegralLineOfSight::new(lookahead, 0.5 * airspeed)?,
         vector_field: VectorField::new(45.0_f64.to_radians(), 2.0 / lookahead)?,
         pure_pursuit: PurePursuit::new(lookahead)?,
@@ -168,4 +173,35 @@ fn meters_per_second(number: f64) -> Velocity {
 
 fn newton_meters(roll: f64, pitch: f64, yaw: f64) -> Vec3<Body, TorqueVector> {
     Vec3::forward_right_down::<torque::newton_meter>(roll, pitch, yaw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pid;
+    use regulate::Controller;
+    use regulate::geometric::{AttitudeReference, AttitudeState};
+    use strapdown::nalgebra::{UnitQuaternion, Vector3};
+
+    /// The aircraft is held 0.1 rad off about all axes for half a second. The controller asks for 0.1 rad in 0.1 s, or
+    /// 1 rad/s. In that time, an integral with a gain of 10 N m/rad adds 10 * 1 * 0.5 = 5 N m.
+    #[test]
+    fn its_pid_learns_a_torque_about_the_roll_and_pitch_axes_but_leaves_the_yaw_axis_to_the_fin() {
+        let mut law = pid().unwrap();
+        let level = AttitudeReference::constant(UnitQuaternion::identity());
+        let off = AttitudeState {
+            attitude: UnitQuaternion::from_scaled_axis(Vector3::from_element(-0.1)),
+            angular_velocity: Vector3::zeros(),
+        };
+        let first = law.update(&level, &off, 0.01).unwrap();
+        let mut last = first;
+        for _ in 0..50 {
+            last = law.update(&level, &off, 0.01).unwrap();
+        }
+        let learned = last - first;
+        assert!(
+            (learned.x - 5.0).abs() < 0.1 && (learned.y - 5.0).abs() < 0.1,
+            "{learned}"
+        );
+        assert!(first.z > 0.5 && learned.z.abs() < 1e-12, "{first} {learned}");
+    }
 }

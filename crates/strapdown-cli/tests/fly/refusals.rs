@@ -4,10 +4,10 @@ use std::fs;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use strapdown_cli::config::{FlightConfig, ReplayConfig, VehicleKind};
+use strapdown_cli::config::{FlightConfig, LegConfig, ReplayConfig, VehicleKind};
 use strapdown_cli::fly;
 
-use crate::common::{file, folder};
+use crate::common::{file, folder, in_code};
 
 /// Checks that the file of the vehicle's flight, after each of `changes` (what is replaced, and by what), is refused with a
 /// message that has all of `parts`, and that nothing is written.
@@ -326,6 +326,40 @@ fn a_leg_that_the_vehicle_can_not_fly() {
         "north_m = 30\neast_m = 5\n",
         &["`[[leg]]` number 2", "north_m, east_m", "around"],
     );
+}
+
+/// The x500 can push itself to the side with 0.8 g, or 7.845 m/s^2. At 4 m/s, that is an orbit of 16 / 7.845 = 2.04 m.
+/// The first leg is flown at 12 m/s, where it would be 18.4 m.
+#[test]
+fn the_radius_in_the_message_is_one_that_the_vehicle_can_fly() {
+    let line = ("height_m = 252\nspeed_m_s = 5", "height_m = 252\nspeed_m_s = 12");
+    let orbit = ("turns = 0.1\nspeed_m_s = 5", "turns = 0.1\nspeed_m_s = 4");
+    let radius = ("radius_m = 20", "radius_m = 2.0");
+    let parts = ["`[[leg]]` number 2", "radius_m", "it must be 2.1 m or more"];
+    assert_refused(VehicleKind::Multirotor, &[line, orbit, radius], &parts);
+
+    let mut config = in_code(VehicleKind::Multirotor, &folder("least_radius").join("out"));
+    for leg in &mut config.leg {
+        match leg {
+            LegConfig::Line { speed_m_s, .. } => *speed_m_s = 12.0,
+            LegConfig::Orbit {
+                speed_m_s, radius_m, ..
+            } => (*speed_m_s, *radius_m) = (4.0, 2.1),
+        }
+    }
+    fly::run(&config).unwrap();
+}
+
+/// In 4 km, the aircraft needs 57.5 m at 28 m/s for its tightest turn, and a path gets 80 % of that turn. At 250 m, it
+/// would be 43.6 m.
+#[test]
+fn an_orbit_that_is_too_tight_for_the_thin_air() {
+    let start = ("height_m = 250", "height_m = 4000\nspeed_m_s = 28");
+    let line = ("height_m = 252\nspeed_m_s = 25", "height_m = 4000\nspeed_m_s = 28");
+    let orbit = ("height_m = 252\nradius_m = 120", "height_m = 4000\nradius_m = 71.8");
+    let speed = ("turns = 0.1\nspeed_m_s = 25", "turns = 0.1\nspeed_m_s = 28");
+    let parts = ["`[[leg]]` number 2", "radius_m", "height", "71.9 m or more"];
+    assert_refused(VehicleKind::FixedWing, &[start, line, orbit, speed], &parts);
 }
 
 /// Checks that each of `changes`, which are what is replaced and by what, is refused with a message that names the

@@ -186,14 +186,17 @@ pub(super) fn follower<V: SimulatedVehicle>(
     let law = AnyCourseLaw::new(guidance, &laws)?;
     let follower = PathFollower::new(law);
     for (leg, number) in legs.iter().zip(1..) {
-        let course_rate = control.max_course_rate(leg.speed);
+        let course_rate = control
+            .max_course_rate(leg.speed, leg.highest())
+            .map_err(|fault| Section::leg(number).refuse(fault))?;
         let refuse = |fault| {
             // The numbers and the speed are checked already, so only the size of the leg is left.
             let problem = match leg.leg {
                 Leg::Line { .. } => format!("north_m, east_m: {fault}"),
                 Leg::Orbit { .. } => {
-                    let least = (leg.speed / course_rate).value;
-                    format!("radius_m: {fault}: at this speed it must be {least:.1} m or more")
+                    // Rounded up, so that the radius in the message isn't refused.
+                    let least = libm::ceil((leg.speed / course_rate).value * 10.0) / 10.0;
+                    format!("radius_m: {fault}: at this speed and height it must be {least:.1} m or more")
                 }
             };
             Section::leg(number).refuse(problem)
@@ -215,4 +218,53 @@ fn meters(number: f64) -> Length {
 /// North and east, in metres.
 fn ground(point: &PathPoint) -> Vector2<f64> {
     Vector2::new(point.north.get::<length::meter>(), point.east.get::<length::meter>())
+}
+
+#[cfg(test)]
+mod tests {
+    use strapdown::nalgebra::Vector3;
+    use strapdown::uom::si::f64::AngularVelocity;
+    use strapdown::uom::si::{angular_velocity, time};
+    use strapdown::{Micros, Rot};
+    use strapdown_autopilot::{FixedWing, FlightState, aerosonde};
+
+    use super::super::vehicle::Aerosonde;
+    use super::*;
+
+    /// At 30 m/s, the aircraft aims 90 m ahead on its leg. So 90 m to the left of that, it flies at 45 degrees towards
+    /// it. The law for 24 m/s would aim 72 m ahead.
+    #[test]
+    fn the_path_law_is_that_for_the_fastest_leg() {
+        let control = FixedWing::new(&aerosonde::properties(), &aerosonde::response()).unwrap();
+        let line = |north_m, speed_m_s| LegConfig::Line {
+            north_m,
+            east_m: 0.0,
+            height_m: 250.0,
+            speed_m_s,
+        };
+        let start = PathPoint {
+            north: meters(0.0),
+            east: meters(0.0),
+            height: meters(250.0),
+        };
+        for speeds in [[24.0, 30.0], [30.0, 24.0]] {
+            let legs = plan(&[line(1_000.0, speeds[0]), line(2_000.0, speeds[1])], start).unwrap();
+            let guidance = GuidanceConfig::LineOfSight { lookahead_m: None };
+            let mut follower = follower::<Aerosonde>(&legs, &guidance, &control, Vec3::zeros()).unwrap();
+            let any = AngularVelocity::new::<angular_velocity::radian_per_second>(f64::INFINITY);
+            follower.start(legs[0].leg, legs[0].speed, any).unwrap();
+            let beside = FlightState {
+                time: Micros(0),
+                position: Vec3::from_si(Vector3::new(100.0, -90.0, 0.0)),
+                velocity: Vec3::from_si(Vector3::new(30.0, 0.0, 0.0)),
+                attitude: Rot::identity(),
+                rate: Vec3::zeros(),
+                height: meters(250.0),
+                dynamic_pressure: None,
+            };
+            let setpoint = follower.update(&beside, Time::new::<time::second>(0.02)).unwrap();
+            let course = setpoint.course.get::<angle::degree>();
+            assert!((course - 45.0).abs() < 1e-6, "{speeds:?}: {course}");
+        }
+    }
 }

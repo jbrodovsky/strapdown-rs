@@ -8,8 +8,8 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
 - the standard autopilot (`Autopilot`): one step from sensor events to actuator settings, made of an
   estimator of `strapdown` and the parts below. It follows a leg, or holds a command such as a place to
   hover at. When a part fails, the vehicle goes on with what it had last, and the step says which part it is
-  and since when. It also says when a vehicle has to do without its airspeed. When an IMU sample is lost, the motion of the last one stands in for it. There are no flight
-  modes, no arming and no failsafes yet;
+  and since when. It also says when a vehicle has to do without its airspeed. When an IMU sample is lost, the
+  motion of the last one stands in for it. There are no flight modes, no arming and no failsafes yet;
 - the state that control works on, relative to a local tangent plane (`FlightState`), made from a
   navigation solution of `strapdown` and a gyroscope's rate;
 - the interface of a class of vehicle (`Vehicle`): from its command to an attitude and a thrust, from
@@ -38,9 +38,12 @@ that it estimates from an IMU, a GNSS receiver, a barometer and a magnetometer w
 - **Every combination of parts flies:** an EKF or a UKF, four path laws, two attitude controllers and two
   vehicles, which makes 32. Each follows a line, turns into a climb and flies round an orbit, in wind with moderate
   gusts.
-- The x500 stays within 2 m RMS of its legs in a wind of 5 m/s. It also hovers there.
-- The Aerosonde has a pitot tube too. It stays within 3 m RMS of its legs in a wind of a quarter of its airspeed.
-  On a line, it makes no difference if the pitot tube fails for 40 s.
+- In three runs of each combination, the x500 stays within 2 m RMS of its legs in a wind of 5 m/s, and the Aerosonde
+  within 3 m RMS in a wind of a quarter of its airspeed. The
+  [design](../../docs/superpowers/specs/2026-12-21-strapdown-v2-design.md#what-flying-both-vehicles-changed) has the
+  numbers of 40 runs.
+- The x500 also hovers in that wind.
+- The Aerosonde has a pitot tube too. On a line, it makes no difference if that fails for 40 s.
 
 This flies the 32 combinations and prints how far each one was from its legs:
 
@@ -53,13 +56,13 @@ To fly one of them without writing code, use [`strapdown fly`](../strapdown-cli/
 ## Parts of your own
 
 No part knows which others it works with, so you can swap each one alone. The examples are in the documentation,
-and the last one is a test:
+and the last one is a test. The vehicle's is both: the tests fly it with each path law.
 
 | Part | What to implement | Lines in the example | Where it is |
 |---|---|---|---|
 | Path law | `orientate`'s `Guidance` | 13 | `CourseLaw` |
 | Attitude law | `regulate`'s `Controller`, and `AttitudeLaw` | 21 | `AttitudeLaw` |
-| Class of vehicle | `Vehicle`, and `FromPath` for its command | 49 | `Vehicle` |
+| Class of vehicle | `Vehicle`, and `FromPath` for its command | 59 | `Vehicle` |
 | Estimator | `strapdown`'s `Estimator`, or a filter that an `Ins` runs | 9 to 43 | [`own_estimators.rs`](tests/closed_loop/own_estimators.rs) |
 
 The settings do depend on each other: an attitude law has to be fast enough for its vehicle, and how far ahead a

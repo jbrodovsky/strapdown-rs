@@ -52,15 +52,15 @@ sensor events to actuator settings. Its parts can be swapped: the estimator, the
 line or an orbit (four from `orientate`), the attitude controller (`regulate`'s geometric one, or one made
 of its PIDs) and the class of vehicle: a multirotor or a fixed-wing aircraft. In tests, all 32 combinations
 of two filters, four path laws, two attitude controllers and two vehicles fly a line, a turn into a climb
-and an orbit, on the state that the autopilot estimates, in wind with gusts. A simulated x500 stays within 2
-m RMS of each leg in 5 m/s of wind, and a simulated Aerosonde within 3 m RMS in a wind of a quarter of its
-airspeed. This flies them and prints how far off each was:
+and an orbit, on the state that the autopilot estimates, in wind with gusts. In three runs of each, a
+simulated x500 stays within 2 m RMS of each leg in 5 m/s of wind, and a simulated Aerosonde within 3 m RMS in
+a wind of a quarter of its airspeed. This flies them and prints how far off each was:
 
 ```bash
 cargo test --release -p strapdown-autopilot --test closed_loop every_combination -- --nocapture
 ```
 
-A part of your own takes between 10 and 50 lines, and the documentation has
+A part of your own takes between 10 and 60 lines, and the documentation has
 [an example of each](crates/strapdown-autopilot/README.md#parts-of-your-own). There are no flight modes and no
 failsafes yet.
 

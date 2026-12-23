@@ -20,13 +20,14 @@ use strapdown::{
     Position, SensorEvent, Vec3,
 };
 use strapdown_autopilot::Leg;
+use strapdown_physics::BodyState;
 
 use crate::flight::{assert_all_healthy, check_limits};
 use crate::multirotor::{CROSS_TRACK_LIMIT, World, climb, flight, geometric, line_of_sight, world, x500};
 use crate::sensing::{State, StateCovariance, ekf, ins};
 
 /// Passes on what someone else knows: here, the simulator's truth.
-struct Truth(Rc<Cell<NavSolution>>);
+pub(crate) struct Truth(pub(crate) Rc<Cell<NavSolution>>);
 
 impl Estimator for Truth {
     fn handle(&mut self, _: &SensorEvent, _: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
@@ -139,10 +140,10 @@ fn check(name: &str, world: World, estimator: impl Estimator, before_step: impl 
     solutions
 }
 
-fn truth_of(world: &World) -> NavSolution {
-    let state = world.state();
+/// What an estimator says that knows the `state` exactly.
+pub(crate) fn solution_of(time: Micros, state: &BodyState) -> NavSolution {
     NavSolution {
-        time: world.time(),
+        time,
         position: state.position,
         velocity: state.velocity,
         attitude: state.attitude,
@@ -157,6 +158,7 @@ fn truth_of(world: &World) -> NavSolution {
 #[test]
 fn a_vehicle_flies_on_the_truth() {
     let world = world(1);
+    let truth_of = |world: &World| solution_of(world.time(), world.state());
     let truth = Rc::new(Cell::new(truth_of(&world)));
     let estimator = Truth(Rc::clone(&truth));
     check("truth", world, estimator, |world| truth.set(truth_of(world)));

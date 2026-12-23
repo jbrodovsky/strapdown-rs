@@ -51,6 +51,10 @@ const SHORTEST_LINE: f64 = 1.0;
 /// is nothing to implement. The law works in metres, seconds and radians: [`PathFollower`] calls it with values
 /// that have their units in the type.
 ///
+/// **Beside the course, a law must say how fast it turns.** That is at least the [rate of the
+/// path](PathState::path_course_rate), as in the example, because a vehicle that steers by its course turns with it.
+/// With a rate of zero, an Aerosonde flew 26 m beside an orbit instead of 2 m, and no part failed.
+///
 /// # Examples
 ///
 /// A law that flies towards the leg at an angle that grows with the distance, up to 45 degrees:
@@ -139,8 +143,12 @@ pub enum Leg {
         direction: Turn,
         /// How many times round, such as 1.5. `None` is for ever.
         ///
-        /// They count from where the vehicle is when it starts on the leg. Going round the wrong way takes some back,
-        /// and closer to the centre than half the radius nothing counts.
+        /// They count from where the vehicle is when it starts on the leg. If that is far outside, the leg can be over
+        /// before the vehicle has reached the orbit. Going round the wrong way takes some back, and closer to the
+        /// centre than half the radius nothing counts.
+        ///
+        /// The count is as good as the position. On that of an INS with GNSS, 3 turns were truly 3.02 at a radius of
+        /// 20 m, 3.1 at 5 m and 3.3 at 2 m. At 1 m, the count is of no use.
         turns: Option<f64>,
     },
 }
@@ -174,9 +182,17 @@ impl Leg {
         })
     }
 
+    /// The height of its highest point, where the air is thinnest.
+    pub(crate) fn highest(&self) -> Length {
+        match self {
+            Self::Line { from, to } => from.height.max(to.height),
+            Self::Orbit { center, .. } => center.height,
+        }
+    }
+
     /// Refuses a leg that cannot be flown at `speed` with a course that turns by up to `max_course_rate`, in rad/s.
     fn check(&self, speed: Velocity, max_course_rate: f64) -> Result<(), ControlFault> {
-        if !self.is_finite() || !speed.is_finite() {
+        if !self.is_finite() || !speed.is_finite() || max_course_rate.is_nan() {
             return Err(GuidanceError::NonFinite.into());
         }
         let speed = speed.get::<velocity::meter_per_second>();
@@ -193,6 +209,11 @@ impl Leg {
                 "the orbit is tighter than the course rate allows"
             }
             Self::Orbit { turns: Some(turns), .. } if *turns <= 0.0 => "the number of turns is not positive",
+            Self::Orbit {
+                turns: Some(turns),
+                radius,
+                ..
+            } if !(TAU * turns * radius.get::<length::meter>()).is_finite() => "the orbit has too many turns",
             _ => return Ok(()),
         };
         Err(ControlFault::Path(reason))
@@ -398,16 +419,6 @@ pub trait FromPath {
 /// assert_eq!(setpoint.remaining, Some(Length::new::<length::meter>(600.0)));
 /// # Ok::<(), strapdown_autopilot::ControlFault>(())
 /// ```
-///
-/// A law that doesn't steer along a path doesn't fit. This one only limits a course:
-///
-/// ```compile_fail,E0271
-/// use strapdown_autopilot::PathFollower;
-/// use strapdown_autopilot::orientate::vehicle::path::CourseRateLimiter;
-///
-/// let follower = PathFollower::new(CourseRateLimiter::new(0.5)?);
-/// # Ok::<(), strapdown_autopilot::ControlFault>(())
-/// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PathFollower<L> {
     law: L,
@@ -447,9 +458,10 @@ impl<L: CourseLaw> PathFollower<L> {
     ///
     /// **A vehicle that moves is never asked to turn faster than `max_course_rate`.** An
     /// [`Autopilot`](crate::Autopilot) takes [`Vehicle::max_course_rate`](crate::Vehicle::max_course_rate) at this
-    /// speed. It should be below what the vehicle can turn. One that can turn no faster may circle the wrong way for
-    /// good if it starts inside a tight orbit and against it. In simulation, 20 % to spare was enough for the three
-    /// laws that steer through the course. `PurePursuit` may still do it, the more so the longer its lookahead.
+    /// speed. It may be infinite, for a vehicle that turns on the spot. For any other, it should be below what the
+    /// vehicle can turn: one that can turn no faster may circle the wrong way for good if it starts inside a tight
+    /// orbit and against it. In simulation, 20 % to spare was enough for the three laws that steer through the course.
+    /// `PurePursuit` may still do it, the more so the longer its lookahead.
     ///
     /// **An orbit is checked for still air**, since the follower doesn't know the wind. Where the wind comes from
     /// behind, a fixed-wing is faster over the ground, so its course has to turn faster than the check says: by a
@@ -463,16 +475,17 @@ impl<L: CourseLaw> PathFollower<L> {
     /// - a line is shorter than 1 m over the ground, as one that goes straight up;
     /// - the radius of an orbit is not positive, or so small that the course would have to turn faster than
     ///   `max_course_rate`;
-    /// - an orbit has a number of turns that is not positive;
+    /// - an orbit has a number of turns that is not positive, or so large that its length is not a finite number;
     /// - the speed or `max_course_rate` is not positive.
     ///
-    /// Returns a [`ControlFault::Guidance`] if a number is a NaN or an infinity. The follower then stays on the
-    /// leg that it has.
+    /// Returns a [`ControlFault::Guidance`] if a number is a NaN, or an infinity other than that of `max_course_rate`.
+    /// The follower then stays on the leg that it has.
     pub fn start(&mut self, leg: Leg, speed: Velocity, max_course_rate: AngularVelocity) -> Result<(), ControlFault> {
         let max_course_rate = max_course_rate.get::<angular_velocity::radian_per_second>();
         leg.check(speed, max_course_rate)?;
         let turn_counter = leg.turn_counter()?;
-        let mut limiter = CourseRateLimiter::new(max_course_rate)?;
+        // The limiter wants a finite number.
+        let mut limiter = CourseRateLimiter::new(max_course_rate.min(f64::MAX))?;
         if let Some(course) = self.last_course {
             // A new limiter lets the first course through, and goes on from there.
             limiter.update(&CourseSetpoint::new(course, 0.0), 1.0)?;
@@ -704,6 +717,17 @@ mod tests {
                 10.0,
                 "path: the number of turns is not positive",
             ),
+            (
+                orbit_with_turns(start, 50.0, Some(1e306)),
+                10.0,
+                "path: the orbit has too many turns",
+            ),
+            // The angle in radians would be too large already.
+            (
+                orbit_with_turns(start, 0.1, Some(f64::MAX)),
+                0.01,
+                "path: the orbit has too many turns",
+            ),
         ];
         for (leg, metres_per_second, reason) in cases {
             let fault = follower()
@@ -723,6 +747,26 @@ mod tests {
         assert_eq!(
             follower().start(orbit(start, 40.0), speed(20.0), half_a_radian()),
             Ok(())
+        );
+    }
+
+    /// An airship that hovers, for example.
+    #[test]
+    fn a_vehicle_that_turns_on_the_spot_can_fly_any_orbit_and_any_corner() {
+        let mut follower = follower();
+        let any = radians_per_second(f64::INFINITY);
+        let tiny = orbit(point(0.0, 0.0, 100.0), 1e-3);
+        assert_eq!(follower.start(tiny, speed(10.0), any), Ok(()));
+        let mut course = |leg| {
+            follower.start(leg, speed(10.0), any).unwrap();
+            let setpoint = follower.update(&at(0.0, 0.0), seconds(0.02)).unwrap();
+            setpoint.course.get::<angle::degree>()
+        };
+        assert!(course(north()).abs() < 1e-9);
+        assert!((course(east()) - 90.0).abs() < 1e-9);
+        assert_eq!(
+            follower.start(north(), speed(10.0), radians_per_second(f64::NAN)),
+            Err(ControlFault::Guidance(GuidanceError::NonFinite))
         );
     }
 
@@ -886,9 +930,9 @@ mod tests {
         follower.start(around(None), speed(10.0), half_a_radian()).unwrap();
         assert_eq!(remaining(&mut follower, 0.0), None);
 
-        // It begins to count anew, and back the wrong way counts too.
+        // It begins to count anew, and back the wrong way counts too, also from the start.
         follower.start(around(Some(1.5)), speed(10.0), half_a_radian()).unwrap();
-        for turned in [0.0, 1.0, 0.5, 2.5, 4.5, 6.5, 8.5, 9.5] {
+        for turned in [0.0, -0.5, 1.0, 0.5, 2.5, 4.5, 6.5, 8.5, 9.5] {
             let expected = (1.5 * TAU - turned) * 50.0;
             let found = remaining(&mut follower, turned).unwrap();
             assert!((found - expected).abs() < 1e-9, "{found} m and not {expected} m");

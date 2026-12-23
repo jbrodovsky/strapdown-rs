@@ -173,7 +173,8 @@ pub trait Vehicle {
         -> Result<AttitudeThrust, ControlFault>;
     fn allocate(&mut self, demand: &TorqueThrust, now: &FlightState)
         -> Result<Allocated<Self::Actuators>, ControlFault>;   // also reports the torque that is missing
-    fn max_course_rate(&self, speed: Velocity) -> AngularVelocity;       // how fast a path may turn it
+    fn max_course_rate(&self, speed: Velocity, height: Length)
+        -> Result<AngularVelocity, ControlFault>;   // how fast a path may turn it
     fn check_airspeed(&self, now: &FlightState) -> Result<(), ControlFault> { Ok(()) }   // for the status
 }
 
@@ -198,15 +199,15 @@ This was the riskiest interface in the design, because the prototype was wired f
 | RMS distance from the leg: median over 40 seeds, for the best and the worst combination; largest of all | Line | Turn into a climb | Orbit |
 |---|---|---|---|
 | x500 at 5 m/s, in 5 m/s of wind | 0.48 m; 1.06 m | 0.61 to 0.62 m; 1.18 m | 0.36 m; 0.57 m |
-| Aerosonde at 25 m/s, in 6.25 m/s of wind | 0.61 to 0.75 m; 1.37 m | 0.60 to 1.06 m; 1.70 m | 1.16 to 2.05 m; 3.05 m |
+| Aerosonde at 25 m/s, in 6.25 m/s of wind | 0.61 to 0.75 m; 1.37 m | 0.60 to 1.09 m; 1.70 m | 1.16 to 2.04 m; 3.05 m |
 
 What the first sketches had wrong:
 
 - **A path setpoint needs two courses:** the one that the law steers, and that of the leg itself. A multirotor that takes the law's course for its velocity swings across the leg with `PurePursuit`, whose course is the vehicle's own.
 - **Following a leg isn't all that a vehicle does.** It can also be given a command directly, which is how a multirotor hovers.
-- **How fast a path may turn is up to the vehicle, at the speed of the leg.** One number for the whole flight made a slow, tight orbit impossible because of a fast line after it.
+- **How fast a path may turn is up to the vehicle, at the speed and the height of the leg.** One number for the whole flight made a slow, tight orbit impossible because of a fast line after it. In thin air a wing turns less tightly: at 28 m/s, an Aerosonde needs 34 m at sea level and 58 m in 4 km. Of a leg that climbs or descends, the highest point counts.
 - **An orbit ends after a number of turns**, or goes on for ever. The path follower counts them. Before that, each program had to count for itself.
-- **An airspeed that is missing or not believed is no failure of a part**, since a fixed-wing flies on without it. So it needs a place of its own in the status, which only the vehicle can fill.
+- **An airspeed that is missing or not believed is no failure of a part**, since a fixed-wing flies on without it. So it needs a place of its own in the status, which only the vehicle can fill. Not believed is what no steady flight has: less than 60 % of the stall speed, and more than in the steepest dive with full throttle. The second is how a pitot tube reads that has frozen shut in a climb. A wrong reading in between isn't noticed yet.
 - **Only missing torque is reported.** Missing thrust concerns the vehicle's own integrals and nobody else.
 
 The parts can be swapped alone, **but their settings depend on each other**: an attitude law has to be fast enough for the vehicle, and how far ahead a path law aims depends on the vehicle and its speed. The settings that were flown are in the modules `x500` and `aerosonde`.
@@ -217,7 +218,7 @@ The parts can be swapped alone, **but their settings depend on each other**: an 
 |---|---|---|
 | Path law | 13 | docs of `CourseLaw` |
 | Attitude law | 21 | docs of `AttitudeLaw` |
-| Vehicle | 49 | docs of `Vehicle` |
+| Vehicle | 59 | docs of `Vehicle`, flown in the closed-loop tests |
 | Estimator from scratch: passes on what someone else knows | 9 | `own_estimators.rs`, in the closed-loop tests |
 | Estimator that wraps an `Ins` | 22 | the same |
 | Filter with a process model of its own, run by an `Ins` | 43 | the same |

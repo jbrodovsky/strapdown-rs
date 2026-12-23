@@ -537,12 +537,15 @@ impl Vehicle for Multirotor {
     }
 
     /// 80 % of what the vehicle can do while it moves at `speed` over the ground and holds its height. The tilt limits
-    /// that, and for a heavy vehicle the thrust. Wind takes some of the tilt too.
+    /// that, and for a heavy vehicle the thrust. Wind takes some of the tilt too. The `height` doesn't count, because
+    /// [`MultirotorProperties`] have one thrust for all heights.
     ///
     /// For a speed of zero it is infinite, since a vehicle that stands still can set off in any direction.
-    fn max_course_rate(&self, speed: Velocity) -> AngularVelocity {
+    fn max_course_rate(&self, speed: Velocity, _height: Length) -> Result<AngularVelocity, ControlFault> {
         let push = PART_OF_COURSE_RATE * self.most_sideways(self.mass * GRAVITY);
-        AngularVelocity::new::<angular_velocity::radian_per_second>(push / self.mass / speed.value)
+        Ok(AngularVelocity::new::<angular_velocity::radian_per_second>(
+            push / self.mass / speed.value,
+        ))
     }
 }
 
@@ -699,7 +702,8 @@ mod tests {
     #[test]
     fn the_tilt_limits_how_fast_the_course_turns() {
         let rate = |vehicle: &Multirotor, speed| {
-            let rate = vehicle.max_course_rate(Velocity::new::<velocity::meter_per_second>(speed));
+            let speed = Velocity::new::<velocity::meter_per_second>(speed);
+            let rate = vehicle.max_course_rate(speed, Length::default()).unwrap();
             rate.get::<angular_velocity::radian_per_second>()
         };
         for speed in [0.5, 5.0, 20.0] {

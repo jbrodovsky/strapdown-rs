@@ -171,6 +171,9 @@ pub struct Status {
     pub allocation: Option<Failure>,
     /// The vehicle has to do without its airspeed: [`Vehicle::check_airspeed`] says why. A vehicle that doesn't need
     /// its airspeed never has a failure here.
+    ///
+    /// A reading that swings around the limit of what is believed makes this come and go with each sample. So whoever
+    /// reacts to it should wait until it has stayed for a while.
     pub airspeed: Option<Failure>,
     /// What the path asked for last, with the distance from the leg and the way that is left. `None` until the path
     /// has been worked out for the leg given to [`Autopilot::follow`] last, and while the vehicle holds a command.
@@ -349,14 +352,18 @@ where
 
     /// Follows `leg` from now on, at `speed`. **That is the speed over the ground for a multirotor, and the true
     /// airspeed for a fixed-wing.** The course turns by up to the vehicle's
-    /// [`max_course_rate`](Vehicle::max_course_rate) at that speed. [`PathFollower::start`], which this calls, says
-    /// more about both, and what it doesn't check about an orbit in wind.
+    /// [`max_course_rate`](Vehicle::max_course_rate) at that speed, and at the height of the leg's highest point.
+    /// [`PathFollower::start`], which this calls, says more about both, and how much more room an orbit needs in wind.
+    ///
+    /// **Call this once for each leg.** The same leg given again starts anew, and so do the path law and the count of
+    /// an orbit's turns. An orbit that is given with every step never ends.
     ///
     /// # Errors
     ///
-    /// Those of [`PathFollower::start`]. The vehicle then goes on with what it does.
+    /// Those of [`Vehicle::max_course_rate`] and [`PathFollower::start`]. The vehicle then goes on with what it does.
     pub fn follow(&mut self, leg: Leg, speed: Velocity) -> Result<(), ControlFault> {
-        self.follower.start(leg, speed, self.vehicle.max_course_rate(speed))?;
+        let max_course_rate = self.vehicle.max_course_rate(speed, leg.highest())?;
+        self.follower.start(leg, speed, max_course_rate)?;
         self.progress.path.failure = None;
         self.setpoint = None;
         self.command = None;
@@ -912,6 +919,10 @@ mod tests {
         }
     }
 
+    /// Above this many metres, the [`CountingVehicle`] doesn't know how fast it can turn.
+    const HIGHEST: f64 = 1_000.0;
+    const TOO_HIGH: ControlFault = ControlFault::Navigation(NavError::Invalid { what: "height" });
+
     impl Vehicle for CountingVehicle {
         type Command = Order;
         type Actuators = Setting;
@@ -947,10 +958,16 @@ mod tests {
             })
         }
 
-        /// It can push itself sideways with 10 m/s^2.
-        fn max_course_rate(&self, speed: Velocity) -> AngularVelocity {
-            let speed = speed.get::<velocity::meter_per_second>();
-            AngularVelocity::new::<angular_velocity::radian_per_second>(10.0 / speed)
+        /// At a height of 100 m, it can push itself sideways with 10 m/s^2, and with half as much twice as high.
+        fn max_course_rate(&self, speed: Velocity, height: Length) -> Result<AngularVelocity, ControlFault> {
+            let (speed, height) = (speed.get::<velocity::meter_per_second>(), height.get::<length::meter>());
+            if height > HIGHEST {
+                return Err(TOO_HIGH);
+            }
+            let push = 10.0 * 100.0 / height;
+            Ok(AngularVelocity::new::<angular_velocity::radian_per_second>(
+                push / speed,
+            ))
         }
 
         fn check_airspeed(&self, _: &FlightState) -> Result<(), ControlFault> {
@@ -1817,24 +1834,44 @@ mod tests {
         assert!(state.rate.get::<angular_velocity::radian_per_second>().norm() < 1.001);
     }
 
-    /// At its speed, the vehicle can turn on 2.5 m.
+    /// In metres.
+    fn place(north: f64, height: f64) -> PathPoint {
+        PathPoint {
+            north: Length::new::<length::meter>(north),
+            east: Length::new::<length::meter>(20.0),
+            height: Length::new::<length::meter>(height),
+        }
+    }
+
+    /// At its speed, the vehicle can turn on 2.5 m at a height of 100 m, and on 5 m at 200 m.
     #[test]
-    fn a_leg_may_turn_as_fast_as_the_vehicle_can_at_its_speed() {
+    fn a_leg_may_turn_as_fast_as_the_vehicle_can_at_its_speed_and_height() {
         let mut bench = Bench::new();
-        let orbit = |radius| Leg::Orbit {
-            center: PathPoint {
-                north: Length::new::<length::meter>(0.0),
-                east: Length::new::<length::meter>(20.0),
-                height: Length::new::<length::meter>(100.0),
-            },
+        let orbit = |radius, height| Leg::Orbit {
+            center: place(0.0, height),
             radius: Length::new::<length::meter>(radius),
             direction: Turn::Right,
             turns: None,
         };
-        assert_eq!(bench.autopilot.follow(orbit(2.6), speed()), Ok(()));
+        assert_eq!(bench.autopilot.follow(orbit(2.6, 100.0), speed()), Ok(()));
         let tight = ControlFault::Path("the orbit is tighter than the course rate allows");
-        assert_eq!(bench.autopilot.follow(orbit(2.4), speed()), Err(tight));
-        assert_eq!(bench.autopilot.follow(orbit(2.4), speed() * 0.9), Ok(()));
+        assert_eq!(bench.autopilot.follow(orbit(2.4, 100.0), speed()), Err(tight));
+        assert_eq!(bench.autopilot.follow(orbit(2.4, 100.0), speed() * 0.9), Ok(()));
+        assert_eq!(bench.autopilot.follow(orbit(4.8, 200.0), speed()), Err(tight));
+        assert_eq!(bench.autopilot.follow(orbit(5.2, 200.0), speed()), Ok(()));
+    }
+
+    /// Up or down, the highest point of a line counts.
+    #[test]
+    fn a_leg_that_goes_too_high_is_refused() {
+        let mut bench = Bench::new();
+        let mut follow = |from, to| {
+            let (from, to) = (place(0.0, from), place(100.0, to));
+            bench.autopilot.follow(Leg::Line { from, to }, speed())
+        };
+        assert_eq!(follow(HIGHEST, HIGHEST - 10.0), Ok(()));
+        assert_eq!(follow(HIGHEST + 1.0, HIGHEST - 10.0), Err(TOO_HIGH));
+        assert_eq!(follow(HIGHEST - 10.0, HIGHEST + 1.0), Err(TOO_HIGH));
     }
 
     /// Whoever waits for the end of a leg must not take the way that was left of the last one for that of the new one.

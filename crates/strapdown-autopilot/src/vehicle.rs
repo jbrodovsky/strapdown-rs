@@ -1,6 +1,6 @@
 //! What every class of vehicle does for the autopilot, and what it exchanges with the attitude controller.
 
-use strapdown::uom::si::f64::{AngularVelocity, Force, Time, Velocity};
+use strapdown::uom::si::f64::{AngularVelocity, Force, Length, Time, Velocity};
 use strapdown::{AngularRate, Body, Ltp, Rot, TorqueVector, Vec3};
 
 use crate::{ControlFault, FlightState};
@@ -55,85 +55,19 @@ pub struct Allocated<A> {
 
 /// A class of vehicle: how it follows a command, and which actuators it has.
 ///
-/// The autopilot calls both functions in turn, with the attitude controller between them:
-/// [`torque_and_thrust`](crate::torque_and_thrust) turns the result of the first into the argument of the
-/// second. The torque that the second reports as missing then goes to
+/// The autopilot calls [`attitude_and_thrust`](Self::attitude_and_thrust) and then [`allocate`](Self::allocate), with
+/// the attitude controller between them: [`torque_and_thrust`](crate::torque_and_thrust) turns the result of the first
+/// into the argument of the second. The torque that the second reports as missing then goes to
 /// [`AttitudeLaw::hold_integrals`](crate::AttitudeLaw::hold_integrals).
 ///
 /// # Examples
 ///
 /// An airship with one propeller on each side, which can only turn to a heading and push. Its propellers are
 /// taken to have no limit. An [`Autopilot`](crate::Autopilot) can fly it along legs, because its command can be made
-/// [from a path](crate::FromPath):
+/// [from a path](crate::FromPath). This crate's tests fly this very code, with each path law and in wind:
 ///
 /// ```
-/// use strapdown_autopilot::strapdown::uom::si::f64::{Angle, AngularVelocity, Force, Length, Time, Velocity};
-/// use strapdown_autopilot::strapdown::uom::si::{angular_velocity, force, length, torque};
-/// use strapdown_autopilot::strapdown::{RollPitchHeading, Rot, Vec3};
-/// use strapdown_autopilot::{
-///     Allocated, AttitudeThrust, ControlFault, FlightState, FromPath, PathSetpoint, TorqueThrust, Vehicle,
-/// };
-///
-/// struct Airship {
-///     /// From the middle to each propeller.
-///     arm: Length,
-///     cruise_thrust: Force,
-/// }
-///
-/// struct Heading(Angle);
-///
-/// impl FromPath for Heading {
-///     fn from_path(setpoint: &PathSetpoint, _now: &FlightState) -> Self {
-///         Self(setpoint.course)
-///     }
-/// }
-///
-/// #[derive(Clone, Copy)]
-/// struct Propellers {
-///     left: Force,
-///     right: Force,
-/// }
-///
-/// impl Vehicle for Airship {
-///     type Command = Heading;
-///     type Actuators = Propellers;
-///
-///     fn attitude_and_thrust(
-///         &mut self,
-///         command: &Heading,
-///         _now: &FlightState,
-///         _elapsed: Time,
-///     ) -> Result<AttitudeThrust, ControlFault> {
-///         let level = RollPitchHeading { heading: command.0, ..RollPitchHeading::default() };
-///         Ok(AttitudeThrust {
-///             attitude: Rot::from_roll_pitch_heading(level),
-///             rate: Vec3::zeros(),
-///             thrust: self.cruise_thrust,
-///         })
-///     }
-///
-///     fn allocate(
-///         &mut self,
-///         demand: &TorqueThrust,
-///         _now: &FlightState,
-///     ) -> Result<Allocated<Propellers>, ControlFault> {
-///         let [roll, pitch, yaw] = demand.torque.get::<torque::newton_meter>().into();
-///         let difference = Force::new::<force::newton>(yaw / self.arm.get::<length::meter>());
-///         Ok(Allocated {
-///             // More push on the left turns it to the right.
-///             actuators: Propellers {
-///                 left: (demand.thrust + difference) / 2.0,
-///                 right: (demand.thrust - difference) / 2.0,
-///             },
-///             // No actuator turns it about the other two axes, so all of that is missing.
-///             missing_torque: Vec3::forward_right_down::<torque::newton_meter>(roll, pitch, 0.0),
-///         })
-///     }
-///
-///     fn max_course_rate(&self, _speed: Velocity) -> AngularVelocity {
-///         AngularVelocity::new::<angular_velocity::degree_per_second>(10.0)
-///     }
-/// }
+#[doc = include_str!("../tests/closed_loop/airship.rs")]
 /// ```
 pub trait Vehicle {
     /// What this class of vehicle can follow.
@@ -167,19 +101,24 @@ pub trait Vehicle {
         now: &FlightState,
     ) -> Result<Allocated<Self::Actuators>, ControlFault>;
 
-    /// How fast a path may turn the vehicle's course while it flies at `speed`, in still air. The speed is the one of
-    /// its legs: over the ground for a multirotor, and through the air for a fixed-wing.
+    /// How fast a path may turn the vehicle's course while it flies at `speed` and at this `height`, in still air. The
+    /// speed is the one of its legs: over the ground for a multirotor, and through the air for a fixed-wing. The height
+    /// is that of the highest point of a leg, because the air is thinnest there and carries a wing the least.
     ///
     /// This should be about 20 % less than what the vehicle can do. The rest is what brings it back to its leg, and
-    /// [`PathFollower::start`](crate::PathFollower::start) says what happens without it. At a speed of zero or less,
-    /// the answer doesn't matter: no leg is flown like that.
-    fn max_course_rate(&self, speed: Velocity) -> AngularVelocity;
+    /// [`PathFollower::start`](crate::PathFollower::start) says what happens without it. A vehicle that can turn on the
+    /// spot may answer with infinity. At a speed of zero or less, the answer doesn't matter: no leg is flown like that.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ControlFault`] if the vehicle can't say what it can do at this `height`.
+    fn max_course_rate(&self, speed: Velocity, height: Length) -> Result<AngularVelocity, ControlFault>;
 
     /// Says whether the vehicle can use the [`dynamic_pressure`](FlightState::dynamic_pressure) of this state. The
     /// answer goes into [`Status::airspeed`](crate::Status::airspeed) and changes nothing else.
     ///
     /// A vehicle that flies by its airspeed says here when it has to do without. Any other keeps this default, which is
-    /// always content.
+    /// always content. **A type that wraps another vehicle must pass this on to it**, or the failure doesn't show.
     ///
     /// # Errors
     ///

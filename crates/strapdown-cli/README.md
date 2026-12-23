@@ -332,8 +332,8 @@ So does **what the vehicle can't fly**: a speed that is too low or too high, a l
 steeply, and an orbit that is too tight. The message says what is possible. The limits are those of the vehicle at
 the highest point of the leg and in the mean wind, without its gusts. In still air at 250 m, the multirotor flies at
 up to 20 m/s, and goes up and down at up to 3.3 m/s. The aircraft flies at 21.3 to 31.6 m/s, and at 25 m/s it climbs
-at up to 5.1 m/s and descends at up to 7.3 m/s. **The least radius of an orbit doesn't count the wind or the height
-yet**, so give an orbit in wind more room.
+at up to 5.1 m/s and descends at up to 7.3 m/s. **The least radius of an orbit doesn't count the wind**, so give an
+orbit more room there: in a wind of a quarter of its airspeed, the aircraft needs 1.6 times the radius.
 
 **The vehicle starts in the air**, in steady flight on its course. Places are in metres north and east of the
 start. Heights are above the ellipsoid. A `speed_m_s` is that over the ground for the multirotor, and that

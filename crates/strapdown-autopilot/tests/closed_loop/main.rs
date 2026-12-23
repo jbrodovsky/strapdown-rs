@@ -8,10 +8,12 @@
 // Says that the helpers are test code too, so that Clippy lets them unwrap.
 #![cfg(test)]
 
+mod airship;
 mod combinations;
 mod failures;
 mod fixed_wing;
 mod flight;
 mod multirotor;
 mod own_estimators;
+mod own_vehicle;
 mod sensing;

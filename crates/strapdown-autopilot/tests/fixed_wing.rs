@@ -611,8 +611,9 @@ where
     G: Guidance<Scalar = f64, State = PathState<f64>, Setpoint = CourseSetpoint<f64>>,
 {
     // With 20 % to spare, as a path follower needs it.
-    let max_course_rate = flight.vehicle.max_course_rate(meters_per_second(CRUISE));
-    let max_course_rate = max_course_rate.get::<angular_velocity::radian_per_second>();
+    let height = Length::new::<length::meter>(START);
+    let max_course_rate = flight.vehicle.max_course_rate(meters_per_second(CRUISE), height);
+    let max_course_rate = max_course_rate.unwrap().get::<angular_velocity::radian_per_second>();
     let mut limiter = CourseRateLimiter::new(max_course_rate).unwrap();
     let elapsed = COMMAND.as_seconds();
     let (mut sum, mut count) = (0.0, 0.0);
