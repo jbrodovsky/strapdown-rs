@@ -582,10 +582,10 @@ impl Vehicle for FixedWing {
     /// Higher up the wing carries less: in 1 km, an Aerosonde at 25 m/s turns 12 % slower than at sea level.
     ///
     /// **An orbit that takes this whole rate can be flown, but not exactly**, because little is left to correct the
-    /// course with. In still air at sea level, a simulated Aerosonde was off the smallest orbit of 45 m by up to 5 m
-    /// RMS at 25 m/s, and off that of 41 m by up to 14 m at 31.5 m/s, depending on the path law and the attitude
-    /// controller. At its cruise speed of 25 m/s, twice the radius is enough: it was then off by 2.3 m at most. Faster,
-    /// it takes more than that. The status shows no failure in any of these flights.
+    /// course with. In still air at sea level, a simulated Aerosonde was off the smallest orbit of 45 m by up to 5.2 m
+    /// RMS at 25 m/s, and off that of 41 m by up to 14.6 m at 31.5 m/s, depending on the path law and the attitude
+    /// controller. At its cruise speed of 25 m/s, twice the radius is enough: it was then off by 2.3 m RMS at most.
+    /// Faster, it takes more than that. The status shows no failure in any of these flights.
     fn max_course_rate(&self, airspeed: Velocity, height: Length) -> Result<AngularVelocity, ControlFault> {
         let density = density_at(height)?;
         // An airspeed that is negative or not a number becomes zero here.

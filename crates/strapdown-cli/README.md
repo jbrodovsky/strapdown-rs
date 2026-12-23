@@ -338,9 +338,9 @@ the wind**, so give an orbit more room there: in a wind of a quarter of its airs
 radius.
 
 **The aircraft flies an orbit of the least radius metres off, and the summary shows that only as its distance from
-the leg**, not as a failure. In still air at sea level, it was up to 5 m RMS at 25 m/s and up to 14 m at 31.5 m/s,
-depending on the path law and the attitude controller. At 25 m/s, twice the least radius is enough for 2.3 m or less:
-that is 90 m at sea level. Faster, it takes more than that.
+the leg**, not as a failure. In still air at sea level, it was up to 5.2 m RMS at 25 m/s and up to 14.6 m at
+31.5 m/s, depending on the path law and the attitude controller. At 25 m/s, twice the least radius is enough for
+2.3 m RMS or less: that is 90 m at sea level. Faster, it takes more than that.
 
 A wind from ahead that leaves the aircraft less than about 10 m/s over the ground isn't refused, but the aircraft can
 then be more than 3 m off its leg, and tens of metres with `"pure-pursuit"`. On an orbit at another height, a vehicle
