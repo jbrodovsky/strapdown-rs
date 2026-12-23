@@ -1,209 +1,109 @@
 [workspace]
-members = [
-    "core",
-    #"strapdown_c",  <-- Future C bindings
-    #"strapdown_py", <-- Future Python bindings
-    "sim",
-    "geonav"
-]
+members = ["crates/*"]
+exclude = ["attic", "benchmarks"]
 resolver = "3"
 
-# Shared metadata for every crate in the workspace. Individual crates opt in
-# with `field.workspace = true`.
 [workspace.package]
+version = "0.1.0"
 authors = ["James Brodovsky"]
 edition = "2024"
-license = "MIT"
-homepage = "https://jbrodovsky.github.io/strapdown-rs/"
+license = "MIT OR Apache-2.0"
 repository = "https://github.com/jbrodovsky/strapdown-rs"
-# Minimum supported Rust version. Keep this in sync with `channel` in
-# rust-toolchain.toml, `msrv` in clippy.toml and the CI toolchain pins; raising
-# it is a breaking change.
-rust-version = "1.91"
+categories = ["science", "science::robotics", "mathematics", "no-std", "embedded"]
+keywords = ["navigation", "inertial", "ins", "gnss", "strapdown"]
+# Minimum supported Rust version. Keep in sync with rust-toolchain.toml and clippy.toml.
+rust-version = "1.100"
 
 [workspace.dependencies]
-# Pinned to a single minor version on purpose. A range spanning 0.33/0.34 lets
-# Cargo resolve different, semver-incompatible copies into different workspace
-# crates, which fails to compile when nalgebra types cross a crate boundary.
-nalgebra = "0.34"
-chrono = { version = "0.4.41", features = ["serde"] }
-serde = { version = "1.0.219", features = ["derive"] }
-rand = "0.9.1"
-rand_distr = "0.5.1"
-csv = "1.3.1"
-log = "0.4"
-anyhow = "1.0.99"
-# Already resolved transitively at 2.0.18, so declaring it directly adds no build cost.
-thiserror = "2.0"
-clap = { version = "4.5.4", features = ["derive"] }
-netcdf = "0.12.0"
-world_magnetic_model = "0.4.0"
-assert_approx_eq = "1.1.0"
-tempfile = "3.15"
+# `estimate` and nalgebra are part of the public API, so both are pinned: two copies of either in
+# one build cannot exchange types.
+estimate = "=0.4.0"
+# `no_std` sin, cos, sqrt and similar.
+libm = "0.2"
+nalgebra = { version = "0.35", default-features = false, features = ["libm-force"] }
 
-[profile.test]
-inherits = "release"
-
-[workspace.metadata.book]
-title = "Strapdown-rs Documentation"
-authors = ["James Brodovsky"]
-description = "A Rust library for strapdown inertial navigation systems"
-language = "en"
-src = "book/src"
-
-# --- Lints (queue 100, issue #253) -------------------------------------------
-#
-# These are enforced, not advisory: the blocking CI gate and `cargo lint`
-# both run `cargo clippy ... -- -D warnings`, which promotes every warn below
-# to an error. The v1.0 queue originally deferred this to position 9 to avoid
-# churn colliding with positions 2-8, but enforcing now is the deliberate
-# choice -- the point of the strict groups is to catch defects while the
-# filter code is still being written, not after.
-#
-# Levels are `warn` rather than `deny` so that a local `cargo clippy` (no
-# `-D warnings`) still reports rather than halts, which keeps the inner
-# development loop usable. CI is what makes them binding.
-#
-# Anything allowed below is allowed *here*, once, with a reason -- never with a
-# scattered `#[allow]` at the call site.
-# Lint levels are `deny`, not `warn` (#253, queue 9).
-#
-# CI has run `-D warnings` since queue 100, so the gate itself is not new -- what changes is
-# that a plain `cargo clippy` or `cargo build` now fails the same way CI does, instead of
-# printing a warning a developer can scroll past and rediscover in CI ten minutes later.
-#
-# Safe for anyone consuming these crates as dependencies: Cargo builds dependencies with
-# `--cap-lints allow`, so these levels apply only when this workspace is built directly.
-#
-# The real cost is toolchain drift. `pedantic` and `nursery` are lint *groups*, so a newer
-# clippy can add a lint this code has never been checked against and fail a build that passed
-# yesterday. That was already true of CI's `-D warnings`; `unknown_lints` below is what keeps
-# the reverse case -- an allow for a lint an older toolchain does not have -- from breaking.
 [workspace.lints.rust]
-# Required because the clippy table below names lints that do not exist in every
-# toolchain the project builds on. An `allow` for an unknown lint is itself a warning,
-# which `-D warnings` would turn into an error -- so without this, adding a forward-looking
-# allow breaks the older toolchain and omitting it breaks the newer one.
 unknown_lints = "allow"
 rust_2018_idioms = { level = "deny", priority = -1 }
 unreachable_pub = "deny"
 missing_debug_implementations = "deny"
-# Named by #253. Deferred past queue 100 with the rest of the documentation lints
-# because `StrapdownError` did not exist yet and `missing_errors_doc` could not be
-# satisfied; that landed in queue 2, and the remaining 157 undocumented public items
-# (56 in `sim`, 40 in `geonav`, 21 in `measurements`, ...) are documented now.
-#
-# This is the lint with the most direct user-facing payoff of the set: every item it
-# names is a `pub` item that renders on docs.rs as a bare signature with no prose.
 missing_docs = "deny"
+unsafe_code = "forbid"
 
 [workspace.lints.clippy]
+# Lint groups. priority = -1 so the individual lints below override their group's level.
+# Opt-in groups: strict, opinionated checks (pedantic) and newer, less settled ones (nursery).
 pedantic = { level = "deny", priority = -1 }
 nursery = { level = "deny", priority = -1 }
+# Default groups, raised from warn: code that is wrong, likely wrong, or unidiomatic.
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "deny", priority = -1 }
+style = { level = "deny", priority = -1 }
+# Default groups, kept at warn: simplifications and speedups are advice, not defects.
+# `-D warnings` in CI still fails on them.
+complexity = { level = "warn", priority = -1 }
+perf = { level = "warn", priority = -1 }
 
-# #254's zero-panic policy, now enforced. The 49 library call sites these named are
-# gone; `StrapdownError` gives every one of them somewhere to return to. Tests are
-# exempted in `clippy.toml`, so these point only at library code.
-# In direct tension with `#[non_exhaustive]`, which the v1.0 API freeze put on every
-# configuration type so that adding a field in 1.x is not a major bump. The lint exists to
-# push construction toward a struct literal; `#[non_exhaustive]` forbids that literal from
-# any other crate, so the two cannot both be satisfied and the lint is simply wrong here --
-# it fires on the only construction form the attribute permits. Relaxed once, workspace-wide
-# and with this reason, rather than with a scattered call-site `#[allow]` at each of the ~35
-# sites (see AGENTS.md on how lints are relaxed in this project).
-field_reassign_with_default = "allow"
+# Zero-panic policy for library code. Tests are exempted in clippy.toml.
+# `.unwrap()` on Option/Result panics on None/Err; return a NavError instead.
 unwrap_used = "deny"
+# `.expect()` is `.unwrap()` with a message; same reason.
 expect_used = "deny"
+# No explicit `panic!`.
 panic = "deny"
-# Enabled with them: the error and panic sections describe `StrapdownError`, which
-# did not exist when these were deferred.
+# `todo!` panics if reached. Warn so work in progress builds locally; `-D warnings` in CI
+# keeps it out of v2.
+todo = "warn"
+# `unimplemented!` panics if reached.
+unimplemented = "deny"
+# `v[i]` and `v[a..b]` panic when out of bounds; use `.get()` and return an error.
+indexing_slicing = "deny"
+# Integer arithmetic that can overflow, and operators on types that can panic. Float types and
+# nalgebra matrices are allowed in clippy.toml.
+arithmetic_side_effects = "deny"
+# Every pub fn returning Result documents its failures under `# Errors`.
 missing_errors_doc = "deny"
+# A pub fn that can panic must say so under `# Panics`. Under this policy none should, so a
+# hit here is a panic path to remove, not a doc to write.
 missing_panics_doc = "deny"
+# `unreachable!` panics if the "impossible" branch is ever reached.
+unreachable = "deny"
+# `&s[a..b]` on a str panics on out-of-range or non-char-boundary indices.
+string_slice = "deny"
+# A fn that returns Result must report failure through it, not with `assert!` or `panic!`.
+panic_in_result_fn = "deny"
+# `std::process::exit` tears down the caller's process; a library never decides that.
+exit = "deny"
 
-# Relaxed on purpose, with reasons.
-#
-# `similar_names` (60 hits) contradicts the documented naming convention: the
-# mechanization equations are transcribed from Groves and use deliberately
-# parallel names (`r_n`/`r_e`, `lat_0`/`lat_1`, `cos_lat0`/`cos_lat1`).
-# Renaming them to satisfy the lint would make them harder to check against
-# the reference, which is the opposite of what CLAUDE.md asks for.
-similar_names = "allow"
-# `must_use_candidate` (88 hits) is pure signature noise with no defect signal.
-#
-# `doc_markdown` is named explicitly by #253 and was re-examined for it. The 356
-# genuine hits -- `TestDataRecord`, `StrapdownState`, `NavSolution` and friends
-# written without backticks -- **have been fixed**; that part of #253 is done. The
-# lint itself stays allowed because the remaining 142 hits are all false positives
-# of one kind, and there is no way to silence them that is worth the cost:
-#
-# These docs render maths with KaTeX (`katex-header.html`, wired up through
-# `build.rustdocflags` in `.cargo/config.toml` for local `cargo doc` and through
-# `package.metadata.docs.rs` for docs.rs), so they are full
-# of `$...$` and `$$...$$`. `doc_markdown` cannot tell LaTeX from Rust, and reads
-# every subscripted symbol -- `p_n`, `v_e`, `C_b^n`, `\Delta t`, `F_k` -- as an
-# un-backticked item. Backticking them breaks the maths: KaTeX renders the literal
-# source, so Groves Eq. 5.56 comes out as `\frac{v_n(-)}{R_n` instead of a fraction.
-# `cargo clippy --fix` did exactly that before the maths lines were restored by hand.
-#
-# Nor can the false positives be localised. Over half sit in module-level `//!`
-# docs (`lib.rs`, `calibration.rs`, `engine.rs`), where the only allow with the
-# right scope is an inner attribute at the crate root -- which disables the lint
-# for all of `strapdown-core` anyway, while pretending otherwise. Tracked in #329.
-must_use_candidate = "allow"
-doc_markdown = "allow"
-# The crate is named for its domain; `strapdown::StrapdownState` is intentional.
-module_name_repetitions = "allow"
-# `suboptimal_flops` (81 hits) rewrites `a - b * c` into `b.mul_add(-c, a)`.
-# Rejected on three counts, having applied it and read the result:
-#   1. `mul_add` is a *fused* operation -- one rounding where the expression had
-#      two. That is a real change to floating-point results in the WGS84 radii,
-#      the Somigliana gravity model, the quaternion update and the UKF sigma
-#      weights. This crate has already lost days to a vertical channel that
-#      diverged from a 1e-14 perturbation (#266, #286); trading exactness for an
-#      unmeasured speculative speedup in that code is a bad bargain.
-#   2. It destroys the line-by-line correspondence with the Groves equations
-#      that CLAUDE.md asks the mechanization to preserve. Compare
-#      `(1.0 - e2 * sin_lat_sq).sqrt()` with
-#      `e2.mul_add(-sin_lat_sq, 1.0).sqrt()` against the textbook.
-#   3. Applied to haversine it emitted `(dlat/2.0).sin().mul_add((dlat/2.0).sin(), ..)`,
-#      recomputing the sine rather than reusing it.
-# `imprecise_flops` stays on: `ln_1p`/`exp_m1` are genuine accuracy wins.
-suboptimal_flops = "allow"
-# `manual_midpoint` rewrites `0.5 * (a + b)` into `f64::midpoint(a, b)`. Declined for the
-# same reason as `suboptimal_flops` above: `midpoint` is specified to round differently in
-# order to avoid overflow, and all three hits are inside `position_update`, i.e. the
-# mechanization itself. The values being averaged are velocities and latitude rates in the
-# ordinary f64 range, so there is no overflow to avoid -- only a rounding change, in the one
-# place this crate can least afford one. It also obscures the trapezoidal-integration form
-# that matches Groves Eq. 5.56.
-manual_midpoint = "allow"
-# Numeric domain. `usize as f64` for particle counts and sample indices, and
-# `f64 as usize` for grid lookups, are the arithmetic this crate is made of;
-# every one is deliberate and bounds-checked by construction. Denying them
-# would mean ~70 call-site `#[allow]`s, which is worse than one decision here.
+# Doc-comment style. Every doc paragraph ends in punctuation (restriction group, so opted into).
+doc_paragraphs_missing_punctuation = "deny"
+# `unsafe_code` is forbidden, but if that is ever relaxed, unsafe fns must say why they are.
+missing_safety_doc = "deny"
+
+# Relaxed on purpose, with reasons. Relax lints here, once, never with call-site #[allow].
+# `u64` microseconds to `f64` seconds has no `From`.
+as_conversions = "allow"
+# The same conversion: `f64` is exact up to 2^53 microseconds, which is 285 years.
 cast_precision_loss = "allow"
-cast_possible_truncation = "allow"
-cast_sign_loss = "allow"
-# WGS84 and Somigliana constants are written exactly as published
-# (6378137.0, 7.292115e-5). Digit grouping them would obscure the match.
-unreadable_literal = "allow"
-# All 7 hits compare exactly-representable values in tests (sign flips,
-# `0.5 * 10.0`), checked individually. `assert_approx_eq` is used where the
-# comparison is actually approximate, per CLAUDE.md.
-float_cmp = "allow"
-# Fires on `option_if_let_else` rewrites that turn a readable `if let` into a
-# nested `map_or_else` closure; a readability regression in the filter code.
-option_if_let_else = "allow"
-# 14 hits, all in the mechanization and CLI dispatch. Real signal, but the
-# decomposition belongs with #262's `InsEngine` extraction rather than as
-# drive-by splits that would conflict with every spine PR above this one.
-too_many_lines = "allow"
-# Nursery lint that fires on `pub(crate)` inside an already-private module and
-# asks for plain `pub`. In `strapdown-sim` (a binary crate) `pub(crate)` is the
-# more informative spelling -- it says "crate-internal by intent", not "public
-# by accident" -- so this one is declined on readability grounds.
-redundant_pub_crate = "allow"
-# Enabled with the rest. The `Rc<GeoMap>` parameters in geonav remain by-value on
-# purpose -- cloning an `Rc` is a refcount bump and the callee stores it -- so any
-# that resurface there should be judged, not mechanically borrowed.
-needless_pass_by_value = "deny"
+# Equations are transcribed with parallel names (prior/posterior, gain/gain_matrix) on purpose.
+similar_names = "allow"
+many_single_char_names = "allow"
+# Rewrites a*b + c as mul_add, which makes equations unreadable and changes the rounding.
+# Where fused multiply-add matters numerically, use it deliberately.
+suboptimal_flops = "allow"
+# False positives on filter acronyms (EKF, UKF) and math notation in docs.
+doc_markdown = "allow"
+# Signature noise with no defect signal.
+must_use_candidate = "allow"
+module_name_repetitions = "allow"
+
+# Every stable rustdoc lint: broken or private intra-doc links, invalid code blocks and
+# attributes, bare URLs, unescaped backticks, missing crate docs, invalid tables, footnotes.
+[workspace.lints.rustdoc]
+all = { level = "deny", priority = -1 }
+
+# Cargo's manifest lints warn by default, and `-D warnings` does not reach them, so CI would
+# pass with a dead dependency. Deny them here so local builds and CI agree.
+[workspace.lints.cargo]
+unused_dependencies = "deny"
+unused_workspace_dependencies = "deny"

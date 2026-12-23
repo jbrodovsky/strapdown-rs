@@ -1,5 +1,7 @@
 [package]
 name = "strapdown-sim"
+# In the attic: kept to refer back to, never published from here.
+publish = false
 version = "1.0.0"
 description = "Command-line simulator for strapdown inertial navigation: dead reckoning, GNSS-aided filtering (EKF/UKF/ESKF/particle), and GNSS degradation scenarios."
 readme = "README.md"

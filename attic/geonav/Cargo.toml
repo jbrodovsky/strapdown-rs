@@ -1,5 +1,7 @@
 [package]
 name = "strapdown-geonav"
+# In the attic: kept to refer back to, never published from here.
+publish = false
 description = "Experimental geophysical anomaly navigation (gravity and magnetic map aiding) for strapdown inertial navigation systems."
 readme = "README.md"
 keywords = ["navigation", "geophysical", "gravity", "magnetic", "anomaly"]
