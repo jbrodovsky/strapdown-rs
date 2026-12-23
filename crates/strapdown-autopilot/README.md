@@ -6,9 +6,10 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
 [strapdown-rs](https://github.com/jbrodovsky/strapdown-rs). It has:
 
 - the standard autopilot (`Autopilot`): one step from sensor events to actuator settings, made of an
-  estimator of `strapdown` and the parts below. When a part fails, the vehicle goes on with what it had
-  last, and the step says which part it is and since when. There are no flight modes, no arming and no
-  failsafes yet, and a multirotor can't be told to hover: it is always on a line or an orbit;
+  estimator of `strapdown` and the parts below. It follows a leg, or holds a command such as a place to
+  hover at. When a part fails, the vehicle goes on with what it had last, and the step says which part it is
+  and since when. When an IMU sample is lost, the estimator bridges it. There are no flight modes, no arming
+  and no failsafes yet;
 - the state that control works on, relative to a local tangent plane (`FlightState`), made from a
   navigation solution of `strapdown` and a gyroscope's rate;
 - the interface of a class of vehicle (`Vehicle`): from its command to an attitude and a thrust, and from
@@ -21,12 +22,12 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
   velocity, an acceleration and a heading;
 - path following (`PathFollower`): how to get onto a line or an orbit and stay on it, with any law from
   [`orientate`](https://github.com/jbrodovsky/orientate) that steers along a path (`CourseLaw`). There are
-  four: `LineOfSight`, `IntegralLineOfSight`, `VectorField` and `PurePursuit`. The last one makes a
-  multirotor swing.
+  four: `LineOfSight`, `IntegralLineOfSight`, `VectorField` and `PurePursuit`. A multirotor holds its leg with
+  its position control, so there the choice matters little.
 
 In [tests](tests/closed_loop.rs), the autopilot flies a simulated x500 on the state that it estimates from an
-IMU, a GNSS receiver, a barometer and a magnetometer with noise. In a wind of 5 m/s it follows a climbing
-line, an orbit and a corner between two lines, and stays within 2 m RMS of them.
+IMU, a GNSS receiver, a barometer and a magnetometer with noise. In a wind of 5 m/s it hovers, and it follows
+a climbing line, an orbit and a corner between two lines. It stays within 2 m RMS of all of them.
 
 Here a multirotor hangs 10 degrees to the right, and both controllers roll it back to the left:
 

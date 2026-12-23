@@ -10,7 +10,10 @@
 //! | [`LineOfSight`](orientate::vehicle::path::LineOfSight) | how far ahead it aims, in m | |
 //! | [`IntegralLineOfSight`](orientate::vehicle::path::IntegralLineOfSight) | the same, and a gain | gets rid of a steady offset, over time |
 //! | [`VectorField`](orientate::vehicle::path::VectorField) | the angle at which it approaches, in rad, and a gain in 1/m | |
-//! | [`PurePursuit`](orientate::vehicle::path::PurePursuit) | how far ahead it aims, in m: more than it can be off | steers through [`PathSetpoint::course_rate`] alone, and nothing in it removes a steady offset. It doesn't suit a multirotor, which [swings across its leg](crate::TrajectoryPoint#method.from_path) with it, and which may drift as it sets off: from a tenth of the wanted speed on, the drift counts as the course |
+//! | [`PurePursuit`](orientate::vehicle::path::PurePursuit) | how far ahead it aims, in m: more than it can be off | steers through [`PathSetpoint::course_rate`] alone, and nothing in it removes a steady offset |
+//!
+//! Which law it is matters for a fixed-wing, which gets to its leg by its course alone. A multirotor
+//! [holds its leg with its position control](crate::TrajectoryPoint#method.from_path), and there it matters little.
 //!
 //! `orientate`'s paths are flat and have no end. The height along a leg and the way that is left are added here.
 
@@ -187,10 +190,10 @@ fn line_profile(from: &PathPoint, to: &PathPoint, place: &GroundPoint<f64>) -> P
 
 /// What a path asks for at one moment, before a vehicle makes a command of its own from it.
 ///
-/// A vehicle must follow both [`course`](Self::course) and [`course_rate`](Self::course_rate): it turns at the rate,
-/// and faster or slower by as much as its own course is off. The rate alone would not do, because it doesn't say
-/// how far the course still has to turn after a jump. The course alone would not do with `PurePursuit`, which
-/// gives the one that the vehicle has already and steers through the rate.
+/// A vehicle that steers by its course, such as a fixed-wing, must follow both [`course`](Self::course) and
+/// [`course_rate`](Self::course_rate): it turns at the rate, and faster or slower by as much as its own course is off.
+/// The rate alone would not do, because it doesn't say how far the course still has to turn after a jump. The course
+/// alone would not do with `PurePursuit`, which gives the one that the vehicle has already and steers through the rate.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PathSetpoint {
     /// The point of the leg that is closest to the vehicle, seen from above, with the height of the leg there.
@@ -200,7 +203,10 @@ pub struct PathSetpoint {
     /// How far it is over the ground from [`closest`](Self::closest) to the end of the leg. Negative past the end.
     /// `None` on an orbit, which has no end.
     pub remaining: Option<Length>,
-    /// The compass course to steer over the ground, clockwise from north, from -180 to 180 degrees.
+    /// The compass course of the leg itself at [`closest`](Self::closest), clockwise from north, from -180 to 180
+    /// degrees. The law has no part in it.
+    pub leg_course: Angle,
+    /// The compass course that the law steers over the ground, from -180 to 180 degrees.
     ///
     /// Where the law's course jumps, as at a corner between two legs, this one turns as fast as the limit allows
     /// until it has caught up.
@@ -217,10 +223,10 @@ pub struct PathSetpoint {
 
 /// A vehicle's command that can be made from a [`PathSetpoint`].
 ///
-/// A vehicle that holds a position takes [`closest`](PathSetpoint::closest), and its velocity and acceleration from
-/// the speed, the course and the course's rate. The position that it has would not do. The course of `PurePursuit`
-/// is the vehicle's own, so a steady push across the leg shows in no error of the velocity: only the position
-/// holds against it.
+/// A vehicle that holds a position takes [`closest`](PathSetpoint::closest), and goes on from there along the
+/// [`leg_course`](PathSetpoint::leg_course). The position that it has would not do, and neither would the course of the
+/// law for its velocity. With `PurePursuit` that is the vehicle's own, so neither a steady push nor a swing across the
+/// leg shows as an error.
 ///
 /// Far from the leg, the vehicle must limit how hard the position pulls. Otherwise it gets much faster than the
 /// speed of the setpoint, and overshoots the leg.
@@ -320,7 +326,7 @@ impl<L: CourseLaw> PathFollower<L> {
     /// Follows `leg` from now on, at `speed` over the ground.
     ///
     /// The law starts afresh, but the course of a vehicle that moves doesn't jump: it turns from the last one
-    /// towards the new leg.
+    /// towards the new leg. After a [`stop`](Self::stop), there is no last one.
     ///
     /// An orbit is checked at `speed`. A vehicle that is faster over the ground, such as a fixed-wing in a tail
     /// wind, needs a radius of at least (speed + wind) / `max_course_rate`. Its heading then has to turn faster than
@@ -344,11 +350,21 @@ impl<L: CourseLaw> PathFollower<L> {
         Ok(())
     }
 
+    /// Leaves the leg. Without one, [`update`](Self::update) fails.
+    ///
+    /// The next leg then begins like the first one: the vehicle has done something else in between, so the last
+    /// course and the integral of the law are old.
+    pub fn stop(&mut self) {
+        self.law.reset();
+        self.limiter.reset();
+        self.current = None;
+    }
+
     /// What the vehicle should do `now`.
     ///
-    /// `elapsed` is the time since the last call. For the first call, pass the usual time between two calls. After a
-    /// pause, make a new follower: this one would turn from the course before the pause, and `IntegralLineOfSight`
-    /// would count the pause as time off the leg.
+    /// `elapsed` is the time since the last call. For the first call, pass the usual time between two calls. If the
+    /// vehicle does something else for a while, [`stop`](Self::stop) this and start it again. Otherwise it would turn
+    /// from the old course, and `IntegralLineOfSight` would count the pause as time off the leg.
     ///
     /// Below a tenth of the speed given to [`start`](Self::start), a vehicle counts as standing still. Each law then
     /// gives it a course back to the leg, and that course may jump.
@@ -380,6 +396,7 @@ impl<L: CourseLaw> PathFollower<L> {
             },
             cross_track: Length::new::<length::meter>(state.cross_track_error()),
             remaining: profile.remaining,
+            leg_course: Angle::new::<angle::radian>(libm::atan2(closest.tangent().y, closest.tangent().x)),
             course: Angle::new::<angle::radian>(steering.course),
             course_rate: AngularVelocity::new::<angular_velocity::radian_per_second>(steering.course_rate),
             speed,
@@ -614,6 +631,17 @@ mod tests {
         // The new leg goes 90 degrees to the right, and the course turns by 0.5 rad/s for 0.1 s.
         let turned = follower.update(&at(0.0, 0.0), seconds(0.1)).unwrap().course - north_course;
         assert!((turned.get::<angle::radian>() - 0.05).abs() < 1e-12, "{turned:?}");
+    }
+
+    #[test]
+    fn after_a_stop_it_is_like_a_new_one() {
+        let mut follower = follower();
+        let new = follower;
+        follower.start(north(), speed(20.0)).unwrap();
+        follower.update(&at(0.0, 10.0), seconds(1.0)).unwrap();
+        assert_ne!(follower, new);
+        follower.stop();
+        assert_eq!(follower, new);
     }
 
     /// It turns round on the spot instead of setting off the wrong way and flying a curve.

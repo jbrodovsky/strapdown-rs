@@ -181,24 +181,28 @@ pub struct TrajectoryPoint {
 }
 
 impl FromPath for TrajectoryPoint {
-    /// The vehicle is at the closest point of the leg, and moves along the course from there. It climbs with the leg,
-    /// turns with the course, and has its nose in front.
+    /// The vehicle is at the closest point of the leg, moves along the leg from there and climbs with it. It turns with
+    /// the course of the law, and has its nose along it.
     ///
-    /// **Don't use this with `PurePursuit`.** Its course is the one that the vehicle has, so a motion across the leg
-    /// never counts as an error of the velocity, and nothing damps the pull of the closest point. In simulation, an
-    /// x500 swings across its leg by more than 1 m that way, and tilts by up to 40 degrees. The other laws turn the
-    /// course towards the leg.
+    /// So the position control of the multirotor is what brings it to its leg and holds it there, and **the choice of
+    /// the path law matters little**. In simulation, the RMS distances of all four from a line, an orbit and a corner
+    /// differ by a few centimetres at most. Far from its leg, the vehicle comes back towards it at
+    /// [`approach_speed`](MultirotorResponse::approach_speed), whatever the law says.
+    ///
+    /// The velocity isn't along the course of the law, because that of `PurePursuit` is the one that the vehicle has
+    /// already. A motion across the leg would then be no error, and nothing would damp the pull of the closest point:
+    /// an x500 swung across its leg by more than 1 m.
     fn from_path(setpoint: &PathSetpoint, now: &FlightState) -> Self {
         let PathPoint { north, east, height } = setpoint.closest;
         // From a height above the ellipsoid to a place below the plane, as the docs of `position` say.
         let down = now.position.si().z + (now.height - height).value;
-        let forward = direction(setpoint.course.value);
-        let right = Vector3::z().cross(&forward);
         let speed = setpoint.speed.value;
+        let along_the_leg = direction(setpoint.leg_course.value) * speed;
+        let right_of_the_course = Vector3::z().cross(&direction(setpoint.course.value));
         Self {
             position: Vec3::north_east_down::<length::meter>(north.value, east.value, down),
-            velocity: Vec3::from_si(forward * speed - Vector3::z() * setpoint.climb_rate.value),
-            acceleration: Vec3::from_si(right * speed * setpoint.course_rate.value),
+            velocity: Vec3::from_si(along_the_leg - Vector3::z() * setpoint.climb_rate.value),
+            acceleration: Vec3::from_si(right_of_the_course * speed * setpoint.course_rate.value),
             heading: setpoint.course,
         }
     }
@@ -250,6 +254,9 @@ pub struct MultirotorResponse {
     /// At least 4.5 times `velocity_time`. With half of that, the vehicle can swing for good.
     pub wind_time: Time,
     /// How fast the vehicle closes in on a point that is far away. The velocity of the point itself comes on top.
+    ///
+    /// **This sets how long the vehicle takes to get back to a leg that it is far off.** The speed of the leg goes along
+    /// the leg only. So with 3 m/s, an x500 needs about 11 s for 30 m, whatever the speed and the path law.
     ///
     /// At most `position_time` times the acceleration with which the vehicle can stop in every direction. Much faster
     /// than that, it goes past its point. That acceleration is the least of three:

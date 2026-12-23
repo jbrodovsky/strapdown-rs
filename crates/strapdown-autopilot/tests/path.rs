@@ -389,6 +389,21 @@ fn each_law_says_something_finite_in_the_centre_of_an_orbit() {
     }
 }
 
+/// Whatever the law does, and wherever the vehicle is and goes.
+#[test]
+fn the_course_of_the_leg_is_its_direction_at_the_closest_point() {
+    for leg in [line(), orbit(Turn::Right), orbit(Turn::Left)] {
+        for place in [Vector2::new(30.0, 40.0), Vector2::new(-70.0, 10.0)].map(|place| start_of(&leg) + place) {
+            for (law, mut follow) in each_law(leg, 5.0) {
+                let setpoint = follow(&flight_state(place, 120.0, Vector2::new(-3.0, 4.0)));
+                let found = unit(setpoint.leg_course.get::<angle::radian>());
+                let expected = direction_of(&leg, place);
+                assert!((found - expected).norm() < 1e-12, "{law}: {found} and not {expected}");
+            }
+        }
+    }
+}
+
 /// What a fixed-wing follows.
 #[derive(Debug, PartialEq)]
 struct CourseSpeedHeight {
@@ -438,11 +453,11 @@ fn a_multirotor_makes_its_command_from_a_setpoint() {
     // On the line, and ten metres up from where it is.
     let position = command.position.si();
     assert!(near(position, [0.0, 500.0, -162.0]), "{position:?}");
-    // North-east at 5 m/s, and up by 1 in 10.
-    let part = 0.5_f64.sqrt();
+    // East at 5 m/s, along the line and not along the course to the north-east, and up by 1 in 10.
     let velocity = command.velocity.si();
-    assert!(near(velocity, [5.0 * part, 5.0 * part, -0.5]), "{velocity:?}");
-    // To the left of that: 5 m/s * 0.15 rad/s.
+    assert!(near(velocity, [0.0, 5.0, -0.5]), "{velocity:?}");
+    // To the left of the course: 5 m/s * 0.15 rad/s.
+    let part = 0.5_f64.sqrt();
     let acceleration = command.acceleration.si();
     assert!(near(acceleration, [0.75 * part, -0.75 * part, 0.0]), "{acceleration:?}");
     assert_eq!(command.heading, setpoint.course);

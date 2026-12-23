@@ -34,8 +34,8 @@ use strapdown_autopilot::regulate::pid::{Gains, Pid};
 use strapdown_autopilot::regulate::{ControlError, Controller, OutputLimits};
 use strapdown_autopilot::{
     Allocated, AttitudeLaw, AttitudeThrust, Autopilot, AutopilotConfig, ControlFault, CourseLaw, Failure, FlightState,
-    FromPath, Leg, Multirotor, MultirotorProperties, MultirotorResponse, Output, PathFollower, PathPoint, PathSetpoint,
-    PidAttitude, Status, TorqueThrust, TrajectoryPoint, Turn, Vehicle, torque_limits,
+    FromPath, Leg, Multirotor, MultirotorProperties, MultirotorResponse, Output, PathFollower, PathPoint, PidAttitude,
+    Status, TorqueThrust, TrajectoryPoint, Turn, Vehicle, torque_limits,
 };
 use strapdown_physics as physics;
 use strapdown_physics::{
@@ -327,12 +327,13 @@ where
         self.autopilot.follow(leg, meters_per_second(SPEED)).unwrap();
     }
 
-    /// Flies until the next IMU sample. `more_events` come before those of the sensors.
-    fn step_with(&mut self, more_events: &[SensorEvent]) -> Moment {
-        let mut events = more_events.to_vec();
+    /// Flies until the next IMU sample. `change` may change the events of the sensors before the autopilot gets them.
+    fn step_with(&mut self, change: impl FnOnce(&mut Vec<SensorEvent>)) -> Moment {
+        let mut events = Vec::new();
         while let Some(event) = self.world.next().unwrap() {
             events.push(event);
         }
+        change(&mut events);
         let time = self.world.time();
         let output = self.autopilot.step(time, &events, &mut |_| {});
 
@@ -349,13 +350,27 @@ where
     }
 
     fn step(&mut self) -> Moment {
-        self.step_with(&[])
+        self.step_with(|_| {})
     }
 
     /// All moments of the next `duration` seconds.
     fn fly(&mut self, duration: usize) -> Vec<Moment> {
         let samples = duration.saturating_mul(SAMPLES_PER_SECOND);
         (0..samples).map(|_| self.step()).collect()
+    }
+
+    /// All moments until the end of the leg, which must come within 100 s.
+    fn fly_to_the_end(&mut self) -> Vec<Moment> {
+        let mut moments = Vec::new();
+        loop {
+            let moment = self.step();
+            let remaining = moment.output.status.setpoint.and_then(|setpoint| setpoint.remaining);
+            moments.push(moment);
+            if remaining.is_some_and(|way| way <= meters(0.0)) {
+                return moments;
+            }
+            assert!(moments.len() < 100 * SAMPLES_PER_SECOND, "the leg doesn't end");
+        }
     }
 }
 
@@ -371,19 +386,17 @@ where
     let mut flight = Flight::new(world, estimator, path_law, attitude_law, x500());
     flight.follow(leg);
     let moments = flight.fly(80);
+    assert_all_healthy(&moments);
     check_limits(name, &moments, |_| leg);
-    // It hasn't stayed near the start. The whole way would be 400 m.
+    // It has got ahead at 5 m/s for 80 s, less the second in which it sets off.
     if let Leg::Line { from, .. } = leg {
         let way = moments.last().unwrap().position.xy() - ground(&from);
-        assert!(way.norm() > 200.0, "{name}: {way}");
+        assert!((way.norm() - 400.0).abs() < 10.0, "{name}: {way}");
     }
 }
 
-/// Checks that no part has failed and that the vehicle has stayed at its leg, `leg` being the one of each moment.
+/// Checks that the vehicle has stayed at its leg, `leg` being the one of each moment.
 fn check_limits(name: &str, moments: &[Moment], leg: impl Fn(&Moment) -> Leg) {
-    for moment in moments {
-        assert_healthy(&moment.output.status);
-    }
     let cross_track = rms(moments.iter().map(|moment| cross_track(&leg(moment), &moment.position)));
     let height = rms(moments
         .iter()
@@ -391,6 +404,12 @@ fn check_limits(name: &str, moments: &[Moment], leg: impl Fn(&Moment) -> Leg) {
     println!("{name}: {cross_track:.2} m from the leg, {height:.2} m in height");
     assert!(cross_track < CROSS_TRACK_LIMIT, "{name}: {cross_track}");
     assert!(height < HEIGHT_LIMIT, "{name}: {height}");
+}
+
+fn assert_all_healthy(moments: &[Moment]) {
+    for moment in moments {
+        assert_healthy(&moment.output.status);
+    }
 }
 
 fn assert_healthy(status: &Status) {
@@ -486,8 +505,8 @@ fn it_flies_round_an_orbit_either_way() {
     );
 }
 
-/// It stays within the limit, but it doesn't fly well: it swings across the leg by more than 1 m every 2 s and tilts by
-/// up to 40 degrees, with almost perfect sensors as well. The docs of [`TrajectoryPoint`]'s `from_path` say why.
+/// Its course is the one that the vehicle has, so this shows that the velocity goes along the leg and not along the
+/// course. Otherwise the vehicle swings across the leg, and gets only 373 m ahead instead of 400 m.
 #[test]
 fn it_follows_a_line_with_pure_pursuit() {
     let pure_pursuit = PurePursuit::new(3.0 * SPEED).unwrap();
@@ -520,22 +539,14 @@ fn it_goes_round_a_corner_between_two_legs() {
     let estimator = ins(ekf, &world);
     let mut flight = Flight::new(world, estimator, line_of_sight(), geometric(), x500());
     flight.follow(to_the_north);
-    let mut moments = Vec::new();
-    let remaining = |moment: &Moment| moment.output.status.setpoint.and_then(|setpoint| setpoint.remaining);
-    loop {
-        let moment = flight.step();
-        let arrived = remaining(&moment).is_some_and(|way| way <= meters(0.0));
-        moments.push(moment);
-        if arrived {
-            break;
-        }
-    }
+    let mut moments = flight.fly_to_the_end();
     let turned_at = moments.last().unwrap().time;
     // 100 m at 5 m/s, and the second in which it sets off.
     assert!((turned_at.as_seconds() - 20.5).abs() < 1.5, "{turned_at:?}");
 
     flight.follow(to_the_east);
     moments.extend(flight.fly(40));
+    assert_all_healthy(&moments);
     check_limits("corner", &moments, |moment| {
         if moment.time <= turned_at {
             to_the_north
@@ -547,68 +558,69 @@ fn it_goes_round_a_corner_between_two_legs() {
     assert!((end.y - 200.0).abs() < 10.0, "{end}");
 }
 
-/// Stays where it is, whatever the path says.
-///
-/// This is made for the test. A leg always goes on, and the autopilot takes nothing but legs, so it can't yet be told
-/// to hover.
-struct Hovering {
-    x500: Multirotor,
-    place: TrajectoryPoint,
-}
-
-/// The command of [`Hovering`], which needs none.
-struct Stay;
-
-impl FromPath for Stay {
-    fn from_path(_: &PathSetpoint, _: &FlightState) -> Self {
-        Self
+/// A point that stands still, 250 m above the ellipsoid, with the nose to the east. Up to 100 m from the origin, the
+/// plane is less than 1 mm above that height.
+fn hover_at(north: f64, east: f64) -> TrajectoryPoint {
+    TrajectoryPoint {
+        position: Vec3::north_east_down::<length::meter>(north, east, -50.0),
+        velocity: Vec3::zeros(),
+        acceleration: Vec3::zeros(),
+        heading: Angle::new::<angle::degree>(90.0),
     }
 }
 
-impl Vehicle for Hovering {
-    type Command = Stay;
-    type Actuators = [AngularVelocity; 4];
-
-    fn attitude_and_thrust(
-        &mut self,
-        _: &Stay,
-        now: &FlightState,
-        elapsed: Time,
-    ) -> Result<AttitudeThrust, ControlFault> {
-        self.x500.attitude_and_thrust(&self.place, now, elapsed)
-    }
-
-    fn allocate(
-        &mut self,
-        demand: &TorqueThrust,
-        now: &FlightState,
-    ) -> Result<Allocated<Self::Actuators>, ControlFault> {
-        self.x500.allocate(demand, now)
-    }
+/// Checks that the vehicle has stayed at the point of [`hover_at`].
+fn check_hover(name: &str, moments: &[Moment], north: f64, east: f64) {
+    let place = Vector2::new(north, east);
+    let distance = rms(moments.iter().map(|moment| (moment.position.xy() - place).norm()));
+    let height = rms(moments.iter().map(|moment| moment.height - 250.0));
+    println!("{name}: {distance:.2} m from its place, {height:.2} m in height");
+    assert!(distance < CROSS_TRACK_LIMIT, "{name}: {distance}");
+    assert!(height < HEIGHT_LIMIT, "{name}: {height}");
 }
 
 #[test]
 fn it_holds_its_height_and_its_place() {
-    let place = TrajectoryPoint {
-        position: Vec3::north_east_down::<length::meter>(0.0, 0.0, -50.0),
-        velocity: Vec3::zeros(),
-        acceleration: Vec3::zeros(),
-        heading: Angle::new::<angle::degree>(0.0),
+    let world = world(1);
+    let estimator = ins(ekf, &world);
+    let mut flight = Flight::new(world, estimator, line_of_sight(), geometric(), x500());
+    flight.autopilot.command(hover_at(0.0, 0.0));
+    let moments = flight.fly(60);
+    assert_all_healthy(&moments);
+    check_hover("hover", &moments, 0.0, 0.0);
+}
+
+/// 100 m to the north, 20 s in the same place, and back to the south-west.
+#[test]
+fn it_hovers_between_two_legs() {
+    let corner = point(100.0, 0.0, 250.0);
+    let there = Leg::Line {
+        from: point(0.0, 0.0, 250.0),
+        to: corner,
+    };
+    let back = Leg::Line {
+        from: corner,
+        to: point(0.0, -100.0, 250.0),
     };
     let world = world(1);
     let estimator = ins(ekf, &world);
-    let vehicle = Hovering { x500: x500(), place };
-    let mut flight = Flight::new(world, estimator, line_of_sight(), geometric(), vehicle);
-    flight.follow(climb());
-    let moments = flight.fly(60);
-    for moment in &moments {
-        assert_healthy(&moment.output.status);
-    }
-    let distance = rms(moments.iter().map(|moment| moment.position.xy().norm()));
-    let height = rms(moments.iter().map(|moment| moment.height - 250.0));
-    println!("hover: {distance:.2} m from its place, {height:.2} m in height");
-    assert!(distance < CROSS_TRACK_LIMIT, "{distance}");
-    assert!(height < HEIGHT_LIMIT, "{height}");
+    let path_law = IntegralLineOfSight::new(LOOKAHEAD, 0.15 * SPEED).unwrap();
+    let mut flight = Flight::new(world, estimator, path_law, geometric(), x500());
+
+    flight.follow(there);
+    let moments = flight.fly_to_the_end();
+    assert_all_healthy(&moments);
+    check_limits("there", &moments, |_| there);
+
+    flight.autopilot.command(hover_at(100.0, 0.0));
+    let moments = flight.fly(20);
+    assert_all_healthy(&moments);
+    check_hover("hover between the legs", &moments, 100.0, 0.0);
+
+    flight.follow(back);
+    let moments = flight.fly_to_the_end();
+    assert_all_healthy(&moments);
+    check_limits("back", &moments, |_| back);
 }
 
 #[test]
@@ -652,13 +664,14 @@ impl<P> Unreliable<P> {
 }
 
 const PART_ERROR: ControlError = ControlError::NotConverged;
-const ESTIMATOR_ERROR: NavError = NavError::Invalid { what: "test" };
 
-/// Its solution gets old while it fails. Afterwards it catches up on the events that it has missed.
+/// While it fails it falls behind: it takes the events, but its solution gets old. Afterwards it catches up.
 impl<E: Estimator> Estimator for Unreliable<E> {
     fn handle(&mut self, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
         self.missed.push(*event);
-        self.check(ESTIMATOR_ERROR)?;
+        if self.fails.get() {
+            return Ok(());
+        }
         self.missed
             .drain(..)
             .try_for_each(|event| self.part.handle(&event, report))
@@ -757,6 +770,20 @@ where
     (last_failure, positions)
 }
 
+/// Checks that the two flights are never farther apart than `limit`, in metres, but not the same.
+fn check_distance(name: &str, positions: &[Vector3<f64>], undisturbed: &[Vector3<f64>], limit: f64) {
+    let distances = positions
+        .iter()
+        .zip(undisturbed)
+        .map(|(position, expected)| (position - expected).norm());
+    let largest = distances.fold(0.0, f64::max);
+    println!("{name}: {largest:.4} m away");
+    assert!(largest > 0.0 && largest < limit, "{name}: {largest}");
+}
+
+/// How far a failure of 50 ms may take the vehicle from the flight without it, in metres. The test below calculates it.
+const FAILURE_LIMIT: f64 = 0.03;
+
 /// Any of these failures leaves the rotors at their speeds for 13 samples, 52 ms. A flight of the same seed without a
 /// failure shows what that changes.
 ///
@@ -768,7 +795,6 @@ where
 /// that, since a fix may move the estimate by two standard deviations.
 #[test]
 fn a_part_that_fails_for_50_ms_does_not_disturb_the_flight() {
-    const LIMIT: f64 = 0.03;
     let fails = Rc::new(Cell::new(false));
     let new_world = || world(1);
     let new_ins = |world: &World| ins(ekf, world);
@@ -776,22 +802,18 @@ fn a_part_that_fails_for_50_ms_does_not_disturb_the_flight() {
     let world = new_world();
     let estimator = new_ins(&world);
     let (_, undisturbed) = fly_with_a_failure(world, estimator, geometric(), x500(), &Cell::new(false));
-    let check = |name: &str, positions: &[Vector3<f64>]| {
-        let distances = positions
-            .iter()
-            .zip(&undisturbed)
-            .map(|(position, expected)| (position - expected).norm());
-        let largest = distances.fold(0.0, f64::max);
-        println!("{name}: {largest:.4} m away");
-        assert!(largest > 0.0 && largest < LIMIT, "{name}: {largest}");
-    };
+    let check = |name: &str, positions: &[Vector3<f64>]| check_distance(name, positions, &undisturbed, FAILURE_LIMIT);
     let failure = |since, fault| Some(Failure { since, fault });
 
     let world = new_world();
     let estimator = Unreliable::new(new_ins(&world), &fails);
     let (status, positions) = fly_with_a_failure(world, estimator, geometric(), x500(), &fails);
     check("estimator", &positions);
-    assert_eq!(status.estimator, failure(FAILS_FROM, ESTIMATOR_ERROR.into()));
+    let too_old = NavError::TimeMismatch {
+        expected: Micros(15_072_000),
+        found: Micros(15_020_000),
+    };
+    assert_eq!(status.estimator, failure(FAILS_FROM, too_old.into()));
 
     let world = new_world();
     let estimator = new_ins(&world);
@@ -810,8 +832,8 @@ fn a_part_that_fails_for_50_ms_does_not_disturb_the_flight() {
     assert_eq!(status.allocation, failure(FAILS_FROM, PART_ERROR.into()));
 }
 
-/// An event that the estimator refuses changes nothing in it, and the IMU sample after it still counts. So the actuators
-/// must do the same as without the event.
+/// An event that the estimator refuses changes nothing in it, and the IMU sample after it still counts. So the
+/// actuators must do the same as without the event.
 #[test]
 fn an_event_that_the_estimator_refuses_does_not_stop_control() {
     let new_flight = || {
@@ -836,7 +858,7 @@ fn an_event_that_the_estimator_refuses_does_not_stop_control() {
             available_at: now,
             sample,
         };
-        let moment = flight.step_with(&[refused]);
+        let moment = flight.step_with(|events| events.insert(0, refused));
         let fault = ControlFault::Navigation(NavError::Invalid {
             what: "barometer sigma",
         });
@@ -844,4 +866,83 @@ fn an_event_that_the_estimator_refuses_does_not_stop_control() {
         assert_eq!(moment.output.actuators, undisturbed.step().output.actuators);
     }
     assert_healthy(&flight.step().output.status);
+}
+
+/// Where the vehicle is during the climb, until [`COMPARED_UNTIL`]. From [`FAILS_FROM`] to `until`, `change` changes
+/// the events of each step. No part may fail outside of that time.
+fn fly_with_changed_events(until: Micros, change: fn(&mut Vec<SensorEvent>)) -> Vec<Vector3<f64>> {
+    let world = world(1);
+    let estimator = ins(ekf, &world);
+    let mut flight = Flight::new(world, estimator, line_of_sight(), geometric(), x500());
+    flight.follow(climb());
+    let mut positions = Vec::new();
+    while flight.world.time() < COMPARED_UNTIL {
+        let moment = if (FAILS_FROM..until).contains(&flight.world.time()) {
+            flight.step_with(change)
+        } else {
+            let moment = flight.step();
+            assert_healthy(&moment.output.status);
+            moment
+        };
+        positions.push(moment.position);
+    }
+    positions
+}
+
+fn lose_imu_sample(events: &mut Vec<SensorEvent>) {
+    events.retain(|event| !matches!(event.sample, SensorSample::Imu(_)));
+}
+
+fn spoil_imu_sample(events: &mut Vec<SensorEvent>) {
+    for event in events {
+        if let SensorSample::Imu(increment) = &mut event.sample {
+            increment.angle = increment.angle * f64::NAN;
+        }
+    }
+}
+
+fn stamp_imu_sample_with_the_future(events: &mut Vec<SensorEvent>) {
+    for event in events {
+        if matches!(event.sample, SensorSample::Imu(_)) {
+            event.measured_at = Micros(60_000_000);
+        }
+    }
+}
+
+/// The rotors keep their speeds until the next sample, and the estimate goes on at its last velocity and attitude. The
+/// limit has two parts:
+///
+/// - The motion that is lost. After a usual fix the vehicle wants 1.2 m/s^2, and its torque turns it at 17 rad/s^2, as
+///   calculated above. In 4 ms that makes 0.005 m/s and 17 * 0.004^2 / 2 = 0.00014 rad. The next fix is up to 1 s away,
+///   and until then they become 0.005 + 9.8 * 0.00014 / 2 = 0.006 m. A fix of two standard deviations makes it twice
+///   that.
+/// - The next fix. [`Coast`](strapdown::Coast) has noise for gaps of a second, 5 m/s^2 per root hertz. After 4 ms of
+///   it, the filter is unsure of its velocity by 0.3 m/s, and takes that of the fix, which is off by 0.1 m/s in each
+///   direction. Until the fix after that, this makes 0.1 m, and 3 standard deviations are 0.3 m.
+#[test]
+fn one_bad_or_missing_imu_sample_moves_the_vehicle_by_a_third_of_a_metre_at_most() {
+    const LIMIT: f64 = 2.0 * 0.006 + 0.3;
+    let undisturbed = fly_with_changed_events(FAILS_FROM, lose_imu_sample);
+    let next_sample = Micros(15_028_000);
+    for (name, change) in [
+        ("missing", lose_imu_sample as fn(&mut Vec<SensorEvent>)),
+        ("NaN", spoil_imu_sample),
+        ("from the future", stamp_imu_sample_with_the_future),
+    ] {
+        check_distance(name, &fly_with_changed_events(next_sample, change), &undisturbed, LIMIT);
+    }
+}
+
+/// As with one sample, but for 40 ms:
+///
+/// - The motion that is lost makes 0.05 m/s and 17 * 0.04^2 / 2 = 0.014 rad. Until the next fix they become
+///   0.05 + 9.8 * 0.014 / 2 = 0.12 m, and twice that after a fix of two standard deviations.
+/// - The filter is unsure of its velocity by 1 m/s, and takes that of the next fix. This makes 0.3 m again.
+#[test]
+fn ten_missing_imu_samples_in_a_row_move_the_vehicle_by_half_a_metre_at_most() {
+    const LIMIT: f64 = 2.0 * 0.12 + 0.3;
+    let undisturbed = fly_with_changed_events(FAILS_FROM, lose_imu_sample);
+    let ten_samples_later = Micros(15_064_000);
+    let positions = fly_with_changed_events(ten_samples_later, lose_imu_sample);
+    check_distance("ten missing", &positions, &undisturbed, LIMIT);
 }

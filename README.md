@@ -11,8 +11,8 @@ strapdown v2 is a toolkit of navigation and control parts, built on the crates
 [`estimate`](https://github.com/jbrodovsky/estimate) for filters and
 [`regulate`](https://github.com/jbrodovsky/regulate) for controllers and
 [`orientate`](https://github.com/jbrodovsky/orientate) for guidance. A standard autopilot is made of such
-parts. So far it flies a multirotor along lines and orbits, in simulation. It is a rewrite: v1's design is not
-kept, and no compatibility with it is offered.
+parts. So far it flies a multirotor, in simulation. It is a rewrite: v1's design is not kept, and no
+compatibility with it is offered.
 
 The plan is written down in the [design](docs/superpowers/specs/2026-12-21-strapdown-v2-design.md).
 What the design describes is the goal, not what exists.
@@ -49,8 +49,8 @@ the numbers of PX4's x500.
 sensor events to actuator settings. Its parts can be swapped: the estimator, the law that steers along a line
 or an orbit (four from `orientate`), the attitude controller (`regulate`'s geometric one, or one made of its
 PIDs) and the class of vehicle. The first vehicle is a multirotor. In tests, the autopilot flies a simulated
-x500 in wind on the state that it estimates, and stays within 2 m RMS of its line or orbit. It can't hover at
-a place yet, and has no flight modes and no failsafes.
+x500 in wind on the state that it estimates. It hovers and follows lines and orbits, and stays within 2 m RMS
+of them. There are no flight modes and no failsafes yet.
 
 [`strapdown-cli`](crates/strapdown-cli/) has the log format: MCAP files of start states, sensor
 events, solutions and measurement reports, written and read as a stream. Its command-line tool,
