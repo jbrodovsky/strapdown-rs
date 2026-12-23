@@ -501,10 +501,8 @@ fn check_spread(name: &str, distances: &[f64], median_limit: f64, limit: f64) {
 /// the vehicle 0.013 m from the flight without the loss (median), and 0.035 m at most. It is the same whether the
 /// sample is lost after a fix or just before the next one. The motion of the last sample stands in for the lost one.
 ///
-/// Ten lost samples are more than the autopilot fills in, so the estimator gets a gap. With 300 seeds that made 0.073 m
-/// (median), 0.30 m or more in one of 20 flights, and 0.69 m at most. The vehicle turns while they are lost, because a
-/// fix has just moved its estimate. The filter can't tell from two samples how a turn goes on. So it trusts its tilt
-/// less, and the next fixes move it more.
+/// Ten lost samples are more than the autopilot fills in, so the estimator gets a gap. With 300 seeds that made 0.061 m
+/// (median), 0.14 m or more in one of 20 flights, and 0.25 m at most.
 #[test]
 fn lost_imu_samples_move_the_vehicle_no_farther_than_measured() {
     let [after_a_fix, before_a_fix, ten] = with_many_seeds(|seed| {
@@ -519,7 +517,7 @@ fn lost_imu_samples_move_the_vehicle_no_farther_than_measured() {
     });
     check_spread("one lost after a fix", &after_a_fix, 0.02, LOST_SAMPLE_LIMIT);
     check_spread("one lost before a fix", &before_a_fix, 0.02, LOST_SAMPLE_LIMIT);
-    check_spread("ten lost", &ten, 0.1, 0.95);
+    check_spread("ten lost", &ten, 0.1, 0.35);
 }
 
 /// 60 ms are missing, from 20 ms after a corner on. The motors stay as they are for all this time, and the vehicle turns
