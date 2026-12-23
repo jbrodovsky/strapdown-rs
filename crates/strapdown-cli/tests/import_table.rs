@@ -11,7 +11,7 @@ use std::process::{Command, Output};
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::{Matrix3, UnitQuaternion, Vector3};
-use strapdown::uom::si::f64::{Angle, Length};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
     AccelBiasWalk, AccelNoise, Body, Estimator, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, ImuIncrement,
@@ -241,7 +241,7 @@ fn replay(run: &Run, mut report: impl FnMut(&MeasurementReport, &EkfIns)) -> Ekf
         gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-5),
         extra: [],
     };
-    let filter: Ekf<NavState15<f64>> = Ekf::new(start.mean(), Dense::new(start.covariance([])).unwrap())
+    let filter: Ekf<NavState15<f64>> = Ekf::new(start.mean(), Dense::new(start.covariance([]).unwrap()).unwrap())
         .unwrap()
         .with_covariance_reset(true);
     let mut ins = Ins::new(filter, start.time, InsConfig::new(noise)).unwrap();
@@ -417,13 +417,19 @@ fn a_fix_has_what_the_row_says() {
     assert_eq!(runs[0].start.time, Micros(1_000_000));
     let fixes = runs[0].fixes();
     assert_eq!(fixes[0].1.velocity, FixVelocity::None);
-    let FixVelocity::Ground { north_east, covariance } = fixes[1].1.velocity else {
+    let FixVelocity::Ground {
+        north,
+        east,
+        covariance,
+    } = fixes[1].1.velocity
+    else {
         panic!("row 3 has a velocity");
     };
-    assert!((north_east.y - 2.0).abs() < 1e-12 && north_east.x.abs() < 1e-12);
-    assert!((covariance[(0, 0)] - 0.25).abs() < 1e-12);
+    let [north, east] = [north, east].map(|speed| speed.get::<velocity::meter_per_second>());
+    assert!((east - 2.0).abs() < 1e-12 && north.abs() < 1e-12);
+    assert!((covariance.si()[(0, 0)] - 0.25).abs() < 1e-12);
     let expected = Matrix3::from_diagonal(&Vector3::new(16.0, 16.0, 9.0));
-    assert!((fixes[1].1.position_covariance - expected).amax() < 1e-12);
+    assert!((fixes[1].1.position_covariance.si() - expected).amax() < 1e-12);
 }
 
 /// The heading is far less certain than the tilt, which gravity shows.
@@ -431,12 +437,12 @@ fn a_fix_has_what_the_row_says() {
 fn a_start_states_its_uncertainty() {
     let (_, runs) = import("uncertainty", &Table::still(2, 1_000_000), start_stamps(0.0));
     let expected = StartSigmas {
-        position: 4.0,
-        velocity: 1.0,
-        tilt: 0.3,
-        heading: 1.0,
-        accel_bias: 0.1,
-        gyro_bias: 3.2e-3,
+        position: Length::new::<length::meter>(4.0),
+        velocity: Velocity::new::<velocity::meter_per_second>(1.0),
+        tilt: Angle::new::<angle::radian>(0.3),
+        heading: Angle::new::<angle::radian>(1.0),
+        accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.1),
+        gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(3.2e-3),
     };
     assert_eq!(runs[0].start.sigmas, expected);
 }

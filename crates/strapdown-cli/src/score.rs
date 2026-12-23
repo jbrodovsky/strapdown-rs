@@ -87,10 +87,8 @@ impl Withhold {
 ///
 /// ```
 /// use strapdown::uom::si::f64::{Angle, Length};
-/// use strapdown::uom::si::angle;
-/// use strapdown::nalgebra::Matrix3;
-/// use strapdown::uom::si::length;
-/// use strapdown::{FixVelocity, Geodetic, GnssFix, Micros, Vec3};
+/// use strapdown::uom::si::{angle, length};
+/// use strapdown::{Covariance, FixVelocity, Geodetic, GnssFix, Micros, Vec3};
 /// use strapdown_cli::score::{Track, horizontal_errors};
 ///
 /// let start = Geodetic::new(
@@ -106,7 +104,7 @@ impl Withhold {
 /// // Half way in time, the vehicle was at 10 m. This fix says 13 m.
 /// let fix = GnssFix {
 ///     position: place(13.0),
-///     position_covariance: Matrix3::identity(),
+///     position_covariance: Covariance::from_standard_deviations::<length::meter>([4.0, 4.0, 6.0]),
 ///     velocity: FixVelocity::None,
 /// };
 /// let errors = horizontal_errors(&track, &[(Micros(500_000), fix)]);
@@ -294,7 +292,7 @@ pub fn score_withheld(config: &EstimatorConfig, log: &Path, withhold: Withhold) 
 /// let log = Path::new("drive.mcap");
 /// let score = score_estimator("ekf, no reset", log, Withhold::None, Micros(0), Vec3::zeros(), |start| {
 ///     let mean: NavState15<f64> = start.mean();
-///     let filter = Ekf::new(mean, Dense::new(start.covariance([]))?)?;
+///     let filter = Ekf::new(mean, Dense::new(start.covariance([])?)?)?;
 ///     Ok(Box::new(Ins::new(filter, start.time, InsConfig::new(noise))?))
 /// })?;
 /// println!("position NIS: {:.2} per degree of freedom", score.position_nis);

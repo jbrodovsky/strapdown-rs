@@ -6,14 +6,15 @@
 mod gates;
 mod waiting;
 
-use nalgebra::{Matrix3, RealField, SMatrix};
+use nalgebra::{Matrix3, RealField, SMatrix, Vector2};
 
+use crate::error::check_zero_or_more;
 use crate::gnss::is_finite;
 use crate::state::{narrow, wide};
 use crate::{
-    AngularRate, Body, Coast, EcefPoint, Estimator, FixVelocity, Geodetic, GnssFix, GroundVelocityModel, ImuIncrement,
-    InsFilter, InsNoise, MeasurementReport, Micros, Motion, NavError, NavSolution, NavState, Position, PositionModel,
-    SensorEvent, SensorSample, Vec3, VelocityModel, mechanize,
+    AngularRate, Body, Coast, Covariance, Ecef, EcefPoint, Estimator, FixVelocity, Geodetic, GnssFix,
+    GroundVelocityModel, ImuIncrement, InsFilter, InsNoise, MeasurementReport, Micros, Motion, NavError, NavSolution,
+    NavState, Ned, Position, PositionModel, Quantity, Rot, SensorEvent, SensorSample, Vec3, VelocityModel, mechanize,
 };
 use gates::{Decision, Gates};
 use waiting::{StampedFix, WaitingFixes};
@@ -87,7 +88,7 @@ impl<const E: usize> InsConfig<E> {
         ];
         let extra = noise.extra.iter().map(|density| (*density, "extra state noise"));
         for (density, what) in densities.into_iter().chain(extra) {
-            check_density(density, what)?;
+            check_zero_or_more(density, what)?;
         }
         if !is_finite(self.gnss_lever_arm.si()) {
             return Err(NavError::NonFinite { what: "gnss lever arm" });
@@ -99,17 +100,6 @@ impl<const E: usize> InsConfig<E> {
         }
         self.gate.as_ref().map_or(Ok(()), GateConfig::check)
     }
-}
-
-/// Checks that `density` is finite and not negative.
-fn check_density(density: f64, what: &'static str) -> Result<(), NavError> {
-    if !density.is_finite() {
-        return Err(NavError::NonFinite { what });
-    }
-    if density < 0.0 {
-        return Err(NavError::Invalid { what });
-    }
-    Ok(())
 }
 
 /// An inertial navigation system that is corrected by GNSS.
@@ -168,7 +158,7 @@ fn check_density(density: f64, what: &'static str) -> Result<(), NavError> {
 /// ```
 /// use strapdown::estimate::covariance::Dense;
 /// use strapdown::estimate::gaussian::Ekf;
-/// use strapdown::uom::si::f64::{Angle, Length};
+/// use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
 /// use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 /// use strapdown::{
 ///     AccelBiasWalk, AccelNoise, Body, Estimator, Geodetic, GyroBiasWalk, GyroNoise, ImuIncrement, Ins,
@@ -188,12 +178,12 @@ fn check_density(density: f64, what: &'static str) -> Result<(), NavError> {
 ///     // Level, and heading north.
 ///     attitude: place.ned_to_ecef() * Rot::<Body, Ned>::identity(),
 ///     sigmas: StartSigmas {
-///         position: 2.0,
-///         velocity: 0.2,
-///         tilt: 0.02,
-///         heading: 0.05,
-///         accel_bias: 0.03,
-///         gyro_bias: 1e-3,
+///         position: Length::new::<length::meter>(2.0),
+///         velocity: Velocity::new::<velocity::meter_per_second>(0.2),
+///         tilt: Angle::new::<angle::degree>(1.0),
+///         heading: Angle::new::<angle::degree>(3.0),
+///         accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
+///         gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
 ///     },
 /// };
 /// let noise = InsNoise {
@@ -207,7 +197,7 @@ fn check_density(density: f64, what: &'static str) -> Result<(), NavError> {
 /// // For an unscented filter, write `Ukf` here.
 /// // The covariance reset matters after a gap in the IMU data.
 /// let filter: Ekf<NavState15<f64>> =
-///     Ekf::new(start.mean(), Dense::new(start.covariance([]))?)?.with_covariance_reset(true);
+///     Ekf::new(start.mean(), Dense::new(start.covariance([])?)?)?.with_covariance_reset(true);
 /// let mut ins = Ins::new(filter, start.time, InsConfig::new(noise))?;
 ///
 /// let sample = SensorEvent {
@@ -272,7 +262,7 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     }
 
     /// The covariance of the filter at [`filter_time`](Self::filter_time), in the order of the
-    /// error state of [`NavState`].
+    /// error state of [`NavState`] and in SI units.
     pub fn covariance(&self) -> SMatrix<T, N, N> {
         self.filter.covariance()
     }
@@ -451,10 +441,15 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
         let rate = self.gyro_rate();
         let decision = match &fix.velocity {
             FixVelocity::None => return Ok(None),
-            FixVelocity::Ground { north_east, covariance } => {
+            FixVelocity::Ground {
+                north,
+                east,
+                covariance,
+            } => {
                 let model = GroundVelocityModel::new(covariance, lever_arm, rate);
                 let gate = self.gates.as_mut().map(|gates| &mut gates.ground_velocity);
-                gates::update(&mut self.filter, gate, &model, &north_east.map(narrow))?
+                let measurement = Vector2::new(north.value, east.value).map(narrow);
+                gates::update(&mut self.filter, gate, &model, &measurement)?
             }
             FixVelocity::Full { velocity, covariance } => {
                 let model = VelocityModel::new(&fix.position, covariance, lever_arm, rate)?;
@@ -517,23 +512,34 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
         let mean = self.filter.mean();
         let state = self.pending.map_or(mean, |motion| mechanize(&mean, &motion));
         let covariance = self.filter.covariance().map(wide);
-        let to_ned = Geodetic::from_ecef(&state.position).map_or_else(
-            |_| Matrix3::repeat(f64::NAN),
-            |place| place.ned_to_ecef().inverse().raw().to_rotation_matrix().into_inner(),
-        );
-        let block = |start| to_ned * covariance.fixed_view::<3, 3>(start, start) * to_ned.transpose();
+        let to_ned = Geodetic::from_ecef(&state.position)
+            .ok()
+            .map(|place| place.ned_to_ecef().inverse());
         NavSolution {
             time: self.current,
             position: state.position,
             velocity: state.velocity,
             attitude: state.attitude,
-            accel_bias: Vec3::from_si(state.accel_bias.map(wide)),
-            gyro_bias: Vec3::from_si(state.gyro_bias.map(wide)),
-            position_covariance: block(0),
-            velocity_covariance: block(3),
-            attitude_covariance: block(6),
+            accel_bias: state.accel_bias(),
+            gyro_bias: state.gyro_bias(),
+            position_covariance: block_along_ned(&covariance, 0, to_ned),
+            velocity_covariance: block_along_ned(&covariance, 3, to_ned),
+            attitude_covariance: block_along_ned(&covariance, 6, to_ned),
         }
     }
+}
+
+/// The covariance of the three error states from `first` on, which are along the Earth-fixed axes, along
+/// north, east and down. NaN without `to_ned`. The caller's type says what the three measure.
+fn block_along_ned<Q: Quantity, const N: usize>(
+    covariance: &SMatrix<f64, N, N>,
+    first: usize,
+    to_ned: Option<Rot<Ecef, Ned>>,
+) -> Covariance<Ned, Q> {
+    to_ned.map_or_else(
+        || Covariance::from_si(Matrix3::repeat(f64::NAN)),
+        |to_ned| to_ned * Covariance::from_si(covariance.fixed_view::<3, 3>(first, first).into_owned()),
+    )
 }
 
 #[cfg(test)]
@@ -546,20 +552,20 @@ mod tests {
     use core::num::NonZeroU32;
 
     use estimate::FilterError;
-    use estimate::covariance::{Covariance, Dense};
+    use estimate::covariance::{Covariance as _, Dense};
     use estimate::filter::{Filter, InflateObserved, Predict, Update};
     use estimate::gaussian::{Ekf, Gaussian, GaussianReport, Ukf};
     use estimate::manifold::Manifold;
     use estimate::model::{MeasurementModel, ProcessModel};
     use nalgebra::{Const, Matrix2, Matrix3, RealField, Rotation3, SMatrix, Vector2, Vector3};
-    use uom::si::f64::{Angle, Length};
+    use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
     use uom::si::{acceleration, angle, angular_velocity, length, velocity};
 
     use super::{GateConfig, Ins, InsConfig};
     use crate::state::narrow;
     use crate::{
-        AccelBiasWalk, AccelNoise, AngularRate, Body, Coast, EcefPoint, Estimator, FixVelocity, Geodetic, GnssFix,
-        GroundVelocityModel, GyroBiasWalk, GyroNoise, ImuIncrement, InsFilter, InsNoise, MeasurementKind,
+        AccelBiasWalk, AccelNoise, AngularRate, Body, Coast, Covariance, EcefPoint, Estimator, FixVelocity, Geodetic,
+        GnssFix, GroundVelocityModel, GyroBiasWalk, GyroNoise, ImuIncrement, InsFilter, InsNoise, MeasurementKind,
         MeasurementReport, Micros, Motion, NavError, NavSolution, NavState15, NavState16, Ned, Outcome, PositionModel,
         RollPitchHeading, Rot, SensorEvent, SensorSample, StartSigmas, StartState, Vec3, VelocityModel, earth_rate,
         gravity, mechanize,
@@ -590,12 +596,12 @@ mod tests {
             velocity: Vec3::zeros(),
             attitude: place.ned_to_ecef() * Rot::<Body, Ned>::from_roll_pitch_heading(north_east),
             sigmas: StartSigmas {
-                position: 2.0,
-                velocity: 0.2,
-                tilt: 0.01,
-                heading: 0.03,
-                accel_bias: 0.03,
-                gyro_bias: 1e-3,
+                position: Length::new::<length::meter>(2.0),
+                velocity: Velocity::new::<velocity::meter_per_second>(0.2),
+                tilt: Angle::new::<angle::radian>(0.01),
+                heading: Angle::new::<angle::radian>(0.03),
+                accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
+                gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
             },
         }
     }
@@ -614,7 +620,7 @@ mod tests {
     }
 
     fn ekf() -> Ekf<State> {
-        Ekf::new(start().mean(), Dense::new(start().covariance([])).unwrap()).unwrap()
+        Ekf::new(start().mean(), Dense::new(start().covariance([]).unwrap()).unwrap()).unwrap()
     }
 
     /// The usual noise, and one extra state with a random walk of `extra`.
@@ -630,7 +636,7 @@ mod tests {
     }
 
     fn ekf_with_extra() -> Ekf<NavState16<f64>> {
-        Ekf::new(start().mean(), Dense::new(start().covariance([0.5])).unwrap()).unwrap()
+        Ekf::new(start().mean(), Dense::new(start().covariance([0.5]).unwrap()).unwrap()).unwrap()
     }
 
     fn ins_with(config: InsConfig<0>) -> EkfIns {
@@ -675,11 +681,20 @@ mod tests {
         let antenna = start().position + start().attitude * config().gnss_lever_arm;
         GnssFix {
             position: antenna + Vec3::new::<length::meter>(offset, -offset, offset),
-            position_covariance: Matrix3::from_diagonal(&Vector3::new(2.25, 2.25, 9.0)),
+            position_covariance: Covariance::from_standard_deviations::<length::meter>([1.5, 1.5, 3.0]),
             velocity: FixVelocity::Full {
                 velocity: Vec3::new::<velocity::meter_per_second>(0.05 * offset, 0.0, -0.05 * offset),
-                covariance: Matrix3::from_diagonal(&Vector3::new(0.01, 0.01, 0.04)),
+                covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([0.1, 0.1, 0.2]),
             },
+        }
+    }
+
+    /// A velocity over the ground in m/s, good to `deviation` along north and east.
+    fn over_ground(north: f64, east: f64, deviation: f64) -> FixVelocity {
+        FixVelocity::Ground {
+            north: Velocity::new::<velocity::meter_per_second>(north),
+            east: Velocity::new::<velocity::meter_per_second>(east),
+            covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([deviation; 2]),
         }
     }
 
@@ -774,7 +789,7 @@ mod tests {
 
     #[test]
     fn ekf_and_ukf_differ_by_one_constructor() {
-        let covariance = || Dense::new(start().covariance([])).unwrap();
+        let covariance = || Dense::new(start().covariance([]).unwrap()).unwrap();
         let ekf = solution_after_a_minute(Ekf::new(start().mean(), covariance()).unwrap());
         let ukf = solution_after_a_minute(Ukf::new(start().mean(), covariance()).unwrap());
         let difference = (ekf.position - ukf.position).norm().get::<length::meter>();
@@ -787,7 +802,7 @@ mod tests {
     #[test]
     fn a_single_precision_filter_agrees_with_a_double_one() {
         let filter: Ekf<NavState15<f32>> =
-            Ekf::new(start().mean(), Dense::new(start().covariance([])).unwrap()).unwrap();
+            Ekf::new(start().mean(), Dense::new(start().covariance([]).unwrap()).unwrap()).unwrap();
         let mut single = Ins::new(filter, start().time, config()).unwrap();
         let mut double = ins_with(config());
         for ins in [&mut single as &mut dyn Estimator, &mut double] {
@@ -938,10 +953,10 @@ mod tests {
     #[test]
     fn splitting_an_interval_leaves_the_motion_alone() {
         let worthless = GnssFix {
-            position_covariance: Matrix3::from_diagonal_element(1e12),
+            position_covariance: Covariance::from_standard_deviations::<length::meter>([1e6; 3]),
             velocity: FixVelocity::Full {
                 velocity: Vec3::zeros(),
-                covariance: Matrix3::from_diagonal_element(1e12),
+                covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([1e6; 3]),
             },
             ..fix(0.0)
         };
@@ -1043,13 +1058,9 @@ mod tests {
 
     #[test]
     fn each_measurement_of_a_fix_gets_a_report() {
-        let ground = FixVelocity::Ground {
-            north_east: Vector2::zeros(),
-            covariance: Matrix2::identity(),
-        };
         let cases = [
             (FixVelocity::None, &[3][..]),
-            (ground, &[3, 2]),
+            (over_ground(0.0, 0.0, 1.0), &[3, 2]),
             (fix(0.0).velocity, &[3, 3]),
         ];
         for (velocity, degrees_of_freedom) in cases {
@@ -1072,11 +1083,12 @@ mod tests {
 
     #[test]
     fn a_ground_velocity_is_fused_with_the_gyroscope_rate() {
-        let velocity = (Vector2::new(0.1, -0.2), Matrix2::new(0.04, 0.01, 0.01, 0.09));
+        let covariance = Covariance::from_si(Matrix2::new(0.04, 0.01, 0.01, 0.09));
         let fix = GnssFix {
             velocity: FixVelocity::Ground {
-                north_east: velocity.0,
-                covariance: velocity.1,
+                north: Velocity::new::<velocity::meter_per_second>(0.1),
+                east: Velocity::new::<velocity::meter_per_second>(-0.2),
+                covariance,
             },
             ..fix(0.0)
         };
@@ -1094,36 +1106,44 @@ mod tests {
         let lever_arm = config().gnss_lever_arm;
         let model = PositionModel::new(&fix, lever_arm).unwrap();
         by_hand.update(&model, &EcefPoint::new(fix.position)).unwrap();
-        let model = GroundVelocityModel::new(&velocity.1, lever_arm, moving(0).angle / STEP.as_time());
-        by_hand.update(&model, &velocity.0).unwrap();
+        let model = GroundVelocityModel::new(&covariance, lever_arm, moving(0).angle / STEP.as_time());
+        by_hand.update(&model, &Vector2::new(0.1, -0.2)).unwrap();
         assert_matches(&ins, &by_hand);
     }
 
     /// Fixes that hold a NaN or an infinity in one place each.
-    fn fixes_with_bad_numbers() -> [GnssFix; 6] {
-        let mut covariance = Matrix3::identity();
-        covariance[(0, 2)] = f64::NAN;
-        let full = |velocity, covariance| FixVelocity::Full { velocity, covariance };
-        let ground = |north_east, covariance| FixVelocity::Ground { north_east, covariance };
+    fn fixes_with_bad_numbers() -> [GnssFix; 7] {
+        let mut bad = Matrix3::identity();
+        bad[(0, 2)] = f64::NAN;
+        let full = |velocity, covariance| FixVelocity::Full {
+            velocity,
+            covariance: Covariance::from_si(covariance),
+        };
+        let bad_ground = FixVelocity::Ground {
+            north: Velocity::new::<velocity::meter_per_second>(0.0),
+            east: Velocity::new::<velocity::meter_per_second>(0.0),
+            covariance: Covariance::from_si(Matrix2::repeat(f64::NAN)),
+        };
         let velocities = [
             full(
                 Vec3::new::<velocity::meter_per_second>(0.0, f64::NAN, 0.0),
                 Matrix3::identity(),
             ),
-            full(Vec3::zeros(), covariance),
-            ground(Vector2::new(f64::NEG_INFINITY, 0.0), Matrix2::identity()),
-            ground(Vector2::zeros(), Matrix2::repeat(f64::NAN)),
+            full(Vec3::zeros(), bad),
+            over_ground(f64::NEG_INFINITY, 0.0, 1.0),
+            over_ground(0.0, f64::NAN, 1.0),
+            bad_ground,
         ];
-        let [a, b, c, d] = velocities.map(|velocity| GnssFix { velocity, ..fix(0.0) });
+        let [a, b, c, d, e] = velocities.map(|velocity| GnssFix { velocity, ..fix(0.0) });
         let position = GnssFix {
             position: Vec3::new::<length::meter>(f64::NAN, 0.0, 0.0),
             ..fix(0.0)
         };
         let position_covariance = GnssFix {
-            position_covariance: covariance,
+            position_covariance: Covariance::from_si(bad),
             ..fix(0.0)
         };
-        [position, position_covariance, a, b, c, d]
+        [position, position_covariance, a, b, c, d, e]
     }
 
     #[test]
@@ -1167,20 +1187,21 @@ mod tests {
         handle_all(&mut ins, &[imu(10_000)]);
         let before = snapshot(&ins);
         let position = |variance| GnssFix {
-            position_covariance: Matrix3::from_diagonal(&Vector3::new(1.0, variance, 1.0)),
+            position_covariance: Covariance::from_si(Matrix3::from_diagonal(&Vector3::new(1.0, variance, 1.0))),
             ..fix(0.0)
         };
         let ground = GnssFix {
             velocity: FixVelocity::Ground {
-                north_east: Vector2::zeros(),
-                covariance: Matrix2::new(1.0, 0.0, 0.0, 0.0),
+                north: Velocity::new::<velocity::meter_per_second>(0.0),
+                east: Velocity::new::<velocity::meter_per_second>(0.0),
+                covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([1.0, 0.0]),
             },
             ..fix(0.0)
         };
         let full = GnssFix {
             velocity: FixVelocity::Full {
                 velocity: Vec3::zeros(),
-                covariance: Matrix3::zeros(),
+                covariance: Covariance::from_si(Matrix3::zeros()),
             },
             ..fix(0.0)
         };
@@ -1202,22 +1223,23 @@ mod tests {
         assert_eq!(handle_all(&mut ins, &[imu(20_000)]), []);
     }
 
-    /// `covariance` as that of a position, a full velocity and, without its last axis, a ground
-    /// velocity.
+    /// `covariance`, in SI units, as that of a position, a full velocity and, without its last axis, a
+    /// ground velocity.
     fn fixes_with_covariance(covariance: Matrix3<f64>) -> [GnssFix; 3] {
         let with_velocity = |velocity| GnssFix { velocity, ..fix(0.0) };
         [
             GnssFix {
-                position_covariance: covariance,
+                position_covariance: Covariance::from_si(covariance),
                 ..fix(0.0)
             },
             with_velocity(FixVelocity::Full {
                 velocity: Vec3::zeros(),
-                covariance,
+                covariance: Covariance::from_si(covariance),
             }),
             with_velocity(FixVelocity::Ground {
-                north_east: Vector2::zeros(),
-                covariance: covariance.fixed_view::<2, 2>(0, 0).into_owned(),
+                north: Velocity::new::<velocity::meter_per_second>(0.0),
+                east: Velocity::new::<velocity::meter_per_second>(0.0),
+                covariance: Covariance::from_si(covariance.fixed_view::<2, 2>(0, 0).into_owned()),
             }),
         ]
     }
@@ -1332,7 +1354,7 @@ mod tests {
     fn an_explicit_gap_is_bridged() {
         let mut ins = ins_with(config());
         handle_all(&mut ins, &[imu(10_000), gnss(10_000)]);
-        let sigma = |ins: &EkfIns| ins.solution().position_covariance.trace().sqrt();
+        let sigma = |ins: &EkfIns| ins.solution().position_covariance.si().trace().sqrt();
         let before = sigma(&ins);
 
         let mut bridged = ins.clone();
@@ -1435,7 +1457,7 @@ mod tests {
             velocity: Vec3::new::<velocity::meter_per_second>(12.0, -16.0, 0.0),
             ..start()
         };
-        let filter = Ekf::new(start.mean(), Dense::new(start.covariance([])).unwrap()).unwrap();
+        let filter = Ekf::new(start.mean(), Dense::new(start.covariance([]).unwrap()).unwrap()).unwrap();
         let config = InsConfig {
             filter_interval: Micros(50_000),
             ..config()
@@ -1465,12 +1487,15 @@ mod tests {
     fn the_solution_gives_uncertainty_along_north_east_and_down() {
         let solution = ins_with(config()).solution();
         let sigmas = start().sigmas;
-        let expected = Matrix3::from_diagonal(&Vector3::new(sigmas.tilt, sigmas.tilt, sigmas.heading).map(|s| s * s));
-        assert!((solution.attitude_covariance - expected).amax() < 1e-15);
-        let expected = Matrix3::from_diagonal_element(sigmas.position * sigmas.position);
-        assert!((solution.position_covariance - expected).amax() < 1e-14);
-        let expected = Matrix3::from_diagonal_element(sigmas.velocity * sigmas.velocity);
-        assert!((solution.velocity_covariance - expected).amax() < 1e-14);
+        let attitude = [sigmas.tilt, sigmas.tilt, sigmas.heading].map(|sigma| sigma.get::<angle::radian>());
+        let expected = Covariance::<Ned, _>::from_standard_deviations::<angle::radian>(attitude);
+        assert!((solution.attitude_covariance.si() - expected.si()).amax() < 1e-15);
+        let position = sigmas.position.get::<length::meter>();
+        let expected = Covariance::<Ned, _>::from_standard_deviations::<length::meter>([position; 3]);
+        assert!((solution.position_covariance.si() - expected.si()).amax() < 1e-14);
+        let velocity = sigmas.velocity.get::<velocity::meter_per_second>();
+        let expected = Covariance::<Ned, _>::from_standard_deviations::<velocity::meter_per_second>([velocity; 3]);
+        assert!((solution.velocity_covariance.si() - expected.si()).amax() < 1e-14);
         assert_eq!(solution.attitude, start().attitude);
         assert_eq!(solution.accel_bias, Vec3::zeros());
         assert_eq!(solution.gyro_bias, Vec3::zeros());
@@ -1478,18 +1503,16 @@ mod tests {
 
     #[test]
     fn a_solution_without_a_latitude_has_no_covariances() {
-        let centre = State {
-            position: Vec3::new::<length::meter>(1.0, 2.0, 3.0),
-            ..start().mean()
-        };
+        let mut centre: State = start().mean();
+        centre.position = Vec3::new::<length::meter>(1.0, 2.0, 3.0);
         let filter = Ekf::new(centre, Dense::new(Matrix15::identity()).unwrap()).unwrap();
         let ins: EkfIns = Ins::new(filter, start().time, config()).unwrap();
         let solution = ins.solution();
         assert_eq!(solution.position, centre.position);
         for covariance in [
-            solution.position_covariance,
-            solution.velocity_covariance,
-            solution.attitude_covariance,
+            solution.position_covariance.si(),
+            solution.velocity_covariance.si(),
+            solution.attitude_covariance.si(),
         ] {
             assert!(covariance.iter().all(|value| value.is_nan()));
         }
@@ -1567,7 +1590,7 @@ mod tests {
         let inflation = |inflation| with_gate(GateConfig { inflation, ..gate });
         let in_double = |config| Ins::<_, f64, 0, 15>::new(ekf(), start().time, config).err();
         let in_single = |config| {
-            let covariance = Dense::new(start().covariance([])).unwrap();
+            let covariance = Dense::new(start().covariance([]).unwrap()).unwrap();
             let filter: Ekf<NavState15<f32>> = Ekf::new(start().mean(), covariance).unwrap();
             Ins::<_, f32, 0, 15>::new(filter, start().time, config).err()
         };
@@ -1633,10 +1656,10 @@ mod tests {
 
     #[test]
     fn an_outlier_is_rejected_and_reported() {
-        let covariance = || Dense::new(start().covariance([])).unwrap();
+        let covariance = || Dense::new(start().covariance([]).unwrap()).unwrap();
         assert_rejects_an_outlier::<_, f64>(Ekf::new(start().mean(), covariance()).unwrap());
         assert_rejects_an_outlier::<_, f64>(Ukf::new(start().mean(), covariance()).unwrap());
-        let covariance = || Dense::new(start().covariance([])).unwrap();
+        let covariance = || Dense::new(start().covariance([]).unwrap()).unwrap();
         assert_rejects_an_outlier::<_, f32>(Ekf::new(start().mean(), covariance()).unwrap());
         assert_rejects_an_outlier::<_, f32>(Ukf::new(start().mean(), covariance()).unwrap());
     }
@@ -1648,10 +1671,7 @@ mod tests {
         handle_a_minute(&mut ins);
         let now = ins.solution().time.0;
         let fix = |north| GnssFix {
-            velocity: FixVelocity::Ground {
-                north_east: Vector2::new(north, 0.0),
-                covariance: Matrix2::from_diagonal_element(0.01),
-            },
+            velocity: over_ground(north, 0.0, 0.1),
             ..fix(0.0)
         };
         let before = ins.solution().velocity;
@@ -1693,7 +1713,7 @@ mod tests {
             let before = ins.solution().position_covariance;
             let reports = handle_all(&mut ins, &[event(0, SensorSample::Gnss(bad))]);
             assert_eq!(reports[0].outcome, Outcome::Rejected);
-            ins.solution().position_covariance.trace() / before.trace()
+            ins.solution().position_covariance.si().trace() / before.si().trace()
         };
         for inflation in [1.0, 1.5, 9.0] {
             let growth = growth(inflation);
@@ -1729,7 +1749,7 @@ mod tests {
     fn a_real_jump_is_recovered() {
         use Outcome::{Forced, Rejected};
 
-        let covariance = || Dense::new(start().covariance([])).unwrap();
+        let covariance = || Dense::new(start().covariance([]).unwrap()).unwrap();
         let ekf = || Ekf::new(start().mean(), covariance()).unwrap();
         let ukf = || Ukf::new(start().mean(), covariance()).unwrap();
         // By default the fifth failure is forced.
@@ -1783,16 +1803,13 @@ mod tests {
     /// A bad position, a bad velocity and a bad ground velocity.
     fn outliers() -> [Outlier; 3] {
         let ground = |north| GnssFix {
-            velocity: FixVelocity::Ground {
-                north_east: Vector2::new(north, 0.0),
-                covariance: Matrix2::from_diagonal_element(0.01),
-            },
+            velocity: over_ground(north, 0.0, 0.1),
             ..fix(0.0)
         };
         let full = |speed| GnssFix {
             velocity: FixVelocity::Full {
                 velocity: Vec3::new::<velocity::meter_per_second>(speed, 0.0, 0.0),
-                covariance: Matrix3::from_diagonal_element(0.01),
+                covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([0.1; 3]),
             },
             ..fix(0.0)
         };
@@ -1860,7 +1877,7 @@ mod tests {
 
     #[test]
     fn the_fifth_failure_in_a_row_is_forced() {
-        let covariance = || Dense::new(start().covariance([])).unwrap();
+        let covariance = || Dense::new(start().covariance([]).unwrap()).unwrap();
         for outlier in outliers() {
             assert_forces_the_fifth_failure(Ekf::new(start().mean(), covariance()).unwrap(), &outlier);
             assert_forces_the_fifth_failure(Ukf::new(start().mean(), covariance()).unwrap(), &outlier);
@@ -1872,7 +1889,7 @@ mod tests {
     fn failures_on_both_sides_of_a_gap_are_in_a_row() {
         use Outcome::{Forced, Rejected};
 
-        let filter = || Ekf::new(start().mean(), Dense::new(start().covariance([])).unwrap()).unwrap();
+        let filter = || Ekf::new(start().mean(), Dense::new(start().covariance([]).unwrap()).unwrap()).unwrap();
         for Outlier { kind, bad, .. } in outliers() {
             let mut ins = settled_with(filter(), 5);
             let (before, _) = outcomes_of(&mut ins, kind, &[bad; 3]);
@@ -1911,7 +1928,7 @@ mod tests {
             let fix = GnssFix {
                 velocity: FixVelocity::Full {
                     velocity: Vec3::new::<velocity::meter_per_second>(bad(bad_velocity(second), 50.0), 0.0, 0.0),
-                    covariance: Matrix3::from_diagonal_element(0.01),
+                    covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([0.1; 3]),
                 },
                 ..fix_displaced_by(bad(bad_position(second), 5_000.0))
             };

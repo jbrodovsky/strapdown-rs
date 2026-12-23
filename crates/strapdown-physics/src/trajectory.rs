@@ -6,7 +6,6 @@
 
 use core::f64::consts::TAU;
 
-use strapdown::nalgebra::{SVector, Vector3};
 use strapdown::uom::si::f64::{Angle, AngularVelocity, Time};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, time, velocity};
 use strapdown::{
@@ -224,14 +223,11 @@ impl<M: Trajectory> PrescribedMotion<M> {
     fn state_from(&self, local: &LocalMotion) -> NavState15<f64> {
         let axes = self.plane.axes();
         let to_plane = Rot::<Body, Ltp>::from_roll_pitch_heading(local.attitude);
-        NavState {
-            position: self.plane.to_ecef(&local.position),
-            velocity: axes * local.velocity,
-            attitude: axes * to_plane,
-            accel_bias: Vector3::zeros(),
-            gyro_bias: Vector3::zeros(),
-            extra: SVector::zeros(),
-        }
+        NavState::new(
+            self.plane.to_ecef(&local.position),
+            axes * local.velocity,
+            axes * to_plane,
+        )
     }
 
     /// The ideal IMU signals `seconds` after the start of the run.
@@ -409,7 +405,7 @@ mod tests {
     #[test]
     fn truth_has_no_sensor_biases() {
         let truth = PrescribedMotion::new(origin(), Weave::default()).truth(Micros(2_000_000));
-        assert_eq!(truth.accel_bias, Vector3::zeros());
-        assert_eq!(truth.gyro_bias, Vector3::zeros());
+        assert_eq!(truth.accel_bias(), Vec3::zeros());
+        assert_eq!(truth.gyro_bias(), Vec3::zeros());
     }
 }

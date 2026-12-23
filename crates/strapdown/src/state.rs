@@ -18,70 +18,49 @@ use crate::{
 /// Position, velocity and attitude are always `f64`. The sensor biases and the `E` extra states
 /// have the filter's scalar type `T`. `N` is the number of dimensions of the error state and must
 /// be `15 + E`: three each for position, velocity, attitude, accelerometer bias and gyroscope
-/// bias, then the extra states. [`mechanize`], [`cast`](Self::cast), the [`Manifold`] operators
-/// and the process models do not compile otherwise.
+/// bias, then the extra states. A state with another `N` does not compile.
 ///
 /// # Error state
 ///
 /// As a [`Manifold`], the state takes an error of `N` elements in the order position, velocity,
-/// attitude, accelerometer bias, gyroscope bias, extra states. All but the attitude add. The
-/// attitude error `psi` is a rotation vector about the Earth-fixed axes: `q+ = Exp(psi) q`.
+/// attitude, accelerometer bias, gyroscope bias, extra states. They are in SI units: metres, m/s,
+/// radians, m/s^2 and rad/s. All but the attitude add. The attitude error `psi` is a rotation vector
+/// about the Earth-fixed axes: `q+ = Exp(psi) q`.
+///
+/// # Examples
+///
+/// ```
+/// use strapdown::uom::si::{acceleration, length};
+/// use strapdown::{NavState15, Rot, Vec3};
+///
+/// let position = Vec3::new::<length::kilometer>(6378.137, 0.0, 0.0);
+/// // An accelerometer that reads 20 mg too much along its forward axis.
+/// let accel_bias = Vec3::new::<acceleration::standard_gravity>(0.02, 0.0, 0.0);
+/// let state: NavState15<f64> =
+///     NavState15::new(position, Vec3::zeros(), Rot::identity()).with_biases(accel_bias, Vec3::zeros());
+/// assert_eq!(state.accel_bias(), accel_bias);
+/// ```
 ///
 /// With one extra state there are 16 dimensions:
 ///
 /// ```
-/// use strapdown::estimate::manifold::Manifold;
-/// use strapdown::nalgebra::{SVector, Vector3};
-/// use strapdown::uom::si::length;
-/// use strapdown::{Micros, Motion, NavState, Rot, Vec3, mechanize};
-///
-/// let state: NavState<f64, 1, 16> = NavState {
-///     position: Vec3::new::<length::meter>(6_378_137.0, 0.0, 0.0),
-///     velocity: Vec3::zeros(),
-///     attitude: Rot::identity(),
-///     accel_bias: Vector3::zeros(),
-///     gyro_bias: Vector3::zeros(),
-///     extra: SVector::zeros(),
-/// };
-/// let motion = Motion { rotation: Vec3::zeros(), velocity: Vec3::zeros(), duration: Micros(10_000).as_time() };
-/// mechanize(&state, &motion);
-/// state.boxplus(&SVector::zeros());
-/// ```
-///
-/// With 15, neither of the two compiles:
-///
-/// ```compile_fail,E0080
-/// use strapdown::nalgebra::{SVector, Vector3};
-/// use strapdown::uom::si::length;
-/// use strapdown::{Micros, Motion, NavState, Rot, Vec3, mechanize};
-///
-/// let state: NavState<f64, 1, 15> = NavState {
-///     position: Vec3::new::<length::meter>(6_378_137.0, 0.0, 0.0),
-///     velocity: Vec3::zeros(),
-///     attitude: Rot::identity(),
-///     accel_bias: Vector3::zeros(),
-///     gyro_bias: Vector3::zeros(),
-///     extra: SVector::zeros(),
-/// };
-/// let motion = Motion { rotation: Vec3::zeros(), velocity: Vec3::zeros(), duration: Micros(10_000).as_time() };
-/// mechanize(&state, &motion);
-/// ```
-///
-/// ```compile_fail,E0080
-/// use strapdown::estimate::manifold::Manifold;
-/// use strapdown::nalgebra::{SVector, Vector3};
 /// use strapdown::uom::si::length;
 /// use strapdown::{NavState, Rot, Vec3};
 ///
-/// let state: NavState<f64, 1, 15> = NavState {
-///     position: Vec3::new::<length::meter>(6_378_137.0, 0.0, 0.0),
-///     velocity: Vec3::zeros(),
-///     attitude: Rot::identity(),
-///     accel_bias: Vector3::zeros(),
-///     gyro_bias: Vector3::zeros(),
-///     extra: SVector::zeros(),
-/// };
-/// state.boxplus(&SVector::zeros());
+/// let position = Vec3::new::<length::kilometer>(6378.137, 0.0, 0.0);
+/// let state: NavState<f64, 1, 16> = NavState::new(position, Vec3::zeros(), Rot::identity());
+/// assert_eq!(state.gyro_bias(), Vec3::zeros());
+/// ```
+///
+/// With 15, it does not compile:
+///
+/// ```compile_fail,E0080
+/// use strapdown::uom::si::length;
+/// use strapdown::{NavState, Rot, Vec3};
+///
+/// let position = Vec3::new::<length::kilometer>(6378.137, 0.0, 0.0);
+/// let state: NavState<f64, 1, 15> = NavState::new(position, Vec3::zeros(), Rot::identity());
+/// assert_eq!(state.gyro_bias(), Vec3::zeros());
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NavState<T: RealField + Copy, const E: usize, const N: usize> {
@@ -91,10 +70,10 @@ pub struct NavState<T: RealField + Copy, const E: usize, const N: usize> {
     pub velocity: Vec3<Ecef, LinearVelocity>,
     /// The rotation from the body axes to the Earth-fixed axes.
     pub attitude: Rot<Body, Ecef>,
-    /// Accelerometer bias in body axes, in m/s^2: what the sensor reads above the truth.
-    pub accel_bias: Vector3<T>,
-    /// Gyroscope bias in body axes, in rad/s: what the sensor reads above the truth.
-    pub gyro_bias: Vector3<T>,
+    /// In m/s^2, along the body axes. [`Vec3`] has no scalar type `T`, so the getter adds the type.
+    accel_bias: Vector3<T>,
+    /// In rad/s, along the body axes.
+    gyro_bias: Vector3<T>,
     /// Further states, which the mechanization holds constant.
     pub extra: SVector<T, E>,
 }
@@ -109,6 +88,44 @@ impl<T: RealField + Copy, const E: usize, const N: usize> NavState<T, E, N> {
     /// Fails the build if `N` is not the number of error states. Every function that relies on
     /// `N` names this constant.
     pub(crate) const DIMENSIONS_AGREE: () = assert!(N == 15 + E, "a NavState needs N == 15 + E");
+
+    /// The state with this position, velocity and attitude. Its biases and extra states are zero.
+    pub fn new(
+        position: Vec3<Ecef, Position>,
+        velocity: Vec3<Ecef, LinearVelocity>,
+        attitude: Rot<Body, Ecef>,
+    ) -> Self {
+        let () = Self::DIMENSIONS_AGREE;
+        Self {
+            position,
+            velocity,
+            attitude,
+            accel_bias: Vector3::zeros(),
+            gyro_bias: Vector3::zeros(),
+            extra: SVector::zeros(),
+        }
+    }
+
+    /// This state with other biases, rounded to `T`. The first is of the accelerometer and the second of the
+    /// gyroscope: what each sensor reads above the truth.
+    #[must_use]
+    pub fn with_biases(self, accel_bias: Vec3<Body, LinearAcceleration>, gyro_bias: Vec3<Body, AngularRate>) -> Self {
+        Self {
+            accel_bias: accel_bias.si().map(narrow),
+            gyro_bias: gyro_bias.si().map(narrow),
+            ..self
+        }
+    }
+
+    /// Accelerometer bias: what the sensor reads above the truth.
+    pub fn accel_bias(&self) -> Vec3<Body, LinearAcceleration> {
+        Vec3::from_si(self.accel_bias.map(wide))
+    }
+
+    /// Gyroscope bias: what the sensor reads above the truth.
+    pub fn gyro_bias(&self) -> Vec3<Body, AngularRate> {
+        Vec3::from_si(self.gyro_bias.map(wide))
+    }
 
     /// This state with its biases and extra states converted to the scalar type `U`, for example
     /// to compare an `f32` filter with `f64` truth.
@@ -207,10 +224,8 @@ fn remove_biases<T: RealField + Copy, const E: usize, const N: usize>(
     state: &NavState<T, E, N>,
     motion: &Motion,
 ) -> (Vec3<Body, RotationVector>, Vec3<Body, LinearVelocity>) {
-    let gyro_bias = Vec3::<Body, AngularRate>::from_si(state.gyro_bias.map(wide));
-    let accel_bias = Vec3::<Body, LinearAcceleration>::from_si(state.accel_bias.map(wide));
-    let bias_turn = gyro_bias * motion.duration;
-    let bias_change = accel_bias * motion.duration;
+    let bias_turn = state.gyro_bias() * motion.duration;
+    let bias_change = state.accel_bias() * motion.duration;
     let rotation = motion.rotation - bias_turn;
     // The last term takes the gyroscope bias out of the rotation correction already applied.
     let velocity = motion.velocity - bias_change - bias_turn.cross(motion.velocity) * 0.5;
@@ -248,16 +263,17 @@ fn advance_attitude(
 mod tests {
     use super::{NavState, NavState15, NavState16, mechanize, narrow, wide};
     use crate::{
-        Body, Ecef, EcefPoint, FixVelocity, Geodetic, GnssFix, ImuIncrement, LinearVelocity, Micros, Motion, Ned,
-        PositionModel, RollPitchHeading, Rot, RotationVector, Vec3, earth_rate, gravity,
+        AngularRate, Body, Covariance, Ecef, EcefPoint, FixVelocity, Geodetic, GnssFix, ImuIncrement,
+        LinearAcceleration, LinearVelocity, Micros, Motion, Ned, PositionModel, RollPitchHeading, Rot, Vec3,
+        earth_rate, gravity,
     };
-    use estimate::covariance::{Covariance, Dense};
+    use estimate::covariance::{Covariance as _, Dense};
     use estimate::filter::{Filter, Update};
     use estimate::gaussian::Ekf;
     use estimate::manifold::{Manifold, axioms};
-    use nalgebra::{Matrix3, RealField, SMatrix, SVector, UnitQuaternion, Vector1, Vector3};
+    use nalgebra::{RealField, SMatrix, SVector, UnitQuaternion, Vector1, Vector3};
     use uom::si::f64::{Angle, Length, Time};
-    use uom::si::{angle, length, time, velocity};
+    use uom::si::{acceleration, angle, angular_velocity, length, time, velocity};
 
     fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
         Geodetic::new(
@@ -280,22 +296,22 @@ mod tests {
 
     /// Checks both manifold axioms between two states that differ in every part.
     fn check_axioms<const E: usize, const N: usize>() {
-        let base: NavState<f64, E, N> = NavState {
-            position: place(45.0, -75.0, 100.0).to_ecef(),
-            velocity: Vec3::new::<velocity::meter_per_second>(200.0, -100.0, 50.0),
-            attitude: Rot::from_raw(turn(0.3, -0.2, 1.1)),
-            accel_bias: Vector3::new(0.1, -0.2, 0.3),
-            gyro_bias: Vector3::new(0.01, 0.02, -0.03),
-            extra: SVector::repeat(2.0),
-        };
-        let target = NavState {
-            position: base.position + Vec3::new::<length::meter>(-300.0, 20.0, 5.0),
-            velocity: Vec3::new::<velocity::meter_per_second>(-3.0, 4.0, 5.0),
-            attitude: Rot::from_raw(turn(-1.0, 0.7, -2.0)),
-            accel_bias: Vector3::zeros(),
-            gyro_bias: Vector3::zeros(),
-            extra: SVector::repeat(-1.0),
-        };
+        let mut base: NavState<f64, E, N> = NavState::new(
+            place(45.0, -75.0, 100.0).to_ecef(),
+            Vec3::new::<velocity::meter_per_second>(200.0, -100.0, 50.0),
+            Rot::from_raw(turn(0.3, -0.2, 1.1)),
+        )
+        .with_biases(
+            Vec3::new::<acceleration::meter_per_second_squared>(0.1, -0.2, 0.3),
+            Vec3::new::<angular_velocity::radian_per_second>(0.01, 0.02, -0.03),
+        );
+        base.extra = SVector::repeat(2.0);
+        let mut target = NavState::new(
+            base.position + Vec3::new::<length::meter>(-300.0, 20.0, 5.0),
+            Vec3::new::<velocity::meter_per_second>(-3.0, 4.0, 5.0),
+            Rot::from_raw(turn(-1.0, 0.7, -2.0)),
+        );
+        target.extra = SVector::repeat(-1.0);
         let delta = SVector::<f64, N>::from_fn(|row, _| 0.1 * f64::from(u8::try_from(row).unwrap()) - 0.7);
         axioms::check(&base, &target, &delta, 1e-8).unwrap();
     }
@@ -317,14 +333,52 @@ mod tests {
     }
 
     fn state_at(velocity: Vec3<crate::Ecef, LinearVelocity>) -> NavState15<f64> {
-        NavState {
-            position: place(45.0, -75.0, 100.0).to_ecef(),
+        NavState::new(
+            place(45.0, -75.0, 100.0).to_ecef(),
             velocity,
-            attitude: Rot::from_raw(turn(0.3, -0.2, 1.1)),
-            accel_bias: Vector3::zeros(),
-            gyro_bias: Vector3::zeros(),
-            extra: SVector::zeros(),
-        }
+            Rot::from_raw(turn(0.3, -0.2, 1.1)),
+        )
+    }
+
+    /// Biases whose numbers have no exact `f32`.
+    fn biases() -> (Vec3<Body, LinearAcceleration>, Vec3<Body, AngularRate>) {
+        (
+            Vec3::new::<acceleration::meter_per_second_squared>(0.1, -0.2, 1e-7),
+            Vec3::new::<angular_velocity::degree_per_second>(0.3, 1e-5, -7.0),
+        )
+    }
+
+    #[test]
+    fn a_new_state_has_no_biases_and_no_extra_states() {
+        let position = place(45.0, -75.0, 100.0).to_ecef();
+        let state: NavState16<f32> = NavState::new(position, Vec3::zeros(), Rot::identity());
+        assert_eq!(state.position, position);
+        assert_eq!(state.accel_bias(), Vec3::zeros());
+        assert_eq!(state.gyro_bias(), Vec3::zeros());
+        assert_eq!(state.extra, Vector1::zeros());
+    }
+
+    #[test]
+    fn biases_are_read_as_they_were_given() {
+        let bits = |vector: &Vector3<f64>| [vector.x, vector.y, vector.z].map(f64::to_bits);
+        let (accel_bias, gyro_bias) = biases();
+        let state = state_at(Vec3::zeros()).with_biases(accel_bias, gyro_bias);
+        assert_eq!(bits(state.accel_bias().si()), bits(accel_bias.si()));
+        assert_eq!(bits(state.gyro_bias().si()), bits(gyro_bias.si()));
+    }
+
+    #[test]
+    fn a_single_precision_state_rounds_its_biases() {
+        let (accel_bias, gyro_bias) = biases();
+        let state = state_at(Vec3::zeros()).cast::<f32>().with_biases(accel_bias, gyro_bias);
+        let near = |found: &Vector3<f64>, given: &Vector3<f64>| {
+            found.iter().zip(given).all(|(found, given)| {
+                assert_ne!(found.to_bits(), given.to_bits(), "nothing was rounded");
+                (found - given).abs() < 1e-6 * given.abs()
+            })
+        };
+        assert!(near(state.accel_bias().si(), accel_bias.si()));
+        assert!(near(state.gyro_bias().si(), gyro_bias.si()));
     }
 
     #[test]
@@ -352,7 +406,7 @@ mod tests {
             .with_covariance_reset(true);
         let fix = GnssFix {
             position: measured,
-            position_covariance: Matrix3::from_diagonal_element(0.01),
+            position_covariance: Covariance::from_standard_deviations::<length::centimeter>([10.0; 3]),
             velocity: FixVelocity::None,
         };
         let model = PositionModel::new(&fix, lever_arm).unwrap();
@@ -446,65 +500,57 @@ mod tests {
     #[test]
     fn biases_are_removed_from_the_motion() {
         let unbiased = state_at(Vec3::new::<velocity::meter_per_second>(10.0, 0.0, 0.0));
-        let accel_bias = Vector3::new(0.5, -0.4, 0.3);
-        let gyro_bias = Vector3::new(-0.2, 0.3, 0.1);
-        let biased = NavState {
-            accel_bias,
-            gyro_bias,
-            ..unbiased
-        };
-        let dt = 0.01;
+        let accel_bias = Vec3::new::<acceleration::meter_per_second_squared>(0.5, -0.4, 0.3);
+        let gyro_bias = Vec3::new::<angular_velocity::radian_per_second>(-0.2, 0.3, 0.1);
+        let biased = unbiased.with_biases(accel_bias, gyro_bias);
+        let duration = Time::new::<time::second>(0.01);
         let raw = Motion {
             rotation: Vec3::new::<angle::radian>(0.02, -0.05, 0.01),
             velocity: Vec3::new::<velocity::meter_per_second>(0.1, 0.3, -0.98),
-            duration: Time::new::<time::second>(dt),
+            duration,
         };
-        let turned = Vec3::<Body, RotationVector>::from_si(gyro_bias * dt).cross(raw.velocity);
+        let turned = (gyro_bias * duration).cross(raw.velocity);
         let clean = Motion {
-            rotation: raw.rotation - Vec3::from_si(gyro_bias * dt),
-            velocity: raw.velocity - Vec3::from_si(accel_bias * dt) - turned * 0.5,
-            duration: Time::new::<time::second>(dt),
+            rotation: raw.rotation - gyro_bias * duration,
+            velocity: raw.velocity - accel_bias * duration - turned * 0.5,
+            duration,
         };
-        let expected = NavState {
-            accel_bias,
-            gyro_bias,
-            ..mechanize(&unbiased, &clean)
-        };
+        let expected = mechanize(&unbiased, &clean).with_biases(accel_bias, gyro_bias);
         assert_eq!(mechanize(&biased, &raw), expected);
     }
 
     #[test]
     fn mechanizing_leaves_biases_and_extra_states_alone() {
-        let state: NavState16<f32> = NavState {
-            position: place(0.0, 0.0, 0.0).to_ecef(),
-            velocity: Vec3::zeros(),
-            attitude: Rot::identity(),
-            accel_bias: Vector3::new(0.1, 0.2, 0.3),
-            gyro_bias: Vector3::new(0.01, 0.02, 0.03),
-            extra: Vector1::new(4.0),
-        };
+        let mut state: NavState16<f32> = NavState::new(place(0.0, 0.0, 0.0).to_ecef(), Vec3::zeros(), Rot::identity())
+            .with_biases(
+                Vec3::new::<acceleration::meter_per_second_squared>(0.1, 0.2, 0.3),
+                Vec3::new::<angular_velocity::radian_per_second>(0.01, 0.02, 0.03),
+            );
+        state.extra = Vector1::new(4.0);
         let motion = Motion {
             rotation: Vec3::zeros(),
             velocity: Vec3::zeros(),
             duration: Time::new::<time::second>(0.01),
         };
         let next = mechanize(&state, &motion);
-        assert_eq!(next.accel_bias, state.accel_bias);
-        assert_eq!(next.gyro_bias, state.gyro_bias);
+        assert_eq!(next.accel_bias(), state.accel_bias());
+        assert_eq!(next.gyro_bias(), state.gyro_bias());
         assert_eq!(next.extra, state.extra);
         assert_ne!(next.velocity, state.velocity);
     }
 
     #[test]
     fn casting_changes_only_the_precision_of_biases_and_extra_states() {
-        let double: NavState16<f64> = NavState {
-            position: Vec3::new::<length::meter>(1_000_000.1, -2.0, 3.0),
-            velocity: Vec3::new::<velocity::meter_per_second>(0.1, 0.2, 0.3),
-            attitude: Rot::from_raw(turn(0.1, 0.2, 0.3)),
-            accel_bias: Vector3::new(0.5, -0.25, 0.1),
-            gyro_bias: Vector3::new(0.125, 0.2, -1.0),
-            extra: Vector1::new(0.3),
-        };
+        let mut double: NavState16<f64> = NavState::new(
+            Vec3::new::<length::meter>(1_000_000.1, -2.0, 3.0),
+            Vec3::new::<velocity::meter_per_second>(0.1, 0.2, 0.3),
+            Rot::from_raw(turn(0.1, 0.2, 0.3)),
+        )
+        .with_biases(
+            Vec3::new::<acceleration::meter_per_second_squared>(0.5, -0.25, 0.1),
+            Vec3::new::<angular_velocity::radian_per_second>(0.125, 0.2, -1.0),
+        );
+        double.extra = Vector1::new(0.3);
         let single = double.cast::<f32>();
         assert_eq!(single.position, double.position);
         assert_eq!(single.velocity, double.velocity);

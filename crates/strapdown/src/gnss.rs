@@ -14,35 +14,68 @@ use estimate::FilterError;
 use estimate::manifold::{Manifold, Tangent};
 use estimate::model::{GaussianMeasurement, LinearizeMeasurement, MeasurementModel};
 use nalgebra::{Const, Matrix2, Matrix3, RealField, SMatrix, Vector2, Vector3};
+use uom::si::f64::Velocity;
 
 use crate::process::attitude_matrix;
 use crate::state::{narrow, wide};
-use crate::{AngularRate, Body, Ecef, Geodetic, LinearVelocity, NavError, NavState, Position, Vec3, earth_rate};
+use crate::{
+    AngularRate, Body, Covariance, Ecef, Geodetic, LinearVelocity, NavError, NavState, Ned, Position, Quantity, Vec3,
+    earth_rate,
+};
 
 /// What a GNSS receiver reports at one time.
 ///
 /// Its covariances must be symmetric, within rounding, and positive definite. An
 /// [`Ins`](crate::Ins) refuses a fix with any other.
 ///
-/// A covariance that was calculated in `f32` can be further from symmetric than rounding in `f64`
-/// allows. Average it with its transpose first.
+/// A covariance that was calculated in `f32` can be further from symmetric than that. Average it with its
+/// transpose first.
 ///
 /// # Examples
 ///
+/// Many receivers give an accuracy for each part of a fix:
+///
+/// ```
+/// use strapdown::uom::si::f64::{Angle, Length, Velocity};
+/// use strapdown::uom::si::{angle, length, velocity};
+/// use strapdown::{Covariance, FixVelocity, Geodetic, GnssFix};
+///
+/// let place = Geodetic::new(
+///     Angle::new::<angle::degree>(40.0),
+///     Angle::new::<angle::degree>(-75.0),
+///     Length::new::<length::meter>(100.0),
+/// )?;
+/// let fix = GnssFix {
+///     position: place.to_ecef(),
+///     // The third is that of the height.
+///     position_covariance: Covariance::from_standard_deviations::<length::meter>([4.0, 4.0, 6.0]),
+///     velocity: FixVelocity::Ground {
+///         north: Velocity::new::<velocity::kilometer_per_hour>(-30.0),
+///         east: Velocity::new::<velocity::kilometer_per_hour>(40.0),
+///         covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([0.5, 0.5]),
+///     },
+/// };
+/// # Ok::<(), strapdown::NavError>(())
+/// ```
+///
+/// Others give a covariance. This one is from a receiver that calculates in `f32`, and its two halves
+/// differ a little:
+///
 /// ```
 /// use strapdown::nalgebra::Matrix3;
+/// use strapdown::{Covariance, Ned, Position};
 ///
-/// // From a receiver that calculates in `f32`, whose two halves differ a little.
+/// // In m^2, along north, east and down.
 /// let reported = Matrix3::<f32>::new(4.0, 1.000_01, 0.0, 1.0, 4.0, 0.0, 0.0, 0.0, 9.0).cast::<f64>();
-/// let matrix = (reported + reported.transpose()) / 2.0;
-/// assert!(matrix == matrix.transpose());
+/// let covariance = Covariance::<Ned, Position>::from_si((reported + reported.transpose()) / 2.0);
+/// assert_eq!(covariance.si(), &covariance.si().transpose());
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GnssFix {
     /// The antenna's position.
     pub position: Vec3<Ecef, Position>,
-    /// The covariance of the position, in m^2, along north, east and down at the fix.
-    pub position_covariance: Matrix3<f64>,
+    /// The covariance of the position along north, east and down at the fix.
+    pub position_covariance: Covariance<Ned, Position>,
     /// The antenna's velocity, if the receiver reports one.
     pub velocity: FixVelocity,
 }
@@ -52,19 +85,24 @@ impl GnssFix {
     pub(crate) fn check(&self) -> Result<(), NavError> {
         let (velocity_finite, velocity_possible) = match &self.velocity {
             FixVelocity::None => (true, true),
-            FixVelocity::Ground { north_east, covariance } => (
-                is_finite(north_east) && is_finite(covariance),
-                is_covariance(covariance),
+            FixVelocity::Ground {
+                north,
+                east,
+                covariance,
+            } => (
+                north.value.is_finite() && east.value.is_finite() && is_finite(covariance.si()),
+                is_covariance(covariance.si()),
             ),
             FixVelocity::Full { velocity, covariance } => (
-                is_finite(velocity.si()) && is_finite(covariance),
-                is_covariance(covariance),
+                is_finite(velocity.si()) && is_finite(covariance.si()),
+                is_covariance(covariance.si()),
             ),
         };
-        if !(velocity_finite && is_finite(self.position.si()) && is_finite(&self.position_covariance)) {
+        let position_covariance = self.position_covariance.si();
+        if !(velocity_finite && is_finite(self.position.si()) && is_finite(position_covariance)) {
             return Err(NavError::NonFinite { what: "gnss" });
         }
-        if !(velocity_possible && is_covariance(&self.position_covariance)) {
+        if !(velocity_possible && is_covariance(position_covariance)) {
             return Err(NavError::Invalid {
                 what: "gnss covariance",
             });
@@ -80,17 +118,19 @@ pub enum FixVelocity {
     None,
     /// Speed over the ground only, as from a speed and a bearing.
     Ground {
-        /// The velocity to the north and to the east, in m/s.
-        north_east: Vector2<f64>,
-        /// The covariance of the velocity, in (m/s)^2, along north and east.
-        covariance: Matrix2<f64>,
+        /// The velocity to the north.
+        north: Velocity,
+        /// The velocity to the east.
+        east: Velocity,
+        /// The covariance of the velocity along north and east.
+        covariance: Covariance<Ned, LinearVelocity, 2>,
     },
     /// All three components.
     Full {
         /// The velocity.
         velocity: Vec3<Ecef, LinearVelocity>,
-        /// The covariance of the velocity, in (m/s)^2, along north, east and down at the fix.
-        covariance: Matrix3<f64>,
+        /// The covariance of the velocity along north, east and down at the fix.
+        covariance: Covariance<Ned, LinearVelocity>,
     },
 }
 
@@ -167,7 +207,9 @@ impl<T: RealField + Copy> PositionModel<T> {
     pub fn new(fix: &GnssFix, lever_arm: Vec3<Body, Position>) -> Result<Self, NavError> {
         Ok(Self {
             lever_arm,
-            noise: ned_covariance_in_ecef(&fix.position, &fix.position_covariance)?.map(narrow),
+            noise: ned_covariance_in_ecef(&fix.position, &fix.position_covariance)?
+                .si()
+                .map(narrow),
         })
     }
 }
@@ -193,14 +235,14 @@ impl<T: RealField + Copy> VelocityModel<T> {
     /// [`NavError::NearEarthCentre`] if it is within 50 km of the Earth's centre.
     pub fn new(
         fix_position: &Vec3<Ecef, Position>,
-        covariance: &Matrix3<f64>,
+        covariance: &Covariance<Ned, LinearVelocity>,
         lever_arm: Vec3<Body, Position>,
         rate: Vec3<Body, AngularRate>,
     ) -> Result<Self, NavError> {
         Ok(Self {
             lever_arm,
             rate,
-            noise: ned_covariance_in_ecef(fix_position, covariance)?.map(narrow),
+            noise: ned_covariance_in_ecef(fix_position, covariance)?.si().map(narrow),
         })
     }
 }
@@ -223,11 +265,15 @@ pub struct GroundVelocityModel<T: RealField + Copy> {
 impl<T: RealField + Copy> GroundVelocityModel<T> {
     /// The model of a [`FixVelocity::Ground`] velocity with `covariance`, measured by an
     /// antenna at `lever_arm` while the gyroscope reads `rate`.
-    pub fn new(covariance: &Matrix2<f64>, lever_arm: Vec3<Body, Position>, rate: Vec3<Body, AngularRate>) -> Self {
+    pub fn new(
+        covariance: &Covariance<Ned, LinearVelocity, 2>,
+        lever_arm: Vec3<Body, Position>,
+        rate: Vec3<Body, AngularRate>,
+    ) -> Self {
         Self {
             lever_arm,
             rate,
-            noise: covariance.map(narrow),
+            noise: covariance.si().map(narrow),
         }
     }
 }
@@ -313,13 +359,11 @@ impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeMeasurement<N
 }
 
 /// `covariance`, given along north, east and down at `position`, along the Earth-fixed axes.
-pub(crate) fn ned_covariance_in_ecef(
+pub(crate) fn ned_covariance_in_ecef<Q: Quantity>(
     position: &Vec3<Ecef, Position>,
-    covariance: &Matrix3<f64>,
-) -> Result<Matrix3<f64>, NavError> {
-    let axes = Geodetic::from_ecef(position)?.ned_to_ecef();
-    let rotation = axes.raw().to_rotation_matrix().into_inner();
-    Ok(rotation * covariance * rotation.transpose())
+    covariance: &Covariance<Ned, Q>,
+) -> Result<Covariance<Ecef, Q>, NavError> {
+    Ok(Geodetic::from_ecef(position)?.ned_to_ecef() * *covariance)
 }
 
 /// The position of an antenna at `lever_arm`.
@@ -348,7 +392,7 @@ fn body_rate<T: RealField + Copy, const E: usize, const N: usize>(
     state: &NavState<T, E, N>,
     rate: Vec3<Body, AngularRate>,
 ) -> Vec3<Body, AngularRate> {
-    rate - Vec3::from_si(state.gyro_bias.map(wide))
+    rate - state.gyro_bias()
 }
 
 /// The derivative of [`antenna_velocity`] with respect to the error state.
@@ -415,7 +459,8 @@ mod tests {
     use super::{EcefPoint, FixVelocity, GnssFix, GroundVelocityModel, PositionModel, VelocityModel};
     use crate::process::sample_state;
     use crate::{
-        AngularRate, Body, Geodetic, NavError, NavState, NavState15, NavState16, Position, Rot, Vec3, earth_rate,
+        AngularRate, Body, Covariance, Geodetic, LinearVelocity, NavError, NavState, NavState15, NavState16, Ned,
+        Position, Rot, Vec3, earth_rate,
     };
 
     fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
@@ -435,9 +480,14 @@ mod tests {
     fn fix_at_origin() -> GnssFix {
         GnssFix {
             position: place(0.0, 0.0, 0.0).to_ecef(),
-            position_covariance: Matrix3::from_diagonal(&Vector3::new(1.0, 4.0, 9.0)),
+            position_covariance: Covariance::from_standard_deviations::<length::meter>([1.0, 2.0, 3.0]),
             velocity: FixVelocity::None,
         }
+    }
+
+    /// The covariance of a velocity whose every component is known to 1 m/s.
+    fn unit_covariance<const D: usize>() -> Covariance<Ned, LinearVelocity, D> {
+        Covariance::from_standard_deviations::<velocity::meter_per_second>([1.0; D])
     }
 
     /// The measurement Jacobian by central differences through `boxplus` and `boxminus`.
@@ -477,12 +527,12 @@ mod tests {
         let position: PositionModel<f64> = PositionModel::new(&fix_at_origin(), LEVER_ARM).unwrap();
         assert_jacobian_matches("position", &position);
         let velocity: VelocityModel<f64> =
-            VelocityModel::new(&fix_at_origin().position, &Matrix3::identity(), LEVER_ARM, RATE).unwrap();
+            VelocityModel::new(&fix_at_origin().position, &unit_covariance(), LEVER_ARM, RATE).unwrap();
         assert_jacobian_matches("velocity", &velocity);
         // This one's largest difference, 7e-6, is close to the limit. The Jacobian leaves out how the
         // axes depend on position, on purpose, and what that misses grows with speed: a faster
         // sample state would exceed the limit without a bug.
-        let ground: GroundVelocityModel<f64> = GroundVelocityModel::new(&Matrix2::identity(), LEVER_ARM, RATE);
+        let ground: GroundVelocityModel<f64> = GroundVelocityModel::new(&unit_covariance(), LEVER_ARM, RATE);
         assert_jacobian_matches("ground velocity", &ground);
     }
 
@@ -490,14 +540,15 @@ mod tests {
     /// 2 m/s east and 3 m/s down.
     fn level_northbound() -> NavState15<f64> {
         let origin = place(0.0, 0.0, 0.0);
-        NavState {
-            position: origin.to_ecef(),
-            velocity: Vec3::new::<velocity::meter_per_second>(-3.0, 2.0, 1.0),
-            attitude: Rot::from_raw(*origin.ned_to_ecef().raw()),
-            accel_bias: Vector3::zeros(),
-            gyro_bias: Vector3::new(0.0, 0.0, 0.5),
-            extra: SVector::zeros(),
-        }
+        NavState::new(
+            origin.to_ecef(),
+            Vec3::new::<velocity::meter_per_second>(-3.0, 2.0, 1.0),
+            Rot::from_raw(*origin.ned_to_ecef().raw()),
+        )
+        .with_biases(
+            Vec3::zeros(),
+            Vec3::new::<angular_velocity::radian_per_second>(0.0, 0.0, 0.5),
+        )
     }
 
     #[test]
@@ -519,9 +570,9 @@ mod tests {
         // antenna to the north.
         let rate = Vec3::new::<angular_velocity::radian_per_second>(0.0, 0.0, 1.5);
         let velocity: VelocityModel<f64> =
-            VelocityModel::new(&fix_at_origin().position, &Matrix3::identity(), ahead, rate).unwrap();
+            VelocityModel::new(&fix_at_origin().position, &unit_covariance(), ahead, rate).unwrap();
         assert!((velocity.observe(&state) - Vector3::new(-3.0, 4.0, 1.0)).norm() < 1e-9);
-        let ground: GroundVelocityModel<f64> = GroundVelocityModel::new(&Matrix2::identity(), ahead, rate);
+        let ground: GroundVelocityModel<f64> = GroundVelocityModel::new(&unit_covariance(), ahead, rate);
         // The axes at the antenna are 3e-7 rad from those at the vehicle, which turns up to 1e-6
         // m/s of the velocity downwards into north.
         assert!((ground.observe(&state) - Vector2::new(1.0, 4.0)).norm() < 2e-6);
@@ -529,17 +580,14 @@ mod tests {
 
     #[test]
     fn the_earth_rate_is_taken_out_of_the_gyroscope_reading() {
-        let state = NavState {
-            velocity: Vec3::zeros(),
-            gyro_bias: Vector3::zeros(),
-            ..level_northbound()
-        };
+        let NavState { position, attitude, .. } = level_northbound();
+        let state: NavState15<f64> = NavState::new(position, Vec3::zeros(), attitude);
         // A gyroscope that reads only the Earth's rate: the vehicle is not turning over the
         // ground, so the antenna does not move.
         let rate = state.attitude.inverse() * earth_rate();
         let model: VelocityModel<f64> = VelocityModel::new(
             &fix_at_origin().position,
-            &Matrix3::identity(),
+            &unit_covariance(),
             Vec3::new::<length::meter>(0.0, 1000.0, 0.0),
             rate,
         )
@@ -560,11 +608,13 @@ mod tests {
         let state = level_northbound();
         let position: PositionModel<f64> = PositionModel::new(&fix, LEVER_ARM).unwrap();
         assert!((position.measurement_noise(&state) - expected).amax() < 1e-12);
+        let velocity_covariance = Covariance::from_standard_deviations::<velocity::meter_per_second>([1.0, 2.0, 3.0]);
         let velocity: VelocityModel<f64> =
-            VelocityModel::new(&fix.position, &fix.position_covariance, LEVER_ARM, RATE).unwrap();
+            VelocityModel::new(&fix.position, &velocity_covariance, LEVER_ARM, RATE).unwrap();
         assert!((velocity.measurement_noise(&state) - expected).amax() < 1e-12);
         let covariance = Matrix2::new(1.0, 0.5, 0.5, 4.0);
-        let ground: GroundVelocityModel<f64> = GroundVelocityModel::new(&covariance, LEVER_ARM, RATE);
+        let ground: GroundVelocityModel<f64> =
+            GroundVelocityModel::new(&Covariance::from_si(covariance), LEVER_ARM, RATE);
         assert_eq!(ground.measurement_noise(&state), covariance);
     }
 
@@ -580,18 +630,16 @@ mod tests {
         );
         let lost = Vec3::new::<length::meter>(f64::NAN, 0.0, 0.0);
         assert_eq!(
-            VelocityModel::<f64>::new(&lost, &Matrix3::identity(), LEVER_ARM, RATE),
+            VelocityModel::<f64>::new(&lost, &unit_covariance(), LEVER_ARM, RATE),
             Err(NavError::NonFinite { what: "position" })
         );
     }
 
     #[test]
     fn a_ground_velocity_cannot_be_predicted_at_the_earths_centre() {
-        let state = NavState {
-            position: Vec3::zeros(),
-            ..level_northbound()
-        };
-        let model: GroundVelocityModel<f64> = GroundVelocityModel::new(&Matrix2::identity(), Vec3::zeros(), RATE);
+        let mut state = level_northbound();
+        state.position = Vec3::zeros();
+        let model: GroundVelocityModel<f64> = GroundVelocityModel::new(&unit_covariance(), Vec3::zeros(), RATE);
         assert!(model.observe(&state).iter().all(|value| value.is_nan()));
         assert_eq!(
             model.observation_jacobian(&state),

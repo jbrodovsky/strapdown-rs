@@ -6,9 +6,10 @@ use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
-use strapdown::nalgebra::Matrix3;
-use strapdown::uom::si::length;
-use strapdown::{Estimator, Geodetic, MeasurementReport, NavError, NavSolution, SensorEvent, StartState, Vec3};
+use strapdown::uom::si::{angle, length, velocity};
+use strapdown::{
+    Covariance, Estimator, Geodetic, MeasurementReport, NavError, NavSolution, SensorEvent, StartState, Vec3,
+};
 use strapdown_benchmarks::comparison::{Drive, Noise, STRAPDOWN, Settings, compare};
 use strapdown_benchmarks::contenders::{CONTENDERS, Contender, Navigator, Tuning};
 use strapdown_benchmarks::recordings::{Logs, Recording, Split, Use};
@@ -57,9 +58,9 @@ impl Knowing {
             attitude: start.attitude,
             accel_bias: Vec3::zeros(),
             gyro_bias: Vec3::zeros(),
-            position_covariance: Matrix3::identity(),
-            velocity_covariance: Matrix3::identity(),
-            attitude_covariance: Matrix3::identity(),
+            position_covariance: Covariance::from_standard_deviations::<length::meter>([1.0; 3]),
+            velocity_covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([1.0; 3]),
+            attitude_covariance: Covariance::from_standard_deviations::<angle::radian>([1.0; 3]),
         };
         Box::new(Self { solution, off, lost })
     }

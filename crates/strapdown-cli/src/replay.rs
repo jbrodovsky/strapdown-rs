@@ -28,8 +28,8 @@ use std::path::Path;
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::{Ekf, Ukf};
 use strapdown::{
-    Estimator, FixVelocity, Ins, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, NavState15,
-    Outcome, SensorEvent, SensorSample, SensorSource, StartState,
+    Covariance, Estimator, FixVelocity, Ins, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution,
+    NavState15, Outcome, SensorEvent, SensorSample, SensorSource, StartState,
 };
 
 use crate::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
@@ -49,8 +49,8 @@ use named::check_names;
 /// # Examples
 ///
 /// ```
-/// use strapdown::uom::si::f64::{Angle, Length};
-/// use strapdown::uom::si::{angle, length};
+/// use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
+/// use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 /// use strapdown::{Body, Estimator, Geodetic, Micros, Ned, Rot, StartSigmas, StartState, Vec3};
 /// use strapdown_cli::config::{EstimatorConfig, EstimatorKind};
 /// use strapdown_cli::replay::AnyIns;
@@ -67,12 +67,12 @@ use named::check_names;
 ///     // Level, and heading north.
 ///     attitude: place.ned_to_ecef() * Rot::<Body, Ned>::identity(),
 ///     sigmas: StartSigmas {
-///         position: 2.0,
-///         velocity: 0.2,
-///         tilt: 0.02,
-///         heading: 0.05,
-///         accel_bias: 0.03,
-///         gyro_bias: 1e-3,
+///         position: Length::new::<length::meter>(2.0),
+///         velocity: Velocity::new::<velocity::meter_per_second>(0.2),
+///         tilt: Angle::new::<angle::degree>(1.0),
+///         heading: Angle::new::<angle::degree>(3.0),
+///         accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
+///         gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
 ///     },
 /// };
 /// let ins = AnyIns::new(&EstimatorConfig::new(EstimatorKind::Ukf), &start)?;
@@ -98,12 +98,13 @@ impl AnyIns {
     ///
     /// # Errors
     ///
-    /// Returns [`NavError::Invalid`] or [`NavError::NonFinite`] if a setting cannot be used, and
-    /// [`NavError::Filter`] if the filter refuses the start state or its uncertainty.
+    /// Returns [`NavError::Invalid`] or [`NavError::NonFinite`] if a setting or a standard deviation of
+    /// `start` cannot be used, and says which. Returns [`NavError::NearEarthCentre`] if `start` is within
+    /// 50 km of the Earth's centre, and [`NavError::Filter`] if the filter refuses the start.
     pub fn new(config: &EstimatorConfig, start: &StartState) -> Result<Self, NavError> {
         let ins_config = config.ins_config()?;
         let mean: NavState15<f64> = start.mean();
-        let covariance = Dense::new(start.covariance([]))?;
+        let covariance = Dense::new(start.covariance([])?)?;
         let ins = match config.kind {
             EstimatorKind::Ekf => {
                 let filter = Ekf::new(mean, covariance)?.with_covariance_reset(true);
@@ -146,11 +147,11 @@ fn with_scaled_fix(event: &SensorEvent, scale: f64) -> SensorEvent {
     let mut event = *event;
     if let SensorSample::Gnss(fix) = &mut event.sample {
         let factor = scale * scale;
-        fix.position_covariance *= factor;
+        fix.position_covariance = Covariance::from_si(fix.position_covariance.si() * factor);
         match &mut fix.velocity {
             FixVelocity::None => {}
-            FixVelocity::Ground { covariance, .. } => *covariance *= factor,
-            FixVelocity::Full { covariance, .. } => *covariance *= factor,
+            FixVelocity::Ground { covariance, .. } => *covariance = Covariance::from_si(covariance.si() * factor),
+            FixVelocity::Full { covariance, .. } => *covariance = Covariance::from_si(covariance.si() * factor),
         }
     }
     event
@@ -460,7 +461,7 @@ pub fn run(config: &ReplayConfig) -> Result<Vec<Summary>, ReplayError> {
 /// let settings = EstimatorConfig::new(EstimatorKind::Ekf);
 /// let without_reset = NamedEstimator::new("ekf, no reset", |start: &StartState| {
 ///     let mean: NavState15<f64> = start.mean();
-///     let filter = Ekf::new(mean, Dense::new(start.covariance([]))?)?;
+///     let filter = Ekf::new(mean, Dense::new(start.covariance([])?)?)?;
 ///     Ok(Box::new(Ins::new(filter, start.time, settings.ins_config()?)?))
 /// });
 /// let output = Output::new(PathBuf::from("drive"));

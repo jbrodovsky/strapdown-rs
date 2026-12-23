@@ -12,13 +12,13 @@ use std::rc::Rc;
 
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::{Ekf, Ukf};
-use strapdown::nalgebra::{Matrix2, Matrix3, Vector2};
-use strapdown::uom::si::f64::{Angle, Length};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
-    AccelBiasWalk, AccelNoise, Estimator, FixVelocity, GateConfig, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, Ins,
-    InsConfig, InsFilter, InsNoise, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, NavState15, Ned,
-    Outcome, Position, RollPitchHeading, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+    AccelBiasWalk, AccelNoise, Covariance, Estimator, FixVelocity, GateConfig, Geodetic, GnssFix, GyroBiasWalk,
+    GyroNoise, Ins, InsConfig, InsFilter, InsNoise, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution,
+    NavState15, Ned, Outcome, Position, RollPitchHeading, SensorEvent, SensorSample, SensorSource, StartSigmas,
+    StartState, Vec3,
 };
 use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
@@ -40,14 +40,16 @@ const STEP: u64 = 10_000;
 const SECOND: u64 = 1_000_000;
 
 /// The uncertainty of every start here.
-const SIGMAS: StartSigmas = StartSigmas {
-    position: 2.0,
-    velocity: 0.2,
-    tilt: 0.02,
-    heading: 0.05,
-    accel_bias: 0.03,
-    gyro_bias: 1e-3,
-};
+fn sigmas() -> StartSigmas {
+    StartSigmas {
+        position: Length::new::<length::meter>(2.0),
+        velocity: Velocity::new::<velocity::meter_per_second>(0.2),
+        tilt: Angle::new::<angle::radian>(0.02),
+        heading: Angle::new::<angle::radian>(0.05),
+        accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
+        gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
+    }
+}
 
 fn origin() -> Geodetic {
     place(45.0, 10.0, 100.0)
@@ -152,7 +154,7 @@ fn record<M: Trajectory>(
         position: truth.position,
         velocity: truth.velocity,
         attitude: truth.attitude,
-        sigmas: SIGMAS,
+        sigmas: sigmas(),
     };
     let mut events = Vec::new();
     while let Ok(Some(event)) = sensors.next() {
@@ -201,7 +203,7 @@ fn fix_near(position: &Vec3<strapdown::Ecef, Position>, offset: [f64; 3], sigma:
     let axes = Geodetic::from_ecef(position).unwrap().ned_to_ecef();
     GnssFix {
         position: *position + axes * Vec3::<Ned, _>::new::<length::meter>(north, east, down),
-        position_covariance: Matrix3::from_diagonal_element(sigma * sigma),
+        position_covariance: Covariance::from_standard_deviations::<length::meter>([sigma; 3]),
         velocity: FixVelocity::None,
     }
 }
@@ -210,7 +212,7 @@ fn with_velocity(fix: GnssFix) -> GnssFix {
     GnssFix {
         velocity: FixVelocity::Full {
             velocity: Vec3::zeros(),
-            covariance: Matrix3::from_diagonal_element(0.01),
+            covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([0.1; 3]),
         },
         ..fix
     }
@@ -287,7 +289,7 @@ fn code_and_config_give_identical_output() {
         ..InsConfig::new(noise)
     };
     let mean: NavState15<f64> = recording.0.mean();
-    let covariance = Dense::new(recording.0.covariance([])).unwrap();
+    let covariance = Dense::new(recording.0.covariance([]).unwrap()).unwrap();
     let ekf = Ekf::new(mean, covariance.clone()).unwrap().with_covariance_reset(true);
     let ukf = Ukf::new(mean, covariance).unwrap().with_covariance_reset(true);
     for (name, (expected, expected_reports)) in [
@@ -539,6 +541,37 @@ fn an_estimator_that_fails_is_named_with_the_time() {
     assert_eq!(names(&output), [""; 0]);
 }
 
+/// A start is read as it was written, so it is the estimator that refuses it.
+#[test]
+fn a_start_that_cannot_be_used_is_named_with_the_time_and_the_reason() {
+    let folder = empty_folder("bad_start");
+    let good = at_rest(origin(), 1);
+    let mut negative = later(at_rest(origin(), 1), 5 * SECOND);
+    negative.0.sigmas.tilt = Angle::new::<angle::radian>(-0.02);
+    let mut centre = later(at_rest(origin(), 1), 5 * SECOND);
+    centre.0.position = Vec3::new::<length::meter>(1.0, 2.0, 3.0);
+    for (name, bad, reason) in [
+        ("negative", negative, "invalid start sigmas"),
+        ("centre", centre, "too close to the Earth's centre"),
+    ] {
+        let log = folder.join(format!("{name}.mcap"));
+        write_log(&log, &[items(&good), items(&bad)].concat());
+        let output = folder.join(name);
+        for error in [
+            run(&config(&log, &output, &[ekf()])).unwrap_err(),
+            score_withheld(&ekf(), &log, Withhold::None).unwrap_err(),
+        ] {
+            assert!(matches!(error, ReplayError::Estimator { .. }), "{error}");
+            let error = text(&error);
+            assert!(
+                error.contains("`ekf`, at 5.000000 s") && error.contains(reason),
+                "{error}"
+            );
+        }
+        assert_eq!(names(&output), [""; 0]);
+    }
+}
+
 #[test]
 fn fixes_that_still_wait_at_the_end_count_as_unused() {
     let folder = empty_folder("waiting");
@@ -672,12 +705,12 @@ fn the_gnss_scale_multiplies_the_stated_deviations() {
     let folder = empty_folder("gnss_scale");
     let (mut start, events) = at_rest(origin(), 1);
     start.sigmas = StartSigmas {
-        position: 1e-4,
-        velocity: 1e-4,
-        tilt: 1e-6,
-        heading: 1e-6,
-        accel_bias: 1e-6,
-        gyro_bias: 1e-9,
+        position: Length::new::<length::meter>(1e-4),
+        velocity: Velocity::new::<velocity::meter_per_second>(1e-4),
+        tilt: Angle::new::<angle::radian>(1e-6),
+        heading: Angle::new::<angle::radian>(1e-6),
+        accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(1e-6),
+        gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-9),
     };
     let scaled = |kind, gnss_scale| EstimatorConfig {
         name: Some(format!("{kind:?} {gnss_scale}")),
@@ -695,11 +728,12 @@ fn the_gnss_scale_multiplies_the_stated_deviations() {
     let axes = Geodetic::from_ecef(&start.position).unwrap().ned_to_ecef();
     let full = FixVelocity::Full {
         velocity: axes * Vec3::<Ned, _>::new::<velocity::meter_per_second>(0.0, 5.0, 0.0),
-        covariance: Matrix3::identity(),
+        covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([1.0; 3]),
     };
     let ground = FixVelocity::Ground {
-        north_east: Vector2::new(0.0, 5.0),
-        covariance: Matrix2::identity(),
+        north: Velocity::new::<velocity::meter_per_second>(0.0),
+        east: Velocity::new::<velocity::meter_per_second>(5.0),
+        covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([1.0; 2]),
     };
     for (name, velocity, numbers) in [("full", full, 3.0), ("ground", ground, 2.0)] {
         let fix = GnssFix {
@@ -1148,9 +1182,9 @@ impl Parked {
                 position: start.position,
                 velocity: start.velocity,
                 attitude: start.attitude,
-                position_covariance: Matrix3::identity(),
-                velocity_covariance: Matrix3::identity(),
-                attitude_covariance: Matrix3::identity(),
+                position_covariance: Covariance::from_standard_deviations::<length::meter>([1.0; 3]),
+                velocity_covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([1.0; 3]),
+                attitude_covariance: Covariance::from_standard_deviations::<angle::radian>([1.0; 3]),
                 accel_bias: Vec3::zeros(),
                 gyro_bias: Vec3::zeros(),
             },

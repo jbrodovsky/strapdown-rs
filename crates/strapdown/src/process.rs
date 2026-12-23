@@ -14,7 +14,7 @@ use nalgebra::{Matrix3, RealField, SMatrix, SVector};
 use uom::si::{acceleration, angular_velocity};
 
 use crate::earth::gravity_gradient;
-use crate::state::{narrow, wide};
+use crate::state::narrow;
 use crate::{AccelBiasWalk, AccelNoise, GyroBiasWalk, GyroNoise, Micros, Motion, NavState, earth_rate, mechanize};
 
 /// The noise of the inertial sensors, and of the extra states.
@@ -125,10 +125,9 @@ impl<T: RealField + Copy, const E: usize, const N: usize> ProcessModel<NavState<
 impl<T: RealField + Copy, const E: usize, const N: usize> GaussianProcess<NavState<T, E, N>> for Coast {
     fn transition(&self, state: &NavState<T, E, N>, gap: &Micros) -> NavState<T, E, N> {
         let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
-        NavState {
-            position: state.position + state.velocity * gap.as_time(),
-            ..*state
-        }
+        let mut end = *state;
+        end.position = state.position + state.velocity * gap.as_time();
+        end
     }
 
     fn process_noise(&self, _: &NavState<T, E, N>, gap: &Micros) -> SMatrix<T, N, N> {
@@ -224,7 +223,7 @@ fn velocity_row<T: RealField + Copy, const E: usize, const N: usize>(
 ) -> Row {
     let seconds = motion.duration.value;
     let attitude = attitude_matrix(state);
-    let bias_change = state.accel_bias.map(wide) * seconds;
+    let bias_change = state.accel_bias().si() * seconds;
     let specific_force_change = attitude * (motion.velocity.si() - bias_change);
     Row {
         position: gravity_gradient(&state.position) * seconds,
@@ -254,7 +253,7 @@ fn attitude_row<T: RealField + Copy, const E: usize, const N: usize>(
     motion: &Motion,
 ) -> Row {
     let seconds = motion.duration.value;
-    let rotation = motion.rotation.si() - state.gyro_bias.map(wide) * seconds;
+    let rotation = motion.rotation.si() - state.gyro_bias().si() * seconds;
     let turned = Matrix3::identity() + rotation.cross_matrix() * 0.5;
     Row {
         position: Matrix3::zeros(),
@@ -276,7 +275,7 @@ pub(crate) fn attitude_matrix<T: RealField + Copy, const E: usize, const N: usiz
 #[cfg(test)]
 pub(crate) fn sample_state() -> crate::NavState16<f64> {
     use uom::si::f64::{Angle, Length};
-    use uom::si::{angle, length};
+    use uom::si::{acceleration, angle, angular_velocity, length, velocity};
 
     let origin = crate::Geodetic::new(
         Angle::new::<angle::radian>(0.7),
@@ -285,14 +284,17 @@ pub(crate) fn sample_state() -> crate::NavState16<f64> {
     )
     .unwrap();
     let tilt = nalgebra::UnitQuaternion::from_scaled_axis(nalgebra::Vector3::new(0.3, -0.8, 1.7));
-    NavState {
-        position: origin.to_ecef(),
-        velocity: crate::Vec3::new::<uom::si::velocity::meter_per_second>(40.0, -25.0, 13.0),
-        attitude: crate::Rot::from_raw(origin.ned_to_ecef().raw() * tilt),
-        accel_bias: nalgebra::Vector3::new(0.05, 0.02, -0.1),
-        gyro_bias: nalgebra::Vector3::new(0.01, 0.002, -0.01),
-        extra: nalgebra::Vector1::new(3.0),
-    }
+    let mut state = NavState::new(
+        origin.to_ecef(),
+        crate::Vec3::new::<velocity::meter_per_second>(40.0, -25.0, 13.0),
+        crate::Rot::from_raw(origin.ned_to_ecef().raw() * tilt),
+    )
+    .with_biases(
+        crate::Vec3::new::<acceleration::meter_per_second_squared>(0.05, 0.02, -0.1),
+        crate::Vec3::new::<angular_velocity::radian_per_second>(0.01, 0.002, -0.01),
+    );
+    state.extra = nalgebra::Vector1::new(3.0);
+    state
 }
 
 #[cfg(test)]
@@ -378,10 +380,8 @@ mod tests {
         let start = state();
         assert_eq!(NOISE.transition(&start, &motion()), mechanize(&start, &motion()));
         let coasted = Coast::default().transition(&start, &TWO_SECONDS);
-        let expected = NavState {
-            position: start.position + start.velocity * Time::new::<time::second>(2.0),
-            ..start
-        };
+        let mut expected = start;
+        expected.position = start.position + start.velocity * Time::new::<time::second>(2.0);
         assert_eq!(coasted, expected);
     }
 
@@ -500,14 +500,8 @@ mod tests {
             gyro_bias: NOISE.gyro_bias,
             extra: [],
         };
-        let without_extra: NavState15<f64> = NavState {
-            position: double.position,
-            velocity: double.velocity,
-            attitude: double.attitude,
-            accel_bias: double.accel_bias,
-            gyro_bias: double.gyro_bias,
-            extra: SVector::zeros(),
-        };
+        let without_extra: NavState15<f64> = NavState::new(double.position, double.velocity, double.attitude)
+            .with_biases(double.accel_bias(), double.gyro_bias());
         check_single_precision(&plain, &without_extra);
     }
 }

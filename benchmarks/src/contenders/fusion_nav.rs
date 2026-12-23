@@ -131,14 +131,15 @@ fn config(tuning: &Tuning, gravity: f32) -> Config {
 fn covariance(start: &StartState, attitude: Rot<Body, Ned>) -> Covariance {
     let sigmas = &start.sigmas;
     let to_ned = attitude.raw().to_rotation_matrix().into_inner();
-    let about_ned = Matrix3::from_diagonal(&Vector3::new(sigmas.tilt, sigmas.tilt, sigmas.heading).map(|s| s * s));
-    let about_body = to_ned.transpose() * about_ned * to_ned;
+    let about_ned = Vector3::new(sigmas.tilt.value, sigmas.tilt.value, sigmas.heading.value).map(|s| s * s);
+    let about_body = to_ned.transpose() * Matrix3::from_diagonal(&about_ned) * to_ned;
+    // In SI units, as the filter's own states are.
     let diagonal = [
-        sigmas.position,
-        sigmas.velocity,
+        sigmas.position.value,
+        sigmas.velocity.value,
         0.0,
-        sigmas.accel_bias,
-        sigmas.gyro_bias,
+        sigmas.accel_bias.value,
+        sigmas.gyro_bias.value,
     ];
     let mut rows = [[0.0; STATES]; STATES];
     for (row, entries) in rows.iter_mut().enumerate() {
@@ -202,11 +203,11 @@ impl Estimator for FusionNav {
                 ErrorState::VelocityEast,
                 ErrorState::VelocityDown,
             ]),
-            attitude_covariance: Matrix3::from_diagonal(&Vector3::new(
+            attitude_covariance: strapdown::Covariance::from_si(Matrix3::from_diagonal(&Vector3::new(
                 f64::from(variance.tilt_north),
                 f64::from(variance.tilt_east),
                 f64::from(variance.heading),
-            )),
+            ))),
         }
     }
 }
@@ -334,10 +335,13 @@ impl FusionNav {
         place.map_or_else(|| Vec3::from_si(Vector3::repeat(f64::NAN)), |place| place.to_ecef())
     }
 
-    /// The covariance of three of its states.
-    fn block(&self, states: [ErrorState; 3]) -> Matrix3<f64> {
+    /// The covariance of three of its states, in SI units. The caller's type says what they measure.
+    ///
+    /// They are along the axes of its plane, which are taken here for north, east and down where it is.
+    fn block<Q: Quantity>(&self, states: [ErrorState; 3]) -> strapdown::Covariance<Ned, Q> {
         let covariance = self.filter.covariance();
-        Matrix3::from_fn(|row, column| f64::from(covariance.get(states[row], states[column])))
+        let element = |row: usize, column: usize| f64::from(covariance.get(states[row], states[column]));
+        strapdown::Covariance::from_si(Matrix3::from_fn(element))
     }
 }
 

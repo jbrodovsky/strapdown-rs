@@ -14,11 +14,11 @@ use rand_core::SeedableRng;
 use rand_distr::{Distribution, StandardNormal};
 use strapdown::nalgebra::{Matrix3, Vector3};
 use strapdown::uom::si::f64::{Acceleration, AngularVelocity, Time};
-use strapdown::uom::si::{acceleration, angular_velocity};
+use strapdown::uom::si::{acceleration, angular_velocity, length, velocity};
 use strapdown::{
-    AccelBiasWalk, AccelNoise, Body, Ecef, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, ImuIncrement,
-    LinearVelocity, Micros, NavError, NavState, NavState15, Position, SensorEvent, SensorSample, SensorSource, Vec3,
-    earth_rate,
+    AccelBiasWalk, AccelNoise, Body, Covariance, Ecef, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise,
+    ImuIncrement, LinearVelocity, Micros, NavError, NavState15, Position, SensorEvent, SensorSample, SensorSource,
+    Vec3, earth_rate,
 };
 
 use crate::{PrescribedMotion, Trajectory};
@@ -192,7 +192,9 @@ struct Imu {
     errors: ImuErrors,
     interval: Micros,
     rng: ChaCha12Rng,
+    /// In m/s^2.
     accel_bias: Vector3<f64>,
+    /// In rad/s.
     gyro_bias: Vector3<f64>,
 }
 
@@ -269,15 +271,14 @@ impl Receiver {
         );
         let mut noise =
             |deviations: [f64; 3]| ned_to_ecef * normals(&mut self.rng).component_mul(&Vector3::from(deviations));
-        let variances = |deviations: [f64; 3]| {
-            Matrix3::from_diagonal(&Vector3::from(deviations).map(|deviation| deviation * deviation))
-        };
         GnssFix {
             position: position + Vec3::from_si(noise(self.errors.position_ned)),
-            position_covariance: variances(self.errors.position_ned),
+            position_covariance: Covariance::from_standard_deviations::<length::meter>(self.errors.position_ned),
             velocity: FixVelocity::Full {
                 velocity: velocity + Vec3::from_si(noise(self.errors.velocity_ned)),
-                covariance: variances(self.errors.velocity_ned),
+                covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>(
+                    self.errors.velocity_ned,
+                ),
             },
         }
     }
@@ -371,11 +372,9 @@ impl<M: Trajectory> SimulatedSensors<M> {
     /// The true state at the time of the last event, or at the start of the run before the first.
     /// Its biases are those of the IMU, as of its last sample.
     pub fn truth(&self) -> NavState15<f64> {
-        NavState {
-            accel_bias: self.imu.accel_bias,
-            gyro_bias: self.imu.gyro_bias,
-            ..self.motion.truth(self.time)
-        }
+        self.motion
+            .truth(self.time)
+            .with_biases(Vec3::from_si(self.imu.accel_bias), Vec3::from_si(self.imu.gyro_bias))
     }
 
     /// The end of the next IMU interval, or `None` if it would end after the run.
@@ -618,14 +617,14 @@ mod tests {
         assert_near(deviations(&velocities), errors.accel_noise.si() * root, 0.02);
     }
 
-    /// The accelerometer and gyroscope biases after each IMU sample.
+    /// The accelerometer and gyroscope biases after each IMU sample, in SI units.
     fn biases(imu: ImuErrors, samples: u64, seed: u64) -> (Vec<Vector3<f64>>, Vec<Vector3<f64>>) {
         let duration = Micros(samples.saturating_mul(STEP.0));
         let mut sensors = SimulatedSensors::new(still(), imu, STEP, None, duration, seed).unwrap();
         let (mut accel, mut gyro) = (Vec::new(), Vec::new());
         while let Ok(Some(_)) = sensors.next() {
-            accel.push(sensors.truth().accel_bias);
-            gyro.push(sensors.truth().gyro_bias);
+            accel.push(*sensors.truth().accel_bias().si());
+            gyro.push(*sensors.truth().gyro_bias().si());
         }
         (accel, gyro)
     }
@@ -670,7 +669,7 @@ mod tests {
         let drawn: (Vec<_>, Vec<_>) = (0..10_000)
             .map(|seed| {
                 let truth = simulate(imu, None, STEP, seed).truth();
-                (truth.accel_bias, truth.gyro_bias)
+                (*truth.accel_bias().si(), *truth.gyro_bias().si())
             })
             .unzip();
         assert_near(deviations(&drawn.0), 0.05, 0.03);
@@ -700,8 +699,8 @@ mod tests {
         let ideal = weave().increment(Micros(0), STEP);
         let truth = sensors.truth();
         let seconds = STEP.as_seconds();
-        assert!((sample.velocity.si() - ideal.velocity.si() - truth.accel_bias * seconds).norm() < 1e-15);
-        assert!((sample.angle.si() - ideal.angle.si() - truth.gyro_bias * seconds).norm() < 1e-15);
+        assert!((sample.velocity.si() - ideal.velocity.si() - truth.accel_bias().si() * seconds).norm() < 1e-15);
+        assert!((sample.angle.si() - ideal.angle.si() - truth.gyro_bias().si() * seconds).norm() < 1e-15);
     }
 
     #[test]
@@ -762,7 +761,7 @@ mod tests {
             .ned_to_ecef()
             .inverse();
         let noise = to_ned * (fix.position - Vec3::from_si(true_position));
-        assert!((noise.si() - drawn.accel_bias).norm() > 1e-3, "{noise:?}");
+        assert!((noise.si() - drawn.accel_bias().si()).norm() > 1e-3, "{noise:?}");
     }
 
     /// The true position of the antenna.
@@ -787,8 +786,8 @@ mod tests {
             let expected = (antenna(after) - antenna(before)) / (2.0 * half.as_seconds());
             let error = (velocity.si() - expected).norm();
             assert!(error < 1e-4, "{error} m/s at {time:?}");
-            assert_eq!(covariance, Matrix3::zeros());
-            assert_eq!(fix.position_covariance, Matrix3::zeros());
+            assert_eq!(covariance.si(), &Matrix3::zeros());
+            assert_eq!(fix.position_covariance.si(), &Matrix3::zeros());
         }
         // The lever arm's own motion is far larger than that limit.
         let rate = weave().angular_rate(Micros(4_000)) - weave().truth(Micros(4_000)).attitude.inverse() * earth_rate();
@@ -825,12 +824,12 @@ mod tests {
                     panic!("no velocity")
                 };
                 assert_eq!(
-                    covariance,
-                    Matrix3::from_diagonal(&Vector3::new(0.1 * 0.1, 0.15 * 0.15, 0.2 * 0.2))
+                    covariance.si(),
+                    &Matrix3::from_diagonal(&Vector3::new(0.1 * 0.1, 0.15 * 0.15, 0.2 * 0.2))
                 );
                 assert_eq!(
-                    noisy.position_covariance,
-                    Matrix3::from_diagonal(&Vector3::new(2.25, 4.0, 9.0))
+                    noisy.position_covariance.si(),
+                    &Matrix3::from_diagonal(&Vector3::new(2.25, 4.0, 9.0))
                 );
                 (
                     *(to_ned * (noisy.position - exact.position)).si(),

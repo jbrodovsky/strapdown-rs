@@ -5,11 +5,13 @@
 
 use std::ops::RangeBounds;
 
+use strapdown::uom::si::angle;
+
 use crate::comparison::{Better, Count, Duel, Field, Noise, Outcome, Overall, RIVALS, STRAPDOWN, smallest_rare_count};
 use crate::contenders::{Contender, EKF2_STEP, Tuning, px4_settings};
 use crate::harness::{SCHEDULES, Schedule};
 use crate::recordings::{Recording, Split, Use};
-use crate::simulation::{DRIVES, LASTING, LASTS, LATITUDE, SECONDS, SIGMAS, Simulated, VIBRATION, WHITE, imu};
+use crate::simulation::{DRIVES, LASTING, LASTS, LATITUDE, SECONDS, Simulated, VIBRATION, WHITE, imu, sigmas};
 use crate::tune::{SAMPLES, Search};
 
 /// The comment before the tables.
@@ -392,7 +394,7 @@ impl Results<'_> {
             SECONDS / 60,
             LASTING[0],
             WHITE[0],
-            SIGMAS.heading.to_degrees(),
+            sigmas().heading.get::<angle::degree>(),
             imu().accel_noise.si(),
             three_digits(documented(STRAPDOWN)),
             three_digits(documented(ekf2)),

@@ -54,9 +54,9 @@ use strapdown::nalgebra::{Matrix3, Quaternion, UnitQuaternion, Vector3, Vector4}
 use strapdown::uom::si::f64::{Angle, Length};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
-    AngularRate, Body, Ecef, Estimator, Frame, Geodetic, GnssFix, ImuIncrement, LinearAcceleration, LinearVelocity,
-    MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, Ned, Position, Quantity, Rot, SensorEvent,
-    SensorSample, StartState, UnitOf, Vec3,
+    AngularRate, Body, Covariance, Ecef, Estimator, Frame, Geodetic, GnssFix, ImuIncrement, LinearAcceleration,
+    LinearVelocity, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, Ned, Position, Quantity, Rot,
+    SensorEvent, SensorSample, StartState, UnitOf, Vec3,
 };
 
 use super::{Contender, Navigator, Test, Tuning, fix_position, fix_velocity, parts, report_of};
@@ -306,7 +306,7 @@ impl Ekf2 {
         {
             let heading = attitude.roll_pitch_heading().heading.get::<angle::radian>();
             // The second number is called an accuracy, but it is used as a variance.
-            let variance = self.start.sigmas.heading.powi(2);
+            let variance = self.start.sigmas.heading.get::<angle::radian>().powi(2);
             self.filter
                 .reset_heading_to_external_observation(heading as f32, variance as f32);
         }
@@ -506,8 +506,9 @@ fn vector<U: UnitOf<Q>, F: Frame, Q: Quantity>(components: [f32; 3]) -> Vec3<F, 
     Vec3::new::<U>(x, y, z)
 }
 
-fn diagonal(variances: [f32; 3]) -> Matrix3<f64> {
-    Matrix3::from_diagonal(&Vector3::from(variances).cast())
+/// The covariance with these variances, which are in SI units, and without any correlation.
+fn diagonal<Q: Quantity>(variances: [f32; 3]) -> Covariance<Ned, Q> {
+    Covariance::from_si(Matrix3::from_diagonal(&Vector3::from(variances).cast()))
 }
 
 /// The place that EKF2 gives, and the turn from its north, east and down to the Earth-fixed axes. `None`

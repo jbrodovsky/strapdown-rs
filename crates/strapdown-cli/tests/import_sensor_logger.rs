@@ -12,12 +12,12 @@ use std::sync::OnceLock;
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::{Matrix2, Matrix3, UnitQuaternion, Vector2, Vector3};
-use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
-    AccelBiasWalk, AccelNoise, Body, Estimator, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, ImuIncrement,
-    Ins, InsConfig, InsNoise, Ltp, Micros, NavState15, Ned, RollPitchHeading, Rot, SensorEvent, SensorSample,
-    SensorSource, StartState, Vec3,
+    AccelBiasWalk, AccelNoise, Body, Covariance, Estimator, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise,
+    ImuIncrement, Ins, InsConfig, InsNoise, Ltp, Micros, NavState15, Ned, RollPitchHeading, Rot, SensorEvent,
+    SensorSample, SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_cli::import::{self, ImportError, ImportSummary, SensorLoggerOptions};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
@@ -539,7 +539,7 @@ fn replay(run: &Run) -> EkfIns {
         gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-5),
         extra: [],
     };
-    let filter: Ekf<NavState15<f64>> = Ekf::new(start.mean(), Dense::new(start.covariance([])).unwrap())
+    let filter: Ekf<NavState15<f64>> = Ekf::new(start.mean(), Dense::new(start.covariance([]).unwrap()).unwrap())
         .unwrap()
         .with_covariance_reset(true);
     let mut ins = Ins::new(filter, start.time, InsConfig::new(noise)).unwrap();
@@ -877,13 +877,19 @@ fn a_fix_has_the_reported_accuracies() {
         let (_, fix) = fixes.iter().find(|(at, _)| *at == time).unwrap();
         let variances = Vector3::new(horizontal, horizontal, vertical).map(|sigma: f64| sigma * sigma);
         let expected = Matrix3::from_diagonal(&variances);
-        assert!((fix.position_covariance - expected).amax() < 1e-9 * expected.amax());
-        let FixVelocity::Ground { north_east, covariance } = fix.velocity else {
+        assert!((fix.position_covariance.si() - expected).amax() < 1e-9 * expected.amax());
+        let FixVelocity::Ground {
+            north,
+            east,
+            covariance,
+        } = fix.velocity
+        else {
             panic!("no velocity at {seconds} s");
         };
+        let north_east = Vector2::new(north, east).map(|speed| speed.get::<velocity::meter_per_second>());
         assert!((north_east - Vector2::new(-5.0, 75.0_f64.sqrt())).norm() < 1e-12);
         let expected = Matrix2::from_diagonal_element(speed * speed);
-        assert!((covariance - expected).amax() < 1e-9 * expected.amax());
+        assert!((covariance.si() - expected).amax() < 1e-9 * expected.amax());
     }
 }
 
@@ -932,19 +938,20 @@ fn the_start_has_the_stated_uncertainty() {
         ("sigmas_bad_vertical", "7.5", "-1", 1000.0),
         ("sigmas_no_horizontal", "", "3", 15.0),
     ] {
-        let sigma = sigmas(name, horizontal, vertical).position;
+        let sigma = sigmas(name, horizontal, vertical).position.get::<length::meter>();
         assert!((sigma - expected).abs() < 1e-9, "{name}: {sigma}");
     }
     let sigmas = sigmas("sigmas_horizontal", "7.5", "3");
-    assert!((sigmas.position - 7.5).abs() < 1e-12);
-    let rest = [
-        sigmas.velocity,
-        sigmas.tilt,
-        sigmas.heading,
-        sigmas.accel_bias,
-        sigmas.gyro_bias,
-    ];
-    assert_eq!(rest, [1.0, 0.3, 1.0, 0.1, 3.2e-3]);
+    assert!((sigmas.position.get::<length::meter>() - 7.5).abs() < 1e-12);
+    let expected = StartSigmas {
+        position: sigmas.position,
+        velocity: Velocity::new::<velocity::meter_per_second>(1.0),
+        tilt: Angle::new::<angle::radian>(0.3),
+        heading: Angle::new::<angle::radian>(1.0),
+        accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.1),
+        gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(3.2e-3),
+    };
+    assert_eq!(sigmas, expected);
 }
 
 #[test]
@@ -958,7 +965,7 @@ fn the_gps_only_file_is_preferred() {
     recording.location_gps = Some(gps);
     let (summary, runs) = import("gps_only", &recording);
     assert_eq!((summary.fixes, summary.dropped_fixes), (49, 0));
-    assert!((runs[0].fixes()[0].1.position_covariance[(0, 0)] - 6.25).abs() < 1e-12);
+    assert!((runs[0].fixes()[0].1.position_covariance.si()[(0, 0)] - 6.25).abs() < 1e-12);
 }
 
 /// Cuts a hole of `length` seconds that starts at 50 s of the simulated run in both sensors.
@@ -1392,10 +1399,10 @@ fn fix_at_start() -> GnssFix {
     let truth = motion().truth(Micros(0));
     GnssFix {
         position: truth.position,
-        position_covariance: Matrix3::identity(),
+        position_covariance: Covariance::from_standard_deviations::<length::meter>([1.0; 3]),
         velocity: FixVelocity::Full {
             velocity: truth.velocity,
-            covariance: Matrix3::identity(),
+            covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([1.0; 3]),
         },
     }
 }
@@ -1839,7 +1846,13 @@ fn a_speed_of_zero_is_a_velocity() {
     recording.location.set(9, "bearing", "0");
     let (_, runs) = import("zero_speed", &recording);
     let (_, fix) = runs[0].fixes()[8];
-    assert!(matches!(fix.velocity, FixVelocity::Ground { north_east, .. } if north_east == Vector2::zeros()));
+    let FixVelocity::Ground { north, east, .. } = fix.velocity else {
+        panic!("no velocity");
+    };
+    assert_eq!(
+        [north, east].map(|speed| speed.get::<velocity::meter_per_second>()),
+        [0.0; 2]
+    );
 }
 
 const fn offset(fix_offset: f64) -> SensorLoggerOptions {

@@ -1,9 +1,8 @@
 //! What an estimator is, and what it gives out.
 
-use nalgebra::Matrix3;
-
 use crate::{
-    AngularRate, Body, Ecef, LinearAcceleration, LinearVelocity, Micros, NavError, Position, Rot, SensorEvent, Vec3,
+    AngularRate, Body, Covariance, Ecef, LinearAcceleration, LinearVelocity, Micros, NavError, Ned, Position, Rot,
+    RotationVector, SensorEvent, Vec3,
 };
 
 /// Turns sensor events into a navigation solution.
@@ -85,11 +84,11 @@ pub struct NavSolution {
     pub accel_bias: Vec3<Body, LinearAcceleration>,
     /// Gyroscope bias: what the sensor reads above the truth.
     pub gyro_bias: Vec3<Body, AngularRate>,
-    /// The covariance of the position, in m^2, along north, east and down.
-    pub position_covariance: Matrix3<f64>,
-    /// The covariance of the velocity, in (m/s)^2, along north, east and down.
-    pub velocity_covariance: Matrix3<f64>,
-    /// The covariance of the attitude error, in rad^2, about the north, east and down axes: tilt
-    /// about the first two and heading about the third.
-    pub attitude_covariance: Matrix3<f64>,
+    /// The covariance of the position along north, east and down.
+    pub position_covariance: Covariance<Ned, Position>,
+    /// The covariance of the velocity along north, east and down.
+    pub velocity_covariance: Covariance<Ned, LinearVelocity>,
+    /// The covariance of the attitude error about the north, east and down axes: tilt about the first
+    /// two and heading about the third.
+    pub attitude_covariance: Covariance<Ned, RotationVector>,
 }

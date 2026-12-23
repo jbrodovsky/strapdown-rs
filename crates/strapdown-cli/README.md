@@ -175,9 +175,9 @@ replayed beside the default EKF:
 ```rust,no_run
 use std::path::{Path, PathBuf};
 
-use strapdown::nalgebra::Matrix3;
+use strapdown::uom::si::{angle, length, velocity};
 use strapdown::{
-    Estimator, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, Outcome, SensorEvent,
+    Covariance, Estimator, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, Outcome, SensorEvent,
     SensorSample, StartState, Vec3,
 };
 use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output};
@@ -190,7 +190,6 @@ struct Jumper {
 
 impl Jumper {
     fn new(start: &StartState) -> Self {
-        let unknown = Matrix3::from_diagonal_element(1e6);
         Self {
             solution: NavSolution {
                 time: start.time,
@@ -199,9 +198,10 @@ impl Jumper {
                 attitude: start.attitude,
                 accel_bias: Vec3::zeros(),
                 gyro_bias: Vec3::zeros(),
-                position_covariance: unknown,
-                velocity_covariance: unknown,
-                attitude_covariance: unknown,
+                // It doesn't know how good its solution is, so these are far too large to be of use.
+                position_covariance: Covariance::from_standard_deviations::<length::kilometer>([1.0; 3]),
+                velocity_covariance: Covariance::from_standard_deviations::<velocity::kilometer_per_second>([1.0; 3]),
+                attitude_covariance: Covariance::from_standard_deviations::<angle::revolution>([1.0; 3]),
             },
         }
     }

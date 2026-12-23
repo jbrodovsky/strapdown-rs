@@ -44,12 +44,11 @@ mod table;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use strapdown::nalgebra::{Matrix2, Matrix3, Vector2, Vector3};
-use strapdown::uom::si::f64::{Angle, Length};
-use strapdown::uom::si::{acceleration, angle, length, velocity};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
-    Body, FixVelocity, Geodetic, GnssFix, ImuIncrement, LinearAcceleration, Micros, Ned, Rot, SensorEvent,
-    SensorSample, StartSigmas, StartState, Vec3,
+    Body, Covariance, FixVelocity, Geodetic, GnssFix, ImuIncrement, LinearAcceleration, LinearVelocity, Micros, Ned,
+    Rot, SensorEvent, SensorSample, StartSigmas, StartState, Vec3,
 };
 
 use crate::log::{LogItem, LogWriter};
@@ -235,11 +234,12 @@ impl FixReport {
         let position = place.ok()?.to_ecef();
         // Fails within 50 km of the Earth's centre, which only a height far below the ground gives.
         Geodetic::from_ecef(&position).ok()?;
-        let horizontal = variance(self.horizontal_accuracy, &HORIZONTAL);
-        let vertical = variance(self.vertical_accuracy, &VERTICAL);
+        let horizontal = deviation(self.horizontal_accuracy, &HORIZONTAL);
+        let vertical = deviation(self.vertical_accuracy, &VERTICAL);
+        let deviations = [horizontal, horizontal, vertical];
         Some(GnssFix {
             position,
-            position_covariance: Matrix3::from_diagonal(&Vector3::new(horizontal, horizontal, vertical)),
+            position_covariance: Covariance::from_standard_deviations::<length::meter>(deviations),
             velocity: self.velocity(),
         })
     }
@@ -252,9 +252,11 @@ impl FixReport {
             return FixVelocity::None;
         }
         let (east, north) = bearing.to_radians().sin_cos();
+        let deviation = deviation(self.speed_accuracy, &SPEED);
         FixVelocity::Ground {
-            north_east: Vector2::new(north, east) * speed,
-            covariance: Matrix2::from_diagonal_element(variance(self.speed_accuracy, &SPEED)),
+            north: Velocity::new::<velocity::meter_per_second>(north * speed),
+            east: Velocity::new::<velocity::meter_per_second>(east * speed),
+            covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([deviation; 2]),
         }
     }
 }
@@ -264,14 +266,13 @@ fn reported(number: f64) -> Option<f64> {
     Some(number).filter(|number| number.is_finite() && *number >= 0.0)
 }
 
-/// The variance that an `accuracy` stands for. One of exactly 0 is missing: Android gives that where
-/// it has none.
-fn variance(accuracy: f64, limits: &AccuracyLimits) -> f64 {
-    let sigma = reported(accuracy)
+/// The standard deviation that an `accuracy` stands for. One of exactly 0 is missing: Android gives that
+/// where it has none.
+fn deviation(accuracy: f64, limits: &AccuracyLimits) -> f64 {
+    reported(accuracy)
         .filter(|sigma| *sigma > 0.0)
         .unwrap_or(limits.missing)
-        .max(limits.floor);
-    sigma * sigma
+        .max(limits.floor)
 }
 
 /// Whether the accelerometer whose file is `path` reads gravity upside down: at rest it should read
@@ -377,7 +378,7 @@ fn find_start(recording: &Recording, pieces: &[ImuPiece], refused: &mut Refused)
         if fix.time < time && around.is_some_and(|piece| piece.increment.is_none()) {
             continue;
         }
-        let FixVelocity::Ground { north_east, .. } = fix.value.velocity else {
+        let FixVelocity::Ground { north, east, .. } = fix.value.velocity else {
             refused.without_velocity = refused.without_velocity.saturating_add(1);
             continue;
         };
@@ -387,7 +388,13 @@ fn find_start(recording: &Recording, pieces: &[ImuPiece], refused: &mut Refused)
             refused.without_orientation = refused.without_orientation.saturating_add(1);
             continue;
         };
-        let state = start_state(micros(time), &fix.value, north_east, attitude.value)?;
+        // A phone reports no vertical speed.
+        let velocity = Vec3::new::<velocity::meter_per_second>(
+            north.get::<velocity::meter_per_second>(),
+            east.get::<velocity::meter_per_second>(),
+            0.0,
+        );
+        let state = start_state(micros(time), &fix.value, velocity, attitude.value)?;
         return Some(RunStart {
             state,
             piece,
@@ -397,25 +404,29 @@ fn find_start(recording: &Recording, pieces: &[ImuPiece], refused: &mut Refused)
     None
 }
 
-/// The state at `time` of a run that starts from `fix`. `None` if the fix has no latitude, which
-/// [`FixReport::to_fix`] rules out.
-fn start_state(time: Micros, fix: &GnssFix, north_east: Vector2<f64>, attitude: Rot<Body, Ned>) -> Option<StartState> {
+/// The state at `time` of a run that starts from `fix` with this velocity and attitude. `None` if the fix has
+/// no latitude, which [`FixReport::to_fix`] rules out.
+fn start_state(
+    time: Micros,
+    fix: &GnssFix,
+    velocity: Vec3<Ned, LinearVelocity>,
+    attitude: Rot<Body, Ned>,
+) -> Option<StartState> {
     let ned_to_ecef = Geodetic::from_ecef(&fix.position).ok()?.ned_to_ecef();
     // One number holds for every direction, so it must cover the worst one.
-    let variance = fix.position_covariance.diagonal().max();
+    let variance = fix.position_covariance.si().diagonal().max();
     Some(StartState {
         time,
         position: fix.position,
-        // A phone reports no vertical speed.
-        velocity: ned_to_ecef * Vec3::new::<velocity::meter_per_second>(north_east.x, north_east.y, 0.0),
+        velocity: ned_to_ecef * velocity,
         attitude: ned_to_ecef * attitude,
         sigmas: StartSigmas {
-            position: variance.sqrt(),
-            velocity: 1.0,
-            tilt: 0.3,
-            heading: HEADING_SIGMA,
-            accel_bias: 0.1,
-            gyro_bias: 3.2e-3,
+            position: Length::new::<length::meter>(variance.sqrt()),
+            velocity: Velocity::new::<velocity::meter_per_second>(1.0),
+            tilt: Angle::new::<angle::radian>(0.3),
+            heading: Angle::new::<angle::radian>(HEADING_SIGMA),
+            accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.1),
+            gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(3.2e-3),
         },
     })
 }

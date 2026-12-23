@@ -5,13 +5,13 @@ use std::fs;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use strapdown::nalgebra::{Matrix3, UnitQuaternion, Vector3};
-use strapdown::uom::si::f64::{Angle, AngularVelocity, Length};
+use strapdown::nalgebra::{UnitQuaternion, Vector3};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
-    AngularRate, Body, Ecef, Estimator, FixVelocity, Geodetic, GnssFix, LinearAcceleration, MeasurementKind,
-    MeasurementReport, Micros, NavError, NavSolution, NavState15, Ned, Outcome, RollPitchHeading, Rot, SensorEvent,
-    SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+    AngularRate, Body, Covariance, Ecef, Estimator, FixVelocity, Geodetic, GnssFix, LinearAcceleration,
+    MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, NavState15, Ned, Outcome, RollPitchHeading, Rot,
+    SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_benchmarks::contenders::{CONTENDERS, Contender, Navigator, Start, Tuning};
 use strapdown_benchmarks::harness::{Score, score};
@@ -26,14 +26,16 @@ const SECOND: u64 = 1_000_000;
 const STEP: Micros = Micros(10_000);
 
 /// How well the start is known.
-const SIGMAS: StartSigmas = StartSigmas {
-    position: 2.0,
-    velocity: 0.2,
-    tilt: 0.02,
-    heading: 0.05,
-    accel_bias: 0.05,
-    gyro_bias: 2e-3,
-};
+fn sigmas() -> StartSigmas {
+    StartSigmas {
+        position: Length::new::<length::meter>(2.0),
+        velocity: Velocity::new::<velocity::meter_per_second>(0.2),
+        tilt: Angle::new::<angle::radian>(0.02),
+        heading: Angle::new::<angle::radian>(0.05),
+        accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.05),
+        gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(2e-3),
+    }
+}
 
 /// A receiver like a phone's: a fix a second, each 4 ms after an IMU sample.
 const RECEIVER: GnssErrors = GnssErrors {
@@ -120,7 +122,7 @@ fn drive_in_steps<M: Trajectory>(
         position: truth.position,
         velocity: truth.velocity,
         attitude: truth.attitude,
-        sigmas: SIGMAS,
+        sigmas: sigmas(),
     };
     let mut events = Vec::new();
     while let Ok(Some(event)) = sensors.next() {
@@ -241,7 +243,7 @@ fn heading_error<M: Trajectory>(solution: &NavSolution, motion: &PrescribedMotio
     let to_ned = origin().ned_to_ecef().inverse();
     let heading = |attitude: Rot<Body, Ecef>| (to_ned * attitude).roll_pitch_heading().heading.get::<angle::radian>();
     let error = heading(solution.attitude) - heading(motion.truth(solution.time).attitude);
-    let sigma = solution.attitude_covariance[(2, 2)].sqrt();
+    let sigma = solution.attitude_covariance.si()[(2, 2)].sqrt();
     (error.sin().atan2(error.cos()).to_degrees(), sigma.to_degrees())
 }
 
@@ -261,7 +263,7 @@ fn only_the_second_ekf2_is_told_the_heading_of_the_start() {
         };
         drive.start.attitude =
             drive.start.attitude * Rot::from_raw(*Rot::<Body, Ned>::from_roll_pitch_heading(off).raw());
-        drive.start.sigmas.heading = sigma;
+        drive.start.sigmas.heading = Angle::new::<angle::radian>(sigma);
         let [alone, told] =
             [alone, told].map(|contender| heading_error(solutions(contender, &drive).last().unwrap(), &motion));
         println!("turning at {rate} rad/s: {alone:?} by itself, {told:?} if told");
@@ -499,9 +501,11 @@ fn over_ground(fix: &GnssFix) -> FixVelocity {
         return fix.velocity;
     };
     let to_ned = Geodetic::from_ecef(&fix.position).unwrap().ned_to_ecef().inverse();
+    let velocity = (to_ned * *velocity).get::<velocity::meter_per_second>();
     FixVelocity::Ground {
-        north_east: (to_ned * *velocity).get::<velocity::meter_per_second>().xy(),
-        covariance: covariance.fixed_view::<2, 2>(0, 0).into_owned(),
+        north: Velocity::new::<velocity::meter_per_second>(velocity.x),
+        east: Velocity::new::<velocity::meter_per_second>(velocity.y),
+        covariance: Covariance::from_si(covariance.si().fixed_view::<2, 2>(0, 0).into_owned()),
     }
 }
 
@@ -679,9 +683,9 @@ impl Still {
                 attitude: start.attitude,
                 accel_bias: Vec3::zeros(),
                 gyro_bias: Vec3::zeros(),
-                position_covariance: Matrix3::identity(),
-                velocity_covariance: Matrix3::identity(),
-                attitude_covariance: Matrix3::identity(),
+                position_covariance: Covariance::from_standard_deviations::<length::meter>([1.0; 3]),
+                velocity_covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([1.0; 3]),
+                attitude_covariance: Covariance::from_standard_deviations::<angle::radian>([1.0; 3]),
             },
             valid_until: Micros(valid_until),
             lost_at: Micros(lost_at),

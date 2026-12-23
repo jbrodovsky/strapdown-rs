@@ -262,10 +262,9 @@ fn to_level_axes(start: &StartState) -> Result<Rot<Body, Body>, NavError> {
 
 #[cfg(test)]
 mod tests {
-    use strapdown::nalgebra::Matrix3;
-    use strapdown::uom::si::f64::{Angle, Length};
-    use strapdown::uom::si::{angle, length};
-    use strapdown::{FixVelocity, GnssFix, ImuIncrement, StartSigmas};
+    use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
+    use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
+    use strapdown::{Covariance, FixVelocity, GnssFix, ImuIncrement, StartSigmas};
     use strapdown_cli::log::{LogItem, LogWriter};
 
     use super::*;
@@ -293,12 +292,12 @@ mod tests {
         )
         .unwrap();
         let sigmas = StartSigmas {
-            position: 1.0,
-            velocity: 1.0,
-            tilt: 0.1,
-            heading: 1.0,
-            accel_bias: 0.1,
-            gyro_bias: 1e-3,
+            position: Length::new::<length::meter>(1.0),
+            velocity: Velocity::new::<velocity::meter_per_second>(1.0),
+            tilt: Angle::new::<angle::radian>(0.1),
+            heading: Angle::new::<angle::radian>(1.0),
+            accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.1),
+            gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
         };
         let start = StartState {
             time: Micros(0),
@@ -317,7 +316,7 @@ mod tests {
         };
         let fix = SensorSample::Gnss(GnssFix {
             position: start.position,
-            position_covariance: Matrix3::identity(),
+            position_covariance: Covariance::from_standard_deviations::<length::meter>([1.0; 3]),
             velocity: FixVelocity::None,
         });
         let imu = SensorSample::Imu(ImuIncrement {

@@ -19,12 +19,13 @@
 
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::Ekf;
-use strapdown::nalgebra::{UnitQuaternion, Vector2, Vector3};
-use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length};
-use strapdown::uom::si::{acceleration, angle, angular_velocity, length};
+use strapdown::nalgebra::{UnitQuaternion, Vector3};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
-    AccelBiasWalk, AccelNoise, Estimator, FixVelocity, GateConfig, Geodetic, GnssFix, GyroBiasWalk, Ins, InsConfig,
-    InsNoise, Micros, NavState15, Outcome, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+    AccelBiasWalk, AccelNoise, Covariance, Estimator, FixVelocity, GateConfig, Geodetic, GnssFix, GyroBiasWalk, Ins,
+    InsConfig, InsNoise, Micros, NavState15, Outcome, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas,
+    StartState, Vec3,
 };
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
 
@@ -101,12 +102,12 @@ fn start(truth: &NavState15<f64>) -> StartState {
         velocity: truth.velocity,
         attitude: Rot::from_raw(UnitQuaternion::from_scaled_axis(about_down) * truth.attitude.raw()),
         sigmas: StartSigmas {
-            position: 2.0,
-            velocity: 0.2,
-            tilt: 0.02,
-            heading: 0.05,
-            accel_bias: 0.03,
-            gyro_bias: 1e-3,
+            position: Length::new::<length::meter>(2.0),
+            velocity: Velocity::new::<velocity::meter_per_second>(0.2),
+            tilt: Angle::new::<angle::radian>(0.02),
+            heading: Angle::new::<angle::radian>(0.05),
+            accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
+            gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
         },
     }
 }
@@ -119,13 +120,14 @@ fn as_reported(fix: GnssFix) -> GnssFix {
         panic!("the simulated receiver gives a full velocity");
     };
     let to_ned = Geodetic::from_ecef(&fix.position).unwrap().ned_to_ecef().inverse();
-    let velocity = to_ned * velocity;
+    let velocity = (to_ned * velocity).get::<velocity::meter_per_second>();
     GnssFix {
-        position_covariance: fix.position_covariance * variance_share,
+        position_covariance: Covariance::from_si(fix.position_covariance.si() * variance_share),
         velocity: FixVelocity::Ground {
-            north_east: Vector2::new(velocity.si().x, velocity.si().y),
-            // The deviations along north and east are equal, so this needs no turning.
-            covariance: covariance.fixed_view::<2, 2>(0, 0).into_owned() * variance_share,
+            north: Velocity::new::<velocity::meter_per_second>(velocity.x),
+            east: Velocity::new::<velocity::meter_per_second>(velocity.y),
+            // It is along north and east already, so this needs no turning.
+            covariance: Covariance::from_si(covariance.si().fixed_view::<2, 2>(0, 0).into_owned() * variance_share),
         },
         ..fix
     }
@@ -149,7 +151,7 @@ fn drive(gate: Option<GateConfig>) -> (Vec<f64>, usize) {
             extra: [],
         })
     };
-    let covariance = Dense::new(start.covariance([])).unwrap();
+    let covariance = Dense::new(start.covariance([]).unwrap()).unwrap();
     let filter: Ekf<NavState15<f64>> = Ekf::new(start.mean(), covariance).unwrap().with_covariance_reset(true);
     let mut ins = Ins::new(filter, start.time, config).unwrap();
 
