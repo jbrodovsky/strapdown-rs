@@ -32,6 +32,7 @@ use crate::comparison::{Field, Outcome, Settings};
 use crate::contenders::Contender;
 use crate::harness::{SCHEDULES, Schedule, in_parallel, is_withheld, score, with_causes};
 use crate::route::City;
+use strapdown_cli::score::Withholding;
 
 /// How long each drive takes, in seconds: long enough for six outages.
 pub const SECONDS: u64 = 1200;
@@ -278,10 +279,11 @@ impl SimulatedDrive {
     ///
     /// Returns why the log could not be written.
     pub fn write_with_truth(&self, log: &Path, schedule: &Schedule) -> Result<(), String> {
+        let mut withholding = Withholding::new(schedule.withhold);
         self.write_changed(log, |mut event| {
             let time = event.measured_at;
             if let SensorSample::Gnss(fix) = &mut event.sample
-                && is_withheld(schedule.withhold, self.start.time, time)
+                && is_withheld(&mut withholding, self.start.time, time)
             {
                 fix.position = self.position(time);
             }
@@ -289,8 +291,8 @@ impl SimulatedDrive {
         })
     }
 
-    fn write_changed(&self, log: &Path, change: impl Fn(SensorEvent) -> SensorEvent) -> Result<(), String> {
-        let write = || {
+    fn write_changed(&self, log: &Path, mut change: impl FnMut(SensorEvent) -> SensorEvent) -> Result<(), String> {
+        let mut write = || {
             let mut writer = LogWriter::create(log)?;
             writer.write(&LogItem::Start(self.start))?;
             for event in &self.events {

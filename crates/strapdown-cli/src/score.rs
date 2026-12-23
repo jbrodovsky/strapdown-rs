@@ -18,31 +18,31 @@ use crate::config::EstimatorConfig;
 use crate::log::{LogReader, Segment};
 use crate::replay::{AnyIns, NisTotal, ReplayError, Running, Tally, root_cause};
 
-/// How wide a grid point of [`Withhold::KeepEvery`] is, in microseconds: the time between the fixes
-/// of a 1 Hz receiver.
-const KEPT_WIDTH: u64 = 1_000_000;
+/// How near the beginning of a [`Withhold::KeepEvery`] schedule, in microseconds, a fix is given
+/// although a period has not passed.
+const AT_THE_BEGINNING: u64 = 500_000;
+
+/// How much short of a period, in microseconds, the time between two fixes of a
+/// [`Withhold::KeepEvery`] schedule may be: a receiver's fixes come some milliseconds early or late.
+const EARLY: u64 = 100_000;
 
 /// Which fixes an estimator is not given.
 ///
-/// The schedule begins with the run, or in [`score_estimator`] when the settling time ends.
+/// The schedule begins with the run, or in [`score_estimator`] when the settling time ends. A
+/// [`Withholding`] applies it to the fixes of one run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Withhold {
     /// It gets every fix.
     None,
-    /// It gets a fix once in this period.
+    /// It gets the first fix that comes at least this long after the last one it got.
     ///
-    /// This is judged on a fixed grid, the multiples of the period since the schedule began: a fix is
-    /// kept from half a second before a multiple until just under half a second after it. So:
-    ///
-    /// - From a receiver with one fix a second, exactly one is kept at each multiple, the one closest
-    ///   to it, whatever fraction of a second its fixes come at. With 5 s, that is 1 in 5. The first
-    ///   multiple is the beginning of the schedule.
-    /// - Fixes that come some milliseconds early or late change nothing, unless they come about half
-    ///   way between whole seconds since then. There, two can be kept at one multiple and none at
-    ///   another.
-    /// - Of a faster receiver, all the fixes in that second are kept: the same share, in bursts. Of a
-    ///   slower one, some multiples get none.
-    /// - A period of 1 s or less keeps every fix.
+    /// - A fix that is up to 0.1 s early still counts, so that a receiver's jitter does not lengthen
+    ///   the time between fixes.
+    /// - The beginning of the schedule counts as a fix given, and a fix within half a second of it is
+    ///   given too.
+    /// - From a receiver with one fix a second, that is 1 in 5 for 5 s, whatever fraction of a second
+    ///   its fixes come at.
+    /// - A receiver slower than the period gets every fix.
     KeepEvery(Micros),
     /// It gets every fix for some time, then none for some time, and so on.
     Outage {
@@ -53,29 +53,52 @@ pub enum Withhold {
     },
 }
 
-impl Withhold {
-    /// Whether the estimator gets a fix that was measured `since_beginning` after the schedule began.
-    ///
-    /// # Examples
-    ///
-    /// ```
-    /// use strapdown::Micros;
-    /// use strapdown_cli::score::Withhold;
-    ///
-    /// let schedule = Withhold::KeepEvery(Micros(5_000_000));
-    /// let kept: Vec<u64> = (0..12).filter(|second| schedule.keeps(Micros(second * 1_000_000))).collect();
-    /// assert_eq!(kept, [0, 5, 10]);
-    /// ```
-    pub const fn keeps(&self, since_beginning: Micros) -> bool {
-        let (time, period, kept) = match self {
-            Self::None => return true,
-            Self::KeepEvery(period) => (since_beginning.0.saturating_add(KEPT_WIDTH / 2), period.0, KEPT_WIDTH),
-            Self::Outage { on, off } => (since_beginning.0, on.0.saturating_add(off.0), on.0),
-        };
-        match time.checked_rem(period) {
-            Some(into_period) => into_period < kept,
-            // Nothing is withheld in a period of no length.
-            None => true,
+/// [`Withhold`] applied to the fixes of one run, in the order that they come.
+///
+/// # Examples
+///
+/// ```
+/// use strapdown::Micros;
+/// use strapdown_cli::score::{Withhold, Withholding};
+///
+/// let mut schedule = Withholding::new(Withhold::KeepEvery(Micros(5_000_000)));
+/// let kept: Vec<u64> = (0..12).filter(|second| schedule.keeps(Micros(second * 1_000_000))).collect();
+/// assert_eq!(kept, [0, 5, 10]);
+/// ```
+#[derive(Clone, Copy, Debug)]
+pub struct Withholding {
+    withhold: Withhold,
+    /// When the last fix was given, after the schedule began.
+    last_given: Micros,
+}
+
+impl Withholding {
+    /// A schedule that begins now.
+    pub const fn new(withhold: Withhold) -> Self {
+        Self {
+            withhold,
+            last_given: Micros(0),
+        }
+    }
+
+    /// Whether the estimator gets the fix that was measured `since_beginning` after the schedule
+    /// began. Ask once for each fix, in the order of time.
+    pub const fn keeps(&mut self, since_beginning: Micros) -> bool {
+        match self.withhold {
+            Withhold::None => true,
+            Withhold::KeepEvery(period) => {
+                let due = self.last_given.0.saturating_add(period.0.saturating_sub(EARLY));
+                let given = since_beginning.0 < AT_THE_BEGINNING || since_beginning.0 >= due;
+                if given {
+                    self.last_given = since_beginning;
+                }
+                given
+            }
+            Withhold::Outage { on, off } => match since_beginning.0.checked_rem(on.0.saturating_add(off.0)) {
+                Some(into_period) => into_period < on.0,
+                // Nothing is withheld in a period of no length.
+                None => true,
+            },
         }
     }
 }
@@ -361,12 +384,12 @@ impl Method {
 
     /// The fix in `event`, if it has one that is withheld in a run that began at `start`. One from
     /// before the start is not, nor is one from the settling time.
-    fn fix_kept_back(&self, event: &SensorEvent, start: Micros) -> Option<GnssFix> {
+    fn fix_kept_back(&self, schedule: &mut Withholding, event: &SensorEvent, start: Micros) -> Option<GnssFix> {
         let SensorSample::Gnss(fix) = event.sample else {
             return None;
         };
         let since_settled = event.measured_at.since(start)?.since(self.settling)?;
-        (!self.withhold.keeps(since_settled)).then_some(fix)
+        (!schedule.keeps(since_settled)).then_some(fix)
     }
 }
 
@@ -408,8 +431,9 @@ fn score_run(
     let mut withheld = Vec::new();
     let (time, position) = method.antenna(&estimator.solution());
     track.push(time, position);
+    let mut schedule = Withholding::new(method.withhold);
     while let Some(event) = events.next()? {
-        if let Some(fix) = method.fix_kept_back(&event, start.time) {
+        if let Some(fix) = method.fix_kept_back(&mut schedule, &event, start.time) {
             withheld.push((event.measured_at, fix));
             continue;
         }
