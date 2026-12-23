@@ -2,6 +2,9 @@
 
 use core::time::Duration;
 
+use uom::si::f64::Time;
+use uom::si::time;
+
 /// A time, in whole microseconds from the start of the run.
 ///
 /// Time is always passed in: nothing in this library reads a clock.
@@ -28,6 +31,14 @@ impl Micros {
         self.0 as f64 / 1e6
     }
 
+    /// This time as a `uom` quantity, for the maths.
+    ///
+    /// Its value has the bits of [`as_seconds`](Self::as_seconds). Convert only with this:
+    /// `Time::new::<time::microsecond>` often differs in the last bit.
+    pub fn as_time(self) -> Time {
+        Time::new::<time::second>(self.as_seconds())
+    }
+
     /// The time elapsed from `earlier` to `self`, or `None` if `earlier` is in fact later.
     pub fn since(self, earlier: Self) -> Option<Self> {
         self.0.checked_sub(earlier.0).map(Self)
@@ -44,6 +55,9 @@ impl Micros {
 
 #[cfg(test)]
 mod tests {
+    use rand_chacha::ChaCha12Rng;
+    use rand_chacha::rand_core::{Rng, SeedableRng};
+
     use super::Micros;
 
     #[test]
@@ -65,6 +79,19 @@ mod tests {
             Micros::from_seconds(Micros(1_000_003).as_seconds()),
             Some(Micros(1_000_003))
         );
+    }
+
+    #[test]
+    fn a_time_with_a_unit_has_the_bits_of_its_seconds() {
+        let mut random = ChaCha12Rng::seed_from_u64(1);
+        for _ in 0..10_000 {
+            let micros = Micros(random.next_u64() % 1_000_000_000_000);
+            assert_eq!(
+                micros.as_time().value.to_bits(),
+                micros.as_seconds().to_bits(),
+                "{micros:?}"
+            );
+        }
     }
 
     #[test]

@@ -775,7 +775,9 @@ mod tests {
     use std::io::{Cursor, Error, Result, Seek, SeekFrom, Write};
     use std::path::Path;
 
-    use strapdown::{Geodetic, Micros, Rot, StartSigmas, StartState, Vec3};
+    use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
+    use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
+    use strapdown::{Geodetic, LatitudeLongitude, Micros, Rot, StartSigmas, StartState, Vec3};
 
     use super::{CHUNK_BYTES, LogError, LogItem, LogWriter};
 
@@ -814,16 +816,24 @@ mod tests {
     fn start_state() -> LogItem {
         LogItem::Start(StartState {
             time: Micros(0),
-            position: Geodetic::from_degrees(45.0, 10.0, 100.0).to_ecef(),
+            position: Geodetic::new(
+                LatitudeLongitude {
+                    latitude: Angle::new::<angle::degree>(45.0),
+                    longitude: Angle::new::<angle::degree>(10.0),
+                },
+                Length::new::<length::meter>(100.0),
+            )
+            .unwrap()
+            .to_ecef(),
             velocity: Vec3::zeros(),
             attitude: Rot::identity(),
             sigmas: StartSigmas {
-                position: 2.0,
-                velocity: 0.2,
-                tilt: 0.02,
-                heading: 0.05,
-                accel_bias: 0.03,
-                gyro_bias: 1e-3,
+                position: Length::new::<length::meter>(2.0),
+                velocity: Velocity::new::<velocity::meter_per_second>(0.2),
+                tilt: Angle::new::<angle::radian>(0.02),
+                heading: Angle::new::<angle::radian>(0.05),
+                accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
+                gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
             },
         })
     }

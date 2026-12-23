@@ -24,12 +24,14 @@ use fusion_nav::{
     SigmaBounds, State, Timestamp, Velocity, VelocityNoise,
 };
 use strapdown::nalgebra::{Matrix3, Quaternion as RawQuaternion, UnitQuaternion, Vector3};
+use strapdown::uom::si::f64::{Angle, Length};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
-    Body, Ecef, Estimator, Frame, Geodetic, GnssFix, ImuIncrement, MeasurementKind, MeasurementReport, Micros,
-    NavError, NavSolution, Ned, Rot, SensorEvent, SensorSample, StartState, Vec3,
+    Body, Ecef, Estimator, Geodetic, GnssFix, ImuIncrement, LatitudeLongitude, LinearVelocity, MeasurementKind,
+    MeasurementReport, Micros, NavError, NavSolution, Ned, Quantity, Rot, SensorEvent, SensorSample, StartState, Vec3,
 };
 
-use super::{Contender, Navigator, Test, Tuning, fix_position, fix_velocity, parts, report_of};
+use super::{Contender, Navigator, Test, Tuning, components, fix_position, fix_velocity, parts, report_of, vector};
 
 /// fusion-nav, as its version 0.1.0 is published.
 pub(super) const CONTENDER: Contender = Contender {
@@ -69,7 +71,11 @@ struct FusionNav {
 
 fn start(start: &StartState, tuning: &Tuning) -> Result<Box<dyn Navigator>, NavError> {
     let place = Geodetic::from_ecef(&start.position)?;
-    let origin = fusion_nav::Geodetic::from_radians(place.latitude, place.longitude, place.height);
+    let origin = fusion_nav::Geodetic::from_radians(
+        place.latitude().get::<angle::radian>(),
+        place.longitude().get::<angle::radian>(),
+        place.height().get::<length::meter>(),
+    );
     let mut filter = Eskf::new(config(tuning, origin.normal_gravity())).map_err(|_| NavError::Invalid {
         what: "the tuning, to fusion-nav",
     })?;
@@ -125,14 +131,15 @@ fn config(tuning: &Tuning, gravity: f32) -> Config {
 fn covariance(start: &StartState, attitude: Rot<Body, Ned>) -> Covariance {
     let sigmas = &start.sigmas;
     let to_ned = attitude.raw().to_rotation_matrix().into_inner();
-    let about_ned = Matrix3::from_diagonal(&Vector3::new(sigmas.tilt, sigmas.tilt, sigmas.heading).map(|s| s * s));
-    let about_body = to_ned.transpose() * about_ned * to_ned;
+    let about_ned = Vector3::new(sigmas.tilt.value, sigmas.tilt.value, sigmas.heading.value).map(|s| s * s);
+    let about_body = to_ned.transpose() * Matrix3::from_diagonal(&about_ned) * to_ned;
+    // In SI units, as the filter's own states are.
     let diagonal = [
-        sigmas.position,
-        sigmas.velocity,
+        sigmas.position.value,
+        sigmas.velocity.value,
         0.0,
-        sigmas.accel_bias,
-        sigmas.gyro_bias,
+        sigmas.accel_bias.value,
+        sigmas.gyro_bias.value,
     ];
     let mut rows = [[0.0; STATES]; STATES];
     for (row, entries) in rows.iter_mut().enumerate() {
@@ -181,11 +188,11 @@ impl Estimator for FusionNav {
         let variance = self.filter.attitude_variance();
         NavSolution {
             time: self.time,
-            position: self.place().to_ecef(),
-            velocity: self.axes * vector(state.velocity.to_array()),
+            position: self.position(),
+            velocity: self.axes * vector::<velocity::meter_per_second, Ned, _>(state.velocity.to_array()),
             attitude: self.axes * attitude,
-            accel_bias: vector(state.accel_bias.to_array()),
-            gyro_bias: vector(state.gyro_bias.to_array()),
+            accel_bias: vector::<acceleration::meter_per_second_squared, Body, _>(state.accel_bias.to_array()),
+            gyro_bias: vector::<angular_velocity::radian_per_second, Body, _>(state.gyro_bias.to_array()),
             position_covariance: self.block([
                 ErrorState::PositionNorth,
                 ErrorState::PositionEast,
@@ -196,11 +203,12 @@ impl Estimator for FusionNav {
                 ErrorState::VelocityEast,
                 ErrorState::VelocityDown,
             ]),
-            attitude_covariance: Matrix3::from_diagonal(&Vector3::new(
+            // Along the axes of its plane too: see `block`.
+            attitude_covariance: strapdown::Covariance::from_si(Matrix3::from_diagonal(&Vector3::new(
                 f64::from(variance.tilt_north),
                 f64::from(variance.tilt_east),
                 f64::from(variance.heading),
-            )),
+            ))),
         }
     }
 }
@@ -223,9 +231,11 @@ impl FusionNav {
         let interval = Seconds::from_secs(increment.interval.as_seconds() as f32);
         let propagation = self.filter.predict(ImuSample {
             time: timestamp(time),
-            delta_angle: DeltaAngle::<NavBody>::from_array(components(increment.angle)),
+            delta_angle: DeltaAngle::<NavBody>::from_array(components::<angle::radian, _, _>(increment.angle)),
             angle_interval: interval,
-            delta_velocity: DeltaVelocity::<NavBody>::from_array(components(increment.velocity)),
+            delta_velocity: DeltaVelocity::<NavBody>::from_array(components::<velocity::meter_per_second, _, _>(
+                increment.velocity,
+            )),
             velocity_interval: interval,
         });
         match propagation {
@@ -271,7 +281,11 @@ impl FusionNav {
         let gates = self.filter.config().gates;
         let GnssFusion { horizontal, height } = self.filter.fuse_gnss_geodetic(
             timestamp(time),
-            fusion_nav::Geodetic::from_radians(place.latitude, place.longitude, place.height),
+            fusion_nav::Geodetic::from_radians(
+                place.latitude().get::<angle::radian>(),
+                place.longitude().get::<angle::radian>(),
+                place.height().get::<length::meter>(),
+            ),
             PositionNoise::clamped(
                 position.horizontal_sigma as f32,
                 position.vertical_sigma as f32,
@@ -309,26 +323,28 @@ impl FusionNav {
         Ok(())
     }
 
-    /// Where it is, or not a number if it can't say.
-    fn place(&self) -> Geodetic {
-        self.filter.geodetic_position().map_or(
-            Geodetic {
-                latitude: f64::NAN,
-                longitude: f64::NAN,
-                height: f64::NAN,
-            },
-            |place| Geodetic {
-                latitude: place.latitude_rad(),
-                longitude: place.longitude_rad(),
-                height: place.height(),
-            },
-        )
+    /// Where it is, or not a number if it can't say, or if what it says is not a place on the Earth.
+    fn position(&self) -> Vec3<Ecef, strapdown::Position> {
+        let place = self.filter.geodetic_position().and_then(|place| {
+            Geodetic::new(
+                LatitudeLongitude {
+                    latitude: Angle::new::<angle::radian>(place.latitude_rad()),
+                    longitude: Angle::new::<angle::radian>(place.longitude_rad()),
+                },
+                Length::new::<length::meter>(place.height()),
+            )
+            .ok()
+        });
+        place.map_or_else(|| Vec3::from_si(Vector3::repeat(f64::NAN)), |place| place.to_ecef())
     }
 
-    /// The covariance of three of its states.
-    fn block(&self, states: [ErrorState; 3]) -> Matrix3<f64> {
+    /// The covariance of three of its states, in SI units. The caller's type says what they measure.
+    ///
+    /// They are along the axes of its plane, which are taken here for north, east and down where it is.
+    fn block<Q: Quantity>(&self, states: [ErrorState; 3]) -> strapdown::Covariance<Ned, Q> {
         let covariance = self.filter.covariance();
-        Matrix3::from_fn(|row, column| f64::from(covariance.get(states[row], states[column])))
+        let element = |row: usize, column: usize| f64::from(covariance.get(states[row], states[column]));
+        strapdown::Covariance::from_si(Matrix3::from_fn(element))
     }
 }
 
@@ -354,16 +370,8 @@ const fn timestamp(time: Micros) -> Timestamp {
     Timestamp::from_micros(time.0)
 }
 
-fn components<F: Frame>(vector: Vec3<F>) -> [f32; 3] {
-    vector.raw().cast::<f32>().into()
-}
-
-fn vector<F: Frame>(components: [f32; 3]) -> Vec3<F> {
-    Vec3::from_raw(Vector3::from(components).cast())
-}
-
-fn to_velocity(velocity: Vec3<Ned>) -> Velocity<NavNed> {
-    Velocity::from_array(components(velocity))
+fn to_velocity(velocity: Vec3<Ned, LinearVelocity>) -> Velocity<NavNed> {
+    Velocity::from_array(components::<velocity::meter_per_second, _, _>(velocity))
 }
 
 fn to_attitude(attitude: Rot<Body, Ned>) -> Attitude {

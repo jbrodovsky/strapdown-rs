@@ -13,9 +13,12 @@ use rand_chacha::ChaCha12Rng;
 use rand_core::SeedableRng;
 use rand_distr::{Distribution, StandardNormal};
 use strapdown::nalgebra::{Matrix3, Vector3};
+use strapdown::uom::si::f64::{Acceleration, AngularVelocity, Length, Time, Velocity};
+use strapdown::uom::si::{acceleration, angular_velocity, length, velocity};
 use strapdown::{
-    Body, Ecef, FixVelocity, Geodetic, GnssFix, ImuIncrement, Micros, NavError, NavState, NavState15, SensorEvent,
-    SensorSample, SensorSource, Vec3, earth_rate,
+    AccelBiasWalk, AccelNoise, Body, Covariance, Ecef, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise,
+    ImuIncrement, LinearVelocity, Micros, NavError, NavState15, Position, SensorEvent, SensorSample, SensorSource,
+    Vec3, earth_rate,
 };
 
 use crate::{PrescribedMotion, Trajectory};
@@ -25,72 +28,82 @@ const IMU_STREAM: u64 = 1;
 /// The random stream of the GNSS receiver's errors, apart from the IMU's so that having a
 /// receiver changes nothing the IMU reports.
 const GNSS_STREAM: u64 = 2;
-/// Standard gravity, in m/s^2.
-const STANDARD_GRAVITY: f64 = 9.806_65;
 
 /// The errors of a simulated IMU. Every axis of each sensor has the same, independently of the
 /// others.
 ///
+/// [`SimulatedSensors::new`] refuses numbers that are negative or not finite.
+///
 /// # Examples
 ///
 /// ```
+/// use strapdown::uom::si::f64::{Acceleration, AngularVelocity};
+/// use strapdown::uom::si::{acceleration, angular_velocity};
 /// use strapdown_physics::ImuErrors;
 ///
-/// let imu = ImuErrors { accel_turn_on: 0.03, gyro_turn_on: 1e-3, ..ImuErrors::BMI088.with_vibration(5.0) };
-/// assert_eq!(imu.gyro_noise, 5.0 * ImuErrors::BMI088.gyro_noise);
+/// let imu = ImuErrors {
+///     accel_turn_on: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
+///     gyro_turn_on: AngularVelocity::new::<angular_velocity::degree_per_second>(0.05),
+///     ..ImuErrors::bmi088().with_vibration(5.0)
+/// };
+/// assert_eq!(imu.gyro_noise, ImuErrors::bmi088().gyro_noise * 5.0);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ImuErrors {
-    /// Accelerometer noise density, in m/s^2 per square root of a hertz.
-    pub accel_noise: f64,
-    /// Gyroscope noise density, in rad/s per square root of a hertz.
-    pub gyro_noise: f64,
-    /// The random walk that drives the accelerometer bias, in m/s^2 per square root of a second.
-    pub accel_bias_walk: f64,
-    /// The random walk that drives the gyroscope bias, in rad/s per square root of a second.
-    pub gyro_bias_walk: f64,
-    /// The standard deviation of the accelerometer bias at the start of a run, in m/s^2.
-    pub accel_turn_on: f64,
-    /// The standard deviation of the gyroscope bias at the start of a run, in rad/s.
-    pub gyro_turn_on: f64,
-    /// The time constant, in seconds, with which the biases fall back towards zero: each is then a
-    /// first-order Gauss-Markov process. With `None` each is a random walk.
-    pub bias_time_constant: Option<f64>,
-    /// The largest specific force the accelerometer can read on an axis, in m/s^2.
-    pub accel_limit: f64,
-    /// The largest angular rate the gyroscope can read on an axis, in rad/s.
-    pub gyro_limit: f64,
+    /// The noise of the accelerometer.
+    pub accel_noise: AccelNoise,
+    /// The noise of the gyroscope.
+    pub gyro_noise: GyroNoise,
+    /// The random walk that drives the accelerometer bias.
+    pub accel_bias_walk: AccelBiasWalk,
+    /// The random walk that drives the gyroscope bias.
+    pub gyro_bias_walk: GyroBiasWalk,
+    /// The standard deviation of the accelerometer bias at the start of a run.
+    pub accel_turn_on: Acceleration,
+    /// The standard deviation of the gyroscope bias at the start of a run.
+    pub gyro_turn_on: AngularVelocity,
+    /// The time constant with which the biases fall back towards zero: each is then a first-order
+    /// Gauss-Markov process. With `None` each is a random walk.
+    pub bias_time_constant: Option<Time>,
+    /// The largest specific force the accelerometer can read on an axis.
+    pub accel_limit: Acceleration,
+    /// The largest angular rate the gyroscope can read on an axis.
+    pub gyro_limit: AngularVelocity,
 }
 
 impl ImuErrors {
     /// An IMU with no errors and no limit that any motion reaches.
-    pub const PERFECT: Self = Self {
-        accel_noise: 0.0,
-        gyro_noise: 0.0,
-        accel_bias_walk: 0.0,
-        gyro_bias_walk: 0.0,
-        accel_turn_on: 0.0,
-        gyro_turn_on: 0.0,
-        bias_time_constant: None,
-        accel_limit: f64::MAX,
-        gyro_limit: f64::MAX,
-    };
+    pub fn perfect() -> Self {
+        Self {
+            accel_noise: AccelNoise::from_si(0.0),
+            gyro_noise: GyroNoise::from_si(0.0),
+            accel_bias_walk: AccelBiasWalk::from_si(0.0),
+            gyro_bias_walk: GyroBiasWalk::from_si(0.0),
+            accel_turn_on: Acceleration::new::<acceleration::meter_per_second_squared>(0.0),
+            gyro_turn_on: AngularVelocity::new::<angular_velocity::radian_per_second>(0.0),
+            bias_time_constant: None,
+            // The largest numbers there are. They are in SI units because as many g would overflow.
+            accel_limit: Acceleration::new::<acceleration::meter_per_second_squared>(f64::MAX),
+            gyro_limit: AngularVelocity::new::<angular_velocity::radian_per_second>(f64::MAX),
+        }
+    }
 
-    /// The Bosch BMI088 as its datasheet has it: noise of 175 ug and 14 mdps per square root of a
-    /// hertz, and ranges of 24 g and 2000 deg/s. It has no biases; set the walks and turn-on
-    /// deviations for those.
-    pub const BMI088: Self = Self {
-        accel_noise: 175e-6 * STANDARD_GRAVITY,
-        gyro_noise: 14e-3_f64.to_radians(),
-        accel_limit: 24.0 * STANDARD_GRAVITY,
-        gyro_limit: 2000.0_f64.to_radians(),
-        ..Self::PERFECT
-    };
+    /// The Bosch BMI088 as its datasheet has it: noise of 175 ug and 14 mdps per root hertz, and ranges of
+    /// 24 g and 2000 deg/s. It has no biases; set the walks and turn-on deviations for those.
+    pub fn bmi088() -> Self {
+        Self {
+            accel_noise: AccelNoise::per_root_hertz::<acceleration::standard_gravity>(175e-6),
+            gyro_noise: GyroNoise::per_root_hertz::<angular_velocity::degree_per_second>(14e-3),
+            accel_limit: Acceleration::new::<acceleration::standard_gravity>(24.0),
+            gyro_limit: AngularVelocity::new::<angular_velocity::degree_per_second>(2000.0),
+            ..Self::perfect()
+        }
+    }
 
     /// These errors with both noise densities multiplied by `factor`, for an IMU on a vehicle
     /// that shakes it.
     #[must_use]
-    pub const fn with_vibration(self, factor: f64) -> Self {
+    pub fn with_vibration(self, factor: f64) -> Self {
         Self {
             accel_noise: self.accel_noise * factor,
             gyro_noise: self.gyro_noise * factor,
@@ -98,48 +111,61 @@ impl ImuErrors {
         }
     }
 
-    /// Checks that every number is finite and not negative.
+    /// Checks that every number is finite and not negative. The error names the first that isn't.
     fn check(&self) -> Result<(), NavError> {
-        let numbers = [
-            self.accel_noise,
-            self.gyro_noise,
-            self.accel_bias_walk,
-            self.gyro_bias_walk,
-            self.accel_turn_on,
-            self.gyro_turn_on,
-            self.bias_time_constant.unwrap_or(0.0),
-            self.accel_limit,
-            self.gyro_limit,
-        ];
-        check_magnitudes("imu errors", &numbers)
+        let time_constant = self.bias_time_constant.map_or(0.0, |time_constant| time_constant.value);
+        for (what, number) in [
+            ("imu accelerometer noise", self.accel_noise.si()),
+            ("imu gyroscope noise", self.gyro_noise.si()),
+            ("imu accelerometer bias walk", self.accel_bias_walk.si()),
+            ("imu gyroscope bias walk", self.gyro_bias_walk.si()),
+            ("imu accelerometer turn-on bias", self.accel_turn_on.value),
+            ("imu gyroscope turn-on bias", self.gyro_turn_on.value),
+            ("imu bias time constant", time_constant),
+            ("imu accelerometer limit", self.accel_limit.value),
+            ("imu gyroscope limit", self.gyro_limit.value),
+        ] {
+            check_magnitudes(what, &[number])?;
+        }
+        Ok(())
     }
 }
 
 /// The errors of a simulated GNSS receiver, and when and where it measures.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GnssErrors {
-    /// The standard deviations of the position noise along north, east and down, in metres.
-    pub position_ned: [f64; 3],
-    /// The standard deviations of the velocity noise along north, east and down, in m/s.
-    pub velocity_ned: [f64; 3],
+    /// The standard deviations of the position noise along north, east and down.
+    pub position_ned: [Length; 3],
+    /// The standard deviations of the velocity noise along north, east and down.
+    pub velocity_ned: [Velocity; 3],
     /// The time from one fix to the next.
     pub interval: Micros,
     /// The time of the first fix.
     pub first_at: Micros,
-    /// From the point the navigation state describes to the antenna, in metres along the body
-    /// axes.
-    pub lever_arm: Vec3<Body>,
+    /// From the point the navigation state describes to the antenna, along the body axes: forward, right and
+    /// down.
+    pub lever_arm: Vec3<Body, Position>,
 }
 
 impl GnssErrors {
     /// Checks that the interval is not zero and that the numbers can be used.
     fn check(&self) -> Result<(), NavError> {
         check_interval("gnss interval", self.interval)?;
-        if !self.lever_arm.raw().iter().all(|component| component.is_finite()) {
+        if !self.lever_arm.si().iter().all(|component| component.is_finite()) {
             return Err(NavError::NonFinite { what: "gnss lever arm" });
         }
-        check_magnitudes("gnss errors", &self.position_ned)?;
-        check_magnitudes("gnss errors", &self.velocity_ned)
+        check_magnitudes("gnss position noise", &self.position_deviations())?;
+        check_magnitudes("gnss velocity noise", &self.velocity_deviations())
+    }
+
+    /// The standard deviations of the position noise, in metres.
+    fn position_deviations(&self) -> [f64; 3] {
+        self.position_ned.map(|deviation| deviation.value)
+    }
+
+    /// The standard deviations of the velocity noise, in m/s.
+    fn velocity_deviations(&self) -> [f64; 3] {
+        self.velocity_ned.map(|deviation| deviation.value)
     }
 }
 
@@ -180,7 +206,9 @@ struct Imu {
     errors: ImuErrors,
     interval: Micros,
     rng: ChaCha12Rng,
+    /// In m/s^2.
     accel_bias: Vector3<f64>,
+    /// In rad/s.
     gyro_bias: Vector3<f64>,
 }
 
@@ -188,8 +216,8 @@ impl Imu {
     /// An IMU that has just been turned on.
     fn new(errors: ImuErrors, interval: Micros, seed: u64) -> Self {
         let mut rng = generator(seed, IMU_STREAM);
-        let accel_bias = normals(&mut rng) * errors.accel_turn_on;
-        let gyro_bias = normals(&mut rng) * errors.gyro_turn_on;
+        let accel_bias = normals(&mut rng) * errors.accel_turn_on.value;
+        let gyro_bias = normals(&mut rng) * errors.gyro_turn_on.value;
         Self {
             errors,
             interval,
@@ -204,27 +232,29 @@ impl Imu {
     fn measure(&mut self, ideal: ImuIncrement) -> ImuIncrement {
         let errors = self.errors;
         let seconds = ideal.interval.as_seconds();
-        self.accel_bias = self.step_bias(self.accel_bias, errors.accel_bias_walk, seconds);
-        self.gyro_bias = self.step_bias(self.gyro_bias, errors.gyro_bias_walk, seconds);
+        self.accel_bias = self.step_bias(self.accel_bias, errors.accel_bias_walk.si(), seconds);
+        self.gyro_bias = self.step_bias(self.gyro_bias, errors.gyro_bias_walk.si(), seconds);
         let root = libm::sqrt(seconds);
         let velocity =
-            ideal.velocity.raw() + self.accel_bias * seconds + normals(&mut self.rng) * (errors.accel_noise * root);
-        let angle = ideal.angle.raw() + self.gyro_bias * seconds + normals(&mut self.rng) * (errors.gyro_noise * root);
+            ideal.velocity.si() + self.accel_bias * seconds + normals(&mut self.rng) * (errors.accel_noise.si() * root);
+        let angle =
+            ideal.angle.si() + self.gyro_bias * seconds + normals(&mut self.rng) * (errors.gyro_noise.si() * root);
         let saturate = |reading: Vector3<f64>, limit: f64| {
             let most = limit * seconds;
-            Vec3::from_raw(reading.map(|component| component.clamp(-most, most)))
+            reading.map(|component| component.clamp(-most, most))
         };
         ImuIncrement {
-            angle: saturate(angle, errors.gyro_limit),
-            velocity: saturate(velocity, errors.accel_limit),
+            angle: Vec3::from_si(saturate(angle, errors.gyro_limit.value)),
+            velocity: Vec3::from_si(saturate(velocity, errors.accel_limit.value)),
             interval: ideal.interval,
         }
     }
 
-    /// `bias` after `seconds`, driven by a random walk of density `walk`. With a time constant,
-    /// this is the exact step of the first-order Gauss-Markov process, whatever the interval.
+    /// `bias` after `seconds`, driven by a random walk of density `walk`, all in SI units. With a time
+    /// constant, this is the exact step of the first-order Gauss-Markov process, whatever the interval.
     fn step_bias(&mut self, bias: Vector3<f64>, walk: f64, seconds: f64) -> Vector3<f64> {
         let (kept, variance) = self.errors.bias_time_constant.map_or((1.0, seconds), |time_constant| {
+            let time_constant = time_constant.value;
             let ratio = seconds / time_constant;
             // `expm1` keeps the digits of 1 - exp(-2 ratio) when the ratio is small.
             (libm::exp(-ratio), -time_constant / 2.0 * libm::expm1(-2.0 * ratio))
@@ -246,25 +276,23 @@ impl Receiver {
     /// A fix of an antenna whose true position and velocity are `position` and `velocity`, with
     /// noise along north, east and down there.
     ///
-    /// A position within 1 km of the Earth's centre, or not finite, has no north, east and down.
+    /// A position within 50 km of the Earth's centre, or not finite, has no north, east and down.
     /// The fix is then NaN, which an estimator refuses.
-    fn measure(&mut self, position: Vec3<Ecef>, velocity: Vec3<Ecef>) -> GnssFix {
+    fn measure(&mut self, position: Vec3<Ecef, Position>, velocity: Vec3<Ecef, LinearVelocity>) -> GnssFix {
         let ned_to_ecef = Geodetic::from_ecef(&position).map_or_else(
             |_| Matrix3::repeat(f64::NAN),
             |place| place.ned_to_ecef().raw().to_rotation_matrix().into_inner(),
         );
-        let mut noise = |deviations: [f64; 3]| {
-            Vec3::from_raw(ned_to_ecef * normals(&mut self.rng).component_mul(&Vector3::from(deviations)))
-        };
-        let variances = |deviations: [f64; 3]| {
-            Matrix3::from_diagonal(&Vector3::from(deviations).map(|deviation| deviation * deviation))
-        };
+        let (position_deviations, velocity_deviations) =
+            (self.errors.position_deviations(), self.errors.velocity_deviations());
+        let mut noise =
+            |deviations: [f64; 3]| ned_to_ecef * normals(&mut self.rng).component_mul(&Vector3::from(deviations));
         GnssFix {
-            position: position + noise(self.errors.position_ned),
-            position_covariance: variances(self.errors.position_ned),
+            position: position + Vec3::from_si(noise(position_deviations)),
+            position_covariance: Covariance::from_standard_deviations::<length::meter>(position_deviations),
             velocity: FixVelocity::Full {
-                velocity: velocity + noise(self.errors.velocity_ned),
-                covariance: variances(self.errors.velocity_ned),
+                velocity: velocity + Vec3::from_si(noise(velocity_deviations)),
+                covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>(velocity_deviations),
             },
         }
     }
@@ -284,18 +312,28 @@ impl Receiver {
 /// # Examples
 ///
 /// ```
-/// use strapdown::{Geodetic, Micros, SensorSource};
+/// use strapdown::uom::si::f64::{Angle, Length};
+/// use strapdown::uom::si::{angle, length};
+/// use strapdown::{Geodetic, LatitudeLongitude, Micros, SensorSource};
 /// use strapdown_physics::{ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
 ///
-/// let flight = PrescribedMotion::new(Geodetic::from_degrees(45.0, 10.0, 100.0), Weave::default());
+/// let start = Geodetic::new(
+///     LatitudeLongitude {
+///         latitude: Angle::new::<angle::degree>(45.0),
+///         longitude: Angle::new::<angle::degree>(10.0),
+///     },
+///     Length::new::<length::meter>(100.0),
+/// )?;
+/// let flight = PrescribedMotion::new(start, Weave::default());
 /// let (interval, duration, seed) = (Micros(10_000), Micros(1_000_000), 7);
-/// let mut sensors = SimulatedSensors::new(flight, ImuErrors::BMI088, interval, None, duration, seed)?;
+/// let mut sensors = SimulatedSensors::new(flight, ImuErrors::bmi088(), interval, None, duration, seed)?;
 /// let mut samples = 0;
 /// while let Ok(Some(_event)) = sensors.next() {
 ///     samples += 1;
 /// }
 /// assert_eq!(samples, 100);
-/// assert!((sensors.truth().position - flight.truth(duration).position).norm() < 1e-9);
+/// let difference = sensors.truth().position - flight.truth(duration).position;
+/// assert!(difference.norm().get::<length::meter>() < 1e-9);
 /// # Ok::<(), strapdown::NavError>(())
 /// ```
 #[derive(Clone, Debug)]
@@ -349,11 +387,9 @@ impl<M: Trajectory> SimulatedSensors<M> {
     /// The true state at the time of the last event, or at the start of the run before the first.
     /// Its biases are those of the IMU, as of its last sample.
     pub fn truth(&self) -> NavState15<f64> {
-        NavState {
-            accel_bias: self.imu.accel_bias,
-            gyro_bias: self.imu.gyro_bias,
-            ..self.motion.truth(self.time)
-        }
+        self.motion
+            .truth(self.time)
+            .with_biases(Vec3::from_si(self.imu.accel_bias), Vec3::from_si(self.imu.gyro_bias))
     }
 
     /// The end of the next IMU interval, or `None` if it would end after the run.
@@ -416,9 +452,11 @@ mod tests {
     use std::vec::Vec;
 
     use strapdown::nalgebra::{Matrix3, Vector3};
+    use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Time, Velocity};
+    use strapdown::uom::si::{acceleration, angle, angular_velocity, length, time, velocity};
     use strapdown::{
-        Body, FixVelocity, Geodetic, GnssFix, Micros, NavError, SensorEvent, SensorSample, SensorSource, Vec3,
-        earth_rate,
+        AccelBiasWalk, AccelNoise, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, LatitudeLongitude, Micros,
+        NavError, RollPitchHeading, SensorEvent, SensorSample, SensorSource, Vec3, earth_rate,
     };
 
     use super::{GnssErrors, ImuErrors, SimulatedSensors};
@@ -427,7 +465,14 @@ mod tests {
     const STEP: Micros = Micros(10_000);
 
     fn origin() -> Geodetic {
-        Geodetic::from_degrees(45.0, 10.0, 100.0)
+        Geodetic::new(
+            LatitudeLongitude {
+                latitude: Angle::new::<angle::degree>(45.0),
+                longitude: Angle::new::<angle::degree>(10.0),
+            },
+            Length::new::<length::meter>(100.0),
+        )
+        .unwrap()
     }
 
     fn weave() -> PrescribedMotion<Weave> {
@@ -438,7 +483,11 @@ mod tests {
         PrescribedMotion::new(
             origin(),
             Stationary {
-                euler: Vector3::new(0.1, -0.2, 1.0),
+                attitude: RollPitchHeading {
+                    roll: Angle::new::<angle::radian>(0.1),
+                    pitch: Angle::new::<angle::radian>(-0.2),
+                    heading: Angle::new::<angle::radian>(1.0),
+                },
             },
         )
     }
@@ -446,29 +495,29 @@ mod tests {
     /// Every error an IMU can have, all large enough to notice.
     fn imu_errors() -> ImuErrors {
         ImuErrors {
-            accel_bias_walk: 1e-3,
-            gyro_bias_walk: 1e-4,
-            accel_turn_on: 0.05,
-            gyro_turn_on: 2e-3,
-            ..ImuErrors::BMI088
+            accel_bias_walk: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(1e-3),
+            gyro_bias_walk: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-4),
+            accel_turn_on: Acceleration::new::<acceleration::meter_per_second_squared>(0.05),
+            gyro_turn_on: AngularVelocity::new::<angular_velocity::radian_per_second>(2e-3),
+            ..ImuErrors::bmi088()
         }
     }
 
     /// A fix every 100 ms, the first at 4 ms.
     fn gnss_errors() -> GnssErrors {
         GnssErrors {
-            position_ned: [1.5, 2.0, 3.0],
-            velocity_ned: [0.1, 0.15, 0.2],
+            position_ned: [1.5, 2.0, 3.0].map(Length::new::<length::meter>),
+            velocity_ned: [0.1, 0.15, 0.2].map(Velocity::new::<velocity::meter_per_second>),
             interval: Micros(100_000),
             first_at: Micros(4_000),
-            lever_arm: Vec3::new(0.3, 0.1, -0.2),
+            lever_arm: Vec3::forward_right_down::<length::meter>(0.3, 0.1, -0.2),
         }
     }
 
     fn exact_gnss() -> GnssErrors {
         GnssErrors {
-            position_ned: [0.0; 3],
-            velocity_ned: [0.0; 3],
+            position_ned: [Length::new::<length::meter>(0.0); 3],
+            velocity_ned: [Velocity::new::<velocity::meter_per_second>(0.0); 3],
             ..gnss_errors()
         }
     }
@@ -542,7 +591,7 @@ mod tests {
 
     #[test]
     fn an_exact_imu_reports_the_ideal_increments() {
-        let events = events(simulate(ImuErrors::PERFECT, None, Micros(25_000), 0));
+        let events = events(simulate(ImuErrors::perfect(), None, Micros(25_000), 0));
         assert_eq!(events.len(), 2);
         for (index, event) in (0_u32..).zip(&events) {
             let from = Micros(u64::from(index) * STEP.0);
@@ -570,29 +619,29 @@ mod tests {
 
     #[test]
     fn noise_has_the_stated_density() {
-        let errors = ImuErrors::BMI088;
+        let errors = ImuErrors::bmi088();
         let sensors = SimulatedSensors::new(still(), errors, STEP, None, Micros(1_000_000_000), 1).unwrap();
         let (angles, velocities): (Vec<_>, Vec<_>) = events(sensors)
             .iter()
             .map(|event| match event.sample {
-                SensorSample::Imu(sample) => (*sample.angle.raw(), *sample.velocity.raw()),
+                SensorSample::Imu(sample) => (*sample.angle.si(), *sample.velocity.si()),
                 _ => panic!("not an IMU sample"),
             })
             .unzip();
         assert_eq!(angles.len(), 100_000);
         let root = STEP.as_seconds().sqrt();
-        assert_near(deviations(&angles), errors.gyro_noise * root, 0.02);
-        assert_near(deviations(&velocities), errors.accel_noise * root, 0.02);
+        assert_near(deviations(&angles), errors.gyro_noise.si() * root, 0.02);
+        assert_near(deviations(&velocities), errors.accel_noise.si() * root, 0.02);
     }
 
-    /// The accelerometer and gyroscope biases after each IMU sample.
+    /// The accelerometer and gyroscope biases after each IMU sample, in SI units.
     fn biases(imu: ImuErrors, samples: u64, seed: u64) -> (Vec<Vector3<f64>>, Vec<Vector3<f64>>) {
         let duration = Micros(samples.saturating_mul(STEP.0));
         let mut sensors = SimulatedSensors::new(still(), imu, STEP, None, duration, seed).unwrap();
         let (mut accel, mut gyro) = (Vec::new(), Vec::new());
         while let Ok(Some(_)) = sensors.next() {
-            accel.push(sensors.truth().accel_bias);
-            gyro.push(sensors.truth().gyro_bias);
+            accel.push(*sensors.truth().accel_bias().si());
+            gyro.push(*sensors.truth().gyro_bias().si());
         }
         (accel, gyro)
     }
@@ -600,9 +649,9 @@ mod tests {
     #[test]
     fn a_bias_without_a_time_constant_is_a_random_walk() {
         let imu = ImuErrors {
-            accel_bias_walk: 1e-3,
-            gyro_bias_walk: 1e-4,
-            ..ImuErrors::PERFECT
+            accel_bias_walk: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(1e-3),
+            gyro_bias_walk: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-4),
+            ..ImuErrors::perfect()
         };
         let (accel, gyro) = biases(imu, 100_000, 2);
         let steps = |biases: &[Vector3<f64>]| biases.windows(2).map(|pair| pair[1] - pair[0]).collect::<Vec<_>>();
@@ -616,10 +665,10 @@ mod tests {
         // A time constant of one sample, where only the exact step is right.
         let time_constant = STEP.as_seconds();
         let imu = ImuErrors {
-            accel_bias_walk: 1e-3,
-            gyro_bias_walk: 1e-4,
-            bias_time_constant: Some(time_constant),
-            ..ImuErrors::PERFECT
+            accel_bias_walk: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(1e-3),
+            gyro_bias_walk: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-4),
+            bias_time_constant: Some(STEP.as_time()),
+            ..ImuErrors::perfect()
         };
         let (accel, gyro) = biases(imu, 100_000, 4);
         let settled = (time_constant / 2.0).sqrt();
@@ -630,14 +679,14 @@ mod tests {
     #[test]
     fn turn_on_biases_are_drawn_once_with_their_deviation() {
         let imu = ImuErrors {
-            accel_turn_on: 0.05,
-            gyro_turn_on: 2e-3,
-            ..ImuErrors::PERFECT
+            accel_turn_on: Acceleration::new::<acceleration::meter_per_second_squared>(0.05),
+            gyro_turn_on: AngularVelocity::new::<angular_velocity::radian_per_second>(2e-3),
+            ..ImuErrors::perfect()
         };
         let drawn: (Vec<_>, Vec<_>) = (0..10_000)
             .map(|seed| {
                 let truth = simulate(imu, None, STEP, seed).truth();
-                (truth.accel_bias, truth.gyro_bias)
+                (*truth.accel_bias().si(), *truth.gyro_bias().si())
             })
             .unzip();
         assert_near(deviations(&drawn.0), 0.05, 0.03);
@@ -651,11 +700,11 @@ mod tests {
     #[test]
     fn readings_hold_the_biases() {
         let imu = ImuErrors {
-            accel_turn_on: 0.05,
-            gyro_turn_on: 2e-3,
-            accel_bias_walk: 1e-2,
-            gyro_bias_walk: 1e-3,
-            ..ImuErrors::PERFECT
+            accel_turn_on: Acceleration::new::<acceleration::meter_per_second_squared>(0.05),
+            gyro_turn_on: AngularVelocity::new::<angular_velocity::radian_per_second>(2e-3),
+            accel_bias_walk: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(1e-2),
+            gyro_bias_walk: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-3),
+            ..ImuErrors::perfect()
         };
         let mut sensors = simulate(imu, None, STEP, 5);
         let Ok(Some(event)) = sensors.next() else {
@@ -667,21 +716,21 @@ mod tests {
         let ideal = weave().increment(Micros(0), STEP);
         let truth = sensors.truth();
         let seconds = STEP.as_seconds();
-        assert!((sample.velocity.raw() - ideal.velocity.raw() - truth.accel_bias * seconds).norm() < 1e-15);
-        assert!((sample.angle.raw() - ideal.angle.raw() - truth.gyro_bias * seconds).norm() < 1e-15);
+        assert!((sample.velocity.si() - ideal.velocity.si() - truth.accel_bias().si() * seconds).norm() < 1e-15);
+        assert!((sample.angle.si() - ideal.angle.si() - truth.gyro_bias().si() * seconds).norm() < 1e-15);
     }
 
     #[test]
     fn readings_saturate() {
         // Gravity, the roll of the weave, the biases and the noise all reach these limits.
         let imu = ImuErrors {
-            accel_noise: 0.1,
-            gyro_noise: 0.001,
-            accel_turn_on: 0.5,
-            gyro_turn_on: 0.005,
-            accel_limit: 1.0,
-            gyro_limit: 0.01,
-            ..ImuErrors::PERFECT
+            accel_noise: AccelNoise::per_root_hertz::<acceleration::meter_per_second_squared>(0.1),
+            gyro_noise: GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(0.001),
+            accel_turn_on: Acceleration::new::<acceleration::meter_per_second_squared>(0.5),
+            gyro_turn_on: AngularVelocity::new::<angular_velocity::radian_per_second>(0.005),
+            accel_limit: Acceleration::new::<acceleration::meter_per_second_squared>(1.0),
+            gyro_limit: AngularVelocity::new::<angular_velocity::radian_per_second>(0.01),
+            ..ImuErrors::perfect()
         };
         let seconds = STEP.as_seconds();
         let (mut velocities, mut angles) = (Vec::new(), Vec::new());
@@ -689,10 +738,10 @@ mod tests {
             let SensorSample::Imu(sample) = event.sample else {
                 panic!("not an IMU sample")
             };
-            velocities.extend(sample.velocity.raw().iter().copied());
-            angles.extend(sample.angle.raw().iter().copied());
+            velocities.extend(sample.velocity.si().iter().copied());
+            angles.extend(sample.angle.si().iter().copied());
         }
-        for (readings, limit) in [(velocities, imu.accel_limit), (angles, imu.gyro_limit)] {
+        for (readings, limit) in [(velocities, imu.accel_limit.value), (angles, imu.gyro_limit.value)] {
             let most = limit * seconds;
             assert!(readings.iter().all(|reading| reading.abs() <= most), "beyond {most}");
             // Both ends of the range are reached.
@@ -706,13 +755,13 @@ mod tests {
         // Unit deviations, so that the turn-on biases and the first fix's noise are the first six
         // draws of their streams.
         let imu = ImuErrors {
-            accel_turn_on: 1.0,
-            gyro_turn_on: 1.0,
-            ..ImuErrors::PERFECT
+            accel_turn_on: Acceleration::new::<acceleration::meter_per_second_squared>(1.0),
+            gyro_turn_on: AngularVelocity::new::<angular_velocity::radian_per_second>(1.0),
+            ..ImuErrors::perfect()
         };
         let gnss = GnssErrors {
-            position_ned: [1.0; 3],
-            velocity_ned: [1.0; 3],
+            position_ned: [Length::new::<length::meter>(1.0); 3],
+            velocity_ned: [Velocity::new::<velocity::meter_per_second>(1.0); 3],
             ..gnss_errors()
         };
         let mut sensors = simulate(imu, Some(gnss), STEP, 0);
@@ -724,42 +773,43 @@ mod tests {
             panic!("not a fix")
         };
         let true_position = antenna(event.measured_at);
-        let to_ned = Geodetic::from_ecef(&Vec3::from_raw(true_position))
+        let to_ned = Geodetic::from_ecef(&Vec3::from_si(true_position))
             .unwrap()
             .ned_to_ecef()
             .inverse();
-        let noise = to_ned * (fix.position - Vec3::from_raw(true_position));
-        assert!((noise.raw() - drawn.accel_bias).norm() > 1e-3, "{noise:?}");
+        let noise = to_ned * (fix.position - Vec3::from_si(true_position));
+        assert!((noise.si() - drawn.accel_bias().si()).norm() > 1e-3, "{noise:?}");
     }
 
     /// The true position of the antenna.
     fn antenna(time: Micros) -> Vector3<f64> {
         let truth = weave().truth(time);
-        *(truth.position + truth.attitude * exact_gnss().lever_arm).raw()
+        *(truth.position + truth.attitude * exact_gnss().lever_arm).si()
     }
 
     #[test]
     fn an_exact_fix_is_of_the_antenna() {
-        let events = events(simulate(ImuErrors::PERFECT, Some(exact_gnss()), Micros(1_000_000), 0));
+        let events = events(simulate(ImuErrors::perfect(), Some(exact_gnss()), Micros(1_000_000), 0));
         let fixes = fixes(&events);
         assert_eq!(fixes.len(), 10);
         let half = Micros(100);
         for (time, fix) in fixes {
-            assert!((fix.position.raw() - antenna(time)).norm() < 1e-8);
+            assert!((fix.position.si() - antenna(time)).norm() < 1e-8);
             let FixVelocity::Full { velocity, covariance } = fix.velocity else {
                 panic!("no velocity")
             };
             // The central difference takes in the lever arm and the Earth's rotation.
             let (before, after) = (Micros(time.0 - half.0), Micros(time.0 + half.0));
             let expected = (antenna(after) - antenna(before)) / (2.0 * half.as_seconds());
-            let error = (velocity.raw() - expected).norm();
+            let error = (velocity.si() - expected).norm();
             assert!(error < 1e-4, "{error} m/s at {time:?}");
-            assert_eq!(covariance, Matrix3::zeros());
-            assert_eq!(fix.position_covariance, Matrix3::zeros());
+            assert_eq!(covariance.si(), &Matrix3::zeros());
+            assert_eq!(fix.position_covariance.si(), &Matrix3::zeros());
         }
         // The lever arm's own motion is far larger than that limit.
         let rate = weave().angular_rate(Micros(4_000)) - weave().truth(Micros(4_000)).attitude.inverse() * earth_rate();
-        assert!(rate.cross(exact_gnss().lever_arm).norm() > 0.05);
+        let swing = rate.cross(exact_gnss().lever_arm);
+        assert!(swing.norm().get::<velocity::meter_per_second>() > 0.05);
     }
 
     #[test]
@@ -769,12 +819,12 @@ mod tests {
             ..gnss_errors()
         };
         let duration = Micros(200_000_000);
-        let noisy = fixes(&events(simulate(ImuErrors::PERFECT, Some(gnss), duration, 9)));
+        let noisy = fixes(&events(simulate(ImuErrors::perfect(), Some(gnss), duration, 9)));
         let exact = GnssErrors {
             interval: STEP,
             ..exact_gnss()
         };
-        let exact = fixes(&events(simulate(ImuErrors::PERFECT, Some(exact), duration, 9)));
+        let exact = fixes(&events(simulate(ImuErrors::perfect(), Some(exact), duration, 9)));
         let (positions, velocities): (Vec<_>, Vec<_>) = noisy
             .iter()
             .zip(&exact)
@@ -791,20 +841,24 @@ mod tests {
                     panic!("no velocity")
                 };
                 assert_eq!(
-                    covariance,
-                    Matrix3::from_diagonal(&Vector3::new(0.1 * 0.1, 0.15 * 0.15, 0.2 * 0.2))
+                    covariance.si(),
+                    &Matrix3::from_diagonal(&Vector3::new(0.1 * 0.1, 0.15 * 0.15, 0.2 * 0.2))
                 );
                 assert_eq!(
-                    noisy.position_covariance,
-                    Matrix3::from_diagonal(&Vector3::new(2.25, 4.0, 9.0))
+                    noisy.position_covariance.si(),
+                    &Matrix3::from_diagonal(&Vector3::new(2.25, 4.0, 9.0))
                 );
                 (
-                    *(to_ned * (noisy.position - exact.position)).raw(),
-                    *(to_ned * (velocity - true_velocity)).raw(),
+                    *(to_ned * (noisy.position - exact.position)).si(),
+                    *(to_ned * (velocity - true_velocity)).si(),
                 )
             })
             .unzip();
-        for (samples, expected) in [(positions, gnss.position_ned), (velocities, gnss.velocity_ned)] {
+        let position_deviations = gnss.position_ned.map(|deviation| deviation.get::<length::meter>());
+        let velocity_deviations = gnss
+            .velocity_ned
+            .map(|deviation| deviation.get::<velocity::meter_per_second>());
+        for (samples, expected) in [(positions, position_deviations), (velocities, velocity_deviations)] {
             let found = deviations(&samples);
             for (found, expected) in found.iter().zip(expected) {
                 assert!((found / expected - 1.0).abs() < 0.03, "{found} against {expected}");
@@ -814,7 +868,7 @@ mod tests {
 
     #[test]
     fn truth_is_that_of_the_last_event() {
-        let mut sensors = simulate(ImuErrors::PERFECT, Some(exact_gnss()), Micros(20_000), 0);
+        let mut sensors = simulate(ImuErrors::perfect(), Some(exact_gnss()), Micros(20_000), 0);
         assert_eq!(sensors.truth(), weave().truth(Micros(0)));
         for time in [4_000, 10_000, 20_000] {
             let Ok(Some(event)) = sensors.next() else {
@@ -834,7 +888,14 @@ mod tests {
             first_at: Micros(u64::MAX - 1),
             ..gnss_errors()
         };
-        let sensors = SimulatedSensors::new(still(), ImuErrors::PERFECT, Micros(u64::MAX), Some(gnss), Micros(0), 0);
+        let sensors = SimulatedSensors::new(
+            still(),
+            ImuErrors::perfect(),
+            Micros(u64::MAX),
+            Some(gnss),
+            Micros(0),
+            0,
+        );
         assert_eq!(events(sensors.unwrap()), []);
     }
 
@@ -845,7 +906,7 @@ mod tests {
 
     #[test]
     fn unusable_settings_are_refused() {
-        let good = ImuErrors::BMI088;
+        let good = ImuErrors::bmi088();
         assert!(matches!(refusal(good, Micros(0), None), NavError::Invalid { .. }));
         let gnss = GnssErrors {
             interval: Micros(0),
@@ -853,55 +914,102 @@ mod tests {
         };
         assert!(matches!(refusal(good, STEP, Some(gnss)), NavError::Invalid { .. }));
         let imu_fields: [fn(&mut ImuErrors, f64); 9] = [
-            |imu, x| imu.accel_noise = x,
-            |imu, x| imu.gyro_noise = x,
-            |imu, x| imu.accel_bias_walk = x,
-            |imu, x| imu.gyro_bias_walk = x,
-            |imu, x| imu.accel_turn_on = x,
-            |imu, x| imu.gyro_turn_on = x,
-            |imu, x| imu.bias_time_constant = Some(x),
-            |imu, x| imu.accel_limit = x,
-            |imu, x| imu.gyro_limit = x,
+            |imu, x| imu.accel_noise = AccelNoise::from_si(x),
+            |imu, x| imu.gyro_noise = GyroNoise::from_si(x),
+            |imu, x| imu.accel_bias_walk = AccelBiasWalk::from_si(x),
+            |imu, x| imu.gyro_bias_walk = GyroBiasWalk::from_si(x),
+            |imu, x| imu.accel_turn_on = Acceleration::new::<acceleration::meter_per_second_squared>(x),
+            |imu, x| imu.gyro_turn_on = AngularVelocity::new::<angular_velocity::radian_per_second>(x),
+            |imu, x| imu.bias_time_constant = Some(Time::new::<time::second>(x)),
+            |imu, x| imu.accel_limit = Acceleration::new::<acceleration::meter_per_second_squared>(x),
+            |imu, x| imu.gyro_limit = AngularVelocity::new::<angular_velocity::radian_per_second>(x),
+        ];
+        let names = [
+            "imu accelerometer noise",
+            "imu gyroscope noise",
+            "imu accelerometer bias walk",
+            "imu gyroscope bias walk",
+            "imu accelerometer turn-on bias",
+            "imu gyroscope turn-on bias",
+            "imu bias time constant",
+            "imu accelerometer limit",
+            "imu gyroscope limit",
         ];
         for (value, finite) in [(-1.0, true), (f64::NAN, false), (f64::INFINITY, false)] {
-            let check = |error| match error {
-                NavError::Invalid { .. } => assert!(finite, "{value}: {error}"),
-                NavError::NonFinite { .. } => assert!(!finite, "{value}: {error}"),
-                _ => panic!("{value}: {error}"),
+            let error = |what| {
+                if finite {
+                    NavError::Invalid { what }
+                } else {
+                    NavError::NonFinite { what }
+                }
             };
-            for set in imu_fields {
+            for (set, what) in imu_fields.into_iter().zip(names) {
                 let mut imu = good;
                 set(&mut imu, value);
-                check(refusal(imu, STEP, None));
+                assert_eq!(refusal(imu, STEP, None), error(what));
             }
             let mut gnss = gnss_errors();
-            gnss.position_ned[2] = value;
-            check(refusal(good, STEP, Some(gnss)));
+            gnss.position_ned[2] = Length::new::<length::meter>(value);
+            assert_eq!(refusal(good, STEP, Some(gnss)), error("gnss position noise"));
             let mut gnss = gnss_errors();
-            gnss.velocity_ned[1] = value;
-            check(refusal(good, STEP, Some(gnss)));
+            gnss.velocity_ned[1] = Velocity::new::<velocity::meter_per_second>(value);
+            assert_eq!(refusal(good, STEP, Some(gnss)), error("gnss velocity noise"));
         }
         let gnss = GnssErrors {
-            lever_arm: Vec3::<Body>::new(0.0, f64::NAN, 0.0),
+            lever_arm: Vec3::forward_right_down::<length::meter>(0.0, f64::NAN, 0.0),
             ..gnss_errors()
         };
         assert!(matches!(refusal(good, STEP, Some(gnss)), NavError::NonFinite { .. }));
     }
 
+    /// The numbers of `imu` in SI units, without a time constant as 0.
+    fn numbers(imu: &ImuErrors) -> [f64; 9] {
+        [
+            imu.accel_noise.si(),
+            imu.gyro_noise.si(),
+            imu.accel_bias_walk.si(),
+            imu.gyro_bias_walk.si(),
+            imu.accel_turn_on.value,
+            imu.gyro_turn_on.value,
+            imu.bias_time_constant.map_or(0.0, |time_constant| time_constant.value),
+            imu.accel_limit.value,
+            imu.gyro_limit.value,
+        ]
+    }
+
     #[test]
     fn the_bmi088_is_its_datasheet() {
-        let imu = ImuErrors::BMI088;
-        // 175 ug and 14 mdps per root hertz, 24 g and 2000 deg/s.
-        assert!((imu.accel_noise - 1.716e-3).abs() < 1e-6);
-        assert!((imu.gyro_noise - 2.443e-4).abs() < 1e-7);
-        assert!((imu.accel_limit - 24.0 * 9.806_65).abs() < 1e-12);
-        assert!((imu.gyro_limit - 2000_f64.to_radians()).abs() < 1e-12);
-        let shaken = imu.with_vibration(5.0);
-        let expected = ImuErrors {
-            accel_noise: imu.accel_noise * 5.0,
-            gyro_noise: imu.gyro_noise * 5.0,
-            ..imu
-        };
-        assert_eq!(shaken, expected);
+        let imu = ImuErrors::bmi088();
+        // 175 ug and 14 mdps per root hertz, 24 g and 2000 deg/s, and nothing else.
+        let mut expected = [
+            175e-6 * 9.806_65,
+            14e-3_f64.to_radians(),
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            24.0 * 9.806_65,
+            2000.0_f64.to_radians(),
+        ];
+        assert_eq!(numbers(&imu).map(f64::to_bits), expected.map(f64::to_bits));
+        assert_eq!(imu.bias_time_constant, None);
+        // A vibration multiplies the noise and leaves the rest.
+        expected[0] *= 5.0;
+        expected[1] *= 5.0;
+        assert_eq!(
+            numbers(&imu.with_vibration(5.0)).map(f64::to_bits),
+            expected.map(f64::to_bits)
+        );
+    }
+
+    #[test]
+    fn a_perfect_imu_has_no_errors_and_no_limits() {
+        let expected = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, f64::MAX, f64::MAX];
+        assert_eq!(
+            numbers(&ImuErrors::perfect()).map(f64::to_bits),
+            expected.map(f64::to_bits)
+        );
+        assert_eq!(ImuErrors::perfect().bias_time_constant, None);
     }
 }

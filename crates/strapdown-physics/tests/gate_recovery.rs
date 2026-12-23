@@ -19,10 +19,13 @@
 
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::Ekf;
-use strapdown::nalgebra::{UnitQuaternion, Vector2, Vector3};
+use strapdown::nalgebra::{UnitQuaternion, Vector3};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Frequency, Length, Time, Velocity};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, frequency, length, time, velocity};
 use strapdown::{
-    Estimator, FixVelocity, GateConfig, Geodetic, GnssFix, Ins, InsConfig, InsNoise, Micros, NavState15, Outcome, Rot,
-    SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+    AccelBiasWalk, AccelNoise, Covariance, Estimator, FixVelocity, GateConfig, Geodetic, GnssFix, GyroBiasWalk, Ins,
+    InsConfig, InsNoise, LatitudeLongitude, Micros, NavState15, Outcome, Rot, SensorEvent, SensorSample, SensorSource,
+    StartSigmas, StartState, Vec3,
 };
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
 
@@ -33,10 +36,10 @@ const IMU_INTERVAL: Micros = Micros(10_000);
 const UNDERSTATED: f64 = 8.0;
 /// How far the heading at the start is from the true one, in radians.
 const HEADING_ERROR: f64 = 2.5;
-/// The accelerometer noise that the filter is told, in m/s^2 per square root of a hertz.
-const TOLD_ACCEL_NOISE: f64 = 0.01;
+/// The accelerometer noise that the filter is told, in m/s^2 per root hertz.
+const TOLD_ACCEL_NOISE: AccelNoise = AccelNoise::from_si(0.01);
 /// The accelerometer noise of the simulated vehicle, in the same units.
-const TRUE_ACCEL_NOISE: f64 = 0.3;
+const TRUE_ACCEL_NOISE: AccelNoise = AccelNoise::from_si(0.3);
 /// An error of the position, in metres, beyond which the filter is lost.
 const LOST: f64 = 10_000.0;
 /// The largest error allowed at any fix with the default gate, in metres. It is 50 times the
@@ -52,36 +55,46 @@ const WORST_WITHOUT_A_GATE: f64 = 40.0;
 const MEDIAN_WITHOUT_A_GATE: f64 = 8.0;
 
 /// A calm drive: north at 15 m/s, weaving gently.
-const DRIVE: Weave = Weave {
-    speed: 15.0,
-    acceleration: 2.0,
-    period: 30.0,
-    roll_rate: 0.05,
-    roll_frequency: 0.2,
-};
+fn drive_weave() -> Weave {
+    Weave::new(
+        Velocity::new::<velocity::meter_per_second>(15.0),
+        Acceleration::new::<acceleration::meter_per_second_squared>(2.0),
+        Time::new::<time::second>(30.0),
+        AngularVelocity::new::<angular_velocity::radian_per_second>(0.05),
+        Frequency::new::<frequency::hertz>(0.2),
+    )
+    .unwrap()
+}
 
-const fn origin() -> Geodetic {
-    Geodetic::from_degrees(45.0, 10.0, 100.0)
+fn origin() -> Geodetic {
+    Geodetic::new(
+        LatitudeLongitude {
+            latitude: Angle::new::<angle::degree>(45.0),
+            longitude: Angle::new::<angle::degree>(10.0),
+        },
+        Length::new::<length::meter>(100.0),
+    )
+    .unwrap()
 }
 
 fn imu_errors() -> ImuErrors {
     ImuErrors {
         accel_noise: TRUE_ACCEL_NOISE,
-        accel_bias_walk: 1e-4,
-        gyro_bias_walk: 1e-6,
-        accel_turn_on: 0.03,
-        gyro_turn_on: 1e-3,
-        ..ImuErrors::BMI088.with_vibration(5.0)
+        accel_bias_walk: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(1e-4),
+        gyro_bias_walk: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-6),
+        accel_turn_on: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
+        gyro_turn_on: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
+        ..ImuErrors::bmi088().with_vibration(5.0)
     }
 }
 
-const fn gnss_errors() -> GnssErrors {
+fn gnss_errors() -> GnssErrors {
     GnssErrors {
-        position_ned: [4.0, 4.0, 8.0],
-        velocity_ned: [0.1, 0.1, 0.2],
+        position_ned: [4.0, 4.0, 8.0].map(Length::new::<length::meter>),
+        velocity_ned: [0.1, 0.1, 0.2].map(Velocity::new::<velocity::meter_per_second>),
         interval: Micros(1_000_000),
         first_at: Micros(1_004_000),
-        lever_arm: Vec3::new(0.0, 0.0, 0.0),
+        lever_arm: Vec3::zeros(),
     }
 }
 
@@ -94,12 +107,12 @@ fn start(truth: &NavState15<f64>) -> StartState {
         velocity: truth.velocity,
         attitude: Rot::from_raw(UnitQuaternion::from_scaled_axis(about_down) * truth.attitude.raw()),
         sigmas: StartSigmas {
-            position: 2.0,
-            velocity: 0.2,
-            tilt: 0.02,
-            heading: 0.05,
-            accel_bias: 0.03,
-            gyro_bias: 1e-3,
+            position: Length::new::<length::meter>(2.0),
+            velocity: Velocity::new::<velocity::meter_per_second>(0.2),
+            tilt: Angle::new::<angle::radian>(0.02),
+            heading: Angle::new::<angle::radian>(0.05),
+            accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
+            gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
         },
     }
 }
@@ -112,13 +125,14 @@ fn as_reported(fix: GnssFix) -> GnssFix {
         panic!("the simulated receiver gives a full velocity");
     };
     let to_ned = Geodetic::from_ecef(&fix.position).unwrap().ned_to_ecef().inverse();
-    let velocity = to_ned * velocity;
+    let velocity = (to_ned * velocity).get::<velocity::meter_per_second>();
     GnssFix {
-        position_covariance: fix.position_covariance * variance_share,
+        position_covariance: Covariance::from_si(fix.position_covariance.si() * variance_share),
         velocity: FixVelocity::Ground {
-            north_east: Vector2::new(velocity.raw().x, velocity.raw().y),
-            // The deviations along north and east are equal, so this needs no turning.
-            covariance: covariance.fixed_view::<2, 2>(0, 0).into_owned() * variance_share,
+            north: Velocity::new::<velocity::meter_per_second>(velocity.x),
+            east: Velocity::new::<velocity::meter_per_second>(velocity.y),
+            // It is along north and east already, so this needs no turning.
+            covariance: Covariance::from_si(covariance.si().fixed_view::<2, 2>(0, 0).into_owned() * variance_share),
         },
         ..fix
     }
@@ -127,7 +141,7 @@ fn as_reported(fix: GnssFix) -> GnssFix {
 /// The errors of the position after each fix of the drive with `gate`, in metres, and how many
 /// measurements were forced. It stops if the filter fails, as a replay would.
 fn drive(gate: Option<GateConfig>) -> (Vec<f64>, usize) {
-    let motion = PrescribedMotion::new(origin(), DRIVE);
+    let motion = PrescribedMotion::new(origin(), drive_weave());
     let gnss = Some(gnss_errors());
     let mut sensors = SimulatedSensors::new(motion, imu_errors(), IMU_INTERVAL, gnss, DURATION, SEED).unwrap();
     let start = start(&sensors.truth());
@@ -142,7 +156,7 @@ fn drive(gate: Option<GateConfig>) -> (Vec<f64>, usize) {
             extra: [],
         })
     };
-    let covariance = Dense::new(start.covariance([])).unwrap();
+    let covariance = Dense::new(start.covariance([]).unwrap()).unwrap();
     let filter: Ekf<NavState15<f64>> = Ekf::new(start.mean(), covariance).unwrap().with_covariance_reset(true);
     let mut ins = Ins::new(filter, start.time, config).unwrap();
 
@@ -160,7 +174,8 @@ fn drive(gate: Option<GateConfig>) -> (Vec<f64>, usize) {
             forced = forced.saturating_add(usize::from(report.outcome == Outcome::Forced));
         });
         if matches!(event.sample, SensorSample::Gnss(_)) {
-            errors.push((ins.solution().position - sensors.truth().position).norm());
+            let error = ins.solution().position - sensors.truth().position;
+            errors.push(error.norm().get::<length::meter>());
         }
         if handled.is_err() {
             break;

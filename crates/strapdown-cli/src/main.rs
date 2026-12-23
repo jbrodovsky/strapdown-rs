@@ -7,6 +7,8 @@ use std::process::ExitCode;
 
 use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
+use strapdown::uom::si::f64::Time;
+use strapdown::uom::si::time;
 use strapdown_cli::config::ReplayConfig;
 use strapdown_cli::import::{self, ImportError, ImportSummary, SensorLoggerOptions, Stamps, TableOptions};
 use strapdown_cli::replay::{Summary, run, summary_table};
@@ -57,7 +59,7 @@ struct ImportArguments {
     /// How long after its stamp each fix was measured (in a table, its row's stamp), at most 10
     /// either way. Negative if it was measured before its stamp [default: 0].
     #[arg(long, value_name = "SECONDS", allow_negative_numbers = true)]
-    fix_offset: Option<f64>,
+    fix_offset_s: Option<f64>,
 }
 
 /// Where a recording is from.
@@ -96,7 +98,7 @@ fn refuse(kind: ErrorKind, message: &str) -> ! {
 fn import_recording(arguments: &ImportArguments) -> Result<ImportSummary, ImportError> {
     let recording = &arguments.recording;
     let output = &arguments.output;
-    let fix_offset = arguments.fix_offset.unwrap_or(0.0);
+    let fix_offset = Time::new::<time::second>(arguments.fix_offset_s.unwrap_or(0.0));
     match arguments.from {
         Origin::SensorLogger => {
             if arguments.stamps.is_some() {

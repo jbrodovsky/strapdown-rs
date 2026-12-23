@@ -10,6 +10,7 @@ use crate::{GnssFix, ImuIncrement, Micros};
 /// # Examples
 ///
 /// ```
+/// use strapdown::uom::si::velocity;
 /// use strapdown::{ImuIncrement, Micros, SensorEvent, SensorSample, Vec3};
 ///
 /// // The first 10 ms of data from an IMU at rest, stamped at the end of the interval.
@@ -18,7 +19,7 @@ use crate::{GnssFix, ImuIncrement, Micros};
 ///     available_at: Micros(10_000),
 ///     sample: SensorSample::Imu(ImuIncrement {
 ///         angle: Vec3::zeros(),
-///         velocity: Vec3::new(0.0, 0.0, -0.0981),
+///         velocity: Vec3::forward_right_down::<velocity::meter_per_second>(0.0, 0.0, -0.0981),
 ///         interval: Micros(10_000),
 ///     }),
 /// };

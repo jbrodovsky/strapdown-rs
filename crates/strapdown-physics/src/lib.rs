@@ -9,14 +9,25 @@
 //! # Examples
 //!
 //! ```
-//! use strapdown::{Geodetic, Micros, Motion, mechanize};
+//! use strapdown::uom::si::f64::{Angle, Length};
+//! use strapdown::uom::si::{angle, length};
+//! use strapdown::{Geodetic, LatitudeLongitude, Micros, Motion, mechanize};
 //! use strapdown_physics::{PrescribedMotion, Weave};
 //!
-//! let flight = PrescribedMotion::new(Geodetic::from_degrees(45.0, 10.0, 100.0), Weave::default());
+//! let start = Geodetic::new(
+//!     LatitudeLongitude {
+//!         latitude: Angle::new::<angle::degree>(45.0),
+//!         longitude: Angle::new::<angle::degree>(10.0),
+//!     },
+//!     Length::new::<length::meter>(100.0),
+//! )?;
+//! let flight = PrescribedMotion::new(start, Weave::default());
 //! let step = Micros(10_000);
 //! let sample = flight.increment(Micros(0), step);
 //! let state = mechanize(&flight.truth(Micros(0)), &Motion::corrected(None, &sample));
-//! assert!((state.position - flight.truth(step).position).norm() < 1e-3);
+//! let error = state.position - flight.truth(step).position;
+//! assert!(error.norm().get::<length::meter>() < 1e-3);
+//! # Ok::<(), strapdown::NavError>(())
 //! ```
 
 #![no_std]
@@ -28,7 +39,7 @@ pub mod sensors;
 pub mod trajectory;
 
 pub use sensors::{GnssErrors, ImuErrors, SimulatedSensors};
-pub use trajectory::{LocalMotion, PrescribedMotion, Stationary, Trajectory, Weave};
+pub use trajectory::{LocalMotion, PrescribedMotion, RollPitchHeadingRate, Stationary, Trajectory, Weave};
 
 /// The README, so that its examples are compiled with the documentation tests.
 #[cfg(doctest)]

@@ -6,7 +6,9 @@ use std::path::Path;
 
 use jiff::Timestamp;
 use strapdown::nalgebra::{Quaternion, UnitQuaternion};
-use strapdown::{Body, ImuIncrement, Ned, Rot, Vec3};
+use strapdown::uom::si::f64::Time;
+use strapdown::uom::si::{acceleration, angular_velocity};
+use strapdown::{AngularRate, Body, ImuIncrement, LinearAcceleration, Ned, Rot, Vec3};
 
 use super::csv_file::{EastNorthUp, FIX_COLUMNS, Row, east_north_up_to_ned, in_order, rows};
 use super::order::TimeOrder;
@@ -48,19 +50,19 @@ pub enum Stamps {
 pub struct TableOptions {
     /// Which end of its interval each row's stamp is at.
     pub stamps: Stamps,
-    /// How long after its row's stamp each fix was measured, in seconds. It may be negative, and at
-    /// most 10 either way.
-    pub fix_offset: f64,
+    /// How long after its row's stamp each fix was measured. It may be negative, and at most 10 s
+    /// either way.
+    pub fix_offset: Time,
 }
 
 /// What one row says.
 struct TableRow {
     /// In microseconds since 1970.
     stamp: i64,
-    /// The mean rate over the row's interval, in rad/s.
-    rate: Vec3<Body>,
-    /// The mean specific force over the row's interval, in m/s^2.
-    force: Vec3<Body>,
+    /// The mean rate over the row's interval.
+    rate: Vec3<Body, AngularRate>,
+    /// The mean specific force over the row's interval.
+    force: Vec3<Body, LinearAcceleration>,
     /// The orientation, if the row has one.
     attitude: Option<Rot<Body, Ned>>,
     /// The fix, if the row has one. It need not be usable.
@@ -109,8 +111,10 @@ struct Interval {
 /// [`fix_offset`](TableOptions::fix_offset). Times are whole microseconds.
 ///
 /// A row that is not later than the row before it is skipped and counted, and a table that would lose
-/// more than 1 % of its rows in this way is refused. A row has no fix if its latitude, longitude or altitude is blank or not finite, and no dropped fix is counted for it. See
-/// the [module](super) for the rules on fixes, runs and gaps.
+/// more than 1 % of its rows in this way is refused. A row has no fix if its latitude, longitude or
+/// altitude is blank or not finite, and no dropped fix is counted for it. A latitude beyond 90 degrees
+/// or a longitude beyond 180, either way, makes a fix without a position, which is counted as dropped.
+/// See the [module](super) for the rules on fixes, runs and gaps.
 ///
 /// A table that was made by averaging the quaternions of the samples in each row, as v1's were, has a
 /// poor orientation in a row where their sign changes. One that comes out shorter than 0.5 is left
@@ -138,10 +142,15 @@ struct Interval {
 /// ```no_run
 /// use std::path::Path;
 ///
+/// use strapdown::uom::si::f64::Time;
+/// use strapdown::uom::si::time;
 /// use strapdown_cli::import::{self, Stamps, TableOptions};
 ///
 /// let csv = Path::new("2025-03-01_16-46-39.csv");
-/// let options = TableOptions { stamps: Stamps::Start, fix_offset: 0.0 };
+/// let options = TableOptions {
+///     stamps: Stamps::Start,
+///     fix_offset: Time::new::<time::second>(0.0),
+/// };
 /// let summary = import::to_file(csv, Path::new("drive.mcap"), |out| import::table(csv, options, out))?;
 /// println!("{summary}");
 /// # Ok::<(), import::ImportError>(())
@@ -256,8 +265,8 @@ fn table_row(path: &Path, row: &Row<Timestamp, COLUMNS>) -> Result<TableRow, Imp
         .all(|number| !number.is_nan());
     Ok(TableRow {
         stamp: stamp.as_microsecond(),
-        rate: Vec3::new(gyro_x, gyro_y, gyro_z),
-        force: Vec3::new(acc_x, acc_y, acc_z),
+        rate: Vec3::imu_axes::<angular_velocity::radian_per_second>(gyro_x, gyro_y, gyro_z),
+        force: Vec3::imu_axes::<acceleration::meter_per_second_squared>(acc_x, acc_y, acc_z),
         attitude: orientation([qw, qx, qy, qz]),
         fix: measured.then_some(report),
     })
@@ -334,13 +343,13 @@ fn pieces(table: &[TableRow], intervals: &[Interval]) -> Vec<ImuPiece> {
             });
         }
         let interval = micros(end.saturating_sub(start));
-        let seconds = interval.as_seconds();
+        let duration = interval.as_time();
         pieces.push(ImuPiece {
             start,
             end,
             increment: Some(ImuIncrement {
-                angle: row.rate * seconds,
-                velocity: row.force * seconds,
+                angle: row.rate * duration,
+                velocity: row.force * duration,
                 interval,
             }),
         });

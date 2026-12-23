@@ -6,9 +6,11 @@
 use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::Arc;
 
-use strapdown::Vec3;
-use strapdown::nalgebra::{Vector2, Vector3};
-use strapdown_physics::{LocalMotion, Trajectory};
+use strapdown::nalgebra::Vector2;
+use strapdown::uom::si::f64::{Angle, AngularVelocity, Time};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, time, velocity};
+use strapdown::{RollPitchHeading, Vec3};
+use strapdown_physics::{LocalMotion, RollPitchHeadingRate, Trajectory};
 
 /// A smooth change of a number, by half a wave of a cosine.
 struct Ramp {
@@ -138,7 +140,8 @@ impl City {
 }
 
 impl Trajectory for City {
-    fn at(&self, seconds: f64) -> LocalMotion {
+    fn at(&self, time: Time) -> LocalMotion {
+        let seconds = time.get::<time::second>();
         let step = ((seconds / Self::STEP) as usize).min(self.places.len() - 1);
         let place = self.places[step] + travelled(step as f64 * Self::STEP, seconds);
         let going = Going::at(seconds);
@@ -146,13 +149,22 @@ impl Trajectory for City {
         let (sin, cos) = going.course.sin_cos();
         let acceleration =
             Vector2::new(cos, sin) * going.acceleration + Vector2::new(-velocity.y, velocity.x) * going.turning;
-        let level = |vector: Vector2<f64>| Vec3::new(vector.x, vector.y, 0.0);
         LocalMotion {
-            position: level(place),
-            velocity: level(velocity),
-            acceleration: level(acceleration),
-            euler: Vector3::new(0.0, 0.0, going.course),
-            euler_rate: Vector3::new(0.0, 0.0, going.turning),
+            position: Vec3::north_east_down::<length::meter>(place.x, place.y, 0.0),
+            velocity: Vec3::north_east_down::<velocity::meter_per_second>(velocity.x, velocity.y, 0.0),
+            acceleration: Vec3::north_east_down::<acceleration::meter_per_second_squared>(
+                acceleration.x,
+                acceleration.y,
+                0.0,
+            ),
+            attitude: RollPitchHeading {
+                heading: Angle::new::<angle::radian>(going.course),
+                ..RollPitchHeading::default()
+            },
+            attitude_rate: RollPitchHeadingRate {
+                heading: AngularVelocity::new::<angular_velocity::radian_per_second>(going.turning),
+                ..RollPitchHeadingRate::default()
+            },
         }
     }
 }
@@ -161,30 +173,42 @@ impl Trajectory for City {
 mod tests {
     use super::*;
 
+    /// Where `city` is `seconds` after the start.
+    fn at(city: &City, seconds: f64) -> LocalMotion {
+        city.at(Time::new::<time::second>(seconds))
+    }
+
     #[test]
     fn the_drive_is_what_its_derivatives_say() {
         const H: f64 = 1e-4;
         let city = City::new(300);
+        let step = Time::new::<time::second>(2.0 * H);
         // In a stop, in each change of speed, in a turn each way, at a change of the table, and far on.
         for time in [5.0, 15.3, 31.2, 38.1, 43.7, 52.6, 60.0, 172.57, 239.123, 290.0] {
-            let (before, now, after) = (city.at(time - H), city.at(time), city.at(time + H));
-            let velocity = (after.position - before.position) / (2.0 * H);
-            assert!((velocity - now.velocity).norm() < 1e-6, "velocity at {time} s");
-            let acceleration = (after.velocity - before.velocity) / (2.0 * H);
+            let (before, now, after) = (at(&city, time - H), at(&city, time), at(&city, time + H));
+            let error = (after.position - before.position) / step - now.velocity;
             assert!(
-                (acceleration - now.acceleration).norm() < 1e-6,
+                error.norm().get::<velocity::meter_per_second>() < 1e-6,
+                "velocity at {time} s"
+            );
+            let error = (after.velocity - before.velocity) / step - now.acceleration;
+            assert!(
+                error.norm().get::<acceleration::meter_per_second_squared>() < 1e-6,
                 "acceleration at {time} s"
             );
-            let turning = (after.euler - before.euler) / (2.0 * H);
-            assert!((turning - now.euler_rate).norm() < 1e-6, "yaw rate at {time} s");
+            // The car stays level: only its heading turns.
+            let turning = (after.attitude.heading - before.attitude.heading).get::<angle::radian>() / (2.0 * H);
+            let rate = now.attitude_rate.heading.get::<angular_velocity::radian_per_second>();
+            assert!((turning - rate).abs() < 1e-6, "heading rate at {time} s");
         }
     }
 
     #[test]
     fn the_drive_stops_goes_straight_and_turns_right_twice_then_left_twice() {
         let city = City::new(400);
-        let speed = |time| city.at(time).velocity.norm();
-        let course = |time: f64| (city.at(time).euler.z - FIRST_COURSE) / FRAC_PI_2;
+        let speed = |time| at(&city, time).velocity.norm().get::<velocity::meter_per_second>();
+        let heading = |time: f64| at(&city, time).attitude.heading.get::<angle::radian>();
+        let course = |time: f64| (heading(time) - FIRST_COURSE) / FRAC_PI_2;
         for block in 0..5 {
             let begins = FIRST_STOP + BLOCK * f64::from(block);
             assert!(
@@ -194,9 +218,10 @@ mod tests {
             assert!((speed(begins + 12.0) - 13.0).abs() < 1e-12, "block {block}");
             assert!((speed(begins + 26.0) - 6.0).abs() < 1e-12, "block {block}");
             // It goes where it looks.
-            let motion = city.at(begins + 25.0);
-            let across =
-                motion.velocity.raw().y * motion.euler.z.cos() - motion.velocity.raw().x * motion.euler.z.sin();
+            let motion = at(&city, begins + 25.0);
+            let velocity = motion.velocity.get::<velocity::meter_per_second>();
+            let looks = motion.attitude.heading.get::<angle::radian>();
+            let across = velocity.y * looks.cos() - velocity.x * looks.sin();
             assert!(across.abs() < 1e-12, "block {block}");
         }
         let courses = [0.0, 1.0, 2.0, 1.0, 0.0, 1.0];

@@ -4,10 +4,12 @@
 //! do.
 
 use serde::{Deserialize, Serialize, Serializer, ser};
-use strapdown::nalgebra::{Quaternion, SMatrix, UnitQuaternion};
+use strapdown::nalgebra::{Quaternion, SMatrix, UnitQuaternion, Vector3};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
-    Body, Ecef, FixVelocity, Frame, GnssFix, ImuIncrement, MeasurementKind, MeasurementReport, Micros, NavSolution,
-    Outcome, Rot, SensorEvent, SensorSample, StartSigmas, StartState, Vec3,
+    Body, Covariance, Ecef, FixVelocity, Frame, GnssFix, ImuIncrement, MeasurementKind, MeasurementReport, Micros,
+    NavSolution, Outcome, Quantity, Rot, SensorEvent, SensorSample, StartSigmas, StartState, UnitOf, Vec3,
 };
 
 /// How far the length of a quaternion may be from one.
@@ -29,28 +31,33 @@ impl Serialize for Number {
     }
 }
 
-/// The rows of a matrix. A vector is written as its components instead.
-type Rows<const R: usize, const C: usize> = [[Number; C]; R];
+/// The rows of a covariance, in the square of the SI unit, which is the one in the field's name.
+type Rows<const D: usize> = [[Number; D]; D];
+/// The components of a vector.
 type Triple = [Number; 3];
 
-fn rows<const R: usize, const C: usize>(matrix: &SMatrix<f64, R, C>) -> Rows<R, C> {
+fn rows<F: Frame, Q: Quantity, const D: usize>(covariance: &Covariance<F, Q, D>) -> Rows<D> {
     // nalgebra turns a matrix into its columns, and the columns of the transpose are the rows.
-    let rows: [[f64; C]; R] = matrix.transpose().into();
+    let rows: [[f64; D]; D] = covariance.si().transpose().into();
     rows.map(|row| row.map(Number))
 }
 
-fn matrix<const R: usize, const C: usize>(rows: Rows<R, C>) -> SMatrix<f64, R, C> {
-    SMatrix::<f64, C, R>::from(rows.map(|row| row.map(|number| number.0))).transpose()
+fn covariance<F: Frame, Q: Quantity, const D: usize>(rows: Rows<D>) -> Covariance<F, Q, D> {
+    let columns_are_rows = SMatrix::<f64, D, D>::from(rows.map(|row| row.map(|number| number.0)));
+    Covariance::from_si(columns_are_rows.transpose())
 }
 
-fn components<F: Frame>(vector: Vec3<F>) -> Triple {
-    let components: [f64; 3] = (*vector.raw()).into();
+/// The components of `vector` in the unit `U`, which is the one in the field's name.
+fn components<U: UnitOf<Q>, F: Frame, Q: Quantity>(vector: Vec3<F, Q>) -> Triple {
+    let components: [f64; 3] = vector.get::<U>().into();
     components.map(Number)
 }
 
-const fn vector<F: Frame>(components: Triple) -> Vec3<F> {
-    let [x, y, z] = components;
-    Vec3::new(x.0, y.0, z.0)
+/// The vector with `components` in the unit `U`. The unit and the frame are those in the field's name. The body
+/// axes have none there, since a log doesn't say how its IMU is mounted.
+fn vector<U: UnitOf<Q>, F: Frame, Q: Quantity>(components: Triple) -> Vec3<F, Q> {
+    let components = Vector3::from(components.map(|component| component.0));
+    Vec3::from_si(components.map(U::to_si))
 }
 
 /// The rotation from the body axes to the Earth-fixed axes, as `[w, x, y, z]`.
@@ -130,16 +137,16 @@ impl From<&StartState> for StartRecord {
         let sigmas = start.sigmas;
         Self {
             time_us: start.time.0,
-            position_ecef_m: components(start.position),
-            velocity_ecef_m_s: components(start.velocity),
+            position_ecef_m: components::<length::meter, _, _>(start.position),
+            velocity_ecef_m_s: components::<velocity::meter_per_second, _, _>(start.velocity),
             attitude_body_to_ecef_wxyz: start.attitude.into(),
             sigmas: SigmasRecord {
-                position_m: Number(sigmas.position),
-                velocity_m_s: Number(sigmas.velocity),
-                tilt_rad: Number(sigmas.tilt),
-                heading_rad: Number(sigmas.heading),
-                accel_bias_m_s2: Number(sigmas.accel_bias),
-                gyro_bias_rad_s: Number(sigmas.gyro_bias),
+                position_m: Number(sigmas.position.get::<length::meter>()),
+                velocity_m_s: Number(sigmas.velocity.get::<velocity::meter_per_second>()),
+                tilt_rad: Number(sigmas.tilt.get::<angle::radian>()),
+                heading_rad: Number(sigmas.heading.get::<angle::radian>()),
+                accel_bias_m_s2: Number(sigmas.accel_bias.get::<acceleration::meter_per_second_squared>()),
+                gyro_bias_rad_s: Number(sigmas.gyro_bias.get::<angular_velocity::radian_per_second>()),
             },
         }
     }
@@ -150,16 +157,16 @@ impl From<StartRecord> for StartState {
         let sigmas = record.sigmas;
         Self {
             time: Micros(record.time_us),
-            position: vector(record.position_ecef_m),
-            velocity: vector(record.velocity_ecef_m_s),
+            position: vector::<length::meter, _, _>(record.position_ecef_m),
+            velocity: vector::<velocity::meter_per_second, _, _>(record.velocity_ecef_m_s),
             attitude: record.attitude_body_to_ecef_wxyz.into(),
             sigmas: StartSigmas {
-                position: sigmas.position_m.0,
-                velocity: sigmas.velocity_m_s.0,
-                tilt: sigmas.tilt_rad.0,
-                heading: sigmas.heading_rad.0,
-                accel_bias: sigmas.accel_bias_m_s2.0,
-                gyro_bias: sigmas.gyro_bias_rad_s.0,
+                position: Length::new::<length::meter>(sigmas.position_m.0),
+                velocity: Velocity::new::<velocity::meter_per_second>(sigmas.velocity_m_s.0),
+                tilt: Angle::new::<angle::radian>(sigmas.tilt_rad.0),
+                heading: Angle::new::<angle::radian>(sigmas.heading_rad.0),
+                accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(sigmas.accel_bias_m_s2.0),
+                gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(sigmas.gyro_bias_rad_s.0),
             },
         }
     }
@@ -188,8 +195,8 @@ impl ImuRecord {
             measured_at_us: event.measured_at.0,
             available_at_us: event.available_at.0,
             interval_us: increment.interval.0,
-            angle_rad: components(increment.angle),
-            velocity_m_s: components(increment.velocity),
+            angle_rad: components::<angle::radian, _, _>(increment.angle),
+            velocity_m_s: components::<velocity::meter_per_second, _, _>(increment.velocity),
         }
     }
 }
@@ -197,8 +204,8 @@ impl ImuRecord {
 impl From<ImuRecord> for SensorEvent {
     fn from(record: ImuRecord) -> Self {
         let increment = ImuIncrement {
-            angle: vector(record.angle_rad),
-            velocity: vector(record.velocity_m_s),
+            angle: vector::<angle::radian, _, _>(record.angle_rad),
+            velocity: vector::<velocity::meter_per_second, _, _>(record.velocity_m_s),
             interval: Micros(record.interval_us),
         };
         event(
@@ -240,7 +247,7 @@ pub(super) struct GnssRecord {
     measured_at_us: u64,
     available_at_us: u64,
     position_ecef_m: Triple,
-    position_covariance_ned_m2: Rows<3, 3>,
+    position_covariance_ned_m2: Rows<3>,
     velocity: VelocityRecord,
 }
 
@@ -250,11 +257,11 @@ enum VelocityRecord {
     None,
     Ground {
         north_east_m_s: [Number; 2],
-        covariance_ne_m2_s2: Rows<2, 2>,
+        covariance_ne_m2_s2: Rows<2>,
     },
     Full {
         velocity_ecef_m_s: Triple,
-        covariance_ned_m2_s2: Rows<3, 3>,
+        covariance_ned_m2_s2: Rows<3>,
     },
 }
 
@@ -262,12 +269,16 @@ impl From<&FixVelocity> for VelocityRecord {
     fn from(velocity: &FixVelocity) -> Self {
         match velocity {
             FixVelocity::None => Self::None,
-            FixVelocity::Ground { north_east, covariance } => Self::Ground {
-                north_east_m_s: [Number(north_east.x), Number(north_east.y)],
+            FixVelocity::Ground {
+                north,
+                east,
+                covariance,
+            } => Self::Ground {
+                north_east_m_s: [north, east].map(|speed| Number(speed.get::<velocity::meter_per_second>())),
                 covariance_ne_m2_s2: rows(covariance),
             },
             FixVelocity::Full { velocity, covariance } => Self::Full {
-                velocity_ecef_m_s: components(*velocity),
+                velocity_ecef_m_s: components::<velocity::meter_per_second, _, _>(*velocity),
                 covariance_ned_m2_s2: rows(covariance),
             },
         }
@@ -282,15 +293,16 @@ impl From<VelocityRecord> for FixVelocity {
                 north_east_m_s: [north, east],
                 covariance_ne_m2_s2,
             } => Self::Ground {
-                north_east: [north.0, east.0].into(),
-                covariance: matrix(covariance_ne_m2_s2),
+                north: Velocity::new::<velocity::meter_per_second>(north.0),
+                east: Velocity::new::<velocity::meter_per_second>(east.0),
+                covariance: covariance(covariance_ne_m2_s2),
             },
             VelocityRecord::Full {
                 velocity_ecef_m_s,
                 covariance_ned_m2_s2,
             } => Self::Full {
-                velocity: vector(velocity_ecef_m_s),
-                covariance: matrix(covariance_ned_m2_s2),
+                velocity: vector::<velocity::meter_per_second, _, _>(velocity_ecef_m_s),
+                covariance: covariance(covariance_ned_m2_s2),
             },
         }
     }
@@ -301,7 +313,7 @@ impl GnssRecord {
         Self {
             measured_at_us: event.measured_at.0,
             available_at_us: event.available_at.0,
-            position_ecef_m: components(fix.position),
+            position_ecef_m: components::<length::meter, _, _>(fix.position),
             position_covariance_ned_m2: rows(&fix.position_covariance),
             velocity: (&fix.velocity).into(),
         }
@@ -311,8 +323,8 @@ impl GnssRecord {
 impl From<GnssRecord> for SensorEvent {
     fn from(record: GnssRecord) -> Self {
         let fix = GnssFix {
-            position: vector(record.position_ecef_m),
-            position_covariance: matrix(record.position_covariance_ned_m2),
+            position: vector::<length::meter, _, _>(record.position_ecef_m),
+            position_covariance: covariance(record.position_covariance_ned_m2),
             velocity: record.velocity.into(),
         };
         event(record.measured_at_us, record.available_at_us, SensorSample::Gnss(fix))
@@ -327,20 +339,20 @@ pub(super) struct SolutionRecord {
     attitude_body_to_ecef_wxyz: Attitude,
     accel_bias_m_s2: Triple,
     gyro_bias_rad_s: Triple,
-    position_covariance_ned_m2: Rows<3, 3>,
-    velocity_covariance_ned_m2_s2: Rows<3, 3>,
-    attitude_covariance_ned_rad2: Rows<3, 3>,
+    position_covariance_ned_m2: Rows<3>,
+    velocity_covariance_ned_m2_s2: Rows<3>,
+    attitude_covariance_ned_rad2: Rows<3>,
 }
 
 impl From<&NavSolution> for SolutionRecord {
     fn from(solution: &NavSolution) -> Self {
         Self {
             time_us: solution.time.0,
-            position_ecef_m: components(solution.position),
-            velocity_ecef_m_s: components(solution.velocity),
+            position_ecef_m: components::<length::meter, _, _>(solution.position),
+            velocity_ecef_m_s: components::<velocity::meter_per_second, _, _>(solution.velocity),
             attitude_body_to_ecef_wxyz: solution.attitude.into(),
-            accel_bias_m_s2: components(solution.accel_bias),
-            gyro_bias_rad_s: components(solution.gyro_bias),
+            accel_bias_m_s2: components::<acceleration::meter_per_second_squared, _, _>(solution.accel_bias),
+            gyro_bias_rad_s: components::<angular_velocity::radian_per_second, _, _>(solution.gyro_bias),
             position_covariance_ned_m2: rows(&solution.position_covariance),
             velocity_covariance_ned_m2_s2: rows(&solution.velocity_covariance),
             attitude_covariance_ned_rad2: rows(&solution.attitude_covariance),
@@ -352,14 +364,14 @@ impl From<SolutionRecord> for NavSolution {
     fn from(record: SolutionRecord) -> Self {
         Self {
             time: Micros(record.time_us),
-            position: vector(record.position_ecef_m),
-            velocity: vector(record.velocity_ecef_m_s),
+            position: vector::<length::meter, _, _>(record.position_ecef_m),
+            velocity: vector::<velocity::meter_per_second, _, _>(record.velocity_ecef_m_s),
             attitude: record.attitude_body_to_ecef_wxyz.into(),
-            accel_bias: vector(record.accel_bias_m_s2),
-            gyro_bias: vector(record.gyro_bias_rad_s),
-            position_covariance: matrix(record.position_covariance_ned_m2),
-            velocity_covariance: matrix(record.velocity_covariance_ned_m2_s2),
-            attitude_covariance: matrix(record.attitude_covariance_ned_rad2),
+            accel_bias: vector::<acceleration::meter_per_second_squared, _, _>(record.accel_bias_m_s2),
+            gyro_bias: vector::<angular_velocity::radian_per_second, _, _>(record.gyro_bias_rad_s),
+            position_covariance: covariance(record.position_covariance_ned_m2),
+            velocity_covariance: covariance(record.velocity_covariance_ned_m2_s2),
+            attitude_covariance: covariance(record.attitude_covariance_ned_rad2),
         }
     }
 }

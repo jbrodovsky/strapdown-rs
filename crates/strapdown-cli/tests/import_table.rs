@@ -11,9 +11,12 @@ use std::process::{Command, Output};
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::{Matrix3, UnitQuaternion, Vector3};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Frequency, Length, Time, Velocity};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, frequency, length, time, velocity};
 use strapdown::{
-    Estimator, FixVelocity, Geodetic, GnssFix, ImuIncrement, Ins, InsConfig, InsNoise, MeasurementKind,
-    MeasurementReport, Micros, NavState15, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+    AccelBiasWalk, AccelNoise, Body, Estimator, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, ImuIncrement,
+    Ins, InsConfig, InsNoise, LatitudeLongitude, MeasurementKind, MeasurementReport, Micros, NavState15, Ned,
+    RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_cli::import::{self, ImportError, ImportSummary, Stamps, TableOptions};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
@@ -150,17 +153,19 @@ fn write_table(name: &str, table: &Table) -> PathBuf {
     path
 }
 
-const fn start_stamps(fix_offset: f64) -> TableOptions {
+/// For a table that is stamped at the start of its rows, with fixes `offset_seconds` after their stamps.
+fn start_stamps(offset_seconds: f64) -> TableOptions {
     TableOptions {
         stamps: Stamps::Start,
-        fix_offset,
+        fix_offset: Time::new::<time::second>(offset_seconds),
     }
 }
 
-const fn end_stamps(fix_offset: f64) -> TableOptions {
+/// The same for one that is stamped at their ends.
+fn end_stamps(offset_seconds: f64) -> TableOptions {
     TableOptions {
         stamps: Stamps::End,
-        fix_offset,
+        fix_offset: Time::new::<time::second>(offset_seconds),
     }
 }
 
@@ -232,13 +237,13 @@ type EkfIns = Ins<Ekf<NavState15<f64>>, f64, 0, 15>;
 fn replay(run: &Run, mut report: impl FnMut(&MeasurementReport, &EkfIns)) -> EkfIns {
     let start = &run.start;
     let noise = InsNoise {
-        accel: 0.05,
-        gyro: 1e-3,
-        accel_bias: 1e-3,
-        gyro_bias: 1e-5,
+        accel: AccelNoise::per_root_hertz::<acceleration::meter_per_second_squared>(0.05),
+        gyro: GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(1e-3),
+        accel_bias: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(1e-3),
+        gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-5),
         extra: [],
     };
-    let filter: Ekf<NavState15<f64>> = Ekf::new(start.mean(), Dense::new(start.covariance([])).unwrap())
+    let filter: Ekf<NavState15<f64>> = Ekf::new(start.mean(), Dense::new(start.covariance([]).unwrap()).unwrap())
         .unwrap()
         .with_covariance_reset(true);
     let mut ins = Ins::new(filter, start.time, InsConfig::new(noise)).unwrap();
@@ -283,10 +288,10 @@ fn check_increments(run: &Run, spacing: u64) {
         let row = usize::try_from(end.div_euclid(spacing).saturating_sub(1)).unwrap();
         let seconds = spacing as f64 / 1e6;
         assert_eq!(increment.interval, Micros(spacing), "row {row}");
-        let angle = Vec3::new(0.0, 0.0, rate_of(row) * seconds);
-        assert!((increment.angle - angle).norm() < 1e-15, "row {row}");
-        let velocity = Vec3::new(0.0, 0.0, 9.8 * seconds);
-        assert!((increment.velocity - velocity).norm() < 1e-14, "row {row}");
+        let error = increment.angle - Vec3::imu_axes::<angle::radian>(0.0, 0.0, rate_of(row) * seconds);
+        assert!(error.norm().get::<angle::radian>() < 1e-15, "row {row}");
+        let error = increment.velocity - Vec3::imu_axes::<velocity::meter_per_second>(0.0, 0.0, 9.8 * seconds);
+        assert!(error.norm().get::<velocity::meter_per_second>() < 1e-14, "row {row}");
     }
 }
 
@@ -355,19 +360,20 @@ fn an_offset_that_is_not_finite_is_an_error() {
     }
 }
 
-/// An offset is in seconds: one over 10 either way is taken for a mistake, such as milliseconds.
+/// One over 10 s either way is taken for a mistake, such as milliseconds that were called seconds.
 #[test]
 fn an_offset_of_more_than_ten_seconds_is_an_error() {
     let path = write_table("offset_limit", &Table::still(30, 1_000_000));
     for offset in [10.0, -10.0] {
         import_file(&path, start_stamps(offset)).unwrap();
     }
-    for offset in [10.000_001, -10.000_001, 805.0, -805.0] {
+    for offset in [10.000_001, -10.000_001, 11.0, 805.0, -805.0] {
         let message = import_file(&path, start_stamps(offset)).unwrap_err().to_string();
-        assert!(
-            message.contains(&format!("{offset} s")) && message.contains("seconds"),
-            "{message}"
+        let expected = format!(
+            "{}: a fix offset of {offset} s cannot be used: it is in seconds, and at most 10 either way",
+            path.display()
         );
+        assert_eq!(message, expected);
     }
 }
 
@@ -392,6 +398,11 @@ fn blank_gnss_cells_give_no_fix() {
     table.set(10, "horizontalAccuracy", "-1");
     let (summary, _) = import("invalid_gnss", &table, start_stamps(0.0));
     assert_eq!((summary.fixes, summary.dropped_fixes), (6, 1));
+
+    // A latitude beyond the pole is no position, but the row has a fix.
+    table.set(11, "latitude", "95");
+    let (summary, _) = import("beyond_the_pole", &table, start_stamps(0.0));
+    assert_eq!((summary.fixes, summary.dropped_fixes), (5, 2));
 }
 
 /// A blank speed leaves a fix without a velocity, which cannot start a run.
@@ -409,13 +420,19 @@ fn a_fix_has_what_the_row_says() {
     assert_eq!(runs[0].start.time, Micros(1_000_000));
     let fixes = runs[0].fixes();
     assert_eq!(fixes[0].1.velocity, FixVelocity::None);
-    let FixVelocity::Ground { north_east, covariance } = fixes[1].1.velocity else {
+    let FixVelocity::Ground {
+        north,
+        east,
+        covariance,
+    } = fixes[1].1.velocity
+    else {
         panic!("row 3 has a velocity");
     };
-    assert!((north_east.y - 2.0).abs() < 1e-12 && north_east.x.abs() < 1e-12);
-    assert!((covariance[(0, 0)] - 0.25).abs() < 1e-12);
+    let [north, east] = [north, east].map(|speed| speed.get::<velocity::meter_per_second>());
+    assert!((east - 2.0).abs() < 1e-12 && north.abs() < 1e-12);
+    assert!((covariance.si()[(0, 0)] - 0.25).abs() < 1e-12);
     let expected = Matrix3::from_diagonal(&Vector3::new(16.0, 16.0, 9.0));
-    assert!((fixes[1].1.position_covariance - expected).amax() < 1e-12);
+    assert!((fixes[1].1.position_covariance.si() - expected).amax() < 1e-12);
 }
 
 /// The heading is far less certain than the tilt, which gravity shows.
@@ -423,12 +440,12 @@ fn a_fix_has_what_the_row_says() {
 fn a_start_states_its_uncertainty() {
     let (_, runs) = import("uncertainty", &Table::still(2, 1_000_000), start_stamps(0.0));
     let expected = StartSigmas {
-        position: 4.0,
-        velocity: 1.0,
-        tilt: 0.3,
-        heading: 1.0,
-        accel_bias: 0.1,
-        gyro_bias: 3.2e-3,
+        position: Length::new::<length::meter>(4.0),
+        velocity: Velocity::new::<velocity::meter_per_second>(1.0),
+        tilt: Angle::new::<angle::radian>(0.3),
+        heading: Angle::new::<angle::radian>(1.0),
+        accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.1),
+        gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(3.2e-3),
     };
     assert_eq!(runs[0].start.sigmas, expected);
 }
@@ -618,7 +635,11 @@ fn up_to_one_row_in_a_hundred_may_be_skipped() {
 /// rows are uneven here, so that the start or the end of an interval would pick another row.
 #[test]
 fn an_orientation_belongs_to_the_middle_of_its_row() {
-    let turned = UnitQuaternion::from_euler_angles(0.0, 0.0, 1.0);
+    let heading = RollPitchHeading {
+        heading: Angle::new::<angle::radian>(1.0),
+        ..RollPitchHeading::default()
+    };
+    let turned = *Rot::<Body, Ned>::from_roll_pitch_heading(heading).raw();
     for (name, stamps, offset, start, expected) in [
         // Rows from 0 to 1 s and from 1 to 3 s: the middle of the first is nearer to 1 s.
         ("middle_first", [0, 1, 3, 4], 0.2, 1_000_000, 0),
@@ -656,7 +677,7 @@ fn upside_down_gravity_is_corrected() {
         runs[0]
             .increments()
             .iter()
-            .all(|(_, sample)| sample.velocity.raw().z > 9.0)
+            .all(|(_, sample)| sample.velocity.get::<velocity::meter_per_second>().z > 9.0)
     );
 }
 
@@ -900,16 +921,35 @@ fn options_that_cannot_be_used_are_refused() {
     assert!(message.contains("middle"), "{message}");
     let message = refusal(
         "nan_offset",
-        &["--from", "table", "--stamps", "start", "--fix-offset", "NaN"],
+        &["--from", "table", "--stamps", "start", "--fix-offset-s", "NaN"],
     );
-    assert!(message.contains("offset"), "{message}");
+    assert!(message.contains("a fix offset of NaN s"), "{message}");
+}
+
+/// The option used to have no unit. Clap answers with the one that has it.
+#[test]
+fn the_offset_option_needs_its_unit() {
+    let message = refusal(
+        "offset_without_unit",
+        &["--from", "table", "--stamps", "start", "--fix-offset", "0.8"],
+    );
+    for part in ["unexpected argument '--fix-offset'", "'--fix-offset-s'"] {
+        assert!(message.contains(part), "no {part} in: {message}");
+    }
+
+    let path = write_table("offset_with_unit", &Table::still(5, 1_000_000));
+    let output = path.with_extension("mcap");
+    let arguments = ["--from", "table", "--stamps", "start", "--fix-offset-s", "0.8"];
+    let done = run_command(&arguments, &path, &output);
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    assert_eq!(read_runs(&output)[0].fix_times()[0], 1_800_000);
 }
 
 #[test]
 fn the_command_imports_a_table_and_prints_the_counts() {
     let path = write_table("command", &Table::still(5, 1_000_000));
     let output = path.with_extension("mcap");
-    let arguments = ["--from", "table", "--stamps", "end", "--fix-offset", "-0.5"];
+    let arguments = ["--from", "table", "--stamps", "end", "--fix-offset-s", "-0.5"];
     let done = run_command(&arguments, &path, &output);
     assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
     let printed = String::from_utf8(done.stdout).unwrap();
@@ -975,14 +1015,26 @@ const POSITION_NOISE: [f64; 3] = [1.5, 1.5, 3.0];
 /// noticeably from one second to the next. It does not roll, since a table that averages over a
 /// second cannot follow a fast motion.
 fn motion() -> PrescribedMotion<Weave> {
-    let weave = Weave {
-        speed: 15.0,
-        acceleration: 4.0,
-        period: 20.0,
-        roll_rate: 0.0,
-        ..Weave::default()
-    };
-    PrescribedMotion::new(Geodetic::from_degrees(45.0, 10.0, 100.0), weave)
+    let weave = Weave::new(
+        Velocity::new::<velocity::meter_per_second>(15.0),
+        Acceleration::new::<acceleration::meter_per_second_squared>(4.0),
+        Time::new::<time::second>(20.0),
+        AngularVelocity::new::<angular_velocity::radian_per_second>(0.0),
+        // As in the default, though without a roll rate it changes nothing.
+        Frequency::new::<frequency::hertz>(2.0),
+    )
+    .unwrap();
+    PrescribedMotion::new(
+        Geodetic::new(
+            LatitudeLongitude {
+                latitude: Angle::new::<angle::degree>(45.0),
+                longitude: Angle::new::<angle::degree>(10.0),
+            },
+            Length::new::<length::meter>(100.0),
+        )
+        .unwrap(),
+        weave,
+    )
 }
 
 /// What a 100 Hz IMU and a receiver report, as a table of the kind that v1 replayed: each row holds
@@ -990,15 +1042,22 @@ fn motion() -> PrescribedMotion<Weave> {
 /// fix that was measured [`INTO_THE_ROW`].
 fn simulated_table() -> Table {
     let receiver = GnssErrors {
-        position_ned: POSITION_NOISE,
-        velocity_ned: [0.1, 0.1, 0.1],
+        position_ned: POSITION_NOISE.map(Length::new::<length::meter>),
+        velocity_ned: [0.1, 0.1, 0.1].map(Velocity::new::<velocity::meter_per_second>),
         interval: Micros(1_000_000),
         first_at: Micros(INTO_THE_ROW),
         lever_arm: Vec3::zeros(),
     };
     let duration = Micros(SIMULATED_ROWS * 1_000_000);
-    let mut sensors =
-        SimulatedSensors::new(motion(), ImuErrors::BMI088, Micros(10_000), Some(receiver), duration, 5).unwrap();
+    let mut sensors = SimulatedSensors::new(
+        motion(),
+        ImuErrors::bmi088(),
+        Micros(10_000),
+        Some(receiver),
+        duration,
+        5,
+    )
+    .unwrap();
     let ned_to_enu = UnitQuaternion::from_matrix(&Matrix3::new(0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0));
 
     let mut table = Table::still(SIMULATED_ROWS, 1_000_000);
@@ -1007,8 +1066,8 @@ fn simulated_table() -> Table {
         let time = event.measured_at.0;
         match event.sample {
             SensorSample::Imu(increment) => {
-                angle += increment.angle.raw();
-                velocity += increment.velocity.raw();
+                angle += increment.angle.get::<angle::radian>();
+                velocity += increment.velocity.get::<velocity::meter_per_second>();
                 if time % 1_000_000 != 0 {
                     continue;
                 }
@@ -1038,12 +1097,12 @@ fn simulated_table() -> Table {
                 let FixVelocity::Full { velocity, .. } = fix.velocity else {
                     panic!("the simulated receiver reports every component of the velocity");
                 };
-                let along_ned = place.ned_to_ecef().inverse() * velocity;
-                let (north, east) = (along_ned.raw().x, along_ned.raw().y);
+                let along_ned = (place.ned_to_ecef().inverse() * velocity).get::<velocity::meter_per_second>();
+                let (north, east) = (along_ned.x, along_ned.y);
                 for (column, value) in [
-                    ("latitude", place.latitude.to_degrees()),
-                    ("longitude", place.longitude.to_degrees()),
-                    ("altitude", place.height),
+                    ("latitude", place.latitude().get::<angle::degree>()),
+                    ("longitude", place.longitude().get::<angle::degree>()),
+                    ("altitude", place.height().get::<length::meter>()),
                     ("horizontalAccuracy", POSITION_NOISE[0]),
                     ("verticalAccuracy", POSITION_NOISE[2]),
                     ("speed", north.hypot(east)),
@@ -1082,8 +1141,10 @@ fn score(run: &Run, shift: u64) -> Score {
             let solution = ins.solution();
             let truth = motion().truth(Micros(solution.time.0.saturating_sub(shift)));
             position_nis += report.nis.unwrap();
-            position_squares += (solution.position - truth.position).norm().powi(2);
-            velocity_squares += (solution.velocity - truth.velocity).norm().powi(2);
+            let position_error = (solution.position - truth.position).norm();
+            position_squares += position_error.get::<length::meter>().powi(2);
+            let velocity_error = (solution.velocity - truth.velocity).norm();
+            velocity_squares += velocity_error.get::<velocity::meter_per_second>().powi(2);
             positions = u32::saturating_add(positions, 1);
         } else {
             velocity_nis += report.nis.unwrap();

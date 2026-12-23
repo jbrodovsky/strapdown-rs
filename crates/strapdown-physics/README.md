@@ -17,12 +17,24 @@ the mechanization against the exact motion, and the filter's stated uncertainty 
 error over 100 simulated runs.
 
 ```rust
-use strapdown::{Geodetic, Micros};
+use strapdown::uom::si::f64::{Angle, Length};
+use strapdown::uom::si::{angle, length};
+use strapdown::{Geodetic, LatitudeLongitude, Micros};
 use strapdown_physics::{PrescribedMotion, Weave};
 
-let flight = PrescribedMotion::new(Geodetic::from_degrees(45.0, 10.0, 100.0), Weave::default());
-let sample = flight.increment(Micros(0), Micros(10_000));
-assert_eq!(sample.interval, Micros(10_000));
+fn main() -> Result<(), strapdown::NavError> {
+    let start = Geodetic::new(
+        LatitudeLongitude {
+            latitude: Angle::new::<angle::degree>(45.0),
+            longitude: Angle::new::<angle::degree>(10.0),
+        },
+        Length::new::<length::meter>(100.0),
+    )?;
+    let flight = PrescribedMotion::new(start, Weave::default());
+    let sample = flight.increment(Micros(0), Micros(10_000));
+    assert_eq!(sample.interval, Micros(10_000));
+    Ok(())
+}
 ```
 
 Licensed under either Apache-2.0 or MIT, at your option.

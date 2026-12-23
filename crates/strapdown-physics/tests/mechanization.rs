@@ -3,9 +3,24 @@
 //! Each case starts at the truth and mechanizes ideal IMU increments with no aiding, so any
 //! drift is the mechanization's own error.
 
-use strapdown::nalgebra::Vector3;
-use strapdown::{Geodetic, Micros, Motion, mechanize};
+// Says that the helpers are test code too, so that Clippy lets them unwrap.
+#![cfg(test)]
+
+use strapdown::uom::si::f64::{Angle, Length};
+use strapdown::uom::si::{angle, length};
+use strapdown::{Geodetic, LatitudeLongitude, Micros, Motion, RollPitchHeading, mechanize};
 use strapdown_physics::{PrescribedMotion, Stationary, Trajectory, Weave};
+
+fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
+    Geodetic::new(
+        LatitudeLongitude {
+            latitude: Angle::new::<angle::degree>(latitude_degrees),
+            longitude: Angle::new::<angle::degree>(longitude_degrees),
+        },
+        Length::new::<length::meter>(height_meters),
+    )
+    .unwrap()
+}
 
 const HOUR: Micros = Micros(3_600_000_000);
 const MINUTES_10: Micros = Micros(600_000_000);
@@ -21,7 +36,8 @@ fn peak_error<M: Trajectory>(motion: &PrescribedMotion<M>, interval: Micros, dur
         let current = motion.increment(Micros(start), end);
         state = mechanize(&state, &Motion::corrected(previous.as_ref(), &current));
         previous = Some(current);
-        let error = (state.position - motion.truth(end).position).norm();
+        let error = state.position - motion.truth(end).position;
+        let error = error.norm().get::<length::meter>();
         // `f64::max` would drop a NaN.
         assert!(error.is_finite(), "the position error at {end:?} is {error}");
         peak = peak.max(error);
@@ -32,9 +48,13 @@ fn peak_error<M: Trajectory>(motion: &PrescribedMotion<M>, interval: Micros, dur
 /// An hour at rest on the meridian of 10 degrees east, tilted and turned from the local axes.
 fn stand_still_for_an_hour(latitude: f64) {
     let motion = PrescribedMotion::new(
-        Geodetic::from_degrees(latitude, 10.0, 100.0),
+        place(latitude, 10.0, 100.0),
         Stationary {
-            euler: Vector3::new(0.1, -0.2, 1.0),
+            attitude: RollPitchHeading {
+                roll: Angle::new::<angle::radian>(0.1),
+                pitch: Angle::new::<angle::radian>(-0.2),
+                heading: Angle::new::<angle::radian>(1.0),
+            },
         },
     );
     let peak = peak_error(&motion, Micros(10_000), HOUR);
@@ -63,7 +83,7 @@ fn standing_still_for_an_hour_at_the_south_pole() {
 
 #[test]
 fn hard_manoeuvre_for_ten_minutes() {
-    let at = |latitude| PrescribedMotion::new(Geodetic::from_degrees(latitude, 10.0, 100.0), Weave::default());
+    let at = |latitude| PrescribedMotion::new(place(latitude, 10.0, 100.0), Weave::default());
     let slow = peak_error(&at(45.0), Micros(10_000), MINUTES_10);
     let fast = peak_error(&at(45.0), Micros(5_000), MINUTES_10);
     let polar = peak_error(&at(89.95), Micros(10_000), MINUTES_10);

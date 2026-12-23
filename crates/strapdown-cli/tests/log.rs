@@ -7,13 +7,27 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use strapdown::nalgebra::{Matrix2, Matrix3, Quaternion, UnitQuaternion, Vector2};
+use strapdown::nalgebra::{Matrix2, Matrix3, Quaternion, UnitQuaternion};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
-    FixVelocity, Geodetic, GnssFix, ImuIncrement, MeasurementKind, MeasurementReport, Micros, NavSolution, Outcome,
-    Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+    Body, Covariance, FixVelocity, Geodetic, GnssFix, ImuIncrement, LatitudeLongitude, MeasurementKind,
+    MeasurementReport, Micros, NavSolution, Ned, Outcome, Quantity, RollPitchHeading, Rot, SensorEvent, SensorSample,
+    SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_cli::log::{LogError, LogItem, LogReader, LogWriter};
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
+
+fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
+    Geodetic::new(
+        LatitudeLongitude {
+            latitude: Angle::new::<angle::degree>(latitude_degrees),
+            longitude: Angle::new::<angle::degree>(longitude_degrees),
+        },
+        Length::new::<length::meter>(height_meters),
+    )
+    .unwrap()
+}
 
 /// A path for one test's log. Each test needs its own name.
 fn scratch(name: &str) -> PathBuf {
@@ -40,20 +54,30 @@ fn read_error(path: &Path) -> LogError {
     }
 }
 
+/// The rotation by these angles, in radians.
+fn turn(roll: f64, pitch: f64, heading: f64) -> UnitQuaternion<f64> {
+    let angles = RollPitchHeading {
+        roll: Angle::new::<angle::radian>(roll),
+        pitch: Angle::new::<angle::radian>(pitch),
+        heading: Angle::new::<angle::radian>(heading),
+    };
+    *Rot::<Body, Ned>::from_roll_pitch_heading(angles).raw()
+}
+
 fn start(time: u64) -> StartState {
-    let place = Geodetic::from_degrees(45.0, -75.0, 100.0);
+    let place = place(45.0, -75.0, 100.0);
     StartState {
         time: Micros(time),
         position: place.to_ecef(),
-        velocity: Vec3::new(1.0 / 3.0, -0.0, 5e-324),
-        attitude: Rot::from_raw(UnitQuaternion::from_euler_angles(0.1, -0.2, 3.0)),
+        velocity: Vec3::earth_fixed::<velocity::meter_per_second>(1.0 / 3.0, -0.0, 5e-324),
+        attitude: Rot::from_raw(turn(0.1, -0.2, 3.0)),
         sigmas: StartSigmas {
-            position: 2.0,
-            velocity: 0.2,
-            tilt: 0.02,
-            heading: 0.05,
-            accel_bias: 0.03,
-            gyro_bias: 1e-3,
+            position: Length::new::<length::meter>(2.0),
+            velocity: Velocity::new::<velocity::meter_per_second>(0.2),
+            tilt: Angle::new::<angle::radian>(0.02),
+            heading: Angle::new::<angle::radian>(0.05),
+            accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
+            gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
         },
     }
 }
@@ -68,8 +92,8 @@ fn event(time: u64, sample: SensorSample) -> LogItem {
 
 fn imu(time: u64) -> LogItem {
     let increment = ImuIncrement {
-        angle: Vec3::new(1e-3, -2e-3, 0.1 + 0.2),
-        velocity: Vec3::new(f64::MIN_POSITIVE, -9.81e-2, f64::MAX),
+        angle: Vec3::forward_right_down::<angle::radian>(1e-3, -2e-3, 0.1 + 0.2),
+        velocity: Vec3::forward_right_down::<velocity::meter_per_second>(f64::MIN_POSITIVE, -9.81e-2, f64::MAX),
         interval: Micros(10_000),
     };
     event(time, SensorSample::Imu(increment))
@@ -77,9 +101,9 @@ fn imu(time: u64) -> LogItem {
 
 fn gnss(time: u64, velocity: FixVelocity) -> LogItem {
     let fix = GnssFix {
-        position: Geodetic::from_degrees(45.0, -75.0, 100.0).to_ecef(),
+        position: place(45.0, -75.0, 100.0).to_ecef(),
         // Not symmetric, so that a transposed matrix would show.
-        position_covariance: Matrix3::new(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0),
+        position_covariance: Covariance::from_si(Matrix3::new(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0)),
         velocity,
     };
     event(time, SensorSample::Gnss(fix))
@@ -92,11 +116,11 @@ fn nav_solution(time: u64) -> NavSolution {
         position: start.position,
         velocity: start.velocity,
         attitude: start.attitude,
-        accel_bias: Vec3::new(0.01, 0.02, 0.03),
-        gyro_bias: Vec3::new(-1e-4, 2e-4, -3e-4),
-        position_covariance: Matrix3::new(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0) / 7.0,
-        velocity_covariance: Matrix3::new(9.0, 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0) / 3.0,
-        attitude_covariance: Matrix3::new(2.0, 7.0, 1.0, 8.0, 3.0, 9.0, 4.0, 6.0, 5.0) * 1e-5,
+        accel_bias: Vec3::forward_right_down::<acceleration::meter_per_second_squared>(0.01, 0.02, 0.03),
+        gyro_bias: Vec3::forward_right_down::<angular_velocity::radian_per_second>(-1e-4, 2e-4, -3e-4),
+        position_covariance: Covariance::from_si(Matrix3::new(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0) / 7.0),
+        velocity_covariance: Covariance::from_si(Matrix3::new(9.0, 8.0, 7.0, 6.0, 5.0, 4.0, 3.0, 2.0, 1.0) / 3.0),
+        attitude_covariance: Covariance::from_si(Matrix3::new(2.0, 7.0, 1.0, 8.0, 3.0, 9.0, 4.0, 6.0, 5.0) * 1e-5),
     }
 }
 
@@ -152,15 +176,16 @@ fn every_kind() -> Vec<LogItem> {
         gnss(
             40_000,
             FixVelocity::Ground {
-                north_east: Vector2::new(3.0, -4.0),
-                covariance: Matrix2::new(1.0, 2.0, 3.0, 4.0),
+                north: Velocity::new::<velocity::meter_per_second>(3.0),
+                east: Velocity::new::<velocity::meter_per_second>(-4.0),
+                covariance: Covariance::from_si(Matrix2::new(1.0, 2.0, 3.0, 4.0)),
             },
         ),
         gnss(
             50_000,
             FixVelocity::Full {
-                velocity: Vec3::new(1.0, 2.0, 3.0),
-                covariance: Matrix3::new(0.9, 0.1, 0.2, 0.3, 0.8, 0.4, 0.5, 0.6, 0.7),
+                velocity: Vec3::earth_fixed::<velocity::meter_per_second>(1.0, 2.0, 3.0),
+                covariance: Covariance::from_si(Matrix3::new(0.9, 0.1, 0.2, 0.3, 0.8, 0.4, 0.5, 0.6, 0.7)),
             },
         ),
         solution("ekf", 60_000),
@@ -193,17 +218,17 @@ fn every_kind() -> Vec<LogItem> {
 
 /// A start state and 60 s of 100 Hz IMU and 1 Hz GNSS events.
 fn minute() -> Vec<LogItem> {
-    let motion = PrescribedMotion::new(Geodetic::from_degrees(45.0, 10.0, 100.0), Weave::default());
+    let motion = PrescribedMotion::new(place(45.0, 10.0, 100.0), Weave::default());
     let receiver = GnssErrors {
-        position_ned: [1.5, 1.5, 3.0],
-        velocity_ned: [0.1, 0.1, 0.2],
+        position_ned: [1.5, 1.5, 3.0].map(Length::new::<length::meter>),
+        velocity_ned: [0.1, 0.1, 0.2].map(Velocity::new::<velocity::meter_per_second>),
         interval: Micros(1_000_000),
         first_at: Micros(1_000_000),
-        lever_arm: Vec3::new(0.5, 0.0, -1.0),
+        lever_arm: Vec3::forward_right_down::<length::meter>(0.5, 0.0, -1.0),
     };
     let mut sensors = SimulatedSensors::new(
         motion,
-        ImuErrors::BMI088,
+        ImuErrors::bmi088(),
         Micros(10_000),
         Some(receiver),
         Micros(60_000_000),
@@ -488,7 +513,6 @@ fn a_damaged_end_of_data_opcode_is_an_error_after_every_item() {
     }
 }
 
-/// The same bound as for a killed writer, at cuts all through a log of many chunks.
 /// Joined with `cat`, two logs would otherwise pass for the first alone.
 #[test]
 fn bytes_after_the_end_are_an_error() {
@@ -512,6 +536,7 @@ fn bytes_after_the_end_are_an_error() {
     }
 }
 
+/// The same bound as for a killed writer, at cuts all through a log of many chunks.
 #[test]
 fn a_cut_loses_at_most_one_chunk() {
     let path = scratch("cut_bound");
@@ -647,9 +672,11 @@ fn an_event_before_the_first_start_is_an_error() {
 #[test]
 fn a_number_that_is_not_finite_is_refused() {
     let mut bad_start = start(0);
-    bad_start.sigmas.heading = f64::INFINITY;
+    bad_start.sigmas.heading = Angle::new::<angle::radian>(f64::INFINITY);
     let mut bad_solution = nav_solution(0);
-    bad_solution.attitude_covariance[(2, 1)] = f64::NAN;
+    let mut bad_covariance = *bad_solution.attitude_covariance.si();
+    bad_covariance[(2, 1)] = f64::NAN;
+    bad_solution.attitude_covariance = Covariance::from_si(bad_covariance);
     let bad = [
         (LogItem::Start(bad_start), "/start"),
         (
@@ -673,8 +700,9 @@ fn a_number_that_is_not_finite_is_refused() {
             gnss(
                 0,
                 FixVelocity::Ground {
-                    north_east: Vector2::new(f64::NEG_INFINITY, 0.0),
-                    covariance: Matrix2::identity(),
+                    north: Velocity::new::<velocity::meter_per_second>(f64::NEG_INFINITY),
+                    east: Velocity::new::<velocity::meter_per_second>(0.0),
+                    covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([1.0; 2]),
                 },
             ),
             "/gnss",
@@ -925,23 +953,25 @@ fn rotation(w: f64, x: f64, y: f64, z: f64) -> Rot<strapdown::Body, strapdown::E
     Rot::from_raw(UnitQuaternion::new_unchecked(Quaternion::new(w, x, y, z)))
 }
 
-fn matrix(first: f64) -> Matrix3<f64> {
-    Matrix3::from_row_slice(&[0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0].map(|step| first + step))
+/// A covariance whose rows count up from `first`, in SI units.
+fn covariance<Q: Quantity>(first: f64) -> Covariance<Ned, Q> {
+    let elements = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0].map(|step| first + step);
+    Covariance::from_si(Matrix3::from_row_slice(&elements))
 }
 
 fn format_1_starts_and_events() -> Vec<(LogItem, &'static str, &'static str)> {
     let start = StartState {
         time: Micros(1),
-        position: Vec3::new(2.5, 3.5, 4.5),
-        velocity: Vec3::new(5.5, 6.5, 7.5),
+        position: Vec3::earth_fixed::<length::meter>(2.5, 3.5, 4.5),
+        velocity: Vec3::earth_fixed::<velocity::meter_per_second>(5.5, 6.5, 7.5),
         attitude: rotation(0.08, 0.16, 0.44, 0.88),
         sigmas: StartSigmas {
-            position: 8.5,
-            velocity: 9.5,
-            tilt: 10.5,
-            heading: 11.5,
-            accel_bias: 12.5,
-            gyro_bias: 13.5,
+            position: Length::new::<length::meter>(8.5),
+            velocity: Velocity::new::<velocity::meter_per_second>(9.5),
+            tilt: Angle::new::<angle::radian>(10.5),
+            heading: Angle::new::<angle::radian>(11.5),
+            accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(12.5),
+            gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(13.5),
         },
     };
     let sample = |measured_at, available_at, sample| {
@@ -952,24 +982,25 @@ fn format_1_starts_and_events() -> Vec<(LogItem, &'static str, &'static str)> {
         })
     };
     let increment = ImuIncrement {
-        angle: Vec3::new(17.5, 18.5, 19.5),
-        velocity: Vec3::new(20.5, 21.5, 22.5),
+        angle: Vec3::forward_right_down::<angle::radian>(17.5, 18.5, 19.5),
+        velocity: Vec3::forward_right_down::<velocity::meter_per_second>(20.5, 21.5, 22.5),
         interval: Micros(16),
     };
     let fix = |velocity| {
         SensorSample::Gnss(GnssFix {
-            position: Vec3::new(28.5, 29.5, 30.5),
-            position_covariance: matrix(31.0),
+            position: Vec3::earth_fixed::<length::meter>(28.5, 29.5, 30.5),
+            position_covariance: covariance(31.0),
             velocity,
         })
     };
     let ground = FixVelocity::Ground {
-        north_east: Vector2::new(40.5, 41.5),
-        covariance: Matrix2::new(42.0, 43.0, 44.0, 45.0),
+        north: Velocity::new::<velocity::meter_per_second>(40.5),
+        east: Velocity::new::<velocity::meter_per_second>(41.5),
+        covariance: Covariance::from_si(Matrix2::new(42.0, 43.0, 44.0, 45.0)),
     };
     let full = FixVelocity::Full {
-        velocity: Vec3::new(46.5, 47.5, 48.5),
-        covariance: matrix(49.0),
+        velocity: Vec3::earth_fixed::<velocity::meter_per_second>(46.5, 47.5, 48.5),
+        covariance: covariance(49.0),
     };
     vec![
         (
@@ -1008,14 +1039,14 @@ fn format_1_starts_and_events() -> Vec<(LogItem, &'static str, &'static str)> {
 fn format_1_results() -> Vec<(LogItem, &'static str, &'static str)> {
     let solution = NavSolution {
         time: Micros(58),
-        position: Vec3::new(59.5, 60.5, 61.5),
-        velocity: Vec3::new(62.5, 63.5, 64.5),
+        position: Vec3::earth_fixed::<length::meter>(59.5, 60.5, 61.5),
+        velocity: Vec3::earth_fixed::<velocity::meter_per_second>(62.5, 63.5, 64.5),
         attitude: rotation(-0.88, 0.44, -0.16, 0.08),
-        accel_bias: Vec3::new(65.5, 66.5, 67.5),
-        gyro_bias: Vec3::new(68.5, 69.5, 70.5),
-        position_covariance: matrix(71.0),
-        velocity_covariance: matrix(80.0),
-        attitude_covariance: matrix(89.0),
+        accel_bias: Vec3::forward_right_down::<acceleration::meter_per_second_squared>(65.5, 66.5, 67.5),
+        gyro_bias: Vec3::forward_right_down::<angular_velocity::radian_per_second>(68.5, 69.5, 70.5),
+        position_covariance: covariance(71.0),
+        velocity_covariance: covariance(80.0),
+        attitude_covariance: covariance(89.0),
     };
     let report = |time, kind, nis, degrees_of_freedom, outcome| LogItem::Report {
         name: "ukf".to_owned(),

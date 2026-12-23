@@ -1,24 +1,38 @@
 //! Inertial navigation in the Earth-centred, Earth-fixed frame.
 //!
-//! This is strapdown v2, which is in development. So far it has time ([`Micros`]), vectors and
-//! rotations that carry their frame in the type ([`Vec3`], [`Rot`]), the WGS84 Earth model
-//! ([`Geodetic`], [`gravity`]), the local tangent plane ([`TangentPlane`]), IMU increments with
-//! their coning and sculling corrections ([`ImuIncrement`], [`Motion`]), the navigation state and
-//! its mechanization ([`NavState`], [`mechanize`]), the process models that let an `estimate`
-//! filter propagate that state ([`InsNoise`], [`Coast`]), GNSS fixes with their measurement models
-//! ([`GnssFix`], [`PositionModel`], [`VelocityModel`], [`GroundVelocityModel`]), time-stamped sensor
-//! events ([`SensorEvent`]), the starting state ([`StartState`]), an inertial navigation system that
-//! runs any Gaussian filter from `estimate` on those events ([`Ins`]) and the error type
-//! ([`NavError`]).
+//! This is strapdown v2, which is in development. So far it has time ([`Micros`]), vectors that carry
+//! their frame and what they measure in the type ([`Vec3`], [`quantity`](mod@quantity)), covariances that
+//! do the same ([`Covariance`]), rotations that carry their frames ([`Rot`]), attitudes from roll, pitch
+//! and heading ([`RollPitchHeading`]), the WGS84 Earth model ([`Geodetic`], [`gravity`]), the local
+//! tangent plane ([`TangentPlane`]), IMU increments with their coning and sculling corrections
+//! ([`ImuIncrement`], [`Motion`]), the navigation state and its mechanization ([`NavState`],
+//! [`mechanize`]), the noise of inertial sensors in the units of a datasheet ([`noise`]), the process
+//! models that let an `estimate` filter propagate that state ([`InsNoise`], [`Coast`]), GNSS fixes with
+//! their measurement models ([`GnssFix`], [`PositionModel`], [`VelocityModel`],
+//! [`GroundVelocityModel`]), time-stamped sensor events ([`SensorEvent`]), the starting state
+//! ([`StartState`]), an inertial navigation system that runs any Gaussian filter from `estimate` on those
+//! events ([`Ins`]) and the error type ([`NavError`]).
 //!
-//! [`estimate`] and [`nalgebra`] appear in the public API, so both are re-exported: use these
-//! re-exports to get matching versions.
+//! [`estimate`], [`nalgebra`] and [`uom`] appear in the public API, so all three are re-exported: use
+//! these re-exports to get matching versions.
+//!
+//! [`uom`] has the units. Import its modules, as in `use strapdown::uom::si::{length, time};`, and write
+//! `length::meter` and `time::second`. A unit is a value too, so one that is imported by its own name
+//! gets in the way of a variable of that name. [`units`] adds what datasheets use and `uom` doesn't have:
+//! degrees per hour, milli-g and micro-g.
+//!
+//! [`uom`]: https://docs.rs/uom/0.38
 
 #![no_std]
 
 #[cfg(test)]
 extern crate std;
 
+// `uom::unit!` calls other macros of `uom` by their bare names, which only `#[macro_use]` brings into scope.
+#[macro_use]
+pub extern crate uom;
+
+pub mod covariance;
 pub mod earth;
 pub mod error;
 pub mod estimator;
@@ -28,23 +42,31 @@ pub mod frames;
 pub mod gnss;
 pub mod imu;
 pub mod ins;
+pub mod noise;
 pub mod process;
+pub mod quantity;
 pub mod start;
 pub mod state;
 pub mod time;
+pub mod units;
 
-pub use earth::{Geodetic, earth_rate, gravity, gravity_gradient};
+pub use covariance::Covariance;
+pub use earth::{Geodetic, LatitudeLongitude, earth_rate, gravity};
 pub use error::NavError;
 pub use estimate;
 pub use estimator::{Estimator, MeasurementKind, MeasurementReport, NavSolution, Outcome};
 pub use events::{SensorEvent, SensorSample, SensorSource};
 pub use filter::InsFilter;
-pub use frames::{Body, Ecef, Frame, Ltp, Ned, Rot, TangentPlane, Vec3};
+pub use frames::{Body, Ecef, Frame, Ltp, Ned, NorthEastDown, RollPitchHeading, Rot, TangentPlane, Vec3};
 pub use gnss::{EcefPoint, FixVelocity, GnssFix, GroundVelocityModel, PositionModel, VelocityModel};
 pub use imu::{ImuIncrement, Motion};
 pub use ins::{GateConfig, Ins, InsConfig};
 pub use nalgebra;
+pub use noise::{AccelBiasWalk, AccelNoise, GyroBiasWalk, GyroNoise};
 pub use process::{Coast, InsNoise};
+pub use quantity::{
+    AngularRate, Cross, LinearAcceleration, LinearVelocity, Position, Quantity, RotationVector, Scalar, UnitOf,
+};
 pub use start::{StartSigmas, StartState};
 pub use state::{NavState, NavState15, NavState16, mechanize};
 pub use time::Micros;

@@ -11,9 +11,11 @@ mod strapdown;
 
 pub(crate) use ekf2::{STEP as EKF2_STEP, px4_settings};
 
+use ::strapdown::nalgebra::Vector3;
+use ::strapdown::uom::si::{length, velocity};
 use ::strapdown::{
-    Estimator, FixVelocity, Geodetic, GnssFix, ImuIncrement, MeasurementKind, MeasurementReport, Micros, NavError, Ned,
-    Outcome, StartState, Vec3,
+    Covariance, Estimator, FixVelocity, Frame, Geodetic, GnssFix, ImuIncrement, LinearVelocity, MeasurementKind,
+    MeasurementReport, Micros, NavError, Ned, Outcome, Quantity, StartState, UnitOf, Vec3,
 };
 
 /// The noise settings of a filter, in the same units for all of them.
@@ -88,6 +90,16 @@ fn parts(time: Micros, increment: &ImuIncrement, longest: Micros) -> impl Iterat
     })
 }
 
+/// The components of `vector` in the unit `U`, which must be the one that its filter documents.
+fn components<U: UnitOf<Q>, F: Frame, Q: Quantity>(vector: Vec3<F, Q>) -> [f32; 3] {
+    vector.get::<U>().cast::<f32>().into()
+}
+
+/// The vector with `components` in the unit `U`, which must be the one that its filter documents.
+fn vector<U: UnitOf<Q>, F: Frame, Q: Quantity>(components: [f32; 3]) -> Vec3<F, Q> {
+    Vec3::from_si(Vector3::from(components.map(f64::from)).map(U::to_si))
+}
+
 /// The position of a fix, as receivers give it.
 struct FixPosition {
     place: Geodetic,
@@ -99,18 +111,18 @@ struct FixPosition {
 
 /// The position of `fix`, with its standard deviations multiplied by `scale`.
 fn fix_position(fix: &GnssFix, scale: f64) -> Result<FixPosition, NavError> {
-    let covariance = &fix.position_covariance;
+    let [_, _, vertical] = fix.position_covariance.standard_deviations::<length::meter>();
     Ok(FixPosition {
         place: Geodetic::from_ecef(&fix.position)?,
-        horizontal_sigma: scale * f64::midpoint(covariance[(0, 0)], covariance[(1, 1)]).sqrt(),
-        vertical_sigma: scale * covariance[(2, 2)].sqrt(),
+        horizontal_sigma: scale * horizontal_deviation(&fix.position_covariance),
+        vertical_sigma: scale * vertical,
     })
 }
 
 /// The velocity of a fix, as receivers give it.
 struct VelocityOfFix {
     /// Zero downwards if the receiver did not measure that.
-    velocity: Vec3<Ned>,
+    velocity: Vec3<Ned, LinearVelocity>,
     /// The standard deviation along north and along east, in m/s.
     horizontal_sigma: f64,
     /// The standard deviation along down, in m/s, if the receiver measured that.
@@ -121,17 +133,35 @@ struct VelocityOfFix {
 fn fix_velocity(fix: &GnssFix, scale: f64) -> Result<Option<VelocityOfFix>, NavError> {
     Ok(match &fix.velocity {
         FixVelocity::None => None,
-        FixVelocity::Ground { north_east, covariance } => Some(VelocityOfFix {
-            velocity: Vec3::new(north_east.x, north_east.y, 0.0),
-            horizontal_sigma: scale * f64::midpoint(covariance[(0, 0)], covariance[(1, 1)]).sqrt(),
+        FixVelocity::Ground {
+            north,
+            east,
+            covariance,
+        } => Some(VelocityOfFix {
+            velocity: Vec3::north_east_down::<velocity::meter_per_second>(
+                north.get::<velocity::meter_per_second>(),
+                east.get::<velocity::meter_per_second>(),
+                0.0,
+            ),
+            horizontal_sigma: scale * horizontal_deviation(covariance),
             vertical_sigma: None,
         }),
-        FixVelocity::Full { velocity, covariance } => Some(VelocityOfFix {
-            velocity: Geodetic::from_ecef(&fix.position)?.ned_to_ecef().inverse() * *velocity,
-            horizontal_sigma: scale * f64::midpoint(covariance[(0, 0)], covariance[(1, 1)]).sqrt(),
-            vertical_sigma: Some(scale * covariance[(2, 2)].sqrt()),
-        }),
+        FixVelocity::Full { velocity, covariance } => {
+            let [_, _, vertical] = covariance.standard_deviations::<velocity::meter_per_second>();
+            Some(VelocityOfFix {
+                velocity: Geodetic::from_ecef(&fix.position)?.ned_to_ecef().inverse() * *velocity,
+                horizontal_sigma: scale * horizontal_deviation(covariance),
+                vertical_sigma: Some(scale * vertical),
+            })
+        }
     })
+}
+
+/// The standard deviation along north and along east, in the SI unit: the root of the mean of the two
+/// variances.
+fn horizontal_deviation<Q: Quantity, const D: usize>(covariance: &Covariance<Ned, Q, D>) -> f64 {
+    let covariance = covariance.si();
+    f64::midpoint(covariance[(0, 0)], covariance[(1, 1)]).sqrt()
 }
 
 /// What a filter did with a part of a measurement that it tested by itself, such as the height of a fix.

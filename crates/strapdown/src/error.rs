@@ -66,6 +66,17 @@ impl From<FilterError> for NavError {
     }
 }
 
+/// Checks that `number` is finite and not negative. An error calls it `what`.
+pub(crate) fn check_zero_or_more(number: f64, what: &'static str) -> Result<(), NavError> {
+    if !number.is_finite() {
+        return Err(NavError::NonFinite { what });
+    }
+    if number < 0.0 {
+        return Err(NavError::Invalid { what });
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::NavError;

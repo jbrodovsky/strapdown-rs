@@ -5,30 +5,32 @@
 //! first corrected into a [`Motion`], which [`mechanize`](crate::mechanize) applies.
 
 use nalgebra::UnitQuaternion;
+use uom::si::f64::Time;
 
-use crate::{Body, Micros, Vec3};
+use crate::{Body, LinearVelocity, Micros, Rot, RotationVector, Vec3};
 
 /// One sample of raw IMU output: increments over an interval that ends at the sample.
 ///
 /// # Examples
 ///
 /// ```
+/// use strapdown::uom::si::{angle, velocity};
 /// use strapdown::{ImuIncrement, Micros, Motion, Vec3};
 ///
 /// let sample = ImuIncrement {
-///     angle: Vec3::new(0.001, 0.0, 0.0),
-///     velocity: Vec3::new(0.0, 0.0, -0.098),
+///     angle: Vec3::forward_right_down::<angle::radian>(0.001, 0.0, 0.0),
+///     velocity: Vec3::forward_right_down::<velocity::meter_per_second>(0.0, 0.0, -0.098),
 ///     interval: Micros(10_000),
 /// };
 /// let motion = Motion::corrected(None, &sample);
-/// assert_eq!(motion.seconds, 0.01);
+/// assert_eq!(motion.duration, Micros(10_000).as_time());
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ImuIncrement {
-    /// The integral of the angular rate relative to inertial space, in radians.
-    pub angle: Vec3<Body>,
-    /// The integral of the specific force, in m/s.
-    pub velocity: Vec3<Body>,
+    /// The integral of the angular rate relative to inertial space.
+    pub angle: Vec3<Body, RotationVector>,
+    /// The integral of the specific force.
+    pub velocity: Vec3<Body, LinearVelocity>,
     /// The length of the interval.
     pub interval: Micros,
 }
@@ -38,12 +40,12 @@ pub struct ImuIncrement {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Motion {
     /// The rotation vector from the body axes at the start to those at the end, relative to
-    /// inertial space, in radians.
-    pub rotation: Vec3<Body>,
-    /// The integral of the specific force, in m/s.
-    pub velocity: Vec3<Body>,
-    /// The length of the interval, in seconds.
-    pub seconds: f64,
+    /// inertial space.
+    pub rotation: Vec3<Body, RotationVector>,
+    /// The integral of the specific force.
+    pub velocity: Vec3<Body, LinearVelocity>,
+    /// The length of the interval.
+    pub duration: Time,
 }
 
 impl Motion {
@@ -54,7 +56,7 @@ impl Motion {
     /// equal. With no previous sample, or if either interval is zero, the terms that need one are
     /// left out.
     pub fn corrected(previous: Option<&ImuIncrement>, current: &ImuIncrement) -> Self {
-        let seconds = current.interval.as_seconds();
+        let duration = current.interval.as_time();
         let (angle, velocity) = (current.angle, current.velocity);
         // What this interval needs on its own: the force turns with the body during it, taken to
         // second order in the angle turned.
@@ -62,10 +64,10 @@ impl Motion {
         let mut motion = Self {
             rotation: angle,
             velocity: velocity + turned * 0.5 + angle.cross(turned) / 6.0,
-            seconds,
+            duration,
         };
         if let Some(previous) = previous.filter(|sample| sample.interval > Micros(0)) {
-            let before = previous.interval.as_seconds();
+            let (seconds, before) = (current.interval.as_seconds(), previous.interval.as_seconds());
             // 1/12 when the intervals are equal, and zero when this one is empty.
             let weight = seconds * seconds / (6.0 * before * (seconds + before));
             // Coning.
@@ -85,9 +87,9 @@ impl Motion {
     pub fn then(&self, next: &Self) -> Self {
         let first = turn(self.rotation);
         Self {
-            rotation: Vec3::from_raw((first * turn(next.rotation)).scaled_axis()),
-            velocity: self.velocity + Vec3::from_raw(first * next.velocity.raw()),
-            seconds: self.seconds + next.seconds,
+            rotation: Vec3::from_si((first * turn(next.rotation)).raw().scaled_axis()),
+            velocity: self.velocity + first * next.velocity,
+            duration: self.duration + next.duration,
         }
     }
 
@@ -96,27 +98,27 @@ impl Motion {
     /// motion.
     ///
     /// `fraction` is between 0 and 1. Nothing checks or clamps it.
-    pub fn split(&self, fraction: f64) -> (Self, Self) {
+    pub(crate) fn split(&self, fraction: f64) -> (Self, Self) {
         let rest = 1.0 - fraction;
         let first = Self {
             rotation: self.rotation * fraction,
             velocity: self.velocity * fraction,
-            seconds: self.seconds * fraction,
+            duration: self.duration * fraction,
         };
         // The second part is resolved in the body axes at its own start.
         let back = turn(-first.rotation);
         let second = Self {
             rotation: self.rotation * rest,
-            velocity: Vec3::from_raw(back * (self.velocity * rest).raw()),
-            seconds: self.seconds * rest,
+            velocity: back * (self.velocity * rest),
+            duration: self.duration * rest,
         };
         (first, second)
     }
 }
 
-/// The rotation by the rotation vector `rotation`.
-fn turn(rotation: Vec3<Body>) -> UnitQuaternion<f64> {
-    UnitQuaternion::from_scaled_axis(*rotation.raw())
+/// The rotation by the rotation vector `rotation`: from the body axes after it to those before it.
+fn turn(rotation: Vec3<Body, RotationVector>) -> Rot<Body, Body> {
+    Rot::from_raw(UnitQuaternion::from_scaled_axis(*rotation.si()))
 }
 
 #[cfg(test)]
@@ -124,6 +126,8 @@ mod tests {
     use super::{ImuIncrement, Motion};
     use crate::{Micros, Vec3};
     use nalgebra::{UnitQuaternion, Vector3};
+    use uom::si::f64::Time;
+    use uom::si::{angle, time, velocity};
 
     fn micros(seconds: f64) -> Micros {
         Micros::from_seconds(seconds).unwrap()
@@ -138,8 +142,8 @@ mod tests {
         let increment = |start: f64, end: f64| {
             let (length, half_square) = (end - start, (end * end - start * start) / 2.0);
             ImuIncrement {
-                angle: Vec3::from_raw(a * length + b * half_square),
-                velocity: Vec3::from_raw(c * length + d * half_square),
+                angle: Vec3::from_si(a * length + b * half_square),
+                velocity: Vec3::from_si(c * length + d * half_square),
                 interval: micros(length),
             }
         };
@@ -157,18 +161,18 @@ mod tests {
             attitude *= UnitQuaternion::from_scaled_axis(rate * step);
         }
         let reference = Motion {
-            rotation: Vec3::from_raw(attitude.scaled_axis()),
-            velocity: Vec3::from_raw(velocity),
-            seconds: h,
+            rotation: Vec3::from_si(attitude.scaled_axis()),
+            velocity: Vec3::from_si(velocity),
+            duration: Time::new::<time::second>(h),
         };
         (motion, reference)
     }
 
     fn sample_motion() -> Motion {
         Motion {
-            rotation: Vec3::new(0.02, -0.05, 0.01),
-            velocity: Vec3::new(0.1, 0.3, -0.98),
-            seconds: 0.01,
+            rotation: Vec3::forward_right_down::<angle::radian>(0.02, -0.05, 0.01),
+            velocity: Vec3::forward_right_down::<velocity::meter_per_second>(0.1, 0.3, -0.98),
+            duration: Time::new::<time::second>(0.01),
         }
     }
 
@@ -177,27 +181,37 @@ mod tests {
         let m = sample_motion();
         let (a, b) = m.split(0.37);
         let joined = a.then(&b);
-        assert!((joined.rotation - m.rotation).norm() < 1e-15);
-        assert!((joined.velocity - m.velocity).norm() < 1e-15);
-        assert!((joined.seconds - m.seconds).abs() < 1e-17);
-        assert!((a.seconds - 0.0037).abs() < 1e-17);
+        assert!((joined.rotation - m.rotation).norm().get::<angle::radian>() < 1e-15);
+        assert!(
+            (joined.velocity - m.velocity)
+                .norm()
+                .get::<velocity::meter_per_second>()
+                < 1e-15
+        );
+        assert!((joined.duration - m.duration).get::<time::second>().abs() < 1e-17);
+        assert!((a.duration.get::<time::second>() - 0.0037).abs() < 1e-17);
     }
 
     #[test]
     fn corrections_hold_for_unequal_intervals() {
         for (h, previous) in [(0.01, 0.01), (0.01, 0.02), (0.004, 0.01)] {
             let (motion, reference) = linear_signal_case(h, previous);
-            assert!((motion.rotation - reference.rotation).norm() < 5e-9);
-            assert!((motion.velocity - reference.velocity).norm() < 5e-7);
-            assert!((motion.seconds - h).abs() < 1e-15);
+            assert!((motion.rotation - reference.rotation).norm().get::<angle::radian>() < 5e-9);
+            assert!(
+                (motion.velocity - reference.velocity)
+                    .norm()
+                    .get::<velocity::meter_per_second>()
+                    < 5e-7
+            );
+            assert!((motion.duration.get::<time::second>() - h).abs() < 1e-15);
         }
     }
 
     #[test]
     fn a_missing_or_empty_interval_adds_no_previous_terms() {
         let sample = |interval| ImuIncrement {
-            angle: Vec3::new(0.02, -0.05, 0.01),
-            velocity: Vec3::new(0.1, 0.3, -0.98),
+            angle: Vec3::forward_right_down::<angle::radian>(0.02, -0.05, 0.01),
+            velocity: Vec3::forward_right_down::<velocity::meter_per_second>(0.1, 0.3, -0.98),
             interval,
         };
         let now = sample(Micros(10_000));

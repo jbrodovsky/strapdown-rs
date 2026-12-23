@@ -20,6 +20,9 @@
 //! - **Invalid values:** a negative accuracy says that the value itself is invalid. With a negative
 //!   horizontal accuracy the fix has no position, and with a negative accuracy of the speed it has no
 //!   velocity. A negative vertical accuracy counts as 1000 m.
+//! - **Invalid places:** a fix has no position either if its latitude is beyond 90 degrees or its
+//!   longitude beyond 180 either way, if one of its coordinates is not finite, or if its height puts it
+//!   within 50 km of the Earth's centre.
 //! - **Sign of the force:** if the accelerometer reads gravity upside down at the start, every force
 //!   is negated.
 //! - **Order:** events come in the order in which they became available, the IMU's first when two
@@ -42,10 +45,11 @@ mod table;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use strapdown::nalgebra::{Matrix2, Matrix3, Vector2, Vector3};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Time, Velocity};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, time, velocity};
 use strapdown::{
-    Body, FixVelocity, Geodetic, GnssFix, ImuIncrement, Micros, Ned, Rot, SensorEvent, SensorSample, StartSigmas,
-    StartState, Vec3,
+    Body, Covariance, FixVelocity, Geodetic, GnssFix, ImuIncrement, LatitudeLongitude, LinearAcceleration,
+    LinearVelocity, Micros, Ned, Rot, SensorEvent, SensorSample, StartSigmas, StartState, Vec3,
 };
 
 use crate::log::{LogItem, LogWriter};
@@ -158,16 +162,16 @@ impl ImuPiece {
     }
 }
 
-/// The fix offset of `seconds` in microseconds, to the nearest one. `path` is the recording, which the
-/// error names.
-fn offset_in_microseconds(path: &Path, seconds: f64) -> Result<i64, ImportError> {
+/// `fix_offset` in microseconds, to the nearest one. `path` is the recording, which the error names.
+fn offset_in_microseconds(path: &Path, fix_offset: Time) -> Result<i64, ImportError> {
+    let seconds = fix_offset.get::<time::second>();
     // Not true of a NaN.
     let within = seconds.abs() <= LONGEST_FIX_OFFSET;
     let size = Micros::from_seconds(seconds.abs()).and_then(|size| i64::try_from(size.0).ok());
     let offset = size.map(|size| if seconds < 0.0 { size.saturating_neg() } else { size });
     offset.filter(|_| within).ok_or_else(|| ImportError::FixOffset {
         path: path.to_owned(),
-        seconds,
+        fix_offset,
     })
 }
 
@@ -216,20 +220,29 @@ struct FixReport {
 impl FixReport {
     /// The fix, or `None` if it has no usable position.
     fn to_fix(&self) -> Option<GnssFix> {
-        // Neither of the first two holds for a NaN. A missing accuracy is NaN, and does not make the
-        // position invalid.
-        let on_earth = self.latitude.abs() <= 90.0 && self.longitude.abs() <= 180.0;
+        // The first does not hold for a NaN. A missing accuracy is NaN, and does not make the position
+        // invalid.
+        let on_earth = self.longitude.abs() <= 180.0;
         if !on_earth || self.horizontal_accuracy < 0.0 {
             return None;
         }
-        let position = Geodetic::from_degrees(self.latitude, self.longitude, self.height).to_ecef();
-        // Fails if the height is not finite, or at the Earth's centre.
+        // Fails if the latitude is beyond 90 degrees, or if one of the three is not finite.
+        let place = Geodetic::new(
+            LatitudeLongitude {
+                latitude: Angle::new::<angle::degree>(self.latitude),
+                longitude: Angle::new::<angle::degree>(self.longitude),
+            },
+            Length::new::<length::meter>(self.height),
+        );
+        let position = place.ok()?.to_ecef();
+        // Fails within 50 km of the Earth's centre, which only a height far below the ground gives.
         Geodetic::from_ecef(&position).ok()?;
-        let horizontal = variance(self.horizontal_accuracy, &HORIZONTAL);
-        let vertical = variance(self.vertical_accuracy, &VERTICAL);
+        let horizontal = deviation(self.horizontal_accuracy, &HORIZONTAL);
+        let vertical = deviation(self.vertical_accuracy, &VERTICAL);
+        let deviations = [horizontal, horizontal, vertical];
         Some(GnssFix {
             position,
-            position_covariance: Matrix3::from_diagonal(&Vector3::new(horizontal, horizontal, vertical)),
+            position_covariance: Covariance::from_standard_deviations::<length::meter>(deviations),
             velocity: self.velocity(),
         })
     }
@@ -242,9 +255,11 @@ impl FixReport {
             return FixVelocity::None;
         }
         let (east, north) = bearing.to_radians().sin_cos();
+        let deviation = deviation(self.speed_accuracy, &SPEED);
         FixVelocity::Ground {
-            north_east: Vector2::new(north, east) * speed,
-            covariance: Matrix2::from_diagonal_element(variance(self.speed_accuracy, &SPEED)),
+            north: Velocity::new::<velocity::meter_per_second>(north * speed),
+            east: Velocity::new::<velocity::meter_per_second>(east * speed),
+            covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([deviation; 2]),
         }
     }
 }
@@ -254,14 +269,13 @@ fn reported(number: f64) -> Option<f64> {
     Some(number).filter(|number| number.is_finite() && *number >= 0.0)
 }
 
-/// The variance that an `accuracy` stands for. One of exactly 0 is missing: Android gives that where
-/// it has none.
-fn variance(accuracy: f64, limits: &AccuracyLimits) -> f64 {
-    let sigma = reported(accuracy)
+/// The standard deviation that an `accuracy` stands for. One of exactly 0 is missing: Android gives that
+/// where it has none.
+fn deviation(accuracy: f64, limits: &AccuracyLimits) -> f64 {
+    reported(accuracy)
         .filter(|sigma| *sigma > 0.0)
         .unwrap_or(limits.missing)
-        .max(limits.floor);
-    sigma * sigma
+        .max(limits.floor)
 }
 
 /// Whether the accelerometer whose file is `path` reads gravity upside down: at rest it should read
@@ -269,11 +283,11 @@ fn variance(accuracy: f64, limits: &AccuracyLimits) -> f64 {
 /// recording. The mean of the first 400 decides.
 fn force_is_reversed(
     path: &Path,
-    samples: impl Iterator<Item = (Vec3<Body>, Rot<Body, Ned>)>,
+    samples: impl Iterator<Item = (Vec3<Body, LinearAcceleration>, Rot<Body, Ned>)>,
 ) -> Result<bool, ImportError> {
     let upwards: Vec<f64> = samples
         .take(SIGN_SAMPLES)
-        .map(|(force, attitude)| -(attitude * force).raw().z)
+        .map(|(force, attitude)| -(attitude * force).get::<acceleration::meter_per_second_squared>().z)
         .collect();
     let up = upwards.iter().sum::<f64>() / upwards.len() as f64;
     // Not true of a NaN.
@@ -282,7 +296,7 @@ fn force_is_reversed(
     } else {
         Err(ImportError::NoGravity {
             path: path.to_owned(),
-            up,
+            up: Acceleration::new::<acceleration::meter_per_second_squared>(up),
         })
     }
 }
@@ -372,7 +386,7 @@ fn find_start(recording: &Recording, pieces: &[ImuPiece], refused: &mut Refused)
         if fix.time < time && around.is_some_and(|piece| piece.increment.is_none()) {
             continue;
         }
-        let FixVelocity::Ground { north_east, .. } = fix.value.velocity else {
+        let FixVelocity::Ground { north, east, .. } = fix.value.velocity else {
             refused.without_velocity = refused.without_velocity.saturating_add(1);
             continue;
         };
@@ -382,7 +396,13 @@ fn find_start(recording: &Recording, pieces: &[ImuPiece], refused: &mut Refused)
             refused.without_orientation = refused.without_orientation.saturating_add(1);
             continue;
         };
-        let state = start_state(micros(time), &fix.value, north_east, attitude.value)?;
+        // A phone reports no vertical speed.
+        let velocity = Vec3::north_east_down::<velocity::meter_per_second>(
+            north.get::<velocity::meter_per_second>(),
+            east.get::<velocity::meter_per_second>(),
+            0.0,
+        );
+        let state = start_state(micros(time), &fix.value, velocity, attitude.value)?;
         return Some(RunStart {
             state,
             piece,
@@ -392,25 +412,29 @@ fn find_start(recording: &Recording, pieces: &[ImuPiece], refused: &mut Refused)
     None
 }
 
-/// The state at `time` of a run that starts from `fix`. `None` if the fix has no latitude, which
-/// [`FixReport::to_fix`] rules out.
-fn start_state(time: Micros, fix: &GnssFix, north_east: Vector2<f64>, attitude: Rot<Body, Ned>) -> Option<StartState> {
+/// The state at `time` of a run that starts from `fix` with this velocity and attitude. `None` if the fix has
+/// no latitude, which [`FixReport::to_fix`] rules out.
+fn start_state(
+    time: Micros,
+    fix: &GnssFix,
+    velocity: Vec3<Ned, LinearVelocity>,
+    attitude: Rot<Body, Ned>,
+) -> Option<StartState> {
     let ned_to_ecef = Geodetic::from_ecef(&fix.position).ok()?.ned_to_ecef();
     // One number holds for every direction, so it must cover the worst one.
-    let variance = fix.position_covariance.diagonal().max();
+    let variance = fix.position_covariance.si().diagonal().max();
     Some(StartState {
         time,
         position: fix.position,
-        // A phone reports no vertical speed.
-        velocity: ned_to_ecef * Vec3::new(north_east.x, north_east.y, 0.0),
+        velocity: ned_to_ecef * velocity,
         attitude: ned_to_ecef * attitude,
         sigmas: StartSigmas {
-            position: variance.sqrt(),
-            velocity: 1.0,
-            tilt: 0.3,
-            heading: HEADING_SIGMA,
-            accel_bias: 0.1,
-            gyro_bias: 3.2e-3,
+            position: Length::new::<length::meter>(variance.sqrt()),
+            velocity: Velocity::new::<velocity::meter_per_second>(1.0),
+            tilt: Angle::new::<angle::radian>(0.3),
+            heading: Angle::new::<angle::radian>(HEADING_SIGMA),
+            accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.1),
+            gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(3.2e-3),
         },
     })
 }

@@ -44,9 +44,18 @@ use crate::{NavError, Outcome};
 ///
 /// ```
 /// use core::num::NonZeroU32;
-/// use strapdown::{GateConfig, InsConfig, InsNoise};
+/// use strapdown::uom::si::{acceleration, angular_velocity};
+/// use strapdown::{
+///     AccelBiasWalk, AccelNoise, GateConfig, GyroBiasWalk, GyroNoise, InsConfig, InsNoise,
+/// };
 ///
-/// let noise = InsNoise { accel: 0.05, gyro: 1e-3, accel_bias: 1e-3, gyro_bias: 1e-5, extra: [] };
+/// let noise = InsNoise {
+///     accel: AccelNoise::per_root_hertz::<acceleration::meter_per_second_squared>(0.05),
+///     gyro: GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(1e-3),
+///     accel_bias: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(1e-3),
+///     gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-5),
+///     extra: [],
+/// };
 /// let default = GateConfig { probability: 0.999, inflation: 4.0, forced_after: NonZeroU32::new(5) };
 /// assert_eq!(InsConfig::new(noise).gate, Some(default));
 /// let stricter = GateConfig { probability: 0.99, ..GateConfig::default() };

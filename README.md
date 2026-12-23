@@ -21,10 +21,15 @@ Three crates. [`strapdown`](crates/strapdown/) and
 [`strapdown-physics`](crates/strapdown-physics/) are `no_std`. `strapdown` has:
 
 - time in whole microseconds (`Micros`);
-- vectors and rotations that carry their reference frame in the type (`Vec3`, `Rot`, and the
-  frames `Ecef`, `Ned`, `Ltp` and `Body`);
+- vectors that carry their reference frame and what they measure in the type, such as a
+  `Vec3<Ecef, Position>`, with `uom`'s units to write them down in, and covariances that do the same
+  (`Covariance`);
+- rotations between two frames (`Rot`), the frames `Ecef`, `Ned`, `Ltp` and `Body`, and attitudes from
+  roll, pitch and heading (`RollPitchHeading`);
 - the WGS84 Earth model (`Geodetic`, `gravity`) and a local tangent plane (`TangentPlane`);
 - raw IMU increments and their coning and sculling corrections (`ImuIncrement`, `Motion`);
+- the noise of inertial sensors in the units of a datasheet (`AccelNoise`, `GyroNoise`,
+  `AccelBiasWalk`, `GyroBiasWalk`);
 - the navigation state and its Earth-frame mechanization (`NavState`, `mechanize`);
 - an inertial navigation system (`Ins`) that takes IMU and GNSS events and runs any Gaussian filter
   from `estimate`, such as an EKF or a UKF;
@@ -54,7 +59,7 @@ side. It writes a log of their solutions, a plot of their tracks and a summary t
 the recording that is shipped here:
 
 ```bash
-cargo run --release -p strapdown-cli -- import --from table --stamps start --fix-offset 0.805 \
+cargo run --release -p strapdown-cli -- import --from table --stamps start --fix-offset-s 0.805 \
   crates/strapdown-cli/tests/fixtures/test_data.csv -o target/test_data.mcap
 cargo run --release -p strapdown-cli -- replay examples/replay.toml
 ```

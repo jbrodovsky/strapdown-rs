@@ -44,6 +44,9 @@ strapdown-physics = { path = "crates/strapdown-physics", version = "0.1.0" }
 thiserror = "2"
 # Config files.
 toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+# Units for the numbers in the public API. `autoconvert` stays off, since it is for base units other
+# than those of the SI, and `std` would leave out microcontrollers.
+uom = { version = "0.38", default-features = false, features = ["f64", "si"] }
 
 [workspace.lints.rust]
 unknown_lints = "allow"

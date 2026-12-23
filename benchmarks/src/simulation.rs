@@ -17,9 +17,12 @@ use std::process;
 use rand_chacha::ChaCha12Rng;
 use rand_core::SeedableRng;
 use rand_distr::{Distribution, StandardNormal};
-use strapdown::nalgebra::{Matrix2, Matrix3, UnitQuaternion, Vector3};
+use strapdown::nalgebra::{Matrix3, UnitQuaternion, Vector3};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
-    Ecef, FixVelocity, Geodetic, GnssFix, Micros, NavState15, Ned, Rot, SensorEvent, SensorSample, SensorSource,
+    AccelBiasWalk, AccelNoise, Covariance, Ecef, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise,
+    LatitudeLongitude, LinearVelocity, Micros, NavState15, Ned, Position, Rot, SensorEvent, SensorSample, SensorSource,
     StartSigmas, StartState, Vec3,
 };
 use strapdown_cli::log::{LogItem, LogWriter};
@@ -51,34 +54,36 @@ pub(crate) const VIBRATION: f64 = 5.0;
 ///   say "MUST"). It is then multiplied by [`VIBRATION`].
 /// - **Random walks:** what the same section recommends to stay below, 30 ug and 0.001 deg/s times root
 ///   hertz. It says "SHOULD", so a phone may have more.
-/// - **Biases at the start:** what the log of every recording states as their uncertainty: see [`SIGMAS`].
-pub(crate) const IMU: ImuErrors = ImuErrors {
-    accel_noise: 400e-6 * GRAVITY,
-    gyro_noise: 0.014_f64.to_radians(),
-    accel_bias_walk: 30e-6 * GRAVITY,
-    gyro_bias_walk: 0.001_f64.to_radians(),
-    accel_turn_on: SIGMAS.accel_bias,
-    gyro_turn_on: SIGMAS.gyro_bias,
-    ..ImuErrors::PERFECT
+/// - **Biases at the start:** what the log of every recording states as their uncertainty: see [`sigmas`].
+pub(crate) fn imu() -> ImuErrors {
+    ImuErrors {
+        accel_noise: AccelNoise::per_root_hertz::<acceleration::standard_gravity>(400e-6),
+        gyro_noise: GyroNoise::per_root_hertz::<angular_velocity::degree_per_second>(0.014),
+        accel_bias_walk: AccelBiasWalk::per_root_second::<acceleration::standard_gravity>(30e-6),
+        gyro_bias_walk: GyroBiasWalk::per_root_second::<angular_velocity::degree_per_second>(0.001),
+        accel_turn_on: sigmas().accel_bias,
+        gyro_turn_on: sigmas().gyro_bias,
+        ..ImuErrors::perfect()
+    }
+    .with_vibration(VIBRATION)
 }
-.with_vibration(VIBRATION);
-
-/// Standard gravity, in m/s^2.
-const GRAVITY: f64 = 9.806_65;
 
 /// How uncertain a start states to be: the numbers that `strapdown import` gives the start of every phone
 /// recording, but for the position, which is as uncertain as the first fix.
-pub(crate) const SIGMAS: StartSigmas = StartSigmas {
-    position: 0.0,
-    velocity: 1.0,
-    tilt: 0.3,
-    heading: 1.0,
-    accel_bias: 0.1,
-    gyro_bias: 3.2e-3,
-};
+pub(crate) fn sigmas() -> StartSigmas {
+    StartSigmas {
+        // One number holds for every direction, so it is that of the worst.
+        position: Length::new::<length::meter>(WHITE[2].hypot(LASTING[2])),
+        velocity: Velocity::new::<velocity::meter_per_second>(1.0),
+        tilt: Angle::new::<angle::radian>(0.3),
+        heading: Angle::new::<angle::radian>(1.0),
+        accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.1),
+        gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(3.2e-3),
+    }
+}
 
 /// How far off the tilt of a start really is, in rad: 2 degrees. **An assumption.** A phone finds its tilt
-/// far better than [`SIGMAS`] states. The heading is as far off as it states, 57 degrees: that of the
+/// far better than [`sigmas`] states. The heading is as far off as it states, 57 degrees: that of the
 /// recordings was measured at 40 to 66 degrees RMS.
 const TILT_ERROR: f64 = 0.035;
 
@@ -113,22 +118,31 @@ const VELOCITY: f64 = 0.2;
 const STREAM: u64 = 3;
 
 /// The numbers of the receiver that `strapdown-physics` simulates. It knows of no lasting error.
-const RECEIVER: GnssErrors = GnssErrors {
-    position_ned: WHITE,
-    velocity_ned: [VELOCITY, VELOCITY, VELOCITY],
-    interval: Micros(1_000_000),
-    // A fix rarely comes just when an IMU sample does.
-    first_at: Micros(1_004_000),
-    lever_arm: Vec3::new(0.0, 0.0, 0.0),
-};
+fn receiver() -> GnssErrors {
+    GnssErrors {
+        position_ned: WHITE.map(Length::new::<length::meter>),
+        velocity_ned: [VELOCITY, VELOCITY, VELOCITY].map(Velocity::new::<velocity::meter_per_second>),
+        interval: Micros(1_000_000),
+        // A fix rarely comes just when an IMU sample does.
+        first_at: Micros(1_004_000),
+        lever_arm: Vec3::zeros(),
+    }
+}
 
 /// The latitude at which the drives start, in degrees. It has no meaning, but EKF2's error in the radius of the
 /// Earth depends on it: see the documentation of its contender.
 pub(crate) const LATITUDE: f64 = 45.0;
 
 /// Where the drives start.
-const fn origin() -> Geodetic {
-    Geodetic::from_degrees(LATITUDE, 10.0, 100.0)
+fn origin() -> Geodetic {
+    Geodetic::new(
+        LatitudeLongitude {
+            latitude: Angle::new::<angle::degree>(LATITUDE),
+            longitude: Angle::new::<angle::degree>(10.0),
+        },
+        Length::new::<length::meter>(100.0),
+    )
+    .expect("the constants above are a place on the Earth")
 }
 
 /// The part of the errors that `strapdown-physics` does not simulate: that of the start, and the lasting one
@@ -153,36 +167,32 @@ impl Errors {
     }
 
     /// The lasting error at `time`, which must not be before the last.
-    fn lasting_at(&mut self, time: Micros) -> Vec3<Ned> {
+    fn lasting_at(&mut self, time: Micros) -> Vec3<Ned, Position> {
         let since = time.since(self.time).unwrap_or_default().as_seconds();
         let left = (-since / LASTS).exp();
         let new = draws(&mut self.rng, LASTING);
         self.lasting = self.lasting * left + new * (1.0 - left * left).sqrt();
         self.time = time;
-        Vec3::from_raw(self.lasting)
+        Vec3::from_si(self.lasting)
     }
 
     /// A start as a phone gives it: at its first fix, with the attitude of its compass and its gyroscope.
     fn start(&mut self, truth: &NavState15<f64>) -> StartState {
         let to_ecef = origin().ned_to_ecef();
         let new = draws(&mut self.rng, WHITE);
-        let position = self.lasting_at(Micros(0)) + Vec3::from_raw(new);
+        let position = self.lasting_at(Micros(0)) + Vec3::from_si(new);
         // A phone gives no vertical velocity, and an import then takes it to be zero.
         let speed = draws(&mut self.rng, [VELOCITY, VELOCITY, 0.0]);
         let tilt = draws(&mut self.rng, [TILT_ERROR, TILT_ERROR, 0.0]);
-        let heading = draws(&mut self.rng, [0.0, 0.0, SIGMAS.heading]);
+        let heading = draws(&mut self.rng, [0.0, 0.0, sigmas().heading.get::<angle::radian>()]);
         let turn = UnitQuaternion::from_scaled_axis(tilt) * UnitQuaternion::from_scaled_axis(heading);
         let turn: Rot<Ned, Ned> = Rot::from_raw(turn);
         StartState {
             time: Micros(0),
             position: truth.position + to_ecef * position,
-            velocity: truth.velocity + to_ecef * Vec3::<Ned>::from_raw(speed),
+            velocity: truth.velocity + to_ecef * Vec3::<Ned, LinearVelocity>::from_si(speed),
             attitude: to_ecef * turn * to_ecef.inverse() * truth.attitude,
-            sigmas: StartSigmas {
-                // One number holds for every direction, so it is that of the worst.
-                position: WHITE[2].hypot(LASTING[2]),
-                ..SIGMAS
-            },
+            sigmas: sigmas(),
         }
     }
 
@@ -192,15 +202,21 @@ impl Errors {
         let to_ecef = origin().ned_to_ecef();
         let variance = |axis: usize| WHITE[axis].powi(2) + LASTING[axis].powi(2);
         let velocity = match &fix.velocity {
-            FixVelocity::Full { velocity, .. } => FixVelocity::Ground {
-                north_east: (to_ecef.inverse() * *velocity).raw().xy(),
-                covariance: Matrix2::from_diagonal_element(VELOCITY * VELOCITY),
-            },
+            FixVelocity::Full { velocity, .. } => {
+                let velocity = (to_ecef.inverse() * *velocity).get::<velocity::meter_per_second>();
+                FixVelocity::Ground {
+                    north: Velocity::new::<velocity::meter_per_second>(velocity.x),
+                    east: Velocity::new::<velocity::meter_per_second>(velocity.y),
+                    covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([VELOCITY; 2]),
+                }
+            }
             other => *other,
         };
         GnssFix {
             position: fix.position + to_ecef * self.lasting_at(time),
-            position_covariance: Matrix3::from_diagonal(&Vector3::from_fn(|axis, _| variance(axis))),
+            position_covariance: Covariance::from_si(Matrix3::from_diagonal(&Vector3::from_fn(|axis, _| {
+                variance(axis)
+            }))),
             velocity,
         }
     }
@@ -227,7 +243,7 @@ impl SimulatedDrive {
     pub fn new(seconds: u64, seed: u64) -> Self {
         let motion = PrescribedMotion::new(origin(), City::new(seconds));
         let duration = Micros(seconds * 1_000_000);
-        let mut sensors = SimulatedSensors::new(motion.clone(), IMU, IMU_INTERVAL, Some(RECEIVER), duration, seed)
+        let mut sensors = SimulatedSensors::new(motion.clone(), imu(), IMU_INTERVAL, Some(receiver()), duration, seed)
             .expect("the constants above can be used");
         let mut errors = Errors::new(seed);
         let start = errors.start(&motion.truth(Micros(0)));
@@ -242,7 +258,7 @@ impl SimulatedDrive {
     }
 
     /// Where the phone was at `time`.
-    pub fn position(&self, time: Micros) -> Vec3<Ecef> {
+    pub fn position(&self, time: Micros) -> Vec3<Ecef, Position> {
         self.motion.truth(time).position
     }
 
@@ -391,7 +407,80 @@ pub struct Simulated {
 
 #[cfg(test)]
 mod tests {
+    use strapdown::Body;
+    use strapdown::nalgebra::{Matrix2, SMatrix, Vector2};
+
     use super::*;
+
+    /// The published results of the simulated drives rest on these numbers, to the last bit.
+    #[test]
+    fn the_imu_has_the_numbers_that_its_documentation_states() {
+        let imu = imu();
+        let found = [
+            imu.accel_noise.si(),
+            imu.gyro_noise.si(),
+            imu.accel_bias_walk.si(),
+            imu.gyro_bias_walk.si(),
+            imu.accel_turn_on.value,
+            imu.gyro_turn_on.value,
+        ];
+        let expected = [
+            400e-6 * 9.806_65 * 5.0,
+            0.014_f64.to_radians() * 5.0,
+            30e-6 * 9.806_65,
+            0.001_f64.to_radians(),
+            0.1,
+            3.2e-3,
+        ];
+        assert_eq!(found.map(f64::to_bits), expected.map(f64::to_bits));
+    }
+
+    /// The bits of the numbers that `matrix` holds, column by column.
+    fn bits<const R: usize, const C: usize>(matrix: &SMatrix<f64, R, C>) -> Vec<u64> {
+        matrix.iter().map(|element| element.to_bits()).collect()
+    }
+
+    /// The published results rest on these numbers too, also to the last bit.
+    #[test]
+    fn a_start_and_a_fix_state_the_numbers_that_the_constants_give() {
+        let sigmas = SimulatedDrive::new(1, 1).start.sigmas;
+        let found = [
+            sigmas.position.value,
+            sigmas.velocity.value,
+            sigmas.tilt.value,
+            sigmas.heading.value,
+            sigmas.accel_bias.value,
+            sigmas.gyro_bias.value,
+        ];
+        let expected = [0.75_f64.hypot(5.25), 1.0, 0.3, 1.0, 0.1, 3.2e-3];
+        assert_eq!(found.map(f64::to_bits), expected.map(f64::to_bits));
+
+        let full = Vector3::new(-3.1, 7.3, 0.4);
+        let fix = GnssFix {
+            position: origin().to_ecef(),
+            position_covariance: Covariance::from_standard_deviations::<length::meter>(WHITE),
+            velocity: FixVelocity::Full {
+                velocity: Vec3::from_si(full),
+                covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([VELOCITY; 3]),
+            },
+        };
+        let fix = Errors::new(1).phones_fix(Micros(1_004_000), &fix);
+        let variances = Vector3::new(0.25 + 12.25, 0.25 + 12.25, 0.5625 + 27.5625);
+        let expected = Matrix3::from_diagonal(&variances);
+        assert_eq!(bits(fix.position_covariance.si()), bits(&expected));
+        let FixVelocity::Ground {
+            north,
+            east,
+            covariance,
+        } = fix.velocity
+        else {
+            panic!("a phone gives no vertical velocity: {:?}", fix.velocity)
+        };
+        let along_ned = origin().ned_to_ecef().raw().inverse() * full;
+        assert_eq!(bits(&Vector2::new(north.value, east.value)), bits(&along_ned.xy()));
+        let expected = Matrix2::from_diagonal_element(0.2 * 0.2);
+        assert_eq!(bits(covariance.si()), bits(&expected));
+    }
 
     /// The errors of the fixes of a drive, along north, east and down.
     fn errors_of_fixes(drive: &SimulatedDrive) -> Vec<Vector3<f64>> {
@@ -401,7 +490,7 @@ mod tests {
         });
         let to_ned = origin().ned_to_ecef().inverse();
         fixes
-            .map(|(time, fix)| *(to_ned * (fix.position - drive.position(time))).raw())
+            .map(|(time, fix)| (to_ned * (fix.position - drive.position(time))).get::<length::meter>())
             .collect()
     }
 
@@ -451,11 +540,11 @@ mod tests {
             panic!("no fix")
         };
         let variance = WHITE[0].powi(2) + LASTING[0].powi(2);
-        assert!((fix.position_covariance[(0, 0)] - variance).abs() < 1e-12);
+        assert!((fix.position_covariance.si()[(0, 0)] - variance).abs() < 1e-12);
         let FixVelocity::Ground { covariance, .. } = fix.velocity else {
             panic!("a phone gives no vertical velocity: {:?}", fix.velocity)
         };
-        assert!((covariance[(1, 1)] - VELOCITY * VELOCITY).abs() < 1e-12);
+        assert!((covariance.si()[(1, 1)] - VELOCITY * VELOCITY).abs() < 1e-12);
     }
 
     #[test]
@@ -466,13 +555,20 @@ mod tests {
                 let to_ned = origin().ned_to_ecef().inverse();
                 let truth = to_ned * drive.motion.truth(Micros(0)).attitude;
                 let error = (to_ned * drive.start.attitude) * truth.inverse();
-                let (tilt, _, heading) = error.raw().euler_angles();
-                (tilt, heading)
+                // The error is a turn about the axes north, east and down, which reads like an attitude.
+                let angles = Rot::<Body, Ned>::from_raw(*error.raw()).roll_pitch_heading();
+                (
+                    angles.roll.get::<angle::radian>(),
+                    angles.heading.get::<angle::radian>(),
+                )
             })
             .collect();
         let tilt = root_mean_square(starts.iter().map(|(tilt, _)| *tilt));
         let heading = root_mean_square(starts.iter().map(|(_, heading)| *heading));
         assert!((tilt / TILT_ERROR - 1.0).abs() < 0.15, "{tilt}");
-        assert!((heading / SIGMAS.heading - 1.0).abs() < 0.15, "{heading}");
+        assert!(
+            (heading / sigmas().heading.get::<angle::radian>() - 1.0).abs() < 0.15,
+            "{heading}"
+        );
     }
 }

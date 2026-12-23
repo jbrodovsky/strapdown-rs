@@ -29,9 +29,12 @@ use strapdown::estimate::consistency::{self, chi_squared_bounds};
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::{Ekf, Ukf};
 use strapdown::nalgebra::{self, RealField, SMatrix, UnitQuaternion, Vector3};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
-    Estimator, GateConfig, Geodetic, Ins, InsConfig, InsFilter, InsNoise, MeasurementKind, MeasurementReport, Micros,
-    NavState15, Outcome, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+    AccelBiasWalk, Estimator, GateConfig, Geodetic, GyroBiasWalk, Ins, InsConfig, InsFilter, InsNoise,
+    LatitudeLongitude, MeasurementKind, MeasurementReport, Micros, NavState15, Outcome, Rot, SensorEvent, SensorSample,
+    SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
 
@@ -50,37 +53,46 @@ const IMU_INTERVAL: Micros = Micros(10_000);
 const AFTER_GAP: [Micros; 3] = [Micros(2_000_000), Micros(5_000_000), Micros(10_000_000)];
 
 /// The uncertainty of the starting state, from which its errors are drawn.
-const START_SIGMAS: StartSigmas = StartSigmas {
-    position: 2.0,
-    velocity: 0.2,
-    tilt: 1.0_f64.to_radians(),
-    heading: 2.0_f64.to_radians(),
-    accel_bias: 0.03,
-    gyro_bias: 1e-3,
-};
-
-const fn origin() -> Geodetic {
-    Geodetic::from_degrees(45.0, 10.0, 100.0)
+fn start_sigmas() -> StartSigmas {
+    StartSigmas {
+        position: Length::new::<length::meter>(2.0),
+        velocity: Velocity::new::<velocity::meter_per_second>(0.2),
+        tilt: Angle::new::<angle::degree>(1.0),
+        heading: Angle::new::<angle::degree>(2.0),
+        accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
+        gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
+    }
 }
 
-const fn imu_errors() -> ImuErrors {
+fn origin() -> Geodetic {
+    Geodetic::new(
+        LatitudeLongitude {
+            latitude: Angle::new::<angle::degree>(45.0),
+            longitude: Angle::new::<angle::degree>(10.0),
+        },
+        Length::new::<length::meter>(100.0),
+    )
+    .unwrap()
+}
+
+fn imu_errors() -> ImuErrors {
     ImuErrors {
-        accel_bias_walk: 1e-4,
-        gyro_bias_walk: 1e-6,
-        accel_turn_on: START_SIGMAS.accel_bias,
-        gyro_turn_on: START_SIGMAS.gyro_bias,
-        ..ImuErrors::BMI088.with_vibration(5.0)
+        accel_bias_walk: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(1e-4),
+        gyro_bias_walk: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-6),
+        accel_turn_on: start_sigmas().accel_bias,
+        gyro_turn_on: start_sigmas().gyro_bias,
+        ..ImuErrors::bmi088().with_vibration(5.0)
     }
 }
 
 /// A fix a second, between IMU samples.
-const fn gnss_errors() -> GnssErrors {
+fn gnss_errors() -> GnssErrors {
     GnssErrors {
-        position_ned: [1.5, 1.5, 3.0],
-        velocity_ned: [0.1, 0.1, 0.2],
+        position_ned: [1.5, 1.5, 3.0].map(Length::new::<length::meter>),
+        velocity_ned: [0.1, 0.1, 0.2].map(Velocity::new::<velocity::meter_per_second>),
         interval: Micros(1_000_000),
         first_at: Micros(1_004_000),
-        lever_arm: Vec3::new(0.3, 0.1, -0.2),
+        lever_arm: Vec3::forward_right_down::<length::meter>(0.3, 0.1, -0.2),
     }
 }
 
@@ -100,16 +112,20 @@ fn config(gate: Option<GateConfig>) -> InsConfig<0> {
     }
 }
 
-/// The true state at the start, moved by errors with the deviations of [`START_SIGMAS`].
+/// The true state at the start, moved by errors with the deviations of [`start_sigmas`].
 fn start(truth: &NavState15<f64>, seed: u64) -> StartState {
     let mut rng = ChaCha12Rng::seed_from_u64(seed);
     // The simulated sensors use streams 1 and 2 of the same seed.
     rng.set_stream(3);
     let mut draw = || Vector3::from_fn(|_, _| StandardNormal.sample(&mut rng));
-    let sigmas = START_SIGMAS;
-    let position = truth.position + Vec3::from_raw(draw() * sigmas.position);
-    let velocity = truth.velocity + Vec3::from_raw(draw() * sigmas.velocity);
-    let about_ned = draw().component_mul(&Vector3::new(sigmas.tilt, sigmas.tilt, sigmas.heading));
+    let sigmas = start_sigmas();
+    let position = truth.position + Vec3::from_si(draw() * sigmas.position.value);
+    let velocity = truth.velocity + Vec3::from_si(draw() * sigmas.velocity.value);
+    let about_ned = draw().component_mul(&Vector3::new(
+        sigmas.tilt.value,
+        sigmas.tilt.value,
+        sigmas.heading.value,
+    ));
     let turn = origin().ned_to_ecef().raw() * about_ned;
     StartState {
         time: Micros(0),
@@ -181,7 +197,12 @@ where
     let gnss = Some(gnss_errors());
     let mut sensors = SimulatedSensors::new(motion, imu_errors(), IMU_INTERVAL, gnss, DURATION, seed).unwrap();
     let start = start(&sensors.truth(), seed);
-    let mut ins = Ins::new(filter(start.mean(), start.covariance([])), start.time, config(gate)).unwrap();
+    let mut ins = Ins::new(
+        filter(start.mean(), start.covariance([]).unwrap()),
+        start.time,
+        config(gate),
+    )
+    .unwrap();
 
     let (mut position_nis, mut velocity_nis) = (Vec::new(), Vec::new());
     let mut rejected = Vec::new();

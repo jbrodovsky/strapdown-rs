@@ -10,8 +10,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use strapdown::nalgebra::{UnitQuaternion, Vector3};
+use strapdown::uom::si::length;
 use strapdown::{
-    Body, Estimator, Geodetic, MeasurementReport, Micros, NavError, NavSolution, Ned, Rot, SensorEvent, SensorSample,
+    Body, Estimator, Geodetic, MeasurementReport, Micros, NavError, NavSolution, Rot, SensorEvent, SensorSample,
     SensorSource, StartState, Vec3,
 };
 use strapdown_cli::log::{LogError, LogReader};
@@ -112,11 +113,38 @@ pub(crate) fn in_parallel<Job: Sync, Done: Send>(
     done.into_iter().map(|(_, result)| result).collect()
 }
 
+/// An [`ErrorSummary`] as plain numbers. The distances are in metres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ErrorsInMetres {
+    /// How many distances there are.
+    pub count: usize,
+    /// The root of their mean square.
+    pub rms: f64,
+    /// The one in the middle, or the mean of the two there.
+    pub median: f64,
+    /// The 95th percentile, on a straight line between the two distances around it.
+    pub p95: f64,
+    /// The largest.
+    pub max: f64,
+}
+
+impl From<ErrorSummary> for ErrorsInMetres {
+    fn from(errors: ErrorSummary) -> Self {
+        Self {
+            count: errors.count,
+            rms: errors.rms.get::<length::meter>(),
+            median: errors.median.get::<length::meter>(),
+            p95: errors.p95.get::<length::meter>(),
+            max: errors.max.get::<length::meter>(),
+        }
+    }
+}
+
 /// How a contender did on one recording, without the first [`SETTLING`] of each run.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Score {
     /// The horizontal errors at the fixes that were withheld.
-    pub errors: ErrorSummary,
+    pub errors: ErrorsInMetres,
     /// The normalised innovation squared per degree of freedom of the positions that it was given, by
     /// its own account, or NaN if it gave none.
     pub nis_per_degree: f64,
@@ -152,8 +180,8 @@ pub fn score(contender: &Contender, tuning: &Tuning, log: &Path, withhold: Withh
     let scored = scored.map_err(|error| with_causes(&error))?;
     let Validity { solutions, not_valid } = validity.get();
     Ok(Score {
-        errors: scored.errors,
-        nis_per_degree: scored.position_nis,
+        errors: scored.errors.into(),
+        nis_per_degree: scored.position_nis_per_degree_of_freedom,
         solutions,
         not_valid,
     })
@@ -210,7 +238,7 @@ impl Entrant {
     /// Checks the navigator's newest solution, and counts it if the filter has settled.
     fn check_solution(&self) -> Result<(), NavError> {
         let solution = self.navigator.solution();
-        if !solution.position.raw().iter().all(|component| component.is_finite()) {
+        if !solution.position.si().iter().all(|component| component.is_finite()) {
             return Err(NavError::NonFinite { what: "its position" });
         }
         if solution.time >= self.settled_at {
@@ -253,8 +281,8 @@ impl Estimator for Entrant {
 /// The smallest turn of the body axes after which the vehicle is level in `start`.
 fn to_level_axes(start: &StartState) -> Result<Rot<Body, Body>, NavError> {
     let to_ned = Geodetic::from_ecef(&start.position)?.ned_to_ecef().inverse();
-    let down = (to_ned * start.attitude).inverse() * Vec3::<Ned>::new(0.0, 0.0, 1.0);
-    let turn = UnitQuaternion::rotation_between(down.raw(), &Vector3::z())
+    let down = (to_ned * start.attitude).inverse().raw() * Vector3::z();
+    let turn = UnitQuaternion::rotation_between(&down, &Vector3::z())
         // Of an IMU that is upside down, which way to turn it over is a matter of choice.
         .unwrap_or_else(|| UnitQuaternion::from_axis_angle(&Vector3::x_axis(), PI));
     Ok(Rot::from_raw(turn))
@@ -262,8 +290,9 @@ fn to_level_axes(start: &StartState) -> Result<Rot<Body, Body>, NavError> {
 
 #[cfg(test)]
 mod tests {
-    use strapdown::nalgebra::Matrix3;
-    use strapdown::{FixVelocity, GnssFix, ImuIncrement, StartSigmas};
+    use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
+    use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
+    use strapdown::{Covariance, FixVelocity, GnssFix, ImuIncrement, LatitudeLongitude, StartSigmas};
     use strapdown_cli::log::{LogItem, LogWriter};
 
     use super::*;
@@ -284,14 +313,21 @@ mod tests {
     /// The track of a filter ends with the IMU data, so a fix after that has no error.
     #[test]
     fn only_withheld_fixes_that_the_imu_data_reach_are_counted() {
-        let place = Geodetic::from_degrees(45.0, 10.0, 100.0);
+        let place = Geodetic::new(
+            LatitudeLongitude {
+                latitude: Angle::new::<angle::degree>(45.0),
+                longitude: Angle::new::<angle::degree>(10.0),
+            },
+            Length::new::<length::meter>(100.0),
+        )
+        .unwrap();
         let sigmas = StartSigmas {
-            position: 1.0,
-            velocity: 1.0,
-            tilt: 0.1,
-            heading: 1.0,
-            accel_bias: 0.1,
-            gyro_bias: 1e-3,
+            position: Length::new::<length::meter>(1.0),
+            velocity: Velocity::new::<velocity::meter_per_second>(1.0),
+            tilt: Angle::new::<angle::radian>(0.1),
+            heading: Angle::new::<angle::radian>(1.0),
+            accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.1),
+            gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
         };
         let start = StartState {
             time: Micros(0),
@@ -310,7 +346,7 @@ mod tests {
         };
         let fix = SensorSample::Gnss(GnssFix {
             position: start.position,
-            position_covariance: Matrix3::identity(),
+            position_covariance: Covariance::from_standard_deviations::<length::meter>([1.0; 3]),
             velocity: FixVelocity::None,
         });
         let imu = SensorSample::Imu(ImuIncrement {

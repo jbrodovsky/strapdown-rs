@@ -46,16 +46,20 @@
 //! while it has no position.
 
 use std::collections::VecDeque;
+use std::f64::consts::PI;
 
 use ::ekf2::types::{GnssSample, ImuSample};
 use ::ekf2::{ControlStatus, Ekf, GnssControl, HeightReference, ImuControl, SolnStatus};
-use strapdown::nalgebra::{Matrix3, Quaternion, UnitQuaternion, Vector3};
+use strapdown::nalgebra::{Matrix3, Quaternion, UnitQuaternion, Vector3, Vector4};
+use strapdown::uom::si::f64::{Angle, Length};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
-    Body, Ecef, Estimator, Frame, Geodetic, GnssFix, ImuIncrement, MeasurementKind, MeasurementReport, Micros,
-    NavError, NavSolution, Ned, Rot, SensorEvent, SensorSample, StartState, Vec3,
+    AngularRate, Body, Covariance, Ecef, Estimator, Geodetic, GnssFix, ImuIncrement, LatitudeLongitude,
+    LinearAcceleration, LinearVelocity, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, Ned,
+    Position, Quantity, Rot, SensorEvent, SensorSample, StartState, Vec3,
 };
 
-use super::{Contender, Navigator, Test, Tuning, fix_position, fix_velocity, parts, report_of};
+use super::{Contender, Navigator, Test, Tuning, components, fix_position, fix_velocity, parts, report_of, vector};
 
 /// PX4's EKF2, in the version that `ekf2` 0.2.0 contains, which finds its heading by itself.
 pub(super) const CONTENDER: Contender = Contender {
@@ -173,8 +177,7 @@ impl Estimator for Ekf2 {
     }
 
     fn solution(&self) -> NavSolution {
-        let accel_bias = vector(self.filter.accel_bias());
-        let gyro_bias = vector(self.filter.gyro_bias());
+        let (accel_bias, gyro_bias) = self.biases();
         let (position, velocity, attitude) = self.position_velocity_attitude();
         NavSolution {
             time: self.time,
@@ -249,11 +252,13 @@ impl Ekf2 {
     fn coast(&mut self, time: Micros, report: &mut dyn FnMut(MeasurementReport)) {
         while let Some(left) = time.since(self.time).filter(|left| left.0 > 0) {
             let interval = left.min(STEP);
-            let seconds = interval.as_seconds();
-            let up: Vec3<Body> = self.attitude().inverse() * Vec3::<Ned>::new(0.0, 0.0, -GRAVITY);
+            let duration = interval.as_time();
+            let up = Vec3::north_east_down::<acceleration::meter_per_second_squared>(0.0, 0.0, -GRAVITY);
+            let up = self.attitude().inverse() * up;
+            let (accel_bias, gyro_bias) = self.biases();
             let still = ImuIncrement {
-                angle: vector(self.filter.gyro_bias()) * seconds,
-                velocity: (up + vector(self.filter.accel_bias())) * seconds,
+                angle: gyro_bias * duration,
+                velocity: (up + accel_bias) * duration,
                 interval,
             };
             self.step(Micros(self.time.0 + interval.0), &still, report);
@@ -265,14 +270,14 @@ impl Ekf2 {
         let seconds = motion.interval.as_seconds() as f32;
         self.filter.set_imu_data(&ImuSample::new(
             self.clock(end),
-            components(motion.angle),
-            components(motion.velocity),
+            components::<angle::radian, _, _>(motion.angle),
+            components::<velocity::meter_per_second, _, _>(motion.velocity),
             seconds,
             seconds,
         ));
         self.time = end;
         if let Some(attitude) = &mut self.untold {
-            *attitude = *attitude * Rot::from_raw(UnitQuaternion::from_scaled_axis(*motion.angle.raw()));
+            *attitude = *attitude * Rot::from_raw(UnitQuaternion::from_scaled_axis(*motion.angle.si()));
         }
         if self.filter.update() {
             self.tell_heading();
@@ -299,9 +304,9 @@ impl Ekf2 {
         if let Some(attitude) = self.untold.take()
             && !status.contains(ControlStatus::YAW_ALIGN)
         {
-            let heading = attitude.raw().euler_angles().2;
+            let heading = attitude.roll_pitch_heading().heading.get::<angle::radian>();
             // The second number is called an accuracy, but it is used as a variance.
-            let variance = self.start.sigmas.heading.powi(2);
+            let variance = self.start.sigmas.heading.get::<angle::radian>().powi(2);
             self.filter
                 .reset_heading_to_external_observation(heading as f32, variance as f32);
         }
@@ -323,13 +328,14 @@ impl Ekf2 {
         // A receiver states one accuracy for its velocity. EKF2 takes the vertical part to be 1.5 times
         // as uncertain, also if there is none and it is zero here.
         let (velocity, speed_sigma) = velocity.map_or(([f32::NAN; 3], 0.0), |velocity| {
-            (components(velocity.velocity), velocity.horizontal_sigma)
+            let components = components::<velocity::meter_per_second, _, _>(velocity.velocity);
+            (components, velocity.horizontal_sigma)
         });
         self.filter.set_gps_data(&GnssSample::new(
             self.clock(time),
-            position.place.latitude.to_degrees(),
-            position.place.longitude.to_degrees(),
-            position.place.height as f32,
+            position.place.latitude().get::<angle::degree>(),
+            position.place.longitude().get::<angle::degree>(),
+            position.place.height().get::<length::meter>() as f32,
             velocity,
             position.horizontal_sigma as f32,
             position.vertical_sigma as f32,
@@ -418,16 +424,28 @@ impl Ekf2 {
         }
     }
 
-    /// The newest that it has, or the start until its first fix has told it where it is.
-    fn position_velocity_attitude(&self) -> (Vec3<Ecef>, Vec3<Ecef>, Rot<Body, Ecef>) {
+    /// The newest that it has, or the start until its first fix has told it where it is. Not a number
+    /// throughout if what it gives is not finite.
+    fn position_velocity_attitude(&self) -> (Vec3<Ecef, Position>, Vec3<Ecef, LinearVelocity>, Rot<Body, Ecef>) {
         if !self.filter.global_origin_valid() {
             return (self.start.position, self.start.velocity, self.start.attitude);
         }
         let (latitude, longitude, height) = self.filter.lat_lon_alt();
-        let place = Geodetic::from_degrees(latitude, longitude, f64::from(height));
-        let to_ecef = place.ned_to_ecef();
-        let velocity: Vec3<Ned> = vector(self.filter.velocity_ned());
+        let Some((place, to_ecef)) = place_and_axes(latitude, longitude, f64::from(height)) else {
+            let nowhere = Vector3::repeat(f64::NAN);
+            let attitude = UnitQuaternion::new_unchecked(Quaternion::from_vector(Vector4::repeat(f64::NAN)));
+            return (Vec3::from_si(nowhere), Vec3::from_si(nowhere), Rot::from_raw(attitude));
+        };
+        let velocity = vector::<velocity::meter_per_second, Ned, _>(self.filter.velocity_ned());
         (place.to_ecef(), to_ecef * velocity, to_ecef * self.attitude())
+    }
+
+    /// Those of the accelerometer and the gyroscope.
+    fn biases(&self) -> (Vec3<Body, LinearAcceleration>, Vec3<Body, AngularRate>) {
+        (
+            vector::<acceleration::meter_per_second_squared, Body, _>(self.filter.accel_bias()),
+            vector::<angular_velocity::radian_per_second, Body, _>(self.filter.gyro_bias()),
+        )
     }
 
     fn attitude(&self) -> Rot<Body, Ned> {
@@ -477,16 +495,43 @@ impl Tested<'_> {
     }
 }
 
-fn components<F: Frame>(vector: Vec3<F>) -> [f32; 3] {
-    vector.raw().cast::<f32>().into()
+/// The covariance with these variances, which are in SI units, and without any correlation.
+fn diagonal<Q: Quantity>(variances: [f32; 3]) -> Covariance<Ned, Q> {
+    Covariance::from_si(Matrix3::from_diagonal(&Vector3::from(variances).cast()))
 }
 
-fn vector<F: Frame>(components: [f32; 3]) -> Vec3<F> {
-    Vec3::from_raw(Vector3::from(components).cast())
-}
-
-fn diagonal(variances: [f32; 3]) -> Matrix3<f64> {
-    Matrix3::from_diagonal(&Vector3::from(variances).cast())
+/// The place that EKF2 gives, and the turn from its north, east and down to the Earth-fixed axes. `None`
+/// if a number is not finite.
+///
+/// EKF2 counts its latitude on over a pole, up to 180 degrees either way. Such a latitude is the point as
+/// far short of 180 degrees on the opposite meridian, where north and east are the other way round.
+fn place_and_axes(
+    latitude_degrees: f64,
+    longitude_degrees: f64,
+    height_meters: f64,
+) -> Option<(Geodetic, Rot<Ned, Ecef>)> {
+    let past_a_pole = latitude_degrees.abs() > 90.0;
+    let (latitude, longitude) = if past_a_pole {
+        (
+            180_f64.copysign(latitude_degrees) - latitude_degrees,
+            longitude_degrees + 180.0,
+        )
+    } else {
+        (latitude_degrees, longitude_degrees)
+    };
+    let place = Geodetic::new(
+        LatitudeLongitude {
+            latitude: Angle::new::<angle::degree>(latitude),
+            longitude: Angle::new::<angle::degree>(longitude),
+        },
+        Length::new::<length::meter>(height_meters),
+    )
+    .ok()?;
+    let mut axes = place.ned_to_ecef();
+    if past_a_pole {
+        axes = Rot::from_raw(axes.raw() * UnitQuaternion::from_axis_angle(&Vector3::z_axis(), PI));
+    }
+    Some((place, axes))
 }
 
 #[cfg(test)]
@@ -503,6 +548,42 @@ mod tests {
             ("EKF2_GYR_B_NOISE", 0.001),
         ];
         assert_eq!(settings, documented);
+    }
+
+    /// EKF2 counts on past 90 degrees when it crosses a pole.
+    #[test]
+    fn a_latitude_past_a_pole_is_the_same_point_with_the_same_axes() {
+        let (place, axes) = place_and_axes(91.0, 10.0, 100.0).unwrap();
+        assert!((place.latitude().get::<angle::degree>() - 89.0).abs() < 1e-12);
+        assert!((place.longitude().get::<angle::degree>() - 190.0).abs() < 1e-12);
+        // North, east and down at 91 degrees, as Groves eq. 2.150 has them for any latitude.
+        let (sin_latitude, cos_latitude) = 91_f64.to_radians().sin_cos();
+        let (sin_longitude, cos_longitude) = 10_f64.to_radians().sin_cos();
+        let expected = [
+            [
+                -sin_latitude * cos_longitude,
+                -sin_latitude * sin_longitude,
+                cos_latitude,
+            ],
+            [-sin_longitude, cos_longitude, 0.0],
+            [
+                -cos_latitude * cos_longitude,
+                -cos_latitude * sin_longitude,
+                -sin_latitude,
+            ],
+        ];
+        let turned = axes.raw().to_rotation_matrix();
+        for (axis, components) in expected.iter().enumerate() {
+            assert!((turned.matrix().column(axis) - Vector3::from_row_slice(components)).norm() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn a_latitude_short_of_a_pole_is_left_alone() {
+        let (place, axes) = place_and_axes(-45.0, 10.0, 100.0).unwrap();
+        assert_eq!(place.latitude(), Angle::new::<angle::degree>(-45.0));
+        assert_eq!(axes.raw(), place.ned_to_ecef().raw());
+        assert!(place_and_axes(45.0, 10.0, f64::NAN).is_none());
     }
 
     #[test]

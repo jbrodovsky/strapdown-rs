@@ -25,4 +25,12 @@ arithmetic-side-effects-allowed = [
     "frames::Rot",
     "strapdown::Vec3",
     "strapdown::Rot",
+    # `uom`'s quantities. Only those with floats are used here: its integer ones are switched off.
+    "uom::si::Quantity",
+    "strapdown::uom::si::Quantity",
+    # Noise densities, which hold a float. They are only multiplied by a factor, outside `strapdown`.
+    "strapdown::AccelNoise",
+    "strapdown::GyroNoise",
+    "strapdown::AccelBiasWalk",
+    "strapdown::GyroBiasWalk",
 ]

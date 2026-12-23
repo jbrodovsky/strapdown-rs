@@ -5,11 +5,13 @@
 
 use std::ops::RangeBounds;
 
+use strapdown::uom::si::angle;
+
 use crate::comparison::{Better, Count, Duel, Field, Noise, Outcome, Overall, RIVALS, STRAPDOWN, smallest_rare_count};
 use crate::contenders::{Contender, EKF2_STEP, Tuning, px4_settings};
 use crate::harness::{SCHEDULES, Schedule};
 use crate::recordings::{Recording, Split, Use};
-use crate::simulation::{DRIVES, IMU, LASTING, LASTS, LATITUDE, SECONDS, SIGMAS, Simulated, VIBRATION, WHITE};
+use crate::simulation::{DRIVES, LASTING, LASTS, LATITUDE, SECONDS, Simulated, VIBRATION, WHITE, imu, sigmas};
 use crate::tune::{SAMPLES, Search};
 
 /// The comment before the tables.
@@ -392,8 +394,8 @@ impl Results<'_> {
             SECONDS / 60,
             LASTING[0],
             WHITE[0],
-            SIGMAS.heading.to_degrees(),
-            IMU.accel_noise,
+            sigmas().heading.get::<angle::degree>(),
+            imu().accel_noise.si(),
             three_digits(documented(STRAPDOWN)),
             three_digits(documented(ekf2)),
             three_digits(documented(fusion_nav)),
@@ -817,6 +819,8 @@ fn consistency(field: &Field, contender: usize, outcome: &Outcome) -> String {
 
 #[cfg(test)]
 mod tests {
+    use strapdown::uom::si::f64::Length;
+    use strapdown::uom::si::length;
     use strapdown_cli::score::ErrorSummary;
 
     use super::*;
@@ -859,8 +863,9 @@ mod tests {
 
     /// A score with this median error. Its RMS, 95th percentile and largest error are 4.31, 7.8 and 9 times that.
     fn scored(median: f64, nis: f64) -> Outcome {
+        let errors = [1.0, 1.0, 1.0, 3.0, 9.0].map(|error| Length::new::<length::meter>(error * median));
         Ok(Score {
-            errors: ErrorSummary::new([1.0, 1.0, 1.0, 3.0, 9.0].map(|error| error * median).to_vec()),
+            errors: ErrorSummary::new(errors.to_vec()).into(),
             nis_per_degree: nis,
             solutions: 1000,
             not_valid: 125,

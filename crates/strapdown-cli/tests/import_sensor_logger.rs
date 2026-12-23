@@ -13,9 +13,12 @@ use std::sync::OnceLock;
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::{Matrix2, Matrix3, UnitQuaternion, Vector2, Vector3};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Time, Velocity};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, time, velocity};
 use strapdown::{
-    Estimator, FixVelocity, Geodetic, GnssFix, ImuIncrement, Ins, InsConfig, InsNoise, Micros, NavState15, SensorEvent,
-    SensorSample, SensorSource, StartState, Vec3,
+    AccelBiasWalk, AccelNoise, Body, Covariance, Estimator, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise,
+    ImuIncrement, Ins, InsConfig, InsNoise, LatitudeLongitude, Ltp, Micros, NavState15, Ned, RollPitchHeading, Rot,
+    SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_cli::import::{self, ImportError, ImportSummary, SensorLoggerOptions};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
@@ -43,15 +46,23 @@ struct Turned {
 }
 
 impl Trajectory for Turned {
-    fn at(&self, seconds: f64) -> LocalMotion {
-        let motion = self.weave.at(seconds);
-        let turn = UnitQuaternion::from_euler_angles(0.0, 0.0, self.heading);
+    fn at(&self, time: Time) -> LocalMotion {
+        let motion = self.weave.at(time);
+        let heading = Angle::new::<angle::radian>(self.heading);
+        let turn = Rot::<Body, Ltp>::from_roll_pitch_heading(RollPitchHeading {
+            heading,
+            ..RollPitchHeading::default()
+        });
+        let turn = turn.raw();
         LocalMotion {
-            position: Vec3::from_raw(turn * motion.position.raw()),
-            velocity: Vec3::from_raw(turn * motion.velocity.raw()),
-            acceleration: Vec3::from_raw(turn * motion.acceleration.raw()),
-            euler: motion.euler + Vector3::new(0.0, 0.0, self.heading),
-            euler_rate: motion.euler_rate,
+            position: Vec3::from_si(turn * motion.position.si()),
+            velocity: Vec3::from_si(turn * motion.velocity.si()),
+            acceleration: Vec3::from_si(turn * motion.acceleration.si()),
+            attitude: RollPitchHeading {
+                heading: motion.attitude.heading + heading,
+                ..motion.attitude
+            },
+            attitude_rate: motion.attitude_rate,
         }
     }
 }
@@ -60,14 +71,26 @@ impl Trajectory for Turned {
 fn motion() -> PrescribedMotion<Turned> {
     let weave = Weave::default();
     PrescribedMotion::new(
-        Geodetic::from_degrees(45.0, 10.0, 100.0),
+        Geodetic::new(
+            LatitudeLongitude {
+                latitude: Angle::new::<angle::degree>(45.0),
+                longitude: Angle::new::<angle::degree>(10.0),
+            },
+            Length::new::<length::meter>(100.0),
+        )
+        .unwrap(),
         Turned { weave, heading: 2.0 },
     )
 }
 
 /// The rotation from the vehicle's axes to the phone's: tilted in every direction.
 fn mount() -> UnitQuaternion<f64> {
-    UnitQuaternion::from_euler_angles(0.5, -0.7, 2.4)
+    let angles = RollPitchHeading {
+        roll: Angle::new::<angle::radian>(0.5),
+        pitch: Angle::new::<angle::radian>(-0.7),
+        heading: Angle::new::<angle::radian>(2.4),
+    };
+    *Rot::<Body, Ned>::from_roll_pitch_heading(angles).raw()
 }
 
 /// The rotation from north, east, down to east, north, up, which an Android phone's quaternions refer
@@ -262,8 +285,8 @@ fn location_cells(time: i64, fix: &GnssFix) -> Vec<String> {
     let FixVelocity::Full { velocity, .. } = fix.velocity else {
         panic!("the simulated receiver reports every component of the velocity");
     };
-    let along_ned = place.ned_to_ecef().inverse() * velocity;
-    let (north, east) = (along_ned.raw().x, along_ned.raw().y);
+    let along_ned = (place.ned_to_ecef().inverse() * velocity).get::<velocity::meter_per_second>();
+    let (north, east) = (along_ned.x, along_ned.y);
     let numbers = [
         5.0,
         0.1,
@@ -271,9 +294,9 @@ fn location_cells(time: i64, fix: &GnssFix) -> Vec<String> {
         1.5,
         north.hypot(east),
         east.atan2(north).to_degrees().rem_euclid(360.0),
-        place.height,
-        place.longitude.to_degrees(),
-        place.latitude.to_degrees(),
+        place.height().get::<length::meter>(),
+        place.longitude().get::<angle::degree>(),
+        place.latitude().get::<angle::degree>(),
     ];
     cells(time, &numbers)
 }
@@ -285,8 +308,8 @@ fn location_cells(time: i64, fix: &GnssFix) -> Vec<String> {
 /// gyro stamps are 10, 20, ... ms, and the accelerometer's are 5, 15, ... ms.
 fn simulate(errors: ImuErrors) -> Recording {
     let receiver = GnssErrors {
-        position_ned: [1.5, 1.5, 3.0],
-        velocity_ned: [0.1, 0.1, 0.1],
+        position_ned: [1.5, 1.5, 3.0].map(Length::new::<length::meter>),
+        velocity_ned: [0.1, 0.1, 0.1].map(Velocity::new::<velocity::meter_per_second>),
         interval: Micros(1_000_000),
         first_at: Micros(1_000_000),
         lever_arm: Vec3::zeros(),
@@ -316,10 +339,11 @@ fn simulate(errors: ImuErrors) -> Recording {
             SensorSample::Imu(increment) => {
                 if let Some((middle, first)) = before {
                     if middle % SAMPLE == 0 {
-                        let rate = mount() * (first.angle + increment.angle).raw() / 0.01;
+                        let rate = mount() * (first.angle + increment.angle).get::<angle::radian>() / 0.01;
                         push_vector(&mut recording.gyroscope, middle, &rate);
                     } else {
-                        let force = mount() * (first.velocity + increment.velocity).raw() / 0.01;
+                        let force =
+                            mount() * (first.velocity + increment.velocity).get::<velocity::meter_per_second>() / 0.01;
                         // What the phone takes for gravity, pointing up as the app reports it.
                         let up = phone_to_ned(middle).inverse() * Vector3::new(0.0, 0.0, -9.806_65);
                         push_vector(&mut total, middle, &force);
@@ -343,9 +367,9 @@ fn simulate(errors: ImuErrors) -> Recording {
 fn android() -> Recording {
     static RECORDING: OnceLock<Recording> = OnceLock::new();
     let errors = ImuErrors {
-        accel_turn_on: 0.03,
-        gyro_turn_on: 1e-3,
-        ..ImuErrors::BMI088.with_vibration(3.0)
+        accel_turn_on: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
+        gyro_turn_on: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
+        ..ImuErrors::bmi088().with_vibration(3.0)
     };
     RECORDING.get_or_init(|| simulate(errors)).clone()
 }
@@ -513,13 +537,13 @@ type EkfIns = Ins<Ekf<NavState15<f64>>, f64, 0, 15>;
 fn replay(run: &Run) -> EkfIns {
     let start = &run.start;
     let noise = InsNoise {
-        accel: 0.05,
-        gyro: 1e-3,
-        accel_bias: 1e-3,
-        gyro_bias: 1e-5,
+        accel: AccelNoise::per_root_hertz::<acceleration::meter_per_second_squared>(0.05),
+        gyro: GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(1e-3),
+        accel_bias: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(1e-3),
+        gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-5),
         extra: [],
     };
-    let filter: Ekf<NavState15<f64>> = Ekf::new(start.mean(), Dense::new(start.covariance([])).unwrap())
+    let filter: Ekf<NavState15<f64>> = Ekf::new(start.mean(), Dense::new(start.covariance([]).unwrap()).unwrap())
         .unwrap()
         .with_covariance_reset(true);
     let mut ins = Ins::new(filter, start.time, InsConfig::new(noise)).unwrap();
@@ -543,7 +567,9 @@ fn largest_difference(first: &Run, second: &Run) -> f64 {
     assert_eq!(first.len(), second.len());
     first.iter().zip(&second).fold(0.0, |largest, ((time, a), (at, b))| {
         assert_eq!((time, a.interval), (at, b.interval));
-        let difference = (a.angle - b.angle).norm().max((a.velocity - b.velocity).norm());
+        let angle = (a.angle - b.angle).norm().get::<angle::radian>();
+        let velocity = (a.velocity - b.velocity).norm().get::<velocity::meter_per_second>();
+        let difference = angle.max(velocity);
         largest.max(difference)
     })
 }
@@ -556,7 +582,7 @@ fn ned_at_start(run: &Run) -> UnitQuaternion<f64> {
 /// Checks that `run` starts with the phone's orientation and without a vertical speed, which a phone
 /// does not report, and that an EKF which replays it ends near the truth.
 fn check_start_and_end(run: &Run) {
-    let vertical = (ned_at_start(run).inverse() * run.start.velocity.raw()).z;
+    let vertical = (ned_at_start(run).inverse() * run.start.velocity.si()).z;
     assert!(vertical.abs() < 1e-9, "{vertical}");
     let truth = motion().truth(Micros(1_000_000));
     // The nearest orientation is 3 ms away.
@@ -569,8 +595,10 @@ fn check_start_and_end(run: &Run) {
     let end = Micros(solution.time.0.saturating_add(FIRST_GYRO.unsigned_abs()));
     let truth = motion().truth(end);
     let phone_to_ecef = truth.attitude.raw() * mount().inverse();
-    let position_error = (solution.position - truth.position).norm();
-    let velocity_error = (solution.velocity - truth.velocity).norm();
+    let position_error = (solution.position - truth.position).norm().get::<length::meter>();
+    let velocity_error = (solution.velocity - truth.velocity)
+        .norm()
+        .get::<velocity::meter_per_second>();
     let attitude_error = solution.attitude.raw().angle_to(&phone_to_ecef);
     println!("at the end: {position_error:.2} m, {velocity_error:.3} m/s, {attitude_error:.4} rad");
     assert!(position_error < 5.0);
@@ -598,8 +626,9 @@ fn an_android_folder_imports() {
     let run = &runs[0];
     let truth = motion().truth(Micros(1_000_000));
     assert_eq!(run.start.time, Micros(log_time(1.0)));
-    assert!((run.start.position - truth.position).norm() < 8.0);
-    assert!((run.start.velocity - truth.velocity).norm() < 0.5);
+    assert!((run.start.position - truth.position).norm().get::<length::meter>() < 8.0);
+    let velocity_error = run.start.velocity - truth.velocity;
+    assert!(velocity_error.norm().get::<velocity::meter_per_second>() < 0.5);
     check_start_and_end(run);
 }
 
@@ -607,15 +636,15 @@ fn an_android_folder_imports() {
 /// the gyro stamps. Without sensor errors, only what lies between the samples is left.
 #[test]
 fn increments_match_the_true_motion() {
-    let (_, runs) = import("increments", &simulate(ImuErrors::PERFECT));
+    let (_, runs) = import("increments", &simulate(ImuErrors::perfect()));
     let to_vehicle = mount().inverse();
     let mut errors = Vector2::zeros();
     let increments = runs[0].increments();
     for (end, increment) in &increments {
         let end = Micros(end.0 + FIRST_GYRO.unsigned_abs());
         let ideal = motion().increment(Micros(end.0 - 10_000), end);
-        errors.x += (to_vehicle * increment.angle.raw() - ideal.angle.raw()).norm_squared();
-        errors.y += (to_vehicle * increment.velocity.raw() - ideal.velocity.raw()).norm_squared();
+        errors.x += (to_vehicle * increment.angle.si() - ideal.angle.si()).norm_squared();
+        errors.y += (to_vehicle * increment.velocity.si() - ideal.velocity.si()).norm_squared();
     }
     let rms = (errors / increments.len() as f64).map(f64::sqrt);
     println!("RMS error of an increment: {:.2e} rad, {:.2e} m/s", rms.x, rms.y);
@@ -754,8 +783,8 @@ fn the_sign_is_checked_once() {
     let runs = read_runs(&folder.with_extension("mcap"));
     let force = |run: &Run| {
         let (_, increment) = run.increments()[0];
-        let vertical = run.start.attitude * increment.velocity / increment.interval.as_seconds();
-        vertical.dot(run.start.position) / run.start.position.norm()
+        let force = run.start.attitude * increment.velocity / increment.interval.as_time();
+        force.si().dot(run.start.position.si()) / run.start.position.si().norm()
     };
     assert!(force(&runs[0]) > 5.0 && force(&runs[1]) < -5.0);
 }
@@ -852,13 +881,19 @@ fn a_fix_has_the_reported_accuracies() {
         let (_, fix) = fixes.iter().find(|(at, _)| *at == time).unwrap();
         let variances = Vector3::new(horizontal, horizontal, vertical).map(|sigma: f64| sigma * sigma);
         let expected = Matrix3::from_diagonal(&variances);
-        assert!((fix.position_covariance - expected).amax() < 1e-9 * expected.amax());
-        let FixVelocity::Ground { north_east, covariance } = fix.velocity else {
+        assert!((fix.position_covariance.si() - expected).amax() < 1e-9 * expected.amax());
+        let FixVelocity::Ground {
+            north,
+            east,
+            covariance,
+        } = fix.velocity
+        else {
             panic!("no velocity at {seconds} s");
         };
+        let north_east = Vector2::new(north, east).map(|speed| speed.get::<velocity::meter_per_second>());
         assert!((north_east - Vector2::new(-5.0, 75.0_f64.sqrt())).norm() < 1e-12);
         let expected = Matrix2::from_diagonal_element(speed * speed);
-        assert!((covariance - expected).amax() < 1e-9 * expected.amax());
+        assert!((covariance.si() - expected).amax() < 1e-9 * expected.amax());
     }
 }
 
@@ -882,7 +917,7 @@ fn a_negative_accuracy_marks_an_invalid_value() {
     // The fix at 1 s has no position and the one at 2 s no velocity, so the run starts at 3 s.
     assert_eq!(runs[0].start.time, Micros(log_time(3.0)));
     let truth = motion().truth(Micros(3_000_000));
-    assert!((runs[0].start.position - truth.position).norm() < 8.0);
+    assert!((runs[0].start.position - truth.position).norm().get::<length::meter>() < 8.0);
     // Those two, the one at 21 s and the one after the last gyro stamp.
     assert_eq!(summary.dropped_fixes, 4);
     assert_eq!(summary.fixes, FIXES - 4 - 1);
@@ -907,19 +942,20 @@ fn the_start_has_the_stated_uncertainty() {
         ("sigmas_bad_vertical", "7.5", "-1", 1000.0),
         ("sigmas_no_horizontal", "", "3", 15.0),
     ] {
-        let sigma = sigmas(name, horizontal, vertical).position;
+        let sigma = sigmas(name, horizontal, vertical).position.get::<length::meter>();
         assert!((sigma - expected).abs() < 1e-9, "{name}: {sigma}");
     }
     let sigmas = sigmas("sigmas_horizontal", "7.5", "3");
-    assert!((sigmas.position - 7.5).abs() < 1e-12);
-    let rest = [
-        sigmas.velocity,
-        sigmas.tilt,
-        sigmas.heading,
-        sigmas.accel_bias,
-        sigmas.gyro_bias,
-    ];
-    assert_eq!(rest, [1.0, 0.3, 1.0, 0.1, 3.2e-3]);
+    assert!((sigmas.position.get::<length::meter>() - 7.5).abs() < 1e-12);
+    let expected = StartSigmas {
+        position: sigmas.position,
+        velocity: Velocity::new::<velocity::meter_per_second>(1.0),
+        tilt: Angle::new::<angle::radian>(0.3),
+        heading: Angle::new::<angle::radian>(1.0),
+        accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.1),
+        gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(3.2e-3),
+    };
+    assert_eq!(sigmas, expected);
 }
 
 #[test]
@@ -933,7 +969,7 @@ fn the_gps_only_file_is_preferred() {
     recording.location_gps = Some(gps);
     let (summary, runs) = import("gps_only", &recording);
     assert_eq!((summary.fixes, summary.dropped_fixes), (49, 0));
-    assert!((runs[0].fixes()[0].1.position_covariance[(0, 0)] - 6.25).abs() < 1e-12);
+    assert!((runs[0].fixes()[0].1.position_covariance.si()[(0, 0)] - 6.25).abs() < 1e-12);
 }
 
 /// Cuts a hole of `length` seconds that starts at 50 s of the simulated run in both sensors.
@@ -1281,6 +1317,8 @@ fn a_fix_without_a_usable_place_is_dropped() {
         ("latitude", ""),
         ("longitude", "NaN"),
         ("altitude", "inf"),
+        // 37 km from the Earth's centre.
+        ("altitude", "-6330000"),
         ("latitude", "90.5"),
         ("longitude", "-180.5"),
         ("time", ""),
@@ -1307,7 +1345,7 @@ fn a_run_starts_at_its_first_usable_fix() {
     assert_eq!(runs[0].start.time, Micros(log_time(5.0)));
     assert_eq!(summary.dropped_fixes, 1 + 4 + 1);
     let truth = motion().truth(Micros(5_000_000));
-    assert!((runs[0].start.position - truth.position).norm() < 8.0);
+    assert!((runs[0].start.position - truth.position).norm().get::<length::meter>() < 8.0);
     assert_eq!(runs[0].fixes()[0].0, Micros(log_time(6.0)));
 }
 
@@ -1357,10 +1395,10 @@ fn fix_at_start() -> GnssFix {
     let truth = motion().truth(Micros(0));
     GnssFix {
         position: truth.position,
-        position_covariance: Matrix3::identity(),
+        position_covariance: Covariance::from_standard_deviations::<length::meter>([1.0; 3]),
         velocity: FixVelocity::Full {
             velocity: truth.velocity,
-            covariance: Matrix3::identity(),
+            covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([1.0; 3]),
         },
     }
 }
@@ -1804,11 +1842,19 @@ fn a_speed_of_zero_is_a_velocity() {
     recording.location.set(9, "bearing", "0");
     let (_, runs) = import("zero_speed", &recording);
     let (_, fix) = runs[0].fixes()[8];
-    assert!(matches!(fix.velocity, FixVelocity::Ground { north_east, .. } if north_east == Vector2::zeros()));
+    let FixVelocity::Ground { north, east, .. } = fix.velocity else {
+        panic!("no velocity");
+    };
+    assert_eq!(
+        [north, east].map(|speed| speed.get::<velocity::meter_per_second>()),
+        [0.0; 2]
+    );
 }
 
-const fn offset(fix_offset: f64) -> SensorLoggerOptions {
-    SensorLoggerOptions { fix_offset }
+fn offset(seconds: f64) -> SensorLoggerOptions {
+    SensorLoggerOptions {
+        fix_offset: Time::new::<time::second>(seconds),
+    }
 }
 
 /// Events come in the order in which they became available.
@@ -1931,7 +1977,7 @@ fn the_command_takes_a_fix_offset_and_refuses_stamps() {
             .unwrap()
     };
     let output = folder.with_file_name("offset.mcap");
-    let done = run(["--fix-offset", "-0.65"], &output);
+    let done = run(["--fix-offset-s", "-0.65"], &output);
     assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
     assert_eq!(read_runs(&output)[0].start.time, Micros(log_time(0.35)));
 
