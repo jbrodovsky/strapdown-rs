@@ -45,7 +45,7 @@ mod table;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Time, Velocity};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Time, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, time, velocity};
 use strapdown::{
     Body, Covariance, FixVelocity, Geodetic, GnssFix, ImuIncrement, LatitudeLongitude, LinearAcceleration,
@@ -435,6 +435,9 @@ fn start_state(
             heading: Angle::new::<angle::radian>(HEADING_SIGMA),
             accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.1),
             gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(3.2e-3),
+            // A log doesn't keep these.
+            baro_bias: Length::default(),
+            mag_bias: MagneticFluxDensity::default(),
         },
     })
 }

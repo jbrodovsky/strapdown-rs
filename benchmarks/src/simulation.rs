@@ -18,7 +18,7 @@ use rand_chacha::ChaCha12Rng;
 use rand_core::SeedableRng;
 use rand_distr::{Distribution, StandardNormal};
 use strapdown::nalgebra::{Matrix3, UnitQuaternion, Vector3};
-use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
     AccelBiasWalk, AccelNoise, Covariance, Ecef, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise,
@@ -79,6 +79,8 @@ pub(crate) fn sigmas() -> StartSigmas {
         heading: Angle::new::<angle::radian>(1.0),
         accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.1),
         gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(3.2e-3),
+        baro_bias: Length::default(),
+        mag_bias: MagneticFluxDensity::default(),
     }
 }
 
@@ -114,7 +116,8 @@ pub(crate) const LASTS: f64 = 100.0;
 /// recordings state. That it is new at each fix is **an assumption**.
 const VELOCITY: f64 = 0.2;
 
-/// The random stream of the start and of the lasting error. `strapdown-physics` uses 1 and 2.
+/// The random stream of the start and of the lasting error. `strapdown-physics` uses 0 to 2 and 4 to 7, and leaves
+/// this one free.
 const STREAM: u64 = 3;
 
 /// The numbers of the receiver that `strapdown-physics` simulates. It knows of no lasting error.

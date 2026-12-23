@@ -20,12 +20,14 @@
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::{UnitQuaternion, Vector3};
-use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Frequency, Length, Time, Velocity};
+use strapdown::uom::si::f64::{
+    Acceleration, Angle, AngularVelocity, Frequency, Length, MagneticFluxDensity, Time, Velocity,
+};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, frequency, length, time, velocity};
 use strapdown::{
-    AccelBiasWalk, AccelNoise, Covariance, Estimator, FixVelocity, GateConfig, Geodetic, GnssFix, GyroBiasWalk, Ins,
-    InsConfig, InsNoise, LatitudeLongitude, Micros, NavState15, Outcome, Rot, SensorEvent, SensorSample, SensorSource,
-    StartSigmas, StartState, Vec3,
+    AccelBiasWalk, AccelNoise, BaroBiasWalk, Covariance, Estimator, FixVelocity, GateConfig, Geodetic, GnssFix,
+    GyroBiasWalk, Ins, InsConfig, InsNoise, LatitudeLongitude, MagBiasWalk, Micros, NavState15, Outcome, Rot,
+    SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
 
@@ -113,6 +115,8 @@ fn start(truth: &NavState15<f64>) -> StartState {
             heading: Angle::new::<angle::radian>(0.05),
             accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
             gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
+            baro_bias: Length::default(),
+            mag_bias: MagneticFluxDensity::default(),
         },
     }
 }
@@ -153,10 +157,11 @@ fn drive(gate: Option<GateConfig>) -> (Vec<f64>, usize) {
             gyro: imu.gyro_noise,
             accel_bias: imu.accel_bias_walk,
             gyro_bias: imu.gyro_bias_walk,
-            extra: [],
+            baro_bias: BaroBiasWalk::from_si(0.0),
+            mag_bias: MagBiasWalk::from_si(0.0),
         })
     };
-    let covariance = Dense::new(start.covariance([]).unwrap()).unwrap();
+    let covariance = Dense::new(start.covariance().unwrap()).unwrap();
     let filter: Ekf<NavState15<f64>> = Ekf::new(start.mean(), covariance).unwrap().with_covariance_reset(true);
     let mut ins = Ins::new(filter, start.time, config).unwrap();
 

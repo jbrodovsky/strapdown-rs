@@ -290,7 +290,7 @@ fn to_level_axes(start: &StartState) -> Result<Rot<Body, Body>, NavError> {
 
 #[cfg(test)]
 mod tests {
-    use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
+    use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
     use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
     use strapdown::{Covariance, FixVelocity, GnssFix, ImuIncrement, LatitudeLongitude, StartSigmas};
     use strapdown_cli::log::{LogItem, LogWriter};
@@ -328,6 +328,8 @@ mod tests {
             heading: Angle::new::<angle::radian>(1.0),
             accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.1),
             gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
+            baro_bias: Length::default(),
+            mag_bias: MagneticFluxDensity::default(),
         };
         let start = StartState {
             time: Micros(0),
