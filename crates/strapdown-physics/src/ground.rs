@@ -34,9 +34,11 @@
 //!   what they [sink in](ContactPoint::new) below it.
 //! - **A vehicle on its back** lies on whichever points are then the lowest. If it had none up there, it would hang
 //!   from its feet, with the rest of it below the ground.
-//! - **A hard landing breaks nothing.** The springs take any speed, and throw the vehicle back with less than a third
-//!   of it. At 50 m/s, that takes them half a metre into the ground, where a real vehicle would be a wreck. Whether a
-//!   landing was too hard is for the user of the simulator to say.
+//! - **A landing bounces.** The vehicle comes back up with about 30 % of the speed that it came down with if it lands
+//!   level, and with up to two thirds if a single point below its centre of mass takes it all.
+//! - **A hard landing breaks nothing.** The springs take any speed. At 50 m/s, the points sink half a metre into the
+//!   ground, where a real vehicle would be a wreck. Whether a landing was too hard is for the user of the simulator to
+//!   say.
 //!
 //! # Examples
 //!
@@ -83,6 +85,7 @@ use strapdown::uom::si::{acceleration, mass_rate, surface_tension};
 use strapdown::{AngularRate, Body, Ecef, LinearVelocity, NavError, Ned, Position, Rot, Vec3};
 
 use crate::environment::Place;
+use crate::sensors::check_magnitudes;
 use crate::{BodyState, Loads};
 
 /// The most points with which a vehicle can touch the ground.
@@ -103,6 +106,9 @@ impl Ground {
     /// That was measured on a natural rugby pitch, with a sled on two steel tubes that weighed 3 to 55 kg: N. P.
     /// Linthorne and J. E. Cooper, "Effect of the coefficient of friction of a running surface on sprint time in a
     /// sled-towing exercise", *Sports Biomechanics* 12(2), 2013, table I.
+    ///
+    /// The sled was moving. Here, the same number says how hard the ground can hold on to a point that stands still,
+    /// although a thing that stands is usually a little harder to move than one that slides.
     pub const fn grass(height: Length) -> Self {
         Self { height, friction: 0.45 }
     }
@@ -124,8 +130,8 @@ impl ContactPoint {
     /// ground with 30 % of its speed.
     ///
     /// This holds for a mass of `load` on the point alone. The spring has the stiffness `k = load g / sink`. Its
-    /// damping is `sqrt(k load)`, half of what would stop the bounce altogether. Then the speed after a bounce, which
-    /// ends when the ground stops pushing, is `exp(-2 pi / sqrt(27))` = 0.298 times that before.
+    /// damping is `sqrt(k load)`, half of the critical damping. Then the speed after a bounce, which ends when the
+    /// ground stops pushing, is `exp(-2 pi / sqrt(27))` = 0.298 times that before.
     pub fn new(place: Vec3<Body, Position>, load: Mass, sink: Length) -> Self {
         let stiffness = load * Acceleration::new::<acceleration::standard_gravity>(1.0) / sink;
         let damping = libm::sqrt((stiffness * load).value);
@@ -142,20 +148,9 @@ impl ContactPoint {
                 what: "contact point: place",
             });
         }
-        check_zero_or_more(self.stiffness.value, "contact point: stiffness")?;
-        check_zero_or_more(self.damping.value, "contact point: damping")
+        check_magnitudes("contact point: stiffness", &[self.stiffness.value])?;
+        check_magnitudes("contact point: damping", &[self.damping.value])
     }
-}
-
-/// Checks that `number` is finite and not negative. An error calls it `what`.
-fn check_zero_or_more(number: f64, what: &'static str) -> Result<(), NavError> {
-    if !number.is_finite() {
-        return Err(NavError::NonFinite { what });
-    }
-    if number < 0.0 {
-        return Err(NavError::Invalid { what });
-    }
-    Ok(())
 }
 
 /// The points of a vehicle on the ground, and where each of them holds on.
@@ -179,7 +174,7 @@ impl Footing {
         if !ground.height.value.is_finite() {
             return Err(NavError::NonFinite { what: "ground height" });
         }
-        check_zero_or_more(ground.friction, "ground friction")?;
+        check_magnitudes("ground friction", &[ground.friction])?;
 
         let mut points = points.fuse();
         let feet = [(); MAX_POINTS].map(|()| points.next().map(|point| Foot { point, holds_at: None }));
@@ -238,14 +233,14 @@ struct AboveGround {
     rate: Vec3<Body, AngularRate>,
 }
 
-/// A point below the ground. All vectors are along north, east and down, in SI units.
+/// A point below the ground. The bare numbers are in SI units, and along north, east and down.
 struct Touch {
+    /// Where it is on the Earth.
+    position: Vec3<Ecef, Position>,
     depth: f64,
     velocity: Vector3<f64>,
     /// How far it is along the ground from where it holds on.
     stretch: Vector3<f64>,
-    /// Where it is.
-    position: Vec3<Ecef, Position>,
 }
 
 impl AboveGround {
@@ -273,10 +268,10 @@ impl AboveGround {
         let from_hold = foot.holds_at.map_or_else(Vec3::zeros, |held_at| position - held_at);
         let stretch = *(self.ned_to_ecef.inverse() * from_hold).si();
         Some(Touch {
+            position,
             depth,
             velocity: *velocity.si(),
             stretch: Vector3::new(stretch.x, stretch.y, 0.0),
-            position,
         })
     }
 }

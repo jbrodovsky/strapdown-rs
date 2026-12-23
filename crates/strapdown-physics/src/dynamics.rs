@@ -290,9 +290,12 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
 
     /// Lets `duration` pass, in one step, while the actuators are told to do `actuators`.
     ///
-    /// Steps of 1 ms are short enough for small vehicles, whose motors lag by 5 ms or more. They are short enough for
-    /// the [ground](crate::ground) too: after a landing, both vehicles of this crate lie within 1.5 mm of where shorter
-    /// steps put them. Gusts are held over a step.
+    /// Steps of 1 ms are short enough for small vehicles, whose motors lag by 5 ms or more. Gusts are held over a step.
+    ///
+    /// They are short enough for the [ground](crate::ground) too. A landing does end a few millimetres elsewhere with
+    /// other steps, because a step can't tell when within it the first point touched. Steps of 1 ms and of 0.1 ms ended
+    /// less than 4 mm apart in 99 of 100 random gentle landings of the vehicles in this crate. A vehicle that is just
+    /// about to tip over can do so with one step and not with another.
     ///
     /// # Errors
     ///
@@ -305,17 +308,20 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
         let mut moving = self.moving;
         let mut increment = self.increment;
 
-        // An aircraft on a launcher first takes its part of the step on the rail, and then what is left of it.
-        let mut in_the_air = duration.as_time();
+        // A vehicle on a rail spends the first part of the step there. If the rail ends within the step, it is free for
+        // the rest of it.
+        let whole = duration.as_time();
+        let part_on_rail = |rail: &Rail| rail.part_of_step(self.time, whole);
+        let on_the_rail = self.rail.as_ref().map_or_else(Time::default, part_on_rail);
+        let ends_on_the_rail = self.rail.is_some() && on_the_rail >= whole;
+
         if let Some(rail) = &self.rail {
-            let on_the_rail = rail.part_of_step(self.time, in_the_air);
             let slope = |moving: &Moving<A>| Ok(self.slope_on_rail(rail, moving, actuators));
             moving = moving.integrate(slope, on_the_rail, &mut increment)?;
-            in_the_air -= on_the_rail;
         }
-        if self.rail.is_none() || in_the_air > Time::default() {
+        if !ends_on_the_rail {
             let slope = |moving: &Moving<A>| self.slope(moving, actuators);
-            moving = moving.integrate(slope, in_the_air, &mut increment)?;
+            moving = moving.integrate(slope, whole - on_the_rail, &mut increment)?;
             if let Some(footing) = &mut self.footing {
                 let place = self.environment.place_of(&moving.body)?;
                 footing.take_hold(&moving.body, &place, self.environment.earth.rate_vector());

@@ -61,7 +61,7 @@ impl Airframe<4> for Lopsided {
 
 /// The control of the x500, with the numbers of its airframe.
 fn vehicle() -> Multirotor {
-    let physics::Multirotor { mass, rotors } = physics::Multirotor::x500().unwrap();
+    let physics::Multirotor { mass, rotors, .. } = physics::Multirotor::x500().unwrap();
     let properties = MultirotorProperties {
         mass: mass.mass(),
         rotor_offset: rotors.offset,

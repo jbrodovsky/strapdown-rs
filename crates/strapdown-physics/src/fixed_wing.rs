@@ -39,9 +39,10 @@
 //! point under the nose and one at the back, and leans on one wing tip by 8.5 degrees. The other points are the second
 //! wing tip and the tail. Each sinks in by 5 mm when it carries its share of the weight.
 //!
-//! **These points are ours.** No source says where the belly is. They fit the
+//! **These points are ours.** From nose to tail, they fit the
 //! [published length](https://www.designation-systems.net/dusrm/app2/q-19.html) of the Aerosonde, 1.74 m, with the
-//! centre of mass at a third of it, and the wingspan below.
+//! centre of mass at a third of it. From tip to tip, they fit the wingspan below. No source says how far the belly is
+//! below the wing tips. We took 22 cm, which gives the 8.5 degrees. With 15 to 30 cm, it would be 6 to 12 degrees.
 //!
 //! # Where the numbers come from
 //!

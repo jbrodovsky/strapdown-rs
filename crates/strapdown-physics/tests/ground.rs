@@ -3,7 +3,7 @@
 // Says that the helpers are test code too, so that Clippy lets them unwrap.
 #![cfg(test)]
 
-use strapdown::nalgebra::{Matrix3, SVector, Vector1, Vector3};
+use strapdown::nalgebra::{Matrix3, SVector, UnitQuaternion, Vector1, Vector3};
 use strapdown::uom::si::angle;
 use strapdown::uom::si::f64::{Angle, AngularVelocity, Force, Length, Mass, MassRate, SurfaceTension, Velocity};
 use strapdown::uom::si::{angular_velocity, force, length, mass, mass_rate, surface_tension, velocity};
@@ -22,7 +22,7 @@ const STEP: Micros = Micros(1_000);
 const FRICTION: f64 = 0.45;
 /// How far each point sinks in under its share of the weight, in m.
 const SINK: f64 = 0.005;
-/// How much of its speed a vehicle keeps after a bounce.
+/// How much of its speed a vehicle keeps after a level bounce.
 const BOUNCE: f64 = 0.298;
 
 // Where it stands.
@@ -207,10 +207,24 @@ fn check_that_it_stands<F: Airframe<4>>(airframe: F, actuators: &F::Actuators, s
     assert!(off < 4e-12, "{off} rad");
 }
 
+/// Its only drag is that of its rotors, which goes with their speed. So they turn here, too slowly to lift it: with
+/// motors that are off, there would be nothing to stand still against.
 #[test]
 fn an_x500_stands_still_in_the_wind() {
+    let idle = [AngularVelocity::new::<angular_velocity::radian_per_second>(300.0); 4];
+    let from_the_side = AirRelative {
+        velocity: Vec3::forward_right_down::<velocity::meter_per_second>(0.0, 5.0, 0.0),
+        air: standard_atmosphere(grass().height).unwrap(),
+    };
+    let from_air = x500().loads(&Vec3::zeros(), &idle.map(|speed| speed.value).into(), &from_the_side);
+    let [_, drag, lift] = *from_air.force.si().as_ref();
+    assert!(
+        (drag + 0.484).abs() < 1e-3 && (lift + 3.08).abs() < 0.01,
+        "{from_air:?}"
+    );
+
     let start = body(0.222, [0.0, 0.0, 40.0], [0.0; 3]);
-    check_that_it_stands(x500(), &motors_off(), start);
+    check_that_it_stands(x500(), &idle, start);
 }
 
 /// It starts on its belly, and first falls over onto a wing.
@@ -382,9 +396,9 @@ fn a_vehicle_that_hits_the_ground_at_50_m_per_s_comes_to_rest() {
     }
 }
 
-/// Without gravity, so that nothing but the ground changes the speed.
-#[test]
-fn a_bounce_leaves_30_percent_of_the_speed() {
+/// How much of its speed `airframe` keeps when it hits the ground. There is no gravity, so that nothing but the ground
+/// changes the speed.
+fn left_after_a_bounce<F: Airframe<4>>(airframe: F, actuators: &F::Actuators, start: BodyState) -> f64 {
     let nowhere = Environment {
         earth: Earth {
             gravity: |_| Vec3::zeros(),
@@ -392,12 +406,54 @@ fn a_bounce_leaves_30_percent_of_the_speed() {
         },
         ..calm()
     };
+    let mut dynamics = over_grass(airframe, nowhere, start);
+    pass(&mut dynamics, actuators, STEP, seconds(1));
+    assert!(height(dynamics.state()) > height(&start), "it isn't back up");
+    (dynamics.state().velocity.norm() / start.velocity.norm()).value
+}
+
+#[test]
+fn a_level_bounce_leaves_30_percent_of_the_speed() {
     for speed in [0.1, 1.0, 10.0] {
-        let mut dynamics = over_grass(x500(), nowhere.clone(), body(0.25, [0.0; 3], [0.0, 0.0, speed]));
-        pass(&mut dynamics, &motors_off(), STEP, Micros(500_000));
-        let after = dynamics.state().velocity.norm().value;
-        assert!((after / speed - BOUNCE).abs() < 1e-2, "{speed} m/s, then {after}");
+        let start = body(0.23, [0.0; 3], [0.0, 0.0, speed]);
+        let left = left_after_a_bounce(x500(), &motors_off(), start);
+        assert!((left - BOUNCE).abs() < 1e-2, "{left} of {speed} m/s");
     }
+}
+
+/// Lets `airframe` fall on each of its points in turn, with the centre of mass straight above it. This leaves out a
+/// point if another one would then be lower.
+///
+/// The spring was made for the mass `load`, and now has the whole `mass` on it. That makes its damping the part
+/// `z = sqrt(load / mass) / 2` of the critical one. The ground stops pushing when `exp(-2 z acos(z) / sqrt(1 - z^2))`
+/// of the speed is left.
+fn check_bounces_on_one_point<F: Airframe<4> + Copy>(airframe: F, actuators: &F::Actuators) {
+    let lowest = |point: &ContactPoint| {
+        let down = point.place.si().normalize();
+        let mut depths = airframe.contact_points().map(|other| other.place.si().dot(&down));
+        depths.all(|depth| depth < point.place.norm().value + 1e-9)
+    };
+    for point in airframe.contact_points().filter(lowest) {
+        let place = *point.place.si();
+        let mut start = body(place.norm() + 0.001, [0.0; 3], [0.0, 0.0, 0.1]);
+        let to_ned = UnitQuaternion::rotation_between(&place, &Vector3::z()).unwrap();
+        let ned_to_ecef = Geodetic::from_ecef(&start.position).unwrap().ned_to_ecef();
+        start.attitude = ned_to_ecef * Rot::from_raw(to_ned);
+        start.rate = start.attitude.inverse() * earth_rate();
+
+        let load = point.damping.value.powi(2) / point.stiffness.value;
+        let z = (load / airframe.mass().mass().value).sqrt() / 2.0;
+        let expected = (-2.0 * z * z.acos() / (1.0 - z * z).sqrt()).exp();
+        let left = left_after_a_bounce(airframe, actuators, start);
+        assert!((left - expected).abs() < 1e-2, "{left} and not {expected} at {place:?}");
+        assert!(left < 2.0 / 3.0, "{left}");
+    }
+}
+
+#[test]
+fn a_bounce_on_one_point_leaves_up_to_two_thirds_of_the_speed() {
+    check_bounces_on_one_point(x500(), &motors_off());
+    check_bounces_on_one_point(aerosonde(), &FixedWingActuators::default());
 }
 
 // Sliding.
@@ -508,11 +564,14 @@ fn apart(one: &BodyState, other: &BodyState) -> f64 {
     (one.position - other.position).norm().value
 }
 
-/// Checks that a landing with steps of 1 ms ends where one with shorter steps does.
+/// Checks that a landing with steps of 1 ms ends near those with shorter steps.
 ///
-/// Contact begins somewhere within a step, and the damper then pushes at once. A step can't tell when that was, so
-/// the height at which the vehicle is caught is off by up to what it falls in a step. That is the limit.
-fn check_steps<F: Airframe<4> + Copy>(airframe: F, actuators: &F::Actuators, start: BodyState, sink_rate: f64) {
+/// Contact begins somewhere within a step, and the damper then pushes at once. A step can't tell when that was, so it
+/// catches the vehicle up to one step's fall too low, and bounces can make the difference larger. How much larger
+/// depends on the landing, so the limit isn't calculated but measured. In 300 random landings of each vehicle, up to
+/// 10 degrees askew and at 0.3 to 1.5 m/s, steps of 1 ms and of 0.1 ms ended up to 3.5 mm apart in 99 of 100. The limit
+/// is twice as much.
+fn check_steps<F: Airframe<4> + Copy>(airframe: F, actuators: &F::Actuators, start: BodyState) {
     let land = |step| {
         let mut dynamics = over_grass(airframe, calm(), start);
         pass(&mut dynamics, actuators, Micros(step), seconds(8));
@@ -524,16 +583,24 @@ fn check_steps<F: Airframe<4> + Copy>(airframe: F, actuators: &F::Actuators, sta
     let with_default = land(1_000);
     for step in [500, 250] {
         let off = apart(&with_default, &land(step));
-        assert!(off < sink_rate * STEP.as_seconds(), "{step} us: {off} m");
+        assert!(off < 0.007, "{step} us: {off} m");
     }
 }
 
 #[test]
-fn shorter_steps_give_the_same_landing() {
-    let start = body(0.26, [5.0, 3.0, 40.0], [0.5, 0.0, 1.0]);
-    check_steps(x500(), &motors_off(), start, 1.0);
-    let start = body(0.32, [0.0, 5.0, 0.0], [20.0, 0.0, 1.5]);
-    check_steps(aerosonde(), &FixedWingActuators::default(), start, 1.5);
+fn an_x500_lands_in_the_same_place_with_shorter_steps() {
+    for (roll, pitch, sink_rate) in [(5.0, 3.0, 1.0), (-9.0, 2.0, 0.4), (3.0, -7.0, 1.5), (-1.0, -4.0, 0.7)] {
+        let start = body(0.3, [roll, pitch, 40.0], [0.5, 0.0, sink_rate]);
+        check_steps(x500(), &motors_off(), start);
+    }
+}
+
+#[test]
+fn an_aerosonde_lands_in_the_same_place_with_shorter_steps() {
+    for (roll, pitch, sink_rate) in [(0.0, 5.0, 1.5), (-9.0, 2.0, 0.4), (3.0, -4.0, 1.0), (7.0, 4.0, 0.7)] {
+        let start = body(0.35, [roll, pitch, 0.0], [20.0, 0.0, sink_rate]);
+        check_steps(aerosonde(), &FixedWingActuators::default(), start);
+    }
 }
 
 /// The fastest motion of a vehicle on its springs is that of the x500 as it rocks on its feet: a disturbance dies out

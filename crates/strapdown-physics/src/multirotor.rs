@@ -32,9 +32,9 @@
 //!
 //! # On the ground
 //!
-//! It stands on four feet, and lies on its four rotors if it is on its back. Every [`Multirotor`] has the feet of the
-//! x500. Each foot and each rotor sinks in by 5 mm when it carries a quarter of the weight. This is our choice: the
-//! softer the ground, the longer the steps can be that the simulator takes.
+//! It stands on its four [`Feet`], and lies on its four rotors if it is on its back. Each foot and each rotor sinks in
+//! by 5 mm when it carries a quarter of the weight. This is our choice: the softer the ground, the longer the steps can
+//! be that the simulator takes.
 //!
 //! # Where the numbers come from
 //!
@@ -101,6 +101,8 @@ pub struct Multirotor {
     pub mass: MassProperties,
     /// The rotors, which are all alike.
     pub rotors: Rotors,
+    /// What it stands on.
+    pub feet: Feet,
 }
 
 /// Where the four rotors of a [`Multirotor`] are, and what each of them does.
@@ -122,6 +124,17 @@ pub struct Rotors {
     pub speed_up_time: Time,
     /// The time constant with which it gets down to a lower one.
     pub slow_down_time: Time,
+}
+
+/// Where the four feet of a [`Multirotor`] are. They are the corners of a rectangle.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Feet {
+    /// How far each foot is in front of or behind the centre of mass.
+    pub front: Length,
+    /// How far each foot is to the right or left of it.
+    pub side: Length,
+    /// How far the feet are below it.
+    pub below: Length,
 }
 
 impl Multirotor {
@@ -147,6 +160,13 @@ impl Multirotor {
                 max_drag_per_airspeed: MassRate::new::<mass_rate::kilogram_per_second>(0.080_642_8),
                 speed_up_time: Time::new::<time::millisecond>(12.5),
                 slow_down_time: Time::new::<time::millisecond>(25.0),
+            },
+            // The ends of two skids along the forward axis, at their lower edges. Each skid is a bar 250 mm long and
+            // 15 mm thick, with its middle 132 mm to the side and 219.5 mm down.
+            feet: Feet {
+                front: Length::new::<length::millimeter>(125.0),
+                side: Length::new::<length::millimeter>(132.0),
+                below: Length::new::<length::millimeter>(227.0),
             },
         })
     }
@@ -184,14 +204,6 @@ const PLACES: [Place; 4] = [
         turns: -1.0,
     },
 ];
-
-/// Where the feet of the x500 are, in front of and beside the centre of mass and below it, in m.
-///
-/// Its skids are two bars along the forward axis, 250 mm long and 15 mm thick, whose middles are 132 mm to the side
-/// and 219.5 mm down. The feet are the ends of their lower edges.
-const FEET_FRONT: f64 = 0.125;
-const FEET_RIGHT: f64 = 0.132;
-const FEET_DOWN: f64 = 0.227;
 
 impl Airframe<4> for Multirotor {
     /// The commanded speed of each rotor, in the order of the [module](self).
@@ -242,8 +254,9 @@ impl Airframe<4> for Multirotor {
 
     /// Four feet, and the four rotors for a vehicle on its back.
     fn contact_points(&self) -> impl Iterator<Item = ContactPoint> {
+        let Feet { front, side, below } = self.feet;
         let Rotors { offset, height, .. } = self.rotors;
-        let feet = (FEET_FRONT, FEET_RIGHT, FEET_DOWN);
+        let feet = (front.value, side.value, below.value);
         let rotors = (offset.value, offset.value, -height.value);
         let load = self.mass.mass() / 4.0;
         let sink = Length::new::<length::millimeter>(5.0);

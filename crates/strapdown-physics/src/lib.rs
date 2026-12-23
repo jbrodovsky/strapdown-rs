@@ -67,7 +67,7 @@ pub use fixed_wing::{Aerosonde, FixedWingActuators};
 pub use ground::{ContactPoint, Ground};
 pub use gusts::{GustConditions, Gusts};
 pub use launcher::Launcher;
-pub use multirotor::{Multirotor, Rotors};
+pub use multirotor::{Feet, Multirotor, Rotors};
 pub use plant::{Simulator, SimulatorConfig};
 pub use sensors::{
     AirspeedErrors, BaroErrors, GnssErrors, ImuErrors, MagErrors, RangeErrors, ReadingErrors, SensorErrors,
