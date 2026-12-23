@@ -89,14 +89,28 @@ pub struct InsConfig {
     /// deviation. As a variance, it is added to that of each sample's `sigma`.
     ///
     /// Such reasons are an error in the filter's tilt, which the [model leaves
-    /// out](crate::mag#what-the-model-leaves-out), currents on board that change, and steel nearby. They last, so they
-    /// don't average out as noise does. **With zero, a filter is soon so sure of a wrong heading that it rejects good
-    /// fixes.** In simulated weaves with a magnetometer that had a noise of 0.5 uT, a field of 2.5 uT that was added on
-    /// board then cost up to 92 m of position.
+    /// out](crate::mag#what-the-model-leaves-out), currents on board that change, and steel nearby.
     ///
-    /// The default is 5 uT. With it, added fields of up to 100 uT left the position within about 2 m, and none within
-    /// 1.6 m. With 3 uT, one of 10 uT still cost up to 12 m. A larger number costs little, because in a
-    /// hover the magnetometer's bias is most of the error in the heading.
+    /// **With zero, a filter is soon so sure of a wrong heading that it rejects good fixes.** That is what a simulated
+    /// weave at 25 m/s showed, with turns of 6 m/s^2 and a magnetometer that had a noise of 0.5 uT. A field of 2.5 uT
+    /// that was added on board cost up to 92 m of position. With the default of 5 uT, fields of up to 100 uT left the
+    /// position within 2 m in the same weave, and none within 1.6 m. With 3 uT, one of 10 uT still cost up to 12 m.
+    ///
+    /// **This doesn't make up for a field that is added on board and lasts.** The filter takes it for noise, which
+    /// averages out, and is then sure of a wrong heading:
+    ///
+    /// - **In a hover, nothing shows it.** Five minutes after 5 uT were added across the Earth's field, the heading was
+    ///   13 degrees off, and the filter stated 1.75. No sample was rejected, nor with 10 uT. So neither the stated
+    ///   deviation nor the reports can tell a failsafe that the heading is wrong.
+    /// - **When the vehicle then accelerates, it costs position**, because the filter rejects good velocities. After a
+    ///   minute of hover with the field, a dash to 10 m/s within 4 s cost up to 5 m with 5 uT, 9 m with 10 uT and 14 m
+    ///   with 15 uT. The error was under 4.5 m again within 15 s.
+    /// - **So does a gentle weave**, at 10 m/s with turns of 1.5 m/s^2: up to 14 m with 20 uT. It came back with the
+    ///   turns, for up to 4 s at a time, and was gone after 4 minutes.
+    ///
+    /// A larger number is no way out. With 10 uT, the dash was as bad for an added field of 10 uT, and 20 uT cost up to
+    /// 17 m, because the gate no longer rejected such samples. A walk of the magnetometer's bias helps in both flights,
+    /// but [costs the heading in a hover](InsNoise::mag_bias).
     ///
     /// The normalised innovation squared of a good heading is far below 1 because of this: about 0.015 with a noise of
     /// 0.5 uT.
@@ -201,7 +215,8 @@ impl InsConfig {
 ///
 /// So start when the vehicle moves, or give the start a heading that is known and don't leave the
 /// vehicle at rest for minutes. A hover is no better than standing still. A magnetometer holds the heading in
-/// both, as well as its bias is known. But it doesn't put right a heading that is off by much more than the
+/// both, as well as its bias is known, and [as long as the field on board stays the
+/// same](InsConfig::unmodeled_magnetic_field). But it doesn't put right a heading that is off by much more than the
 /// [start says](crate::StartSigmas::heading): the gate then rejects its samples until the vehicle accelerates.
 ///
 /// # Outliers

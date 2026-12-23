@@ -96,5 +96,11 @@ pub struct NavSolution {
     pub velocity_covariance: Covariance<Ned, LinearVelocity>,
     /// The covariance of the attitude error about the north, east and down axes: tilt about the first
     /// two and heading about the third.
+    ///
+    /// **The heading can be wrong by far more than this says while the vehicle hovers or stands still.** With a
+    /// magnetometer, that is so if the field on board changes: in simulated hovers with an [`Ins`](crate::Ins),
+    /// 5 uT that were added left the heading 13 degrees off, and this stated 1.75. No sample was rejected, so the
+    /// [`MeasurementReport`]s don't show it either. Don't let a failsafe rely on this alone. Without a magnetometer,
+    /// see [what `Ins` says about standing still](crate::Ins#standing-still).
     pub attitude_covariance: Covariance<Ned, RotationVector>,
 }

@@ -3,12 +3,14 @@
 //! Each of the two sensors is wrong by something that stays the same, and the filter has states for it: the bias of the
 //! barometer, and that of the magnetometer along each axis of the vehicle.
 //!
-//! All flights have the same sensors and settings. The magnetometer has a noise of 0.5 uT, as real ones do, and the
-//! filter allows for the 5 uT that `InsConfig::new` sets for everything else.
+//! The sensors and settings are the same in all flights but one pair. The magnetometer has a noise of 0.5 uT, as real
+//! ones do, and the filter allows for the 5 uT that `InsConfig::new` sets for everything else. The pair is there to
+//! look at the magnetometer more closely: [`noisy_magnetometer`] says why.
 
 // Says that the helpers are test code too, so that Clippy lets them unwrap.
 #![cfg(test)]
 
+use std::f64::consts::PI;
 use std::ops::Range;
 use std::thread;
 
@@ -20,10 +22,10 @@ use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::{Ekf, Ukf};
 use strapdown::nalgebra::{SMatrix, UnitQuaternion, Vector3};
 use strapdown::uom::si::f64::{
-    Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Time, Velocity,
+    Acceleration, Angle, AngularVelocity, Frequency, Length, MagneticFluxDensity, Pressure, Time, Velocity,
 };
 use strapdown::uom::si::{
-    acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, time, velocity,
+    acceleration, angle, angular_velocity, frequency, length, magnetic_flux_density, pressure, time, velocity,
 };
 use strapdown::{
     AccelBiasWalk, BaroBiasWalk, Body, Estimator, Geodetic, GyroBiasWalk, Ins, InsConfig, InsFilter, InsNoise,
@@ -31,8 +33,8 @@ use strapdown::{
     Outcome, RollPitchHeading, Rot, StartSigmas, StartState, Vec3, pressure_height, standard_atmosphere,
 };
 use strapdown_physics::{
-    AirRelative, BaroErrors, BodyState, GnssErrors, ImuErrors, MagErrors, PrescribedMotion, SensorErrors, SensorSuite,
-    Stationary, Trajectory, Truth, Weave,
+    AirRelative, BaroErrors, BodyState, GnssErrors, ImuErrors, LocalMotion, MagErrors, PrescribedMotion,
+    RollPitchHeadingRate, SensorErrors, SensorSuite, Stationary, Trajectory, Truth, Weave,
 };
 
 /// The time between two looks at the sensors. The IMU measures at every second one, and the others between them.
@@ -200,9 +202,13 @@ struct Flight<M: Trajectory> {
 
 impl<M: Trajectory> Flight<M> {
     fn new(motion: M, seed: u64) -> Self {
+        Self::with_sensors(motion, &sensor_errors(), seed)
+    }
+
+    fn with_sensors(motion: M, errors: &SensorErrors, seed: u64) -> Self {
         Self {
             motion: PrescribedMotion::new(origin(), motion),
-            sensors: SensorSuite::new(sensor_errors(), seed).unwrap(),
+            sensors: SensorSuite::new(*errors, seed).unwrap(),
             disturbance: Disturbance::none(),
         }
     }
@@ -491,27 +497,43 @@ const THREE_MINUTES: Micros = Micros(180_000_000);
 /// filter averages many fixes, so it should never be as far off as one fix can be.
 const MOST_ERRORS: [f64; 2] = [3.0 * 1.5, 3.0 * 3.0];
 
-/// Flies a weave of three minutes with the filter that `filter` makes. The disturbance comes after the first
-/// minute, and from then on the position has to stay good.
+/// Flies along `motion` with the filter that `filter` makes. Returns how far the position is off along the ground and
+/// in height, in metres, after each IMU sample in `during`.
+fn position_errors<M: Trajectory + Copy, F: InsFilter<f64, 4, 19>>(
+    motion: M,
+    seed: u64,
+    disturbance: &Disturbance,
+    filter: fn(NavState19<f64>, &Matrix19) -> F,
+    during: Range<Micros>,
+) -> Vec<[f64; 2]> {
+    let mut flight = Flight::new(motion, seed);
+    flight.disturbance = disturbance.clone();
+    let mut ins = ins_from(&flight.start(seed), filter, config());
+    flight.fly(&mut ins, during.start, &mut |_| {}, |_| {});
+    let to_ned = origin().ned_to_ecef().inverse();
+    let truth = PrescribedMotion::new(origin(), motion);
+    let mut errors = Vec::new();
+    flight.fly(&mut ins, during.end, &mut |_| {}, |ins| {
+        let solution = ins.solution();
+        let error = to_ned * (solution.position - truth.truth(solution.time).position);
+        errors.push([error.si().xy().norm(), error.si().z.abs()]);
+    });
+    errors
+}
+
+fn largest(numbers: impl IntoIterator<Item = f64>) -> f64 {
+    numbers.into_iter().fold(0.0, f64::max)
+}
+
+/// Flies the default weave for three minutes. The disturbance comes after the first, and from then on the position has
+/// to stay good.
 fn assert_keeps_its_position<F: InsFilter<f64, 4, 19>>(
     seed: u64,
     disturbance: &Disturbance,
     filter: fn(NavState19<f64>, &Matrix19) -> F,
 ) {
-    let mut flight = Flight::new(Weave::default(), seed);
-    flight.disturbance = disturbance.clone();
-    let mut ins = ins_from(&flight.start(seed), filter, config());
-    flight.fly(&mut ins, ONE_MINUTE, &mut |_| {}, |_| {});
-    let to_ned = origin().ned_to_ecef().inverse();
-    let motion = PrescribedMotion::new(origin(), Weave::default());
-    let mut largest = [0.0_f64; 2];
-    flight.fly(&mut ins, THREE_MINUTES, &mut |_| {}, |ins| {
-        let solution = ins.solution();
-        let error = to_ned * (solution.position - motion.truth(solution.time).position);
-        largest[0] = largest[0].max(error.si().xy().norm());
-        largest[1] = largest[1].max(error.si().z.abs());
-    });
-    let [ground, height] = largest;
+    let errors = position_errors(Weave::default(), seed, disturbance, filter, ONE_MINUTE..THREE_MINUTES);
+    let [ground, height] = [0, 1].map(|index| largest(errors.iter().map(|error| error[index])));
     assert!(
         ground < MOST_ERRORS[0] && height < MOST_ERRORS[1],
         "seed {seed}, {disturbance:?}: {ground} m along the ground, {height} m in height"
@@ -531,14 +553,131 @@ fn assert_costs_no_position(field: Vec3<Body, MagneticField>, height: Length) {
     }
 }
 
+/// A field of `size` in microteslas on board, along the right axis.
+fn to_the_right(size: f64) -> Vec3<Body, MagneticField> {
+    Vec3::forward_right_down::<magnetic_flux_density::microtesla>(0.0, size, 0.0)
+}
+
 /// Added along the right axis, 5 uT turn the heading that the magnetometer shows by 13 degrees. The gate lets that
 /// pass, and most of what 20 uT do.
+///
+/// The default weave is fast, and turns hard. The two flights below are not, and there a field does cost position.
 #[test]
-fn a_field_on_board_costs_no_position() {
+fn a_field_on_board_costs_no_position_in_a_fast_weave() {
     for size in [2.5, 5.0, 10.0, 20.0] {
-        let field = Vec3::forward_right_down::<magnetic_flux_density::microtesla>(0.0, size, 0.0);
-        assert_costs_no_position(field, meters(0.0));
+        assert_costs_no_position(to_the_right(size), meters(0.0));
     }
+}
+
+const TWO_MINUTES: Micros = Micros(120_000_000);
+
+/// A hover of two minutes, and then a dash straight ahead that reaches 10 m/s within 4 s. The vehicle keeps the
+/// attitude of [`leaning`].
+#[derive(Clone, Copy)]
+struct Dash;
+
+impl Trajectory for Dash {
+    fn at(&self, time: Time) -> LocalMotion {
+        // All in SI units. The speed grows as half a swing of a cosine, so that the acceleration doesn't jump.
+        let (speed, duration) = (10.0, 4.0);
+        let since = (time.get::<time::second>() - TWO_MINUTES.as_seconds()).max(0.0);
+        let pushed = since.min(duration);
+        let (sin, cos) = (PI * pushed / duration).sin_cos();
+        let attitude = leaning().attitude;
+        let (east, north) = attitude.heading.get::<angle::radian>().sin_cos();
+        let ahead = Vector3::new(north, east, 0.0) * speed;
+        LocalMotion {
+            position: Vec3::from_si(ahead * ((pushed - duration / PI * sin) / 2.0 + since - pushed)),
+            velocity: Vec3::from_si(ahead * ((1.0 - cos) / 2.0)),
+            acceleration: Vec3::from_si(ahead * (PI / duration * sin / 2.0)),
+            attitude,
+            attitude_rate: RollPitchHeadingRate::default(),
+        }
+    }
+}
+
+/// A flight with a field on board that costs position, though only for a while.
+///
+/// **`most` and `again` are no promise.** They are a little over what the worst of 1,000 flights with an EKF had, and
+/// guard against getting worse.
+struct Upset<M> {
+    motion: M,
+    /// The field, which comes after a minute.
+    field: Vec3<Body, MagneticField>,
+    /// The largest error along the ground, in metres.
+    most: f64,
+    /// From when on the position is right again: within [`MOST_ERRORS`], as it always is without the field.
+    again: Micros,
+    end: Micros,
+}
+
+fn assert_comes_right<M: Trajectory + Copy, F: InsFilter<f64, 4, 19>>(
+    seed: u64,
+    upset: &Upset<M>,
+    filter: fn(NavState19<f64>, &Matrix19) -> F,
+) {
+    let disturbance = Disturbance {
+        during: ONE_MINUTE..Micros(u64::MAX),
+        field: upset.field,
+        ..Disturbance::none()
+    };
+    let errors = position_errors(upset.motion, seed, &disturbance, filter, ONE_MINUTE..upset.end);
+    let until_again = usize::try_from(upset.again.since(ONE_MINUTE).unwrap().0 / IMU_INTERVAL.0).unwrap();
+    let [all, later] = [&errors[..], &errors[until_again..]].map(|errors| largest(errors.iter().map(|error| error[0])));
+    assert!(
+        all < upset.most,
+        "seed {seed}, {:?}: {all} m along the ground",
+        upset.field
+    );
+    assert!(
+        later < MOST_ERRORS[0],
+        "seed {seed}, {:?}: still {later} m",
+        upset.field
+    );
+}
+
+/// Checks 24 flights with an EKF and four with a UKF.
+fn assert_all_come_right<M: Trajectory + Copy + Sync>(upset: &Upset<M>) {
+    every_seed(24, |seed| assert_comes_right(seed, upset, ekf));
+    every_seed(4, |seed| assert_comes_right(seed, upset, ukf));
+}
+
+/// While the vehicle hovers, the filter takes the field for a turn, and is sure of it. When the vehicle accelerates,
+/// the velocities of GNSS don't fit to the wrong heading, and the filter rejects some. The documentation of
+/// `InsConfig::unmodeled_magnetic_field` says so.
+#[test]
+fn a_dash_after_a_hover_with_a_field_on_board_comes_right() {
+    for (size, most) in [(5.0, 5.5), (10.0, 9.5), (15.0, 14.5)] {
+        assert_all_come_right(&Upset {
+            motion: Dash,
+            field: to_the_right(size),
+            most,
+            // 15 s after the dash began.
+            again: Micros(135_000_000),
+            end: THREE_MINUTES,
+        });
+    }
+}
+
+/// These turns are so gentle that the filter doesn't see at once that its heading is wrong. Each can cost position
+/// again, for some seconds, until the filter has learnt what the field is.
+#[test]
+fn a_gentle_weave_with_a_field_on_board_comes_right() {
+    let motion = Weave::new(
+        Velocity::new::<velocity::meter_per_second>(10.0),
+        Acceleration::new::<acceleration::meter_per_second_squared>(1.5),
+        Time::new::<time::second>(30.0),
+        AngularVelocity::new::<angular_velocity::radian_per_second>(0.6),
+        Frequency::new::<frequency::hertz>(2.0),
+    );
+    assert_all_come_right(&Upset {
+        motion: motion.unwrap(),
+        field: to_the_right(-20.0),
+        most: 14.5,
+        // Five minutes after the field came.
+        again: Micros(360_000_000),
+        end: Micros(420_000_000),
+    });
 }
 
 #[test]
@@ -591,6 +730,14 @@ const NIS_HEIGHT: core::ops::Range<f64> = 0.98..1.02;
 /// there is, so that their gate lets every good one pass.
 const REJECTED: core::ops::Range<f64> = 0.0005..0.002;
 
+/// The mean normalised innovation squared of the headings with a [`noisy_magnetometer`].
+///
+/// It would be 1 if the noise were one of the angle. But it is one of the field, along two axes, and is 0.237 of the
+/// Earth's horizontal field. That makes 1.069 for the angle between the two. The bias along the field, which the
+/// prediction leaves out, takes it to 1.078. The mean of 60,000 headings in 100 flights has a deviation of 0.013, most
+/// of it from those biases. The range is four of them to either side.
+const NIS_NOISY_HEADING: Range<f64> = 1.026..1.130;
+
 /// What one flight along the weave gives.
 struct Run {
     /// That of all states but the magnetometer's bias, at the end.
@@ -601,9 +748,14 @@ struct Run {
 }
 
 /// One minute along the weave, with the filter that `filter` makes and the default gate.
-fn weave<F: InsFilter<f64, 4, 19>>(seed: u64, filter: fn(NavState19<f64>, &Matrix19) -> F) -> Run {
-    let mut flight = Flight::new(Weave::default(), seed);
-    let mut ins = ins_from(&flight.start(seed), filter, config());
+fn weave<F: InsFilter<f64, 4, 19>>(
+    seed: u64,
+    errors: &SensorErrors,
+    config: InsConfig,
+    filter: fn(NavState19<f64>, &Matrix19) -> F,
+) -> Run {
+    let mut flight = Flight::with_sensors(Weave::default(), errors, seed);
+    let mut ins = ins_from(&flight.start(seed), filter, config);
     let mut reports = Vec::new();
     flight.fly(&mut ins, ONE_MINUTE, &mut |report| reports.push(report), |_| {});
     assert_eq!(
@@ -642,31 +794,83 @@ fn mean(values: impl IntoIterator<Item = f64>) -> f64 {
     values.iter().sum::<f64>() / values.len() as f64
 }
 
+/// Checks that the mean of `nees`, one number for each of [`RUNS`] flights, is what chance allows for `states` states:
+/// where it lies with a probability of 95 %, if the filter is consistent.
+fn assert_is_chance(nees: impl Iterator<Item = f64>, states: u32) {
+    let (low, high) = chi_squared_bounds(RUNS, states, 0.95).unwrap();
+    let nees = mean(nees);
+    assert!(
+        (low..=high).contains(&nees),
+        "NEES {nees} of {states} states, not in {low}..{high}"
+    );
+}
+
+/// The reports of all `runs`, those on headings first.
+fn reports(runs: &[Run]) -> (Vec<&MeasurementReport>, Vec<&MeasurementReport>) {
+    let reports = runs.iter().flat_map(|run| &run.reports);
+    reports.partition(|report| report.kind == MeasurementKind::MagHeading)
+}
+
+fn mean_nis(reports: &[&MeasurementReport]) -> f64 {
+    mean(reports.iter().filter_map(|report| report.nis))
+}
+
 /// Checks that the errors of 100 flights are as large as the filter that `filter` makes says.
 ///
 /// Only the bias of the magnetometer is known better than that. The filter averages 600 samples, each of which it takes
-/// to be off by 5 uT, and arrives at 0.2 uT. In these flights they are only off by the noise of 0.5 uT.
+/// to be off by 5 uT, and arrives at 0.2 uT. In these flights they are only off by the noise of 0.5 uT. **If the 5 uT
+/// are real and last, it is the other way round:** they don't average out, and the filter is far too sure. `InsConfig`
+/// says so.
 fn assert_consistent<F: InsFilter<f64, 4, 19>>(filter: fn(NavState19<f64>, &Matrix19) -> F) {
-    let runs = every_seed(RUNS, |seed| weave(seed, filter));
-    // Where the mean of all runs lies with a probability of 95 %, if the filter is consistent.
-    let (low, high) = chi_squared_bounds(RUNS, 16, 0.95).unwrap();
-    let nees = mean(runs.iter().map(|run| run.nees));
-    assert!((low..=high).contains(&nees), "NEES {nees}, not in {low}..{high}");
+    let runs = every_seed(RUNS, |seed| weave(seed, &sensor_errors(), config(), filter));
+    assert_is_chance(runs.iter().map(|run| run.nees), 16);
     let (_, high) = chi_squared_bounds(RUNS, 3, 0.95).unwrap();
     let nees = mean(runs.iter().map(|run| run.nees_of_mag_bias));
     assert!(nees <= high, "NEES of the magnetometer's bias {nees}, over {high}");
 
-    let reports = runs.iter().flat_map(|run| &run.reports);
-    let (headings, others): (Vec<_>, Vec<_>) = reports.partition(|report| report.kind == MeasurementKind::MagHeading);
+    let (headings, others) = reports(&runs);
     assert_eq!(share_rejected(&headings), 0.0);
     let rejected = share_rejected(&others);
     assert!(REJECTED.contains(&rejected), "{rejected} of the others were rejected");
-
-    let heights = others
-        .iter()
-        .filter(|report| report.kind == MeasurementKind::BaroHeight);
-    let nis = mean(heights.filter_map(|report| report.nis));
+    let heights: Vec<_> = others
+        .into_iter()
+        .filter(|report| report.kind == MeasurementKind::BaroHeight)
+        .collect();
+    let nis = mean_nis(&heights);
     assert!(NIS_HEIGHT.contains(&nis), "NIS of the heights: {nis}");
+}
+
+/// A magnetometer that is off by 5 uT from one sample to the next, and a filter that allows for nothing but this noise.
+///
+/// The filter weighs the samples as in all other flights, but here it is right about them. So these flights show an
+/// error in how it uses the magnetometer, which the allowance hides in the others.
+///
+/// It is a little too sure of the bias of the magnetometer: with 400 flights, the mean normalised error squared is
+/// 3.41, and chance allows 3.24.
+fn noisy_magnetometer() -> (SensorErrors, InsConfig) {
+    let errors = SensorErrors {
+        mag: Some(MagErrors {
+            noise: microteslas(5.0),
+            ..mag_errors()
+        }),
+        ..sensor_errors()
+    };
+    let config = InsConfig {
+        unmodeled_magnetic_field: microteslas(0.0),
+        ..config()
+    };
+    (errors, config)
+}
+
+/// Checks that the filter that `filter` makes is right about all its states and about the headings, if it knows the
+/// [`noisy_magnetometer`].
+fn assert_consistent_with_a_noisy_magnetometer<F: InsFilter<f64, 4, 19>>(filter: fn(NavState19<f64>, &Matrix19) -> F) {
+    let (errors, config) = noisy_magnetometer();
+    let runs = every_seed(RUNS, |seed| weave(seed, &errors, config, filter));
+    assert_is_chance(runs.iter().map(|run| run.nees), 16);
+    assert_is_chance(runs.iter().map(|run| run.nees_of_mag_bias), 3);
+    let nis = mean_nis(&reports(&runs).0);
+    assert!(NIS_NOISY_HEADING.contains(&nis), "NIS of the headings: {nis}");
 }
 
 fn share_rejected(reports: &[&MeasurementReport]) -> f64 {
@@ -680,10 +884,12 @@ fn share_rejected(reports: &[&MeasurementReport]) -> f64 {
 #[test]
 fn the_uncertainty_is_right_with_an_ekf() {
     assert_consistent(ekf);
+    assert_consistent_with_a_noisy_magnetometer(ekf);
 }
 
 /// The UKF never uses the Jacobians of the models, but only what they predict.
 #[test]
 fn the_uncertainty_is_right_with_a_ukf() {
     assert_consistent(ukf);
+    assert_consistent_with_a_noisy_magnetometer(ukf);
 }
