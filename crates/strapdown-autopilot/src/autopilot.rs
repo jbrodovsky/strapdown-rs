@@ -38,8 +38,9 @@
 //! The docs of the [`Ins`](strapdown::Ins#gaps-in-the-imu-data) say how it gets across, and when it has to start
 //! afresh.
 //!
-//! **If you write a driver, take the interval of each sample from its stamp and the one before it**, because every hole
-//! costs the filter two predictions, even one of a microsecond.
+//! **If you write a driver, let each sample begin just where the one before it ended**, because every hole costs the
+//! filter two predictions, even one of a microsecond. But if a sample was lost, keep the usual interval, so that the
+//! hole shows.
 //!
 //! **Call [`Autopilot::step`] from a clock, also while no sample comes.** Then the vehicle isn't turned any more until
 //! the hole is over: it keeps its thrust, but nobody knows what a torque would do to it by now. If the IMU drives the
