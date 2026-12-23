@@ -423,6 +423,18 @@ A flight can also be made in code, with `strapdown_cli::config::FlightConfig` an
 part of one's own, put an autopilot together from the parts of
 [`strapdown-autopilot`](../strapdown-autopilot/) instead.
 
+## Planning a route
+
+`strapdown_cli::plan` finds a route around forbidden areas and hills that a vehicle can really follow. There is no
+command for it yet, only the function `plan_route`. It takes the start and the goal, a map of the ground, the geofences,
+the vehicle with its speed, and how much wind to expect. The ground is made up from a list of hills. The answer is a list
+of places with straight legs between them, or an error that says what is in the way.
+
+One rule says whether a leg can be flown: it stays far enough from every fence and from the ground, it isn't too steep,
+and it is long enough for the vehicle to settle on it. All of that comes from what the vehicle's autopilot says that it
+can do. A vehicle turns only when it has passed a corner and then swings out, further with the wind from behind, so the
+distance from the fences is two radii of its turn, 1.5 s of flight and the clearance that is asked for.
+
 ## Logs
 
 The library half also has the log format, in `strapdown_cli::log`. A log is an

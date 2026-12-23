@@ -5,6 +5,7 @@
 //! into one. See [`import`]. A replay runs a log through the estimators that a [`config`] names.
 //! See [`mod@replay`], and [`score`] for how far an estimator is from the fixes that it wasn't given.
 //! A flight is simulated from start to end, with an autopilot of the parts that a config names. See [`mod@fly`].
+//! A route around forbidden areas and hills is planned for one of its vehicles. See [`plan`].
 
 pub mod config;
 mod files;
@@ -13,6 +14,7 @@ pub mod import;
 pub mod log;
 pub mod magnetic_field;
 mod outcomes;
+pub mod plan;
 mod plot;
 pub mod replay;
 pub mod score;

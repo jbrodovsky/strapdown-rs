@@ -15,6 +15,7 @@
 //!
 //! The same config gives the same files, bit for bit.
 
+mod abilities;
 mod error;
 mod legs;
 mod limits;
@@ -41,6 +42,7 @@ use crate::config::{FlightConfig, VehicleKind};
 use crate::log::FlightTruth;
 use crate::replay::AnyIns;
 
+pub(crate) use abilities::Abilities;
 pub use error::{BadEnd, FlightError};
 pub use summary::{FlightSummary, LegSummary, MeasurementSummary, NavigationError, PartFailure, Size};
 
