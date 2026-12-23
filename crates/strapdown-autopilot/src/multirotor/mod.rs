@@ -90,6 +90,10 @@
 //! # Ok::<(), strapdown_autopilot::ControlFault>(())
 //! ```
 
+pub mod manoeuvres;
+
+pub use manoeuvres::{MultirotorCommand, MultirotorManoeuvres, MultirotorMemory, MultirotorPilot};
+
 use orientate::vehicle::wrap_angle;
 use regulate::allocation::{WlsConfig, weighted_least_squares};
 use regulate::geometric::{
@@ -118,6 +122,12 @@ const GRAVITY: f64 = 9.806_65;
 /// on either side is for turning.
 const LEAST_THRUST: f64 = 0.1;
 const MOST_THRUST: f64 = 0.9;
+
+/// The part of the most thrust that is kept for a push to the side, if one is needed. Upwards, that costs 5 % at most.
+///
+/// Without it, a vehicle that needs all its thrust to stop sinking has nothing left against the wind: an x500 that was
+/// told to hold in a strong downdraft drifted 5 m. This is also the default of PX4 (`MPC_THR_XY_MARG`).
+const KEPT_FOR_THE_SIDE: f64 = 0.3;
 
 /// The largest tilt that the vehicle asks for, in degrees.
 const MOST_TILT: f64 = 45.0;
@@ -302,6 +312,7 @@ pub struct Multirotor {
     approach_speed: Velocity,
     /// How far away a point may count as being, in m.
     farthest_way: f64,
+    position_time: Time,
     translation: TranslationController<f64>,
     pointing: PointingFrame<f64>,
     /// What 1 N of each motor gives. The columns are the motors, and the rows roll, pitch and yaw in N m, and thrust.
@@ -356,6 +367,7 @@ impl Multirotor {
             max_drag_per_airspeed: 4.0 * properties.max_drag_per_airspeed.value,
             approach_speed: response.approach_speed,
             farthest_way: response.approach_speed.value * position_time,
+            position_time: response.position_time,
             translation: TranslationController::new(gains, mass, Vector3::new(0.0, 0.0, GRAVITY), unlimited)?,
             pointing: PointingFrame::new(-Vector3::z(), Vector3::x())?,
             effect: effect_of_motors(offset, torque_per_thrust),
@@ -609,10 +621,12 @@ impl Multirotor {
         Ok(force)
     }
 
-    /// Step 2: the closest force that the vehicle can give, with the upward part first.
+    /// Step 2: the closest force that the vehicle can give, with the upward part first but for
+    /// [what is kept](KEPT_FOR_THE_SIDE) for the side.
     fn within_limits(&self, wanted: &Vector3<f64>) -> Vector3<f64> {
         let [least, most] = [LEAST_THRUST, MOST_THRUST].map(|part| part * self.max_thrust);
-        let up = (-wanted.z).clamp(least, most);
+        let kept = wanted.xy().norm().min(KEPT_FOR_THE_SIDE * most);
+        let up = (-wanted.z).clamp(least, libm::sqrt(most * most - kept * kept));
         let sideways = wanted.xy().cap_magnitude(self.most_sideways(up));
         sideways.push(-up)
     }
@@ -831,7 +845,17 @@ mod tests {
                 [20.0, 15.0, -25.0],
                 [0.8 * beside, 0.6 * beside, -25.0],
             ),
-            ("too much upwards alone", [20.0, 0.0, -100.0], [0.0, 0.0, -MOST]),
+            ("too much upwards alone", [0.0, 0.0, -100.0], [0.0, 0.0, -MOST]),
+            (
+                "too much upwards and little to the side",
+                [0.0, 5.0, -100.0],
+                [0.0, 5.0, -(MOST * MOST - 5.0 * 5.0).sqrt()],
+            ),
+            (
+                "too much of both",
+                [100.0, 0.0, -100.0],
+                [0.3 * MOST, 0.0, -MOST * (1.0_f64 - 0.3 * 0.3).sqrt()],
+            ),
         ];
         for (what, force, expected) in cases {
             let limited = vehicle().within_limits(&force.into());

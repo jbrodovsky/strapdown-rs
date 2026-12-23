@@ -7,8 +7,8 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
 
 - a commander (`Commander`), which takes a vehicle through a whole `Mission`: take off, fly to waypoints, loiter,
   return and land. It aligns the navigation on the ground, says all that still keeps the vehicle from being armed,
-  and disarms it after the landing. It can be asked to hold, go on, return or land on the way. **No vehicle here can
-  take off or land yet**, and there are no failsafes: the commander says what is wrong, but doesn't act on it;
+  and disarms it after the landing. It can be asked to hold, go on, return or land on the way. There are no failsafes
+  yet: the commander says what is wrong, but doesn't act on it;
 - the standard autopilot (`Autopilot`): one step from sensor events to actuator settings, made of an
   estimator of `strapdown` and the parts below. It follows a leg, or holds a command such as a place to
   hover at. When a part fails, the vehicle goes on with what it had last, and the step says which part it is
@@ -25,6 +25,10 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
   integral doesn't run on;
 - a multirotor with four rotors (`Multirotor`). It follows a `TrajectoryPoint`: a position, a velocity, an
   acceleration and a heading;
+- a pilot for it (`MultirotorPilot`), which flies whole missions. **To land,** it sinks quickly while the ground is far
+  away and slowly near it, by the range finder or the navigation, whichever says that the ground is closer. When it stops
+  sinking, it lets go: it stays level and carries a fifth of its weight. In the air it would fall then, so if it stays
+  where it is for half a second, it stands on the ground, and the motors go to idle. A bounce or a gust starts that anew;
 - a fixed-wing aircraft with ailerons, an elevator, a rudder and one propeller (`FixedWing`). It follows a
   `CourseSpeedHeight`: a course and how fast it turns, an airspeed, and a height and how fast it climbs. It
   keeps its airspeed before anything else, and flies on if the airspeed sensor fails. In tests, a simulated
@@ -51,7 +55,11 @@ that it estimates from an IMU, a GNSS receiver, a barometer and a magnetometer w
 - The Aerosonde has a pitot tube too. On a line, it makes no difference if that fails for 40 s.
 - On the ground, a commander aligns the x500 and arms it. It could take off 2 to 3 s later.
 
-Whole missions are [tested](tests/commander/) with a vehicle that only pretends to fly.
+**The x500 also flies [whole missions](tests/closed_loop/multirotor_mission/)**, from disarmed to disarmed, in a wind of
+6.25 m/s with moderate gusts, on its true state and on the estimated one. In 20 flights of each, it stays within 3 m of
+where it loiters, and lands within 3 m of its start at less than 1 m/s. That also holds with a range finder that is
+missing, stops or is wrong. What the commander itself does is [tested](tests/commander/) with a vehicle that only
+pretends to fly.
 
 This flies the 32 combinations and prints how far each one was from its legs:
 
