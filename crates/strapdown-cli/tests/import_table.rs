@@ -11,8 +11,8 @@ use std::process::{Command, Output};
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::{Matrix3, UnitQuaternion, Vector3};
-use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
-use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Frequency, Length, Time, Velocity};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, frequency, length, time, velocity};
 use strapdown::{
     AccelBiasWalk, AccelNoise, Body, Estimator, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, ImuIncrement,
     Ins, InsConfig, InsNoise, MeasurementKind, MeasurementReport, Micros, NavState15, Ned, RollPitchHeading, Rot,
@@ -993,13 +993,15 @@ const POSITION_NOISE: [f64; 3] = [1.5, 1.5, 3.0];
 /// noticeably from one second to the next. It does not roll, since a table that averages over a
 /// second cannot follow a fast motion.
 fn motion() -> PrescribedMotion<Weave> {
-    let weave = Weave {
-        speed: 15.0,
-        acceleration: 4.0,
-        period: 20.0,
-        roll_rate: 0.0,
-        ..Weave::default()
-    };
+    let weave = Weave::new(
+        Velocity::new::<velocity::meter_per_second>(15.0),
+        Acceleration::new::<acceleration::meter_per_second_squared>(4.0),
+        Time::new::<time::second>(20.0),
+        AngularVelocity::new::<angular_velocity::radian_per_second>(0.0),
+        // As in the default, though without a roll rate it changes nothing.
+        Frequency::new::<frequency::hertz>(2.0),
+    )
+    .unwrap();
     PrescribedMotion::new(
         Geodetic::new(
             Angle::new::<angle::degree>(45.0),
@@ -1016,8 +1018,8 @@ fn motion() -> PrescribedMotion<Weave> {
 /// fix that was measured [`INTO_THE_ROW`].
 fn simulated_table() -> Table {
     let receiver = GnssErrors {
-        position_ned: POSITION_NOISE,
-        velocity_ned: [0.1, 0.1, 0.1],
+        position_ned: POSITION_NOISE.map(Length::new::<length::meter>),
+        velocity_ned: [0.1, 0.1, 0.1].map(Velocity::new::<velocity::meter_per_second>),
         interval: Micros(1_000_000),
         first_at: Micros(INTO_THE_ROW),
         lever_arm: Vec3::zeros(),

@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::{Matrix2, Matrix3, UnitQuaternion, Vector2, Vector3};
-use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Time, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
     AccelBiasWalk, AccelNoise, Body, Covariance, Estimator, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise,
@@ -45,8 +45,8 @@ struct Turned {
 }
 
 impl Trajectory for Turned {
-    fn at(&self, seconds: f64) -> LocalMotion {
-        let motion = self.weave.at(seconds);
+    fn at(&self, time: Time) -> LocalMotion {
+        let motion = self.weave.at(time);
         let heading = Angle::new::<angle::radian>(self.heading);
         let turn = Rot::<Body, Ltp>::from_roll_pitch_heading(RollPitchHeading {
             heading,
@@ -305,8 +305,8 @@ fn location_cells(time: i64, fix: &GnssFix) -> Vec<String> {
 /// gyro stamps are 10, 20, ... ms, and the accelerometer's are 5, 15, ... ms.
 fn simulate(errors: ImuErrors) -> Recording {
     let receiver = GnssErrors {
-        position_ned: [1.5, 1.5, 3.0],
-        velocity_ned: [0.1, 0.1, 0.1],
+        position_ned: [1.5, 1.5, 3.0].map(Length::new::<length::meter>),
+        velocity_ned: [0.1, 0.1, 0.1].map(Velocity::new::<velocity::meter_per_second>),
         interval: Micros(1_000_000),
         first_at: Micros(1_000_000),
         lever_arm: Vec3::zeros(),

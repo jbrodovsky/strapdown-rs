@@ -131,8 +131,8 @@ const fn ukf() -> EstimatorConfig {
 /// A receiver with a fix a second, each 4 ms after an IMU sample.
 fn receiver() -> GnssErrors {
     GnssErrors {
-        position_ned: [1.5, 1.5, 3.0],
-        velocity_ned: [0.1, 0.1, 0.2],
+        position_ned: [1.5, 1.5, 3.0].map(Length::new::<length::meter>),
+        velocity_ned: [0.1, 0.1, 0.2].map(Velocity::new::<velocity::meter_per_second>),
         interval: Micros(SECOND),
         first_at: Micros(1_004_000),
         lever_arm: Vec3::zeros(),
@@ -1151,7 +1151,7 @@ fn withheld_fixes_are_compared_with_the_antenna() {
     let folder = empty_folder("antenna");
     let log = folder.join("drive.mcap");
     let receiver = GnssErrors {
-        position_ned: [0.05, 0.05, 0.05],
+        position_ned: [0.05, 0.05, 0.05].map(Length::new::<length::meter>),
         lever_arm: Vec3::new::<length::meter>(0.0, 8.0, 0.0),
         ..receiver()
     };

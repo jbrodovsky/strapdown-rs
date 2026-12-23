@@ -6,8 +6,8 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use strapdown::nalgebra::{UnitQuaternion, Vector3};
-use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
-use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Frequency, Length, Time, Velocity};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, frequency, length, time, velocity};
 use strapdown::{
     AngularRate, Body, Covariance, Ecef, Estimator, FixVelocity, Geodetic, GnssFix, LinearAcceleration,
     MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, NavState15, Ned, Outcome, RollPitchHeading, Rot,
@@ -38,13 +38,15 @@ fn sigmas() -> StartSigmas {
 }
 
 /// A receiver like a phone's: a fix a second, each 4 ms after an IMU sample.
-const RECEIVER: GnssErrors = GnssErrors {
-    position_ned: [2.0, 2.0, 3.0],
-    velocity_ned: [0.2, 0.2, 0.3],
-    interval: Micros(SECOND),
-    first_at: Micros(1_004_000),
-    lever_arm: Vec3::from_si(Vector3::new(0.0, 0.0, 0.0)),
-};
+fn receiver() -> GnssErrors {
+    GnssErrors {
+        position_ned: [2.0, 2.0, 3.0].map(Length::new::<length::meter>),
+        velocity_ned: [0.2, 0.2, 0.3].map(Velocity::new::<velocity::meter_per_second>),
+        interval: Micros(SECOND),
+        first_at: Micros(1_004_000),
+        lever_arm: Vec3::zeros(),
+    }
+}
 
 fn origin() -> Geodetic {
     Geodetic::new(
@@ -63,7 +65,8 @@ fn origin() -> Geodetic {
 struct FromRest<M>(M);
 
 impl<M: Trajectory> Trajectory for FromRest<M> {
-    fn at(&self, seconds: f64) -> LocalMotion {
+    fn at(&self, time: Time) -> LocalMotion {
+        let seconds = time.get::<time::second>();
         const REST: f64 = 10.0;
         const SETTING_OFF: f64 = 20.0;
         // How far along the motion it is, how fast it goes through it, and how that changes.
@@ -75,7 +78,7 @@ impl<M: Trajectory> Trajectory for FromRest<M> {
         } else {
             (since - SETTING_OFF / 2.0, 1.0, 0.0)
         };
-        let motion = self.0.at(time);
+        let motion = self.0.at(Time::new::<time::second>(time));
         // `change` is in 1/s, and there is no quantity for that.
         let setting_off = Vec3::from_si(motion.velocity.si() * change);
         LocalMotion {
@@ -220,7 +223,8 @@ fn the_contenders_are_strapdown_and_the_published_filters() {
 struct OnTheSpot(f64);
 
 impl Trajectory for OnTheSpot {
-    fn at(&self, seconds: f64) -> LocalMotion {
+    fn at(&self, time: Time) -> LocalMotion {
+        let seconds = time.get::<time::second>();
         LocalMotion {
             position: Vec3::zeros(),
             velocity: Vec3::zeros(),
@@ -256,7 +260,7 @@ fn only_the_second_ekf2_is_told_the_heading_of_the_start() {
     let [_, _, alone, told] = &CONTENDERS;
     for (rate, sigma, claimed) in [(0.0, 1.0, 10.0..18.0), (0.1, 0.1, 5.0..7.0)] {
         let motion = PrescribedMotion::new(origin(), OnTheSpot(rate));
-        let mut drive = drive(motion, RECEIVER, 13);
+        let mut drive = drive(motion, receiver(), 13);
         let off = RollPitchHeading {
             heading: Angle::new::<angle::degree>(30.0),
             ..RollPitchHeading::default()
@@ -274,7 +278,7 @@ fn only_the_second_ekf2_is_told_the_heading_of_the_start() {
 
 #[test]
 fn each_contender_tracks_a_clean_simulated_run() {
-    let drive = drive(weave(), RECEIVER, 300);
+    let drive = drive(weave(), receiver(), 300);
     for contender in &CONTENDERS {
         let solutions = solutions(contender, &drive);
         let last_minute = &solutions[solutions.len() - 6000..];
@@ -297,7 +301,7 @@ fn each_contender_tracks_a_clean_simulated_run() {
 /// The scores only need the horizontal position. The rest shows that an adapter reads its filter rightly.
 #[test]
 fn the_height_velocity_and_attitude_of_each_contender_are_right() {
-    let drive = drive(weave(), RECEIVER, 300);
+    let drive = drive(weave(), receiver(), 300);
     for contender in &CONTENDERS {
         let solutions = solutions(contender, &drive);
         let last_minute = &solutions[solutions.len() - 6000..];
@@ -355,7 +359,7 @@ fn each_contender_finds_the_biases_of_the_imu() {
     /// In rad/s.
     const GYRO_BIAS: f64 = 0.01;
     let axes = [Vector3::x(), Vector3::y(), Vector3::z()];
-    let clean = drive(weave(), RECEIVER, 300);
+    let clean = drive(weave(), receiver(), 300);
     for contender in &CONTENDERS {
         let without = *solutions(contender, &clean).last().unwrap();
         for axis in 0..3 {
@@ -390,7 +394,7 @@ fn each_contender_finds_the_biases_of_the_imu() {
 /// A wrong time, or a fix that got lost, would show here.
 #[test]
 fn each_position_is_reported_once_at_its_own_time() {
-    let drive = drive(weave(), RECEIVER, 300);
+    let drive = drive(weave(), receiver(), 300);
     let fixes: Vec<Micros> = drive.fixes().map(|event| event.measured_at).collect();
     for contender in &CONTENDERS {
         let reports = position_reports(contender, &drive);
@@ -403,7 +407,7 @@ fn each_position_is_reported_once_at_its_own_time() {
 
 #[test]
 fn each_contender_rejects_an_outlier_and_says_how_far_off_it_was() {
-    let mut drive = drive(weave(), RECEIVER, 200);
+    let mut drive = drive(weave(), receiver(), 200);
     let outlier = Micros(150 * SECOND + 4000);
     let event = drive
         .events
@@ -429,7 +433,7 @@ fn each_contender_rejects_an_outlier_and_says_how_far_off_it_was() {
 #[test]
 fn each_contender_carries_on_after_a_gap_in_the_imu_data() {
     let (from, until) = (Micros(200 * SECOND), Micros(200 * SECOND + SECOND / 2));
-    let mut drive = drive(weave(), RECEIVER, 240);
+    let mut drive = drive(weave(), receiver(), 240);
     let lost = |event: &SensorEvent| {
         matches!(event.sample, SensorSample::Imu(_)) && from < event.measured_at && event.measured_at <= until
     };
@@ -463,14 +467,17 @@ fn each_contender_carries_on_after_a_gap_in_the_imu_data() {
 /// passed over such samples would go straight on where the road turns.
 #[test]
 fn each_contender_uses_imu_samples_that_are_long() {
-    let gentle = Weave {
-        acceleration: 1.0,
-        period: 40.0,
-        roll_rate: 0.05,
-        ..Weave::default()
-    };
+    // At the speed and roll frequency of the default.
+    let gentle = Weave::new(
+        Velocity::new::<velocity::meter_per_second>(25.0),
+        Acceleration::new::<acceleration::meter_per_second_squared>(1.0),
+        Time::new::<time::second>(40.0),
+        AngularVelocity::new::<angular_velocity::radian_per_second>(0.05),
+        Frequency::new::<frequency::hertz>(2.0),
+    )
+    .unwrap();
     let motion = PrescribedMotion::new(origin(), FromRest(gentle));
-    let mut drive = drive_in_steps(Micros(SECOND / 5), motion, RECEIVER, 260);
+    let mut drive = drive_in_steps(Micros(SECOND / 5), motion, receiver(), 260);
     drive
         .events
         .retain(|event| !matches!(event.sample, SensorSample::Gnss(_)) || event.measured_at < Micros(250 * SECOND));
@@ -512,7 +519,7 @@ fn over_ground(fix: &GnssFix) -> FixVelocity {
 /// A phone gives no vertical velocity, and here it gives none at all for a minute.
 #[test]
 fn each_contender_does_without_the_velocities_that_a_fix_lacks() {
-    let drive = with_velocities(drive(weave(), RECEIVER, 300), 0..300, over_ground);
+    let drive = with_velocities(drive(weave(), receiver(), 300), 0..300, over_ground);
     let drive = with_velocities(drive, 180..240, |_| FixVelocity::None);
     for contender in &CONTENDERS {
         let mut navigator = started(contender, &drive);
@@ -544,10 +551,10 @@ fn each_contender_does_without_the_velocities_that_a_fix_lacks() {
 struct AroundTheEarth(Weave);
 
 impl Trajectory for AroundTheEarth {
-    fn at(&self, seconds: f64) -> LocalMotion {
+    fn at(&self, time: Time) -> LocalMotion {
         /// Of the Earth from west to east at the latitude of [`origin`], in metres.
         const RADIUS: f64 = 6_388_838.0;
-        let level = self.0.at(seconds);
+        let level = self.0.at(time);
         let position = level.position.get::<length::meter>();
         let velocity = level.velocity.get::<velocity::meter_per_second>();
         let acceleration = level.acceleration.get::<acceleration::meter_per_second_squared>();
@@ -575,7 +582,7 @@ impl Trajectory for AroundTheEarth {
 #[test]
 fn fifty_kilometres_from_the_start_each_contender_is_as_good_as_near_it() {
     let motion = PrescribedMotion::new(origin(), FromRest(AroundTheEarth(Weave::default())));
-    let drive = drive(motion, RECEIVER, 2000);
+    let drive = drive(motion, receiver(), 2000);
     for contender in &CONTENDERS {
         let solutions = solutions(contender, &drive);
         let error = |from: usize, to: usize| {
@@ -603,7 +610,7 @@ fn mounted_by(angles: RollPitchHeading) -> UnitQuaternion<f64> {
 /// How much the errors and the NIS of `contender` change if the IMU is mounted by `mount`, as shares of
 /// what they are without it. The logs are named after `name`.
 fn changes_by_mount(contender: &Contender, name: &str, mount: UnitQuaternion<f64>) -> [f64; 2] {
-    let level = drive(weave(), RECEIVER, 180);
+    let level = drive(weave(), receiver(), 180);
     let withhold = Withhold::KeepEvery(Micros(5 * SECOND));
     let drives = [("level", level.clone()), ("mounted", level.mounted(mount))];
     let [level, mounted] = drives.map(|(which, drive)| {
@@ -728,7 +735,7 @@ fn score_of(start: Start, log: &str) -> Result<Score, String> {
         documented_defaults: NO_TUNING,
         start,
     };
-    let log = drive(weave(), RECEIVER, 150).write(log);
+    let log = drive(weave(), receiver(), 150).write(log);
     score(&contender, &NO_TUNING, &log, Withhold::KeepEvery(Micros(5 * SECOND)))
 }
 

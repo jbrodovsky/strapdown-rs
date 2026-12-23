@@ -6,11 +6,11 @@
 
 use core::f64::consts::TAU;
 
-use strapdown::uom::si::f64::{Angle, AngularVelocity, Time};
-use strapdown::uom::si::{acceleration, angle, angular_velocity, length, time, velocity};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Frequency, Time, Velocity};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, frequency, length, time, velocity};
 use strapdown::{
-    AngularRate, Body, Ecef, Geodetic, ImuIncrement, LinearAcceleration, LinearVelocity, Ltp, Micros, NavState,
-    NavState15, Position, RollPitchHeading, Rot, TangentPlane, Vec3, earth_rate, gravity,
+    AngularRate, Body, Ecef, Geodetic, ImuIncrement, LinearAcceleration, LinearVelocity, Ltp, Micros, NavError,
+    NavState, NavState15, Position, RollPitchHeading, Rot, TangentPlane, Vec3, earth_rate, gravity,
 };
 
 /// The longest piece of an interval that one quadrature covers.
@@ -55,8 +55,30 @@ pub struct LocalMotion {
 
 /// Motion on a local tangent plane, known exactly at every time.
 pub trait Trajectory {
-    /// The motion `seconds` after the start of the run.
-    fn at(&self, seconds: f64) -> LocalMotion;
+    /// The motion `time` after the start of the run.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use strapdown::uom::si::f64::Time;
+    /// use strapdown::uom::si::time;
+    /// use strapdown_physics::{Trajectory, Weave};
+    ///
+    /// let weave = Weave::default();
+    /// let motion = weave.at(Time::new::<time::second>(1.0));
+    /// ```
+    ///
+    /// A bare number doesn't say its unit, and is refused:
+    ///
+    /// ```compile_fail,E0308
+    /// use strapdown::uom::si::f64::Time;
+    /// use strapdown::uom::si::time;
+    /// use strapdown_physics::{Trajectory, Weave};
+    ///
+    /// let weave = Weave::default();
+    /// let motion = weave.at(1.0);
+    /// ```
+    fn at(&self, time: Time) -> LocalMotion;
 }
 
 /// At rest at the origin of the plane.
@@ -67,7 +89,7 @@ pub struct Stationary {
 }
 
 impl Trajectory for Stationary {
-    fn at(&self, _seconds: f64) -> LocalMotion {
+    fn at(&self, _time: Time) -> LocalMotion {
         LocalMotion {
             position: Vec3::zeros(),
             velocity: Vec3::zeros(),
@@ -83,61 +105,108 @@ impl Trajectory for Stationary {
 ///
 /// It starts at the plane's origin. Pitch is zero throughout.
 ///
-/// The speed, the period and the roll frequency must be positive. Nothing checks them, and a
-/// zero breaks the motion like this:
-///
-/// - **Period:** the east position, velocity and acceleration, the heading and its rate are all
-///   NaN at every time, and with them the true state and the increments of a
-///   [`PrescribedMotion`].
-/// - **Roll frequency:** the roll is NaN at every time, and with it the true attitude and the
-///   increments. The position and velocity stay finite.
-/// - **Speed:** every number stays finite, but the increments no longer match the attitude. The
-///   heading jumps by half a turn each time the swing reverses, while its rate reads zero, so
-///   the jump never reaches the gyroscope. With a zero acceleration as well, the heading rate is
-///   NaN, and with it the angle increments.
+/// The roll frequency counts whole swings from side to side and back per second, in hertz. It is not an
+/// angular frequency: `uom` turns an [`AngularVelocity`] into a [`Frequency`] with `.into()`, but that
+/// does not divide by 2π, so one swing per second written as 2π rad/s would become 6.28 Hz.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Weave {
-    /// Speed towards the north, in m/s.
-    pub speed: f64,
-    /// Peak acceleration towards the east, in m/s^2.
-    pub acceleration: f64,
-    /// Time of one swing east and west, in seconds.
-    pub period: f64,
-    /// Peak roll rate, in rad/s.
-    pub roll_rate: f64,
-    /// Frequency of the roll, in Hz.
-    pub roll_frequency: f64,
+    /// Speed towards the north.
+    speed: Velocity,
+    /// Peak acceleration towards the east.
+    acceleration: Acceleration,
+    /// Time of one swing east and west.
+    period: Time,
+    /// Peak roll rate.
+    roll_rate: AngularVelocity,
+    /// Whole swings of the roll per unit of time.
+    roll_frequency: Frequency,
+}
+
+impl Weave {
+    /// A weave at `speed` towards the north that swings east and west once every `period` with a peak
+    /// acceleration of `acceleration`, and rolls `roll_frequency` times a second with a peak roll rate
+    /// of `roll_rate`.
+    ///
+    /// The acceleration and the roll rate may be zero.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NavError::NonFinite`] if one of the numbers is a NaN or an infinity, and
+    /// [`NavError::Invalid`] if the speed, the period or the roll frequency is not more than zero.
+    pub fn new(
+        speed: Velocity,
+        acceleration: Acceleration,
+        period: Time,
+        roll_rate: AngularVelocity,
+        roll_frequency: Frequency,
+    ) -> Result<Self, NavError> {
+        let numbers = [
+            speed.value,
+            acceleration.value,
+            period.value,
+            roll_rate.value,
+            roll_frequency.value,
+        ];
+        if !numbers.iter().all(|number| number.is_finite()) {
+            return Err(NavError::NonFinite { what: "weave" });
+        }
+        check_more_than_zero(speed.value, "weave speed")?;
+        check_more_than_zero(period.value, "weave period")?;
+        check_more_than_zero(roll_frequency.value, "weave roll frequency")?;
+        Ok(Self {
+            speed,
+            acceleration,
+            period,
+            roll_rate,
+            roll_frequency,
+        })
+    }
+}
+
+/// Checks that `number` is more than zero. An error calls it `what`.
+fn check_more_than_zero(number: f64, what: &'static str) -> Result<(), NavError> {
+    if number > 0.0 {
+        Ok(())
+    } else {
+        Err(NavError::Invalid { what })
+    }
 }
 
 impl Default for Weave {
     /// 25 m/s north with a 6 m/s^2 weave of 12 s period, rolling at 2 Hz with a 0.6 rad/s peak.
     fn default() -> Self {
         Self {
-            speed: 25.0,
-            acceleration: 6.0,
-            period: 12.0,
-            roll_rate: 0.6,
-            roll_frequency: 2.0,
+            speed: Velocity::new::<velocity::meter_per_second>(25.0),
+            acceleration: Acceleration::new::<acceleration::meter_per_second_squared>(6.0),
+            period: Time::new::<time::second>(12.0),
+            roll_rate: AngularVelocity::new::<angular_velocity::radian_per_second>(0.6),
+            roll_frequency: Frequency::new::<frequency::hertz>(2.0),
         }
     }
 }
 
 impl Trajectory for Weave {
-    fn at(&self, seconds: f64) -> LocalMotion {
-        let frequency = TAU / self.period;
-        let amplitude = self.acceleration / (frequency * frequency);
+    fn at(&self, time: Time) -> LocalMotion {
+        // All in SI units.
+        let seconds = time.value;
+        let (speed, peak_acceleration, period) = (self.speed.value, self.acceleration.value, self.period.value);
+        let (roll_rate, roll_frequency) = (self.roll_rate.value, self.roll_frequency.value);
+        let frequency = TAU / period;
+        let amplitude = peak_acceleration / (frequency * frequency);
         let (sin_swing, cos_swing) = libm::sincos(frequency * seconds);
         let east_velocity = amplitude * frequency * cos_swing;
-        let east_acceleration = -self.acceleration * sin_swing;
+        let east_acceleration = -peak_acceleration * sin_swing;
         // The heading is the direction of travel, atan(east velocity / speed).
-        let heading = libm::atan2(east_velocity, self.speed);
-        let heading_rate = self.speed * east_acceleration / (self.speed * self.speed + east_velocity * east_velocity);
-        let roll_angular_frequency = TAU * self.roll_frequency;
+        let heading = libm::atan2(east_velocity, speed);
+        // A local of its own, or Clippy takes the sum of squares for a typing mistake.
+        let ground_speed_squared = speed * speed + east_velocity * east_velocity;
+        let heading_rate = speed * east_acceleration / ground_speed_squared;
+        let roll_angular_frequency = TAU * roll_frequency;
         let (sin_roll, cos_roll) = libm::sincos(roll_angular_frequency * seconds);
-        let roll = self.roll_rate / roll_angular_frequency * sin_roll;
+        let roll = roll_rate / roll_angular_frequency * sin_roll;
         LocalMotion {
-            position: Vec3::new::<length::meter>(self.speed * seconds, amplitude * sin_swing, 0.0),
-            velocity: Vec3::new::<velocity::meter_per_second>(self.speed, east_velocity, 0.0),
+            position: Vec3::new::<length::meter>(speed * seconds, amplitude * sin_swing, 0.0),
+            velocity: Vec3::new::<velocity::meter_per_second>(speed, east_velocity, 0.0),
             acceleration: Vec3::new::<acceleration::meter_per_second_squared>(0.0, east_acceleration, 0.0),
             attitude: RollPitchHeading {
                 roll: Angle::new::<angle::radian>(roll),
@@ -145,7 +214,7 @@ impl Trajectory for Weave {
                 ..RollPitchHeading::default()
             },
             attitude_rate: RollPitchHeadingRate {
-                roll: AngularVelocity::new::<angular_velocity::radian_per_second>(self.roll_rate * cos_roll),
+                roll: AngularVelocity::new::<angular_velocity::radian_per_second>(roll_rate * cos_roll),
                 heading: AngularVelocity::new::<angular_velocity::radian_per_second>(heading_rate),
                 ..RollPitchHeadingRate::default()
             },
@@ -183,7 +252,7 @@ impl<M: Trajectory> PrescribedMotion<M> {
 
     /// The true navigation state at `time`. The sensor biases are zero.
     pub fn truth(&self, time: Micros) -> NavState15<f64> {
-        self.state_from(&self.motion.at(time.as_seconds()))
+        self.state_from(&self.motion.at(time.as_time()))
     }
 
     /// What a perfect IMU reports for the interval from `from` to `to`: the integrals of the
@@ -232,7 +301,7 @@ impl<M: Trajectory> PrescribedMotion<M> {
 
     /// The ideal IMU signals `seconds` after the start of the run.
     fn signals(&self, seconds: f64) -> Signals {
-        let local = self.motion.at(seconds);
+        let local = self.motion.at(Time::new::<time::second>(seconds));
         let state = self.state_from(&local);
         let to_body = state.attitude.inverse();
         let acceleration: Vec3<Ecef, LinearAcceleration> = self.plane.axes() * local.acceleration;
@@ -263,9 +332,9 @@ fn body_rate(attitude: RollPitchHeading, rate: RollPitchHeadingRate) -> Vec3<Bod
 mod tests {
     use super::{PrescribedMotion, RollPitchHeadingRate, Stationary, Trajectory, Weave, body_rate};
     use strapdown::nalgebra::Vector3;
-    use strapdown::uom::si::f64::{Angle, AngularVelocity, Length, Time};
-    use strapdown::uom::si::{acceleration, angle, angular_velocity, length, time, velocity};
-    use strapdown::{Body, Geodetic, Ltp, Micros, RollPitchHeading, Rot, Vec3, earth_rate, gravity};
+    use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Frequency, Length, Time, Velocity};
+    use strapdown::uom::si::{acceleration, angle, angular_velocity, frequency, length, time, velocity};
+    use strapdown::{Body, Geodetic, Ltp, Micros, NavError, RollPitchHeading, Rot, Vec3, earth_rate, gravity};
 
     /// Times spread over several periods of the default weave, none at a zero of its sines.
     const TIMES: [f64; 5] = [0.1, 1.7, 4.3, 8.9, 31.4];
@@ -307,12 +376,61 @@ mod tests {
         }
     }
 
+    /// A weave with these numbers, in m/s, m/s^2, s, rad/s and Hz.
+    fn weave_of([speed, peak, period, roll_rate, roll_frequency]: [f64; 5]) -> Result<Weave, NavError> {
+        Weave::new(
+            Velocity::new::<velocity::meter_per_second>(speed),
+            Acceleration::new::<acceleration::meter_per_second_squared>(peak),
+            Time::new::<time::second>(period),
+            AngularVelocity::new::<angular_velocity::radian_per_second>(roll_rate),
+            Frequency::new::<frequency::hertz>(roll_frequency),
+        )
+    }
+
+    /// The numbers of the default weave, in the order of [`weave_of`].
+    const DEFAULT: [f64; 5] = [25.0, 6.0, 12.0, 0.6, 2.0];
+
+    #[test]
+    fn a_weave_with_the_numbers_of_the_default_is_the_default() {
+        assert_eq!(weave_of(DEFAULT), Ok(Weave::default()));
+    }
+
+    #[test]
+    fn a_weave_needs_a_speed_a_period_and_a_roll_frequency_above_zero() {
+        for (index, what) in [(0, "weave speed"), (2, "weave period"), (4, "weave roll frequency")] {
+            for number in [0.0, -1.0] {
+                let mut numbers = DEFAULT;
+                numbers[index] = number;
+                assert_eq!(weave_of(numbers), Err(NavError::Invalid { what }), "{what} of {number}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_weave_needs_finite_numbers() {
+        for index in 0..DEFAULT.len() {
+            for number in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                let mut numbers = DEFAULT;
+                numbers[index] = number;
+                let expected = Err(NavError::NonFinite { what: "weave" });
+                assert_eq!(weave_of(numbers), expected, "{number} at {index}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_weave_may_go_straight_and_level() {
+        let [speed, _, period, _, roll_frequency] = DEFAULT;
+        assert!(weave_of([speed, 0.0, period, 0.0, roll_frequency]).is_ok());
+    }
+
     #[test]
     fn weave_derivatives_match_central_differences() {
         let weave = Weave::default();
         let step = Time::new::<time::second>(STEP);
+        let at = |seconds| weave.at(Time::new::<time::second>(seconds));
         for time in TIMES {
-            let (before, now, after) = (weave.at(time - STEP), weave.at(time), weave.at(time + STEP));
+            let (before, now, after) = (at(time - STEP), at(time), at(time + STEP));
             let error = (after.position - before.position) / (2.0 * step) - now.velocity;
             assert!(
                 error.norm().get::<velocity::meter_per_second>() < 1e-7,
@@ -331,7 +449,7 @@ mod tests {
 
     #[test]
     fn weave_starts_at_the_origin_heading_along_its_velocity() {
-        let start = Weave::default().at(0.0);
+        let start = Weave::default().at(Time::new::<time::second>(0.0));
         assert_eq!(start.position, Vec3::zeros());
         // Peak east velocity is acceleration times period over a turn.
         let east = 6.0 * 12.0 / core::f64::consts::TAU;

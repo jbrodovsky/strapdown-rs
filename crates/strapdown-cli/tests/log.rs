@@ -218,8 +218,8 @@ fn every_kind() -> Vec<LogItem> {
 fn minute() -> Vec<LogItem> {
     let motion = PrescribedMotion::new(place(45.0, 10.0, 100.0), Weave::default());
     let receiver = GnssErrors {
-        position_ned: [1.5, 1.5, 3.0],
-        velocity_ned: [0.1, 0.1, 0.2],
+        position_ned: [1.5, 1.5, 3.0].map(Length::new::<length::meter>),
+        velocity_ned: [0.1, 0.1, 0.2].map(Velocity::new::<velocity::meter_per_second>),
         interval: Micros(1_000_000),
         first_at: Micros(1_000_000),
         lever_arm: Vec3::new::<length::meter>(0.5, 0.0, -1.0),

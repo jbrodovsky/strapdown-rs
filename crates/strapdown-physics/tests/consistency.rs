@@ -86,8 +86,8 @@ fn imu_errors() -> ImuErrors {
 /// A fix a second, between IMU samples.
 fn gnss_errors() -> GnssErrors {
     GnssErrors {
-        position_ned: [1.5, 1.5, 3.0],
-        velocity_ned: [0.1, 0.1, 0.2],
+        position_ned: [1.5, 1.5, 3.0].map(Length::new::<length::meter>),
+        velocity_ned: [0.1, 0.1, 0.2].map(Velocity::new::<velocity::meter_per_second>),
         interval: Micros(1_000_000),
         first_at: Micros(1_004_000),
         lever_arm: Vec3::new::<length::meter>(0.3, 0.1, -0.2),

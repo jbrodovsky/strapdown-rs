@@ -7,8 +7,8 @@ use std::f64::consts::{FRAC_PI_2, PI};
 use std::sync::Arc;
 
 use strapdown::nalgebra::Vector2;
-use strapdown::uom::si::f64::{Angle, AngularVelocity};
-use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
+use strapdown::uom::si::f64::{Angle, AngularVelocity, Time};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, time, velocity};
 use strapdown::{RollPitchHeading, Vec3};
 use strapdown_physics::{LocalMotion, RollPitchHeadingRate, Trajectory};
 
@@ -140,7 +140,8 @@ impl City {
 }
 
 impl Trajectory for City {
-    fn at(&self, seconds: f64) -> LocalMotion {
+    fn at(&self, time: Time) -> LocalMotion {
+        let seconds = time.get::<time::second>();
         let step = ((seconds / Self::STEP) as usize).min(self.places.len() - 1);
         let place = self.places[step] + travelled(step as f64 * Self::STEP, seconds);
         let going = Going::at(seconds);
@@ -166,10 +167,12 @@ impl Trajectory for City {
 
 #[cfg(test)]
 mod tests {
-    use strapdown::uom::si::f64::Time;
-    use strapdown::uom::si::time;
-
     use super::*;
+
+    /// Where `city` is `seconds` after the start.
+    fn at(city: &City, seconds: f64) -> LocalMotion {
+        city.at(Time::new::<time::second>(seconds))
+    }
 
     #[test]
     fn the_drive_is_what_its_derivatives_say() {
@@ -178,7 +181,7 @@ mod tests {
         let step = Time::new::<time::second>(2.0 * H);
         // In a stop, in each change of speed, in a turn each way, at a change of the table, and far on.
         for time in [5.0, 15.3, 31.2, 38.1, 43.7, 52.6, 60.0, 172.57, 239.123, 290.0] {
-            let (before, now, after) = (city.at(time - H), city.at(time), city.at(time + H));
+            let (before, now, after) = (at(&city, time - H), at(&city, time), at(&city, time + H));
             let error = (after.position - before.position) / step - now.velocity;
             assert!(
                 error.norm().get::<velocity::meter_per_second>() < 1e-6,
@@ -199,8 +202,8 @@ mod tests {
     #[test]
     fn the_drive_stops_goes_straight_and_turns_right_twice_then_left_twice() {
         let city = City::new(400);
-        let speed = |time| city.at(time).velocity.norm().get::<velocity::meter_per_second>();
-        let heading = |time: f64| city.at(time).attitude.heading.get::<angle::radian>();
+        let speed = |time| at(&city, time).velocity.norm().get::<velocity::meter_per_second>();
+        let heading = |time: f64| at(&city, time).attitude.heading.get::<angle::radian>();
         let course = |time: f64| (heading(time) - FIRST_COURSE) / FRAC_PI_2;
         for block in 0..5 {
             let begins = FIRST_STOP + BLOCK * f64::from(block);
@@ -211,7 +214,7 @@ mod tests {
             assert!((speed(begins + 12.0) - 13.0).abs() < 1e-12, "block {block}");
             assert!((speed(begins + 26.0) - 6.0).abs() < 1e-12, "block {block}");
             // It goes where it looks.
-            let motion = city.at(begins + 25.0);
+            let motion = at(&city, begins + 25.0);
             let velocity = motion.velocity.get::<velocity::meter_per_second>();
             let looks = motion.attitude.heading.get::<angle::radian>();
             let across = velocity.y * looks.cos() - velocity.x * looks.sin();

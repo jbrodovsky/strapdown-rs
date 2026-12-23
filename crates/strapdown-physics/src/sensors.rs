@@ -13,7 +13,7 @@ use rand_chacha::ChaCha12Rng;
 use rand_core::SeedableRng;
 use rand_distr::{Distribution, StandardNormal};
 use strapdown::nalgebra::{Matrix3, Vector3};
-use strapdown::uom::si::f64::{Acceleration, AngularVelocity, Time};
+use strapdown::uom::si::f64::{Acceleration, AngularVelocity, Length, Time, Velocity};
 use strapdown::uom::si::{acceleration, angular_velocity, length, velocity};
 use strapdown::{
     AccelBiasWalk, AccelNoise, Body, Covariance, Ecef, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise,
@@ -131,10 +131,10 @@ impl ImuErrors {
 /// The errors of a simulated GNSS receiver, and when and where it measures.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GnssErrors {
-    /// The standard deviations of the position noise along north, east and down, in metres.
-    pub position_ned: [f64; 3],
-    /// The standard deviations of the velocity noise along north, east and down, in m/s.
-    pub velocity_ned: [f64; 3],
+    /// The standard deviations of the position noise along north, east and down.
+    pub position_ned: [Length; 3],
+    /// The standard deviations of the velocity noise along north, east and down.
+    pub velocity_ned: [Velocity; 3],
     /// The time from one fix to the next.
     pub interval: Micros,
     /// The time of the first fix.
@@ -150,8 +150,18 @@ impl GnssErrors {
         if !self.lever_arm.si().iter().all(|component| component.is_finite()) {
             return Err(NavError::NonFinite { what: "gnss lever arm" });
         }
-        check_magnitudes("gnss errors", &self.position_ned)?;
-        check_magnitudes("gnss errors", &self.velocity_ned)
+        check_magnitudes("gnss errors", &self.position_deviations())?;
+        check_magnitudes("gnss errors", &self.velocity_deviations())
+    }
+
+    /// The standard deviations of the position noise, in metres.
+    fn position_deviations(&self) -> [f64; 3] {
+        self.position_ned.map(|deviation| deviation.value)
+    }
+
+    /// The standard deviations of the velocity noise, in m/s.
+    fn velocity_deviations(&self) -> [f64; 3] {
+        self.velocity_ned.map(|deviation| deviation.value)
     }
 }
 
@@ -269,16 +279,16 @@ impl Receiver {
             |_| Matrix3::repeat(f64::NAN),
             |place| place.ned_to_ecef().raw().to_rotation_matrix().into_inner(),
         );
+        let (position_deviations, velocity_deviations) =
+            (self.errors.position_deviations(), self.errors.velocity_deviations());
         let mut noise =
             |deviations: [f64; 3]| ned_to_ecef * normals(&mut self.rng).component_mul(&Vector3::from(deviations));
         GnssFix {
-            position: position + Vec3::from_si(noise(self.errors.position_ned)),
-            position_covariance: Covariance::from_standard_deviations::<length::meter>(self.errors.position_ned),
+            position: position + Vec3::from_si(noise(position_deviations)),
+            position_covariance: Covariance::from_standard_deviations::<length::meter>(position_deviations),
             velocity: FixVelocity::Full {
-                velocity: velocity + Vec3::from_si(noise(self.errors.velocity_ned)),
-                covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>(
-                    self.errors.velocity_ned,
-                ),
+                velocity: velocity + Vec3::from_si(noise(velocity_deviations)),
+                covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>(velocity_deviations),
             },
         }
     }
@@ -437,7 +447,7 @@ mod tests {
     use std::vec::Vec;
 
     use strapdown::nalgebra::{Matrix3, Vector3};
-    use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Time};
+    use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Time, Velocity};
     use strapdown::uom::si::{acceleration, angle, angular_velocity, length, time, velocity};
     use strapdown::{
         AccelBiasWalk, AccelNoise, Body, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, Micros, NavError,
@@ -489,8 +499,8 @@ mod tests {
     /// A fix every 100 ms, the first at 4 ms.
     fn gnss_errors() -> GnssErrors {
         GnssErrors {
-            position_ned: [1.5, 2.0, 3.0],
-            velocity_ned: [0.1, 0.15, 0.2],
+            position_ned: [1.5, 2.0, 3.0].map(Length::new::<length::meter>),
+            velocity_ned: [0.1, 0.15, 0.2].map(Velocity::new::<velocity::meter_per_second>),
             interval: Micros(100_000),
             first_at: Micros(4_000),
             lever_arm: Vec3::new::<length::meter>(0.3, 0.1, -0.2),
@@ -499,8 +509,8 @@ mod tests {
 
     fn exact_gnss() -> GnssErrors {
         GnssErrors {
-            position_ned: [0.0; 3],
-            velocity_ned: [0.0; 3],
+            position_ned: [Length::new::<length::meter>(0.0); 3],
+            velocity_ned: [Velocity::new::<velocity::meter_per_second>(0.0); 3],
             ..gnss_errors()
         }
     }
@@ -743,8 +753,8 @@ mod tests {
             ..ImuErrors::perfect()
         };
         let gnss = GnssErrors {
-            position_ned: [1.0; 3],
-            velocity_ned: [1.0; 3],
+            position_ned: [Length::new::<length::meter>(1.0); 3],
+            velocity_ned: [Velocity::new::<velocity::meter_per_second>(1.0); 3],
             ..gnss_errors()
         };
         let mut sensors = simulate(imu, Some(gnss), STEP, 0);
@@ -837,7 +847,11 @@ mod tests {
                 )
             })
             .unzip();
-        for (samples, expected) in [(positions, gnss.position_ned), (velocities, gnss.velocity_ned)] {
+        let position_deviations = gnss.position_ned.map(|deviation| deviation.get::<length::meter>());
+        let velocity_deviations = gnss
+            .velocity_ned
+            .map(|deviation| deviation.get::<velocity::meter_per_second>());
+        for (samples, expected) in [(positions, position_deviations), (velocities, velocity_deviations)] {
             let found = deviations(&samples);
             for (found, expected) in found.iter().zip(expected) {
                 assert!((found / expected - 1.0).abs() < 0.03, "{found} against {expected}");
@@ -915,10 +929,10 @@ mod tests {
                 check(refusal(imu, STEP, None));
             }
             let mut gnss = gnss_errors();
-            gnss.position_ned[2] = value;
+            gnss.position_ned[2] = Length::new::<length::meter>(value);
             check(refusal(good, STEP, Some(gnss)));
             let mut gnss = gnss_errors();
-            gnss.velocity_ned[1] = value;
+            gnss.velocity_ned[1] = Velocity::new::<velocity::meter_per_second>(value);
             check(refusal(good, STEP, Some(gnss)));
         }
         let gnss = GnssErrors {

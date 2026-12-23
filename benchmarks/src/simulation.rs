@@ -118,14 +118,16 @@ const VELOCITY: f64 = 0.2;
 const STREAM: u64 = 3;
 
 /// The numbers of the receiver that `strapdown-physics` simulates. It knows of no lasting error.
-const RECEIVER: GnssErrors = GnssErrors {
-    position_ned: WHITE,
-    velocity_ned: [VELOCITY, VELOCITY, VELOCITY],
-    interval: Micros(1_000_000),
-    // A fix rarely comes just when an IMU sample does.
-    first_at: Micros(1_004_000),
-    lever_arm: Vec3::from_si(Vector3::new(0.0, 0.0, 0.0)),
-};
+fn receiver() -> GnssErrors {
+    GnssErrors {
+        position_ned: WHITE.map(Length::new::<length::meter>),
+        velocity_ned: [VELOCITY, VELOCITY, VELOCITY].map(Velocity::new::<velocity::meter_per_second>),
+        interval: Micros(1_000_000),
+        // A fix rarely comes just when an IMU sample does.
+        first_at: Micros(1_004_000),
+        lever_arm: Vec3::zeros(),
+    }
+}
 
 /// The latitude at which the drives start, in degrees. It has no meaning, but EKF2's error in the radius of the
 /// Earth depends on it: see the documentation of its contender.
@@ -239,7 +241,7 @@ impl SimulatedDrive {
     pub fn new(seconds: u64, seed: u64) -> Self {
         let motion = PrescribedMotion::new(origin(), City::new(seconds));
         let duration = Micros(seconds * 1_000_000);
-        let mut sensors = SimulatedSensors::new(motion.clone(), imu(), IMU_INTERVAL, Some(RECEIVER), duration, seed)
+        let mut sensors = SimulatedSensors::new(motion.clone(), imu(), IMU_INTERVAL, Some(receiver()), duration, seed)
             .expect("the constants above can be used");
         let mut errors = Errors::new(seed);
         let start = errors.start(&motion.truth(Micros(0)));

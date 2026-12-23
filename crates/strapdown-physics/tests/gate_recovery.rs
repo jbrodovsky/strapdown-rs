@@ -20,8 +20,8 @@
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::{UnitQuaternion, Vector3};
-use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
-use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Frequency, Length, Time, Velocity};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, frequency, length, time, velocity};
 use strapdown::{
     AccelBiasWalk, AccelNoise, Covariance, Estimator, FixVelocity, GateConfig, Geodetic, GnssFix, GyroBiasWalk, Ins,
     InsConfig, InsNoise, Micros, NavState15, Outcome, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas,
@@ -55,13 +55,16 @@ const WORST_WITHOUT_A_GATE: f64 = 40.0;
 const MEDIAN_WITHOUT_A_GATE: f64 = 8.0;
 
 /// A calm drive: north at 15 m/s, weaving gently.
-const DRIVE: Weave = Weave {
-    speed: 15.0,
-    acceleration: 2.0,
-    period: 30.0,
-    roll_rate: 0.05,
-    roll_frequency: 0.2,
-};
+fn drive_weave() -> Weave {
+    Weave::new(
+        Velocity::new::<velocity::meter_per_second>(15.0),
+        Acceleration::new::<acceleration::meter_per_second_squared>(2.0),
+        Time::new::<time::second>(30.0),
+        AngularVelocity::new::<angular_velocity::radian_per_second>(0.05),
+        Frequency::new::<frequency::hertz>(0.2),
+    )
+    .unwrap()
+}
 
 fn origin() -> Geodetic {
     Geodetic::new(
@@ -85,8 +88,8 @@ fn imu_errors() -> ImuErrors {
 
 fn gnss_errors() -> GnssErrors {
     GnssErrors {
-        position_ned: [4.0, 4.0, 8.0],
-        velocity_ned: [0.1, 0.1, 0.2],
+        position_ned: [4.0, 4.0, 8.0].map(Length::new::<length::meter>),
+        velocity_ned: [0.1, 0.1, 0.2].map(Velocity::new::<velocity::meter_per_second>),
         interval: Micros(1_000_000),
         first_at: Micros(1_004_000),
         lever_arm: Vec3::zeros(),
@@ -136,7 +139,7 @@ fn as_reported(fix: GnssFix) -> GnssFix {
 /// The errors of the position after each fix of the drive with `gate`, in metres, and how many
 /// measurements were forced. It stops if the filter fails, as a replay would.
 fn drive(gate: Option<GateConfig>) -> (Vec<f64>, usize) {
-    let motion = PrescribedMotion::new(origin(), DRIVE);
+    let motion = PrescribedMotion::new(origin(), drive_weave());
     let gnss = Some(gnss_errors());
     let mut sensors = SimulatedSensors::new(motion, imu_errors(), IMU_INTERVAL, gnss, DURATION, SEED).unwrap();
     let start = start(&sensors.truth());
