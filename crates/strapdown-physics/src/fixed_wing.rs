@@ -19,37 +19,41 @@
 //! quadratic in its turns per second and in the airspeed. It turns as fast as makes its torque equal to the
 //! motor's. Seen from behind it turns to the right, so its torque rolls the aircraft to the left.
 //!
-//! The book's lift goes over to that of a flat plate at the stall, around 27 degrees. **Two things are not in the
+//! The book's lift goes over to that of a flat plate at the stall, around 27 degrees. **Three things are not in the
 //! book.** They hardly matter in normal flight:
 //!
-//! - The drag and the pitching torque go over to a flat plate too, together with the lift. The book lets them grow
-//!   with the angle, which gives nonsense for an aircraft that falls flat or tail first.
+//! - Past the stall, the drag is that of a flat plate too, and the pitching torque follows the sine of the angle of
+//!   attack instead of the angle. The book lets both grow with the angle, which gives nonsense for an aircraft that
+//!   falls flat or tail first.
 //! - The propeller feels the airspeed along its axis, where the book has the whole airspeed. Air from behind counts
 //!   as still.
+//! - With the throttle closed and little airspeed, friction holds the motor still. The book's equation turns it
+//!   backwards.
 //!
 //! The air that the propeller blows over the tail is left out, so the surfaces do nothing at rest. The
 //! coefficients of the side are linear in the sideslip, and so good for small angles only.
 //!
 //! # Where the numbers come from
 //!
-//! The book lists the Aerosonde in its appendix E. The authors later recommended
-//! [slightly changed values](https://github.com/byu-magicc/mavsim_public), which come with a motor and a battery.
-//! **All numbers here are from the newest list of those**, the one of their
-//! [Python program](https://github.com/byu-magicc/mavsim_public/blob/main/mavsim_python/parameters/aerosonde_parameters.py),
-//! but for the time constants and the limits of the surfaces. Two others, their older
+//! **From tables E.1 and E.2 of the authors' draft of the book's second edition**, `uavbook.pdf` of 2 October 2025.
+//! The README of [their repository](https://github.com/byu-magicc/mavsim_public) links it. The time constants and the
+//! limits of the surfaces are not in it. The draft rounds the inertia, the size of the wing and the motor's constant,
+//! so their further digits are from the authors'
+//! [Python list](https://github.com/byu-magicc/mavsim_public/blob/main/mavsim_python/parameters/aerosonde_parameters.py).
+//!
+//! That list, their older
 //! [Matlab list](https://github.com/byu-magicc/mavsim_public/blob/main/mavsim_matlab/parameters/aerosonde_parameters.m)
 //! and that of [ROSflight](https://github.com/rosflight/rosflight/blob/main/rosflight_sim/params/aerosonde_dynamics.yaml),
-//! from the same laboratory, say the same but for rounding and these four:
+//! from the same laboratory, say the same as the draft but for rounding and these four:
 //!
-//! | | Here | Matlab | ROSflight |
-//! |---|---|---|---|
-//! | Drag without lift, below the parabola | 0.043 | 0 | 0 |
-//! | Side force from sideslip | -0.98 | -0.83 | -0.98 |
-//! | Roll from yaw rate | 0.25 | 0.045 | 0.25 |
-//! | Yaw from roll rate | 0.069 | -0.069 | 0.069 |
+//! | | Draft, and here | Python | Matlab | ROSflight |
+//! |---|---|---|---|---|
+//! | Drag without lift, below the parabola | 0.043 | 0.043 | 0 | 0 |
+//! | Side force from sideslip | -0.83 | -0.98 | -0.83 | -0.98 |
+//! | Roll from yaw rate | 0.25 | 0.25 | 0.045 | 0.25 |
+//! | Yaw from roll rate | -0.069 | 0.069 | -0.069 | 0.069 |
 //!
-//! No aircraft is without the first. The others decide what a bank does without control: with the numbers here it
-//! grows slowly, and with those of the Matlab list it dies out. The minus sign in the last line is the usual one.
+//! The third decides what a bank does without control: with 0.25 it grows slowly, and with 0.045 it dies out.
 //!
 //! **The real aircraft is heavier.** By the same authors, it has 25 kg and cruises at 35 m/s. This one has 11 kg,
 //! and its motor and battery end the level flight at 32 m/s.
@@ -62,10 +66,16 @@
 //! | Level at 25 m/s | 3.1 degrees nose up, elevator at -7.8 degrees, throttle at 0.78 |
 //! | Steepest climb at 25 m/s | 13.8 degrees |
 //! | Throttle closed at 25 m/s | the propeller brakes with 22 N, twice the drag of all the rest |
-//! | Swing of the nose at 25 m/s | 10.7 rad/s, dies out within a second |
-//! | Bank without control at 25 m/s | doubles about every 8 s |
+//! | Swing of the nose at 25 m/s | 9.7 rad/s, dies out within a second |
+//! | Bank without control at 25 m/s | doubles about every 11 s |
 //!
 //! The crate's tests find the attitude and the controls of any steady flight, in `tests/trim`.
+//!
+//! **Without control, no flight stays steady on the real Earth.** Gravity changes with the place, the Coriolis force
+//! pushes to the side and up or down, and the level plane turns slowly under the aircraft. All three are small, but
+//! they start a bank, and that grows. After a minute of level flight at 25 or 30 m/s, the height is up to 3 m off and
+//! the bank up to 10 degrees, depending on the latitude and the course. After two minutes, they can be more than 200 m
+//! and 50 degrees.
 //!
 //! # Examples
 //!
@@ -164,7 +174,7 @@ const PITCH: Longitudinal = Longitudinal {
 };
 /// The force to the right.
 const SIDE: Lateral = Lateral {
-    sideslip: -0.98,
+    sideslip: -0.83,
     roll_rate: 0.0,
     yaw_rate: 0.0,
     aileron: 0.075,
@@ -181,7 +191,7 @@ const ROLL: Lateral = Lateral {
 /// The torque that yaws the nose to the right.
 const YAW: Lateral = Lateral {
     sideslip: 0.073,
-    roll_rate: 0.069,
+    roll_rate: -0.069,
     yaw_rate: -0.095,
     aileron: -0.011,
     rudder: -0.069,
@@ -230,17 +240,19 @@ const BATTERY_VOLTAGE: f64 = 44.4;
 
 // The actuators.
 
-/// How far each surface goes to either side, in rad: 30 degrees. That is what the authors' own
-/// autopilot for it uses.
+/// How far each surface goes to either side, in rad: 30 degrees.
+///
+/// That is our own choice, a sensible throw for a small servo. It sets the slowest level flight, 16 m/s: with more
+/// elevator, the aircraft could fly slower before it stalls.
 const SURFACE_LIMIT: f64 = PI / 6.0;
 /// The time constants of the three surfaces and of the throttle, in s.
 ///
 /// ROSflight gives the servos of this aircraft 0.02 s. That is as long as a servo that turns 60 degrees in 0.1 s
 /// takes for 12 degrees.
 ///
-/// Neither list has a value for the motor. 0.1 s is an estimate: a 20-inch propeller of 0.1 kg has an inertia of
-/// about 0.002 kg m^2, so 45 A more than it needs, which are 3 N m, bring it from 80 to 105 turns per second in
-/// 0.1 s.
+/// No list has a value for the motor. 0.1 s is an estimate: a 20-inch propeller of 0.1 kg has an inertia of about
+/// 0.002 kg m^2, so 45 A more than it needs, which are 3 N m, bring it from 80 to 105 turns per second in 0.1 s. The
+/// 45 A are assumed too: that much, the speed controller is taken to allow.
 const TIME_CONSTANTS: Vector4<f64> = Vector4::new(0.02, 0.02, 0.02, 0.1);
 
 /// What the elevator, the ailerons, the rudder and the motor of a fixed-wing aircraft are told to do.
@@ -366,9 +378,9 @@ struct Airflow {
     /// From the right, in rad.
     sideslip: f64,
     /// The force of a coefficient of 1, in N: the dynamic pressure times the area of the wing.
-    pressure: f64,
+    force_scale: f64,
     /// The force of a coefficient of 1 for each m/s that a rate moves the wing through the air, in N s/m. It is
-    /// `pressure / (2 V)`.
+    /// `force_scale / (2 V)`.
     damping: f64,
 }
 
@@ -387,7 +399,7 @@ impl Airflow {
         Self {
             angle_of_attack: libm::atan2(down, forward),
             sideslip: libm::atan2(right, libm::hypot(forward, down)),
-            pressure: density * airspeed * airspeed / 2.0 * WING_AREA,
+            force_scale: density * airspeed * airspeed / 2.0 * WING_AREA,
             damping: density * airspeed / 4.0 * WING_AREA,
         }
     }
@@ -408,10 +420,10 @@ impl Airflow {
         let drag = DRAG + blend(induced_drag, 2.0 * sine * sine * sine.abs());
         let pitch = PITCH.constant + PITCH.angle_of_attack * blend(angle, sine);
         LongitudinalLoads {
-            lift: self.pressure * (lift + LIFT.elevator * elevator) + self.damping * LIFT.pitch_rate * turning,
-            drag: self.pressure * (drag + DRAG_OF_ELEVATOR * elevator.abs()),
+            lift: self.force_scale * (lift + LIFT.elevator * elevator) + self.damping * LIFT.pitch_rate * turning,
+            drag: self.force_scale * (drag + DRAG_OF_ELEVATOR * elevator.abs()),
             pitch: CHORD
-                * (self.pressure * (pitch + PITCH.elevator * elevator) + self.damping * PITCH.pitch_rate * turning),
+                * (self.force_scale * (pitch + PITCH.elevator * elevator) + self.damping * PITCH.pitch_rate * turning),
         }
     }
 
@@ -420,7 +432,7 @@ impl Airflow {
     fn lateral(&self, row: &Lateral, [roll_rate, yaw_rate]: [f64; 2], [aileron, rudder]: [f64; 2]) -> f64 {
         let steady = row.sideslip * self.sideslip + row.aileron * aileron + row.rudder * rudder;
         let turning = WING_SPAN * (row.roll_rate * roll_rate + row.yaw_rate * yaw_rate);
-        self.pressure * steady + self.damping * turning
+        self.force_scale * steady + self.damping * turning
     }
 }
 
@@ -458,7 +470,8 @@ impl Propeller {
         let linear =
             torque_scale * PROPELLER_TORQUE.linear * advance + TAU * MOTOR_CONSTANT * MOTOR_CONSTANT / RESISTANCE;
         let square = torque_scale * PROPELLER_TORQUE.constant;
-        // Below zero, friction holds the motor still. This form of the root isn't a difference of two numbers.
+        // Below zero, friction holds the motor still, where the book's equation would turn it backwards. This form of
+        // the root isn't a difference of two numbers.
         let drive = torque_at_rest.max(0.0);
         let turns = 2.0 * drive / (linear + libm::sqrt(linear * linear + 4.0 * square * drive));
 

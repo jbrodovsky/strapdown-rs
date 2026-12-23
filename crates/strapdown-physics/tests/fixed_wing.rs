@@ -190,22 +190,23 @@ fn straight_flight_has_the_loads_worked_out_by_hand() {
 /// lift          0.42583 + 7.95 * 0.00063313 - 0.13 * 0.05236                              =  0.42405
 /// drag          0.043 + 0.42583^2 / 43.103 + 0.0135 * 0.05236                             =  0.047914
 /// pitch         0.0135 - 2.74 * 0.034907 - 38.21 * 0.00063313 + 0.99 * 0.05236            = -0.054500
-/// side          -0.98 * 0.087266 + 0.075 * 0.087266 - 0.19 * 0.069813                     = -0.092241
+/// side          -0.83 * 0.087266 + 0.075 * 0.087266 - 0.19 * 0.069813                     = -0.079151
 /// roll          -0.13 * 0.087266 - 0.51 * 0.02413 - 0.25 * 0.014478 + 0.17 * 0.087266 - 0.0024 * 0.069813
 ///                                                                                         = -0.0126027
-/// yaw            0.073 * 0.087266 + 0.069 * 0.02413 + 0.095 * 0.014478 - 0.011 * 0.087266 + 0.069 * 0.069813
-///                                                                                         =  0.0132680
+/// yaw            0.073 * 0.087266 - 0.069 * 0.02413 + 0.095 * 0.014478 - 0.011 * 0.087266 + 0.069 * 0.069813
+///                                                                                         =  0.0099381
 /// propeller     29.8676 m/s along it, 95.281 turns per second, 11.2497 N and 0.73773 N m
 /// ```
 #[test]
 fn a_turn_with_sideslip_has_the_loads_worked_out_by_hand() {
     let actuators = controls(-3.0, 5.0, -4.0, 0.9);
     let (force, torque) = loads(through_air(30.0, 2.0, 5.0), [0.5, 0.2, -0.3], &actuators);
-    assert_near(force, [1.2186, -27.9662, -128.9961]);
-    assert_near(torque, [-11.8018, -3.1385, 11.6481]);
+    assert_near(force, [1.2186, -23.9975, -128.9961]);
+    assert_near(torque, [-11.8018, -3.1385, 8.7247]);
 }
 
-/// Far past the stall at 15 m/s, with 60 degrees of angle of attack and the throttle closed: a flat plate.
+/// Far past the stall at 15 m/s, with 60 degrees of angle of attack and the throttle closed. Lift and drag are those
+/// of a flat plate, and the pitching torque follows the sine of the angle.
 ///
 /// ```text
 /// pressure times area   75.7969 N
@@ -325,11 +326,11 @@ fn the_loads_stay_within_bounds_at_every_angle_and_speed() {
                 let actuators = controls(sign * 30.0, sign * 30.0, sign * 30.0, throttle);
                 let rate = [3.0 * sign, -3.0, 3.0];
                 let (force, torque) = loads(through_air(speed, alpha, beta), rate, &actuators);
-                // The largest coefficients are 2.5 for the lift at the stall, 2 for a flat plate and 1.7 for the
+                // The largest coefficients are 2.5 for the lift at the stall, 2 for a flat plate and 1.5 for the
                 // side, so all of them together stay under 4. The damping has up to 3.2 N m for each m/s. The
                 // propeller has at most 82 N and 2.4 N m.
-                let pressure = 0.5 * 1.225 * speed * speed * WING_AREA;
-                let most = 4.0 * pressure + 5.0 * speed + 82.0;
+                let force_scale = 0.5 * 1.225 * speed * speed * WING_AREA;
+                let most = 4.0 * force_scale + 5.0 * speed + 82.0;
                 assert!(
                     force.norm() <= most,
                     "{force:?} at {speed} m/s, {alpha} and {beta} degrees"
@@ -424,8 +425,8 @@ const STEADY: [[f64; 7]; 5] = [
     [-0.031, 3.086, 3.086, -7.759, 0.361, -0.057, 0.7807],
     [-0.042, 1.379, 1.379, -3.035, 0.336, -0.054, 0.9279],
     [-0.052, 8.039, 3.039, -7.629, 0.592, -0.094, 0.8680],
-    [28.359, 3.355, 3.811, -10.594, -0.624, -0.780, 0.7856],
-    [-28.416, 3.353, 3.811, -10.596, 1.371, 0.660, 0.7856],
+    [28.333, 3.356, 3.811, -10.594, -0.625, -0.699, 0.7856],
+    [-28.390, 3.354, 3.811, -10.595, 1.373, 0.579, 0.7856],
 ];
 
 #[test]
@@ -498,29 +499,29 @@ fn steady_flight_has_no_acceleration() {
     }
 }
 
-/// On the real Earth. The spiral mode of this aircraft isn't stable: a bank doubles about every 8 s at 25 m/s. The
-/// turning of the Earth starts one, of up to 9 degrees after a minute. The Earth's shape alone leaves 1.4 degrees,
-/// and rounding, over the flat Earth, less than 1e-5 even after two minutes.
+/// Over a flat Earth that stands still, a trim is a steady flight, so the height stays the same.
 ///
-/// **So the aircraft holds its height for a minute, and not for longer.** At 25 m/s it is up to 0.96 m off by then, on
-/// a course of 210 degrees. After 90 s, it is off by tens of metres.
+/// The limit is what rounding can hide. This far from the Earth's centre, numbers are 0.93 nm apart, so a step of 1 ms
+/// loses a climb of less than 0.47 um/s. In a minute, that is 28 um.
+///
+/// **On the real Earth, the aircraft doesn't hold its height without control.** A trim leaves out how gravity
+/// changes with the place, the Coriolis force and the slow turning of the level frame. They push the aircraft off
+/// a little and start a bank, which grows, since the spiral mode isn't stable. How far off it is after a minute
+/// depends on the latitude and the course: a few centimetres, or up to 3 m.
 #[test]
-fn the_aircraft_holds_its_height_for_a_minute_without_control() {
-    let earth = Earth::wgs84();
+fn over_a_flat_earth_the_height_holds_for_a_minute_without_control() {
+    let earth = flat_earth();
     for trim in [level(25.0), level(30.0)] {
-        for course in (0..12).map(|index| 30.0 * f64::from(index)) {
-            let start = trim.start(&place(HEIGHT), degrees(course), &earth);
-            let mut dynamics = fly(earth, start, trim.lag);
-            let (mut most, mut roll) = (0.0_f64, 0.0);
-            for _ in 0..60 {
+        for course in [0.0, 90.0, 180.0, 270.0] {
+            let mut dynamics = fly(earth, trim.start(&origin(), degrees(course), &earth), trim.lag);
+            // Up is the first axis.
+            let height = |dynamics: &FlightDynamics<Aerosonde, 4>| dynamics.state().position.si().x;
+            let start = height(&dynamics);
+            for second in 1..=60 {
                 steps(&mut dynamics, &trim.actuators, 1);
-                let now = Geodetic::from_ecef(&dynamics.state().position).unwrap();
-                most = most.max((now.height().get::<length::meter>() - HEIGHT).abs());
-                let attitude = now.ned_to_ecef().inverse() * dynamics.state().attitude;
-                roll = attitude.roll_pitch_heading().roll.get::<angle::degree>();
+                let off = height(&dynamics) - start;
+                assert!(off.abs() < 3e-5, "{off} m after {second} s on course {course}");
             }
-            println!("course {course}: height off by {most} m, roll {roll} degrees after 60 s");
-            assert!(most < 1.0, "{most} m on course {course}");
         }
     }
 }
