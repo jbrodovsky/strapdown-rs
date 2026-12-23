@@ -16,15 +16,21 @@ What the design describes is the goal, not what exists.
 
 ## What works today
 
-One crate, [`strapdown`](crates/strapdown/), which is `no_std` and has:
+Two crates, both `no_std`. [`strapdown`](crates/strapdown/) has:
 
 - time in whole microseconds (`Micros`);
 - vectors and rotations that carry their reference frame in the type (`Vec3`, `Rot`, and the
   frames `Ecef`, `Ned`, `Ltp` and `Body`);
 - the WGS84 Earth model (`Geodetic`, `gravity`) and a local tangent plane (`TangentPlane`);
+- raw IMU increments and their coning and sculling corrections (`ImuIncrement`, `Motion`);
+- the navigation state and its Earth-frame mechanization (`NavState`, `mechanize`);
 - the error type (`NavError`).
 
-There is no navigation yet, and no command-line tool.
+[`strapdown-physics`](crates/strapdown-physics/) makes motion that is known exactly, with the IMU
+increments a perfect sensor would report along it. The mechanization is tested against it.
+
+The mechanization propagates a state from IMU data alone. There is no filter or GNSS aiding yet, and
+no command-line tool.
 
 ## Building
 
