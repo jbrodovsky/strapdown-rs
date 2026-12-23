@@ -9,9 +9,12 @@
 //! | Channel | Item |
 //! |---|---|
 //! | `/start` | [`LogItem::Start`] |
-//! | `/imu`, `/imu_gap`, `/gnss` | [`LogItem::Event`], by its sample |
+//! | `/imu`, `/imu_gap`, `/gnss`, `/baro`, `/mag`, `/airspeed`, `/range` | [`LogItem::Event`], by its sample |
 //! | `/solution/<name>` | [`LogItem::Solution`] |
 //! | `/report/<name>` | [`LogItem::Report`] |
+//!
+//! A channel is in the file only if it has a message. A reader refuses one that it doesn't know, by name, so a
+//! new kind of sensor needs no new format.
 //!
 //! The names of the JSON fields carry their units. Matrices are lists of rows, and quaternions are
 //! `[w, x, y, z]`. Times are whole microseconds in the JSON, which is what a [`LogReader`] reads.
@@ -49,7 +52,10 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use strapdown::{MeasurementReport, Micros, NavSolution, SensorEvent, SensorSample, SensorSource, StartState};
 
-use records::{GapRecord, GnssRecord, ImuRecord, ReportRecord, SolutionRecord, StartRecord};
+use records::{
+    AirspeedRecord, BaroRecord, GapRecord, GnssRecord, ImuRecord, MagRecord, RangeRecord, ReportRecord, SolutionRecord,
+    StartRecord,
+};
 
 mod records;
 
@@ -64,6 +70,10 @@ const START: &str = "/start";
 const IMU: &str = "/imu";
 const IMU_GAP: &str = "/imu_gap";
 const GNSS: &str = "/gnss";
+const BARO: &str = "/baro";
+const MAG: &str = "/mag";
+const AIRSPEED: &str = "/airspeed";
+const RANGE: &str = "/range";
 const SOLUTION: &str = "/solution/";
 const REPORT: &str = "/report/";
 
@@ -219,6 +229,10 @@ const fn event_channel(sample: &SensorSample) -> Option<&'static str> {
         SensorSample::Imu(_) => Some(IMU),
         SensorSample::ImuGap { .. } => Some(IMU_GAP),
         SensorSample::Gnss(_) => Some(GNSS),
+        SensorSample::Baro(_) => Some(BARO),
+        SensorSample::Mag(_) => Some(MAG),
+        SensorSample::Airspeed(_) => Some(AIRSPEED),
+        SensorSample::Range(_) => Some(RANGE),
         _ => None,
     }
 }
@@ -381,6 +395,12 @@ impl LogWriter {
             SensorSample::Imu(increment) => self.encoded(channel, logged, published, &ImuRecord::new(event, increment)),
             SensorSample::ImuGap { until } => self.encoded(channel, logged, published, &GapRecord::new(event, *until)),
             SensorSample::Gnss(fix) => self.encoded(channel, logged, published, &GnssRecord::new(event, fix)),
+            SensorSample::Baro(sample) => self.encoded(channel, logged, published, &BaroRecord::new(event, sample)),
+            SensorSample::Mag(sample) => self.encoded(channel, logged, published, &MagRecord::new(event, sample)),
+            SensorSample::Airspeed(sample) => {
+                self.encoded(channel, logged, published, &AirspeedRecord::new(event, sample))
+            }
+            SensorSample::Range(sample) => self.encoded(channel, logged, published, &RangeRecord::new(event, sample)),
             _ => Err(unknown()),
         }
     }
@@ -670,6 +690,10 @@ impl LogReader {
             IMU => LogItem::Event(self.json::<ImuRecord>(channel, data)?.into()),
             IMU_GAP => LogItem::Event(self.json::<GapRecord>(channel, data)?.into()),
             GNSS => LogItem::Event(self.json::<GnssRecord>(channel, data)?.into()),
+            BARO => LogItem::Event(self.json::<BaroRecord>(channel, data)?.into()),
+            MAG => LogItem::Event(self.json::<MagRecord>(channel, data)?.into()),
+            AIRSPEED => LogItem::Event(self.json::<AirspeedRecord>(channel, data)?.into()),
+            RANGE => LogItem::Event(self.json::<RangeRecord>(channel, data)?.into()),
             _ => {
                 if let Some(name) = channel.strip_prefix(SOLUTION) {
                     LogItem::Solution {

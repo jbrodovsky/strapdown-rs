@@ -12,13 +12,13 @@ use std::rc::Rc;
 
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::{Ekf, Ukf};
-use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
-use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Velocity};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, velocity};
 use strapdown::{
-    AccelBiasWalk, AccelNoise, Covariance, Estimator, FixVelocity, GateConfig, Geodetic, GnssFix, GyroBiasWalk,
-    GyroNoise, Ins, InsConfig, InsFilter, InsNoise, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution,
-    NavState15, Ned, Outcome, Position, RollPitchHeading, SensorEvent, SensorSample, SensorSource, StartSigmas,
-    StartState, Vec3,
+    AccelBiasWalk, AccelNoise, AirspeedSample, BaroSample, Covariance, Estimator, FixVelocity, GateConfig, Geodetic,
+    GnssFix, GyroBiasWalk, GyroNoise, Ins, InsConfig, InsFilter, InsNoise, MagSample, MeasurementKind,
+    MeasurementReport, Micros, NavError, NavSolution, NavState15, Ned, Outcome, Position, RangeSample,
+    RollPitchHeading, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
@@ -614,6 +614,62 @@ fn fixes_that_still_wait_at_the_end_count_as_unused() {
             [Outcome::Accepted, Outcome::Accepted, Outcome::Unused, Outcome::Unused]
         );
     }
+}
+
+/// One sample of each kind that no estimator uses.
+fn unused_samples() -> [SensorSample; 4] {
+    let (pascals, meters) = (Pressure::new::<pressure::pascal>, Length::new::<length::meter>);
+    [
+        SensorSample::Baro(BaroSample {
+            pressure: pascals(100_129.0),
+            sigma: pascals(2.0),
+        }),
+        SensorSample::Mag(MagSample {
+            field: Vec3::new::<magnetic_flux_density::microtesla>(21.0, 1.5, 43.0),
+            sigma: MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(0.5),
+        }),
+        SensorSample::Airspeed(AirspeedSample {
+            dynamic_pressure: pascals(380.0),
+            sigma: pascals(3.0),
+        }),
+        SensorSample::Range(RangeSample {
+            distance: meters(100.0),
+            sigma: meters(0.03),
+        }),
+    ]
+}
+
+#[test]
+fn samples_that_no_estimator_uses_are_copied_and_change_nothing() {
+    let folder = empty_folder("unused_samples");
+    let (start, events) = drive(20);
+    let with_samples: Vec<_> = events
+        .chunks(50)
+        .flat_map(|chunk| {
+            let time = chunk[0].measured_at.0;
+            let samples = unused_samples().map(|sample| at(time, sample));
+            samples.into_iter().chain(chunk.iter().copied())
+        })
+        .collect();
+    let replay = |name: &str, events: &[SensorEvent]| {
+        let (log, output) = (folder.join(format!("{name}.mcap")), folder.join(name));
+        write_log(&log, &items(&(start, events.to_vec())));
+        let summaries = run(&config(&log, &output, &[ekf(), ukf()])).unwrap();
+        (summaries, output)
+    };
+    let (expected, without) = replay("without", &events);
+    let (summaries, with) = replay("with", &with_samples);
+    assert_eq!(summaries, expected);
+    for name in ["ekf", "ukf"] {
+        assert_eq!(bits(&solutions(&with, name)), bits(&solutions(&without, name)));
+        assert_eq!(bits(&reports(&with, name)), bits(&reports(&without, name)));
+    }
+    let plot = |folder: &Path| fs::read(folder.join("track.svg")).unwrap();
+    assert!(plot(&with) == plot(&without));
+    // Everything else in the log is from the estimators.
+    let mut copied = read_log(&with.join("replay.mcap"));
+    copied.retain(|item| matches!(item, LogItem::Start(_) | LogItem::Event(_)));
+    assert_eq!(copied, items(&(start, with_samples)));
 }
 
 /// What the `d` of each path in the plot in `folder` holds: one path per estimator.

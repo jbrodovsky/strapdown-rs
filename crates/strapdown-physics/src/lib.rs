@@ -6,6 +6,10 @@
 //! errors of an IMU and a GNSS receiver ([`ImuErrors`], [`GnssErrors`]) and produces the sensor
 //! events that an estimator takes, from a seed.
 //!
+//! [`SensorSuite`] is for a vehicle that a simulator flies. It has the same IMU and receiver, and a
+//! barometer, a magnetometer, an airspeed sensor and a range finder ([`SensorErrors`]). They measure
+//! the [`Truth`] that the simulator gives them, and each can report late.
+//!
 //! [`BodyState`] and [`AirRelative`] are for bodies that move by the forces on them. Nothing here
 //! simulates one yet.
 //!
@@ -42,7 +46,10 @@ pub mod sensors;
 pub mod trajectory;
 
 pub use body::{AirRelative, BodyState};
-pub use sensors::{GnssErrors, ImuErrors, SimulatedSensors};
+pub use sensors::{
+    AirspeedErrors, BaroErrors, GnssErrors, ImuErrors, MagErrors, RangeErrors, ReadingErrors, SensorErrors,
+    SensorSuite, SimulatedSensors, Truth,
+};
 pub use trajectory::{LocalMotion, PrescribedMotion, RollPitchHeadingRate, Stationary, Trajectory, Weave};
 
 /// The README, so that its examples are compiled with the documentation tests.

@@ -1,168 +1,499 @@
-//! Simulated IMU and GNSS: exactly known motion with sensor errors added, as sensor events.
+//! Simulated sensors: true motion with sensor errors added, as sensor events.
 //!
-//! [`SimulatedSensors`] is a [`SensorSource`] that reports what an IMU and a GNSS receiver with
-//! [`ImuErrors`] and [`GnssErrors`] would along a [`PrescribedMotion`], and knows the true state
-//! behind each report. The errors are random, drawn from a seed: the same seed gives the same run
-//! in the same build. The stream of random bits never changes, but the normal draws made from it
-//! come from `rand_distr`, and may differ if a crate in the build turns on the `std` feature of
-//! `num-traits`.
+//! - [`SensorSuite`] is every sensor of a vehicle that flies in a simulator. The simulator tells it the
+//!   [`Truth`] as it goes.
+//! - [`SimulatedSensors`] is an IMU and a GNSS receiver along a [`PrescribedMotion`], as a
+//!   [`SensorSource`]. It knows the true state behind each report.
+//!
+//! Both have the same IMU and the same receiver, with [`ImuErrors`] and [`GnssErrors`]. The errors are
+//! random, drawn from a seed: the same seed gives the same run in the same build. The stream of random bits
+//! never changes, but the normal draws made from it come from `rand_distr`, and may differ if a crate in the
+//! build turns on the `std` feature of `num-traits`.
+//!
+//! Each sensor has a file with its model, and draws from a random stream of its own. So adding one changes
+//! nothing that the others report.
+
+mod airspeed;
+mod baro;
+mod gnss;
+mod imu;
+mod mag;
+mod range;
 
 use core::convert::Infallible;
+use core::mem;
 
 use rand_chacha::ChaCha12Rng;
 use rand_core::SeedableRng;
 use rand_distr::{Distribution, StandardNormal};
-use strapdown::nalgebra::{Matrix3, Vector3};
-use strapdown::uom::si::f64::{Acceleration, AngularVelocity, Length, Time, Velocity};
-use strapdown::uom::si::{acceleration, angular_velocity, length, velocity};
+use strapdown::nalgebra::SVector;
+use strapdown::uom::si::f64::{Length, Time};
 use strapdown::{
-    AccelBiasWalk, AccelNoise, Body, Covariance, Ecef, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise,
-    ImuIncrement, LinearVelocity, Micros, NavError, NavState15, Position, SensorEvent, SensorSample, SensorSource,
-    Vec3, earth_rate,
+    Body, Geodetic, ImuIncrement, MagneticField, Micros, NavError, NavState15, Ned, Rot, SensorEvent, SensorSample,
+    SensorSource, Vec3,
 };
 
-use crate::{PrescribedMotion, Trajectory};
+use crate::{AirRelative, BodyState, PrescribedMotion, Trajectory};
+use airspeed::AirspeedSensor;
+use baro::Barometer;
+use gnss::Receiver;
+use imu::Imu;
+use mag::Magnetometer;
+use range::RangeFinder;
 
-/// The random stream of the IMU's errors.
+pub use airspeed::AirspeedErrors;
+pub use baro::BaroErrors;
+pub use gnss::GnssErrors;
+pub use imu::ImuErrors;
+pub use mag::MagErrors;
+pub use range::RangeErrors;
+
+// The random stream of each sensor's errors. A new sensor gets the next number.
 const IMU_STREAM: u64 = 1;
-/// The random stream of the GNSS receiver's errors, apart from the IMU's so that having a
-/// receiver changes nothing the IMU reports.
 const GNSS_STREAM: u64 = 2;
+const BARO_STREAM: u64 = 3;
+const MAG_STREAM: u64 = 4;
+const AIRSPEED_STREAM: u64 = 5;
+const RANGE_STREAM: u64 = 6;
 
-/// The errors of a simulated IMU. Every axis of each sensor has the same, independently of the
-/// others.
+/// How many events of a [`SensorSuite`] can be on their way at once.
+const PLACES: usize = 32;
+
+/// What the sensors of a flight see at one time.
 ///
-/// [`SimulatedSensors::new`] refuses numbers that are negative or not finite.
+/// All but the antenna of the GNSS receiver are at the centre of mass.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Truth {
+    /// Where the vehicle is and how it moves.
+    pub state: BodyState,
+    /// How it moves through the air, and that air.
+    pub air: AirRelative,
+    /// The magnetic field at the vehicle.
+    pub magnetic_field: Vec3<Ned, MagneticField>,
+    /// The height above the ground, which is flat.
+    pub height_above_ground: Length,
+}
+
+impl Truth {
+    /// The attitude relative to north, east and down, or `None` within 50 km of the Earth's centre.
+    fn body_to_ned(&self) -> Option<Rot<Body, Ned>> {
+        let place = Geodetic::from_ecef(&self.state.position).ok()?;
+        Some(place.ned_to_ecef().inverse() * self.state.attitude)
+    }
+}
+
+/// The errors of a simulated sensor that reads a number or a few, and when it measures. `Q` is what it reads,
+/// such as a pressure.
+///
+/// [`BaroErrors`], [`MagErrors`], [`AirspeedErrors`] and [`RangeErrors`] are these, and say what each sensor
+/// reads when it has no errors. [`SensorSuite::new`] refuses numbers that are negative or not finite, an
+/// interval of zero and a time constant of zero.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReadingErrors<Q> {
+    /// The standard deviation of the noise, which is new in every reading. Each sample states this number as its
+    /// `sigma`. **The bias isn't in it**, so a filter that doesn't estimate the bias has to allow for it.
+    pub noise: Q,
+    /// The standard deviation of the bias, at the first reading and at any later one.
+    pub bias: Q,
+    /// How fast the bias drifts: after this time, all but 1/e of it is forgotten, and new bias has taken its
+    /// place. It is a first-order Gauss-Markov process. A time much longer than the flight gives a bias that
+    /// hardly changes.
+    pub bias_time_constant: Time,
+    /// The largest number that the sensor can read, on either side of zero. Readings beyond it stop there.
+    pub limit: Q,
+    /// The time from one reading to the next.
+    pub interval: Micros,
+    /// The time of the first reading.
+    pub first_at: Micros,
+    /// How long after it was measured a reading is available.
+    pub delay: Micros,
+}
+
+impl<Q> ReadingErrors<Q> {
+    /// The same errors with `number` of each quantity in its place.
+    fn map(self, number: impl Fn(Q) -> f64) -> ReadingErrors<f64> {
+        ReadingErrors {
+            noise: number(self.noise),
+            bias: number(self.bias),
+            bias_time_constant: self.bias_time_constant,
+            limit: number(self.limit),
+            interval: self.interval,
+            first_at: self.first_at,
+            delay: self.delay,
+        }
+    }
+}
+
+impl ReadingErrors<f64> {
+    /// Checks that every number can be used. An error calls them `what`.
+    fn check(&self, what: &'static str) -> Result<(), NavError> {
+        check_interval(what, self.interval)?;
+        let time_constant = self.bias_time_constant.value;
+        check_magnitudes(what, &[self.noise, self.bias, time_constant, self.limit])?;
+        if time_constant <= 0.0 {
+            return Err(NavError::Invalid { what });
+        }
+        Ok(())
+    }
+}
+
+/// The sensors of a vehicle and their errors, for a [`SensorSuite`]. A sensor that is `None` isn't there.
 ///
 /// # Examples
 ///
 /// ```
-/// use strapdown::uom::si::f64::{Acceleration, AngularVelocity};
-/// use strapdown::uom::si::{acceleration, angular_velocity};
-/// use strapdown_physics::ImuErrors;
+/// use strapdown::Micros;
+/// use strapdown::uom::si::f64::{Pressure, Time};
+/// use strapdown::uom::si::{pressure, time};
+/// use strapdown_physics::{BaroErrors, ImuErrors, SensorErrors};
 ///
-/// let imu = ImuErrors {
-///     accel_turn_on: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
-///     gyro_turn_on: AngularVelocity::new::<angular_velocity::degree_per_second>(0.05),
-///     ..ImuErrors::bmi088().with_vibration(5.0)
+/// let errors = SensorErrors {
+///     baro: Some(BaroErrors {
+///         noise: Pressure::new::<pressure::pascal>(2.0),
+///         bias: Pressure::new::<pressure::pascal>(50.0),
+///         bias_time_constant: Time::new::<time::hour>(1.0),
+///         limit: Pressure::new::<pressure::hectopascal>(1250.0),
+///         interval: Micros(20_000),
+///         first_at: Micros(0),
+///         delay: Micros(10_000),
+///     }),
+///     ..SensorErrors::new(ImuErrors::bmi088())
 /// };
-/// assert_eq!(imu.gyro_noise, ImuErrors::bmi088().gyro_noise.times(5.0));
+/// assert_eq!(errors.gnss, None);
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ImuErrors {
-    /// The noise of the accelerometer.
-    pub accel_noise: AccelNoise,
-    /// The noise of the gyroscope.
-    pub gyro_noise: GyroNoise,
-    /// The random walk that drives the accelerometer bias.
-    pub accel_bias_walk: AccelBiasWalk,
-    /// The random walk that drives the gyroscope bias.
-    pub gyro_bias_walk: GyroBiasWalk,
-    /// The standard deviation of the accelerometer bias at the start of a run.
-    pub accel_turn_on: Acceleration,
-    /// The standard deviation of the gyroscope bias at the start of a run.
-    pub gyro_turn_on: AngularVelocity,
-    /// The time constant with which the biases fall back towards zero: each is then a first-order
-    /// Gauss-Markov process. With `None` each is a random walk.
-    pub bias_time_constant: Option<Time>,
-    /// The largest specific force the accelerometer can read on an axis.
-    pub accel_limit: Acceleration,
-    /// The largest angular rate the gyroscope can read on an axis.
-    pub gyro_limit: AngularVelocity,
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SensorErrors {
+    /// The IMU. It has no interval here, since it measures whenever [`SensorSuite::sample`] gets an increment, and
+    /// no delay: a sample is available at the end of its interval.
+    pub imu: ImuErrors,
+    /// The GNSS receiver.
+    pub gnss: Option<GnssErrors>,
+    /// How long after it was measured a fix is available.
+    pub gnss_delay: Micros,
+    /// The barometer.
+    pub baro: Option<BaroErrors>,
+    /// The magnetometer.
+    pub mag: Option<MagErrors>,
+    /// The airspeed sensor.
+    pub airspeed: Option<AirspeedErrors>,
+    /// The range finder.
+    pub range: Option<RangeErrors>,
 }
 
-impl ImuErrors {
-    /// An IMU with no errors and no limit that any motion reaches.
-    pub fn perfect() -> Self {
+impl SensorErrors {
+    /// An IMU with these errors, and no other sensor.
+    pub const fn new(imu: ImuErrors) -> Self {
         Self {
-            accel_noise: AccelNoise::from_si(0.0),
-            gyro_noise: GyroNoise::from_si(0.0),
-            accel_bias_walk: AccelBiasWalk::from_si(0.0),
-            gyro_bias_walk: GyroBiasWalk::from_si(0.0),
-            accel_turn_on: Acceleration::new::<acceleration::meter_per_second_squared>(0.0),
-            gyro_turn_on: AngularVelocity::new::<angular_velocity::radian_per_second>(0.0),
-            bias_time_constant: None,
-            // The largest numbers there are. They are in SI units because as many g would overflow.
-            accel_limit: Acceleration::new::<acceleration::meter_per_second_squared>(f64::MAX),
-            gyro_limit: AngularVelocity::new::<angular_velocity::radian_per_second>(f64::MAX),
+            imu,
+            gnss: None,
+            gnss_delay: Micros(0),
+            baro: None,
+            mag: None,
+            airspeed: None,
+            range: None,
         }
     }
+}
 
-    /// The Bosch BMI088 as its datasheet has it: noise of 175 ug and 14 mdps per root hertz, and ranges of
-    /// 24 g and 2000 deg/s. It has no biases; set the walks and turn-on deviations for those.
-    pub fn bmi088() -> Self {
-        Self {
-            accel_noise: AccelNoise::per_root_hertz::<acceleration::standard_gravity>(175e-6),
-            gyro_noise: GyroNoise::per_root_hertz::<angular_velocity::degree_per_second>(14e-3),
-            accel_limit: Acceleration::new::<acceleration::standard_gravity>(24.0),
-            gyro_limit: AngularVelocity::new::<angular_velocity::degree_per_second>(2000.0),
-            ..Self::perfect()
+/// The sensors of a vehicle that flies in a simulator.
+///
+/// The simulator calls [`sample`](Self::sample) after each of its steps, and then takes every event that has
+/// become available. The suite is an [`Iterator`] over those. It gives `None` when there are no more for now,
+/// and goes on after the next call.
+///
+/// The events come in the order in which they are available. Of those available at the same time, the one that
+/// was measured first comes first, and the IMU's comes before the others that were measured with it.
+///
+/// # Examples
+///
+/// A vehicle that stands still for a second, with an IMU at 100 Hz:
+///
+/// ```
+/// use strapdown::uom::si::f64::Length;
+/// use strapdown::uom::si::{length, magnetic_flux_density};
+/// use strapdown::{ImuIncrement, Micros, Rot, Vec3, earth_rate, gravity, standard_atmosphere};
+/// use strapdown_physics::{AirRelative, BodyState, ImuErrors, SensorErrors, SensorSuite, Truth};
+///
+/// let state = BodyState {
+///     position: Vec3::new::<length::meter>(6_378_137.0, 0.0, 0.0),
+///     velocity: Vec3::zeros(),
+///     attitude: Rot::identity(),
+///     rate: Rot::identity() * earth_rate(),
+/// };
+/// let truth = Truth {
+///     state,
+///     air: AirRelative {
+///         velocity: Vec3::zeros(),
+///         air: standard_atmosphere(Length::new::<length::meter>(0.0))?,
+///     },
+///     magnetic_field: Vec3::new::<magnetic_flux_density::microtesla>(27.0, -2.0, -15.0),
+///     height_above_ground: Length::new::<length::meter>(0.0),
+/// };
+/// let interval = Micros(10_000);
+/// let ideal = ImuIncrement {
+///     angle: state.rate * interval.as_time(),
+///     velocity: state.attitude.inverse() * -gravity(&state.position) * interval.as_time(),
+///     interval,
+/// };
+///
+/// let mut sensors = SensorSuite::new(SensorErrors::new(ImuErrors::bmi088()), 7)?;
+/// let mut count = 0;
+/// for step in 1..=100 {
+///     sensors.sample(Micros(step * interval.0), &truth, Some(ideal));
+///     for event in &mut sensors {
+///         assert_eq!(event.measured_at, Micros(step * interval.0));
+///         count += 1;
+///     }
+/// }
+/// assert_eq!(count, 100);
+/// # Ok::<(), strapdown::NavError>(())
+/// ```
+#[derive(Clone, Debug)]
+pub struct SensorSuite {
+    imu: Imu,
+    gnss: Option<Scheduled<Receiver>>,
+    baro: Option<Scheduled<Barometer>>,
+    mag: Option<Scheduled<Magnetometer>>,
+    airspeed: Option<Scheduled<AirspeedSensor>>,
+    range: Option<Scheduled<RangeFinder>>,
+    waiting: Waiting,
+    /// The time of the last call of `sample`.
+    time: Micros,
+}
+
+impl SensorSuite {
+    /// Sensors that have just been turned on, whose errors are those that `seed` gives.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NavError::Invalid`] if an interval or the time constant of a [`ReadingErrors`] is zero, if a
+    /// density, a deviation, a limit or a time constant is negative, or if the delays are so long that more than
+    /// 32 events could be on their way at once. Returns [`NavError::NonFinite`] if a number is a NaN or an
+    /// infinity.
+    pub fn new(errors: SensorErrors, seed: u64) -> Result<Self, NavError> {
+        let gnss = errors
+            .gnss
+            .map(|gnss| Receiver::scheduled(gnss, errors.gnss_delay, seed));
+        let suite = Self {
+            imu: Imu::new(errors.imu, seed)?,
+            gnss: gnss.transpose()?,
+            baro: scheduled(errors.baro, |errors| Barometer::new(errors, seed))?,
+            mag: scheduled(errors.mag, |errors| Magnetometer::new(errors, seed))?,
+            airspeed: scheduled(errors.airspeed, |errors| AirspeedSensor::new(errors, seed))?,
+            range: scheduled(errors.range, |errors| RangeFinder::new(errors, seed))?,
+            waiting: Waiting::default(),
+            time: Micros(0),
+        };
+        if suite.places_needed() > PLACES as u64 {
+            return Err(NavError::Invalid {
+                what: "sensor delays: too many measurements would be on their way at once",
+            });
         }
+        Ok(suite)
     }
 
-    /// These errors with both noise densities multiplied by `factor`, for an IMU on a vehicle
-    /// that shakes it.
-    #[must_use]
-    pub const fn with_vibration(self, factor: f64) -> Self {
-        Self {
-            accel_noise: self.accel_noise.times(factor),
-            gyro_noise: self.gyro_noise.times(factor),
-            ..self
-        }
-    }
-
-    /// Checks that every number is finite and not negative.
-    fn check(&self) -> Result<(), NavError> {
-        let numbers = [
-            self.accel_noise.si(),
-            self.gyro_noise.si(),
-            self.accel_bias_walk.si(),
-            self.gyro_bias_walk.si(),
-            self.accel_turn_on.value,
-            self.gyro_turn_on.value,
-            self.bias_time_constant.map_or(0.0, |time_constant| time_constant.value),
-            self.accel_limit.value,
-            self.gyro_limit.value,
+    /// Lets every sensor that is due at `time` measure `truth`. `increment` is what an ideal IMU reports, if one
+    /// of its intervals ends at `time`.
+    ///
+    /// A sensor measures at the first call at or after each of its times, and its event has the time of the call.
+    /// So call this at least as often as the fastest sensor measures.
+    ///
+    /// Take the events that are available before the next call. There is room for those that are still on their
+    /// way and those of one call. In a full suite, the event that is available last is lost.
+    pub fn sample(&mut self, time: Micros, truth: &Truth, increment: Option<ImuIncrement>) {
+        self.time = time;
+        let imu = increment.map(|ideal| SensorEvent {
+            measured_at: time,
+            available_at: time,
+            sample: SensorSample::Imu(self.imu.measure(ideal)),
+        });
+        let events = [
+            imu,
+            self.gnss.as_mut().and_then(|sensor| sensor.event(time, truth)),
+            self.baro.as_mut().and_then(|sensor| sensor.event(time, truth)),
+            self.mag.as_mut().and_then(|sensor| sensor.event(time, truth)),
+            self.airspeed.as_mut().and_then(|sensor| sensor.event(time, truth)),
+            self.range.as_mut().and_then(|sensor| sensor.event(time, truth)),
         ];
-        check_magnitudes("imu errors", &numbers)
-    }
-}
-
-/// The errors of a simulated GNSS receiver, and when and where it measures.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GnssErrors {
-    /// The standard deviations of the position noise along north, east and down.
-    pub position_ned: [Length; 3],
-    /// The standard deviations of the velocity noise along north, east and down.
-    pub velocity_ned: [Velocity; 3],
-    /// The time from one fix to the next.
-    pub interval: Micros,
-    /// The time of the first fix.
-    pub first_at: Micros,
-    /// From the point the navigation state describes to the antenna, along the body axes.
-    pub lever_arm: Vec3<Body, Position>,
-}
-
-impl GnssErrors {
-    /// Checks that the interval is not zero and that the numbers can be used.
-    fn check(&self) -> Result<(), NavError> {
-        check_interval("gnss interval", self.interval)?;
-        if !self.lever_arm.si().iter().all(|component| component.is_finite()) {
-            return Err(NavError::NonFinite { what: "gnss lever arm" });
+        for event in events.into_iter().flatten() {
+            self.waiting.insert(event);
         }
-        check_magnitudes("gnss errors", &self.position_deviations())?;
-        check_magnitudes("gnss errors", &self.velocity_deviations())
     }
 
-    /// The standard deviations of the position noise, in metres.
-    fn position_deviations(&self) -> [f64; 3] {
-        self.position_ned.map(|deviation| deviation.value)
+    /// The most events that can be on their way at once, if all that are available are taken after each call.
+    fn places_needed(&self) -> u64 {
+        let imu = 1;
+        [
+            self.gnss.as_ref().map_or(0, Scheduled::places_needed),
+            self.baro.as_ref().map_or(0, Scheduled::places_needed),
+            self.mag.as_ref().map_or(0, Scheduled::places_needed),
+            self.airspeed.as_ref().map_or(0, Scheduled::places_needed),
+            self.range.as_ref().map_or(0, Scheduled::places_needed),
+        ]
+        .into_iter()
+        .fold(imu, u64::saturating_add)
+    }
+}
+
+impl Iterator for SensorSuite {
+    type Item = SensorEvent;
+
+    /// The next event that is available at the time of the last call of [`sample`](SensorSuite::sample), or
+    /// `None` if there are no more for now.
+    fn next(&mut self) -> Option<SensorEvent> {
+        self.waiting.take(self.time)
+    }
+}
+
+/// A sensor that measures from time to time.
+trait Sensor {
+    /// What it reads at `time`, or `None` if it has no reading.
+    fn measure(&mut self, time: Micros, truth: &Truth) -> Option<SensorSample>;
+}
+
+/// A sensor and when it measures.
+#[derive(Clone, Debug)]
+struct Scheduled<S> {
+    sensor: S,
+    /// The time of the next measurement, or `None` if the clock ends before it.
+    next: Option<Micros>,
+    interval: Micros,
+    delay: Micros,
+}
+
+/// The sensor that `new` makes from `errors`, with their times. `None` if there are none.
+fn scheduled<S, Q: Copy>(
+    errors: Option<ReadingErrors<Q>>,
+    new: impl FnOnce(ReadingErrors<Q>) -> Result<S, NavError>,
+) -> Result<Option<Scheduled<S>>, NavError> {
+    let Some(errors) = errors else {
+        return Ok(None);
+    };
+    Ok(Some(Scheduled {
+        sensor: new(errors)?,
+        next: Some(errors.first_at),
+        interval: errors.interval,
+        delay: errors.delay,
+    }))
+}
+
+impl<S: Sensor> Scheduled<S> {
+    /// What the sensor reports of `time`, if it is due and has a reading.
+    fn event(&mut self, time: Micros, truth: &Truth) -> Option<SensorEvent> {
+        if self.next.is_none_or(|next| next > time) {
+            return None;
+        }
+        self.move_on(time);
+        Some(SensorEvent {
+            measured_at: time,
+            available_at: Micros(time.0.saturating_add(self.delay.0)),
+            sample: self.sensor.measure(time, truth)?,
+        })
+    }
+}
+
+impl<S> Scheduled<S> {
+    /// Moves on from the measurement at `time` to the first of the sensor's times after it. Those that passed
+    /// without a call are left out.
+    fn move_on(&mut self, time: Micros) {
+        let late = self.next.and_then(|next| time.since(next));
+        self.next = late
+            .and_then(|late| late.0.checked_rem(self.interval.0))
+            .and_then(|since_newest| self.interval.0.checked_sub(since_newest))
+            .and_then(|until_next| time.0.checked_add(until_next))
+            .map(Micros);
     }
 
-    /// The standard deviations of the velocity noise, in m/s.
-    fn velocity_deviations(&self) -> [f64; 3] {
-        self.velocity_ned.map(|deviation| deviation.value)
+    /// The most events of this sensor that can be on their way at once: those measured within one delay, and two
+    /// more. One is the newest, which is measured before those that are available by then are taken. The other is
+    /// there because calls that come late can bring two measurements closer together than the interval.
+    const fn places_needed(&self) -> u64 {
+        self.delay.0.div_ceil(self.interval.0).saturating_add(2)
     }
+}
+
+/// Events that haven't been given out, in the order in which they will be. The free places are at the end.
+#[derive(Clone, Debug, Default)]
+struct Waiting {
+    places: [Option<SensorEvent>; PLACES],
+}
+
+impl Waiting {
+    /// Puts `event` behind those that are available before it or with it. If every place is taken, the last event
+    /// is lost.
+    fn insert(&mut self, event: SensorEvent) {
+        let goes_first = |place: &&mut Option<SensorEvent>| {
+            place
+                .as_ref()
+                .is_some_and(|other| other.available_at <= event.available_at)
+        };
+        let mut moved = Some(event);
+        // The event takes its place, and every one behind it moves back by one.
+        for place in self.places.iter_mut().skip_while(goes_first) {
+            mem::swap(place, &mut moved);
+        }
+    }
+
+    /// Takes out the first event, if it is available at `time`.
+    fn take(&mut self, time: Micros) -> Option<SensorEvent> {
+        let first = self.places.first_mut()?;
+        let event = first.take_if(|event| event.available_at <= time)?;
+        self.places.rotate_left(1);
+        Some(event)
+    }
+}
+
+/// Reads `D` true numbers with the errors of a sensor. All are in the SI unit of what the sensor reads.
+#[derive(Clone, Debug)]
+struct Gauge<const D: usize> {
+    errors: ReadingErrors<f64>,
+    rng: ChaCha12Rng,
+    bias: SVector<f64, D>,
+    /// The time at which the bias was this.
+    bias_at: Micros,
+}
+
+impl<const D: usize> Gauge<D> {
+    /// A gauge that has just been turned on, if its errors can be used. An error calls them `what`.
+    fn new(errors: ReadingErrors<f64>, what: &'static str, seed: u64, stream: u64) -> Result<Self, NavError> {
+        errors.check(what)?;
+        let mut rng = generator(seed, stream);
+        let bias = normals(&mut rng) * errors.bias;
+        Ok(Self {
+            errors,
+            rng,
+            bias,
+            bias_at: Micros(0),
+        })
+    }
+
+    /// What the sensor reads at `time` where one without errors would read `truth`.
+    fn read(&mut self, time: Micros, truth: [f64; D]) -> [f64; D] {
+        let errors = self.errors;
+        let elapsed = time.since(self.bias_at).unwrap_or_default();
+        let (kept, renewed) = gauss_markov_step(elapsed.as_seconds(), errors.bias_time_constant.value);
+        self.bias = self.bias * kept + normals(&mut self.rng) * (errors.bias * libm::sqrt(renewed));
+        self.bias_at = time;
+        let reading = SVector::from(truth) + self.bias + normals(&mut self.rng) * errors.noise;
+        reading.map(|number| number.clamp(-errors.limit, errors.limit)).into()
+    }
+
+    /// The standard deviation that a sample states.
+    const fn sigma(&self) -> f64 {
+        self.errors.noise
+    }
+
+    const fn limit(&self) -> f64 {
+        self.errors.limit
+    }
+}
+
+/// The exact step of a first-order Gauss-Markov process over `seconds`: the factor that is left of its value, and
+/// the share of its long-run variance that is new.
+fn gauss_markov_step(seconds: f64, time_constant: f64) -> (f64, f64) {
+    let ratio = seconds / time_constant;
+    // `expm1` keeps the digits of 1 - exp(-2 ratio) when the ratio is small.
+    (libm::exp(-ratio), -libm::expm1(-2.0 * ratio))
 }
 
 /// Checks that `interval` is not zero.
@@ -184,9 +515,9 @@ fn check_magnitudes(what: &'static str, numbers: &[f64]) -> Result<(), NavError>
     Ok(())
 }
 
-/// Three independent draws from the standard normal distribution.
-fn normals(rng: &mut ChaCha12Rng) -> Vector3<f64> {
-    Vector3::from_fn(|_, _| StandardNormal.sample(rng))
+/// `D` independent draws from the standard normal distribution.
+fn normals<const D: usize>(rng: &mut ChaCha12Rng) -> SVector<f64, D> {
+    SVector::from_fn(|_, _| StandardNormal.sample(rng))
 }
 
 /// The generator of the stream `stream` of the run with `seed`.
@@ -194,104 +525,6 @@ fn generator(seed: u64, stream: u64) -> ChaCha12Rng {
     let mut rng = ChaCha12Rng::seed_from_u64(seed);
     rng.set_stream(stream);
     rng
-}
-
-/// The IMU as it runs: its errors, its random numbers and where its biases have got to.
-#[derive(Clone, Debug)]
-struct Imu {
-    errors: ImuErrors,
-    interval: Micros,
-    rng: ChaCha12Rng,
-    /// In m/s^2.
-    accel_bias: Vector3<f64>,
-    /// In rad/s.
-    gyro_bias: Vector3<f64>,
-}
-
-impl Imu {
-    /// An IMU that has just been turned on.
-    fn new(errors: ImuErrors, interval: Micros, seed: u64) -> Self {
-        let mut rng = generator(seed, IMU_STREAM);
-        let accel_bias = normals(&mut rng) * errors.accel_turn_on.value;
-        let gyro_bias = normals(&mut rng) * errors.gyro_turn_on.value;
-        Self {
-            errors,
-            interval,
-            rng,
-            accel_bias,
-            gyro_bias,
-        }
-    }
-
-    /// What this IMU reports for an interval over which a perfect one would report `ideal`. The
-    /// biases take one step first.
-    fn measure(&mut self, ideal: ImuIncrement) -> ImuIncrement {
-        let errors = self.errors;
-        let seconds = ideal.interval.as_seconds();
-        self.accel_bias = self.step_bias(self.accel_bias, errors.accel_bias_walk.si(), seconds);
-        self.gyro_bias = self.step_bias(self.gyro_bias, errors.gyro_bias_walk.si(), seconds);
-        let root = libm::sqrt(seconds);
-        let velocity =
-            ideal.velocity.si() + self.accel_bias * seconds + normals(&mut self.rng) * (errors.accel_noise.si() * root);
-        let angle =
-            ideal.angle.si() + self.gyro_bias * seconds + normals(&mut self.rng) * (errors.gyro_noise.si() * root);
-        let saturate = |reading: Vector3<f64>, limit: f64| {
-            let most = limit * seconds;
-            reading.map(|component| component.clamp(-most, most))
-        };
-        ImuIncrement {
-            angle: Vec3::from_si(saturate(angle, errors.gyro_limit.value)),
-            velocity: Vec3::from_si(saturate(velocity, errors.accel_limit.value)),
-            interval: ideal.interval,
-        }
-    }
-
-    /// `bias` after `seconds`, driven by a random walk of density `walk`, all in SI units. With a time
-    /// constant, this is the exact step of the first-order Gauss-Markov process, whatever the interval.
-    fn step_bias(&mut self, bias: Vector3<f64>, walk: f64, seconds: f64) -> Vector3<f64> {
-        let (kept, variance) = self.errors.bias_time_constant.map_or((1.0, seconds), |time_constant| {
-            let time_constant = time_constant.value;
-            let ratio = seconds / time_constant;
-            // `expm1` keeps the digits of 1 - exp(-2 ratio) when the ratio is small.
-            (libm::exp(-ratio), -time_constant / 2.0 * libm::expm1(-2.0 * ratio))
-        });
-        bias * kept + normals(&mut self.rng) * (walk * libm::sqrt(variance))
-    }
-}
-
-/// The GNSS receiver as it runs.
-#[derive(Clone, Debug)]
-struct Receiver {
-    errors: GnssErrors,
-    rng: ChaCha12Rng,
-    /// The time of the next fix, or `None` if there is none within the run.
-    next: Option<Micros>,
-}
-
-impl Receiver {
-    /// A fix of an antenna whose true position and velocity are `position` and `velocity`, with
-    /// noise along north, east and down there.
-    ///
-    /// A position within 50 km of the Earth's centre, or not finite, has no north, east and down.
-    /// The fix is then NaN, which an estimator refuses.
-    fn measure(&mut self, position: Vec3<Ecef, Position>, velocity: Vec3<Ecef, LinearVelocity>) -> GnssFix {
-        let ned_to_ecef = Geodetic::from_ecef(&position).map_or_else(
-            |_| Matrix3::repeat(f64::NAN),
-            |place| place.ned_to_ecef().raw().to_rotation_matrix().into_inner(),
-        );
-        let (position_deviations, velocity_deviations) =
-            (self.errors.position_deviations(), self.errors.velocity_deviations());
-        let mut noise =
-            |deviations: [f64; 3]| ned_to_ecef * normals(&mut self.rng).component_mul(&Vector3::from(deviations));
-        GnssFix {
-            position: position + Vec3::from_si(noise(position_deviations)),
-            position_covariance: Covariance::from_standard_deviations::<length::meter>(position_deviations),
-            velocity: FixVelocity::Full {
-                velocity: velocity + Vec3::from_si(noise(velocity_deviations)),
-                covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>(velocity_deviations),
-            },
-        }
-    }
 }
 
 /// A simulated IMU and GNSS receiver carried along a [`PrescribedMotion`].
@@ -335,9 +568,10 @@ impl Receiver {
 pub struct SimulatedSensors<M: Trajectory> {
     motion: PrescribedMotion<M>,
     imu: Imu,
+    imu_interval: Micros,
     /// The end of the last IMU interval reported.
     imu_time: Micros,
-    gnss: Option<Receiver>,
+    gnss: Option<Scheduled<Receiver>>,
     duration: Micros,
     /// The time of the last event.
     time: Micros,
@@ -359,21 +593,15 @@ impl<M: Trajectory> SimulatedSensors<M> {
         duration: Micros,
         seed: u64,
     ) -> Result<Self, NavError> {
-        imu.check()?;
+        let imu = Imu::new(imu, seed)?;
         check_interval("imu interval", imu_interval)?;
-        if let Some(errors) = &gnss {
-            errors.check()?;
-        }
-        let gnss = gnss.map(|errors| Receiver {
-            errors,
-            rng: generator(seed, GNSS_STREAM),
-            next: Some(errors.first_at).filter(|first| *first <= duration),
-        });
+        let gnss = gnss.map(|errors| Receiver::scheduled(errors, Micros(0), seed));
         Ok(Self {
             motion,
-            imu: Imu::new(imu, imu_interval, seed),
+            imu,
+            imu_interval,
             imu_time: Micros(0),
-            gnss,
+            gnss: gnss.transpose()?,
             duration,
             time: Micros(0),
         })
@@ -389,7 +617,7 @@ impl<M: Trajectory> SimulatedSensors<M> {
 
     /// The end of the next IMU interval, or `None` if it would end after the run.
     fn next_imu(&self) -> Option<Micros> {
-        let end = self.imu_time.0.checked_add(self.imu.interval.0).map(Micros)?;
+        let end = self.imu_time.0.checked_add(self.imu_interval.0).map(Micros)?;
         Some(end).filter(|end| *end <= self.duration)
     }
 
@@ -400,21 +628,23 @@ impl<M: Trajectory> SimulatedSensors<M> {
         SensorSample::Imu(self.imu.measure(ideal))
     }
 
+    /// The time of the next fix, or `None` if there is none within the run.
+    fn next_fix(&self) -> Option<Micros> {
+        self.gnss.as_ref()?.next.filter(|next| *next <= self.duration)
+    }
+
     /// The receiver's fix at `time`, if there is a receiver.
     fn gnss_sample(&mut self, time: Micros) -> Option<SensorSample> {
-        let receiver = self.gnss.as_mut()?;
-        receiver.next = time
-            .0
-            .checked_add(receiver.errors.interval.0)
-            .map(Micros)
-            .filter(|next| *next <= self.duration);
+        let gnss = self.gnss.as_mut()?;
+        gnss.move_on(time);
         let truth = self.motion.truth(time);
-        let lever_arm = receiver.errors.lever_arm;
-        // The antenna also moves as the body turns relative to the Earth.
-        let turn_rate = self.motion.angular_rate(time) - truth.attitude.inverse() * earth_rate();
-        let position = truth.position + truth.attitude * lever_arm;
-        let velocity = truth.velocity + truth.attitude * turn_rate.cross(lever_arm);
-        Some(SensorSample::Gnss(receiver.measure(position, velocity)))
+        let body = BodyState {
+            position: truth.position,
+            velocity: truth.velocity,
+            attitude: truth.attitude,
+            rate: self.motion.angular_rate(time),
+        };
+        Some(SensorSample::Gnss(gnss.sensor.fix(&body)))
     }
 }
 
@@ -424,7 +654,7 @@ impl<M: Trajectory> SensorSource for SimulatedSensors<M> {
 
     fn next(&mut self) -> Result<Option<SensorEvent>, Infallible> {
         let imu = self.next_imu();
-        let fix = self.gnss.as_ref().and_then(|receiver| receiver.next);
+        let fix = self.next_fix();
         // The IMU goes first when both are due at once.
         let due = match (imu, fix) {
             (Some(end), fix) if fix.is_none_or(|fix| end <= fix) => Some((end, self.imu_sample(end))),

@@ -10,11 +10,15 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
   angular rate and the increments a perfect IMU would report;
 - `SimulatedSensors`, which adds IMU noise, biases and saturation (`ImuErrors`, with the BMI088's
   datasheet values) and GNSS fixes with noise and a lever arm (`GnssErrors`), and produces sensor
-  events from a seed, with the true state behind each.
+  events from a seed, with the true state behind each;
+- `SensorSuite`, the sensors of a vehicle that a simulator flies: the same IMU and receiver, and a
+  barometer, a magnetometer, an airspeed sensor and a downward range finder. Each has noise, a bias
+  that drifts, a limit and a delay (`BaroErrors`, `MagErrors`, `AirspeedErrors`, `RangeErrors`), and
+  its own random numbers, so adding one leaves what the others report unchanged.
 
-Fixes are available as soon as they are measured: there is no latency yet. The crate's tests check
-the mechanization against the exact motion, and the filter's stated uncertainty against its real
-error over 100 simulated runs.
+`SimulatedSensors` has no delays: a fix is available as soon as it is measured. The crate's tests
+check the mechanization against the exact motion, and the filter's stated uncertainty against its
+real error over 100 simulated runs.
 
 ```rust
 use strapdown::uom::si::f64::{Angle, Length};

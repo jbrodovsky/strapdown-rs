@@ -125,6 +125,8 @@ impl<const E: usize> InsConfig<E> {
 ///   vehicle turns leaves the filter overconfident, the more so the longer the gap (see
 ///   [`Coast`]): start afresh instead. For data with gaps, turn on the filter's covariance reset,
 ///   `with_covariance_reset(true)`.
+/// - **Barometer, magnetometer, airspeed and range:** nothing fuses these yet. They change nothing, and there
+///   is no report on them, because no [`MeasurementKind`](crate::MeasurementKind) stands for them.
 ///
 /// The position of a fix is fused first, then its velocity if it has one, with one
 /// [`MeasurementReport`] each. [`SensorEvent::available_at`] is not used.
@@ -474,7 +476,7 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     ///
     /// These change nothing, and the next good event is accepted:
     ///
-    /// - [`NavError::NonFinite`] if the event holds a NaN or an infinity.
+    /// - [`NavError::NonFinite`] if IMU data or a fix hold a NaN or an infinity.
     /// - [`NavError::TimeMismatch`] if IMU data or a gap do not follow on from what came before.
     ///   It gives the stamp that was needed and the one that was found.
     /// - [`NavError::Invalid`] if an IMU interval or a gap is empty, or if a covariance of a fix is not
@@ -497,6 +499,8 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
             SensorSample::Imu(increment) => self.handle_imu(measured_at, &increment, report),
             SensorSample::ImuGap { until } => self.handle_gap(measured_at, until, report),
             SensorSample::Gnss(fix) => self.handle_gnss(StampedFix { measured_at, fix }, report),
+            // Nothing fuses these yet.
+            SensorSample::Baro(_) | SensorSample::Mag(_) | SensorSample::Airspeed(_) | SensorSample::Range(_) => Ok(()),
         }
     }
 
@@ -558,17 +562,17 @@ mod tests {
     use estimate::manifold::Manifold;
     use estimate::model::{MeasurementModel, ProcessModel};
     use nalgebra::{Const, Matrix2, Matrix3, RealField, Rotation3, SMatrix, Vector2, Vector3};
-    use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
-    use uom::si::{acceleration, angle, angular_velocity, length, velocity};
+    use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Velocity};
+    use uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, velocity};
 
     use super::{GateConfig, Ins, InsConfig};
     use crate::state::narrow;
     use crate::{
-        AccelBiasWalk, AccelNoise, AngularRate, Body, Coast, Covariance, EcefPoint, Estimator, FixVelocity, Geodetic,
-        GnssFix, GroundVelocityModel, GyroBiasWalk, GyroNoise, ImuIncrement, InsFilter, InsNoise, MeasurementKind,
-        MeasurementReport, Micros, Motion, NavError, NavSolution, NavState15, NavState16, Ned, Outcome, PositionModel,
-        RollPitchHeading, Rot, SensorEvent, SensorSample, StartSigmas, StartState, Vec3, VelocityModel, earth_rate,
-        gravity, mechanize,
+        AccelBiasWalk, AccelNoise, AirspeedSample, AngularRate, BaroSample, Body, Coast, Covariance, EcefPoint,
+        Estimator, FixVelocity, Geodetic, GnssFix, GroundVelocityModel, GyroBiasWalk, GyroNoise, ImuIncrement,
+        InsFilter, InsNoise, MagSample, MeasurementKind, MeasurementReport, Micros, Motion, NavError, NavSolution,
+        NavState15, NavState16, Ned, Outcome, PositionModel, RangeSample, RollPitchHeading, Rot, SensorEvent,
+        SensorSample, StartSigmas, StartState, Vec3, VelocityModel, earth_rate, gravity, mechanize,
     };
 
     type State = NavState15<f64>;
@@ -1000,6 +1004,40 @@ mod tests {
             assert_eq!(snapshot(&ins), before);
         }
         assert_eq!(handle_all(&mut ins, &[imu(40_000)]), []);
+    }
+
+    #[test]
+    fn a_sample_that_nothing_fuses_changes_and_reports_nothing() {
+        let (pascals, meters) = (Pressure::new::<pressure::pascal>, Length::new::<length::meter>);
+        let samples = [
+            SensorSample::Baro(BaroSample {
+                pressure: pascals(100_129.0),
+                sigma: pascals(2.0),
+            }),
+            SensorSample::Mag(MagSample {
+                field: Vec3::new::<magnetic_flux_density::microtesla>(14.0, -14.0, 48.0),
+                sigma: MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(0.5),
+            }),
+            SensorSample::Airspeed(AirspeedSample {
+                dynamic_pressure: pascals(0.0),
+                sigma: pascals(1.0),
+            }),
+            SensorSample::Range(RangeSample {
+                distance: meters(0.2),
+                sigma: meters(0.02),
+            }),
+        ];
+        let mut ins = ins_with(config());
+        handle_all(&mut ins, &[imu(10_000)]);
+        let before = snapshot(&ins);
+        for sample in samples {
+            // Whether it is late, on time or early.
+            for at in [4_000, 10_000, 17_000] {
+                assert_eq!(handle_all(&mut ins, &[event(at, sample)]), []);
+                assert_eq!(snapshot(&ins), before);
+            }
+        }
+        assert_eq!(handle_all(&mut ins, &[imu(20_000)]), []);
     }
 
     #[test]

@@ -225,7 +225,8 @@ impl Estimator for Jumper {
                     outcome: Outcome::Accepted,
                 });
             }
-            // A gap in the IMU data: the next sample starts at its end.
+            // A gap in the IMU data, after which the next sample starts at its end, or a sensor
+            // that this estimator doesn't use.
             _ => {}
         }
         Ok(())
@@ -276,6 +277,8 @@ it back a piece at a time, so a long recording is never in memory whole.
   so trust what a log gave only once all of it has been read.
 - So does a file that goes on after the end of its log, such as two logs joined with `cat`. Replay each by
   itself.
+- Besides IMU data and fixes, a log can hold samples of a barometer, a magnetometer, an airspeed sensor and
+  a range finder. `replay` copies those into its own log, but no estimator uses them yet.
 - A log takes about 300 bytes per message, so an hour of 100 Hz IMU data is about 100 MB. Logs are
   not compressed, because the compressors that MCAP names need a C compiler.
 
