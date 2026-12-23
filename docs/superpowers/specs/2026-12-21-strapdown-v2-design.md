@@ -389,7 +389,7 @@ The limits are proposals to be tightened after the first baseline.
 
 - Both vehicles must act on the commanded turn rate and not just hold a heading. `PurePursuit` steers through turn rate alone, and `orientate` documents that a heading-hold loop can't fly it in wind.
 - NEES needs realistic starting uncertainty. The prototype scored 1.24 times the ideal with loose starting values and 0.99 with tight ones.
-- NASA publishes no pass limits and its simulators disagree with each other, so we compare against the one that best matches an independent calculation, and say so. The prototype has run cases 1, 2, 3, 6, 9 and 10 only.
+- NASA publishes no pass limits and its simulators disagree with each other, so we compare against simulator 04, and say so. Our own prototype came closer to it than to the only other one it was compared with, and NASA's report counts it among the three that agree closely.
 
 ### Head-to-head
 
