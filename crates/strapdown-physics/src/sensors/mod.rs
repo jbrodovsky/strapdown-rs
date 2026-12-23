@@ -221,7 +221,7 @@ fn check_interval(what: &'static str, interval: Micros) -> Result<(), NavError> 
 }
 
 /// Checks that every one of `numbers` is finite and not negative.
-fn check_magnitudes(what: &'static str, numbers: &[f64]) -> Result<(), NavError> {
+pub(crate) fn check_magnitudes(what: &'static str, numbers: &[f64]) -> Result<(), NavError> {
     if !numbers.iter().all(|number| number.is_finite()) {
         return Err(NavError::NonFinite { what });
     }

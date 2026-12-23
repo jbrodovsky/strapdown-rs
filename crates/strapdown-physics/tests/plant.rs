@@ -14,8 +14,8 @@ use strapdown::{
     Vec3, earth_rate, mechanize,
 };
 use strapdown_physics::{
-    AirRelative, Airframe, BodyState, Earth, Environment, FlightDynamics, GnssErrors, GustConditions, Gusts, ImuErrors,
-    Loads, MassProperties, ReadingErrors, SensorErrors, SensorSuite, Simulator, SimulatorConfig, Wind,
+    AirRelative, Airframe, BodyState, Earth, Environment, FlightDynamics, GnssErrors, Ground, GustConditions, Gusts,
+    ImuErrors, Loads, MassProperties, ReadingErrors, SensorErrors, SensorSuite, Simulator, SimulatorConfig, Wind,
 };
 
 /// The time at which every flight starts. It isn't zero, so a mistake that takes it for zero shows.
@@ -143,6 +143,13 @@ fn dynamics_from(height: Length, wind: Wind) -> FlightDynamics<Craft, 6> {
         magnetic_field: magnetic_field(),
     };
     FlightDynamics::new(Craft::new(), environment, body(height), lagging(&asked(START)), START)
+        .with_ground(ground())
+        .unwrap()
+}
+
+/// A [`Craft`] has no points to stand on it with, so it falls through. The range finder sees it.
+fn ground() -> Ground {
+    Ground::grass(meters(120.0))
 }
 
 fn dynamics() -> FlightDynamics<Craft, 6> {
@@ -248,7 +255,6 @@ fn config() -> SimulatorConfig {
     SimulatorConfig {
         step: STEP,
         imu_interval: IMU_INTERVAL,
-        ground_height: meters(120.0),
     }
 }
 
@@ -421,7 +427,7 @@ fn check_reading(sample: &SensorSample, simulator: &Simulator<Craft, 6>) {
         }
         SensorSample::Range(sample) => {
             let cosine_of_tilt = (to_ned.raw() * Vector3::z()).z;
-            let height = (place.height() - config().ground_height).value;
+            let height = (place.height() - ground().height).value;
             (
                 Vector3::repeat(sample.distance.value),
                 Vector3::repeat(height / cosine_of_tilt),
@@ -558,11 +564,6 @@ fn intervals_that_cannot_be_used_are_named() {
             invalid("imu interval: not a whole number of simulator steps")
         );
     }
-    let nowhere = SimulatorConfig {
-        ground_height: meters(f64::NAN),
-        ..config()
-    };
-    assert_eq!(refused(nowhere), NavError::NonFinite { what: "ground height" });
 }
 
 // Errors, after which nothing may be missing.
@@ -746,7 +747,6 @@ fn a_flight_ends_if_a_step_leads_out_of_the_atmosphere() {
     let config = SimulatorConfig {
         step,
         imu_interval: step,
-        ..config()
     };
     let mut simulator = Simulator::new(falling_from(start), sensors, released, config).unwrap();
     for _ in 0..2 {

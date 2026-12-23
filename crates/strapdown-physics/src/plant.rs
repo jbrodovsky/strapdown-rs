@@ -1,29 +1,25 @@
 //! A vehicle and its sensors as one thing that flies, for an autopilot to drive.
 
 use strapdown::uom::si::f64::Length;
-use strapdown::uom::si::length;
 use strapdown::{ImuIncrement, Micros, NavError, Plant, SensorEvent, SensorSource};
 
-use crate::{AirRelative, Airframe, BodyState, FlightDynamics, SensorSuite, Truth};
+use crate::{AirRelative, Airframe, BodyState, FlightDynamics, SensorSuite, Touchdown, Truth};
 
-/// How a [`Simulator`] lets time pass, and where the ground is.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// How a [`Simulator`] lets time pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SimulatorConfig {
     /// The length of a [step](FlightDynamics::step) of the vehicle's motion.
     pub step: Micros,
     /// The time from one sample of the IMU to the next: a whole number of steps.
     pub imu_interval: Micros,
-    /// The height of the ground above the ellipsoid. The ground is flat.
-    pub ground_height: Length,
 }
 
 impl Default for SimulatorConfig {
-    /// Steps of 1 ms, an IMU at 250 Hz, and the ground at the height of the ellipsoid.
+    /// Steps of 1 ms, and an IMU at 250 Hz.
     fn default() -> Self {
         Self {
             step: Micros(1_000),
             imu_interval: Micros(4_000),
-            ground_height: Length::new::<length::meter>(0.0),
         }
     }
 }
@@ -41,9 +37,6 @@ impl SimulatorConfig {
         if !self.imu_interval.0.is_multiple_of(self.step.0) {
             return invalid("imu interval: not a whole number of simulator steps");
         }
-        if !self.ground_height.value.is_finite() {
-            return Err(NavError::NonFinite { what: "ground height" });
-        }
         Ok(())
     }
 }
@@ -53,8 +46,10 @@ impl SimulatorConfig {
 /// It is driven as a [`Plant`]. Time passes in whole steps, and a command is held until the next one. The sensors
 /// measure after every step, and once at the start.
 ///
-/// There is no ground to stand on. A vehicle falls through it, until its flight ends with an error 1 km below the
-/// ellipsoid, where the [standard atmosphere](strapdown::standard_atmosphere) does.
+/// The vehicle can stand on the ground that its dynamics [have](FlightDynamics::with_ground), and a range finder
+/// measures down to it. If they have none, the range finder measures down to the ellipsoid. The vehicle falls through
+/// that, until its flight ends with an error 1 km below, where the
+/// [standard atmosphere](strapdown::standard_atmosphere) does.
 ///
 /// # Taking the events
 ///
@@ -147,7 +142,9 @@ pub struct Simulator<F: Airframe<A>, const A: usize> {
 impl<F: Airframe<A>, const A: usize> Simulator<F, A> {
     /// The vehicle of `dynamics` with `sensors`, whose actuators do `actuators` until the first command.
     ///
-    /// To start in steady flight, give `dynamics` the state of that flight, and here the actuators that keep it.
+    /// To start in steady flight, give `dynamics` the state of that flight, and here the actuators that keep it. To
+    /// start on the ground or on a launcher, make them with [`FlightDynamics::on_ground`] or
+    /// [`FlightDynamics::on_launcher`].
     ///
     /// The flight starts at the time of `dynamics`. When this returns, the sensors that are due then have measured.
     /// The IMU has its first interval ahead of it.
@@ -155,7 +152,7 @@ impl<F: Airframe<A>, const A: usize> Simulator<F, A> {
     /// # Errors
     ///
     /// - [`NavError::Invalid`] if an interval of `config` is zero, or that of the IMU isn't a whole number of steps.
-    /// - [`NavError::NonFinite`] if the ground's height, the magnetic field or the state is a NaN or an infinity.
+    /// - [`NavError::NonFinite`] if the magnetic field or the state is a NaN or an infinity.
     /// - The errors of [`FlightDynamics::air`], for the place where the flight starts.
     pub fn new(
         mut dynamics: FlightDynamics<F, A>,
@@ -200,6 +197,26 @@ impl<F: Airframe<A>, const A: usize> Simulator<F, A> {
         self.dynamics.air()
     }
 
+    /// Whether the vehicle truly touches the ground. The same as [`FlightDynamics::is_on_ground`].
+    pub fn is_on_ground(&self) -> bool {
+        self.dynamics.is_on_ground()
+    }
+
+    /// The first time that the vehicle truly came down onto the ground since the last call. The same as
+    /// [`FlightDynamics::take_touchdown`], which says how to judge a landing with it.
+    pub fn take_touchdown(&mut self) -> Option<Touchdown> {
+        self.dynamics.take_touchdown()
+    }
+
+    /// Launches the aircraft that waits on a [launcher](crate::launcher).
+    ///
+    /// # Errors
+    ///
+    /// The same as [`FlightDynamics::launch`].
+    pub fn launch(&mut self) -> Result<(), NavError> {
+        self.dynamics.launch()
+    }
+
     /// Lets every sensor measure that is due and has not measured yet. If there is none, nothing changes.
     fn measure(&mut self) -> Result<(), NavError> {
         let is_whole = |increment: &ImuIncrement| increment.interval >= self.config.imu_interval;
@@ -217,11 +234,15 @@ impl<F: Airframe<A>, const A: usize> Simulator<F, A> {
         let environment = self.dynamics.environment();
         let state = *self.state();
         let height = (environment.earth.height)(&state.position)?;
+        let ground_height = self
+            .dynamics
+            .ground()
+            .map_or_else(Length::default, |ground| ground.height);
         Ok(Truth {
             state,
             air: self.air()?,
             magnetic_field: environment.magnetic_field,
-            height_above_ground: height - self.config.ground_height,
+            height_above_ground: height - ground_height,
         })
     }
 }

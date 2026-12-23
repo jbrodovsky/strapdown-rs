@@ -1,10 +1,11 @@
 //! What is around a simulated vehicle: the Earth with its gravity and its air, the wind, and the Earth's
 //! magnetic field.
 
+use strapdown::nalgebra::Vector3;
 use strapdown::uom::si::f64::{AngularVelocity, Length};
 use strapdown::{
-    Ecef, Geodetic, LinearAcceleration, LinearVelocity, MagneticField, Micros, NavError, Ned, Position, Vec3,
-    earth_rate, gravity, standard_atmosphere,
+    AngularRate, Ecef, Geodetic, LinearAcceleration, LinearVelocity, MagneticField, Micros, NavError, Ned, Position,
+    Rot, Vec3, earth_rate, gravity, standard_atmosphere,
 };
 
 use crate::{AirRelative, BodyState, Gusts};
@@ -22,19 +23,31 @@ pub struct Environment {
 }
 
 impl Environment {
-    /// The air at a body and how the body moves through it.
-    ///
-    /// The wind's north, east and down are those of WGS84, on a round Earth too. There, they are up to
-    /// 0.2 degrees off.
-    pub(crate) fn air_at(&self, body: &BodyState) -> Result<AirRelative, NavError> {
-        let height = (self.earth.height)(&body.position)?;
-        let ned_to_ecef = Geodetic::from_ecef(&body.position)?.ned_to_ecef();
-        let wind = ned_to_ecef * self.wind.at(height)?;
-        Ok(AirRelative {
-            velocity: body.attitude.inverse() * (body.velocity - wind),
-            air: standard_atmosphere(height)?,
+    /// Where a body is over the Earth.
+    pub(crate) fn place_of(&self, body: &BodyState) -> Result<Place, NavError> {
+        Ok(Place {
+            height: (self.earth.height)(&body.position)?,
+            ned_to_ecef: Geodetic::from_ecef(&body.position)?.ned_to_ecef(),
         })
     }
+
+    /// The air at a body in `place`, and how the body moves through it.
+    pub(crate) fn air_at(&self, place: &Place, body: &BodyState) -> Result<AirRelative, NavError> {
+        let wind = place.ned_to_ecef * self.wind.at(place.height)?;
+        Ok(AirRelative {
+            velocity: body.attitude.inverse() * (body.velocity - wind),
+            air: standard_atmosphere(place.height)?,
+        })
+    }
+}
+
+/// How high a body is, and which way north, east and down are there.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Place {
+    /// Above the surface of the [`Earth`].
+    pub(crate) height: Length,
+    /// The axes of WGS84, on a round Earth too. There, they are up to 0.2 degrees off.
+    pub(crate) ned_to_ecef: Rot<Ned, Ecef>,
 }
 
 /// How the Earth turns and pulls, and where its surface is.
@@ -79,6 +92,11 @@ impl Earth {
             gravity,
             height: |position| Ok(Geodetic::from_ecef(position)?.height()),
         }
+    }
+
+    /// Its rate of turning, about its axis.
+    pub(crate) const fn rate_vector(&self) -> Vec3<Ecef, AngularRate> {
+        Vec3::from_si(Vector3::new(0.0, 0.0, self.rate.value))
     }
 }
 
@@ -139,7 +157,7 @@ mod tests {
     use strapdown::{Geodetic, LatitudeLongitude, LinearVelocity, NavError, Ned, Rot, Vec3, standard_atmosphere};
 
     use super::{Earth, Environment, Wind};
-    use crate::BodyState;
+    use crate::{AirRelative, BodyState};
 
     fn meters(number: f64) -> Length {
         Length::new::<length::meter>(number)
@@ -200,6 +218,12 @@ mod tests {
         }
     }
 
+    /// How [`northbound`] moves through the air.
+    fn found(environment: &Environment) -> AirRelative {
+        let place = environment.place_of(&northbound()).unwrap();
+        environment.air_at(&place, &northbound()).unwrap()
+    }
+
     #[test]
     fn a_west_wind_comes_from_the_left_of_a_vehicle_that_heads_north() {
         let environment = Environment {
@@ -207,7 +231,7 @@ mod tests {
             wind: Wind::Steady(wind(-2.0, 5.0, 0.0)),
             magnetic_field: Vec3::zeros(),
         };
-        let found = environment.air_at(&northbound()).unwrap();
+        let found = found(&environment);
         // It moves to the left through the air, and the two metres per second of headwind add to its speed.
         let off = found.velocity.si() - Vector3::new(22.0, -5.0, 0.0);
         assert!(off.norm() < 1e-12, "{:?}", found.velocity);
@@ -225,7 +249,7 @@ mod tests {
             wind: Wind::Calm,
             magnetic_field: Vec3::zeros(),
         };
-        let found = environment.air_at(&northbound()).unwrap();
+        let found = found(&environment);
         assert_eq!(found.air, standard_atmosphere(meters(15_000.0)).unwrap());
     }
 
