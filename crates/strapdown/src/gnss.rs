@@ -68,11 +68,12 @@ use crate::{
 ///
 /// ```
 /// use strapdown::nalgebra::Matrix3;
+/// use strapdown::uom::si::length;
 /// use strapdown::{Covariance, Ned, Position};
 ///
 /// // In m^2, along north, east and down.
 /// let reported = Matrix3::<f32>::new(4.0, 1.000_01, 0.0, 1.0, 4.0, 0.0, 0.0, 0.0, 9.0).cast::<f64>();
-/// let covariance = Covariance::<Ned, Position>::from_si((reported + reported.transpose()) / 2.0);
+/// let covariance = Covariance::<Ned, Position>::new::<length::meter>((reported + reported.transpose()) / 2.0);
 /// assert_eq!(covariance.si(), &covariance.si().transpose());
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
