@@ -145,7 +145,8 @@ pub trait SensorSource {
 /// so closing a control loop around a recording does not compile.
 pub trait Plant: SensorSource {
     type Actuators;
-    fn command(&mut self, at: Micros, actuators: &Self::Actuators) -> Result<(), Self::Error>;
+    /// From the present time on. To allow for computing time, advance first.
+    fn command(&mut self, actuators: &Self::Actuators) -> Result<(), Self::Error>;
     fn advance(&mut self, until: Micros) -> Result<(), Self::Error>;
 }
 
