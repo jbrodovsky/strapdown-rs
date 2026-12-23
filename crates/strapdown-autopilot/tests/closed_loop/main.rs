@@ -17,6 +17,7 @@ mod fixed_wing;
 mod flight;
 mod gaps;
 mod multirotor;
+mod multirotor_mission;
 mod on_the_ground;
 mod own_estimators;
 mod own_vehicle;

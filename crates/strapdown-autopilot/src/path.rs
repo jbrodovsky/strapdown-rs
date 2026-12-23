@@ -123,7 +123,7 @@ impl PathPoint {
     }
 
     /// The point seen from above: north and east, in metres.
-    fn ground(&self) -> Vector2<f64> {
+    pub(crate) fn ground(&self) -> Vector2<f64> {
         Vector2::new(self.north.get::<length::meter>(), self.east.get::<length::meter>())
     }
 
