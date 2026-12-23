@@ -9,12 +9,13 @@ use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use strapdown::uom::si::f64::Time;
 use strapdown::uom::si::time;
-use strapdown_cli::config::{FlightConfig, ReplayConfig};
+use strapdown_cli::config::{FlightConfig, ItemConfig, MissionConfig, ReplayConfig, RouteConfig};
 use strapdown_cli::fly::{self, FlightError};
 use strapdown_cli::import::{self, ImportError, ImportSummary, SensorLoggerOptions, Stamps, TableOptions};
+use strapdown_cli::plan::{plan_mission, write_mission};
 use strapdown_cli::replay::{Summary, run, summary_table};
 
-/// Inertial navigation from recorded IMU and GNSS data, and flights in a simulator.
+/// Inertial navigation from recorded IMU and GNSS data, flights in a simulator, and routes for them.
 #[derive(Debug, Parser)]
 #[command(name = "strapdown", version, arg_required_else_help = true)]
 struct Arguments {
@@ -47,6 +48,17 @@ enum Command {
     Fly {
         /// The TOML config file. Paths in it are relative to the folder in which this command runs.
         config: PathBuf,
+    },
+    /// Plan a mission to a goal and back, around fences and hills, and write it to a file.
+    ///
+    /// The route file names the vehicle, the goal, the hills and the fences. If there is no way, the error says what is
+    /// in it. The mission file appears once it is complete: a failed plan leaves an older one as it was.
+    Plan {
+        /// The TOML route file.
+        route: PathBuf,
+        /// The mission file to write, replacing any file there.
+        #[arg(short, long, value_name = "FILE.toml")]
+        output: PathBuf,
     },
 }
 
@@ -161,7 +173,33 @@ fn execute(command: &Command) -> Result<Done, Box<dyn Error>> {
             results: fly_legs(config)?,
             warnings: Vec::new(),
         },
+        Command::Plan { route, output } => {
+            let mission = plan_mission(&RouteConfig::read(route)?)?;
+            write_mission(&mission, output)?;
+            Done {
+                results: format!("{}: {}\n", output.display(), describe(&mission)),
+                warnings: Vec::new(),
+            }
+        }
     })
+}
+
+/// The way to the goal of `mission` in a few words.
+fn describe(mission: &MissionConfig) -> String {
+    let places = mission.item.iter().filter_map(|item| match *item {
+        ItemConfig::Waypoint { north_m, east_m, .. } => Some([north_m, east_m]),
+        _ => None,
+    });
+    let mut last = [0.0; 2];
+    let mut length = 0.0;
+    let mut count = 0_u32;
+    for [north, east] in places {
+        length += libm::hypot(north - last[0], east - last[1]);
+        last = [north, east];
+        count = count.saturating_add(1);
+    }
+    let waypoints = if count == 1 { "waypoint" } else { "waypoints" };
+    format!("{count} {waypoints}, {:.2} km to the goal", length / 1e3)
 }
 
 /// Flies as the config file at `config` says. If that takes long, it says so first. Returns the summary, or prints how

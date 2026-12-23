@@ -8,4 +8,5 @@ mod checker;
 mod common;
 mod errors;
 mod flown;
+mod missions;
 mod random;

@@ -13,7 +13,8 @@
 //! of its last leg. A flight that ends badly removes them, and leaves the output of an older one as it was. Its log is
 //! kept as **`failed-flight.mcap`**, because it shows what went wrong, and the error has the summary up to there.
 //!
-//! The same config gives the same files, bit for bit.
+//! The same config gives the same files, bit for bit, on the same machine. On another platform, the last bits may differ,
+//! because `num-traits` takes its functions from the system there.
 
 mod abilities;
 mod error;
@@ -42,7 +43,7 @@ use crate::config::{FlightConfig, VehicleKind};
 use crate::log::FlightTruth;
 use crate::replay::AnyIns;
 
-pub(crate) use abilities::Abilities;
+pub(crate) use abilities::{Abilities, mission_style};
 pub use error::{BadEnd, FlightError};
 pub use summary::{FlightSummary, LegSummary, MeasurementSummary, NavigationError, PartFailure, Size};
 

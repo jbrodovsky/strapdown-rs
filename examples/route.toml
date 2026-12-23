@@ -1,0 +1,39 @@
+# Plans a mission for the fixed-wing around a hill and a forbidden area, and back:
+#
+#     cargo run --release -p strapdown-cli -- plan examples/route.toml -o target/mission.toml
+#
+# All places and heights are in metres from the start, where the vehicle takes off and lands.
+
+clearance_m = 20    # from the ground and the fences, beside the room to turn
+wind_m_s = 6.25
+
+[vehicle]
+kind = "fixed-wing" # or "multirotor"
+
+[start]
+height_above_ellipsoid_m = 250
+take_off_height_m = 60
+
+[goal]
+north_m = 3500
+east_m = 500
+height_m = 120
+loiter_s = 60
+loiter_radius_m = 200   # for the fixed-wing, which circles; the multirotor hovers
+
+# The part of the world that the route may use. It is flat but for the hills.
+[ground]
+south_m = -1500
+west_m = -2500
+north_m = 5000
+east_m = 3000
+
+[[hill]]
+north_m = 2200
+east_m = -900
+height_m = 150
+width_m = 1200
+
+[[fence]]
+kind = "keep-out"
+corners_m = [[1400, -300], [2000, -300], [2000, 900], [1400, 900]]

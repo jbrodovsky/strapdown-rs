@@ -68,6 +68,8 @@ pub(crate) struct Map {
     pub(crate) start: [f64; 3],
     pub(crate) goal: [f64; 3],
     pub(crate) clearance: f64,
+    pub(crate) loiter_radius: f64,
+    pub(crate) landing_area: f64,
 }
 
 impl Map {
@@ -87,6 +89,8 @@ impl Map {
             start: [0.0, 0.0, 100.0],
             goal: [4_000.0, 0.0, 100.0],
             clearance: 20.0,
+            loiter_radius: 0.0,
+            landing_area: 0.0,
         }
     }
 
@@ -121,6 +125,8 @@ impl Map {
             start: point(self.start),
             goal: point(self.goal),
             clearance: meters(self.clearance),
+            loiter_radius: meters(self.loiter_radius),
+            landing_area: meters(self.landing_area),
         }
     }
 

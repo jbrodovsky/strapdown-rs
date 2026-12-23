@@ -16,7 +16,7 @@ pub enum RouteError {
     #[error("{0}")]
     BadNumber(&'static str),
     /// The vehicle can't fly at this speed.
-    #[error("the speed: at a height of {:.0} m and in a wind of {:.1} m/s, the vehicle can fly {}",
+    #[error("the speed: at a height of {:.0} m above the ellipsoid and in a wind of {:.1} m/s, the vehicle can fly {}",
         height.get::<meter>(), wind_speed.get::<meter_per_second>(), what_flies(possible, *speed))]
     Speed {
         /// That of the request.
@@ -29,7 +29,7 @@ pub enum RouteError {
         possible: RangeInclusive<Velocity>,
     },
     /// Nobody can say what the vehicle can do at the greatest height that the route could need.
-    #[error("at a height of {:.0} m, the autopilot fails: {fault}", height.get::<meter>())]
+    #[error("at a height of {:.0} m above the ellipsoid, the autopilot fails: {fault}", height.get::<meter>())]
     Height {
         /// That height.
         height: Length,
@@ -66,13 +66,17 @@ fn what_flies(possible: &RangeInclusive<Velocity>, speed: Velocity) -> String {
     format!("at {slowest:.2} to {fastest:.2} m/s, and not at {speed:.2} m/s")
 }
 
-/// One end of a route.
+/// One end of a route, or what the vehicle does there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RouteEnd {
     /// Where it begins.
     Start,
     /// Where it ends.
     Goal,
+    /// The circle round the goal.
+    Loiter,
+    /// All around the start, where a landing leads.
+    LandingArea,
 }
 
 impl fmt::Display for RouteEnd {
@@ -80,6 +84,8 @@ impl fmt::Display for RouteEnd {
         f.write_str(match self {
             Self::Start => "the start",
             Self::Goal => "the goal",
+            Self::Loiter => "the circle round the goal",
+            Self::LandingArea => "the area round the start in which the vehicle takes off and lands",
         })
     }
 }
@@ -117,13 +123,22 @@ pub enum PlaceProblem {
         clearance: Length,
     },
     /// The vehicle could get too close to the ground there.
-    #[error("is at a height of {:.1} m, and has to be at {:.1} m or more", height.get::<meter>(),
-        least_height.get::<meter>())]
+    #[error("is at a height of {:.1} m above the ellipsoid, and has to be at {:.1} m or more, {:.1} m higher", height.get::<meter>(),
+        least_height.get::<meter>(), (*least_height - *height).get::<meter>())]
     TooLow {
         /// Its height above the ellipsoid.
         height: Length,
         /// The least one, which is above all ground that is close enough to matter.
         least_height: Length,
+    },
+    /// The vehicle comes down to the ground there, so the ground has to be level.
+    #[error("isn't level: within {:.0} m, the ground gets {:.1} m higher than the start", distance.get::<meter>(),
+        rise.get::<meter>())]
+    Hilly {
+        /// How far from the start the ground counts.
+        distance: Length,
+        /// How much higher it gets.
+        rise: Length,
     },
 }
 

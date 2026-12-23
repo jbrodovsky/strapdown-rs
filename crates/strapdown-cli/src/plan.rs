@@ -4,6 +4,9 @@
 //! [fences](Geofence), and which vehicle flies, how fast, and in how much wind. The route is a list of places, with a
 //! straight leg from each to the next. An autopilot can follow these legs as they are.
 //!
+//! [`plan_mission`] makes a whole mission of it: a take-off, the route, a loiter at the goal and the way back. This is what
+//! `strapdown plan` does with a [`RouteConfig`](crate::config::RouteConfig).
+//!
 //! **One rule says what the vehicle can fly**, in `plan/rule.rs`. Each step of the search is a leg by this rule, and so is
 //! each leg of the route.
 //!
@@ -18,6 +21,7 @@
 
 mod error;
 mod ground;
+mod mission;
 mod rule;
 mod search;
 
@@ -30,6 +34,7 @@ use crate::fly::Abilities;
 
 pub use error::{Obstacle, PlaceProblem, RouteEnd, RouteError};
 pub use ground::{GroundError, GroundMap, Hill};
+pub use mission::{PlanError, plan_mission, write_mission};
 
 use rule::FlightRule;
 use search::Search;
@@ -54,6 +59,11 @@ pub struct RouteRequest {
     /// How close the vehicle may come to the ground and to the border of a fence. This has to cover the errors of its
     /// navigation, and what it is off its height. How far it swings out behind a corner comes on top.
     pub clearance: Length,
+    /// The radius of the circle that the vehicle flies round the goal at the end. It is zero if it flies none.
+    pub loiter_radius: Length,
+    /// How far from the start the vehicle comes down to the ground, or takes off. The fences have to leave it the room to
+    /// turn beyond that, and the ground has to be level. It is zero for a route that begins and ends in the air.
+    pub landing_area: Length,
 }
 
 /// Plans a route from the start to the goal of `request`. It begins with the one and ends with the other.
@@ -90,6 +100,8 @@ pub struct RouteRequest {
 ///     start: point(0.0, 0.0, 50.0),
 ///     goal: point(1_000.0, 0.0, 60.0),
 ///     clearance: meters(20.0),
+///     loiter_radius: meters(0.0),
+///     landing_area: meters(0.0),
 /// })?;
 ///
 /// assert!(route.len() > 2);
@@ -103,6 +115,8 @@ pub fn plan_route(request: &RouteRequest) -> Result<Vec<PathPoint>, RouteError> 
     let ends = [request.start, request.goal];
     check_end(request, &rule, RouteEnd::Start, request.start)?;
     check_end(request, &rule, RouteEnd::Goal, request.goal)?;
+    check_loiter(request, &rule)?;
+    check_landing_area(request, &rule)?;
     if way_between(request.start, request.goal) == Length::default() {
         return Err(RouteError::NoLength);
     }
@@ -123,6 +137,12 @@ fn check_numbers(request: &RouteRequest) -> Result<(), RouteError> {
             "the wind speed has to be zero or a finite number above it",
         ));
     }
+    let is_zero_or_more = |way: Length| way.is_finite() && way >= Length::default();
+    if !(is_zero_or_more(request.loiter_radius) && is_zero_or_more(request.landing_area)) {
+        return Err(RouteError::BadNumber(
+            "the loiter's radius and the landing area have to be zero or finite numbers above it",
+        ));
+    }
     if !is_positive(request.clearance.value) {
         return Err(RouteError::BadNumber(
             "the clearance has to be a finite number above zero",
@@ -140,6 +160,43 @@ fn check_end(request: &RouteRequest, rule: &FlightRule, end: RouteEnd, place: Pa
         Err(PlaceProblem::OffTheMap)
     };
     checked.map_err(|problem| RouteError::BadPlace { end, problem })
+}
+
+/// Checks that the vehicle can circle round the goal.
+fn check_loiter(request: &RouteRequest, rule: &FlightRule) -> Result<(), RouteError> {
+    let end = RouteEnd::Loiter;
+    rule.check_around(request.goal, request.loiter_radius, &request.ground)
+        .map_err(|problem| RouteError::BadPlace { end, problem })
+}
+
+/// Checks that the vehicle has the room and the level ground that it needs to take off and to land.
+fn check_landing_area(request: &RouteRequest, rule: &FlightRule) -> Result<(), RouteError> {
+    let RouteRequest {
+        start,
+        landing_area,
+        ground,
+        ..
+    } = request;
+    let end = RouteEnd::LandingArea;
+    if *landing_area == Length::default() {
+        return Ok(());
+    }
+    rule.check_around(*start, *landing_area, ground)
+        .map_err(|problem| RouteError::BadPlace { end, problem })?;
+    let highest = ground.highest_within(*landing_area).height_at((*start).into());
+    let rise = highest
+        .zip(ground.height_at((*start).into()))
+        .map(|(highest, here)| highest - here);
+    match rise {
+        Some(rise) if rise > Length::default() => Err(RouteError::BadPlace {
+            end,
+            problem: PlaceProblem::Hilly {
+                distance: *landing_area,
+                rise,
+            },
+        }),
+        _ => Ok(()),
+    }
 }
 
 /// What is in the way if there is no route between the `ends`. It looks for one at the `highest` height, where the vehicle

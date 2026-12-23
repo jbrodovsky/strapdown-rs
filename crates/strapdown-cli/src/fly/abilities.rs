@@ -8,8 +8,16 @@ use strapdown::uom::si::velocity;
 use strapdown::{LinearVelocity, Ned, Vec3};
 use strapdown_autopilot::{ControlFault, Vehicle};
 
-use super::vehicle::{Aerosonde, SimulatedVehicle, X500};
+use super::vehicle::{Aerosonde, MissionStyle, SimulatedVehicle, X500};
 use crate::config::VehicleKind;
+
+/// How the `vehicle` flies missions.
+pub(crate) fn mission_style(vehicle: VehicleKind) -> MissionStyle {
+    match vehicle {
+        VehicleKind::Multirotor => X500::mission_style(),
+        VehicleKind::FixedWing => Aerosonde::mission_style(),
+    }
+}
 
 /// What a vehicle can do at one speed and one height, whichever way the wind blows.
 #[derive(Debug)]

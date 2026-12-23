@@ -45,6 +45,10 @@ pub(super) struct FlightRule {
     steepest_slope: Ratio,
 }
 
+/// The part of the steepest slope that a route uses. The rest is for heights that are rounded to a millimetre when they
+/// are written to a file: a leg must not be too steep because of that.
+const PART_OF_SLOPE: f64 = 0.999;
+
 impl FlightRule {
     pub(super) fn new(request: &RouteRequest, abilities: &Abilities) -> Self {
         let ground_speed = abilities.fastest_ground_speed;
@@ -59,7 +63,7 @@ impl FlightRule {
             room,
             clearance: request.clearance,
             shortest_leg: LEG_PER_SWING * swing,
-            steepest_slope: abilities.climb_rate / ground_speed,
+            steepest_slope: PART_OF_SLOPE * abilities.climb_rate / ground_speed,
         }
     }
 
@@ -142,6 +146,23 @@ impl FlightRule {
                 clearance: self.clearance,
             })
         }
+    }
+
+    /// Checks that the vehicle can fly anywhere within `radius` of `place`, at its height. It needs its `room` beyond
+    /// that. `ground` is the one of the request.
+    pub(super) fn check_around(
+        &self,
+        place: PathPoint,
+        radius: Length,
+        ground: &GroundMap,
+    ) -> Result<(), PlaceProblem> {
+        let wider = Self {
+            fences: self.fences.clone(),
+            room: self.room + radius,
+            ground: ground.highest_within(self.room + radius + self.piece / 2.0),
+            ..*self
+        };
+        wider.check_room(place, place)
     }
 
     /// The same rule for a world without one of the fences, which are counted from 1.
