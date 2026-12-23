@@ -192,7 +192,7 @@ fn a_flight_can_be_held_and_turned_back_over_the_line() {
 
     assert_eq!(
         line.ask(Request::Continue),
-        answer(Request::Continue, Err(Refusal::NothingHeld))
+        Some(answer(Request::Continue, Err(Refusal::NothingHeld)))
     );
     assert_eq!(line.ask(Request::Hold), Some(answer(Request::Hold, Ok(()))));
     line.bench.go_on(5.0);
@@ -217,7 +217,7 @@ fn a_mission_that_this_vehicle_cant_fly_shows_in_the_next_status() {
     assert_eq!((stage.item, *fault), (3, Fault::Path));
     assert_eq!(
         line.ask(Request::Arm),
-        answer(Request::Arm, Err(Refusal::NotReady(not_ready)))
+        Some(answer(Request::Arm, Err(Refusal::NotReady(not_ready))))
     );
 }
 
