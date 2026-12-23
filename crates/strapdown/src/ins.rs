@@ -150,8 +150,8 @@ impl<const E: usize> InsConfig<E> {
 ///   sensor wait. A barometer needs a filter with one [extra state](NavState#extra-states), for its bias. A
 ///   magnetometer needs three more, for its bias along each axis, and the Earth's field in
 ///   [`magnetic_field`](InsConfig::magnetic_field). Without them, every sample is reported as unused, and its
-///   numbers aren't looked at. If the field on board changes in flight, the magnetometer
-///   [tilts the vehicle](crate::mag#when-the-field-on-board-changes).
+///   numbers aren't looked at. The magnetometer corrects the heading, but [not the
+///   tilt](crate::mag#what-the-model-leaves-out).
 /// - **Gap in the IMU data:** it must start at the current time, and the next IMU interval or gap
 ///   must start at its end. The state is carried across at constant velocity, with the noise of
 ///   [`coast`](InsConfig::coast). A measurement inside the gap is fused at once, with the gyroscope rate

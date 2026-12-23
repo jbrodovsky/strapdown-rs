@@ -405,10 +405,8 @@ fn a_turn_is_shared_between_the_vehicle_and_the_magnetometer() {
     let magnetometer = -earth.si().xy().perp(&bias.si().xy()) / (horizontal * horizontal);
 
     let vehicle = start().sigmas.heading.get::<angle::radian>().powi(2);
-    // An error in tilt about the horizontal part of the field turns it by the tangent of the dip.
-    let tilt = (start().sigmas.tilt.get::<angle::radian>() * earth.si().z / horizontal).powi(2);
     let (own, noise) = ((MAG_BIAS / horizontal).powi(2), (0.5e-6 / horizontal).powi(2));
-    let gain = 1.0_f64.to_radians() / (vehicle + tilt + own + noise);
+    let gain = 1.0_f64.to_radians() / (vehicle + own + noise);
     // In 10 ms, the noise of the gyroscope adds a hundred-thousandth to the variances of the vehicle. The update
     // moves the attitude by a few thousandths, so that the axes of the bias aren't quite those from before.
     assert!((heading / (gain * vehicle) - 1.0).abs() < 1e-2, "{heading}");

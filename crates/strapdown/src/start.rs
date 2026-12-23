@@ -170,19 +170,18 @@ impl StartState {
     ///
     /// **A filter that is told too little is sure of a wrong heading**, because a bias doesn't average out. In
     /// simulation, the magnetometer had a bias with a deviation of 1 uT on each axis. This is how many of 96 hovers of
-    /// 10 minutes left three of the standard deviations that the filter stated, and how large the error of the bias
-    /// was after a minute of turns, squared, against the variance that the filter stated:
+    /// 10 minutes left three of the standard deviations that the filter stated:
     ///
-    /// | Told | Hovers outside | Error of the bias in turns |
-    /// |---|---|---|
-    /// | 0 | 81 | |
-    /// | 0.5 uT | 23 | 1.72 |
-    /// | 1 uT | 4 | 1.02 |
-    /// | 2 uT | 4 | 0.97 |
+    /// | Told | Hovers outside |
+    /// |---|---|
+    /// | 0 | 96 |
+    /// | 0.5 uT | 34 |
+    /// | 1 uT | 6 |
+    /// | 2 uT | 6 |
     ///
     /// So tell it what is expected, or up to twice that. Without a calibration, a small sensor can be tens of
-    /// microteslas off, which is too much: above a fifth of the horizontal part of the Earth's field, a `Ukf` refuses
-    /// samples. It also predicts for states that are 4.4 deviations away, and there the bias cancels that field.
+    /// microteslas off. Telling the filter so doesn't help, because it [only handles a small
+    /// bias](crate::mag#what-the-bias-covers).
     ///
     /// # Errors
     ///

@@ -210,7 +210,7 @@ pub enum ControlFault { Control(ControlError), Guidance(GuidanceError), Navigati
 
 **Files:** create `crates/strapdown/src/{baro.rs,mag.rs}`; modify `crates/strapdown/src/{ins.rs,ins/gates.rs,estimator.rs,lib.rs}`; create `crates/strapdown-physics/tests/aiding.rs`.
 
-**Produces:** `BaroModel` (the height from `pressure_height`; the first extra state is its bias); `MagModel` (the turn about the vertical that the levelled field shows; the second to fourth extra states are the magnetometer's bias along the vehicle's axes, so `E = 4`; the prediction depends on the tilt too); `MeasurementKind::{BaroHeight, MagHeading}`; `InsConfig::magnetic_field: Option<Vec3<Ned, MagneticField>>`.
+**Produces:** `BaroModel` (the height from `pressure_height`; the first extra state is its bias); `MagModel` (heading only: the direction of the horizontal field, so that a disturbance can't tilt the vehicle; the second to fourth extra states are the magnetometer's bias along the vehicle's axes, so `E = 4`); `MeasurementKind::{BaroHeight, MagHeading}`; `InsConfig::magnetic_field: Option<Vec3<Ned, MagneticField>>`.
 
 - An `Ins` without the bias state reports a barometer event as `Unused`, and so does one without a magnetic field in its config for a magnetometer event. Airspeed and range samples get no report, since nothing fuses them.
 - An `Ins` refuses a magnetic field for a filter without the states of the magnetometer's bias. The docs say how large their deviation at the start should be, and that an error of the Earth's field itself isn't covered.
