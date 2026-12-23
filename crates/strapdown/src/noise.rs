@@ -15,7 +15,8 @@
 //! | [`GyroBiasWalk`] | rate random walk | deg/s per root second | [`per_root_second`](GyroBiasWalk::per_root_second) |
 //! | | rate random walk | deg/h per root hour | [`per_root_hour`](GyroBiasWalk::per_root_hour) |
 //!
-//! `uom` has no degree per hour: that unit is [`units::degree_per_hour`](crate::units::degree_per_hour).
+//! `uom` has no ug, mg or degree per hour. [`units`](crate::units) has them: `micro_standard_gravity`,
+//! `milli_standard_gravity` and `degree_per_hour`.
 //!
 //! **A bias instability is none of these.** It is an acceleration or a rate, in ug or in deg/h, without the
 //! root of anything. Many datasheets have it and no line for the random walk of the bias, but the one can't
@@ -37,6 +38,8 @@
 //!
 //! Any number can be made into one of these. [`Ins::new`](crate::Ins::new) refuses those that are negative or
 //! not finite.
+
+use core::ops::Mul;
 
 use crate::quantity::{AngularRate, LinearAcceleration, LinearVelocity, RotationVector, UnitOf};
 
@@ -75,10 +78,12 @@ macro_rules! densities {
             pub const fn si(self) -> f64 {
                 self.0
             }
+        }
 
-            /// `factor` times this.
-            #[must_use]
-            pub const fn times(self, factor: f64) -> Self {
+        impl Mul<f64> for $name {
+            type Output = Self;
+
+            fn mul(self, factor: f64) -> Self {
                 Self(self.0 * factor)
             }
         }
@@ -95,12 +100,12 @@ densities! {
     /// # Examples
     ///
     /// ```
-    /// use strapdown::AccelNoise;
-    /// use strapdown::uom::si::{acceleration, velocity};
+    /// use strapdown::uom::si::velocity;
+    /// use strapdown::{AccelNoise, units};
     ///
     /// // The noise density of the BMI088: 175 ug per root hertz.
-    /// let density = AccelNoise::per_root_hertz::<acceleration::standard_gravity>(175e-6);
-    /// assert_eq!(density.si(), 175e-6 * 9.806_65);
+    /// let density = AccelNoise::per_root_hertz::<units::micro_standard_gravity>(175.0);
+    /// assert!((density.si() - 1.716e-3).abs() < 1e-6);
     /// // A velocity random walk of 0.06 m/s per root hour.
     /// let walk = AccelNoise::per_root_hour::<velocity::meter_per_second>(0.06);
     /// assert_eq!(walk.si(), 1e-3);
@@ -266,10 +271,10 @@ mod tests {
     fn a_density_times_a_factor_is_the_product_of_the_numbers() {
         for number in [0.05, 1e-3, 175e-6 * 9.806_65, 0.014_f64.to_radians()] {
             for factor in [5.0, 0.7, 1.0 / 3.0] {
-                assert_same(AccelNoise::from_si(number).times(factor).si(), number * factor);
-                assert_same(GyroNoise::from_si(number).times(factor).si(), number * factor);
-                assert_same(AccelBiasWalk::from_si(number).times(factor).si(), number * factor);
-                assert_same(GyroBiasWalk::from_si(number).times(factor).si(), number * factor);
+                assert_same((AccelNoise::from_si(number) * factor).si(), number * factor);
+                assert_same((GyroNoise::from_si(number) * factor).si(), number * factor);
+                assert_same((AccelBiasWalk::from_si(number) * factor).si(), number * factor);
+                assert_same((GyroBiasWalk::from_si(number) * factor).si(), number * factor);
             }
         }
     }

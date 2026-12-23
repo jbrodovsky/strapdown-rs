@@ -150,9 +150,13 @@ impl Trajectory for City {
         let acceleration =
             Vector2::new(cos, sin) * going.acceleration + Vector2::new(-velocity.y, velocity.x) * going.turning;
         LocalMotion {
-            position: Vec3::new::<length::meter>(place.x, place.y, 0.0),
-            velocity: Vec3::new::<velocity::meter_per_second>(velocity.x, velocity.y, 0.0),
-            acceleration: Vec3::new::<acceleration::meter_per_second_squared>(acceleration.x, acceleration.y, 0.0),
+            position: Vec3::north_east_down::<length::meter>(place.x, place.y, 0.0),
+            velocity: Vec3::north_east_down::<velocity::meter_per_second>(velocity.x, velocity.y, 0.0),
+            acceleration: Vec3::north_east_down::<acceleration::meter_per_second_squared>(
+                acceleration.x,
+                acceleration.y,
+                0.0,
+            ),
             attitude: RollPitchHeading {
                 heading: Angle::new::<angle::radian>(going.course),
                 ..RollPitchHeading::default()

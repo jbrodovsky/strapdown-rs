@@ -9,8 +9,8 @@ use strapdown::nalgebra::{Matrix3, UnitQuaternion, Vector1, Vector2, Vector3};
 use strapdown::uom::si::f64::{Angle, Length, Mass, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, mass, velocity};
 use strapdown::{
-    AngularRate, Body, Geodetic, ImuIncrement, LinearVelocity, Micros, Motion, NavError, NavState, NavState15, Ned,
-    RollPitchHeading, Rot, Vec3, earth_rate, gravity, mechanize,
+    AngularRate, Body, Geodetic, ImuIncrement, LatitudeLongitude, LinearVelocity, Micros, Motion, NavError, NavState,
+    NavState15, Ned, RollPitchHeading, Rot, Vec3, earth_rate, gravity, mechanize,
 };
 use strapdown_physics::{
     AirRelative, Airframe, BodyState, Earth, Environment, FlightDynamics, GustConditions, Gusts, Loads, MassProperties,
@@ -153,7 +153,7 @@ fn environment(wind: Wind) -> Environment {
 }
 
 fn wind(north: f64, east: f64, down: f64) -> Vec3<Ned, LinearVelocity> {
-    Vec3::new::<velocity::meter_per_second>(north, east, down)
+    Vec3::north_east_down::<velocity::meter_per_second>(north, east, down)
 }
 
 /// Light turbulence, 50 m up.
@@ -170,8 +170,10 @@ fn gusts(seed: u64) -> Wind {
 /// 45 degrees north, 10 degrees east and 5 km up.
 fn place() -> Geodetic {
     Geodetic::new(
-        Angle::new::<angle::degree>(45.0),
-        Angle::new::<angle::degree>(10.0),
+        LatitudeLongitude {
+            latitude: Angle::new::<angle::degree>(45.0),
+            longitude: Angle::new::<angle::degree>(10.0),
+        },
         Length::new::<length::kilometer>(5.0),
     )
     .unwrap()
@@ -192,7 +194,8 @@ fn body(velocity: [f64; 3], rate: [f64; 3]) -> BodyState {
         position: place().to_ecef(),
         velocity: to_ecef * wind(north, east, down),
         attitude,
-        rate: Vec3::new::<angular_velocity::radian_per_second>(x, y, z) + attitude.inverse() * earth_rate(),
+        rate: Vec3::forward_right_down::<angular_velocity::radian_per_second>(x, y, z)
+            + attitude.inverse() * earth_rate(),
     }
 }
 
@@ -428,8 +431,11 @@ fn a_seed_gives_the_same_flight_again() {
 #[test]
 fn a_step_that_fails_changes_nothing() {
     // The standard atmosphere ends at 20 km.
-    let (latitude, longitude) = (place().latitude(), place().longitude());
-    let high = Geodetic::new(latitude, longitude, Length::new::<length::kilometer>(20.1)).unwrap();
+    let below = LatitudeLongitude {
+        latitude: place().latitude(),
+        longitude: place().longitude(),
+    };
+    let high = Geodetic::new(below, Length::new::<length::kilometer>(20.1)).unwrap();
     let here = body([0.0; 3], [0.0; 3]);
     let above = BodyState {
         position: high.to_ecef(),

@@ -56,7 +56,7 @@ impl Environment {
 ///     },
 ///     height: |position| Ok(position.norm() - Length::new::<length::meter>(6_371_000.0)),
 /// };
-/// let position = Vec3::new::<length::kilometer>(0.0, 0.0, 6_381.0);
+/// let position = Vec3::earth_fixed::<length::kilometer>(0.0, 0.0, 6_381.0);
 /// assert_eq!((round.height)(&position)?, Length::new::<length::kilometer>(10.0));
 /// # Ok::<(), NavError>(())
 /// ```
@@ -136,7 +136,7 @@ mod tests {
     use strapdown::nalgebra::Vector3;
     use strapdown::uom::si::f64::{Angle, Length};
     use strapdown::uom::si::{angle, angular_velocity, length, velocity};
-    use strapdown::{Geodetic, LinearVelocity, NavError, Ned, Rot, Vec3, standard_atmosphere};
+    use strapdown::{Geodetic, LatitudeLongitude, LinearVelocity, NavError, Ned, Rot, Vec3, standard_atmosphere};
 
     use super::{Earth, Environment, Wind};
     use crate::BodyState;
@@ -146,7 +146,7 @@ mod tests {
     }
 
     fn wind(north: f64, east: f64, down: f64) -> Vec3<Ned, LinearVelocity> {
-        Vec3::new::<velocity::meter_per_second>(north, east, down)
+        Vec3::north_east_down::<velocity::meter_per_second>(north, east, down)
     }
 
     #[test]
@@ -185,8 +185,10 @@ mod tests {
     /// A body that flies north at 20 m/s, 1 km up, with its axes along north, east and down.
     fn northbound() -> BodyState {
         let place = Geodetic::new(
-            Angle::new::<angle::degree>(-30.0),
-            Angle::new::<angle::degree>(100.0),
+            LatitudeLongitude {
+                latitude: Angle::new::<angle::degree>(-30.0),
+                longitude: Angle::new::<angle::degree>(100.0),
+            },
             meters(1_000.0),
         )
         .unwrap();

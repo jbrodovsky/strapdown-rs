@@ -120,7 +120,7 @@ impl GustConditions {
 /// use strapdown_physics::{GustConditions, Gusts, Wind};
 ///
 /// let light = GustConditions {
-///     mean: Vec3::new::<velocity::meter_per_second>(0.0, 6.0, 0.0),
+///     mean: Vec3::north_east_down::<velocity::meter_per_second>(0.0, 6.0, 0.0),
 ///     speed_at_20_feet: Velocity::new::<velocity::knot>(15.0),
 ///     height_above_ground: Length::new::<length::meter>(100.0),
 ///     airspeed: Velocity::new::<velocity::meter_per_second>(25.0),
@@ -268,7 +268,7 @@ mod tests {
     }
 
     fn wind(north: f64, east: f64, down: f64) -> Vec3<Ned, LinearVelocity> {
-        Vec3::new::<velocity::meter_per_second>(north, east, down)
+        Vec3::north_east_down::<velocity::meter_per_second>(north, east, down)
     }
 
     /// Low and fast, so that the gusts change quickly.

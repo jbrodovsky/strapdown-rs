@@ -22,10 +22,14 @@ Three crates. [`strapdown`](crates/strapdown/) and
 
 - time in whole microseconds (`Micros`);
 - vectors that carry their reference frame and what they measure in the type, such as a
-  `Vec3<Ecef, Position>`, with `uom`'s units to write them down in;
-- rotations between two frames (`Rot`), and the frames `Ecef`, `Ned`, `Ltp` and `Body`;
+  `Vec3<Ecef, Position>`, with `uom`'s units to write them down in, and covariances that do the same
+  (`Covariance`);
+- rotations between two frames (`Rot`), the frames `Ecef`, `Ned`, `Ltp` and `Body`, and attitudes from
+  roll, pitch and heading (`RollPitchHeading`);
 - the WGS84 Earth model (`Geodetic`, `gravity`) and a local tangent plane (`TangentPlane`);
 - raw IMU increments and their coning and sculling corrections (`ImuIncrement`, `Motion`);
+- the noise of inertial sensors in the units of a datasheet (`AccelNoise`, `GyroNoise`,
+  `AccelBiasWalk`, `GyroBiasWalk`);
 - the navigation state and its Earth-frame mechanization (`NavState`, `mechanize`);
 - an inertial navigation system (`Ins`) that takes IMU and GNSS events and runs any Gaussian filter
   from `estimate`, such as an EKF or a UKF;

@@ -9,9 +9,9 @@ use strapdown::nalgebra::{UnitQuaternion, Vector3};
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Frequency, Length, Time, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, frequency, length, time, velocity};
 use strapdown::{
-    AngularRate, Body, Covariance, Ecef, Estimator, FixVelocity, Geodetic, GnssFix, LinearAcceleration,
-    MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, NavState15, Ned, Outcome, RollPitchHeading, Rot,
-    SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+    AngularRate, Body, Covariance, Ecef, Estimator, FixVelocity, Geodetic, GnssFix, LatitudeLongitude,
+    LinearAcceleration, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, NavState15, Ned, Outcome,
+    RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_benchmarks::contenders::{CONTENDERS, Contender, Navigator, Start, Tuning};
 use strapdown_benchmarks::harness::{Score, score};
@@ -50,8 +50,10 @@ fn receiver() -> GnssErrors {
 
 fn origin() -> Geodetic {
     Geodetic::new(
-        Angle::new::<angle::degree>(45.0),
-        Angle::new::<angle::degree>(10.0),
+        LatitudeLongitude {
+            latitude: Angle::new::<angle::degree>(45.0),
+            longitude: Angle::new::<angle::degree>(10.0),
+        },
         Length::new::<length::meter>(100.0),
     )
     .unwrap()
@@ -416,7 +418,7 @@ fn each_contender_rejects_an_outlier_and_says_how_far_off_it_was() {
     let SensorSample::Gnss(fix) = &mut event.unwrap().sample else {
         unreachable!()
     };
-    fix.position = fix.position + Vec3::new::<length::meter>(0.0, 100.0, 0.0);
+    fix.position = fix.position + Vec3::earth_fixed::<length::meter>(0.0, 100.0, 0.0);
     for contender in &CONTENDERS {
         let reports = position_reports(contender, &drive);
         let report = reports.iter().find(|report| report.measured_at == outlier).unwrap();
@@ -562,9 +564,13 @@ impl Trajectory for AroundTheEarth {
         let (sin, cos) = (position.x / RADIUS).sin_cos();
         let turning = velocity.x * velocity.x / RADIUS;
         LocalMotion {
-            position: Vec3::new::<length::meter>(-position.y, RADIUS * sin, RADIUS * (1.0 - cos)),
-            velocity: Vec3::new::<velocity::meter_per_second>(-velocity.y, velocity.x * cos, velocity.x * sin),
-            acceleration: Vec3::new::<acceleration::meter_per_second_squared>(
+            position: Vec3::north_east_down::<length::meter>(-position.y, RADIUS * sin, RADIUS * (1.0 - cos)),
+            velocity: Vec3::north_east_down::<velocity::meter_per_second>(
+                -velocity.y,
+                velocity.x * cos,
+                velocity.x * sin,
+            ),
+            acceleration: Vec3::north_east_down::<acceleration::meter_per_second_squared>(
                 -acceleration.y,
                 -turning * sin,
                 turning * cos,
@@ -704,7 +710,7 @@ impl Estimator for Still {
     fn handle(&mut self, event: &SensorEvent, _report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
         self.solution.time = event.measured_at;
         if event.measured_at >= self.lost_at {
-            self.solution.position = Vec3::new::<length::meter>(f64::NAN, 0.0, 0.0);
+            self.solution.position = Vec3::earth_fixed::<length::meter>(f64::NAN, 0.0, 0.0);
         }
         Ok(())
     }

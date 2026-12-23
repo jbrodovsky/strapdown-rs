@@ -5,16 +5,16 @@ Inertial navigation in the Earth-centred, Earth-fixed frame. `no_std`.
 This crate is part of strapdown v2, which is in development on the `v2` branch of
 [strapdown-rs](https://github.com/jbrodovsky/strapdown-rs). So far it has time (`Micros`), vectors
 that carry their reference frame and what they measure in the type (`Vec3`), covariances that do the
-same (`Covariance`), rotations that carry their frames (`Rot`), the WGS84 Earth model (`Geodetic`,
-`gravity`), the 1976 standard atmosphere (`standard_atmosphere`, `pressure_height`), a local tangent
-plane (`TangentPlane`), raw IMU increments with their coning and sculling corrections
-(`ImuIncrement`, `Motion`), the navigation state and its mechanization (`NavState`, `mechanize`),
-the noise of inertial sensors in the units of a datasheet (`AccelNoise`, `GyroNoise`,
-`AccelBiasWalk`, `GyroBiasWalk`), the process models that let an `estimate` filter propagate that
-state (`InsNoise`, `Coast`), GNSS fixes with their measurement models (`GnssFix`, `PositionModel`,
-`VelocityModel`, `GroundVelocityModel`), time-stamped sensor events (`SensorEvent`), the starting
-state (`StartState`), an inertial navigation system that runs any Gaussian filter from `estimate` on
-those events (`Ins`) and the error type (`NavError`).
+same (`Covariance`), rotations that carry their frames (`Rot`), attitudes from roll, pitch and heading
+(`RollPitchHeading`), the WGS84 Earth model (`Geodetic`, `gravity`), the 1976 standard atmosphere
+(`standard_atmosphere`, `pressure_height`), a local tangent plane (`TangentPlane`), raw IMU increments
+with their coning and sculling corrections (`ImuIncrement`, `Motion`), the navigation state and its
+mechanization (`NavState`, `mechanize`), the noise of inertial sensors in the units of a datasheet
+(`AccelNoise`, `GyroNoise`, `AccelBiasWalk`, `GyroBiasWalk`), the process models that let an `estimate`
+filter propagate that state (`InsNoise`, `Coast`), GNSS fixes with their measurement models (`GnssFix`,
+`PositionModel`, `VelocityModel`, `GroundVelocityModel`), time-stamped sensor events (`SensorEvent`),
+the starting state (`StartState`), an inertial navigation system that runs any Gaussian filter from
+`estimate` on those events (`Ins`) and the error type (`NavError`).
 
 ```rust
 use strapdown::uom::si::f64::Time;
@@ -22,9 +22,10 @@ use strapdown::uom::si::{length, time, velocity};
 use strapdown::{Body, LinearVelocity, Ned, Position, Rot, Vec3};
 
 let attitude: Rot<Body, Ned> = Rot::identity();
-let forward: Vec3<Body, LinearVelocity> = Vec3::new::<velocity::kilometer_per_hour>(90.0, 0.0, 0.0);
+let forward: Vec3<Body, LinearVelocity> =
+    Vec3::forward_right_down::<velocity::kilometer_per_hour>(90.0, 0.0, 0.0);
 let north: Vec3<Ned, Position> = attitude * forward * Time::new::<time::second>(4.0);
-assert_eq!(north, Vec3::new::<length::meter>(100.0, 0.0, 0.0));
+assert_eq!(north, Vec3::north_east_down::<length::meter>(100.0, 0.0, 0.0));
 ```
 
 It re-exports `estimate`, `nalgebra` and `uom`, whose types appear in its API.

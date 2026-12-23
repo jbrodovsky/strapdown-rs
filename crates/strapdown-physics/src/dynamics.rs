@@ -27,7 +27,7 @@
 //! use strapdown::nalgebra::{Matrix3, SVector};
 //! use strapdown::uom::si::f64::{Angle, Length, Mass};
 //! use strapdown::uom::si::{angle, length, mass, velocity};
-//! use strapdown::{AngularRate, Body, Geodetic, Micros, Rot, Vec3, earth_rate};
+//! use strapdown::{AngularRate, Body, Geodetic, LatitudeLongitude, Micros, Rot, Vec3, earth_rate};
 //! use strapdown_physics::{
 //!     AirRelative, Airframe, BodyState, Earth, Environment, FlightDynamics, Loads, MassProperties, Wind,
 //! };
@@ -54,8 +54,10 @@
 //! }
 //!
 //! let place = Geodetic::new(
-//!     Angle::new::<angle::degree>(45.0),
-//!     Angle::new::<angle::degree>(10.0),
+//!     LatitudeLongitude {
+//!         latitude: Angle::new::<angle::degree>(45.0),
+//!         longitude: Angle::new::<angle::degree>(10.0),
+//!     },
 //!     Length::new::<length::kilometer>(1.0),
 //! )?;
 //! let attitude = Rot::identity();
