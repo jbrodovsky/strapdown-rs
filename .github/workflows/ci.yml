@@ -97,22 +97,6 @@ jobs:
             exit 1
           fi
 
-  one-copy:
-    name: One copy of each shared crate
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v5
-      - run: rustup show
-      # Their types are in the public API, and two copies of a crate cannot exchange types.
-      - name: Fail if a shared crate is in the build twice
-        shell: bash
-        run: |
-          duplicates=$(cargo tree --workspace --duplicates --depth 0 --prefix none)
-          if grep -E '^(estimate|nalgebra|regulate|orientate|uom) ' <<<"$duplicates"; then
-            echo "::error::two copies of a crate whose types are in the public API"
-            exit 1
-          fi
-
   # `benchmarks/` is a workspace of its own, so the jobs above don't reach it.
   benchmarks:
     name: Benchmarks

@@ -711,9 +711,11 @@ dependencies = [
 name = "strapdown-autopilot"
 version = "0.1.0"
 dependencies = [
+ "libm",
  "orientate",
  "regulate",
  "strapdown",
+ "strapdown-physics",
 ]
 
 [[package]]
