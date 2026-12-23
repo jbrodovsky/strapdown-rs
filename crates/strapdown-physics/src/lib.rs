@@ -57,6 +57,7 @@ pub mod gusts;
 pub mod launcher;
 pub mod multirotor;
 pub mod plant;
+mod resting;
 pub mod sensors;
 pub mod trajectory;
 
@@ -64,7 +65,7 @@ pub use body::{AirRelative, BodyState};
 pub use dynamics::{Airframe, FlightDynamics, Loads, MassProperties};
 pub use environment::{Earth, Environment, Wind};
 pub use fixed_wing::{Aerosonde, FixedWingActuators};
-pub use ground::{ContactPoint, Ground};
+pub use ground::{ContactPoint, Ground, Touchdown};
 pub use gusts::{GustConditions, Gusts};
 pub use launcher::Launcher;
 pub use multirotor::{Feet, Multirotor, Rotors};

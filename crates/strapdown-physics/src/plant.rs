@@ -3,7 +3,7 @@
 use strapdown::uom::si::f64::Length;
 use strapdown::{ImuIncrement, Micros, NavError, Plant, SensorEvent, SensorSource};
 
-use crate::{AirRelative, Airframe, BodyState, FlightDynamics, SensorSuite, Truth};
+use crate::{AirRelative, Airframe, BodyState, FlightDynamics, SensorSuite, Touchdown, Truth};
 
 /// How a [`Simulator`] lets time pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,7 +143,8 @@ impl<F: Airframe<A>, const A: usize> Simulator<F, A> {
     /// The vehicle of `dynamics` with `sensors`, whose actuators do `actuators` until the first command.
     ///
     /// To start in steady flight, give `dynamics` the state of that flight, and here the actuators that keep it. To
-    /// start on a launcher, make them with [`FlightDynamics::on_launcher`].
+    /// start on the ground or on a launcher, make them with [`FlightDynamics::on_ground`] or
+    /// [`FlightDynamics::on_launcher`].
     ///
     /// The flight starts at the time of `dynamics`. When this returns, the sensors that are due then have measured.
     /// The IMU has its first interval ahead of it.
@@ -189,6 +190,16 @@ impl<F: Airframe<A>, const A: usize> Simulator<F, A> {
     /// The same as [`FlightDynamics::air`].
     pub fn air(&self) -> Result<AirRelative, NavError> {
         self.dynamics.air()
+    }
+
+    /// Whether the vehicle truly touches the ground. The same as [`FlightDynamics::is_on_ground`].
+    pub fn is_on_ground(&self) -> bool {
+        self.dynamics.is_on_ground()
+    }
+
+    /// How the vehicle truly last came down onto the ground. The same as [`FlightDynamics::last_touchdown`].
+    pub fn last_touchdown(&self) -> Option<&Touchdown> {
+        self.dynamics.last_touchdown()
     }
 
     /// Launches the aircraft that waits on a [launcher](crate::launcher).

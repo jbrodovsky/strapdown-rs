@@ -29,9 +29,10 @@
 //!
 //! # What to expect of it
 //!
+//! - **A vehicle that starts on the ground** lies still from the first step on if
+//!   [`FlightDynamics::on_ground`](crate::FlightDynamics::on_ground) puts it there.
 //! - **A vehicle that starts below the ground** starts with its springs pressed together, and they throw it out. It
-//!   can fly up many times as high as it was deep. So start with the points at the height of the ground, or up to
-//!   what they [sink in](ContactPoint::new) below it.
+//!   can fly up many times as high as it was deep.
 //! - **A vehicle on its back** lies on whichever points are then the lowest. If it had none up there, it would hang
 //!   from its feet, with the rest of it below the ground.
 //! - **A landing bounces.** The vehicle comes back up with about 30 % of the speed that it came down with if it lands
@@ -42,47 +43,46 @@
 //!
 //! # Examples
 //!
-//! An x500 that is dropped from 1 m, and lies still after a second:
+//! An x500 that stands on grass, takes a jump, and comes down again:
 //!
 //! ```
 //! use strapdown::nalgebra::SVector;
 //! use strapdown::uom::si::f64::{Angle, AngularVelocity, Length};
 //! use strapdown::uom::si::{angle, length, velocity};
-//! use strapdown::{Geodetic, LatitudeLongitude, Micros, Rot, Vec3, earth_rate};
-//! use strapdown_physics::{BodyState, Earth, Environment, FlightDynamics, Ground, Multirotor, Wind};
+//! use strapdown::{LatitudeLongitude, Micros, Vec3};
+//! use strapdown_physics::{Earth, Environment, FlightDynamics, Ground, Multirotor, Wind};
 //!
 //! let meters = Length::new::<length::meter>;
 //! let below = LatitudeLongitude {
 //!     latitude: Angle::new::<angle::degree>(45.0),
 //!     longitude: Angle::new::<angle::degree>(10.0),
 //! };
-//! let place = Geodetic::new(below, meters(101.227))?;
-//! let attitude = place.ned_to_ecef() * Rot::identity();
-//! let start = BodyState {
-//!     position: place.to_ecef(),
-//!     velocity: Vec3::zeros(),
-//!     attitude,
-//!     rate: attitude.inverse() * earth_rate(),
-//! };
+//! let grass = Ground::grass(meters(100.0));
+//! let north = Angle::default();
 //! let calm = Environment { earth: Earth::wgs84(), wind: Wind::Calm, magnetic_field: Vec3::zeros() };
-//! let motors_off = [AngularVelocity::default(); 4];
+//! let motors_off = SVector::zeros();
 //!
-//! let mut x500 = FlightDynamics::new(Multirotor::x500()?, calm, start, SVector::zeros(), Micros(0))
-//!     .with_ground(Ground::grass(meters(100.0)))?;
-//! for _ in 0..1_500 {
-//!     x500.step(&motors_off, Micros(1_000))?;
+//! let vehicle = Multirotor::x500()?;
+//! let full_speed = [vehicle.rotors.max_speed; 4];
+//! let mut x500 = FlightDynamics::on_ground(vehicle, calm, grass, below, north, motors_off, Micros(0))?;
+//! assert!(x500.is_on_ground());
+//! for _ in 0..200 {
+//!     x500.step(&full_speed, Micros(1_000))?;
 //! }
-//! assert!(x500.state().velocity.norm().get::<velocity::millimeter_per_second>() < 1.0);
-//! // Its feet are 227 mm below its centre of mass, and sink in by 5 mm.
-//! let height = Geodetic::from_ecef(&x500.state().position)?.height();
-//! assert!((height - meters(100.222)).abs() < meters(0.001));
+//! assert!(!x500.is_on_ground());
+//! while !x500.is_on_ground() {
+//!     x500.step(&[AngularVelocity::default(); 4], Micros(1_000))?;
+//! }
+//! let touchdown = x500.last_touchdown().expect("it has just come down");
+//! let speed = touchdown.state.velocity.norm();
+//! assert!(speed > x500.state().velocity.norm(), "the ground already slows it down");
 //! # Ok::<(), strapdown::NavError>(())
 //! ```
 
 use strapdown::nalgebra::Vector3;
 use strapdown::uom::si::f64::{Acceleration, Length, Mass, MassRate, SurfaceTension};
 use strapdown::uom::si::{acceleration, mass_rate, surface_tension};
-use strapdown::{AngularRate, Body, Ecef, LinearVelocity, NavError, Ned, Position, Rot, Vec3};
+use strapdown::{AngularRate, Body, Ecef, LinearVelocity, Micros, NavError, Ned, Position, Rot, Vec3};
 
 use crate::environment::Place;
 use crate::sensors::check_magnitudes;
@@ -153,11 +153,21 @@ impl ContactPoint {
     }
 }
 
+/// How a vehicle came down from the air onto the ground.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Touchdown {
+    /// The time of `state`. The first point touched less than one step later.
+    pub time: Micros,
+    /// The last state in the air, with the speed and the attitude that the ground had not changed yet.
+    pub state: BodyState,
+}
+
 /// The points of a vehicle on the ground, and where each of them holds on.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Footing {
     ground: Ground,
     feet: [Option<Foot>; MAX_POINTS],
+    last_touchdown: Option<Touchdown>,
 }
 
 /// A point and its memory.
@@ -184,11 +194,28 @@ impl Footing {
             });
         }
         feet.iter().flatten().try_for_each(|foot| foot.point.check())?;
-        Ok(Self { ground, feet })
+        Ok(Self {
+            ground,
+            feet,
+            last_touchdown: None,
+        })
     }
 
     pub(crate) const fn ground(&self) -> &Ground {
         &self.ground
+    }
+
+    pub(crate) fn points(&self) -> impl Iterator<Item = &ContactPoint> {
+        self.feet.iter().flatten().map(|foot| &foot.point)
+    }
+
+    /// Whether any of the points touches the ground.
+    pub(crate) fn is_on_ground(&self) -> bool {
+        self.feet.iter().flatten().any(|foot| foot.holds_at.is_some())
+    }
+
+    pub(crate) const fn last_touchdown(&self) -> Option<&Touchdown> {
+        self.last_touchdown.as_ref()
     }
 
     /// What the ground does to `body`, which is in `place`.
@@ -207,8 +234,22 @@ impl Footing {
         loads
     }
 
-    /// After a step that has brought the vehicle to `body`, its points let go, take hold, or drag along the place where
-    /// they hold.
+    /// Follows a step that has brought the vehicle from `before` to `body`.
+    pub(crate) fn follow(
+        &mut self,
+        before: Touchdown,
+        body: &BodyState,
+        place: &Place,
+        earth_rate: Vec3<Ecef, AngularRate>,
+    ) {
+        let was_on_ground = self.is_on_ground();
+        self.take_hold(body, place, earth_rate);
+        if !was_on_ground && self.is_on_ground() {
+            self.last_touchdown = Some(before);
+        }
+    }
+
+    /// With the vehicle at `body`, its points let go, take hold, or drag along the place where they hold.
     pub(crate) fn take_hold(&mut self, body: &BodyState, place: &Place, earth_rate: Vec3<Ecef, AngularRate>) {
         let above = AboveGround::new(&self.ground, body, place, earth_rate);
         for foot in self.feet.iter_mut().flatten() {

@@ -89,15 +89,15 @@
 use core::iter;
 
 use strapdown::nalgebra::{Matrix3, Quaternion, SVector, UnitQuaternion, Vector3};
-use strapdown::uom::si::f64::{Mass, Time};
+use strapdown::uom::si::f64::{Angle, Mass, Time};
 use strapdown::{
-    AngularRate, Body, Ecef, ForceVector, ImuIncrement, LinearAcceleration, LinearVelocity, Micros, NavError, Rot,
-    TorqueVector, Vec3,
+    AngularRate, Body, Ecef, ForceVector, ImuIncrement, LatitudeLongitude, LinearAcceleration, LinearVelocity, Micros,
+    NavError, Rot, TorqueVector, Vec3,
 };
 
 use crate::ground::Footing;
 use crate::launcher::Rail;
-use crate::{AirRelative, BodyState, ContactPoint, Environment, Ground, Launcher};
+use crate::{AirRelative, BodyState, ContactPoint, Environment, Ground, Launcher, Touchdown, resting};
 
 /// How far an inertia matrix may be from symmetric, as a part of its largest element. Rounding leaves that much
 /// when a matrix is turned to other axes.
@@ -238,6 +238,39 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
         }
     }
 
+    /// The vehicle `airframe` in `environment`, which stands on `ground` from `time` on, with the lagging numbers
+    /// `lag`.
+    ///
+    /// Its centre of mass is above the place `below`, and its nose has the true heading `heading`. One that can't stand
+    /// level leans to the right.
+    ///
+    /// It is at rest, and its springs just carry its weight, so it doesn't bounce. Wind and motors that already turn
+    /// push it from the first step on, and it gives by a part of what it sinks in. Finding out how it stands takes less
+    /// time than 0.1 s of simulated flight.
+    ///
+    /// The environment's [`Earth`](crate::Earth) has to measure heights from the ellipsoid, as [`Earth::wgs84`] does.
+    ///
+    /// [`Earth::wgs84`]: crate::Earth::wgs84
+    ///
+    /// # Errors
+    ///
+    /// The same as [`with_ground`](Self::with_ground). Also returns [`NavError::NonFinite`] if `heading` isn't finite,
+    /// and [`NavError::Invalid`] if the airframe has no [points](Airframe::contact_points) that can carry it, or if
+    /// `below` isn't a place on the Earth.
+    pub fn on_ground(
+        airframe: F,
+        environment: Environment,
+        ground: Ground,
+        below: LatitudeLongitude,
+        heading: Angle,
+        lag: SVector<f64, A>,
+        time: Micros,
+    ) -> Result<Self, NavError> {
+        let footing = Footing::new(ground, airframe.contact_points())?;
+        let standing = resting::state(&footing, airframe.mass().mass(), &environment.earth, below, heading)?;
+        Self::new(airframe, environment, standing, lag, time).with_ground(ground)
+    }
+
     /// The aircraft `airframe` in `environment`, which lies on the rail of `launcher` from `time` on, with the lagging
     /// numbers `lag`. It stays there until [`launch`](Self::launch).
     ///
@@ -262,15 +295,23 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
 
     /// Puts `ground` below the vehicle. Without it, there is none, and a vehicle can fall for ever.
     ///
-    /// The [`ground`](crate::ground) module has the forces and an example.
+    /// The [`ground`](crate::ground) module has the forces. To start on the ground, use [`on_ground`](Self::on_ground).
     ///
     /// # Errors
     ///
     /// Returns [`NavError::NonFinite`] if a number of `ground` or of the airframe's
     /// [contact points](Airframe::contact_points) is a NaN or an infinity, and [`NavError::Invalid`] if a friction, a
-    /// stiffness or a damping is negative, or if there are more than 8 points.
+    /// stiffness or a damping is negative, or if there are more than 8 points. Also returns the errors of
+    /// [`step`](Self::step) for the place where the vehicle is.
     pub fn with_ground(mut self, ground: Ground) -> Result<Self, NavError> {
-        self.footing = Some(Footing::new(ground, self.airframe.contact_points())?);
+        let mut footing = Footing::new(ground, self.airframe.contact_points())?;
+        // On a launcher, the rail carries the aircraft.
+        if self.rail.is_none() {
+            let body = &self.moving.body;
+            let place = self.environment.place_of(body)?;
+            footing.take_hold(body, &place, self.environment.earth.rate_vector());
+        }
+        self.footing = Some(footing);
         Ok(self)
     }
 
@@ -323,8 +364,12 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
             let slope = |moving: &Moving<A>| self.slope(moving, actuators);
             moving = moving.integrate(slope, whole - on_the_rail, &mut increment)?;
             if let Some(footing) = &mut self.footing {
+                let before = Touchdown {
+                    time: self.time,
+                    state: self.moving.body,
+                };
                 let place = self.environment.place_of(&moving.body)?;
-                footing.take_hold(&moving.body, &place, self.environment.earth.rate_vector());
+                footing.follow(before, &moving.body, &place, self.environment.earth.rate_vector());
             }
             self.rail = None;
         }
@@ -380,6 +425,21 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
     /// The ground below the vehicle, if there is one.
     pub fn ground(&self) -> Option<&Ground> {
         self.footing.as_ref().map(Footing::ground)
+    }
+
+    /// Whether the vehicle touches the ground with at least one of its [points](Airframe::contact_points).
+    ///
+    /// An aircraft that is still on a launcher doesn't.
+    pub fn is_on_ground(&self) -> bool {
+        self.footing.as_ref().is_some_and(Footing::is_on_ground)
+    }
+
+    /// How the vehicle last came down from the air onto the ground, or `None` if it hasn't.
+    ///
+    /// A vehicle that bounces comes down more than once, and this is only the last time. The first is usually the
+    /// hardest. To judge a landing by it, look here after every sample of the IMU, and keep the first.
+    pub fn last_touchdown(&self) -> Option<&Touchdown> {
+        self.footing.as_ref().and_then(Footing::last_touchdown)
     }
 
     /// The equations of motion of a free vehicle.

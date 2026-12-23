@@ -40,6 +40,14 @@ fn grass() -> Ground {
     Ground::grass(meters(100.0))
 }
 
+fn somewhere() -> LatitudeLongitude {
+    let degrees = Angle::new::<angle::degree>;
+    LatitudeLongitude {
+        latitude: degrees(45.0),
+        longitude: degrees(10.0),
+    }
+}
+
 /// How high a body is above [`grass`], in m.
 fn height(state: &BodyState) -> f64 {
     (Geodetic::from_ecef(&state.position).unwrap().height() - grass().height).value
@@ -49,11 +57,7 @@ fn height(state: &BodyState) -> f64 {
 /// north, to the east and down with `velocity`, in m/s, and doesn't turn.
 fn body(height: f64, [roll, pitch, heading]: [f64; 3], [north, east, down]: [f64; 3]) -> BodyState {
     let degrees = Angle::new::<angle::degree>;
-    let below = LatitudeLongitude {
-        latitude: degrees(45.0),
-        longitude: degrees(10.0),
-    };
-    let place = Geodetic::new(below, grass().height + meters(height)).unwrap();
+    let place = Geodetic::new(somewhere(), grass().height + meters(height)).unwrap();
     let angles = RollPitchHeading {
         roll: degrees(roll),
         pitch: degrees(pitch),
@@ -171,7 +175,7 @@ impl Airframe<1> for Plate {
 
 // Standing.
 
-/// Lets a vehicle settle for 10 s, and then watches it for ten minutes.
+/// Lets a vehicle give way to the wind for 10 s, and then watches it for ten minutes.
 ///
 /// It doesn't drift by a millimetre, and doesn't bounce: none of its steps moves it. Its speed isn't quite zero. The
 /// position is rounded to 0.93 nm, so a step of 1 ms can leave up to 0.47 um/s along each axis that are never seen,
@@ -180,9 +184,15 @@ impl Airframe<1> for Plate {
 /// The IMU feels what holds the vehicle, and turns with the Earth. Its sum can be off by the change of that speed, up
 /// to 1.6 um/s, and by the rounding of 600 000 additions: at most 5e-13 m/s each for the 5.9 km/s that add up, and
 /// 3.5e-18 rad for the 0.044 rad.
-fn check_that_it_stands<F: Airframe<4>>(airframe: F, actuators: &F::Actuators, start: BodyState) {
+///
+/// The limit of the angle leaves out the rounding of the attitude. If that always went the same way, it would add up to
+/// 1.3e-10 rad: 2.2e-16 rad in each step, which the springs turn back. The x500 is 3.9e-12 rad off in all.
+fn check_that_it_stands<F: Airframe<4>>(airframe: F, actuators: &F::Actuators) {
     let duration = seconds(600);
-    let mut dynamics = over_grass(airframe, windy(5.0), start);
+    let heading = Angle::new::<angle::degree>(40.0);
+    let still = SVector::zeros();
+    let mut dynamics =
+        FlightDynamics::on_ground(airframe, windy(5.0), grass(), somewhere(), heading, still, Micros(0)).unwrap();
     pass(&mut dynamics, actuators, STEP, seconds(10));
     dynamics.take_increment();
     let settled = *dynamics.state();
@@ -223,15 +233,12 @@ fn an_x500_stands_still_in_the_wind() {
         "{from_air:?}"
     );
 
-    let start = body(0.222, [0.0, 0.0, 40.0], [0.0; 3]);
-    check_that_it_stands(x500(), &idle, start);
+    check_that_it_stands(x500(), &idle);
 }
 
-/// It starts on its belly, and first falls over onto a wing.
 #[test]
 fn an_aerosonde_stands_still_in_the_wind() {
-    let start = body(0.115, [0.0, 0.0, 40.0], [0.0; 3]);
-    check_that_it_stands(aerosonde(), &FixedWingActuators::default(), start);
+    check_that_it_stands(aerosonde(), &FixedWingActuators::default());
 }
 
 /// The feet of the x500 are 227 mm below its centre of mass, and the rotors 60 mm above.
