@@ -194,7 +194,7 @@ fn percentile(sorted: &[f64], percent: usize) -> f64 {
 ///
 /// Some fixes have no distance, so there may be fewer distances than fixes: one from before the track's
 /// first point or after its last one, and one within 50 km of the Earth's centre, where no direction is
-/// north ([`NavError::NearEarthCentre`]).
+/// north (`NavError::NearEarthCentre`).
 pub fn horizontal_distances(track: &Track, fixes: &[(Micros, GnssFix)]) -> Vec<Length> {
     let distance = |(time, fix): &(Micros, GnssFix)| {
         let to_ned = Geodetic::from_ecef(&fix.position).ok()?.ned_to_ecef().inverse();

@@ -20,6 +20,8 @@
 //! `length::meter` and `time::second`. A unit is a value too, so one that is imported by its own name
 //! gets in the way of a variable of that name. [`units`] adds what datasheets use and `uom` doesn't have:
 //! degrees per hour, milli-g and micro-g.
+//!
+//! [`uom`]: https://docs.rs/uom/0.38
 
 #![no_std]
 

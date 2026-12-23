@@ -13,6 +13,27 @@ use crate::quantity::{Cross, Quantity, Scalar, UnitOf, scalar_from_si};
 use crate::{Geodetic, Position};
 
 /// Marks a type as a reference frame for [`Vec3`] and [`Rot`].
+///
+/// Anyone may implement it, for a frame of their own such as that of a runway or of a camera.
+///
+/// # Examples
+///
+/// ```
+/// use strapdown::uom::si::length;
+/// use strapdown::{Body, Frame, Position, Rot, Vec3};
+///
+/// /// Right, down and forwards, as image coordinates have it.
+/// struct Camera;
+/// impl Frame for Camera {}
+///
+/// /// Where something that the camera saw is, seen from the vehicle.
+/// fn from_the_vehicle(mounting: Rot<Camera, Body>, seen: Vec3<Camera, Position>) -> Vec3<Body, Position> {
+///     mounting * seen
+/// }
+/// # let ahead = Vec3::from_si(strapdown::nalgebra::Vector3::z());
+/// # let found = from_the_vehicle(Rot::identity(), ahead);
+/// # assert_eq!(found.get::<length::meter>().z, 1.0);
+/// ```
 pub trait Frame {}
 
 /// Earth-centred, Earth-fixed: origin at the Earth's centre, axes turning with the Earth.
@@ -42,6 +63,9 @@ impl Frame for Body {}
 
 /// A frame whose axes point north, east and down, so that roll, pitch and heading have a meaning: [`Ned`]
 /// and [`Ltp`].
+///
+/// Anyone may implement it, for a local frame of their own with these axes, such as one with its origin at the
+/// place of a test. Nothing checks that the axes are these.
 #[diagnostic::on_unimplemented(
     message = "the axes of `{Self}` do not point north, east and down",
     note = "a `Rot` turns a vector to other axes: `Geodetic::ned_to_ecef` has the one to the Earth-fixed axes"

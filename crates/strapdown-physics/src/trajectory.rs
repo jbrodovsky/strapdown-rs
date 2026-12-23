@@ -106,7 +106,7 @@ impl Trajectory for Stationary {
 /// It starts at the plane's origin. Pitch is zero throughout.
 ///
 /// The roll frequency counts whole swings from side to side and back per second, in hertz. It is not an
-/// angular frequency: `uom` turns an [`AngularVelocity`] into a [`Frequency`] with `.into()`, but that
+/// angular frequency: `uom` turns an `AngularVelocity` into a `Frequency` with `.into()`, but that
 /// does not divide by 2π, so one swing per second written as 2π rad/s would become 6.28 Hz.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Weave {

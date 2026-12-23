@@ -1,5 +1,21 @@
 # strapdown v2: typed units in the public API Implementation Plan
 
+> **What the final review changed.** The tasks below are as they were carried out. Where they differ from this
+> note, the note is right:
+>
+> - **There is no `Vec3::new`.** It let north-east-down numbers in as an Earth-fixed velocity, because the
+>   compiler worked out the frame and the caller never had to say it. A vector is made by a constructor that
+>   names its axes: `north_east_down`, `forward_right_down`, `earth_fixed`, or `imu_axes` for data along the
+>   axes of an IMU that may be mounted any way, such as a phone's.
+> - **`Geodetic::new` takes a `LatitudeLongitude { latitude, longitude }` and a height.** Two angles in a row
+>   could be swapped, and most places are still valid ones then.
+> - **A density is multiplied with `*`**, not with `.times()`, as a `Vec3` is.
+> - **New:** `Covariance::new::<U>(matrix)` for a whole matrix in the square of a unit, and the units
+>   `milli_standard_gravity` and `micro_standard_gravity`. A `Covariance` of more than three components doesn't
+>   compile.
+> - **Errors name the bad part:** "gnss position", "gnss velocity covariance", "start accelerometer bias sigma"
+>   and so on.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** Nobody can pass degrees for radians, a velocity for a position, or a rate for a noise density to any public function, field or config key of strapdown v2. Every number that the programs put out stays the same, bit for bit.
@@ -197,6 +213,8 @@ Densities and covariances carry a unit but aren't checked where they are made. C
 | `Micros(u64)`, `as_seconds`, `from_seconds` | The name says the unit. |
 | `Rot::{from_raw, raw}` | A unit quaternion has no unit. The frames are in the type. |
 | `Vec3`, `Covariance` and densities: `from_si`, `si` | The way in and out for constants and maths. The name says the unit. |
+| `measurement_noise` and `observation_jacobian` of the three GNSS models, `process_noise` and `transition_jacobian` of `InsNoise` and `Coast`, the tangent vectors of `boxplus` and `boxminus`, `mean` and `covariance` of `InsFilter` | The traits of `estimate` fix their types. They are in SI units, and the docs of `NavState` give the order of the error state. |
+| `UnitOf::{to_si, from_si}` and the conversions of the units in `strapdown::units` | They are what turns a bare number into a typed one and back. |
 | Counts, seeds, `degrees_of_freedom` | Whole numbers of things. |
 | `benchmarks/`: `Tuning`, `largest_difference`, the page's numbers | Not published, and `Tuning` is multiplied by factors. It changes only where the compiler asks. |
 

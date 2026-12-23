@@ -216,7 +216,21 @@ impl<const E: usize> InsConfig<E> {
 ///     }),
 /// };
 /// ins.handle(&sample, &mut |report| println!("{report:?}"))?;
-/// assert_eq!(ins.solution().time, Micros(10_000));
+///
+/// // The solution is along the Earth-fixed axes. Its place turns it to north, east and down.
+/// let solution = ins.solution();
+/// assert_eq!(solution.time, Micros(10_000));
+/// let place = Geodetic::from_ecef(&solution.position)?;
+/// let latitude = place.latitude().get::<angle::degree>();
+/// assert!((latitude - 45.0).abs() < 1e-9);
+/// let to_ned = place.ned_to_ecef().inverse();
+/// let velocity = (to_ned * solution.velocity).get::<velocity::meter_per_second>();
+/// let (north, east, down) = (velocity.x, velocity.y, velocity.z);
+/// assert!(north.abs() < 0.01 && east.abs() < 0.01 && down.abs() < 0.01);
+/// let angles = (to_ned * solution.attitude).roll_pitch_heading();
+/// let (roll, pitch) = (angles.roll.get::<angle::degree>(), angles.pitch.get::<angle::degree>());
+/// let heading = angles.heading.get::<angle::degree>();
+/// assert!(roll.abs() < 0.01 && pitch.abs() < 0.01 && heading.abs() < 0.01);
 /// # Ok::<(), strapdown::NavError>(())
 /// ```
 #[derive(Clone, Debug)]
