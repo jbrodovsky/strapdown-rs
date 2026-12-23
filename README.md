@@ -7,18 +7,19 @@ Inertial navigation in Rust.
 > [`main` branch](https://github.com/jbrodovsky/strapdown-rs/tree/main). A copy of its code is in
 > [`attic/`](attic/), to refer back to.
 
-strapdown v2 is a toolkit of navigation parts, built on the
-[`estimate`](https://github.com/jbrodovsky/estimate) filtering crate. Guidance, control and a standard
-autopilot made of such parts are planned, and none of them exists yet. It is a rewrite: v1's design is
-not kept, and no compatibility with it is offered.
+strapdown v2 is a toolkit of navigation and control parts, built on the crates
+[`estimate`](https://github.com/jbrodovsky/estimate) for filters and
+[`regulate`](https://github.com/jbrodovsky/regulate) for controllers. Of control, there are the attitude
+controllers and a multirotor. Guidance and a standard autopilot made of such parts are planned. It is a
+rewrite: v1's design is not kept, and no compatibility with it is offered.
 
 The plan is written down in the [design](docs/superpowers/specs/2026-12-21-strapdown-v2-design.md).
 What the design describes is the goal, not what exists.
 
 ## What works today
 
-Three crates. [`strapdown`](crates/strapdown/) and
-[`strapdown-physics`](crates/strapdown-physics/) are `no_std`. `strapdown` has:
+Four crates. [`strapdown`](crates/strapdown/), [`strapdown-physics`](crates/strapdown-physics/) and
+[`strapdown-autopilot`](crates/strapdown-autopilot/) are `no_std`. `strapdown` has:
 
 - time in whole microseconds (`Micros`);
 - vectors that carry their reference frame and what they measure in the type, such as a
@@ -40,7 +41,13 @@ increments a perfect sensor would report along it, and simulates an IMU and a GN
 errors. The mechanization is tested against the first. With the second, the EKF's and UKF's stated
 uncertainty is checked against their real error over many runs. It also simulates a vehicle that
 moves by the forces and torques on it, in wind and over the real Earth, and compares that with
-[NASA's reference flights](crates/strapdown-physics/NASA.md). There is no vehicle yet.
+[NASA's reference flights](crates/strapdown-physics/NASA.md). There is one vehicle, a multirotor with
+the numbers of PX4's x500.
+
+[`strapdown-autopilot`](crates/strapdown-autopilot/) has the state that control works on, the interface
+that each class of vehicle implements, and two attitude controllers that can be swapped: `regulate`'s
+geometric one, and one made of its PIDs. The first vehicle is a multirotor. In tests, it flies a simulated
+x500 with either controller, on its true state and not yet on an estimated one.
 
 [`strapdown-cli`](crates/strapdown-cli/) has the log format: MCAP files of start states, sensor
 events, solutions and measurement reports, written and read as a stream. Its command-line tool,
