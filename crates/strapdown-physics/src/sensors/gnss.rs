@@ -9,7 +9,8 @@ use strapdown::{
     Vec3, earth_rate,
 };
 
-use super::{GNSS_STREAM, Scheduled, Sensor, Truth, check_interval, check_magnitudes, generator, normals};
+use super::suite::{Scheduled, Sensor};
+use super::{GNSS_STREAM, Truth, check_interval, check_magnitudes, generator, normals};
 use crate::BodyState;
 
 /// The errors of a simulated GNSS receiver, and when and where it measures.

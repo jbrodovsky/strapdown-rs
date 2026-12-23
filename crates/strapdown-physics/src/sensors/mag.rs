@@ -4,7 +4,8 @@ use strapdown::uom::si::f64::MagneticFluxDensity;
 use strapdown::uom::si::magnetic_flux_density;
 use strapdown::{MagSample, Micros, NavError, SensorSample, Vec3};
 
-use super::{Gauge, MAG_STREAM, ReadingErrors, Sensor, Truth};
+use super::suite::Sensor;
+use super::{Gauge, MAG_STREAM, ReadingErrors, Truth};
 
 /// The errors of a simulated magnetometer. Every axis has the same, independently of the others.
 ///

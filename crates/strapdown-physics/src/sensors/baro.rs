@@ -4,7 +4,8 @@ use strapdown::uom::si::f64::Pressure;
 use strapdown::uom::si::pressure;
 use strapdown::{BaroSample, Micros, NavError, SensorSample};
 
-use super::{BARO_STREAM, Gauge, ReadingErrors, Sensor, Truth};
+use super::suite::Sensor;
+use super::{BARO_STREAM, Gauge, ReadingErrors, Truth};
 
 /// The errors of a simulated barometer.
 ///

@@ -5,7 +5,8 @@ use strapdown::uom::si::f64::Length;
 use strapdown::uom::si::length;
 use strapdown::{Micros, NavError, RangeSample, SensorSample};
 
-use super::{Gauge, RANGE_STREAM, ReadingErrors, Sensor, Truth};
+use super::suite::Sensor;
+use super::{Gauge, RANGE_STREAM, ReadingErrors, Truth};
 
 /// The errors of a simulated range finder.
 ///

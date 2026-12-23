@@ -4,7 +4,8 @@ use strapdown::uom::si::f64::{Pressure, Velocity};
 use strapdown::uom::si::{pressure, velocity};
 use strapdown::{AirspeedSample, Micros, NavError, SensorSample};
 
-use super::{AIRSPEED_STREAM, Gauge, ReadingErrors, Sensor, Truth};
+use super::suite::Sensor;
+use super::{AIRSPEED_STREAM, Gauge, ReadingErrors, Truth};
 
 /// The errors of a simulated airspeed sensor.
 ///
