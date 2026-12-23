@@ -10,7 +10,7 @@ use strapdown::{
 use super::airspeed::AirspeedSensor;
 use super::baro::Barometer;
 use super::gnss::Receiver;
-use super::imu::Imu;
+use super::imu::{Imu, check_increment};
 use super::mag::Magnetometer;
 use super::range::RangeFinder;
 use super::{AirspeedErrors, BaroErrors, GnssErrors, ImuErrors, MagErrors, RangeErrors, ReadingErrors, Truth};
@@ -184,11 +184,19 @@ impl SensorSuite {
     ///
     /// # Errors
     ///
-    /// - [`NavError::NonFinite`] if `truth` holds a NaN or an infinity. Nothing measures then.
-    /// - [`NavError::Invalid`] if an event finds no place, because too many weren't taken. Those that would be
-    ///   available last are lost. The others are still there, and the sensors go on with the next call.
+    /// An error changes nothing. Nothing has measured, no event is lost, and the call can be made again.
+    ///
+    /// - [`NavError::NonFinite`] if `truth` or `increment` holds a NaN or an infinity.
+    /// - [`NavError::Invalid`] if there may not be room for the events of every sensor that is due, because too many
+    ///   weren't taken. Take those that are available, and call again.
     pub fn sample(&mut self, time: Micros, truth: &Truth, increment: Option<ImuIncrement>) -> Result<(), NavError> {
         truth.check()?;
+        increment.as_ref().map_or(Ok(()), check_increment)?;
+        if self.count_due(time, increment.is_some()) > self.waiting.count_free() {
+            return Err(NavError::Invalid {
+                what: "sensor events: too many wait to be taken",
+            });
+        }
         self.time = time;
         let imu = increment.map(|ideal| SensorEvent {
             measured_at: time,
@@ -203,17 +211,22 @@ impl SensorSuite {
             self.airspeed.as_mut().and_then(|sensor| sensor.event(time, truth)),
             self.range.as_mut().and_then(|sensor| sensor.event(time, truth)),
         ];
-        let lost = events
-            .into_iter()
-            .flatten()
-            .filter_map(|event| self.waiting.insert(event))
-            .count();
-        if lost > 0 {
-            return Err(NavError::Invalid {
-                what: "sensor events: too many wait to be taken",
-            });
+        for event in events.into_iter().flatten() {
+            self.waiting.insert(event);
         }
         Ok(())
+    }
+
+    /// How many sensors measure at `time`. The IMU does if it gets an increment.
+    fn count_due(&self, time: Micros, imu: bool) -> usize {
+        let others = [
+            self.gnss.as_ref().is_some_and(|sensor| sensor.is_due(time)),
+            self.baro.as_ref().is_some_and(|sensor| sensor.is_due(time)),
+            self.mag.as_ref().is_some_and(|sensor| sensor.is_due(time)),
+            self.airspeed.as_ref().is_some_and(|sensor| sensor.is_due(time)),
+            self.range.as_ref().is_some_and(|sensor| sensor.is_due(time)),
+        ];
+        others.into_iter().chain([imu]).filter(|due| *due).count()
     }
 
     /// The true biases of the accelerometer and the gyroscope at the last IMU sample, or those of turning it on
@@ -288,7 +301,7 @@ fn scheduled<S, Q: Copy>(
 impl<S: Sensor> Scheduled<S> {
     /// What the sensor reports of `time`, if it is due and has a reading.
     fn event(&mut self, time: Micros, truth: &Truth) -> Option<SensorEvent> {
-        if self.next.is_none_or(|next| next > time) {
+        if !self.is_due(time) {
             return None;
         }
         self.move_on(time);
@@ -301,6 +314,11 @@ impl<S: Sensor> Scheduled<S> {
 }
 
 impl<S> Scheduled<S> {
+    /// Whether the sensor measures if it is asked to at `time`.
+    fn is_due(&self, time: Micros) -> bool {
+        self.next.is_some_and(|next| next <= time)
+    }
+
     /// Moves on from the measurement at `time` to the first of the sensor's times after it. Those that passed
     /// without a call are left out.
     pub(super) fn move_on(&mut self, time: Micros) {
@@ -327,9 +345,14 @@ struct Waiting {
 }
 
 impl Waiting {
-    /// Puts `event` behind those that are available before it or with it. If every place was taken, the last event
-    /// has none any more, and comes back.
-    fn insert(&mut self, event: SensorEvent) -> Option<SensorEvent> {
+    /// How many more events there is room for.
+    fn count_free(&self) -> usize {
+        self.places.iter().filter(|place| place.is_none()).count()
+    }
+
+    /// Puts `event` behind those that are available before it or with it. There must be a free place, or the last
+    /// event is lost.
+    fn insert(&mut self, event: SensorEvent) {
         let goes_first = |place: &&mut Option<SensorEvent>| {
             place
                 .as_ref()
@@ -340,7 +363,6 @@ impl Waiting {
         for place in self.places.iter_mut().skip_while(goes_first) {
             mem::swap(place, &mut moved);
         }
-        moved
     }
 
     /// Takes out the first event, if it is available at `time`.

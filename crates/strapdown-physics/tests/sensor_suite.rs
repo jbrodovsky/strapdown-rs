@@ -935,31 +935,59 @@ fn every_event_that_is_on_its_way_has_a_place() {
     assert_eq!(baro, available);
 }
 
-/// A caller that doesn't take the events hears of it at the first one that has no place.
+/// A caller that doesn't take the events hears of it before anything measures, so it loses nothing: it can take
+/// them and call again.
 #[test]
-fn an_event_without_a_place_is_an_error() {
-    let mut suite = SensorSuite::new(slow_baro(Micros(29_000)), 0).unwrap();
+fn a_call_that_finds_no_room_changes_nothing() {
+    let new_suite = || SensorSuite::new(slow_baro(Micros(29_000)), 0).unwrap();
     let call =
         |suite: &mut SensorSuite, index: u64| suite.sample(Micros(index * 1_000), &level(), increment(IMU_INTERVAL));
+    let mut suite = new_suite();
     // Each call brings an IMU sample and a reading, so 16 of them fill the 32 places.
     for index in 0..16 {
         assert_eq!(call(&mut suite, index), Ok(()), "call {index}");
     }
     let what = "sensor events: too many wait to be taken";
-    assert_eq!(call(&mut suite, 16), Err(NavError::Invalid { what }));
-    // What would be available last is lost: the readings of 15 and 16 ms. All the IMU samples are still there.
-    let times = |suite: &mut SensorSuite, wanted: Kind| {
-        let events = suite.by_ref().filter(|event| kind(event) == wanted);
-        events.map(|event| event.measured_at.0 / 1_000).collect::<Vec<_>>()
-    };
-    assert_eq!(times(&mut suite, Kind::Imu), (0..=16).collect::<Vec<_>>());
-    // From then on, it goes on as before.
-    let mut readings = Vec::new();
-    for index in 17..=50 {
-        call(&mut suite, index).unwrap();
-        readings.extend(times(&mut suite, Kind::Baro));
+    let biases = (suite.imu_biases(), suite.baro_bias());
+    for _ in 0..2 {
+        assert_eq!(call(&mut suite, 16), Err(NavError::Invalid { what }));
+        assert_eq!((suite.imu_biases(), suite.baro_bias()), biases);
     }
-    assert_eq!(readings, (0..15).chain(17..=21).collect::<Vec<_>>());
+    let mut given: Vec<_> = suite.by_ref().collect();
+    // The time hasn't moved on, so what is available is from the calls before: 16 IMU samples.
+    assert_eq!(given.len(), 16);
+    for index in 16..=50 {
+        call(&mut suite, index).unwrap();
+        given.extend(suite.by_ref());
+    }
+
+    // All events are those that a caller gets who takes them after every call.
+    let mut suite = new_suite();
+    let mut expected = Vec::new();
+    for index in 0..=50 {
+        call(&mut suite, index).unwrap();
+        expected.extend(suite.by_ref());
+    }
+    assert_eq!(given, expected);
+}
+
+/// Room for one event isn't enough for two sensors that are due, but it is if only one is.
+#[test]
+fn only_the_sensors_that_are_due_need_room() {
+    let mut suite = SensorSuite::new(slow_baro(Micros(29_000)), 0).unwrap();
+    // They give 30 IMU samples, and one reading, which is on its way until 29 ms. That leaves one place.
+    for index in 0..30 {
+        suite.sample(Micros(index), &level(), increment(IMU_INTERVAL)).unwrap();
+    }
+    let what = "sensor events: too many wait to be taken";
+    let both = suite.sample(Micros(1_000), &level(), increment(IMU_INTERVAL));
+    assert_eq!(both, Err(NavError::Invalid { what }));
+    assert_eq!(suite.sample(Micros(1_000), &level(), None), Ok(()));
+    // Now it is full, but nothing is due.
+    assert_eq!(suite.sample(Micros(1_001), &level(), None), Ok(()));
+    let one = suite.sample(Micros(1_001), &level(), increment(IMU_INTERVAL));
+    assert_eq!(one, Err(NavError::Invalid { what }));
+    assert_eq!(suite.by_ref().count(), 30);
 }
 
 /// A truth that isn't finite could look like a reading: the airspeed sensor would take a NaN for standing still.
@@ -999,6 +1027,33 @@ fn a_truth_that_is_not_finite_is_an_error() {
     // Nothing was measured, so the next call gives what it would have given without those.
     for suite in [&mut suite, &mut untouched] {
         suite.sample(SECOND, &level(), increment(IMU_INTERVAL)).unwrap();
+    }
+    assert!(suite.eq(untouched));
+}
+
+/// An infinite one would be cut to the limits of the IMU, and look like a sample that saturated.
+#[test]
+fn an_increment_that_is_not_finite_is_an_error() {
+    let good = increment(IMU_INTERVAL).unwrap();
+    let mut suite = SensorSuite::new(every_sensor(), 1).unwrap();
+    let mut untouched = suite.clone();
+    for number in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let bad_angle = ImuIncrement {
+            angle: Vec3::forward_right_down::<angle::radian>(0.0, number, 0.0),
+            ..good
+        };
+        let bad_velocity = ImuIncrement {
+            velocity: Vec3::forward_right_down::<velocity::meter_per_second>(0.0, 0.0, number),
+            ..good
+        };
+        for bad in [bad_angle, bad_velocity] {
+            let refused = suite.sample(SECOND, &level(), Some(bad));
+            assert_eq!(refused, Err(NavError::NonFinite { what: "imu increment" }), "{number}");
+        }
+    }
+    // Nothing was measured, as with a bad truth.
+    for suite in [&mut suite, &mut untouched] {
+        suite.sample(SECOND, &level(), Some(good)).unwrap();
     }
     assert!(suite.eq(untouched));
 }

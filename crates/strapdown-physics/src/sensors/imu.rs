@@ -114,6 +114,16 @@ impl ImuErrors {
     }
 }
 
+/// Checks that every number of an ideal increment is finite. An infinite one would be cut to the limits of the IMU,
+/// and look like a sample that saturated.
+pub(super) fn check_increment(ideal: &ImuIncrement) -> Result<(), NavError> {
+    let mut components = ideal.angle.si().iter().chain(ideal.velocity.si());
+    if !components.all(|component| component.is_finite()) {
+        return Err(NavError::NonFinite { what: "imu increment" });
+    }
+    Ok(())
+}
+
 /// The IMU as it runs: its errors, its random numbers and where its biases have got to.
 #[derive(Clone, Debug)]
 pub(super) struct Imu {
