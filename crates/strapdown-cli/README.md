@@ -29,7 +29,7 @@ Android phones and of iPhones.
   that would cost more than 1 % of a file's rows, the import is refused and names the line: one stamp
   that is an hour ahead would otherwise cost an hour of the recording. The same goes for a table.
 - If the accelerometer reads gravity upside down, every force is negated, and the summary says so.
-- `--fix-offset <seconds>` corrects fixes that the receiver stamped late or early. See below.
+- `--fix-offset-s <seconds>` corrects fixes that the receiver stamped late or early. See below.
 
 What it doesn't do yet:
 
@@ -43,8 +43,8 @@ What it doesn't do yet:
 
 ### Fixes that are stamped late
 
-`--fix-offset <seconds>` works with both sources. It is added to each fix's stamp, so it is negative
-if the fix was measured before its stamp, as in `--fix-offset -0.65`. It is 0 if not given and at most
+`--fix-offset-s <seconds>` works with both sources. It is added to each fix's stamp, so it is negative
+if the fix was measured before its stamp, as in `--fix-offset-s -0.65`. It is 0 if not given and at most
 10 either way, and it moves nothing but the fixes. A recording needs a negative one if its GNSS course
 turns later than its gyroscope does.
 
@@ -59,7 +59,7 @@ This reads a recording that was resampled into one CSV file with a fixed spacing
 - `--stamps` says which end of its row each stamp is at, because the file doesn't. The tables that
   came with v1 are stamped at the `start`, and so are those that the `memsnav` package made before
   2026-12-22; those that it made since are stamped at the `end`. The wrong one shifts the IMU data by a row against the fixes.
-- `--fix-offset` here counts from the fix's row stamp (see above). v1's 1 Hz test recording needs 0.805.
+- `--fix-offset-s` here counts from the fix's row stamp (see above). v1's 1 Hz test recording needs 0.805.
 - **A table made from an iPhone recording must not be imported this way.** A table doesn't say which
   phone made it, and the orientation is read as Android reports it. Import the raw recording instead.
 - A row whose quaternion is blank, not finite or shorter than 0.5 has no orientation. Its IMU data and

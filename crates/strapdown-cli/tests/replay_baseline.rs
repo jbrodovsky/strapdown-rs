@@ -43,6 +43,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use strapdown::Micros;
+use strapdown::uom::si::f64::Time;
+use strapdown::uom::si::time;
 use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
 use strapdown_cli::import::{self, Stamps, TableOptions};
 use strapdown_cli::replay::run;
@@ -85,7 +87,7 @@ fn import_recording(folder: &Path) -> PathBuf {
     let log = folder.join("test_data.mcap");
     let options = TableOptions {
         stamps: Stamps::Start,
-        fix_offset: 0.805,
+        fix_offset: Time::new::<time::second>(0.805),
     };
     import::to_file(&table, &log, |out| import::table(&table, options, out)).unwrap();
     log

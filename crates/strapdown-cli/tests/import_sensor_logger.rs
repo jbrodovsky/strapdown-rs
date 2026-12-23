@@ -12,8 +12,8 @@ use std::sync::OnceLock;
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::{Matrix2, Matrix3, UnitQuaternion, Vector2, Vector3};
-use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
-use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Time, Velocity};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, time, velocity};
 use strapdown::{
     AccelBiasWalk, AccelNoise, Body, Covariance, Estimator, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise,
     ImuIncrement, Ins, InsConfig, InsNoise, Ltp, Micros, NavState15, Ned, RollPitchHeading, Rot, SensorEvent,
@@ -1855,8 +1855,10 @@ fn a_speed_of_zero_is_a_velocity() {
     );
 }
 
-const fn offset(fix_offset: f64) -> SensorLoggerOptions {
-    SensorLoggerOptions { fix_offset }
+fn offset(seconds: f64) -> SensorLoggerOptions {
+    SensorLoggerOptions {
+        fix_offset: Time::new::<time::second>(seconds),
+    }
 }
 
 /// Events come in the order in which they became available.
@@ -1954,7 +1956,7 @@ fn the_command_takes_a_fix_offset_and_refuses_stamps() {
             .unwrap()
     };
     let output = folder.with_file_name("offset.mcap");
-    let done = run(["--fix-offset", "-0.65"], &output);
+    let done = run(["--fix-offset-s", "-0.65"], &output);
     assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
     assert_eq!(read_runs(&output)[0].start.time, Micros(log_time(0.35)));
 

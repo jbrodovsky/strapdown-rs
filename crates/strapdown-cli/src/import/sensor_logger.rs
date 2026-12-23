@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use csv::ByteRecord;
 use strapdown::nalgebra::{Quaternion, UnitQuaternion};
+use strapdown::uom::si::f64::Time;
 use strapdown::uom::si::{acceleration, angular_velocity};
 use strapdown::{
     AngularRate, Body, Frame, GnssFix, ImuIncrement, LinearAcceleration, Ned, Quantity, Rot, UnitOf, Vec3,
@@ -31,9 +32,9 @@ const QUATERNIONS_CHANGE: [u32; 2] = [1, 51];
 /// How to read a folder of the Sensor Logger app. By default, its stamps are taken as they are.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SensorLoggerOptions {
-    /// How long after its stamp each fix was measured, in seconds. It is negative for a fix that was
-    /// measured before its stamp, and at most 10 either way.
-    pub fix_offset: f64,
+    /// How long after its stamp each fix was measured. It is negative for a fix that was measured
+    /// before its stamp, and at most 10 s either way.
+    pub fix_offset: Time,
 }
 
 /// Imports the recording in `folder`, as the Sensor Logger app exports it, into `out`. The files are
