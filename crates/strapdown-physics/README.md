@@ -17,9 +17,11 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
   `MagErrors`, `AirspeedErrors`, `RangeErrors`). Every sensor has its own random numbers, so adding
   one leaves what the others report unchanged.
 - `FlightDynamics`, a rigid body with six degrees of freedom that moves by the forces and torques of an
-  `Airframe`. Its true state is a `BodyState`, and it returns the increments of a perfect IMU;
-- `Multirotor`, an airframe with four rotors that lag, push and drag, with the numbers of PX4's x500. Any
-  other airframe you write yourself;
+  `Airframe`. Its true state is a `BodyState`, and it returns the increments of a perfect IMU. There are two
+  airframes, and any other you write yourself:
+  - `Multirotor`, with four rotors that lag, push and drag, and the numbers of PX4's x500;
+  - `Aerosonde`, a fixed-wing aircraft of 11 kg that stalls, with a propeller and its motor, from published
+    numbers;
 - `Environment`, with what is around that body: gravity and air (`Earth`), wind that is steady, changes with
   the height or has gusts (`Wind`), and the magnetic field;
 - `Simulator`, which joins `FlightDynamics` and `SensorSuite` into one vehicle that flies. It implements
