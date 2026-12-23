@@ -27,6 +27,9 @@
 //! per square root of a hertz, and `_ut` for microteslas.
 
 mod flight;
+mod mission;
+mod route;
+mod sections;
 
 use std::fmt;
 use std::fs;
@@ -50,6 +53,9 @@ pub use flight::{
     ControllerConfig, ControllerKind, FlightConfig, GuidanceConfig, LegConfig, OrbitDirection, SensorsConfig,
     SimulatorKind, SimulatorSource, StartConfig, VehicleConfig, VehicleKind, WindConfig,
 };
+pub(crate) use mission::geofences;
+pub use mission::{FenceConfig, FenceError, FenceKind, ItemConfig, MissionConfig};
+pub use route::{GoalConfig, GroundConfig, HillConfig, RouteConfig, RouteStartConfig};
 /// A day. A config file has it without quotes: `date = 2026-06-21`.
 pub use toml::value::Date;
 
@@ -95,12 +101,29 @@ const FLIGHT: (&str, &str) = ("simulator", "fly");
 /// The kind of a replay's source, and the command that takes it.
 const REPLAY: (&str, &str) = ("recording", "replay");
 
-/// Reads the config file at `path`. If its source is of the kind of the `other` command, the error names that command.
-fn read<C: DeserializeOwned>(path: &Path, other: (&'static str, &'static str)) -> Result<C, ConfigError> {
-    let text = fs::read_to_string(path).map_err(|cause| ConfigError::Io {
+/// Reads the TOML file at `path`.
+fn read_file<C: DeserializeOwned>(path: &Path) -> Result<C, ConfigError> {
+    from_toml(path, &text_of(path)?)
+}
+
+fn text_of(path: &Path) -> Result<String, ConfigError> {
+    fs::read_to_string(path).map_err(|cause| ConfigError::Io {
         path: path.to_owned(),
         cause,
-    })?;
+    })
+}
+
+/// Reads the `text` of the file at `path`.
+fn from_toml<C: DeserializeOwned>(path: &Path, text: &str) -> Result<C, ConfigError> {
+    toml::from_str(text).map_err(|cause| ConfigError::Toml {
+        path: path.to_owned(),
+        cause,
+    })
+}
+
+/// Reads the config file at `path`. If its source is of the kind of the `other` command, the error names that command.
+fn read<C: DeserializeOwned>(path: &Path, other: (&'static str, &'static str)) -> Result<C, ConfigError> {
+    let text = text_of(path)?;
     let (kind, command) = other;
     if source_kind(&text).as_deref() == Some(kind) {
         return Err(ConfigError::OtherCommand {
@@ -109,10 +132,7 @@ fn read<C: DeserializeOwned>(path: &Path, other: (&'static str, &'static str)) -
             command,
         });
     }
-    toml::from_str(&text).map_err(|cause| ConfigError::Toml {
-        path: path.to_owned(),
-        cause,
-    })
+    from_toml(path, &text)
 }
 
 /// The `kind` in the `[source]` of a config file, if the text has one.

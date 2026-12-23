@@ -1,12 +1,10 @@
 //! What a flight in the simulator does: the world that it is in, the autopilot's parts and the legs to fly.
 
-use std::fmt;
 use std::path::Path;
 
-use serde::de::value::MapAccessDeserializer;
-use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
+use super::sections::{numbered_sections, part_section};
 use super::{ConfigError, Date, EstimatorConfig, Output, REPLAY, estimator_section, read};
 
 /// The settings of a flight in the simulator.
@@ -120,72 +118,8 @@ impl FlightConfig {
     }
 }
 
-/// Reads the section of a part, whose `kind` says which one it is. `read` reads it if it is written like this, with the
-/// kind around the other keys: `{ line = { north_m = 100.0, east_m = 0.0 } }`.
-///
-/// Serde can read a section with its `kind` too, with `#[serde(tag = "kind")]`. But then the error for a wrong type
-/// names no key, and a part without keys takes any.
-fn part_section<'de, D: Deserializer<'de>, P>(
-    section: D,
-    read: impl FnOnce(toml::Table) -> Result<P, toml::de::Error>,
-) -> Result<P, D::Error> {
-    let mut keys = toml::Table::deserialize(section)?;
-    let kind = match keys.remove("kind") {
-        Some(toml::Value::String(kind)) => kind,
-        Some(_) => return Err(D::Error::custom("`kind` must be a text in quotes")),
-        None => return Err(D::Error::missing_field("kind")),
-    };
-    let part = toml::Table::from_iter([(kind, toml::Value::Table(keys))]);
-    read(part).map_err(|error| D::Error::custom(error.to_string().trim_end()))
-}
-
-/// Reads the `[[leg]]` sections. An error says in which one it is, and that for `[leg]` says what to write.
 fn leg_sections<'de, D: Deserializer<'de>>(sections: D) -> Result<Vec<LegConfig>, D::Error> {
-    struct Sections;
-
-    impl<'de> Visitor<'de> for Sections {
-        type Value = Vec<LegConfig>;
-
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a list: write `[[leg]]`, with two brackets, above the keys of each leg")
-        }
-
-        fn visit_seq<A: SeqAccess<'de>>(self, mut sections: A) -> Result<Self::Value, A::Error> {
-            let mut legs = Vec::new();
-            while let Some(leg) = sections.next_element_seed(LegNumber(legs.len().saturating_add(1)))? {
-                legs.push(leg);
-            }
-            Ok(legs)
-        }
-    }
-
-    /// Reads the leg with this number, counted from 1.
-    struct LegNumber(usize);
-
-    impl<'de> DeserializeSeed<'de> for LegNumber {
-        type Value = LegConfig;
-
-        fn deserialize<D: Deserializer<'de>>(self, section: D) -> Result<LegConfig, D::Error> {
-            section.deserialize_map(self)
-        }
-    }
-
-    impl<'de> Visitor<'de> for LegNumber {
-        type Value = LegConfig;
-
-        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("the keys of a leg")
-        }
-
-        // An error that comes from here is shown with the line of this leg, and one from `deserialize` with that of the
-        // first.
-        fn visit_map<A: MapAccess<'de>>(self, keys: A) -> Result<LegConfig, A::Error> {
-            Deserialize::deserialize(MapAccessDeserializer::new(keys))
-                .map_err(|error| A::Error::custom(format!("`[[leg]]` number {}: {error}", self.0)))
-        }
-    }
-
-    sections.deserialize_seq(Sections)
+    numbered_sections(sections, "leg")
 }
 
 /// The simulated world: its random numbers, its date, the start, the wind and the sensors.
