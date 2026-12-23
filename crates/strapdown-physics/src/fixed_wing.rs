@@ -44,7 +44,7 @@
 //! That list, their older
 //! [Matlab list](https://github.com/byu-magicc/mavsim_public/blob/main/mavsim_matlab/parameters/aerosonde_parameters.m)
 //! and that of [ROSflight](https://github.com/rosflight/rosflight/blob/main/rosflight_sim/params/aerosonde_dynamics.yaml),
-//! from the same laboratory, say the same as the draft but for rounding and these four:
+//! from the same laboratory, agree with the draft on the numbers used here, but for rounding and these four:
 //!
 //! | | Draft, and here | Python | Matlab | ROSflight |
 //! |---|---|---|---|---|
@@ -71,11 +71,11 @@
 //!
 //! The crate's tests find the attitude and the controls of any steady flight, in `tests/trim`.
 //!
-//! **Without control, no flight stays steady on the real Earth.** Gravity changes with the place, the Coriolis force
-//! pushes to the side and up or down, and the level plane turns slowly under the aircraft. All three are small, but
-//! they start a bank, and that grows. After a minute of level flight at 25 or 30 m/s, the height is up to 3 m off and
-//! the bank up to 10 degrees, depending on the latitude and the course. After two minutes, they can be more than 200 m
-//! and 50 degrees.
+//! **Those trims are for a flat Earth that stands still, and drift off over the real one.** They leave out the local
+//! gravity, the Coriolis force and the slow turning of the level plane. All three are small, but they start a bank,
+//! and that grows. After a minute of level flight at 25 or 30 m/s without control, the height is up to 3 m off and the
+//! bank up to 10 degrees, depending on the latitude and the course. After two minutes, they can be more than 200 m and
+//! 50 degrees. A trim that includes all three stays within 1 mm for a minute.
 //!
 //! # Examples
 //!

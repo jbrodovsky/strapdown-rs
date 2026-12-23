@@ -499,28 +499,25 @@ fn steady_flight_has_no_acceleration() {
     }
 }
 
-/// Over a flat Earth that stands still, a trim is a steady flight, so the height stays the same.
+/// A small push at the start stays small for a minute: 1 degree per second of roll and of pitch, over the flat Earth.
+/// A bank does grow, but too slowly to matter by then.
 ///
-/// The limit is what rounding can hide. This far from the Earth's centre, numbers are 0.93 nm apart, so a step of 1 ms
-/// loses a climb of less than 0.47 um/s. In a minute, that is 28 um.
+/// Without the push, rounding would hold even an unstable aircraft in its trim, like a needle on its tip.
 ///
-/// **On the real Earth, the aircraft doesn't hold its height without control.** A trim leaves out how gravity
-/// changes with the place, the Coriolis force and the slow turning of the level frame. They push the aircraft off
-/// a little and start a bank, which grows, since the spiral mode isn't stable. How far off it is after a minute
-/// depends on the latitude and the course: a few centimetres, or up to 3 m.
+/// **Over the real Earth, these trims are up to 3 m off after a minute, without any push.** They are for a flat Earth
+/// that stands still, so they leave out the local gravity, the Coriolis force and the turning of the level plane.
 #[test]
-fn over_a_flat_earth_the_height_holds_for_a_minute_without_control() {
-    let earth = flat_earth();
+fn a_small_push_stays_small_for_a_minute_without_control() {
     for trim in [level(25.0), level(30.0)] {
-        for course in [0.0, 90.0, 180.0, 270.0] {
-            let mut dynamics = fly(earth, trim.start(&origin(), degrees(course), &earth), trim.lag);
-            // Up is the first axis.
-            let height = |dynamics: &FlightDynamics<Aerosonde, 4>| dynamics.state().position.si().x;
-            let start = height(&dynamics);
+        for push in [1.0, -1.0] {
+            let mut start = trim.start(&origin(), degrees(0.0), &flat_earth());
+            start.rate = start.rate + Vec3::forward_right_down::<angular_velocity::degree_per_second>(push, push, 0.0);
+            let mut dynamics = fly(flat_earth(), start, trim.lag);
             for second in 1..=60 {
                 steps(&mut dynamics, &trim.actuators, 1);
-                let off = height(&dynamics) - start;
-                assert!(off.abs() < 3e-5, "{off} m after {second} s on course {course}");
+                // Up is the first axis.
+                let off = (dynamics.state().position - start.position).si().x;
+                assert!(off.abs() < 1.0, "{off} m after {second} s with a push of {push}");
             }
         }
     }
