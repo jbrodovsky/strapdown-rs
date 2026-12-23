@@ -187,7 +187,7 @@ pub struct FlightDynamics<F, const A: usize> {
     environment: Environment,
     moving: Moving<A>,
     time: Micros,
-    /// What an IMU has measured since it was last read.
+    /// What an IMU has measured since the last call of `take_increment`.
     increment: ImuIncrement,
 }
 
@@ -254,8 +254,14 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
     ///
     /// `None` if there has been no step since.
     pub fn take_increment(&mut self) -> Option<ImuIncrement> {
-        let increment = core::mem::replace(&mut self.increment, NO_INCREMENT);
-        (increment.interval > Micros(0)).then_some(increment)
+        let increment = self.increment();
+        self.increment = NO_INCREMENT;
+        increment
+    }
+
+    /// What [`take_increment`](Self::take_increment) would return now. This takes nothing.
+    pub fn increment(&self) -> Option<ImuIncrement> {
+        (self.increment.interval > Micros(0)).then_some(self.increment)
     }
 
     /// Where the vehicle is and how it moves.

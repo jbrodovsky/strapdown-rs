@@ -141,9 +141,9 @@ Both appear only when the whole log has been read without an error. Until then t
 which `replay.mcap` is the log being replayed is refused.
 
 In the table on the terminal, a fix counts as one measurement of the position and, if it has a
-velocity, one of that. `forced` counts those that looked wrong and were fused all the same, which
-`accepted` leaves out; `replay.mcap` marks each one. `unused` includes fixes that were still waiting
-for IMU data when their run ended. The NIS per degree of freedom averages 1 if the uncertainty that the filter states is right.
+velocity, one of that. The samples of other sensors aren't counted. `forced` counts those that looked
+wrong and were fused all the same, which `accepted` leaves out; `replay.mcap` marks each one. `unused`
+includes fixes that were still waiting for IMU data when their run ended. The NIS per degree of freedom averages 1 if the uncertainty that the filter states is right.
 It covers rejected measurements too, because a gate would otherwise make any filter look consistent.
 Each segment of the log starts new estimators from its own start state.
 
@@ -225,7 +225,8 @@ impl Estimator for Jumper {
                     outcome: Outcome::Accepted,
                 });
             }
-            // A gap in the IMU data: the next sample starts at its end.
+            // A gap in the IMU data, after which the next sample starts at its end, or a sensor
+            // that this estimator doesn't use.
             _ => {}
         }
         Ok(())
@@ -276,6 +277,10 @@ it back a piece at a time, so a long recording is never in memory whole.
   so trust what a log gave only once all of it has been read.
 - So does a file that goes on after the end of its log, such as two logs joined with `cat`. Replay each by
   itself.
+- Besides IMU data and fixes, a log can hold samples of a barometer, a magnetometer, an airspeed sensor and
+  a range finder. `replay` copies those into its own log. A config has no settings for them yet, so its
+  estimators use none of them, and the log says `unused` for each sample of the first two. An estimator of
+  one's own can use them.
 - A log takes about 300 bytes per message, so an hour of 100 Hz IMU data is about 100 MB. Logs are
   not compressed, because the compressors that MCAP names need a C compiler.
 

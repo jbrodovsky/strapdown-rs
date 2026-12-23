@@ -6,7 +6,8 @@
 use estimate::manifold::so3::{Left, So3};
 use estimate::manifold::{Manifold, Tangent};
 use nalgebra::{Const, RealField, SVector, UnitQuaternion, Vector3};
-use uom::si::f64::Time;
+use uom::si::f64::{Length, Time};
+use uom::si::length;
 
 use crate::{
     AngularRate, Body, Ecef, LinearAcceleration, LinearVelocity, Motion, Position, Rot, RotationVector, Vec3,
@@ -19,6 +20,16 @@ use crate::{
 /// have the filter's scalar type `T`. `N` is the number of dimensions of the error state and must
 /// be `15 + E`: three each for position, velocity, attitude, accelerometer bias and gyroscope
 /// bias, then the extra states. A program with another `N` does not build.
+///
+/// # Extra states
+///
+/// **The first extra state is the bias of a barometer**, in metres: how far the height that its pressure gives is
+/// above the true one. [`BaroModel`](crate::BaroModel) uses it, and an [`Ins`](crate::Ins) fuses a barometer only
+/// if there is one. No model in this library uses any other.
+///
+/// The filter needs its standard deviation at the start and its random walk. **The deviation has to be large: 100 m,
+/// if nothing better is known.** The bias holds what the weather and the geoid do to
+/// [`pressure_height`](crate::pressure_height).
 ///
 /// # Error state
 ///
@@ -74,7 +85,8 @@ pub struct NavState<T: RealField + Copy, const E: usize, const N: usize> {
     accel_bias: Vector3<T>,
     /// In rad/s, along the body axes.
     gyro_bias: Vector3<T>,
-    /// Further states, which the mechanization holds constant. Their units are the caller's.
+    /// Further states, which the mechanization holds constant. The first is the
+    /// [bias of a barometer](Self#extra-states) in metres. The units of any others are the caller's.
     pub extra: SVector<T, E>,
 }
 
@@ -125,6 +137,12 @@ impl<T: RealField + Copy, const E: usize, const N: usize> NavState<T, E, N> {
     /// Gyroscope bias: what the sensor reads above the truth.
     pub fn gyro_bias(&self) -> Vec3<Body, AngularRate> {
         Vec3::from_si(self.gyro_bias.map(wide))
+    }
+
+    /// The bias of the barometer: how far the height that its pressure gives is above the true one. It is the first
+    /// [extra state](Self#extra-states), and `None` if there are none.
+    pub fn baro_bias(&self) -> Option<Length> {
+        self.extra.get(0).map(|bias| Length::new::<length::meter>(wide(*bias)))
     }
 
     /// This state with its biases and extra states converted to the scalar type `U`, for example

@@ -519,15 +519,15 @@ fn is_covariance<const R: usize>(matrix: &SMatrix<f64, R, R>) -> bool {
 mod tests {
     use estimate::manifold::{Manifold, axioms};
     use estimate::model::{GaussianMeasurement, LinearizeMeasurement, MeasurementModel};
-    use nalgebra::{Matrix2, Matrix3, SMatrix, SVector, Vector2, Vector3};
+    use nalgebra::{Matrix2, Matrix3, Vector2, Vector3};
     use uom::si::f64::{Angle, Length};
     use uom::si::{angle, angular_velocity, length, velocity};
 
     use super::{EcefPoint, FixVelocity, GnssFix, GroundVelocityModel, PositionModel, VelocityModel};
-    use crate::process::sample_state;
+    use crate::process::assert_jacobian_matches;
     use crate::{
         AngularRate, Body, Covariance, Geodetic, LatitudeLongitude, LinearVelocity, NavError, NavState, NavState15,
-        NavState16, Ned, Position, Rot, Vec3, earth_rate,
+        Ned, Position, Rot, Vec3, earth_rate,
     };
 
     fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
@@ -557,38 +557,6 @@ mod tests {
     /// The covariance of a velocity whose every component is known to 1 m/s.
     fn unit_covariance<const D: usize>() -> Covariance<Ned, LinearVelocity, D> {
         Covariance::from_standard_deviations::<velocity::meter_per_second>([1.0; D])
-    }
-
-    /// The measurement Jacobian by central differences through `boxplus` and `boxminus`.
-    fn differences<M, const R: usize>(model: &M) -> SMatrix<f64, R, 16>
-    where
-        M: GaussianMeasurement<NavState16<f64>>,
-        M::Z: Manifold<Scalar = f64, Dim = nalgebra::Const<R>>,
-    {
-        let mut jacobian = SMatrix::<f64, R, 16>::zeros();
-        for (index, mut column) in jacobian.column_iter_mut().enumerate() {
-            let size = match index {
-                0..3 => 10.0,
-                3..6 => 0.01,
-                _ => 1e-4,
-            };
-            let mut step = SVector::<f64, 16>::zeros();
-            step[index] = size;
-            let forward = model.observe(&sample_state().boxplus(&step));
-            let backward = model.observe(&sample_state().boxplus(&-step));
-            column.copy_from(&(forward.boxminus(&backward) / (2.0 * size)));
-        }
-        jacobian
-    }
-
-    fn assert_jacobian_matches<M, const R: usize>(name: &str, model: &M)
-    where
-        M: LinearizeMeasurement<NavState16<f64>>,
-        M::Z: Manifold<Scalar = f64, Dim = nalgebra::Const<R>>,
-    {
-        let analytic = model.observation_jacobian(&sample_state()).unwrap();
-        let error = (analytic - differences::<M, R>(model)).amax();
-        assert!(error < 1e-5, "{name}: largest difference {error:e}");
     }
 
     #[test]

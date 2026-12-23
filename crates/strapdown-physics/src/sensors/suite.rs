@@ -1,0 +1,376 @@
+//! Every sensor of a vehicle that flies in a simulator, and the order in which their events come.
+
+use core::mem;
+
+use strapdown::uom::si::f64::Pressure;
+use strapdown::{
+    AngularRate, Body, ImuIncrement, LinearAcceleration, Micros, NavError, SensorEvent, SensorSample, Vec3,
+};
+
+use super::airspeed::AirspeedSensor;
+use super::baro::Barometer;
+use super::gnss::Receiver;
+use super::imu::{Imu, check_increment};
+use super::mag::Magnetometer;
+use super::range::RangeFinder;
+use super::{AirspeedErrors, BaroErrors, GnssErrors, ImuErrors, MagErrors, RangeErrors, ReadingErrors, Truth};
+
+/// How many events of a [`SensorSuite`] can be on their way at once.
+const PLACES: usize = 32;
+
+/// The sensors of a vehicle and their errors, for a [`SensorSuite`]. A sensor that is `None` isn't there.
+///
+/// # Examples
+///
+/// ```
+/// use strapdown::Micros;
+/// use strapdown::uom::si::f64::{Pressure, Time};
+/// use strapdown::uom::si::{pressure, time};
+/// use strapdown_physics::{BaroErrors, ImuErrors, SensorErrors};
+///
+/// let errors = SensorErrors {
+///     baro: Some(BaroErrors {
+///         noise: Pressure::new::<pressure::pascal>(2.0),
+///         bias: Pressure::new::<pressure::pascal>(50.0),
+///         bias_time_constant: Time::new::<time::hour>(1.0),
+///         limit: Pressure::new::<pressure::hectopascal>(1250.0),
+///         interval: Micros(20_000),
+///         first_at: Micros(0),
+///         delay: Micros(10_000),
+///     }),
+///     ..SensorErrors::new(ImuErrors::bmi088())
+/// };
+/// assert_eq!(errors.gnss, None);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SensorErrors {
+    /// The IMU. It has no interval here, since it measures whenever [`SensorSuite::sample`] gets an increment, and
+    /// no delay: a sample is available at the end of its interval.
+    pub imu: ImuErrors,
+    /// The GNSS receiver.
+    pub gnss: Option<GnssErrors>,
+    /// How long after it was measured a fix is available.
+    pub gnss_delay: Micros,
+    /// The barometer.
+    pub baro: Option<BaroErrors>,
+    /// The magnetometer.
+    pub mag: Option<MagErrors>,
+    /// The airspeed sensor.
+    pub airspeed: Option<AirspeedErrors>,
+    /// The range finder.
+    pub range: Option<RangeErrors>,
+}
+
+impl SensorErrors {
+    /// An IMU with these errors, and no other sensor.
+    pub const fn new(imu: ImuErrors) -> Self {
+        Self {
+            imu,
+            gnss: None,
+            gnss_delay: Micros(0),
+            baro: None,
+            mag: None,
+            airspeed: None,
+            range: None,
+        }
+    }
+}
+
+/// The sensors of a vehicle that flies in a simulator.
+///
+/// The simulator calls [`sample`](Self::sample) after each of its steps, and then takes every event that has
+/// become available. The suite is an [`Iterator`] over those. It gives `None` when there are no more for now,
+/// and goes on after the next call.
+///
+/// The events come in the order in which they are available. Of those available at the same time, the one that
+/// was measured first comes first, and the IMU's comes before the others that were measured with it.
+///
+/// # Examples
+///
+/// A vehicle that stands still for a second, with an IMU at 100 Hz:
+///
+/// ```
+/// use strapdown::uom::si::f64::Length;
+/// use strapdown::uom::si::{length, magnetic_flux_density};
+/// use strapdown::{ImuIncrement, Micros, Rot, Vec3, earth_rate, gravity, standard_atmosphere};
+/// use strapdown_physics::{AirRelative, BodyState, ImuErrors, SensorErrors, SensorSuite, Truth};
+///
+/// let state = BodyState {
+///     position: Vec3::earth_fixed::<length::meter>(6_378_137.0, 0.0, 0.0),
+///     velocity: Vec3::zeros(),
+///     attitude: Rot::identity(),
+///     rate: Rot::identity() * earth_rate(),
+/// };
+/// let truth = Truth {
+///     state,
+///     air: AirRelative {
+///         velocity: Vec3::zeros(),
+///         air: standard_atmosphere(Length::new::<length::meter>(0.0))?,
+///     },
+///     magnetic_field: Vec3::north_east_down::<magnetic_flux_density::microtesla>(27.0, -2.0, -15.0),
+///     height_above_ground: Length::new::<length::meter>(0.0),
+/// };
+/// let interval = Micros(10_000);
+/// let ideal = ImuIncrement {
+///     angle: state.rate * interval.as_time(),
+///     velocity: state.attitude.inverse() * -gravity(&state.position) * interval.as_time(),
+///     interval,
+/// };
+///
+/// let mut sensors = SensorSuite::new(SensorErrors::new(ImuErrors::bmi088()), 7)?;
+/// let mut count = 0;
+/// for step in 1..=100 {
+///     sensors.sample(Micros(step * interval.0), &truth, Some(ideal))?;
+///     for event in &mut sensors {
+///         assert_eq!(event.measured_at, Micros(step * interval.0));
+///         count += 1;
+///     }
+/// }
+/// assert_eq!(count, 100);
+/// # Ok::<(), strapdown::NavError>(())
+/// ```
+#[derive(Clone, Debug)]
+pub struct SensorSuite {
+    imu: Imu,
+    gnss: Option<Scheduled<Receiver>>,
+    baro: Option<Scheduled<Barometer>>,
+    mag: Option<Scheduled<Magnetometer>>,
+    airspeed: Option<Scheduled<AirspeedSensor>>,
+    range: Option<Scheduled<RangeFinder>>,
+    waiting: Waiting,
+    /// The time of the last call of `sample`.
+    time: Micros,
+}
+
+impl SensorSuite {
+    /// Sensors that have just been turned on, whose errors are those that `seed` gives.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NavError::Invalid`] if an interval or the time constant of a [`ReadingErrors`] is zero, if a
+    /// density, a deviation, a limit or a time constant is negative, or if the delays are so long that more than
+    /// 32 events could be on their way at once. Returns [`NavError::NonFinite`] if a number is a NaN or an
+    /// infinity.
+    pub fn new(errors: SensorErrors, seed: u64) -> Result<Self, NavError> {
+        let gnss = errors
+            .gnss
+            .map(|gnss| Receiver::scheduled(gnss, errors.gnss_delay, seed));
+        let suite = Self {
+            imu: Imu::new(errors.imu, seed)?,
+            gnss: gnss.transpose()?,
+            baro: scheduled(errors.baro, |errors| Barometer::new(errors, seed))?,
+            mag: scheduled(errors.mag, |errors| Magnetometer::new(errors, seed))?,
+            airspeed: scheduled(errors.airspeed, |errors| AirspeedSensor::new(errors, seed))?,
+            range: scheduled(errors.range, |errors| RangeFinder::new(errors, seed))?,
+            waiting: Waiting::default(),
+            time: Micros(0),
+        };
+        if suite.places_needed() > PLACES as u64 {
+            return Err(NavError::Invalid {
+                what: "sensor delays: too many measurements would be on their way at once",
+            });
+        }
+        Ok(suite)
+    }
+
+    /// Lets every sensor that is due at `time` measure `truth`. `increment` is what an ideal IMU reports, if one
+    /// of its intervals ends at `time`.
+    ///
+    /// A sensor measures at the first call at or after each of its times, and its event has the time of the call.
+    /// So call this at least as often as the fastest sensor measures.
+    /// A second call at the same time, without an increment, measures nothing.
+    ///
+    /// Take the events that are available after every call. There is room for 32, which is enough for those that
+    /// are still on their way and those of one call, but not for those of many.
+    ///
+    /// # Errors
+    ///
+    /// An error changes nothing. Nothing has measured, no event is lost, and the call can be made again.
+    ///
+    /// - [`NavError::NonFinite`] if `truth` or `increment` holds a NaN or an infinity.
+    /// - [`NavError::Invalid`] if there may not be room for the events of every sensor that is due, because too many
+    ///   weren't taken. Take those that are available, and call again.
+    pub fn sample(&mut self, time: Micros, truth: &Truth, increment: Option<ImuIncrement>) -> Result<(), NavError> {
+        truth.check()?;
+        increment.as_ref().map_or(Ok(()), check_increment)?;
+        if self.count_due(time, increment.is_some()) > self.waiting.count_free() {
+            return Err(NavError::Invalid {
+                what: "sensor events: too many wait to be taken",
+            });
+        }
+        self.time = time;
+        let imu = increment.map(|ideal| SensorEvent {
+            measured_at: time,
+            available_at: time,
+            sample: SensorSample::Imu(self.imu.measure(ideal)),
+        });
+        let events = [
+            imu,
+            self.gnss.as_mut().and_then(|sensor| sensor.event(time, truth)),
+            self.baro.as_mut().and_then(|sensor| sensor.event(time, truth)),
+            self.mag.as_mut().and_then(|sensor| sensor.event(time, truth)),
+            self.airspeed.as_mut().and_then(|sensor| sensor.event(time, truth)),
+            self.range.as_mut().and_then(|sensor| sensor.event(time, truth)),
+        ];
+        for event in events.into_iter().flatten() {
+            self.waiting.insert(event);
+        }
+        Ok(())
+    }
+
+    /// How many sensors measure at `time`. The IMU does if it gets an increment.
+    fn count_due(&self, time: Micros, imu: bool) -> usize {
+        let others = [
+            self.gnss.as_ref().is_some_and(|sensor| sensor.is_due(time)),
+            self.baro.as_ref().is_some_and(|sensor| sensor.is_due(time)),
+            self.mag.as_ref().is_some_and(|sensor| sensor.is_due(time)),
+            self.airspeed.as_ref().is_some_and(|sensor| sensor.is_due(time)),
+            self.range.as_ref().is_some_and(|sensor| sensor.is_due(time)),
+        ];
+        others.into_iter().chain([imu]).filter(|due| *due).count()
+    }
+
+    /// The true biases of the accelerometer and the gyroscope at the last IMU sample, or those of turning it on
+    /// before the first.
+    pub const fn imu_biases(&self) -> (Vec3<Body, LinearAcceleration>, Vec3<Body, AngularRate>) {
+        self.imu.biases()
+    }
+
+    /// The true bias of the barometer at its last measurement, which may still be on its way, or that of turning
+    /// it on before the first. `None` if there is no barometer.
+    pub fn baro_bias(&self) -> Option<Pressure> {
+        self.baro.as_ref().map(|baro| baro.sensor.bias())
+    }
+
+    /// The most events that can be on their way at once, if all that are available are taken after each call.
+    fn places_needed(&self) -> u64 {
+        let imu = 1;
+        [
+            self.gnss.as_ref().map_or(0, Scheduled::places_needed),
+            self.baro.as_ref().map_or(0, Scheduled::places_needed),
+            self.mag.as_ref().map_or(0, Scheduled::places_needed),
+            self.airspeed.as_ref().map_or(0, Scheduled::places_needed),
+            self.range.as_ref().map_or(0, Scheduled::places_needed),
+        ]
+        .into_iter()
+        .fold(imu, u64::saturating_add)
+    }
+}
+
+impl Iterator for SensorSuite {
+    type Item = SensorEvent;
+
+    /// The next event that is available at the time of the last call of [`sample`](SensorSuite::sample), or
+    /// `None` if there are no more for now.
+    fn next(&mut self) -> Option<SensorEvent> {
+        self.waiting.take(self.time)
+    }
+}
+
+/// A sensor that measures from time to time.
+pub(super) trait Sensor {
+    /// What it reads at `time`, or `None` if it has no reading.
+    fn measure(&mut self, time: Micros, truth: &Truth) -> Option<SensorSample>;
+}
+
+/// A sensor and when it measures.
+#[derive(Clone, Debug)]
+pub(super) struct Scheduled<S> {
+    pub(super) sensor: S,
+    /// The time of the next measurement, or `None` if the clock ends before it.
+    pub(super) next: Option<Micros>,
+    pub(super) interval: Micros,
+    pub(super) delay: Micros,
+}
+
+/// The sensor that `new` makes from `errors`, with their times. `None` if there are none.
+fn scheduled<S, Q: Copy>(
+    errors: Option<ReadingErrors<Q>>,
+    new: impl FnOnce(ReadingErrors<Q>) -> Result<S, NavError>,
+) -> Result<Option<Scheduled<S>>, NavError> {
+    let Some(errors) = errors else {
+        return Ok(None);
+    };
+    Ok(Some(Scheduled {
+        sensor: new(errors)?,
+        next: Some(errors.first_at),
+        interval: errors.interval,
+        delay: errors.delay,
+    }))
+}
+
+impl<S: Sensor> Scheduled<S> {
+    /// What the sensor reports of `time`, if it is due and has a reading.
+    fn event(&mut self, time: Micros, truth: &Truth) -> Option<SensorEvent> {
+        if !self.is_due(time) {
+            return None;
+        }
+        self.move_on(time);
+        Some(SensorEvent {
+            measured_at: time,
+            available_at: Micros(time.0.saturating_add(self.delay.0)),
+            sample: self.sensor.measure(time, truth)?,
+        })
+    }
+}
+
+impl<S> Scheduled<S> {
+    /// Whether the sensor measures if it is asked to at `time`.
+    fn is_due(&self, time: Micros) -> bool {
+        self.next.is_some_and(|next| next <= time)
+    }
+
+    /// Moves on from the measurement at `time` to the first of the sensor's times after it. Those that passed
+    /// without a call are left out.
+    pub(super) fn move_on(&mut self, time: Micros) {
+        let late = self.next.and_then(|next| time.since(next));
+        self.next = late
+            .and_then(|late| late.0.checked_rem(self.interval.0))
+            .and_then(|since_newest| self.interval.0.checked_sub(since_newest))
+            .and_then(|until_next| time.0.checked_add(until_next))
+            .map(Micros);
+    }
+
+    /// The most events of this sensor that can be on their way at once: those measured within one delay, and two
+    /// more. One is the newest, which is measured before those that are available by then are taken. The other is
+    /// there because calls that come late can bring two measurements closer together than the interval.
+    const fn places_needed(&self) -> u64 {
+        self.delay.0.div_ceil(self.interval.0).saturating_add(2)
+    }
+}
+
+/// Events that haven't been given out, in the order in which they will be. The free places are at the end.
+#[derive(Clone, Debug, Default)]
+struct Waiting {
+    places: [Option<SensorEvent>; PLACES],
+}
+
+impl Waiting {
+    /// How many more events there is room for.
+    fn count_free(&self) -> usize {
+        self.places.iter().filter(|place| place.is_none()).count()
+    }
+
+    /// Puts `event` behind those that are available before it or with it. There must be a free place, or the last
+    /// event is lost.
+    fn insert(&mut self, event: SensorEvent) {
+        let goes_first = |place: &&mut Option<SensorEvent>| {
+            place
+                .as_ref()
+                .is_some_and(|other| other.available_at <= event.available_at)
+        };
+        let mut moved = Some(event);
+        // The event takes its place, and every one behind it moves back by one.
+        for place in self.places.iter_mut().skip_while(goes_first) {
+            mem::swap(place, &mut moved);
+        }
+    }
+
+    /// Takes out the first event, if it is available at `time`.
+    fn take(&mut self, time: Micros) -> Option<SensorEvent> {
+        let first = self.places.first_mut()?;
+        let event = first.take_if(|event| event.available_at <= time)?;
+        self.places.rotate_left(1);
+        Some(event)
+    }
+}

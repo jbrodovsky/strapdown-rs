@@ -115,7 +115,7 @@ fn config(gate: Option<GateConfig>) -> InsConfig<0> {
 /// The true state at the start, moved by errors with the deviations of [`start_sigmas`].
 fn start(truth: &NavState15<f64>, seed: u64) -> StartState {
     let mut rng = ChaCha12Rng::seed_from_u64(seed);
-    // The simulated sensors use streams 1 and 2 of the same seed.
+    // The simulation uses streams 0 to 2 and 4 to 7 of the same seed, and leaves this one to the start.
     rng.set_stream(3);
     let mut draw = || Vector3::from_fn(|_, _| StandardNormal.sample(&mut rng));
     let sigmas = start_sigmas();
