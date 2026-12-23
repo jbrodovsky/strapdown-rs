@@ -189,9 +189,12 @@ impl InsConfig {
 ///
 /// **If the tilt is uncertain by more than 5 degrees after a gap, start afresh from a new
 /// [`StartState`](crate::StartState).** The [`attitude_covariance`](NavSolution::attitude_covariance) of the solution
-/// says how uncertain it is. Beyond that, the filter rejects good fixes, and it may never find its way back. An x500 and
-/// an Aerosonde flew straight ahead, turned hard and weaved in simulation, with 7,000 gaps of 4 ms to 1 s. This is what
-/// an EKF made of the ten seconds after them, and a UKF was no better:
+/// says how uncertain it is. Beyond that, the filter rejects good fixes, and it may never find its way back. A while
+/// after a hard turn began, the filter states several times the real error, so this can also be for nothing: when a gap
+/// of 100 ms began 100 ms after a corner, an x500 stated 6.9 degrees and was off by 1.3.
+///
+/// An x500 and an Aerosonde flew straight ahead, turned hard and weaved in simulation, with 7,000 gaps of 4 ms to 1 s.
+/// This is what an EKF made of the ten seconds after them, and a UKF was no better:
 ///
 /// | The tilt is uncertain by | Good positions and velocities rejected | Largest error of the position |
 /// |---|---|---|
@@ -210,6 +213,8 @@ impl InsConfig {
 ///   hide that from about a quarter of a swing on. One that swung five times a second, by 6 degrees to each side, was
 ///   still well after 60 ms. After 100 ms its tilt was off by 9 degrees, with 3.6 stated, and the filter rejected 1 in
 ///   46 good positions and velocities.
+/// - **Two samples don't show when a turn reversed between them.** A vehicle that rolled at 1 rad/s and rolled back as
+///   fast within 30 ms had a tilt that was 1.5 times as wrong as stated after a gap of 40 ms.
 /// - **A bad sample next to the gap counts for the whole gap.** One that was wrong by 5 m/s² and 0.5 rad/s made the tilt
 ///   1.6 times as wrong as stated after a gap of 60 ms. With 20 m/s² and 2 rad/s, it was 2.9 times after 20 ms.
 ///

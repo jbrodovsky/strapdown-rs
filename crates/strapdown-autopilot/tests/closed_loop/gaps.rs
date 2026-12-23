@@ -3,24 +3,30 @@
 //! The truth steers these flights. So they show the filter alone, and not how a vehicle flies on what it makes of a
 //! gap, which `failures` shows. Each flight is recorded once, and then every filter gets it with every gap.
 //!
-//! **What is promised:** after a gap of up to 80 ms at any moment around a corner, and of up to 300 ms while the vehicle
-//! flies straight ahead, the filter is as wrong as it says, and its gates let good fixes pass. There are three
-//! exceptions, all of them around a corner:
+//! **What is promised:** the filter is as wrong as it says at the end of a gap and after each of the next three fixes,
+//! and its gates let good fixes pass. That holds for gaps of up to 300 ms while the vehicle flies straight ahead. Around
+//! a corner it holds up to 80 ms, but for the first two of these exceptions:
 //!
 //! - **The turn begins in the last 20 ms of the gap.** The sample after it then shows only how the turn begins. The tilt
 //!   can be 1.3 times as wrong as stated. The worst that was found are 40 ms from 28 ms before the corner on. The mean
 //!   NEES of all states was 1.16 there.
-//! - **The gap has 100 ms.** The tilt of the x500 is then wrong by about 5 degrees, which is much for a filter that takes
-//!   errors for small. It isn't too sure at the end of the gap, but a little so after the next fixes.
+//! - **An x500 loses 80 ms from 20 ms after the corner on.** After the second fix, its tilt is 1.2 times as wrong as
+//!   stated.
+//! - **An x500 loses 100 ms.** The filter isn't too sure at the end of the gap, but it gets so with the next fixes. After
+//!   the second one, the tilt can be 1.5 times as wrong as stated. An Aerosonde turns more slowly and needs no exception.
 //! - **The gap has 300 ms.** The attitude is lost. The solution states a tilt that is uncertain by more than 5 degrees,
 //!   and an application has to start afresh.
 //!
+//! In the second and third of them, the magnetometer makes the filter too sure. The tilt is wrong by several degrees
+//! then, which turns the measured field, and the filter [doesn't count that](strapdown::mag#what-the-model-leaves-out).
+//! Without a magnetometer, the tilt was at most as wrong as stated after each fix.
+//!
 //! **How it is measured:** the mean NEES over 200 flights has to be in the band that holds 99.9 % of such means if the
-//! filter is right. More than 300 means are checked here, so that some would leave a band of 95 % by chance.
+//! filter is right. More than 1,500 means are checked here, so that many would leave a band of 95 % by chance.
 
 use std::array;
 use std::cell::RefCell;
-use std::ops::{Range, RangeInclusive};
+use std::ops::Range;
 use std::rc::Rc;
 
 use strapdown::nalgebra::Matrix3;
@@ -63,6 +69,9 @@ const CORNER: Micros = Micros(9_000_000);
 /// before the turn until the vehicle turns fast.
 const STARTS: [i64; 8] = [STRAIGHT_AHEAD, -60, -40, -20, 0, 20, 40, 60];
 const STRAIGHT_AHEAD: i64 = -4_000;
+
+const X500: &str = "x500";
+const AEROSONDE: &str = "Aerosonde";
 
 /// An estimator that knows the truth.
 struct Truthful(Rc<RefCell<NavSolution>>);
@@ -270,47 +279,80 @@ where
     })
 }
 
+/// The largest mean NEES that is allowed.
+#[derive(Clone, Copy)]
+struct Largest {
+    of_all: f64,
+    of_the_tilt: f64,
+}
+
 /// How wrong a filter may be after a gap. The numbers are over 200 flights.
 struct Limits {
-    /// The mean NEES of all states at the end of the gap.
-    at_the_end: f64,
-    /// The mean NEES of all states after three fixes.
-    after_three_fixes: RangeInclusive<f64>,
-    /// The mean NEES of the tilt at both times.
-    of_the_tilt: f64,
+    at_the_end: Largest,
+    /// After each of the three fixes.
+    after_a_fix: Largest,
     /// How many of the 1,200 positions and velocities of the three fixes are rejected.
     rejected: usize,
 }
 
 impl Limits {
     /// Those for a gap that begins `start` milliseconds after the corner. `None` if the attitude is lost.
-    fn after(start: i64, length: Micros) -> Option<Self> {
-        let band = band_of_all(FLIGHTS, PROBABILITY_OF_THE_BAND);
-        let right = Self {
-            at_the_end: *band.end(),
+    fn after(vehicle: &str, start: i64, length: Micros) -> Option<Self> {
+        let right = Largest {
+            of_all: *band_of_all(FLIGHTS, PROBABILITY_OF_THE_BAND).end(),
             of_the_tilt: *band_of_the_tilt(FLIGHTS, PROBABILITY_OF_THE_BAND).end(),
-            after_three_fixes: band,
-            // It should be 1.2 of them, and it is more than 5 in one of 700 cases.
-            rejected: 5,
         };
-        match (start, length.0 / 1_000) {
-            (STRAIGHT_AHEAD, _) => Some(right),
-            // The largest ones measured are 1.08 for all states and 1.6 for the tilt.
-            (-60, 80) | (-40, 60) | (-20, 40) => Some(Self {
-                at_the_end: 1.1,
-                of_the_tilt: 1.7,
-                ..right
-            }),
-            // The largest ones measured are 1.22 for all states after three fixes, 1.4 for the tilt, and 7 rejected.
-            (_, 100) => Some(Self {
-                after_three_fixes: *right.after_three_fixes.start()..=1.25,
-                of_the_tilt: 1.7,
-                rejected: 10,
-                ..right
-            }),
-            (_, 300) => None,
-            _ => Some(right),
-        }
+        let tilt = |of_the_tilt| Largest { of_the_tilt, ..right };
+        let both = |of_all, of_the_tilt| Largest { of_all, of_the_tilt };
+        // The comments give the largest numbers measured, first for all states and then for the tilt.
+        let (at_the_end, after_a_fix) = match (vehicle, start, length.0 / 1_000) {
+            (_, STRAIGHT_AHEAD, _) => (right, right),
+            (_, _, 300) => return None,
+            // The turn begins in the last 20 ms: 1.08 and 1.61.
+            (X500, -60, 80) | (X500, -40, 60) | (X500, -20, 40) => (both(1.1, 1.7), both(1.1, 1.7)),
+            // The same: 1.03 and 1.33.
+            (AEROSONDE, -60, 80) | (AEROSONDE, -40, 60) => (tilt(1.4), tilt(1.4)),
+            // The magnetometer: 1.04 and 1.35.
+            (X500, 20, 80) => (right, tilt(1.45)),
+            // The magnetometer: 1.15 and 1.69.
+            (X500, -60 | -40 | -20 | 0, 100) => (right, both(1.2, 1.8)),
+            // The magnetometer: 1.22 and 2.36.
+            (X500, 20, 100) => (right, both(1.25, 2.5)),
+            // The magnetometer: 1.05 and 1.64.
+            (X500, 40, 100) => (right, tilt(1.8)),
+            _ => (right, right),
+        };
+        let rejected = match (vehicle, start, length.0 / 1_000) {
+            // 7 were measured.
+            (X500, 20, 100) => 10,
+            // It should be 1.2 of them, and it is more than 5 in one of 700 cases.
+            _ => 5,
+        };
+        Some(Self {
+            at_the_end,
+            after_a_fix,
+            rejected,
+        })
+    }
+
+    /// What a filter has to keep, and whether it did. The means are those at the end of the gap and after each fix.
+    fn promises(&self, of_all: &[f64; 4], of_the_tilt: &[f64; 4], rejected: usize) -> Vec<(&'static str, bool)> {
+        let least_of_all = *band_of_all(FLIGHTS, PROBABILITY_OF_THE_BAND).start();
+        let after_fixes = |means: &[f64; 4], limit: f64| means[1..].iter().all(|mean| *mean <= limit);
+        vec![
+            ("too sure at the end", of_all[0] <= self.at_the_end.of_all),
+            (
+                "too sure of the tilt at the end",
+                of_the_tilt[0] <= self.at_the_end.of_the_tilt,
+            ),
+            ("too sure after a fix", after_fixes(of_all, self.after_a_fix.of_all)),
+            (
+                "too sure of the tilt after a fix",
+                after_fixes(of_the_tilt, self.after_a_fix.of_the_tilt),
+            ),
+            ("too careful after three fixes", of_all[3] >= least_of_all),
+            ("good fixes rejected", rejected <= self.rejected),
+        ]
     }
 }
 
@@ -326,25 +368,15 @@ fn faults(name: &str, gaps: &[&AfterGap], limits: Option<Limits>) -> Vec<String>
          {most:.1} degrees stated"
     );
 
-    let promises = if let Some(limits) = limits {
-        let largest_of_the_tilt = of_the_tilt[0].max(of_the_tilt[3]);
-        vec![
-            ("too sure at the end", of_all[0] <= limits.at_the_end),
-            (
-                "out of the band after three fixes",
-                limits.after_three_fixes.contains(&of_all[3]),
-            ),
-            ("too sure of the tilt", largest_of_the_tilt <= limits.of_the_tilt),
-            ("good fixes rejected", rejected <= limits.rejected),
-        ]
-    } else {
-        vec![("the tilt is stated as if it were known", least > LOST_TILT)]
-    };
+    let promises = limits.map_or_else(
+        || vec![("the tilt is stated as if it were known", least > LOST_TILT)],
+        |limits| limits.promises(&of_all, &of_the_tilt, rejected),
+    );
     let broken = promises.into_iter().filter(|(_, is_kept)| !is_kept);
     broken.map(|(fault, _)| format!("{name}: {fault}")).collect()
 }
 
-fn check_vehicle(name: &str, record: fn(u64) -> Vec<Step>) {
+fn check_vehicle(vehicle: &str, record: fn(u64) -> Vec<Step>) {
     let flights = every_flight(FLIGHTS, |seed| {
         let steps = record(seed);
         [cross_all(ekf, &steps, seed), cross_all(ukf, &steps, seed)]
@@ -353,9 +385,9 @@ fn check_vehicle(name: &str, record: fn(u64) -> Vec<Step>) {
     for (filter, filter_name) in ["EKF", "UKF"].into_iter().enumerate() {
         for (place, start) in STARTS.into_iter().enumerate() {
             for (index, length) in LENGTHS.into_iter().enumerate() {
-                let name = format!("{name}, {filter_name}, {} ms from {start} ms", length.0 / 1_000);
+                let name = format!("{vehicle}, {filter_name}, {} ms from {start} ms", length.0 / 1_000);
                 let gaps: Vec<_> = flights.iter().map(|flight| &flight[filter][place][index]).collect();
-                all_faults.extend(faults(&name, &gaps, Limits::after(start, length)));
+                all_faults.extend(faults(&name, &gaps, Limits::after(vehicle, start, length)));
             }
         }
     }
@@ -364,10 +396,10 @@ fn check_vehicle(name: &str, record: fn(u64) -> Vec<Step>) {
 
 #[test]
 fn after_a_gap_the_filter_of_a_multirotor_is_as_wrong_as_it_says() {
-    check_vehicle("x500", record_a_multirotor);
+    check_vehicle(X500, record_a_multirotor);
 }
 
 #[test]
 fn after_a_gap_the_filter_of_an_aircraft_is_as_wrong_as_it_says() {
-    check_vehicle("Aerosonde", record_an_aircraft);
+    check_vehicle(AEROSONDE, record_an_aircraft);
 }

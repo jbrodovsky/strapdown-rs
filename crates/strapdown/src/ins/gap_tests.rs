@@ -109,12 +109,14 @@ fn what_was_measured_before_a_gap_is_not_doubted() {
     assert!((behind.covariance() - up_to_date.covariance()).amax() < 1e-12);
 }
 
+/// The vehicle turns before the gaps and not after them. So this shows too that a gap that grows still knows the sample
+/// before it.
 #[test]
 fn a_gap_after_a_gap_is_one_long_gap() {
     let across = |gaps: &[SensorEvent]| {
         let mut ins = after_a_sample();
         handle_all(&mut ins, gaps);
-        handle_all(&mut ins, &[turning(120_000)]);
+        handle_all(&mut ins, &[imu(120_000)]);
         snapshot(&ins)
     };
     assert_eq!(

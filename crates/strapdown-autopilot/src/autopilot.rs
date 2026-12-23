@@ -36,6 +36,9 @@
 //! tells the estimator of it with an [`ImuGap`](SensorSample::ImuGap) before the next sample, and the flight goes on.
 //! The docs of the [`Ins`](strapdown::Ins#gaps-in-the-imu-data) say how it gets across, and when it has to start afresh.
 //!
+//! **If you write a driver, take the interval of each sample from its stamp and the one before it**, because every hole
+//! costs the filter two predictions, even one of a microsecond.
+//!
 //! This is how far an x500 got from the same flight without the loss, in simulation at 250 Hz. **On a straight line**,
 //! while it climbed:
 //!
@@ -1521,6 +1524,25 @@ mod tests {
         // The time without data belongs to one step.
         let output = bench.step_with(time_of(4), &[sample(time_of(4))]);
         assert_eq!(output.status, Status::default());
+    }
+
+    #[test]
+    fn a_step_tells_the_sum_of_its_holes() {
+        let mut bench = Bench::new();
+        let output = bench.step_with(time_of(5), &[1, 3, 5].map(|number| sample(time_of(number))));
+        assert_eq!(output.status.without_imu_data, time_of(2));
+        assert_eq!(output.status.event, None);
+    }
+
+    /// The estimator refuses a sample that doesn't begin where its data end, by however little.
+    #[test]
+    fn a_hole_of_a_microsecond_is_a_gap_too() {
+        let mut bench = Bench::new();
+        let (hole_end, end) = (Micros(4_001), Micros(8_001));
+        let output = bench.step_with(end, &[sample(time_of(1)), sample(end)]);
+        assert_eq!(output.status.without_imu_data, Micros(1));
+        let expected = [sample(time_of(1)), gap(time_of(1), hole_end), sample(end)];
+        assert_eq!(bench.autopilot.estimator.given, expected);
     }
 
     /// Also the first one after the start may be missing.

@@ -127,9 +127,10 @@ impl Gap {
     /// grows in proportion to the length of the gap, until that is [`REACH`], because the motion has more time to change.
     /// An error that lasts for `REACH` adds up to as much as a white noise of its size times the root of `REACH`.
     ///
-    /// This allows for a turn that begins inside the gap too. If the motion jumps at a moment of which nothing is known,
-    /// the straight line is wrong by the jump times the length over the root of 12. From 33 ms on, the noise adds up to
-    /// more than that, and in a shorter gap the error is small.
+    /// This allows for a turn that begins or ends inside the gap too. If the motion jumps at a moment of which nothing is
+    /// known, the straight line is wrong by the jump times the length over the root of 12. For a jump from or to rest, the
+    /// noise adds up to about as much over all axes together. A turn that reverses inside the gap jumps by twice as much,
+    /// and the noise doesn't allow for that.
     ///
     /// The noise is the same all through the gap. So it makes no difference if a measurement splits the gap.
     pub(super) fn noise(&self, sensors: &InsNoise) -> InsNoise {
