@@ -3,7 +3,9 @@
 //!
 //! # File layout, format 1
 //!
-//! The file starts with a metadata record `strapdown` whose `format` is `1`. Each message is one
+//! The file starts with a metadata record `strapdown` whose `format` is `1`. If an import moved the
+//! fixes in time, a metadata record `import` follows, whose `fix_offset_us` is what it added to their
+//! stamps, in microseconds. A [`LogReader`] passes over it. Each message is one
 //! [`LogItem`] as a JSON object, on the channel of its kind:
 //!
 //! | Channel | Item |
@@ -77,6 +79,10 @@ mod solution_interval;
 const METADATA_NAME: &str = "strapdown";
 /// The key of the format number in that record.
 const FORMAT_KEY: &str = "format";
+/// The name of the metadata record that says how a recording was imported.
+const IMPORT_NAME: &str = "import";
+/// The key of the fix offset in that record.
+const FIX_OFFSET_KEY: &str = "fix_offset_us";
 /// The format that this version writes and reads.
 const FORMAT: &str = "1";
 const MESSAGE_ENCODING: &str = "json";
@@ -384,6 +390,17 @@ impl LogWriter {
             path: path.to_owned(),
             mcap,
         })
+    }
+
+    /// Notes that an import added `microseconds` to the stamp of each fix.
+    pub(crate) fn note_fix_offset(&mut self, microseconds: i64) -> Result<(), LogError> {
+        let record = Metadata {
+            name: IMPORT_NAME.to_owned(),
+            metadata: BTreeMap::from([(FIX_OFFSET_KEY.to_owned(), microseconds.to_string())]),
+        };
+        self.mcap
+            .write_metadata(&record)
+            .map_err(|cause| not_written(&self.path, cause))
     }
 
     /// Adds `item` to the log.

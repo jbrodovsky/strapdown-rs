@@ -47,7 +47,7 @@ What it doesn't do yet:
 `--fix-offset-s <seconds>` works with both sources. It is added to each fix's stamp, so it is negative
 if the fix was measured before its stamp, as in `--fix-offset-s -0.65`. It is 0 if not given and at most
 10 either way, and it moves nothing but the fixes. A recording needs a negative one if its GNSS course
-turns later than its gyroscope does.
+turns later than its gyroscope does. The log notes the offset, in its metadata record `import`.
 
 ### Tables, as version 1 replayed them
 

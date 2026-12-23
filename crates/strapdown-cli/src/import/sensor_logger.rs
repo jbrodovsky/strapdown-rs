@@ -120,6 +120,7 @@ pub fn sensor_logger(
         fix_path,
         fixes_without_position: fixes.iter().filter(|fix| fix.is_none()).count(),
         fixes: in_order(fixes.into_iter().flatten().collect()),
+        fix_offset,
     };
     Ok(ImportSummary {
         skipped_samples: gyroscope.skipped.saturating_add(accelerometer.skipped()),
