@@ -6,6 +6,9 @@
 //! errors of an IMU and a GNSS receiver ([`ImuErrors`], [`GnssErrors`]) and produces the sensor
 //! events that an estimator takes, from a seed.
 //!
+//! [`BodyState`] and [`AirRelative`] are for bodies that move by the forces on them. Nothing here
+//! simulates one yet.
+//!
 //! # Examples
 //!
 //! ```
@@ -34,9 +37,11 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod body;
 pub mod sensors;
 pub mod trajectory;
 
+pub use body::{AirRelative, BodyState};
 pub use sensors::{GnssErrors, ImuErrors, SimulatedSensors};
 pub use trajectory::{LocalMotion, PrescribedMotion, RollPitchHeadingRate, Stationary, Trajectory, Weave};
 
