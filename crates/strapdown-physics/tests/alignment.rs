@@ -259,6 +259,8 @@ struct Rig {
     sensors: SensorSuite,
     /// What steel or a current nearby adds to the Earth's field.
     nearby: Vec3<Ned, MagneticField>,
+    /// How far off the receiver is to the north: its velocity in m/s, and its position in m.
+    receiver_off: [f64; 2],
     time: Micros,
 }
 
@@ -272,6 +274,7 @@ impl Rig {
             world,
             sensors: SensorSuite::new(*errors, seed).unwrap(),
             nearby: Vec3::zeros(),
+            receiver_off: [0.0; 2],
             time: Micros(0),
         }
     }
@@ -287,6 +290,8 @@ impl Rig {
         while self.time < end {
             self.time = Micros(self.time.0.saturating_add(TICK.0));
             let state = self.world.go_on(self.time);
+            let [speed, distance] = &mut self.receiver_off;
+            *distance += *speed * TICK.as_seconds();
             let from = self.time.since(IMU_INTERVAL);
             let from = from.filter(|_| self.time.0.is_multiple_of(IMU_INTERVAL.0));
             let increment = from.map(|from| self.world.increment(from, self.time));
@@ -307,11 +312,18 @@ impl Rig {
             .with_mag_bias(self.sensors.mag_bias().unwrap())
     }
 
-    /// What the sensors see of a vehicle in `state`.
+    /// What the sensors see of a vehicle in `state`. Only the receiver looks at its position and velocity.
     fn seen(&self, state: BodyState) -> Truth {
         let place = Geodetic::from_ecef(&state.position).unwrap();
+        let [speed, distance] = self.receiver_off;
+        let to_ecef = place.ned_to_ecef();
+        let state_of_receiver = BodyState {
+            position: state.position + to_ecef * Vec3::north_east_down::<length::meter>(distance, 0.0, 0.0),
+            velocity: state.velocity + to_ecef * Vec3::north_east_down::<velocity::meter_per_second>(speed, 0.0, 0.0),
+            ..state
+        };
         Truth {
-            state,
+            state: state_of_receiver,
             air: AirRelative {
                 velocity: state.attitude.inverse() * state.velocity,
                 air: standard_atmosphere(place.height()).unwrap(),
@@ -1128,6 +1140,10 @@ fn without_gnss(sample: &SensorSample) -> bool {
     !matches!(sample, SensorSample::Gnss(_))
 }
 
+fn without_imu(sample: &SensorSample) -> bool {
+    !matches!(sample, SensorSample::Imu(_))
+}
+
 fn without_magnetometer(sample: &SensorSample) -> bool {
     !matches!(sample, SensorSample::Mag(_))
 }
@@ -1186,6 +1202,17 @@ fn half_a_minute_without_gnss_costs_position_and_velocity_until_it_is_back() {
         // that has settled, but not always for one that is just coming back.
         assert_changes(changes.first_chunk::<3>().unwrap(), &expected);
         assert_eq!(vehicle.doubts, [None; 5]);
+    });
+}
+
+/// The filter stays where it is. All that goes on is measured, but nothing in its solution can be trusted.
+#[test]
+fn a_filter_without_imu_data_is_trusted_in_nothing() {
+    watched_flights(FOREVER, |mut vehicle| {
+        vehicle.fly(seconds(60), |_| true);
+        let changes = vehicle.fly(seconds(62), without_imu);
+        let stopped = Some(Doubt::Stopped { since: seconds(60) });
+        assert_changes(&changes, &QUANTITIES.map(|quantity| (60.5, quantity, stopped)));
     });
 }
 
@@ -1251,4 +1278,25 @@ fn a_heading_that_nothing_shows_is_doubted_until_the_vehicle_accelerates() {
     });
     let [sure, before, after] = [0, 1, 2].map(|index| mean(errors.iter().map(|errors| errors[index].powi(2))).sqrt());
     assert!(sure < 8.0 && before > 10.0 && after < 5.0, "{sure}, {before}, {after}");
+}
+
+/// The receiver's velocity and position go off to 3 m/s for 20 s, at once or within 3 s. The filter follows, but the
+/// vehicle doesn't move, so nothing shows its heading.
+#[test]
+fn a_movement_that_only_the_receiver_sees_shows_no_heading() {
+    for faster_each_second in [3.0, 1.0] {
+        watched_flights(FOREVER, |mut vehicle| {
+            vehicle.fly(seconds(100), without_magnetometer);
+            assert!(vehicle.doubts[4].is_some());
+            let mut changes = Vec::new();
+            for second in 1..=20 {
+                vehicle.rig.receiver_off[0] = (faster_each_second * f64::from(second)).min(3.0);
+                changes.extend(vehicle.fly(seconds(100 + second), without_magnetometer));
+            }
+            vehicle.rig.receiver_off = [0.0; 2];
+            changes.extend(vehicle.fly(seconds(160), without_magnetometer));
+            let of_the_heading = changes.iter().any(|change| change.1 == NavQuantity::Heading);
+            assert!(!of_the_heading, "{changes:?}");
+        });
+    }
 }
