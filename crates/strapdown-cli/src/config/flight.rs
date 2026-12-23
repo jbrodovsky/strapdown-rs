@@ -212,6 +212,9 @@ pub struct SensorsConfig {
     /// The time from one fix to the next, in seconds.
     pub gnss_interval_s: f64,
     /// How long after it was measured a fix is available, in seconds.
+    ///
+    /// The estimators can't go back in time yet. A fix that comes after the next IMU sample, so 4 ms late or more, is
+    /// reported as unused.
     pub gnss_delay_s: f64,
     /// The standard deviations of a fix's position to the north, to the east and down, in metres.
     pub gnss_position_m: [f64; 3],

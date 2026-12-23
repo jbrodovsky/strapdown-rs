@@ -107,41 +107,48 @@ pub fn geometric() -> Result<AttitudeController<f64>, ControlFault> {
     Ok(AttitudeController::new(gains, inertia_kg_m2(), limits)?)
 }
 
-/// The attitude controller of three PIDs. It has the gains of [`geometric`], and an integral.
+/// The attitude controller of three PIDs. It has the gains of [`geometric`], and an integral for roll and pitch.
 ///
-/// In a turn, the integral of the yaw axis builds up against the fin, which turns the nose into the air that comes from
-/// the side. If it is weaker than the fin, it takes long to go back, and the aircraft slips sideways until then. The
-/// fin has 0.073 * 210.5 N * 2.8956 m = 45 N m for each rad.
+/// **The yaw axis has no integral, because the fin already turns the nose into the air that comes from the side.** An
+/// integral would hold the nose where it is, against the fin. After each gust, the aircraft would then slip sideways for
+/// some seconds: with a gain of 45 N m/rad, as strong as the fin, it got twice as far off a line in moderate gusts.
 ///
 /// # Errors
 ///
 /// None in practice: the numbers pass the checks of [`PidAttitude::new`].
 pub fn pid() -> Result<PidAttitude, ControlFault> {
     let [roll, pitch, yaw] = torque_limits(surface_torque())?;
-    let roll_and_pitch = Gains::parallel(RATE_GAIN, 10.0, 0.0)?;
-    let against_the_fin = Gains::parallel(RATE_GAIN, 45.0, 0.0)?;
+    let with_integral = Gains::parallel(RATE_GAIN, 10.0, 0.0)?;
+    let without_integral = Gains::parallel(RATE_GAIN, 0.0, 0.0)?;
     let axes = [
-        Pid::new(roll_and_pitch, roll),
-        Pid::new(roll_and_pitch, pitch),
-        Pid::new(against_the_fin, yaw),
+        Pid::new(with_integral, roll),
+        Pid::new(with_integral, pitch),
+        Pid::new(without_integral, yaw),
     ];
     Ok(PidAttitude::new(seconds(RATE_GAIN / ATTITUDE_GAIN), axes)?)
 }
 
 /// The path laws for legs that are flown at `airspeed`.
 ///
-/// They aim as far ahead as the aircraft gets in 4 s, which is twice the `course_time` of [`response`]. Near the leg, the
-/// vector field steers like the line of sight: 2 / pi * 45 degrees * 2 / lookahead = 1 rad / lookahead.
+/// They aim as far ahead as the aircraft gets in 3 s, which is 1.5 times the `course_time` of [`response`]. The farther
+/// ahead they aim, the less they steer against what pushes the aircraft off its leg: with 4 s, it was a quarter to a half
+/// farther off an orbit in moderate gusts. Near the leg, the vector field steers like the line of sight:
+/// 2 / pi * 45 degrees * 2 / lookahead = 1 rad / lookahead.
+///
+/// The gain of the integral line of sight is half the airspeed. After a corner, its integral is wrong, and the aircraft
+/// flies beside the leg until the integral has gone back. With this gain, that is as quick as it can be without a swing
+/// across the leg: the damping ratio is sqrt(airspeed / gain) / 2 = 0.71. From half a minute after a corner on, the
+/// aircraft was 1 m off its leg (RMS), but 4 m with a gain of 0.15 times the airspeed.
 ///
 /// # Errors
 ///
 /// Returns a [`ControlFault::Guidance`] if `airspeed` isn't positive or isn't finite.
 pub fn path_laws(airspeed: Velocity) -> Result<PathLaws, ControlFault> {
     let airspeed = airspeed.get::<velocity::meter_per_second>();
-    let lookahead = 4.0 * airspeed;
+    let lookahead = 3.0 * airspeed;
     Ok(PathLaws {
         line_of_sight: LineOfSight::new(lookahead)?,
-        integral_line_of_sight: IntegralLineOfSight::new(lookahead, 0.15 * airspeed)?,
+        integral_line_of_sight: IntegralLineOfSight::new(lookahead, 0.5 * airspeed)?,
         vector_field: VectorField::new(45.0_f64.to_radians(), 2.0 / lookahead)?,
         pure_pursuit: PurePursuit::new(lookahead)?,
     })

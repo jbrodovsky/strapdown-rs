@@ -345,17 +345,17 @@ through the air for the aircraft.
 | | `gnss`, `baro`, `mag` | whether there is such a sensor | `true` |
 | | `airspeed` | whether there is an airspeed sensor | `true` for the aircraft |
 | | `gnss_interval_s` | time from one fix to the next, 0.001 or more | 1.0 |
-| | `gnss_delay_s` | how long after it was measured a fix is available | 0.0 |
+| | `gnss_delay_s` | how long after it was measured a fix is available. **From 0.004 on, one IMU sample, the estimators use none of the fixes**: they can't go back in time yet, and the vehicle gets lost | 0.0 |
 | | `gnss_position_m` | standard deviations of a fix's position to the north, to the east and down | `[1.5, 1.5, 3.0]` |
 | | `gnss_velocity_m_s` | the same for its velocity | `[0.1, 0.1, 0.2]` |
 | | `gnss_lever_arm_m` | from the centre of mass to the antenna, forward, to the right and down | `[0, 0, -0.1]` |
 | `[vehicle]` | `kind` | `"multirotor"` or `"fixed-wing"` | required |
 | `[estimator]` | | the keys of [`[[estimator]]`](#replaying-a-log) in a replay, with the same defaults. Those of the noise are for a phone, so state the noise of the simulated IMU, as the examples do | |
 | `[guidance]` | `kind` | the law that steers along a leg: `"vector-field"`, `"line-of-sight"`, `"integral-line-of-sight"` or `"pure-pursuit"` | required |
-| | `lookahead_m` | not with `"vector-field"`: how far ahead it aims | the way of 1.25 s, or 3 s with `"pure-pursuit"`; for the aircraft that of 4 s |
-| | `integral_gain_m_s` | only with `"integral-line-of-sight"`: how quickly its integral grows | 0.15 times the speed |
+| | `lookahead_m` | not with `"vector-field"`: how far ahead it aims | the way of 1.25 s, or 3 s with `"pure-pursuit"`; for the aircraft always that of 3 s |
+| | `integral_gain_m_s` | only with `"integral-line-of-sight"`: how quickly its integral grows | 0.15 times the speed; for the aircraft half of it |
 | | `approach_angle_deg` | only with `"vector-field"`: the angle to the leg from far away, up to 90 | 60, or 45 for the aircraft |
-| | `gain_per_m` | only with `"vector-field"`: how soon that angle gets smaller | 1 over the way of 1.25 s, or of 2 s for the aircraft |
+| | `gain_per_m` | only with `"vector-field"`: how soon that angle gets smaller | 1 over the way of 1.25 s, or of 1.5 s for the aircraft |
 | `[controller]` | `kind` | what holds the attitude: `"geometric"` or `"pid"` | required |
 | `[[leg]]` | `kind` | `"line"` or `"orbit"`; one section for each leg, in their order | required |
 | | `north_m`, `east_m` | the end of a line, which begins where the last leg ended; the centre of an orbit | required |
@@ -367,8 +367,8 @@ through the air for the aircraft.
 | `[output]` | | the keys of a replay | |
 
 The defaults of `[guidance]` are for the speed of the fastest leg. An aircraft can't turn on the spot, so let each
-of its legs lead straight into the next one, as the example does. After a right angle at 25 m/s, it was up to 78 m
-off and needed 440 m to get back.
+of its legs lead straight into the next one, as the example does. After a right angle at 25 m/s, it was up to 80 m
+off and needed 270 to 610 m to get back to 2 m, depending on the path law.
 
 ### What a flight leaves
 
