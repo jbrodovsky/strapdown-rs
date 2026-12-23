@@ -1689,7 +1689,7 @@ fn a_noise_key_needs_its_unit_and_a_number_that_noise_can_have() {
         }
         let message = refusal(&format!("{key} = -1"));
         assert!(
-            message.contains(&format!("{key}: it must be zero or more")),
+            message.contains(&format!("{key}: it must be finite and zero or more")),
             "{key}: {message}"
         );
     }

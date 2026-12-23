@@ -1120,7 +1120,7 @@ mod tests {
     }
 
     /// Fixes that hold a NaN or an infinity in one place each.
-    fn fixes_with_bad_numbers() -> [GnssFix; 7] {
+    fn fixes_with_bad_numbers() -> [(&'static str, GnssFix); 7] {
         let mut bad = Matrix3::identity();
         bad[(0, 2)] = f64::NAN;
         let full = |velocity, covariance| FixVelocity::Full {
@@ -1151,7 +1151,15 @@ mod tests {
             position_covariance: Covariance::from_si(bad),
             ..fix(0.0)
         };
-        [position, position_covariance, a, b, c, d, e]
+        [
+            ("gnss position", position),
+            ("gnss position covariance", position_covariance),
+            ("gnss velocity", a),
+            ("gnss velocity covariance", b),
+            ("gnss velocity", c),
+            ("gnss velocity", d),
+            ("gnss velocity covariance", e),
+        ]
     }
 
     #[test]
@@ -1176,9 +1184,9 @@ mod tests {
         }
         // Whether it would wait, be fused at once or be too old.
         for at in [24_000, 20_000, 15_000] {
-            for fix in fixes_with_bad_numbers() {
+            for (what, fix) in fixes_with_bad_numbers() {
                 let (reports, result) = try_handle(&mut ins, &event(at, SensorSample::Gnss(fix)));
-                assert_eq!(result, Err(NavError::NonFinite { what: "gnss" }));
+                assert_eq!(result, Err(NavError::NonFinite { what }));
                 assert_eq!(reports, []);
                 assert_eq!(snapshot(&ins), before);
             }
@@ -1213,11 +1221,14 @@ mod tests {
             },
             ..fix(0.0)
         };
-        for fix in [position(0.0), position(-1.0), ground, full] {
+        for (what, fix) in [
+            (POSITION_COVARIANCE, position(0.0)),
+            (POSITION_COVARIANCE, position(-1.0)),
+            (VELOCITY_COVARIANCE, ground),
+            (VELOCITY_COVARIANCE, full),
+        ] {
             let (reports, result) = try_handle(&mut ins, &event(10_000, SensorSample::Gnss(fix)));
-            let expected = NavError::Invalid {
-                what: "gnss covariance",
-            };
+            let expected = NavError::Invalid { what };
             assert_eq!((reports, result), (Vec::new(), Err(expected)));
         }
         // What some receivers report when they have no fix.
@@ -1231,24 +1242,31 @@ mod tests {
         assert_eq!(handle_all(&mut ins, &[imu(20_000)]), []);
     }
 
+    /// What the errors call the covariances of a fix.
+    const POSITION_COVARIANCE: &str = "gnss position covariance";
+    const VELOCITY_COVARIANCE: &str = "gnss velocity covariance";
+
     /// `covariance`, in SI units, as that of a position, a full velocity and, without its last axis, a
-    /// ground velocity.
-    fn fixes_with_covariance(covariance: Matrix3<f64>) -> [GnssFix; 3] {
+    /// ground velocity, each with what the errors call it.
+    fn fixes_with_covariance(covariance: Matrix3<f64>) -> [(&'static str, GnssFix); 3] {
         let with_velocity = |velocity| GnssFix { velocity, ..fix(0.0) };
+        let position = GnssFix {
+            position_covariance: Covariance::from_si(covariance),
+            ..fix(0.0)
+        };
+        let full = with_velocity(FixVelocity::Full {
+            velocity: Vec3::zeros(),
+            covariance: Covariance::from_si(covariance),
+        });
+        let ground = with_velocity(FixVelocity::Ground {
+            north: Velocity::new::<velocity::meter_per_second>(0.0),
+            east: Velocity::new::<velocity::meter_per_second>(0.0),
+            covariance: Covariance::from_si(covariance.fixed_view::<2, 2>(0, 0).into_owned()),
+        });
         [
-            GnssFix {
-                position_covariance: Covariance::from_si(covariance),
-                ..fix(0.0)
-            },
-            with_velocity(FixVelocity::Full {
-                velocity: Vec3::zeros(),
-                covariance: Covariance::from_si(covariance),
-            }),
-            with_velocity(FixVelocity::Ground {
-                north: Velocity::new::<velocity::meter_per_second>(0.0),
-                east: Velocity::new::<velocity::meter_per_second>(0.0),
-                covariance: Covariance::from_si(covariance.fixed_view::<2, 2>(0, 0).into_owned()),
-            }),
+            (POSITION_COVARIANCE, position),
+            (VELOCITY_COVARIANCE, full),
+            (VELOCITY_COVARIANCE, ground),
         ]
     }
 
@@ -1270,8 +1288,8 @@ mod tests {
             north_and_east(1.2, 1.2) * 1e-12,
             north_and_east(0.5, 0.0) * 1e-12,
         ] {
-            for fix in fixes_with_covariance(covariance) {
-                assert_not_a_covariance(&mut ins, fix);
+            for (what, fix) in fixes_with_covariance(covariance) {
+                assert_not_a_covariance(&mut ins, fix, what);
             }
         }
     }
@@ -1294,23 +1312,19 @@ mod tests {
                 velocity: full(deviations),
                 ..fix(0.0)
             };
-            for fix in [position, velocity] {
-                assert_not_a_covariance(&mut ins, fix);
-            }
+            assert_not_a_covariance(&mut ins, position, POSITION_COVARIANCE);
+            assert_not_a_covariance(&mut ins, velocity, VELOCITY_COVARIANCE);
         }
         let ground = GnssFix {
             velocity: over_ground(3.0, 4.0, -1.0),
             ..fix(0.0)
         };
-        assert_not_a_covariance(&mut ins, ground);
+        assert_not_a_covariance(&mut ins, ground, VELOCITY_COVARIANCE);
     }
 
-    /// Checks that `ins` refuses `fix` for a covariance that none can be, and that nothing changes.
-    fn assert_not_a_covariance(ins: &mut EkfIns, fix: GnssFix) {
-        let error = NavError::Invalid {
-            what: "gnss covariance",
-        };
-        assert_refused(ins, &event(10_000, SensorSample::Gnss(fix)), error);
+    /// Checks that `ins` refuses `fix` because `what` is none that can be, and that nothing changes.
+    fn assert_not_a_covariance(ins: &mut EkfIns, fix: GnssFix, what: &'static str) {
+        assert_refused(ins, &event(10_000, SensorSample::Gnss(fix)), NavError::Invalid { what });
     }
 
     /// One that was turned between axes is symmetric only within rounding.
@@ -1330,7 +1344,7 @@ mod tests {
             // As from a receiver that reports in single precision.
             let single = covariance.map(|value| f64::from(narrow::<f32>(value)));
             for covariance in [covariance, single] {
-                for fix in fixes_with_covariance(covariance) {
+                for (_, fix) in fixes_with_covariance(covariance) {
                     let mut ins = ins_with(config());
                     handle_all(&mut ins, &[imu(10_000)]);
                     let (_, result) = try_handle(&mut ins, &event(10_000, SensorSample::Gnss(fix)));

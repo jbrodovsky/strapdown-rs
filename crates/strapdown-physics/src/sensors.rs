@@ -111,20 +111,23 @@ impl ImuErrors {
         }
     }
 
-    /// Checks that every number is finite and not negative.
+    /// Checks that every number is finite and not negative. The error names the first that isn't.
     fn check(&self) -> Result<(), NavError> {
-        let numbers = [
-            self.accel_noise.si(),
-            self.gyro_noise.si(),
-            self.accel_bias_walk.si(),
-            self.gyro_bias_walk.si(),
-            self.accel_turn_on.value,
-            self.gyro_turn_on.value,
-            self.bias_time_constant.map_or(0.0, |time_constant| time_constant.value),
-            self.accel_limit.value,
-            self.gyro_limit.value,
-        ];
-        check_magnitudes("imu errors", &numbers)
+        let time_constant = self.bias_time_constant.map_or(0.0, |time_constant| time_constant.value);
+        for (what, number) in [
+            ("imu accelerometer noise", self.accel_noise.si()),
+            ("imu gyroscope noise", self.gyro_noise.si()),
+            ("imu accelerometer bias walk", self.accel_bias_walk.si()),
+            ("imu gyroscope bias walk", self.gyro_bias_walk.si()),
+            ("imu accelerometer turn-on bias", self.accel_turn_on.value),
+            ("imu gyroscope turn-on bias", self.gyro_turn_on.value),
+            ("imu bias time constant", time_constant),
+            ("imu accelerometer limit", self.accel_limit.value),
+            ("imu gyroscope limit", self.gyro_limit.value),
+        ] {
+            check_magnitudes(what, &[number])?;
+        }
+        Ok(())
     }
 }
 
@@ -151,8 +154,8 @@ impl GnssErrors {
         if !self.lever_arm.si().iter().all(|component| component.is_finite()) {
             return Err(NavError::NonFinite { what: "gnss lever arm" });
         }
-        check_magnitudes("gnss errors", &self.position_deviations())?;
-        check_magnitudes("gnss errors", &self.velocity_deviations())
+        check_magnitudes("gnss position noise", &self.position_deviations())?;
+        check_magnitudes("gnss velocity noise", &self.velocity_deviations())
     }
 
     /// The standard deviations of the position noise, in metres.
@@ -921,23 +924,36 @@ mod tests {
             |imu, x| imu.accel_limit = Acceleration::new::<acceleration::meter_per_second_squared>(x),
             |imu, x| imu.gyro_limit = AngularVelocity::new::<angular_velocity::radian_per_second>(x),
         ];
+        let names = [
+            "imu accelerometer noise",
+            "imu gyroscope noise",
+            "imu accelerometer bias walk",
+            "imu gyroscope bias walk",
+            "imu accelerometer turn-on bias",
+            "imu gyroscope turn-on bias",
+            "imu bias time constant",
+            "imu accelerometer limit",
+            "imu gyroscope limit",
+        ];
         for (value, finite) in [(-1.0, true), (f64::NAN, false), (f64::INFINITY, false)] {
-            let check = |error| match error {
-                NavError::Invalid { .. } => assert!(finite, "{value}: {error}"),
-                NavError::NonFinite { .. } => assert!(!finite, "{value}: {error}"),
-                _ => panic!("{value}: {error}"),
+            let error = |what| {
+                if finite {
+                    NavError::Invalid { what }
+                } else {
+                    NavError::NonFinite { what }
+                }
             };
-            for set in imu_fields {
+            for (set, what) in imu_fields.into_iter().zip(names) {
                 let mut imu = good;
                 set(&mut imu, value);
-                check(refusal(imu, STEP, None));
+                assert_eq!(refusal(imu, STEP, None), error(what));
             }
             let mut gnss = gnss_errors();
             gnss.position_ned[2] = Length::new::<length::meter>(value);
-            check(refusal(good, STEP, Some(gnss)));
+            assert_eq!(refusal(good, STEP, Some(gnss)), error("gnss position noise"));
             let mut gnss = gnss_errors();
             gnss.velocity_ned[1] = Velocity::new::<velocity::meter_per_second>(value);
-            check(refusal(good, STEP, Some(gnss)));
+            assert_eq!(refusal(good, STEP, Some(gnss)), error("gnss velocity noise"));
         }
         let gnss = GnssErrors {
             lever_arm: Vec3::forward_right_down::<length::meter>(0.0, f64::NAN, 0.0),

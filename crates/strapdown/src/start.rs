@@ -138,8 +138,8 @@ impl StartSigmas {
             (self.velocity.value, "start velocity sigma"),
             (self.tilt.value, "start tilt sigma"),
             (self.heading.value, "start heading sigma"),
-            (self.accel_bias.value, "start accel bias sigma"),
-            (self.gyro_bias.value, "start gyro bias sigma"),
+            (self.accel_bias.value, "start accelerometer bias sigma"),
+            (self.gyro_bias.value, "start gyroscope bias sigma"),
         ];
         let extra = extra.iter().map(|deviation| (*deviation, "start extra sigma"));
         named
@@ -335,10 +335,10 @@ mod tests {
         ("start heading sigma", |sigmas, _, x| {
             sigmas.heading = Angle::new::<angle::radian>(x);
         }),
-        ("start accel bias sigma", |sigmas, _, x| {
+        ("start accelerometer bias sigma", |sigmas, _, x| {
             sigmas.accel_bias = Acceleration::new::<acceleration::meter_per_second_squared>(x);
         }),
-        ("start gyro bias sigma", |sigmas, _, x| {
+        ("start gyroscope bias sigma", |sigmas, _, x| {
             sigmas.gyro_bias = AngularVelocity::new::<angular_velocity::radian_per_second>(x);
         }),
         ("start extra sigma", |_, extra, x| *extra = x),

@@ -280,19 +280,19 @@ impl EstimatorConfig {
         let densities = [
             (
                 self.accel_noise_m_s2_per_sqrt_hz,
-                "accel_noise_m_s2_per_sqrt_hz: it must be zero or more",
+                "accel_noise_m_s2_per_sqrt_hz: it must be finite and zero or more",
             ),
             (
                 self.gyro_noise_rad_s_per_sqrt_hz,
-                "gyro_noise_rad_s_per_sqrt_hz: it must be zero or more",
+                "gyro_noise_rad_s_per_sqrt_hz: it must be finite and zero or more",
             ),
             (
                 self.accel_bias_walk_m_s2_per_sqrt_s,
-                "accel_bias_walk_m_s2_per_sqrt_s: it must be zero or more",
+                "accel_bias_walk_m_s2_per_sqrt_s: it must be finite and zero or more",
             ),
             (
                 self.gyro_bias_walk_rad_s_per_sqrt_s,
-                "gyro_bias_walk_rad_s_per_sqrt_s: it must be zero or more",
+                "gyro_bias_walk_rad_s_per_sqrt_s: it must be finite and zero or more",
             ),
         ];
         for (density, what) in densities {

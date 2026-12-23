@@ -87,31 +87,44 @@ pub struct GnssFix {
 }
 
 impl GnssFix {
-    /// Checks that the fix has finite numbers, covariances that can be one, and a latitude.
+    /// Checks that the fix has finite numbers, covariances that can be one, and a latitude. The error names the
+    /// part of the fix.
     pub(crate) fn check(&self) -> Result<(), NavError> {
-        let (velocity_finite, velocity_possible) = match &self.velocity {
-            FixVelocity::None => (true, true),
+        let position_covariance = self.position_covariance.si();
+        let (velocity_finite, velocity_covariance_finite, velocity_covariance_possible) = match &self.velocity {
+            FixVelocity::None => (true, true, true),
             FixVelocity::Ground {
                 north,
                 east,
                 covariance,
             } => (
-                north.value.is_finite() && east.value.is_finite() && is_finite(covariance.si()),
+                north.value.is_finite() && east.value.is_finite(),
+                is_finite(covariance.si()),
                 is_covariance(covariance.si()),
             ),
             FixVelocity::Full { velocity, covariance } => (
-                is_finite(velocity.si()) && is_finite(covariance.si()),
+                is_finite(velocity.si()),
+                is_finite(covariance.si()),
                 is_covariance(covariance.si()),
             ),
         };
-        let position_covariance = self.position_covariance.si();
-        if !(velocity_finite && is_finite(self.position.si()) && is_finite(position_covariance)) {
-            return Err(NavError::NonFinite { what: "gnss" });
+        for (finite, what) in [
+            (is_finite(self.position.si()), "gnss position"),
+            (is_finite(position_covariance), "gnss position covariance"),
+            (velocity_finite, "gnss velocity"),
+            (velocity_covariance_finite, "gnss velocity covariance"),
+        ] {
+            if !finite {
+                return Err(NavError::NonFinite { what });
+            }
         }
-        if !(velocity_possible && is_covariance(position_covariance)) {
-            return Err(NavError::Invalid {
-                what: "gnss covariance",
-            });
+        for (possible, what) in [
+            (is_covariance(position_covariance), "gnss position covariance"),
+            (velocity_covariance_possible, "gnss velocity covariance"),
+        ] {
+            if !possible {
+                return Err(NavError::Invalid { what });
+            }
         }
         Geodetic::from_ecef(&self.position).map(|_| ())
     }
