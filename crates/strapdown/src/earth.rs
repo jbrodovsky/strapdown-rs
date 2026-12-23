@@ -107,8 +107,9 @@ impl Geodetic {
     ///
     /// # Errors
     ///
-    /// Returns [`NavError::NonFinite`] if one of the three is a NaN or an infinity, and
-    /// [`NavError::Invalid`] if the latitude is beyond 90 degrees either way.
+    /// Returns [`NavError::NonFinite`] if one of the three is a NaN or an infinity,
+    /// [`NavError::Invalid`] if the latitude is beyond 90 degrees either way, and
+    /// [`NavError::NearEarthCentre`] if the position is within 50 km of the Earth's centre.
     ///
     /// # Examples
     ///
@@ -140,6 +141,15 @@ impl Geodetic {
     /// # Ok::<(), strapdown::NavError>(())
     /// ```
     pub fn new(place: LatitudeLongitude, height: Length) -> Result<Self, NavError> {
+        let position = Self::anywhere(place, height)?;
+        if is_near_centre(position.to_ecef().si()) {
+            return Err(NavError::NearEarthCentre);
+        }
+        Ok(position)
+    }
+
+    /// Like [`new`](Self::new), but doesn't check the distance from the Earth's centre.
+    fn anywhere(place: LatitudeLongitude, height: Length) -> Result<Self, NavError> {
         let LatitudeLongitude { latitude, longitude } = place;
         if !(latitude.value.is_finite() && longitude.value.is_finite() && height.value.is_finite()) {
             return Err(NavError::NonFinite {
@@ -200,7 +210,7 @@ impl Geodetic {
         if !r.iter().all(|component| component.is_finite()) {
             return Err(NavError::NonFinite { what: "position" });
         }
-        if r.norm() < CENTRE_EXCLUSION_RADIUS {
+        if is_near_centre(r) {
             return Err(NavError::NearEarthCentre);
         }
         let from_axis = libm::hypot(r.x, r.y);
@@ -213,7 +223,7 @@ impl Geodetic {
             latitude: Angle::new::<angle::radian>(latitude),
             longitude: Angle::new::<angle::radian>(libm::atan2(r.y, r.x)),
         };
-        Self::new(place, Length::new::<length::meter>(height))
+        Self::anywhere(place, Length::new::<length::meter>(height))
     }
 
     /// The rotation from north, east, down at this position to the Earth-fixed axes
@@ -223,6 +233,11 @@ impl Geodetic {
         let about_east = UnitQuaternion::from_axis_angle(&Vector3::y_axis(), -self.latitude.value - FRAC_PI_2);
         Rot::from_raw(about_pole * about_east)
     }
+}
+
+/// Whether the Earth-fixed `position`, in metres, is too close to the Earth's centre for geodetic coordinates.
+fn is_near_centre(position: &Vector3<f64>) -> bool {
+    position.norm() < CENTRE_EXCLUSION_RADIUS
 }
 
 /// The geodetic latitude of a point `from_axis` metres from the polar axis and `z` metres north
@@ -378,6 +393,20 @@ mod tests {
         let east = place(10.0, 190.0, 0.0).to_ecef();
         let west = place(10.0, -170.0, 0.0).to_ecef();
         assert!((east - west).norm().get::<length::meter>() < 1e-8);
+    }
+
+    #[test]
+    fn places_within_50_km_of_the_centre_are_refused() {
+        // The equatorial and polar radii, in metres.
+        for (latitude, down_to_centre) in [(0.0, 6_378_137.0), (90.0, 6_356_752.3), (-90.0, 6_356_752.3)] {
+            for from_centre in [-49_999.0, 0.0, 49_999.0] {
+                assert_eq!(
+                    new_in_degrees(latitude, 30.0, from_centre - down_to_centre),
+                    Err(NavError::NearEarthCentre)
+                );
+            }
+            assert!(new_in_degrees(latitude, 30.0, 50_001.0 - down_to_centre).is_ok());
+        }
     }
 
     #[test]
