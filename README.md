@@ -38,7 +38,9 @@ Three crates. [`strapdown`](crates/strapdown/) and
 [`strapdown-physics`](crates/strapdown-physics/) makes motion that is known exactly, with the IMU
 increments a perfect sensor would report along it, and simulates an IMU and a GNSS receiver with
 errors. The mechanization is tested against the first. With the second, the EKF's and UKF's stated
-uncertainty is checked against their real error over many runs.
+uncertainty is checked against their real error over many runs. It also simulates a vehicle that
+moves by the forces and torques on it, in wind and over the real Earth, and compares that with
+[NASA's reference flights](crates/strapdown-physics/NASA.md). There is no vehicle yet.
 
 [`strapdown-cli`](crates/strapdown-cli/) has the log format: MCAP files of start states, sensor
 events, solutions and measurement reports, written and read as a stream. Its command-line tool,
