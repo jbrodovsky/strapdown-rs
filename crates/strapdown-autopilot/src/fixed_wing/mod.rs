@@ -39,6 +39,12 @@
 //! **A sensor that is stuck at a believable airspeed isn't noticed.** Stuck at 28 m/s with 25 m/s asked for, an
 //! Aerosonde slows down to 20.9 m/s and flies 7 m too low.
 //!
+//! # When the motor fails
+//!
+//! **The aircraft doesn't notice that the motor is gone, and gets slower than its stall speed.** It goes on holding its
+//! height with a thrust that isn't there. An Aerosonde falls to 14 or 15 m/s within 6 s, and then glides at 16 m/s. It
+//! can't turn, because it doesn't bank below the stall speed.
+//!
 //! # The attitude controller
 //!
 //! Any [`AttitudeLaw`](crate::AttitudeLaw) works. It needs no integral, since the elevator that holds the nose up in
@@ -184,6 +190,9 @@ pub struct CourseSpeedHeight {
     pub course_rate: AngularVelocity,
     /// The true airspeed. One below 1.2 times the stall speed counts as that. One that the motor can't give is flown as
     /// closely as the motor allows, at the wanted height.
+    ///
+    /// In gusts and in rising air, the aircraft flies faster than this. For an Aerosonde in air that rises at 4 m/s, it
+    /// is up to 2.4 m/s, and 5 m/s without an airspeed sensor.
     pub airspeed: Velocity,
     /// The height above the ellipsoid, as in [`FlightState::height`].
     pub height: Length,
@@ -234,6 +243,16 @@ pub struct LevelFlight {
 ///
 /// The numbers don't have to be exact: the control learns up to 5 degrees of pitch, and a drag of up to a quarter of
 /// the static thrust, while it flies.
+///
+/// All of them are for the air at sea level. Those that were measured higher up have to be converted, with the density
+/// of the air there over the 1.225 kg/m^3 at sea level:
+///
+/// - Multiply the true airspeeds and the throttles by the square root of that ratio. An indicated airspeed is one for
+///   sea level already.
+/// - Divide `static_thrust` by the ratio.
+/// - The angles and the torques stay as they are.
+///
+/// In 1 km, the ratio is 0.91 and its root 0.95.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FixedWingProperties {
     /// The mass of the whole aircraft.
@@ -247,7 +266,8 @@ pub struct FixedWingProperties {
     /// Level flight at the usual airspeed, which is at least 1.2 times the stall speed.
     pub cruise: LevelFlight,
     /// Level flight at a higher airspeed, by a fifth or more. The nose is lower than in cruise, and the elevator
-    /// further down. If it isn't, the elevator may have the wrong sign, or the aircraft isn't stable.
+    /// further down, or in the same place if the aircraft is only just stable. If the elevator is further up, it may
+    /// have the wrong sign, or the aircraft isn't stable.
     ///
     /// The closer the two flights are, the more an error in reading this one counts. In a turn at 60 degrees of bank,
     /// it counts 3 times if this flight is a fifth faster, and 6 times if it is a tenth faster.
@@ -300,7 +320,10 @@ pub struct FixedWingResponse {
 /// the steps and an example.
 ///
 /// It keeps its airspeed first. Asked to climb faster than the motor allows, or to turn tighter than the wing can carry
-/// it, it climbs and turns as well as it can without getting too slow.
+/// it, it climbs and turns as well as it can without getting too slow. That takes a motor that works.
+///
+/// The thrust in its [`AttitudeThrust`] is that of a propeller standing still. For an Aerosonde in cruise it is 40 N,
+/// of which the aircraft feels 11 N.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FixedWing {
     /// The dynamic pressure at the cruise airspeed, in Pa.
@@ -322,8 +345,8 @@ impl FixedWing {
     /// - one that is not finite, or not more than zero where it has to be,
     /// - a cruise airspeed below 1.2 times the stall speed,
     /// - a throttle above 1 in level flight,
-    /// - a `fast` flight that isn't faster than the one in cruise, or in which the nose isn't lower and the elevator
-    ///   isn't further down,
+    /// - a `fast` flight that isn't faster than the one in cruise, or in which the nose isn't lower, or in which the
+    ///   elevator is further up,
     /// - a surface that turns the aircraft the other way than [`FixedWingActuators`] says.
     pub fn new(properties: &FixedWingProperties, response: &FixedWingResponse) -> Result<Self, ControlFault> {
         check_that_all_are_usable(properties, response)?;
@@ -569,9 +592,10 @@ fn check_that_it_can_fly(properties: &FixedWingProperties) -> Result<(), Control
     } else if fast.pitch >= cruise.pitch {
         // The faster the air, the smaller the angle at which the wing carries the weight.
         "fast.pitch isn't less than cruise.pitch"
-    } else if fast.elevator <= cruise.elevator {
-        // A stable aircraft lifts its nose if it gets faster, and the elevator has to go down to hold it.
-        "fast.elevator isn't more than cruise.elevator, so the aircraft isn't stable"
+    } else if fast.elevator < cruise.elevator {
+        // A stable aircraft lifts its nose if it gets faster, and the elevator has to go down to hold it. If it is only
+        // just stable, both readings may be the same.
+        "fast.elevator is less than cruise.elevator: check its sign, positive is down"
     } else {
         return Ok(());
     };
@@ -845,6 +869,40 @@ mod tests {
         let power = (26.0_f64.powi(2) - 25.0_f64.powi(2)) / (2.0 * GRAVITY * 3.0);
         let more = first(&faster, &flying(25.0))[2] - first(&straight(), &flying(25.0))[2];
         assert!((more - 11.0 * GRAVITY / 25.0 * power).abs() < ROUNDING, "{more}");
+    }
+
+    /// The nose is still up from a climb at 3 m/s, though level flight is asked for.
+    fn still_climbing() -> FlightState {
+        FlightState {
+            velocity: Vec3::north_east_down::<velocity::meter_per_second>(25.0, 0.0, -3.0),
+            ..flying(25.0)
+        }
+    }
+
+    #[test]
+    fn the_climb_that_is_left_gets_its_power_with_and_without_a_reading() {
+        // As a thrust, a climb rate is that times weight / airspeed.
+        let expected = 11.0 * GRAVITY / 25.0 * 3.0;
+        for dynamic_pressure in [flying(25.0).dynamic_pressure, None] {
+            let [climbing, level] = [still_climbing(), flying(25.0)].map(|now| FlightState {
+                dynamic_pressure,
+                ..now
+            });
+            let more = first(&straight(), &climbing)[2] - first(&straight(), &level)[2];
+            assert!((more - expected).abs() < ROUNDING, "{dynamic_pressure:?}: {more}");
+        }
+    }
+
+    /// The aircraft climbs on with just the power that it got for that, so there is no more drag than it thought.
+    #[test]
+    fn the_power_for_the_climb_that_is_left_teaches_no_drag() {
+        let mut vehicle = vehicle();
+        let mut next_thrust = || {
+            let wanted = vehicle.attitude_and_thrust(&straight(), &still_climbing(), seconds(0.02));
+            wanted.unwrap().thrust.value
+        };
+        let (before, after) = (next_thrust(), next_thrust());
+        assert!((after - before).abs() < ROUNDING, "{before} and then {after}");
     }
 
     #[test]
@@ -1158,6 +1216,14 @@ mod tests {
         assert_eq!(vehicle, before);
     }
 
+    /// If an aircraft is only just stable, its elevator hardly moves between the two flights.
+    #[test]
+    fn the_same_elevator_in_both_level_flights_is_accepted() {
+        let mut properties = properties();
+        properties.fast.elevator = properties.cruise.elevator;
+        assert!(FixedWing::new(&properties, &response()).is_ok());
+    }
+
     #[test]
     fn a_setting_that_cannot_work_is_refused_by_name() {
         type Change = fn(&mut FixedWingProperties, &mut FixedWingResponse);
@@ -1179,7 +1245,7 @@ mod tests {
             (|aircraft, _| aircraft.fast.throttle = 1.1, "fast.throttle"),
             (|aircraft, _| aircraft.fast.pitch = aircraft.cruise.pitch, "fast.pitch"),
             (
-                |aircraft, _| aircraft.fast.elevator = aircraft.cruise.elevator,
+                |aircraft, _| aircraft.fast.elevator = aircraft.cruise.elevator - degrees(1.0),
                 "fast.elevator",
             ),
             // Both with the sign of an elevator that is positive when it is up.

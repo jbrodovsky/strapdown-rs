@@ -187,6 +187,9 @@ impl EnergyControl {
     ///
     /// If the motor has too little power even to hold the height, the airspeed stays below the wanted one: the aircraft
     /// sinks for the least airspeed only. In the same way, it doesn't climb to get slower.
+    ///
+    /// This counts on a motor that works. If it is dead, `most` is far too high, so the aircraft doesn't sink in time
+    /// and gets slower than the least airspeed.
     fn share_for_climb(&self, wanted: f64, for_airspeed: f64, [least, most]: [f64; 2], air: &Airflow) -> f64 {
         let for_least_airspeed = power_between(air.airspeed, self.least_airspeed(air), self.airspeed_time);
         let left_at_wanted_airspeed = most - for_airspeed;
