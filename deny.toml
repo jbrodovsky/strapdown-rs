@@ -7,12 +7,16 @@
 all-features = true
 
 # --- Licenses ---------------------------------------------------------------------------------------
-# An allow list: any license not named here fails. That is what keeps copyleft out: GPL, LGPL, AGPL
-# and MPL are not listed, and neither is any license nobody has thought about yet. A crate offered
-# under a choice ("MIT OR LGPL-2.1") passes when one of the choices is listed.
+# An allow list: any license not named here fails. That is what keeps copyleft out: GPL, LGPL and
+# AGPL are not listed, and neither is any license nobody has thought about yet. A crate offered under
+# a choice ("MIT OR LGPL-2.1") passes when one of the choices is listed.
 #
-# Don't add a copyleft license, or an exception for a crate under one, without the maintainer's
-# explicit approval.
+# MPL-2.0 is the one copyleft license allowed. It covers only its own files, so it leaves the license of
+# the code that uses them alone. Changes to those files have to be published, and whoever ships a
+# binary has to say where their source is.
+#
+# Don't add another copyleft license, or an exception for a crate under one, without the
+# maintainer's explicit approval.
 [licenses]
 allow = [
     "0BSD",
@@ -23,6 +27,7 @@ allow = [
     "BSL-1.0",
     "ISC",
     "MIT",
+    "MPL-2.0",
     "Unicode-3.0",
     "Unlicense",
     "Zlib",
