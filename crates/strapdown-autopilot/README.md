@@ -34,6 +34,11 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
   keeps its airspeed before anything else, and flies on if the airspeed sensor fails. In tests, a simulated
   Aerosonde turns at 45 degrees of bank, climbs, and follows lines and orbits in a wind of a quarter of its
   airspeed, on its true state;
+- a pilot for it (`FixedWingPilot`), which flies whole missions. It waits on its launcher until it is thrown, and climbs
+  straight ahead before it turns. **To land,** it circles down beside its place, and then follows a slope against the
+  wind, which it knows from its airspeed and its speed over the ground. Just above the ground it switches the motor off
+  and flares: the lower it is, the slower it sinks. It touches down on its belly and slides to a stop. Up to the flare,
+  a landing can be broken off;
 - path following (`PathFollower`): how to get onto a line or an orbit, stay on it, and know how far it is to
   its end, with any law from
   [`orientate`](https://github.com/jbrodovsky/orientate) that steers along a path (`CourseLaw`). There are
@@ -58,8 +63,13 @@ that it estimates from an IMU, a GNSS receiver, a barometer and a magnetometer w
 **The x500 also flies [whole missions](tests/closed_loop/multirotor_mission/)**, from disarmed to disarmed, in a wind of
 6.25 m/s with moderate gusts, on its true state and on the estimated one. In 20 flights of each, it stays within 3 m of
 where it loiters, and lands within 3 m of its start at less than 1 m/s. That also holds with a range finder that is
-missing, stops or is wrong. What the commander itself does is [tested](tests/commander/) with a vehicle that only
-pretends to fly.
+missing, stops or is wrong.
+
+**So does the [Aerosonde](tests/closed_loop/fixed_wing_mission.rs).** In the same winds, it stays within 5 m of its circle of
+200 m, and touches down within 60 m along and 10 m across, at less than 1.5 m/s and level. In the gusts, about one landing
+in some hundred is harder than that. With a range finder that is missing or wrong by a metre, it is up to 3.3 m/s.
+
+What the commander itself does is [tested](tests/commander/) with a vehicle that only pretends to fly.
 
 This flies the 32 combinations and prints how far each one was from its legs:
 

@@ -77,7 +77,8 @@ pub use commander::{Commander, CommanderConfig, CommanderOutput, CommanderStatus
 pub use doubts::{Doubted, Doubts, LASTING_DOUBT};
 pub use fault::ControlFault;
 pub use fixed_wing::{
-    CourseSpeedHeight, FixedWing, FixedWingActuators, FixedWingProperties, FixedWingResponse, LevelFlight,
+    CourseSpeedHeight, FixedWing, FixedWingActuators, FixedWingCommand, FixedWingMemory, FixedWingPilot,
+    FixedWingProcedures, FixedWingProperties, FixedWingResponse, LandingProcedure, LevelFlight,
 };
 pub use flight::Armed;
 pub use manoeuvre::{Instruction, Manoeuvre, Manoeuvres, Progress, Situation};

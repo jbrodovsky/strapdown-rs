@@ -2,7 +2,6 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::thread;
 
 use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::{SVector, Vector3};
@@ -632,23 +631,4 @@ impl Trip {
 
 fn steps_in(seconds: f64) -> u64 {
     Micros::from_seconds(seconds).unwrap().0 / SAMPLE.0
-}
-
-/// What `fly` gives for each seed from 1 on. The flights are shared out among all threads of the machine.
-pub(crate) fn for_seeds<T: Send>(seeds: u64, fly: impl Fn(u64) -> T + Sync) -> Vec<T> {
-    let threads = thread::available_parallelism().map_or(1, usize::from);
-    let fly = &fly;
-    let mut results = Vec::new();
-    thread::scope(|scope| {
-        let mut workers = Vec::new();
-        for first in 0..threads {
-            let own = (1..=seeds).skip(first).step_by(threads);
-            workers.push(scope.spawn(move || own.map(|seed| (seed, fly(seed))).collect::<Vec<_>>()));
-        }
-        for worker in workers {
-            results.extend(worker.join().unwrap());
-        }
-    });
-    results.sort_by_key(|(seed, _)| *seed);
-    results.into_iter().map(|(_, result)| result).collect()
 }

@@ -17,7 +17,8 @@
 //!    one.
 //! 3. **Share** the power that the motor has: the airspeed comes first, and the climb gets what is left.
 //! 4. **The climb is the pitch, and the sum of both is the thrust.** When a climb ends, the nose needs a moment to come
-//!    down. Until then the aircraft climbs on, and gets the power for that.
+//!    down. Until then the aircraft climbs on, and gets the power for that. If the last call didn't get the climb that it
+//!    asked for, as in rising air, the nose goes farther at once.
 //!
 //! # The propeller
 //!
@@ -56,6 +57,17 @@ const MOST_LEARNED_DRAG: f64 = 0.25;
 /// The most pitch that is learned, in degrees.
 const MOST_LEARNED_PITCH: f64 = 5.0;
 
+/// How much more climb a flare asks for, for each m/s that is missing. It has 2 s to get the sink rate right.
+///
+/// With 2, one landing in three was harder than 1.5 m/s in moderate gusts. With 6, the nose began to swing.
+const FLARE_GAIN: f64 = 4.0;
+
+/// For how long an error must last in a flare until its integral counts as much as the error itself, in s.
+///
+/// The aircraft gets slower all the time, so it needs ever more pitch. Without the integral, four times as many
+/// landings were too hard.
+const FLARE_INTEGRAL_TIME: f64 = 1.0;
+
 /// The energy control of a fixed-wing.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct EnergyControl {
@@ -65,6 +77,7 @@ pub(super) struct EnergyControl {
     height_time: f64,
     /// In s.
     airspeed_time: f64,
+    climb_gain: f64,
     /// The dynamic pressure at the least airspeed that is flown, in Pa.
     least_pressure: f64,
     /// The thrust with full throttle at sea level, in N.
@@ -77,6 +90,8 @@ pub(super) struct EnergyControl {
     learned_drag: Pid<f64>,
     /// In rad, on top of the pitch that the other numbers give. It only integrates.
     learned_pitch: Pid<f64>,
+    /// How much more climb a flare asks for, in m/s, on top of the wanted one.
+    flare: Pid<f64>,
     asked: Option<Asked>,
 }
 
@@ -104,16 +119,19 @@ impl EnergyControl {
         let angle_of_attack = |flight: &LevelFlight| [1.0 / sea_level_pressure(flight.airspeed), flight.pitch.value];
         let (cruise, fast) = (&properties.cruise, &properties.fast);
         let learn = Gains::parallel(0.0, 1.0 / response.learning_time.value, 0.0)?;
+        let flare = Gains::parallel(FLARE_GAIN, FLARE_GAIN / FLARE_INTEGRAL_TIME, 0.0)?;
         Ok(Self {
             weight: properties.mass.value * GRAVITY,
             height_time: response.height_time.value,
             airspeed_time: response.airspeed_time.value,
+            climb_gain: response.climb_gain,
             least_pressure: LEAST_AIRSPEED * LEAST_AIRSPEED * sea_level_pressure(properties.stall_speed),
             static_thrust,
             drag: Line::through(drag(cruise), drag(fast)),
             angle_of_attack: Line::through(angle_of_attack(cruise), angle_of_attack(fast)),
             learned_drag: Pid::new(learn, OutputLimits::symmetric(MOST_LEARNED_DRAG * static_thrust)?),
             learned_pitch: Pid::new(learn, OutputLimits::symmetric(MOST_LEARNED_PITCH.to_radians())?),
+            flare: Pid::new(flare, OutputLimits::symmetric(STEEPEST * properties.stall_speed.value)?),
             asked: None,
         })
     }
@@ -171,20 +189,23 @@ impl EnergyControl {
     }
 
     /// The pitch in rad and the thrust in N with which the aircraft gets to the height and the airspeed of `command`,
-    /// while it turns with this `bank` in rad.
+    /// while it turns with this `bank` in rad and the motor gives up to `most_thrust` in N.
     pub(super) fn pitch_and_thrust(
         &mut self,
         command: &CourseSpeedHeight,
         now: &FlightState,
         air: &Airflow,
         bank: f64,
+        most_thrust: f64,
         elapsed: f64,
     ) -> Result<(f64, f64), ControlError> {
+        self.flare.reset();
         let present_climb = -now.velocity.si().z;
+        let missing_climb = self.asked.map_or(0.0, |asked| asked.climb - present_climb);
         let (learned_drag, learned_pitch) = self.learn(present_climb, air, elapsed)?;
         let drag = self.drag.at(air.dynamic_pressure) + learned_drag;
         let thrust_per_power = self.weight / air.airspeed;
-        let [least, most] = [0.0, self.full_thrust(air.density)].map(|thrust| (thrust - drag) / thrust_per_power);
+        let [least, most] = [0.0, most_thrust].map(|thrust| (thrust - drag) / thrust_per_power);
 
         let wanted_climb = command.climb_rate.value + (command.height - now.height).value / self.height_time;
         let for_airspeed = self.power_for_airspeed(command, air);
@@ -201,8 +222,31 @@ impl EnergyControl {
         // The nose is above the path by the angle of attack. In a bank, only a part of that angle is upward.
         let load = 1.0 / libm::cos(bank);
         let nose_above_path = self.angle_of_attack.at(load / air.dynamic_pressure) * libm::cos(bank);
-        let slope = (climb / air.airspeed).clamp(-STEEPEST, STEEPEST);
-        Ok((libm::asin(slope) + nose_above_path + learned_pitch, thrust))
+        // Without a reading, nobody would notice that the nose is too high for the motor.
+        let gain = if air.is_measured { self.climb_gain } else { 0.0 };
+        let climb_to_ask = climb + gain * missing_climb;
+        Ok((path_angle(climb_to_ask, air) + nose_above_path + learned_pitch, thrust))
+    }
+
+    /// The pitch in rad with which the aircraft climbs at `climb` in m/s in straight flight, or sinks if that is below
+    /// zero, whatever this does to its airspeed.
+    ///
+    /// This is for the last moments of a landing. It follows the climb rate much more closely than
+    /// [`pitch_and_thrust`](Self::pitch_and_thrust), and there is no thrust to share.
+    pub(super) fn flare_pitch(
+        &mut self,
+        climb: f64,
+        now: &FlightState,
+        air: &Airflow,
+        elapsed: f64,
+    ) -> Result<f64, ControlError> {
+        // What comes of a flare says nothing about the numbers of the aircraft, so it teaches nothing.
+        self.asked = None;
+        let present_climb = -now.velocity.si().z;
+        let (_, learned_pitch) = self.learn(present_climb, air, elapsed)?;
+        let climb_to_ask = climb + self.flare.update(&climb, &present_climb, elapsed)?;
+        let nose_above_path = self.angle_of_attack.at(1.0 / air.dynamic_pressure);
+        Ok(path_angle(climb_to_ask, air) + nose_above_path + learned_pitch)
     }
 
     /// Step 1: the drag in N and the pitch in rad that have to be added to what the numbers of the aircraft say.
@@ -266,9 +310,14 @@ impl EnergyControl {
     }
 
     /// The thrust with full throttle in air of this `density`, in N.
-    fn full_thrust(&self, density: f64) -> f64 {
+    pub(super) fn full_thrust(&self, density: f64) -> f64 {
         self.static_thrust * density / SEA_LEVEL_DENSITY
     }
+}
+
+/// How far the path points up in rad, in a climb at this rate in m/s.
+fn path_angle(climb: f64, air: &Airflow) -> f64 {
+    libm::asin((climb / air.airspeed).clamp(-STEEPEST, STEEPEST))
 }
 
 /// The power over the weight that takes the airspeed `from` one `to` another, both in m/s, in `duration` seconds.
