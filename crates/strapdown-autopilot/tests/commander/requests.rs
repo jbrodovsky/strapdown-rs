@@ -2,7 +2,7 @@
 
 use strapdown_autopilot::{Mode, Refusal, Request};
 
-use crate::bench::{Bench, demo_mission, disarmed, in_words};
+use crate::bench::{Bench, armed, demo_mission, disarmed, in_words};
 use crate::stand_in::Word;
 
 /// Two commanders get the same events. One of them is asked for all that it has to refuse, and gives the same output
@@ -35,6 +35,7 @@ fn a_refused_request_changes_nothing() {
             if in_words(&output.status) == when {
                 break;
             }
+            armed(&output.status);
         }
         for (request, refusal) in refused {
             assert_eq!(asked.commander.request(*request), Err(*refusal), "{when}: {request:?}");
