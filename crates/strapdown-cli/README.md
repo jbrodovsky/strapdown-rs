@@ -412,9 +412,9 @@ They appear when the flight has come to its end, as those of a replay do. A flig
 as they were, and **its log is kept as `failed-flight.mcap`**. That happens if the vehicle doesn't get to the end of
 its legs in 30 s more than twice the time that these should take, or if the simulation fails.
 
-**The same config gives the same files, bit for bit, on the same machine.** On another platform, the last bits may differ. A replay of `flight.mcap` with the estimator of the flight
-gives the same solutions and reports, also bit for bit. So other estimators can be compared on the flight, with this
-config for `replay`:
+**The same config gives the same files, bit for bit, on the same machine.** On another platform, the last bits may
+differ. A replay of `flight.mcap` with the estimator of the flight gives the same solutions and reports, also bit for
+bit. So other estimators can be compared on the flight, with this config for `replay`:
 
 ```toml
 [source]
