@@ -163,7 +163,7 @@ impl<T: RealField + Copy> PositionModel<T> {
     /// # Errors
     ///
     /// Returns [`NavError::NonFinite`] if the fix's position holds a NaN or an infinity, and
-    /// [`NavError::NearEarthCentre`] if it is within 1 km of the Earth's centre.
+    /// [`NavError::NearEarthCentre`] if it is within 50 km of the Earth's centre.
     pub fn new(fix: &GnssFix, lever_arm: Vec3<Body, Position>) -> Result<Self, NavError> {
         Ok(Self {
             lever_arm,
@@ -190,7 +190,7 @@ impl<T: RealField + Copy> VelocityModel<T> {
     /// # Errors
     ///
     /// Returns [`NavError::NonFinite`] if `fix_position` holds a NaN or an infinity, and
-    /// [`NavError::NearEarthCentre`] if it is within 1 km of the Earth's centre.
+    /// [`NavError::NearEarthCentre`] if it is within 50 km of the Earth's centre.
     pub fn new(
         fix_position: &Vec3<Ecef, Position>,
         covariance: &Matrix3<f64>,
@@ -208,7 +208,7 @@ impl<T: RealField + Copy> VelocityModel<T> {
 /// Predicts the antenna's velocity to the north and to the east.
 ///
 /// The axes are those at the antenna's predicted position. If that has no latitude, being within
-/// 1 km of the Earth's centre or not finite, the prediction is NaN and the Jacobian is an error,
+/// 50 km of the Earth's centre or not finite, the prediction is NaN and the Jacobian is an error,
 /// so the filter refuses the update.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GroundVelocityModel<T: RealField + Copy> {

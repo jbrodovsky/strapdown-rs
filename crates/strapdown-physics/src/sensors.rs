@@ -245,7 +245,7 @@ impl Receiver {
     /// A fix of an antenna whose true position and velocity are `position` and `velocity`, with
     /// noise along north, east and down there.
     ///
-    /// A position within 1 km of the Earth's centre, or not finite, has no north, east and down.
+    /// A position within 50 km of the Earth's centre, or not finite, has no north, east and down.
     /// The fix is then NaN, which an estimator refuses.
     fn measure(&mut self, position: Vec3<Ecef, Position>, velocity: Vec3<Ecef, LinearVelocity>) -> GnssFix {
         let ned_to_ecef = Geodetic::from_ecef(&position).map_or_else(

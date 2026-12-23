@@ -462,7 +462,7 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     ///   It gives the stamp that was needed and the one that was found.
     /// - [`NavError::Invalid`] if an IMU interval or a gap is empty, or if a covariance of a fix is not
     ///   symmetric, within rounding, and positive definite.
-    /// - [`NavError::NearEarthCentre`] if a fix is within 1 km of the Earth's centre.
+    /// - [`NavError::NearEarthCentre`] if a fix is within 50 km of the Earth's centre.
     ///
     /// [`NavError::Filter`] means that a step of the filter failed:
     ///
@@ -489,7 +489,7 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     ///
     /// The covariances are the filter's own, at [`filter_time`](Ins::filter_time), turned into
     /// north, east and down at the solution's position. They are NaN if that position has no
-    /// latitude, being within 1 km of the Earth's centre or not finite.
+    /// latitude, being within 50 km of the Earth's centre or not finite.
     fn solution(&self) -> NavSolution {
         let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
         let mean = self.filter.mean();

@@ -90,7 +90,7 @@ impl StartState {
     /// The covariance a filter starts from, in the order of the error state of [`NavState`].
     /// `extra` holds the standard deviations of the extra states.
     ///
-    /// The attitude block is NaN if the position has no latitude, being within 1 km of the Earth's
+    /// The attitude block is NaN if the position has no latitude, being within 50 km of the Earth's
     /// centre or not finite. Filters refuse such a covariance.
     pub fn covariance<T: RealField + Copy, const E: usize, const N: usize>(&self, extra: [f64; E]) -> SMatrix<T, N, N> {
         let () = NavState::<T, E, N>::DIMENSIONS_AGREE;

@@ -23,8 +23,10 @@ const GRAVITATIONAL_CONSTANT: f64 = 3.986_004_418e14;
 const J2: f64 = 1.082_627e-3;
 /// The Earth's rotation rate, in rad/s.
 const ROTATION_RATE: f64 = 7.292_115e-5;
-/// Latitude and height are refused within this distance of the Earth's centre, in metres.
-const CENTRE_EXCLUSION_RADIUS: f64 = 1_000.0;
+/// Latitude and height are refused within this distance of the Earth's centre, in metres. Closer than
+/// a e^2 (42.7 km) in the plane of the equator, and about 42.8 km on the polar axis, geodetic coordinates
+/// aren't unique, and Bowring's iteration can give a latitude beyond 90 degrees.
+const CENTRE_EXCLUSION_RADIUS: f64 = 50_000.0;
 
 /// A position given by WGS84 latitude, longitude and height.
 ///
@@ -135,14 +137,13 @@ impl Geodetic {
 
     /// The geodetic position of `position`, by Bowring's iteration.
     ///
-    /// The latitude is within 90 degrees either way, as [`Geodetic::new`] requires, for every position
-    /// further than 43 km from the Earth's centre. Closer than that, where geodetic coordinates are
-    /// not unique, it can be up to 180 degrees.
+    /// The latitude is always within 90 degrees either way.
     ///
     /// # Errors
     ///
-    /// Returns [`NavError::NonFinite`] if `position` holds a NaN or an infinity, and
-    /// [`NavError::NearEarthCentre`] if it is within 1 km of the Earth's centre.
+    /// Returns [`NavError::NonFinite`] if `position` holds a NaN or an infinity, or is so far away that
+    /// its height is beyond what an `f64` holds, and [`NavError::NearEarthCentre`] if it is within 50 km
+    /// of the Earth's centre.
     pub fn from_ecef(position: &Vec3<Ecef, Position>) -> Result<Self, NavError> {
         let r = position.si();
         if !r.iter().all(|component| component.is_finite()) {
@@ -157,11 +158,11 @@ impl Geodetic {
         // Unlike `from_axis / cos_latitude - radius`, this form holds at the poles.
         let height = from_axis * cos_latitude + r.z * sin_latitude
             - SEMI_MAJOR_AXIS * libm::sqrt(1.0 - ECCENTRICITY_SQUARED * sin_latitude * sin_latitude);
-        Ok(Self {
-            latitude: Angle::new::<angle::radian>(latitude),
-            longitude: Angle::new::<angle::radian>(libm::atan2(r.y, r.x)),
-            height: Length::new::<length::meter>(height),
-        })
+        Self::new(
+            Angle::new::<angle::radian>(latitude),
+            Angle::new::<angle::radian>(libm::atan2(r.y, r.x)),
+            Length::new::<length::meter>(height),
+        )
     }
 
     /// The rotation from north, east, down at this position to the Earth-fixed axes
@@ -338,12 +339,42 @@ mod tests {
     }
 
     #[test]
-    fn positions_within_a_kilometre_of_the_centre_are_refused() {
+    fn positions_within_50_km_of_the_centre_are_refused() {
         assert_eq!(
-            Geodetic::from_ecef(&Vec3::new::<length::meter>(0.0, 0.0, 999.0)),
+            Geodetic::from_ecef(&Vec3::new::<length::meter>(0.0, 0.0, 49_999.0)),
             Err(NavError::NearEarthCentre)
         );
-        assert!(Geodetic::from_ecef(&Vec3::new::<length::meter>(0.0, 0.0, 1001.0)).is_ok());
+        assert!(Geodetic::from_ecef(&Vec3::new::<length::meter>(0.0, 0.0, 50_001.0)).is_ok());
+    }
+
+    /// Every half degree from pole to pole, the equator among them.
+    #[test]
+    fn a_position_that_is_not_refused_has_a_latitude_that_new_accepts() {
+        for half_degrees in -180..=180 {
+            let (sine, cosine) = (f64::from(half_degrees) / 2.0).to_radians().sin_cos();
+            let at = |distance: f64| {
+                Geodetic::from_ecef(&Vec3::new::<length::meter>(distance * cosine, 0.0, distance * sine))
+            };
+            // A millimetre further out, so that rounding can't bring the first one inside.
+            for distance in [50_000.001, 51_000.0, 100_000.0, 6_000_000.0] {
+                let found = at(distance).unwrap();
+                assert!(
+                    Geodetic::new(found.latitude(), found.longitude(), found.height()).is_ok(),
+                    "{half_degrees} half degrees at {distance} m: {found:?}"
+                );
+            }
+            assert_eq!(at(49_900.0), Err(NavError::NearEarthCentre));
+        }
+    }
+
+    #[test]
+    fn a_position_too_far_for_its_height_to_be_a_number_is_refused() {
+        assert_eq!(
+            Geodetic::from_ecef(&Vec3::new::<length::meter>(f64::MAX, f64::MAX, f64::MAX)),
+            Err(NavError::NonFinite {
+                what: "geodetic position"
+            })
+        );
     }
 
     #[test]

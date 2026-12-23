@@ -46,6 +46,7 @@
 //! while it has no position.
 
 use std::collections::VecDeque;
+use std::f64::consts::PI;
 
 use ::ekf2::types::{GnssSample, ImuSample};
 use ::ekf2::{ControlStatus, Ekf, GnssControl, HeightReference, ImuControl, SolnStatus};
@@ -424,23 +425,17 @@ impl Ekf2 {
     }
 
     /// The newest that it has, or the start until its first fix has told it where it is. Not a number
-    /// throughout if what it gives is not a place on the Earth.
+    /// throughout if what it gives is not finite.
     fn position_velocity_attitude(&self) -> (Vec3<Ecef, Position>, Vec3<Ecef, LinearVelocity>, Rot<Body, Ecef>) {
         if !self.filter.global_origin_valid() {
             return (self.start.position, self.start.velocity, self.start.attitude);
         }
         let (latitude, longitude, height) = self.filter.lat_lon_alt();
-        let place = Geodetic::new(
-            Angle::new::<angle::degree>(latitude),
-            Angle::new::<angle::degree>(longitude),
-            Length::new::<length::meter>(f64::from(height)),
-        );
-        let Ok(place) = place else {
+        let Some((place, to_ecef)) = place_and_axes(latitude, longitude, f64::from(height)) else {
             let nowhere = Vector3::repeat(f64::NAN);
             let attitude = UnitQuaternion::new_unchecked(Quaternion::from_vector(Vector4::repeat(f64::NAN)));
             return (Vec3::from_si(nowhere), Vec3::from_si(nowhere), Rot::from_raw(attitude));
         };
-        let to_ecef = place.ned_to_ecef();
         let velocity = vector::<velocity::meter_per_second, Ned, _>(self.filter.velocity_ned());
         (place.to_ecef(), to_ecef * velocity, to_ecef * self.attitude())
     }
@@ -515,6 +510,38 @@ fn diagonal(variances: [f32; 3]) -> Matrix3<f64> {
     Matrix3::from_diagonal(&Vector3::from(variances).cast())
 }
 
+/// The place that EKF2 gives, and the turn from its north, east and down to the Earth-fixed axes. `None`
+/// if a number is not finite.
+///
+/// EKF2 counts its latitude on over a pole, up to 180 degrees either way. Such a latitude is the point as
+/// far short of 180 degrees on the opposite meridian, where north and east are the other way round.
+fn place_and_axes(
+    latitude_degrees: f64,
+    longitude_degrees: f64,
+    height_meters: f64,
+) -> Option<(Geodetic, Rot<Ned, Ecef>)> {
+    let past_a_pole = latitude_degrees.abs() > 90.0;
+    let (latitude, longitude) = if past_a_pole {
+        (
+            180_f64.copysign(latitude_degrees) - latitude_degrees,
+            longitude_degrees + 180.0,
+        )
+    } else {
+        (latitude_degrees, longitude_degrees)
+    };
+    let place = Geodetic::new(
+        Angle::new::<angle::degree>(latitude),
+        Angle::new::<angle::degree>(longitude),
+        Length::new::<length::meter>(height_meters),
+    )
+    .ok()?;
+    let mut axes = place.ned_to_ecef();
+    if past_a_pole {
+        axes = Rot::from_raw(axes.raw() * UnitQuaternion::from_axis_angle(&Vector3::z_axis(), PI));
+    }
+    Some((place, axes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -529,6 +556,42 @@ mod tests {
             ("EKF2_GYR_B_NOISE", 0.001),
         ];
         assert_eq!(settings, documented);
+    }
+
+    /// EKF2 counts on past 90 degrees when it crosses a pole.
+    #[test]
+    fn a_latitude_past_a_pole_is_the_same_point_with_the_same_axes() {
+        let (place, axes) = place_and_axes(91.0, 10.0, 100.0).unwrap();
+        assert!((place.latitude().get::<angle::degree>() - 89.0).abs() < 1e-12);
+        assert!((place.longitude().get::<angle::degree>() - 190.0).abs() < 1e-12);
+        // North, east and down at 91 degrees, as Groves eq. 2.150 has them for any latitude.
+        let (sin_latitude, cos_latitude) = 91_f64.to_radians().sin_cos();
+        let (sin_longitude, cos_longitude) = 10_f64.to_radians().sin_cos();
+        let expected = [
+            [
+                -sin_latitude * cos_longitude,
+                -sin_latitude * sin_longitude,
+                cos_latitude,
+            ],
+            [-sin_longitude, cos_longitude, 0.0],
+            [
+                -cos_latitude * cos_longitude,
+                -cos_latitude * sin_longitude,
+                -sin_latitude,
+            ],
+        ];
+        let turned = axes.raw().to_rotation_matrix();
+        for (axis, components) in expected.iter().enumerate() {
+            assert!((turned.matrix().column(axis) - Vector3::from_row_slice(components)).norm() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn a_latitude_short_of_a_pole_is_left_alone() {
+        let (place, axes) = place_and_axes(-45.0, 10.0, 100.0).unwrap();
+        assert_eq!(place.latitude(), Angle::new::<angle::degree>(-45.0));
+        assert_eq!(axes.raw(), place.ned_to_ecef().raw());
+        assert!(place_and_axes(45.0, 10.0, f64::NAN).is_none());
     }
 
     #[test]

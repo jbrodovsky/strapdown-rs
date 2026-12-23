@@ -21,7 +21,8 @@
 //!   horizontal accuracy the fix has no position, and with a negative accuracy of the speed it has no
 //!   velocity. A negative vertical accuracy counts as 1000 m.
 //! - **Invalid places:** a fix has no position either if its latitude is beyond 90 degrees or its
-//!   longitude beyond 180 either way, or if one of its coordinates is not finite.
+//!   longitude beyond 180 either way, if one of its coordinates is not finite, or if its height puts it
+//!   within 50 km of the Earth's centre.
 //! - **Sign of the force:** if the accelerometer reads gravity upside down at the start, every force
 //!   is negated.
 //! - **Order:** events come in the order in which they became available, the IMU's first when two
@@ -232,7 +233,7 @@ impl FixReport {
             Length::new::<length::meter>(self.height),
         );
         let position = place.ok()?.to_ecef();
-        // Fails at the Earth's centre.
+        // Fails within 50 km of the Earth's centre, which only a height far below the ground gives.
         Geodetic::from_ecef(&position).ok()?;
         let horizontal = variance(self.horizontal_accuracy, &HORIZONTAL);
         let vertical = variance(self.vertical_accuracy, &VERTICAL);
