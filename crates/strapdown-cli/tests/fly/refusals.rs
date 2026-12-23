@@ -442,7 +442,7 @@ fn a_number_that_can_not_be_used() {
             ("mag = true", "mag = true\nname = \" \""),
             // The plots have lines with these names.
             ("mag = true", "mag = true\nname = \"truth\""),
-            ("mag = true", "mag = true\nname = \"legs\""),
+            ("mag = true", "mag = true\nname = \"path\""),
         ],
     );
     assert_numbers_refused(
