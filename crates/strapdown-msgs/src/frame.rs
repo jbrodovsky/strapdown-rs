@@ -45,7 +45,7 @@ pub fn write<'a>(message: &Message, buffer: &'a mut [u8; LONGEST_FRAME]) -> Resu
     let (first_zero, rest) = buffer.split_first_mut().ok_or(TooLong)?;
     *first_zero = 0;
     // From the inside out: this puts the checksum behind what it is given, and passes all of it on to COBS, which adds
-    // the last zero.
+    // the last zero. The only error that postcard has for a message is that the buffer is full.
     let without_zeros = Cobs::try_new(Slice::new(rest)).map_err(|_| TooLong)?;
     let with_checksum = CrcModifier::new(without_zeros, CHECKSUM.digest());
     let written = postcard::serialize_with_flavor(&(VERSION, message), with_checksum).map_err(|_| TooLong)?;

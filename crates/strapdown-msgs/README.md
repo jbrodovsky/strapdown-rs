@@ -52,7 +52,10 @@ damage, the next zero is a border again. This asks the vehicle to hold:
 - **Damage is noticed:** the tests flip each bit of each kind of message, and cut frames at each byte. About one in
   4,000,000,000 frames of rubbish would get past the checksum.
 - **Another version is refused,** with both versions in the reason. Whoever changes a message counts the version up, and
-  a test fails until they do.
+  a test fails until they do. The version has to stay the first byte and the checksum the last four, or an older
+  reader sees only damage.
+- **A mission has to be sent whole.** An item of another mission begins anew, so two that are sent at the same time never
+  arrive.
 
 ## Sizes
 

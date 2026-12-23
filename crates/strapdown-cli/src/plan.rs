@@ -184,19 +184,15 @@ fn check_landing_area(request: &RouteRequest, rule: &FlightRule) -> Result<(), R
     rule.check_around(*start, *landing_area, ground)
         .map_err(|problem| RouteError::BadPlace { end, problem })?;
     let highest = ground.highest_within(*landing_area).height_at((*start).into());
-    let rise = highest
-        .zip(ground.height_at((*start).into()))
-        .map(|(highest, here)| highest - here);
-    match rise {
-        Some(rise) if rise > Length::default() => Err(RouteError::BadPlace {
-            end,
-            problem: PlaceProblem::Hilly {
-                distance: *landing_area,
-                rise,
-            },
-        }),
-        _ => Ok(()),
-    }
+    let problem = match highest.zip(ground.height_at((*start).into())) {
+        Some((highest, here)) if highest > here => PlaceProblem::Hilly {
+            distance: *landing_area,
+            rise: highest - here,
+        },
+        Some(_) => return Ok(()),
+        None => PlaceProblem::OffTheMap,
+    };
+    Err(RouteError::BadPlace { end, problem })
 }
 
 /// What is in the way if there is no route between the `ends`. It looks for one at the `highest` height, where the vehicle
