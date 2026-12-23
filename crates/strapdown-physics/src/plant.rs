@@ -142,7 +142,8 @@ pub struct Simulator<F: Airframe<A>, const A: usize> {
 impl<F: Airframe<A>, const A: usize> Simulator<F, A> {
     /// The vehicle of `dynamics` with `sensors`, whose actuators do `actuators` until the first command.
     ///
-    /// To start in steady flight, give `dynamics` the state of that flight, and here the actuators that keep it.
+    /// To start in steady flight, give `dynamics` the state of that flight, and here the actuators that keep it. To
+    /// start on a launcher, make them with [`FlightDynamics::on_launcher`].
     ///
     /// The flight starts at the time of `dynamics`. When this returns, the sensors that are due then have measured.
     /// The IMU has its first interval ahead of it.
@@ -188,6 +189,15 @@ impl<F: Airframe<A>, const A: usize> Simulator<F, A> {
     /// The same as [`FlightDynamics::air`].
     pub fn air(&self) -> Result<AirRelative, NavError> {
         self.dynamics.air()
+    }
+
+    /// Launches the aircraft that waits on a [launcher](crate::launcher).
+    ///
+    /// # Errors
+    ///
+    /// The same as [`FlightDynamics::launch`].
+    pub fn launch(&mut self) -> Result<(), NavError> {
+        self.dynamics.launch()
     }
 
     /// Lets every sensor measure that is due and has not measured yet. If there is none, nothing changes.

@@ -35,9 +35,9 @@
 //!
 //! # On the ground
 //!
-//! It has no wheels. It lies on its belly, which has a point under the nose and one at the back, and leans on one wing
-//! tip by 8.5 degrees. The other points are the second wing tip and the tail. Each sinks in by 5 mm when it carries its
-//! share of the weight.
+//! It has no wheels, and starts from a [launcher](crate::launcher). On the ground it lies on its belly, which has a
+//! point under the nose and one at the back, and leans on one wing tip by 8.5 degrees. The other points are the second
+//! wing tip and the tail. Each sinks in by 5 mm when it carries its share of the weight.
 //!
 //! **These points are ours.** No source says where the belly is. They fit the
 //! [published length](https://www.designation-systems.net/dusrm/app2/q-19.html) of the Aerosonde, 1.74 m, with the

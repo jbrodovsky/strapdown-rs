@@ -22,6 +22,9 @@
 //! [`FlightDynamics::with_ground`] puts [ground](crate::ground) below the vehicle. Its forces and torques are then
 //! part of `f` and `M`.
 //!
+//! [`FlightDynamics::on_launcher`] starts an aircraft on the rail of a [launcher](crate::launcher). There, the rail
+//! gives `v'`, and `q'` and `w'` are zero. An IMU measures `C^T (v' - g(p) + 2 e x v)`.
+//!
 //! # Examples
 //!
 //! A ball with drag, dropped from 1 km. It has no actuators and nothing that lags behind them:
@@ -93,7 +96,8 @@ use strapdown::{
 };
 
 use crate::ground::Footing;
-use crate::{AirRelative, BodyState, ContactPoint, Environment, Ground};
+use crate::launcher::Rail;
+use crate::{AirRelative, BodyState, ContactPoint, Environment, Ground, Launcher};
 
 /// How far an inertia matrix may be from symmetric, as a part of its largest element. Rounding leaves that much
 /// when a matrix is turned to other axes.
@@ -198,6 +202,8 @@ pub struct FlightDynamics<F, const A: usize> {
     environment: Environment,
     /// `None` if there is no ground.
     footing: Option<Footing>,
+    /// `None` if the vehicle is free, and not on a launcher.
+    rail: Option<Rail>,
     moving: Moving<A>,
     time: Micros,
     /// What an IMU has measured since the last call of `take_increment`.
@@ -225,10 +231,33 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
             airframe,
             environment,
             footing: None,
+            rail: None,
             moving: Moving { body: start, lag },
             time,
             increment: NO_INCREMENT,
         }
+    }
+
+    /// The aircraft `airframe` in `environment`, which lies on the rail of `launcher` from `time` on, with the lagging
+    /// numbers `lag`. It stays there until [`launch`](Self::launch).
+    ///
+    /// The [`launcher`](crate::launcher) module says what the rail does, and has an example.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NavError::NonFinite`] if a number of `launcher` is a NaN or an infinity, and [`NavError::Invalid`] if
+    /// its rail is steeper than 90 degrees, or has no length or no speed.
+    pub fn on_launcher(
+        airframe: F,
+        environment: Environment,
+        launcher: Launcher,
+        lag: SVector<f64, A>,
+        time: Micros,
+    ) -> Result<Self, NavError> {
+        let (waiting, rail) = launcher.set_up(&environment.earth)?;
+        let mut dynamics = Self::new(airframe, environment, waiting, lag, time);
+        dynamics.rail = Some(rail);
+        Ok(dynamics)
     }
 
     /// Puts `ground` below the vehicle. Without it, there is none, and a vehicle can fall for ever.
@@ -245,6 +274,20 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
         Ok(self)
     }
 
+    /// Launches the aircraft that waits on a launcher. The next step is its first one along the rail.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NavError::Invalid`] if none waits: the vehicle isn't on a launcher, or was launched before.
+    pub fn launch(&mut self) -> Result<(), NavError> {
+        let waiting = self.rail.as_mut().filter(|rail| rail.is_waiting());
+        let rail = waiting.ok_or(NavError::Invalid {
+            what: "launch: no aircraft waits on a launcher",
+        })?;
+        rail.launch(self.time);
+        Ok(())
+    }
+
     /// Lets `duration` pass, in one step, while the actuators are told to do `actuators`.
     ///
     /// Steps of 1 ms are short enough for small vehicles, whose motors lag by 5 ms or more. They are short enough for
@@ -258,27 +301,32 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
     /// far down, and [`NavError::NonFinite`] if the wind or a number of its state would not be finite. Nothing
     /// has changed then.
     pub fn step(&mut self, actuators: &F::Actuators, duration: Micros) -> Result<(), NavError> {
-        let start = &self.moving;
-        let whole = duration.as_time();
-        let half = whole / 2.0;
-        let first = self.slope(start, actuators)?;
-        let second = self.slope(&start.after(&first, half)?, actuators)?;
-        let third = self.slope(&start.after(&second, half)?, actuators)?;
-        let fourth = self.slope(&start.after(&third, whole)?, actuators)?;
-        let sum = first.plus(&second, 2.0).plus(&third, 2.0).plus(&fourth, 1.0);
-        let sixth = whole / 6.0;
-        let end = start.after(&sum, sixth)?;
-        if let Some(footing) = &mut self.footing {
-            let place = self.environment.place_of(&end.body)?;
-            footing.take_hold(&end.body, &place, self.environment.earth.rate);
+        // These are copies, so that a step that fails changes nothing.
+        let mut moving = self.moving;
+        let mut increment = self.increment;
+
+        // An aircraft on a launcher first takes its part of the step on the rail, and then what is left of it.
+        let mut in_the_air = duration.as_time();
+        if let Some(rail) = &self.rail {
+            let on_the_rail = rail.part_of_step(self.time, in_the_air);
+            let slope = |moving: &Moving<A>| Ok(self.slope_on_rail(rail, moving, actuators));
+            moving = moving.integrate(slope, on_the_rail, &mut increment)?;
+            in_the_air -= on_the_rail;
         }
-        self.moving = end;
+        if self.rail.is_none() || in_the_air > Time::default() {
+            let slope = |moving: &Moving<A>| self.slope(moving, actuators);
+            moving = moving.integrate(slope, in_the_air, &mut increment)?;
+            if let Some(footing) = &mut self.footing {
+                let place = self.environment.place_of(&moving.body)?;
+                footing.take_hold(&moving.body, &place, self.environment.earth.rate_vector());
+            }
+            self.rail = None;
+        }
+
+        increment.interval = Micros(increment.interval.0.saturating_add(duration.0));
+        self.moving = moving;
+        self.increment = increment;
         self.time = Micros(self.time.0.saturating_add(duration.0));
-        self.increment = ImuIncrement {
-            angle: self.increment.angle + sum.rate * sixth,
-            velocity: self.increment.velocity + sum.specific_force * sixth,
-            interval: Micros(self.increment.interval.0.saturating_add(duration.0)),
-        };
         self.environment.wind.advance(duration);
         Ok(())
     }
@@ -328,15 +376,16 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
         self.footing.as_ref().map(Footing::ground)
     }
 
-    /// The equations of motion.
+    /// The equations of motion of a free vehicle.
     fn slope(&self, moving: &Moving<A>, actuators: &F::Actuators) -> Result<Slope<A>, NavError> {
         let Moving { body, lag } = moving;
         let place = self.environment.place_of(body)?;
         let air = self.environment.air_at(&place, body)?;
         let earth = self.environment.earth;
+        let earth_rate = earth.rate_vector();
         let Loads { mut force, mut torque } = self.airframe.loads(&body.rate, lag, &air);
         if let Some(footing) = &self.footing {
-            let from_ground = footing.loads(body, &place, earth.rate);
+            let from_ground = footing.loads(body, &place, earth_rate);
             force = force + from_ground.force;
             torque = torque + from_ground.torque;
         }
@@ -345,7 +394,6 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
             inertia,
             inverse_inertia,
         } = self.airframe.mass();
-        let earth_rate = Vec3::<Ecef, AngularRate>::from_si(Vector3::new(0.0, 0.0, earth.rate.value));
         let specific_force = Vec3::<Body, LinearAcceleration>::from_si(force.si() / mass.value);
         let coriolis = earth_rate.cross(body.velocity) * -2.0;
         let rate = body.rate.si();
@@ -360,6 +408,23 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
             specific_force,
         })
     }
+
+    /// The equations of motion on `rail`, which moves the aircraft and doesn't let it turn.
+    fn slope_on_rail(&self, rail: &Rail, moving: &Moving<A>, actuators: &F::Actuators) -> Slope<A> {
+        let Moving { body, lag } = moving;
+        let earth = self.environment.earth;
+        let acceleration = rail.acceleration();
+        let coriolis = earth.rate_vector().cross(body.velocity) * -2.0;
+        Slope {
+            velocity: body.velocity,
+            acceleration,
+            attitude: Quaternion::from_imag(Vector3::zeros()),
+            angular_acceleration: Vector3::zeros(),
+            lag: self.airframe.lag_rate(lag, actuators),
+            rate: body.rate,
+            specific_force: body.attitude.inverse() * (acceleration - (earth.gravity)(&body.position) - coriolis),
+        }
+    }
 }
 
 /// Everything that the equations of motion change.
@@ -370,6 +435,26 @@ struct Moving<const A: usize> {
 }
 
 impl<const A: usize> Moving<A> {
+    /// Where this gets in `duration`, in one step of the Runge-Kutta method. What an IMU measures on the way is added
+    /// to `increment`.
+    fn integrate(
+        &self,
+        slope: impl Fn(&Self) -> Result<Slope<A>, NavError>,
+        duration: Time,
+        increment: &mut ImuIncrement,
+    ) -> Result<Self, NavError> {
+        let half = duration / 2.0;
+        let first = slope(self)?;
+        let second = slope(&self.after(&first, half)?)?;
+        let third = slope(&self.after(&second, half)?)?;
+        let fourth = slope(&self.after(&third, duration)?)?;
+        let sum = first.plus(&second, 2.0).plus(&third, 2.0).plus(&fourth, 1.0);
+        let sixth = duration / 6.0;
+        increment.angle = increment.angle + sum.rate * sixth;
+        increment.velocity = increment.velocity + sum.specific_force * sixth;
+        self.after(&sum, sixth)
+    }
+
     /// Where this gets if it changes with `slope` for `duration`. It is an error if a number of that isn't finite.
     fn after(&self, slope: &Slope<A>, duration: Time) -> Result<Self, NavError> {
         let Self { body, lag } = self;

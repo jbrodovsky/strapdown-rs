@@ -43,7 +43,7 @@ uncertainty is checked against their real error over many runs. It also simulate
 moves by the forces and torques on it, in wind and over the real Earth, and compares that with
 [NASA's reference flights](crates/strapdown-physics/NASA.md). Two vehicles are there: a multirotor
 with the numbers of PX4's x500, and the Aerosonde, a small fixed-wing aircraft. Both can stand on flat
-ground, land on it and slide over it.
+ground, land on it and slide over it, and a launcher brings the aircraft up to flying speed.
 
 [`strapdown-autopilot`](crates/strapdown-autopilot/) has the state that control works on, the interface
 that each class of vehicle implements, and two attitude controllers that can be swapped: `regulate`'s

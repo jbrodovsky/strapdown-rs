@@ -1,10 +1,11 @@
 //! What is around a simulated vehicle: the Earth with its gravity and its air, the wind, and the Earth's
 //! magnetic field.
 
+use strapdown::nalgebra::Vector3;
 use strapdown::uom::si::f64::{AngularVelocity, Length};
 use strapdown::{
-    Ecef, Geodetic, LinearAcceleration, LinearVelocity, MagneticField, Micros, NavError, Ned, Position, Rot, Vec3,
-    earth_rate, gravity, standard_atmosphere,
+    AngularRate, Ecef, Geodetic, LinearAcceleration, LinearVelocity, MagneticField, Micros, NavError, Ned, Position,
+    Rot, Vec3, earth_rate, gravity, standard_atmosphere,
 };
 
 use crate::{AirRelative, BodyState, Gusts};
@@ -91,6 +92,11 @@ impl Earth {
             gravity,
             height: |position| Ok(Geodetic::from_ecef(position)?.height()),
         }
+    }
+
+    /// Its rate of turning, about its axis.
+    pub(crate) const fn rate_vector(&self) -> Vec3<Ecef, AngularRate> {
+        Vec3::from_si(Vector3::new(0.0, 0.0, self.rate.value))
     }
 }
 

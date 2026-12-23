@@ -78,7 +78,7 @@
 //! ```
 
 use strapdown::nalgebra::Vector3;
-use strapdown::uom::si::f64::{Acceleration, AngularVelocity, Length, Mass, MassRate, SurfaceTension};
+use strapdown::uom::si::f64::{Acceleration, Length, Mass, MassRate, SurfaceTension};
 use strapdown::uom::si::{acceleration, mass_rate, surface_tension};
 use strapdown::{AngularRate, Body, Ecef, LinearVelocity, NavError, Ned, Position, Rot, Vec3};
 
@@ -197,7 +197,7 @@ impl Footing {
     }
 
     /// What the ground does to `body`, which is in `place`.
-    pub(crate) fn loads(&self, body: &BodyState, place: &Place, earth_rate: AngularVelocity) -> Loads {
+    pub(crate) fn loads(&self, body: &BodyState, place: &Place, earth_rate: Vec3<Ecef, AngularRate>) -> Loads {
         let above = AboveGround::new(&self.ground, body, place, earth_rate);
         let mut loads = Loads {
             force: Vec3::zeros(),
@@ -214,7 +214,7 @@ impl Footing {
 
     /// After a step that has brought the vehicle to `body`, its points let go, take hold, or drag along the place where
     /// they hold.
-    pub(crate) fn take_hold(&mut self, body: &BodyState, place: &Place, earth_rate: AngularVelocity) {
+    pub(crate) fn take_hold(&mut self, body: &BodyState, place: &Place, earth_rate: Vec3<Ecef, AngularRate>) {
         let above = AboveGround::new(&self.ground, body, place, earth_rate);
         for foot in self.feet.iter_mut().flatten() {
             foot.holds_at = above.touch(foot).map(|touch| {
@@ -249,9 +249,8 @@ struct Touch {
 }
 
 impl AboveGround {
-    fn new(ground: &Ground, body: &BodyState, place: &Place, earth_rate: AngularVelocity) -> Self {
+    fn new(ground: &Ground, body: &BodyState, place: &Place, earth_rate: Vec3<Ecef, AngularRate>) -> Self {
         let ecef_to_ned = place.ned_to_ecef.inverse();
-        let earth_rate = Vec3::<Ecef, AngularRate>::from_si(Vector3::new(0.0, 0.0, earth_rate.value));
         Self {
             position: body.position,
             height: (place.height - ground.height).value,
