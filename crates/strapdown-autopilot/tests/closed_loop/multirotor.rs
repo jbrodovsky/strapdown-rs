@@ -42,8 +42,18 @@ fn hover_speed() -> AngularVelocity {
     AngularVelocity::new::<angular_velocity::radian_per_second>(757.0)
 }
 
-/// An x500 at rest, 250 m above the ellipsoid and over the origin of the plane, with its nose to the north.
+/// How the air moves to the north and to the east, in m/s.
+pub(crate) const WIND: [f64; 2] = [3.0, -4.0];
+
+/// The [`world_in`] a steady [`WIND`].
 pub(crate) fn world(seed: u64) -> World {
+    let [north, east] = WIND;
+    let wind = Vec3::north_east_down::<velocity::meter_per_second>(north, east, 0.0);
+    world_in(Wind::Steady(wind), seed)
+}
+
+/// An x500 at rest, 250 m above the ellipsoid and over the origin of the plane, with its nose to the north.
+pub(crate) fn world_in(wind: Wind, seed: u64) -> World {
     let attitude = plane().axes() * Rot::from_roll_pitch_heading(RollPitchHeading::default());
     let at_rest = BodyState {
         position: plane().to_ecef(&Vec3::north_east_down::<length::meter>(0.0, 0.0, -50.0)),
@@ -53,7 +63,7 @@ pub(crate) fn world(seed: u64) -> World {
     };
     let environment = Environment {
         earth: Earth::wgs84(),
-        wind: Wind::Steady(Vec3::north_east_down::<velocity::meter_per_second>(3.0, -4.0, 0.0)),
+        wind,
         magnetic_field: magnetic_field(),
     };
     let rotor_speeds = SVector::repeat(hover_speed().get::<angular_velocity::radian_per_second>());

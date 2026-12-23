@@ -7,7 +7,7 @@ use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::Vector2;
 use strapdown::uom::si::f64::{Angle, AngularVelocity, Force};
 use strapdown::uom::si::{angle, angular_velocity, force, length, torque, velocity};
-use strapdown::{Body, InsFilter, Micros, RollPitchHeading, Rot, TorqueVector, Vec3, earth_rate};
+use strapdown::{Body, Estimator, InsFilter, Micros, RollPitchHeading, Rot, TorqueVector, Vec3, earth_rate};
 use strapdown_autopilot::orientate::vehicle::path::{IntegralLineOfSight, LineOfSight, PurePursuit, VectorField};
 use strapdown_autopilot::regulate::OutputLimits;
 use strapdown_autopilot::regulate::geometric::{AttitudeController, AttitudeGains};
@@ -72,30 +72,36 @@ fn trim() -> FixedWingActuators {
     }
 }
 
-/// An Aerosonde in level flight to the north, over the origin of the plane. Its nose points into the wind by as much as
-/// it takes to fly to the north over the ground.
-fn world(seed: u64, [wind_north, wind_east]: [f64; 2]) -> Simulator<Aerosonde, 4> {
+pub(crate) type World = Simulator<Aerosonde, 4>;
+
+/// The [`world_in`] this steady wind.
+fn world(seed: u64, [north, east]: [f64; 2]) -> World {
+    let wind = Vec3::north_east_down::<velocity::meter_per_second>(north, east, 0.0);
+    world_in([north, east], Wind::Steady(wind), seed)
+}
+
+/// An Aerosonde in level flight to the north, over the origin of the plane, in a `wind` with this mean. Its nose points
+/// into the mean wind by as much as it takes to fly to the north over the ground.
+pub(crate) fn world_in([wind_north, wind_east]: [f64; 2], wind: Wind, seed: u64) -> World {
     let heading = (-wind_east / AIRSPEED).asin();
     let level = Rot::from_roll_pitch_heading(RollPitchHeading {
         pitch: degrees(3.09),
         heading: Angle::new::<angle::radian>(heading),
         ..RollPitchHeading::default()
     });
-    let wind = Vec3::north_east_down::<velocity::meter_per_second>(wind_north, wind_east, 0.0);
+    let mean_wind = Vec3::north_east_down::<velocity::meter_per_second>(wind_north, wind_east, 0.0);
     let through_the_air =
         Vec3::north_east_down::<velocity::meter_per_second>(AIRSPEED * heading.cos(), AIRSPEED * heading.sin(), 0.0);
     let attitude = plane().axes() * level;
     let start = BodyState {
         position: plane().to_ecef(&Vec3::north_east_down::<length::meter>(0.0, 0.0, -50.0)),
-        velocity: plane().axes() * (through_the_air + wind),
+        velocity: plane().axes() * (through_the_air + mean_wind),
         attitude,
         rate: attitude.inverse() * earth_rate(),
     };
     let environment = Environment {
         earth: Earth::wgs84(),
-        wind: Wind::Steady(Vec3::north_east_down::<velocity::meter_per_second>(
-            wind_north, wind_east, 0.0,
-        )),
+        wind,
         magnetic_field: magnetic_field(),
     };
     let actuators = for_airframe(&trim());
@@ -207,11 +213,27 @@ where
     A: AttitudeLaw,
 {
     let world = world(1, wind);
+    let estimator = ins(filter, &world);
+    flight_in(world, estimator, path_law, attitude_law)
+}
+
+/// A flight with these parts in this world.
+pub(crate) fn flight_in<E, L, A>(
+    world: World,
+    estimator: E,
+    path_law: L,
+    attitude_law: A,
+) -> Flight<Aerosonde, E, L, A, FixedWing>
+where
+    E: Estimator,
+    L: CourseLaw,
+    A: AttitudeLaw,
+{
     let vehicle = aerosonde();
     // A path follower needs 20 % to spare.
     let max_course_rate = 0.8 * vehicle.max_course_rate(meters_per_second(AIRSPEED));
     let parts = Parts {
-        estimator: ins(filter, &world),
+        estimator,
         follower: PathFollower::new(path_law, max_course_rate).unwrap(),
         attitude_law,
         vehicle,

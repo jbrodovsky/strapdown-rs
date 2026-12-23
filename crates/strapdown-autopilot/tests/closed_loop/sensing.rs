@@ -145,6 +145,14 @@ where
         attitude: Rot::from_raw(UnitQuaternion::from_scaled_axis(axes.raw() * turn) * truth.attitude.raw()),
         sigmas: start_sigmas(),
     };
+    ins_from(filter, &start)
+}
+
+/// An estimator that starts from `start` and knows how much noise the sensors make.
+pub(crate) fn ins_from<K>(filter: fn(State, &StateCovariance) -> K, start: &StartState) -> InsWith<K>
+where
+    K: InsFilter<f64, EXTRA_STATES, STATES>,
+{
     let covariance = start.covariance().unwrap();
 
     let SensorErrors { imu, gnss, .. } = sensor_errors();
@@ -163,7 +171,7 @@ where
         magnetic_field: Some(magnetic_field()),
         ..InsConfig::new(noise)
     };
-    Ins::new(filter(start.mean(), &covariance), world.time(), config).unwrap()
+    Ins::new(filter(start.mean(), &covariance), start.time, config).unwrap()
 }
 
 /// From `begin` on, the magnetometer also measures a field of so many microteslas to the front and to the right, which
