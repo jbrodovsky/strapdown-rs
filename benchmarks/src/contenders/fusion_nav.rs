@@ -27,12 +27,11 @@ use strapdown::nalgebra::{Matrix3, Quaternion as RawQuaternion, UnitQuaternion, 
 use strapdown::uom::si::f64::{Angle, Length};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
-    Body, Ecef, Estimator, Frame, Geodetic, GnssFix, ImuIncrement, LatitudeLongitude, LinearVelocity, MeasurementKind,
-    MeasurementReport, Micros, NavError, NavSolution, Ned, Quantity, Rot, SensorEvent, SensorSample, StartState,
-    UnitOf, Vec3,
+    Body, Ecef, Estimator, Geodetic, GnssFix, ImuIncrement, LatitudeLongitude, LinearVelocity, MeasurementKind,
+    MeasurementReport, Micros, NavError, NavSolution, Ned, Quantity, Rot, SensorEvent, SensorSample, StartState, Vec3,
 };
 
-use super::{Contender, Navigator, Test, Tuning, fix_position, fix_velocity, parts, report_of};
+use super::{Contender, Navigator, Test, Tuning, components, fix_position, fix_velocity, parts, report_of, vector};
 
 /// fusion-nav, as its version 0.1.0 is published.
 pub(super) const CONTENDER: Contender = Contender {
@@ -190,10 +189,10 @@ impl Estimator for FusionNav {
         NavSolution {
             time: self.time,
             position: self.position(),
-            velocity: self.axes * vector::<velocity::meter_per_second, _, _>(state.velocity.to_array()),
+            velocity: self.axes * vector::<velocity::meter_per_second, Ned, _>(state.velocity.to_array()),
             attitude: self.axes * attitude,
-            accel_bias: vector::<acceleration::meter_per_second_squared, _, _>(state.accel_bias.to_array()),
-            gyro_bias: vector::<angular_velocity::radian_per_second, _, _>(state.gyro_bias.to_array()),
+            accel_bias: vector::<acceleration::meter_per_second_squared, Body, _>(state.accel_bias.to_array()),
+            gyro_bias: vector::<angular_velocity::radian_per_second, Body, _>(state.gyro_bias.to_array()),
             position_covariance: self.block([
                 ErrorState::PositionNorth,
                 ErrorState::PositionEast,
@@ -369,16 +368,6 @@ fn test<const M: usize>(fusion: Fusion, gate: Gate<M>, degrees_of_freedom: u8) -
 
 const fn timestamp(time: Micros) -> Timestamp {
     Timestamp::from_micros(time.0)
-}
-
-/// The components of `vector` in the unit `U`, which must be the one that the filter documents.
-fn components<U: UnitOf<Q>, F: Frame, Q: Quantity>(vector: Vec3<F, Q>) -> [f32; 3] {
-    vector.get::<U>().cast::<f32>().into()
-}
-
-/// The vector with `components` in the unit `U`, which must be the one that the filter documents.
-fn vector<U: UnitOf<Q>, F: Frame, Q: Quantity>(components: [f32; 3]) -> Vec3<F, Q> {
-    Vec3::from_si(Vector3::from(components.map(f64::from)).map(U::to_si))
 }
 
 fn to_velocity(velocity: Vec3<Ned, LinearVelocity>) -> Velocity<NavNed> {
