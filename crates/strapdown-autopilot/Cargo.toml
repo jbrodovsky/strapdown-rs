@@ -12,9 +12,13 @@ keywords.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+libm.workspace = true
 orientate.workspace = true
 regulate.workspace = true
 strapdown.workspace = true
+
+[dev-dependencies]
+strapdown-physics.workspace = true
 
 [lints]
 workspace = true

@@ -12,9 +12,12 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
 - attitude control in between (`AttitudeLaw`), with two controllers from the parts of
   [`regulate`](https://github.com/jbrodovsky/regulate): its own `AttitudeController`, and `PidAttitude`,
   which is made of three of its PIDs. They are told which torque the actuators could not give, so that an
-  integral doesn't run on.
+  integral doesn't run on;
+- one vehicle, a multirotor with four rotors (`Multirotor`). It follows a `TrajectoryPoint`: a position, a
+  velocity, an acceleration and a heading. In tests, a simulated x500 flies circles, holds its place in
+  wind and descends to a point below it, on its true state.
 
-No vehicle is in here yet, and neither is path following.
+Path following is not in here yet.
 
 Here a multirotor hangs 10 degrees to the right, and both controllers roll it back to the left:
 
