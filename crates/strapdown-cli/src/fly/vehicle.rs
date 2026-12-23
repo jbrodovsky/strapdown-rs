@@ -1,0 +1,262 @@
+//! The two vehicles: for each, the simulated airframe and the autopilot's parts and settings that fit it.
+
+use strapdown::nalgebra::{SVector, Vector3};
+use strapdown::uom::si::f64::{Angle, AngularVelocity, Velocity};
+use strapdown::uom::si::{angle, angular_velocity, velocity};
+use strapdown::{Body, LinearVelocity, NavError, Ned, RollPitchHeading, Rot, Vec3};
+use strapdown_autopilot::{
+    ControlFault, FixedWing, FixedWingActuators, FromPath, Multirotor, PathLaws, Vehicle, aerosonde, x500,
+};
+use strapdown_physics as physics;
+use strapdown_physics::Airframe;
+
+use super::parts::AnyAttitudeLaw;
+use crate::config::ControllerKind;
+use crate::log::ActuatorSettings;
+
+/// A vehicle that a config can choose.
+pub(super) trait SimulatedVehicle {
+    /// How it moves in the simulator.
+    type Airframe: Airframe<4>;
+    /// How the autopilot controls it.
+    type Control: Vehicle<Command: FromPath>;
+
+    /// Whether it needs an airspeed sensor.
+    const NEEDS_AIRSPEED: bool;
+    /// The speed at which it starts if the config doesn't say, in m/s.
+    const START_SPEED: f64;
+
+    fn airframe() -> Result<Self::Airframe, NavError>;
+
+    fn control() -> Result<Self::Control, ControlFault>;
+
+    /// The attitude controller of this `kind`, with gains for this vehicle.
+    fn attitude_law(kind: ControllerKind) -> Result<AnyAttitudeLaw, ControlFault>;
+
+    /// The path laws with settings for this vehicle at `speed`.
+    fn path_laws(speed: Velocity) -> Result<PathLaws, ControlFault>;
+
+    /// How fast its course can turn at `speed`.
+    fn max_course_rate(control: &Self::Control, speed: Velocity) -> AngularVelocity;
+
+    /// Refuses a speed that it can't fly at in a wind of `wind_speed`, and says why.
+    fn check_speed(control: &Self::Control, speed: Velocity, wind_speed: Velocity) -> Result<(), String>;
+
+    /// The least speed over the ground of a leg that is flown at `speed`.
+    fn least_ground_speed(speed: Velocity, wind_speed: Velocity) -> Velocity;
+
+    /// How the vehicle flies along `course` at `speed` in this `wind`.
+    fn steady_flight(
+        control: &Self::Control,
+        course: Angle,
+        speed: Velocity,
+        wind: Vec3<Ned, LinearVelocity>,
+    ) -> SteadyFlight<Self>;
+
+    /// What the airframe is told if the autopilot wants `actuators`.
+    fn for_airframe(actuators: &Actuators<Self>) -> <Self::Airframe as Airframe<4>>::Actuators;
+
+    /// What the log says if the autopilot wants `actuators`.
+    fn for_log(actuators: &Actuators<Self>) -> ActuatorSettings;
+}
+
+/// What the autopilot sets the actuators of `V` to.
+pub(super) type Actuators<V> = <<V as SimulatedVehicle>::Control as Vehicle>::Actuators;
+
+/// How a flight starts.
+pub(super) struct SteadyFlight<V: SimulatedVehicle + ?Sized> {
+    pub(super) attitude: Rot<Body, Ned>,
+    /// Over the ground.
+    pub(super) velocity: Vec3<Ned, LinearVelocity>,
+    pub(super) actuators: Actuators<V>,
+    /// What lags behind the actuators, once it has caught up with them.
+    pub(super) lag: SVector<f64, 4>,
+}
+
+/// PX4's x500. Its speeds are those over the ground.
+#[derive(Debug)]
+pub(super) struct X500;
+
+impl SimulatedVehicle for X500 {
+    type Airframe = physics::Multirotor;
+    type Control = Multirotor;
+
+    const NEEDS_AIRSPEED: bool = false;
+    const START_SPEED: f64 = 0.0;
+
+    fn airframe() -> Result<physics::Multirotor, NavError> {
+        physics::Multirotor::x500()
+    }
+
+    fn control() -> Result<Multirotor, ControlFault> {
+        Multirotor::new(&x500::properties(), &x500::response())
+    }
+
+    fn attitude_law(kind: ControllerKind) -> Result<AnyAttitudeLaw, ControlFault> {
+        match kind {
+            ControllerKind::Geometric => x500::geometric().map(AnyAttitudeLaw::Geometric),
+            ControllerKind::Pid => x500::pid().map(AnyAttitudeLaw::Pid),
+        }
+    }
+
+    fn path_laws(speed: Velocity) -> Result<PathLaws, ControlFault> {
+        x500::path_laws(speed)
+    }
+
+    fn max_course_rate(control: &Multirotor, speed: Velocity) -> AngularVelocity {
+        control.max_course_rate(speed)
+    }
+
+    /// It can fly at any speed that the settings allow, and stand still.
+    fn check_speed(_: &Multirotor, _: Velocity, _: Velocity) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn least_ground_speed(speed: Velocity, _: Velocity) -> Velocity {
+        speed
+    }
+
+    /// It is level, and its nose points along the course. In wind it isn't quite steady: it tilts first.
+    fn steady_flight(
+        _: &Multirotor,
+        course: Angle,
+        speed: Velocity,
+        _: Vec3<Ned, LinearVelocity>,
+    ) -> SteadyFlight<Self> {
+        SteadyFlight {
+            attitude: Rot::from_roll_pitch_heading(RollPitchHeading {
+                heading: course,
+                ..RollPitchHeading::default()
+            }),
+            velocity: along(course, speed),
+            actuators: [x500::hover_speed(); 4],
+            lag: SVector::repeat(x500::hover_speed().get::<angular_velocity::radian_per_second>()),
+        }
+    }
+
+    fn for_airframe(actuators: &[AngularVelocity; 4]) -> [AngularVelocity; 4] {
+        *actuators
+    }
+
+    fn for_log(actuators: &[AngularVelocity; 4]) -> ActuatorSettings {
+        ActuatorSettings::Multirotor(*actuators)
+    }
+}
+
+/// The Aerosonde. Its speeds are those through the air.
+#[derive(Debug)]
+pub(super) struct Aerosonde;
+
+impl SimulatedVehicle for Aerosonde {
+    type Airframe = physics::Aerosonde;
+    type Control = FixedWing;
+
+    const NEEDS_AIRSPEED: bool = true;
+    const START_SPEED: f64 = 25.0;
+
+    fn airframe() -> Result<physics::Aerosonde, NavError> {
+        physics::Aerosonde::new()
+    }
+
+    fn control() -> Result<FixedWing, ControlFault> {
+        FixedWing::new(&aerosonde::properties(), &aerosonde::response())
+    }
+
+    fn attitude_law(kind: ControllerKind) -> Result<AnyAttitudeLaw, ControlFault> {
+        match kind {
+            ControllerKind::Geometric => aerosonde::geometric().map(AnyAttitudeLaw::Geometric),
+            ControllerKind::Pid => aerosonde::pid().map(AnyAttitudeLaw::Pid),
+        }
+    }
+
+    fn path_laws(speed: Velocity) -> Result<PathLaws, ControlFault> {
+        aerosonde::path_laws(speed)
+    }
+
+    fn max_course_rate(control: &FixedWing, speed: Velocity) -> AngularVelocity {
+        control.max_course_rate(speed)
+    }
+
+    fn check_speed(control: &FixedWing, speed: Velocity, wind_speed: Velocity) -> Result<(), String> {
+        let slowest = control.min_airspeed();
+        if speed < slowest {
+            return Err(format!(
+                "the aircraft flies at {:.1} m/s or faster, which is 1.2 times its stall speed",
+                slowest.get::<velocity::meter_per_second>()
+            ));
+        }
+        if control.level_flight(speed).throttle >= 1.0 {
+            return Err("the motor can't keep up this airspeed".to_owned());
+        }
+        if speed <= wind_speed {
+            return Err(format!(
+                "the wind blows at {:.1} m/s, and the aircraft must be faster to get on against it",
+                wind_speed.get::<velocity::meter_per_second>()
+            ));
+        }
+        Ok(())
+    }
+
+    /// Straight against the wind.
+    fn least_ground_speed(speed: Velocity, wind_speed: Velocity) -> Velocity {
+        speed - wind_speed
+    }
+
+    /// Its nose points into the wind by as much as it takes to stay on the course.
+    fn steady_flight(
+        control: &FixedWing,
+        course: Angle,
+        speed: Velocity,
+        wind: Vec3<Ned, LinearVelocity>,
+    ) -> SteadyFlight<Self> {
+        let trim = control.level_flight(speed);
+        // How fast the wind blows to the right of the course.
+        let wind_to_the_right = wind.si().dot(&direction(course + Angle::HALF_TURN / 2.0));
+        let into_the_wind = libm::asin(-wind_to_the_right / speed.get::<velocity::meter_per_second>());
+        let heading = course + Angle::new::<angle::radian>(into_the_wind);
+        let actuators = FixedWingActuators {
+            elevator: trim.elevator,
+            throttle: trim.throttle,
+            ..aerosonde::cruise_actuators()
+        };
+        SteadyFlight {
+            attitude: Rot::from_roll_pitch_heading(RollPitchHeading {
+                pitch: trim.pitch,
+                heading,
+                ..RollPitchHeading::default()
+            }),
+            velocity: along(heading, speed) + wind,
+            actuators,
+            lag: physics::Aerosonde::settled(&Self::for_airframe(&actuators)),
+        }
+    }
+
+    fn for_airframe(actuators: &FixedWingActuators) -> physics::FixedWingActuators {
+        let FixedWingActuators {
+            elevator,
+            aileron,
+            rudder,
+            throttle,
+        } = *actuators;
+        physics::FixedWingActuators {
+            elevator,
+            aileron,
+            rudder,
+            throttle,
+        }
+    }
+
+    fn for_log(actuators: &FixedWingActuators) -> ActuatorSettings {
+        ActuatorSettings::FixedWing(*actuators)
+    }
+}
+
+/// The level direction at `angle` clockwise from north, as a unit vector to the north, to the east and down.
+fn direction(angle: Angle) -> Vector3<f64> {
+    let angle = angle.get::<angle::radian>();
+    Vector3::new(libm::cos(angle), libm::sin(angle), 0.0)
+}
+
+fn along(course: Angle, speed: Velocity) -> Vec3<Ned, LinearVelocity> {
+    Vec3::from_si(direction(course) * speed.get::<velocity::meter_per_second>())
+}

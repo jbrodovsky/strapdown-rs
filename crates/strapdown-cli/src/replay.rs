@@ -20,15 +20,14 @@ mod error;
 mod named;
 mod warning;
 
-use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::Write as _;
 use std::path::Path;
 
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::{Ekf, Ukf};
-use strapdown::uom::si::f64::{Length, MagneticFluxDensity};
-use strapdown::uom::si::{length, magnetic_flux_density};
+use strapdown::uom::si::f64::{Length, MagneticFluxDensity, Time};
+use strapdown::uom::si::{length, magnetic_flux_density, time};
 use strapdown::{
     Covariance, Estimator, FixVelocity, Ins, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution,
     NavState, NavState15, NavState19, Outcome, SensorEvent, SensorSample, SensorSource, StartState,
@@ -38,7 +37,8 @@ use crate::config::{Date, EstimatorConfig, EstimatorKind, Output, ReplayConfig, 
 use crate::files::{Unfinished, io_error};
 use crate::log::{LogItem, LogReader, LogWriter, Segment};
 use crate::magnetic_field::earth_magnetic_field;
-use crate::plot::GroundTrack;
+use crate::plot::{GroundTrack, REPLAY_SPACING};
+use crate::table::table;
 
 pub use error::ReplayError;
 pub use named::NamedEstimator;
@@ -286,29 +286,22 @@ pub fn summary_table(summaries: &[Summary]) -> String {
             format!("{value:.3}")
         }
     };
-    let mut rows = vec![headings.map(str::to_owned)];
-    rows.extend(summaries.iter().map(|summary| {
-        [
-            summary.name.clone(),
-            summary.segments.to_string(),
-            summary.accepted.to_string(),
-            summary.forced.to_string(),
-            summary.rejected.to_string(),
-            summary.unused.to_string(),
-            nis(summary.position_nis_per_degree_of_freedom),
-            nis(summary.velocity_nis_per_degree_of_freedom),
-        ]
-    }));
-    let name_width = rows.iter().map(|[name, ..]| name.chars().count()).max().unwrap_or(0);
-    let mut table = String::new();
-    for [name, numbers @ ..] in &rows {
-        write!(table, "{name:<name_width$}").ok();
-        for (number, heading) in numbers.iter().zip(headings.iter().skip(1)) {
-            write!(table, "  {number:>width$}", width = heading.len()).ok();
-        }
-        table.push('\n');
-    }
-    table
+    let rows: Vec<_> = summaries
+        .iter()
+        .map(|summary| {
+            [
+                summary.name.clone(),
+                summary.segments.to_string(),
+                summary.accepted.to_string(),
+                summary.forced.to_string(),
+                summary.rejected.to_string(),
+                summary.unused.to_string(),
+                nis(summary.position_nis_per_degree_of_freedom),
+                nis(summary.velocity_nis_per_degree_of_freedom),
+            ]
+        })
+        .collect();
+    table(headings, &rows)
 }
 
 /// The NIS of some measurements, and their degrees of freedom.
@@ -557,12 +550,20 @@ pub fn replay_estimators(
         return Err(ReplayError::NoEstimator { log: log.to_owned() });
     }
     check_names(&estimators)?;
-    let solution_interval = output.solution_interval()?;
+    let solution_interval = output
+        .solution_interval()
+        .ok_or_else(|| ReplayError::SolutionInterval {
+            folder: output.folder.clone(),
+            interval: Time::new::<time::second>(output.solution_interval_s),
+        })?;
     let mut reader = LogReader::open(log)?;
     let files = OutputFiles::create(&output.folder, log)?;
     let mut recorder = Recorder {
         log: LogWriter::start(files.log.path(), files.log_file)?,
-        plot: GroundTrack::new(estimators.iter().map(|estimator| estimator.name.as_str())),
+        plot: GroundTrack::new(
+            estimators.iter().map(|estimator| estimator.name.as_str()),
+            REPLAY_SPACING,
+        ),
         solution_interval,
     };
     let mut tallies = vec![Tally::default(); estimators.len()];
@@ -596,8 +597,8 @@ struct OutputFiles {
 }
 
 impl OutputFiles {
-    /// Makes both files in `folder`, and the folder if it does not exist. Nothing is made if either
-    /// would take the place of `input` or of a folder.
+    /// Makes both files in `folder`, and the folder if it does not exist. Neither may take the place of `input` or of
+    /// a folder.
     fn create(folder: &Path, input: &Path) -> Result<Self, ReplayError> {
         let outputs = ["replay.mcap", "track.svg"].map(|name| folder.join(name));
         let real_input = input.canonicalize().map_err(io_error(input))?;
@@ -608,9 +609,6 @@ impl OutputFiles {
                     output: output.clone(),
                     log: input.to_owned(),
                 });
-            }
-            if output.is_dir() {
-                return Err(ReplayError::NotAFile { path: output.clone() });
             }
         }
         fs::create_dir_all(folder).map_err(io_error(folder))?;

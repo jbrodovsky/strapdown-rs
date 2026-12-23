@@ -351,6 +351,30 @@ fn the_height_follows_the_slope_and_no_further() {
     }
 }
 
+/// On a line that climbs by 50 m over 1 km, and 3 m to the left of a level orbit to the right.
+#[test]
+fn a_leg_says_how_far_a_true_position_is_from_it() {
+    let climb = Leg::Line {
+        from: point(0.0, 0.0, 100.0),
+        to: point(1000.0, 0.0, 150.0),
+    };
+    let on_plane = |north, east| Vec3::north_east_down::<length::meter>(north, east, 0.0);
+    let halfway = climb.distance(&on_plane(500.0, 2.0), meters(126.0)).unwrap();
+    assert_eq!((halfway.cross_track, halfway.above), (meters(2.0), meters(1.0)));
+    // Past its end, the line goes on level.
+    let past = climb.distance(&on_plane(1200.0, -4.0), meters(149.0)).unwrap();
+    assert_eq!((past.cross_track, past.above), (meters(-4.0), meters(-1.0)));
+
+    let round = orbit(Turn::Right)
+        .distance(&on_plane(-197.0, 200.0), meters(118.0))
+        .unwrap();
+    assert!((round.cross_track - meters(-3.0)).abs() < meters(1e-12));
+    assert_eq!(round.above, meters(-2.0));
+
+    assert!(climb.distance(&on_plane(f64::NAN, 0.0), meters(0.0)).is_err());
+    assert!(climb.distance(&on_plane(0.0, 0.0), meters(f64::INFINITY)).is_err());
+}
+
 /// Standing still, a vehicle has no course. It is told to go back to its leg, and not to turn. The same holds if
 /// noise or a gust moves it slowly the other way.
 ///

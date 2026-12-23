@@ -26,6 +26,7 @@ use orientate::{Guidance, GuidanceError};
 use strapdown::nalgebra::Vector2;
 use strapdown::uom::si::f64::{Angle, AngularVelocity, Length, Time, Velocity};
 use strapdown::uom::si::{angle, angular_velocity, length, time, velocity};
+use strapdown::{Ltp, Position, Vec3};
 
 use crate::{ControlFault, FlightState};
 
@@ -105,7 +106,35 @@ pub enum Leg {
     },
 }
 
+/// How far a vehicle is from its leg, as [`Leg::distance`] says.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LegDistance {
+    /// How far the vehicle is to the right of the leg over the ground, looking along it. Negative on the left.
+    pub cross_track: Length,
+    /// How far it is above the height that the leg has there. Negative below.
+    pub above: Length,
+}
+
 impl Leg {
+    /// How far a vehicle at `position` on the plane, and at `height` above the ellipsoid, is from this leg.
+    ///
+    /// A [`PathFollower`] measures the same from the state that it is given. With this, a test or a simulator can
+    /// measure it from the true position.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ControlFault::Guidance`] if a number is not finite, or if the leg has no length or no radius.
+    pub fn distance(&self, position: &Vec3<Ltp, Position>, height: Length) -> Result<LegDistance, ControlFault> {
+        if !height.is_finite() {
+            return Err(GuidanceError::NonFinite.into());
+        }
+        let state = self.locate(&VehicleState::new(position.si().xy(), Vector2::zeros()))?;
+        Ok(LegDistance {
+            cross_track: Length::new::<length::meter>(state.cross_track_error()),
+            above: height - self.profile(state.path_point()).height,
+        })
+    }
+
     /// Refuses a leg that cannot be flown at `speed` with a course that turns by up to `max_course_rate`, in rad/s.
     fn check(&self, speed: Velocity, max_course_rate: f64) -> Result<(), ControlFault> {
         if !self.is_finite() || !speed.is_finite() {

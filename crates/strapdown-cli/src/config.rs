@@ -1,6 +1,7 @@
-//! What a replay does: the log it reads, the estimators it runs and where its output goes.
+//! What a replay or a flight does: where its sensor events come from, its parts and where its output goes.
 //!
-//! A [`ReplayConfig`] is made in code or read from a TOML file, with the same result:
+//! `strapdown replay` takes a [`ReplayConfig`], and `strapdown fly` a [`FlightConfig`]. Each is made in code or read from
+//! a TOML file, with the same result. This is a replay:
 //!
 //! ```toml
 //! [source]
@@ -25,27 +26,100 @@
 //! **The name of a key ends in the unit of its number**, if it has one: `_m_s2_per_sqrt_hz` stands for m/s^2
 //! per square root of a hertz, and `_ut` for microteslas.
 
+mod flight;
+
 use std::fmt;
 use std::fs;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
-use serde::de::value::SeqAccessDeserializer;
-use serde::de::{SeqAccess, Visitor};
+use serde::de::value::{MapAccessDeserializer, SeqAccessDeserializer};
+use serde::de::{DeserializeOwned, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use strapdown::uom::si::f64::{MagneticFluxDensity, Time};
+use strapdown::uom::si::f64::MagneticFluxDensity;
 use strapdown::uom::si::magnetic_flux_density::microtesla;
-use strapdown::uom::si::{acceleration, angular_velocity, length, time};
+use strapdown::uom::si::{acceleration, angular_velocity, length};
 use strapdown::{
     AccelBiasWalk, AccelNoise, BaroBiasWalk, Body, GateConfig, GyroBiasWalk, GyroNoise, InsConfig, InsNoise,
     MagBiasWalk, Micros, NavError, Position, Vec3,
 };
 
-use crate::files::io_error;
 use crate::replay::ReplayError;
 
+pub use flight::{
+    ControllerConfig, ControllerKind, FlightConfig, GuidanceConfig, LegConfig, OrbitDirection, SensorsConfig,
+    SimulatorKind, SimulatorSource, StartConfig, VehicleConfig, VehicleKind, WindConfig,
+};
 /// A day. A config file has it without quotes: `date = 2026-06-21`.
 pub use toml::value::Date;
+
+/// Why a config file cannot be used. A command checks the values after it has read them, and has its own errors for
+/// those.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum ConfigError {
+    /// The file could not be read.
+    #[error("{}: {cause}", path.display())]
+    Io {
+        /// The config file.
+        path: PathBuf,
+        /// What the operating system said.
+        cause: std::io::Error,
+    },
+    /// The file is not TOML, lacks a key, or has a key or a part that is not known.
+    // The text of a TOML error ends in a line break.
+    #[error("{}: {}", path.display(), cause.to_string().trim_end())]
+    Toml {
+        /// The config file.
+        path: PathBuf,
+        /// Where it is wrong, and how.
+        cause: toml::de::Error,
+    },
+    /// The file is for another command.
+    #[error(
+        "{}: `kind = \"{kind}\"` in `[source]` is for another command: use `strapdown {command}`",
+        path.display()
+    )]
+    OtherCommand {
+        /// The config file.
+        path: PathBuf,
+        /// The kind of its source.
+        kind: &'static str,
+        /// The command that takes it.
+        command: &'static str,
+    },
+}
+
+/// The kind of a flight's source, and the command that takes it.
+const FLIGHT: (&str, &str) = ("simulator", "fly");
+/// The kind of a replay's source, and the command that takes it.
+const REPLAY: (&str, &str) = ("recording", "replay");
+
+/// Reads the config file at `path`. If its source is of the kind of the `other` command, the error names that command.
+fn read<C: DeserializeOwned>(path: &Path, other: (&'static str, &'static str)) -> Result<C, ConfigError> {
+    let text = fs::read_to_string(path).map_err(|cause| ConfigError::Io {
+        path: path.to_owned(),
+        cause,
+    })?;
+    let (kind, command) = other;
+    if source_kind(&text).as_deref() == Some(kind) {
+        return Err(ConfigError::OtherCommand {
+            path: path.to_owned(),
+            kind,
+            command,
+        });
+    }
+    toml::from_str(&text).map_err(|cause| ConfigError::Toml {
+        path: path.to_owned(),
+        cause,
+    })
+}
+
+/// The `kind` in the `[source]` of a config file, if the text has one.
+fn source_kind(text: &str) -> Option<String> {
+    let file: toml::Table = toml::from_str(text).ok()?;
+    Some(file.get("source")?.get("kind")?.as_str()?.to_owned())
+}
 
 /// The settings of a replay.
 ///
@@ -99,6 +173,25 @@ fn estimator_sections<'de, D: Deserializer<'de>>(sections: D) -> Result<Vec<Esti
     }
 
     sections.deserialize_seq(Sections)
+}
+
+/// Reads the one `[estimator]` section of a flight. The error for `[[estimator]]` says what to write.
+fn estimator_section<'de, D: Deserializer<'de>>(section: D) -> Result<EstimatorConfig, D::Error> {
+    struct Section;
+
+    impl<'de> Visitor<'de> for Section {
+        type Value = EstimatorConfig;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("one section: write `[estimator]`, with single brackets, above the keys of the estimator")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, section: A) -> Result<Self::Value, A::Error> {
+            EstimatorConfig::deserialize(MapAccessDeserializer::new(section))
+        }
+    }
+
+    section.deserialize_map(Section)
 }
 
 /// Where the sensor events of a replay come from. In a config file, `kind` says which.
@@ -232,11 +325,11 @@ const BARO_BIAS_WALK: f64 = 6.0;
 /// The default of [`EstimatorConfig::mag_bias_walk_ut_per_sqrt_h`].
 const MAG_BIAS_WALK: f64 = 0.0;
 
-/// Where the results of a replay go.
+/// Where the results of a replay or a flight go.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Output {
-    /// The folder for `replay.mcap` and `track.svg`. It is made if it does not exist.
+    /// The folder for the log and the plots. It is made if it does not exist.
     pub folder: PathBuf,
     /// The least time between two solutions in the log, in seconds, except that the last one of each
     /// run is always written. 0 writes one after every IMU event. The scores, the summary and the
@@ -258,12 +351,9 @@ impl Output {
         }
     }
 
-    /// The least time between two solutions in the log.
-    pub(crate) fn solution_interval(&self) -> Result<Micros, ReplayError> {
-        Micros::from_seconds(self.solution_interval_s).ok_or_else(|| ReplayError::SolutionInterval {
-            folder: self.folder.clone(),
-            interval: Time::new::<time::second>(self.solution_interval_s),
-        })
+    /// The least time between two solutions in the log, or `None` if the number can't be used.
+    pub(crate) fn solution_interval(&self) -> Option<Micros> {
+        Micros::from_seconds(self.solution_interval_s)
     }
 }
 
@@ -275,11 +365,7 @@ impl ReplayConfig {
     /// Returns a [`ReplayError`] if the file cannot be read, is not TOML, lacks a key, or has a key or
     /// a part that is not known. [`run`](crate::replay::run) checks the values.
     pub fn read(path: &Path) -> Result<Self, ReplayError> {
-        let text = fs::read_to_string(path).map_err(io_error(path))?;
-        toml::from_str(&text).map_err(|cause| ReplayError::Config {
-            path: path.to_owned(),
-            cause,
-        })
+        Ok(read(path, FLIGHT)?)
     }
 }
 

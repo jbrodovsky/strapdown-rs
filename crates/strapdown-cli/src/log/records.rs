@@ -20,7 +20,7 @@ const UNIT_TOLERANCE: f64 = 1e-6;
 /// them, so writing one is an error.
 #[derive(Clone, Copy, Deserialize)]
 #[serde(transparent)]
-struct Number(f64);
+pub(super) struct Number(pub(super) f64);
 
 impl Serialize for Number {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -35,7 +35,7 @@ impl Serialize for Number {
 /// The rows of a covariance, in the square of the SI unit, which is the one in the field's name.
 type Rows<const D: usize> = [[Number; D]; D];
 /// The components of a vector.
-type Triple = [Number; 3];
+pub(super) type Triple = [Number; 3];
 
 fn rows<F: Frame, Q: Quantity, const D: usize>(covariance: &Covariance<F, Q, D>) -> Rows<D> {
     // nalgebra turns a matrix into its columns, and the columns of the transpose are the rows.
@@ -49,14 +49,14 @@ fn covariance<F: Frame, Q: Quantity, const D: usize>(rows: Rows<D>) -> Covarianc
 }
 
 /// The components of `vector` in the unit `U`, which is the one in the field's name.
-fn components<U: UnitOf<Q>, F: Frame, Q: Quantity>(vector: Vec3<F, Q>) -> Triple {
+pub(super) fn components<U: UnitOf<Q>, F: Frame, Q: Quantity>(vector: Vec3<F, Q>) -> Triple {
     let components: [f64; 3] = vector.get::<U>().into();
     components.map(Number)
 }
 
 /// The vector with `components` in the unit `U`. The unit and the frame are those in the field's name. The body
 /// axes have none there, since a log doesn't say how its IMU is mounted.
-fn vector<U: UnitOf<Q>, F: Frame, Q: Quantity>(components: Triple) -> Vec3<F, Q> {
+pub(super) fn vector<U: UnitOf<Q>, F: Frame, Q: Quantity>(components: Triple) -> Vec3<F, Q> {
     let components = Vector3::from(components.map(|component| component.0));
     Vec3::from_si(components.map(U::to_si))
 }
@@ -64,7 +64,7 @@ fn vector<U: UnitOf<Q>, F: Frame, Q: Quantity>(components: Triple) -> Vec3<F, Q>
 /// The rotation from the body axes to the Earth-fixed axes, as `[w, x, y, z]`.
 #[derive(Clone, Copy, Deserialize)]
 #[serde(try_from = "[Number; 4]")]
-struct Attitude([Number; 4]);
+pub(super) struct Attitude([Number; 4]);
 
 const NOT_UNIT: &str = "the attitude is not a unit quaternion";
 

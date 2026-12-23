@@ -1048,6 +1048,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
+name = "orientate"
+version = "0.4.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2cfd850a66d8907f6c047a40c641e0627d90666130c40a3d1c7efac3a461d0f3"
+dependencies = [
+ "estimate",
+ "nalgebra 0.35.0",
+]
+
+[[package]]
 name = "owo-colors"
 version = "4.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1245,6 +1255,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
+name = "regulate"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b3877ab955b8c3bba9cc33281c59e89f003314e99a8b32980a4de7431ec3a889"
+dependencies = [
+ "libm",
+ "nalgebra 0.35.0",
+]
+
+[[package]]
 name = "rustc-hash"
 version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1405,6 +1425,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "strapdown-autopilot"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "orientate",
+ "regulate",
+ "strapdown",
+]
+
+[[package]]
 name = "strapdown-benchmarks"
 version = "0.1.0"
 dependencies = [
@@ -1430,10 +1460,13 @@ dependencies = [
  "clap",
  "csv",
  "jiff",
+ "libm",
  "mcap",
  "serde",
  "serde_json",
  "strapdown",
+ "strapdown-autopilot",
+ "strapdown-physics",
  "thiserror",
  "toml 1.2.3+spec-1.1.0",
  "world_magnetic_model 1.2025.0",

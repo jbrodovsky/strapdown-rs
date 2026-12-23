@@ -55,7 +55,7 @@ RMS. There are no flight modes and no failsafes yet.
 
 [`strapdown-cli`](crates/strapdown-cli/) has the log format: MCAP files of start states, sensor
 events, solutions and measurement reports, written and read as a stream. Its command-line tool,
-`strapdown`, has two commands. `import` turns a recording into a log. It reads a folder of the Sensor
+`strapdown`, has three commands. `import` turns a recording into a log. It reads a folder of the Sensor
 Logger phone app, or a table as v1 replayed it:
 
 ```bash
@@ -78,6 +78,17 @@ cargo run --release -p strapdown-cli -- replay examples/replay.toml
 ```
 
 The plot is then in `target/replay/track.svg`.
+
+`fly` puts all four crates together. It flies the x500 or the Aerosonde along the legs that a config file names, in
+wind and gusts, on what the estimator makes of simulated sensors:
+
+```bash
+cargo run --release -p strapdown-cli -- fly examples/multirotor.toml
+```
+
+This prints how far the vehicle was from each leg and how far the estimate was from the truth. It leaves two plots
+and a log in `target/multirotor`, and a replay of that log gives the same navigation, bit for bit. The config chooses the
+vehicle, the filter, the path law, the attitude controller, the wind and the legs.
 
 In a [first comparison](benchmarks/RESULTS.md) on 22 phone recordings of drives, none of strapdown's
 EKF, `fusion-nav` and PX4's EKF2 was the best throughout. With tuned noise settings, strapdown and

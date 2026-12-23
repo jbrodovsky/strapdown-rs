@@ -6,6 +6,7 @@ use strapdown::uom::si::f64::Time;
 use strapdown::uom::si::time;
 use strapdown::{Micros, NavError};
 
+use crate::config::ConfigError;
 use crate::files::FileError;
 use crate::log::LogError;
 
@@ -21,15 +22,9 @@ pub enum ReplayError {
         /// What the operating system said.
         cause: std::io::Error,
     },
-    /// The config file is not TOML, lacks a key, or has a key or a part that is not known.
-    // The text of a TOML error ends in a line break.
-    #[error("{}: {}", path.display(), cause.to_string().trim_end())]
-    Config {
-        /// The config file.
-        path: PathBuf,
-        /// Where it is wrong, and how.
-        cause: toml::de::Error,
-    },
+    /// The config file cannot be used.
+    #[error(transparent)]
+    Config(#[from] ConfigError),
     /// The config names no estimator, or none was given.
     #[error("{}: there is no estimator to replay it with: a config needs at least one `[[estimator]]`", log.display())]
     NoEstimator {
@@ -122,6 +117,7 @@ impl From<FileError> for ReplayError {
     fn from(error: FileError) -> Self {
         match error {
             FileError::Io { path, cause } => Self::Io { path, cause },
+            FileError::NotAFile { path } => Self::NotAFile { path },
             FileError::NoFreeName { path, others } => Self::NoFreeName { path, others },
         }
     }

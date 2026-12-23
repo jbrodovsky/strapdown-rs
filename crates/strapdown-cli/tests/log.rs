@@ -15,8 +15,9 @@ use strapdown::{
     MagSample, MeasurementKind, MeasurementReport, Micros, NavSolution, Ned, Outcome, Quantity, RangeSample,
     RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
 };
-use strapdown_cli::log::{LogError, LogItem, LogReader, LogWriter};
-use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
+use strapdown_autopilot::{FixedWingActuators, PathPoint, PathSetpoint};
+use strapdown_cli::log::{ActuatorSettings, FlightTruth, LogError, LogItem, LogReader, LogWriter};
+use strapdown_physics::{BodyState, GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
 
 fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
     Geodetic::new(
@@ -639,6 +640,7 @@ fn segments_split_at_each_start() {
         LogItem::Start(start(100_000)),
         LogItem::Start(start(200_000)),
         imu(210_000),
+        path_item(210_000, None),
         solution("ekf", 210_000),
     ];
     write_log(&path, &items);
@@ -858,6 +860,7 @@ fn messages_carry_their_channels_and_times_in_nanoseconds() {
             event(40_000, range(1.0, 1.0)),
             solution("ekf", 60_000),
             report("ekf", 70_000, None, MeasurementKind::GnssPosition, Outcome::Unused),
+            path_item(80_000, None),
         ],
     );
     let bytes = fs::read(&path).unwrap();
@@ -880,6 +883,7 @@ fn messages_carry_their_channels_and_times_in_nanoseconds() {
         ("/range", 40_007_000, 40_000_000),
         ("/solution/ekf", 60_000_000, 60_000_000),
         ("/report/ekf", 70_000_000, 70_000_000),
+        ("/path", 80_000_000, 80_000_000),
     ]
     .map(|(topic, logged, published)| (topic.to_owned(), logged, published));
     assert_eq!(headers, expected);
@@ -1013,6 +1017,7 @@ fn format_1() -> Vec<(LogItem, &'static str, &'static str)> {
     let mut messages = format_1_starts();
     messages.extend(format_1_events());
     messages.extend(format_1_results());
+    messages.extend(format_1_flight());
     messages
 }
 
@@ -1202,6 +1207,83 @@ fn format_1_results() -> Vec<(LogItem, &'static str, &'static str)> {
             r#"{"measured_at_us":108,"kind":"mag_heading","nis":null,"degrees_of_freedom":1,"outcome":"unused"}"#,
         ),
     ]
+}
+
+/// What only the log of a simulated flight has.
+fn format_1_flight() -> Vec<(LogItem, &'static str, &'static str)> {
+    let truth = FlightTruth {
+        time: Micros(110),
+        state: BodyState {
+            position: Vec3::earth_fixed::<length::meter>(111.5, 112.5, 113.5),
+            velocity: Vec3::earth_fixed::<velocity::meter_per_second>(114.5, 115.5, 116.5),
+            attitude: rotation(0.16, 0.08, 0.88, 0.44),
+            rate: Vec3::forward_right_down::<angular_velocity::radian_per_second>(117.5, 118.5, 119.5),
+        },
+        airspeed: Velocity::new::<velocity::meter_per_second>(120.5),
+    };
+    let actuators = |time, settings| LogItem::Actuators {
+        time: Micros(time),
+        settings,
+    };
+    let rotors = [122.5, 123.5, 124.5, 125.5].map(AngularVelocity::new::<angular_velocity::radian_per_second>);
+    let surfaces = FixedWingActuators {
+        elevator: Angle::new::<angle::radian>(127.5),
+        aileron: Angle::new::<angle::radian>(128.5),
+        rudder: Angle::new::<angle::radian>(129.5),
+        throttle: 130.5,
+    };
+    vec![
+        (
+            LogItem::Truth(truth),
+            "/truth",
+            r#"{"time_us":110,"position_ecef_m":[111.5,112.5,113.5],"velocity_ecef_m_s":[114.5,115.5,116.5],"attitude_body_to_ecef_wxyz":[0.16,0.08,0.88,0.44],"rate_rad_s":[117.5,118.5,119.5],"airspeed_m_s":120.5}"#,
+        ),
+        (
+            actuators(121, ActuatorSettings::Multirotor(rotors)),
+            "/actuators",
+            r#"{"time_us":121,"rotor_speeds_rad_s":[122.5,123.5,124.5,125.5]}"#,
+        ),
+        (
+            actuators(126, ActuatorSettings::FixedWing(surfaces)),
+            "/actuators",
+            r#"{"time_us":126,"elevator_rad":127.5,"aileron_rad":128.5,"rudder_rad":129.5,"throttle":130.5}"#,
+        ),
+        (
+            path_item(131, Some(137.5)),
+            "/path",
+            r#"{"time_us":131,"leg":132,"closest_north_m":133.5,"closest_east_m":134.5,"closest_height_m":135.5,"cross_track_m":136.5,"remaining_m":137.5,"leg_course_rad":138.5,"course_rad":139.5,"course_rate_rad_s":140.5,"speed_m_s":141.5,"climb_rate_m_s":142.5}"#,
+        ),
+        // An orbit has no end.
+        (
+            path_item(143, None),
+            "/path",
+            r#"{"time_us":143,"leg":132,"closest_north_m":133.5,"closest_east_m":134.5,"closest_height_m":135.5,"cross_track_m":136.5,"remaining_m":null,"leg_course_rad":138.5,"course_rad":139.5,"course_rate_rad_s":140.5,"speed_m_s":141.5,"climb_rate_m_s":142.5}"#,
+        ),
+    ]
+}
+
+/// What a path asked for at `time`, with so many metres left on its leg.
+fn path_item(time: u64, remaining: Option<f64>) -> LogItem {
+    let meters = Length::new::<length::meter>;
+    let setpoint = PathSetpoint {
+        closest: PathPoint {
+            north: meters(133.5),
+            east: meters(134.5),
+            height: meters(135.5),
+        },
+        cross_track: meters(136.5),
+        remaining: remaining.map(meters),
+        leg_course: Angle::new::<angle::radian>(138.5),
+        course: Angle::new::<angle::radian>(139.5),
+        course_rate: AngularVelocity::new::<angular_velocity::radian_per_second>(140.5),
+        speed: Velocity::new::<velocity::meter_per_second>(141.5),
+        climb_rate: Velocity::new::<velocity::meter_per_second>(142.5),
+    };
+    LogItem::Path {
+        time: Micros(time),
+        leg: 132,
+        setpoint,
+    }
 }
 
 #[test]

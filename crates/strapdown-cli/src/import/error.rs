@@ -251,6 +251,7 @@ impl From<FileError> for ImportError {
     fn from(error: FileError) -> Self {
         match error {
             FileError::Io { path, cause } => Self::Io { path, cause },
+            FileError::NotAFile { path } => Self::NotAFile { path },
             FileError::NoFreeName { path, others } => Self::NoFreeName { path, others },
         }
     }

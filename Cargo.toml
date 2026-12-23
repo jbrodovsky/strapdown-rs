@@ -45,6 +45,7 @@ serde = { version = "1", features = ["derive"] }
 # `float_roundtrip` makes every number read back as the number that was written.
 serde_json = { version = "1", features = ["float_roundtrip"] }
 strapdown = { path = "crates/strapdown", version = "0.1.0" }
+strapdown-autopilot = { path = "crates/strapdown-autopilot", version = "0.1.0" }
 strapdown-physics = { path = "crates/strapdown-physics", version = "0.1.0" }
 thiserror = "2"
 # Config files.

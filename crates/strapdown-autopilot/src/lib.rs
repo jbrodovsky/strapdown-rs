@@ -49,7 +49,7 @@ pub use fixed_wing::{
 };
 pub use multirotor::{Multirotor, MultirotorProperties, MultirotorResponse, TrajectoryPoint};
 pub use orientate;
-pub use path::{CourseLaw, FromPath, Leg, PathFollower, PathLaws, PathPoint, PathSetpoint, Turn};
+pub use path::{CourseLaw, FromPath, Leg, LegDistance, PathFollower, PathLaws, PathPoint, PathSetpoint, Turn};
 pub use regulate;
 pub use state::FlightState;
 pub use strapdown;
