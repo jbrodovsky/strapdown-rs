@@ -528,6 +528,9 @@ impl Multirotor {
         elapsed: f64,
     ) -> Result<AttitudeReference<f64>, ControlError> {
         let last = self.last_command.unwrap_or(*command);
+        let (heading, is_within_reach) = heading_within_reach(command.heading, now);
+        // A heading out of reach isn't the one that is turned to, so its change says nothing about how fast to turn.
+        let turned_from = if is_within_reach { last.heading } else { command.heading };
         let [last_force, next_force] = [&last, command].map(|command| self.within_limits(&self.force_for(command)));
         self.pointing.reference(
             &VectorDerivatives {
@@ -535,8 +538,8 @@ impl Multirotor {
                 ..VectorDerivatives::constant(*force)
             },
             &VectorDerivatives {
-                rate: (direction(command.heading.value) - direction(last.heading.value)) / elapsed,
-                ..VectorDerivatives::constant(direction(heading_within_reach(command.heading, now)))
+                rate: (direction(command.heading.value) - direction(turned_from.value)) / elapsed,
+                ..VectorDerivatives::constant(direction(heading))
             },
         )
     }
@@ -567,14 +570,15 @@ impl Multirotor {
     }
 }
 
-/// The heading to turn to now on the way to the `wanted` one, in rad.
-fn heading_within_reach(wanted: Angle, now: &FlightState) -> f64 {
+/// The heading to turn to now on the way to the `wanted` one, in rad, and whether that is the wanted one itself.
+fn heading_within_reach(wanted: Angle, now: &FlightState) -> (f64, bool) {
     // The heading that the vehicle has once it has rolled and pitched upright the shortest way. On its back, either
     // the nose or the right side points the other way, so neither shows it.
     let attitude = now.attitude.raw();
     let present = 2.0 * libm::atan2(attitude.k, attitude.w);
     let most = MOST_TURN.to_radians();
-    present + wrap_angle(wanted.value - present).clamp(-most, most)
+    let turn = wrap_angle(wanted.value - present);
+    (present + turn.clamp(-most, most), turn.abs() <= most)
 }
 
 /// The level unit vector towards `heading`, in rad.
@@ -755,6 +759,29 @@ mod tests {
         ] {
             let found = heading(present, wanted);
             assert!((found - expected).abs() < 1e-9, "from {present} to {wanted}: {found}");
+        }
+    }
+
+    #[test]
+    fn only_a_heading_within_reach_says_how_fast_to_turn() {
+        // How fast it wants to turn when the wanted heading jumps from 0 by this many degrees within 20 ms.
+        let turn_rate = |degrees: f64| {
+            let mut vehicle = vehicle();
+            wanted(&mut vehicle, &stay_at(0.0, 0.0, 0.0), &level());
+            let command = TrajectoryPoint {
+                heading: Angle::new::<angle::degree>(degrees),
+                ..stay_at(0.0, 0.0, 0.0)
+            };
+            let rate = wanted(&mut vehicle, &command, &level()).rate;
+            rate.get::<angular_velocity::degree_per_second>().z
+        };
+        for degrees in [-1.0, 1.0] {
+            let rate = turn_rate(degrees);
+            assert!((rate / degrees - 50.0).abs() < 0.1, "{degrees} degrees: {rate}");
+        }
+        for degrees in [-179.0, -31.0, 31.0, 90.0, 180.0] {
+            let rate = turn_rate(degrees);
+            assert!(rate.abs() < 1e-9, "{degrees} degrees: {rate}");
         }
     }
 
