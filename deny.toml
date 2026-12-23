@@ -54,6 +54,9 @@ deny = [
     { crate = "estimate", deny-multiple-versions = true },
     # The units of the public API: a length of one copy is not a length of the other.
     { crate = "uom", deny-multiple-versions = true },
+    # Control and guidance: their traits and settings are in the autopilot's public API.
+    { crate = "regulate", deny-multiple-versions = true },
+    { crate = "orientate", deny-multiple-versions = true },
 ]
 
 # --- Sources ----------------------------------------------------------------------------------------
