@@ -16,7 +16,7 @@ use strapdown::{
     SensorSource, StartState, Vec3,
 };
 use strapdown_cli::log::{LogError, LogReader};
-use strapdown_cli::score::{ErrorSummary, Withhold, score_estimator};
+use strapdown_cli::score::{ErrorSummary, Withhold, Withholding, score_estimator};
 
 use crate::contenders::{Contender, Navigator, Tuning};
 
@@ -48,11 +48,11 @@ pub const SCHEDULES: [Schedule; 2] = [
     },
 ];
 
-/// Whether `withhold` keeps back a fix measured at `time` in a run that starts at `start`. During the first
-/// [`SETTLING`] nothing is kept back.
-pub(crate) fn is_withheld(withhold: Withhold, start: Micros, time: Micros) -> bool {
+/// Whether `withholding` keeps back a fix measured at `time` in a run that starts at `start`. During the first
+/// [`SETTLING`] nothing is kept back. Ask once for each fix of a run, in the order of time.
+pub(crate) fn is_withheld(withholding: &mut Withholding, start: Micros, time: Micros) -> bool {
     let since_settled = time.since(start).and_then(|since| since.since(SETTLING));
-    since_settled.is_some_and(|since| !withhold.keeps(since))
+    since_settled.is_some_and(|since| !withholding.keeps(since))
 }
 
 /// How many fixes each of the [`SCHEDULES`] keeps back in `log`, of those that the IMU data reach. A
@@ -79,7 +79,8 @@ fn count_withheld(log: &Path) -> Result<[usize; 2], LogError> {
             }
         }
         for (count, schedule) in counts.iter_mut().zip(SCHEDULES) {
-            let withheld = |time: &&Micros| **time <= imu_until && is_withheld(schedule.withhold, start.time, **time);
+            let mut withholding = Withholding::new(schedule.withhold);
+            let withheld = |time: &&Micros| **time <= imu_until && is_withheld(&mut withholding, start.time, **time);
             *count += fixes.iter().filter(withheld).count();
         }
     }
@@ -302,12 +303,13 @@ mod tests {
         let [every_5_s, outages] = SCHEDULES.map(|schedule| schedule.withhold);
         let second = |second: u64| Micros(7 + second * 1_000_000);
         let withheld = |withhold, seconds: std::ops::Range<u64>| {
-            let withheld = seconds.filter(|time| is_withheld(withhold, Micros(7), second(*time)));
+            let mut withholding = Withholding::new(withhold);
+            let withheld = seconds.filter(|time| is_withheld(&mut withholding, Micros(7), second(*time)));
             withheld.collect::<Vec<_>>()
         };
         assert_eq!(withheld(every_5_s, 0..131), [121, 122, 123, 124, 126, 127, 128, 129]);
         assert_eq!(withheld(outages, 0..421), (240..300).chain([420]).collect::<Vec<_>>());
-        assert!(!is_withheld(every_5_s, Micros(7), Micros(0)));
+        assert!(!is_withheld(&mut Withholding::new(every_5_s), Micros(7), Micros(0)));
     }
 
     /// The track of a filter ends with the IMU data, so a fix after that has no error.
