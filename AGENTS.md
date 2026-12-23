@@ -29,6 +29,8 @@ cargo lint        # cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace --release
 cargo docs        # cargo doc --workspace --no-deps
 cargo build -p strapdown -p strapdown-physics --target thumbv7em-none-eabihf
+cargo deny --locked check   # licenses, sources, duplicates, advisories: `cargo install cargo-deny`
+cargo deny --locked --manifest-path benchmarks/Cargo.toml --config deny.toml check licenses
 cargo tree --workspace -e normal,build --prefix none   # must list no cc, cmake or bindgen
 (cd benchmarks && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked --release)
 ```
@@ -49,6 +51,8 @@ build can't find libclang, set `LIBCLANG_PATH` to the folder that holds `libclan
 - Library code never panics: no `unwrap`, `expect` or `panic!` outside tests. Return `NavError`.
 - Lints are denied for the whole workspace. If one is wrong here, relax it once in
   `[workspace.lints]` with a reason, never with an `#[allow]` at the call site.
+- No copyleft dependencies, dev-dependencies included: no GPL, LGPL, AGPL or MPL. `cargo deny` checks
+  it. Never add a copyleft license or an exception to deny.toml unless James approves it.
 - Crates under `crates/` need no C compiler. `strapdown` and `strapdown-physics` are `no_std`.
 - General algorithms (filters, gating, consistency statistics) belong in `estimate`, not here.
 

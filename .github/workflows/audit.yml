@@ -1,0 +1,42 @@
+name: Audit
+
+# Checks Cargo.lock against the RustSec advisory database: vulnerabilities, unsound code, yanked
+# versions and unmaintained direct dependencies. Settings: `[advisories]` in deny.toml.
+#
+# Separate from ci.yml because an advisory can appear on any day: it should not fail a pull request
+# that touched no dependency, or block a release. The weekly run is what finds new ones; GitHub only
+# starts it once this file is on the default branch.
+
+on:
+  pull_request:
+    paths:
+      - "**/Cargo.toml"
+      - "**/Cargo.lock"
+      - deny.toml
+      - .github/workflows/audit.yml
+  schedule:
+    - cron: "0 9 * * 1" # Mondays, 09:00 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  advisories:
+    name: Advisories
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - run: cargo deny --locked check advisories
+      - run: cargo deny --locked --manifest-path benchmarks/Cargo.toml --config deny.toml check advisories
