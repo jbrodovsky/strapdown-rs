@@ -13,7 +13,7 @@ use strapdown::uom::si::{acceleration, angle, angular_velocity, frequency, lengt
 use strapdown::{
     AngularRate, Body, Covariance, Ecef, Estimator, FixVelocity, Geodetic, GnssFix, LatitudeLongitude,
     LinearAcceleration, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, NavState15, Ned, Outcome,
-    RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+    RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource, StartBiases, StartSigmas, StartState, Vec3,
 };
 use strapdown_benchmarks::contenders::{CONTENDERS, Contender, Navigator, Start, Tuning};
 use strapdown_benchmarks::harness::{Score, score};
@@ -131,6 +131,7 @@ fn drive_in_steps<M: Trajectory>(
         position: truth.position,
         velocity: truth.velocity,
         attitude: truth.attitude,
+        biases: StartBiases::default(),
         sigmas: sigmas(),
     };
     let mut events = Vec::new();

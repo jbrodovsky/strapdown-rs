@@ -236,7 +236,7 @@ mod tests {
     use crate::process::{assert_jacobian_matches, sample_state};
     use crate::{
         Body, Ecef, Geodetic, InsFilter, MagneticField, Micros, NavError, NavState, NavState15, NavState19, Ned,
-        RollPitchHeading, Rot, StartSigmas, StartState, Vec3,
+        RollPitchHeading, Rot, StartBiases, StartSigmas, StartState, Vec3,
     };
 
     fn microteslas(number: f64) -> MagneticFluxDensity {
@@ -552,6 +552,7 @@ mod tests {
             position: sample_state().position,
             velocity: Vec3::zeros(),
             attitude: Rot::identity(),
+            biases: StartBiases::default(),
             sigmas: StartSigmas {
                 position: Length::new::<length::meter>(2.0),
                 velocity: Velocity::new::<velocity::meter_per_second>(0.2),

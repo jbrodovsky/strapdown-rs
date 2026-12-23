@@ -218,7 +218,7 @@ impl Recorder {
 mod tests {
     use strapdown::uom::si::f64::{Angle, AngularVelocity, Velocity};
     use strapdown::uom::si::{angle, angular_velocity};
-    use strapdown::{Covariance, FixVelocity, GnssFix};
+    use strapdown::{Covariance, FixVelocity, GnssFix, StartBiases};
     use strapdown_autopilot::{FixedWingActuators, PathPoint};
 
     use super::super::legs;
@@ -300,6 +300,7 @@ mod tests {
             velocity: Vec3::zeros(),
             attitude: moment(0).truth.state.attitude,
             sigmas: start_sigmas(),
+            biases: StartBiases::default(),
         };
         let fix = SensorEvent {
             measured_at: Micros(1_002_000),

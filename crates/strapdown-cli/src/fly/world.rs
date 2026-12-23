@@ -8,8 +8,8 @@ use strapdown::uom::si::magnetic_flux_density::microtesla;
 use strapdown::uom::si::pressure::pascal;
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, time, velocity};
 use strapdown::{
-    AccelBiasWalk, Geodetic, GyroBiasWalk, LatitudeLongitude, LinearVelocity, Micros, Ned, Rot, StartSigmas,
-    StartState, TangentPlane, Vec3, earth_rate,
+    AccelBiasWalk, Geodetic, GyroBiasWalk, LatitudeLongitude, LinearVelocity, Micros, Ned, Rot, StartBiases,
+    StartSigmas, StartState, TangentPlane, Vec3, earth_rate,
 };
 use strapdown_autopilot::PathPoint;
 use strapdown_physics::{
@@ -247,6 +247,7 @@ pub(super) fn estimator_start(truth: &BodyState, plane: &TangentPlane) -> StartS
         velocity: truth.velocity + axes * Vec3::north_east_down::<velocity::meter_per_second>(-0.2, 0.2, 0.2),
         attitude: Rot::from_raw(UnitQuaternion::from_scaled_axis(axes.raw() * turn) * truth.attitude.raw()),
         sigmas: start_sigmas(),
+        biases: StartBiases::default(),
     }
 }
 

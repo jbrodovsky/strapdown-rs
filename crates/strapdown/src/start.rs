@@ -8,7 +8,8 @@ use crate::error::check_zero_or_more;
 use crate::gnss::ned_covariance_in_ecef;
 use crate::state::{first_states, narrow};
 use crate::{
-    Body, Covariance, Ecef, LinearVelocity, Micros, NavError, NavState, Ned, Position, Rot, RotationVector, Vec3,
+    AngularRate, Body, Covariance, Ecef, LinearAcceleration, LinearVelocity, MagneticField, Micros, NavError, NavState,
+    Ned, Position, Rot, RotationVector, Vec3,
 };
 
 /// The state in which a run starts, and its uncertainty.
@@ -20,7 +21,7 @@ use crate::{
 /// use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
 /// use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, velocity};
 /// use strapdown::{
-///     Body, Geodetic, LatitudeLongitude, Micros, NavState15, Ned, Rot, StartSigmas, StartState, Vec3,
+///     Body, Geodetic, LatitudeLongitude, Micros, NavState15, Ned, Rot, StartBiases, StartSigmas, StartState, Vec3,
 /// };
 ///
 /// let place = Geodetic::new(
@@ -36,6 +37,8 @@ use crate::{
 ///     velocity: Vec3::zeros(),
 ///     // Level, and heading north.
 ///     attitude: place.ned_to_ecef() * Rot::<Body, Ned>::identity(),
+///     // Nothing is known of them.
+///     biases: StartBiases::default(),
 ///     sigmas: StartSigmas {
 ///         position: Length::new::<length::meter>(2.0),
 ///         velocity: Velocity::new::<velocity::meter_per_second>(0.2),
@@ -68,8 +71,37 @@ pub struct StartState {
     pub velocity: Vec3<Ecef, LinearVelocity>,
     /// The rotation from the body axes to the Earth-fixed axes.
     pub attitude: Rot<Body, Ecef>,
+    /// The biases of the sensors, as well as they are known. The default is zero.
+    pub biases: StartBiases,
     /// How uncertain the state is.
     pub sigmas: StartSigmas,
+}
+
+/// The biases with which a filter starts: what each sensor reads above the truth.
+///
+/// An [`Alignment`](crate::Alignment) finds those of the gyroscope and the barometer. The default is zero for all, which
+/// is right for a sensor of which nothing is known.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StartBiases {
+    /// The [accelerometer's](NavState::accel_bias).
+    pub accel: Vec3<Body, LinearAcceleration>,
+    /// The [gyroscope's](NavState::gyro_bias).
+    pub gyro: Vec3<Body, AngularRate>,
+    /// The [barometer's](NavState::baro_bias). A filter without a [state](NavState#extra-states) for it ignores this.
+    pub baro: Length,
+    /// The [magnetometer's](NavState::mag_bias). A filter without [states](NavState#extra-states) for it ignores this.
+    pub mag: Vec3<Body, MagneticField>,
+}
+
+impl Default for StartBiases {
+    fn default() -> Self {
+        Self {
+            accel: Vec3::zeros(),
+            gyro: Vec3::zeros(),
+            baro: Length::default(),
+            mag: Vec3::zeros(),
+        }
+    }
 }
 
 /// The standard deviations of the errors of a [`StartState`].
@@ -172,6 +204,38 @@ pub struct StartSigmas {
     pub mag_bias: MagneticFluxDensity,
 }
 
+/// How large the biases of the sensors can be, as standard deviations along every axis: what is known of them before a
+/// vehicle has stood still.
+///
+/// These are the four of [`StartSigmas`] that an [`Alignment`](crate::Alignment) has to be told. It finds the rest.
+///
+/// # Examples
+///
+/// ```
+/// use strapdown::BiasSigmas;
+/// use strapdown::uom::si::f64::{Acceleration, AngularVelocity, Length, MagneticFluxDensity};
+/// use strapdown::uom::si::{acceleration, angular_velocity, length, magnetic_flux_density};
+///
+/// let biases = BiasSigmas {
+///     accel: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
+///     gyro: AngularVelocity::new::<angular_velocity::degree_per_second>(0.05),
+///     baro: Length::new::<length::meter>(100.0),
+///     mag: MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(1.0),
+/// };
+/// assert_eq!(biases.baro.value, 100.0);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BiasSigmas {
+    /// Of the [accelerometer's bias](StartSigmas::accel_bias).
+    pub accel: Acceleration,
+    /// Of the [gyroscope's bias](StartSigmas::gyro_bias).
+    pub gyro: AngularVelocity,
+    /// Of the [barometer's bias](StartSigmas::baro_bias).
+    pub baro: Length,
+    /// Of the [magnetometer's bias](StartSigmas::mag_bias).
+    pub mag: MagneticFluxDensity,
+}
+
 impl StartSigmas {
     /// Checks that these are finite and not negative. The error names the bad one.
     fn check(&self) -> Result<(), NavError> {
@@ -192,10 +256,13 @@ impl StartSigmas {
 }
 
 impl StartState {
-    /// The mean a filter starts from. All biases are zero.
+    /// The mean a filter starts from, with those of the biases that it has states for.
     pub fn mean<T: RealField + Copy, const E: usize, const N: usize>(&self) -> NavState<T, E, N> {
         let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
         NavState::new(self.position, self.velocity, self.attitude)
+            .with_biases(self.biases.accel, self.biases.gyro)
+            .with_baro_bias(self.biases.baro)
+            .with_mag_bias(self.biases.mag)
     }
 
     /// The covariance a filter starts from, in the order of the error state of [`NavState`] and in SI units. `N` is the
@@ -255,7 +322,7 @@ mod tests {
     use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
     use uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, velocity};
 
-    use super::{StartSigmas, StartState};
+    use super::{StartBiases, StartSigmas, StartState};
     use crate::{
         Body, Geodetic, LatitudeLongitude, Micros, NavError, NavState15, NavState19, Ned, RollPitchHeading, Rot, Vec3,
     };
@@ -295,21 +362,42 @@ mod tests {
             position: place.to_ecef(),
             velocity: Vec3::earth_fixed::<velocity::meter_per_second>(1.0, 2.0, 3.0),
             attitude: place.ned_to_ecef() * Rot::<Body, Ned>::from_roll_pitch_heading(angles),
+            biases: StartBiases {
+                accel: Vec3::forward_right_down::<acceleration::meter_per_second_squared>(0.01, -0.02, 0.03),
+                gyro: Vec3::forward_right_down::<angular_velocity::radian_per_second>(1e-3, 2e-3, -3e-3),
+                baro: Length::new::<length::meter>(-12.0),
+                mag: Vec3::forward_right_down::<magnetic_flux_density::tesla>(1e-6, 0.0, -2e-6),
+            },
             sigmas: sigmas(),
         }
     }
 
     #[test]
-    fn the_mean_has_no_biases() {
+    fn the_mean_has_the_biases_that_the_filter_has_states_for() {
         let start = start_at(place(45.0, -75.0, 100.0));
-        let mean: NavState19<f32> = start.mean();
+        let mean: NavState19<f64> = start.mean();
         assert_eq!(mean.position, start.position);
         assert_eq!(mean.velocity, start.velocity);
         assert_eq!(mean.attitude, start.attitude);
-        assert_eq!(mean.accel_bias(), Vec3::zeros());
-        assert_eq!(mean.gyro_bias(), Vec3::zeros());
-        assert_eq!(mean.baro_bias(), Some(Length::default()));
-        assert_eq!(mean.mag_bias(), Some(Vec3::zeros()));
+        assert_eq!(mean.accel_bias(), start.biases.accel);
+        assert_eq!(mean.gyro_bias(), start.biases.gyro);
+        assert_eq!(mean.baro_bias(), Some(start.biases.baro));
+        assert_eq!(mean.mag_bias(), Some(start.biases.mag));
+
+        let without: NavState15<f64> = start.mean();
+        assert_eq!(without.gyro_bias(), start.biases.gyro);
+        assert_eq!(without.baro_bias(), None);
+        assert_eq!(without.mag_bias(), None);
+    }
+
+    #[test]
+    fn biases_are_zero_unless_they_are_known() {
+        let start = StartState {
+            biases: StartBiases::default(),
+            ..start_at(place(45.0, -75.0, 100.0))
+        };
+        let mean: NavState19<f32> = start.mean();
+        assert_eq!(mean, NavState19::new(start.position, start.velocity, start.attitude));
     }
 
     #[test]
