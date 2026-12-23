@@ -245,13 +245,15 @@ fn a_part_that_fails_for_50_ms_does_not_disturb_the_flight() {
     assert_eq!(status.allocation, failure(FAILS_FROM, PART_ERROR.into()));
 }
 
-/// The way of the vehicle through a corner of 90 degrees at 15 s, and on until 20 s. Its outer loop fails during
-/// `failing`.
-fn positions_in_a_corner(failing: Range<Micros>) -> Vec<Vector3<f64>> {
-    let fails = Rc::new(Cell::new(false));
-    let world = world(1);
+type FlightOf<V> = Flight<physics::Multirotor, InsWith<Ekf<State>>, LineOfSight<f64>, AttitudeController<f64>, V>;
+
+/// The flight of `vehicle` at 15 s, just as it comes to a corner of 90 degrees.
+fn at_a_corner<V>(seed: u64, vehicle: V) -> FlightOf<V>
+where
+    V: Vehicle<Actuators = [AngularVelocity; 4], Command: FromPath>,
+{
+    let world = world(seed);
     let estimator = ins(ekf, &world);
-    let vehicle = UnreliableOuterLoop(Unreliable::new(x500(), &fails));
     let mut flight = flight(world, estimator, line_of_sight(), geometric(), vehicle);
     flight.follow(Leg::Line {
         from: point(0.0, 0.0, 250.0),
@@ -262,6 +264,13 @@ fn positions_in_a_corner(failing: Range<Micros>) -> Vec<Vector3<f64>> {
         from: point(70.0, 0.0, 250.0),
         to: point(70.0, 500.0, 250.0),
     });
+    flight
+}
+
+/// The way of the vehicle through a corner, for 5 s. Its outer loop fails during `failing`.
+fn positions_in_a_corner(failing: Range<Micros>) -> Vec<Vector3<f64>> {
+    let fails = Rc::new(Cell::new(false));
+    let mut flight = at_a_corner(1, UnreliableOuterLoop(Unreliable::new(x500(), &fails)));
     let mut positions = Vec::new();
     while flight.world.time() < Micros(20_000_000) {
         let failing = failing.contains(&flight.world.time());
@@ -326,10 +335,8 @@ fn an_event_that_the_estimator_refuses_does_not_stop_control() {
     assert_healthy(&flight.step().output.status);
 }
 
-type Climb = Flight<physics::Multirotor, InsWith<Ekf<State>>, LineOfSight<f64>, AttitudeController<f64>, Multirotor>;
-
 /// The flight along the climbing line, at its start.
-fn climbing(seed: u64) -> Climb {
+fn climbing(seed: u64) -> FlightOf<Multirotor> {
     let world = world(seed);
     let estimator = ins(ekf, &world);
     let mut flight = flight(world, estimator, line_of_sight(), geometric(), x500());
@@ -435,11 +442,11 @@ fn a_gap_that_ends_in_the_future_changes_nothing() {
     assert_eq!(distance, 0.0);
 }
 
-/// 40 ms without IMU data, in which the filter fails on a barometer sample, and then a bad IMU sample.
+/// 40 ms without IMU data, with a barometer sample inside that the filter fails on, and then a bad IMU sample.
 ///
-/// The [`Ins`](strapdown::Ins) has the whole gap then, but its solution is that of the barometer sample. So the
-/// autopilot takes the wrong place for the end of the data, and learns the right one from the next refusal. That costs
-/// one step more, and no more.
+/// The [`Ins`](strapdown::Ins) looks at the barometer sample when it has got across the hole, and for that it needs the
+/// next IMU sample. So there are two steps with an error, first that of the bad sample and then the filter's. After the
+/// second, there is a state again.
 #[test]
 fn an_error_inside_a_hole_does_not_stop_the_estimator() {
     let mut flight = climbing(1);
@@ -461,7 +468,8 @@ fn an_error_inside_a_hole_does_not_stop_the_estimator() {
     assert_eq!(spoiled, 1);
     let status = flight.step_with(spoil_imu_sample).output.status;
     assert!(status.event.is_some() && status.state.is_some());
-    let _ = flight.step();
+    let status = flight.step().output.status;
+    assert!(status.event.is_some() && status.state.is_none());
     assert_all_healthy(&flight.fly(5));
 }
 
@@ -493,8 +501,8 @@ fn check_spread(name: &str, distances: &[f64], median_limit: f64, limit: f64) {
 /// the vehicle 0.013 m from the flight without the loss (median), and 0.035 m at most. It is the same whether the
 /// sample is lost after a fix or just before the next one. The motion of the last sample stands in for the lost one.
 ///
-/// Ten lost samples are more than the autopilot fills in, so the estimator coasts, and trusts the next fixes more. With
-/// 300 seeds that made 0.34 m (median), 0.71 m or more in one of 20 flights, and 1.11 m at most.
+/// Ten lost samples are more than the autopilot fills in, so the estimator gets a gap. With 300 seeds that made 0.061 m
+/// (median), 0.14 m or more in one of 20 flights, and 0.25 m at most.
 #[test]
 fn lost_imu_samples_move_the_vehicle_no_farther_than_measured() {
     let [after_a_fix, before_a_fix, ten] = with_many_seeds(|seed| {
@@ -509,7 +517,25 @@ fn lost_imu_samples_move_the_vehicle_no_farther_than_measured() {
     });
     check_spread("one lost after a fix", &after_a_fix, 0.02, LOST_SAMPLE_LIMIT);
     check_spread("one lost before a fix", &before_a_fix, 0.02, LOST_SAMPLE_LIMIT);
-    check_spread("ten lost", &ten, 0.5, 1.5);
+    check_spread("ten lost", &ten, 0.1, 0.35);
+}
+
+/// 60 ms are missing, from 20 ms after a corner on. The motors stay as they are for all this time, and the vehicle turns
+/// ever faster. After it, the filter must know the attitude well enough for the vehicle to fly on.
+///
+/// These limits guard a measured spread too. With 300 seeds, the vehicle got 0.77 m from the flight without the loss
+/// (median), and 1.6 m at most.
+#[test]
+fn a_hole_in_a_corner_moves_the_vehicle_no_farther_than_measured() {
+    let hole = Micros(15_020_000)..Micros(15_080_000);
+    let [distances] = with_many_seeds(|seed| {
+        [distance_after(
+            &at_a_corner(seed, x500()),
+            hole.clone(),
+            lose_imu_sample,
+        )]
+    });
+    check_spread("60 ms lost in a corner", &distances, 1.2, 3.0);
 }
 
 /// One IMU sample in four is lost, for a minute. The vehicle stays within the limits of a flight without a loss, and

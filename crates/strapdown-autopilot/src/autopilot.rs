@@ -36,9 +36,8 @@
 //! bridges it, and the flight goes on:
 //!
 //! - **Up to 14 ms** are filled with the motion of the last sample, as if the vehicle had gone on like that.
-//! - **Over a longer hole** the estimator gets an [`ImuGap`](SensorSample::ImuGap) and coasts. That costs it most of
-//!   what it knew of its velocity, so it follows the next fixes more closely for some seconds. For this, turn on the
-//!   filter's covariance reset, `with_covariance_reset(true)`, as the docs of the `Ins` recommend.
+//! - **For a longer hole** the estimator gets an [`ImuGap`](SensorSample::ImuGap) with the next sample. The docs of the
+//!   [`Ins`](strapdown::Ins#gaps-in-the-imu-data) say how it gets across, and when it has to start afresh.
 //!
 //! This is how far an x500 got from the same flight without the loss, in simulation at 250 Hz. **On a straight line**,
 //! while it climbed:
@@ -47,31 +46,31 @@
 //! |---|---|---|---|
 //! | One sample | below 0.013 m | below 0.019 m | 0.035 m |
 //! | Three samples in a row | below 0.015 m | below 0.035 m | 0.63 m |
-//! | Ten samples in a row | below 0.34 m | below 0.72 m | 1.11 m |
+//! | Ten samples in a row, or 40 ms | below 0.07 m | below 0.15 m | 0.26 m |
+//! | 25 samples in a row, or 100 ms | below 0.25 m | below 0.60 m | 1.10 m |
 //!
 //! The 0.63 m come from a gate of the filter: a fix just passed it without the loss, and just failed with it. Any small
 //! disturbance can tip a gate, and then two flights differ by more. With every second sample lost for a minute, the
 //! vehicle stayed as close to its leg as without a loss.
 //!
-//! **Just after a corner of 90 degrees**, the motion changes fastest, and a hole does far more harm. It began 20 or 60
-//! ms after the corner, and each row has the worse of the two:
+//! **Just after a corner of 90 degrees**, the motion changes fastest, and a hole does more harm. It began 20 or 60 ms
+//! after the corner, and each row has the worse of the two:
 //!
-//! | Lost just after a corner | Half of the flights | The worst | Turned over |
-//! |---|---|---|---|
-//! | 12 ms | below 0.43 m | 0.9 m | none of 100 |
-//! | 40 ms | below 1.6 m | 7.7 m | none of 400 |
-//! | 60 ms | below 5.7 m | 16 m | none of 2000 |
-//! | 80 ms | below 14 m | over 400 m | 3 of 300 |
-//! | 100 ms | below 38 m | over 400 m | all 100 |
+//! | Lost just after a corner | Half of the flights | The worst | Turned over | Lost for good |
+//! |---|---|---|---|---|
+//! | 12 ms | below 0.42 m | 1.1 m | none of 300 | none |
+//! | 40 ms | below 0.30 m | 1.1 m | none of 300 | none |
+//! | 60 ms | below 0.80 m | 4.8 m | none of 1000 | none |
+//! | 80 ms | below 2.3 m | 8.5 m | 26 of 1000 | none |
+//! | 100 ms | below 6.2 m | 153 m | 964 of 1000 | 2 |
 //!
-//! **So this is good for messages that get lost, even for many of them. It is no help if the IMU stops: after 80 ms, a
-//! flight can be lost for good.** The actuators stay as they are during the hole, so the vehicle goes on turning. After
-//! it, the estimator can be more wrong about the attitude than it believes, and then its gates refuse the good fixes.
+//! **So this is good for messages that get lost, even for many of them. It is no help if the IMU stops:** the actuators
+//! stay as they are during the hole, so the vehicle goes on turning. After 80 ms an x500 can turn over. It mostly
+//! catches itself after that, but it needs the height for it. On a straight line, 300 ms can lose a flight for good.
 //!
 //! A failsafe has to watch for that, and **just after a corner it has about 60 ms**. A healthy status isn't enough:
 //! where the IMU drives the loop, there is no step while nothing comes. So the failsafe needs a clock of its own. The
-//! next step bridges the hole, and [`Status::without_imu_data`] says how long it was. After more than about a second,
-//! the estimator has to start afresh.
+//! next step bridges the hole, and [`Status::without_imu_data`] says how long it was.
 //!
 //! # When the airspeed sensor fails
 //!
@@ -96,18 +95,17 @@ use crate::{
     Vehicle, torque_and_thrust,
 };
 
-/// The longest hole in the IMU data that is filled with the motion of the last sample. Over a longer one, the estimator
-/// coasts.
+/// The longest hole in the IMU data that is filled with the motion of the last sample. For a longer one, the estimator
+/// gets a gap.
 ///
 /// Repeating a motion is right as long as it hardly changes. It changes fastest just after a corner between two legs.
 /// An x500 has torque for 115 rad/s^2 there. The rate of the last sample is the one in the middle of its 4 ms, so 12 ms
 /// after it, the rate can be wrong by 115 * 0.014 = 1.6 rad/s, and the tilt by 115 * 0.012 * (0.012 + 0.004) / 2 =
-/// 0.011 rad. The estimator doesn't know of this error. After 40 ms it would be 0.10 rad, or 6 degrees. Coasting always
-/// costs the estimator much of what it knew of its velocity and tilt, but it knows that.
+/// 0.011 rad. The estimator doesn't know of this error. After 40 ms it would be 0.10 rad, or 6 degrees.
 ///
-/// In simulated flights with 60 seeds, an x500 just after a corner got about as far off its way with either one after
-/// 12 ms, and repeating was worse from 16 ms on. For an Aerosonde it was worse from 24 ms on. On a straight leg,
-/// repeating 12 ms was better by a factor of 18 for the x500, and of 20 for the Aerosonde.
+/// An [`Ins`](strapdown::Ins) also uses the sample after a gap, and so it does at least as well without this. In
+/// simulated flights with 12 ms missing just after a corner, an x500 got 0.42 m off its way with the last motion and 0.07
+/// m with a gap, and an Aerosonde 0.23 m and 0.03 m. On a straight leg, there was next to no difference.
 ///
 /// The border is 14 ms and not 12, because the clock of an IMU is never exact. Three lost samples of 4 ms can take a
 /// microsecond more, and they should be filled all the same.
@@ -1595,7 +1593,7 @@ mod tests {
     }
 
     #[test]
-    fn over_a_longer_hole_the_estimator_coasts() {
+    fn a_longer_hole_is_a_gap_for_the_estimator() {
         let mut bench = Bench::new();
         bench.step_with(time_of(1), &[sample(time_of(1))]);
         let output = bench.step_with(time_of(6), &[sample(time_of(6))]);

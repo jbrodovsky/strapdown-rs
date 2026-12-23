@@ -10,8 +10,8 @@
 //! The test cannot see everything. These pass all of its cases: no Coriolis term, no Earth
 //! rotation in the attitude, no coning or sculling correction (`tests/mechanization.rs` is there
 //! for those), accelerometer noise of 0.7 times the true one, zero bias walks, and a start whose
-//! deviations are 0.75 times those from which its errors are drawn. At 0.7 times, only the cases with a
-//! gap fail.
+//! deviations are 0.85 times those from which its errors are drawn. From 0.8 to 0.7 times, only cases
+//! with a gap fail.
 //!
 //! It only flies the weave, which turns and accelerates all the time. So it cannot see that a filter
 //! at rest becomes sure of a heading that it can't know. The documentation of `strapdown::Ins` says
@@ -49,8 +49,9 @@ const REJECTED: core::ops::Range<f64> = 0.0005..0.002;
 
 const DURATION: Micros = Micros(120_000_000);
 const IMU_INTERVAL: Micros = Micros(10_000);
-/// How long after the end of a gap the NEES is also taken.
-const AFTER_GAP: [Micros; 3] = [Micros(2_000_000), Micros(5_000_000), Micros(10_000_000)];
+/// How long after the end of a gap the NEES is also taken: as soon as the filter has two samples, after the third fix
+/// and later.
+const AFTER_GAP: [Micros; 3] = [Micros(20_000), Micros(3_000_000), Micros(10_000_000)];
 
 /// The uncertainty of the starting state, from which its errors are drawn.
 fn start_sigmas() -> StartSigmas {
@@ -153,11 +154,11 @@ struct Run {
     rejected: Vec<f64>,
 }
 
-/// The gap of 1 s in the IMU data of the run with `seed`. It starts 0.12 s later with each seed,
+/// The gap of this `length` in the IMU data of the run with `seed`. It starts 0.12 s later with each seed,
 /// so that the runs cover one period of the weave.
-const fn gap_of(seed: u64) -> (Micros, Micros) {
+const fn gap_of(seed: u64, length: Micros) -> (Micros, Micros) {
     let from = 54_000_000_u64.saturating_add(seed.saturating_mul(120_000));
-    (Micros(from), Micros(from.saturating_add(1_000_000)))
+    (Micros(from), Micros(from.saturating_add(length.0)))
 }
 
 /// The NEES of `ins` against `truth`.
@@ -293,14 +294,18 @@ fn mean(values: impl IntoIterator<Item = f64>) -> f64 {
     values.iter().sum::<f64>() / values.len() as f64
 }
 
-/// The means of the runs of the filter that `filter` makes, behind `gate`. With `gaps`, each run has
-/// the gap of its seed.
-fn means<T, F>(filter: fn(NavState15<T>, SMatrix<T, 15, 15>) -> F, gate: Option<GateConfig>, gaps: bool) -> Means
+/// The means of the runs of the filter that `filter` makes, behind `gate`. With the length of a `gap`, each run has
+/// one at the time of its seed.
+fn means<T, F>(
+    filter: fn(NavState15<T>, SMatrix<T, 15, 15>) -> F,
+    gate: Option<GateConfig>,
+    gap: Option<Micros>,
+) -> Means
 where
     T: RealField + Copy,
     F: InsFilter<T, 0, 15>,
 {
-    let runs = every_seed(|seed| run(seed, filter, gate, gaps.then(|| gap_of(seed))));
+    let runs = every_seed(|seed| run(seed, filter, gate, gap.map(|length| gap_of(seed, length))));
     let moments = runs.first().map_or(0, |run| run.nees_after_gap.len());
     Means {
         nees: mean(runs.iter().map(|run| run.nees)),
@@ -328,14 +333,14 @@ fn nees_band() -> (f64, f64) {
 
 /// Checks the filter that `filter` makes without a gate and with the default one, and returns the
 /// means of both cases.
-fn assert_consistent<T, F>(filter: fn(NavState15<T>, SMatrix<T, 15, 15>) -> F, gaps: bool) -> [Means; 2]
+fn assert_consistent<T, F>(filter: fn(NavState15<T>, SMatrix<T, 15, 15>) -> F, gap: Option<Micros>) -> [Means; 2]
 where
     T: RealField + Copy,
     F: InsFilter<T, 0, 15>,
 {
     let (low, high) = nees_band();
     [None, Some(GateConfig::default())].map(|gate| {
-        let means = means(filter, gate, gaps);
+        let means = means(filter, gate, gap);
         let rejected = means.rejected;
         assert!(
             (low..=high).contains(&means.nees)
@@ -350,37 +355,48 @@ where
 
 #[test]
 fn ekf_in_double_precision() {
-    assert_consistent(ekf::<f64>, false);
+    assert_consistent(ekf::<f64>, None);
 }
 
 #[test]
 fn ekf_in_single_precision() {
-    assert_consistent(ekf::<f32>, false);
+    assert_consistent(ekf::<f32>, None);
 }
 
 #[test]
 fn ukf_in_double_precision() {
-    assert_consistent(ukf::<f64>, false);
+    assert_consistent(ukf::<f64>, None);
 }
 
-#[test]
-fn ekf_after_gaps_at_every_phase_of_the_weave() {
-    let filter = |mean, covariance| ekf::<f64>(mean, covariance).with_covariance_reset(true);
-    let (_, high) = nees_band();
-    for means in assert_consistent(filter, true) {
-        // Below the band is fine here: the filter is then cautious, because coasting adds more noise
-        // than the motion needs.
+/// Checks the filter that `filter` makes after a gap of this `length`: it is never too sure, and if `soon_right`, it is
+/// as wrong as it says from the third fix on.
+fn assert_consistent_after<F>(filter: fn(NavState15<f64>, SMatrix<f64, 15, 15>) -> F, length: Micros, soon_right: bool)
+where
+    F: InsFilter<f64, 0, 15>,
+{
+    let (low, high) = nees_band();
+    for means in assert_consistent(filter, Some(length)) {
+        let [at_once, later @ ..] = means.nees_after_gap.as_slice() else {
+            panic!("{length:?}: {means:?}");
+        };
+        let least = if soon_right { low } else { 0.0 };
         assert!(
-            means.nees_after_gap.len() == AFTER_GAP.len() && means.nees_after_gap.iter().all(|nees| *nees <= high),
-            "{means:?}"
+            *at_once <= high && later.iter().all(|nees| (least..=high).contains(nees)),
+            "{length:?}: {means:?}"
         );
     }
 }
 
 #[test]
+fn ekf_after_gaps_at_every_phase_of_the_weave() {
+    // The weave accelerates all the time, but smoothly. After about 60 to 200 ms, the filter allows for more than that,
+    // and it is too careful for some seconds: over 500 runs, the NEES was 0.87 of what it should be after three fixes.
+    assert_consistent_after(ekf::<f64>, Micros(100_000), false);
+    assert_consistent_after(ekf::<f64>, Micros(300_000), true);
+    assert_consistent_after(ekf::<f64>, Micros(1_000_000), true);
+}
+
+#[test]
 fn ukf_after_gaps_at_every_phase_of_the_weave() {
-    // The NEES soon after the gap is not checked: 2 s after it, the mean over 200 seeds was 16.5,
-    // slightly overconfident.
-    let filter = |mean, covariance| ukf::<f64>(mean, covariance).with_covariance_reset(true);
-    assert_consistent(filter, true);
+    assert_consistent_after(ukf::<f64>, Micros(1_000_000), true);
 }

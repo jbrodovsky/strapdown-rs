@@ -13,5 +13,6 @@ mod consistency;
 mod failures;
 mod fixed_wing;
 mod flight;
+mod gaps;
 mod multirotor;
 mod sensing;

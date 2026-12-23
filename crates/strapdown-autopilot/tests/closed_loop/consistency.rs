@@ -38,7 +38,7 @@ use crate::sensing::{
 };
 use crate::{fixed_wing, multirotor};
 
-pub(crate) const FLIGHTS: u32 = 100;
+const FLIGHTS: u32 = 100;
 
 /// All states but the bias of the magnetometer, which comes last.
 const COUNTED: usize = STATES - 3;
@@ -162,16 +162,16 @@ where
     projected_nees(picks, &ins.state(), &ins.covariance(), truth).unwrap() / R as f64
 }
 
-/// Where the mean over all flights of a NEES of so many states over their number lies with a probability of 95 %, if
-/// the filter is right.
-pub(crate) fn band(states: u32) -> RangeInclusive<f64> {
-    let (low, high) = chi_squared_bounds::<f64>(FLIGHTS, states, 0.95).unwrap();
+/// Where the mean over so many `flights` of a NEES of so many `states` over their number lies with a probability of
+/// 95 %, if the filter is right.
+fn band(flights: u32, states: u32) -> RangeInclusive<f64> {
+    let (low, high) = chi_squared_bounds::<f64>(flights, states, 0.95).unwrap();
     low / f64::from(states)..=high / f64::from(states)
 }
 
 /// The band for [`Nees::all`].
-pub(crate) fn band_of_all() -> RangeInclusive<f64> {
-    band(u32::try_from(COUNTED).unwrap())
+pub(crate) fn band_of_all(flights: u32) -> RangeInclusive<f64> {
+    band(flights, u32::try_from(COUNTED).unwrap())
 }
 
 pub(crate) fn mean(numbers: impl ExactSizeIterator<Item = f64>) -> f64 {
@@ -179,15 +179,15 @@ pub(crate) fn mean(numbers: impl ExactSizeIterator<Item = f64>) -> f64 {
     numbers.sum::<f64>() / count
 }
 
-/// What `fly` gives for each seed, on as many threads as the machine has.
-pub(crate) fn every_flight<R: Send>(fly: impl Fn(u64) -> R + Sync) -> Vec<R> {
+/// What `fly` gives for the seed of each of the `flights`, on as many threads as the machine has.
+pub(crate) fn every_flight<R: Send>(flights: u32, fly: impl Fn(u64) -> R + Sync) -> Vec<R> {
     let threads = thread::available_parallelism().map_or(1, usize::from);
     let fly = &fly;
     thread::scope(|scope| {
         // Every worker is started before the first is waited for.
         let mut workers = Vec::new();
         for first in 0..threads {
-            let seeds = (0..u64::from(FLIGHTS)).skip(first).step_by(threads);
+            let seeds = (0..u64::from(flights)).skip(first).step_by(threads);
             workers.push(scope.spawn(move || seeds.map(fly).collect::<Vec<_>>()));
         }
         workers.into_iter().flat_map(|worker| worker.join().unwrap()).collect()
@@ -346,7 +346,7 @@ fn check(name: &str, flights: &[Outcomes]) {
         ]
         .map(|part| mean_of(look, part));
         println!("{when:<24} {position:>8.2} {velocity:>8.2} {tilt:>5.2} {heading:>7.2} {all:>4.2}");
-        assert!(band_of_all().contains(&all), "{name}, {when}: {all}");
+        assert!(band_of_all(FLIGHTS).contains(&all), "{name}, {when}: {all}");
     }
     for (part, states, nees) in [
         ("position", 3, (|nees| nees.position) as fn(&Nees) -> f64),
@@ -354,7 +354,7 @@ fn check(name: &str, flights: &[Outcomes]) {
         ("tilt", 2, |nees| nees.tilt),
     ] {
         let mean = mean((0..LOOKS.len()).map(|look| mean_of(look, nees)));
-        assert!(band(states).contains(&mean), "{name}, {part}: {mean}");
+        assert!(band(FLIGHTS, states).contains(&mean), "{name}, {part}: {mean}");
     }
 }
 
@@ -384,20 +384,20 @@ fn check_gates(name: &str, flights: &[Outcomes]) {
 
 #[test]
 fn the_filter_of_a_multirotor_is_as_wrong_as_it_says() {
-    let with_ekf = every_flight(|seed| fly_a_multirotor(ekf, seed));
+    let with_ekf = every_flight(FLIGHTS, |seed| fly_a_multirotor(ekf, seed));
     check("x500, EKF", &with_ekf);
     check_gates("x500, EKF", &with_ekf);
-    let with_ukf = every_flight(|seed| fly_a_multirotor(ukf, seed));
+    let with_ukf = every_flight(FLIGHTS, |seed| fly_a_multirotor(ukf, seed));
     check("x500, UKF", &with_ukf);
     check_gates("x500, UKF", &with_ukf);
 }
 
 #[test]
 fn the_filter_of_an_aircraft_is_as_wrong_as_it_says() {
-    let with_ekf = every_flight(|seed| fly_an_aircraft(ekf, seed));
+    let with_ekf = every_flight(FLIGHTS, |seed| fly_an_aircraft(ekf, seed));
     check("Aerosonde, EKF", &with_ekf);
     check_gates("Aerosonde, EKF", &with_ekf);
-    let with_ukf = every_flight(|seed| fly_an_aircraft(ukf, seed));
+    let with_ukf = every_flight(FLIGHTS, |seed| fly_an_aircraft(ukf, seed));
     check("Aerosonde, UKF", &with_ukf);
     check_gates("Aerosonde, UKF", &with_ukf);
 }

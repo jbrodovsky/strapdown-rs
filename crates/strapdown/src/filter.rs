@@ -4,13 +4,13 @@ use estimate::filter::{InflateObserved, Predict, Update};
 use estimate::gaussian::GaussianReport;
 use nalgebra::{Const, RealField};
 
-use crate::{BaroModel, Coast, GroundVelocityModel, InsNoise, MagModel, PositionModel, VelocityModel};
+use crate::{BaroModel, GroundVelocityModel, InsNoise, MagModel, PositionModel, VelocityModel};
 
 /// A filter that [`Ins`](crate::Ins) can run.
 ///
 /// These are the `estimate` filters whose state is a [`NavState`](crate::NavState), whose belief
-/// is a [`Gaussian`](estimate::gaussian::Gaussian), and which accept the process models
-/// [`InsNoise`] and [`Coast`] and the measurement models [`PositionModel`], [`VelocityModel`],
+/// is a [`Gaussian`](estimate::gaussian::Gaussian), and which accept the process model
+/// [`InsNoise`] and the measurement models [`PositionModel`], [`VelocityModel`],
 /// [`GroundVelocityModel`], [`BaroModel`] and [`MagModel`]. Every such filter has this trait, and nothing else can.
 ///
 /// Two things are there for the gate that an INS puts before each measurement:
@@ -21,7 +21,6 @@ use crate::{BaroModel, Coast, GroundVelocityModel, InsNoise, MagModel, PositionM
 pub trait InsFilter<T: RealField + Copy, const E: usize, const N: usize>:
     sealed::GaussianBelief<T, E, N>
     + Predict<InsNoise>
-    + Predict<Coast>
     + Update<PositionModel<T>, Report = GaussianReport<T, Const<3>>>
     + Update<VelocityModel<T>, Report = GaussianReport<T, Const<3>>>
     + Update<GroundVelocityModel<T>, Report = GaussianReport<T, Const<2>>>
@@ -39,7 +38,6 @@ pub trait InsFilter<T: RealField + Copy, const E: usize, const N: usize>:
 impl<F, T: RealField + Copy, const E: usize, const N: usize> InsFilter<T, E, N> for F where
     F: sealed::GaussianBelief<T, E, N>
         + Predict<InsNoise>
-        + Predict<Coast>
         + Update<PositionModel<T>, Report = GaussianReport<T, Const<3>>>
         + Update<VelocityModel<T>, Report = GaussianReport<T, Const<3>>>
         + Update<GroundVelocityModel<T>, Report = GaussianReport<T, Const<2>>>

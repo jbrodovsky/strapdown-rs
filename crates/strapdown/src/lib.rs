@@ -7,8 +7,8 @@
 //! atmosphere ([`standard_atmosphere`], [`pressure_height`]), the local tangent plane
 //! ([`TangentPlane`]), IMU increments with their coning and sculling corrections ([`ImuIncrement`],
 //! [`Motion`]), the navigation state and its mechanization ([`NavState`], [`mechanize`]), the noise of
-//! inertial sensors and the random walks of biases ([`noise`]), the process models that let an `estimate`
-//! filter propagate that state ([`InsNoise`], [`Coast`]), GNSS fixes with their measurement models
+//! inertial sensors and the random walks of biases ([`noise`]), the process model that lets an `estimate`
+//! filter propagate that state ([`InsNoise`]), GNSS fixes with their measurement models
 //! ([`GnssFix`], [`PositionModel`], [`VelocityModel`], [`GroundVelocityModel`]), the measurement models of a
 //! barometer ([`BaroModel`]) and a magnetometer ([`MagModel`]), time-stamped sensor events
 //! ([`SensorEvent`]), the sources that they come from ([`SensorSource`]) and those that can be flown
@@ -71,7 +71,7 @@ pub use ins::{GateConfig, Ins, InsConfig};
 pub use mag::MagModel;
 pub use nalgebra;
 pub use noise::{AccelBiasWalk, AccelNoise, BaroBiasWalk, GyroBiasWalk, GyroNoise, MagBiasWalk};
-pub use process::{Coast, InsNoise};
+pub use process::InsNoise;
 pub use quantity::{
     AngularRate, Cross, ForceVector, LinearAcceleration, LinearVelocity, MagneticField, Position, Quantity,
     RotationVector, Scalar, TorqueVector, UnitOf,

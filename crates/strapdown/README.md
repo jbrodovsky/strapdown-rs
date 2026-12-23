@@ -11,8 +11,8 @@ same (`Covariance`), rotations that carry their frames (`Rot`), attitudes from r
 with their coning and sculling corrections (`ImuIncrement`, `Motion`), the navigation state and its
 mechanization (`NavState`, `mechanize`), the noise of inertial sensors in the units of a datasheet and the
 random walks of biases (`AccelNoise`, `GyroNoise`, `AccelBiasWalk`, `GyroBiasWalk`, `BaroBiasWalk`,
-`MagBiasWalk`), the process models that let an `estimate`
-filter propagate that state (`InsNoise`, `Coast`), GNSS fixes with their measurement models (`GnssFix`,
+`MagBiasWalk`), the process model that lets an `estimate`
+filter propagate that state (`InsNoise`), GNSS fixes with their measurement models (`GnssFix`,
 `PositionModel`, `VelocityModel`, `GroundVelocityModel`), the measurement models of a barometer
 (`BaroModel`) and a magnetometer (`MagModel`), time-stamped sensor events (`SensorEvent`), the starting
 state (`StartState`), an inertial navigation system that runs any Gaussian filter from `estimate` on
