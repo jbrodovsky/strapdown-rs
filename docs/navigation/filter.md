@@ -1,0 +1,77 @@
+# The error state and the filter
+
+## Theory
+
+The filter doesn't estimate the state itself but its **error**: 15 numbers for the position, the velocity, the attitude
+and the biases of the accelerometers and gyroscopes. An attitude has only three numbers of error, although a quaternion has
+four. The error is a small turn $\psi$ about the axes of the Earth, and is put right with a product, not a sum:
+
+$$
+q_+ = \operatorname{Exp}(\psi)\, q .
+$$
+
+From one IMU sample to the next, the mechanization moves the state, and the filter moves the covariance $P$ of the
+error:
+
+$$
+P_+ = \Phi\, P\, \Phi^\top + Q .
+$$
+
+$\Phi$ says how errors become other errors, such as a tilt an acceleration and that a velocity. So the filter knows that
+these belong together. When a fix shows that the position is off by $z - H \hat{x}$, the gain
+
+$$
+K = P H^\top (H P H^\top + R)^{-1}
+$$
+
+corrects the tilt and the biases too, although no fix measures them. $Q$ is the noise of the IMU, and $R$ that of the fix.
+
+## In strapdown
+
+The mathematics of the filter are in `estimate`. An `Ins` takes any Gaussian filter from there:
+
+```rust
+let filter: Ekf<NavState15<f64>> = Ekf::new(start.mean(), Dense::new(start.covariance()?)?)?;
+let mut ins = Ins::new(filter, start.time, InsConfig::new(noise))?;
+```
+
+For an unscented filter, write `Ukf` in the place of `Ekf`. It needs more time for each step, and no Jacobians. On the
+recording that is [shipped here](../tool/replay.md), both do about equally well.
+
+`NavSolution` has the state, and the covariances of position, velocity and attitude along north, east and down.
+
+### The noise of the sensors
+
+`InsNoise` is what the filter believes about the IMU. The units are those of a data sheet:
+
+| Field | What it is | Example, a Bosch BMI088 on a vehicle that shakes |
+|---|---|---|
+| `accel` | noise density of the accelerometers | 8.6e-3 m/s²/√Hz |
+| `gyro` | noise density of the gyroscopes | 1.2e-3 rad/s/√Hz |
+| `accel_bias` | how quickly their bias walks | 1e-4 m/s²/√s |
+| `gyro_bias` | the same for the gyroscopes | 1e-6 rad/s/√s |
+| `baro_bias`, `mag_bias` | the same for a barometer and a magnetometer | see [there](barometer-magnetometer.md) |
+
+**The numbers of a data sheet are for a sensor on a table.** In flight, vibration makes the noise several times as
+large, here five times. If the filter believes in too little noise, it is too sure of itself and rejects good fixes.
+
+### The antenna
+
+A receiver measures where its antenna is. `InsConfig::gnss_lever_arm` says where that is from the point that you
+navigate. Then a turn of the vehicle doesn't look like a motion.
+
+### What fixes can't show
+
+**The heading shows only when the vehicle accelerates.** A filter whose heading is off expects the velocity to change in the wrong
+direction, and a fix shows that. In a steady flight or a hover, nothing does. A vehicle that hovers needs a
+[magnetometer](barometer-magnetometer.md).
+
+## Example
+
+The program in [Getting started](../getting-started.md#write-a-program) is this filter, complete.
+
+## Next
+
+- [GNSS outages](outages.md): the same filter without its fixes.
+- [Gates and wrong fixes](gates.md): when a fix is too far off to be believed.
+- [estimate's guide](https://jbrodovsky.github.io/estimate/) for how an EKF and a UKF work.

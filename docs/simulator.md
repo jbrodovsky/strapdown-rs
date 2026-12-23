@@ -1,0 +1,62 @@
+# The simulator
+
+The simulator is a vehicle that moves by the forces on it, with sensors on board that measure it badly. To an autopilot
+it looks like a real vehicle: sensor events come out, and commands go in.
+
+## Two ways to simulate
+
+| | `SimulatedSensors` | `Simulator` |
+|---|---|---|
+| The motion | is prescribed, such as a `Weave`, and known exactly | comes from forces and torques |
+| Takes commands | no | yes, it is a `Plant` |
+| For | navigation | control |
+
+Every run has a seed. The same seed gives the same flight, bit for bit, on the same machine.
+
+## Theory
+
+A vehicle is a rigid body with the mass $m$ and the inertia $J$. Along the axes of the turning Earth, with the force $F$ and
+the torque $\tau$ along those of the body:
+
+$$
+\dot{v} = \tfrac{1}{m}\, C F + g(r) - 2\,\omega_{ie} \times v, \qquad
+J\,\dot{\omega} = \tau - \omega \times J \omega .
+$$
+
+`FlightDynamics` solves this over the WGS84 Earth, in steps of 1 ms with a fourth-order Runge-Kutta method. What acts on the vehicle
+is up to its `Airframe`.
+
+| Part | What is there |
+|---|---|
+| Vehicles | `Multirotor::x500()` with the numbers of PX4's x500, and the `Aerosonde` of Beard and McLain, *Small Unmanned Aircraft* |
+| Wind | calm, steady, changing with the height, or with gusts of the Dryden model |
+| Ground | flat, with friction. `Launcher` throws an aircraft |
+| Sensors | IMU, GNSS, barometer, magnetometer, airspeed, range finder. Each has noise, a bias, a limit and, but for the IMU, a delay |
+
+## In strapdown
+
+This hovering x500 is the start of the examples that fly:
+
+```rust
+--8<-- "crates/strapdown-examples/src/x500.rs:hovering"
+```
+
+[Flight](flight/index.md#example) has the loop that flies it.
+
+## How it was checked
+
+NASA has published what six flight simulators compute for ten simple flights of a ball or a brick. strapdown's flies all
+ten, and stays within 1.4 mm of one of the six, called simulator 04.
+
+**Read that with care.** The six differ from each other by much more, and NASA doesn't say which one is right. We chose 04
+before the simulator was written, because a prototype came closest to it. And the ten cases have no vehicle in them that
+is controlled. [The full comparison](https://github.com/jbrodovsky/strapdown-rs/blob/v2/crates/strapdown-physics/NASA.md) has every number.
+
+## What is left out
+
+- The multirotor: the drag of its body, the density of the air, gyroscopic torques of the rotors.
+- The aircraft: the air that the propeller blows over the tail.
+- The ground: anything that isn't flat. A hard landing breaks nothing.
+- A battery, and motors that fail.
+
+A controller that flies here hasn't flown. It has only passed the first test.

@@ -56,6 +56,9 @@ papers/anomaly_ukf/data/combined_statistics_error.csv
 # mdBook output
 book/book/
 
+# MkDocs output
+/site/
+
 # Generated performance plots
 data/output/*.png
 

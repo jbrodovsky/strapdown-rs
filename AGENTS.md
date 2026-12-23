@@ -12,11 +12,15 @@ Stage 1 is planned in [docs/superpowers/plans](docs/superpowers/plans/).
   IMU and GNSS, with the tests that check the mechanization and the filter against them) and
   `crates/strapdown-cli/` (the `strapdown` binary with its `import` and `replay` commands, and
   behind them the MCAP log format, the importers, the replay's config and the scoring).
+- `crates/strapdown-examples/`: the programs that the user guide quotes. Never published. With `--figure`, each draws
+  its figure into `docs/figures`.
 - `examples/`: config files for `strapdown replay`.
 - `benchmarks/`: a separate, unpublished workspace that compares v2 with v1, and v2's EKF with two
   published filters, `fusion-nav` and PX4's EKF2. `src/contenders/` has an adapter for each filter, and
   the program scores them all on the same logs.
-- `docs/`: the design and plans. `papers/`: paper sources; their scripts need code on `main`.
+- `docs/` and `mkdocs.yml`: the user guide, and in `docs/superpowers/` the design and plans, which aren't part of it. The
+  guide quotes the examples between `// --8<-- [start:name]` and `[end:name]`, and their output: if one changes, run it
+  again and bring its page up to date. `papers/`: paper sources; their scripts need code on `main`.
 - `attic/`: v1 as it was, to refer back to. Nothing builds, tests or publishes it.
 
 ## Commands
@@ -31,6 +35,7 @@ cargo docs        # cargo doc --workspace --no-deps
 cargo build -p strapdown -p strapdown-physics --target thumbv7em-none-eabihf
 cargo deny --locked check   # licenses, sources, duplicates, advisories: `cargo install cargo-deny`
 cargo deny --locked --manifest-path benchmarks/Cargo.toml --config deny.toml check licenses
+uvx --with-requirements docs/requirements.txt mkdocs build --strict   # the user guide; `mkdocs serve` shows it
 cargo tree --workspace -e normal,build --prefix none   # must list no cc, cmake or bindgen
 (cd benchmarks && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked --release)
 ```
