@@ -182,9 +182,10 @@ fn fuse_height(filter: &mut AidedEkf, sample: &BaroSample) -> f64 {
     filter.update(&model, &measured).unwrap().nis()
 }
 
-/// The same for a magnetometer.
+/// The same for a magnetometer. The noise of the sample is 0.5 uT, and the settings allow for 5 uT more.
 fn fuse_heading(filter: &mut AidedEkf, sample: &MagSample) -> f64 {
-    let model = MagModel::new(filter.belief().mean(), earth_field(), sample.sigma).unwrap();
+    let sigma = MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(25.25_f64.sqrt());
+    let model = MagModel::new(filter.belief().mean(), earth_field(), sigma).unwrap();
     let measured = model.measured_turn(sample.field).unwrap();
     filter.update(&model, &measured).unwrap().nis()
 }
@@ -253,10 +254,19 @@ fn samples_are_late_or_in_a_gap_as_fixes_are() {
     assert_eq!(summary(&late), expected);
     assert_eq!(snapshot(&ins), before);
 
-    // One waits for the gap to open over it, and the other comes when it is open.
-    let reports = handle_all(&mut ins, &[baro(30_000, 0.0), gap(10_000, 100_000), mag(60_000, 0.0)]);
+    // Two wait for the gap to open over them, and the others come when it is open.
+    let events = [
+        baro(30_000, 0.0),
+        mag(40_000, 0.0),
+        gap(10_000, 100_000),
+        baro(50_000, 0.0),
+        mag(60_000, 0.0),
+    ];
+    let reports = handle_all(&mut ins, &events);
     let expected = [
         (30_000, HEIGHT, Outcome::Accepted),
+        (40_000, HEADING, Outcome::Accepted),
+        (50_000, HEIGHT, Outcome::Accepted),
         (60_000, HEADING, Outcome::Accepted),
     ];
     assert_eq!(summary(&reports), expected);
@@ -299,6 +309,49 @@ fn a_fast_sensor_keeps_no_other_from_waiting() {
     assert_eq!(accepted, expected);
 }
 
+/// A fix that waits may be later than all of them.
+#[test]
+fn a_fast_sensor_throws_out_no_sample_of_another() {
+    let mut ins = aided_with(aided_config());
+    handle_all(&mut ins, &[imu(10_000), gnss(19_000)]);
+    let samples = [11_000, 12_000, 13_000, 14_000, 15_000].map(|at| mag(at, 0.0));
+    assert_eq!(
+        summary(&handle_all(&mut ins, &samples)),
+        [(15_000, HEADING, Outcome::Unused)]
+    );
+    let reports = summary(&handle_all(&mut ins, &[imu(20_000)]));
+    assert_eq!(reports[4..], both(19_000, Outcome::Accepted));
+}
+
+/// Whatever waited in between and is gone.
+#[test]
+fn samples_of_the_same_time_are_fused_in_the_order_in_which_they_came() {
+    let (fix, height, heading) = (gnss(29_000), baro(29_000, 0.0), mag(29_000, 0.0));
+    let of_fix = both(29_000, Outcome::Accepted).to_vec();
+    let of_height = Vec::from([(29_000, HEIGHT, Outcome::Accepted)]);
+    let of_heading = Vec::from([(29_000, HEADING, Outcome::Accepted)]);
+    let orders = [
+        ([fix, height, heading], [&of_fix, &of_height, &of_heading]),
+        ([heading, height, fix], [&of_heading, &of_height, &of_fix]),
+        ([height, heading, fix], [&of_height, &of_heading, &of_fix]),
+    ];
+    for (events, expected) in orders {
+        for earlier in [Vec::new(), Vec::from([baro(12_000, 0.0), mag(12_000, 0.0)])] {
+            let mut ins = aided_with(aided_config());
+            handle_all(&mut ins, &[imu(10_000)]);
+            handle_all(&mut ins, &earlier);
+            // The first of the three waits together with the earlier samples, and the others come after those.
+            handle_all(&mut ins, &events[..1]);
+            handle_all(&mut ins, &[imu(20_000)]);
+            handle_all(&mut ins, &events[1..]);
+            assert_eq!(
+                summary(&handle_all(&mut ins, &[imu(30_000)])),
+                expected.map(Vec::clone).concat()
+            );
+        }
+    }
+}
+
 /// What became of one sample of each sensor per 10 ms at rest, if the heights are `height` metres off and the
 /// magnetometer is turned by `degrees`.
 fn outcomes_with(height: f64, degrees: f64) -> [Vec<Outcome>; 2] {
@@ -316,16 +369,29 @@ fn outcomes_with(height: f64, degrees: f64) -> [Vec<Outcome>; 2] {
 
 #[test]
 fn each_kind_has_a_gate_of_its_own() {
-    use Outcome::{Accepted, Forced, Rejected};
-
-    let good = [Accepted; 6].to_vec();
-    let bad = [Rejected, Rejected, Rejected, Rejected, Forced];
+    let (good, bad) = (Vec::from([Outcome::Accepted; 6]), Vec::from([Outcome::Rejected; 6]));
     assert_eq!(outcomes_with(0.0, 0.0), [good.clone(), good.clone()]);
-    let [height, heading] = outcomes_with(5_000.0, 0.0);
-    assert_eq!((&height[..5], &heading), (&bad[..], &good));
-    // The start knows the heading to 1.7 degrees.
-    let [height, heading] = outcomes_with(0.0, 170.0);
-    assert_eq!((&height, &heading[..4]), (&good, &bad[..4]));
+    assert_eq!(outcomes_with(5_000.0, 0.0), [bad.clone(), good.clone()]);
+    // The start knows the heading to 1.7 degrees, and the settings allow the magnetometer another 14.
+    assert_eq!(outcomes_with(0.0, 170.0), [good, bad]);
+}
+
+/// GNSS is the reference, and the others only help. One that is wrong mustn't make the filter unsure of what GNSS says.
+#[test]
+fn a_rejected_height_or_heading_changes_nothing() {
+    let mut ins = aided_with(aided_config());
+    handle_all(&mut ins, &[imu(10_000)]);
+    let before = snapshot(&ins);
+    // More than it takes to force a fix.
+    for _ in 0..20 {
+        let reports = handle_all(&mut ins, &[baro(10_000, 5_000.0), mag(10_000, 170.0)]);
+        let expected = [
+            (10_000, HEIGHT, Outcome::Rejected),
+            (10_000, HEADING, Outcome::Rejected),
+        ];
+        assert_eq!(summary(&reports), expected);
+        assert_eq!(snapshot(&ins), before);
+    }
 }
 
 #[test]
@@ -376,6 +442,23 @@ fn a_bad_sample_is_refused_and_forgotten() {
 }
 
 #[test]
+fn an_allowance_that_is_negative_or_not_finite_is_refused() {
+    let what = "unmodeled magnetic field";
+    let refusal = |teslas| {
+        let config = InsConfig {
+            unmodeled_magnetic_field: MagneticFluxDensity::new::<magnetic_flux_density::tesla>(teslas),
+            ..aided_config()
+        };
+        Ins::new(aided_ekf(), start().time, config).err()
+    };
+    for number in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(refusal(number), Some(NavError::NonFinite { what }), "{number}");
+    }
+    assert_eq!(refusal(-1e-6), Some(NavError::Invalid { what }));
+    assert_eq!(refusal(0.0), None);
+}
+
+#[test]
 fn a_field_that_is_not_finite_is_refused() {
     for number in [f64::NAN, f64::INFINITY] {
         let config = InsConfig {
@@ -390,7 +473,11 @@ fn a_field_that_is_not_finite_is_refused() {
 /// The filter can't tell which of them is wrong, so each takes its share by how uncertain it was.
 #[test]
 fn a_turn_is_shared_between_the_vehicle_and_the_magnetometer() {
-    let mut ins = aided_with(aided_config());
+    let only_noise = InsConfig {
+        unmodeled_magnetic_field: MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(0.0),
+        ..aided_config()
+    };
+    let mut ins = aided_with(only_noise);
     let reports = handle_all(&mut ins, &[imu(10_000), mag(10_000, 1.0)]);
     assert_eq!(summary(&reports), [(10_000, HEADING, Outcome::Accepted)]);
     let to_ned = Geodetic::from_ecef(&ins.solution().position)
@@ -442,12 +529,14 @@ fn a_field_for_a_filter_without_the_magnetometers_bias_is_refused() {
 #[test]
 fn a_failed_update_leaves_the_sample_unused() {
     let failure = estimate::FilterError::Degenerate;
-    let filter = Unreliable::new(aided_ekf(), &[Some(failure)]);
-    let mut ins = Ins::new(filter, start().time, aided_config()).unwrap();
-    let (reports, result) = try_handle(&mut ins, &mag(0, 0.0));
-    assert_eq!(result, Err(NavError::Filter(failure)));
-    assert_eq!(summary(&reports), [(0, HEADING, Outcome::Unused)]);
-    assert_eq!(reports[0].nis, None);
-    let reports = handle_all(&mut ins, &[mag(0, 0.0)]);
-    assert_eq!(summary(&reports), [(0, HEADING, Outcome::Accepted)]);
+    for (sample, kind) in [(baro(0, 0.0), HEIGHT), (mag(0, 0.0), HEADING)] {
+        let filter = Unreliable::new(aided_ekf(), &[Some(failure)]);
+        let mut ins = Ins::new(filter, start().time, aided_config()).unwrap();
+        let (reports, result) = try_handle(&mut ins, &sample);
+        assert_eq!(result, Err(NavError::Filter(failure)));
+        assert_eq!(summary(&reports), [(0, kind, Outcome::Unused)]);
+        assert_eq!(reports[0].nis, None);
+        let reports = handle_all(&mut ins, &[sample]);
+        assert_eq!(summary(&reports), [(0, kind, Outcome::Accepted)]);
+    }
 }

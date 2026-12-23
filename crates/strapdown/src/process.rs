@@ -55,7 +55,7 @@ pub struct InsNoise<const E: usize> {
     ///
     /// **The bias of a magnetometer** along each axis, in T/√s: zero, if nothing on board changes its field. A walk
     /// makes the filter forget where north is, unless it can see its heading in how it accelerates. In simulated
-    /// hovers, 0.1 uT/√s left the heading 5 degrees off after 10 minutes.
+    /// hovers, 0.1 uT/√s left the heading 5 degrees off (RMS) after 10 minutes, and 1.9 without a walk.
     pub extra: [f64; E],
 }
 

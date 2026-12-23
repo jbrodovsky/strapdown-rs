@@ -65,7 +65,8 @@ pub enum MeasurementKind {
 pub enum Outcome {
     /// It was fused.
     Accepted,
-    /// It was fused although it looked wrong, because too many before it had been rejected.
+    /// It was fused although it looked wrong, because too many before it had been rejected. This only happens to the
+    /// position and velocity of a fix.
     Forced,
     /// It was not fused, because it looked wrong.
     Rejected,

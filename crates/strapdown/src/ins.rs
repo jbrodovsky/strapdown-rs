@@ -7,6 +7,8 @@ mod gates;
 mod waiting;
 
 use nalgebra::{Matrix3, RealField, SMatrix, Vector1, Vector2};
+use uom::si::f64::MagneticFluxDensity;
+use uom::si::magnetic_flux_density::{microtesla, tesla};
 
 use crate::error::check_zero_or_more;
 use crate::gnss::is_finite;
@@ -28,7 +30,8 @@ pub use gates::GateConfig;
 /// # Examples
 ///
 /// ```
-/// use strapdown::uom::si::{acceleration, angular_velocity, length};
+/// use strapdown::uom::si::f64::MagneticFluxDensity;
+/// use strapdown::uom::si::{acceleration, angular_velocity, length, magnetic_flux_density};
 /// use strapdown::{
 ///     AccelBiasWalk, AccelNoise, GyroBiasWalk, GyroNoise, InsConfig, InsNoise, Micros, Vec3,
 /// };
@@ -45,6 +48,8 @@ pub use gates::GateConfig;
 ///     ..InsConfig::new(noise)
 /// };
 /// assert_eq!(config.filter_interval, Micros(10_000));
+/// let allowance = MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(5.0);
+/// assert_eq!(config.unmodeled_magnetic_field, allowance);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InsConfig<const E: usize> {
@@ -78,11 +83,27 @@ pub struct InsConfig<const E: usize> {
     /// and that of a barometer. How large it may be is no setting here, but the
     /// [deviation of those states at the start](crate::StartState::covariance) and their [walk](InsNoise::extra).
     pub magnetic_field: Option<Vec3<Ned, MagneticField>>,
+    /// How far a magnetometer is off on each axis for reasons other than its noise and its bias, as a standard
+    /// deviation. As a variance, it is added to that of each sample's `sigma`.
+    ///
+    /// Such reasons are an error in the filter's tilt, which the [model leaves
+    /// out](crate::mag#what-the-model-leaves-out), currents on board that change, and steel nearby. They last, so they
+    /// don't average out as noise does. **With zero, a filter is soon so sure of a wrong heading that it rejects good
+    /// fixes.** In simulated weaves with a magnetometer that had a noise of 0.5 uT, a field of 2.5 uT that was added on
+    /// board then cost up to 92 m of position.
+    ///
+    /// The default is 5 uT. With it, added fields of up to 100 uT left the position within about 2 m, and none within
+    /// 1.6 m. With 3 uT, one of 10 uT still cost up to 12 m. A larger number costs little, because in a
+    /// hover the magnetometer's bias is most of the error in the heading.
+    ///
+    /// The normalised innovation squared of a good heading is far below 1 because of this: about 0.015 with a noise of
+    /// 0.5 uT.
+    pub unmodeled_magnetic_field: MagneticFluxDensity,
 }
 
 impl<const E: usize> InsConfig<E> {
     /// The settings for sensors with `noise`: the default [`Coast`], no lever arm, a filter interval
-    /// of 10 ms, the default gate and no magnetic field.
+    /// of 10 ms, the default gate, no magnetic field, and 5 uT that it doesn't model.
     pub fn new(noise: InsNoise<E>) -> Self {
         Self {
             noise,
@@ -91,6 +112,7 @@ impl<const E: usize> InsConfig<E> {
             filter_interval: Micros(10_000),
             gate: Some(GateConfig::default()),
             magnetic_field: None,
+            unmodeled_magnetic_field: MagneticFluxDensity::new::<microtesla>(5.0),
         }
     }
 
@@ -104,6 +126,7 @@ impl<const E: usize> InsConfig<E> {
             (noise.gyro_bias.si(), "gyroscope bias walk"),
             (coast.acceleration.si(), "coasting acceleration"),
             (coast.rotation.si(), "coasting rotation"),
+            (self.unmodeled_magnetic_field.value, "unmodeled magnetic field"),
         ];
         let extra = noise.extra.iter().map(|density| (*density, "extra state noise"));
         for (density, what) in densities.into_iter().chain(extra) {
@@ -152,6 +175,7 @@ impl<const E: usize> InsConfig<E> {
 ///   [`magnetic_field`](InsConfig::magnetic_field). Without them, every sample is reported as unused, and its
 ///   numbers aren't looked at. The magnetometer corrects the heading, but [not the
 ///   tilt](crate::mag#what-the-model-leaves-out).
+/// - **Several measurements with the same stamp** are fused in the order in which they came.
 /// - **Gap in the IMU data:** it must start at the current time, and the next IMU interval or gap
 ///   must start at its end. The state is carried across at constant velocity, with the noise of
 ///   [`coast`](InsConfig::coast). A measurement inside the gap is fused at once, with the gyroscope rate
@@ -180,17 +204,18 @@ impl<const E: usize> InsConfig<E> {
 ///
 /// So start when the vehicle moves, or give the start a heading that is known and don't leave the
 /// vehicle at rest for minutes. A hover is no better than standing still. A magnetometer holds the heading in
-/// both, as well as its bias is known.
+/// both, as well as its bias is known. But it doesn't put right a heading that is off by much more than the
+/// [start says](crate::StartSigmas::heading): the gate then rejects its samples until the vehicle accelerates.
 ///
 /// # Outliers
 ///
 /// If the config has a [`gate`](InsConfig::gate), a measurement that looks wrong is not fused, and
 /// is reported as [`Outcome::Rejected`](crate::Outcome::Rejected) with its normalised innovation
 /// squared. Positions, full velocities, ground velocities, heights and headings have a gate each. So if
-/// the position of a fix is rejected, its velocity is still tried. By default, a rejection also makes the
-/// filter less sure of what was measured, and the fifth failure in a row of one kind is fused all the same,
-/// reported as [`Outcome::Forced`](crate::Outcome::Forced), so that a filter that was itself wrong
-/// finds its way back. [`GateConfig`] says why it takes both.
+/// the position of a fix is rejected, its velocity is still tried. By default, the rejection of a position or
+/// velocity also makes the filter less sure of what was measured, and the fifth failure in a row of one kind is
+/// fused all the same, reported as [`Outcome::Forced`](crate::Outcome::Forced), so that a filter that was itself
+/// wrong finds its way back. A height or a heading that is rejected changes nothing. [`GateConfig`] says why.
 ///
 /// # Examples
 ///
@@ -292,11 +317,12 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     ///
     /// # Errors
     ///
-    /// Returns [`NavError::NonFinite`] if a noise, a coasting density, the lever arm or the magnetic field in
-    /// `config` is a NaN or an infinity. Returns [`NavError::Invalid`] if a noise or a coasting density is negative,
-    /// if the config has a magnetic field but the filter no [states](NavState#extra-states) for the bias of the
-    /// magnetometer, if the filter interval is zero, if the gate's probability is not between 0 and 1 or rounds to
-    /// one of them in `T`, and if its inflation is below 1 or not finite. Both say which one it is.
+    /// Returns [`NavError::NonFinite`] if a noise, a coasting density, the lever arm, the magnetic field or the part of
+    /// it that isn't modeled is a NaN or an infinity in `config`. Returns [`NavError::Invalid`] if a noise, a coasting
+    /// density or the part that isn't modeled is negative, if the config has a magnetic field but the filter no
+    /// [states](NavState#extra-states) for the bias of the magnetometer, if the filter interval is zero, if the gate's
+    /// probability is not between 0 and 1 or rounds to one of them in `T`, and if its inflation is below 1 or not
+    /// finite. Both say which one it is.
     pub fn new(filter: F, start: Micros, config: InsConfig<E>) -> Result<Self, NavError> {
         config.check()?;
         Ok(Self {
@@ -565,7 +591,9 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
         let Some(field) = self.config.magnetic_field else {
             return Ok(None);
         };
-        let model = MagModel::new(&self.filter.mean(), field, sample.sigma)?;
+        let unmodeled = self.config.unmodeled_magnetic_field;
+        let sigma = MagneticFluxDensity::new::<tesla>(libm::hypot(sample.sigma.value, unmodeled.value));
+        let model = MagModel::new(&self.filter.mean(), field, sigma)?;
         let Some(turn) = model.measured_turn(sample.field) else {
             return Ok(None);
         };

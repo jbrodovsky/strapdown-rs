@@ -122,6 +122,14 @@ pub struct StartSigmas {
     /// Of the attitude about the north axis and about the east axis.
     pub tilt: Angle,
     /// Of the attitude about the down axis.
+    ///
+    /// **State how uncertain it really is.** A filter that is told too little rejects whatever would put it right. In
+    /// simulated weaves with a magnetometer, an EKF that was told 60 degrees came right within 7 s, even from 179
+    /// degrees off. When it was told 2 degrees, it took minutes from 90 degrees off, and was up to 392 m away in the
+    /// meantime. In a hover it rarely came right at all.
+    ///
+    /// A UKF with a magnetometer needs [less than 41 degrees](crate::mag#with-an-unscented-filter). When it was told
+    /// 30, it came right within 7 s from 90 degrees off, but took up to two minutes from 179.
     pub heading: Angle,
     /// Of the accelerometer bias along every axis.
     pub accel_bias: Acceleration,
@@ -169,17 +177,19 @@ impl StartState {
     /// turns the heading by 2.7 degrees.
     ///
     /// **A filter that is told too little is sure of a wrong heading**, because a bias doesn't average out. In
-    /// simulation, the magnetometer had a bias with a deviation of 1 uT on each axis. This is how many of 96 hovers of
-    /// 10 minutes left three of the standard deviations that the filter stated:
+    /// simulation, the magnetometer had a bias with a deviation of 1 uT on each axis. This is how many of 600 hovers of
+    /// 10 minutes left three of the standard deviations that the filter stated, and how far the heading was off at
+    /// their end:
     ///
-    /// | Told | Hovers outside |
-    /// |---|---|
-    /// | 0 | 96 |
-    /// | 0.5 uT | 34 |
-    /// | 1 uT | 6 |
-    /// | 2 uT | 6 |
+    /// | Told | Hovers outside | Error at the end (RMS) |
+    /// |---|---|---|
+    /// | 0 | 73 % | 2.9 degrees |
+    /// | 0.5 uT | 17 % | 2.2 degrees |
+    /// | 1 uT | 2 % | 1.9 degrees |
+    /// | 2 uT | 2 % | 2.2 degrees |
+    /// | 5 uT | 2 % | 2.4 degrees |
     ///
-    /// So tell it what is expected, or up to twice that. Without a calibration, a small sensor can be tens of
+    /// So tell it what is expected, rather more than less. Without a calibration, a small sensor can be tens of
     /// microteslas off. Telling the filter so doesn't help, because it [only handles a small
     /// bias](crate::mag#what-the-bias-covers).
     ///
