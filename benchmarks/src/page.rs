@@ -9,7 +9,7 @@ use crate::comparison::{Better, Count, Duel, Field, Noise, Outcome, Overall, RIV
 use crate::contenders::{Contender, EKF2_STEP, Tuning, px4_settings};
 use crate::harness::{SCHEDULES, Schedule};
 use crate::recordings::{Recording, Split, Use};
-use crate::simulation::{DRIVES, IMU, LASTING, LASTS, LATITUDE, SECONDS, SIGMAS, Simulated, VIBRATION, WHITE};
+use crate::simulation::{DRIVES, LASTING, LASTS, LATITUDE, SECONDS, SIGMAS, Simulated, VIBRATION, WHITE, imu};
 use crate::tune::{SAMPLES, Search};
 
 /// The comment before the tables.
@@ -393,7 +393,7 @@ impl Results<'_> {
             LASTING[0],
             WHITE[0],
             SIGMAS.heading.to_degrees(),
-            IMU.accel_noise,
+            imu().accel_noise.si(),
             three_digits(documented(STRAPDOWN)),
             three_digits(documented(ekf2)),
             three_digits(documented(fusion_nav)),

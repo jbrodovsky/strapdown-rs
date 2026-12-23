@@ -12,11 +12,11 @@ use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::{Matrix3, UnitQuaternion, Vector3};
 use strapdown::uom::si::f64::{Angle, Length};
-use strapdown::uom::si::{angle, length, velocity};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
-    Body, Estimator, FixVelocity, Geodetic, GnssFix, ImuIncrement, Ins, InsConfig, InsNoise, MeasurementKind,
-    MeasurementReport, Micros, NavState15, Ned, RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource,
-    StartSigmas, StartState, Vec3,
+    AccelBiasWalk, AccelNoise, Body, Estimator, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, ImuIncrement,
+    Ins, InsConfig, InsNoise, MeasurementKind, MeasurementReport, Micros, NavState15, Ned, RollPitchHeading, Rot,
+    SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_cli::import::{self, ImportError, ImportSummary, Stamps, TableOptions};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
@@ -235,10 +235,10 @@ type EkfIns = Ins<Ekf<NavState15<f64>>, f64, 0, 15>;
 fn replay(run: &Run, mut report: impl FnMut(&MeasurementReport, &EkfIns)) -> EkfIns {
     let start = &run.start;
     let noise = InsNoise {
-        accel: 0.05,
-        gyro: 1e-3,
-        accel_bias: 1e-3,
-        gyro_bias: 1e-5,
+        accel: AccelNoise::per_root_hertz::<acceleration::meter_per_second_squared>(0.05),
+        gyro: GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(1e-3),
+        accel_bias: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(1e-3),
+        gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-5),
         extra: [],
     };
     let filter: Ekf<NavState15<f64>> = Ekf::new(start.mean(), Dense::new(start.covariance([])).unwrap())
@@ -1017,8 +1017,15 @@ fn simulated_table() -> Table {
         lever_arm: Vec3::zeros(),
     };
     let duration = Micros(SIMULATED_ROWS * 1_000_000);
-    let mut sensors =
-        SimulatedSensors::new(motion(), ImuErrors::BMI088, Micros(10_000), Some(receiver), duration, 5).unwrap();
+    let mut sensors = SimulatedSensors::new(
+        motion(),
+        ImuErrors::bmi088(),
+        Micros(10_000),
+        Some(receiver),
+        duration,
+        5,
+    )
+    .unwrap();
     let ned_to_enu = UnitQuaternion::from_matrix(&Matrix3::new(0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0));
 
     let mut table = Table::still(SIMULATED_ROWS, 1_000_000);

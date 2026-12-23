@@ -30,8 +30,11 @@ use std::path::{Path, PathBuf};
 use serde::de::value::SeqAccessDeserializer;
 use serde::de::{SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use strapdown::uom::si::length;
-use strapdown::{Body, GateConfig, InsConfig, InsNoise, Micros, NavError, Position, Vec3};
+use strapdown::uom::si::{acceleration, angular_velocity, length};
+use strapdown::{
+    AccelBiasWalk, AccelNoise, Body, GateConfig, GyroBiasWalk, GyroNoise, InsConfig, InsNoise, Micros, NavError,
+    Position, Vec3,
+};
 
 use crate::files::io_error;
 use crate::replay::ReplayError;
@@ -352,10 +355,12 @@ impl EstimatorConfig {
             gnss_lever_arm: self.lever_arm(),
             gate: self.gate.then_some(gate),
             ..InsConfig::new(InsNoise {
-                accel: self.accel_noise,
-                gyro: self.gyro_noise,
-                accel_bias: self.accel_bias_walk,
-                gyro_bias: self.gyro_bias_walk,
+                accel: AccelNoise::per_root_hertz::<acceleration::meter_per_second_squared>(self.accel_noise),
+                gyro: GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(self.gyro_noise),
+                accel_bias: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(
+                    self.accel_bias_walk,
+                ),
+                gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(self.gyro_bias_walk),
                 extra: [],
             })
         })

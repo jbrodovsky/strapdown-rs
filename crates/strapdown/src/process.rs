@@ -11,49 +11,52 @@
 use estimate::FilterError;
 use estimate::model::{GaussianProcess, LinearizeProcess, ProcessModel};
 use nalgebra::{Matrix3, RealField, SMatrix, SVector};
-use uom::si::f64::Time;
-use uom::si::time;
+use uom::si::{acceleration, angular_velocity};
 
 use crate::earth::gravity_gradient;
 use crate::state::{narrow, wide};
-use crate::{Motion, NavState, earth_rate, mechanize};
+use crate::{AccelBiasWalk, AccelNoise, GyroBiasWalk, GyroNoise, Micros, Motion, NavState, earth_rate, mechanize};
 
 /// The noise of the inertial sensors, and of the extra states.
 ///
-/// Each value is a density per square root of a second: over `dt` seconds, a density `d` adds a
-/// variance of `d^2 dt`. The process input is the [`Motion`] to mechanize.
+/// Each is a density: over `dt` seconds, a density of `d` SI units adds a variance of `d^2 dt`. The
+/// [`noise`](crate::noise) module says which line of a datasheet each one is. [`Ins::new`](crate::Ins::new)
+/// refuses one that is negative or not finite. The process input is the [`Motion`] to mechanize.
 ///
 /// # Examples
 ///
 /// ```
-/// use strapdown::InsNoise;
+/// use strapdown::uom::si::{acceleration, angle, angular_velocity};
+/// use strapdown::{AccelBiasWalk, AccelNoise, GyroBiasWalk, GyroNoise, InsNoise};
 ///
 /// let noise: InsNoise<0> = InsNoise {
-///     accel: 0.05,
-///     gyro: 1e-3,
-///     accel_bias: 1e-3,
-///     gyro_bias: 1e-5,
+///     accel: AccelNoise::per_root_hertz::<acceleration::standard_gravity>(175e-6),
+///     gyro: GyroNoise::per_root_hour::<angle::degree>(0.3),
+///     accel_bias: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(1e-3),
+///     gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-5),
 ///     extra: [],
 /// };
 /// assert_eq!(noise.extra.len(), 0);
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct InsNoise<const E: usize> {
-    /// Accelerometer noise, in m/s^2 per square root of a hertz.
-    pub accel: f64,
-    /// Gyroscope noise, in rad/s per square root of a hertz.
-    pub gyro: f64,
-    /// The random walk of the accelerometer bias, in m/s^2 per square root of a second.
-    pub accel_bias: f64,
-    /// The random walk of the gyroscope bias, in rad/s per square root of a second.
-    pub gyro_bias: f64,
-    /// The random walk of each extra state, in its unit per square root of a second.
+    /// The noise of the accelerometer.
+    pub accel: AccelNoise,
+    /// The noise of the gyroscope.
+    pub gyro: GyroNoise,
+    /// The random walk of the accelerometer's bias.
+    pub accel_bias: AccelBiasWalk,
+    /// The random walk of the gyroscope's bias.
+    pub gyro_bias: GyroBiasWalk,
+    /// The random walk of each extra state, in its unit per root second.
     pub extra: [f64; E],
 }
 
 /// Bridges a gap in the IMU data by holding the velocity and attitude, with large noise.
 ///
-/// The process input is the length of the gap in seconds, which must not be negative.
+/// The motion that nothing measures counts as noise, with these densities.
+/// [`Ins::new`](crate::Ins::new) refuses one that is negative or not finite. The process input is the
+/// length of the gap.
 ///
 /// # How long a gap
 ///
@@ -67,24 +70,28 @@ pub struct InsNoise<const E: usize> {
 /// # Examples
 ///
 /// ```
-/// use strapdown::Coast;
+/// use strapdown::uom::si::{acceleration, angular_velocity};
+/// use strapdown::{AccelNoise, Coast, GyroNoise};
 ///
-/// let coast = Coast::default();
-/// assert_eq!((coast.acceleration, coast.rotation), (5.0, 0.2));
+/// let coast = Coast {
+///     acceleration: AccelNoise::per_root_hertz::<acceleration::meter_per_second_squared>(5.0),
+///     rotation: GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(0.2),
+/// };
+/// assert_eq!(coast, Coast::default());
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Coast {
-    /// The density of the unmeasured acceleration, in m/s^2 per square root of a hertz.
-    pub acceleration: f64,
-    /// The density of the unmeasured rotation rate, in rad/s per square root of a hertz.
-    pub rotation: f64,
+    /// The density of the unmeasured acceleration.
+    pub acceleration: AccelNoise,
+    /// The density of the unmeasured rotation rate.
+    pub rotation: GyroNoise,
 }
 
 impl Default for Coast {
     fn default() -> Self {
         Self {
-            acceleration: 5.0,
-            rotation: 0.2,
+            acceleration: AccelNoise::per_root_hertz::<acceleration::meter_per_second_squared>(5.0),
+            rotation: GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(0.2),
         }
     }
 }
@@ -112,37 +119,37 @@ impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeProcess<NavSt
 }
 
 impl<T: RealField + Copy, const E: usize, const N: usize> ProcessModel<NavState<T, E, N>> for Coast {
-    type Input = f64;
+    type Input = Micros;
 }
 
 impl<T: RealField + Copy, const E: usize, const N: usize> GaussianProcess<NavState<T, E, N>> for Coast {
-    fn transition(&self, state: &NavState<T, E, N>, seconds: &f64) -> NavState<T, E, N> {
+    fn transition(&self, state: &NavState<T, E, N>, gap: &Micros) -> NavState<T, E, N> {
         let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
         NavState {
-            position: state.position + state.velocity * Time::new::<time::second>(*seconds),
+            position: state.position + state.velocity * gap.as_time(),
             ..*state
         }
     }
 
-    fn process_noise(&self, _: &NavState<T, E, N>, seconds: &f64) -> SMatrix<T, N, N> {
+    fn process_noise(&self, _: &NavState<T, E, N>, gap: &Micros) -> SMatrix<T, N, N> {
         let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
         // The biases and extra states are not expected to wander far within a gap.
         let densities = InsNoise {
             accel: self.acceleration,
             gyro: self.rotation,
-            accel_bias: 0.0,
-            gyro_bias: 0.0,
+            accel_bias: AccelBiasWalk::from_si(0.0),
+            gyro_bias: GyroBiasWalk::from_si(0.0),
             extra: [0.0; E],
         };
-        noise_matrix::<E, N>(&densities, *seconds).map(narrow)
+        noise_matrix::<E, N>(&densities, gap.as_seconds()).map(narrow)
     }
 }
 
 impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeProcess<NavState<T, E, N>> for Coast {
-    fn transition_jacobian(&self, _: &NavState<T, E, N>, seconds: &f64) -> Result<SMatrix<T, N, N>, FilterError> {
+    fn transition_jacobian(&self, _: &NavState<T, E, N>, gap: &Micros) -> Result<SMatrix<T, N, N>, FilterError> {
         let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
         let mut jacobian = SMatrix::<f64, N, N>::identity();
-        jacobian.fixed_view_mut::<3, 3>(0, 3).fill_diagonal(*seconds);
+        jacobian.fixed_view_mut::<3, 3>(0, 3).fill_diagonal(gap.as_seconds());
         Ok(jacobian.map(narrow))
     }
 }
@@ -151,7 +158,7 @@ impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeProcess<NavSt
 /// position; every other state is a random walk (Groves section 14.2).
 fn noise_matrix<const E: usize, const N: usize>(densities: &InsNoise<E>, seconds: f64) -> SMatrix<f64, N, N> {
     let mut noise = SMatrix::<f64, N, N>::zeros();
-    let accel = densities.accel * densities.accel;
+    let accel = densities.accel.si() * densities.accel.si();
     let variance = |density: f64| density * density * seconds;
     let position = accel * seconds * seconds * seconds / 3.0;
     let covariance = accel * seconds * seconds / 2.0;
@@ -161,13 +168,13 @@ fn noise_matrix<const E: usize, const N: usize>(densities: &InsNoise<E>, seconds
     noise.fixed_view_mut::<3, 3>(3, 3).fill_diagonal(accel * seconds);
     noise
         .fixed_view_mut::<3, 3>(6, 6)
-        .fill_diagonal(variance(densities.gyro));
+        .fill_diagonal(variance(densities.gyro.si()));
     noise
         .fixed_view_mut::<3, 3>(9, 9)
-        .fill_diagonal(variance(densities.accel_bias));
+        .fill_diagonal(variance(densities.accel_bias.si()));
     noise
         .fixed_view_mut::<3, 3>(12, 12)
-        .fill_diagonal(variance(densities.gyro_bias));
+        .fill_diagonal(variance(densities.gyro_bias.si()));
     let extra = SVector::<f64, E>::from(densities.extra).map(variance);
     noise
         .fixed_view_mut::<E, E>(15, 15)
@@ -298,17 +305,23 @@ mod tests {
 
     use super::{Coast, InsNoise, sample_state as state};
     use crate::state::narrow;
-    use crate::{Motion, NavState, NavState15, NavState16, Vec3, mechanize};
+    use crate::{
+        AccelBiasWalk, AccelNoise, GyroBiasWalk, GyroNoise, Micros, Motion, NavState, NavState15, NavState16, Vec3,
+        mechanize,
+    };
 
     type Matrix16 = SMatrix<f64, 16, 16>;
 
+    /// The numbers are in SI units.
     const NOISE: InsNoise<1> = InsNoise {
-        accel: 0.05,
-        gyro: 1e-3,
-        accel_bias: 1e-3,
-        gyro_bias: 1e-5,
+        accel: AccelNoise::from_si(0.05),
+        gyro: GyroNoise::from_si(1e-3),
+        accel_bias: AccelBiasWalk::from_si(1e-3),
+        gyro_bias: GyroBiasWalk::from_si(1e-5),
         extra: [0.2],
     };
+
+    const TWO_SECONDS: Micros = Micros(2_000_000);
 
     fn motion() -> Motion {
         Motion {
@@ -352,8 +365,9 @@ mod tests {
     #[test]
     fn coast_jacobian_matches_differences() {
         let coast = Coast::default();
-        let analytic: Matrix16 = coast.transition_jacobian(&state(), &0.5).unwrap();
-        let differences = differences(&state(), |state| coast.transition(state, &0.5));
+        let gap = Micros(500_000);
+        let analytic: Matrix16 = coast.transition_jacobian(&state(), &gap).unwrap();
+        let differences = differences(&state(), |state| coast.transition(state, &gap));
         // Rounding the large Earth-fixed coordinates limits the differences to a few 1e-8.
         let error = (analytic - differences).amax();
         assert!(error < 1e-7, "largest difference {error:e}");
@@ -363,7 +377,7 @@ mod tests {
     fn the_transitions_move_the_mean_as_described() {
         let start = state();
         assert_eq!(NOISE.transition(&start, &motion()), mechanize(&start, &motion()));
-        let coasted = Coast::default().transition(&start, &2.0);
+        let coasted = Coast::default().transition(&start, &TWO_SECONDS);
         let expected = NavState {
             position: start.position + start.velocity * Time::new::<time::second>(2.0),
             ..start
@@ -406,8 +420,11 @@ mod tests {
     #[test]
     fn coasting_adds_noise_to_position_velocity_and_attitude_only() {
         let coast = Coast::default();
-        assert_eq!((coast.acceleration, coast.rotation), (5.0, 0.2));
-        let noise: Matrix16 = coast.process_noise(&state(), &2.0);
+        assert_eq!(
+            (coast.acceleration, coast.rotation),
+            (AccelNoise::from_si(5.0), GyroNoise::from_si(0.2))
+        );
+        let noise: Matrix16 = coast.process_noise(&state(), &TWO_SECONDS);
         assert_is_a_covariance(&noise);
         assert!((noise[(0, 0)] - 25.0 * 8.0 / 3.0).abs() < 1e-12);
         assert!((noise[(0, 3)] - 25.0 * 2.0).abs() < 1e-12);
@@ -445,10 +462,11 @@ mod tests {
             1e-4,
         );
         let coast = Coast::default();
+        let second = Micros(1_000_000);
         assert_halves_add_up(
-            &coast.process_noise(&start, &1.0),
-            &coast.transition_jacobian(&start, &1.0).unwrap(),
-            &coast.process_noise(&start, &2.0),
+            &coast.process_noise(&start, &second),
+            &coast.transition_jacobian(&start, &second).unwrap(),
+            &coast.process_noise(&start, &TWO_SECONDS),
             1e-12,
         );
     }
@@ -463,11 +481,11 @@ mod tests {
         let jacobian: SMatrix<f32, N, N> = noise.transition_jacobian(&single, &motion()).unwrap();
         let expected: SMatrix<f64, N, N> = noise.transition_jacobian(double, &motion()).unwrap();
         assert!((jacobian.map(f64::from) - expected).amax() < 1e-6);
-        let process: SMatrix<f32, N, N> = coast.process_noise(&single, &2.0);
-        let expected: SMatrix<f64, N, N> = coast.process_noise(double, &2.0);
+        let process: SMatrix<f32, N, N> = coast.process_noise(&single, &TWO_SECONDS);
+        let expected: SMatrix<f64, N, N> = coast.process_noise(double, &TWO_SECONDS);
         assert_eq!(process, expected.map(narrow::<f32>));
-        let jacobian: SMatrix<f32, N, N> = coast.transition_jacobian(&single, &2.0).unwrap();
-        let expected: SMatrix<f64, N, N> = coast.transition_jacobian(double, &2.0).unwrap();
+        let jacobian: SMatrix<f32, N, N> = coast.transition_jacobian(&single, &TWO_SECONDS).unwrap();
+        let expected: SMatrix<f64, N, N> = coast.transition_jacobian(double, &TWO_SECONDS).unwrap();
         assert!((jacobian.map(f64::from) - expected).amax() < 1e-6);
     }
 

@@ -18,11 +18,11 @@ use rand_chacha::ChaCha12Rng;
 use rand_core::SeedableRng;
 use rand_distr::{Distribution, StandardNormal};
 use strapdown::nalgebra::{Matrix2, Matrix3, UnitQuaternion, Vector3};
-use strapdown::uom::si::f64::{Angle, Length};
-use strapdown::uom::si::{angle, length, velocity};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
-    Ecef, FixVelocity, Geodetic, GnssFix, LinearVelocity, Micros, NavState15, Ned, Position, Rot, SensorEvent,
-    SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+    AccelBiasWalk, AccelNoise, Ecef, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, LinearVelocity, Micros,
+    NavState15, Ned, Position, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_cli::log::{LogItem, LogWriter};
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors};
@@ -54,19 +54,18 @@ pub(crate) const VIBRATION: f64 = 5.0;
 /// - **Random walks:** what the same section recommends to stay below, 30 ug and 0.001 deg/s times root
 ///   hertz. It says "SHOULD", so a phone may have more.
 /// - **Biases at the start:** what the log of every recording states as their uncertainty: see [`SIGMAS`].
-pub(crate) const IMU: ImuErrors = ImuErrors {
-    accel_noise: 400e-6 * GRAVITY,
-    gyro_noise: 0.014_f64.to_radians(),
-    accel_bias_walk: 30e-6 * GRAVITY,
-    gyro_bias_walk: 0.001_f64.to_radians(),
-    accel_turn_on: SIGMAS.accel_bias,
-    gyro_turn_on: SIGMAS.gyro_bias,
-    ..ImuErrors::PERFECT
+pub(crate) fn imu() -> ImuErrors {
+    ImuErrors {
+        accel_noise: AccelNoise::per_root_hertz::<acceleration::standard_gravity>(400e-6),
+        gyro_noise: GyroNoise::per_root_hertz::<angular_velocity::degree_per_second>(0.014),
+        accel_bias_walk: AccelBiasWalk::per_root_second::<acceleration::standard_gravity>(30e-6),
+        gyro_bias_walk: GyroBiasWalk::per_root_second::<angular_velocity::degree_per_second>(0.001),
+        accel_turn_on: Acceleration::new::<acceleration::meter_per_second_squared>(SIGMAS.accel_bias),
+        gyro_turn_on: AngularVelocity::new::<angular_velocity::radian_per_second>(SIGMAS.gyro_bias),
+        ..ImuErrors::perfect()
+    }
+    .with_vibration(VIBRATION)
 }
-.with_vibration(VIBRATION);
-
-/// Standard gravity, in m/s^2.
-const GRAVITY: f64 = 9.806_65;
 
 /// How uncertain a start states to be: the numbers that `strapdown import` gives the start of every phone
 /// recording, but for the position, which is as uncertain as the first fix.
@@ -234,7 +233,7 @@ impl SimulatedDrive {
     pub fn new(seconds: u64, seed: u64) -> Self {
         let motion = PrescribedMotion::new(origin(), City::new(seconds));
         let duration = Micros(seconds * 1_000_000);
-        let mut sensors = SimulatedSensors::new(motion.clone(), IMU, IMU_INTERVAL, Some(RECEIVER), duration, seed)
+        let mut sensors = SimulatedSensors::new(motion.clone(), imu(), IMU_INTERVAL, Some(RECEIVER), duration, seed)
             .expect("the constants above can be used");
         let mut errors = Errors::new(seed);
         let start = errors.start(&motion.truth(Micros(0)));
@@ -402,6 +401,29 @@ mod tests {
     use strapdown::uom::si::length;
 
     use super::*;
+
+    /// The published results of the simulated drives rest on these numbers, to the last bit.
+    #[test]
+    fn the_imu_has_the_numbers_that_its_documentation_states() {
+        let imu = imu();
+        let found = [
+            imu.accel_noise.si(),
+            imu.gyro_noise.si(),
+            imu.accel_bias_walk.si(),
+            imu.gyro_bias_walk.si(),
+            imu.accel_turn_on.value,
+            imu.gyro_turn_on.value,
+        ];
+        let expected = [
+            400e-6 * 9.806_65 * 5.0,
+            0.014_f64.to_radians() * 5.0,
+            30e-6 * 9.806_65,
+            0.001_f64.to_radians(),
+            0.1,
+            3.2e-3,
+        ];
+        assert_eq!(found.map(f64::to_bits), expected.map(f64::to_bits));
+    }
 
     /// The errors of the fixes of a drive, along north, east and down.
     fn errors_of_fixes(drive: &SimulatedDrive) -> Vec<Vector3<f64>> {

@@ -29,11 +29,12 @@ use strapdown::estimate::consistency::{self, chi_squared_bounds};
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::{Ekf, Ukf};
 use strapdown::nalgebra::{self, RealField, SMatrix, UnitQuaternion, Vector3};
-use strapdown::uom::si::f64::{Angle, Length};
-use strapdown::uom::si::{angle, length};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length};
 use strapdown::{
-    Estimator, GateConfig, Geodetic, Ins, InsConfig, InsFilter, InsNoise, MeasurementKind, MeasurementReport, Micros,
-    NavState15, Outcome, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+    AccelBiasWalk, Estimator, GateConfig, Geodetic, GyroBiasWalk, Ins, InsConfig, InsFilter, InsNoise, MeasurementKind,
+    MeasurementReport, Micros, NavState15, Outcome, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas,
+    StartState, Vec3,
 };
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
 
@@ -70,13 +71,13 @@ fn origin() -> Geodetic {
     .unwrap()
 }
 
-const fn imu_errors() -> ImuErrors {
+fn imu_errors() -> ImuErrors {
     ImuErrors {
-        accel_bias_walk: 1e-4,
-        gyro_bias_walk: 1e-6,
-        accel_turn_on: START_SIGMAS.accel_bias,
-        gyro_turn_on: START_SIGMAS.gyro_bias,
-        ..ImuErrors::BMI088.with_vibration(5.0)
+        accel_bias_walk: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(1e-4),
+        gyro_bias_walk: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-6),
+        accel_turn_on: Acceleration::new::<acceleration::meter_per_second_squared>(START_SIGMAS.accel_bias),
+        gyro_turn_on: AngularVelocity::new::<angular_velocity::radian_per_second>(START_SIGMAS.gyro_bias),
+        ..ImuErrors::bmi088().with_vibration(5.0)
     }
 }
 

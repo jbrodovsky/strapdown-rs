@@ -14,11 +14,11 @@ use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::{Ekf, Ukf};
 use strapdown::nalgebra::{Matrix2, Matrix3, Vector2};
 use strapdown::uom::si::f64::{Angle, Length};
-use strapdown::uom::si::{angle, length, velocity};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
-    Estimator, FixVelocity, GateConfig, Geodetic, GnssFix, Ins, InsConfig, InsFilter, InsNoise, MeasurementKind,
-    MeasurementReport, Micros, NavError, NavSolution, NavState15, Ned, Outcome, Position, RollPitchHeading,
-    SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+    AccelBiasWalk, AccelNoise, Estimator, FixVelocity, GateConfig, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, Ins,
+    InsConfig, InsFilter, InsNoise, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, NavState15, Ned,
+    Outcome, Position, RollPitchHeading, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
@@ -164,7 +164,7 @@ fn record<M: Trajectory>(
 /// A drive along a weave, with the errors of a good IMU.
 fn drive(seconds: u64) -> (StartState, Vec<SensorEvent>) {
     let motion = PrescribedMotion::new(origin(), Weave::default());
-    record(motion, ImuErrors::BMI088, Some(receiver()), seconds)
+    record(motion, ImuErrors::bmi088(), Some(receiver()), seconds)
 }
 
 /// A vehicle at rest at `place` with a perfect IMU and no receiver.
@@ -175,7 +175,7 @@ fn at_rest(place: Geodetic, seconds: u64) -> (StartState, Vec<SensorEvent>) {
             attitude: RollPitchHeading::default(),
         },
     );
-    record(motion, ImuErrors::PERFECT, None, seconds)
+    record(motion, ImuErrors::perfect(), None, seconds)
 }
 
 /// The run as it would be `by` microseconds later.
@@ -271,10 +271,10 @@ fn code_and_config_give_identical_output() {
     run(&ReplayConfig::read(&path).unwrap()).unwrap();
 
     let noise = InsNoise {
-        accel: 0.04,
-        gyro: 2e-3,
-        accel_bias: 3e-4,
-        gyro_bias: 4e-6,
+        accel: AccelNoise::per_root_hertz::<acceleration::meter_per_second_squared>(0.04),
+        gyro: GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(2e-3),
+        accel_bias: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(3e-4),
+        gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(4e-6),
         extra: [],
     };
     let config = InsConfig {
@@ -591,7 +591,7 @@ fn every_segment_starts_fresh_estimators_and_no_track_joins_them() {
     let first = drive(5);
     // 11 km further north, 95 s after the first one ended.
     let motion = PrescribedMotion::new(place(45.1, 10.0, 100.0), Weave::default());
-    let second = later(record(motion, ImuErrors::BMI088, Some(receiver()), 5), 100 * SECOND);
+    let second = later(record(motion, ImuErrors::bmi088(), Some(receiver()), 5), 100 * SECOND);
     let mut with_stray = first.clone();
     // A fix from between the runs, where a joined track would pass 5 km away.
     let stray = fix_near(&first.0.position, [0.0; 3], 2.0);
@@ -1122,7 +1122,7 @@ fn withheld_fixes_are_compared_with_the_antenna() {
         ..receiver()
     };
     let motion = PrescribedMotion::new(origin(), Weave::default());
-    write_log(&log, &items(&record(motion, ImuErrors::BMI088, Some(receiver), 60)));
+    write_log(&log, &items(&record(motion, ImuErrors::bmi088(), Some(receiver), 60)));
     let estimator = EstimatorConfig {
         gnss_lever_arm_m: [0.0, 8.0, 0.0],
         ..ekf()
@@ -1334,7 +1334,7 @@ fn the_ins_settings_of_a_config_are_checked() {
         ..ekf()
     };
     let settings = config.ins_config().unwrap();
-    assert_eq!(settings.noise.accel.to_bits(), 0.2_f64.to_bits());
+    assert_eq!(settings.noise.accel.si().to_bits(), 0.2_f64.to_bits());
     assert_eq!(settings.gnss_lever_arm, Vec3::new::<length::meter>(1.0, 2.0, 3.0));
     let negative = EstimatorConfig {
         accel_noise: -0.2,

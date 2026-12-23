@@ -224,7 +224,7 @@ fn minute() -> Vec<LogItem> {
     };
     let mut sensors = SimulatedSensors::new(
         motion,
-        ImuErrors::BMI088,
+        ImuErrors::bmi088(),
         Micros(10_000),
         Some(receiver),
         Micros(60_000_000),

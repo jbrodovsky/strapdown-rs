@@ -275,12 +275,22 @@ pub fn score_withheld(config: &EstimatorConfig, log: &Path, withhold: Withhold) 
 ///
 /// use strapdown::estimate::covariance::Dense;
 /// use strapdown::estimate::gaussian::Ekf;
-/// use strapdown::{Ins, InsConfig, InsNoise, Micros, NavState15, StartState, Vec3};
+/// use strapdown::uom::si::{acceleration, angular_velocity};
+/// use strapdown::{
+///     AccelBiasWalk, AccelNoise, GyroBiasWalk, GyroNoise, Ins, InsConfig, InsNoise, Micros, NavState15,
+///     StartState, Vec3,
+/// };
 /// use strapdown_cli::replay::ReplayError;
 /// use strapdown_cli::score::{Withhold, score_estimator};
 ///
 /// // An EKF without the covariance reset, which a config cannot ask for.
-/// let noise = InsNoise { accel: 0.05, gyro: 1e-3, accel_bias: 1e-3, gyro_bias: 1e-5, extra: [] };
+/// let noise = InsNoise {
+///     accel: AccelNoise::per_root_hertz::<acceleration::meter_per_second_squared>(0.05),
+///     gyro: GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(1e-3),
+///     accel_bias: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(1e-3),
+///     gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-5),
+///     extra: [],
+/// };
 /// let log = Path::new("drive.mcap");
 /// let score = score_estimator("ekf, no reset", log, Withhold::None, Micros(0), Vec3::zeros(), |start| {
 ///     let mean: NavState15<f64> = start.mean();

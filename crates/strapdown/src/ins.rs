@@ -25,10 +25,18 @@ pub use gates::GateConfig;
 /// # Examples
 ///
 /// ```
-/// use strapdown::uom::si::length;
-/// use strapdown::{InsConfig, InsNoise, Micros, Vec3};
+/// use strapdown::uom::si::{acceleration, angular_velocity, length};
+/// use strapdown::{
+///     AccelBiasWalk, AccelNoise, GyroBiasWalk, GyroNoise, InsConfig, InsNoise, Micros, Vec3,
+/// };
 ///
-/// let noise = InsNoise { accel: 0.05, gyro: 1e-3, accel_bias: 1e-3, gyro_bias: 1e-5, extra: [] };
+/// let noise = InsNoise {
+///     accel: AccelNoise::per_root_hertz::<acceleration::meter_per_second_squared>(0.05),
+///     gyro: GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(1e-3),
+///     accel_bias: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(1e-3),
+///     gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-5),
+///     extra: [],
+/// };
 /// let config = InsConfig { gnss_lever_arm: Vec3::new::<length::meter>(0.3, 0.0, -0.2), ..InsConfig::new(noise) };
 /// assert_eq!(config.filter_interval, Micros(10_000));
 /// ```
@@ -68,24 +76,21 @@ impl<const E: usize> InsConfig<E> {
 
     /// Checks that every number can be used.
     fn check(&self) -> Result<(), NavError> {
-        let InsNoise {
-            accel,
-            gyro,
-            accel_bias,
-            gyro_bias,
-            extra,
-        } = &self.noise;
+        let Self { noise, coast, .. } = self;
         let densities = [
-            *accel,
-            *gyro,
-            *accel_bias,
-            *gyro_bias,
-            self.coast.acceleration,
-            self.coast.rotation,
+            (noise.accel.si(), "accelerometer noise"),
+            (noise.gyro.si(), "gyroscope noise"),
+            (noise.accel_bias.si(), "accelerometer bias walk"),
+            (noise.gyro_bias.si(), "gyroscope bias walk"),
+            (coast.acceleration.si(), "coasting acceleration"),
+            (coast.rotation.si(), "coasting rotation"),
         ];
-        let finite = densities.iter().chain(extra).all(|density| density.is_finite());
-        if !finite || !is_finite(self.gnss_lever_arm.si()) {
-            return Err(NavError::NonFinite { what: "ins config" });
+        let extra = noise.extra.iter().map(|density| (*density, "extra state noise"));
+        for (density, what) in densities.into_iter().chain(extra) {
+            check_density(density, what)?;
+        }
+        if !is_finite(self.gnss_lever_arm.si()) {
+            return Err(NavError::NonFinite { what: "gnss lever arm" });
         }
         if self.filter_interval == Micros(0) {
             return Err(NavError::Invalid {
@@ -94,6 +99,17 @@ impl<const E: usize> InsConfig<E> {
         }
         self.gate.as_ref().map_or(Ok(()), GateConfig::check)
     }
+}
+
+/// Checks that `density` is finite and not negative.
+fn check_density(density: f64, what: &'static str) -> Result<(), NavError> {
+    if !density.is_finite() {
+        return Err(NavError::NonFinite { what });
+    }
+    if density < 0.0 {
+        return Err(NavError::Invalid { what });
+    }
+    Ok(())
 }
 
 /// An inertial navigation system that is corrected by GNSS.
@@ -150,14 +166,14 @@ impl<const E: usize> InsConfig<E> {
 /// # Examples
 ///
 /// ```
-/// use strapdown::uom::si::f64::{Angle, Length};
-/// use strapdown::uom::si::{angle, length};
 /// use strapdown::estimate::covariance::Dense;
 /// use strapdown::estimate::gaussian::Ekf;
-/// use strapdown::uom::si::velocity;
+/// use strapdown::uom::si::f64::{Angle, Length};
+/// use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 /// use strapdown::{
-///     Body, Estimator, Geodetic, ImuIncrement, Ins, InsConfig, InsNoise, Micros, NavState15, Ned, Rot,
-///     SensorEvent, SensorSample, StartSigmas, StartState, Vec3,
+///     AccelBiasWalk, AccelNoise, Body, Estimator, Geodetic, GyroBiasWalk, GyroNoise, ImuIncrement, Ins,
+///     InsConfig, InsNoise, Micros, NavState15, Ned, Rot, SensorEvent, SensorSample, StartSigmas, StartState,
+///     Vec3,
 /// };
 ///
 /// let place = Geodetic::new(
@@ -180,7 +196,13 @@ impl<const E: usize> InsConfig<E> {
 ///         gyro_bias: 1e-3,
 ///     },
 /// };
-/// let noise = InsNoise { accel: 0.05, gyro: 1e-3, accel_bias: 1e-3, gyro_bias: 1e-5, extra: [] };
+/// let noise = InsNoise {
+///     accel: AccelNoise::per_root_hertz::<acceleration::meter_per_second_squared>(0.05),
+///     gyro: GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(1e-3),
+///     accel_bias: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(1e-3),
+///     gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-5),
+///     extra: [],
+/// };
 ///
 /// // For an unscented filter, write `Ukf` here.
 /// // The covariance reset matters after a gap in the IMU data.
@@ -226,9 +248,9 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     /// # Errors
     ///
     /// Returns [`NavError::NonFinite`] if a noise, a coasting density or the lever arm in `config` is
-    /// a NaN or an infinity. Returns [`NavError::Invalid`] if the filter interval is zero, if the
-    /// gate's probability is not between 0 and 1 or rounds to one of them in `T`, and if its inflation
-    /// is below 1 or not finite.
+    /// a NaN or an infinity. Returns [`NavError::Invalid`] if a noise or a coasting density is negative,
+    /// if the filter interval is zero, if the gate's probability is not between 0 and 1 or rounds to one
+    /// of them in `T`, and if its inflation is below 1 or not finite. Both say which one it is.
     pub fn new(filter: F, start: Micros, config: InsConfig<E>) -> Result<Self, NavError> {
         config.check()?;
         Ok(Self {
@@ -389,7 +411,7 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
             self.filter_time = self.current;
         }
         if let Some(unmeasured) = time.since(self.filter_time).filter(|time| *time > Micros(0)) {
-            self.filter.predict(&self.config.coast, &unmeasured.as_seconds())?;
+            self.filter.predict(&self.config.coast, &unmeasured)?;
             self.filter_time = time;
             self.current = time;
         }
@@ -531,15 +553,16 @@ mod tests {
     use estimate::model::{MeasurementModel, ProcessModel};
     use nalgebra::{Const, Matrix2, Matrix3, RealField, Rotation3, SMatrix, Vector2, Vector3};
     use uom::si::f64::{Angle, Length};
-    use uom::si::{angle, length, velocity};
+    use uom::si::{acceleration, angle, angular_velocity, length, velocity};
 
     use super::{GateConfig, Ins, InsConfig};
     use crate::state::narrow;
     use crate::{
-        AngularRate, Body, Coast, EcefPoint, Estimator, FixVelocity, Geodetic, GnssFix, GroundVelocityModel,
-        ImuIncrement, InsFilter, InsNoise, MeasurementKind, MeasurementReport, Micros, Motion, NavError, NavSolution,
-        NavState15, NavState16, Ned, Outcome, PositionModel, RollPitchHeading, Rot, SensorEvent, SensorSample,
-        StartSigmas, StartState, Vec3, VelocityModel, earth_rate, gravity, mechanize,
+        AccelBiasWalk, AccelNoise, AngularRate, Body, Coast, EcefPoint, Estimator, FixVelocity, Geodetic, GnssFix,
+        GroundVelocityModel, GyroBiasWalk, GyroNoise, ImuIncrement, InsFilter, InsNoise, MeasurementKind,
+        MeasurementReport, Micros, Motion, NavError, NavSolution, NavState15, NavState16, Ned, Outcome, PositionModel,
+        RollPitchHeading, Rot, SensorEvent, SensorSample, StartSigmas, StartState, Vec3, VelocityModel, earth_rate,
+        gravity, mechanize,
     };
 
     type State = NavState15<f64>;
@@ -581,10 +604,10 @@ mod tests {
         InsConfig {
             gnss_lever_arm: Vec3::new::<length::meter>(0.3, 0.1, -0.2),
             ..InsConfig::new(InsNoise {
-                accel: 0.05,
-                gyro: 1e-3,
-                accel_bias: 1e-3,
-                gyro_bias: 1e-5,
+                accel: AccelNoise::per_root_hertz::<acceleration::meter_per_second_squared>(0.05),
+                gyro: GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(1e-3),
+                accel_bias: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(1e-3),
+                gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-5),
                 extra: [],
             })
         }
@@ -592,6 +615,22 @@ mod tests {
 
     fn ekf() -> Ekf<State> {
         Ekf::new(start().mean(), Dense::new(start().covariance([])).unwrap()).unwrap()
+    }
+
+    /// The usual noise, and one extra state with a random walk of `extra`.
+    fn config_with_extra(extra: f64) -> InsConfig<1> {
+        let noise = config().noise;
+        InsConfig::new(InsNoise {
+            accel: noise.accel,
+            gyro: noise.gyro,
+            accel_bias: noise.accel_bias,
+            gyro_bias: noise.gyro_bias,
+            extra: [extra],
+        })
+    }
+
+    fn ekf_with_extra() -> Ekf<NavState16<f64>> {
+        Ekf::new(start().mean(), Dense::new(start().covariance([0.5])).unwrap()).unwrap()
     }
 
     fn ins_with(config: InsConfig<0>) -> EkfIns {
@@ -1327,9 +1366,9 @@ mod tests {
 
         let mut by_hand = ekf();
         by_hand.predict(&config().noise, &Motion::corrected(None, &a)).unwrap();
-        by_hand.predict(&Coast::default(), &1.99).unwrap();
+        by_hand.predict(&Coast::default(), &Micros(1_990_000)).unwrap();
         fuse_by_hand(&mut by_hand, &fix(0.5), Vec3::zeros());
-        by_hand.predict(&Coast::default(), &3.0).unwrap();
+        by_hand.predict(&Coast::default(), &Micros(3_000_000)).unwrap();
         assert_matches(&ins, &by_hand);
 
         // The sample after the gap is corrected without the one before it.
@@ -1456,54 +1495,54 @@ mod tests {
         }
     }
 
+    /// Sets one number of a config, in SI units.
+    type Set = fn(&mut InsConfig<1>, f64);
+
+    #[test]
+    fn a_noise_that_is_negative_or_not_finite_is_refused_by_name() {
+        let noises: [(&str, Set); 7] = [
+            ("accelerometer noise", |config, number| {
+                config.noise.accel = AccelNoise::from_si(number);
+            }),
+            ("gyroscope noise", |config, number| {
+                config.noise.gyro = GyroNoise::from_si(number);
+            }),
+            ("accelerometer bias walk", |config, number| {
+                config.noise.accel_bias = AccelBiasWalk::from_si(number);
+            }),
+            ("gyroscope bias walk", |config, number| {
+                config.noise.gyro_bias = GyroBiasWalk::from_si(number);
+            }),
+            ("extra state noise", |config, number| config.noise.extra = [number]),
+            ("coasting acceleration", |config, number| {
+                config.coast.acceleration = AccelNoise::from_si(number);
+            }),
+            ("coasting rotation", |config, number| {
+                config.coast.rotation = GyroNoise::from_si(number);
+            }),
+        ];
+        for (what, set) in noises {
+            let refusal = |number| {
+                let mut config = config_with_extra(2.0);
+                set(&mut config, number);
+                Ins::<_, f64, 1, 16>::new(ekf_with_extra(), start().time, config).err()
+            };
+            for number in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                assert_eq!(refusal(number), Some(NavError::NonFinite { what }), "{number}");
+            }
+            assert_eq!(refusal(-1.0), Some(NavError::Invalid { what }));
+            assert_eq!(refusal(0.0), None, "{what}");
+        }
+    }
+
     #[test]
     fn a_bad_config_is_refused() {
         let refusal = |config| Ins::<_, f64, 0, 15>::new(ekf(), start().time, config).err();
-        let noise = config().noise;
-        let coast = Coast::default();
-        let nan = f64::NAN;
-        let bad = [
-            InsConfig {
-                noise: InsNoise { accel: nan, ..noise },
-                ..config()
-            },
-            InsConfig {
-                noise: InsNoise { gyro: nan, ..noise },
-                ..config()
-            },
-            InsConfig {
-                noise: InsNoise {
-                    accel_bias: nan,
-                    ..noise
-                },
-                ..config()
-            },
-            InsConfig {
-                noise: InsNoise {
-                    gyro_bias: nan,
-                    ..noise
-                },
-                ..config()
-            },
-            InsConfig {
-                coast: Coast {
-                    acceleration: nan,
-                    ..coast
-                },
-                ..config()
-            },
-            InsConfig {
-                coast: Coast { rotation: nan, ..coast },
-                ..config()
-            },
-            InsConfig {
-                gnss_lever_arm: Vec3::new::<length::meter>(0.0, f64::INFINITY, 0.0),
-                ..config()
-            },
-        ];
-        for config in bad {
-            assert_eq!(refusal(config), Some(NavError::NonFinite { what: "ins config" }));
-        }
+        let endless = InsConfig {
+            gnss_lever_arm: Vec3::new::<length::meter>(0.0, f64::INFINITY, 0.0),
+            ..config()
+        };
+        assert_eq!(refusal(endless), Some(NavError::NonFinite { what: "gnss lever arm" }));
         let empty = InsConfig {
             filter_interval: Micros(0),
             ..config()
@@ -1967,23 +2006,9 @@ mod tests {
 
     #[test]
     fn extra_states_have_their_own_noise() {
-        let mean: NavState16<f64> = start().mean();
-        let filter = || Ekf::new(mean, Dense::new(start().covariance([0.5])).unwrap()).unwrap();
-        let with_noise = |extra| {
-            let noise = config().noise;
-            InsConfig::new(InsNoise {
-                accel: noise.accel,
-                gyro: noise.gyro,
-                accel_bias: noise.accel_bias,
-                gyro_bias: noise.gyro_bias,
-                extra: [extra],
-            })
-        };
-        let mut ins: Ins<_, f64, 1, 16> = Ins::new(filter(), start().time, with_noise(2.0)).unwrap();
+        let mut ins: Ins<_, f64, 1, 16> = Ins::new(ekf_with_extra(), start().time, config_with_extra(2.0)).unwrap();
         handle_all(&mut ins, &[imu(10_000)]);
         assert!((ins.covariance()[(15, 15)] - (0.25 + 4.0 * 0.01)).abs() < 1e-12);
-        let refused = Ins::<_, f64, 1, 16>::new(filter(), start().time, with_noise(f64::NAN));
-        assert_eq!(refused.err(), Some(NavError::NonFinite { what: "ins config" }));
     }
 
     /// An EKF whose steps fail when told to.
@@ -2207,9 +2232,9 @@ mod tests {
         let (before, _) = Motion::corrected(Some(&a), &b).split(0.4);
         by_hand.predict(&config().noise, &Motion::corrected(None, &a)).unwrap();
         by_hand.predict(&config().noise, &before).unwrap();
-        by_hand.predict(&Coast::default(), &0.003).unwrap();
+        by_hand.predict(&Coast::default(), &Micros(3_000)).unwrap();
         fuse_by_hand(&mut by_hand, &fix(0.5), Vec3::zeros());
-        by_hand.predict(&Coast::default(), &0.983).unwrap();
+        by_hand.predict(&Coast::default(), &Micros(983_000)).unwrap();
         by_hand.predict(&config().noise, &Motion::corrected(None, &c)).unwrap();
         assert_matches(&ins, &by_hand);
     }
@@ -2245,7 +2270,7 @@ mod tests {
 
         let mut by_hand = ekf();
         by_hand.predict(&config().noise, &Motion::corrected(None, &a)).unwrap();
-        by_hand.predict(&Coast::default(), &1.0).unwrap();
+        by_hand.predict(&Coast::default(), &Micros(1_000_000)).unwrap();
         by_hand.predict(&config().noise, &Motion::corrected(None, &b)).unwrap();
         assert_matches(&ins, &by_hand);
     }

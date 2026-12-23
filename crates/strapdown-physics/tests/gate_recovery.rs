@@ -20,11 +20,11 @@
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::{UnitQuaternion, Vector2, Vector3};
-use strapdown::uom::si::f64::{Angle, Length};
-use strapdown::uom::si::{angle, length};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length};
 use strapdown::{
-    Estimator, FixVelocity, GateConfig, Geodetic, GnssFix, Ins, InsConfig, InsNoise, Micros, NavState15, Outcome, Rot,
-    SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+    AccelBiasWalk, AccelNoise, Estimator, FixVelocity, GateConfig, Geodetic, GnssFix, GyroBiasWalk, Ins, InsConfig,
+    InsNoise, Micros, NavState15, Outcome, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
 
@@ -35,10 +35,10 @@ const IMU_INTERVAL: Micros = Micros(10_000);
 const UNDERSTATED: f64 = 8.0;
 /// How far the heading at the start is from the true one, in radians.
 const HEADING_ERROR: f64 = 2.5;
-/// The accelerometer noise that the filter is told, in m/s^2 per square root of a hertz.
-const TOLD_ACCEL_NOISE: f64 = 0.01;
+/// The accelerometer noise that the filter is told, in m/s^2 per root hertz.
+const TOLD_ACCEL_NOISE: AccelNoise = AccelNoise::from_si(0.01);
 /// The accelerometer noise of the simulated vehicle, in the same units.
-const TRUE_ACCEL_NOISE: f64 = 0.3;
+const TRUE_ACCEL_NOISE: AccelNoise = AccelNoise::from_si(0.3);
 /// An error of the position, in metres, beyond which the filter is lost.
 const LOST: f64 = 10_000.0;
 /// The largest error allowed at any fix with the default gate, in metres. It is 50 times the
@@ -74,11 +74,11 @@ fn origin() -> Geodetic {
 fn imu_errors() -> ImuErrors {
     ImuErrors {
         accel_noise: TRUE_ACCEL_NOISE,
-        accel_bias_walk: 1e-4,
-        gyro_bias_walk: 1e-6,
-        accel_turn_on: 0.03,
-        gyro_turn_on: 1e-3,
-        ..ImuErrors::BMI088.with_vibration(5.0)
+        accel_bias_walk: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(1e-4),
+        gyro_bias_walk: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-6),
+        accel_turn_on: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
+        gyro_turn_on: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
+        ..ImuErrors::bmi088().with_vibration(5.0)
     }
 }
 

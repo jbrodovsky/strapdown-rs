@@ -5,11 +5,12 @@
 //! ([`Rot`]), attitudes from roll, pitch and heading ([`RollPitchHeading`]), the WGS84 Earth model
 //! ([`Geodetic`], [`gravity`]), the local tangent plane ([`TangentPlane`]), IMU increments with their
 //! coning and sculling corrections ([`ImuIncrement`], [`Motion`]), the navigation state and its
-//! mechanization ([`NavState`], [`mechanize`]), the process models that let an `estimate` filter propagate
-//! that state ([`InsNoise`], [`Coast`]), GNSS fixes with their measurement models ([`GnssFix`],
-//! [`PositionModel`], [`VelocityModel`], [`GroundVelocityModel`]), time-stamped sensor events
-//! ([`SensorEvent`]), the starting state ([`StartState`]), an inertial navigation system that runs any
-//! Gaussian filter from `estimate` on those events ([`Ins`]) and the error type ([`NavError`]).
+//! mechanization ([`NavState`], [`mechanize`]), the noise of inertial sensors in the units of a datasheet
+//! ([`noise`]), the process models that let an `estimate` filter propagate that state ([`InsNoise`],
+//! [`Coast`]), GNSS fixes with their measurement models ([`GnssFix`], [`PositionModel`],
+//! [`VelocityModel`], [`GroundVelocityModel`]), time-stamped sensor events ([`SensorEvent`]), the starting
+//! state ([`StartState`]), an inertial navigation system that runs any Gaussian filter from `estimate` on
+//! those events ([`Ins`]) and the error type ([`NavError`]).
 //!
 //! [`estimate`], [`nalgebra`] and [`uom`] appear in the public API, so all three are re-exported: use
 //! these re-exports to get matching versions.
@@ -32,6 +33,7 @@ pub mod frames;
 pub mod gnss;
 pub mod imu;
 pub mod ins;
+pub mod noise;
 pub mod process;
 pub mod quantity;
 pub mod start;
@@ -49,6 +51,7 @@ pub use gnss::{EcefPoint, FixVelocity, GnssFix, GroundVelocityModel, PositionMod
 pub use imu::{ImuIncrement, Motion};
 pub use ins::{GateConfig, Ins, InsConfig};
 pub use nalgebra;
+pub use noise::{AccelBiasWalk, AccelNoise, GyroBiasWalk, GyroNoise};
 pub use process::{Coast, InsNoise};
 pub use quantity::{
     AngularRate, Cross, LinearAcceleration, LinearVelocity, Position, Quantity, RotationVector, Scalar, UnitOf,

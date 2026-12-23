@@ -113,7 +113,7 @@ fn drive_in_steps<M: Trajectory>(
     seconds: u64,
 ) -> Drive {
     let duration = Micros(seconds * SECOND);
-    let mut sensors = SimulatedSensors::new(motion, ImuErrors::BMI088, step, Some(receiver), duration, 7).unwrap();
+    let mut sensors = SimulatedSensors::new(motion, ImuErrors::bmi088(), step, Some(receiver), duration, 7).unwrap();
     let truth = sensors.truth();
     let start = StartState {
         time: Micros(0),

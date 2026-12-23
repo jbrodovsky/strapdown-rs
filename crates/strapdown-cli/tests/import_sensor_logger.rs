@@ -12,11 +12,12 @@ use std::sync::OnceLock;
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::{Matrix2, Matrix3, UnitQuaternion, Vector2, Vector3};
-use strapdown::uom::si::f64::{Angle, Length};
-use strapdown::uom::si::{angle, length, velocity};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
-    Body, Estimator, FixVelocity, Geodetic, GnssFix, ImuIncrement, Ins, InsConfig, InsNoise, Ltp, Micros, NavState15,
-    Ned, RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource, StartState, Vec3,
+    AccelBiasWalk, AccelNoise, Body, Estimator, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, ImuIncrement,
+    Ins, InsConfig, InsNoise, Ltp, Micros, NavState15, Ned, RollPitchHeading, Rot, SensorEvent, SensorSample,
+    SensorSource, StartState, Vec3,
 };
 use strapdown_cli::import::{self, ImportError, ImportSummary, SensorLoggerOptions};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
@@ -362,9 +363,9 @@ fn simulate(errors: ImuErrors) -> Recording {
 fn android() -> Recording {
     static RECORDING: OnceLock<Recording> = OnceLock::new();
     let errors = ImuErrors {
-        accel_turn_on: 0.03,
-        gyro_turn_on: 1e-3,
-        ..ImuErrors::BMI088.with_vibration(3.0)
+        accel_turn_on: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
+        gyro_turn_on: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
+        ..ImuErrors::bmi088().with_vibration(3.0)
     };
     RECORDING.get_or_init(|| simulate(errors)).clone()
 }
@@ -532,10 +533,10 @@ type EkfIns = Ins<Ekf<NavState15<f64>>, f64, 0, 15>;
 fn replay(run: &Run) -> EkfIns {
     let start = &run.start;
     let noise = InsNoise {
-        accel: 0.05,
-        gyro: 1e-3,
-        accel_bias: 1e-3,
-        gyro_bias: 1e-5,
+        accel: AccelNoise::per_root_hertz::<acceleration::meter_per_second_squared>(0.05),
+        gyro: GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(1e-3),
+        accel_bias: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(1e-3),
+        gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-5),
         extra: [],
     };
     let filter: Ekf<NavState15<f64>> = Ekf::new(start.mean(), Dense::new(start.covariance([])).unwrap())
@@ -631,7 +632,7 @@ fn an_android_folder_imports() {
 /// the gyro stamps. Without sensor errors, only what lies between the samples is left.
 #[test]
 fn increments_match_the_true_motion() {
-    let (_, runs) = import("increments", &simulate(ImuErrors::PERFECT));
+    let (_, runs) = import("increments", &simulate(ImuErrors::perfect()));
     let to_vehicle = mount().inverse();
     let mut errors = Vector2::zeros();
     let increments = runs[0].increments();
