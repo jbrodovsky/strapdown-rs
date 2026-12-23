@@ -21,21 +21,40 @@
 //! | What fails | What goes on |
 //! |---|---|
 //! | An event, but there is a state for the present time | Everything |
-//! | The path, or the vehicle with its command | The vehicle holds the attitude and thrust that it wanted last |
+//! | The path, or the vehicle with its command | The vehicle stays at the attitude and thrust that it wanted last |
 //! | The attitude law or the allocation | The actuators stay as they were set last |
 //! | There is no state for the present time | The actuators stay as they were set last |
 //!
-//! This bridges a short failure. After a longer one, something else has to act, and the status says when.
+//! This bridges a short failure. After a longer one, something else has to act, and the status says when. For that,
+//! [`Status::state`] counts, and not [`Status::event`]: a sensor whose samples are always refused doesn't stop a
+//! flight.
 //!
 //! # When an IMU sample is lost
 //!
 //! An [`Ins`](strapdown::Ins) refuses an IMU sample that doesn't follow on from the last one. In a recording, such a
 //! hole means that something is wrong. In flight, it is a lost message or a sample that was refused. So the autopilot
-//! tells the estimator of the hole with an [`ImuGap`](SensorSample::ImuGap), and the flight goes on.
+//! bridges it, and the flight goes on:
 //!
-//! That has a price. The estimator is less certain after a gap, by as much as its [`Coast`](strapdown::Coast) says,
-//! and follows the next fix more closely. With the default noise, a single lost sample moves an x500 by about 0.2 m in
-//! simulation, and by 0.3 m at most.
+//! - **Up to 12 ms** are filled with the motion of the last sample, as if the vehicle had gone on like that.
+//! - **Over a longer hole** the estimator gets an [`ImuGap`](SensorSample::ImuGap) and coasts. That costs it most of
+//!   what it knew of its velocity, so it follows the next fixes more closely for some seconds. For this, turn on the
+//!   filter's covariance reset, `with_covariance_reset(true)`, as the docs of the `Ins` recommend.
+//!
+//! This is how far it took an x500 from the same flight without the loss, in simulation at 250 Hz:
+//!
+//! | Lost | Half of 300 flights | 95 % | All |
+//! |---|---|---|---|
+//! | One sample | below 0.013 m | below 0.020 m | below 0.031 m |
+//! | Three samples in a row | below 0.016 m | below 0.035 m | below 0.64 m |
+//! | Ten samples in a row | below 0.34 m | below 0.72 m | below 1.16 m |
+//!
+//! With every second sample lost for a minute, it stayed as close to its leg as without a loss.
+//!
+//! **So this is good for messages that get lost, even for many of them. It is no help if the IMU stops.** An x500 that
+//! was turning a corner was up to 8 m off its way after 60 ms without data. A failsafe has to watch for that, and a
+//! healthy status isn't enough: where the IMU drives the loop, there is no step while nothing comes, and the next one
+//! bridges the hole. [`Status::without_imu_data`] says how long it was. After more than about a second, the estimator
+//! has to start afresh.
 //!
 //! # Before the first leg or command
 //!
@@ -52,6 +71,19 @@ use crate::{
     AttitudeLaw, AttitudeThrust, ControlFault, CourseLaw, FlightState, FromPath, Leg, PathFollower, PathSetpoint,
     Vehicle, torque_and_thrust,
 };
+
+/// The longest hole in the IMU data that is filled with the motion of the last sample. Over a longer one, the estimator
+/// coasts.
+///
+/// Repeating a motion is right as long as it hardly changes. It changes fastest just after a corner between two legs.
+/// An x500 has torque for 115 rad/s^2 there, so after 12 ms the last rate can be wrong by 1.4 rad/s, and the tilt by
+/// 115 * 0.012^2 / 2 = 0.008 rad. The estimator doesn't know of this error. After 40 ms it would be 0.09 rad, or 5
+/// degrees. Coasting always costs the estimator much of what it knew of its velocity and tilt, but it knows that.
+///
+/// In simulated flights with 60 seeds, an x500 just after a corner got about as far off its way with either one after
+/// 12 ms, and repeating was worse from 16 ms on. For an Aerosonde it was worse from 24 ms on. On a straight leg,
+/// repeating 12 ms was better by a factor of 18 for the x500, and of 20 for the Aerosonde.
+const LONGEST_REPEATED: Micros = Micros(12_000);
 
 /// The settings of an [`Autopilot`]. `A` is what the vehicle's actuators are set to.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -82,8 +114,15 @@ pub struct Output<A> {
 /// few samples, so a failure of theirs stays here until the next time.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Status {
-    /// The estimator refused an event, or its solution isn't for the present time.
-    pub estimator: Option<Failure>,
+    /// The estimator refused an event, or failed on it. Everything else goes on, as long as there is a [`state`].
+    ///
+    /// If several events of a step fail, this is the first error. A sensor whose samples are always refused stays here,
+    /// so this alone is no reason to give up a flight.
+    ///
+    /// [`state`]: Self::state
+    pub event: Option<Failure>,
+    /// There is no state for the present time, and the actuators stay as they are.
+    pub state: Option<Failure>,
     /// The [`PathFollower`] failed, or there is neither a leg nor a command yet.
     pub path: Option<Failure>,
     /// [`Vehicle::attitude_and_thrust`] failed.
@@ -95,6 +134,12 @@ pub struct Status {
     /// What the path asked for last, with the distance from the leg and the way that is left. `None` until the path
     /// has been worked out for the leg given to [`Autopilot::follow`] last, and while the vehicle holds a command.
     pub setpoint: Option<PathSetpoint>,
+    /// How much time without IMU data was bridged in this step, because samples were lost or refused. The sum over all
+    /// steps is all that was missing.
+    ///
+    /// The [module](self) says how much of it a vehicle can stand. While data are missing and nothing newer has come
+    /// yet, there is nothing to bridge, and [`state`](Self::state) has a failure.
+    pub without_imu_data: Micros,
 }
 
 /// Why a part fails, and since when.
@@ -141,7 +186,7 @@ pub struct Failure {
 ///
 ///     // From here on, with every IMU sample.
 ///     let output = autopilot.step(Micros(4_000), events, &mut |_| {});
-///     if let Some(failure) = output.status.estimator {
+///     if let Some(failure) = output.status.state {
 ///         println!("no state since {:?}: {}", failure.since, failure.fault);
 ///     }
 ///     Ok(output.actuators)
@@ -195,11 +240,12 @@ pub struct Autopilot<E, L, A, V: Vehicle> {
     vehicle: V,
     config: AutopilotConfig<V::Actuators>,
     progress: Progress,
-    /// The newest one that the estimator has taken in. Until the first one comes, one of a vehicle that has been at
-    /// rest for a microsecond.
-    newest_sample: ImuIncrement,
-    /// How far the IMU data have come that the estimator has taken in, bridged gaps included.
+    /// The newest one that the estimator has taken in.
+    newest_sample: Option<ImuIncrement>,
+    /// How far the IMU data have come that the estimator has taken in, bridged holes included.
     imu_data_end: Micros,
+    /// How much of that was bridged in this step.
+    without_imu_data: Micros,
     samples_since_command: u32,
     /// From the newest airspeed sample.
     dynamic_pressure: Option<Pressure>,
@@ -246,11 +292,8 @@ where
             attitude_law,
             vehicle,
             progress: Progress::default(),
-            newest_sample: ImuIncrement {
-                angle: Vec3::zeros(),
-                velocity: Vec3::zeros(),
-                interval: Micros(1),
-            },
+            newest_sample: None,
+            without_imu_data: Micros(0),
             samples_since_command: 0,
             dynamic_pressure: None,
             command: None,
@@ -268,6 +311,7 @@ where
     /// Those of [`PathFollower::start`]. The vehicle then goes on with what it does.
     pub fn follow(&mut self, leg: Leg, speed: Velocity) -> Result<(), ControlFault> {
         self.follower.start(leg, speed)?;
+        self.progress.path.failure = None;
         self.setpoint = None;
         self.command = None;
         Ok(())
@@ -289,21 +333,28 @@ where
     /// Call it once per IMU sample, with all `events` that have become available since the last call, the oldest
     /// first. `report` gets what [`Estimator::handle`] reports of the measurements.
     ///
-    /// The state must be for the present time: older than `now` by less than the interval of the newest IMU sample.
-    /// In a call without an IMU sample the actuators stay as they are, but its events count.
+    /// **`now` must be on the clock that stamps the IMU samples, and no earlier than the end of the newest one.**
+    /// Samples that end after `now` are refused, since their stamp must be wrong. Nor may the newest sample be older
+    /// than `now` by its own interval or more: then there is no state for the present time. If the clocks don't fit, no
+    /// step has control, and [`Status::event`] or [`Status::state`] says so.
+    ///
+    /// In a call without a new IMU sample the actuators stay as they are, but its events count.
     pub fn step(
         &mut self,
         now: Micros,
         events: &[SensorEvent],
         report: &mut dyn FnMut(MeasurementReport),
     ) -> Output<V::Actuators> {
+        self.without_imu_data = Micros(0);
+        let samples_before = self.samples_since_command;
         let handled = self.take_in(now, events, report);
+        self.progress.event.note(now, handled);
         let state = self.state(now);
-        self.progress.estimator.note(now, handled.and(state));
-        if let Ok(state) = state
-            && events.iter().any(|event| matches!(event.sample, SensorSample::Imu(_)))
+        if let Some(state) = self.progress.state.note(now, state)
+            && let Some(ImuIncrement { interval, .. }) = self.newest_sample
+            && self.samples_since_command > samples_before
         {
-            self.control(&state);
+            self.control(&state, interval.as_time());
         }
         Output {
             actuators: self.actuators,
@@ -322,7 +373,7 @@ where
         for event in events {
             let handled = match event.sample {
                 SensorSample::Imu(sample) => self.take_in_sample(now, event, &sample, report),
-                SensorSample::ImuGap { until } => self.take_in_motion(event, until, report),
+                SensorSample::ImuGap { until } => self.bridge(now, event, until, report),
                 SensorSample::Airspeed(sample) => {
                     self.dynamic_pressure = Some(sample.dynamic_pressure);
                     self.estimator.handle(event, report)
@@ -335,10 +386,7 @@ where
     }
 
     /// The estimator takes in an IMU sample. If it starts later than the IMU data end so far, a sample before it was
-    /// lost or refused, and the estimator gets a gap for the time between.
-    ///
-    /// A sample that ends after `now` has a wrong time stamp. Nothing is bridged up to there: the estimate would run
-    /// ahead of the vehicle.
+    /// lost or refused, and the hole is bridged first.
     fn take_in_sample(
         &mut self,
         now: Micros,
@@ -346,33 +394,70 @@ where
         sample: &ImuIncrement,
         report: &mut dyn FnMut(MeasurementReport),
     ) -> Result<(), NavError> {
+        check_not_after(now, event.measured_at)?;
         let start = event.measured_at.since(sample.interval);
-        let hole = start.filter(|start| *start > self.imu_data_end && event.measured_at <= now);
+        let hole = start.filter(|start| *start > self.imu_data_end);
         let bridged = hole.map_or(Ok(()), |until| {
             let gap = SensorEvent {
                 measured_at: self.imu_data_end,
                 available_at: event.available_at,
                 sample: SensorSample::ImuGap { until },
             };
-            self.take_in_motion(&gap, until, report)
+            self.bridge(now, &gap, until, report)
         });
 
-        let end_before = self.imu_data_end;
-        let handled = self.take_in_motion(event, event.measured_at, report);
-        if self.imu_data_end > end_before {
-            self.newest_sample = *sample;
+        let (added, handled) = self.take_in_motion(event, event.measured_at, report);
+        if added > Micros(0) {
+            self.newest_sample = Some(*sample);
             self.samples_since_command = self.samples_since_command.saturating_add(1);
         }
         bridged.and(handled)
     }
 
-    /// The estimator takes in an IMU sample or a gap that lasts until `end`.
+    /// The estimator takes in a hole in the IMU data, from the time of `gap` to `until`: as a repetition of the last
+    /// motion if it is short, or else as a gap.
+    fn bridge(
+        &mut self,
+        now: Micros,
+        gap: &SensorEvent,
+        until: Micros,
+        report: &mut dyn FnMut(MeasurementReport),
+    ) -> Result<(), NavError> {
+        check_not_after(now, until)?;
+        let repeated = until
+            .since(gap.measured_at)
+            .and_then(|hole| self.repeated_motion(hole))
+            .map(|motion| SensorEvent {
+                measured_at: until,
+                available_at: gap.available_at,
+                sample: SensorSample::Imu(motion),
+            });
+        let (added, handled) = self.take_in_motion(&repeated.unwrap_or(*gap), until, report);
+        self.without_imu_data = Micros(self.without_imu_data.0.saturating_add(added.0));
+        handled
+    }
+
+    /// The motion in a `hole`, if the vehicle has gone on as in the last IMU sample. `None` if the hole is too long for
+    /// that, or if there was no sample yet.
+    fn repeated_motion(&self, hole: Micros) -> Option<ImuIncrement> {
+        let last = self.newest_sample.filter(|_| hole <= LONGEST_REPEATED)?;
+        let times = hole.as_seconds() / last.interval.as_seconds();
+        Some(ImuIncrement {
+            angle: last.angle * times,
+            velocity: last.velocity * times,
+            interval: hole,
+        })
+    }
+
+    /// The estimator takes in an IMU sample or a gap that lasts until `end`. This gives how much longer the IMU data
+    /// are now, and what the estimator says.
     fn take_in_motion(
         &mut self,
         event: &SensorEvent,
         end: Micros,
         report: &mut dyn FnMut(MeasurementReport),
-    ) -> Result<(), NavError> {
+    ) -> (Micros, Result<(), NavError>) {
+        let end_before = self.imu_data_end;
         let handled = self.estimator.handle(event, report);
         // If only a step of its filter failed, the estimator has taken it in all the same, and its solution shows it.
         let reached = if handled.is_ok() {
@@ -380,19 +465,32 @@ where
         } else {
             self.estimator.solution().time
         };
-        self.imu_data_end = self.imu_data_end.max(reached);
-        handled
+        self.imu_data_end = end_before.max(reached);
+        let added = self.imu_data_end.since(end_before).unwrap_or_default();
+
+        // With a gap, the solution doesn't always show it. Then the next motion doesn't fit, and the error says where
+        // the IMU data have to go on.
+        if let Err(NavError::TimeMismatch { expected, .. }) = handled {
+            self.imu_data_end = match event.sample {
+                SensorSample::Imu(sample) => expected.since(sample.interval).unwrap_or(end_before),
+                _ => expected,
+            };
+        }
+        (added, handled)
     }
 
     /// The state for the time `now`.
     fn state(&self, now: Micros) -> Result<FlightState, ControlFault> {
         let solution = self.estimator.solution();
-        let ImuIncrement { angle, interval, .. } = self.newest_sample;
+        // Before the first sample, the state that the estimator starts with counts for its own time only, and at rest.
+        let (gyro_rate, interval) = self.newest_sample.map_or_else(
+            || (Vec3::zeros(), Micros(1)),
+            |sample| (sample.angle / sample.interval.as_time(), sample.interval),
+        );
         if now.since(solution.time).is_none_or(|age| age >= interval) {
             let (expected, found) = (now, solution.time);
             return Err(NavError::TimeMismatch { expected, found }.into());
         }
-        let gyro_rate = angle / interval.as_time();
         Ok(FlightState::new(
             &solution,
             gyro_rate,
@@ -401,33 +499,38 @@ where
         )?)
     }
 
-    /// From the state to the actuators.
-    fn control(&mut self, state: &FlightState) {
+    /// From the state to the actuators. The IMU has a sample every `sample_time`.
+    fn control(&mut self, state: &FlightState, sample_time: Time) {
         if self.samples_since_command >= self.config.samples_per_command {
             self.samples_since_command = 0;
-            self.find_attitude(state);
+            let command_time = sample_time * f64::from(self.config.samples_per_command);
+            self.wanted = self.find_attitude(state, command_time).or_else(|| self.held_attitude());
         }
         if let Some(wanted) = self.wanted {
-            self.hold_attitude(&wanted, state);
+            self.set_actuators(&wanted, state, sample_time);
         }
     }
 
-    /// Finds out which attitude and thrust the vehicle needs now. If a part fails, the last ones stay.
-    fn find_attitude(&mut self, state: &FlightState) {
-        let usual_time = self.newest_sample.interval.as_time() * f64::from(self.config.samples_per_command);
+    /// The attitude and thrust that the vehicle needs now, or `None` if the path or the vehicle fails.
+    fn find_attitude(&mut self, state: &FlightState, usual_time: Time) -> Option<AttitudeThrust> {
         let from_path = if self.command.is_none() {
             self.follow_path(state, usual_time)
         } else {
             None
         };
-        let Some(command) = self.command.as_ref().or(from_path.as_ref()) else {
-            return;
-        };
+        let command = self.command.as_ref().or(from_path.as_ref())?;
         let elapsed = self.progress.command.elapsed(state.time, usual_time);
         let wanted = self.vehicle.attitude_and_thrust(command, state, elapsed);
-        if let Some(wanted) = self.progress.command.note(state.time, wanted) {
-            self.wanted = Some(wanted);
-        }
+        self.progress.command.note(state.time, wanted)
+    }
+
+    /// The last wanted attitude and thrust, but at rest. The rate was that of the way from one attitude to the next,
+    /// and this one stays.
+    fn held_attitude(&self) -> Option<AttitudeThrust> {
+        self.wanted.map(|wanted| AttitudeThrust {
+            rate: Vec3::zeros(),
+            ..wanted
+        })
     }
 
     /// The command that takes the vehicle on along its leg, or `None` if the path fails.
@@ -441,9 +544,8 @@ where
 
     /// Sets the actuators so that the vehicle gets the `wanted` attitude and thrust. If a part fails, they stay as they
     /// are.
-    fn hold_attitude(&mut self, wanted: &AttitudeThrust, state: &FlightState) {
+    fn set_actuators(&mut self, wanted: &AttitudeThrust, state: &FlightState, usual_time: Time) {
         let now = state.time;
-        let usual_time = self.newest_sample.interval.as_time();
 
         let elapsed = self.progress.attitude.elapsed(now, usual_time);
         let demand = torque_and_thrust(&mut self.attitude_law, wanted, state, elapsed);
@@ -461,27 +563,43 @@ where
 
     const fn status(&self) -> Status {
         let Progress {
-            estimator,
+            event,
+            state,
             path,
             command,
             attitude,
             allocation,
         } = &self.progress;
         Status {
-            estimator: estimator.failure,
+            event: event.failure,
+            state: state.failure,
             path: path.failure,
             command: command.failure,
             attitude: attitude.failure,
             allocation: allocation.failure,
             setpoint: self.setpoint,
+            without_imu_data: self.without_imu_data,
         }
     }
+}
+
+/// An error if IMU data that last until `end` can't be true, because `now` is earlier. An estimator that took them in
+/// would refuse all that come until then.
+const fn check_not_after(now: Micros, end: Micros) -> Result<(), NavError> {
+    if end.0 > now.0 {
+        return Err(NavError::TimeMismatch {
+            expected: now,
+            found: end,
+        });
+    }
+    Ok(())
 }
 
 /// How each part is getting on.
 #[derive(Debug, Clone, Copy, Default)]
 struct Progress {
-    estimator: PartProgress,
+    event: PartProgress,
+    state: PartProgress,
     path: PartProgress,
     command: PartProgress,
     attitude: PartProgress,
@@ -588,6 +706,9 @@ mod tests {
     struct AtRest {
         switch: Switch,
         solution: NavSolution,
+        /// Where its IMU data end, if that isn't the time of its solution. It refuses what starts elsewhere, and says
+        /// so.
+        data_end: Option<Micros>,
         /// Everything that it was given.
         given: Vec<SensorEvent>,
     }
@@ -596,6 +717,18 @@ mod tests {
         fn handle(&mut self, event: &SensorEvent, _: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
             self.given.push(*event);
             self.switch.check(Trouble::Refusal, REFUSAL)?;
+            if let Some(expected) = self.data_end {
+                let (interval, end) = match event.sample {
+                    SensorSample::Imu(sample) => (sample.interval, event.measured_at),
+                    SensorSample::ImuGap { until } => (Micros(0), until),
+                    _ => return Ok(()),
+                };
+                let (expected, found) = (Micros(expected.0.saturating_add(interval.0)), event.measured_at);
+                if found != expected {
+                    return Err(NavError::TimeMismatch { expected, found });
+                }
+                self.data_end = Some(end);
+            }
             if matches!(event.sample, SensorSample::Imu(_)) && self.switch.0.get() != Trouble::OldSolution {
                 self.solution.time = event.measured_at;
             }
@@ -628,7 +761,11 @@ mod tests {
         switch: Switch,
         /// The time that had elapsed at each call that worked, in seconds.
         elapsed: Vec<f64>,
+        /// The rate that it was asked for last, in rad/s.
+        wanted_rate: Vector3<f64>,
         missing: Vec3<Body, TorqueVector>,
+        /// How often it was told what is missing.
+        holds: usize,
     }
 
     impl Controller for NoTorque {
@@ -639,11 +776,12 @@ mod tests {
 
         fn update(
             &mut self,
-            _: &AttitudeReference<f64>,
+            wanted: &AttitudeReference<f64>,
             _: &AttitudeState<f64>,
             elapsed: f64,
         ) -> Result<Vector3<f64>, ControlError> {
             self.switch.check(Trouble::Attitude, ATTITUDE_ERROR)?;
+            self.wanted_rate = wanted.angular_velocity;
             self.elapsed.push(elapsed);
             Ok(Vector3::zeros())
         }
@@ -654,6 +792,7 @@ mod tests {
     impl AttitudeLaw for NoTorque {
         fn hold(&mut self, missing: &Vec3<Body, TorqueVector>) {
             self.missing = *missing;
+            self.holds = self.holds.saturating_add(1);
         }
     }
 
@@ -669,7 +808,8 @@ mod tests {
         }
     }
 
-    /// Asks for a thrust of 1 N with its first command, of 2 N with the second, and so on.
+    /// Asks for a thrust of 1 N with its first command, of 2 N with the second, and so on. It wants to turn to the
+    /// right at 1 rad/s.
     struct CountingVehicle {
         switch: Switch,
         /// Each command that worked.
@@ -716,7 +856,7 @@ mod tests {
             });
             Ok(AttitudeThrust {
                 attitude: Rot::identity(),
-                rate: Vec3::zeros(),
+                rate: Vec3::forward_right_down::<angular_velocity::radian_per_second>(0.0, 0.0, 1.0),
                 thrust: Force::new::<force::newton>(self.commands.len() as f64),
             })
         }
@@ -787,13 +927,16 @@ mod tests {
                 AtRest {
                     switch: switch.clone(),
                     solution,
+                    data_end: None,
                     given: Vec::new(),
                 },
                 PathFollower::new(path_law, max_course_rate).unwrap(),
                 NoTorque {
                     switch: switch.clone(),
                     elapsed: Vec::new(),
+                    wanted_rate: Vector3::zeros(),
                     missing: Vec3::zeros(),
+                    holds: 0,
                 },
                 CountingVehicle {
                     switch: switch.clone(),
@@ -850,12 +993,12 @@ mod tests {
         Velocity::new::<velocity::meter_per_second>(5.0)
     }
 
-    /// The vehicle turns at 1 rad/s to the right.
+    /// The vehicle turns at 1 rad/s to the right, and something carries its weight.
     fn imu_sample() -> SensorSample {
         let rate = Vec3::forward_right_down::<angular_velocity::radian_per_second>(0.0, 0.0, 1.0);
         SensorSample::Imu(ImuIncrement {
             angle: rate * INTERVAL.as_time(),
-            velocity: Vec3::zeros(),
+            velocity: Vec3::forward_right_down::<velocity::meter_per_second>(0.0, 0.0, -0.04),
             interval: INTERVAL,
         })
     }
@@ -894,6 +1037,7 @@ mod tests {
         assert_near(&between_commands, 0.02);
         assert_near(&bench.autopilot.attitude_law.elapsed, 0.004);
         assert_eq!(bench.autopilot.attitude_law.missing, missing_torque());
+        assert_eq!(bench.autopilot.attitude_law.holds, 246);
     }
 
     #[test]
@@ -997,9 +1141,9 @@ mod tests {
     }
 
     #[test]
-    fn a_failure_of_the_filter_stops_nothing() {
+    fn a_refused_event_stops_nothing() {
         let status = |failure| Status {
-            estimator: Some(failure),
+            event: Some(failure),
             ..Status::default()
         };
         check_failure(Trouble::Filter, setting(16, 4.0), status, 11, FILTER_ERROR.into());
@@ -1008,7 +1152,7 @@ mod tests {
     #[test]
     fn without_a_state_for_the_present_time_the_actuators_stay() {
         let status = |failure| Status {
-            estimator: Some(failure),
+            state: Some(failure),
             ..Status::default()
         };
         let fault = NavError::TimeMismatch {
@@ -1016,6 +1160,60 @@ mod tests {
             found: Micros(40_000),
         };
         check_failure(Trouble::OldSolution, setting(6, 2.0), status, 11, fault.into());
+    }
+
+    /// Whoever waits for the loss of the state must see when it began, whatever else is refused before and after.
+    #[test]
+    fn a_refused_event_does_not_hide_the_loss_of_the_state() {
+        let mut bench = Bench::new();
+        bench.steps(10);
+        bench.switch.0.set(Trouble::Refusal);
+        let now = Micros(41_000);
+        let status = bench.step_with(now, &[event(now, airspeed_sample(100.0))]).status;
+        let refused = |since| Failure {
+            since,
+            fault: REFUSAL.into(),
+        };
+        assert_eq!((status.event, status.state), (Some(refused(now)), None));
+        let status = bench.steps(3).status;
+        assert_eq!(status.event, Some(refused(now)));
+        assert_eq!(status.state.unwrap().since, time_of(11));
+    }
+
+    /// Later errors are often only what the first one led to.
+    #[test]
+    fn the_status_has_the_first_error_of_a_step() {
+        let mut bench = Bench::new();
+        bench.step();
+        bench.autopilot.estimator.data_end = Some(time_of(1));
+        let mut events = [sample(time_of(2)), sample(time_of(1)), sample(Micros(9_000))];
+        events[2].measured_at = time_of(2);
+        let fault = bench.step_with(time_of(2), &events).status.event.unwrap().fault;
+        let first = NavError::TimeMismatch {
+            expected: time_of(3),
+            found: time_of(1),
+        };
+        assert_eq!(fault, first.into());
+    }
+
+    /// The rate is that of a change from one command to the next. It is right until the next command is due.
+    #[test]
+    fn a_held_attitude_does_not_turn() {
+        for trouble in [Trouble::Path, Trouble::Command] {
+            let mut bench = Bench::new();
+            bench.steps(14);
+            assert_eq!(bench.autopilot.attitude_law.wanted_rate, Vector3::z());
+            bench.switch.0.set(trouble);
+            bench.step();
+            assert_eq!(
+                bench.autopilot.attitude_law.wanted_rate,
+                Vector3::zeros(),
+                "{trouble:?}"
+            );
+            bench.switch.0.set(Trouble::None);
+            bench.steps(5);
+            assert_eq!(bench.autopilot.attitude_law.wanted_rate, Vector3::z(), "{trouble:?}");
+        }
     }
 
     /// They fail first with the 15th sample, since the 11th to the 14th are only for the attitude.
@@ -1079,7 +1277,7 @@ mod tests {
     fn a_state_is_for_the_present_time_until_the_next_sample_is_due() {
         let mut bench = Bench::new();
         bench.steps(10);
-        assert_eq!(bench.step_with(Micros(43_999), &[]).status.estimator, None);
+        assert_eq!(bench.step_with(Micros(43_999), &[]).status.state, None);
         let now = Micros(44_000);
         let error = NavError::TimeMismatch {
             expected: now,
@@ -1089,7 +1287,14 @@ mod tests {
             since: now,
             fault: error.into(),
         };
-        assert_eq!(bench.step_with(now, &[]).status.estimator, Some(failure));
+        assert_eq!(bench.step_with(now, &[]).status.state, Some(failure));
+    }
+
+    #[test]
+    fn before_the_first_sample_there_is_a_state_for_the_start_only() {
+        let mut bench = Bench::new();
+        assert_eq!(bench.step_with(Micros(0), &[]).status, Status::default());
+        assert!(bench.step_with(Micros(1), &[]).status.state.is_some());
     }
 
     #[test]
@@ -1206,17 +1411,48 @@ mod tests {
         event(end, imu_sample())
     }
 
+    /// The motion of so many IMU samples in one, which stands in for a hole until `end`.
+    fn repeated(samples: u32, end: Micros) -> SensorEvent {
+        let mut filled = SensorEvent {
+            available_at: Micros(end.0.saturating_add(INTERVAL.0)),
+            ..sample(end)
+        };
+        if let SensorSample::Imu(motion) = &mut filled.sample {
+            motion.angle = motion.angle * f64::from(samples);
+            motion.velocity = motion.velocity * f64::from(samples);
+            motion.interval = Micros(INTERVAL.0.saturating_mul(samples.into()));
+        }
+        filled
+    }
+
     #[test]
-    fn a_missing_imu_sample_is_bridged() {
+    fn a_short_hole_in_the_imu_data_is_filled_with_the_last_motion() {
         let mut bench = Bench::new();
         bench.step_with(time_of(1), &[sample(time_of(1))]);
-        let output = bench.step_with(time_of(4), &[sample(time_of(4))]);
+        let output = bench.step_with(time_of(5), &[sample(time_of(5))]);
+        let expected = Status {
+            without_imu_data: Micros(12_000),
+            ..Status::default()
+        };
+        assert_eq!(output.status, expected);
+        let expected = [sample(time_of(1)), repeated(3, time_of(4)), sample(time_of(5))];
+        assert_eq!(bench.autopilot.estimator.given, expected);
+        // The time without data belongs to one step.
+        let output = bench.step_with(time_of(6), &[sample(time_of(6))]);
         assert_eq!(output.status, Status::default());
-        let expected = [sample(time_of(1)), gap(time_of(1), time_of(3)), sample(time_of(4))];
+    }
+
+    #[test]
+    fn over_a_longer_hole_the_estimator_coasts() {
+        let mut bench = Bench::new();
+        bench.step_with(time_of(1), &[sample(time_of(1))]);
+        let output = bench.step_with(time_of(6), &[sample(time_of(6))]);
+        assert_eq!(output.status.without_imu_data, Micros(16_000));
+        let expected = [sample(time_of(1)), gap(time_of(1), time_of(5)), sample(time_of(6))];
         assert_eq!(bench.autopilot.estimator.given, expected);
     }
 
-    /// Also the first one after the start may be missing.
+    /// Also the first one after the start may be missing. There is no motion yet that could stand in for it.
     #[test]
     fn the_imu_data_begin_at_the_time_of_the_solution() {
         let mut bench = Bench::new();
@@ -1226,7 +1462,7 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_imu_sample_is_bridged() {
+    fn a_refused_imu_sample_is_filled_in() {
         let mut bench = Bench::new();
         bench.step();
         bench.switch.0.set(Trouble::Refusal);
@@ -1235,14 +1471,18 @@ mod tests {
             since: time_of(2),
             fault: REFUSAL.into(),
         };
-        assert_eq!(output.status.estimator, Some(refusal));
+        assert_eq!(output.status.event, Some(refusal));
         bench.switch.0.set(Trouble::None);
         let output = bench.step();
-        assert_eq!(output.status, Status::default());
+        let expected = Status {
+            without_imu_data: INTERVAL,
+            ..Status::default()
+        };
+        assert_eq!(output.status, expected);
         let expected = [
             sample(time_of(1)),
             sample(time_of(2)),
-            gap(time_of(1), time_of(2)),
+            repeated(1, time_of(2)),
             sample(time_of(3)),
         ];
         assert_eq!(bench.autopilot.estimator.given, expected);
@@ -1253,38 +1493,122 @@ mod tests {
     fn an_imu_sample_with_a_failure_of_the_filter_is_not_bridged() {
         let mut bench = Bench::new();
         bench.switch.0.set(Trouble::Filter);
-        bench.steps(3);
+        let output = bench.steps(3);
+        assert_eq!(output.status.without_imu_data, Micros(0));
         assert_eq!(
             bench.autopilot.estimator.given,
             [1, 2, 3].map(|number| sample(time_of(number)))
         );
     }
 
+    /// The hole before a sample may be bridged with an error, and the sample itself taken in without one.
     #[test]
-    fn a_gap_that_comes_as_an_event_is_not_bridged_again() {
-        let mut bench = Bench::new();
-        let events = [sample(time_of(1)), gap(time_of(1), time_of(3)), sample(time_of(4))];
-        bench.step_with(time_of(4), &events);
-        assert_eq!(bench.autopilot.estimator.given, events);
-    }
-
-    /// The time stamp of the second sample is wrong. A gap up to there would take the estimate a minute ahead.
-    #[test]
-    fn nothing_is_bridged_up_to_a_sample_from_the_future() {
+    fn an_error_of_the_bridging_is_in_the_status() {
         let mut bench = Bench::new();
         bench.step();
-        bench.switch.0.set(Trouble::Refusal);
-        let from_the_future = sample(Micros(60_000_000));
-        bench.step_with(time_of(2), &[from_the_future]);
-        bench.switch.0.set(Trouble::None);
-        bench.step_with(time_of(3), &[sample(time_of(3))]);
-        let expected = [
-            sample(time_of(1)),
-            from_the_future,
-            gap(time_of(1), time_of(2)),
-            sample(time_of(3)),
-        ];
+        bench.autopilot.estimator.data_end = Some(Micros(4_500));
+        let status = bench.step_with(time_of(3), &[sample(time_of(3))]).status;
+        let error = NavError::TimeMismatch {
+            expected: Micros(8_500),
+            found: time_of(2),
+        };
+        assert_eq!(status.event.unwrap().fault, error.into());
+    }
+
+    /// A driver that knows of a hole can say so. It is bridged like any other, and only once.
+    #[test]
+    fn a_gap_that_comes_as_an_event_is_bridged_once() {
+        let mut bench = Bench::new();
+        let events = [sample(time_of(1)), gap(time_of(1), time_of(3)), sample(time_of(4))];
+        let output = bench.step_with(time_of(4), &events);
+        assert_eq!(output.status.without_imu_data, Micros(8_000));
+        let expected = [sample(time_of(1)), repeated(2, time_of(3)), sample(time_of(4))];
         assert_eq!(bench.autopilot.estimator.given, expected);
+    }
+
+    /// The time stamp of the second sample or gap is wrong. It would take the estimate a minute ahead, and every sample
+    /// after it would come too late. The estimator doesn't get to see it, even if its interval fits.
+    #[test]
+    fn nothing_that_ends_in_the_future_reaches_the_estimator() {
+        let minute = Micros(60_000_000);
+        let mut long = sample(minute);
+        if let SensorSample::Imu(motion) = &mut long.sample {
+            motion.interval = Micros(59_996_000);
+        }
+        for wrong in [sample(minute), long, gap(time_of(1), minute)] {
+            let mut bench = Bench::new();
+            bench.step();
+            let status = bench.step_with(time_of(2), &[wrong]).status;
+            let error = NavError::TimeMismatch {
+                expected: time_of(2),
+                found: minute,
+            };
+            assert_eq!(status.event.unwrap().fault, error.into());
+            let status = bench.step_with(time_of(3), &[sample(time_of(3))]).status;
+            assert_eq!((status.event, status.state), (None, None));
+            let expected = [sample(time_of(1)), repeated(1, time_of(2)), sample(time_of(3))];
+            assert_eq!(bench.autopilot.estimator.given, expected);
+        }
+    }
+
+    /// After an error, an estimator may have taken in more than the time of its solution shows. When it refuses what
+    /// doesn't follow on, it says where the IMU data have to go on.
+    #[test]
+    fn the_imu_data_go_on_where_the_estimator_says() {
+        let mut bench = Bench::new();
+        bench.step();
+        bench.autopilot.estimator.data_end = Some(time_of(3));
+        let status = bench.step_with(time_of(2), &[sample(time_of(2))]).status;
+        assert!(status.event.is_some());
+        for (number, data_end) in [(5, 5), (6, 6)] {
+            let status = bench.step_with(time_of(number), &[sample(time_of(number))]).status;
+            assert_eq!((status.event, status.state), (None, None), "{number}");
+            assert_eq!(bench.autopilot.estimator.data_end, Some(time_of(data_end)));
+        }
+        assert_eq!(bench.autopilot.estimator.given[2], repeated(1, time_of(4)));
+    }
+
+    /// After a hole, the solution is older than the IMU data that the estimator has. A sample that it refuses then, for
+    /// whatever reason, must not take the autopilot back to that time.
+    #[test]
+    fn a_refused_sample_after_a_hole_does_not_open_the_hole_again() {
+        let mut bench = Bench::new();
+        bench.step();
+        bench.switch.0.set(Trouble::OldSolution);
+        bench.step_with(time_of(2), &[gap(time_of(1), time_of(2))]);
+        bench.switch.0.set(Trouble::Refusal);
+        bench.step_with(time_of(3), &[sample(time_of(3))]);
+        bench.switch.0.set(Trouble::None);
+        bench.step_with(time_of(4), &[sample(time_of(4))]);
+        assert_eq!(
+            bench.autopilot.estimator.given[3..],
+            [repeated(1, time_of(3)), sample(time_of(4))]
+        );
+    }
+
+    /// Control works with what an IMU sample measured. One that the estimator had already brings nothing new.
+    #[test]
+    fn a_sample_that_comes_twice_counts_once() {
+        let mut bench = Bench::new();
+        let before = bench.steps(7);
+        bench.autopilot.estimator.data_end = Some(time_of(7));
+        let output = bench.step_with(time_of(7), &[sample(time_of(7))]);
+        assert_eq!(output.actuators, before.actuators);
+        assert_eq!(output.status.attitude, None);
+        assert!(output.status.event.is_some());
+        // The second command comes with the tenth sample all the same, and not with the ninth.
+        assert_eq!(bench.steps(2).actuators, setting(5, 1.0));
+        assert_eq!(bench.step().actuators, setting(6, 2.0));
+    }
+
+    #[test]
+    fn a_failure_of_the_path_begins_with_its_leg() {
+        let mut bench = Bench::without_a_leg();
+        bench.steps(10);
+        bench.autopilot.follow(leg(100.0), speed()).unwrap();
+        assert_eq!(bench.step().status.path, None);
+        bench.switch.0.set(Trouble::Path);
+        assert_eq!(bench.steps(4).status.path.unwrap().since, time_of(15));
     }
 
     /// What a refused sample measured counts for nothing: here, that the vehicle turns at 1000 rad/s.

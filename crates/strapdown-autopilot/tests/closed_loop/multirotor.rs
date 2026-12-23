@@ -31,7 +31,7 @@ const SPEED: f64 = 5.0;
 /// The design's limit for the RMS distance from the leg, in metres.
 ///
 /// The estimate alone is off by about 0.6 m in the plane, with a GNSS receiver that is off by 1.5 m in each direction.
-const CROSS_TRACK_LIMIT: f64 = 2.0;
+pub(crate) const CROSS_TRACK_LIMIT: f64 = 2.0;
 
 // The simulated world.
 

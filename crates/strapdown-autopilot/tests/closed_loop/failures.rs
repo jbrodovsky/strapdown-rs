@@ -1,23 +1,32 @@
 //! What the autopilot does when a part fails or a sensor sends nothing, or nonsense.
 
+use std::array;
 use std::cell::Cell;
+use std::ops::Range;
 use std::rc::Rc;
+use std::thread;
 
+use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::Vector3;
 use strapdown::uom::si::f64::{AngularVelocity, Time};
 use strapdown::{
     BaroSample, Body, Estimator, MeasurementReport, Micros, NavError, NavSolution, SensorEvent, SensorSample,
     TorqueVector, Vec3,
 };
-use strapdown_autopilot::regulate::geometric::{AttitudeReference, AttitudeState};
+use strapdown_autopilot::orientate::vehicle::path::LineOfSight;
+use strapdown_autopilot::regulate::geometric::{AttitudeController, AttitudeReference, AttitudeState};
 use strapdown_autopilot::regulate::{ControlError, Controller};
 use strapdown_autopilot::{
-    Allocated, AttitudeLaw, AttitudeThrust, ControlFault, Failure, FlightState, FromPath, Status, TorqueThrust, Vehicle,
+    Allocated, AttitudeLaw, AttitudeThrust, ControlFault, Failure, FlightState, FromPath, Leg, Multirotor, Status,
+    TorqueThrust, Vehicle,
 };
+use strapdown_physics as physics;
 
-use crate::flight::assert_healthy;
-use crate::multirotor::{World, climb, flight, geometric, line_of_sight, world, x500};
-use crate::sensing::{ekf, ins, pascals};
+use crate::flight::{
+    Flight, HEIGHT_LIMIT, Moment, assert_all_healthy, assert_healthy, cross_track, height_of, point, rms,
+};
+use crate::multirotor::{CROSS_TRACK_LIMIT, World, climb, flight, geometric, line_of_sight, world, x500};
+use crate::sensing::{InsWith, State, ekf, ins, pascals};
 
 /// A part that fails for as long as its switch is on, and works like the one inside it otherwise.
 struct Unreliable<P> {
@@ -107,6 +116,27 @@ impl<V: Vehicle> Vehicle for Unreliable<V> {
     }
 }
 
+/// A vehicle whose outer loop fails for as long as the switch is on. Its actuators still get their settings.
+struct UnreliableOuterLoop<V>(Unreliable<V>);
+
+impl<V: Vehicle> Vehicle for UnreliableOuterLoop<V> {
+    type Command = V::Command;
+    type Actuators = V::Actuators;
+
+    fn attitude_and_thrust(
+        &mut self,
+        command: &V::Command,
+        now: &FlightState,
+        elapsed: Time,
+    ) -> Result<AttitudeThrust, ControlFault> {
+        self.0.attitude_and_thrust(command, now, elapsed)
+    }
+
+    fn allocate(&mut self, demand: &TorqueThrust, now: &FlightState) -> Result<Allocated<V::Actuators>, ControlFault> {
+        self.0.part.allocate(demand, now)
+    }
+}
+
 /// When a part starts to fail: just after the first command that knows of the fix of this second. The fix has moved the
 /// estimate, so the vehicle has begun to turn to another attitude.
 const FAILS_FROM: Micros = Micros(15_024_000);
@@ -191,7 +221,10 @@ fn a_part_that_fails_for_50_ms_does_not_disturb_the_flight() {
         expected: Micros(15_072_000),
         found: Micros(15_020_000),
     };
-    assert_eq!(status.estimator, failure(FAILS_FROM, too_old.into()));
+    assert_eq!(
+        (status.event, status.state),
+        (None, failure(FAILS_FROM, too_old.into()))
+    );
 
     let world = new_world();
     let estimator = new_ins(&world);
@@ -208,6 +241,50 @@ fn a_part_that_fails_for_50_ms_does_not_disturb_the_flight() {
     // The first command after 15.024 s is due at 15.040 s.
     assert_eq!(status.command, failure(Micros(15_040_000), PART_ERROR.into()));
     assert_eq!(status.allocation, failure(FAILS_FROM, PART_ERROR.into()));
+}
+
+/// The way of the vehicle through a corner of 90 degrees at 15 s, and on until 20 s. Its outer loop fails during
+/// `failing`.
+fn positions_in_a_corner(failing: Range<Micros>) -> Vec<Vector3<f64>> {
+    let fails = Rc::new(Cell::new(false));
+    let world = world(1);
+    let estimator = ins(ekf, &world);
+    let vehicle = UnreliableOuterLoop(Unreliable::new(x500(), &fails));
+    let mut flight = flight(world, estimator, line_of_sight(), geometric(), vehicle);
+    flight.follow(Leg::Line {
+        from: point(0.0, 0.0, 250.0),
+        to: point(500.0, 0.0, 250.0),
+    });
+    let _ = flight.fly(15);
+    flight.follow(Leg::Line {
+        from: point(70.0, 0.0, 250.0),
+        to: point(70.0, 500.0, 250.0),
+    });
+    let mut positions = Vec::new();
+    while flight.world.time() < Micros(20_000_000) {
+        let failing = failing.contains(&flight.world.time());
+        fails.set(failing);
+        let moment = flight.step();
+        positions.push(moment.position);
+        assert_eq!(moment.output.status.state, None);
+    }
+    positions
+}
+
+/// The first command after the corner wants another attitude at once. From the second one on, the outer loop fails for
+/// 100 ms, and the vehicle holds that attitude. Its direction hardly changes in this time, but its thrust should: it is
+/// what a level vehicle needs, its weight. At the 45 degrees of tilt that the corner takes, that is 1 - sin 45 = 0.29 g
+/// too little to the side, and as much too little upwards.
+///
+/// In the 0.12 s until the next command, this makes 0.34 m/s in both directions. The turn takes 5 * sqrt(2) / 9.8 =
+/// 0.72 s at this tilt, and before its end the vehicle has nothing to spare to the side: 0.34 * 0.72 = 0.25 m. Then the
+/// position control, at 2.9 rad/s and with a damping of 0.87, lets 0.34 m/s become another 0.05 m. Upwards it is only
+/// these. Together that is sqrt(0.30^2 + 0.05^2) = 0.30 m.
+#[test]
+fn an_outer_loop_that_fails_in_a_corner_does_not_turn_the_vehicle_over() {
+    let undisturbed = positions_in_a_corner(Micros(0)..Micros(0));
+    let disturbed = positions_in_a_corner(Micros(15_004_000)..Micros(15_104_000));
+    check_distance("outer loop in a corner", &disturbed, &undisturbed, 0.30);
 }
 
 /// An event that the estimator refuses changes nothing in it, and the IMU sample after it still counts. So the
@@ -240,21 +317,35 @@ fn an_event_that_the_estimator_refuses_does_not_stop_control() {
         let fault = ControlFault::Navigation(NavError::Invalid {
             what: "barometer sigma",
         });
-        assert_eq!(moment.output.status.estimator, Some(Failure { since, fault }));
+        assert_eq!(moment.output.status.event, Some(Failure { since, fault }));
+        assert_eq!(moment.output.status.state, None);
         assert_eq!(moment.output.actuators, undisturbed.step().output.actuators);
     }
     assert_healthy(&flight.step().output.status);
 }
 
-/// Where the vehicle is during the climb, until [`COMPARED_UNTIL`]. From [`FAILS_FROM`] to `until`, `change` changes
-/// the events of each step.
-fn multirotor_with_changed_events(until: Micros, change: fn(&mut Vec<SensorEvent>)) -> Vec<Vector3<f64>> {
-    let world = world(1);
+type Climb = Flight<physics::Multirotor, InsWith<Ekf<State>>, LineOfSight<f64>, AttitudeController<f64>, Multirotor>;
+
+/// The flight along the climbing line, at its start.
+fn climbing(seed: u64) -> Climb {
+    let world = world(seed);
     let estimator = ins(ekf, &world);
     let mut flight = flight(world, estimator, line_of_sight(), geometric(), x500());
     flight.follow(climb());
-    let moments = flight.fly_with_changed_events(FAILS_FROM..until, COMPARED_UNTIL, change);
-    moments.iter().map(|moment| moment.position).collect()
+    flight
+}
+
+/// How far the vehicle gets from the flight without the change within 5 s after `changed`, in metres. All the time but
+/// then, no part may fail.
+fn distance_after(before: &Climb, changed: Range<Micros>, change: fn(&mut Vec<SensorEvent>)) -> f64 {
+    let end = Micros(changed.end.0.saturating_add(5_000_000));
+    let positions = |changed| before.clone().fly_with_changed_events(changed, end, change);
+    let (undisturbed, disturbed) = (positions(end..end), positions(changed));
+    let distances = undisturbed
+        .iter()
+        .zip(&disturbed)
+        .map(|(expected, moment)| (moment.position - expected.position).norm());
+    distances.fold(0.0, f64::max)
 }
 
 fn lose_imu_sample(events: &mut Vec<SensorEvent>) {
@@ -269,54 +360,175 @@ fn spoil_imu_sample(events: &mut Vec<SensorEvent>) {
     }
 }
 
+const FAR_AHEAD: Micros = Micros(60_000_000);
+
 fn stamp_imu_sample_with_the_future(events: &mut Vec<SensorEvent>) {
     for event in events {
         if matches!(event.sample, SensorSample::Imu(_)) {
-            event.measured_at = Micros(60_000_000);
+            event.measured_at = FAR_AHEAD;
         }
     }
 }
 
-/// The rotors keep their speeds until the next sample, and the estimate goes on at its last velocity and attitude. The
-/// limit has two parts:
-///
-/// - The motion that is lost. After a usual fix the vehicle wants 1.2 m/s^2, and its torque turns it at 17 rad/s^2, as
-///   calculated above. In 4 ms that makes 0.005 m/s and 17 * 0.004^2 / 2 = 0.00014 rad. The next fix is up to 1 s away,
-///   and until then they become 0.005 + 9.8 * 0.00014 / 2 = 0.006 m. A fix of two standard deviations makes it twice
-///   that.
-/// - The next fix. [`Coast`](strapdown::Coast) has noise for gaps of a second, 5 m/s^2 per root hertz. After 4 ms of
-///   it, the filter is unsure of its velocity by 0.3 m/s, and takes that of the fix, which is off by 0.1 m/s to the
-///   north and to the east. Until the fix after that, this makes 0.1 m, and 3 standard deviations are 0.3 m.
-const LOST_SAMPLE_LIMIT: f64 = 2.0 * 0.006 + 0.3;
+/// Many drivers take the difference of two stamps for the interval. So it fits the wrong stamp.
+fn stamp_imu_sample_with_the_future_and_an_interval_that_fits(events: &mut Vec<SensorEvent>) {
+    for event in events {
+        if let SensorSample::Imu(increment) = &mut event.sample {
+            let start = event.measured_at.since(increment.interval).unwrap();
+            increment.interval = FAR_AHEAD.since(start).unwrap();
+            event.measured_at = FAR_AHEAD;
+        }
+    }
+}
+
+/// How far one lost sample may take the vehicle from the flight without the loss, in metres. The flights with many
+/// seeds below say where it comes from.
+const LOST_SAMPLE_LIMIT: f64 = 0.05;
 
 #[test]
-fn one_bad_or_missing_imu_sample_moves_a_multirotor_by_a_third_of_a_metre_at_most() {
-    let undisturbed = multirotor_with_changed_events(FAILS_FROM, lose_imu_sample);
-    let next_sample = Micros(15_028_000);
+fn a_bad_imu_sample_is_as_harmless_as_a_lost_one() {
+    let mut before = climbing(1);
+    let _ = before.fly(15);
+    let one_sample = FAILS_FROM..Micros(15_028_000);
     for (name, change) in [
         ("missing", lose_imu_sample as fn(&mut Vec<SensorEvent>)),
         ("NaN", spoil_imu_sample),
         ("from the future", stamp_imu_sample_with_the_future),
+        (
+            "fits the future",
+            stamp_imu_sample_with_the_future_and_an_interval_that_fits,
+        ),
     ] {
-        check_distance(
-            name,
-            &multirotor_with_changed_events(next_sample, change),
-            &undisturbed,
-            LOST_SAMPLE_LIMIT,
-        );
+        let distance = distance_after(&before, one_sample.clone(), change);
+        println!("{name}: {distance:.4} m away");
+        assert!(distance > 0.0 && distance < LOST_SAMPLE_LIMIT, "{name}: {distance}");
     }
 }
 
-/// As with one sample, but for 40 ms:
-///
-/// - The motion that is lost makes 0.05 m/s and 17 * 0.04^2 / 2 = 0.014 rad. Until the next fix they become
-///   0.05 + 9.8 * 0.014 / 2 = 0.12 m, and twice that after a fix of two standard deviations.
-/// - The filter is unsure of its velocity by 1 m/s, and takes that of the next fix. This makes 0.3 m again.
+/// A gap that would last until the next minute isn't believed, and the IMU data go on.
 #[test]
-fn ten_missing_imu_samples_in_a_row_move_the_vehicle_by_half_a_metre_at_most() {
-    const LIMIT: f64 = 2.0 * 0.12 + 0.3;
-    let undisturbed = multirotor_with_changed_events(FAILS_FROM, lose_imu_sample);
-    let ten_samples_later = Micros(15_064_000);
-    let positions = multirotor_with_changed_events(ten_samples_later, lose_imu_sample);
-    check_distance("ten missing", &positions, &undisturbed, LIMIT);
+fn a_gap_that_ends_in_the_future_changes_nothing() {
+    let mut before = climbing(1);
+    let _ = before.fly(15);
+    let distance = distance_after(&before, FAILS_FROM..Micros(15_028_000), |events| {
+        let now = events.last().unwrap().available_at;
+        events.push(SensorEvent {
+            measured_at: now,
+            available_at: now,
+            sample: SensorSample::ImuGap { until: FAR_AHEAD },
+        });
+    });
+    assert_eq!(distance, 0.0);
+}
+
+/// 40 ms without IMU data, in which the filter fails on a barometer sample, and then a bad IMU sample.
+///
+/// The [`Ins`](strapdown::Ins) has the whole gap then, but its solution is that of the barometer sample. So the
+/// autopilot takes the wrong place for the end of the data, and learns the right one from the next refusal. That costs
+/// one step more, and no more.
+#[test]
+fn an_error_inside_a_hole_does_not_stop_the_estimator() {
+    let mut flight = climbing(1);
+    let _ = flight.fly_with_changed_events(FAILS_FROM..FAILS_FROM, FAILS_FROM, lose_imu_sample);
+    let hole = FAILS_FROM..Micros(15_064_000);
+    let mut spoiled = 0_usize;
+    while flight.world.time() < hole.end {
+        let _ = flight.step_with(|events| {
+            lose_imu_sample(events);
+            for event in events {
+                if let SensorSample::Baro(sample) = &mut event.sample {
+                    // The filter squares this.
+                    sample.sigma = pascals(1e160);
+                    spoiled = spoiled.saturating_add(1);
+                }
+            }
+        });
+    }
+    assert_eq!(spoiled, 1);
+    let status = flight.step_with(spoil_imu_sample).output.status;
+    assert!(status.event.is_some() && status.state.is_some());
+    let _ = flight.step();
+    assert_all_healthy(&flight.fly(5));
+}
+
+/// Flies with 50 seeds. For each distance that `fly` gives, these are the sorted ones of all flights.
+fn with_many_seeds<const N: usize>(fly: impl Fn(u64) -> [f64; N] + Sync) -> [Vec<f64>; N] {
+    let mut flights = [[0.0; N]; 50];
+    thread::scope(|scope| {
+        for (seed, distances) in (0..).zip(&mut flights) {
+            let fly = &fly;
+            scope.spawn(move || *distances = fly(seed));
+        }
+    });
+    array::from_fn(|distance| {
+        let mut distances: Vec<f64> = flights.iter().map(|flight| flight[distance]).collect();
+        distances.sort_by(f64::total_cmp);
+        distances
+    })
+}
+
+/// Checks the median and the largest of some sorted distances, in metres.
+fn check_spread(name: &str, distances: &[f64], median_limit: f64, limit: f64) {
+    let (median, largest) = (distances[distances.len() / 2], *distances.last().unwrap());
+    println!("{name}: median {median:.3} m, at most {largest:.3} m");
+    assert!(median < median_limit, "{name}: median {median}");
+    assert!(largest < limit, "{name}: {largest}");
+}
+
+/// **These limits guard a measured spread. They don't come from a calculation.** With 300 seeds, one lost sample took
+/// the vehicle 0.013 m from the flight without the loss (median), and 0.030 m at most. It is the same whether the
+/// sample is lost after a fix or just before the next one. The motion of the last sample stands in for the lost one.
+///
+/// Ten lost samples are more than the autopilot fills in, so the estimator coasts, and trusts the next fixes more. With
+/// 300 seeds that made 0.34 m (median), 0.71 m or more in one of 20 flights, and 1.15 m at most.
+#[test]
+fn lost_imu_samples_move_the_vehicle_no_farther_than_measured() {
+    let [after_a_fix, before_a_fix, ten] = with_many_seeds(|seed| {
+        let mut before = climbing(seed);
+        let _ = before.fly(15);
+        [
+            FAILS_FROM..Micros(15_028_000),
+            Micros(15_996_000)..Micros(16_000_000),
+            FAILS_FROM..Micros(15_064_000),
+        ]
+        .map(|lost| distance_after(&before, lost, lose_imu_sample))
+    });
+    check_spread("one lost after a fix", &after_a_fix, 0.02, LOST_SAMPLE_LIMIT);
+    check_spread("one lost before a fix", &before_a_fix, 0.02, LOST_SAMPLE_LIMIT);
+    check_spread("ten lost", &ten, 0.5, 1.5);
+}
+
+/// One IMU sample in four is lost, for a minute. The vehicle stays within the limits of a flight without a loss, and
+/// the status says how much is missing.
+#[test]
+fn it_flies_on_with_three_quarters_of_the_imu_data() {
+    let [cross_tracks, heights] = with_many_seeds(|seed| {
+        let mut flight = climbing(seed);
+        let mut moments = Vec::new();
+        let mut without_imu_data = 0.0;
+        while flight.world.time() < Micros(60_000_000) {
+            let is_lost = flight.world.time().0 % 16_000 == 4_000;
+            let moment = if is_lost {
+                flight.step_with(lose_imu_sample)
+            } else {
+                flight.step()
+            };
+            assert_eq!(moment.output.status.state.is_some(), is_lost);
+            without_imu_data += moment.output.status.without_imu_data.as_seconds();
+            moments.push(moment);
+        }
+        assert!((without_imu_data - 15.0).abs() < 0.01, "{without_imu_data} s");
+        let off = |moment: &Moment<_>| moment.height - height_of(&climb(), &moment.position);
+        [
+            rms(moments.iter().map(|moment| cross_track(&climb(), &moment.position))),
+            rms(moments.iter().map(off)),
+        ]
+    });
+    check_spread(
+        "one in four lost, from the leg",
+        &cross_tracks,
+        CROSS_TRACK_LIMIT,
+        CROSS_TRACK_LIMIT,
+    );
+    check_spread("one in four lost, in height", &heights, HEIGHT_LIMIT, HEIGHT_LIMIT);
 }

@@ -34,6 +34,20 @@ pub(crate) struct Flight<F: Airframe<4>, E, L, A, V: Vehicle> {
     for_airframe: fn(&V::Actuators) -> F::Actuators,
 }
 
+impl<F: Airframe<4>, E, L, A, V: Vehicle> Clone for Flight<F, E, L, A, V>
+where
+    Simulator<F, 4>: Clone,
+    Autopilot<E, L, A, V>: Clone,
+{
+    fn clone(&self) -> Self {
+        Self {
+            world: self.world.clone(),
+            autopilot: self.autopilot.clone(),
+            ..*self
+        }
+    }
+}
+
 /// The parts of an autopilot.
 pub(crate) struct Parts<E, L, A, V> {
     pub(crate) estimator: E,
@@ -190,9 +204,11 @@ pub(crate) fn assert_all_healthy<A>(moments: &[Moment<A>]) {
     }
 }
 
+/// No part fails. The data of the IMU may have holes.
 pub(crate) fn assert_healthy(status: &Status) {
     let healthy = Status {
         setpoint: status.setpoint,
+        without_imu_data: status.without_imu_data,
         ..Status::default()
     };
     assert_eq!(*status, healthy);

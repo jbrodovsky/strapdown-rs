@@ -126,12 +126,15 @@ pub(crate) fn sensor_errors() -> SensorErrors {
     }
 }
 
+/// With the covariance reset, as an [`Ins`] recommends for IMU data with gaps.
 pub(crate) fn ekf(mean: State, covariance: &StateCovariance) -> Ekf<State> {
-    Ekf::new(mean, Dense::new(*covariance).unwrap()).unwrap()
+    let filter = Ekf::new(mean, Dense::new(*covariance).unwrap()).unwrap();
+    filter.with_covariance_reset(true)
 }
 
 pub(crate) fn ukf(mean: State, covariance: &StateCovariance) -> Ukf<State> {
-    Ukf::new(mean, Dense::new(*covariance).unwrap()).unwrap()
+    let filter = Ukf::new(mean, Dense::new(*covariance).unwrap()).unwrap();
+    filter.with_covariance_reset(true)
 }
 
 /// An estimator that starts one standard deviation away from the true state, in each direction.
