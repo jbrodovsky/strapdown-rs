@@ -1,8 +1,11 @@
 //! What a flight in the simulator does: the world that it is in, the autopilot's parts and the legs to fly.
 
+use std::fmt;
 use std::path::Path;
 
-use serde::Deserialize;
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{DeserializeSeed, Error as _, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
 
 use super::{ConfigError, Date, EstimatorConfig, Output, REPLAY, estimator_section, read};
 
@@ -99,7 +102,7 @@ pub struct FlightConfig {
     /// What holds the attitude.
     pub controller: ControllerConfig,
     /// The legs, in the order in which they are flown. There must be at least one.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "leg_sections")]
     pub leg: Vec<LegConfig>,
     /// Where the results go.
     pub output: Output,
@@ -115,6 +118,74 @@ impl FlightConfig {
     pub fn read(path: &Path) -> Result<Self, ConfigError> {
         read(path, REPLAY)
     }
+}
+
+/// Reads the section of a part, whose `kind` says which one it is. `read` reads it if it is written like this, with the
+/// kind around the other keys: `{ line = { north_m = 100.0, east_m = 0.0 } }`.
+///
+/// Serde can read a section with its `kind` too, with `#[serde(tag = "kind")]`. But then the error for a wrong type
+/// names no key, and a part without keys takes any.
+fn part_section<'de, D: Deserializer<'de>, P>(
+    section: D,
+    read: impl FnOnce(toml::Table) -> Result<P, toml::de::Error>,
+) -> Result<P, D::Error> {
+    let mut keys = toml::Table::deserialize(section)?;
+    let kind = match keys.remove("kind") {
+        Some(toml::Value::String(kind)) => kind,
+        Some(_) => return Err(D::Error::custom("`kind` must be a text in quotes")),
+        None => return Err(D::Error::missing_field("kind")),
+    };
+    let part = toml::Table::from_iter([(kind, toml::Value::Table(keys))]);
+    read(part).map_err(|error| D::Error::custom(error.to_string().trim_end()))
+}
+
+/// Reads the `[[leg]]` sections. An error says in which one it is, and that for `[leg]` says what to write.
+fn leg_sections<'de, D: Deserializer<'de>>(sections: D) -> Result<Vec<LegConfig>, D::Error> {
+    struct Sections;
+
+    impl<'de> Visitor<'de> for Sections {
+        type Value = Vec<LegConfig>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a list: write `[[leg]]`, with two brackets, above the keys of each leg")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut sections: A) -> Result<Self::Value, A::Error> {
+            let mut legs = Vec::new();
+            while let Some(leg) = sections.next_element_seed(LegNumber(legs.len().saturating_add(1)))? {
+                legs.push(leg);
+            }
+            Ok(legs)
+        }
+    }
+
+    /// Reads the leg with this number, counted from 1.
+    struct LegNumber(usize);
+
+    impl<'de> DeserializeSeed<'de> for LegNumber {
+        type Value = LegConfig;
+
+        fn deserialize<D: Deserializer<'de>>(self, section: D) -> Result<LegConfig, D::Error> {
+            section.deserialize_map(self)
+        }
+    }
+
+    impl<'de> Visitor<'de> for LegNumber {
+        type Value = LegConfig;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("the keys of a leg")
+        }
+
+        // An error that comes from here is shown with the line of this leg, and one from `deserialize` with that of the
+        // first.
+        fn visit_map<A: MapAccess<'de>>(self, keys: A) -> Result<LegConfig, A::Error> {
+            Deserialize::deserialize(MapAccessDeserializer::new(keys))
+                .map_err(|error| A::Error::custom(format!("`[[leg]]` number {}: {error}", self.0)))
+        }
+    }
+
+    sections.deserialize_seq(Sections)
 }
 
 /// The simulated world: its random numbers, its date, the start, the wind and the sensors.
@@ -166,12 +237,12 @@ pub struct StartConfig {
 
 /// The wind. In a config file, `kind` says which. It is given by where it blows to, so one that comes from the west has
 /// `to_east_m_s` above zero.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+// `remote` makes `Self::deserialize`, for the trait's method of the same name below.
+#[serde(remote = "Self", rename_all = "lowercase", deny_unknown_fields)]
 pub enum WindConfig {
-    /// Still air.
-    #[default]
-    None,
+    /// Still air. It has no keys, and the braces are what refuses any.
+    None {},
     /// The same wind everywhere.
     Steady {
         /// How fast the air moves to the north, in m/s.
@@ -201,7 +272,22 @@ pub enum WindConfig {
     },
 }
 
+impl Default for WindConfig {
+    fn default() -> Self {
+        Self::None {}
+    }
+}
+
+impl<'de> Deserialize<'de> for WindConfig {
+    fn deserialize<D: Deserializer<'de>>(section: D) -> Result<Self, D::Error> {
+        part_section(section, Self::deserialize)
+    }
+}
+
 /// Which sensors the vehicle has besides its IMU, and the errors that are worth changing. The others are fixed.
+///
+/// Every measurement is available at once. An estimator can't use a late one yet, so there is no key for a delay before
+/// [issue #450](https://github.com/jbrodovsky/strapdown-rs/issues/450) is done.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SensorsConfig {
@@ -211,8 +297,6 @@ pub struct SensorsConfig {
     pub gnss: bool,
     /// The time from one fix to the next, in seconds.
     pub gnss_interval_s: f64,
-    /// How long after it was measured a fix is available, in seconds.
-    pub gnss_delay_s: f64,
     /// The standard deviations of a fix's position to the north, to the east and down, in metres.
     pub gnss_position_m: [f64; 3],
     /// The standard deviations of its velocity, in m/s.
@@ -234,7 +318,6 @@ impl Default for SensorsConfig {
             imu_vibration: 5.0,
             gnss: true,
             gnss_interval_s: 1.0,
-            gnss_delay_s: 0.0,
             gnss_position_m: [1.5, 1.5, 3.0],
             gnss_velocity_m_s: [0.1, 0.1, 0.2],
             gnss_lever_arm_m: [0.0, 0.0, -0.1],
@@ -267,7 +350,7 @@ pub enum VehicleKind {
 ///
 /// Each setting has a default that suits the vehicle at the speed of the fastest leg.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
+#[serde(remote = "Self", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum GuidanceConfig {
     /// Crosses towards the leg at an angle that gets smaller the closer the vehicle is.
     VectorField {
@@ -301,6 +384,12 @@ pub enum GuidanceConfig {
     },
 }
 
+impl<'de> Deserialize<'de> for GuidanceConfig {
+    fn deserialize<D: Deserializer<'de>>(section: D) -> Result<Self, D::Error> {
+        part_section(section, Self::deserialize)
+    }
+}
+
 /// What holds the attitude.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -324,7 +413,7 @@ pub enum ControllerKind {
 /// Places are in metres north and east of the start, and heights in metres above the ellipsoid. The speed is that over
 /// the ground for a multirotor, and through the air for a fixed-wing.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+#[serde(remote = "Self", rename_all = "lowercase", deny_unknown_fields)]
 pub enum LegConfig {
     /// Straight from the end of the last leg, or from the start, to a point. The height changes evenly on the way.
     Line {
@@ -354,6 +443,12 @@ pub enum LegConfig {
         /// How often to go round. It need not be a whole number.
         turns: f64,
     },
+}
+
+impl<'de> Deserialize<'de> for LegConfig {
+    fn deserialize<D: Deserializer<'de>>(section: D) -> Result<Self, D::Error> {
+        part_section(section, Self::deserialize)
+    }
 }
 
 /// Which way an orbit is flown.

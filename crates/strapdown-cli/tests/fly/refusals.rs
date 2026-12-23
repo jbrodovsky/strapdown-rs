@@ -1,6 +1,7 @@
 //! What a flight refuses before its first step, and what it says then.
 
 use std::fs;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use strapdown_cli::config::{FlightConfig, ReplayConfig, VehicleKind};
@@ -129,6 +130,68 @@ fn a_key_that_belongs_to_another_part() {
     );
 }
 
+/// The message says where the wrong key is: which section, and for a leg which one.
+#[test]
+fn a_mistake_in_a_part_is_found_where_it_is() {
+    let (first, second) = ("`[[leg]]` number 1:", "`[[leg]]` number 2:");
+    for (from, to, section, key) in [
+        (
+            "height_m = 252\nspeed_m_s = 5",
+            "height_m = 252\nspeed_m_s = \"5\"",
+            first,
+            "`speed_m_s`",
+        ),
+        ("height_m = 252\n", "", first, "`height_m`"),
+        ("turns = 0.1", "turns = \"often\"", second, "`turns`"),
+        ("turns = 0.1\n", "", second, "`turns`"),
+        ("turns = 0.1", "turns = 0.1\ncolour = \"red\"", second, "`colour`"),
+        ("direction = \"right\"", "direction = \"up\"", second, "`direction`"),
+        ("kind = \"orbit\"", "kind = \"magic\"", second, "`magic`"),
+        (
+            "approach_angle_deg = 50",
+            "approach_angle_deg = \"50\"",
+            "[guidance]",
+            "`approach_angle_deg`",
+        ),
+        (
+            "to_north_m_s = 1.5",
+            "to_north_m_s = \"1.5\"",
+            "[source.wind]",
+            "`to_north_m_s`",
+        ),
+    ] {
+        refused(from, to, &[section, key]);
+    }
+}
+
+/// The line that the message shows is that of the leg too, and not that of the first one.
+#[test]
+fn a_mistake_in_a_leg_is_shown_with_its_line() {
+    let toml = file(VehicleKind::Multirotor, Path::new("out")).replace("turns = 0.1", "turns = \"often\"");
+    let before = toml.split("[[leg]]\nkind = \"orbit\"").next().unwrap();
+    let line = before.lines().count() + 1;
+    let message = toml::from_str::<FlightConfig>(&toml).unwrap_err().to_string();
+    assert!(message.contains(&format!("at line {line},")), "{message}");
+}
+
+#[test]
+fn still_air_has_no_speed() {
+    let gusts = "kind = \"gusts\"";
+    refused(gusts, "kind = \"none\"", &["[source.wind]", "unknown field"]);
+}
+
+#[test]
+fn a_leg_with_the_brackets_of_a_part() {
+    let folder = folder("one_bracket");
+    let toml = file(VehicleKind::Multirotor, &folder.join("out"));
+    let (before, orbit) = toml.split_once("[[leg]]\nkind = \"orbit\"").unwrap();
+    let (_, output) = orbit.split_once("[output]").unwrap();
+    let path = folder.join("flight.toml");
+    fs::write(&path, format!("{}[output]{output}", before.replace("[[leg]]", "[leg]"))).unwrap();
+    let message = FlightConfig::read(&path).unwrap_err().to_string();
+    assert!(message.contains("write `[[leg]]`, with two brackets"), "{message}");
+}
+
 #[test]
 fn a_key_that_is_missing() {
     refused("height_m = 252\n", "", &["missing field `height_m`"]);
@@ -162,20 +225,87 @@ fn a_speed_that_the_aircraft_can_not_fly() {
     let fixed_wing = |from, to, parts: &[&str]| assert_refused(VehicleKind::FixedWing, &[(from, to)], parts);
     let line = "height_m = 252\nspeed_m_s = 25";
     let slow = "height_m = 252\nspeed_m_s = 20.9";
-    fixed_wing(line, slow, &["`[[leg]]` number 1", "speed_m_s", "21.0 m/s"]);
+    // 21.00 to 31.58 m/s at sea level.
+    let range = "21.26 to 31.56 m/s";
+    fixed_wing(line, slow, &["`[[leg]]` number 1", "speed_m_s", "20.90 m/s", range]);
     fixed_wing(
         line,
         "height_m = 252\nspeed_m_s = 45",
-        &["`[[leg]]` number 1", "speed_m_s", "motor"],
+        &["`[[leg]]` number 1", "speed_m_s", "45.00 m/s", range],
     );
     let start = "course_deg = 10.5";
     fixed_wing(
         start,
         "course_deg = 10.5\nspeed_m_s = 15",
-        &["[source.start]", "speed_m_s", "21.0 m/s"],
+        &["[source.start]", "speed_m_s", "15.00 m/s", "21.25 to 31.56 m/s"],
     );
     let storm = "to_north_m_s = 25";
     fixed_wing("to_north_m_s = 1.5", storm, &["speed_m_s", "wind"]);
+}
+
+/// The higher it is, the faster the aircraft must fly, and the less its motor pulls.
+#[test]
+fn a_height_at_which_the_aircraft_can_not_fly_so_slowly() {
+    let start = ("height_m = 250", "height_m = 4000");
+    let parts = [
+        "[source.start]",
+        "speed_m_s",
+        "25.00 m/s",
+        "25.68 to 31.24 m/s",
+        "4000 m",
+    ];
+    assert_refused(VehicleKind::FixedWing, &[start], &parts);
+    let start = ("height_m = 250", "height_m = 4000\nspeed_m_s = 28");
+    let leg = ("height_m = 252", "height_m = 4000");
+    let parts = [
+        "`[[leg]]` number 1",
+        "speed_m_s",
+        "25.00 m/s",
+        "25.68 to 31.24 m/s",
+        "4000 m",
+    ];
+    assert_refused(VehicleKind::FixedWing, &[start, leg], &parts);
+    let start = ("height_m = 250", "height_m = 9000");
+    assert_refused(
+        VehicleKind::FixedWing,
+        &[start],
+        &["[source.start]", "9000 m", "at no speed"],
+    );
+}
+
+#[test]
+fn a_speed_that_the_multirotor_can_not_fly() {
+    // The wind blows at 2.5 m/s, and the x500 flies at 20.07 m/s through the air.
+    let fast = "height_m = 252\nspeed_m_s = 60";
+    let parts = ["`[[leg]]` number 1", "speed_m_s", "60.00 m/s", "0.00 to 17.57 m/s"];
+    refused("height_m = 252\nspeed_m_s = 5", fast, &parts);
+    refused(
+        "to_north_m_s = 1.5",
+        "to_north_m_s = 25",
+        &["[source.start]", "at no speed", "wind"],
+    );
+}
+
+/// The message has the climb that was asked for and the one that is possible.
+#[test]
+fn a_climb_that_the_vehicle_can_not_fly() {
+    let (first, second) = ("`[[leg]]` number 1", "`[[leg]]` number 2");
+    // The first leg takes 6.1 s for 30 m to the north and 5 m to the east.
+    let height = "height_m = 252";
+    let multirotor = |to, parts: &[&str]| assert_refused(VehicleKind::Multirotor, &[(height, to)], parts);
+    multirotor("height_m = 1250", &[first, "height_m", "up at 164.40 m/s", "3.35 m/s"]);
+    multirotor("height_m = 150", &[first, "height_m", "down at 16.44 m/s", "3.35 m/s"]);
+    // The orbit takes 2.5 s, and the way to it is short.
+    let on_the_orbit = "east_m = 20\nheight_m = 252";
+    refused(
+        on_the_orbit,
+        "east_m = 20\nheight_m = 300",
+        &[second, "height_m", "up at", "3.35 m/s"],
+    );
+
+    let steep = |to, parts: &[&str]| assert_refused(VehicleKind::FixedWing, &[(height, to)], parts);
+    steep("height_m = 450", &[first, "height_m", "up at", "4.95 m/s"]);
+    steep("height_m = 50", &[first, "height_m", "down at", "7.30 m/s"]);
 }
 
 #[test]
@@ -215,8 +345,13 @@ fn a_number_that_can_not_be_used() {
             ("latitude_deg = 45", "latitude_deg = 91"),
             ("latitude_deg = 45", "latitude_deg = nan"),
             ("longitude_deg = 10", "longitude_deg = inf"),
+            ("longitude_deg = 10", "longitude_deg = 400"),
             ("height_m = 250", "height_m = nan"),
+            ("height_m = 250", "height_m = 30000"),
+            ("height_m = 250", "height_m = -2000"),
+            ("height_m = 250", "height_m = -901"),
             ("course_deg = 10.5", "course_deg = nan"),
+            ("course_deg = 10.5", "course_deg = 1e6"),
             ("course_deg = 10.5", "course_deg = 0\nspeed_m_s = -1"),
         ],
     );
@@ -234,14 +369,13 @@ fn a_number_that_can_not_be_used() {
     assert_numbers_refused(
         "[source.sensors]",
         &[
-            ("gnss_delay_s = 0.1", "gnss_delay_s = -0.1"),
-            ("gnss_delay_s = 0.1", "gnss_delay_s = 1e9"),
-            ("gnss_delay_s = 0.1", "gnss_interval_s = 0"),
-            ("gnss_delay_s = 0.1", "gnss_interval_s = nan"),
-            ("gnss_delay_s = 0.1", "gnss_position_m = [1, 0, 1]"),
-            ("gnss_delay_s = 0.1", "gnss_velocity_m_s = [1, 1, -1]"),
-            ("gnss_delay_s = 0.1", "gnss_lever_arm_m = [nan, 0, 0]"),
-            ("gnss_delay_s = 0.1", "imu_vibration = -1"),
+            ("gnss_interval_s = 0.5", "gnss_interval_s = 0"),
+            ("gnss_interval_s = 0.5", "gnss_interval_s = nan"),
+            ("gnss_interval_s = 0.5", "gnss_interval_s = 1e30"),
+            ("gnss_interval_s = 0.5", "gnss_position_m = [1, 0, 1]"),
+            ("gnss_interval_s = 0.5", "gnss_velocity_m_s = [1, 1, -1]"),
+            ("gnss_interval_s = 0.5", "gnss_lever_arm_m = [nan, 0, 0]"),
+            ("gnss_interval_s = 0.5", "imu_vibration = -1"),
         ],
     );
     assert_numbers_refused(
@@ -250,6 +384,9 @@ fn a_number_that_can_not_be_used() {
             ("mag = true", "mag = true\ngnss_scale = 0"),
             ("mag = true", "mag = false\nunmodeled_magnetic_field_ut = 3"),
             ("mag = true", "mag = true\nname = \" \""),
+            // The plots have lines with these names.
+            ("mag = true", "mag = true\nname = \"truth\""),
+            ("mag = true", "mag = true\nname = \"legs\""),
         ],
     );
     assert_numbers_refused(
@@ -265,6 +402,8 @@ fn a_number_that_can_not_be_used() {
             ("north_m = 30", "north_m = nan"),
             ("east_m = 5", "east_m = inf"),
             ("height_m = 252", "height_m = nan"),
+            ("height_m = 252", "height_m = 1e160"),
+            ("height_m = 252", "height_m = -901"),
             ("height_m = 252\nspeed_m_s = 5", "height_m = 252\nspeed_m_s = 0"),
         ],
     );
@@ -277,6 +416,33 @@ fn a_number_that_can_not_be_used() {
         ],
     );
     assert_numbers_refused("[output]", &[("[output]", "[output]\nsolution_interval_s = -1")]);
+}
+
+/// The message has the largest number, and not only the smallest.
+#[test]
+fn the_message_about_a_number_out_of_a_range_has_the_range() {
+    refused(
+        "gnss_interval_s = 0.5",
+        "gnss_interval_s = 1e30",
+        &["from 0.001 to 1000000"],
+    );
+    refused("height_m = 250", "height_m = 30000", &["from -900 to 19900"]);
+}
+
+#[test]
+fn an_estimator_that_waits_for_a_sensor_that_is_switched_off() {
+    for sensor in ["baro", "mag"] {
+        let off = format!("gnss_interval_s = 0.5\n{sensor} = false");
+        let parts = ["[estimator]", &format!("{sensor}:"), "[source.sensors]"];
+        refused("gnss_interval_s = 0.5", &off, &parts);
+    }
+}
+
+/// A late fix can't be fused yet, so there is no key for it: issue #450 brings it back.
+#[test]
+fn a_delay_of_the_fixes() {
+    let delay = "gnss_interval_s = 0.5\ngnss_delay_s = 0.1";
+    refused("gnss_interval_s = 0.5", delay, &["unknown field `gnss_delay_s`"]);
 }
 
 #[test]

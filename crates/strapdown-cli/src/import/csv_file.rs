@@ -175,6 +175,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+    use crate::files::FileError;
 
     /// A new folder for the files of the test `name`.
     fn scratch(name: &str) -> PathBuf {
@@ -213,7 +214,7 @@ mod tests {
     fn a_file_that_cannot_be_opened_or_read_is_named() {
         let folder = scratch("unreadable");
         let missing = open_csv(&folder.join("missing.csv")).err().unwrap();
-        assert!(matches!(missing, ImportError::Io { .. }), "{missing}");
+        assert!(matches!(missing, ImportError::File(FileError::Io { .. })), "{missing}");
         let unread = open_csv(&folder).err().unwrap();
         assert!(matches!(unread, ImportError::Csv { .. }), "{unread}");
         for (error, path) in [(missing, folder.join("missing.csv")), (unread, folder.clone())] {

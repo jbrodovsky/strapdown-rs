@@ -1,7 +1,9 @@
 //! The two vehicles: for each, the simulated airframe and the autopilot's parts and settings that fit it.
 
+use std::ops::RangeInclusive;
+
 use strapdown::nalgebra::{SVector, Vector3};
-use strapdown::uom::si::f64::{Angle, AngularVelocity, Velocity};
+use strapdown::uom::si::f64::{Angle, AngularVelocity, Length, Velocity};
 use strapdown::uom::si::{angle, angular_velocity, velocity};
 use strapdown::{Body, LinearVelocity, NavError, Ned, RollPitchHeading, Rot, Vec3};
 use strapdown_autopilot::{
@@ -13,6 +15,9 @@ use strapdown_physics::Airframe;
 use super::parts::AnyAttitudeLaw;
 use crate::config::ControllerKind;
 use crate::log::ActuatorSettings;
+
+/// The least speed over the ground at which an aircraft must be able to fly straight against the wind, in m/s.
+const LEAST_HEADWAY: f64 = 1.0;
 
 /// A vehicle that a config can choose.
 pub(super) trait SimulatedVehicle {
@@ -36,8 +41,19 @@ pub(super) trait SimulatedVehicle {
     /// The path laws with settings for this vehicle at `speed`.
     fn path_laws(speed: Velocity) -> Result<PathLaws, ControlFault>;
 
-    /// Refuses a speed that it can't fly at in a wind of `wind_speed`, and says why.
-    fn check_speed(control: &Self::Control, speed: Velocity, wind_speed: Velocity) -> Result<(), String>;
+    /// The speeds at which it can fly along any course at this `height`, in a wind of `wind_speed`.
+    fn speeds(
+        control: &Self::Control,
+        height: Length,
+        wind_speed: Velocity,
+    ) -> Result<RangeInclusive<Velocity>, ControlFault>;
+
+    /// How fast it can climb while it flies at this `speed` and `height`. A descent is a climb below zero.
+    fn climb_rates(
+        control: &Self::Control,
+        speed: Velocity,
+        height: Length,
+    ) -> Result<RangeInclusive<Velocity>, ControlFault>;
 
     /// The least speed over the ground of a leg that is flown at `speed`.
     fn least_ground_speed(speed: Velocity, wind_speed: Velocity) -> Velocity;
@@ -100,9 +116,15 @@ impl SimulatedVehicle for X500 {
         x500::path_laws(speed)
     }
 
-    /// It can fly at any speed that the settings allow, and stand still.
-    fn check_speed(_: &Multirotor, _: Velocity, _: Velocity) -> Result<(), String> {
-        Ok(())
+    /// The simulated rotors pull as strongly at any height. The wind may come from ahead, and adds to the airspeed
+    /// then.
+    fn speeds(control: &Multirotor, _: Length, wind_speed: Velocity) -> Result<RangeInclusive<Velocity>, ControlFault> {
+        Ok(Velocity::default()..=control.max_airspeed() - wind_speed)
+    }
+
+    fn climb_rates(control: &Multirotor, _: Velocity, _: Length) -> Result<RangeInclusive<Velocity>, ControlFault> {
+        let most = control.max_climb_rate();
+        Ok(-most..=most)
     }
 
     fn least_ground_speed(speed: Velocity, _: Velocity) -> Velocity {
@@ -166,24 +188,23 @@ impl SimulatedVehicle for Aerosonde {
         aerosonde::path_laws(speed)
     }
 
-    fn check_speed(control: &FixedWing, speed: Velocity, wind_speed: Velocity) -> Result<(), String> {
-        let slowest = control.min_airspeed();
-        if speed < slowest {
-            return Err(format!(
-                "the aircraft flies at {:.1} m/s or faster, which is 1.2 times its stall speed",
-                slowest.get::<velocity::meter_per_second>()
-            ));
-        }
-        if control.level_flight(speed).throttle >= 1.0 {
-            return Err("the motor can't keep up this airspeed".to_owned());
-        }
-        if speed <= wind_speed {
-            return Err(format!(
-                "the wind blows at {:.1} m/s, and the aircraft must be faster to get on against it",
-                wind_speed.get::<velocity::meter_per_second>()
-            ));
-        }
-        Ok(())
+    /// It must also be faster than the wind, or it doesn't get on against it.
+    fn speeds(
+        control: &FixedWing,
+        height: Length,
+        wind_speed: Velocity,
+    ) -> Result<RangeInclusive<Velocity>, ControlFault> {
+        let least_headway = Velocity::new::<velocity::meter_per_second>(LEAST_HEADWAY);
+        let slowest = control.min_airspeed(height)?.max(wind_speed + least_headway);
+        Ok(slowest..=control.max_airspeed(height)?)
+    }
+
+    fn climb_rates(
+        control: &FixedWing,
+        speed: Velocity,
+        height: Length,
+    ) -> Result<RangeInclusive<Velocity>, ControlFault> {
+        Ok(-control.max_descent_rate(speed, height)?..=control.max_climb_rate(speed, height)?)
     }
 
     /// Straight against the wind.

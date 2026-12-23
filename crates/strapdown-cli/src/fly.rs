@@ -11,25 +11,30 @@
 //!
 //! All three have temporary names, `<name>.partial` or `<name>.partial-1` and so on, until the flight has come to the end
 //! of its last leg. A flight that ends badly removes them, and leaves the output of an older one as it was. Its log is
-//! kept as **`failed-flight.mcap`**, because it shows what went wrong.
+//! kept as **`failed-flight.mcap`**, because it shows what went wrong, and the error has the summary up to there.
 //!
 //! The same config gives the same files, bit for bit.
 
 mod error;
 mod legs;
+mod limits;
+#[cfg(test)]
+mod made_up;
 mod parts;
 mod recorder;
 mod summary;
 mod vehicle;
 mod world;
 
+use std::mem;
+
 use strapdown::uom::si::f64::{Length, Time};
 use strapdown::uom::si::time;
 use strapdown::{
-    Estimator, Geodetic, MeasurementReport, Micros, NavError, Plant, SensorEvent, SensorSample, SensorSource,
-    StartState, TangentPlane,
+    Estimator, Geodetic, LinearVelocity, MeasurementReport, Micros, NavError, Ned, Plant, SensorEvent, SensorSample,
+    SensorSource, StartState, TangentPlane, Vec3,
 };
-use strapdown_autopilot::{Autopilot, AutopilotConfig, Output};
+use strapdown_autopilot::{Autopilot, AutopilotConfig, Output, PathFollower};
 use strapdown_physics::Simulator;
 
 use crate::config::{FlightConfig, VehicleKind};
@@ -57,14 +62,17 @@ const TIME_FACTOR: f64 = 2.0;
 /// In seconds. It is for the turn from one leg into the next.
 const EXTRA_TIME: f64 = 30.0;
 
+/// The longest flight that [`warning`] says nothing of, in hours.
+const SHORT_FLIGHT: f64 = 1.0;
+
 /// Flies as `config` says, and writes the results to its output folder. See the [module](self) for what these are.
 ///
 /// # Errors
 ///
-/// Returns a [`FlightError`]. Before the first step, that is if a setting can't be used, if the vehicle can't fly a leg at
-/// its speed, or if the output can't be made. The message names the key. After it, that is a [`FlightError::EndedBadly`]
-/// if the vehicle doesn't come to the end of its legs in twice the time that these should take, or if the simulation
-/// fails. Then the log is kept.
+/// Returns a [`FlightError`]. Before the first step, that is if a setting can't be used, if the vehicle can't fly a leg
+/// as fast, as tightly or as steeply as the config says, or if the output can't be made. The message names the key.
+/// After it, that is a [`FlightError::EndedBadly`] if the vehicle doesn't come to the end of its legs in twice the time
+/// that these should take, or if the simulation fails. Then the log is kept, and the error has the summary up to there.
 ///
 /// # Examples
 ///
@@ -85,64 +93,91 @@ pub fn run(config: &FlightConfig) -> Result<FlightSummary, FlightError> {
     }
 }
 
+/// How long the flight of `config` will be and how large its log gets, if it takes more than an hour of simulated time.
+/// Nothing flies, and nothing is written.
+///
+/// # Errors
+///
+/// Returns a [`FlightError`] if a setting of the start, the wind, the legs or the guidance can't be used.
+pub fn warning(config: &FlightConfig) -> Result<Option<String>, FlightError> {
+    let expected = match config.vehicle.kind {
+        VehicleKind::Multirotor => Plan::<X500>::new(config)?.expected,
+        VehicleKind::FixedWing => Plan::<Aerosonde>::new(config)?.expected,
+    };
+    let hours = expected.get::<time::hour>();
+    let gigabytes = log_bytes(expected, config.output.solution_interval_s) / 1e9;
+    Ok((hours > SHORT_FLIGHT).then(|| {
+        format!(
+            "the flight takes about {hours:.1} hours of simulated time, and its log will have about {gigabytes:.1} GB"
+        )
+    }))
+}
+
+/// About how many bytes the log of a flight has that takes the `expected` time. That is 90 kB per second for what the
+/// sensors measure, and 2.2 kB for each solution with the truth, the actuators and the path beside it.
+fn log_bytes(expected: Time, solution_interval_s: f64) -> f64 {
+    let solutions_per_second = 1.0 / solution_interval_s.max(SAMPLE.as_seconds());
+    (90e3 + 2.2e3 * solutions_per_second) * expected.get::<time::second>()
+}
+
 /// The autopilot of the vehicle `V`, with the parts that a config chooses.
 type AnyAutopilot<V> = Autopilot<AnyIns, AnyCourseLaw, AnyAttitudeLaw, <V as SimulatedVehicle>::Control>;
 
-/// Makes the parts that `config` asks for, and flies.
 fn fly<V: SimulatedVehicle>(config: &FlightConfig) -> Result<FlightSummary, FlightError> {
-    let start = Start::new::<V>(&config.source.start)?;
-    let wind = world::mean_wind(&config.source.wind)?;
-    let control = V::control().map_err(|fault| Section::new("[vehicle]").refuse(fault))?;
-    V::check_speed(&control, start.speed, wind.norm())
-        .map_err(|problem| Section::new("[source.start]").refuse(format!("speed_m_s: {problem}")))?;
-    let legs = legs::plan(&config.leg, start.point())?;
-    let follower = legs::follower::<V>(&legs, &config.guidance, &control, wind.norm())?;
-    let attitude_law =
-        V::attitude_law(config.controller.kind).map_err(|fault| Section::new("[controller]").refuse(fault))?;
+    let plan = Plan::<V>::new(config)?;
+    Flight::take_off(config, plan)?.fly()
+}
 
-    let steady_flight = V::steady_flight(&control, start.course, start.speed, wind);
-    let world = world::simulator(&config.source, &start, &steady_flight)?;
-    let estimator_start = world::estimator_start(world.state(), &start.plane);
-    let estimator = estimator(config, &estimator_start)?;
-    let settings = AutopilotConfig {
-        plane: start.plane,
-        start_actuators: steady_flight.actuators,
-        samples_per_command: SAMPLES_PER_COMMAND,
-    };
-    let autopilot = Autopilot::new(estimator, follower, attitude_law, control, settings)
-        .map_err(|fault| Section::new("[vehicle]").refuse(fault))?;
+/// The way that a config asks for, which the vehicle can fly.
+struct Plan<V: SimulatedVehicle> {
+    start: Start,
+    wind: Vec3<Ned, LinearVelocity>,
+    control: V::Control,
+    legs: Vec<PlannedLeg>,
+    follower: PathFollower<AnyCourseLaw>,
+    /// How long the legs should take.
+    expected: Time,
+}
 
-    let mut recorder = Recorder::create(&config.output, config.estimator.name())?;
-    recorder.start(&estimator_start, &world.state().position, &legs)?;
-    let mut flight = Flight::<V> {
-        world,
-        autopilot,
-        plane: start.plane,
-        recorder,
-        total: FlightTotal::default(),
-        leg: 0,
-    };
-    let ground_speed = |leg: &PlannedLeg| V::least_ground_speed(leg.speed, wind.norm());
-    let expected = legs.iter().map(|leg| leg.duration(ground_speed(leg))).sum();
-    match flight.fly(&legs, expected) {
-        Ok(()) => {
-            flight.recorder.finish()?;
-            Ok(flight.total.summary())
-        }
-        Err(cause) => Err(FlightError::EndedBadly {
-            leg: flight.leg,
-            time: flight.world.time(),
-            cause,
-            log: flight.recorder.keep_failed_log()?,
-        }),
+impl<V: SimulatedVehicle> Plan<V> {
+    fn new(config: &FlightConfig) -> Result<Self, FlightError> {
+        let start = Start::new::<V>(&config.source.start)?;
+        let wind = world::mean_wind(&config.source.wind)?;
+        let control = V::control().map_err(|fault| Section::new("[vehicle]").refuse(fault))?;
+        let section = Section::new("[source.start]");
+        limits::check_speed::<V>(&control, &section, start.speed, start.place.height(), wind.norm())?;
+        let legs = legs::plan(&config.leg, start.point())?;
+        let follower = legs::follower::<V>(&legs, &config.guidance, &control, wind)?;
+        let expected = legs.iter().map(|leg| leg.duration::<V>(&control, wind)).sum();
+        Ok(Self {
+            start,
+            wind,
+            control,
+            legs,
+            follower,
+            expected,
+        })
     }
 }
 
 /// The estimator that `config` asks for, at `start`.
 fn estimator(config: &FlightConfig, start: &StartState) -> Result<AnyIns, FlightError> {
     let section = Section::new("[estimator]");
-    if config.estimator.name().trim().is_empty() {
+    let name = config.estimator.name();
+    if name.trim().is_empty() {
         return Err(section.refuse("name: it is empty"));
+    }
+    if recorder::OTHER_LINES.contains(&name) {
+        return Err(section.refuse(format!("name: the plots have another line called `{name}`")));
+    }
+    let sensors = &config.source.sensors;
+    for (sensor, is_used, exists) in [
+        ("baro", config.estimator.baro, sensors.baro),
+        ("mag", config.estimator.mag, sensors.mag),
+    ] {
+        if is_used && !exists {
+            return Err(section.refuse(format!("{sensor}: `[source.sensors]` switches this sensor off")));
+        }
     }
     AnyIns::new(&config.estimator, start, Some(config.source.date)).map_err(|error| section.refuse(error))
 }
@@ -154,20 +189,82 @@ struct Flight<V: SimulatedVehicle> {
     plane: TangentPlane,
     recorder: Recorder,
     total: FlightTotal,
+    legs: Vec<PlannedLeg>,
+    /// How long the legs should take.
+    expected: Time,
     /// Which leg the vehicle is on, counted from 1.
     leg: usize,
 }
 
 impl<V: SimulatedVehicle> Flight<V> {
-    /// Flies along `legs`, which should take the `expected` time.
-    fn fly(&mut self, legs: &[PlannedLeg], expected: Time) -> Result<(), BadEnd> {
-        let limit = TIME_FACTOR * expected + Time::new::<time::second>(EXTRA_TIME);
-        for (leg, number) in legs.iter().zip(1..) {
+    /// Makes the parts that `config` asks for, and the vehicle flies steadily at the start of `plan`.
+    fn take_off(config: &FlightConfig, plan: Plan<V>) -> Result<Self, FlightError> {
+        let Plan {
+            start,
+            wind,
+            control,
+            legs,
+            follower,
+            expected,
+        } = plan;
+        let attitude_law =
+            V::attitude_law(config.controller.kind).map_err(|fault| Section::new("[controller]").refuse(fault))?;
+        let steady_flight = V::steady_flight(&control, start.course, start.speed, wind);
+        let world = world::simulator(&config.source, &start, &steady_flight)?;
+        let estimator_start = world::estimator_start(world.state(), &start.plane);
+        let estimator = estimator(config, &estimator_start)?;
+        let settings = AutopilotConfig {
+            plane: start.plane,
+            start_actuators: steady_flight.actuators,
+            samples_per_command: SAMPLES_PER_COMMAND,
+        };
+        let autopilot = Autopilot::new(estimator, follower, attitude_law, control, settings)
+            .map_err(|fault| Section::new("[vehicle]").refuse(fault))?;
+
+        let mut recorder = Recorder::create(&config.output, config.estimator.name())?;
+        recorder.start(&estimator_start, &world.state().position, &legs)?;
+        Ok(Self {
+            world,
+            autopilot,
+            plane: start.plane,
+            recorder,
+            total: FlightTotal::default(),
+            legs,
+            expected,
+            leg: 0,
+        })
+    }
+
+    /// Flies to the end of the last leg, and leaves the results in the output folder.
+    fn fly(mut self) -> Result<FlightSummary, FlightError> {
+        let flown = self.fly_legs();
+        let summary = self.total.summary();
+        match flown {
+            Ok(()) => {
+                self.recorder.finish()?;
+                Ok(summary)
+            }
+            Err(cause) => Err(FlightError::EndedBadly {
+                leg: self.leg,
+                time: self.world.time(),
+                cause,
+                summary: Box::new(summary),
+                log: self.recorder.keep_failed_log().map_err(Box::new),
+            }),
+        }
+    }
+
+    fn fly_legs(&mut self) -> Result<(), BadEnd> {
+        let limit = TIME_FACTOR * self.expected + Time::new::<time::second>(EXTRA_TIME);
+        for (leg, number) in mem::take(&mut self.legs).into_iter().zip(1..) {
             self.leg = number;
             self.autopilot.follow(leg.leg, leg.speed).map_err(BadEnd::Leg)?;
-            while !self.step(leg)? {
+            while !self.step(&leg)? {
                 if self.world.time().as_time() >= limit {
-                    return Err(BadEnd::TooLate { expected, limit });
+                    return Err(BadEnd::TooLate {
+                        expected: self.expected,
+                        limit,
+                    });
                 }
             }
         }
@@ -243,4 +340,64 @@ fn events_up_to_sample(world: &mut impl SensorSource<Error = NavError>) -> Resul
         }
     }
     Ok(events)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use super::made_up::scratch;
+    use super::*;
+
+    /// The log can't get its name if a folder has taken it during the flight.
+    #[test]
+    fn a_bad_end_is_explained_even_if_its_log_is_lost() {
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/multirotor.toml");
+        let mut config = FlightConfig::read(&example).unwrap();
+        config.output.folder = scratch("lost_log");
+        let mut flight = Flight::take_off(&config, Plan::<X500>::new(&config).unwrap()).unwrap();
+        // The legs should be over at once, so the time is up after the 30 s that a flight has besides.
+        flight.expected = Time::default();
+        let failed_log = config.output.folder.join("failed-flight.mcap");
+        fs::create_dir(&failed_log).unwrap();
+
+        let error = flight.fly().unwrap_err();
+        let message = error.to_string();
+        for part in [
+            "hasn't come to the end of its legs in 30 s",
+            "The log up to there is lost",
+            &failed_log.display().to_string(),
+        ] {
+            assert!(message.contains(part), "no {part} in: {message}");
+        }
+        let FlightError::EndedBadly {
+            summary, log: Err(_), ..
+        } = error
+        else {
+            panic!("{message}");
+        };
+        assert_eq!(summary.duration, Micros(30_000_000));
+        fs::remove_dir_all(&config.output.folder).unwrap();
+    }
+
+    /// The size that is announced for a log is about right, with few solutions and with all of them.
+    #[test]
+    fn a_log_gets_about_as_large_as_announced() {
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/multirotor.toml");
+        let mut config = FlightConfig::read(&example).unwrap();
+        config.output.folder = scratch("log_size");
+        for interval in [0.0, 0.1, 10.0] {
+            config.output.solution_interval_s = interval;
+            let summary = run(&config).unwrap();
+            let size = fs::metadata(config.output.folder.join("flight.mcap")).unwrap().len();
+            let announced = log_bytes(summary.duration.as_time(), interval);
+            let ratio = size as f64 / announced;
+            assert!(
+                (0.8..1.2).contains(&ratio),
+                "{interval} s: {size} and not {announced} bytes"
+            );
+        }
+        fs::remove_dir_all(&config.output.folder).unwrap();
+    }
 }

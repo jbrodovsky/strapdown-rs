@@ -12,10 +12,14 @@ pub mod fly;
 pub mod import;
 pub mod log;
 pub mod magnetic_field;
+mod outcomes;
 mod plot;
 pub mod replay;
 pub mod score;
 mod table;
+
+pub use files::FileError;
+pub use outcomes::OutcomeCounts;
 
 /// The README, so that its examples are compiled with the documentation tests.
 #[cfg(doctest)]

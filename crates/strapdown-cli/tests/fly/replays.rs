@@ -11,7 +11,7 @@ use strapdown_cli::config::{
 use strapdown_cli::log::LogItem;
 use strapdown_cli::{fly, replay};
 
-use crate::common::{file, folder, in_code, one_line, read_log};
+use crate::common::{assert_all_kinds_accepted, file, folder, in_code, one_line, read_log};
 
 const VEHICLES: [VehicleKind; 2] = [VehicleKind::Multirotor, VehicleKind::FixedWing];
 const OUTPUTS: [&str; 3] = ["flight.mcap", "track.svg", "height-airspeed.svg"];
@@ -34,6 +34,7 @@ fn code_and_file_give_the_same_bytes() {
         let config = FlightConfig::read(&path).unwrap();
         assert_eq!(config, in_code(vehicle, &from_file));
         let summary = fly::run(&config).unwrap();
+        assert_all_kinds_accepted(&config, &summary);
         assert_eq!(fly::run(&in_code(vehicle, &from_code)).unwrap(), summary);
         assert_same_files(&from_file, &from_code);
     }
@@ -66,7 +67,8 @@ fn navigation(log: &Path) -> (Vec<NavSolution>, Vec<MeasurementReport>) {
 
 /// Flies as `config` says, and replays the log with the estimator of the flight.
 fn check_replay(config: &FlightConfig, folder: &Path) {
-    fly::run(config).unwrap();
+    let summary = fly::run(config).unwrap();
+    assert_all_kinds_accepted(config, &summary);
     let flown = config.output.folder.join("flight.mcap");
     let replayed = ReplayConfig {
         source: Source::Recording {
@@ -120,26 +122,22 @@ fn a_replay_of_a_flight_gives_the_same_navigation() {
     }
 }
 
-/// The IMU has a sample every 4 ms, and the first fix comes 2 ms after the first interval. So with a delay of 2 ms, a fix
-/// becomes available together with a sample, and goes before it. With an interval of 502 ms and no delay, each second one
-/// is measured together with a sample, and goes after it.
+/// The IMU has a sample every 4 ms, and the first fix comes 2 ms after the first interval. So with an interval of 502
+/// ms, each second one is measured together with a sample, and goes after it.
 #[test]
 fn a_replay_is_the_same_if_a_fix_comes_with_a_sample() {
-    for (interval, delay) in [(1.0, 0.002), (0.502, 0.0)] {
-        let folder = folder(&format!("replay_together_{interval}"));
-        let mut config = one_line(VehicleKind::Multirotor, 5.0, &folder.join("flight"));
-        config.source.sensors.gnss_interval_s = interval;
-        config.source.sensors.gnss_delay_s = delay;
-        config.output.solution_interval_s = 0.0;
-        check_replay(&config, &folder);
+    let folder = folder("replay_together");
+    let mut config = one_line(VehicleKind::Multirotor, 5.0, &folder.join("flight"));
+    config.source.sensors.gnss_interval_s = 0.502;
+    config.output.solution_interval_s = 0.0;
+    check_replay(&config, &folder);
 
-        let items = read_log(&config.output.folder.join("flight.mcap"));
-        let with_a_sample = |item: &&LogItem| {
-            matches!(item, LogItem::Event(event)
-                if matches!(event.sample, SensorSample::Gnss(_)) && event.available_at.0.is_multiple_of(4_000))
-        };
-        assert!(items.iter().filter(with_a_sample).count() > 2, "{interval}");
-    }
+    let items = read_log(&config.output.folder.join("flight.mcap"));
+    let with_a_sample = |item: &&LogItem| {
+        matches!(item, LogItem::Event(event)
+            if matches!(event.sample, SensorSample::Gnss(_)) && event.available_at.0.is_multiple_of(4_000))
+    };
+    assert!(items.iter().filter(with_a_sample).count() > 2);
 }
 
 /// How the parts fly further than this is checked elsewhere.

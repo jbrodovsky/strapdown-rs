@@ -6,6 +6,7 @@
 mod by_hand;
 mod common;
 mod examples;
+mod limits;
 mod output;
 mod refusals;
 mod replays;

@@ -36,17 +36,25 @@ impl Start {
     pub(super) fn new<V: SimulatedVehicle>(config: &StartConfig) -> Result<Self, FlightError> {
         let section = Section::new("[source.start]");
         let place = LatitudeLongitude {
-            latitude: Angle::new::<angle::degree>(section.finite("latitude_deg", config.latitude_deg)?),
-            longitude: Angle::new::<angle::degree>(section.finite("longitude_deg", config.longitude_deg)?),
+            latitude: Angle::new::<angle::degree>(section.within(
+                "latitude_deg",
+                config.latitude_deg,
+                &(-90.0..=90.0),
+            )?),
+            longitude: Angle::new::<angle::degree>(section.within(
+                "longitude_deg",
+                config.longitude_deg,
+                &(-180.0..=180.0),
+            )?),
         };
-        let height = Length::new::<length::meter>(section.finite("height_m", config.height_m)?);
-        let place = Geodetic::new(place, height)
-            .map_err(|error| section.refuse(format!("latitude_deg, longitude_deg, height_m: {error}")))?;
+        let height = section.height(config.height_m)?;
+        let place = Geodetic::new(place, height).map_err(|error| section.refuse(error))?;
+        let course = section.within("course_deg", config.course_deg, &(-360.0..=360.0))?;
         let speed = section.zero_or_more("speed_m_s", config.speed_m_s.unwrap_or(V::START_SPEED))?;
         Ok(Self {
             plane: TangentPlane::new(place),
             place,
-            course: Angle::new::<angle::degree>(section.finite("course_deg", config.course_deg)?),
+            course: Angle::new::<angle::degree>(course),
             speed: Velocity::new::<velocity::meter_per_second>(speed),
         })
     }
@@ -64,7 +72,7 @@ impl Start {
 /// The wind without its gusts.
 pub(super) fn mean_wind(config: &WindConfig) -> Result<Vec3<Ned, LinearVelocity>, FlightError> {
     match *config {
-        WindConfig::None => Ok(Vec3::zeros()),
+        WindConfig::None {} => Ok(Vec3::zeros()),
         WindConfig::Steady {
             to_north_m_s,
             to_east_m_s,
@@ -87,7 +95,7 @@ pub(super) fn mean_wind(config: &WindConfig) -> Result<Vec3<Ned, LinearVelocity>
 fn wind(config: &WindConfig, seed: u64) -> Result<Wind, FlightError> {
     let mean = mean_wind(config)?;
     match *config {
-        WindConfig::None => Ok(Wind::Calm),
+        WindConfig::None {} => Ok(Wind::Calm),
         WindConfig::Steady { .. } => Ok(Wind::Steady(mean)),
         WindConfig::Gusts {
             speed_at_20_feet_m_s,
@@ -114,8 +122,7 @@ fn wind(config: &WindConfig, seed: u64) -> Result<Wind, FlightError> {
     }
 }
 
-/// The sensors that `config` asks for, with the errors of the autopilot's own tests where it doesn't say. All but the fixes
-/// are available at once.
+/// The sensors that `config` asks for, with the errors of the autopilot's own tests where it doesn't say.
 fn sensors(config: &SensorsConfig, needs_airspeed: bool, seed: u64) -> Result<SensorSuite, FlightError> {
     let section = Section::new("[source.sensors]");
     let vibration = section.zero_or_more("imu_vibration", config.imu_vibration)?;
@@ -155,26 +162,23 @@ fn sensors(config: &SensorsConfig, needs_airspeed: bool, seed: u64) -> Result<Se
         first_at: Micros(3_000),
         delay: Micros(0),
     };
-    let delay = section.zero_or_more("gnss_delay_s", config.gnss_delay_s)?;
     let errors = SensorErrors {
         gnss: config.gnss.then(|| receiver(config, &section)).transpose()?,
-        gnss_delay: Micros::from_seconds(delay).unwrap_or(Micros(u64::MAX)),
         baro: config.baro.then_some(baro),
         mag: config.mag.then_some(mag),
         airspeed: config.airspeed.unwrap_or(needs_airspeed).then_some(airspeed),
         ..SensorErrors::new(imu)
     };
-    SensorSuite::new(errors, seed)
-        .map_err(|_| section.refuse("gnss_delay_s: it is so long that too many fixes would be on their way at once"))
+    SensorSuite::new(errors, seed).map_err(|error| section.refuse(error))
 }
 
 /// The GNSS receiver that `config` asks for.
 fn receiver(config: &SensorsConfig, section: &Section) -> Result<GnssErrors, FlightError> {
     let position = section.all_more_than_zero("gnss_position_m", config.gnss_position_m)?;
     let velocity = section.all_more_than_zero("gnss_velocity_m_s", config.gnss_velocity_m_s)?;
-    let interval = Micros::from_seconds(config.gnss_interval_s)
-        .filter(|interval| *interval >= Micros(1_000))
-        .ok_or_else(|| section.refuse("gnss_interval_s: it must be 0.001 or more"))?;
+    let interval = section.within("gnss_interval_s", config.gnss_interval_s, &(0.001..=1e6))?;
+    let interval = Micros::from_seconds(interval)
+        .ok_or_else(|| section.refuse("gnss_interval_s: it can't be counted in microseconds"))?;
     let [forward, right, down] = config.gnss_lever_arm_m;
     for component in config.gnss_lever_arm_m {
         section.finite("gnss_lever_arm_m", component)?;
