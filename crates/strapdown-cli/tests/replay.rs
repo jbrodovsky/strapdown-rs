@@ -12,13 +12,13 @@ use std::rc::Rc;
 
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::{Ekf, Ukf};
-use strapdown::nalgebra::{Matrix2, Matrix3, Vector2, Vector3};
+use strapdown::nalgebra::{Matrix2, Matrix3, Vector2};
 use strapdown::uom::si::f64::{Angle, Length};
 use strapdown::uom::si::{angle, length, velocity};
 use strapdown::{
     Estimator, FixVelocity, GateConfig, Geodetic, GnssFix, Ins, InsConfig, InsFilter, InsNoise, MeasurementKind,
-    MeasurementReport, Micros, NavError, NavSolution, NavState15, Ned, Outcome, Position, SensorEvent, SensorSample,
-    SensorSource, StartSigmas, StartState, Vec3,
+    MeasurementReport, Micros, NavError, NavSolution, NavState15, Ned, Outcome, Position, RollPitchHeading,
+    SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
@@ -172,7 +172,7 @@ fn at_rest(place: Geodetic, seconds: u64) -> (StartState, Vec<SensorEvent>) {
     let motion = PrescribedMotion::new(
         place,
         Stationary {
-            euler: Vector3::zeros(),
+            attitude: RollPitchHeading::default(),
         },
     );
     record(motion, ImuErrors::PERFECT, None, seconds)

@@ -304,7 +304,7 @@ impl Ekf2 {
         if let Some(attitude) = self.untold.take()
             && !status.contains(ControlStatus::YAW_ALIGN)
         {
-            let heading = attitude.raw().euler_angles().2;
+            let heading = attitude.roll_pitch_heading().heading.get::<angle::radian>();
             // The second number is called an accuracy, but it is used as a variance.
             let variance = self.start.sigmas.heading.powi(2);
             self.filter

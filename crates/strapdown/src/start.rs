@@ -133,7 +133,7 @@ mod tests {
     use uom::si::{angle, length, velocity};
 
     use super::{StartSigmas, StartState};
-    use crate::{Geodetic, Micros, NavState15, NavState16, Rot, Vec3};
+    use crate::{Body, Geodetic, Micros, NavState15, NavState16, Ned, RollPitchHeading, Rot, Vec3};
 
     fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
         Geodetic::new(
@@ -153,12 +153,22 @@ mod tests {
         gyro_bias: 1e-3,
     };
 
+    /// The rotation by these angles, in radians.
+    fn turn(roll: f64, pitch: f64, heading: f64) -> UnitQuaternion<f64> {
+        let angles = RollPitchHeading {
+            roll: Angle::new::<angle::radian>(roll),
+            pitch: Angle::new::<angle::radian>(pitch),
+            heading: Angle::new::<angle::radian>(heading),
+        };
+        *Rot::<Body, Ned>::from_roll_pitch_heading(angles).raw()
+    }
+
     fn start_at(place: Geodetic) -> StartState {
         StartState {
             time: Micros(5),
             position: place.to_ecef(),
             velocity: Vec3::new::<velocity::meter_per_second>(1.0, 2.0, 3.0),
-            attitude: Rot::from_raw(place.ned_to_ecef().raw() * UnitQuaternion::from_euler_angles(0.1, -0.2, 0.7)),
+            attitude: Rot::from_raw(place.ned_to_ecef().raw() * turn(0.1, -0.2, 0.7)),
             sigmas: SIGMAS,
         }
     }
@@ -210,7 +220,7 @@ mod tests {
         let start = start_at(place);
         let mean: NavState15<f64> = start.mean();
         let turned = place.ned_to_ecef().raw()
-            * UnitQuaternion::from_euler_angles(0.0, 0.0, SIGMAS.heading)
+            * turn(0.0, 0.0, SIGMAS.heading)
             * place.ned_to_ecef().raw().inverse()
             * start.attitude.raw();
         let error = NavState15 {

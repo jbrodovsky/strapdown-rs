@@ -14,8 +14,9 @@ use strapdown::nalgebra::{Matrix3, UnitQuaternion, Vector3};
 use strapdown::uom::si::f64::{Angle, Length};
 use strapdown::uom::si::{angle, length, velocity};
 use strapdown::{
-    Estimator, FixVelocity, Geodetic, GnssFix, ImuIncrement, Ins, InsConfig, InsNoise, MeasurementKind,
-    MeasurementReport, Micros, NavState15, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+    Body, Estimator, FixVelocity, Geodetic, GnssFix, ImuIncrement, Ins, InsConfig, InsNoise, MeasurementKind,
+    MeasurementReport, Micros, NavState15, Ned, RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource,
+    StartSigmas, StartState, Vec3,
 };
 use strapdown_cli::import::{self, ImportError, ImportSummary, Stamps, TableOptions};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
@@ -625,7 +626,11 @@ fn up_to_one_row_in_a_hundred_may_be_skipped() {
 /// rows are uneven here, so that the start or the end of an interval would pick another row.
 #[test]
 fn an_orientation_belongs_to_the_middle_of_its_row() {
-    let turned = UnitQuaternion::from_euler_angles(0.0, 0.0, 1.0);
+    let heading = RollPitchHeading {
+        heading: Angle::new::<angle::radian>(1.0),
+        ..RollPitchHeading::default()
+    };
+    let turned = *Rot::<Body, Ned>::from_roll_pitch_heading(heading).raw();
     for (name, stamps, offset, start, expected) in [
         // Rows from 0 to 1 s and from 1 to 3 s: the middle of the first is nearer to 1 s.
         ("middle_first", [0, 1, 3, 4], 0.2, 1_000_000, 0),

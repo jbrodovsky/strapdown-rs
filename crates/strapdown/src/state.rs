@@ -248,8 +248,8 @@ fn advance_attitude(
 mod tests {
     use super::{NavState, NavState15, NavState16, mechanize, narrow, wide};
     use crate::{
-        Body, Ecef, EcefPoint, FixVelocity, Geodetic, GnssFix, ImuIncrement, LinearVelocity, Micros, Motion,
-        PositionModel, Rot, RotationVector, Vec3, earth_rate, gravity,
+        Body, Ecef, EcefPoint, FixVelocity, Geodetic, GnssFix, ImuIncrement, LinearVelocity, Micros, Motion, Ned,
+        PositionModel, RollPitchHeading, Rot, RotationVector, Vec3, earth_rate, gravity,
     };
     use estimate::covariance::{Covariance, Dense};
     use estimate::filter::{Filter, Update};
@@ -268,12 +268,22 @@ mod tests {
         .unwrap()
     }
 
+    /// The rotation by these angles, in radians.
+    fn turn(roll: f64, pitch: f64, heading: f64) -> UnitQuaternion<f64> {
+        let angles = RollPitchHeading {
+            roll: Angle::new::<angle::radian>(roll),
+            pitch: Angle::new::<angle::radian>(pitch),
+            heading: Angle::new::<angle::radian>(heading),
+        };
+        *Rot::<Body, Ned>::from_roll_pitch_heading(angles).raw()
+    }
+
     /// Checks both manifold axioms between two states that differ in every part.
     fn check_axioms<const E: usize, const N: usize>() {
         let base: NavState<f64, E, N> = NavState {
             position: place(45.0, -75.0, 100.0).to_ecef(),
             velocity: Vec3::new::<velocity::meter_per_second>(200.0, -100.0, 50.0),
-            attitude: Rot::from_raw(UnitQuaternion::from_euler_angles(0.3, -0.2, 1.1)),
+            attitude: Rot::from_raw(turn(0.3, -0.2, 1.1)),
             accel_bias: Vector3::new(0.1, -0.2, 0.3),
             gyro_bias: Vector3::new(0.01, 0.02, -0.03),
             extra: SVector::repeat(2.0),
@@ -281,7 +291,7 @@ mod tests {
         let target = NavState {
             position: base.position + Vec3::new::<length::meter>(-300.0, 20.0, 5.0),
             velocity: Vec3::new::<velocity::meter_per_second>(-3.0, 4.0, 5.0),
-            attitude: Rot::from_raw(UnitQuaternion::from_euler_angles(-1.0, 0.7, -2.0)),
+            attitude: Rot::from_raw(turn(-1.0, 0.7, -2.0)),
             accel_bias: Vector3::zeros(),
             gyro_bias: Vector3::zeros(),
             extra: SVector::repeat(-1.0),
@@ -310,7 +320,7 @@ mod tests {
         NavState {
             position: place(45.0, -75.0, 100.0).to_ecef(),
             velocity,
-            attitude: Rot::from_raw(UnitQuaternion::from_euler_angles(0.3, -0.2, 1.1)),
+            attitude: Rot::from_raw(turn(0.3, -0.2, 1.1)),
             accel_bias: Vector3::zeros(),
             gyro_bias: Vector3::zeros(),
             extra: SVector::zeros(),
@@ -332,7 +342,7 @@ mod tests {
     fn update_with_reset<T: RealField + Copy>() -> (SVector<f64, 15>, f64) {
         let start = state_at(Vec3::new::<velocity::meter_per_second>(20.0, -10.0, 5.0));
         let lever_arm = Vec3::new::<length::meter>(2.0, 0.5, -1.0);
-        let turned = start.attitude.raw() * UnitQuaternion::from_euler_angles(0.2, -0.3, 0.4);
+        let turned = start.attitude.raw() * turn(0.2, -0.3, 0.4);
         let measured = start.position + Rot::<Body, Ecef>::from_raw(turned) * lever_arm;
         let deviations = [1.0, 1.0, 0.3, 0.1, 0.01];
         let variances = SVector::<T, 15>::from_fn(|row, _| narrow(deviations[row / 3] * deviations[row / 3]));
@@ -490,7 +500,7 @@ mod tests {
         let double: NavState16<f64> = NavState {
             position: Vec3::new::<length::meter>(1_000_000.1, -2.0, 3.0),
             velocity: Vec3::new::<velocity::meter_per_second>(0.1, 0.2, 0.3),
-            attitude: Rot::from_raw(UnitQuaternion::from_euler_angles(0.1, 0.2, 0.3)),
+            attitude: Rot::from_raw(turn(0.1, 0.2, 0.3)),
             accel_bias: Vector3::new(0.5, -0.25, 0.1),
             gyro_bias: Vector3::new(0.125, 0.2, -1.0),
             extra: Vector1::new(0.3),

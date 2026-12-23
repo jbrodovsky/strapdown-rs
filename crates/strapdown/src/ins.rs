@@ -538,8 +538,8 @@ mod tests {
     use crate::{
         AngularRate, Body, Coast, EcefPoint, Estimator, FixVelocity, Geodetic, GnssFix, GroundVelocityModel,
         ImuIncrement, InsFilter, InsNoise, MeasurementKind, MeasurementReport, Micros, Motion, NavError, NavSolution,
-        NavState15, NavState16, Outcome, PositionModel, Rot, SensorEvent, SensorSample, StartSigmas, StartState, Vec3,
-        VelocityModel, earth_rate, gravity, mechanize,
+        NavState15, NavState16, Ned, Outcome, PositionModel, RollPitchHeading, Rot, SensorEvent, SensorSample,
+        StartSigmas, StartState, Vec3, VelocityModel, earth_rate, gravity, mechanize,
     };
 
     type State = NavState15<f64>;
@@ -548,6 +548,16 @@ mod tests {
 
     /// The usual IMU interval: 10 ms.
     const STEP: Micros = Micros(10_000);
+
+    /// The rotation by these angles, in radians.
+    fn turn(roll: f64, pitch: f64, heading: f64) -> UnitQuaternion<f64> {
+        let angles = RollPitchHeading {
+            roll: Angle::new::<angle::radian>(roll),
+            pitch: Angle::new::<angle::radian>(pitch),
+            heading: Angle::new::<angle::radian>(heading),
+        };
+        *Rot::<Body, Ned>::from_roll_pitch_heading(angles).raw()
+    }
 
     /// A vehicle at rest at 45 degrees north, level and heading north-east.
     fn start() -> StartState {
@@ -561,7 +571,7 @@ mod tests {
             time: Micros(0),
             position: place.to_ecef(),
             velocity: Vec3::zeros(),
-            attitude: Rot::from_raw(place.ned_to_ecef().raw() * UnitQuaternion::from_euler_angles(0.0, 0.0, 0.8)),
+            attitude: Rot::from_raw(place.ned_to_ecef().raw() * turn(0.0, 0.0, 0.8)),
             sigmas: StartSigmas {
                 position: 2.0,
                 velocity: 0.2,
@@ -1212,7 +1222,10 @@ mod tests {
     /// One that was turned between axes is symmetric only within rounding.
     #[test]
     fn a_covariance_may_be_correlated_and_rounded() {
-        let turn = *Rotation3::from_euler_angles(0.3, -0.7, 1.9).matrix();
+        let turn = *(Rotation3::from_axis_angle(&Vector3::z_axis(), 1.9)
+            * Rotation3::from_axis_angle(&Vector3::y_axis(), -0.7)
+            * Rotation3::from_axis_angle(&Vector3::x_axis(), 0.3))
+        .matrix();
         for variances in [
             Vector3::new(1.0, 2.0, 900.0),
             Vector3::new(0.25, 1e4, 1.0),

@@ -11,8 +11,8 @@ use strapdown::nalgebra::{Matrix2, Matrix3, Quaternion, UnitQuaternion, Vector2}
 use strapdown::uom::si::f64::{Angle, Length};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
-    FixVelocity, Geodetic, GnssFix, ImuIncrement, MeasurementKind, MeasurementReport, Micros, NavSolution, Outcome,
-    Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+    Body, FixVelocity, Geodetic, GnssFix, ImuIncrement, MeasurementKind, MeasurementReport, Micros, NavSolution, Ned,
+    Outcome, RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_cli::log::{LogError, LogItem, LogReader, LogWriter};
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
@@ -51,13 +51,23 @@ fn read_error(path: &Path) -> LogError {
     }
 }
 
+/// The rotation by these angles, in radians.
+fn turn(roll: f64, pitch: f64, heading: f64) -> UnitQuaternion<f64> {
+    let angles = RollPitchHeading {
+        roll: Angle::new::<angle::radian>(roll),
+        pitch: Angle::new::<angle::radian>(pitch),
+        heading: Angle::new::<angle::radian>(heading),
+    };
+    *Rot::<Body, Ned>::from_roll_pitch_heading(angles).raw()
+}
+
 fn start(time: u64) -> StartState {
     let place = place(45.0, -75.0, 100.0);
     StartState {
         time: Micros(time),
         position: place.to_ecef(),
         velocity: Vec3::new::<velocity::meter_per_second>(1.0 / 3.0, -0.0, 5e-324),
-        attitude: Rot::from_raw(UnitQuaternion::from_euler_angles(0.1, -0.2, 3.0)),
+        attitude: Rot::from_raw(turn(0.1, -0.2, 3.0)),
         sigmas: StartSigmas {
             position: 2.0,
             velocity: 0.2,

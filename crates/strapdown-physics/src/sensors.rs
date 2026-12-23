@@ -426,8 +426,8 @@ mod tests {
     use strapdown::uom::si::f64::{Angle, Length};
     use strapdown::uom::si::{angle, length, velocity};
     use strapdown::{
-        Body, FixVelocity, Geodetic, GnssFix, Micros, NavError, SensorEvent, SensorSample, SensorSource, Vec3,
-        earth_rate,
+        Body, FixVelocity, Geodetic, GnssFix, Micros, NavError, RollPitchHeading, SensorEvent, SensorSample,
+        SensorSource, Vec3, earth_rate,
     };
 
     use super::{GnssErrors, ImuErrors, SimulatedSensors};
@@ -452,7 +452,11 @@ mod tests {
         PrescribedMotion::new(
             origin(),
             Stationary {
-                euler: Vector3::new(0.1, -0.2, 1.0),
+                attitude: RollPitchHeading {
+                    roll: Angle::new::<angle::radian>(0.1),
+                    pitch: Angle::new::<angle::radian>(-0.2),
+                    heading: Angle::new::<angle::radian>(1.0),
+                },
             },
         )
     }

@@ -6,10 +6,9 @@
 // Says that the helpers are test code too, so that Clippy lets them unwrap.
 #![cfg(test)]
 
-use strapdown::nalgebra::Vector3;
 use strapdown::uom::si::f64::{Angle, Length};
 use strapdown::uom::si::{angle, length};
-use strapdown::{Geodetic, Micros, Motion, mechanize};
+use strapdown::{Geodetic, Micros, Motion, RollPitchHeading, mechanize};
 use strapdown_physics::{PrescribedMotion, Stationary, Trajectory, Weave};
 
 fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
@@ -49,7 +48,11 @@ fn stand_still_for_an_hour(latitude: f64) {
     let motion = PrescribedMotion::new(
         place(latitude, 10.0, 100.0),
         Stationary {
-            euler: Vector3::new(0.1, -0.2, 1.0),
+            attitude: RollPitchHeading {
+                roll: Angle::new::<angle::radian>(0.1),
+                pitch: Angle::new::<angle::radian>(-0.2),
+                heading: Angle::new::<angle::radian>(1.0),
+            },
         },
     );
     let peak = peak_error(&motion, Micros(10_000), HOUR);

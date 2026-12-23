@@ -6,18 +6,20 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use strapdown::nalgebra::{Matrix3, UnitQuaternion, Vector3};
-use strapdown::uom::si::f64::{Angle, Length};
-use strapdown::uom::si::{acceleration, angle, length, velocity};
+use strapdown::uom::si::f64::{Angle, AngularVelocity, Length};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
     AngularRate, Body, Ecef, Estimator, FixVelocity, Geodetic, GnssFix, LinearAcceleration, MeasurementKind,
-    MeasurementReport, Micros, NavError, NavSolution, NavState15, Outcome, Rot, SensorEvent, SensorSample,
-    SensorSource, StartSigmas, StartState, Vec3,
+    MeasurementReport, Micros, NavError, NavSolution, NavState15, Ned, Outcome, RollPitchHeading, Rot, SensorEvent,
+    SensorSample, SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_benchmarks::contenders::{CONTENDERS, Contender, Navigator, Start, Tuning};
 use strapdown_benchmarks::harness::{Score, score};
 use strapdown_cli::log::{LogItem, LogWriter};
 use strapdown_cli::score::Withhold;
-use strapdown_physics::{GnssErrors, ImuErrors, LocalMotion, PrescribedMotion, SimulatedSensors, Trajectory, Weave};
+use strapdown_physics::{
+    GnssErrors, ImuErrors, LocalMotion, PrescribedMotion, RollPitchHeadingRate, SimulatedSensors, Trajectory, Weave,
+};
 
 const SECOND: u64 = 1_000_000;
 /// The time between IMU samples: 10 ms.
@@ -77,7 +79,11 @@ impl<M: Trajectory> Trajectory for FromRest<M> {
         LocalMotion {
             velocity: motion.velocity * speed,
             acceleration: motion.acceleration * (speed * speed) + setting_off,
-            euler_rate: motion.euler_rate * speed,
+            attitude_rate: RollPitchHeadingRate {
+                roll: motion.attitude_rate.roll * speed,
+                pitch: motion.attitude_rate.pitch * speed,
+                heading: motion.attitude_rate.heading * speed,
+            },
             ..motion
         }
     }
@@ -217,8 +223,14 @@ impl Trajectory for OnTheSpot {
             position: Vec3::zeros(),
             velocity: Vec3::zeros(),
             acceleration: Vec3::zeros(),
-            euler: Vector3::new(0.0, 0.0, self.0 * seconds),
-            euler_rate: Vector3::new(0.0, 0.0, self.0),
+            attitude: RollPitchHeading {
+                heading: Angle::new::<angle::radian>(self.0 * seconds),
+                ..RollPitchHeading::default()
+            },
+            attitude_rate: RollPitchHeadingRate {
+                heading: AngularVelocity::new::<angular_velocity::radian_per_second>(self.0),
+                ..RollPitchHeadingRate::default()
+            },
         }
     }
 }
@@ -227,7 +239,7 @@ impl Trajectory for OnTheSpot {
 /// off the solution says that it may be.
 fn heading_error<M: Trajectory>(solution: &NavSolution, motion: &PrescribedMotion<M>) -> (f64, f64) {
     let to_ned = origin().ned_to_ecef().inverse();
-    let heading = |attitude: Rot<Body, Ecef>| (to_ned * attitude).raw().euler_angles().2;
+    let heading = |attitude: Rot<Body, Ecef>| (to_ned * attitude).roll_pitch_heading().heading.get::<angle::radian>();
     let error = heading(solution.attitude) - heading(motion.truth(solution.time).attitude);
     let sigma = solution.attitude_covariance[(2, 2)].sqrt();
     (error.sin().atan2(error.cos()).to_degrees(), sigma.to_degrees())
@@ -243,8 +255,12 @@ fn only_the_second_ekf2_is_told_the_heading_of_the_start() {
     for (rate, sigma, claimed) in [(0.0, 1.0, 10.0..18.0), (0.1, 0.1, 5.0..7.0)] {
         let motion = PrescribedMotion::new(origin(), OnTheSpot(rate));
         let mut drive = drive(motion, RECEIVER, 13);
-        let off = UnitQuaternion::from_euler_angles(0.0, 0.0, 30_f64.to_radians());
-        drive.start.attitude = drive.start.attitude * Rot::from_raw(off);
+        let off = RollPitchHeading {
+            heading: Angle::new::<angle::degree>(30.0),
+            ..RollPitchHeading::default()
+        };
+        drive.start.attitude =
+            drive.start.attitude * Rot::from_raw(*Rot::<Body, Ned>::from_roll_pitch_heading(off).raw());
         drive.start.sigmas.heading = sigma;
         let [alone, told] =
             [alone, told].map(|contender| heading_error(solutions(contender, &drive).last().unwrap(), &motion));
@@ -542,7 +558,10 @@ impl Trajectory for AroundTheEarth {
                 -turning * sin,
                 turning * cos,
             ),
-            euler: level.euler + Vector3::new(0.0, 0.0, FRAC_PI_2),
+            attitude: RollPitchHeading {
+                heading: level.attitude.heading + Angle::new::<angle::radian>(FRAC_PI_2),
+                ..level.attitude
+            },
             ..level
         }
     }
@@ -572,6 +591,11 @@ fn fifty_kilometres_from_the_start_each_contender_is_as_good_as_near_it() {
     }
 }
 
+/// The rotation by which an IMU is mounted that is turned from the vehicle's axes by `angles`.
+fn mounted_by(angles: RollPitchHeading) -> UnitQuaternion<f64> {
+    *Rot::<Body, Ned>::from_roll_pitch_heading(angles).raw()
+}
+
 /// How much the errors and the NIS of `contender` change if the IMU is mounted by `mount`, as shares of
 /// what they are without it. The logs are named after `name`.
 fn changes_by_mount(contender: &Contender, name: &str, mount: UnitQuaternion<f64>) -> [f64; 2] {
@@ -596,7 +620,10 @@ fn changes_by_mount(contender: &Contender, name: &str, mount: UnitQuaternion<f64
 /// was mounted then makes no difference. What is left is rounding, much of it in `f32`.
 #[test]
 fn the_tilt_of_the_imu_changes_no_score() {
-    let upside_down = UnitQuaternion::from_euler_angles(PI, 0.0, 0.0);
+    let upside_down = mounted_by(RollPitchHeading {
+        roll: Angle::new::<angle::radian>(PI),
+        ..RollPitchHeading::default()
+    });
     let on_edge = UnitQuaternion::from_scaled_axis(Vector3::new(0.6, 0.8, 0.0) * 1.7);
     for contender in &CONTENDERS {
         for (name, mount) in [("upside_down", upside_down), ("on_edge", on_edge)] {
@@ -615,7 +642,10 @@ fn the_tilt_of_the_imu_changes_no_score() {
 /// the yaw itself. The rest of its covariance stays as it became with the wrong yaw.
 #[test]
 fn a_turn_of_the_imu_in_the_plane_changes_little() {
-    let backwards = UnitQuaternion::from_euler_angles(0.0, 0.0, PI);
+    let backwards = mounted_by(RollPitchHeading {
+        heading: Angle::new::<angle::radian>(PI),
+        ..RollPitchHeading::default()
+    });
     for contender in &CONTENDERS {
         let limits = if contender.name.starts_with("EKF2") {
             [0.02, 0.1]

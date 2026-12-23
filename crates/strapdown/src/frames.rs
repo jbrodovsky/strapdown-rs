@@ -6,6 +6,8 @@ use core::marker::PhantomData;
 use core::ops::{Add, Div, Mul, Neg, Sub};
 
 use nalgebra::{UnitQuaternion, Vector3};
+use uom::si::angle;
+use uom::si::f64::Angle;
 
 use crate::quantity::{Cross, Quantity, Scalar, UnitOf, scalar_from_si};
 use crate::{Geodetic, Position};
@@ -33,6 +35,13 @@ impl Frame for Ecef {}
 impl Frame for Ned {}
 impl Frame for Ltp {}
 impl Frame for Body {}
+
+/// A frame whose axes point north, east and down, so that roll, pitch and heading have a meaning: [`Ned`]
+/// and [`Ltp`].
+pub trait NorthEastDown: Frame {}
+
+impl NorthEastDown for Ned {}
+impl NorthEastDown for Ltp {}
 
 /// A three-component vector of the quantity `Q`, resolved along the axes of frame `F`.
 ///
@@ -216,6 +225,52 @@ impl<F: Frame, Q: Quantity> Div<f64> for Vec3<F, Q> {
     }
 }
 
+/// The attitude of a vehicle as three angles against north, east and down.
+///
+/// Turn a level vehicle that heads north by the heading about its down axis, then by the pitch about its
+/// right axis, and then by the roll about its forward axis. [`Rot::from_roll_pitch_heading`] makes the
+/// rotation. The default is level and heading north.
+///
+/// # Examples
+///
+/// Each angle has its name and its unit:
+///
+/// ```
+/// use strapdown::RollPitchHeading;
+/// use strapdown::uom::si::angle;
+/// use strapdown::uom::si::f64::Angle;
+///
+/// let east = RollPitchHeading {
+///     heading: Angle::new::<angle::degree>(90.0),
+///     ..RollPitchHeading::default()
+/// };
+/// ```
+///
+/// A bare number does not say whether it is in degrees or in radians:
+///
+/// ```compile_fail,E0308
+/// use strapdown::RollPitchHeading;
+///
+/// let east = RollPitchHeading {
+///     heading: 90.0,
+///     ..RollPitchHeading::default()
+/// };
+/// ```
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct RollPitchHeading {
+    /// About the forward axis, positive with the right side down.
+    pub roll: Angle,
+    /// The angle of the forward axis above the horizontal.
+    pub pitch: Angle,
+    /// The direction of the forward axis, from north towards east.
+    pub heading: Angle,
+}
+
+/// Below this cosine of the pitch, [`Rot::roll_pitch_heading`] takes formulas that hold up near the vertical.
+const NEAR_VERTICAL: f64 = 1e-3;
+/// Up to this cosine of the pitch, the forward axis is vertical as far as rounding can tell.
+const VERTICAL: f64 = 1e-12;
+
 /// The rotation that takes vectors resolved in `Source` to vectors resolved in `Target`.
 ///
 /// Rotations compose only where the frames meet: `Rot<B, C> * Rot<A, B>` is a `Rot<A, C>`.
@@ -223,14 +278,16 @@ impl<F: Frame, Q: Quantity> Div<f64> for Vec3<F, Q> {
 /// # Examples
 ///
 /// ```
-/// use strapdown::nalgebra::UnitQuaternion;
-/// use strapdown::uom::si::f64::Length;
-/// use strapdown::uom::si::length;
-/// use strapdown::{Body, Ned, Rot, Vec3};
+/// use strapdown::uom::si::f64::{Angle, Length};
+/// use strapdown::uom::si::{angle, length};
+/// use strapdown::{Body, Ned, RollPitchHeading, Rot, Vec3};
 ///
 /// // A vehicle heading east: a quarter turn about the down axis.
-/// let yaw = core::f64::consts::FRAC_PI_2;
-/// let attitude: Rot<Body, Ned> = Rot::from_raw(UnitQuaternion::from_euler_angles(0.0, 0.0, yaw));
+/// let east_heading = RollPitchHeading {
+///     heading: Angle::new::<angle::degree>(90.0),
+///     ..RollPitchHeading::default()
+/// };
+/// let attitude = Rot::<Body, Ned>::from_roll_pitch_heading(east_heading);
 /// let forward = attitude * Vec3::<Body, _>::new::<length::meter>(1.0, 0.0, 0.0);
 /// let east = Vec3::<Ned, _>::new::<length::meter>(0.0, 1.0, 0.0);
 /// assert!((forward - east).norm() < Length::new::<length::meter>(1e-15));
@@ -256,6 +313,89 @@ impl<F: Frame, Q: Quantity> Div<f64> for Vec3<F, Q> {
 pub struct Rot<Source: Frame, Target: Frame> {
     quaternion: UnitQuaternion<f64>,
     frames: PhantomData<(Source, Target)>,
+}
+
+impl<Local: NorthEastDown> Rot<Body, Local> {
+    /// The attitude of a vehicle with these `angles`.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use strapdown::uom::si::f64::{Angle, Length};
+    /// use strapdown::uom::si::{angle, length};
+    /// use strapdown::{Body, Ned, Position, RollPitchHeading, Rot, Vec3};
+    ///
+    /// let east = RollPitchHeading {
+    ///     heading: Angle::new::<angle::degree>(90.0),
+    ///     ..RollPitchHeading::default()
+    /// };
+    /// let forward = Vec3::<Body, Position>::new::<length::meter>(1.0, 0.0, 0.0);
+    /// let pointed = Rot::<Body, Ned>::from_roll_pitch_heading(east) * forward;
+    /// let off = pointed - Vec3::new::<length::meter>(0.0, 1.0, 0.0);
+    /// assert!(off.norm() < Length::new::<length::meter>(1e-15));
+    /// ```
+    pub fn from_roll_pitch_heading(angles: RollPitchHeading) -> Self {
+        let RollPitchHeading { roll, pitch, heading } = angles;
+        Self::from_raw(UnitQuaternion::from_euler_angles(
+            roll.value,
+            pitch.value,
+            heading.value,
+        ))
+    }
+
+    /// The angles of this attitude: roll and heading from -180 to 180 degrees, pitch from -90 to 90.
+    ///
+    /// With the forward axis straight up or down, roll and heading turn about the same axis, and only one
+    /// number is left for both. The heading then comes back as zero and the roll holds the whole turn: straight
+    /// up the roll minus the heading that the attitude was made from, straight down their sum. Close to the
+    /// vertical, small changes of the attitude move roll and heading a long way. The angles still give the same
+    /// attitude again.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use strapdown::uom::si::angle;
+    /// use strapdown::uom::si::f64::Angle;
+    /// use strapdown::{Body, Ned, RollPitchHeading, Rot};
+    ///
+    /// let straight_up = RollPitchHeading {
+    ///     roll: Angle::new::<angle::degree>(30.0),
+    ///     pitch: Angle::new::<angle::degree>(90.0),
+    ///     heading: Angle::new::<angle::degree>(100.0),
+    /// };
+    /// let found = Rot::<Body, Ned>::from_roll_pitch_heading(straight_up).roll_pitch_heading();
+    /// assert_eq!(found.heading.get::<angle::degree>(), 0.0);
+    /// assert!((found.roll.get::<angle::degree>() + 70.0).abs() < 1e-9);
+    /// ```
+    pub fn roll_pitch_heading(self) -> RollPitchHeading {
+        let matrix = self.quaternion.to_rotation_matrix();
+        // The cosine of the pitch, without its sign.
+        let level = libm::hypot(matrix[(0, 0)], matrix[(1, 0)]);
+        let (roll, pitch, heading) = if level > NEAR_VERTICAL {
+            matrix.euler_angles()
+        } else {
+            // nalgebra divides by the cosine of the pitch here, which leaves only rounding errors.
+            let pitch = libm::atan2(-matrix[(2, 0)], level);
+            if level > VERTICAL {
+                let roll = libm::atan2(matrix[(2, 1)], matrix[(2, 2)]);
+                let (sin, cos) = libm::sincos(roll);
+                let heading = libm::atan2(
+                    sin * matrix[(0, 2)] - cos * matrix[(0, 1)],
+                    cos * matrix[(1, 1)] - sin * matrix[(1, 2)],
+                );
+                (roll, pitch, heading)
+            } else {
+                // `-matrix[(2, 0)]` is 1 straight up and -1 straight down.
+                let roll = libm::atan2(-matrix[(2, 0)] * matrix[(0, 1)], matrix[(1, 1)]);
+                (roll, pitch, 0.0)
+            }
+        };
+        RollPitchHeading {
+            roll: Angle::new::<angle::radian>(roll),
+            pitch: Angle::new::<angle::radian>(pitch),
+            heading: Angle::new::<angle::radian>(heading),
+        }
+    }
 }
 
 impl<Source: Frame, Target: Frame> Rot<Source, Target> {
@@ -377,12 +517,45 @@ impl TangentPlane {
 
 #[cfg(test)]
 mod tests {
-    use super::{Body, Ecef, Ltp, Ned, Rot, TangentPlane, Vec3};
+    use super::{Body, Ecef, Ltp, Ned, RollPitchHeading, Rot, TangentPlane, Vec3};
     use crate::Geodetic;
     use crate::quantity::{AngularRate, LinearVelocity, Position};
     use nalgebra::{UnitQuaternion, Vector3};
+    use rand_chacha::ChaCha12Rng;
+    use rand_chacha::rand_core::{Rng, SeedableRng};
     use uom::si::f64::{Angle, Length};
     use uom::si::{angle, length};
+
+    fn degrees(roll: f64, pitch: f64, heading: f64) -> RollPitchHeading {
+        RollPitchHeading {
+            roll: Angle::new::<angle::degree>(roll),
+            pitch: Angle::new::<angle::degree>(pitch),
+            heading: Angle::new::<angle::degree>(heading),
+        }
+    }
+
+    /// The angles in radians, in the order of the fields.
+    fn radians(angles: RollPitchHeading) -> [f64; 3] {
+        [angles.roll, angles.pitch, angles.heading].map(|angle| angle.get::<angle::radian>())
+    }
+
+    /// Where the attitude with `angles` points the body axis `axis`.
+    fn pointed(angles: RollPitchHeading, axis: [f64; 3]) -> Vector3<f64> {
+        let [x, y, z] = axis;
+        (Rot::<Body, Ned>::from_roll_pitch_heading(angles) * Vec3::<Body, Position>::new::<length::meter>(x, y, z))
+            .get::<length::meter>()
+    }
+
+    /// Checks that the angles read from the attitude with `angles` are finite and give that attitude again.
+    fn read_back(angles: RollPitchHeading, tolerance: f64) -> RollPitchHeading {
+        let attitude = Rot::<Body, Ned>::from_roll_pitch_heading(angles);
+        let found = attitude.roll_pitch_heading();
+        assert!(radians(found).iter().all(|angle| angle.is_finite()), "{angles:?}");
+        let again = Rot::<Body, Ned>::from_roll_pitch_heading(found);
+        let off = (again.raw().to_rotation_matrix().matrix() - attitude.raw().to_rotation_matrix().matrix()).amax();
+        assert!(off < tolerance, "{angles:?} came back as {found:?}, {off:e} off");
+        found
+    }
 
     fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
         Geodetic::new(
@@ -479,5 +652,72 @@ mod tests {
                 .get::<length::meter>()
                 < 1e-8
         );
+    }
+
+    #[test]
+    fn heading_turns_right_pitch_lifts_the_nose_and_roll_lowers_the_right_side() {
+        for (angles, axis, expected) in [
+            (degrees(0.0, 0.0, 90.0), [1.0, 0.0, 0.0], Vector3::new(0.0, 1.0, 0.0)),
+            (degrees(0.0, 90.0, 0.0), [1.0, 0.0, 0.0], Vector3::new(0.0, 0.0, -1.0)),
+            (degrees(90.0, 0.0, 0.0), [0.0, 1.0, 0.0], Vector3::new(0.0, 0.0, 1.0)),
+        ] {
+            assert!((pointed(angles, axis) - expected).amax() < 1e-15, "{angles:?}");
+        }
+    }
+
+    #[test]
+    fn angles_come_back() {
+        let angles = degrees(10.0, -20.0, 130.0);
+        let back = Rot::<Body, Ned>::from_roll_pitch_heading(angles).roll_pitch_heading();
+        for (found, expected) in radians(back).into_iter().zip(radians(angles)) {
+            assert!((found - expected).abs() < 1e-15, "{back:?}");
+        }
+    }
+
+    #[test]
+    fn an_attitude_has_the_bits_of_the_quaternion_of_the_same_angles() {
+        let mut rng = ChaCha12Rng::seed_from_u64(1);
+        for _ in 0..1000 {
+            // The top 53 bits, as a number from -4 to 4.
+            let [roll, pitch, heading] = [(); 3].map(|()| (rng.next_u64() >> 11) as f64 / (1_u64 << 50) as f64 - 4.0);
+            let angles = RollPitchHeading {
+                roll: Angle::new::<angle::radian>(roll),
+                pitch: Angle::new::<angle::radian>(pitch),
+                heading: Angle::new::<angle::radian>(heading),
+            };
+            let found = Rot::<Body, Ltp>::from_roll_pitch_heading(angles);
+            let expected = UnitQuaternion::from_euler_angles(roll, pitch, heading);
+            let bits = |turn: &UnitQuaternion<f64>| turn.coords.map(f64::to_bits);
+            assert_eq!(bits(found.raw()), bits(&expected), "{roll} {pitch} {heading}");
+        }
+    }
+
+    /// Straight up, only roll minus heading turns the body, and straight down only their sum.
+    #[test]
+    fn straight_up_or_down_the_heading_is_zero_and_the_roll_holds_the_turn() {
+        for (pitch, roll, heading, whole) in [
+            (90.0, 0.0, 0.0, 0.0),
+            (90.0, 30.0, 100.0, -70.0),
+            (90.0, -170.0, 50.0, 140.0),
+            (-90.0, 30.0, 100.0, 130.0),
+            (-90.0, 100.0, 120.0, -140.0),
+        ] {
+            let found = read_back(degrees(roll, pitch, heading), 1e-12);
+            for (found, expected) in radians(found).into_iter().zip(radians(degrees(whole, pitch, 0.0))) {
+                assert!((found - expected).abs() < 1e-12, "{roll} {pitch} {heading}: {found}");
+            }
+        }
+    }
+
+    /// Rounding swamps the textbook formulas here.
+    #[test]
+    fn angles_near_straight_up_or_down_give_the_same_attitude_again() {
+        for short in [1e-1, 6e-2, 5e-2, 1e-3, 1e-6, 1e-9, 1e-11, 1e-13, 1e-15, 0.0] {
+            for pitch in [90.0 - short, -90.0 + short] {
+                for (roll, heading) in [(0.0, 0.0), (30.0, 100.0), (-170.0, -95.0), (90.0, 180.0)] {
+                    read_back(degrees(roll, pitch, heading), 1e-11);
+                }
+            }
+        }
     }
 }

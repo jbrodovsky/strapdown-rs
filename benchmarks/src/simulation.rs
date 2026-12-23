@@ -398,6 +398,7 @@ pub struct Simulated {
 
 #[cfg(test)]
 mod tests {
+    use strapdown::Body;
     use strapdown::uom::si::length;
 
     use super::*;
@@ -475,8 +476,12 @@ mod tests {
                 let to_ned = origin().ned_to_ecef().inverse();
                 let truth = to_ned * drive.motion.truth(Micros(0)).attitude;
                 let error = (to_ned * drive.start.attitude) * truth.inverse();
-                let (tilt, _, heading) = error.raw().euler_angles();
-                (tilt, heading)
+                // The error is a turn about the axes north, east and down, which reads like an attitude.
+                let angles = Rot::<Body, Ned>::from_raw(*error.raw()).roll_pitch_heading();
+                (
+                    angles.roll.get::<angle::radian>(),
+                    angles.heading.get::<angle::radian>(),
+                )
             })
             .collect();
         let tilt = root_mean_square(starts.iter().map(|(tilt, _)| *tilt));

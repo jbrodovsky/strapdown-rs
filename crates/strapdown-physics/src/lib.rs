@@ -38,7 +38,7 @@ pub mod sensors;
 pub mod trajectory;
 
 pub use sensors::{GnssErrors, ImuErrors, SimulatedSensors};
-pub use trajectory::{LocalMotion, PrescribedMotion, Stationary, Trajectory, Weave};
+pub use trajectory::{LocalMotion, PrescribedMotion, RollPitchHeadingRate, Stationary, Trajectory, Weave};
 
 /// The README, so that its examples are compiled with the documentation tests.
 #[cfg(doctest)]

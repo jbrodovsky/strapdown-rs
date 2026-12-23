@@ -6,12 +6,12 @@
 
 use core::f64::consts::TAU;
 
-use strapdown::nalgebra::{SVector, UnitQuaternion, Vector3};
-use strapdown::uom::si::f64::Time;
-use strapdown::uom::si::{acceleration, angular_velocity, length, time, velocity};
+use strapdown::nalgebra::{SVector, Vector3};
+use strapdown::uom::si::f64::{Angle, AngularVelocity, Time};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, time, velocity};
 use strapdown::{
     AngularRate, Body, Ecef, Geodetic, ImuIncrement, LinearAcceleration, LinearVelocity, Ltp, Micros, NavState,
-    NavState15, Position, Rot, TangentPlane, Vec3, earth_rate, gravity,
+    NavState15, Position, RollPitchHeading, Rot, TangentPlane, Vec3, earth_rate, gravity,
 };
 
 /// The longest piece of an interval that one quadrature covers.
@@ -26,6 +26,19 @@ const QUADRATURE: [(f64, f64); 5] = [
     (0.906_179_845_938_664, 0.236_926_885_056_189_08),
 ];
 
+/// The rates of change of the three angles of a [`RollPitchHeading`].
+///
+/// These are not the angular rates about the body's axes. The default is zero.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct RollPitchHeadingRate {
+    /// The rate of change of the roll.
+    pub roll: AngularVelocity,
+    /// The rate of change of the pitch.
+    pub pitch: AngularVelocity,
+    /// The rate of change of the heading.
+    pub heading: AngularVelocity,
+}
+
 /// Where a trajectory is on its tangent plane at one instant, and how it is changing.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LocalMotion {
@@ -35,11 +48,10 @@ pub struct LocalMotion {
     pub velocity: Vec3<Ltp, LinearVelocity>,
     /// The rate of change of the velocity.
     pub acceleration: Vec3<Ltp, LinearAcceleration>,
-    /// Roll, pitch and yaw of the body relative to the plane, in radians. The rotation from the
-    /// body axes to the plane's axes is yaw about z, then pitch about y, then roll about x.
-    pub euler: Vector3<f64>,
-    /// The rates of change of roll, pitch and yaw, in rad/s.
-    pub euler_rate: Vector3<f64>,
+    /// The attitude of the body against the plane's axes.
+    pub attitude: RollPitchHeading,
+    /// The rate of change of the attitude's angles.
+    pub attitude_rate: RollPitchHeadingRate,
 }
 
 /// Motion on a local tangent plane, known exactly at every time.
@@ -51,8 +63,8 @@ pub trait Trajectory {
 /// At rest at the origin of the plane.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Stationary {
-    /// Roll, pitch and yaw held throughout, in radians.
-    pub euler: Vector3<f64>,
+    /// The attitude against the plane's axes, held throughout.
+    pub attitude: RollPitchHeading,
 }
 
 impl Trajectory for Stationary {
@@ -61,8 +73,8 @@ impl Trajectory for Stationary {
             position: Vec3::zeros(),
             velocity: Vec3::zeros(),
             acceleration: Vec3::zeros(),
-            euler: self.euler,
-            euler_rate: Vector3::zeros(),
+            attitude: self.attitude,
+            attitude_rate: RollPitchHeadingRate::default(),
         }
     }
 }
@@ -75,14 +87,14 @@ impl Trajectory for Stationary {
 /// The speed, the period and the roll frequency must be positive. Nothing checks them, and a
 /// zero breaks the motion like this:
 ///
-/// - **Period:** the east position, velocity and acceleration, the yaw and the yaw rate are all
+/// - **Period:** the east position, velocity and acceleration, the heading and its rate are all
 ///   NaN at every time, and with them the true state and the increments of a
 ///   [`PrescribedMotion`].
 /// - **Roll frequency:** the roll is NaN at every time, and with it the true attitude and the
 ///   increments. The position and velocity stay finite.
 /// - **Speed:** every number stays finite, but the increments no longer match the attitude. The
-///   yaw jumps by half a turn each time the swing reverses, while the yaw rate reads zero, so
-///   the jump never reaches the gyroscope. With a zero acceleration as well, the yaw rate is
+///   heading jumps by half a turn each time the swing reverses, while its rate reads zero, so
+///   the jump never reaches the gyroscope. With a zero acceleration as well, the heading rate is
 ///   NaN, and with it the angle increments.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Weave {
@@ -118,9 +130,9 @@ impl Trajectory for Weave {
         let (sin_swing, cos_swing) = libm::sincos(frequency * seconds);
         let east_velocity = amplitude * frequency * cos_swing;
         let east_acceleration = -self.acceleration * sin_swing;
-        // Yaw is the direction of travel, atan(east velocity / speed).
-        let yaw = libm::atan2(east_velocity, self.speed);
-        let yaw_rate = self.speed * east_acceleration / (self.speed * self.speed + east_velocity * east_velocity);
+        // The heading is the direction of travel, atan(east velocity / speed).
+        let heading = libm::atan2(east_velocity, self.speed);
+        let heading_rate = self.speed * east_acceleration / (self.speed * self.speed + east_velocity * east_velocity);
         let roll_angular_frequency = TAU * self.roll_frequency;
         let (sin_roll, cos_roll) = libm::sincos(roll_angular_frequency * seconds);
         let roll = self.roll_rate / roll_angular_frequency * sin_roll;
@@ -128,8 +140,16 @@ impl Trajectory for Weave {
             position: Vec3::new::<length::meter>(self.speed * seconds, amplitude * sin_swing, 0.0),
             velocity: Vec3::new::<velocity::meter_per_second>(self.speed, east_velocity, 0.0),
             acceleration: Vec3::new::<acceleration::meter_per_second_squared>(0.0, east_acceleration, 0.0),
-            euler: Vector3::new(roll, 0.0, yaw),
-            euler_rate: Vector3::new(self.roll_rate * cos_roll, 0.0, yaw_rate),
+            attitude: RollPitchHeading {
+                roll: Angle::new::<angle::radian>(roll),
+                heading: Angle::new::<angle::radian>(heading),
+                ..RollPitchHeading::default()
+            },
+            attitude_rate: RollPitchHeadingRate {
+                roll: AngularVelocity::new::<angular_velocity::radian_per_second>(self.roll_rate * cos_roll),
+                heading: AngularVelocity::new::<angular_velocity::radian_per_second>(heading_rate),
+                ..RollPitchHeadingRate::default()
+            },
         }
     }
 }
@@ -203,7 +223,7 @@ impl<M: Trajectory> PrescribedMotion<M> {
     /// The state that `local` describes on this plane.
     fn state_from(&self, local: &LocalMotion) -> NavState15<f64> {
         let axes = self.plane.axes();
-        let to_plane: Rot<Body, Ltp> = Rot::from_raw(quaternion(local.euler));
+        let to_plane = Rot::<Body, Ltp>::from_roll_pitch_heading(local.attitude);
         NavState {
             position: self.plane.to_ecef(&local.position),
             velocity: axes * local.velocity,
@@ -223,36 +243,33 @@ impl<M: Trajectory> PrescribedMotion<M> {
         // Seen from the turning Earth, the specific force also supplies the Coriolis term.
         let force = acceleration - gravity(&state.position) + earth_rate().cross(state.velocity) * 2.0;
         Signals {
-            rate: body_rate(local.euler, local.euler_rate) + to_body * earth_rate(),
+            rate: body_rate(local.attitude, local.attitude_rate) + to_body * earth_rate(),
             force: to_body * force,
         }
     }
 }
 
-/// The rotation by roll, pitch and yaw, in the order of [`LocalMotion::euler`].
-fn quaternion(euler: Vector3<f64>) -> UnitQuaternion<f64> {
-    UnitQuaternion::from_euler_angles(euler.x, euler.y, euler.z)
-}
-
-/// The angular rate, in body axes, of a body whose roll, pitch and yaw are `euler` and are
-/// changing at `euler_rate`.
-fn body_rate(euler: Vector3<f64>, euler_rate: Vector3<f64>) -> Vec3<Body, AngularRate> {
-    let (sin_roll, cos_roll) = libm::sincos(euler.x);
-    let (sin_pitch, cos_pitch) = libm::sincos(euler.y);
+/// The angular rate, in body axes, of a body whose attitude is `attitude` and whose angles are
+/// changing at `rate`.
+fn body_rate(attitude: RollPitchHeading, rate: RollPitchHeadingRate) -> Vec3<Body, AngularRate> {
+    let (sin_roll, cos_roll) = libm::sincos(attitude.roll.value);
+    let (sin_pitch, cos_pitch) = libm::sincos(attitude.pitch.value);
+    // In rad/s.
+    let (roll, pitch, heading) = (rate.roll.value, rate.pitch.value, rate.heading.value);
     Vec3::new::<angular_velocity::radian_per_second>(
-        euler_rate.x - sin_pitch * euler_rate.z,
-        cos_roll * euler_rate.y + sin_roll * cos_pitch * euler_rate.z,
-        -sin_roll * euler_rate.y + cos_roll * cos_pitch * euler_rate.z,
+        roll - sin_pitch * heading,
+        cos_roll * pitch + sin_roll * cos_pitch * heading,
+        -sin_roll * pitch + cos_roll * cos_pitch * heading,
     )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{PrescribedMotion, Stationary, Trajectory, Weave, body_rate, quaternion};
+    use super::{PrescribedMotion, RollPitchHeadingRate, Stationary, Trajectory, Weave, body_rate};
     use strapdown::nalgebra::Vector3;
-    use strapdown::uom::si::f64::{Angle, Length, Time};
+    use strapdown::uom::si::f64::{Angle, AngularVelocity, Length, Time};
     use strapdown::uom::si::{acceleration, angle, angular_velocity, length, time, velocity};
-    use strapdown::{Geodetic, Micros, Vec3, earth_rate, gravity};
+    use strapdown::{Body, Geodetic, Ltp, Micros, RollPitchHeading, Rot, Vec3, earth_rate, gravity};
 
     /// Times spread over several periods of the default weave, none at a zero of its sines.
     const TIMES: [f64; 5] = [0.1, 1.7, 4.3, 8.9, 31.4];
@@ -269,9 +286,28 @@ mod tests {
         .unwrap()
     }
 
+    /// The attitude with roll, pitch and heading of `angles`, in radians.
+    fn attitude(angles: Vector3<f64>) -> RollPitchHeading {
+        RollPitchHeading {
+            roll: Angle::new::<angle::radian>(angles.x),
+            pitch: Angle::new::<angle::radian>(angles.y),
+            heading: Angle::new::<angle::radian>(angles.z),
+        }
+    }
+
+    /// Roll, pitch and heading in radians.
+    fn radians(attitude: RollPitchHeading) -> Vector3<f64> {
+        Vector3::new(attitude.roll, attitude.pitch, attitude.heading).map(|angle| angle.get::<angle::radian>())
+    }
+
+    /// The rates of roll, pitch and heading in rad/s.
+    fn radians_per_second(rate: RollPitchHeadingRate) -> Vector3<f64> {
+        Vector3::new(rate.roll, rate.pitch, rate.heading).map(|rate| rate.get::<angular_velocity::radian_per_second>())
+    }
+
     fn still() -> Stationary {
         Stationary {
-            euler: Vector3::new(0.1, -0.2, 1.0),
+            attitude: attitude(Vector3::new(0.1, -0.2, 1.0)),
         }
     }
 
@@ -291,8 +327,9 @@ mod tests {
                 error.norm().get::<acceleration::meter_per_second_squared>() < 1e-4,
                 "acceleration at {time} s"
             );
-            let euler_rate = (after.euler - before.euler) / (2.0 * STEP);
-            assert!((euler_rate - now.euler_rate).norm() < 1e-6, "Euler rates at {time} s");
+            let rate = (radians(after.attitude) - radians(before.attitude)) / (2.0 * STEP);
+            let error = rate - radians_per_second(now.attitude_rate);
+            assert!(error.norm() < 1e-6, "angle rates at {time} s");
         }
     }
 
@@ -304,18 +341,23 @@ mod tests {
         let east = 6.0 * 12.0 / core::f64::consts::TAU;
         let velocity = start.velocity.get::<velocity::meter_per_second>();
         assert!((velocity - Vector3::new(25.0, east, 0.0)).norm() < 1e-12);
-        assert!((start.euler.z - libm::atan2(east, 25.0)).abs() < 1e-15);
-        assert_eq!(start.euler.xy(), Vector3::zeros().xy());
+        let angles = radians(start.attitude);
+        assert!((angles.z - libm::atan2(east, 25.0)).abs() < 1e-15);
+        assert_eq!(angles.xy(), Vector3::zeros().xy());
     }
 
     #[test]
     fn body_rate_is_the_rotation_between_close_attitudes() {
-        let euler = Vector3::new(0.4, -0.7, 2.1);
-        let euler_rate = Vector3::new(0.3, -0.5, 0.8);
-        let before = quaternion(euler - euler_rate * STEP);
-        let after = quaternion(euler + euler_rate * STEP);
-        let turned = (before.inverse() * after).scaled_axis() / (2.0 * STEP);
-        assert!((body_rate(euler, euler_rate).si() - turned).norm() < 1e-7);
+        let angles = Vector3::new(0.4, -0.7, 2.1);
+        let rates = Vector3::new(0.3, -0.5, 0.8);
+        let turned_by = |angles| Rot::<Body, Ltp>::from_roll_pitch_heading(attitude(angles));
+        let before = turned_by(angles - rates * STEP);
+        let after = turned_by(angles + rates * STEP);
+        let turned = (before.raw().inverse() * after.raw()).scaled_axis() / (2.0 * STEP);
+        let [roll, pitch, heading] =
+            [rates.x, rates.y, rates.z].map(AngularVelocity::new::<angular_velocity::radian_per_second>);
+        let rate = RollPitchHeadingRate { roll, pitch, heading };
+        assert!((body_rate(attitude(angles), rate).si() - turned).norm() < 1e-7);
     }
 
     #[test]

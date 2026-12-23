@@ -15,8 +15,8 @@ use strapdown::nalgebra::{Matrix2, Matrix3, UnitQuaternion, Vector2, Vector3};
 use strapdown::uom::si::f64::{Angle, Length};
 use strapdown::uom::si::{angle, length, velocity};
 use strapdown::{
-    Estimator, FixVelocity, Geodetic, GnssFix, ImuIncrement, Ins, InsConfig, InsNoise, Micros, NavState15, SensorEvent,
-    SensorSample, SensorSource, StartState, Vec3,
+    Body, Estimator, FixVelocity, Geodetic, GnssFix, ImuIncrement, Ins, InsConfig, InsNoise, Ltp, Micros, NavState15,
+    Ned, RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource, StartState, Vec3,
 };
 use strapdown_cli::import::{self, ImportError, ImportSummary, SensorLoggerOptions};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
@@ -46,13 +46,21 @@ struct Turned {
 impl Trajectory for Turned {
     fn at(&self, seconds: f64) -> LocalMotion {
         let motion = self.weave.at(seconds);
-        let turn = UnitQuaternion::from_euler_angles(0.0, 0.0, self.heading);
+        let heading = Angle::new::<angle::radian>(self.heading);
+        let turn = Rot::<Body, Ltp>::from_roll_pitch_heading(RollPitchHeading {
+            heading,
+            ..RollPitchHeading::default()
+        });
+        let turn = turn.raw();
         LocalMotion {
             position: Vec3::from_si(turn * motion.position.si()),
             velocity: Vec3::from_si(turn * motion.velocity.si()),
             acceleration: Vec3::from_si(turn * motion.acceleration.si()),
-            euler: motion.euler + Vector3::new(0.0, 0.0, self.heading),
-            euler_rate: motion.euler_rate,
+            attitude: RollPitchHeading {
+                heading: motion.attitude.heading + heading,
+                ..motion.attitude
+            },
+            attitude_rate: motion.attitude_rate,
         }
     }
 }
@@ -73,7 +81,12 @@ fn motion() -> PrescribedMotion<Turned> {
 
 /// The rotation from the vehicle's axes to the phone's: tilted in every direction.
 fn mount() -> UnitQuaternion<f64> {
-    UnitQuaternion::from_euler_angles(0.5, -0.7, 2.4)
+    let angles = RollPitchHeading {
+        roll: Angle::new::<angle::radian>(0.5),
+        pitch: Angle::new::<angle::radian>(-0.7),
+        heading: Angle::new::<angle::radian>(2.4),
+    };
+    *Rot::<Body, Ned>::from_roll_pitch_heading(angles).raw()
 }
 
 /// The rotation from north, east, down to east, north, up, which an Android phone's quaternions refer
