@@ -33,7 +33,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
-      # No copyleft licenses, crates.io sources only, one copy of the crates that must be shared.
+      # No GPL, LGPL or AGPL, crates.io sources only, one copy of the crates that must be shared.
       # Rules and reasons: deny.toml. Security advisories are in audit.yml.
       - run: cargo deny --locked check bans licenses sources
       # Licenses only: the benchmarks need v1 from git, and v1's nalgebra beside v2's.

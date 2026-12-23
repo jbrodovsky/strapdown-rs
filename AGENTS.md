@@ -51,8 +51,9 @@ build can't find libclang, set `LIBCLANG_PATH` to the folder that holds `libclan
 - Library code never panics: no `unwrap`, `expect` or `panic!` outside tests. Return `NavError`.
 - Lints are denied for the whole workspace. If one is wrong here, relax it once in
   `[workspace.lints]` with a reason, never with an `#[allow]` at the call site.
-- No copyleft dependencies, dev-dependencies included: no GPL, LGPL, AGPL or MPL. `cargo deny` checks
-  it. Never add a copyleft license or an exception to deny.toml unless James approves it.
+- No GPL, LGPL or AGPL dependencies, dev-dependencies included. MPL-2.0 is the one copyleft license
+  allowed, for crates used unmodified. `cargo deny` checks the licenses. Never add another copyleft license or
+  an exception to deny.toml unless James approves it.
 - Crates under `crates/` need no C compiler. `strapdown` and `strapdown-physics` are `no_std`.
 - General algorithms (filters, gating, consistency statistics) belong in `estimate`, not here.
 
