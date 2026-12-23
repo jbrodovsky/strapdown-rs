@@ -1,0 +1,85 @@
+--- flight.orig.rs	2026-12-23 10:13:26.152689640 -0500
++++ flight.trial.rs	2026-12-23 10:17:46.745440661 -0500
+@@ -53,10 +53,10 @@
+ }
+ 
+ /// A stage that was interrupted, and for how long it had been going on.
+-#[derive(Debug, Clone, Copy)]
+-struct Held {
++struct Held<M> {
+     stage: Stage,
+     elapsed: Micros,
++    memory: M,
+ }
+ 
+ /// An armed vehicle.
+@@ -73,7 +73,9 @@
+     leg: Option<(Leg, Velocity)>,
+     instruction: Option<Failure>,
+     /// While the vehicle holds: what it goes on with.
+-    held: Option<Held>,
++    held: Option<Held<V::Memory>>,
++    /// What a failsafe has interrupted.
++    overridden: Option<Held<V::Memory>>,
+     is_on_the_ground: bool,
+     /// Where the vehicle was armed.
+     start: PathPoint,
+@@ -143,6 +145,7 @@
+             leg: None,
+             instruction: None,
+             held: None,
++            overridden: None,
+             is_on_the_ground: true,
+             start: start_place,
+             place: start_place,
+@@ -161,18 +164,40 @@
+         self.held = (mode == Mode::Hold).then(|| Held {
+             stage: self.stage,
+             elapsed: self.elapsed(now),
++            memory: core::mem::take(&mut self.memory),
+         });
+         self.begin(self.route.begin(mode, self.stage.item, self.place), now);
+     }
+ 
+     /// Goes on with what is held.
+     pub(crate) fn go_on(&mut self, now: Micros) {
+-        if let Some(Held { stage, elapsed }) = self.held.take() {
++        let held = self.held.take();
++        self.resume(held, now);
++    }
++
++    fn resume(&mut self, interrupted: Option<Held<V::Memory>>, now: Micros) {
++        if let Some(Held { stage, elapsed, memory }) = interrupted {
+             self.begin(stage, now);
+             self.begun = now.since(elapsed).unwrap_or(now);
++            self.memory = memory;
+         }
+     }
+ 
++    /// Task 6: a failsafe begins `mode`. What the user asked for waits.
++    #[allow(dead_code)]
++    pub(crate) fn override_with(&mut self, mode: Mode, now: Micros) {
++        let asked = Held { stage: self.stage, elapsed: self.elapsed(now), memory: core::mem::take(&mut self.memory) };
++        self.overridden.get_or_insert(asked);
++        self.begin(self.route.begin(mode, self.stage.item, self.place), now);
++    }
++
++    /// Task 6: the problem is over.
++    #[allow(dead_code)]
++    pub(crate) fn give_back(&mut self, now: Micros) {
++        let asked = self.overridden.take();
++        self.resume(asked, now);
++    }
++
+     fn begin(&mut self, stage: Stage, now: Micros) {
+         self.stage = stage;
+         self.begun = now;
+@@ -214,7 +239,7 @@
+         let situation = Situation {
+             state,
+             // Without a leg, it is still that of the manoeuvre before.
+-            setpoint: self.status.setpoint.filter(|_| self.leg.is_some()),
++            setpoint: self.status.setpoint.filter(|_| self.leg.is_some() && self.instruction.is_none()),
+             height_above_ground: self.height_above_ground(&state, now),
+             start: self.start,
+             elapsed: self.elapsed(now).as_time(),
