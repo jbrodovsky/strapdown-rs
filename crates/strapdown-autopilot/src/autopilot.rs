@@ -24,6 +24,7 @@
 //! | The path, or the vehicle with its command | The vehicle stays at the attitude and thrust that it wanted last |
 //! | The attitude law or the allocation | The actuators stay as they were set last |
 //! | There is no state for the present time | The actuators stay as they were set last |
+//! | The airspeed, for a vehicle that needs it | Everything, as [below](self#when-the-airspeed-sensor-fails) |
 //!
 //! This bridges a short failure. After a longer one, something else has to act, and the status says when. For that,
 //! [`Status::state`] counts, and not [`Status::event`]: a sensor whose samples are always refused doesn't stop a
@@ -77,8 +78,8 @@
 //!
 //! A reading that is older than 0.3 s counts as none, and [`FlightState::dynamic_pressure`] is `None` then. A
 //! [`FixedWing`](crate::FixedWing) flies on without it, and [says how](crate::fixed_wing#without-an-airspeed-sensor).
-//! It can't hold a tight orbit then, and **the [`Status`] doesn't show that readings are missing**. A reading that
-//! isn't a number, or that was measured in the future, is refused, and the last good one stays.
+//! It can't hold a tight orbit then. [`Status::airspeed`] says that a vehicle has to do without its airspeed, and since
+//! when. A reading that isn't a number, or that was measured in the future, is refused, and the last good one stays.
 //!
 //! # Before the first leg or command
 //!
@@ -168,6 +169,9 @@ pub struct Status {
     pub attitude: Option<Failure>,
     /// [`Vehicle::allocate`] failed.
     pub allocation: Option<Failure>,
+    /// The vehicle has to do without its airspeed: [`Vehicle::check_airspeed`] says why. A vehicle that doesn't need
+    /// its airspeed never has a failure here.
+    pub airspeed: Option<Failure>,
     /// What the path asked for last, with the distance from the leg and the way that is left. `None` until the path
     /// has been worked out for the leg given to [`Autopilot::follow`] last, and while the vehicle holds a command.
     pub setpoint: Option<PathSetpoint>,
@@ -566,6 +570,9 @@ where
 
     /// From the state to the actuators. The IMU has a sample every `sample_time`.
     fn control(&mut self, state: &FlightState, sample_time: Time) {
+        self.progress
+            .airspeed
+            .note(state.time, self.vehicle.check_airspeed(state));
         if self.samples_since_command >= self.config.samples_per_command {
             self.samples_since_command = 0;
             let command_time = sample_time * f64::from(self.config.samples_per_command);
@@ -634,6 +641,7 @@ where
             command,
             attitude,
             allocation,
+            airspeed,
         } = &self.progress;
         Status {
             event: event.failure,
@@ -642,6 +650,7 @@ where
             command: command.failure,
             attitude: attitude.failure,
             allocation: allocation.failure,
+            airspeed: airspeed.failure,
             setpoint: self.setpoint,
             without_imu_data: self.without_imu_data,
         }
@@ -669,6 +678,7 @@ struct Progress {
     command: PartProgress,
     attitude: PartProgress,
     allocation: PartProgress,
+    airspeed: PartProgress,
 }
 
 /// When a part worked last, and why it doesn't any more.
@@ -746,6 +756,7 @@ mod tests {
         Command,
         Attitude,
         Allocation,
+        Airspeed,
     }
 
     /// The parts of these tests do nothing but fail when they are told to, and count or keep what they are given.
@@ -939,6 +950,10 @@ mod tests {
                     thrust: Force::new::<force::newton>(0.0),
                 },
             })
+        }
+
+        fn check_airspeed(&self, _: &FlightState) -> Result<(), ControlFault> {
+            self.switch.check(Trouble::Airspeed, ControlFault::AirspeedNotBelieved)
         }
     }
 
@@ -1303,6 +1318,16 @@ mod tests {
             found: Micros(40_000),
         };
         check_failure(Trouble::OldSolution, setting(6, 2.0), status, 11, fault.into());
+    }
+
+    #[test]
+    fn an_airspeed_that_the_vehicle_cannot_use_stops_nothing() {
+        let status = |failure| Status {
+            airspeed: Some(failure),
+            ..Status::default()
+        };
+        let fault = ControlFault::AirspeedNotBelieved;
+        check_failure(Trouble::Airspeed, setting(16, 4.0), status, 11, fault);
     }
 
     /// Whoever waits for the loss of the state must see when it began, whatever else is refused before and after.

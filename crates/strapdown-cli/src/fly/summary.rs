@@ -163,7 +163,7 @@ pub(super) struct FlightTotal {
     measurements: Vec<MeasurementSummary>,
     failures: Vec<PartFailure>,
     /// Since when each part has failed that failed in the last step.
-    failing: [Option<Micros>; 6],
+    failing: [Option<Micros>; 7],
 }
 
 impl FlightTotal {
@@ -224,6 +224,7 @@ impl FlightTotal {
             ("command", status.command),
             ("attitude controller", status.attitude),
             ("allocation", status.allocation),
+            ("airspeed", status.airspeed),
         ];
         for ((part, failure), failing) in parts.into_iter().zip(&mut self.failing) {
             let since = failure.map(|failure| failure.since);

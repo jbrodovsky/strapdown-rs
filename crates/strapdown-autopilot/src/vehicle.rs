@@ -149,4 +149,18 @@ pub trait Vehicle {
         demand: &TorqueThrust,
         now: &FlightState,
     ) -> Result<Allocated<Self::Actuators>, ControlFault>;
+
+    /// Says whether the vehicle can use the [`dynamic_pressure`](FlightState::dynamic_pressure) of this state. The answer
+    /// goes into [`Status::airspeed`](crate::Status::airspeed) and changes nothing else.
+    ///
+    /// A vehicle that flies by its airspeed says here when it has to do without. Any other keeps this default, which is
+    /// always content.
+    ///
+    /// # Errors
+    ///
+    /// - [`ControlFault::AirspeedMissing`] without a reading.
+    /// - [`ControlFault::AirspeedNotBelieved`] with one that the vehicle ignores.
+    fn check_airspeed(&self, _now: &FlightState) -> Result<(), ControlFault> {
+        Ok(())
+    }
 }

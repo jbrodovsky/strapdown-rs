@@ -343,7 +343,7 @@ through the air for the aircraft.
 | | `airspeed_m_s` | only with `"gusts"`: how fast the vehicle flies through the air, one for the whole flight. For a multirotor that hovers, that is the speed of the wind | required |
 | `[source.sensors]` | `imu_vibration` | factor on the noise of the IMU, a Bosch BMI088; 1 is one on a table | 5.0 |
 | | `gnss`, `baro`, `mag` | whether there is such a sensor | `true` |
-| | `airspeed` | whether there is an airspeed sensor | `true` for the aircraft |
+| | `airspeed` | whether there is an airspeed sensor. The aircraft flies without one too, but not on a tight orbit, and the summary says that it is missing | `true` for the aircraft |
 | | `gnss_interval_s` | time from one fix to the next, 0.001 or more | 1.0 |
 | | `gnss_delay_s` | how long after it was measured a fix is available. **From 0.004 on, one IMU sample, the estimators use none of the fixes**: they can't go back in time yet, and the vehicle gets lost | 0.0 |
 | | `gnss_position_m` | standard deviations of a fix's position to the north, to the east and down | `[1.5, 1.5, 3.0]` |

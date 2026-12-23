@@ -283,6 +283,23 @@ fn a_folder_in_the_place_of_an_output_is_refused_before_the_flight() {
     }
 }
 
+/// An aircraft needs its airspeed, and flies on without it. A multirotor doesn't ask for it.
+#[test]
+fn a_flight_without_an_airspeed_sensor_says_so_if_the_vehicle_needs_one() {
+    for vehicle in [VehicleKind::FixedWing, VehicleKind::Multirotor] {
+        let mut config = one_line(vehicle, 20.0, &folder("no_airspeed"));
+        config.source.sensors.airspeed = Some(false);
+        let printed = fly::run(&config).unwrap().to_string();
+        let expected = match vehicle {
+            VehicleKind::FixedWing => {
+                "The airspeed failed at 0.004 s: airspeed: there is no reading, or only an old one"
+            }
+            VehicleKind::Multirotor => "No part of the autopilot failed.",
+        };
+        assert!(printed.contains(expected), "{printed}");
+    }
+}
+
 /// Runs `strapdown fly flight.toml` in `folder`.
 fn fly_command(folder: &Path) -> Printed {
     let mut command = Command::new(env!("CARGO_BIN_EXE_strapdown"));

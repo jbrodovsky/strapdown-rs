@@ -25,7 +25,7 @@ use strapdown_physics::Airframe;
 
 use crate::fixed_wing;
 use crate::flight::{
-    Flight, HEIGHT_LIMIT, Moment, assert_all_healthy, assert_healthy, cross_track, height_of, point, rms,
+    Flight, HEIGHT_LIMIT, Moment, SAMPLE, assert_all_healthy, assert_healthy, cross_track, height_of, point, rms,
 };
 use crate::multirotor::{CROSS_TRACK_LIMIT, World, climb, flight, geometric, line_of_sight, world, x500};
 use crate::sensing::{InsWith, State, ekf, ins, pascals};
@@ -573,23 +573,44 @@ fn lose_airspeed(events: &mut Vec<SensorEvent>) {
 }
 
 /// The pitot tube fails after 20 s of a climb, for 40 s, and then it works again. All the time, the aircraft keeps to
-/// the usual limits, and none of its parts fails.
+/// the usual limits, and only the status of the airspeed shows the failure.
 #[test]
 fn without_an_airspeed_the_aircraft_stays_on_its_leg_and_fast_enough() {
-    let failure = Micros(20_000_000)..Micros(60_000_000);
-    for (name, change) in [
-        (
-            "airspeed stuck at zero",
-            stick_airspeed_at_zero as fn(&mut Vec<SensorEvent>),
-        ),
-        ("no airspeed", lose_airspeed),
-    ] {
+    // With the step after it, the next good reading comes.
+    let failure = Micros(20_000_000)..Micros(60_004_000);
+    // A dead sensor is noticed once its last reading is 0.3 s old. There is one every 20 ms.
+    let stuck = (
+        "airspeed stuck at zero",
+        stick_airspeed_at_zero as fn(&mut Vec<SensorEvent>),
+        ControlFault::AirspeedNotBelieved,
+        Micros(20_000_000),
+    );
+    let dead = (
+        "no airspeed",
+        lose_airspeed as fn(&mut Vec<SensorEvent>),
+        ControlFault::AirspeedMissing,
+        Micros(20_280_000),
+    );
+    for (name, change, fault, noticed) in [stuck, dead] {
         for wind in fixed_wing::WINDS {
             let mut flight = fixed_wing::flight(ekf, fixed_wing::line_of_sight(), fixed_wing::geometric(), wind);
             flight.follow(fixed_wing::climb());
-            let moments = flight.fly_with_changed_events(failure.clone(), Micros(80_000_000), change);
-            assert_all_healthy(&moments);
+            let mut moments = flight.fly_with_changed_events(failure.clone(), Micros(80_000_000), change);
             fixed_wing::check_flight(&format!("{name}, wind {wind:?}"), &moments, fixed_wing::climb());
+
+            let failures: Vec<_> = moments
+                .iter_mut()
+                .filter_map(|moment| moment.output.status.airspeed.take())
+                .collect();
+            assert_all_healthy(&moments);
+            let first = failures.first().unwrap();
+            let late = first.since.since(noticed).unwrap();
+            assert!(late < Micros(20_000), "{name}: {first:?}");
+            assert_eq!(first.fault, fault);
+            assert!(failures.iter().all(|failure| failure == first), "{name}");
+            // From then on until the sensor works again.
+            let lasted = Micros(60_004_000).since(first.since).unwrap();
+            assert_eq!(failures.len(), usize::try_from(lasted.0 / SAMPLE.0).unwrap(), "{name}");
         }
     }
 }

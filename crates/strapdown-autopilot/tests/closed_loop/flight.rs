@@ -14,7 +14,7 @@ use strapdown_physics::{Airframe, Simulator};
 use crate::sensing::{meters, plane};
 
 /// The time from one IMU sample to the next.
-const SAMPLE: Micros = Micros(4_000);
+pub(crate) const SAMPLE: Micros = Micros(4_000);
 pub(crate) const SAMPLES_PER_SECOND: usize = 250;
 
 /// The limit for the RMS error of the height, in metres.

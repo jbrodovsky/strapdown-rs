@@ -36,15 +36,16 @@
 //! speed v over the ground. At 25 m/s, that is 110 m in still air, and 172 m where a wind of a quarter of that comes
 //! from behind. In such a wind, an Aerosonde got up to 103 m off an orbit of 120 m, and up to 7 m off one of 175 m.
 //!
-//! **Nothing in the [`Status`](crate::Status) says that readings are missing or not believed.** Every part is healthy
-//! all the time, also that far off the orbit. Whoever has to know must watch the sensor.
+//! **[`Status::airspeed`](crate::Status::airspeed) says that readings are missing or not believed.** All other parts are
+//! healthy all the time, also that far off the orbit.
 //!
-//! **A reading below 60 % of the stall speed counts as none.** In the air, it means either that the sensor is dead, or
+//! **A reading below 60 % of the stall speed isn't believed, and counts as none.** So the status shows a failure until
+//! the aircraft is fast enough in its take-off. In the air, such a reading means either that the sensor is dead, or
 //! that the aircraft has stopped flying. The same is right for both. A simulated Aerosonde that is let go at rest flies
 //! again after it has lost 40 m, with a sensor that works and with one that is stuck at zero.
 //!
-//! **A sensor that is stuck at a believable airspeed isn't noticed.** Stuck at 28 m/s with 25 m/s asked for, an
-//! Aerosonde slows down to 20.9 m/s and flies 7 m too low.
+//! **A sensor that is stuck at a believable airspeed isn't noticed, and the status shows nothing.** Stuck at 28 m/s with
+//! 25 m/s asked for, an Aerosonde slows down to 20.9 m/s and flies 7 m too low.
 //!
 //! # When the motor fails
 //!
@@ -432,15 +433,24 @@ impl FixedWing {
     /// How the air comes at the aircraft, as its sensor says, or as in cruise without a reading.
     fn airflow(&self, now: &FlightState) -> Result<Airflow, ControlFault> {
         let density = standard_atmosphere(now.height)?.density.value;
-        let reading = now.dynamic_pressure.map(|reading| reading.value);
-        let believed = reading.filter(|reading| reading.is_finite() && *reading >= self.least_reading);
+        let believed = self.believed_reading(now);
         let dynamic_pressure = believed.unwrap_or(self.cruise_pressure);
         Ok(Airflow {
             density,
             dynamic_pressure,
             airspeed: airspeed_at(dynamic_pressure, density),
-            is_measured: believed.is_some(),
+            is_measured: believed.is_ok(),
         })
+    }
+
+    /// The dynamic pressure that the airspeed sensor read, in Pa.
+    fn believed_reading(&self, now: &FlightState) -> Result<f64, ControlFault> {
+        let reading = now.dynamic_pressure.ok_or(ControlFault::AirspeedMissing)?.value;
+        if reading.is_finite() && reading >= self.least_reading {
+            Ok(reading)
+        } else {
+            Err(ControlFault::AirspeedNotBelieved)
+        }
     }
 
     /// The bank that the aircraft has now, in rad, but no more than the largest in which the wing can carry it. Beyond
@@ -512,6 +522,10 @@ impl Vehicle for FixedWing {
                 thrust: Force::new::<force::newton>(missing_thrust),
             },
         })
+    }
+
+    fn check_airspeed(&self, now: &FlightState) -> Result<(), ControlFault> {
+        self.believed_reading(now).map(|_| ())
     }
 }
 
@@ -1106,6 +1120,26 @@ mod tests {
             ..without
         };
         assert_eq!(first(&turning, &slow)[0], 0.0);
+    }
+
+    #[test]
+    fn it_says_why_it_flies_without_a_reading() {
+        let check = |dynamic_pressure| {
+            vehicle().check_airspeed(&FlightState {
+                dynamic_pressure,
+                ..flying(25.0)
+            })
+        };
+        assert_eq!(check(None), Err(ControlFault::AirspeedMissing));
+        for (airspeed, expected) in [
+            (0.0, Err(ControlFault::AirspeedNotBelieved)),
+            (10.4, Err(ControlFault::AirspeedNotBelieved)),
+            (f64::NAN, Err(ControlFault::AirspeedNotBelieved)),
+            (10.6, Ok(())),
+            (25.0, Ok(())),
+        ] {
+            assert_eq!(check(flying(airspeed).dynamic_pressure), expected, "{airspeed} m/s");
+        }
     }
 
     #[test]
