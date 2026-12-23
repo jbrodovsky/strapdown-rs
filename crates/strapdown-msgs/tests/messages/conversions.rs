@@ -6,7 +6,7 @@ use strapdown::{
     Covariance, Geodetic, HiddenMovement, LatitudeLongitude, Micros, Missing, Movement, NavError, NavSolution,
     RollPitchHeading, Rot, SensorProblem, Vec3,
 };
-use strapdown_autopilot::{ControlFault, Mode, Obstacle, Refusal};
+use strapdown_autopilot::{ControlFault, Failsafe, Mode, Obstacle, Refusal};
 use strapdown_msgs::message;
 
 use crate::samples;
@@ -108,10 +108,20 @@ fn a_refusal_reads_the_same_on_the_other_side() {
         Refusal::InTheAir,
         Refusal::Committed,
         Refusal::NothingHeld,
+        Refusal::OutsideFence,
     ];
     refusals.extend(modes.map(Refusal::Already));
     for refusal in refusals {
         assert_eq!(message::Refusal::from(refusal).to_string(), refusal.to_string());
+    }
+}
+
+#[test]
+fn a_fence_reads_the_same_on_the_other_side() {
+    let obstacle = Obstacle::CrossesFence { item: 3, fence: 2 };
+    assert_eq!(message::Obstacle::from(obstacle).to_string(), obstacle.to_string());
+    for failsafe in [Failsafe::OutsideFence { fence: 2 }, Failsafe::LosesHeight] {
+        assert_eq!(message::Failsafe::from(failsafe).to_string(), failsafe.to_string());
     }
 }
 

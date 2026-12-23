@@ -12,7 +12,7 @@ mod stand_in;
 use strapdown::Estimator;
 use strapdown_autopilot::{Mission, Mode};
 use strapdown_msgs::message::{
-    CommanderStatus, Fault, Missing, MissionAnswer, MissionRefusal, NotReady, Obstacle, Refusal, Request,
+    CommanderStatus, Failsafe, Fault, Missing, MissionAnswer, MissionRefusal, NotReady, Obstacle, Refusal, Request,
     RequestAnswer, Solution, Status,
 };
 use strapdown_msgs::{
@@ -199,6 +199,31 @@ fn a_flight_can_be_held_and_turned_back_over_the_line() {
     assert_eq!(words_of(&line.step()), "Hold 2, loiter, in the air");
     assert_eq!(line.ask(Request::Return), Some(answer(Request::Return, Ok(()))));
     assert!(words_of(&line.step()).starts_with("Return"));
+}
+
+#[test]
+fn a_failsafe_shows_in_the_status() {
+    let mut line = Line::new(Bench::ready());
+    assert_eq!(line.ask(Request::Arm), Some(answer(Request::Arm, Ok(()))));
+    line.bench
+        .go_on_until(|status| armed(status).stage.mode == Mode::Mission);
+    assert_eq!(line.ask(Request::Hold), Some(answer(Request::Hold, Ok(()))));
+    let mut belief = line.bench.belief.get();
+    belief.sigma = 60.0;
+    line.bench.belief.set(belief);
+    line.bench
+        .go_on_until(|status| armed(status).stage.mode == Mode::Descend);
+    let CommanderStatus::Armed(received) = line.step().commander else {
+        panic!("it is disarmed");
+    };
+    assert_eq!(received.failsafe, Some(Failsafe::NavigationLost));
+
+    line.bench.without_imu = true;
+    line.bench.go_on(0.2);
+    let CommanderStatus::Disarmed(received) = line.step().commander else {
+        panic!("it is armed");
+    };
+    assert_eq!(received.failed.unwrap().fault, Fault::Navigation);
 }
 
 /// `Ok` to a mission says that it is stored. The next status says that this vehicle can't fly it.

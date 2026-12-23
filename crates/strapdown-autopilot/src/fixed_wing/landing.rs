@@ -19,7 +19,7 @@
 //! | Circle | It flies to a circle beside the slope, and round it until it has the height at which the slope begins | It is at the circle and at its height, and points along the slope |
 //! | Slope | It flies down a straight line to the place, at a set airspeed | It sinks as fast as the flare allows at this height |
 //! | Flare | Motor off, wings level. The lower it is, the slower it sinks | It hasn't sunk for a moment, so the ground carries it |
-//! | Slide | The same, on the ground | It stands still. The landing is over |
+//! | Slide | The same, on the ground | It stands still, or must have stopped by now. The landing is over |
 //!
 //! All numbers are in the [`FixedWingProcedures`], most of them in the part for the [landing](LandingProcedure).
 //!
@@ -145,6 +145,8 @@ pub(super) struct Touchdown {
     ground: Length,
     doesnt_sink: Lasting,
     stands_still: Lasting,
+    /// Since when it has been sliding.
+    touched_at: Option<Time>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,6 +165,7 @@ impl Touchdown {
             ground: height,
             doesnt_sink: Lasting(None),
             stands_still: Lasting(None),
+            touched_at: None,
         }
     }
 
@@ -178,7 +181,7 @@ impl Touchdown {
         let is_carried = self.doesnt_sink.for_long(doesnt_sink, now.elapsed, procedure);
         // This counts in every phase. An aircraft that has come down on a hill is down, too.
         let stands_still = speed < procedure.standstill_speed;
-        let has_stopped = self.stands_still.for_long(stands_still, now.elapsed, procedure);
+        let mut has_stopped = self.stands_still.for_long(stands_still, now.elapsed, procedure);
 
         let flare_sink_rate = procedure.sink_rate_at(height);
         let must_flare = sink_rate >= flare_sink_rate || height <= procedure.latest_flare;
@@ -187,6 +190,11 @@ impl Touchdown {
             Phase::Flare if is_carried => Phase::Slide,
             phase => phase,
         };
+
+        if self.phase == Phase::Slide {
+            let touched_at = *self.touched_at.get_or_insert(now.elapsed);
+            has_stopped |= now.elapsed - touched_at >= procedure.longest_slide;
+        }
 
         let flare = Instruction::Command(FixedWingCommand::Flare {
             sink_rate: flare_sink_rate,
@@ -403,6 +411,18 @@ mod tests {
         assert_eq!(told(-0.5, 15.0, 2.2), Progress::OnTheGround);
         assert_eq!(told(0.0, 0.5, 6.0), Progress::OnTheGround);
         assert_eq!(told(0.0, 0.2, 6.5), Progress::Done);
+    }
+
+    /// Without GNSS, its speed may be wrong by many m/s.
+    #[test]
+    fn it_is_done_20_s_after_it_touched_the_ground() {
+        let mut touchdown = Touchdown::on_ground_at(place().height);
+        let mut told = |sink_rate, elapsed| go_on(&mut touchdown, &at(0.1, sink_rate, 15.0, None, elapsed)).1;
+        assert_eq!(told(0.5, 0.0), Progress::Committed);
+        assert_eq!(told(0.0, 1.0), Progress::Committed);
+        assert_eq!(told(0.0, 1.5), Progress::OnTheGround);
+        assert_eq!(told(0.0, 21.4), Progress::OnTheGround);
+        assert_eq!(told(0.0, 21.5), Progress::Done);
     }
 
     /// It has come down on a hill, long before it would have flared.

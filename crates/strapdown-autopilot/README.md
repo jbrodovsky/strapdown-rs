@@ -7,8 +7,9 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
 
 - a commander (`Commander`), which takes a vehicle through a whole `Mission`: take off, fly to waypoints, loiter,
   return and land. It aligns the navigation on the ground, says all that still keeps the vehicle from being armed,
-  and disarms it after the landing. It can be asked to hold, go on, return or land on the way. There are no failsafes
-  yet: the commander says what is wrong, but doesn't act on it;
+  and disarms it after the landing. It can be asked to hold, go on, return or land on the way. If a part
+  fails, the navigation is lost, it can't hold its height or gets over a `Geofence`, it switches its motors off, comes
+  down level or returns, and says why (`Failsafe`);
 - the standard autopilot (`Autopilot`): one step from sensor events to actuator settings, made of an
   estimator of `strapdown` and the parts below. It follows a leg, or holds a command such as a place to
   hover at. When a part fails, the vehicle goes on with what it had last, and the step says which part it is

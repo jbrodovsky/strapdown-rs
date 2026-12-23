@@ -102,6 +102,7 @@ fn landing() -> LandingProcedure {
         latest_flare: meters(2.0),
         settling_time: seconds(0.5),
         standstill_speed: meters_per_second(1.0),
+        longest_slide: seconds(20.0),
     }
 }
 

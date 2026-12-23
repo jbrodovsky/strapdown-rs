@@ -14,7 +14,7 @@ use strapdown_autopilot::regulate::geometric::AttitudeController;
 use strapdown_autopilot::{
     Allocated, Armed, AttitudeThrust, Commander, CommanderConfig, CommanderOutput, CommanderStatus, ControlFault,
     Disarmed, FlightState, Instruction, Manoeuvre, Manoeuvres, Mission, MissionItem, Mode, Multirotor, PathFollower,
-    Progress, Request, Situation, TorqueThrust, TrajectoryPoint, Vehicle,
+    Progress, Request, Situation, TorqueThrust, TrajectoryPoint, Vehicle, lost_limits,
 };
 use strapdown_physics as physics;
 use strapdown_physics::{Earth, Environment, FlightDynamics, Ground, SensorSuite, Simulator, SimulatorConfig};
@@ -122,6 +122,7 @@ impl Stand {
             actuators_off: off(),
             samples_per_command: 5,
             health_limits: HealthLimits::default(),
+            lost_limits: lost_limits(),
             return_height: meters(30.0),
         };
         let make_estimator: MakeEstimator = |start| Ok(ins_from(ekf, start));

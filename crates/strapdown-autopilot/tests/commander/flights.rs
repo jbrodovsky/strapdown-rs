@@ -1,17 +1,13 @@
 //! Whole flights, from disarmed to disarmed, and what the vehicle is told meanwhile.
 
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
-
-use strapdown::uom::si::f64::{AngularVelocity, Length, Time, Velocity};
-use strapdown::uom::si::{angle, length, time, velocity};
+use strapdown::uom::si::{angle, length, time};
 use strapdown::{Doubt, Micros, NavQuantity, RangeSample, SensorSample};
 use strapdown_autopilot::{
-    Allocated, AttitudeThrust, ControlFault, Failure, FlightState, Instruction, LASTING_DOUBT, Manoeuvre, Manoeuvres,
-    Mode, PathPoint, Progress, Request, Situation, TorqueThrust, Vehicle,
+    ControlFault, Failsafe, Failure, LASTING_DOUBT, LASTING_FAILURE, Manoeuvre, Mode, PathPoint, Progress, Request,
 };
 
-use crate::bench::{Bench, HEADING, SAMPLE, armed, demo_mission, disarmed, in_words, is_disarmed, meters};
+use crate::bench::{Bench, HEADING, SAMPLE, after, armed, demo_mission, disarmed, in_words, is_disarmed, meters};
+use crate::listener::{Told, listen};
 use crate::stand_in::{StandIn, Word};
 
 /// What a flight of the demo mission says of itself, what its actuators do meanwhile, and for how many seconds. At
@@ -175,92 +171,6 @@ fn it_gives_up_if_its_navigation_is_not_trusted_in_time() {
     assert!(disarmed(&bench.step().status).gave_up.is_none());
 }
 
-/// What a vehicle was told at one moment.
-struct Told {
-    manoeuvre: Manoeuvre,
-    situation: Situation,
-    /// How often its memory had been used before.
-    memory: u32,
-}
-
-/// What a [`Listener`] was told, and what it says and wants in the place of a [`StandIn`].
-#[derive(Default)]
-struct Script {
-    told: RefCell<Vec<Told>>,
-    /// The speed on all lines, in m/s. The path refuses zero.
-    speed: Cell<f64>,
-    /// How far it has got. `None` is as far as a stand-in.
-    progress: Cell<Option<Progress>>,
-}
-
-/// A [`StandIn`] that takes down what it is told, and follows a script.
-#[derive(Clone)]
-struct Listener {
-    vehicle: StandIn,
-    script: Rc<Script>,
-}
-
-impl Vehicle for Listener {
-    type Command = Word;
-    type Actuators = Word;
-
-    fn attitude_and_thrust(
-        &mut self,
-        command: &Word,
-        now: &FlightState,
-        elapsed: Time,
-    ) -> Result<AttitudeThrust, ControlFault> {
-        self.vehicle.attitude_and_thrust(command, now, elapsed)
-    }
-
-    fn allocate(&mut self, demand: &TorqueThrust, now: &FlightState) -> Result<Allocated<Word>, ControlFault> {
-        self.vehicle.allocate(demand, now)
-    }
-
-    fn max_course_rate(&self, speed: Velocity, height: Length) -> Result<AngularVelocity, ControlFault> {
-        self.vehicle.max_course_rate(speed, height)
-    }
-}
-
-impl Manoeuvres for Listener {
-    type Memory = u32;
-
-    fn fly(&self, manoeuvre: &Manoeuvre, now: &Situation, memory: &mut u32) -> (Instruction<Word, Word>, Progress) {
-        self.script.told.borrow_mut().push(Told {
-            manoeuvre: *manoeuvre,
-            situation: *now,
-            memory: *memory,
-        });
-        *memory = memory.saturating_add(1);
-        let (instruction, progress) = self.vehicle.fly(manoeuvre, now, &mut ());
-        let speed = Velocity::new::<velocity::meter_per_second>(self.script.speed.get());
-        let instruction = match instruction {
-            Instruction::Follow { leg, .. } => Instruction::Follow { leg, speed },
-            other => other,
-        };
-        (instruction, self.script.progress.get().unwrap_or(progress))
-    }
-
-    fn check(&self, manoeuvre: &Manoeuvre) -> Result<(), ControlFault> {
-        self.vehicle.check(manoeuvre)
-    }
-}
-
-/// A bench with a [`Listener`] that has just been armed, and its script. It flies at 10 m/s.
-fn listen() -> (Bench<Listener>, Rc<Script>) {
-    let script = Rc::<Script>::default();
-    script.speed.set(10.0);
-    let listener = Listener {
-        vehicle: StandIn::default(),
-        script: Rc::clone(&script),
-    };
-    let mut bench = Bench::with(listener, Micros(500_000));
-    bench.commander.load(demo_mission()).unwrap();
-    bench.get_ready();
-    bench.commander.request(Request::Arm).unwrap();
-    (bench, script)
-}
-
 /// Whether the path has been worked out since the manoeuvre began, the time since then, and what the vehicle remembers
 /// are all new with each manoeuvre. After a hold, the time and the memory of a line go on. Those of a landing don't.
 #[test]
@@ -367,16 +277,19 @@ fn a_leg_that_is_refused_shows_and_has_no_setpoint() {
         fault: ControlFault::Path("the speed is not positive"),
     };
     assert_eq!(armed(&output.status).refused_leg, Some(failure));
-    for _ in 0..100 {
+    for _ in 0..30 {
         let output = bench.step();
         let armed = armed(&output.status);
         assert_eq!(armed.refused_leg, Some(failure));
         assert!(armed.autopilot.setpoint.is_some() && !has_setpoint());
         assert_eq!(output.actuators, Word("follow a leg"));
     }
-    // The next manoeuvre can be flown.
-    let output = bench.go_on_until(|status| in_words(status) == "Mission 3, loiter, in the air");
-    assert_eq!(armed(&output.status).refused_leg, None);
+    // When that has lasted for long enough, it comes down.
+    let output = bench.go_on_until(|status| in_words(status) == "Descend 2, descend, in the air");
+    assert!(bench.time.since(failure.since).unwrap() <= after(LASTING_FAILURE, Micros(30_000)));
+    let armed = armed(&output.status);
+    assert_eq!(armed.refused_leg, None);
+    assert_eq!(armed.failsafe, Some(Failsafe::CannotFollow(failure)));
 }
 
 /// GNSS is lost as the vehicle begins to take off. On its launcher it gives up, and in the air it flies on.

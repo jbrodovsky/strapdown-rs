@@ -103,6 +103,8 @@ pub enum Refusal {
     NotReady(NotReady),
     /// Its estimator or its autopilot couldn't be made. A setting is wrong.
     Fault(Fault),
+    /// It is on the wrong side of a fence, so it can only return or land.
+    OutsideFence,
 }
 
 // ---- Missions ----
@@ -207,6 +209,8 @@ pub struct Disarmed {
     pub ready: Result<(), NotReady>,
     /// If it gave up its last take-off, what it couldn't trust.
     pub gave_up: Option<Doubts>,
+    /// If its last flight ended because a part failed, how that was. **It may have been in the air.**
+    pub failed: Option<Failure>,
 }
 
 /// How an armed vehicle is getting on.
@@ -216,17 +220,37 @@ pub struct Armed {
     pub stage: Stage,
     /// While it holds: what it did before, and does again after a [`Request::Continue`].
     pub held: Option<Stage>,
+    /// Why it does something else than it was asked to do.
+    pub failsafe: Option<Failsafe>,
     /// Whether it stands on the ground. Then it can be disarmed.
     pub is_on_the_ground: bool,
     /// Whether it can't break off what it does now. Then it refuses every request.
     pub is_committed: bool,
     /// What can't be trusted of its navigation.
     pub doubts: Doubts,
-    /// It can't follow the leg that it has come to. **It flies on along the old one, past its end,** until it is asked
-    /// to do something else.
+    /// It can't follow the leg that it has come to. **It flies on along the old one, past its end.** If that lasts, it
+    /// [comes down](Failsafe::CannotFollow).
     pub refused_leg: Option<Failure>,
     /// Which parts of its autopilot fail.
     pub failures: Failures,
+}
+
+/// Why a vehicle does something else than it was asked to do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Failsafe {
+    /// A part of its autopilot has failed for too long. It switches its actuators off.
+    PartFails(Failure),
+    /// Its navigation is too uncertain. It comes down level until that is over. The [`Armed::doubts`] say what it is.
+    NavigationLost,
+    /// It can't follow its path. It comes down level.
+    CannotFollow(Failure),
+    /// It is far below its leg and doesn't come closer. It comes down level.
+    LosesHeight,
+    /// It is on the wrong side of a fence. It returns.
+    OutsideFence {
+        /// The number of the fence. The first one is number 1.
+        fence: u8,
+    },
 }
 
 /// How far a flight is. The mission says where that is, so the places aren't sent.
@@ -297,6 +321,13 @@ pub enum Obstacle {
         stage: Stage,
         /// What the vehicle says about it.
         fault: Fault,
+    },
+    /// A fence forbids a part of its mission. This is the first such part.
+    CrossesFence {
+        /// The number of the item that leads across the fence.
+        item: u8,
+        /// The number of the fence.
+        fence: u8,
     },
 }
 

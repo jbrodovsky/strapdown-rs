@@ -292,11 +292,19 @@ A real Aerosonde has no landing gear: it launches from a mount on a car roof and
 | Linux side stops responding | Finish the stored mission, landing included | Finish the stored mission, landing included |
 | GNSS lost, position still good enough | Carry on with inertial navigation | Carry on with inertial navigation |
 | Position lost: horizontal uncertainty over 50 m (1σ) | Level descent | Level glide |
+| It can't follow its path, or stays far below it | Level descent, for good | Level glide, for good |
 | Geofence crossed | Return | Return |
-| Attitude lost, or a part keeps failing for 100 ms | Motors off | Motor off, control surfaces centred |
+| Attitude lost, or a part keeps failing for 140 ms | Motors off | Motor off, control surfaces centred |
 | Navigation unhealthy at arming | Refuse to arm, or give up before the take-off | Refuse to arm, or give up before the launch |
 
-The actions and both thresholds are **my call**. While the path, or the vehicle in `attitude_and_thrust`, has been failing for less than 100 ms, the last wanted attitude and thrust are held. The last good actuator settings are held only while the attitude controller or the allocation fails. While there is no present state, the last thrust goes on without a torque. That is much better than the last settings: with 100 ms of IMU data lost just after a corner, none of 1,000 simulated x500s turned over, and with the last settings all of them did. But only a clock can tell the autopilot that no sample came. **So a program must call the step from a clock, and not only when a sample comes.** Without one, a failsafe that waits for 100 ms comes too late.
+If several go wrong at once, the most serious one counts. The actions and thresholds are **my call**. Of the 140 ms, an x500 without IMU data just after a corner survived every one of 300 simulated flights, so the 100 ms that stood here before were too strict.
+
+While the path, or the vehicle in `attitude_and_thrust`, has been failing for less than 140 ms, the last wanted attitude and thrust are held. The last good actuator settings are held only while the attitude controller or the allocation fails. While there is no present state, the last thrust goes on without a torque. That is much better than the last settings: with 100 ms of IMU data lost just after a corner, none of 1,000 simulated x500s turned over, and with the last settings all of them did. But only a clock can tell the autopilot that no sample came. **So a program must call the step from a clock, and not only when a sample comes.** Without one, a failsafe that waits for 140 ms comes too late.
+
+- **When the position is back,** the vehicle climbs on the spot to the height that it needs, flies straight to where it was in its mission, and goes on. Nobody has checked that way, but the fences hold.
+- **The filter isn't started again in the air,** since the alignment needs a vehicle that stands still. If the tilt is more uncertain than 5° for 5 s, the vehicle comes down until it can be trusted again.
+- **The height is watched too:** more than 20 m below the leg, and no metre closer for 10 s. A fixed-wing then does without its airspeed sensor first, since one that sticks looks just like that. If that doesn't help, its motor may be dead, and it glides down.
+- **While a vehicle comes down by itself, it refuses requests.** Outside a fence it can be asked to return or to land, and to nothing else.
 
 - **Return** climbs to a set height and flies the mission's legs backwards to the start. Both vehicles then land. This needs nothing from Linux, and it avoids the geofences because those legs were checked before upload **(my call)**.
 - **Geofences** are polygons, either keep-in or keep-out.

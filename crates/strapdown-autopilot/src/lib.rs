@@ -57,10 +57,13 @@ pub mod attitude;
 pub mod autopilot;
 pub mod commander;
 pub mod doubts;
+pub mod failsafe;
 pub mod fault;
+pub mod fences;
 pub mod fixed_wing;
 mod flight;
 pub mod geofence;
+mod height_watch;
 pub mod manoeuvre;
 pub mod mission;
 pub mod mode;
@@ -78,7 +81,9 @@ pub use attitude::{AttitudeLaw, PidAttitude, torque_and_thrust, torque_limits};
 pub use autopilot::{Autopilot, AutopilotConfig, Failure, Output, Status};
 pub use commander::{Commander, CommanderConfig, CommanderOutput, CommanderStatus, Disarmed};
 pub use doubts::{Doubted, Doubts, LASTING_DOUBT};
+pub use failsafe::{Failsafe, LASTING_FAILURE, lost_limits};
 pub use fault::ControlFault;
+pub use fences::{Fences, MOST_FENCES};
 pub use fixed_wing::{
     CourseSpeedHeight, FixedWing, FixedWingActuators, FixedWingCommand, FixedWingMemory, FixedWingPilot,
     FixedWingProcedures, FixedWingProperties, FixedWingResponse, LandingProcedure, LevelFlight,

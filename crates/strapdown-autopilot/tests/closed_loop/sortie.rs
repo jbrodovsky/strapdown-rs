@@ -18,8 +18,9 @@ use strapdown::{
 use strapdown_autopilot::orientate::vehicle::path::VectorField;
 use strapdown_autopilot::regulate::geometric::AttitudeController;
 use strapdown_autopilot::{
-    Commander, CommanderConfig, CommanderStatus, FixedWing, FixedWingActuators, FixedWingPilot, FixedWingProcedures,
-    Manoeuvre, Mission, MissionItem, Mode, PathFollower, Refusal, Request, Stage, aerosonde,
+    Armed, Commander, CommanderConfig, CommanderStatus, Disarmed, Failsafe, Fences, FixedWing, FixedWingActuators,
+    FixedWingPilot, FixedWingProcedures, Manoeuvre, Mission, MissionItem, Mode, PathFollower, Refusal, Request, Stage,
+    aerosonde, lost_limits,
 };
 use strapdown_physics::{
     Aerosonde, Earth, Environment, FlightDynamics, Ground, Launcher, RangeErrors, SensorErrors, SensorSuite, Simulator,
@@ -30,7 +31,8 @@ use crate::fixed_wing::{degrees, for_airframe, geometric, path_laws, sensors_wit
 use crate::flight::{SAMPLE, SAMPLES_PER_SECOND};
 use crate::own_estimators::solution_of;
 use crate::sensing::{
-    InsWith, State, ekf, ins_config, magnetic_field, meters, meters_per_second, origin, plane, seconds, start_sigmas,
+    InsWith, State, ekf, ins_config, magnetic_field, meters, meters_per_second, off_by_sigmas, origin, plane, seconds,
+    start_sigmas,
 };
 
 /// How high the launcher holds the aircraft above the grass, in metres.
@@ -54,6 +56,9 @@ pub(crate) struct Sortie {
     /// Changes the events of the sensors before the commander gets them. It also gets the moment before.
     pub(crate) disturbance: fn(&mut Vec<SensorEvent>, &Moment),
     pub(crate) procedures: FixedWingProcedures,
+    pub(crate) fences: Fences,
+    /// From when on the motor doesn't turn any more, in seconds.
+    pub(crate) motor_fails_at: f64,
     /// It ends then, if it hasn't yet. In seconds.
     pub(crate) longest: f64,
 }
@@ -81,6 +86,9 @@ pub(crate) struct Moment {
     pub(crate) height: f64,
     /// Through the air, in m/s.
     pub(crate) airspeed: f64,
+    pub(crate) failsafe: Option<Failsafe>,
+    /// See [`off_by_sigmas`].
+    pub(crate) off_by_sigmas: f64,
     /// What the commander told the actuators in the step before.
     pub(crate) actuators: FixedWingActuators,
 }
@@ -92,6 +100,8 @@ pub(crate) enum End {
     Down,
     /// It gave up the take-off.
     GaveUp,
+    /// A part of the autopilot failed.
+    Failed,
     /// The time was over.
     StillArmed,
 }
@@ -133,6 +143,8 @@ impl Sortie {
             requests: Vec::new(),
             disturbance: |_, _| {},
             procedures: aerosonde::procedures(),
+            fences: Fences::default(),
+            motor_fails_at: f64::INFINITY,
             longest: LONGEST,
         }
     }
@@ -157,6 +169,7 @@ impl Sortie {
     ) -> Flight {
         let mut commander = commander(make_estimator, self.procedures);
         commander.load(Mission::new(&self.mission).unwrap()).unwrap();
+        commander.set_fences(self.fences).unwrap();
         let mut world = self.world();
         let mut log = Log::default();
         let mut requests = self.requests.iter();
@@ -177,7 +190,8 @@ impl Sortie {
             let output = commander.step(now, &events, &mut |_| {});
             let end = match output.status {
                 CommanderStatus::Armed(armed) => {
-                    let moment = moment(&world, armed.stage, &output.actuators);
+                    let solution = commander.estimator().unwrap().solution();
+                    let moment = moment(&world, &armed, &output.actuators, &solution);
                     log.notice(&mut world, moment);
                     if let Some((when, request)) = next_request
                         && when.has_come(&moment, asked_at)
@@ -199,7 +213,7 @@ impl Sortie {
                     assert!(now < Micros(40_000_000), "it isn't ready: {:?}", disarmed.ready);
                     None
                 }
-                CommanderStatus::Disarmed(disarmed) => Some(disarmed.gave_up.map_or(End::Down, |_| End::GaveUp)),
+                CommanderStatus::Disarmed(disarmed) => Some(end_of(&disarmed)),
             };
             if let Some(end) = end {
                 let Log {
@@ -216,7 +230,11 @@ impl Sortie {
                     first_asked,
                 };
             }
-            world.command(&for_airframe(&output.actuators)).unwrap();
+            let mut actuators = output.actuators;
+            if now.as_seconds() > self.motor_fails_at {
+                actuators.throttle = 0.0;
+            }
+            world.command(&for_airframe(&actuators)).unwrap();
             world.advance(Micros(now.0.saturating_add(SAMPLE.0))).unwrap();
         }
     }
@@ -377,6 +395,7 @@ fn commander<E: Estimator, F: Fn(&StartState) -> Result<E, NavError>>(
         actuators_off: FixedWingActuators::default(),
         samples_per_command: 5,
         health_limits: HealthLimits::default(),
+        lost_limits: lost_limits(),
         return_height: meters(80.0),
     };
     let aircraft = FixedWing::new(&aerosonde::properties(), &aerosonde::response()).unwrap();
@@ -439,13 +458,28 @@ fn sensors() -> SensorErrors {
     }
 }
 
-fn moment(world: &Simulator<Aerosonde, 4>, stage: Stage, actuators: &FixedWingActuators) -> Moment {
+const fn end_of(disarmed: &Disarmed) -> End {
+    match disarmed {
+        Disarmed { failed: Some(_), .. } => End::Failed,
+        Disarmed { gave_up: Some(_), .. } => End::GaveUp,
+        _ => End::Down,
+    }
+}
+
+fn moment(
+    world: &Simulator<Aerosonde, 4>,
+    armed: &Armed,
+    actuators: &FixedWingActuators,
+    solution: &NavSolution,
+) -> Moment {
     let state = world.state();
     let height = Geodetic::from_ecef(&state.position).unwrap().height() - origin().height();
     let airspeed = world.air().unwrap().velocity.norm();
     Moment {
         time: world.time().as_seconds(),
-        stage,
+        stage: armed.stage,
+        failsafe: armed.failsafe,
+        off_by_sigmas: off_by_sigmas(solution, state),
         place: plane().to_local(&state.position).get::<length::meter>().xy(),
         height: height.get::<length::meter>(),
         airspeed: airspeed.get::<velocity::meter_per_second>(),

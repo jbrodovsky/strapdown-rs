@@ -109,6 +109,32 @@ impl Route {
         }
     }
 
+    /// Comes down level, for a vehicle that has come to `item`.
+    pub(crate) const fn descend(item: usize) -> Stage {
+        Stage {
+            mode: Mode::Descend,
+            item,
+            manoeuvre: Manoeuvre::Descend,
+        }
+    }
+
+    /// Climbs at the place `here`, before a vehicle goes on with `stage` after it had to come down. `None` if it is high
+    /// enough already.
+    pub(crate) fn climb_back(&self, stage: &Stage, here: PathPoint) -> Option<Stage> {
+        let height = match stage.manoeuvre {
+            Manoeuvre::Line { from, to } => from.height.max(to.height),
+            Manoeuvre::Loiter { center: to, .. } | Manoeuvre::TakeOff { to } | Manoeuvre::Climb { to } => to.height,
+            Manoeuvre::Wait | Manoeuvre::Land { .. } | Manoeuvre::Descend => self.return_height,
+        };
+        let height = height.max(self.return_height);
+        let to = PathPoint { height, ..here };
+        let climb = Stage {
+            manoeuvre: Manoeuvre::Climb { to },
+            ..*stage
+        };
+        (here.height < height).then_some(climb)
+    }
+
     /// Lands below the place `here`, for a vehicle that has come to `item`.
     pub(crate) const fn land(&self, item: usize, here: PathPoint) -> Stage {
         let height = self.start;
@@ -348,6 +374,23 @@ mod tests {
                 "Land 1: land at (0, 0, 200)",
             ]
         );
+    }
+
+    #[test]
+    fn after_a_descent_the_vehicle_climbs_to_where_it_goes_on() {
+        let route = route(&three_waypoints());
+        let to_the_second = route.begin_item(3);
+        let climb = |height| {
+            route
+                .climb_back(&to_the_second, point(150.0, 5.0, height))
+                .map(|stage| in_words(&stage))
+        };
+        assert_eq!(climb(220.0).unwrap(), "Mission 3: climb to (150, 5, 320)");
+        assert_eq!(climb(320.0), None);
+        // A landing begins anew, from the height of a return.
+        let landing = route.land(3, point(150.0, 5.0, 220.0));
+        let climb = route.climb_back(&landing, point(150.0, 5.0, 220.0)).unwrap();
+        assert_eq!(in_words(&climb), "Land 3: climb to (150, 5, 280)");
     }
 
     #[test]

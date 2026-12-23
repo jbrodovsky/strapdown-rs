@@ -1,6 +1,8 @@
 //! A commander on a bench: its sensors are at rest, and everything it says is taken down.
 
+use std::cell::Cell;
 use std::ops::Range;
+use std::rc::Rc;
 
 use strapdown::nalgebra::Vector3;
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Time};
@@ -16,7 +18,7 @@ use strapdown_autopilot::regulate::geometric::{AttitudeReference, AttitudeState}
 use strapdown_autopilot::regulate::{ControlError, Controller};
 use strapdown_autopilot::{
     Armed, AttitudeLaw, Commander, CommanderConfig, CommanderOutput, CommanderStatus, Disarmed, Manoeuvre, Manoeuvres,
-    Mission, MissionItem, PathFollower, Vehicle,
+    Mission, MissionItem, PathFollower, Vehicle, lost_limits,
 };
 
 use crate::stand_in::{StandIn, Word};
@@ -63,17 +65,28 @@ pub(crate) fn demo_mission() -> Mission {
     demo_mission_with_radius(120.0)
 }
 
+/// What an estimator that is sure makes of the vehicle, which stands still.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Belief {
+    /// How far to the north of the start it has the vehicle, and how far up, in metres.
+    pub(crate) north: f64,
+    pub(crate) up: f64,
+    /// The standard deviation of the position along each axis, in metres.
+    pub(crate) sigma: f64,
+}
+
 /// An estimator that knows where it is, but isn't sure of it at first.
 #[derive(Debug, Clone)]
 pub(crate) struct Certain {
     solution: NavSolution,
     /// From when on it is sure of its position.
     sure_from: Micros,
+    belief: Rc<Cell<Belief>>,
 }
 
 impl Certain {
     /// `sure_after` is the time that it takes to be sure.
-    fn new(start: &StartState, sure_after: Micros) -> Self {
+    fn new(start: &StartState, sure_after: Micros, belief: Rc<Cell<Belief>>) -> Self {
         let sigma = if sure_after == Micros(0) { 0.1 } else { 10.0 };
         Self {
             solution: NavSolution {
@@ -88,6 +101,7 @@ impl Certain {
                 attitude_covariance: Covariance::from_standard_deviations::<angle::degree>([0.1; 3]),
             },
             sure_from: after(start.time, sure_after),
+            belief,
         }
     }
 }
@@ -98,7 +112,12 @@ impl Estimator for Certain {
             SensorSample::Imu(_) => {
                 self.solution.time = event.measured_at;
                 if event.measured_at >= self.sure_from {
-                    self.solution.position_covariance = Covariance::from_standard_deviations::<length::meter>([0.1; 3]);
+                    let Belief { north, up, sigma } = self.belief.get();
+                    let place = place();
+                    let offset = Vec3::north_east_down::<length::meter>(north, 0.0, -up);
+                    self.solution.position = place.to_ecef() + place.ned_to_ecef() * offset;
+                    self.solution.position_covariance =
+                        Covariance::from_standard_deviations::<length::meter>([sigma; 3]);
                 }
             }
             SensorSample::Gnss(_) => report(MeasurementReport {
@@ -151,6 +170,9 @@ pub(crate) struct Bench<V: Manoeuvres = StandIn> {
     pub(crate) time: Micros,
     /// While GNSS is silent.
     pub(crate) without_gnss: Range<Micros>,
+    /// Whether the IMU is silent.
+    pub(crate) without_imu: bool,
+    pub(crate) belief: Rc<Cell<Belief>>,
     /// What comes with the next step beside the usual events, and how long before it was measured.
     pub(crate) late: Vec<(SensorSample, Micros)>,
 }
@@ -175,12 +197,21 @@ where
 {
     /// The estimator is sure of its position after `sure_after`.
     pub(crate) fn with(vehicle: V, sure_after: Micros) -> Self {
-        let make_estimator: MakeEstimator = Box::new(move |start| Ok(Certain::new(start, sure_after)));
+        let belief = Rc::new(Cell::new(Belief {
+            north: 0.0,
+            up: 0.0,
+            sigma: 0.1,
+        }));
+        let believed = Rc::clone(&belief);
+        let make_estimator: MakeEstimator =
+            Box::new(move |start| Ok(Certain::new(start, sure_after, Rc::clone(&believed))));
         let follower = PathFollower::new(LineOfSight::new(20.0).unwrap());
         Self {
             commander: Commander::new(alignment(), make_estimator, follower, NoTorque, vehicle, config()).unwrap(),
             time: Micros(0),
             without_gnss: Micros(0)..Micros(0),
+            without_imu: false,
+            belief,
             late: Vec::new(),
         }
     }
@@ -188,7 +219,10 @@ where
     /// The step after the next IMU sample. A fix comes every second.
     pub(crate) fn step(&mut self) -> CommanderOutput<Word> {
         self.time = after(self.time, SAMPLE);
-        let mut samples = vec![(imu_sample(), Micros(0))];
+        let mut samples = Vec::new();
+        if !self.without_imu {
+            samples.push((imu_sample(), Micros(0)));
+        }
         if self.time.0.is_multiple_of(1_000_000) && !self.without_gnss.contains(&self.time) {
             samples.push((fix(), Micros(0)));
         }
@@ -281,6 +315,7 @@ pub(crate) fn config() -> CommanderConfig<Word> {
         actuators_off: Word("off"),
         samples_per_command: 5,
         health_limits: HealthLimits::default(),
+        lost_limits: lost_limits(),
         return_height: meters(80.0),
     }
 }

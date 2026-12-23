@@ -10,7 +10,7 @@ use strapdown::nalgebra::Vector2;
 use strapdown::uom::si::f64::Length;
 use strapdown::uom::si::length;
 
-use crate::PathPoint;
+use crate::{MOST_FENCES, PathPoint};
 
 /// How many corners a [`Geofence`] can have.
 pub const MOST_CORNERS: usize = 16;
@@ -237,6 +237,8 @@ pub enum GeofenceError {
     TooFewCorners,
     /// There are more than [`MOST_CORNERS`].
     TooManyCorners,
+    /// There are more fences than [`MOST_FENCES`].
+    TooManyFences,
     /// A corner has a NaN or an infinity.
     NotFinite {
         /// Which one.
@@ -263,6 +265,7 @@ impl fmt::Display for GeofenceError {
         match self {
             Self::TooFewCorners => write!(f, "it has fewer than 3 corners"),
             Self::TooManyCorners => write!(f, "it has more than {MOST_CORNERS} corners"),
+            Self::TooManyFences => write!(f, "there are more than {MOST_FENCES} fences"),
             Self::NotFinite { corner } => write!(f, "corner {corner} isn't at a finite place"),
             Self::SameCorner { first, second } => write!(f, "corners {first} and {second} are the same place"),
             Self::SidesMeet { first, second } => {

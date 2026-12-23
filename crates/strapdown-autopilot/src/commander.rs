@@ -48,8 +48,12 @@
 //! In each step, the commander decides first what to do, from what was known after the last step, and then the
 //! autopilot does it. So a decision is one IMU sample old.
 //!
-//! In the air, the commander only reports what can't be trusted ([`Armed::doubts`]) and which parts fail
-//! ([`Armed::autopilot`]). It doesn't act on that.
+//! In the air, the commander reports what can't be trusted ([`Armed::doubts`]) and which parts fail
+//! ([`Armed::autopilot`]). Most of that changes nothing. When it gets serious, the vehicle returns, comes down or
+//! switches its motors off, and [`Armed::failsafe`] says why. The module [`failsafe`](crate::failsafe) has the table.
+//!
+//! **Call the step from a clock, and not only when a sample comes.** Without a call, nobody notices that the IMU is
+//! silent, and an x500 turns over within a tenth of a second.
 
 use core::fmt;
 
@@ -60,8 +64,8 @@ use crate::flight::{End, Flight, Parts};
 use crate::mode::{Activity, Decision, answer};
 use crate::route::Route;
 use crate::{
-    Armed, AttitudeLaw, ControlFault, CourseLaw, Doubts, FromPath, Manoeuvres, Mission, NotReady, PathFollower,
-    Refusal, Request, arming,
+    Armed, AttitudeLaw, ControlFault, CourseLaw, Doubts, Failure, Fences, FromPath, Manoeuvres, Mission, NotReady,
+    Obstacle, PathFollower, Refusal, Request, arming,
 };
 
 /// The settings of a [`Commander`]. `A` is what the vehicle's actuators are set to.
@@ -73,6 +77,9 @@ pub struct CommanderConfig<A> {
     pub samples_per_command: u32,
     /// From when on the navigation isn't trusted.
     pub health_limits: HealthLimits,
+    /// From when on it is lost, and the vehicle comes down: [`lost_limits`](crate::lost_limits). In between, the vehicle
+    /// doesn't take off, but flies on.
+    pub lost_limits: HealthLimits,
     /// How high above the start a [return](crate::Mode::Return) is flown at least.
     pub return_height: Length,
 }
@@ -104,6 +111,9 @@ pub struct Disarmed {
     pub event: Option<NavError>,
     /// If the vehicle gave up its last take-off, what it couldn't trust. This stays until it is armed again.
     pub gave_up: Option<Doubts>,
+    /// If the last flight ended because a part failed, how that was. **The vehicle may have been in the air.** This stays
+    /// until it is armed again.
+    pub failed: Option<Failure>,
 }
 
 /// Commands a vehicle through whole flights, from disarmed to disarmed. The [module](self) says how.
@@ -117,9 +127,13 @@ pub struct Commander<E, L, A, V: Manoeuvres, F> {
     parts: Parts<L, A, V>,
     config: CommanderConfig<V::Actuators>,
     mission: Option<Mission>,
+    fences: Fences,
+    /// What the fences say to the mission.
+    crossed_fence: Option<Obstacle>,
     /// `None` while the vehicle is disarmed.
     flight: Option<Flight<E, L, A, V>>,
     gave_up: Option<Doubts>,
+    failed: Option<Failure>,
     /// The time of the last step.
     now: Micros,
 }
@@ -169,6 +183,7 @@ where
             return Err(ControlFault::Setting("return_height isn't zero or more"));
         }
         config.health_limits.check()?;
+        config.lost_limits.check()?;
         Ok(Self {
             alignment,
             make_estimator,
@@ -179,8 +194,11 @@ where
             },
             config,
             mission: None,
+            fences: Fences::default(),
+            crossed_fence: None,
             flight: None,
             gave_up: None,
+            failed: None,
             now: Micros(0),
         })
     }
@@ -192,12 +210,33 @@ where
     /// # Errors
     ///
     /// Returns [`Refusal::Armed`] if the vehicle is armed. It then goes on with the mission that it has.
-    pub const fn load(&mut self, mission: Mission) -> Result<(), Refusal> {
+    pub fn load(&mut self, mission: Mission) -> Result<(), Refusal> {
         if self.flight.is_some() {
             return Err(Refusal::Armed);
         }
         self.mission = Some(mission);
+        self.check_fences();
         Ok(())
+    }
+
+    /// Takes `fences` in the place of those before. The vehicle then refuses to arm for a mission that leads across one,
+    /// and returns if it gets to the wrong side of one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Refusal::Armed`] if the vehicle is armed.
+    pub fn set_fences(&mut self, fences: Fences) -> Result<(), Refusal> {
+        if self.flight.is_some() {
+            return Err(Refusal::Armed);
+        }
+        self.fences = fences;
+        self.check_fences();
+        Ok(())
+    }
+
+    /// This takes long for many fences, so it isn't done with every step.
+    fn check_fences(&mut self) {
+        self.crossed_fence = self.mission.and_then(|mission| self.fences.check(&mission).err());
     }
 
     /// Asks the vehicle to do something. What follows from that begins with the next step.
@@ -209,7 +248,12 @@ where
     pub fn request(&mut self, request: Request) -> Result<(), Refusal> {
         let now = self.now;
         let activity = self.flight.as_ref().map_or(Activity::Disarmed, Flight::activity);
-        match (answer(activity, request)?, &mut self.flight) {
+        let decision = answer(activity, request)?;
+        let is_outside = self.flight.as_ref().is_some_and(Flight::is_outside_fence);
+        if is_outside && matches!(decision, Decision::Hold | Decision::GoOn) {
+            return Err(Refusal::OutsideFence);
+        }
+        match (decision, &mut self.flight) {
             (Decision::Arm, _) => self.arm()?,
             (Decision::Disarm, _) => self.disarm(),
             (Decision::Hold, Some(flight)) => flight.hold(now),
@@ -240,13 +284,15 @@ where
     ) -> CommanderOutput<V::Actuators> {
         self.now = now;
         if let Some(flight) = &mut self.flight {
-            let Some(end) = flight.decide(now) else {
+            let Some(end) = flight.decide(now, &self.fences) else {
                 let (actuators, armed) = flight.step(now, events, report);
                 let status = CommanderStatus::Armed(armed);
                 return CommanderOutput { actuators, status };
             };
-            if let End::GaveUp(doubts) = end {
-                self.gave_up = Some(doubts);
+            match end {
+                End::Landed => {}
+                End::GaveUp(doubts) => self.gave_up = Some(doubts),
+                End::Failed(failure) => self.failed = Some(failure),
             }
             self.disarm();
         }
@@ -262,6 +308,7 @@ where
         let flight = Flight::new(estimator, self.parts.clone(), &self.config, &start, &route);
         self.flight = Some(flight.map_err(Refusal::Fault)?);
         self.gave_up = None;
+        self.failed = None;
         Ok(())
     }
 
@@ -279,12 +326,13 @@ where
             ready: self.check_ready().map(drop),
             event,
             gave_up: self.gave_up,
+            failed: self.failed,
         }
     }
 
     fn check_ready(&self) -> Result<(StartState, Route), NotReady> {
         let aligned = self.alignment.start(self.now);
         let (mission, vehicle) = (self.mission.as_ref(), &self.parts.vehicle);
-        arming::check(aligned, mission, self.config.return_height, vehicle)
+        arming::check(aligned, mission, self.crossed_fence, self.config.return_height, vehicle)
     }
 }

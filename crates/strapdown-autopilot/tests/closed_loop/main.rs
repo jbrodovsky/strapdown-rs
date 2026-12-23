@@ -15,6 +15,7 @@ mod combinations;
 mod consistency;
 mod failures;
 mod fixed_wing;
+mod fixed_wing_failsafes;
 mod fixed_wing_mission;
 mod flight;
 mod gaps;

@@ -7,6 +7,7 @@
 //! The second time, it knows what an EKF makes of its sensors. If only that fails, the navigation isn't good enough for
 //! the logic.
 
+mod failsafes;
 mod landings;
 mod missions;
 mod requests;

@@ -8,9 +8,9 @@ use strapdown::{Body, Geodetic, Micros, Movement, NavError, NavQuantity, NavSolu
 use strapdown_autopilot as autopilot;
 
 use crate::message::{
-    Armed, CommanderStatus, Disarmed, Doubt, Doubted, Doubts, Failure, Failures, Fault, HiddenMovement, MOST_OBSTACLES,
-    Manoeuvre, Missing, MissionItem, MissionRefusal, Mode, NotReady, Obstacle, Refusal, Request, SensorProblem,
-    Solution, Stage, Status,
+    Armed, CommanderStatus, Disarmed, Doubt, Doubted, Doubts, Failsafe, Failure, Failures, Fault, HiddenMovement,
+    MOST_OBSTACLES, Manoeuvre, Missing, MissionItem, MissionRefusal, Mode, NotReady, Obstacle, Refusal, Request,
+    SensorProblem, Solution, Stage, Status,
 };
 
 /// Seven digits are enough for all numbers but a latitude, a longitude and those of a mission.
@@ -84,6 +84,7 @@ impl From<autopilot::Refusal> for Refusal {
             autopilot::Refusal::InTheAir => Self::InTheAir,
             autopilot::Refusal::Committed => Self::Committed,
             autopilot::Refusal::NothingHeld => Self::NothingHeld,
+            autopilot::Refusal::OutsideFence => Self::OutsideFence,
             autopilot::Refusal::Already(mode) => Self::Already(mode.into()),
             autopilot::Refusal::NotReady(reasons) => Self::NotReady(reasons.into()),
             autopilot::Refusal::Fault(fault) => Self::Fault(fault.into()),
@@ -176,6 +177,7 @@ impl From<&autopilot::Disarmed> for Disarmed {
         Self {
             ready: disarmed.ready.map_err(NotReady::from),
             gave_up: disarmed.gave_up.map(Doubts::from),
+            failed: disarmed.failed.map(Failure::from),
         }
     }
 }
@@ -185,11 +187,26 @@ impl From<&autopilot::Armed> for Armed {
         Self {
             stage: armed.stage.into(),
             held: armed.held.map(Stage::from),
+            failsafe: armed.failsafe.map(Failsafe::from),
             is_on_the_ground: armed.is_on_the_ground,
             is_committed: armed.is_committed,
             doubts: armed.doubts.into(),
             refused_leg: armed.refused_leg.map(Failure::from),
             failures: (&armed.autopilot).into(),
+        }
+    }
+}
+
+impl From<autopilot::Failsafe> for Failsafe {
+    fn from(failsafe: autopilot::Failsafe) -> Self {
+        match failsafe {
+            autopilot::Failsafe::PartFails(failure) => Self::PartFails(failure.into()),
+            autopilot::Failsafe::NavigationLost(_) => Self::NavigationLost,
+            autopilot::Failsafe::CannotFollow(failure) => Self::CannotFollow(failure.into()),
+            autopilot::Failsafe::LosesHeight => Self::LosesHeight,
+            autopilot::Failsafe::OutsideFence { fence } => Self::OutsideFence {
+                fence: item_number(fence),
+            },
         }
     }
 }
@@ -347,6 +364,10 @@ impl From<autopilot::Obstacle> for Obstacle {
             autopilot::Obstacle::CannotFly { stage, fault } => Self::CannotFly {
                 stage: stage.into(),
                 fault: fault.into(),
+            },
+            autopilot::Obstacle::CrossesFence { item, fence } => Self::CrossesFence {
+                item: item_number(item),
+                fence: item_number(fence),
             },
         }
     }

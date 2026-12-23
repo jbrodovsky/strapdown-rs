@@ -40,6 +40,9 @@
 //! **[`Status::airspeed`](crate::Status::airspeed) says that readings are missing or not believed.** All other parts
 //! are healthy all the time, also that far off the orbit.
 //!
+//! What the control has learned of the drag counts only with a reading, because the sensor may have been wrong for long
+//! before it was found out.
+//!
 //! **A reading below 60 % of the stall speed isn't believed, and counts as none.** So the status shows a failure until
 //! the aircraft is fast enough in its take-off. In the air, such a reading means either that the sensor is dead, or
 //! that the aircraft has stopped flying. The same is right for both. A simulated Aerosonde that is let go at rest flies
@@ -66,11 +69,20 @@
 //!   to 2.4 m in each second, for as long as the climb goes on. Just below the upper limit it falls behind too, until
 //!   the limit has come down to the reading. If the climb begins high up, that can be hundreds of metres.
 //!
+//! So a [`Commander`](crate::Commander) also watches the height. If the aircraft is more than 20 m below its leg and
+//! doesn't come closer for 10 s, it goes on without its airspeed sensor. In simulated climbs with a reading that stuck
+//! at 22 m/s, that was found out some 60 m below the leg, and each mission went on to its landing.
+//!
 //! # When the motor fails
 //!
 //! **The aircraft doesn't notice that the motor is gone, and gets slower than its stall speed.** It goes on holding its
 //! height with a thrust that isn't there. An Aerosonde falls to 14 or 15 m/s within 6 s, and then glides at 16 m/s. It
 //! can't turn, because it doesn't bank below the stall speed.
+//!
+//! What a [`Commander`](crate::Commander) notices is the height. It first suspects the airspeed sensor, as above. Another
+//! 10 s later it lets the aircraft [glide](FixedWingCommand::Glide) to the ground at the airspeed of a landing, with
+//! level wings. All that took less than 40 s in simulation, and some 80 m of height. **Lower down, the aircraft reaches
+//! the ground first.**
 //!
 //! # The attitude controller
 //!
