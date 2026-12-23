@@ -36,7 +36,8 @@ because NASA's page names no licence for them.
 ## What this doesn't show
 
 **The other simulators are further away.** NASA sets no limits and doesn't say which simulator is right. The limits
-above are strapdown's own, and it meets them in all ten cases only against 04:
+above are strapdown's own. They were set after a first prototype had flown six of the cases and stayed within a
+third of them, in height and attitude, against 04. Only against 04 are they met in all ten cases:
 
 | Simulator | Cases it ran | Cases that miss a limit | Height, up to | Attitude, up to |
 |---|---|---|---|---|
@@ -45,16 +46,16 @@ above are strapdown's own, and it meets them in all ten cases only against 04:
 | 06 | 1 to 10 | 2 to 10 | 0.42 ft | 0.10° |
 | 01 | 1 to 3, 6 to 10 | 3, 6 to 10 | 4.2 ft | 0.30° |
 | 03 | 1, 6 to 10 | 6 to 10 | 4.3 ft | not in its files |
-| 02 | 1 to 10 | 2 to 10 | 18 ft | 4.9° |
+| 02 | 1 to 10 | 2 to 10; its files have no position | 18 ft | 4.9° |
 
-Simulator 02 is that far off in cases 4 and 5, where the report finds its gravity too weak. In case 2 its attitude
-is 3.7° away.
+Simulator 02 is that far off in cases 4 and 5. The report finds its gravity too weak there, which explains the height,
+and puts the attitude down to its integration. In case 2 its attitude is 3.7° away.
 
 **04 was our choice.** It was picked before strapdown's simulator was written, because our own prototype of the same
-equations came closer to it than to 06. NASA's report supports it to a degree: it finds that 04, 05 and 06 agree
-closely, and in case 9 it measures the others against these three, but adds that this is no endorsement. In cases 4
-to 10, strapdown is closer to 04 than to any other in height, position and velocity. In cases 1 to 3, 05 and 06 are
-as close in these, and so are the height and velocity of 03 in case 1.
+equations came closer to it than to 06. We didn't look at 05 then. NASA's report supports the choice to a degree: it
+finds that 04, 05 and 06 agree closely, and in case 9 it measures the others against these three, but adds that this
+is no endorsement. In cases 4 to 10, strapdown is closer to 04 than to any other in height, position and velocity. In
+cases 1 to 3, 05 and 06 are as close in these, and so are the height and velocity of 03 in case 1.
 
 **04 may not be NASA's.** The simulators are NASA's own and the open-source JSBSim, and the report hides which is
 which.
