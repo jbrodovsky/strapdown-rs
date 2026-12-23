@@ -49,7 +49,9 @@ pub struct InsNoise<const E: usize> {
     pub accel_bias: AccelBiasWalk,
     /// The random walk of the gyroscope's bias.
     pub gyro_bias: GyroBiasWalk,
-    /// The random walk of each extra state, in its unit per root second.
+    /// The random walk of each extra state, in its unit per root second. The first is the bias of a
+    /// [barometer](NavState#extra-states), so its number is in m/√s: 0.1 lets the bias change by 6 m in an hour, as
+    /// the weather does.
     pub extra: [f64; E],
 }
 
@@ -298,6 +300,43 @@ pub(crate) fn sample_state() -> crate::NavState16<f64> {
     );
     state.extra = nalgebra::Vector1::new(3.0);
     state
+}
+
+/// The Jacobian of `model` at [`sample_state`], by central differences through `boxplus` and `boxminus`.
+#[cfg(test)]
+fn measurement_differences<M, const R: usize>(model: &M) -> SMatrix<f64, R, 16>
+where
+    M: estimate::model::GaussianMeasurement<crate::NavState16<f64>>,
+    M::Z: estimate::manifold::Manifold<Scalar = f64, Dim = nalgebra::Const<R>>,
+{
+    use estimate::manifold::Manifold;
+
+    let mut jacobian = SMatrix::<f64, R, 16>::zeros();
+    for (index, mut column) in jacobian.column_iter_mut().enumerate() {
+        let size = match index {
+            0..3 => 10.0,
+            3..6 => 0.01,
+            _ => 1e-4,
+        };
+        let mut step = SVector::<f64, 16>::zeros();
+        step[index] = size;
+        let forward = model.observe(&sample_state().boxplus(&step));
+        let backward = model.observe(&sample_state().boxplus(&-step));
+        column.copy_from(&(forward.boxminus(&backward) / (2.0 * size)));
+    }
+    jacobian
+}
+
+/// Checks the Jacobian of a measurement model at [`sample_state`] against differences.
+#[cfg(test)]
+pub(crate) fn assert_jacobian_matches<M, const R: usize>(name: &str, model: &M)
+where
+    M: estimate::model::LinearizeMeasurement<crate::NavState16<f64>>,
+    M::Z: estimate::manifold::Manifold<Scalar = f64, Dim = nalgebra::Const<R>>,
+{
+    let analytic = model.observation_jacobian(&sample_state()).unwrap();
+    let error = (analytic - measurement_differences::<M, R>(model)).amax();
+    assert!(error < 1e-5, "{name}: largest difference {error:e}");
 }
 
 #[cfg(test)]

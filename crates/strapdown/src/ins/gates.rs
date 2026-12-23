@@ -1,4 +1,4 @@
-//! The gates that GNSS measurements pass on their way to the filter.
+//! The gates that measurements pass on their way to the filter.
 //!
 //! The gating itself is [`estimate`]'s. This chooses its limits, and keeps a gate for each kind of
 //! measurement.
@@ -16,10 +16,10 @@ use nalgebra::{Const, DefaultAllocator, DimName, RealField};
 use crate::state::{narrow, wide};
 use crate::{NavError, Outcome};
 
-/// When a GNSS measurement counts as an outlier, and what is done about it.
+/// When a measurement counts as an outlier, and what is done about it.
 ///
 /// A measurement is an outlier if its normalised innovation squared (NIS) is larger than chance
-/// allows, given how sure the filter and the receiver are. An outlier isn't fused, unless too many of
+/// allows, given how sure the filter and the sensor are. An outlier isn't fused, unless too many of
 /// its kind came in a row.
 ///
 /// The filter can also be the one that is wrong, so there are two ways back. By default, with each
@@ -27,7 +27,8 @@ use crate::{NavError, Outcome};
 /// fused whatever its NIS. **So a receiver that is wrong for five fixes in a row has the fifth
 /// fused.** How far that moves the estimate depends on how unsure the filter is: with an
 /// [`inflation`](Self::inflation) of 1, a filter that is sure of itself hardly moves. The
-/// [`estimate::gate`] module describes both steps.
+/// [`estimate::gate`] module describes both steps. A fast sensor, such as a magnetometer, needs only a fraction of a
+/// second for five samples.
 ///
 /// Growing less sure is not enough by itself, because the gates share one filter. While one rejects,
 /// the variance of what it observes grows, and with it the correlations with the rest of the state.
@@ -122,13 +123,15 @@ const BAD_FORCED_AFTER: NavError = NavError::Invalid {
     what: "gate forced after",
 };
 
-/// A gate for each kind of GNSS measurement, so that each kind is judged and counted by itself. They
+/// A gate for each kind of measurement, so that each kind is judged and counted by itself. They
 /// share the filter: a rejection also makes it less sure of what is correlated with the measurement.
 #[derive(Clone, Debug)]
 pub(super) struct Gates<T> {
     pub(super) position: Gate<T, Const<3>>,
     pub(super) velocity: Gate<T, Const<3>>,
     pub(super) ground_velocity: Gate<T, Const<2>>,
+    pub(super) height: Gate<T, Const<1>>,
+    pub(super) heading: Gate<T, Const<1>>,
 }
 
 impl<T: RealField + Copy> Gates<T> {
@@ -149,6 +152,8 @@ impl<T: RealField + Copy> Gates<T> {
             position: Gate::new(probability, recovery).map_err(refused)?,
             velocity: Gate::new(probability, recovery).map_err(refused)?,
             ground_velocity: Gate::new(probability, recovery).map_err(refused)?,
+            height: Gate::new(probability, recovery).map_err(refused)?,
+            heading: Gate::new(probability, recovery).map_err(refused)?,
         })
     }
 }

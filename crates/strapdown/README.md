@@ -12,9 +12,10 @@ with their coning and sculling corrections (`ImuIncrement`, `Motion`), the navig
 mechanization (`NavState`, `mechanize`), the noise of inertial sensors in the units of a datasheet
 (`AccelNoise`, `GyroNoise`, `AccelBiasWalk`, `GyroBiasWalk`), the process models that let an `estimate`
 filter propagate that state (`InsNoise`, `Coast`), GNSS fixes with their measurement models (`GnssFix`,
-`PositionModel`, `VelocityModel`, `GroundVelocityModel`), time-stamped sensor events (`SensorEvent`),
-the starting state (`StartState`), an inertial navigation system that runs any Gaussian filter from
-`estimate` on those events (`Ins`) and the error type (`NavError`).
+`PositionModel`, `VelocityModel`, `GroundVelocityModel`), the measurement models of a barometer
+(`BaroModel`) and a magnetometer (`MagModel`), time-stamped sensor events (`SensorEvent`), the starting
+state (`StartState`), an inertial navigation system that runs any Gaussian filter from `estimate` on
+those events (`Ins`) and the error type (`NavError`).
 
 ```rust
 use strapdown::uom::si::f64::Time;

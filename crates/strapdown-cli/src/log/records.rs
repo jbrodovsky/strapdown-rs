@@ -5,11 +5,12 @@
 
 use serde::{Deserialize, Serialize, Serializer, ser};
 use strapdown::nalgebra::{Quaternion, SMatrix, UnitQuaternion, Vector3};
-use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
-use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Velocity};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, velocity};
 use strapdown::{
-    Body, Covariance, Ecef, FixVelocity, Frame, GnssFix, ImuIncrement, MeasurementKind, MeasurementReport, Micros,
-    NavSolution, Outcome, Quantity, Rot, SensorEvent, SensorSample, StartSigmas, StartState, UnitOf, Vec3,
+    AirspeedSample, BaroSample, Body, Covariance, Ecef, FixVelocity, Frame, GnssFix, ImuIncrement, MagSample,
+    MeasurementKind, MeasurementReport, Micros, NavSolution, Outcome, Quantity, RangeSample, Rot, SensorEvent,
+    SensorSample, StartSigmas, StartState, UnitOf, Vec3,
 };
 
 /// How far the length of a quaternion may be from one.
@@ -332,6 +333,134 @@ impl From<GnssRecord> for SensorEvent {
 }
 
 #[derive(Serialize, Deserialize)]
+pub(super) struct BaroRecord {
+    measured_at_us: u64,
+    available_at_us: u64,
+    pressure_pa: Number,
+    sigma_pa: Number,
+}
+
+impl BaroRecord {
+    pub(super) fn new(event: &SensorEvent, sample: &BaroSample) -> Self {
+        Self {
+            measured_at_us: event.measured_at.0,
+            available_at_us: event.available_at.0,
+            pressure_pa: Number(sample.pressure.get::<pressure::pascal>()),
+            sigma_pa: Number(sample.sigma.get::<pressure::pascal>()),
+        }
+    }
+}
+
+impl From<BaroRecord> for SensorEvent {
+    fn from(record: BaroRecord) -> Self {
+        let sample = BaroSample {
+            pressure: Pressure::new::<pressure::pascal>(record.pressure_pa.0),
+            sigma: Pressure::new::<pressure::pascal>(record.sigma_pa.0),
+        };
+        event(
+            record.measured_at_us,
+            record.available_at_us,
+            SensorSample::Baro(sample),
+        )
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct MagRecord {
+    measured_at_us: u64,
+    available_at_us: u64,
+    field_body_t: Triple,
+    sigma_t: Number,
+}
+
+impl MagRecord {
+    pub(super) fn new(event: &SensorEvent, sample: &MagSample) -> Self {
+        Self {
+            measured_at_us: event.measured_at.0,
+            available_at_us: event.available_at.0,
+            field_body_t: components::<magnetic_flux_density::tesla, _, _>(sample.field),
+            sigma_t: Number(sample.sigma.get::<magnetic_flux_density::tesla>()),
+        }
+    }
+}
+
+impl From<MagRecord> for SensorEvent {
+    fn from(record: MagRecord) -> Self {
+        let sample = MagSample {
+            field: vector::<magnetic_flux_density::tesla, _, _>(record.field_body_t),
+            sigma: MagneticFluxDensity::new::<magnetic_flux_density::tesla>(record.sigma_t.0),
+        };
+        event(record.measured_at_us, record.available_at_us, SensorSample::Mag(sample))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct AirspeedRecord {
+    measured_at_us: u64,
+    available_at_us: u64,
+    dynamic_pressure_pa: Number,
+    sigma_pa: Number,
+}
+
+impl AirspeedRecord {
+    pub(super) fn new(event: &SensorEvent, sample: &AirspeedSample) -> Self {
+        Self {
+            measured_at_us: event.measured_at.0,
+            available_at_us: event.available_at.0,
+            dynamic_pressure_pa: Number(sample.dynamic_pressure.get::<pressure::pascal>()),
+            sigma_pa: Number(sample.sigma.get::<pressure::pascal>()),
+        }
+    }
+}
+
+impl From<AirspeedRecord> for SensorEvent {
+    fn from(record: AirspeedRecord) -> Self {
+        let sample = AirspeedSample {
+            dynamic_pressure: Pressure::new::<pressure::pascal>(record.dynamic_pressure_pa.0),
+            sigma: Pressure::new::<pressure::pascal>(record.sigma_pa.0),
+        };
+        event(
+            record.measured_at_us,
+            record.available_at_us,
+            SensorSample::Airspeed(sample),
+        )
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct RangeRecord {
+    measured_at_us: u64,
+    available_at_us: u64,
+    distance_m: Number,
+    sigma_m: Number,
+}
+
+impl RangeRecord {
+    pub(super) fn new(event: &SensorEvent, sample: &RangeSample) -> Self {
+        Self {
+            measured_at_us: event.measured_at.0,
+            available_at_us: event.available_at.0,
+            distance_m: Number(sample.distance.get::<length::meter>()),
+            sigma_m: Number(sample.sigma.get::<length::meter>()),
+        }
+    }
+}
+
+impl From<RangeRecord> for SensorEvent {
+    fn from(record: RangeRecord) -> Self {
+        let sample = RangeSample {
+            distance: Length::new::<length::meter>(record.distance_m.0),
+            sigma: Length::new::<length::meter>(record.sigma_m.0),
+        };
+        event(
+            record.measured_at_us,
+            record.available_at_us,
+            SensorSample::Range(sample),
+        )
+    }
+}
+
+#[derive(Serialize, Deserialize)]
 pub(super) struct SolutionRecord {
     time_us: u64,
     position_ecef_m: Triple,
@@ -390,6 +519,8 @@ pub(super) struct ReportRecord {
 enum KindRecord {
     GnssPosition,
     GnssVelocity,
+    BaroHeight,
+    MagHeading,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -407,6 +538,8 @@ impl ReportRecord {
         let kind = match report.kind {
             MeasurementKind::GnssPosition => KindRecord::GnssPosition,
             MeasurementKind::GnssVelocity => KindRecord::GnssVelocity,
+            MeasurementKind::BaroHeight => KindRecord::BaroHeight,
+            MeasurementKind::MagHeading => KindRecord::MagHeading,
             _ => return None,
         };
         Some(Self {
@@ -431,6 +564,8 @@ impl From<ReportRecord> for MeasurementReport {
             kind: match record.kind {
                 KindRecord::GnssPosition => MeasurementKind::GnssPosition,
                 KindRecord::GnssVelocity => MeasurementKind::GnssVelocity,
+                KindRecord::BaroHeight => MeasurementKind::BaroHeight,
+                KindRecord::MagHeading => MeasurementKind::MagHeading,
             },
             nis: record.nis.map(|nis| nis.0),
             degrees_of_freedom: record.degrees_of_freedom,

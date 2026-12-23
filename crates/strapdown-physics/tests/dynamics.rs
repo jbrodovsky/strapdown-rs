@@ -399,6 +399,17 @@ fn there_is_no_increment_without_a_step() {
     assert_eq!(dynamics.take_increment(), None);
 }
 
+#[test]
+fn an_increment_that_was_only_looked_at_is_still_there() {
+    let mut dynamics = fly(free(ball()), Wind::Calm, body([0.0; 3], [1.0, 0.0, 0.0]), 0.0);
+    assert_eq!(dynamics.increment(), None);
+    steps(&mut dynamics, 0.0, STEP, Micros(3_000));
+    let seen = dynamics.increment();
+    assert_eq!(seen.unwrap().interval, Micros(3_000));
+    assert_eq!(dynamics.take_increment(), seen);
+    assert_eq!(dynamics.increment(), None);
+}
+
 // The air.
 
 #[test]
