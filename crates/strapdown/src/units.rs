@@ -37,7 +37,7 @@ unit! {
     quantity: uom::si::angular_velocity;
 
     /// Degrees per hour, in which datasheets give the bias of a gyroscope. The Earth turns by about 15.
-    @degree_per_hour: 1.0_f64.to_radians() / 3600.0; "°/h", "degree per hour", "degrees per hour";
+    @degree_per_hour: 1.745_329_251_994_329_5_E-2 / 3600.0; "°/h", "degree per hour", "degrees per hour";
 }
 
 #[cfg(test)]
@@ -63,6 +63,12 @@ mod tests {
         let rate = AngularVelocity::new::<degree_per_hour>(15.041_067);
         assert_near(rate.get::<angular_velocity::radian_per_second>(), 7.292_115e-5, 5e-7);
         assert_near(earth_rate().get::<degree_per_hour>().z, 15.041_067, 5e-7);
+    }
+
+    #[test]
+    fn the_coefficient_has_the_bits_of_to_radians() {
+        let one = AngularVelocity::new::<degree_per_hour>(1.0).value;
+        assert_eq!(one.to_bits(), (1.0_f64.to_radians() / 3600.0).to_bits());
     }
 
     #[test]
