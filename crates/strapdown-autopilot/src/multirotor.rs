@@ -99,10 +99,12 @@ use regulate::pid::{Gains, Pid};
 use regulate::{ControlError, Controller, OutputLimits};
 use strapdown::nalgebra::{Matrix4, Vector3, Vector4};
 use strapdown::uom::si::f64::{Angle, AngularVelocity, Force, Length, Mass, Time, Velocity};
-use strapdown::uom::si::{force, time};
+use strapdown::uom::si::{force, length, time};
 use strapdown::{LinearAcceleration, LinearVelocity, Ltp, Position, Rot, Vec3};
 
-use crate::{Allocated, AttitudeThrust, ControlFault, FlightState, TorqueThrust, Vehicle};
+use crate::{
+    Allocated, AttitudeThrust, ControlFault, FlightState, FromPath, PathPoint, PathSetpoint, TorqueThrust, Vehicle,
+};
 
 /// The acceleration of a falling body, in m/s^2. The real one differs by up to 0.3 % from place to place, and the
 /// vehicle learns the difference together with the wind.
@@ -176,6 +178,30 @@ pub struct TrajectoryPoint {
     pub acceleration: Vec3<Ltp, LinearAcceleration>,
     /// Where the nose points, clockwise from north.
     pub heading: Angle,
+}
+
+impl FromPath for TrajectoryPoint {
+    /// The vehicle is at the closest point of the leg, and moves along the course from there. It climbs with the leg,
+    /// turns with the course, and has its nose in front.
+    ///
+    /// **Don't use this with `PurePursuit`.** Its course is the one that the vehicle has, so a motion across the leg
+    /// never counts as an error of the velocity, and nothing damps the pull of the closest point. In simulation, an
+    /// x500 swings across its leg by more than 1 m that way, and tilts by up to 40 degrees. The other laws turn the
+    /// course towards the leg.
+    fn from_path(setpoint: &PathSetpoint, now: &FlightState) -> Self {
+        let PathPoint { north, east, height } = setpoint.closest;
+        // From a height above the ellipsoid to a place below the plane, as the docs of `position` say.
+        let down = now.position.si().z + (now.height - height).value;
+        let forward = direction(setpoint.course.value);
+        let right = Vector3::z().cross(&forward);
+        let speed = setpoint.speed.value;
+        Self {
+            position: Vec3::north_east_down::<length::meter>(north.value, east.value, down),
+            velocity: Vec3::from_si(forward * speed - Vector3::z() * setpoint.climb_rate.value),
+            acceleration: Vec3::from_si(right * speed * setpoint.course_rate.value),
+            heading: setpoint.course,
+        }
+    }
 }
 
 /// What the control of a [`Multirotor`] knows about the vehicle.

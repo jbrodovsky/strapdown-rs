@@ -1,6 +1,10 @@
-//! From a navigation solution towards actuator settings, with parts that can be swapped.
+//! From sensor events to actuator settings, with parts that can be swapped.
 //!
-//! One round of control goes through three parts:
+//! An [`Autopilot`] puts them all together: an estimator from [`strapdown`], a path follower, an attitude controller
+//! and a vehicle. Its [`step`](Autopilot::step) is called with every IMU sample. The [`autopilot`] module says what
+//! it does, also when a part fails.
+//!
+//! The parts can be used without it, too. One round of control goes through three of them:
 //!
 //! 1. A [`Vehicle`] turns its command into a wanted attitude and thrust ([`AttitudeThrust`]).
 //! 2. An attitude controller turns that into a torque ([`TorqueThrust`]). It is any [`AttitudeLaw`], and
@@ -12,7 +16,7 @@
 //! [`path`] module says which there are.
 //!
 //! All of them work on a [`FlightState`], which comes from a `strapdown` navigation solution. A part that fails
-//! returns a [`ControlFault`].
+//! returns a [`ControlFault`], and the autopilot's [`Status`] says which one that is, and since when.
 //!
 //! One class of vehicle is in here so far, the [`Multirotor`].
 //!
@@ -26,6 +30,7 @@
 extern crate std;
 
 pub mod attitude;
+pub mod autopilot;
 pub mod fault;
 pub mod multirotor;
 pub mod path;
@@ -33,6 +38,7 @@ pub mod state;
 pub mod vehicle;
 
 pub use attitude::{AttitudeLaw, PidAttitude, torque_and_thrust, torque_limits};
+pub use autopilot::{Autopilot, AutopilotConfig, Failure, Output, Status};
 pub use fault::ControlFault;
 pub use multirotor::{Multirotor, MultirotorProperties, MultirotorResponse, TrajectoryPoint};
 pub use orientate;

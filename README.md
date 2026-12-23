@@ -9,9 +9,10 @@ Inertial navigation in Rust.
 
 strapdown v2 is a toolkit of navigation and control parts, built on the crates
 [`estimate`](https://github.com/jbrodovsky/estimate) for filters and
-[`regulate`](https://github.com/jbrodovsky/regulate) for controllers. Of control, there are the attitude
-controllers and a multirotor. Guidance and a standard autopilot made of such parts are planned. It is a
-rewrite: v1's design is not kept, and no compatibility with it is offered.
+[`regulate`](https://github.com/jbrodovsky/regulate) for controllers and
+[`orientate`](https://github.com/jbrodovsky/orientate) for guidance. A standard autopilot is made of such
+parts. So far it flies a multirotor along lines and orbits, in simulation. It is a rewrite: v1's design is not
+kept, and no compatibility with it is offered.
 
 The plan is written down in the [design](docs/superpowers/specs/2026-12-21-strapdown-v2-design.md).
 What the design describes is the goal, not what exists.
@@ -44,10 +45,12 @@ moves by the forces and torques on it, in wind and over the real Earth, and comp
 [NASA's reference flights](crates/strapdown-physics/NASA.md). There is one vehicle, a multirotor with
 the numbers of PX4's x500.
 
-[`strapdown-autopilot`](crates/strapdown-autopilot/) has the state that control works on, the interface
-that each class of vehicle implements, and two attitude controllers that can be swapped: `regulate`'s
-geometric one, and one made of its PIDs. The first vehicle is a multirotor. In tests, it flies a simulated
-x500 with either controller, on its true state and not yet on an estimated one.
+[`strapdown-autopilot`](crates/strapdown-autopilot/) has the standard autopilot (`Autopilot`): one step from
+sensor events to actuator settings. Its parts can be swapped: the estimator, the law that steers along a line
+or an orbit (four from `orientate`), the attitude controller (`regulate`'s geometric one, or one made of its
+PIDs) and the class of vehicle. The first vehicle is a multirotor. In tests, the autopilot flies a simulated
+x500 in wind on the state that it estimates, and stays within 2 m RMS of its line or orbit. It can't hover at
+a place yet, and has no flight modes and no failsafes.
 
 [`strapdown-cli`](crates/strapdown-cli/) has the log format: MCAP files of start states, sensor
 events, solutions and measurement reports, written and read as a stream. Its command-line tool,

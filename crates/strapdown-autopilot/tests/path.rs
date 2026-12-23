@@ -20,10 +20,12 @@ use std::f64::consts::FRAC_PI_3;
 use strapdown::nalgebra::{Vector2, Vector3};
 use strapdown::uom::si::f64::{Angle, AngularVelocity, Length, Time, Velocity};
 use strapdown::uom::si::{angle, angular_velocity, length, time, velocity};
-use strapdown::{LinearAcceleration, LinearVelocity, Ltp, Micros, Position, Rot, Vec3};
+use strapdown::{Micros, Rot, Vec3};
 use strapdown_autopilot::orientate::vehicle::path::{IntegralLineOfSight, LineOfSight, PurePursuit, VectorField};
 use strapdown_autopilot::orientate::vehicle::wrap_angle;
-use strapdown_autopilot::{CourseLaw, FlightState, FromPath, Leg, PathFollower, PathPoint, PathSetpoint, Turn};
+use strapdown_autopilot::{
+    CourseLaw, FlightState, FromPath, Leg, PathFollower, PathPoint, PathSetpoint, TrajectoryPoint, Turn,
+};
 
 /// The time between two setpoints, in seconds.
 const STEP: f64 = 0.02;
@@ -384,34 +386,6 @@ fn each_law_says_something_finite_in_the_centre_of_an_orbit() {
         );
         assert_eq!(setpoint.cross_track.abs(), meters(100.0), "{law}");
         assert_eq!(setpoint.remaining, None, "{law}");
-    }
-}
-
-/// What a multirotor follows.
-struct TrajectoryPoint {
-    position: Vec3<Ltp, Position>,
-    velocity: Vec3<Ltp, LinearVelocity>,
-    acceleration: Vec3<Ltp, LinearAcceleration>,
-    heading: Angle,
-}
-
-impl FromPath for TrajectoryPoint {
-    fn from_path(setpoint: &PathSetpoint, now: &FlightState) -> Self {
-        // The way up is the difference of two heights above the ellipsoid. The plane's down axis would not do as a
-        // height, but over so short a way it measures the same.
-        let up = setpoint.closest.height - now.height;
-        let down = now.position.si().z - up.get::<length::meter>();
-        let closest = ground(&setpoint.closest);
-        let forward = unit(setpoint.course.get::<angle::radian>());
-        let speed = setpoint.speed.get::<velocity::meter_per_second>();
-        let climb_rate = setpoint.climb_rate.get::<velocity::meter_per_second>();
-        let course_rate = setpoint.course_rate.get::<angular_velocity::radian_per_second>();
-        Self {
-            position: Vec3::north_east_down::<length::meter>(closest.x, closest.y, down),
-            velocity: Vec3::from_si((forward * speed).push(-climb_rate)),
-            acceleration: Vec3::from_si((right_of(forward) * speed * course_rate).push(0.0)),
-            heading: setpoint.course,
-        }
     }
 }
 

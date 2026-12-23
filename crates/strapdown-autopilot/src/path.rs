@@ -10,7 +10,7 @@
 //! | [`LineOfSight`](orientate::vehicle::path::LineOfSight) | how far ahead it aims, in m | |
 //! | [`IntegralLineOfSight`](orientate::vehicle::path::IntegralLineOfSight) | the same, and a gain | gets rid of a steady offset, over time |
 //! | [`VectorField`](orientate::vehicle::path::VectorField) | the angle at which it approaches, in rad, and a gain in 1/m | |
-//! | [`PurePursuit`](orientate::vehicle::path::PurePursuit) | how far ahead it aims, in m: more than it can be off | steers through [`PathSetpoint::course_rate`] alone, and nothing in it removes a steady offset. It doesn't suit a multirotor that drifts as it sets off: from a tenth of the wanted speed on, it takes the drift for the course |
+//! | [`PurePursuit`](orientate::vehicle::path::PurePursuit) | how far ahead it aims, in m: more than it can be off | steers through [`PathSetpoint::course_rate`] alone, and nothing in it removes a steady offset. It doesn't suit a multirotor, which [swings across its leg](crate::TrajectoryPoint#method.from_path) with it, and which may drift as it sets off: from a tenth of the wanted speed on, the drift counts as the course |
 //!
 //! `orientate`'s paths are flat and have no end. The height along a leg and the way that is left are added here.
 
@@ -224,6 +224,10 @@ pub struct PathSetpoint {
 ///
 /// Far from the leg, the vehicle must limit how hard the position pulls. Otherwise it gets much faster than the
 /// speed of the setpoint, and overshoots the leg.
+#[diagnostic::on_unimplemented(
+    message = "a vehicle whose command is `{Self}` can't follow a path",
+    note = "implement `FromPath` for the `Command` of the `Vehicle`"
+)]
 pub trait FromPath {
     /// The command with which a vehicle in the state `now` follows `setpoint`.
     fn from_path(setpoint: &PathSetpoint, now: &FlightState) -> Self;
