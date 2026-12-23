@@ -205,9 +205,9 @@ What the first sketches had wrong:
 
 - **A path setpoint needs two courses:** the one that the law steers, and that of the leg itself. A multirotor that takes the law's course for its velocity swings across the leg with `PurePursuit`, whose course is the vehicle's own.
 - **Following a leg isn't all that a vehicle does.** It can also be given a command directly, which is how a multirotor hovers.
-- **How fast a path may turn is up to the vehicle, at the speed and the height of the leg.** One number for the whole flight made a slow, tight orbit impossible because of a fast line after it. In thin air a wing turns less tightly: at 28 m/s, an Aerosonde needs 34 m at sea level and 58 m in 4 km. Of a leg that climbs or descends, the highest point counts.
+- **How fast a path may turn is up to the vehicle, at the speed and the height of the leg.** One number for the whole flight made a slow, tight orbit impossible because of a fast line after it. In thin air a wing turns less tightly: at 28 m/s, the least radius for an Aerosonde is 42.4 m at sea level and 71.9 m in 4 km. Of a leg that climbs or descends, the highest point counts.
 - **An orbit ends after a number of turns**, or goes on for ever. The path follower counts them. Before that, each program had to count for itself.
-- **An airspeed that is missing or not believed is no failure of a part**, since a fixed-wing flies on without it. So it needs a place of its own in the status, which only the vehicle can fill. Not believed is what no steady flight has: less than 60 % of the stall speed, and more than in the steepest dive with full throttle. The second is how a pitot tube reads that has frozen shut in a climb. A wrong reading in between isn't noticed yet.
+- **An airspeed that is missing or not believed is no failure of a part**, since a fixed-wing flies on without it. So it needs a place of its own in the status, which only the vehicle can fill. Not believed is what no steady flight has: less than 60 % of the stall speed, and more than in the steepest dive with full throttle, which is less in thin air. The second is how a pitot tube reads that has frozen shut in a climb. A wrong reading in between isn't noticed yet.
 - **Only missing torque is reported.** Missing thrust concerns the vehicle's own integrals and nobody else.
 
 The parts can be swapped alone, **but their settings depend on each other**: an attitude law has to be fast enough for the vehicle, and how far ahead a path law aims depends on the vehicle and its speed. The settings that were flown are in the modules `x500` and `aerosonde`.
@@ -221,9 +221,9 @@ The parts can be swapped alone, **but their settings depend on each other**: an 
 | Vehicle | 59 | docs of `Vehicle`, flown in the closed-loop tests |
 | Estimator from scratch: passes on what someone else knows | 9 | `own_estimators.rs`, in the closed-loop tests |
 | Estimator that wraps an `Ins` | 22 | the same |
-| Filter with a process model of its own, run by an `Ins` | 43 | the same |
+| Filter with a process model of its own, run by an `Ins` | 38 | the same |
 
-**`Ins` has no type parameter for the process model.** A filter of one's own can do all that such a parameter could: it does what it likes in its prediction, and hands everything else to the filter inside. The `Ins` doesn't notice, and goes on with the gates, the gaps and the split at a fix. A parameter would show up in every type that names an `Ins`, for something that few need. Other states take an `Estimator` of one's own either way, because a measurement model depends on them too. The 43 lines are mostly the four traits that hand things on.
+**`Ins` has no type parameter for the process model.** A filter of one's own can do all that such a parameter could: it does what it likes in its prediction, and hands everything else to the filter inside. The `Ins` doesn't notice, and goes on with the gates, the gaps and the split at a fix. A parameter would show up in every type that names an `Ins`, for something that few need. Other states take an `Estimator` of one's own either way, because a measurement model depends on them too. The 38 lines are mostly the three traits that hand things on.
 
 ### The standard autopilot
 
@@ -235,7 +235,7 @@ let output = autopilot.step(now, &events, &mut |report| { /* one measurement */ 
 
 `step` is an ordinary synchronous function: no threads, `async`, allocation, clock or I/O. It runs once per IMU sample, always in this order:
 
-1. Handle sensor events, oldest first. Lost IMU samples are bridged here.
+1. Handle sensor events, oldest first. A lost IMU sample goes to the estimator as a gap, and the estimator bridges it.
 2. Follow the path and produce the vehicle's command, unless one was given.
 3. Vehicle: command to attitude and thrust.
 4. Attitude law: attitude to torque.
@@ -253,6 +253,7 @@ let output = autopilot.step(now, &events, &mut |report| { /* one measurement */ 
 - **State:** position, velocity, attitude, accelerometer bias and gyro bias (15 error states), plus a compile-time choice of extra ones: none, one for the bias of the barometer, or that and three for the bias of the magnetometer. Flight uses all four. The public interface has them by name and with units.
 - **Attitude error:** in ECEF axes, `So3<_, Left>` in `estimate` **(my call)**. It matches Groves' published matrices, so the Jacobians can be checked line by line. The prototype used body axes, so its Jacobians don't carry over.
 - **Rates:** the mechanization runs on every IMU sample. The filter is predicted on increments combined over about 10 ms, and the full-rate output is the mechanization run forward from the last filter state **(my call)**. This needs no change in `estimate`.
+- **Gaps in the IMU data:** filled with samples made up from the two around the gap. They are trusted less, the longer the gap, the faster the vehicle turned and accelerated, and the noisier those two samples. If the tilt is uncertain by more than 5° after a gap, as after about 0.1 s in a hard turn, the application has to start afresh. No filter can know of a motion that begins and ends inside the gap.
 - **Late measurements:** recordings don't say when a fix arrived, so stage 1 treats each fix as arriving on time and uses a plain filter. A fix that falls between two IMU samples splits the IMU step at its own time; assuming constant speed over even 4 ms biased the filter in a test. From stage 2 the simulator adds delay, and strapdown uses `estimate`'s `Rollback` on the desktop and `DelayedHorizon` where memory is tight. Both need changes upstream first (see [Needed from the other crates](#needed-from-the-other-crates)).
 - **Gating:** the gate and recovery logic comes from `estimate` ([#106](https://github.com/jbrodovsky/estimate/issues/106)). strapdown chooses the limits. By default a rejected position or velocity grows the covariance, and the fifth failure in a row is fused whatever it says. Inflation alone isn't enough, because the gates of positions and velocities share one filter and can take turns until it is lost. Only GNSS can force its way in. It is the reference, and a barometer or magnetometer that is wrong for a second must not outvote it, so their rejected samples are dropped.
 - **Aiding in flight:** GNSS, barometer and magnetometer, with airspeed going to the fixed-wing controller. The magnetometer is required for the multirotor, because yaw can't be observed in a steady hover from GNSS and IMU alone.

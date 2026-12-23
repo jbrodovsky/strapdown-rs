@@ -346,7 +346,7 @@ The tasks above say what was built. These differ from the plan as it was first w
 | 14 | An orbit has a number of turns, and the path follower counts them | Nothing said when an orbit was over, and `strapdown fly` kept a second count beside the follower |
 | 14 | `Vehicle::max_course_rate` at a speed and a height, and `PathFollower::start` takes a course rate for each leg | One for the whole flight made a slow, tight orbit impossible because of a fast line after it. In thin air, a wing turns less tightly |
 | 14 | `Vehicle::check_airspeed` and `Status::airspeed` | With the pitot tube blocked, every part was healthy, and nobody could see that the aircraft flew without its airspeed |
-| 14 | An airspeed that is too high for any steady flight isn't believed | With a pitot tube that froze shut in a climb, the aircraft got more than 160 m too low |
+| 14 | An airspeed that is too high for any steady flight isn't believed | With a pitot tube that froze shut in a climb, the aircraft got more than 160 m too low. The limit falls with the density of the air, because the motor gets weaker: with that of sea level, it was 464 m in 2.5 km |
 | 14 | `Allocated` has the missing torque only | Nothing used the missing thrust |
 | 14 | `AttitudeLaw::hold` is now `hold_integrals` | It read like the mode in which an autopilot holds an attitude |
 | 14 | The Aerosonde's path laws aim 3 s ahead instead of 4, and its integral line of sight has three times the gain | With the old settings, flights with every path law went over the limits in gusts |

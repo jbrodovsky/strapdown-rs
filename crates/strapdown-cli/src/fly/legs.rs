@@ -30,6 +30,8 @@ pub(super) struct PlannedLeg {
     pub(super) outline: Vec<Vector2<f64>>,
     /// How long the leg is over the ground, with the way from the end of the last one.
     length: Length,
+    /// How much of that is whole turns of an orbit.
+    whole_turns: Length,
 }
 
 /// The legs that `configs` ask for, one after the other from `start`. Their numbers can be used, but whether a vehicle can
@@ -94,6 +96,7 @@ impl PlannedLeg {
             end,
             outline: vec![ground(&begin), ground(&end)],
             length: meters((ground(&end) - ground(&begin)).norm()),
+            whole_turns: meters(0.0),
         }
     }
 
@@ -145,6 +148,7 @@ impl PlannedLeg {
             end: after(turns),
             outline: outline.collect(),
             length,
+            whole_turns: meters(turns.floor() * TAU * radius),
         })
     }
 
@@ -156,9 +160,24 @@ impl PlannedLeg {
                 let course = Angle::new::<angle::radian>(libm::atan2(way.y, way.x));
                 V::steady_flight(control, course, self.speed, wind).velocity.norm()
             }
-            Leg::Orbit { .. } => V::least_ground_speed(self.speed, wind.norm()),
+            Leg::Orbit { .. } => V::ground_speed(self.speed, wind.norm()),
         };
         self.length / ground_speed
+    }
+
+    /// The climb rate that takes the vehicle to the leg's height in time, also if the `wind` leaves it little of that.
+    ///
+    /// A whole turn of an orbit takes no less time in wind than in still air, because the vehicle is longer against the
+    /// wind than with it. But the way to the orbit and a part of a turn may be with the wind.
+    fn climb_rate<V: SimulatedVehicle>(&self, control: &V::Control, wind: Vec3<Ned, LinearVelocity>) -> Velocity {
+        let time = match self.leg {
+            Leg::Line { .. } => self.duration::<V>(control, wind),
+            Leg::Orbit { .. } => {
+                let with_the_wind = V::ground_speed(self.speed, -wind.norm());
+                self.whole_turns / self.speed + (self.length - self.whole_turns) / with_the_wind
+            }
+        };
+        (self.end.height - self.begin_height) / time
     }
 
     /// The height of its highest point, where the air is thinnest.
@@ -196,7 +215,10 @@ pub(super) fn follower<V: SimulatedVehicle>(
                 Leg::Orbit { .. } => {
                     // Rounded up, so that the radius in the message isn't refused.
                     let least = libm::ceil((leg.speed / course_rate).value * 10.0) / 10.0;
-                    format!("radius_m: {fault}: at this speed and height it must be {least:.1} m or more")
+                    format!(
+                        "radius_m: {fault}: at this speed and height, {least:.1} m is the least that can be flown, and \
+                         exact flight needs more room"
+                    )
                 }
             };
             Section::leg(number).refuse(problem)
@@ -205,7 +227,7 @@ pub(super) fn follower<V: SimulatedVehicle>(
             .clone()
             .start(leg.leg, leg.speed, course_rate)
             .map_err(refuse)?;
-        let climb_rate = (leg.end.height - leg.begin_height) / leg.duration::<V>(control, wind);
+        let climb_rate = leg.climb_rate::<V>(control, wind);
         check_climb::<V>(control, &Section::leg(number), climb_rate, leg.speed, leg.highest())?;
     }
     Ok(follower)

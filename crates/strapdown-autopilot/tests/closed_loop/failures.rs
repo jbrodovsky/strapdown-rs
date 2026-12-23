@@ -22,14 +22,14 @@ use strapdown_autopilot::{
     Status, TorqueThrust, Vehicle,
 };
 use strapdown_physics as physics;
-use strapdown_physics::Airframe;
+use strapdown_physics::{Aerosonde, Airframe, Simulator};
 
 use crate::fixed_wing;
 use crate::flight::{
     Flight, HEIGHT_LIMIT, Moment, SAMPLE, assert_all_healthy, assert_healthy, cross_track, height_of, point, rms,
 };
 use crate::multirotor::{CROSS_TRACK_LIMIT, World, climb, flight, geometric, line_of_sight, world, x500};
-use crate::sensing::{InsWith, State, ekf, ins, meters, pascals};
+use crate::sensing::{InsWith, State, ekf, ins, meters, meters_per_second, pascals, steady_wind};
 
 /// A part that fails for as long as its switch is on, and works like the one inside it otherwise.
 struct Unreliable<P> {
@@ -254,13 +254,15 @@ fn a_part_that_fails_for_50_ms_does_not_disturb_the_flight() {
     assert_eq!(status.allocation, failure(FAILS_FROM, PART_ERROR.into()));
 }
 
-/// The way of the vehicle through a corner of 90 degrees at 15 s, and on until 20 s. Its outer loop fails during
-/// `failing`.
-fn positions_in_a_corner(failing: Range<Micros>) -> Vec<Vector3<f64>> {
-    let fails = Rc::new(Cell::new(false));
-    let world = world(1);
+type FlightOf<V> = Flight<physics::Multirotor, InsWith<Ekf<State>>, LineOfSight<f64>, AttitudeController<f64>, V>;
+
+/// The flight of `vehicle` at 15 s, just as it comes to a corner of 90 degrees.
+fn at_a_corner<V>(seed: u64, vehicle: V) -> FlightOf<V>
+where
+    V: Vehicle<Actuators = [AngularVelocity; 4], Command: FromPath>,
+{
+    let world = world(seed);
     let estimator = ins(ekf, &world);
-    let vehicle = UnreliableOuterLoop(Unreliable::new(x500(), &fails));
     let mut flight = flight(world, estimator, line_of_sight(), geometric(), vehicle);
     flight.follow(Leg::Line {
         from: point(0.0, 0.0, 250.0),
@@ -271,6 +273,13 @@ fn positions_in_a_corner(failing: Range<Micros>) -> Vec<Vector3<f64>> {
         from: point(70.0, 0.0, 250.0),
         to: point(70.0, 500.0, 250.0),
     });
+    flight
+}
+
+/// The way of the vehicle through a corner, for 5 s. Its outer loop fails during `failing`.
+fn positions_in_a_corner(failing: Range<Micros>) -> Vec<Vector3<f64>> {
+    let fails = Rc::new(Cell::new(false));
+    let mut flight = at_a_corner(1, UnreliableOuterLoop(Unreliable::new(x500(), &fails)));
     let mut positions = Vec::new();
     while flight.world.time() < Micros(20_000_000) {
         let failing = failing.contains(&flight.world.time());
@@ -335,10 +344,8 @@ fn an_event_that_the_estimator_refuses_does_not_stop_control() {
     assert_healthy(&flight.step().output.status);
 }
 
-type Climb = Flight<physics::Multirotor, InsWith<Ekf<State>>, LineOfSight<f64>, AttitudeController<f64>, Multirotor>;
-
 /// The flight along the climbing line, at its start.
-fn climbing(seed: u64) -> Climb {
+fn climbing(seed: u64) -> FlightOf<Multirotor> {
     let world = world(seed);
     let estimator = ins(ekf, &world);
     let mut flight = flight(world, estimator, line_of_sight(), geometric(), x500());
@@ -444,11 +451,11 @@ fn a_gap_that_ends_in_the_future_changes_nothing() {
     assert_eq!(distance, 0.0);
 }
 
-/// 40 ms without IMU data, in which the filter fails on a barometer sample, and then a bad IMU sample.
+/// 40 ms without IMU data, with a barometer sample inside that the filter fails on, and then a bad IMU sample.
 ///
-/// The [`Ins`](strapdown::Ins) has the whole gap then, but its solution is that of the barometer sample. So the
-/// autopilot takes the wrong place for the end of the data, and learns the right one from the next refusal. That costs
-/// one step more, and no more.
+/// The [`Ins`](strapdown::Ins) looks at the barometer sample when it has got across the hole, and for that it needs the
+/// next IMU sample. So there are two steps with an error, first that of the bad sample and then the filter's. After the
+/// second, there is a state again.
 #[test]
 fn an_error_inside_a_hole_does_not_stop_the_estimator() {
     let mut flight = climbing(1);
@@ -470,7 +477,8 @@ fn an_error_inside_a_hole_does_not_stop_the_estimator() {
     assert_eq!(spoiled, 1);
     let status = flight.step_with(spoil_imu_sample).output.status;
     assert!(status.event.is_some() && status.state.is_some());
-    let _ = flight.step();
+    let status = flight.step().output.status;
+    assert!(status.event.is_some() && status.state.is_none());
     assert_all_healthy(&flight.fly(5));
 }
 
@@ -499,11 +507,11 @@ fn check_spread(name: &str, distances: &[f64], median_limit: f64, limit: f64) {
 }
 
 /// **These limits guard a measured spread. They don't come from a calculation.** With 300 seeds, one lost sample took
-/// the vehicle 0.013 m from the flight without the loss (median), and 0.035 m at most. It is the same whether the
-/// sample is lost after a fix or just before the next one. The motion of the last sample stands in for the lost one.
+/// the vehicle 0.012 m from the flight without the loss (median), and 0.026 m at most. It is the same whether the
+/// sample is lost after a fix or just before the next one.
 ///
-/// Ten lost samples are more than the autopilot fills in, so the estimator coasts, and trusts the next fixes more. With
-/// 300 seeds that made 0.34 m (median), 0.71 m or more in one of 20 flights, and 1.11 m at most.
+/// Ten lost samples made 0.073 m (median), and 0.69 m at most. The spread is that wide because a fix has just moved the
+/// estimate: the vehicle turns to correct for it, and the filter can't tell this turn from one that began inside the gap.
 #[test]
 fn lost_imu_samples_move_the_vehicle_no_farther_than_measured() {
     let [after_a_fix, before_a_fix, ten] = with_many_seeds(|seed| {
@@ -518,7 +526,25 @@ fn lost_imu_samples_move_the_vehicle_no_farther_than_measured() {
     });
     check_spread("one lost after a fix", &after_a_fix, 0.02, LOST_SAMPLE_LIMIT);
     check_spread("one lost before a fix", &before_a_fix, 0.02, LOST_SAMPLE_LIMIT);
-    check_spread("ten lost", &ten, 0.5, 1.5);
+    check_spread("ten lost", &ten, 0.1, 0.95);
+}
+
+/// 60 ms are missing, from 20 ms after a corner on. The motors stay as they are for all this time, and the vehicle turns
+/// ever faster. After it, the filter must know the attitude well enough for the vehicle to fly on.
+///
+/// These limits guard a measured spread too. With 300 seeds, the vehicle got 0.77 m from the flight without the loss
+/// (median), and 1.6 m at most.
+#[test]
+fn a_hole_in_a_corner_moves_the_vehicle_no_farther_than_measured() {
+    let hole = Micros(15_020_000)..Micros(15_080_000);
+    let [distances] = with_many_seeds(|seed| {
+        [distance_after(
+            &at_a_corner(seed, x500()),
+            hole.clone(),
+            lose_imu_sample,
+        )]
+    });
+    check_spread("60 ms lost in a corner", &distances, 1.2, 3.0);
 }
 
 /// One IMU sample in four is lost, for a minute. The vehicle stays within the limits of a flight without a loss, and
@@ -640,55 +666,81 @@ fn without_an_airspeed_the_aircraft_stays_on_its_leg_and_fast_enough() {
 }
 
 /// Water or ice blocks the front of the pitot tube after 20 s of a climb, and its static port stays open. So the tube
-/// holds the pressure that it has. That of the air around falls by 11.6 Pa with each metre, and the reading grows from
-/// 25 m/s on.
+/// holds the pressure that it has. That of the air around falls with each metre, and the reading grows.
 ///
 /// While it is believed, the aircraft takes itself for too fast and flies too low. The limits are those of a failure
-/// that a person on the ground can still handle: never more than 40 m too low, and back to 10 m after 100 s.
+/// that a person on the ground can still handle: never more than 40 m too low, and back to 10 m at the `end`. The
+/// aircraft in `world` is on its `leg` already, with this `airspeed` in m/s.
+fn check_blocked_tube(name: &str, world: Simulator<Aerosonde, 4>, airspeed: f64, leg: Leg, end: Micros) {
+    let air = |height: f64| standard_atmosphere(meters(height)).unwrap();
+    let static_pressure = |height: f64| air(height).pressure.get::<pressure::pascal>();
+    let estimator = ins(ekf, &world);
+    let mut flight = fixed_wing::flight_in(world, estimator, fixed_wing::line_of_sight(), fixed_wing::geometric());
+    flight.leg_speed = meters_per_second(airspeed);
+    flight.follow(leg);
+    let mut moments = flight.fly(20);
+    let mut height = moments.last().unwrap().height;
+    let held = static_pressure(height) + air(height).density.value / 2.0 * airspeed * airspeed;
+    while flight.world.time() < end {
+        let reading = held - static_pressure(height);
+        let moment = flight.step_with(|events| {
+            for event in events {
+                if let SensorSample::Airspeed(sample) = &mut event.sample {
+                    sample.dynamic_pressure = pascals(reading);
+                }
+            }
+        });
+        height = moment.height;
+        moments.push(moment);
+    }
+
+    let below = |moment: &Moment<_>| height_of(&leg, &moment.position) - moment.height;
+    let lowest = moments.iter().map(below).fold(0.0, f64::max);
+    let last = moments.last().unwrap();
+    let airspeeds = moments.iter().map(|moment| moment.airspeed);
+    let slowest = airspeeds.fold(f64::INFINITY, f64::min);
+    let failure = last.output.status.airspeed;
+    println!(
+        "{name}: {lowest:.1} m too low at most, {:.1} m at the end, {slowest:.1} m/s at least, noticed at {:?}",
+        below(last),
+        failure.map(|failure| failure.since),
+    );
+    assert!(lowest < 40.0, "{name}: {lowest} m too low");
+    assert!(below(last).abs() < 10.0, "{name}: {} m too low", below(last));
+    assert!(slowest > fixed_wing::SLOWEST, "{name}: {slowest} m/s");
+    assert_eq!(failure.unwrap().fault, ControlFault::AirspeedNotBelieved, "{name}");
+}
+
 #[test]
 fn a_pitot_tube_that_blocks_in_a_climb_is_found_out() {
-    let static_pressure = |height: f64| {
-        let air = standard_atmosphere(meters(height)).unwrap();
-        air.pressure.get::<pressure::pascal>()
+    for wind in fixed_wing::WINDS {
+        let world = fixed_wing::world(1, wind, steady_wind(wind));
+        let name = format!("blocked, wind {wind:?}");
+        check_blocked_tube(
+            &name,
+            world,
+            fixed_wing::AIRSPEED,
+            fixed_wing::climb(),
+            Micros(120_000_000),
+        );
+    }
+}
+
+/// The motor pulls less there, so the aircraft has no power left to climb at a lower reading than near the ground. If
+/// that reading is still believed, the aircraft stops climbing, the reading stops growing, and nobody notices.
+///
+/// 28 m/s in 2.5 km has the dynamic pressure of 25 m/s in 250 m. The aircraft climbs by 7 m in 100 m, which is about as
+/// steep as its motor allows there with the wind from behind.
+#[test]
+fn a_pitot_tube_that_blocks_in_a_climb_in_thin_air_is_found_out() {
+    let airspeed = 28.0;
+    let leg = Leg::Line {
+        from: point(0.0, 0.0, 2_500.0),
+        to: point(6_000.0, 0.0, 2_920.0),
     };
     for wind in fixed_wing::WINDS {
-        let mut flight = fixed_wing::flight(ekf, fixed_wing::line_of_sight(), fixed_wing::geometric(), wind);
-        flight.follow(fixed_wing::climb());
-        let mut moments = flight.fly(20);
-        let blocked = moments.last().unwrap();
-        let held = static_pressure(blocked.height) + 1.225 / 2.0 * 25.0 * 25.0;
-        let mut height = blocked.height;
-        while flight.world.time() < Micros(120_000_000) {
-            let reading = held - static_pressure(height);
-            let moment = flight.step_with(|events| {
-                for event in events {
-                    if let SensorSample::Airspeed(sample) = &mut event.sample {
-                        sample.dynamic_pressure = pascals(reading);
-                    }
-                }
-            });
-            height = moment.height;
-            moments.push(moment);
-        }
-
-        let below = |moment: &Moment<_>| height_of(&fixed_wing::climb(), &moment.position) - moment.height;
-        let lowest = moments.iter().map(below).fold(0.0, f64::max);
-        let last = moments.last().unwrap();
-        let slowest = moments
-            .iter()
-            .map(|moment| moment.airspeed)
-            .fold(f64::INFINITY, f64::min);
-        let fastest = moments.iter().map(|moment| moment.airspeed).fold(0.0, f64::max);
-        let noticed = last.output.status.airspeed.map(|failure| failure.since);
-        println!(
-            "blocked, wind {wind:?}: {lowest:.1} m too low at most, {:.1} m at the end, noticed at {noticed:?}",
-            below(last)
-        );
-        println!("blocked, wind {wind:?}: {slowest:.1} to {fastest:.1} m/s");
-        assert!(lowest < 40.0, "wind {wind:?}: {lowest} m too low");
-        assert!(below(last).abs() < 10.0, "wind {wind:?}: {} m too low", below(last));
-        assert!(slowest > fixed_wing::SLOWEST, "wind {wind:?}: {slowest} m/s");
-        let failure = last.output.status.airspeed.unwrap();
-        assert_eq!(failure.fault, ControlFault::AirspeedNotBelieved);
+        let world = fixed_wing::world_at(2_500.0, airspeed, 1, wind, steady_wind(wind));
+        let name = format!("blocked in thin air, wind {wind:?}");
+        check_blocked_tube(&name, world, airspeed, leg, Micros(160_000_000));
     }
 }

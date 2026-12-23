@@ -16,7 +16,7 @@ use strapdown::estimate::gaussian::Ekf;
 use strapdown::estimate::model::MeasurementModel;
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
-    Coast, Covariance, Ecef, Estimator, GyroNoise, InsNoise, MeasurementReport, Micros, Motion, NavError, NavSolution,
+    Covariance, Ecef, Estimator, GyroNoise, InsNoise, MeasurementReport, Micros, Motion, NavError, NavSolution,
     Position, SensorEvent, Vec3,
 };
 use strapdown_autopilot::Leg;
@@ -77,12 +77,6 @@ impl Predict<InsNoise> for NoisyInTurns {
         let more = 0.001 * rate.get::<angular_velocity::radian_per_second>();
         let gyro = GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(noise.gyro.si() + more);
         self.0.predict(&InsNoise { gyro, ..*noise }, motion)
-    }
-}
-
-impl Predict<Coast> for NoisyInTurns {
-    fn predict(&mut self, coast: &Coast, gap: &Micros) -> Result<(), FilterError> {
-        self.0.predict(coast, gap)
     }
 }
 

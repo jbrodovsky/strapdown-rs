@@ -12,8 +12,8 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
 - the standard autopilot (`Autopilot`): one step from sensor events to actuator settings, made of an
   estimator of `strapdown` and the parts below. It follows a leg, or holds a command such as a place to
   hover at. When a part fails, the vehicle goes on with what it had last, and the step says which part it is
-  and since when. It also says when a vehicle has to do without its airspeed. When an IMU sample is lost, the
-  motion of the last one stands in for it. If more are lost, the vehicle keeps its thrust and isn't turned;
+  and since when. It also says when a vehicle has to do without its airspeed. When an IMU sample is lost, it
+  tells the estimator, which bridges the gap. In a gap, the vehicle keeps its thrust and isn't turned;
 - the state that control works on, relative to a local tangent plane (`FlightState`), made from a
   navigation solution of `strapdown` and a gyroscope's rate;
 - the interface of a class of vehicle (`Vehicle`): from its command to an attitude and a thrust, from

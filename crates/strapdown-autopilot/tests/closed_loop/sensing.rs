@@ -46,13 +46,16 @@ pub(crate) fn microtesla(number: f64) -> MagneticFluxDensity {
     MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(number)
 }
 
-/// Where the plane touches the Earth, at a height of 200 m.
+/// The height at which the plane touches the Earth, in metres.
+pub(crate) const PLANE_HEIGHT: f64 = 200.0;
+
+/// Where the plane touches the Earth.
 pub(crate) fn origin() -> Geodetic {
     let origin = LatitudeLongitude {
         latitude: Angle::new::<angle::degree>(45.0),
         longitude: Angle::new::<angle::degree>(10.0),
     };
-    Geodetic::new(origin, meters(200.0)).unwrap()
+    Geodetic::new(origin, meters(PLANE_HEIGHT)).unwrap()
 }
 
 pub(crate) fn plane() -> TangentPlane {
@@ -184,9 +187,17 @@ where
         sigmas: start_sigmas(),
         biases: StartBiases::default(),
     };
+    ins_from(filter, &start)
+}
+
+/// An estimator that starts from `start` and knows how much noise the sensors make.
+pub(crate) fn ins_from<K>(filter: fn(State, &StateCovariance) -> K, start: &StartState) -> InsWith<K>
+where
+    K: InsFilter<f64, EXTRA_STATES, STATES>,
+{
     let covariance = start.covariance().unwrap();
 
-    Ins::new(filter(start.mean(), &covariance), world.time(), ins_config()).unwrap()
+    Ins::new(filter(start.mean(), &covariance), start.time, ins_config()).unwrap()
 }
 
 /// From `begin` on, the magnetometer also measures a field of so many microteslas to the front and to the right, which
