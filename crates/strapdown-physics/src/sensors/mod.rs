@@ -40,13 +40,14 @@ pub use range::RangeErrors;
 pub use simulated::SimulatedSensors;
 pub use suite::{SensorErrors, SensorSuite};
 
-// The random stream of each sensor's errors. A new sensor gets the next number.
+// The random stream of each sensor's errors. Two streams of the same seed belong to others: 0 to the gusts, and 3
+// to the errors of a filter's start, which are drawn outside this crate. A new sensor gets the next number.
 const IMU_STREAM: u64 = 1;
 const GNSS_STREAM: u64 = 2;
-const BARO_STREAM: u64 = 3;
-const MAG_STREAM: u64 = 4;
-const AIRSPEED_STREAM: u64 = 5;
-const RANGE_STREAM: u64 = 6;
+const BARO_STREAM: u64 = 4;
+const MAG_STREAM: u64 = 5;
+const AIRSPEED_STREAM: u64 = 6;
+const RANGE_STREAM: u64 = 7;
 
 /// What the sensors of a flight see at one time.
 ///
@@ -64,6 +65,30 @@ pub struct Truth {
 }
 
 impl Truth {
+    /// Checks that every number is finite.
+    fn check(&self) -> Result<(), NavError> {
+        let (state, AirRelative { velocity, air }) = (&self.state, &self.air);
+        let vectors = [
+            state.position.si(),
+            state.velocity.si(),
+            state.rate.si(),
+            velocity.si(),
+            self.magnetic_field.si(),
+        ];
+        let numbers = [
+            air.temperature.value,
+            air.pressure.value,
+            air.density.value,
+            self.height_above_ground.value,
+        ];
+        let attitude = state.attitude.raw().coords;
+        let mut all = vectors.into_iter().flatten().chain(&attitude).chain(&numbers);
+        if !all.all(|number| number.is_finite()) {
+            return Err(NavError::NonFinite { what: "truth" });
+        }
+        Ok(())
+    }
+
     /// The attitude relative to north, east and down, or `None` within 50 km of the Earth's centre.
     fn body_to_ned(&self) -> Option<Rot<Body, Ned>> {
         let place = Geodetic::from_ecef(&self.state.position).ok()?;
@@ -87,6 +112,9 @@ pub struct ReadingErrors<Q> {
     /// How fast the bias drifts: after this time, all but 1/e of it is forgotten, and new bias has taken its
     /// place. It is a first-order Gauss-Markov process. A time much longer than the flight gives a bias that
     /// hardly changes.
+    ///
+    /// A filter that models the bias as a random walk should give it a density of
+    /// `bias * sqrt(2 / bias_time_constant)`. That holds for a run much shorter than this time.
     pub bias_time_constant: Time,
     /// The largest number that the sensor can read, on either side of zero. Readings beyond it stop there.
     pub limit: Q,
@@ -159,6 +187,11 @@ impl<const D: usize> Gauge<D> {
         self.bias_at = time;
         let reading = SVector::from(truth) + self.bias + normals(&mut self.rng) * errors.noise;
         reading.map(|number| number.clamp(-errors.limit, errors.limit)).into()
+    }
+
+    /// The bias at the last reading, or that of turning it on before the first.
+    fn bias(&self) -> [f64; D] {
+        self.bias.into()
     }
 
     /// The standard deviation that a sample states.

@@ -4,7 +4,10 @@ use rand_chacha::ChaCha12Rng;
 use strapdown::nalgebra::Vector3;
 use strapdown::uom::si::f64::{Acceleration, AngularVelocity, Time};
 use strapdown::uom::si::{acceleration, angular_velocity};
-use strapdown::{AccelBiasWalk, AccelNoise, GyroBiasWalk, GyroNoise, ImuIncrement, NavError, Vec3};
+use strapdown::{
+    AccelBiasWalk, AccelNoise, AngularRate, Body, GyroBiasWalk, GyroNoise, ImuIncrement, LinearAcceleration, NavError,
+    Vec3,
+};
 
 use super::{IMU_STREAM, check_magnitudes, gauss_markov_step, generator, normals};
 
@@ -114,9 +117,9 @@ pub(super) struct Imu {
     errors: ImuErrors,
     rng: ChaCha12Rng,
     /// In m/s^2.
-    pub(super) accel_bias: Vector3<f64>,
+    accel_bias: Vector3<f64>,
     /// In rad/s.
-    pub(super) gyro_bias: Vector3<f64>,
+    gyro_bias: Vector3<f64>,
 }
 
 impl Imu {
@@ -132,6 +135,12 @@ impl Imu {
             accel_bias,
             gyro_bias,
         })
+    }
+
+    /// The biases of the accelerometer and the gyroscope at the last sample, or those of turning it on before the
+    /// first.
+    pub(super) const fn biases(&self) -> (Vec3<Body, LinearAcceleration>, Vec3<Body, AngularRate>) {
+        (Vec3::from_si(self.accel_bias), Vec3::from_si(self.gyro_bias))
     }
 
     /// What this IMU reports for an interval over which a perfect one would report `ideal`. The

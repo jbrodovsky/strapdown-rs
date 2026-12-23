@@ -114,7 +114,8 @@ pub struct AirspeedSample {
 /// The distance to the ground that a range finder read.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RangeSample {
-    /// The distance along the body's down axis. If the vehicle is tilted, that is more than its height.
+    /// The distance along the body's down axis. If the vehicle is tilted, that is more than its height. Noise can
+    /// make it negative near the ground.
     pub distance: Length,
     /// The standard deviation of the noise, [without a bias](BaroSample).
     pub sigma: Length,

@@ -11,8 +11,8 @@ use super::{Gauge, RANGE_STREAM, ReadingErrors, Truth};
 /// The errors of a simulated range finder.
 ///
 /// It looks along the body's down axis over flat ground, so it reads the height above the ground divided by the
-/// cosine of the tilt. It gives nothing while the ground is beyond its limit, or while it looks level or
-/// upwards.
+/// cosine of the tilt. It gives nothing when the vehicle is below the ground, while the ground is beyond its
+/// limit, or while it looks level or upwards.
 pub type RangeErrors = ReadingErrors<Length>;
 
 /// The range finder as it runs. Its gauge reads metres.
@@ -28,7 +28,7 @@ impl RangeFinder {
 
 impl Sensor for RangeFinder {
     fn measure(&mut self, time: Micros, truth: &Truth) -> Option<SensorSample> {
-        let distance = distance_to_ground(truth).filter(|distance| *distance <= self.0.limit())?;
+        let distance = distance_to_ground(truth).filter(|distance| (0.0..=self.0.limit()).contains(distance))?;
         let [reading] = self.0.read(time, [distance]);
         Some(SensorSample::Range(RangeSample {
             distance: Length::new::<length::meter>(reading),
@@ -37,7 +37,8 @@ impl Sensor for RangeFinder {
     }
 }
 
-/// How far away the ground is along the body's down axis, in metres. `None` if that axis doesn't point down.
+/// How far away the ground is along the body's down axis, in metres: negative below the ground. `None` if that
+/// axis doesn't point down.
 fn distance_to_ground(truth: &Truth) -> Option<f64> {
     let down_axis = truth.body_to_ned()?.raw() * Vector3::z();
     let cosine_of_tilt = down_axis.z;

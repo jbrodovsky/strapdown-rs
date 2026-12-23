@@ -8,7 +8,7 @@
 //!
 //! [`SensorSuite`] is for a vehicle that a simulator flies. It has the same IMU and receiver, and a
 //! barometer, a magnetometer, an airspeed sensor and a range finder ([`SensorErrors`]). They measure
-//! the [`Truth`] that the simulator gives them, and each can report late.
+//! the [`Truth`] that the simulator gives them, and all but the IMU can report late.
 //!
 //! [`BodyState`] and [`AirRelative`] are for bodies that move by the forces on them. Nothing here
 //! simulates one yet.

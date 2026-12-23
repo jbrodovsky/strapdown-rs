@@ -12,7 +12,8 @@ pub trait Estimator {
     /// Takes in one event. Events are handled in the order in which they are given.
     ///
     /// `report` is called once for each measurement when the estimator has finished with it. That
-    /// can be during the call for a later event.
+    /// can be during the call for a later event. A sample of a kind that the estimator doesn't use
+    /// gets no report.
     ///
     /// # Errors
     ///

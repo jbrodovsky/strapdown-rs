@@ -21,6 +21,12 @@ impl Barometer {
         let errors = errors.map(|pressure| pressure.value);
         Gauge::new(errors, "barometer errors", seed, BARO_STREAM).map(Self)
     }
+
+    /// The bias at the last measurement, or that of turning it on before the first.
+    pub(super) fn bias(&self) -> Pressure {
+        let [bias] = self.0.bias();
+        Pressure::new::<pressure::pascal>(bias)
+    }
 }
 
 impl Sensor for Barometer {

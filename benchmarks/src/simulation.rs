@@ -114,7 +114,8 @@ pub(crate) const LASTS: f64 = 100.0;
 /// recordings state. That it is new at each fix is **an assumption**.
 const VELOCITY: f64 = 0.2;
 
-/// The random stream of the start and of the lasting error. `strapdown-physics` uses 1 and 2.
+/// The random stream of the start and of the lasting error. `strapdown-physics` uses 0 to 2 and 4 to 7, and leaves
+/// this one free.
 const STREAM: u64 = 3;
 
 /// The numbers of the receiver that `strapdown-physics` simulates. It knows of no lasting error.

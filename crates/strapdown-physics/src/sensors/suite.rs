@@ -2,7 +2,10 @@
 
 use core::mem;
 
-use strapdown::{ImuIncrement, Micros, NavError, SensorEvent, SensorSample};
+use strapdown::uom::si::f64::Pressure;
+use strapdown::{
+    AngularRate, Body, ImuIncrement, LinearAcceleration, Micros, NavError, SensorEvent, SensorSample, Vec3,
+};
 
 use super::airspeed::AirspeedSensor;
 use super::baro::Barometer;
@@ -117,7 +120,7 @@ impl SensorErrors {
 /// let mut sensors = SensorSuite::new(SensorErrors::new(ImuErrors::bmi088()), 7)?;
 /// let mut count = 0;
 /// for step in 1..=100 {
-///     sensors.sample(Micros(step * interval.0), &truth, Some(ideal));
+///     sensors.sample(Micros(step * interval.0), &truth, Some(ideal))?;
 ///     for event in &mut sensors {
 ///         assert_eq!(event.measured_at, Micros(step * interval.0));
 ///         count += 1;
@@ -176,9 +179,16 @@ impl SensorSuite {
     /// A sensor measures at the first call at or after each of its times, and its event has the time of the call.
     /// So call this at least as often as the fastest sensor measures.
     ///
-    /// Take the events that are available before the next call. There is room for those that are still on their
-    /// way and those of one call. In a full suite, the event that is available last is lost.
-    pub fn sample(&mut self, time: Micros, truth: &Truth, increment: Option<ImuIncrement>) {
+    /// Take the events that are available after every call. There is room for 32, which is enough for those that
+    /// are still on their way and those of one call, but not for those of many.
+    ///
+    /// # Errors
+    ///
+    /// - [`NavError::NonFinite`] if `truth` holds a NaN or an infinity. Nothing measures then.
+    /// - [`NavError::Invalid`] if an event finds no place, because too many weren't taken. Those that would be
+    ///   available last are lost. The others are still there, and the sensors go on with the next call.
+    pub fn sample(&mut self, time: Micros, truth: &Truth, increment: Option<ImuIncrement>) -> Result<(), NavError> {
+        truth.check()?;
         self.time = time;
         let imu = increment.map(|ideal| SensorEvent {
             measured_at: time,
@@ -193,9 +203,29 @@ impl SensorSuite {
             self.airspeed.as_mut().and_then(|sensor| sensor.event(time, truth)),
             self.range.as_mut().and_then(|sensor| sensor.event(time, truth)),
         ];
-        for event in events.into_iter().flatten() {
-            self.waiting.insert(event);
+        let lost = events
+            .into_iter()
+            .flatten()
+            .filter_map(|event| self.waiting.insert(event))
+            .count();
+        if lost > 0 {
+            return Err(NavError::Invalid {
+                what: "sensor events: too many wait to be taken",
+            });
         }
+        Ok(())
+    }
+
+    /// The true biases of the accelerometer and the gyroscope at the last IMU sample, or those of turning it on
+    /// before the first.
+    pub const fn imu_biases(&self) -> (Vec3<Body, LinearAcceleration>, Vec3<Body, AngularRate>) {
+        self.imu.biases()
+    }
+
+    /// The true bias of the barometer at its last measurement, which may still be on its way, or that of turning
+    /// it on before the first. `None` if there is no barometer.
+    pub fn baro_bias(&self) -> Option<Pressure> {
+        self.baro.as_ref().map(|baro| baro.sensor.bias())
     }
 
     /// The most events that can be on their way at once, if all that are available are taken after each call.
@@ -297,9 +327,9 @@ struct Waiting {
 }
 
 impl Waiting {
-    /// Puts `event` behind those that are available before it or with it. If every place is taken, the last event
-    /// is lost.
-    fn insert(&mut self, event: SensorEvent) {
+    /// Puts `event` behind those that are available before it or with it. If every place was taken, the last event
+    /// has none any more, and comes back.
+    fn insert(&mut self, event: SensorEvent) -> Option<SensorEvent> {
         let goes_first = |place: &&mut Option<SensorEvent>| {
             place
                 .as_ref()
@@ -310,6 +340,7 @@ impl Waiting {
         for place in self.places.iter_mut().skip_while(goes_first) {
             mem::swap(place, &mut moved);
         }
+        moved
     }
 
     /// Takes out the first event, if it is available at `time`.

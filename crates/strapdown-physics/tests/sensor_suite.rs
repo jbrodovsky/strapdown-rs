@@ -3,11 +3,15 @@
 // Says that the helpers are test code too, so that Clippy lets them unwrap.
 #![cfg(test)]
 
+use rand_chacha::ChaCha12Rng;
+use rand_core::SeedableRng;
+use rand_distr::{Distribution, StandardNormal};
 use strapdown::uom::si::f64::{
-    Acceleration, Angle, Length, MagneticFluxDensity, MassDensity, Pressure, Time, Velocity,
+    Acceleration, Angle, Length, MagneticFluxDensity, MassDensity, Pressure, ThermodynamicTemperature, Time, Velocity,
 };
 use strapdown::uom::si::{
-    acceleration, angle, angular_velocity, length, magnetic_flux_density, mass_density, pressure, time, velocity,
+    acceleration, angle, angular_velocity, length, magnetic_flux_density, mass_density, pressure,
+    thermodynamic_temperature, time, velocity,
 };
 use strapdown::{
     AccelBiasWalk, Air, Body, FixVelocity, Geodetic, GyroBiasWalk, ImuIncrement, LinearVelocity, Micros, NavError, Ned,
@@ -265,7 +269,7 @@ fn fly_in(wind: Vec3<Ned, LinearVelocity>, errors: &SensorErrors, duration: Micr
     let mut suite = SensorSuite::new(*errors, 5).unwrap();
     let mut given = Vec::new();
     for time in (0..=duration.0).step_by(TICK).map(Micros) {
-        suite.sample(time, &in_flight(time, wind), increment(time));
+        suite.sample(time, &in_flight(time, wind), increment(time)).unwrap();
         given.extend(suite.by_ref().map(|event| (time, event)));
     }
     given
@@ -313,7 +317,7 @@ fn reading(event: &SensorEvent) -> (Vec<f64>, f64) {
 /// The one event of `kind` that sensors with `errors` give at time 0.
 fn first(errors: &SensorErrors, kind_wanted: Kind, truth: &Truth) -> Option<SensorEvent> {
     let mut suite = SensorSuite::new(*errors, 0).unwrap();
-    suite.sample(Micros(0), truth, None);
+    suite.sample(Micros(0), truth, None).unwrap();
     suite.find(|event| kind(event) == kind_wanted)
 }
 
@@ -344,21 +348,44 @@ const READING_KINDS: [Kind; 4] = [Kind::Baro, Kind::Mag, Kind::Airspeed, Kind::R
 fn axes(events: &[SensorEvent], kind_wanted: Kind) -> Vec<Vec<f64>> {
     let mut axes = Vec::new();
     for event in events.iter().filter(|event| kind(event) == kind_wanted) {
-        let (numbers, _) = reading(event);
-        axes.resize(numbers.len(), Vec::new());
-        for (axis, number) in axes.iter_mut().zip(numbers) {
-            axis.push(number);
-        }
+        add_reading(&mut axes, event);
     }
     axes
+}
+
+/// Adds what `event` reads to the readings of each axis.
+fn add_reading(axes: &mut Vec<Vec<f64>>, event: &SensorEvent) {
+    let (numbers, _) = reading(event);
+    axes.resize(numbers.len(), Vec::new());
+    for (axis, number) in axes.iter_mut().zip(numbers) {
+        axis.push(number);
+    }
+}
+
+/// The readings of every axis of each of the [`READING_KINDS`], in SI units, from this many calls. They take much
+/// less memory than the events.
+fn many_readings(errors: &SensorErrors, seed: u64, interval: Micros, calls: usize) -> [Vec<Vec<f64>>; 4] {
+    let mut suite = SensorSuite::new(*errors, seed).unwrap();
+    let mut readings = [const { Vec::new() }; 4];
+    let times = (0..).step_by(usize::try_from(interval.0).unwrap()).map(Micros);
+    for time in times.take(calls) {
+        suite.sample(time, &level(), None).unwrap();
+        for event in suite.by_ref() {
+            let index = READING_KINDS.iter().position(|wanted| *wanted == kind(&event));
+            if let Some(index) = index {
+                add_reading(&mut readings[index], &event);
+            }
+        }
+    }
+    readings
 }
 
 #[test]
 fn the_same_seed_gives_the_same_events() {
     let run = |seed| {
         let mut suite = SensorSuite::new(every_sensor(), seed).unwrap();
-        suite.sample(IMU_INTERVAL, &level(), increment(IMU_INTERVAL));
-        suite.sample(SECOND, &level(), None);
+        suite.sample(IMU_INTERVAL, &level(), increment(IMU_INTERVAL)).unwrap();
+        suite.sample(SECOND, &level(), None).unwrap();
         suite.collect::<Vec<_>>()
     };
     assert_eq!(run(7), run(7));
@@ -388,7 +415,8 @@ fn adding_a_sensor_leaves_the_numbers_of_the_others_unchanged() {
     }
 }
 
-/// Two sensors with one random stream between them would have the same noise.
+/// Two sensors with one random stream between them would have the same noise. The streams of the same seed that
+/// others use are taken too: 0 by the gusts, and 3 by the errors of a filter's start.
 #[test]
 fn no_two_sensors_share_their_random_numbers() {
     // With these errors, the first that each sensor reports is off by the first number of its stream.
@@ -414,7 +442,12 @@ fn no_two_sensors_share_their_random_numbers() {
         interval: SECOND,
     };
     let mut suite = SensorSuite::new(errors, 0).unwrap();
-    suite.sample(Micros(0), &truth, Some(still));
+    suite.sample(Micros(0), &truth, Some(still)).unwrap();
+    let of_others = [0, 3].map(|stream| {
+        let mut rng = ChaCha12Rng::seed_from_u64(0);
+        rng.set_stream(stream);
+        StandardNormal.sample(&mut rng)
+    });
     let first_numbers: Vec<f64> = suite
         .map(|event| match event.sample {
             SensorSample::Imu(sample) => sample.velocity.si().x,
@@ -428,8 +461,9 @@ fn no_two_sensors_share_their_random_numbers() {
                 (reading(&event).0[0] - exact_reading(kind, &truth).unwrap()[0]) / spread
             }
         })
+        .chain(of_others)
         .collect();
-    assert_eq!(first_numbers.len(), 6);
+    assert_eq!(first_numbers.len(), 8);
     for (index, number) in first_numbers.iter().enumerate() {
         assert!(number.abs() < 5.0);
         let others = &first_numbers[index + 1..];
@@ -459,18 +493,11 @@ fn the_imu_and_the_receiver_are_those_of_prescribed_motion() {
 
 #[test]
 fn the_noise_of_each_sensor_has_its_stated_size() {
-    let mut suite = SensorSuite::new(without_bias(), 1).unwrap();
-    let mut events = Vec::new();
     // The slowest of them measures 100 000 times.
-    for index in 0..500_000_u64 {
-        suite.sample(Micros(index * 10_000), &level(), None);
-        events.extend(suite.by_ref());
-    }
-    for kind_checked in READING_KINDS {
+    let readings = many_readings(&without_bias(), 1, IMU_INTERVAL, 500_000);
+    for (kind_checked, axes) in READING_KINDS.into_iter().zip(readings) {
         let truth = exact_reading(kind_checked, &level()).unwrap();
-        let sample = events.iter().find(|event| kind(event) == kind_checked).unwrap();
-        let (_, sigma) = reading(sample);
-        let axes = axes(&events, kind_checked);
+        let (_, sigma) = reading(&first(&without_bias_at_once(), kind_checked, &level()).unwrap());
         assert_eq!(axes.len(), truth.len());
         for (axis, truth) in axes.iter().zip(truth) {
             assert!(axis.len() >= 99_999, "{kind_checked:?}: {}", axis.len());
@@ -543,14 +570,9 @@ const SPREADS: [f64; 4] = [30.0, 2e-6, 5.0, 0.02];
 
 #[test]
 fn a_bias_drifts_with_its_spread_and_its_time_constant() {
-    let mut suite = SensorSuite::new(only_bias(), 2).unwrap();
-    let mut events = Vec::new();
-    for index in 0..100_000_u64 {
-        suite.sample(Micros(index * SECOND.0), &level(), None);
-        events.extend(suite.by_ref());
-    }
-    for (kind_checked, spread) in READING_KINDS.into_iter().zip(SPREADS) {
-        for axis in axes(&events, kind_checked) {
+    let readings = many_readings(&only_bias(), 2, SECOND, 100_000);
+    for ((kind_checked, spread), axes) in READING_KINDS.into_iter().zip(SPREADS).zip(readings) {
+        for axis in axes {
             assert_eq!(axis.len(), 100_000);
             let variance = covariance(&axis, 0);
             assert_near(variance.sqrt(), spread, 0.02);
@@ -569,7 +591,7 @@ fn a_bias_is_there_from_the_start() {
         let readings: Vec<_> = (0..10_000)
             .map(|seed| {
                 let mut suite = SensorSuite::new(only_bias(), seed).unwrap();
-                suite.sample(Micros(0), &level(), None);
+                suite.sample(Micros(0), &level(), None).unwrap();
                 suite.find(|event| kind(event) == kind_checked).unwrap()
             })
             .collect();
@@ -723,7 +745,7 @@ fn the_airspeed_sensor_reads_the_dynamic_pressure_from_ahead() {
     let standing = body(RollPitchHeading::default(), Vec3::zeros());
     let mut events = Vec::new();
     for index in 0..1_000_u64 {
-        suite.sample(Micros(index * 10_000), &standing, None);
+        suite.sample(Micros(index * 10_000), &standing, None).unwrap();
         events.extend(suite.by_ref());
     }
     let readings = &axes(&events, Kind::Airspeed)[0];
@@ -751,6 +773,10 @@ fn the_range_finder_looks_along_the_down_axis() {
     assert_reads(turned(0.0, 0.0, 0.0), 199.9, 199.9);
     assert_eq!(read(turned(0.0, 0.0, 0.0), 200.1), None);
     assert_eq!(read(turned(80.0, 0.0, 0.0), 50.0), None);
+    // On the ground it reads zero, and below the ground there is nothing to see.
+    assert_eq!(read(turned(0.0, 0.0, 0.0), 0.0), Some(0.0));
+    assert_eq!(read(turned(0.0, 0.0, 0.0), -0.001), None);
+    assert_eq!(read(turned(180.0, 0.0, 0.0), -10.0), None);
     // Level with the horizon or above it, there is no ground to see.
     for roll in [90.0, 90.001, 120.0, 180.0] {
         assert_eq!(read(turned(roll, 0.0, 0.0), 50.0), None, "{roll} degrees");
@@ -763,11 +789,13 @@ fn the_range_finder_comes_back() {
     let mut suite = SensorSuite::new(exact(), 0).unwrap();
     let mut times = Vec::new();
     for (index, roll) in (0_u64..).zip([0.0, 180.0, 180.0, 0.0]) {
-        suite.sample(
-            Micros(index * SECOND.0),
-            &body(turned(roll, 0.0, 0.0), Vec3::zeros()),
-            None,
-        );
+        suite
+            .sample(
+                Micros(index * SECOND.0),
+                &body(turned(roll, 0.0, 0.0), Vec3::zeros()),
+                None,
+            )
+            .unwrap();
         let ranges = suite.by_ref().filter(|event| kind(event) == Kind::Range);
         times.extend(ranges.map(|event| event.measured_at));
     }
@@ -811,7 +839,7 @@ fn readings_stop_at_the_limit() {
     let mut suite = SensorSuite::new(errors, 0).unwrap();
     let mut events = Vec::new();
     for index in 0..1_000_u64 {
-        suite.sample(Micros(index * SECOND.0), &truth, None);
+        suite.sample(Micros(index * SECOND.0), &truth, None).unwrap();
         events.extend(suite.by_ref());
     }
     let distances = &axes(&events, Kind::Range)[0];
@@ -833,7 +861,7 @@ fn measured(interval: u64, first_at: u64, calls: impl IntoIterator<Item = u64>) 
     let mut suite = SensorSuite::new(errors, 0).unwrap();
     let mut times = Vec::new();
     for time in calls {
-        suite.sample(Micros(time), &level(), None);
+        suite.sample(Micros(time), &level(), None).unwrap();
         times.extend(suite.by_ref().map(|event| event.measured_at.0));
     }
     times
@@ -857,10 +885,10 @@ fn times_near_the_end_of_the_clock_do_not_overflow() {
         ..exact()
     };
     let mut suite = SensorSuite::new(errors, 0).unwrap();
-    suite.sample(Micros(u64::MAX - 1), &level(), None);
+    suite.sample(Micros(u64::MAX - 1), &level(), None).unwrap();
     // The fix is available at the end of the clock.
     assert_eq!(suite.by_ref().count(), 4);
-    suite.sample(Micros(u64::MAX), &level(), None);
+    suite.sample(Micros(u64::MAX), &level(), None).unwrap();
     assert_eq!(
         suite.by_ref().map(|event| kind(&event)).collect::<Vec<_>>(),
         [Kind::Gnss]
@@ -894,7 +922,7 @@ fn every_event_that_is_on_its_way_has_a_place() {
         .collect();
     let (mut imu, mut baro) = (Vec::new(), Vec::new());
     for time in &calls {
-        suite.sample(Micros(*time), &level(), increment(IMU_INTERVAL));
+        suite.sample(Micros(*time), &level(), increment(IMU_INTERVAL)).unwrap();
         for event in suite.by_ref() {
             let times = if kind(&event) == Kind::Imu { &mut imu } else { &mut baro };
             times.push(event.measured_at.0);
@@ -903,6 +931,102 @@ fn every_event_that_is_on_its_way_has_a_place() {
     assert_eq!(imu, calls);
     let available: Vec<_> = calls.iter().filter(|time| **time + 29_000 <= 99_000).copied().collect();
     assert_eq!(baro, available);
+}
+
+/// A caller that doesn't take the events hears of it at the first one that has no place.
+#[test]
+fn an_event_without_a_place_is_an_error() {
+    let mut suite = SensorSuite::new(slow_baro(Micros(29_000)), 0).unwrap();
+    let call =
+        |suite: &mut SensorSuite, index: u64| suite.sample(Micros(index * 1_000), &level(), increment(IMU_INTERVAL));
+    // Each call brings an IMU sample and a reading, so 16 of them fill the 32 places.
+    for index in 0..16 {
+        assert_eq!(call(&mut suite, index), Ok(()), "call {index}");
+    }
+    let what = "sensor events: too many wait to be taken";
+    assert_eq!(call(&mut suite, 16), Err(NavError::Invalid { what }));
+    // What would be available last is lost: the readings of 15 and 16 ms. All the IMU samples are still there.
+    let times = |suite: &mut SensorSuite, wanted: Kind| {
+        let events = suite.by_ref().filter(|event| kind(event) == wanted);
+        events.map(|event| event.measured_at.0 / 1_000).collect::<Vec<_>>()
+    };
+    assert_eq!(times(&mut suite, Kind::Imu), (0..=16).collect::<Vec<_>>());
+    // From then on, it goes on as before.
+    let mut readings = Vec::new();
+    for index in 17..=50 {
+        call(&mut suite, index).unwrap();
+        readings.extend(times(&mut suite, Kind::Baro));
+    }
+    assert_eq!(readings, (0..15).chain(17..=21).collect::<Vec<_>>());
+}
+
+/// A truth that isn't finite could look like a reading: the airspeed sensor would take a NaN for standing still.
+#[test]
+fn a_truth_that_is_not_finite_is_an_error() {
+    let changes: [fn(&mut Truth, f64); 11] = [
+        |truth, number| truth.state.position = Vec3::new::<length::meter>(number, 0.0, 0.0),
+        |truth, number| truth.state.velocity = Vec3::new::<velocity::meter_per_second>(0.0, number, 0.0),
+        |truth, number| {
+            truth.state.attitude = body(turned(number, 0.0, 0.0), Vec3::zeros()).state.attitude;
+        },
+        |truth, number| truth.state.rate = Vec3::new::<angular_velocity::radian_per_second>(0.0, 0.0, number),
+        |truth, number| truth.air.velocity = Vec3::new::<velocity::meter_per_second>(number, 0.0, 0.0),
+        |truth, number| {
+            truth.air.air.temperature = ThermodynamicTemperature::new::<thermodynamic_temperature::kelvin>(number);
+        },
+        |truth, number| truth.air.air.pressure = pascals(number),
+        |truth, number| truth.air.air.density = MassDensity::new::<mass_density::kilogram_per_cubic_meter>(number),
+        |truth, number| {
+            truth.magnetic_field = Vec3::new::<magnetic_flux_density::microtesla>(0.0, number, 0.0);
+        },
+        |truth, number| truth.height_above_ground = meters(number),
+        |truth, number| truth.height_above_ground = meters(-number),
+    ];
+    let mut suite = SensorSuite::new(every_sensor(), 1).unwrap();
+    let mut untouched = suite.clone();
+    for (index, change) in changes.iter().enumerate() {
+        for number in [f64::NAN, f64::INFINITY] {
+            let mut truth = level();
+            change(&mut truth, number);
+            let refused = suite.sample(SECOND, &truth, increment(IMU_INTERVAL));
+            assert_eq!(refused, Err(NavError::NonFinite { what: "truth" }), "change {index}");
+        }
+    }
+    // Nothing was measured, so the next call gives what it would have given without those.
+    for suite in [&mut suite, &mut untouched] {
+        suite.sample(SECOND, &level(), increment(IMU_INTERVAL)).unwrap();
+    }
+    assert!(suite.eq(untouched));
+}
+
+#[test]
+fn the_true_biases_are_those_in_the_last_measurements() {
+    let mut simulated = SimulatedSensors::new(motion(), imu_errors(), IMU_INTERVAL, None, SECOND, 5).unwrap();
+    while let Ok(Some(_)) = simulated.next() {}
+    let mut suite = SensorSuite::new(SensorErrors::new(imu_errors()), 5).unwrap();
+    assert_eq!(suite.baro_bias(), None);
+    let turn_on = suite.imu_biases();
+    for time in (0..=SECOND.0).step_by(TICK).map(Micros) {
+        suite
+            .sample(time, &in_flight(time, Vec3::zeros()), increment(time))
+            .unwrap();
+        suite.by_ref().for_each(drop);
+    }
+    let truth = simulated.truth();
+    assert_eq!(suite.imu_biases(), (truth.accel_bias(), truth.gyro_bias()));
+    assert_ne!(suite.imu_biases(), turn_on);
+
+    // Without noise, the bias is all that a reading is off by.
+    let mut suite = SensorSuite::new(only_bias(), 5).unwrap();
+    let pressure = level().air.air.pressure;
+    for index in 0..10 {
+        suite.sample(Micros(index * SECOND.0), &level(), None).unwrap();
+        let bias = suite.baro_bias().unwrap();
+        let event = suite.by_ref().find(|event| kind(event) == Kind::Baro).unwrap();
+        assert_eq!(reading(&event).0, [(pressure + bias).value]);
+        assert_ne!(bias, pascals(0.0));
+        suite.by_ref().for_each(drop);
+    }
 }
 
 /// Why `SensorSuite::new` refuses [`every_sensor`] after `change`.

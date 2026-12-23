@@ -2,7 +2,7 @@
 
 use core::convert::Infallible;
 
-use strapdown::{Micros, NavError, NavState15, SensorEvent, SensorSample, SensorSource, Vec3};
+use strapdown::{Micros, NavError, NavState15, SensorEvent, SensorSample, SensorSource};
 
 use super::gnss::Receiver;
 use super::imu::Imu;
@@ -93,9 +93,8 @@ impl<M: Trajectory> SimulatedSensors<M> {
     /// The true state at the time of the last event, or at the start of the run before the first.
     /// Its biases are those of the IMU, as of its last sample.
     pub fn truth(&self) -> NavState15<f64> {
-        self.motion
-            .truth(self.time)
-            .with_biases(Vec3::from_si(self.imu.accel_bias), Vec3::from_si(self.imu.gyro_bias))
+        let (accel_bias, gyro_bias) = self.imu.biases();
+        self.motion.truth(self.time).with_biases(accel_bias, gyro_bias)
     }
 
     /// The end of the next IMU interval, or `None` if it would end after the run.
