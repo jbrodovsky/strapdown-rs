@@ -12,6 +12,7 @@ Stage 1 is planned in [docs/superpowers/plans](docs/superpowers/plans/).
   simulated IMU and GNSS, with the tests that check the mechanization and the filter against
   them).
 - `docs/`: the design and plans. `papers/`: paper sources; their scripts need code on `main`.
+- `attic/`: v1 as it was, to refer back to. Nothing builds, tests or publishes it.
 
 ## Commands
 
