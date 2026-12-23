@@ -581,7 +581,8 @@ noise, with 7628 m.
 
 ### What favours whom
 
-The authors of the rivals haven't checked how their filters are used here. Corrections are welcome.
+How the rivals are used here is this project's own reading of their documentation and code.
+Corrections are welcome.
 
 - **The other settings** are each filter's defaults, but for what phone data call for. EKF2 uses a
   receiver that states up to 50 m and 5 m/s, where PX4 asks for 3 m and 0.5 m/s, takes the fixes to
