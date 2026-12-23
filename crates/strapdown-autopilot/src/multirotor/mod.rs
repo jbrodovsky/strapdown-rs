@@ -90,6 +90,10 @@
 //! # Ok::<(), strapdown_autopilot::ControlFault>(())
 //! ```
 
+mod manoeuvres;
+
+pub use manoeuvres::{MultirotorCommand, MultirotorManoeuvres, MultirotorMemory, MultirotorPilot};
+
 use orientate::vehicle::wrap_angle;
 use regulate::allocation::{WlsConfig, weighted_least_squares};
 use regulate::geometric::{
@@ -302,6 +306,7 @@ pub struct Multirotor {
     approach_speed: Velocity,
     /// How far away a point may count as being, in m.
     farthest_way: f64,
+    position_time: Time,
     translation: TranslationController<f64>,
     pointing: PointingFrame<f64>,
     /// What 1 N of each motor gives. The columns are the motors, and the rows roll, pitch and yaw in N m, and thrust.
@@ -356,6 +361,7 @@ impl Multirotor {
             max_drag_per_airspeed: 4.0 * properties.max_drag_per_airspeed.value,
             approach_speed: response.approach_speed,
             farthest_way: response.approach_speed.value * position_time,
+            position_time: response.position_time,
             translation: TranslationController::new(gains, mass, Vector3::new(0.0, 0.0, GRAVITY), unlimited)?,
             pointing: PointingFrame::new(-Vector3::z(), Vector3::x())?,
             effect: effect_of_motors(offset, torque_per_thrust),

@@ -83,7 +83,10 @@ pub use flight::Armed;
 pub use manoeuvre::{Instruction, Manoeuvre, Manoeuvres, Progress, Situation};
 pub use mission::{MOST_ITEMS, Mission, MissionError, MissionItem};
 pub use mode::{Mode, Refusal, Request};
-pub use multirotor::{Multirotor, MultirotorProperties, MultirotorResponse, TrajectoryPoint};
+pub use multirotor::{
+    Multirotor, MultirotorCommand, MultirotorManoeuvres, MultirotorMemory, MultirotorPilot, MultirotorProperties,
+    MultirotorResponse, TrajectoryPoint,
+};
 pub use orientate;
 pub use path::{CourseLaw, FromPath, Leg, LegDistance, PathFollower, PathLaws, PathPoint, PathSetpoint, Turn};
 pub use regulate;
