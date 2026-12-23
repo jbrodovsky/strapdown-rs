@@ -50,6 +50,7 @@ pub mod autopilot;
 pub mod fault;
 pub mod fixed_wing;
 pub mod mission;
+pub mod mode;
 pub mod multirotor;
 pub mod path;
 pub mod state;
@@ -65,6 +66,7 @@ pub use fixed_wing::{
     CourseSpeedHeight, FixedWing, FixedWingActuators, FixedWingProperties, FixedWingResponse, LevelFlight,
 };
 pub use mission::{MOST_ITEMS, Mission, MissionError, MissionItem};
+pub use mode::{Mode, Refusal, Request};
 pub use multirotor::{Multirotor, MultirotorProperties, MultirotorResponse, TrajectoryPoint};
 pub use orientate;
 pub use path::{CourseLaw, FromPath, Leg, LegDistance, PathFollower, PathLaws, PathPoint, PathSetpoint, Turn};
