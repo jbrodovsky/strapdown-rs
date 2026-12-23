@@ -216,7 +216,7 @@ fn overshoot_after_a_lack_of_yaw_torque(mut law: PidAttitude, is_told: bool) -> 
         body.available = Vec3::forward_right_down::<torque::newton_meter>(roll, pitch, yaw);
         let missing = body.steer(&mut law, &goal);
         if is_told {
-            law.hold(&missing);
+            law.hold_integrals(&missing);
         }
         farthest = farthest.max(body.attitude.scaled_axis().z);
     }

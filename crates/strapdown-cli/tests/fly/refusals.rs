@@ -270,7 +270,11 @@ fn a_number_that_can_not_be_used() {
     );
     assert_numbers_refused(
         "`[[leg]]` number 2",
-        &[("radius_m = 20", "radius_m = -20"), ("turns = 0.1", "turns = 0")],
+        &[
+            ("radius_m = 20", "radius_m = -20"),
+            ("turns = 0.1", "turns = 0"),
+            ("turns = 0.1", "turns = 1e308"),
+        ],
     );
     assert_numbers_refused("[output]", &[("[output]", "[output]\nsolution_interval_s = -1")]);
 }

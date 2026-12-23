@@ -11,8 +11,8 @@ use strapdown::{InsFilter, Micros, RollPitchHeading, Rot, Vec3, earth_rate};
 use strapdown_autopilot::orientate::vehicle::path::LineOfSight;
 use strapdown_autopilot::regulate::geometric::AttitudeController;
 use strapdown_autopilot::{
-    AttitudeLaw, CourseLaw, CourseSpeedHeight, FixedWing, FixedWingActuators, Leg, PathFollower, PathLaws, PidAttitude,
-    Turn, aerosonde,
+    AttitudeLaw, CourseLaw, CourseSpeedHeight, FixedWing, FixedWingActuators, Leg, PathLaws, PidAttitude, Turn,
+    aerosonde,
 };
 use strapdown_physics as physics;
 use strapdown_physics::{
@@ -159,11 +159,9 @@ where
     A: AttitudeLaw,
 {
     let vehicle = FixedWing::new(&aerosonde::properties(), &aerosonde::response()).unwrap();
-    // A path follower needs 20 % to spare.
-    let max_course_rate = 0.8 * vehicle.max_course_rate(meters_per_second(AIRSPEED));
     let parts = Parts {
         estimator: ins(filter, &world),
-        follower: PathFollower::new(path_law, max_course_rate).unwrap(),
+        path_law,
         attitude_law,
         vehicle,
     };
@@ -230,7 +228,8 @@ fn orbit(turn: Turn) -> Leg {
     Leg::Orbit {
         center: point(0.0, east, START_HEIGHT),
         radius: meters(radius),
-        turn,
+        direction: turn,
+        turns: None,
     }
 }
 

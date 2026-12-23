@@ -1,6 +1,7 @@
-//! Four flights from config files. Together with the two examples, they fly every value of every key.
+//! Flights from config files. Together with the two examples, they fly every value of every key.
 //!
-//! Each has another path law, and states all that the law can be told. The numbers are the defaults, or close to them.
+//! Four of them have another path law each, and state all that the law can be told. The numbers are the defaults, or
+//! close to them.
 
 use std::fs;
 
@@ -122,7 +123,6 @@ kind = "none"
 imu_vibration = 2
 gnss = true
 gnss_interval_s = 0.5
-gnss_delay_s = 0.002
 gnss_position_m = [1, 1, 2]
 gnss_velocity_m_s = [0.05, 0.05, 0.1]
 gnss_lever_arm_m = [0.1, 0, -0.2]
@@ -231,4 +231,42 @@ integral_gain_m_s = 12.5
 kind = "geometric"
 "#;
     check("integral_line_of_sight", FIXED_WING, 3.0, sections);
+}
+
+/// At 12 m/s, the x500 may turn its course at 0.65 rad/s. The orbit needs 1 rad/s, and it is flown slowly enough for
+/// that.
+#[test]
+fn a_tight_orbit_before_a_fast_line() {
+    let legs = r#"
+[vehicle]
+kind = "multirotor"
+
+[[leg]]
+kind = "orbit"
+north_m = 0
+east_m = 2
+height_m = 250
+radius_m = 2
+direction = "right"
+turns = 2
+speed_m_s = 2
+
+[[leg]]
+kind = "line"
+north_m = 300
+east_m = 0
+height_m = 250
+speed_m_s = 12
+"#;
+    let parts = r#"
+[estimator]
+kind = "ekf"
+ESTIMATOR
+[guidance]
+kind = "line-of-sight"
+
+[controller]
+kind = "geometric"
+"#;
+    check("tight_orbit", legs, 2.0, parts);
 }

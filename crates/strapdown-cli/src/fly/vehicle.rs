@@ -36,9 +36,6 @@ pub(super) trait SimulatedVehicle {
     /// The path laws with settings for this vehicle at `speed`.
     fn path_laws(speed: Velocity) -> Result<PathLaws, ControlFault>;
 
-    /// How fast its course can turn at `speed`.
-    fn max_course_rate(control: &Self::Control, speed: Velocity) -> AngularVelocity;
-
     /// Refuses a speed that it can't fly at in a wind of `wind_speed`, and says why.
     fn check_speed(control: &Self::Control, speed: Velocity, wind_speed: Velocity) -> Result<(), String>;
 
@@ -101,10 +98,6 @@ impl SimulatedVehicle for X500 {
 
     fn path_laws(speed: Velocity) -> Result<PathLaws, ControlFault> {
         x500::path_laws(speed)
-    }
-
-    fn max_course_rate(control: &Multirotor, speed: Velocity) -> AngularVelocity {
-        control.max_course_rate(speed)
     }
 
     /// It can fly at any speed that the settings allow, and stand still.
@@ -171,10 +164,6 @@ impl SimulatedVehicle for Aerosonde {
 
     fn path_laws(speed: Velocity) -> Result<PathLaws, ControlFault> {
         aerosonde::path_laws(speed)
-    }
-
-    fn max_course_rate(control: &FixedWing, speed: Velocity) -> AngularVelocity {
-        control.max_course_rate(speed)
     }
 
     fn check_speed(control: &FixedWing, speed: Velocity, wind_speed: Velocity) -> Result<(), String> {

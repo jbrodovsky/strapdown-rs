@@ -18,6 +18,10 @@ filter propagate that state (`InsNoise`, `Coast`), GNSS fixes with their measure
 state (`StartState`), an inertial navigation system that runs any Gaussian filter from `estimate` on
 those events (`Ins`) and the error type (`NavError`).
 
+Two parts can be your own. Whatever turns events into a solution is an `Estimator`, and its documentation says
+how much of an `Ins` you can keep. Whatever gives events is a `SensorSource`, or a `Plant` if it takes commands too,
+like the simulator in `strapdown-physics` or a real vehicle.
+
 ```rust
 use strapdown::uom::si::f64::Time;
 use strapdown::uom::si::{length, time, velocity};

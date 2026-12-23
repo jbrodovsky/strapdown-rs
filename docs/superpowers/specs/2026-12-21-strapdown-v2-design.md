@@ -114,10 +114,10 @@ pub enum SensorSample {
     Imu(ImuIncrement),          // delta angle, delta velocity, interval
     ImuGap { until: Micros },   // an explicit gap, never one long interval
     Gnss(GnssFix),              // position and velocity, with covariance
-    Baro(Pressure),
-    Mag(MagneticField),
-    Airspeed(DynamicPressure),
-    Range(HeightAboveGround),   // used for the fixed-wing's landing flare, not by the filter
+    Baro(BaroSample),           // these four are the reading and the sigma of its noise
+    Mag(MagSample),
+    Airspeed(AirspeedSample),   // a dynamic pressure, for the fixed-wing's control and not for the filter
+    Range(RangeSample),         // for the fixed-wing's landing flare, not for the filter either
 }
 ```
 
@@ -125,15 +125,15 @@ This is the main swap point. Recordings, the simulator and later real hardware d
 
 ### The five parts
 
-| Part | What it does | Choices tested for 2.0 |
-|---|---|---|
-| Sensor source | Produces events | Simulator, recording |
-| Estimator | Turns events into a navigation solution | EKF, UKF |
-| Guidance law | Turns a path into a course | `VectorField`, `LineOfSight`, `IntegralLineOfSight`, `PurePursuit` |
-| Controller | Turns wanted attitude into torque | Geometric, PID |
-| Vehicle | Turns a command into wanted attitude and thrust, then torque and thrust into actuator settings | Multirotor, fixed-wing |
+| Part | What it does | In the code | Choices tested for 2.0 |
+|---|---|---|---|
+| Sensor source | Produces events | `SensorSource`, and `Plant` if it takes commands | Simulator, recording |
+| Estimator | Turns events into a navigation solution | `Estimator` | EKF, UKF |
+| Path law | Turns a place beside a path into a course | `CourseLaw`: any `orientate` law with these types | `VectorField`, `LineOfSight`, `IntegralLineOfSight`, `PurePursuit` |
+| Attitude law | Turns a wanted attitude into torque | `AttitudeLaw`: any `regulate` controller with these types | Geometric, PID |
+| Vehicle | Turns a command into wanted attitude and thrust, then torque and thrust into actuator settings | `Vehicle`, and `FromPath` for its command | Multirotor, fixed-wing |
 
-The central interfaces, as sketches whose names and exact bounds are for the builder to settle:
+These are the interfaces between them, after both vehicles have flown (stage 2). The two for laws are shortened: the numbers are `f64`, and both also have a `reset`.
 
 ```rust
 pub trait SensorSource {
@@ -155,16 +155,31 @@ pub trait Estimator {
     /// and whether it was gated. For a late measurement that can be during a later call.
     fn handle(&mut self, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport))
         -> Result<(), NavError>;
-    fn solution(&self) -> NavSolution;   // state, uncertainty, health per quantity
+    fn solution(&self) -> NavSolution;   // the state and its uncertainty
+}
+
+/// Every law with these three types has this trait already. There is nothing to implement.
+pub trait CourseLaw: Guidance<State = PathState, Setpoint = CourseSetpoint> {}
+
+pub trait AttitudeLaw: Controller<Setpoint = AttitudeReference, Measurement = AttitudeState, Output = Vector3> {
+    /// Stops the integrals that would ask for still more of the torque that the actuators can't give.
+    fn hold_integrals(&mut self, missing: &Vec3<Body, TorqueVector>) {}   // for a law without integrals
 }
 
 pub trait Vehicle {
     type Command;      // what this class of vehicle can follow
-    type Actuators;
-    fn attitude_and_thrust(&mut self, command: &Self::Command, now: &FlightState, dt: Time)
+    type Actuators: Copy;
+    fn attitude_and_thrust(&mut self, command: &Self::Command, now: &FlightState, elapsed: Time)
         -> Result<AttitudeThrust, ControlFault>;
     fn allocate(&mut self, demand: &TorqueThrust, now: &FlightState)
-        -> Result<Allocated<Self::Actuators>, ControlFault>;   // also reports what it couldn't achieve
+        -> Result<Allocated<Self::Actuators>, ControlFault>;   // also reports the torque that is missing
+    fn max_course_rate(&self, speed: Velocity) -> AngularVelocity;       // how fast a path may turn it
+    fn check_airspeed(&self, now: &FlightState) -> Result<(), ControlFault> { Ok(()) }   // for the status
+}
+
+/// Makes a vehicle's command from what the path asks for.
+pub trait FromPath {
+    fn from_path(setpoint: &PathSetpoint, now: &FlightState) -> Self;
 }
 ```
 
@@ -174,27 +189,59 @@ pub trait Vehicle {
 let ins = Ins::new(Ukf::new(start, covariance)?, start_time, config)?;   // was Ekf::new(...)
 ```
 
-**Guidance and control meet at a command type each vehicle declares.** A multirotor follows position, velocity and acceleration. A fixed-wing follows course, airspeed and height. One path follower wraps any `orientate` law and produces either command; a law paired with the wrong vehicle doesn't compile. Below that, both vehicles share one type, attitude plus thrust. That level works for both because a fixed-wing gets its lift from attitude and airspeed, not from an actuator.
+**Guidance and control meet at a command type each vehicle declares.** A multirotor follows position, velocity and acceleration. A fixed-wing follows course, airspeed and height. One path follower wraps any path law, and `FromPath` makes either command from its setpoint; a vehicle whose command has no `FromPath` can't be put into the autopilot. Below that, both vehicles share one type, attitude plus thrust. That level works for both because a fixed-wing gets its lift from attitude and airspeed, not from an actuator.
 
-This is the riskiest interface in the design. The prototype proved swapping for the filter, path law and attitude controller only, with the rest wired for a multirotor. So **both vehicles must fly basic manoeuvres before these traits are treated as fixed** (stage 2).
+#### What flying both vehicles changed
+
+This was the riskiest interface in the design, because the prototype was wired for a multirotor. **All 32 combinations now fly** a line, a turn into a climb and an orbit, in wind with moderate gusts, on the estimated state. Over 40 seeds, 1276 of the 1280 flights stayed within 2 m RMS (multirotor) or 2.9 m (fixed-wing) of every leg. The other four are one seed on the orbit, 3.05 m off. The test in CI flies three seeds of each.
+
+| RMS distance from the leg: median over 40 seeds, for the best and the worst combination; largest of all | Line | Turn into a climb | Orbit |
+|---|---|---|---|
+| x500 at 5 m/s, in 5 m/s of wind | 0.48 m; 1.06 m | 0.61 to 0.62 m; 1.18 m | 0.36 m; 0.57 m |
+| Aerosonde at 25 m/s, in 6.25 m/s of wind | 0.61 to 0.75 m; 1.37 m | 0.60 to 1.06 m; 1.70 m | 1.16 to 2.05 m; 3.05 m |
+
+What the first sketches had wrong:
+
+- **A path setpoint needs two courses:** the one that the law steers, and that of the leg itself. A multirotor that takes the law's course for its velocity swings across the leg with `PurePursuit`, whose course is the vehicle's own.
+- **Following a leg isn't all that a vehicle does.** It can also be given a command directly, which is how a multirotor hovers.
+- **How fast a path may turn is up to the vehicle, at the speed of the leg.** One number for the whole flight made a slow, tight orbit impossible because of a fast line after it.
+- **An orbit ends after a number of turns**, or goes on for ever. The path follower counts them. Before that, each program had to count for itself.
+- **An airspeed that is missing or not believed is no failure of a part**, since a fixed-wing flies on without it. So it needs a place of its own in the status, which only the vehicle can fill.
+- **Only missing torque is reported.** Missing thrust concerns the vehicle's own integrals and nobody else.
+
+The parts can be swapped alone, **but their settings depend on each other**: an attitude law has to be fast enough for the vehicle, and how far ahead a path law aims depends on the vehicle and its speed. The settings that were flown are in the modules `x500` and `aerosonde`.
+
+#### Parts of one's own
+
+| Part | Lines of code | Example |
+|---|---|---|
+| Path law | 13 | docs of `CourseLaw` |
+| Attitude law | 21 | docs of `AttitudeLaw` |
+| Vehicle | 49 | docs of `Vehicle` |
+| Estimator from scratch: passes on what someone else knows | 9 | `own_estimators.rs`, in the closed-loop tests |
+| Estimator that wraps an `Ins` | 22 | the same |
+| Filter with a process model of its own, run by an `Ins` | 43 | the same |
+
+**`Ins` has no type parameter for the process model.** A filter of one's own can do all that such a parameter could: it does what it likes in its prediction, and hands everything else to the filter inside. The `Ins` doesn't notice, and goes on with the gates, the gaps and the split at a fix. A parameter would show up in every type that names an `Ins`, for something that few need. Other states take an `Estimator` of one's own either way, because a measurement model depends on them too. The 43 lines are mostly the four traits that hand things on.
 
 ### The standard autopilot
 
 ```rust
-let mut autopilot = Autopilot::new(ins, VectorField::new(gains), attitude_controller, vehicle);
-let output = autopilot.step(now, &Inputs { events: &events, requests: &requests });
+let mut autopilot = Autopilot::new(ins, PathFollower::new(path_law), attitude_law, vehicle, config)?;
+autopilot.follow(leg, speed)?;            // or autopilot.command(command), which needs no leg
+let output = autopilot.step(now, &events, &mut |report| { /* one measurement */ });
 ```
 
 `step` is an ordinary synchronous function: no threads, `async`, allocation, clock or I/O. It runs once per IMU sample, always in this order:
 
-1. Handle sensor events, oldest first.
-2. Update arming, mode and failsafes.
-3. Follow the path and produce the vehicle's command.
-4. Vehicle: command to attitude and thrust.
-5. Controller: attitude to torque.
-6. Vehicle: torque and thrust to actuators.
+1. Handle sensor events, oldest first. Lost IMU samples are bridged here.
+2. Follow the path and produce the vehicle's command, unless one was given.
+3. Vehicle: command to attitude and thrust.
+4. Attitude law: attitude to torque.
+5. Vehicle: torque and thrust to actuators. The attitude law hears what torque is missing.
 
-- Slower loops run on fixed divisions of the IMU rate.
+- Arming, mode and failsafes come with stage 3, in a commander around the autopilot. It decides before each step, from the state and the status of the last one, what the autopilot follows or holds next.
+- Steps 2 and 3 are slower than the others: they run with every few IMU samples.
 - `step` always returns actuator settings and a status, never an error **(my call)**. A fault in a part becomes a status the failsafe logic acts on, because an autopilot can't stop producing outputs.
 - Anyone who wants a different loop can call the parts directly.
 
@@ -276,7 +323,7 @@ strapdown import --from sensor-logger data/raw/<recording> -o drive.mcap
 kind = "recording"          # or "simulator"
 path = "drive.mcap"
 
-[[estimator]]               # list several to compare them on the same data
+[[estimator]]               # list several to compare them on the same data; a flight has one `[estimator]`
 kind = "ekf"
 
 [[estimator]]
@@ -297,7 +344,15 @@ kind = "ukf"
 
 Linux sends missions and measurements, never actuator commands, and the vehicle must stay safe if Linux stops. In 2.0 both sides run in one desktop process, and a test passes every message through its serial encoding (`postcard` with a checksum).
 
-**Every change must build for `thumbv7em-none-eabihf`.** The prototype's full step came to 52 KB of code and 24 KB of stack on a Cortex-M4F. It was compiled, never run.
+**Every change must build for `thumbv7em-none-eabihf`.** After stage 2, the full step of both autopilots measures, with 19 error states, `LineOfSight` and the geometric controller:
+
+| | x500, EKF | x500, UKF | Aerosonde, EKF | Aerosonde, UKF |
+|---|---|---|---|---|
+| Code, built for speed / for size | 206 / 121 kB | 223 / 136 kB | 194 / 117 kB | 211 / 132 kB |
+| `Autopilot` in memory | 8.5 kB | 8.5 kB | 7.9 kB | 8.0 kB |
+| Stack at most, built for speed / for size | 63 / 77 kB | 65 / 68 kB | 61 / 76 kB | 63 / 66 kB |
+
+The stack is the deepest chain of calls in the machine code, with the frames of all functions on it. The code contains the arithmetic for `f64`, which a Cortex-M4F doesn't have. All of this was compiled, never run.
 
 #### Copper as the runner
 
@@ -450,7 +505,7 @@ This is separate work, done in each crate's own repository through its own issue
 
 | Risk | Response |
 |---|---|
-| The part interfaces suit a multirotor and not a fixed-wing | Fly both in stage 2 before fixing them |
+| The part interfaces suit a multirotor and not a fixed-wing | Fly both in stage 2 before fixing them. Done: [what it changed](#what-flying-both-vehicles-changed) |
 | The three crates change often and all share nalgebra | Pin exact versions, and test against their main branches every night |
 | Lapwing moves quickly and has a head start | Lead with navigation and independent crates, not architecture |
 | Fixed-wing landing takes longer than expected, because flaring needs good height, speed and ground contact all at once | Build it as its own step in stage 3, first on true state and then on the estimated state |

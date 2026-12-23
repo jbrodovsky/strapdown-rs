@@ -132,10 +132,10 @@ impl Controller for AnyAttitudeLaw {
 }
 
 impl AttitudeLaw for AnyAttitudeLaw {
-    fn hold(&mut self, missing: &Vec3<Body, TorqueVector>) {
+    fn hold_integrals(&mut self, missing: &Vec3<Body, TorqueVector>) {
         match self {
-            Self::Geometric(law) => law.hold(missing),
-            Self::Pid(law) => law.hold(missing),
+            Self::Geometric(law) => law.hold_integrals(missing),
+            Self::Pid(law) => law.hold_integrals(missing),
         }
     }
 }

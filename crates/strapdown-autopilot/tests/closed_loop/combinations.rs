@@ -117,7 +117,8 @@ impl TestVehicle for X500 {
                 leg: Leg::Orbit {
                     center: point(80.0, 150.0, 265.0),
                     radius: meters(20.0),
-                    turn: Turn::Right,
+                    direction: Turn::Right,
+                    turns: Some(2.0),
                 },
                 arrival: 0,
             },
@@ -195,7 +196,8 @@ impl TestVehicle for Aerosonde {
                 leg: Leg::Orbit {
                     center: point(880.0, 1_500.0, 400.0),
                     radius: meters(120.0),
-                    turn: Turn::Right,
+                    direction: Turn::Right,
+                    turns: Some(1.5),
                 },
                 arrival: 0,
             },
@@ -280,10 +282,7 @@ where
 {
     for TestLeg { name, leg, arrival } in V::legs() {
         flight.follow(leg);
-        let moments = match leg {
-            Leg::Line { .. } => flight.fly_to_the_end(),
-            Leg::Orbit { .. } => flight.fly(50),
-        };
+        let moments = flight.fly_to_the_end();
         assert_all_healthy(&moments);
 
         let there = moments.iter().skip(arrival.saturating_mul(SAMPLES_PER_SECOND));
@@ -306,8 +305,9 @@ where
     }
 }
 
-/// With 40 seeds, 1276 of the 1280 flights stayed within the limits. The other four are one seed on the orbit, with either
-/// filter, the geometric controller, and the line of sight or the vector field. There the aircraft was 3.08 m off.
+/// With 40 seeds, 1276 of the 1280 flights stayed within the limits. The other four are one seed on the orbit, with
+/// either filter, the geometric controller, and the line of sight or the vector field. There the aircraft was 3.05 m
+/// off.
 #[test]
 fn every_combination_of_parts_stays_on_every_leg() {
     let mut combinations = with_each_filter::<X500>();

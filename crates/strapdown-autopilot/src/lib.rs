@@ -9,8 +9,8 @@
 //! 1. A [`Vehicle`] turns its command into a wanted attitude and thrust ([`AttitudeThrust`]).
 //! 2. An attitude controller turns that into a torque ([`TorqueThrust`]). It is any [`AttitudeLaw`], and
 //!    [`torque_and_thrust`] calls it. The [`attitude`] module says which there are.
-//! 3. The [`Vehicle`] turns the torque and thrust into settings of its actuators ([`Allocated`]). What these
-//!    could not give goes back to the attitude controller, with [`AttitudeLaw::hold`].
+//! 3. The [`Vehicle`] turns the torque and thrust into settings of its actuators ([`Allocated`]). The torque that
+//!    these could not give goes back to the attitude controller, with [`AttitudeLaw::hold_integrals`].
 //!
 //! The command can come from a [`PathFollower`]. It follows a line or an orbit with any [`CourseLaw`], and the
 //! [`path`] module says which there are.
@@ -24,6 +24,20 @@
 //! [`strapdown`], [`regulate`] and [`orientate`] appear in the public API, so all three are re-exported: use
 //! these re-exports to get matching versions. The general control and guidance laws are theirs. What depends
 //! on the kind of vehicle is here.
+//!
+//! # Parts of one's own
+//!
+//! No part knows which others it works with, so each can be swapped alone:
+//!
+//! | Part | What to implement | Example |
+//! |---|---|---|
+//! | Estimator | [`Estimator`](strapdown::Estimator), or only [a part of it](strapdown::Estimator#an-estimator-of-ones-own) | `tests/closed_loop/own_estimators.rs` |
+//! | Path law | `orientate`'s [`Guidance`](orientate::Guidance) | at [`CourseLaw`] |
+//! | Attitude law | `regulate`'s [`Controller`](regulate::Controller), and [`AttitudeLaw`] | at [`AttitudeLaw`] |
+//! | Vehicle | [`Vehicle`], and [`FromPath`] for its command | at [`Vehicle`] |
+//!
+//! The settings do depend on each other. The attitude law must be fast enough for the vehicle, as
+//! [`MultirotorResponse`] says, and [`aerosonde::path_laws`] says what its path laws need.
 
 #![no_std]
 

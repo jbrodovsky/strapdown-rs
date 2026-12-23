@@ -8,7 +8,7 @@ use std::thread;
 
 use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::Vector3;
-use strapdown::uom::si::f64::{AngularVelocity, Time};
+use strapdown::uom::si::f64::{AngularVelocity, Time, Velocity};
 use strapdown::{
     BaroSample, Body, Estimator, MeasurementReport, Micros, NavError, NavSolution, SensorEvent, SensorSample,
     TorqueVector, Vec3,
@@ -93,8 +93,8 @@ impl<A: AttitudeLaw> Controller for Unreliable<A> {
 }
 
 impl<A: AttitudeLaw> AttitudeLaw for Unreliable<A> {
-    fn hold(&mut self, missing: &Vec3<Body, TorqueVector>) {
-        self.part.hold(missing);
+    fn hold_integrals(&mut self, missing: &Vec3<Body, TorqueVector>) {
+        self.part.hold_integrals(missing);
     }
 }
 
@@ -116,6 +116,10 @@ impl<V: Vehicle> Vehicle for Unreliable<V> {
         self.check(PART_ERROR)?;
         self.part.allocate(demand, now)
     }
+
+    fn max_course_rate(&self, speed: Velocity) -> AngularVelocity {
+        self.part.max_course_rate(speed)
+    }
 }
 
 /// A vehicle whose outer loop fails for as long as the switch is on. Its actuators still get their settings.
@@ -136,6 +140,10 @@ impl<V: Vehicle> Vehicle for UnreliableOuterLoop<V> {
 
     fn allocate(&mut self, demand: &TorqueThrust, now: &FlightState) -> Result<Allocated<V::Actuators>, ControlFault> {
         self.0.part.allocate(demand, now)
+    }
+
+    fn max_course_rate(&self, speed: Velocity) -> AngularVelocity {
+        self.0.part.max_course_rate(speed)
     }
 }
 

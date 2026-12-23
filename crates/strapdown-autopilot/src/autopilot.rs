@@ -204,7 +204,6 @@ pub struct Failure {
 /// ```
 /// use strapdown_autopilot::orientate::vehicle::path::LineOfSight;
 /// use strapdown_autopilot::regulate::geometric::AttitudeController;
-/// use strapdown_autopilot::strapdown::uom::si::angular_velocity;
 /// use strapdown_autopilot::strapdown::uom::si::f64::{AngularVelocity, Velocity};
 /// use strapdown_autopilot::strapdown::{Estimator, Micros, SensorEvent};
 /// use strapdown_autopilot::{Autopilot, AutopilotConfig, ControlFault, Leg, Multirotor, PathFollower};
@@ -220,9 +219,7 @@ pub struct Failure {
 ///     events: &[SensorEvent],
 /// ) -> Result<[AngularVelocity; 4], ControlFault> {
 ///     let path_law = LineOfSight::new(6.25)?;
-///     let max_course_rate = AngularVelocity::new::<angular_velocity::radian_per_second>(1.0);
-///     let follower = PathFollower::new(path_law, max_course_rate)?;
-///     let mut autopilot = Autopilot::new(estimator, follower, attitude_law, vehicle, config)?;
+///     let mut autopilot = Autopilot::new(estimator, PathFollower::new(path_law), attitude_law, vehicle, config)?;
 ///     autopilot.follow(leg, speed)?;
 ///
 ///     // From here on, with every IMU sample.
@@ -351,14 +348,15 @@ where
     }
 
     /// Follows `leg` from now on, at `speed`. **That is the speed over the ground for a multirotor, and the true
-    /// airspeed for a fixed-wing.** [`PathFollower::start`], which this calls, says more about it, and what it doesn't
-    /// check about an orbit in wind.
+    /// airspeed for a fixed-wing.** The course turns by up to the vehicle's
+    /// [`max_course_rate`](Vehicle::max_course_rate) at that speed. [`PathFollower::start`], which this calls, says
+    /// more about both, and what it doesn't check about an orbit in wind.
     ///
     /// # Errors
     ///
     /// Those of [`PathFollower::start`]. The vehicle then goes on with what it does.
     pub fn follow(&mut self, leg: Leg, speed: Velocity) -> Result<(), ControlFault> {
-        self.follower.start(leg, speed)?;
+        self.follower.start(leg, speed, self.vehicle.max_course_rate(speed))?;
         self.progress.path.failure = None;
         self.setpoint = None;
         self.command = None;
@@ -629,7 +627,7 @@ where
         let Some(allocated) = self.progress.allocation.note(now, allocated) else {
             return;
         };
-        self.attitude_law.hold(&allocated.missing.torque);
+        self.attitude_law.hold_integrals(&allocated.missing_torque);
         self.actuators = allocated.actuators;
     }
 
@@ -717,7 +715,7 @@ mod tests {
     use super::{Autopilot, AutopilotConfig, Failure, Output, Status};
     use crate::{
         Allocated, AttitudeLaw, AttitudeThrust, ControlFault, CourseLaw, FlightState, FromPath, Leg, PathFollower,
-        PathPoint, PathSetpoint, TorqueThrust, Vehicle,
+        PathPoint, PathSetpoint, TorqueThrust, Turn, Vehicle,
     };
     use orientate::vehicle::path::{CourseSetpoint, IntegralLineOfSight, PathState};
     use orientate::{Guidance, GuidanceError};
@@ -866,7 +864,7 @@ mod tests {
     }
 
     impl AttitudeLaw for NoTorque {
-        fn hold(&mut self, missing: &Vec3<Body, TorqueVector>) {
+        fn hold_integrals(&mut self, missing: &Vec3<Body, TorqueVector>) {
             self.missing = *missing;
             self.holds = self.holds.saturating_add(1);
         }
@@ -945,11 +943,14 @@ mod tests {
                     allocation: self.allocations,
                     thrust: demand.thrust,
                 },
-                missing: TorqueThrust {
-                    torque: missing_torque(),
-                    thrust: Force::new::<force::newton>(0.0),
-                },
+                missing_torque: missing_torque(),
             })
+        }
+
+        /// It can push itself sideways with 10 m/s^2.
+        fn max_course_rate(&self, speed: Velocity) -> AngularVelocity {
+            let speed = speed.get::<velocity::meter_per_second>();
+            AngularVelocity::new::<angular_velocity::radian_per_second>(10.0 / speed)
         }
 
         fn check_airspeed(&self, _: &FlightState) -> Result<(), ControlFault> {
@@ -1002,7 +1003,6 @@ mod tests {
                 velocity_covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([0.1; 3]),
                 attitude_covariance: Covariance::from_standard_deviations::<angle::degree>([1.0; 3]),
             };
-            let max_course_rate = AngularVelocity::new::<angular_velocity::radian_per_second>(1.0);
             let autopilot = Autopilot::new(
                 AtRest {
                     switch: switch.clone(),
@@ -1010,7 +1010,7 @@ mod tests {
                     data_end: None,
                     given: Vec::new(),
                 },
-                PathFollower::new(path_law, max_course_rate).unwrap(),
+                PathFollower::new(path_law),
                 NoTorque {
                     switch: switch.clone(),
                     elapsed: Vec::new(),
@@ -1815,6 +1815,26 @@ mod tests {
         bench.switch.0.set(Trouble::None);
         let state = bench.autopilot.state(time_of(5)).unwrap();
         assert!(state.rate.get::<angular_velocity::radian_per_second>().norm() < 1.001);
+    }
+
+    /// At its speed, the vehicle can turn on 2.5 m.
+    #[test]
+    fn a_leg_may_turn_as_fast_as_the_vehicle_can_at_its_speed() {
+        let mut bench = Bench::new();
+        let orbit = |radius| Leg::Orbit {
+            center: PathPoint {
+                north: Length::new::<length::meter>(0.0),
+                east: Length::new::<length::meter>(20.0),
+                height: Length::new::<length::meter>(100.0),
+            },
+            radius: Length::new::<length::meter>(radius),
+            direction: Turn::Right,
+            turns: None,
+        };
+        assert_eq!(bench.autopilot.follow(orbit(2.6), speed()), Ok(()));
+        let tight = ControlFault::Path("the orbit is tighter than the course rate allows");
+        assert_eq!(bench.autopilot.follow(orbit(2.4), speed()), Err(tight));
+        assert_eq!(bench.autopilot.follow(orbit(2.4), speed() * 0.9), Ok(()));
     }
 
     /// Whoever waits for the end of a leg must not take the way that was left of the last one for that of the new one.

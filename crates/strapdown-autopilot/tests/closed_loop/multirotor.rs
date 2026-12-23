@@ -9,8 +9,7 @@ use strapdown::{Estimator, InsFilter, Micros, RollPitchHeading, Rot, Vec3, earth
 use strapdown_autopilot::orientate::vehicle::path::LineOfSight;
 use strapdown_autopilot::regulate::geometric::AttitudeController;
 use strapdown_autopilot::{
-    AttitudeLaw, CourseLaw, FromPath, Leg, Multirotor, PathFollower, PathLaws, PidAttitude, TrajectoryPoint, Turn,
-    Vehicle, x500,
+    AttitudeLaw, CourseLaw, FromPath, Leg, Multirotor, PathLaws, PidAttitude, TrajectoryPoint, Turn, Vehicle, x500,
 };
 use strapdown_physics as physics;
 use strapdown_physics::{BodyState, Earth, Environment, FlightDynamics, SensorSuite, Simulator, SimulatorConfig, Wind};
@@ -99,10 +98,9 @@ where
     A: AttitudeLaw,
     V: Vehicle<Actuators = [AngularVelocity; 4], Command: FromPath>,
 {
-    let max_course_rate = AngularVelocity::new::<angular_velocity::radian_per_second>(1.0);
     let parts = Parts {
         estimator,
-        follower: PathFollower::new(path_law, max_course_rate).unwrap(),
+        path_law,
         attitude_law,
         vehicle,
     };
@@ -149,7 +147,8 @@ fn orbit(turn: Turn) -> Leg {
     Leg::Orbit {
         center: point(20.0, 0.0, 250.0),
         radius: meters(20.0),
-        turn,
+        direction: turn,
+        turns: None,
     }
 }
 

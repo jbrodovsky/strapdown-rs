@@ -121,7 +121,7 @@ fn sensor_errors() -> SensorErrors {
 fn check<F, L, A, V>(
     config: &FlightConfig,
     world: (F, BodyState, SVector<f64, 4>, SensorErrors),
-    parts: (PathFollower<L>, A, V, V::Actuators),
+    parts: (L, A, V, V::Actuators),
     for_airframe: fn(&V::Actuators) -> F::Actuators,
 ) where
     F: Airframe<4>,
@@ -141,7 +141,7 @@ fn check<F, L, A, V>(
     });
 
     let (airframe, state, lag, errors) = world;
-    let (follower, attitude_law, vehicle, start_actuators) = parts;
+    let (path_law, attitude_law, vehicle, start_actuators) = parts;
     let environment = Environment {
         earth: Earth::wgs84(),
         wind: Wind::Calm,
@@ -160,7 +160,8 @@ fn check<F, L, A, V>(
         start_actuators,
         samples_per_command: 5,
     };
-    let mut autopilot = Autopilot::new(estimator, follower, attitude_law, vehicle, settings).unwrap();
+    let mut autopilot =
+        Autopilot::new(estimator, PathFollower::new(path_law), attitude_law, vehicle, settings).unwrap();
     let speed = Velocity::new::<meter_per_second>(if config.vehicle.kind == VehicleKind::Multirotor {
         5.0
     } else {
@@ -200,7 +201,6 @@ fn a_multirotor() {
     let speed = Velocity::new::<meter_per_second>(5.0);
     let vehicle = Multirotor::new(&x500::properties(), &x500::response()).unwrap();
     let law = x500::path_laws(speed).unwrap().line_of_sight;
-    let follower = PathFollower::new(law, 0.8 * vehicle.max_course_rate(speed)).unwrap();
     let hover = x500::hover_speed();
     let lag = SVector::repeat(hover.get::<angular_velocity::radian_per_second>());
     check(
@@ -211,7 +211,7 @@ fn a_multirotor() {
             lag,
             sensor_errors(),
         ),
-        (follower, x500::geometric().unwrap(), vehicle, [hover; 4]),
+        (law, x500::geometric().unwrap(), vehicle, [hover; 4]),
         |speeds| *speeds,
     );
 }
@@ -237,7 +237,6 @@ fn a_fixed_wing() {
     let speed = Velocity::new::<meter_per_second>(25.0);
     let vehicle = FixedWing::new(&aerosonde::properties(), &aerosonde::response()).unwrap();
     let law = aerosonde::path_laws(speed).unwrap().vector_field;
-    let follower = PathFollower::new(law, 0.8 * vehicle.max_course_rate(speed)).unwrap();
     let trim = vehicle.level_flight(speed);
     let actuators = FixedWingActuators {
         elevator: trim.elevator,
@@ -266,7 +265,7 @@ fn a_fixed_wing() {
             Aerosonde::settled(&for_airframe(&actuators)),
             errors,
         ),
-        (follower, aerosonde::pid().unwrap(), vehicle, actuators),
+        (law, aerosonde::pid().unwrap(), vehicle, actuators),
         for_airframe,
     );
 }

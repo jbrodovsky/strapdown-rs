@@ -1253,7 +1253,7 @@ fn format_1_flight() -> Vec<(LogItem, &'static str, &'static str)> {
             "/path",
             r#"{"time_us":131,"leg":132,"closest_north_m":133.5,"closest_east_m":134.5,"closest_height_m":135.5,"cross_track_m":136.5,"remaining_m":137.5,"leg_course_rad":138.5,"course_rad":139.5,"course_rate_rad_s":140.5,"speed_m_s":141.5,"climb_rate_m_s":142.5}"#,
         ),
-        // An orbit has no end.
+        // An orbit without a number of turns has no end.
         (
             path_item(143, None),
             "/path",

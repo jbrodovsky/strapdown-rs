@@ -1,9 +1,12 @@
 //! What every class of vehicle does for the autopilot, and what it exchanges with the attitude controller.
 
-use strapdown::uom::si::f64::{Force, Time};
+use strapdown::uom::si::f64::{AngularVelocity, Force, Time, Velocity};
 use strapdown::{AngularRate, Body, Ltp, Rot, TorqueVector, Vec3};
 
 use crate::{ControlFault, FlightState};
+
+/// How much of the course rate that a vehicle can fly a path gets. See [`Vehicle::max_course_rate`].
+pub(crate) const PART_OF_COURSE_RATE: f64 = 0.8;
 
 /// The attitude and thrust that a vehicle needs to follow its command.
 ///
@@ -32,43 +35,57 @@ pub struct TorqueThrust {
     pub thrust: Force,
 }
 
-/// Settings of the actuators, and what they leave undone.
+/// Settings of the actuators, and the torque that they leave undone.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Allocated<A> {
     /// The settings.
     pub actuators: A,
-    /// The torque and thrust that were asked for, minus those that the settings give.
+    /// The torque that was asked for, minus the one that the settings give.
     ///
-    /// Each axis of the torque, and the thrust, is zero unless an actuator at its limit, or the lack of one, keeps
-    /// a part of the demand that matters from being met. Report a rest that is too small to matter as zero, on each
-    /// axis for itself and whether or not an actuator is at its limit. An allocation that weighs one axis against
-    /// another, or effort against the demand, always leaves such rests: when it gives up yaw, a little of roll and
-    /// pitch is missing too. The attitude controller stops an integral for as long as anything is missing on its
-    /// axis, so a rest that stays would stop it for good.
-    pub missing: TorqueThrust,
+    /// Each axis is zero unless an actuator at its limit, or the lack of one, keeps a part of the demand that matters
+    /// from being met. Report a rest that is too small to matter as zero, on each axis for itself and whether or not
+    /// an actuator is at its limit. An allocation that weighs one axis against another, or effort against the demand,
+    /// always leaves such rests: when it gives up yaw, a little of roll and pitch is missing too. The attitude
+    /// controller stops an integral for as long as anything is missing on its axis, so a rest that stays would stop it
+    /// for good.
+    ///
+    /// Thrust that is missing isn't reported, because only the vehicle's own integrals depend on it.
+    pub missing_torque: Vec3<Body, TorqueVector>,
 }
 
 /// A class of vehicle: how it follows a command, and which actuators it has.
 ///
 /// The autopilot calls both functions in turn, with the attitude controller between them:
 /// [`torque_and_thrust`](crate::torque_and_thrust) turns the result of the first into the argument of the
-/// second. What the second reports as missing then goes to [`AttitudeLaw::hold`](crate::AttitudeLaw::hold).
+/// second. The torque that the second reports as missing then goes to
+/// [`AttitudeLaw::hold_integrals`](crate::AttitudeLaw::hold_integrals).
 ///
 /// # Examples
 ///
 /// An airship with one propeller on each side, which can only turn to a heading and push. Its propellers are
-/// taken to have no limit:
+/// taken to have no limit. An [`Autopilot`](crate::Autopilot) can fly it along legs, because its command can be made
+/// [from a path](crate::FromPath):
 ///
 /// ```
-/// use strapdown_autopilot::strapdown::uom::si::f64::{Angle, Force, Length, Time};
-/// use strapdown_autopilot::strapdown::uom::si::{angle, force, length, torque};
-/// use strapdown_autopilot::strapdown::{Micros, RollPitchHeading, Rot, Vec3};
-/// use strapdown_autopilot::{Allocated, AttitudeThrust, ControlFault, FlightState, TorqueThrust, Vehicle};
+/// use strapdown_autopilot::strapdown::uom::si::f64::{Angle, AngularVelocity, Force, Length, Time, Velocity};
+/// use strapdown_autopilot::strapdown::uom::si::{angular_velocity, force, length, torque};
+/// use strapdown_autopilot::strapdown::{RollPitchHeading, Rot, Vec3};
+/// use strapdown_autopilot::{
+///     Allocated, AttitudeThrust, ControlFault, FlightState, FromPath, PathSetpoint, TorqueThrust, Vehicle,
+/// };
 ///
 /// struct Airship {
 ///     /// From the middle to each propeller.
 ///     arm: Length,
 ///     cruise_thrust: Force,
+/// }
+///
+/// struct Heading(Angle);
+///
+/// impl FromPath for Heading {
+///     fn from_path(setpoint: &PathSetpoint, _now: &FlightState) -> Self {
+///         Self(setpoint.course)
+///     }
 /// }
 ///
 /// #[derive(Clone, Copy)]
@@ -78,17 +95,16 @@ pub struct Allocated<A> {
 /// }
 ///
 /// impl Vehicle for Airship {
-///     /// The heading to fly.
-///     type Command = Angle;
+///     type Command = Heading;
 ///     type Actuators = Propellers;
 ///
 ///     fn attitude_and_thrust(
 ///         &mut self,
-///         command: &Angle,
+///         command: &Heading,
 ///         _now: &FlightState,
 ///         _elapsed: Time,
 ///     ) -> Result<AttitudeThrust, ControlFault> {
-///         let level = RollPitchHeading { heading: *command, ..RollPitchHeading::default() };
+///         let level = RollPitchHeading { heading: command.0, ..RollPitchHeading::default() };
 ///         Ok(AttitudeThrust {
 ///             attitude: Rot::from_roll_pitch_heading(level),
 ///             rate: Vec3::zeros(),
@@ -110,11 +126,12 @@ pub struct Allocated<A> {
 ///                 right: (demand.thrust - difference) / 2.0,
 ///             },
 ///             // No actuator turns it about the other two axes, so all of that is missing.
-///             missing: TorqueThrust {
-///                 torque: Vec3::forward_right_down::<torque::newton_meter>(roll, pitch, 0.0),
-///                 thrust: Force::new::<force::newton>(0.0),
-///             },
+///             missing_torque: Vec3::forward_right_down::<torque::newton_meter>(roll, pitch, 0.0),
 ///         })
+///     }
+///
+///     fn max_course_rate(&self, _speed: Velocity) -> AngularVelocity {
+///         AngularVelocity::new::<angular_velocity::degree_per_second>(10.0)
 ///     }
 /// }
 /// ```
@@ -150,8 +167,16 @@ pub trait Vehicle {
         now: &FlightState,
     ) -> Result<Allocated<Self::Actuators>, ControlFault>;
 
-    /// Says whether the vehicle can use the [`dynamic_pressure`](FlightState::dynamic_pressure) of this state. The answer
-    /// goes into [`Status::airspeed`](crate::Status::airspeed) and changes nothing else.
+    /// How fast a path may turn the vehicle's course while it flies at `speed`, in still air. The speed is the one of
+    /// its legs: over the ground for a multirotor, and through the air for a fixed-wing.
+    ///
+    /// This should be about 20 % less than what the vehicle can do. The rest is what brings it back to its leg, and
+    /// [`PathFollower::start`](crate::PathFollower::start) says what happens without it. At a speed of zero or less,
+    /// the answer doesn't matter: no leg is flown like that.
+    fn max_course_rate(&self, speed: Velocity) -> AngularVelocity;
+
+    /// Says whether the vehicle can use the [`dynamic_pressure`](FlightState::dynamic_pressure) of this state. The
+    /// answer goes into [`Status::airspeed`](crate::Status::airspeed) and changes nothing else.
     ///
     /// A vehicle that flies by its airspeed says here when it has to do without. Any other keeps this default, which is
     /// always content.

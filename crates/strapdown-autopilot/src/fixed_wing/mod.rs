@@ -36,16 +36,16 @@
 //! speed v over the ground. At 25 m/s, that is 110 m in still air, and 172 m where a wind of a quarter of that comes
 //! from behind. In such a wind, an Aerosonde got up to 103 m off an orbit of 120 m, and up to 7 m off one of 175 m.
 //!
-//! **[`Status::airspeed`](crate::Status::airspeed) says that readings are missing or not believed.** All other parts are
-//! healthy all the time, also that far off the orbit.
+//! **[`Status::airspeed`](crate::Status::airspeed) says that readings are missing or not believed.** All other parts
+//! are healthy all the time, also that far off the orbit.
 //!
 //! **A reading below 60 % of the stall speed isn't believed, and counts as none.** So the status shows a failure until
 //! the aircraft is fast enough in its take-off. In the air, such a reading means either that the sensor is dead, or
 //! that the aircraft has stopped flying. The same is right for both. A simulated Aerosonde that is let go at rest flies
 //! again after it has lost 40 m, with a sensor that works and with one that is stuck at zero.
 //!
-//! **A sensor that is stuck at a believable airspeed isn't noticed, and the status shows nothing.** Stuck at 28 m/s with
-//! 25 m/s asked for, an Aerosonde slows down to 20.9 m/s and flies 7 m too low.
+//! **A sensor that is stuck at a believable airspeed isn't noticed, and the status shows nothing.** Stuck at 28 m/s
+//! with 25 m/s asked for, an Aerosonde slows down to 20.9 m/s and flies 7 m too low.
 //!
 //! # When the motor fails
 //!
@@ -165,6 +165,7 @@ use strapdown::uom::si::f64::{Angle, AngularVelocity, Force, Length, Mass, Time,
 use strapdown::uom::si::{angle, angular_velocity, force, time};
 use strapdown::{AngularRate, Body, Ltp, RollPitchHeading, Rot, TorqueVector, Vec3, standard_atmosphere};
 
+use crate::vehicle::PART_OF_COURSE_RATE;
 use crate::{Allocated, AttitudeThrust, ControlFault, FlightState, FromPath, PathSetpoint, TorqueThrust, Vehicle};
 use energy::EnergyControl;
 use surfaces::Surfaces;
@@ -194,8 +195,8 @@ pub struct CourseSpeedHeight {
     /// If the wind is faster than the aircraft, it can't fly every course. Where it can't, it keeps its airspeed and
     /// its height, and may circle.
     pub course: Angle,
-    /// How fast the course turns, positive to the right. The aircraft can follow up to
-    /// [`FixedWing::max_course_rate`].
+    /// How fast the course turns, positive to the right. The aircraft can follow up to its
+    /// [`max_course_rate`](Vehicle::max_course_rate), and a little more.
     pub course_rate: AngularVelocity,
     /// The true airspeed. One below 1.2 times the stall speed counts as that. One that the motor can't give is flown as
     /// closely as the motor allows, at the wanted height.
@@ -391,24 +392,6 @@ impl FixedWing {
         })
     }
 
-    /// The fastest that the course can turn in steady flight at this `airspeed`, in still air at sea level. It is zero
-    /// below the stall speed, and for an airspeed that is negative or not a number.
-    ///
-    /// Give a path follower less than this. It needs about 20 % to spare, and with the wind from behind, the course
-    /// turns slower than the heading by a factor of `airspeed / (airspeed + wind speed)`. Higher up the wing carries
-    /// less: in 1 km, an Aerosonde at 25 m/s turns 12 % slower than at sea level.
-    pub fn max_course_rate(&self, airspeed: Velocity) -> AngularVelocity {
-        // One that is negative or not a number becomes zero here.
-        let dynamic_pressure = sea_level_pressure(airspeed.max(Velocity::default())).max(self.least_reading);
-        let air = Airflow {
-            density: SEA_LEVEL_DENSITY,
-            dynamic_pressure,
-            airspeed: airspeed_at(dynamic_pressure, SEA_LEVEL_DENSITY),
-            is_measured: true,
-        };
-        AngularVelocity::new::<angular_velocity::radian_per_second>(turn::heading_rate(self.turn.most_bank(&air), &air))
-    }
-
     /// The least airspeed that the aircraft is flown at, for the air at sea level: 1.2 times the stall speed. A command
     /// with a lower one is flown at this one.
     pub fn min_airspeed(&self) -> Velocity {
@@ -508,7 +491,7 @@ impl Vehicle for FixedWing {
         let air = self.airflow(now)?;
         let load = 1.0 / libm::cos(self.present_bank(now, &air));
         let (angles, missing_torque) = self.surfaces.allocate(demand.torque.si(), load, &air)?;
-        let (throttle, missing_thrust) = self.energy.throttle(demand.thrust.get::<force::newton>(), &air)?;
+        let throttle = self.energy.throttle(demand.thrust.get::<force::newton>(), &air)?;
         let [aileron, elevator, rudder] = angles.map(Angle::new::<angle::radian>).into();
         Ok(Allocated {
             actuators: FixedWingActuators {
@@ -517,11 +500,27 @@ impl Vehicle for FixedWing {
                 rudder,
                 throttle,
             },
-            missing: TorqueThrust {
-                torque: Vec3::from_si(missing_torque),
-                thrust: Force::new::<force::newton>(missing_thrust),
-            },
+            missing_torque: Vec3::from_si(missing_torque),
         })
+    }
+
+    /// 80 % of what the aircraft can do in steady flight at this `airspeed`, in still air at sea level. It is zero
+    /// below the stall speed, and for an airspeed that is negative or not a number.
+    ///
+    /// With the wind from behind, the course turns slower than the heading by a factor of
+    /// `airspeed / (airspeed + wind speed)`. Higher up the wing carries less: in 1 km, an Aerosonde at 25 m/s turns
+    /// 12 % slower than at sea level.
+    fn max_course_rate(&self, airspeed: Velocity) -> AngularVelocity {
+        // One that is negative or not a number becomes zero here.
+        let dynamic_pressure = sea_level_pressure(airspeed.max(Velocity::default())).max(self.least_reading);
+        let air = Airflow {
+            density: SEA_LEVEL_DENSITY,
+            dynamic_pressure,
+            airspeed: airspeed_at(dynamic_pressure, SEA_LEVEL_DENSITY),
+            is_measured: true,
+        };
+        let most = turn::heading_rate(self.turn.most_bank(&air), &air);
+        AngularVelocity::new::<angular_velocity::radian_per_second>(PART_OF_COURSE_RATE * most)
     }
 
     fn check_airspeed(&self, now: &FlightState) -> Result<(), ControlFault> {
@@ -885,7 +884,8 @@ mod tests {
         assert!(first(&turning, &flying(17.5))[0].abs() < 1e-5);
         assert_eq!(first(&turning, &flying(15.0))[0], 0.0);
         let rate = vehicle().max_course_rate(meters_per_second(25.0));
-        let expected = GRAVITY * libm::tan(most.to_radians()) / 25.0;
+        // A path gets 80 % of that.
+        let expected = 0.8 * GRAVITY * libm::tan(most.to_radians()) / 25.0;
         assert!((rate.value - expected).abs() < ROUNDING);
         for airspeed in [0.0, 17.0, -25.0, f64::NAN] {
             let rate = vehicle().max_course_rate(meters_per_second(airspeed));
@@ -1185,7 +1185,7 @@ mod tests {
         let now = banked(&flying(25.0), 85.0);
         let wanted = vehicle().attitude_and_thrust(&straight(), &now, seconds(0.02)).unwrap();
         let rate = (wanted.attitude * wanted.rate).si().z;
-        let most = vehicle().max_course_rate(meters_per_second(25.0));
+        let most = vehicle().max_course_rate(meters_per_second(25.0)) / 0.8;
         assert!((rate - most.value).abs() < ROUNDING, "{rate}");
     }
 
@@ -1209,22 +1209,30 @@ mod tests {
     }
 
     #[test]
-    fn only_a_torque_and_a_thrust_that_matter_are_missing() {
-        let missing = |torque, thrust| {
+    fn only_a_torque_that_matters_is_missing() {
+        let missing = |torque| {
             let demand = TorqueThrust {
                 torque,
+                thrust: Force::new::<force::newton>(10.0),
+            };
+            vehicle().allocate(&demand, &flying(25.0)).unwrap().missing_torque
+        };
+        assert_eq!(missing(newton_meters(20.0, 5.0, -5.0)), Vec3::zeros());
+        let much = missing(newton_meters(100.0, 0.0, 0.0));
+        assert!(much.si().x > 40.0, "{much:?}");
+    }
+
+    #[test]
+    fn the_throttle_stays_between_closed_and_full() {
+        let throttle = |thrust| {
+            let demand = TorqueThrust {
+                torque: Vec3::zeros(),
                 thrust: Force::new::<force::newton>(thrust),
             };
-            vehicle().allocate(&demand, &flying(25.0)).unwrap().missing
+            vehicle().allocate(&demand, &flying(25.0)).unwrap().actuators.throttle
         };
-        let none = missing(newton_meters(20.0, 5.0, -5.0), 10.0);
-        assert_eq!(none.torque, Vec3::zeros());
-        assert_eq!(none.thrust.value, 0.0);
         // The thrust goes from zero to 66 N.
-        let much = missing(newton_meters(100.0, 0.0, 0.0), 80.0);
-        assert!(much.torque.si().x > 40.0, "{much:?}");
-        assert!((much.thrust.value - 14.0).abs() < ROUNDING, "{much:?}");
-        assert!((missing(Vec3::zeros(), -10.0).thrust.value + 10.0).abs() < ROUNDING);
+        assert_eq!([-10.0, 80.0].map(throttle), [0.0, 1.0]);
     }
 
     #[test]

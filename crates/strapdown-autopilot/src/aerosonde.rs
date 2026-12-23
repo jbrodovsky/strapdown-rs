@@ -110,8 +110,8 @@ pub fn geometric() -> Result<AttitudeController<f64>, ControlFault> {
 /// The attitude controller of three PIDs. It has the gains of [`geometric`], and an integral for roll and pitch.
 ///
 /// **The yaw axis has no integral, because the fin already turns the nose into the air that comes from the side.** An
-/// integral would hold the nose where it is, against the fin. After each gust, the aircraft would then slip sideways for
-/// some seconds: with a gain of 45 N m/rad, as strong as the fin, it got twice as far off a line in moderate gusts.
+/// integral would hold the nose where it is, against the fin. After each gust, the aircraft would then slip sideways
+/// for some seconds: with a gain of 45 N m/rad, as strong as the fin, it got twice as far off a line in moderate gusts.
 ///
 /// # Errors
 ///
@@ -131,8 +131,8 @@ pub fn pid() -> Result<PidAttitude, ControlFault> {
 /// The path laws for legs that are flown at `airspeed`.
 ///
 /// They aim as far ahead as the aircraft gets in 3 s, which is 1.5 times the `course_time` of [`response`]. The farther
-/// ahead they aim, the less they steer against what pushes the aircraft off its leg: with 4 s, it was a quarter to a half
-/// farther off an orbit in moderate gusts. Near the leg, the vector field steers like the line of sight:
+/// ahead they aim, the less they steer against what pushes the aircraft off its leg: with 4 s, it was a quarter to a
+/// half farther off an orbit in moderate gusts. Near the leg, the vector field steers like the line of sight:
 /// 2 / pi * 45 degrees * 2 / lookahead = 1 rad / lookahead.
 ///
 /// The gain of the integral line of sight is half the airspeed. After a corner, its integral is wrong, and the aircraft

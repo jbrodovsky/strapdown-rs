@@ -73,7 +73,8 @@ fn orbit(turn: Turn) -> Leg {
     Leg::Orbit {
         center: point(-300.0, 200.0, 120.0),
         radius: meters(100.0),
-        turn,
+        direction: turn,
+        turns: None,
     }
 }
 
@@ -94,9 +95,13 @@ fn start_of(leg: &Leg) -> Vector2<f64> {
 fn direction_of(leg: &Leg, place: Vector2<f64>) -> Vector2<f64> {
     match leg {
         Leg::Line { from, to } => (ground(to) - ground(from)).normalize(),
-        Leg::Orbit { center, turn, .. } => {
+        Leg::Orbit { center, direction, .. } => {
             let clockwise = right_of((place - ground(center)).normalize());
-            if *turn == Turn::Right { clockwise } else { -clockwise }
+            if *direction == Turn::Right {
+                clockwise
+            } else {
+                -clockwise
+            }
         }
     }
 }
@@ -105,9 +110,14 @@ fn direction_of(leg: &Leg, place: Vector2<f64>) -> Vector2<f64> {
 fn metres_right_of(leg: &Leg, place: Vector2<f64>) -> f64 {
     match leg {
         Leg::Line { from, .. } => right_of(direction_of(leg, place)).dot(&(place - ground(from))),
-        Leg::Orbit { center, radius, turn } => {
+        Leg::Orbit {
+            center,
+            radius,
+            direction,
+            ..
+        } => {
             let inside = radius.get::<length::meter>() - (place - ground(center)).norm();
-            if *turn == Turn::Right { inside } else { -inside }
+            if *direction == Turn::Right { inside } else { -inside }
         }
     }
 }
@@ -117,8 +127,8 @@ type Follow = Box<dyn FnMut(&FlightState) -> PathSetpoint>;
 
 fn follow(law: impl CourseLaw + 'static, leg: Leg, speed: f64) -> Follow {
     let max_course_rate = AngularVelocity::new::<angular_velocity::radian_per_second>(MAX_TURN_RATE);
-    let mut follower = PathFollower::new(law, max_course_rate).unwrap();
-    follower.start(leg, meters_per_second(speed)).unwrap();
+    let mut follower = PathFollower::new(law);
+    follower.start(leg, meters_per_second(speed), max_course_rate).unwrap();
     Box::new(move |now| follower.update(now, Time::new::<time::second>(STEP)).unwrap())
 }
 

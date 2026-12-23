@@ -102,6 +102,7 @@ use strapdown::uom::si::f64::{Angle, AngularVelocity, Force, Length, Mass, Time,
 use strapdown::uom::si::{angular_velocity, force, length, time};
 use strapdown::{LinearAcceleration, LinearVelocity, Ltp, Position, Rot, Vec3};
 
+use crate::vehicle::PART_OF_COURSE_RATE;
 use crate::{
     Allocated, AttitudeThrust, ControlFault, FlightState, FromPath, PathPoint, PathSetpoint, TorqueThrust, Vehicle,
 };
@@ -359,17 +360,6 @@ impl Multirotor {
         })
     }
 
-    /// The fastest that the course can turn in still air while the vehicle moves at `speed` over the ground and holds
-    /// its height. The tilt limits it, and for a heavy vehicle the thrust.
-    ///
-    /// Give a path follower less than this. About 20 % to spare is what brings a vehicle back to its leg, and wind takes
-    /// some of the tilt too. For a speed of zero it is infinite, since a vehicle that stands still can set off in any
-    /// direction.
-    pub fn max_course_rate(&self, speed: Velocity) -> AngularVelocity {
-        let push = self.most_sideways(self.mass * GRAVITY);
-        AngularVelocity::new::<angular_velocity::radian_per_second>(push / self.mass / speed.value)
-    }
-
     /// The largest push to the side in N next to a push of `up`, within the limits of the tilt and of the thrust.
     fn most_sideways(&self, up: f64) -> f64 {
         let most = MOST_THRUST * self.max_thrust;
@@ -498,11 +488,17 @@ impl Vehicle for Multirotor {
         self.motors_are_limited |= missing != Vector4::zeros();
         Ok(Allocated {
             actuators: thrusts.map(|thrust| self.speed_for(thrust)).into(),
-            missing: TorqueThrust {
-                torque: Vec3::from_si(missing.xyz()),
-                thrust: Force::new::<force::newton>(missing.w),
-            },
+            missing_torque: Vec3::from_si(missing.xyz()),
         })
+    }
+
+    /// 80 % of what the vehicle can do while it moves at `speed` over the ground and holds its height. The tilt limits
+    /// that, and for a heavy vehicle the thrust. Wind takes some of the tilt too.
+    ///
+    /// For a speed of zero it is infinite, since a vehicle that stands still can set off in any direction.
+    fn max_course_rate(&self, speed: Velocity) -> AngularVelocity {
+        let push = PART_OF_COURSE_RATE * self.most_sideways(self.mass * GRAVITY);
+        AngularVelocity::new::<angular_velocity::radian_per_second>(push / self.mass / speed.value)
     }
 }
 
@@ -654,7 +650,8 @@ mod tests {
         Multirotor::new(&properties(), &response()).unwrap()
     }
 
-    /// The course turns with the push to the side, which is the weight times the tangent of the tilt.
+    /// The course turns with the push to the side, which is the weight times the tangent of the tilt. A path gets 80 %
+    /// of that.
     #[test]
     fn the_tilt_limits_how_fast_the_course_turns() {
         let rate = |vehicle: &Multirotor, speed| {
@@ -662,7 +659,7 @@ mod tests {
             rate.get::<angular_velocity::radian_per_second>()
         };
         for speed in [0.5, 5.0, 20.0] {
-            assert!((rate(&vehicle(), speed) * speed - GRAVITY).abs() < 1e-12);
+            assert!((rate(&vehicle(), speed) * speed - 0.8 * GRAVITY).abs() < 1e-12);
         }
         // With 90 % of the thrust, one of 3 kg can only push with 30.78 N in all, of which 29.42 N carry it.
         let heavy = MultirotorProperties {
@@ -675,7 +672,7 @@ mod tests {
         };
         let heavy = Multirotor::new(&heavy, &slow).unwrap();
         let sideways = (MOST * MOST - (3.0 * GRAVITY) * (3.0 * GRAVITY)).sqrt() / 3.0;
-        assert!((rate(&heavy, 5.0) * 5.0 - sideways).abs() < 1e-12);
+        assert!((rate(&heavy, 5.0) * 5.0 - 0.8 * sideways).abs() < 1e-12);
     }
 
     fn seconds(number: f64) -> Time {
@@ -878,7 +875,7 @@ mod tests {
             let expected = asked.torque.si().push(asked.thrust.value);
             let found = given(allocated.actuators);
             assert!((found - expected).amax() < 2.7e-5, "{found:?} and not {expected:?}");
-            assert_eq!(allocated.missing, demand(0.0, 0.0, 0.0, 0.0));
+            assert_eq!(allocated.missing_torque, Vec3::zeros());
         }
     }
 
@@ -902,11 +899,10 @@ mod tests {
             // Up to 0.1 % of the 2.97 N m and the 34.2 N that the motors can give.
             assert!(left.xy().amax() < 0.001 * 2.97, "{left:?}");
             assert!(left.w.abs() < 0.001 * 34.2, "{left:?}");
-            let missing = allocated.missing;
-            assert_eq!((missing.torque.si().x, missing.torque.si().y), (0.0, 0.0));
-            assert_eq!(missing.thrust.value, 0.0);
-            assert!((missing.torque.si().z - left.z).abs() < 1e-9);
-            assert!(missing.torque.si().z * direction > 0.2, "{missing:?}");
+            let missing = allocated.missing_torque.si();
+            assert_eq!((missing.x, missing.y), (0.0, 0.0));
+            assert!((missing.z - left.z).abs() < 1e-9);
+            assert!(missing.z * direction > 0.2, "{missing:?}");
         }
     }
 

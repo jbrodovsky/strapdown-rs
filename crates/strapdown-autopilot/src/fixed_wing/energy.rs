@@ -51,9 +51,6 @@ const MOST_LEARNED_DRAG: f64 = 0.25;
 /// The most pitch that is learned, in degrees.
 const MOST_LEARNED_PITCH: f64 = 5.0;
 
-/// A missing thrust below this part of the most that the motor can give is too small to matter, and counts as none.
-const TOO_SMALL: f64 = 0.01;
-
 /// The energy control of a fixed-wing.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct EnergyControl {
@@ -217,17 +214,14 @@ impl EnergyControl {
         air.airspeed_at(self.least_pressure)
     }
 
-    /// Step 4: the throttle that gives this `thrust`, and how much of the thrust is missing, both in N.
-    pub(super) fn throttle(&self, thrust: f64, air: &Airflow) -> Result<(f64, f64), ControlError> {
+    /// Step 4: the throttle that comes closest to this `thrust`, in N.
+    pub(super) fn throttle(&self, thrust: f64, air: &Airflow) -> Result<f64, ControlError> {
         if !thrust.is_finite() {
             return Err(ControlError::NonFinite);
         }
         let full = self.full_thrust(air);
         let given = thrust.max(0.0).min(full);
-        let missing = thrust - given;
-        let matters = missing.abs() >= TOO_SMALL * full;
-        let throttle = libm::sqrt(given / full);
-        Ok((throttle, if matters { missing } else { 0.0 }))
+        Ok(libm::sqrt(given / full))
     }
 
     /// The thrust with full throttle in this air, in N.

@@ -293,16 +293,16 @@ leg  until (s)  off the leg, RMS (m)  largest (m)  off its height, RMS (m)  larg
 1         30.6                  0.46         1.24                     0.57         1.73
 2         51.4                  0.89         3.43                     0.38         0.78
 3         98.8                  0.44         1.16                     0.45         1.01
-4        127.3                  0.58         2.14                     0.28         0.77
+4        127.3                  0.59         2.22                     0.28         0.78
 
 navigation error      RMS  largest  RMS in standard deviations
-position (m)        0.830    3.368                        0.98
+position (m)        0.831    3.368                        0.98
 velocity (m/s)      0.120    0.422                        0.93
-attitude (degrees)  0.815    2.460                        1.24
+attitude (degrees)  0.814    2.460                        1.24
 
 measurements   accepted  forced  rejected  unused
 barometer          3178       0         5       0
-magnetometer       1273       0         0       0
+magnetometer       1274       0         0       0
 GNSS position       127       0         0       0
 GNSS velocity       127       0         0       0
 
@@ -345,7 +345,7 @@ through the air for the aircraft.
 | | `gnss`, `baro`, `mag` | whether there is such a sensor | `true` |
 | | `airspeed` | whether there is an airspeed sensor. The aircraft flies without one too, but not on a tight orbit, and the summary says that it is missing | `true` for the aircraft |
 | | `gnss_interval_s` | time from one fix to the next, 0.001 or more | 1.0 |
-| | `gnss_delay_s` | how long after it was measured a fix is available. **From 0.004 on, one IMU sample, the estimators use none of the fixes**: they can't go back in time yet, and the vehicle gets lost | 0.0 |
+| | `gnss_delay_s` | how long after it was measured a fix is available | 0.0 |
 | | `gnss_position_m` | standard deviations of a fix's position to the north, to the east and down | `[1.5, 1.5, 3.0]` |
 | | `gnss_velocity_m_s` | the same for its velocity | `[0.1, 0.1, 0.2]` |
 | | `gnss_lever_arm_m` | from the centre of mass to the antenna, forward, to the right and down | `[0, 0, -0.1]` |

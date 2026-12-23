@@ -218,7 +218,7 @@ impl<L: AttitudeLaw> Flight<L> {
             let now = self.state();
             let demand = torque_and_thrust(&mut self.law, &wanted, &now, SAMPLE.as_time()).unwrap();
             let allocated = self.vehicle.allocate(&demand, &now).unwrap();
-            self.law.hold(&allocated.missing.torque);
+            self.law.hold_integrals(&allocated.missing_torque);
             self.body.step(&for_airframe(&allocated.actuators), SAMPLE).unwrap();
         }
     }
@@ -611,7 +611,7 @@ where
     G: Guidance<Scalar = f64, State = PathState<f64>, Setpoint = CourseSetpoint<f64>>,
 {
     // With 20 % to spare, as a path follower needs it.
-    let max_course_rate = 0.8 * flight.vehicle.max_course_rate(meters_per_second(CRUISE));
+    let max_course_rate = flight.vehicle.max_course_rate(meters_per_second(CRUISE));
     let max_course_rate = max_course_rate.get::<angular_velocity::radian_per_second>();
     let mut limiter = CourseRateLimiter::new(max_course_rate).unwrap();
     let elapsed = COMMAND.as_seconds();

@@ -23,7 +23,7 @@ mod summary;
 mod vehicle;
 mod world;
 
-use strapdown::uom::si::f64::Time;
+use strapdown::uom::si::f64::{Length, Time};
 use strapdown::uom::si::time;
 use strapdown::{
     Estimator, Geodetic, MeasurementReport, Micros, NavError, Plant, SensorEvent, SensorSample, SensorSource,
@@ -95,7 +95,7 @@ fn fly<V: SimulatedVehicle>(config: &FlightConfig) -> Result<FlightSummary, Flig
     let control = V::control().map_err(|fault| Section::new("[vehicle]").refuse(fault))?;
     V::check_speed(&control, start.speed, wind.norm())
         .map_err(|problem| Section::new("[source.start]").refuse(format!("speed_m_s: {problem}")))?;
-    let mut legs = legs::plan(&config.leg, start.point())?;
+    let legs = legs::plan(&config.leg, start.point())?;
     let follower = legs::follower::<V>(&legs, &config.guidance, &control, wind.norm())?;
     let attitude_law =
         V::attitude_law(config.controller.kind).map_err(|fault| Section::new("[controller]").refuse(fault))?;
@@ -124,7 +124,7 @@ fn fly<V: SimulatedVehicle>(config: &FlightConfig) -> Result<FlightSummary, Flig
     };
     let ground_speed = |leg: &PlannedLeg| V::least_ground_speed(leg.speed, wind.norm());
     let expected = legs.iter().map(|leg| leg.duration(ground_speed(leg))).sum();
-    match flight.fly(&mut legs, expected) {
+    match flight.fly(&legs, expected) {
         Ok(()) => {
             flight.recorder.finish()?;
             Ok(flight.total.summary())
@@ -160,9 +160,9 @@ struct Flight<V: SimulatedVehicle> {
 
 impl<V: SimulatedVehicle> Flight<V> {
     /// Flies along `legs`, which should take the `expected` time.
-    fn fly(&mut self, legs: &mut [PlannedLeg], expected: Time) -> Result<(), BadEnd> {
+    fn fly(&mut self, legs: &[PlannedLeg], expected: Time) -> Result<(), BadEnd> {
         let limit = TIME_FACTOR * expected + Time::new::<time::second>(EXTRA_TIME);
-        for (leg, number) in legs.iter_mut().zip(1..) {
+        for (leg, number) in legs.iter().zip(1..) {
             self.leg = number;
             self.autopilot.follow(leg.leg, leg.speed).map_err(BadEnd::Leg)?;
             while !self.step(leg)? {
@@ -175,7 +175,7 @@ impl<V: SimulatedVehicle> Flight<V> {
     }
 
     /// Flies until the next sample of the IMU, and lets the autopilot take one step. Says whether `leg` is over.
-    fn step(&mut self, leg: &mut PlannedLeg) -> Result<bool, BadEnd> {
+    fn step(&mut self, leg: &PlannedLeg) -> Result<bool, BadEnd> {
         let time = Micros(self.world.time().0.saturating_add(SAMPLE.0));
         self.world.advance(time)?;
         let events = events_up_to_sample(&mut self.world)?;
@@ -184,10 +184,8 @@ impl<V: SimulatedVehicle> Flight<V> {
         self.record(&events, &reports, &output, leg)?;
         self.world.command(&V::for_airframe(&output.actuators))?;
 
-        let position = self.plane.to_local(&self.autopilot.estimator().solution().position);
         let remaining = output.status.setpoint.and_then(|setpoint| setpoint.remaining);
-        leg.is_over(&position, remaining, SAMPLE.as_time())
-            .map_err(|error| BadEnd::Leg(error.into()))
+        Ok(remaining.is_some_and(|remaining| remaining <= Length::default()))
     }
 
     /// Records one step of the autopilot: what it was given and what it gave, and beside it the truth.

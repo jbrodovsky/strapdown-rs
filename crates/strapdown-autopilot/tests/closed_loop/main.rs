@@ -13,4 +13,5 @@ mod failures;
 mod fixed_wing;
 mod flight;
 mod multirotor;
+mod own_estimators;
 mod sensing;
