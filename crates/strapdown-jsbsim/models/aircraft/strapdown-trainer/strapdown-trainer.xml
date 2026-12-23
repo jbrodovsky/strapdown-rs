@@ -1,0 +1,203 @@
+<?xml version="1.0"?>
+<!--
+  A small electric aeroplane for testing the bridge between strapdown and JSBSim.
+
+  Written for strapdown, under the same terms: MIT OR Apache-2.0. Nothing in it comes from an aircraft
+  file of JSBSim or of anyone else. It is no real aeroplane: the sizes are round numbers for a model of
+  3 kg, and the coefficients are estimates for its shape. Don't draw conclusions about real aircraft
+  from it.
+
+  Lift slope: 2 pi / (1 + 2 / AR) with an aspect ratio AR of 7.2, so 4.9 per radian.
+  Induced drag: 1 / (pi AR e) with an efficiency e of 0.8, so 0.055.
+-->
+<fdm_config name="strapdown-trainer" version="2.0" release="BETA">
+  <fileheader>
+    <author>The strapdown authors</author>
+    <filecreationdate>2026-12-23</filecreationdate>
+    <version>1</version>
+    <description>Small electric aeroplane for tests. MIT OR Apache-2.0.</description>
+  </fileheader>
+
+  <metrics>
+    <wingarea unit="M2">0.45</wingarea>
+    <wingspan unit="M">1.8</wingspan>
+    <chord unit="M">0.25</chord>
+    <location name="AERORP" unit="M"><x>0</x><y>0</y><z>0</z></location>
+    <location name="EYEPOINT" unit="M"><x>0</x><y>0</y><z>0</z></location>
+    <location name="VRP" unit="M"><x>0</x><y>0</y><z>0</z></location>
+  </metrics>
+
+  <mass_balance>
+    <ixx unit="KG*M2">0.16</ixx>
+    <iyy unit="KG*M2">0.14</iyy>
+    <izz unit="KG*M2">0.28</izz>
+    <emptywt unit="KG">3.0</emptywt>
+    <location name="CG" unit="M"><x>0</x><y>0</y><z>0</z></location>
+  </mass_balance>
+
+  <!-- One skid under the centre of gravity, so that the ground is solid. It isn't meant for landings. -->
+  <ground_reactions>
+    <contact type="STRUCTURE" name="SKID">
+      <location unit="M"><x>0</x><y>0</y><z>-0.15</z></location>
+      <static_friction>0.8</static_friction>
+      <dynamic_friction>0.5</dynamic_friction>
+      <spring_coeff unit="N/M">3000</spring_coeff>
+      <damping_coeff unit="N/M/SEC">100</damping_coeff>
+    </contact>
+  </ground_reactions>
+
+  <!-- Commands from -1 to 1 become deflections of up to 0.35 rad, which is 20 degrees. -->
+  <flight_control name="surfaces">
+    <!-- An aircraft with an engine has this property already. -->
+    <property value="0">fcs/throttle-cmd-norm</property>
+    <channel name="surfaces">
+      <aerosurface_scale name="fcs/aileron-scale">
+        <input>fcs/aileron-cmd-norm</input>
+        <range><min>-0.35</min><max>0.35</max></range>
+        <output>fcs/left-aileron-pos-rad</output>
+      </aerosurface_scale>
+      <aerosurface_scale name="fcs/elevator-scale">
+        <input>fcs/elevator-cmd-norm</input>
+        <range><min>-0.35</min><max>0.35</max></range>
+        <output>fcs/elevator-pos-rad</output>
+      </aerosurface_scale>
+      <aerosurface_scale name="fcs/rudder-scale">
+        <input>fcs/rudder-cmd-norm</input>
+        <range><min>-0.35</min><max>0.35</max></range>
+        <output>fcs/rudder-pos-rad</output>
+      </aerosurface_scale>
+    </channel>
+  </flight_control>
+
+  <!-- Thrust falls in a straight line from 15 N at rest to nothing at 35 m/s. JSBSim wants pounds and
+       feet per second here. A propeller of JSBSim's own would start from standstill in mid-air. -->
+  <external_reactions>
+    <force name="motor" frame="BODY">
+      <function>
+        <product>
+          <value>3.372</value>
+          <property>fcs/throttle-cmd-norm</property>
+          <difference>
+            <value>1</value>
+            <quotient><property>velocities/vt-fps</property><value>114.8</value></quotient>
+          </difference>
+        </product>
+      </function>
+      <location unit="M"><x>0</x><y>0</y><z>0</z></location>
+      <direction><x>1</x><y>0</y><z>0</z></direction>
+    </force>
+  </external_reactions>
+
+  <aerodynamics>
+    <!-- The coefficients of lift and of moments, before they are multiplied by the dynamic pressure. -->
+    <function name="aero/coefficient/lift">
+      <sum>
+        <table>
+          <independentVar lookup="row">aero/alpha-rad</independentVar>
+          <tableData>
+            -1.57  0.00
+            -0.35 -0.60
+            -0.24 -0.92
+             0.00  0.25
+             0.20  1.23
+             0.26  1.30
+             0.35  0.90
+             1.57  0.00
+          </tableData>
+        </table>
+        <product><value>0.35</value><property>fcs/elevator-pos-rad</property></product>
+      </sum>
+    </function>
+
+    <axis name="LIFT">
+      <function name="aero/force/lift">
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <property>aero/coefficient/lift</property>
+        </product>
+      </function>
+    </axis>
+
+    <axis name="DRAG">
+      <function name="aero/force/drag">
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <sum>
+            <value>0.03</value>
+            <product>
+              <value>0.055</value>
+              <property>aero/coefficient/lift</property>
+              <property>aero/coefficient/lift</property>
+            </product>
+            <!-- A flat plate, for angles of attack beyond the stall. -->
+            <product><value>1.2</value><pow><sin><property>aero/alpha-rad</property></sin><value>4</value></pow></product>
+          </sum>
+        </product>
+      </function>
+    </axis>
+
+    <axis name="SIDE">
+      <function name="aero/force/side">
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <sum>
+            <product><value>-0.3</value><property>aero/beta-rad</property></product>
+            <product><value>0.15</value><property>fcs/rudder-pos-rad</property></product>
+          </sum>
+        </product>
+      </function>
+    </axis>
+
+    <!-- `bi2vel` is span / (2 airspeed) and `ci2vel` is chord / (2 airspeed). -->
+    <axis name="ROLL">
+      <function name="aero/moment/roll">
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <property>metrics/bw-ft</property>
+          <sum>
+            <product><value>-0.06</value><property>aero/beta-rad</property></product>
+            <product><value>-0.48</value><property>aero/bi2vel</property><property>velocities/p-aero-rad_sec</property></product>
+            <product><value>0.1</value><property>aero/bi2vel</property><property>velocities/r-aero-rad_sec</property></product>
+            <product><value>0.2</value><property>fcs/left-aileron-pos-rad</property></product>
+          </sum>
+        </product>
+      </function>
+    </axis>
+
+    <axis name="PITCH">
+      <function name="aero/moment/pitch">
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <property>metrics/cbarw-ft</property>
+          <sum>
+            <value>0.01</value>
+            <product><value>-0.6</value><property>aero/alpha-rad</property></product>
+            <product><value>-10</value><property>aero/ci2vel</property><property>velocities/q-aero-rad_sec</property></product>
+            <product><value>-1.0</value><property>fcs/elevator-pos-rad</property></product>
+          </sum>
+        </product>
+      </function>
+    </axis>
+
+    <axis name="YAW">
+      <function name="aero/moment/yaw">
+        <product>
+          <property>aero/qbar-psf</property>
+          <property>metrics/Sw-sqft</property>
+          <property>metrics/bw-ft</property>
+          <sum>
+            <product><value>0.07</value><property>aero/beta-rad</property></product>
+            <product><value>-0.03</value><property>aero/bi2vel</property><property>velocities/p-aero-rad_sec</property></product>
+            <product><value>-0.1</value><property>aero/bi2vel</property><property>velocities/r-aero-rad_sec</property></product>
+            <product><value>-0.07</value><property>fcs/rudder-pos-rad</property></product>
+          </sum>
+        </product>
+      </function>
+    </axis>
+  </aerodynamics>
+</fdm_config>

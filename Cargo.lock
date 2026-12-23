@@ -701,6 +701,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "strapdown-jsbsim"
+version = "0.1.0"
+dependencies = [
+ "strapdown",
+ "thiserror",
+]
+
+[[package]]
 name = "strapdown-physics"
 version = "0.1.0"
 dependencies = [

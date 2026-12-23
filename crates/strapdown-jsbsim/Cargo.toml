@@ -1,0 +1,19 @@
+[package]
+name = "strapdown-jsbsim"
+description = "Flies aircraft of the JSBSim simulator as a plant for strapdown, over sockets and in lockstep."
+readme = "README.md"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+categories = ["simulation", "science::robotics", "aerospace::simulation"]
+keywords = ["jsbsim", "simulation", "flight-dynamics", "strapdown", "navigation"]
+rust-version.workspace = true
+
+[dependencies]
+strapdown.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
