@@ -1,8 +1,8 @@
 # The simulator against NASA's reference cases
 
-NASA's Engineering and Safety Center (NESC) has published what several of its flight simulators compute
-for the same set of simple flights. Ten of them drop or throw a ball or a brick and follow it for 30 s.
-strapdown's simulator, `FlightDynamics`, does all ten, and stays within 1.4 mm of NASA's simulator 04.
+NASA's Engineering and Safety Center (NESC) has published what six flight simulators compute for the same set
+of simple flights. Ten of them drop or throw a ball or a brick and follow it for 30 s. strapdown's simulator,
+`FlightDynamics`, does all ten, and stays within 1.4 mm of the one that it agrees with best, simulator 04.
 
 Each number is the largest difference from simulator 04 at any whole second:
 
@@ -17,40 +17,50 @@ Each number is the largest difference from simulator 04 at any whole second:
 | 7 | The same in a steady west wind of 20 ft/s | 1.4e-4 | 1.6e-4 | 9.0e-6 | 1.3e-11 |
 | 8 | The same in a wind that changes with the height | 1.4e-4 | 1.8e-4 | 9.1e-6 | 4.7e-11 |
 | 9 | A ball is thrown up and to the east at 1414 ft/s | 2.9e-3 | 4.5e-3 | 1.8e-4 | 1.1e-7 |
-| 10 | A ball is thrown up and to the north at 1414 ft/s | 2.8e-3 | 4.5e-3 | 1.8e-4 | 1.0e-8 |
+| 10 | A ball is thrown up and to the north at 1414 ft/s | 2.8e-3 | 4.5e-3 | 1.8e-4 | 9.7e-9 |
 | | **Limit of the test** | 0.01 | 0.01 | 0.001 | 0.005 |
 
 The position is compared as a distance along axes that don't turn with the Earth, the velocity as the length
 of the difference, and the attitude as the one angle that turns the one into the other. The simulator takes
 steps of 1 ms, like in a flight. Steps of 10 ms are as good.
 
-To run them:
+To run them, in the repository:
 
 ```bash
 cargo test -p strapdown-physics --release --test nasa -- --nocapture --test-threads 1
 ```
 
-[`tests/nasa.rs`](tests/nasa.rs) reads like the table.
+[`tests/nasa.rs`](tests/nasa.rs) reads like the table. The published crate has neither the test nor NASA's results,
+because NASA's page names no licence for them.
 
-## How close NASA's simulators are to each other
+## What this doesn't show
 
-NASA sets no limits: its report shows how far apart the simulators are and explains why. The limits above are
-strapdown's own. For comparison, this is how far the height of NASA's other simulators is from that of 04 in
-the same files, from the nearest one to the farthest:
+**The other simulators are further away.** NASA sets no limits and doesn't say which simulator is right. The limits
+above are strapdown's own, and it meets them in all ten cases only against 04:
 
-| Cases | Height, ft |
-|---|---|
-| 1, 2, 3 | 3.5e-7 to 1.6e-3 |
-| 4, 5 | 9.8e-4 to 18 |
-| 6, 7, 8 | 9.8e-4 to 0.62 |
-| 9, 10 | 0.010 to 4.3 |
+| Simulator | Cases it ran | Cases that miss a limit | Height, up to | Attitude, up to |
+|---|---|---|---|---|
+| 04 | 1 to 10 | none | 0.0029 ft | 0.00005° |
+| 05 | 1 to 10 | 3, 9, 10 | 0.013 ft | 0.10° |
+| 06 | 1 to 10 | 2 to 10 | 0.42 ft | 0.10° |
+| 01 | 1 to 3, 6 to 10 | 3, 6 to 10 | 4.2 ft | 0.30° |
+| 03 | 1, 6 to 10 | 6 to 10 | 4.3 ft | not in its files |
+| 02 | 1 to 10 | 2 to 10 | 18 ft | 4.9° |
 
-The 18 ft are simulator 02's, whose gravity on the round Earth was too weak.
+Simulator 02 is that far off in cases 4 and 5, where the report finds its gravity too weak. In case 2 its attitude
+is 3.7° away.
 
-So the choice of the simulator matters. Simulator 04 has results for all ten cases, and it was picked before
-strapdown's was written, because a separate calculation came closer to it than to 06. In cases 4 to 10,
-strapdown is closer to 04 than to any other, and in cases 1 to 3 as close to it as to 05 and 06. NASA doesn't say
-which program it is.
+**04 was our choice.** It was picked before strapdown's simulator was written, because our own prototype of the same
+equations came closer to it than to 06. NASA's report supports it to a degree: it finds that 04, 05 and 06 agree
+closely, and in case 9 it measures the others against these three, but adds that this is no endorsement. In cases 4
+to 10, strapdown is closer to 04 than to any other in height, position and velocity. In cases 1 to 3, 05 and 06 are
+as close in these, and so are the height and velocity of 03 in case 1.
+
+**04 may not be NASA's.** The simulators are NASA's own and the open-source JSBSim, and the report hides which is
+which.
+
+**The cases are simple.** All ten start on the equator. NASA has more atmospheric cases, 11 to 17, with an F-16 and
+a rocket, and strapdown hasn't run them.
 
 ## Why there is a difference at all
 
@@ -63,30 +73,34 @@ Two constants differ, and they explain nearly all of it:
   of all in cases 9 and 10, where the ball is fastest in the densest air.
 
 With simulator 04's two in place of strapdown's, all ten cases agree within 3e-7 ft in height, 2e-9 ft/s and
-2e-7 degrees. The positions then agree within 5e-5 ft, which is how far NASA's files round them.
+2e-7 degrees. The positions then agree within 5e-5 ft, which is how far NASA's files round them. That was an
+experiment and isn't among the tests, and its density was fitted to the one in 04's files.
 
 ## Where the numbers come from
 
 - **The definitions** are in volume II of NASA's report, *Check-Cases for Verification of
   6-Degree-of-Freedom Flight Vehicle Simulations*, NASA/TM-2015-218675
-  ([volume I](https://ntrs.nasa.gov/citations/20150001263), [volume II](https://ntrs.nasa.gov/citations/20150001264)),
-  and in the spreadsheet of initial conditions on
-  [NASA's page about the cases](https://nescacademy.nasa.gov/flightsim/2015). NASA lists both volumes as cleared for
-  public use. Nothing comes from the code of another simulator.
+  ([volume I](https://ntrs.nasa.gov/citations/20150001263), [volume II](https://ntrs.nasa.gov/citations/20150001264)).
+  NASA lists both volumes as cleared for public use. Nothing comes from the code of another simulator.
 - **The results of simulator 04** are the files `Atmos_01_sim_04.csv` to `Atmos_10_sim_04.csv` in
-  `Atmospheric_checkcases.zip` from the same page, which names no licence for them. Of their 301 rows and 32
-  columns, [`tests/fixtures/nasa`](tests/fixtures/nasa) holds the 31 rows at whole seconds and the 11 columns that are
-  compared, unchanged.
+  `Atmospheric_checkcases.zip` from [NASA's page about the cases](https://nescacademy.nasa.gov/flightsim/2015). Of
+  their 301 rows and 32 columns, [`tests/fixtures/nasa`](tests/fixtures/nasa) holds the 31 rows at whole seconds and
+  the 11 columns that are compared, unchanged.
 
-In four places the report leaves something open or contradicts itself, and the test follows the files:
+The page also has a spreadsheet of the initial conditions. Where it differs from the report, the test goes by the
+report, and so do the files. Its radii, gravitational constant and rate of the Earth aren't those of table 73 in volume
+II: the equatorial radius alone is 0.67 ft larger. And it starts the brick at height zero. So do tables 26 and 27 of
+volume II, but the errata at its front correct them to 30 000 ft, where all simulators start.
 
-- **The brick's size.** The report rounds its reference area and lengths to five digits. The torques in the file
-  are those of 2/9 ft², 1/3 ft and 2/3 ft. With the rounded numbers, the attitude in case 3 would be 0.003 degrees
-  off.
+In three places the report isn't exact enough:
+
+- **The brick's size.** The report rounds its reference area and lengths to five digits. The torques in 04's file are
+  those of 2/9 ft², 1/3 ft and 2/3 ft, which is a brick of 8 in by 4 in, as NASA's model of it says. With the rounded
+  numbers, the attitude in case 3 would be 0.003 degrees off.
 - **The ball's size.** The forces in the files are those of π/16 ft², a circle of 6 in, which the report rounds to
   0.1963495 ft². With that, the positions in cases 9 and 10 would be 0.006 ft off.
-- **What the damping of the brick acts against.** The report doesn't say. In simulator 04 it is the rate
-  relative to the stars, and so it is in the test. Simulators 05 and 06 take the rate relative to the
-  Earth, and their brick gets 0.1 degrees away from that of 04.
-- **Where the brick starts.** The report's text says at 30 000 ft, its tables 26 and 27 and the spreadsheet at zero.
-  All simulators start at 30 000 ft.
+- **What the damping of the brick acts against.** The report doesn't say. NASA's model of the brick
+  (`brick_aero.dml` in `Atmospheric_models.zip`, on the same page) calls the rate one "w.r.t. airmass", and 05 and 06
+  seem to do that. In 04's file it is the rate relative to the stars, and so it is in the test. This is the one place
+  where the test takes its physics from the file that it is compared with. With the rate relative to the air,
+  strapdown would be 0.099° from 04 in case 3, 0.0032° from 05 and 0.0054° from 06.

@@ -1,7 +1,7 @@
 //! What NASA's reference cases are made of, and the comparison with simulator 04.
 //!
-//! The numbers of the bodies and of the round Earth are those of NASA/TM-2015-218675, volume II, tables 1 to 5
-//! and 73. `NASA.md` says where simulator 04 took a more exact number than the tables print.
+//! The numbers of the bodies and of the round Earth are those of NASA/TM-2015-218675, volume II, tables 1, 2,
+//! 4, 5 and 73. `NASA.md` says where simulator 04 took a more exact number than the tables print.
 
 use core::f64::consts::PI;
 use core::fmt;
@@ -39,6 +39,11 @@ pub(crate) fn feet_per_second(north: f64, east: f64, down: f64) -> Vec3<Ned, Lin
 /// A rate about the forward, the right and the down axis.
 pub(crate) fn degrees_per_second(forward: f64, right: f64, down: f64) -> Vec3<Body, AngularRate> {
     Vec3::forward_right_down::<angular_velocity::degree_per_second>(forward, right, down)
+}
+
+/// How fast the Earth turns, in degrees per second.
+pub(crate) fn earths_turn() -> f64 {
+    earth_rate().norm().get::<angular_velocity::degree_per_second>()
 }
 
 // What falls.
@@ -161,15 +166,20 @@ impl Case {
         };
         let mut flight = FlightDynamics::new(self.body, environment, start, SVector::zeros(), Micros(0));
         let mut largest = Differences::default();
+        let mut misses = Vec::new();
         for (time, nasas) in simulator_04(number) {
             while flight.time() < time {
                 flight.step(&(), STEP).unwrap();
             }
             let ours = Moment::of(flight.state(), &earth, time);
-            largest = largest.or_larger(&Differences::between(&ours, &nasas));
+            let differences = Differences::between(&ours, &nasas);
+            if !differences.are_within_the_limits() {
+                misses.push(format!("{} s: {differences}", time.as_seconds()));
+            }
+            largest = largest.or_larger(&differences);
         }
         println!("case {number}: {largest}");
-        assert!(largest.are_within_the_limits(), "case {number}: {largest}");
+        assert!(misses.is_empty(), "case {number} misses a limit at {misses:#?}");
     }
 
     fn start(&self) -> BodyState {
@@ -298,7 +308,7 @@ impl Differences {
         }
     }
 
-    /// The limits are those of strapdown's design. NASA has none.
+    /// The limits are those of strapdown's design. NASA has none. A difference that isn't a number is outside.
     fn are_within_the_limits(&self) -> bool {
         self.height < feet(0.01)
             && self.position < feet(0.01)

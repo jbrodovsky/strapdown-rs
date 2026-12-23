@@ -10,7 +10,9 @@
 
 mod nasa_cases;
 
-use nasa_cases::{Case, ball, brick, degrees_per_second, feet, feet_per_second, round_earth, round_earth_at_rest};
+use nasa_cases::{
+    Case, ball, brick, degrees_per_second, earths_turn, feet, feet_per_second, round_earth, round_earth_at_rest,
+};
 use strapdown::Vec3;
 use strapdown::uom::si::angle;
 use strapdown::uom::si::f64::Angle;
@@ -114,7 +116,7 @@ fn case_09_a_ball_is_thrown_up_and_to_the_east() {
         velocity: feet_per_second(0.0, 1_000.0, -1_000.0),
         heading: Angle::new::<angle::degree>(90.0),
         // It turns with the Earth, whose axis is to the left of a ball that heads east.
-        rate: degrees_per_second(0.0, -0.004_178_074, 0.0),
+        rate: degrees_per_second(0.0, -earths_turn(), 0.0),
         ..dropped_ball()
     };
     case.check(9);
@@ -126,7 +128,7 @@ fn case_10_a_ball_is_thrown_up_and_to_the_north() {
         height: feet(0.0),
         velocity: feet_per_second(1_000.0, 0.0, -1_000.0),
         // It turns with the Earth, whose axis is ahead of a ball that heads north.
-        rate: degrees_per_second(0.004_178_074, 0.0, 0.0),
+        rate: degrees_per_second(earths_turn(), 0.0, 0.0),
         ..dropped_ball()
     };
     case.check(10);

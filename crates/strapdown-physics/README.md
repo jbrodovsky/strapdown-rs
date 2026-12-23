@@ -17,8 +17,9 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
 - `Environment`, with what is around that body: gravity and air (`Earth`), wind that is steady, changes with
   the height or has gusts (`Wind`), and the magnetic field.
 
-In NASA's ten reference cases for such simulators, `FlightDynamics` stays within 1.4 mm of one of NASA's own over
-30 s: [NASA.md](NASA.md) has the results.
+NASA has compared six flight simulators on the same simple flights. In ten of these, each 30 s long,
+`FlightDynamics` stays within 1.4 mm of the simulator that it agrees with best. [NASA.md](NASA.md) has the results,
+also against the other five.
 
 Fixes are available as soon as they are measured: there is no latency yet. The crate's tests check
 the mechanization against the exact motion, and the filter's stated uncertainty against its real
