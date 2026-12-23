@@ -1,8 +1,10 @@
-//! Exactly known motion and ideal IMU increments, for testing inertial navigation.
+//! Exactly known motion and simulated sensors, for testing inertial navigation.
 //!
 //! A [`Trajectory`] gives position and attitude on a local tangent plane, with their
 //! derivatives, at any time. [`PrescribedMotion`] places it on the Earth and returns the true
-//! navigation state and the increments a perfect IMU would report.
+//! navigation state and the increments a perfect IMU would report. [`SimulatedSensors`] adds the
+//! errors of an IMU and a GNSS receiver ([`ImuErrors`], [`GnssErrors`]) and produces the sensor
+//! events that an estimator takes, from a seed.
 //!
 //! # Examples
 //!
@@ -19,6 +21,11 @@
 
 #![no_std]
 
+#[cfg(test)]
+extern crate std;
+
+pub mod sensors;
 pub mod trajectory;
 
+pub use sensors::{GnssErrors, ImuErrors, SimulatedSensors};
 pub use trajectory::{LocalMotion, PrescribedMotion, Stationary, Trajectory, Weave};

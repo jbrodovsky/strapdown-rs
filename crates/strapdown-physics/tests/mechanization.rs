@@ -15,7 +15,7 @@ fn peak_error<M: Trajectory>(motion: &PrescribedMotion<M>, interval: Micros, dur
     let mut state = motion.truth(Micros(0));
     let mut previous = None;
     let mut peak = 0.0_f64;
-    let starts = (0..).map(|index: u64| index.saturating_mul(interval.0));
+    let starts = core::iter::successors(Some(0), |start: &u64| start.checked_add(interval.0));
     for start in starts.take_while(|&start| start < duration.0) {
         let end = Micros(start.saturating_add(interval.0));
         let current = motion.increment(Micros(start), end);
@@ -38,8 +38,7 @@ fn stand_still_for_an_hour(latitude: f64) {
         },
     );
     let peak = peak_error(&motion, Micros(10_000), HOUR);
-    println!("standing still at latitude {latitude}: {peak:.3e} m");
-    assert!(peak < 5e-3, "{peak} m");
+    assert!(peak < 5e-3, "standing still at latitude {latitude}: {peak:.3e} m");
 }
 
 #[test]
@@ -68,7 +67,6 @@ fn hard_manoeuvre_for_ten_minutes() {
     let slow = peak_error(&at(45.0), Micros(10_000), MINUTES_10);
     let fast = peak_error(&at(45.0), Micros(5_000), MINUTES_10);
     let polar = peak_error(&at(89.95), Micros(10_000), MINUTES_10);
-    println!("weave at 100 Hz: {slow:.3e} m; at 200 Hz: {fast:.3e} m; past the pole at 100 Hz: {polar:.3e} m");
     assert!(slow < 0.2, "the design's limit: {slow} m");
     assert!(slow < 0.03, "the trial run achieved 0.0194 m: {slow} m");
     assert!(

@@ -14,8 +14,11 @@ arithmetic-side-effects-allowed = [
     "nalgebra::Matrix",
     "nalgebra::Unit",
     "T",
-    # Clippy matches a path as the crate being linted sees it: the first pair inside `strapdown`,
-    # the second in every crate that uses it.
+    # Clippy matches a path as the crate being linted sees it. A crate that reaches nalgebra only
+    # through `strapdown`'s re-export needs the first two here.
+    "strapdown::nalgebra::Matrix",
+    "strapdown::nalgebra::Unit",
+    # The first pair inside `strapdown`, the second in every crate that uses it.
     "frames::Vec3",
     "frames::Rot",
     "strapdown::Vec3",

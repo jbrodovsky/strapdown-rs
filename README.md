@@ -24,13 +24,16 @@ Two crates, both `no_std`. [`strapdown`](crates/strapdown/) has:
 - the WGS84 Earth model (`Geodetic`, `gravity`) and a local tangent plane (`TangentPlane`);
 - raw IMU increments and their coning and sculling corrections (`ImuIncrement`, `Motion`);
 - the navigation state and its Earth-frame mechanization (`NavState`, `mechanize`);
+- an inertial navigation system (`Ins`) that takes IMU and GNSS events and runs any Gaussian filter
+  from `estimate`, such as an EKF or a UKF;
 - the error type (`NavError`).
 
 [`strapdown-physics`](crates/strapdown-physics/) makes motion that is known exactly, with the IMU
-increments a perfect sensor would report along it. The mechanization is tested against it.
+increments a perfect sensor would report along it, and simulates an IMU and a GNSS receiver with
+errors. The mechanization is tested against the first. With the second, the EKF's and UKF's stated
+uncertainty is checked against their real error over many runs.
 
-The mechanization propagates a state from IMU data alone. There is no filter or GNSS aiding yet, and
-no command-line tool.
+The filters have not been run on recorded data yet, and there is no command-line tool.
 
 ## Building
 
@@ -40,7 +43,7 @@ command.
 ```bash
 git clone --branch v2 https://github.com/jbrodovsky/strapdown-rs
 cd strapdown-rs
-cargo test --workspace
+cargo test --workspace --release
 ```
 
 ## Contributing

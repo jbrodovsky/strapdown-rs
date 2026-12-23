@@ -7,8 +7,11 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
 and rotations that carry their reference frame in the type (`Vec3`, `Rot`), the WGS84 Earth model
 (`Geodetic`, `gravity`), a local tangent plane (`TangentPlane`), raw IMU increments with their
 coning and sculling corrections (`ImuIncrement`, `Motion`), the navigation state and its
-mechanization (`NavState`, `mechanize`) and the error type (`NavError`). It has no filter or GNSS
-aiding yet.
+mechanization (`NavState`, `mechanize`), the process models that let an `estimate` filter propagate
+that state (`InsNoise`, `Coast`), GNSS fixes with their measurement models (`GnssFix`,
+`PositionModel`, `VelocityModel`, `GroundVelocityModel`), time-stamped sensor events
+(`SensorEvent`), the starting state (`StartState`), an inertial navigation system that runs any
+Gaussian filter from `estimate` on those events (`Ins`) and the error type (`NavError`).
 
 ```rust
 use strapdown::{Body, Ned, Rot, Vec3};

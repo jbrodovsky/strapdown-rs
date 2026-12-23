@@ -65,13 +65,13 @@ The equations below were compiled and run in a throwaway program for this plan. 
 | Transition and measurement Jacobians against central differences | Worst entry off by 4.4e-6 and 3.0e-6 |
 | NEES (15 expected), EKF, 1,000 runs | 15.17; allowed band 14.66 to 15.34 |
 | NEES, 100 runs: EKF and UKF, `f32` and `f64` | 15.72 to 15.73; allowed band 13.95 to 16.09 |
-| The same with a 10 s hole in the IMU data | EKF 15.00, UKF 15.05 |
+| The same with a 10 s hole in the IMU data | EKF 15.00, UKF 15.05, but only for the one hole tried: see the next section |
 | v1 against v2, same increments, 60 s, 25 to 1,000 Hz | 0.54 m falling to 0.090 m |
 
 Two findings changed the design slightly, and the design document now says the same:
 
 - **The IMU step is split at each fix.** Assuming constant speed across the 4 ms between the last IMU sample and a fix pushed NEES to 16.9 over 400 runs, because it looks like accelerometer bias.
-- **A hole in the IMU data is never crossed silently.** Up to 5 s it becomes an explicit gap, bridged at constant velocity with large noise. A longer one ends the run, and a fresh one starts after it from the recording's own fix and attitude. Two recordings have holes of 15 and 27 minutes.
+- **A hole in the IMU data is never crossed silently.** Up to 1 s it becomes an explicit gap, bridged at constant velocity with large noise. The limit was 5 s until Task 8's review moved the hole around: when the vehicle turned during a hole of 3 s or more, the NEES reached hundreds. A longer hole ends the run, and a fresh one starts after it from the recording's own fix and attitude. Two recordings have holes of 15 and 27 minutes.
 
 ## File structure
 
@@ -323,7 +323,7 @@ rate  = E(euler)·euler_rate + qᵀ ω     // E: Euler rates to body rates, roll
 - Produces:
   - `impl Manifold for NavState<T, E, N>` with `Scalar = T`, `Dim = Const<N>`, in the order position, velocity, attitude, accelerometer bias, gyro bias, extra.
   - `InsNoise<const E: usize> { accel, gyro, accel_bias, gyro_bias: f64, extra: [f64; E] }`: densities per √s, process input `Motion`.
-  - `Coast { acceleration: f64, rotation: f64 }`: bridges gaps, process input `f64` seconds. `Coast::default()` is 5.0 m/s²·√s and 0.5 rad/√s.
+  - `Coast { acceleration: f64, rotation: f64 }`: bridges gaps, process input `f64` seconds. `Coast::default()` is 5.0 m/s²·√s and 0.2 rad/√s.
 
 - [ ] **Step 1: Write the failing tests:** `estimate`'s `axioms::check` on `NavState15<f64>` and `NavState16<f64>`; and `transition_jacobian_matches_differences`, which compares the analytic Jacobian of `InsNoise<1>` with central differences of `mechanize` through `boxplus` and `boxminus`. Steps are 10 m, 0.01 m/s and 1e-4 for the rest. Use latitude 0.7, longitude −1.3, velocity (40, −25, 13), biases (0.05, 0.02, −0.1) and (0.01, 0.002, −0.01), motion rotation (0.01, −0.03, 0.02), velocity (0.03, 0.05, −0.12), 10 ms.
 
@@ -413,7 +413,7 @@ Phones report speed and bearing but no vertical speed. Separate models keep each
 - [ ] **Step 3: Implement `Ins::handle`** with these rules:
   1. Check every number first, and change nothing on an error.
   2. **IMU:** the interval must start at the current time, or at the end of an open gap. Correct the increment using the previous raw one, or none after a gap. Fuse any waiting fixes inside the interval, oldest first: split the motion at the fix's time, predict to it, update, and carry on with the remainder. Join motions until `filter_interval` is reached, then predict once.
-  3. **GNSS:** a fix stamped later than the current time waits in one of four slots; if all are full, drop the oldest as `Unused`. One stamped now is fused at once, after predicting any motion still pending. One older than the current time is `Unused`.
+  3. **GNSS:** a fix stamped later than the current time waits in one of four slots; if all are full, drop the one with the latest stamp as `Unused`, so that a receiver whose clock jumps ahead cannot block the good fixes. One stamped now is fused at once, after predicting any motion still pending. One older than the current time is `Unused`.
   4. **Gap:** predict any pending motion and remember the gap's end. A fix inside the gap, including one already waiting, is fused straight away: coast to it and use a zero gyro rate. Coast to the end when the IMU resumes.
   5. Fuse position first, then velocity, with one report each.
 
@@ -451,7 +451,7 @@ const NIS_POSITION: core::ops::Range<f64> = 2.85..3.15; // 3 degrees of freedom,
   | GNSS, standard deviation | 1.5, 1.5, 3.0 m; 0.1, 0.1, 0.2 m/s; lever arm (0.3, 0.1, −0.2) m |
   | Starting errors, drawn from | 2 m, 0.2 m/s, tilt 1°, heading 2°, and the turn-on biases |
 
-  Compute NEES at the end of each run as `eᵀP⁻¹e`, with `e = truth.boxminus(&ins.state().cast())`, through nalgebra's Cholesky. First assert that `ins.filter_time()` equals the time of the truth. Task 14 swaps in `estimate`'s function. Test EKF `f64`, EKF `f32`, UKF `f64`, and EKF with a 10 s `ImuGap` at 60 s (drop the events inside it). Run seeds on several threads.
+  Compute NEES at the end of each run as `eᵀP⁻¹e`, with `e = truth.boxminus(&ins.state().cast())`, through nalgebra's Cholesky. First assert that `ins.filter_time()` equals the time of the truth. Task 14 swaps in `estimate`'s function. Test EKF `f64`, EKF `f32`, UKF `f64`, and EKF and UKF with a 1 s `ImuGap` that starts 0.12 s later with each seed, from 54 s, so that the runs cover one whole period of the weave (drop the events inside it). For the EKF, also check the NEES 2, 5 and 10 s after the gap against the top of the band. The gap cases turn on `estimate`'s covariance reset. Run seeds on several threads.
 - [ ] **Step 3: Run** `cargo test --release -p strapdown-physics`. Expected: compile failure.
 - [ ] **Step 4: Implement.** `ChaCha12Rng` with stream 1 for the IMU and 2 for GNSS; normal draws from `rand_distr` 0.6 without default features. Noise on an increment is `density·√dt`. The bias steps once per sample: a random walk, or an exact first-order Gauss–Markov step when `bias_time_constant` is set. Events come out in `available_at` order, IMU first on a tie.
 - [ ] **Step 5: Run it again.** Expected: PASS in under 10 s. One seed set can miss a 95% band by chance. If one does, run 1,000 seeds against 14.662 to 15.341 before suspecting the code, and never widen the band.
@@ -499,7 +499,7 @@ The binary is `strapdown`; `main.rs` only parses arguments. Dependencies: `mcap`
 #[test] fn reversed_gravity_is_corrected()        // force negated in the files: force_sign_flipped is true, same increments
 #[test] fn negative_speed_or_bearing_is_missing() // that fix has FixVelocity::None and keeps its position
 #[test] fn the_gps_only_file_is_preferred()       // LocationGps.csv is used over Location.csv when both exist
-#[test] fn holes_become_gaps_and_long_ones_restart() // 1 s hole: one gap, one segment. 20 s hole: no gap, two segments, fixes inside it dropped
+#[test] fn holes_become_gaps_and_long_ones_restart() // 0.8 s hole: one gap, one segment. 1.2 s and 20 s holes: no gap, a new segment, fixes inside them dropped
 #[test] fn a_missing_or_empty_folder_names_the_file() // the error text contains "Gyroscope.csv"
 #[test] fn fixes_after_the_imu_stops_are_counted()    // the import succeeds and dropped_fixes equals their number
 ```
@@ -508,7 +508,7 @@ The binary is `strapdown`; `main.rs` only parses arguments. Dependencies: `mcap`
 - [ ] **Step 3: Implement** with these rules:
   - Find columns by name. Time starts at the first gyro stamp and is rounded to microseconds.
   - Gyro stamps set the IMU times; interpolate the accelerometer linearly to them. An increment is the average of the two end readings times the interval **(my call: it avoids the half-sample lag of using the last reading alone)**.
-  - A gyro spacing over 0.1 s is a hole. Up to 5 s, write an `ImuGap`. Beyond that, end the segment, drop the fixes inside the hole and start a new segment after it.
+  - A gyro spacing over 0.1 s is a hole. Up to 1 s, write an `ImuGap`. Beyond that, end the segment, drop the fixes inside the hole and start a new segment after it.
   - Orientation quaternions turn body axes into east, north, up. Convert to NED before anything else.
   - Over the first 400 samples, average the vertical force. Near +g up is normal, near −g means negate all force, and under 0.5 g in size is an error.
   - Speed and bearing become `FixVelocity::Ground`. Missing accuracies default to 15 m horizontal, 1000 m vertical and 100 m/s; floors are 1e-3 m and 0.1 m/s.
@@ -549,7 +549,7 @@ A row stamped `start` holds the averages over the second that follows. In this f
 - Consumes: Tasks 7, 9 and 11.
 - Produces:
   - `ReplayConfig { source: Source, estimator: Vec<EstimatorConfig>, output: Output }`. `Source` is an enum tagged by `kind`, with only `recording` for now. `EstimatorConfig { name: Option<String>, kind: EstimatorKind, accel_noise, gyro_noise, accel_bias_walk, gyro_bias_walk, gnss_scale: f64, gnss_lever_arm_m: [f64; 3] }`.
-  - `AnyIns::new(&EstimatorConfig, &StartState) -> Result<AnyIns, NavError>`, an enum over the EKF and UKF that implements `Estimator`.
+  - `AnyIns::new(&EstimatorConfig, &StartState) -> Result<AnyIns, NavError>`, an enum over the EKF and UKF, both with the covariance reset on, that implements `Estimator`.
   - `run(&ReplayConfig) -> Result<Vec<Summary>, ReplayError>`; `Summary { name, segments, accepted, rejected, unused, position_nis, velocity_nis }`, with NIS per degree of freedom.
   - `Withhold { None, KeepEvery(Micros), Outage { on: Micros, off: Micros } }` with `keeps(&self, since_start: Micros) -> bool`; `score_withheld(&EstimatorConfig, log: &Path, Withhold) -> Result<WithheldScore, ReplayError>` with `WithheldScore { errors: ErrorSummary, position_nis: f64 }`; `Track::push(Micros, Vec3<Ecef>)`; `horizontal_errors(&Track, &[(Micros, GnssFix)]) -> ErrorSummary { count, rms, median, p95, max }`.
 

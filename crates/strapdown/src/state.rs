@@ -3,7 +3,9 @@
 //! Position and velocity are relative to the Earth and resolved in [`Ecef`], and the attitude
 //! takes the body axes to the Earth-fixed axes (Groves section 5.3).
 
-use nalgebra::{RealField, SVector, UnitQuaternion, Vector3};
+use estimate::manifold::so3::{Left, So3};
+use estimate::manifold::{Manifold, Tangent};
+use nalgebra::{Const, RealField, SVector, UnitQuaternion, Vector3};
 
 use crate::{Body, Ecef, Motion, Rot, Vec3, earth_rate, gravity};
 
@@ -12,7 +14,14 @@ use crate::{Body, Ecef, Motion, Rot, Vec3, earth_rate, gravity};
 /// Position, velocity and attitude are always `f64`. The sensor biases and the `E` extra states
 /// have the filter's scalar type `T`. `N` is the number of dimensions of the error state and must
 /// be `15 + E`: three each for position, velocity, attitude, accelerometer bias and gyroscope
-/// bias, then the extra states. [`mechanize`] and [`cast`](Self::cast) do not compile otherwise.
+/// bias, then the extra states. [`mechanize`], [`cast`](Self::cast), the [`Manifold`] operators
+/// and the process models do not compile otherwise.
+///
+/// # Error state
+///
+/// As a [`Manifold`], the state takes an error of `N` elements in the order position, velocity,
+/// attitude, accelerometer bias, gyroscope bias, extra states. All but the attitude add. The
+/// attitude error `psi` is a rotation vector about the Earth-fixed axes: `q+ = Exp(psi) q`.
 ///
 /// ```compile_fail,E0080
 /// use strapdown::nalgebra::{SVector, Vector3};
@@ -29,6 +38,22 @@ use crate::{Body, Ecef, Motion, Rot, Vec3, earth_rate, gravity};
 /// };
 /// let motion = Motion { rotation: Vec3::zeros(), velocity: Vec3::zeros(), seconds: 0.01 };
 /// mechanize(&state, &motion);
+/// ```
+///
+/// ```compile_fail,E0080
+/// use strapdown::estimate::manifold::Manifold;
+/// use strapdown::nalgebra::{SVector, Vector3};
+/// use strapdown::{NavState, Rot, Vec3};
+///
+/// let state: NavState<f64, 1, 15> = NavState {
+///     position: Vec3::new(6_378_137.0, 0.0, 0.0),
+///     velocity: Vec3::zeros(),
+///     attitude: Rot::identity(),
+///     accel_bias: Vector3::zeros(),
+///     gyro_bias: Vector3::zeros(),
+///     extra: SVector::zeros(),
+/// };
+/// state.boxplus(&SVector::zeros());
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NavState<T: RealField + Copy, const E: usize, const N: usize> {
@@ -55,7 +80,7 @@ pub type NavState16<T> = NavState<T, 1, 16>;
 impl<T: RealField + Copy, const E: usize, const N: usize> NavState<T, E, N> {
     /// Fails the build if `N` is not the number of error states. Every function that relies on
     /// `N` names this constant.
-    const DIMENSIONS_AGREE: () = assert!(N == 15 + E, "a NavState needs N == 15 + E");
+    pub(crate) const DIMENSIONS_AGREE: () = assert!(N == 15 + E, "a NavState needs N == 15 + E");
 
     /// This state with its biases and extra states converted to the scalar type `U`, for example
     /// to compare an `f32` filter with `f64` truth.
@@ -69,6 +94,47 @@ impl<T: RealField + Copy, const E: usize, const N: usize> NavState<T, E, N> {
             gyro_bias: self.gyro_bias.map(wide).map(narrow),
             extra: self.extra.map(wide).map(narrow),
         }
+    }
+}
+
+impl<T: RealField + Copy, const E: usize, const N: usize> Manifold for NavState<T, E, N> {
+    type Scalar = T;
+    type Dim = Const<N>;
+
+    fn boxplus(&self, delta: &Tangent<Self>) -> Self {
+        let () = Self::DIMENSIONS_AGREE;
+        let part = |start| delta.fixed_rows::<3>(start).into_owned();
+        let turn: Vector3<f64> = part(6).map(wide);
+        let attitude = So3::<f64, Left>::from_unit_quaternion(*self.attitude.raw()).boxplus(&turn);
+        Self {
+            position: self.position + Vec3::from_raw(part(0).map(wide)),
+            velocity: self.velocity + Vec3::from_raw(part(3).map(wide)),
+            attitude: Rot::from_raw(*attitude.unit_quaternion()),
+            accel_bias: self.accel_bias + part(9),
+            gyro_bias: self.gyro_bias + part(12),
+            extra: self.extra + delta.fixed_rows::<E>(15),
+        }
+    }
+
+    fn boxminus(&self, base: &Self) -> Tangent<Self> {
+        let () = Self::DIMENSIONS_AGREE;
+        // The large coordinates are subtracted in `f64`, and only the differences narrowed.
+        let attitude = |state: &Self| So3::<f64, Left>::from_unit_quaternion(*state.attitude.raw());
+        let position = (self.position - base.position).raw().map(narrow);
+        let velocity = (self.velocity - base.velocity).raw().map(narrow);
+        let turn = attitude(self).boxminus(&attitude(base)).map(narrow);
+        let mut error = SVector::<T, N>::zeros();
+        error.fixed_rows_mut::<3>(0).copy_from(&position);
+        error.fixed_rows_mut::<3>(3).copy_from(&velocity);
+        error.fixed_rows_mut::<3>(6).copy_from(&turn);
+        error
+            .fixed_rows_mut::<3>(9)
+            .copy_from(&(self.accel_bias - base.accel_bias));
+        error
+            .fixed_rows_mut::<3>(12)
+            .copy_from(&(self.gyro_bias - base.gyro_bias));
+        error.fixed_rows_mut::<E>(15).copy_from(&(self.extra - base.extra));
+        error
     }
 }
 
@@ -146,9 +212,53 @@ fn advance_attitude(attitude: Rot<Body, Ecef>, rotation: Vec3<Body>, seconds: f6
 
 #[cfg(test)]
 mod tests {
-    use super::{NavState, NavState15, NavState16, mechanize};
-    use crate::{Body, Geodetic, ImuIncrement, Micros, Motion, Rot, Vec3, earth_rate, gravity};
-    use nalgebra::{SVector, UnitQuaternion, Vector1, Vector3};
+    use super::{NavState, NavState15, NavState16, mechanize, narrow, wide};
+    use crate::{
+        Body, Ecef, EcefPoint, Geodetic, ImuIncrement, Micros, Motion, PositionModel, Rot, Vec3, earth_rate, gravity,
+    };
+    use estimate::covariance::{Covariance, Dense};
+    use estimate::filter::{Filter, Update};
+    use estimate::gaussian::Ekf;
+    use estimate::manifold::{Manifold, axioms};
+    use nalgebra::{Matrix3, RealField, SMatrix, SVector, UnitQuaternion, Vector1, Vector3};
+
+    /// Checks both manifold axioms between two states that differ in every part.
+    fn check_axioms<const E: usize, const N: usize>() {
+        let base: NavState<f64, E, N> = NavState {
+            position: Geodetic::from_degrees(45.0, -75.0, 100.0).to_ecef(),
+            velocity: Vec3::new(200.0, -100.0, 50.0),
+            attitude: Rot::from_raw(UnitQuaternion::from_euler_angles(0.3, -0.2, 1.1)),
+            accel_bias: Vector3::new(0.1, -0.2, 0.3),
+            gyro_bias: Vector3::new(0.01, 0.02, -0.03),
+            extra: SVector::repeat(2.0),
+        };
+        let target = NavState {
+            position: base.position + Vec3::new(-300.0, 20.0, 5.0),
+            velocity: Vec3::new(-3.0, 4.0, 5.0),
+            attitude: Rot::from_raw(UnitQuaternion::from_euler_angles(-1.0, 0.7, -2.0)),
+            accel_bias: Vector3::zeros(),
+            gyro_bias: Vector3::zeros(),
+            extra: SVector::repeat(-1.0),
+        };
+        let delta = SVector::<f64, N>::from_fn(|row, _| 0.1 * f64::from(u8::try_from(row).unwrap()) - 0.7);
+        axioms::check(&base, &target, &delta, 1e-8).unwrap();
+    }
+
+    #[test]
+    fn the_error_state_satisfies_the_manifold_axioms() {
+        check_axioms::<0, 15>();
+        check_axioms::<1, 16>();
+    }
+
+    #[test]
+    fn a_rotation_error_is_about_the_earth_fixed_axes() {
+        let state = state_at(Vec3::zeros());
+        let mut delta = SVector::<f64, 15>::zeros();
+        delta.fixed_rows_mut::<3>(6).copy_from(&Vector3::new(0.1, -0.2, 0.05));
+        let turned = state.boxplus(&delta);
+        let turn = UnitQuaternion::from_scaled_axis(Vector3::new(0.1, -0.2, 0.05));
+        assert!(turned.attitude.raw().angle_to(&(turn * state.attitude.raw())) < 1e-12);
+    }
 
     fn state_at(velocity: Vec3<crate::Ecef>) -> NavState15<f64> {
         NavState {
@@ -158,6 +268,50 @@ mod tests {
             accel_bias: Vector3::zeros(),
             gyro_bias: Vector3::zeros(),
             extra: SVector::zeros(),
+        }
+    }
+
+    #[test]
+    fn a_single_precision_state_keeps_a_centimetre() {
+        let state = state_at(Vec3::zeros()).cast::<f32>();
+        let mut delta = SVector::<f32, 15>::zeros();
+        delta[0] = 0.01;
+        let moved = state.boxplus(&delta).boxminus(&state);
+        let error = (moved - delta).amax();
+        assert!(error < 1e-6, "lost {error:e} m");
+    }
+
+    /// The covariance diagonal and the size of the attitude correction after an `Ekf` with the
+    /// scalar type `T` takes one position fix, whose antenna the attitude error moves.
+    fn update_with_reset<T: RealField + Copy>() -> (SVector<f64, 15>, f64) {
+        let start = state_at(Vec3::new(20.0, -10.0, 5.0));
+        let lever_arm = Vec3::new(2.0, 0.5, -1.0);
+        let turned = start.attitude.raw() * UnitQuaternion::from_euler_angles(0.2, -0.3, 0.4);
+        let measured = start.position + Rot::<Body, Ecef>::from_raw(turned) * lever_arm;
+        let deviations = [1.0, 1.0, 0.3, 0.1, 0.01];
+        let variances = SVector::<T, 15>::from_fn(|row, _| narrow(deviations[row / 3] * deviations[row / 3]));
+        let covariance = Dense::new(SMatrix::from_diagonal(&variances)).unwrap();
+        let mut filter = Ekf::new(start.cast::<T>(), covariance)
+            .unwrap()
+            .with_covariance_reset(true);
+        let model = PositionModel {
+            lever_arm,
+            noise: Matrix3::identity() * narrow::<T>(0.01),
+        };
+        filter.update(&model, &EcefPoint::new(measured)).unwrap();
+        let belief = filter.belief();
+        let correction = belief.mean().attitude.raw().angle_to(start.attitude.raw());
+        (belief.covariance().dense().diagonal().map(wide), correction)
+    }
+
+    #[test]
+    fn the_covariance_reset_by_differences_holds_in_single_precision() {
+        let (single, single_correction) = update_with_reset::<f32>();
+        let (double, double_correction) = update_with_reset::<f64>();
+        assert!(single_correction > 0.1 && double_correction > 0.1);
+        for (row, (single, double)) in single.iter().zip(&double).enumerate() {
+            let difference = (single - double).abs() / double;
+            assert!(difference < 1e-3, "row {row}: {single:e} against {double:e}");
         }
     }
 
