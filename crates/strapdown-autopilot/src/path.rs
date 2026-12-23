@@ -10,7 +10,7 @@
 //! | [`LineOfSight`](orientate::vehicle::path::LineOfSight) | how far ahead it aims, in m | |
 //! | [`IntegralLineOfSight`](orientate::vehicle::path::IntegralLineOfSight) | the same, and a gain | gets rid of a steady offset, over time |
 //! | [`VectorField`](orientate::vehicle::path::VectorField) | the angle at which it approaches, in rad, and a gain in 1/m | |
-//! | [`PurePursuit`](orientate::vehicle::path::PurePursuit) | how far ahead it aims, in m: more than it can be off | steers through [`PathSetpoint::course_rate`] alone |
+//! | [`PurePursuit`](orientate::vehicle::path::PurePursuit) | how far ahead it aims, in m: more than it can be off | steers through [`PathSetpoint::course_rate`] alone, and nothing in it removes a steady offset |
 //!
 //! `orientate`'s paths are flat and have no end. The height along a leg and the way that is left are added here.
 
@@ -202,9 +202,10 @@ pub struct PathSetpoint {
 
 /// A vehicle's command that can be made from a [`PathSetpoint`].
 ///
-/// The course and its rate already lead back to the leg. A vehicle that also holds a position must not pull itself
-/// to [`closest`](PathSetpoint::closest) over the ground: with `PurePursuit`, it would swing from side to side and
-/// never settle. Take its own position there, and only the height from the setpoint.
+/// A vehicle that holds a position takes [`closest`](PathSetpoint::closest), and its velocity and acceleration from
+/// the speed, the course and the course's rate. The position that it has would not do. The course of `PurePursuit`
+/// is the vehicle's own, so a steady push across the leg shows in no error of the velocity: only the position
+/// holds against it.
 pub trait FromPath {
     /// The command with which a vehicle in the state `now` follows `setpoint`.
     fn from_path(setpoint: &PathSetpoint, now: &FlightState) -> Self;

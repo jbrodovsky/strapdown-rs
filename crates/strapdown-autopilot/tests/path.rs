@@ -396,18 +396,18 @@ struct TrajectoryPoint {
 }
 
 impl FromPath for TrajectoryPoint {
-    /// Over the ground, the velocity and the acceleration alone bring it back to its leg, so the position is the one
-    /// that it has.
     fn from_path(setpoint: &PathSetpoint, now: &FlightState) -> Self {
         // The way up is the difference of two heights above the ellipsoid. The plane's down axis would not do as a
         // height, but over so short a way it measures the same.
         let up = setpoint.closest.height - now.height;
+        let down = now.position.si().z - up.get::<length::meter>();
+        let closest = ground(&setpoint.closest);
         let forward = unit(setpoint.course.get::<angle::radian>());
         let speed = setpoint.speed.get::<velocity::meter_per_second>();
         let climb_rate = setpoint.climb_rate.get::<velocity::meter_per_second>();
         let course_rate = setpoint.course_rate.get::<angular_velocity::radian_per_second>();
         Self {
-            position: now.position - Vec3::new::<length::meter>(0.0, 0.0, up.get::<length::meter>()),
+            position: Vec3::new::<length::meter>(closest.x, closest.y, down),
             velocity: Vec3::from_si((forward * speed).push(-climb_rate)),
             acceleration: Vec3::from_si((right_of(forward) * speed * course_rate).push(0.0)),
             heading: setpoint.course,
@@ -461,9 +461,9 @@ fn a_multirotor_makes_its_command_from_a_setpoint() {
     let (setpoint, now) = setpoint_beside_a_line();
     let command = TrajectoryPoint::from_path(&setpoint, &now);
     let near = |found: &Vector3<f64>, expected: [f64; 3]| (found - Vector3::from(expected)).amax() < 1e-12;
-    // Ten metres up from where it is.
+    // On the line, and ten metres up from where it is.
     let position = command.position.si();
-    assert!(near(position, [-10.0, 500.0, -162.0]), "{position:?}");
+    assert!(near(position, [0.0, 500.0, -162.0]), "{position:?}");
     // North-east at 5 m/s, and up by 1 in 10.
     let part = 0.5_f64.sqrt();
     let velocity = command.velocity.si();
@@ -490,14 +490,24 @@ fn a_fixed_wing_makes_its_command_from_a_setpoint() {
 }
 
 /// A mass that accelerates as its command says, and by the errors of velocity and position times 2/s and 1/s^2, up
-/// to 5 m/s^2.
+/// to 5 m/s^2. Something may push it across its leg all the time: 0.61 m/s^2 is what 5 m/s of wind do to a
+/// quadrotor of 2 kg through the drag of its rotors.
 ///
 /// It starts 10 m off its leg and drifts away from it at 0.4 m/s. It must go straight back: in the 0.1 s that it
-/// takes to turn round, it gets no metre further away. The integral of `IntegralLineOfSight` moves its aim by less
-/// than 2 m, and that fades with a time constant of 7 s, to 0.01 m after [`ARRIVAL`].
+/// takes to turn round, it gets no metre further away.
+///
+/// Then the error of the position alone holds it against the push, at 0.61 m/s^2 / 1/s^2 = 0.61 m off. A law can
+/// only pull in the same direction, so that is the most.
+///
+/// `IntegralLineOfSight` adds up to 0.1 m. On the way, its integral moves its aim by less than 2 m. The mass ends
+/// up at 0.62 of that, where the pulls of position and course are equal, so the integral fades at 0.62 of its
+/// usual rate, with a time constant of 14 s: 2 m * 0.62 * exp(-35 / 14) = 0.1 m.
 #[test]
 fn each_law_takes_a_multirotor_from_a_standstill_onto_its_leg() {
-    for leg in [line(), orbit(Turn::Right), orbit(Turn::Left)] {
+    for (leg, push) in [line(), orbit(Turn::Right), orbit(Turn::Left)]
+        .into_iter()
+        .flat_map(|leg| [0.0, 0.61, -0.61].map(|push| (leg, push)))
+    {
         for (law, mut follow) in each_law(leg, 5.0) {
             let mut place = flyer(&leg, 10.0, 0.0, Vector2::zeros()).place;
             let mut velocity = right_of(direction_of(&leg, place)) * 0.4;
@@ -506,12 +516,13 @@ fn each_law_takes_a_multirotor_from_a_standstill_onto_its_leg() {
                 let command = TrajectoryPoint::from_path(&follow(&state), &state);
                 let pull = (command.position - state.position).si() + (command.velocity - state.velocity).si() * 2.0;
                 let acceleration = (command.acceleration.si() + pull).xy().cap_magnitude(5.0);
-                velocity += acceleration * STEP;
+                velocity += (acceleration + right_of(direction_of(&leg, place)) * push) * STEP;
                 place += velocity * STEP;
                 let off = metres_right_of(&leg, place).abs();
+                let limit = if now < ARRIVAL { 11.0 } else { push.abs() + 0.1 };
                 assert!(
-                    off < if now < ARRIVAL { 11.0 } else { 0.1 },
-                    "{law}: {off:.2} m off after {now:.1} s"
+                    off < limit,
+                    "{law}, pushed by {push} m/s^2: {off:.2} m off after {now:.1} s"
                 );
             }
             let along = velocity.dot(&direction_of(&leg, place));
