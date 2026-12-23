@@ -6,7 +6,9 @@
 //! [`PositionModel`] three, [`VelocityModel`] three and [`GroundVelocityModel`] two. Phones
 //! report speed and bearing but no vertical speed, and so give only the last kind of velocity.
 //!
-//! The models' Jacobians are with respect to the error state of [`NavState`].
+//! `estimate` calculates with plain numbers, so those that a model gives it are in SI units: a velocity in
+//! m/s and its noise in (m/s)^2, and the noise of a position in m^2. The Jacobians are with respect to the
+//! error state of [`NavState`].
 
 use core::marker::PhantomData;
 
@@ -215,7 +217,7 @@ impl<T: RealField + Copy> PositionModel<T> {
     }
 }
 
-/// Predicts all three components of the antenna's velocity, along the Earth-fixed axes.
+/// Predicts all three components of the antenna's velocity, in m/s along the Earth-fixed axes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VelocityModel<T: RealField + Copy> {
     /// From the point the state describes to the antenna, along the body axes.
@@ -248,7 +250,7 @@ impl<T: RealField + Copy> VelocityModel<T> {
     }
 }
 
-/// Predicts the antenna's velocity to the north and to the east.
+/// Predicts the antenna's velocity to the north and to the east, in m/s.
 ///
 /// The axes are those at the antenna's predicted position. If that has no latitude, being within
 /// 50 km of the Earth's centre or not finite, the prediction is NaN and the Jacobian is an error,

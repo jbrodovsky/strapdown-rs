@@ -74,7 +74,7 @@ pub struct NavState<T: RealField + Copy, const E: usize, const N: usize> {
     accel_bias: Vector3<T>,
     /// In rad/s, along the body axes.
     gyro_bias: Vector3<T>,
-    /// Further states, which the mechanization holds constant.
+    /// Further states, which the mechanization holds constant. Their units are the caller's.
     pub extra: SVector<T, E>,
 }
 

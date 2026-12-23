@@ -6,7 +6,8 @@
 //! narrowed to the filter's scalar type.
 //!
 //! The order of the error state is that of [`NavState`]'s [`Manifold`](estimate::manifold::Manifold)
-//! implementation: position, velocity, attitude, accelerometer bias, gyroscope bias, extra states.
+//! implementation: position, velocity, attitude, accelerometer bias, gyroscope bias, extra states. The
+//! noise and the Jacobians are in its SI units.
 
 use estimate::FilterError;
 use estimate::model::{GaussianProcess, LinearizeProcess, ProcessModel};
