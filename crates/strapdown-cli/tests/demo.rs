@@ -9,16 +9,17 @@ use std::{panic, thread};
 
 use strapdown::uom::si::f64::{Length, Velocity};
 use strapdown::uom::si::{angle, length, velocity};
-use strapdown::{Micros, SensorSample};
-use strapdown_autopilot::{Manoeuvre, Mode};
+use strapdown::{Geodetic, Micros, SensorSample, TangentPlane};
+use strapdown_autopilot::{Manoeuvre, Mode, Place};
 use strapdown_cli::config::{
     ControllerConfig, ControllerKind, Date, EstimatorConfig, EstimatorKind, FlightConfig, GuidanceConfig,
-    MissionSource, OutageConfig, Output, ReplayConfig, SensorsConfig, SimulatorKind, SimulatorSource, Source,
-    StartConfig, VehicleConfig, VehicleKind, WindConfig,
+    MissionSource, OutageConfig, Output, ReplayConfig, RouteConfig, SensorsConfig, SimulatorKind, SimulatorSource,
+    Source, StartConfig, VehicleConfig, VehicleKind, WindConfig,
 };
 use strapdown_cli::fly::{self, BadEnd, FlightError, FlightPart, FlightSummary, StageSummary};
 use strapdown_cli::import::{self, Stamps, TableOptions};
 use strapdown_cli::log::{LogItem, LogReader};
+use strapdown_cli::plan::plan_mission;
 use strapdown_cli::replay;
 
 const VEHICLES: [VehicleKind; 2] = [VehicleKind::Multirotor, VehicleKind::FixedWing];
@@ -182,6 +183,50 @@ fn both_vehicles_fly_the_demo_within_the_limits() {
         }
         assert!(fixes > 100);
     }
+}
+
+/// The same kind of mission as the demo's, with a forbidden area between the start and the waypoint, and a way round it from
+/// the planner. The waypoint of the demo is too close for that: an aircraft needs about a kilometre of room to land.
+#[test]
+fn both_vehicles_fly_a_planned_mission_round_a_forbidden_area() {
+    for vehicle in VEHICLES {
+        let folder = folder(&format!("planned_{vehicle:?}"));
+        let mut config = demo(vehicle, &folder);
+        let mut route = RouteConfig::read(&demo_folder().join("../route.toml")).unwrap();
+        route.vehicle.kind = vehicle;
+        assert_eq!(route.start.height_above_ellipsoid_m, config.source.start.height_m);
+        let planned = plan_mission(&route).unwrap();
+        let path = folder.join("mission.toml");
+        fs::write(&path, planned.to_string()).unwrap();
+        config.mission = Some(MissionSource { file: path });
+
+        let summary = fly::run(&config).unwrap();
+        println!("{summary}\n");
+        let mission = summary.mission.as_ref().unwrap();
+        assert!(mission.failsafes.is_empty() && mission.touchdown.is_some(), "{summary}");
+        let forbidden = planned.geofences().unwrap()[0];
+        let track = true_track(&folder.join("flight.mcap"));
+        assert!(track.len() > 1_000);
+        assert!(track.iter().all(|place| forbidden.allows(*place)));
+    }
+}
+
+/// Where the vehicle truly was at each moment, from where it stood.
+fn true_track(log: &Path) -> Vec<Place> {
+    let truths = read_log(log).into_iter().filter_map(|item| match item {
+        LogItem::Truth(truth) => Some(truth.state.position),
+        _ => None,
+    });
+    let positions: Vec<_> = truths.collect();
+    let plane = TangentPlane::new(Geodetic::from_ecef(&positions[0]).unwrap());
+    let place = |position| {
+        let local = plane.to_local(position).get::<length::meter>();
+        Place {
+            north: meters(local.x),
+            east: meters(local.y),
+        }
+    };
+    positions.iter().map(place).collect()
 }
 
 /// In the demo, the aircraft has no GNSS for nearly the whole way to the waypoint. So this shows that it follows the line.
@@ -484,4 +529,23 @@ fn a_vehicle_that_never_gets_ready_says_why() {
     };
     assert_eq!(summary.duration, Micros(0));
     assert_eq!(summary.mission.unwrap().stages, []);
+}
+
+/// Nothing in the summary would show it otherwise, because the vehicle bounces and flies on.
+#[test]
+fn a_flight_into_the_ground_ends_there() {
+    let folder = folder("into_the_ground");
+    let mission = fs::read_to_string(demo_folder().join("mission.toml")).unwrap();
+    let path = folder.join("mission.toml");
+    let low = mission.replacen("height_m = 100", "height_m = 0.05", 1);
+    assert_ne!(mission, low);
+    fs::write(&path, low).unwrap();
+    let mut config = demo(VehicleKind::Multirotor, &folder);
+    config.mission = Some(MissionSource { file: path });
+    let error = fly::run(&config).unwrap_err();
+    assert!(error.to_string().contains("hit the ground at"), "{error}");
+    let FlightError::EndedBadly { part, .. } = error else {
+        panic!("{error}");
+    };
+    assert!(matches!(part, FlightPart::Item(2 | 3)), "{part:?}");
 }

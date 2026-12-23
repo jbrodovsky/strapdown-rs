@@ -222,6 +222,9 @@ where
     /// Takes `fences` in the place of those before. The vehicle then refuses to arm for a mission that leads across one,
     /// and returns if it gets to the wrong side of one.
     ///
+    /// They stay for the flights after that, but [move with the start](Fences): **if the vehicle has landed elsewhere, set
+    /// them again before you arm it.**
+    ///
     /// # Errors
     ///
     /// Returns [`Refusal::Armed`] if the vehicle is armed.

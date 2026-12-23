@@ -1,10 +1,13 @@
 //! The Aerosonde flies whole missions, from its launcher to a landing on its belly.
 //!
 //! The limits are those of the design. It sets them for a steady wind of a quarter of the airspeed, and here they have
-//! to hold in moderate gusts too. One seed in some hundred breaks one of them in such gusts. The largest values that were
-//! seen in 240 missions were 5.9 m off the circle, 57 m along, 4.5 m across and 1.5 m/s down.
+//! to hold in moderate gusts too. The largest values with the seeds that are flown here are 4.0 m off the circle, 57 m
+//! along, 4.4 m across and 1.3 m/s down.
+//!
+//! **One seed in some hundred breaks one of the limits in such gusts.** 240 missions with more seeds, which were flown
+//! once by hand, came 5.9 m off the circle.
 
-use strapdown::{SensorEvent, SensorSample};
+use strapdown::{RangeSample, SensorEvent, SensorSample};
 use strapdown_autopilot::{MissionItem, Mode, Refusal, Request};
 use strapdown_physics::Wind;
 
@@ -197,6 +200,13 @@ fn is_range(event: &SensorEvent) -> bool {
     matches!(event.sample, SensorSample::Range(_))
 }
 
+fn too_close() -> SensorSample {
+    SensorSample::Range(RangeSample {
+        distance: meters(0.5),
+        sigma: meters(0.05),
+    })
+}
+
 fn add_to_range(events: &mut [SensorEvent], error: f64) {
     for event in events {
         if let SensorSample::Range(range) = &mut event.sample {
@@ -223,6 +233,56 @@ fn a_bad_range_finder_makes_a_landing_harder_and_no_more() {
     check_with("stops in the flare", stops, up_to(2.2));
     check_with("1 m too much", |events, _| add_to_range(events, 1.0), up_to(2.2));
     check_with("1 m too little", |events, _| add_to_range(events, -1.0), LIMITS);
+}
+
+/// Such as from a bird, a cloud of dust or a reflection. Without the flare, nothing would begin again.
+#[test]
+fn wrong_readings_on_the_way_down_change_nothing() {
+    fn read_now_and_then(events: &mut [SensorEvent], now: &Moment, distance: f64) {
+        let is_wrong = now.stage.mode == Mode::Land && now.height > 5.0 && now.time % 1.0 < 0.1;
+        for event in events {
+            if let SensorSample::Range(range) = &mut event.sample
+                && is_wrong
+            {
+                range.distance = meters(distance);
+            }
+        }
+    }
+    check_with("zero", |events, now| read_now_and_then(events, now, 0.0), LIMITS);
+    check_with("too close", |events, now| read_now_and_then(events, now, 0.5), LIMITS);
+    check_with("too far", |events, now| read_now_and_then(events, now, 39.0), LIMITS);
+}
+
+/// Such as one with dirt on its lens, which also answers where a good one is too high up to see the ground. If the aircraft
+/// believed only that, it would fly straight ahead for ever.
+#[test]
+fn a_range_finder_that_is_stuck_low_does_not_keep_it_from_turning() {
+    let stuck: Disturbance = |events, now| {
+        if now.stage.mode == Mode::Land {
+            return;
+        }
+        events.retain(|event| !is_range(event));
+        let readings = events
+            .iter()
+            .filter(|event| matches!(event.sample, SensorSample::Imu(_)));
+        let readings: Vec<_> = readings
+            .map(|event| SensorEvent {
+                sample: too_close(),
+                ..*event
+            })
+            .collect();
+        events.extend(readings);
+    };
+    let fly = |seed| {
+        let sortie = Sortie {
+            disturbance: stuck,
+            ..Sortie::new(demo(), gusts_from_the_left(seed), seed)
+        };
+        sortie.fly_on_the_estimate()
+    };
+    for (seed, flight) in (1..).zip(for_seeds(FEW_SEEDS, fly)) {
+        check_demo(&flight, -90.0, &format!("seed {seed}"));
+    }
 }
 
 /// It doesn't know the wind then, so it lands as it was launched, with the wind from the side.

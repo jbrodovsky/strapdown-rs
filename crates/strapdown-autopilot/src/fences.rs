@@ -9,6 +9,9 @@ pub const MOST_FENCES: usize = 8;
 
 /// All areas that a vehicle has to stay inside of, or outside of. With none, it may fly anywhere.
 ///
+/// **They are in metres from where the vehicle is armed,** as the places of a [`Mission`] are, and not fixed to the Earth.
+/// If it is armed for another flight somewhere else, its fences are somewhere else, too. So give it new ones before that.
+///
 /// Give them to a [`Commander`](crate::Commander) with [`set_fences`](crate::Commander::set_fences).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Fences([Option<Geofence>; MOST_FENCES]);
@@ -36,7 +39,8 @@ impl Fences {
 
     /// Checks that no part of `mission` is forbidden. A return follows the same lines backwards.
     ///
-    /// A circle of a loiter isn't checked, because not every vehicle circles.
+    /// A circle of a loiter isn't checked, because not every vehicle circles. A line may come as close to a fence as it
+    /// likes.
     ///
     /// # Errors
     ///

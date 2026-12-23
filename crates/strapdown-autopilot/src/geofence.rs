@@ -47,6 +47,10 @@ impl From<PathPoint> for Place {
 ///
 /// **The border itself is forbidden**, for both kinds.
 ///
+/// **It has no margin.** A vehicle is outside of it only once its navigation says that it has crossed the border, and a
+/// mission is refused only if a line crosses it. So draw the border as far inside of the real one as the vehicle may be
+/// off its line, plus what it needs to turn back.
+///
 /// # Examples
 ///
 /// A square of 100 m that nobody may fly over:

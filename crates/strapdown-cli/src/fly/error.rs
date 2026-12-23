@@ -4,8 +4,8 @@ use std::fmt::{self, Display};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
 
-use strapdown::uom::si::f64::{Length, Time};
-use strapdown::uom::si::{length, time};
+use strapdown::uom::si::f64::{Length, Time, Velocity};
+use strapdown::uom::si::{length, time, velocity};
 use strapdown::{Micros, NavError};
 use strapdown_autopilot::{ControlFault, Failure};
 use strapdown_msgs::{FrameError, TooLong, message};
@@ -121,6 +121,12 @@ pub enum BadEnd {
     /// The vehicle gave up its take-off, because it couldn't trust its navigation any more.
     #[error("the vehicle gave up its take-off, because it couldn't trust its navigation")]
     GaveUp,
+    /// The vehicle flew into the ground when it was neither landing nor coming down.
+    #[error("the vehicle hit the ground at {:.1} m/s", speed.get::<velocity::meter_per_second>())]
+    HitTheGround {
+        /// How fast it was, in any direction.
+        speed: Velocity,
+    },
     /// A part of the autopilot has failed for so long that the commander switched the vehicle off.
     #[error("the vehicle was switched off, because a part had failed since {:.3} s: {}",
         .0.since.as_seconds(), .0.fault)]

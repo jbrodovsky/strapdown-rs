@@ -144,6 +144,68 @@ fn a_hold_goes_on_after_a_descent() {
     assert_eq!(in_words(&bench.step().status), "Mission 2, line, in the air");
 }
 
+/// Loses the navigation until the vehicle comes down, and finds it again. It then climbs.
+fn come_down_and_find_back(bench: &mut Bench<crate::listener::Listener>) {
+    believe(bench, |belief| belief.sigma = LOST);
+    bench.go_on_until(|status| armed(status).stage.mode == Mode::Descend);
+    believe(bench, |belief| belief.sigma = 0.1);
+    bench.go_on_until(|status| in_words(status).ends_with("climb, in the air"));
+}
+
+/// The climb to where it held isn't needed any more, but one to its line is.
+#[test]
+fn it_can_be_told_to_continue_while_it_climbs_back_to_a_hold() {
+    let (mut bench, script) = listen();
+    bench.go_on_until(|status| in_words(status) == "Mission 2, line, in the air");
+    bench.commander.request(Request::Hold).unwrap();
+    script.progress.set(Some(Progress::InTheAir));
+    come_down_and_find_back(&mut bench);
+
+    assert_eq!(bench.commander.request(Request::Continue), Ok(()));
+    let output = bench.step();
+    assert_eq!(in_words(&output.status), "Mission 2, climb, in the air");
+    assert_eq!(armed(&output.status).held, None);
+    assert_eq!(bench.commander.request(Request::Continue), Err(Refusal::NothingHeld));
+    script.progress.set(None);
+    bench.go_on_until(|status| in_words(status) == "Mission 2, line, in the air");
+    bench.go_on_until(|status| in_words(status) == "Mission 3, loiter, in the air");
+}
+
+/// Somebody has asked it to hold while it climbed back to its mission. It doesn't fly the mission without being asked,
+/// however often it has to come down.
+#[test]
+fn a_hold_in_the_climb_after_a_descent_lasts() {
+    let (mut bench, script) = listen();
+    bench.go_on_until(|status| in_words(status) == "Mission 2, line, in the air");
+    script.progress.set(Some(Progress::InTheAir));
+    come_down_and_find_back(&mut bench);
+    bench.commander.request(Request::Hold).unwrap();
+    let held = armed(&bench.step().status).held.unwrap();
+    assert!(matches!(held.manoeuvre, Manoeuvre::Line { .. }), "{held:?}");
+    come_down_and_find_back(&mut bench);
+    script.progress.set(None);
+    bench.go_on_until(|status| in_words(status) == "Hold 2, loiter, in the air");
+    let output = bench.go_on(5.0);
+    assert_eq!(in_words(&output.status), "Hold 2, loiter, in the air");
+    assert_eq!(armed(&output.status).held, Some(held));
+
+    bench.commander.request(Request::Continue).unwrap();
+    bench.go_on_until(|status| in_words(status) == "Mission 3, loiter, in the air");
+}
+
+/// A hold low down, after a descent: before it goes on, it climbs.
+#[test]
+fn after_a_hold_in_the_climb_it_climbs_on() {
+    let (mut bench, script) = listen();
+    bench.go_on_until(|status| in_words(status) == "Mission 2, line, in the air");
+    script.progress.set(Some(Progress::InTheAir));
+    come_down_and_find_back(&mut bench);
+    bench.commander.request(Request::Hold).unwrap();
+    bench.go_on(1.0);
+    bench.commander.request(Request::Continue).unwrap();
+    assert_eq!(in_words(&bench.step().status), "Mission 2, climb, in the air");
+}
+
 #[test]
 fn a_descent_without_an_end_of_the_trouble_ends_on_the_ground() {
     let (mut bench, script) = listen();
@@ -243,6 +305,29 @@ fn without_a_position_and_across_a_fence_it_comes_down_first() {
     let output = bench.go_on_until(|status| armed(status).stage.mode != Mode::Descend);
     assert_eq!(armed(&output.status).stage.mode, Mode::Return);
     bench.go_on_until(is_disarmed);
+}
+
+/// While it comes down, nobody knows where it is, so no fence can hold it. It returns as soon as it knows.
+#[test]
+fn a_descent_that_drifts_across_a_fence_ends_in_a_return() {
+    let (mut bench, script) = listen();
+    bench.commander.request(Request::Disarm).unwrap();
+    bench.commander.set_fences(fences()).unwrap();
+    bench.get_ready();
+    bench.commander.request(Request::Arm).unwrap();
+    bench.go_on_until(|status| in_words(status) == "Mission 2, line, in the air");
+    script.progress.set(Some(Progress::InTheAir));
+    believe(&bench, |belief| belief.sigma = LOST);
+    bench.go_on_until(|status| armed(status).stage.mode == Mode::Descend);
+    believe(&bench, |belief| belief.north = 150.0);
+    assert_eq!(armed(&bench.go_on(5.0).status).stage.mode, Mode::Descend);
+    believe(&bench, |belief| belief.sigma = 0.1);
+    bench.go_on_until(|status| armed(status).stage.mode != Mode::Descend);
+    let status = *armed(&bench.step().status);
+    assert_eq!(
+        (status.stage.mode, status.failsafe),
+        (Mode::Return, Some(Failsafe::OutsideFence { fence: 1 }))
+    );
 }
 
 /// It has no airspeed sensor that could be wrong.

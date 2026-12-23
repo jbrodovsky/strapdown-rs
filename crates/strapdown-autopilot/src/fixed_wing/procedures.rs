@@ -19,6 +19,9 @@ pub struct FixedWingProcedures {
     pub launch_speed: Velocity,
     /// Below this height above the ground, the aircraft keeps its wings level and climbs straight ahead. No circle is
     /// lower than this above the start.
+    ///
+    /// Three times this height above the start is also enough, even if a range finder says that the ground is closer. **So a
+    /// hill that rises more than twice this height above the start has to be kept out of the way.**
     pub turning_height: Length,
     /// The radius of the aircraft's own circles: for a hold, for a climb on the spot, and before a landing.
     pub circle_radius: Length,

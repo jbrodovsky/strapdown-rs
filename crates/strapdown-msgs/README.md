@@ -52,7 +52,10 @@ damage, the next zero is a border again. This asks the vehicle to hold:
 - **Damage is noticed:** the tests flip each bit of each kind of message, and cut frames at each byte. About one in
   4,000,000,000 frames of rubbish would get past the checksum.
 - **Another version is refused,** with both versions in the reason. Whoever changes a message counts the version up, and
-  a test fails until they do.
+  a test fails until they do. The version has to stay the first byte and the checksum the last four, or an older
+  reader sees only damage.
+- **A mission has to be sent whole.** An item of another mission begins anew, so two that are sent at the same time never
+  arrive.
 
 ## Sizes
 
@@ -76,6 +79,8 @@ A frame has at most 256 bytes. The longest mission has 32 items, which take a qu
 - **Numbers of the leg and texts of faults.** The mission says where the item in the status is, and a fault goes as its
   kind. The whole of both is in the vehicle's log.
 - **A position from map matching.** The estimator can't take one yet.
+- **Fences.** No message brings them, so the program on the vehicle sets them with `Commander::set_fences`. If a mission
+  file has fences, uploading the mission leaves them behind, and the vehicle's answer doesn't show it.
 - **Two clocks.** All times are those of the vehicle's clock. On a real line, Linux has to find out how far its own
   clock is off before it compares the two.
 - **A serial port.** The program that uses this crate moves the bytes, and sends again what gets no answer.
