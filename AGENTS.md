@@ -9,6 +9,7 @@ Stage 1 is planned in [docs/superpowers/plans](docs/superpowers/plans/).
 - `crates/`: the Rust workspace. So far only `crates/strapdown/` (time, frames, Earth model,
   errors).
 - `docs/`: the design and plans. `papers/`: paper sources; their scripts need code on `main`.
+- `attic/`: v1 as it was, to refer back to. Nothing builds, tests or publishes it.
 
 ## Commands
 
