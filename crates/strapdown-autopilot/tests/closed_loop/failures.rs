@@ -4,7 +4,6 @@ use std::array;
 use std::cell::Cell;
 use std::ops::Range;
 use std::rc::Rc;
-use std::thread;
 
 use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::Vector3;
@@ -24,6 +23,7 @@ use strapdown_autopilot::{
 use strapdown_physics as physics;
 use strapdown_physics::{Aerosonde, Airframe, Simulator};
 
+use crate::consistency::every_flight;
 use crate::fixed_wing;
 use crate::flight::{
     Flight, HEIGHT_LIMIT, Moment, SAMPLE, assert_all_healthy, assert_healthy, cross_track, height_of, point, rms,
@@ -203,8 +203,8 @@ fn check_distance(name: &str, positions: &[Vector3<f64>], undisturbed: &[Vector3
 /// How far a failure of 50 ms may take the vehicle from the flight without it, in metres. The test below calculates it.
 const FAILURE_LIMIT: f64 = 0.03;
 
-/// Any of these failures leaves the rotors at their speeds for 13 samples, 52 ms. A flight of the same seed without a
-/// failure shows what that changes.
+/// An attitude law or a vehicle that fails leaves the rotors at their speeds for 13 samples, 52 ms. A flight of the
+/// same seed without a failure shows what that changes.
 ///
 /// A fix moves the estimate by about 0.14 m, for which the vehicle wants 0.14 / (0.6 * 0.2) = 1.2 m/s^2, or 7 degrees
 /// of tilt. The torque for that is 3 N m/rad * 0.12 = 0.37 N m, and it turns the vehicle at 17 rad/s^2. If it stays for
@@ -212,6 +212,9 @@ const FAILURE_LIMIT: f64 = 0.03;
 /// them back. Until then their integral is 0.88 / 11.8^2 + 2 * 0.023 / 11.8 = 0.010 rad s, and gravity makes 0.10 m/s
 /// of it. The position control, at 2.9 rad/s and with a damping of 0.87, lets that become 0.015 m. The limit is twice
 /// that, since a fix may move the estimate by two standard deviations.
+///
+/// While the estimator fails, the vehicle gets no torque instead. It goes on at the rate that it had, which is no more
+/// than the one here, so the same limit holds.
 #[test]
 fn a_part_that_fails_for_50_ms_does_not_disturb_the_flight() {
     let fails = Rc::new(Cell::new(false));
@@ -484,13 +487,7 @@ fn an_error_inside_a_hole_does_not_stop_the_estimator() {
 
 /// Flies with 50 seeds. For each distance that `fly` gives, these are the sorted ones of all flights.
 fn with_many_seeds<const N: usize>(fly: impl Fn(u64) -> [f64; N] + Sync) -> [Vec<f64>; N] {
-    let mut flights = [[0.0; N]; 50];
-    thread::scope(|scope| {
-        for (seed, distances) in (0..).zip(&mut flights) {
-            let fly = &fly;
-            scope.spawn(move || *distances = fly(seed));
-        }
-    });
+    let flights = every_flight(50, fly);
     array::from_fn(|distance| {
         let mut distances: Vec<f64> = flights.iter().map(|flight| flight[distance]).collect();
         distances.sort_by(f64::total_cmp);
@@ -510,8 +507,9 @@ fn check_spread(name: &str, distances: &[f64], median_limit: f64, limit: f64) {
 /// the vehicle 0.012 m from the flight without the loss (median), and 0.030 m at most. It is the same whether the
 /// sample is lost after a fix or just before the next one.
 ///
-/// Ten lost samples made 0.074 m (median), and 0.70 m at most. The spread is that wide because a fix has just moved the
-/// estimate: the vehicle turns to correct for it, and the filter can't tell this turn from one that began inside the gap.
+/// Ten lost samples made 0.036 m (median), and 0.25 m at most. The spread is that wide because a fix has just moved the
+/// estimate: the vehicle turns to correct for it, and the filter can't tell this turn from one that began inside the
+/// gap. If the vehicle went on with its last torque, it would be 0.074 m and 0.70 m.
 #[test]
 fn lost_imu_samples_move_the_vehicle_no_farther_than_measured() {
     let [after_a_fix, before_a_fix, ten] = with_many_seeds(|seed| {
@@ -526,14 +524,14 @@ fn lost_imu_samples_move_the_vehicle_no_farther_than_measured() {
     });
     check_spread("one lost after a fix", &after_a_fix, 0.02, LOST_SAMPLE_LIMIT);
     check_spread("one lost before a fix", &before_a_fix, 0.02, LOST_SAMPLE_LIMIT);
-    check_spread("ten lost", &ten, 0.1, 0.95);
+    check_spread("ten lost", &ten, 0.05, 0.35);
 }
 
-/// 60 ms are missing, from 20 ms after a corner on. The motors stay as they are for all this time, and the vehicle turns
-/// ever faster. After it, the filter must know the attitude well enough for the vehicle to fly on.
+/// 60 ms are missing, from 20 ms after a corner on. The vehicle gets no torque for all this time, and goes on turning
+/// as fast as it did. After it, the filter must know the attitude well enough for the vehicle to fly on.
 ///
-/// These limits guard a measured spread too. With 300 seeds, the vehicle got 0.76 m from the flight without the loss
-/// (median), and 1.6 m at most.
+/// These limits guard a measured spread too. With 1000 seeds, the vehicle got 0.42 m from the flight without the loss
+/// (median), and 1.5 m at most. With its last torque, it would turn ever faster, and it would be 0.77 m and 2.6 m.
 #[test]
 fn a_hole_in_a_corner_moves_the_vehicle_no_farther_than_measured() {
     let hole = Micros(15_020_000)..Micros(15_080_000);
@@ -544,7 +542,7 @@ fn a_hole_in_a_corner_moves_the_vehicle_no_farther_than_measured() {
             lose_imu_sample,
         )]
     });
-    check_spread("60 ms lost in a corner", &distances, 1.2, 3.0);
+    check_spread("60 ms lost in a corner", &distances, 0.6, 2.0);
 }
 
 /// One IMU sample in four is lost, for a minute. The vehicle stays within the limits of a flight without a loss, and

@@ -102,6 +102,26 @@ pub struct PathPoint {
 }
 
 impl PathPoint {
+    /// Where the plane touches the Earth, at this height above the ellipsoid.
+    pub(crate) fn start(height: Length) -> Self {
+        let zero = Length::new::<length::meter>(0.0);
+        Self {
+            north: zero,
+            east: zero,
+            height,
+        }
+    }
+
+    /// Where the vehicle is.
+    pub(crate) fn of(state: &FlightState) -> Self {
+        let position = state.position.si();
+        Self {
+            north: Length::new::<length::meter>(position.x),
+            east: Length::new::<length::meter>(position.y),
+            height: state.height,
+        }
+    }
+
     /// The point seen from above: north and east, in metres.
     fn ground(&self) -> Vector2<f64> {
         Vector2::new(self.north.get::<length::meter>(), self.east.get::<length::meter>())
@@ -109,6 +129,11 @@ impl PathPoint {
 
     fn is_finite(&self) -> bool {
         self.north.is_finite() && self.east.is_finite() && self.height.is_finite()
+    }
+
+    /// Whether `other` is so close over the ground that no line can be followed from one to the other.
+    pub(crate) fn is_beside(&self, other: &Self) -> bool {
+        (other.ground() - self.ground()).norm() < SHORTEST_LINE
     }
 }
 
@@ -199,9 +224,7 @@ impl Leg {
         let reason = match self {
             _ if speed <= 0.0 => "the speed is not positive",
             _ if max_course_rate <= 0.0 => "the vehicle can't turn at this speed",
-            Self::Line { from, to } if (to.ground() - from.ground()).norm() < SHORTEST_LINE => {
-                "the leg is shorter than 1 m over the ground"
-            }
+            Self::Line { from, to } if from.is_beside(to) => "the leg is shorter than 1 m over the ground",
             Self::Orbit { radius, .. } if radius.get::<length::meter>() <= 0.0 => {
                 "the radius of the orbit is not positive"
             }

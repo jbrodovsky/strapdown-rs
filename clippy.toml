@@ -10,6 +10,9 @@ msrv = "1.100"
 # For `large_enum_variant`, in bytes. A wind with gusts has 432, most of them for its random generator. The remedy
 # would be a `Box`, and the `no_std` crates have no allocator.
 enum-variant-size-threshold = 512
+# For `result_large_err`, in bytes, for the same reason. What keeps a vehicle from being armed takes 216: everything at
+# once, each with its numbers.
+large-error-threshold = 256
 
 # `arithmetic_side_effects` is for integer overflow and for operators that can panic. Float
 # scalars (generic `T: RealField`), quaternions, unit rotations (`nalgebra::Unit`) and this library's `Vec3`

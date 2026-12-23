@@ -23,7 +23,7 @@
 //! | An event, but there is a state for the present time | Everything |
 //! | The path, or the vehicle with its command | The vehicle stays at the attitude and thrust that it wanted last |
 //! | The attitude law or the allocation | The actuators stay as they were set last |
-//! | There is no state for the present time | The actuators stay as they were set last |
+//! | There is no state for the present time | The last thrust, with no torque |
 //! | The airspeed, for a vehicle that needs it | Everything, as [below](self#when-the-airspeed-sensor-fails) |
 //!
 //! This bridges a short failure. After a longer one, something else has to act, and the status says when. For that,
@@ -35,43 +35,68 @@
 //! An [`Ins`](strapdown::Ins) refuses an IMU sample that doesn't follow on from the last one. In a recording, such a
 //! hole means that something is wrong. In flight, it is a lost message or a sample that was refused. So the autopilot
 //! tells the estimator of it with an [`ImuGap`](SensorSample::ImuGap) before the next sample, and the flight goes on.
-//! The docs of the [`Ins`](strapdown::Ins#gaps-in-the-imu-data) say how it gets across, and when it has to start afresh.
+//! The docs of the [`Ins`](strapdown::Ins#gaps-in-the-imu-data) say how it gets across, and when it has to start
+//! afresh.
 //!
 //! **If you write a driver, let each sample begin just where the one before it ended**, because every hole costs the
 //! filter two predictions, even one of a microsecond. But if a sample was lost, keep the usual interval, so that the
 //! hole shows.
 //!
-//! This is how far an x500 got from the same flight without the loss, in simulation at 250 Hz. **On a straight line**,
-//! while it climbed:
+//! **Call [`Autopilot::step`] from a clock, also while no sample comes.** Then the vehicle isn't turned any more until
+//! the hole is over: it keeps its thrust, but nobody knows what a torque would do to it by now. If the IMU drives the
+//! loop instead, there is no step during the hole, and the actuators stay as they are. After a few lost samples, that
+//! makes no difference. After 100 ms, it can decide whether the vehicle turns over.
 //!
-//! | Lost on a straight line | Half of 300 flights | 95 % | The worst of 300 |
+//! This is how far an x500 with such a clock got from the same flight without the loss, in simulation at 250 Hz. **On a
+//! straight line**, while it climbed, in 300 flights for each row:
+//!
+//! | Lost on a straight line | Half of the flights | 95 % | The worst |
 //! |---|---|---|---|
-//! | One sample | below 0.013 m | below 0.019 m | 0.024 m |
-//! | Three samples in a row | below 0.013 m | below 0.028 m | 0.043 m |
-//! | Ten samples in a row, or 40 ms | below 0.08 m | below 0.31 m | 0.70 m |
-//! | 25 samples in a row, or 100 ms | below 0.27 m | below 0.61 m | 1.13 m |
+//! | One sample | below 0.013 m | below 0.018 m | 0.024 m |
+//! | Three samples in a row | below 0.011 m | below 0.025 m | 0.036 m |
+//! | Ten samples in a row, or 40 ms | below 0.04 m | below 0.11 m | 0.25 m |
+//! | 25 samples in a row, or 100 ms | below 0.18 m | below 0.46 m | 0.90 m |
+//! | 75 samples in a row, or 300 ms | below 0.35 m | below 0.69 m | 1.2 m |
 //!
 //! With every second sample lost for a minute, the vehicle stayed as close to its leg as without a loss.
 //!
 //! **Just after a corner of 90 degrees**, the motion changes fastest, and a hole does more harm. It began 20 or 60 ms
-//! after the corner, and each row has the worse of the two:
+//! after the corner, and each number is that of the worse of the two. A vehicle that was more than 50 m off within 10 s
+//! counts as lost for good:
 //!
 //! | Lost just after a corner | Half of the flights | The worst | Turned over | Lost for good |
 //! |---|---|---|---|---|
-//! | 12 ms | below 0.08 m | 0.80 m | none of 300 | none |
-//! | 40 ms | below 0.40 m | 1.3 m | none of 300 | none |
-//! | 60 ms | below 0.80 m | 6.1 m | none of 1000 | none |
-//! | 80 ms | below 2.7 m | 210 m | 28 of 1000 | 1 |
-//! | 100 ms | below 6.9 m | 350 m | 968 of 1000 | 24 |
+//! | 12 ms | below 0.10 m | 0.69 m | none of 300 | none |
+//! | 40 ms | below 0.29 m | 1.1 m | none of 300 | none |
+//! | 60 ms | below 0.43 m | 1.5 m | none of 1000 | none |
+//! | 80 ms | below 0.56 m | 1.8 m | none of 1000 | none |
+//! | 100 ms | below 0.69 m | 2.6 m | none of 1000 | none |
+//! | 140 ms | below 0.92 m | 7.8 m | none of 300 | none |
+//! | 200 ms | below 1.5 m | 130 m | 1 of 300 | 1 |
 //!
-//! **So this is good for messages that get lost, even for many of them. It is no help if the IMU stops:** the actuators
-//! stay as they are during the hole, so the vehicle goes on turning. After 80 ms an x500 can turn over. It mostly
-//! catches itself after that, but it needs the height for it. On a straight line, 300 ms lost more than half of the flights
-//! for good.
+//! **Without a clock**, the same holes did this:
 //!
-//! A failsafe has to watch for that, and **just after a corner it has about 60 ms**. A healthy status isn't enough:
-//! where the IMU drives the loop, there is no step while nothing comes. So the failsafe needs a clock of its own. The
-//! next step bridges the hole, and [`Status::without_imu_data`] says how long it was.
+//! | Lost without a clock | Half of the flights | The worst | Turned over | Lost for good |
+//! |---|---|---|---|---|
+//! | 40 ms after a corner | below 0.37 m | 1.2 m | none of 300 | none |
+//! | 60 ms after a corner | below 0.78 m | 2.6 m | none of 1000 | none |
+//! | 80 ms after a corner | below 3.5 m | 7.6 m | none of 1000 | none |
+//! | 100 ms after a corner | below 7.8 m | 360 m | all of 1000 | 7 |
+//! | 140 ms after a corner | below 370 m | 690 m | all of 300 | 218 |
+//! | 300 ms on a straight line | below 280 m | 730 m | 168 of 300 | 160 |
+//!
+//! An aircraft is steady by itself, and turns more slowly. Up to 100 ms, a clock made little difference to an
+//! Aerosonde: it was 3 m off at most. After 300 ms it was 12 m off at most with a clock, and 19 m without. A second
+//! without data turned all of 100 over without a clock, and none with one.
+//!
+//! **So this is good for messages that get lost, even for many of them. It is no help if the IMU stops:** without a
+//! torque, a vehicle still goes on turning as fast as it did. A failsafe has to watch for that. **Just after a corner,
+//! it has about 140 ms with a clock, and 80 ms without one.** When the IMU never came back, the first x500 turned over
+//! 0.33 s after its last sample with a clock, and 0.16 s without one.
+//!
+//! The clock is also what tells the failsafe. While nothing comes, [`Status::state`] says since when there has been no
+//! state. Where the IMU drives the loop, there is no step in that time, and so no status. The first step after the hole
+//! bridges it, and [`Status::without_imu_data`] says how long it was.
 //!
 //! # When the airspeed sensor fails
 //!
@@ -93,7 +118,7 @@ use strapdown::{
 
 use crate::{
     AttitudeLaw, AttitudeThrust, ControlFault, CourseLaw, FlightState, FromPath, Leg, PathFollower, PathSetpoint,
-    Vehicle, torque_and_thrust,
+    TorqueThrust, Vehicle, torque_and_thrust,
 };
 
 /// How old a reading of the airspeed may be. An older one counts as none.
@@ -124,6 +149,8 @@ pub struct AutopilotConfig<A> {
 pub struct Output<A> {
     /// What the actuators should do until the next step.
     pub actuators: A,
+    /// Where the vehicle is now and how it moves. `None` while [`Status::state`] has a failure.
+    pub state: Option<FlightState>,
     /// How the autopilot is getting on.
     pub status: Status,
 }
@@ -141,7 +168,7 @@ pub struct Status {
     ///
     /// [`state`]: Self::state
     pub event: Option<Failure>,
-    /// There is no state for the present time, and the actuators stay as they are.
+    /// There is no state for the present time. The vehicle keeps its last thrust, and gets no torque.
     pub state: Option<Failure>,
     /// The [`PathFollower`] failed, or there is neither a leg nor a command yet.
     pub path: Option<Failure>,
@@ -272,13 +299,24 @@ pub struct Autopilot<E, L, A, V: Vehicle> {
     samples_since_command: u32,
     /// When the newest good airspeed sample was measured, and what it read.
     airspeed_reading: Option<(Micros, Pressure)>,
-    /// What the vehicle holds. `None` while it follows a leg, and before the first leg.
-    command: Option<V::Command>,
+    task: Task<V::Command>,
     /// For the present leg.
     setpoint: Option<PathSetpoint>,
-    /// What the last command needs. `None` before the first.
+    /// What the last command needs. `None` before the first, and while the actuators are set directly.
     wanted: Option<AttitudeThrust>,
+    /// The last one that there was.
+    last_state: Option<FlightState>,
     actuators: V::Actuators,
+}
+
+/// What an [`Autopilot`] was told to do last.
+#[derive(Debug, Clone, Copy)]
+enum Task<C> {
+    /// To follow the leg that its path follower has. Before the first one, this fails.
+    FollowLeg,
+    HoldCommand(C),
+    /// To leave the actuators as they are.
+    LeaveActuators,
 }
 
 impl<E, L, A, V> Autopilot<E, L, A, V>
@@ -289,8 +327,8 @@ where
     V: Vehicle,
     V::Command: FromPath,
 {
-    /// An autopilot of these parts. It has nothing to do yet: call [`follow`](Self::follow) or
-    /// [`command`](Self::command).
+    /// An autopilot of these parts. It has nothing to do yet: call [`follow`](Self::follow),
+    /// [`command`](Self::command) or [`set_actuators`](Self::set_actuators).
     ///
     /// The attitude law has to be fast enough for the vehicle, and nothing checks that here. For a multirotor,
     /// [`MultirotorResponse`](crate::MultirotorResponse) has the rule.
@@ -319,9 +357,10 @@ where
             without_imu_data: Micros(0),
             samples_since_command: 0,
             airspeed_reading: None,
-            command: None,
+            task: Task::FollowLeg,
             setpoint: None,
             wanted: None,
+            last_state: None,
             actuators: config.start_actuators,
             config,
         })
@@ -330,6 +369,11 @@ where
     /// The estimator, with the solution that the last step worked with.
     pub const fn estimator(&self) -> &E {
         &self.estimator
+    }
+
+    /// The vehicle, as it is after the last step.
+    pub(crate) const fn vehicle(&self) -> &V {
+        &self.vehicle
     }
 
     /// Follows `leg` from now on, at `speed`. **That is the speed over the ground for a multirotor, and the true
@@ -348,7 +392,7 @@ where
         self.follower.start(leg, speed, max_course_rate)?;
         self.progress.path.failure = None;
         self.setpoint = None;
-        self.command = None;
+        self.task = Task::FollowLeg;
         Ok(())
     }
 
@@ -358,23 +402,46 @@ where
     /// fixed-wing flies straight on with a [`CourseSpeedHeight`](crate::CourseSpeedHeight). A leg after that begins
     /// like the first one.
     pub fn command(&mut self, command: V::Command) {
+        self.stop_following();
+        self.task = Task::HoldCommand(command);
+    }
+
+    /// Sets the actuators to this from now on, with no control at all. The estimator goes on, and so does the status.
+    ///
+    /// This is for a vehicle on the ground whose motors are off or idle. The next leg or command begins like the first
+    /// one.
+    pub fn set_actuators(&mut self, actuators: V::Actuators) {
+        self.stop_following();
+        self.attitude_law.reset();
+        self.progress.command = PartProgress::default();
+        self.progress.attitude = PartProgress::default();
+        self.progress.allocation = PartProgress::default();
+        self.wanted = None;
+        self.task = Task::LeaveActuators;
+        self.actuators = actuators;
+    }
+
+    fn stop_following(&mut self) {
         self.follower.stop();
         self.progress.path = PartProgress::default();
         self.setpoint = None;
-        self.command = Some(command);
     }
 
     /// Goes through all parts once, as the [module](self) says, and gives what the actuators should do from `now` on.
     ///
-    /// Call it once per IMU sample, with all `events` that have become available since the last call, the oldest
-    /// first. `report` gets what [`Estimator::handle`] reports of the measurements.
+    /// Call it once per IMU sample, and just as often while no sample comes. A clock that does this should tick just
+    /// after the samples are due, because a sample that comes too late for its step counts as missing in that one.
+    ///
+    /// Give it all `events` that have become available since the last call, the oldest first. `report` gets what
+    /// [`Estimator::handle`] reports of the measurements.
     ///
     /// **`now` must be on the clock that stamps the IMU samples, and no earlier than the end of the newest one.**
     /// Samples that end after `now` are refused, since their stamp must be wrong. Nor may the newest sample be older
     /// than `now` by its own interval or more: then there is no state for the present time. If the clocks don't fit, no
     /// step has control, and [`Status::event`] or [`Status::state`] says so.
     ///
-    /// In a call without a new IMU sample the actuators stay as they are, but its events count.
+    /// In a call without a new IMU sample the actuators stay as they are, but its events count. Once a sample is
+    /// missing, the torque goes to zero, as the [module](self#when-an-imu-sample-is-lost) says.
     pub fn step(
         &mut self,
         now: Micros,
@@ -386,14 +453,20 @@ where
         let handled = self.take_in(now, events, report);
         self.progress.event.note(now, handled);
         let state = self.state(now);
-        if let Some(state) = self.progress.state.note(now, state)
+        let state = self.progress.state.note(now, state);
+        if state.is_none() {
+            self.stop_turning(now);
+        }
+        self.last_state = state.or(self.last_state);
+        if let Some(state) = &state
             && let Some(ImuIncrement { interval, .. }) = self.newest_sample
             && self.samples_since_command > samples_before
         {
-            self.control(&state, interval.as_time());
+            self.control(state, interval.as_time());
         }
         Output {
             actuators: self.actuators,
+            state,
             status: self.status(),
         }
     }
@@ -545,18 +618,21 @@ where
             self.wanted = self.find_attitude(state, command_time).or_else(|| self.held_attitude());
         }
         if let Some(wanted) = self.wanted {
-            self.set_actuators(&wanted, state, sample_time);
+            self.turn_to(&wanted, state, sample_time);
         }
     }
 
     /// The attitude and thrust that the vehicle needs now, or `None` if the path or the vehicle fails.
     fn find_attitude(&mut self, state: &FlightState, usual_time: Time) -> Option<AttitudeThrust> {
-        let from_path = if self.command.is_none() {
-            self.follow_path(state, usual_time)
-        } else {
-            None
+        let from_path;
+        let command = match &self.task {
+            Task::HoldCommand(command) => command,
+            Task::FollowLeg => {
+                from_path = self.follow_path(state, usual_time)?;
+                &from_path
+            }
+            Task::LeaveActuators => return None,
         };
-        let command = self.command.as_ref().or(from_path.as_ref())?;
         let elapsed = self.progress.command.elapsed(state.time, usual_time);
         let wanted = self.vehicle.attitude_and_thrust(command, state, elapsed);
         self.progress.command.note(state.time, wanted)
@@ -582,7 +658,7 @@ where
 
     /// Sets the actuators so that the vehicle gets the `wanted` attitude and thrust. If a part fails, they stay as they
     /// are.
-    fn set_actuators(&mut self, wanted: &AttitudeThrust, state: &FlightState, usual_time: Time) {
+    fn turn_to(&mut self, wanted: &AttitudeThrust, state: &FlightState, usual_time: Time) {
         let now = state.time;
 
         let elapsed = self.progress.attitude.elapsed(now, usual_time);
@@ -597,6 +673,22 @@ where
         };
         self.attitude_law.hold_integrals(&allocated.missing_torque);
         self.actuators = allocated.actuators;
+    }
+
+    /// Sets the actuators so that the vehicle keeps its thrust, but isn't turned any more. If it can't say how, they
+    /// stay as they are.
+    fn stop_turning(&mut self, now: Micros) {
+        let Some((wanted, last_state)) = self.wanted.zip(self.last_state) else {
+            return;
+        };
+        let demand = TorqueThrust {
+            torque: Vec3::zeros(),
+            thrust: wanted.thrust,
+        };
+        let allocated = self.vehicle.allocate(&demand, &last_state);
+        if let Some(allocated) = self.progress.allocation.note(now, allocated) {
+            self.actuators = allocated.actuators;
+        }
     }
 
     const fn status(&self) -> Status {
@@ -798,8 +890,8 @@ mod tests {
         fn reset(&mut self) {}
     }
 
-    /// Asks for no torque.
-    struct NoTorque {
+    /// Asks for the same torque each time.
+    struct SteadyTorque {
         switch: Switch,
         /// The time that had elapsed at each call that worked, in seconds.
         elapsed: Vec<f64>,
@@ -808,9 +900,10 @@ mod tests {
         missing: Vec3<Body, TorqueVector>,
         /// How often it was told what is missing.
         holds: usize,
+        resets: usize,
     }
 
-    impl Controller for NoTorque {
+    impl Controller for SteadyTorque {
         type Scalar = f64;
         type Setpoint = AttitudeReference<f64>;
         type Measurement = AttitudeState<f64>;
@@ -825,13 +918,15 @@ mod tests {
             self.switch.check(Trouble::Attitude, ATTITUDE_ERROR)?;
             self.wanted_rate = wanted.angular_velocity;
             self.elapsed.push(elapsed);
-            Ok(Vector3::zeros())
+            Ok(Vector3::new(0.1, 0.2, 0.3))
         }
 
-        fn reset(&mut self) {}
+        fn reset(&mut self) {
+            self.resets = self.resets.saturating_add(1);
+        }
     }
 
-    impl AttitudeLaw for NoTorque {
+    impl AttitudeLaw for SteadyTorque {
         fn hold_integrals(&mut self, missing: &Vec3<Body, TorqueVector>) {
             self.missing = *missing;
             self.holds = self.holds.saturating_add(1);
@@ -857,6 +952,8 @@ mod tests {
         /// Each command that worked.
         commands: Vec<Commanded>,
         allocations: u32,
+        /// The torque that it was asked for last.
+        last_torque: Vec3<Body, TorqueVector>,
     }
 
     struct Commanded {
@@ -910,6 +1007,7 @@ mod tests {
         fn allocate(&mut self, demand: &TorqueThrust, _: &FlightState) -> Result<Allocated<Setting>, ControlFault> {
             self.switch.check(Trouble::Allocation, ALLOCATION_ERROR)?;
             self.allocations = self.allocations.saturating_add(1);
+            self.last_torque = demand.torque;
             Ok(Allocated {
                 actuators: Setting {
                     allocation: self.allocations,
@@ -950,7 +1048,7 @@ mod tests {
 
     /// An autopilot that starts at the time zero, what can go wrong with it, and how many IMU samples it has had.
     struct Bench<L = North> {
-        autopilot: Autopilot<AtRest, L, NoTorque, CountingVehicle>,
+        autopilot: Autopilot<AtRest, L, SteadyTorque, CountingVehicle>,
         switch: Switch,
         samples: u64,
     }
@@ -989,17 +1087,19 @@ mod tests {
                     given: Vec::new(),
                 },
                 PathFollower::new(path_law),
-                NoTorque {
+                SteadyTorque {
                     switch: switch.clone(),
                     elapsed: Vec::new(),
                     wanted_rate: Vector3::zeros(),
                     missing: Vec3::zeros(),
                     holds: 0,
+                    resets: 0,
                 },
                 CountingVehicle {
                     switch: switch.clone(),
                     commands: Vec::new(),
                     allocations: 0,
+                    last_torque: Vec3::zeros(),
                 },
                 config(5),
             );
@@ -1112,7 +1212,7 @@ mod tests {
         let before = bench.steps(9);
         let now = Micros(37_000);
         let output = bench.step_with(now, &[event(now, airspeed_sample(100.0))]);
-        assert_eq!(output, before);
+        assert_eq!((output.actuators, output.status), (before.actuators, before.status));
         assert_eq!(bench.autopilot.estimator.given.len(), 10);
         // The next command knows of it.
         bench.step();
@@ -1285,8 +1385,9 @@ mod tests {
         check_failure(Trouble::Filter, setting(16, 4.0), status, 11, FILTER_ERROR.into());
     }
 
+    /// A torque that nobody controls would turn the vehicle over.
     #[test]
-    fn without_a_state_for_the_present_time_the_actuators_stay() {
+    fn without_a_state_for_the_present_time_the_thrust_goes_on_without_a_torque() {
         let status = |failure| Status {
             state: Some(failure),
             ..Status::default()
@@ -1295,7 +1396,61 @@ mod tests {
             expected: Micros(80_000),
             found: Micros(40_000),
         };
-        check_failure(Trouble::OldSolution, setting(6, 2.0), status, 11, fault.into());
+        check_failure(Trouble::OldSolution, setting(16, 2.0), status, 11, fault.into());
+
+        let mut bench = Bench::new();
+        bench.steps(10);
+        assert_ne!(bench.autopilot.vehicle.last_torque, Vec3::zeros());
+        bench.switch.0.set(Trouble::OldSolution);
+        bench.step();
+        assert_eq!(bench.autopilot.vehicle.last_torque, Vec3::zeros());
+    }
+
+    #[test]
+    fn before_the_first_command_there_is_no_thrust_to_go_on_with() {
+        let mut bench = Bench::new();
+        bench.switch.0.set(Trouble::OldSolution);
+        assert_eq!(bench.steps(10).actuators, setting(0, 0.0));
+    }
+
+    #[test]
+    fn the_output_has_the_state_for_the_present_time() {
+        let mut bench = Bench::new();
+        let output = bench.steps(5);
+        assert_eq!(output.state, Some(bench.autopilot.vehicle.commands[0].state));
+        bench.switch.0.set(Trouble::OldSolution);
+        assert_eq!(bench.step().state, None);
+    }
+
+    /// The motors of a vehicle on the ground are idle, while its estimator goes on.
+    #[test]
+    fn actuators_that_are_set_directly_stay_until_there_is_something_to_fly() {
+        let idle = setting(99, 0.5);
+        let mut bench = Bench::new();
+        bench.steps(10);
+        bench.autopilot.set_actuators(idle);
+        let output = bench.steps(10);
+        assert_eq!(output.actuators, idle);
+        assert_eq!(output.status, Status::default());
+        assert_eq!(output.state.unwrap().time, time_of(20));
+        assert_eq!(bench.autopilot.estimator.given.len(), 20);
+
+        // Neither does the loss of the state change them.
+        bench.switch.0.set(Trouble::OldSolution);
+        assert_eq!(bench.steps(5).actuators, idle);
+        bench.switch.0.set(Trouble::None);
+
+        // No part is told of the time that has gone by.
+        bench.autopilot.follow(leg(100.0), speed()).unwrap();
+        assert_eq!(bench.step().actuators, setting(7, 3.0));
+        assert_near(&[bench.autopilot.vehicle.commands[2].elapsed], 0.02);
+        assert_near(&bench.autopilot.attitude_law.elapsed, 0.004);
+        assert_eq!(bench.autopilot.attitude_law.resets, 1);
+
+        bench.autopilot.set_actuators(idle);
+        bench.autopilot.command(Order::Stay);
+        bench.steps(5);
+        assert_eq!(bench.autopilot.vehicle.commands[3].order, Order::Stay);
     }
 
     #[test]

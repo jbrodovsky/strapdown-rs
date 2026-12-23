@@ -62,8 +62,11 @@ cargo test --release -p strapdown-autopilot --test closed_loop every_combination
 ```
 
 A part of your own takes between 10 and 60 lines, and the documentation has
-[an example of each](crates/strapdown-autopilot/README.md#parts-of-your-own). There are no flight modes and no
-failsafes yet.
+[an example of each](crates/strapdown-autopilot/README.md#parts-of-your-own).
+
+Around it, a `Commander` takes a vehicle through a whole mission, from aligning and arming on the ground to
+disarming there. So far it was tested with a vehicle that only pretends to fly: neither class can take off or
+land yet, and there are no failsafes.
 
 [`strapdown-cli`](crates/strapdown-cli/) has the log format: MCAP files of start states, sensor
 events, solutions and measurement reports, written and read as a stream. Its command-line tool,

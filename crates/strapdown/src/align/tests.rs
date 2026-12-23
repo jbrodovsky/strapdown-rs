@@ -987,17 +987,21 @@ fn a_measurement_from_before_it_stood_is_left_out() {
 }
 
 #[test]
-fn a_gap_in_the_imu_data_starts_it_over() {
-    let (mut alignment, mut vehicle) = (alignment(), Vehicle::leaning());
-    vehicle.measure(&mut alignment, 20);
-    let until = Micros(25_000_000);
-    alignment
-        .handle(&event(vehicle.time, SensorSample::ImuGap { until }))
-        .unwrap();
-    assert_eq!(reasons(&alignment, &vehicle), [Missing::ImuData]);
-    vehicle.time = until;
-    vehicle.measure(&mut alignment, 13);
-    assert_eq!(alignment.start(vehicle.time).unwrap().time, Micros(38_000_000));
+fn it_starts_over_when_it_is_told_to_and_after_a_gap_in_the_imu_data() {
+    const UNTIL: Micros = Micros(25_000_000);
+    let gap = |alignment: &mut Alignment| {
+        let gap = event(Micros(20_000_000), SensorSample::ImuGap { until: UNTIL });
+        alignment.handle(&gap).unwrap();
+    };
+    for start_over in [gap, Alignment::start_over] {
+        let (mut alignment, mut vehicle) = (alignment(), Vehicle::leaning());
+        vehicle.measure(&mut alignment, 20);
+        start_over(&mut alignment);
+        assert_eq!(reasons(&alignment, &vehicle), [Missing::ImuData]);
+        vehicle.time = UNTIL;
+        vehicle.measure(&mut alignment, 13);
+        assert_eq!(alignment.start(vehicle.time).unwrap().time, Micros(38_000_000));
+    }
 }
 
 /// The same as a gap, but nobody said that there is one. This also has times that go backwards.
