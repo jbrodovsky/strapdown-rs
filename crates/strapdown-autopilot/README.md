@@ -9,9 +9,10 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
   navigation solution of `strapdown` and a gyroscope's rate;
 - the interface of a class of vehicle (`Vehicle`): from its command to an attitude and a thrust, and from
   a torque and a thrust to its actuators;
-- attitude control in between, with any controller from
-  [`regulate`](https://github.com/jbrodovsky/regulate) that fits (`AttitudeLaw`). There are two:
-  `regulate`'s own `AttitudeController`, and `PidAttitude`, which is made of three of its PIDs.
+- attitude control in between (`AttitudeLaw`), with two controllers from the parts of
+  [`regulate`](https://github.com/jbrodovsky/regulate): its own `AttitudeController`, and `PidAttitude`,
+  which is made of three of its PIDs. They are told which torque the actuators could not give, so that an
+  integral doesn't run on.
 
 No vehicle is in here yet, and neither is path following.
 
@@ -23,7 +24,7 @@ use strapdown::uom::si::f64::{Angle, Force, Length, Time};
 use strapdown::uom::si::{angle, force, length, time, torque};
 use strapdown::{Micros, RollPitchHeading, Rot, Vec3};
 use strapdown_autopilot::regulate::geometric::{AttitudeController, AttitudeGains};
-use strapdown_autopilot::regulate::pid::Gains;
+use strapdown_autopilot::regulate::pid::{Gains, Pid};
 use strapdown_autopilot::{AttitudeThrust, FlightState, PidAttitude, torque_and_thrust, torque_limits};
 
 let roll = Angle::new::<angle::degree>(10.0);
@@ -42,17 +43,18 @@ let level = AttitudeThrust {
     thrust: Force::new::<force::newton>(19.6),
 };
 let elapsed = Time::new::<time::second>(0.004);
-let max_torque = Vec3::new::<torque::newton_meter>(2.5, 2.5, 0.23);
+let limits = torque_limits(Vec3::new::<torque::newton_meter>(2.5, 2.5, 0.23))?;
 
 // In kg m^2.
 let inertia = Matrix3::from_diagonal(&Vector3::new(0.0217, 0.0217, 0.0400));
 let gains = AttitudeGains { attitude: 1.0, rate: 0.4 };
-let mut geometric = AttitudeController::new(gains, inertia, torque_limits(max_torque)?)?;
+let mut geometric = AttitudeController::new(gains, inertia, limits)?;
 let demand = torque_and_thrust(&mut geometric, &level, &now, elapsed)?;
 assert!(demand.torque.get::<torque::newton_meter>().x < -0.1);
 
 let gains = Gains::parallel(0.45, 0.45, 0.0)?;
-let mut pid = PidAttitude::new(Time::new::<time::second>(0.35), [gains; 3], max_torque)?;
+let rate = limits.map(|limit| Pid::new(gains, limit));
+let mut pid = PidAttitude::new(Time::new::<time::second>(0.35), rate)?;
 let demand = torque_and_thrust(&mut pid, &level, &now, elapsed)?;
 assert!(demand.torque.get::<torque::newton_meter>().x < -0.1);
 # Ok::<(), strapdown_autopilot::ControlFault>(())

@@ -5,7 +5,8 @@
 //! 1. A [`Vehicle`] turns its command into a wanted attitude and thrust ([`AttitudeThrust`]).
 //! 2. An attitude controller turns that into a torque ([`TorqueThrust`]). It is any [`AttitudeLaw`], and
 //!    [`torque_and_thrust`] calls it. The [`attitude`] module says which there are.
-//! 3. The [`Vehicle`] turns the torque and thrust into settings of its actuators ([`Allocated`]).
+//! 3. The [`Vehicle`] turns the torque and thrust into settings of its actuators ([`Allocated`]). What these
+//!    could not give goes back to the attitude controller, with [`AttitudeLaw::hold`].
 //!
 //! All three work on a [`FlightState`], which comes from a `strapdown` navigation solution. A part that fails
 //! returns a [`ControlFault`].

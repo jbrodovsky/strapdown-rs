@@ -11,7 +11,7 @@ use strapdown::uom::si::f64::{Force, Length, Time};
 use strapdown::uom::si::{force, length, time, torque};
 use strapdown::{Body, Micros, Rot, TorqueVector, Vec3};
 use strapdown_autopilot::regulate::geometric::{AttitudeController, AttitudeGains};
-use strapdown_autopilot::regulate::pid::Gains;
+use strapdown_autopilot::regulate::pid::{Gains, Pid};
 use strapdown_autopilot::{AttitudeLaw, AttitudeThrust, FlightState, PidAttitude, torque_and_thrust, torque_limits};
 
 /// The time between two IMU samples, in seconds.
@@ -41,14 +41,19 @@ fn geometric() -> AttitudeController<f64> {
 }
 
 fn pid() -> PidAttitude {
+    pid_with_yaw_integral(0.4)
+}
+
+fn pid_with_yaw_integral(yaw_integral: f64) -> PidAttitude {
+    let [max_roll, max_pitch, max_yaw] = torque_limits(max_torque()).unwrap();
     let roll_and_pitch = Gains::parallel(0.45, 0.45, 0.0).unwrap();
-    let yaw = Gains::parallel(0.8, 0.4, 0.0).unwrap();
-    PidAttitude::new(
-        Time::new::<time::second>(0.35),
-        [roll_and_pitch, roll_and_pitch, yaw],
-        max_torque(),
-    )
-    .unwrap()
+    let yaw = Gains::parallel(0.8, yaw_integral, 0.0).unwrap();
+    let rate = [
+        Pid::new(roll_and_pitch, max_roll),
+        Pid::new(roll_and_pitch, max_pitch),
+        Pid::new(yaw, max_yaw),
+    ];
+    PidAttitude::new(Time::new::<time::second>(0.35), rate).unwrap()
 }
 
 /// A rigid body that only turns. The Earth is taken not to.
@@ -58,6 +63,8 @@ struct FreeBody {
     rate: Vector3<f64>,
     /// A torque that acts all the time, in N m along the body axes.
     disturbance: Vector3<f64>,
+    /// The torque that the actuators can give about each axis, either way.
+    available: Vec3<Body, TorqueVector>,
 }
 
 impl FreeBody {
@@ -66,6 +73,7 @@ impl FreeBody {
             attitude,
             rate: Vector3::zeros(),
             disturbance: Vector3::zeros(),
+            available: max_torque(),
         }
     }
 
@@ -81,18 +89,21 @@ impl FreeBody {
         }
     }
 
-    /// One IMU sample during which `law` steers towards `wanted`.
-    fn steer(&mut self, law: &mut impl AttitudeLaw, wanted: &AttitudeThrust) {
+    /// One IMU sample during which `law` steers towards `wanted`. Returns the torque that it asks for, minus the
+    /// one that the actuators give.
+    fn steer(&mut self, law: &mut impl AttitudeLaw, wanted: &AttitudeThrust) -> Vec3<Body, TorqueVector> {
         let demand = torque_and_thrust(law, wanted, &self.state(), Time::new::<time::second>(SAMPLE)).unwrap();
         assert_eq!(demand.thrust, wanted.thrust);
-        let (torque, max) = (demand.torque.si(), max_torque());
+        let (asked, max) = (demand.torque.si(), max_torque());
         assert!(
-            torque.iter().zip(max.si()).all(|(torque, max)| torque.abs() <= *max),
-            "{torque:?} is beyond the limits"
+            asked.iter().zip(max.si()).all(|(asked, max)| asked.abs() <= *max),
+            "{asked:?} is beyond the limits"
         );
+        let given = asked.zip_map(self.available.si(), |asked, most| asked.clamp(-most, most));
         for _ in 0..4 {
-            self.step(&(torque + self.disturbance));
+            self.step(&(given + self.disturbance));
         }
+        demand.torque - Vec3::from_si(given)
     }
 
     /// Euler's equations over one time step.
@@ -201,4 +212,36 @@ fn only_the_pid_controller_cancels_a_steady_torque() {
     assert!(tilt < 0.1, "{tilt} degrees with the PID controller");
     let tilt = tilt_from_a_steady_torque(&mut geometric());
     assert!((tilt - 5.7).abs() < 0.1, "{tilt} degrees with the geometric controller");
+}
+
+/// How far the body goes past a heading 3 degrees to its right, in degrees. For the first 5 s, the motors give no
+/// yaw torque, as if roll and pitch needed all that they have. The controller asks for less than its own limit all
+/// the time, so it can't tell by itself.
+fn overshoot_after_a_lack_of_yaw_torque(mut law: PidAttitude, is_told: bool) -> f64 {
+    let turn = 3_f64.to_radians();
+    let goal = holding(UnitQuaternion::from_scaled_axis(Vector3::new(0.0, 0.0, turn)));
+    let mut body = FreeBody::at_rest(UnitQuaternion::identity());
+    let [roll, pitch, _] = max_torque().get::<torque::newton_meter>().into();
+    let mut farthest = 0.0_f64;
+    for sample in 0..2500 {
+        let yaw = if sample < 1250 { 0.0 } else { max_torque().si().z };
+        body.available = Vec3::new::<torque::newton_meter>(roll, pitch, yaw);
+        let missing = body.steer(&mut law, &goal);
+        if is_told {
+            law.hold(&missing);
+        }
+        farthest = farthest.max(body.attitude.scaled_axis().z);
+    }
+    (farthest - turn).to_degrees()
+}
+
+/// Not told, the integral grows to what the limit of 0.23 N m leaves beside the 0.12 N m of the proportional part.
+/// Those 0.11 N m are worth 2.8 degrees at the start, and run down while the body turns back.
+#[test]
+fn a_controller_that_is_told_what_is_missing_does_not_wind_up() {
+    let without_integral = overshoot_after_a_lack_of_yaw_torque(pid_with_yaw_integral(0.0), true);
+    let told = overshoot_after_a_lack_of_yaw_torque(pid(), true);
+    let not_told = overshoot_after_a_lack_of_yaw_torque(pid(), false);
+    assert!(told <= without_integral, "{told} degrees when told");
+    assert!(not_told > 0.5, "{not_told} degrees when not told");
 }

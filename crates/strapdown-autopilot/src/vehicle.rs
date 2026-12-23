@@ -11,6 +11,9 @@ use crate::{ControlFault, FlightState};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AttitudeThrust {
     /// The wanted attitude.
+    ///
+    /// A vehicle that has no heading of its own to want, such as a fixed-wing, puts in the heading that it has now.
+    /// With any other, the controller would steer the heading with the rudder.
     pub attitude: Rot<Body, Ltp>,
     /// How fast the wanted attitude itself turns, along the body axes that the vehicle has when it is in that
     /// attitude.
@@ -34,8 +37,12 @@ pub struct TorqueThrust {
 pub struct Allocated<A> {
     /// The settings.
     pub actuators: A,
-    /// The torque and thrust that were asked for, minus those that the settings give. Zero unless an actuator
-    /// is at its limit.
+    /// The torque and thrust that were asked for, minus those that the settings give.
+    ///
+    /// Each axis of the torque, and the thrust, is zero unless an actuator at its limit, or the lack of one, keeps
+    /// the demand from being met. An allocation that weighs effort against the demand leaves a small rest even
+    /// without a limit. Report that rest as zero: the attitude controller stops an integral for as long as
+    /// anything is missing on its axis, and would stop it for good.
     pub missing: TorqueThrust,
 }
 
@@ -43,11 +50,12 @@ pub struct Allocated<A> {
 ///
 /// The autopilot calls both functions in turn, with the attitude controller between them:
 /// [`torque_and_thrust`](crate::torque_and_thrust) turns the result of the first into the argument of the
-/// second.
+/// second. What the second reports as missing then goes to [`AttitudeLaw::hold`](crate::AttitudeLaw::hold).
 ///
 /// # Examples
 ///
-/// An airship with one propeller on each side, which can only turn to a heading and push:
+/// An airship with one propeller on each side, which can only turn to a heading and push. Its propellers are
+/// taken to have no limit:
 ///
 /// ```
 /// use strapdown_autopilot::strapdown::uom::si::f64::{Angle, Force, Length, Time};
@@ -99,7 +107,7 @@ pub struct Allocated<A> {
 ///                 left: (demand.thrust + difference) / 2.0,
 ///                 right: (demand.thrust - difference) / 2.0,
 ///             },
-///             // Nothing turns it about the other two axes.
+///             // No actuator turns it about the other two axes, so all of that is missing.
 ///             missing: TorqueThrust {
 ///                 torque: Vec3::new::<torque::newton_meter>(roll, pitch, 0.0),
 ///                 thrust: Force::new::<force::newton>(0.0),
@@ -119,7 +127,8 @@ pub trait Vehicle {
     ///
     /// # Errors
     ///
-    /// Returns a [`ControlFault`] if the command or the state cannot be used.
+    /// Returns a [`ControlFault`] if the command or the state cannot be used. The vehicle is then as it was before
+    /// the call.
     fn attitude_and_thrust(
         &mut self,
         command: &Self::Command,
@@ -131,7 +140,8 @@ pub trait Vehicle {
     ///
     /// # Errors
     ///
-    /// Returns a [`ControlFault`] if the demand or the state cannot be used.
+    /// Returns a [`ControlFault`] if the demand or the state cannot be used. The vehicle is then as it was before
+    /// the call.
     fn allocate(
         &mut self,
         demand: &TorqueThrust,
