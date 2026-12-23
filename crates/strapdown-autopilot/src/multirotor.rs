@@ -123,8 +123,9 @@ const MOST_TILT: f64 = 45.0;
 /// 180. So a vehicle that has to turn round, or that can't hold its heading, would fall over.
 const MOST_TURN: f64 = 30.0;
 
-/// The least position time, in velocity times. With this, an x500 goes past its point by 5 % of the way, and with two
-/// velocity times by 21 %.
+/// The least position time, in velocity times. With this and the attitude controller of the tests, an x500 goes past
+/// its point by 5 % of the way, and with two velocity times by 21 %. With the slowest attitude controller that
+/// [`MultirotorResponse`] allows, it is more.
 const LEAST_POSITION_TIME: f64 = 3.0;
 
 /// The least wind time, in velocity times. An attitude controller that just fits lags by about one velocity time. Then
@@ -206,6 +207,10 @@ pub struct MultirotorProperties {
 /// The attitude gain is the torque per angle, in N m/rad. For `regulate`'s `AttitudeController` it is
 /// `AttitudeGains::attitude`. For a [`PidAttitude`](crate::PidAttitude) it is the proportional gain over the time
 /// constant.
+///
+/// That is the least that it takes, and not always enough. With a `velocity_time` of 0.05 s, the motors of an x500 are
+/// too slow for any attitude controller. With one of 0.5 s or more, a controller that just meets the bound is so weak
+/// that wind can blow the vehicle far off its point, because the drag of the rotors acts above the centre of mass.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MultirotorResponse {
     /// An error of the position shrinks to about a third in this time.
@@ -220,8 +225,8 @@ pub struct MultirotorResponse {
     pub wind_time: Time,
     /// How fast the vehicle closes in on a point that is far away. The velocity of the point itself comes on top.
     ///
-    /// At most `position_time` times the acceleration with which the vehicle can stop in every direction, or it goes
-    /// past its point. That acceleration is the least of three:
+    /// At most `position_time` times the acceleration with which the vehicle can stop in every direction. Much faster
+    /// than that, it goes past its point. That acceleration is the least of three:
     ///
     /// - to stop on the way down: 90 % of the thrust of all motors over the mass, minus gravity,
     /// - to stop on the way up: gravity, minus 10 % of that thrust over the mass,
@@ -564,8 +569,8 @@ impl Multirotor {
 
 /// The heading to turn to now on the way to the `wanted` one, in rad.
 fn heading_within_reach(wanted: Angle, now: &FlightState) -> f64 {
-    // The heading that the vehicle has once it has rolled and pitched upright the shortest way. The nose itself would
-    // point backwards for a vehicle on its back.
+    // The heading that the vehicle has once it has rolled and pitched upright the shortest way. On its back, either
+    // the nose or the right side points the other way, so neither shows it.
     let attitude = now.attitude.raw();
     let present = 2.0 * libm::atan2(attitude.k, attitude.w);
     let most = MOST_TURN.to_radians();
