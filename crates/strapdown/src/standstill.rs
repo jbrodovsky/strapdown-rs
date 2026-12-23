@@ -11,13 +11,23 @@
 //! # What it can't see
 //!
 //! **Smooth, straight flight at a constant speed looks the same as standing**, and so does a calm hover. No IMU can
-//! tell them apart. An [`Alignment`](crate::Alignment) also looks at the velocities of GNSS, which can.
+//! tell them apart. An [`Alignment`](crate::Alignment) also looks at GNSS, whose velocities show it at once, and whose
+//! positions do a little later.
 //!
-//! **Neither does it see a turn slower than the limit of [`gyro_mean`](Movement::gyro_mean)**, if the turn is about
-//! the vertical, since a gyroscope with a bias reads the same. In simulation, a small IMU with a bias of 1e-3 rad/s and
-//! the vibration of a multirotor had a limit of 0.42 degrees per second. It took 1.6 s to find a turn of 0.5 in half of
-//! all cases, and 10 s in the worst of 100. One of 0.3 often stayed hidden for a minute. A turn about another axis shows
-//! much sooner, because gravity then moves along the body axes.
+//! **Neither does it see a slow turn or a slow tilt.** The limit of [`gyro_mean`](Movement::gyro_mean) has to let the bias
+//! of the gyroscope pass, which reads the same as a turn. In simulation, a small IMU with a bias of 1e-3 rad/s and the
+//! vibration of a multirotor had a limit of 0.42 degrees per second. This is how long it took to find a movement in half
+//! of 100 cases, and how many stayed hidden for a minute:
+//!
+//! | Degrees per second | Turn about the vertical | Tilt |
+//! |---|---|---|
+//! | 0.2 | 92 hidden | 86 hidden |
+//! | 0.3 | 16 s, 32 hidden | 7 s, 2 hidden |
+//! | 0.4 | 2.4 s, 2 hidden | 2.0 s, 6 at most |
+//! | 0.5 | 1.8 s, 7 at most | 1.4 s, 2.4 at most |
+//!
+//! An [`Alignment`](crate::Alignment) also compares [how the vehicle leans now with how it did at
+//! first](crate::align#a-vehicle-that-moves-slowly).
 //!
 //! # Vibration
 //!
@@ -45,7 +55,7 @@ const BLOCKS: usize = 10;
 const WINDOW: Micros = Micros(2_000_000);
 
 /// The squares of three independent numbers with a deviation of 1 add up to more than this with a probability of 1e-6.
-const MOST_OF_THREE: f64 = 30.664_849_706_213_6;
+pub(crate) const MOST_OF_THREE: f64 = 30.664_849_706_213_6;
 /// The same for one number.
 const MOST_OF_ONE: f64 = 23.928_126_976_934_8;
 /// The same for the spread of ten blocks along three axes. Their mean takes away one number of each axis.
@@ -198,6 +208,13 @@ impl ImuSum {
         self.angle = self.angle + increment.angle;
         self.velocity = self.velocity + increment.velocity;
         self.duration = Micros(self.duration.0.saturating_add(increment.interval.0));
+    }
+
+    /// Adds what was measured after this.
+    pub(crate) fn append(&mut self, next: &Self) {
+        self.angle = self.angle + next.angle;
+        self.velocity = self.velocity + next.velocity;
+        self.duration = Micros(self.duration.0.saturating_add(next.duration.0));
     }
 
     /// The mean specific force. NaN if nothing was added.

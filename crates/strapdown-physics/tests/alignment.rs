@@ -1,43 +1,37 @@
 //! What a vehicle finds out about itself, checked against the truth of simulated ones: whether it stands, the state it
 //! starts from, and what it can trust once it flies.
 //!
-//! The sensors and their errors are those of the flights in `aiding.rs`.
+//! The sensors and their errors are those of the flights in `aiding.rs`, which `common` has.
 
 // Says that the helpers are test code too, so that Clippy lets them unwrap.
 #![cfg(test)]
 
-use std::f64::consts::{PI, TAU};
-use std::thread;
+mod common;
 
-use rand_chacha::ChaCha12Rng;
-use rand_core::SeedableRng;
-use rand_distr::{Distribution, StandardNormal};
+use std::f64::consts::{PI, TAU};
+
 use strapdown::estimate::consistency::{chi_squared_bounds, projected_nees};
-use strapdown::estimate::covariance::Dense;
-use strapdown::estimate::gaussian::{Ekf, Ukf};
+use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::{SMatrix, SVector, UnitQuaternion, Vector3};
-use strapdown::uom::si::f64::{
-    Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Time, Velocity,
-};
-use strapdown::uom::si::{
-    acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, time, velocity,
-};
+use strapdown::uom::si::f64::{Angle, AngularVelocity, Time, Velocity};
+use strapdown::uom::si::{angle, angular_velocity, length, time, velocity};
 use strapdown::{
-    AccelBiasWalk, Alignment, AlignmentConfig, BaroBiasWalk, BiasSigmas, Doubt, Estimator, Geodetic, GyroBiasWalk,
-    HealthLimits, ImuIncrement, Ins, InsConfig, InsFilter, InsNoise, LatitudeLongitude, MagBiasWalk, MagneticField,
-    MeasurementKind, Micros, Missing, Movement, NavHealth, NavQuantity, NavState19, Ned, RollPitchHeading, Rot,
-    SensorEvent, SensorSample, Standstill, StartBiases, StartSigmas, StartState, StatedHeading, Vec3, pressure_height,
-    standard_atmosphere,
+    Alignment, AlignmentConfig, BiasSigmas, Doubt, Estimator, FixVelocity, Geodetic, HealthLimits, ImuIncrement, Ins,
+    InsConfig, InsFilter, InsNoise, LatitudeLongitude, MagneticField, MeasurementKind, Micros, Missing, Movement,
+    NavHealth, NavQuantity, NavState19, Ned, RollPitchHeading, SensorEvent, SensorSample, Standstill, StartState,
+    StatedHeading, Vec3, standard_atmosphere,
 };
 use strapdown_physics::{
-    Aerosonde, AirRelative, Airframe, BaroErrors, BodyState, Earth, Environment, FixedWingActuators, FlightDynamics,
-    GnssErrors, Ground, ImuErrors, Launcher, LocalMotion, MagErrors, Multirotor, PrescribedMotion,
-    RollPitchHeadingRate, SensorErrors, SensorSuite, Trajectory, Truth, Weave, Wind,
+    Aerosonde, AirRelative, Airframe, BodyState, Earth, Environment, FixedWingActuators, FlightDynamics, Ground,
+    Launcher, LocalMotion, Multirotor, PrescribedMotion, RollPitchHeadingRate, SensorErrors, SensorSuite, Trajectory,
+    Truth, Weave, Wind,
 };
 
-/// The time between two looks at the sensors. The IMU measures at every second one, and the others between them.
-const TICK: Micros = Micros(5_000);
-const IMU_INTERVAL: Micros = Micros(10_000);
+use common::{
+    IMU_INTERVAL, Matrix19, RUNS, TICK, config, degrees, earth_field, ekf, every_seed, height_bias, mean, meters,
+    microteslas, origin, sensor_errors, start_near, start_sigmas, ukf,
+};
+
 /// The step of a simulated vehicle.
 const STEP: Micros = Micros(1_000);
 const SECOND: Micros = Micros(1_000_000);
@@ -46,121 +40,22 @@ fn seconds(number: u32) -> Micros {
     Micros::from_seconds(f64::from(number)).unwrap()
 }
 
-fn meters(number: f64) -> Length {
-    Length::new::<length::meter>(number)
-}
-
-fn degrees(number: f64) -> Angle {
-    Angle::new::<angle::degree>(number)
-}
-
-fn microteslas(number: f64) -> MagneticFluxDensity {
-    MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(number)
-}
-
-fn somewhere() -> LatitudeLongitude {
+/// The place below [`origin`].
+fn below() -> LatitudeLongitude {
     LatitudeLongitude {
-        latitude: degrees(45.0),
-        longitude: degrees(10.0),
+        latitude: origin().latitude(),
+        longitude: origin().longitude(),
     }
 }
 
-fn origin() -> Geodetic {
-    Geodetic::new(somewhere(), meters(100.0)).unwrap()
-}
-
-/// The Earth's field at [`origin`], about: 21 uT along the ground, and a dip of 64 degrees.
-fn earth_field() -> Vec3<Ned, MagneticField> {
-    Vec3::north_east_down::<magnetic_flux_density::microtesla>(21.0, 1.5, 43.0)
-}
-
-// The sensors.
-
-/// The deviations of the biases that the sensors have, which the filter and the alignment are told.
+/// The deviations of the biases that the sensors have, which the alignment is told.
 fn biases() -> BiasSigmas {
+    let sigmas = start_sigmas();
     BiasSigmas {
-        accel: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
-        gyro: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-3),
-        baro: height_bias(-baro_errors().bias),
-        mag: microteslas(1.0),
-    }
-}
-
-/// A barometer that is off by the weather: by 5 hPa, which are 42 m, with a day in which it changes.
-fn baro_errors() -> BaroErrors {
-    BaroErrors {
-        noise: Pressure::new::<pressure::pascal>(2.0),
-        bias: Pressure::new::<pressure::pascal>(500.0),
-        bias_time_constant: Time::new::<time::hour>(24.0),
-        limit: Pressure::new::<pressure::pascal>(125_000.0),
-        interval: Micros(40_000),
-        first_at: TICK,
-        delay: Micros(0),
-    }
-}
-
-fn sensor_errors() -> SensorErrors {
-    SensorErrors {
-        gnss: Some(GnssErrors {
-            position_ned: [1.5, 1.5, 3.0].map(meters),
-            velocity_ned: [0.1, 0.1, 0.2].map(Velocity::new::<velocity::meter_per_second>),
-            interval: SECOND,
-            first_at: Micros(1_005_000),
-            lever_arm: Vec3::forward_right_down::<length::meter>(0.3, 0.1, -0.2),
-        }),
-        baro: Some(baro_errors()),
-        mag: Some(MagErrors {
-            noise: microteslas(0.5),
-            bias: biases().mag,
-            bias_time_constant: Time::new::<time::hour>(1_000.0),
-            limit: microteslas(4_900.0),
-            interval: Micros(100_000),
-            first_at: Micros(15_000),
-            delay: Micros(0),
-        }),
-        ..SensorErrors::new(ImuErrors {
-            accel_bias_walk: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(1e-4),
-            gyro_bias_walk: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-6),
-            accel_turn_on: biases().accel,
-            gyro_turn_on: biases().gyro,
-            ..ImuErrors::bmi088().with_vibration(5.0)
-        })
-    }
-}
-
-/// How far the height that a barometer gives at [`origin`] is off if its pressure is off by `bias`. A pressure that is
-/// too high gives a height that is too low.
-fn height_bias(bias: Pressure) -> Length {
-    height_bias_at(&origin(), bias)
-}
-
-fn height_bias_at(place: &Geodetic, bias: Pressure) -> Length {
-    let truth = standard_atmosphere(place.height()).unwrap().pressure;
-    pressure_height(truth + bias).unwrap() - place.height()
-}
-
-/// The noise that was simulated.
-fn noise() -> InsNoise {
-    let imu = sensor_errors().imu;
-    // What the documentation of `ReadingErrors` says about a bias that a filter takes for a random walk.
-    let per_root_second = (2.0 / baro_errors().bias_time_constant.get::<time::second>()).sqrt();
-    InsNoise {
-        accel: imu.accel_noise,
-        gyro: imu.gyro_noise,
-        accel_bias: imu.accel_bias_walk,
-        gyro_bias: imu.gyro_bias_walk,
-        baro_bias: BaroBiasWalk::per_root_second::<length::meter>(biases().baro.value * per_root_second),
-        // Nothing changes the bias of the magnetometer here.
-        mag_bias: MagBiasWalk::from_si(0.0),
-    }
-}
-
-/// The settings of the filter: what was simulated, and the defaults for the rest.
-fn ins_config() -> InsConfig {
-    InsConfig {
-        gnss_lever_arm: sensor_errors().gnss.unwrap().lever_arm,
-        magnetic_field: Some(earth_field()),
-        ..InsConfig::new(noise())
+        accel: sigmas.accel_bias,
+        gyro: sigmas.gyro_bias,
+        baro: sigmas.baro_bias,
+        mag: sigmas.mag_bias,
     }
 }
 
@@ -234,8 +129,7 @@ fn x500_on_grass(rotors: fn(Micros) -> [AngularVelocity; 4]) -> Simulated<Multir
     let (airframe, grass) = (Multirotor::x500().unwrap(), Ground::grass(origin().height()));
     let still = SVector::zeros();
     Simulated {
-        dynamics: FlightDynamics::on_ground(airframe, calm(), grass, somewhere(), degrees(40.0), still, Micros(0))
-            .unwrap(),
+        dynamics: FlightDynamics::on_ground(airframe, calm(), grass, below(), degrees(40.0), still, Micros(0)).unwrap(),
         actuators: rotors,
         launch: None,
     }
@@ -246,7 +140,7 @@ fn aerosonde_on_grass() -> Simulated<Aerosonde> {
     let (airframe, grass) = (Aerosonde::new().unwrap(), Ground::grass(origin().height()));
     let still = SVector::zeros();
     Simulated {
-        dynamics: FlightDynamics::on_ground(airframe, calm(), grass, somewhere(), degrees(-110.0), still, Micros(0))
+        dynamics: FlightDynamics::on_ground(airframe, calm(), grass, below(), degrees(-110.0), still, Micros(0))
             .unwrap(),
         actuators: |_| FixedWingActuators::default(),
         launch: None,
@@ -308,6 +202,48 @@ impl Trajectory for Moved {
     }
 }
 
+/// A vehicle that moves so slowly and evenly that its IMU takes it for one that stands.
+#[derive(Clone, Copy, Default)]
+struct Creeping {
+    /// When it begins and when it ends, in s.
+    from: f64,
+    until: f64,
+    /// How fast it rolls and turns to the right, in degrees per second.
+    roll: f64,
+    turn: f64,
+    /// How fast it goes along north, east and down, in m/s.
+    velocity: [f64; 3],
+}
+
+impl Trajectory for Creeping {
+    fn at(&self, time: Time) -> LocalMotion {
+        let time = time.get::<time::second>();
+        let since = time.clamp(self.from, self.until) - self.from;
+        let pace = if self.from <= time && time < self.until {
+            1.0
+        } else {
+            0.0
+        };
+        let velocity = Vector3::from(self.velocity);
+        let rate = |rate: f64| AngularVelocity::new::<angular_velocity::degree_per_second>(rate * pace);
+        LocalMotion {
+            position: Vec3::from_si(velocity * since),
+            velocity: Vec3::from_si(velocity * pace),
+            acceleration: Vec3::zeros(),
+            attitude: RollPitchHeading {
+                roll: degrees(2.0 + self.roll * since),
+                pitch: degrees(-3.0),
+                heading: degrees(70.0 + self.turn * since),
+            },
+            attitude_rate: RollPitchHeadingRate {
+                roll: rate(self.roll),
+                heading: rate(self.turn),
+                ..RollPitchHeadingRate::default()
+            },
+        }
+    }
+}
+
 /// The ways in which a vehicle rests in these tests.
 fn poses() -> [fn() -> Box<dyn World>; 3] {
     [
@@ -341,7 +277,13 @@ impl Rig {
     }
 
     /// Gives `handle` everything that the sensors measure from now until `end`.
-    fn run(&mut self, end: Micros, mut handle: impl FnMut(&SensorEvent)) {
+    fn run(&mut self, end: Micros, handle: impl FnMut(&SensorEvent)) {
+        self.events(end).iter().for_each(handle);
+    }
+
+    /// Everything that the sensors measure from now until `end`.
+    fn events(&mut self, end: Micros) -> Vec<SensorEvent> {
+        let mut events = Vec::new();
         while self.time < end {
             self.time = Micros(self.time.0.saturating_add(TICK.0));
             let state = self.world.go_on(self.time);
@@ -349,10 +291,9 @@ impl Rig {
             let from = from.filter(|_| self.time.0.is_multiple_of(IMU_INTERVAL.0));
             let increment = from.map(|from| self.world.increment(from, self.time));
             self.sensors.sample(self.time, &self.seen(state), increment).unwrap();
-            for event in &mut self.sensors {
-                handle(&event);
-            }
+            events.extend(&mut self.sensors);
         }
+        events
     }
 
     /// What a filter without errors would have as its state now.
@@ -362,7 +303,7 @@ impl Rig {
         let (accel_bias, gyro_bias) = self.sensors.imu_biases();
         NavState19::new(state.position, state.velocity, state.attitude)
             .with_biases(accel_bias, gyro_bias)
-            .with_baro_bias(height_bias_at(&place, self.sensors.baro_bias().unwrap()))
+            .with_baro_bias(height_bias(&place, self.sensors.baro_bias().unwrap()))
             .with_mag_bias(self.sensors.mag_bias().unwrap())
     }
 
@@ -413,23 +354,6 @@ impl<M: Trajectory> Trajectory for AfterRest<M> {
     }
 }
 
-/// The result of `run` for each seed below `runs`, on as many threads as the machine has.
-fn every_seed<R: Send>(runs: u32, run: impl Fn(u64) -> R + Sync) -> Vec<R> {
-    let threads = thread::available_parallelism().map_or(1, usize::from);
-    let run = &run;
-    thread::scope(|scope| {
-        // Every worker is started before the first is waited for.
-        let mut workers = Vec::new();
-        for first in 0..threads {
-            let seeds = (0..u64::from(runs)).skip(first).step_by(threads);
-            workers.push(scope.spawn(move || seeds.map(run).collect::<Vec<_>>()));
-        }
-        workers.into_iter().flat_map(|worker| worker.join().unwrap()).collect()
-    })
-}
-
-const RUNS: u32 = 100;
-
 // Whether it stands.
 
 /// Runs `rig` until `end`. Returns when the answer of `standstill` changed.
@@ -448,7 +372,7 @@ fn watch(rig: &mut Rig, standstill: &mut Standstill, end: Micros) -> Vec<Micros>
 }
 
 fn default_standstill() -> Standstill {
-    Standstill::new(Movement::limits(&noise(), &biases())).unwrap()
+    Standstill::new(Movement::limits(&config().noise, &biases())).unwrap()
 }
 
 /// 42,000 looks at vehicles that rest. If each number goes over its limit once in a million looks, at most 0.2 looks go
@@ -470,7 +394,7 @@ fn a_vehicle_at_rest_is_found_to_stand_and_goes_on_standing() {
 fn chance_goes_over_a_limit_as_often_as_promised() {
     // The numbers that the squares are below with a probability of 99 %, over those of the default limits.
     let spread = (46.963_f64 / 77.188).sqrt();
-    let limits = Movement::limits(&noise(), &biases());
+    let limits = Movement::limits(&config().noise, &biases());
     let over: Vec<[u32; 2]> = every_seed(RUNS, |seed| {
         let mut rig = Rig::new(Box::new(x500_on_grass(|_| rotors_at(0.0))), seed);
         let mut standstill = default_standstill();
@@ -566,7 +490,7 @@ fn a_vehicle_that_shakes_more_than_it_is_told_needs_higher_limits() {
         ..sensor_errors()
     };
     let on_grass = || Box::new(x500_on_grass(|_| rotors_at(400.0)));
-    let limits = Movement::limits(&noise(), &biases());
+    let limits = Movement::limits(&config().noise, &biases());
     every_seed(RUNS, |seed| {
         let mut rig = Rig::with_sensors(on_grass(), &errors, seed);
         assert_eq!(watch(&mut rig, &mut default_standstill(), seconds(20)), []);
@@ -576,7 +500,7 @@ fn a_vehicle_that_shakes_more_than_it_is_told_needs_higher_limits() {
     let shaken = InsNoise {
         accel: errors.imu.accel_noise,
         gyro: errors.imu.gyro_noise,
-        ..noise()
+        ..config().noise
     };
     let raised = Movement::limits(&shaken, &biases());
     assert!(raised.accel_spread > limits.accel_spread * 3.9);
@@ -601,13 +525,32 @@ struct Errors {
     gyro_bias: [f64; 3],
     /// Along north, east and down.
     position: [f64; 3],
+    velocity: [f64; 3],
     baro_bias: [f64; 1],
+}
+
+impl Errors {
+    /// The largest of them.
+    fn largest(&self) -> f64 {
+        let all = [
+            &self.tilt[..],
+            &self.heading,
+            &self.gyro_bias,
+            &self.position,
+            &self.velocity,
+            &self.baro_bias,
+        ];
+        all.into_iter()
+            .flatten()
+            .fold(0.0, |largest, error| largest.max(error.abs()))
+    }
 }
 
 fn errors_of(start: &StartState, truth: &NavState19<f64>) -> Errors {
     let to_ned = origin().ned_to_ecef().inverse();
     let turn = to_ned.raw() * (start.attitude.raw() * truth.attitude.raw().inverse()).scaled_axis();
     let position = *(to_ned * (start.position - truth.position)).si();
+    let velocity = *(to_ned * (start.velocity - truth.velocity)).si();
     let gyro_bias = *(start.biases.gyro - truth.gyro_bias()).si();
     let sigmas = &start.sigmas;
     Errors {
@@ -615,13 +558,9 @@ fn errors_of(start: &StartState, truth: &NavState19<f64>) -> Errors {
         heading: [turn.z / sigmas.heading.value],
         gyro_bias: <[f64; 3]>::from(gyro_bias).map(|rate| rate / sigmas.gyro_bias.value),
         position: <[f64; 3]>::from(position).map(|length| length / sigmas.position.value),
+        velocity: <[f64; 3]>::from(velocity).map(|speed| speed / sigmas.velocity.value),
         baro_bias: [((start.biases.baro - truth.baro_bias().unwrap()) / sigmas.baro_bias).value],
     }
-}
-
-fn mean(values: impl IntoIterator<Item = f64>) -> f64 {
-    let values: Vec<f64> = values.into_iter().collect();
-    values.iter().sum::<f64>() / values.len() as f64
 }
 
 /// The mean over all `errors` of the square of what `part` takes from each.
@@ -645,7 +584,7 @@ fn errors_at_rest(ins: InsConfig) -> [Vec<Errors>; 3] {
             let mut alignment = alignment(ins);
             rig.run(seconds(20), |event| alignment.handle(event).unwrap());
             let truth = rig.truth();
-            alignment.start().ok().map(|start| errors_of(&start, &truth))
+            alignment.start(rig.time).ok().map(|start| errors_of(&start, &truth))
         });
         runs.into_iter().flatten().collect()
     })
@@ -659,7 +598,7 @@ fn errors_at_rest(ins: InsConfig) -> [Vec<Errors>; 3] {
 /// - The heading allows for 5 uT that aren't here. The next test looks at it without them.
 #[test]
 fn every_deviation_is_as_large_as_the_errors_in_every_pose() {
-    for errors in errors_at_rest(ins_config()) {
+    for errors in errors_at_rest(config()) {
         // Of 100 magnetometers, one is so far off that it isn't believed.
         assert!((95..=100).contains(&errors.len()), "{}", errors.len());
         assert_is_chance(mean_square(&errors, |errors| &errors.tilt), 2, "tilt");
@@ -679,7 +618,7 @@ fn every_deviation_is_as_large_as_the_errors_in_every_pose() {
 fn the_heading_is_as_uncertain_as_the_magnetometers_bias_makes_it() {
     let ins = InsConfig {
         unmodeled_magnetic_field: microteslas(0.0),
-        ..ins_config()
+        ..config()
     };
     for errors in errors_at_rest(ins) {
         assert!((95..=100).contains(&errors.len()), "{}", errors.len());
@@ -696,7 +635,7 @@ fn reasons(rig: &mut Rig, alignment: &mut Alignment, end: Micros) -> Vec<Vec<Mis
         rig.run(next, |event| alignment.handle(event).unwrap());
         all.push(
             alignment
-                .start()
+                .start(rig.time)
                 .map_or_else(|missing| missing.reasons().collect(), |_| Vec::new()),
         );
     }
@@ -706,13 +645,172 @@ fn reasons(rig: &mut Rig, alignment: &mut Alignment, end: Micros) -> Vec<Vec<Mis
 /// Checks that a vehicle that stands until [`FROM`] knows its start by then, and starts over when `world` moves it.
 /// Returns the vehicle and its alignment after 20 s of that.
 fn check_that_it_starts_over(world: Box<dyn World>, seed: u64) -> (Rig, Alignment) {
-    let (mut rig, mut alignment) = (Rig::new(world, seed), alignment(ins_config()));
+    let (mut rig, mut alignment) = (Rig::new(world, seed), alignment(config()));
     let before = reasons(&mut rig, &mut alignment, FROM);
     assert_eq!(before.last(), Some(&Vec::new()), "seed {seed}");
     let mut during = reasons(&mut rig, &mut alignment, seconds(35)).into_iter();
     let moves = during.any(|reasons| matches!(reasons[..], [Missing::Moving(_) | Missing::MovingByGnss(_), ..]));
     assert!(moves, "seed {seed}: it didn't start over");
     (rig, alignment)
+}
+
+/// Changes what a sensor says, or what is near the vehicle.
+type Disturb = fn(&mut Rig, &mut SensorEvent);
+
+/// The largest error of each start that 40 vehicles are given that move as `motion`, in standard deviations. They are
+/// asked for one once a second until `end`.
+fn errors_while(motion: Creeping, end: u32, disturb: Disturb) -> Vec<f64> {
+    let errors = every_seed(40, |seed| {
+        let (mut rig, mut alignment) = (creeping(motion, seed), alignment(config()));
+        let mut errors = Vec::new();
+        for second in 1..=end {
+            for mut event in rig.events(seconds(second)) {
+                disturb(&mut rig, &mut event);
+                alignment.handle(&event).unwrap();
+            }
+            if let Ok(start) = alignment.start(rig.time) {
+                errors.push(errors_of(&start, &rig.truth()).largest());
+            }
+        }
+        errors
+    });
+    errors.into_iter().flatten().collect()
+}
+
+fn creeping(motion: Creeping, seed: u64) -> Rig {
+    Rig::new(Box::new(PrescribedMotion::new(origin(), motion)), seed)
+}
+
+/// The largest error that chance explains, in standard deviations. A good vehicle that is looked at 24,000 times comes to
+/// 4.6, with the bias of its gyroscope.
+const MOST_BY_CHANCE: f64 = 5.0;
+
+/// Checks that at most `most` looks at vehicles that move as `motion` find a start, and that none of these is off by more
+/// than chance explains.
+fn assert_no_wrong_start(what: &str, most: usize, motion: Creeping, disturb: Disturb) {
+    let errors = errors_while(motion, 120, disturb);
+    assert!(errors.len() <= most, "{what}: {} starts", errors.len());
+    let largest = errors.into_iter().fold(0.0, f64::max);
+    assert!(
+        largest < MOST_BY_CHANCE,
+        "{what}: a start is off by {largest} deviations"
+    );
+}
+
+const UNDISTURBED: Disturb = |_, _| {};
+
+/// The number of looks at 40 vehicles.
+const fn looks(seconds: usize) -> usize {
+    seconds.saturating_mul(40)
+}
+
+/// Ten minutes, of which only the first 11 s are without a start.
+#[test]
+fn a_vehicle_that_stands_goes_on_having_a_good_start() {
+    let errors = errors_while(Creeping::default(), 600, UNDISTURBED);
+    assert!(errors.len() >= looks(588), "{}", errors.len());
+    assert!(errors.into_iter().fold(0.0, f64::max) < MOST_BY_CHANCE);
+}
+
+/// The IMU sees none of these. The documentation of `align` has the numbers for more of them.
+#[test]
+fn a_vehicle_that_moves_slowly_gets_no_wrong_start() {
+    let from_the_start = Creeping {
+        until: 120.0,
+        ..Creeping::default()
+    };
+    // The vehicles stand from a minute on, and are found to have done so for long enough 11 or 12 s later.
+    for roll in [0.05, 0.1, 0.2] {
+        let what = format!("a tilt of {roll} degrees per second");
+        let motion = Creeping {
+            until: 60.0,
+            roll,
+            ..from_the_start
+        };
+        assert_no_wrong_start(&what, looks(60 - 10), motion, UNDISTURBED);
+    }
+    let drifts = |velocity| Creeping {
+        velocity,
+        ..from_the_start
+    };
+    let along = drifts([0.2, 0.0, 0.0]);
+    assert_no_wrong_start("a drift of 0.2 m/s", looks(120) / 10, along, UNDISTURBED);
+    let up = drifts([0.0, 0.0, -0.4]);
+    assert_no_wrong_start("a climb of 0.4 m/s", looks(120) / 10, up, UNDISTURBED);
+    for speed in [3.0, 20.0] {
+        let what = format!("a flight at {speed} m/s without velocities");
+        assert_no_wrong_start(&what, 0, drifts([speed, 0.0, 0.0]), |_, event| {
+            if let SensorSample::Gnss(fix) = &mut event.sample {
+                fix.velocity = FixVelocity::None;
+            }
+        });
+    }
+}
+
+#[test]
+fn a_field_or_a_fix_that_is_wrong_gives_no_wrong_start() {
+    let rests = Creeping::default();
+    assert_no_wrong_start("20 uT after a minute", looks(61 - 11), rests, |rig, event| {
+        if event.measured_at > seconds(60) {
+            rig.nearby = across(20.0);
+        }
+    });
+    // Without it there would be ten seconds more.
+    assert_no_wrong_start("a fix 1 km off", looks(120 - 12 - 4), rests, |_, event| {
+        let is_the_one = (seconds(6)..seconds(7)).contains(&event.measured_at);
+        if let SensorSample::Gnss(fix) = &mut event.sample
+            && is_the_one
+        {
+            let off = Vec3::north_east_down::<length::meter>(1_000.0, 0.0, -1_000.0);
+            fix.position = fix.position + origin().ned_to_ecef() * off;
+        }
+    });
+}
+
+/// How long it takes in the mean and at most until a movement is found that begins after a minute, in s, and by how much
+/// the tilt is off then in the mean, in degrees.
+fn found_while_creeping(roll: f64, turn: f64) -> [f64; 3] {
+    let motion = Creeping {
+        from: 60.0,
+        until: 120.0,
+        roll,
+        turn,
+        ..Creeping::default()
+    };
+    let found: Vec<[f64; 2]> = every_seed(RUNS, |seed| {
+        let (mut rig, mut alignment) = (creeping(motion, seed), alignment(config()));
+        rig.run(seconds(60), |event| alignment.handle(event).unwrap());
+        let mut tilt = 0.0;
+        for time in (60_000_000..120_000_000).step_by(100_000).skip(1).map(Micros) {
+            rig.run(time, |event| alignment.handle(event).unwrap());
+            let Ok(start) = alignment.start(rig.time) else {
+                return [time.as_seconds() - motion.from, tilt];
+            };
+            let [north, east] = errors_of(&start, &rig.truth()).tilt;
+            tilt = north.hypot(east) * start.sigmas.tilt.get::<angle::degree>();
+        }
+        panic!("seed {seed}: it wasn't found");
+    });
+    let longest = found.iter().map(|[after, _]| *after).fold(0.0, f64::max);
+    [
+        mean(found.iter().map(|[after, _]| *after)),
+        longest,
+        mean(found.iter().map(|[_, tilt]| *tilt)),
+    ]
+}
+
+/// The documentation of `align` has these numbers.
+#[test]
+fn a_slow_movement_is_found_when_it_has_come_far_enough() {
+    for (roll, turn, longest, tilt) in [
+        (0.05, 0.0, 8.0, 0.35),
+        (0.2, 0.0, 4.0, 0.65),
+        (0.0, 0.1, 24.0, 0.25),
+        (0.0, 0.3, 10.0, 0.25),
+    ] {
+        let found = found_while_creeping(roll, turn);
+        assert!(found[1] <= longest && found[2] <= tilt, "{roll} and {turn}: {found:?}");
+    }
 }
 
 /// The turn is so slow that it takes a while to be found.
@@ -723,7 +821,7 @@ fn a_vehicle_that_is_moved_starts_over_and_says_so() {
             let (mut rig, mut alignment) = check_that_it_starts_over(world(), seed);
             // A few seconds to be found to stand, and ten to measure again.
             rig.run(seconds(50), |event| alignment.handle(event).unwrap());
-            let (start, truth) = (alignment.start().unwrap(), rig.truth());
+            let (start, truth) = (alignment.start(rig.time).unwrap(), rig.truth());
             let [heading] = errors_of(&start, &truth).heading;
             assert!(heading.abs() < 1.0, "seed {seed}: {heading}");
         });
@@ -736,8 +834,8 @@ fn a_vehicle_that_is_moved_starts_over_and_says_so() {
 #[test]
 fn a_vehicle_that_is_launched_starts_over_and_does_not_align_in_the_air() {
     every_seed(20, |seed| {
-        let (_, alignment) = check_that_it_starts_over(Box::new(aerosonde_on_launcher(Some(FROM))), seed);
-        assert!(alignment.start().is_err());
+        let (rig, alignment) = check_that_it_starts_over(Box::new(aerosonde_on_launcher(Some(FROM))), seed);
+        assert!(alignment.start(rig.time).is_err());
     });
 }
 
@@ -754,16 +852,16 @@ fn ten_minutes_without_a_magnetometer_show_no_heading() {
         sigma: degrees(5.0),
     };
     let start_after = |minutes: u32, heading| {
-        let config = AlignmentConfig {
+        let told = AlignmentConfig {
             heading,
-            ..AlignmentConfig::new(&noise(), biases())
+            ..AlignmentConfig::new(&config().noise, biases())
         };
         let mut rig = Rig::with_sensors(Box::new(x500_on_grass(|_| rotors_at(0.0))), &sensors, 1);
-        let mut alignment = Alignment::new(ins_config(), config).unwrap();
+        let mut alignment = Alignment::new(config(), told).unwrap();
         rig.run(seconds(minutes.saturating_mul(60)), |event| {
             alignment.handle(event).unwrap();
         });
-        alignment.start()
+        alignment.start(rig.time)
     };
     for minutes in [1, 10] {
         let missing = start_after(minutes, None).unwrap_err();
@@ -774,8 +872,8 @@ fn ten_minutes_without_a_magnetometer_show_no_heading() {
     }
 }
 
-/// How often a field of `size` in microteslas is found that is added nearby at `angle` to the Earth's field along the
-/// ground, and how far the heading is off in the others (RMS), in degrees.
+/// How many of [`RUNS`] alignments find a field of `size` in microteslas that is added nearby, at `angle` in degrees to
+/// the Earth's along the ground, and how far the heading is off in the others (RMS), in degrees.
 fn disturbed(size: f64, angle: f64) -> (usize, f64) {
     let along = earth_field().si().xy().normalize().push(0.0);
     let turned = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), angle.to_radians()) * along;
@@ -783,10 +881,10 @@ fn disturbed(size: f64, angle: f64) -> (usize, f64) {
     let errors = every_seed(RUNS, |seed| {
         let mut rig = Rig::new(Box::new(aerosonde_on_launcher(None)), seed);
         rig.nearby = nearby;
-        let mut alignment = alignment(ins_config());
+        let mut alignment = alignment(config());
         rig.run(seconds(13), |event| alignment.handle(event).unwrap());
         let truth = rig.truth();
-        let start = alignment.start().ok()?;
+        let start = alignment.start(rig.time).ok()?;
         let [heading] = errors_of(&start, &truth).heading;
         Some(heading * start.sigmas.heading.get::<angle::degree>())
     });
@@ -797,16 +895,10 @@ fn disturbed(size: f64, angle: f64) -> (usize, f64) {
 
 /// The documentation of `align` has the numbers for more directions. The heading is stated to 14 degrees.
 #[test]
-fn a_field_nearby_is_found_unless_it_lies_across_the_earths() {
+fn a_field_nearby_is_found_where_it_makes_the_earths_stronger_or_weaker() {
     for angle in [0.0, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0] {
-        let across = (90.0_f64 - angle).abs() < 1.0 || (270.0_f64 - angle).abs() < 1.0;
-        let (found_5, error_5) = disturbed(5.0, angle);
-        assert!(found_5 == RUNS as usize || error_5 < 16.0, "{angle}: {error_5} degrees");
-        let (found_10, error_10) = disturbed(10.0, angle);
-        assert!(
-            if across { error_10 < 30.0 } else { found_10 >= 95 },
-            "{angle}: {found_10}, {error_10} degrees"
-        );
+        let (found, error) = disturbed(5.0, angle);
+        assert!(found == RUNS as usize || error < 16.0, "{angle}: {error} degrees");
         for size in [20.0, 50.0] {
             let (found, _) = disturbed(size, angle);
             assert!(found >= 95, "{size} uT at {angle}: only {found}");
@@ -814,49 +906,21 @@ fn a_field_nearby_is_found_unless_it_lies_across_the_earths() {
     }
 }
 
-// The flight after it.
-
-type Matrix19 = SMatrix<f64, 19, 19>;
-type MakeFilter<F> = fn(NavState19<f64>, &Matrix19) -> F;
-
-fn ekf(mean: NavState19<f64>, covariance: &Matrix19) -> Ekf<NavState19<f64>> {
-    Ekf::new(mean, Dense::new(*covariance).unwrap()).unwrap()
-}
-
-fn ukf(mean: NavState19<f64>, covariance: &Matrix19) -> Ukf<NavState19<f64>> {
-    Ukf::new(mean, Dense::new(*covariance).unwrap()).unwrap()
-}
-
-/// The start that the flights in `aiding.rs` have: the truth, moved by errors with these deviations, and nothing known
-/// of the biases.
-fn written_by_hand(time: Micros, truth: &NavState19<f64>, seed: u64) -> StartState {
-    let sigmas = StartSigmas {
-        position: meters(2.0),
-        velocity: Velocity::new::<velocity::meter_per_second>(0.2),
-        tilt: degrees(1.0),
-        heading: degrees(2.0),
-        accel_bias: biases().accel,
-        gyro_bias: biases().gyro,
-        baro_bias: biases().baro,
-        mag_bias: biases().mag,
-    };
-    let mut rng = ChaCha12Rng::seed_from_u64(seed);
-    // The simulation uses streams 0 to 2 and 4 to 7 of the same seed, and leaves this one to the start.
-    rng.set_stream(3);
-    let mut draw = || Vector3::from_fn(|_, _| -> f64 { StandardNormal.sample(&mut rng) });
-    let position = truth.position + Vec3::from_si(draw() * sigmas.position.value);
-    let velocity = truth.velocity + Vec3::from_si(draw() * sigmas.velocity.value);
-    let deviations = Vector3::new(sigmas.tilt.value, sigmas.tilt.value, sigmas.heading.value);
-    let turn = origin().ned_to_ecef().raw() * draw().component_mul(&deviations);
-    StartState {
-        time,
-        position,
-        velocity,
-        attitude: Rot::from_raw(UnitQuaternion::from_scaled_axis(turn) * truth.attitude.raw()),
-        biases: StartBiases::default(),
-        sigmas,
+/// There, the two fields together are as strong as the Earth's alone, and only point elsewhere.
+#[test]
+fn a_field_nearby_stays_hidden_where_it_only_turns_the_earths() {
+    let earths = earth_field().si().xy().norm();
+    for size in [10.0, 20.0, 40.0] {
+        let half_turn = (microteslas(size).value / 2.0 / earths).asin().to_degrees();
+        let (found, error) = disturbed(size, 90.0 + half_turn);
+        assert!(found <= 5, "{size} uT: found in {found}");
+        assert!((error - 2.0 * half_turn).abs() < 2.0, "{size} uT: {error} degrees off");
     }
 }
+
+// The flight after it.
+
+type MakeFilter<F> = fn(NavState19<f64>, &Matrix19) -> F;
 
 /// How right a filter is at one moment of a flight.
 #[derive(Clone, Copy)]
@@ -901,15 +965,15 @@ fn flights<F: InsFilter<f64, 4, 19>>(filter: MakeFilter<F>, aligned: bool) -> [V
             flight: Weave::default(),
         };
         let mut rig = Rig::new(Box::new(PrescribedMotion::new(origin(), motion)), seed);
-        let mut alignment = alignment(ins_config());
+        let mut alignment = alignment(config());
         rig.run(seconds(18), |event| alignment.handle(event).unwrap());
         let start = if aligned {
-            alignment.start().ok()?
+            alignment.start(rig.time).ok()?
         } else {
-            written_by_hand(rig.time, &rig.truth(), seed)
+            start_near(&rig.truth(), rig.time, seed)
         };
         let filter = filter(start.mean(), &start.covariance().unwrap());
-        let mut ins = Ins::new(filter, start.time, ins_config()).unwrap();
+        let mut ins = Ins::new(filter, start.time, config()).unwrap();
         Some(MOMENTS.map(|end| {
             rig.run(seconds(end), |event| ins.handle(event, &mut |_| {}).unwrap());
             compare(&ins, &rig.truth())
@@ -927,7 +991,7 @@ fn root_mean_squares(moments: &[Moment]) -> [f64; 3] {
 }
 
 /// Checks that the filter that `filter` makes is right about its errors when it starts from the alignment, and that these
-/// are no larger than when it starts from [`written_by_hand`].
+/// are no larger than when it starts from [`start_near`] the truth.
 ///
 /// As in `aiding.rs`, it is too careful about the magnetometer's bias, because it allows for 5 uT that aren't here.
 fn assert_starts_well<F: InsFilter<f64, 4, 19>>(filter: MakeFilter<F>) {
@@ -992,15 +1056,10 @@ impl Watched {
             flight: Weave::default(),
         };
         let mut rig = Rig::new(Box::new(PrescribedMotion::new(origin(), motion)), seed);
-        let mut alignment = alignment(ins_config());
+        let mut alignment = alignment(config());
         rig.run(seconds(18), |event| alignment.handle(event).unwrap());
-        let start = alignment.start().ok()?;
-        let ins = Ins::new(
-            ekf(start.mean(), &start.covariance().unwrap()),
-            start.time,
-            ins_config(),
-        )
-        .unwrap();
+        let start = alignment.start(rig.time).ok()?;
+        let ins = Ins::new(ekf(start.mean(), &start.covariance().unwrap()), start.time, config()).unwrap();
         Some(Self {
             health: NavHealth::new(HealthLimits::default(), &ins.solution()).unwrap(),
             rig,

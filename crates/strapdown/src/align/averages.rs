@@ -1,6 +1,6 @@
-//! What the sensors measured since a vehicle stands, averaged.
+//! What the sensors measured during a part of a rest, averaged.
 
-use nalgebra::{Matrix1, SMatrix, SVector, Vector1};
+use nalgebra::{Matrix1, Matrix3, SMatrix, SVector, Vector1, Vector3};
 
 use crate::baro::height_deviation;
 use crate::standstill::ImuSum;
@@ -9,18 +9,28 @@ use crate::{BaroSample, GnssFix, ImuIncrement, MagSample, Micros, NavError, pres
 /// Independent measurements of the same `D` numbers, in SI units.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Mean<const D: usize> {
-    pub(super) count: f64,
+    count: f64,
     sum: SVector<f64, D>,
     covariances: SMatrix<f64, D, D>,
 }
 
 impl<const D: usize> Mean<D> {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             count: 0.0,
             sum: SVector::zeros(),
             covariances: SMatrix::zeros(),
         }
+    }
+
+    /// All the measurements of `parts` in one.
+    pub(super) fn of_all<'a>(parts: impl Iterator<Item = &'a Self>) -> Self {
+        parts.fold(Self::new(), |mut all, part| {
+            all.count += part.count;
+            all.sum += part.sum;
+            all.covariances += part.covariances;
+            all
+        })
     }
 
     fn add(&mut self, numbers: SVector<f64, D>, covariance: SMatrix<f64, D, D>) {
@@ -29,21 +39,34 @@ impl<const D: usize> Mean<D> {
         self.covariances += covariance;
     }
 
-    /// The mean of the measurements, and that of their covariances: how uncertain one of them is, not their mean.
-    /// `None` if nothing was measured.
-    pub(super) fn get(&self) -> Option<(SVector<f64, D>, SMatrix<f64, D, D>)> {
-        (self.count > 0.0).then(|| (self.sum / self.count, self.covariances / self.count))
+    /// Whether nothing was measured.
+    pub(super) const fn is_empty(&self) -> bool {
+        self.count <= 0.0
+    }
+
+    /// The mean, and how uncertain **one** of the measurements is. This is for errors that last, which don't average
+    /// out. `None` if nothing was measured.
+    pub(super) fn with_covariance_of_one(&self) -> Option<(SVector<f64, D>, SMatrix<f64, D, D>)> {
+        (!self.is_empty()).then(|| (self.sum / self.count, self.covariances / self.count))
+    }
+
+    /// The mean, and how uncertain it is if every measurement has errors of its own. `None` if nothing was measured.
+    pub(super) fn with_covariance(&self) -> Option<(SVector<f64, D>, SMatrix<f64, D, D>)> {
+        let (mean, covariance_of_one) = self.with_covariance_of_one()?;
+        Some((mean, covariance_of_one / self.count))
     }
 }
 
-/// All that was measured since a vehicle stands.
+/// All that was measured during some time.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Averages {
-    /// Since when it stands.
+    /// When that time began. The IMU data have its length.
     pub(super) since: Micros,
     pub(super) imu: ImuSum,
     /// The positions of the antenna along the Earth-fixed axes, with covariances along north, east and down.
     pub(super) antenna: Mean<3>,
+    /// The velocities of the antenna along north, east and down.
+    pub(super) velocity: Mean<3>,
     /// What the barometer takes for the height.
     pub(super) baro_height: Mean<1>,
     /// What the magnetometer read along the body axes.
@@ -56,8 +79,25 @@ impl Averages {
             since,
             imu: ImuSum::zero(),
             antenna: Mean::new(),
+            velocity: Mean::new(),
             baro_height: Mean::new(),
             field: Mean::new(),
+        }
+    }
+
+    /// All of `parts` in one, which follow on from one another.
+    pub(super) fn of_all(parts: &[Self]) -> Self {
+        let mut imu = ImuSum::zero();
+        for part in parts {
+            imu.append(&part.imu);
+        }
+        Self {
+            since: parts.first().map_or(Micros(0), |first| first.since),
+            imu,
+            antenna: Mean::of_all(parts.iter().map(|part| &part.antenna)),
+            velocity: Mean::of_all(parts.iter().map(|part| &part.velocity)),
+            baro_height: Mean::of_all(parts.iter().map(|part| &part.baro_height)),
+            field: Mean::of_all(parts.iter().map(|part| &part.field)),
         }
     }
 
@@ -65,8 +105,12 @@ impl Averages {
         self.imu.add(increment);
     }
 
-    pub(super) fn add_fix(&mut self, fix: &GnssFix) {
+    /// Adds a fix, and its velocity along north, east and down with a covariance if it has one.
+    pub(super) fn add_fix(&mut self, fix: &GnssFix, velocity: Option<(Vector3<f64>, Matrix3<f64>)>) {
         self.antenna.add(*fix.position.si(), *fix.position_covariance.si());
+        if let Some((velocity, covariance)) = velocity {
+            self.velocity.add(velocity, covariance);
+        }
     }
 
     pub(super) fn add_baro(&mut self, sample: &BaroSample) -> Result<(), NavError> {
@@ -88,11 +132,9 @@ impl Averages {
         Micros(self.since.0.saturating_add(self.imu.duration.0))
     }
 
-    /// The variance of the mean of a sensor over all this time, as that of its bias at the end. White noise of the
-    /// density `noise` averages out. But the bias has gone on since the middle, as a random walk of the density `walk`.
-    pub(super) fn variance(&self, noise: f64, walk: f64) -> f64 {
-        let seconds = self.imu.duration.as_seconds();
-        noise * noise / seconds + self.walked(walk)
+    /// The variance that white noise of the density `noise` leaves in the mean of a sensor.
+    pub(super) fn averaged(&self, noise: f64) -> f64 {
+        noise * noise / self.imu.duration.as_seconds()
     }
 
     /// How far a random walk of the density `walk` is at the end from its mean over all this time, as a variance.
