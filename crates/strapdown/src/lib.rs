@@ -37,7 +37,7 @@ pub use earth::{Geodetic, earth_rate, gravity, gravity_gradient};
 pub use error::NavError;
 pub use estimate;
 pub use estimator::{Estimator, MeasurementKind, MeasurementReport, NavSolution, Outcome};
-pub use events::{SensorEvent, SensorSample, SensorSource};
+pub use events::{Plant, SensorEvent, SensorSample, SensorSource};
 pub use filter::InsFilter;
 pub use frames::{Body, Ecef, Frame, Ltp, Ned, Rot, TangentPlane, Vec3};
 pub use gnss::{EcefPoint, FixVelocity, GnssFix, GroundVelocityModel, PositionModel, VelocityModel};

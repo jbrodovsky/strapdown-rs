@@ -91,3 +91,27 @@ pub trait SensorSource {
     /// damaged.
     fn next(&mut self) -> Result<Option<SensorEvent>, Self::Error>;
 }
+
+/// A simulator: a source of sensor events that also takes commands. A recording is not one, so closing a
+/// control loop around a recording does not compile.
+///
+/// Its clock moves only in [`advance`](Self::advance), so that it runs in lockstep with whatever commands
+/// it.
+pub trait Plant: SensorSource {
+    /// What the simulated vehicle is commanded with.
+    type Actuators;
+
+    /// Sets the actuators at the time `at`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Self::Error`](SensorSource::Error) if the command cannot be used.
+    fn command(&mut self, at: Micros, actuators: &Self::Actuators) -> Result<(), Self::Error>;
+
+    /// Simulates up to the time `until`. The events up to then can be taken afterwards.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Self::Error`](SensorSource::Error) if the simulation failed.
+    fn advance(&mut self, until: Micros) -> Result<(), Self::Error>;
+}
