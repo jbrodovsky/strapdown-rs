@@ -21,7 +21,7 @@ use crate::{
     Micros, Motion, NavError, NavSolution, NavState, Ned, Position, PositionModel, Quantity, Rot, SensorEvent,
     SensorSample, Vec3, VelocityModel, mechanize, pressure_height,
 };
-use gap::Gap;
+use gap::{Gap, OpenGap};
 use gates::{Decision, Gates};
 use waiting::{Decisions, Measurement, Stamped, Waiting};
 
@@ -183,8 +183,9 @@ impl InsConfig {
 /// # Gaps in the IMU data
 ///
 /// A gap is filled with samples made up from the two around it: the motion goes from the one to the other in a straight
-/// line, and in a gap of more than 0.2 s the vehicle stops turning in between. These samples are trusted less, the
-/// longer the gap and the faster the vehicle turned and accelerated on either side of it.
+/// line, but in a gap of more than 0.4 s the turning dies down in between. These samples are trusted less, the
+/// longer the gap, the faster the vehicle turned and accelerated on either side of it, and the noisier the two samples.
+/// However long the gap is, it costs at most ten predictions, and one more for each measurement that waits inside it.
 ///
 /// **If the tilt is uncertain by more than 5 degrees after a gap, start afresh from a new
 /// [`StartState`](crate::StartState).** The [`attitude_covariance`](NavSolution::attitude_covariance) of the solution
@@ -194,17 +195,29 @@ impl InsConfig {
 ///
 /// | The tilt is uncertain by | Good positions and velocities rejected | Largest error of the position |
 /// |---|---|---|
-/// | up to 4 degrees | 1 in 1,500 | 2.7 m |
-/// | 4 to 5 degrees | 1 in 450 | 8 m |
-/// | 5 to 8 degrees | 1 in 36 | 16 m |
-/// | more | 1 in 9 | over 700 m |
+/// | up to 5 degrees | 1 in 1,900 | 2.7 m |
+/// | 5 to 8 degrees | 1 in 270 | 8 m |
+/// | more | 1 in 13 | over 700 m |
 ///
-/// It depends on the turning how soon that is. Just after a corner, 100 ms made the tilt of the x500 uncertain by 4
-/// degrees, and that of the Aerosonde by 2. While they flew straight ahead, 1 s made it at most 1.5 and 4 degrees.
+/// It depends on the turning how soon that is. Just after a corner, 100 ms made the tilt of the x500 uncertain by 6
+/// degrees, and that of the Aerosonde by 3. While they flew straight ahead, 1 s made it at most 2 and 5 degrees.
 ///
-/// **A motion that begins and ends inside the gap shows in neither sample, so the filter doesn't know of it.** If gaps
-/// can be long, turn on the filter's covariance reset, `with_covariance_reset(true)`. It helps when the tilt has become
-/// uncertain by a few degrees.
+/// **This was measured in those flights and is no promise for others.** All that the filter knows of the motion in the
+/// gap is one sample on each side of it. If these two mislead it, the stated tilt can be too small, and stay below the 5
+/// degrees:
+///
+/// - **A motion that begins and ends inside the gap shows in neither sample.** If a vehicle swings to and fro, a gap can
+///   hide that from about a quarter of a swing on. One that swung five times a second, by 6 degrees to each side, was
+///   still well after 60 ms. After 100 ms its tilt was off by 9 degrees, with 3.6 stated, and the filter rejected 1 in
+///   46 good positions and velocities.
+/// - **A bad sample next to the gap counts for the whole gap.** One that was wrong by 5 m/s² and 0.5 rad/s made the tilt
+///   1.6 times as wrong as stated after a gap of 60 ms. With 20 m/s² and 2 rad/s, it was 2.9 times after 20 ms.
+///
+/// If gaps can be long, turn on the filter's covariance reset, `with_covariance_reset(true)`. It helps when the tilt has
+/// become uncertain by a few degrees.
+///
+/// **Of each sensor, only four measurements can wait for the end of the gap.** Those that come after them are reported
+/// as unused, although they are the freshest. With a fix every 0.1 s, a gap of 1 s uses the first four.
 ///
 /// # Standing still
 ///
@@ -326,8 +339,8 @@ pub struct Ins<F, T, const E: usize, const N: usize> {
     pending: Option<Motion>,
     /// The newest raw IMU sample.
     previous: Option<ImuIncrement>,
-    /// The end of the gap in the IMU data after `current`, until a sample from after it is there.
-    gap_end: Option<Micros>,
+    /// The gap in the IMU data that began at `current`, until the filter is across it.
+    gap: Option<OpenGap>,
     /// Never holds a measurement from before `current`.
     waiting: Waiting,
 }
@@ -357,7 +370,7 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
             current: start,
             pending: None,
             previous: None,
-            gap_end: None,
+            gap: None,
             waiting: Waiting::default(),
         })
     }
@@ -388,13 +401,13 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     ) -> Result<(), NavError> {
         self.check_imu(end, increment)?;
         let mut outcome = Ok(());
-        if let Some(gap_end) = self.gap_end {
-            outcome = self.bridge(gap_end, increment, report);
-            if self.filter_time < gap_end {
+        if let Some(gap) = self.gap {
+            outcome = self.bridge(&gap, increment, report);
+            if self.filter_time < gap.end {
                 // A prediction failed. The next sample tries again from there.
                 return outcome;
             }
-            self.gap_end = None;
+            self.gap = None;
         }
         let noise = self.config.noise;
         let taken_in = self.take_in(end, increment, &noise, report);
@@ -402,20 +415,21 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     }
 
     /// Takes the filter to the end of the gap with samples made up from the one before it and the one `after` it, and
-    /// fuses the waiting measurements inside it.
+    /// fuses the waiting measurements inside it. If it got stuck in the gap before, it goes on from there.
     fn bridge(
         &mut self,
-        gap_end: Micros,
+        open: &OpenGap,
         after: &ImuIncrement,
         report: &mut dyn FnMut(MeasurementReport),
     ) -> Result<(), NavError> {
-        let noise = self.config.noise;
-        self.predict(&noise)?;
-        let before = self.previous.unwrap_or(*after);
-        let gap = Gap::new([self.current, gap_end], [&before, after], &self.filter.mean());
-        let noise = gap.noise(&noise);
+        let sensors = self.config.noise;
+        if self.filter_time < open.start {
+            self.predict(&sensors)?;
+        }
+        let gap = Gap::new(open, after, &self.filter.mean());
+        let noise = gap.noise(&sensors);
         let mut outcome = Ok(());
-        for (end, sample) in gap.samples(self.config.filter_interval) {
+        for (end, sample) in gap.samples(self.current, self.config.filter_interval) {
             let taken_in = self.take_in(end, &sample, &noise, report);
             outcome = outcome.and(taken_in);
             if self.current < end {
@@ -464,7 +478,12 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
         if start != expected {
             return Err(NavError::TimeMismatch { expected, found: start });
         }
-        self.gap_end = Some(until);
+        let gap = self.gap.get_or_insert(OpenGap {
+            start,
+            end: until,
+            before: self.previous,
+        });
+        gap.end = until;
         Ok(())
     }
 
@@ -504,7 +523,7 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
 
     /// When the next IMU interval or gap must start.
     fn next_start(&self) -> Micros {
-        self.gap_end.unwrap_or(self.current)
+        self.gap.map_or(self.current, |gap| gap.end)
     }
 
     /// Checks the numbers of an IMU sample, and that its interval follows on from what came before.

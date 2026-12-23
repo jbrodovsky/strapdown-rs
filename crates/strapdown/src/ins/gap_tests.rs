@@ -1,5 +1,6 @@
 //! How an [`Ins`](super::Ins) gets across a gap in the IMU data.
 
+use std::vec;
 use std::vec::Vec;
 
 use estimate::FilterError;
@@ -7,11 +8,11 @@ use estimate::manifold::Manifold;
 use nalgebra::Matrix3;
 use uom::si::length;
 
-use super::InsConfig;
 use super::tests::{
     EkfIns, STEP, Unreliable, assert_refused, both, config, event, fix, gap, gnss, handle_all, imu, ins_with, mismatch,
-    moving, rest, snapshot, summary, try_handle,
+    moving, snapshot, summary, try_handle,
 };
+use super::{Ins, InsConfig};
 use crate::{Covariance, Estimator, FixVelocity, GnssFix, Micros, NavError, Outcome, SensorEvent, SensorSample};
 
 /// The same motion over the 10 ms up to `end`, whatever that is.
@@ -35,17 +36,17 @@ fn difference(one: &EkfIns, other: &EkfIns) -> f64 {
 /// If the motion stays the same, a gap changes nothing but the uncertainty.
 #[test]
 fn a_gap_is_filled_with_the_motion_around_it() {
-    let with_every_sample = |ins: &EkfIns, from: u64| {
+    let with_every_sample = |ins: &EkfIns, start: u64| {
         let mut ins = ins.clone();
-        let ends = (from..=120_000).step_by(10_000);
+        let ends = (1..=11).map(|index| start + index * STEP.0);
         handle_all(&mut ins, &ends.map(turning).collect::<Vec<_>>());
         ins
     };
     // Also if the data begin with a gap. Then the sample after it stands for the one before it too.
     for (ins, start) in [(after_a_sample(), 10_000), (ins_with(config()), 0)] {
-        let with_every_sample = with_every_sample(&ins, start + STEP.0);
+        let with_every_sample = with_every_sample(&ins, start);
         let mut bridged = ins;
-        handle_all(&mut bridged, &[gap(start, 110_000), turning(120_000)]);
+        handle_all(&mut bridged, &[gap(start, start + 100_000), turning(start + 110_000)]);
 
         assert!(difference(&bridged, &with_every_sample) < 1e-7);
         for state in 0..9 {
@@ -163,28 +164,68 @@ fn a_gap_follows_on_from_what_came_before() {
     assert_eq!(ins.solution().time, Micros(2_010_000));
 }
 
-/// A prediction can fail at a fix in the gap or at the end of the gap. There it is tried a second time at once.
+/// A prediction can fail at a fix in the gap, at the end of a made-up sample or at the end of the gap. The error is
+/// returned, and what is missing is tried again: at once if the gap goes on, or else with the next sample.
 #[test]
 fn a_failed_prediction_in_a_gap_is_tried_again() {
     let error = FilterError::NotPositiveDefinite;
-    let after_the_gap = [40_000, 50_000].map(|end| event(end, SensorSample::Imu(rest(STEP))));
-    let [resume, next] = after_the_gap;
-    // What the predictions return, what becomes of the fix, how far the solution gets, and what has to come then.
+    // How many predictions succeed before how many fail, where the gap ends, what becomes of the fix, and how far the
+    // filter gets.
     let cases = [
-        (&[Some(error)][..], Outcome::Unused, 15_000, resume),
-        (&[None, Some(error)], Outcome::Accepted, 40_000, next),
-        (&[None, Some(error), Some(error)], Outcome::Accepted, 30_000, resume),
+        ([5, 1], 110_000, Outcome::Unused, 60_000),
+        ([6, 1], 110_000, Outcome::Accepted, 120_000),
+        ([9, 2], 110_000, Outcome::Accepted, 100_000),
+        // The last sample is too short for a prediction of its own.
+        ([9, 1], 104_000, Outcome::Accepted, 100_000),
     ];
-    for (predictions, fix_is, reached, then) in cases {
-        let mut ins = Unreliable::ins(&[]);
-        handle_all(&mut ins, &[imu(10_000), gap(10_000, 30_000), gnss(15_000)]);
-        ins.filter.prediction_errors.extend(predictions);
+    for ([succeed, fail], gap_end, fix_is, reached) in cases {
+        let predictions = [vec![None; succeed], vec![Some(error); fail]].concat();
+        let resume = event(gap_end + STEP.0, SensorSample::Imu(moving(3)));
+        let [mut ins, mut without_failure] = [(); 2].map(|()| {
+            let mut ins = Unreliable::ins(&[]);
+            handle_all(&mut ins, &[turning(10_000), gap(10_000, gap_end), useless_fix(65_000)]);
+            ins
+        });
+        ins.filter.prediction_errors.extend(&predictions);
 
         let (reports, result) = try_handle(&mut ins, &resume);
         assert_eq!(result, Err(NavError::Filter(error)), "{predictions:?}");
-        assert_eq!(summary(&reports), both(15_000, fix_is));
-        assert_eq!(ins.solution().time, Micros(reached), "{predictions:?}");
-        handle_all(&mut ins, &[then]);
-        assert_eq!(ins.filter_time(), then.measured_at);
+        let outcomes: Vec<_> = reports.iter().map(|report| report.outcome).collect();
+        assert_eq!(outcomes, [fix_is], "{predictions:?}");
+        assert_eq!(ins.filter_time(), Micros(reached), "{predictions:?}");
+
+        // Then the filter doubts the gap as much as if nothing had failed. It isn't quite the same, because the attitude
+        // with which it takes gravity off the specific force is the one that it goes on from.
+        if ins.filter_time() < resume.measured_at {
+            handle_all(&mut ins, &[resume]);
+        }
+        handle_all(&mut without_failure, &[resume]);
+        assert_eq!(ins.filter_time(), without_failure.filter_time());
+        let [doubt, expected] = [&ins, &without_failure].map(Ins::covariance);
+        for state in 0..9 {
+            let (doubt, expected) = (doubt[(state, state)], expected[(state, state)]);
+            assert!(
+                (doubt / expected - 1.0).abs() < 0.05,
+                "{predictions:?}, state {state}: {doubt:e} and {expected:e}"
+            );
+        }
+    }
+}
+
+/// However long the gap is, so that the filter is done with it before the next sample comes.
+#[test]
+fn a_gap_costs_at_most_ten_predictions_and_one_for_each_measurement() {
+    let hour = 3_600_000_000;
+    let fixes = [3, 1_000_000_000, 1_000_000_007, 3_599_999_999].map(useless_fix);
+    for (fixes, most) in [(&fixes[..0], 10), (&fixes, 14)] {
+        let mut ins = Unreliable::ins(&[]);
+        handle_all(&mut ins, &[gap(0, hour)]);
+        handle_all(&mut ins, fixes);
+        // The filter takes one from here for each prediction.
+        ins.filter.prediction_errors.extend([None; 100]);
+        handle_all(&mut ins, &[event(hour + STEP.0, SensorSample::Imu(moving(0)))]);
+        assert_eq!(ins.filter_time(), Micros(hour + STEP.0));
+        // One more is that of the sample after the gap.
+        assert_eq!(100 - ins.filter.prediction_errors.len(), most + 1);
     }
 }

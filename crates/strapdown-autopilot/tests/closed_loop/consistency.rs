@@ -162,16 +162,21 @@ where
     projected_nees(picks, &ins.state(), &ins.covariance(), truth).unwrap() / R as f64
 }
 
-/// Where the mean over so many `flights` of a NEES of so many `states` over their number lies with a probability of
-/// 95 %, if the filter is right.
-fn band(flights: u32, states: u32) -> RangeInclusive<f64> {
-    let (low, high) = chi_squared_bounds::<f64>(flights, states, 0.95).unwrap();
+/// Where the mean over so many `flights` of a NEES of so many `states` over their number lies with this `probability`,
+/// if the filter is right.
+fn band(flights: u32, states: u32, probability: f64) -> RangeInclusive<f64> {
+    let (low, high) = chi_squared_bounds::<f64>(flights, states, probability).unwrap();
     low / f64::from(states)..=high / f64::from(states)
 }
 
 /// The band for [`Nees::all`].
-pub(crate) fn band_of_all(flights: u32) -> RangeInclusive<f64> {
-    band(flights, u32::try_from(COUNTED).unwrap())
+pub(crate) fn band_of_all(flights: u32, probability: f64) -> RangeInclusive<f64> {
+    band(flights, u32::try_from(COUNTED).unwrap(), probability)
+}
+
+/// The band for [`Nees::tilt`].
+pub(crate) fn band_of_the_tilt(flights: u32, probability: f64) -> RangeInclusive<f64> {
+    band(flights, 2, probability)
 }
 
 pub(crate) fn mean(numbers: impl ExactSizeIterator<Item = f64>) -> f64 {
@@ -346,7 +351,7 @@ fn check(name: &str, flights: &[Outcomes]) {
         ]
         .map(|part| mean_of(look, part));
         println!("{when:<24} {position:>8.2} {velocity:>8.2} {tilt:>5.2} {heading:>7.2} {all:>4.2}");
-        assert!(band_of_all(FLIGHTS).contains(&all), "{name}, {when}: {all}");
+        assert!(band_of_all(FLIGHTS, 0.95).contains(&all), "{name}, {when}: {all}");
     }
     for (part, states, nees) in [
         ("position", 3, (|nees| nees.position) as fn(&Nees) -> f64),
@@ -354,7 +359,7 @@ fn check(name: &str, flights: &[Outcomes]) {
         ("tilt", 2, |nees| nees.tilt),
     ] {
         let mean = mean((0..LOOKS.len()).map(|look| mean_of(look, nees)));
-        assert!(band(FLIGHTS, states).contains(&mean), "{name}, {part}: {mean}");
+        assert!(band(FLIGHTS, states, 0.95).contains(&mean), "{name}, {part}: {mean}");
     }
 }
 

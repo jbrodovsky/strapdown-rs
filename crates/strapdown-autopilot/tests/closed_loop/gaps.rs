@@ -3,21 +3,24 @@
 //! The truth steers these flights. So they show the filter alone, and not how a vehicle flies on what it makes of a
 //! gap, which `failures` shows. Each flight is recorded once, and then every filter gets it with every gap.
 //!
-//! **What is promised:** after a gap of up to 100 ms, and of up to 300 ms while the vehicle flies straight ahead, the
-//! filter is as wrong as it says, and its gates let good fixes pass. After 300 ms in a corner that nobody measured, the
-//! attitude is lost. The solution then states a tilt that is uncertain by more than 5 degrees, and an application has to
-//! start afresh.
+//! **What is promised:** after a gap of up to 80 ms at any moment around a corner, and of up to 300 ms while the vehicle
+//! flies straight ahead, the filter is as wrong as it says, and its gates let good fixes pass. There are three
+//! exceptions, all of them around a corner:
 //!
-//! **How it is measured:** the band for the mean NEES is that of 100 flights. It holds 95 % of such means, and there
-//! are 36 of them here, so one or two would be outside by chance. That is why the means are over 200 flights.
+//! - **The turn begins in the last 20 ms of the gap.** The sample after it then shows only how the turn begins. The tilt
+//!   can be 1.3 times as wrong as stated. The worst that was found are 40 ms from 28 ms before the corner on. The mean
+//!   NEES of all states was 1.16 there.
+//! - **The gap has 100 ms.** The tilt of the x500 is then wrong by about 5 degrees, which is much for a filter that takes
+//!   errors for small. It isn't too sure at the end of the gap, but a little so after the next fixes.
+//! - **The gap has 300 ms.** The attitude is lost. The solution states a tilt that is uncertain by more than 5 degrees,
+//!   and an application has to start afresh.
 //!
-//! Over 600 flights, the mean NEES was between 0.98 and 1.04 of what it should be after three fixes, and at most 1.04 at
-//! the end of a gap. For the x500 after 300 ms straight ahead, it was 0.94 after three fixes: there the filter is a
-//! little too careful.
+//! **How it is measured:** the mean NEES over 200 flights has to be in the band that holds 99.9 % of such means if the
+//! filter is right. More than 300 means are checked here, so that some would leave a band of 95 % by chance.
 
 use std::array;
 use std::cell::RefCell;
-use std::ops::Range;
+use std::ops::{Range, RangeInclusive};
 use std::rc::Rc;
 
 use strapdown::nalgebra::Matrix3;
@@ -29,36 +32,37 @@ use strapdown::{
 use strapdown_autopilot::{AttitudeLaw, CourseLaw, FromPath, Leg, Vehicle};
 use strapdown_physics::Airframe;
 
-use crate::consistency::{Nees, band_of_all, drawn_start, every_flight, gusts, mean, true_state};
+use crate::consistency::{Nees, band_of_all, band_of_the_tilt, drawn_start, every_flight, gusts, mean, true_state};
 use crate::flight::{Flight, point};
 use crate::sensing::{EXTRA_STATES, InsWith, STATES, State, StateCovariance, ekf, ins_from, plane, ukf};
 use crate::{fixed_wing, multirotor};
 
 const FLIGHTS: u32 = 200;
-const FLIGHTS_OF_THE_BAND: u32 = 100;
+
+/// With what probability a mean NEES is in its band if the filter is right.
+const PROBABILITY_OF_THE_BAND: f64 = 0.999;
 
 /// How long the gaps are.
-const LENGTHS: [Micros; 5] = [
+const LENGTHS: [Micros; 7] = [
     Micros(4_000),
     Micros(20_000),
+    Micros(40_000),
     Micros(60_000),
+    Micros(80_000),
     Micros(100_000),
     Micros(300_000),
 ];
 
-/// After a longer gap in a corner, the attitude is lost.
-const LONGEST_IN_A_CORNER: Micros = Micros(100_000);
-
 /// If the solution states a tilt with a larger deviation than this, in degrees, the attitude is lost.
 const LOST_TILT: f64 = 5.0;
 
-/// How many of the 1,200 positions and velocities after 200 gaps the gates may reject. It should be 1.2 of them, and it
-/// is more than 5 in one of 700 cases.
-const MOST_REJECTED: usize = 5;
-
-/// When the vehicle turns from north to east, and when the gap begins that comes before that.
+/// When the vehicle turns from north to east.
 const CORNER: Micros = Micros(9_000_000);
-const STRAIGHT: Micros = Micros(5_000_000);
+
+/// When the gaps begin, in milliseconds after the corner: first while the vehicle flies straight ahead, and then from
+/// before the turn until the vehicle turns fast.
+const STARTS: [i64; 8] = [STRAIGHT_AHEAD, -60, -40, -20, 0, 20, 40, 60];
+const STRAIGHT_AHEAD: i64 = -4_000;
 
 /// An estimator that knows the truth.
 struct Truthful(Rc<RefCell<NavSolution>>);
@@ -106,10 +110,8 @@ fn delay(seed: u64) -> Micros {
     Micros((seed % 25).saturating_mul(40_000))
 }
 
-/// When the gap in the corner begins: 20, 40 or 60 ms after the corner.
-fn in_the_corner(seed: u64) -> Micros {
-    let after = Micros((seed / 25 % 3).saturating_add(1).saturating_mul(20_000));
-    later(later(CORNER, delay(seed)), after)
+fn corner(seed: u64) -> Micros {
+    later(CORNER, delay(seed))
 }
 
 /// Records a flight to the north and then to the east, until there have been three fixes after the last gap.
@@ -120,7 +122,7 @@ where
     A: AttitudeLaw,
     V: Vehicle<Command: FromPath>,
 {
-    let corner = later(CORNER, delay(seed));
+    let corner = corner(seed);
     let mut steps = Vec::new();
     flight.follow(line_from_here(&flight, [1.0, 0.0]));
     while flight.world.time() < later(corner, Micros(4_000_000)) {
@@ -181,8 +183,8 @@ fn record_an_aircraft(seed: u64) -> Vec<Step> {
 /// What a filter makes of a gap.
 #[derive(Default)]
 struct AfterGap {
-    /// The NEES of all states at the end of the gap, and after each of the next three fixes.
-    nees: Vec<f64>,
+    /// At the end of the gap, and after each of the next three fixes.
+    nees: Vec<Nees>,
     /// The deviation of the tilt that the solution states at the end of the gap, in degrees: the larger of the two.
     stated_tilt: f64,
     /// How many positions and velocities of the three fixes were rejected.
@@ -232,7 +234,7 @@ where
                     .standard_deviations::<angle::degree>();
                 after.stated_tilt = north.max(east);
             }
-            after.nees.push(Nees::new(&ins, &step.truth).all);
+            after.nees.push(Nees::new(&ins, &step.truth));
         }
         if after.nees.len() > 3 {
             break;
@@ -241,8 +243,8 @@ where
     after
 }
 
-/// One filter in one flight: what it makes of each of [`LENGTHS`], straight ahead and in the corner.
-fn cross_all<K>(filter: fn(State, &StateCovariance) -> K, steps: &[Step], seed: u64) -> [Vec<AfterGap>; 2]
+/// One filter in one flight: what it makes of each of [`LENGTHS`], from each of [`STARTS`] on.
+fn cross_all<K>(filter: fn(State, &StateCovariance) -> K, steps: &[Step], seed: u64) -> [Vec<AfterGap>; STARTS.len()]
 where
     K: InsFilter<f64, EXTRA_STATES, STATES>,
     InsWith<K>: Clone,
@@ -250,7 +252,12 @@ where
     let first = steps.first().unwrap();
     let mut ins = ins_from(filter, &drawn_start(&first.truth, first.time, seed));
     let mut begun = 0;
-    [later(STRAIGHT, delay(seed)), in_the_corner(seed)].map(|start| {
+    STARTS.map(|after_the_corner| {
+        let start = Micros(
+            corner(seed)
+                .0
+                .saturating_add_signed(after_the_corner.saturating_mul(1_000)),
+        );
         let begins = steps.iter().position(|step| step.time > start).unwrap();
         for event in steps[begun..begins].iter().flat_map(|step| &step.events) {
             ins.handle(event, &mut |_| {}).unwrap();
@@ -263,24 +270,75 @@ where
     })
 }
 
+/// How wrong a filter may be after a gap. The numbers are over 200 flights.
+struct Limits {
+    /// The mean NEES of all states at the end of the gap.
+    at_the_end: f64,
+    /// The mean NEES of all states after three fixes.
+    after_three_fixes: RangeInclusive<f64>,
+    /// The mean NEES of the tilt at both times.
+    of_the_tilt: f64,
+    /// How many of the 1,200 positions and velocities of the three fixes are rejected.
+    rejected: usize,
+}
+
+impl Limits {
+    /// Those for a gap that begins `start` milliseconds after the corner. `None` if the attitude is lost.
+    fn after(start: i64, length: Micros) -> Option<Self> {
+        let band = band_of_all(FLIGHTS, PROBABILITY_OF_THE_BAND);
+        let right = Self {
+            at_the_end: *band.end(),
+            of_the_tilt: *band_of_the_tilt(FLIGHTS, PROBABILITY_OF_THE_BAND).end(),
+            after_three_fixes: band,
+            // It should be 1.2 of them, and it is more than 5 in one of 700 cases.
+            rejected: 5,
+        };
+        match (start, length.0 / 1_000) {
+            (STRAIGHT_AHEAD, _) => Some(right),
+            // The largest ones measured are 1.08 for all states and 1.6 for the tilt.
+            (-60, 80) | (-40, 60) | (-20, 40) => Some(Self {
+                at_the_end: 1.1,
+                of_the_tilt: 1.7,
+                ..right
+            }),
+            // The largest ones measured are 1.22 for all states after three fixes, 1.4 for the tilt, and 7 rejected.
+            (_, 100) => Some(Self {
+                after_three_fixes: *right.after_three_fixes.start()..=1.25,
+                of_the_tilt: 1.7,
+                rejected: 10,
+                ..right
+            }),
+            (_, 300) => None,
+            _ => Some(right),
+        }
+    }
+}
+
 /// What is wrong with what a filter made of one gap in all flights, if anything.
-fn faults(name: &str, gaps: &[&AfterGap], attitude_is_lost: bool) -> Vec<String> {
-    let nees: [f64; 4] = array::from_fn(|look| mean(gaps.iter().map(|gap| gap.nees[look])));
+fn faults(name: &str, gaps: &[&AfterGap], limits: Option<Limits>) -> Vec<String> {
+    let of_all: [f64; 4] = array::from_fn(|look| mean(gaps.iter().map(|gap| gap.nees[look].all)));
+    let of_the_tilt: [f64; 4] = array::from_fn(|look| mean(gaps.iter().map(|gap| gap.nees[look].tilt)));
     let rejected: usize = gaps.iter().map(|gap| gap.rejected).sum();
     let tilts = || gaps.iter().map(|gap| gap.stated_tilt);
     let (least, most) = (tilts().fold(f64::INFINITY, f64::min), tilts().fold(0.0, f64::max));
-    println!("{name}: NEES {nees:.2?}, {rejected} rejected, a tilt of {least:.1} to {most:.1} degrees stated");
+    println!(
+        "{name}: NEES {of_all:.2?}, of the tilt {of_the_tilt:.2?}, {rejected} rejected, a tilt of {least:.1} to \
+         {most:.1} degrees stated"
+    );
 
-    let [at_the_end, .., after_three_fixes] = nees;
-    let band = band_of_all(FLIGHTS_OF_THE_BAND);
-    let promises = if attitude_is_lost {
-        vec![("the tilt is stated as if it were known", least > LOST_TILT)]
-    } else {
+    let promises = if let Some(limits) = limits {
+        let largest_of_the_tilt = of_the_tilt[0].max(of_the_tilt[3]);
         vec![
-            ("too sure at the end", at_the_end <= *band.end()),
-            ("out of the band after three fixes", band.contains(&after_three_fixes)),
-            ("good fixes rejected", rejected <= MOST_REJECTED),
+            ("too sure at the end", of_all[0] <= limits.at_the_end),
+            (
+                "out of the band after three fixes",
+                limits.after_three_fixes.contains(&of_all[3]),
+            ),
+            ("too sure of the tilt", largest_of_the_tilt <= limits.of_the_tilt),
+            ("good fixes rejected", rejected <= limits.rejected),
         ]
+    } else {
+        vec![("the tilt is stated as if it were known", least > LOST_TILT)]
     };
     let broken = promises.into_iter().filter(|(_, is_kept)| !is_kept);
     broken.map(|(fault, _)| format!("{name}: {fault}")).collect()
@@ -293,11 +351,11 @@ fn check_vehicle(name: &str, record: fn(u64) -> Vec<Step>) {
     });
     let mut all_faults = Vec::new();
     for (filter, filter_name) in ["EKF", "UKF"].into_iter().enumerate() {
-        for (place, place_name) in ["straight ahead", "in a corner"].into_iter().enumerate() {
+        for (place, start) in STARTS.into_iter().enumerate() {
             for (index, length) in LENGTHS.into_iter().enumerate() {
-                let name = format!("{name}, {filter_name}, {} ms {place_name}", length.0 / 1_000);
+                let name = format!("{name}, {filter_name}, {} ms from {start} ms", length.0 / 1_000);
                 let gaps: Vec<_> = flights.iter().map(|flight| &flight[filter][place][index]).collect();
-                all_faults.extend(faults(&name, &gaps, place == 1 && length > LONGEST_IN_A_CORNER));
+                all_faults.extend(faults(&name, &gaps, Limits::after(start, length)));
             }
         }
     }

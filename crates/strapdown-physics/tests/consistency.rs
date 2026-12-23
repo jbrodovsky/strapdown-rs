@@ -10,7 +10,7 @@
 //! The test cannot see everything. These pass all of its cases: no Coriolis term, no Earth
 //! rotation in the attitude, no coning or sculling correction (`tests/mechanization.rs` is there
 //! for those), accelerometer noise of 0.7 times the true one, zero bias walks, and a start whose
-//! deviations are 0.85 times those from which its errors are drawn. From 0.8 to 0.7 times, only cases
+//! deviations are 0.9 times those from which its errors are drawn. From 0.85 to 0.7 times, only cases
 //! with a gap fail.
 //!
 //! It only flies the weave, which turns and accelerates all the time. So it cannot see that a filter
@@ -389,8 +389,9 @@ where
 
 #[test]
 fn ekf_after_gaps_at_every_phase_of_the_weave() {
-    // The weave accelerates all the time, but smoothly. After about 60 to 200 ms, the filter allows for more than that,
-    // and it is too careful for some seconds: over 500 runs, the NEES was 0.87 of what it should be after three fixes.
+    // The weave accelerates all the time, but smoothly. After about 40 to 200 ms, the filter allows for more than that,
+    // and it is too careful for some seconds: over 500 runs, the NEES was 0.87 to 0.93 of what it should be after three
+    // fixes.
     assert_consistent_after(ekf::<f64>, Micros(100_000), false);
     assert_consistent_after(ekf::<f64>, Micros(300_000), true);
     assert_consistent_after(ekf::<f64>, Micros(1_000_000), true);
