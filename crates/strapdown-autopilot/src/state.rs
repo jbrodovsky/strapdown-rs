@@ -67,14 +67,16 @@ mod tests {
     use strapdown::uom::si::f64::{Angle, Length, Pressure};
     use strapdown::uom::si::{acceleration, angle, angular_velocity, length, pressure, velocity};
     use strapdown::{
-        AngularRate, Body, Covariance, Geodetic, Ltp, Micros, NavError, NavSolution, RollPitchHeading, Rot,
-        TangentPlane, Vec3, earth_rate,
+        AngularRate, Body, Covariance, Geodetic, LatitudeLongitude, Ltp, Micros, NavError, NavSolution,
+        RollPitchHeading, Rot, TangentPlane, Vec3, earth_rate,
     };
 
     fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
         Geodetic::new(
-            Angle::new::<angle::degree>(latitude_degrees),
-            Angle::new::<angle::degree>(longitude_degrees),
+            LatitudeLongitude {
+                latitude: Angle::new::<angle::degree>(latitude_degrees),
+                longitude: Angle::new::<angle::degree>(longitude_degrees),
+            },
             Length::new::<length::meter>(height_meters),
         )
         .unwrap()
@@ -93,7 +95,7 @@ mod tests {
     }
 
     fn gyro_bias() -> Vec3<Body, AngularRate> {
-        Vec3::new::<angular_velocity::degree_per_second>(0.3, -0.2, 0.1)
+        Vec3::forward_right_down::<angular_velocity::degree_per_second>(0.3, -0.2, 0.1)
     }
 
     /// The solution of a vehicle at rest at `place`, with [`attitude`] and [`gyro_bias`].
@@ -103,7 +105,7 @@ mod tests {
             position: place.to_ecef(),
             velocity: Vec3::zeros(),
             attitude: TangentPlane::new(origin()).axes() * attitude(),
-            accel_bias: Vec3::new::<acceleration::meter_per_second_squared>(0.1, 0.2, 0.3),
+            accel_bias: Vec3::forward_right_down::<acceleration::meter_per_second_squared>(0.1, 0.2, 0.3),
             gyro_bias: gyro_bias(),
             position_covariance: Covariance::from_standard_deviations::<length::meter>([1.0; 3]),
             velocity_covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([0.1; 3]),
@@ -143,7 +145,7 @@ mod tests {
 
     #[test]
     fn a_turn_relative_to_the_earth_is_the_rate() {
-        let turn = Vec3::new::<angular_velocity::degree_per_second>(10.0, -20.0, 30.0);
+        let turn = Vec3::forward_right_down::<angular_velocity::degree_per_second>(10.0, -20.0, 30.0);
         let state = flight_state(&at_rest(origin()), turn).unwrap();
         let off = (state.rate - turn).norm().get::<angular_velocity::radian_per_second>();
         assert!(off < 1e-12, "{off} rad/s");
@@ -152,8 +154,8 @@ mod tests {
     #[test]
     fn position_velocity_and_attitude_are_along_the_plane() {
         let plane = TangentPlane::new(origin());
-        let position = Vec3::<Ltp, _>::new::<length::meter>(300.0, -400.0, -50.0);
-        let velocity = Vec3::<Ltp, _>::new::<velocity::meter_per_second>(5.0, 6.0, -7.0);
+        let position = Vec3::<Ltp, _>::north_east_down::<length::meter>(300.0, -400.0, -50.0);
+        let velocity = Vec3::<Ltp, _>::north_east_down::<velocity::meter_per_second>(5.0, 6.0, -7.0);
         let solution = NavSolution {
             position: plane.to_ecef(&position),
             velocity: plane.axes() * velocity,
@@ -171,7 +173,7 @@ mod tests {
     #[test]
     fn a_position_without_a_height_is_refused() {
         let solution = NavSolution {
-            position: Vec3::new::<length::meter>(f64::NAN, 0.0, 0.0),
+            position: Vec3::earth_fixed::<length::meter>(f64::NAN, 0.0, 0.0),
             ..at_rest(origin())
         };
         let refused = flight_state(&solution, Vec3::zeros());

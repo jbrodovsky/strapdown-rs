@@ -760,7 +760,7 @@ mod tests {
 
     use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
     use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
-    use strapdown::{Geodetic, Micros, Rot, StartSigmas, StartState, Vec3};
+    use strapdown::{Geodetic, LatitudeLongitude, Micros, Rot, StartSigmas, StartState, Vec3};
 
     use super::{CHUNK_BYTES, LogError, LogItem, LogWriter};
 
@@ -800,8 +800,10 @@ mod tests {
         LogItem::Start(StartState {
             time: Micros(0),
             position: Geodetic::new(
-                Angle::new::<angle::degree>(45.0),
-                Angle::new::<angle::degree>(10.0),
+                LatitudeLongitude {
+                    latitude: Angle::new::<angle::degree>(45.0),
+                    longitude: Angle::new::<angle::degree>(10.0),
+                },
                 Length::new::<length::meter>(100.0),
             )
             .unwrap()

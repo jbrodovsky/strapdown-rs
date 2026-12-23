@@ -58,19 +58,19 @@
 //!     approach_speed: Velocity::new::<velocity::meter_per_second>(3.0),
 //! };
 //! let mut vehicle = Multirotor::new(&properties, &response)?;
-//! let limits = torque_limits(Vec3::new::<torque::newton_meter>(2.5, 2.5, 0.23))?;
+//! let limits = torque_limits(Vec3::forward_right_down::<torque::newton_meter>(2.5, 2.5, 0.23))?;
 //! let inertia = Matrix3::from_diagonal(&Vector3::new(0.0217, 0.0217, 0.0400));
 //! let mut law = AttitudeController::new(AttitudeGains { attitude: 3.0, rate: 0.5 }, inertia, limits)?;
 //!
 //! let command = TrajectoryPoint {
-//!     position: Vec3::new::<length::meter>(1.0, 0.0, -100.0),
+//!     position: Vec3::north_east_down::<length::meter>(1.0, 0.0, -100.0),
 //!     velocity: Vec3::zeros(),
 //!     acceleration: Vec3::zeros(),
 //!     heading: Angle::new::<angle::degree>(0.0),
 //! };
 //! let now = FlightState {
 //!     time: Micros(0),
-//!     position: Vec3::new::<length::meter>(0.0, 0.0, -100.0),
+//!     position: Vec3::north_east_down::<length::meter>(0.0, 0.0, -100.0),
 //!     velocity: Vec3::zeros(),
 //!     attitude: Rot::identity(),
 //!     rate: Vec3::zeros(),
@@ -535,7 +535,7 @@ mod tests {
     /// Staying at a point this many metres from the origin.
     fn stay_at(north: f64, east: f64, down: f64) -> TrajectoryPoint {
         TrajectoryPoint {
-            position: Vec3::new::<length::meter>(north, east, down),
+            position: Vec3::north_east_down::<length::meter>(north, east, down),
             velocity: Vec3::zeros(),
             acceleration: Vec3::zeros(),
             heading: Angle::new::<angle::degree>(0.0),
@@ -572,7 +572,7 @@ mod tests {
 
     fn demand(roll: f64, pitch: f64, yaw: f64, thrust: f64) -> TorqueThrust {
         TorqueThrust {
-            torque: Vec3::new::<torque::newton_meter>(roll, pitch, yaw),
+            torque: Vec3::forward_right_down::<torque::newton_meter>(roll, pitch, yaw),
             thrust: Force::new::<force::newton>(thrust),
         }
     }
@@ -618,8 +618,8 @@ mod tests {
     #[test]
     fn it_stays_upright_whatever_pulls_it_down() {
         let dive = TrajectoryPoint {
-            velocity: Vec3::new::<velocity::meter_per_second>(0.0, 0.0, 50.0),
-            acceleration: Vec3::new::<acceleration::meter_per_second_squared>(0.0, 0.0, 30.0),
+            velocity: Vec3::north_east_down::<velocity::meter_per_second>(0.0, 0.0, 50.0),
+            acceleration: Vec3::north_east_down::<acceleration::meter_per_second_squared>(0.0, 0.0, 30.0),
             ..stay_at(0.0, 0.0, 1000.0)
         };
         let wanted = wanted(&mut vehicle(), &dive, &level());
@@ -679,7 +679,7 @@ mod tests {
     #[test]
     fn it_learns_the_wind_unless_a_limit_holds_it_back() {
         let drift = TrajectoryPoint {
-            velocity: Vec3::new::<velocity::meter_per_second>(0.5, 0.0, 0.0),
+            velocity: Vec3::north_east_down::<velocity::meter_per_second>(0.5, 0.0, 0.0),
             ..stay_at(0.0, 0.0, 0.0)
         };
         let free = learned_tilt(&drift, |_| {});

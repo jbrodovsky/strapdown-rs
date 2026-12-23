@@ -6,7 +6,9 @@
 //! [`PositionModel`] three, [`VelocityModel`] three and [`GroundVelocityModel`] two. Phones
 //! report speed and bearing but no vertical speed, and so give only the last kind of velocity.
 //!
-//! The models' Jacobians are with respect to the error state of [`NavState`].
+//! `estimate` calculates with plain numbers, so those that a model gives it are in SI units: a velocity in
+//! m/s and its noise in (m/s)^2, and the noise of a position in m^2. The Jacobians are with respect to the
+//! error state of [`NavState`].
 
 use core::marker::PhantomData;
 
@@ -39,11 +41,13 @@ use crate::{
 /// ```
 /// use strapdown::uom::si::f64::{Angle, Length, Velocity};
 /// use strapdown::uom::si::{angle, length, velocity};
-/// use strapdown::{Covariance, FixVelocity, Geodetic, GnssFix};
+/// use strapdown::{Covariance, FixVelocity, Geodetic, GnssFix, LatitudeLongitude};
 ///
 /// let place = Geodetic::new(
-///     Angle::new::<angle::degree>(40.0),
-///     Angle::new::<angle::degree>(-75.0),
+///     LatitudeLongitude {
+///         latitude: Angle::new::<angle::degree>(40.0),
+///         longitude: Angle::new::<angle::degree>(-75.0),
+///     },
 ///     Length::new::<length::meter>(100.0),
 /// )?;
 /// let fix = GnssFix {
@@ -64,55 +68,114 @@ use crate::{
 ///
 /// ```
 /// use strapdown::nalgebra::Matrix3;
+/// use strapdown::uom::si::length;
 /// use strapdown::{Covariance, Ned, Position};
 ///
 /// // In m^2, along north, east and down.
 /// let reported = Matrix3::<f32>::new(4.0, 1.000_01, 0.0, 1.0, 4.0, 0.0, 0.0, 0.0, 9.0).cast::<f64>();
-/// let covariance = Covariance::<Ned, Position>::from_si((reported + reported.transpose()) / 2.0);
+/// let covariance = Covariance::<Ned, Position>::new::<length::meter>((reported + reported.transpose()) / 2.0);
 /// assert_eq!(covariance.si(), &covariance.si().transpose());
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GnssFix {
-    /// The antenna's position.
+    /// The antenna's position along the Earth-fixed axes. [`Geodetic::to_ecef`] gives it.
     pub position: Vec3<Ecef, Position>,
     /// The covariance of the position along north, east and down at the fix.
     pub position_covariance: Covariance<Ned, Position>,
-    /// The antenna's velocity, if the receiver reports one.
+    /// The antenna's velocity, if the receiver reports one. [`FixVelocity`] says along which axes it is.
     pub velocity: FixVelocity,
 }
 
 impl GnssFix {
-    /// Checks that the fix has finite numbers, covariances that can be one, and a latitude.
+    /// Checks that the fix has finite numbers, covariances that can be one, and a latitude. The error names the
+    /// part of the fix.
     pub(crate) fn check(&self) -> Result<(), NavError> {
-        let (velocity_finite, velocity_possible) = match &self.velocity {
-            FixVelocity::None => (true, true),
+        let position_covariance = self.position_covariance.si();
+        let (velocity_finite, velocity_covariance_finite, velocity_covariance_possible) = match &self.velocity {
+            FixVelocity::None => (true, true, true),
             FixVelocity::Ground {
                 north,
                 east,
                 covariance,
             } => (
-                north.value.is_finite() && east.value.is_finite() && is_finite(covariance.si()),
+                north.value.is_finite() && east.value.is_finite(),
+                is_finite(covariance.si()),
                 is_covariance(covariance.si()),
             ),
             FixVelocity::Full { velocity, covariance } => (
-                is_finite(velocity.si()) && is_finite(covariance.si()),
+                is_finite(velocity.si()),
+                is_finite(covariance.si()),
                 is_covariance(covariance.si()),
             ),
         };
-        let position_covariance = self.position_covariance.si();
-        if !(velocity_finite && is_finite(self.position.si()) && is_finite(position_covariance)) {
-            return Err(NavError::NonFinite { what: "gnss" });
+        for (finite, what) in [
+            (is_finite(self.position.si()), "gnss position"),
+            (is_finite(position_covariance), "gnss position covariance"),
+            (velocity_finite, "gnss velocity"),
+            (velocity_covariance_finite, "gnss velocity covariance"),
+        ] {
+            if !finite {
+                return Err(NavError::NonFinite { what });
+            }
         }
-        if !(velocity_possible && is_covariance(position_covariance)) {
-            return Err(NavError::Invalid {
-                what: "gnss covariance",
-            });
+        for (possible, what) in [
+            (is_covariance(position_covariance), "gnss position covariance"),
+            (velocity_covariance_possible, "gnss velocity covariance"),
+        ] {
+            if !possible {
+                return Err(NavError::Invalid { what });
+            }
         }
         Geodetic::from_ecef(&self.position).map(|_| ())
     }
 }
 
 /// The velocity part of a [`GnssFix`]: the antenna's velocity relative to the Earth.
+///
+/// # Examples
+///
+/// A receiver gives all three components along north, east and down. The place of the fix turns them into the
+/// Earth-fixed axes:
+///
+/// ```
+/// use strapdown::uom::si::f64::{Angle, Length};
+/// use strapdown::uom::si::{angle, length, velocity};
+/// use strapdown::{Covariance, FixVelocity, Geodetic, LatitudeLongitude, Vec3};
+///
+/// let place = Geodetic::new(
+///     LatitudeLongitude {
+///         latitude: Angle::new::<angle::degree>(40.0),
+///         longitude: Angle::new::<angle::degree>(-75.0),
+///     },
+///     Length::new::<length::meter>(100.0),
+/// )?;
+/// let velocity = FixVelocity::Full {
+///     velocity: place.ned_to_ecef() * Vec3::north_east_down::<velocity::meter_per_second>(10.0, 0.0, 0.0),
+///     covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([0.5, 0.5, 1.0]),
+/// };
+/// # Ok::<(), strapdown::NavError>(())
+/// ```
+///
+/// Without that turn, it does not compile:
+///
+/// ```compile_fail,E0277
+/// use strapdown::uom::si::f64::{Angle, Length};
+/// use strapdown::uom::si::{angle, length, velocity};
+/// use strapdown::{Covariance, FixVelocity, Geodetic, LatitudeLongitude, Vec3};
+///
+/// let place = Geodetic::new(
+///     LatitudeLongitude {
+///         latitude: Angle::new::<angle::degree>(40.0),
+///         longitude: Angle::new::<angle::degree>(-75.0),
+///     },
+///     Length::new::<length::meter>(100.0),
+/// )?;
+/// let velocity = FixVelocity::Full {
+///     velocity: Vec3::north_east_down::<velocity::meter_per_second>(10.0, 0.0, 0.0),
+///     covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([0.5, 0.5, 1.0]),
+/// };
+/// # Ok::<(), strapdown::NavError>(())
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum FixVelocity {
     /// The receiver reports no velocity.
@@ -128,7 +191,8 @@ pub enum FixVelocity {
     },
     /// All three components.
     Full {
-        /// The velocity.
+        /// The velocity along the Earth-fixed axes, not along north, east and down as receivers give it. The
+        /// examples show how to turn one.
         velocity: Vec3<Ecef, LinearVelocity>,
         /// The covariance of the velocity along north, east and down at the fix.
         covariance: Covariance<Ned, LinearVelocity>,
@@ -146,16 +210,18 @@ pub enum FixVelocity {
 /// use strapdown::estimate::manifold::Manifold;
 /// use strapdown::uom::si::f64::{Angle, Length};
 /// use strapdown::uom::si::{angle, length};
-/// use strapdown::{EcefPoint, Geodetic, Vec3};
+/// use strapdown::{EcefPoint, Geodetic, LatitudeLongitude, Vec3};
 ///
 /// let place = Geodetic::new(
-///     Angle::new::<angle::degree>(40.0),
-///     Angle::new::<angle::degree>(-75.0),
+///     LatitudeLongitude {
+///         latitude: Angle::new::<angle::degree>(40.0),
+///         longitude: Angle::new::<angle::degree>(-75.0),
+///     },
 ///     Length::new::<length::meter>(100.0),
 /// )?;
 /// let here = place.to_ecef();
 /// let first: EcefPoint<f32> = EcefPoint::new(here);
-/// let second = EcefPoint::new(here + Vec3::new::<length::meter>(0.001, 0.0, 0.0));
+/// let second = EcefPoint::new(here + Vec3::earth_fixed::<length::meter>(0.001, 0.0, 0.0));
 /// assert!((second.boxminus(&first).x - 0.001).abs() < 1e-6);
 /// # Ok::<(), strapdown::NavError>(())
 /// ```
@@ -215,7 +281,7 @@ impl<T: RealField + Copy> PositionModel<T> {
     }
 }
 
-/// Predicts all three components of the antenna's velocity, along the Earth-fixed axes.
+/// Predicts all three components of the antenna's velocity, in m/s along the Earth-fixed axes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VelocityModel<T: RealField + Copy> {
     /// From the point the state describes to the antenna, along the body axes.
@@ -248,7 +314,7 @@ impl<T: RealField + Copy> VelocityModel<T> {
     }
 }
 
-/// Predicts the antenna's velocity to the north and to the east.
+/// Predicts the antenna's velocity to the north and to the east, in m/s.
 ///
 /// The axes are those at the antenna's predicted position. If that has no latitude, being within
 /// 50 km of the Earth's centre or not finite, the prediction is NaN and the Jacobian is an error,
@@ -460,14 +526,16 @@ mod tests {
     use super::{EcefPoint, FixVelocity, GnssFix, GroundVelocityModel, PositionModel, VelocityModel};
     use crate::process::sample_state;
     use crate::{
-        AngularRate, Body, Covariance, Geodetic, LinearVelocity, NavError, NavState, NavState15, NavState16, Ned,
-        Position, Rot, Vec3, earth_rate,
+        AngularRate, Body, Covariance, Geodetic, LatitudeLongitude, LinearVelocity, NavError, NavState, NavState15,
+        NavState16, Ned, Position, Rot, Vec3, earth_rate,
     };
 
     fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
         Geodetic::new(
-            Angle::new::<angle::degree>(latitude_degrees),
-            Angle::new::<angle::degree>(longitude_degrees),
+            LatitudeLongitude {
+                latitude: Angle::new::<angle::degree>(latitude_degrees),
+                longitude: Angle::new::<angle::degree>(longitude_degrees),
+            },
             Length::new::<length::meter>(height_meters),
         )
         .unwrap()
@@ -543,12 +611,12 @@ mod tests {
         let origin = place(0.0, 0.0, 0.0);
         NavState::new(
             origin.to_ecef(),
-            Vec3::new::<velocity::meter_per_second>(-3.0, 2.0, 1.0),
+            Vec3::earth_fixed::<velocity::meter_per_second>(-3.0, 2.0, 1.0),
             Rot::from_raw(*origin.ned_to_ecef().raw()),
         )
         .with_biases(
             Vec3::zeros(),
-            Vec3::new::<angular_velocity::radian_per_second>(0.0, 0.0, 0.5),
+            Vec3::forward_right_down::<angular_velocity::radian_per_second>(0.0, 0.0, 0.5),
         )
     }
 
@@ -556,9 +624,9 @@ mod tests {
     fn predictions_are_at_the_antenna() {
         let state = level_northbound();
         // An antenna 2 m ahead: 2 m north of the vehicle.
-        let ahead = Vec3::new::<length::meter>(2.0, 0.0, 0.0);
+        let ahead = Vec3::forward_right_down::<length::meter>(2.0, 0.0, 0.0);
         let position: PositionModel<f64> = PositionModel::new(&fix_at_origin(), ahead).unwrap();
-        let expected = state.position + Vec3::new::<length::meter>(0.0, 0.0, 2.0);
+        let expected = state.position + Vec3::earth_fixed::<length::meter>(0.0, 0.0, 2.0);
         assert!(
             (position.observe(&state).position - expected)
                 .norm()
@@ -569,7 +637,7 @@ mod tests {
         // antenna moves 2 m/s further east. The Earth's own rate is not a turn over the ground,
         // and is taken out: at the equator it is about the north axis, so it does not act on an
         // antenna to the north.
-        let rate = Vec3::new::<angular_velocity::radian_per_second>(0.0, 0.0, 1.5);
+        let rate = Vec3::forward_right_down::<angular_velocity::radian_per_second>(0.0, 0.0, 1.5);
         let velocity: VelocityModel<f64> =
             VelocityModel::new(&fix_at_origin().position, &unit_covariance(), ahead, rate).unwrap();
         assert!((velocity.observe(&state) - Vector3::new(-3.0, 4.0, 1.0)).norm() < 1e-9);
@@ -589,7 +657,7 @@ mod tests {
         let model: VelocityModel<f64> = VelocityModel::new(
             &fix_at_origin().position,
             &unit_covariance(),
-            Vec3::new::<length::meter>(0.0, 1000.0, 0.0),
+            Vec3::forward_right_down::<length::meter>(0.0, 1000.0, 0.0),
             rate,
         )
         .unwrap();
@@ -629,7 +697,7 @@ mod tests {
             PositionModel::<f64>::new(&centre, LEVER_ARM),
             Err(NavError::NearEarthCentre)
         );
-        let lost = Vec3::new::<length::meter>(f64::NAN, 0.0, 0.0);
+        let lost = Vec3::earth_fixed::<length::meter>(f64::NAN, 0.0, 0.0);
         assert_eq!(
             VelocityModel::<f64>::new(&lost, &unit_covariance(), LEVER_ARM, RATE),
             Err(NavError::NonFinite { what: "position" })
@@ -652,7 +720,7 @@ mod tests {
     fn f32_position_measurement_keeps_millimetres() {
         let start = place(45.0, -75.0, 100.0).to_ecef();
         let base: EcefPoint<f32> = EcefPoint::new(start);
-        let moved: EcefPoint<f32> = EcefPoint::new(start + Vec3::new::<length::meter>(0.001, 0.0, 0.0));
+        let moved: EcefPoint<f32> = EcefPoint::new(start + Vec3::earth_fixed::<length::meter>(0.001, 0.0, 0.0));
         let innovation = moved.boxminus(&base);
         let error = (innovation.map(f64::from) - Vector3::new(0.001, 0.0, 0.0)).amax();
         assert!(error < 1e-6, "lost {error:e} m");
@@ -661,7 +729,7 @@ mod tests {
     #[test]
     fn measured_positions_satisfy_the_manifold_axioms() {
         let base: EcefPoint<f64> = EcefPoint::new(place(45.0, -75.0, 100.0).to_ecef());
-        let target = EcefPoint::new(base.position + Vec3::new::<length::meter>(10.0, -20.0, 30.0));
+        let target = EcefPoint::new(base.position + Vec3::earth_fixed::<length::meter>(10.0, -20.0, 30.0));
         axioms::check(&base, &target, &Vector3::new(0.1, 0.2, -0.3), 1e-8).unwrap();
     }
 

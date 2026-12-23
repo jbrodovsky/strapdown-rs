@@ -111,7 +111,7 @@ pub struct Allocated<A> {
 ///             },
 ///             // No actuator turns it about the other two axes, so all of that is missing.
 ///             missing: TorqueThrust {
-///                 torque: Vec3::new::<torque::newton_meter>(roll, pitch, 0.0),
+///                 torque: Vec3::forward_right_down::<torque::newton_meter>(roll, pitch, 0.0),
 ///                 thrust: Force::new::<force::newton>(0.0),
 ///             },
 ///         })

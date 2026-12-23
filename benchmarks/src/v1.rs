@@ -6,7 +6,9 @@
 use nalgebra34::{Matrix3, Rotation3, Vector3};
 use strapdown::uom::si::f64::{Angle, Length};
 use strapdown::uom::si::{angle, length, velocity};
-use strapdown::{Body, Ecef, Geodetic, Micros, Motion, NavState15, Position, Quantity, UnitOf, Vec3, mechanize};
+use strapdown::{
+    Body, Ecef, Geodetic, LatitudeLongitude, Micros, Motion, NavState15, Position, Quantity, UnitOf, Vec3, mechanize,
+};
 use strapdown_physics::{PrescribedMotion, Weave};
 use strapdown_v1 as v1;
 
@@ -25,8 +27,10 @@ use strapdown_v1 as v1;
 /// of the Earth. A flight along the weave gives it no reason to.
 pub fn largest_difference(interval: Micros, duration: Micros) -> f64 {
     let start = Geodetic::new(
-        Angle::new::<angle::degree>(45.0),
-        Angle::new::<angle::degree>(10.0),
+        LatitudeLongitude {
+            latitude: Angle::new::<angle::degree>(45.0),
+            longitude: Angle::new::<angle::degree>(10.0),
+        },
         Length::new::<length::meter>(100.0),
     )
     .expect("the start is a place on the Earth");
@@ -77,8 +81,10 @@ fn local_level(state: &NavState15<f64>) -> v1::StrapdownState {
 /// The Earth-fixed position of a v1 state.
 fn ecef(state: &v1::StrapdownState) -> Vec3<Ecef, Position> {
     Geodetic::new(
-        Angle::new::<angle::radian>(state.latitude),
-        Angle::new::<angle::radian>(state.longitude),
+        LatitudeLongitude {
+            latitude: Angle::new::<angle::radian>(state.latitude),
+            longitude: Angle::new::<angle::radian>(state.longitude),
+        },
         Length::new::<length::meter>(state.altitude),
     )
     .expect("v1 left the latitudes of the Earth")

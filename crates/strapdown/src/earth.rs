@@ -4,11 +4,13 @@
 //! and the centrifugal acceleration of the turning frame.
 
 use core::f64::consts::FRAC_PI_2;
+use core::fmt;
 
 use nalgebra::{Matrix3, UnitQuaternion, Vector3};
 use uom::si::f64::{Angle, Length};
 use uom::si::{angle, length};
 
+use crate::frames::{Shown, in_degrees};
 use crate::{AngularRate, Ecef, LinearAcceleration, NavError, Ned, Position, Rot, Vec3};
 
 /// WGS84 semi-major axis, in metres.
@@ -28,36 +30,80 @@ const ROTATION_RATE: f64 = 7.292_115e-5;
 /// aren't unique, and Bowring's iteration can give a latitude beyond 90 degrees.
 const CENTRE_EXCLUSION_RADIUS: f64 = 50_000.0;
 
+/// A place on the ellipsoid, by its two angles. With a height, it is a [`Geodetic`].
+///
+/// Most places are still one with the two swapped, so no check would find that mistake. That is why each has
+/// its name here.
+///
+/// # Examples
+///
+/// ```
+/// use strapdown::LatitudeLongitude;
+/// use strapdown::uom::si::angle;
+/// use strapdown::uom::si::f64::Angle;
+///
+/// // 40 degrees north and 75 degrees west.
+/// let philadelphia = LatitudeLongitude {
+///     latitude: Angle::new::<angle::degree>(40.0),
+///     longitude: Angle::new::<angle::degree>(-75.0),
+/// };
+/// ```
+#[derive(Clone, Copy, PartialEq)]
+pub struct LatitudeLongitude {
+    /// The geodetic latitude, positive north.
+    pub latitude: Angle,
+    /// The longitude, positive east. It may be any finite angle: 190 degrees east is 170 degrees west.
+    pub longitude: Angle,
+}
+
+impl fmt::Debug for LatitudeLongitude {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LatitudeLongitude")
+            .field("latitude", &in_degrees(self.latitude))
+            .field("longitude", &in_degrees(self.longitude))
+            .finish()
+    }
+}
+
 /// A position given by WGS84 latitude, longitude and height.
 ///
 /// # Examples
 ///
 /// ```
-/// use strapdown::Geodetic;
+/// use strapdown::{Geodetic, LatitudeLongitude};
 /// use strapdown::uom::si::f64::{Angle, Length};
 /// use strapdown::uom::si::{angle, length};
 ///
 /// let position = Geodetic::new(
-///     Angle::new::<angle::degree>(40.0),
-///     Angle::new::<angle::degree>(-75.0),
+///     LatitudeLongitude {
+///         latitude: Angle::new::<angle::degree>(40.0),
+///         longitude: Angle::new::<angle::degree>(-75.0),
+///     },
 ///     Length::new::<length::meter>(100.0),
 /// )?;
 /// let back = Geodetic::from_ecef(&position.to_ecef())?;
 /// assert!((back.height() - position.height()).get::<length::meter>().abs() < 1e-8);
 /// # Ok::<(), strapdown::NavError>(())
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Geodetic {
     latitude: Angle,
     longitude: Angle,
     height: Length,
 }
 
+impl fmt::Debug for Geodetic {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Geodetic")
+            .field("latitude", &in_degrees(self.latitude))
+            .field("longitude", &in_degrees(self.longitude))
+            .field("height", &Shown(self.height.get::<length::meter>(), " m"))
+            .finish()
+    }
+}
+
 impl Geodetic {
-    /// The position at `latitude`, positive north, `longitude`, positive east, and `height` above the
-    /// ellipsoid, positive up.
-    ///
-    /// The longitude may be any finite angle: 190 degrees east is 170 degrees west.
+    /// The position `height` above `place` on the ellipsoid, or below it if that is negative.
     ///
     /// # Errors
     ///
@@ -67,29 +113,34 @@ impl Geodetic {
     /// # Examples
     ///
     /// ```
-    /// use strapdown::Geodetic;
+    /// use strapdown::{Geodetic, LatitudeLongitude};
     /// use strapdown::uom::si::f64::{Angle, Length};
     /// use strapdown::uom::si::{angle, length};
     ///
-    /// let longitude = Angle::new::<angle::degree>(10.0);
-    /// let height = Length::new::<length::meter>(100.0);
-    /// let position = Geodetic::new(Angle::new::<angle::degree>(45.0), longitude, height)?;
+    /// let place = LatitudeLongitude {
+    ///     latitude: Angle::new::<angle::degree>(45.0),
+    ///     longitude: Angle::new::<angle::degree>(10.0),
+    /// };
+    /// let position = Geodetic::new(place, Length::new::<length::meter>(100.0))?;
     /// # Ok::<(), strapdown::NavError>(())
     /// ```
     ///
     /// A bare number does not say whether it is in degrees or in radians:
     ///
     /// ```compile_fail,E0308
-    /// use strapdown::Geodetic;
+    /// use strapdown::{Geodetic, LatitudeLongitude};
     /// use strapdown::uom::si::f64::{Angle, Length};
     /// use strapdown::uom::si::{angle, length};
     ///
-    /// let longitude = Angle::new::<angle::degree>(10.0);
-    /// let height = Length::new::<length::meter>(100.0);
-    /// let position = Geodetic::new(45.0, longitude, height)?;
+    /// let place = LatitudeLongitude {
+    ///     latitude: 45.0,
+    ///     longitude: Angle::new::<angle::degree>(10.0),
+    /// };
+    /// let position = Geodetic::new(place, Length::new::<length::meter>(100.0))?;
     /// # Ok::<(), strapdown::NavError>(())
     /// ```
-    pub fn new(latitude: Angle, longitude: Angle, height: Length) -> Result<Self, NavError> {
+    pub fn new(place: LatitudeLongitude, height: Length) -> Result<Self, NavError> {
+        let LatitudeLongitude { latitude, longitude } = place;
         if !(latitude.value.is_finite() && longitude.value.is_finite() && height.value.is_finite()) {
             return Err(NavError::NonFinite {
                 what: "geodetic position",
@@ -128,7 +179,7 @@ impl Geodetic {
         // Radius of curvature in the prime vertical (Groves eq. 2.106).
         let radius = SEMI_MAJOR_AXIS / libm::sqrt(1.0 - ECCENTRICITY_SQUARED * sin_latitude * sin_latitude);
         let from_axis = (radius + height) * cos_latitude;
-        Vec3::new::<length::meter>(
+        Vec3::earth_fixed::<length::meter>(
             from_axis * cos_longitude,
             from_axis * sin_longitude,
             (radius * (1.0 - ECCENTRICITY_SQUARED) + height) * sin_latitude,
@@ -158,11 +209,11 @@ impl Geodetic {
         // Unlike `from_axis / cos_latitude - radius`, this form holds at the poles.
         let height = from_axis * cos_latitude + r.z * sin_latitude
             - SEMI_MAJOR_AXIS * libm::sqrt(1.0 - ECCENTRICITY_SQUARED * sin_latitude * sin_latitude);
-        Self::new(
-            Angle::new::<angle::radian>(latitude),
-            Angle::new::<angle::radian>(libm::atan2(r.y, r.x)),
-            Length::new::<length::meter>(height),
-        )
+        let place = LatitudeLongitude {
+            latitude: Angle::new::<angle::radian>(latitude),
+            longitude: Angle::new::<angle::radian>(libm::atan2(r.y, r.x)),
+        };
+        Self::new(place, Length::new::<length::meter>(height))
     }
 
     /// The rotation from north, east, down at this position to the Earth-fixed axes
@@ -233,9 +284,12 @@ pub(crate) fn gravity_gradient(position: &Vec3<Ecef, Position>) -> Matrix3<f64> 
 
 #[cfg(test)]
 mod tests {
-    use super::{Geodetic, earth_rate, gravity, gravity_gradient};
-    use crate::{Ecef, NavError, Ned, Vec3};
+    use super::{Geodetic, LatitudeLongitude, earth_rate, gravity, gravity_gradient};
+    use crate::{NavError, Vec3};
     use nalgebra::{Matrix3, Vector3};
+    use rand_chacha::ChaCha12Rng;
+    use rand_chacha::rand_core::{Rng, SeedableRng};
+    use std::format;
     use uom::si::f64::{Angle, Length};
     use uom::si::{acceleration, angle, angular_velocity, length};
 
@@ -246,7 +300,7 @@ mod tests {
     #[test]
     fn matches_independent_ecef_points() {
         let near = |g: Geodetic, x, y, z| {
-            let expected = Vec3::new::<length::meter>(x, y, z);
+            let expected = Vec3::earth_fixed::<length::meter>(x, y, z);
             assert!((g.to_ecef() - expected).norm().get::<length::meter>() < 1e-6);
         };
         near(
@@ -271,10 +325,41 @@ mod tests {
         assert_eq!(g.height(), Length::new::<length::meter>(100.0));
     }
 
+    #[test]
+    fn a_place_is_printed_in_degrees_and_metres() {
+        let philadelphia = LatitudeLongitude {
+            latitude: Angle::new::<angle::degree>(40.0),
+            longitude: Angle::new::<angle::degree>(-75.0),
+        };
+        assert_eq!(
+            format!("{philadelphia:?}"),
+            "LatitudeLongitude { latitude: 40°, longitude: -75° }"
+        );
+        assert_eq!(
+            format!("{:?}", place(40.0, -75.0, 100.0)),
+            "Geodetic { latitude: 40°, longitude: -75°, height: 100 m }"
+        );
+    }
+
+    #[test]
+    fn degrees_are_read_with_the_bits_of_to_degrees() {
+        let mut random = ChaCha12Rng::seed_from_u64(1);
+        let mut within = |degrees: f64| (f64::from(random.next_u32()) / f64::from(u32::MAX) * 2.0 - 1.0) * degrees;
+        for _ in 0..10_000 {
+            let g = place(within(90.0), within(180.0), 0.0);
+            for angle in [g.latitude(), g.longitude()] {
+                let degrees = angle.get::<angle::degree>();
+                assert_eq!(degrees.to_bits(), angle.value.to_degrees().to_bits(), "{degrees}");
+            }
+        }
+    }
+
     fn new_in_degrees(latitude: f64, longitude: f64, height: f64) -> Result<Geodetic, NavError> {
         Geodetic::new(
-            Angle::new::<angle::degree>(latitude),
-            Angle::new::<angle::degree>(longitude),
+            LatitudeLongitude {
+                latitude: Angle::new::<angle::degree>(latitude),
+                longitude: Angle::new::<angle::degree>(longitude),
+            },
             Length::new::<length::meter>(height),
         )
     }
@@ -309,15 +394,16 @@ mod tests {
         }
     }
 
+    /// Rounding doesn't take the latitude beyond 90 degrees there.
     #[test]
     fn a_pole_found_from_coordinates_is_a_place() {
         for latitude in [-90.0, 90.0] {
-            let found = Geodetic::from_ecef(&place(latitude, 30.0, 100.0).to_ecef()).unwrap();
-            assert!(Geodetic::new(found.latitude(), found.longitude(), found.height()).is_ok());
+            let found = Geodetic::from_ecef(&place(latitude, 30.0, 100.0).to_ecef());
+            assert!(found.is_ok(), "{latitude}: {found:?}");
         }
         for z in [-7e6, 7e6] {
-            let found = Geodetic::from_ecef(&Vec3::new::<length::meter>(0.0, 0.0, z)).unwrap();
-            assert!(Geodetic::new(found.latitude(), found.longitude(), found.height()).is_ok());
+            let found = Geodetic::from_ecef(&Vec3::earth_fixed::<length::meter>(0.0, 0.0, z));
+            assert!(found.is_ok(), "{z}: {found:?}");
         }
     }
 
@@ -341,27 +427,28 @@ mod tests {
     #[test]
     fn positions_within_50_km_of_the_centre_are_refused() {
         assert_eq!(
-            Geodetic::from_ecef(&Vec3::new::<length::meter>(0.0, 0.0, 49_999.0)),
+            Geodetic::from_ecef(&Vec3::earth_fixed::<length::meter>(0.0, 0.0, 49_999.0)),
             Err(NavError::NearEarthCentre)
         );
-        assert!(Geodetic::from_ecef(&Vec3::new::<length::meter>(0.0, 0.0, 50_001.0)).is_ok());
+        assert!(Geodetic::from_ecef(&Vec3::earth_fixed::<length::meter>(0.0, 0.0, 50_001.0)).is_ok());
     }
 
     /// Every half degree from pole to pole, the equator among them.
     #[test]
-    fn a_position_that_is_not_refused_has_a_latitude_that_new_accepts() {
+    fn a_position_outside_50_km_has_a_latitude() {
         for half_degrees in -180..=180 {
             let (sine, cosine) = (f64::from(half_degrees) / 2.0).to_radians().sin_cos();
             let at = |distance: f64| {
-                Geodetic::from_ecef(&Vec3::new::<length::meter>(distance * cosine, 0.0, distance * sine))
+                Geodetic::from_ecef(&Vec3::earth_fixed::<length::meter>(
+                    distance * cosine,
+                    0.0,
+                    distance * sine,
+                ))
             };
             // A millimetre further out, so that rounding can't bring the first one inside.
             for distance in [50_000.001, 51_000.0, 100_000.0, 6_000_000.0] {
-                let found = at(distance).unwrap();
-                assert!(
-                    Geodetic::new(found.latitude(), found.longitude(), found.height()).is_ok(),
-                    "{half_degrees} half degrees at {distance} m: {found:?}"
-                );
+                let found = at(distance);
+                assert!(found.is_ok(), "{half_degrees} half degrees at {distance} m: {found:?}");
             }
             assert_eq!(at(49_900.0), Err(NavError::NearEarthCentre));
         }
@@ -370,7 +457,7 @@ mod tests {
     #[test]
     fn a_position_too_far_for_its_height_to_be_a_number_is_refused() {
         assert_eq!(
-            Geodetic::from_ecef(&Vec3::new::<length::meter>(f64::MAX, f64::MAX, f64::MAX)),
+            Geodetic::from_ecef(&Vec3::earth_fixed::<length::meter>(f64::MAX, f64::MAX, f64::MAX)),
             Err(NavError::NonFinite {
                 what: "geodetic position"
             })
@@ -381,9 +468,9 @@ mod tests {
     fn non_finite_positions_are_refused() {
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             for r in [
-                Vec3::new::<length::meter>(bad, 0.0, 0.0),
-                Vec3::new::<length::meter>(7e6, bad, 0.0),
-                Vec3::new::<length::meter>(7e6, 0.0, bad),
+                Vec3::earth_fixed::<length::meter>(bad, 0.0, 0.0),
+                Vec3::earth_fixed::<length::meter>(7e6, bad, 0.0),
+                Vec3::earth_fixed::<length::meter>(7e6, 0.0, bad),
             ] {
                 assert_eq!(Geodetic::from_ecef(&r), Err(NavError::NonFinite { what: "position" }));
             }
@@ -393,7 +480,9 @@ mod tests {
     #[test]
     fn ned_axes_point_north_east_and_down() {
         let axes = place(0.0, 0.0, 0.0).ned_to_ecef();
-        let along = |x, y, z| (axes * Vec3::<Ned, _>::new::<length::meter>(x, y, z)).get::<length::meter>();
+        let along = |north, east, down| {
+            (axes * Vec3::north_east_down::<length::meter>(north, east, down)).get::<length::meter>()
+        };
         assert!((along(1.0, 0.0, 0.0) - Vector3::new(0.0, 0.0, 1.0)).norm() < 1e-15);
         assert!((along(0.0, 1.0, 0.0) - Vector3::new(0.0, 1.0, 0.0)).norm() < 1e-15);
         assert!((along(0.0, 0.0, 1.0) - Vector3::new(-1.0, 0.0, 0.0)).norm() < 1e-15);
@@ -403,7 +492,7 @@ mod tests {
     fn ned_down_points_against_height() {
         for lat in [-90.0, -33.5, 0.0, 40.0, 90.0] {
             let start = place(lat, -75.0, 100.0);
-            let step = start.ned_to_ecef() * Vec3::<Ned, _>::new::<length::meter>(0.0, 0.0, -1.0);
+            let step = start.ned_to_ecef() * Vec3::north_east_down::<length::meter>(0.0, 0.0, -1.0);
             let raised = Geodetic::from_ecef(&(start.to_ecef() + step)).unwrap();
             assert!(((raised.height() - start.height()).get::<length::meter>() - 1.0).abs() < 1e-6);
         }
@@ -411,7 +500,7 @@ mod tests {
 
     #[test]
     fn earth_turns_about_the_polar_axis() {
-        let expected = Vec3::<Ecef, _>::new::<angular_velocity::radian_per_second>(0.0, 0.0, 7.292_115e-5);
+        let expected = Vec3::earth_fixed::<angular_velocity::radian_per_second>(0.0, 0.0, 7.292_115e-5);
         assert_eq!(earth_rate(), expected);
     }
 

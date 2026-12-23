@@ -264,8 +264,8 @@ fn table_row(path: &Path, row: &Row<Timestamp, COLUMNS>) -> Result<TableRow, Imp
         .all(|number| !number.is_nan());
     Ok(TableRow {
         stamp: stamp.as_microsecond(),
-        rate: Vec3::new::<angular_velocity::radian_per_second>(gyro_x, gyro_y, gyro_z),
-        force: Vec3::new::<acceleration::meter_per_second_squared>(acc_x, acc_y, acc_z),
+        rate: Vec3::imu_axes::<angular_velocity::radian_per_second>(gyro_x, gyro_y, gyro_z),
+        force: Vec3::imu_axes::<acceleration::meter_per_second_squared>(acc_x, acc_y, acc_z),
         attitude: orientation([qw, qx, qy, qz]),
         fix: measured.then_some(report),
     })

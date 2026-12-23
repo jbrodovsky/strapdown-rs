@@ -41,12 +41,14 @@
 //! use strapdown::nalgebra::SVector;
 //! use strapdown::uom::si::f64::{Angle, Length};
 //! use strapdown::uom::si::{acceleration, angle, angular_velocity, force, length, mass, velocity};
-//! use strapdown::{Geodetic, Micros, Rot, Vec3, earth_rate, gravity};
+//! use strapdown::{Geodetic, LatitudeLongitude, Micros, Rot, Vec3, earth_rate, gravity};
 //! use strapdown_physics::{BodyState, Earth, Environment, FlightDynamics, Multirotor, Wind};
 //!
 //! let place = Geodetic::new(
-//!     Angle::new::<angle::degree>(45.0),
-//!     Angle::new::<angle::degree>(10.0),
+//!     LatitudeLongitude {
+//!         latitude: Angle::new::<angle::degree>(45.0),
+//!         longitude: Angle::new::<angle::degree>(10.0),
+//!     },
 //!     Length::new::<length::meter>(100.0),
 //! )?;
 //! let attitude = place.ned_to_ecef() * Rot::identity();
@@ -236,7 +238,7 @@ mod tests {
     fn loads(rotor_speeds: [f64; 4], velocity: [f64; 3]) -> Loads {
         let [forward, right, down] = velocity;
         let air = AirRelative {
-            velocity: Vec3::new::<velocity::meter_per_second>(forward, right, down),
+            velocity: Vec3::forward_right_down::<velocity::meter_per_second>(forward, right, down),
             air: standard_atmosphere(Length::new::<length::meter>(0.0)).unwrap(),
         };
         Multirotor::x500()

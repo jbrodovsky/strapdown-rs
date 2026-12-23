@@ -47,6 +47,9 @@ jobs:
           CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: true
       # Stable Rust doesn't check the error codes of `compile_fail` tests.
       - run: RUSTC_BOOTSTRAP=1 cargo test --doc --workspace
+      # Cargo gives all crates of a build one `uom`, with the features that any of them asks for. `unit!` makes
+      # a unit for each number type among those, and the workspace turns on only `f64`. These are defaults.
+      - run: cargo check -p strapdown --features uom/f32,uom/autoconvert
 
   doc:
     name: Docs

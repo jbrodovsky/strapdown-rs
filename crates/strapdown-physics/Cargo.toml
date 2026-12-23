@@ -10,6 +10,9 @@ repository.workspace = true
 categories.workspace = true
 keywords.workspace = true
 rust-version.workspace = true
+# NASA's page names no licence for the results that the test of its cases compares with, so the published crate
+# leaves them out, and the test with them, since it can't run without them.
+exclude = ["tests/nasa.rs", "tests/nasa_cases", "tests/fixtures/nasa"]
 
 [dependencies]
 libm.workspace = true

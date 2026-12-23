@@ -89,15 +89,19 @@ impl Withhold {
 /// ```
 /// use strapdown::uom::si::f64::{Angle, Length};
 /// use strapdown::uom::si::{angle, length};
-/// use strapdown::{Covariance, FixVelocity, Geodetic, GnssFix, Micros, Vec3};
+/// use strapdown::{Covariance, FixVelocity, Geodetic, GnssFix, LatitudeLongitude, Micros, Vec3};
 /// use strapdown_cli::score::{Track, horizontal_errors};
 ///
 /// let start = Geodetic::new(
-///     Angle::new::<angle::degree>(45.0),
-///     Angle::new::<angle::degree>(-75.0),
+///     LatitudeLongitude {
+///         latitude: Angle::new::<angle::degree>(45.0),
+///         longitude: Angle::new::<angle::degree>(-75.0),
+///     },
 ///     Length::new::<length::meter>(100.0),
 /// )?;
-/// let place = |east: f64| start.to_ecef() + start.ned_to_ecef() * Vec3::new::<length::meter>(0.0, east, 0.0);
+/// let place = |east: f64| {
+///     start.to_ecef() + start.ned_to_ecef() * Vec3::north_east_down::<length::meter>(0.0, east, 0.0)
+/// };
 /// let mut track = Track::default();
 /// track.push(Micros(0), place(0.0));
 /// track.push(Micros(1_000_000), place(20.0));
@@ -188,8 +192,9 @@ fn percentile(sorted: &[f64], percent: usize) -> f64 {
 /// How far `track` is from each of `fixes` at the time of the fix, in the plane of north and east
 /// there.
 ///
-/// A fix from before the track's first point or after its last one has no distance, so there may be
-/// fewer distances than fixes.
+/// Some fixes have no distance, so there may be fewer distances than fixes: one from before the track's
+/// first point or after its last one, and one within 50 km of the Earth's centre, where no direction is
+/// north (`NavError::NearEarthCentre`).
 pub fn horizontal_distances(track: &Track, fixes: &[(Micros, GnssFix)]) -> Vec<Length> {
     let distance = |(time, fix): &(Micros, GnssFix)| {
         let to_ned = Geodetic::from_ecef(&fix.position).ok()?.ned_to_ecef().inverse();
@@ -263,7 +268,7 @@ pub fn score_withheld(config: &EstimatorConfig, log: &Path, withhold: Withhold) 
 /// each run.
 ///
 /// Errors call the estimator `name`. `lever_arm` leads from the point that it navigates to the GNSS
-/// antenna.
+/// antenna, along the axes of the log's IMU data.
 ///
 /// An estimator may need time to find its attitude. During the first `settling` of each run it gets
 /// every fix, and nothing counts. After that `withhold` begins, as if the run started there, and

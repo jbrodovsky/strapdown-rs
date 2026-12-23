@@ -8,7 +8,9 @@
 use strapdown::nalgebra::{Matrix3, SVector, Vector3};
 use strapdown::uom::si::f64::{Angle, AngularVelocity, Length, Time, Velocity};
 use strapdown::uom::si::{angle, length, time, torque, velocity};
-use strapdown::{AngularRate, Body, Geodetic, Ltp, Micros, Rot, TangentPlane, TorqueVector, Vec3, earth_rate};
+use strapdown::{
+    AngularRate, Body, Geodetic, LatitudeLongitude, Ltp, Micros, Rot, TangentPlane, TorqueVector, Vec3, earth_rate,
+};
 use strapdown_autopilot::regulate::OutputLimits;
 use strapdown_autopilot::regulate::geometric::{AttitudeController, AttitudeGains};
 use strapdown_autopilot::regulate::pid::{Gains, Pid};
@@ -77,7 +79,7 @@ fn vehicle() -> Multirotor {
 
 /// The torque that the motors have to spare in a hover, as `tests/attitude.rs` calculates it, in N m.
 fn spare_torque() -> [OutputLimits<f64>; 3] {
-    torque_limits(Vec3::new::<torque::newton_meter>(2.5, 2.5, 0.23)).unwrap()
+    torque_limits(Vec3::forward_right_down::<torque::newton_meter>(2.5, 2.5, 0.23)).unwrap()
 }
 
 /// With the x500's inertia of 0.0217 kg m^2, these gains turn it at `sqrt(3 / 0.0217)` = 11.8 rad/s, well damped.
@@ -104,7 +106,7 @@ fn seconds(number: f64) -> Time {
 /// Staying at a point, in metres on the tangent plane, with the nose to the north.
 fn hover_at(north: f64, east: f64, down: f64) -> TrajectoryPoint {
     TrajectoryPoint {
-        position: Vec3::new::<length::meter>(north, east, down),
+        position: Vec3::north_east_down::<length::meter>(north, east, down),
         velocity: Vec3::zeros(),
         acceleration: Vec3::zeros(),
         heading: Angle::new::<angle::degree>(0.0),
@@ -113,7 +115,7 @@ fn hover_at(north: f64, east: f64, down: f64) -> TrajectoryPoint {
 
 /// A steady wind of 5 m/s.
 fn wind() -> Wind {
-    Wind::Steady(Vec3::new::<velocity::meter_per_second>(3.0, -4.0, 0.0))
+    Wind::Steady(Vec3::north_east_down::<velocity::meter_per_second>(3.0, -4.0, 0.0))
 }
 
 /// An x500 in the air, with all that it needs to fly.
@@ -128,8 +130,10 @@ impl<L: AttitudeLaw> Flight<L> {
     /// Level and at rest at `start`, with rotors that just carry the weight.
     fn new(law: L, start: &TrajectoryPoint, wind: Wind, torque: Vec3<Body, TorqueVector>) -> Self {
         let origin = Geodetic::new(
-            Angle::new::<angle::degree>(45.0),
-            Angle::new::<angle::degree>(10.0),
+            LatitudeLongitude {
+                latitude: Angle::new::<angle::degree>(45.0),
+                longitude: Angle::new::<angle::degree>(10.0),
+            },
             Length::new::<length::meter>(200.0),
         );
         let plane = TangentPlane::new(origin.unwrap());
@@ -353,10 +357,10 @@ fn it_turns_round_in_the_wind_without_leaving_its_point() {
 /// for yaw, the vehicle would hang up to 0.2 N m / (3 N m/rad) = 3.8 degrees to the side.
 #[test]
 fn with_one_motor_at_its_limit_it_keeps_roll_and_pitch_and_gives_up_yaw() {
-    let torque = Vec3::new::<torque::newton_meter>(0.2, 0.0, 0.22);
+    let torque = Vec3::forward_right_down::<torque::newton_meter>(0.2, 0.0, 0.22);
     let goal = hover_at(0.0, 0.0, 0.0);
     // The controller may ask for more yaw torque than the motors have.
-    let limits = torque_limits(Vec3::new::<torque::newton_meter>(2.5, 2.5, 0.5)).unwrap();
+    let limits = torque_limits(Vec3::forward_right_down::<torque::newton_meter>(2.5, 2.5, 0.5)).unwrap();
     let mut flight = Flight::new(pid(limits), &goal, Wind::Calm, torque);
     let mut turned = 0.0_f64;
     for _ in 0..15 * COMMANDS_PER_SECOND {
