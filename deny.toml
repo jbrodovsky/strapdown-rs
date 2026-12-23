@@ -52,6 +52,8 @@ deny = [
     { crate = "nalgebra", deny-multiple-versions = true },
     # Its manifold traits tie the crates together, and two copies are two unrelated sets of traits.
     { crate = "estimate", deny-multiple-versions = true },
+    # The units of the public API: a length of one copy is not a length of the other.
+    { crate = "uom", deny-multiple-versions = true },
 ]
 
 # --- Sources ----------------------------------------------------------------------------------------
@@ -59,8 +61,6 @@ deny = [
 # crates.io only. A published crate can't have a git dependency, so catch one before release day.
 unknown-registry = "deny"
 unknown-git = "deny"
-# Until the root Cargo.toml pins a release of `estimate` instead of a commit. Then delete this line.
-allow-git = ["https://github.com/jbrodovsky/estimate"]
 
 # --- Advisories -------------------------------------------------------------------------------------
 # Checked by audit.yml, not ci.yml: a new advisory should not fail an unrelated pull request.

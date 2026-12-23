@@ -6,6 +6,10 @@
 //! errors of an IMU and a GNSS receiver ([`ImuErrors`], [`GnssErrors`]) and produces the sensor
 //! events that an estimator takes, from a seed.
 //!
+//! [`FlightDynamics`] simulates a vehicle that moves by the forces and torques on it, with gravity, air and
+//! wind from an [`Environment`]. The vehicle is an [`Airframe`]: it says how heavy it is and what acts on it.
+//! [`BodyState`] and [`AirRelative`] are the true state that comes out.
+//!
 //! # Examples
 //!
 //! ```
@@ -35,9 +39,17 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod body;
+pub mod dynamics;
+pub mod environment;
+pub mod gusts;
 pub mod sensors;
 pub mod trajectory;
 
+pub use body::{AirRelative, BodyState};
+pub use dynamics::{Airframe, FlightDynamics, Loads, MassProperties};
+pub use environment::{Earth, Environment, Wind};
+pub use gusts::{GustConditions, Gusts};
 pub use sensors::{GnssErrors, ImuErrors, SimulatedSensors};
 pub use trajectory::{LocalMotion, PrescribedMotion, RollPitchHeadingRate, Stationary, Trajectory, Weave};
 

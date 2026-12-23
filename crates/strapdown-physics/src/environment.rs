@@ -1,0 +1,237 @@
+//! What is around a simulated vehicle: the Earth with its gravity and its air, the wind, and the Earth's
+//! magnetic field.
+
+use strapdown::uom::si::f64::{AngularVelocity, Length};
+use strapdown::{
+    Ecef, Geodetic, LinearAcceleration, LinearVelocity, MagneticField, Micros, NavError, Ned, Position, Vec3,
+    earth_rate, gravity, standard_atmosphere,
+};
+
+use crate::{AirRelative, BodyState, Gusts};
+
+/// Everything around the vehicle.
+#[derive(Debug, Clone)]
+pub struct Environment {
+    /// The Earth.
+    pub earth: Earth,
+    /// The wind.
+    pub wind: Wind,
+    /// The Earth's magnetic field. It is the same during the whole flight. It moves nothing: it is there for
+    /// magnetometers.
+    pub magnetic_field: Vec3<Ned, MagneticField>,
+}
+
+impl Environment {
+    /// The air at a body and how the body moves through it.
+    ///
+    /// The wind's north, east and down are those of WGS84, on a round Earth too. There, they are up to
+    /// 0.2 degrees off.
+    pub(crate) fn air_at(&self, body: &BodyState) -> Result<AirRelative, NavError> {
+        let height = (self.earth.height)(&body.position)?;
+        let ned_to_ecef = Geodetic::from_ecef(&body.position)?.ned_to_ecef();
+        let wind = ned_to_ecef * self.wind.at(height)?;
+        Ok(AirRelative {
+            velocity: body.attitude.inverse() * (body.velocity - wind),
+            air: standard_atmosphere(height)?,
+        })
+    }
+}
+
+/// How the Earth turns and pulls, and where its surface is.
+///
+/// [`Earth::wgs84`] is the real one. Reference cases for simulators have others too, such as a round one that
+/// doesn't turn:
+///
+/// ```
+/// use strapdown::uom::si::f64::{AngularVelocity, Length};
+/// use strapdown::uom::si::{angular_velocity, length};
+/// use strapdown::{NavError, Vec3};
+/// use strapdown_physics::Earth;
+///
+/// let round = Earth {
+///     rate: AngularVelocity::new::<angular_velocity::radian_per_second>(0.0),
+///     gravity: |position| {
+///         let r = position.get::<length::meter>();
+///         Vec3::from_si(r * (-3.986_004_418e14 / r.norm().powi(3)))
+///     },
+///     height: |position| Ok(position.norm() - Length::new::<length::meter>(6_371_000.0)),
+/// };
+/// let position = Vec3::earth_fixed::<length::kilometer>(0.0, 0.0, 6_381.0);
+/// assert_eq!((round.height)(&position)?, Length::new::<length::kilometer>(10.0));
+/// # Ok::<(), NavError>(())
+/// ```
+#[derive(Debug, Clone, Copy)]
+pub struct Earth {
+    /// The rate relative to inertial space, about the polar axis.
+    pub rate: AngularVelocity,
+    /// Gravity at a position. **It includes the centrifugal acceleration of `rate`**, as
+    /// [`strapdown::gravity`] does for the real Earth. On an Earth that doesn't turn, there is none.
+    pub gravity: fn(&Vec3<Ecef, Position>) -> Vec3<Ecef, LinearAcceleration>,
+    /// The height of a position above the surface. The air and a [`Wind::Shear`] are taken at this height.
+    pub height: fn(&Vec3<Ecef, Position>) -> Result<Length, NavError>,
+}
+
+impl Earth {
+    /// The Earth of `strapdown`, with heights above the WGS84 ellipsoid.
+    pub fn wgs84() -> Self {
+        Self {
+            rate: earth_rate().norm(),
+            gravity,
+            height: |position| Ok(Geodetic::from_ecef(position)?.height()),
+        }
+    }
+}
+
+/// The velocity of the air relative to the ground. A west wind comes from the west and blows to the east, so
+/// its second component is positive.
+#[derive(Debug, Clone)]
+pub enum Wind {
+    /// None.
+    Calm,
+    /// The same everywhere.
+    Steady(Vec3<Ned, LinearVelocity>),
+    /// A wind that changes linearly with the height, below zero and above `height` too.
+    Shear {
+        /// The wind at a height of zero.
+        ground: Vec3<Ned, LinearVelocity>,
+        /// The wind at `height`.
+        aloft: Vec3<Ned, LinearVelocity>,
+        /// The height of `aloft`. It can't be zero: the wind is refused then.
+        height: Length,
+    },
+    /// A steady wind with gusts.
+    Gusts(Gusts),
+}
+
+impl Wind {
+    /// The wind at `height`. One that isn't finite is an error.
+    pub(crate) fn at(&self, height: Length) -> Result<Vec3<Ned, LinearVelocity>, NavError> {
+        let wind = match self {
+            Self::Calm => Vec3::zeros(),
+            Self::Steady(wind) => *wind,
+            Self::Shear {
+                ground,
+                aloft,
+                height: top,
+            } => *ground + (*aloft - *ground) * (height.value / top.value),
+            Self::Gusts(gusts) => gusts.wind(),
+        };
+        if wind.si().iter().all(|component| component.is_finite()) {
+            Ok(wind)
+        } else {
+            Err(NavError::NonFinite { what: "wind" })
+        }
+    }
+
+    /// Lets `duration` pass. Only gusts change with time.
+    pub(crate) fn advance(&mut self, duration: Micros) {
+        if let Self::Gusts(gusts) = self {
+            gusts.advance(duration);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use strapdown::nalgebra::Vector3;
+    use strapdown::uom::si::f64::{Angle, Length};
+    use strapdown::uom::si::{angle, angular_velocity, length, velocity};
+    use strapdown::{Geodetic, LatitudeLongitude, LinearVelocity, NavError, Ned, Rot, Vec3, standard_atmosphere};
+
+    use super::{Earth, Environment, Wind};
+    use crate::BodyState;
+
+    fn meters(number: f64) -> Length {
+        Length::new::<length::meter>(number)
+    }
+
+    fn wind(north: f64, east: f64, down: f64) -> Vec3<Ned, LinearVelocity> {
+        Vec3::north_east_down::<velocity::meter_per_second>(north, east, down)
+    }
+
+    #[test]
+    fn a_shear_is_linear_at_every_height() {
+        let shear = Wind::Shear {
+            ground: wind(1.0, -20.0, 0.0),
+            aloft: wind(3.0, 10.0, 0.0),
+            height: meters(1_000.0),
+        };
+        let cases = [
+            (-500.0, wind(0.0, -35.0, 0.0)),
+            (0.0, wind(1.0, -20.0, 0.0)),
+            (500.0, wind(2.0, -5.0, 0.0)),
+            (1_000.0, wind(3.0, 10.0, 0.0)),
+            (2_000.0, wind(5.0, 40.0, 0.0)),
+        ];
+        for (height, expected) in cases {
+            assert_eq!(shear.at(meters(height)), Ok(expected), "{height} m");
+        }
+    }
+
+    #[test]
+    fn a_wind_that_is_not_finite_is_refused() {
+        let nowhere = Wind::Shear {
+            ground: wind(0.0, 5.0, 0.0),
+            aloft: wind(0.0, 10.0, 0.0),
+            height: meters(0.0),
+        };
+        for wind in [nowhere, Wind::Steady(wind(f64::NAN, 0.0, 0.0))] {
+            for height in [0.0, 1_000.0] {
+                assert_eq!(wind.at(meters(height)), Err(NavError::NonFinite { what: "wind" }));
+            }
+        }
+    }
+
+    /// A body that flies north at 20 m/s, 1 km up, with its axes along north, east and down.
+    fn northbound() -> BodyState {
+        let place = Geodetic::new(
+            LatitudeLongitude {
+                latitude: Angle::new::<angle::degree>(-30.0),
+                longitude: Angle::new::<angle::degree>(100.0),
+            },
+            meters(1_000.0),
+        )
+        .unwrap();
+        BodyState {
+            position: place.to_ecef(),
+            velocity: place.ned_to_ecef() * wind(20.0, 0.0, 0.0),
+            attitude: Rot::from_raw(*place.ned_to_ecef().raw()),
+            rate: Vec3::zeros(),
+        }
+    }
+
+    #[test]
+    fn a_west_wind_comes_from_the_left_of_a_vehicle_that_heads_north() {
+        let environment = Environment {
+            earth: Earth::wgs84(),
+            wind: Wind::Steady(wind(-2.0, 5.0, 0.0)),
+            magnetic_field: Vec3::zeros(),
+        };
+        let found = environment.air_at(&northbound()).unwrap();
+        // It moves to the left through the air, and the two metres per second of headwind add to its speed.
+        let off = found.velocity.si() - Vector3::new(22.0, -5.0, 0.0);
+        assert!(off.norm() < 1e-12, "{:?}", found.velocity);
+        let expected = standard_atmosphere(meters(1_000.0)).unwrap();
+        assert!(((found.air.pressure / expected.pressure).value - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_air_is_that_of_the_earths_own_height() {
+        let environment = Environment {
+            earth: Earth {
+                height: |_| Ok(Length::new::<length::kilometer>(15.0)),
+                ..Earth::wgs84()
+            },
+            wind: Wind::Calm,
+            magnetic_field: Vec3::zeros(),
+        };
+        let found = environment.air_at(&northbound()).unwrap();
+        assert_eq!(found.air, standard_atmosphere(meters(15_000.0)).unwrap());
+    }
+
+    #[test]
+    fn the_real_earth_turns_once_in_a_sidereal_day() {
+        let rate = Earth::wgs84().rate.get::<angular_velocity::revolution_per_hour>();
+        assert!((1.0 / rate - 23.934_47).abs() < 1e-5, "{rate}");
+    }
+}
