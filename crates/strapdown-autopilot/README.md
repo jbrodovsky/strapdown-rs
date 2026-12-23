@@ -30,6 +30,8 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
   [`orientate`](https://github.com/jbrodovsky/orientate) that steers along a path (`CourseLaw`). There are
   four: `LineOfSight`, `IntegralLineOfSight`, `VectorField` and `PurePursuit`. A multirotor holds its leg with
   its position control, so there the choice matters little;
+- areas that a vehicle has to stay inside of, or outside of (`Geofence`): whether a place is allowed, and how
+  far a straight leg stays from the border;
 - settings of all these parts for two vehicles, PX4's x500 (`x500`) and the Aerosonde (`aerosonde`).
 
 In [tests](tests/closed_loop/), the same autopilot flies a simulated x500 and a simulated Aerosonde on the state

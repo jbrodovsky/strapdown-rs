@@ -811,6 +811,8 @@ version = "0.1.0"
 dependencies = [
  "libm",
  "orientate",
+ "rand_chacha",
+ "rand_core",
  "regulate",
  "strapdown",
  "strapdown-physics",
