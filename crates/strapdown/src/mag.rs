@@ -38,9 +38,11 @@
 //! gyroscope's bias about the vertical while the vehicle keeps turning. After a minute along a simulated weave, it
 //! stated 0.20 degrees for its heading and was 0.29 off. With 5 uT more, it stated 0.29 and was 0.30 off.
 //!
-//! **The heading follows a change of the field on board** while the vehicle keeps its heading, and the filter doesn't
-//! notice. In simulated hovers, 5 uT across the Earth's field turned it by 3 degrees in 10 s and by 11 in a minute.
-//! In the end it is 13 degrees off.
+//! **The heading follows a change of the field on board** while the vehicle keeps its heading. In simulated hovers,
+//! 5 uT across the Earth's field turned it by 3 degrees in 10 s and by 11 in a minute. In the end it is 13 degrees off,
+//! and **the filter still states 1.75.** It rejects none of the samples either. So in a hover, neither the stated
+//! deviation nor the reports show that the heading is wrong. If the vehicle then accelerates, it can also [cost
+//! position](crate::InsConfig::unmodeled_magnetic_field).
 //!
 //! # With an unscented filter
 //!
