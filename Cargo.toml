@@ -22,7 +22,7 @@ csv = "1"
 # `estimate` and nalgebra are part of the public API, so both are pinned: two copies of either in
 # one build cannot exchange types. The gate and the consistency statistics are on `estimate`'s `main`
 # and not in a release yet: pin that release once there is one.
-estimate = { git = "https://github.com/jbrodovsky/estimate", rev = "5026a92c7429c8ea87fb25981c9380e22faa1053" }
+estimate = { version = "0.4", git = "https://github.com/jbrodovsky/estimate", rev = "5026a92c7429c8ea87fb25981c9380e22faa1053" }
 # The times of v1's tables.
 jiff = { version = "0.2", default-features = false, features = ["std"] }
 # `no_std` sin, cos, sqrt and similar.
