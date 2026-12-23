@@ -10,7 +10,7 @@ use uom::si::length::meter;
 use uom::si::magnetic_flux_density::microtesla;
 use uom::si::velocity::meter_per_second;
 
-use super::rest::HEARD_ENOUGH;
+use super::rest::{HEARD_ENOUGH, STOOD_ENOUGH};
 use crate::{Micros, Movement};
 
 /// A movement that the IMU doesn't show, as in smooth, straight flight or in a slow turn. Something else does.
@@ -28,6 +28,20 @@ pub enum HiddenMovement {
     /// The magnetic field has changed by this much since the vehicle came to stand. So it turns slowly, or something
     /// nearby has moved or been switched on.
     FieldChange(MagneticFluxDensity),
+}
+
+/// Why what a sensor measured isn't enough for a start.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SensorProblem {
+    /// Nothing has come from it in the last 5 s.
+    Silent,
+    /// It hasn't been heard [for long enough](crate::align#how-long-a-sensor-has-to-be-heard), only for so many full
+    /// seconds.
+    HeardFor(Micros),
+    /// What it measured within one second is [this far off](crate::align#a-measurement-that-is-far-off) the rest of the
+    /// last 10 s. The magnetometer never has this problem, because there it is a
+    /// [change of the field](HiddenMovement::FieldChange).
+    Disagrees(Length),
 }
 
 /// One thing that an [`Alignment`](crate::Alignment) lacks, and why.
@@ -48,35 +62,24 @@ pub enum Missing {
     },
     /// The IMU shows no movement, but something else does.
     HiddenMovement(HiddenMovement),
-    /// The positions of the last fixes are further apart than their errors explain, one of them by this much from the
-    /// others. Either that fix is wrong, or the vehicle flies.
-    FixesDisagree(Length),
     /// The vehicle stands, but not for long enough.
     Time {
-        /// Since when.
-        since: Micros,
+        /// For how long.
+        stood: Micros,
         /// Why it had to start over, if it did because of this.
         after: Option<HiddenMovement>,
     },
-    /// GNSS hasn't been heard [for long enough](crate::align#how-long-a-sensor-has-to-be-heard).
-    Fixes {
-        /// For how many full seconds it has been. Zero if there was no fix in the last 5 s.
-        heard: Micros,
-    },
-    /// The barometer hasn't been heard [for long enough](crate::align#how-long-a-sensor-has-to-be-heard).
-    BaroSamples {
-        /// For how many full seconds it has been. Zero if it hasn't measured in the last 5 s.
-        heard: Micros,
-    },
+    /// There are no fixes that a start could rest on. If they [disagree](SensorProblem::Disagrees), one of them is
+    /// wrong, or the vehicle flies.
+    Fixes(SensorProblem),
+    /// There are no samples of the barometer that a start could rest on.
+    BaroSamples(SensorProblem),
     /// Nobody said which way the Earth's magnetic field points here:
     /// [`InsConfig::magnetic_field`](crate::InsConfig::magnetic_field) is `None`. Without it there is no heading, unless
     /// the [caller states one](crate::AlignmentConfig::heading).
     MagneticModel,
-    /// The magnetometer hasn't been heard [for long enough](crate::align#how-long-a-sensor-has-to-be-heard).
-    MagSamples {
-        /// For how many full seconds it has been. Zero if it hasn't measured in the last 5 s.
-        heard: Micros,
-    },
+    /// There are no samples of the magnetometer that a heading could rest on.
+    MagSamples(SensorProblem),
     /// The Earth's field is so weak along the ground, as near a magnetic pole, that not even a magnetometer without a
     /// bias would show the heading.
     FieldTooWeak {
@@ -133,13 +136,29 @@ impl Missing {
     }
 }
 
-/// Says that `sensor` hasn't been heard for long enough.
-fn write_heard(f: &mut fmt::Formatter<'_>, sensor: &str, heard: Micros) -> fmt::Result {
-    let (heard, needed) = (heard.as_seconds(), HEARD_ENOUGH.as_seconds());
-    write!(
-        f,
-        "{sensor} has been heard for only {heard:.0} s, and has to be for {needed:.0} s"
-    )
+const fn full_seconds(time: Micros) -> u64 {
+    time.0 / 1_000_000
+}
+
+impl SensorProblem {
+    /// Says it of `sensor`.
+    fn write_for(self, f: &mut fmt::Formatter<'_>, sensor: &str) -> fmt::Result {
+        let needed = full_seconds(HEARD_ENOUGH);
+        match self {
+            Self::Silent => write!(f, "nothing from {sensor} in the last {needed} s"),
+            Self::HeardFor(heard) => write!(
+                f,
+                "{sensor} has been heard for only {} s, and has to be for {needed} s, at least once every {needed} s",
+                full_seconds(heard)
+            ),
+            Self::Disagrees(distance) => write!(
+                f,
+                "{sensor} disagrees with itself: for a moment it was {:.0} m off the rest of the last {} s",
+                distance.get::<meter>(),
+                full_seconds(STOOD_ENOUGH)
+            ),
+        }
+    }
 }
 
 impl fmt::Display for Missing {
@@ -157,19 +176,18 @@ impl fmt::Display for Missing {
             ),
             Self::ImuSilent { since } => write!(f, "no IMU data since {:.1} s", since.as_seconds()),
             Self::HiddenMovement(movement) => write!(f, "the vehicle seems to move: {movement}"),
-            Self::FixesDisagree(distance) => write!(
-                f,
-                "the last GNSS fixes don't agree: one is {:.0} m from the others",
-                distance.get::<meter>()
-            ),
-            Self::Time { since, after } => {
-                write!(f, "the vehicle stands only since {:.1} s", since.as_seconds())?;
+            Self::Time { stood, after } => {
+                let (stood, needed) = (full_seconds(*stood), full_seconds(STOOD_ENOUGH));
+                write!(f, "the vehicle has stood for only {stood} s, and has to for {needed} s")?;
                 after.map_or(Ok(()), |movement| write!(f, ", after it seemed to move: {movement}"))
             }
-            Self::Fixes { heard } => write_heard(f, "GNSS", *heard),
-            Self::BaroSamples { heard } => write_heard(f, "the barometer", *heard),
+            Self::Fixes(problem) => problem.write_for(f, "GNSS"),
+            Self::BaroSamples(problem) => problem.write_for(f, "the barometer"),
             Self::MagneticModel => write!(f, "no heading: the Earth's magnetic field here isn't known"),
-            Self::MagSamples { heard } => write_heard(f, "no heading: the magnetometer", *heard),
+            Self::MagSamples(problem) => {
+                write!(f, "no heading: ")?;
+                problem.write_for(f, "the magnetometer")
+            }
             Self::FieldTooWeak { sigma } => write!(
                 f,
                 "no heading: the Earth's magnetic field is so weak along the ground that it would be uncertain by \
@@ -198,12 +216,12 @@ impl fmt::Display for Missing {
 pub struct NotAligned {
     /// Why the vehicle isn't said to stand, or its rest isn't enough yet.
     pub(super) standing: Option<Missing>,
-    /// For how long GNSS has been heard, if there are too few [`Missing::Fixes`].
-    pub(super) fixes_heard: Option<Micros>,
+    /// What is wrong with the [`Missing::Fixes`].
+    pub(super) fixes: Option<SensorProblem>,
     /// Why it has no heading.
     pub(super) heading: Option<Missing>,
-    /// For how long the barometer has been heard, if there are too few [`Missing::BaroSamples`].
-    pub(super) baro_heard: Option<Micros>,
+    /// What is wrong with the [`Missing::BaroSamples`].
+    pub(super) baro_samples: Option<SensorProblem>,
 }
 
 impl NotAligned {
@@ -211,16 +229,16 @@ impl NotAligned {
     pub(super) const fn because(reason: Missing) -> Self {
         Self {
             standing: Some(reason),
-            fixes_heard: None,
+            fixes: None,
             heading: None,
-            baro_heard: None,
+            baro_samples: None,
         }
     }
 
     /// Each thing that is missing, once.
     pub fn reasons(&self) -> impl Iterator<Item = Missing> {
-        let fixes = self.fixes_heard.map(|heard| Missing::Fixes { heard });
-        let baro_samples = self.baro_heard.map(|heard| Missing::BaroSamples { heard });
+        let fixes = self.fixes.map(Missing::Fixes);
+        let baro_samples = self.baro_samples.map(Missing::BaroSamples);
         [self.standing, fixes, self.heading, baro_samples].into_iter().flatten()
     }
 }
