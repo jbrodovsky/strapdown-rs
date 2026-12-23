@@ -113,6 +113,39 @@ fn check_that_it_starts_at_rest<F: Airframe<4>>(airframe: F, actuators: &F::Actu
     assert!(off < 3e-7, "{off} rad");
 }
 
+/// Lets a vehicle go at this height, in m, with a bank of 2 degrees to the right. After 10 s it lies as one that starts
+/// on the ground does, but for what the friction holds. Returns the attitude of the one that starts there.
+fn check_that_it_falls_into_the_same_pose<F: Airframe<4>>(
+    airframe: impl Fn() -> F,
+    actuators: &F::Actuators,
+    height: f64,
+) -> RollPitchHeading {
+    let mut start = *on_grass(airframe()).state();
+    let (resting_height, resting) = pose(&start);
+    let place = Geodetic::new(somewhere(), grass().height + meters(height)).unwrap();
+    let banked = RollPitchHeading {
+        roll: degrees(2.0),
+        heading: degrees(40.0),
+        ..RollPitchHeading::default()
+    };
+    start.position = place.to_ecef();
+    start.attitude = place.ned_to_ecef() * Rot::from_roll_pitch_heading(banked);
+    let mut fallen = FlightDynamics::new(airframe(), calm(), start, SVector::zeros(), Micros(0))
+        .with_ground(grass())
+        .unwrap();
+    for _ in 0..10_000 {
+        fallen.step(actuators, STEP).unwrap();
+    }
+    let (fallen_height, fallen) = pose(fallen.state());
+    assert!(
+        (resting_height - fallen_height).abs() < 0.001,
+        "{resting_height} m, {fallen_height} m"
+    );
+    let apart = (resting.roll - fallen.roll).abs() + (resting.pitch - fallen.pitch).abs();
+    assert!(apart < degrees(0.2), "{resting:?}, {fallen:?}");
+    resting
+}
+
 #[test]
 fn an_x500_starts_at_rest_on_its_feet() {
     check_that_it_starts_at_rest(x500(), &rotors_at(0.0));
@@ -124,34 +157,51 @@ fn an_x500_starts_at_rest_on_its_feet() {
     assert!((attitude.heading - degrees(40.0)).abs() < degrees(1e-6), "{attitude:?}");
 }
 
-/// It leans to the right, as any vehicle does that can't stand level.
+/// It leans to the right, and not to the left.
 #[test]
 fn an_aerosonde_starts_at_rest_on_its_belly_and_a_wing_tip() {
     check_that_it_starts_at_rest(aerosonde(), &FixedWingActuators::default());
 
-    // One that is let go just above the grass falls into the same pose, but for what the friction holds.
-    let (height, attitude) = pose(on_grass(aerosonde()).state());
-    let mut start = *on_grass(aerosonde()).state();
-    let place = Geodetic::new(somewhere(), grass().height + meters(0.13)).unwrap();
-    let banked = RollPitchHeading {
-        roll: degrees(2.0),
-        heading: degrees(40.0),
-        ..RollPitchHeading::default()
-    };
-    start.position = place.to_ecef();
-    start.attitude = place.ned_to_ecef() * Rot::from_roll_pitch_heading(banked);
-    let mut fallen = FlightDynamics::new(aerosonde(), calm(), start, SVector::zeros(), Micros(0))
-        .with_ground(grass())
-        .unwrap();
-    for _ in 0..10_000 {
-        fallen.step(&FixedWingActuators::default(), STEP).unwrap();
-    }
-    let (fallen_height, fallen_attitude) = pose(fallen.state());
-    assert!((height - fallen_height).abs() < 0.001, "{height} m, {fallen_height} m");
-    let apart = (attitude.roll - fallen_attitude.roll).abs() + (attitude.pitch - fallen_attitude.pitch).abs();
-    assert!(apart < degrees(0.2), "{attitude:?}, {fallen_attitude:?}");
+    let attitude = check_that_it_falls_into_the_same_pose(aerosonde, &FixedWingActuators::default(), 0.13);
     assert!((attitude.roll - degrees(8.5)).abs() < degrees(0.2), "{attitude:?}");
     assert!((attitude.heading - degrees(40.0)).abs() < degrees(1e-6), "{attitude:?}");
+}
+
+/// An x500 with its centre of mass 90 mm behind the middle of its feet, which is 35 mm in front of the rear ones.
+struct TailHeavy(Multirotor);
+
+impl Airframe<4> for TailHeavy {
+    type Actuators = [AngularVelocity; 4];
+
+    fn mass(&self) -> &MassProperties {
+        self.0.mass()
+    }
+
+    fn lag_rate(&self, lag: &SVector<f64, 4>, actuators: &Self::Actuators) -> SVector<f64, 4> {
+        self.0.lag_rate(lag, actuators)
+    }
+
+    fn loads(&self, rate: &Vec3<Body, AngularRate>, lag: &SVector<f64, 4>, air: &AirRelative) -> Loads {
+        self.0.loads(rate, lag, air)
+    }
+
+    fn contact_points(&self) -> impl Iterator<Item = ContactPoint> {
+        let forward = Vec3::forward_right_down::<length::meter>(0.090, 0.0, 0.0);
+        self.0.contact_points().map(move |point| ContactPoint {
+            place: point.place + forward,
+            ..point
+        })
+    }
+}
+
+/// It stands, although it is not far from tipping over backwards.
+#[test]
+fn a_vehicle_with_its_weight_far_back_can_stand() {
+    let airframe = || TailHeavy(x500());
+    let attitude = check_that_it_falls_into_the_same_pose(airframe, &rotors_at(0.0), 0.235);
+    // Its nose is up, because the rear feet carry most of the weight and sink in further.
+    assert!((attitude.pitch - degrees(1.8)).abs() < degrees(0.1), "{attitude:?}");
+    assert!(attitude.roll.abs() < degrees(1e-6), "{attitude:?}");
 }
 
 /// The feet of a vehicle that is set down by hand hold on from the start too.

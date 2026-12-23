@@ -242,7 +242,7 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
     /// `lag`.
     ///
     /// Its centre of mass is above the place `below`, and its nose has the true heading `heading`. One that can't stand
-    /// level leans to the right.
+    /// level leans to the right, or back.
     ///
     /// It is at rest, and its springs just carry its weight, so it doesn't bounce. Wind and motors that already turn
     /// push it from the first step on, and it gives by a part of what it sinks in. Finding out how it stands takes less

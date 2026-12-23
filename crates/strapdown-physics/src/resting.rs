@@ -89,7 +89,9 @@ impl Pose {
 
         // Which way is down, along the body's axes.
         let mut down = Vector3::new(-FIRST_PITCH.to_radians(), FIRST_BANK.to_radians(), 1.0).normalize();
-        let mut height = 0.0;
+        // Its lowest point just touches. If it started deeper, the springs could throw it over.
+        let depths = footing.points().map(|point| point.place.si().dot(&down));
+        let mut height = depths.fold(f64::NEG_INFINITY, f64::max);
         for _ in 0..MOST_ROUNDS {
             let mut push = 0.0;
             let mut pushed_places = Vector3::zeros();
