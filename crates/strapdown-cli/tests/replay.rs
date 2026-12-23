@@ -260,7 +260,8 @@ fn code_and_config_give_identical_output() {
     let recording = drive(30);
     let log = folder.join("drive.mcap");
     write_log(&log, &items(&recording));
-    let settings = "accel_noise = 0.04\ngyro_noise = 2e-3\naccel_bias_walk = 3e-4\ngyro_bias_walk = 4e-6\n\
+    let settings = "accel_noise_m_s2_per_sqrt_hz = 0.04\ngyro_noise_rad_s_per_sqrt_hz = 2e-3\n\
+                    accel_bias_walk_m_s2_per_sqrt_s = 3e-4\ngyro_bias_walk_rad_s_per_sqrt_s = 4e-6\n\
                     gnss_lever_arm_m = [0.5, 0, -1]\ngate_probability = 0.5\ngate_inflation = 1.25\n\
                     gate_forced_after = 3\n";
     let toml = format!(
@@ -340,8 +341,8 @@ fn unknown_keys_and_parts_stop_before_running() {
     write_log(&log, &items(&at_rest(origin(), 1)));
     let output = folder.join("out");
     let good = format!(
-        "[source]\nkind = \"recording\"\npath = {log:?}\n\n[[estimator]]\nkind = \"ekf\"\naccel_noise = 0.05\n\n\
-         [output]\nfolder = {output:?}\n"
+        "[source]\nkind = \"recording\"\npath = {log:?}\n\n[[estimator]]\nkind = \"ekf\"\n\
+         accel_noise_m_s2_per_sqrt_hz = 0.05\n\n[output]\nfolder = {output:?}\n"
     );
     let path = folder.join("replay.toml");
     let read = |toml: &str| {
@@ -714,8 +715,8 @@ fn the_gnss_scale_multiplies_the_stated_deviations() {
     };
     let scaled = |kind, gnss_scale| EstimatorConfig {
         name: Some(format!("{kind:?} {gnss_scale}")),
-        accel_noise: 1e-6,
-        gyro_noise: 1e-9,
+        accel_noise_m_s2_per_sqrt_hz: 1e-6,
+        gyro_noise_rad_s_per_sqrt_hz: 1e-9,
         gnss_scale,
         ..EstimatorConfig::new(kind)
     };
@@ -826,9 +827,12 @@ fn settings_that_cannot_be_used_are_refused_before_any_output() {
         let error = text(&score_withheld(&estimator, &log, Withhold::None).unwrap_err());
         assert!(error.contains("`scaled`") && error.contains("gnss_scale"), "{error}");
     }
-    for gyro_noise in [-1e-3, f64::NAN] {
-        let estimator = EstimatorConfig { gyro_noise, ..ekf() };
-        refused(&config(&log, &output, &[estimator]), "gyro_noise");
+    for density in [-1e-3, f64::NAN] {
+        let estimator = EstimatorConfig {
+            gyro_noise_rad_s_per_sqrt_hz: density,
+            ..ekf()
+        };
+        refused(&config(&log, &output, &[estimator]), "gyro_noise_rad_s_per_sqrt_hz:");
     }
     for probability in [0.0, 1.0, 1.5, f64::NAN] {
         let estimator = EstimatorConfig {
@@ -870,7 +874,8 @@ fn settings_that_cannot_be_used_are_refused_before_any_output() {
     for interval in [-0.1, f64::NAN, f64::INFINITY] {
         let mut config = config(&log, &output, &[ekf()]);
         config.output.solution_interval_s = interval;
-        refused(&config, "solution_interval_s");
+        let message = format!("a `solution_interval_s` of {interval} cannot be used: it must be zero or more seconds");
+        refused(&config, &message);
     }
 
     // A config file without an estimator says the same.
@@ -893,10 +898,10 @@ fn the_example_has_the_documented_defaults() {
     let expected = EstimatorConfig {
         name: None,
         kind: EstimatorKind::Ekf,
-        accel_noise: 0.05,
-        gyro_noise: 1e-3,
-        accel_bias_walk: 1e-3,
-        gyro_bias_walk: 1e-5,
+        accel_noise_m_s2_per_sqrt_hz: 0.05,
+        gyro_noise_rad_s_per_sqrt_hz: 1e-3,
+        accel_bias_walk_m_s2_per_sqrt_s: 1e-3,
+        gyro_bias_walk_rad_s_per_sqrt_s: 1e-5,
         gnss_scale: 1.0,
         gnss_lever_arm_m: [0.0; 3],
         gate: true,
@@ -1363,7 +1368,7 @@ fn estimators_need_names_that_differ() {
 #[test]
 fn the_ins_settings_of_a_config_are_checked() {
     let config = EstimatorConfig {
-        accel_noise: 0.2,
+        accel_noise_m_s2_per_sqrt_hz: 0.2,
         gnss_lever_arm_m: [1.0, 2.0, 3.0],
         ..ekf()
     };
@@ -1371,11 +1376,11 @@ fn the_ins_settings_of_a_config_are_checked() {
     assert_eq!(settings.noise.accel.si().to_bits(), 0.2_f64.to_bits());
     assert_eq!(settings.gnss_lever_arm, Vec3::new::<length::meter>(1.0, 2.0, 3.0));
     let negative = EstimatorConfig {
-        accel_noise: -0.2,
+        accel_noise_m_s2_per_sqrt_hz: -0.2,
         ..ekf()
     };
     let error = negative.ins_config().unwrap_err().to_string();
-    assert!(error.contains("accel_noise"), "{error}");
+    assert!(error.contains("accel_noise_m_s2_per_sqrt_hz:"), "{error}");
 }
 
 /// Two runs of 7 s at rest, in which the fix after n seconds is n metres off and has a NIS of 3 n.
@@ -1627,6 +1632,39 @@ fn the_command_prints_the_summary_or_the_error() {
     assert_eq!(failed.status.code(), Some(1));
     let message = String::from_utf8(failed.stderr).unwrap();
     assert!(message.starts_with("error: missing.toml"), "{message}");
+}
+
+/// The keys of the noise used to have no unit. A config with such a key, or with a number that a new one can't
+/// have, says what to write and runs nothing.
+#[test]
+fn a_noise_key_needs_its_unit_and_a_number_that_noise_can_have() {
+    let folder = folder_to_replay("noise_keys");
+    let good = fs::read_to_string(folder.join("replay.toml")).unwrap();
+    let refusal = |line: &str| {
+        let toml = good.replace("kind = \"ekf\"\n", &format!("kind = \"ekf\"\n{line}\n"));
+        assert_ne!(toml, good);
+        fs::write(folder.join("replay.toml"), toml).unwrap();
+        let done = replay_command(&folder, "replay.toml").output().unwrap();
+        assert_eq!(done.status.code(), Some(1), "{line}");
+        assert!(!folder.join("out").exists(), "{line}");
+        String::from_utf8(done.stderr).unwrap()
+    };
+    for (without_unit, key) in [
+        ("accel_noise", "accel_noise_m_s2_per_sqrt_hz"),
+        ("gyro_noise", "gyro_noise_rad_s_per_sqrt_hz"),
+        ("accel_bias_walk", "accel_bias_walk_m_s2_per_sqrt_s"),
+        ("gyro_bias_walk", "gyro_bias_walk_rad_s_per_sqrt_s"),
+    ] {
+        let message = refusal(&format!("{without_unit} = 0.01"));
+        for part in [format!("unknown field `{without_unit}`"), format!("`{key}`")] {
+            assert!(message.contains(&part), "no {part} in: {message}");
+        }
+        let message = refusal(&format!("{key} = -1"));
+        assert!(
+            message.contains(&format!("{key}: it must be zero or more")),
+            "{key}: {message}"
+        );
+    }
 }
 
 /// A pipe that nobody reads any more, as `| head` leaves one behind.
