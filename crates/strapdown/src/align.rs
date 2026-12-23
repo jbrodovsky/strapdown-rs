@@ -404,10 +404,7 @@ impl Alignment {
     pub fn handle(&mut self, event: &SensorEvent) -> Result<(), NavError> {
         match &event.sample {
             SensorSample::Imu(increment) => return self.handle_imu(event.measured_at, increment),
-            SensorSample::ImuGap { .. } => {
-                self.time = None;
-                self.start_over(Missing::ImuData);
-            }
+            SensorSample::ImuGap { .. } => self.start_over(),
             SensorSample::Gnss(fix) => return self.handle_fix(event.measured_at, fix),
             SensorSample::Baro(sample) => {
                 sample.check()?;
@@ -426,6 +423,13 @@ impl Alignment {
             SensorSample::Airspeed(_) | SensorSample::Range(_) => {}
         }
         Ok(())
+    }
+
+    /// Forgets all measurements, for instance because the vehicle has flown since the last one. The next IMU sample may
+    /// begin at any time.
+    pub fn start_over(&mut self) {
+        self.time = None;
+        self.start_over_because(Missing::ImuData);
     }
 
     /// The state of the vehicle at the end of the newest IMU data. `now` is the present time on the clock of the
@@ -475,7 +479,7 @@ impl Alignment {
     fn handle_imu(&mut self, end: Micros, increment: &ImuIncrement) -> Result<(), NavError> {
         let follows = self.check_imu(end, increment);
         if follows.is_err() {
-            self.start_over(Missing::ImuData);
+            self.start_over_because(Missing::ImuData);
         }
         self.time = None;
         self.standstill.update(increment)?;
@@ -487,7 +491,7 @@ impl Alignment {
             }
             let rest = self.standing.as_mut().ok();
             if let Some(moved) = rest.and_then(|rest| rest.add_increment(increment, &self.ins.noise)) {
-                self.start_over(Missing::HiddenMovement(moved));
+                self.start_over_because(Missing::HiddenMovement(moved));
             }
         } else if let Some(movement) = self.standstill.movement() {
             self.standing = Err(Missing::Moving(movement));
@@ -512,14 +516,14 @@ impl Alignment {
         let speed = velocity.and_then(|(velocity, covariance)| beyond_doubt(&velocity, &covariance));
         if let Some(speed) = speed {
             let speed = HiddenMovement::Speed(Velocity::new::<meter_per_second>(speed));
-            self.start_over(Missing::HiddenMovement(speed));
+            self.start_over_because(Missing::HiddenMovement(speed));
         } else if let Some(second) = self.second_of(measured_at) {
             second.add_fix(fix, velocity);
         }
         Ok(())
     }
 
-    fn start_over(&mut self, reason: Missing) {
+    fn start_over_because(&mut self, reason: Missing) {
         self.standstill.start_over();
         self.standing = Err(reason);
     }

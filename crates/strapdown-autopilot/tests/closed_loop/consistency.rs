@@ -200,9 +200,9 @@ const LOOKS: [(&str, Micros); 5] = [
     ("in the climb", Micros(33_000_000)),
 ];
 
-/// How much later these legs of the flight with this seed begin, and its NEES is taken. The fixes come once a second, so
-/// that over 25 flights the corner has every place between two of them.
-fn delay(seed: u64) -> Micros {
+/// How much later the corners of the flight with this seed come, and all that is looked at around them. The fixes come
+/// once a second, so that over 25 flights a corner has every place between two of them.
+pub(crate) fn delay(seed: u64) -> Micros {
     Micros((seed % 25).saturating_mul(40_000))
 }
 

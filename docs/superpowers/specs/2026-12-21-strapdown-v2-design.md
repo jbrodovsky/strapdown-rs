@@ -233,7 +233,7 @@ autopilot.follow(leg, speed)?;            // or autopilot.command(command), whic
 let output = autopilot.step(now, &events, &mut |report| { /* one measurement */ });
 ```
 
-`step` is an ordinary synchronous function: no threads, `async`, allocation, clock or I/O. It runs once per IMU sample, always in this order:
+`step` is an ordinary synchronous function: no threads, `async`, allocation, clock or I/O. It runs once per IMU sample, and a clock goes on calling it while no sample comes. Its order is always this:
 
 1. Handle sensor events, oldest first. A lost IMU sample goes to the estimator as a gap, and the estimator bridges it.
 2. Follow the path and produce the vehicle's command, unless one was given.
@@ -269,7 +269,8 @@ let output = autopilot.step(now, &events, &mut |report| { /* one measurement */ 
 
 Three separate pieces, each a pure function of its inputs so it can be tested exhaustively:
 
-- **Arming:** disarmed or armed. Arming requires a healthy navigation solution and a valid mission. Both vehicles arm at rest on the ground, the fixed-wing on its launcher.
+- **Arming:** disarmed or armed. Arming requires that the alignment has found where the vehicle is and how it stands, and a mission that it can fly, the way back included. All that is missing is said at once. Both vehicles arm at rest on the ground, the fixed-wing on its launcher.
+- **After arming,** the mission begins by itself. The vehicle waits with its motors idle until the navigation can be trusted for a take-off, which takes 2 to 3 s. If something that a take-off needs is doubted for 5 s before the vehicle has left the ground, it gives up, disarms and says why. That also holds for an aircraft that is ready on its launcher, so whoever launches it looks at its stage and its doubts first. After the landing it disarms and aligns again.
 - **Mode:** Take-off, Mission, Hold, Return, Land, Descend. Both vehicles have all six, and each does them its own way:
 
 | Mode | Multirotor | Fixed-wing |
@@ -278,6 +279,9 @@ Three separate pieces, each a pure function of its inputs so it can be tested ex
 | Hold, and loitering in a mission | Hovers | Circles, using `orientate`'s `Loiter` |
 | Land | Descends slowly until it detects touchdown | Lines up into the wind, descends, flares and touches down on its belly |
 | Descend | Level, at a set sink rate | Level glide |
+
+- **Requests:** hold, continue, return and land, in the air only. What was held goes on where it was, except a landing: that begins anew, because the vehicle has to line up again. Disarming in the air is refused, and so is a new mission while the vehicle is armed. While a vehicle does something that it can't break off, such as a flare, it refuses every request.
+- **Layers:** a request leads to a mode, a mode to one manoeuvre after another, and the vehicle turns each manoeuvre into a leg, a command or actuator settings. Modes and manoeuvres are the same for both vehicles.
 
 A real Aerosonde has no landing gear: it launches from a mount on a car roof and [lands on its belly](https://airbornescience.nasa.gov/aircraft/Mk_44_Aerosonde). PX4's fixed-wing take-off also defaults to a [catapult or hand launch](https://docs.px4.io/main/en/flight_modes_fw/takeoff). Following them avoids inventing landing gear and a steered ground roll.
 
@@ -290,13 +294,13 @@ A real Aerosonde has no landing gear: it launches from a mount on a car roof and
 | Position lost: horizontal uncertainty over 50 m (1σ) | Level descent | Level glide |
 | Geofence crossed | Return | Return |
 | Attitude lost, or a part keeps failing for 100 ms | Motors off | Motor off, control surfaces centred |
-| Navigation unhealthy at arming | Refuse to arm | Refuse to arm |
+| Navigation unhealthy at arming | Refuse to arm, or give up before the take-off | Refuse to arm, or give up before the launch |
 
-The actions and both thresholds are **my call**. While the path, or the vehicle in `attitude_and_thrust`, has been failing for less than 100 ms, the last wanted attitude and thrust are held. The last good actuator settings are held only while there is no present state, or while the attitude controller or the allocation fails.
+The actions and both thresholds are **my call**. While the path, or the vehicle in `attitude_and_thrust`, has been failing for less than 100 ms, the last wanted attitude and thrust are held. The last good actuator settings are held only while the attitude controller or the allocation fails. While there is no present state, the last thrust goes on without a torque. That is much better than the last settings: with 100 ms of IMU data lost just after a corner, none of 1,000 simulated x500s turned over, and with the last settings all of them did. But only a clock can tell the autopilot that no sample came. **So a program must call the step from a clock, and not only when a sample comes.** Without one, a failsafe that waits for 100 ms comes too late.
 
 - **Return** climbs to a set height and flies the mission's legs backwards to the start. Both vehicles then land. This needs nothing from Linux, and it avoids the geofences because those legs were checked before upload **(my call)**.
 - **Geofences** are polygons, either keep-in or keep-out.
-- One table lists which estimates each mode needs. Arming checks and failsafes both read it.
+- One table lists which estimates each mode needs. The wait before a take-off and the failsafes both read it.
 - Battery failsafes wait for hardware **(my call)**.
 
 ### Simulator

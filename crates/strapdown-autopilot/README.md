@@ -5,11 +5,16 @@ From sensor events to actuator settings, with parts that can be swapped. `no_std
 This crate is part of strapdown v2, which is in development on the `v2` branch of
 [strapdown-rs](https://github.com/jbrodovsky/strapdown-rs). It has:
 
+- a commander (`Commander`), which takes a vehicle through a whole `Mission`: take off, fly to waypoints, loiter,
+  return and land. It aligns the navigation on the ground, says all that still keeps the vehicle from being armed,
+  and disarms it after the landing. It can be asked to hold, go on, return or land on the way. **No vehicle here can
+  take off or land yet**, and there are no failsafes: the commander says what is wrong, but doesn't act on it;
 - the standard autopilot (`Autopilot`): one step from sensor events to actuator settings, made of an
   estimator of `strapdown` and the parts below. It follows a leg, or holds a command such as a place to
   hover at. When a part fails, the vehicle goes on with what it had last, and the step says which part it is
   and since when. It also says when a vehicle has to do without its airspeed. When an IMU sample is lost, it
-  tells the estimator, which bridges the gap. There are no flight modes, no arming and no failsafes yet;
+  tells the estimator, which bridges the gap. If a clock calls the step while no sample comes, the vehicle
+  isn't turned in that time, and it keeps its thrust;
 - the state that control works on, relative to a local tangent plane (`FlightState`), made from a
   navigation solution of `strapdown` and a gyroscope's rate;
 - the interface of a class of vehicle (`Vehicle`): from its command to an attitude and a thrust, from
@@ -44,6 +49,9 @@ that it estimates from an IMU, a GNSS receiver, a barometer and a magnetometer w
   numbers of 40 runs.
 - The x500 also hovers in that wind.
 - The Aerosonde has a pitot tube too. On a line, it makes no difference if that fails for 40 s.
+- On the ground, a commander aligns the x500 and arms it. It could take off 2 to 3 s later.
+
+Whole missions are [tested](tests/commander/) with a vehicle that only pretends to fly.
 
 This flies the 32 combinations and prints how far each one was from its legs:
 
@@ -56,13 +64,14 @@ To fly one of them without writing code, use [`strapdown fly`](../strapdown-cli/
 ## Parts of your own
 
 No part knows which others it works with, so you can swap each one alone. The examples are in the documentation,
-and the last one is a test. The vehicle's is both: the tests fly it with each path law.
+and the last one is a test. Those of the vehicles are both: the tests fly them, too.
 
 | Part | What to implement | Lines in the example | Where it is |
 |---|---|---|---|
 | Path law | `orientate`'s `Guidance` | 13 | `CourseLaw` |
 | Attitude law | `regulate`'s `Controller`, and `AttitudeLaw` | 21 | `AttitudeLaw` |
 | Class of vehicle | `Vehicle`, and `FromPath` for its command | 59 | `Vehicle` |
+| Class of vehicle, for whole missions | `Manoeuvres` as well | 40 | `Manoeuvres` |
 | Estimator | `strapdown`'s `Estimator`, or a filter that an `Ins` runs | 9 to 43 | [`own_estimators.rs`](tests/closed_loop/own_estimators.rs) |
 
 The settings do depend on each other: an attitude law has to be fast enough for its vehicle, and how far ahead a
