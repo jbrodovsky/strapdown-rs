@@ -30,12 +30,12 @@ use crate::{
 /// # Examples
 ///
 /// ```
-/// use strapdown::uom::si::{acceleration, length};
-/// use strapdown::{NavState15, Rot, Vec3};
+/// use strapdown::uom::si::length;
+/// use strapdown::{NavState15, Rot, Vec3, units};
 ///
 /// let position = Vec3::earth_fixed::<length::kilometer>(6378.137, 0.0, 0.0);
 /// // An accelerometer that reads 20 mg too much along its forward axis.
-/// let accel_bias = Vec3::forward_right_down::<acceleration::standard_gravity>(0.02, 0.0, 0.0);
+/// let accel_bias = Vec3::forward_right_down::<units::milli_standard_gravity>(20.0, 0.0, 0.0);
 /// let state: NavState15<f64> =
 ///     NavState15::new(position, Vec3::zeros(), Rot::identity()).with_biases(accel_bias, Vec3::zeros());
 /// assert_eq!(state.accel_bias(), accel_bias);

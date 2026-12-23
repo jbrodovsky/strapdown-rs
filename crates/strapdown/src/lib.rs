@@ -18,7 +18,8 @@
 //!
 //! [`uom`] has the units. Import its modules, as in `use strapdown::uom::si::{length, time};`, and write
 //! `length::meter` and `time::second`. A unit is a value too, so one that is imported by its own name
-//! gets in the way of a variable of that name. [`units`] adds degrees per hour, which `uom` doesn't have.
+//! gets in the way of a variable of that name. [`units`] adds what datasheets use and `uom` doesn't have:
+//! degrees per hour, milli-g and micro-g.
 
 #![no_std]
 

@@ -46,7 +46,7 @@ const GNSS_STREAM: u64 = 2;
 ///     gyro_turn_on: AngularVelocity::new::<angular_velocity::degree_per_second>(0.05),
 ///     ..ImuErrors::bmi088().with_vibration(5.0)
 /// };
-/// assert_eq!(imu.gyro_noise, ImuErrors::bmi088().gyro_noise.times(5.0));
+/// assert_eq!(imu.gyro_noise, ImuErrors::bmi088().gyro_noise * 5.0);
 /// ```
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ImuErrors {
@@ -103,10 +103,10 @@ impl ImuErrors {
     /// These errors with both noise densities multiplied by `factor`, for an IMU on a vehicle
     /// that shakes it.
     #[must_use]
-    pub const fn with_vibration(self, factor: f64) -> Self {
+    pub fn with_vibration(self, factor: f64) -> Self {
         Self {
-            accel_noise: self.accel_noise.times(factor),
-            gyro_noise: self.gyro_noise.times(factor),
+            accel_noise: self.accel_noise * factor,
+            gyro_noise: self.gyro_noise * factor,
             ..self
         }
     }
