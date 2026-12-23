@@ -14,6 +14,7 @@ Stage 1 is planned in [docs/superpowers/plans](docs/superpowers/plans/).
   behind them the MCAP log format, the importers, the replay's config and the scoring).
 - `examples/`: config files for `strapdown replay`.
 - `docs/`: the design and plans. `papers/`: paper sources; their scripts need code on `main`.
+- `attic/`: v1 as it was, to refer back to. Nothing builds, tests or publishes it.
 
 ## Commands
 
