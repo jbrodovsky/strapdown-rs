@@ -129,8 +129,6 @@ redundant_pub_crate = "allow"
 # Signature noise with no defect signal.
 must_use_candidate = "allow"
 module_name_repetitions = "allow"
-# The remedy is a `Box`, and the `no_std` crates have no allocator.
-large_enum_variant = "allow"
 # The fields of a log record end in their unit, which can be the same for all of them.
 struct_field_names = "allow"
 

@@ -9,8 +9,8 @@ use strapdown::nalgebra::{Matrix3, UnitQuaternion, Vector1, Vector2, Vector3};
 use strapdown::uom::si::f64::{Angle, Length, Mass, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, mass, velocity};
 use strapdown::{
-    AngularRate, Body, Geodetic, ImuIncrement, LinearVelocity, Micros, Motion, NavError, NavState, NavState15, Ned,
-    RollPitchHeading, Rot, Vec3, earth_rate, gravity, mechanize,
+    AngularRate, Body, Geodetic, ImuIncrement, LatitudeLongitude, LinearVelocity, Micros, Motion, NavError, NavState,
+    NavState15, Ned, RollPitchHeading, Rot, Vec3, earth_rate, gravity, mechanize,
 };
 use strapdown_physics::{
     AirRelative, Airframe, BodyState, Earth, Environment, FlightDynamics, GustConditions, Gusts, Loads, MassProperties,
@@ -136,6 +136,14 @@ fn free(mass: MassProperties) -> Pushed {
     }
 }
 
+/// A body with a drag of 1 m/s^2 for each m/s.
+fn draggy() -> Pushed {
+    Pushed {
+        drag: 2.0,
+        ..free(ball())
+    }
+}
+
 fn environment(wind: Wind) -> Environment {
     Environment {
         earth: Earth::wgs84(),
@@ -145,14 +153,27 @@ fn environment(wind: Wind) -> Environment {
 }
 
 fn wind(north: f64, east: f64, down: f64) -> Vec3<Ned, LinearVelocity> {
-    Vec3::new::<velocity::meter_per_second>(north, east, down)
+    Vec3::north_east_down::<velocity::meter_per_second>(north, east, down)
+}
+
+/// Light turbulence, 50 m up.
+fn gusts(seed: u64) -> Wind {
+    let conditions = GustConditions {
+        mean: wind(5.0, 0.0, 0.0),
+        speed_at_20_feet: Velocity::new::<velocity::meter_per_second>(7.5),
+        height_above_ground: Length::new::<length::meter>(50.0),
+        airspeed: Velocity::new::<velocity::meter_per_second>(15.0),
+    };
+    Wind::Gusts(Gusts::new(conditions, seed).unwrap())
 }
 
 /// 45 degrees north, 10 degrees east and 5 km up.
 fn place() -> Geodetic {
     Geodetic::new(
-        Angle::new::<angle::degree>(45.0),
-        Angle::new::<angle::degree>(10.0),
+        LatitudeLongitude {
+            latitude: Angle::new::<angle::degree>(45.0),
+            longitude: Angle::new::<angle::degree>(10.0),
+        },
         Length::new::<length::kilometer>(5.0),
     )
     .unwrap()
@@ -173,7 +194,8 @@ fn body(velocity: [f64; 3], rate: [f64; 3]) -> BodyState {
         position: place().to_ecef(),
         velocity: to_ecef * wind(north, east, down),
         attitude,
-        rate: Vec3::new::<angular_velocity::radian_per_second>(x, y, z) + attitude.inverse() * earth_rate(),
+        rate: Vec3::forward_right_down::<angular_velocity::radian_per_second>(x, y, z)
+            + attitude.inverse() * earth_rate(),
     }
 }
 
@@ -327,6 +349,9 @@ fn halving_the_step_cuts_the_error_sixteen_times() {
 
 // The increments.
 
+/// The weight lies along the axis of the cone. The mechanization's correction for coning leaves an error of the
+/// attitude about that axis, which doesn't move the position. With the axis level and the weight across it, the
+/// same error of the attitude is worth 3.8 mm and not 0.1.
 #[test]
 fn the_mechanization_follows_a_coning_body() {
     let start = body([10.0, 5.0, 0.0], [Shaken::RATE, 0.0, 0.0]);
@@ -335,7 +360,7 @@ fn the_mechanization_follows_a_coning_body() {
     let mut found: NavState15<f64> = NavState::new(start.position, start.velocity, start.attitude);
     let mut previous: Option<ImuIncrement> = None;
     let mut peak = 0.0_f64;
-    // An IMU at 500 Hz. At 200 Hz, the mechanization's own correction for coning is no longer good for 1 mm.
+    // An IMU at 500 Hz.
     let interval = Micros(2_000);
     for _ in 0..60_000_000 / interval.0 {
         steps(&mut dynamics, (), STEP, interval);
@@ -350,6 +375,18 @@ fn the_mechanization_follows_a_coning_body() {
         peak = peak.max(error);
     }
     assert!(peak < 1.0, "{peak} mm");
+
+    // The correction takes the rate as linear over two samples. On a cone, that leaves this much turn at every
+    // sample, in radians, and at the first one, which has none before it, the whole correction. The width of the
+    // cone and the simulator's own steps are worth 3 % of that.
+    let (cone, turn) = (
+        Shaken::RATE / Shaken::FREQUENCY,
+        Shaken::FREQUENCY * interval.as_seconds(),
+    );
+    let samples = 60.0 / interval.as_seconds();
+    let calculated = cone.powi(2) * (samples * turn.powi(5) / 60.0 + turn.powi(3) / 12.0);
+    let error = (found.attitude.inverse() * dynamics.state().attitude).raw().angle();
+    assert!((error / calculated - 1.0).abs() < 0.1, "{error} is not {calculated}");
 }
 
 #[test]
@@ -366,19 +403,14 @@ fn there_is_no_increment_without_a_step() {
 
 #[test]
 fn the_wind_takes_a_body_with_drag_along() {
-    let draggy = Pushed {
-        drag: 2.0,
-        ..free(ball())
-    };
     let steady = Wind::Steady(wind(-3.0, 8.0, 0.0));
-    let mut dynamics = fly(draggy, steady, body([0.0; 3], [0.0; 3]), 0.0);
+    let mut dynamics = fly(draggy(), steady, body([0.0; 3], [0.0; 3]), 0.0);
     // It stands still, so the air comes at it as fast as the wind blows.
     let before = dynamics.air().unwrap().velocity.norm();
     assert!((before.get::<velocity::meter_per_second>() - 73.0_f64.sqrt()).abs() < 1e-12);
     steps(&mut dynamics, 0.0, STEP, Micros(20_000_000));
     let over_ground = place().ned_to_ecef().inverse() * dynamics.state().velocity;
-    // The Coriolis acceleration, up to 2e-3 m/s^2 at 13 m/s, holds it off the wind's velocity. Its drag is
-    // 1 m/s^2 for each m/s.
+    // The Coriolis acceleration, up to 2e-3 m/s^2 at 13 m/s, holds it off the wind's velocity by as many m/s.
     let off = over_ground.si().xy() - Vector2::new(-3.0, 8.0);
     assert!(off.norm() < 3e-3, "{over_ground:?}");
 }
@@ -386,18 +418,7 @@ fn the_wind_takes_a_body_with_drag_along() {
 #[test]
 fn a_seed_gives_the_same_flight_again() {
     let flight = |seed| {
-        let conditions = GustConditions {
-            mean: wind(5.0, 0.0, 0.0),
-            speed_at_20_feet: Velocity::new::<velocity::meter_per_second>(7.5),
-            height_above_ground: Length::new::<length::meter>(50.0),
-            airspeed: Velocity::new::<velocity::meter_per_second>(15.0),
-        };
-        let draggy = Pushed {
-            drag: 0.2,
-            ..free(ball())
-        };
-        let gusts = Wind::Gusts(Gusts::new(conditions, seed).unwrap());
-        let mut dynamics = fly(draggy, gusts, body([0.0; 3], [0.0; 3]), 0.0);
+        let mut dynamics = fly(draggy(), gusts(seed), body([0.0; 3], [0.0; 3]), 0.0);
         steps(&mut dynamics, 0.0, STEP, SECOND);
         *dynamics.state()
     };
@@ -410,8 +431,11 @@ fn a_seed_gives_the_same_flight_again() {
 #[test]
 fn a_step_that_fails_changes_nothing() {
     // The standard atmosphere ends at 20 km.
-    let (latitude, longitude) = (place().latitude(), place().longitude());
-    let high = Geodetic::new(latitude, longitude, Length::new::<length::kilometer>(20.1)).unwrap();
+    let below = LatitudeLongitude {
+        latitude: place().latitude(),
+        longitude: place().longitude(),
+    };
+    let high = Geodetic::new(below, Length::new::<length::kilometer>(20.1)).unwrap();
     let here = body([0.0; 3], [0.0; 3]);
     let above = BodyState {
         position: high.to_ecef(),
@@ -431,4 +455,33 @@ fn a_step_that_fails_changes_nothing() {
         assert_eq!(dynamics.time(), Micros(0));
         assert_eq!(dynamics.take_increment(), None);
     }
+}
+
+#[test]
+fn a_flight_goes_on_after_a_failed_step_as_if_there_had_been_none() {
+    let mut dynamics = fly(draggy(), gusts(1), body([0.0; 3], [0.0; 3]), 0.0);
+    steps(&mut dynamics, 0.0, STEP, SECOND);
+    let mut spared = dynamics.clone();
+    assert!(dynamics.step(&f64::NAN, STEP).is_err());
+    for flight in [&mut dynamics, &mut spared] {
+        steps(flight, 0.0, STEP, SECOND);
+    }
+    assert_eq!(dynamics.state(), spared.state());
+    // This has the gust of the moment.
+    assert_eq!(dynamics.air(), spared.air());
+    assert_eq!(dynamics.time(), spared.time());
+    assert_eq!(dynamics.take_increment(), spared.take_increment());
+}
+
+#[test]
+fn a_wind_that_is_not_finite_is_named() {
+    let nowhere = Wind::Shear {
+        ground: wind(0.0, 5.0, 0.0),
+        aloft: wind(0.0, 10.0, 0.0),
+        height: Length::new::<length::meter>(0.0),
+    };
+    let mut dynamics = fly(draggy(), nowhere, body([0.0; 3], [0.0; 3]), 0.0);
+    let error = NavError::NonFinite { what: "wind" };
+    assert_eq!(dynamics.air(), Err(error));
+    assert_eq!(dynamics.step(&0.0, STEP), Err(error));
 }

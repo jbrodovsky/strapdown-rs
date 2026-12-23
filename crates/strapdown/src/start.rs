@@ -19,11 +19,15 @@ use crate::{
 /// use strapdown::nalgebra::SMatrix;
 /// use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
 /// use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
-/// use strapdown::{Body, Geodetic, Micros, NavState15, Ned, Rot, StartSigmas, StartState, Vec3};
+/// use strapdown::{
+///     Body, Geodetic, LatitudeLongitude, Micros, NavState15, Ned, Rot, StartSigmas, StartState, Vec3,
+/// };
 ///
 /// let place = Geodetic::new(
-///     Angle::new::<angle::degree>(45.0),
-///     Angle::new::<angle::degree>(-75.0),
+///     LatitudeLongitude {
+///         latitude: Angle::new::<angle::degree>(45.0),
+///         longitude: Angle::new::<angle::degree>(-75.0),
+///     },
 ///     Length::new::<length::meter>(100.0),
 /// )?;
 /// let start = StartState {
@@ -52,9 +56,12 @@ use crate::{
 pub struct StartState {
     /// When the run starts.
     pub time: Micros,
-    /// Position.
+    /// Position along the Earth-fixed axes.
     pub position: Vec3<Ecef, Position>,
-    /// Velocity relative to the Earth.
+    /// Velocity relative to the Earth, along the Earth-fixed axes. [`Geodetic::ned_to_ecef`] turns one that is
+    /// along north, east and down.
+    ///
+    /// [`Geodetic::ned_to_ecef`]: crate::Geodetic::ned_to_ecef
     pub velocity: Vec3<Ecef, LinearVelocity>,
     /// The rotation from the body axes to the Earth-fixed axes.
     pub attitude: Rot<Body, Ecef>,
@@ -131,8 +138,8 @@ impl StartSigmas {
             (self.velocity.value, "start velocity sigma"),
             (self.tilt.value, "start tilt sigma"),
             (self.heading.value, "start heading sigma"),
-            (self.accel_bias.value, "start accel bias sigma"),
-            (self.gyro_bias.value, "start gyro bias sigma"),
+            (self.accel_bias.value, "start accelerometer bias sigma"),
+            (self.gyro_bias.value, "start gyroscope bias sigma"),
         ];
         let extra = extra.iter().map(|deviation| (*deviation, "start extra sigma"));
         named
@@ -204,12 +211,16 @@ mod tests {
     use uom::si::{acceleration, angle, angular_velocity, length, velocity};
 
     use super::{StartSigmas, StartState};
-    use crate::{Body, Geodetic, Micros, NavError, NavState15, NavState16, Ned, RollPitchHeading, Rot, Vec3};
+    use crate::{
+        Body, Geodetic, LatitudeLongitude, Micros, NavError, NavState15, NavState16, Ned, RollPitchHeading, Rot, Vec3,
+    };
 
     fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
         Geodetic::new(
-            Angle::new::<angle::degree>(latitude_degrees),
-            Angle::new::<angle::degree>(longitude_degrees),
+            LatitudeLongitude {
+                latitude: Angle::new::<angle::degree>(latitude_degrees),
+                longitude: Angle::new::<angle::degree>(longitude_degrees),
+            },
             Length::new::<length::meter>(height_meters),
         )
         .unwrap()
@@ -235,7 +246,7 @@ mod tests {
         StartState {
             time: Micros(5),
             position: place.to_ecef(),
-            velocity: Vec3::new::<velocity::meter_per_second>(1.0, 2.0, 3.0),
+            velocity: Vec3::earth_fixed::<velocity::meter_per_second>(1.0, 2.0, 3.0),
             attitude: place.ned_to_ecef() * Rot::<Body, Ned>::from_roll_pitch_heading(angles),
             sigmas: sigmas(),
         }
@@ -324,10 +335,10 @@ mod tests {
         ("start heading sigma", |sigmas, _, x| {
             sigmas.heading = Angle::new::<angle::radian>(x);
         }),
-        ("start accel bias sigma", |sigmas, _, x| {
+        ("start accelerometer bias sigma", |sigmas, _, x| {
             sigmas.accel_bias = Acceleration::new::<acceleration::meter_per_second_squared>(x);
         }),
-        ("start gyro bias sigma", |sigmas, _, x| {
+        ("start gyroscope bias sigma", |sigmas, _, x| {
             sigmas.gyro_bias = AngularVelocity::new::<angular_velocity::radian_per_second>(x);
         }),
         ("start extra sigma", |_, extra, x| *extra = x),
@@ -363,7 +374,7 @@ mod tests {
             start.covariance([])
         };
         assert_eq!(covariance(Vec3::zeros()), Err(NavError::NearEarthCentre));
-        let lost = Vec3::new::<length::meter>(f64::NAN, 0.0, 0.0);
+        let lost = Vec3::earth_fixed::<length::meter>(f64::NAN, 0.0, 0.0);
         assert_eq!(covariance(lost), Err(NavError::NonFinite { what: "position" }));
     }
 }

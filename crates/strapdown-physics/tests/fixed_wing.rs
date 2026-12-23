@@ -11,8 +11,8 @@ use strapdown::nalgebra::{Matrix3, Vector3, Vector4};
 use strapdown::uom::si::f64::{Angle, AngularVelocity, Length, Mass, Velocity};
 use strapdown::uom::si::{angle, angular_velocity, force, length, mass, torque, velocity};
 use strapdown::{
-    AngularRate, Body, Geodetic, LinearAcceleration, LinearVelocity, Micros, RollPitchHeading, Rot, Vec3, earth_rate,
-    standard_atmosphere,
+    AngularRate, Body, Geodetic, LatitudeLongitude, LinearAcceleration, LinearVelocity, Micros, RollPitchHeading, Rot,
+    Vec3, earth_rate, standard_atmosphere,
 };
 use strapdown_physics::{
     Aerosonde, AirRelative, Airframe, BodyState, Earth, Environment, FixedWingActuators, FlightDynamics, Loads, Wind,
@@ -63,7 +63,7 @@ fn through_air(speed: f64, angle_of_attack: f64, sideslip: f64) -> Vector3<f64> 
 /// and actuators that everything has caught up with.
 fn loads(velocity: Vector3<f64>, rate: [f64; 3], actuators: &FixedWingActuators) -> (Vector3<f64>, Vector3<f64>) {
     let [x, y, z] = rate;
-    let rate = Vec3::<Body, AngularRate>::new::<angular_velocity::radian_per_second>(x, y, z);
+    let rate = Vec3::<Body, AngularRate>::forward_right_down::<angular_velocity::radian_per_second>(x, y, z);
     let air = AirRelative {
         velocity: Vec3::<Body, LinearVelocity>::from_si(velocity),
         air: standard_atmosphere(meters(0.0)).unwrap(),
@@ -82,14 +82,23 @@ fn flat_earth() -> Earth {
     }
 }
 
+/// A place by its latitude and longitude in degrees and its height in m.
+fn at(latitude: f64, longitude: f64, height: f64) -> Geodetic {
+    let below = LatitudeLongitude {
+        latitude: degrees(latitude),
+        longitude: degrees(longitude),
+    };
+    Geodetic::new(below, meters(height)).unwrap()
+}
+
 /// The place on the [`flat_earth`] where the flights start.
 fn origin() -> Geodetic {
-    Geodetic::new(degrees(0.0), degrees(0.0), meters(HEIGHT)).unwrap()
+    at(0.0, 0.0, HEIGHT)
 }
 
 /// 45 degrees north and 10 degrees east on the real Earth.
 fn place(height: f64) -> Geodetic {
-    Geodetic::new(degrees(45.0), degrees(10.0), meters(height)).unwrap()
+    at(45.0, 10.0, height)
 }
 
 fn fly(earth: Earth, start: BodyState, lag: Vector4<f64>) -> FlightDynamics<Aerosonde, 4> {
@@ -531,7 +540,7 @@ fn the_aircraft_holds_its_height_for_a_minute_without_control() {
 fn a_kick_in_pitch_swings_and_dies_out() {
     let trim = level(25.0);
     let mut start = trim.start(&origin(), degrees(0.0), &flat_earth());
-    start.rate = start.rate + Vec3::new::<angular_velocity::degree_per_second>(0.0, 10.0, 0.0);
+    start.rate = start.rate + Vec3::forward_right_down::<angular_velocity::degree_per_second>(0.0, 10.0, 0.0);
     let mut dynamics = fly(flat_earth(), start, trim.lag);
     let steady = airflow(&dynamics).0;
     // The angle of attack beyond the steady one, every millisecond for a second.

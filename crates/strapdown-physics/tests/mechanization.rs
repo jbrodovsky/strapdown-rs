@@ -8,13 +8,15 @@
 
 use strapdown::uom::si::f64::{Angle, Length};
 use strapdown::uom::si::{angle, length};
-use strapdown::{Geodetic, Micros, Motion, RollPitchHeading, mechanize};
+use strapdown::{Geodetic, LatitudeLongitude, Micros, Motion, RollPitchHeading, mechanize};
 use strapdown_physics::{PrescribedMotion, Stationary, Trajectory, Weave};
 
 fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
     Geodetic::new(
-        Angle::new::<angle::degree>(latitude_degrees),
-        Angle::new::<angle::degree>(longitude_degrees),
+        LatitudeLongitude {
+            latitude: Angle::new::<angle::degree>(latitude_degrees),
+            longitude: Angle::new::<angle::degree>(longitude_degrees),
+        },
         Length::new::<length::meter>(height_meters),
     )
     .unwrap()

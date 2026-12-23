@@ -8,21 +8,22 @@
 //!
 //! [`FlightDynamics`] simulates a vehicle that moves by the forces and torques on it, with gravity, air and
 //! wind from an [`Environment`]. The vehicle is an [`Airframe`]: it says how heavy it is and what acts on it.
-//! [`Aerosonde`] is one, a small fixed-wing aircraft.
-//! [`BodyState`] and [`AirRelative`] are the true state that comes out.
+//! [`Aerosonde`] is one, a small fixed-wing aircraft. [`BodyState`] and [`AirRelative`] are the true state that
+//! comes out.
 //!
 //! # Examples
 //!
 //! ```
 //! use strapdown::uom::si::f64::{Angle, Length};
-//! use strapdown::uom::si::angle;
-//! use strapdown::uom::si::length;
-//! use strapdown::{Geodetic, Micros, Motion, mechanize};
+//! use strapdown::uom::si::{angle, length};
+//! use strapdown::{Geodetic, LatitudeLongitude, Micros, Motion, mechanize};
 //! use strapdown_physics::{PrescribedMotion, Weave};
 //!
 //! let start = Geodetic::new(
-//!     Angle::new::<angle::degree>(45.0),
-//!     Angle::new::<angle::degree>(10.0),
+//!     LatitudeLongitude {
+//!         latitude: Angle::new::<angle::degree>(45.0),
+//!         longitude: Angle::new::<angle::degree>(10.0),
+//!     },
 //!     Length::new::<length::meter>(100.0),
 //! )?;
 //! let flight = PrescribedMotion::new(start, Weave::default());
@@ -43,13 +44,15 @@ pub mod body;
 pub mod dynamics;
 pub mod environment;
 pub mod fixed_wing;
+pub mod gusts;
 pub mod sensors;
 pub mod trajectory;
 
 pub use body::{AirRelative, BodyState};
 pub use dynamics::{Airframe, FlightDynamics, Loads, MassProperties};
-pub use environment::{Earth, Environment, GustConditions, Gusts, Wind};
+pub use environment::{Earth, Environment, Wind};
 pub use fixed_wing::{Aerosonde, FixedWingActuators};
+pub use gusts::{GustConditions, Gusts};
 pub use sensors::{GnssErrors, ImuErrors, SimulatedSensors};
 pub use trajectory::{LocalMotion, PrescribedMotion, RollPitchHeadingRate, Stationary, Trajectory, Weave};
 

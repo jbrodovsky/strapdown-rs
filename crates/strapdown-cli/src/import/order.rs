@@ -173,4 +173,20 @@ mod tests {
         });
         assert_eq!(fault(ahead), ("jumps ahead", 52));
     }
+
+    #[test]
+    fn a_fault_matters_from_a_tenth_of_the_worst_on() {
+        // Two rows swapped on lines 12 and 13, which costs one row. After row 299, on line 301, the clock is
+        // set back, which costs `rows`.
+        let swapped_and_set_back = |rows: i64| {
+            let swapped = (0..300).map(|row| match row {
+                10 => 11,
+                11 => 10,
+                _ => row,
+            });
+            swapped.chain(300 - rows..400)
+        };
+        assert_eq!(fault(swapped_and_set_back(10)), ("jumps ahead", 12));
+        assert_eq!(fault(swapped_and_set_back(11)), ("not in order", 302));
+    }
 }

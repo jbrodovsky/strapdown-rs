@@ -74,16 +74,17 @@
 //! ```
 //! use strapdown::uom::si::f64::{Angle, Length};
 //! use strapdown::uom::si::{angle, length, velocity};
-//! use strapdown::{Geodetic, Micros, RollPitchHeading, Rot, Vec3, earth_rate};
+//! use strapdown::{Geodetic, LatitudeLongitude, Micros, RollPitchHeading, Rot, Vec3, earth_rate};
 //! use strapdown_physics::{Aerosonde, BodyState, Earth, Environment, FixedWingActuators, FlightDynamics, Wind};
 //!
 //! let degrees = Angle::new::<angle::degree>;
-//! let place = Geodetic::new(degrees(45.0), degrees(10.0), Length::new::<length::meter>(100.0))?;
+//! let below = LatitudeLongitude { latitude: degrees(45.0), longitude: degrees(10.0) };
+//! let place = Geodetic::new(below, Length::new::<length::meter>(100.0))?;
 //! let nose_up = RollPitchHeading { pitch: degrees(3.086), ..RollPitchHeading::default() };
 //! let attitude = place.ned_to_ecef() * Rot::from_roll_pitch_heading(nose_up);
 //! let start = BodyState {
 //!     position: place.to_ecef(),
-//!     velocity: place.ned_to_ecef() * Vec3::new::<velocity::meter_per_second>(25.0, 0.0, 0.0),
+//!     velocity: place.ned_to_ecef() * Vec3::north_east_down::<velocity::meter_per_second>(25.0, 0.0, 0.0),
 //!     attitude,
 //!     rate: attitude.inverse() * earth_rate(),
 //! };

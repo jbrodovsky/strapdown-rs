@@ -113,7 +113,7 @@ key or part is an error, and nothing runs.
 | | `accel_bias_walk_m_s2_per_sqrt_s` | random walk of the accelerometer bias, m/s²/√s | 1e-3 |
 | | `gyro_bias_walk_rad_s_per_sqrt_s` | random walk of the gyroscope bias, rad/s/√s | 1e-5 |
 | | `gnss_scale` | factor on the standard deviations that the receiver states, for position and velocity | 1.0 |
-| | `gnss_lever_arm_m` | from the point that is navigated to the antenna, m along the body axes: `[x, y, z]` | `[0, 0, 0]` |
+| | `gnss_lever_arm_m` | from the point that is navigated to the antenna, m along the axes of the log's IMU data: `[x, y, z]`. For a phone recording these are the phone's own, not the vehicle's | `[0, 0, 0]` |
 | | `gate` | whether measurements that look wrong are rejected | `true` |
 | | `gate_probability` | probability that a good measurement is accepted, between 0 and 1; not with `gate = false` | 0.999 |
 | | `gate_inflation` | factor on the variance of what was measured after each rejection, 1 or more; not with `gate = false` | 4.0 |

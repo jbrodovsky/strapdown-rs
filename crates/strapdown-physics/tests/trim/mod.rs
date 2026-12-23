@@ -97,7 +97,9 @@ impl Trim {
             air: standard_atmosphere(height).unwrap(),
         };
         let Loads { force, torque } = aircraft.loads(&self.rate, &self.lag, &through_air);
-        let down = Vec3::<Ned, LinearAcceleration>::new::<acceleration::meter_per_second_squared>(0.0, 0.0, GRAVITY);
+        let down = Vec3::<Ned, LinearAcceleration>::north_east_down::<acceleration::meter_per_second_squared>(
+            0.0, 0.0, GRAVITY,
+        );
         let gravity = self.attitude.inverse() * down;
         let (rate, velocity) = (self.rate.si(), through_air.velocity.si());
         let linear = force.si() / mass + gravity.si() - rate.cross(velocity);

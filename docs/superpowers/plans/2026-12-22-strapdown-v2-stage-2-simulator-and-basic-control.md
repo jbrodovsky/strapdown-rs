@@ -115,11 +115,15 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
 }
 pub struct Environment { pub earth: Earth, pub wind: Wind, pub magnetic_field: Vec3<Ned, MagneticField> }
 /// `gravity` holds the centrifugal acceleration of `rate`.
-pub struct Earth { pub rate: AngularVelocity, pub gravity: fn(&Vec3<Ecef, Position>) -> Vec3<Ecef, LinearAcceleration> } // Earth::wgs84()
+pub struct Earth {                                             // Earth::wgs84()
+    pub rate: AngularVelocity,
+    pub gravity: fn(&Vec3<Ecef, Position>) -> Vec3<Ecef, LinearAcceleration>,
+    pub height: fn(&Vec3<Ecef, Position>) -> Result<Length, NavError>,   // where the air is taken
+}
 pub enum Wind { Calm, Steady(Vec3<Ned, LinearVelocity>), Shear { .. }, Gusts { .. } }
 ```
 
-Equations: `ṗ = v`; `v̇ = C f/m + g(p) − 2ω×v`; `q̇ = ½ q ⊗ (ω_ib − Cᵀω_ie)`; `ω̇ = I⁻¹(M − ω×Iω)`. Fixed-step fourth-order Runge–Kutta, 1 ms, actuators held over a step, the quaternion normalised after each step. The increment is the integral of specific force and rate since the last call, with the same Runge–Kutta weights.
+Equations: `ṗ = v`; `v̇ = C f/m + g(p) − 2ω×v`; `q̇ = ½ q ⊗ (ω_ib − Cᵀω_ie)`; `ω̇ = I⁻¹(M − ω×Iω)`. Fourth-order Runge–Kutta: one call of `step` is one step of the given duration, 1 ms in a flight, with the actuators held over it and the quaternion normalised after it. The increment is the integral of specific force and rate since the last call, with the same Runge–Kutta weights.
 
 Gusts are the Dryden model for low altitude, driven by Gaussian samples and discretised exactly, so that their variance doesn't depend on the step.
 
@@ -128,7 +132,7 @@ Gusts are the Dryden model for low altitude, driven by Gaussian samples and disc
 
 ### Task 3: More sensors
 
-**Files:** modify `crates/strapdown/src/events.rs`, `crates/strapdown/src/ins.rs` (report the new samples as unused), `crates/strapdown-cli/src/log.rs`, `crates/strapdown-cli/src/log/records.rs`; split `crates/strapdown-physics/src/sensors.rs` into `sensors/{mod,imu,gnss,baro,mag,airspeed,range}.rs`.
+**Files:** modify `crates/strapdown/src/events.rs`, `crates/strapdown/src/ins.rs` (it passes over the new samples), `crates/strapdown-cli/src/log.rs`, `crates/strapdown-cli/src/log/records.rs`; split `crates/strapdown-physics/src/sensors.rs` into `sensors/{mod,imu,gnss,baro,mag,airspeed,range}.rs`.
 
 **Produces:**
 
@@ -143,10 +147,10 @@ pub struct Truth { pub state: BodyState, pub air: AirRelative, pub magnetic_fiel
 pub struct SensorSuite { .. }   // new(SensorErrors, seed) -> Result; sample(&mut self, time, &Truth, Option<ImuIncrement>); next() -> Option<SensorEvent>
 ```
 
-- Each sensor has an interval, a first time, noise, a drifting bias, a delay and a saturation limit. `available_at = measured_at + delay`, and events come out in the order of `available_at`.
+- Each of the four new sensors has an interval, a first time, noise, a drifting bias, a delay and a saturation limit. The IMU and the receiver keep the errors that stage 1 gave them, and fixes can come late. `available_at = measured_at + delay`, and events come out in the order of `available_at`.
 - `SimulatedSensors` of stage 1 stays, and its output keeps its bits. Both use the same models of the IMU and the receiver.
-- The log's version goes to "2". Version "1" is still read.
-- [ ] **Tests first:** adding a sensor leaves every other sensor's numbers unchanged; the noise of each has its stated size; a delayed fix keeps its `measured_at`; wind changes the airspeed and not the GNSS velocity; a log with every kind of sample is read back equal; a log of version 1 replays to the same bytes as before.
+- The log stays at version "1": the reader already refuses a channel that it doesn't know, by name.
+- [ ] **Tests first:** adding a sensor leaves every other sensor's numbers unchanged; the noise of each has its stated size; a delayed fix keeps its `measured_at`; wind changes the airspeed and not the GNSS velocity; a log with every kind of sample is read back equal; a log without the new samples replays to the same bytes as before.
 - [ ] Commit `"Simulate barometer, magnetometer, airspeed and range"`.
 
 ### Task 4: The autopilot crate and its controllers
@@ -166,7 +170,10 @@ pub struct FlightState {
     pub height: Length,                       // above the ellipsoid, never from `Ltp` down
     pub dynamic_pressure: Option<Pressure>,   // from the airspeed sensor
 }
-impl FlightState { pub fn new(solution: &NavSolution, plane: &TangentPlane, dynamic_pressure: Option<Pressure>) -> Result<Self, NavError>; }
+impl FlightState {   // `gyro_rate` is the last IMU sample's angle over its interval
+    pub fn new(solution: &NavSolution, gyro_rate: Vec3<Body, AngularRate>, plane: &TangentPlane, dynamic_pressure: Option<Pressure>)
+        -> Result<Self, NavError>;
+}
 pub struct AttitudeThrust { pub attitude: Rot<Body, Ltp>, pub rate: Vec3<Body, AngularRate>, pub thrust: Force }
 pub struct TorqueThrust { pub torque: Vec3<Body, TorqueVector>, pub thrust: Force }
 pub struct Allocated<A> { pub actuators: A, pub missing: TorqueThrust }   // asked for minus achieved
@@ -177,12 +184,15 @@ pub trait Vehicle {
     fn allocate(&mut self, demand: &TorqueThrust, now: &FlightState) -> Result<Allocated<Self::Actuators>, ControlFault>;
 }
 /// Any `regulate` controller from an attitude to a torque.
-pub trait AttitudeLaw: Controller<Scalar = f64, Setpoint = AttitudeReference<f64>, Measurement = AttitudeState<f64>, Output = Vector3<f64>> {}
+pub trait AttitudeLaw: Controller<Scalar = f64, Setpoint = AttitudeReference<f64>, Measurement = AttitudeState<f64>, Output = Vector3<f64>> {
+    /// Stops an integral from growing towards a torque that the actuators can't give.
+    fn hold(&mut self, missing: &Vec3<Body, TorqueVector>);
+}
 pub enum ControlFault { Control(ControlError), Guidance(GuidanceError), Navigation(NavError) }
 ```
 
 - `regulate`'s `AttitudeController` is one `AttitudeLaw`. `PidAttitude` is the other: it wires `regulate`'s `attitude_error` to three of its `Pid`s and has no law of its own.
-- The crate re-exports `regulate`, `orientate` and `strapdown`, and has the workspace's lints and licence copies.
+- The crate re-exports `regulate`, `orientate` and `strapdown`, and has the workspace's lints. The copies of the licences come with #463.
 - [ ] **Tests first:** both controllers turn a free rigid body (integrated in the test) through 60° about each axis in under 2 s with less than 10 % overshoot; `FlightState` 10 km from the origin has the right height; at rest its rate is zero to 1e-12; a CI step fails if `cargo tree -d` lists one of the shared crates twice, and CI builds the crate for the board.
 - [ ] Commit `"Add the autopilot crate with two attitude controllers"`.
 
@@ -200,9 +210,10 @@ pub enum ControlFault { Control(ControlError), Guidance(GuidanceError), Navigati
 
 **Files:** create `crates/strapdown/src/{baro.rs,mag.rs}`; modify `crates/strapdown/src/{ins.rs,ins/gates.rs,estimator.rs,lib.rs}`; create `crates/strapdown-physics/tests/aiding.rs`.
 
-**Produces:** `BaroModel` (the height from `pressure_height`, with the one extra bias state, `E = 1`); `MagModel` (heading only: the direction of the horizontal field, so that a disturbance can't tilt the vehicle); `MeasurementKind::{BaroHeight, MagHeading}`; `InsConfig::magnetic_field: Option<Vec3<Ned, MagneticField>>`.
+**Produces:** `BaroModel` (the height from `pressure_height`; the first extra state is its bias, so `E = 1`); `MagModel` (heading only: the direction of the horizontal field, so that a disturbance can't tilt the vehicle); `MeasurementKind::{BaroHeight, MagHeading}`; `InsConfig::magnetic_field: Option<Vec3<Ned, MagneticField>>`.
 
-- An `Ins` without the bias state reports a barometer event as `Unused`, and so does one without a magnetic field in its config for a magnetometer event.
+- An `Ins` without the bias state reports a barometer event as `Unused`, and so does one without a magnetic field in its config for a magnetometer event. Airspeed and range samples get no report, since nothing fuses them.
+- The magnetometer's own bias gets no state. The docs say what it does to the heading.
 - [ ] **Tests first:** Jacobians against differences, as in stage 1; in a hover of 10 min with IMU, GNSS, barometer and magnetometer the heading stays within its 3σ and under 5°, and without the magnetometer its stated uncertainty grows; NEES over 100 runs with `E = 1` is inside the 95 % band; stage 1's results are unchanged, bit for bit.
 - [ ] Commit `"Fuse barometer and magnetometer in the INS"`.
 
@@ -212,7 +223,7 @@ pub enum ControlFault { Control(ControlError), Guidance(GuidanceError), Navigati
 
 - **Airframe:** PX4's x500 (BSD-3 model files; name them). Per rotor a first-order lag of the speed, 12.5 ms up and 25 ms down, thrust and torque with the speed squared, linear rotor drag. Mass 2.0 kg, inertia 0.0217, 0.0217, 0.0400 kg m², 8.549e-6 N/(rad/s)², 0.016 m, 1000 rad/s.
 - **Vehicle:** `Command = TrajectoryPoint { position, velocity, acceleration, heading }`. `TranslationController` to a force, limits, `PointingFrame`, then weighted allocation.
-- **Limits:** thrust between 10 % and 90 % of the maximum and tilt under 35°, vertical force first. The commanded force never points down.
+- **Limits:** thrust between 10 % and 90 % of the maximum and tilt under 45°, vertical force first. (The circle below needs 39.2°.) The commanded force never points down.
 - **Wind:** a slow integral of the velocity error with `regulate`'s `Pid` per axis, held while anything is saturated.
 - [ ] **Tests first,** on the true state: a circle of 2 m at 4 m/s under 0.10 m RMS; a point 30 m below is reached without tilting past the limit; in 5 m/s of steady wind the hover error is under 0.2 m after 20 s; with one motor saturated it keeps roll and pitch and gives up yaw.
 - [ ] Commit `"Fly a multirotor on its true state"`.
@@ -236,7 +247,7 @@ pub enum ControlFault { Control(ControlError), Guidance(GuidanceError), Navigati
 pub enum Leg { Line { from: PathPoint, to: PathPoint }, Orbit { center: PathPoint, radius: Length, turn: Turn } }
 pub struct PathPoint { pub north: Length, pub east: Length, pub height: Length }
 /// What a path asks for at one moment, before a vehicle makes it a command of its own.
-pub struct PathSetpoint { pub closest: PathPoint, pub cross_track: Length, pub along: Length, pub remaining: Option<Length>,
+pub struct PathSetpoint { pub closest: PathPoint, pub cross_track: Length, pub remaining: Option<Length>,
     pub course: Angle, pub course_rate: AngularVelocity, pub speed: Velocity, pub climb_rate: Velocity }
 pub struct PathFollower<L> { .. }   // new(law, max_course_rate) -> Result; start(leg, speed) -> Result; update(&FlightState, Time) -> Result<PathSetpoint, _>
 pub trait FromPath { fn from_path(setpoint: &PathSetpoint, now: &FlightState) -> Self; }   // for each vehicle's `Command`
@@ -307,6 +318,23 @@ Each is open to the owner in the review.
 3. **The standard atmosphere is in `strapdown`,** because the barometer needs its inverse and the simulator needs both.
 4. **A path produces one neutral setpoint,** and each vehicle turns it into its own command. So the follower knows nothing of vehicles.
 5. **Two loose ends of stage 1 wait:** a fix without a height is still dropped at import, and the start's velocity deviation is still 1 m/s. The second belongs to alignment (#453).
+
+## Changed while building
+
+The tasks above say what was built. These differ from the plan as it was first written:
+
+| Task | Change | Why |
+|---|---|---|
+| 2 | `Earth` has a `height` | NASA's cases 4 and 5 have a round Earth, and the air is taken at the height above it |
+| 2 | One call of `step` is one Runge–Kutta step | Simplest, and the test of the order needs steps of other sizes |
+| 3 | The log stays at version "1" | Old readers refuse an unknown channel by name, and a new version would change every log |
+| 4 | `FlightState::new` takes the rate of the gyroscope | A navigation solution has none |
+| 4 | `AttitudeLaw` is a trait with a method of its own | An integral has to stop when the actuators can't follow |
+| 5 | The published crate leaves out the test and NASA's results | NASA's page names no licence for them |
+| 7 | 45° of tilt instead of 35° | A circle of 2 m at 4 m/s needs 39.2° |
+| 7 | A speed limit on the way to a point, and at most 30° of turn at a time | Without them, the vehicle went 18 m past the point below and 0.76 m off its place when it turned round in wind |
+| 8 | Steady flight is checked at 25 and 30 m/s | The published motor and battery end level flight at 32 m/s |
+| 9 | `PathSetpoint` has no distance along the path | Nothing uses it: `remaining` says when a leg ends |
 
 ## Left for stage 3
 

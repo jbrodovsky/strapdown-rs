@@ -16,9 +16,9 @@ use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velo
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
     AccelBiasWalk, AccelNoise, Covariance, Estimator, FixVelocity, GateConfig, Geodetic, GnssFix, GyroBiasWalk,
-    GyroNoise, Ins, InsConfig, InsFilter, InsNoise, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution,
-    NavState15, Ned, Outcome, Position, RollPitchHeading, SensorEvent, SensorSample, SensorSource, StartSigmas,
-    StartState, Vec3,
+    GyroNoise, Ins, InsConfig, InsFilter, InsNoise, LatitudeLongitude, MeasurementKind, MeasurementReport, Micros,
+    NavError, NavSolution, NavState15, Outcome, Position, RollPitchHeading, SensorEvent, SensorSample, SensorSource,
+    StartSigmas, StartState, Vec3,
 };
 use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
@@ -28,8 +28,10 @@ use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensor
 
 fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
     Geodetic::new(
-        Angle::new::<angle::degree>(latitude_degrees),
-        Angle::new::<angle::degree>(longitude_degrees),
+        LatitudeLongitude {
+            latitude: Angle::new::<angle::degree>(latitude_degrees),
+            longitude: Angle::new::<angle::degree>(longitude_degrees),
+        },
         Length::new::<length::meter>(height_meters),
     )
     .unwrap()
@@ -206,7 +208,7 @@ fn fix_near(position: &Vec3<strapdown::Ecef, Position>, offset: [f64; 3], sigma:
     let [north, east, down] = offset;
     let axes = Geodetic::from_ecef(position).unwrap().ned_to_ecef();
     GnssFix {
-        position: *position + axes * Vec3::<Ned, _>::new::<length::meter>(north, east, down),
+        position: *position + axes * Vec3::north_east_down::<length::meter>(north, east, down),
         position_covariance: Covariance::from_standard_deviations::<length::meter>([sigma; 3]),
         velocity: FixVelocity::None,
     }
@@ -285,7 +287,7 @@ fn code_and_config_give_identical_output() {
         extra: [],
     };
     let config = InsConfig {
-        gnss_lever_arm: Vec3::new::<length::meter>(0.5, 0.0, -1.0),
+        gnss_lever_arm: Vec3::forward_right_down::<length::meter>(0.5, 0.0, -1.0),
         gate: Some(GateConfig {
             probability: 0.5,
             inflation: 1.25,
@@ -554,7 +556,7 @@ fn a_start_that_cannot_be_used_is_named_with_the_time_and_the_reason() {
     let mut negative = later(at_rest(origin(), 1), 5 * SECOND);
     negative.0.sigmas.tilt = Angle::new::<angle::radian>(-0.02);
     let mut centre = later(at_rest(origin(), 1), 5 * SECOND);
-    centre.0.position = Vec3::new::<length::meter>(1.0, 2.0, 3.0);
+    centre.0.position = Vec3::earth_fixed::<length::meter>(1.0, 2.0, 3.0);
     for (name, bad, reason) in [
         ("negative", negative, "invalid start tilt sigma"),
         ("centre", centre, "too close to the Earth's centre"),
@@ -732,7 +734,7 @@ fn the_gnss_scale_multiplies_the_stated_deviations() {
 
     let axes = Geodetic::from_ecef(&start.position).unwrap().ned_to_ecef();
     let full = FixVelocity::Full {
-        velocity: axes * Vec3::<Ned, _>::new::<velocity::meter_per_second>(0.0, 5.0, 0.0),
+        velocity: axes * Vec3::north_east_down::<velocity::meter_per_second>(0.0, 5.0, 0.0),
         covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([1.0; 3]),
     };
     let ground = FixVelocity::Ground {
@@ -1044,8 +1046,9 @@ fn withholding_holds_off_the_grid() {
 /// A track eastwards at 20 m/s with a point a second, for 10 s from 100 s on.
 fn straight_track() -> (Track, impl Fn(f64) -> Vec3<strapdown::Ecef, Position>) {
     let axes = origin().ned_to_ecef();
-    let place =
-        move |seconds: f64| origin().to_ecef() + axes * Vec3::<Ned, _>::new::<length::meter>(0.0, 20.0 * seconds, 0.0);
+    let place = move |seconds: f64| {
+        origin().to_ecef() + axes * Vec3::north_east_down::<length::meter>(0.0, 20.0 * seconds, 0.0)
+    };
     let mut track = Track::default();
     for second in 0..=10_u8 {
         let time = Micros(u64::from(second).saturating_add(100).saturating_mul(SECOND));
@@ -1176,7 +1179,7 @@ fn withheld_fixes_are_compared_with_the_antenna() {
     let log = folder.join("drive.mcap");
     let receiver = GnssErrors {
         position_ned: [0.05, 0.05, 0.05].map(Length::new::<length::meter>),
-        lever_arm: Vec3::new::<length::meter>(0.0, 8.0, 0.0),
+        lever_arm: Vec3::forward_right_down::<length::meter>(0.0, 8.0, 0.0),
         ..receiver()
     };
     let motion = PrescribedMotion::new(origin(), Weave::default());
@@ -1273,7 +1276,7 @@ fn any_estimator_can_be_scored() {
     let withhold = Withhold::KeepEvery(Micros(2 * SECOND));
     for (lever_arm, distance) in [([0.0; 3], 5.0), ([0.0, 4.0, 0.0], 3.0)] {
         let [x, y, z] = lever_arm;
-        let lever_arm = Vec3::new::<length::meter>(x, y, z);
+        let lever_arm = Vec3::forward_right_down::<length::meter>(x, y, z);
         let score = score_estimator("parked", &log, withhold, Micros(0), lever_arm, parked).unwrap();
         assert_eq!(score.errors.count, 4);
         assert!((in_metres(score.errors.rms) - distance).abs() < 1e-6, "{score:?}");
@@ -1399,7 +1402,7 @@ fn the_ins_settings_of_a_config_are_checked() {
     };
     let settings = config.ins_config().unwrap();
     assert_eq!(settings.noise.accel.si().to_bits(), 0.2_f64.to_bits());
-    assert_eq!(settings.gnss_lever_arm, Vec3::new::<length::meter>(1.0, 2.0, 3.0));
+    assert_eq!(settings.gnss_lever_arm, Vec3::imu_axes::<length::meter>(1.0, 2.0, 3.0));
     let negative = EstimatorConfig {
         accel_noise_m_s2_per_sqrt_hz: -0.2,
         ..ekf()
@@ -1686,7 +1689,7 @@ fn a_noise_key_needs_its_unit_and_a_number_that_noise_can_have() {
         }
         let message = refusal(&format!("{key} = -1"));
         assert!(
-            message.contains(&format!("{key}: it must be zero or more")),
+            message.contains(&format!("{key}: it must be finite and zero or more")),
             "{key}: {message}"
         );
     }
