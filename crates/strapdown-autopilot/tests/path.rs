@@ -146,8 +146,8 @@ fn each_law(leg: Leg, speed: f64) -> [(&'static str, Follow); 4] {
 fn flight_state(place: Vector2<f64>, height: f64, velocity: Vector2<f64>) -> FlightState {
     FlightState {
         time: Micros(0),
-        position: Vec3::new::<length::meter>(place.x, place.y, -height),
-        velocity: Vec3::new::<velocity::meter_per_second>(velocity.x, velocity.y, 0.0),
+        position: Vec3::north_east_down::<length::meter>(place.x, place.y, -height),
+        velocity: Vec3::north_east_down::<velocity::meter_per_second>(velocity.x, velocity.y, 0.0),
         attitude: Rot::identity(),
         rate: Vec3::zeros(),
         height: meters(height),
@@ -407,7 +407,7 @@ impl FromPath for TrajectoryPoint {
         let climb_rate = setpoint.climb_rate.get::<velocity::meter_per_second>();
         let course_rate = setpoint.course_rate.get::<angular_velocity::radian_per_second>();
         Self {
-            position: Vec3::new::<length::meter>(closest.x, closest.y, down),
+            position: Vec3::north_east_down::<length::meter>(closest.x, closest.y, down),
             velocity: Vec3::from_si((forward * speed).push(-climb_rate)),
             acceleration: Vec3::from_si((right_of(forward) * speed * course_rate).push(0.0)),
             heading: setpoint.course,
@@ -452,7 +452,7 @@ fn setpoint_beside_a_line() -> (PathSetpoint, FlightState) {
         to: point(0.0, 1000.0, 220.0),
     };
     let mut now = flight_state(Vector2::new(-10.0, 500.0), 160.0, Vector2::new(-3.0, 4.0));
-    now.position = Vec3::new::<length::meter>(-10.0, 500.0, -152.0);
+    now.position = Vec3::north_east_down::<length::meter>(-10.0, 500.0, -152.0);
     (follow(LineOfSight::new(10.0).unwrap(), leg, 5.0)(&now), now)
 }
 

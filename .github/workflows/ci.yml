@@ -24,6 +24,21 @@ jobs:
       - run: rustup show
       - run: cargo fmt --all --check
 
+  deny:
+    name: Dependencies
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      # No GPL, LGPL or AGPL, crates.io sources only, one copy of the crates that must be shared.
+      # Rules and reasons: deny.toml. Security advisories are in audit.yml.
+      - run: cargo deny --locked check bans licenses sources
+      # Licenses only: the benchmarks need v1 from git, and v1's nalgebra beside v2's.
+      - run: cargo deny --locked --manifest-path benchmarks/Cargo.toml --config deny.toml check licenses
+
   clippy:
     name: Clippy
     runs-on: ubuntu-latest
@@ -47,6 +62,9 @@ jobs:
           CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: true
       # Stable Rust doesn't check the error codes of `compile_fail` tests.
       - run: RUSTC_BOOTSTRAP=1 cargo test --doc --workspace
+      # Cargo gives all crates of a build one `uom`, with the features that any of them asks for. `unit!` makes
+      # a unit for each number type among those, and the workspace turns on only `f64`. These are defaults.
+      - run: cargo check -p strapdown --features uom/f32,uom/autoconvert
 
   doc:
     name: Docs

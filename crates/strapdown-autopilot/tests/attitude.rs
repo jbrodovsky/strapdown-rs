@@ -29,7 +29,7 @@ fn inertia() -> Matrix3<f64> {
 /// Each of the four gives 4.90 N of its 8.55 N then, so all can change by 3.65 N either way. That acts on an
 /// arm of 0.174 m for roll and pitch, and through a drag of 0.016 N m per newton for yaw.
 fn max_torque() -> Vec3<Body, TorqueVector> {
-    Vec3::new::<torque::newton_meter>(2.5, 2.5, 0.23)
+    Vec3::forward_right_down::<torque::newton_meter>(2.5, 2.5, 0.23)
 }
 
 fn geometric() -> AttitudeController<f64> {

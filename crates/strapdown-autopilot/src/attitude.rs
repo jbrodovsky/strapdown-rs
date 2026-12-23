@@ -184,7 +184,7 @@ mod tests {
     }
 
     fn newton_meters(roll: f64, pitch: f64, yaw: f64) -> Vec3<Body, TorqueVector> {
-        Vec3::new::<torque::newton_meter>(roll, pitch, yaw)
+        Vec3::forward_right_down::<torque::newton_meter>(roll, pitch, yaw)
     }
 
     fn pid(proportional: f64, integral: f64) -> PidAttitude {

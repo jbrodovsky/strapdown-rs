@@ -11,10 +11,11 @@ mod strapdown;
 
 pub(crate) use ekf2::{STEP as EKF2_STEP, px4_settings};
 
+use ::strapdown::nalgebra::Vector3;
 use ::strapdown::uom::si::{length, velocity};
 use ::strapdown::{
-    Covariance, Estimator, FixVelocity, Geodetic, GnssFix, ImuIncrement, LinearVelocity, MeasurementKind,
-    MeasurementReport, Micros, NavError, Ned, Outcome, Quantity, StartState, Vec3,
+    Covariance, Estimator, FixVelocity, Frame, Geodetic, GnssFix, ImuIncrement, LinearVelocity, MeasurementKind,
+    MeasurementReport, Micros, NavError, Ned, Outcome, Quantity, StartState, UnitOf, Vec3,
 };
 
 /// The noise settings of a filter, in the same units for all of them.
@@ -89,6 +90,16 @@ fn parts(time: Micros, increment: &ImuIncrement, longest: Micros) -> impl Iterat
     })
 }
 
+/// The components of `vector` in the unit `U`, which must be the one that its filter documents.
+fn components<U: UnitOf<Q>, F: Frame, Q: Quantity>(vector: Vec3<F, Q>) -> [f32; 3] {
+    vector.get::<U>().cast::<f32>().into()
+}
+
+/// The vector with `components` in the unit `U`, which must be the one that its filter documents.
+fn vector<U: UnitOf<Q>, F: Frame, Q: Quantity>(components: [f32; 3]) -> Vec3<F, Q> {
+    Vec3::from_si(Vector3::from(components.map(f64::from)).map(U::to_si))
+}
+
 /// The position of a fix, as receivers give it.
 struct FixPosition {
     place: Geodetic,
@@ -127,7 +138,7 @@ fn fix_velocity(fix: &GnssFix, scale: f64) -> Result<Option<VelocityOfFix>, NavE
             east,
             covariance,
         } => Some(VelocityOfFix {
-            velocity: Vec3::new::<velocity::meter_per_second>(
+            velocity: Vec3::north_east_down::<velocity::meter_per_second>(
                 north.get::<velocity::meter_per_second>(),
                 east.get::<velocity::meter_per_second>(),
                 0.0,

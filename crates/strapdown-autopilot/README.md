@@ -45,7 +45,7 @@ let level = AttitudeThrust {
     thrust: Force::new::<force::newton>(19.6),
 };
 let elapsed = Time::new::<time::second>(0.004);
-let max_torque = Vec3::new::<torque::newton_meter>(2.5, 2.5, 0.23);
+let max_torque = Vec3::forward_right_down::<torque::newton_meter>(2.5, 2.5, 0.23);
 
 // In kg m^2.
 let inertia = Matrix3::from_diagonal(&Vector3::new(0.0217, 0.0217, 0.0400));

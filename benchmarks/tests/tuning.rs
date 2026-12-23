@@ -72,7 +72,8 @@ impl Estimator for Knowing {
             return Err(NavError::Invalid { what: "this tuning" });
         }
         let truth = ROUTE.position(event.measured_at);
-        let north = Geodetic::from_ecef(&truth)?.ned_to_ecef() * Vec3::new::<length::meter>(self.off, 0.0, 0.0);
+        let north =
+            Geodetic::from_ecef(&truth)?.ned_to_ecef() * Vec3::north_east_down::<length::meter>(self.off, 0.0, 0.0);
         self.solution.time = event.measured_at;
         self.solution.position = truth + north;
         Ok(())

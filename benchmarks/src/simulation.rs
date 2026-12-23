@@ -22,8 +22,8 @@ use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velo
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
     AccelBiasWalk, AccelNoise, Covariance, Ecef, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise,
-    LinearVelocity, Micros, NavState15, Ned, Position, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas,
-    StartState, Vec3,
+    LatitudeLongitude, LinearVelocity, Micros, NavState15, Ned, Position, Rot, SensorEvent, SensorSample, SensorSource,
+    StartSigmas, StartState, Vec3,
 };
 use strapdown_cli::log::{LogItem, LogWriter};
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors};
@@ -136,8 +136,10 @@ pub(crate) const LATITUDE: f64 = 45.0;
 /// Where the drives start.
 fn origin() -> Geodetic {
     Geodetic::new(
-        Angle::new::<angle::degree>(LATITUDE),
-        Angle::new::<angle::degree>(10.0),
+        LatitudeLongitude {
+            latitude: Angle::new::<angle::degree>(LATITUDE),
+            longitude: Angle::new::<angle::degree>(10.0),
+        },
         Length::new::<length::meter>(100.0),
     )
     .expect("the constants above are a place on the Earth")

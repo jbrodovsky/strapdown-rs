@@ -250,8 +250,8 @@ pub trait FromPath {
 /// let leg = Leg::Line { from: north(0.0, 100.0), to: north(1000.0, 150.0) };
 /// let now = FlightState {
 ///     time: Micros(0),
-///     position: Vec3::new::<length::meter>(400.0, 20.0, -110.0),
-///     velocity: Vec3::new::<velocity::meter_per_second>(15.0, 0.0, 0.0),
+///     position: Vec3::north_east_down::<length::meter>(400.0, 20.0, -110.0),
+///     velocity: Vec3::north_east_down::<velocity::meter_per_second>(15.0, 0.0, 0.0),
 ///     attitude: Rot::identity(),
 ///     rate: Vec3::zeros(),
 ///     height: Length::new::<length::meter>(110.0),
@@ -457,8 +457,8 @@ mod tests {
     fn at(north: f64, east: f64) -> FlightState {
         FlightState {
             time: Micros(0),
-            position: Vec3::new::<length::meter>(north, east, -100.0),
-            velocity: Vec3::new::<velocity::meter_per_second>(10.0, 0.0, 0.0),
+            position: Vec3::north_east_down::<length::meter>(north, east, -100.0),
+            velocity: Vec3::north_east_down::<velocity::meter_per_second>(10.0, 0.0, 0.0),
             attitude: Rot::identity(),
             rate: Vec3::zeros(),
             height: meters(100.0),

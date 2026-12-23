@@ -11,7 +11,7 @@ use crate::{Frame, Quantity, Rot, UnitOf};
 /// The covariance of the first `D` components of a [`Vec3`](crate::Vec3) of the quantity `Q` along the axes of
 /// the frame `F`.
 ///
-/// `D` is 3 unless it is given. With 2 and [`Ned`](crate::Ned), the components are north and east.
+/// `D` is 3 unless it is given, and at least 1. With 2 and [`Ned`](crate::Ned), the components are north and east.
 ///
 /// Any numbers can be made into one of these. [`Ins`](crate::Ins) checks the covariances of each fix that it
 /// gets.
@@ -41,6 +41,8 @@ use crate::{Frame, Quantity, Rot, UnitOf};
 /// assert_eq!(format!("{heading:.1} degrees"), "2.9 degrees");
 /// ```
 ///
+/// [`new`](Self::new) takes a whole matrix, in the square of a unit.
+///
 /// Along north, east and down is not along the Earth-fixed axes:
 ///
 /// ```compile_fail,E0308
@@ -56,18 +58,36 @@ use crate::{Frame, Quantity, Rot, UnitOf};
 /// ```
 /// use strapdown::uom::si::f64::{Angle, Length};
 /// use strapdown::uom::si::{angle, length};
-/// use strapdown::{Covariance, Ecef, Geodetic, Ned, Position};
+/// use strapdown::{Covariance, Ecef, Geodetic, LatitudeLongitude, Ned, Position};
 ///
 /// // On the equator at longitude zero, up is along the first Earth-fixed axis.
 /// let place = Geodetic::new(
-///     Angle::new::<angle::degree>(0.0),
-///     Angle::new::<angle::degree>(0.0),
+///     LatitudeLongitude {
+///         latitude: Angle::new::<angle::degree>(0.0),
+///         longitude: Angle::new::<angle::degree>(0.0),
+///     },
 ///     Length::new::<length::meter>(0.0),
 /// )?;
 /// let along_ned = Covariance::<Ned, Position>::from_standard_deviations::<length::meter>([1.0, 1.0, 3.0]);
 /// let along_ecef: Covariance<Ecef, Position> = place.ned_to_ecef() * along_ned;
 /// assert!((along_ecef.si()[(0, 0)] - 9.0).abs() < 1e-12);
 /// # Ok::<(), strapdown::NavError>(())
+/// ```
+///
+/// Two components are fine, but a vector has no fourth one:
+///
+/// ```
+/// use strapdown::uom::si::length;
+/// use strapdown::{Covariance, Ned, Position};
+///
+/// let covariance = Covariance::<Ned, Position, 2>::from_standard_deviations::<length::meter>([1.0; 2]);
+/// ```
+///
+/// ```compile_fail,E0080
+/// use strapdown::uom::si::length;
+/// use strapdown::{Covariance, Ned, Position};
+///
+/// let covariance = Covariance::<Ned, Position, 4>::from_standard_deviations::<length::meter>([1.0; 4]);
 /// ```
 pub struct Covariance<F: Frame, Q: Quantity, const D: usize = 3> {
     /// In the square of the SI unit of `Q`.
@@ -76,6 +96,34 @@ pub struct Covariance<F: Frame, Q: Quantity, const D: usize = 3> {
 }
 
 impl<F: Frame, Q: Quantity, const D: usize> Covariance<F, Q, D> {
+    /// Fails the build if a vector has no `D` components. Every covariance is made by `from_si`, which names
+    /// this constant.
+    const COMPONENTS_FIT: () = assert!(D >= 1 && D <= 3, "a Covariance is of 1, 2 or 3 components of a Vec3");
+
+    /// The covariance with these variances and covariances, in the square of the unit `U`: with metres, `matrix`
+    /// is in m^2. Its rows and its columns are along the axes of `F`, in their order.
+    ///
+    /// This is for components that depend on each other. Nothing checks that `matrix` is a covariance: that it is
+    /// symmetric and positive definite.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use strapdown::nalgebra::Matrix2;
+    /// use strapdown::uom::si::velocity;
+    /// use strapdown::{Covariance, LinearVelocity, Ned};
+    ///
+    /// // In (km/h)^2. The errors to the north and to the east go together.
+    /// let reported = Matrix2::new(3.24, 1.62, 1.62, 3.24);
+    /// let covariance = Covariance::<Ned, LinearVelocity, 2>::new::<velocity::kilometer_per_hour>(reported);
+    /// // In (m/s)^2.
+    /// assert!((covariance.si()[(0, 0)] - 0.25).abs() < 1e-12);
+    /// ```
+    pub fn new<U: UnitOf<Q>>(matrix: SMatrix<f64, D, D>) -> Self {
+        // Once for each of the two components that an element is of.
+        Self::from_si(matrix.map(|element| U::to_si(U::to_si(element))))
+    }
+
     /// The covariance of components that have the standard deviations `deviations`, in the unit `U`, and are
     /// independent of each other.
     ///
@@ -102,9 +150,10 @@ impl<F: Frame, Q: Quantity, const D: usize> Covariance<F, Q, D> {
     /// Declares that `matrix` is a covariance along the axes of `F`, in the square of the SI unit of `Q`.
     /// Nothing checks that it is, or that it can be one: that it is symmetric and positive definite.
     ///
-    /// This is for constants, for matrix arithmetic and for components that depend on each other.
-    /// [`from_standard_deviations`](Self::from_standard_deviations) names the unit.
+    /// This is for constants and for matrix arithmetic. [`new`](Self::new) and
+    /// [`from_standard_deviations`](Self::from_standard_deviations) name the unit.
     pub const fn from_si(matrix: SMatrix<f64, D, D>) -> Self {
+        let () = Self::COMPONENTS_FIT;
         Self {
             matrix,
             marker: PhantomData,
@@ -129,7 +178,9 @@ impl<F: Frame, Q: Quantity, const D: usize> Copy for Covariance<F, Q, D> {}
 
 impl<F: Frame, Q: Quantity, const D: usize> fmt::Debug for Covariance<F, Q, D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("Covariance").field(&self.matrix).finish()
+        f.write_str("Covariance(")?;
+        self.matrix.fmt(f)?;
+        write!(f, " {})", Q::SI_UNIT_SQUARED)
     }
 }
 
@@ -157,6 +208,7 @@ mod tests {
     use nalgebra::{Matrix2, Matrix3, UnitQuaternion, Vector3};
     use rand_chacha::ChaCha12Rng;
     use rand_chacha::rand_core::{Rng, SeedableRng};
+    use std::format;
     use uom::si::{angle, length, velocity};
 
     use crate::{Covariance, Ecef, LinearVelocity, Ned, Position, Rot, RotationVector};
@@ -184,6 +236,23 @@ mod tests {
         let ground =
             Covariance::<Ned, LinearVelocity, 2>::from_standard_deviations::<velocity::meter_per_second>([0.5, 2.0]);
         assert_eq!(ground.si(), &Matrix2::new(0.25, 0.0, 0.0, 4.0));
+    }
+
+    #[test]
+    fn a_whole_matrix_is_in_the_square_of_the_unit() {
+        let matrix = Matrix3::new(1.0, 2.0, 3.0, 2.0, 5.0, 6.0, 3.0, 6.0, 9.0);
+        let covariance = Covariance::<Ned, Position>::new::<length::kilometer>(matrix);
+        assert_eq!(covariance.si(), &(matrix * 1e6));
+        // The SI unit changes no bit.
+        let (_, matrix) = random_turns(3).next().unwrap();
+        let covariance = Covariance::<Ned, Position>::new::<length::meter>(matrix);
+        assert_eq!(bits(covariance.si()), bits(&matrix));
+    }
+
+    #[test]
+    fn what_is_printed_says_its_unit() {
+        let ground = Covariance::<Ned, LinearVelocity, 2>::from_si(Matrix2::new(0.25, 0.0, 0.0, 4.0));
+        assert_eq!(format!("{ground:?}"), "Covariance([[0.25, 0.0], [0.0, 4.0]] (m/s)^2)");
     }
 
     /// Squared, it would look like a good one.
