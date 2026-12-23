@@ -7,6 +7,10 @@ allow-indexing-slicing-in-tests = true
 allow-print-in-tests = true
 msrv = "1.100"
 
+# For `large_enum_variant`, in bytes. A wind with gusts has 432, most of them for its random generator. The remedy
+# would be a `Box`, and the `no_std` crates have no allocator.
+enum-variant-size-threshold = 512
+
 # `arithmetic_side_effects` is for integer overflow and for operators that can panic. Float
 # scalars (generic `T: RealField`), quaternions, unit rotations (`nalgebra::Unit`) and this library's `Vec3`
 # and `Rot` cannot do either, and `nalgebra::Matrix` operators only panic on mismatched run-time
@@ -29,4 +33,9 @@ arithmetic-side-effects-allowed = [
     # `uom`'s quantities. Only those with floats are used here: its integer ones are switched off.
     "uom::si::Quantity",
     "strapdown::uom::si::Quantity",
+    # Noise densities, which hold a float. They are only multiplied by a factor, outside `strapdown`.
+    "strapdown::AccelNoise",
+    "strapdown::GyroNoise",
+    "strapdown::AccelBiasWalk",
+    "strapdown::GyroBiasWalk",
 ]

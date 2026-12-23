@@ -71,13 +71,13 @@ v2.0 sets out to beat Lapwing and PX4 on four things:
 
 | Crate | Contents | `no_std` |
 |---|---|---|
-| `strapdown` | Frames, Earth model, ECEF mechanization, measurement models, INS, sensor events | Yes |
+| `strapdown` | Frames, units, Earth model, ECEF mechanization, measurement models, INS, sensor events | Yes |
 | `strapdown-autopilot` | Vehicles, guidance-to-control conversions, modes, failsafes, `Autopilot` | Yes |
 | `strapdown-msgs` | Messages for the microcontroller/Linux link, with a protocol version | Yes |
 | `strapdown-physics` | 6DOF simulator, sensor models, environment | Yes |
 | `strapdown-cli` | The `strapdown` program: replay, fly, import, config files, logs, route planning | No |
 
-The split is **my call**. It lets someone use the INS without pulling in any control code. `strapdown` re-exports `estimate` and `nalgebra`, and `strapdown-autopilot` also re-exports `regulate` and `orientate`, so users get matching versions.
+The split is **my call**. It lets someone use the INS without pulling in any control code. `strapdown` re-exports `estimate`, `nalgebra` and `uom`, and `strapdown-autopilot` also re-exports `regulate` and `orientate`, so users get matching versions.
 
 All five start on nalgebra 0.35, Rust 1.100, edition 2024 and `rand_core` 0.10, matching the three sibling crates.
 
@@ -88,16 +88,18 @@ All five start on nalgebra 0.35, Rust 1.100, edition 2024 and `rand_core` 0.10, 
 | `Ecef` | Earth's centre, Earth-fixed | Mechanization and filter state |
 | `Ned` | The vehicle, moving; geodetic north, east, down | Velocity output, wind, heading, tilt |
 | `Ltp` | A fixed point set at arming; north, east, down there | Guidance and control positions |
-| `Body` | The vehicle; forward, right, down | IMU, lever arms, control |
+| `Body` | The vehicle; forward, right, down. In a log from an IMU whose mounting isn't known, such as a phone's, the IMU's own axes | IMU, lever arms, control |
 
-- Vectors and rotations carry their frame in the type, through a small in-house wrapper over nalgebra. Filter matrices stay untyped.
+- Vectors carry their frame and what they measure in the type, as in `Vec3<Ecef, Position>`, and rotations carry both of their frames, through a small in-house wrapper over nalgebra. Only the products that navigation uses exist, such as velocity times time. What `estimate` calculates with stays untyped: the filter's covariance, the tangent vectors of a state, and each model's noise, Jacobian and predicted velocity. These are in SI units.
+- **Every public number says its unit.** v1 mixed up degrees and radians more than once, so James set this rule on 2026-12-22. A public argument, field or result that has a unit has a type that says so: `uom` for a number, `Vec3<Frame, Quantity>` for a vector, `Covariance<Frame, Quantity, D>` for a covariance, the types in `strapdown::noise` for a density. A bare number is for ratios and counts, or where the name says the unit, as in `si` and `as_seconds`. In a config file, a log or a flag, the unit is in the name. Inside a function the maths may use plain SI numbers. Import modules of units, not units: a unit is a value too, and gets in the way of a variable of its name.
+- **What a type can't say has a name, and is checked.** A vector is made by a constructor that names the axes of its numbers: `Vec3::north_east_down`, `forward_right_down`, `imu_axes` or `earth_fixed`. Roll, pitch and heading are the fields of a `RollPitchHeading`, and latitude and longitude those of a `LatitudeLongitude`, so they can't be swapped. A `Geodetic` is checked when it is made, since many functions take one. Settings with named fields are checked by the one constructor that reads them, such as an `InsConfig` by `Ins::new`, and a GNSS fix by `Ins::handle`.
 - **Height always comes from the ellipsoid**, never from `Ltp` down. The flat plane is 7.8 m off at 10 km and 785 m off at 100 km.
-- Position, velocity and attitude are stored in `f64`. The error state and covariance are generic over `f32` and `f64`. An `f32` ECEF position has 0.5 m spacing, and the prototype filter failed with it.
+- Position, velocity and attitude are stored in `f64`. The error state and the filter's covariance are generic over `f32` and `f64`. An `f32` ECEF position has 0.5 m spacing, and the prototype filter failed with it.
 - `sin`, `cos` and similar go through `libm` everywhere, so desktop and microcontroller builds can be compared.
 
 ### Time and sensor events
 
-Time is a `Micros(u64)` counted from the start of the run, and it is always passed in. No crate except `strapdown-cli` reads a clock.
+Time is a `Micros(u64)` counted from the start of the run, and it is always passed in. A length of time in the maths is `uom`'s `Time`, which `Micros::as_time` gives. No crate except `strapdown-cli` reads a clock.
 
 Every sensor source produces the same time-stamped events:
 
@@ -158,7 +160,7 @@ pub trait Estimator {
 pub trait Vehicle {
     type Command;      // what this class of vehicle can follow
     type Actuators;
-    fn attitude_and_thrust(&mut self, command: &Self::Command, now: &FlightState, dt: f32)
+    fn attitude_and_thrust(&mut self, command: &Self::Command, now: &FlightState, dt: Time)
         -> Result<AttitudeThrust, ControlFault>;
     fn allocate(&mut self, demand: &TorqueThrust, now: &FlightState)
         -> Result<Allocated<Self::Actuators>, ControlFault>;   // also reports what it couldn't achieve

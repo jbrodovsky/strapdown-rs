@@ -54,12 +54,12 @@ use strapdown::nalgebra::{Matrix3, Quaternion, UnitQuaternion, Vector3, Vector4}
 use strapdown::uom::si::f64::{Angle, Length};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
-    AngularRate, Body, Covariance, Ecef, Estimator, Frame, Geodetic, GnssFix, ImuIncrement, LinearAcceleration,
-    LinearVelocity, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, Ned, Position, Quantity, Rot,
-    SensorEvent, SensorSample, StartState, UnitOf, Vec3,
+    AngularRate, Body, Covariance, Ecef, Estimator, Geodetic, GnssFix, ImuIncrement, LatitudeLongitude,
+    LinearAcceleration, LinearVelocity, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, Ned,
+    Position, Quantity, Rot, SensorEvent, SensorSample, StartState, Vec3,
 };
 
-use super::{Contender, Navigator, Test, Tuning, fix_position, fix_velocity, parts, report_of};
+use super::{Contender, Navigator, Test, Tuning, components, fix_position, fix_velocity, parts, report_of, vector};
 
 /// PX4's EKF2, in the version that `ekf2` 0.2.0 contains, which finds its heading by itself.
 pub(super) const CONTENDER: Contender = Contender {
@@ -253,7 +253,7 @@ impl Ekf2 {
         while let Some(left) = time.since(self.time).filter(|left| left.0 > 0) {
             let interval = left.min(STEP);
             let duration = interval.as_time();
-            let up = Vec3::new::<acceleration::meter_per_second_squared>(0.0, 0.0, -GRAVITY);
+            let up = Vec3::north_east_down::<acceleration::meter_per_second_squared>(0.0, 0.0, -GRAVITY);
             let up = self.attitude().inverse() * up;
             let (accel_bias, gyro_bias) = self.biases();
             let still = ImuIncrement {
@@ -443,8 +443,8 @@ impl Ekf2 {
     /// Those of the accelerometer and the gyroscope.
     fn biases(&self) -> (Vec3<Body, LinearAcceleration>, Vec3<Body, AngularRate>) {
         (
-            vector::<acceleration::meter_per_second_squared, _, _>(self.filter.accel_bias()),
-            vector::<angular_velocity::radian_per_second, _, _>(self.filter.gyro_bias()),
+            vector::<acceleration::meter_per_second_squared, Body, _>(self.filter.accel_bias()),
+            vector::<angular_velocity::radian_per_second, Body, _>(self.filter.gyro_bias()),
         )
     }
 
@@ -495,17 +495,6 @@ impl Tested<'_> {
     }
 }
 
-/// The components of `vector` in the unit `U`, which must be the one that the filter documents.
-fn components<U: UnitOf<Q>, F: Frame, Q: Quantity>(vector: Vec3<F, Q>) -> [f32; 3] {
-    vector.get::<U>().cast::<f32>().into()
-}
-
-/// The vector with `components` in the unit `U`, which must be the one that the filter documents.
-fn vector<U: UnitOf<Q>, F: Frame, Q: Quantity>(components: [f32; 3]) -> Vec3<F, Q> {
-    let [x, y, z] = components.map(f64::from);
-    Vec3::new::<U>(x, y, z)
-}
-
 /// The covariance with these variances, which are in SI units, and without any correlation.
 fn diagonal<Q: Quantity>(variances: [f32; 3]) -> Covariance<Ned, Q> {
     Covariance::from_si(Matrix3::from_diagonal(&Vector3::from(variances).cast()))
@@ -531,8 +520,10 @@ fn place_and_axes(
         (latitude_degrees, longitude_degrees)
     };
     let place = Geodetic::new(
-        Angle::new::<angle::degree>(latitude),
-        Angle::new::<angle::degree>(longitude),
+        LatitudeLongitude {
+            latitude: Angle::new::<angle::degree>(latitude),
+            longitude: Angle::new::<angle::degree>(longitude),
+        },
         Length::new::<length::meter>(height_meters),
     )
     .ok()?;

@@ -292,7 +292,7 @@ fn to_level_axes(start: &StartState) -> Result<Rot<Body, Body>, NavError> {
 mod tests {
     use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
     use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
-    use strapdown::{Covariance, FixVelocity, GnssFix, ImuIncrement, StartSigmas};
+    use strapdown::{Covariance, FixVelocity, GnssFix, ImuIncrement, LatitudeLongitude, StartSigmas};
     use strapdown_cli::log::{LogItem, LogWriter};
 
     use super::*;
@@ -314,8 +314,10 @@ mod tests {
     #[test]
     fn only_withheld_fixes_that_the_imu_data_reach_are_counted() {
         let place = Geodetic::new(
-            Angle::new::<angle::degree>(45.0),
-            Angle::new::<angle::degree>(10.0),
+            LatitudeLongitude {
+                latitude: Angle::new::<angle::degree>(45.0),
+                longitude: Angle::new::<angle::degree>(10.0),
+            },
             Length::new::<length::meter>(100.0),
         )
         .unwrap();

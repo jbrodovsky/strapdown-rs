@@ -51,13 +51,17 @@ use named::check_names;
 /// ```
 /// use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
 /// use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
-/// use strapdown::{Body, Estimator, Geodetic, Micros, Ned, Rot, StartSigmas, StartState, Vec3};
+/// use strapdown::{
+///     Body, Estimator, Geodetic, LatitudeLongitude, Micros, Ned, Rot, StartSigmas, StartState, Vec3,
+/// };
 /// use strapdown_cli::config::{EstimatorConfig, EstimatorKind};
 /// use strapdown_cli::replay::AnyIns;
 ///
 /// let place = Geodetic::new(
-///     Angle::new::<angle::degree>(45.0),
-///     Angle::new::<angle::degree>(-75.0),
+///     LatitudeLongitude {
+///         latitude: Angle::new::<angle::degree>(45.0),
+///         longitude: Angle::new::<angle::degree>(-75.0),
+///     },
 ///     Length::new::<length::meter>(100.0),
 /// )?;
 /// let start = StartState {

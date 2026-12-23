@@ -6,7 +6,8 @@
 //! narrowed to the filter's scalar type.
 //!
 //! The order of the error state is that of [`NavState`]'s [`Manifold`](estimate::manifold::Manifold)
-//! implementation: position, velocity, attitude, accelerometer bias, gyroscope bias, extra states.
+//! implementation: position, velocity, attitude, accelerometer bias, gyroscope bias, extra states. The
+//! noise and the Jacobians are in its SI units.
 
 use estimate::FilterError;
 use estimate::model::{GaussianProcess, LinearizeProcess, ProcessModel};
@@ -278,20 +279,22 @@ pub(crate) fn sample_state() -> crate::NavState16<f64> {
     use uom::si::{acceleration, angle, angular_velocity, length, velocity};
 
     let origin = crate::Geodetic::new(
-        Angle::new::<angle::radian>(0.7),
-        Angle::new::<angle::radian>(-1.3),
+        crate::LatitudeLongitude {
+            latitude: Angle::new::<angle::radian>(0.7),
+            longitude: Angle::new::<angle::radian>(-1.3),
+        },
         Length::new::<length::meter>(100.0),
     )
     .unwrap();
     let tilt = nalgebra::UnitQuaternion::from_scaled_axis(nalgebra::Vector3::new(0.3, -0.8, 1.7));
     let mut state = NavState::new(
         origin.to_ecef(),
-        crate::Vec3::new::<velocity::meter_per_second>(40.0, -25.0, 13.0),
+        crate::Vec3::earth_fixed::<velocity::meter_per_second>(40.0, -25.0, 13.0),
         crate::Rot::from_raw(origin.ned_to_ecef().raw() * tilt),
     )
     .with_biases(
-        crate::Vec3::new::<acceleration::meter_per_second_squared>(0.05, 0.02, -0.1),
-        crate::Vec3::new::<angular_velocity::radian_per_second>(0.01, 0.002, -0.01),
+        crate::Vec3::forward_right_down::<acceleration::meter_per_second_squared>(0.05, 0.02, -0.1),
+        crate::Vec3::forward_right_down::<angular_velocity::radian_per_second>(0.01, 0.002, -0.01),
     );
     state.extra = nalgebra::Vector1::new(3.0);
     state
@@ -327,8 +330,8 @@ mod tests {
 
     fn motion() -> Motion {
         Motion {
-            rotation: Vec3::new::<angle::radian>(0.01, -0.03, 0.02),
-            velocity: Vec3::new::<velocity::meter_per_second>(0.03, 0.05, -0.12),
+            rotation: Vec3::forward_right_down::<angle::radian>(0.01, -0.03, 0.02),
+            velocity: Vec3::forward_right_down::<velocity::meter_per_second>(0.03, 0.05, -0.12),
             duration: Time::new::<time::second>(0.01),
         }
     }
@@ -449,7 +452,7 @@ mod tests {
         // No measured rotation, and a 1 g specific force.
         let whole = Motion {
             rotation: Vec3::zeros(),
-            velocity: Vec3::new::<velocity::meter_per_second>(0.0, 0.0, -0.981),
+            velocity: Vec3::forward_right_down::<velocity::meter_per_second>(0.0, 0.0, -0.981),
             duration: Time::new::<time::second>(0.1),
         };
         let (first, second) = whole.split(0.5);

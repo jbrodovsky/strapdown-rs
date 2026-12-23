@@ -15,8 +15,8 @@ use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Frequency, L
 use strapdown::uom::si::{acceleration, angle, angular_velocity, frequency, length, time, velocity};
 use strapdown::{
     AccelBiasWalk, AccelNoise, Body, Estimator, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, ImuIncrement,
-    Ins, InsConfig, InsNoise, MeasurementKind, MeasurementReport, Micros, NavState15, Ned, RollPitchHeading, Rot,
-    SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+    Ins, InsConfig, InsNoise, LatitudeLongitude, MeasurementKind, MeasurementReport, Micros, NavState15, Ned,
+    RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_cli::import::{self, ImportError, ImportSummary, Stamps, TableOptions};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
@@ -288,9 +288,9 @@ fn check_increments(run: &Run, spacing: u64) {
         let row = usize::try_from(end.div_euclid(spacing).saturating_sub(1)).unwrap();
         let seconds = spacing as f64 / 1e6;
         assert_eq!(increment.interval, Micros(spacing), "row {row}");
-        let error = increment.angle - Vec3::new::<angle::radian>(0.0, 0.0, rate_of(row) * seconds);
+        let error = increment.angle - Vec3::imu_axes::<angle::radian>(0.0, 0.0, rate_of(row) * seconds);
         assert!(error.norm().get::<angle::radian>() < 1e-15, "row {row}");
-        let error = increment.velocity - Vec3::new::<velocity::meter_per_second>(0.0, 0.0, 9.8 * seconds);
+        let error = increment.velocity - Vec3::imu_axes::<velocity::meter_per_second>(0.0, 0.0, 9.8 * seconds);
         assert!(error.norm().get::<velocity::meter_per_second>() < 1e-14, "row {row}");
     }
 }
@@ -677,7 +677,7 @@ fn upside_down_gravity_is_corrected() {
         runs[0]
             .increments()
             .iter()
-            .all(|(_, sample)| sample.velocity.si().z > 9.0)
+            .all(|(_, sample)| sample.velocity.get::<velocity::meter_per_second>().z > 9.0)
     );
 }
 
@@ -1026,8 +1026,10 @@ fn motion() -> PrescribedMotion<Weave> {
     .unwrap();
     PrescribedMotion::new(
         Geodetic::new(
-            Angle::new::<angle::degree>(45.0),
-            Angle::new::<angle::degree>(10.0),
+            LatitudeLongitude {
+                latitude: Angle::new::<angle::degree>(45.0),
+                longitude: Angle::new::<angle::degree>(10.0),
+            },
             Length::new::<length::meter>(100.0),
         )
         .unwrap(),
@@ -1064,8 +1066,8 @@ fn simulated_table() -> Table {
         let time = event.measured_at.0;
         match event.sample {
             SensorSample::Imu(increment) => {
-                angle += increment.angle.si();
-                velocity += increment.velocity.si();
+                angle += increment.angle.get::<angle::radian>();
+                velocity += increment.velocity.get::<velocity::meter_per_second>();
                 if time % 1_000_000 != 0 {
                     continue;
                 }
@@ -1095,8 +1097,8 @@ fn simulated_table() -> Table {
                 let FixVelocity::Full { velocity, .. } = fix.velocity else {
                     panic!("the simulated receiver reports every component of the velocity");
                 };
-                let along_ned = place.ned_to_ecef().inverse() * velocity;
-                let (north, east) = (along_ned.si().x, along_ned.si().y);
+                let along_ned = (place.ned_to_ecef().inverse() * velocity).get::<velocity::meter_per_second>();
+                let (north, east) = (along_ned.x, along_ned.y);
                 for (column, value) in [
                     ("latitude", place.latitude().get::<angle::degree>()),
                     ("longitude", place.longitude().get::<angle::degree>()),

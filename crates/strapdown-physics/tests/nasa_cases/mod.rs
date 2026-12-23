@@ -33,12 +33,12 @@ pub(crate) fn feet(number: f64) -> Length {
 
 /// A velocity along north, east and down.
 pub(crate) fn feet_per_second(north: f64, east: f64, down: f64) -> Vec3<Ned, LinearVelocity> {
-    Vec3::new::<velocity::foot_per_second>(north, east, down)
+    Vec3::north_east_down::<velocity::foot_per_second>(north, east, down)
 }
 
 /// A rate about the forward, the right and the down axis.
 pub(crate) fn degrees_per_second(forward: f64, right: f64, down: f64) -> Vec3<Body, AngularRate> {
-    Vec3::new::<angular_velocity::degree_per_second>(forward, right, down)
+    Vec3::forward_right_down::<angular_velocity::degree_per_second>(forward, right, down)
 }
 
 // What falls.
@@ -174,9 +174,9 @@ impl Case {
 
     fn start(&self) -> BodyState {
         // Up is along the first axis there, so the height grows by as much as the first coordinate.
-        let somewhere = Vec3::new::<length::meter>(6.4e6, 0.0, 0.0);
+        let somewhere = Vec3::earth_fixed::<length::meter>(6.4e6, 0.0, 0.0);
         let further_up = self.height - (self.earth.height)(&somewhere).unwrap();
-        let position = somewhere + Vec3::new::<length::meter>(further_up.value, 0.0, 0.0);
+        let position = somewhere + Vec3::earth_fixed::<length::meter>(further_up.value, 0.0, 0.0);
         let to_ecef = ned_to_ecef(&position);
         let angles = RollPitchHeading {
             heading: self.heading,
@@ -254,7 +254,7 @@ fn row(line: &str) -> (Micros, Moment) {
     };
     let moment = Moment {
         height: feet(height),
-        position: Vec3::new::<length::foot>(x, y, z),
+        position: Vec3::from_si(Vector3::new(x, y, z) * FOOT),
         velocity: feet_per_second(north, east, down),
         attitude: Rot::from_roll_pitch_heading(RollPitchHeading {
             roll: Angle::new::<angle::degree>(roll),

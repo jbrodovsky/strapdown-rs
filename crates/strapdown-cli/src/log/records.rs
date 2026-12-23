@@ -4,7 +4,7 @@
 //! do.
 
 use serde::{Deserialize, Serialize, Serializer, ser};
-use strapdown::nalgebra::{Quaternion, SMatrix, UnitQuaternion};
+use strapdown::nalgebra::{Quaternion, SMatrix, UnitQuaternion, Vector3};
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
@@ -53,10 +53,11 @@ fn components<U: UnitOf<Q>, F: Frame, Q: Quantity>(vector: Vec3<F, Q>) -> Triple
     components.map(Number)
 }
 
-/// The vector with `components` in the unit `U`, which is the one in the field's name.
+/// The vector with `components` in the unit `U`. The unit and the frame are those in the field's name. The body
+/// axes have none there, since a log doesn't say how its IMU is mounted.
 fn vector<U: UnitOf<Q>, F: Frame, Q: Quantity>(components: Triple) -> Vec3<F, Q> {
-    let [x, y, z] = components;
-    Vec3::new::<U>(x.0, y.0, z.0)
+    let components = Vector3::from(components.map(|component| component.0));
+    Vec3::from_si(components.map(U::to_si))
 }
 
 /// The rotation from the body axes to the Earth-fixed axes, as `[w, x, y, z]`.

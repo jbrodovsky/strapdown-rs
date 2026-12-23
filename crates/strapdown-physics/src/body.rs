@@ -19,7 +19,7 @@ use strapdown::{Air, AngularRate, Body, Ecef, LinearVelocity, Position, Rot, Vec
 ///
 /// let attitude = Rot::identity();
 /// let standing = BodyState {
-///     position: Vec3::new::<length::meter>(6_378_137.0, 0.0, 0.0),
+///     position: Vec3::earth_fixed::<length::meter>(6_378_137.0, 0.0, 0.0),
 ///     velocity: Vec3::zeros(),
 ///     attitude,
 ///     rate: attitude.inverse() * earth_rate(),
