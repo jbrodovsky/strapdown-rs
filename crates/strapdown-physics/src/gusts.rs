@@ -34,9 +34,16 @@
 //!
 //! So the strength of the gusts doesn't depend on the step of the simulation.
 //!
-//! Two things are simpler than in the standard. Height and airspeed are those of the whole flight. And the
-//! component along the flight is the one along north, whichever way the vehicle flies: the two horizontal ones
-//! are equally strong and have eddies of the same size, and only their filters differ.
+//! Three things are simpler than in the standard:
+//!
+//! - Height and airspeed are those of the whole flight.
+//! - The component along the flight is the one along north, whichever way the vehicle flies. The two horizontal
+//!   ones are equally strong and have eddies of the same size, and only their filters differ.
+//! - The gusts that turn the vehicle are left out. The standard has a roll, a pitch and a yaw rate of the air,
+//!   which depend on the wingspan. Here, the wind is the same at both wing tips, at the nose and at the tail. So
+//!   a gust pushes an aircraft and changes its angle of attack and its sideslip, but it doesn't lift one wing
+//!   more than the other. In real turbulence, an aircraft rolls more than it does here, and whatever holds it
+//!   level has more to do.
 
 use core::f64::consts::SQRT_2;
 
@@ -64,6 +71,10 @@ pub struct GustConditions {
     /// at 15 knots, moderate at 30 and severe at 45.
     pub speed_at_20_feet: Velocity,
     /// The height of the flight above the ground, up to 1000 ft.
+    ///
+    /// The model isn't meant for less than 10 ft. Less is accepted, but the vertical eddies are as long as the
+    /// height, so they shrink to nothing near the ground. The vertical gusts stay as strong and change ever
+    /// faster, until each step of the simulation has one that has nothing to do with the last.
     pub height_above_ground: Length,
     /// How fast the vehicle moves through the air. For one that hovers, that is the speed of the wind.
     pub airspeed: Velocity,
@@ -238,8 +249,6 @@ impl Wandering {
 
 #[cfg(test)]
 mod tests {
-    use core::array;
-
     use rand_chacha::ChaCha12Rng;
     use rand_core::SeedableRng;
     use strapdown::nalgebra::Vector3;
@@ -248,6 +257,11 @@ mod tests {
     use strapdown::{LinearVelocity, Micros, NavError, Ned, Vec3};
 
     use super::{GustConditions, Gusts, Wandering};
+    use crate::Wind;
+
+    /// The standard deviations along north, east and down under [`conditions`], in m/s. At 20 ft,
+    /// 0.177 + 0.000823 h is 0.19346, and that to the power of -0.4 is 1.9291.
+    const PUBLISHED: Vector3<f64> = Vector3::new(1.9291, 1.9291, 1.0);
 
     fn meters_per_second(number: f64) -> Velocity {
         Velocity::new::<velocity::meter_per_second>(number)
@@ -285,11 +299,9 @@ mod tests {
 
     #[test]
     fn gusts_are_as_strong_as_the_standard_says_at_every_step() {
-        // At 20 ft, 0.177 + 0.000823 h is 0.19346, and that to the power of -0.4 is 1.9291.
-        let published = Vector3::new(1.9291, 1.9291, 1.0);
         for step in [1_000, 5_000, 20_000].map(Micros) {
             let (mean, deviation) = statistics(step);
-            let off = deviation.component_div(&published).add_scalar(-1.0);
+            let off = deviation.component_div(&PUBLISHED).add_scalar(-1.0);
             assert!(off.amax() < 0.03, "{deviation:?} in steps of {step:?}");
             // The mean of 5000 s is good for sigma sqrt(2 T / 5000 s), which is 0.026 m/s with a time constant of
             // 0.44 s. Three of those are allowed.
@@ -305,33 +317,44 @@ mod tests {
         assert!((gusts.vertical.time - 0.060_96).abs() < 1e-9);
     }
 
-    /// How much a gust along and one across the flight still have to do with themselves after one time constant,
-    /// which takes `steps` steps.
-    fn correlations(steps: u32) -> [f64; 2] {
-        let mut rng = ChaCha12Rng::seed_from_u64(1);
-        let count = 40_000;
-        let mut sums = [0.0; 2];
-        for _ in 0..count {
-            let mut gust = Wandering::start(&mut rng);
-            let before = [gust.along(), gust.across()];
+    /// How much the wind along north, east and down still has to do with itself after `duration`, which takes
+    /// `steps` steps: the correlation over 40 000 seeds. A flight sees the wind in this way too.
+    fn correlations(duration: Micros, steps: u64) -> Vector3<f64> {
+        let step = Micros(duration.0.checked_div(steps).unwrap());
+        let seeds = 40_000;
+        let mut sum = Vector3::zeros();
+        for seed in 0..seeds {
+            let mut wind = Wind::Gusts(Gusts::new(conditions(), seed).unwrap());
+            let gust = |wind: &Wind| wind.at(conditions().height_above_ground).unwrap() - conditions().mean;
+            let before = gust(&wind);
             for _ in 0..steps {
-                gust.advance(1.0 / f64::from(steps), &mut rng);
+                wind.advance(step);
             }
-            let after = [gust.along(), gust.across()];
-            sums = array::from_fn(|axis| sums[axis] + before[axis] * after[axis]);
+            sum += before.si().component_mul(gust(&wind).si());
         }
-        sums.map(|sum| sum / f64::from(count))
+        let variance = PUBLISHED.component_mul(&PUBLISHED);
+        (sum / seeds as f64).component_div(&variance)
     }
 
-    /// The model is made for these correlations: `exp(-x)` along the flight and `(1 - x / 2) exp(-x)` across it,
-    /// after `x` time constants.
+    /// After `x` time constants, the Dryden model has a correlation of `exp(-x)` along the flight and of
+    /// `(1 - x / 2) exp(-x)` across it.
     #[test]
-    fn gusts_change_as_fast_as_the_standard_says_at_every_step() {
-        for steps in [1, 2, 10] {
-            // With 40 000 gusts, chance is worth 0.006.
-            let [along, across] = correlations(steps);
-            assert!((along - 0.3679).abs() < 0.02, "{along} in {steps} steps");
-            assert!((across - 0.1839).abs() < 0.02, "{across} in {steps} steps");
+    fn each_axis_changes_as_fast_as_the_standard_says_at_every_step() {
+        let along = |x: f64| (-x).exp();
+        let across = |x: f64| (1.0 - x / 2.0) * (-x).exp();
+        // About one time constant of the vertical gusts, and one of the horizontal ones.
+        for duration in [60_000, 440_000].map(Micros) {
+            let (horizontal, vertical) = (duration.as_seconds() / 0.4377, duration.as_seconds() / 0.060_96);
+            let expected = Vector3::new(along(horizontal), across(horizontal), across(vertical));
+            for steps in [1, 2, 10] {
+                // With 40 000 seeds, chance is worth up to 0.007.
+                let found = correlations(duration, steps);
+                let off = (found - expected).amax();
+                assert!(
+                    off < 0.02,
+                    "{found:?} is not {expected:?} after {duration:?} in {steps} steps"
+                );
+            }
         }
     }
 

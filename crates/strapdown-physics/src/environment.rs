@@ -29,7 +29,7 @@ impl Environment {
     pub(crate) fn air_at(&self, body: &BodyState) -> Result<AirRelative, NavError> {
         let height = (self.earth.height)(&body.position)?;
         let ned_to_ecef = Geodetic::from_ecef(&body.position)?.ned_to_ecef();
-        let wind = ned_to_ecef * self.wind.at(height);
+        let wind = ned_to_ecef * self.wind.at(height)?;
         Ok(AirRelative {
             velocity: body.attitude.inverse() * (body.velocity - wind),
             air: standard_atmosphere(height)?,
@@ -96,7 +96,7 @@ pub enum Wind {
         ground: Vec3<Ned, LinearVelocity>,
         /// The wind at `height`.
         aloft: Vec3<Ned, LinearVelocity>,
-        /// The height of `aloft`. It can't be zero.
+        /// The height of `aloft`. It can't be zero: the wind is refused then.
         height: Length,
     },
     /// A steady wind with gusts.
@@ -104,9 +104,9 @@ pub enum Wind {
 }
 
 impl Wind {
-    /// The wind at `height`.
-    fn at(&self, height: Length) -> Vec3<Ned, LinearVelocity> {
-        match self {
+    /// The wind at `height`. One that isn't finite is an error.
+    pub(crate) fn at(&self, height: Length) -> Result<Vec3<Ned, LinearVelocity>, NavError> {
+        let wind = match self {
             Self::Calm => Vec3::zeros(),
             Self::Steady(wind) => *wind,
             Self::Shear {
@@ -115,6 +115,11 @@ impl Wind {
                 height: top,
             } => *ground + (*aloft - *ground) * (height.value / top.value),
             Self::Gusts(gusts) => gusts.wind(),
+        };
+        if wind.si().iter().all(|component| component.is_finite()) {
+            Ok(wind)
+        } else {
+            Err(NavError::NonFinite { what: "wind" })
         }
     }
 
@@ -131,7 +136,7 @@ mod tests {
     use strapdown::nalgebra::Vector3;
     use strapdown::uom::si::f64::{Angle, Length};
     use strapdown::uom::si::{angle, angular_velocity, length, velocity};
-    use strapdown::{Geodetic, LinearVelocity, Ned, Rot, Vec3, standard_atmosphere};
+    use strapdown::{Geodetic, LinearVelocity, NavError, Ned, Rot, Vec3, standard_atmosphere};
 
     use super::{Earth, Environment, Wind};
     use crate::BodyState;
@@ -159,7 +164,21 @@ mod tests {
             (2_000.0, wind(5.0, 40.0, 0.0)),
         ];
         for (height, expected) in cases {
-            assert_eq!(shear.at(meters(height)), expected, "{height} m");
+            assert_eq!(shear.at(meters(height)), Ok(expected), "{height} m");
+        }
+    }
+
+    #[test]
+    fn a_wind_that_is_not_finite_is_refused() {
+        let nowhere = Wind::Shear {
+            ground: wind(0.0, 5.0, 0.0),
+            aloft: wind(0.0, 10.0, 0.0),
+            height: meters(0.0),
+        };
+        for wind in [nowhere, Wind::Steady(wind(f64::NAN, 0.0, 0.0))] {
+            for height in [0.0, 1_000.0] {
+                assert_eq!(wind.at(meters(height)), Err(NavError::NonFinite { what: "wind" }));
+            }
         }
     }
 

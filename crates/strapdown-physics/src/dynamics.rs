@@ -224,8 +224,8 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
     ///
     /// Returns [`NavError::Invalid`] if the vehicle leaves the heights of
     /// [`standard_atmosphere`](strapdown::standard_atmosphere), [`NavError::NearEarthCentre`] if it gets that
-    /// far down, and [`NavError::NonFinite`] if a number of its state would no longer be finite. Nothing has
-    /// changed then.
+    /// far down, and [`NavError::NonFinite`] if the wind or a number of its state would not be finite. Nothing
+    /// has changed then.
     pub fn step(&mut self, actuators: &F::Actuators, duration: Micros) -> Result<(), NavError> {
         let start = &self.moving;
         let whole = duration.as_time();
@@ -273,6 +273,11 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
     /// The same as [`step`](Self::step), for the place where the vehicle is.
     pub fn air(&self) -> Result<AirRelative, NavError> {
         self.environment.air_at(&self.moving.body)
+    }
+
+    /// What is around the vehicle, with the gusts of the moment.
+    pub const fn environment(&self) -> &Environment {
+        &self.environment
     }
 
     /// The equations of motion.
