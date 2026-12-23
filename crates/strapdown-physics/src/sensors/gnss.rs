@@ -24,7 +24,8 @@ pub struct GnssErrors {
     pub interval: Micros,
     /// The time of the first fix.
     pub first_at: Micros,
-    /// From the point the navigation state describes to the antenna, along the body axes.
+    /// From the point the navigation state describes to the antenna, along the body axes: forward, right and
+    /// down.
     pub lever_arm: Vec3<Body, Position>,
 }
 
@@ -35,8 +36,8 @@ impl GnssErrors {
         if !self.lever_arm.si().iter().all(|component| component.is_finite()) {
             return Err(NavError::NonFinite { what: "gnss lever arm" });
         }
-        check_magnitudes("gnss errors", &self.position_deviations())?;
-        check_magnitudes("gnss errors", &self.velocity_deviations())
+        check_magnitudes("gnss position noise", &self.position_deviations())?;
+        check_magnitudes("gnss velocity noise", &self.velocity_deviations())
     }
 
     /// The standard deviations of the position noise, in metres.

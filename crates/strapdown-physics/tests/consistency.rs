@@ -32,9 +32,9 @@ use strapdown::nalgebra::{self, RealField, SMatrix, UnitQuaternion, Vector3};
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
-    AccelBiasWalk, Estimator, GateConfig, Geodetic, GyroBiasWalk, Ins, InsConfig, InsFilter, InsNoise, MeasurementKind,
-    MeasurementReport, Micros, NavState15, Outcome, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas,
-    StartState, Vec3,
+    AccelBiasWalk, Estimator, GateConfig, Geodetic, GyroBiasWalk, Ins, InsConfig, InsFilter, InsNoise,
+    LatitudeLongitude, MeasurementKind, MeasurementReport, Micros, NavState15, Outcome, Rot, SensorEvent, SensorSample,
+    SensorSource, StartSigmas, StartState, Vec3,
 };
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
 
@@ -66,8 +66,10 @@ fn start_sigmas() -> StartSigmas {
 
 fn origin() -> Geodetic {
     Geodetic::new(
-        Angle::new::<angle::degree>(45.0),
-        Angle::new::<angle::degree>(10.0),
+        LatitudeLongitude {
+            latitude: Angle::new::<angle::degree>(45.0),
+            longitude: Angle::new::<angle::degree>(10.0),
+        },
         Length::new::<length::meter>(100.0),
     )
     .unwrap()
@@ -90,7 +92,7 @@ fn gnss_errors() -> GnssErrors {
         velocity_ned: [0.1, 0.1, 0.2].map(Velocity::new::<velocity::meter_per_second>),
         interval: Micros(1_000_000),
         first_at: Micros(1_004_000),
-        lever_arm: Vec3::new::<length::meter>(0.3, 0.1, -0.2),
+        lever_arm: Vec3::forward_right_down::<length::meter>(0.3, 0.1, -0.2),
     }
 }
 

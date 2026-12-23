@@ -14,8 +14,8 @@ use strapdown::uom::si::{
     thermodynamic_temperature, time, velocity,
 };
 use strapdown::{
-    AccelBiasWalk, Air, Body, FixVelocity, Geodetic, GyroBiasWalk, ImuIncrement, LinearVelocity, Micros, NavError, Ned,
-    RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource, Vec3, standard_atmosphere,
+    AccelBiasWalk, Air, Body, FixVelocity, Geodetic, GyroBiasWalk, ImuIncrement, LatitudeLongitude, LinearVelocity,
+    Micros, NavError, Ned, RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource, Vec3, standard_atmosphere,
 };
 use strapdown_physics::{
     AirRelative, AirspeedErrors, BaroErrors, BodyState, GnssErrors, ImuErrors, MagErrors, PrescribedMotion,
@@ -45,8 +45,10 @@ fn seconds(number: f64) -> Time {
 
 fn place() -> Geodetic {
     Geodetic::new(
-        Angle::new::<angle::degree>(45.0),
-        Angle::new::<angle::degree>(10.0),
+        LatitudeLongitude {
+            latitude: Angle::new::<angle::degree>(45.0),
+            longitude: Angle::new::<angle::degree>(10.0),
+        },
         meters(100.0),
     )
     .unwrap()
@@ -67,7 +69,7 @@ fn gnss_errors() -> GnssErrors {
         velocity_ned: [0.1, 0.15, 0.2].map(Velocity::new::<velocity::meter_per_second>),
         interval: Micros(100_000),
         first_at: Micros(4_000),
-        lever_arm: Vec3::new::<length::meter>(0.3, 0.1, -0.2),
+        lever_arm: Vec3::forward_right_down::<length::meter>(0.3, 0.1, -0.2),
     }
 }
 
@@ -209,7 +211,7 @@ fn body(attitude: RollPitchHeading, through_air: Vec3<Body, LinearVelocity>) -> 
             velocity: through_air,
             air: standard_atmosphere(place().height()).unwrap(),
         },
-        magnetic_field: Vec3::new::<magnetic_flux_density::microtesla>(21.0, 1.5, 43.0),
+        magnetic_field: Vec3::north_east_down::<magnetic_flux_density::microtesla>(21.0, 1.5, 43.0),
         height_above_ground: meters(50.0),
     }
 }
@@ -218,7 +220,7 @@ fn body(attitude: RollPitchHeading, through_air: Vec3<Body, LinearVelocity>) -> 
 fn level() -> Truth {
     body(
         RollPitchHeading::default(),
-        Vec3::new::<velocity::meter_per_second>(20.0, 0.0, 0.0),
+        Vec3::forward_right_down::<velocity::meter_per_second>(20.0, 0.0, 0.0),
     )
 }
 
@@ -251,7 +253,7 @@ fn in_flight(time: Micros, wind: Vec3<Ned, LinearVelocity>) -> Truth {
             velocity: state.attitude.inverse() * relative_to_air,
             air: standard_atmosphere(here.height()).unwrap(),
         },
-        magnetic_field: Vec3::new::<magnetic_flux_density::microtesla>(21.0, 1.5, 43.0),
+        magnetic_field: Vec3::north_east_down::<magnetic_flux_density::microtesla>(21.0, 1.5, 43.0),
         height_above_ground: here.height(),
     }
 }
@@ -663,7 +665,7 @@ fn wind_changes_the_airspeed_and_not_the_gnss_velocity() {
         ..SensorErrors::new(ImuErrors::perfect())
     };
     // The flight begins towards the north-east, and the wind comes from there.
-    let wind = Vec3::new::<velocity::meter_per_second>(-6.0, -6.0, 0.0);
+    let wind = Vec3::north_east_down::<velocity::meter_per_second>(-6.0, -6.0, 0.0);
     let (calm, windy) = (fly(&errors, SECOND), {
         let given = fly_in(wind, &errors, SECOND);
         given.into_iter().map(|(_, event)| event).collect::<Vec<_>>()
@@ -694,7 +696,7 @@ fn the_barometer_reads_the_static_pressure() {
         level(),
         body(
             turned(40.0, -30.0, 200.0),
-            Vec3::new::<velocity::meter_per_second>(60.0, 5.0, 5.0),
+            Vec3::forward_right_down::<velocity::meter_per_second>(60.0, 5.0, 5.0),
         ),
     ] {
         let expected = standard_atmosphere(meters(100.0)).unwrap().pressure;
@@ -706,7 +708,7 @@ fn the_barometer_reads_the_static_pressure() {
 fn the_magnetometer_reads_the_field_along_the_body_axes() {
     let read = |attitude| {
         let mut truth = body(attitude, Vec3::zeros());
-        truth.magnetic_field = Vec3::new::<magnetic_flux_density::microtesla>(20.0, 5.0, 40.0);
+        truth.magnetic_field = Vec3::north_east_down::<magnetic_flux_density::microtesla>(20.0, 5.0, 40.0);
         exact_reading(Kind::Mag, &truth).unwrap()
     };
     let cases = [
@@ -728,7 +730,7 @@ fn the_magnetometer_reads_the_field_along_the_body_axes() {
 #[test]
 fn the_airspeed_sensor_reads_the_dynamic_pressure_from_ahead() {
     let read = |forward, right, down| {
-        let velocity = Vec3::new::<velocity::meter_per_second>(forward, right, down);
+        let velocity = Vec3::forward_right_down::<velocity::meter_per_second>(forward, right, down);
         let mut truth = body(RollPitchHeading::default(), velocity);
         truth.air.air = Air {
             density: MassDensity::new::<mass_density::kilogram_per_cubic_meter>(1.2),
@@ -826,7 +828,7 @@ fn readings_stop_at_the_limit() {
         ..exact
     };
     let mut truth = level();
-    truth.magnetic_field = Vec3::new::<magnetic_flux_density::microtesla>(25.0, 1.5, -43.0);
+    truth.magnetic_field = Vec3::north_east_down::<magnetic_flux_density::microtesla>(25.0, 1.5, -43.0);
     let read = |kind| reading(&first(&errors, kind, &truth).unwrap()).0;
     assert_eq!(read(Kind::Baro), [90_000.0]);
     assert_eq!(read(Kind::Airspeed), [100.0]);
@@ -964,20 +966,22 @@ fn an_event_without_a_place_is_an_error() {
 #[test]
 fn a_truth_that_is_not_finite_is_an_error() {
     let changes: [fn(&mut Truth, f64); 11] = [
-        |truth, number| truth.state.position = Vec3::new::<length::meter>(number, 0.0, 0.0),
-        |truth, number| truth.state.velocity = Vec3::new::<velocity::meter_per_second>(0.0, number, 0.0),
+        |truth, number| truth.state.position = Vec3::earth_fixed::<length::meter>(number, 0.0, 0.0),
+        |truth, number| truth.state.velocity = Vec3::earth_fixed::<velocity::meter_per_second>(0.0, number, 0.0),
         |truth, number| {
             truth.state.attitude = body(turned(number, 0.0, 0.0), Vec3::zeros()).state.attitude;
         },
-        |truth, number| truth.state.rate = Vec3::new::<angular_velocity::radian_per_second>(0.0, 0.0, number),
-        |truth, number| truth.air.velocity = Vec3::new::<velocity::meter_per_second>(number, 0.0, 0.0),
+        |truth, number| {
+            truth.state.rate = Vec3::forward_right_down::<angular_velocity::radian_per_second>(0.0, 0.0, number);
+        },
+        |truth, number| truth.air.velocity = Vec3::forward_right_down::<velocity::meter_per_second>(number, 0.0, 0.0),
         |truth, number| {
             truth.air.air.temperature = ThermodynamicTemperature::new::<thermodynamic_temperature::kelvin>(number);
         },
         |truth, number| truth.air.air.pressure = pascals(number),
         |truth, number| truth.air.air.density = MassDensity::new::<mass_density::kilogram_per_cubic_meter>(number),
         |truth, number| {
-            truth.magnetic_field = Vec3::new::<magnetic_flux_density::microtesla>(0.0, number, 0.0);
+            truth.magnetic_field = Vec3::north_east_down::<magnetic_flux_density::microtesla>(0.0, number, 0.0);
         },
         |truth, number| truth.height_above_ground = meters(number),
         |truth, number| truth.height_above_ground = meters(-number),
@@ -1069,7 +1073,7 @@ fn unusable_settings_are_refused() {
     });
     check_refused("airspeed errors", pascals, |errors| errors.airspeed.as_mut().unwrap());
     check_refused("range finder errors", meters, |errors| errors.range.as_mut().unwrap());
-    let what = "imu errors";
+    let what = "imu accelerometer noise";
     let refused = refusal(|errors| errors.imu.accel_noise = strapdown::AccelNoise::from_si(-1.0));
     assert_eq!(refused, NavError::Invalid { what });
     let what = "gnss interval";

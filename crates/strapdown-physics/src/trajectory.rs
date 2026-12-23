@@ -106,7 +106,7 @@ impl Trajectory for Stationary {
 /// It starts at the plane's origin. Pitch is zero throughout.
 ///
 /// The roll frequency counts whole swings from side to side and back per second, in hertz. It is not an
-/// angular frequency: `uom` turns an [`AngularVelocity`] into a [`Frequency`] with `.into()`, but that
+/// angular frequency: `uom` turns an `AngularVelocity` into a `Frequency` with `.into()`, but that
 /// does not divide by 2π, so one swing per second written as 2π rad/s would become 6.28 Hz.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Weave {
@@ -205,9 +205,9 @@ impl Trajectory for Weave {
         let (sin_roll, cos_roll) = libm::sincos(roll_angular_frequency * seconds);
         let roll = roll_rate / roll_angular_frequency * sin_roll;
         LocalMotion {
-            position: Vec3::new::<length::meter>(speed * seconds, amplitude * sin_swing, 0.0),
-            velocity: Vec3::new::<velocity::meter_per_second>(speed, east_velocity, 0.0),
-            acceleration: Vec3::new::<acceleration::meter_per_second_squared>(0.0, east_acceleration, 0.0),
+            position: Vec3::north_east_down::<length::meter>(speed * seconds, amplitude * sin_swing, 0.0),
+            velocity: Vec3::north_east_down::<velocity::meter_per_second>(speed, east_velocity, 0.0),
+            acceleration: Vec3::north_east_down::<acceleration::meter_per_second_squared>(0.0, east_acceleration, 0.0),
             attitude: RollPitchHeading {
                 roll: Angle::new::<angle::radian>(roll),
                 heading: Angle::new::<angle::radian>(heading),
@@ -321,7 +321,7 @@ fn body_rate(attitude: RollPitchHeading, rate: RollPitchHeadingRate) -> Vec3<Bod
     let (sin_pitch, cos_pitch) = libm::sincos(attitude.pitch.value);
     // In rad/s.
     let (roll, pitch, heading) = (rate.roll.value, rate.pitch.value, rate.heading.value);
-    Vec3::new::<angular_velocity::radian_per_second>(
+    Vec3::forward_right_down::<angular_velocity::radian_per_second>(
         roll - sin_pitch * heading,
         cos_roll * pitch + sin_roll * cos_pitch * heading,
         -sin_roll * pitch + cos_roll * cos_pitch * heading,
@@ -334,7 +334,9 @@ mod tests {
     use strapdown::nalgebra::Vector3;
     use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Frequency, Length, Time, Velocity};
     use strapdown::uom::si::{acceleration, angle, angular_velocity, frequency, length, time, velocity};
-    use strapdown::{Body, Geodetic, Ltp, Micros, NavError, RollPitchHeading, Rot, Vec3, earth_rate, gravity};
+    use strapdown::{
+        Body, Geodetic, LatitudeLongitude, Ltp, Micros, NavError, RollPitchHeading, Rot, Vec3, earth_rate, gravity,
+    };
 
     /// Times spread over several periods of the default weave, none at a zero of its sines.
     const TIMES: [f64; 5] = [0.1, 1.7, 4.3, 8.9, 31.4];
@@ -344,8 +346,10 @@ mod tests {
 
     fn origin() -> Geodetic {
         Geodetic::new(
-            Angle::new::<angle::degree>(45.0),
-            Angle::new::<angle::degree>(10.0),
+            LatitudeLongitude {
+                latitude: Angle::new::<angle::degree>(45.0),
+                longitude: Angle::new::<angle::degree>(10.0),
+            },
             Length::new::<length::meter>(100.0),
         )
         .unwrap()
@@ -436,11 +440,10 @@ mod tests {
                 error.norm().get::<velocity::meter_per_second>() < 1e-7,
                 "velocity at {time} s"
             );
-            let error = (after.position - now.position * 2.0 + before.position) / step / step - now.acceleration;
-            assert!(
-                error.norm().get::<acceleration::meter_per_second_squared>() < 1e-4,
-                "acceleration at {time} s"
-            );
+            let second_difference = (after.position - now.position * 2.0 + before.position).get::<length::meter>();
+            let acceleration = now.acceleration.get::<acceleration::meter_per_second_squared>();
+            let error = second_difference / (STEP * STEP) - acceleration;
+            assert!(error.norm() < 1e-4, "acceleration at {time} s");
             let rate = (radians(after.attitude) - radians(before.attitude)) / (2.0 * STEP);
             let error = rate - radians_per_second(now.attitude_rate);
             assert!(error.norm() < 1e-6, "angle rates at {time} s");

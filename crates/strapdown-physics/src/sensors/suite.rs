@@ -96,7 +96,7 @@ impl SensorErrors {
 /// use strapdown_physics::{AirRelative, BodyState, ImuErrors, SensorErrors, SensorSuite, Truth};
 ///
 /// let state = BodyState {
-///     position: Vec3::new::<length::meter>(6_378_137.0, 0.0, 0.0),
+///     position: Vec3::earth_fixed::<length::meter>(6_378_137.0, 0.0, 0.0),
 ///     velocity: Vec3::zeros(),
 ///     attitude: Rot::identity(),
 ///     rate: Rot::identity() * earth_rate(),
@@ -107,7 +107,7 @@ impl SensorErrors {
 ///         velocity: Vec3::zeros(),
 ///         air: standard_atmosphere(Length::new::<length::meter>(0.0))?,
 ///     },
-///     magnetic_field: Vec3::new::<magnetic_flux_density::microtesla>(27.0, -2.0, -15.0),
+///     magnetic_field: Vec3::north_east_down::<magnetic_flux_density::microtesla>(27.0, -2.0, -15.0),
 ///     height_above_ground: Length::new::<length::meter>(0.0),
 /// };
 /// let interval = Micros(10_000);

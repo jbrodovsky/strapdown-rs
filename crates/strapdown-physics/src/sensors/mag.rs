@@ -30,7 +30,7 @@ impl Sensor for Magnetometer {
         let field = truth.body_to_ned()?.inverse() * truth.magnetic_field;
         let [forward, right, down] = self.0.read(time, (*field.si()).into());
         Some(SensorSample::Mag(MagSample {
-            field: Vec3::new::<magnetic_flux_density::tesla>(forward, right, down),
+            field: Vec3::forward_right_down::<magnetic_flux_density::tesla>(forward, right, down),
             sigma: MagneticFluxDensity::new::<magnetic_flux_density::tesla>(self.0.sigma()),
         }))
     }

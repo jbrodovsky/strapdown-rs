@@ -154,8 +154,8 @@ pub struct EstimatorConfig {
     /// and velocity. It must be positive.
     #[serde(default = "default_gnss_scale")]
     pub gnss_scale: f64,
-    /// From the point that the estimator navigates to the GNSS antenna, in metres along the body
-    /// axes. The body axes are those of the log's IMU data.
+    /// From the point that the estimator navigates to the GNSS antenna, in metres along the axes of the
+    /// log's IMU data. For a phone recording these are the phone's own, not the vehicle's.
     #[serde(default)]
     pub gnss_lever_arm_m: [f64; 3],
     /// Whether measurements that look wrong are rejected, as [`GateConfig`] describes.
@@ -280,19 +280,19 @@ impl EstimatorConfig {
         let densities = [
             (
                 self.accel_noise_m_s2_per_sqrt_hz,
-                "accel_noise_m_s2_per_sqrt_hz: it must be zero or more",
+                "accel_noise_m_s2_per_sqrt_hz: it must be finite and zero or more",
             ),
             (
                 self.gyro_noise_rad_s_per_sqrt_hz,
-                "gyro_noise_rad_s_per_sqrt_hz: it must be zero or more",
+                "gyro_noise_rad_s_per_sqrt_hz: it must be finite and zero or more",
             ),
             (
                 self.accel_bias_walk_m_s2_per_sqrt_s,
-                "accel_bias_walk_m_s2_per_sqrt_s: it must be zero or more",
+                "accel_bias_walk_m_s2_per_sqrt_s: it must be finite and zero or more",
             ),
             (
                 self.gyro_bias_walk_rad_s_per_sqrt_s,
-                "gyro_bias_walk_rad_s_per_sqrt_s: it must be zero or more",
+                "gyro_bias_walk_rad_s_per_sqrt_s: it must be finite and zero or more",
             ),
         ];
         for (density, what) in densities {
@@ -341,10 +341,11 @@ impl EstimatorConfig {
         })
     }
 
-    /// From the point that the estimator navigates to the GNSS antenna.
+    /// From the point that the estimator navigates to the GNSS antenna. A log doesn't say how its IMU is
+    /// mounted.
     pub(crate) fn lever_arm(&self) -> Vec3<Body, Position> {
         let [x, y, z] = self.gnss_lever_arm_m;
-        Vec3::new::<length::meter>(x, y, z)
+        Vec3::imu_axes::<length::meter>(x, y, z)
     }
 
     /// The settings of the INS, for one that is made around a filter that no config names.

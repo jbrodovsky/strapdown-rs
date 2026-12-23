@@ -7,8 +7,12 @@ allow-indexing-slicing-in-tests = true
 allow-print-in-tests = true
 msrv = "1.100"
 
+# For `large_enum_variant`, in bytes. A wind with gusts has 432, most of them for its random generator. The remedy
+# would be a `Box`, and the `no_std` crates have no allocator.
+enum-variant-size-threshold = 512
+
 # `arithmetic_side_effects` is for integer overflow and for operators that can panic. Float
-# scalars (generic `T: RealField`), unit rotations (`nalgebra::Unit`) and this library's `Vec3`
+# scalars (generic `T: RealField`), quaternions, unit rotations (`nalgebra::Unit`) and this library's `Vec3`
 # and `Rot` cannot do either, and `nalgebra::Matrix` operators only panic on mismatched run-time
 # shapes, which cannot occur with dimensions known at compile time. Name a generic scalar
 # parameter `T` so this applies. `Micros` is deliberately not listed: its arithmetic is checked.
@@ -17,8 +21,9 @@ arithmetic-side-effects-allowed = [
     "nalgebra::Unit",
     "T",
     # Clippy matches a path as the crate being linted sees it. A crate that reaches nalgebra only
-    # through `strapdown`'s re-export needs the first two here.
+    # through `strapdown`'s re-export needs the first three here.
     "strapdown::nalgebra::Matrix",
+    "strapdown::nalgebra::Quaternion",
     "strapdown::nalgebra::Unit",
     # The first pair inside `strapdown`, the second in every crate that uses it.
     "frames::Vec3",
@@ -28,4 +33,9 @@ arithmetic-side-effects-allowed = [
     # `uom`'s quantities. Only those with floats are used here: its integer ones are switched off.
     "uom::si::Quantity",
     "strapdown::uom::si::Quantity",
+    # Noise densities, which hold a float. They are only multiplied by a factor, outside `strapdown`.
+    "strapdown::AccelNoise",
+    "strapdown::GyroNoise",
+    "strapdown::AccelBiasWalk",
+    "strapdown::GyroBiasWalk",
 ]

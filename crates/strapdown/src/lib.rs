@@ -19,7 +19,10 @@
 //!
 //! [`uom`] has the units. Import its modules, as in `use strapdown::uom::si::{length, time};`, and write
 //! `length::meter` and `time::second`. A unit is a value too, so one that is imported by its own name
-//! gets in the way of a variable of that name. [`units`] adds degrees per hour, which `uom` doesn't have.
+//! gets in the way of a variable of that name. [`units`] adds what datasheets use and `uom` doesn't have:
+//! degrees per hour, milli-g and micro-g.
+//!
+//! [`uom`]: https://docs.rs/uom/0.38
 
 #![no_std]
 
@@ -51,7 +54,7 @@ pub mod units;
 
 pub use atmosphere::{Air, pressure_height, standard_atmosphere};
 pub use covariance::Covariance;
-pub use earth::{Geodetic, earth_rate, gravity};
+pub use earth::{Geodetic, LatitudeLongitude, earth_rate, gravity};
 pub use error::NavError;
 pub use estimate;
 pub use estimator::{Estimator, MeasurementKind, MeasurementReport, NavSolution, Outcome};

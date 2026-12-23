@@ -25,14 +25,15 @@ use crate::{BodyState, PrescribedMotion, Trajectory};
 ///
 /// ```
 /// use strapdown::uom::si::f64::{Angle, Length};
-/// use strapdown::uom::si::angle;
-/// use strapdown::uom::si::length;
-/// use strapdown::{Geodetic, Micros, SensorSource};
+/// use strapdown::uom::si::{angle, length};
+/// use strapdown::{Geodetic, LatitudeLongitude, Micros, SensorSource};
 /// use strapdown_physics::{ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
 ///
 /// let start = Geodetic::new(
-///     Angle::new::<angle::degree>(45.0),
-///     Angle::new::<angle::degree>(10.0),
+///     LatitudeLongitude {
+///         latitude: Angle::new::<angle::degree>(45.0),
+///         longitude: Angle::new::<angle::degree>(10.0),
+///     },
 ///     Length::new::<length::meter>(100.0),
 /// )?;
 /// let flight = PrescribedMotion::new(start, Weave::default());
@@ -162,8 +163,8 @@ mod tests {
     use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Time, Velocity};
     use strapdown::uom::si::{acceleration, angle, angular_velocity, length, time, velocity};
     use strapdown::{
-        AccelBiasWalk, AccelNoise, Body, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, Micros, NavError,
-        RollPitchHeading, SensorEvent, SensorSample, SensorSource, Vec3, earth_rate,
+        AccelBiasWalk, AccelNoise, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, LatitudeLongitude, Micros,
+        NavError, RollPitchHeading, SensorEvent, SensorSample, SensorSource, Vec3, earth_rate,
     };
 
     use super::{GnssErrors, ImuErrors, SimulatedSensors};
@@ -173,8 +174,10 @@ mod tests {
 
     fn origin() -> Geodetic {
         Geodetic::new(
-            Angle::new::<angle::degree>(45.0),
-            Angle::new::<angle::degree>(10.0),
+            LatitudeLongitude {
+                latitude: Angle::new::<angle::degree>(45.0),
+                longitude: Angle::new::<angle::degree>(10.0),
+            },
             Length::new::<length::meter>(100.0),
         )
         .unwrap()
@@ -215,7 +218,7 @@ mod tests {
             velocity_ned: [0.1, 0.15, 0.2].map(Velocity::new::<velocity::meter_per_second>),
             interval: Micros(100_000),
             first_at: Micros(4_000),
-            lever_arm: Vec3::new::<length::meter>(0.3, 0.1, -0.2),
+            lever_arm: Vec3::forward_right_down::<length::meter>(0.3, 0.1, -0.2),
         }
     }
 
@@ -629,26 +632,39 @@ mod tests {
             |imu, x| imu.accel_limit = Acceleration::new::<acceleration::meter_per_second_squared>(x),
             |imu, x| imu.gyro_limit = AngularVelocity::new::<angular_velocity::radian_per_second>(x),
         ];
+        let names = [
+            "imu accelerometer noise",
+            "imu gyroscope noise",
+            "imu accelerometer bias walk",
+            "imu gyroscope bias walk",
+            "imu accelerometer turn-on bias",
+            "imu gyroscope turn-on bias",
+            "imu bias time constant",
+            "imu accelerometer limit",
+            "imu gyroscope limit",
+        ];
         for (value, finite) in [(-1.0, true), (f64::NAN, false), (f64::INFINITY, false)] {
-            let check = |error| match error {
-                NavError::Invalid { .. } => assert!(finite, "{value}: {error}"),
-                NavError::NonFinite { .. } => assert!(!finite, "{value}: {error}"),
-                _ => panic!("{value}: {error}"),
+            let error = |what| {
+                if finite {
+                    NavError::Invalid { what }
+                } else {
+                    NavError::NonFinite { what }
+                }
             };
-            for set in imu_fields {
+            for (set, what) in imu_fields.into_iter().zip(names) {
                 let mut imu = good;
                 set(&mut imu, value);
-                check(refusal(imu, STEP, None));
+                assert_eq!(refusal(imu, STEP, None), error(what));
             }
             let mut gnss = gnss_errors();
             gnss.position_ned[2] = Length::new::<length::meter>(value);
-            check(refusal(good, STEP, Some(gnss)));
+            assert_eq!(refusal(good, STEP, Some(gnss)), error("gnss position noise"));
             let mut gnss = gnss_errors();
             gnss.velocity_ned[1] = Velocity::new::<velocity::meter_per_second>(value);
-            check(refusal(good, STEP, Some(gnss)));
+            assert_eq!(refusal(good, STEP, Some(gnss)), error("gnss velocity noise"));
         }
         let gnss = GnssErrors {
-            lever_arm: Vec3::<Body, _>::new::<length::meter>(0.0, f64::NAN, 0.0),
+            lever_arm: Vec3::forward_right_down::<length::meter>(0.0, f64::NAN, 0.0),
             ..gnss_errors()
         };
         assert!(matches!(refusal(good, STEP, Some(gnss)), NavError::NonFinite { .. }));

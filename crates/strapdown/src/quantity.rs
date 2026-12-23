@@ -5,7 +5,7 @@
 //!
 //! | Quantity | SI unit | Units | Also for |
 //! |---|---|---|---|
-//! | [`Position`] | m | [`uom::si::length`] | the way between two points, a lever arm |
+//! | [`Position`] | m | [`uom::si::length`] | a displacement, a lever arm |
 //! | [`LinearVelocity`] | m/s | [`uom::si::velocity`] | a change of velocity |
 //! | [`LinearAcceleration`] | m/s^2 | [`uom::si::acceleration`] | a specific force, an accelerometer's bias |
 //! | [`RotationVector`] | rad | [`uom::si::angle`] | an IMU's angle increment |
@@ -25,6 +25,15 @@
 //! | | `Position` x `ForceVector` = `TorqueVector` |
 //!
 //! For any other product, take the numbers with [`Vec3::si`] and name the result with [`Vec3::from_si`].
+//!
+//! [`uom::si::length`]: https://docs.rs/uom/0.38.0/uom/si/length/index.html
+//! [`uom::si::velocity`]: https://docs.rs/uom/0.38.0/uom/si/velocity/index.html
+//! [`uom::si::acceleration`]: https://docs.rs/uom/0.38.0/uom/si/acceleration/index.html
+//! [`uom::si::angle`]: https://docs.rs/uom/0.38.0/uom/si/angle/index.html
+//! [`uom::si::angular_velocity`]: https://docs.rs/uom/0.38.0/uom/si/angular_velocity/index.html
+//! [`uom::si::force`]: https://docs.rs/uom/0.38.0/uom/si/force/index.html
+//! [`uom::si::torque`]: https://docs.rs/uom/0.38.0/uom/si/torque/index.html
+//! [`uom::si::magnetic_flux_density`]: https://docs.rs/uom/0.38.0/uom/si/magnetic_flux_density/index.html
 
 use core::marker::PhantomData;
 use core::ops::{Div, Mul};
@@ -46,6 +55,8 @@ pub trait Quantity: sealed::Quantity + 'static {
 
 /// A single number that measures the same as the components of a [`Vec3`] of `Q`: a `uom` length for a
 /// [`Position`], for example.
+///
+/// [`Vec3::norm`] gives one. `get` reads it in any unit, as in `norm().get::<length::meter>()`.
 pub type Scalar<Q> = uom::si::Quantity<<Q as Quantity>::Dimension, uom::si::SI<f64>, f64>;
 
 /// `number`, which is in the SI unit of `Q`, with its quantity.
@@ -58,6 +69,9 @@ pub(crate) const fn scalar_from_si<Q: Quantity>(number: f64) -> Scalar<Q> {
 }
 
 /// A unit of the quantity `Q`: any that `uom` or [`units`](crate::units) has for it.
+///
+/// It is the `U` of [`Vec3::get`] and of the constructors of a [`Vec3`], which give and take its numbers in
+/// that unit: `Vec3::earth_fixed::<length::meter>(1.0, 2.0, 3.0)`.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a unit of `{Q}`",
     label = "this unit measures something else",
@@ -84,19 +98,27 @@ pub trait Cross<R: Quantity>: Quantity {
 
 /// What keeps the traits above from being implemented elsewhere.
 mod sealed {
-    pub trait Quantity {}
+    pub trait Quantity {
+        /// The SI unit, for `{:?}`.
+        const SI_UNIT: &'static str;
+        /// The unit of a variance.
+        const SI_UNIT_SQUARED: &'static str;
+    }
     pub trait UnitOf<Q> {}
 }
 
-/// Declares the quantities: the name of each, with the module of `uom` that has its units and the type of
-/// a single number there.
+/// Declares the quantities: the name of each, with the module of `uom` that has its units, the type of a
+/// single number there, the SI unit and the square of that.
 macro_rules! quantities {
-    ($($(#[$doc:meta])* $name:ident: $module:ident::$scalar:ident,)*) => {$(
+    ($($(#[$doc:meta])* $name:ident: $module:ident::$scalar:ident, $unit:literal, $squared:literal;)*) => {$(
         $(#[$doc])*
         #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
         pub struct $name;
 
-        impl sealed::Quantity for $name {}
+        impl sealed::Quantity for $name {
+            const SI_UNIT: &'static str = $unit;
+            const SI_UNIT_SQUARED: &'static str = $squared;
+        }
 
         impl Quantity for $name {
             type Dimension = $module::Dimension;
@@ -147,18 +169,18 @@ macro_rules! cross_products {
 }
 
 quantities! {
-    /// A position, or the way from one point to another, such as a lever arm. The SI unit is the metre.
-    Position: length::Length,
+    /// A position, or the displacement from one point to another, such as a lever arm. The SI unit is the metre.
+    Position: length::Length, "m", "m^2";
     /// A velocity, or a change of one. The SI unit is m/s.
-    LinearVelocity: velocity::Velocity,
+    LinearVelocity: velocity::Velocity, "m/s", "(m/s)^2";
     /// An acceleration, a specific force or an accelerometer's bias. The SI unit is m/s^2.
-    LinearAcceleration: acceleration::Acceleration,
+    LinearAcceleration: acceleration::Acceleration, "m/s^2", "(m/s^2)^2";
     /// A rotation vector: its direction is the axis, and its length the angle. The SI unit is the radian.
-    RotationVector: angle::Angle,
+    RotationVector: angle::Angle, "rad", "rad^2";
     /// An angular rate or a gyroscope's bias. The SI unit is rad/s.
-    AngularRate: angular_velocity::AngularVelocity,
+    AngularRate: angular_velocity::AngularVelocity, "rad/s", "(rad/s)^2";
     /// A force. The SI unit is the newton.
-    ForceVector: force::Force,
+    ForceVector: force::Force, "N", "N^2";
     /// A torque: its direction is the axis that it turns a body about. The SI unit is the newton metre.
     ///
     /// # Examples
@@ -170,10 +192,10 @@ quantities! {
     /// use strapdown::{Body, ForceVector, Position, TorqueVector, Vec3};
     ///
     /// // A weight on the nose turns it down: the pitch, about the right axis, is positive upwards.
-    /// let nose = Vec3::<Body, Position>::new::<length::centimeter>(50.0, 0.0, 0.0);
-    /// let weight = Vec3::<Body, ForceVector>::new::<force::newton>(0.0, 0.0, 10.0);
+    /// let nose = Vec3::<Body, Position>::forward_right_down::<length::centimeter>(50.0, 0.0, 0.0);
+    /// let weight = Vec3::<Body, ForceVector>::forward_right_down::<force::newton>(0.0, 0.0, 10.0);
     /// let torque: Vec3<Body, TorqueVector> = nose.cross(weight);
-    /// assert_eq!(torque, Vec3::new::<torque::newton_meter>(0.0, -5.0, 0.0));
+    /// assert_eq!(torque, Vec3::forward_right_down::<torque::newton_meter>(0.0, -5.0, 0.0));
     /// ```
     ///
     /// An energy has the same dimension, but its units are not units of a torque:
@@ -182,12 +204,12 @@ quantities! {
     /// use strapdown::uom::si::energy;
     /// use strapdown::{Body, TorqueVector, Vec3};
     ///
-    /// let torque = Vec3::<Body, TorqueVector>::new::<energy::joule>(0.0, -5.0, 0.0);
+    /// let torque = Vec3::<Body, TorqueVector>::forward_right_down::<energy::joule>(0.0, -5.0, 0.0);
     /// ```
-    TorqueVector: torque::Torque,
+    TorqueVector: torque::Torque, "N m", "(N m)^2";
     /// A magnetic field, as a flux density. The SI unit is the tesla. The Earth's field has about
     /// 20 to 70 uT at the surface.
-    MagneticField: magnetic_flux_density::MagneticFluxDensity,
+    MagneticField: magnetic_flux_density::MagneticFluxDensity, "T", "T^2";
 }
 
 rates! {
@@ -242,19 +264,29 @@ mod tests {
 
     #[test]
     fn a_vector_is_given_and_read_in_any_unit() {
-        let arm = Vec3::<Body, Position>::new::<length::centimeter>(50.0, -25.0, -100.0);
+        let arm = Vec3::<Body, Position>::forward_right_down::<length::centimeter>(50.0, -25.0, -100.0);
         assert_eq!(arm.get::<length::meter>(), Vector3::new(0.5, -0.25, -1.0));
         assert_eq!(arm.get::<length::millimeter>(), Vector3::new(500.0, -250.0, -1000.0));
-        let speed = Vec3::<Body, LinearVelocity>::new::<velocity::kilometer_per_hour>(36.0, 0.0, -72.0);
+        let speed = Vec3::<Body, LinearVelocity>::forward_right_down::<velocity::kilometer_per_hour>(36.0, 0.0, -72.0);
         assert!((speed.get::<velocity::meter_per_second>() - Vector3::new(10.0, 0.0, -20.0)).norm() < 1e-14);
     }
 
     #[test]
     fn degrees_have_the_bits_of_to_radians() {
         for x in random_numbers(1).filter(|x| !x.is_nan()).take(10_000) {
-            let turn = Vec3::<Body, RotationVector>::new::<angle::degree>(x, -x, 0.0);
+            let turn = Vec3::<Body, RotationVector>::forward_right_down::<angle::degree>(x, -x, 0.0);
             assert_eq!(turn.si().x.to_bits(), x.to_radians().to_bits(), "{x:e}");
             assert_eq!(turn.si().y.to_bits(), (-x).to_radians().to_bits(), "{x:e}");
+        }
+    }
+
+    /// Asserts that every component of `found` has the bits of `expected`. A NaN only has to be one: arithmetic may
+    /// give it other bits, and does so without optimisation.
+    fn assert_same(found: &Vector3<f64>, expected: f64) {
+        if expected.is_nan() {
+            assert!(found.iter().all(|component| component.is_nan()), "{found:?}");
+        } else {
+            assert_eq!(bits(found), [expected.to_bits(); 3], "{expected:e}");
         }
     }
 
@@ -270,9 +302,9 @@ mod tests {
             5e-324,
         ];
         for x in special.into_iter().chain(random_numbers(2).take(10_000)) {
-            let vector = Vec3::<Body, Q>::new::<U>(x, x, x);
-            assert_eq!(bits(vector.si()), [x.to_bits(); 3], "{x:e}");
-            assert_eq!(bits(&vector.get::<U>()), [x.to_bits(); 3], "{x:e}");
+            let vector = Vec3::<Body, Q>::forward_right_down::<U>(x, x, x);
+            assert_same(vector.si(), x);
+            assert_same(&vector.get::<U>(), x);
         }
     }
 
@@ -297,9 +329,9 @@ mod tests {
             assert_eq!(turn.si(), &(numbers * 2.0));
             assert_eq!(turn / duration, rate);
             let velocity = Vec3::<Body, LinearVelocity>::from_si(numbers);
-            let way: Vec3<Body, Position> = velocity * duration;
-            assert_eq!(way.si(), &(numbers * 2.0));
-            assert_eq!(way / duration, velocity);
+            let displacement: Vec3<Body, Position> = velocity * duration;
+            assert_eq!(displacement.si(), &(numbers * 2.0));
+            assert_eq!(displacement / duration, velocity);
             let acceleration = Vec3::<Body, LinearAcceleration>::from_si(numbers);
             let change: Vec3<Body, LinearVelocity> = acceleration * duration;
             assert_eq!(change.si(), &(numbers * 2.0));

@@ -18,8 +18,8 @@ use crate::{Body, LinearVelocity, Micros, Rot, RotationVector, Vec3};
 /// use strapdown::{ImuIncrement, Micros, Motion, Vec3};
 ///
 /// let sample = ImuIncrement {
-///     angle: Vec3::new::<angle::radian>(0.001, 0.0, 0.0),
-///     velocity: Vec3::new::<velocity::meter_per_second>(0.0, 0.0, -0.098),
+///     angle: Vec3::forward_right_down::<angle::radian>(0.001, 0.0, 0.0),
+///     velocity: Vec3::forward_right_down::<velocity::meter_per_second>(0.0, 0.0, -0.098),
 ///     interval: Micros(10_000),
 /// };
 /// let motion = Motion::corrected(None, &sample);
@@ -170,8 +170,8 @@ mod tests {
 
     fn sample_motion() -> Motion {
         Motion {
-            rotation: Vec3::new::<angle::radian>(0.02, -0.05, 0.01),
-            velocity: Vec3::new::<velocity::meter_per_second>(0.1, 0.3, -0.98),
+            rotation: Vec3::forward_right_down::<angle::radian>(0.02, -0.05, 0.01),
+            velocity: Vec3::forward_right_down::<velocity::meter_per_second>(0.1, 0.3, -0.98),
             duration: Time::new::<time::second>(0.01),
         }
     }
@@ -210,8 +210,8 @@ mod tests {
     #[test]
     fn a_missing_or_empty_interval_adds_no_previous_terms() {
         let sample = |interval| ImuIncrement {
-            angle: Vec3::new::<angle::radian>(0.02, -0.05, 0.01),
-            velocity: Vec3::new::<velocity::meter_per_second>(0.1, 0.3, -0.98),
+            angle: Vec3::forward_right_down::<angle::radian>(0.02, -0.05, 0.01),
+            velocity: Vec3::forward_right_down::<velocity::meter_per_second>(0.1, 0.3, -0.98),
             interval,
         };
         let now = sample(Micros(10_000));

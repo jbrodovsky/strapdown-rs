@@ -195,7 +195,7 @@ impl<Q: Quantity> Stream<Q> {
                 let [x, y, z] = row.numbers;
                 samples.push(Timed {
                     time,
-                    value: Vec3::new::<U>(x, y, z),
+                    value: Vec3::imu_axes::<U>(x, y, z),
                 });
             }
         }
