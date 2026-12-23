@@ -9,6 +9,7 @@
 mod common;
 
 use std::f64::consts::{PI, TAU};
+use std::ops::Range;
 
 use strapdown::estimate::consistency::{chi_squared_bounds, projected_nees};
 use strapdown::estimate::gaussian::Ekf;
@@ -16,10 +17,10 @@ use strapdown::nalgebra::{SMatrix, SVector, UnitQuaternion, Vector3};
 use strapdown::uom::si::f64::{Angle, AngularVelocity, Time, Velocity};
 use strapdown::uom::si::{angle, angular_velocity, length, time, velocity};
 use strapdown::{
-    Alignment, AlignmentConfig, BiasSigmas, Doubt, Estimator, FixVelocity, Geodetic, HealthLimits, ImuIncrement, Ins,
-    InsConfig, InsFilter, InsNoise, LatitudeLongitude, MagneticField, MeasurementKind, Micros, Missing, Movement,
-    NavHealth, NavQuantity, NavState19, Ned, RollPitchHeading, SensorEvent, SensorSample, Standstill, StartState,
-    StatedHeading, Vec3, standard_atmosphere,
+    Alignment, AlignmentConfig, BiasSigmas, Doubt, Estimator, FixVelocity, Geodetic, HealthLimits, HiddenMovement,
+    ImuIncrement, Ins, InsConfig, InsFilter, InsNoise, LatitudeLongitude, MagneticField, MeasurementKind, Micros,
+    Missing, Movement, NavHealth, NavQuantity, NavState19, Ned, RollPitchHeading, SensorEvent, SensorSample,
+    Standstill, StartState, StatedHeading, Vec3, standard_atmosphere,
 };
 use strapdown_physics::{
     Aerosonde, AirRelative, Airframe, BodyState, Earth, Environment, FixedWingActuators, FlightDynamics, Ground,
@@ -661,13 +662,21 @@ fn check_that_it_starts_over(world: Box<dyn World>, seed: u64) -> (Rig, Alignmen
     let before = reasons(&mut rig, &mut alignment, FROM);
     assert_eq!(before.last(), Some(&Vec::new()), "seed {seed}");
     let mut during = reasons(&mut rig, &mut alignment, seconds(35)).into_iter();
-    let moves = during.any(|reasons| matches!(reasons[..], [Missing::Moving(_) | Missing::MovingByGnss(_), ..]));
+    let moves = during.any(|reasons| {
+        matches!(
+            reasons[..],
+            [
+                Missing::Moving(_) | Missing::HiddenMovement(HiddenMovement::Speed(_)),
+                ..
+            ]
+        )
+    });
     assert!(moves, "seed {seed}: it didn't start over");
     (rig, alignment)
 }
 
-/// Changes what a sensor says, or what is near the vehicle.
-type Disturb = fn(&mut Rig, &mut SensorEvent);
+/// Changes what a sensor says, or what is near the vehicle. Returns whether the event comes at all.
+type Disturb = fn(&mut Rig, &mut SensorEvent) -> bool;
 
 /// The largest error of each start that 40 vehicles are given that move as `motion`, in standard deviations. They are
 /// asked for one once a second until `end`.
@@ -677,8 +686,9 @@ fn errors_while(motion: Creeping, end: u32, disturb: Disturb) -> Vec<f64> {
         let mut errors = Vec::new();
         for second in 1..=end {
             for mut event in rig.events(seconds(second)) {
-                disturb(&mut rig, &mut event);
-                alignment.handle(&event).unwrap();
+                if disturb(&mut rig, &mut event) {
+                    alignment.handle(&event).unwrap();
+                }
             }
             if let Ok(start) = alignment.start(rig.time) {
                 errors.push(errors_of(&start, &rig.truth()).largest());
@@ -709,7 +719,7 @@ fn assert_no_wrong_start(what: &str, most: usize, motion: Creeping, disturb: Dis
     );
 }
 
-const UNDISTURBED: Disturb = |_, _| {};
+const UNDISTURBED: Disturb = |_, _| true;
 
 /// The number of looks at 40 vehicles.
 const fn looks(seconds: usize) -> usize {
@@ -752,10 +762,75 @@ fn a_vehicle_that_moves_slowly_gets_no_wrong_start() {
     for speed in [3.0, 20.0] {
         let what = format!("a flight at {speed} m/s without velocities");
         assert_no_wrong_start(&what, 0, drifts([speed, 0.0, 0.0]), |_, event| {
-            if let SensorSample::Gnss(fix) = &mut event.sample {
-                fix.velocity = FixVelocity::None;
-            }
+            take_velocity(event);
+            true
         });
+    }
+}
+
+/// What a fix says of a receiver that measures no velocity.
+fn take_velocity(event: &mut SensorEvent) {
+    if let SensorSample::Gnss(fix) = &mut event.sample {
+        fix.velocity = FixVelocity::None;
+    }
+}
+
+/// Moves a fix that is measured `during` this time by more than a kilometre.
+fn put_far_off(event: &mut SensorEvent, during: Range<Micros>) {
+    let is_the_one = during.contains(&event.measured_at);
+    if let SensorSample::Gnss(fix) = &mut event.sample
+        && is_the_one
+    {
+        let off = Vec3::north_east_down::<length::meter>(1_000.0, 0.0, -1_000.0);
+        fix.position = fix.position + origin().ned_to_ecef() * off;
+    }
+}
+
+/// Whether an event comes if the receiver needs a minute to its first fix.
+fn comes_with_a_cold_receiver(event: &SensorEvent) -> bool {
+    !matches!(event.sample, SensorSample::Gnss(_)) || event.measured_at > seconds(60)
+}
+
+/// By then, the vehicle has long been found to stand. A single fix would say nothing of whether it is right.
+#[test]
+fn a_receiver_that_begins_late_gives_no_wrong_start() {
+    let rests = Creeping::default();
+    // Ten seconds go by until the first fix is out of the way.
+    assert_no_wrong_start("the first fix is far off", looks(60 - 10), rests, |_, event| {
+        put_far_off(event, seconds(60)..seconds(61));
+        comes_with_a_cold_receiver(event)
+    });
+    let drifts = |speed| Creeping {
+        until: 120.0,
+        velocity: [speed, 0.0, 0.0],
+        ..rests
+    };
+    assert_no_wrong_start("a drift of 0.5 m/s", 0, drifts(0.5), |_, event| {
+        comes_with_a_cold_receiver(event)
+    });
+    for speed in [5.0, 20.0] {
+        let what = format!("a flight at {speed} m/s without velocities");
+        assert_no_wrong_start(&what, 0, drifts(speed), |_, event| {
+            take_velocity(event);
+            comes_with_a_cold_receiver(event)
+        });
+    }
+}
+
+/// Whether an event comes if the receiver gives a fix only every `interval` seconds.
+fn comes_with_a_slow_receiver(event: &SensorEvent, interval: u64) -> bool {
+    !matches!(event.sample, SensorSample::Gnss(_)) || (event.measured_at.0 / 1_000_000).is_multiple_of(interval)
+}
+
+/// The documentation of `align` says how rare fixes may be.
+#[test]
+fn a_fix_every_few_seconds_is_enough() {
+    let every_4_s: Disturb = |_, event| comes_with_a_slow_receiver(event, 4);
+    let every_5_s: Disturb = |_, event| comes_with_a_slow_receiver(event, 5);
+    for disturb in [every_4_s, every_5_s] {
+        let errors = errors_while(Creeping::default(), 120, disturb);
+        assert!(errors.len() >= looks(120 - 12), "{}", errors.len());
+        assert!(errors.into_iter().fold(0.0, f64::max) < MOST_BY_CHANCE);
     }
 }
 
@@ -766,16 +841,12 @@ fn a_field_or_a_fix_that_is_wrong_gives_no_wrong_start() {
         if event.measured_at > seconds(60) {
             rig.nearby = across(20.0);
         }
+        true
     });
     // Without it there would be ten seconds more.
-    assert_no_wrong_start("a fix 1 km off", looks(120 - 12 - 4), rests, |_, event| {
-        let is_the_one = (seconds(6)..seconds(7)).contains(&event.measured_at);
-        if let SensorSample::Gnss(fix) = &mut event.sample
-            && is_the_one
-        {
-            let off = Vec3::north_east_down::<length::meter>(1_000.0, 0.0, -1_000.0);
-            fix.position = fix.position + origin().ned_to_ecef() * off;
-        }
+    assert_no_wrong_start("a fix far off", looks(120 - 12 - 4), rests, |_, event| {
+        put_far_off(event, seconds(6)..seconds(7));
+        true
     });
 }
 
@@ -877,7 +948,10 @@ fn ten_minutes_without_a_magnetometer_show_no_heading() {
     };
     for minutes in [1, 10] {
         let missing = start_after(minutes, None).unwrap_err();
-        assert_eq!(missing.reasons().collect::<Vec<_>>(), [Missing::MagSample]);
+        assert_eq!(
+            missing.reasons().collect::<Vec<_>>(),
+            [Missing::MagSamples { heard: Micros(0) }]
+        );
         // Whoever knows it can say so, and it doesn't get better by waiting either.
         let start = start_after(minutes, Some(stated)).unwrap();
         assert_eq!(start.sigmas.heading, stated.sigma);

@@ -10,7 +10,25 @@ use uom::si::length::meter;
 use uom::si::magnetic_flux_density::microtesla;
 use uom::si::velocity::meter_per_second;
 
+use super::rest::HEARD_ENOUGH;
 use crate::{Micros, Movement};
+
+/// A movement that the IMU doesn't show, as in smooth, straight flight or in a slow turn. Something else does.
+///
+/// It prints as what goes on after "the vehicle seems to move:".
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum HiddenMovement {
+    /// The velocity of a fix, or the mean of the last ones, says that the vehicle has this speed.
+    Speed(Velocity),
+    /// Gravity points this much elsewhere along the body axes than when the vehicle came to stand, so it tilts slowly.
+    /// If it doesn't, the bias of the accelerometer has changed, as when that warms up.
+    Tilt(Angle),
+    /// GNSS says that the vehicle is this far from where it came to stand, so it drifts.
+    Distance(Length),
+    /// The magnetic field has changed by this much since the vehicle came to stand. So it turns slowly, or something
+    /// nearby has moved or been switched on.
+    FieldChange(MagneticFluxDensity),
+}
 
 /// One thing that an [`Alignment`](crate::Alignment) lacks, and why.
 ///
@@ -28,17 +46,8 @@ pub enum Missing {
         /// Since when.
         since: Micros,
     },
-    /// The IMU shows no movement, but the velocity of a fix or the mean of the last ones says that the vehicle has this
-    /// speed, as in smooth, straight flight.
-    MovingByGnss(Velocity),
-    /// Gravity points this much elsewhere along the body axes than when the vehicle came to stand, so it tilts slowly.
-    /// If it doesn't, the bias of the accelerometer has changed, as when that warms up.
-    Tilted(Angle),
-    /// GNSS says that the vehicle is this far from where it came to stand, so it drifts.
-    Displaced(Length),
-    /// The magnetic field has changed by this much since the vehicle came to stand. So it turns slowly, or something
-    /// nearby has moved or been switched on.
-    FieldChanged(MagneticFluxDensity),
+    /// The IMU shows no movement, but something else does.
+    HiddenMovement(HiddenMovement),
     /// The positions of the last fixes are further apart than their errors explain, one of them by this much from the
     /// others. Either that fix is wrong, or the vehicle flies.
     FixesDisagree(Length),
@@ -46,17 +55,28 @@ pub enum Missing {
     Time {
         /// Since when.
         since: Micros,
+        /// Why it had to start over, if it did because of this.
+        after: Option<HiddenMovement>,
     },
-    /// No fix has come in the last 10 s, or since the vehicle stands if that is shorter.
-    Fix,
-    /// The barometer hasn't measured in the last 10 s, or since the vehicle stands if that is shorter.
-    BaroSample,
+    /// GNSS hasn't been heard [for long enough](crate::align#how-long-a-sensor-has-to-be-heard).
+    Fixes {
+        /// For how many full seconds it has been. Zero if there was no fix in the last 5 s.
+        heard: Micros,
+    },
+    /// The barometer hasn't been heard [for long enough](crate::align#how-long-a-sensor-has-to-be-heard).
+    BaroSamples {
+        /// For how many full seconds it has been. Zero if it hasn't measured in the last 5 s.
+        heard: Micros,
+    },
     /// Nobody said which way the Earth's magnetic field points here:
     /// [`InsConfig::magnetic_field`](crate::InsConfig::magnetic_field) is `None`. Without it there is no heading, unless
     /// the [caller states one](crate::AlignmentConfig::heading).
     MagneticModel,
-    /// The magnetometer hasn't measured in the last 10 s, or since the vehicle stands if that is shorter.
-    MagSample,
+    /// The magnetometer hasn't been heard [for long enough](crate::align#how-long-a-sensor-has-to-be-heard).
+    MagSamples {
+        /// For how many full seconds it has been. Zero if it hasn't measured in the last 5 s.
+        heard: Micros,
+    },
     /// The Earth's field is so weak along the ground, as near a magnetic pole, that not even a magnetometer without a
     /// bias would show the heading.
     FieldTooWeak {
@@ -79,6 +99,49 @@ pub enum Missing {
     },
 }
 
+impl fmt::Display for HiddenMovement {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Speed(speed) => write!(f, "GNSS says at {:.1} m/s", speed.get::<meter_per_second>()),
+            Self::Tilt(angle) => write!(
+                f,
+                "it has tilted by {:.1} deg since it came to stand",
+                angle.get::<degree>()
+            ),
+            Self::Distance(distance) => write!(
+                f,
+                "GNSS says that it is {:.0} m from where it came to stand",
+                distance.get::<meter>()
+            ),
+            Self::FieldChange(change) => write!(
+                f,
+                "the magnetic field has changed by {:.1} uT since it came to stand, so it turns, or something nearby has \
+                 moved",
+                change.get::<microtesla>()
+            ),
+        }
+    }
+}
+
+impl Missing {
+    /// The movement that the IMU didn't show, if it is one.
+    pub(super) const fn hidden_movement(self) -> Option<HiddenMovement> {
+        match self {
+            Self::HiddenMovement(movement) => Some(movement),
+            _ => None,
+        }
+    }
+}
+
+/// Says that `sensor` hasn't been heard for long enough.
+fn write_heard(f: &mut fmt::Formatter<'_>, sensor: &str, heard: Micros) -> fmt::Result {
+    let (heard, needed) = (heard.as_seconds(), HEARD_ENOUGH.as_seconds());
+    write!(
+        f,
+        "{sensor} has been heard for only {heard:.0} s, and has to be for {needed:.0} s"
+    )
+}
+
 impl fmt::Display for Missing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -93,42 +156,20 @@ impl fmt::Display for Missing {
                 movement.gyro_mean.get::<degree_per_second>(),
             ),
             Self::ImuSilent { since } => write!(f, "no IMU data since {:.1} s", since.as_seconds()),
-            Self::MovingByGnss(speed) => {
-                write!(
-                    f,
-                    "the vehicle moves: GNSS says at {:.1} m/s",
-                    speed.get::<meter_per_second>()
-                )
-            }
-            Self::Tilted(angle) => write!(
-                f,
-                "the vehicle moves: it has tilted by {:.1} deg since it came to stand",
-                angle.get::<degree>()
-            ),
-            Self::Displaced(distance) => write!(
-                f,
-                "the vehicle moves: GNSS says that it is {:.0} m from where it came to stand",
-                distance.get::<meter>()
-            ),
-            Self::FieldChanged(change) => write!(
-                f,
-                "the magnetic field has changed by {:.1} uT since the vehicle came to stand: it turns, or something \
-                 nearby does",
-                change.get::<microtesla>()
-            ),
+            Self::HiddenMovement(movement) => write!(f, "the vehicle seems to move: {movement}"),
             Self::FixesDisagree(distance) => write!(
                 f,
                 "the last GNSS fixes don't agree: one is {:.0} m from the others",
                 distance.get::<meter>()
             ),
-            Self::Time { since } => write!(f, "the vehicle stands only since {:.1} s", since.as_seconds()),
-            Self::Fix => write!(f, "no GNSS fix in the last 10 s of its rest"),
-            Self::BaroSample => write!(f, "nothing from the barometer in the last 10 s of its rest"),
+            Self::Time { since, after } => {
+                write!(f, "the vehicle stands only since {:.1} s", since.as_seconds())?;
+                after.map_or(Ok(()), |movement| write!(f, ", after it seemed to move: {movement}"))
+            }
+            Self::Fixes { heard } => write_heard(f, "GNSS", *heard),
+            Self::BaroSamples { heard } => write_heard(f, "the barometer", *heard),
             Self::MagneticModel => write!(f, "no heading: the Earth's magnetic field here isn't known"),
-            Self::MagSample => write!(
-                f,
-                "no heading: nothing from the magnetometer in the last 10 s of its rest"
-            ),
+            Self::MagSamples { heard } => write_heard(f, "no heading: the magnetometer", *heard),
             Self::FieldTooWeak { sigma } => write!(
                 f,
                 "no heading: the Earth's magnetic field is so weak along the ground that it would be uncertain by \
@@ -157,12 +198,12 @@ impl fmt::Display for Missing {
 pub struct NotAligned {
     /// Why the vehicle isn't said to stand, or its rest isn't enough yet.
     pub(super) standing: Option<Missing>,
-    /// Whether it lacks a [`Missing::Fix`].
-    pub(super) fix: bool,
+    /// For how long GNSS has been heard, if there are too few [`Missing::Fixes`].
+    pub(super) fixes_heard: Option<Micros>,
     /// Why it has no heading.
     pub(super) heading: Option<Missing>,
-    /// Whether it lacks a [`Missing::BaroSample`].
-    pub(super) baro_sample: bool,
+    /// For how long the barometer has been heard, if there are too few [`Missing::BaroSamples`].
+    pub(super) baro_heard: Option<Micros>,
 }
 
 impl NotAligned {
@@ -170,17 +211,17 @@ impl NotAligned {
     pub(super) const fn because(reason: Missing) -> Self {
         Self {
             standing: Some(reason),
-            fix: false,
+            fixes_heard: None,
             heading: None,
-            baro_sample: false,
+            baro_heard: None,
         }
     }
 
     /// Each thing that is missing, once.
     pub fn reasons(&self) -> impl Iterator<Item = Missing> {
-        let fix = self.fix.then_some(Missing::Fix);
-        let baro_sample = self.baro_sample.then_some(Missing::BaroSample);
-        [self.standing, fix, self.heading, baro_sample].into_iter().flatten()
+        let fixes = self.fixes_heard.map(|heard| Missing::Fixes { heard });
+        let baro_samples = self.baro_heard.map(|heard| Missing::BaroSamples { heard });
+        [self.standing, fixes, self.heading, baro_samples].into_iter().flatten()
     }
 }
 

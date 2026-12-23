@@ -7,7 +7,7 @@ use nalgebra::Vector3;
 use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Velocity};
 use uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, velocity};
 
-use super::{Alignment, AlignmentConfig, Missing, StatedHeading};
+use super::{Alignment, AlignmentConfig, HiddenMovement, Missing, StatedHeading};
 use crate::{
     AccelBiasWalk, AccelNoise, AngularRate, BaroBiasWalk, BaroSample, BiasSigmas, Body, Covariance, FixVelocity,
     Geodetic, GnssFix, GyroBiasWalk, GyroNoise, ImuIncrement, InsConfig, InsNoise, LatitudeLongitude,
@@ -321,6 +321,7 @@ fn a_bias_that_walks_fast_is_less_certain() {
     let mut ins = ins();
     ins.noise.accel_bias = AccelBiasWalk::from_si(0.05);
     ins.noise.gyro_bias = GyroBiasWalk::from_si(0.01);
+    ins.noise.baro_bias = BaroBiasWalk::from_si(5.0);
     let mut alignment = Alignment::new(ins, config()).unwrap();
     let mut vehicle = Vehicle::with_attitude(0.0, 0.0, 0.0);
     vehicle.measure(&mut alignment, 20);
@@ -328,6 +329,8 @@ fn a_bias_that_walks_fast_is_less_certain() {
     let walked = (10.01_f64 / 3.0).sqrt();
     assert_near(sigmas.gyro_bias.value, 0.01 * walked);
     assert_near(sigmas.tilt.value, (0.05 * walked).hypot(0.030_17) / 9.806);
+    // The fix is good to 3 m.
+    assert_near(sigmas.baro_bias.value, (5.0 * walked).hypot(3.0));
 }
 
 #[test]
@@ -339,17 +342,24 @@ fn it_says_all_that_is_missing_at_every_stage() {
     assert_eq!(reasons(&alignment, &vehicle), [Missing::ImuData]);
     vehicle.works = |sample| matches!(sample, SensorSample::Imu(_));
     vehicle.measure(&mut alignment, 2);
-    let since = Micros(1_990_000);
+    let time = Missing::Time {
+        since: Micros(1_990_000),
+        after: None,
+    };
+    let heard = Micros(0);
     let nothing = [
-        Missing::Time { since },
-        Missing::Fix,
-        Missing::MagSample,
-        Missing::BaroSample,
+        time,
+        Missing::Fixes { heard },
+        Missing::MagSamples { heard },
+        Missing::BaroSamples { heard },
     ];
     assert_eq!(reasons(&alignment, &vehicle), nothing);
+    // The rest is too short for all sensors alike, so they aren't named any more.
     vehicle.works = |_| true;
-    vehicle.measure(&mut alignment, 8);
-    assert_eq!(reasons(&alignment, &vehicle), [Missing::Time { since }]);
+    vehicle.measure(&mut alignment, 1);
+    assert_eq!(reasons(&alignment, &vehicle), [time]);
+    vehicle.measure(&mut alignment, 7);
+    assert_eq!(reasons(&alignment, &vehicle), [time]);
     vehicle.measure(&mut alignment, 1);
     assert!(alignment.start(vehicle.time).is_ok());
 }
@@ -367,8 +377,11 @@ fn a_vehicle_that_is_pushed_starts_over_and_says_so() {
     };
     assert!(movement.accel_spread > config().limits.accel_spread);
     vehicle.measure(&mut alignment, 5);
-    let since = Micros(22_990_000);
-    assert_eq!(reasons(&alignment, &vehicle), [Missing::Time { since }]);
+    let time = Missing::Time {
+        since: Micros(22_990_000),
+        after: None,
+    };
+    assert_eq!(reasons(&alignment, &vehicle), [time]);
     vehicle.measure(&mut alignment, 7);
     assert_eq!(reasons(&alignment, &vehicle), []);
 }
@@ -390,7 +403,7 @@ fn a_fix_that_moves_starts_it_over() {
         vehicle.measure(&mut alignment, seconds);
         reasons(&alignment, &vehicle)
     };
-    let moves = |missing: Vec<Missing>| matches!(missing[..], [Missing::MovingByGnss(_)]);
+    let moves = |missing: Vec<Missing>| matches!(missing[..], [Missing::HiddenMovement(HiddenMovement::Speed(_))]);
     // Of one fix, 5.5 deviations are beyond doubt. Down, the receiver is less certain.
     assert!(moves(missing_after(20, ground(0.6), 1)));
     assert!(moves(missing_after(20, rising(1.2), 1)));
@@ -448,7 +461,7 @@ fn a_vehicle_that_moves_slowly_starts_over_and_says_so() {
     // 0.1 degrees per second. Means over 5 s differ by 0.2 degrees at most by chance.
     let (missing, after) = creeps(FixVelocity::None, |vehicle| vehicle.attitude.roll += degrees(0.1));
     assert!(
-        matches!(missing[..], [Missing::Tilted(angle)] if angle > degrees(0.2) && angle < degrees(0.35)),
+        matches!(missing[..], [Missing::HiddenMovement(HiddenMovement::Tilt(angle))] if angle > degrees(0.2) && angle < degrees(0.35)),
         "{missing:?}"
     );
     assert!(after <= Micros(6_000_000), "{after:?}");
@@ -458,7 +471,7 @@ fn a_vehicle_that_moves_slowly_starts_over_and_says_so() {
     };
     let (missing, after) = creeps(FixVelocity::None, north);
     assert!(
-        matches!(missing[..], [Missing::Displaced(distance)] if distance > meters(11.7) && distance < meters(13.0)),
+        matches!(missing[..], [Missing::HiddenMovement(HiddenMovement::Distance(distance))] if distance > meters(11.7) && distance < meters(13.0)),
         "{missing:?}"
     );
     assert!(after <= Micros(16_000_000), "{after:?}");
@@ -466,10 +479,37 @@ fn a_vehicle_that_moves_slowly_starts_over_and_says_so() {
     let nearby = |vehicle: &mut Vehicle| vehicle.field = earth_field() + field(0.0, 4.0, 0.0);
     let (missing, after) = creeps(moving_at(0.0, 0.0, 0.0), nearby);
     assert!(
-        matches!(missing[..], [Missing::FieldChanged(change)] if change > microteslas(1.75)),
+        matches!(missing[..], [Missing::HiddenMovement(HiddenMovement::FieldChange(change))] if change > microteslas(1.75)),
         "{missing:?}"
     );
     assert!(after <= Micros(4_000_000), "{after:?}");
+}
+
+/// Whoever asks now and then has to learn why there is no start.
+#[test]
+fn it_says_why_it_started_over_until_ten_seconds_are_over() {
+    let (mut alignment, mut vehicle) = (alignment(), Vehicle::leaning());
+    vehicle.measure(&mut alignment, 20);
+    let tilts = |vehicle: &mut Vehicle| vehicle.attitude.roll += degrees(0.1);
+    let (missing, at) = first_missing(&mut alignment, &mut vehicle, tilts);
+    let [Missing::HiddenMovement(tilt @ HiddenMovement::Tilt(_))] = missing[..] else {
+        panic!("{missing:?}");
+    };
+    vehicle.measure(&mut alignment, 1);
+    assert_eq!(reasons(&alignment, &vehicle), missing);
+    // It is found to stand after two seconds.
+    let since = Micros(at.0 + 1_980_000);
+    for _ in 0..10 {
+        vehicle.measure(&mut alignment, 1);
+        let after = Some(tilt);
+        assert_eq!(reasons(&alignment, &vehicle), [Missing::Time { since, after }]);
+    }
+    vehicle.measure(&mut alignment, 1);
+    assert_eq!(reasons(&alignment, &vehicle), []);
+    // What comes next has other reasons.
+    vehicle.works = |sample| !matches!(sample, SensorSample::Gnss(_));
+    vehicle.measure(&mut alignment, 6);
+    assert_eq!(reasons(&alignment, &vehicle), [Missing::Fixes { heard: Micros(0) }]);
 }
 
 /// Whoever has sensors that warm up states a larger walk, so that they don't start it over.
@@ -485,9 +525,15 @@ fn the_walk_of_a_bias_explains_a_change() {
         first_missing(&mut alignment, &mut vehicle, |_| {}).0
     };
     let mut warms_up = ins();
-    assert!(matches!(changes(warms_up)[..], [Missing::Tilted(_)]));
+    assert!(matches!(
+        changes(warms_up)[..],
+        [Missing::HiddenMovement(HiddenMovement::Tilt(_))]
+    ));
     warms_up.noise.accel_bias = AccelBiasWalk::from_si(0.01);
-    assert!(matches!(changes(warms_up)[..], [Missing::FieldChanged(_)]));
+    assert!(matches!(
+        changes(warms_up)[..],
+        [Missing::HiddenMovement(HiddenMovement::FieldChange(_))]
+    ));
     warms_up.noise.mag_bias = MagBiasWalk::from_si(1e-7);
     assert_eq!(changes(warms_up), []);
 }
@@ -511,8 +557,8 @@ fn a_sensor_that_begins_late_shows_a_movement_too() {
         vehicle.measure(&mut alignment, 12);
         let (missing, _) = first_missing(&mut alignment, &mut vehicle, creeps);
         let named = match missing[..] {
-            [Missing::Displaced(_)] => displaced,
-            [Missing::FieldChanged(_)] => !displaced,
+            [Missing::HiddenMovement(HiddenMovement::Distance(_))] => displaced,
+            [Missing::HiddenMovement(HiddenMovement::FieldChange(_))] => !displaced,
             _ => false,
         };
         assert!(named, "{missing:?}");
@@ -570,6 +616,70 @@ fn fixes_that_are_far_apart_are_no_start() {
     assert!(matches!(reasons(&alignment, &vehicle)[..], [Missing::FixesDisagree(_)]));
 }
 
+/// What is missing if a sensor has been heard for so long.
+type HeardFor = fn(Micros) -> Missing;
+
+/// Which sensors work if one doesn't, and what is missing then.
+fn without_a_sensor() -> [(Works, HeardFor); 3] {
+    [
+        (
+            |sample| !matches!(sample, SensorSample::Gnss(_)),
+            |heard| Missing::Fixes { heard },
+        ),
+        (
+            |sample| !matches!(sample, SensorSample::Baro(_)),
+            |heard| Missing::BaroSamples { heard },
+        ),
+        (
+            |sample| !matches!(sample, SensorSample::Mag(_)),
+            |heard| Missing::MagSamples { heard },
+        ),
+    ]
+}
+
+/// Whether it begins late or was out for a while, its first measurement is no start.
+#[test]
+fn every_sensor_has_to_be_heard_for_five_seconds() {
+    for (works, missing) in without_a_sensor() {
+        for heard_before in [false, true] {
+            let (mut alignment, mut vehicle) = (alignment(), Vehicle::leaning());
+            if heard_before {
+                vehicle.measure(&mut alignment, 20);
+            }
+            vehicle.works = works;
+            vehicle.measure(&mut alignment, 30);
+            assert_eq!(reasons(&alignment, &vehicle), [missing(Micros(0))]);
+            vehicle.works = |_| true;
+            // It measures at the beginning of a second, and only the full ones after that count.
+            for heard in [0, 0, 1_000_000, 2_000_000, 3_000_000, 4_000_000] {
+                vehicle.measure(&mut alignment, 1);
+                assert_eq!(reasons(&alignment, &vehicle), [missing(Micros(heard))]);
+            }
+            vehicle.measure(&mut alignment, 1);
+            assert_eq!(reasons(&alignment, &vehicle), []);
+        }
+    }
+}
+
+/// Then it can't be told from one that isn't there.
+#[test]
+fn a_barometer_that_nobody_needs_has_to_be_heard_as_long() {
+    let config = AlignmentConfig {
+        needs_barometer: false,
+        ..config()
+    };
+    let mut alignment = Alignment::new(ins(), config).unwrap();
+    let mut vehicle = Vehicle::leaning();
+    let [_, (without_barometer, _), _] = without_a_sensor();
+    vehicle.works = without_barometer;
+    vehicle.measure(&mut alignment, 20);
+    vehicle.works = |_| true;
+    vehicle.measure(&mut alignment, 3);
+    assert_eq!(alignment.start(vehicle.time).unwrap().sigmas.baro_bias, meters(100.0));
+    vehicle.measure(&mut alignment, 5);
+    assert!(alignment.start(vehicle.time).unwrap().sigmas.baro_bias < meters(4.0));
+}
+
 #[test]
 fn a_sensor_that_stops_is_named() {
     let after_it_stopped = |works, seconds| {
@@ -579,14 +689,10 @@ fn a_sensor_that_stops_is_named() {
         vehicle.measure(&mut alignment, seconds);
         reasons(&alignment, &vehicle)
     };
-    let without: [(Works, Missing); 3] = [
-        (|sample| !matches!(sample, SensorSample::Gnss(_)), Missing::Fix),
-        (|sample| !matches!(sample, SensorSample::Baro(_)), Missing::BaroSample),
-        (|sample| !matches!(sample, SensorSample::Mag(_)), Missing::MagSample),
-    ];
-    for (works, missing) in without {
-        assert_eq!(after_it_stopped(works, 9), []);
-        assert_eq!(after_it_stopped(works, 12), [missing]);
+    // The newest measurement may be 5 s old.
+    for (works, missing) in without_a_sensor() {
+        assert_eq!(after_it_stopped(works, 4), []);
+        assert_eq!(after_it_stopped(works, 6), [missing(Micros(0))]);
     }
     let since = Micros(20_000_000);
     let without_imu = |sample: &SensorSample| !matches!(sample, SensorSample::Imu(_));
@@ -606,7 +712,8 @@ fn a_vehicle_without_a_barometer_aligns_if_nobody_needs_one() {
         };
         aligned(vehicle, config)
     };
-    assert_eq!(start(true), Err([Missing::BaroSample].to_vec()));
+    let heard = Micros(0);
+    assert_eq!(start(true), Err([Missing::BaroSamples { heard }].to_vec()));
     let start = start(false).unwrap();
     assert_eq!(start.biases.baro, meters(0.0));
     assert_eq!(start.sigmas.baro_bias, meters(100.0));
@@ -906,10 +1013,30 @@ fn what_is_missing_prints_as_sentences() {
         ..Vehicle::leaning()
     };
     let (mut alignment, mut vehicle) = (alignment(), vehicle);
+    let print = |alignment: &Alignment, now| alignment.start(now).unwrap_err().to_string();
     vehicle.measure(&mut alignment, 5);
     assert_eq!(
-        alignment.start(vehicle.time).unwrap_err().to_string(),
+        print(&alignment, vehicle.time),
         "the vehicle stands only since 2.0 s; no heading: the magnetic field is +0.0 uT too strong along the ground \
          and +20.0 uT along down, so something nearby disturbs it, or the magnetometer needs a calibration"
+    );
+    let (mut alignment, mut vehicle) = (self::alignment(), Vehicle::leaning());
+    vehicle.works = |sample| matches!(sample, SensorSample::Imu(_));
+    vehicle.measure(&mut alignment, 20);
+    vehicle.works = |_| true;
+    vehicle.measure(&mut alignment, 4);
+    assert_eq!(
+        print(&alignment, vehicle.time),
+        "GNSS has been heard for only 2 s, and has to be for 5 s; no heading: the magnetometer has been heard for only \
+         2 s, and has to be for 5 s; the barometer has been heard for only 2 s, and has to be for 5 s"
+    );
+    let time = Missing::Time {
+        since: Micros(72_000_000),
+        after: Some(HiddenMovement::FieldChange(microteslas(1.52))),
+    };
+    assert_eq!(
+        time.to_string(),
+        "the vehicle stands only since 72.0 s, after it seemed to move: the magnetic field has changed by 1.5 uT since \
+         it came to stand, so it turns, or something nearby has moved"
     );
 }

@@ -12,7 +12,7 @@ use uom::si::magnetic_flux_density::tesla;
 use uom::si::velocity::meter_per_second;
 
 use super::averages::{Averages, Mean};
-use super::missing::Missing;
+use super::missing::{HiddenMovement, Missing};
 use crate::standstill::MOST_OF_THREE;
 use crate::{Geodetic, ImuIncrement, InsNoise, Micros, Vec3};
 
@@ -24,11 +24,15 @@ const SECOND: Micros = Micros(1_000_000);
 const SECONDS: usize = 11;
 /// The first five seconds are compared with the newest five.
 const HALF: usize = 5;
+/// For how long a sensor has to be heard, so that it has measured in both halves of the newest ten seconds.
+pub(super) const HEARD_ENOUGH: Micros = Micros(5_000_000);
 
 /// What was measured since a vehicle came to stand: the newest ten seconds, and the first five to compare them with.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Rest {
     since: Micros,
+    /// The movement that ended the rest before this one.
+    after: Option<HiddenMovement>,
     /// The first five seconds, or the first second of a sensor that began later. `None` until ten seconds are over.
     first: Option<Averages>,
     /// The newest seconds. The last one goes on. Those that are still to come are empty, and at the front.
@@ -36,9 +40,10 @@ pub(super) struct Rest {
 }
 
 impl Rest {
-    pub(super) fn since(since: Micros) -> Self {
+    pub(super) fn since(since: Micros, after: Option<HiddenMovement>) -> Self {
         Self {
             since,
+            after,
             first: None,
             seconds: [Averages::since(since); SECONDS],
         }
@@ -46,7 +51,7 @@ impl Rest {
 
     /// Adds what the IMU measured next. At the end of each second, it returns what has moved since the vehicle came to
     /// stand, if something has.
-    pub(super) fn add_increment(&mut self, increment: &ImuIncrement, noise: &InsNoise) -> Option<Missing> {
+    pub(super) fn add_increment(&mut self, increment: &ImuIncrement, noise: &InsNoise) -> Option<HiddenMovement> {
         let [.., current] = &mut self.seconds;
         current.add_increment(increment);
         if current.imu.duration < SECOND {
@@ -95,18 +100,40 @@ impl Rest {
         Averages::of_all(&self.seconds)
     }
 
+    /// The mean of what a sensor measured in the newest ten seconds. `None` if it hasn't measured in both halves of
+    /// them, because there is nothing then to hold its newest measurements against.
+    ///
+    /// Until ten seconds are over, the newer half is enough. There is no start by then anyway.
+    pub(super) fn mean_of<const D: usize>(&self, sensor: fn(&Averages) -> &Mean<D>) -> Option<Mean<D>> {
+        let (older, newer) = self.seconds.split_at(HALF);
+        let has_measured = |half: &[Averages]| half.iter().any(|second| !sensor(second).is_empty());
+        let is_enough = has_measured(newer) && (has_measured(older) || !self.is_long_enough());
+        is_enough.then(|| Mean::of_all(self.seconds.iter().map(sensor)))
+    }
+
+    /// For how many full seconds a sensor has been heard that has no [mean](Self::mean_of): those after the second of
+    /// its first measurement in the newer half, without the one that goes on.
+    pub(super) fn heard<const D: usize>(&self, sensor: fn(&Averages) -> &Mean<D>) -> Micros {
+        let newer = self.seconds.iter().skip(HALF);
+        let since_the_first = newer.skip_while(|second| sensor(second).is_empty());
+        Micros(since_the_first.skip(2).map(|_| SECOND.0).sum())
+    }
+
     /// Why this rest isn't enough for a start yet.
     pub(super) fn doubt(&self) -> Option<Missing> {
         if self.is_long_enough() {
             self.stray_fix().map(Missing::FixesDisagree)
         } else {
-            Some(Missing::Time { since: self.since })
+            Some(Missing::Time {
+                since: self.since,
+                after: self.after,
+            })
         }
     }
 
     /// What is different now from when the vehicle came to stand, if noise, the walk of the biases and the errors of the
     /// fixes don't explain it.
-    fn moved(&self, noise: &InsNoise) -> Option<Missing> {
+    fn moved(&self, noise: &InsNoise) -> Option<HiddenMovement> {
         let first = self.first.as_ref()?;
         let newest = Averages::of_all(self.seconds.split_at(HALF).1);
         speed(&self.newest())
@@ -117,9 +144,11 @@ impl Rest {
 
     /// How far the vehicle is from where it came to stand. A stray fix is no movement: that holds the start back for as
     /// long as it is among the newest.
-    fn displaced(&self, first: &Averages, newest: &Averages) -> Option<Missing> {
+    fn displaced(&self, first: &Averages, newest: &Averages) -> Option<HiddenMovement> {
         let displaced = distance(&first.antenna, &newest.antenna)?;
-        self.stray_fix().is_none().then_some(Missing::Displaced(displaced))
+        self.stray_fix()
+            .is_none()
+            .then_some(HiddenMovement::Distance(displaced))
     }
 
     /// How far the fixes of one second are from all others, if their errors don't explain it. The largest such distance.
@@ -143,30 +172,30 @@ pub(super) fn beyond_doubt(difference: &Vector3<f64>, covariance: &Matrix3<f64>)
 }
 
 /// The mean velocity that the fixes give, if it isn't zero.
-fn speed(averages: &Averages) -> Option<Missing> {
+fn speed(averages: &Averages) -> Option<HiddenMovement> {
     let (velocity, covariance) = averages.velocity.with_covariance()?;
     let speed = beyond_doubt(&velocity, &covariance)?;
-    Some(Missing::MovingByGnss(Velocity::new::<meter_per_second>(speed)))
+    Some(HiddenMovement::Speed(Velocity::new::<meter_per_second>(speed)))
 }
 
 /// How far the direction of gravity along the body axes has turned.
-fn tilted(first: &Averages, newest: &Averages, noise: &InsNoise) -> Option<Missing> {
+fn tilted(first: &Averages, newest: &Averages, noise: &InsNoise) -> Option<HiddenMovement> {
     let [before, after] = [first, newest].map(|part| *part.imu.specific_force().si());
     let averaged = first.averaged(noise.accel.si()) + newest.averaged(noise.accel.si());
     let variance = averaged + walked_between(first, newest, noise.accel_bias.si());
     // For small angles, the turn from one vector to the other in radians.
     let turn = before.cross(&after) / before.norm_squared();
     let variance = Matrix3::from_diagonal_element(variance / before.norm_squared());
-    beyond_doubt(&turn, &variance).map(|angle| Missing::Tilted(Angle::new::<radian>(angle)))
+    beyond_doubt(&turn, &variance).map(|angle| HiddenMovement::Tilt(Angle::new::<radian>(angle)))
 }
 
 /// How much the magnetic field has changed along the body axes.
-fn field_changed(first: &Averages, newest: &Averages, noise: &InsNoise) -> Option<Missing> {
+fn field_changed(first: &Averages, newest: &Averages, noise: &InsNoise) -> Option<HiddenMovement> {
     let (before, uncertain_before) = first.field.with_covariance()?;
     let (after, uncertain_after) = newest.field.with_covariance()?;
     let walked = Matrix3::from_diagonal_element(walked_between(first, newest, noise.mag_bias.si()));
     let change = beyond_doubt(&(after - before), &(uncertain_before + uncertain_after + walked))?;
-    Some(Missing::FieldChanged(MagneticFluxDensity::new::<tesla>(change)))
+    Some(HiddenMovement::FieldChange(MagneticFluxDensity::new::<tesla>(change)))
 }
 
 /// The variance of a random walk of the density `walk` from the end of `first` until that of `newest`.

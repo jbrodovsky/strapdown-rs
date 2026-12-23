@@ -19,24 +19,34 @@
 //!
 //! - **The position isn't as good as the mean of so many fixes.** The errors of real fixes last for minutes, so that
 //!   ten in ten seconds are hardly better than one.
-//! - **The velocity isn't exactly zero.** GNSS shows [no slower drift](#a-vehicle-that-moves-slowly) than about 0.2 m/s,
-//!   and a UKF can't start from a deviation of zero.
+//! - **The velocity isn't exactly zero.** Even a good receiver shows [no slower drift](#a-vehicle-that-moves-slowly)
+//!   than about 0.2 m/s, and a UKF can't start from a deviation of zero.
 //!
 //! At rest, a tilt can't be told apart from a bias of the accelerometer, or a heading from one of the magnetometer. So
 //! the errors of the two belong together, but the start state has them apart. That does no harm. In 1,600 simulated
 //! flights, the mean normalised error squared of the 16 states besides the magnetometer's bias, which should be 16, was
 //! 13.7 at the end of the rest and between 16.1 and 16.3 in the minute of flight after it.
 //!
+//! # How long a sensor has to be heard
+//!
+//! One measurement alone may be wrong, and nothing would show it. So a start needs some of every sensor from both
+//! halves of the last 10 s. If a sensor begins after the IMU, as GNSS does after a cold start, or if it was silent for
+//! long, the start comes 5 to 6 s after its first measurement. It is gone again when the newest one is 5 to 6 s old,
+//! its delay included. Until then, whatever only that sensor would show stays hidden.
+//!
+//! **A fix every 5 s is enough.** In simulation, a vehicle at rest had a start for 88 % of the time with a fix every
+//! 5.5 s, for 74 % with one every 6 s, and for 4 % with one every 10 s.
+//!
 //! # A vehicle that moves slowly
 //!
-//! [`Standstill`] can't see a slow tilt, a slow turn or a drift at a constant speed. So once a second, the newest 5 s are
-//! held against the first 5 s after the vehicle came to stand. If gravity, the magnetic field or the position has moved
-//! by more than the noise, the walk of the biases and the errors of the fixes explain, or if the mean velocity of the
-//! fixes isn't zero, the alignment starts over and [says what it was](Missing). Chance alone does that about once in 20
-//! hours, and it costs 12 s.
+//! [`Standstill`] can't see a slow tilt, a slow turn or a drift at a constant speed. So once a second, the newest 5 s
+//! are held against the first 5 s after the vehicle came to stand. If gravity, the magnetic field or the position has
+//! moved by more than the noise, the walk of the biases and the errors of the fixes explain, or if the mean velocity of
+//! the fixes isn't zero, the alignment starts over and [says what it was](HiddenMovement). Chance alone does that about
+//! once in 20 hours, and it costs 12 s.
 //!
-//! What counts is how far the vehicle has moved, so in the end nothing is too slow to be found. Until then, the start is
-//! wrong. In simulation, with the sensors of a small vehicle that shakes, and for movements that began while it stood:
+//! What counts is how far the vehicle has moved, so a slow movement is found late. Until then, the start is wrong. In
+//! simulation, with the sensors of a small vehicle that shakes, and for movements that began while it stood:
 //!
 //! | Movement | Found after | How wrong the start was by then |
 //! |---|---|---|
@@ -48,13 +58,41 @@
 //! From the first start on, that is 10 s after the vehicle was found to stand, none was wrong because of a tilt that had
 //! gone on since then at 0.05 degrees per second or more.
 //!
+//! **A turn about the vertical can stay hidden.** The start takes it for a bias of the gyroscope, which is then wrong
+//! by the rate of the turn, where 0.02 degrees per second are stated.
+//!
+//! - **One that goes on** is found, but 12 s later there is a start again, and it is as wrong. Vehicles that turned for
+//!   ten minutes at 0.1, 0.15, 0.2 or 0.3 degrees per second had a start for 44, 30, 18 or 3 % of the time. From 0.15
+//!   on, nearly all of these were off by more than five times their deviation.
+//! - **A swing to and fro**, as of a boat at its anchor, averages out. With 0.5 degrees to each side in 20 s there was
+//!   a start for 99 % of the time, and 1 in 10 was off by more than five times its deviation. With 1 degree it was
+//!   there for 59 % of the time, and 6 in 10 were that far off, by up to 0.26 degrees per second.
+//! - **With a [stated heading](AlignmentConfig::heading), no turn is found**, because nobody asks the magnetometer.
+//!   After 5 minutes at 0.1 or 0.2 degrees per second, nearly all vehicles had a start with a heading that was 30 or 60
+//!   degrees off.
+//!
+//! After a turn at 0.1 or 0.2 degrees per second, or a swing of 1 degree, a filter with a magnetometer had a heading
+//! that was 4 to 5 degrees off (RMS) after a minute in a hover, instead of 3. If the magnetometer failed at the start,
+//! it was 29 to 52 degrees off after four minutes, instead of 14.
+//!
 //! **A drift** of 0.2 m/s along the ground, or of 0.4 m/s up or down, shows in the mean velocity of ten fixes in most
-//! cases: vehicles that drifted so had a start for 5 % of the time. Half of that only shows when the vehicle is about
-//! 12 m from where it came to stand, or 23 m above or below it, because two fixes may be off by as much. Until then the
-//! start is wrong by that speed, and by the way that it makes in 5 s.
+//! cases, if these are good to 0.1 m/s: vehicles that drifted so had a start for 5 % of the time. Half of that only
+//! shows when the vehicle is about 12 m from where it came to stand, or 23 m above or below it, because two fixes may
+//! be off by as much. Until then the start is wrong by that speed, and by the way that it makes in 5 s.
+//!
+//! **A worse receiver shows less.** This is for how much of the time there was a start, which says each time that the
+//! velocity is zero to within 0.1 m/s:
+//!
+//! | Velocities good to | Drift of 0.2 m/s | 0.3 m/s | 0.5 m/s | 1 m/s |
+//! |---|---|---|---|---|
+//! | 0.1 m/s | 5 % | never | never | never |
+//! | 0.3 m/s | 89 % | 76 % | 28 % | never |
+//! | 0.5 m/s | 89 % | 78 % | 64 % | 4 % |
 //!
 //! **If the receiver gives no velocity**, only the way shows a drift: 3 m/s at once, 1 m/s after about 17 s and 0.5 m/s
-//! after half a minute. If a vehicle could be drifting, let it wait for longer.
+//! after half a minute. If GNSS begins after the vehicle came to stand, the first start rests on fewer fixes. Then only
+//! 5 m/s shows at once, and the start of a vehicle that drifts at 3, 1 or 0.5 m/s lasts for about 1, 9 or 21 s. If a
+//! vehicle could be drifting, let it wait for longer.
 //!
 //! A bias that changes faster than its [walk](crate::InsNoise) looks the same, as that of a sensor that warms up. If a
 //! vehicle starts over again and again although nothing moves it, that walk is set too low.
@@ -83,10 +121,11 @@
 //! doesn't count here, because it is what this looks for: with 1 uT of bias, the limit is 3 uT.
 //!
 //! This finds the steel under a vehicle in most cases, but **not a field that turns the Earth's without making it
-//! stronger or weaker.** For every added field up to twice as strong as the Earth's along the ground, there are two such
-//! directions along the ground, one to each side. They lie across the Earth's field for a weak one, and more and more
-//! against it for a strong one. In simulation, where the Earth's was 21 uT along the ground and the deviation that was stated 14 degrees,
-//! this is how often an added field was found, and how far the heading was off (RMS) in the others:
+//! stronger or weaker.** For every added field up to twice as strong as the Earth's along the ground, there are two
+//! such directions along the ground, one to each side. They lie across the Earth's field for a weak one, and more and
+//! more against it for a strong one. In simulation, where the Earth's was 21 uT along the ground and the deviation that
+//! was stated 14 degrees, this is how often an added field was found, and how far the heading was off (RMS) in the
+//! others:
 //!
 //! | Added | Along the Earth's field, up or down | Across it | In the hidden direction | Any direction along the ground | Any direction in space |
 //! |---|---|---|---|---|---|
@@ -97,8 +136,10 @@
 //! | 40 uT | all | all | **1 %, else 144** (at 162, and 22 %, else 178, at 180) | 85 % | 99.1 % |
 //! | 50 uT | all | all | there is none | all | all |
 //!
-//! A field that comes near while the vehicle stands always shows, as [a change](Missing::FieldChanged). But it does so
-//! only once: 12 s later the new field is measured like any other.
+//! A field that comes near while the vehicle stands shows as [a change](HiddenMovement::FieldChange), from about half a
+//! microtesla on. But it does so only once: 12 s later the new field is measured like any other. It shows even if it
+//! would do no harm. With 1 uT that came and went every 20 s, there was a start for only 40 % of the time, and with a
+//! magnetometer that changed by 5 uT while it warmed up for 59 %, although no heading was further off than it may be.
 //!
 //! **At a place where the field is disturbed,** move the vehicle away from whatever it is, or state a heading. If neither
 //! can be done, say that the magnetometer has a [larger bias](BiasSigmas::mag). That widens the check, and the deviation
@@ -128,10 +169,10 @@ use crate::{
     Movement, NavError, Ned, RollPitchHeading, Rot, SensorEvent, SensorSample, Standstill, StartBiases, StartSigmas,
     StartState, Vec3, earth_rate,
 };
-use averages::Averages;
+use averages::{Averages, Mean};
 use rest::{Rest, beyond_doubt};
 
-pub use missing::{Missing, NotAligned};
+pub use missing::{HiddenMovement, Missing, NotAligned};
 
 /// How old the newest IMU data may be, so that the vehicle is still said to stand.
 const IMU_SILENCE: Micros = Micros(500_000);
@@ -160,9 +201,11 @@ pub struct AlignmentConfig {
     /// What still counts as standing. If the vehicle isn't found to stand, [`Missing::Moving`] shows what it measured
     /// against these.
     pub limits: Movement,
-    /// The heading, if it is known from elsewhere. The magnetometer isn't asked then.
+    /// The heading, if it is known from elsewhere. The magnetometer isn't asked then, so
+    /// [no slow turn is found](self#a-vehicle-that-moves-slowly). State one only for a vehicle that can't turn meanwhile.
     pub heading: Option<StatedHeading>,
-    /// Whether to wait for the barometer. Without one, the start state has the deviation in `biases` for its bias.
+    /// Whether to wait until the barometer has been heard [for long enough](self#how-long-a-sensor-has-to-be-heard).
+    /// Without it, the start state has the deviation in `biases` for its bias.
     pub needs_barometer: bool,
 }
 
@@ -204,8 +247,8 @@ impl AlignmentConfig {
 /// [`start`](Self::start) returns, and give that the events. The first IMU interval of the filter has to follow on from
 /// the last one here.
 ///
-/// **It starts over whenever the vehicle moves**, and after a gap in the IMU data. The [module](self#a-vehicle-that-moves-slowly)
-/// says which slow movements it finds, and when.
+/// **It starts over whenever the vehicle moves**, and after a gap in the IMU data. The
+/// [module](self#a-vehicle-that-moves-slowly) says which slow movements it finds, and when.
 ///
 /// It remembers one mean per second and sensor, which take about 6 kB, however many samples there are.
 ///
@@ -251,18 +294,19 @@ impl AlignmentConfig {
 ///
 /// // The IMU of a level vehicle at rest, for 15 s.
 /// let event = |measured_at, sample| SensorEvent { measured_at, available_at: measured_at, sample };
-/// for sample in 1..=1_500 {
-///     let increment = ImuIncrement {
-///         angle: Vec3::zeros(),
-///         velocity: Vec3::forward_right_down::<velocity::meter_per_second>(0.0, 0.0, -0.09806),
-///         interval: Micros(10_000),
-///     };
-///     alignment.handle(&event(Micros(sample * 10_000), SensorSample::Imu(increment)))?;
+/// let increment = SensorSample::Imu(ImuIncrement {
+///     angle: Vec3::zeros(),
+///     velocity: Vec3::forward_right_down::<velocity::meter_per_second>(0.0, 0.0, -0.09806),
+///     interval: Micros(10_000),
+/// });
+/// for hundredth in 1..=1_500 {
+///     alignment.handle(&event(Micros(hundredth * 10_000), increment))?;
 /// }
 /// let missing = alignment.start(Micros(15_000_000)).unwrap_err();
-/// assert_eq!(missing.reasons().collect::<Vec<_>>(), [Missing::Fix]);
-/// assert_eq!(missing.to_string(), "no GNSS fix in the last 10 s of its rest");
+/// assert_eq!(missing.reasons().collect::<Vec<_>>(), [Missing::Fixes { heard: Micros(0) }]);
+/// assert_eq!(missing.to_string(), "GNSS has been heard for only 0 s, and has to be for 5 s");
 ///
+/// // Then the receiver begins to give a fix every second. The first ones have to agree before there is a start.
 /// let place = Geodetic::new(
 ///     LatitudeLongitude {
 ///         latitude: Angle::new::<angle::degree>(45.0),
@@ -275,10 +319,16 @@ impl AlignmentConfig {
 ///     position_covariance: Covariance::from_standard_deviations::<length::meter>([1.5, 1.5, 3.0]),
 ///     velocity: FixVelocity::None,
 /// };
-/// alignment.handle(&event(Micros(15_000_000), SensorSample::Gnss(fix)))?;
+/// for hundredth in 1_501..=2_200 {
+///     let now = Micros(hundredth * 10_000);
+///     alignment.handle(&event(now, increment))?;
+///     if hundredth % 100 == 0 {
+///         alignment.handle(&event(now, SensorSample::Gnss(fix)))?;
+///     }
+/// }
 ///
-/// let start = alignment.start(Micros(15_000_000))?;
-/// assert_eq!(start.time, Micros(15_000_000));
+/// let start = alignment.start(Micros(22_000_000))?;
+/// assert_eq!(start.time, Micros(22_000_000));
 /// assert_eq!(start.sigmas.position, Length::new::<length::meter>(3.0));
 /// let angles = (place.ned_to_ecef().inverse() * start.attitude).roll_pitch_heading();
 /// assert!((angles.heading.get::<angle::degree>() - 90.0).abs() < 1e-9);
@@ -325,8 +375,8 @@ impl Alignment {
     ///
     /// - [`NavError::NonFinite`] if the event holds a NaN or an infinity.
     /// - [`NavError::TimeMismatch`] if IMU data don't follow on from those before.
-    /// - [`NavError::Invalid`] if an IMU interval is empty, if a covariance of a fix can't be one, if a deviation is not
-    ///   more than zero, or if a pressure belongs to a height below -1 km or above 20 km.
+    /// - [`NavError::Invalid`] if an IMU interval is empty, if a covariance of a fix can't be one, if a deviation is
+    ///   not more than zero, or if a pressure belongs to a height below -1 km or above 20 km.
     /// - [`NavError::NearEarthCentre`] if a fix is within 50 km of the Earth's centre.
     ///
     /// If it was an IMU sample, the alignment also starts over, because nobody knows what the vehicle did meanwhile.
@@ -358,30 +408,32 @@ impl Alignment {
         Ok(())
     }
 
-    /// The state of the vehicle at the end of the newest IMU data. `now` is the present time on the clock of the events.
-    /// It shows whether the IMU still measures. That is [missing](Missing::ImuSilent) after half a second without data,
-    /// and any other sensor after 10 s.
+    /// The state of the vehicle at the end of the newest IMU data. `now` is the present time on the clock of the
+    /// events. It shows whether the IMU still measures. That is [missing](Missing::ImuSilent) after half a second
+    /// without data, and any other sensor [after 5 to 6 s](self#how-long-a-sensor-has-to-be-heard).
     ///
     /// # Errors
     ///
-    /// Returns all that is still missing for it, each with its reason. While the vehicle doesn't stand, that is the only
-    /// one.
+    /// Returns all that is still missing for it, each with its reason. While the vehicle doesn't stand, that is the
+    /// only one. If it was a [movement that the IMU doesn't show](HiddenMovement), the reason goes on to say so until
+    /// the vehicle has stood for 10 s again.
     pub fn start(&self, now: Micros) -> Result<StartState, NotAligned> {
         let rest = self.rest(now).map_err(NotAligned::because)?;
         let averages = rest.newest();
         let tilt = self.tilt(&averages);
-        let antenna = Antenna::from_mean(&averages);
-        let heading = self.heading(&averages, &tilt);
-        let baro_height = self.baro_height(&averages);
+        let fixes = rest.mean_of(|second| &second.antenna);
+        let antenna = fixes.and_then(|fixes| Antenna::from_mean(&fixes));
+        let heading = self.heading(rest, &tilt);
+        let baro_height = self.baro_height(rest);
         match (rest.doubt(), antenna, heading, baro_height) {
             (None, Some(antenna), Ok(heading), Ok(baro_height)) => {
                 Ok(self.state(&averages, &tilt, &antenna, heading, baro_height))
             }
             (standing, antenna, heading, baro_height) => Err(NotAligned {
                 standing,
-                fix: antenna.is_none(),
+                fixes_heard: antenna.is_none().then(|| rest.heard(|second| &second.antenna)),
                 heading: heading.err(),
-                baro_sample: baro_height.is_err(),
+                baro_heard: baro_height.err(),
             }),
         }
     }
@@ -405,13 +457,13 @@ impl Alignment {
         self.standstill.update(increment)?;
         self.time = Some(end);
         if self.standstill.is_still() {
-            if self.standing.is_err() {
+            if let Err(reason) = self.standing {
                 let since = Micros(end.0.saturating_sub(increment.interval.0));
-                self.standing = Ok(Rest::since(since));
+                self.standing = Ok(Rest::since(since, reason.hidden_movement()));
             }
             let rest = self.standing.as_mut().ok();
             if let Some(moved) = rest.and_then(|rest| rest.add_increment(increment, &self.ins.noise)) {
-                self.start_over(moved);
+                self.start_over(Missing::HiddenMovement(moved));
             }
         } else if let Some(movement) = self.standstill.movement() {
             self.standing = Err(Missing::Moving(movement));
@@ -435,7 +487,8 @@ impl Alignment {
         let velocity = velocity_along_ned(fix);
         let speed = velocity.and_then(|(velocity, covariance)| beyond_doubt(&velocity, &covariance));
         if let Some(speed) = speed {
-            self.start_over(Missing::MovingByGnss(Velocity::new::<meter_per_second>(speed)));
+            let speed = HiddenMovement::Speed(Velocity::new::<meter_per_second>(speed));
+            self.start_over(Missing::HiddenMovement(speed));
         } else if let Some(second) = self.second_of(measured_at) {
             second.add_fix(fix, velocity);
         }
@@ -468,12 +521,18 @@ impl Alignment {
     }
 
     /// The heading that the caller stated, or else that of the magnetometer.
-    fn heading(&self, averages: &Averages, tilt: &Tilt) -> Result<StatedHeading, Missing> {
+    fn heading(&self, rest: &Rest, tilt: &Tilt) -> Result<StatedHeading, Missing> {
         if let Some(stated) = self.config.heading {
             return Ok(stated);
         }
         let earth = self.ins.magnetic_field.ok_or(Missing::MagneticModel)?;
-        let (measured, noise) = averages.field.with_covariance().ok_or(Missing::MagSample)?;
+        let samples = rest.mean_of(|second| &second.field);
+        let (measured, noise) =
+            samples
+                .and_then(|samples| samples.with_covariance())
+                .ok_or_else(|| Missing::MagSamples {
+                    heard: rest.heard(|second| &second.field),
+                })?;
         let measured = tilt.levelled * Vec3::<Body, MagneticField>::from_si(measured);
         let off = FieldSigmas {
             sensor: libm::hypot(self.config.biases.mag.value, libm::sqrt(noise.m11)),
@@ -484,13 +543,18 @@ impl Alignment {
     }
 
     /// The mean height that the barometer gives, with its variance. `None` if there is no barometer and none is needed.
-    fn baro_height(&self, averages: &Averages) -> Result<Option<(f64, f64)>, Missing> {
-        match averages.baro_height.with_covariance() {
+    ///
+    /// # Errors
+    ///
+    /// Returns for how long it has been heard, if that is too short and the barometer is needed.
+    fn baro_height(&self, rest: &Rest) -> Result<Option<(f64, f64)>, Micros> {
+        let samples = rest.mean_of(|second| &second.baro_height);
+        match samples.and_then(|samples| samples.with_covariance()) {
             Some((height, noise)) => {
-                let walked = averages.walked(self.ins.noise.baro_bias.si());
+                let walked = rest.newest().walked(self.ins.noise.baro_bias.si());
                 Ok(Some((height.x, noise.x + walked)))
             }
-            None if self.config.needs_barometer => Err(Missing::BaroSample),
+            None if self.config.needs_barometer => Err(rest.heard(|second| &second.baro_height)),
             None => Ok(None),
         }
     }
@@ -564,8 +628,8 @@ struct Antenna {
 
 impl Antenna {
     /// `None` if there was no fix.
-    fn from_mean(averages: &Averages) -> Option<Self> {
-        let (position, covariance) = averages.antenna.with_covariance_of_one()?;
+    fn from_mean(fixes: &Mean<3>) -> Option<Self> {
+        let (position, covariance) = fixes.with_covariance_of_one()?;
         let place = Geodetic::from_ecef(&Vec3::from_si(position)).ok()?;
         Some(Self { place, covariance })
     }
