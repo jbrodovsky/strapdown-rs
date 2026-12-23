@@ -293,16 +293,16 @@ leg  until (s)  off the leg, RMS (m)  largest (m)  off its height, RMS (m)  larg
 1         30.6                  0.46         1.24                     0.57         1.73
 2         51.4                  0.89         3.43                     0.38         0.78
 3         98.8                  0.44         1.16                     0.45         1.01
-4        127.3                  0.58         2.14                     0.28         0.77
+4        127.3                  0.59         2.22                     0.28         0.78
 
 navigation error      RMS  largest  RMS in standard deviations
-position (m)        0.830    3.368                        0.98
+position (m)        0.831    3.368                        0.98
 velocity (m/s)      0.120    0.422                        0.93
-attitude (degrees)  0.815    2.460                        1.24
+attitude (degrees)  0.814    2.460                        1.24
 
 measurements   accepted  forced  rejected  unused
 barometer          3178       0         5       0
-magnetometer       1273       0         0       0
+magnetometer       1274       0         0       0
 GNSS position       127       0         0       0
 GNSS velocity       127       0         0       0
 
@@ -334,7 +334,14 @@ the highest point of the leg and in the mean wind, without its gusts. For the sp
 vehicle, whatever the course of the leg. In still air at 250 m, the multirotor flies at up to 20 m/s, and goes up and
 down at up to 3 m/s and by no more than 3 m for each metre along the leg. The aircraft flies at 21.3 to 31.6 m/s,
 and at 25 m/s it climbs at up to 5.1 m/s and descends at up to 7.3 m/s. **The least radius of an orbit doesn't count
-the wind or the height yet**, so give an orbit in wind more room.
+the wind**, so give an orbit more room there: in a wind of a quarter of its airspeed, the aircraft needs 1.6 times the
+radius.
+
+**The aircraft flies an orbit of the least radius metres off, and the summary shows that only as its distance from
+the leg**, not as a failure. So give an orbit more room. For one turn at 25 m/s, at sea level in still air and after a
+line that leads onto the circle, it was up to 11 m RMS with the least radius of 45 m, and up to 3 m with twice that,
+whatever the path law and the attitude controller. The turns after the first are closer. Faster, it needs more room:
+at 31.5 m/s, it was up to 24 m with the least radius.
 
 A wind from ahead that leaves the aircraft less than about 10 m/s over the ground isn't refused, but the aircraft can
 then be more than 3 m off its leg, and tens of metres with `"pure-pursuit"`. On an orbit at another height, a vehicle
@@ -362,7 +369,7 @@ through the air for the aircraft.
 | | `airspeed_m_s` | only with `"gusts"`: how fast the vehicle flies through the air, one for the whole flight. For a multirotor that hovers, that is the speed of the wind | required |
 | `[source.sensors]` | `imu_vibration` | factor on the noise of the IMU, a Bosch BMI088; 1 is one on a table | 5.0 |
 | | `gnss`, `baro`, `mag` | whether there is such a sensor | `true` |
-| | `airspeed` | whether there is an airspeed sensor | `true` for the aircraft |
+| | `airspeed` | whether there is an airspeed sensor. The aircraft flies without one too, but not on a tight orbit, and the summary says that it is missing | `true` for the aircraft |
 | | `gnss_interval_s` | time from one fix to the next, from 0.001 to 1000000 | 1.0 |
 | | `gnss_position_m` | standard deviations of a fix's position to the north, to the east and down | `[1.5, 1.5, 3.0]` |
 | | `gnss_velocity_m_s` | the same for its velocity | `[0.1, 0.1, 0.2]` |
@@ -370,10 +377,10 @@ through the air for the aircraft.
 | `[vehicle]` | `kind` | `"multirotor"` or `"fixed-wing"` | required |
 | `[estimator]` | | the keys of [`[[estimator]]`](#replaying-a-log) in a replay, with the same defaults. Those of the noise are for a phone, so state the noise of the simulated IMU, as the examples do | |
 | `[guidance]` | `kind` | the law that steers along a leg: `"vector-field"`, `"line-of-sight"`, `"integral-line-of-sight"` or `"pure-pursuit"` | required |
-| | `lookahead_m` | not with `"vector-field"`: how far ahead it aims | the way of 1.25 s, or 3 s with `"pure-pursuit"`; for the aircraft that of 4 s |
-| | `integral_gain_m_s` | only with `"integral-line-of-sight"`: how quickly its integral grows | 0.15 times the speed |
+| | `lookahead_m` | not with `"vector-field"`: how far ahead it aims | the way of 1.25 s, or 3 s with `"pure-pursuit"`; for the aircraft always that of 3 s |
+| | `integral_gain_m_s` | only with `"integral-line-of-sight"`: how quickly its integral grows | 0.15 times the speed; for the aircraft half of it |
 | | `approach_angle_deg` | only with `"vector-field"`: the angle to the leg from far away, up to 90 | 60, or 45 for the aircraft |
-| | `gain_per_m` | only with `"vector-field"`: how soon that angle gets smaller | 1 over the way of 1.25 s, or of 2 s for the aircraft |
+| | `gain_per_m` | only with `"vector-field"`: how soon that angle gets smaller | 1 over the way of 1.25 s, or of 1.5 s for the aircraft |
 | `[controller]` | `kind` | what holds the attitude: `"geometric"` or `"pid"` | required |
 | `[[leg]]` | `kind` | `"line"` or `"orbit"`; one section for each leg, in their order | required |
 | | `north_m`, `east_m` | the end of a line, which begins where the last leg ended; the centre of an orbit | required |
@@ -388,8 +395,8 @@ Every measurement is available at once: a sensor with a delay has to wait until 
 ([issue #450](https://github.com/jbrodovsky/strapdown-rs/issues/450)).
 
 The defaults of `[guidance]` are for the speed of the fastest leg. An aircraft can't turn on the spot, so let each
-of its legs lead straight into the next one, as the example does. After a right angle at 25 m/s, it was up to 78 m
-off and needed 440 m to get back.
+of its legs lead straight into the next one, as the example does. After a right angle at 25 m/s, it was up to 80 m
+off and needed 270 to 610 m to get back to 2 m, depending on the path law.
 
 ### What a flight leaves
 

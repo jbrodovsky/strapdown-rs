@@ -7,12 +7,12 @@ use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::Vector2;
 use strapdown::uom::si::f64::{Angle, AngularVelocity};
 use strapdown::uom::si::{angle, angular_velocity, length, velocity};
-use strapdown::{InsFilter, Micros, RollPitchHeading, Rot, Vec3, earth_rate};
+use strapdown::{Estimator, InsFilter, Micros, RollPitchHeading, Rot, Vec3, earth_rate};
 use strapdown_autopilot::orientate::vehicle::path::LineOfSight;
 use strapdown_autopilot::regulate::geometric::AttitudeController;
 use strapdown_autopilot::{
-    AttitudeLaw, CourseLaw, CourseSpeedHeight, FixedWing, FixedWingActuators, Leg, PathFollower, PathLaws, PidAttitude,
-    Turn, aerosonde,
+    AttitudeLaw, CourseLaw, CourseSpeedHeight, FixedWing, FixedWingActuators, Leg, PathLaws, PidAttitude, Turn,
+    aerosonde,
 };
 use strapdown_physics as physics;
 use strapdown_physics::{
@@ -22,15 +22,15 @@ use strapdown_physics::{
 
 use crate::flight::{Flight, HEIGHT_LIMIT, Moment, Parts, assert_all_healthy, check_limits, point, rms};
 use crate::sensing::{
-    EXTRA_STATES, InsWith, STATES, State, StateCovariance, add_field, ekf, ins, magnetic_field, meters,
-    meters_per_second, pascals, plane, seconds, sensor_errors, ukf,
+    EXTRA_STATES, InsWith, PLANE_HEIGHT, STATES, State, StateCovariance, add_field, ekf, ins, magnetic_field, meters,
+    meters_per_second, pascals, plane, seconds, sensor_errors, steady_wind, ukf,
 };
 
 /// The airspeed on every leg, in m/s.
-const AIRSPEED: f64 = 25.0;
+pub(crate) const AIRSPEED: f64 = 25.0;
 
 /// The airspeed that no flight may go below, in m/s: 1.1 times the stall speed.
-const SLOWEST: f64 = 1.1 * 17.5;
+pub(crate) const SLOWEST: f64 = 1.1 * 17.5;
 
 /// The design's limit for the RMS distance from the leg, in metres.
 const CROSS_TRACK_LIMIT: f64 = 3.0;
@@ -61,29 +61,40 @@ fn sensors_with_airspeed() -> SensorErrors {
 }
 
 /// An Aerosonde in level flight to the north, over the origin of the plane. Its nose points into the wind by as much as
-/// it takes to fly to the north over the ground.
-fn world(seed: u64, [wind_north, wind_east]: [f64; 2]) -> Simulator<Aerosonde, 4> {
-    let heading = (-wind_east / AIRSPEED).asin();
+/// it takes to fly to the north over the ground. `mean_wind` is that of `wind` without its gusts.
+pub(crate) fn world(seed: u64, mean_wind: [f64; 2], wind: Wind) -> Simulator<Aerosonde, 4> {
+    world_at(START_HEIGHT, AIRSPEED, seed, mean_wind, wind)
+}
+
+/// The same at another height in metres and airspeed in m/s. The dynamic pressure should be about the same, because the
+/// attitude and the actuators are.
+pub(crate) fn world_at(
+    height: f64,
+    airspeed: f64,
+    seed: u64,
+    mean_wind: [f64; 2],
+    wind: Wind,
+) -> Simulator<Aerosonde, 4> {
+    let [wind_north, wind_east] = mean_wind;
+    let heading = (-wind_east / airspeed).asin();
     let level = Rot::from_roll_pitch_heading(RollPitchHeading {
         pitch: degrees(3.09),
         heading: Angle::new::<angle::radian>(heading),
         ..RollPitchHeading::default()
     });
-    let wind = Vec3::north_east_down::<velocity::meter_per_second>(wind_north, wind_east, 0.0);
+    let of_the_air = Vec3::north_east_down::<velocity::meter_per_second>(wind_north, wind_east, 0.0);
     let through_the_air =
-        Vec3::north_east_down::<velocity::meter_per_second>(AIRSPEED * heading.cos(), AIRSPEED * heading.sin(), 0.0);
+        Vec3::north_east_down::<velocity::meter_per_second>(airspeed * heading.cos(), airspeed * heading.sin(), 0.0);
     let attitude = plane().axes() * level;
     let start = BodyState {
-        position: plane().to_ecef(&Vec3::north_east_down::<length::meter>(0.0, 0.0, -50.0)),
-        velocity: plane().axes() * (through_the_air + wind),
+        position: plane().to_ecef(&Vec3::north_east_down::<length::meter>(0.0, 0.0, PLANE_HEIGHT - height)),
+        velocity: plane().axes() * (through_the_air + of_the_air),
         attitude,
         rate: attitude.inverse() * earth_rate(),
     };
     let environment = Environment {
         earth: Earth::wgs84(),
-        wind: Wind::Steady(Vec3::north_east_down::<velocity::meter_per_second>(
-            wind_north, wind_east, 0.0,
-        )),
+        wind,
         magnetic_field: magnetic_field(),
     };
     let actuators = for_airframe(&aerosonde::cruise_actuators());
@@ -119,11 +130,11 @@ pub(crate) fn geometric() -> AttitudeController<f64> {
     aerosonde::geometric().unwrap()
 }
 
-fn pid() -> PidAttitude {
+pub(crate) fn pid() -> PidAttitude {
     aerosonde::pid().unwrap()
 }
 
-fn path_laws() -> PathLaws {
+pub(crate) fn path_laws() -> PathLaws {
     aerosonde::path_laws(meters_per_second(AIRSPEED)).unwrap()
 }
 
@@ -131,7 +142,7 @@ pub(crate) fn line_of_sight() -> LineOfSight<f64> {
     path_laws().line_of_sight
 }
 
-/// A flight with these parts in this wind, to the north and to the east in m/s.
+/// A flight with these parts in this steady wind, to the north and to the east in m/s.
 pub(crate) fn flight<K, L, A>(
     filter: fn(State, &StateCovariance) -> K,
     path_law: L,
@@ -143,13 +154,27 @@ where
     L: CourseLaw,
     A: AttitudeLaw,
 {
-    let world = world(1, wind);
+    let world = world(1, wind, steady_wind(wind));
+    let estimator = ins(filter, &world);
+    flight_in(world, estimator, path_law, attitude_law)
+}
+
+/// A flight in `world` with these parts.
+pub(crate) fn flight_in<E, L, A>(
+    world: Simulator<Aerosonde, 4>,
+    estimator: E,
+    path_law: L,
+    attitude_law: A,
+) -> Flight<Aerosonde, E, L, A, FixedWing>
+where
+    E: Estimator,
+    L: CourseLaw,
+    A: AttitudeLaw,
+{
     let vehicle = FixedWing::new(&aerosonde::properties(), &aerosonde::response()).unwrap();
-    // A path follower needs 20 % to spare.
-    let max_course_rate = 0.8 * vehicle.max_course_rate(meters_per_second(AIRSPEED));
     let parts = Parts {
-        estimator: ins(filter, &world),
-        follower: PathFollower::new(path_law, max_course_rate).unwrap(),
+        estimator,
+        path_law,
         attitude_law,
         vehicle,
     };
@@ -216,7 +241,8 @@ fn orbit(turn: Turn) -> Leg {
     Leg::Orbit {
         center: point(0.0, east, START_HEIGHT),
         radius: meters(radius),
-        turn,
+        direction: turn,
+        turns: None,
     }
 }
 

@@ -35,7 +35,7 @@ use regulate::pid::{Gains, Pid};
 use regulate::{ControlError, Controller, OutputLimits};
 
 use super::{Airflow, CourseSpeedHeight, FixedWingProperties, FixedWingResponse, GRAVITY, LEAST_AIRSPEED, Line};
-use super::{LevelFlight, SEA_LEVEL_DENSITY, airspeed_at, sea_level_pressure};
+use super::{LevelFlight, SEA_LEVEL_DENSITY, airspeed_at, pressure_at, sea_level_pressure};
 use crate::FlightState;
 
 /// The steepest path that is asked for, up or down, as the climb rate over the airspeed: 30 degrees. The motor's power
@@ -55,9 +55,6 @@ const MOST_LEARNED_DRAG: f64 = 0.25;
 
 /// The most pitch that is learned, in degrees.
 const MOST_LEARNED_PITCH: f64 = 5.0;
-
-/// A missing thrust below this part of the most that the motor can give is too small to matter, and counts as none.
-const TOO_SMALL: f64 = 0.01;
 
 /// The energy control of a fixed-wing.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -143,6 +140,18 @@ impl EnergyControl {
         airspeed_at(dynamic_pressure, density)
     }
 
+    /// The dynamic pressure in the fastest flight that the control could get into in air of this `density`, in Pa: down
+    /// the steepest path that it asks for, with full throttle. There, the drag is the thrust and the pull of the weight
+    /// together.
+    pub(super) fn pressure_in_the_fastest_dive(&self, density: f64) -> f64 {
+        // Properties in which the drag doesn't grow with the airspeed have no fastest dive.
+        if self.drag.slope <= 0.0 {
+            return f64::INFINITY;
+        }
+        let pull = self.full_thrust(density) + STEEPEST * self.weight;
+        (pull - self.drag.at_zero) / self.drag.slope
+    }
+
     /// The fastest steady climb at this `airspeed`, in the same units. It is below zero if the motor can't hold the
     /// height.
     pub(super) fn highest_climb_rate(&self, airspeed: f64, density: f64) -> f64 {
@@ -158,7 +167,7 @@ impl EnergyControl {
 
     /// The drag in level flight at this `airspeed`, in N.
     fn drag_at(&self, airspeed: f64, density: f64) -> f64 {
-        self.drag.at(density * airspeed * airspeed / 2.0)
+        self.drag.at(pressure_at(airspeed, density))
     }
 
     /// The pitch in rad and the thrust in N with which the aircraft gets to the height and the airspeed of `command`,
@@ -246,17 +255,14 @@ impl EnergyControl {
         wanted.max(lowest).min(highest)
     }
 
-    /// Step 4: the throttle that gives this `thrust`, and how much of the thrust is missing, both in N.
-    pub(super) fn throttle(&self, thrust: f64, air: &Airflow) -> Result<(f64, f64), ControlError> {
+    /// Step 4: the throttle that comes closest to this `thrust`, in N.
+    pub(super) fn throttle(&self, thrust: f64, air: &Airflow) -> Result<f64, ControlError> {
         if !thrust.is_finite() {
             return Err(ControlError::NonFinite);
         }
         let full = self.full_thrust(air.density);
         let given = thrust.max(0.0).min(full);
-        let missing = thrust - given;
-        let matters = missing.abs() >= TOO_SMALL * full;
-        let throttle = libm::sqrt(given / full);
-        Ok((throttle, if matters { missing } else { 0.0 }))
+        Ok(libm::sqrt(given / full))
     }
 
     /// The thrust with full throttle in air of this `density`, in N.

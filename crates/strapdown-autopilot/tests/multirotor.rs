@@ -165,8 +165,8 @@ impl<L: AttitudeLaw> Flight<L> {
             let now = self.state();
             let demand = torque_and_thrust(&mut self.law, &wanted, &now, SAMPLE.as_time()).unwrap();
             let allocated = self.vehicle.allocate(&demand, &now).unwrap();
-            missing = allocated.missing.torque;
-            self.law.hold(&missing);
+            missing = allocated.missing_torque;
+            self.law.hold_integrals(&missing);
             for _ in 0..SAMPLE.0 / STEP.0 {
                 self.body.step(&allocated.actuators, STEP).unwrap();
             }

@@ -10,3 +10,4 @@ mod limits;
 mod output;
 mod refusals;
 mod replays;
+mod settings;

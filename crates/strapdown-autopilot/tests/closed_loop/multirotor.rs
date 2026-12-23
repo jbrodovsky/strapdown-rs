@@ -4,12 +4,12 @@
 
 use strapdown::nalgebra::{SVector, Vector2};
 use strapdown::uom::si::f64::{Angle, AngularVelocity};
-use strapdown::uom::si::{angle, angular_velocity, length, velocity};
+use strapdown::uom::si::{angle, angular_velocity, length};
 use strapdown::{Estimator, InsFilter, Micros, RollPitchHeading, Rot, Vec3, earth_rate};
 use strapdown_autopilot::orientate::vehicle::path::LineOfSight;
 use strapdown_autopilot::regulate::geometric::AttitudeController;
 use strapdown_autopilot::{
-    AttitudeLaw, CourseLaw, FromPath, Leg, Multirotor, PathFollower, PathLaws, TrajectoryPoint, Turn, Vehicle, x500,
+    AttitudeLaw, CourseLaw, FromPath, Leg, Multirotor, PathLaws, PidAttitude, TrajectoryPoint, Turn, Vehicle, x500,
 };
 use strapdown_physics as physics;
 use strapdown_physics::{BodyState, Earth, Environment, FlightDynamics, SensorSuite, Simulator, SimulatorConfig, Wind};
@@ -17,11 +17,11 @@ use strapdown_physics::{BodyState, Earth, Environment, FlightDynamics, SensorSui
 use crate::flight::{Flight, HEIGHT_LIMIT, Moment, Parts, assert_all_healthy, check_limits, ground, point, rms};
 use crate::sensing::{
     EXTRA_STATES, STATES, State, StateCovariance, add_field, ekf, ins, magnetic_field, meters, meters_per_second,
-    plane, sensor_errors, ukf,
+    plane, sensor_errors, steady_wind, ukf,
 };
 
 /// The speed on every leg, in m/s.
-const SPEED: f64 = 5.0;
+pub(crate) const SPEED: f64 = 5.0;
 
 /// The design's limit for the RMS distance from the leg, in metres.
 ///
@@ -32,8 +32,16 @@ pub(crate) const CROSS_TRACK_LIMIT: f64 = 2.0;
 
 pub(crate) type World = Simulator<physics::Multirotor, 4>;
 
-/// An x500 at rest, 250 m above the ellipsoid and over the origin of the plane, with its nose to the north.
+/// How the air moves to the north and to the east, in m/s.
+pub(crate) const WIND: [f64; 2] = [3.0, -4.0];
+
+/// The [`world_in`] a steady wind of 5 m/s.
 pub(crate) fn world(seed: u64) -> World {
+    world_in(seed, steady_wind(WIND))
+}
+
+/// An x500 at rest, 250 m above the ellipsoid and over the origin of the plane, with its nose to the north.
+pub(crate) fn world_in(seed: u64, wind: Wind) -> World {
     let attitude = plane().axes() * Rot::from_roll_pitch_heading(RollPitchHeading::default());
     let at_rest = BodyState {
         position: plane().to_ecef(&Vec3::north_east_down::<length::meter>(0.0, 0.0, -50.0)),
@@ -43,7 +51,7 @@ pub(crate) fn world(seed: u64) -> World {
     };
     let environment = Environment {
         earth: Earth::wgs84(),
-        wind: Wind::Steady(Vec3::north_east_down::<velocity::meter_per_second>(3.0, -4.0, 0.0)),
+        wind,
         magnetic_field: magnetic_field(),
     };
     let rotor_speeds = SVector::repeat(x500::hover_speed().get::<angular_velocity::radian_per_second>());
@@ -64,7 +72,11 @@ pub(crate) fn geometric() -> AttitudeController<f64> {
     x500::geometric().unwrap()
 }
 
-fn path_laws() -> PathLaws {
+pub(crate) fn pid() -> PidAttitude {
+    x500::pid().unwrap()
+}
+
+pub(crate) fn path_laws() -> PathLaws {
     x500::path_laws(meters_per_second(SPEED)).unwrap()
 }
 
@@ -86,10 +98,9 @@ where
     A: AttitudeLaw,
     V: Vehicle<Actuators = [AngularVelocity; 4], Command: FromPath>,
 {
-    let max_course_rate = AngularVelocity::new::<angular_velocity::radian_per_second>(1.0);
     let parts = Parts {
         estimator,
-        follower: PathFollower::new(path_law, max_course_rate).unwrap(),
+        path_law,
         attitude_law,
         vehicle,
     };
@@ -136,7 +147,8 @@ fn orbit(turn: Turn) -> Leg {
     Leg::Orbit {
         center: point(20.0, 0.0, 250.0),
         radius: meters(20.0),
-        turn,
+        direction: turn,
+        turns: None,
     }
 }
 
@@ -149,13 +161,7 @@ fn it_follows_a_climbing_line_with_an_ekf_and_with_a_ukf() {
 #[test]
 fn it_flies_round_an_orbit_either_way() {
     let vector_field = path_laws().vector_field;
-    check_leg(
-        "VectorField, PID",
-        ekf,
-        vector_field,
-        x500::pid().unwrap(),
-        orbit(Turn::Right),
-    );
+    check_leg("VectorField, PID", ekf, vector_field, pid(), orbit(Turn::Right));
     let integral = path_laws().integral_line_of_sight;
     check_leg("IntegralLineOfSight", ekf, integral, geometric(), orbit(Turn::Left));
 }

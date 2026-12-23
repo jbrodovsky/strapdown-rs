@@ -26,22 +26,75 @@ use crate::{AttitudeThrust, ControlFault, FlightState, TorqueThrust};
 ///
 /// The controller works in SI units: [`torque_and_thrust`] calls it with values that have their units in the type.
 /// One without integrals needs nothing beyond [`Controller`], so its `impl AttitudeLaw` is empty.
+///
+/// # Examples
+///
+/// A spring that pulls the vehicle to the wanted attitude, and a damper:
+///
+/// ```
+/// use strapdown_autopilot::AttitudeLaw;
+/// use strapdown_autopilot::regulate::geometric::{AttitudeReference, AttitudeState, attitude_error};
+/// use strapdown_autopilot::regulate::{ControlError, Controller};
+/// use strapdown_autopilot::strapdown::nalgebra::{UnitQuaternion, Vector3};
+///
+/// struct SpringAndDamper {
+///     /// In N m for each rad.
+///     spring: f64,
+///     /// In N m for each rad/s.
+///     damper: f64,
+/// }
+///
+/// impl Controller for SpringAndDamper {
+///     type Scalar = f64;
+///     type Setpoint = AttitudeReference<f64>;
+///     type Measurement = AttitudeState<f64>;
+///     type Output = Vector3<f64>;
+///
+///     fn update(
+///         &mut self,
+///         wanted: &AttitudeReference<f64>,
+///         now: &AttitudeState<f64>,
+///         _time_step: f64,
+///     ) -> Result<Vector3<f64>, ControlError> {
+///         let error = attitude_error(&wanted.attitude, &now.attitude);
+///         Ok(-self.spring * error - self.damper * now.angular_velocity)
+///     }
+///
+///     fn reset(&mut self) {}
+/// }
+///
+/// impl AttitudeLaw for SpringAndDamper {}
+///
+/// // The vehicle is level, and should roll to the right.
+/// let level = AttitudeState {
+///     attitude: UnitQuaternion::identity(),
+///     angular_velocity: Vector3::zeros(),
+/// };
+/// let banked = AttitudeReference {
+///     attitude: UnitQuaternion::from_euler_angles(0.1, 0.0, 0.0),
+///     angular_velocity: Vector3::zeros(),
+///     angular_acceleration: Vector3::zeros(),
+/// };
+/// let torque = SpringAndDamper { spring: 2.0, damper: 0.3 }.update(&banked, &level, 0.004)?;
+/// assert!((torque.x - 2.0 * 0.1_f64.sin()).abs() < 1e-12);
+/// # Ok::<(), ControlError>(())
+/// ```
 pub trait AttitudeLaw:
     Controller<Scalar = f64, Setpoint = AttitudeReference<f64>, Measurement = AttitudeState<f64>, Output = Vector3<f64>>
 {
-    /// Tells the controller which torque is `missing`: the one that it asked for, minus the one that the actuators
-    /// give. Call this after each allocation, also when nothing is missing.
+    /// Stops the integrals that would ask for still more of the torque that is `missing`: the one that the controller
+    /// asked for, minus the one that the actuators give. Call this after each allocation, also when nothing is missing.
     ///
-    /// A controller with integrals stops those that would ask for still more in that direction. Otherwise they grow
-    /// for as long as the actuators are at their limits, and the vehicle turns too far afterwards. A hold counts for
-    /// the next update only. Without integrals there is nothing to do, and that is the default.
-    fn hold(&mut self, _missing: &Vec3<Body, TorqueVector>) {}
+    /// Otherwise the integrals grow for as long as the actuators are at their limits, and the vehicle turns too far
+    /// afterwards. This counts for the next update only. Without integrals there is nothing to do, and that is the
+    /// default.
+    fn hold_integrals(&mut self, _missing: &Vec3<Body, TorqueVector>) {}
 }
 
 impl AttitudeLaw for AttitudeController<f64> {}
 
 impl AttitudeLaw for PidAttitude {
-    fn hold(&mut self, missing: &Vec3<Body, TorqueVector>) {
+    fn hold_integrals(&mut self, missing: &Vec3<Body, TorqueVector>) {
         for (axis, missing) in self.rate.iter_mut().zip(missing.si()) {
             // `Upper` if the axis asked for more than it gets, and `Lower` if it asked for less.
             axis.inhibit(Saturation::from_commands(*missing, 0.0));
@@ -52,7 +105,8 @@ impl AttitudeLaw for PidAttitude {
 /// The torque with which `law` brings the vehicle from where it is `now` to the `wanted` attitude, together
 /// with the wanted thrust. `elapsed` is the time since the last call.
 ///
-/// Once the vehicle has allocated them to its actuators, tell the law what is missing with [`AttitudeLaw::hold`].
+/// Once the vehicle has allocated them to its actuators, tell the law what is missing with
+/// [`AttitudeLaw::hold_integrals`].
 ///
 /// # Errors
 ///
@@ -304,7 +358,7 @@ mod tests {
         let mut missing = Vector3::zeros();
         missing[axis] = 0.1 * direction;
         let mut law = pid(0.0, 1.0);
-        law.hold(&Vec3::from_si(missing));
+        law.hold_integrals(&Vec3::from_si(missing));
         law
     }
 
@@ -338,7 +392,7 @@ mod tests {
         for axis in 0..3 {
             for direction in [1.0, -1.0] {
                 let mut law = held(axis, direction);
-                law.hold(&Vec3::zeros());
+                law.hold_integrals(&Vec3::zeros());
                 assert_eq!(integrated(&mut law, direction), Vector3::repeat(0.01 * direction));
             }
         }

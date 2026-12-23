@@ -53,12 +53,12 @@ struct ByHand<F, L, A, V: Vehicle> {
     lag: SVector<f64, 4>,
     sensors: SensorErrors,
     estimator: EstimatorConfig,
-    follower: PathFollower<L>,
+    path_law: L,
     attitude_law: A,
     vehicle: V,
     actuators: V::Actuators,
-    /// Each leg with its speed, and how many turns an orbit has.
-    legs: Vec<(Leg, Velocity, f64)>,
+    /// Each leg with its speed.
+    legs: Vec<(Leg, Velocity)>,
 }
 
 fn meters(number: f64) -> Length {
@@ -222,13 +222,13 @@ fn check<F, L, A, V>(
         start_actuators: by_hand.actuators,
         samples_per_command: 5,
     };
-    let (follower, attitude_law) = (by_hand.follower, by_hand.attitude_law);
+    let (follower, attitude_law) = (PathFollower::new(by_hand.path_law), by_hand.attitude_law);
     let mut autopilot = Autopilot::new(estimator, follower, attitude_law, by_hand.vehicle, settings).unwrap();
 
     assert_eq!(summary.legs.len(), by_hand.legs.len());
-    for ((leg, speed, turns), (flown, number)) in by_hand.legs.into_iter().zip(summary.legs.iter().zip(1..)) {
+    for ((leg, speed), (flown, number)) in by_hand.legs.into_iter().zip(summary.legs.iter().zip(1..)) {
         autopilot.follow(leg, speed).unwrap();
-        let (mut turned, mut last_bearing) = (0.0, None);
+        let (mut turned, mut last_bearing, mut last_setpoint) = (0.0, None, None);
         while world.time() < flown.end {
             let time = Micros(world.time().0.saturating_add(4_000));
             world.advance(time).unwrap();
@@ -262,16 +262,20 @@ fn check<F, L, A, V>(
             }
             world.command(&for_airframe(&output.actuators)).unwrap();
 
-            // The leg ends in the step in which its end is reached, not before and not after.
-            let is_over = if let Leg::Orbit { center, .. } = leg {
-                let place = plane.to_local(&solution.position).get::<meter>();
-                let bearing = (place.y - center.east.get::<meter>()).atan2(place.x - center.north.get::<meter>());
-                turned += last_bearing.map_or(0.0, |last| (bearing - last + 1.5 * TAU) % TAU - TAU / 2.0) / TAU;
-                last_bearing = Some(bearing);
-                f64::abs(turned) >= turns
+            // The leg ends in the step in which its end is reached, not before and not after. That is one of the steps in
+            // which the path is worked out.
+            let is_over = if let Leg::Orbit { center, turns, .. } = leg {
+                if setpoint != last_setpoint {
+                    let place = plane.to_local(&solution.position).get::<meter>();
+                    let bearing = (place.y - center.east.get::<meter>()).atan2(place.x - center.north.get::<meter>());
+                    turned += last_bearing.map_or(0.0, |last| (bearing - last + 1.5 * TAU) % TAU - TAU / 2.0) / TAU;
+                    last_bearing = Some(bearing);
+                }
+                f64::abs(turned) >= turns.unwrap()
             } else {
                 setpoint.is_some_and(|setpoint| setpoint.remaining.unwrap() <= Length::default())
             };
+            last_setpoint = setpoint;
             assert_eq!(is_over, time == flown.end, "leg {number}, {time:?}");
         }
     }
@@ -279,13 +283,13 @@ fn check<F, L, A, V>(
 }
 
 /// The level leg to the north for 5 s that [`one_line`] has.
-fn leg_to_the_north(speed: Velocity) -> Vec<(Leg, Velocity, f64)> {
+fn leg_to_the_north(speed: Velocity) -> Vec<(Leg, Velocity)> {
     let to = PathPoint {
         north: speed * Time::new::<time::second>(5.0),
         ..point(0.0, 0.0, 250.0)
     };
     let from = point(0.0, 0.0, 250.0);
-    vec![(Leg::Line { from, to }, speed, 0.0)]
+    vec![(Leg::Line { from, to }, speed)]
 }
 
 /// How fast the rotors turn in hover, as the simulator wants it.
@@ -311,7 +315,7 @@ fn a_multirotor() {
         lag: hover_lag(),
         sensors: sensor_errors(),
         estimator: config.estimator.clone(),
-        follower: PathFollower::new(law, 0.8 * vehicle.max_course_rate(speed)).unwrap(),
+        path_law: law,
         attitude_law: x500::geometric().unwrap(),
         vehicle,
         actuators: [x500::hover_speed(); 4],
@@ -368,7 +372,7 @@ fn a_fixed_wing() {
             ..sensor_errors()
         },
         estimator: config.estimator.clone(),
-        follower: PathFollower::new(law, 0.8 * vehicle.max_course_rate(speed)).unwrap(),
+        path_law: law,
         attitude_law: aerosonde::pid().unwrap(),
         vehicle,
         actuators,
@@ -539,14 +543,15 @@ fn multirotor<L: CourseLaw>(law: L) -> ByHand<physics::Multirotor, L, impl Attit
     let to_the_left = Leg::Orbit {
         center: point(17.5, 0.0, 303.0),
         radius: meters(10.0),
-        turn: Turn::Left,
+        direction: Turn::Left,
+        turns: Some(0.25),
     };
     let to_the_right = Leg::Orbit {
         center: point(36.0, 12.0, 301.0),
         radius: meters(12.0),
-        turn: Turn::Right,
+        direction: Turn::Right,
+        turns: Some(0.15),
     };
-    let fastest = vehicle.max_course_rate(meters_per_second(4.0));
     ByHand {
         seed: 3,
         date: Date {
@@ -579,14 +584,14 @@ fn multirotor<L: CourseLaw>(law: L) -> ByHand<physics::Multirotor, L, impl Attit
             mag_bias_walk_ut_per_sqrt_h: None,
             unmodeled_magnetic_field_ut: None,
         },
-        follower: PathFollower::new(law, 0.8 * fastest).unwrap(),
+        path_law: law,
         attitude_law: x500::pid().unwrap(),
         vehicle,
         actuators: [x500::hover_speed(); 4],
         legs: vec![
-            (line, meters_per_second(4.0), 0.0),
-            (to_the_left, meters_per_second(3.0), 0.25),
-            (to_the_right, meters_per_second(2.5), 0.15),
+            (line, meters_per_second(4.0)),
+            (to_the_left, meters_per_second(3.0)),
+            (to_the_right, meters_per_second(2.5)),
         ],
     }
 }
@@ -740,10 +745,9 @@ fn every_key_of_a_fixed_wing_arrives() {
     let orbit = Leg::Orbit {
         center: point(-210.0, 100.0, 351.0),
         radius: meters(170.0),
-        turn: Turn::Left,
+        direction: Turn::Left,
+        turns: Some(0.1),
     };
-    let (fast, slow) = (meters_per_second(26.0), meters_per_second(25.5));
-    let course_rate = vehicle.max_course_rate(fast).min(vehicle.max_course_rate(slow));
     let law = VectorField::new(40_f64.to_radians(), 0.03).unwrap();
     let by_hand = ByHand {
         seed: 4,
@@ -777,11 +781,11 @@ fn every_key_of_a_fixed_wing_arrives() {
             mag_bias_walk_ut_per_sqrt_h: Some(0.7),
             unmodeled_magnetic_field_ut: Some(2.5),
         },
-        follower: PathFollower::new(law, 0.8 * course_rate).unwrap(),
+        path_law: law,
         attitude_law: aerosonde::geometric().unwrap(),
         vehicle,
         actuators,
-        legs: vec![(line, fast, 0.0), (orbit, slow, 0.1)],
+        legs: vec![(line, meters_per_second(26.0)), (orbit, meters_per_second(25.5))],
     };
     let config = read(FIXED_WING, "every_key_fixed_wing");
     check(&config, by_hand, for_airframe, |actuators| {

@@ -1,6 +1,6 @@
 # strapdown-physics
 
-Exactly known motion and simulated sensors, for testing inertial navigation. `no_std`.
+Exactly known motion, simulated sensors and simulated vehicles, for testing navigation and control. `no_std`.
 
 This crate is part of strapdown v2, which is in development on the `v2` branch of
 [strapdown-rs](https://github.com/jbrodovsky/strapdown-rs). It has:
@@ -25,11 +25,12 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
 - `Environment`, with what is around that body: gravity and air (`Earth`), wind that is steady, changes with
   the height or has gusts (`Wind`), and the magnetic field;
 - `Simulator`, which joins `FlightDynamics` and `SensorSuite` into one vehicle that flies. It implements
-  `strapdown::Plant`: it gives sensor events and takes commands, so an autopilot can fly it.
+  `strapdown::Plant`: it gives sensor events and takes commands, so an autopilot can fly it. `strapdown-cli`
+  has a command for that, which needs no code: `strapdown fly`.
 
 NASA has compared six flight simulators on the same simple flights. In ten of these, each 30 s long,
 `FlightDynamics` stays within 1.4 mm of the simulator that it agrees with best. [NASA.md](NASA.md) has the results,
-also against the other five.
+also against the other five, and how to repeat them.
 
 `SimulatedSensors` has no delays: a fix is available as soon as it is measured. The crate's tests
 check the mechanization against the exact motion, and the filter's stated uncertainty against its

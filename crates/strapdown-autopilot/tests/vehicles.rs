@@ -3,8 +3,8 @@
 // Says that the helpers are test code too, so that Clippy lets them unwrap.
 #![cfg(test)]
 
-use strapdown::uom::si::f64::{AngularVelocity, Velocity};
-use strapdown::uom::si::{angular_velocity, velocity};
+use strapdown::uom::si::f64::Velocity;
+use strapdown::uom::si::velocity;
 use strapdown_autopilot::{
     ControlFault, FixedWing, LevelFlight, Multirotor, MultirotorProperties, PathLaws, aerosonde, x500,
 };
@@ -82,12 +82,4 @@ fn the_path_laws_grow_with_the_speed() {
         assert_eq!(slow.vector_field.approach_angle(), fast.vector_field.approach_angle());
         assert!(matches!(path_laws(speed * 0.0), Err(ControlFault::Guidance(_))));
     }
-}
-
-/// The path follower of the closed-loop tests lets an x500 turn at 1 rad/s at 5 m/s.
-#[test]
-fn the_x500_can_turn_faster_than_the_tests_ask_for() {
-    let x500 = Multirotor::new(&x500::properties(), &x500::response()).unwrap();
-    let most = x500.max_course_rate(Velocity::new::<velocity::meter_per_second>(5.0));
-    assert!(most * 0.8 > AngularVelocity::new::<angular_velocity::radian_per_second>(1.0));
 }

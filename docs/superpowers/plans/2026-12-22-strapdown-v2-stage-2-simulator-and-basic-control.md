@@ -176,19 +176,21 @@ impl FlightState {   // `gyro_rate` is the last IMU sample's angle over its inte
 }
 pub struct AttitudeThrust { pub attitude: Rot<Body, Ltp>, pub rate: Vec3<Body, AngularRate>, pub thrust: Force }
 pub struct TorqueThrust { pub torque: Vec3<Body, TorqueVector>, pub thrust: Force }
-pub struct Allocated<A> { pub actuators: A, pub missing: TorqueThrust }   // asked for minus achieved
+pub struct Allocated<A> { pub actuators: A, pub missing_torque: Vec3<Body, TorqueVector> }   // asked for minus achieved
 pub trait Vehicle {
     type Command;
     type Actuators: Copy;
     fn attitude_and_thrust(&mut self, command: &Self::Command, now: &FlightState, elapsed: Time) -> Result<AttitudeThrust, ControlFault>;
     fn allocate(&mut self, demand: &TorqueThrust, now: &FlightState) -> Result<Allocated<Self::Actuators>, ControlFault>;
+    fn max_course_rate(&self, speed: Velocity, height: Length) -> Result<AngularVelocity, ControlFault>;   // how fast a path may turn it
+    fn check_airspeed(&self, now: &FlightState) -> Result<(), ControlFault> { Ok(()) }   // for the status
 }
 /// Any `regulate` controller from an attitude to a torque.
 pub trait AttitudeLaw: Controller<Scalar = f64, Setpoint = AttitudeReference<f64>, Measurement = AttitudeState<f64>, Output = Vector3<f64>> {
     /// Stops an integral from growing towards a torque that the actuators can't give.
-    fn hold(&mut self, missing: &Vec3<Body, TorqueVector>);
+    fn hold_integrals(&mut self, missing: &Vec3<Body, TorqueVector>) {}
 }
-pub enum ControlFault { Control(ControlError), Guidance(GuidanceError), Navigation(NavError) }
+pub enum ControlFault { Control(ControlError), Guidance(GuidanceError), Navigation(NavError), .. }
 ```
 
 - `regulate`'s `AttitudeController` is one `AttitudeLaw`. `PidAttitude` is the other: it wires `regulate`'s `attitude_error` to three of its `Pid`s and has no law of its own.
@@ -244,12 +246,13 @@ pub enum ControlFault { Control(ControlError), Guidance(GuidanceError), Navigati
 **Produces:**
 
 ```rust
-pub enum Leg { Line { from: PathPoint, to: PathPoint }, Orbit { center: PathPoint, radius: Length, turn: Turn } }
+pub enum Leg { Line { from: PathPoint, to: PathPoint },
+    Orbit { center: PathPoint, radius: Length, direction: Turn, turns: Option<f64> } }   // `None` is for ever
 pub struct PathPoint { pub north: Length, pub east: Length, pub height: Length }
 /// What a path asks for at one moment, before a vehicle makes it a command of its own.
 pub struct PathSetpoint { pub closest: PathPoint, pub cross_track: Length, pub remaining: Option<Length>,
-    pub course: Angle, pub course_rate: AngularVelocity, pub speed: Velocity, pub climb_rate: Velocity }
-pub struct PathFollower<L> { .. }   // new(law, max_course_rate) -> Result; start(leg, speed) -> Result; update(&FlightState, Time) -> Result<PathSetpoint, _>
+    pub leg_course: Angle, pub course: Angle, pub course_rate: AngularVelocity, pub speed: Velocity, pub climb_rate: Velocity }
+pub struct PathFollower<L> { .. }   // new(law); start(leg, speed, max_course_rate) -> Result; update(&FlightState, Time) -> Result<PathSetpoint, _>
 pub trait FromPath { fn from_path(setpoint: &PathSetpoint, now: &FlightState) -> Self; }   // for each vehicle's `Command`
 ```
 
@@ -284,7 +287,7 @@ pub trait FromPath { fn from_path(setpoint: &PathSetpoint, now: &FlightState) ->
 
 **Files:** create `crates/strapdown-autopilot/src/autopilot.rs`, `crates/strapdown-physics/src/plant.rs`, `crates/strapdown-autopilot/tests/closed_loop/`; modify `crates/strapdown/src/events.rs` for the `Plant` trait.
 
-**Produces:** `Autopilot::new(estimator, law, attitude_law, vehicle, plane, AutopilotConfig)`, `follow(leg, speed)` and `step(&mut self, now: Micros, events: &[SensorEvent]) -> Output { actuators, status }`, in the design's order: events, path, vehicle, controller, allocation. Guidance and the vehicle's outer loop run at 50 Hz, attitude and allocation with every IMU sample, by counting samples. `Simulator` joins `FlightDynamics` and `SensorSuite` and implements `Plant`.
+**Produces:** `Autopilot::new(estimator, follower, attitude_law, vehicle, config) -> Result`, `follow(leg, speed) -> Result`, `command(command)` and `step(&mut self, now: Micros, events: &[SensorEvent], report) -> Output { actuators, status }`, in the design's order: events, path, vehicle, controller, allocation. Guidance and the vehicle's outer loop run at 50 Hz, attitude and allocation with every IMU sample, by counting samples. `Simulator` joins `FlightDynamics` and `SensorSuite` and implements `Plant`.
 
 - `step` never fails. While the path or the vehicle's command returns errors, the last wanted attitude and thrust are held. The last good actuators are held only while there is no state for the present time, or while the attitude controller or the allocation returns errors. The status says which part, why and since when. Modes and failsafes come in stage 3.
 - [ ] **Tests first:** both vehicles hold height, follow a line and turn on the **estimated** state with BMI088 noise times five; the estimator is swapped by changing one constructor; two runs give the same bytes; a part that fails for 50 ms doesn't disturb the outputs; `Plant` can't be implemented by a recording (`compile_fail`); `step` builds for the board, and its size is in the report.
@@ -313,11 +316,13 @@ pub trait FromPath { fn from_path(setpoint: &PathSetpoint, now: &FlightState) ->
 
 Each is open to the owner in the review.
 
-1. **`f64` in control and guidance.** The draft had `f32` for the board's sake: the prototype's step took 52 KB of code and 24 KB of stack that way, against 66 KB and 47 KB. Both fit. One number type means no second set of vectors and quantities and no conversions. If the trial on a board needs `f32`, this is a change of types, not of structure.
+1. **`f64` in control and guidance.** The draft had `f32` for the board's sake: the prototype's step took 52 KB of code and 24 KB of stack that way, against 66 KB and 47 KB. Both fit. (After this stage, the whole step has 117 to 223 kB of code and at most 77 kB of stack. The design has the table.) One number type means no second set of vectors and quantities and no conversions. If the trial on a board needs `f32`, this is a change of types, not of structure.
 2. **The magnetic field is one vector for a flight,** not a model inside the simulator. Over a few kilometres it changes by less than the sensor's noise. The program asks the World Magnetic Model once.
 3. **The standard atmosphere is in `strapdown`,** because the barometer needs its inverse and the simulator needs both.
 4. **A path produces one neutral setpoint,** and each vehicle turns it into its own command. So the follower knows nothing of vehicles.
-5. **Two loose ends of stage 1 wait:** a fix without a height is still dropped at import, and the start's velocity deviation is still 1 m/s. The second belongs to alignment (#453).
+5. **A process model of one's own needs no type parameter on `Ins`.** A filter of one's own that an `Ins` runs does it: it predicts as it likes, and hands the rest on to a filter of `estimate`. A test flies one of 43 lines. For other states, one implements `Estimator`. A type parameter would be in the name of every `Ins`, for something that few need.
+6. **The vehicle says how fast a path may turn it,** at the speed of each leg. The autopilot asks, so nobody has to find one number for a whole flight.
+7. **Two loose ends of stage 1 wait:** a fix without a height is still dropped at import, and the start's velocity deviation is still 1 m/s. The second belongs to alignment (#453).
 
 ## Changed while building
 
@@ -335,7 +340,17 @@ The tasks above say what was built. These differ from the plan as it was first w
 | 7 | A speed limit on the way to a point, and at most 30° of turn at a time | Without them, the vehicle went 18 m past the point below and 0.76 m off its place when it turned round in wind |
 | 8 | Steady flight is checked at 25 and 30 m/s | The published motor and battery end level flight at 32 m/s |
 | 9 | `PathSetpoint` has no distance along the path | Nothing uses it: `remaining` says when a leg ends |
+| 9 | `PathSetpoint` has the course of the leg beside that of the law | A multirotor took the law's course for its velocity, and swung across the leg with `PurePursuit`, whose course is the vehicle's own |
+| 12 | `command` beside `follow` | The autopilot couldn't be told to hover |
+| 12 | A hole of up to 14 ms in the IMU data is filled with the last motion | Coasting over one lost sample costs the filter most of what it knew of its velocity |
+| 14 | An orbit has a number of turns, and the path follower counts them | Nothing said when an orbit was over, and `strapdown fly` kept a second count beside the follower |
+| 14 | `Vehicle::max_course_rate` at a speed and a height, and `PathFollower::start` takes a course rate for each leg | One for the whole flight made a slow, tight orbit impossible because of a fast line after it. In thin air, a wing turns less tightly |
+| 14 | `Vehicle::check_airspeed` and `Status::airspeed` | With the pitot tube blocked, every part was healthy, and nobody could see that the aircraft flew without its airspeed |
+| 14 | An airspeed that is too high for any steady flight isn't believed | With a pitot tube that froze shut in a climb, the aircraft got more than 160 m too low. The limit falls with the density of the air, because the motor gets weaker: with that of sea level, it was 464 m in 2.5 km |
+| 14 | `Allocated` has the missing torque only | Nothing used the missing thrust |
+| 14 | `AttitudeLaw::hold` is now `hold_integrals` | It read like the mode in which an autopilot holds an attitude |
+| 14 | The Aerosonde's path laws aim 3 s ahead instead of 4, and its integral line of sight has three times the gain | With the old settings, flights with every path law went over the limits in gusts |
 
 ## Left for stage 3
 
-Ground contact, launcher, take-off, landing, loiter with an end, modes, arming, failsafes, geofences, missions, planning, messages, alignment and stationary detection.
+Ground contact, launcher, take-off, landing, loitering for a set time, modes, arming, failsafes, geofences, missions, planning, messages, alignment and stationary detection.

@@ -186,6 +186,11 @@ impl<F: Airframe<A>, const A: usize> Simulator<F, A> {
         self.dynamics.state()
     }
 
+    /// The sensors on board, which know their true biases.
+    pub const fn sensors(&self) -> &SensorSuite {
+        &self.sensors
+    }
+
     /// The true air at the vehicle and how it moves through it.
     ///
     /// # Errors

@@ -18,6 +18,9 @@ regulate.workspace = true
 strapdown.workspace = true
 
 [dev-dependencies]
+rand_chacha.workspace = true
+rand_core.workspace = true
+rand_distr.workspace = true
 strapdown-physics.workspace = true
 
 [lints]

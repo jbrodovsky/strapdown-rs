@@ -28,7 +28,7 @@ mod world;
 
 use std::mem;
 
-use strapdown::uom::si::f64::Time;
+use strapdown::uom::si::f64::{Length, Time};
 use strapdown::uom::si::time;
 use strapdown::{
     Estimator, Geodetic, LinearVelocity, MeasurementReport, Micros, NavError, Ned, Plant, SensorEvent, SensorSample,
@@ -256,10 +256,10 @@ impl<V: SimulatedVehicle> Flight<V> {
 
     fn fly_legs(&mut self) -> Result<(), BadEnd> {
         let limit = TIME_FACTOR * self.expected + Time::new::<time::second>(EXTRA_TIME);
-        for (mut leg, number) in mem::take(&mut self.legs).into_iter().zip(1..) {
+        for (leg, number) in mem::take(&mut self.legs).into_iter().zip(1..) {
             self.leg = number;
             self.autopilot.follow(leg.leg, leg.speed).map_err(BadEnd::Leg)?;
-            while !self.step(&mut leg)? {
+            while !self.step(&leg)? {
                 if self.world.time().as_time() >= limit {
                     return Err(BadEnd::TooLate {
                         expected: self.expected,
@@ -272,7 +272,7 @@ impl<V: SimulatedVehicle> Flight<V> {
     }
 
     /// Flies until the next sample of the IMU, and lets the autopilot take one step. Says whether `leg` is over.
-    fn step(&mut self, leg: &mut PlannedLeg) -> Result<bool, BadEnd> {
+    fn step(&mut self, leg: &PlannedLeg) -> Result<bool, BadEnd> {
         let time = Micros(self.world.time().0.saturating_add(SAMPLE.0));
         self.world.advance(time)?;
         let events = events_up_to_sample(&mut self.world)?;
@@ -281,10 +281,8 @@ impl<V: SimulatedVehicle> Flight<V> {
         self.record(&events, &reports, &output, leg)?;
         self.world.command(&V::for_airframe(&output.actuators))?;
 
-        let position = self.plane.to_local(&self.autopilot.estimator().solution().position);
         let remaining = output.status.setpoint.and_then(|setpoint| setpoint.remaining);
-        leg.is_over(&position, remaining, SAMPLE.as_time())
-            .map_err(|error| BadEnd::Leg(error.into()))
+        Ok(remaining.is_some_and(|remaining| remaining <= Length::default()))
     }
 
     /// Records one step of the autopilot: what it was given and what it gave, and beside it the truth.

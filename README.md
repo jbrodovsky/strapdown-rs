@@ -35,23 +35,34 @@ Four crates. [`strapdown`](crates/strapdown/), [`strapdown-physics`](crates/stra
 - the navigation state and its Earth-frame mechanization (`NavState`, `mechanize`);
 - an inertial navigation system (`Ins`) that takes the events of an IMU, a GNSS receiver, a barometer and
   a magnetometer and runs any Gaussian filter from `estimate`, such as an EKF or a UKF;
+- what every estimator, every source of sensor events and every vehicle or simulator that takes commands has
+  in common (`Estimator`, `SensorSource`, `Plant`);
 - the error type (`NavError`).
 
-[`strapdown-physics`](crates/strapdown-physics/) makes motion that is known exactly, with the IMU
-increments a perfect sensor would report along it, and simulates an IMU and a GNSS receiver with
-errors. The mechanization is tested against the first. With the second, the EKF's and UKF's stated
-uncertainty is checked against their real error over many runs. It also simulates a vehicle that
-moves by the forces and torques on it, in wind and over the real Earth, and compares that with
-[NASA's reference flights](crates/strapdown-physics/NASA.md). Two vehicles are there: a multirotor
-with the numbers of PX4's x500, and the Aerosonde, a small fixed-wing aircraft.
+[`strapdown-physics`](crates/strapdown-physics/) makes motion that is known exactly, with the IMU increments
+a perfect sensor would report along it, and simulates sensors with errors: an IMU, a GNSS receiver, a
+barometer, a magnetometer, an airspeed sensor and a range finder. The mechanization is tested against the
+first. With the second, the EKF's and UKF's stated uncertainty is checked against their real error over many
+runs. It also simulates a vehicle that moves by the forces and torques on it, in wind and over the real
+Earth, and compares that with [NASA's reference flights](crates/strapdown-physics/NASA.md). Two vehicles are
+there: a multirotor with the numbers of PX4's x500, and the Aerosonde, a small fixed-wing aircraft.
 
 [`strapdown-autopilot`](crates/strapdown-autopilot/) has the standard autopilot (`Autopilot`): one step from
-sensor events to actuator settings. Its parts can be swapped: the estimator, the law that steers along a line
-or an orbit (four from `orientate`), the attitude controller (`regulate`'s geometric one, or one made of its
-PIDs) and the class of vehicle: a multirotor or a fixed-wing aircraft. In tests, the autopilot flies both on
-the state that it estimates. A simulated x500 hovers and follows lines and orbits in wind, and stays within 2 m
-RMS of them. A simulated Aerosonde follows them in a wind of a quarter of its airspeed, and stays within 3 m
-RMS. There are no flight modes and no failsafes yet.
+sensor events to actuator settings. Its parts can be swapped: the estimator, the law that steers along a
+line or an orbit (four from `orientate`), the attitude controller (`regulate`'s geometric one, or one made
+of its PIDs) and the class of vehicle: a multirotor or a fixed-wing aircraft. In tests, all 32 combinations
+of two filters, four path laws, two attitude controllers and two vehicles fly a line, a turn into a climb
+and an orbit, on the state that the autopilot estimates, in wind with gusts. In three runs of each, a
+simulated x500 stays within 2 m RMS of each leg in 5 m/s of wind, and a simulated Aerosonde within 3 m RMS in
+a wind of a quarter of its airspeed. This flies them and prints how far off each was:
+
+```bash
+cargo test --release -p strapdown-autopilot --test closed_loop every_combination -- --nocapture
+```
+
+A part of your own takes between 10 and 60 lines, and the documentation has
+[an example of each](crates/strapdown-autopilot/README.md#parts-of-your-own). There are no flight modes and no
+failsafes yet.
 
 [`strapdown-cli`](crates/strapdown-cli/) has the log format: MCAP files of start states, sensor
 events, solutions and measurement reports, written and read as a stream. Its command-line tool,
@@ -84,11 +95,13 @@ wind and gusts, on what the estimator makes of simulated sensors:
 
 ```bash
 cargo run --release -p strapdown-cli -- fly examples/multirotor.toml
+cargo run --release -p strapdown-cli -- fly examples/fixed-wing.toml
 ```
 
-This prints how far the vehicle was from each leg and how far the estimate was from the truth. It leaves two plots
-and a log in `target/multirotor`, and a replay of that log gives the same navigation, bit for bit. The config chooses the
-vehicle, the filter, the path law, the attitude controller, the wind and the legs.
+This prints how far the vehicle was from each leg and how far the estimate was from the truth. It leaves two
+plots and a log in `target/multirotor` or `target/fixed-wing`, and a replay of that log gives the same
+navigation, bit for bit. The config chooses the vehicle, the filter, the path law, the attitude controller,
+the wind and the legs.
 
 In a [first comparison](benchmarks/RESULTS.md) on 22 phone recordings of drives, none of strapdown's
 EKF, `fusion-nav` and PX4's EKF2 was the best throughout. With tuned noise settings, strapdown and

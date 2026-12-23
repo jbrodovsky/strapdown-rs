@@ -1,23 +1,18 @@
-//! The legs of a flight: where each begins and ends, whether the vehicle can fly it, and when it is over.
+//! The legs of a flight: where each begins and ends, and whether the vehicle can fly it.
 
 use std::f64::consts::TAU;
 
 use strapdown::nalgebra::Vector2;
-use strapdown::uom::si::f64::{Angle, AngularVelocity, Length, Time, Velocity};
-use strapdown::uom::si::{angle, angular_velocity, length, time, velocity};
-use strapdown::{LinearVelocity, Ltp, Ned, Position, Vec3};
-use strapdown_autopilot::orientate::vehicle::path::{Loiter, LoiterLimit, Orbit};
-use strapdown_autopilot::orientate::{self, Guidance, GuidanceError};
-use strapdown_autopilot::{Leg, PathFollower, PathPoint, Turn};
+use strapdown::uom::si::f64::{Angle, Length, Time, Velocity};
+use strapdown::uom::si::{angle, length, velocity};
+use strapdown::{LinearVelocity, Ned, Vec3};
+use strapdown_autopilot::{Leg, PathFollower, PathPoint, Turn, Vehicle};
 
 use super::error::{FlightError, Section};
 use super::limits::{check_climb, check_speed};
 use super::parts::AnyCourseLaw;
 use super::vehicle::SimulatedVehicle;
 use crate::config::{GuidanceConfig, LegConfig, OrbitDirection};
-
-/// How much of the course rate that the vehicle can fly the path follower gets.
-const PART_OF_COURSE_RATE: f64 = 0.8;
 
 /// How many straight lines a plot has for an orbit.
 const LINES_PER_ORBIT: u8 = 90;
@@ -37,8 +32,6 @@ pub(super) struct PlannedLeg {
     length: Length,
     /// How much of that is whole turns of an orbit.
     whole_turns: Length,
-    /// Counts the turns of an orbit. A line has none.
-    loiter: Option<Loiter<f64>>,
 }
 
 /// The legs that `configs` ask for, one after the other from `start`. Their numbers can be used, but whether a vehicle can
@@ -104,7 +97,6 @@ impl PlannedLeg {
             outline: vec![ground(&begin), ground(&end)],
             length: meters((ground(&end) - ground(&begin)).norm()),
             whole_turns: meters(0.0),
-            loiter: None,
         }
     }
 
@@ -124,13 +116,14 @@ impl PlannedLeg {
                 "north_m, east_m: the orbit is around the end of the last leg, so no way leads onto it".to_owned(),
             );
         }
-        let (turn, sign, orbit_turn) = match direction {
-            OrbitDirection::Right => (Turn::Right, 1.0, orientate::vehicle::Turn::Positive),
-            OrbitDirection::Left => (Turn::Left, -1.0, orientate::vehicle::Turn::Negative),
+        let (direction, sign) = match direction {
+            OrbitDirection::Right => (Turn::Right, 1.0),
+            OrbitDirection::Left => (Turn::Left, -1.0),
         };
-        let loiter = Orbit::new(ground(&center), radius, orbit_turn)
-            .and_then(|orbit| Loiter::new(orbit, LoiterLimit::Turns(turns)))
-            .map_err(|error| format!("radius_m, turns: {error}"))?;
+        let length = meters((distance - radius).abs() + turns * TAU * radius);
+        if !length.is_finite() {
+            return Err("radius_m, turns: the orbit is too long".to_owned());
+        }
         // The place after so many turns.
         let after = |turns: f64| {
             let bearing = libm::atan2(from_center.y, from_center.x) + sign * turns * TAU;
@@ -147,15 +140,15 @@ impl PlannedLeg {
             leg: Leg::Orbit {
                 center,
                 radius: meters(radius),
-                turn,
+                direction,
+                turns: Some(turns),
             },
             speed,
             begin_height: last_end.height,
             end: after(turns),
             outline: outline.collect(),
-            length: meters((distance - radius).abs() + turns * TAU * radius),
+            length,
             whole_turns: meters(turns.floor() * TAU * radius),
-            loiter: Some(loiter),
         })
     }
 
@@ -191,22 +184,6 @@ impl PlannedLeg {
     fn highest(&self) -> Length {
         self.begin_height.max(self.end.height)
     }
-
-    /// Whether the leg is over for a vehicle at `position` that has `remaining` left of a line. `elapsed` is the time
-    /// since the last call.
-    pub(super) fn is_over(
-        &mut self,
-        position: &Vec3<Ltp, Position>,
-        remaining: Option<Length>,
-        elapsed: Time,
-    ) -> Result<bool, GuidanceError> {
-        match &mut self.loiter {
-            Some(loiter) => Ok(loiter
-                .update(&position.si().xy(), elapsed.get::<time::second>())?
-                .complete),
-            None => Ok(remaining.is_some_and(|remaining| remaining <= meters(0.0))),
-        }
-    }
 }
 
 /// The path follower for `legs`, with the law that `guidance` asks for.
@@ -219,29 +196,37 @@ pub(super) fn follower<V: SimulatedVehicle>(
     wind: Vec3<Ned, LinearVelocity>,
 ) -> Result<PathFollower<AnyCourseLaw>, FlightError> {
     let mut fastest = Velocity::default();
-    let mut course_rate = AngularVelocity::new::<angular_velocity::radian_per_second>(f64::MAX);
     for (leg, number) in legs.iter().zip(1..) {
         check_speed::<V>(control, &Section::leg(number), leg.speed, leg.highest(), wind.norm())?;
         fastest = fastest.max(leg.speed);
-        course_rate = course_rate.min(PART_OF_COURSE_RATE * V::max_course_rate(control, leg.speed));
     }
     let section = Section::new("[guidance]");
     let laws = V::path_laws(fastest).map_err(|fault| section.refuse(fault))?;
     let law = AnyCourseLaw::new(guidance, &laws)?;
-    let follower = PathFollower::new(law, course_rate).map_err(|fault| section.refuse(fault))?;
+    let follower = PathFollower::new(law);
     for (leg, number) in legs.iter().zip(1..) {
+        let course_rate = control
+            .max_course_rate(leg.speed, leg.highest())
+            .map_err(|fault| Section::leg(number).refuse(fault))?;
         let refuse = |fault| {
             // The numbers and the speed are checked already, so only the size of the leg is left.
             let problem = match leg.leg {
                 Leg::Line { .. } => format!("north_m, east_m: {fault}"),
                 Leg::Orbit { .. } => {
-                    let least = (leg.speed / course_rate).value;
-                    format!("radius_m: {fault}: at this speed it must be {least:.1} m or more")
+                    // Rounded up, so that the radius in the message isn't refused.
+                    let least = libm::ceil((leg.speed / course_rate).value * 10.0) / 10.0;
+                    format!(
+                        "radius_m: {fault}: at this speed and height, {least:.1} m is the least that can be flown, and \
+                         exact flight needs more room"
+                    )
                 }
             };
             Section::leg(number).refuse(problem)
         };
-        follower.clone().start(leg.leg, leg.speed).map_err(refuse)?;
+        follower
+            .clone()
+            .start(leg.leg, leg.speed, course_rate)
+            .map_err(refuse)?;
         let climb_rate = leg.climb_rate::<V>(control, wind);
         check_climb::<V>(control, &Section::leg(number), climb_rate, leg.speed, leg.highest())?;
     }
@@ -255,4 +240,53 @@ fn meters(number: f64) -> Length {
 /// North and east, in metres.
 fn ground(point: &PathPoint) -> Vector2<f64> {
     Vector2::new(point.north.get::<length::meter>(), point.east.get::<length::meter>())
+}
+
+#[cfg(test)]
+mod tests {
+    use strapdown::nalgebra::Vector3;
+    use strapdown::uom::si::f64::AngularVelocity;
+    use strapdown::uom::si::{angular_velocity, time};
+    use strapdown::{Micros, Rot};
+    use strapdown_autopilot::{FixedWing, FlightState, aerosonde};
+
+    use super::super::vehicle::Aerosonde;
+    use super::*;
+
+    /// At 30 m/s, the aircraft aims 90 m ahead on its leg. So 90 m to the left of that, it flies at 45 degrees towards
+    /// it. The law for 24 m/s would aim 72 m ahead.
+    #[test]
+    fn the_path_law_is_that_for_the_fastest_leg() {
+        let control = FixedWing::new(&aerosonde::properties(), &aerosonde::response()).unwrap();
+        let line = |north_m, speed_m_s| LegConfig::Line {
+            north_m,
+            east_m: 0.0,
+            height_m: 250.0,
+            speed_m_s,
+        };
+        let start = PathPoint {
+            north: meters(0.0),
+            east: meters(0.0),
+            height: meters(250.0),
+        };
+        for speeds in [[24.0, 30.0], [30.0, 24.0]] {
+            let legs = plan(&[line(1_000.0, speeds[0]), line(2_000.0, speeds[1])], start).unwrap();
+            let guidance = GuidanceConfig::LineOfSight { lookahead_m: None };
+            let mut follower = follower::<Aerosonde>(&legs, &guidance, &control, Vec3::zeros()).unwrap();
+            let any = AngularVelocity::new::<angular_velocity::radian_per_second>(f64::INFINITY);
+            follower.start(legs[0].leg, legs[0].speed, any).unwrap();
+            let beside = FlightState {
+                time: Micros(0),
+                position: Vec3::from_si(Vector3::new(100.0, -90.0, 0.0)),
+                velocity: Vec3::from_si(Vector3::new(30.0, 0.0, 0.0)),
+                attitude: Rot::identity(),
+                rate: Vec3::zeros(),
+                height: meters(250.0),
+                dynamic_pressure: None,
+            };
+            let setpoint = follower.update(&beside, Time::new::<time::second>(0.02)).unwrap();
+            let course = setpoint.course.get::<angle::degree>();
+            assert!((course - 45.0).abs() < 1e-6, "{speeds:?}: {course}");
+        }
+    }
 }

@@ -118,6 +118,25 @@ fn a_flight_against_the_wind_may_take_its_time() {
     assert_on_its_legs(&summary);
 }
 
+/// The orbit is 480 m away, which takes 96 s at 5 m/s, and then one turn takes 25 s. If the flight didn't count the
+/// way, it would have only 80 s for both, which is twice 25 and 30 more, and would end badly.
+#[test]
+fn a_flight_to_an_orbit_far_away_may_take_its_time() {
+    let mut config = one_line(VehicleKind::Multirotor, 1.0, &folder("orbit_far_away"));
+    config.leg = vec![LegConfig::Orbit {
+        north_m: 500.0,
+        east_m: 0.0,
+        height_m: 250.0,
+        speed_m_s: 5.0,
+        radius_m: 20.0,
+        direction: OrbitDirection::Right,
+        turns: 1.0,
+    }];
+    let summary = fly::run(&config).unwrap();
+    assert!(summary.duration.as_seconds() > 100.0, "{summary}");
+    assert!(summary.failures.is_empty(), "{summary}");
+}
+
 /// The legs of [`orbit`], at `speed_m_s`.
 fn orbit_and_line(center: [f64; 2], radius_m: f64, turns: f64, climb: f64, speed_m_s: f64) -> Vec<LegConfig> {
     let [north_m, east_m] = center;
