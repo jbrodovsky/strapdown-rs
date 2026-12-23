@@ -90,7 +90,7 @@
 //! # Ok::<(), strapdown_autopilot::ControlFault>(())
 //! ```
 
-mod manoeuvres;
+pub mod manoeuvres;
 
 pub use manoeuvres::{MultirotorCommand, MultirotorManoeuvres, MultirotorMemory, MultirotorPilot};
 
