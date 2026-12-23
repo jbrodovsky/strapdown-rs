@@ -101,7 +101,8 @@ pub struct InsConfig {
     ///
     /// - **In a hover, nothing shows it.** Five minutes after 5 uT were added across the Earth's field, the heading was
     ///   13 degrees off, and the filter stated 1.75. No sample was rejected, nor with 10 uT. So neither the stated
-    ///   deviation nor the reports can tell a failsafe that the heading is wrong.
+    ///   deviation nor the reports can tell a failsafe that the heading is wrong. [`NavHealth`](crate::health) has more
+    ///   numbers.
     /// - **When the vehicle then accelerates, it costs position**, because the filter rejects good velocities. After a
     ///   minute of hover with the field, a dash to 10 m/s within 4 s cost up to 5 m with 5 uT, 9 m with 10 uT and 14 m
     ///   with 15 uT. The error was under 4.5 m again within 15 s.
@@ -220,7 +221,8 @@ impl InsConfig {
 /// A hover is no better than standing still. A magnetometer holds the heading in both, as well as its bias is known, and
 /// [as long as the field on board stays the same](InsConfig::unmodeled_magnetic_field). But it doesn't put right a
 /// heading that is off by much more than the [start says](crate::StartSigmas::heading): the gate then rejects its
-/// samples until the vehicle accelerates.
+/// samples until the vehicle accelerates. In the air, ask a [`NavHealth`](crate::NavHealth) whether anything has shown
+/// the heading lately.
 ///
 /// # Outliers
 ///

@@ -17,7 +17,8 @@ filter propagate that state (`InsNoise`, `Coast`), GNSS fixes with their measure
 (`BaroModel`) and a magnetometer (`MagModel`), time-stamped sensor events (`SensorEvent`), the starting
 state (`StartState`), a detector of vehicles that stand still (`Standstill`), the alignment that finds the
 starting state of one (`Alignment`), an inertial navigation system that runs any Gaussian filter from
-`estimate` on those events (`Ins`) and the error type (`NavError`).
+`estimate` on those events (`Ins`), a judge of what in its solution can be trusted (`NavHealth`) and the
+error type (`NavError`).
 
 ```rust
 use strapdown::uom::si::f64::Time;

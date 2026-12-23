@@ -14,7 +14,8 @@
 //! ([`SensorEvent`]), the sources that they come from ([`SensorSource`]) and those that can be flown
 //! ([`Plant`]), the starting state ([`StartState`]), a detector of vehicles that stand still ([`Standstill`]), the
 //! alignment that finds the starting state of one ([`Alignment`]), an inertial navigation system that runs any
-//! Gaussian filter from `estimate` on those events ([`Ins`]) and the error type ([`NavError`]).
+//! Gaussian filter from `estimate` on those events ([`Ins`]), a judge of what in its solution can be trusted
+//! ([`NavHealth`]) and the error type ([`NavError`]).
 //!
 //! [`estimate`], [`nalgebra`] and [`uom`] appear in the public API, so all three are re-exported: use
 //! these re-exports to get matching versions.
@@ -46,6 +47,7 @@ pub mod events;
 pub mod filter;
 pub mod frames;
 pub mod gnss;
+pub mod health;
 pub mod imu;
 pub mod ins;
 pub mod mag;
@@ -70,6 +72,7 @@ pub use events::{AirspeedSample, BaroSample, MagSample, Plant, RangeSample, Sens
 pub use filter::InsFilter;
 pub use frames::{Body, Ecef, Frame, Ltp, Ned, NorthEastDown, RollPitchHeading, Rot, TangentPlane, Vec3};
 pub use gnss::{EcefPoint, FixVelocity, GnssFix, GroundVelocityModel, PositionModel, VelocityModel};
+pub use health::{Doubt, HealthLimits, NavHealth, NavQuantity};
 pub use imu::{ImuIncrement, Motion};
 pub use ins::{GateConfig, Ins, InsConfig};
 pub use mag::MagModel;

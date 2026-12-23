@@ -1,5 +1,5 @@
-//! What a vehicle at rest finds out about itself, checked against the truth of simulated ones: whether it stands, and the
-//! state it starts from.
+//! What a vehicle finds out about itself, checked against the truth of simulated ones: whether it stands, the state it
+//! starts from, and what it can trust once it flies.
 //!
 //! The sensors and their errors are those of the flights in `aiding.rs`.
 
@@ -23,10 +23,11 @@ use strapdown::uom::si::{
     acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, time, velocity,
 };
 use strapdown::{
-    AccelBiasWalk, Alignment, AlignmentConfig, BaroBiasWalk, BiasSigmas, Estimator, Geodetic, GyroBiasWalk,
-    ImuIncrement, Ins, InsConfig, InsFilter, InsNoise, LatitudeLongitude, MagBiasWalk, MagneticField, Micros, Missing,
-    Movement, NavState19, Ned, RollPitchHeading, Rot, SensorEvent, SensorSample, Standstill, StartBiases, StartSigmas,
-    StartState, StatedHeading, Vec3, pressure_height, standard_atmosphere,
+    AccelBiasWalk, Alignment, AlignmentConfig, BaroBiasWalk, BiasSigmas, Doubt, Estimator, Geodetic, GyroBiasWalk,
+    HealthLimits, ImuIncrement, Ins, InsConfig, InsFilter, InsNoise, LatitudeLongitude, MagBiasWalk, MagneticField,
+    MeasurementKind, Micros, Missing, Movement, NavHealth, NavQuantity, NavState19, Ned, RollPitchHeading, Rot,
+    SensorEvent, SensorSample, Standstill, StartBiases, StartSigmas, StartState, StatedHeading, Vec3, pressure_height,
+    standard_atmosphere,
 };
 use strapdown_physics::{
     Aerosonde, AirRelative, Airframe, BaroErrors, BodyState, Earth, Environment, FixedWingActuators, FlightDynamics,
@@ -956,4 +957,239 @@ fn an_ekf_that_starts_from_the_alignment_is_right_in_the_first_minute() {
 #[test]
 fn a_ukf_that_starts_from_the_alignment_is_right_in_the_first_minute() {
     assert_starts_well(ukf);
+}
+
+// What can be trusted in the air.
+
+const QUANTITIES: [NavQuantity; 5] = [
+    NavQuantity::Position,
+    NavQuantity::Height,
+    NavQuantity::Velocity,
+    NavQuantity::Tilt,
+    NavQuantity::Heading,
+];
+
+/// A vehicle in the air with its filter, and what is said of its solution.
+struct Watched {
+    rig: Rig,
+    ins: Ins<Ekf<NavState19<f64>>, f64, 4, 19>,
+    health: NavHealth,
+    /// What was doubted at the last look.
+    doubts: [Option<Doubt>; 5],
+    /// The largest mean NIS of the headings over a second.
+    largest_nis: f64,
+}
+
+/// A change of what is doubted, and when it was seen.
+type Change = (Micros, NavQuantity, Option<Doubt>);
+
+impl Watched {
+    /// A vehicle that hovers until `hover` and then flies along the weave. Its filter starts from an alignment, 18 s after
+    /// the sensors did. `None` if that finds none, as one in 100 whose magnetometer is too far off to be believed.
+    fn new(hover: Micros, seed: u64) -> Option<Self> {
+        let motion = AfterRest {
+            rest: hover,
+            flight: Weave::default(),
+        };
+        let mut rig = Rig::new(Box::new(PrescribedMotion::new(origin(), motion)), seed);
+        let mut alignment = alignment(ins_config());
+        rig.run(seconds(18), |event| alignment.handle(event).unwrap());
+        let start = alignment.start().ok()?;
+        let ins = Ins::new(
+            ekf(start.mean(), &start.covariance().unwrap()),
+            start.time,
+            ins_config(),
+        )
+        .unwrap();
+        Some(Self {
+            health: NavHealth::new(HealthLimits::default(), &ins.solution()).unwrap(),
+            rig,
+            ins,
+            doubts: [None; 5],
+            largest_nis: 0.0,
+        })
+    }
+
+    /// Goes on until `end` with the samples that are `kept`, looks 10 times a second, and returns each change.
+    fn fly(&mut self, end: Micros, kept: fn(&SensorSample) -> bool) -> Vec<Change> {
+        let mut changes = Vec::new();
+        let mut headings = Vec::new();
+        while self.rig.time < end {
+            let next = Micros(self.rig.time.0.saturating_add(100_000));
+            let Self { rig, ins, health, .. } = self;
+            rig.run(next, |event| {
+                if kept(&event.sample) {
+                    ins.handle(event, &mut |report| {
+                        health.add_report(&report);
+                        let heading = report.nis.filter(|_| report.kind == MeasurementKind::MagHeading);
+                        headings.extend(heading);
+                    })
+                    .unwrap();
+                    health.add_solution(&ins.solution());
+                }
+            });
+            if headings.len() >= 10 {
+                self.largest_nis = self.largest_nis.max(mean(std::mem::take(&mut headings)));
+            }
+            for (quantity, before) in QUANTITIES.into_iter().zip(&mut self.doubts) {
+                let doubt = self.health.check(quantity, next).err();
+                if doubt != *before {
+                    changes.push((next, quantity, doubt));
+                    *before = doubt;
+                }
+            }
+        }
+        changes
+    }
+
+    /// The deviation of the heading that the filter states, in degrees.
+    fn stated_heading(&self) -> f64 {
+        self.ins.solution().attitude_covariance.si().m33.sqrt().to_degrees()
+    }
+
+    /// How far the heading is off, in degrees.
+    fn heading_error(&mut self) -> f64 {
+        let truth = self.rig.truth().attitude;
+        let turn = (self.ins.solution().attitude.raw() * truth.raw().inverse()).scaled_axis();
+        (origin().ned_to_ecef().inverse().raw() * turn).z.to_degrees().abs()
+    }
+}
+
+/// Runs `flight` with each of the first 20 seeds that align, for vehicles that hover until `hover`.
+fn watched_flights<R: Send>(hover: Micros, flight: impl Fn(Watched) -> R + Sync) -> Vec<R> {
+    let flights = every_seed(20, |seed| Watched::new(hover, seed).map(&flight));
+    let flights: Vec<R> = flights.into_iter().flatten().collect();
+    assert!(flights.len() >= 18, "{}", flights.len());
+    flights
+}
+
+const FOREVER: Micros = Micros(u64::MAX);
+
+fn without_gnss(sample: &SensorSample) -> bool {
+    !matches!(sample, SensorSample::Gnss(_))
+}
+
+fn without_magnetometer(sample: &SensorSample) -> bool {
+    !matches!(sample, SensorSample::Mag(_))
+}
+
+/// Checks that `changes` are the ones that are `expected`, each at most 1.5 s after its time in seconds.
+fn assert_changes(changes: &[Change], expected: &[(f64, NavQuantity, Option<Doubt>)]) {
+    assert_eq!(changes.len(), expected.len(), "{changes:?}");
+    for (change, expected) in changes.iter().zip(expected) {
+        assert_eq!((change.1, change.2), (expected.1, expected.2), "{changes:?}");
+        let later = change.0.as_seconds() - expected.0;
+        assert!((0.0..1.5).contains(&later), "{later} s after {expected:?}");
+    }
+}
+
+/// The alignment gives the position the deviation of one fix, so it takes two or three more until position and height
+/// are known to 1.5 m.
+#[test]
+fn a_start_from_the_alignment_is_trusted_after_three_seconds() {
+    use NavQuantity::{Height, Position};
+    let uncertain = Some(Doubt::TooUncertain);
+    watched_flights(FOREVER, |mut vehicle| {
+        let changes = vehicle.fly(seconds(60), |_| true);
+        let expected = [
+            (18.0, Position, uncertain),
+            (18.0, Height, uncertain),
+            (19.0, Position, None),
+            (20.0, Height, None),
+        ];
+        assert_changes(&changes, &expected);
+    });
+}
+
+/// The barometer holds the height, and the gyroscope and the magnetometer the attitude.
+#[test]
+fn half_a_minute_without_gnss_costs_position_and_velocity_until_it_is_back() {
+    use NavQuantity::{Position, Velocity};
+    watched_flights(FOREVER, |mut vehicle| {
+        vehicle.fly(seconds(60), |_| true);
+        let changes = vehicle.fly(seconds(90), without_gnss);
+        // The last fix was measured at 59.005 s.
+        let since = Micros(59_005_000);
+        let expected = [
+            (65.0, Position, Some(Doubt::TooUncertain)),
+            (67.5, Velocity, Some(Doubt::TooUncertain)),
+            (69.0, Position, Some(Doubt::NotMeasured { since })),
+            (69.0, Velocity, Some(Doubt::NotMeasured { since })),
+        ];
+        assert_changes(&changes, &expected);
+        let changes = vehicle.fly(seconds(120), |_| true);
+        let expected = [
+            (90.0, Position, Some(Doubt::TooUncertain)),
+            (90.0, Velocity, None),
+            (91.0, Position, None),
+        ];
+        // The gate rejects one good fix in 1,000, which makes the filter less sure. That is within the limits for a filter
+        // that has settled, but not always for one that is just coming back.
+        assert_changes(changes.first_chunk::<3>().unwrap(), &expected);
+        assert_eq!(vehicle.doubts, [None; 5]);
+    });
+}
+
+/// A field of `size` in microteslas across the Earth's.
+fn across(size: f64) -> Vec3<Ned, MagneticField> {
+    Vec3::from_si(Vector3::z().cross(earth_field().si()).normalize() * microteslas(size).value)
+}
+
+#[test]
+fn a_magnetometer_that_is_rejected_costs_the_heading_in_a_hover_only() {
+    let changes_with_50_microteslas = |hover| {
+        watched_flights(hover, |mut vehicle| {
+            vehicle.fly(seconds(60), |_| true);
+            vehicle.rig.nearby = across(50.0);
+            vehicle.fly(seconds(120), |_| true)
+        })
+    };
+    for changes in changes_with_50_microteslas(FOREVER) {
+        assert_changes(&changes, &[(60.0, NavQuantity::Heading, Some(Doubt::Rejected))]);
+    }
+    // In the weave, the fixes show it.
+    for changes in changes_with_50_microteslas(seconds(40)) {
+        assert_changes(&changes, &[]);
+    }
+}
+
+/// **This is no wish, but what [`NavHealth`] can't see**, as its documentation says. The mean NIS over a second is much
+/// larger than before, but no larger than that of one good second in 100 where the noise is as large as the filter is
+/// told.
+#[test]
+fn a_field_of_5_microteslas_in_a_hover_goes_unnoticed() {
+    let flights = watched_flights(FOREVER, |mut vehicle| {
+        vehicle.fly(seconds(60), |_| true);
+        let usual = vehicle.largest_nis;
+        vehicle.rig.nearby = across(5.0);
+        assert_changes(&vehicle.fly(seconds(200), |_| true), &[]);
+        let ((_, most), largest) = (chi_squared_bounds(10, 1, 0.98).unwrap(), vehicle.largest_nis);
+        assert!(usual < 0.1 && (0.5..most).contains(&largest), "{usual}, {largest}");
+        vehicle.heading_error()
+    });
+    let error = mean(flights);
+    assert!(error > 10.0, "only {error} degrees");
+}
+
+/// The filter grows sure of a heading that is wrong by up to 40 degrees after such a hover.
+#[test]
+fn a_heading_that_nothing_shows_is_doubted_until_the_vehicle_accelerates() {
+    let hover = seconds(300);
+    let errors = watched_flights(hover, |mut vehicle| {
+        let changes = vehicle.fly(hover, without_magnetometer);
+        let since = seconds(18);
+        let lost = (78.0, NavQuantity::Heading, Some(Doubt::NotMeasured { since }));
+        assert_changes(changes.last_chunk::<1>().unwrap(), &[lost]);
+        let (sure, before) = (vehicle.stated_heading(), vehicle.heading_error());
+        while vehicle.doubts[4].is_some() {
+            assert!(vehicle.rig.time < seconds(310), "the heading is never trusted again");
+            let next = Micros(vehicle.rig.time.0.saturating_add(100_000));
+            vehicle.fly(next, without_magnetometer);
+        }
+        let after = vehicle.heading_error();
+        assert!(after < 15.0, "{after} degrees");
+        [sure, before, after]
+    });
+    let [sure, before, after] = [0, 1, 2].map(|index| mean(errors.iter().map(|errors| errors[index].powi(2))).sqrt());
+    assert!(sure < 8.0 && before > 10.0 && after < 5.0, "{sure}, {before}, {after}");
 }
