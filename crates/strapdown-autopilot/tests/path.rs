@@ -490,8 +490,9 @@ fn a_fixed_wing_makes_its_command_from_a_setpoint() {
 }
 
 /// A mass that accelerates as its command says, and by the errors of velocity and position times 2/s and 1/s^2, up
-/// to 5 m/s^2. Something may push it across its leg all the time: 0.61 m/s^2 is what 5 m/s of wind do to a
-/// quadrotor of 2 kg through the drag of its rotors.
+/// to 5 m/s^2. Something may push it across its leg all the time: 0.61 m/s^2 is what 5 m/s of wind do to PX4's
+/// x500 through the drag of its rotors. It has four of them, each with 8.06e-5 N per rad/s and m/s, which turn at
+/// 757 rad/s in a hover, and a mass of 2 kg: 4 * 8.06e-5 * 757 * 5 / 2 = 0.61.
 ///
 /// It starts 10 m off its leg and drifts away from it at 0.4 m/s. It must go straight back: in the 0.1 s that it
 /// takes to turn round, it gets no metre further away.

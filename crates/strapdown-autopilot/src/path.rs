@@ -221,6 +221,9 @@ pub struct PathSetpoint {
 /// the speed, the course and the course's rate. The position that it has would not do. The course of `PurePursuit`
 /// is the vehicle's own, so a steady push across the leg shows in no error of the velocity: only the position
 /// holds against it.
+///
+/// Far from the leg, the vehicle must limit how hard the position pulls. Otherwise it gets much faster than the
+/// speed of the setpoint, and overshoots the leg.
 pub trait FromPath {
     /// The command with which a vehicle in the state `now` follows `setpoint`.
     fn from_path(setpoint: &PathSetpoint, now: &FlightState) -> Self;
@@ -294,6 +297,10 @@ impl<L: CourseLaw> PathFollower<L> {
     ///
     /// It has no leg yet: [`start`](Self::start) gives it one.
     ///
+    /// The limit should be below what the vehicle can turn. A vehicle that can turn no faster may circle the wrong
+    /// way for good if it starts inside a tight orbit and against it. In simulation, 20 % to spare was enough for the
+    /// three laws that steer through the course. `PurePursuit` may still do it, the more so the longer its lookahead.
+    ///
     /// # Errors
     ///
     /// Returns a [`ControlFault::Guidance`] if `max_course_rate` is not positive or not finite.
@@ -310,6 +317,10 @@ impl<L: CourseLaw> PathFollower<L> {
     ///
     /// The law starts afresh, but the course of a vehicle that moves doesn't jump: it turns from the last one
     /// towards the new leg.
+    ///
+    /// An orbit is checked at `speed`. A vehicle that is faster over the ground, such as a fixed-wing in a tail
+    /// wind, needs a radius of at least (speed + wind) / `max_course_rate`. Its heading then has to turn faster than
+    /// its course, by a factor of (speed + wind) / speed.
     ///
     /// # Errors
     ///
@@ -331,8 +342,9 @@ impl<L: CourseLaw> PathFollower<L> {
 
     /// What the vehicle should do `now`.
     ///
-    /// `elapsed` is the time since the last call. For the first call and after a pause, pass the usual time between
-    /// two calls: `IntegralLineOfSight` would count the pause as time off the leg.
+    /// `elapsed` is the time since the last call. For the first call, pass the usual time between two calls. After a
+    /// pause, make a new follower: this one would turn from the course before the pause, and `IntegralLineOfSight`
+    /// would count the pause as time off the leg.
     ///
     /// Below a tenth of the speed given to [`start`](Self::start), a vehicle counts as standing still. Each law then
     /// gives it a course back to the leg, and that course may jump.
