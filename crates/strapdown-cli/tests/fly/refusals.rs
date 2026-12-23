@@ -311,7 +311,12 @@ fn a_climb_that_the_vehicle_can_not_fly() {
 #[test]
 fn a_leg_that_the_vehicle_can_not_fly() {
     let tight = [("radius_m = 120", "radius_m = 30")];
-    let parts = ["`[[leg]]` number 2", "radius_m", "tighter", "m or more"];
+    let parts = [
+        "`[[leg]]` number 2",
+        "radius_m",
+        "tighter",
+        "exact flight needs more room",
+    ];
     assert_refused(VehicleKind::FixedWing, &tight, &parts);
     refused("radius_m = 20", "radius_m = 2", &parts);
     // Straight up.
@@ -335,7 +340,7 @@ fn the_radius_in_the_message_is_one_that_the_vehicle_can_fly() {
     let line = ("height_m = 252\nspeed_m_s = 5", "height_m = 252\nspeed_m_s = 12");
     let orbit = ("turns = 0.1\nspeed_m_s = 5", "turns = 0.1\nspeed_m_s = 4");
     let radius = ("radius_m = 20", "radius_m = 2.0");
-    let parts = ["`[[leg]]` number 2", "radius_m", "it must be 2.1 m or more"];
+    let parts = ["`[[leg]]` number 2", "radius_m", "2.1 m is the least that can be flown"];
     assert_refused(VehicleKind::Multirotor, &[line, orbit, radius], &parts);
 
     let mut config = in_code(VehicleKind::Multirotor, &folder("least_radius").join("out"));
@@ -358,7 +363,12 @@ fn an_orbit_that_is_too_tight_for_the_thin_air() {
     let line = ("height_m = 252\nspeed_m_s = 25", "height_m = 4000\nspeed_m_s = 28");
     let orbit = ("height_m = 252\nradius_m = 120", "height_m = 4000\nradius_m = 71.8");
     let speed = ("turns = 0.1\nspeed_m_s = 25", "turns = 0.1\nspeed_m_s = 28");
-    let parts = ["`[[leg]]` number 2", "radius_m", "height", "71.9 m or more"];
+    let parts = [
+        "`[[leg]]` number 2",
+        "radius_m",
+        "height",
+        "71.9 m is the least that can be flown",
+    ];
     assert_refused(VehicleKind::FixedWing, &[start, line, orbit, speed], &parts);
 }
 

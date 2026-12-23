@@ -574,6 +574,35 @@ fn a_dead_airspeed_sensor_leaves_it_level_and_flying() {
     }
 }
 
+/// Down a path of 30 degrees in 4 km, at 45.5 m/s. That is 848 Pa, and the most that is believed there is 970 Pa. The
+/// drag is 86 N there: 54 N are the pull of the weight, and the motor gives the rest with 85 % of its throttle.
+#[test]
+fn a_fast_dive_in_thin_air_is_believed() {
+    let (height, airspeed) = (4_000.0, 45.5);
+    let sink = airspeed / 2.0;
+    let attitude = RollPitchHeading {
+        pitch: degrees(-30.0),
+        ..RollPitchHeading::default()
+    };
+    let ahead = airspeed * 30.0_f64.to_radians().cos();
+    let through_air = Vec3::north_east_down::<velocity::meter_per_second>(ahead, 0.0, sink);
+    let trim = physics::FixedWingActuators {
+        throttle: 0.85,
+        ..physics::FixedWingActuators::default()
+    };
+    let mut flight = Flight::from_attitude(geometric(), attitude, through_air, &trim, WINDS[0], height);
+    let control = vehicle(&properties());
+    let flown = flight.fly(10, |time, now| {
+        assert_eq!(control.check_airspeed(now), Ok(()), "after {time} s: {now:?}");
+        CourseSpeedHeight {
+            climb_rate: meters_per_second(-sink),
+            ..straight(0.0, airspeed, height - sink * time)
+        }
+    });
+    println!("{flown:?}");
+    assert!(flown.airspeed[0] > 44.5, "{flown:?}");
+}
+
 /// Let go at rest, with the nose level, almost straight up and almost straight down. The pitot tube reads zero at first
 /// either way, so a dead one makes little difference.
 ///

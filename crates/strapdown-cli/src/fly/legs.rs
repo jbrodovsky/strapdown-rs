@@ -196,7 +196,10 @@ pub(super) fn follower<V: SimulatedVehicle>(
                 Leg::Orbit { .. } => {
                     // Rounded up, so that the radius in the message isn't refused.
                     let least = libm::ceil((leg.speed / course_rate).value * 10.0) / 10.0;
-                    format!("radius_m: {fault}: at this speed and height it must be {least:.1} m or more")
+                    format!(
+                        "radius_m: {fault}: at this speed and height, {least:.1} m is the least that can be flown, and \
+                         exact flight needs more room"
+                    )
                 }
             };
             Section::leg(number).refuse(problem)

@@ -46,13 +46,16 @@ pub(crate) fn microtesla(number: f64) -> MagneticFluxDensity {
     MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(number)
 }
 
-/// Where the plane touches the Earth, at a height of 200 m.
+/// The height at which the plane touches the Earth, in metres.
+pub(crate) const PLANE_HEIGHT: f64 = 200.0;
+
+/// Where the plane touches the Earth.
 pub(crate) fn origin() -> Geodetic {
     let origin = LatitudeLongitude {
         latitude: Angle::new::<angle::degree>(45.0),
         longitude: Angle::new::<angle::degree>(10.0),
     };
-    Geodetic::new(origin, meters(200.0)).unwrap()
+    Geodetic::new(origin, meters(PLANE_HEIGHT)).unwrap()
 }
 
 pub(crate) fn plane() -> TangentPlane {

@@ -335,6 +335,11 @@ up to 20 m/s, and goes up and down at up to 3.3 m/s. The aircraft flies at 21.3 
 at up to 5.1 m/s and descends at up to 7.3 m/s. **The least radius of an orbit doesn't count the wind**, so give an
 orbit more room there: in a wind of a quarter of its airspeed, the aircraft needs 1.6 times the radius.
 
+**The aircraft flies an orbit of the least radius metres off, and the summary shows that only as its distance from
+the leg**, not as a failure. In still air at sea level, it was up to 5 m RMS at 25 m/s and up to 14 m at 31.5 m/s,
+depending on the path law and the attitude controller. At 25 m/s, twice the least radius is enough for 2.3 m or less:
+that is 90 m at sea level. Faster, it takes more than that.
+
 **The vehicle starts in the air**, in steady flight on its course. Places are in metres north and east of the
 start. Heights are above the ellipsoid. A `speed_m_s` is that over the ground for the multirotor, and that
 through the air for the aircraft.

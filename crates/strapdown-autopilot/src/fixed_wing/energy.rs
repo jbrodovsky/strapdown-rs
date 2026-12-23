@@ -140,15 +140,15 @@ impl EnergyControl {
         airspeed_at(dynamic_pressure, density)
     }
 
-    /// The dynamic pressure at sea level in the fastest flight that the control could get into, in Pa: down the
-    /// steepest path that it asks for, with full throttle. There, the drag is the thrust and the pull of the weight
+    /// The dynamic pressure in the fastest flight that the control could get into in air of this `density`, in Pa: down
+    /// the steepest path that it asks for, with full throttle. There, the drag is the thrust and the pull of the weight
     /// together.
-    pub(super) fn pressure_in_the_fastest_dive(&self) -> f64 {
+    pub(super) fn pressure_in_the_fastest_dive(&self, density: f64) -> f64 {
         // Properties in which the drag doesn't grow with the airspeed have no fastest dive.
         if self.drag.slope <= 0.0 {
             return f64::INFINITY;
         }
-        let pull = self.static_thrust + STEEPEST * self.weight;
+        let pull = self.full_thrust(density) + STEEPEST * self.weight;
         (pull - self.drag.at_zero) / self.drag.slope
     }
 

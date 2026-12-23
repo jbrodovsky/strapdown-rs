@@ -22,7 +22,7 @@ use strapdown_physics::{
 
 use crate::flight::{Flight, HEIGHT_LIMIT, Moment, Parts, assert_all_healthy, check_limits, point, rms};
 use crate::sensing::{
-    EXTRA_STATES, InsWith, STATES, State, StateCovariance, add_field, ekf, ins, magnetic_field, meters,
+    EXTRA_STATES, InsWith, PLANE_HEIGHT, STATES, State, StateCovariance, add_field, ekf, ins, magnetic_field, meters,
     meters_per_second, pascals, plane, seconds, sensor_errors, steady_wind, ukf,
 };
 
@@ -63,8 +63,20 @@ fn sensors_with_airspeed() -> SensorErrors {
 /// An Aerosonde in level flight to the north, over the origin of the plane. Its nose points into the wind by as much as
 /// it takes to fly to the north over the ground. `mean_wind` is that of `wind` without its gusts.
 pub(crate) fn world(seed: u64, mean_wind: [f64; 2], wind: Wind) -> Simulator<Aerosonde, 4> {
+    world_at(START_HEIGHT, AIRSPEED, seed, mean_wind, wind)
+}
+
+/// The same at another height in metres and airspeed in m/s. The dynamic pressure should be about the same, because the
+/// attitude and the actuators are.
+pub(crate) fn world_at(
+    height: f64,
+    airspeed: f64,
+    seed: u64,
+    mean_wind: [f64; 2],
+    wind: Wind,
+) -> Simulator<Aerosonde, 4> {
     let [wind_north, wind_east] = mean_wind;
-    let heading = (-wind_east / AIRSPEED).asin();
+    let heading = (-wind_east / airspeed).asin();
     let level = Rot::from_roll_pitch_heading(RollPitchHeading {
         pitch: degrees(3.09),
         heading: Angle::new::<angle::radian>(heading),
@@ -72,10 +84,10 @@ pub(crate) fn world(seed: u64, mean_wind: [f64; 2], wind: Wind) -> Simulator<Aer
     });
     let of_the_air = Vec3::north_east_down::<velocity::meter_per_second>(wind_north, wind_east, 0.0);
     let through_the_air =
-        Vec3::north_east_down::<velocity::meter_per_second>(AIRSPEED * heading.cos(), AIRSPEED * heading.sin(), 0.0);
+        Vec3::north_east_down::<velocity::meter_per_second>(airspeed * heading.cos(), airspeed * heading.sin(), 0.0);
     let attitude = plane().axes() * level;
     let start = BodyState {
-        position: plane().to_ecef(&Vec3::north_east_down::<length::meter>(0.0, 0.0, -50.0)),
+        position: plane().to_ecef(&Vec3::north_east_down::<length::meter>(0.0, 0.0, PLANE_HEIGHT - height)),
         velocity: plane().axes() * (through_the_air + of_the_air),
         attitude,
         rate: attitude.inverse() * earth_rate(),
