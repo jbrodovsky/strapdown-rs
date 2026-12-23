@@ -8,13 +8,13 @@ use orientate::vehicle::path::{IntegralLineOfSight, LineOfSight, PurePursuit, Ve
 use regulate::geometric::{AttitudeController, AttitudeGains};
 use regulate::pid::{Gains, Pid};
 use strapdown::nalgebra::Matrix3;
-use strapdown::uom::si::f64::{Angle, Force, Mass, Time, Velocity};
-use strapdown::uom::si::{angle, force, mass, time, torque, velocity};
+use strapdown::uom::si::f64::{Angle, Force, Length, Mass, Time, Velocity};
+use strapdown::uom::si::{angle, force, length, mass, time, torque, velocity};
 use strapdown::{Body, TorqueVector, Vec3};
 
 use crate::{
-    ControlFault, FixedWingActuators, FixedWingProperties, FixedWingResponse, LevelFlight, PathLaws, PidAttitude,
-    torque_limits,
+    ControlFault, FixedWingActuators, FixedWingProcedures, FixedWingProperties, FixedWingResponse, LandingProcedure,
+    LevelFlight, PathLaws, PidAttitude, torque_limits,
 };
 
 /// How much torque each radian of an attitude error asks for, in N m/rad, and each rad/s of a wrong rate.
@@ -67,6 +67,41 @@ pub fn response() -> FixedWingResponse {
         height_time: seconds(4.0),
         airspeed_time: seconds(3.0),
         learning_time: seconds(6.0),
+        // Without it, a landing in moderate gusts ended up to 270 m from its place.
+        climb_gain: 2.0,
+    }
+}
+
+/// How it takes off, circles and lands. The comments say why each number is what it is.
+///
+/// All of them were tried on simulated flights in wind of up to a quarter of the airspeed, with moderate gusts.
+pub fn procedures() -> FixedWingProcedures {
+    FixedWingProcedures {
+        airspeed: meters_per_second(25.0),
+        launch_speed: meters_per_second(12.0),
+        turning_height: meters(20.0),
+        circle_radius: meters(200.0),
+        room_to_circle: 4.0,
+        on_the_circle: meters(2.0),
+        along_the_circle: degrees(5.0),
+        landing: landing(),
+    }
+}
+
+fn landing() -> LandingProcedure {
+    LandingProcedure {
+        least_wind: meters_per_second(3.0),
+        circle_height: meters(50.0),
+        roll_out: degrees(10.0),
+        line_up_error: meters(10.0),
+        slope_length: meters(500.0),
+        airspeed: meters_per_second(26.0),
+        float: meters(30.0),
+        touchdown_sink_rate: meters_per_second(0.4),
+        flare_time: seconds(1.3),
+        latest_flare: meters(2.0),
+        settling_time: seconds(0.5),
+        standstill_speed: meters_per_second(1.0),
     }
 }
 
@@ -161,6 +196,10 @@ pub fn path_laws(airspeed: Velocity) -> Result<PathLaws, ControlFault> {
 
 fn degrees(number: f64) -> Angle {
     Angle::new::<angle::degree>(number)
+}
+
+fn meters(number: f64) -> Length {
+    Length::new::<length::meter>(number)
 }
 
 fn seconds(number: f64) -> Time {

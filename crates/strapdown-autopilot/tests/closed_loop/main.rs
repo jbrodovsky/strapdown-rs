@@ -21,3 +21,5 @@ mod on_the_ground;
 mod own_estimators;
 mod own_vehicle;
 mod sensing;
+mod sortie;
+mod trial;
