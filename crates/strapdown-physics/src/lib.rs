@@ -41,12 +41,14 @@ extern crate std;
 pub mod body;
 pub mod dynamics;
 pub mod environment;
+pub mod gusts;
 pub mod sensors;
 pub mod trajectory;
 
 pub use body::{AirRelative, BodyState};
 pub use dynamics::{Airframe, FlightDynamics, Loads, MassProperties};
-pub use environment::{Earth, Environment, GustConditions, Gusts, Wind};
+pub use environment::{Earth, Environment, Wind};
+pub use gusts::{GustConditions, Gusts};
 pub use sensors::{GnssErrors, ImuErrors, SimulatedSensors};
 pub use trajectory::{LocalMotion, PrescribedMotion, RollPitchHeadingRate, Stationary, Trajectory, Weave};
 
