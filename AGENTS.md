@@ -15,6 +15,7 @@ Stage 1 is planned in [docs/superpowers/plans](docs/superpowers/plans/).
 - `examples/`: config files for `strapdown replay`.
 - `benchmarks/`: a separate, unpublished workspace that compares v2 with v1.
 - `docs/`: the design and plans. `papers/`: paper sources; their scripts need code on `main`.
+- `attic/`: v1 as it was, to refer back to. Nothing builds, tests or publishes it.
 
 ## Commands
 
