@@ -61,7 +61,7 @@
 //!     },
 //!     Length::new::<length::meter>(100.0),
 //! )?;
-//! let attitude = place.ned_to_ecef() * Rot::identity();
+//! let attitude = place.ned_to_ecef() * Rot::level_north();
 //! let start = BodyState {
 //!     position: place.to_ecef(),
 //!     velocity: Vec3::zeros(),

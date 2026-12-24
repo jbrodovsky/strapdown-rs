@@ -551,7 +551,7 @@ mod tests {
             time: Micros(0),
             position: sample_state().position,
             velocity: Vec3::zeros(),
-            attitude: Rot::identity(),
+            attitude: to_ecef() * Rot::level_north(),
             biases: StartBiases::default(),
             sigmas: StartSigmas {
                 position: Length::new::<length::meter>(2.0),

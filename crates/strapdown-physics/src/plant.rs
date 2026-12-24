@@ -102,7 +102,7 @@ pub trait SimulatedPlant: Plant {
 /// use strapdown::nalgebra::{Matrix3, Vector1};
 /// use strapdown::uom::si::f64::{Mass, Torque};
 /// use strapdown::uom::si::{angular_velocity, length, mass, torque};
-/// use strapdown::{Micros, NavError, Plant, Rot, SensorSample, SensorSource, Vec3};
+/// use strapdown::{Geodetic, Micros, NavError, Plant, Rot, SensorSample, SensorSource, Vec3};
 /// use strapdown_physics::{
 ///     Airframe, BodyState, Conditions, Earth, Environment, FlightDynamics, ImuErrors, Loads, MassProperties,
 ///     Seed, SensorErrors, SensorSuite, Simulator, SimulatorConfig, Wind,
@@ -130,10 +130,11 @@ pub trait SimulatedPlant: Plant {
 ///
 /// let ball = Ball(MassProperties::new(Mass::new::<mass::kilogram>(0.4), Matrix3::identity() * 5e-4)?);
 /// let calm = Environment { earth: Earth::wgs84(), wind: Wind::Calm, magnetic_field: Vec3::zeros() };
+/// let position = Vec3::earth_fixed::<length::kilometer>(6_380.0, 0.0, 0.0);
 /// let spinning = BodyState {
-///     position: Vec3::earth_fixed::<length::kilometer>(6_380.0, 0.0, 0.0),
+///     position,
 ///     velocity: Vec3::zeros(),
-///     attitude: Rot::identity(),
+///     attitude: Geodetic::from_ecef(&position)?.ned_to_ecef() * Rot::level_north(),
 ///     rate: Vec3::forward_right_down::<angular_velocity::radian_per_second>(3.0, 0.0, 0.0),
 /// };
 /// let dynamics = FlightDynamics::new(ball, calm, spinning, Vector1::zeros(), Micros(0));

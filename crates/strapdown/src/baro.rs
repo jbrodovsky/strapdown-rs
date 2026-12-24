@@ -50,7 +50,8 @@ use crate::{Geodetic, NavError, NavState, standard_atmosphere};
 ///     },
 ///     Length::new::<length::meter>(100.0),
 /// )?;
-/// let state: NavState16<f64> = NavState16::new(place.to_ecef(), Vec3::zeros(), Rot::identity());
+/// let attitude = place.ned_to_ecef() * Rot::level_north();
+/// let state: NavState16<f64> = NavState16::new(place.to_ecef(), Vec3::zeros(), attitude);
 /// // The variance of everything is 1, but for the bias, which may be 100 m.
 /// let mut covariance = SMatrix::<f64, 16, 16>::identity();
 /// covariance[(15, 15)] = 100.0 * 100.0;

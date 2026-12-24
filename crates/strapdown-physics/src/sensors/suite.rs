@@ -94,14 +94,16 @@ impl SensorErrors {
 /// ```
 /// use strapdown::uom::si::f64::Length;
 /// use strapdown::uom::si::{length, magnetic_flux_density};
-/// use strapdown::{ImuIncrement, Micros, Rot, Vec3, earth_rate, gravity, standard_atmosphere};
+/// use strapdown::{Geodetic, ImuIncrement, Micros, Rot, Vec3, earth_rate, gravity, standard_atmosphere};
 /// use strapdown_physics::{AirRelative, BodyState, ImuErrors, Seed, SensorErrors, SensorSuite, Truth};
 ///
+/// let position = Vec3::earth_fixed::<length::meter>(6_378_137.0, 0.0, 0.0);
+/// let attitude = Geodetic::from_ecef(&position)?.ned_to_ecef() * Rot::level_north();
 /// let state = BodyState {
-///     position: Vec3::earth_fixed::<length::meter>(6_378_137.0, 0.0, 0.0),
+///     position,
 ///     velocity: Vec3::zeros(),
-///     attitude: Rot::identity(),
-///     rate: Rot::identity() * earth_rate(),
+///     attitude,
+///     rate: attitude.inverse() * earth_rate(),
 /// };
 /// let truth = Truth {
 ///     state,

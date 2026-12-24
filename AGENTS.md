@@ -25,20 +25,25 @@ Stage 1 is planned in [docs/superpowers/plans](docs/superpowers/plans/).
 
 ## Commands
 
-Plain cargo; `rust-toolchain.toml` pins Rust 1.100. These are what CI runs:
+[`just`](https://github.com/casey/just) is the task runner: `cargo install just`, or your system's package. The
+[`justfile`](justfile) wraps plain cargo, and `rust-toolchain.toml` pins Rust 1.100. Before pushing, run `just ci`,
+which runs these CI jobs:
 
 ```bash
-cargo fmt-check   # cargo fmt --all --check
-cargo lint        # cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace --release
-cargo docs        # cargo doc --workspace --no-deps
-cargo build -p strapdown -p strapdown-physics --target thumbv7em-none-eabihf
-cargo deny --locked check   # licenses, sources, duplicates, advisories: `cargo install cargo-deny`
-cargo deny --locked --manifest-path benchmarks/Cargo.toml --config deny.toml check licenses
-uvx --with-requirements docs/requirements.txt mkdocs build --strict   # the user guide; `mkdocs serve` shows it
-cargo tree --workspace -e normal,build --prefix none   # must list no cc, cmake or bindgen
-(cd benchmarks && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked --release)
+just fmt          # formatting; `just fmt-fix` applies it
+just deny         # licenses, sources, duplicates: `cargo install cargo-deny`
+just clippy       # every warning is an error
+just test         # in release with overflow checks, then the doctests
+just rustdoc
+just user-guide   # strict build of the user guide; needs uv
+just bare-metal   # the no_std crates for thumbv7em-none-eabihf
+just no-c         # no dependency may need a C compiler
+just benchmarks   # format, lint and test benchmarks/
 ```
+
+`just serve` shows the user guide, `just examples` runs the programs it quotes, `just figures` redraws their figures,
+and `just audit` checks for security advisories. `just` alone lists every recipe. If a CI job changes, change its
+recipe too.
 
 Building `benchmarks/` compiles PX4's C++ for the `ekf2` crate. That needs a C++17 compiler and
 libclang with clang's own headers: `apt install g++ clang libclang-dev` on Debian and Ubuntu. If the

@@ -71,7 +71,7 @@
 //!     },
 //!     Length::new::<length::kilometer>(1.0),
 //! )?;
-//! let attitude = Rot::identity();
+//! let attitude = place.ned_to_ecef() * Rot::level_north();
 //! let at_rest = BodyState {
 //!     position: place.to_ecef(),
 //!     velocity: Vec3::zeros(),

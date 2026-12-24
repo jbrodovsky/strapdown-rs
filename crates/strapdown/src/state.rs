@@ -49,47 +49,55 @@ use crate::{
 ///
 /// ```
 /// use strapdown::uom::si::length;
-/// use strapdown::{NavState15, Rot, Vec3, units};
+/// use strapdown::{Geodetic, NavState15, Rot, Vec3, units};
 ///
 /// let position = Vec3::earth_fixed::<length::kilometer>(6378.137, 0.0, 0.0);
+/// let attitude = Geodetic::from_ecef(&position)?.ned_to_ecef() * Rot::level_north();
 /// // An accelerometer that reads 20 mg too much along its forward axis.
 /// let accel_bias = Vec3::forward_right_down::<units::milli_standard_gravity>(20.0, 0.0, 0.0);
 /// let state: NavState15<f64> =
-///     NavState15::new(position, Vec3::zeros(), Rot::identity()).with_biases(accel_bias, Vec3::zeros());
+///     NavState15::new(position, Vec3::zeros(), attitude).with_biases(accel_bias, Vec3::zeros());
 /// assert_eq!(state.accel_bias(), accel_bias);
+/// # Ok::<(), strapdown::NavError>(())
 /// ```
 ///
 /// With one extra state there are 16 dimensions:
 ///
 /// ```
 /// use strapdown::uom::si::length;
-/// use strapdown::{NavState, Rot, Vec3};
+/// use strapdown::{Geodetic, NavState, Rot, Vec3};
 ///
 /// let position = Vec3::earth_fixed::<length::kilometer>(6378.137, 0.0, 0.0);
-/// let state: NavState<f64, 1, 16> = NavState::new(position, Vec3::zeros(), Rot::identity());
+/// let attitude = Geodetic::from_ecef(&position)?.ned_to_ecef() * Rot::level_north();
+/// let state: NavState<f64, 1, 16> = NavState::new(position, Vec3::zeros(), attitude);
 /// assert_eq!(state.gyro_bias(), Vec3::zeros());
+/// # Ok::<(), strapdown::NavError>(())
 /// ```
 ///
 /// With 15, it does not build:
 ///
 /// ```compile_fail,E0080
 /// use strapdown::uom::si::length;
-/// use strapdown::{NavState, Rot, Vec3};
+/// use strapdown::{Geodetic, NavState, Rot, Vec3};
 ///
 /// let position = Vec3::earth_fixed::<length::kilometer>(6378.137, 0.0, 0.0);
-/// let state: NavState<f64, 1, 15> = NavState::new(position, Vec3::zeros(), Rot::identity());
+/// let attitude = Geodetic::from_ecef(&position)?.ned_to_ecef() * Rot::level_north();
+/// let state: NavState<f64, 1, 15> = NavState::new(position, Vec3::zeros(), attitude);
 /// assert_eq!(state.gyro_bias(), Vec3::zeros());
+/// # Ok::<(), strapdown::NavError>(())
 /// ```
 ///
 /// Nor does it with two extra states, because there is no sensor that has them:
 ///
 /// ```compile_fail,E0080
 /// use strapdown::uom::si::length;
-/// use strapdown::{NavState, Rot, Vec3};
+/// use strapdown::{Geodetic, NavState, Rot, Vec3};
 ///
 /// let position = Vec3::earth_fixed::<length::kilometer>(6378.137, 0.0, 0.0);
-/// let state: NavState<f64, 2, 17> = NavState::new(position, Vec3::zeros(), Rot::identity());
+/// let attitude = Geodetic::from_ecef(&position)?.ned_to_ecef() * Rot::level_north();
+/// let state: NavState<f64, 2, 17> = NavState::new(position, Vec3::zeros(), attitude);
 /// assert_eq!(state.gyro_bias(), Vec3::zeros());
+/// # Ok::<(), strapdown::NavError>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct NavState<T: RealField + Copy, const E: usize, const N: usize> {
@@ -430,8 +438,8 @@ mod tests {
 
     #[test]
     fn a_new_state_has_no_biases_and_no_extra_states() {
-        let position = place(45.0, -75.0, 100.0).to_ecef();
-        let state: NavState16<f32> = NavState::new(position, Vec3::zeros(), Rot::identity());
+        let NavState { position, attitude, .. } = state_at(Vec3::zeros());
+        let state: NavState16<f32> = NavState::new(position, Vec3::zeros(), attitude);
         assert_eq!(state.position, position);
         assert_eq!(state.accel_bias(), Vec3::zeros());
         assert_eq!(state.gyro_bias(), Vec3::zeros());
@@ -444,11 +452,17 @@ mod tests {
         let mag = Vec3::forward_right_down::<magnetic_flux_density::tesla>(1e-6, -2e-6, 5e-7);
         let state = state_at(Vec3::zeros()).with_baro_bias(baro).with_mag_bias(mag);
         assert_eq!((state.baro_bias(), state.mag_bias()), (None, None));
-        let state = NavState16::<f64>::new(Vec3::zeros(), Vec3::zeros(), Rot::identity())
+        let NavState {
+            position,
+            velocity,
+            attitude,
+            ..
+        } = state;
+        let state = NavState16::<f64>::new(position, velocity, attitude)
             .with_baro_bias(baro)
             .with_mag_bias(mag);
         assert_eq!((state.baro_bias(), state.mag_bias()), (Some(baro), None));
-        let without = NavState19::<f64>::new(Vec3::zeros(), Vec3::zeros(), Rot::identity());
+        let without = NavState19::<f64>::new(position, velocity, attitude);
         let state = without.with_baro_bias(baro).with_mag_bias(mag);
         assert_eq!((state.baro_bias(), state.mag_bias()), (Some(baro), Some(mag)));
         // The order of the error state.
@@ -619,11 +633,12 @@ mod tests {
 
     #[test]
     fn mechanizing_leaves_biases_and_extra_states_alone() {
-        let mut state: NavState16<f32> = NavState::new(place(0.0, 0.0, 0.0).to_ecef(), Vec3::zeros(), Rot::identity())
-            .with_biases(
-                Vec3::forward_right_down::<acceleration::meter_per_second_squared>(0.1, 0.2, 0.3),
-                Vec3::forward_right_down::<angular_velocity::radian_per_second>(0.01, 0.02, 0.03),
-            );
+        let start = place(0.0, 0.0, 0.0);
+        let attitude = start.ned_to_ecef() * Rot::level_north();
+        let mut state: NavState16<f32> = NavState::new(start.to_ecef(), Vec3::zeros(), attitude).with_biases(
+            Vec3::forward_right_down::<acceleration::meter_per_second_squared>(0.1, 0.2, 0.3),
+            Vec3::forward_right_down::<angular_velocity::radian_per_second>(0.01, 0.02, 0.03),
+        );
         state.extra = Vector1::new(4.0);
         let motion = Motion {
             rotation: Vec3::zeros(),
