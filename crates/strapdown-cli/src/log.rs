@@ -15,8 +15,7 @@
 //! | `/solution/<name>` | [`LogItem::Solution`] |
 //! | `/report/<name>` | [`LogItem::Report`] |
 //! | `/truth` | [`LogItem::Truth`] |
-//! | `/actuators` | [`LogItem::Actuators`] |
-//! | `/path` | [`LogItem::Path`] |
+//! | `/extra/<name>` | [`LogItem::Extra`] |
 //!
 //! Only a simulated flight has the last three. A replay passes over them, as it does over solutions and reports, so
 //! that no estimator ever sees the truth.
@@ -26,6 +25,9 @@
 //!
 //! The first field of every message is `vehicle`, the [number](VehicleId) of the vehicle that it is about. In a log of a
 //! single vehicle, that is 0. A replay takes a log of one vehicle only.
+//!
+//! Another program can log things of its own beside these, each on a channel that begins with `/extra/`. Only `vehicle`
+//! and `time_us` have a meaning here.
 //!
 //! The names of the JSON fields carry their units. Matrices are lists of rows, and quaternions are
 //! `[w, x, y, z]`. Times are whole microseconds in the JSON, which is what a [`LogReader`] reads.
@@ -61,22 +63,21 @@ use mcap::sans_io::{LinearReadEvent, LinearReader, LinearReaderOptions};
 use mcap::{McapError, WriteOptions, Writer};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use strapdown::uom::si::f64::{AngularVelocity, Velocity};
+use strapdown::uom::si::f64::Velocity;
 use strapdown::{MeasurementReport, Micros, NavSolution, SensorEvent, SensorSample, SensorSource, StartState};
-use strapdown_autopilot::{FixedWingActuators, PathSetpoint};
 use strapdown_physics::{BodyState, VehicleId};
 
-pub(crate) use solution_interval::SolutionInterval;
+pub use solution_interval::SolutionInterval;
 
-use flight_records::{ActuatorsRecord, PathRecord, TruthRecord};
 use records::{
-    AirspeedRecord, BaroRecord, GapRecord, GnssRecord, ImuRecord, MagRecord, OfVehicle, RangeRecord, ReportRecord,
-    SolutionRecord, StartRecord, VehicleRecord,
+    AirspeedRecord, BaroRecord, ExtraRecord, GapRecord, GnssRecord, ImuRecord, MagRecord, OfVehicle, RangeRecord,
+    ReadExtraRecord, ReportRecord, SolutionRecord, StartRecord, VehicleRecord,
 };
+use truth_record::TruthRecord;
 
-mod flight_records;
 mod records;
 mod solution_interval;
+mod truth_record;
 
 /// The name of the metadata record that marks a log.
 const METADATA_NAME: &str = "strapdown";
@@ -100,8 +101,7 @@ const RANGE: &str = "/range";
 const SOLUTION: &str = "/solution/";
 const REPORT: &str = "/report/";
 const TRUTH: &str = "/truth";
-const ACTUATORS: &str = "/actuators";
-const PATH: &str = "/path";
+const EXTRA: &str = "/extra/";
 
 /// The size past which a chunk is closed, in bytes.
 const CHUNK_BYTES: u64 = 64 * 1024;
@@ -138,21 +138,15 @@ pub enum LogItem {
     },
     /// What a simulated vehicle truly did.
     Truth(FlightTruth),
-    /// What the autopilot of a flight set the actuators to.
-    Actuators {
-        /// From when on.
+    /// Something that this crate knows nothing about, such as what an autopilot set the actuators to. A
+    /// [`Segment`] passes over it, and so does a replay.
+    Extra {
+        /// Which kind of thing it is. Its channel is `/extra/<name>`.
+        name: String,
+        /// When it was.
         time: Micros,
-        /// The settings.
-        settings: ActuatorSettings,
-    },
-    /// What the path of a flight asked for.
-    Path {
-        /// When.
-        time: Micros,
-        /// Which leg it was, counted from 1.
-        leg: usize,
-        /// The setpoint.
-        setpoint: PathSetpoint,
+        /// The other fields of its JSON object. None can be called `vehicle` or `time_us`.
+        fields: serde_json::Map<String, serde_json::Value>,
     },
 }
 
@@ -174,15 +168,6 @@ pub struct FlightTruth {
     pub state: BodyState,
     /// How fast it moves through the air.
     pub airspeed: Velocity,
-}
-
-/// What the actuators of a vehicle are set to.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ActuatorSettings {
-    /// The speed of each rotor of a multirotor, in the order of [`strapdown_autopilot::multirotor`].
-    Multirotor([AngularVelocity; 4]),
-    /// The control surfaces and the throttle of a fixed-wing.
-    FixedWing(FixedWingActuators),
 }
 
 /// Why a log could not be written or read. Every message starts with the path of the file.
@@ -486,13 +471,9 @@ impl LogWriter {
                 truth.time,
                 &TruthRecord::from(truth),
             ),
-            LogItem::Actuators { time, settings } => {
-                let record = ActuatorsRecord::new(*time, settings);
-                self.encoded(vehicle, ACTUATORS.to_owned(), *time, *time, &record)
-            }
-            LogItem::Path { time, leg, setpoint } => {
-                let record = PathRecord::new(*time, *leg, setpoint);
-                self.encoded(vehicle, PATH.to_owned(), *time, *time, &record)
+            LogItem::Extra { name, time, fields } => {
+                let channel = format!("{EXTRA}{name}");
+                self.encoded(vehicle, channel, *time, *time, &ExtraRecord::new(*time, fields))
             }
         }
     }
@@ -839,8 +820,6 @@ impl LogReader {
             AIRSPEED => LogItem::Event(self.json::<AirspeedRecord>(channel, data)?.into()),
             RANGE => LogItem::Event(self.json::<RangeRecord>(channel, data)?.into()),
             TRUTH => LogItem::Truth(self.json::<TruthRecord>(channel, data)?.into()),
-            ACTUATORS => self.json::<ActuatorsRecord>(channel, data)?.into(),
-            PATH => self.json::<PathRecord>(channel, data)?.into(),
             _ => {
                 if let Some(name) = channel.strip_prefix(SOLUTION) {
                     LogItem::Solution {
@@ -852,6 +831,8 @@ impl LogReader {
                         name: name.to_owned(),
                         report: self.json::<ReportRecord>(channel, data)?.into(),
                     }
+                } else if let Some(name) = channel.strip_prefix(EXTRA) {
+                    self.json::<ReadExtraRecord>(channel, data)?.into_item(name)
                 } else {
                     return Err(LogError::UnknownChannel {
                         path: self.path.clone(),

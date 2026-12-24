@@ -597,7 +597,8 @@ it back a piece at a time, so a long recording is never in memory whole.
   leaves them out if all are zero, as in a recording.
 - A log leaves out the standard deviation of a barometer's or a magnetometer's bias if the start's `StartSigmas`
   have zero for it. A reader gives zero for one that isn't there.
-- Only the log of a flight has the truth, the actuators and what the path asked for. `replay` passes over them.
+- The log of a flight also has the truth. Programs can add records of their own on channels that begin with `/extra/`,
+  as `fly` does for the actuators and what the path asked for. `replay` passes over all of these.
 - A log takes about 300 bytes per message, so an hour of 100 Hz IMU data is about 100 MB. Logs are
   not compressed, because the compressors that MCAP names need a C compiler.
 

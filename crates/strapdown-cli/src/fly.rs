@@ -19,6 +19,7 @@
 
 mod abilities;
 mod error;
+mod flight_record;
 mod legs;
 mod limits;
 mod link;
@@ -49,6 +50,7 @@ use crate::replay::AnyIns;
 
 pub(crate) use abilities::{Abilities, mission_style};
 pub use error::{BadEnd, FlightError, FlightPart};
+pub use flight_record::{ActuatorSettings, FlightRecord};
 pub use mission_total::{MissionSummary, StageSummary, TouchdownSummary};
 pub use summary::{FlightSummary, LegSummary, MeasurementSummary, NavigationError, OutageSummary, PartFailure, Size};
 

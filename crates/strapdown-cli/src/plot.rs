@@ -11,7 +11,7 @@ use strapdown::nalgebra::Vector2;
 use strapdown::uom::si::length;
 use strapdown::{Ecef, Geodetic, Micros, Position, TangentPlane, Vec3};
 
-pub(crate) use over_time::TimePlot;
+pub use over_time::TimePlot;
 
 /// The most points that a line or the fixes keep. A point takes about 15 bytes of a line and 40 of
 /// the fixes, so they take about 0.3 and 0.8 MB.
@@ -48,7 +48,7 @@ const DASHES: [&str; 3] = ["none", "12 6", "3 6"];
 
 /// The ground tracks of some estimators, and the fixes.
 #[derive(Debug)]
-pub(crate) struct GroundTrack {
+pub struct GroundTrack {
     /// The plane whose origin is the start of the first run.
     plane: Option<TangentPlane>,
     fixes: Points,
@@ -58,7 +58,7 @@ pub(crate) struct GroundTrack {
 
 impl GroundTrack {
     /// A plot with one line for each of `names`, whose points are at least `spacing` apart.
-    pub(crate) fn new<'a>(names: impl Iterator<Item = &'a str>, spacing: Micros) -> Self {
+    pub fn new<'a>(names: impl Iterator<Item = &'a str>, spacing: Micros) -> Self {
         Self {
             plane: None,
             fixes: Points::new(FIX_SPACING),
@@ -67,7 +67,7 @@ impl GroundTrack {
     }
 
     /// Begins a run at `position`. No line joins it to the one before it.
-    pub(crate) fn start_run(&mut self, position: &Vec3<Ecef, Position>) {
+    pub fn start_run(&mut self, position: &Vec3<Ecef, Position>) {
         if self.plane.is_none() {
             // A position without a latitude has no plane, but no estimator starts there either.
             self.plane = Geodetic::from_ecef(position).ok().map(TangentPlane::new);
@@ -79,28 +79,28 @@ impl GroundTrack {
     }
 
     /// Adds a fix.
-    pub(crate) fn add_fix(&mut self, time: Micros, position: &Vec3<Ecef, Position>) {
+    pub fn add_fix(&mut self, time: Micros, position: &Vec3<Ecef, Position>) {
         if let Some(plane) = &self.plane {
             self.fixes.push(time, on_plane(plane, position));
         }
     }
 
-    /// Adds where the estimator at `index` among the names was at `time`.
-    pub(crate) fn add_solution(&mut self, index: usize, time: Micros, position: &Vec3<Ecef, Position>) {
+    /// Adds where the estimator at `index` among the names was at `time`. If there is no such name, it does nothing.
+    pub fn add_solution(&mut self, index: usize, time: Micros, position: &Vec3<Ecef, Position>) {
         if let (Some(plane), Some((_, track))) = (&self.plane, self.tracks.get_mut(index)) {
             track.push(time, on_plane(plane, position));
         }
     }
 
     /// Breaks the line at `index`: nothing joins its next point to the last one.
-    pub(crate) fn break_line(&mut self, index: usize) {
+    pub fn break_line(&mut self, index: usize) {
         if let Some((_, track)) = self.tracks.get_mut(index) {
             track.start_run();
         }
     }
 
     /// Adds a whole line of its own to the track at `index`, through `points` north and east of the first start in metres.
-    pub(crate) fn add_line(&mut self, index: usize, points: &[Vector2<f64>]) {
+    pub fn add_line(&mut self, index: usize, points: &[Vector2<f64>]) {
         if let Some((_, track)) = self.tracks.get_mut(index) {
             track.start_run();
             for point in points {
@@ -113,7 +113,7 @@ impl GroundTrack {
     }
 
     /// The plot as an SVG file.
-    pub(crate) fn svg(&self) -> String {
+    pub fn svg(&self) -> String {
         let mut svg = String::new();
         // Writing to a string cannot fail.
         self.draw(&mut svg).ok();

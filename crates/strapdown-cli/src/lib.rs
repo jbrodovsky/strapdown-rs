@@ -9,17 +9,17 @@
 //! [`plan`].
 
 pub mod config;
-mod files;
+pub mod files;
 pub mod fly;
 pub mod import;
 pub mod log;
 pub mod magnetic_field;
 mod outcomes;
 pub mod plan;
-mod plot;
+pub mod plot;
 pub mod replay;
 pub mod score;
-mod table;
+pub mod table;
 
 pub use files::FileError;
 pub use outcomes::OutcomeCounts;

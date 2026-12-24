@@ -7,8 +7,8 @@ use std::process::{Command, Output as Printed};
 use strapdown::uom::si::{length, velocity};
 use strapdown::{Geodetic, LatitudeLongitude, MeasurementKind, Micros, NavSolution, SensorSample, TangentPlane};
 use strapdown_cli::config::{FlightConfig, LegConfig, VehicleKind, WindConfig};
-use strapdown_cli::fly::{self, BadEnd, FlightError, FlightPart};
-use strapdown_cli::log::{ActuatorSettings, FlightTruth, LogItem};
+use strapdown_cli::fly::{self, ActuatorSettings, BadEnd, FlightError, FlightPart, FlightRecord};
+use strapdown_cli::log::{FlightTruth, LogItem};
 use strapdown_cli::{FileError, OutcomeCounts};
 
 use crate::common::{file, folder, names, one_line, read_log};
@@ -162,10 +162,10 @@ fn an_error_is_also_given_in_standard_deviations() {
 fn flown(items: &[LogItem]) -> (Vec<ActuatorSettings>, Vec<usize>) {
     let (mut actuators, mut legs) = (Vec::new(), Vec::new());
     for item in items {
-        match item {
-            LogItem::Actuators { settings, .. } => actuators.push(*settings),
-            LogItem::Path { leg, .. } => legs.push(*leg),
-            _ => {}
+        match FlightRecord::from_item(item).unwrap() {
+            Some(FlightRecord::Actuators { settings, .. }) => actuators.push(settings),
+            Some(FlightRecord::Path { leg, .. }) => legs.push(leg),
+            None => {}
         }
     }
     legs.dedup();

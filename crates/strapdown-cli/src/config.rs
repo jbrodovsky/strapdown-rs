@@ -385,7 +385,7 @@ impl Output {
     }
 
     /// The least time between two solutions in the log, or `None` if the number can't be used.
-    pub(crate) fn solution_interval(&self) -> Option<Micros> {
+    pub fn solution_interval(&self) -> Option<Micros> {
         Micros::from_seconds(self.solution_interval_s)
     }
 }

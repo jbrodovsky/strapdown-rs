@@ -13,10 +13,11 @@ use strapdown_autopilot::PathSetpoint;
 use strapdown_physics::VehicleId;
 
 use super::error::{FlightError, Section};
+use super::flight_record::{ActuatorSettings, FlightRecord};
 use super::legs::PlannedLeg;
 use crate::config::Output;
 use crate::files::{FileError, Unfinished, io_error};
-use crate::log::{ActuatorSettings, FlightTruth, LogError, LogItem, LogWriter, SolutionInterval};
+use crate::log::{FlightTruth, LogError, LogItem, LogWriter, SolutionInterval};
 use crate::plot::{GroundTrack, TimePlot};
 
 /// The least time between two points of a line in the plots. A multirotor flies 1 m in it, and an aircraft 5 m.
@@ -196,23 +197,26 @@ impl Recorder {
         let (name, solution) = (self.name.clone(), moment.solution);
         self.log.write(VEHICLE, &LogItem::Solution { name, solution })?;
         self.log.write(VEHICLE, &LogItem::Truth(moment.truth))?;
-        self.log.write(
-            VEHICLE,
-            &LogItem::Actuators {
-                time,
-                settings: moment.actuators,
-            },
-        )?;
+        self.write_record(&FlightRecord::Actuators {
+            time,
+            settings: moment.actuators,
+        })?;
         moment.setpoint.map_or(Ok(()), |setpoint| {
-            self.log.write(
-                VEHICLE,
-                &LogItem::Path {
-                    time,
-                    leg: moment.leg,
-                    setpoint,
-                },
-            )
+            self.write_record(&FlightRecord::Path {
+                time,
+                leg: moment.leg,
+                setpoint,
+            })
         })
+    }
+
+    fn write_record(&mut self, record: &FlightRecord) -> Result<(), LogError> {
+        let item = record.to_item().map_err(|cause| LogError::Encode {
+            path: self.unfinished_log.path().to_owned(),
+            channel: record.channel().to_owned(),
+            cause,
+        })?;
+        self.log.write(VEHICLE, &item)
     }
 
     /// Writes the last moment and the plots, and gives all three files their names.
@@ -396,11 +400,13 @@ mod tests {
                     solution: moment.solution,
                 },
                 LogItem::Truth(moment.truth),
-                LogItem::Actuators {
+                FlightRecord::Actuators {
                     time,
                     settings: moment.actuators,
-                },
-                LogItem::Path { time, leg: 3, setpoint },
+                }
+                .to_item()
+                .unwrap(),
+                FlightRecord::Path { time, leg: 3, setpoint }.to_item().unwrap(),
             ]);
         }
         let log = LogReader::open(&folder.join("flight.mcap")).unwrap();

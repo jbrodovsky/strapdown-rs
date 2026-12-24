@@ -29,8 +29,8 @@ use strapdown_autopilot::{
 use strapdown_cli::config::{
     ControllerKind, Date, EstimatorConfig, EstimatorKind, FlightConfig, GuidanceConfig, SensorsConfig, VehicleKind,
 };
-use strapdown_cli::fly;
-use strapdown_cli::log::{ActuatorSettings, FlightTruth, LogItem};
+use strapdown_cli::fly::{self, ActuatorSettings, FlightRecord};
+use strapdown_cli::log::{FlightTruth, LogItem};
 use strapdown_cli::magnetic_field::earth_magnetic_field;
 use strapdown_cli::replay::AnyIns;
 use strapdown_physics as physics;
@@ -251,12 +251,11 @@ fn check<F, L, A, V>(
             let expected = [
                 LogItem::Solution { name, solution },
                 LogItem::Truth(truth),
-                LogItem::Actuators { time, settings },
+                FlightRecord::Actuators { time, settings }.to_item().unwrap(),
             ];
-            let path = setpoint.map(|setpoint| LogItem::Path {
-                time,
-                leg: number,
-                setpoint,
+            let path = setpoint.map(|setpoint| {
+                let leg = number;
+                FlightRecord::Path { time, leg, setpoint }.to_item().unwrap()
             });
             for expected in expected.into_iter().chain(path) {
                 assert_eq!(*logged.next().unwrap(), expected);

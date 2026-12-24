@@ -14,7 +14,7 @@ const OTHER_NAMES: u32 = 9;
 /// If it is dropped before that, the file is removed. Close the file first: some systems do not
 /// remove an open one.
 #[derive(Debug)]
-pub(crate) struct Unfinished {
+pub struct Unfinished {
     path: PathBuf,
     output: PathBuf,
     in_place: bool,
@@ -40,7 +40,7 @@ pub enum FileError {
     },
     /// Every name that an unfinished file could have is taken.
     #[error(
-        "{}: this file and {others} more like it exist; remove those that `strapdown` left when it was killed",
+        "{}: this file and {others} more like it exist; remove those that a killed program left",
         path.display()
     )]
     NoFreeName {
@@ -52,15 +52,19 @@ pub enum FileError {
 }
 
 /// Makes a [`FileError::Io`] about `path`.
-pub(crate) fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> FileError {
+pub fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> FileError {
     let path = path.to_owned();
     move |cause| FileError::Io { path, cause }
 }
 
 impl Unfinished {
     /// Creates the file that is to become `output`, under the first name that nothing has:
-    /// `<output>.partial`, `<output>.partial-1` and so on up to 9. A folder that is called `output` is refused.
-    pub(crate) fn create(output: &Path) -> Result<(Self, File), FileError> {
+    /// `<output>.partial`, `<output>.partial-1` and so on up to 9.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`FileError`] if `output` is a folder, all of these names are taken, or the file can't be made.
+    pub fn create(output: &Path) -> Result<(Self, File), FileError> {
         if output.is_dir() {
             return Err(FileError::NotAFile {
                 path: output.to_owned(),
@@ -95,18 +99,26 @@ impl Unfinished {
     }
 
     /// Where the file is until it is put in its place.
-    pub(crate) fn path(&self) -> &Path {
+    pub fn path(&self) -> &Path {
         &self.path
     }
 
     /// Gives the file its name, replacing any file that has it.
-    pub(crate) fn put_in_place(self) -> Result<(), FileError> {
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`FileError`] if the file can't be renamed.
+    pub fn put_in_place(self) -> Result<(), FileError> {
         let output = self.output.clone();
         self.put_at(&output)
     }
 
     /// Gives the file another name than the one that it was created for, replacing any file that has it.
-    pub(crate) fn put_at(mut self, output: &Path) -> Result<(), FileError> {
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`FileError`] if the file can't be renamed.
+    pub fn put_at(mut self, output: &Path) -> Result<(), FileError> {
         fs::rename(&self.path, output).map_err(io_error(output))?;
         self.in_place = true;
         Ok(())

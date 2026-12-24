@@ -13,10 +13,10 @@ use strapdown_autopilot::{
 use strapdown_physics as physics;
 use strapdown_physics::{Airframe, Environment, FlightDynamics, Ground, Launcher};
 
+use super::flight_record::ActuatorSettings;
 use super::parts::AnyAttitudeLaw;
 use super::world::Start;
 use crate::config::ControllerKind;
-use crate::log::ActuatorSettings;
 
 /// The least speed over the ground at which an aircraft must be able to fly straight against the wind, in m/s.
 const LEAST_HEADWAY: f64 = 1.0;

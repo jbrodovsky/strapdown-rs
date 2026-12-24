@@ -12,8 +12,9 @@ use strapdown::{
 use strapdown_autopilot::FixedWingActuators;
 use strapdown_physics::BodyState;
 
+use super::flight_record::ActuatorSettings;
 use super::recorder::Moment;
-use crate::log::{ActuatorSettings, FlightTruth};
+use crate::log::FlightTruth;
 
 /// A new empty folder for the files of the test `name`.
 pub(super) fn scratch(name: &str) -> PathBuf {
