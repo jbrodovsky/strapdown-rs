@@ -7,8 +7,8 @@
 //! events that an estimator takes, from a seed.
 //!
 //! [`SensorSuite`] is for a vehicle that a simulator flies. It has the same IMU and receiver, and a
-//! barometer, a magnetometer, an airspeed sensor and a range finder ([`SensorErrors`]). They measure
-//! the [`Truth`] that the simulator gives them, and all but the IMU can report late.
+//! barometer, a magnetometer, an airspeed sensor, a range finder, odometry and a pose tracker ([`SensorErrors`]). They
+//! measure the [`Truth`] that the simulator gives them, and all but the IMU can report late.
 //!
 //! [`FlightDynamics`] simulates a vehicle that moves by the forces and torques on it, with gravity, air and
 //! wind from an [`Environment`]. The vehicle is an [`Airframe`]: it says how heavy it is and what acts on it,
@@ -20,6 +20,9 @@
 //! A [`Simulator`] is such a vehicle with a [`SensorSuite`] on board. It is a [`Plant`](strapdown::Plant): it gives
 //! sensor events and takes commands, so an autopilot can fly it. As a [`SimulatedPlant`], it also says where the vehicle
 //! truly is.
+//!
+//! A [`DifferentialRover`] is a robot on flat ground that steers with its two driven wheels. It is a [`Plant`](strapdown::Plant)
+//! with the same sensors, but it moves as its wheels roll, without forces.
 //!
 //! Several vehicles can be in one run. Each has a [`VehicleId`], which its [`Seed`] holds, so that no two of them draw
 //! the same random numbers.
@@ -63,6 +66,7 @@ pub mod launcher;
 pub mod multirotor;
 pub mod plant;
 mod resting;
+pub mod rover;
 pub mod seed;
 pub mod sensors;
 pub mod trajectory;
@@ -76,10 +80,11 @@ pub use gusts::{GustConditions, Gusts};
 pub use launcher::Launcher;
 pub use multirotor::{Feet, Multirotor, Rotors};
 pub use plant::{SimulatedPlant, Simulator, SimulatorConfig};
+pub use rover::{DifferentialRover, RoverConfig};
 pub use seed::{Seed, VehicleId};
 pub use sensors::{
-    AirspeedErrors, BaroErrors, GnssErrors, ImuErrors, MagErrors, RangeErrors, ReadingErrors, SensorErrors,
-    SensorSuite, SimulatedSensors, Truth,
+    AirspeedErrors, BaroErrors, GnssErrors, ImuErrors, MagErrors, OdometryErrors, PoseErrors, RangeErrors,
+    ReadingErrors, SensorErrors, SensorSuite, SimulatedSensors, Truth,
 };
 pub use trajectory::{LocalMotion, PrescribedMotion, RollPitchHeadingRate, Stationary, Trajectory, Weave};
 
