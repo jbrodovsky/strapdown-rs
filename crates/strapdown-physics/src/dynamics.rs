@@ -366,7 +366,19 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
 
     /// Lets `duration` pass, in one step, while the actuators are told to do `actuators`.
     ///
-    /// Steps of 1 ms are short enough for small vehicles, whose motors lag by 5 ms or more. Gusts are held over a step.
+    /// Steps of 1 ms are short enough for small vehicles, whose motors lag by 5 ms or more. **In the air, take none longer
+    /// than 10 ms.** After 4 s of hard turning to and fro, this is how far an x500 and an [`Aerosonde`](crate::Aerosonde)
+    /// were from where steps of 0.1 ms took them:
+    ///
+    /// | Step | x500 | Aerosonde |
+    /// |---|---|---|
+    /// | 1 ms | under 1 µm, 1e-7° | under 1 µm, 1e-9° |
+    /// | 10 ms | 0.4 mm, 0.0015° | 4 µm, 1e-5° |
+    /// | 20 ms | 2 cm, 0.4° | 0.1 mm, 0.0003° |
+    /// | 50 ms | 2 m, 48° | 8 cm, 0.2° |
+    /// | 100 ms | an error | an error |
+    ///
+    /// That was in calm air. Gusts are held over a step, so a longer one also leaves out the quickest of them.
     ///
     /// They are short enough for the [ground](crate::ground) too. A landing does end a few millimetres elsewhere with
     /// other steps, because a step can't tell when within it the first point touched. Steps of 1 ms and of 0.1 ms ended
