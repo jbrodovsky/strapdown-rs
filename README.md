@@ -1,3 +1,18 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/banner-dark.svg">
+    <img alt="strapdown: Inertial navigation in Rust. Written the way the math is written." src="docs/assets/brand/banner-light.svg" width="100%">
+  </picture>
+</p>
+
+<p align="center">
+  <a href="https://github.com/jbrodovsky/strapdown-rs/actions/workflows/ci.yml?query=branch%3Av2"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/jbrodovsky/strapdown-rs/ci.yml?branch=v2&style=flat-square&logo=github&label=CI"></a>
+  <a href="#what-works-today"><img alt="status: v2 in development" src="https://img.shields.io/badge/status-v2%20in%20development-orange?style=flat-square"></a>
+  <a href="#which-crate-does-what"><img alt="no_std, allocation-free" src="https://img.shields.io/badge/no__std-allocation--free-6D3BB0?style=flat-square"></a>
+  <a href="rust-toolchain.toml"><img alt="MSRV 1.100" src="https://img.shields.io/badge/MSRV-1.100-6D3BB0?style=flat-square&logo=rust"></a>
+  <a href="#license"><img alt="license: MIT or Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue?style=flat-square"></a>
+</p>
+
 # strapdown
 
 Inertial navigation in Rust.
