@@ -17,6 +17,9 @@
 //! Gaussian filter from `estimate` on those events ([`Ins`]), also with measurements that this library doesn't know ([`CustomMeasurement`]), a judge of what in its solution can be trusted
 //! ([`NavHealth`]) and the error type ([`NavError`]).
 //!
+//! For a vehicle on flat ground, a [`PlanarNavigator`] does without an IMU. It goes by whatever shows how the vehicle
+//! moves: wheel encoders, visual odometry, an IMU, or several of them.
+//!
 //! [`estimate`], [`nalgebra`] and [`uom`] appear in the public API, so all three are re-exported: use
 //! these re-exports to get matching versions.
 //!
@@ -52,6 +55,7 @@ pub mod imu;
 pub mod ins;
 pub mod mag;
 pub mod noise;
+pub mod planar;
 pub mod process;
 pub mod quantity;
 pub mod standstill;
@@ -69,8 +73,8 @@ pub use error::NavError;
 pub use estimate;
 pub use estimator::{Estimator, MeasurementKind, MeasurementReport, NavSolution, Outcome};
 pub use events::{
-    AirspeedSample, BaroSample, MagSample, Plant, PositionFix, RangeSample, SensorEvent, SensorSample, SensorSource,
-    SourceId, VelocityFix,
+    AirspeedSample, BaroSample, HeadingFix, MagSample, OdometrySample, Plant, PositionFix, RangeSample, Reading,
+    SensorEvent, SensorSample, SensorSource, SourceId, VelocityFix,
 };
 pub use filter::InsFilter;
 pub use frames::{Body, Ecef, Frame, Ltp, Ned, NorthEastDown, RollPitchHeading, Rot, TangentPlane, Vec3};
@@ -81,6 +85,7 @@ pub use ins::{CustomMeasurement, CustomUpdate, Fused, GateConfig, Ins, InsConfig
 pub use mag::MagModel;
 pub use nalgebra;
 pub use noise::{AccelBiasWalk, AccelNoise, BaroBiasWalk, GyroBiasWalk, GyroNoise, MagBiasWalk};
+pub use planar::{DifferentialDrive, PlanarConfig, PlanarNavigator, PlanarPose, PlanarStart, WheelNoise, WheelRates};
 pub use process::InsNoise;
 pub use quantity::{
     AngularRate, Cross, ForceVector, LinearAcceleration, LinearVelocity, MagneticField, Position, Quantity,

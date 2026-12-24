@@ -13,8 +13,13 @@ use super::baro::Barometer;
 use super::gnss::Receiver;
 use super::imu::{Imu, check_increment};
 use super::mag::Magnetometer;
+use super::odometry::Odometer;
+use super::pose::{HeadingTracker, PositionTracker};
 use super::range::RangeFinder;
-use super::{AirspeedErrors, BaroErrors, GnssErrors, ImuErrors, MagErrors, RangeErrors, ReadingErrors, Truth};
+use super::{
+    AirspeedErrors, BaroErrors, GnssErrors, ImuErrors, MagErrors, ODOMETRY_STREAMS, OdometryErrors, PoseErrors,
+    RangeErrors, ReadingErrors, Truth,
+};
 use crate::Seed;
 
 /// How many events of a [`SensorSuite`] can be on their way at once.
@@ -61,6 +66,10 @@ pub struct SensorErrors {
     pub airspeed: Option<AirspeedErrors>,
     /// The range finder.
     pub range: Option<RangeErrors>,
+    /// What shows how the vehicle moves along its own axes, such as wheel encoders and a camera.
+    pub odometry: [Option<OdometryErrors>; 2],
+    /// What sees the vehicle from outside, or sees something of known place from it.
+    pub pose: Option<PoseErrors>,
 }
 
 impl SensorErrors {
@@ -74,6 +83,8 @@ impl SensorErrors {
             mag: None,
             airspeed: None,
             range: None,
+            odometry: [None; 2],
+            pose: None,
         }
     }
 }
@@ -141,6 +152,9 @@ pub struct SensorSuite {
     mag: Option<Scheduled<Magnetometer>>,
     airspeed: Option<Scheduled<AirspeedSensor>>,
     range: Option<Scheduled<RangeFinder>>,
+    odometry: [Option<Scheduled<Odometer>>; 2],
+    position: Option<Scheduled<PositionTracker>>,
+    heading: Option<Scheduled<HeadingTracker>>,
     waiting: Waiting,
     /// The time of the last call of `sample`.
     time: Micros,
@@ -159,6 +173,13 @@ impl SensorSuite {
         let gnss = errors
             .gnss
             .map(|gnss| Receiver::scheduled(gnss, errors.gnss_delay, seed));
+        let [first, second] = errors.odometry;
+        let [first_stream, second_stream] = ODOMETRY_STREAMS;
+        let odometer = |errors: Option<OdometryErrors>, stream| {
+            errors
+                .map(|errors| Odometer::scheduled(errors, seed, stream))
+                .transpose()
+        };
         let suite = Self {
             imu: Imu::new(errors.imu, seed)?,
             gnss: gnss.transpose()?,
@@ -166,6 +187,15 @@ impl SensorSuite {
             mag: scheduled(errors.mag, |errors| Magnetometer::new(errors, seed))?,
             airspeed: scheduled(errors.airspeed, |errors| AirspeedSensor::new(errors, seed))?,
             range: scheduled(errors.range, |errors| RangeFinder::new(errors, seed))?,
+            odometry: [odometer(first, first_stream)?, odometer(second, second_stream)?],
+            position: errors
+                .pose
+                .map(|errors| PositionTracker::scheduled(errors, seed))
+                .transpose()?,
+            heading: errors
+                .pose
+                .and_then(|errors| HeadingTracker::scheduled(errors, seed))
+                .transpose()?,
             waiting: Waiting::default(),
             time: Micros(0),
         };
@@ -208,6 +238,7 @@ impl SensorSuite {
             available_at: time,
             sample: SensorSample::Imu(self.imu.measure(ideal)),
         });
+        let [first, second] = &mut self.odometry;
         let events = [
             imu,
             self.gnss.as_mut().and_then(|sensor| sensor.event(time, truth)),
@@ -215,6 +246,10 @@ impl SensorSuite {
             self.mag.as_mut().and_then(|sensor| sensor.event(time, truth)),
             self.airspeed.as_mut().and_then(|sensor| sensor.event(time, truth)),
             self.range.as_mut().and_then(|sensor| sensor.event(time, truth)),
+            first.as_mut().and_then(|sensor| sensor.event(time, truth)),
+            second.as_mut().and_then(|sensor| sensor.event(time, truth)),
+            self.position.as_mut().and_then(|sensor| sensor.event(time, truth)),
+            self.heading.as_mut().and_then(|sensor| sensor.event(time, truth)),
         ];
         for event in events.into_iter().flatten() {
             self.waiting.insert(event);
@@ -224,12 +259,17 @@ impl SensorSuite {
 
     /// How many sensors measure at `time`. The IMU does if it gets an increment.
     fn count_due(&self, time: Micros, imu: bool) -> usize {
+        let [first, second] = &self.odometry;
         let others = [
             self.gnss.as_ref().is_some_and(|sensor| sensor.is_due(time)),
             self.baro.as_ref().is_some_and(|sensor| sensor.is_due(time)),
             self.mag.as_ref().is_some_and(|sensor| sensor.is_due(time)),
             self.airspeed.as_ref().is_some_and(|sensor| sensor.is_due(time)),
             self.range.as_ref().is_some_and(|sensor| sensor.is_due(time)),
+            first.as_ref().is_some_and(|sensor| sensor.is_due(time)),
+            second.as_ref().is_some_and(|sensor| sensor.is_due(time)),
+            self.position.as_ref().is_some_and(|sensor| sensor.is_due(time)),
+            self.heading.as_ref().is_some_and(|sensor| sensor.is_due(time)),
         ];
         others.into_iter().chain([imu]).filter(|due| *due).count()
     }
@@ -255,12 +295,17 @@ impl SensorSuite {
     /// The most events that can be on their way at once, if all that are available are taken after each call.
     fn places_needed(&self) -> u64 {
         let imu = 1;
+        let [first, second] = &self.odometry;
         [
             self.gnss.as_ref().map_or(0, Scheduled::places_needed),
             self.baro.as_ref().map_or(0, Scheduled::places_needed),
             self.mag.as_ref().map_or(0, Scheduled::places_needed),
             self.airspeed.as_ref().map_or(0, Scheduled::places_needed),
             self.range.as_ref().map_or(0, Scheduled::places_needed),
+            first.as_ref().map_or(0, Scheduled::places_needed),
+            second.as_ref().map_or(0, Scheduled::places_needed),
+            self.position.as_ref().map_or(0, Scheduled::places_needed),
+            self.heading.as_ref().map_or(0, Scheduled::places_needed),
         ]
         .into_iter()
         .fold(imu, u64::saturating_add)

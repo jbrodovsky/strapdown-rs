@@ -33,7 +33,12 @@ change as it burns fuel or drops a stage.
 | Vehicles | `Multirotor::x500()` with the numbers of PX4's x500, and the `Aerosonde` of Beard and McLain, *Small Unmanned Aircraft* |
 | Wind | calm, steady, changing with the height, or with gusts of the Dryden model |
 | Ground | flat, with friction. `Launcher` throws an aircraft |
-| Sensors | IMU, GNSS, barometer, magnetometer, airspeed, range finder. Each has noise, a bias, a limit and, but for the IMU, a delay |
+| Sensors | IMU, GNSS, barometer, magnetometer, airspeed, range finder, odometry, motion capture. Each has noise and, but for the IMU, a delay. Most have a bias and a limit |
+
+## A robot on wheels
+
+`DifferentialRover` is a robot with two driven wheels. It has the same sensors and is a `Plant` too, but no forces: it goes
+where its wheels roll. It can do without an IMU. [Flat ground](navigation/flat-ground.md) has an example.
 
 ## A closed loop
 

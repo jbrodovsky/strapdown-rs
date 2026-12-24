@@ -11,7 +11,7 @@
 //! | Channel | Item |
 //! |---|---|
 //! | `/start` | [`LogItem::Start`] |
-//! | `/imu`, `/imu_gap`, `/gnss`, `/baro`, `/mag`, `/airspeed`, `/range`, `/position`, `/velocity` | [`LogItem::Event`], by its sample |
+//! | `/imu`, `/imu_gap`, `/gnss`, `/baro`, `/mag`, `/airspeed`, `/range`, `/position`, `/velocity`, `/odometry`, `/heading` | [`LogItem::Event`], by its sample |
 //! | `/solution/<name>` | [`LogItem::Solution`] |
 //! | `/report/<name>` | [`LogItem::Report`] |
 //! | `/truth` | [`LogItem::Truth`] |
@@ -70,8 +70,9 @@ use strapdown_physics::{BodyState, VehicleId};
 pub use solution_interval::SolutionInterval;
 
 use records::{
-    AirspeedRecord, BaroRecord, ExtraRecord, GapRecord, GnssRecord, ImuRecord, MagRecord, OfVehicle, PositionRecord,
-    RangeRecord, ReadExtraRecord, ReportRecord, SolutionRecord, StartRecord, VehicleRecord, VelocityFixRecord,
+    AirspeedRecord, BaroRecord, ExtraRecord, GapRecord, GnssRecord, HeadingRecord, ImuRecord, MagRecord,
+    OdometryRecord, OfVehicle, PositionRecord, RangeRecord, ReadExtraRecord, ReportRecord, SolutionRecord, StartRecord,
+    VehicleRecord, VelocityFixRecord,
 };
 use truth_record::TruthRecord;
 
@@ -100,6 +101,8 @@ const AIRSPEED: &str = "/airspeed";
 const RANGE: &str = "/range";
 const POSITION: &str = "/position";
 const VELOCITY: &str = "/velocity";
+const ODOMETRY: &str = "/odometry";
+const HEADING: &str = "/heading";
 const SOLUTION: &str = "/solution/";
 const REPORT: &str = "/report/";
 const TRUTH: &str = "/truth";
@@ -307,6 +310,8 @@ const fn event_channel(sample: &SensorSample) -> Option<&'static str> {
         SensorSample::Range(_) => Some(RANGE),
         SensorSample::Position(_) => Some(POSITION),
         SensorSample::Velocity(_) => Some(VELOCITY),
+        SensorSample::Odometry(_) => Some(ODOMETRY),
+        SensorSample::Heading(_) => Some(HEADING),
         _ => None,
     }
 }
@@ -517,6 +522,12 @@ impl LogWriter {
             }
             SensorSample::Velocity(fix) => {
                 self.encoded(vehicle, channel, logged, published, &VelocityFixRecord::new(event, fix))
+            }
+            SensorSample::Odometry(sample) => {
+                self.encoded(vehicle, channel, logged, published, &OdometryRecord::new(event, sample))
+            }
+            SensorSample::Heading(fix) => {
+                self.encoded(vehicle, channel, logged, published, &HeadingRecord::new(event, fix))
             }
             _ => Err(unknown()),
         }
@@ -835,6 +846,8 @@ impl LogReader {
             RANGE => LogItem::Event(self.json::<RangeRecord>(channel, data)?.into()),
             POSITION => LogItem::Event(self.json::<PositionRecord>(channel, data)?.into()),
             VELOCITY => LogItem::Event(self.json::<VelocityFixRecord>(channel, data)?.into()),
+            ODOMETRY => LogItem::Event(self.json::<OdometryRecord>(channel, data)?.into()),
+            HEADING => LogItem::Event(self.json::<HeadingRecord>(channel, data)?.into()),
             TRUTH => LogItem::Truth(self.json::<TruthRecord>(channel, data)?.into()),
             _ => {
                 if let Some(name) = channel.strip_prefix(SOLUTION) {

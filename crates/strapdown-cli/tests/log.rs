@@ -11,10 +11,10 @@ use strapdown::nalgebra::{Matrix2, Matrix3, Quaternion, UnitQuaternion};
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, velocity};
 use strapdown::{
-    AirspeedSample, BaroSample, Body, Covariance, FixVelocity, Geodetic, GnssFix, ImuIncrement, LatitudeLongitude,
-    MagSample, MeasurementKind, MeasurementReport, Micros, NavSolution, Ned, Outcome, Position, PositionFix, Quantity,
-    RangeSample, RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource, SourceId, StartBiases, StartSigmas,
-    StartState, Vec3, VelocityFix,
+    AirspeedSample, BaroSample, Body, Covariance, FixVelocity, Geodetic, GnssFix, HeadingFix, ImuIncrement,
+    LatitudeLongitude, MagSample, MeasurementKind, MeasurementReport, Micros, NavSolution, Ned, OdometrySample,
+    Outcome, Position, PositionFix, Quantity, RangeSample, Reading, RollPitchHeading, Rot, SensorEvent, SensorSample,
+    SensorSource, SourceId, StartBiases, StartSigmas, StartState, Vec3, VelocityFix,
 };
 use strapdown_cli::log::{FlightTruth, LogError, LogItem, LogReader, LogWriter};
 use strapdown_physics::{BodyState, GnssErrors, ImuErrors, PrescribedMotion, Seed, SimulatedSensors, VehicleId, Weave};
@@ -224,6 +224,32 @@ fn other_velocity(source: u8, velocity: [f64; 3], variances: Matrix3<f64>, lever
     })
 }
 
+/// Odometry that measured each of the three that isn't `None`, given with its deviation in SI units.
+fn odometry(source: u8, readings: [Option<[f64; 2]>; 3]) -> SensorSample {
+    let speed = |[value, sigma]: [f64; 2]| Reading {
+        value: Velocity::new::<velocity::meter_per_second>(value),
+        sigma: Velocity::new::<velocity::meter_per_second>(sigma),
+    };
+    SensorSample::Odometry(OdometrySample {
+        source: SourceId(source),
+        forward: readings[0].map(speed),
+        right: readings[1].map(speed),
+        turn_rate: readings[2].map(|[value, sigma]| Reading {
+            value: AngularVelocity::new::<angular_velocity::radian_per_second>(value),
+            sigma: AngularVelocity::new::<angular_velocity::radian_per_second>(sigma),
+        }),
+    })
+}
+
+/// A heading that isn't from a magnetometer, with its numbers in radians.
+fn other_heading(source: u8, heading: f64, sigma: f64) -> SensorSample {
+    SensorSample::Heading(HeadingFix {
+        source: SourceId(source),
+        heading: Angle::new::<angle::radian>(heading),
+        sigma: Angle::new::<angle::radian>(sigma),
+    })
+}
+
 /// An item of every kind, with every choice that an item holds.
 fn every_kind() -> Vec<LogItem> {
     vec![
@@ -268,6 +294,16 @@ fn every_kind() -> Vec<LogItem> {
             59_000,
             other_velocity(0, [0.1, -0.2, 1.0 / 3.0], Matrix3::new_scaling(0.1), [0.3, 0.2, -0.1]),
         ),
+        event(
+            59_000,
+            odometry(
+                3,
+                [Some([0.1 + 0.2, 0.01]), Some([-0.0, 0.02]), Some([1.0 / 3.0, 0.03])],
+            ),
+        ),
+        event(59_000, odometry(4, [None, None, Some([-2.0, 0.1])])),
+        event(59_000, odometry(5, [None; 3])),
+        event(59_000, other_heading(6, -1.0 / 3.0, 0.01)),
         solution("ekf", 60_000),
         solution("with/a/slash", 60_000),
         report(
@@ -963,6 +999,8 @@ fn messages_carry_their_channels_and_times_in_nanoseconds() {
             event(40_000, range(1.0, 1.0)),
             event(40_000, other_position(1, [1.0; 3], Matrix3::identity(), [1.0; 3])),
             event(40_000, other_velocity(1, [1.0; 3], Matrix3::identity(), [1.0; 3])),
+            event(40_000, odometry(1, [Some([1.0; 2]); 3])),
+            event(40_000, other_heading(1, 1.0, 1.0)),
             solution("ekf", 60_000),
             report("ekf", 70_000, None, MeasurementKind::GnssPosition, Outcome::Unused),
             extra(80_000),
@@ -988,6 +1026,8 @@ fn messages_carry_their_channels_and_times_in_nanoseconds() {
         ("/range", 40_007_000, 40_000_000),
         ("/position", 40_007_000, 40_000_000),
         ("/velocity", 40_007_000, 40_000_000),
+        ("/odometry", 40_007_000, 40_000_000),
+        ("/heading", 40_007_000, 40_000_000),
         ("/solution/ekf", 60_000_000, 60_000_000),
         ("/report/ekf", 70_000_000, 70_000_000),
         ("/extra/winch", 80_000_000, 80_000_000),
@@ -1127,6 +1167,7 @@ fn format_2() -> Vec<(LogItem, &'static str, &'static str)> {
     messages.extend(format_2_events());
     messages.extend(format_2_other_fixes());
     messages.extend(format_2_results());
+    messages.extend(format_2_planar_results());
     messages.extend(format_2_flight());
     messages
 }
@@ -1306,6 +1347,25 @@ fn format_2_other_fixes() -> Vec<(LogItem, &'static str, &'static str)> {
             "/velocity",
             r#"{"vehicle":3,"measured_at_us":140,"available_at_us":141,"source":8,"velocity_ned_m_s":[142.5,143.5,144.5],"covariance_ned_m2_s2":[[145.0,146.0,147.0],[148.0,149.0,150.0],[151.0,152.0,153.0]],"lever_arm_body_m":[154.5,155.5,156.5]}"#,
         ),
+        (
+            sample(
+                157,
+                158,
+                odometry(9, [Some([159.5, 160.5]), Some([161.5, 162.5]), Some([163.5, 164.5])]),
+            ),
+            "/odometry",
+            r#"{"vehicle":3,"measured_at_us":157,"available_at_us":158,"source":9,"forward_m_s":{"value":159.5,"sigma":160.5},"right_m_s":{"value":161.5,"sigma":162.5},"turn_rate_rad_s":{"value":163.5,"sigma":164.5}}"#,
+        ),
+        (
+            sample(165, 166, odometry(10, [Some([167.5, 168.5]), None, None])),
+            "/odometry",
+            r#"{"vehicle":3,"measured_at_us":165,"available_at_us":166,"source":10,"forward_m_s":{"value":167.5,"sigma":168.5}}"#,
+        ),
+        (
+            sample(169, 170, other_heading(11, 171.5, 172.5)),
+            "/heading",
+            r#"{"vehicle":3,"measured_at_us":169,"available_at_us":170,"source":11,"heading_rad":171.5,"sigma_rad":172.5}"#,
+        ),
     ]
 }
 
@@ -1397,6 +1457,44 @@ fn format_2_results() -> Vec<(LogItem, &'static str, &'static str)> {
             report(114, MeasurementKind::Custom(SourceId(9)), None, 2, Outcome::Unused),
             "/report/ukf",
             r#"{"vehicle":3,"measured_at_us":114,"kind":{"custom":9},"nis":null,"degrees_of_freedom":2,"outcome":"unused"}"#,
+        ),
+    ]
+}
+
+/// Reports on what flat ground needs.
+fn format_2_planar_results() -> Vec<(LogItem, &'static str, &'static str)> {
+    let report = |time, kind, nis, degrees_of_freedom, outcome| LogItem::Report {
+        name: "ukf".to_owned(),
+        report: MeasurementReport {
+            measured_at: Micros(time),
+            kind,
+            nis,
+            degrees_of_freedom,
+            outcome,
+        },
+    };
+    vec![
+        (
+            report(
+                116,
+                MeasurementKind::Odometry(SourceId(1)),
+                Some(117.5),
+                2,
+                Outcome::Accepted,
+            ),
+            "/report/ukf",
+            r#"{"vehicle":3,"measured_at_us":116,"kind":{"odometry":1},"nis":117.5,"degrees_of_freedom":2,"outcome":"accepted"}"#,
+        ),
+        (
+            report(
+                118,
+                MeasurementKind::Heading(SourceId(2)),
+                Some(119.5),
+                1,
+                Outcome::Forced,
+            ),
+            "/report/ukf",
+            r#"{"vehicle":3,"measured_at_us":118,"kind":{"heading":2},"nis":119.5,"degrees_of_freedom":1,"outcome":"forced"}"#,
         ),
     ]
 }

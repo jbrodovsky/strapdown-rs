@@ -97,6 +97,7 @@ nav:
       - Gates and wrong fixes: navigation/gates.md
       - Barometer and magnetometer: navigation/barometer-magnetometer.md
       - Alignment at rest: navigation/alignment.md
+      - Flat ground, with any sensor of motion: navigation/flat-ground.md
   - The simulator: simulator.md
   - The command-line tool:
       - tool/index.md

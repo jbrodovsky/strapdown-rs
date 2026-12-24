@@ -124,13 +124,13 @@ fn range_errors() -> RangeErrors {
 /// Every sensor there is.
 fn every_sensor() -> SensorErrors {
     SensorErrors {
-        imu: imu_errors(),
         gnss: Some(gnss_errors()),
         gnss_delay: Micros(120_000),
         baro: Some(baro_errors()),
         mag: Some(mag_errors()),
         airspeed: Some(airspeed_errors()),
         range: Some(range_errors()),
+        ..SensorErrors::new(imu_errors())
     }
 }
 
