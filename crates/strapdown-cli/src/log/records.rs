@@ -9,9 +9,10 @@ use strapdown::nalgebra::{Quaternion, SMatrix, UnitQuaternion, Vector3};
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, velocity};
 use strapdown::{
-    AirspeedSample, BaroSample, Body, Covariance, Ecef, FixVelocity, Frame, GnssFix, ImuIncrement, MagSample,
-    MeasurementKind, MeasurementReport, Micros, NavSolution, Outcome, PositionFix, Quantity, RangeSample, Rot,
-    SensorEvent, SensorSample, SourceId, StartBiases, StartSigmas, StartState, UnitOf, Vec3, VelocityFix,
+    AirspeedSample, BaroSample, Body, Covariance, Ecef, FixVelocity, Frame, GnssFix, HeadingFix, ImuIncrement,
+    MagSample, MeasurementKind, MeasurementReport, Micros, NavSolution, OdometrySample, Outcome, PositionFix, Quantity,
+    RangeSample, Reading, Rot, SensorEvent, SensorSample, SourceId, StartBiases, StartSigmas, StartState, UnitOf, Vec3,
+    VelocityFix,
 };
 use strapdown_physics::VehicleId;
 
@@ -673,6 +674,118 @@ impl From<VelocityFixRecord> for SensorEvent {
     }
 }
 
+/// A number that a sensor read, and its standard deviation, both in the unit of the field's name.
+#[derive(Serialize, Deserialize)]
+struct ReadingRecord {
+    value: Number,
+    sigma: Number,
+}
+
+impl ReadingRecord {
+    fn speed(reading: Reading<Velocity>) -> Self {
+        let number = |speed: Velocity| Number(speed.get::<velocity::meter_per_second>());
+        Self {
+            value: number(reading.value),
+            sigma: number(reading.sigma),
+        }
+    }
+
+    fn into_speed(self) -> Reading<Velocity> {
+        let speed = |number: Number| Velocity::new::<velocity::meter_per_second>(number.0);
+        Reading {
+            value: speed(self.value),
+            sigma: speed(self.sigma),
+        }
+    }
+}
+
+/// What the odometry didn't measure isn't written.
+#[derive(Serialize, Deserialize)]
+pub(super) struct OdometryRecord {
+    measured_at_us: u64,
+    available_at_us: u64,
+    source: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    forward_m_s: Option<ReadingRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    right_m_s: Option<ReadingRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    turn_rate_rad_s: Option<ReadingRecord>,
+}
+
+impl OdometryRecord {
+    pub(super) fn new(event: &SensorEvent, sample: &OdometrySample) -> Self {
+        let number = |rate: AngularVelocity| Number(rate.get::<angular_velocity::radian_per_second>());
+        Self {
+            measured_at_us: event.measured_at.0,
+            available_at_us: event.available_at.0,
+            source: sample.source.0,
+            forward_m_s: sample.forward.map(ReadingRecord::speed),
+            right_m_s: sample.right.map(ReadingRecord::speed),
+            turn_rate_rad_s: sample.turn_rate.map(|reading| ReadingRecord {
+                value: number(reading.value),
+                sigma: number(reading.sigma),
+            }),
+        }
+    }
+}
+
+impl From<OdometryRecord> for SensorEvent {
+    fn from(record: OdometryRecord) -> Self {
+        let rate = |number: Number| AngularVelocity::new::<angular_velocity::radian_per_second>(number.0);
+        let sample = OdometrySample {
+            source: SourceId(record.source),
+            forward: record.forward_m_s.map(ReadingRecord::into_speed),
+            right: record.right_m_s.map(ReadingRecord::into_speed),
+            turn_rate: record.turn_rate_rad_s.map(|reading| Reading {
+                value: rate(reading.value),
+                sigma: rate(reading.sigma),
+            }),
+        };
+        event(
+            record.measured_at_us,
+            record.available_at_us,
+            SensorSample::Odometry(sample),
+        )
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct HeadingRecord {
+    measured_at_us: u64,
+    available_at_us: u64,
+    source: u8,
+    heading_rad: Number,
+    sigma_rad: Number,
+}
+
+impl HeadingRecord {
+    pub(super) fn new(event: &SensorEvent, fix: &HeadingFix) -> Self {
+        Self {
+            measured_at_us: event.measured_at.0,
+            available_at_us: event.available_at.0,
+            source: fix.source.0,
+            heading_rad: Number(fix.heading.get::<angle::radian>()),
+            sigma_rad: Number(fix.sigma.get::<angle::radian>()),
+        }
+    }
+}
+
+impl From<HeadingRecord> for SensorEvent {
+    fn from(record: HeadingRecord) -> Self {
+        let fix = HeadingFix {
+            source: SourceId(record.source),
+            heading: Angle::new::<angle::radian>(record.heading_rad.0),
+            sigma: Angle::new::<angle::radian>(record.sigma_rad.0),
+        };
+        event(
+            record.measured_at_us,
+            record.available_at_us,
+            SensorSample::Heading(fix),
+        )
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub(super) struct SolutionRecord {
     time_us: u64,
@@ -739,6 +852,10 @@ enum KindRecord {
     /// With the number of the source.
     Velocity(u8),
     /// With the number of the source.
+    Odometry(u8),
+    /// With the number of the source.
+    Heading(u8),
+    /// With the number of the source.
     Custom(u8),
 }
 
@@ -761,6 +878,8 @@ impl ReportRecord {
             MeasurementKind::MagHeading => KindRecord::MagHeading,
             MeasurementKind::Position(source) => KindRecord::Position(source.0),
             MeasurementKind::Velocity(source) => KindRecord::Velocity(source.0),
+            MeasurementKind::Odometry(source) => KindRecord::Odometry(source.0),
+            MeasurementKind::Heading(source) => KindRecord::Heading(source.0),
             MeasurementKind::Custom(source) => KindRecord::Custom(source.0),
             _ => return None,
         };
@@ -790,6 +909,8 @@ impl From<ReportRecord> for MeasurementReport {
                 KindRecord::MagHeading => MeasurementKind::MagHeading,
                 KindRecord::Position(source) => MeasurementKind::Position(SourceId(source)),
                 KindRecord::Velocity(source) => MeasurementKind::Velocity(SourceId(source)),
+                KindRecord::Odometry(source) => MeasurementKind::Odometry(SourceId(source)),
+                KindRecord::Heading(source) => MeasurementKind::Heading(SourceId(source)),
                 KindRecord::Custom(source) => MeasurementKind::Custom(SourceId(source)),
             },
             nis: record.nis.map(|nis| nis.0),
