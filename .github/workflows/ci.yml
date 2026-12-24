@@ -106,6 +106,15 @@ jobs:
             exit 1
           fi
 
+  package:
+    name: Package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show
+      # Builds each crate from the files that it would have on crates.io. Nothing is uploaded.
+      - run: cargo publish --workspace --dry-run --locked
+
   # `benchmarks/` is a workspace of its own, so the jobs above don't reach it.
   benchmarks:
     name: Benchmarks

@@ -38,6 +38,7 @@ just rustdoc
 just user-guide   # strict build of the user guide; needs uv
 just bare-metal   # the no_std crates for thumbv7em-none-eabihf
 just no-c         # no dependency may need a C compiler
+just package      # the crates as crates.io would get them; uploads nothing
 just benchmarks   # format, lint and test benchmarks/
 ```
 

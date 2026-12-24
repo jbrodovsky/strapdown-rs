@@ -9,7 +9,7 @@ default:
     @just --list
 
 # Every CI job, in order.
-ci: fmt deny clippy test rustdoc user-guide bare-metal no-c benchmarks
+ci: fmt deny clippy test rustdoc user-guide bare-metal no-c package benchmarks
 
 # rustfmt: check formatting.
 fmt:
@@ -81,6 +81,10 @@ no-c:
         echo "error: a dependency needs a C toolchain" >&2
         exit 1
     fi
+
+# package: builds each crate as crates.io would get it, and uploads nothing.
+package:
+    cargo publish --workspace --dry-run --locked --allow-dirty
 
 # Needs a C++17 compiler and libclang (AGENTS.md, "Commands").
 # benchmarks: format, lint and test the separate workspace in benchmarks/.
