@@ -471,6 +471,27 @@ fn an_output_that_is_a_folder_is_refused_before_the_replay() {
     assert_eq!(names(&output), ["track.svg"]);
 }
 
+/// Otherwise the new log would be beside a plot that isn't of it.
+#[test]
+fn a_plot_that_cannot_be_replaced_keeps_the_older_log() {
+    let folder = empty_folder("plot_in_the_way");
+    let log = folder.join("drive.mcap");
+    write_log(&log, &items(&at_rest(origin(), 1)));
+    let output = folder.join("out");
+    fs::create_dir(&output).unwrap();
+    fs::write(output.join("replay.mcap"), "older").unwrap();
+    // A folder that appears during the replay can't be replaced with a file on any system.
+    let in_the_way = output.join("track.svg");
+    let estimator = NamedEstimator::new("ekf", |start| {
+        fs::create_dir(&in_the_way).unwrap();
+        Ok(Box::new(AnyIns::new(&ekf(), start, None)?))
+    });
+    let error = text(&replay_estimators(&log, vec![estimator], &Output::new(output.clone())).unwrap_err());
+    assert!(error.contains("track.svg"), "{error}");
+    assert_eq!(names(&output), ["replay.mcap", "track.svg"]);
+    assert_eq!(fs::read_to_string(output.join("replay.mcap")).unwrap(), "older");
+}
+
 /// The places of the chunks in the bytes of a log.
 fn chunks(bytes: &[u8]) -> Vec<usize> {
     const MAGIC: usize = 8;
