@@ -9,14 +9,14 @@ setup:
 build:
     cargo build --release --workspace --all-features
 
-# Runs every blocking command of .github/workflows/rust.yml and python.yml that this machine can;
-# keep them in sync. Two things in rust.yml have no recipe: its macOS and Windows runs, and the two
+# Runs every blocking command of .github/workflows/rust.yml, python.yml and deploy-book.yml that this
+# machine can; keep them in sync. Two things in rust.yml have no recipe: its macOS and Windows runs, and the two
 # advisory jobs (platform-spread and semver), which never block a merge.
 #
 # Don't export RUSTFLAGS or RUSTDOCFLAGS here: they would replace the flags in .cargo/config.toml.
 #
 # Every CI job that runs on one machine, in order.
-ci: fmt clippy test check-python
+ci: fmt clippy test check-python book
 
 # rustfmt: check formatting.
 fmt:
@@ -41,6 +41,29 @@ check-python:
     uv run ruff check
     uv run ruff format --check
     uv run pytest -q
+
+# The reason for each step is in deploy-book.yml. Needs mdBook 0.4.40
+# (`cargo +stable install mdbook --version 0.4.40 --locked`) and `lychee` (https://lychee.cli.rs).
+# Build the book and its API reference, and check every link between them.
+book:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    status=0
+    for page in $(grep -oE '\]\([^)]+\.md\)' book/src/SUMMARY.md | sed -E 's/^\]\(//; s/\)$//'); do
+        file="book/src/${page#./}"
+        if [ ! -f "$file" ]; then
+            echo "error: $page is in SUMMARY.md but does not exist" >&2; status=1
+        elif ! grep -qvE '^[[:space:]]*(#.*)?$' "$file"; then
+            echo "error: $file has no content beyond headings" >&2; status=1
+        elif grep -qiE 'content coming soon|\bTODO\b|\bTBD\b' "$file"; then
+            echo "error: $file is a placeholder" >&2; status=1
+        fi
+    done
+    [ "$status" -eq 0 ]
+    mdbook build book
+    RUSTDOCFLAGS="-D warnings --html-in-header $PWD/katex-header.html" cargo doc --workspace --no-deps --all-features --locked
+    cp -r target/doc/. book/book/api/
+    lychee --offline --no-progress --exclude-path book/book/api --exclude-path book/book/404.html 'book/book/**/*.html'
 
 # Rebuild data/input from the Sensor Logger exports in data/raw. `data/raw` is read-only --
 # nothing in this repo may write to it.
