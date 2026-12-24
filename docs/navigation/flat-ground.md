@@ -78,6 +78,51 @@ time (s)       wheels       camera   wheels+IMU  wheels+tags    IMU+mocap
 This is one run, and simulated. The simulated wheels don't slip but for that 0.5%, so expect more drift from real ones. Over 60 runs of
 each set, the errors fit the uncertainty that the navigator states, or are smaller.
 
+## How it was checked
+
+```bash
+cargo run --release -p strapdown-examples --example flat_ground_checks
+```
+
+This drives 60 simulated robots for a minute, each with other errors and other commands. The errors below are the root of
+their mean square.
+
+**Does it know how wrong it is?** Over all runs together, about, and it is rather too careful. With tags, the true error is
+larger than the stated one at 2 of 601 moments, by 1%, and with the other two sets at none. In a single run, it can be larger at
+any time. With wheels alone, the navigator states three times too much, mostly because the default `turn_rate_change` of 3 rad/s
+allows for a robot that turns more abruptly than this one. The last row has 0.5 rad/s instead:
+
+```text
+Error of the position after 60 s, true and stated, in centimetres:
+                  wheels   27.71   84.46
+         wheels and tags    2.35    2.82
+  IMU and motion capture    0.18    0.29
+  wheels, turning calmly   27.67   40.46
+```
+
+![In each of three panels, the true error stays below the stated one but for two moments with tags](../figures/flat_ground_uncertainty.svg)
+
+**Does it matter when a fix was measured?** The robot moves on while a fix is on its way. Here, a fix is a position and a
+heading. If both are taken for new, motion capture that is 30 ms late makes the error five times as large:
+
+```text
+Error of the position after 60 s in centimetres, by the time that a fix has:
+           tags, 200 ms late: measured  2.35, arrived  5.22
+  motion capture, 30 ms late: measured  0.17, arrived  0.89
+```
+
+![Fixes that are taken for new make the error two to five times as large](../figures/flat_ground_late.svg)
+
+**Does it find itself again?** After 20 s, somebody carries the robot 2 m away, and its wheels don't notice. The navigator first
+rejects the fixes and then believes them. That takes five fixes:
+
+```text
+Carried 2 m away, wheels and tags: within 10 cm again after 4.2 s
+Carried 2 m away, wheels and motion capture: within 10 cm again after 0.2 s
+```
+
+![The error jumps to 2 m and then falls back at once](../figures/flat_ground_carried.svg)
+
 ## What to look out for
 
 - **Without fixes, the position drifts**, whatever the sensors. An IMU alone loses it within seconds.
