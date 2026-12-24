@@ -175,9 +175,8 @@ pub struct SourceId(pub u8);
 /// fixes. A position that a filter has smoothed with data of the same IMU counts those data twice.
 ///
 /// One that is [rejected](crate::Outcome::Rejected) changes nothing, not even how sure the filter is, unless it is a
-/// reference. **But no gate finds a
-/// source that drifts away slowly**, by less than the uncertainty that it and the filter state. It pulls the solution
-/// along, and good GNSS fixes can then be the ones that look wrong.
+/// reference. **But no gate finds a source that drifts away slowly**, by less than the uncertainty that it and the
+/// filter state. It pulls the solution along, and good GNSS fixes can then be the ones that look wrong.
 ///
 /// **So whoever has both should decide which goes first**, and leave this out while GNSS is good. An x500 flew for two
 /// minutes in simulation with good fixes once a second and another position twice a second, each stated to 1.5 m. When
@@ -237,7 +236,8 @@ pub struct PositionFix {
     /// [force its way in](crate::GateConfig#the-ways-back-for-a-reference) as it does GNSS.
     ///
     /// It takes that to bring back a filter that something else has led astray. But a source that is wrong then pulls the
-    /// filter away, so set this only for the source that is trusted most at the moment.
+    /// filter away, so set this only for the source that is trusted most at the moment. If several are references, they
+    /// share one count of the failures in a row, whatever their [`source`](Self::source).
     ///
     /// A [`PlanarNavigator`](crate::PlanarNavigator) treats every fix like this, whatever is set here.
     pub is_reference: bool,
@@ -255,8 +255,8 @@ impl PositionFix {
 
 /// A velocity relative to the Earth from something other than a GNSS receiver, such as a camera that looks at the ground.
 ///
-/// All that [`PositionFix`] says about its source, its errors and GNSS holds for this too. A source that finds both gives
-/// one of each. If it finds the velocity along the axes of the vehicle, don't turn it with the attitude of the solution,
+/// All that [`PositionFix`] says about its source, its errors and GNSS holds for this too, but it can't be a reference: an
+/// [`Ins`](crate::Ins) that disagrees with it only ever rejects it. A source that finds both gives one of each. If it finds the velocity along the axes of the vehicle, don't turn it with the attitude of the solution,
 /// because the filter wouldn't know of the error of that: use a [`CustomMeasurement`](crate::CustomMeasurement).
 ///
 /// # Examples

@@ -176,7 +176,7 @@ pub(super) struct Gates<T> {
     pub(super) ground_velocity: Gate<T, Const<2>>,
     pub(super) height: Gate<T, Const<1>>,
     pub(super) heading: Gate<T, Const<1>>,
-    /// For position fixes that are a reference, other than those of GNSS.
+    /// For position fixes that are a reference, other than those of GNSS. All their sources share it.
     pub(super) reference: Gate<T, Const<3>>,
     /// For other fixes and custom measurements.
     pub(super) others: PlainGates<T>,

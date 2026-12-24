@@ -137,20 +137,28 @@ fn an_other_fix_that_is_wrong_changes_nothing() {
     }
 }
 
-/// It has the way back that GNSS has, and a count of its own.
+/// It has the way back that GNSS has. Neither GNSS nor a source that is no reference counts towards it, or the other way
+/// round.
 #[test]
 fn a_reference_that_disagrees_for_long_brings_the_filter_over() {
     let mut ins = ins_with(config());
-    let far = PositionFix {
+    let reference = PositionFix {
+        source: SourceId(9),
         is_reference: true,
         ..position_fix(500.0)
     };
-    let outcomes: Vec<_> = (0..5)
-        .flat_map(|_| handle_all(&mut ins, &[map(0, 500.0), event(0, SensorSample::Position(far))]))
-        .map(|report| report.outcome)
-        .collect();
-    assert_eq!(outcomes[..9], [Outcome::Rejected; 9]);
-    assert_eq!(outcomes[9], Outcome::Forced);
+    let reference = event(0, SensorSample::Position(reference));
+    let far_gnss = GnssFix {
+        velocity: FixVelocity::None,
+        ..fix(500.0)
+    };
+    for _ in 0..4 {
+        let reports = handle_all(&mut ins, &[map(0, 500.0), reference]);
+        assert!(reports.iter().all(|report| report.outcome == Outcome::Rejected));
+    }
+    let reports = handle_all(&mut ins, &[event(0, SensorSample::Gnss(far_gnss)), reference]);
+    let outcomes: Vec<_> = reports.iter().map(|report| report.outcome).collect();
+    assert_eq!(outcomes, [Outcome::Rejected, Outcome::Forced]);
     let error = ins.solution().position - (start().position + Vec3::earth_fixed::<length::meter>(500.0, -500.0, 500.0));
     assert!(error.si().norm() < 20.0, "{error:?}");
     let reports = handle_all(&mut ins, &[map(0, 500.0)]);
