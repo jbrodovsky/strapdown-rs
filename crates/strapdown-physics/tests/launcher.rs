@@ -3,7 +3,7 @@
 // Says that the helpers are test code too, so that Clippy lets them unwrap.
 #![cfg(test)]
 
-use strapdown::nalgebra::Vector3;
+use strapdown::nalgebra::{Vector3, Vector4};
 use strapdown::uom::si::f64::{Angle, Length, Velocity};
 use strapdown::uom::si::{angle, length, velocity};
 use strapdown::{
@@ -11,8 +11,8 @@ use strapdown::{
     SensorSource, Vec3, earth_rate, gravity,
 };
 use strapdown_physics::{
-    Aerosonde, BodyState, Earth, Environment, FixedWingActuators, FlightDynamics, Ground, ImuErrors, Launcher, Seed,
-    SensorErrors, SensorSuite, Simulator, SimulatorConfig, Wind,
+    Aerosonde, Airframe, BodyState, Conditions, Earth, Environment, FixedWingActuators, FlightDynamics, Ground,
+    ImuErrors, Launcher, Loads, MassProperties, Seed, SensorErrors, SensorSuite, Simulator, SimulatorConfig, Wind,
 };
 
 /// The step that the simulator takes by default.
@@ -89,7 +89,11 @@ fn waiting_on(launcher: Launcher) -> Flight {
 }
 
 /// Takes steps of `step` until `duration` has passed.
-fn pass(flight: &mut Flight, step: Micros, duration: Micros) {
+fn pass<F: Airframe<4, Actuators = FixedWingActuators>>(
+    flight: &mut FlightDynamics<F, 4>,
+    step: Micros,
+    duration: Micros,
+) {
     for _ in 0..duration.0.checked_div(step.0).unwrap() {
         flight.step(&cruise(), step).unwrap();
     }
@@ -388,23 +392,41 @@ fn a_step_that_fails_changes_nothing() {
     }
 }
 
-/// The rail doesn't look at the wind. So a wind that isn't finite is an error only at the end of the rail, after the
-/// first part of the step has gone well.
+/// An Aerosonde whose loads aren't finite.
+#[derive(Debug)]
+struct Broken(Aerosonde);
+
+impl Airframe<4> for Broken {
+    type Actuators = FixedWingActuators;
+
+    fn mass(&self, states: &Vector4<f64>) -> Result<MassProperties, NavError> {
+        self.0.mass(states)
+    }
+
+    fn state_rate(
+        &self,
+        states: &Vector4<f64>,
+        actuators: &FixedWingActuators,
+        conditions: &Conditions,
+    ) -> Vector4<f64> {
+        self.0.state_rate(states, actuators, conditions)
+    }
+
+    fn loads(&self, _: &Vector4<f64>, _: &Conditions) -> Loads {
+        Loads {
+            force: Vec3::from_si(Vector3::repeat(f64::NAN)),
+            torque: Vec3::zeros(),
+        }
+    }
+}
+
+/// The rail holds the aircraft whatever its loads are. So loads that aren't finite are an error only at the end of the
+/// rail, after the first part of the step has gone well.
 #[test]
 fn a_step_that_fails_after_the_rail_changes_nothing() {
-    let nowhere = Environment {
-        wind: Wind::Steady(Vec3::north_east_down::<velocity::meter_per_second>(f64::NAN, 0.0, 0.0)),
-        ..windy()
-    };
     let settled = Aerosonde::settled(&cruise());
-    let mut flight = FlightDynamics::on_launcher(
-        Aerosonde::new().unwrap(),
-        nowhere,
-        uneven_launcher(),
-        settled,
-        Micros(0),
-    )
-    .unwrap();
+    let broken = Broken(Aerosonde::new().unwrap());
+    let mut flight = FlightDynamics::on_launcher(broken, windy(), uneven_launcher(), settled, Micros(0)).unwrap();
     flight.launch().unwrap();
     pass(&mut flight, STEP, Micros(238_000));
     let before = format!("{flight:?}");
