@@ -2,6 +2,11 @@
 
 Status: approved by James on 2026-12-21.
 
+> **Changed on 2026-12-24:** James split the autopilot off. `strapdown-autopilot`, `strapdown-msgs`, and the `fly` and
+> `plan` commands of `strapdown-cli` are now in a repository of their own, Brant. strapdown keeps the navigation, the
+> simulator, `import` and `replay`. What this document says about flight, missions, failsafes and the demo is
+> Brant's, and the tests that it names for them are there. The text below is as it was, to keep the reasons.
+
 Choices James made are listed under [Decisions](#decisions). Everything marked **(my call)** was filled in while writing and can be overruled. Numbers called "prototype" come from throwaway experiments run for this plan; they show that something is feasible and are not promises.
 
 ## What v2.0 is

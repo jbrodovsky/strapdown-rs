@@ -17,10 +17,6 @@ rust-version = "1.100"
 [workspace.dependencies]
 # The command line's arguments.
 clap = { version = "4", features = ["derive"] }
-# Marks where a message on the serial line begins and ends. `postcard` uses the same version of it.
-cobs = { version = "0.3", default-features = false }
-# The checksums of these messages.
-crc = "3.4"
 # Recordings.
 csv = "1"
 # `estimate` and nalgebra are part of the public API, and two copies of either in one build cannot
@@ -34,29 +30,17 @@ libm = "0.2"
 # Logs. Compression is off: zstd and lz4 need a C compiler.
 mcap = { version = "0.26", default-features = false }
 nalgebra = { version = "0.35", default-features = false, features = ["libm-force"] }
-# Guidance, which is part of the autopilot's public API. `std` would leave out microcontrollers.
-orientate = { version = "=0.4.1", default-features = false }
-# The search for a route. The version is exact because another one could choose another of two routes that cost the same.
-# It turns on the `std` feature of `num-traits` in `strapdown-cli`.
-pathfinding = "=4.17.0"
-# Writes the messages on the serial line. Its default features would bring in an unmaintained version of `heapless`.
-postcard = { version = "1.2", default-features = false, features = ["use-crc"] }
 # The random numbers of the simulated sensors. ChaCha gives the same stream on every platform and
 # in every version. The normal draws made from it come from `rand_distr`, and may differ if a crate
 # in the build turns on the `std` feature of `num-traits`.
 rand_chacha = { version = "0.10", default-features = false }
 rand_core = { version = "0.10", default-features = false }
 rand_distr = { version = "0.6", default-features = false }
-# Control, which is part of the autopilot's public API. `std` would leave out microcontrollers, and without it,
-# the attitude controller needs `libm`.
-regulate = { version = "=0.7.0", default-features = false, features = ["libm"] }
 # `std` would leave out microcontrollers.
 serde = { version = "1", default-features = false, features = ["derive"] }
 # `float_roundtrip` makes every number read back as the number that was written.
 serde_json = { version = "1", features = ["float_roundtrip"] }
 strapdown = { path = "crates/strapdown", version = "0.1.0" }
-strapdown-autopilot = { path = "crates/strapdown-autopilot", version = "0.1.0" }
-strapdown-msgs = { path = "crates/strapdown-msgs", version = "0.1.0" }
 strapdown-physics = { path = "crates/strapdown-physics", version = "0.1.0" }
 thiserror = "2"
 # Config files.

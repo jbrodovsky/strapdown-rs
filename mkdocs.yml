@@ -1,5 +1,5 @@
 site_name: strapdown
-site_description: Inertial navigation and autopilots in Rust, written the way the math is written.
+site_description: Inertial navigation in Rust, written the way the math is written.
 site_url: https://jbrodovsky.github.io/strapdown-rs/
 repo_url: https://github.com/jbrodovsky/strapdown-rs
 repo_name: jbrodovsky/strapdown-rs
@@ -9,7 +9,7 @@ exclude_docs: |
   superpowers/
 
 copyright: >-
-  strapdown is built on three no_std GNC crates that share its conventions:
+  strapdown shares its conventions with three other no_std GNC crates:
   <a href="https://jbrodovsky.github.io/estimate/">estimate</a>, <a href="https://jbrodovsky.github.io/regulate/">regulate</a> and <a href="https://jbrodovsky.github.io/orientate/">orientate</a>. MIT or Apache-2.0.
 
 # A link to a heading that isn't there fails the build, too.
@@ -97,20 +97,12 @@ nav:
       - Gates and wrong fixes: navigation/gates.md
       - Barometer and magnetometer: navigation/barometer-magnetometer.md
       - Alignment at rest: navigation/alignment.md
-  - Flight:
-      - flight/index.md
-      - Path following: flight/paths.md
-      - Multirotor: flight/multirotor.md
-      - Fixed-wing: flight/fixed-wing.md
-      - Missions and failsafes: flight/missions.md
   - The simulator: simulator.md
   - The command-line tool:
       - tool/index.md
-      - Fly: tool/fly.md
-      - Plan: tool/plan.md
       - Import and replay: tool/replay.md
   - Making it yours:
-      - Parts of your own: extending/parts.md
-      - Firmware and messages: extending/firmware.md
+      - Estimators of your own: extending/parts.md
+      - Firmware: extending/firmware.md
   - Comparison: comparison.md
   - Design decisions: design.md

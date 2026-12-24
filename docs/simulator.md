@@ -35,15 +35,33 @@ change as it burns fuel or drops a stage.
 | Ground | flat, with friction. `Launcher` throws an aircraft |
 | Sensors | IMU, GNSS, barometer, magnetometer, airspeed, range finder. Each has noise, a bias, a limit and, but for the IMU, a delay |
 
-## In strapdown
+## A closed loop
 
-This hovering x500 is the start of the examples that fly:
+This x500 is in the air in a wind of 5 m/s:
 
 ```rust
---8<-- "crates/strapdown-examples/src/x500.rs:hovering"
+--8<-- "crates/strapdown-examples/src/hover.rs:world"
 ```
 
-[Flight](flight/index.md#example) has the loop that flies it.
+An `Ins` estimates where it is, and a small controller holds it there:
+
+```rust
+--8<-- "crates/strapdown-examples/src/hover.rs:loop"
+```
+
+```bash
+cargo run --release -p strapdown-examples --example hover
+```
+
+```text
+15 s: 1.46 m from its place
+30 s: 0.55 m from its place
+45 s: 0.30 m from its place
+60 s: 0.52 m from its place
+```
+
+The controller never sees the true state. Its fixes are off by 1.5 m to the north and to the east. It is as simple as one can
+be that holds a quadrotor in the wind, and there to show the loop.
 
 ## How it was checked
 

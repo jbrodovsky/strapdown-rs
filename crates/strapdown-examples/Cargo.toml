@@ -15,7 +15,6 @@ publish = false
 num-traits = { version = "0.2", default-features = false, features = ["std"] }
 plotters = { version = "0.3", default-features = false, features = ["svg_backend", "line_series"] }
 strapdown.workspace = true
-strapdown-autopilot.workspace = true
 strapdown-physics.workspace = true
 
 [lints]

@@ -19,7 +19,7 @@ use crate::{
 ///   `Ins` run it. [`InsFilter`](crate::InsFilter) says how.
 /// - **The states themselves**, or everything: implement this trait from scratch. It has two functions.
 ///
-/// `strapdown-autopilot` flies one of each in `tests/closed_loop/own_estimators.rs`.
+/// `examples/own_estimators.rs` in `strapdown-examples` has one of each of the first two.
 ///
 /// # IMU data without holes
 ///

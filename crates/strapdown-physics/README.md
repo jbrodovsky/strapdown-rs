@@ -33,8 +33,8 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
 - `Environment`, with what is around that body: gravity and air (`Earth`), wind that is steady, changes with
   the height or has gusts (`Wind`), and the magnetic field;
 - `Simulator`, which joins `FlightDynamics` and `SensorSuite` into one vehicle that flies. It implements
-  `strapdown::Plant`: it gives sensor events and takes commands, so an autopilot can fly it. `strapdown-cli`
-  has a command for that, which needs no code: `strapdown fly`. It is also a `SimulatedPlant`, which tells a test or a
+  `strapdown::Plant`: it gives sensor events and takes commands, so an autopilot can fly it. The `hover` program
+  in `strapdown-examples` has the smallest one that does. It is also a `SimulatedPlant`, which tells a test or a
   world of several vehicles the true state;
 - `Seed`, the number of a run and the `VehicleId` of a vehicle in it. Vehicles of the same run have sensor errors and
   gusts that don't depend on each other. For a single vehicle, use `Seed::single`. All true states are in the same

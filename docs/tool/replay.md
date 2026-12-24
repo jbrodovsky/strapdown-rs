@@ -61,7 +61,7 @@ folder = "drive"
 
 ## Replay a flight
 
-The log of a [flight](fly.md) can be replayed, too. The same estimator gives the same solutions, bit for bit, and
+The log of a simulated flight can be replayed, too, whichever program wrote it. The same estimator gives the same solutions, bit for bit, and
 another one can be compared on the same sensor data:
 
 ```toml

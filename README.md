@@ -7,48 +7,11 @@ Inertial navigation in Rust.
 > [`main` branch](https://github.com/jbrodovsky/strapdown-rs/tree/main). A copy of its code is in
 > [`attic/`](attic/), to refer back to.
 
-strapdown v2 is a toolkit of navigation and control parts, built on the crates
-[`estimate`](https://github.com/jbrodovsky/estimate) for filters and
-[`regulate`](https://github.com/jbrodovsky/regulate) for controllers and
-[`orientate`](https://github.com/jbrodovsky/orientate) for guidance. A standard autopilot is made of such
-parts. It flies a multirotor and a fixed-wing aircraft through a whole mission, in simulation. It is a rewrite: v1's
-design is not kept, and no compatibility with it is offered.
+strapdown v2 is a toolkit for inertial navigation, built on the filters of
+[`estimate`](https://github.com/jbrodovsky/estimate), and a simulator of vehicles and their sensors to try it in. It
+is a rewrite: v1's design is not kept, and no compatibility with it is offered.
 
-## The demo
-
-```bash
-git clone --branch v2 https://github.com/jbrodovsky/strapdown-rs
-cd strapdown-rs
-cargo run --release -p strapdown-cli -- fly examples/demo/multirotor.toml
-cargo run --release -p strapdown-cli -- fly examples/demo/fixed-wing.toml
-```
-
-Both vehicles fly [one mission](examples/demo/mission.toml): take off, go to a waypoint, loiter for 60 s, return and
-land. A wind of 6 m/s blows, and on the way to the waypoint there is no GNSS for 30 s. The autopilot gets nothing but
-what the simulated sensors measure.
-
-<p>
-  <img src="examples/demo/multirotor.svg" width="49%" alt="The multirotor's track, a straight line there and back. Without GNSS it drifts 32 m off, and then it returns to the line.">
-  <img src="examples/demo/fixed-wing.svg" width="49%" alt="The fixed-wing's track: the launch to the north, the way to a circle round the waypoint, the way back, and a circle and a straight glide down to the start.">
-</p>
-
-Each command prints how the flight went, and leaves this plot, one of the height and the airspeed, and a log in
-`target/demo`. The kink in the multirotor's line is the time without GNSS: it was 32 m off at the end of that, which is
-2.8 of the standard deviations that its filter stated. The aircraft has the wind behind it when it turns onto its lines,
-so it swings out.
-
-To swap a part, change a word in the config file:
-
-| Part | Key | Choices |
-|---|---|---|
-| Filter | `kind` in `[estimator]` | `"ekf"`, `"ukf"` |
-| Law that steers along the path | `kind` in `[guidance]` | `"vector-field"`, `"line-of-sight"`, `"integral-line-of-sight"`, `"pure-pursuit"` |
-| Attitude controller | `kind` in `[controller]` | `"geometric"`, `"pid"` |
-
-All 32 combinations of these with the two vehicles fly the mission within the limits of the design. A part of your own
-is a trait to implement, and takes between 10 and 60 lines:
-[here is an example of each](crates/strapdown-autopilot/README.md#parts-of-your-own).
-[`strapdown-cli`](crates/strapdown-cli/README.md#flying-in-the-simulator) explains the config and the results.
+An autopilot that was developed here until December 2026 is now a project of its own, Brant, which uses these crates.
 
 The user guide in [`docs/`](docs/index.md) explains the theory and each part, with examples. It goes online when v2
 does. Until then, `uvx --with-requirements docs/requirements.txt mkdocs serve` shows it on your computer.
@@ -58,12 +21,10 @@ does. Until then, `uvx --with-requirements docs/requirements.txt mkdocs serve` s
 | Crate | What it does | `no_std` |
 |---|---|---|
 | [`strapdown`](crates/strapdown/) | Navigation: units and frames, the Earth, the state and its mechanization, alignment, and the inertial navigation system | yes |
-| [`strapdown-autopilot`](crates/strapdown-autopilot/) | Flight: guidance, control, mixing, the mission, failsafes and route planning | yes |
 | [`strapdown-physics`](crates/strapdown-physics/) | The simulated world: sensors, vehicles, wind and ground | yes |
-| [`strapdown-msgs`](crates/strapdown-msgs/) | The messages between the microcontroller that flies and a computer that plans | yes |
-| [`strapdown-cli`](crates/strapdown-cli/) | The `strapdown` command: import, replay, fly and plan, with logs and plots | no |
+| [`strapdown-cli`](crates/strapdown-cli/) | The `strapdown` command: import and replay, with logs and plots | no |
 
-The mathematics of filters, controllers and path laws are in `estimate`, `regulate` and `orientate`, not here.
+The mathematics of filters is in `estimate`, not here.
 
 The plan is written down in the [design](docs/superpowers/specs/2026-12-21-strapdown-v2-design.md).
 What the design describes is the goal, not what exists.
@@ -98,33 +59,9 @@ Earth, and compares that with [NASA's reference flights](crates/strapdown-physic
 there: a multirotor with the numbers of PX4's x500, and the Aerosonde, a small fixed-wing aircraft. Both can
 stand on flat ground, land on it and slide over it, and a launcher brings the aircraft up to flying speed.
 
-[`strapdown-autopilot`](crates/strapdown-autopilot/) has the standard autopilot (`Autopilot`): one step from
-sensor events to actuator settings. Its parts can be swapped: the estimator, the law that steers along a
-line or an orbit (four from `orientate`), the attitude controller (`regulate`'s geometric one, or one made
-of its PIDs) and the class of vehicle: a multirotor or a fixed-wing aircraft. In tests, all 32 combinations
-of two filters, four path laws, two attitude controllers and two vehicles fly a line, a turn into a climb
-and an orbit, on the state that the autopilot estimates, in wind with gusts. In three runs of each, a
-simulated x500 stays within 2 m RMS of each leg in 5 m/s of wind, and a simulated Aerosonde within 3 m RMS in
-a wind of a quarter of its airspeed. This flies them and prints how far off each was:
-
-```bash
-cargo test --release -p strapdown-autopilot --test closed_loop every_combination -- --nocapture
-```
-
-A part of your own takes between 10 and 60 lines, and the documentation has
-[an example of each](crates/strapdown-autopilot/README.md#parts-of-your-own).
-
-Around it, a `Commander` takes a vehicle through a whole mission, from aligning and arming on the ground to disarming
-there. A simulated x500 and a simulated Aerosonde each take off, fly to a waypoint, loiter there, return and land like
-that. Without GNSS they fly on for half a minute and more, and come down level once their position is too uncertain.
-They turn back at a geofence.
-
-[`strapdown-msgs`](crates/strapdown-msgs/) has the messages between the microcontroller that flies and a Linux computer
-that plans: missions and requests one way, answers, status and solution the other. It is `no_std`, too.
-
 [`strapdown-cli`](crates/strapdown-cli/) has the log format: MCAP files of start states, sensor
 events, solutions and measurement reports, written and read as a stream. Its command-line tool,
-`strapdown`, has four commands. `import` turns a recording into a log. It reads a folder of the Sensor
+`strapdown`, has two commands. `import` turns a recording into a log. It reads a folder of the Sensor
 Logger phone app, or a table as v1 replayed it:
 
 ```bash
@@ -147,25 +84,6 @@ cargo run --release -p strapdown-cli -- replay examples/replay.toml
 ```
 
 The plot is then in `target/replay/track.svg`.
-
-`fly` puts all of it together. Beside the mission of the demo, it flies the x500 or the Aerosonde along single legs that
-a config file names, from the air and in gusts:
-
-```bash
-cargo run --release -p strapdown-cli -- fly examples/multirotor.toml
-cargo run --release -p strapdown-cli -- fly examples/fixed-wing.toml
-```
-
-This prints how far the vehicle was from each leg and how far the estimate was from the truth. It leaves two
-plots and a log in `target/multirotor` or `target/fixed-wing`, and a replay of that log gives the same
-navigation, bit for bit. The config chooses the vehicle, the filter, the path law, the attitude controller,
-the wind and the legs.
-
-`plan` writes a mission around forbidden areas and hills, which `fly` can then fly:
-
-```bash
-cargo run --release -p strapdown-cli -- plan examples/route.toml -o target/mission.toml
-```
 
 In a [first comparison](benchmarks/RESULTS.md) on 22 phone recordings of drives, none of strapdown's
 EKF, `fusion-nav` and PX4's EKF2 was the best throughout. With tuned noise settings, strapdown and

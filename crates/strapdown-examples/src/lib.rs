@@ -9,8 +9,8 @@
 //! This crate is never published.
 
 pub mod figure;
+pub mod hover;
 pub mod setup;
-pub mod x500;
 
 use std::error::Error;
 

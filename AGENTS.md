@@ -61,6 +61,7 @@ build can't find libclang, set `LIBCLANG_PATH` to the folder that holds `libclan
   an exception to deny.toml unless James approves it.
 - Crates under `crates/` need no C compiler. `strapdown` and `strapdown-physics` are `no_std`.
 - General algorithms (filters, gating, consistency statistics) belong in `estimate`, not here.
+- Autopilots, missions and failsafes belong in Brant, not here. No crate here depends on it.
 
 ## Data
 
