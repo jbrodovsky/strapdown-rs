@@ -305,6 +305,7 @@ impl Gates {
 ///     position: plane.to_ecef(&Vec3::north_east_down::<length::meter>(seen.get::<length::meter>(), 0.0, 0.0)),
 ///     covariance: Covariance::from_standard_deviations::<length::meter>([0.005; 3]),
 ///     lever_arm: Vec3::zeros(),
+///     is_reference: false,
 /// };
 /// let event = SensorEvent { measured_at: taken, available_at: now, sample: SensorSample::Position(fix) };
 /// navigator.handle(&event, &mut |_| {})?;

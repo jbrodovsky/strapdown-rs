@@ -238,6 +238,8 @@ pub struct PositionFix {
     ///
     /// It takes that to bring back a filter that something else has led astray. But a source that is wrong then pulls the
     /// filter away, so set this only for the source that is trusted most at the moment.
+    ///
+    /// A [`PlanarNavigator`](crate::PlanarNavigator) treats every fix like this, whatever is set here.
     pub is_reference: bool,
 }
 

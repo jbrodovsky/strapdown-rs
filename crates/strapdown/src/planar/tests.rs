@@ -103,6 +103,7 @@ fn position_fix(place: Vector2<f64>, lever_arm: Vector2<f64>) -> SensorSample {
         position: plane().to_ecef(&Vec3::from_si(Vector3::new(place.x, place.y, -0.3))),
         covariance: Covariance::from_standard_deviations::<meter>([0.005; 3]),
         lever_arm: Vec3::from_si(Vector3::new(lever_arm.x, lever_arm.y, -0.3)),
+        is_reference: false,
     })
 }
 

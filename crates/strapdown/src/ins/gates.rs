@@ -137,7 +137,7 @@ impl GateConfig {
         Ok(())
     }
 
-    /// A gate with the [ways back](Self#the-ways-back-for-gnss-only) that this asks for. A probability that `T` cannot
+    /// A gate with the [ways back](Self#the-ways-back-for-a-reference) that this asks for. A probability that `T` cannot
     /// tell from 0 or 1 is refused.
     pub(crate) fn gate<T, M>(&self) -> Result<Gate<T, M>, NavError>
     where
@@ -194,7 +194,7 @@ impl<T: RealField + Copy> Gates<T> {
             ground_velocity: config.gate()?,
             height: Gate::new(probability, only_reject).map_err(refused)?,
             heading: Gate::new(probability, only_reject).map_err(refused)?,
-            reference: Gate::new(probability, recovery).map_err(refused)?,
+            reference: config.gate()?,
             others: PlainGates::new(probability).map_err(refused)?,
         })
     }

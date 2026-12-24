@@ -81,6 +81,7 @@ impl Sensor for PositionTracker {
             position: seen + Vec3::from_si(noise),
             covariance: Covariance::from_si(Matrix3::identity() * (sigma * sigma)),
             lever_arm: self.errors.lever_arm,
+            is_reference: false,
         }))
     }
 }
