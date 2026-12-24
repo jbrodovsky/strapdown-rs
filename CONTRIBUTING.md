@@ -50,6 +50,9 @@ cargo test --workspace --all-features
 cargo test-min    # cargo test -p strapdown-core --no-default-features
 ```
 
+`just ci` runs all of these, the other blocking CI commands, the Python checks and the book build
+in one go. What it can't cover is CI's macOS and Windows runs.
+
 `cargo lint` alone is not the whole gate. The two configurations disagree about what is dead:
 an item used only behind a feature gate is live under `--all-features` and unused without it,
 so `cargo lint-min` and `cargo test-min` catch what `cargo lint` cannot.
