@@ -18,9 +18,9 @@ use crate::mag::horizontal;
 use crate::state::{narrow, wide};
 use crate::{
     AngularRate, BaroModel, BaroSample, Body, Covariance, Ecef, EcefPoint, Estimator, FixVelocity, Geodetic, GnssFix,
-    GroundVelocityModel, ImuIncrement, InsFilter, InsNoise, MagModel, MagSample, MagneticField, MeasurementReport,
-    Micros, Motion, NavError, NavSolution, NavState, Ned, Position, PositionFix, PositionModel, Quantity, Rot,
-    SensorEvent, SensorSample, Vec3, VelocityFix, VelocityModel, mechanize, pressure_height,
+    GroundVelocityModel, ImuIncrement, InsFilter, InsNoise, MagModel, MagSample, MagneticField, MeasurementKind,
+    MeasurementReport, Micros, Motion, NavError, NavSolution, NavState, Ned, Position, PositionFix, PositionModel,
+    Quantity, Rot, SensorEvent, SensorSample, Vec3, VelocityFix, VelocityModel, mechanize, pressure_height,
 };
 use gap::{Gap, OpenGap};
 use gates::{Decision, Gates};
@@ -28,6 +28,7 @@ use waiting::{Decisions, Measurement, Stamped, Waiting};
 
 pub use custom::{CustomMeasurement, CustomUpdate, Fused, NoCustom};
 pub use gates::GateConfig;
+pub(crate) use gates::{Decision as GateDecision, update as update_through_gate};
 
 /// The settings of an [`Ins`].
 ///
@@ -196,8 +197,10 @@ impl InsConfig {
 /// - **Gap in the IMU data:** it must start at the current time, and the next IMU interval or gap
 ///   must start at its end. The first sample after it says how to [get across](#gaps-in-the-imu-data). Until that
 ///   comes, the solution stays where the gap begins, and measurements inside the gap wait.
+/// - **Odometry and headings from another source:** nothing fuses these yet, and each is reported as unused. A
+///   [`PlanarNavigator`](crate::PlanarNavigator) fuses them.
 /// - **Airspeed and range:** nothing fuses these yet. They change nothing, and there is no report on them,
-///   because no [`MeasurementKind`](crate::MeasurementKind) stands for them.
+///   because no [`MeasurementKind`] stands for them.
 ///
 /// The position of a fix is fused first, then its velocity if it has one, with one
 /// [`MeasurementReport`] each. Every other measurement has one too.
@@ -828,6 +831,22 @@ where
             SensorSample::Velocity(fix) => Measurement::Velocity(fix),
             // Nothing fuses these yet.
             SensorSample::Airspeed(_) | SensorSample::Range(_) => return Ok(()),
+            SensorSample::Odometry(sample) => {
+                report(MeasurementReport::unused(
+                    measured_at,
+                    MeasurementKind::Odometry(sample.source),
+                    sample.count(),
+                ));
+                return Ok(());
+            }
+            SensorSample::Heading(fix) => {
+                report(MeasurementReport::unused(
+                    measured_at,
+                    MeasurementKind::Heading(fix.source),
+                    1,
+                ));
+                return Ok(());
+            }
         };
         let stamped = Stamped {
             measured_at,

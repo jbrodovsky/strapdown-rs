@@ -125,7 +125,7 @@ impl Default for GateConfig {
 impl GateConfig {
     /// Checks the probability and the inflation; the error names the one that cannot be used.
     /// [`forced_after`](Self::forced_after) needs no check: its type holds only usable values.
-    pub(super) fn check(&self) -> Result<(), NavError> {
+    pub(crate) fn check(&self) -> Result<(), NavError> {
         if !(self.probability > 0.0 && self.probability < 1.0) {
             return Err(BAD_PROBABILITY);
         }
@@ -133,6 +133,26 @@ impl GateConfig {
             return Err(BAD_INFLATION);
         }
         Ok(())
+    }
+
+    /// A gate with the [ways back](Self#the-ways-back-for-gnss-only) that this asks for. A probability that `T` cannot
+    /// tell from 0 or 1 is refused.
+    pub(crate) fn gate<T, M>(&self) -> Result<Gate<T, M>, NavError>
+    where
+        T: RealField + Copy,
+        M: DimName,
+        DefaultAllocator: Allocator<M> + Allocator<M, M>,
+    {
+        let mut recovery = GateRecovery::none()
+            .with_inflation(narrow(self.inflation))
+            .map_err(|_| BAD_INFLATION)?;
+        if let Some(failure) = self.forced_after {
+            // Only zero is refused, which the type rules out.
+            recovery = recovery
+                .with_forced_update(failure.get())
+                .map_err(|_| BAD_FORCED_AFTER)?;
+        }
+        Gate::new(narrow(self.probability), recovery).map_err(|_| BAD_PROBABILITY)
     }
 }
 
@@ -161,22 +181,13 @@ pub(super) struct Gates<T> {
 impl<T: RealField + Copy> Gates<T> {
     /// The gates that `config` asks for. A probability that `T` cannot tell from 0 or 1 is refused.
     pub(super) fn new(config: &GateConfig) -> Result<Self, NavError> {
-        let mut recovery = GateRecovery::none()
-            .with_inflation(narrow(config.inflation))
-            .map_err(|_| BAD_INFLATION)?;
-        if let Some(failure) = config.forced_after {
-            // Only zero is refused, which the type rules out.
-            recovery = recovery
-                .with_forced_update(failure.get())
-                .map_err(|_| BAD_FORCED_AFTER)?;
-        }
         let probability = narrow(config.probability);
         let only_reject = GateRecovery::none();
         let refused = |_| BAD_PROBABILITY;
         Ok(Self {
-            position: Gate::new(probability, recovery).map_err(refused)?,
-            velocity: Gate::new(probability, recovery).map_err(refused)?,
-            ground_velocity: Gate::new(probability, recovery).map_err(refused)?,
+            position: config.gate()?,
+            velocity: config.gate()?,
+            ground_velocity: config.gate()?,
             height: Gate::new(probability, only_reject).map_err(refused)?,
             heading: Gate::new(probability, only_reject).map_err(refused)?,
             others: PlainGates::new(probability).map_err(refused)?,
@@ -186,14 +197,14 @@ impl<T: RealField + Copy> Gates<T> {
 
 /// What became of a measurement that the filter could use.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Decision {
-    pub(super) outcome: Outcome,
+pub(crate) struct Decision {
+    pub(crate) outcome: Outcome,
     /// The normalised innovation squared, also of a measurement that was rejected.
-    pub(super) nis: f64,
+    pub(crate) nis: f64,
 }
 
 /// Updates `filter` with `measurement` if `gate` lets it through, or in any case without a gate.
-pub(super) fn update<F, H, T, M>(
+pub(crate) fn update<F, H, T, M>(
     filter: &mut F,
     gate: Option<&mut Gate<T, M>>,
     model: &H,
