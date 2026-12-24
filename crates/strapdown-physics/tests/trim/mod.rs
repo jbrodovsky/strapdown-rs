@@ -8,7 +8,7 @@ use strapdown::uom::si::{acceleration, angle, length, velocity};
 use strapdown::{
     AngularRate, Body, Ecef, Geodetic, LinearAcceleration, LinearVelocity, Ned, Rot, Vec3, standard_atmosphere,
 };
-use strapdown_physics::{Aerosonde, AirRelative, Airframe, BodyState, Earth, FixedWingActuators, Loads};
+use strapdown_physics::{Aerosonde, AirRelative, Airframe, BodyState, Conditions, Earth, FixedWingActuators, Loads};
 
 /// The flight is this high above sea level, in m. It sets the density of the air.
 pub(crate) const HEIGHT: f64 = 100.0;
@@ -90,13 +90,25 @@ impl Trim {
     /// that stands still. In steady flight, that is zero.
     fn accelerations(&self) -> Vector6<f64> {
         let aircraft = Aerosonde::new().unwrap();
-        let (mass, inertia) = (aircraft.mass().mass().value, aircraft.mass().inertia_kg_m2());
+        let properties = aircraft.mass(&self.lag).unwrap();
+        let (mass, inertia) = (properties.mass().value, properties.inertia_kg_m2());
         let height = Length::new::<length::meter>(HEIGHT);
         let through_air = AirRelative {
             velocity: self.attitude.inverse() * self.velocity,
             air: standard_atmosphere(height).unwrap(),
         };
-        let Loads { force, torque } = aircraft.loads(&self.rate, &self.lag, &through_air);
+        let conditions = Conditions {
+            // An airframe that needs more than the rate would have to be told where it is.
+            body: BodyState {
+                position: Vec3::zeros(),
+                velocity: Vec3::zeros(),
+                attitude: Rot::from_raw(UnitQuaternion::identity()),
+                rate: self.rate,
+            },
+            air: through_air,
+            ground: None,
+        };
+        let Loads { force, torque } = aircraft.loads(&self.lag, &conditions);
         let down = Vec3::<Ned, LinearAcceleration>::north_east_down::<acceleration::meter_per_second_squared>(
             0.0, 0.0, GRAVITY,
         );

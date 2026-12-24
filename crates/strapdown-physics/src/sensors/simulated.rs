@@ -8,7 +8,7 @@ use super::gnss::Receiver;
 use super::imu::Imu;
 use super::suite::Scheduled;
 use super::{GnssErrors, ImuErrors, check_interval};
-use crate::{BodyState, PrescribedMotion, Trajectory};
+use crate::{BodyState, PrescribedMotion, Seed, Trajectory};
 
 /// A simulated IMU and GNSS receiver carried along a [`PrescribedMotion`].
 ///
@@ -27,7 +27,7 @@ use crate::{BodyState, PrescribedMotion, Trajectory};
 /// use strapdown::uom::si::f64::{Angle, Length};
 /// use strapdown::uom::si::{angle, length};
 /// use strapdown::{Geodetic, LatitudeLongitude, Micros, SensorSource};
-/// use strapdown_physics::{ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
+/// use strapdown_physics::{ImuErrors, PrescribedMotion, Seed, SimulatedSensors, Weave};
 ///
 /// let start = Geodetic::new(
 ///     LatitudeLongitude {
@@ -38,7 +38,7 @@ use crate::{BodyState, PrescribedMotion, Trajectory};
 /// )?;
 /// let flight = PrescribedMotion::new(start, Weave::default());
 /// let (interval, duration, seed) = (Micros(10_000), Micros(1_000_000), 7);
-/// let mut sensors = SimulatedSensors::new(flight, ImuErrors::bmi088(), interval, None, duration, seed)?;
+/// let mut sensors = SimulatedSensors::new(flight, ImuErrors::bmi088(), interval, None, duration, Seed::single(seed))?;
 /// let mut samples = 0;
 /// while let Ok(Some(_event)) = sensors.next() {
 ///     samples += 1;
@@ -75,7 +75,7 @@ impl<M: Trajectory> SimulatedSensors<M> {
         imu_interval: Micros,
         gnss: Option<GnssErrors>,
         duration: Micros,
-        seed: u64,
+        seed: Seed,
     ) -> Result<Self, NavError> {
         let imu = Imu::new(imu, seed)?;
         check_interval("imu interval", imu_interval)?;
@@ -168,7 +168,7 @@ mod tests {
     };
 
     use super::{GnssErrors, ImuErrors, SimulatedSensors};
-    use crate::{PrescribedMotion, Stationary, Trajectory, Weave};
+    use crate::{PrescribedMotion, Seed, Stationary, Trajectory, Weave};
 
     const STEP: Micros = Micros(10_000);
 
@@ -240,7 +240,7 @@ mod tests {
     }
 
     fn simulate(imu: ImuErrors, gnss: Option<GnssErrors>, duration: Micros, seed: u64) -> SimulatedSensors<Weave> {
-        SimulatedSensors::new(weave(), imu, STEP, gnss, duration, seed).unwrap()
+        SimulatedSensors::new(weave(), imu, STEP, gnss, duration, Seed::single(seed)).unwrap()
     }
 
     fn imu_events(events: &[SensorEvent]) -> Vec<SensorEvent> {
@@ -328,7 +328,8 @@ mod tests {
     #[test]
     fn noise_has_the_stated_density() {
         let errors = ImuErrors::bmi088();
-        let sensors = SimulatedSensors::new(still(), errors, STEP, None, Micros(1_000_000_000), 1).unwrap();
+        let sensors =
+            SimulatedSensors::new(still(), errors, STEP, None, Micros(1_000_000_000), Seed::single(1)).unwrap();
         let (angles, velocities): (Vec<_>, Vec<_>) = events(sensors)
             .iter()
             .map(|event| match event.sample {
@@ -345,7 +346,7 @@ mod tests {
     /// The accelerometer and gyroscope biases after each IMU sample, in SI units.
     fn biases(imu: ImuErrors, samples: u64, seed: u64) -> (Vec<Vector3<f64>>, Vec<Vector3<f64>>) {
         let duration = Micros(samples.saturating_mul(STEP.0));
-        let mut sensors = SimulatedSensors::new(still(), imu, STEP, None, duration, seed).unwrap();
+        let mut sensors = SimulatedSensors::new(still(), imu, STEP, None, duration, Seed::single(seed)).unwrap();
         let (mut accel, mut gyro) = (Vec::new(), Vec::new());
         while let Ok(Some(_)) = sensors.next() {
             accel.push(*sensors.truth().accel_bias().si());
@@ -602,14 +603,14 @@ mod tests {
             Micros(u64::MAX),
             Some(gnss),
             Micros(0),
-            0,
+            Seed::single(0),
         );
         assert_eq!(events(sensors.unwrap()), []);
     }
 
     /// Why `new` refuses these settings.
     fn refusal(imu: ImuErrors, interval: Micros, gnss: Option<GnssErrors>) -> NavError {
-        SimulatedSensors::new(weave(), imu, interval, gnss, STEP, 0).unwrap_err()
+        SimulatedSensors::new(weave(), imu, interval, gnss, STEP, Seed::single(0)).unwrap_err()
     }
 
     #[test]

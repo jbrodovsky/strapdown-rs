@@ -20,7 +20,9 @@ use strapdown_cli::config::{Date, EstimatorConfig, EstimatorKind, Output, Replay
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
 use strapdown_cli::magnetic_field::earth_magnetic_field;
 use strapdown_cli::replay::{AnyIns, run};
-use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Trajectory, Weave};
+use strapdown_physics::{
+    GnssErrors, ImuErrors, PrescribedMotion, Seed, SimulatedSensors, Trajectory, VehicleId, Weave,
+};
 
 /// The time between IMU samples: 10 ms.
 const STEP: Micros = Micros(10_000);
@@ -64,7 +66,8 @@ fn drive(seconds: u64) -> (StartState, Vec<SensorEvent>) {
         lever_arm: Vec3::zeros(),
     };
     let end = Micros(seconds.saturating_mul(1_000_000));
-    let mut sensors = SimulatedSensors::new(motion, ImuErrors::bmi088(), STEP, Some(receiver), end, 7).unwrap();
+    let mut sensors =
+        SimulatedSensors::new(motion, ImuErrors::bmi088(), STEP, Some(receiver), end, Seed::single(7)).unwrap();
     let truth = sensors.truth();
     let start = StartState {
         time: Micros(0),
@@ -132,9 +135,9 @@ fn folder(name: &str) -> PathBuf {
 
 fn write_log(path: &Path, start: StartState, events: &[SensorEvent]) {
     let mut writer = LogWriter::create(path).unwrap();
-    writer.write(&LogItem::Start(start)).unwrap();
+    writer.write(VehicleId(0), &LogItem::Start(start)).unwrap();
     for event in events {
-        writer.write(&LogItem::Event(*event)).unwrap();
+        writer.write(VehicleId(0), &LogItem::Event(*event)).unwrap();
     }
     writer.finish().unwrap();
 }
@@ -168,8 +171,8 @@ fn config(log: &Path, estimator: EstimatorConfig) -> ReplayConfig {
 fn replayed(config: &ReplayConfig) -> (Vec<NavSolution>, Vec<MeasurementReport>) {
     run(config).unwrap();
     let (mut solutions, mut reports) = (Vec::new(), Vec::new());
-    for item in LogReader::open(&config.output.folder.join("replay.mcap")).unwrap() {
-        match item.unwrap() {
+    for record in LogReader::open(&config.output.folder.join("replay.mcap")).unwrap() {
+        match record.unwrap().item {
             LogItem::Solution { solution, .. } => solutions.push(solution),
             LogItem::Report { report, .. } => reports.push(report),
             _ => {}

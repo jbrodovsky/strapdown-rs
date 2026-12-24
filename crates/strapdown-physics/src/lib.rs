@@ -11,13 +11,18 @@
 //! the [`Truth`] that the simulator gives them, and all but the IMU can report late.
 //!
 //! [`FlightDynamics`] simulates a vehicle that moves by the forces and torques on it, with gravity, air and
-//! wind from an [`Environment`]. The vehicle is an [`Airframe`]: it says how heavy it is and what acts on it.
+//! wind from an [`Environment`]. The vehicle is an [`Airframe`]: it says how heavy it is and what acts on it,
+//! under the [`Conditions`] around it.
 //! [`BodyState`] and [`AirRelative`] are the true state that comes out. Two airframes are here: the
 //! [`Multirotor`] and the [`Aerosonde`], a small fixed-wing aircraft. Both can stand on flat [`Ground`], land on it
 //! and slide over it. A [`Launcher`] brings the aircraft up to flying speed.
 //!
 //! A [`Simulator`] is such a vehicle with a [`SensorSuite`] on board. It is a [`Plant`](strapdown::Plant): it gives
-//! sensor events and takes commands, so an autopilot can fly it.
+//! sensor events and takes commands, so an autopilot can fly it. As a [`SimulatedPlant`], it also says where the vehicle
+//! truly is.
+//!
+//! Several vehicles can be in one run. Each has a [`VehicleId`], which its [`Seed`] holds, so that no two of them draw
+//! the same random numbers.
 //!
 //! # Examples
 //!
@@ -58,10 +63,11 @@ pub mod launcher;
 pub mod multirotor;
 pub mod plant;
 mod resting;
+pub mod seed;
 pub mod sensors;
 pub mod trajectory;
 
-pub use body::{AirRelative, BodyState};
+pub use body::{AirRelative, BodyState, Conditions, GroundRelative};
 pub use dynamics::{Airframe, FlightDynamics, Loads, MassProperties};
 pub use environment::{Earth, Environment, Wind};
 pub use fixed_wing::{Aerosonde, FixedWingActuators};
@@ -69,7 +75,8 @@ pub use ground::{ContactPoint, Ground, Touchdown};
 pub use gusts::{GustConditions, Gusts};
 pub use launcher::Launcher;
 pub use multirotor::{Feet, Multirotor, Rotors};
-pub use plant::{Simulator, SimulatorConfig};
+pub use plant::{SimulatedPlant, Simulator, SimulatorConfig};
+pub use seed::{Seed, VehicleId};
 pub use sensors::{
     AirspeedErrors, BaroErrors, GnssErrors, ImuErrors, MagErrors, RangeErrors, ReadingErrors, SensorErrors,
     SensorSuite, SimulatedSensors, Truth,

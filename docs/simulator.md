@@ -12,6 +12,7 @@ it looks like a real vehicle: sensor events come out, and commands go in.
 | For | navigation | control |
 
 Every run has a seed. The same seed gives the same flight, bit for bit, on the same machine.
+If a run has several vehicles, `Seed` also has the `VehicleId`, so that each has its own sensor errors and gusts.
 
 ## Theory
 
@@ -24,7 +25,8 @@ J\,\dot{\omega} = \tau - \omega \times J \omega .
 $$
 
 `FlightDynamics` solves this over the WGS84 Earth, in steps of 1 ms with a fourth-order Runge-Kutta method. What acts on the vehicle
-is up to its `Airframe`.
+is up to its `Airframe`, which is told the vehicle's motion, the air around it and the ground below it. Its mass and inertia can
+change as it burns fuel or drops a stage.
 
 | Part | What is there |
 |---|---|
@@ -33,15 +35,33 @@ is up to its `Airframe`.
 | Ground | flat, with friction. `Launcher` throws an aircraft |
 | Sensors | IMU, GNSS, barometer, magnetometer, airspeed, range finder. Each has noise, a bias, a limit and, but for the IMU, a delay |
 
-## In strapdown
+## A closed loop
 
-This hovering x500 is the start of the examples that fly:
+This x500 is in the air in a wind of 5 m/s:
 
 ```rust
---8<-- "crates/strapdown-examples/src/x500.rs:hovering"
+--8<-- "crates/strapdown-examples/src/hover.rs:world"
 ```
 
-[Flight](flight/index.md#example) has the loop that flies it.
+An `Ins` estimates where it is, and a small controller holds it there:
+
+```rust
+--8<-- "crates/strapdown-examples/src/hover.rs:loop"
+```
+
+```bash
+cargo run --release -p strapdown-examples --example hover
+```
+
+```text
+15 s: 1.46 m from its place
+30 s: 0.55 m from its place
+45 s: 0.30 m from its place
+60 s: 0.52 m from its place
+```
+
+The controller never sees the true state. Its fixes are off by 1.5 m to the north and to the east. It is as simple as one can
+be that holds a quadrotor in the wind, and there to show the loop.
 
 ## How it was checked
 

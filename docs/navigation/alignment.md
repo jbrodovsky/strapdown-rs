@@ -71,4 +71,4 @@ all. The documentation of the `align` module has the numbers, from thousands of 
 
 ## Next
 
-- [Flight](../flight/index.md): the autopilot aligns itself like this before it arms.
+- [The simulator](../simulator.md): vehicles to try all of this on.

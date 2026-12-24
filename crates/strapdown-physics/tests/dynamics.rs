@@ -9,12 +9,12 @@ use strapdown::nalgebra::{Matrix3, UnitQuaternion, Vector1, Vector2, Vector3};
 use strapdown::uom::si::f64::{Angle, Length, Mass, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, mass, velocity};
 use strapdown::{
-    AngularRate, Body, Geodetic, ImuIncrement, LatitudeLongitude, LinearVelocity, Micros, Motion, NavError, NavState,
-    NavState15, Ned, RollPitchHeading, Rot, Vec3, earth_rate, gravity, mechanize,
+    Body, Geodetic, ImuIncrement, LatitudeLongitude, LinearVelocity, Micros, Motion, NavError, NavState, NavState15,
+    Ned, RollPitchHeading, Rot, Vec3, earth_rate, gravity, mechanize,
 };
 use strapdown_physics::{
-    AirRelative, Airframe, BodyState, Earth, Environment, FlightDynamics, GustConditions, Gusts, Loads, MassProperties,
-    Wind,
+    Airframe, BodyState, Conditions, Earth, Environment, FlightDynamics, GustConditions, Gusts, Loads, MassProperties,
+    Seed, Wind,
 };
 
 /// The step that the simulator takes by default.
@@ -38,18 +38,18 @@ struct Pushed {
 impl Airframe<1> for Pushed {
     type Actuators = f64;
 
-    fn mass(&self) -> &MassProperties {
-        &self.mass
+    fn mass(&self, _: &Vector1<f64>) -> Result<MassProperties, NavError> {
+        Ok(self.mass)
     }
 
-    fn lag_rate(&self, lag: &Vector1<f64>, setting: &f64) -> Vector1<f64> {
+    fn state_rate(&self, lag: &Vector1<f64>, setting: &f64, _: &Conditions) -> Vector1<f64> {
         // A time constant of 0.2 s.
         Vector1::new((setting - lag.x) / 0.2)
     }
 
-    fn loads(&self, _: &Vec3<Body, AngularRate>, lag: &Vector1<f64>, air: &AirRelative) -> Loads {
+    fn loads(&self, lag: &Vector1<f64>, conditions: &Conditions) -> Loads {
         Loads {
-            force: self.full.force * lag.x + Vec3::from_si(air.velocity.si() * -self.drag),
+            force: self.full.force * lag.x + Vec3::from_si(conditions.air.velocity.si() * -self.drag),
             torque: self.full.torque * lag.x,
         }
     }
@@ -78,15 +78,15 @@ impl Shaken {
 impl Airframe<2> for Shaken {
     type Actuators = ();
 
-    fn mass(&self) -> &MassProperties {
-        &self.mass
+    fn mass(&self, _: &Vector2<f64>) -> Result<MassProperties, NavError> {
+        Ok(self.mass)
     }
 
-    fn lag_rate(&self, lag: &Vector2<f64>, (): &()) -> Vector2<f64> {
+    fn state_rate(&self, lag: &Vector2<f64>, (): &(), _: &Conditions) -> Vector2<f64> {
         Vector2::new(-lag.y, lag.x) * Self::FREQUENCY
     }
 
-    fn loads(&self, _: &Vec3<Body, AngularRate>, lag: &Vector2<f64>, _: &AirRelative) -> Loads {
+    fn loads(&self, lag: &Vector2<f64>, _: &Conditions) -> Loads {
         let (cosine, sine) = (lag.x, lag.y);
         let angular_acceleration = Vector3::new(-sine, cosine, 0.0) * (Self::RATE * Self::FREQUENCY);
         // In m/s^2.
@@ -164,7 +164,7 @@ fn gusts(seed: u64) -> Wind {
         height_above_ground: Length::new::<length::meter>(50.0),
         airspeed: Velocity::new::<velocity::meter_per_second>(15.0),
     };
-    Wind::Gusts(Gusts::new(conditions, seed).unwrap())
+    Wind::Gusts(Gusts::new(conditions, Seed::single(seed)).unwrap())
 }
 
 /// 45 degrees north, 10 degrees east and 5 km up.

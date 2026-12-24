@@ -24,8 +24,8 @@ use strapdown::{
 };
 use strapdown_physics::{
     Aerosonde, AirRelative, Airframe, BodyState, Earth, Environment, FixedWingActuators, FlightDynamics, Ground,
-    Launcher, LocalMotion, Multirotor, PrescribedMotion, RollPitchHeadingRate, SensorErrors, SensorSuite, Trajectory,
-    Truth, Weave, Wind,
+    Launcher, LocalMotion, Multirotor, PrescribedMotion, RollPitchHeadingRate, Seed, SensorErrors, SensorSuite,
+    Trajectory, Truth, Weave, Wind,
 };
 
 use common::{
@@ -273,7 +273,7 @@ impl Rig {
     fn with_sensors(world: Box<dyn World>, errors: &SensorErrors, seed: u64) -> Self {
         Self {
             world,
-            sensors: SensorSuite::new(*errors, seed).unwrap(),
+            sensors: SensorSuite::new(*errors, Seed::single(seed)).unwrap(),
             nearby: Vec3::zeros(),
             receiver_off: [0.0; 2],
             time: Micros(0),

@@ -6,6 +6,7 @@ use strapdown::{AirspeedSample, Micros, NavError, SensorSample};
 
 use super::suite::Sensor;
 use super::{AIRSPEED_STREAM, Gauge, ReadingErrors, Truth};
+use crate::Seed;
 
 /// The errors of a simulated airspeed sensor.
 ///
@@ -19,7 +20,7 @@ pub type AirspeedErrors = ReadingErrors<Pressure>;
 pub(super) struct AirspeedSensor(Gauge<1>);
 
 impl AirspeedSensor {
-    pub(super) fn new(errors: AirspeedErrors, seed: u64) -> Result<Self, NavError> {
+    pub(super) fn new(errors: AirspeedErrors, seed: Seed) -> Result<Self, NavError> {
         let errors = errors.map(|pressure| pressure.value);
         Gauge::new(errors, "airspeed errors", seed, AIRSPEED_STREAM).map(Self)
     }

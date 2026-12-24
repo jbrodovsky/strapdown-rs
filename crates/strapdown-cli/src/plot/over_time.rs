@@ -15,7 +15,7 @@ const LEAST_EXTENT: f64 = 2.0;
 
 /// A plot of panels that share their time axis, each with lines of its own.
 #[derive(Debug)]
-pub(crate) struct TimePlot {
+pub struct TimePlot {
     title: &'static str,
     panels: Vec<Panel>,
 }
@@ -31,7 +31,7 @@ struct Panel {
 
 impl TimePlot {
     /// A plot without panels, for [`with_panel`](Self::with_panel) to add them.
-    pub(crate) const fn new(title: &'static str) -> Self {
+    pub const fn new(title: &'static str) -> Self {
         Self {
             title,
             panels: Vec::new(),
@@ -40,7 +40,8 @@ impl TimePlot {
 
     /// Adds a panel under the others. It is for a `quantity`, whose name has the unit too, and has a line for each of
     /// `names`, whose points are at least `spacing` apart.
-    pub(crate) fn with_panel(mut self, quantity: &'static str, names: &[&str], spacing: Micros) -> Self {
+    #[must_use]
+    pub fn with_panel(mut self, quantity: &'static str, names: &[&str], spacing: Micros) -> Self {
         let lines = names.iter().map(|name| ((*name).to_owned(), Points::new(spacing)));
         self.panels.push(Panel {
             quantity,
@@ -49,8 +50,8 @@ impl TimePlot {
         self
     }
 
-    /// Adds what the line at `line` of the panel at `panel` has at `time`.
-    pub(crate) fn add(&mut self, panel: usize, line: usize, time: Micros, number: f64) {
+    /// Adds what the line at `line` of the panel at `panel` has at `time`. If there is no such line, it does nothing.
+    pub fn add(&mut self, panel: usize, line: usize, time: Micros, number: f64) {
         let line = self.panels.get_mut(panel).and_then(|panel| panel.lines.get_mut(line));
         if let Some((_, points)) = line {
             points.push(
@@ -64,7 +65,7 @@ impl TimePlot {
     }
 
     /// The plot as an SVG file.
-    pub(crate) fn svg(&self) -> String {
+    pub fn svg(&self) -> String {
         let mut svg = String::new();
         // Writing to a string cannot fail.
         self.draw(&mut svg).ok();

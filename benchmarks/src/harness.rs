@@ -295,6 +295,7 @@ mod tests {
     use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
     use strapdown::{Covariance, FixVelocity, GnssFix, ImuIncrement, LatitudeLongitude, StartBiases, StartSigmas};
     use strapdown_cli::log::{LogItem, LogWriter};
+    use strapdown_physics::VehicleId;
 
     use super::*;
 
@@ -363,12 +364,12 @@ mod tests {
         let mut log = LogWriter::create(&path).unwrap();
         // The first run is over before anything is withheld. In the second, the IMU stops at 243 s.
         for ends in [100, 243] {
-            log.write(&LogItem::Start(start)).unwrap();
+            log.write(VehicleId(0), &LogItem::Start(start)).unwrap();
             for second in 1..=ends + 5 {
                 if second <= ends {
-                    log.write(&event(second, imu)).unwrap();
+                    log.write(VehicleId(0), &event(second, imu)).unwrap();
                 }
-                log.write(&event(second, fix)).unwrap();
+                log.write(VehicleId(0), &event(second, fix)).unwrap();
             }
         }
         log.finish().unwrap();

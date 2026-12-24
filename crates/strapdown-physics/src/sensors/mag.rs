@@ -6,6 +6,7 @@ use strapdown::{Body, MagSample, MagneticField, Micros, NavError, SensorSample, 
 
 use super::suite::Sensor;
 use super::{Gauge, MAG_STREAM, ReadingErrors, Truth};
+use crate::Seed;
 
 /// The errors of a simulated magnetometer. Every axis has the same, independently of the others.
 ///
@@ -18,7 +19,7 @@ pub type MagErrors = ReadingErrors<MagneticFluxDensity>;
 pub(super) struct Magnetometer(Gauge<3>);
 
 impl Magnetometer {
-    pub(super) fn new(errors: MagErrors, seed: u64) -> Result<Self, NavError> {
+    pub(super) fn new(errors: MagErrors, seed: Seed) -> Result<Self, NavError> {
         let errors = errors.map(|field| field.value);
         Gauge::new(errors, "magnetometer errors", seed, MAG_STREAM).map(Self)
     }

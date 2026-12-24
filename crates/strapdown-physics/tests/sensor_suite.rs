@@ -19,7 +19,7 @@ use strapdown::{
 };
 use strapdown_physics::{
     AirRelative, AirspeedErrors, BaroErrors, BodyState, GnssErrors, ImuErrors, MagErrors, PrescribedMotion,
-    RangeErrors, ReadingErrors, SensorErrors, SensorSuite, SimulatedSensors, Truth, Weave,
+    RangeErrors, ReadingErrors, Seed, SensorErrors, SensorSuite, SimulatedSensors, Truth, Weave,
 };
 
 /// The time between two calls of `sample` in microseconds: that of a simulator with steps of 1 ms.
@@ -268,7 +268,7 @@ fn increment(time: Micros) -> Option<ImuIncrement> {
 /// Every event that is available within the first `duration` of the flight, with the time of the call after
 /// which it was given.
 fn fly_in(wind: Vec3<Ned, LinearVelocity>, errors: &SensorErrors, duration: Micros) -> Vec<(Micros, SensorEvent)> {
-    let mut suite = SensorSuite::new(*errors, 5).unwrap();
+    let mut suite = SensorSuite::new(*errors, Seed::single(5)).unwrap();
     let mut given = Vec::new();
     for time in (0..=duration.0).step_by(TICK).map(Micros) {
         suite.sample(time, &in_flight(time, wind), increment(time)).unwrap();
@@ -318,7 +318,7 @@ fn reading(event: &SensorEvent) -> (Vec<f64>, f64) {
 
 /// The one event of `kind` that sensors with `errors` give at time 0.
 fn first(errors: &SensorErrors, kind_wanted: Kind, truth: &Truth) -> Option<SensorEvent> {
-    let mut suite = SensorSuite::new(*errors, 0).unwrap();
+    let mut suite = SensorSuite::new(*errors, Seed::single(0)).unwrap();
     suite.sample(Micros(0), truth, None).unwrap();
     suite.find(|event| kind(event) == kind_wanted)
 }
@@ -367,7 +367,7 @@ fn add_reading(axes: &mut Vec<Vec<f64>>, event: &SensorEvent) {
 /// The readings of every axis of each of the [`READING_KINDS`], in SI units, from this many calls. They take much
 /// less memory than the events.
 fn many_readings(errors: &SensorErrors, seed: u64, interval: Micros, calls: usize) -> [Vec<Vec<f64>>; 4] {
-    let mut suite = SensorSuite::new(*errors, seed).unwrap();
+    let mut suite = SensorSuite::new(*errors, Seed::single(seed)).unwrap();
     let mut readings = [const { Vec::new() }; 4];
     let times = (0..).step_by(usize::try_from(interval.0).unwrap()).map(Micros);
     for time in times.take(calls) {
@@ -385,7 +385,7 @@ fn many_readings(errors: &SensorErrors, seed: u64, interval: Micros, calls: usiz
 #[test]
 fn the_same_seed_gives_the_same_events() {
     let run = |seed| {
-        let mut suite = SensorSuite::new(every_sensor(), seed).unwrap();
+        let mut suite = SensorSuite::new(every_sensor(), Seed::single(seed)).unwrap();
         suite.sample(IMU_INTERVAL, &level(), increment(IMU_INTERVAL)).unwrap();
         suite.sample(SECOND, &level(), None).unwrap();
         suite.collect::<Vec<_>>()
@@ -400,7 +400,7 @@ fn the_same_seed_gives_the_same_events() {
 
 #[test]
 fn a_second_call_at_the_same_time_measures_nothing() {
-    let mut once = SensorSuite::new(every_sensor(), 5).unwrap();
+    let mut once = SensorSuite::new(every_sensor(), Seed::single(5)).unwrap();
     let mut twice = once.clone();
     let events = |suite: &mut SensorSuite, calls| {
         let mut events = Vec::new();
@@ -461,7 +461,7 @@ fn no_two_sensors_share_their_random_numbers() {
         velocity: Vec3::zeros(),
         interval: SECOND,
     };
-    let mut suite = SensorSuite::new(errors, 0).unwrap();
+    let mut suite = SensorSuite::new(errors, Seed::single(0)).unwrap();
     suite.sample(Micros(0), &truth, Some(still)).unwrap();
     let of_others = [0, 3].map(|stream| {
         let mut rng = ChaCha12Rng::seed_from_u64(0);
@@ -497,8 +497,15 @@ fn no_two_sensors_share_their_random_numbers() {
 /// The IMU and the receiver are those of [`SimulatedSensors`], number for number.
 #[test]
 fn the_imu_and_the_receiver_are_those_of_prescribed_motion() {
-    let mut simulated =
-        SimulatedSensors::new(motion(), imu_errors(), IMU_INTERVAL, Some(gnss_errors()), SECOND, 5).unwrap();
+    let mut simulated = SimulatedSensors::new(
+        motion(),
+        imu_errors(),
+        IMU_INTERVAL,
+        Some(gnss_errors()),
+        SECOND,
+        Seed::single(5),
+    )
+    .unwrap();
     let mut expected = Vec::new();
     while let Ok(Some(event)) = simulated.next() {
         expected.push(event);
@@ -610,7 +617,7 @@ fn a_bias_is_there_from_the_start() {
     for (kind_checked, spread) in READING_KINDS.into_iter().zip(SPREADS) {
         let readings: Vec<_> = (0..10_000)
             .map(|seed| {
-                let mut suite = SensorSuite::new(only_bias(), seed).unwrap();
+                let mut suite = SensorSuite::new(only_bias(), Seed::single(seed)).unwrap();
                 suite.sample(Micros(0), &level(), None).unwrap();
                 suite.find(|event| kind(event) == kind_checked).unwrap()
             })
@@ -761,7 +768,7 @@ fn the_airspeed_sensor_reads_the_dynamic_pressure_from_ahead() {
     assert_eq!(read(20.0, 7.0, -3.0), read(20.0, 0.0, 0.0));
     assert_eq!(read(-20.0, 0.0, 0.0), [0.0]);
     // Near zero, the noise shows on both sides.
-    let mut suite = SensorSuite::new(without_bias(), 3).unwrap();
+    let mut suite = SensorSuite::new(without_bias(), Seed::single(3)).unwrap();
     let standing = body(RollPitchHeading::default(), Vec3::zeros());
     let mut events = Vec::new();
     for index in 0..1_000_u64 {
@@ -806,7 +813,7 @@ fn the_range_finder_looks_along_the_down_axis() {
 /// While the ground is out of its range, a range finder goes on measuring.
 #[test]
 fn the_range_finder_comes_back() {
-    let mut suite = SensorSuite::new(exact(), 0).unwrap();
+    let mut suite = SensorSuite::new(exact(), Seed::single(0)).unwrap();
     let mut times = Vec::new();
     for (index, roll) in (0_u64..).zip([0.0, 180.0, 180.0, 0.0]) {
         suite
@@ -856,7 +863,7 @@ fn readings_stop_at_the_limit() {
     assert!((field[1] - 1.5e-6).abs() < 1e-18);
 
     truth.height_above_ground = meters(199.999);
-    let mut suite = SensorSuite::new(errors, 0).unwrap();
+    let mut suite = SensorSuite::new(errors, Seed::single(0)).unwrap();
     let mut events = Vec::new();
     for index in 0..1_000_u64 {
         suite.sample(Micros(index * SECOND.0), &truth, None).unwrap();
@@ -878,7 +885,7 @@ fn measured(interval: u64, first_at: u64, calls: impl IntoIterator<Item = u64>) 
         baro,
         ..SensorErrors::new(ImuErrors::perfect())
     };
-    let mut suite = SensorSuite::new(errors, 0).unwrap();
+    let mut suite = SensorSuite::new(errors, Seed::single(0)).unwrap();
     let mut times = Vec::new();
     for time in calls {
         suite.sample(Micros(time), &level(), None).unwrap();
@@ -904,7 +911,7 @@ fn times_near_the_end_of_the_clock_do_not_overflow() {
         gnss_delay: Micros(200_000),
         ..exact()
     };
-    let mut suite = SensorSuite::new(errors, 0).unwrap();
+    let mut suite = SensorSuite::new(errors, Seed::single(0)).unwrap();
     suite.sample(Micros(u64::MAX - 1), &level(), None).unwrap();
     // The fix is available at the end of the clock.
     assert_eq!(suite.by_ref().count(), 4);
@@ -932,9 +939,9 @@ fn slow_baro(delay: Micros) -> SensorErrors {
 #[test]
 fn every_event_that_is_on_its_way_has_a_place() {
     let what = "sensor delays: too many measurements would be on their way at once";
-    let refused = SensorSuite::new(slow_baro(Micros(29_001)), 0);
+    let refused = SensorSuite::new(slow_baro(Micros(29_001)), Seed::single(0));
     assert_eq!(refused.unwrap_err(), NavError::Invalid { what });
-    let mut suite = SensorSuite::new(slow_baro(Micros(29_000)), 0).unwrap();
+    let mut suite = SensorSuite::new(slow_baro(Micros(29_000)), Seed::single(0)).unwrap();
     // The first call comes just before the second measurement is due. At 30 ms, 31 readings are on their way,
     // and one IMU sample.
     let calls: Vec<_> = std::iter::once(999)
@@ -957,7 +964,7 @@ fn every_event_that_is_on_its_way_has_a_place() {
 /// them and call again.
 #[test]
 fn a_call_that_finds_no_room_changes_nothing() {
-    let new_suite = || SensorSuite::new(slow_baro(Micros(29_000)), 0).unwrap();
+    let new_suite = || SensorSuite::new(slow_baro(Micros(29_000)), Seed::single(0)).unwrap();
     let call =
         |suite: &mut SensorSuite, index: u64| suite.sample(Micros(index * 1_000), &level(), increment(IMU_INTERVAL));
     let mut suite = new_suite();
@@ -992,7 +999,7 @@ fn a_call_that_finds_no_room_changes_nothing() {
 /// Room for one event isn't enough for two sensors that are due, but it is if only one is.
 #[test]
 fn only_the_sensors_that_are_due_need_room() {
-    let mut suite = SensorSuite::new(slow_baro(Micros(29_000)), 0).unwrap();
+    let mut suite = SensorSuite::new(slow_baro(Micros(29_000)), Seed::single(0)).unwrap();
     // They give 30 IMU samples, and one reading, which is on its way until 29 ms. That leaves one place.
     for index in 0..30 {
         suite.sample(Micros(index), &level(), increment(IMU_INTERVAL)).unwrap();
@@ -1032,7 +1039,7 @@ fn a_truth_that_is_not_finite_is_an_error() {
         |truth, number| truth.height_above_ground = meters(number),
         |truth, number| truth.height_above_ground = meters(-number),
     ];
-    let mut suite = SensorSuite::new(every_sensor(), 1).unwrap();
+    let mut suite = SensorSuite::new(every_sensor(), Seed::single(1)).unwrap();
     let mut untouched = suite.clone();
     for (index, change) in changes.iter().enumerate() {
         for number in [f64::NAN, f64::INFINITY] {
@@ -1053,7 +1060,7 @@ fn a_truth_that_is_not_finite_is_an_error() {
 #[test]
 fn an_increment_that_is_not_finite_is_an_error() {
     let good = increment(IMU_INTERVAL).unwrap();
-    let mut suite = SensorSuite::new(every_sensor(), 1).unwrap();
+    let mut suite = SensorSuite::new(every_sensor(), Seed::single(1)).unwrap();
     let mut untouched = suite.clone();
     for number in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         let bad_angle = ImuIncrement {
@@ -1078,9 +1085,10 @@ fn an_increment_that_is_not_finite_is_an_error() {
 
 #[test]
 fn the_true_biases_are_those_in_the_last_measurements() {
-    let mut simulated = SimulatedSensors::new(motion(), imu_errors(), IMU_INTERVAL, None, SECOND, 5).unwrap();
+    let mut simulated =
+        SimulatedSensors::new(motion(), imu_errors(), IMU_INTERVAL, None, SECOND, Seed::single(5)).unwrap();
     while let Ok(Some(_)) = simulated.next() {}
-    let mut suite = SensorSuite::new(SensorErrors::new(imu_errors()), 5).unwrap();
+    let mut suite = SensorSuite::new(SensorErrors::new(imu_errors()), Seed::single(5)).unwrap();
     assert_eq!((suite.baro_bias(), suite.mag_bias()), (None, None));
     let turn_on = suite.imu_biases();
     for time in (0..=SECOND.0).step_by(TICK).map(Micros) {
@@ -1094,7 +1102,7 @@ fn the_true_biases_are_those_in_the_last_measurements() {
     assert_ne!(suite.imu_biases(), turn_on);
 
     // Without noise, the bias is all that a reading is off by.
-    let mut suite = SensorSuite::new(only_bias(), 5).unwrap();
+    let mut suite = SensorSuite::new(only_bias(), Seed::single(5)).unwrap();
     for index in 0..10 {
         suite.sample(Micros(index * SECOND.0), &level(), None).unwrap();
         let baro = vec![suite.baro_bias().unwrap().value];
@@ -1114,7 +1122,7 @@ fn the_true_biases_are_those_in_the_last_measurements() {
 fn refusal(change: impl FnOnce(&mut SensorErrors)) -> NavError {
     let mut errors = every_sensor();
     change(&mut errors);
-    SensorSuite::new(errors, 0).unwrap_err()
+    SensorSuite::new(errors, Seed::single(0)).unwrap_err()
 }
 
 /// Checks that each number of the `errors` of one sensor is refused if it can't be used.
@@ -1143,7 +1151,7 @@ fn check_refused<Q: Copy>(
 
 #[test]
 fn unusable_settings_are_refused() {
-    SensorSuite::new(every_sensor(), 0).unwrap();
+    SensorSuite::new(every_sensor(), Seed::single(0)).unwrap();
     check_refused("barometer errors", pascals, |errors| errors.baro.as_mut().unwrap());
     check_refused("magnetometer errors", microteslas, |errors| {
         errors.mag.as_mut().unwrap()

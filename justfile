@@ -49,7 +49,6 @@ examples:
     cargo build --release -p strapdown-examples --examples
     for file in crates/strapdown-examples/examples/*.rs; do cargo run --quiet --release -p strapdown-examples --example "$(basename "$file" .rs)" || exit 1; done
 
-# The figures of `strapdown fly` (demo_*.svg and fly_*.svg) are copied by hand.
 # Redraw the examples' figures in docs/figures (not a CI job). Commit what changes.
 figures:
     cargo build --release -p strapdown-examples --examples
@@ -71,7 +70,7 @@ serve port="8000":
 
 # bare metal (thumbv7em-none-eabihf): any use of std in the no_std crates fails to build.
 bare-metal:
-    cargo build -p strapdown -p strapdown-physics -p strapdown-autopilot -p strapdown-msgs --target thumbv7em-none-eabihf
+    cargo build -p strapdown -p strapdown-physics --target thumbv7em-none-eabihf
 
 # no C toolchain: fails if a dependency builds or binds C code.
 no-c:

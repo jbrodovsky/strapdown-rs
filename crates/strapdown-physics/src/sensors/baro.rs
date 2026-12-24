@@ -6,6 +6,7 @@ use strapdown::{BaroSample, Micros, NavError, SensorSample};
 
 use super::suite::Sensor;
 use super::{BARO_STREAM, Gauge, ReadingErrors, Truth};
+use crate::Seed;
 
 /// The errors of a simulated barometer.
 ///
@@ -17,7 +18,7 @@ pub type BaroErrors = ReadingErrors<Pressure>;
 pub(super) struct Barometer(Gauge<1>);
 
 impl Barometer {
-    pub(super) fn new(errors: BaroErrors, seed: u64) -> Result<Self, NavError> {
+    pub(super) fn new(errors: BaroErrors, seed: Seed) -> Result<Self, NavError> {
         let errors = errors.map(|pressure| pressure.value);
         Gauge::new(errors, "barometer errors", seed, BARO_STREAM).map(Self)
     }

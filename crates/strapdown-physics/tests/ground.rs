@@ -8,12 +8,13 @@ use strapdown::uom::si::angle;
 use strapdown::uom::si::f64::{Angle, AngularVelocity, Force, Length, Mass, MassRate, SurfaceTension, Velocity};
 use strapdown::uom::si::{angular_velocity, force, length, mass, mass_rate, surface_tension, velocity};
 use strapdown::{
-    AngularRate, Body, Ecef, Geodetic, LatitudeLongitude, LinearVelocity, Micros, NavError, Ned, Plant, Position,
-    RollPitchHeading, Rot, SensorEvent, SensorSource, Vec3, earth_rate, gravity, standard_atmosphere,
+    Ecef, Geodetic, LatitudeLongitude, LinearVelocity, Micros, NavError, Ned, Plant, Position, RollPitchHeading, Rot,
+    SensorEvent, SensorSource, Vec3, earth_rate, gravity, standard_atmosphere,
 };
 use strapdown_physics::{
-    Aerosonde, AirRelative, Airframe, BodyState, ContactPoint, Earth, Environment, FixedWingActuators, FlightDynamics,
-    Ground, ImuErrors, Loads, MassProperties, Multirotor, SensorErrors, SensorSuite, Simulator, SimulatorConfig, Wind,
+    Aerosonde, AirRelative, Airframe, BodyState, Conditions, ContactPoint, Earth, Environment, FixedWingActuators,
+    FlightDynamics, Ground, ImuErrors, Loads, MassProperties, Multirotor, Seed, SensorErrors, SensorSuite, Simulator,
+    SimulatorConfig, Wind,
 };
 
 /// The step that the simulator takes by default.
@@ -153,15 +154,15 @@ impl Plate {
 impl Airframe<1> for Plate {
     type Actuators = Force;
 
-    fn mass(&self) -> &MassProperties {
-        &self.mass
+    fn mass(&self, _: &Vector1<f64>) -> Result<MassProperties, NavError> {
+        Ok(self.mass)
     }
 
-    fn lag_rate(&self, push: &Vector1<f64>, asked: &Force) -> Vector1<f64> {
+    fn state_rate(&self, push: &Vector1<f64>, asked: &Force, _: &Conditions) -> Vector1<f64> {
         (Vector1::new(asked.value) - push) / 0.2
     }
 
-    fn loads(&self, _: &Vec3<Body, AngularRate>, push: &Vector1<f64>, _: &AirRelative) -> Loads {
+    fn loads(&self, push: &Vector1<f64>, _: &Conditions) -> Loads {
         Loads {
             force: Vec3::forward_right_down::<force::newton>(push.x, 0.0, 0.0),
             torque: Vec3::zeros(),
@@ -170,6 +171,20 @@ impl Airframe<1> for Plate {
 
     fn contact_points(&self) -> impl Iterator<Item = ContactPoint> {
         self.points.iter().copied()
+    }
+}
+
+/// The conditions of a body that moves through the air like this, and doesn't turn.
+fn moving_through(air: AirRelative) -> Conditions {
+    Conditions {
+        body: BodyState {
+            position: Vec3::zeros(),
+            velocity: Vec3::zeros(),
+            attitude: Rot::from_raw(UnitQuaternion::identity()),
+            rate: Vec3::zeros(),
+        },
+        air,
+        ground: None,
     }
 }
 
@@ -228,7 +243,7 @@ fn an_x500_stands_still_in_the_wind() {
         velocity: Vec3::forward_right_down::<velocity::meter_per_second>(0.0, 5.0, 0.0),
         air: standard_atmosphere(grass().height).unwrap(),
     };
-    let from_air = x500().loads(&Vec3::zeros(), &idle.map(|speed| speed.value).into(), &from_the_side);
+    let from_air = x500().loads(&idle.map(|speed| speed.value).into(), &moving_through(from_the_side));
     let [_, drag, lift] = *from_air.force.si().as_ref();
     assert!(
         (drag + 0.484).abs() < 1e-3 && (lift + 3.08).abs() < 0.01,
@@ -303,7 +318,7 @@ struct Energy {
 impl Energy {
     fn new<F: Airframe<4>>(airframe: &F, start: &BodyState) -> Self {
         Self {
-            mass: *airframe.mass(),
+            mass: airframe.mass(&SVector::zeros()).unwrap(),
             gravity: gravity(&start.position).norm().value,
             points: airframe.contact_points().map(|point| (point, None)).collect(),
         }
@@ -451,7 +466,7 @@ fn check_bounces_on_one_point<F: Airframe<4> + Copy>(airframe: F, actuators: &F:
         start.rate = start.attitude.inverse() * earth_rate();
 
         let load = point.damping.value.powi(2) / point.stiffness.value;
-        let z = (load / airframe.mass().mass().value).sqrt() / 2.0;
+        let z = (load / airframe.mass(&SVector::zeros()).unwrap().mass().value).sqrt() / 2.0;
         let expected = (-2.0 * z * z.acos() / (1.0 - z * z).sqrt()).exp();
         let left = left_after_a_bounce(airframe, actuators, start);
         assert!((left - expected).abs() < 1e-2, "{left} and not {expected} at {place:?}");
@@ -546,11 +561,11 @@ fn an_aircraft_that_touches_down_at_20_m_per_s_stops_where_friction_says() {
         velocity: Vec3::forward_right_down::<velocity::meter_per_second>(speed, 0.0, 0.0),
         air: standard_atmosphere(grass().height).unwrap(),
     };
-    let from_air = aerosonde().loads(&Vec3::zeros(), &SVector::zeros(), &through_air).force;
+    let from_air = aerosonde().loads(&SVector::zeros(), &moving_through(through_air)).force;
     let (drag, lift) = (-from_air.si().x, -from_air.si().z);
     let from_friction = FRICTION * gravity(&start.position).norm().value;
     // In m/s^2 for each (m/s)^2.
-    let brake = (drag - FRICTION * lift) / aerosonde().mass().mass().value / (speed * speed);
+    let brake = (drag - FRICTION * lift) / aerosonde().mass(&SVector::zeros()).unwrap().mass().value / (speed * speed);
     let distance = |speed: f64| (brake * speed * speed / from_friction).ln_1p() / (2.0 * brake);
 
     let mut dynamics = over_grass(aerosonde(), calm(), start);
@@ -642,7 +657,7 @@ fn fly(simulator: &mut Simulator<Multirotor, 4>, end: Micros) -> Vec<SensorEvent
 #[test]
 fn a_slide_goes_on_after_an_error_as_if_there_had_been_none() {
     let start = body(0.25, [0.0; 3], [2.0, 1.0, 0.5]);
-    let sensors = SensorSuite::new(SensorErrors::new(ImuErrors::bmi088()), 1).unwrap();
+    let sensors = SensorSuite::new(SensorErrors::new(ImuErrors::bmi088()), Seed::single(1)).unwrap();
     let dynamics = over_grass(x500(), windy(5.0), start);
     let mut spared = Simulator::new(dynamics, sensors, motors_off(), SimulatorConfig::default()).unwrap();
     fly(&mut spared, Micros(202_000));

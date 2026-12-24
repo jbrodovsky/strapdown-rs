@@ -1,9 +1,9 @@
 //! Logs: MCAP files that hold start states, sensor events, and the solutions and reports of a
 //! replay or a flight.
 //!
-//! # File layout, format 1
+//! # File layout, format 2
 //!
-//! The file starts with a metadata record `strapdown` whose `format` is `1`. If an import moved the
+//! The file starts with a metadata record `strapdown` whose `format` is `2`. If an import moved the
 //! fixes in time, a metadata record `import` follows, whose `fix_offset_us` is what it added to their
 //! stamps, in microseconds. A [`LogReader`] passes over it. Each message is one
 //! [`LogItem`] as a JSON object, on the channel of its kind:
@@ -15,14 +15,19 @@
 //! | `/solution/<name>` | [`LogItem::Solution`] |
 //! | `/report/<name>` | [`LogItem::Report`] |
 //! | `/truth` | [`LogItem::Truth`] |
-//! | `/actuators` | [`LogItem::Actuators`] |
-//! | `/path` | [`LogItem::Path`] |
+//! | `/extra/<name>` | [`LogItem::Extra`] |
 //!
 //! Only a simulated flight has the last three. A replay passes over them, as it does over solutions and reports, so
 //! that no estimator ever sees the truth.
 //!
 //! A channel is in the file only if it has a message. A reader refuses one that it doesn't know, by name, so a
 //! new kind of sensor needs no new format.
+//!
+//! The first field of every message is `vehicle`, the [number](VehicleId) of the vehicle that it is about. In a log of a
+//! single vehicle, that is 0. A replay takes a log of one vehicle only.
+//!
+//! Another program can log things of its own beside these, each on a channel that begins with `/extra/`. Only `vehicle`
+//! and `time_us` have a meaning here.
 //!
 //! The names of the JSON fields carry their units. Matrices are lists of rows, and quaternions are
 //! `[w, x, y, z]`. Times are whole microseconds in the JSON, which is what a [`LogReader`] reads.
@@ -58,22 +63,21 @@ use mcap::sans_io::{LinearReadEvent, LinearReader, LinearReaderOptions};
 use mcap::{McapError, WriteOptions, Writer};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use strapdown::uom::si::f64::{AngularVelocity, Velocity};
+use strapdown::uom::si::f64::Velocity;
 use strapdown::{MeasurementReport, Micros, NavSolution, SensorEvent, SensorSample, SensorSource, StartState};
-use strapdown_autopilot::{FixedWingActuators, PathSetpoint};
-use strapdown_physics::BodyState;
+use strapdown_physics::{BodyState, VehicleId};
 
-pub(crate) use solution_interval::SolutionInterval;
+pub use solution_interval::SolutionInterval;
 
-use flight_records::{ActuatorsRecord, PathRecord, TruthRecord};
 use records::{
-    AirspeedRecord, BaroRecord, GapRecord, GnssRecord, ImuRecord, MagRecord, RangeRecord, ReportRecord, SolutionRecord,
-    StartRecord,
+    AirspeedRecord, BaroRecord, ExtraRecord, GapRecord, GnssRecord, ImuRecord, MagRecord, OfVehicle, RangeRecord,
+    ReadExtraRecord, ReportRecord, SolutionRecord, StartRecord, VehicleRecord,
 };
+use truth_record::TruthRecord;
 
-mod flight_records;
 mod records;
 mod solution_interval;
+mod truth_record;
 
 /// The name of the metadata record that marks a log.
 const METADATA_NAME: &str = "strapdown";
@@ -84,7 +88,7 @@ const IMPORT_NAME: &str = "import";
 /// The key of the fix offset in that record.
 const FIX_OFFSET_KEY: &str = "fix_offset_us";
 /// The format that this version writes and reads.
-const FORMAT: &str = "1";
+const FORMAT: &str = "2";
 const MESSAGE_ENCODING: &str = "json";
 const START: &str = "/start";
 const IMU: &str = "/imu";
@@ -97,8 +101,7 @@ const RANGE: &str = "/range";
 const SOLUTION: &str = "/solution/";
 const REPORT: &str = "/report/";
 const TRUTH: &str = "/truth";
-const ACTUATORS: &str = "/actuators";
-const PATH: &str = "/path";
+const EXTRA: &str = "/extra/";
 
 /// The size past which a chunk is closed, in bytes.
 const CHUNK_BYTES: u64 = 64 * 1024;
@@ -135,22 +138,25 @@ pub enum LogItem {
     },
     /// What a simulated vehicle truly did.
     Truth(FlightTruth),
-    /// What the autopilot of a flight set the actuators to.
-    Actuators {
-        /// From when on.
+    /// Something that this crate knows nothing about, such as what an autopilot set the actuators to. A
+    /// [`Segment`] passes over it, and so does a replay.
+    Extra {
+        /// Which kind of thing it is. Its channel is `/extra/<name>`.
+        name: String,
+        /// When it was.
         time: Micros,
-        /// The settings.
-        settings: ActuatorSettings,
+        /// The other fields of its JSON object. None can be called `vehicle` or `time_us`.
+        fields: serde_json::Map<String, serde_json::Value>,
     },
-    /// What the path of a flight asked for.
-    Path {
-        /// When.
-        time: Micros,
-        /// Which leg it was, counted from 1.
-        leg: usize,
-        /// The setpoint.
-        setpoint: PathSetpoint,
-    },
+}
+
+/// One thing that a log holds, and which vehicle it is about.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LogRecord {
+    /// The vehicle.
+    pub vehicle: VehicleId,
+    /// What the log holds of it.
+    pub item: LogItem,
 }
 
 /// The true state of a simulated vehicle at one time.
@@ -162,15 +168,6 @@ pub struct FlightTruth {
     pub state: BodyState,
     /// How fast it moves through the air.
     pub airspeed: Velocity,
-}
-
-/// What the actuators of a vehicle are set to.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ActuatorSettings {
-    /// The speed of each rotor of a multirotor, in the order of [`strapdown_autopilot::multirotor`].
-    Multirotor([AngularVelocity; 4]),
-    /// The control surfaces and the throttle of a fixed-wing.
-    FixedWing(FixedWingActuators),
 }
 
 /// Why a log could not be written or read. Every message starts with the path of the file.
@@ -278,6 +275,14 @@ pub enum LogError {
         /// The log.
         path: PathBuf,
     },
+    /// The log is of several vehicles, and only one can be replayed.
+    #[error("{}: the log is of several vehicles, such as {} and {}, and only a log of one can be replayed", path.display(), vehicles[0].0, vehicles[1].0)]
+    SeveralVehicles {
+        /// The log.
+        path: PathBuf,
+        /// The first two of its vehicles.
+        vehicles: [VehicleId; 2],
+    },
     /// A sensor event comes before any start state.
     #[error("{}: a message on {channel} comes before the first one on /start", path.display())]
     EventBeforeStart {
@@ -326,9 +331,10 @@ struct Encoded {
 ///
 /// use strapdown::{Micros, SensorEvent, SensorSample};
 /// use strapdown_cli::log::{LogError, LogItem, LogWriter};
+/// use strapdown_physics::VehicleId;
 ///
 /// let mut writer = LogWriter::create(Path::new("run.mcap"))?;
-/// writer.write(&LogItem::Event(SensorEvent {
+/// writer.write(VehicleId(0), &LogItem::Event(SensorEvent {
 ///     measured_at: Micros(0),
 ///     available_at: Micros(0),
 ///     sample: SensorSample::ImuGap { until: Micros(1_000_000) },
@@ -369,7 +375,11 @@ impl LogWriter {
     }
 
     /// Starts a log in `file`, which is empty and is at `path`.
-    pub(crate) fn start(path: &Path, file: File) -> Result<Self, LogError> {
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`LogError`] if the file cannot be written.
+    pub fn start(path: &Path, file: File) -> Result<Self, LogError> {
         Self::start_in(path, Box::new(BufWriter::new(file)))
     }
 
@@ -403,15 +413,15 @@ impl LogWriter {
             .map_err(|cause| not_written(&self.path, cause))
     }
 
-    /// Adds `item` to the log.
+    /// Adds `item`, which is about `vehicle`, to the log.
     ///
     /// # Errors
     ///
     /// Returns a [`LogError`] if the item holds a number that is not finite, an attitude that is not
     /// a unit quaternion or a time too late for nanoseconds, in which case nothing of it is written,
     /// or if the file cannot be written.
-    pub fn write(&mut self, item: &LogItem) -> Result<(), LogError> {
-        let encoded = self.encode(item)?;
+    pub fn write(&mut self, vehicle: VehicleId, item: &LogItem) -> Result<(), LogError> {
+        let encoded = self.encode(vehicle, item)?;
         let failed = |cause| not_written(&self.path, cause);
         let channel_id = self
             .mcap
@@ -439,59 +449,72 @@ impl LogWriter {
             .map_err(|cause| LogError::Io { path: self.path, cause })
     }
 
-    fn encode(&self, item: &LogItem) -> Result<Encoded, LogError> {
+    fn encode(&self, vehicle: VehicleId, item: &LogItem) -> Result<Encoded, LogError> {
         match item {
             LogItem::Start(start) => {
                 let record = StartRecord::from(start);
-                self.encoded(START.to_owned(), start.time, start.time, &record)
+                self.encoded(vehicle, START.to_owned(), start.time, start.time, &record)
             }
-            LogItem::Event(event) => self.encode_event(event),
+            LogItem::Event(event) => self.encode_event(vehicle, event),
             LogItem::Solution { name, solution } => {
                 let record = SolutionRecord::from(solution);
                 let channel = format!("{SOLUTION}{name}");
-                self.encoded(channel, solution.time, solution.time, &record)
+                self.encoded(vehicle, channel, solution.time, solution.time, &record)
             }
             LogItem::Report { name, report } => {
                 let record = ReportRecord::new(report).ok_or_else(|| LogError::UnknownMeasurement {
                     path: self.path.clone(),
                 })?;
                 let channel = format!("{REPORT}{name}");
-                self.encoded(channel, report.measured_at, report.measured_at, &record)
+                self.encoded(vehicle, channel, report.measured_at, report.measured_at, &record)
             }
-            LogItem::Truth(truth) => self.encoded(TRUTH.to_owned(), truth.time, truth.time, &TruthRecord::from(truth)),
-            LogItem::Actuators { time, settings } => {
-                let record = ActuatorsRecord::new(*time, settings);
-                self.encoded(ACTUATORS.to_owned(), *time, *time, &record)
-            }
-            LogItem::Path { time, leg, setpoint } => {
-                let record = PathRecord::new(*time, *leg, setpoint);
-                self.encoded(PATH.to_owned(), *time, *time, &record)
+            LogItem::Truth(truth) => self.encoded(
+                vehicle,
+                TRUTH.to_owned(),
+                truth.time,
+                truth.time,
+                &TruthRecord::from(truth),
+            ),
+            LogItem::Extra { name, time, fields } => {
+                let channel = format!("{EXTRA}{name}");
+                self.encoded(vehicle, channel, *time, *time, &ExtraRecord::new(*time, fields))
             }
         }
     }
 
-    fn encode_event(&self, event: &SensorEvent) -> Result<Encoded, LogError> {
+    fn encode_event(&self, vehicle: VehicleId, event: &SensorEvent) -> Result<Encoded, LogError> {
         let unknown = || LogError::UnknownSample {
             path: self.path.clone(),
         };
         let channel = event_channel(&event.sample).ok_or_else(unknown)?.to_owned();
         let (logged, published) = (event.available_at, event.measured_at);
         match &event.sample {
-            SensorSample::Imu(increment) => self.encoded(channel, logged, published, &ImuRecord::new(event, increment)),
-            SensorSample::ImuGap { until } => self.encoded(channel, logged, published, &GapRecord::new(event, *until)),
-            SensorSample::Gnss(fix) => self.encoded(channel, logged, published, &GnssRecord::new(event, fix)),
-            SensorSample::Baro(sample) => self.encoded(channel, logged, published, &BaroRecord::new(event, sample)),
-            SensorSample::Mag(sample) => self.encoded(channel, logged, published, &MagRecord::new(event, sample)),
-            SensorSample::Airspeed(sample) => {
-                self.encoded(channel, logged, published, &AirspeedRecord::new(event, sample))
+            SensorSample::Imu(increment) => {
+                self.encoded(vehicle, channel, logged, published, &ImuRecord::new(event, increment))
             }
-            SensorSample::Range(sample) => self.encoded(channel, logged, published, &RangeRecord::new(event, sample)),
+            SensorSample::ImuGap { until } => {
+                self.encoded(vehicle, channel, logged, published, &GapRecord::new(event, *until))
+            }
+            SensorSample::Gnss(fix) => self.encoded(vehicle, channel, logged, published, &GnssRecord::new(event, fix)),
+            SensorSample::Baro(sample) => {
+                self.encoded(vehicle, channel, logged, published, &BaroRecord::new(event, sample))
+            }
+            SensorSample::Mag(sample) => {
+                self.encoded(vehicle, channel, logged, published, &MagRecord::new(event, sample))
+            }
+            SensorSample::Airspeed(sample) => {
+                self.encoded(vehicle, channel, logged, published, &AirspeedRecord::new(event, sample))
+            }
+            SensorSample::Range(sample) => {
+                self.encoded(vehicle, channel, logged, published, &RangeRecord::new(event, sample))
+            }
             _ => Err(unknown()),
         }
     }
 
     fn encoded(
         &self,
+        vehicle: VehicleId,
         channel: String,
         logged: Micros,
         published: Micros,
@@ -505,7 +528,7 @@ impl LogWriter {
             })
         };
         let (log_time, publish_time) = (nanoseconds(logged)?, nanoseconds(published)?);
-        let data = serde_json::to_vec(record).map_err(|cause| LogError::Encode {
+        let data = serde_json::to_vec(&OfVehicle::new(vehicle, record)).map_err(|cause| LogError::Encode {
             path: self.path.clone(),
             channel: channel.clone(),
             cause,
@@ -539,7 +562,7 @@ const DATA_END_BYTES: usize = 4;
 
 /// Reads a log from its start to its end, holding only a small part of it in memory.
 ///
-/// As an iterator it gives every item in the order of the file. After an error it gives no more.
+/// As an iterator it gives every record in the order of the file. After an error it gives no more.
 /// Some damage is only found at the end of the file, after items around a hole have been given: see
 /// [a damaged log](self#a-damaged-log).
 /// [`next_segment`](Self::next_segment) gives the same file one run at a time.
@@ -570,7 +593,9 @@ pub struct LogReader {
     /// The topic of each channel, by its number.
     channels: BTreeMap<u16, String>,
     /// A start state that ended a segment and has not been given out.
-    pending_start: Option<StartState>,
+    pending_start: Option<(VehicleId, StartState)>,
+    /// The vehicle of the runs that have been given out.
+    vehicle: Option<VehicleId>,
     /// Whether a start state has been read.
     started: bool,
     /// Whether the end of the data has been read, and with it the CRC of the data checked.
@@ -615,6 +640,7 @@ impl LogReader {
             record: Vec::new(),
             channels: BTreeMap::new(),
             pending_start: None,
+            vehicle: None,
             started: false,
             data_ended: false,
             failed: false,
@@ -629,14 +655,15 @@ impl LogReader {
     ///
     /// # Errors
     ///
-    /// Returns a [`LogError`] if the log cannot be read, or has a sensor event before its first
-    /// start state.
+    /// Returns a [`LogError`] if the log cannot be read, has a sensor event before its first start
+    /// state, or is of several vehicles.
     pub fn next_segment(&mut self) -> Result<Option<(StartState, Segment<'_>)>, LogError> {
-        while let Some(item) = self.next().transpose()? {
+        while let Some((vehicle, item)) = self.next_of_one_vehicle()? {
             match item {
                 LogItem::Start(start) => {
                     let segment = Segment {
                         reader: self,
+                        vehicle,
                         ended: false,
                     };
                     return Ok(Some((start, segment)));
@@ -652,6 +679,22 @@ impl LogReader {
             }
         }
         Ok(None)
+    }
+
+    /// The next item, with the vehicle of all of them. It is an error if there is a second vehicle.
+    fn next_of_one_vehicle(&mut self) -> Result<Option<(VehicleId, LogItem)>, LogError> {
+        let Some(LogRecord { vehicle, item }) = self.next().transpose()? else {
+            return Ok(None);
+        };
+        let first = *self.vehicle.get_or_insert(vehicle);
+        if vehicle != first {
+            self.failed = true;
+            return Err(LogError::SeveralVehicles {
+                path: self.path.clone(),
+                vehicles: [first, vehicle],
+            });
+        }
+        Ok(Some((vehicle, item)))
     }
 
     /// Reads up to the metadata record that marks a log, and checks the format it states.
@@ -745,7 +788,7 @@ impl LogReader {
         mcap::parse_record(opcode, &self.record).map_err(|cause| damaged(&self.path, cause))
     }
 
-    fn read_item(&mut self) -> Result<Option<LogItem>, LogError> {
+    fn read_record(&mut self) -> Result<Option<LogRecord>, LogError> {
         while let Some(opcode) = self.next_record()? {
             // The summary after the data repeats the channels, and holds no messages.
             if self.data_ended || opcode != op::CHANNEL && opcode != op::MESSAGE {
@@ -769,7 +812,8 @@ impl LogReader {
         Ok(None)
     }
 
-    fn decode(&self, channel: &str, data: &[u8]) -> Result<LogItem, LogError> {
+    fn decode(&self, channel: &str, data: &[u8]) -> Result<LogRecord, LogError> {
+        let VehicleRecord { vehicle } = self.json(channel, data)?;
         let item = match channel {
             START => LogItem::Start(self.json::<StartRecord>(channel, data)?.into()),
             IMU => LogItem::Event(self.json::<ImuRecord>(channel, data)?.into()),
@@ -780,8 +824,6 @@ impl LogReader {
             AIRSPEED => LogItem::Event(self.json::<AirspeedRecord>(channel, data)?.into()),
             RANGE => LogItem::Event(self.json::<RangeRecord>(channel, data)?.into()),
             TRUTH => LogItem::Truth(self.json::<TruthRecord>(channel, data)?.into()),
-            ACTUATORS => self.json::<ActuatorsRecord>(channel, data)?.into(),
-            PATH => self.json::<PathRecord>(channel, data)?.into(),
             _ => {
                 if let Some(name) = channel.strip_prefix(SOLUTION) {
                     LogItem::Solution {
@@ -793,6 +835,8 @@ impl LogReader {
                         name: name.to_owned(),
                         report: self.json::<ReportRecord>(channel, data)?.into(),
                     }
+                } else if let Some(name) = channel.strip_prefix(EXTRA) {
+                    self.json::<ReadExtraRecord>(channel, data)?.into_item(name)
                 } else {
                     return Err(LogError::UnknownChannel {
                         path: self.path.clone(),
@@ -801,7 +845,10 @@ impl LogReader {
                 }
             }
         };
-        Ok(item)
+        Ok(LogRecord {
+            vehicle: VehicleId(vehicle),
+            item,
+        })
     }
 
     fn json<R: DeserializeOwned>(&self, channel: &str, data: &[u8]) -> Result<R, LogError> {
@@ -821,19 +868,20 @@ fn damaged(path: &Path, cause: McapError) -> LogError {
 }
 
 impl Iterator for LogReader {
-    type Item = Result<LogItem, LogError>;
+    type Item = Result<LogRecord, LogError>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if let Some(start) = self.pending_start.take() {
-            return Some(Ok(LogItem::Start(start)));
+        if let Some((vehicle, start)) = self.pending_start.take() {
+            let item = LogItem::Start(start);
+            return Some(Ok(LogRecord { vehicle, item }));
         }
         if self.failed {
             return None;
         }
-        let item = self.read_item();
-        self.failed = item.is_err();
-        self.started |= matches!(item, Ok(Some(LogItem::Start(_))));
-        item.transpose()
+        let record = self.read_record();
+        self.failed = record.is_err();
+        self.started |= matches!(&record, Ok(Some(record)) if matches!(record.item, LogItem::Start(_)));
+        record.transpose()
     }
 }
 
@@ -842,7 +890,15 @@ impl Iterator for LogReader {
 #[derive(Debug)]
 pub struct Segment<'a> {
     reader: &'a mut LogReader,
+    vehicle: VehicleId,
     ended: bool,
+}
+
+impl Segment<'_> {
+    /// The vehicle whose run it is.
+    pub const fn vehicle(&self) -> VehicleId {
+        self.vehicle
+    }
 }
 
 impl SensorSource for Segment<'_> {
@@ -851,10 +907,10 @@ impl SensorSource for Segment<'_> {
     /// The next sensor event of the run. Everything else is passed over.
     fn next(&mut self) -> Result<Option<SensorEvent>, LogError> {
         while !self.ended {
-            match self.reader.next().transpose()? {
-                Some(LogItem::Event(event)) => return Ok(Some(event)),
-                Some(LogItem::Start(start)) => {
-                    self.reader.pending_start = Some(start);
+            match self.reader.next_of_one_vehicle()? {
+                Some((_, LogItem::Event(event))) => return Ok(Some(event)),
+                Some((vehicle, LogItem::Start(start))) => {
+                    self.reader.pending_start = Some((vehicle, start));
                     self.ended = true;
                 }
                 Some(_) => {}
@@ -873,6 +929,8 @@ mod tests {
     use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
     use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
     use strapdown::{Geodetic, LatitudeLongitude, Micros, Rot, StartBiases, StartSigmas, StartState, Vec3};
+
+    use strapdown_physics::VehicleId;
 
     use super::{CHUNK_BYTES, LogError, LogItem, LogWriter};
 
@@ -943,7 +1001,7 @@ mod tests {
             calls_left: calls,
         };
         let mut writer = LogWriter::start_in(Path::new("full.mcap"), Box::new(file))?;
-        items.iter().try_for_each(|item| writer.write(item))?;
+        items.iter().try_for_each(|item| writer.write(VehicleId(0), item))?;
         writer.finish()
     }
 
@@ -953,7 +1011,9 @@ mod tests {
     fn every_failed_write_names_the_reason() {
         let items = vec![start_state(); 300];
         let whole = LogWriter::start_in(Path::new("whole.mcap"), Box::new(Cursor::new(Vec::new()))).unwrap();
-        let sizes = items.iter().map(|item| whole.encode(item).unwrap().data.len() as u64);
+        let sizes = items
+            .iter()
+            .map(|item| whole.encode(VehicleId(0), item).unwrap().data.len() as u64);
         assert!(
             sizes.sum::<u64>() > CHUNK_BYTES,
             "no chunk ends before the log is finished"

@@ -22,7 +22,9 @@ use strapdown::{
 };
 use strapdown_cli::import::{self, ImportError, ImportSummary, SensorLoggerOptions};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
-use strapdown_physics::{GnssErrors, ImuErrors, LocalMotion, PrescribedMotion, SimulatedSensors, Trajectory, Weave};
+use strapdown_physics::{
+    GnssErrors, ImuErrors, LocalMotion, PrescribedMotion, Seed, SimulatedSensors, Trajectory, Weave,
+};
 
 /// When the simulated run starts, in nanoseconds since 1970.
 const EPOCH: i64 = 1_700_000_000_123_456_000;
@@ -315,7 +317,8 @@ fn simulate(errors: ImuErrors) -> Recording {
         lever_arm: Vec3::zeros(),
     };
     let (interval, duration) = (Micros(5_000), Micros(RUN.unsigned_abs()));
-    let mut sensors = SimulatedSensors::new(motion(), errors, interval, Some(receiver), duration, 11).unwrap();
+    let mut sensors =
+        SimulatedSensors::new(motion(), errors, interval, Some(receiver), duration, Seed::single(11)).unwrap();
 
     let mut recording = Recording {
         // This version did not have the setting yet.
@@ -491,8 +494,8 @@ impl Run {
 
 fn read_runs(log: &Path) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
-    for item in LogReader::open(log).unwrap() {
-        match item.unwrap() {
+    for record in LogReader::open(log).unwrap() {
+        match record.unwrap().item {
             LogItem::Start(start) => runs.push(Run {
                 start,
                 events: Vec::new(),

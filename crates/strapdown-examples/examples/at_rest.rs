@@ -15,7 +15,7 @@ use strapdown_examples::setup::{
     IMU_INTERVAL, degrees, gnss_errors, heading_error, imu_errors, ins_config, place, start_near, start_sigmas,
 };
 use strapdown_examples::{ExampleResult, wants_figure};
-use strapdown_physics::{PrescribedMotion, SimulatedSensors, Stationary};
+use strapdown_physics::{PrescribedMotion, Seed, SimulatedSensors, Stationary};
 
 const DURATION: Micros = Micros(120_000_000);
 const VEHICLES: u32 = 40;
@@ -61,7 +61,14 @@ fn rest(seed: u64) -> Result<Rest, Box<dyn Error>> {
         attitude: RollPitchHeading::default(),
     };
     let motion = PrescribedMotion::new(place()?, still);
-    let mut sensors = SimulatedSensors::new(motion, imu_errors(), IMU_INTERVAL, Some(gnss_errors()), DURATION, seed)?;
+    let mut sensors = SimulatedSensors::new(
+        motion,
+        imu_errors(),
+        IMU_INTERVAL,
+        Some(gnss_errors()),
+        DURATION,
+        Seed::single(seed),
+    )?;
     let axes = place()?.ned_to_ecef();
     let guess = RollPitchHeading {
         heading: degrees(HEADING_OFF),

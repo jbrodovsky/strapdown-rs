@@ -40,10 +40,10 @@ caused it.
 The IMU is a small one for drones, on a vehicle that shakes, and its 178 m are those of one flight. Another
 seed gives another number. Other sensors help: a barometer keeps the height, and a magnetometer the heading.
 
-## What an autopilot does
+## What to do about it
 
-It flies on until the filter states 50 m for the position. Then the vehicle
-[comes down level](../flight/missions.md#failsafes).
+Go on for as long as the uncertainty that the solution states is small enough for what the vehicle does. A `NavHealth`
+says when the position, the velocity or the heading [can't be trusted any more](index.md#can-the-solution-be-trusted).
 
 ## Next
 

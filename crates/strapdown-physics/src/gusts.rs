@@ -48,16 +48,17 @@
 use core::f64::consts::SQRT_2;
 
 use rand_chacha::ChaCha12Rng;
-use rand_core::SeedableRng;
 use rand_distr::{Distribution, StandardNormal};
 use strapdown::nalgebra::Vector3;
 use strapdown::uom::si::f64::{Length, Velocity};
 use strapdown::uom::si::length;
 use strapdown::{LinearVelocity, Micros, NavError, Ned, Vec3};
 
-/// The random stream of the gusts. Those of the sensors start at 1, so a sensor with the same seed draws other
+use crate::Seed;
+
+/// What the random numbers of the gusts are for. The sensors start at 1, so a sensor with the same seed draws other
 /// numbers.
-const GUST_STREAM: u64 = 0;
+const GUST_STREAM: u32 = 0;
 
 /// The height above the ground where the model for low altitude ends, in feet.
 const HIGHEST_GUSTS: f64 = 1_000.0;
@@ -117,7 +118,7 @@ impl GustConditions {
 /// use strapdown::Vec3;
 /// use strapdown::uom::si::f64::{Length, Velocity};
 /// use strapdown::uom::si::{length, velocity};
-/// use strapdown_physics::{GustConditions, Gusts, Wind};
+/// use strapdown_physics::{GustConditions, Gusts, Seed, Wind};
 ///
 /// let light = GustConditions {
 ///     mean: Vec3::north_east_down::<velocity::meter_per_second>(0.0, 6.0, 0.0),
@@ -125,7 +126,7 @@ impl GustConditions {
 ///     height_above_ground: Length::new::<length::meter>(100.0),
 ///     airspeed: Velocity::new::<velocity::meter_per_second>(25.0),
 /// };
-/// let seed = 1;
+/// let seed = Seed::single(1);
 /// let wind = Wind::Gusts(Gusts::new(light, seed)?);
 /// # Ok::<(), strapdown::NavError>(())
 /// ```
@@ -150,22 +151,22 @@ struct Eddies {
 }
 
 impl Gusts {
-    /// Gusts for a flight under these `conditions`. The same `seed` gives the same gusts.
+    /// Gusts for a flight under these `conditions`. The same `seed` gives the same gusts, and each vehicle
+    /// of a run has gusts of its own, however close they fly.
     ///
     /// # Errors
     ///
     /// Returns [`NavError::NonFinite`] if one of the numbers is a NaN or an infinity, and
     /// [`NavError::Invalid`] if the wind speed at 20 ft is negative, the airspeed isn't more than zero, or the
     /// height isn't more than zero and up to 1000 ft.
-    pub fn new(conditions: GustConditions, seed: u64) -> Result<Self, NavError> {
+    pub fn new(conditions: GustConditions, seed: Seed) -> Result<Self, NavError> {
         conditions.check()?;
         let feet = conditions.height_above_ground.get::<length::foot>();
         let airspeed = conditions.airspeed.value;
         let sigma = 0.1 * conditions.speed_at_20_feet.value;
         let ground = 0.177 + 0.000_823 * feet;
         let horizontal_length = Length::new::<length::foot>(feet / libm::pow(ground, 1.2));
-        let mut rng = ChaCha12Rng::seed_from_u64(seed);
-        rng.set_stream(GUST_STREAM);
+        let mut rng = seed.generator(GUST_STREAM);
         Ok(Self {
             mean: conditions.mean,
             horizontal: Eddies {
@@ -257,7 +258,7 @@ mod tests {
     use strapdown::{LinearVelocity, Micros, NavError, Ned, Vec3};
 
     use super::{GustConditions, Gusts, Wandering};
-    use crate::Wind;
+    use crate::{Seed, Wind};
 
     /// The standard deviations along north, east and down under [`conditions`], in m/s. At 20 ft,
     /// 0.177 + 0.000823 h is 0.19346, and that to the power of -0.4 is 1.9291.
@@ -283,7 +284,7 @@ mod tests {
 
     /// Mean and standard deviation along each axis over 5000 s in steps of `step`.
     fn statistics(step: Micros) -> (Vector3<f64>, Vector3<f64>) {
-        let mut gusts = Gusts::new(conditions(), 1).unwrap();
+        let mut gusts = Gusts::new(conditions(), Seed::single(1)).unwrap();
         let count = 5_000_000_000_u64.checked_div(step.0).unwrap();
         let (mut sum, mut squares) = (Vector3::zeros(), Vector3::zeros());
         for _ in 0..count {
@@ -312,7 +313,7 @@ mod tests {
     #[test]
     fn gusts_are_as_long_as_the_standard_says() {
         // At 20 ft, h / 0.19346^1.2 is 143.6 ft. Those and the 20 ft of the vertical gusts, flown at 100 m/s.
-        let gusts = Gusts::new(conditions(), 1).unwrap();
+        let gusts = Gusts::new(conditions(), Seed::single(1)).unwrap();
         assert!((gusts.horizontal.time - 0.4377).abs() < 1e-4);
         assert!((gusts.vertical.time - 0.060_96).abs() < 1e-9);
     }
@@ -324,7 +325,7 @@ mod tests {
         let seeds = 40_000;
         let mut sum = Vector3::zeros();
         for seed in 0..seeds {
-            let mut wind = Wind::Gusts(Gusts::new(conditions(), seed).unwrap());
+            let mut wind = Wind::Gusts(Gusts::new(conditions(), Seed::single(seed)).unwrap());
             let gust = |wind: &Wind| wind.at(conditions().height_above_ground).unwrap() - conditions().mean;
             let before = gust(&wind);
             for _ in 0..steps {
@@ -370,12 +371,12 @@ mod tests {
 
     #[test]
     fn gusts_need_conditions_that_the_model_covers() {
-        let refused = |conditions| Gusts::new(conditions, 1).unwrap_err();
+        let refused = |conditions| Gusts::new(conditions, Seed::single(1)).unwrap_err();
         let with_height = |feet| GustConditions {
             height_above_ground: Length::new::<length::foot>(feet),
             ..conditions()
         };
-        assert!(Gusts::new(with_height(1_000.0), 1).is_ok());
+        assert!(Gusts::new(with_height(1_000.0), Seed::single(1)).is_ok());
         for feet in [-1.0, 0.0, 1_000.1] {
             let what = "height of the gusts";
             assert_eq!(refused(with_height(feet)), NavError::Invalid { what });

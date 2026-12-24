@@ -1,8 +1,9 @@
-//! Where a simulated body is, and how it moves through the air.
+//! Where a simulated body is, and how it moves through the air and over the ground.
 //!
 //! These are the true values that the simulator computes and that its sensors measure.
 
-use strapdown::{Air, AngularRate, Body, Ecef, LinearVelocity, Position, Rot, Vec3};
+use strapdown::uom::si::f64::Length;
+use strapdown::{Air, AngularRate, Body, Ecef, LinearVelocity, Ned, Position, Rot, Vec3};
 
 /// The state of a rigid body.
 ///
@@ -48,4 +49,30 @@ pub struct AirRelative {
     pub velocity: Vec3<Body, LinearVelocity>,
     /// The air at the body.
     pub air: Air,
+}
+
+/// Where a body is above the flat [`Ground`](crate::Ground).
+///
+/// How it moves over the ground is in its [`BodyState`], whose velocity is relative to the Earth.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GroundRelative {
+    /// The height of the centre of mass above the ground.
+    pub height: Length,
+    /// The rotation from the body axes to north, east and down, where down is square to the ground.
+    pub attitude: Rot<Body, Ned>,
+    /// The ground's coefficient of friction.
+    pub friction: f64,
+}
+
+/// Everything around a vehicle that can act on it, at one time.
+///
+/// An [`Airframe`](crate::Airframe) works out its forces from this.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Conditions {
+    /// Where the vehicle is and how it moves.
+    pub body: BodyState,
+    /// The air at the vehicle and how it moves through it.
+    pub air: AirRelative,
+    /// The ground below it. `None` if there is none.
+    pub ground: Option<GroundRelative>,
 }

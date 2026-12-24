@@ -7,12 +7,12 @@ use strapdown::nalgebra::{Matrix3, SVector};
 use strapdown::uom::si::f64::{Angle, AngularVelocity, Length, Mass, SurfaceTension};
 use strapdown::uom::si::{angle, angular_velocity, length, mass, velocity};
 use strapdown::{
-    AngularRate, Body, Geodetic, LatitudeLongitude, Micros, NavError, Plant, RollPitchHeading, Rot, SensorSource, Vec3,
-    earth_rate, gravity,
+    Geodetic, LatitudeLongitude, Micros, NavError, Plant, RollPitchHeading, Rot, SensorSource, Vec3, earth_rate,
+    gravity,
 };
 use strapdown_physics::{
-    Aerosonde, AirRelative, Airframe, BodyState, ContactPoint, Earth, Environment, FixedWingActuators, FlightDynamics,
-    Ground, ImuErrors, Launcher, Loads, MassProperties, Multirotor, SensorErrors, SensorSuite, Simulator,
+    Aerosonde, Airframe, BodyState, Conditions, ContactPoint, Earth, Environment, FixedWingActuators, FlightDynamics,
+    Ground, ImuErrors, Launcher, Loads, MassProperties, Multirotor, Seed, SensorErrors, SensorSuite, Simulator,
     SimulatorConfig, Touchdown, Wind,
 };
 
@@ -173,16 +173,21 @@ struct TailHeavy(Multirotor);
 impl Airframe<4> for TailHeavy {
     type Actuators = [AngularVelocity; 4];
 
-    fn mass(&self) -> &MassProperties {
-        self.0.mass()
+    fn mass(&self, states: &SVector<f64, 4>) -> Result<MassProperties, NavError> {
+        self.0.mass(states)
     }
 
-    fn lag_rate(&self, lag: &SVector<f64, 4>, actuators: &Self::Actuators) -> SVector<f64, 4> {
-        self.0.lag_rate(lag, actuators)
+    fn state_rate(
+        &self,
+        lag: &SVector<f64, 4>,
+        actuators: &Self::Actuators,
+        conditions: &Conditions,
+    ) -> SVector<f64, 4> {
+        self.0.state_rate(lag, actuators, conditions)
     }
 
-    fn loads(&self, rate: &Vec3<Body, AngularRate>, lag: &SVector<f64, 4>, air: &AirRelative) -> Loads {
-        self.0.loads(rate, lag, air)
+    fn loads(&self, lag: &SVector<f64, 4>, conditions: &Conditions) -> Loads {
+        self.0.loads(lag, conditions)
     }
 
     fn contact_points(&self) -> impl Iterator<Item = ContactPoint> {
@@ -348,7 +353,7 @@ fn a_step_that_fails_leaves_the_touchdown_as_it_was() {
 /// The simulator takes four steps at a time here.
 #[test]
 fn the_simulator_reports_the_same_touchdowns() {
-    let sensors = SensorSuite::new(SensorErrors::new(ImuErrors::perfect()), 1).unwrap();
+    let sensors = SensorSuite::new(SensorErrors::new(ImuErrors::perfect()), Seed::single(1)).unwrap();
     let config = SimulatorConfig::default();
     let mut simulator = Simulator::new(on_grass(x500()), sensors, rotors_at(0.0), config).unwrap();
     assert!(simulator.is_on_ground());
@@ -375,15 +380,15 @@ struct Box(MassProperties, Vec<ContactPoint>);
 impl Airframe<0> for Box {
     type Actuators = ();
 
-    fn mass(&self) -> &MassProperties {
-        &self.0
+    fn mass(&self, _: &SVector<f64, 0>) -> Result<MassProperties, NavError> {
+        Ok(self.0)
     }
 
-    fn lag_rate(&self, _: &SVector<f64, 0>, (): &()) -> SVector<f64, 0> {
+    fn state_rate(&self, _: &SVector<f64, 0>, (): &(), _: &Conditions) -> SVector<f64, 0> {
         SVector::zeros()
     }
 
-    fn loads(&self, _: &Vec3<Body, AngularRate>, _: &SVector<f64, 0>, _: &AirRelative) -> Loads {
+    fn loads(&self, _: &SVector<f64, 0>, _: &Conditions) -> Loads {
         Loads {
             force: Vec3::zeros(),
             torque: Vec3::zeros(),

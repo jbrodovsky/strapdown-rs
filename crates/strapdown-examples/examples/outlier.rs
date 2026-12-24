@@ -11,7 +11,7 @@ use strapdown::{
 use strapdown_examples::figure::{Color, Figure};
 use strapdown_examples::setup::{IMU_INTERVAL, gnss_errors, ground_error, imu_errors, ins_config, place, start_near};
 use strapdown_examples::{ExampleResult, wants_figure};
-use strapdown_physics::{PrescribedMotion, SimulatedSensors, Weave};
+use strapdown_physics::{PrescribedMotion, Seed, SimulatedSensors, Weave};
 
 const DURATION: Micros = Micros(90_000_000);
 const SEED: u64 = 1;
@@ -19,7 +19,14 @@ const SEED: u64 = 1;
 /// The error over the ground at each time, with `config`. What was done with the wrong fixes is written to `out`.
 fn fly(config: InsConfig, out: &mut impl Write) -> Result<Vec<(f64, f64)>, Box<dyn std::error::Error>> {
     let motion = PrescribedMotion::new(place()?, Weave::default());
-    let mut sensors = SimulatedSensors::new(motion, imu_errors(), IMU_INTERVAL, Some(gnss_errors()), DURATION, SEED)?;
+    let mut sensors = SimulatedSensors::new(
+        motion,
+        imu_errors(),
+        IMU_INTERVAL,
+        Some(gnss_errors()),
+        DURATION,
+        Seed::single(SEED),
+    )?;
     let start = start_near(&sensors.truth(), Micros(0))?;
     let filter: Ekf<NavState15<f64>> = Ekf::new(start.mean(), Dense::new(start.covariance()?)?)?;
     let mut ins = Ins::new(filter, start.time, config)?;

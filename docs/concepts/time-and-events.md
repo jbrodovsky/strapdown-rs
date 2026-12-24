@@ -17,7 +17,7 @@ A `SensorEvent` has the time of the measurement, `measured_at`, and a sample:
 | `Baro` | air pressure | corrects the height, if the state has a bias for it |
 | `Mag` | the magnetic field along the axes of the body | corrects the heading, if the state has a bias for it |
 
-There are samples of an airspeed sensor and a range finder too. The navigation doesn't use them. The autopilot does.
+There are samples of an airspeed sensor and a range finder too. The navigation doesn't use them. They are for an autopilot.
 
 ## IMU samples are increments
 

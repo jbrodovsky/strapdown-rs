@@ -9,13 +9,13 @@ use strapdown::nalgebra::{Matrix3, Vector3, Vector6};
 use strapdown::uom::si::f64::{Angle, Length, MagneticFluxDensity, Mass, Pressure, Time, Velocity};
 use strapdown::uom::si::{angle, length, magnetic_flux_density, mass, pressure, time, velocity};
 use strapdown::{
-    AngularRate, Body, FixVelocity, Geodetic, ImuIncrement, LatitudeLongitude, LinearVelocity, MagneticField, Micros,
-    Motion, NavError, NavState, NavState15, Ned, Plant, RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource,
-    Vec3, earth_rate, mechanize,
+    Body, FixVelocity, Geodetic, ImuIncrement, LatitudeLongitude, LinearVelocity, MagneticField, Micros, Motion,
+    NavError, NavState, NavState15, Ned, Plant, RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource, Vec3,
+    earth_rate, mechanize,
 };
 use strapdown_physics::{
-    AirRelative, Airframe, BodyState, Earth, Environment, FlightDynamics, GnssErrors, Ground, GustConditions, Gusts,
-    ImuErrors, Loads, MassProperties, ReadingErrors, SensorErrors, SensorSuite, Simulator, SimulatorConfig, Wind,
+    Airframe, BodyState, Conditions, Earth, Environment, FlightDynamics, GnssErrors, Ground, GustConditions, Gusts,
+    ImuErrors, Loads, MassProperties, ReadingErrors, Seed, SensorErrors, SensorSuite, Simulator, SimulatorConfig, Wind,
 };
 
 /// The time at which every flight starts. It isn't zero, so a mistake that takes it for zero shows.
@@ -48,20 +48,20 @@ impl Craft {
 impl Airframe<6> for Craft {
     type Actuators = Loads;
 
-    fn mass(&self) -> &MassProperties {
-        &self.mass
+    fn mass(&self, _: &Vector6<f64>) -> Result<MassProperties, NavError> {
+        Ok(self.mass)
     }
 
-    fn lag_rate(&self, lag: &Vector6<f64>, asked: &Loads) -> Vector6<f64> {
+    fn state_rate(&self, states: &Vector6<f64>, asked: &Loads, _: &Conditions) -> Vector6<f64> {
         // A time constant of 0.05 s.
-        (lagging(asked) - lag) / 0.05
+        (lagging(asked) - states) / 0.05
     }
 
-    fn loads(&self, rate: &Vec3<Body, AngularRate>, lag: &Vector6<f64>, air: &AirRelative) -> Loads {
-        let (push, twist) = (lag.fixed_rows::<3>(0), lag.fixed_rows::<3>(3));
+    fn loads(&self, states: &Vector6<f64>, conditions: &Conditions) -> Loads {
+        let (push, twist) = (states.fixed_rows::<3>(0), states.fixed_rows::<3>(3));
         Loads {
-            force: Vec3::from_si(push - air.velocity.si() * 0.4),
-            torque: Vec3::from_si(twist - rate.si() * 0.05),
+            force: Vec3::from_si(push - conditions.air.velocity.si() * 0.4),
+            torque: Vec3::from_si(twist - conditions.body.rate.si() * 0.05),
         }
     }
 }
@@ -112,7 +112,7 @@ fn gusts() -> Wind {
         height_above_ground: meters(50.0),
         airspeed: Velocity::new::<velocity::meter_per_second>(20.0),
     };
-    Wind::Gusts(Gusts::new(conditions, 3).unwrap())
+    Wind::Gusts(Gusts::new(conditions, Seed::single(3)).unwrap())
 }
 
 /// A body this high above the ellipsoid that flies level to the north-east at 20 m/s and doesn't turn.
@@ -259,7 +259,7 @@ fn config() -> SimulatorConfig {
 }
 
 fn simulator_of(dynamics: FlightDynamics<Craft, 6>, errors: &SensorErrors) -> Simulator<Craft, 6> {
-    let sensors = SensorSuite::new(*errors, 7).unwrap();
+    let sensors = SensorSuite::new(*errors, Seed::single(7)).unwrap();
     Simulator::new(dynamics, sensors, asked(START), config()).unwrap()
 }
 
@@ -344,7 +344,7 @@ fn it_flies_as_the_dynamics_do_when_they_are_stepped_by_hand() {
 #[test]
 fn a_flight_is_the_same_again_however_time_is_cut_up() {
     let flight = |errors, seed, call| {
-        let sensors = SensorSuite::new(errors, seed).unwrap();
+        let sensors = SensorSuite::new(errors, Seed::single(seed)).unwrap();
         let mut simulator = Simulator::new(dynamics(), sensors, asked(START), config()).unwrap();
         let events = fly(&mut simulator, Micros(call), SECOND);
         (bytes(&events), bytes(simulator.state()))
@@ -544,7 +544,7 @@ fn time_passes_in_whole_steps_and_never_back() {
 #[test]
 fn intervals_that_cannot_be_used_are_named() {
     let refused = |config| {
-        let sensors = SensorSuite::new(every_sensor(), 7).unwrap();
+        let sensors = SensorSuite::new(every_sensor(), Seed::single(7)).unwrap();
         Simulator::new(dynamics(), sensors, asked(START), config).unwrap_err()
     };
     let invalid = |what| NavError::Invalid { what };
@@ -633,7 +633,7 @@ fn there_is_room_if_the_events_are_taken_once_per_imu_interval() {
         range: slow.range.map(fast),
         ..slow
     };
-    assert!(SensorSuite::new(errors(Micros(20_001)), 7).is_err());
+    assert!(SensorSuite::new(errors(Micros(20_001)), Seed::single(7)).is_err());
     let mut simulator = simulator(&errors(Micros(20_000)));
     let events = fly(&mut simulator, IMU_INTERVAL, SECOND);
     assert!(events.len() > 6 * 240);
@@ -743,7 +743,7 @@ fn a_flight_ends_if_a_step_leads_out_of_the_atmosphere() {
     let start = meters(-1_000.02) + drop;
     assert!(height_after_step(start) < meters(-1_000.0));
 
-    let sensors = SensorSuite::new(perfect_imu(), 7).unwrap();
+    let sensors = SensorSuite::new(perfect_imu(), Seed::single(7)).unwrap();
     let config = SimulatorConfig {
         step,
         imu_interval: step,

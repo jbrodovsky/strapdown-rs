@@ -2,22 +2,21 @@
 
 <div class="crate-hero" markdown>
 
-![strapdown: Inertial navigation and autopilots in Rust. Written the way the math is written.](assets/brand/banner-light.svg#only-light)
-![strapdown: Inertial navigation and autopilots in Rust. Written the way the math is written.](assets/brand/banner-dark.svg#only-dark)
+![strapdown: Inertial navigation in Rust. Written the way the math is written.](assets/brand/banner-light.svg#only-light)
+![strapdown: Inertial navigation in Rust. Written the way the math is written.](assets/brand/banner-dark.svg#only-dark)
 
 [Get started](getting-started.md){ .md-button .md-button--primary }
 [Navigation](navigation/index.md){ .md-button }
-[Flight](flight/index.md){ .md-button }
+[The simulator](simulator.md){ .md-button }
 [Source](https://github.com/jbrodovsky/strapdown-rs/tree/v2){ .md-button }
 
 </div>
 
-Inertial navigation and a standard autopilot in Rust, made of parts that you can swap.
+Inertial navigation in Rust, made of parts that you can swap, and a simulator to try it in.
 
 An inertial navigation system adds up what its gyroscopes and accelerometers measure to know where it is, and
-corrects itself with GNSS and other sensors. An autopilot steers a vehicle by that. strapdown has both, and a simulator
-to try them in. The code that flies in the simulator is the code for the microcontroller: it is `no_std`, never
-allocates and never panics.
+corrects itself with GNSS and other sensors. The code that runs in the simulator is the code for the microcontroller: it is
+`no_std`, never allocates and never panics.
 
 !!! warning "Status: version 2, in development"
     This guide is for v2, which isn't on crates.io yet, and its interface can still change. It has flown in simulation
@@ -51,23 +50,16 @@ This is what a minute without GNSS does to it, and how far off it says that it m
 
 ![The error over the ground grows to 178 m through a minute without GNSS, close to the standard deviation that the filter states, and is gone with the next fix](figures/gnss_outage.svg)
 
-An autopilot around this takes a vehicle through a whole mission. This multirotor takes off, flies to a waypoint,
-stays there for a minute, comes back and lands. For 30 s on the way there it has no GNSS, which is the kink in its
-line:
-
-![Seen from above: a straight line there and back, with a kink of 32 m](figures/demo_multirotor.svg)
-
 ## Where to go
 
 | | |
 |---|---|
-| [**Getting started**](getting-started.md) | fly the demo, then write a first program |
+| [**Getting started**](getting-started.md) | write a first program |
 | [**Concepts**](concepts/parts.md) | how the parts fit together, frames and units, sensor events |
 | [**Navigation**](navigation/index.md) | from IMU samples to a position that knows how good it is |
-| [**Flight**](flight/index.md) | path following, a multirotor, a fixed-wing, missions and failsafes |
 | [**The simulator**](simulator.md) | vehicles, sensors, wind and ground, and how it was checked |
-| [**The command-line tool**](tool/index.md) | fly, plan and replay without writing code |
-| [**Making it yours**](extending/parts.md) | parts of your own, and firmware |
+| [**The command-line tool**](tool/index.md) | replay recorded data without writing code |
+| [**Making it yours**](extending/parts.md) | estimators of your own, and firmware |
 
 ## Principles
 
@@ -79,7 +71,7 @@ line:
 
 ## Scope
 
-strapdown has what depends on inertial navigation and on the kind of vehicle. General mathematics is in its three
-sibling crates: filters in [estimate](https://jbrodovsky.github.io/estimate/), controllers in
+strapdown has what depends on inertial navigation, and models of vehicles and sensors to test it with. Autopilots aren't here,
+and neither are drivers for hardware. General mathematics is in three sibling crates: filters in [estimate](https://jbrodovsky.github.io/estimate/), controllers in
 [regulate](https://jbrodovsky.github.io/regulate/), and guidance laws in
-[orientate](https://jbrodovsky.github.io/orientate/). Drivers for hardware aren't here.
+[orientate](https://jbrodovsky.github.io/orientate/).

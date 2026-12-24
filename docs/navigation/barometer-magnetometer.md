@@ -37,7 +37,7 @@ of heading.
 Take the state that has the biases, and state the Earth's magnetic field where you are:
 
 ```rust
---8<-- "crates/strapdown-examples/src/x500.rs:filter"
+--8<-- "crates/strapdown-examples/src/hover.rs:filter"
 ```
 
 Here `magnetic_field()` is 21 µT to the north, 1.5 to the east and 43 down, which is about right for 45° north, 10° east.
@@ -49,7 +49,7 @@ Here `magnetic_field()` is 21 µT to the north, 1.5 to the east and 43 down, whi
 - **With a `Ukf`, state less than 41° for the heading at the start.** Otherwise some of the states that it tries are more than half
   a turn away. An EKF has no such limit.
 
-The [example that flies](../flight/index.md#example) has both sensors.
+The [vehicle that hovers](../simulator.md#a-closed-loop) has both sensors.
 
 ## Next
 

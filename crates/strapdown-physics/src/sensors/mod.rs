@@ -8,7 +8,8 @@
 //! Both have the same IMU and the same receiver, with [`ImuErrors`] and [`GnssErrors`]. The errors are
 //! random, drawn from a seed: the same seed gives the same run in the same build. The stream of random bits
 //! never changes, but the normal draws made from it come from `rand_distr`, and may differ if a crate in the
-//! build turns on the `std` feature of `num-traits`.
+//! build turns on the `std` feature of `num-traits`. A [`Seed`] names the vehicle too, so the sensors of two vehicles in
+//! one run have errors of their own.
 //!
 //! Each sensor has a file with its model, and draws from a random stream of its own. So adding one changes
 //! nothing that the others report.
@@ -23,13 +24,12 @@ mod simulated;
 mod suite;
 
 use rand_chacha::ChaCha12Rng;
-use rand_core::SeedableRng;
 use rand_distr::{Distribution, StandardNormal};
 use strapdown::nalgebra::SVector;
 use strapdown::uom::si::f64::{Length, Time};
 use strapdown::{Body, Geodetic, MagneticField, Micros, NavError, Ned, Rot, Vec3};
 
-use crate::{AirRelative, BodyState};
+use crate::{AirRelative, BodyState, Seed};
 
 pub use airspeed::AirspeedErrors;
 pub use baro::BaroErrors;
@@ -40,14 +40,14 @@ pub use range::RangeErrors;
 pub use simulated::SimulatedSensors;
 pub use suite::{SensorErrors, SensorSuite};
 
-// The random stream of each sensor's errors. Two streams of the same seed belong to others: 0 to the gusts, and 3
+// What the random numbers of each sensor's errors are for. Two numbers belong to others: 0 to the gusts, and 3
 // to the errors of a filter's start, which are drawn outside this crate. A new sensor gets the next number.
-const IMU_STREAM: u64 = 1;
-const GNSS_STREAM: u64 = 2;
-const BARO_STREAM: u64 = 4;
-const MAG_STREAM: u64 = 5;
-const AIRSPEED_STREAM: u64 = 6;
-const RANGE_STREAM: u64 = 7;
+const IMU_STREAM: u32 = 1;
+const GNSS_STREAM: u32 = 2;
+const BARO_STREAM: u32 = 4;
+const MAG_STREAM: u32 = 5;
+const AIRSPEED_STREAM: u32 = 6;
+const RANGE_STREAM: u32 = 7;
 
 /// What the sensors of a flight see at one time.
 ///
@@ -166,9 +166,9 @@ struct Gauge<const D: usize> {
 
 impl<const D: usize> Gauge<D> {
     /// A gauge that has just been turned on, if its errors can be used. An error calls them `what`.
-    fn new(errors: ReadingErrors<f64>, what: &'static str, seed: u64, stream: u64) -> Result<Self, NavError> {
+    fn new(errors: ReadingErrors<f64>, what: &'static str, seed: Seed, stream: u32) -> Result<Self, NavError> {
         errors.check(what)?;
-        let mut rng = generator(seed, stream);
+        let mut rng = seed.generator(stream);
         let bias = normals(&mut rng) * errors.bias;
         Ok(Self {
             errors,
@@ -234,11 +234,4 @@ pub(crate) fn check_magnitudes(what: &'static str, numbers: &[f64]) -> Result<()
 /// `D` independent draws from the standard normal distribution.
 fn normals<const D: usize>(rng: &mut ChaCha12Rng) -> SVector<f64, D> {
     SVector::from_fn(|_, _| StandardNormal.sample(rng))
-}
-
-/// The generator of the stream `stream` of the run with `seed`.
-fn generator(seed: u64, stream: u64) -> ChaCha12Rng {
-    let mut rng = ChaCha12Rng::seed_from_u64(seed);
-    rng.set_stream(stream);
-    rng
 }

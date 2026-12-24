@@ -87,7 +87,7 @@ use strapdown::{AngularRate, Body, Ecef, LinearVelocity, Micros, NavError, Ned, 
 
 use crate::environment::Place;
 use crate::sensors::check_magnitudes;
-use crate::{BodyState, Loads};
+use crate::{BodyState, GroundRelative, Loads};
 
 /// The most points with which a vehicle can touch the ground.
 const MAX_POINTS: usize = 8;
@@ -112,6 +112,15 @@ impl Ground {
     /// although a thing that stands is usually a little harder to move than one that slides.
     pub const fn grass(height: Length) -> Self {
         Self { height, friction: 0.45 }
+    }
+
+    /// Where `body`, which is in `place`, is above this ground.
+    pub(crate) fn relative_to(&self, place: &Place, body: &BodyState) -> GroundRelative {
+        GroundRelative {
+            height: place.height - self.height,
+            attitude: place.ned_to_ecef.inverse() * body.attitude,
+            friction: self.friction,
+        }
     }
 }
 
@@ -288,13 +297,13 @@ struct Touch {
 
 impl AboveGround {
     fn new(ground: &Ground, body: &BodyState, place: &Place, earth_rate: Vec3<Ecef, AngularRate>) -> Self {
-        let ecef_to_ned = place.ned_to_ecef.inverse();
+        let GroundRelative { height, attitude, .. } = ground.relative_to(place, body);
         Self {
             position: body.position,
-            height: (place.height - ground.height).value,
-            to_ned: ecef_to_ned * body.attitude,
+            height: height.value,
+            to_ned: attitude,
             ned_to_ecef: place.ned_to_ecef,
-            velocity: ecef_to_ned * body.velocity,
+            velocity: place.ned_to_ecef.inverse() * body.velocity,
             rate: body.rate - body.attitude.inverse() * earth_rate,
         }
     }

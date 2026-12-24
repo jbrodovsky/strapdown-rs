@@ -17,7 +17,7 @@ pub struct OutcomeCounts {
 
 impl OutcomeCounts {
     /// Counts one more measurement.
-    pub(crate) const fn add(&mut self, outcome: Outcome) {
+    pub const fn add(&mut self, outcome: Outcome) {
         let count = match outcome {
             Outcome::Accepted => &mut self.accepted,
             Outcome::Forced => &mut self.forced,
@@ -28,7 +28,7 @@ impl OutcomeCounts {
     }
 
     /// How many measurements there were.
-    pub(crate) fn total(&self) -> usize {
+    pub fn total(&self) -> usize {
         [self.accepted, self.forced, self.rejected, self.unused]
             .into_iter()
             .fold(0, usize::saturating_add)

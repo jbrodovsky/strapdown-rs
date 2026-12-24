@@ -4,6 +4,7 @@
 //! do.
 
 use serde::{Deserialize, Serialize, Serializer, ser};
+use serde_json::{Map, Value};
 use strapdown::nalgebra::{Quaternion, SMatrix, UnitQuaternion, Vector3};
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, velocity};
@@ -12,6 +13,9 @@ use strapdown::{
     MeasurementKind, MeasurementReport, Micros, NavSolution, Outcome, Quantity, RangeSample, Rot, SensorEvent,
     SensorSample, StartBiases, StartSigmas, StartState, UnitOf, Vec3,
 };
+use strapdown_physics::VehicleId;
+
+use super::LogItem;
 
 /// How far the length of a quaternion may be from one.
 const UNIT_TOLERANCE: f64 = 1e-6;
@@ -28,6 +32,83 @@ impl Serialize for Number {
             serializer.serialize_f64(self.0)
         } else {
             Err(ser::Error::custom("it holds a number that is not finite"))
+        }
+    }
+}
+
+/// The message of a record: which vehicle it is about, and the record's own fields.
+#[derive(Serialize)]
+pub(super) struct OfVehicle<'a, R> {
+    vehicle: u32,
+    #[serde(flatten)]
+    record: &'a R,
+}
+
+impl<'a, R: Serialize> OfVehicle<'a, R> {
+    pub(super) const fn new(vehicle: VehicleId, record: &'a R) -> Self {
+        Self {
+            vehicle: vehicle.0,
+            record,
+        }
+    }
+}
+
+/// The one field that every message has. A message is read once for this and once for its record, because `serde`
+/// would take the numbers of a flattened record through a detour, and lose the places of errors.
+#[derive(Deserialize)]
+pub(super) struct VehicleRecord {
+    pub(super) vehicle: u32,
+}
+
+/// A message whose fields this crate doesn't know, as it is written.
+#[derive(Serialize)]
+pub(super) struct ExtraRecord<'a> {
+    time_us: u64,
+    #[serde(flatten, serialize_with = "extra_fields")]
+    fields: &'a Map<String, Value>,
+}
+
+impl<'a> ExtraRecord<'a> {
+    pub(super) const fn new(time: Micros, fields: &'a Map<String, Value>) -> Self {
+        Self {
+            time_us: time.0,
+            fields,
+        }
+    }
+}
+
+/// Writes `fields`, unless one has the name of a field that every such message has already.
+fn extra_fields<S: Serializer>(fields: &Map<String, Value>, serializer: S) -> Result<S::Ok, S::Error> {
+    let taken = ["vehicle", "time_us"]
+        .into_iter()
+        .find(|name| fields.contains_key(*name));
+    taken.map_or_else(
+        || fields.serialize(serializer),
+        |name| {
+            Err(ser::Error::custom(format!(
+                "a field of its own can't be called `{name}`"
+            )))
+        },
+    )
+}
+
+/// A message whose fields this crate doesn't know, as it is read.
+#[derive(Deserialize)]
+pub(super) struct ReadExtraRecord {
+    time_us: u64,
+    #[serde(flatten)]
+    fields: Map<String, Value>,
+}
+
+impl ReadExtraRecord {
+    /// The item on the channel of this `name`.
+    pub(super) fn into_item(mut self, name: &str) -> LogItem {
+        // The reader has it already.
+        self.fields.remove("vehicle");
+        LogItem::Extra {
+            name: name.to_owned(),
+            time: Micros(self.time_us),
+            fields: self.fields,
         }
     }
 }

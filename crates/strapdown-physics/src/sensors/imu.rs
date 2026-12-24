@@ -9,7 +9,8 @@ use strapdown::{
     Vec3,
 };
 
-use super::{IMU_STREAM, check_magnitudes, gauss_markov_step, generator, normals};
+use super::{IMU_STREAM, check_magnitudes, gauss_markov_step, normals};
+use crate::Seed;
 
 /// The errors of a simulated IMU. Every axis of each sensor has the same, independently of the
 /// others.
@@ -137,9 +138,9 @@ pub(super) struct Imu {
 
 impl Imu {
     /// An IMU that has just been turned on, if its errors can be used.
-    pub(super) fn new(errors: ImuErrors, seed: u64) -> Result<Self, NavError> {
+    pub(super) fn new(errors: ImuErrors, seed: Seed) -> Result<Self, NavError> {
         errors.check()?;
-        let mut rng = generator(seed, IMU_STREAM);
+        let mut rng = seed.generator(IMU_STREAM);
         let accel_bias = normals(&mut rng) * errors.accel_turn_on.value;
         let gyro_bias = normals(&mut rng) * errors.gyro_turn_on.value;
         Ok(Self {

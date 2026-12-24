@@ -51,6 +51,7 @@ use strapdown::{
     Body, Covariance, FixVelocity, Geodetic, GnssFix, ImuIncrement, LatitudeLongitude, LinearAcceleration,
     LinearVelocity, Micros, Ned, Rot, SensorEvent, SensorSample, StartBiases, StartSigmas, StartState, Vec3,
 };
+use strapdown_physics::VehicleId;
 
 use crate::log::{LogItem, LogWriter};
 
@@ -334,6 +335,9 @@ struct RunStart {
     fix: usize,
 }
 
+/// The only vehicle of a recording.
+const VEHICLE: VehicleId = VehicleId(0);
+
 /// Divides `recording` into runs and writes them. The fields of the summary that are not about runs
 /// are left for the caller.
 fn write_runs(recording: &Recording, out: &mut LogWriter) -> Result<ImportSummary, ImportError> {
@@ -451,7 +455,7 @@ fn write_run(
     out: &mut LogWriter,
     summary: &mut ImportSummary,
 ) -> Result<(), ImportError> {
-    out.write(&LogItem::Start(start.state))?;
+    out.write(VEHICLE, &LogItem::Start(start.state))?;
     summary.segments = summary.segments.saturating_add(1);
     let mut fixes = recording
         .fixes
@@ -462,18 +466,21 @@ fn write_run(
     let mut write_fix = |fix: &Timed<GnssFix>, out: &mut LogWriter| {
         summary.fixes = summary.fixes.saturating_add(1);
         let time = micros(fix.time);
-        out.write(&LogItem::Event(SensorEvent {
-            measured_at: time,
-            available_at: time,
-            sample: SensorSample::Gnss(fix.value),
-        }))
+        out.write(
+            VEHICLE,
+            &LogItem::Event(SensorEvent {
+                measured_at: time,
+                available_at: time,
+                sample: SensorSample::Gnss(fix.value),
+            }),
+        )
     };
     let mut last_stamp = 0;
     for piece in pieces.iter().skip(start.piece) {
         while let Some(fix) = fixes.next_if(|fix| fix.time < piece.end) {
             write_fix(fix, out)?;
         }
-        out.write(&LogItem::Event(piece.event()))?;
+        out.write(VEHICLE, &LogItem::Event(piece.event()))?;
         if piece.increment.is_some() {
             summary.imu_samples = summary.imu_samples.saturating_add(1);
         } else {

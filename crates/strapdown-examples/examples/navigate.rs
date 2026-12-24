@@ -14,7 +14,7 @@ use strapdown::{
     AccelBiasWalk, BaroBiasWalk, Estimator, Geodetic, GyroBiasWalk, Ins, InsConfig, InsNoise, LatitudeLongitude,
     MagBiasWalk, Micros, NavState15, SensorSample, SensorSource, StartBiases, StartSigmas, StartState, Vec3,
 };
-use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
+use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, Seed, SimulatedSensors, Weave};
 
 fn main() -> Result<(), Box<dyn Error>> {
     // A vehicle that weaves northwards at 25 m/s, with an IMU and a GNSS receiver on board.
@@ -33,7 +33,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     let motion = PrescribedMotion::new(place, Weave::default());
     let (imu_interval, duration, seed) = (Micros(10_000), Micros(60_000_000), 1);
-    let mut sensors = SimulatedSensors::new(motion, imu, imu_interval, Some(gnss), duration, seed)?;
+    let mut sensors = SimulatedSensors::new(motion, imu, imu_interval, Some(gnss), duration, Seed::single(seed))?;
 
     // Where the navigation starts, and how sure it is of that.
     let truth = sensors.truth();
