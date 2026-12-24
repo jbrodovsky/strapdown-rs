@@ -227,7 +227,7 @@ The parts can be swapped alone, **but their settings depend on each other**: an 
 | Estimator from scratch: passes on what someone else knows | 9 | `own_estimators.rs`, in the closed-loop tests |
 | Estimator that wraps an `Ins` | 22 | the same |
 | Filter with a process model of its own, run by an `Ins` | 38 | the same |
-| Measurement with a model of its own, fused by an `Ins` | 47 | `BeaconRange` in `strapdown-examples` |
+| Measurement with a model of its own, fused by an `Ins` | 42 | `BeaconRange` in `strapdown-examples` |
 
 **`Ins` has no type parameter for the process model.** A filter of one's own can do all that such a parameter could: it does what it likes in its prediction, and hands everything else to the filter inside. The `Ins` doesn't notice, and goes on with the gates, the gaps and the split at a fix. A parameter would show up in every type that names an `Ins`, for something that few need. Other states take an `Estimator` of one's own either way, because a measurement model depends on them too. The 38 lines are mostly the three traits that hand things on.
 
@@ -240,7 +240,7 @@ A source that this library doesn't know, such as a map, a camera or a beacon, ha
 
 **This is a type parameter of `Ins`, unlike the process model.** A filter of one's own can't do it: the measurement has to wait in the `Ins` until the IMU data cover it, and so its type has to be known there. A function that fuses at once would need neither, but couldn't split an IMU interval or replay. The parameter has a default, `NoCustom`, so that `Ins<F, T, E, N>` and `Ins::new` stay as they were.
 
-What it costs who doesn't use it: an `Ins` with 15 states in `f64` grew from 5.2 to 7.9 kB, nearly all of it for the four positions and four velocities that can wait, and `Ins::new` works out six more limits. A step costs nothing more.
+What it costs who doesn't use it: an `Ins` with 15 states in `f64` grew from 5.2 to 7.9 kB, nearly all of it for the four positions and four velocities that can wait, and `Ins::new` works out six more limits. An IMU sample looks through 25 places for measurements that wait, instead of 13.
 
 What it leaves out: the state has no copy of an earlier one, so how far a camera moved between two images goes in only as a mean velocity. A custom measurement has no states for a bias of its own.
 

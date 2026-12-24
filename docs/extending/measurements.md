@@ -69,7 +69,7 @@ time (s)           nothing               map           beacons
      180   1645.0 ( 978.4)      7.6 (   7.0)      0.9 (   2.8)
 ```
 
-![The error stays within some 20 m with positions from a map, and within some 6 m with distances to beacons](../figures/beacon.svg)
+![The error stays below 12 m with positions from a map, and below 7 m with distances to beacons](../figures/beacon.svg)
 
 ## What to look out for
 
