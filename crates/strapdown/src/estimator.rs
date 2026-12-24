@@ -148,7 +148,7 @@ pub enum Outcome {
     /// It was not fused, because it looked wrong.
     Rejected,
     /// It was not fused for another reason: it came too late, too many others were waiting, the filter
-    /// failed on it, or the estimator can't use its kind.
+    /// failed on it, its pressure has no height, or the estimator can't use its kind.
     Unused,
 }
 
