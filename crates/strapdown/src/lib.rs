@@ -64,7 +64,9 @@ pub mod state;
 pub mod time;
 pub mod units;
 
-pub use align::{Alignment, AlignmentConfig, HiddenMovement, Missing, NotAligned, SensorProblem, StatedHeading};
+pub use align::{
+    Alignment, AlignmentConfig, HiddenMovement, Missing, NotAligned, PositionOrigin, SensorProblem, StatedHeading,
+};
 pub use atmosphere::{Air, pressure_height, standard_atmosphere};
 pub use baro::BaroModel;
 pub use covariance::Covariance;

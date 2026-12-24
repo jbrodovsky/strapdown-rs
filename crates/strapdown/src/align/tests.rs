@@ -7,12 +7,13 @@ use nalgebra::Vector3;
 use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Velocity};
 use uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, velocity};
 
-use super::{Alignment, AlignmentConfig, HiddenMovement, Missing, SensorProblem, StatedHeading};
+use super::{Alignment, AlignmentConfig, HiddenMovement, Missing, PositionOrigin, SensorProblem, StatedHeading};
 use crate::{
     AccelBiasWalk, AccelNoise, AngularRate, BaroBiasWalk, BaroSample, BiasSigmas, Body, Covariance, FixVelocity,
     Geodetic, GnssFix, GyroBiasWalk, GyroNoise, ImuIncrement, InsConfig, InsNoise, LatitudeLongitude,
-    LinearAcceleration, MagBiasWalk, MagSample, MagneticField, Micros, NavError, Ned, Position, RollPitchHeading, Rot,
-    SensorEvent, SensorSample, StartState, Vec3, earth_rate, gravity, standard_atmosphere,
+    LinearAcceleration, MagBiasWalk, MagSample, MagneticField, Micros, NavError, Ned, Position, PositionFix,
+    RollPitchHeading, Rot, SensorEvent, SensorSample, SourceId, StartState, Vec3, earth_rate, gravity,
+    standard_atmosphere,
 };
 
 fn degrees(number: f64) -> Angle {
@@ -1109,6 +1110,118 @@ fn a_setting_that_cannot_be_used_is_refused_by_name() {
     };
     let what = "standstill gyroscope mean";
     assert_eq!(refusal(ins(), limits), NavError::Invalid { what });
+}
+
+const MOTION_CAPTURE: SourceId = SourceId(7);
+
+/// What motion capture says of `vehicle`, whose markers aren't where the antenna is.
+fn motion_capture(vehicle: &Vehicle, offset: Vec3<Ned, Position>) -> PositionFix {
+    let lever_arm = Vec3::forward_right_down::<length::meter>(-0.2, 0.05, -0.1);
+    PositionFix {
+        source: MOTION_CAPTURE,
+        position: place().to_ecef()
+            + place().ned_to_ecef() * offset
+            + place().ned_to_ecef() * vehicle.to_ned() * lever_arm,
+        covariance: Covariance::from_standard_deviations::<length::meter>([0.02, 0.02, 0.03]),
+        lever_arm,
+        is_reference: false,
+    }
+}
+
+/// Lets `alignment` measure for `seconds`, with motion capture that drifts to the north by `drift` in m/s.
+fn measure_with_motion_capture(alignment: &mut Alignment, vehicle: &mut Vehicle, seconds: u32, drift: f64) {
+    for second in 1..=seconds {
+        vehicle.measure(alignment, 1);
+        let offset = Vec3::north_east_down::<length::meter>(drift * f64::from(second), 0.0, 0.0);
+        let sample = SensorSample::Position(motion_capture(vehicle, offset));
+        alignment.handle(&event(vehicle.time, sample)).unwrap();
+    }
+}
+
+fn with_motion_capture() -> Alignment {
+    let config = AlignmentConfig {
+        position_from: PositionOrigin::Other(MOTION_CAPTURE),
+        ..config()
+    };
+    Alignment::new(ins(), config).unwrap()
+}
+
+#[test]
+fn another_source_can_take_the_place_of_gnss() {
+    // GNSS is far off, and says that the vehicle moves. Nobody asks it.
+    let wrong = Vehicle {
+        offset: Vec3::north_east_down::<length::meter>(500.0, 0.0, 0.0),
+        fix_velocity: moving_at(5.0, 0.0, 0.0),
+        ..Vehicle::leaning()
+    };
+    let without: Works = |sample| !matches!(sample, SensorSample::Gnss(_));
+    for mut vehicle in [
+        wrong,
+        Vehicle {
+            works: without,
+            ..Vehicle::leaning()
+        },
+    ] {
+        let mut alignment = with_motion_capture();
+        measure_with_motion_capture(&mut alignment, &mut vehicle, 20, 0.0);
+        let start = alignment.start(vehicle.time).unwrap();
+        assert!((start.position - place().to_ecef()).si().norm() < 1e-3, "{start:?}");
+        assert_near(start.sigmas.position.value, 0.03);
+        assert!((start.biases.baro - meters(30.0)).value.abs() < 1e-3, "{start:?}");
+    }
+}
+
+#[test]
+fn a_source_that_nobody_named_is_not_asked() {
+    let (mut alignment, mut vehicle) = (alignment(), Vehicle::leaning());
+    vehicle.works = |sample| !matches!(sample, SensorSample::Gnss(_));
+    measure_with_motion_capture(&mut alignment, &mut vehicle, 20, 0.0);
+    assert_eq!(reasons(&alignment, &vehicle), [Missing::Fixes(SensorProblem::Silent)]);
+}
+
+/// The movement that the IMU didn't show, which is the first thing missing.
+fn hidden_in(missing: &[Missing]) -> HiddenMovement {
+    match missing.first() {
+        Some(
+            Missing::HiddenMovement(movement)
+            | Missing::Time {
+                after: Some(movement), ..
+            },
+        ) => *movement,
+        _ => panic!("{missing:?}"),
+    }
+}
+
+#[test]
+fn another_source_that_moves_starts_it_over() {
+    let (mut alignment, mut vehicle) = (with_motion_capture(), Vehicle::leaning());
+    measure_with_motion_capture(&mut alignment, &mut vehicle, 40, 0.015);
+    let found = reasons(&alignment, &vehicle);
+    let (HiddenMovement::Distance(distance), 1) = (hidden_in(&found), found.len()) else {
+        panic!("{found:?}");
+    };
+    assert!(distance < meters(0.4), "{distance:?}");
+}
+
+#[test]
+fn a_change_of_the_source_only_forgets_the_fixes() {
+    let (mut alignment, mut vehicle) = (alignment(), Vehicle::leaning());
+    vehicle.offset = Vec3::north_east_down::<length::meter>(500.0, 0.0, 0.0);
+    vehicle.measure(&mut alignment, 20);
+    assert!(alignment.start(vehicle.time).is_ok());
+    alignment.take_positions_from(PositionOrigin::Gnss);
+    assert!(alignment.start(vehicle.time).is_ok(), "that was no change");
+
+    alignment.take_positions_from(PositionOrigin::Other(MOTION_CAPTURE));
+    let problem = SensorProblem::Silent;
+    let source = MOTION_CAPTURE;
+    assert_eq!(reasons(&alignment, &vehicle), [Missing::Positions { source, problem }]);
+    let silent = alignment.start(vehicle.time).unwrap_err();
+    assert_eq!(silent.to_string(), "nothing from position source 7 in the last 5 s");
+
+    measure_with_motion_capture(&mut alignment, &mut vehicle, 7, 0.0);
+    let start = alignment.start(vehicle.time).unwrap();
+    assert!((start.position - place().to_ecef()).si().norm() < 1e-3, "{start:?}");
 }
 
 #[test]

@@ -301,7 +301,7 @@ let output = autopilot.step(now, &events, &mut |report| { /* one measurement */ 
 
 Three separate pieces, each a pure function of its inputs so it can be tested exhaustively:
 
-- **Arming:** disarmed or armed. Arming requires that the alignment has found where the vehicle is and how it stands, and a mission that it can fly, the way back included. All that is missing is said at once. Both vehicles arm at rest on the ground, the fixed-wing on its launcher.
+- **Arming:** disarmed or armed. Arming requires that the alignment has found where the vehicle is and how it stands, and a mission that it can fly, the way back included. All that is missing is said at once. Both vehicles arm at rest on the ground, the fixed-wing on its launcher. The alignment takes the position from GNSS or from one other source that knows the height, so a vehicle can arm without GNSS.
 - **After arming,** the mission begins by itself. The vehicle waits with its motors idle until the navigation can be trusted for a take-off, which takes 2 to 3 s. If something that a take-off needs is doubted for 5 s before the vehicle has left the ground, it gives up, disarms and says why. That also holds for an aircraft that is ready on its launcher, so whoever launches it looks at its stage and its doubts first. After the landing it disarms and aligns again.
 - **Mode:** Take-off, Mission, Hold, Return, Land, Descend. Both vehicles have all six, and each does them its own way:
 
@@ -408,7 +408,7 @@ With the commander of stage 3 around it, which takes the vehicle through a whole
 | `Commander` in memory | 22.8 kB | 22.8 kB | 22.8 kB | 22.8 kB |
 | Stack at most, built for speed / for size | 63 / 84 kB | 65 / 75 kB | 63 / 84 kB | 65 / 75 kB |
 
-The commander also has the alignment (5.9 kB), the mission (1 kB) and the fences (2.1 kB). The messages aren't in the code. The deepest calls are still those of the filter.
+The commander also has the alignment (7.1 kB), the mission (1 kB) and the fences (2.1 kB). The messages aren't in the code. The deepest calls are still those of the filter.
 
 The stack is the deepest chain of calls in the machine code, with the frames of all functions on it. The code contains the arithmetic for `f64`, which a Cortex-M4F doesn't have. All of this was compiled, never run.
 

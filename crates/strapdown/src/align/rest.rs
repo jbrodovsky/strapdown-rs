@@ -93,6 +93,12 @@ impl Rest {
         }
     }
 
+    /// Forgets the fixes, because others follow that can't be compared with them.
+    pub(super) fn forget_fixes(&mut self) {
+        let first = self.first.iter_mut();
+        first.chain(&mut self.seconds).for_each(Averages::forget_fixes);
+    }
+
     /// Whether ten seconds are over.
     const fn is_long_enough(&self) -> bool {
         let [oldest, ..] = &self.seconds;
@@ -128,6 +134,12 @@ impl Rest {
     pub(super) fn position(&self) -> Result<(Vector3<f64>, Matrix3<f64>), SensorProblem> {
         let fixes = self.mean_of(|second| &second.antenna, positions_apart)?;
         fixes.with_covariance_of_one().ok_or(SensorProblem::Silent)
+    }
+
+    /// The mean lever arm of the fixes. `None` if they brought none.
+    pub(super) fn lever_arm(&self) -> Option<Vector3<f64>> {
+        let (lever_arm, _) = self.newest().lever_arm.with_covariance_of_one()?;
+        Some(lever_arm)
     }
 
     /// The mean height that the barometer gave, and how uncertain that is.
