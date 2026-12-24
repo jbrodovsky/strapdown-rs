@@ -297,7 +297,13 @@ fn a_fast_sensor_keeps_no_other_from_waiting() {
         })
         .collect();
     assert!(accepted.is_sorted_by_key(|(at, ..)| *at));
-    let order = |line: &(u64, MeasurementKind, Outcome)| (line.0, line.1 as u8);
+    let kinds = [
+        MeasurementKind::GnssPosition,
+        MeasurementKind::GnssVelocity,
+        HEIGHT,
+        HEADING,
+    ];
+    let order = |line: &(u64, MeasurementKind, Outcome)| (line.0, kinds.iter().position(|kind| *kind == line.1));
     accepted.sort_by_key(order);
     expected.sort_by_key(order);
     assert_eq!(accepted, expected);

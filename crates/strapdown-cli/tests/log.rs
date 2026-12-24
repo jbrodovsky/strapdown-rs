@@ -12,8 +12,9 @@ use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Magn
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, velocity};
 use strapdown::{
     AirspeedSample, BaroSample, Body, Covariance, FixVelocity, Geodetic, GnssFix, ImuIncrement, LatitudeLongitude,
-    MagSample, MeasurementKind, MeasurementReport, Micros, NavSolution, Ned, Outcome, Quantity, RangeSample,
-    RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource, StartBiases, StartSigmas, StartState, Vec3,
+    MagSample, MeasurementKind, MeasurementReport, Micros, NavSolution, Ned, Outcome, Position, PositionFix, Quantity,
+    RangeSample, RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource, SourceId, StartBiases, StartSigmas,
+    StartState, Vec3, VelocityFix,
 };
 use strapdown_cli::log::{FlightTruth, LogError, LogItem, LogReader, LogWriter};
 use strapdown_physics::{BodyState, GnssErrors, ImuErrors, PrescribedMotion, Seed, SimulatedSensors, VehicleId, Weave};
@@ -203,6 +204,26 @@ fn range(distance: f64, sigma: f64) -> SensorSample {
     })
 }
 
+/// A position that isn't from GNSS, with its numbers in metres.
+fn other_position(source: u8, position: [f64; 3], variances: Matrix3<f64>, lever_arm: [f64; 3]) -> SensorSample {
+    SensorSample::Position(PositionFix {
+        source: SourceId(source),
+        position: Vec3::from_si(position.into()),
+        covariance: Covariance::from_si(variances),
+        lever_arm: Vec3::from_si(lever_arm.into()),
+    })
+}
+
+/// A velocity that isn't from GNSS, with its numbers in SI units.
+fn other_velocity(source: u8, velocity: [f64; 3], variances: Matrix3<f64>, lever_arm: [f64; 3]) -> SensorSample {
+    SensorSample::Velocity(VelocityFix {
+        source: SourceId(source),
+        velocity: Vec3::from_si(velocity.into()),
+        covariance: Covariance::from_si(variances),
+        lever_arm: Vec3::from_si(lever_arm.into()),
+    })
+}
+
 /// An item of every kind, with every choice that an item holds.
 fn every_kind() -> Vec<LogItem> {
     vec![
@@ -234,6 +255,19 @@ fn every_kind() -> Vec<LogItem> {
         event(54_000, mag([2.1e-5, -0.0, 4.4e-5 / 3.0], 5e-324)),
         event(56_000, airspeed(-1.0 / 3.0, f64::MIN_POSITIVE)),
         event(58_000, range(f64::MAX, 0.02)),
+        event(
+            59_000,
+            other_position(
+                255,
+                [6.4e6, 0.1, -0.2],
+                Matrix3::new_scaling(1.0 / 3.0),
+                [0.1, -0.2, 0.3],
+            ),
+        ),
+        event(
+            59_000,
+            other_velocity(0, [0.1, -0.2, 1.0 / 3.0], Matrix3::new_scaling(0.1), [0.3, 0.2, -0.1]),
+        ),
         solution("ekf", 60_000),
         solution("with/a/slash", 60_000),
         report(
@@ -927,6 +961,8 @@ fn messages_carry_their_channels_and_times_in_nanoseconds() {
             event(40_000, mag([1.0; 3], 1.0)),
             event(40_000, airspeed(1.0, 1.0)),
             event(40_000, range(1.0, 1.0)),
+            event(40_000, other_position(1, [1.0; 3], Matrix3::identity(), [1.0; 3])),
+            event(40_000, other_velocity(1, [1.0; 3], Matrix3::identity(), [1.0; 3])),
             solution("ekf", 60_000),
             report("ekf", 70_000, None, MeasurementKind::GnssPosition, Outcome::Unused),
             extra(80_000),
@@ -950,6 +986,8 @@ fn messages_carry_their_channels_and_times_in_nanoseconds() {
         ("/mag", 40_007_000, 40_000_000),
         ("/airspeed", 40_007_000, 40_000_000),
         ("/range", 40_007_000, 40_000_000),
+        ("/position", 40_007_000, 40_000_000),
+        ("/velocity", 40_007_000, 40_000_000),
         ("/solution/ekf", 60_000_000, 60_000_000),
         ("/report/ekf", 70_000_000, 70_000_000),
         ("/extra/winch", 80_000_000, 80_000_000),
@@ -1087,6 +1125,7 @@ fn an_attitude_that_is_not_a_unit_quaternion_is_refused() {
 fn format_2() -> Vec<(LogItem, &'static str, &'static str)> {
     let mut messages = format_2_starts();
     messages.extend(format_2_events());
+    messages.extend(format_2_other_fixes());
     messages.extend(format_2_results());
     messages.extend(format_2_flight());
     messages
@@ -1229,6 +1268,47 @@ fn format_2_events() -> Vec<(LogItem, &'static str, &'static str)> {
     ]
 }
 
+/// Fixes that aren't from GNSS.
+fn format_2_other_fixes() -> Vec<(LogItem, &'static str, &'static str)> {
+    let sample = |measured_at, available_at, sample| {
+        LogItem::Event(SensorEvent {
+            measured_at: Micros(measured_at),
+            available_at: Micros(available_at),
+            sample,
+        })
+    };
+    vec![
+        (
+            sample(
+                123,
+                124,
+                other_position(
+                    7,
+                    [125.5, 126.5, 127.5],
+                    *covariance::<Position>(128.0).si(),
+                    [137.5, 138.5, 139.5],
+                ),
+            ),
+            "/position",
+            r#"{"vehicle":3,"measured_at_us":123,"available_at_us":124,"source":7,"position_ecef_m":[125.5,126.5,127.5],"covariance_ned_m2":[[128.0,129.0,130.0],[131.0,132.0,133.0],[134.0,135.0,136.0]],"lever_arm_body_m":[137.5,138.5,139.5]}"#,
+        ),
+        (
+            sample(
+                140,
+                141,
+                other_velocity(
+                    8,
+                    [142.5, 143.5, 144.5],
+                    *covariance::<Position>(145.0).si(),
+                    [154.5, 155.5, 156.5],
+                ),
+            ),
+            "/velocity",
+            r#"{"vehicle":3,"measured_at_us":140,"available_at_us":141,"source":8,"velocity_ned_m_s":[142.5,143.5,144.5],"covariance_ned_m2_s2":[[145.0,146.0,147.0],[148.0,149.0,150.0],[151.0,152.0,153.0]],"lever_arm_body_m":[154.5,155.5,156.5]}"#,
+        ),
+    ]
+}
+
 fn format_2_results() -> Vec<(LogItem, &'static str, &'static str)> {
     let solution = NavSolution {
         time: Micros(58),
@@ -1290,6 +1370,33 @@ fn format_2_results() -> Vec<(LogItem, &'static str, &'static str)> {
             report(108, MeasurementKind::MagHeading, None, 1, Outcome::Unused),
             "/report/ukf",
             r#"{"vehicle":3,"measured_at_us":108,"kind":"mag_heading","nis":null,"degrees_of_freedom":1,"outcome":"unused"}"#,
+        ),
+        (
+            report(
+                110,
+                MeasurementKind::Position(SourceId(7)),
+                Some(111.5),
+                3,
+                Outcome::Accepted,
+            ),
+            "/report/ukf",
+            r#"{"vehicle":3,"measured_at_us":110,"kind":{"position":7},"nis":111.5,"degrees_of_freedom":3,"outcome":"accepted"}"#,
+        ),
+        (
+            report(
+                112,
+                MeasurementKind::Velocity(SourceId(8)),
+                Some(113.5),
+                3,
+                Outcome::Rejected,
+            ),
+            "/report/ukf",
+            r#"{"vehicle":3,"measured_at_us":112,"kind":{"velocity":8},"nis":113.5,"degrees_of_freedom":3,"outcome":"rejected"}"#,
+        ),
+        (
+            report(114, MeasurementKind::Custom(SourceId(9)), None, 2, Outcome::Unused),
+            "/report/ukf",
+            r#"{"vehicle":3,"measured_at_us":114,"kind":{"custom":9},"nis":null,"degrees_of_freedom":2,"outcome":"unused"}"#,
         ),
     ]
 }

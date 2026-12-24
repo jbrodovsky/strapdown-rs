@@ -1,0 +1,87 @@
+# Measurements of your own
+
+An `Ins` knows GNSS, a barometer and a magnetometer. Other things can show where a vehicle is: a camera that recognises a
+place, a match with a map, beacons. There are two ways to use them, and neither changes strapdown:
+
+| What you have | What to give the `Ins` | What it takes |
+|---|---|---|
+| a whole position or velocity | a `PositionFix` or a `VelocityFix`, as a sensor event | nothing more: every `Estimator` can take one, and a log can hold it |
+| anything else, such as a distance or a direction | a `CustomMeasurement` | a model: what the filter should expect to measure |
+
+## A position from another source
+
+```rust
+--8<-- "crates/strapdown-examples/src/beacon.rs:position"
+```
+
+`source` is a number that you choose. The reports give it back, as `MeasurementKind::Position(source)`, so you see which
+source fits and which doesn't.
+
+**Don't pass such a position off as a GNSS fix.** GNSS is the reference, and the fifth fix in a row that looks wrong is
+[fused all the same](../navigation/gates.md). A wrong match with a map would pull the filter away. One from another source is
+only dropped, and changes nothing.
+
+## A model of your own
+
+The distance to a beacon says less than a position. It needs a model, which has three parts: what the filter should
+expect to measure in a given state, how uncertain the measurement is, and for an EKF how the expected number changes with
+the state.
+
+```rust
+--8<-- "crates/strapdown-examples/src/beacon.rs:model"
+```
+
+These are traits of [estimate](https://jbrodovsky.github.io/estimate/). A fourth one tells the `Ins` what to call the
+measurement and how to fuse it:
+
+```rust
+--8<-- "crates/strapdown-examples/src/beacon.rs:custom"
+```
+
+`Ins::with_custom` makes an `Ins` that takes them, and `handle_custom` gives it one:
+
+```rust
+--8<-- "crates/strapdown-examples/src/beacon.rs:hand_in"
+```
+
+It is fused at its own time, passes the gate and has a report, as all others do. For several sensors, make an enum of their
+measurements. For an autopilot that only hands on sensor events, wrap the `Ins` in an [estimator of your own](parts.md)
+that also looks for new measurements in `handle`.
+
+## Example
+
+```bash
+cargo run --release -p strapdown-examples --example beacon
+```
+
+GNSS is lost after a minute. A second later comes either nothing, a position from a map that is good to 10 m along each
+axis, or the distance to one of three beacons, good to 2 m. Each comes once a second:
+
+```text
+Error over the ground, and what the INS stated for it, in metres:
+time (s)           nothing               map           beacons
+      60      0.4 (   0.6)      0.4 (   0.6)      0.4 (   0.6)
+      80      6.9 (  12.1)      4.8 (   6.6)      5.0 (   2.8)
+     100     59.4 (  58.8)      7.9 (   7.0)      3.1 (   2.7)
+     120    187.0 ( 160.1)     10.0 (   7.0)      2.4 (   2.6)
+     140    448.3 ( 334.9)     11.1 (   7.0)      4.9 (   2.7)
+     160    916.6 ( 601.4)      3.7 (   7.0)      2.2 (   2.5)
+     180   1645.0 ( 978.4)      7.6 (   7.0)      0.9 (   2.8)
+```
+
+![The error stays within some 20 m with positions from a map, and within some 6 m with distances to beacons](../figures/beacon.svg)
+
+## What to look out for
+
+- **The errors must be independent from one measurement to the next.** Those of a map often aren't: if it is wrong here, it
+  is as wrong a metre further on. The filter then becomes too sure of itself. State a larger uncertainty, or measure less
+  often. The errors in the example are independent, so expect less from a real map.
+- **No gate finds a source that drifts away slowly.** It pulls the solution along, and good GNSS fixes can then be the
+  ones that look wrong.
+- **Don't count the IMU twice.** If a source has smoothed its positions with data of the same IMU, give the filter what
+  they were worked out from instead.
+- **Only the present state can be measured.** How far a camera moved between two images goes in as the mean velocity between
+  them, if they are close together.
+- **What comes too late isn't used.** A measurement from before the last IMU sample is reported as `Unused`.
+- **A `NavHealth` counts only positions and velocities.** If distances are all that you have, it says that the position
+  isn't measured. A measurement that shows the whole position can call itself `MeasurementKind::Position`.

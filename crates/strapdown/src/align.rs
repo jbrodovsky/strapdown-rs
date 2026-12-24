@@ -420,7 +420,10 @@ impl Alignment {
                     second.add_mag(sample);
                 }
             }
-            SensorSample::Airspeed(_) | SensorSample::Range(_) => {}
+            SensorSample::Airspeed(_)
+            | SensorSample::Range(_)
+            | SensorSample::Position(_)
+            | SensorSample::Velocity(_) => {}
         }
         Ok(())
     }

@@ -13,6 +13,7 @@ use estimate::model::MeasurementModel;
 use nalgebra::allocator::Allocator;
 use nalgebra::{Const, DefaultAllocator, DimName, RealField};
 
+use super::custom::PlainGates;
 use crate::state::{narrow, wide};
 use crate::{NavError, Outcome};
 
@@ -42,6 +43,10 @@ use crate::{NavError, Outcome};
 /// own uncertainty has grown enough. They are fast, so five bad samples can come within a fraction of a second. If the
 /// fifth were forced, the filter would then reject good fixes, and the gates would take turns: in simulated flights, a
 /// barometer that was 30 m off for 5 seconds then cost up to 236 m of height.
+///
+/// **The same goes for a [`PositionFix`](crate::PositionFix), a [`VelocityFix`](crate::VelocityFix) and a [`CustomMeasurement`](crate::CustomMeasurement)**, for
+/// the same reason: with a way back, a map that is wrong could force out a receiver that is right. If GNSS is lost and
+/// they are all that is left, the filter's uncertainty grows until they fit again.
 ///
 /// The price is that a sensor can stay shut out for minutes or for good, if its bias at the start is further off than
 /// the start says. With deviations that are right, this happened to the barometer in one simulated start of 1,000. The
@@ -149,6 +154,8 @@ pub(super) struct Gates<T> {
     pub(super) ground_velocity: Gate<T, Const<2>>,
     pub(super) height: Gate<T, Const<1>>,
     pub(super) heading: Gate<T, Const<1>>,
+    /// For position fixes and custom measurements.
+    pub(super) others: PlainGates<T>,
 }
 
 impl<T: RealField + Copy> Gates<T> {
@@ -172,6 +179,7 @@ impl<T: RealField + Copy> Gates<T> {
             ground_velocity: Gate::new(probability, recovery).map_err(refused)?,
             height: Gate::new(probability, only_reject).map_err(refused)?,
             heading: Gate::new(probability, only_reject).map_err(refused)?,
+            others: PlainGates::new(probability).map_err(refused)?,
         })
     }
 }

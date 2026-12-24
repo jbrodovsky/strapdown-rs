@@ -8,6 +8,7 @@
 //!
 //! This crate is never published.
 
+pub mod beacon;
 pub mod figure;
 pub mod hover;
 pub mod setup;

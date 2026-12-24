@@ -9,8 +9,11 @@
 use uom::si::f64::{Length, MagneticFluxDensity, Pressure};
 
 use crate::error::check_more_than_zero;
-use crate::gnss::is_finite;
-use crate::{Body, GnssFix, ImuIncrement, MagneticField, Micros, NavError, Vec3, pressure_height};
+use crate::gnss::{is_covariance, is_finite};
+use crate::{
+    Body, Covariance, Ecef, Frame, Geodetic, GnssFix, ImuIncrement, LinearVelocity, MagneticField, Micros, NavError,
+    Ned, Position, Quantity, Vec3, pressure_height,
+};
 
 /// One sensor report and its times.
 ///
@@ -66,6 +69,10 @@ pub enum SensorSample {
     Airspeed(AirspeedSample),
     /// What a downward range finder read.
     Range(RangeSample),
+    /// A position from something other than a GNSS receiver.
+    Position(PositionFix),
+    /// A velocity from something other than a GNSS receiver.
+    Velocity(VelocityFix),
 }
 
 /// The pressure that a barometer read.
@@ -145,6 +152,147 @@ pub struct RangeSample {
     pub distance: Length,
     /// The standard deviation of the noise, [without a bias](BaroSample).
     pub sigma: Length,
+}
+
+/// Which source a measurement is from, if it is none of the sensors that this library knows.
+///
+/// Whoever puts a vehicle together gives each source a number of its own. The numbers mean nothing here. They tell the
+/// sources apart in the [reports](crate::MeasurementReport) and in a log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct SourceId(pub u8);
+
+/// A position from something other than a GNSS receiver: a camera that recognises a place, a match with a map, beacons.
+///
+/// **Don't pass such a position off as a [`GnssFix`].** An [`Ins`](crate::Ins) takes GNSS for its reference and lets it
+/// [force its way in](crate::GateConfig#the-ways-back-for-gnss-only), which would let a wrong match pull it away. And if
+/// GNSS is jammed, the reports have to show which of the two still fits.
+///
+/// Its errors have to be independent from one fix to the next, or the filter becomes too sure of itself. Those of a map
+/// often aren't: if it is wrong here, it is as wrong a metre further on. State a larger covariance then, or give fewer
+/// fixes. A position that a filter has smoothed with data of the same IMU counts those data twice.
+///
+/// One that is [rejected](crate::Outcome::Rejected) changes nothing, not even how sure the filter is. **But no gate finds a
+/// source that drifts away slowly**, by less than the uncertainty that it and the filter state. It pulls the solution
+/// along, and good GNSS fixes can then be the ones that look wrong.
+///
+/// If the source finds less than a position, such as a distance or a direction, or if you have what it is worked out
+/// from, a [`CustomMeasurement`](crate::CustomMeasurement) loses nothing.
+///
+/// # Examples
+///
+/// A match with a map that is good to 20 m along the ground and says nothing of the height:
+///
+/// ```
+/// use strapdown::uom::si::f64::{Angle, Length};
+/// use strapdown::uom::si::{angle, length};
+/// use strapdown::{
+///     Covariance, Geodetic, LatitudeLongitude, Micros, PositionFix, SensorEvent, SensorSample, SourceId, Vec3,
+/// };
+///
+/// const MAP: SourceId = SourceId(1);
+///
+/// let place = Geodetic::new(
+///     LatitudeLongitude {
+///         latitude: Angle::new::<angle::degree>(40.0),
+///         longitude: Angle::new::<angle::degree>(-75.0),
+///     },
+///     Length::new::<length::meter>(100.0),
+/// )?;
+/// let event = SensorEvent {
+///     measured_at: Micros(10_000),
+///     available_at: Micros(250_000),
+///     sample: SensorSample::Position(PositionFix {
+///         source: MAP,
+///         position: place.to_ecef(),
+///         // The third is that of the height, which is only a guess here.
+///         covariance: Covariance::from_standard_deviations::<length::meter>([20.0, 20.0, 1000.0]),
+///         lever_arm: Vec3::zeros(),
+///     }),
+/// };
+/// # Ok::<(), strapdown::NavError>(())
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PositionFix {
+    /// Where it is from.
+    pub source: SourceId,
+    /// The position along the Earth-fixed axes. [`Geodetic::to_ecef`] gives it.
+    pub position: Vec3<Ecef, Position>,
+    /// The covariance of the position along north, east and down there. It must be symmetric and positive definite, with
+    /// the [same room for rounding](GnssFix) as that of a GNSS fix.
+    pub covariance: Covariance<Ned, Position>,
+    /// From the point that the state describes to the one whose position this is, along the axes of the IMU data.
+    pub lever_arm: Vec3<Body, Position>,
+}
+
+impl PositionFix {
+    /// Checks that the numbers are finite, that the covariance can be one, and that the position has a latitude.
+    pub(crate) fn check(&self) -> Result<(), NavError> {
+        check_finite(self.position, "position fix")?;
+        check_covariance(&self.covariance, "position fix covariance")?;
+        check_finite(self.lever_arm, "position fix lever arm")?;
+        Geodetic::from_ecef(&self.position).map(|_| ())
+    }
+}
+
+/// A velocity relative to the Earth from something other than a GNSS receiver, such as a camera that looks at the ground.
+///
+/// All that [`PositionFix`] says about its source, its errors and GNSS holds for this too. A source that finds both gives
+/// one of each. If it finds the velocity along the axes of the vehicle, don't turn it with the attitude of the solution,
+/// because the filter wouldn't know of the error of that: use a [`CustomMeasurement`](crate::CustomMeasurement).
+///
+/// # Examples
+///
+/// ```
+/// use strapdown::uom::si::velocity;
+/// use strapdown::{Covariance, SensorSample, SourceId, Vec3, VelocityFix};
+///
+/// let sample = SensorSample::Velocity(VelocityFix {
+///     source: SourceId(2),
+///     velocity: Vec3::north_east_down::<velocity::meter_per_second>(12.0, -3.0, 0.5),
+///     covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([0.3, 0.3, 0.5]),
+///     lever_arm: Vec3::zeros(),
+/// });
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VelocityFix {
+    /// Where it is from.
+    pub source: SourceId,
+    /// The velocity along north, east and down where the vehicle is.
+    pub velocity: Vec3<Ned, LinearVelocity>,
+    /// The covariance of the velocity along the same axes. It must be symmetric and positive definite, with the
+    /// [same room for rounding](GnssFix) as that of a GNSS fix.
+    pub covariance: Covariance<Ned, LinearVelocity>,
+    /// From the point that the state describes to the one whose velocity this is, along the axes of the IMU data.
+    pub lever_arm: Vec3<Body, Position>,
+}
+
+impl VelocityFix {
+    /// Checks that the numbers are finite and that the covariance can be one.
+    pub(crate) fn check(&self) -> Result<(), NavError> {
+        check_finite(self.velocity, "velocity fix")?;
+        check_covariance(&self.covariance, "velocity fix covariance")?;
+        check_finite(self.lever_arm, "velocity fix lever arm")
+    }
+}
+
+/// Checks that `vector` holds no NaN and no infinity. An error calls it `what`.
+fn check_finite<F: Frame, Q: Quantity>(vector: Vec3<F, Q>, what: &'static str) -> Result<(), NavError> {
+    if is_finite(vector.si()) {
+        Ok(())
+    } else {
+        Err(NavError::NonFinite { what })
+    }
+}
+
+/// Checks that `covariance` is finite and can be one. An error calls it `what`.
+fn check_covariance<Q: Quantity>(covariance: &Covariance<Ned, Q>, what: &'static str) -> Result<(), NavError> {
+    if !is_finite(covariance.si()) {
+        return Err(NavError::NonFinite { what });
+    }
+    if !is_covariance(covariance.si()) {
+        return Err(NavError::Invalid { what });
+    }
+    Ok(())
 }
 
 /// Something that produces sensor events, such as a recording or a simulator.

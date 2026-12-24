@@ -14,7 +14,7 @@
 //! ([`SensorEvent`]), the sources that they come from ([`SensorSource`]) and those that can be flown
 //! ([`Plant`]), the starting state ([`StartState`]), a detector of vehicles that stand still ([`Standstill`]), the
 //! alignment that finds the starting state of one ([`Alignment`]), an inertial navigation system that runs any
-//! Gaussian filter from `estimate` on those events ([`Ins`]), a judge of what in its solution can be trusted
+//! Gaussian filter from `estimate` on those events ([`Ins`]), also with measurements that this library doesn't know ([`CustomMeasurement`]), a judge of what in its solution can be trusted
 //! ([`NavHealth`]) and the error type ([`NavError`]).
 //!
 //! [`estimate`], [`nalgebra`] and [`uom`] appear in the public API, so all three are re-exported: use
@@ -68,13 +68,16 @@ pub use earth::{Geodetic, LatitudeLongitude, earth_rate, gravity};
 pub use error::NavError;
 pub use estimate;
 pub use estimator::{Estimator, MeasurementKind, MeasurementReport, NavSolution, Outcome};
-pub use events::{AirspeedSample, BaroSample, MagSample, Plant, RangeSample, SensorEvent, SensorSample, SensorSource};
+pub use events::{
+    AirspeedSample, BaroSample, MagSample, Plant, PositionFix, RangeSample, SensorEvent, SensorSample, SensorSource,
+    SourceId, VelocityFix,
+};
 pub use filter::InsFilter;
 pub use frames::{Body, Ecef, Frame, Ltp, Ned, NorthEastDown, RollPitchHeading, Rot, TangentPlane, Vec3};
 pub use gnss::{EcefPoint, FixVelocity, GnssFix, GroundVelocityModel, PositionModel, VelocityModel};
 pub use health::{Doubt, HealthLimits, NavHealth, NavQuantity};
 pub use imu::{ImuIncrement, Motion};
-pub use ins::{GateConfig, Ins, InsConfig};
+pub use ins::{CustomMeasurement, CustomUpdate, Fused, GateConfig, Ins, InsConfig, NoCustom};
 pub use mag::MagModel;
 pub use nalgebra;
 pub use noise::{AccelBiasWalk, AccelNoise, BaroBiasWalk, GyroBiasWalk, GyroNoise, MagBiasWalk};
