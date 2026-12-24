@@ -10,6 +10,7 @@ use strapdown::{
     Ecef, Geodetic, MeasurementReport, Micros, NavSolution, Position, SensorEvent, SensorSample, StartState, Vec3,
 };
 use strapdown_autopilot::PathSetpoint;
+use strapdown_physics::VehicleId;
 
 use super::error::{FlightError, Section};
 use super::legs::PlannedLeg;
@@ -52,6 +53,9 @@ pub(super) struct Moment {
     /// they begin.
     pub(super) on_the_path: Option<Vec3<Ecef, Position>>,
 }
+
+/// The only vehicle of a flight.
+const VEHICLE: VehicleId = VehicleId(0);
 
 /// Collects the log and the plots of a flight, in files with temporary names.
 ///
@@ -123,7 +127,7 @@ impl Recorder {
         for leg in legs {
             self.track.add_line(PATH, &leg.outline);
         }
-        self.log.write(&LogItem::Start(*start))
+        self.log.write(VEHICLE, &LogItem::Start(*start))
     }
 
     /// Records what the estimator was given, and what it said to it.
@@ -132,11 +136,11 @@ impl Recorder {
             if let SensorSample::Gnss(fix) = &event.sample {
                 self.track.add_fix(event.measured_at, &fix.position);
             }
-            self.log.write(&LogItem::Event(*event))?;
+            self.log.write(VEHICLE, &LogItem::Event(*event))?;
         }
         for report in reports {
             let (name, report) = (self.name.clone(), *report);
-            self.log.write(&LogItem::Report { name, report })?;
+            self.log.write(VEHICLE, &LogItem::Report { name, report })?;
         }
         Ok(())
     }
@@ -190,18 +194,24 @@ impl Recorder {
     fn write(&mut self, moment: &Moment) -> Result<(), LogError> {
         let time = moment.truth.time;
         let (name, solution) = (self.name.clone(), moment.solution);
-        self.log.write(&LogItem::Solution { name, solution })?;
-        self.log.write(&LogItem::Truth(moment.truth))?;
-        self.log.write(&LogItem::Actuators {
-            time,
-            settings: moment.actuators,
-        })?;
-        moment.setpoint.map_or(Ok(()), |setpoint| {
-            self.log.write(&LogItem::Path {
+        self.log.write(VEHICLE, &LogItem::Solution { name, solution })?;
+        self.log.write(VEHICLE, &LogItem::Truth(moment.truth))?;
+        self.log.write(
+            VEHICLE,
+            &LogItem::Actuators {
                 time,
-                leg: moment.leg,
-                setpoint,
-            })
+                settings: moment.actuators,
+            },
+        )?;
+        moment.setpoint.map_or(Ok(()), |setpoint| {
+            self.log.write(
+                VEHICLE,
+                &LogItem::Path {
+                    time,
+                    leg: moment.leg,
+                    setpoint,
+                },
+            )
         })
     }
 
@@ -394,7 +404,8 @@ mod tests {
             ]);
         }
         let log = LogReader::open(&folder.join("flight.mcap")).unwrap();
-        assert_eq!(log.collect::<Result<Vec<_>, _>>().unwrap(), expected);
+        let items = log.map(|record| record.unwrap().item);
+        assert_eq!(items.collect::<Vec<_>>(), expected);
 
         // From above, from west to east: the truth, the leg, the estimate and the fix, 100 m from each to the next.
         let track = fs::read_to_string(folder.join("track.svg")).unwrap();

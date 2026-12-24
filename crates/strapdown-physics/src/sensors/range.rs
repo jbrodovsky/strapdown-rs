@@ -7,6 +7,7 @@ use strapdown::{Micros, NavError, RangeSample, SensorSample};
 
 use super::suite::Sensor;
 use super::{Gauge, RANGE_STREAM, ReadingErrors, Truth};
+use crate::Seed;
 
 /// The errors of a simulated range finder.
 ///
@@ -20,7 +21,7 @@ pub type RangeErrors = ReadingErrors<Length>;
 pub(super) struct RangeFinder(Gauge<1>);
 
 impl RangeFinder {
-    pub(super) fn new(errors: RangeErrors, seed: u64) -> Result<Self, NavError> {
+    pub(super) fn new(errors: RangeErrors, seed: Seed) -> Result<Self, NavError> {
         let errors = errors.map(|distance| distance.value);
         Gauge::new(errors, "range finder errors", seed, RANGE_STREAM).map(Self)
     }

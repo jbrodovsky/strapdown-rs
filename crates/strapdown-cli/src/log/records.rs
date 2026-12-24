@@ -12,6 +12,7 @@ use strapdown::{
     MeasurementKind, MeasurementReport, Micros, NavSolution, Outcome, Quantity, RangeSample, Rot, SensorEvent,
     SensorSample, StartBiases, StartSigmas, StartState, UnitOf, Vec3,
 };
+use strapdown_physics::VehicleId;
 
 /// How far the length of a quaternion may be from one.
 const UNIT_TOLERANCE: f64 = 1e-6;
@@ -30,6 +31,30 @@ impl Serialize for Number {
             Err(ser::Error::custom("it holds a number that is not finite"))
         }
     }
+}
+
+/// The message of a record: which vehicle it is about, and the record's own fields.
+#[derive(Serialize)]
+pub(super) struct OfVehicle<'a, R> {
+    vehicle: u32,
+    #[serde(flatten)]
+    record: &'a R,
+}
+
+impl<'a, R: Serialize> OfVehicle<'a, R> {
+    pub(super) const fn new(vehicle: VehicleId, record: &'a R) -> Self {
+        Self {
+            vehicle: vehicle.0,
+            record,
+        }
+    }
+}
+
+/// The one field that every message has. A message is read once for this and once for its record, because `serde`
+/// would take the numbers of a flattened record through a detour, and lose the places of errors.
+#[derive(Deserialize)]
+pub(super) struct VehicleRecord {
+    pub(super) vehicle: u32,
 }
 
 /// The rows of a covariance, in the square of the SI unit, which is the one in the field's name.

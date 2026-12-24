@@ -26,7 +26,7 @@ use strapdown::{
     StartBiases, StartSigmas, StartState, Vec3,
 };
 use strapdown_cli::log::{LogItem, LogWriter};
-use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors};
+use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, Seed, SimulatedSensors, VehicleId};
 
 use crate::comparison::{Field, Outcome, Settings};
 use crate::contenders::Contender;
@@ -248,8 +248,15 @@ impl SimulatedDrive {
     pub fn new(seconds: u64, seed: u64) -> Self {
         let motion = PrescribedMotion::new(origin(), City::new(seconds));
         let duration = Micros(seconds * 1_000_000);
-        let mut sensors = SimulatedSensors::new(motion.clone(), imu(), IMU_INTERVAL, Some(receiver()), duration, seed)
-            .expect("the constants above can be used");
+        let mut sensors = SimulatedSensors::new(
+            motion.clone(),
+            imu(),
+            IMU_INTERVAL,
+            Some(receiver()),
+            duration,
+            Seed::single(seed),
+        )
+        .expect("the constants above can be used");
         let mut errors = Errors::new(seed);
         let start = errors.start(&motion.truth(Micros(0)));
         let mut events = Vec::new();
@@ -298,9 +305,9 @@ impl SimulatedDrive {
     fn write_changed(&self, log: &Path, mut change: impl FnMut(SensorEvent) -> SensorEvent) -> Result<(), String> {
         let mut write = || {
             let mut writer = LogWriter::create(log)?;
-            writer.write(&LogItem::Start(self.start))?;
+            writer.write(VehicleId(0), &LogItem::Start(self.start))?;
             for event in &self.events {
-                writer.write(&LogItem::Event(change(*event)))?;
+                writer.write(VehicleId(0), &LogItem::Event(change(*event)))?;
             }
             writer.finish()
         };

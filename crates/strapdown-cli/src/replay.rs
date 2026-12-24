@@ -34,6 +34,7 @@ use strapdown::{
     Covariance, Estimator, FixVelocity, Ins, InsConfig, MeasurementKind, MeasurementReport, Micros, NavError,
     NavSolution, NavState, NavState15, NavState19, Outcome, SensorEvent, SensorSample, SensorSource, StartState,
 };
+use strapdown_physics::VehicleId;
 
 use crate::config::{Date, EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
 use crate::files::{Unfinished, io_error};
@@ -573,6 +574,7 @@ fn replay_from(
     let files = OutputFiles::create(&output.folder, log)?;
     let mut recorder = Recorder {
         log: LogWriter::start(files.log.path(), files.log_file)?,
+        vehicle: VehicleId::default(),
         plot: GroundTrack::new(
             estimators.iter().map(|estimator| estimator.name.as_str()),
             REPLAY_SPACING,
@@ -640,9 +642,18 @@ impl OutputFiles {
 /// Where the results of a replay are collected.
 struct Recorder {
     log: LogWriter,
+    /// The vehicle of the run.
+    vehicle: VehicleId,
     plot: GroundTrack,
     /// The least time between two solutions in the log.
     solution_interval: Micros,
+}
+
+impl Recorder {
+    /// Adds `item`, which is about the vehicle of the run, to the log.
+    fn write(&mut self, item: &LogItem) -> Result<(), LogError> {
+        self.log.write(self.vehicle, item)
+    }
 }
 
 /// An estimator during a run, with what the log has of it.
@@ -679,6 +690,7 @@ fn replay_runs(
                 solution_interval: SolutionInterval::new(recorder.solution_interval),
             });
         }
+        recorder.vehicle = events.vehicle();
         replay_run(&start, &mut events, recorded, recorder)?;
     }
     Ok(())
@@ -701,10 +713,10 @@ fn replay_run(
     mut estimators: Vec<Recorded<'_>>,
     recorder: &mut Recorder,
 ) -> Result<(), ReplayError> {
-    recorder.log.write(&LogItem::Start(*start))?;
+    recorder.write(&LogItem::Start(*start))?;
     recorder.plot.start_run(&start.position);
     while let Some(event) = events.next()? {
-        recorder.log.write(&LogItem::Event(event))?;
+        recorder.write(&LogItem::Event(event))?;
         if let SensorSample::Gnss(fix) = &event.sample {
             recorder.plot.add_fix(event.measured_at, &fix.position);
         }
@@ -725,7 +737,7 @@ impl Recorded<'_> {
         self.running.handle(event, &mut |report| reports.push(report))?;
         for report in reports {
             let name = self.running.name.to_owned();
-            recorder.log.write(&LogItem::Report { name, report })?;
+            recorder.write(&LogItem::Report { name, report })?;
         }
         if !matches!(event.sample, SensorSample::Imu(_)) {
             return Ok(());
@@ -752,7 +764,7 @@ impl Recorded<'_> {
 
     fn write(&self, solution: &NavSolution, recorder: &mut Recorder) -> Result<(), ReplayError> {
         let (name, solution) = (self.running.name.to_owned(), *solution);
-        recorder.log.write(&LogItem::Solution { name, solution })?;
+        recorder.write(&LogItem::Solution { name, solution })?;
         Ok(())
     }
 }

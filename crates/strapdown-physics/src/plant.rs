@@ -41,6 +41,35 @@ impl SimulatorConfig {
     }
 }
 
+/// A [`Plant`] that is simulated, and so knows where its vehicle truly is.
+///
+/// A real vehicle doesn't, which is why [`Plant`] has nothing of the kind. **An autopilot must never see this.** It is
+/// for what is around the vehicles: to score an estimate, to measure the range from one vehicle to another, or to find
+/// out whether two of them collide.
+///
+/// A bridge to another simulator implements it too, and can then be in one run with a [`Simulator`]. The state is along
+/// the axes of the Earth, which are the same for every vehicle.
+///
+/// # Examples
+///
+/// The distance between any two simulated vehicles:
+///
+/// ```
+/// use strapdown::uom::si::f64::Length;
+/// use strapdown_physics::SimulatedPlant;
+///
+/// fn distance(one: &impl SimulatedPlant, other: &impl SimulatedPlant) -> Length {
+///     (one.true_state().position - other.true_state().position).norm()
+/// }
+/// ```
+pub trait SimulatedPlant: Plant {
+    /// The present time, which [`true_state`](Self::true_state) is for.
+    fn time(&self) -> Micros;
+
+    /// Where the vehicle truly is and how it moves.
+    fn true_state(&self) -> BodyState;
+}
+
 /// A vehicle that flies: [`FlightDynamics`] moves it, and a [`SensorSuite`] measures how.
 ///
 /// It is driven as a [`Plant`]. Time passes in whole steps, and a command is held until the next one. The sensors
@@ -73,10 +102,10 @@ impl SimulatorConfig {
 /// use strapdown::nalgebra::{Matrix3, Vector1};
 /// use strapdown::uom::si::f64::{Mass, Torque};
 /// use strapdown::uom::si::{angular_velocity, length, mass, torque};
-/// use strapdown::{AngularRate, Body, Micros, Plant, Rot, SensorSample, SensorSource, Vec3};
+/// use strapdown::{Micros, NavError, Plant, Rot, SensorSample, SensorSource, Vec3};
 /// use strapdown_physics::{
-///     AirRelative, Airframe, BodyState, Earth, Environment, FlightDynamics, ImuErrors, Loads, MassProperties,
-///     SensorErrors, SensorSuite, Simulator, SimulatorConfig, Wind,
+///     Airframe, BodyState, Conditions, Earth, Environment, FlightDynamics, ImuErrors, Loads, MassProperties,
+///     Seed, SensorErrors, SensorSuite, Simulator, SimulatorConfig, Wind,
 /// };
 ///
 /// /// A ball with a motor that twists it about its forward axis, 20 ms late.
@@ -85,15 +114,15 @@ impl SimulatorConfig {
 /// impl Airframe<1> for Ball {
 ///     type Actuators = Torque;
 ///
-///     fn mass(&self) -> &MassProperties {
-///         &self.0
+///     fn mass(&self, _: &Vector1<f64>) -> Result<MassProperties, NavError> {
+///         Ok(self.0)
 ///     }
 ///
-///     fn lag_rate(&self, twist: &Vector1<f64>, asked: &Torque) -> Vector1<f64> {
+///     fn state_rate(&self, twist: &Vector1<f64>, asked: &Torque, _: &Conditions) -> Vector1<f64> {
 ///         (Vector1::new(asked.value) - twist) / 0.02
 ///     }
 ///
-///     fn loads(&self, _: &Vec3<Body, AngularRate>, twist: &Vector1<f64>, _: &AirRelative) -> Loads {
+///     fn loads(&self, twist: &Vector1<f64>, _: &Conditions) -> Loads {
 ///         let torque = Vec3::forward_right_down::<torque::newton_meter>(twist.x, 0.0, 0.0);
 ///         Loads { force: Vec3::zeros(), torque }
 ///     }
@@ -108,7 +137,7 @@ impl SimulatorConfig {
 ///     rate: Vec3::forward_right_down::<angular_velocity::radian_per_second>(3.0, 0.0, 0.0),
 /// };
 /// let dynamics = FlightDynamics::new(ball, calm, spinning, Vector1::zeros(), Micros(0));
-/// let sensors = SensorSuite::new(SensorErrors::new(ImuErrors::bmi088()), 1)?;
+/// let sensors = SensorSuite::new(SensorErrors::new(ImuErrors::bmi088()), Seed::single(1))?;
 /// let no_twist = Torque::new::<torque::newton_meter>(0.0);
 /// let mut simulator = Simulator::new(dynamics, sensors, no_twist, SimulatorConfig::default())?;
 ///
@@ -253,6 +282,16 @@ impl<F: Airframe<A>, const A: usize> SensorSource for Simulator<F, A> {
     /// The next event that is available. This never fails.
     fn next(&mut self) -> Result<Option<SensorEvent>, NavError> {
         Ok(self.sensors.next())
+    }
+}
+
+impl<F: Airframe<A>, const A: usize> SimulatedPlant for Simulator<F, A> {
+    fn time(&self) -> Micros {
+        self.dynamics.time()
+    }
+
+    fn true_state(&self) -> BodyState {
+        *self.state()
     }
 }
 

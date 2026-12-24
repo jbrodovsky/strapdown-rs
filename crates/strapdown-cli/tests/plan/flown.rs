@@ -77,7 +77,7 @@ fn true_track(map: &Map, config: &FlightConfig) -> Vec<[f64; 3]> {
     let height = Length::new::<length::meter>(config.source.start.height_m);
     let plane = TangentPlane::new(Geodetic::new(start, height).unwrap());
     let log = LogReader::open(&config.output.folder.join("flight.mcap")).unwrap();
-    log.filter_map(|item| match item.unwrap() {
+    log.filter_map(|record| match record.unwrap().item {
         LogItem::Truth(truth) => {
             let position = truth.state.position;
             let local = *plane.to_local(&position).si();

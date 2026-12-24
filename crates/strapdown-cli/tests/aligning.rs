@@ -18,7 +18,8 @@ use strapdown_cli::log::{LogItem, LogReader, LogWriter};
 use strapdown_cli::magnetic_field::earth_magnetic_field;
 use strapdown_cli::replay::{Summary, run};
 use strapdown_physics::{
-    GnssErrors, ImuErrors, LocalMotion, PrescribedMotion, RollPitchHeadingRate, SimulatedSensors, Trajectory,
+    GnssErrors, ImuErrors, LocalMotion, PrescribedMotion, RollPitchHeadingRate, Seed, SimulatedSensors, Trajectory,
+    VehicleId,
 };
 
 const SECOND: u64 = 1_000_000;
@@ -88,8 +89,15 @@ fn recording(rest: u32, off: f64, sigma: f64) -> (StartState, Vec<SensorEvent>) 
         lever_arm: Vec3::zeros(),
     };
     let duration = Micros(u64::from(rest).saturating_add(40).saturating_mul(SECOND));
-    let mut sensors =
-        SimulatedSensors::new(motion, ImuErrors::bmi088(), Micros(10_000), Some(receiver), duration, 7).unwrap();
+    let mut sensors = SimulatedSensors::new(
+        motion,
+        ImuErrors::bmi088(),
+        Micros(10_000),
+        Some(receiver),
+        duration,
+        Seed::single(7),
+    )
+    .unwrap();
     let truth = sensors.truth();
     let wrong = Rot::from_roll_pitch_heading(RollPitchHeading {
         heading: degrees(HEADING + off),
@@ -136,9 +144,9 @@ fn folder(name: &str, runs: &[(StartState, Vec<SensorEvent>)]) -> PathBuf {
     fs::create_dir_all(&folder).unwrap();
     let mut writer = LogWriter::create(&folder.join("drive.mcap")).unwrap();
     for (start, events) in runs {
-        writer.write(&LogItem::Start(*start)).unwrap();
+        writer.write(VehicleId(0), &LogItem::Start(*start)).unwrap();
         for event in events {
-            writer.write(&LogItem::Event(*event)).unwrap();
+            writer.write(VehicleId(0), &LogItem::Event(*event)).unwrap();
         }
     }
     writer.finish().unwrap();
@@ -172,8 +180,8 @@ fn replay(folder: &Path, align: bool, mag: bool) -> Replayed {
         starts: Vec::new(),
         solutions: Vec::new(),
     };
-    for item in LogReader::open(&output.join("replay.mcap")).unwrap() {
-        match item.unwrap() {
+    for record in LogReader::open(&output.join("replay.mcap")).unwrap() {
+        match record.unwrap().item {
             LogItem::Start(start) => replayed.starts.push(start),
             LogItem::Solution { solution, .. } => replayed.solutions.push(solution),
             _ => {}

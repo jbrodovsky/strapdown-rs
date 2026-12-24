@@ -7,7 +7,7 @@
 
 use core::f64::consts::PI;
 
-use strapdown::nalgebra::{Vector2, Vector3};
+use strapdown::nalgebra::{UnitQuaternion, Vector2, Vector3};
 use strapdown::uom::si::f64::{Angle, AngularVelocity, Force, Length, Pressure, Velocity};
 use strapdown::uom::si::{angle, angular_velocity, force, length, pressure, torque, velocity};
 use strapdown::{
@@ -26,7 +26,9 @@ use strapdown_autopilot::{
     PidAttitude, TorqueThrust, Vehicle, aerosonde, torque_and_thrust,
 };
 use strapdown_physics as physics;
-use strapdown_physics::{Aerosonde, AirRelative, Airframe, BodyState, Earth, Environment, FlightDynamics, Loads, Wind};
+use strapdown_physics::{
+    Aerosonde, AirRelative, Airframe, BodyState, Conditions, Earth, Environment, FlightDynamics, Loads, Wind,
+};
 
 /// The time between two IMU samples. The attitude controller and the allocation run once in it, and the simulation
 /// makes one step. With four steps, the paths and the turns come out the same to a millimetre.
@@ -751,8 +753,22 @@ fn airframe(flight: &LevelFlight, torque: Vec3<Body, TorqueVector>, thrust: f64)
     };
     let actuators = vehicle(&properties()).allocate(&demand, &now).unwrap().actuators;
     let lag = Aerosonde::settled(&for_airframe(&actuators));
-    let Loads { force, torque } = Aerosonde::new().unwrap().loads(&Vec3::zeros(), &lag, &air);
+    let Loads { force, torque } = Aerosonde::new().unwrap().loads(&lag, &moving_through(air));
     (force.get::<force::newton>().x, torque.get::<torque::newton_meter>())
+}
+
+/// The conditions of a body that moves through the air like this, and doesn't turn.
+fn moving_through(air: AirRelative) -> Conditions {
+    Conditions {
+        body: BodyState {
+            position: Vec3::zeros(),
+            velocity: Vec3::zeros(),
+            attitude: Rot::from_raw(UnitQuaternion::identity()),
+            rate: Vec3::zeros(),
+        },
+        air,
+        ground: None,
+    }
 }
 
 /// The control and the airframe each have the surfaces. What the control wants must be what the airframe does, at more

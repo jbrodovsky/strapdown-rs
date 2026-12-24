@@ -22,6 +22,10 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
   - `Multirotor`, with four rotors that lag, push and drag, and the numbers of PX4's x500;
   - `Aerosonde`, a fixed-wing aircraft of 11 kg that stalls, with a propeller and its motor, from published
     numbers;
+
+  An `Airframe` states its mass, forces and torques for its present `Conditions`: how the body moves, the air around it and
+  the ground below it. It can have states of its own, such as the fuel on board, and its mass can change with them. Its
+  contact points stay where they are relative to the centre of mass;
 - `Ground`, flat and with friction, on which such a body can stand, land and slide. It touches the ground with the
   `ContactPoint`s of its `Airframe`. It can start at rest there, and says when it touched down, and how;
 - `Launcher`, a rail that brings a fixed-wing aircraft up to flying speed. The aircraft lies still on it until it is
@@ -30,7 +34,11 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
   the height or has gusts (`Wind`), and the magnetic field;
 - `Simulator`, which joins `FlightDynamics` and `SensorSuite` into one vehicle that flies. It implements
   `strapdown::Plant`: it gives sensor events and takes commands, so an autopilot can fly it. `strapdown-cli`
-  has a command for that, which needs no code: `strapdown fly`.
+  has a command for that, which needs no code: `strapdown fly`. It is also a `SimulatedPlant`, which tells a test or a
+  world of several vehicles the true state;
+- `Seed`, the number of a run and the `VehicleId` of a vehicle in it. Vehicles of the same run have sensor errors and
+  gusts that don't depend on each other. For a single vehicle, use `Seed::single`. All true states are in the same
+  Earth-fixed frame, so the distance between two vehicles is the difference of their positions.
 
 NASA has compared six flight simulators on the same simple flights. In ten of these, each 30 s long,
 `FlightDynamics` stays within 1.4 mm of the simulator that it agrees with best. [NASA.md](NASA.md) has the results,

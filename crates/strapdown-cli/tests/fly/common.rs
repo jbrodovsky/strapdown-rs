@@ -33,7 +33,10 @@ pub(crate) fn names(folder: &Path) -> Vec<String> {
 }
 
 pub(crate) fn read_log(path: &Path) -> Vec<LogItem> {
-    LogReader::open(path).unwrap().collect::<Result<_, _>>().unwrap()
+    LogReader::open(path)
+        .unwrap()
+        .map(|record| record.unwrap().item)
+        .collect()
 }
 
 /// The config file of a flight with one leg of each kind, which writes to `output`. It states every key that has no

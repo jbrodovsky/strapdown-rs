@@ -28,7 +28,9 @@ use strapdown_cli::replay::{AnyIns, NamedEstimator, ReplayError, Summary, replay
 use strapdown_cli::score::{
     ErrorSummary, Track, Withhold, Withholding, horizontal_errors, score_estimator, score_withheld,
 };
-use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Stationary, Trajectory, Weave};
+use strapdown_physics::{
+    GnssErrors, ImuErrors, PrescribedMotion, Seed, SimulatedSensors, Stationary, Trajectory, VehicleId, Weave,
+};
 
 fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
     Geodetic::new(
@@ -90,13 +92,16 @@ fn names(folder: &Path) -> Vec<String> {
 fn write_log(path: &Path, items: &[LogItem]) {
     let mut writer = LogWriter::create(path).unwrap();
     for item in items {
-        writer.write(item).unwrap();
+        writer.write(VehicleId(0), item).unwrap();
     }
     writer.finish().unwrap();
 }
 
 fn read_log(path: &Path) -> Vec<LogItem> {
-    LogReader::open(path).unwrap().collect::<Result<_, _>>().unwrap()
+    LogReader::open(path)
+        .unwrap()
+        .map(|record| record.unwrap().item)
+        .collect()
 }
 
 /// The solutions that the estimator called `name` wrote to the log in `folder`.
@@ -163,7 +168,7 @@ fn record<M: Trajectory>(
     seconds: u64,
 ) -> (StartState, Vec<SensorEvent>) {
     let duration = Micros(seconds.saturating_mul(SECOND));
-    let mut sensors = SimulatedSensors::new(motion, imu, Micros(STEP), receiver, duration, 7).unwrap();
+    let mut sensors = SimulatedSensors::new(motion, imu, Micros(STEP), receiver, duration, Seed::single(7)).unwrap();
     let truth = sensors.truth();
     let start = StartState {
         time: Micros(0),

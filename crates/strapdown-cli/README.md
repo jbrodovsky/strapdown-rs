@@ -580,6 +580,9 @@ The library half also has the log format, in `strapdown_cli::log`. A log is an
 solutions and reports of a replay or a flight, as JSON messages. `LogWriter` writes one and `LogReader` reads
 it back a piece at a time, so a long recording is never in memory whole.
 
+- Every message says which vehicle it is about, by a number that is 0 in what `import` and `fly` write. A log can hold
+  several vehicles, and `LogReader` gives each record with its vehicle, but `replay` refuses a log of more than one.
+- This is format 2. A log of format 1, which had no vehicles, is refused: import the recording again.
 - Every number reads back bit for bit. NaN and infinity are refused when written.
 - A log that was cut short, or whose writer was killed, gives the messages of every complete
   chunk and then an error. At most one chunk is lost: 65 KiB, under 3 s of 100 Hz IMU data.

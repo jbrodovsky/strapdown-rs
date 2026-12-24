@@ -12,7 +12,9 @@ use strapdown_autopilot::{
     AttitudeLaw, CourseLaw, FromPath, Leg, Multirotor, PathLaws, PidAttitude, TrajectoryPoint, Turn, Vehicle, x500,
 };
 use strapdown_physics as physics;
-use strapdown_physics::{BodyState, Earth, Environment, FlightDynamics, SensorSuite, Simulator, SimulatorConfig, Wind};
+use strapdown_physics::{
+    BodyState, Earth, Environment, FlightDynamics, Seed, SensorSuite, Simulator, SimulatorConfig, Wind,
+};
 
 use crate::flight::{Flight, HEIGHT_LIMIT, Moment, Parts, assert_all_healthy, check_limits, ground, point, rms};
 use crate::sensing::{
@@ -57,7 +59,7 @@ pub(crate) fn world_in(seed: u64, wind: Wind) -> World {
     let rotor_speeds = SVector::repeat(x500::hover_speed().get::<angular_velocity::radian_per_second>());
     let x500 = physics::Multirotor::x500().unwrap();
     let dynamics = FlightDynamics::new(x500, environment, at_rest, rotor_speeds, Micros(0));
-    let sensors = SensorSuite::new(sensor_errors(), seed).unwrap();
+    let sensors = SensorSuite::new(sensor_errors(), Seed::single(seed)).unwrap();
     Simulator::new(dynamics, sensors, [x500::hover_speed(); 4], SimulatorConfig::default()).unwrap()
 }
 

@@ -132,9 +132,9 @@ use core::f64::consts::{PI, TAU};
 use strapdown::nalgebra::{Matrix3, SVector, Vector3, Vector4};
 use strapdown::uom::si::f64::{Angle, Length, Mass};
 use strapdown::uom::si::{length, mass};
-use strapdown::{AngularRate, Body, NavError, Vec3};
+use strapdown::{NavError, Vec3};
 
-use crate::{AirRelative, Airframe, ContactPoint, Loads, MassProperties};
+use crate::{AirRelative, Airframe, Conditions, ContactPoint, Loads, MassProperties};
 
 // The airframe.
 
@@ -322,8 +322,8 @@ pub struct FixedWingActuators {
 /// Four numbers lag behind its [`FixedWingActuators`]: where the elevator, the aileron and the rudder are, in rad,
 /// and the throttle that has got through to the motor. [`settled`](Self::settled) gives them for a start.
 ///
-/// The motor's speed isn't one of them, since it depends on the airspeed too, and [`lag_rate`](Airframe::lag_rate)
-/// isn't told that. It follows at once from the airspeed and the throttle that lags.
+/// The motor's speed isn't one of them. This model leaves out the time that it takes to change: it follows at once from
+/// the airspeed and the throttle that lags.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Aerosonde {
     mass: MassProperties,
@@ -344,7 +344,7 @@ impl Aerosonde {
         })
     }
 
-    /// The lagging numbers after `actuators` have been held for a while. A demand past a limit ends at the limit.
+    /// Its states after `actuators` have been held for a while. A demand past a limit ends at the limit.
     pub fn settled(actuators: &FixedWingActuators) -> SVector<f64, 4> {
         let surface = |angle: Angle| angle.value.clamp(-SURFACE_LIMIT, SURFACE_LIMIT);
         Vector4::new(
@@ -359,17 +359,23 @@ impl Aerosonde {
 impl Airframe<4> for Aerosonde {
     type Actuators = FixedWingActuators;
 
-    fn mass(&self) -> &MassProperties {
-        &self.mass
+    fn mass(&self, _states: &SVector<f64, 4>) -> Result<MassProperties, NavError> {
+        Ok(self.mass)
     }
 
-    fn lag_rate(&self, lag: &SVector<f64, 4>, actuators: &FixedWingActuators) -> SVector<f64, 4> {
-        (Self::settled(actuators) - lag).component_div(&TIME_CONSTANTS)
+    fn state_rate(
+        &self,
+        states: &SVector<f64, 4>,
+        actuators: &FixedWingActuators,
+        _conditions: &Conditions,
+    ) -> SVector<f64, 4> {
+        (Self::settled(actuators) - states).component_div(&TIME_CONSTANTS)
     }
 
-    fn loads(&self, rate: &Vec3<Body, AngularRate>, lag: &SVector<f64, 4>, air: &AirRelative) -> Loads {
-        let [elevator, aileron, rudder, throttle] = (*lag).into();
-        let [roll_rate, pitch_rate, yaw_rate] = (*rate.si()).into();
+    fn loads(&self, states: &SVector<f64, 4>, conditions: &Conditions) -> Loads {
+        let Conditions { body, air, .. } = conditions;
+        let [elevator, aileron, rudder, throttle] = (*states).into();
+        let [roll_rate, pitch_rate, yaw_rate] = (*body.rate.si()).into();
         let flow = Airflow::new(air);
 
         let along = flow.longitudinal(pitch_rate, elevator);

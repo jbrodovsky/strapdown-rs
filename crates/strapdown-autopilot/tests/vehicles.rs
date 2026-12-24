@@ -3,6 +3,7 @@
 // Says that the helpers are test code too, so that Clippy lets them unwrap.
 #![cfg(test)]
 
+use strapdown::nalgebra::SVector;
 use strapdown::uom::si::f64::Velocity;
 use strapdown::uom::si::velocity;
 use strapdown_autopilot::{
@@ -29,8 +30,9 @@ fn the_x500_has_the_numbers_of_its_airframe() {
 #[test]
 fn the_aerosonde_has_the_mass_and_the_inertia_of_its_airframe() {
     let airframe = physics::Aerosonde::new().unwrap();
-    assert_eq!(aerosonde::properties().mass, airframe.mass().mass());
-    assert_eq!(aerosonde::inertia_kg_m2(), *airframe.mass().inertia_kg_m2());
+    let mass = airframe.mass(&SVector::zeros()).unwrap();
+    assert_eq!(aerosonde::properties().mass, mass.mass());
+    assert_eq!(aerosonde::inertia_kg_m2(), *mass.inertia_kg_m2());
 }
 
 /// Four rotors at this speed carry 2 kg.

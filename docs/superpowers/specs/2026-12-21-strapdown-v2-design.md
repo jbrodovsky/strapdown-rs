@@ -321,7 +321,9 @@ While the path, or the vehicle in `attitude_and_thrust`, has been failing for le
 - IMU output comes from integrating the true motion or from inverting the navigation equations, never from sampling instantaneous rates. Sampling at 200 Hz gave 89 m of error in 60 s of strong coning motion, with no sensor noise.
 - A prescribed-motion mode with no vehicle: the user gives a trajectory, and the simulator produces its exact truth and sensor events. Stage 1 needs this before any vehicle exists.
 - Sensor models for IMU, GNSS, barometer, magnetometer, airspeed and downward range, with noise, drifting bias, latency and saturation.
-- A named random generator (ChaCha) with a separate stream per sensor, so adding a sensor doesn't change the others.
+- A named random generator (ChaCha) with a separate stream per vehicle and sensor, so adding either doesn't change the others.
+- An `Airframe` gets the present motion, air and ground (`Conditions`) for its forces and for its own states, and its mass may depend on those states.
+- Simulators implement `SimulatedPlant`, a `Plant` whose true state can be read. A real vehicle can't.
 - Other simulators can be added later by implementing `Plant`.
 
 ### Command-line tool

@@ -54,7 +54,10 @@ fn demo(vehicle: VehicleKind, output: &Path) -> FlightConfig {
 }
 
 fn read_log(path: &Path) -> Vec<LogItem> {
-    LogReader::open(path).unwrap().collect::<Result<_, _>>().unwrap()
+    LogReader::open(path)
+        .unwrap()
+        .map(|record| record.unwrap().item)
+        .collect()
 }
 
 /// The limits of the design for the mission.

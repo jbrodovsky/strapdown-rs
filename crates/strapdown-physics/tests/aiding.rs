@@ -24,8 +24,8 @@ use strapdown::{
     NavState19, Ned, Outcome, RollPitchHeading, Rot, StartState, Vec3, standard_atmosphere,
 };
 use strapdown_physics::{
-    AirRelative, BodyState, LocalMotion, MagErrors, PrescribedMotion, RollPitchHeadingRate, SensorErrors, SensorSuite,
-    Stationary, Trajectory, Truth, Weave,
+    AirRelative, BodyState, LocalMotion, MagErrors, PrescribedMotion, RollPitchHeadingRate, Seed, SensorErrors,
+    SensorSuite, Stationary, Trajectory, Truth, Weave,
 };
 
 use common::{
@@ -68,7 +68,7 @@ impl<M: Trajectory> Flight<M> {
     fn with_sensors(motion: M, errors: &SensorErrors, seed: u64) -> Self {
         Self {
             motion: PrescribedMotion::new(origin(), motion),
-            sensors: SensorSuite::new(*errors, seed).unwrap(),
+            sensors: SensorSuite::new(*errors, Seed::single(seed)).unwrap(),
             disturbance: Disturbance::none(),
         }
     }

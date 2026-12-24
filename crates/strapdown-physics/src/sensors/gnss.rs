@@ -10,8 +10,8 @@ use strapdown::{
 };
 
 use super::suite::{Scheduled, Sensor};
-use super::{GNSS_STREAM, Truth, check_interval, check_magnitudes, generator, normals};
-use crate::BodyState;
+use super::{GNSS_STREAM, Truth, check_interval, check_magnitudes, normals};
+use crate::{BodyState, Seed};
 
 /// The errors of a simulated GNSS receiver, and when and where it measures.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,12 +61,12 @@ pub(super) struct Receiver {
 impl Receiver {
     /// A receiver that has just been turned on, if its errors can be used. Each of its fixes is available `delay`
     /// after it was measured.
-    pub(super) fn scheduled(errors: GnssErrors, delay: Micros, seed: u64) -> Result<Scheduled<Self>, NavError> {
+    pub(super) fn scheduled(errors: GnssErrors, delay: Micros, seed: Seed) -> Result<Scheduled<Self>, NavError> {
         errors.check()?;
         Ok(Scheduled {
             sensor: Self {
                 errors,
-                rng: generator(seed, GNSS_STREAM),
+                rng: seed.generator(GNSS_STREAM),
             },
             next: Some(errors.first_at),
             interval: errors.interval,

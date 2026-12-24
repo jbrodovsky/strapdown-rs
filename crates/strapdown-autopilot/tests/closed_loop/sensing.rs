@@ -15,8 +15,8 @@ use strapdown::{
     StartSigmas, StartState, TangentPlane, Vec3,
 };
 use strapdown_physics::{
-    Airframe, BaroErrors, BodyState, GnssErrors, GustConditions, Gusts, ImuErrors, MagErrors, SensorErrors, Simulator,
-    Wind,
+    Airframe, BaroErrors, BodyState, GnssErrors, GustConditions, Gusts, ImuErrors, MagErrors, Seed, SensorErrors,
+    Simulator, Wind,
 };
 
 /// The filter's extra states: the bias of the barometer, and that of the magnetometer along each axis.
@@ -80,7 +80,7 @@ pub(crate) fn moderate_gusts([north, east]: [f64; 2], airspeed: f64, seed: u64) 
         height_above_ground: meters(50.0),
         airspeed: meters_per_second(airspeed),
     };
-    Wind::Gusts(Gusts::new(conditions, seed).unwrap())
+    Wind::Gusts(Gusts::new(conditions, Seed::single(seed)).unwrap())
 }
 
 /// How uncertain the start is, and the biases of the sensors.

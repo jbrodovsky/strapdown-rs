@@ -12,6 +12,7 @@ it looks like a real vehicle: sensor events come out, and commands go in.
 | For | navigation | control |
 
 Every run has a seed. The same seed gives the same flight, bit for bit, on the same machine.
+If a run has several vehicles, `Seed` also has the `VehicleId`, so that each has its own sensor errors and gusts.
 
 ## Theory
 
@@ -24,7 +25,8 @@ J\,\dot{\omega} = \tau - \omega \times J \omega .
 $$
 
 `FlightDynamics` solves this over the WGS84 Earth, in steps of 1 ms with a fourth-order Runge-Kutta method. What acts on the vehicle
-is up to its `Airframe`.
+is up to its `Airframe`, which is told the vehicle's motion, the air around it and the ground below it. Its mass and inertia can
+change as it burns fuel or drops a stage.
 
 | Part | What is there |
 |---|---|

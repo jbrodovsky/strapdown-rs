@@ -16,8 +16,8 @@ use strapdown_autopilot::{
 };
 use strapdown_physics as physics;
 use strapdown_physics::{
-    Aerosonde, AirspeedErrors, BodyState, Earth, Environment, FlightDynamics, SensorErrors, SensorSuite, Simulator,
-    SimulatorConfig, Wind,
+    Aerosonde, AirspeedErrors, BodyState, Earth, Environment, FlightDynamics, Seed, SensorErrors, SensorSuite,
+    Simulator, SimulatorConfig, Wind,
 };
 
 use crate::flight::{Flight, HEIGHT_LIMIT, Moment, Parts, assert_all_healthy, check_limits, point, rms};
@@ -100,7 +100,7 @@ pub(crate) fn world_at(
     let actuators = for_airframe(&aerosonde::cruise_actuators());
     let aircraft = Aerosonde::new().unwrap();
     let dynamics = FlightDynamics::new(aircraft, environment, start, Aerosonde::settled(&actuators), Micros(0));
-    let sensors = SensorSuite::new(sensors_with_airspeed(), seed).unwrap();
+    let sensors = SensorSuite::new(sensors_with_airspeed(), Seed::single(seed)).unwrap();
     Simulator::new(dynamics, sensors, actuators, SimulatorConfig::default()).unwrap()
 }
 

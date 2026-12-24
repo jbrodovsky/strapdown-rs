@@ -15,6 +15,7 @@ use super::imu::{Imu, check_increment};
 use super::mag::Magnetometer;
 use super::range::RangeFinder;
 use super::{AirspeedErrors, BaroErrors, GnssErrors, ImuErrors, MagErrors, RangeErrors, ReadingErrors, Truth};
+use crate::Seed;
 
 /// How many events of a [`SensorSuite`] can be on their way at once.
 const PLACES: usize = 32;
@@ -94,7 +95,7 @@ impl SensorErrors {
 /// use strapdown::uom::si::f64::Length;
 /// use strapdown::uom::si::{length, magnetic_flux_density};
 /// use strapdown::{ImuIncrement, Micros, Rot, Vec3, earth_rate, gravity, standard_atmosphere};
-/// use strapdown_physics::{AirRelative, BodyState, ImuErrors, SensorErrors, SensorSuite, Truth};
+/// use strapdown_physics::{AirRelative, BodyState, ImuErrors, Seed, SensorErrors, SensorSuite, Truth};
 ///
 /// let state = BodyState {
 ///     position: Vec3::earth_fixed::<length::meter>(6_378_137.0, 0.0, 0.0),
@@ -118,7 +119,7 @@ impl SensorErrors {
 ///     interval,
 /// };
 ///
-/// let mut sensors = SensorSuite::new(SensorErrors::new(ImuErrors::bmi088()), 7)?;
+/// let mut sensors = SensorSuite::new(SensorErrors::new(ImuErrors::bmi088()), Seed::single(7))?;
 /// let mut count = 0;
 /// for step in 1..=100 {
 ///     sensors.sample(Micros(step * interval.0), &truth, Some(ideal))?;
@@ -152,7 +153,7 @@ impl SensorSuite {
     /// density, a deviation, a limit or a time constant is negative, or if the delays are so long that more than
     /// 32 events could be on their way at once. Returns [`NavError::NonFinite`] if a number is a NaN or an
     /// infinity.
-    pub fn new(errors: SensorErrors, seed: u64) -> Result<Self, NavError> {
+    pub fn new(errors: SensorErrors, seed: Seed) -> Result<Self, NavError> {
         let gnss = errors
             .gnss
             .map(|gnss| Receiver::scheduled(gnss, errors.gnss_delay, seed));

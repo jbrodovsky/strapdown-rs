@@ -11,7 +11,7 @@ use strapdown::{
 };
 use strapdown_autopilot::{PathPoint, x500};
 use strapdown_physics::{
-    BaroErrors, BodyState, Earth, Environment, FlightDynamics, GnssErrors, MagErrors, Multirotor, SensorErrors,
+    BaroErrors, BodyState, Earth, Environment, FlightDynamics, GnssErrors, MagErrors, Multirotor, Seed, SensorErrors,
     SensorSuite, Simulator, SimulatorConfig, Wind,
 };
 
@@ -101,7 +101,7 @@ pub fn hovering(seed: u64) -> Result<World, Box<dyn std::error::Error>> {
     };
     let rotor_speeds = SVector::repeat(x500::hover_speed().get::<angular_velocity::radian_per_second>());
     let dynamics = FlightDynamics::new(Multirotor::x500()?, environment, at_rest, rotor_speeds, Micros(0));
-    let sensors = SensorSuite::new(sensor_errors(), seed)?;
+    let sensors = SensorSuite::new(sensor_errors(), Seed::single(seed))?;
     Ok(Simulator::new(
         dynamics,
         sensors,

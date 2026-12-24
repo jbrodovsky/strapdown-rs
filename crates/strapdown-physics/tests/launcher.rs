@@ -11,7 +11,7 @@ use strapdown::{
     SensorSource, Vec3, earth_rate, gravity,
 };
 use strapdown_physics::{
-    Aerosonde, BodyState, Earth, Environment, FixedWingActuators, FlightDynamics, Ground, ImuErrors, Launcher,
+    Aerosonde, BodyState, Earth, Environment, FixedWingActuators, FlightDynamics, Ground, ImuErrors, Launcher, Seed,
     SensorErrors, SensorSuite, Simulator, SimulatorConfig, Wind,
 };
 
@@ -417,7 +417,7 @@ fn a_step_that_fails_after_the_rail_changes_nothing() {
 /// As a mission does it: align while the aircraft lies still, and then launch.
 #[test]
 fn a_program_launches_the_aircraft_when_it_is_ready() {
-    let sensors = SensorSuite::new(SensorErrors::new(ImuErrors::perfect()), 1).unwrap();
+    let sensors = SensorSuite::new(SensorErrors::new(ImuErrors::perfect()), Seed::single(1)).unwrap();
     let mut simulator = Simulator::new(waiting_on(launcher()), sensors, cruise(), SimulatorConfig::default()).unwrap();
     let mut speeds = Vec::new();
     while simulator.time() < Micros(1_400_000) {

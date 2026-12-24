@@ -17,7 +17,7 @@ use strapdown_autopilot::{
     Progress, Request, Situation, TorqueThrust, TrajectoryPoint, Vehicle, lost_limits,
 };
 use strapdown_physics as physics;
-use strapdown_physics::{Earth, Environment, FlightDynamics, Ground, SensorSuite, Simulator, SimulatorConfig};
+use strapdown_physics::{Earth, Environment, FlightDynamics, Ground, Seed, SensorSuite, Simulator, SimulatorConfig};
 
 use crate::flight::{SAMPLE, assert_healthy};
 use crate::multirotor::{WIND, World, geometric, line_of_sight, x500};
@@ -95,7 +95,7 @@ fn world(seed: u64) -> World {
         SVector::zeros(),
         Micros(0),
     );
-    let sensors = SensorSuite::new(sensor_errors(), seed).unwrap();
+    let sensors = SensorSuite::new(sensor_errors(), Seed::single(seed)).unwrap();
     Simulator::new(dynamics.unwrap(), sensors, off(), SimulatorConfig::default()).unwrap()
 }
 

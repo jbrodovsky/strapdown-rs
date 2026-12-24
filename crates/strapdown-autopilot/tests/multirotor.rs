@@ -5,12 +5,12 @@
 // Says that the helpers are test code too, so that Clippy lets them unwrap.
 #![cfg(test)]
 
-use strapdown::nalgebra::{SVector, Vector3};
+use strapdown::nalgebra::{SVector, UnitQuaternion, Vector3};
 use strapdown::uom::si::f64::{Angle, AngularVelocity, Force, Length, Time};
 use strapdown::uom::si::{angle, angular_velocity, force, length, time, torque, velocity};
 use strapdown::{
-    AngularRate, Body, Geodetic, LatitudeLongitude, Ltp, Micros, RollPitchHeading, Rot, TangentPlane, TorqueVector,
-    Vec3, earth_rate, standard_atmosphere,
+    Body, Geodetic, LatitudeLongitude, Ltp, Micros, NavError, RollPitchHeading, Rot, TangentPlane, TorqueVector, Vec3,
+    earth_rate, standard_atmosphere,
 };
 use strapdown_autopilot::regulate::geometric::AttitudeController;
 use strapdown_autopilot::regulate::pid::{Gains, Pid};
@@ -20,7 +20,7 @@ use strapdown_autopilot::{
 };
 use strapdown_physics as physics;
 use strapdown_physics::{
-    AirRelative, Airframe, BodyState, Earth, Environment, FlightDynamics, Loads, MassProperties, Wind,
+    AirRelative, Airframe, BodyState, Conditions, Earth, Environment, FlightDynamics, Loads, MassProperties, Wind,
 };
 
 /// The time between two IMU samples. The attitude controller and the allocation run once in it.
@@ -41,20 +41,39 @@ struct Lopsided {
 impl Airframe<4> for Lopsided {
     type Actuators = [AngularVelocity; 4];
 
-    fn mass(&self) -> &MassProperties {
-        self.x500.mass()
+    fn mass(&self, states: &SVector<f64, 4>) -> Result<MassProperties, NavError> {
+        self.x500.mass(states)
     }
 
-    fn lag_rate(&self, speeds: &SVector<f64, 4>, commands: &[AngularVelocity; 4]) -> SVector<f64, 4> {
-        self.x500.lag_rate(speeds, commands)
+    fn state_rate(
+        &self,
+        speeds: &SVector<f64, 4>,
+        commands: &[AngularVelocity; 4],
+        conditions: &Conditions,
+    ) -> SVector<f64, 4> {
+        self.x500.state_rate(speeds, commands, conditions)
     }
 
-    fn loads(&self, rate: &Vec3<Body, AngularRate>, speeds: &SVector<f64, 4>, air: &AirRelative) -> Loads {
-        let Loads { force, torque } = self.x500.loads(rate, speeds, air);
+    fn loads(&self, speeds: &SVector<f64, 4>, conditions: &Conditions) -> Loads {
+        let Loads { force, torque } = self.x500.loads(speeds, conditions);
         Loads {
             force,
             torque: torque + self.torque,
         }
+    }
+}
+
+/// The conditions of a body that moves through the air like this, and doesn't turn.
+fn moving_through(air: AirRelative) -> Conditions {
+    Conditions {
+        body: BodyState {
+            position: Vec3::zeros(),
+            velocity: Vec3::zeros(),
+            attitude: Rot::from_raw(UnitQuaternion::identity()),
+            rate: Vec3::zeros(),
+        },
+        air,
+        ground: None,
     }
 }
 
@@ -409,7 +428,7 @@ fn the_airframe_does_what_the_control_wants_of_its_motors() {
         };
         let speeds = flight.vehicle.allocate(&demand, &now).unwrap().actuators;
         let speeds = SVector::from(speeds.map(|speed| speed.get::<angular_velocity::radian_per_second>()));
-        let Loads { force, torque } = x500.loads(&Vec3::zeros(), &speeds, &still_air);
+        let Loads { force, torque } = x500.loads(&speeds, &moving_through(still_air));
         let [force, torque] = [force.get::<force::newton>(), torque.get::<torque::newton_meter>()];
         assert!((force - Vector3::new(0.0, 0.0, -thrust)).amax() < 1e-3, "{force:?}");
         assert!((torque - Vector3::new(roll, pitch, yaw)).amax() < 1e-3, "{torque:?}");

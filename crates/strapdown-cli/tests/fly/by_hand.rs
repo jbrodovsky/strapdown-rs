@@ -36,7 +36,7 @@ use strapdown_cli::replay::AnyIns;
 use strapdown_physics as physics;
 use strapdown_physics::{
     Aerosonde, Airframe, AirspeedErrors, BaroErrors, BodyState, Earth, Environment, FlightDynamics, GnssErrors,
-    GustConditions, Gusts, ImuErrors, MagErrors, SensorErrors, SensorSuite, Simulator, SimulatorConfig, Wind,
+    GustConditions, Gusts, ImuErrors, MagErrors, Seed, SensorErrors, SensorSuite, Simulator, SimulatorConfig, Wind,
 };
 
 use crate::common::{folder, one_line, read_log};
@@ -211,7 +211,7 @@ fn check<F, L, A, V>(
     };
     let mut world = Simulator::new(
         FlightDynamics::new(by_hand.airframe, environment, state, by_hand.lag, Micros(0)),
-        SensorSuite::new(by_hand.sensors, by_hand.seed).unwrap(),
+        SensorSuite::new(by_hand.sensors, Seed::single(by_hand.seed)).unwrap(),
         for_airframe(&by_hand.actuators),
         SimulatorConfig::default(),
     )
@@ -517,7 +517,7 @@ fn gusts([to_north, to_east]: [f64; 2], at_20_feet: f64, height: f64, airspeed: 
         height_above_ground: meters(height),
         airspeed: meters_per_second(airspeed),
     };
-    Wind::Gusts(Gusts::new(conditions, seed).unwrap())
+    Wind::Gusts(Gusts::new(conditions, Seed::single(seed)).unwrap())
 }
 
 /// What [`MULTIROTOR`] says, with this path law.

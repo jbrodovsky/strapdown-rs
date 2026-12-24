@@ -29,7 +29,7 @@ use strapdown::{
     GyroBiasWalk, Ins, InsConfig, InsNoise, LatitudeLongitude, MagBiasWalk, Micros, NavState15, Outcome, Rot,
     SensorEvent, SensorSample, SensorSource, StartBiases, StartSigmas, StartState, Vec3,
 };
-use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
+use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, Seed, SimulatedSensors, Weave};
 
 const SEED: u64 = 1;
 const DURATION: Micros = Micros(900_000_000);
@@ -148,7 +148,8 @@ fn as_reported(fix: GnssFix) -> GnssFix {
 fn drive(gate: Option<GateConfig>) -> (Vec<f64>, usize) {
     let motion = PrescribedMotion::new(origin(), drive_weave());
     let gnss = Some(gnss_errors());
-    let mut sensors = SimulatedSensors::new(motion, imu_errors(), IMU_INTERVAL, gnss, DURATION, SEED).unwrap();
+    let mut sensors =
+        SimulatedSensors::new(motion, imu_errors(), IMU_INTERVAL, gnss, DURATION, Seed::single(SEED)).unwrap();
     let start = start(&sensors.truth());
     let imu = imu_errors();
     let config = InsConfig {

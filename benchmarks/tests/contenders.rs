@@ -20,7 +20,8 @@ use strapdown_benchmarks::harness::{Score, score};
 use strapdown_cli::log::{LogItem, LogWriter};
 use strapdown_cli::score::Withhold;
 use strapdown_physics::{
-    GnssErrors, ImuErrors, LocalMotion, PrescribedMotion, RollPitchHeadingRate, SimulatedSensors, Trajectory, Weave,
+    GnssErrors, ImuErrors, LocalMotion, PrescribedMotion, RollPitchHeadingRate, Seed, SimulatedSensors, Trajectory,
+    VehicleId, Weave,
 };
 
 const SECOND: u64 = 1_000_000;
@@ -124,7 +125,15 @@ fn drive_in_steps<M: Trajectory>(
     seconds: u64,
 ) -> Drive {
     let duration = Micros(seconds * SECOND);
-    let mut sensors = SimulatedSensors::new(motion, ImuErrors::bmi088(), step, Some(receiver), duration, 7).unwrap();
+    let mut sensors = SimulatedSensors::new(
+        motion,
+        ImuErrors::bmi088(),
+        step,
+        Some(receiver),
+        duration,
+        Seed::single(7),
+    )
+    .unwrap();
     let truth = sensors.truth();
     let start = StartState {
         time: Micros(0),
@@ -167,9 +176,9 @@ impl Drive {
         fs::create_dir_all(&folder).unwrap();
         let path = folder.join(format!("{name}.mcap"));
         let mut log = LogWriter::create(&path).unwrap();
-        log.write(&LogItem::Start(self.start)).unwrap();
+        log.write(VehicleId(0), &LogItem::Start(self.start)).unwrap();
         for event in &self.events {
-            log.write(&LogItem::Event(*event)).unwrap();
+            log.write(VehicleId(0), &LogItem::Event(*event)).unwrap();
         }
         log.finish().unwrap();
         path

@@ -22,7 +22,7 @@ use strapdown::{
 };
 use strapdown_cli::import::{self, ImportError, ImportSummary, Stamps, TableOptions};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
-use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
+use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, Seed, SimulatedSensors, Weave};
 
 /// The columns of v1's tables, without those of the magnetometer, the barometer and gravity.
 const COLUMNS: [&str; 23] = [
@@ -219,8 +219,8 @@ impl Run {
 
 fn read_runs(log: &Path) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
-    for item in LogReader::open(log).unwrap() {
-        match item.unwrap() {
+    for record in LogReader::open(log).unwrap() {
+        match record.unwrap().item {
             LogItem::Start(start) => runs.push(Run {
                 start,
                 events: Vec::new(),
@@ -1060,7 +1060,7 @@ fn simulated_table() -> Table {
         Micros(10_000),
         Some(receiver),
         duration,
-        5,
+        Seed::single(5),
     )
     .unwrap();
     let ned_to_enu = UnitQuaternion::from_matrix(&Matrix3::new(0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0));

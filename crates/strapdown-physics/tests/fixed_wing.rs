@@ -7,7 +7,7 @@ mod trim;
 
 use core::f64::consts::PI;
 
-use strapdown::nalgebra::{Matrix3, Vector3, Vector4};
+use strapdown::nalgebra::{Matrix3, SVector, UnitQuaternion, Vector3, Vector4};
 use strapdown::uom::si::f64::{Angle, AngularVelocity, Length, Mass, Velocity};
 use strapdown::uom::si::{angle, angular_velocity, force, length, mass, torque, velocity};
 use strapdown::{
@@ -15,7 +15,8 @@ use strapdown::{
     Vec3, earth_rate, standard_atmosphere,
 };
 use strapdown_physics::{
-    Aerosonde, AirRelative, Airframe, BodyState, Earth, Environment, FixedWingActuators, FlightDynamics, Loads, Wind,
+    Aerosonde, AirRelative, Airframe, BodyState, Conditions, Earth, Environment, FixedWingActuators, FlightDynamics,
+    Loads, Wind,
 };
 
 use trim::{GRAVITY, HEIGHT, Trim, trim};
@@ -59,6 +60,29 @@ fn through_air(speed: f64, angle_of_attack: f64, sideslip: f64) -> Vector3<f64> 
     Vector3::new(alpha.cos() * beta.cos(), beta.sin(), alpha.sin() * beta.cos()) * speed
 }
 
+/// The conditions of a body that moves through the air like this, and turns at this rate.
+fn turning_in(air: AirRelative, rate: Vec3<Body, AngularRate>) -> Conditions {
+    Conditions {
+        body: BodyState {
+            position: Vec3::zeros(),
+            velocity: Vec3::zeros(),
+            attitude: Rot::from_raw(UnitQuaternion::identity()),
+            rate,
+        },
+        air,
+        ground: None,
+    }
+}
+
+/// The conditions of a body at rest at sea level.
+fn still_air() -> Conditions {
+    let air = AirRelative {
+        velocity: Vec3::zeros(),
+        air: standard_atmosphere(meters(0.0)).unwrap(),
+    };
+    turning_in(air, Vec3::zeros())
+}
+
 /// The force in N and the torque in N m at sea level, with a `velocity` through the air in m/s, a `rate` in rad/s
 /// and actuators that everything has caught up with.
 fn loads(velocity: Vector3<f64>, rate: [f64; 3], actuators: &FixedWingActuators) -> (Vector3<f64>, Vector3<f64>) {
@@ -68,7 +92,8 @@ fn loads(velocity: Vector3<f64>, rate: [f64; 3], actuators: &FixedWingActuators)
         velocity: Vec3::<Body, LinearVelocity>::from_si(velocity),
         air: standard_atmosphere(meters(0.0)).unwrap(),
     };
-    let Loads { force, torque } = aerosonde().loads(&rate, &Aerosonde::settled(actuators), &air);
+    let conditions = turning_in(air, rate);
+    let Loads { force, torque } = aerosonde().loads(&Aerosonde::settled(actuators), &conditions);
     (force.get::<force::newton>(), torque.get::<torque::newton_meter>())
 }
 
@@ -143,10 +168,11 @@ fn airflow(dynamics: &FlightDynamics<Aerosonde, 4>) -> (f64, f64) {
 #[test]
 fn the_aircraft_has_the_published_mass_and_inertia() {
     let aircraft = aerosonde();
-    assert_eq!(aircraft.mass().mass(), Mass::new::<mass::kilogram>(11.0));
+    let properties = aircraft.mass(&SVector::zeros()).unwrap();
+    assert_eq!(properties.mass(), Mass::new::<mass::kilogram>(11.0));
     // The product of inertia of the forward and the down axis has a minus sign in the matrix.
     let inertia = Matrix3::new(0.8244, 0.0, -0.1204, 0.0, 1.135, 0.0, -0.1204, 0.0, 1.759);
-    assert_eq!(aircraft.mass().inertia_kg_m2(), &inertia);
+    assert_eq!(properties.inertia_kg_m2(), &inertia);
 }
 
 // The loads.
@@ -281,10 +307,12 @@ fn a_demand_past_a_limit_has_the_effect_of_the_limit() {
         (controls(90.0, -90.0, 31.0, 1.5), controls(30.0, -30.0, 30.0, 1.0)),
         (controls(-31.0, 90.0, -90.0, -0.5), controls(-30.0, 30.0, -30.0, 0.0)),
     ];
+    let still = still_air();
     for (past, limit) in limits {
         assert_eq!(Aerosonde::settled(&past), Aerosonde::settled(&limit));
         let lag = Vector4::new(0.1, 0.2, -0.1, 0.5);
-        assert_eq!(aerosonde().lag_rate(&lag, &past), aerosonde().lag_rate(&lag, &limit));
+        let rate = |actuators| aerosonde().state_rate(&lag, actuators, &still);
+        assert_eq!(rate(&past), rate(&limit));
     }
     let within = controls(29.0, -29.0, 12.0, 0.99);
     let radians = [within.elevator, within.aileron, within.rudder].map(|surface| surface.get::<angle::radian>());
@@ -299,10 +327,11 @@ fn a_demand_past_a_limit_has_the_effect_of_the_limit() {
 fn surfaces_and_motor_lag() {
     let start = level(25.0);
     let wanted = controls(10.0, -10.0, 5.0, 1.0);
+    let still = still_air();
     for (milliseconds, lagging) in [(20, 0..3), (100, 3..4)] {
         let mut lag = start.lag;
         for _ in 0..milliseconds * 100 {
-            lag += aerosonde().lag_rate(&lag, &wanted) * 1e-5;
+            lag += aerosonde().state_rate(&lag, &wanted, &still) * 1e-5;
         }
         for index in lagging {
             let done = (lag[index] - start.lag[index]) / (Aerosonde::settled(&wanted)[index] - start.lag[index]);

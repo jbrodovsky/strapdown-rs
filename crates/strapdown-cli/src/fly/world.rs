@@ -14,7 +14,7 @@ use strapdown::{
 use strapdown_autopilot::PathPoint;
 use strapdown_physics::{
     AirspeedErrors, BaroErrors, BodyState, Earth, Environment, FlightDynamics, GnssErrors, GustConditions, Gusts,
-    ImuErrors, MagErrors, RangeErrors, SensorErrors, SensorSuite, Simulator, SimulatorConfig, Wind,
+    ImuErrors, MagErrors, RangeErrors, Seed, SensorErrors, SensorSuite, Simulator, SimulatorConfig, Wind,
 };
 
 use super::error::{FlightError, Section};
@@ -135,7 +135,7 @@ fn wind(config: &WindConfig, seed: u64) -> Result<Wind, FlightError> {
                 airspeed: speed(section.more_than_zero("airspeed_m_s", airspeed_m_s)?),
             };
             // Only the largest height is left to refuse.
-            let gusts = Gusts::new(conditions, seed).map_err(|_| {
+            let gusts = Gusts::new(conditions, Seed::single(seed)).map_err(|_| {
                 section.refuse("height_above_ground_m: the gusts are known up to 304.8 m, or 1000 feet")
             })?;
             Ok(Wind::Gusts(gusts))
@@ -238,7 +238,7 @@ fn sensors(config: &SensorsConfig, needs: Needs, seed: u64) -> Result<SensorSuit
         range: config.range.unwrap_or(needs.range).then_some(range),
         ..SensorErrors::new(imu)
     };
-    SensorSuite::new(errors, seed).map_err(|error| section.refuse(error))
+    SensorSuite::new(errors, Seed::single(seed)).map_err(|error| section.refuse(error))
 }
 
 /// The GNSS receiver that `config` asks for.

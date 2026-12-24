@@ -36,7 +36,7 @@ use strapdown::{
     LatitudeLongitude, MagBiasWalk, MeasurementKind, MeasurementReport, Micros, NavState15, Outcome, Rot, SensorEvent,
     SensorSample, SensorSource, StartBiases, StartSigmas, StartState, Vec3,
 };
-use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
+use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, Seed, SimulatedSensors, Weave};
 
 const RUNS: u32 = 100;
 /// Three degrees of freedom, about 12,000 fixes.
@@ -200,7 +200,8 @@ where
 {
     let motion = PrescribedMotion::new(origin(), Weave::default());
     let gnss = Some(gnss_errors());
-    let mut sensors = SimulatedSensors::new(motion, imu_errors(), IMU_INTERVAL, gnss, DURATION, seed).unwrap();
+    let mut sensors =
+        SimulatedSensors::new(motion, imu_errors(), IMU_INTERVAL, gnss, DURATION, Seed::single(seed)).unwrap();
     let start = start(&sensors.truth(), seed);
     let mut ins = Ins::new(
         filter(start.mean(), start.covariance().unwrap()),

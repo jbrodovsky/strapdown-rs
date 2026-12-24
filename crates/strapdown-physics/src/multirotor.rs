@@ -86,15 +86,15 @@
 use strapdown::nalgebra::{Matrix3, SVector, Vector3};
 use strapdown::uom::si::f64::{AngularVelocity, Force, Length, Mass, MassRate, Time};
 use strapdown::uom::si::{angular_velocity, force, length, mass, mass_rate, time};
-use strapdown::{AngularRate, Body, NavError, Vec3};
+use strapdown::{NavError, Vec3};
 
-use crate::{AirRelative, Airframe, ContactPoint, Loads, MassProperties};
+use crate::{Airframe, Conditions, ContactPoint, Loads, MassProperties};
 
 /// A multirotor with four rotors in an X. The [module](self) says which motor is where, and has the equations.
 ///
 /// Its actuators are the commanded speeds of the four rotors. A command beyond what a motor can do counts as the
-/// closest one that it can. The numbers that lag, which [`FlightDynamics::new`](crate::FlightDynamics::new) asks
-/// for, are the speeds that the rotors have, in rad/s.
+/// closest one that it can. Its own states, which
+/// [`FlightDynamics::new`](crate::FlightDynamics::new) asks for, are the speeds that the rotors have, in rad/s.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Multirotor {
     /// The mass and the inertia of the whole vehicle.
@@ -209,11 +209,16 @@ impl Airframe<4> for Multirotor {
     /// The commanded speed of each rotor, in the order of the [module](self).
     type Actuators = [AngularVelocity; 4];
 
-    fn mass(&self) -> &MassProperties {
-        &self.mass
+    fn mass(&self, _speeds: &SVector<f64, 4>) -> Result<MassProperties, NavError> {
+        Ok(self.mass)
     }
 
-    fn lag_rate(&self, speeds: &SVector<f64, 4>, commands: &[AngularVelocity; 4]) -> SVector<f64, 4> {
+    fn state_rate(
+        &self,
+        speeds: &SVector<f64, 4>,
+        commands: &[AngularVelocity; 4],
+        _conditions: &Conditions,
+    ) -> SVector<f64, 4> {
         let highest = self.rotors.max_speed.value;
         // Not with `clamp`, which panics when the highest speed is negative or a NaN.
         let commands = SVector::from(commands.map(|command| match command.value {
@@ -231,9 +236,9 @@ impl Airframe<4> for Multirotor {
         })
     }
 
-    fn loads(&self, _rate: &Vec3<Body, AngularRate>, speeds: &SVector<f64, 4>, air: &AirRelative) -> Loads {
+    fn loads(&self, speeds: &SVector<f64, 4>, conditions: &Conditions) -> Loads {
         let Rotors { offset, height, .. } = self.rotors;
-        let through_air = air.velocity.si();
+        let through_air = conditions.air.velocity.si();
         let mut force = Vector3::zeros();
         let mut torque = Vector3::zeros();
         for (Place { front, right, turns }, speed) in PLACES.iter().zip(speeds) {
@@ -271,13 +276,13 @@ impl Airframe<4> for Multirotor {
 
 #[cfg(test)]
 mod tests {
-    use strapdown::nalgebra::{SVector, Vector3};
+    use strapdown::nalgebra::{SVector, UnitQuaternion, Vector3};
     use strapdown::uom::si::f64::{AngularVelocity, Force, Length};
     use strapdown::uom::si::{angular_velocity, force, length, torque, velocity};
-    use strapdown::{Vec3, standard_atmosphere};
+    use strapdown::{Rot, Vec3, standard_atmosphere};
 
     use super::Multirotor;
-    use crate::{AirRelative, Airframe, Loads};
+    use crate::{AirRelative, Airframe, BodyState, Conditions, Loads};
 
     /// The loads on an x500 that moves through the air at this velocity, in m/s, with rotors at these speeds, in
     /// rad/s.
@@ -287,9 +292,27 @@ mod tests {
             velocity: Vec3::forward_right_down::<velocity::meter_per_second>(forward, right, down),
             air: standard_atmosphere(Length::new::<length::meter>(0.0)).unwrap(),
         };
+        let conditions = Conditions { air, ..at_rest() };
         Multirotor::x500()
             .unwrap()
-            .loads(&Vec3::zeros(), &SVector::from(rotor_speeds), &air)
+            .loads(&SVector::from(rotor_speeds), &conditions)
+    }
+
+    /// At rest at sea level, far from any ground.
+    fn at_rest() -> Conditions {
+        Conditions {
+            body: BodyState {
+                position: Vec3::zeros(),
+                velocity: Vec3::zeros(),
+                attitude: Rot::from_raw(UnitQuaternion::identity()),
+                rate: Vec3::zeros(),
+            },
+            air: AirRelative {
+                velocity: Vec3::zeros(),
+                air: standard_atmosphere(Length::default()).unwrap(),
+            },
+            ground: None,
+        }
     }
 
     fn assert_near(found: Vector3<f64>, expected: [f64; 3]) {
@@ -348,11 +371,11 @@ mod tests {
     fn commands_and_limits_that_make_no_sense_do_not_panic() {
         let number = |number| AngularVelocity::new::<angular_velocity::radian_per_second>(number);
         let mut x500 = Multirotor::x500().unwrap();
-        let rate = x500.lag_rate(&SVector::zeros(), &[number(f64::NAN); 4]);
+        let rate = x500.state_rate(&SVector::zeros(), &[number(f64::NAN); 4], &at_rest());
         assert!(rate.iter().all(|rate| rate.is_nan()), "{rate:?}");
         for highest in [-1.0, f64::NAN] {
             x500.rotors.max_speed = number(highest);
-            x500.lag_rate(&SVector::zeros(), &[number(500.0); 4]);
+            x500.state_rate(&SVector::zeros(), &[number(500.0); 4], &at_rest());
         }
     }
 
@@ -362,7 +385,7 @@ mod tests {
         let speeds = SVector::from([600.0; 4]);
         // The last two are beyond what a motor can do, so they count as 1000 and as 0.
         let commands = [700.0, 500.0, 2000.0, -500.0].map(command);
-        let rate = Multirotor::x500().unwrap().lag_rate(&speeds, &commands);
+        let rate = Multirotor::x500().unwrap().state_rate(&speeds, &commands, &at_rest());
         let expected = SVector::from([100.0 / 0.0125, -100.0 / 0.025, 400.0 / 0.0125, -600.0 / 0.025]);
         assert!((rate - expected).amax() < 1e-9, "{rate:?}");
     }

@@ -8,8 +8,8 @@ use strapdown::nalgebra::{SVector, Vector3};
 use strapdown::uom::si::f64::{Angle, AngularVelocity, Length, MagneticFluxDensity, Time, Velocity};
 use strapdown::uom::si::{angle, length, velocity};
 use strapdown::{
-    Alignment, AlignmentConfig, AngularRate, BiasSigmas, Body, Estimator, HealthLimits, LatitudeLongitude,
-    MeasurementReport, Micros, NavError, NavSolution, Plant, SensorEvent, SensorSample, SensorSource, StartState, Vec3,
+    Alignment, AlignmentConfig, BiasSigmas, Estimator, HealthLimits, LatitudeLongitude, MeasurementReport, Micros,
+    NavError, NavSolution, Plant, SensorEvent, SensorSample, SensorSource, StartState, Vec3,
 };
 use strapdown_autopilot::orientate::vehicle::path::LineOfSight;
 use strapdown_autopilot::regulate::geometric::AttitudeController;
@@ -20,8 +20,8 @@ use strapdown_autopilot::{
     x500,
 };
 use strapdown_physics::{
-    AirRelative, Airframe, BodyState, ContactPoint, Earth, Environment, FlightDynamics, Ground, Loads, MassProperties,
-    Multirotor, RangeErrors, SensorErrors, SensorSuite, Simulator, SimulatorConfig,
+    Airframe, BodyState, Conditions, ContactPoint, Earth, Environment, FlightDynamics, Ground, Loads, MassProperties,
+    Multirotor, RangeErrors, Seed, SensorErrors, SensorSuite, Simulator, SimulatorConfig,
 };
 
 use crate::flight::{SAMPLE, SAMPLES_PER_SECOND, assert_healthy};
@@ -71,18 +71,18 @@ struct X500 {
 impl Airframe<4> for X500 {
     type Actuators = Motors;
 
-    fn mass(&self) -> &MassProperties {
-        self.wrapped.mass()
+    fn mass(&self, states: &SVector<f64, 4>) -> Result<MassProperties, NavError> {
+        self.wrapped.mass(states)
     }
 
-    fn lag_rate(&self, speeds: &SVector<f64, 4>, commands: &Motors) -> SVector<f64, 4> {
-        self.wrapped.lag_rate(speeds, commands)
+    fn state_rate(&self, speeds: &SVector<f64, 4>, commands: &Motors, conditions: &Conditions) -> SVector<f64, 4> {
+        self.wrapped.state_rate(speeds, commands, conditions)
     }
 
-    fn loads(&self, rate: &Vec3<Body, AngularRate>, speeds: &SVector<f64, 4>, air: &AirRelative) -> Loads {
+    fn loads(&self, speeds: &SVector<f64, 4>, conditions: &Conditions) -> Loads {
         let part_of_hover = speeds.mean() / HOVER_SPEED;
         let up = LIFT_PER_UPDRAFT * self.lift.updraft.get() * part_of_hover + self.lift.push.get();
-        let mut loads = self.wrapped.loads(rate, speeds, air);
+        let mut loads = self.wrapped.loads(speeds, conditions);
         loads.force = loads.force - Vec3::from_si(Vector3::z() * up);
         loads
     }
@@ -366,7 +366,7 @@ fn world(knowledge: Knowledge, seed: u64, lift: &Rc<Lift>) -> Simulator<X500, 4>
         SVector::zeros(),
         Micros(0),
     );
-    let sensors = SensorSuite::new(errors(knowledge), seed).unwrap();
+    let sensors = SensorSuite::new(errors(knowledge), Seed::single(seed)).unwrap();
     Simulator::new(dynamics.unwrap(), sensors, off(), SimulatorConfig::default()).unwrap()
 }
 

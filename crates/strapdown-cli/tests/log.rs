@@ -17,7 +17,7 @@ use strapdown::{
 };
 use strapdown_autopilot::{FixedWingActuators, PathPoint, PathSetpoint};
 use strapdown_cli::log::{ActuatorSettings, FlightTruth, LogError, LogItem, LogReader, LogWriter};
-use strapdown_physics::{BodyState, GnssErrors, ImuErrors, PrescribedMotion, SimulatedSensors, Weave};
+use strapdown_physics::{BodyState, GnssErrors, ImuErrors, PrescribedMotion, Seed, SimulatedSensors, VehicleId, Weave};
 
 fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
     Geodetic::new(
@@ -36,15 +36,22 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn write_log(path: &Path, items: &[LogItem]) {
+    write_log_of(VehicleId(0), path, items);
+}
+
+fn write_log_of(vehicle: VehicleId, path: &Path, items: &[LogItem]) {
     let mut writer = LogWriter::create(path).unwrap();
     for item in items {
-        writer.write(item).unwrap();
+        writer.write(vehicle, item).unwrap();
     }
     writer.finish().unwrap();
 }
 
 fn read_log(path: &Path) -> Vec<LogItem> {
-    LogReader::open(path).unwrap().collect::<Result<_, _>>().unwrap()
+    LogReader::open(path)
+        .unwrap()
+        .map(|record| record.unwrap().item)
+        .collect()
 }
 
 /// The error of a log that cannot be opened or read to its end.
@@ -272,7 +279,7 @@ fn minute() -> Vec<LogItem> {
         Micros(10_000),
         Some(receiver),
         Micros(60_000_000),
-        7,
+        Seed::single(7),
     )
     .unwrap();
     let truth = sensors.truth();
@@ -331,7 +338,7 @@ fn a_cut_file_gives_its_messages_then_an_error() {
     let mut read = Vec::new();
     let error = loop {
         match reader.next().expect("the cut log ended without an error") {
-            Ok(item) => read.push(item),
+            Ok(record) => read.push(record.item),
             Err(error) => break error,
         }
     };
@@ -357,7 +364,7 @@ fn a_cut_anywhere_is_an_error_and_never_a_panic() {
             Ok(reader) => {
                 for item in reader {
                     match item {
-                        Ok(item) => read.push(item),
+                        Ok(record) => read.push(record.item),
                         Err(_) => errors += 1,
                     }
                 }
@@ -376,7 +383,7 @@ fn read_damaged(path: &Path) -> (Vec<LogItem>, bool) {
     let mut read = Vec::new();
     for item in reader {
         match item {
-            Ok(item) => read.push(item),
+            Ok(record) => read.push(record.item),
             Err(_) => return (read, true),
         }
     }
@@ -546,7 +553,11 @@ fn a_damaged_end_of_data_opcode_is_an_error_after_every_item() {
         copy[place] = opcode;
         fs::write(&path, &copy).unwrap();
         let mut reader = LogReader::open(&path).unwrap();
-        let read: Vec<_> = reader.by_ref().map_while(Result::ok).collect();
+        let read: Vec<_> = reader
+            .by_ref()
+            .map_while(Result::ok)
+            .map(|record| record.item)
+            .collect();
         assert_same_bits(&read, &items);
         let error = read_error(&path);
         assert!(matches!(error, LogError::DataEnd { .. }), "opcode {opcode}: {error}");
@@ -565,7 +576,11 @@ fn bytes_after_the_end_are_an_error() {
     for more in [log.clone(), vec![0], vec![7; 200_000]] {
         std::fs::write(&path, [log.clone(), more].concat()).unwrap();
         let mut reader = LogReader::open(&path).unwrap();
-        let read: Vec<_> = reader.by_ref().map_while(Result::ok).collect();
+        let read: Vec<_> = reader
+            .by_ref()
+            .map_while(Result::ok)
+            .map(|record| record.item)
+            .collect();
         assert_same_bits(&read, &items);
         let error = read_error(&path);
         assert!(matches!(error, LogError::BytesAfterEnd { .. }), "{error}");
@@ -607,7 +622,7 @@ fn a_killed_writer_loses_at_most_the_last_chunk() {
     let path = scratch("killed");
     let mut writer = LogWriter::create(&path).unwrap();
     for item in &items {
-        writer.write(item).unwrap();
+        writer.write(VehicleId(0), item).unwrap();
     }
     std::mem::forget(writer);
     let whole = scratch("killed_whole");
@@ -618,7 +633,7 @@ fn a_killed_writer_loses_at_most_the_last_chunk() {
     let mut failed = false;
     for item in LogReader::open(&path).unwrap() {
         match item {
-            Ok(item) => read.push(item),
+            Ok(record) => read.push(record.item),
             Err(_) => failed = true,
         }
     }
@@ -662,6 +677,57 @@ fn segments_split_at_each_start() {
     assert!(reader.next_segment().unwrap().is_none());
 }
 
+/// Every record says which vehicle it is about, whatever kind it is, also in a log that several vehicles share.
+#[test]
+fn each_record_keeps_its_vehicle() {
+    let path = scratch("vehicles");
+    let mut writer = LogWriter::create(&path).unwrap();
+    let vehicles = || [0, 7, u32::MAX].map(VehicleId).into_iter().cycle();
+    let written: Vec<_> = vehicles().zip(every_kind()).collect();
+    for (vehicle, item) in &written {
+        writer.write(*vehicle, item).unwrap();
+    }
+    writer.finish().unwrap();
+
+    let records = LogReader::open(&path).unwrap().map(Result::unwrap);
+    let read: Vec<_> = records.map(|record| (record.vehicle, record.item)).collect();
+    assert_eq!(read, written);
+}
+
+/// The runs of one vehicle say which it is. Its number need not be 0.
+#[test]
+fn a_segment_names_its_vehicle() {
+    let path = scratch("vehicle_7");
+    write_log_of(VehicleId(7), &path, &[LogItem::Start(start(0)), imu(10_000)]);
+    let mut reader = LogReader::open(&path).unwrap();
+    let (_, segment) = reader.next_segment().unwrap().unwrap();
+    assert_eq!(segment.vehicle(), VehicleId(7));
+}
+
+/// One vehicle's IMU data must never move another's solution.
+#[test]
+fn segments_of_several_vehicles_are_refused() {
+    let second_start = LogItem::Start(start(5_000));
+    for (name, item) in [("other_event", imu(20_000)), ("other_start", second_start)] {
+        let path = scratch(name);
+        let mut writer = LogWriter::create(&path).unwrap();
+        writer.write(VehicleId(1), &LogItem::Start(start(0))).unwrap();
+        writer.write(VehicleId(1), &imu(10_000)).unwrap();
+        writer.write(VehicleId(2), &item).unwrap();
+        writer.finish().unwrap();
+
+        let mut reader = LogReader::open(&path).unwrap();
+        let (_, mut segment) = reader.next_segment().unwrap().unwrap();
+        assert!(segment.next().unwrap().is_some());
+        let error = segment.next().unwrap_err();
+        let of_both = [VehicleId(1), VehicleId(2)];
+        assert!(
+            matches!(&error, LogError::SeveralVehicles { vehicles, .. } if *vehicles == of_both),
+            "{error}"
+        );
+    }
+}
+
 #[test]
 fn a_dropped_segment_is_skipped() {
     let path = scratch("dropped");
@@ -692,7 +758,7 @@ fn the_start_that_ends_a_segment_is_not_lost() {
     let mut reader = LogReader::open(&path).unwrap();
     let (_, mut first) = reader.next_segment().unwrap().unwrap();
     assert!(first.next().unwrap().is_none());
-    assert_eq!(reader.next().unwrap().unwrap(), items[1]);
+    assert_eq!(reader.next().unwrap().unwrap().item, items[1]);
 }
 
 #[test]
@@ -755,12 +821,12 @@ fn a_number_that_is_not_finite_is_refused() {
     write_log(&without, &good);
     let path = scratch("finite");
     let mut writer = LogWriter::create(&path).unwrap();
-    writer.write(&good[0]).unwrap();
+    writer.write(VehicleId(0), &good[0]).unwrap();
     for (item, channel) in &bad {
-        let message = writer.write(item).unwrap_err().to_string();
+        let message = writer.write(VehicleId(0), item).unwrap_err().to_string();
         assert!(message.contains(channel) && message.contains("finite"), "{message}");
     }
-    writer.write(&good[1]).unwrap();
+    writer.write(VehicleId(0), &good[1]).unwrap();
     writer.finish().unwrap();
     assert_eq!(fs::read(&path).unwrap(), fs::read(&without).unwrap());
 }
@@ -790,9 +856,9 @@ fn an_attitude_that_is_not_a_unit_quaternion_is_not_written() {
     write_log(&without, &good);
     let path = scratch("unit");
     let mut writer = LogWriter::create(&path).unwrap();
-    writer.write(&good[0]).unwrap();
+    writer.write(VehicleId(0), &good[0]).unwrap();
     for (item, channel) in &bad {
-        let message = writer.write(item).unwrap_err().to_string();
+        let message = writer.write(VehicleId(0), item).unwrap_err().to_string();
         assert!(message.contains(channel) && message.contains("unit"), "{message}");
     }
     writer.finish().unwrap();
@@ -805,11 +871,13 @@ fn a_time_too_late_for_nanoseconds_is_refused() {
     let path = scratch("late");
     let mut writer = LogWriter::create(&path).unwrap();
     let message = writer
-        .write(&LogItem::Start(start(u64::MAX / 1000 + 1)))
+        .write(VehicleId(0), &LogItem::Start(start(u64::MAX / 1000 + 1)))
         .unwrap_err()
         .to_string();
     assert!(message.contains("late.mcap") && message.contains("/start"), "{message}");
-    writer.write(&LogItem::Start(start(u64::MAX / 1000))).unwrap();
+    writer
+        .write(VehicleId(0), &LogItem::Start(start(u64::MAX / 1000)))
+        .unwrap();
     writer.finish().unwrap();
     assert_eq!(read_log(&path).len(), 1);
 }
@@ -940,11 +1008,11 @@ fn foreign_log(path: &Path, format: Option<&str>, messages: &[(&str, &str)]) {
 #[test]
 fn another_format_is_refused_with_both_numbers() {
     let path = scratch("format");
-    foreign_log(&path, Some("2"), &[]);
+    foreign_log(&path, Some("1"), &[]);
     let message = read_error(&path).to_string();
     assert!(message.contains("format.mcap"), "{message}");
     assert!(
-        message.contains("format 2") && message.contains("format 1"),
+        message.contains("format 1") && message.contains("format 2"),
         "{message}"
     );
 }
@@ -975,7 +1043,7 @@ fn a_file_that_is_not_mcap_is_refused() {
 #[test]
 fn an_unknown_channel_is_an_error_that_names_it() {
     let path = scratch("unknown");
-    foreign_log(&path, Some("1"), &[("/barometer", "{}")]);
+    foreign_log(&path, Some("2"), &[("/barometer", "{}")]);
     let message = read_error(&path).to_string();
     assert!(
         message.contains("unknown.mcap") && message.contains("/barometer"),
@@ -988,10 +1056,12 @@ fn a_message_that_cannot_be_read_names_its_channel() {
     let path = scratch("unreadable");
     for data in [
         "not json",
-        r#"{"measured_at_us":1}"#,
-        r#"{"measured_at_us":1,"available_at_us":1,"until_us":1e999}"#,
+        r#"{"vehicle":3,"measured_at_us":1}"#,
+        r#"{"measured_at_us":1,"available_at_us":1,"until_us":2}"#,
+        r#"{"vehicle":-1,"measured_at_us":1,"available_at_us":1,"until_us":2}"#,
+        r#"{"vehicle":3,"measured_at_us":1,"available_at_us":1,"until_us":1e999}"#,
     ] {
-        foreign_log(&path, Some("1"), &[("/imu_gap", data)]);
+        foreign_log(&path, Some("2"), &[("/imu_gap", data)]);
         let mut reader = LogReader::open(&path).unwrap();
         let message = reader.next().unwrap().unwrap_err().to_string();
         assert!(
@@ -1005,21 +1075,21 @@ fn a_message_that_cannot_be_read_names_its_channel() {
 #[test]
 fn an_attitude_that_is_not_a_unit_quaternion_is_refused() {
     let path = scratch("attitude");
-    let data = r#"{"time_us":0,"position_ecef_m":[0,0,0],"velocity_ecef_m_s":[0,0,0],
+    let data = r#"{"vehicle":3,"time_us":0,"position_ecef_m":[0,0,0],"velocity_ecef_m_s":[0,0,0],
         "attitude_body_to_ecef_wxyz":[0,0,0,0],"sigmas":{"position_m":1,"velocity_m_s":1,
         "tilt_rad":1,"heading_rad":1,"accel_bias_m_s2":1,"gyro_bias_rad_s":1}}"#;
-    foreign_log(&path, Some("1"), &[("/start", data)]);
+    foreign_log(&path, Some("2"), &[("/start", data)]);
     let message = read_error(&path).to_string();
     assert!(message.contains("/start") && message.contains("unit"), "{message}");
 }
 
-/// One message of format 1 on each channel, with every kind of velocity, measurement and outcome,
+/// One message of format 2 on each channel, with every kind of velocity, measurement and outcome,
 /// beside the item it stands for. No two numbers of a message are equal, and no matrix is symmetric.
-fn format_1() -> Vec<(LogItem, &'static str, &'static str)> {
-    let mut messages = format_1_starts();
-    messages.extend(format_1_events());
-    messages.extend(format_1_results());
-    messages.extend(format_1_flight());
+fn format_2() -> Vec<(LogItem, &'static str, &'static str)> {
+    let mut messages = format_2_starts();
+    messages.extend(format_2_events());
+    messages.extend(format_2_results());
+    messages.extend(format_2_flight());
     messages
 }
 
@@ -1033,7 +1103,7 @@ fn covariance<Q: Quantity>(first: f64) -> Covariance<Ned, Q> {
     Covariance::from_si(Matrix3::from_row_slice(&elements))
 }
 
-fn format_1_starts() -> Vec<(LogItem, &'static str, &'static str)> {
+fn format_2_starts() -> Vec<(LogItem, &'static str, &'static str)> {
     let start = StartState {
         time: Micros(1),
         position: Vec3::earth_fixed::<length::meter>(2.5, 3.5, 4.5),
@@ -1067,22 +1137,22 @@ fn format_1_starts() -> Vec<(LogItem, &'static str, &'static str)> {
         (
             LogItem::Start(start),
             "/start",
-            r#"{"time_us":1,"position_ecef_m":[2.5,3.5,4.5],"velocity_ecef_m_s":[5.5,6.5,7.5],"attitude_body_to_ecef_wxyz":[0.08,0.16,0.44,0.88],"sigmas":{"position_m":8.5,"velocity_m_s":9.5,"tilt_rad":10.5,"heading_rad":11.5,"accel_bias_m_s2":12.5,"gyro_bias_rad_s":13.5}}"#,
+            r#"{"vehicle":3,"time_us":1,"position_ecef_m":[2.5,3.5,4.5],"velocity_ecef_m_s":[5.5,6.5,7.5],"attitude_body_to_ecef_wxyz":[0.08,0.16,0.44,0.88],"sigmas":{"position_m":8.5,"velocity_m_s":9.5,"tilt_rad":10.5,"heading_rad":11.5,"accel_bias_m_s2":12.5,"gyro_bias_rad_s":13.5}}"#,
         ),
         (
             LogItem::Start(with_biases),
             "/start",
-            r#"{"time_us":1,"position_ecef_m":[2.5,3.5,4.5],"velocity_ecef_m_s":[5.5,6.5,7.5],"attitude_body_to_ecef_wxyz":[0.08,0.16,0.44,0.88],"sigmas":{"position_m":8.5,"velocity_m_s":9.5,"tilt_rad":10.5,"heading_rad":11.5,"accel_bias_m_s2":12.5,"gyro_bias_rad_s":13.5,"baro_bias_m":14.5,"mag_bias_t":15.5}}"#,
+            r#"{"vehicle":3,"time_us":1,"position_ecef_m":[2.5,3.5,4.5],"velocity_ecef_m_s":[5.5,6.5,7.5],"attitude_body_to_ecef_wxyz":[0.08,0.16,0.44,0.88],"sigmas":{"position_m":8.5,"velocity_m_s":9.5,"tilt_rad":10.5,"heading_rad":11.5,"accel_bias_m_s2":12.5,"gyro_bias_rad_s":13.5,"baro_bias_m":14.5,"mag_bias_t":15.5}}"#,
         ),
         (
             LogItem::Start(with_all),
             "/start",
-            r#"{"time_us":1,"position_ecef_m":[2.5,3.5,4.5],"velocity_ecef_m_s":[5.5,6.5,7.5],"attitude_body_to_ecef_wxyz":[0.08,0.16,0.44,0.88],"biases":{"accel_m_s2":[16.5,17.5,18.5],"gyro_rad_s":[19.5,20.5,21.5],"baro_m":22.5,"mag_t":[23.5,24.5,25.5]},"sigmas":{"position_m":8.5,"velocity_m_s":9.5,"tilt_rad":10.5,"heading_rad":11.5,"accel_bias_m_s2":12.5,"gyro_bias_rad_s":13.5,"baro_bias_m":14.5,"mag_bias_t":15.5}}"#,
+            r#"{"vehicle":3,"time_us":1,"position_ecef_m":[2.5,3.5,4.5],"velocity_ecef_m_s":[5.5,6.5,7.5],"attitude_body_to_ecef_wxyz":[0.08,0.16,0.44,0.88],"biases":{"accel_m_s2":[16.5,17.5,18.5],"gyro_rad_s":[19.5,20.5,21.5],"baro_m":22.5,"mag_t":[23.5,24.5,25.5]},"sigmas":{"position_m":8.5,"velocity_m_s":9.5,"tilt_rad":10.5,"heading_rad":11.5,"accel_bias_m_s2":12.5,"gyro_bias_rad_s":13.5,"baro_bias_m":14.5,"mag_bias_t":15.5}}"#,
         ),
     ]
 }
 
-fn format_1_events() -> Vec<(LogItem, &'static str, &'static str)> {
+fn format_2_events() -> Vec<(LogItem, &'static str, &'static str)> {
     let sample = |measured_at, available_at, sample| {
         LogItem::Event(SensorEvent {
             measured_at: Micros(measured_at),
@@ -1115,52 +1185,52 @@ fn format_1_events() -> Vec<(LogItem, &'static str, &'static str)> {
         (
             sample(14, 15, SensorSample::Imu(increment)),
             "/imu",
-            r#"{"measured_at_us":14,"available_at_us":15,"interval_us":16,"angle_rad":[17.5,18.5,19.5],"velocity_m_s":[20.5,21.5,22.5]}"#,
+            r#"{"vehicle":3,"measured_at_us":14,"available_at_us":15,"interval_us":16,"angle_rad":[17.5,18.5,19.5],"velocity_m_s":[20.5,21.5,22.5]}"#,
         ),
         (
             sample(23, 24, SensorSample::ImuGap { until: Micros(25) }),
             "/imu_gap",
-            r#"{"measured_at_us":23,"available_at_us":24,"until_us":25}"#,
+            r#"{"vehicle":3,"measured_at_us":23,"available_at_us":24,"until_us":25}"#,
         ),
         (
             sample(26, 27, fix(FixVelocity::None)),
             "/gnss",
-            r#"{"measured_at_us":26,"available_at_us":27,"position_ecef_m":[28.5,29.5,30.5],"position_covariance_ned_m2":[[31.0,32.0,33.0],[34.0,35.0,36.0],[37.0,38.0,39.0]],"velocity":{"kind":"none"}}"#,
+            r#"{"vehicle":3,"measured_at_us":26,"available_at_us":27,"position_ecef_m":[28.5,29.5,30.5],"position_covariance_ned_m2":[[31.0,32.0,33.0],[34.0,35.0,36.0],[37.0,38.0,39.0]],"velocity":{"kind":"none"}}"#,
         ),
         (
             sample(26, 27, fix(ground)),
             "/gnss",
-            r#"{"measured_at_us":26,"available_at_us":27,"position_ecef_m":[28.5,29.5,30.5],"position_covariance_ned_m2":[[31.0,32.0,33.0],[34.0,35.0,36.0],[37.0,38.0,39.0]],"velocity":{"kind":"ground","north_east_m_s":[40.5,41.5],"covariance_ne_m2_s2":[[42.0,43.0],[44.0,45.0]]}}"#,
+            r#"{"vehicle":3,"measured_at_us":26,"available_at_us":27,"position_ecef_m":[28.5,29.5,30.5],"position_covariance_ned_m2":[[31.0,32.0,33.0],[34.0,35.0,36.0],[37.0,38.0,39.0]],"velocity":{"kind":"ground","north_east_m_s":[40.5,41.5],"covariance_ne_m2_s2":[[42.0,43.0],[44.0,45.0]]}}"#,
         ),
         (
             sample(26, 27, fix(full)),
             "/gnss",
-            r#"{"measured_at_us":26,"available_at_us":27,"position_ecef_m":[28.5,29.5,30.5],"position_covariance_ned_m2":[[31.0,32.0,33.0],[34.0,35.0,36.0],[37.0,38.0,39.0]],"velocity":{"kind":"full","velocity_ecef_m_s":[46.5,47.5,48.5],"covariance_ned_m2_s2":[[49.0,50.0,51.0],[52.0,53.0,54.0],[55.0,56.0,57.0]]}}"#,
+            r#"{"vehicle":3,"measured_at_us":26,"available_at_us":27,"position_ecef_m":[28.5,29.5,30.5],"position_covariance_ned_m2":[[31.0,32.0,33.0],[34.0,35.0,36.0],[37.0,38.0,39.0]],"velocity":{"kind":"full","velocity_ecef_m_s":[46.5,47.5,48.5],"covariance_ned_m2_s2":[[49.0,50.0,51.0],[52.0,53.0,54.0],[55.0,56.0,57.0]]}}"#,
         ),
         (
             sample(105, 106, baro(107.5, 108.5)),
             "/baro",
-            r#"{"measured_at_us":105,"available_at_us":106,"pressure_pa":107.5,"sigma_pa":108.5}"#,
+            r#"{"vehicle":3,"measured_at_us":105,"available_at_us":106,"pressure_pa":107.5,"sigma_pa":108.5}"#,
         ),
         (
             sample(109, 110, mag([111.5, 112.5, 113.5], 114.5)),
             "/mag",
-            r#"{"measured_at_us":109,"available_at_us":110,"field_body_t":[111.5,112.5,113.5],"sigma_t":114.5}"#,
+            r#"{"vehicle":3,"measured_at_us":109,"available_at_us":110,"field_body_t":[111.5,112.5,113.5],"sigma_t":114.5}"#,
         ),
         (
             sample(115, 116, airspeed(117.5, 118.5)),
             "/airspeed",
-            r#"{"measured_at_us":115,"available_at_us":116,"dynamic_pressure_pa":117.5,"sigma_pa":118.5}"#,
+            r#"{"vehicle":3,"measured_at_us":115,"available_at_us":116,"dynamic_pressure_pa":117.5,"sigma_pa":118.5}"#,
         ),
         (
             sample(119, 120, range(121.5, 122.5)),
             "/range",
-            r#"{"measured_at_us":119,"available_at_us":120,"distance_m":121.5,"sigma_m":122.5}"#,
+            r#"{"vehicle":3,"measured_at_us":119,"available_at_us":120,"distance_m":121.5,"sigma_m":122.5}"#,
         ),
     ]
 }
 
-fn format_1_results() -> Vec<(LogItem, &'static str, &'static str)> {
+fn format_2_results() -> Vec<(LogItem, &'static str, &'static str)> {
     let solution = NavSolution {
         time: Micros(58),
         position: Vec3::earth_fixed::<length::meter>(59.5, 60.5, 61.5),
@@ -1190,43 +1260,43 @@ fn format_1_results() -> Vec<(LogItem, &'static str, &'static str)> {
                 solution,
             },
             "/solution/ekf",
-            r#"{"time_us":58,"position_ecef_m":[59.5,60.5,61.5],"velocity_ecef_m_s":[62.5,63.5,64.5],"attitude_body_to_ecef_wxyz":[-0.88,0.44,-0.16,0.08],"accel_bias_m_s2":[65.5,66.5,67.5],"gyro_bias_rad_s":[68.5,69.5,70.5],"position_covariance_ned_m2":[[71.0,72.0,73.0],[74.0,75.0,76.0],[77.0,78.0,79.0]],"velocity_covariance_ned_m2_s2":[[80.0,81.0,82.0],[83.0,84.0,85.0],[86.0,87.0,88.0]],"attitude_covariance_ned_rad2":[[89.0,90.0,91.0],[92.0,93.0,94.0],[95.0,96.0,97.0]]}"#,
+            r#"{"vehicle":3,"time_us":58,"position_ecef_m":[59.5,60.5,61.5],"velocity_ecef_m_s":[62.5,63.5,64.5],"attitude_body_to_ecef_wxyz":[-0.88,0.44,-0.16,0.08],"accel_bias_m_s2":[65.5,66.5,67.5],"gyro_bias_rad_s":[68.5,69.5,70.5],"position_covariance_ned_m2":[[71.0,72.0,73.0],[74.0,75.0,76.0],[77.0,78.0,79.0]],"velocity_covariance_ned_m2_s2":[[80.0,81.0,82.0],[83.0,84.0,85.0],[86.0,87.0,88.0]],"attitude_covariance_ned_rad2":[[89.0,90.0,91.0],[92.0,93.0,94.0],[95.0,96.0,97.0]]}"#,
         ),
         (
             report(98, position, Some(99.5), 3, Outcome::Accepted),
             "/report/ukf",
-            r#"{"measured_at_us":98,"kind":"gnss_position","nis":99.5,"degrees_of_freedom":3,"outcome":"accepted"}"#,
+            r#"{"vehicle":3,"measured_at_us":98,"kind":"gnss_position","nis":99.5,"degrees_of_freedom":3,"outcome":"accepted"}"#,
         ),
         (
             report(100, velocity, Some(101.5), 2, Outcome::Forced),
             "/report/ukf",
-            r#"{"measured_at_us":100,"kind":"gnss_velocity","nis":101.5,"degrees_of_freedom":2,"outcome":"forced"}"#,
+            r#"{"vehicle":3,"measured_at_us":100,"kind":"gnss_velocity","nis":101.5,"degrees_of_freedom":2,"outcome":"forced"}"#,
         ),
         (
             report(102, position, Some(103.5), 3, Outcome::Rejected),
             "/report/ukf",
-            r#"{"measured_at_us":102,"kind":"gnss_position","nis":103.5,"degrees_of_freedom":3,"outcome":"rejected"}"#,
+            r#"{"vehicle":3,"measured_at_us":102,"kind":"gnss_position","nis":103.5,"degrees_of_freedom":3,"outcome":"rejected"}"#,
         ),
         (
             report(104, velocity, None, 2, Outcome::Unused),
             "/report/ukf",
-            r#"{"measured_at_us":104,"kind":"gnss_velocity","nis":null,"degrees_of_freedom":2,"outcome":"unused"}"#,
+            r#"{"vehicle":3,"measured_at_us":104,"kind":"gnss_velocity","nis":null,"degrees_of_freedom":2,"outcome":"unused"}"#,
         ),
         (
             report(106, MeasurementKind::BaroHeight, Some(107.5), 1, Outcome::Accepted),
             "/report/ukf",
-            r#"{"measured_at_us":106,"kind":"baro_height","nis":107.5,"degrees_of_freedom":1,"outcome":"accepted"}"#,
+            r#"{"vehicle":3,"measured_at_us":106,"kind":"baro_height","nis":107.5,"degrees_of_freedom":1,"outcome":"accepted"}"#,
         ),
         (
             report(108, MeasurementKind::MagHeading, None, 1, Outcome::Unused),
             "/report/ukf",
-            r#"{"measured_at_us":108,"kind":"mag_heading","nis":null,"degrees_of_freedom":1,"outcome":"unused"}"#,
+            r#"{"vehicle":3,"measured_at_us":108,"kind":"mag_heading","nis":null,"degrees_of_freedom":1,"outcome":"unused"}"#,
         ),
     ]
 }
 
 /// What only the log of a simulated flight has.
-fn format_1_flight() -> Vec<(LogItem, &'static str, &'static str)> {
+fn format_2_flight() -> Vec<(LogItem, &'static str, &'static str)> {
     let truth = FlightTruth {
         time: Micros(110),
         state: BodyState {
@@ -1252,28 +1322,28 @@ fn format_1_flight() -> Vec<(LogItem, &'static str, &'static str)> {
         (
             LogItem::Truth(truth),
             "/truth",
-            r#"{"time_us":110,"position_ecef_m":[111.5,112.5,113.5],"velocity_ecef_m_s":[114.5,115.5,116.5],"attitude_body_to_ecef_wxyz":[0.16,0.08,0.88,0.44],"rate_rad_s":[117.5,118.5,119.5],"airspeed_m_s":120.5}"#,
+            r#"{"vehicle":3,"time_us":110,"position_ecef_m":[111.5,112.5,113.5],"velocity_ecef_m_s":[114.5,115.5,116.5],"attitude_body_to_ecef_wxyz":[0.16,0.08,0.88,0.44],"rate_rad_s":[117.5,118.5,119.5],"airspeed_m_s":120.5}"#,
         ),
         (
             actuators(121, ActuatorSettings::Multirotor(rotors)),
             "/actuators",
-            r#"{"time_us":121,"rotor_speeds_rad_s":[122.5,123.5,124.5,125.5]}"#,
+            r#"{"vehicle":3,"time_us":121,"rotor_speeds_rad_s":[122.5,123.5,124.5,125.5]}"#,
         ),
         (
             actuators(126, ActuatorSettings::FixedWing(surfaces)),
             "/actuators",
-            r#"{"time_us":126,"elevator_rad":127.5,"aileron_rad":128.5,"rudder_rad":129.5,"throttle":130.5}"#,
+            r#"{"vehicle":3,"time_us":126,"elevator_rad":127.5,"aileron_rad":128.5,"rudder_rad":129.5,"throttle":130.5}"#,
         ),
         (
             path_item(131, Some(137.5)),
             "/path",
-            r#"{"time_us":131,"leg":132,"closest_north_m":133.5,"closest_east_m":134.5,"closest_height_m":135.5,"cross_track_m":136.5,"remaining_m":137.5,"leg_course_rad":138.5,"course_rad":139.5,"course_rate_rad_s":140.5,"speed_m_s":141.5,"climb_rate_m_s":142.5}"#,
+            r#"{"vehicle":3,"time_us":131,"leg":132,"closest_north_m":133.5,"closest_east_m":134.5,"closest_height_m":135.5,"cross_track_m":136.5,"remaining_m":137.5,"leg_course_rad":138.5,"course_rad":139.5,"course_rate_rad_s":140.5,"speed_m_s":141.5,"climb_rate_m_s":142.5}"#,
         ),
         // An orbit without a number of turns has no end.
         (
             path_item(143, None),
             "/path",
-            r#"{"time_us":143,"leg":132,"closest_north_m":133.5,"closest_east_m":134.5,"closest_height_m":135.5,"cross_track_m":136.5,"remaining_m":null,"leg_course_rad":138.5,"course_rad":139.5,"course_rate_rad_s":140.5,"speed_m_s":141.5,"climb_rate_m_s":142.5}"#,
+            r#"{"vehicle":3,"time_us":143,"leg":132,"closest_north_m":133.5,"closest_east_m":134.5,"closest_height_m":135.5,"cross_track_m":136.5,"remaining_m":null,"leg_course_rad":138.5,"course_rad":139.5,"course_rate_rad_s":140.5,"speed_m_s":141.5,"climb_rate_m_s":142.5}"#,
         ),
     ]
 }
@@ -1303,19 +1373,21 @@ fn path_item(time: u64, remaining: Option<f64>) -> LogItem {
 }
 
 #[test]
-fn messages_of_format_1_read_as_their_items() {
-    let path = scratch("format_1_read");
-    let messages: Vec<_> = format_1().iter().map(|(_, topic, json)| (*topic, *json)).collect();
-    foreign_log(&path, Some("1"), &messages);
-    let items: Vec<_> = format_1().into_iter().map(|(item, _, _)| item).collect();
+fn messages_of_format_2_read_as_their_items() {
+    let path = scratch("format_2_read");
+    let messages: Vec<_> = format_2().iter().map(|(_, topic, json)| (*topic, *json)).collect();
+    foreign_log(&path, Some("2"), &messages);
+    let items: Vec<_> = format_2().into_iter().map(|(item, _, _)| item).collect();
     assert_same_bits(&read_log(&path), &items);
+    let mut records = LogReader::open(&path).unwrap();
+    assert!(records.all(|record| record.unwrap().vehicle == VehicleId(3)));
 }
 
 #[test]
-fn items_are_written_as_messages_of_format_1() {
-    let path = scratch("format_1_written");
-    let items: Vec<_> = format_1().into_iter().map(|(item, _, _)| item).collect();
-    write_log(&path, &items);
+fn items_are_written_as_messages_of_format_2() {
+    let path = scratch("format_2_written");
+    let items: Vec<_> = format_2().into_iter().map(|(item, _, _)| item).collect();
+    write_log_of(VehicleId(3), &path, &items);
     let bytes = fs::read(&path).unwrap();
     let written: Vec<_> = mcap::MessageStream::new(&bytes)
         .unwrap()
@@ -1325,7 +1397,7 @@ fn items_are_written_as_messages_of_format_1() {
             (message.channel.topic.clone(), json)
         })
         .collect();
-    let expected: Vec<_> = format_1()
+    let expected: Vec<_> = format_2()
         .iter()
         .map(|(_, topic, json)| ((*topic).to_owned(), (*json).to_owned()))
         .collect();

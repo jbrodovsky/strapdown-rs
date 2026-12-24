@@ -23,8 +23,8 @@ use strapdown_autopilot::{
     aerosonde, lost_limits,
 };
 use strapdown_physics::{
-    Aerosonde, Earth, Environment, FlightDynamics, Ground, Launcher, RangeErrors, SensorErrors, SensorSuite, Simulator,
-    SimulatorConfig, Touchdown, Wind,
+    Aerosonde, Earth, Environment, FlightDynamics, Ground, Launcher, RangeErrors, Seed, SensorErrors, SensorSuite,
+    Simulator, SimulatorConfig, Touchdown, Wind,
 };
 
 use crate::fixed_wing::{degrees, for_airframe, geometric, path_laws, sensors_with_airspeed};
@@ -269,7 +269,7 @@ impl Sortie {
             .unwrap()
             .with_ground(Ground::grass(origin().height()))
             .unwrap();
-        let sensors = SensorSuite::new(sensors(), self.seed).unwrap();
+        let sensors = SensorSuite::new(sensors(), Seed::single(self.seed)).unwrap();
         Simulator::new(dynamics, sensors, off, SimulatorConfig::default()).unwrap()
     }
 }

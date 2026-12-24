@@ -10,11 +10,11 @@ use strapdown::nalgebra::{Matrix3, SVector, UnitQuaternion, Vector3};
 use strapdown::uom::si::f64::{Angle, AngularVelocity, Area, Length, Mass, Velocity};
 use strapdown::uom::si::{angle, angular_velocity, area, length, mass, velocity};
 use strapdown::{
-    AngularRate, Body, Ecef, Frame, Geodetic, LinearVelocity, Micros, Ned, Position, RollPitchHeading, Rot, Vec3,
-    earth_rate,
+    AngularRate, Body, Ecef, Frame, Geodetic, LinearVelocity, Micros, NavError, Ned, Position, RollPitchHeading, Rot,
+    Vec3, earth_rate,
 };
 use strapdown_physics::{
-    AirRelative, Airframe, BodyState, Earth, Environment, FlightDynamics, Loads, MassProperties, Wind,
+    Airframe, BodyState, Conditions, Earth, Environment, FlightDynamics, Loads, MassProperties, Wind,
 };
 
 /// The step of the simulator, which is the one that flights use. Steps of 10 ms are as good.
@@ -89,21 +89,22 @@ fn slugs(number: f64, moments: [f64; 3]) -> MassProperties {
 impl Airframe<0> for NasaBody {
     type Actuators = ();
 
-    fn mass(&self) -> &MassProperties {
-        &self.mass
+    fn mass(&self, _: &SVector<f64, 0>) -> Result<MassProperties, NavError> {
+        Ok(self.mass)
     }
 
-    fn lag_rate(&self, _: &SVector<f64, 0>, (): &()) -> SVector<f64, 0> {
+    fn state_rate(&self, _: &SVector<f64, 0>, (): &(), _: &Conditions) -> SVector<f64, 0> {
         SVector::zeros()
     }
 
     /// The drag, and the damping of the rate relative to inertial space, as simulator 04 has it.
-    fn loads(&self, rate: &Vec3<Body, AngularRate>, _: &SVector<f64, 0>, air: &AirRelative) -> Loads {
+    fn loads(&self, _: &SVector<f64, 0>, conditions: &Conditions) -> Loads {
+        let Conditions { body, air, .. } = conditions;
         let velocity = air.velocity.si();
         let density_times_speed = air.air.density.value * velocity.norm();
         Loads {
             force: Vec3::from_si(velocity * (-0.5 * density_times_speed * self.drag_area.value)),
-            torque: Vec3::from_si(self.damping.component_mul(rate.si()) * density_times_speed),
+            torque: Vec3::from_si(self.damping.component_mul(body.rate.si()) * density_times_speed),
         }
     }
 }
