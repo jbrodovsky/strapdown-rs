@@ -38,7 +38,8 @@ change as it burns fuel or drops a stage.
 ## A robot on wheels
 
 `DifferentialRover` is a robot with two driven wheels. It has the same sensors and is a `Plant` too, but no forces: it goes
-where its wheels roll. It can do without an IMU. [Flat ground](navigation/flat-ground.md) has an example.
+where its wheels roll. It can do without an IMU, and with a magnetometer it needs a
+`magnetic_field`. [Flat ground](navigation/flat-ground.md) has an example.
 
 ## A closed loop
 

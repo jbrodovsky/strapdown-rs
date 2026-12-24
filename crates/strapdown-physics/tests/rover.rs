@@ -8,15 +8,15 @@
 #![cfg(test)]
 
 use strapdown::nalgebra::{Rotation2, Vector2, Vector3};
-use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Velocity};
-use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Time, Velocity};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, time, velocity};
 use strapdown::{
-    AccelBiasWalk, DifferentialDrive, Estimator, Geodetic, GyroBiasWalk, LatitudeLongitude, MeasurementReport, Micros,
-    Motion, NavError, NavState15, Outcome, PlanarConfig, PlanarNavigator, PlanarPose, PlanarStart, Plant, SensorEvent,
-    SensorSample, SensorSource, SourceId, TangentPlane, Vec3, WheelRates, mechanize,
+    AccelBiasWalk, DifferentialDrive, Estimator, Geodetic, GyroBiasWalk, LatitudeLongitude, MagneticField,
+    MeasurementReport, Micros, Motion, NavError, NavState15, Ned, Outcome, PlanarConfig, PlanarNavigator, PlanarPose,
+    PlanarStart, Plant, SensorEvent, SensorSample, SensorSource, SourceId, TangentPlane, Vec3, WheelRates, mechanize,
 };
 use strapdown_physics::{
-    DifferentialRover, ImuErrors, OdometryErrors, PoseErrors, RoverConfig, Seed, SensorErrors, SensorSuite,
+    DifferentialRover, ImuErrors, MagErrors, OdometryErrors, PoseErrors, RoverConfig, Seed, SensorErrors, SensorSuite,
     SimulatedPlant,
 };
 
@@ -213,6 +213,75 @@ fn a_perfect_imu_leads_to_where_the_robot_is() {
     let truth = rover.true_state();
     assert!((state.position - truth.position).norm() < meters(2e-3));
     assert!((state.velocity - truth.velocity).norm() < speed(1e-3));
+}
+
+/// A magnetometer without errors, and a field of 20 uT north, 2 uT east and 45 uT down.
+fn compass() -> (SensorErrors, Vec3<Ned, MagneticField>) {
+    let microteslas = MagneticFluxDensity::new::<magnetic_flux_density::microtesla>;
+    let mag = MagErrors {
+        noise: microteslas(0.0),
+        bias: microteslas(0.0),
+        bias_time_constant: Time::new::<time::second>(1.0),
+        limit: microteslas(200.0),
+        interval: Micros(TICK as u64),
+        first_at: Micros(0),
+        delay: Micros(0),
+    };
+    let errors = SensorErrors {
+        mag: Some(mag),
+        ..SensorErrors::new(ImuErrors::perfect())
+    };
+    let field = Vec3::north_east_down::<magnetic_flux_density::microtesla>(20.0, 2.0, 45.0);
+    (errors, field)
+}
+
+#[test]
+fn a_magnetometer_reads_the_field_along_the_axes_of_the_robot() {
+    let (errors, field) = compass();
+    // What is ahead of the robot and to its right, in uT.
+    for (heading, ahead, right) in [
+        (0.0, 20.0, 2.0),
+        (90.0, 2.0, -20.0),
+        (180.0, -20.0, -2.0),
+        (270.0, -2.0, 20.0),
+    ] {
+        let config = RoverConfig {
+            imu_interval: None,
+            magnetic_field: Some(field),
+            ..RoverConfig::new(plane(), drive())
+        };
+        let pose = PlanarPose {
+            heading: degrees(heading),
+            ..PlanarPose::default()
+        };
+        let suite = SensorSuite::new(errors, Seed::single(1)).unwrap();
+        let mut rover = DifferentialRover::new(config, suite, Micros(0), pose).unwrap();
+        let Some(SensorSample::Mag(sample)) = rover.next().unwrap().map(|event| event.sample) else {
+            panic!("no sample of the magnetometer")
+        };
+        let expected = Vector3::new(ahead, right, 45.0) * 1e-6;
+        assert!((sample.field.si() - expected).norm() < 1e-15, "{heading}: {sample:?}");
+    }
+}
+
+#[test]
+fn a_magnetometer_without_a_usable_field_is_refused() {
+    let (errors, field) = compass();
+    let refusal = |magnetic_field| {
+        let config = RoverConfig {
+            magnetic_field,
+            ..RoverConfig::new(plane(), drive())
+        };
+        let suite = SensorSuite::new(errors, Seed::single(1)).unwrap();
+        DifferentialRover::new(config, suite, Micros(0), PlanarPose::default()).err()
+    };
+    assert_eq!(refusal(Some(field)), None);
+    let what = "rover magnetic field: a magnetometer needs one";
+    assert_eq!(refusal(None), Some(NavError::Invalid { what }));
+    assert!(matches!(
+        refusal(Some(field * f64::NAN)),
+        Some(NavError::NonFinite { .. })
+    ));
 }
 
 #[test]
