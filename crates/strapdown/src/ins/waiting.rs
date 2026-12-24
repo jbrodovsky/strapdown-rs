@@ -5,23 +5,35 @@ use core::mem;
 use super::gates::Decision;
 use crate::{
     BaroSample, FixVelocity, GnssFix, MagSample, MeasurementKind, MeasurementReport, Micros, NavError, Outcome,
+    PositionFix, VelocityFix,
 };
 
-/// What a sensor other than the IMU measured.
+/// What a sensor other than the IMU measured. `X` is what this library doesn't know.
 #[derive(Clone, Copy, Debug)]
-pub(super) enum Measurement {
+pub(super) enum Measurement<X> {
     Gnss(GnssFix),
     Baro(BaroSample),
     Mag(MagSample),
+    Position(PositionFix),
+    Velocity(VelocityFix),
+    Custom {
+        measurement: X,
+        kind: MeasurementKind,
+        degrees_of_freedom: u8,
+    },
 }
 
-impl Measurement {
-    /// Checks that the numbers can be used. The error names the bad one.
+impl<X> Measurement<X> {
+    /// Checks that the numbers can be used. The error names the bad one. Those of a custom measurement have been
+    /// checked before.
     pub(super) fn check(&self) -> Result<(), NavError> {
         match self {
             Self::Gnss(fix) => fix.check(),
             Self::Baro(sample) => sample.check(),
             Self::Mag(sample) => sample.check(),
+            Self::Position(fix) => fix.check(),
+            Self::Velocity(fix) => fix.check(),
+            Self::Custom { .. } => Ok(()),
         }
     }
 
@@ -38,6 +50,13 @@ impl Measurement {
             }
             Self::Baro(_) => [Some((MeasurementKind::BaroHeight, 1)), None],
             Self::Mag(_) => [Some((MeasurementKind::MagHeading, 1)), None],
+            Self::Position(fix) => [Some((MeasurementKind::Position(fix.source), 3)), None],
+            Self::Velocity(fix) => [Some((MeasurementKind::Velocity(fix.source), 3)), None],
+            Self::Custom {
+                kind,
+                degrees_of_freedom,
+                ..
+            } => [Some((*kind, *degrees_of_freedom)), None],
         }
     }
 }
@@ -47,12 +66,12 @@ pub(super) type Decisions = [Option<Decision>; 2];
 
 /// A measurement and the time at which it was valid.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Stamped {
+pub(super) struct Stamped<X> {
     pub(super) measured_at: Micros,
-    pub(super) measurement: Measurement,
+    pub(super) measurement: Measurement<X>,
 }
 
-impl Stamped {
+impl<X> Stamped<X> {
     /// Reports each part of the measurement: with the decision on it, or as unused if there is none.
     pub(super) fn report(&self, decisions: Decisions, report: &mut dyn FnMut(MeasurementReport)) {
         for (part, decision) in self.measurement.parts().into_iter().zip(decisions) {
@@ -74,7 +93,8 @@ impl Stamped {
         self.report([None; 2], report);
     }
 
-    /// Whether `other` is from the same sensor.
+    /// Whether `other` is from the same sensor. All position fixes count as one, and so do all velocity fixes
+    /// and all custom measurements.
     fn has_the_sensor_of(&self, other: &Self) -> bool {
         mem::discriminant(&self.measurement) == mem::discriminant(&other.measurement)
     }
@@ -89,16 +109,24 @@ const PER_SENSOR: usize = 4;
 /// When a sensor has too many, the one with the latest stamp goes, not the oldest. The oldest is the
 /// next to be fused, while one stamped far ahead by mistake is never the oldest: a few of those
 /// would fill every slot and keep out all good ones.
-#[derive(Clone, Copy, Debug, Default)]
-pub(super) struct Waiting {
-    /// In the order in which they came, with the free slots at the end. There are enough for all three sensors, and
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Waiting<X> {
+    /// In the order in which they came, with the free slots at the end. There are enough for all six sensors, and
     /// one for a measurement that is one too many.
-    slots: [Option<Stamped>; 3 * PER_SENSOR + 1],
+    slots: [Option<Stamped<X>>; 6 * PER_SENSOR + 1],
 }
 
-impl Waiting {
+impl<X> Default for Waiting<X> {
+    fn default() -> Self {
+        Self {
+            slots: [const { None }; 6 * PER_SENSOR + 1],
+        }
+    }
+}
+
+impl<X: Copy> Waiting<X> {
     /// Adds a measurement. If its sensor now has five, the latest of them is removed and returned.
-    pub(super) fn insert(&mut self, stamped: Stamped) -> Option<Stamped> {
+    pub(super) fn insert(&mut self, stamped: Stamped<X>) -> Option<Stamped<X>> {
         let Some(free) = self.slots.iter_mut().find(|slot| slot.is_none()) else {
             return Some(stamped);
         };
@@ -113,7 +141,7 @@ impl Waiting {
 
     /// Removes and returns the oldest measurement, if it is no later than `time`. Of several with the same stamp, it
     /// is the one that came first.
-    pub(super) fn take_oldest_until(&mut self, time: Micros) -> Option<Stamped> {
+    pub(super) fn take_oldest_until(&mut self, time: Micros) -> Option<Stamped<X>> {
         let (oldest, stamped) = self.waiting().min_by_key(|(_, stamped)| stamped.measured_at)?;
         if stamped.measured_at > time {
             return None;
@@ -122,13 +150,13 @@ impl Waiting {
     }
 
     /// The measurements in the order in which they came, each with the index of its slot.
-    fn waiting(&self) -> impl Iterator<Item = (usize, &Stamped)> {
+    fn waiting(&self) -> impl Iterator<Item = (usize, &Stamped<X>)> {
         let slots = self.slots.iter().enumerate();
         slots.filter_map(|(index, slot)| Some((index, slot.as_ref()?)))
     }
 
     /// Empties a slot and moves the ones after it up.
-    fn remove(&mut self, index: usize) -> Option<Stamped> {
+    fn remove(&mut self, index: usize) -> Option<Stamped<X>> {
         let from_there = self.slots.get_mut(index..)?;
         from_there.rotate_left(1);
         from_there.last_mut()?.take()

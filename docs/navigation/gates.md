@@ -27,7 +27,8 @@ be a way back.
 | `forced_after` | 5 | the fifth failure in a row is fused all the same |
 
 - Position and velocity have a gate each. If the position of a fix is rejected, its velocity is still tried.
-- **Only GNSS has a way back.** It is the reference. A barometer or a magnetometer that is rejected is dropped.
+- **Only GNSS has a way back.** It is the reference. A barometer or a magnetometer that is rejected is dropped, and so is
+  a fix from [another source](../extending/measurements.md) or a measurement of your own.
 - **A receiver that is wrong for five fixes in a row has the fifth fused.** Set `forced_after` to `None` if you would
   rather have a filter that never gives in. It may then never find its way back.
 

@@ -10,8 +10,8 @@ use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Magn
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, velocity};
 use strapdown::{
     AirspeedSample, BaroSample, Body, Covariance, Ecef, FixVelocity, Frame, GnssFix, ImuIncrement, MagSample,
-    MeasurementKind, MeasurementReport, Micros, NavSolution, Outcome, Quantity, RangeSample, Rot, SensorEvent,
-    SensorSample, StartBiases, StartSigmas, StartState, UnitOf, Vec3,
+    MeasurementKind, MeasurementReport, Micros, NavSolution, Outcome, PositionFix, Quantity, RangeSample, Rot,
+    SensorEvent, SensorSample, SourceId, StartBiases, StartSigmas, StartState, UnitOf, Vec3, VelocityFix,
 };
 use strapdown_physics::VehicleId;
 
@@ -596,6 +596,84 @@ impl From<RangeRecord> for SensorEvent {
 }
 
 #[derive(Serialize, Deserialize)]
+pub(super) struct PositionRecord {
+    measured_at_us: u64,
+    available_at_us: u64,
+    source: u8,
+    position_ecef_m: Triple,
+    covariance_ned_m2: Rows<3>,
+    lever_arm_body_m: Triple,
+}
+
+impl PositionRecord {
+    pub(super) fn new(event: &SensorEvent, fix: &PositionFix) -> Self {
+        Self {
+            measured_at_us: event.measured_at.0,
+            available_at_us: event.available_at.0,
+            source: fix.source.0,
+            position_ecef_m: components::<length::meter, _, _>(fix.position),
+            covariance_ned_m2: rows(&fix.covariance),
+            lever_arm_body_m: components::<length::meter, _, _>(fix.lever_arm),
+        }
+    }
+}
+
+impl From<PositionRecord> for SensorEvent {
+    fn from(record: PositionRecord) -> Self {
+        let fix = PositionFix {
+            source: SourceId(record.source),
+            position: vector::<length::meter, _, _>(record.position_ecef_m),
+            covariance: covariance(record.covariance_ned_m2),
+            lever_arm: vector::<length::meter, _, _>(record.lever_arm_body_m),
+        };
+        event(
+            record.measured_at_us,
+            record.available_at_us,
+            SensorSample::Position(fix),
+        )
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct VelocityFixRecord {
+    measured_at_us: u64,
+    available_at_us: u64,
+    source: u8,
+    velocity_ned_m_s: Triple,
+    covariance_ned_m2_s2: Rows<3>,
+    lever_arm_body_m: Triple,
+}
+
+impl VelocityFixRecord {
+    pub(super) fn new(event: &SensorEvent, fix: &VelocityFix) -> Self {
+        Self {
+            measured_at_us: event.measured_at.0,
+            available_at_us: event.available_at.0,
+            source: fix.source.0,
+            velocity_ned_m_s: components::<velocity::meter_per_second, _, _>(fix.velocity),
+            covariance_ned_m2_s2: rows(&fix.covariance),
+            lever_arm_body_m: components::<length::meter, _, _>(fix.lever_arm),
+        }
+    }
+}
+
+impl From<VelocityFixRecord> for SensorEvent {
+    fn from(record: VelocityFixRecord) -> Self {
+        let fix = VelocityFix {
+            source: SourceId(record.source),
+            velocity: vector::<velocity::meter_per_second, _, _>(record.velocity_ned_m_s),
+            covariance: covariance(record.covariance_ned_m2_s2),
+            lever_arm: vector::<length::meter, _, _>(record.lever_arm_body_m),
+        };
+        event(
+            record.measured_at_us,
+            record.available_at_us,
+            SensorSample::Velocity(fix),
+        )
+    }
+}
+
+#[derive(Serialize, Deserialize)]
 pub(super) struct SolutionRecord {
     time_us: u64,
     position_ecef_m: Triple,
@@ -656,6 +734,12 @@ enum KindRecord {
     GnssVelocity,
     BaroHeight,
     MagHeading,
+    /// With the number of the source.
+    Position(u8),
+    /// With the number of the source.
+    Velocity(u8),
+    /// With the number of the source.
+    Custom(u8),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -675,6 +759,9 @@ impl ReportRecord {
             MeasurementKind::GnssVelocity => KindRecord::GnssVelocity,
             MeasurementKind::BaroHeight => KindRecord::BaroHeight,
             MeasurementKind::MagHeading => KindRecord::MagHeading,
+            MeasurementKind::Position(source) => KindRecord::Position(source.0),
+            MeasurementKind::Velocity(source) => KindRecord::Velocity(source.0),
+            MeasurementKind::Custom(source) => KindRecord::Custom(source.0),
             _ => return None,
         };
         Some(Self {
@@ -701,6 +788,9 @@ impl From<ReportRecord> for MeasurementReport {
                 KindRecord::GnssVelocity => MeasurementKind::GnssVelocity,
                 KindRecord::BaroHeight => MeasurementKind::BaroHeight,
                 KindRecord::MagHeading => MeasurementKind::MagHeading,
+                KindRecord::Position(source) => MeasurementKind::Position(SourceId(source)),
+                KindRecord::Velocity(source) => MeasurementKind::Velocity(SourceId(source)),
+                KindRecord::Custom(source) => MeasurementKind::Custom(SourceId(source)),
             },
             nis: record.nis.map(|nis| nis.0),
             degrees_of_freedom: record.degrees_of_freedom,

@@ -39,6 +39,7 @@ caused it.
 
 The IMU is a small one for drones, on a vehicle that shakes, and its 178 m are those of one flight. Another
 seed gives another number. Other sensors help: a barometer keeps the height, and a magnetometer the heading.
+With [positions from a map or distances to beacons](../extending/measurements.md), the error stops growing.
 
 ## What to do about it
 

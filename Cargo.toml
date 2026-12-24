@@ -122,6 +122,9 @@ cast_precision_loss = "allow"
 # Serde's derive writes an enum with the keys of each variant, and a variant with braces and no key, which is how one
 # refuses every key, gives an empty one.
 empty_enums = "allow"
+# A method with `&self` of a type without values, as the measurement that an `Ins` takes by default is, can only match on
+# `*self`. It can't be called either.
+uninhabited_references = "allow"
 # Equations are transcribed with parallel names (prior/posterior, gain/gain_matrix) on purpose.
 similar_names = "allow"
 many_single_char_names = "allow"

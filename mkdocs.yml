@@ -102,6 +102,7 @@ nav:
       - tool/index.md
       - Import and replay: tool/replay.md
   - Making it yours:
+      - Measurements of your own: extending/measurements.md
       - Estimators of your own: extending/parts.md
       - Firmware: extending/firmware.md
   - Comparison: comparison.md

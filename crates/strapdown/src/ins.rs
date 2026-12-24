@@ -3,6 +3,7 @@
 //! [`Ins`] is the standard [`Estimator`]. It works with any Gaussian filter from `estimate` that
 //! accepts this library's models ([`InsFilter`]), and knows nothing about which one it has.
 
+mod custom;
 mod gap;
 mod gates;
 mod waiting;
@@ -18,13 +19,14 @@ use crate::state::{narrow, wide};
 use crate::{
     AngularRate, BaroModel, BaroSample, Body, Covariance, Ecef, EcefPoint, Estimator, FixVelocity, Geodetic, GnssFix,
     GroundVelocityModel, ImuIncrement, InsFilter, InsNoise, MagModel, MagSample, MagneticField, MeasurementReport,
-    Micros, Motion, NavError, NavSolution, NavState, Ned, Position, PositionModel, Quantity, Rot, SensorEvent,
-    SensorSample, Vec3, VelocityModel, mechanize, pressure_height,
+    Micros, Motion, NavError, NavSolution, NavState, Ned, Position, PositionFix, PositionModel, Quantity, Rot,
+    SensorEvent, SensorSample, Vec3, VelocityFix, VelocityModel, mechanize, pressure_height,
 };
 use gap::{Gap, OpenGap};
 use gates::{Decision, Gates};
 use waiting::{Decisions, Measurement, Stamped, Waiting};
 
+pub use custom::{CustomMeasurement, CustomUpdate, Fused, NoCustom};
 pub use gates::GateConfig;
 
 /// The settings of an [`Ins`].
@@ -165,7 +167,8 @@ impl InsConfig {
 /// An inertial navigation system that is corrected by GNSS, a barometer and a magnetometer.
 ///
 /// `F` is the filter, for example an `estimate` EKF or UKF: changing one for the other changes
-/// only the line that makes it. `T`, `E` and `N` are those of its [`NavState`].
+/// only the line that makes it. `T`, `E` and `N` are those of its [`NavState`]. `X` is a
+/// [measurement of one's own](CustomMeasurement), and can be left out if there is none.
 ///
 /// # Events
 ///
@@ -184,6 +187,11 @@ impl InsConfig {
 ///   [`magnetic_field`](InsConfig::magnetic_field). Without them, every sample is reported as unused, and its
 ///   numbers aren't looked at. The magnetometer corrects the heading, but [not the
 ///   tilt](crate::mag#what-the-model-leaves-out).
+/// - **Position and velocity from another source:** a [`PositionFix`] or a [`VelocityFix`] is fused, waits or is too late
+///   as a fix is, and up to four of each wait, whichever source they are from. They need no setting, and say themselves
+///   which point they are about.
+/// - **Measurements that this library doesn't know:** they come through [`handle_custom`](Self::handle_custom) and are
+///   treated in the same way. [`CustomMeasurement`] says how to make one.
 /// - **Several measurements with the same stamp** are fused in the order in which they came.
 /// - **Gap in the IMU data:** it must start at the current time, and the next IMU interval or gap
 ///   must start at its end. The first sample after it says how to [get across](#gaps-in-the-imu-data). Until that
@@ -192,7 +200,7 @@ impl InsConfig {
 ///   because no [`MeasurementKind`](crate::MeasurementKind) stands for them.
 ///
 /// The position of a fix is fused first, then its velocity if it has one, with one
-/// [`MeasurementReport`] each. A sample of a barometer or a magnetometer has one too.
+/// [`MeasurementReport`] each. Every other measurement has one too.
 /// [`SensorEvent::available_at`] is not used.
 ///
 /// # Gaps in the IMU data
@@ -265,11 +273,11 @@ impl InsConfig {
 ///
 /// If the config has a [`gate`](InsConfig::gate), a measurement that looks wrong is not fused, and
 /// is reported as [`Outcome::Rejected`](crate::Outcome::Rejected) with its normalised innovation
-/// squared. Positions, full velocities, ground velocities, heights and headings have a gate each. So if
+/// squared. Positions, full velocities, ground velocities, heights and headings have a gate each, and what is from any other source is judged apart from them. So if
 /// the position of a fix is rejected, its velocity is still tried. By default, the rejection of a position or
 /// velocity also makes the filter less sure of what was measured, and the fifth failure in a row of one kind is
 /// fused all the same, reported as [`Outcome::Forced`](crate::Outcome::Forced), so that a filter that was itself
-/// wrong finds its way back. A height or a heading that is rejected changes nothing. [`GateConfig`] says why.
+/// wrong finds its way back. Anything else that is rejected changes nothing. [`GateConfig`] says why.
 ///
 /// # Examples
 ///
@@ -352,7 +360,7 @@ impl InsConfig {
 /// # Ok::<(), strapdown::NavError>(())
 /// ```
 #[derive(Clone, Debug)]
-pub struct Ins<F, T, const E: usize, const N: usize> {
+pub struct Ins<F, T, const E: usize, const N: usize, X = NoCustom> {
     filter: F,
     config: InsConfig,
     gates: Option<Gates<T>>,
@@ -367,11 +375,27 @@ pub struct Ins<F, T, const E: usize, const N: usize> {
     /// The gap in the IMU data that began at `current`, until the filter is across it.
     gap: Option<OpenGap>,
     /// Never holds a measurement from before `current`.
-    waiting: Waiting,
+    waiting: Waiting<X>,
 }
 
 impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize> Ins<F, T, E, N> {
     /// An INS that runs `filter`, whose state is the one at `start`.
+    ///
+    /// # Errors
+    ///
+    /// Returns what [`with_custom`](Self::with_custom) does.
+    pub fn new(filter: F, start: Micros, config: InsConfig) -> Result<Self, NavError> {
+        Self::with_custom(filter, start, config)
+    }
+}
+
+impl<F, T, const E: usize, const N: usize, X> Ins<F, T, E, N, X>
+where
+    F: InsFilter<T, E, N>,
+    T: RealField + Copy,
+    X: CustomMeasurement<F, T>,
+{
+    /// An INS that runs `filter`, whose state is the one at `start`, and that also takes measurements of the type `X`.
     ///
     /// # Errors
     ///
@@ -380,7 +404,7 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     /// modeled is negative, if the config has a magnetic field but the filter no [states](NavState#extra-states) for
     /// the bias of the magnetometer, if the filter interval is zero, if the gate's probability is not between 0 and 1
     /// or rounds to one of them in `T`, and if its inflation is below 1 or not finite. Both say which one it is.
-    pub fn new(filter: F, start: Micros, config: InsConfig) -> Result<Self, NavError> {
+    pub fn with_custom(filter: F, start: Micros, config: InsConfig) -> Result<Self, NavError> {
         config.check()?;
         if config.magnetic_field.is_some() && E < 4 {
             return Err(NavError::Invalid {
@@ -415,6 +439,34 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     /// than the [`filter_interval`](InsConfig::filter_interval).
     pub const fn filter_time(&self) -> Micros {
         self.filter_time
+    }
+
+    /// Takes in a measurement that this library doesn't know and that was valid at `measured_at`. It is fused, waits or is
+    /// too late as described for [`Ins`], and `report` is called as in [`handle`](Estimator::handle).
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of [`CustomMeasurement::check`], and then nothing has changed. If the measurement is fused at
+    /// once, returns that of [`CustomMeasurement::fuse`], and [`NavError::Filter`] if the filter can't predict to its
+    /// time. Either way it is then reported as [`Outcome::Unused`](crate::Outcome::Unused). If it waits, a later call of
+    /// `handle` returns these.
+    pub fn handle_custom(
+        &mut self,
+        measured_at: Micros,
+        measurement: X,
+        report: &mut dyn FnMut(MeasurementReport),
+    ) -> Result<(), NavError> {
+        measurement.check()?;
+        let measurement = Measurement::Custom {
+            kind: measurement.kind(),
+            degrees_of_freedom: measurement.degrees_of_freedom(),
+            measurement,
+        };
+        let stamped = Stamped {
+            measured_at,
+            measurement,
+        };
+        self.handle_measurement(stamped, report)
     }
 
     /// Takes in an IMU sample whose interval ends at `end`. If a gap came before it, that is bridged first.
@@ -516,7 +568,7 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     /// passed, or if this INS can't use any of its kind.
     fn handle_measurement(
         &mut self,
-        stamped: Stamped,
+        stamped: Stamped<X>,
         report: &mut dyn FnMut(MeasurementReport),
     ) -> Result<(), NavError> {
         if !self.can_use(&stamped.measurement) {
@@ -537,9 +589,11 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     }
 
     /// Whether the state and the settings have what it takes to use a measurement like this one.
-    fn can_use(&self, measurement: &Measurement) -> bool {
+    fn can_use(&self, measurement: &Measurement<X>) -> bool {
         match measurement {
-            Measurement::Gnss(_) => true,
+            Measurement::Gnss(_) | Measurement::Position(_) | Measurement::Velocity(_) | Measurement::Custom { .. } => {
+                true
+            }
             // `Ins::new` lets no filter without states for the magnetometer's bias have a field.
             Measurement::Baro(_) => E > 0,
             Measurement::Mag(_) => self.config.magnetic_field.and_then(horizontal).is_some(),
@@ -596,7 +650,7 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     /// reported as unused.
     fn predict_to_measurement(
         &mut self,
-        stamped: &Stamped,
+        stamped: &Stamped<X>,
         noise: &InsNoise,
         report: &mut dyn FnMut(MeasurementReport),
     ) -> Result<(), NavError> {
@@ -604,7 +658,7 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     }
 
     /// Updates the filter, which is at the time of the measurement, with each part of it, and reports them.
-    fn fuse(&mut self, stamped: &Stamped, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
+    fn fuse(&mut self, stamped: &Stamped<X>, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
         let mut decisions = Decisions::default();
         let result = self.update(&stamped.measurement, &mut decisions);
         stamped.report(decisions, report);
@@ -613,7 +667,7 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
 
     /// Updates the filter with each part of `measurement` and notes the decisions. If the position of a fix
     /// fails, its velocity is not tried; if it is only rejected, the velocity is.
-    fn update(&mut self, measurement: &Measurement, decisions: &mut Decisions) -> Result<(), NavError> {
+    fn update(&mut self, measurement: &Measurement<X>, decisions: &mut Decisions) -> Result<(), NavError> {
         let [first, second] = decisions;
         match measurement {
             Measurement::Gnss(fix) => {
@@ -622,6 +676,13 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
             }
             Measurement::Baro(sample) => *first = Some(self.update_height(sample)?),
             Measurement::Mag(sample) => *first = self.update_heading(sample)?,
+            Measurement::Position(fix) => *first = Some(self.update_other_position(fix)?),
+            Measurement::Velocity(fix) => *first = Some(self.update_other_velocity(fix)?),
+            Measurement::Custom {
+                measurement,
+                degrees_of_freedom,
+                ..
+            } => *first = self.update_custom(measurement, *degrees_of_freedom)?,
         }
         Ok(())
     }
@@ -684,6 +745,40 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
         Ok(Some(gates::update(&mut self.filter, gate, &model, &turn)?))
     }
 
+    /// Updates the filter with a position that isn't from GNSS, unless its gate rejects that.
+    fn update_other_position(&mut self, fix: &PositionFix) -> Result<Decision, NavError> {
+        let model = PositionModel::of_other(fix)?;
+        let gate = self.gates.as_mut().map(|gates| gates.others.for_dimension::<3>());
+        let measurement = EcefPoint::new(fix.position);
+        Ok(gates::update(&mut self.filter, gate, &model, &measurement)?)
+    }
+
+    /// Updates the filter with a velocity that isn't from GNSS, unless its gate rejects that.
+    fn update_other_velocity(&mut self, fix: &VelocityFix) -> Result<Decision, NavError> {
+        let place = self.filter.mean().position;
+        let model = VelocityModel::new(&place, &fix.covariance, fix.lever_arm, self.gyro_rate())?;
+        let velocity = Geodetic::from_ecef(&place)?.ned_to_ecef() * fix.velocity;
+        let gate = self.gates.as_mut().map(|gates| gates.others.for_dimension::<3>());
+        Ok(gates::update(
+            &mut self.filter,
+            gate,
+            &model,
+            &velocity.si().map(narrow),
+        )?)
+    }
+
+    /// Lets a custom measurement update the filter, unless its gate rejects that or it shows nothing.
+    fn update_custom(&mut self, measurement: &X, degrees_of_freedom: u8) -> Result<Option<Decision>, NavError> {
+        let update = CustomUpdate {
+            gyro_rate: self.gyro_rate(),
+            filter: &mut self.filter,
+            gates: self.gates.as_mut().map(|gates| &mut gates.others),
+            degrees_of_freedom,
+        };
+        let Fused(decision) = measurement.fuse(update)?;
+        Ok(decision)
+    }
+
     /// What the gyroscope read over the newest IMU interval.
     fn gyro_rate(&self) -> Vec3<Body, AngularRate> {
         self.previous
@@ -691,7 +786,12 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     }
 }
 
-impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize> Estimator for Ins<F, T, E, N> {
+impl<F, T, const E: usize, const N: usize, X> Estimator for Ins<F, T, E, N, X>
+where
+    F: InsFilter<T, E, N>,
+    T: RealField + Copy,
+    X: CustomMeasurement<F, T>,
+{
     /// Takes in one event, as described for [`Ins`].
     ///
     /// # Errors
@@ -724,6 +824,8 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
             SensorSample::Gnss(fix) => Measurement::Gnss(fix),
             SensorSample::Baro(sample) => Measurement::Baro(sample),
             SensorSample::Mag(sample) => Measurement::Mag(sample),
+            SensorSample::Position(fix) => Measurement::Position(fix),
+            SensorSample::Velocity(fix) => Measurement::Velocity(fix),
             // Nothing fuses these yet.
             SensorSample::Airspeed(_) | SensorSample::Range(_) => return Ok(()),
         };
@@ -780,6 +882,9 @@ mod aiding_tests;
 
 #[cfg(test)]
 mod gap_tests;
+
+#[cfg(test)]
+mod outside_tests;
 
 #[cfg(test)]
 mod tests {

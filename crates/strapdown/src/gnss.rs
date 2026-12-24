@@ -21,8 +21,8 @@ use uom::si::f64::Velocity;
 use crate::process::attitude_matrix;
 use crate::state::{narrow, wide};
 use crate::{
-    AngularRate, Body, Covariance, Ecef, Geodetic, LinearVelocity, NavError, NavState, Ned, Position, Quantity, Vec3,
-    earth_rate,
+    AngularRate, Body, Covariance, Ecef, Geodetic, LinearVelocity, NavError, NavState, Ned, Position, PositionFix,
+    Quantity, Vec3, earth_rate,
 };
 
 /// What a GNSS receiver reports at one time.
@@ -272,11 +272,28 @@ impl<T: RealField + Copy> PositionModel<T> {
     /// Returns [`NavError::NonFinite`] if the fix's position holds a NaN or an infinity, and
     /// [`NavError::NearEarthCentre`] if it is within 50 km of the Earth's centre.
     pub fn new(fix: &GnssFix, lever_arm: Vec3<Body, Position>) -> Result<Self, NavError> {
+        Self::at(&fix.position, &fix.position_covariance, lever_arm)
+    }
+
+    /// The model of a position from any other source, of the point at `lever_arm`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NavError::NonFinite`] if the position holds a NaN or an infinity, and
+    /// [`NavError::NearEarthCentre`] if it is within 50 km of the Earth's centre.
+    pub fn of_other(fix: &PositionFix) -> Result<Self, NavError> {
+        Self::at(&fix.position, &fix.covariance, fix.lever_arm)
+    }
+
+    /// The model of a `position` with this `covariance`, of the point at `lever_arm`.
+    fn at(
+        position: &Vec3<Ecef, Position>,
+        covariance: &Covariance<Ned, Position>,
+        lever_arm: Vec3<Body, Position>,
+    ) -> Result<Self, NavError> {
         Ok(Self {
             lever_arm,
-            noise: ned_covariance_in_ecef(&fix.position, &fix.position_covariance)?
-                .si()
-                .map(narrow),
+            noise: ned_covariance_in_ecef(position, covariance)?.si().map(narrow),
         })
     }
 }
@@ -504,7 +521,7 @@ pub(crate) fn is_finite<const R: usize, const C: usize>(matrix: &SMatrix<f64, R,
 const LARGEST_ASYMMETRY: f64 = 1e-6;
 
 /// Whether `matrix` can be a covariance: symmetric but for rounding, and positive definite.
-fn is_covariance<const R: usize>(matrix: &SMatrix<f64, R, R>) -> bool {
+pub(crate) fn is_covariance<const R: usize>(matrix: &SMatrix<f64, R, R>) -> bool {
     let variances = matrix.diagonal();
     let scales = variances * variances.transpose();
     let differences = matrix - matrix.transpose();

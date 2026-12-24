@@ -2,7 +2,7 @@
 
 use crate::{
     AngularRate, Body, Covariance, Ecef, LinearAcceleration, LinearVelocity, Micros, NavError, Ned, Position, Rot,
-    RotationVector, SensorEvent, Vec3,
+    RotationVector, SensorEvent, SourceId, Vec3,
 };
 
 /// Turns sensor events into a navigation solution.
@@ -17,9 +17,10 @@ use crate::{
 ///   `Ins`, or any other estimator, in a type that implements this trait.
 /// - **How the state and its uncertainty change with time:** write a filter with a process model of its own, and let an
 ///   `Ins` run it. [`InsFilter`](crate::InsFilter) says how.
+/// - **What is fused:** give an `Ins` a [`CustomMeasurement`](crate::CustomMeasurement), with a model of its own.
 /// - **The states themselves**, or everything: implement this trait from scratch. It has two functions.
 ///
-/// `examples/own_estimators.rs` in `strapdown-examples` has one of each of the first two.
+/// `examples/own_estimators.rs` in `strapdown-examples` has one of each of the first two, and `examples/beacon.rs` one of the third.
 ///
 /// # IMU data without holes
 ///
@@ -84,6 +85,14 @@ pub enum MeasurementKind {
     BaroHeight,
     /// The turn about the vertical that a magnetometer shows.
     MagHeading,
+    /// A position from this source, which is no GNSS receiver: a [`PositionFix`](crate::PositionFix), or a
+    /// [`CustomMeasurement`](crate::CustomMeasurement) that shows as much.
+    Position(SourceId),
+    /// A velocity from this source, which is no GNSS receiver: a [`VelocityFix`](crate::VelocityFix), or a
+    /// [`CustomMeasurement`](crate::CustomMeasurement) that shows as much.
+    Velocity(SourceId),
+    /// Another [`CustomMeasurement`](crate::CustomMeasurement) from this source.
+    Custom(SourceId),
 }
 
 /// What an [`Estimator`] did with a measurement.

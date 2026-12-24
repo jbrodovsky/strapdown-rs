@@ -33,6 +33,14 @@
 //! one to 10 m/s within 20 s, the heading was trusted in 99 of 100 flights, and in 19 of them while it was more than 15
 //! degrees off, for up to 69 s and by 40 in the worst.
 //!
+//! # Fixes that aren't from GNSS
+//!
+//! A [`PositionFix`](crate::PositionFix), or any other report of [`MeasurementKind::Position`], shows what the position of
+//! a GNSS fix shows, and one of [`MeasurementKind::Velocity`] what its velocity shows, from the first one that is fused
+//! on. So a vehicle that has lost GNSS can still trust its position. All sources of a position are judged as one, and all
+//! of a velocity: if half of their last ten measurements were rejected, none of them counts. They don't show the heading,
+//! because many are too coarse for that. A [`MeasurementKind::Custom`] shows nothing here.
+//!
 //! # What it can't see
 //!
 //! **A magnetic field that comes on board in a hover.** The magnetometer goes on being fused, so the heading counts as
@@ -92,7 +100,7 @@ const SHOWS_HEADING: f64 = 2.0;
 ///
 /// | Quantity | Its deviation is the RMS of | Shown by |
 /// |---|---|---|
-/// | [`Position`](Self::Position) | the distance along the ground | the positions of fixes |
+/// | [`Position`](Self::Position) | the distance along the ground | the positions of fixes, also [others](self#fixes-that-arent-from-gnss) |
 /// | [`Height`](Self::Height) | the height | the positions of fixes, the barometer |
 /// | [`Velocity`](Self::Velocity) | the speed, in all directions | the velocities and positions of fixes |
 /// | [`Tilt`](Self::Tilt) | the angle between down and where the solution has it | the velocities and positions of fixes |
@@ -112,13 +120,22 @@ pub enum NavQuantity {
 }
 
 impl NavQuantity {
-    /// The kinds of measurement that show it. Fixes also show the heading, but only while the vehicle accelerates.
+    /// The kinds of measurement that show it, beside those that [aren't from GNSS](Self::is_shown_by_other). Fixes also show the heading, but only while the vehicle accelerates.
     const fn shown_by(self) -> &'static [MeasurementKind] {
         match self {
             Self::Position => &[MeasurementKind::GnssPosition],
             Self::Height => &[MeasurementKind::GnssPosition, MeasurementKind::BaroHeight],
             Self::Velocity | Self::Tilt => &[MeasurementKind::GnssVelocity, MeasurementKind::GnssPosition],
             Self::Heading => &[MeasurementKind::MagHeading],
+        }
+    }
+
+    /// Whether a fix that isn't from GNSS shows it.
+    const fn is_shown_by_other(self, kind: MeasurementKind) -> bool {
+        match kind {
+            MeasurementKind::Position(_) => !matches!(self, Self::Heading),
+            MeasurementKind::Velocity(_) => matches!(self, Self::Velocity | Self::Tilt),
+            _ => false,
         }
     }
 }
@@ -283,6 +300,10 @@ pub struct NavHealth {
     solved: Micros,
     deviations: Deviations,
     records: [Record; 4],
+    /// Of all positions that aren't from GNSS, from the first that was fused on.
+    other_positions: Option<Record>,
+    /// The same for the velocities.
+    other_velocities: Option<Record>,
     motion: Motion,
 }
 
@@ -310,6 +331,8 @@ impl NavHealth {
                 fused: solution.time,
                 wrong: 0,
             }),
+            other_positions: None,
+            other_velocities: None,
             motion: Motion::default(),
         })
     }
@@ -320,6 +343,11 @@ impl NavHealth {
             .iter_mut()
             .filter(|record| record.kind == report.kind)
             .for_each(|record| record.add(report));
+        match report.kind {
+            MeasurementKind::Position(_) => Record::add_to(&mut self.other_positions, report),
+            MeasurementKind::Velocity(_) => Record::add_to(&mut self.other_velocities, report),
+            _ => {}
+        }
         self.motion.add_report(report);
     }
 
@@ -353,9 +381,11 @@ impl NavHealth {
     /// Checks that something that shows `quantity` was fused not long ago, and isn't usually rejected.
     fn check_measured(&self, quantity: NavQuantity, now: Micros) -> Result<(), Doubt> {
         let records = || {
-            self.records
-                .iter()
+            let known = self.records.iter();
+            let others = self.other_positions.iter().chain(&self.other_velocities);
+            known
                 .filter(|record| quantity.shown_by().contains(&record.kind))
+                .chain(others.filter(|record| quantity.is_shown_by_other(record.kind)))
         };
         let by_motion = self.motion.heading_shown.filter(|_| quantity == NavQuantity::Heading);
         let believed = records().filter(|record| !record.is_rejected());
@@ -422,6 +452,21 @@ struct Record {
 }
 
 impl Record {
+    /// Adds `report` to a record that begins with the first measurement that is fused.
+    fn add_to(record: &mut Option<Self>, report: &MeasurementReport) {
+        let is_fused = matches!(report.outcome, Outcome::Accepted | Outcome::Forced);
+        if record.is_none() && is_fused {
+            *record = Some(Self {
+                kind: report.kind,
+                fused: report.measured_at,
+                wrong: 0,
+            });
+        }
+        if let Some(record) = record {
+            record.add(report);
+        }
+    }
+
     fn add(&mut self, report: &MeasurementReport) {
         let looked_wrong = match report.outcome {
             Outcome::Accepted => false,
@@ -526,7 +571,7 @@ mod tests {
     use super::{Doubt, HealthLimits, NavHealth, NavQuantity};
     use crate::{
         Covariance, Geodetic, LatitudeLongitude, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution,
-        Outcome, Rot, Vec3,
+        Outcome, Rot, SourceId, Vec3,
     };
 
     use MeasurementKind::{BaroHeight, GnssPosition, GnssVelocity, MagHeading};
@@ -712,6 +757,32 @@ mod tests {
         assert_eq!(trusted_with(&[GnssVelocity]), [velocity, Tilt]);
         assert_eq!(trusted_with(&[BaroHeight]), [Height]);
         assert_eq!(trusted_with(&[MagHeading]), [Heading]);
+    }
+
+    const MAP: MeasurementKind = MeasurementKind::Position(SourceId(1));
+
+    #[test]
+    fn other_fixes_show_what_those_of_gnss_do_but_no_heading() {
+        assert_eq!(trusted_with(&[MAP]), [Position, Height, NavQuantity::Velocity, Tilt]);
+        let velocity = MeasurementKind::Velocity(SourceId(1));
+        assert_eq!(trusted_with(&[velocity]), [NavQuantity::Velocity, Tilt]);
+        assert_eq!(trusted_with(&[MeasurementKind::Custom(SourceId(1))]), []);
+    }
+
+    /// GNSS is jammed, and something else still finds the position.
+    #[test]
+    fn another_position_makes_up_for_fixes_that_are_rejected() {
+        let mut health = health();
+        go_on(&mut health, GnssPosition, START, 10, Rejected);
+        // One that was never fused proves nothing.
+        go_on(&mut health, MAP, START, 1, Rejected);
+        let doubted = Err(Doubt::Rejected);
+        let position = |health: &NavHealth| health.check(Position, START);
+        assert_eq!(position(&health), doubted);
+        go_on(&mut health, MAP, START, 10, Accepted);
+        assert_eq!(position(&health), Ok(()));
+        go_on(&mut health, MAP, START, 5, Rejected);
+        assert_eq!(position(&health), doubted);
     }
 
     #[test]

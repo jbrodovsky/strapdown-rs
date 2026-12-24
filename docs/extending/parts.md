@@ -1,6 +1,7 @@
 # Estimators of your own
 
-Whatever takes sensor events and always has a solution is an `Estimator`. There are three ways to one, from the least work
+Whatever takes sensor events and always has a solution is an `Estimator`. If only a sensor is missing,
+a [measurement of your own](measurements.md) is less work. There are three ways to an estimator, from the least work
 to the most freedom:
 
 1. **Change what an `Ins` gives out.** Wrap it, and pass the events on.
