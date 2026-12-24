@@ -31,8 +31,11 @@ use crate::{Geodetic, Position};
 ///     mounting * seen
 /// }
 /// # let ahead = Vec3::from_si(strapdown::nalgebra::Vector3::z());
-/// # let found = from_the_vehicle(Rot::identity(), ahead);
-/// # assert_eq!(found.get::<length::meter>().z, 1.0);
+/// # // Its right, down and forwards are the vehicle's right, down and forwards, in another order.
+/// # let axes = strapdown::nalgebra::Quaternion::new(0.5, 0.5, 0.5, 0.5);
+/// # let mounting = Rot::from_raw(strapdown::nalgebra::UnitQuaternion::from_quaternion(axes));
+/// # let found = from_the_vehicle(mounting, ahead);
+/// # assert_eq!(found, Vec3::forward_right_down::<length::meter>(1.0, 0.0, 0.0));
 /// ```
 pub trait Frame {}
 
@@ -476,6 +479,33 @@ pub struct Rot<Source: Frame, Target: Frame> {
 }
 
 impl<Local: NorthEastDown> Rot<Body, Local> {
+    /// The attitude of a level vehicle that heads north: its forward, right and down axes point north, east and
+    /// down.
+    ///
+    /// # Examples
+    ///
+    /// A [`NavState`](crate::NavState) holds the attitude against the Earth-fixed axes. [`Geodetic::ned_to_ecef`]
+    /// takes it there:
+    ///
+    /// ```
+    /// use strapdown::uom::si::f64::{Angle, Length};
+    /// use strapdown::uom::si::{angle, length};
+    /// use strapdown::{Body, Ecef, Geodetic, LatitudeLongitude, Rot};
+    ///
+    /// let place = Geodetic::new(
+    ///     LatitudeLongitude {
+    ///         latitude: Angle::new::<angle::degree>(45.0),
+    ///         longitude: Angle::new::<angle::degree>(-75.0),
+    ///     },
+    ///     Length::new::<length::meter>(100.0),
+    /// )?;
+    /// let attitude: Rot<Body, Ecef> = place.ned_to_ecef() * Rot::level_north();
+    /// # Ok::<(), strapdown::NavError>(())
+    /// ```
+    pub fn level_north() -> Self {
+        Self::from_raw(UnitQuaternion::identity())
+    }
+
     /// The attitude of a vehicle with these `angles`.
     ///
     /// # Examples
@@ -554,12 +584,27 @@ impl<Local: NorthEastDown> Rot<Body, Local> {
     }
 }
 
-impl<Source: Frame, Target: Frame> Rot<Source, Target> {
-    /// The rotation between two frames whose axes coincide.
+impl<F: Frame> Rot<F, F> {
+    /// The rotation from a frame to itself, which changes nothing.
+    ///
+    /// # Examples
+    ///
+    /// Between two different frames there is none, even if it would fit the type that is asked for:
+    ///
+    /// ```compile_fail,E0308
+    /// use strapdown::{Body, Ecef, Rot};
+    ///
+    /// let attitude: Rot<Body, Ecef> = Rot::identity();
+    /// ```
+    ///
+    /// [`level_north`](Rot::level_north) is the attitude of a level vehicle that heads north. For two other
+    /// frames whose axes point the same way, [`from_raw`](Rot::from_raw) declares that they do.
     pub fn identity() -> Self {
         Self::from_raw(UnitQuaternion::identity())
     }
+}
 
+impl<Source: Frame, Target: Frame> Rot<Source, Target> {
     /// Declares that `quaternion` takes `Source` to `Target`. Nothing checks that it does.
     pub const fn from_raw(quaternion: UnitQuaternion<f64>) -> Self {
         Self {
@@ -800,8 +845,16 @@ mod tests {
     #[test]
     fn identity_leaves_a_vector_alone() {
         let v = Vec3::forward_right_down::<length::meter>(1.0, 2.0, 3.0);
+        assert_eq!(Rot::<Body, Body>::identity() * v, v);
+    }
+
+    #[test]
+    fn level_and_north_is_the_attitude_whose_angles_are_all_zero() {
+        let expected = Rot::<Body, Ned>::from_roll_pitch_heading(RollPitchHeading::default());
+        assert_eq!(Rot::<Body, Ned>::level_north(), expected);
+        let v = Vec3::forward_right_down::<length::meter>(1.0, 2.0, 3.0);
         assert_eq!(
-            Rot::<Body, Ned>::identity() * v,
+            Rot::<Body, Ltp>::level_north() * v,
             Vec3::north_east_down::<length::meter>(1.0, 2.0, 3.0)
         );
     }

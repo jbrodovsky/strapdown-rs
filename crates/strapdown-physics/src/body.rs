@@ -14,17 +14,19 @@ use strapdown::{Air, AngularRate, Body, Ecef, LinearVelocity, Position, Rot, Vec
 ///
 /// ```
 /// use strapdown::uom::si::{angular_velocity, length};
-/// use strapdown::{Rot, Vec3, earth_rate};
+/// use strapdown::{Geodetic, Rot, Vec3, earth_rate};
 /// use strapdown_physics::BodyState;
 ///
-/// let attitude = Rot::identity();
+/// let position = Vec3::earth_fixed::<length::meter>(6_378_137.0, 0.0, 0.0);
+/// let attitude = Geodetic::from_ecef(&position)?.ned_to_ecef() * Rot::level_north();
 /// let standing = BodyState {
-///     position: Vec3::earth_fixed::<length::meter>(6_378_137.0, 0.0, 0.0),
+///     position,
 ///     velocity: Vec3::zeros(),
 ///     attitude,
 ///     rate: attitude.inverse() * earth_rate(),
 /// };
 /// assert_eq!(standing.rate.norm().get::<angular_velocity::radian_per_second>(), 7.292_115e-5);
+/// # Ok::<(), strapdown::NavError>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BodyState {

@@ -36,7 +36,7 @@ impl Vehicle for StandIn {
     ) -> Result<AttitudeThrust, ControlFault> {
         self.command = *command;
         Ok(AttitudeThrust {
-            attitude: Rot::identity(),
+            attitude: Rot::level_north(),
             rate: Vec3::zeros(),
             thrust: Force::default(),
         })

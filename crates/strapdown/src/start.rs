@@ -21,7 +21,7 @@ use crate::{
 /// use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
 /// use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, velocity};
 /// use strapdown::{
-///     Body, Geodetic, LatitudeLongitude, Micros, NavState15, Ned, Rot, StartBiases, StartSigmas, StartState, Vec3,
+///     Geodetic, LatitudeLongitude, Micros, NavState15, Rot, StartBiases, StartSigmas, StartState, Vec3,
 /// };
 ///
 /// let place = Geodetic::new(
@@ -35,8 +35,7 @@ use crate::{
 ///     time: Micros(0),
 ///     position: place.to_ecef(),
 ///     velocity: Vec3::zeros(),
-///     // Level, and heading north.
-///     attitude: place.ned_to_ecef() * Rot::<Body, Ned>::identity(),
+///     attitude: place.ned_to_ecef() * Rot::level_north(),
 ///     // Nothing is known of them.
 ///     biases: StartBiases::default(),
 ///     sigmas: StartSigmas {

@@ -279,8 +279,8 @@ impl InsConfig {
 /// use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
 /// use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, velocity};
 /// use strapdown::{
-///     AccelBiasWalk, AccelNoise, BaroBiasWalk, Body, Estimator, Geodetic, GyroBiasWalk, GyroNoise, ImuIncrement,
-///     Ins, InsConfig, InsNoise, LatitudeLongitude, MagBiasWalk, Micros, NavState15, Ned, Rot, SensorEvent,
+///     AccelBiasWalk, AccelNoise, BaroBiasWalk, Estimator, Geodetic, GyroBiasWalk, GyroNoise, ImuIncrement,
+///     Ins, InsConfig, InsNoise, LatitudeLongitude, MagBiasWalk, Micros, NavState15, Rot, SensorEvent,
 ///     SensorSample, StartBiases, StartSigmas, StartState, Vec3,
 /// };
 ///
@@ -295,8 +295,7 @@ impl InsConfig {
 ///     time: Micros(0),
 ///     position: place.to_ecef(),
 ///     velocity: Vec3::zeros(),
-///     // Level, and heading north.
-///     attitude: place.ned_to_ecef() * Rot::<Body, Ned>::identity(),
+///     attitude: place.ned_to_ecef() * Rot::level_north(),
 ///     biases: StartBiases::default(),
 ///     sigmas: StartSigmas {
 ///         position: Length::new::<length::meter>(2.0),

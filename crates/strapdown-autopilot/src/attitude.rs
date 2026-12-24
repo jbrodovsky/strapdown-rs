@@ -401,7 +401,7 @@ mod tests {
     #[test]
     fn a_law_that_fails_is_a_control_fault() {
         let wanted = AttitudeThrust {
-            attitude: Rot::identity(),
+            attitude: Rot::level_north(),
             rate: Vec3::zeros(),
             thrust: Force::new::<force::newton>(20.0),
         };
@@ -409,7 +409,7 @@ mod tests {
             time: Micros(0),
             position: Vec3::zeros(),
             velocity: Vec3::zeros(),
-            attitude: Rot::identity(),
+            attitude: Rot::level_north(),
             rate: Vec3::from_si(Vector3::new(f64::NAN, 0.0, 0.0)),
             height: Length::new::<length::meter>(0.0),
             dynamic_pressure: None,
