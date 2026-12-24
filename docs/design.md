@@ -10,7 +10,7 @@ These are the ones that you will notice:
 | **Units and frames in the types** | v1 mixed up degrees and radians more than once |
 | **Heights from the ellipsoid, never from the flat plane** | The plane is 785 m off at 100 km |
 | **An alignment before the filter** | A filter at rest grows sure of a heading that nothing has measured |
-| **Only GNSS can force its way through a gate** | It is the reference. A barometer that is wrong for a second must not outvote it |
+| **Only a reference can force its way through a gate** | That is GNSS, or a position from the source that the caller trusts most. A barometer that is wrong for a second must not outvote it |
 | **General mathematics in other crates** | Filters, controllers and guidance laws are of use without a vehicle |
 
 ## Not in v2

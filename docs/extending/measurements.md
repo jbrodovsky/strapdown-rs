@@ -17,9 +17,12 @@ place, a match with a map, beacons. There are two ways to use them, and neither 
 `source` is a number that you choose. The reports give it back, as `MeasurementKind::Position(source)`, so you see which
 source fits and which doesn't.
 
-**Don't pass such a position off as a GNSS fix.** GNSS is the reference, and the fifth fix in a row that looks wrong is
-[fused all the same](../navigation/gates.md). A wrong match with a map would pull the filter away. One from another source is
-only dropped, and changes nothing.
+**Don't pass such a position off as a GNSS fix.** The reports then couldn't tell the two apart.
+
+`is_reference` says whom to believe if the source and the filter disagree. Without it, a position that looks wrong is only
+dropped, and changes nothing. With it, the fifth in a row is [fused all the same](../navigation/gates.md), as with GNSS. A
+vehicle in a hall with motion capture needs that, because nothing else can bring its filter back. But a wrong match with a
+map would then pull the filter away, so set it only for the source that you trust most.
 
 ## A model of your own
 

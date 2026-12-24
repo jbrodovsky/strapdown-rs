@@ -163,15 +163,15 @@ pub struct SourceId(pub u8);
 
 /// A position from something other than a GNSS receiver: a camera that recognises a place, a match with a map, beacons.
 ///
-/// **Don't pass such a position off as a [`GnssFix`].** An [`Ins`](crate::Ins) takes GNSS for its reference and lets it
-/// [force its way in](crate::GateConfig#the-ways-back-for-gnss-only), which would let a wrong match pull it away. And if
-/// GNSS is jammed, the reports have to show which of the two still fits.
+/// **Don't pass such a position off as a [`GnssFix`].** If GNSS is jammed, the reports have to show which of the two still
+/// fits. If this source is the one that you trust most, say so with [`is_reference`](Self::is_reference).
 ///
 /// Its errors have to be independent from one fix to the next, or the filter becomes too sure of itself. Those of a map
 /// often aren't: if it is wrong here, it is as wrong a metre further on. State a larger covariance then, or give fewer
 /// fixes. A position that a filter has smoothed with data of the same IMU counts those data twice.
 ///
-/// One that is [rejected](crate::Outcome::Rejected) changes nothing, not even how sure the filter is. **But no gate finds a
+/// One that is [rejected](crate::Outcome::Rejected) changes nothing, not even how sure the filter is, unless it is a
+/// reference. **But no gate finds a
 /// source that drifts away slowly**, by less than the uncertainty that it and the filter state. It pulls the solution
 /// along, and good GNSS fixes can then be the ones that look wrong.
 ///
@@ -213,6 +213,7 @@ pub struct SourceId(pub u8);
 ///         // The third is that of the height, which is only a guess here.
 ///         covariance: Covariance::from_standard_deviations::<length::meter>([20.0, 20.0, 1000.0]),
 ///         lever_arm: Vec3::zeros(),
+///         is_reference: false,
 ///     }),
 /// };
 /// # Ok::<(), strapdown::NavError>(())
@@ -228,6 +229,12 @@ pub struct PositionFix {
     pub covariance: Covariance<Ned, Position>,
     /// From the point that the state describes to the one whose position this is, along the axes of the IMU data.
     pub lever_arm: Vec3<Body, Position>,
+    /// Whether to believe this source rather than the filter if they disagree for long. An [`Ins`](crate::Ins) then lets it
+    /// [force its way in](crate::GateConfig#the-ways-back-for-a-reference) as it does GNSS.
+    ///
+    /// It takes that to bring back a filter that something else has led astray. But a source that is wrong then pulls the
+    /// filter away, so set this only for the source that is trusted most at the moment.
+    pub is_reference: bool,
 }
 
 impl PositionFix {

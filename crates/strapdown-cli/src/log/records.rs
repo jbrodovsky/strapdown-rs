@@ -603,6 +603,9 @@ pub(super) struct PositionRecord {
     position_ecef_m: Triple,
     covariance_ned_m2: Rows<3>,
     lever_arm_body_m: Triple,
+    /// Older logs don't have it.
+    #[serde(default)]
+    is_reference: bool,
 }
 
 impl PositionRecord {
@@ -614,6 +617,7 @@ impl PositionRecord {
             position_ecef_m: components::<length::meter, _, _>(fix.position),
             covariance_ned_m2: rows(&fix.covariance),
             lever_arm_body_m: components::<length::meter, _, _>(fix.lever_arm),
+            is_reference: fix.is_reference,
         }
     }
 }
@@ -625,6 +629,7 @@ impl From<PositionRecord> for SensorEvent {
             position: vector::<length::meter, _, _>(record.position_ecef_m),
             covariance: covariance(record.covariance_ned_m2),
             lever_arm: vector::<length::meter, _, _>(record.lever_arm_body_m),
+            is_reference: record.is_reference,
         };
         event(
             record.measured_at_us,
@@ -801,5 +806,20 @@ impl From<ReportRecord> for MeasurementReport {
                 OutcomeRecord::Unused => Outcome::Unused,
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_position_from_an_older_log_is_no_reference() {
+        let line = r#"{"measured_at_us":1,"available_at_us":2,"source":7,"position_ecef_m":[6.4e6,0.0,0.0],"covariance_ned_m2":[[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0]],"lever_arm_body_m":[0.0,0.0,0.0]}"#;
+        let record: PositionRecord = serde_json::from_str(line).unwrap();
+        let SensorSample::Position(fix) = SensorEvent::from(record).sample else {
+            panic!("another sample");
+        };
+        assert!(!fix.is_reference);
     }
 }
