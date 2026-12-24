@@ -375,7 +375,11 @@ impl LogWriter {
     }
 
     /// Starts a log in `file`, which is empty and is at `path`.
-    pub(crate) fn start(path: &Path, file: File) -> Result<Self, LogError> {
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`LogError`] if the file cannot be written.
+    pub fn start(path: &Path, file: File) -> Result<Self, LogError> {
         Self::start_in(path, Box::new(BufWriter::new(file)))
     }
 
