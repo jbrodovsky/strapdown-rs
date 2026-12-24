@@ -9,7 +9,7 @@
 //! |---|---|---|
 //! | Tilt | the mean specific force | the accelerometer's bias, over gravity |
 //! | Heading | the mean magnetic field, levelled with the tilt | see [below](#the-heading) |
-//! | Position | the mean of the fixes | that of one fix, along the axis where it is largest |
+//! | Position | the mean of the fixes of [one source](#where-the-position-comes-from) | that of one fix, along the axis where it is largest |
 //! | Velocity | zero | 0.1 m/s |
 //! | Gyroscope's bias | the mean rate of turn less the Earth's | what is left of the noise, and the walk since |
 //! | Barometer's bias | its mean height less that of the fixes | that of the height of one fix |
@@ -26,6 +26,19 @@
 //! the errors of the two belong together, but the start state has them apart. That does no harm. In 1,600 simulated
 //! flights, the mean normalised error squared of the 16 states besides the magnetometer's bias, which should be 16, was
 //! 13.7 at the end of the rest and between 16.1 and 16.3 in the minute of flight after it.
+//!
+//! # Where the position comes from
+//!
+//! From one source: GNSS, unless [`AlignmentConfig::position_from`] names another one, such as motion capture or a camera
+//! that sees markers. Two that disagree would show no movement, and nobody could say which is right. What this page says
+//! of the fixes then holds for the [`PositionFix`]es of that source, and GNSS isn't asked at all, not even for its
+//! velocity. A [`VelocityFix`](crate::VelocityFix) isn't used, so only the way shows that the vehicle drifts.
+//!
+//! **The source has to know the height too.** One number states how uncertain the position is, and it is that of the worst
+//! axis.
+//!
+//! [`Alignment::take_positions_from`] changes the source, for instance if the one before has fallen silent. The vehicle
+//! needn't stand for ten more seconds then, but the new source has to be heard for long enough:
 //!
 //! # How long a sensor has to be heard
 //!
@@ -185,8 +198,8 @@ use crate::error::check_zero_or_more;
 use crate::mag::horizontal;
 use crate::{
     BiasSigmas, Body, FixVelocity, Geodetic, GnssFix, ImuIncrement, InsConfig, InsNoise, MagneticField, Micros,
-    Movement, NavError, Ned, RollPitchHeading, Rot, SensorEvent, SensorSample, Standstill, StartBiases, StartSigmas,
-    StartState, Vec3, earth_rate,
+    Movement, NavError, Ned, Position, PositionFix, RollPitchHeading, Rot, SensorEvent, SensorSample, SourceId,
+    Standstill, StartBiases, StartSigmas, StartState, Vec3, earth_rate,
 };
 use averages::Averages;
 use rest::{HEARD_ENOUGH, Rest, beyond_doubt};
@@ -211,6 +224,16 @@ pub struct StatedHeading {
     pub sigma: Angle,
 }
 
+/// Which source an [`Alignment`] takes the [position](self#where-the-position-comes-from) from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PositionOrigin {
+    /// The receiver: each [`SensorSample::Gnss`].
+    #[default]
+    Gnss,
+    /// Each [`SensorSample::Position`] of this source.
+    Other(SourceId),
+}
+
 /// What an [`Alignment`] is told besides the [`InsConfig`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AlignmentConfig {
@@ -227,17 +250,21 @@ pub struct AlignmentConfig {
     /// and [agrees with itself](self#a-measurement-that-is-far-off). Without it, the start state has the deviation in
     /// `biases` for its bias.
     pub needs_barometer: bool,
+    /// Where the [position](self#where-the-position-comes-from) comes from.
+    pub position_from: PositionOrigin,
 }
 
 impl AlignmentConfig {
     /// The settings for an IMU with `noise` and for sensors with `biases`: the [limits](Movement::limits) that follow
-    /// from them, a heading from the magnetometer, and a barometer.
+    /// from them, a heading from the magnetometer, a barometer, and
+    /// positions from GNSS.
     pub fn new(noise: &InsNoise, biases: BiasSigmas) -> Self {
         Self {
             biases,
             limits: Movement::limits(noise, &biases),
             heading: None,
             needs_barometer: true,
+            position_from: PositionOrigin::Gnss,
         }
     }
 
@@ -270,7 +297,7 @@ impl AlignmentConfig {
 /// **It starts over whenever the vehicle moves**, and after a gap in the IMU data. The
 /// [module](self#a-vehicle-that-moves-slowly) says which slow movements it finds, and when.
 ///
-/// It remembers one mean per second and sensor, which take about 6 kB, however many samples there are.
+/// It remembers one mean per second and sensor, which take about 7 kB, however many samples there are.
 ///
 /// **Ask for the start before anything pushes the vehicle.** A push of 0.5 m/s^2 or more isn't noticed for 0.2 s, and a
 /// gentle one for longer: one of 0.2 m/s^2 for up to 0.5 s, and one of 0.1 for up to 3, by when the vehicle goes at
@@ -386,8 +413,8 @@ impl Alignment {
 
     /// Takes in one event.
     ///
-    /// Of the measurements, it uses those from after the vehicle was found to stand. Airspeeds and ranges change
-    /// nothing.
+    /// Of the measurements, it uses those from after the vehicle was found to stand. Airspeeds, ranges,
+    /// velocities that aren't from GNSS, and positions from [another source](AlignmentConfig::position_from) change nothing.
     ///
     /// # Errors
     ///
@@ -405,7 +432,8 @@ impl Alignment {
         match &event.sample {
             SensorSample::Imu(increment) => return self.handle_imu(event.measured_at, increment),
             SensorSample::ImuGap { .. } => self.start_over(),
-            SensorSample::Gnss(fix) => return self.handle_fix(event.measured_at, fix),
+            SensorSample::Gnss(fix) => return self.handle_gnss(event.measured_at, fix),
+            SensorSample::Position(fix) => return self.handle_other_position(event.measured_at, fix),
             SensorSample::Baro(sample) => {
                 sample.check()?;
                 if let Some(second) = self.second_of(event.measured_at) {
@@ -422,12 +450,28 @@ impl Alignment {
             }
             SensorSample::Airspeed(_)
             | SensorSample::Range(_)
-            | SensorSample::Position(_)
             | SensorSample::Velocity(_)
             | SensorSample::Odometry(_)
             | SensorSample::Heading(_) => {}
         }
         Ok(())
+    }
+
+    /// Takes the [position](self#where-the-position-comes-from) from `origin` from now on. If that is another source than
+    /// before, all fixes so far are forgotten. What the other sensors measured stays.
+    pub fn take_positions_from(&mut self, origin: PositionOrigin) {
+        if self.config.position_from == origin {
+            return;
+        }
+        self.config.position_from = origin;
+        if let Ok(rest) = &mut self.standing {
+            rest.forget_fixes();
+        }
+    }
+
+    /// Where the [position](self#where-the-position-comes-from) comes from at the moment.
+    pub const fn position_from(&self) -> PositionOrigin {
+        self.config.position_from
     }
 
     /// Forgets all measurements, for instance because the vehicle has flown since the last one. The next IMU sample may
@@ -455,7 +499,7 @@ impl Alignment {
         }
         let averages = rest.newest();
         let tilt = self.tilt(&averages);
-        let antenna = rest.position().and_then(Antenna::new);
+        let antenna = self.antenna(rest);
         let heading = self.heading(rest, &tilt);
         let baro_height = self.baro_height(rest);
         match (rest.too_short(), antenna, heading, baro_height) {
@@ -464,7 +508,7 @@ impl Alignment {
             }
             (standing, antenna, heading, baro_height) => Err(NotAligned {
                 standing,
-                fixes: antenna.err(),
+                fixes: antenna.err().map(|problem| self.missing_fixes(problem)),
                 heading: heading.err(),
                 baro_samples: baro_height.err(),
             }),
@@ -514,18 +558,44 @@ impl Alignment {
         }
     }
 
-    /// Adds a fix to what was measured at rest, unless its velocity says that the vehicle moves.
-    fn handle_fix(&mut self, measured_at: Micros, fix: &GnssFix) -> Result<(), NavError> {
+    /// Adds a fix of GNSS to what was measured at rest, unless its velocity says that the vehicle moves.
+    fn handle_gnss(&mut self, measured_at: Micros, fix: &GnssFix) -> Result<(), NavError> {
         fix.check()?;
+        if self.config.position_from != PositionOrigin::Gnss {
+            return Ok(());
+        }
         let velocity = velocity_along_ned(fix);
         let speed = velocity.and_then(|(velocity, covariance)| beyond_doubt(&velocity, &covariance));
         if let Some(speed) = speed {
             let speed = HiddenMovement::Speed(Velocity::new::<meter_per_second>(speed));
             self.start_over_because(Missing::HiddenMovement(speed));
         } else if let Some(second) = self.second_of(measured_at) {
-            second.add_fix(fix, velocity);
+            second.add_fix(&fix.position, &fix.position_covariance);
+            if let Some((velocity, covariance)) = velocity {
+                second.add_velocity(velocity, covariance);
+            }
         }
         Ok(())
+    }
+
+    /// Adds a position from another source than GNSS to what was measured at rest, if it is the one that is asked.
+    fn handle_other_position(&mut self, measured_at: Micros, fix: &PositionFix) -> Result<(), NavError> {
+        fix.check()?;
+        if self.config.position_from == PositionOrigin::Other(fix.source)
+            && let Some(second) = self.second_of(measured_at)
+        {
+            second.add_fix(&fix.position, &fix.covariance);
+            second.add_lever_arm(&fix.lever_arm);
+        }
+        Ok(())
+    }
+
+    /// What is missing if the source of the position has this problem.
+    const fn missing_fixes(&self, problem: SensorProblem) -> Missing {
+        match self.config.position_from {
+            PositionOrigin::Gnss => Missing::Fixes(problem),
+            PositionOrigin::Other(source) => Missing::Positions { source, problem },
+        }
     }
 
     fn start_over_because(&mut self, reason: Missing) {
@@ -551,6 +621,18 @@ impl Alignment {
         let uncertain = libm::sqrt(averages.averaged(accel.si()) + averages.walked(accel_bias.si()));
         let sigma = libm::hypot(self.config.biases.accel.value, uncertain) / force.si().norm();
         Tilt { levelled, sigma }
+    }
+
+    /// Where the antenna is, or whatever else the fixes are of.
+    fn antenna(&self, rest: &Rest) -> Result<Antenna, SensorProblem> {
+        let (position, covariance) = rest.position()?;
+        let place = Geodetic::from_ecef(&Vec3::from_si(position)).map_err(|_| SensorProblem::Silent)?;
+        let lever_arm = rest.lever_arm().map_or(self.ins.gnss_lever_arm, Vec3::from_si);
+        Ok(Antenna {
+            place,
+            lever_arm,
+            covariance,
+        })
     }
 
     /// The heading that the caller stated, or else that of the magnetometer.
@@ -602,7 +684,7 @@ impl Alignment {
         ));
         let to_ned = turn * tilt.levelled;
         let attitude = antenna.place.ned_to_ecef() * to_ned;
-        let lever_arm = self.ins.gnss_lever_arm;
+        let lever_arm = antenna.lever_arm;
         // The lever arm along down makes the antenna lower.
         let height = antenna.place.height().value + (to_ned * lever_arm).si().z;
         // A heading that is off turns the part of the Earth's rate that is along the ground.
@@ -645,18 +727,13 @@ struct Tilt {
     sigma: f64,
 }
 
-/// Where the antenna is.
+/// Where the antenna is, or whatever else the fixes are of.
 struct Antenna {
     place: Geodetic,
+    /// From the point that the state describes to it.
+    lever_arm: Vec3<Body, Position>,
     /// That of one fix along north, east and down, in m^2.
     covariance: Matrix3<f64>,
-}
-
-impl Antenna {
-    fn new((position, covariance): (Vector3<f64>, Matrix3<f64>)) -> Result<Self, SensorProblem> {
-        let place = Geodetic::from_ecef(&Vec3::from_si(position)).map_err(|_| SensorProblem::Silent)?;
-        Ok(Self { place, covariance })
-    }
 }
 
 /// How far a levelled magnetic field is off, as standard deviations.

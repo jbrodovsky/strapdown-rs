@@ -4,7 +4,9 @@ use nalgebra::{Matrix1, Matrix3, SMatrix, SVector, Vector1, Vector3};
 
 use crate::baro::height_deviation;
 use crate::standstill::ImuSum;
-use crate::{BaroSample, GnssFix, ImuIncrement, MagSample, Micros, NavError, pressure_height};
+use crate::{
+    BaroSample, Body, Covariance, Ecef, ImuIncrement, MagSample, Micros, NavError, Ned, Position, Vec3, pressure_height,
+};
 
 /// Independent measurements of the same `D` numbers, in SI units.
 #[derive(Clone, Copy, Debug)]
@@ -65,6 +67,8 @@ pub(super) struct Averages {
     pub(super) imu: ImuSum,
     /// The positions of the antenna along the Earth-fixed axes, with covariances along north, east and down.
     pub(super) antenna: Mean<3>,
+    /// The lever arms that the positions came with. None if they are from GNSS, whose lever arm is a setting.
+    pub(super) lever_arm: Mean<3>,
     /// The velocities of the antenna along north, east and down.
     pub(super) velocity: Mean<3>,
     /// What the barometer takes for the height.
@@ -79,6 +83,7 @@ impl Averages {
             since,
             imu: ImuSum::zero(),
             antenna: Mean::new(),
+            lever_arm: Mean::new(),
             velocity: Mean::new(),
             baro_height: Mean::new(),
             field: Mean::new(),
@@ -95,6 +100,7 @@ impl Averages {
             since: parts.first().map_or(Micros(0), |first| first.since),
             imu,
             antenna: Mean::of_all(parts.iter().map(|part| &part.antenna)),
+            lever_arm: Mean::of_all(parts.iter().map(|part| &part.lever_arm)),
             velocity: Mean::of_all(parts.iter().map(|part| &part.velocity)),
             baro_height: Mean::of_all(parts.iter().map(|part| &part.baro_height)),
             field: Mean::of_all(parts.iter().map(|part| &part.field)),
@@ -105,12 +111,25 @@ impl Averages {
         self.imu.add(increment);
     }
 
-    /// Adds a fix, and its velocity along north, east and down with a covariance if it has one.
-    pub(super) fn add_fix(&mut self, fix: &GnssFix, velocity: Option<(Vector3<f64>, Matrix3<f64>)>) {
-        self.antenna.add(*fix.position.si(), *fix.position_covariance.si());
-        if let Some((velocity, covariance)) = velocity {
-            self.velocity.add(velocity, covariance);
-        }
+    pub(super) fn add_fix(&mut self, position: &Vec3<Ecef, Position>, covariance: &Covariance<Ned, Position>) {
+        self.antenna.add(*position.si(), *covariance.si());
+    }
+
+    /// Adds the lever arm of a fix that brings its own.
+    pub(super) fn add_lever_arm(&mut self, lever_arm: &Vec3<Body, Position>) {
+        self.lever_arm.add(*lever_arm.si(), Matrix3::zeros());
+    }
+
+    /// Adds a velocity along north, east and down.
+    pub(super) fn add_velocity(&mut self, velocity: Vector3<f64>, covariance: Matrix3<f64>) {
+        self.velocity.add(velocity, covariance);
+    }
+
+    /// Forgets the fixes and all that came with them.
+    pub(super) fn forget_fixes(&mut self) {
+        self.antenna = Mean::new();
+        self.lever_arm = Mean::new();
+        self.velocity = Mean::new();
     }
 
     pub(super) fn add_baro(&mut self, sample: &BaroSample) -> Result<(), NavError> {

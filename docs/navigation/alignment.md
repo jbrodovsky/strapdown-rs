@@ -21,7 +21,7 @@ Don't run a filter while the vehicle stands. An `Alignment` takes its place. It 
 |---|---|
 | Tilt | the mean specific force |
 | Heading | the magnetometer, or a `StatedHeading` |
-| Position, and the bias of the barometer | the mean of the fixes |
+| Position, and the bias of the barometer | the mean of the fixes, from GNSS or [another source](#without-gnss) |
 | Velocity | zero, to within 0.1 m/s |
 | Bias of the gyroscopes | the mean rate, less that of the Earth |
 
@@ -37,6 +37,22 @@ It gets the same events as an `Ins`, and gives a start whenever you ask:
 
 As long as something is missing, `start` returns a `NotAligned` that says all of it, such as a sensor that was silent, a vehicle that moved or
 a fix that is far from the others. **It needs a fix at least every 5 s**, and 5 to 6 s of each sensor.
+
+## Without GNSS
+
+Any source of positions will do, such as motion capture or a camera that sees markers. Say which one:
+
+```rust
+let config = AlignmentConfig {
+    position_from: PositionOrigin::Other(SourceId(1)),
+    ..AlignmentConfig::new(&ins.noise, biases)
+};
+```
+
+The alignment then takes the `SensorSample::Position` events of source 1 and doesn't ask GNSS at all. It uses one source at
+a time, and `take_positions_from` changes it. The source also has to know the height.
+
+A `StatedHeading` and `needs_barometer: false` take the place of a magnetometer and a barometer.
 
 ## Example
 

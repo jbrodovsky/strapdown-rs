@@ -11,7 +11,7 @@ use uom::si::magnetic_flux_density::microtesla;
 use uom::si::velocity::meter_per_second;
 
 use super::rest::{HEARD_ENOUGH, STOOD_ENOUGH};
-use crate::{Micros, Movement};
+use crate::{Micros, Movement, SourceId};
 
 /// A movement that the IMU doesn't show, as in smooth, straight flight or in a slow turn. Something else does.
 ///
@@ -23,7 +23,7 @@ pub enum HiddenMovement {
     /// Gravity points this much elsewhere along the body axes than when the vehicle came to stand, so it tilts slowly.
     /// If it doesn't, the bias of the accelerometer has changed, as when that warms up.
     Tilt(Angle),
-    /// GNSS says that the vehicle is this far from where it came to stand, so it drifts.
+    /// The fixes say that the vehicle is this far from where it came to stand, so it drifts.
     Distance(Length),
     /// The magnetic field has changed by this much since the vehicle came to stand. So it turns slowly, or something
     /// nearby has moved or been switched on.
@@ -69,9 +69,16 @@ pub enum Missing {
         /// Why it had to start over, if it did because of this.
         after: Option<HiddenMovement>,
     },
-    /// There are no fixes that a start could rest on. If they [disagree](SensorProblem::Disagrees), one of them is
+    /// There are no fixes of GNSS that a start could rest on. If they [disagree](SensorProblem::Disagrees), one of them is
     /// wrong, or the vehicle flies.
     Fixes(SensorProblem),
+    /// The same, if the position is to come from [another source](crate::PositionOrigin::Other).
+    Positions {
+        /// The source.
+        source: SourceId,
+        /// What is wrong with its positions.
+        problem: SensorProblem,
+    },
     /// There are no samples of the barometer that a start could rest on.
     BaroSamples(SensorProblem),
     /// Nobody said which way the Earth's magnetic field points here:
@@ -113,7 +120,7 @@ impl fmt::Display for HiddenMovement {
             ),
             Self::Distance(distance) => write!(
                 f,
-                "GNSS says that it is {:.0} m from where it came to stand",
+                "its fixes say that it is {:.0} m from where it came to stand",
                 distance.get::<meter>()
             ),
             Self::FieldChange(change) => write!(
@@ -142,7 +149,7 @@ const fn full_seconds(time: Micros) -> u64 {
 
 impl SensorProblem {
     /// Says it of `sensor`.
-    fn write_for(self, f: &mut fmt::Formatter<'_>, sensor: &str) -> fmt::Result {
+    fn write_for(self, f: &mut fmt::Formatter<'_>, sensor: &dyn fmt::Display) -> fmt::Result {
         let needed = full_seconds(HEARD_ENOUGH);
         match self {
             Self::Silent => write!(f, "nothing from {sensor} in the last {needed} s"),
@@ -181,12 +188,13 @@ impl fmt::Display for Missing {
                 write!(f, "the vehicle has stood for only {stood} s, and has to for {needed} s")?;
                 after.map_or(Ok(()), |movement| write!(f, ", after it seemed to move: {movement}"))
             }
-            Self::Fixes(problem) => problem.write_for(f, "GNSS"),
-            Self::BaroSamples(problem) => problem.write_for(f, "the barometer"),
+            Self::Fixes(problem) => problem.write_for(f, &"GNSS"),
+            Self::Positions { source, problem } => problem.write_for(f, &format_args!("position source {}", source.0)),
+            Self::BaroSamples(problem) => problem.write_for(f, &"the barometer"),
             Self::MagneticModel => write!(f, "no heading: the Earth's magnetic field here isn't known"),
             Self::MagSamples(problem) => {
                 write!(f, "no heading: ")?;
-                problem.write_for(f, "the magnetometer")
+                problem.write_for(f, &"the magnetometer")
             }
             Self::FieldTooWeak { sigma } => write!(
                 f,
@@ -216,8 +224,8 @@ impl fmt::Display for Missing {
 pub struct NotAligned {
     /// Why the vehicle isn't said to stand, or its rest isn't enough yet.
     pub(super) standing: Option<Missing>,
-    /// What is wrong with the [`Missing::Fixes`].
-    pub(super) fixes: Option<SensorProblem>,
+    /// Why it has no position.
+    pub(super) fixes: Option<Missing>,
     /// Why it has no heading.
     pub(super) heading: Option<Missing>,
     /// What is wrong with the [`Missing::BaroSamples`].
@@ -237,9 +245,10 @@ impl NotAligned {
 
     /// Each thing that is missing, once.
     pub fn reasons(&self) -> impl Iterator<Item = Missing> {
-        let fixes = self.fixes.map(Missing::Fixes);
         let baro_samples = self.baro_samples.map(Missing::BaroSamples);
-        [self.standing, fixes, self.heading, baro_samples].into_iter().flatten()
+        [self.standing, self.fixes, self.heading, baro_samples]
+            .into_iter()
+            .flatten()
     }
 }
 
