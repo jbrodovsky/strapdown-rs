@@ -142,7 +142,8 @@ pub enum Outcome {
     /// It was fused.
     Accepted,
     /// It was fused although it looked wrong, because too many before it had been rejected. This only happens to the
-    /// position and velocity of a fix.
+    /// position and velocity of a GNSS fix, and to a [`PositionFix`](crate::PositionFix) that is a
+    /// [reference](crate::PositionFix::is_reference).
     Forced,
     /// It was not fused, because it looked wrong.
     Rejected,

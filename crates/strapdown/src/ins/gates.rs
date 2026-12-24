@@ -20,12 +20,13 @@ use crate::{NavError, Outcome};
 /// When a measurement counts as an outlier, and what is done about it.
 ///
 /// A measurement is an outlier if its normalised innovation squared (NIS) is larger than chance
-/// allows, given how sure the filter and the sensor are. An outlier isn't fused, unless it is from GNSS and too many of
-/// its kind came in a row.
+/// allows, given how sure the filter and the sensor are. An outlier isn't fused, unless it is from a reference and too
+/// many of its kind came in a row.
 ///
-/// # The ways back, for GNSS only
+/// # The ways back, for a reference
 ///
-/// The filter can also be the one that is wrong, so a fix has two ways back. By default, with each
+/// GNSS is a reference, and so is a [`PositionFix`](crate::PositionFix) that [says so](crate::PositionFix::is_reference).
+/// The filter can also be the one that is wrong, so a fix from a reference has two ways back. By default, with each
 /// rejection the filter becomes less sure of what the measurement observes, and the fifth failure in a row is
 /// fused whatever its NIS. **So a receiver that is wrong for five fixes in a row has the fifth
 /// fused.** How far that moves the estimate depends on how unsure the filter is: with an
@@ -38,13 +39,14 @@ use crate::{NavError, Outcome};
 /// two gates can take turns at this until the filter is lost for good. A receiver that states
 /// standard deviations much smaller than its errors can bring this about.
 ///
-/// **A barometer and a magnetometer have no way back**, because GNSS is the reference and they only help. A sample of
+/// **A barometer and a magnetometer have no way back**, because they only help. A sample of
 /// theirs that is rejected is dropped, and changes nothing. They take part again when they fit, or when the filter's
 /// own uncertainty has grown enough. They are fast, so five bad samples can come within a fraction of a second. If the
 /// fifth were forced, the filter would then reject good fixes, and the gates would take turns: in simulated flights, a
 /// barometer that was 30 m off for 5 seconds then cost up to 236 m of height.
 ///
-/// **The same goes for a [`PositionFix`](crate::PositionFix), a [`VelocityFix`](crate::VelocityFix) and a [`CustomMeasurement`](crate::CustomMeasurement)**, for
+/// **The same goes for any other [`PositionFix`](crate::PositionFix), a [`VelocityFix`](crate::VelocityFix) and a
+/// [`CustomMeasurement`](crate::CustomMeasurement)**, for
 /// the same reason: with a way back, a map that is wrong could force out a receiver that is right. If GNSS is lost and
 /// they are all that is left, the filter's uncertainty grows until they fit again.
 ///
@@ -93,7 +95,7 @@ pub struct GateConfig {
     pub probability: f64,
     /// The factor by which each rejection of a position or velocity multiplies the filter's variance of what was
     /// measured: 1 or more. It isn't for a height or a heading, which [have no way
-    /// back](Self#the-ways-back-for-gnss-only). The larger it is, the sooner a filter that is wrong finds its way back,
+    /// back](Self#the-ways-back-for-a-reference). The larger it is, the sooner a filter that is wrong finds its way back,
     /// but also the sooner a run of bad measurements is believed. At 1, a filter that is wrong and sure of itself may
     /// reject every measurement until one is [forced](Self::forced_after).
     pub inflation: f64,
@@ -111,7 +113,7 @@ pub struct GateConfig {
 const DEFAULT_FORCED_AFTER: u32 = 5;
 
 impl Default for GateConfig {
-    /// A probability of 0.999. For GNSS, after each rejection four times the variance, which is twice the
+    /// A probability of 0.999. For a reference, after each rejection four times the variance, which is twice the
     /// standard deviation, and the fifth failure in a row forced.
     fn default() -> Self {
         Self {
@@ -135,7 +137,7 @@ impl GateConfig {
         Ok(())
     }
 
-    /// A gate with the [ways back](Self#the-ways-back-for-gnss-only) that this asks for. A probability that `T` cannot
+    /// A gate with the [ways back](Self#the-ways-back-for-a-reference) that this asks for. A probability that `T` cannot
     /// tell from 0 or 1 is refused.
     pub(crate) fn gate<T, M>(&self) -> Result<Gate<T, M>, NavError>
     where
@@ -166,7 +168,7 @@ const BAD_FORCED_AFTER: NavError = NavError::Invalid {
 
 /// A gate for each kind of measurement, so that each kind is judged and counted by itself. Those of GNSS
 /// share the filter: a rejection also makes it less sure of what is correlated with the measurement.
-/// Those of the other sensors only reject.
+/// So does that of other references. Those of the other sensors only reject.
 #[derive(Clone, Debug)]
 pub(super) struct Gates<T> {
     pub(super) position: Gate<T, Const<3>>,
@@ -174,7 +176,9 @@ pub(super) struct Gates<T> {
     pub(super) ground_velocity: Gate<T, Const<2>>,
     pub(super) height: Gate<T, Const<1>>,
     pub(super) heading: Gate<T, Const<1>>,
-    /// For position fixes and custom measurements.
+    /// For position fixes that are a reference, other than those of GNSS. All their sources share it.
+    pub(super) reference: Gate<T, Const<3>>,
+    /// For other fixes and custom measurements.
     pub(super) others: PlainGates<T>,
 }
 
@@ -190,6 +194,7 @@ impl<T: RealField + Copy> Gates<T> {
             ground_velocity: config.gate()?,
             height: Gate::new(probability, only_reject).map_err(refused)?,
             heading: Gate::new(probability, only_reject).map_err(refused)?,
+            reference: config.gate()?,
             others: PlainGates::new(probability).map_err(refused)?,
         })
     }

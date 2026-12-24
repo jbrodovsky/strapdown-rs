@@ -278,9 +278,10 @@ impl InsConfig {
 /// is reported as [`Outcome::Rejected`](crate::Outcome::Rejected) with its normalised innovation
 /// squared. Positions, full velocities, ground velocities, heights and headings have a gate each, and what is from any other source is judged apart from them. So if
 /// the position of a fix is rejected, its velocity is still tried. By default, the rejection of a position or
-/// velocity also makes the filter less sure of what was measured, and the fifth failure in a row of one kind is
+/// velocity of GNSS also makes the filter less sure of what was measured, and the fifth failure in a row of one kind is
 /// fused all the same, reported as [`Outcome::Forced`](crate::Outcome::Forced), so that a filter that was itself
-/// wrong finds its way back. Anything else that is rejected changes nothing. [`GateConfig`] says why.
+/// wrong finds its way back. The same goes for a [`PositionFix`] that is a
+/// [reference](crate::PositionFix::is_reference). Anything else that is rejected changes nothing. [`GateConfig`] says why.
 ///
 /// # Examples
 ///
@@ -748,10 +749,17 @@ where
         Ok(Some(gates::update(&mut self.filter, gate, &model, &turn)?))
     }
 
-    /// Updates the filter with a position that isn't from GNSS, unless its gate rejects that.
+    /// Updates the filter with a position that isn't from GNSS, unless its gate rejects that. Only the gate of a reference
+    /// has a way back.
     fn update_other_position(&mut self, fix: &PositionFix) -> Result<Decision, NavError> {
         let model = PositionModel::of_other(fix)?;
-        let gate = self.gates.as_mut().map(|gates| gates.others.for_dimension::<3>());
+        let gate = self.gates.as_mut().map(|gates| {
+            if fix.is_reference {
+                &mut gates.reference
+            } else {
+                gates.others.for_dimension::<3>()
+            }
+        });
         let measurement = EcefPoint::new(fix.position);
         Ok(gates::update(&mut self.filter, gate, &model, &measurement)?)
     }

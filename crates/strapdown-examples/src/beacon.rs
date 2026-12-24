@@ -205,6 +205,7 @@ fn map_event(time: Micros, position: Vec3<Ecef, Position>) -> SensorEvent {
             position,
             covariance: Covariance::from_standard_deviations::<length::meter>([MAP_SIGMA; 3]),
             lever_arm: Vec3::zeros(),
+            is_reference: false,
         }),
     }
 }

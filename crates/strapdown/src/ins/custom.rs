@@ -28,7 +28,7 @@ use crate::{AngularRate, Body, InsFilter, MeasurementKind, NavError, NavState, V
 ///
 /// - It is fused at its own time, and waits if the IMU data don't cover that yet. **Up to four wait**, whichever source
 ///   they are from. If one image shows several landmarks, put them into one measurement.
-/// - The [gate](crate::GateConfig) judges it, and it has [no way back](crate::GateConfig#the-ways-back-for-gnss-only).
+/// - The [gate](crate::GateConfig) judges it, and it has [no way back](crate::GateConfig#the-ways-back-for-a-reference).
 /// - There is one [`MeasurementReport`](crate::MeasurementReport) on it.
 ///
 /// For several sensors, make an enum with a variant for each, and pass each call on to what is inside.
@@ -221,7 +221,7 @@ impl<F, T: RealField + Copy> CustomUpdate<'_, F, T> {
 #[derive(Clone, Copy, Debug)]
 pub struct Fused(pub(super) Option<Decision>);
 
-/// Gates that only reject, for all measurements that [aren't from GNSS](crate::GateConfig#the-ways-back-for-gnss-only)
+/// Gates that only reject, for all measurements that [aren't from GNSS](crate::GateConfig#the-ways-back-for-a-reference)
 /// and that have one to six numbers.
 ///
 /// The limit of a gate takes long to work out, so all are made at the start. As they have no way back, it doesn't matter

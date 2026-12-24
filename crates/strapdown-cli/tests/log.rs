@@ -211,6 +211,7 @@ fn other_position(source: u8, position: [f64; 3], variances: Matrix3<f64>, lever
         position: Vec3::from_si(position.into()),
         covariance: Covariance::from_si(variances),
         lever_arm: Vec3::from_si(lever_arm.into()),
+        is_reference: source == 255,
     })
 }
 
@@ -1331,7 +1332,7 @@ fn format_2_other_fixes() -> Vec<(LogItem, &'static str, &'static str)> {
                 ),
             ),
             "/position",
-            r#"{"vehicle":3,"measured_at_us":123,"available_at_us":124,"source":7,"position_ecef_m":[125.5,126.5,127.5],"covariance_ned_m2":[[128.0,129.0,130.0],[131.0,132.0,133.0],[134.0,135.0,136.0]],"lever_arm_body_m":[137.5,138.5,139.5]}"#,
+            r#"{"vehicle":3,"measured_at_us":123,"available_at_us":124,"source":7,"position_ecef_m":[125.5,126.5,127.5],"covariance_ned_m2":[[128.0,129.0,130.0],[131.0,132.0,133.0],[134.0,135.0,136.0]],"lever_arm_body_m":[137.5,138.5,139.5],"is_reference":false}"#,
         ),
         (
             sample(

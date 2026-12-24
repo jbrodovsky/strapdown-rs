@@ -17,9 +17,31 @@ place, a match with a map, beacons. There are two ways to use them, and neither 
 `source` is a number that you choose. The reports give it back, as `MeasurementKind::Position(source)`, so you see which
 source fits and which doesn't.
 
-**Don't pass such a position off as a GNSS fix.** GNSS is the reference, and the fifth fix in a row that looks wrong is
-[fused all the same](../navigation/gates.md). A wrong match with a map would pull the filter away. One from another source is
-only dropped, and changes nothing.
+**Don't pass such a position off as a GNSS fix.** The reports then couldn't tell the two apart.
+
+`is_reference` says whom to believe if the source and the filter disagree. Without it, a position that looks wrong is only
+dropped, and changes nothing. With it, the fifth in a row is [fused all the same](../navigation/gates.md), as with GNSS. A
+vehicle in a hall with motion capture needs that, because nothing else can bring its filter back. But a wrong match with a
+map would then pull the filter away, so set it only for the source that you trust most.
+
+In this example, GNSS leads a filter 30 m astray within a minute. Then a better source takes over, good to 2 m along each axis:
+
+```bash
+cargo run --release -p strapdown-examples --example led_astray
+```
+
+```text
+20 flights, as a reference:
+  largest error from 10 s after the change on: 3.6 m (best) 4.6 m (median) 10.5 m (worst)
+  fixes rejected: 5 of 91 at most
+20 flights, as any other source:
+  largest error from 10 s after the change on: 19.1 m (best) 45.3 m (median) 1095.6 m (worst)
+  fixes rejected: 87 of 91 at most
+```
+
+![The first flight. As a reference, the source brings the error from 27 m down to 1 m within 3 s. As any other source it is rejected for 19 s](../figures/led_astray.svg)
+
+In other flights it is worse. A filter that rejects its only source drifts away with the IMU, until it is unsure enough to believe the source again.
 
 ## A model of your own
 
