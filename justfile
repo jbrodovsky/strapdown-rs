@@ -9,8 +9,35 @@ setup:
 build:
     cargo build --release --workspace --all-features
 
+# Runs every blocking command of .github/workflows/rust.yml and python.yml that this machine can;
+# keep them in sync. Two things in rust.yml have no recipe: its macOS and Windows runs, and the two
+# advisory jobs (platform-spread and semver), which never block a merge.
+#
+# Don't export RUSTFLAGS or RUSTDOCFLAGS here: they would replace the flags in .cargo/config.toml.
+#
+# Every CI job that runs on one machine, in order.
+ci: fmt clippy test check-python
+
+# rustfmt: check formatting.
+fmt:
+    cargo fmt --all -- --check
+
+# clippy, on both feature configurations that CI gates on.
+clippy:
+    cargo clippy -p strapdown-core --all-targets --no-default-features --locked -- -D warnings
+    cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+
+# The all-features half compiles libhdf5 and libnetcdf from source: it needs cmake 3.26 and a C++ compiler.
+# Build and test both feature configurations.
+test:
+    cargo build -p strapdown-core --no-default-features --locked
+    cargo test -p strapdown-core --no-default-features --locked
+    cargo build --workspace --no-default-features --locked
+    cargo test --workspace --all-features --locked
+
 # Lint and test the Python half, the same four commands .github/workflows/python.yml runs.
 check-python:
+    uv sync --frozen
     uv run ruff check
     uv run ruff format --check
     uv run pytest -q
