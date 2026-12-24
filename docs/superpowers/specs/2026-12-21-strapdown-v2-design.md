@@ -244,6 +244,19 @@ What it costs who doesn't use it: an `Ins` with 15 states in `f64` grew from 5.2
 
 What it leaves out: the state has no copy of an earlier one, so how far a camera moved between two images goes in only as a mean velocity. A custom measurement has no states for a bias of its own.
 
+#### Flat ground
+
+Added on 2026-12-24, when James asked for vehicles on a plane that presume no sensor but one that shows motion.
+
+- **`PlanarNavigator` is an estimator of its own, not a mode of `Ins` (my call).** An `Ins` needs an IMU to go on at all. A robot with wheel encoders has none, and one whose IMU fails should go on with its wheels. So the filter goes on by itself with a model of constant acceleration that dies away, and an IMU is one more measurement. Its price is a little accuracy where the IMU is good, and a setting that says how briskly the vehicle moves.
+- **The seam is `Estimator`.** An autopilot takes either. The trait has two new methods with a default, so that nothing changes for `Ins`: `advance(now)`, which moves the solution to the present and fails once nothing shows the motion, and `rate()`, for estimators that know the turn rate without a gyroscope.
+- **Eleven states, `f64`, and always an EKF (my call).** A state in the plane has no attitude that needs a manifold, and the heading is a plain number that counts whole turns.
+- **Late fixes cost the same as others.** The navigator remembers its way over the last half second. A position from then is one of a point beside the vehicle now. So it needs no replay, unlike [#450](https://github.com/jbrodovsky/strapdown-rs/issues/450) for the `Ins`.
+- **Every position, heading and velocity has a way back through its gate, not only GNSS.** Odometry is no reference. When the wheels have slipped or somebody has carried the robot away, a source other than GNSS is usually all that says so. A rejection makes the filter less sure of the position and the heading, without their correlations with the rest: with these, a robot that was carried 5 m seemed to have turned by up to 100 degrees, and took 10 s to get over it.
+- **The rover rolls and never slips (my call).** A simulator with tyres is for vehicles at speeds where they matter ([#510](https://github.com/jbrodovsky/strapdown-rs/issues/510)).
+
+What it leaves out: slopes, bumps, a bias of the odometry's scale as a state, and maps.
+
 ### The standard autopilot
 
 ```rust

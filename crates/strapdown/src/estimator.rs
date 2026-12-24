@@ -18,14 +18,14 @@ use crate::{
 /// - **How the state and its uncertainty change with time:** write a filter with a process model of its own, and let an
 ///   `Ins` run it. [`InsFilter`](crate::InsFilter) says how.
 /// - **What is fused:** give an `Ins` a [`CustomMeasurement`](crate::CustomMeasurement), with a model of its own.
-/// - **The states themselves**, or everything: implement this trait from scratch. It has two functions.
+/// - **The states themselves**, or everything: implement this trait from scratch. Two of its functions have no default.
 ///
 /// `examples/own_estimators.rs` in `strapdown-examples` has one of each of the first two, and `examples/beacon.rs` one of the third.
 ///
 /// # IMU data without holes
 ///
 /// Whoever flies with an estimator has to fill the holes that lost IMU samples leave, and must know where they are. So
-/// an estimator of one's own has to keep these rules:
+/// an estimator of one's own that goes by an IMU has to keep these rules:
 ///
 /// - The IMU data begin at the time of its first [`solution`](Self::solution), and each
 ///   [sample](crate::SensorSample::Imu) or [gap](crate::SensorSample::ImuGap) has to start where the last one ended. It
@@ -50,6 +50,30 @@ pub trait Estimator {
 
     /// The newest navigation solution.
     fn solution(&self) -> NavSolution;
+
+    /// Moves the solution on to `now`, if this estimator can do that without a new event.
+    ///
+    /// One that goes by an IMU can't: its solution is for the end of the newest sample, and this does nothing. That is
+    /// the default. A [`PlanarNavigator`](crate::PlanarNavigator) can, because it knows how the vehicle moved last. Whoever
+    /// controls a vehicle calls this before [`solution`](Self::solution), at each step.
+    ///
+    /// **A type that wraps another estimator must pass this on to it**, and [`rate`](Self::rate) too.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NavError::NoMotion`] if no sensor has shown for too long how the vehicle moves. The solution is then no
+    /// base for control.
+    fn advance(&mut self, _now: Micros) -> Result<(), NavError> {
+        Ok(())
+    }
+
+    /// How fast the vehicle turns relative to the Earth, for an estimator that knows it without an IMU.
+    ///
+    /// The default is `None`: ask the gyroscope. An estimator that gives a rate here needs no IMU samples, and its
+    /// solution follows [`advance`](Self::advance).
+    fn rate(&self) -> Option<Vec3<Body, AngularRate>> {
+        None
+    }
 }
 
 /// What became of one measurement.
@@ -69,6 +93,19 @@ pub struct MeasurementReport {
     pub degrees_of_freedom: u8,
     /// What was done with the measurement.
     pub outcome: Outcome,
+}
+
+impl MeasurementReport {
+    /// The report on a measurement that never reached the filter.
+    pub(crate) const fn unused(measured_at: Micros, kind: MeasurementKind, degrees_of_freedom: u8) -> Self {
+        Self {
+            measured_at,
+            kind,
+            nis: None,
+            degrees_of_freedom,
+            outcome: Outcome::Unused,
+        }
+    }
 }
 
 /// The kinds of measurement that a filter can fuse.
@@ -91,6 +128,10 @@ pub enum MeasurementKind {
     /// A velocity from this source, which is no GNSS receiver: a [`VelocityFix`](crate::VelocityFix), or a
     /// [`CustomMeasurement`](crate::CustomMeasurement) that shows as much.
     Velocity(SourceId),
+    /// How the vehicle moves along its own axes, from this source: an [`OdometrySample`](crate::OdometrySample).
+    Odometry(SourceId),
+    /// Which way the vehicle points, from this source: a [`HeadingFix`](crate::HeadingFix).
+    Heading(SourceId),
     /// Another [`CustomMeasurement`](crate::CustomMeasurement) from this source.
     Custom(SourceId),
 }

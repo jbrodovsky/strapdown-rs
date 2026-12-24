@@ -39,7 +39,8 @@
 //! a GNSS fix shows, and one of [`MeasurementKind::Velocity`] what its velocity shows, from the first one that is fused
 //! on. So a vehicle that has lost GNSS can still trust its position. All sources of a position are judged as one, and all
 //! of a velocity: if half of their last ten measurements were rejected, none of them counts. They don't show the heading,
-//! because many are too coarse for that. A [`MeasurementKind::Custom`] shows nothing here.
+//! because many are too coarse for that. A [`MeasurementKind::Heading`] does, and [`MeasurementKind::Odometry`] shows the
+//! velocity. A [`MeasurementKind::Custom`] shows nothing here.
 //!
 //! # What it can't see
 //!
@@ -135,6 +136,8 @@ impl NavQuantity {
         match kind {
             MeasurementKind::Position(_) => !matches!(self, Self::Heading),
             MeasurementKind::Velocity(_) => matches!(self, Self::Velocity | Self::Tilt),
+            MeasurementKind::Odometry(_) => matches!(self, Self::Velocity),
+            MeasurementKind::Heading(_) => matches!(self, Self::Heading),
             _ => false,
         }
     }
@@ -304,6 +307,10 @@ pub struct NavHealth {
     other_positions: Option<Record>,
     /// The same for the velocities.
     other_velocities: Option<Record>,
+    /// The same for odometry.
+    odometry: Option<Record>,
+    /// The same for the headings that aren't from a magnetometer.
+    other_headings: Option<Record>,
     motion: Motion,
 }
 
@@ -333,6 +340,8 @@ impl NavHealth {
             }),
             other_positions: None,
             other_velocities: None,
+            odometry: None,
+            other_headings: None,
             motion: Motion::default(),
         })
     }
@@ -346,6 +355,8 @@ impl NavHealth {
         match report.kind {
             MeasurementKind::Position(_) => Record::add_to(&mut self.other_positions, report),
             MeasurementKind::Velocity(_) => Record::add_to(&mut self.other_velocities, report),
+            MeasurementKind::Odometry(_) => Record::add_to(&mut self.odometry, report),
+            MeasurementKind::Heading(_) => Record::add_to(&mut self.other_headings, report),
             _ => {}
         }
         self.motion.add_report(report);
@@ -382,7 +393,8 @@ impl NavHealth {
     fn check_measured(&self, quantity: NavQuantity, now: Micros) -> Result<(), Doubt> {
         let records = || {
             let known = self.records.iter();
-            let others = self.other_positions.iter().chain(&self.other_velocities);
+            let fixes = self.other_positions.iter().chain(&self.other_velocities);
+            let others = fixes.chain(&self.odometry).chain(&self.other_headings);
             known
                 .filter(|record| quantity.shown_by().contains(&record.kind))
                 .chain(others.filter(|record| quantity.is_shown_by_other(record.kind)))
@@ -767,6 +779,17 @@ mod tests {
         let velocity = MeasurementKind::Velocity(SourceId(1));
         assert_eq!(trusted_with(&[velocity]), [NavQuantity::Velocity, Tilt]);
         assert_eq!(trusted_with(&[MeasurementKind::Custom(SourceId(1))]), []);
+    }
+
+    #[test]
+    fn odometry_shows_the_velocity_and_a_heading_fix_the_heading() {
+        let (wheels, tag) = (
+            MeasurementKind::Odometry(SourceId(1)),
+            MeasurementKind::Heading(SourceId(2)),
+        );
+        assert_eq!(trusted_with(&[wheels]), [NavQuantity::Velocity]);
+        assert_eq!(trusted_with(&[tag]), [Heading]);
+        assert_eq!(trusted_with(&[MAP, wheels, tag]), ALL);
     }
 
     /// GNSS is jammed, and something else still finds the position.

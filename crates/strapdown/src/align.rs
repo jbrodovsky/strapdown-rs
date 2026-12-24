@@ -423,7 +423,9 @@ impl Alignment {
             SensorSample::Airspeed(_)
             | SensorSample::Range(_)
             | SensorSample::Position(_)
-            | SensorSample::Velocity(_) => {}
+            | SensorSample::Velocity(_)
+            | SensorSample::Odometry(_)
+            | SensorSample::Heading(_) => {}
         }
         Ok(())
     }

@@ -177,7 +177,6 @@ where
 /// Every sensor there is, and all but the IMU and the airspeed sensor report late.
 fn every_sensor() -> SensorErrors {
     SensorErrors {
-        imu: ImuErrors::bmi088(),
         gnss: Some(GnssErrors {
             position_ned: [1.5, 2.0, 3.0].map(meters),
             velocity_ned: [0.1, 0.15, 0.2].map(Velocity::new::<velocity::meter_per_second>),
@@ -214,6 +213,7 @@ fn every_sensor() -> SensorErrors {
             Micros(7_000),
             Micros(40_000),
         )),
+        ..SensorErrors::new(ImuErrors::bmi088())
     }
 }
 
@@ -230,7 +230,6 @@ fn exact<T: Copy + std::ops::Mul<f64, Output = T>>(errors: ReadingErrors<T>) -> 
 fn every_sensor_exact() -> SensorErrors {
     let errors = every_sensor();
     SensorErrors {
-        imu: ImuErrors::perfect(),
         gnss: errors.gnss.map(|gnss| GnssErrors {
             position_ned: [meters(0.0); 3],
             velocity_ned: [Velocity::new::<velocity::meter_per_second>(0.0); 3],
@@ -242,6 +241,7 @@ fn every_sensor_exact() -> SensorErrors {
         mag: errors.mag.map(exact),
         airspeed: errors.airspeed.map(exact),
         range: errors.range.map(exact),
+        ..SensorErrors::new(ImuErrors::perfect())
     }
 }
 

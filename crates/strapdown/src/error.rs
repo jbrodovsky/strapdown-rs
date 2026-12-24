@@ -37,6 +37,11 @@ pub enum NavError {
     },
     /// A position is so close to the Earth's centre that latitude and height are meaningless.
     NearEarthCentre,
+    /// No sensor has shown how the vehicle moves since this time, which is too long ago.
+    NoMotion {
+        /// The time of the last reading that did.
+        since: Micros,
+    },
     /// An input is finite but cannot be used.
     Invalid {
         /// The input that cannot be used.
@@ -53,6 +58,7 @@ impl fmt::Display for NavError {
                 write!(f, "time mismatch: expected {} us, found {} us", expected.0, found.0)
             }
             Self::NearEarthCentre => write!(f, "position is too close to the Earth's centre"),
+            Self::NoMotion { since } => write!(f, "no sensor has shown the motion since {} us", since.0),
             Self::Invalid { what } => write!(f, "invalid {what}"),
         }
     }
@@ -109,6 +115,10 @@ mod tests {
                 "time mismatch: expected 10 us, found 12 us",
             ),
             (NavError::NearEarthCentre, "position is too close to the Earth's centre"),
+            (
+                NavError::NoMotion { since: Micros(7) },
+                "no sensor has shown the motion since 7 us",
+            ),
             (NavError::Invalid { what: "interval" }, "invalid interval"),
         ];
         for (error, message) in cases {

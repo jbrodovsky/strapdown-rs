@@ -6,7 +6,7 @@
 //! One that also takes commands is a [`Plant`]. A control loop needs that, and so can't be closed around a
 //! recording.
 
-use uom::si::f64::{Length, MagneticFluxDensity, Pressure};
+use uom::si::f64::{Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Velocity};
 
 use crate::error::check_more_than_zero;
 use crate::gnss::{is_covariance, is_finite};
@@ -73,6 +73,10 @@ pub enum SensorSample {
     Position(PositionFix),
     /// A velocity from something other than a GNSS receiver.
     Velocity(VelocityFix),
+    /// How the vehicle moves along its own axes.
+    Odometry(OdometrySample),
+    /// Which way the vehicle points.
+    Heading(HeadingFix),
 }
 
 /// The pressure that a barometer read.
@@ -286,6 +290,109 @@ impl VelocityFix {
         check_covariance(&self.covariance, "velocity fix covariance")?;
         check_finite(self.lever_arm, "velocity fix lever arm")
     }
+}
+
+/// A number that a sensor read, and how far it may be off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reading<Q> {
+    /// What it read.
+    pub value: Q,
+    /// The standard deviation of its error, which is independent from one reading to the next.
+    pub sigma: Q,
+}
+
+/// How a vehicle moves along its own axes: what wheel encoders, visual odometry, a Doppler log or optical flow show.
+///
+/// A sensor gives what it measures and leaves the rest `None`. The velocity is relative to the ground, and that of the
+/// point that the state describes. [`DifferentialDrive`](crate::DifferentialDrive) makes a sample from the speeds of
+/// two wheels.
+///
+/// Sensors that count or compare over a while give the mean over that time. Stamp such a sample with the middle of it.
+///
+/// A [`PlanarNavigator`](crate::PlanarNavigator) fuses these. An [`Ins`](crate::Ins) doesn't yet.
+///
+/// # Examples
+///
+/// Visual odometry that finds the speed and the turn, on a robot whose wheels don't slide sideways:
+///
+/// ```
+/// use strapdown::uom::si::f64::{AngularVelocity, Velocity};
+/// use strapdown::uom::si::{angular_velocity, velocity};
+/// use strapdown::{OdometrySample, Reading, SensorSample, SourceId};
+///
+/// let speed = Velocity::new::<velocity::meter_per_second>;
+/// let turning = AngularVelocity::new::<angular_velocity::radian_per_second>;
+/// let sample = SensorSample::Odometry(OdometrySample {
+///     source: SourceId(3),
+///     forward: Some(Reading { value: speed(0.42), sigma: speed(0.02) }),
+///     right: Some(Reading { value: speed(0.0), sigma: speed(0.01) }),
+///     turn_rate: Some(Reading { value: turning(-0.1), sigma: turning(0.02) }),
+/// });
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OdometrySample {
+    /// Where it is from.
+    pub source: SourceId,
+    /// The speed along the body's forward axis, negative backwards.
+    pub forward: Option<Reading<Velocity>>,
+    /// The speed along the body's right axis.
+    pub right: Option<Reading<Velocity>>,
+    /// How fast the vehicle turns about its down axis relative to the ground: positive to the right.
+    pub turn_rate: Option<Reading<AngularVelocity>>,
+}
+
+impl OdometrySample {
+    /// How many readings there are.
+    pub(crate) fn count(&self) -> u8 {
+        let there = [self.forward.is_some(), self.right.is_some(), self.turn_rate.is_some()];
+        there.into_iter().map(u8::from).fold(0, u8::saturating_add)
+    }
+
+    /// Checks that there is a reading, that the numbers are finite, and that the deviations can be some.
+    pub(crate) fn check(&self) -> Result<(), NavError> {
+        let speeds =
+            [self.forward, self.right].map(|reading| reading.map(|speed| (speed.value.value, speed.sigma.value)));
+        let turn = self.turn_rate.map(|rate| (rate.value.value, rate.sigma.value));
+        let mut readings = speeds.into_iter().chain([turn]).flatten().peekable();
+        if readings.peek().is_none() {
+            return Err(NavError::Invalid {
+                what: "odometry: it has no reading",
+            });
+        }
+        readings.try_for_each(|(value, sigma)| check_reading(value, sigma, "odometry", "odometry sigma"))
+    }
+}
+
+/// Which way a vehicle points, from something that sees it or that it sees: motion capture, a tag of known place, two
+/// GNSS antennas.
+///
+/// Motion capture and tags find the position too. Give that as a [`PositionFix`] with the same stamp and source.
+///
+/// A [`PlanarNavigator`](crate::PlanarNavigator) fuses these. An [`Ins`](crate::Ins) doesn't yet, and reports them as
+/// [unused](crate::Outcome::Unused).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HeadingFix {
+    /// Where it is from.
+    pub source: SourceId,
+    /// Where the body's forward axis points, from north towards east.
+    pub heading: Angle,
+    /// The standard deviation of its error, which is independent from one fix to the next.
+    pub sigma: Angle,
+}
+
+impl HeadingFix {
+    /// Checks that the numbers are finite and that the deviation can be one.
+    pub(crate) fn check(&self) -> Result<(), NavError> {
+        check_reading(self.heading.value, self.sigma.value, "heading fix", "heading fix sigma")
+    }
+}
+
+/// Checks that `value` is finite and that `sigma` can be its deviation. An error calls them these names.
+fn check_reading(value: f64, sigma: f64, name: &'static str, sigma_name: &'static str) -> Result<(), NavError> {
+    if !value.is_finite() {
+        return Err(NavError::NonFinite { what: name });
+    }
+    check_more_than_zero(sigma, sigma_name)
 }
 
 /// Checks that `vector` holds no NaN and no infinity. An error calls it `what`.

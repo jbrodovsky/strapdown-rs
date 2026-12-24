@@ -18,7 +18,7 @@ Plant ----------------> Estimator --------> control ---------> Plant
 ```
 
 - A **`SensorSource`** gives `SensorEvent`s, one at a time.
-- An **`Estimator`** takes them and always has a `NavSolution`. The standard one is `Ins`.
+- An **`Estimator`** takes them and always has a `NavSolution`. The standard one is `Ins`. On flat ground, `PlanarNavigator` needs no IMU.
 - A **`Plant`** is a `SensorSource` that also takes commands. The simulator is one. A vehicle's drivers can be another.
 - **Control isn't here.** An autopilot takes the solution and commands the plant.
 
@@ -31,7 +31,7 @@ Every part is a type parameter, so a swap is a change of one line, and costs not
 | Part | Trait | What is there |
 |---|---|---|
 | Filter in the `Ins` | `InsFilter` | any Gaussian filter of [estimate](https://jbrodovsky.github.io/estimate/), such as `Ekf` and `Ukf` |
-| Estimator | `Estimator` | `Ins` |
+| Estimator | `Estimator` | `Ins`, and `PlanarNavigator` for [flat ground](../navigation/flat-ground.md) |
 | Simulated vehicle | `Airframe` | `Multirotor`, `Aerosonde` |
 
 [Estimators of your own](../extending/parts.md) shows how to add one.

@@ -19,6 +19,8 @@ mod baro;
 mod gnss;
 mod imu;
 mod mag;
+mod odometry;
+mod pose;
 mod range;
 mod simulated;
 mod suite;
@@ -36,6 +38,8 @@ pub use baro::BaroErrors;
 pub use gnss::GnssErrors;
 pub use imu::ImuErrors;
 pub use mag::MagErrors;
+pub use odometry::OdometryErrors;
+pub use pose::PoseErrors;
 pub use range::RangeErrors;
 pub use simulated::SimulatedSensors;
 pub use suite::{SensorErrors, SensorSuite};
@@ -48,6 +52,9 @@ const BARO_STREAM: u32 = 4;
 const MAG_STREAM: u32 = 5;
 const AIRSPEED_STREAM: u32 = 6;
 const RANGE_STREAM: u32 = 7;
+const ODOMETRY_STREAMS: [u32; 2] = [8, 9];
+const POSITION_STREAM: u32 = 10;
+const HEADING_STREAM: u32 = 11;
 
 /// What the sensors of a flight see at one time.
 ///
