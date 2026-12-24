@@ -175,6 +175,12 @@ pub struct SourceId(pub u8);
 /// source that drifts away slowly**, by less than the uncertainty that it and the filter state. It pulls the solution
 /// along, and good GNSS fixes can then be the ones that look wrong.
 ///
+/// **So whoever has both should decide which goes first**, and leave this out while GNSS is good. An x500 flew for two
+/// minutes in simulation with good fixes once a second and another position twice a second, each stated to 1.5 m. When
+/// the other one drifted by 0.1 m/s, the vehicle ended 12 to 13 m off in all four flights, and with 0.3 m/s, 32 to 34 m
+/// off in three of four. At 1 m/s it was rejected. In a flight where it had drifted by 30 m before GNSS came back, and
+/// went on, the filter didn't find back within two minutes.
+///
 /// If the source finds less than a position, such as a distance or a direction, or if you have what it is worked out
 /// from, a [`CustomMeasurement`](crate::CustomMeasurement) loses nothing.
 ///

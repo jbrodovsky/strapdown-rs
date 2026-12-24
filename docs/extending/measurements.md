@@ -77,7 +77,10 @@ time (s)           nothing               map           beacons
   is as wrong a metre further on. The filter then becomes too sure of itself. State a larger uncertainty, or measure less
   often. The errors in the example are independent, so expect less from a real map.
 - **No gate finds a source that drifts away slowly.** It pulls the solution along, and good GNSS fixes can then be the
-  ones that look wrong.
+  ones that look wrong. In simulated flights, a second position that drifted by 0.1 m/s took the vehicle 12 m off in two
+  minutes, although GNSS was good all the time.
+- **So decide which source goes first.** While GNSS is good, only compare the other one with the solution, and don't give
+  it to the `Ins`.
 - **Don't count the IMU twice.** If a source has smoothed its positions with data of the same IMU, give the filter what
   they were worked out from instead.
 - **Only the present state can be measured.** How far a camera moved between two images goes in as the mean velocity between
