@@ -87,21 +87,23 @@ cargo run --release -p strapdown-examples --example flat_ground_checks
 This drives 60 simulated robots for a minute, each with other errors and other commands. The errors below are the root of
 their mean square.
 
-**Does it know how wrong it is?** It never states less than the true error. With wheels alone, it states three times too
-much, mostly because `turn_rate_change` allows for a robot that turns more abruptly than this one. With 0.5 rad/s instead of 3,
-it states 40 cm. The true error stays the same:
+**Does it know how wrong it is?** Over all runs together, about, and it is rather too careful. With tags, the true error is
+larger than the stated one at 2 of 601 moments, by 1%, and with the other two sets at none. In a single run, it can be larger at
+any time. With wheels alone, the navigator states three times too much, mostly because the default `turn_rate_change` of 3 rad/s
+allows for a robot that turns more abruptly than this one. The last row has 0.5 rad/s instead:
 
 ```text
 Error of the position after 60 s, true and stated, in centimetres:
                   wheels   27.71   84.46
          wheels and tags    2.35    2.82
   IMU and motion capture    0.18    0.29
+  wheels, turning calmly   27.67   40.46
 ```
 
-![In each of three panels, the true error stays below the stated one](../figures/flat_ground_uncertainty.svg)
+![In each of three panels, the true error stays below the stated one but for two moments with tags](../figures/flat_ground_uncertainty.svg)
 
-**Does it matter when a fix was measured?** The robot moves on while a fix is on its way. Taken for new, a fix from motion capture
-that is 30 ms late makes the error five times as large:
+**Does it matter when a fix was measured?** The robot moves on while a fix is on its way. Here, a fix is a position and a
+heading. If both are taken for new, motion capture that is 30 ms late makes the error five times as large:
 
 ```text
 Error of the position after 60 s in centimetres, by the time that a fix has:

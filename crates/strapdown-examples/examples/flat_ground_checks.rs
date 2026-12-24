@@ -86,6 +86,8 @@ struct Setup {
     odometry: Option<OdometryErrors>,
     fixes: Option<PoseErrors>,
     has_imu: bool,
+    /// How abruptly the navigator thinks that the robot may turn. `None` for the default.
+    turn_rate_change: Option<AngularVelocity>,
     /// A fix is stamped with the time at which it comes, and not with that at which it was measured.
     forgets_delay: bool,
     is_carried: bool,
@@ -99,6 +101,7 @@ impl Setup {
             odometry: Some(wheels()),
             fixes,
             has_imu: false,
+            turn_rate_change: None,
             forgets_delay: false,
             is_carried: false,
         }
@@ -164,7 +167,12 @@ fn drive(setup: &Setup, seed: u32) -> Result<Vec<(f64, f64)>, NavError> {
         position_sigma: meters(0.01),
         heading_sigma: degrees(1.0),
     };
-    let mut navigator = PlanarNavigator::new(PlanarConfig::new(plane), start)?;
+    let config = PlanarConfig::new(plane);
+    let config = PlanarConfig {
+        turn_rate_change: setup.turn_rate_change.unwrap_or(config.turn_rate_change),
+        ..config
+    };
+    let mut navigator = PlanarNavigator::new(config, start)?;
     let geometry = DifferentialDrive::new(meters(0.033), meters(0.16))?;
     let config = RoverConfig::new(plane, geometry);
     let config = RoverConfig {
@@ -256,6 +264,12 @@ fn check_uncertainty(out: &mut impl Write) -> ExampleResult {
                 .dashed("stated", Color::Orange, points(&course.stated)),
         );
     }
+    let calm = check(&Setup {
+        turn_rate_change: Some(turning(0.5)),
+        ..Setup::with_wheels("wheels, turning calmly", None)
+    })?;
+    let (error, stated) = calm.after(60);
+    writeln!(out, "{:>24}{error:>8.2}{stated:>8.2}", "wheels, turning calmly")?;
     save(out, "flat_ground_uncertainty", &panels)
 }
 
