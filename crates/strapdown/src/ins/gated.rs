@@ -5,18 +5,19 @@
 
 use estimate::FilterError;
 use estimate::filter::{Estimate, Filter};
-use nalgebra::{RealField, Vector1, Vector2};
+use nalgebra::{RealField, Vector1, Vector2, Vector3};
 use uom::si::f64::MagneticFluxDensity;
 use uom::si::magnetic_flux_density::tesla;
 
 use super::InsConfig;
 use super::custom::{CustomMeasurement, CustomUpdate, Fused};
 use super::gates::{self, Decision, Gates};
+use super::rest::{ImuMeans, RestModel, standing_velocity};
 use super::waiting::{Decisions, Measurement};
 use crate::state::narrow;
 use crate::{
     AngularRate, BaroModel, BaroSample, Body, EcefPoint, FixVelocity, Geodetic, GnssFix, GroundVelocityModel,
-    InsFilter, InsNoise, MagModel, MagSample, Motion, NavError, NavState, PositionFix, PositionModel, Vec3,
+    InsFilter, InsNoise, MagModel, MagSample, Motion, NavError, NavState, Outcome, PositionFix, PositionModel, Vec3,
     VelocityFix, VelocityModel, pressure_height,
 };
 
@@ -77,6 +78,13 @@ where
             Measurement::Mag(sample) => *first = self.update_heading(config, sample)?,
             Measurement::Position(fix) => *first = Some(self.update_other_position(fix)?),
             Measurement::Velocity(fix) => *first = Some(self.update_other_velocity(fix)?),
+            Measurement::Standing(standing) => {
+                let decision = self.update_standing()?;
+                *first = Some(decision);
+                if standing.are_news && decision.outcome == Outcome::Accepted {
+                    *second = Some(self.update_at_rest(&standing.means)?);
+                }
+            }
             Measurement::Custom {
                 measurement,
                 degrees_of_freedom,
@@ -170,6 +178,25 @@ where
             gate,
             &model,
             &velocity.si().map(narrow),
+        )?)
+    }
+
+    /// Updates the filter with a velocity of zero, unless its gate rejects that.
+    fn update_standing(&mut self) -> Result<Decision, NavError> {
+        let model = standing_velocity(&self.filter.mean())?;
+        let gate = self.gates.as_mut().map(|gates| gates.others.for_dimension::<3>());
+        Ok(gates::update(&mut self.filter, gate, &model, &Vector3::zeros())?)
+    }
+
+    /// Updates the filter with what its IMU reads at rest, unless its gate rejects that.
+    fn update_at_rest(&mut self, means: &ImuMeans) -> Result<Decision, NavError> {
+        let model = RestModel::new(means.by_filter);
+        let gate = self.gates.as_mut().map(|gates| gates.others.for_dimension::<6>());
+        Ok(gates::update(
+            &mut self.filter,
+            gate,
+            &model,
+            &means.values.map(narrow),
         )?)
     }
 

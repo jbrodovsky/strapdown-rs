@@ -87,7 +87,7 @@ pub use health::{Doubt, HealthLimits, NavHealth, NavQuantity};
 pub use imu::{ImuIncrement, Motion};
 pub use ins::{
     CustomMeasurement, CustomUpdate, DelayedHorizonIns, Fused, GateConfig, History, Ins, InsConfig, NoCustom, OnTime,
-    RollbackIns, WithDelayedHorizon, WithRollback,
+    RestModel, RollbackIns, WithDelayedHorizon, WithRollback,
 };
 pub use mag::MagModel;
 pub use nalgebra;

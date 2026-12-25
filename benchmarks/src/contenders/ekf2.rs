@@ -6,8 +6,8 @@
 //! these. Two others that apply here are left as the crate has them: `EKF2_DELAY_MAX` is 110 ms instead of
 //! 200 ms, and `EKF2_GPS_CHECK` is 1045 instead of 2047, which leaves out the checks of the dilution, the
 //! accuracy of the height, drift, speed and spoofing. On the recording in this repository
-//! (`crates/strapdown-cli/tests/fixtures/test_data.csv`) PX4's values would change no error by more than
-//! 1 %. The only other changes are what the data call for:
+//! (`crates/strapdown-cli/tests/fixtures/test_data.csv`), before its first and last ten minutes were cut
+//! off, PX4's values would change no error by more than 1 %. The only other changes are what the data call for:
 //!
 //! - The GNSS delay is 0 instead of 110 ms, because a log has the time at which each fix was taken.
 //! - The accuracy that the receiver must claim for ten seconds before EKF2 begins to use it is 50 m

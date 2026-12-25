@@ -1464,7 +1464,7 @@ fn format_2_results() -> Vec<(LogItem, &'static str, &'static str)> {
     ]
 }
 
-/// Reports on what flat ground needs.
+/// Reports on a vehicle that stands, and on what flat ground needs.
 fn format_2_planar_results() -> Vec<(LogItem, &'static str, &'static str)> {
     let report = |time, kind, nis, degrees_of_freedom, outcome| LogItem::Report {
         name: "ukf".to_owned(),
@@ -1487,6 +1487,16 @@ fn format_2_planar_results() -> Vec<(LogItem, &'static str, &'static str)> {
             ),
             "/report/ukf",
             r#"{"vehicle":3,"measured_at_us":116,"kind":{"odometry":1},"nis":117.5,"degrees_of_freedom":2,"outcome":"accepted"}"#,
+        ),
+        (
+            report(120, MeasurementKind::StandingStill, Some(121.5), 3, Outcome::Accepted),
+            "/report/ukf",
+            r#"{"vehicle":3,"measured_at_us":120,"kind":"standing_still","nis":121.5,"degrees_of_freedom":3,"outcome":"accepted"}"#,
+        ),
+        (
+            report(122, MeasurementKind::ImuAtRest, None, 6, Outcome::Unused),
+            "/report/ukf",
+            r#"{"vehicle":3,"measured_at_us":122,"kind":"imu_at_rest","nis":null,"degrees_of_freedom":6,"outcome":"unused"}"#,
         ),
         (
             report(

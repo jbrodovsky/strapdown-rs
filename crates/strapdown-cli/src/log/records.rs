@@ -860,6 +860,8 @@ enum KindRecord {
     Odometry(u8),
     /// With the number of the source.
     Heading(u8),
+    StandingStill,
+    ImuAtRest,
     /// With the number of the source.
     Custom(u8),
 }
@@ -885,6 +887,8 @@ impl ReportRecord {
             MeasurementKind::Velocity(source) => KindRecord::Velocity(source.0),
             MeasurementKind::Odometry(source) => KindRecord::Odometry(source.0),
             MeasurementKind::Heading(source) => KindRecord::Heading(source.0),
+            MeasurementKind::StandingStill => KindRecord::StandingStill,
+            MeasurementKind::ImuAtRest => KindRecord::ImuAtRest,
             MeasurementKind::Custom(source) => KindRecord::Custom(source.0),
             _ => return None,
         };
@@ -916,6 +920,8 @@ impl From<ReportRecord> for MeasurementReport {
                 KindRecord::Velocity(source) => MeasurementKind::Velocity(SourceId(source)),
                 KindRecord::Odometry(source) => MeasurementKind::Odometry(SourceId(source)),
                 KindRecord::Heading(source) => MeasurementKind::Heading(SourceId(source)),
+                KindRecord::StandingStill => MeasurementKind::StandingStill,
+                KindRecord::ImuAtRest => MeasurementKind::ImuAtRest,
                 KindRecord::Custom(source) => MeasurementKind::Custom(SourceId(source)),
             },
             nis: record.nis.map(|nis| nis.0),

@@ -10,7 +10,7 @@ Stage 1 is planned in [docs/superpowers/plans](docs/superpowers/plans/).
   corrections, mechanization, process models, GNSS measurement models, sensor events, the INS, the
   navigator for flat ground, errors), `crates/strapdown-physics/` (exactly known motion, ideal IMU increments and simulated
   IMU and GNSS, with the tests that check the mechanization and the filter against them) and
-  `crates/strapdown-cli/` (the `strapdown` binary with its `import`, `replay` and `simulate` commands, and
+  `crates/strapdown-cli/` (the `strapdown` binary with its `import`, `replay`, `simulate` and `noise` commands, and
   behind them the MCAP log format, the importers, the replay's config, the scoring, and the many runs of a scenario).
 - `crates/strapdown-examples/`: the programs that the user guide quotes. Never published. With `--figure`, each draws
   its figure into `docs/figures`.
