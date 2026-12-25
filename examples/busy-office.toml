@@ -1,0 +1,23 @@
+# Four people in the office that comes with strapdown-world, for `Scenario::load`. All numbers are in metres: [north, east].
+plan = "office"
+
+# Two walk up and down the corridor, and around whatever is in their way.
+[[people]]
+places = [[5.2, 15.0], [5.2, 1.0]]
+gives_way = true
+
+[[people]]
+places = [[5.8, 3.0], [5.8, 13.0]]
+gives_way = true
+speed = 0.7
+
+# One goes from the middle room in the south to the one in the north.
+[[people]]
+places = [[3.6, 9.5], [3.8, 8.0], [5.5, 8.0], [5.5, 9.5], [7.2, 9.5]]
+gives_way = true
+speed = 0.9
+
+# This one looks at a phone, and gives way to nobody.
+[[people]]
+places = [[5.0, 9.0], [5.0, 14.0]]
+speed = 0.6

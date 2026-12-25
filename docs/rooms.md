@@ -60,6 +60,36 @@ it turns at 1.5 rad/s, and the end of the scan is 9 degrees off.
 
 **The same seed gives the same scans, bit for bit**, and one more wall changes only the beams that meet it.
 
+## People
+
+To avoid a wall is easy. To avoid somebody who walks into the way is what makes navigation hard. A scenario file says who
+walks through a plan:
+
+```toml
+--8<-- "examples/busy-office.toml"
+```
+
+```rust
+--8<-- "crates/strapdown-examples/examples/people.rs:scenario"
+```
+
+Everybody walks from one place to the next, and back at the end. Who has `gives_way` walks around the robot, the others and the
+walls. Who hasn't walks straight on, and it is for the robot to get out of the way. **Call `step` in each step of the
+simulation**, with where the robot is:
+
+```rust
+--8<-- "crates/strapdown-examples/examples/people.rs:step"
+```
+
+The lidar sees people as it sees walls, and they hide tags from a camera. `person_touched_by` says whom the robot touches. The same
+seed gives the same run: each person walks at a pace that is typically a tenth above or below the stated one.
+
+```bash
+cargo run --release -p strapdown-examples --example people
+```
+
+![An office with a robot in the corridor, the ways of four people, and a scan that shows those who are near](figures/people.svg)
+
 ## Motion capture and tags
 
 There is no GNSS in a room. Most labs have one of two other things, and each fails in its own way.
@@ -118,6 +148,8 @@ This is one run of each, and simulated.
 
 - Height. A real lidar looks over a low box and under a table.
 - Glass, mirrors, and walls that a beam only grazes. Instead, a set part of all returns is missing at random.
+- People as they are. Each is a disc for the lidar, and not two legs. They choose the next step and plan no way, so put each
+  of their places where one can see it from the last.
 - Pictures. Only the corners of the tags are simulated: there is no blur, and no tag is taken for another. The camera is level,
   and as high as the tags.
 - Beams with a width. A real one that meets an edge gives a range between the two sides.

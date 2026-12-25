@@ -6,7 +6,7 @@ strapdown is three crates. Two of them are for a vehicle or a simulation of one,
 |---|---|---|
 | `strapdown` | navigation: frames and units, the Earth, the state, alignment, the inertial navigation system | yes |
 | `strapdown-physics` | the simulated world: vehicles, sensors, wind, ground | yes |
-| `strapdown-world` | simulated rooms for ground robots: floor plans, a 2D lidar, motion capture and tags | no |
+| `strapdown-world` | simulated rooms for ground robots: floor plans, people, a 2D lidar, motion capture and tags | no |
 | `strapdown-cli` | the `strapdown` command: import and replay | no |
 
 ## One loop

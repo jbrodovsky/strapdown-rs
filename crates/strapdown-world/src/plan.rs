@@ -176,7 +176,7 @@ impl FloorPlan {
     /// Returns [`WorldError::Read`] if a file can't be read, and otherwise an error that says what is wrong with it.
     pub fn load(path: impl AsRef<Path>) -> Result<Self, WorldError> {
         let path = path.as_ref();
-        let text = String::from_utf8_lossy(&read(path)?).into_owned();
+        let text = read_text(path)?;
         let is_map = path.extension().is_some_and(|end| end == "yaml" || end == "yml");
         if !is_map {
             return Self::from_toml(&text);
@@ -236,6 +236,10 @@ impl FloorPlan {
     pub fn tags(&self) -> &[Tag] {
         &self.tags
     }
+}
+
+pub(crate) fn read_text(path: &Path) -> Result<String, WorldError> {
+    Ok(String::from_utf8_lossy(&read(path)?).into_owned())
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, WorldError> {

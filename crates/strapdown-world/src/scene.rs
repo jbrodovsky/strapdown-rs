@@ -3,11 +3,13 @@
 use strapdown::nalgebra::Vector2;
 use strapdown::uom::si::f64::Length;
 use strapdown::uom::si::length::meter;
-use strapdown::{NavError, PlanarPose};
+use strapdown::{Micros, NavError, PlanarPose};
+use strapdown_physics::Seed;
 
-use crate::FloorPlan;
 use crate::error::check_positive;
 use crate::geometry::Place;
+use crate::people::{Disc, Walker, distance_to, walkers};
+use crate::{FloorPlan, Person};
 
 /// The outline of a robot on the floor. Both are around the point that its [`PlanarPose`] describes.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,6 +44,36 @@ impl Footprint {
             .iter()
             .try_for_each(|length| check_positive(length.get::<meter>(), "footprint"))
     }
+
+    /// The radius of the circle around the robot's point that has all of it, in metres.
+    fn reach(&self) -> f64 {
+        match self {
+            Self::Circle { radius } => radius.get::<meter>(),
+            Self::Rectangle {
+                front,
+                back,
+                half_width,
+            } => front.max(*back).get::<meter>().hypot(half_width.get::<meter>()),
+        }
+    }
+
+    /// Whether a robot at `place` with this outline touches something round.
+    fn touches(&self, place: &Place, disc: &Disc) -> bool {
+        let middle = place.to_body(disc.position);
+        let outside = match self {
+            Self::Circle { radius } => (middle.norm() - radius.get::<meter>()).max(0.0),
+            Self::Rectangle {
+                front,
+                back,
+                half_width,
+            } => {
+                let (front, back, side) = (front.get::<meter>(), back.get::<meter>(), half_width.get::<meter>());
+                let nearest = Vector2::new(middle.x.clamp(-back, front), middle.y.clamp(-side, side));
+                (middle - nearest).norm()
+            }
+        };
+        outside <= disc.radius
+    }
 }
 
 /// The room that a robot is in. The robot's sensors look at it, and it says when the robot touches something.
@@ -70,12 +102,70 @@ impl Footprint {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Scene {
     plan: FloorPlan,
+    walkers: Vec<Walker>,
+    /// Where the robot was at the last step.
+    robot: Option<Vector2<f64>>,
 }
 
 impl Scene {
     /// This building, with nobody in it.
     pub const fn new(plan: FloorPlan) -> Self {
-        Self { plan }
+        Self {
+            plan,
+            walkers: Vec::new(),
+            robot: None,
+        }
+    }
+
+    /// This building with these people, each at the first of their places. The same seed gives the same run.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NavError::NonFinite`] or [`NavError::Invalid`] if somebody has no places, or a number can't be used.
+    pub fn with_people(plan: FloorPlan, people: &[Person], seed: Seed) -> Result<Self, NavError> {
+        Ok(Self {
+            walkers: walkers(people, seed)?,
+            ..Self::new(plan)
+        })
+    }
+
+    /// Lets everybody walk on for `dt`. The robot is at `pose` by now and has this outline, so that those who give way can
+    /// walk around it.
+    ///
+    /// Call it after each step of the simulation, such as every 10 ms. A call without anybody in the building costs nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NavError::NonFinite`] or [`NavError::Invalid`] if `dt` is zero, a number of the pose isn't finite, or one of
+    /// the outline isn't more than zero. Nobody has moved then.
+    pub fn step(&mut self, dt: Micros, robot: &Footprint, pose: &PlanarPose) -> Result<(), NavError> {
+        robot.check()?;
+        let place = Place::new(pose);
+        if !place.is_finite() {
+            return Err(NavError::NonFinite { what: "robot pose" });
+        }
+        let seconds = dt.as_seconds();
+        check_positive(seconds, "time to walk for")?;
+        let before = self.robot.replace(place.position).unwrap_or(place.position);
+        let robot = Disc {
+            position: place.position,
+            velocity: (place.position - before) / seconds,
+            radius: robot.reach(),
+        };
+        // Everybody goes by where the others were at the start of the step, so the order doesn't matter.
+        let discs: Vec<_> = self.walkers.iter().map(|walker| walker.disc).collect();
+        for (number, walker) in self.walkers.iter_mut().enumerate() {
+            let everybody_else = discs.iter().enumerate().filter(|(other, _)| *other != number);
+            let others: Vec<_> = everybody_else.map(|(_, disc)| *disc).chain([robot]).collect();
+            walker.step(seconds, self.plan.walls(), &others);
+        }
+        Ok(())
+    }
+
+    /// Where everybody is, north and east in metres, and their radius. They are in the order in which they were given.
+    pub fn people(&self) -> impl Iterator<Item = (Vector2<f64>, Length)> {
+        let discs = self.walkers.iter().map(|walker| walker.disc);
+        discs.map(|disc| (disc.position, Length::new::<meter>(disc.radius)))
     }
 
     /// The building.
@@ -100,23 +190,43 @@ impl Scene {
     /// The same in metres, along a unit vector.
     pub(crate) fn cast(&self, origin: Vector2<f64>, direction: Vector2<f64>, reach: f64) -> Option<f64> {
         let walls = self.plan.walls().iter();
+        let people = self.walkers.iter();
         let nearest = walls
             .filter_map(|wall| wall.distance_along(origin, direction))
+            .chain(people.filter_map(|walker| walker.disc.distance_along(origin, direction)))
             .fold(f64::INFINITY, f64::min);
         (nearest <= reach).then_some(nearest)
     }
 
-    /// How far it is from this pose to the nearest thing, in any direction. A plan always has walls, so there is one.
+    /// How far it is from this pose to the nearest thing, in any direction: a wall or somebody. A plan
+    /// always has walls, so there is one.
     pub fn clearance(&self, pose: &PlanarPose) -> Length {
         let position = Place::new(pose).position;
-        let walls = self.plan.walls().iter();
-        let nearest = walls
-            .map(|wall| (wall.nearest(position) - position).norm())
-            .fold(f64::INFINITY, f64::min);
+        let people = self.walkers.iter().map(|walker| walker.disc);
+        let nearest = people
+            .map(|disc| ((disc.position - position).norm() - disc.radius).max(0.0))
+            .fold(distance_to(self.plan.walls(), position), f64::min);
         Length::new::<meter>(nearest)
     }
 
-    /// Whether a robot with this outline touches something at `pose`. Its sensors and its motion don't change by that:
+    /// Who a robot with this outline touches at `pose`, by their number in [`people`](Self::people). If several, the first.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`is_touched_by`](Self::is_touched_by).
+    pub fn person_touched_by(&self, robot: &Footprint, pose: &PlanarPose) -> Result<Option<usize>, NavError> {
+        robot.check()?;
+        let place = Place::new(pose);
+        if !place.is_finite() {
+            return Err(NavError::NonFinite { what: "robot pose" });
+        }
+        Ok(self
+            .walkers
+            .iter()
+            .position(|walker| robot.touches(&place, &walker.disc)))
+    }
+
+    /// Whether a robot with this outline touches a wall or somebody at `pose`. Its sensors and its motion don't change by that:
     /// whoever simulates it decides what a touch means.
     ///
     /// **It only looks at this moment.** So ask often enough that the robot can't jump through a wall, such as every 10 ms.
@@ -126,13 +236,12 @@ impl Scene {
     /// Returns [`NavError::NonFinite`] or [`NavError::Invalid`] if a number of the pose isn't finite, or one of the outline
     /// isn't more than zero.
     pub fn is_touched_by(&self, robot: &Footprint, pose: &PlanarPose) -> Result<bool, NavError> {
-        robot.check()?;
-        let place = Place::new(pose);
-        if !place.is_finite() {
-            return Err(NavError::NonFinite { what: "robot pose" });
+        if self.person_touched_by(robot, pose)?.is_some() {
+            return Ok(true);
         }
+        let place = Place::new(pose);
         Ok(match robot {
-            Footprint::Circle { radius } => self.clearance(pose) <= *radius,
+            Footprint::Circle { radius } => distance_to(self.plan.walls(), place.position) <= radius.get::<meter>(),
             Footprint::Rectangle {
                 front,
                 back,

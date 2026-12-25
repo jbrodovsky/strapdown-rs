@@ -10,12 +10,12 @@ Stage 1 is planned in [docs/superpowers/plans](docs/superpowers/plans/).
   corrections, mechanization, process models, GNSS measurement models, sensor events, the INS, the
   navigator for flat ground, errors), `crates/strapdown-physics/` (exactly known motion, ideal IMU increments and simulated
   IMU and GNSS, with the tests that check the mechanization and the filter against them) and
-  `crates/strapdown-world/` (simulated rooms for ground robots: floor plans, a 2D lidar, motion capture and tags) and
+  `crates/strapdown-world/` (simulated rooms for ground robots: floor plans, people, a 2D lidar, motion capture and tags) and
   `crates/strapdown-cli/` (the `strapdown` binary with its `import` and `replay` commands, and
   behind them the MCAP log format, the importers, the replay's config and the scoring).
 - `crates/strapdown-examples/`: the programs that the user guide quotes. Never published. With `--figure`, each draws
   its figure into `docs/figures`.
-- `examples/`: config files for `strapdown replay`.
+- `examples/`: config files for `strapdown replay`, and a scenario for `strapdown-world`.
 - `benchmarks/`: a separate, unpublished workspace that compares v2 with v1, and v2's EKF with two
   published filters, `fusion-nav` and PX4's EKF2. `src/contenders/` has an adapter for each filter, and
   the program scores them all on the same logs.

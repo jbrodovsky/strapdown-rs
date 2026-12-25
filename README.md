@@ -37,7 +37,7 @@ does. Until then, `uvx --with-requirements docs/requirements.txt mkdocs serve` s
 |---|---|---|
 | [`strapdown`](crates/strapdown/) | Navigation: units and frames, the Earth, the state and its mechanization, alignment, and the inertial navigation system | yes |
 | [`strapdown-physics`](crates/strapdown-physics/) | The simulated world: sensors, vehicles, wind and ground | yes |
-| [`strapdown-world`](crates/strapdown-world/) | Simulated rooms for ground robots: floor plans, a 2D lidar, motion capture and tags | no |
+| [`strapdown-world`](crates/strapdown-world/) | Simulated rooms for ground robots: floor plans, people, a 2D lidar, motion capture and tags | no |
 | [`strapdown-cli`](crates/strapdown-cli/) | The `strapdown` command: import and replay, with logs and plots | no |
 
 The mathematics of filters is in `estimate`, not here.
