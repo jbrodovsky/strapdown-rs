@@ -971,41 +971,6 @@ fn the_command_imports_a_table_and_prints_the_counts() {
     assert_eq!(fs::read(&path).unwrap(), before);
 }
 
-/// v1's shipped test recording: 1 Hz, each row stamped at its start, with its real fixes 0.805 s into
-/// their rows.
-#[test]
-fn the_shipped_recording_imports() {
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/test_data.csv");
-    // The header and 5,366 rows.
-    assert_eq!(fs::read_to_string(&fixture).unwrap().lines().count(), 5367);
-    let output = empty_folder("shipped").join("log.mcap");
-    let summary = import::to_file(&fixture, &output, |out| {
-        import::table(&fixture, start_stamps(0.805), out)
-    })
-    .unwrap();
-    // 5,366 rows, 1 s apart, each complete and with a fix. The first row's fix starts the run, at the
-    // first stamp after it, which is where the second row begins. So every row but the first is an
-    // IMU sample, and every fix but the first is an event.
-    let expected = ImportSummary {
-        imu_samples: 5365,
-        fixes: 5365,
-        segments: 1,
-        ..ImportSummary::default()
-    };
-    assert_eq!(summary, expected);
-    let runs = read_runs(&output);
-    assert_eq!(runs[0].start.time, Micros(1_000_000));
-    let increments = runs[0].increments();
-    assert!(
-        increments
-            .iter()
-            .all(|(_, increment)| increment.interval == Micros(1_000_000))
-    );
-    assert_eq!(increments.last().unwrap().0, 5_366_000_000);
-    assert_eq!(runs[0].fix_times().last(), Some(&5_365_805_000));
-    replay(&runs[0], |_, _| ());
-}
-
 /// How long the simulated table is, in rows of 1 s.
 const SIMULATED_ROWS: u64 = 300;
 /// How far into its row each simulated fix is measured, in microseconds.
@@ -1190,4 +1155,39 @@ fn a_simulated_table_replays_and_the_wrong_stamps_show() {
     // position, so it is the velocity, which the IMU data carry from one fix to the next, that shows
     // it: the acceleration changes by up to 1.3 m/s^2 in that second.
     assert!(wrong.velocity_nis > 3.0 * right.velocity_nis, "{wrong:?}");
+}
+
+/// The two commands, one after the other, as a user runs them on a recording.
+#[test]
+fn a_simulated_drive_is_imported_and_replayed_by_the_commands() {
+    let path = write_table("drive", &simulated_table());
+    let log = path.with_extension("mcap");
+    let offset = (INTO_THE_ROW as f64 / 1e6).to_string();
+    let arguments = ["--from", "table", "--stamps", "start", "--fix-offset-s", &offset];
+    let done = run_command(&arguments, &path, &log);
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+
+    let output = path.with_file_name("replay");
+    let config = path.with_file_name("replay.toml");
+    let text = format!(
+        "source = {{ kind = \"recording\", path = {log:?} }}\n\
+         estimator = [{{ kind = \"ekf\" }}, {{ kind = \"ukf\" }}]\n\
+         output = {{ folder = {output:?} }}\n"
+    );
+    fs::write(&config, text).unwrap();
+    let done = Command::new(env!("CARGO_BIN_EXE_strapdown"))
+        .arg("replay")
+        .arg(&config)
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    let printed = String::from_utf8(done.stdout).unwrap();
+    // Every fix but the first, which starts the run, has a position and a velocity. None is an outlier.
+    let measurements = SIMULATED_ROWS.saturating_sub(1).saturating_mul(2).to_string();
+    for name in ["ekf", "ukf"] {
+        let row = printed.lines().find(|line| line.starts_with(name)).unwrap();
+        let cells: Vec<&str> = row.split_whitespace().collect();
+        assert_eq!(cells[1..6], ["1", &measurements, "0", "0", "0"], "{printed}");
+    }
+    assert!(output.join("replay.mcap").exists() && output.join("track.svg").exists());
 }

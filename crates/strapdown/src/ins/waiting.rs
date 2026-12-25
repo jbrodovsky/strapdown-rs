@@ -3,6 +3,7 @@
 use core::mem;
 
 use super::gates::Decision;
+use super::rest::Standing;
 use crate::{
     BaroSample, FixVelocity, GnssFix, MagSample, MeasurementKind, MeasurementReport, Micros, NavError, Outcome,
     PositionFix, VelocityFix,
@@ -16,6 +17,7 @@ pub(super) enum Measurement<X> {
     Mag(MagSample),
     Position(PositionFix),
     Velocity(VelocityFix),
+    Standing(Standing),
     Custom {
         measurement: X,
         kind: MeasurementKind,
@@ -33,7 +35,7 @@ impl<X> Measurement<X> {
             Self::Mag(sample) => sample.check(),
             Self::Position(fix) => fix.check(),
             Self::Velocity(fix) => fix.check(),
-            Self::Custom { .. } => Ok(()),
+            Self::Standing(_) | Self::Custom { .. } => Ok(()),
         }
     }
 
@@ -52,6 +54,14 @@ impl<X> Measurement<X> {
             Self::Mag(_) => [Some((MeasurementKind::MagHeading, 1)), None],
             Self::Position(fix) => [Some((MeasurementKind::Position(fix.source), 3)), None],
             Self::Velocity(fix) => [Some((MeasurementKind::Velocity(fix.source), 3)), None],
+            Self::Standing(standing) => {
+                let at_rest = if standing.are_news {
+                    Some((MeasurementKind::ImuAtRest, 6))
+                } else {
+                    None
+                };
+                [Some((MeasurementKind::StandingStill, 3)), at_rest]
+            }
             Self::Custom {
                 kind,
                 degrees_of_freedom,

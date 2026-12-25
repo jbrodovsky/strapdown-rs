@@ -103,6 +103,9 @@ The plot is then in `target/replay/track.svg`.
 `simulate` makes many runs of a [scenario](examples/simulate.toml), each with its own seed, and says how large the errors were
 and whether the estimators knew. [The guide](docs/tool/simulate.md) shows it.
 
+`noise` finds the noise, the bias instability and the walk of the bias of an IMU, from a recording in which it [lay
+still](docs/tool/noise.md).
+
 In a [comparison](benchmarks/RESULTS.md) on 22 phone recordings of drives, none of strapdown's
 EKF, `fusion-nav` and PX4's EKF2 was the best throughout. With tuned noise settings, strapdown and
 `fusion-nav` had about the same errors. strapdown was closer than EKF2 to the GNSS fixes that were

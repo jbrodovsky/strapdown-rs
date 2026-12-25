@@ -12,9 +12,12 @@ cargo run --release -p strapdown-cli -- replay examples/replay.toml
 
 ```text
 estimator  segments  accepted  forced  rejected  unused  position NIS/DOF  velocity NIS/DOF
-ekf               1     10597       0       133       0             0.999             1.250
-ukf               1     10597       0       133       0             0.998             1.243
+ekf               1      8220       0       110       0             1.135             1.304
+ukf               1      8220       0       110       0             1.135             1.304
 ```
+
+The recording is a drive of 70 minutes with a phone. Ten minutes at each end are cut off, because they would show where it
+began and ended.
 
 The plot of the tracks is `target/replay/track.svg`. To see more of it, [open the log](view.md) in a viewer.
 
@@ -38,7 +41,7 @@ Then look at these four things, because they go wrong most often:
 |---|---|
 | **The heading at the start.** A phone's heading in a car can be far off | A replay [searches for the right one](../navigation/unknown-heading.md) as soon as the vehicle moves. Set `align = true` for a recording that begins at rest |
 | **The time of the fixes.** Some phones stamp them late | The course from GNSS turns later than the gyroscope. Correct it with `--fix-offset-s`, which is then negative |
-| **The noise.** The defaults are for a phone | NIS far from 1 |
+| **The noise.** The defaults are for a phone. [Measure that of yours](noise.md) | NIS far from 1 |
 | **Rejected fixes** | More than a quarter gives a warning |
 
 ## The config

@@ -5,7 +5,7 @@ Exactly known motion, simulated sensors and simulated vehicles, for testing navi
 This crate is part of strapdown v2, which is in development on the `v2` branch of
 [strapdown-rs](https://github.com/jbrodovsky/strapdown-rs). It has:
 
-- motion prescribed on a local tangent plane (`Trajectory`, with `Stationary` and `Weave`);
+- motion prescribed on a local tangent plane (`Trajectory`, with `Stationary`, `StopAndGo` and `Weave`);
 - `PrescribedMotion`, which places it on the Earth and returns the true navigation state, the true
   angular rate and the increments a perfect IMU would report;
 - `SimulatedSensors`, which adds IMU noise, biases and saturation (`ImuErrors`, with the BMI088's

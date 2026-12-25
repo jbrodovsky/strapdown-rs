@@ -13,6 +13,7 @@ use strapdown::uom::si::f64::Time;
 use strapdown::uom::si::time;
 use strapdown_cli::config::{ReplayConfig, Source};
 use strapdown_cli::import::{self, ImportError, ImportSummary, SensorLoggerOptions, Stamps, TableOptions};
+use strapdown_cli::noise::{self, ImuNoise};
 use strapdown_cli::replay::{Summary, run, summary_table};
 use strapdown_cli::scenario::Scenario;
 use strapdown_cli::simulation::{Batch, repeat, simulate};
@@ -40,6 +41,15 @@ enum Command {
     Replay {
         /// The TOML config file. Paths in it are relative to the folder in which this command runs.
         config: PathBuf,
+    },
+    /// Find the noise of an IMU, from a recording in which it lay still.
+    ///
+    /// Prints the white noise, the bias instability and the random walk of the bias of each axis, and the lines for a
+    /// config file. They come from the longest stretch without a gap. A number that the recording is too short to show
+    /// is printed as a limit.
+    Noise {
+        /// The recording: a folder of the Sensor Logger app, which needs no GNSS fix, or a log.
+        recording: PathBuf,
     },
     /// Make many simulated runs of a scenario, and print how large the errors were and whether the estimators knew.
     ///
@@ -184,6 +194,13 @@ fn execute(command: &Command) -> Result<Done, Box<dyn Error>> {
             Done {
                 results: summary_table(&summaries),
                 warnings,
+            }
+        }
+        Command::Noise { recording } => {
+            let noise = ImuNoise::of(&noise::read(recording)?, recording)?;
+            Done {
+                results: noise.to_string(),
+                warnings: noise.warning().into_iter().collect(),
             }
         }
     })
