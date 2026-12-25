@@ -284,6 +284,10 @@ pub struct EstimatorConfig {
     /// each measurement splits one.
     #[serde(default)]
     pub late_measurements: LateMeasurements,
+    /// Whether to try several headings at once if the start of a run states its heading to no better than 22.5 degrees.
+    /// See [`HeadingSearch`](strapdown::HeadingSearch).
+    #[serde(default = "default_heading_search")]
+    pub heading_search: bool,
 }
 
 /// The IMU whose name a config has.
@@ -303,6 +307,10 @@ const GYRO_BIAS_WALK: f64 = 1e-5;
 
 const fn default_gnss_scale() -> f64 {
     1.0
+}
+
+const fn default_heading_search() -> bool {
+    true
 }
 
 const fn default_gate() -> bool {
@@ -360,8 +368,8 @@ impl ReplayConfig {
 
 impl EstimatorConfig {
     /// An estimator of `kind` with the default settings: noise that suits a phone, the receiver's own
-    /// standard deviations, no lever arm, the default gate, neither a barometer nor a magnetometer, and no use for what
-    /// comes late.
+    /// standard deviations, no lever arm, the default gate, neither a barometer nor a magnetometer, no use for what
+    /// comes late, and a search for a heading that isn't known.
     pub const fn new(kind: EstimatorKind) -> Self {
         Self {
             name: None,
@@ -384,6 +392,7 @@ impl EstimatorConfig {
             mag_bias_walk_ut_per_sqrt_h: None,
             unmodeled_magnetic_field_ut: None,
             late_measurements: LateMeasurements::Unused,
+            heading_search: default_heading_search(),
         }
     }
 
@@ -515,7 +524,8 @@ impl EstimatorConfig {
     ///
     /// - [`gnss_scale`](Self::gnss_scale): an [`AnyIns`](crate::replay::AnyIns) scales each fix before the INS gets it.
     /// - [`baro`](Self::baro): an INS uses a barometer if its filter has a state for the bias.
-    /// - [`late_measurements`](Self::late_measurements): that is chosen when the INS is made.
+    /// - [`heading_search`](Self::heading_search) and [`late_measurements`](Self::late_measurements): those are chosen
+    ///   when the INS is made.
     /// - [`mag`](Self::mag): the INS also needs the [Earth's magnetic
     ///   field](crate::magnetic_field::earth_magnetic_field) at the start.
     ///

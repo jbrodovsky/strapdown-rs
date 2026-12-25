@@ -35,7 +35,8 @@ What it doesn't do yet:
 
 - From a folder, it reads only the gyroscope, accelerometer, orientation, GNSS and metadata files.
 - It takes the phone's orientation as it is. In a vehicle, the heading can be far off, and nothing
-  checks it. The log states it with a standard deviation of 1 rad.
+  in the import checks it. The log states it with a standard deviation of 1 rad, so a replay
+  searches for the right one (`heading_search` below).
 - It refuses an iPhone recording from version 1.51 of the app or later if "Standardise Units &
   Frames" was on, because the app then changes the orientation and doesn't say how. It also refuses
   one that may be such a recording, because its version or that setting can't be read.
@@ -128,6 +129,7 @@ key or part is an error, and nothing runs.
 | | `mag_bias_walk_ut_per_sqrt_h` | random walk of the magnetometer's bias, µT/√h; only with `mag = true` | 0.0 |
 | | `unmodeled_magnetic_field_ut` | how far the field may be from the one that the estimator expects, for all reasons but noise, µT; only with `mag = true` | 5.0 |
 | | `late_measurements` | what becomes of a measurement that the log has after newer IMU data: `"unused"`, `"rollback"` (goes back up to 64 filter steps and calculates them anew) or `"delayed_horizon"` (the filter stays 40 steps behind). A step is 10 ms or less, and each measurement splits one | `"unused"` |
+| | `heading_search` | whether to try eight headings at once if the start states its own to no better than 22.5°, until one fits | `true` |
 | `[output]` | `folder` | where the results go; it is made if needed | required |
 | | `solution_interval_s` | least time between two solutions in the log, s; 0 writes one after every IMU sample | 0.1 |
 
@@ -162,9 +164,9 @@ It covers rejected measurements too, because a gate would otherwise make any fil
 Each segment of the log starts new estimators from its own start state, unless `align` finds a better one.
 
 **Don't trust the stated uncertainty of the heading after the vehicle has stood still.** It is too small
-then, and far too small if the log starts at rest with a heading that isn't known, as from a phone in a
-vehicle: at rest nothing shows the heading, but the filter becomes sure of it all the same. So let a
-recording start when the vehicle moves, set `align = true`, or give the start state a heading that is known. The
+then: at rest nothing shows the heading, but the filter becomes sure of it all the same. A heading that isn't known, as
+from a phone in a vehicle, is searched for, and the search says that it doesn't know yet. It runs eight estimators until
+the vehicle moves, though. So let a recording start when the vehicle moves, or set `align = true`. The
 documentation of `strapdown::Ins` says more.
 
 A warning follows the table for each estimator of which more than a quarter of the measurements were
@@ -187,7 +189,7 @@ barometer. The estimators start with that, 3 s before the vehicle moves, and get
 
 - **The heading** is from the magnetometer if the first `[[estimator]]` has `mag = true`. Otherwise it is that of the
   log's start, with its deviation. After 2 minutes at rest in a simulation, with a start that was 50° off and said so, an
-  EKF stated 28° at the departure and was 71° off. With `align` it stated 57° and was 49° off.
+  EKF without a search stated 28° at the departure and was 71° off. With `align` it stated 57° and was 49° off.
 - The noise, the lever arm and `gnss_scale` are those of the first `[[estimator]]`, for all of them. How large the biases
   can be is from the log's start.
 - **A run has to begin at rest,** for some 12 s and with a fix at least every 5 s. A phone that is still in somebody's hand

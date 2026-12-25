@@ -75,6 +75,9 @@ navigate. Then a turn of the vehicle doesn't look like a motion.
 direction, and a fix shows that. In a steady flight or a hover, nothing does. A vehicle that hovers needs a
 [magnetometer](barometer-magnetometer.md).
 
+If the heading at the start is far off, a single filter may never find it. [A start without a heading](unknown-heading.md) has
+the way out.
+
 ## Example
 
 The program in [Getting started](../getting-started.md#write-a-program) is this filter, complete.

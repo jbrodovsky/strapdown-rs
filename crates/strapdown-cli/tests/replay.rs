@@ -1063,8 +1063,35 @@ fn the_example_has_the_documented_defaults() {
         mag_bias_walk_ut_per_sqrt_h: None,
         unmodeled_magnetic_field_ut: None,
         late_measurements: LateMeasurements::Unused,
+        heading_search: true,
     };
     assert_eq!(ekf(), expected);
+}
+
+/// Only a start that doesn't know its heading is searched for it, and only if the config lets it.
+#[test]
+fn a_heading_that_is_not_known_is_searched_for() {
+    let folder = empty_folder("heading_search");
+    let log = folder.join("drive.mcap");
+    let without = EstimatorConfig {
+        heading_search: false,
+        ..ekf()
+    };
+    let replayed = |degrees: f64, estimator: &EstimatorConfig| {
+        let mut recording = drive(30);
+        recording.0.sigmas.heading = Angle::new::<angle::degree>(degrees);
+        write_log(&log, &items(&recording));
+        run(&config(&log, &folder, std::slice::from_ref(estimator))).unwrap();
+        bits(&solutions(&folder, "ekf"))
+    };
+    assert_eq!(replayed(3.0, &ekf()), replayed(3.0, &without));
+    assert_ne!(replayed(90.0, &ekf()), replayed(90.0, &without));
+
+    let toml = "[source]\nkind = \"recording\"\npath = \"a\"\n[[estimator]]\nkind = \"ekf\"\nheading_search = false\n\
+                [output]\nfolder = \"b\"\n";
+    let path = folder.join("replay.toml");
+    fs::write(&path, toml).unwrap();
+    assert_eq!(ReplayConfig::read(&path).unwrap().estimator, [without]);
 }
 
 /// The gate must not flatter the estimator that it guards: the NIS of what it rejects counts too.

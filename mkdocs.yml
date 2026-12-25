@@ -98,11 +98,14 @@ nav:
       - Gates and wrong fixes: navigation/gates.md
       - Barometer and magnetometer: navigation/barometer-magnetometer.md
       - Alignment at rest: navigation/alignment.md
+      - A start without a heading: navigation/unknown-heading.md
       - Flat ground, with any sensor of motion: navigation/flat-ground.md
   - The simulator: simulator.md
   - The command-line tool:
       - tool/index.md
       - Import and replay: tool/replay.md
+      - Look at a log: tool/view.md
+      - The log format: tool/log-format.md
   - Making it yours:
       - Measurements of your own: extending/measurements.md
       - Estimators of your own: extending/parts.md
