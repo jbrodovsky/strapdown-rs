@@ -849,8 +849,8 @@ fn the_gnss_scale_multiplies_the_stated_deviations() {
     };
     let scaled = |kind, gnss_scale| EstimatorConfig {
         name: Some(format!("{kind:?} {gnss_scale}")),
-        accel_noise_m_s2_per_sqrt_hz: 1e-6,
-        gyro_noise_rad_s_per_sqrt_hz: 1e-9,
+        accel_noise_m_s2_per_sqrt_hz: Some(1e-6),
+        gyro_noise_rad_s_per_sqrt_hz: Some(1e-9),
         gnss_scale,
         ..EstimatorConfig::new(kind)
     };
@@ -969,7 +969,7 @@ fn settings_that_cannot_be_used_are_refused_before_any_output() {
     }
     for density in [-1e-3, f64::NAN] {
         let estimator = EstimatorConfig {
-            gyro_noise_rad_s_per_sqrt_hz: density,
+            gyro_noise_rad_s_per_sqrt_hz: Some(density),
             ..ekf()
         };
         refused(&config(&log, &output, &[estimator]), "gyro_noise_rad_s_per_sqrt_hz:");
@@ -1045,10 +1045,12 @@ fn the_example_has_the_documented_defaults() {
     let expected = EstimatorConfig {
         name: None,
         kind: EstimatorKind::Ekf,
-        accel_noise_m_s2_per_sqrt_hz: 0.05,
-        gyro_noise_rad_s_per_sqrt_hz: 1e-3,
-        accel_bias_walk_m_s2_per_sqrt_s: 1e-3,
-        gyro_bias_walk_rad_s_per_sqrt_s: 1e-5,
+        imu: None,
+        imu_noise_scale: None,
+        accel_noise_m_s2_per_sqrt_hz: None,
+        gyro_noise_rad_s_per_sqrt_hz: None,
+        accel_bias_walk_m_s2_per_sqrt_s: None,
+        gyro_bias_walk_rad_s_per_sqrt_s: None,
         gnss_scale: 1.0,
         gnss_lever_arm_m: [0.0; 3],
         gate: true,
@@ -1589,7 +1591,7 @@ fn estimators_need_names_that_differ() {
 #[test]
 fn the_ins_settings_of_a_config_are_checked() {
     let config = EstimatorConfig {
-        accel_noise_m_s2_per_sqrt_hz: 0.2,
+        accel_noise_m_s2_per_sqrt_hz: Some(0.2),
         gnss_lever_arm_m: [1.0, 2.0, 3.0],
         ..ekf()
     };
@@ -1597,7 +1599,7 @@ fn the_ins_settings_of_a_config_are_checked() {
     assert_eq!(settings.noise.accel.si().to_bits(), 0.2_f64.to_bits());
     assert_eq!(settings.gnss_lever_arm, Vec3::imu_axes::<length::meter>(1.0, 2.0, 3.0));
     let negative = EstimatorConfig {
-        accel_noise_m_s2_per_sqrt_hz: -0.2,
+        accel_noise_m_s2_per_sqrt_hz: Some(-0.2),
         ..ekf()
     };
     let error = negative.ins_config().unwrap_err().to_string();

@@ -83,7 +83,7 @@ pub use plant::{SimulatedPlant, Simulator, SimulatorConfig};
 pub use rover::{DifferentialRover, RoverConfig, RoverEncoders, WheelSlip};
 pub use seed::{Seed, VehicleId};
 pub use sensors::{
-    AirspeedErrors, BaroErrors, GnssErrors, ImuErrors, MagErrors, OdometryErrors, PoseErrors, RangeErrors,
+    AirspeedErrors, BaroErrors, GnssErrors, ImuErrors, ImuModel, MagErrors, OdometryErrors, PoseErrors, RangeErrors,
     ReadingErrors, SensorErrors, SensorSuite, SimulatedSensors, Truth,
 };
 pub use trajectory::{LocalMotion, PrescribedMotion, RollPitchHeadingRate, Stationary, StopAndGo, Trajectory, Weave};

@@ -16,6 +16,7 @@
 
 mod airspeed;
 mod baro;
+mod catalogue;
 mod gnss;
 mod imu;
 mod mag;
@@ -35,6 +36,7 @@ use crate::{AirRelative, BodyState, Seed};
 
 pub use airspeed::AirspeedErrors;
 pub use baro::BaroErrors;
+pub use catalogue::ImuModel;
 pub use gnss::GnssErrors;
 pub use imu::ImuErrors;
 pub use mag::MagErrors;
