@@ -17,6 +17,7 @@ other sample -> what should it have been? -> gate -> correct the state and its b
 | [Mechanization](mechanization.md) | from one state to the next, and how errors grow | `NavState`, `mechanize`, `gravity` |
 | [The error state and the filter](filter.md) | how uncertain the state is, and what a fix does to it | `Ins`, `InsNoise`, `Ekf`, `Ukf` |
 | [GNSS outages](outages.md) | what is left without fixes | `NavSolution` |
+| [Stops](stops.md) | what a car on the road learns when it waits | `InsConfig::standstill`, `Movement` |
 | [Late fixes](late-fixes.md) | fixes that come after newer IMU data | `Ins::with_rollback`, `Ins::with_delayed_horizon` |
 | [Gates and wrong fixes](gates.md) | what happens to a measurement that can't be right | `GateConfig`, `MeasurementReport` |
 | [Barometer and magnetometer](barometer-magnetometer.md) | two sensors with a bias of their own | `NavState16`, `NavState19` |

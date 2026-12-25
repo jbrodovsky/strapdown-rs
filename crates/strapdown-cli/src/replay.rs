@@ -202,6 +202,7 @@ fn ins_config(config: &EstimatorConfig, start: &StartState, date: Option<Date>) 
         })?;
         ins_config.magnetic_field = Some(earth_magnetic_field(&start.position, date)?);
     }
+    ins_config.standstill = config.standstill_limits(&ins_config.noise, start);
     Ok(ins_config)
 }
 

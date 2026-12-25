@@ -146,6 +146,10 @@ pub enum MeasurementKind {
     Odometry(SourceId),
     /// Which way the vehicle points, from this source: a [`HeadingFix`](crate::HeadingFix).
     Heading(SourceId),
+    /// That a vehicle on the ground [stands still](crate::InsConfig::standstill), so that its velocity is zero.
+    StandingStill,
+    /// What the gyroscope and the accelerometer read of a vehicle that [stands still](crate::InsConfig::standstill).
+    ImuAtRest,
     /// Another [`CustomMeasurement`](crate::CustomMeasurement) from this source.
     Custom(SourceId),
 }

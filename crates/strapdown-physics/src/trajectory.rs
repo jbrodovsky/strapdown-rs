@@ -4,7 +4,7 @@
 //! derivatives. [`PrescribedMotion`] places the plane on the Earth and works out what a perfect
 //! strapdown IMU would report.
 
-use core::f64::consts::TAU;
+use core::f64::consts::{PI, TAU};
 
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Frequency, Time, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, frequency, length, time, velocity};
@@ -222,6 +222,99 @@ impl Trajectory for Weave {
     }
 }
 
+/// A car on a straight road north with a traffic light every so often: it pulls off, cruises, brakes and waits, again
+/// and again.
+///
+/// It starts at rest at the plane's origin. Its speed follows half a wave of a cosine when it pulls off and brakes, so
+/// that the acceleration never jumps. It stays level.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StopAndGo {
+    /// The speed between two stops.
+    speed: Velocity,
+    /// How long it takes to reach that speed, and to brake from it.
+    ramp: Time,
+    /// How long the speed stays the same.
+    cruise: Time,
+    /// How long the car waits.
+    stop: Time,
+}
+
+impl StopAndGo {
+    /// A car that takes `ramp` to reach `speed`, keeps it for `cruise`, takes `ramp` to brake, and waits for `stop`.
+    ///
+    /// `cruise` and `stop` may be zero.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NavError::NonFinite`] if one of the numbers is a NaN or an infinity, and [`NavError::Invalid`] if the
+    /// speed or the ramp is not more than zero, or `cruise` or `stop` is negative.
+    pub fn new(speed: Velocity, ramp: Time, cruise: Time, stop: Time) -> Result<Self, NavError> {
+        let numbers = [speed.value, ramp.value, cruise.value, stop.value];
+        if !numbers.iter().all(|number| number.is_finite()) {
+            return Err(NavError::NonFinite { what: "stop and go" });
+        }
+        check_more_than_zero(speed.value, "stop and go speed")?;
+        check_more_than_zero(ramp.value, "stop and go ramp")?;
+        if cruise.value < 0.0 || stop.value < 0.0 {
+            return Err(NavError::Invalid {
+                what: "stop and go times",
+            });
+        }
+        Ok(Self {
+            speed,
+            ramp,
+            cruise,
+            stop,
+        })
+    }
+
+    /// The distance, speed and acceleration `seconds` after it began to pull off, in SI units.
+    fn pull_off(&self, seconds: f64) -> [f64; 3] {
+        let (speed, ramp) = (self.speed.value, self.ramp.value);
+        let frequency = PI / ramp;
+        let (sin, cos) = libm::sincos(frequency * seconds);
+        [
+            speed / 2.0 * (seconds - sin / frequency),
+            speed / 2.0 * (1.0 - cos),
+            speed / 2.0 * frequency * sin,
+        ]
+    }
+
+    /// The same `seconds` after the start of a drive from one stop to the next. Braking is pulling off backwards.
+    fn drive(&self, seconds: f64) -> [f64; 3] {
+        let (speed, ramp, cruise) = (self.speed.value, self.ramp.value, self.cruise.value);
+        let whole = speed * (ramp + cruise);
+        let left = 2.0 * ramp + cruise - seconds;
+        if seconds < ramp {
+            self.pull_off(seconds)
+        } else if left > ramp {
+            [speed * (seconds - ramp / 2.0), speed, 0.0]
+        } else if left > 0.0 {
+            let [distance, speed, acceleration] = self.pull_off(left);
+            [whole - distance, speed, -acceleration]
+        } else {
+            [whole, 0.0, 0.0]
+        }
+    }
+}
+
+impl Trajectory for StopAndGo {
+    fn at(&self, time: Time) -> LocalMotion {
+        let (ramp, cruise) = (self.ramp.value, self.cruise.value);
+        let cycle = 2.0 * ramp + cruise + self.stop.value;
+        let drives = libm::floor(time.value / cycle);
+        let [distance, speed, acceleration] = self.drive(time.value - drives * cycle);
+        let before = drives * self.speed.value * (ramp + cruise);
+        LocalMotion {
+            position: Vec3::north_east_down::<length::meter>(before + distance, 0.0, 0.0),
+            velocity: Vec3::north_east_down::<velocity::meter_per_second>(speed, 0.0, 0.0),
+            acceleration: Vec3::north_east_down::<acceleration::meter_per_second_squared>(acceleration, 0.0, 0.0),
+            attitude: RollPitchHeading::default(),
+            attitude_rate: RollPitchHeadingRate::default(),
+        }
+    }
+}
+
 /// A [`Trajectory`] placed on the Earth: the truth it gives the navigation system, and the
 /// signals a perfect IMU would read along it.
 ///
@@ -330,7 +423,7 @@ fn body_rate(attitude: RollPitchHeading, rate: RollPitchHeadingRate) -> Vec3<Bod
 
 #[cfg(test)]
 mod tests {
-    use super::{PrescribedMotion, RollPitchHeadingRate, Stationary, Trajectory, Weave, body_rate};
+    use super::{PrescribedMotion, RollPitchHeadingRate, Stationary, StopAndGo, Trajectory, Weave, body_rate};
     use strapdown::nalgebra::Vector3;
     use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Frequency, Length, Time, Velocity};
     use strapdown::uom::si::{acceleration, angle, angular_velocity, frequency, length, time, velocity};
@@ -461,6 +554,74 @@ mod tests {
         let angles = radians(start.attitude);
         assert!((angles.z - libm::atan2(east, 25.0)).abs() < 1e-15);
         assert_eq!(angles.xy(), Vector3::zeros().xy());
+    }
+
+    /// A car at 12 m/s, with the times in seconds that it pulls off, cruises and waits for.
+    fn stop_and_go([speed, ramp, cruise, stop]: [f64; 4]) -> Result<StopAndGo, NavError> {
+        let [ramp, cruise, stop] = [ramp, cruise, stop].map(Time::new::<time::second>);
+        StopAndGo::new(Velocity::new::<velocity::meter_per_second>(speed), ramp, cruise, stop)
+    }
+
+    #[test]
+    fn stop_and_go_drives_and_waits() {
+        let car = stop_and_go([12.0, 8.0, 20.0, 10.0]).unwrap();
+        // At the start, half way to the speed, cruising, half way down, waiting, and cruising the next time.
+        let expected = [
+            (0.0, 0.0, 0.0),
+            (4.0, 24.0 - 48.0 / core::f64::consts::PI, 6.0),
+            (18.0, 168.0, 12.0),
+            (32.0, 336.0 - 24.0 + 48.0 / core::f64::consts::PI, 6.0),
+            (40.0, 336.0, 0.0),
+            (46.0, 336.0, 0.0),
+            (64.0, 504.0, 12.0),
+        ];
+        for (seconds, distance, speed) in expected {
+            let now = car.at(Time::new::<time::second>(seconds));
+            let position = now.position.get::<length::meter>() - Vector3::new(distance, 0.0, 0.0);
+            let velocity = now.velocity.get::<velocity::meter_per_second>() - Vector3::new(speed, 0.0, 0.0);
+            assert!(
+                position.norm() < 1e-9 && velocity.norm() < 1e-12,
+                "at {seconds} s: {now:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn stop_and_go_derivatives_match_central_differences() {
+        let car = stop_and_go([12.0, 8.0, 20.0, 10.0]).unwrap();
+        let at = |seconds| car.at(Time::new::<time::second>(seconds));
+        for time in [1.3, 7.9, 12.0, 29.0, 35.5, 40.0, 50.1] {
+            let (before, now, after) = (at(time - STEP), at(time), at(time + STEP));
+            let speed = (after.position - before.position).get::<length::meter>() / (2.0 * STEP);
+            let error = speed - now.velocity.get::<velocity::meter_per_second>();
+            assert!(error.norm() < 1e-6, "velocity at {time} s");
+            let acceleration = (after.velocity - before.velocity).get::<velocity::meter_per_second>() / (2.0 * STEP);
+            let error = acceleration - now.acceleration.get::<acceleration::meter_per_second_squared>();
+            assert!(error.norm() < 1e-6, "acceleration at {time} s");
+        }
+    }
+
+    #[test]
+    fn stop_and_go_needs_a_speed_and_a_ramp() {
+        let good = [12.0, 8.0, 0.0, 0.0];
+        assert!(stop_and_go(good).is_ok());
+        let named = [
+            "stop and go speed",
+            "stop and go ramp",
+            "stop and go times",
+            "stop and go times",
+        ];
+        for (index, what) in named.into_iter().enumerate() {
+            let with = |number: f64| {
+                let mut numbers = good;
+                numbers[index] = number;
+                stop_and_go(numbers)
+            };
+            assert_eq!(with(-1.0), Err(NavError::Invalid { what }));
+            assert_eq!(with(f64::NAN), Err(NavError::NonFinite { what: "stop and go" }));
+        }
+        assert!(stop_and_go([0.0, 8.0, 1.0, 1.0]).is_err());
+        assert!(stop_and_go([12.0, 0.0, 1.0, 1.0]).is_err());
     }
 
     #[test]

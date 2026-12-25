@@ -146,6 +146,9 @@ key or part is an error, and nothing runs.
 | | `mag` | whether a magnetometer corrects the heading | `false` |
 | | `mag_bias_walk_ut_per_sqrt_h` | random walk of the magnetometer's bias, µT/√h; only with `mag = true` | 0.0 |
 | | `unmodeled_magnetic_field_ut` | how far the field may be from the one that the estimator expects, for all reasons but noise, µT; only with `mag = true` | 5.0 |
+| | `standstill` | for a vehicle on the road: whether to make use of its stops, which keeps the errors small without GNSS. A drive that is perfectly smooth can pass for a stop, so not for boats and aircraft | `false` |
+| | `standstill_accel_noise_m_s2_per_sqrt_hz` | accelerometer noise while the vehicle stands with its engine running, m/s²/√Hz; only with `standstill = true`. With too much, a car that creeps passes for one that stands | 0.006 |
+| | `standstill_gyro_noise_rad_s_per_sqrt_hz` | gyroscope noise at the same time, rad/s/√Hz; only with `standstill = true` | 2e-4 |
 | | `late_measurements` | what becomes of a measurement that the log has after newer IMU data: `"unused"`, `"rollback"` (goes back up to 64 filter steps and calculates them anew) or `"delayed_horizon"` (the filter stays 40 steps behind). A step is 10 ms or less, and each measurement splits one | `"unused"` |
 | | `heading_search` | whether to try eight headings at once if the start states its own to no better than 22.5°, until one fits | `true` |
 | `[output]` | `folder` | where the results go; it is made if needed | required |

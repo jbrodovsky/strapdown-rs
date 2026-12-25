@@ -366,6 +366,9 @@ fn the_example_has_the_documented_defaults() {
         mag: false,
         mag_bias_walk_ut_per_sqrt_h: None,
         unmodeled_magnetic_field_ut: None,
+        standstill: false,
+        standstill_accel_noise_m_s2_per_sqrt_hz: None,
+        standstill_gyro_noise_rad_s_per_sqrt_hz: None,
         late_measurements: LateMeasurements::Unused,
         heading_search: true,
     };

@@ -8,6 +8,7 @@ mod gap;
 mod gated;
 mod gates;
 mod late;
+mod rest;
 mod waiting;
 
 use core::marker::PhantomData;
@@ -22,17 +23,19 @@ use crate::mag::horizontal;
 use crate::state::wide;
 use crate::{
     AngularRate, Body, Covariance, Ecef, Estimator, Geodetic, ImuIncrement, InsFilter, InsNoise, MagneticField,
-    MeasurementKind, MeasurementReport, Micros, Motion, NavError, NavSolution, NavState, Ned, Position, Quantity, Rot,
-    SensorEvent, SensorSample, Vec3, mechanize,
+    MeasurementKind, MeasurementReport, Micros, Motion, Movement, NavError, NavSolution, NavState, Ned, Position,
+    Quantity, Rot, SensorEvent, SensorSample, Vec3, mechanize,
 };
 use gap::{Gap, OpenGap};
 use gated::{GatedFilter, Step};
+use rest::{Rest, is_believable};
 use waiting::{Measurement, Stamped, Waiting};
 
 pub use custom::{CustomMeasurement, CustomUpdate, Fused, NoCustom};
 pub use gates::GateConfig;
 pub(crate) use gates::{Decision as GateDecision, update as update_through_gate};
 pub use late::{DelayedHorizonIns, History, OnTime, RollbackIns, WithDelayedHorizon, WithRollback};
+pub use rest::RestModel;
 
 /// The settings of an [`Ins`].
 ///
@@ -123,11 +126,25 @@ pub struct InsConfig {
     /// The normalised innovation squared of a good heading is far below 1 because of this: about 0.015 with a noise of
     /// 0.5 uT.
     pub unmodeled_magnetic_field: MagneticFluxDensity,
+    /// For a **vehicle on a road that shakes it**: the limits by which the INS tells that it stands, or `None`, the
+    /// default, to make no use of a standstill. [What it does with one](Ins#standing-still) and what can go wrong is
+    /// described there.
+    ///
+    /// [`Movement::limits`] gives them. **Give it the noise that the IMU has while the vehicle stands** with its motor
+    /// running, not the noise on the way that is in [`noise`](Self::noise). With that, a car that crept along passed for
+    /// one that stood.
+    ///
+    /// **They are held against what the IMU reads, with its biases.** `Movement::limits` allows for biases around zero. If
+    /// the [start](crate::StartState::biases) already knows some, as one from an [`Alignment`](crate::Alignment) does, add
+    /// their norms: that of the gyroscope to [`gyro_mean`](Movement::gyro_mean), and that of the accelerometer to
+    /// [`accel_offset`](Movement::accel_offset). Otherwise the INS may never find a standstill.
+    pub standstill: Option<Movement>,
 }
 
 impl InsConfig {
     /// The settings for sensors with `noise`: no lever arm, a filter interval
-    /// of 10 ms, the default gate, no magnetic field, and 5 uT that it doesn't model.
+    /// of 10 ms, the default gate, no magnetic field, 5 uT that it doesn't model, and
+    /// no use of a standstill.
     pub fn new(noise: InsNoise) -> Self {
         Self {
             noise,
@@ -136,6 +153,7 @@ impl InsConfig {
             gate: Some(GateConfig::default()),
             magnetic_field: None,
             unmodeled_magnetic_field: MagneticFluxDensity::new::<microtesla>(5.0),
+            standstill: None,
         }
     }
 
@@ -165,6 +183,7 @@ impl InsConfig {
                 what: "filter interval",
             });
         }
+        self.standstill.as_ref().map_or(Ok(()), Movement::check)?;
         self.gate.as_ref().map_or(Ok(()), GateConfig::check)
     }
 }
@@ -199,6 +218,7 @@ impl InsConfig {
 ///   which point they are about.
 /// - **Measurements that this library doesn't know:** they come through [`handle_custom`](Self::handle_custom) and are
 ///   treated in the same way. [`CustomMeasurement`] says how to make one.
+/// - **A standstill** is found by the INS itself, if the config [asks for that](#standing-still).
 /// - **Several measurements with the same stamp** are fused in the order in which they came.
 /// - **Gap in the IMU data:** it must start at the current time, and the next IMU interval or gap
 ///   must start at its end. The first sample after it says how to [get across](#gaps-in-the-imu-data). Until that
@@ -226,10 +246,10 @@ impl InsConfig {
 /// | A late measurement costs | up to as many steps of the filter as are stored, in one call | the same as one on time |
 /// | [`state`](Self::state) and [`covariance`](Self::covariance) | of the present | of the filter, at [`filter_time`](Self::filter_time) |
 /// | Stated uncertainty of the [`solution`](Estimator::solution) | of the present | of the filter, so a little too small |
-/// | Size with 19 states in `f64` | 153 kB for 40 steps | 20 kB for 30 steps and 8 waiting measurements |
+/// | Size with 19 states in `f64` | 154 kB for 40 steps | 21 kB for 30 steps and 8 waiting measurements |
 ///
 /// So take a rollback on a computer, and a delayed horizon on a microcontroller. An INS from `new` with that filter has
-/// 9 kB.
+/// 10 kB.
 ///
 /// - **The size is that of the value itself.** Making it, or moving it, needs as much of the stack, and several times that
 ///   without optimization: to make a rollback of 64 steps in a `Box`, 1 MB was enough with it, and 2 MB weren't without.
@@ -312,7 +332,36 @@ impl InsConfig {
 /// | 1 rad | 2 min | about 8 degrees | about 60 degrees |
 /// | 2 degrees | 10 min | under 10 degrees | about 45 degrees |
 ///
-/// **So don't run a filter while the vehicle stands.** An [`Alignment`](crate::Alignment) takes its place there. It finds
+/// **A vehicle on the ground can tell the filter that it stands.** With limits in
+/// [`standstill`](InsConfig::standstill), the INS looks for a standstill itself. After 2 s of one, and then every 0.2 s:
+///
+/// - It fuses a velocity of zero, to within 0.05 m/s, reported as [`MeasurementKind::StandingStill`].
+/// - It fuses what the IMU read, which shows the gyroscope's bias and the tilt, as [`MeasurementKind::ImuAtRest`].
+/// - It holds the state until the next look: the filter gets what an IMU at rest would read, so that noise doesn't pass for
+///   motion. If the vehicle turns out to have moved, the filter gets what was withheld, and nothing is lost.
+///
+/// All of that only happens if the filter finds it believable by the speed and the tilt that it has in mind, with the
+/// limits of its [gate](InsConfig::gate), or of the default one if that is stricter or there is none.
+///
+/// In simulation, a car drove at 12 m/s and waited for 15 s in each minute. It had no fix for the last two minutes. This
+/// is the RMS over 40 cars, with an EKF:
+///
+/// | | Off without the standstill | Off with it | Stated with it |
+/// |---|---|---|---|
+/// | Position over the ground | 678 m | 17 m | 22 m |
+///
+/// On 22 real drives with a phone, a minute without fixes left a median error that was 13% smaller on the typical drive.
+///
+/// **A steady drive on a perfectly smooth road reads the same as a standstill.** What tells them apart is that a road
+/// shakes the IMU, and for a while the speed that the filter has in mind. In simulation, cars went on at 12 m/s without a
+/// fix. If the road made the noise of the IMU five times what it is at rest, none of 40 was taken to stand in three minutes. With
+/// the same noise as at rest, all 80 were, after 34 to 160 s, and from then on its position was wrong without its
+/// stating so. **So leave it off for anything that glides, floats or flies.**
+///
+/// **It doesn't show the heading.** A start that leaves the heading open still gets too sure of it at rest, though less
+/// so: 48 vehicles that began 20 degrees off stated 15 degrees after 10 minutes and were off by 23, instead of 9 and 53.
+///
+/// **So don't start a filter while the vehicle stands.** An [`Alignment`](crate::Alignment) takes its place there. It finds
 /// the start state from the same events, stays as uncertain as it has to be, and hands over when the vehicle is to move.
 /// Without a magnetometer it finds no heading either, and says so. A [`HeadingSearch`](crate::HeadingSearch) then finds
 /// it once the vehicle moves: a single filter whose heading is far off can get lost.
@@ -429,6 +478,8 @@ pub struct Ins<F, T, const E: usize, const N: usize, X = NoCustom, H = OnTime<F,
     gap: Option<OpenGap>,
     /// Never holds a measurement from before `current`.
     waiting: Waiting<X>,
+    /// Whether the vehicle stands, if the config asks for that.
+    rest: Option<Rest>,
     filter: PhantomData<fn() -> (F, T)>,
 }
 
@@ -453,9 +504,9 @@ where
     ///
     /// # Errors
     ///
-    /// Returns [`NavError::NonFinite`] if a noise, the lever arm, the magnetic field or the part of it that isn't
-    /// modeled is a NaN or an infinity in `config`. Returns [`NavError::Invalid`] if a noise or the part that isn't
-    /// modeled is negative, if the config has a magnetic field but the filter no [states](NavState#extra-states) for
+    /// Returns [`NavError::NonFinite`] if a noise, the lever arm, the magnetic field, the part of it that isn't
+    /// modeled or a limit of [`standstill`](InsConfig::standstill) is a NaN or an infinity in `config`. Returns
+    /// [`NavError::Invalid`] if a noise, the part that isn't modeled or such a limit is negative, if the config has a magnetic field but the filter no [states](NavState#extra-states) for
     /// the bias of the magnetometer, if the filter interval is zero, if the gate's probability is not between 0 and 1
     /// or rounds to one of them in `T`, and if its inflation is below 1 or not finite. Both say which one it is.
     pub fn with_custom(filter: F, start: Micros, config: InsConfig) -> Result<Self, NavError> {
@@ -473,6 +524,10 @@ where
             previous: None,
             gap: None,
             waiting: Waiting::default(),
+            rest: config
+                .standstill
+                .map(|limits| Rest::new(limits, config.gate.as_ref()))
+                .transpose()?,
             filter: PhantomData,
         })
     }
@@ -481,8 +536,8 @@ where
     /// steps, and calculates anew all that came after the measurement.
     ///
     /// The last 200 ms are 20 steps at the default [filter interval](InsConfig::filter_interval) of 10 ms, and **every
-    /// measurement in that time takes two more**: one for itself, and one because it splits a step. A gap in the IMU
-    /// data takes at most ten. If there are too few, the late measurement is reported as unused.
+    /// measurement in that time takes two more**: one for itself, and one because it splits a step. A
+    /// [standstill](Self#standing-still) is a measurement every 200 ms. A gap in the IMU data takes at most ten. If there are too few, the late measurement is reported as unused.
     ///
     /// Call this before the first event, because there is no going back to before it.
     pub fn with_rollback<const STEPS: usize>(self) -> RollbackIns<F, T, E, N, STEPS, X> {
@@ -495,6 +550,7 @@ where
             previous: self.previous,
             gap: self.gap,
             waiting: self.waiting,
+            rest: self.rest,
             filter: PhantomData,
         }
     }
@@ -503,8 +559,8 @@ where
     /// behind, and up to `WAITING` measurements wait for it.
     ///
     /// The last 200 ms are 20 steps at the default [filter interval](InsConfig::filter_interval) of 10 ms, and **every
-    /// measurement in that time that comes without a delay takes one more**, because it splits a step. If there are too
-    /// few, the late measurement is reported as unused, and so is one for which there is no place left to wait.
+    /// measurement in that time that comes without a delay takes one more**, because it splits a step. A
+    /// [standstill](Self#standing-still) is one every 200 ms, and also has to wait. If there are too few, the late measurement is reported as unused, and so is one for which there is no place left to wait.
     ///
     /// Call this before the first event, because the filter can't go back to before it.
     ///
@@ -522,6 +578,7 @@ where
             previous: self.previous,
             gap: self.gap,
             waiting: self.waiting,
+            rest: self.rest,
             filter: PhantomData,
         })
     }
@@ -598,8 +655,78 @@ where
             self.gap = None;
         }
         let noise = self.config.noise;
-        let taken_in = self.take_in(end, increment, &noise, report);
-        outcome.and(taken_in)
+        let motion = self.motion_of(increment);
+        let taken_in = self.integrate(end, motion, &noise, report);
+        if self.current < end {
+            // A prediction failed, and the rest of the increment is lost.
+            self.let_go();
+            return outcome.and(taken_in);
+        }
+        let stood = self.look_for_standstill(increment, report);
+        outcome.and(taken_in).and(stood)
+    }
+
+    /// The motion that the filter is to integrate for `increment`: that of an IMU at rest while the state is held.
+    fn motion_of(&mut self, increment: &ImuIncrement) -> Motion {
+        let motion = Motion::corrected(self.previous.as_ref(), increment);
+        self.previous = Some(*increment);
+        let present = self.history.present();
+        let at_rest = self.rest.as_mut().and_then(|rest| rest.hold_back(increment, &present));
+        at_rest.map_or(motion, |at_rest| Motion::corrected(None, &at_rest))
+    }
+
+    /// Looks for a standstill afresh, and gives the filter what was withheld from it.
+    fn let_go(&mut self) {
+        if let Some(rest) = &mut self.rest {
+            rest.start_over();
+        }
+        self.release_withheld();
+    }
+
+    /// If the vehicle moved while its state was held, adds that to the motion that the filter has yet to integrate.
+    fn release_withheld(&mut self) {
+        if let Some(withheld) = self.rest.as_mut().and_then(Rest::release) {
+            self.pending = Some(self.pending.map_or(withheld, |pending| pending.then(&withheld)));
+        }
+    }
+
+    /// Finds out whether the vehicle stood while the IMU measured `increment` and before, and fuses that.
+    fn look_for_standstill(
+        &mut self,
+        increment: &ImuIncrement,
+        report: &mut dyn FnMut(MeasurementReport),
+    ) -> Result<(), NavError> {
+        let noise = self.config.noise;
+        let Some(rest) = &mut self.rest else {
+            return Ok(());
+        };
+        let limits = rest.limits();
+        let Some(standing) = rest.look(increment, &noise)? else {
+            self.release_withheld();
+            return Ok(());
+        };
+        let predicted = self.predict(&noise, report);
+        if predicted.is_err() || !is_believable(&self.history.present(), &self.covariance(), &standing.means, limits) {
+            self.release_withheld();
+            return predicted;
+        }
+        let stamped = Stamped {
+            measured_at: self.current,
+            measurement: Measurement::Standing(standing),
+        };
+        let now = self.current;
+        // An INS that goes back for late measurements gives this report later. Then what is believable has to do.
+        let mut is_refused = false;
+        let fused = self.fuse(stamped, &noise, &mut |made| {
+            let is_this = made.kind == MeasurementKind::StandingStill && made.measured_at == now;
+            is_refused |= is_this && made.outcome != crate::Outcome::Accepted;
+            report(made);
+        });
+        if let Some(rest) = self.rest.as_mut().filter(|_| !is_refused) {
+            rest.hold();
+        }
+        self.release_withheld();
+        fused
     }
 
     /// Takes the filter to the end of the gap with samples made up from the one before it and the one `after` it, and
@@ -621,7 +748,9 @@ where
         let gap = Gap::new(open, after, &self.history.present());
         let noise = gap.noise(&sensors);
         for (end, sample) in gap.samples(self.current, self.config.filter_interval) {
-            let taken_in = self.take_in(end, &sample, &noise, report);
+            let motion = Motion::corrected(self.previous.as_ref(), &sample);
+            self.previous = Some(sample);
+            let taken_in = self.integrate(end, motion, &noise, report);
             outcome = outcome.and(taken_in);
             if self.current < end {
                 return outcome;
@@ -631,17 +760,15 @@ where
         outcome.and(predicted)
     }
 
-    /// Takes in the motion over the interval of `increment`, which ends at `end`, and fuses the
-    /// waiting measurements inside it.
-    fn take_in(
+    /// Takes in the `motion` from the current time to `end`, and fuses the waiting measurements inside it.
+    fn integrate(
         &mut self,
         end: Micros,
-        increment: &ImuIncrement,
+        motion: Motion,
         noise: &InsNoise,
         report: &mut dyn FnMut(MeasurementReport),
     ) -> Result<(), NavError> {
-        let mut rest = Some(Motion::corrected(self.previous.as_ref(), increment));
-        self.previous = Some(*increment);
+        let mut rest = Some(motion);
         let mut outcome = Ok(());
         while let Some(stamped) = self.waiting.take_oldest_until(end) {
             rest = self.advance(rest, stamped.measured_at, end);
@@ -676,6 +803,7 @@ where
             before: self.previous,
         });
         gap.end = until;
+        self.let_go();
         Ok(())
     }
 
@@ -710,6 +838,8 @@ where
             Measurement::Gnss(_) | Measurement::Position(_) | Measurement::Velocity(_) | Measurement::Custom { .. } => {
                 true
             }
+            // It comes from the INS itself, if the config asks for it.
+            Measurement::Standing(_) => self.rest.is_some(),
             // `Ins::new` lets no filter without states for the magnetometer's bias have a field.
             Measurement::Baro(_) => E > 0,
             Measurement::Mag(_) => self.config.magnetic_field.and_then(horizontal).is_some(),
@@ -920,6 +1050,9 @@ mod late_tests;
 
 #[cfg(test)]
 mod outside_tests;
+
+#[cfg(test)]
+mod rest_tests;
 
 #[cfg(test)]
 mod tests {

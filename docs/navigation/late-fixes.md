@@ -49,7 +49,7 @@ subtract the delay that its data sheet states.
 | Good for | a computer | a microcontroller |
 | A late fix costs | up to as many steps of the filter as are stored, all in one call | the same as one on time |
 | Stated uncertainty | that of the present | that of the delayed filter, so a little too small |
-| Size with 19 states in `f64` | 153 kB for 40 steps | 20 kB for 30 steps and 8 waiting measurements |
+| Size with 19 states in `f64` | 154 kB for 40 steps | 21 kB for 30 steps and 8 waiting measurements |
 
 A step is one `InsConfig::filter_interval`, 10 ms by default. Store as many as the longest delay has, and more
 for the measurements in that time, because each splits a step: two for each with a rollback, one with a delayed horizon.

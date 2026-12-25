@@ -40,7 +40,8 @@
 //! on. So a vehicle that has lost GNSS can still trust its position. All sources of a position are judged as one, and all
 //! of a velocity: if half of their last ten measurements were rejected, none of them counts. They don't show the heading,
 //! because many are too coarse for that. A [`MeasurementKind::Heading`] does, and [`MeasurementKind::Odometry`] shows the
-//! velocity. A [`MeasurementKind::Custom`] shows nothing here.
+//! velocity. A vehicle that [stands still](MeasurementKind::StandingStill) shows its velocity too, as a fix does. A
+//! [`MeasurementKind::Custom`] shows nothing here.
 //!
 //! # What it can't see
 //!
@@ -135,7 +136,9 @@ impl NavQuantity {
     const fn is_shown_by_other(self, kind: MeasurementKind) -> bool {
         match kind {
             MeasurementKind::Position(_) => !matches!(self, Self::Heading),
-            MeasurementKind::Velocity(_) => matches!(self, Self::Velocity | Self::Tilt),
+            MeasurementKind::Velocity(_) | MeasurementKind::StandingStill => {
+                matches!(self, Self::Velocity | Self::Tilt)
+            }
             MeasurementKind::Odometry(_) => matches!(self, Self::Velocity),
             MeasurementKind::Heading(_) => matches!(self, Self::Heading),
             _ => false,
@@ -354,7 +357,9 @@ impl NavHealth {
             .for_each(|record| record.add(report));
         match report.kind {
             MeasurementKind::Position(_) => Record::add_to(&mut self.other_positions, report),
-            MeasurementKind::Velocity(_) => Record::add_to(&mut self.other_velocities, report),
+            MeasurementKind::Velocity(_) | MeasurementKind::StandingStill => {
+                Record::add_to(&mut self.other_velocities, report);
+            }
             MeasurementKind::Odometry(_) => Record::add_to(&mut self.odometry, report),
             MeasurementKind::Heading(_) => Record::add_to(&mut self.other_headings, report),
             _ => {}
@@ -782,13 +787,18 @@ mod tests {
     }
 
     #[test]
-    fn odometry_shows_the_velocity_and_a_heading_fix_the_heading() {
+    fn sensors_on_the_ground_show_the_velocity_and_the_heading() {
         let (wheels, tag) = (
             MeasurementKind::Odometry(SourceId(1)),
             MeasurementKind::Heading(SourceId(2)),
         );
         assert_eq!(trusted_with(&[wheels]), [NavQuantity::Velocity]);
         assert_eq!(trusted_with(&[tag]), [Heading]);
+        assert_eq!(
+            trusted_with(&[MeasurementKind::StandingStill]),
+            [NavQuantity::Velocity, Tilt]
+        );
+        assert_eq!(trusted_with(&[MeasurementKind::ImuAtRest]), []);
         assert_eq!(trusted_with(&[MAP, wheels, tag]), ALL);
     }
 
