@@ -16,7 +16,7 @@ use strapdown::{
     Micros, NavSolution, Ned, Outcome, SensorEvent, SensorSample, SensorSource, StartBiases, StartSigmas, StartState,
     Vec3, standard_atmosphere,
 };
-use strapdown_cli::config::{Date, EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
+use strapdown_cli::config::{Date, EstimatorConfig, EstimatorKind, LateMeasurements, Output, ReplayConfig, Source};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
 use strapdown_cli::magnetic_field::earth_magnetic_field;
 use strapdown_cli::replay::{AnyIns, run};
@@ -385,4 +385,49 @@ fn a_date_is_read_from_a_config_file() {
     assert_eq!(read("").unwrap().source, source(None));
     let error = read("date = \"2026-06-21\"").unwrap_err().to_string();
     assert!(error.contains("date"), "{error}");
+}
+
+/// `events` in the order in which they come if every fix is `delay` microseconds late.
+fn with_late_fixes(events: &[SensorEvent], delay: u64) -> Vec<SensorEvent> {
+    let mut events = events.to_vec();
+    for event in &mut events {
+        if matches!(event.sample, SensorSample::Gnss(_)) {
+            event.available_at = Micros(event.measured_at.0.saturating_add(delay));
+        }
+    }
+    events.sort_by_key(|event| event.available_at);
+    events
+}
+
+#[test]
+fn late_fixes_are_fused_if_the_config_asks_for_it() {
+    let folder = folder("late");
+    let (start, events) = drive(20);
+    let events = with_late_fixes(&events, 200_000);
+    // The last fix is at 19.004 s, and the filter with a delayed horizon gets there.
+    let fixes = 19;
+    for kind in ["ekf", "ukf"] {
+        for (late, fused, unused) in [
+            ("unused", 0, fixes),
+            ("rollback", fixes, 0),
+            ("delayed_horizon", fixes, 0),
+        ] {
+            for aided in [false, true] {
+                let log = folder.join(format!("{kind}_{late}_{aided}.mcap"));
+                write_log(&log, start, &events);
+                let keys = format!("kind = \"{kind}\"\nlate_measurements = \"{late}\"\nbaro = {aided}\nmag = {aided}");
+                let (solutions, reports) = replayed(&config(&log, toml::from_str(&keys).unwrap()));
+                for part in [MeasurementKind::GnssPosition, MeasurementKind::GnssVelocity] {
+                    assert_eq!(fused_and_unused(&reports, part), (fused, unused), "{keys}\n{part:?}");
+                }
+                assert_eq!(solutions.last().unwrap().time, Micros(20_000_000), "{keys}");
+            }
+        }
+    }
+}
+
+#[test]
+fn what_comes_late_is_unused_by_default() {
+    let default = EstimatorConfig::new(EstimatorKind::Ekf).late_measurements;
+    assert_eq!(default, LateMeasurements::Unused);
 }

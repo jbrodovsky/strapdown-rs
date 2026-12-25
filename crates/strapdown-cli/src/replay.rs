@@ -18,6 +18,7 @@
 //! temporary files behind.
 
 mod at_rest;
+mod by_history;
 mod error;
 mod named;
 mod warning;
@@ -31,8 +32,8 @@ use strapdown::estimate::gaussian::{Ekf, Ukf};
 use strapdown::uom::si::f64::{Length, MagneticFluxDensity, Time};
 use strapdown::uom::si::{length, magnetic_flux_density, time};
 use strapdown::{
-    Covariance, Estimator, FixVelocity, Ins, InsConfig, MeasurementKind, MeasurementReport, Micros, NavError,
-    NavSolution, NavState, NavState15, NavState19, Outcome, SensorEvent, SensorSample, SensorSource, StartState,
+    Covariance, Estimator, FixVelocity, InsConfig, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution,
+    NavState, NavState15, NavState19, Outcome, SensorEvent, SensorSample, SensorSource, StartState,
 };
 use strapdown_physics::VehicleId;
 
@@ -48,6 +49,7 @@ pub use error::ReplayError;
 pub use named::NamedEstimator;
 
 use at_rest::starts_at_rest;
+use by_history::InsByHistory;
 use named::check_names;
 
 /// An INS whose filter was chosen when the program ran, by an [`EstimatorConfig`].
@@ -108,10 +110,10 @@ pub struct AnyIns {
 /// An INS of each [`EstimatorKind`], without and with states for the biases of a barometer and a magnetometer.
 #[derive(Clone, Debug)]
 enum InsByKind {
-    Ekf(Ins<Ekf<NavState15<f64>>, f64, 0, 15>),
-    Ukf(Ins<Ukf<NavState15<f64>>, f64, 0, 15>),
-    AidedEkf(Ins<Ekf<NavState19<f64>>, f64, 4, 19>),
-    AidedUkf(Ins<Ukf<NavState19<f64>>, f64, 4, 19>),
+    Ekf(InsByHistory<Ekf<NavState15<f64>>, 0, 15>),
+    Ukf(InsByHistory<Ukf<NavState15<f64>>, 0, 15>),
+    AidedEkf(InsByHistory<Ekf<NavState19<f64>>, 4, 19>),
+    AidedUkf(InsByHistory<Ukf<NavState19<f64>>, 4, 19>),
 }
 
 impl AnyIns {
@@ -128,16 +130,21 @@ impl AnyIns {
     /// 50 km of the Earth's centre, and [`NavError::Filter`] if the filter refuses the start.
     pub fn new(config: &EstimatorConfig, start: &StartState, date: Option<Date>) -> Result<Self, NavError> {
         let ins_config = ins_config(config, start, date)?;
+        let late = config.late_measurements;
         let ins = if config.baro || config.mag {
             let start = with_both_biases(start, config)?;
             match config.kind {
-                EstimatorKind::Ekf => InsByKind::AidedEkf(Ins::new(ekf(&start)?, start.time, ins_config)?),
-                EstimatorKind::Ukf => InsByKind::AidedUkf(Ins::new(ukf(&start)?, start.time, ins_config)?),
+                EstimatorKind::Ekf => {
+                    InsByKind::AidedEkf(InsByHistory::new(ekf(&start)?, start.time, ins_config, late)?)
+                }
+                EstimatorKind::Ukf => {
+                    InsByKind::AidedUkf(InsByHistory::new(ukf(&start)?, start.time, ins_config, late)?)
+                }
             }
         } else {
             match config.kind {
-                EstimatorKind::Ekf => InsByKind::Ekf(Ins::new(ekf(start)?, start.time, ins_config)?),
-                EstimatorKind::Ukf => InsByKind::Ukf(Ins::new(ukf(start)?, start.time, ins_config)?),
+                EstimatorKind::Ekf => InsByKind::Ekf(InsByHistory::new(ekf(start)?, start.time, ins_config, late)?),
+                EstimatorKind::Ukf => InsByKind::Ukf(InsByHistory::new(ukf(start)?, start.time, ins_config, late)?),
             }
         };
         Ok(Self {
@@ -145,6 +152,26 @@ impl AnyIns {
             gnss_scale: config.gnss_scale,
             baro: config.baro,
         })
+    }
+}
+
+impl InsByKind {
+    const fn estimator(&self) -> &dyn Estimator {
+        match self {
+            Self::Ekf(ins) => ins,
+            Self::Ukf(ins) => ins,
+            Self::AidedEkf(ins) => ins,
+            Self::AidedUkf(ins) => ins,
+        }
+    }
+
+    const fn estimator_mut(&mut self) -> &mut dyn Estimator {
+        match self {
+            Self::Ekf(ins) => ins,
+            Self::Ukf(ins) => ins,
+            Self::AidedEkf(ins) => ins,
+            Self::AidedUkf(ins) => ins,
+        }
     }
 }
 
@@ -196,7 +223,7 @@ fn with_both_biases(start: &StartState, config: &EstimatorConfig) -> Result<Star
 }
 
 impl Estimator for AnyIns {
-    /// Takes in one event, as [`Ins`] does. The covariances of a fix are first multiplied by the
+    /// Takes in one event, as an [`Ins`](strapdown::Ins) does. The covariances of a fix are first multiplied by the
     /// square of the scale.
     fn handle(&mut self, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
         // An INS would use it if its filter has a state for the bias, which it also has for a magnetometer alone.
@@ -211,21 +238,15 @@ impl Estimator for AnyIns {
             return Ok(());
         }
         let event = with_scaled_fix(event, self.gnss_scale);
-        match &mut self.ins {
-            InsByKind::Ekf(ins) => ins.handle(&event, report),
-            InsByKind::Ukf(ins) => ins.handle(&event, report),
-            InsByKind::AidedEkf(ins) => ins.handle(&event, report),
-            InsByKind::AidedUkf(ins) => ins.handle(&event, report),
-        }
+        self.ins.estimator_mut().handle(&event, report)
+    }
+
+    fn finish(&mut self, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
+        self.ins.estimator_mut().finish(report)
     }
 
     fn solution(&self) -> NavSolution {
-        match &self.ins {
-            InsByKind::Ekf(ins) => ins.solution(),
-            InsByKind::Ukf(ins) => ins.solution(),
-            InsByKind::AidedEkf(ins) => ins.solution(),
-            InsByKind::AidedUkf(ins) => ins.solution(),
-        }
+        self.ins.estimator().solution()
     }
 }
 
@@ -433,9 +454,15 @@ impl<'a> Running<'a> {
         self.estimator.solution()
     }
 
-    /// Ends the run.
-    pub(crate) fn end(self) {
-        self.tally.end_run();
+    /// Ends the run, and gives `report` what the estimator still held back.
+    pub(crate) fn end(mut self, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), ReplayError> {
+        let tally = &mut *self.tally;
+        let finished = self.estimator.finish(&mut |measurement| {
+            tally.add(&measurement);
+            report(measurement);
+        });
+        tally.end_run();
+        finished.map_err(|cause| failed(self.name, self.estimator.solution().time, cause))
     }
 }
 
@@ -735,10 +762,7 @@ impl Recorded<'_> {
     fn handle(&mut self, event: &SensorEvent, recorder: &mut Recorder) -> Result<(), ReplayError> {
         let mut reports = Vec::new();
         self.running.handle(event, &mut |report| reports.push(report))?;
-        for report in reports {
-            let name = self.running.name.to_owned();
-            recorder.write(&LogItem::Report { name, report })?;
-        }
+        write_reports(self.running.name, reports, recorder)?;
         if !matches!(event.sample, SensorSample::Imu(_)) {
             return Ok(());
         }
@@ -752,14 +776,16 @@ impl Recorded<'_> {
         Ok(())
     }
 
-    /// Ends the run, and writes its last solution if the log does not have it.
+    /// Ends the run, and writes its last solution if the log does not have it, and the last reports.
     fn end(self, recorder: &mut Recorder) -> Result<(), ReplayError> {
         let solution = self.running.solution();
         if self.solution_interval.lacks(&solution) {
             self.write(&solution, recorder)?;
         }
-        self.running.end();
-        Ok(())
+        let name = self.running.name;
+        let mut reports = Vec::new();
+        self.running.end(&mut |report| reports.push(report))?;
+        write_reports(name, reports, recorder)
     }
 
     fn write(&self, solution: &NavSolution, recorder: &mut Recorder) -> Result<(), ReplayError> {
@@ -767,6 +793,15 @@ impl Recorded<'_> {
         recorder.write(&LogItem::Solution { name, solution })?;
         Ok(())
     }
+}
+
+/// Writes the `reports` of the estimator called `name`.
+fn write_reports(name: &str, reports: Vec<MeasurementReport>, recorder: &mut Recorder) -> Result<(), ReplayError> {
+    for report in reports {
+        let name = name.to_owned();
+        recorder.write(&LogItem::Report { name, report })?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

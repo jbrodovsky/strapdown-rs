@@ -48,4 +48,4 @@ says when the position, the velocity or the heading [can't be trusted any more](
 
 ## Next
 
-- [Gates and wrong fixes](gates.md): when fixes come, but aren't right.
+- [Late fixes](late-fixes.md): when fixes come, but not at once.

@@ -5,6 +5,10 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+if [[ $1 != strapdown-v* ]]; then
+  echo "::error::The tag is $1, but it must begin with strapdown-v."
+  exit 1
+fi
 version=${1#strapdown-v}
 other=$(cargo metadata --no-deps --locked --format-version 1 \
   | jq -r --arg version "$version" \

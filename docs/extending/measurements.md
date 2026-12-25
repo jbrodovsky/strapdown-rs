@@ -107,6 +107,7 @@ time (s)           nothing               map           beacons
   they were worked out from instead.
 - **Only the present state can be measured.** How far a camera moved between two images goes in as the mean velocity between
   them, if they are close together.
-- **What comes too late isn't used.** A measurement from before the last IMU sample is reported as `Unused`.
+- **What comes too late isn't used.** A measurement from before the last IMU sample is reported as `Unused`, unless the
+  `Ins` stores enough steps for [late ones](../navigation/late-fixes.md).
 - **A `NavHealth` counts only positions and velocities.** If distances are all that you have, it says that the position
   isn't measured. A measurement that shows the whole position can call itself `MeasurementKind::Position`.
