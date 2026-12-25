@@ -100,7 +100,7 @@ annotating a number is not undone by the next re-bless. See the module documenta
 
 ## Releasing
 
-The [`Publish Crates`](.github/workflows/publish.yml) workflow uploads `strapdown-core`,
+The `Publish Crates` workflow uploads `strapdown-core`,
 `strapdown-geonav` and `strapdown-sim` to crates.io. Nothing is published from a desktop.
 
 **1.0.0 is published together with the JOSS paper. Don't tag it as a test:** a version on crates.io
