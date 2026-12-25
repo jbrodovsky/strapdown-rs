@@ -18,7 +18,7 @@
 //! ([`NavHealth`]) and the error type ([`NavError`]).
 //!
 //! For a vehicle on flat ground, a [`PlanarNavigator`] does without an IMU. It goes by whatever shows how the vehicle
-//! moves: wheel encoders, visual odometry, an IMU, or several of them.
+//! moves: wheel encoders, visual odometry, an IMU, motion capture, or several of them.
 //!
 //! [`estimate`], [`nalgebra`] and [`uom`] appear in the public API, so all three are re-exported: use
 //! these re-exports to get matching versions.

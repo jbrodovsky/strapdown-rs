@@ -86,7 +86,7 @@ fn wheels() -> OdometryErrors {
 }
 
 /// Visual odometry: slower, late, and it sees the turns well.
-fn camera() -> OdometryErrors {
+fn visual_odometry() -> OdometryErrors {
     OdometryErrors {
         source: CAMERA,
         forward: Some(speed(0.02)),
@@ -390,7 +390,11 @@ fn a_scale_error_lasts_for_the_run() {
 #[test]
 fn what_odometry_does_not_measure_is_missing_and_changes_nothing_else() {
     let run = |errors: OdometryErrors| {
-        let mut rover = rover(&sensors([Some(errors), Some(camera())], Some(ceiling())), true, 4);
+        let mut rover = rover(
+            &sensors([Some(errors), Some(visual_odometry())], Some(ceiling())),
+            true,
+            4,
+        );
         rover.command(&command(Micros(0))).unwrap();
         rover.advance(Micros(100_000)).unwrap();
         events(&mut rover)
@@ -551,13 +555,13 @@ fn wheels_with_an_imu_drift_less() {
 }
 
 #[test]
-fn a_camera_alone_drifts_slowly() {
-    check(&sensors([Some(camera()), None], None), false, 0.4);
+fn visual_odometry_alone_drifts_slowly() {
+    check(&sensors([Some(visual_odometry()), None], None), false, 0.4);
 }
 
 #[test]
-fn wheels_a_camera_and_an_imu_work_together() {
-    check(&sensors([Some(wheels()), Some(camera())], None), true, 0.3);
+fn wheels_visual_odometry_and_an_imu_work_together() {
+    check(&sensors([Some(wheels()), Some(visual_odometry())], None), true, 0.3);
 }
 
 #[test]

@@ -1,4 +1,4 @@
-//! One small robot on flat ground, driven the same way with five different sets of sensors.
+//! One small robot on flat ground, driven the same way with six different sets of sensors.
 
 use std::io::{Write, stdout};
 
@@ -51,7 +51,8 @@ fn wheels() -> OdometryErrors {
     }
 }
 
-/// A camera that sees the floor go by 20 times a second, and needs 40 ms to work out how.
+/// Visual odometry: 20 times a second, and 40 ms late. Only its result is simulated, speeds and a turn rate with noise. There
+/// are no images.
 fn visual_odometry() -> OdometryErrors {
     OdometryErrors {
         source: SourceId(2),
@@ -97,7 +98,7 @@ fn tags() -> PoseErrors {
     }
 }
 
-fn sets() -> [Sensors; 5] {
+fn sets() -> [Sensors; 6] {
     let imu = SensorErrors::new(imu());
     [
         Sensors {
@@ -109,7 +110,7 @@ fn sets() -> [Sensors; 5] {
             has_imu: false,
         },
         Sensors {
-            name: "camera",
+            name: "visual odo.",
             errors: SensorErrors {
                 odometry: [Some(visual_odometry()), None],
                 ..imu
@@ -140,6 +141,14 @@ fn sets() -> [Sensors; 5] {
                 ..imu
             },
             has_imu: true,
+        },
+        Sensors {
+            name: "mocap",
+            errors: SensorErrors {
+                pose: Some(motion_capture()),
+                ..imu
+            },
+            has_imu: false,
         },
     ]
 }
@@ -218,11 +227,23 @@ fn main() -> ExampleResult {
     }
 
     if wants_figure() {
-        let colors = [Color::Blue, Color::Orange, Color::Green, Color::Purple, Color::Black];
+        let colors = [
+            Color::Blue,
+            Color::Orange,
+            Color::Green,
+            Color::Purple,
+            Color::Black,
+            Color::Red,
+        ];
         let mut figure = Figure::new("time (s)", "error of the position (cm)");
         for ((set, track), color) in sets.iter().zip(&tracks).zip(colors) {
             let points: Vec<_> = track.iter().map(|(time, error)| (*time, error * 100.0)).collect();
-            figure = figure.line(set.name, color, points);
+            // It lies on the line of the one with an IMU.
+            figure = if set.name == "mocap" {
+                figure.dashed(set.name, color, points)
+            } else {
+                figure.line(set.name, color, points)
+            };
         }
         writeln!(out, "wrote {}", figure.save("flat_ground")?.display())?;
     }

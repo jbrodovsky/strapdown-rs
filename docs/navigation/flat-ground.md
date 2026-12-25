@@ -1,7 +1,7 @@
 # Flat ground, with any sensor of motion
 
-A robot in a room has no GNSS, and may have no IMU. It has *something* that shows how it moves: wheel encoders, a camera, an
-IMU, or two of them. `PlanarNavigator` finds out from that where the robot is, whatever it is.
+A robot in a room has no GNSS, and may have no IMU. It has *something* that shows how it moves: wheel encoders, visual
+odometry, an IMU, motion capture, or some of them. `PlanarNavigator` finds out from that where the robot is, whatever it is.
 
 ## No sensor is special
 
@@ -16,8 +16,8 @@ goes on moving about as it did. **Every sensor only corrects that**, each with w
 | heading | motion capture, a tag of known place | `Heading` |
 | velocity over the ground | GNSS, radar | `Velocity`, `Gnss` |
 
-You need one of the first two rows. All else is up to you. Each sensor has its own pace, and if one of several fails, the
-others go on.
+You need one of the first two rows, or positions and headings that both come often, as from motion capture. All else is up to
+you. Each sensor has its own pace, and if one of several fails, the others go on.
 
 ## How to use it
 
@@ -59,21 +59,22 @@ shows a little of the speed in a curve.
 cargo run --release -p strapdown-examples --example flat_ground
 ```
 
-One robot drives the same 36 m five times, each time with other sensors. The wheels are off by about 0.5% in size and distance, and
-nobody has measured the biases of the IMU:
+One robot drives the same 36 m six times, each time with other sensors. The wheels are off by about 0.5% in size and distance, and
+nobody has measured the biases of the IMU. Of the visual odometry, only the result is simulated: speeds and a turn rate with
+noise, 20 times a second. No images are involved.
 
 ```text
 Error of the position in centimetres:
-time (s)       wheels       camera   wheels+IMU  wheels+tags    IMU+mocap
-      20          7.6          1.8          1.8          3.6          0.1
-      40         16.1          7.1          3.6          2.4          0.1
-      60         22.5          7.9          5.9          2.7          0.1
-      80         22.1         13.0          4.0          4.6          0.2
-     100         20.6         13.1          0.9          1.4          0.2
-     120         23.0         17.2          1.1          2.8          0.1
+time (s)       wheels  visual odo.   wheels+IMU  wheels+tags    IMU+mocap        mocap
+      20          7.6          1.8          1.8          3.6          0.1          0.3
+      40         16.1          7.1          3.6          2.4          0.1          0.1
+      60         22.5          7.9          5.9          2.7          0.1          0.2
+      80         22.1         13.0          4.0          4.6          0.2          0.3
+     100         20.6         13.1          0.9          1.4          0.2          0.3
+     120         23.0         17.2          1.1          2.8          0.1          0.3
 ```
 
-![With wheels or a camera alone, the error grows to about 20 cm. With tags or motion capture it stays bounded](../figures/flat_ground.svg)
+![With wheels or visual odometry alone, the error grows to about 20 cm. With tags or motion capture it stays bounded](../figures/flat_ground.svg)
 
 This is one run, and simulated. The simulated wheels don't slip but for that 0.5%, so expect more drift from real ones. Over 60 runs of
 each set, the errors fit the uncertainty that the navigator states, or are smaller.
@@ -123,6 +124,19 @@ Carried 2 m away, wheels and motion capture: within 10 cm again after 0.2 s
 
 ![The error jumps to 2 m and then falls back at once](../figures/flat_ground_carried.svg)
 
+**How often do poses have to come?** With motion capture and nothing else, the speed is only what the positions make of it. So
+it gets worse the less often they come, and the less exact they are. These poses are 30 ms late, and the robot changes its
+speed abruptly every two seconds:
+
+```text
+Error of the speed in cm/s with poses alone, by the time between them:
+                          ms     10     20     50    100    200
+    good to 2 mm and 0.5 deg    3.3    3.9    4.6    6.2    7.8
+      good to 3 cm and 2 deg    9.3   10.8   12.8   15.7   18.9
+```
+
+![The error of the speed grows with the time between poses, and is about three times as large with poses that are good to 3 cm](../figures/flat_ground_poses.svg)
+
 ## What to look out for
 
 - **Without fixes, the position drifts**, whatever the sensors. An IMU alone loses it within seconds.
@@ -132,6 +146,8 @@ Carried 2 m away, wheels and motion capture: within 10 cm again after 0.2 s
   `Unused`.
 - **A source that is wrong for five fixes in a row is believed.** Somebody may have carried the robot away, and then its
   wheels are what is wrong. So decide which source goes first, and give the navigator only that one.
+- **Poses alone show the motion only while they come often.** Positions and headings count once both have come for an eighth
+  of a second without a gap of a quarter. A tag now and then doesn't count, nor do positions without headings.
 - **The ground has to be level.** On a slope of one degree, an accelerometer is 0.17 m/s² off.
 - **Call `advance` before you use the solution.** It moves the solution to the present, and fails once nothing has shown the
-  motion for a quarter of a second. A robot that doesn't know how fast it goes should stop.
+  motion for a quarter of a second, which `longest_silence` sets. A robot that doesn't know how fast it goes should stop.
