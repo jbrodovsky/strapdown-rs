@@ -33,7 +33,7 @@ Android phones and of iPhones.
   it were good to 10 m. The import states such a height to 1000 m.
 - The barometer and the magnetometer are written at their own rates if the phone has them. The replay uses them only if
   its config says so. **Use the barometer, but not a magnetometer in a car**: see
-  [the guide](../../docs/navigation/barometer-magnetometer.md#a-phone-in-a-car).
+  [the guide](https://github.com/jbrodovsky/strapdown-rs/blob/v2/docs/navigation/barometer-magnetometer.md#a-phone-in-a-car).
 - `--fix-offset-s <seconds>` corrects fixes that the receiver stamped late or early. See below.
 
 What it doesn't do yet:

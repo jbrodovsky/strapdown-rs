@@ -76,6 +76,9 @@ the Earth's horizontal field, and it changed during a drive. With the default se
 position with it. With settings that let the bias change quickly, the filter all but ignored the sensor, and was no better
 than without it.
 
+If you do use it, as on a walk, take an EKF. The import states 100 µT for the bias at the start, and with that a UKF
+corrects the bias [in the wrong direction](https://github.com/jbrodovsky/strapdown-rs/blob/v2/crates/strapdown/src/mag.rs).
+
 The drives are private recordings of Android phones and iPhones. The noise that the import states and the walk of 30 were
 chosen on five of them.
 

@@ -373,7 +373,8 @@ struct Aiding {
 
 impl Aiding {
     /// How far the biases of these sensors can be from zero at the start of a run: that of the barometer, then that of
-    /// the magnetometer. Zero, which the log leaves out, for a sensor without a sample.
+    /// the magnetometer. Zero, which the log leaves out, for a sensor without a sample in the whole recording. A run that
+    /// has none of its own, while another has, still gets the deviation, so that one config can replay them all.
     fn start_sigmas(&self) -> (Length, MagneticFluxDensity) {
         let of_sensor = |is_missing, sigma| if is_missing { 0.0 } else { sigma };
         (
