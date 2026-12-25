@@ -22,7 +22,7 @@ use strapdown::{
     StartState, Vec3,
 };
 use strapdown_cli::OutcomeCounts;
-use strapdown_cli::config::{EstimatorConfig, EstimatorKind, LateMeasurements, Output, ReplayConfig, Source};
+use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
 use strapdown_cli::replay::{AnyIns, NamedEstimator, ReplayError, Summary, replay_estimators, run, summary_table};
 use strapdown_cli::score::{
@@ -1025,45 +1025,6 @@ fn settings_that_cannot_be_used_are_refused_before_any_output() {
     refused(&ReplayConfig::read(&path).unwrap(), "no estimator");
     let missing = folder.join("missing.mcap");
     refused(&config(&missing, &output, &[ekf()]), "missing.mcap");
-}
-
-#[test]
-fn the_example_has_the_documented_defaults() {
-    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/replay.toml");
-    let config = ReplayConfig::read(&example).unwrap();
-    let path = PathBuf::from("target/test_data.mcap");
-    assert_eq!(
-        config.source,
-        Source::Recording {
-            path,
-            date: None,
-            align: false
-        }
-    );
-    assert_eq!(config.output, Output::new(PathBuf::from("target/replay")));
-    assert_eq!(config.estimator, [ekf(), ukf()]);
-    let expected = EstimatorConfig {
-        name: None,
-        kind: EstimatorKind::Ekf,
-        accel_noise_m_s2_per_sqrt_hz: 0.05,
-        gyro_noise_rad_s_per_sqrt_hz: 1e-3,
-        accel_bias_walk_m_s2_per_sqrt_s: 1e-3,
-        gyro_bias_walk_rad_s_per_sqrt_s: 1e-5,
-        gnss_scale: 1.0,
-        gnss_lever_arm_m: [0.0; 3],
-        gate: true,
-        gate_probability: None,
-        gate_inflation: None,
-        gate_forced_after: None,
-        baro: false,
-        baro_bias_walk_m_per_sqrt_h: None,
-        mag: false,
-        mag_bias_walk_ut_per_sqrt_h: None,
-        unmodeled_magnetic_field_ut: None,
-        late_measurements: LateMeasurements::Unused,
-        heading_search: true,
-    };
-    assert_eq!(ekf(), expected);
 }
 
 /// Only a start that doesn't know its heading is searched for it, and only if the config lets it.

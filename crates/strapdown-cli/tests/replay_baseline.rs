@@ -47,11 +47,12 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use strapdown::Micros;
 use strapdown::uom::si::f64::Time;
 use strapdown::uom::si::{length, time};
-use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
+use strapdown::{Micros, SensorSample};
+use strapdown_cli::config::{EstimatorConfig, EstimatorKind, LateMeasurements, Output, ReplayConfig, Source};
 use strapdown_cli::import::{self, ImportSummary, Stamps, TableOptions};
+use strapdown_cli::log::{LogItem, LogReader};
 use strapdown_cli::replay::run;
 use strapdown_cli::score::{Withhold, score_withheld};
 
@@ -230,7 +231,25 @@ fn every_row_of_the_recording_is_imported() {
         skipped_samples: 0,
         force_sign_flipped: false,
     };
-    assert_eq!(import_recording(&folder).1, expected);
+    let (log, summary) = import_recording(&folder);
+    assert_eq!(summary, expected);
+    let (mut starts, mut last_stamp, mut last_fix) = (Vec::new(), 0, 0);
+    for record in LogReader::open(&log).unwrap() {
+        match record.unwrap().item {
+            LogItem::Start(start) => starts.push(start.time),
+            LogItem::Event(event) => match event.sample {
+                SensorSample::Imu(increment) => {
+                    assert_eq!(increment.interval, Micros(1_000_000));
+                    last_stamp = event.measured_at.0;
+                }
+                SensorSample::Gnss(_) => last_fix = event.measured_at.0,
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+    assert_eq!(starts, [Micros(1_000_000)]);
+    assert_eq!((last_stamp, last_fix), (4_166_000_000, 4_165_805_000));
 }
 
 #[test]
@@ -309,4 +328,47 @@ fn numbers_that_are_missing_on_either_side_are_differences() {
     let differences = differences(&measured, &baseline);
     assert_eq!(differences.len(), 2, "{differences:?}");
     assert!(differences[0].starts_with("new") && differences[1].starts_with("old"));
+}
+
+/// It is here and not in `replay.rs`, because the package doesn't have the example.
+#[test]
+fn the_example_has_the_documented_defaults() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/replay.toml");
+    let config = ReplayConfig::read(&example).unwrap();
+    let path = PathBuf::from("target/test_data.mcap");
+    assert_eq!(
+        config.source,
+        Source::Recording {
+            path,
+            date: None,
+            align: false
+        }
+    );
+    assert_eq!(config.output, Output::new(PathBuf::from("target/replay")));
+    assert_eq!(
+        config.estimator,
+        [EstimatorKind::Ekf, EstimatorKind::Ukf].map(EstimatorConfig::new)
+    );
+    let expected = EstimatorConfig {
+        name: None,
+        kind: EstimatorKind::Ekf,
+        accel_noise_m_s2_per_sqrt_hz: 0.05,
+        gyro_noise_rad_s_per_sqrt_hz: 1e-3,
+        accel_bias_walk_m_s2_per_sqrt_s: 1e-3,
+        gyro_bias_walk_rad_s_per_sqrt_s: 1e-5,
+        gnss_scale: 1.0,
+        gnss_lever_arm_m: [0.0; 3],
+        gate: true,
+        gate_probability: None,
+        gate_inflation: None,
+        gate_forced_after: None,
+        baro: false,
+        baro_bias_walk_m_per_sqrt_h: None,
+        mag: false,
+        mag_bias_walk_ut_per_sqrt_h: None,
+        unmodeled_magnetic_field_ut: None,
+        late_measurements: LateMeasurements::Unused,
+        heading_search: true,
+    };
+    assert_eq!(EstimatorConfig::new(EstimatorKind::Ekf), expected);
 }
