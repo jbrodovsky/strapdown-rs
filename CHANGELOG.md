@@ -22,7 +22,7 @@ The first release of the rewrite. [What changed since
   can make use of its stops.
 - `strapdown-physics`: simulated vehicles, and the IMU, GNSS, barometer and magnetometer that they carry, with the numbers
   of some that can be bought.
-- `strapdown-cli`: the `strapdown` command, which imports and replays recordings. From a phone's folder it reads the IMU, the
-  fixes, the barometer and the magnetometer.
+- `strapdown-cli`: the `strapdown` command, which imports and replays recordings, and finds the noise of an IMU that lies still.
+  From a phone's folder it reads the IMU, the fixes, the barometer and the magnetometer.
 
 [Unreleased]: https://github.com/jbrodovsky/strapdown-rs/commits/v2

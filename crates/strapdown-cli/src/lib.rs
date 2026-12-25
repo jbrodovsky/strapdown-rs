@@ -4,12 +4,15 @@
 //! events, and the solutions and reports of a replay. See [`log`]. An importer turns a recording
 //! into one. See [`import`]. A replay runs a log through the estimators that a [`config`] names.
 //! See [`mod@replay`], and [`score`] for how far an estimator is from the fixes that it wasn't given.
+//! [`noise`] finds the noise of an IMU that lies still.
 
+pub mod allan;
 pub mod config;
 pub mod files;
 pub mod import;
 pub mod log;
 pub mod magnetic_field;
+pub mod noise;
 mod outcomes;
 pub mod plot;
 pub mod replay;

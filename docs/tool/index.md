@@ -1,12 +1,13 @@
 # The command-line tool
 
-`strapdown` runs recorded sensor data through the navigation, without a program of your own. It has two commands, and
-[Import and replay](replay.md) shows both:
+`strapdown` runs recorded sensor data through the navigation, without a program of your own. It has three
+commands:
 
 | Command | What it does |
 |---|---|
-| `import` | turns a recording of real sensors into a log |
-| `replay` | runs a log through one or more estimators |
+| [`import`](replay.md) | turns a recording of real sensors into a log |
+| [`replay`](replay.md) | runs a log through one or more estimators |
+| [`noise`](noise.md) | finds the noise of an IMU, from a recording in which it lay still |
 
 Run it from the repository:
 
