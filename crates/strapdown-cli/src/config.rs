@@ -37,8 +37,8 @@ use strapdown::uom::si::f64::MagneticFluxDensity;
 use strapdown::uom::si::magnetic_flux_density::microtesla;
 use strapdown::uom::si::{acceleration, angular_velocity, length};
 use strapdown::{
-    AccelBiasWalk, AccelNoise, BaroBiasWalk, Body, GateConfig, GyroBiasWalk, GyroNoise, InsConfig, InsNoise,
-    MagBiasWalk, Micros, NavError, Position, Vec3,
+    AccelBiasWalk, AccelNoise, BaroBiasWalk, BiasSigmas, Body, GateConfig, GyroBiasWalk, GyroNoise, InsConfig,
+    InsNoise, MagBiasWalk, Micros, Movement, NavError, Position, Vec3,
 };
 
 use crate::replay::ReplayError;
@@ -271,6 +271,19 @@ pub struct EstimatorConfig {
     /// microteslas. `None` is the default of [`InsConfig::unmodeled_magnetic_field`], and the only choice without `mag`.
     #[serde(default)]
     pub unmodeled_magnetic_field_ut: Option<f64>,
+    /// For a vehicle on the ground: whether to make use of it when it [stands still](InsConfig::standstill). The noise at
+    /// rest and the deviations of the biases at the start say what counts as standing.
+    #[serde(default)]
+    pub standstill: bool,
+    /// Accelerometer noise while the vehicle stands with its engine running, in m/s^2 per square root of a hertz. `None` is
+    /// 0.006, which suits a phone in a car, and the only choice without `standstill`. With too much, a car that creeps
+    /// passes for one that stands.
+    #[serde(default)]
+    pub standstill_accel_noise_m_s2_per_sqrt_hz: Option<f64>,
+    /// Gyroscope noise while the vehicle stands with its engine running, in rad/s per square root of a hertz. `None` is
+    /// 2e-4, which suits a phone in a car, and the only choice without `standstill`.
+    #[serde(default)]
+    pub standstill_gyro_noise_rad_s_per_sqrt_hz: Option<f64>,
     /// What becomes of measurements that come late. A step is as long as [`InsConfig::filter_interval`] at most, and
     /// each measurement splits one.
     #[serde(default)]
@@ -313,6 +326,10 @@ const fn default_gate() -> bool {
 const BARO_BIAS_WALK: f64 = 6.0;
 /// The default of [`EstimatorConfig::mag_bias_walk_ut_per_sqrt_h`].
 const MAG_BIAS_WALK: f64 = 0.0;
+/// The default of [`EstimatorConfig::standstill_accel_noise_m_s2_per_sqrt_hz`].
+const STANDSTILL_ACCEL_NOISE: f64 = 0.006;
+/// The default of [`EstimatorConfig::standstill_gyro_noise_rad_s_per_sqrt_hz`].
+const STANDSTILL_GYRO_NOISE: f64 = 2e-4;
 
 /// Where the results go.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -381,6 +398,9 @@ impl EstimatorConfig {
             mag: false,
             mag_bias_walk_ut_per_sqrt_h: None,
             unmodeled_magnetic_field_ut: None,
+            standstill: false,
+            standstill_accel_noise_m_s2_per_sqrt_hz: None,
+            standstill_gyro_noise_rad_s_per_sqrt_hz: None,
             late_measurements: LateMeasurements::Unused,
             heading_search: default_heading_search(),
         }
@@ -427,7 +447,8 @@ impl EstimatorConfig {
             });
         }
         self.check_gate()?;
-        self.check_baro_and_mag()
+        self.check_baro_and_mag()?;
+        self.check_standstill()
     }
 
     /// Checks the settings of the gate, which only make sense if it is on.
@@ -472,6 +493,41 @@ impl EstimatorConfig {
         Err(NavError::Invalid { what })
     }
 
+    /// Checks the noise at rest, which only makes sense if a standstill is used.
+    fn check_standstill(&self) -> Result<(), NavError> {
+        let accel = self.standstill_accel_noise_m_s2_per_sqrt_hz;
+        let gyro = self.standstill_gyro_noise_rad_s_per_sqrt_hz;
+        let is_bad = |noise: Option<f64>| !noise.is_none_or(|noise| noise.is_finite() && noise >= 0.0);
+        let what = if !self.standstill && accel.is_some() {
+            "standstill_accel_noise_m_s2_per_sqrt_hz: it has no use without `standstill = true`"
+        } else if !self.standstill && gyro.is_some() {
+            "standstill_gyro_noise_rad_s_per_sqrt_hz: it has no use without `standstill = true`"
+        } else if is_bad(accel) {
+            "standstill_accel_noise_m_s2_per_sqrt_hz: it must be finite and zero or more"
+        } else if is_bad(gyro) {
+            "standstill_gyro_noise_rad_s_per_sqrt_hz: it must be finite and zero or more"
+        } else {
+            return Ok(());
+        };
+        Err(NavError::Invalid { what })
+    }
+
+    /// The limits by which an INS tells that the vehicle stands, if it is to, with `biases` that have these deviations.
+    pub(crate) fn standstill_limits(&self, noise: &InsNoise, biases: &BiasSigmas) -> Option<Movement> {
+        let accel = self
+            .standstill_accel_noise_m_s2_per_sqrt_hz
+            .unwrap_or(STANDSTILL_ACCEL_NOISE);
+        let gyro = self
+            .standstill_gyro_noise_rad_s_per_sqrt_hz
+            .unwrap_or(STANDSTILL_GYRO_NOISE);
+        let at_rest = InsNoise {
+            accel: AccelNoise::per_root_hertz::<acceleration::meter_per_second_squared>(accel),
+            gyro: GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(gyro),
+            ..*noise
+        };
+        self.standstill.then(|| Movement::limits(&at_rest, biases))
+    }
+
     /// Checks that the settings can be used. The error also names the estimator.
     pub(crate) fn check_named(&self) -> Result<(), ReplayError> {
         self.check().map_err(|cause| ReplayError::Setting {
@@ -495,6 +551,7 @@ impl EstimatorConfig {
     /// - [`baro`](Self::baro): an INS uses a barometer if its filter has a state for the bias.
     /// - [`heading_search`](Self::heading_search) and [`late_measurements`](Self::late_measurements): those are chosen
     ///   when the INS is made.
+    /// - [`standstill`](Self::standstill): its limits also depend on the biases at the start.
     /// - [`mag`](Self::mag): the INS also needs the [Earth's magnetic
     ///   field](crate::magnetic_field::earth_magnetic_field) at the start.
     ///

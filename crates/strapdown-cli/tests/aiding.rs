@@ -11,10 +11,10 @@ use strapdown::estimate::gaussian::{Ekf, Ukf};
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, velocity};
 use strapdown::{
-    AccelBiasWalk, AccelNoise, BaroBiasWalk, BaroSample, Estimator, Geodetic, GyroBiasWalk, GyroNoise, Ins, InsConfig,
-    InsFilter, InsNoise, LatitudeLongitude, MagBiasWalk, MagSample, MagneticField, MeasurementKind, MeasurementReport,
-    Micros, NavSolution, Ned, Outcome, SensorEvent, SensorSample, SensorSource, StartBiases, StartSigmas, StartState,
-    Vec3, standard_atmosphere,
+    AccelBiasWalk, AccelNoise, BaroBiasWalk, BaroSample, Estimator, Geodetic, GyroBiasWalk, GyroNoise, ImuIncrement,
+    Ins, InsConfig, InsFilter, InsNoise, LatitudeLongitude, MagBiasWalk, MagSample, MagneticField, MeasurementKind,
+    MeasurementReport, Micros, NavSolution, Ned, Outcome, SensorEvent, SensorSample, SensorSource, StartBiases,
+    StartSigmas, StartState, Vec3, earth_rate, gravity, standard_atmosphere,
 };
 use strapdown_cli::config::{Date, EstimatorConfig, EstimatorKind, LateMeasurements, Output, ReplayConfig, Source};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
@@ -355,6 +355,8 @@ fn settings_that_cannot_be_used_are_refused_by_name() {
         ("baro", "baro_bias_walk_m_per_sqrt_h"),
         ("mag", "mag_bias_walk_ut_per_sqrt_h"),
         ("mag", "unmodeled_magnetic_field_ut"),
+        ("standstill", "standstill_accel_noise_m_s2_per_sqrt_hz"),
+        ("standstill", "standstill_gyro_noise_rad_s_per_sqrt_hz"),
     ] {
         refused(
             &format!("{key} = 1.0"),
@@ -364,6 +366,47 @@ fn settings_that_cannot_be_used_are_refused_by_name() {
             let reason = format!("{key}: it must be finite and zero or more");
             refused(&format!("{sensor} = true\n{key} = {number}"), &reason);
         }
+    }
+}
+
+/// What an IMU without noise reads for 5 s at the start of [`drive`], if the vehicle stands there.
+fn standing() -> (StartState, Vec<SensorEvent>) {
+    let mut start = drive(1).0;
+    start.velocity = Vec3::zeros();
+    let to_body = start.attitude.inverse();
+    let sample = SensorSample::Imu(ImuIncrement {
+        angle: to_body * earth_rate() * STEP.as_time(),
+        velocity: to_body * -gravity(&start.position) * STEP.as_time(),
+        interval: STEP,
+    });
+    let times = (0..=5_000_000).step_by(10_000).skip(1).map(Micros);
+    let events = times.map(|time| SensorEvent {
+        measured_at: time,
+        available_at: time,
+        sample,
+    });
+    (start, events.collect())
+}
+
+#[test]
+fn a_standstill_is_used_if_the_config_asks_for_it() {
+    let folder = folder("standstill");
+    let log = folder.join("parked.mcap");
+    let (start, events) = standing();
+    write_log(&log, start, &events);
+    let kinds = [MeasurementKind::StandingStill, MeasurementKind::ImuAtRest];
+    // From 2 s on, five times a second. The first time there are no news from the IMU.
+    for (keys, expected) in [
+        ("", [0, 0]),
+        ("standstill = true", [16, 15]),
+        (
+            "standstill = true\nstandstill_gyro_noise_rad_s_per_sqrt_hz = 1e-3",
+            [16, 15],
+        ),
+    ] {
+        let estimator = toml::from_str(&format!("kind = \"ekf\"\n{keys}")).unwrap();
+        let (_, reports) = replayed(&config(&log, estimator));
+        assert_eq!(kinds.map(|kind| fused_and_unused(&reports, kind).0), expected, "{keys}");
     }
 }
 

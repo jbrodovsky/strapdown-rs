@@ -142,6 +142,16 @@ impl Movement {
         }
     }
 
+    /// How uncertain the mean rate and the mean specific force of one block are for a vehicle that stands, if these are
+    /// its limits: the noise that [`limits`](Self::limits) was given, over 0.2 s.
+    pub(crate) fn deviations_of_a_block(&self) -> (AngularVelocity, Acceleration) {
+        let limit_per_deviation = libm::sqrt(MOST_OF_SPREAD / SPREAD_NUMBERS);
+        (
+            self.gyro_spread / limit_per_deviation,
+            self.accel_spread / limit_per_deviation,
+        )
+    }
+
     /// What `blocks` show, or `None` if one is missing.
     fn shown_by(blocks: &[Option<ImuSum>; BLOCKS]) -> Option<Self> {
         let mut forces = [Vector3::zeros(); BLOCKS];
@@ -275,6 +285,16 @@ impl Standstill {
             self.movement = Movement::shown_by(&self.blocks);
         }
         Ok(())
+    }
+
+    pub(crate) const fn limits(&self) -> &Movement {
+        &self.limits
+    }
+
+    /// The newest block, if the last increment was the end of it.
+    pub(crate) fn finished_block(&self) -> Option<ImuSum> {
+        let [.., newest] = &self.blocks;
+        newest.filter(|_| self.current.duration == Micros(0))
     }
 
     /// Forgets everything, as after a gap in the IMU data.

@@ -32,9 +32,9 @@ use strapdown::estimate::gaussian::{Ekf, Ukf};
 use strapdown::uom::si::f64::{Length, MagneticFluxDensity, Time};
 use strapdown::uom::si::{length, magnetic_flux_density, time};
 use strapdown::{
-    Covariance, Estimator, FixVelocity, HeadingSearch, InsConfig, InsFilter, MeasurementKind, MeasurementReport,
-    Micros, NavError, NavSolution, NavState, NavState15, NavState19, Outcome, SensorEvent, SensorSample, SensorSource,
-    StartState,
+    BiasSigmas, Covariance, Estimator, FixVelocity, HeadingSearch, InsConfig, InsFilter, MeasurementKind,
+    MeasurementReport, Micros, NavError, NavSolution, NavState, NavState15, NavState19, Outcome, SensorEvent,
+    SensorSample, SensorSource, StartSigmas, StartState,
 };
 use strapdown_physics::VehicleId;
 
@@ -202,6 +202,15 @@ fn ins_config(config: &EstimatorConfig, start: &StartState, date: Option<Date>) 
         })?;
         ins_config.magnetic_field = Some(earth_magnetic_field(&start.position, date)?);
     }
+    let StartSigmas {
+        accel_bias: accel,
+        gyro_bias: gyro,
+        baro_bias: baro,
+        mag_bias: mag,
+        ..
+    } = start.sigmas;
+    let biases = BiasSigmas { accel, gyro, baro, mag };
+    ins_config.standstill = config.standstill_limits(&ins_config.noise, &biases);
     Ok(ins_config)
 }
 

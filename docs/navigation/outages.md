@@ -38,7 +38,7 @@ The first fix after the outage takes the error away. It also teaches the filter 
 caused it.
 
 The IMU is a small one for drones, on a vehicle that shakes, and its 178 m are those of one flight. Another
-seed gives another number. Other sensors help: a barometer keeps the height, and a magnetometer the heading.
+seed gives another number. A car that stops on its way [can make use of that](stops.md). Other sensors help: a barometer keeps the height, and a magnetometer the heading.
 With [positions from a map or distances to beacons](../extending/measurements.md), the error stops growing.
 
 ## What to do about it
@@ -48,4 +48,4 @@ says when the position, the velocity or the heading [can't be trusted any more](
 
 ## Next
 
-- [Late fixes](late-fixes.md): when fixes come, but not at once.
+- [Stops](stops.md): what a car without fixes learns at a traffic light.

@@ -86,7 +86,7 @@ pub use sensors::{
     AirspeedErrors, BaroErrors, GnssErrors, ImuErrors, MagErrors, OdometryErrors, PoseErrors, RangeErrors,
     ReadingErrors, SensorErrors, SensorSuite, SimulatedSensors, Truth,
 };
-pub use trajectory::{LocalMotion, PrescribedMotion, RollPitchHeadingRate, Stationary, Trajectory, Weave};
+pub use trajectory::{LocalMotion, PrescribedMotion, RollPitchHeadingRate, Stationary, StopAndGo, Trajectory, Weave};
 
 /// The README, so that its examples are compiled with the documentation tests.
 #[cfg(doctest)]

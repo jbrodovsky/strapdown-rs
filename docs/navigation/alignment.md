@@ -14,7 +14,7 @@ both have it.
 
 ## In strapdown
 
-Don't run a filter while the vehicle stands. An `Alignment` takes its place. It averages what the sensors measured in the last
+Don't start a filter while the vehicle stands. (For the stops on its way, there is [a setting](stops.md).) An `Alignment` takes its place. It averages what the sensors measured in the last
 10 s, and makes a `StartState` of it:
 
 | Part | From |
