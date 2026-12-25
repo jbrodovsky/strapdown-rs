@@ -103,6 +103,7 @@ nav:
   - The command-line tool:
       - tool/index.md
       - Import and replay: tool/replay.md
+      - The noise of an IMU: tool/noise.md
   - Making it yours:
       - Measurements of your own: extending/measurements.md
       - Estimators of your own: extending/parts.md

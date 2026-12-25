@@ -1043,6 +1043,7 @@ dependencies = [
  "rand_core",
  "rand_distr",
  "strapdown",
+ "strapdown-cli",
  "strapdown-physics",
 ]
 

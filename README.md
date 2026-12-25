@@ -76,7 +76,7 @@ stand on flat ground, land on it and slide over it, and a launcher brings the ai
 
 [`strapdown-cli`](crates/strapdown-cli/) has the log format: MCAP files of start states, sensor
 events, solutions and measurement reports, written and read as a stream. Its command-line tool,
-`strapdown`, has two commands. `import` turns a recording into a log. It reads a folder of the Sensor
+`strapdown`, has three commands. `import` turns a recording into a log. It reads a folder of the Sensor
 Logger phone app, or a table as v1 replayed it:
 
 ```bash
@@ -99,6 +99,9 @@ cargo run --release -p strapdown-cli -- replay examples/replay.toml
 ```
 
 The plot is then in `target/replay/track.svg`.
+
+`noise` finds the noise, the bias instability and the walk of the bias of an IMU, from a recording in which it [lay
+still](docs/tool/noise.md).
 
 In a [first comparison](benchmarks/RESULTS.md) on 22 phone recordings of drives, none of strapdown's
 EKF, `fusion-nav` and PX4's EKF2 was the best throughout. With tuned noise settings, strapdown and

@@ -129,6 +129,23 @@ pub fn sensor_logger(
     })
 }
 
+/// The samples of the IMU in `folder`, and the holes between them, without anything that a run needs besides. So this also
+/// reads a recording without a single fix, such as that of a phone on a table.
+pub(super) fn imu(folder: &Path) -> Result<Vec<ImuPiece>, ImportError> {
+    let gyroscope_path = folder.join("Gyroscope.csv");
+    let rows = imu_rows(&gyroscope_path, AXES)?;
+    let origin = rows.first().map_or(0, |row| row.stamp);
+    let gyroscope = Stream::new::<angular_velocity::radian_per_second>(&gyroscope_path, rows, origin)?;
+    let accelerometer = Accelerometer::read(folder, origin)?;
+    let readings = accelerometer.at_the_stamps_of(&gyroscope);
+    if readings.is_empty() {
+        return Err(ImportError::NoForce {
+            path: accelerometer.path,
+        });
+    }
+    Ok(pieces(&readings))
+}
+
 /// The path of the file `preferred` in `folder` if there is one, and else that of `other`.
 fn first_that_exists(folder: &Path, preferred: &str, other: &str) -> Result<PathBuf, ImportError> {
     let path = folder.join(preferred);

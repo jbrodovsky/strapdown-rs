@@ -60,6 +60,18 @@ pub use output::to_file;
 pub use sensor_logger::{SensorLoggerOptions, sensor_logger};
 pub use table::{Stamps, TableOptions, table};
 
+/// What the IMU measured in a `folder` of the Sensor Logger app, from one sample to the next. `None` is a hole. It needs
+/// only the files of the gyroscope and the accelerometer.
+///
+/// # Errors
+///
+/// Returns an [`ImportError`] as [`sensor_logger()`] does for these files.
+pub(crate) fn imu_of_sensor_logger(
+    folder: &Path,
+) -> Result<impl Iterator<Item = Option<ImuIncrement>> + use<>, ImportError> {
+    Ok(sensor_logger::imu(folder)?.into_iter().map(|piece| piece.increment))
+}
+
 /// The longest hole in the IMU data that becomes a gap, in microseconds.
 const LONGEST_GAP: i64 = 1_000_000;
 /// How far from a run's start its orientation may have been measured, in microseconds.

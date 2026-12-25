@@ -22,6 +22,7 @@ strapdown-physics.workspace = true
 rand_chacha.workspace = true
 rand_core.workspace = true
 rand_distr.workspace = true
+strapdown-cli = { path = "../strapdown-cli" }
 
 [lints]
 workspace = true

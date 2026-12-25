@@ -20,6 +20,6 @@ The first release of the rewrite. [What changed since
   barometer and a magnetometer with an EKF or a UKF from `estimate`, or with measurements of your own. Measurements that
   come late can be fused at their own time.
 - `strapdown-physics`: simulated vehicles, and the IMU, GNSS, barometer and magnetometer that they carry.
-- `strapdown-cli`: the `strapdown` command, which imports and replays recordings.
+- `strapdown-cli`: the `strapdown` command, which imports and replays recordings, and finds the noise of an IMU that lies still.
 
 [Unreleased]: https://github.com/jbrodovsky/strapdown-rs/commits/v2
