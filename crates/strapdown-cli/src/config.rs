@@ -31,7 +31,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use serde::de::value::SeqAccessDeserializer;
-use serde::de::{DeserializeOwned, Error as _, SeqAccess, Visitor};
+use serde::de::{DeserializeOwned, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use strapdown::uom::si::f64::MagneticFluxDensity;
 use strapdown::uom::si::magnetic_flux_density::microtesla;
@@ -72,7 +72,7 @@ pub enum ConfigError {
 }
 
 /// Reads the TOML file at `path`.
-fn read_file<C: DeserializeOwned>(path: &Path) -> Result<C, ConfigError> {
+pub(crate) fn read_file<C: DeserializeOwned>(path: &Path) -> Result<C, ConfigError> {
     from_toml(path, &text_of(path)?)
 }
 
@@ -84,7 +84,7 @@ fn text_of(path: &Path) -> Result<String, ConfigError> {
 }
 
 /// Reads the `text` of the file at `path`.
-fn from_toml<C: DeserializeOwned>(path: &Path, text: &str) -> Result<C, ConfigError> {
+pub(crate) fn from_toml<C: DeserializeOwned>(path: &Path, text: &str) -> Result<C, ConfigError> {
     toml::from_str(text).map_err(|cause| ConfigError::Toml {
         path: path.to_owned(),
         cause,
@@ -127,7 +127,7 @@ pub struct ReplayConfig {
 
 /// Reads the `[[estimator]]` sections. It is a `Vec` in every way but that the error for `[estimator]`
 /// says what to write.
-fn estimator_sections<'de, D: Deserializer<'de>>(sections: D) -> Result<Vec<EstimatorConfig>, D::Error> {
+pub(crate) fn estimator_sections<'de, D: Deserializer<'de>>(sections: D) -> Result<Vec<EstimatorConfig>, D::Error> {
     struct Sections;
 
     impl<'de> Visitor<'de> for Sections {
@@ -303,14 +303,21 @@ pub struct EstimatorConfig {
     pub heading_search: bool,
 }
 
-/// The IMU whose name a config has.
+/// The IMU whose name a config has, for a key that can be left out.
 fn imu_model<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<ImuModel>, D::Error> {
-    let Some(name) = Option::<String>::deserialize(deserializer)? else {
-        return Ok(None);
-    };
-    ImuModel::from_name(&name).map(Some).ok_or_else(|| {
+    let name = Option::<String>::deserialize(deserializer)?;
+    name.as_deref().map(imu_called).transpose()
+}
+
+/// The IMU whose name a config has.
+pub(crate) fn known_imu<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ImuModel, D::Error> {
+    imu_called(&String::deserialize(deserializer)?)
+}
+
+fn imu_called<E: serde::de::Error>(name: &str) -> Result<ImuModel, E> {
+    ImuModel::from_name(name).ok_or_else(|| {
         let known = ImuModel::ALL.map(ImuModel::name).join("`, `");
-        D::Error::custom(format!("unknown IMU `{name}`, expected one of `{known}`"))
+        E::custom(format!("unknown IMU `{name}`, expected one of `{known}`"))
     })
 }
 

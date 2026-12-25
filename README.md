@@ -37,7 +37,7 @@ does. Until then, `uvx --with-requirements docs/requirements.txt mkdocs serve` s
 |---|---|---|
 | [`strapdown`](crates/strapdown/) | Navigation: units and frames, the Earth, the state and its mechanization, alignment, and the inertial navigation system | yes |
 | [`strapdown-physics`](crates/strapdown-physics/) | The simulated world: sensors, vehicles, wind and ground | yes |
-| [`strapdown-cli`](crates/strapdown-cli/) | The `strapdown` command: import and replay, with logs and plots | no |
+| [`strapdown-cli`](crates/strapdown-cli/) | The `strapdown` command: import, replay and simulate, with logs and plots | no |
 
 The mathematics of filters is in `estimate`, not here.
 
@@ -99,6 +99,9 @@ cargo run --release -p strapdown-cli -- replay examples/replay.toml
 ```
 
 The plot is then in `target/replay/track.svg`.
+
+`simulate` makes many runs of a [scenario](examples/simulate.toml), each with its own seed, and says how large the errors were
+and whether the estimators knew. [The guide](docs/tool/simulate.md) shows it.
 
 `noise` finds the noise, the bias instability and the walk of the bias of an IMU, from a recording in which it [lay
 still](docs/tool/noise.md).

@@ -47,16 +47,16 @@ impl std::fmt::Debug for NamedEstimator<'_> {
     }
 }
 
-/// Checks that each of `estimators` has a name, and that no two have the same.
-pub(super) fn check_names(estimators: &[NamedEstimator<'_>]) -> Result<(), ReplayError> {
-    for (index, NamedEstimator { name, .. }) in estimators.iter().enumerate() {
+/// Checks that each of the `names` of estimators is one, and that no two are the same.
+pub(crate) fn check_names<'n>(names: &(impl Iterator<Item = &'n str> + Clone)) -> Result<(), ReplayError> {
+    for (index, name) in names.clone().enumerate() {
         if name.trim().is_empty() {
             return Err(ReplayError::EmptyName {
                 number: index.saturating_add(1),
             });
         }
-        if estimators.iter().take(index).any(|other| other.name == *name) {
-            return Err(ReplayError::DuplicateName { name: name.clone() });
+        if names.clone().take(index).any(|other| other == name) {
+            return Err(ReplayError::DuplicateName { name: name.to_owned() });
         }
     }
     Ok(())

@@ -1,0 +1,468 @@
+//! What a simulation does: the vehicle, the weather, the sensors, their faults, and how many runs there are.
+//!
+//! `strapdown simulate` takes a [`Scenario`]. It is made in code or read from a TOML file, with the same result:
+//!
+//! ```toml
+//! [runs]
+//! count = 100
+//! duration_s = 120.0
+//!
+//! [vehicle]
+//! kind = "weave"
+//!
+//! [sensors]
+//! imu = "bmi088"
+//!
+//! [sensors.gnss]
+//!
+//! [[fault]]
+//! kind = "outage"
+//! sensor = "gnss"
+//! from_s = 60.0
+//! until_s = 90.0
+//!
+//! [[estimator]]
+//! kind = "ekf"
+//! imu = "bmi088"
+//! ```
+//!
+//! Everything else has a default, which the documentation of its field states. As in the config of a
+//! [replay](crate::config), an unknown key is an error, and the name of a key ends in the unit of its number.
+
+pub(crate) mod physics;
+mod sensors;
+
+use std::path::Path;
+
+use serde::Deserialize;
+use strapdown::Micros;
+use strapdown_physics::ImuModel;
+
+use crate::config::{ConfigError, Date, EstimatorConfig, estimator_sections, known_imu, read_file};
+
+/// A vehicle with its sensors and estimators, and the seeds of the runs that it makes.
+///
+/// # Examples
+///
+/// ```
+/// use strapdown_cli::scenario::Scenario;
+///
+/// let scenario = Scenario::from_toml(
+///     r#"
+///     runs = { count = 20, duration_s = 30.0 }
+///     vehicle = { kind = "weave", speed_m_s = 15.0 }
+///     sensors = { imu = "bmi088", gnss = { interval_s = 0.2 } }
+///     estimator = [{ kind = "ekf", imu = "bmi088" }]
+///     "#,
+/// )?;
+/// assert_eq!(scenario.runs.seeds(), Some(1..=20));
+/// # Ok::<(), strapdown_cli::config::ConfigError>(())
+/// ```
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scenario {
+    /// How many runs there are, and how long each is.
+    pub runs: Runs,
+    /// The vehicle and how it moves.
+    pub vehicle: Vehicle,
+    /// Where the vehicle starts, and on which day.
+    #[serde(default)]
+    pub place: Place,
+    /// The wind. `None` is a calm, and the only choice for a vehicle whose motion is prescribed, since no wind moves it.
+    #[serde(default)]
+    pub weather: Option<Weather>,
+    /// The sensors on board, and their errors.
+    pub sensors: Sensors,
+    /// How far off the start of the estimators is.
+    #[serde(default)]
+    pub start: StartDeviations,
+    /// What goes wrong with the sensors.
+    #[serde(default)]
+    pub fault: Vec<Fault>,
+    /// The estimators, which all get the same events. There must be at least one, and their names must differ. **What
+    /// commands a vehicle knows the first one**; the others only listen.
+    #[serde(default, deserialize_with = "estimator_sections")]
+    pub estimator: Vec<EstimatorConfig>,
+}
+
+/// How many runs there are, how long each is, and when it is scored.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Runs {
+    /// The seed of the first run. The others have the numbers after it. In a config file, the default is 1.
+    #[serde(default = "first_seed")]
+    pub first_seed: u64,
+    /// How many runs there are, from 1 to 1 000 000.
+    pub count: u32,
+    /// How long each run is, in seconds. It ends with the last whole interval of the IMU.
+    pub duration_s: f64,
+    /// The errors before this time don't count, in seconds: the time that an estimator is given to settle. The default is 0.
+    #[serde(default)]
+    pub scored_from_s: f64,
+    /// The time from one look at the errors to the next, in seconds. The default is 1.
+    #[serde(default = "one")]
+    pub scored_every_s: f64,
+    /// At how many moments of a run the estimators are asked whether they are as wrong as they say. The moments are evenly
+    /// spaced, and the last one is the end of the run. The default is 10.
+    #[serde(default = "moments")]
+    pub moments: u32,
+}
+
+/// A vehicle that can be simulated. In a config file, `kind` says which.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Vehicle {
+    /// One that stands still. Nothing commands it.
+    Still {
+        /// Where its nose points, clockwise from true north, in degrees. The default is 0.
+        #[serde(default)]
+        heading_deg: f64,
+    },
+    /// One that moves as a [`Weave`](strapdown_physics::Weave) does, whose numbers are the defaults here. Nothing
+    /// commands it.
+    Weave {
+        /// The speed towards the north, in m/s.
+        #[serde(default = "weave_speed")]
+        speed_m_s: f64,
+        /// The largest acceleration towards the east, in m/s^2.
+        #[serde(default = "weave_acceleration")]
+        acceleration_m_s2: f64,
+        /// The time of one swing to the east and back, in seconds.
+        #[serde(default = "weave_period")]
+        period_s: f64,
+        /// The largest roll rate, in rad/s.
+        #[serde(default = "weave_roll_rate")]
+        roll_rate_rad_s: f64,
+        /// Swings from side to side and back per second.
+        #[serde(default = "weave_roll_frequency")]
+        roll_frequency_hz: f64,
+    },
+    /// The [x500](strapdown_physics::Multirotor::x500), a quadrotor, which starts on the ground with its motors off. A
+    /// program has to command it: see [`Scenario::x500`].
+    X500 {
+        /// Where its nose points, clockwise from true north, in degrees. The default is 0.
+        #[serde(default)]
+        heading_deg: f64,
+    },
+    /// One that the program makes.
+    Own {},
+}
+
+/// Where and when the vehicle starts.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Place {
+    /// The latitude, in degrees. The default is 45.
+    pub latitude_deg: f64,
+    /// The longitude, in degrees. The default is 10.
+    pub longitude_deg: f64,
+    /// The height of the start above the ellipsoid, in metres, which is also that of the ground. The default is 100.
+    pub height_m: f64,
+    /// The day, for the [Earth's magnetic field](crate::magnetic_field). Only a magnetometer needs it.
+    pub date: Option<Date>,
+}
+
+/// The wind.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Weather {
+    /// The velocity of the air towards the north, the east and down, in m/s. A west wind is positive in the second place.
+    pub wind_ned_m_s: [f64; 3],
+    /// What is added to it at random. `None` is a steady wind.
+    #[serde(default)]
+    pub gusts: Option<GustsConfig>,
+}
+
+/// The flight that the gusts are for, as in [`GustConditions`](strapdown_physics::GustConditions).
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GustsConfig {
+    /// The wind speed at 20 ft above the ground, which sets how strong the gusts are, in m/s. The turbulence is light at 7.7,
+    /// moderate at 15 and severe at 23.
+    pub speed_at_20_feet_m_s: f64,
+    /// The height of the flight above the ground, in metres, up to 304.
+    pub height_above_ground_m: f64,
+    /// How fast the vehicle moves through the air, in m/s.
+    pub airspeed_m_s: f64,
+}
+
+/// The sensors on board. A sensor that is `None` isn't there.
+///
+/// The biases that they have at the start are drawn with the deviations of [`StartDeviations`].
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sensors {
+    /// The IMU, for its noise and its range. In a config file, its [name](ImuModel::name).
+    #[serde(deserialize_with = "known_imu")]
+    pub imu: ImuModel,
+    /// What its noise is multiplied by, because the vehicle shakes it. The default is 1.
+    #[serde(default = "one")]
+    pub imu_noise_scale: f64,
+    /// The time from one of its samples to the next, in seconds, which is a whole number of milliseconds for an x500. The
+    /// default is 0.01. No other sensor can have a shorter one.
+    #[serde(default = "imu_interval")]
+    pub imu_interval_s: f64,
+    /// The random walk of the accelerometer's bias, in m/s^2 per square root of a second. The default is 0.
+    #[serde(default)]
+    pub accel_bias_walk_m_s2_per_sqrt_s: f64,
+    /// The random walk of the gyroscope's bias, in rad/s per square root of a second. The default is 0.
+    #[serde(default)]
+    pub gyro_bias_walk_rad_s_per_sqrt_s: f64,
+    /// The GNSS receiver.
+    #[serde(default)]
+    pub gnss: Option<GnssSensor>,
+    /// The barometer.
+    #[serde(default)]
+    pub baro: Option<BaroSensor>,
+    /// The magnetometer.
+    #[serde(default)]
+    pub mag: Option<MagSensor>,
+}
+
+/// A GNSS receiver whose fixes each have a new error. **Those of a real one last**, so it does better here.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GnssSensor {
+    /// The standard deviations of the position along north, east and down, in metres. The default is 1.5, 1.5 and 3.
+    pub position_ned_m: [f64; 3],
+    /// The standard deviations of the velocity along north, east and down, in m/s. The default is 0.1, 0.1 and 0.2.
+    pub velocity_ned_m_s: [f64; 3],
+    /// The time from one fix to the next, in seconds. The first one comes after it too. The default is 1.
+    pub interval_s: f64,
+    /// How long after it was measured a fix is available, in seconds. The default is 0.
+    pub delay_s: f64,
+    /// From the point that is navigated to the antenna, in metres forward, right and down. The default is 0. An estimator
+    /// has to be told of it.
+    pub lever_arm_m: [f64; 3],
+}
+
+/// A barometer. The defaults are those of [`BaroErrors::bmp388`](strapdown_physics::BaroErrors::bmp388).
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct BaroSensor {
+    /// The standard deviation of its noise, in pascals. The default is 1.3.
+    pub noise_pa: f64,
+    /// The time from one reading to the next, in seconds. The default is 0.02.
+    pub interval_s: f64,
+}
+
+/// A magnetometer. The defaults are those of [`MagErrors::rm3100`](strapdown_physics::MagErrors::rm3100).
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MagSensor {
+    /// The standard deviation of its noise, in microteslas. The default is 0.015.
+    pub noise_ut: f64,
+    /// The time from one reading to the next, in seconds. The default is 0.01.
+    pub interval_s: f64,
+}
+
+/// The standard deviations of the errors with which each run starts. They are drawn anew in every run, and the estimators
+/// are told these deviations.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StartDeviations {
+    /// Of the position along each axis, in metres. The default is 2.
+    pub position_m: f64,
+    /// Of the velocity along each axis, in m/s. The default is 0.2.
+    pub velocity_m_s: f64,
+    /// Of the tilt about north and about east, in degrees. The default is 1.
+    pub tilt_deg: f64,
+    /// Of the heading, in degrees. The default is 2.
+    pub heading_deg: f64,
+    /// Of the accelerometer's bias, in m/s^2. The default is 0.03.
+    pub accel_bias_m_s2: f64,
+    /// Of the gyroscope's bias, in rad/s. The default is 0.001.
+    pub gyro_bias_rad_s: f64,
+    /// Of the barometer's bias, in metres. The default is 4, which is about the 50 Pa of a BMP388.
+    pub baro_bias_m: f64,
+    /// Of the magnetometer's bias, in microteslas. The default is 0.5.
+    pub mag_bias_ut: f64,
+}
+
+/// Something that goes wrong with a sensor, in every run at the same time. In a config file, `kind` says what.
+///
+/// What was measured after `from_s` and up to `until_s` is wrong. Both are in seconds from the start of a run, and
+/// without an `until_s`, it stays wrong to the end.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Fault {
+    /// A sensor is silent.
+    Outage {
+        /// Which one.
+        sensor: SilentSensor,
+        /// When it begins.
+        from_s: f64,
+        /// When it ends.
+        #[serde(default)]
+        until_s: Option<f64>,
+    },
+    /// The positions of the GNSS receiver are off by the same distance, and it doesn't say so.
+    GnssOffset {
+        /// How far, in metres north, east and down.
+        offset_ned_m: [f64; 3],
+        /// When it begins.
+        from_s: f64,
+        /// When it ends.
+        #[serde(default)]
+        until_s: Option<f64>,
+    },
+    /// The IMU has another bias on top of its own.
+    ImuBias {
+        /// That of the accelerometer, in m/s^2 forward, right and down. The default is 0.
+        #[serde(default)]
+        accel_m_s2: [f64; 3],
+        /// That of the gyroscope, in rad/s about forward, right and down. The default is 0.
+        #[serde(default)]
+        gyro_rad_s: [f64; 3],
+        /// When it begins.
+        from_s: f64,
+        /// When it ends.
+        #[serde(default)]
+        until_s: Option<f64>,
+    },
+}
+
+/// A sensor that can fall silent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SilentSensor {
+    /// The GNSS receiver.
+    Gnss,
+    /// The barometer.
+    Baro,
+    /// The magnetometer.
+    Mag,
+}
+
+const fn first_seed() -> u64 {
+    1
+}
+
+const fn one() -> f64 {
+    1.0
+}
+
+const fn moments() -> u32 {
+    10
+}
+
+const fn imu_interval() -> f64 {
+    0.01
+}
+
+const fn weave_speed() -> f64 {
+    25.0
+}
+
+const fn weave_acceleration() -> f64 {
+    6.0
+}
+
+const fn weave_period() -> f64 {
+    12.0
+}
+
+const fn weave_roll_rate() -> f64 {
+    0.6
+}
+
+const fn weave_roll_frequency() -> f64 {
+    2.0
+}
+
+impl Default for Place {
+    fn default() -> Self {
+        Self {
+            latitude_deg: 45.0,
+            longitude_deg: 10.0,
+            height_m: 100.0,
+            date: None,
+        }
+    }
+}
+
+impl Default for GnssSensor {
+    fn default() -> Self {
+        Self {
+            position_ned_m: [1.5, 1.5, 3.0],
+            velocity_ned_m_s: [0.1, 0.1, 0.2],
+            interval_s: 1.0,
+            delay_s: 0.0,
+            lever_arm_m: [0.0; 3],
+        }
+    }
+}
+
+impl Default for BaroSensor {
+    fn default() -> Self {
+        Self {
+            noise_pa: 1.3,
+            interval_s: 0.02,
+        }
+    }
+}
+
+impl Default for MagSensor {
+    fn default() -> Self {
+        Self {
+            noise_ut: 0.015,
+            interval_s: 0.01,
+        }
+    }
+}
+
+impl Default for StartDeviations {
+    fn default() -> Self {
+        Self {
+            position_m: 2.0,
+            velocity_m_s: 0.2,
+            tilt_deg: 1.0,
+            heading_deg: 2.0,
+            accel_bias_m_s2: 0.03,
+            gyro_bias_rad_s: 1e-3,
+            baro_bias_m: 4.0,
+            mag_bias_ut: 0.5,
+        }
+    }
+}
+
+impl Scenario {
+    /// Reads the scenario file at `path`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`ConfigError`] if the file cannot be read, is not TOML, lacks a key, or has a key or a part that is not
+    /// known. A [simulation](crate::simulation) checks the values.
+    pub fn read(path: &Path) -> Result<Self, ConfigError> {
+        read_file(path)
+    }
+
+    /// Reads a scenario from `text`, which is what a scenario file has in it.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`read`](Self::read), but for the file. The error calls it `scenario`.
+    pub fn from_toml(text: &str) -> Result<Self, ConfigError> {
+        crate::config::from_toml(Path::new("scenario"), text)
+    }
+}
+
+impl Runs {
+    /// The seeds of the runs, or `None` if there is no run or a seed would be larger than there are.
+    pub fn seeds(&self) -> Option<std::ops::RangeInclusive<u64>> {
+        let others = self.count.checked_sub(1)?;
+        Some(self.first_seed..=self.first_seed.checked_add(u64::from(others))?)
+    }
+}
+
+impl Fault {
+    /// When the fault begins and ends. `None` if one of the times can't be used, or it would end before it begins.
+    pub(crate) fn period(&self) -> Option<(Micros, Micros)> {
+        let (Self::Outage { from_s, until_s, .. }
+        | Self::GnssOffset { from_s, until_s, .. }
+        | Self::ImuBias { from_s, until_s, .. }) = *self;
+        let from = Micros::from_seconds(from_s)?;
+        let until = until_s.map_or(Some(Micros(u64::MAX)), Micros::from_seconds)?;
+        (from < until).then_some((from, until))
+    }
+}
