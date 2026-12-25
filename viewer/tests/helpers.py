@@ -102,7 +102,8 @@ def show_log(log: Path, dashboard: Dashboard | None = None, *, follow: bool = Fa
     recording = rr.RecordingStream("test")
     recording.save(output)
     try:
-        show(log, recording, dashboard or Dashboard(), follow=follow)
+        with log.open("rb") as file:
+            show(file, recording, dashboard or Dashboard(), follow=follow)
     finally:
         recording.disconnect()
     return Shown(output)

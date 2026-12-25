@@ -1,6 +1,10 @@
 import numpy as np
 import pytest
-from helpers import diagonal, ecef, show_log, solution, start, truth, write_log
+import rerun as rr
+from helpers import ORIGIN, diagonal, ecef, show_log, solution, start, truth, write_log
+
+from strapdown_viewer.geometry import Plane
+from strapdown_viewer.scene import KEPT_TRUTHS, Vehicle
 
 
 def flight(seconds: int = 30) -> list:
@@ -119,3 +123,23 @@ def test_every_sensor_that_strapdown_logs_is_shown(tmp_path):
     np.testing.assert_allclose(shown.numbers("vehicle_0/sensors/imu/rate")[1], [np.degrees([1.0, 0.0, 0.0])])
     np.testing.assert_allclose(shown.numbers("vehicle_0/sensors/imu/specific_force")[1], [[0.0, 0.0, -9.81]])
     np.testing.assert_allclose(shown.numbers("vehicle_0/sensors/odometry_1/forward_m_s")[1], [[1.0]])
+    np.testing.assert_allclose(shown.numbers("vehicle_0/sensors/velocity_3/velocity")[1], [[1.0, 0.0, 0.0]])
+
+
+def test_a_long_log_that_is_shown_at_once_has_all_its_errors(tmp_path):
+    shown = show_log(write_log(tmp_path / "a.mcap", flight(3 * KEPT_TRUTHS), chunk_size=65536))
+    times, _ = shown.numbers("vehicle_0/estimate/ekf/error/position/north")
+    np.testing.assert_allclose(times, np.arange(1, 3 * KEPT_TRUTHS + 1))
+
+
+def test_all_darts_grow_with_the_track(tmp_path):
+    recording = rr.RecordingStream("test")
+    recording.save(tmp_path / "a.rrd")
+    vehicle = Vehicle(0, recording, Plane.at(ORIGIN), is_growing=True)
+    attitude = np.array([np.eye(3)])
+    for north in (0.0, 1000.0):
+        vehicle.track("world/track", np.array([north]), np.array([[0.0, 0.0, 0.0], [north, 0.0, 0.0]])[-1:], 0)
+        for name in ("world/truth", "world/estimate/ekf"):
+            vehicle.pose(name, np.array([north]), np.zeros((1, 3)), attitude, 0)
+    sizes = vehicle._dart_sizes
+    assert sizes["world/truth"] == sizes["world/estimate/ekf"] == pytest.approx(30.0)

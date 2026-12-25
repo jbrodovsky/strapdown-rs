@@ -37,6 +37,13 @@ def test_what_cannot_be_shown_is_an_error(tmp_path, capsys):
         assert message in capsys.readouterr().err
 
 
+def test_nothing_is_written_for_what_is_no_log(tmp_path):
+    text = tmp_path / "text.mcap"
+    text.write_text("no log")
+    assert run(Dashboard(), "test", [str(text), "--save", str(tmp_path / "a.rrd")]) == 1
+    assert not (tmp_path / "a.rrd").exists()
+
+
 def test_a_log_that_is_cut_short_is_shown_with_a_warning(tmp_path, capsys):
     messages = [start(), *(solution(second, ecef(0, 0, 0)) for second in range(1, 40))]
     log = write_log(tmp_path / "a.mcap", messages)

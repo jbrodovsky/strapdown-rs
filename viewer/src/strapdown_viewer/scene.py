@@ -5,7 +5,7 @@ metres north, east and down of the first start in the log, which is the origin o
 """
 
 import re
-from collections import defaultdict, deque
+from collections import defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -64,13 +64,13 @@ class Vehicle:
         self._colours: dict[str, int] = {}
         self._looks: dict[str, dict[str, int]] = {}
         self._truths: dict[int, Row] = {}
-        self._unmatched: dict[str, deque[Row]] = defaultdict(lambda: deque(maxlen=KEPT_TRUTHS))
+        self._unmatched: dict[str, list[Row]] = defaultdict(list)
         self.lanes: dict[str, Lane] = {}
         """What is shown as a lane, by its name."""
         self._track_ends: dict[str, tuple[float, Array]] = {}
         self.box: tuple[Array, Array] | None = None
         """The lowest and the highest coordinates of the tracks."""
-        self._size = 0.0
+        self._dart_sizes: dict[str, float] = {}
 
     @property
     def name(self) -> str:
@@ -168,8 +168,6 @@ class Vehicle:
         airspeed = column(rows, "airspeed_m_s")
         self.scalars("truth/airspeed", times, airspeed[:, None], ["true airspeed"], [style.TRUTH])
         self._truths.update((row["time_us"], row) for row in rows)
-        for time in list(self._truths)[:-KEPT_TRUTHS]:
-            del self._truths[time]
 
     def add_solutions(self, name: str, rows: list[Row]) -> None:
         """Show what the estimator called `name` said."""
@@ -188,15 +186,16 @@ class Vehicle:
         self._unmatched[name].extend(rows)
 
     def match_truths(self) -> None:
-        """Show the errors of the solutions whose true state has come."""
+        """Show the errors of the solutions whose true state has come, and forget what is too old for that."""
         for name, rows in self._unmatched.items():
             matched = [row for row in rows if row["time_us"] in self._truths]
             if matched:
                 self._show_errors(f"estimate/{name}", matched, [self._truths[row["time_us"]] for row in matched])
                 newest = matched[-1]["time_us"]
-                left = [row for row in rows if row["time_us"] > newest]
-                rows.clear()
-                rows.extend(left)
+                rows[:] = [row for row in rows if row["time_us"] > newest]
+            del rows[:-KEPT_TRUTHS]
+        for time in list(self._truths)[:-KEPT_TRUTHS]:
+            del self._truths[time]
 
     def add_reports(self, name: str, rows: list[Row]) -> None:
         """Show what the estimator called `name` did with each measurement."""
@@ -316,10 +315,10 @@ class Vehicle:
         """Draw the vehicle larger than it is, so that it can be seen beside its track."""
         extent = 0.0 if self.box is None else float(np.linalg.norm(self.box[1] - self.box[0]))
         wanted = max(0.3, 0.03 * extent)
-        if name in self.shown and wanted < 1.5 * self._size:
+        if name in self._dart_sizes and wanted < 1.5 * self._dart_sizes[name]:
             return
-        self._size = max(self._size, wanted)
-        corners = self._size * np.array(
+        self._dart_sizes[name] = wanted
+        corners = wanted * np.array(
             [[1.0, 0.0, 0.0], [-0.6, 0.5, 0.0], [-0.3, 0.0, 0.0], [-0.6, -0.5, 0.0], [-0.4, 0.0, -0.3]]
         )
         triangles = [[0, 1, 2], [0, 2, 3], [0, 1, 4], [0, 4, 3], [1, 2, 4], [2, 3, 4]]
@@ -449,13 +448,19 @@ def _show_odometry(vehicle: Vehicle, name: str, times: Array, rows: list[Row]) -
         measured = [index for index, row in enumerate(rows) if row.get(field)]
         if measured:
             values = np.array([[rows[index][field]["value"]] for index in measured])
-            vehicle.scalars(f"sensors/{name}/{field}", times[measured], values, [field])
+            vehicle.scalars(f"sensors/{name}/{field}", times[measured], values, [titled(field)])
+
+
+def _show_velocity(vehicle: Vehicle, name: str, times: Array, rows: list[Row]) -> None:
+    velocity = column(rows, "velocity_ned_m_s")
+    vehicle.scalars(f"sensors/{name}/velocity", times, velocity, [f"{axis} (m/s)" for axis in NED])
 
 
 SENSORS: dict[str, Callable[[Vehicle, str, Array, list[Row]], None]] = {
     "imu": _show_imu,
     "gnss": _show_positions,
     "position": _show_positions,
+    "velocity": _show_velocity,
     "mag": _show_mag,
     "baro": _show_number("pressure_pa", "pressure", "pressure (Pa)"),
     "airspeed": _show_number("dynamic_pressure_pa", "dynamic_pressure", "dynamic pressure (Pa)"),
