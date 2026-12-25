@@ -671,7 +671,8 @@ position or velocity for about 5 s, however sure it is. So a high share is not a
 
 [`AGENTS.md`](../AGENTS.md) says what it takes to build the program. From the root of the
 repository, this runs all filters on the recording that is shipped here, with documented noise and a
-fix every 5 s:
+fix every 5 s. Its first and last ten minutes are cut off, so its numbers aren't those of
+2025-03-01_16-46-39 above:
 
 ```bash
 cargo run --release -p strapdown-cli -- import --from table --stamps start --fix-offset-s 0.805 \
