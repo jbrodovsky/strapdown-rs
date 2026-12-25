@@ -1,0 +1,43 @@
+[project]
+name = "strapdown-viewer"
+version = "0.1.0"
+description = "Shows strapdown's logs in the Rerun viewer, recorded or while they are written."
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+authors = [{ name = "James Brodovsky" }]
+requires-python = ">=3.11"
+dependencies = [
+    "mcap>=1.2,<2",
+    "numpy>=2",
+    # The viewer comes with it. A recording is best read by the version that wrote it, so this is exact.
+    "rerun-sdk==0.47.0",
+]
+
+[project.scripts]
+strapdown-view = "strapdown_viewer.command:main"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.14"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "N", "D", "SIM", "RUF"]
+ignore = [
+    "D203", # Contradicts D211.
+    "D213", # Contradicts D212.
+    "D401", # A function that gives something is described by what that is.
+    "D107", # The docstring of the class says how to make one.
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

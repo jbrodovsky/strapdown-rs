@@ -18,6 +18,8 @@ Stage 1 is planned in [docs/superpowers/plans](docs/superpowers/plans/).
 - `benchmarks/`: a separate, unpublished workspace that compares v2 with v1, and v2's EKF with two
   published filters, `fusion-nav` and PX4's EKF2. `src/contenders/` has an adapter for each filter, and
   the program scores them all on the same logs.
+- `viewer/`: `strapdown-view`, a Python package that shows logs in Rerun. No crate depends on it. Only its `log.py` reads
+  the log, and that knows nothing of Rerun.
 - `docs/` and `mkdocs.yml`: the user guide, and in `docs/superpowers/` the design and plans, which aren't part of it. The
   guide quotes the examples between `// --8<-- [start:name]` and `[end:name]`, and their output: if one changes, run it
   again and bring its page up to date. `papers/`: paper sources; their scripts need code on `main`.
@@ -39,9 +41,10 @@ just user-guide   # strict build of the user guide; needs uv
 just bare-metal   # the no_std crates for thumbv7em-none-eabihf
 just no-c         # no dependency may need a C compiler
 just benchmarks   # format, lint and test benchmarks/
+just viewer       # format, lint, licenses and tests of viewer/; needs uv
 ```
 
-`just serve` shows the user guide, `just examples` runs the programs it quotes, `just figures` redraws their figures,
+`just view <log>` shows a log, `just serve` shows the user guide, `just examples` runs the programs it quotes, `just figures` redraws their figures,
 and `just audit` checks for security advisories. `just` alone lists every recipe. If a CI job changes, change its
 recipe too.
 
