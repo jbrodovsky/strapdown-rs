@@ -901,6 +901,26 @@ fn a_fix_has_the_reported_accuracies() {
     }
 }
 
+/// An iPhone writes an altitude of 0 with a good accuracy for a fix from a car's receiver, which has none.
+#[test]
+fn an_iphones_altitude_of_zero_is_no_height() {
+    let vertical_sigmas = |name: &str, mut recording: Recording| {
+        for (row, altitude) in [(10, "0"), (11, "0.0"), (12, "0.5")] {
+            recording.location.set(row, "altitude", altitude);
+            recording.location.set(row, "verticalAccuracy", "9.5");
+        }
+        let (_, runs) = import(name, &recording);
+        let fixes = runs[0].fixes();
+        [11.0, 12.0, 13.0].map(|seconds| {
+            let time = Micros(log_time(seconds));
+            let (_, fix) = fixes.iter().find(|(at, _)| *at == time).unwrap();
+            fix.position_covariance.si().m33.sqrt()
+        })
+    };
+    assert_eq!(vertical_sigmas("altitude_iphone", iphone()), [1000.0, 1000.0, 9.5]);
+    assert_eq!(vertical_sigmas("altitude_android", android()), [9.5; 3]);
+}
+
 /// An iPhone writes a negative accuracy when the value itself is invalid.
 #[test]
 fn a_negative_accuracy_marks_an_invalid_value() {
