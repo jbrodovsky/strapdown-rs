@@ -19,8 +19,8 @@ pub const BEGIN: &str = "<!-- tables: begin. The program writes what is between 
 /// The comment after the tables.
 pub const END: &str = "<!-- tables: end -->";
 
-/// What was seen of the recordings before the split. The head of `recordings.toml` says the same.
-const SEEN_BEFORE_THE_SPLIT: &str = "\
+/// What was seen of the recordings before the tables were made. The head of `recordings.toml` says the same.
+const SEEN_BEFORE: &str = "\
 - A prototype of this version was scored before the recordings were split, on 2025-03-01_16-46-39, which is tuned \
 on, and on three of those to score: 2023-08-04_21-47-58, 2025-07-04_17-24-46 and 2025-11-16_16-08-14. It was an EKF \
 of the same library with the same 15 states in the same Earth-fixed frame, with its attitude error in other axes and \
@@ -30,8 +30,8 @@ times of the fixes were also shifted by up to 1 s either way. With every fix, it
 of the fixes, and with fixes that came 0.2 s late. The errors and the NIS were seen, those with withheld fixes \
 included.
 - The other set became strapdown's default after that, which is its documented noise here.
-- No error of this version at a withheld fix was computed on the other 19 before the final run, nor on any of the 22 \
-between the prototype and that run. No rival had been run on the 22.
+- No error of this version at a withheld fix was computed on the other 19 before the first scored run, on 2026-12-22, nor on \
+any of the 22 between the prototype and that run. No rival had been run on the 22.
 - The gate of strapdown was chosen on the tuning recordings only.
 - strapdown's EKF had been run on all 28 recordings that are not empty, with every fix given to it. Its NIS and its \
 distance to each next fix were seen, and the NIS of its UKF, which is not compared here.
@@ -46,6 +46,9 @@ gyroscope. The offsets of five of them, four to score, come from that.
 - The version of strapdown before this one, v1, was run on 20 of the 22 for the author's papers \
 (`papers/anom_combined`). Its errors at the recorded fixes were computed there, with every fix and with one fix a \
 minute, to which errors had been added.
+- In that first run every filter was scored on all 22. After it, 2025-08-03_18-15-59 and 2025-09-26_19-03-38 were \
+examined, on which strapdown did worst. Its search for a heading and the import of an iPhone's altitude come from \
+that, and were tried on these recordings. So the tables here are from recordings that had been seen.
 ";
 
 /// What a page is that does not exist yet.
@@ -633,8 +636,8 @@ impl Results<'_> {
              They are named by when they began. The last columns count the fixes that were withheld. A schedule that \
              withholds nothing gives no number for any filter, so that recording is left out of it for all of them. \
              That happens to one that is short, or whose gaps start the filters again.\n\n\
-             This is what was seen of them before the final run:\n\n\
-             {SEEN_BEFORE_THE_SPLIT}\n{}",
+             This is what was seen of them before these tables were made:\n\n\
+             {SEEN_BEFORE}\n{}",
             table(2.., &headings, self.split.recordings.iter().map(row))
         )
     }
@@ -1606,8 +1609,10 @@ mod tests {
             "it was also tried without the velocity of the fixes, and with fixes that came 0.2 s late",
             "The errors and the NIS were seen, those with withheld fixes included",
             "The other set became strapdown's default after that, which is its documented noise here",
-            "No error of this version at a withheld fix was computed on the other 19 before the final run, nor on any of \
-             the 22 between the prototype and that run",
+            "No error of this version at a withheld fix was computed on the other 19 before the first scored run, on \
+             2026-12-22, nor on any of the 22 between the prototype and that run",
+            "After it, 2025-08-03_18-15-59 and 2025-09-26_19-03-38 were examined, on which strapdown did worst",
+            "So the tables here are from recordings that had been seen",
             "No rival had been run on the 22",
             "The gate of strapdown was chosen on the tuning recordings only",
             "The version of strapdown before this one, v1, was run on 20 of the 22 for the author's papers",
