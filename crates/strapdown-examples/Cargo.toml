@@ -17,5 +17,11 @@ plotters = { version = "0.3", default-features = false, features = ["svg_backend
 strapdown.workspace = true
 strapdown-physics.workspace = true
 
+[dev-dependencies]
+# Only the examples use these.
+rand_chacha.workspace = true
+rand_core.workspace = true
+rand_distr.workspace = true
+
 [lints]
 workspace = true

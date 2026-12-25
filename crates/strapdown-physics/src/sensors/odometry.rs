@@ -1,5 +1,5 @@
 //! Odometry: wheel encoders, visual odometry or anything else that shows how the vehicle moves along its own axes. Only the
-//! result is simulated, and no ticks or images.
+//! result is simulated, and no ticks or images. The encoders of a [`DifferentialRover`](crate::DifferentialRover) count ticks.
 
 use rand_chacha::ChaCha12Rng;
 use strapdown::uom::si::angular_velocity::radian_per_second;
