@@ -567,7 +567,10 @@ noise, with 7628 m.
   the search was made.
 - **2025-09-26_19-03-38** has strapdown far too sure of itself. With tuned noise its NIS is 5.943
   with a fix every 5 s and 4.432 in outages. EKF2 has 3.031 and 2.256 there, fusion-nav 0.022 and
-  0.727. The cause of this isn't known either.
+  0.727. **The cause was found after this run:** 16 034 of the 16 506 fixes have an altitude of
+  exactly 0, stated to about 10 m. The iPhone had them from the car's receiver, which gives no
+  altitude, and the real one was some 680 m higher. Three other iPhone recordings have such fixes too.
+  The import now takes these heights as missing. The numbers here are from before that.
 - **The heading at rest.** While a vehicle stands still, nothing that strapdown measures shows the
   heading, and it becomes sure of it all the same. Where the heading of the start is far off, as a
   phone's often is, this can raise the errors of a recording. It was known before the run and is not
