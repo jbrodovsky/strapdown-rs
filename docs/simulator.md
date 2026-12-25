@@ -35,7 +35,7 @@ change as it burns fuel or drops a stage.
 | Vehicles | `Multirotor::x500()` with the numbers of PX4's x500, and the `Aerosonde` of Beard and McLain, *Small Unmanned Aircraft* |
 | Wind | calm, steady, changing with the height, or with gusts of the Dryden model |
 | Ground | flat, with friction. `Launcher` throws an aircraft |
-| Sensors | IMU, GNSS, barometer, magnetometer, airspeed, range finder, odometry, motion capture. Each has noise and, but for the IMU, a delay. Most have a bias and a limit |
+| Sensors | IMU, GNSS, barometer, magnetometer, airspeed, range finder, odometry, motion capture. Each has noise and, but for the IMU, a delay. Most have a bias and a limit. The errors of the receiver can last, and it can have gaps |
 
 ## Sensors that can be bought
 

@@ -219,7 +219,8 @@ pub struct Sensors {
     pub mag: Option<MagSensor>,
 }
 
-/// A GNSS receiver whose fixes each have a new error. **Those of a real one last**, so it does better here.
+/// A GNSS receiver. Its noise is new in every fix. **Those of a real one last**, so set [`lasting`](Self::lasting) too, or
+/// a filter does better here than it would.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GnssSensor {
@@ -234,6 +235,37 @@ pub struct GnssSensor {
     /// From the point that is navigated to the antenna, in metres forward, right and down. The default is 0. An estimator
     /// has to be told of it.
     pub lever_arm_m: [f64; 3],
+    /// The errors that last from one fix to the next. Without this section there are none.
+    pub lasting: Option<GnssLasting>,
+    /// Times without a fix that come again and again. Without this section there are none.
+    pub gaps: Option<Gaps>,
+}
+
+/// The errors of a receiver that last. After its time, all but 1/e of an error has made way for new error.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GnssLasting {
+    /// The standard deviations of the position along north, east and down, in metres. The default is 3.5, 3.5 and 5.25,
+    /// about what a phone has under an open sky.
+    pub position_ned_m: [f64; 3],
+    /// How long an error of the position lasts, in seconds. The default is 100.
+    pub position_time_constant_s: f64,
+    /// The standard deviations of the velocity along north, east and down, in m/s. The default is 0.
+    pub velocity_ned_m_s: [f64; 3],
+    /// How long an error of the velocity lasts, in seconds. The default is 10.
+    pub velocity_time_constant_s: f64,
+}
+
+/// Times without a fix, such as under bridges. Every run has them at the same times.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Gaps {
+    /// When the first one begins, in seconds after the start.
+    pub first_at_s: f64,
+    /// How long each one takes, in seconds.
+    pub lasts_s: f64,
+    /// The time from the beginning of one to that of the next, in seconds.
+    pub every_s: f64,
 }
 
 /// A barometer. The defaults are those of [`BaroErrors::bmp388`](strapdown_physics::BaroErrors::bmp388).
@@ -389,6 +421,19 @@ impl Default for GnssSensor {
             interval_s: 1.0,
             delay_s: 0.0,
             lever_arm_m: [0.0; 3],
+            lasting: None,
+            gaps: None,
+        }
+    }
+}
+
+impl Default for GnssLasting {
+    fn default() -> Self {
+        Self {
+            position_ned_m: [3.5, 3.5, 5.25],
+            position_time_constant_s: 100.0,
+            velocity_ned_m_s: [0.0; 3],
+            velocity_time_constant_s: 10.0,
         }
     }
 }

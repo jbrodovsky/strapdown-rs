@@ -315,6 +315,8 @@ fn simulate(errors: ImuErrors) -> Recording {
         interval: Micros(1_000_000),
         first_at: Micros(1_000_000),
         lever_arm: Vec3::zeros(),
+        lasting: None,
+        gaps: None,
     };
     let (interval, duration) = (Micros(5_000), Micros(RUN.unsigned_abs()));
     let mut sensors =

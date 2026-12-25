@@ -30,6 +30,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         interval: Micros(1_000_000),
         first_at: Micros(1_000_000),
         lever_arm: Vec3::zeros(),
+        lasting: None,
+        gaps: None,
     };
     let motion = PrescribedMotion::new(place, Weave::default());
     let (imu_interval, duration, seed) = (Micros(10_000), Micros(60_000_000), 1);

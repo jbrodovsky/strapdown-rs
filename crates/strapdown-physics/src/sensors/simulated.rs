@@ -116,7 +116,7 @@ impl<M: Trajectory> SimulatedSensors<M> {
         self.gnss.as_ref()?.next.filter(|next| *next <= self.duration)
     }
 
-    /// The receiver's fix at `time`, if there is a receiver.
+    /// The receiver's fix at `time`, if there is a receiver and it has one then.
     fn gnss_sample(&mut self, time: Micros) -> Option<SensorSample> {
         let gnss = self.gnss.as_mut()?;
         gnss.move_on(time);
@@ -127,7 +127,7 @@ impl<M: Trajectory> SimulatedSensors<M> {
             attitude: truth.attitude,
             rate: self.motion.angular_rate(time),
         };
-        Some(SensorSample::Gnss(gnss.sensor.fix(&body)))
+        gnss.sensor.fix(time, &body).map(SensorSample::Gnss)
     }
 }
 
@@ -136,13 +136,17 @@ impl<M: Trajectory> SensorSource for SimulatedSensors<M> {
     type Error = Infallible;
 
     fn next(&mut self) -> Result<Option<SensorEvent>, Infallible> {
-        let imu = self.next_imu();
-        let fix = self.next_fix();
-        // The IMU goes first when both are due at once.
-        let due = match (imu, fix) {
-            (Some(end), fix) if fix.is_none_or(|fix| end <= fix) => Some((end, self.imu_sample(end))),
-            (_, Some(time)) => self.gnss_sample(time).map(|sample| (time, sample)),
-            _ => None,
+        // The IMU goes first when both are due at once. In a gap, a fix that was due doesn't come, and the next one is.
+        let due = loop {
+            match (self.next_imu(), self.next_fix()) {
+                (Some(end), fix) if fix.is_none_or(|fix| end <= fix) => break Some((end, self.imu_sample(end))),
+                (_, Some(time)) => {
+                    if let Some(sample) = self.gnss_sample(time) {
+                        break Some((time, sample));
+                    }
+                }
+                _ => break None,
+            }
         };
         Ok(due.map(|(time, sample)| {
             self.time = time;
@@ -219,6 +223,8 @@ mod tests {
             interval: Micros(100_000),
             first_at: Micros(4_000),
             lever_arm: Vec3::forward_right_down::<length::meter>(0.3, 0.1, -0.2),
+            lasting: None,
+            gaps: None,
         }
     }
 

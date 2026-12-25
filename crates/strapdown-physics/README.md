@@ -9,7 +9,7 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
 - `PrescribedMotion`, which places it on the Earth and returns the true navigation state, the true
   angular rate and the increments a perfect IMU would report;
 - `SimulatedSensors`, which adds IMU noise, biases and saturation (`ImuErrors`, with the BMI088's
-  datasheet values) and GNSS fixes with noise and a lever arm (`GnssErrors`), and produces sensor
+  datasheet values) and GNSS fixes with noise, errors that last, gaps and a lever arm (`GnssErrors`), and produces sensor
   events from a seed, with the true state behind each;
 - `SensorSuite`, the sensors of a vehicle that a simulator flies: the same IMU and receiver, whose
   fixes can come late here, and a barometer, a magnetometer, an airspeed sensor and a downward range

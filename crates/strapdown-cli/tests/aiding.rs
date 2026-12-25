@@ -64,6 +64,8 @@ fn drive(seconds: u64) -> (StartState, Vec<SensorEvent>) {
         interval: Micros(1_000_000),
         first_at: Micros(1_004_000),
         lever_arm: Vec3::zeros(),
+        lasting: None,
+        gaps: None,
     };
     let end = Micros(seconds.saturating_mul(1_000_000));
     let mut sensors =
