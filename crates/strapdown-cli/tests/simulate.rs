@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 
 use strapdown::uom::si::f64::{AngularVelocity, Length};
 use strapdown::uom::si::{angular_velocity, length};
-use strapdown::{Estimator, NavError, SensorEvent, SensorSample};
-use strapdown_cli::config::{EstimatorConfig, Output, ReplayConfig, Source};
+use strapdown::{Estimator, MeasurementKind, Micros, NavError, SensorEvent, SensorSample};
+use strapdown_cli::config::{EstimatorConfig, LateMeasurements, Output, ReplayConfig, Source};
 use strapdown_cli::log::{LogItem, LogReader};
 use strapdown_cli::replay;
 use strapdown_cli::scenario::Scenario;
@@ -300,6 +300,17 @@ fn numbers_that_cannot_be_used_are_named() {
         "runs.scored_from_s: ",
     );
     starts_with(refusal(|scenario| scenario.runs.moments = 0), "runs.moments: ");
+    // Shorter than an interval of the IMU, and then as long as five.
+    starts_with(
+        refusal(|scenario| scenario.runs.duration_s = 0.005),
+        "runs.duration_s: ",
+    );
+    starts_with(
+        refusal(|scenario| scenario.runs.duration_s = 0.05),
+        "runs.moments: a run must have",
+    );
+    let error = refusal(|scenario| scenario.sensors.imu_interval_s = 2.0);
+    assert!(error.contains("`imu_interval_s`"), "{error}");
     starts_with(
         refusal(|scenario| scenario.runs.first_seed = u64::MAX),
         "runs.first_seed: ",
@@ -370,6 +381,55 @@ fn a_filter_with_every_sensor_is_as_wrong_as_it_says() {
 fn a_magnetometer_needs_a_day() {
     let error = refusal(|scenario| scenario.sensors.mag = Some(strapdown_cli::scenario::MagSensor::default()));
     assert!(error.contains("state the `date`"), "{error}");
+    let error = refusal(|scenario| scenario.estimator[0].mag = true);
+    assert!(error.contains("`date` in `[place]`"), "{error}");
+}
+
+/// 7 moments don't divide the 2000 intervals of the IMU evenly.
+#[test]
+fn every_moment_is_the_end_of_an_interval_of_the_imu() {
+    let mut scenario = weave("");
+    scenario.runs.moments = 7;
+    scenario.runs.count = 1;
+    let batch = simulate(&scenario, threads(1)).unwrap();
+    assert!(batch.moments.iter().all(|moment| moment.0 % 10_000 == 0));
+    assert_eq!(batch.moments.last(), Some(&batch.duration));
+    assert_eq!(batch.runs[0].results[0].as_ref().unwrap().nees.len(), 7);
+    // One that a run lacks is left out.
+    let mut shorter = batch;
+    shorter.runs[0].results[0].as_mut().unwrap().nees.pop();
+    assert_eq!(shorter.consistency(0).unwrap().moments.len(), 6);
+    shorter.runs.clear();
+    assert_eq!(shorter.to_string(), "no runs\n");
+}
+
+/// The run ends between two solutions of the log, and the estimator holds back its last reports.
+#[test]
+fn the_log_has_the_end_of_the_run() {
+    let mut scenario = weave("");
+    scenario.runs.duration_s = 20.05;
+    scenario.estimator[0].late_measurements = LateMeasurements::Rollback;
+    let log = folder("end").join("run.mcap");
+    repeat(&scenario, 1, Some(&log)).unwrap();
+    let items = items(&log);
+    let end = Micros(20_050_000);
+    let last = |of: fn(&LogItem) -> Option<Micros>| items.iter().filter_map(of).next_back();
+    let solution = last(|item| match item {
+        LogItem::Solution { solution, .. } => Some(solution.time),
+        _ => None,
+    });
+    let truth = last(|item| match item {
+        LogItem::Truth(truth) => Some(truth.time),
+        _ => None,
+    });
+    assert_eq!([solution, truth], [Some(end); 2]);
+    let fixes = items
+        .iter()
+        .filter(|item| matches!(item, LogItem::Event(event) if matches!(event.sample, SensorSample::Gnss(_))));
+    let reports = items
+        .iter()
+        .filter(|item| matches!(item, LogItem::Report { report, .. } if report.kind == MeasurementKind::GnssPosition));
+    assert_eq!(reports.count(), fixes.count());
 }
 
 /// The file that the guide shows.

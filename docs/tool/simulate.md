@@ -8,8 +8,6 @@ cargo run --release -p strapdown-cli -- simulate examples/simulate.toml
 ```
 
 ```text
-    Finished `release` profile [optimized] target(s) in 25.20s
-     Running `/home/user/strapdown-noise/target/release/examples/many_runs --figure`
 1000 runs of 120 s, with seeds 1 to 1000
 
 ekf: no run failed
@@ -116,6 +114,8 @@ from_s = 90.0
 kind = "ekf"
 imu = "bmi088"
 imu_noise_scale = 5.0
+accel_bias_walk_m_s2_per_sqrt_s = 1e-4
+gyro_bias_walk_rad_s_per_sqrt_s = 1e-6
 ```
 
 | Section | What it says |

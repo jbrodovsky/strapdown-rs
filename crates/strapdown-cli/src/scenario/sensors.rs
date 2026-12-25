@@ -38,6 +38,17 @@ impl Scenario {
         SensorSuite::new(errors, seed)
     }
 
+    /// The `interval` of a sensor. All of them measure at the end of an interval of the IMU, so one that is shorter would be
+    /// passed over.
+    fn not_faster_than_the_imu(&self, interval: Micros) -> Result<Micros, NavError> {
+        if interval < self.imu_interval()? {
+            return Err(NavError::Invalid {
+                what: "sensors: the `interval_s` of each must be at least the `imu_interval_s`",
+            });
+        }
+        Ok(interval)
+    }
+
     fn imu_errors(&self) -> Result<ImuErrors, NavError> {
         let (sensors, start) = (&self.sensors, &self.start);
         let scale = sensors.imu_noise_scale;
@@ -64,7 +75,7 @@ impl Scenario {
             return Ok(None);
         };
         let what = "sensors.gnss.interval_s: it must be more than zero, in seconds";
-        let interval = interval(gnss.interval_s, what)?;
+        let interval = self.not_faster_than_the_imu(interval(gnss.interval_s, what)?)?;
         let [forward, right, down] = gnss.lever_arm_m;
         Ok(Some(GnssErrors {
             position_ned: gnss.position_ned_m.map(meters),
@@ -92,7 +103,7 @@ impl Scenario {
         Ok(Some(BaroErrors {
             noise: Pressure::new::<pressure::pascal>(baro.noise_pa),
             bias: Pressure::new::<pressure::pascal>(bias),
-            interval: interval(baro.interval_s, what)?,
+            interval: self.not_faster_than_the_imu(interval(baro.interval_s, what)?)?,
             ..BaroErrors::bmp388()
         }))
     }
@@ -105,7 +116,7 @@ impl Scenario {
         Ok(Some(MagErrors {
             noise: MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(mag.noise_ut),
             bias: MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(self.start.mag_bias_ut),
-            interval: interval(mag.interval_s, what)?,
+            interval: self.not_faster_than_the_imu(interval(mag.interval_s, what)?)?,
             ..MagErrors::rm3100()
         }))
     }
