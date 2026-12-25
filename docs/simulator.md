@@ -36,6 +36,25 @@ change as it burns fuel or drops a stage.
 | Ground | flat, with friction. `Launcher` throws an aircraft |
 | Sensors | IMU, GNSS, barometer, magnetometer, airspeed, range finder, odometry, motion capture. Each has noise and, but for the IMU, a delay. Most have a bias and a limit |
 
+## Sensors that can be bought
+
+So that a simulation can start from a real part and not from made-up numbers:
+
+| | Part | From its datasheet |
+|---|---|---|
+| `ImuModel::Lsm6dso` | ST LSM6DSO, as in phones | 80 µg/√Hz, 3.8 mdps/√Hz |
+| `ImuModel::Icm42688p` | TDK ICM-42688-P, as in autopilots | 70 µg/√Hz, 2.8 mdps/√Hz |
+| `ImuModel::Bmi088` | Bosch BMI088, as in autopilots | 175 µg/√Hz, 14 mdps/√Hz |
+| `ImuModel::Adis16495` | Analog Devices ADIS16495-2, tactical grade | 17 µg/√Hz, 2.2 mdps/√Hz |
+| `GnssErrors::zed_f9p_rtk()` | u-blox ZED-F9P with an RTK fix | 1 cm for half of the fixes, 8 a second |
+| `BaroErrors::bmp388()` | Bosch BMP388, set up for a drone | 1.3 Pa of noise, 50 Pa of bias |
+| `MagErrors::rm3100()` | PNI RM3100 | 15 nT of noise |
+
+`ImuModel::errors()` has the noise and the range, and `uncalibrated()` also the offsets that the part has when it comes from the shop.
+Each says in its documentation which datasheet its numbers are from, and in which conditions they hold.
+
+**What a datasheet leaves out is left out here, too.** No walk of the bias is set, because the datasheets don't give one.
+
 ## A robot on wheels
 
 `DifferentialRover` is a robot with two driven wheels. It has the same sensors and is a `Plant` too, but no forces: it goes

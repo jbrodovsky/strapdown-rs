@@ -124,8 +124,10 @@ key or part is an error, and nothing runs.
 | | `align` | whether to find the start of each run [at rest](#a-recording-that-begins-at-rest) | `false` |
 | `[[estimator]]` | `kind` | `"ekf"` or `"ukf"` | required |
 | | `name` | what the output calls it; no two may be the same | its kind |
-| | `accel_noise_m_s2_per_sqrt_hz` | accelerometer noise, m/s²/√Hz | 0.05 |
-| | `gyro_noise_rad_s_per_sqrt_hz` | gyroscope noise, rad/s/√Hz | 1e-3 |
+| | `imu` | which IMU it is, for its noise: `"lsm6dso"`, `"icm42688p"`, `"bmi088"` or `"adis16495"` | none |
+| | `imu_noise_scale` | factor on the noise of that IMU, because the vehicle shakes it; only with `imu` | 1.0 |
+| | `accel_noise_m_s2_per_sqrt_hz` | accelerometer noise, m/s²/√Hz | that of `imu`, or 0.05 |
+| | `gyro_noise_rad_s_per_sqrt_hz` | gyroscope noise, rad/s/√Hz | that of `imu`, or 1e-3 |
 | | `accel_bias_walk_m_s2_per_sqrt_s` | random walk of the accelerometer bias, m/s²/√s | 1e-3 |
 | | `gyro_bias_walk_rad_s_per_sqrt_s` | random walk of the gyroscope bias, rad/s/√s | 1e-5 |
 | | `gnss_scale` | factor on the standard deviations that the receiver states, for position and velocity | 1.0 |

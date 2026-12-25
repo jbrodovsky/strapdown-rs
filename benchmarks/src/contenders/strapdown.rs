@@ -30,10 +30,10 @@ fn start(start: &StartState, tuning: &Tuning) -> Result<Box<dyn Navigator>, NavE
 /// The settings that `tuning` stands for.
 fn config(tuning: &Tuning) -> EstimatorConfig {
     EstimatorConfig {
-        accel_noise_m_s2_per_sqrt_hz: tuning.accel_noise,
-        gyro_noise_rad_s_per_sqrt_hz: tuning.gyro_noise,
-        accel_bias_walk_m_s2_per_sqrt_s: tuning.accel_bias_walk,
-        gyro_bias_walk_rad_s_per_sqrt_s: tuning.gyro_bias_walk,
+        accel_noise_m_s2_per_sqrt_hz: Some(tuning.accel_noise),
+        gyro_noise_rad_s_per_sqrt_hz: Some(tuning.gyro_noise),
+        accel_bias_walk_m_s2_per_sqrt_s: Some(tuning.accel_bias_walk),
+        gyro_bias_walk_rad_s_per_sqrt_s: Some(tuning.gyro_bias_walk),
         gnss_scale: tuning.gnss_scale,
         ..EstimatorConfig::new(EstimatorKind::Ekf)
     }
@@ -64,9 +64,11 @@ mod tests {
 
     #[test]
     fn the_documented_defaults_are_those_of_a_replay() {
-        assert_eq!(
+        let (documented, replay) = (
             config(&CONTENDER.documented_defaults),
-            EstimatorConfig::new(EstimatorKind::Ekf)
+            EstimatorConfig::new(EstimatorKind::Ekf),
         );
+        assert_eq!(documented.ins_config().unwrap(), replay.ins_config().unwrap());
+        assert_eq!(documented.gnss_scale, replay.gnss_scale);
     }
 }
