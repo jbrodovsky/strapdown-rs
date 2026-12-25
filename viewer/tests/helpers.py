@@ -51,9 +51,15 @@ def solution(seconds: float, place: list[float], name: str = "ekf") -> tuple[str
     return f"/solution/{name}", fields
 
 
-def write_log(path: Path, messages: list[tuple[str, dict]], chunk_size: int = 1024, log_format: str = "2") -> Path:
+def write_log(
+    path: Path,
+    messages: list[tuple[str, dict]],
+    chunk_size: int = 1024,
+    log_format: str = "2",
+    use_chunking: bool = True,
+) -> Path:
     with path.open("wb") as file:
-        writer = Writer(file, chunk_size=chunk_size, compression=CompressionType.NONE)
+        writer = Writer(file, chunk_size=chunk_size, compression=CompressionType.NONE, use_chunking=use_chunking)
         writer.start()
         writer.add_metadata("strapdown", {"format": log_format})
         channels = {}

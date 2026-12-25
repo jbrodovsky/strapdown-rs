@@ -32,7 +32,7 @@ uv run --project viewer strapdown-view --follow flight.mcap
 ```
 
 This waits for a program that writes the log, such as a simulation that is started next, and shows it until the program
-ends it. Programs write a log in pieces of 64 KiB, so the view is behind by the time that it takes to fill one: less than
+ends it, or has written nothing for 30 s. Programs write a log in pieces of 64 KiB, so the view is behind by the time that it takes to fill one: less than
 a second with an IMU at 250 Hz, and longer with fewer messages.
 
 ## On another computer

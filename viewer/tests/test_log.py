@@ -1,3 +1,4 @@
+import json
 import threading
 import time
 import zlib
@@ -8,6 +9,7 @@ from helpers import start, truth, write_log
 from mcap.data_stream import RecordBuilder
 from mcap.records import Channel, Chunk, DataEnd, Footer, Header, Message, Metadata
 
+from strapdown_viewer import log as log_module
 from strapdown_viewer.log import MAGIC, CutShortError, LogError, being_written, check, read_batches
 
 
@@ -92,6 +94,40 @@ def test_a_growing_log_is_followed_to_its_end(tmp_path):
     assert followed == list(read(whole))
 
 
+def test_following_ends_when_the_writer_was_stopped(tmp_path, monkeypatch):
+    monkeypatch.setattr(log_module, "ABANDONED_SECONDS", 0.3)
+    whole = write_log(tmp_path / "whole.mcap", messages(50))
+    partial = tmp_path / "flight.mcap.partial"
+    partial.write_bytes(whole.read_bytes()[: whole.stat().st_size // 3])
+    followed = []
+    with pytest.raises(CutShortError):
+        for batch in read(partial, follow=True):
+            followed.append(batch)
+    assert 5 < len(channels(followed)) < 50
+
+
+def test_messages_outside_of_the_chunks_are_read(tmp_path, monkeypatch):
+    log = write_log(tmp_path / "a.mcap", messages(50), use_chunking=False)
+    assert channels(read(log)) == ["/start"] + ["/truth"] * 50
+    monkeypatch.setattr(log_module, "GROUP_BYTES", 1000)
+    batches = list(read(log))
+    assert len(batches) > 5
+    assert [entry.fields.get("time_us") for batch in batches for entry in batch][1:] == [
+        n * 1_000_000 for n in range(50)
+    ]
+    log.write_bytes(log.read_bytes()[:5000])
+    some = []
+    with pytest.raises(CutShortError):
+        read_into(some, log)
+    assert 0 < len(channels(some)) < 50
+
+
+def test_messages_in_and_outside_of_the_chunks_keep_their_order(tmp_path):
+    log = tmp_path / "a.mcap"
+    log.write_bytes(log_of(message(1), chunk_of(message(2), message(3)), message(4), message(5)))
+    assert [entry.fields["number"] for batch in read(log) for entry in batch] == [1, 2, 3, 4, 5]
+
+
 def test_the_file_that_is_being_written_is_found(tmp_path):
     path = tmp_path / "flight.mcap"
     assert being_written(path) is None
@@ -128,11 +164,21 @@ def test_a_file_that_gets_its_name_is_still_read(tmp_path):
 
 @pytest.mark.parametrize("before", [True, False])
 def test_channels_outside_of_the_chunks_are_known(tmp_path, before):
-    channel = Channel(id=7, topic="/truth", message_encoding="json", metadata={}, schema_id=0)
-    about = Metadata(name="strapdown", metadata={"format": "2"})
-    message = Message(channel_id=7, sequence=0, log_time=0, publish_time=0, data=b'{"vehicle": 0}')
-    data = records_of(message)
-    chunk = Chunk(
+    log = tmp_path / "a.mcap"
+    log.write_bytes(log_of(chunk_of(message(1)), channel_first=before))
+    with log.open("rb") as file:
+        check(file)
+    assert list(read(log)) == [[("/truth", {"vehicle": 0, "number": 1})]]
+
+
+def message(number: int) -> Message:
+    data = json.dumps({"vehicle": 0, "number": number}).encode()
+    return Message(channel_id=7, sequence=0, log_time=0, publish_time=0, data=data)
+
+
+def chunk_of(*records) -> Chunk:
+    data = bytes_of(*records)
+    return Chunk(
         compression="",
         data=data,
         message_start_time=0,
@@ -140,16 +186,18 @@ def test_channels_outside_of_the_chunks_are_known(tmp_path, before):
         uncompressed_crc=zlib.crc32(data),
         uncompressed_size=len(data),
     )
-    beginning = [channel, about] if before else [about, channel]
+
+
+def log_of(*records, channel_first: bool = False) -> bytes:
+    """A log whose only channel is declared outside of the chunks."""
+    channel = Channel(id=7, topic="/truth", message_encoding="json", metadata={}, schema_id=0)
+    about = Metadata(name="strapdown", metadata={"format": "2"})
+    beginning = [channel, about] if channel_first else [about, channel]
     end = [DataEnd(data_section_crc=0), Footer(summary_start=0, summary_offset_start=0, summary_crc=0)]
-    log = tmp_path / "a.mcap"
-    log.write_bytes(MAGIC + records_of(Header(profile="", library=""), *beginning, chunk, *end) + MAGIC)
-    with log.open("rb") as file:
-        check(file)
-    assert list(read(log)) == [[("/truth", {"vehicle": 0})]]
+    return MAGIC + bytes_of(Header(profile="", library=""), *beginning, *records, *end) + MAGIC
 
 
-def records_of(*records) -> bytes:
+def bytes_of(*records) -> bytes:
     builder = RecordBuilder()
     for record in records:
         record.write(builder)

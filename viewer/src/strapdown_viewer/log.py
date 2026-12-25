@@ -28,6 +28,9 @@ MAGIC = b"\x89MCAP0\r\n"
 ABANDONED_SECONDS = 30.0
 """A log that isn't complete and hasn't changed for this long isn't being written any more."""
 
+GROUP_BYTES = 64 * 1024
+"""How much of the messages outside of the chunks is given at once."""
+
 DAMAGE = (McapError, EOFError, ValueError, struct.error)
 """What the reader of MCAP raises for a file that isn't whole."""
 
@@ -48,18 +51,25 @@ class CutShortError(LogError):
 
 
 class _Growing:
-    """A file that is still being written. To read past its end is to wait until that has been written."""
+    """A file that is still being written. To read past its end is to wait until that has been written.
+
+    Raises an `EOFError` if that takes too long: the program that wrote it has been stopped.
+    """
 
     def __init__(self, file: BinaryIO) -> None:
         self._file = file
+        self._grew_at = time.monotonic()
 
     def read(self, size: int) -> bytes:
         parts = []
         while size > 0:
             part = self._file.read(size)
             if not part:
+                if time.monotonic() - self._grew_at > ABANDONED_SECONDS:
+                    raise EOFError
                 time.sleep(POLL_SECONDS)
                 continue
+            self._grew_at = time.monotonic()
             parts.append(part)
             size -= len(part)
         return b"".join(parts)
@@ -108,21 +118,37 @@ def check(file: BinaryIO) -> None:
 def read_batches(file: BinaryIO, *, follow: bool = False) -> Iterator[list[Entry]]:
     """Give the messages of a log in their order, one chunk of the file at a time.
 
+    Messages outside of the chunks, as another program may write them, come in groups of about the size of a chunk.
+
     With `follow`, this waits for more at the end of a file that isn't complete, until the program that writes it ends
-    the log. A chunk has 64 KiB, so what is shown is behind by the time that it takes to fill one.
+    the log, or has written nothing for `ABANDONED_SECONDS`. A chunk has 64 KiB, so what is shown is behind by the time
+    that it takes to fill one.
 
     Raises a `LogError` if the file isn't a log, and a `CutShortError` if it isn't complete.
     """
     stream = _Growing(file) if follow else file
     records = StreamReader(stream, emit_chunks=True, validate_crcs=True).records
     channels = _read_beginning(file.name, records)
+    loose: list[Entry] = []
+    loose_bytes = 0
     try:
         for record in records:
             if isinstance(record, Channel):
                 channels[record.id] = record.topic
-            elif isinstance(record, Chunk):
+            elif isinstance(record, Message):
+                loose.append(_entry(record, channels))
+                loose_bytes += len(record.data)
+            is_chunk = isinstance(record, Chunk)
+            if loose and (is_chunk or loose_bytes >= GROUP_BYTES):
+                yield loose
+                loose, loose_bytes = [], 0
+            if is_chunk:
                 yield _entries(record, channels)
+        if loose:
+            yield loose
     except (*DAMAGE, KeyError) as error:
+        if loose:
+            yield loose
         raise CutShortError(f"{file.name}: the log is cut short, damaged or still being written") from error
 
 
@@ -154,5 +180,9 @@ def _entries(chunk: Chunk, channels: dict[int, str]) -> list[Entry]:
         if isinstance(record, Channel):
             channels[record.id] = record.topic
         elif isinstance(record, Message):
-            entries.append(Entry(channels[record.channel_id], json.loads(record.data)))
+            entries.append(_entry(record, channels))
     return entries
+
+
+def _entry(message: Message, channels: dict[int, str]) -> Entry:
+    return Entry(channels[message.channel_id], json.loads(message.data))
