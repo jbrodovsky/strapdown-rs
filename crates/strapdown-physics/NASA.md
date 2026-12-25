@@ -22,7 +22,8 @@ Each number is the largest difference from simulator 04 at any whole second:
 
 The position is compared as a distance along axes that don't turn with the Earth, the velocity as the length
 of the difference, and the attitude as the one angle that turns the one into the other. The simulator takes
-steps of 1 ms, like in a flight. Steps of 10 ms are as good.
+steps of 1 ms, like in a flight. Steps of 10 ms are as good. The attitude is so far inside its limit that the test
+allows only a tenth of that, 0.0005°, to notice sooner if it gets worse.
 
 To run them, in the repository:
 

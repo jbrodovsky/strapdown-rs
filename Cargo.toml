@@ -22,7 +22,7 @@ csv = "1"
 # `estimate` and nalgebra are part of the public API, and two copies of either in one build cannot
 # exchange types. The version of `estimate` is exact because a patch may change what a filter computes,
 # and so the results of every replay.
-estimate = "=0.4.1"
+estimate = "=0.5.0"
 # The times of v1's tables.
 jiff = { version = "0.2", default-features = false, features = ["std"] }
 # `no_std` sin, cos, sqrt and similar.

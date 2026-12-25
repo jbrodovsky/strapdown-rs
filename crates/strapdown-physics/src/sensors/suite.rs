@@ -225,9 +225,21 @@ impl SensorSuite {
     /// - [`NavError::Invalid`] if there may not be room for the events of every sensor that is due, because too many
     ///   weren't taken. Take those that are available, and call again.
     pub fn sample(&mut self, time: Micros, truth: &Truth, increment: Option<ImuIncrement>) -> Result<(), NavError> {
+        self.sample_with(time, truth, increment, None)
+    }
+
+    /// The same, with an event that a sensor outside the suite has measured. It is given out with the others.
+    pub(crate) fn sample_with(
+        &mut self,
+        time: Micros,
+        truth: &Truth,
+        increment: Option<ImuIncrement>,
+        other: Option<SensorEvent>,
+    ) -> Result<(), NavError> {
         truth.check()?;
         increment.as_ref().map_or(Ok(()), check_increment)?;
-        if self.count_due(time, increment.is_some()) > self.waiting.count_free() {
+        let due = self.count_due(time, increment.is_some());
+        if due.saturating_add(usize::from(other.is_some())) > self.waiting.count_free() {
             return Err(NavError::Invalid {
                 what: "sensor events: too many wait to be taken",
             });
@@ -250,6 +262,7 @@ impl SensorSuite {
             second.as_mut().and_then(|sensor| sensor.event(time, truth)),
             self.position.as_mut().and_then(|sensor| sensor.event(time, truth)),
             self.heading.as_mut().and_then(|sensor| sensor.event(time, truth)),
+            other,
         ];
         for event in events.into_iter().flatten() {
             self.waiting.insert(event);

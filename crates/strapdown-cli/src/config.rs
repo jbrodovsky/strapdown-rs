@@ -192,6 +192,20 @@ impl EstimatorKind {
     }
 }
 
+/// What an estimator does about a [measurement that comes late](strapdown::Ins#late-measurements): after IMU data that are from
+/// after it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LateMeasurements {
+    /// Reports it as unused.
+    #[default]
+    Unused,
+    /// Goes back to its time and [calculates anew](strapdown::Ins::with_rollback) what came after it, from the last 64 steps.
+    Rollback,
+    /// Has a filter that [stays behind](strapdown::Ins::with_delayed_horizon) by 40 steps. Up to 32 measurements wait for it.
+    DelayedHorizon,
+}
+
 /// The settings of one estimator. In a config file, everything but the kind has a default, which is
 /// that of [`new`](Self::new).
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -257,6 +271,10 @@ pub struct EstimatorConfig {
     /// microteslas. `None` is the default of [`InsConfig::unmodeled_magnetic_field`], and the only choice without `mag`.
     #[serde(default)]
     pub unmodeled_magnetic_field_ut: Option<f64>,
+    /// What becomes of measurements that come late. A step is as long as [`InsConfig::filter_interval`] at most, and
+    /// each measurement splits one.
+    #[serde(default)]
+    pub late_measurements: LateMeasurements,
 }
 
 const fn default_accel_noise() -> f64 {
@@ -334,7 +352,8 @@ impl ReplayConfig {
 
 impl EstimatorConfig {
     /// An estimator of `kind` with the default settings: noise that suits a phone, the receiver's own
-    /// standard deviations, no lever arm, the default gate, and neither a barometer nor a magnetometer.
+    /// standard deviations, no lever arm, the default gate, neither a barometer nor a magnetometer, and no use for what
+    /// comes late.
     pub const fn new(kind: EstimatorKind) -> Self {
         Self {
             name: None,
@@ -354,6 +373,7 @@ impl EstimatorConfig {
             mag: false,
             mag_bias_walk_ut_per_sqrt_h: None,
             unmodeled_magnetic_field_ut: None,
+            late_measurements: LateMeasurements::Unused,
         }
     }
 
@@ -464,6 +484,7 @@ impl EstimatorConfig {
     ///
     /// - [`gnss_scale`](Self::gnss_scale): an [`AnyIns`](crate::replay::AnyIns) scales each fix before the INS gets it.
     /// - [`baro`](Self::baro): an INS uses a barometer if its filter has a state for the bias.
+    /// - [`late_measurements`](Self::late_measurements): that is chosen when the INS is made.
     /// - [`mag`](Self::mag): the INS also needs the [Earth's magnetic
     ///   field](crate::magnetic_field::earth_magnetic_field) at the start.
     ///

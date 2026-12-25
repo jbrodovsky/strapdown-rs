@@ -1,0 +1,214 @@
+//! A filter behind its gates, and what of the INS it needs to fuse a measurement.
+//!
+//! This is what a [history](super::late) stores and goes back to: the gates count what they reject, so they belong to
+//! the state as much as the filter does.
+
+use estimate::FilterError;
+use estimate::filter::{Estimate, Filter};
+use nalgebra::{RealField, Vector1, Vector2};
+use uom::si::f64::MagneticFluxDensity;
+use uom::si::magnetic_flux_density::tesla;
+
+use super::InsConfig;
+use super::custom::{CustomMeasurement, CustomUpdate, Fused};
+use super::gates::{self, Decision, Gates};
+use super::waiting::{Decisions, Measurement};
+use crate::state::narrow;
+use crate::{
+    AngularRate, BaroModel, BaroSample, Body, EcefPoint, FixVelocity, Geodetic, GnssFix, GroundVelocityModel,
+    InsFilter, InsNoise, MagModel, MagSample, Motion, NavError, NavState, PositionFix, PositionModel, Vec3,
+    VelocityFix, VelocityModel, pressure_height,
+};
+
+/// The motion over one step of the filter.
+#[derive(Clone, Copy, Debug)]
+pub struct Step {
+    pub(super) motion: Motion,
+    /// Of the samples that the motion is from.
+    pub(super) noise: InsNoise,
+    /// What the gyroscope read in the newest of them.
+    pub(super) gyro_rate: Vec3<Body, AngularRate>,
+}
+
+/// A filter behind its gates.
+#[derive(Clone, Debug)]
+pub(super) struct GatedFilter<F, T, const E: usize, const N: usize> {
+    pub(super) filter: F,
+    pub(super) gates: Option<Gates<T>>,
+    /// What the gyroscope read last.
+    gyro_rate: Vec3<Body, AngularRate>,
+}
+
+impl<F, T, const E: usize, const N: usize> GatedFilter<F, T, E, N>
+where
+    F: InsFilter<T, E, N>,
+    T: RealField + Copy,
+{
+    pub(super) fn new(filter: F, config: &InsConfig) -> Result<Self, NavError> {
+        Ok(Self {
+            filter,
+            gates: config.gate.as_ref().map(Gates::new).transpose()?,
+            gyro_rate: Vec3::zeros(),
+        })
+    }
+
+    /// Predicts through `step`. If that fails, nothing has changed.
+    pub(super) fn predict(&mut self, step: &Step) -> Result<(), FilterError> {
+        self.filter.predict(&step.noise, &step.motion)?;
+        self.gyro_rate = step.gyro_rate;
+        Ok(())
+    }
+
+    /// Updates the filter with each part of `measurement` and notes the decisions. If the position of a fix
+    /// fails, its velocity is not tried; if it is only rejected, the velocity is.
+    pub(super) fn update<X: CustomMeasurement<F, T>>(
+        &mut self,
+        config: &InsConfig,
+        measurement: &Measurement<X>,
+        decisions: &mut Decisions,
+    ) -> Result<(), NavError> {
+        let [first, second] = decisions;
+        match measurement {
+            Measurement::Gnss(fix) => {
+                *first = Some(self.update_position(config, fix)?);
+                *second = self.update_velocity(config, fix)?;
+            }
+            Measurement::Baro(sample) => *first = Some(self.update_height(sample)?),
+            Measurement::Mag(sample) => *first = self.update_heading(config, sample)?,
+            Measurement::Position(fix) => *first = Some(self.update_other_position(fix)?),
+            Measurement::Velocity(fix) => *first = Some(self.update_other_velocity(fix)?),
+            Measurement::Custom {
+                measurement,
+                degrees_of_freedom,
+                ..
+            } => *first = self.update_custom(measurement, *degrees_of_freedom)?,
+        }
+        Ok(())
+    }
+
+    /// Updates the filter with the position of `fix`, unless its gate rejects that.
+    fn update_position(&mut self, config: &InsConfig, fix: &GnssFix) -> Result<Decision, NavError> {
+        let model = PositionModel::new(fix, config.gnss_lever_arm)?;
+        let gate = self.gates.as_mut().map(|gates| &mut gates.position);
+        let measurement = EcefPoint::new(fix.position);
+        Ok(gates::update(&mut self.filter, gate, &model, &measurement)?)
+    }
+
+    /// Updates the filter with the velocity of `fix`, if it has one and its gate doesn't reject it.
+    fn update_velocity(&mut self, config: &InsConfig, fix: &GnssFix) -> Result<Option<Decision>, NavError> {
+        let lever_arm = config.gnss_lever_arm;
+        let rate = self.gyro_rate;
+        let decision = match &fix.velocity {
+            FixVelocity::None => return Ok(None),
+            FixVelocity::Ground {
+                north,
+                east,
+                covariance,
+            } => {
+                let model = GroundVelocityModel::new(covariance, lever_arm, rate);
+                let gate = self.gates.as_mut().map(|gates| &mut gates.ground_velocity);
+                let measurement = Vector2::new(north.value, east.value).map(narrow);
+                gates::update(&mut self.filter, gate, &model, &measurement)?
+            }
+            FixVelocity::Full { velocity, covariance } => {
+                let model = VelocityModel::new(&fix.position, covariance, lever_arm, rate)?;
+                let gate = self.gates.as_mut().map(|gates| &mut gates.velocity);
+                gates::update(&mut self.filter, gate, &model, &velocity.si().map(narrow))?
+            }
+        };
+        Ok(Some(decision))
+    }
+
+    /// Updates the filter with the height that a barometer gives, unless its gate rejects that.
+    fn update_height(&mut self, sample: &BaroSample) -> Result<Decision, NavError> {
+        let height = pressure_height(sample.pressure)?;
+        let model = BaroModel::new(height, sample.sigma)?;
+        let gate = self.gates.as_mut().map(|gates| &mut gates.height);
+        let measurement = Vector1::new(narrow(height.value));
+        Ok(gates::update(&mut self.filter, gate, &model, &measurement)?)
+    }
+
+    /// Updates the filter with the turn that a magnetometer shows, if it shows one and its gate doesn't reject
+    /// it.
+    fn update_heading(&mut self, config: &InsConfig, sample: &MagSample) -> Result<Option<Decision>, NavError> {
+        let Some(field) = config.magnetic_field else {
+            return Ok(None);
+        };
+        let unmodeled = config.unmodeled_magnetic_field;
+        let sigma = MagneticFluxDensity::new::<tesla>(libm::hypot(sample.sigma.value, unmodeled.value));
+        let model = MagModel::new(&self.filter.mean(), field, sigma)?;
+        let Some(turn) = model.measured_turn(sample.field) else {
+            return Ok(None);
+        };
+        let gate = self.gates.as_mut().map(|gates| &mut gates.heading);
+        Ok(Some(gates::update(&mut self.filter, gate, &model, &turn)?))
+    }
+
+    /// Updates the filter with a position that isn't from GNSS, unless its gate rejects that. Only the gate of a reference
+    /// has a way back.
+    fn update_other_position(&mut self, fix: &PositionFix) -> Result<Decision, NavError> {
+        let model = PositionModel::of_other(fix)?;
+        let gate = self.gates.as_mut().map(|gates| {
+            if fix.is_reference {
+                &mut gates.reference
+            } else {
+                gates.others.for_dimension::<3>()
+            }
+        });
+        let measurement = EcefPoint::new(fix.position);
+        Ok(gates::update(&mut self.filter, gate, &model, &measurement)?)
+    }
+
+    /// Updates the filter with a velocity that isn't from GNSS, unless its gate rejects that.
+    fn update_other_velocity(&mut self, fix: &VelocityFix) -> Result<Decision, NavError> {
+        let place = self.filter.mean().position;
+        let model = VelocityModel::new(&place, &fix.covariance, fix.lever_arm, self.gyro_rate)?;
+        let velocity = Geodetic::from_ecef(&place)?.ned_to_ecef() * fix.velocity;
+        let gate = self.gates.as_mut().map(|gates| gates.others.for_dimension::<3>());
+        Ok(gates::update(
+            &mut self.filter,
+            gate,
+            &model,
+            &velocity.si().map(narrow),
+        )?)
+    }
+
+    /// Lets a custom measurement update the filter, unless its gate rejects that or it shows nothing.
+    fn update_custom<X: CustomMeasurement<F, T>>(
+        &mut self,
+        measurement: &X,
+        degrees_of_freedom: u8,
+    ) -> Result<Option<Decision>, NavError> {
+        let update = CustomUpdate {
+            gyro_rate: self.gyro_rate,
+            filter: &mut self.filter,
+            gates: self.gates.as_mut().map(|gates| &mut gates.others),
+            degrees_of_freedom,
+        };
+        let Fused(decision) = measurement.fuse(update)?;
+        Ok(decision)
+    }
+}
+
+impl<F, T, const E: usize, const N: usize> Filter for GatedFilter<F, T, E, N>
+where
+    F: InsFilter<T, E, N>,
+    T: RealField + Copy,
+{
+    type State = NavState<T, E, N>;
+    type Belief = F::Belief;
+
+    fn belief(&self) -> &F::Belief {
+        self.filter.belief()
+    }
+}
+
+impl<F, T, const E: usize, const N: usize> Estimate for GatedFilter<F, T, E, N>
+where
+    F: InsFilter<T, E, N>,
+    T: RealField + Copy,
+{
+    fn estimate(&self) -> Result<NavState<T, E, N>, FilterError> {
+        Ok(self.filter.mean())
+    }
+}

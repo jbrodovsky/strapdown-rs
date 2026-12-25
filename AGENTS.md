@@ -14,6 +14,8 @@ Stage 1 is planned in [docs/superpowers/plans](docs/superpowers/plans/).
   behind them the MCAP log format, the importers, the replay's config and the scoring).
 - `crates/strapdown-examples/`: the programs that the user guide quotes. Never published. With `--figure`, each draws
   its figure into `docs/figures`.
+- `crates/strapdown-firmware/`: one simulated flight that runs on an emulated Cortex-M7 and on the host, to compare the
+  bits. Never published.
 - `examples/`: config files for `strapdown replay`.
 - `benchmarks/`: a separate, unpublished workspace that compares v2 with v1, and v2's EKF with two
   published filters, `fusion-nav` and PX4's EKF2. `src/contenders/` has an adapter for each filter, and
@@ -39,7 +41,9 @@ just test         # in release with overflow checks, then the doctests
 just rustdoc
 just user-guide   # strict build of the user guide; needs uv
 just bare-metal   # the no_std crates for thumbv7em-none-eabihf
+just same-bits    # one flight on an emulated Cortex-M7 and here; needs qemu-system-arm
 just no-c         # no dependency may need a C compiler
+just package      # the crates as crates.io would get them; uploads nothing
 just benchmarks   # format, lint and test benchmarks/
 just viewer       # format, lint, licenses and tests of viewer/; needs uv
 ```

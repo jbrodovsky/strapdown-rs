@@ -9,7 +9,7 @@ default:
     @just --list
 
 # Every CI job, in order.
-ci: fmt deny clippy test rustdoc user-guide bare-metal no-c benchmarks viewer
+ci: fmt deny clippy test rustdoc user-guide bare-metal same-bits no-c package benchmarks viewer
 
 # rustfmt: check formatting.
 fmt:
@@ -73,6 +73,11 @@ serve port="8000":
 bare-metal:
     cargo build -p strapdown -p strapdown-physics --target thumbv7em-none-eabihf
 
+# Needs qemu-system-arm: `apt install qemu-system-arm` on Debian and Ubuntu.
+# same-bits: one flight on an emulated Cortex-M7 and here, with every bit the same.
+same-bits:
+    crates/strapdown-firmware/same-bits.sh
+
 # no C toolchain: fails if a dependency builds or binds C code.
 no-c:
     #!/usr/bin/env bash
@@ -82,6 +87,10 @@ no-c:
         echo "error: a dependency needs a C toolchain" >&2
         exit 1
     fi
+
+# package: builds each crate as crates.io would get it, and uploads nothing.
+package:
+    cargo publish --workspace --dry-run --locked --allow-dirty
 
 # Needs a C++17 compiler and libclang (AGENTS.md, "Commands").
 # benchmarks: format, lint and test the separate workspace in benchmarks/.

@@ -1,0 +1,65 @@
+name: Publish
+
+# Publishes `strapdown`, `strapdown-physics` and `strapdown-cli` to crates.io when a `strapdown-v*` tag is pushed.
+# Creating a release on GitHub with a new tag pushes the tag, so that works too. Run by hand, it runs CI, which packages
+# the crates, and uploads nothing.
+#
+# The tags start with `strapdown-` because v1 has plain ones, and `v0.2.0` and `v0.3.0` are taken.
+#
+# crates.io trusts this file by name, this repository and the `release` environment (Trusted Publishing), so no API token
+# is stored. Renaming the file or the environment breaks publishing until the settings of each crate on crates.io are
+# changed to match. See "Releasing" in CONTRIBUTING.md.
+
+on:
+  push:
+    tags: ["strapdown-v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
+  version:
+    name: Version
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show
+      - name: Check that the tag, the manifests and the changelog agree
+        run: .github/check-release.sh "$GITHUB_REF_NAME"
+
+  publish:
+    name: Publish to crates.io
+    needs: [ci, version]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Its required reviewer is what makes publishing a person's decision.
+    environment: release
+    permissions:
+      contents: read
+      id-token: write # Exchanged for a short-lived crates.io token.
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show
+      # crates.io can only trust a workflow with a crate that exists. The first version of each crate needs a token that
+      # may make new ones. It is in the `release` environment for that one run and is deleted afterwards.
+      - name: Look for a token for new crates
+        id: new-crates
+        run: echo "given=${{ secrets.NEW_CRATES_TOKEN != '' }}" >> "$GITHUB_OUTPUT"
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+        if: steps.new-crates.outputs.given == 'false'
+      # Leaves out what is on crates.io already, so a run that failed halfway can be run again.
+      - run: .github/publish-missing.sh
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.NEW_CRATES_TOKEN || steps.auth.outputs.token }}

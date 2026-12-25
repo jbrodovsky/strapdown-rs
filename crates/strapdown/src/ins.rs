@@ -5,30 +5,34 @@
 
 mod custom;
 mod gap;
+mod gated;
 mod gates;
+mod late;
 mod waiting;
 
-use nalgebra::{Matrix3, RealField, SMatrix, Vector1, Vector2};
+use core::marker::PhantomData;
+
+use nalgebra::{Matrix3, RealField, SMatrix};
 use uom::si::f64::MagneticFluxDensity;
-use uom::si::magnetic_flux_density::{microtesla, tesla};
+use uom::si::magnetic_flux_density::microtesla;
 
 use crate::error::check_zero_or_more;
 use crate::gnss::is_finite;
 use crate::mag::horizontal;
-use crate::state::{narrow, wide};
+use crate::state::wide;
 use crate::{
-    AngularRate, BaroModel, BaroSample, Body, Covariance, Ecef, EcefPoint, Estimator, FixVelocity, Geodetic, GnssFix,
-    GroundVelocityModel, ImuIncrement, InsFilter, InsNoise, MagModel, MagSample, MagneticField, MeasurementKind,
-    MeasurementReport, Micros, Motion, NavError, NavSolution, NavState, Ned, Position, PositionFix, PositionModel,
-    Quantity, Rot, SensorEvent, SensorSample, Vec3, VelocityFix, VelocityModel, mechanize, pressure_height,
+    AngularRate, Body, Covariance, Ecef, Estimator, Geodetic, ImuIncrement, InsFilter, InsNoise, MagneticField,
+    MeasurementKind, MeasurementReport, Micros, Motion, NavError, NavSolution, NavState, Ned, Position, Quantity, Rot,
+    SensorEvent, SensorSample, Vec3, mechanize,
 };
 use gap::{Gap, OpenGap};
-use gates::{Decision, Gates};
-use waiting::{Decisions, Measurement, Stamped, Waiting};
+use gated::{GatedFilter, Step};
+use waiting::{Measurement, Stamped, Waiting};
 
 pub use custom::{CustomMeasurement, CustomUpdate, Fused, NoCustom};
 pub use gates::GateConfig;
 pub(crate) use gates::{Decision as GateDecision, update as update_through_gate};
+pub use late::{DelayedHorizonIns, History, OnTime, RollbackIns, WithDelayedHorizon, WithRollback};
 
 /// The settings of an [`Ins`].
 ///
@@ -169,7 +173,8 @@ impl InsConfig {
 ///
 /// `F` is the filter, for example an `estimate` EKF or UKF: changing one for the other changes
 /// only the line that makes it. `T`, `E` and `N` are those of its [`NavState`]. `X` is a
-/// [measurement of one's own](CustomMeasurement), and can be left out if there is none.
+/// [measurement of one's own](CustomMeasurement), and can be left out if there is none. `H` is what it does about
+/// [late measurements](#late-measurements), and can be left out if none are to be fused.
 ///
 /// # Events
 ///
@@ -181,14 +186,15 @@ impl InsConfig {
 ///   data that cover it, which are then split at the time of the fix. Up to four fixes wait. If a
 ///   fifth comes, the one of the five with the latest stamp is dropped, so that fixes stamped far
 ///   ahead by mistake cannot keep good ones out. It is reported as
-///   [`Outcome::Unused`](crate::Outcome::Unused), and so is a fix from before the current time.
+///   [`Outcome::Unused`](crate::Outcome::Unused), and so is a fix from before the current time, unless the INS can take
+///   in [late measurements](#late-measurements).
 /// - **Barometer and magnetometer:** a sample is fused, waits or is too late as a fix is, and up to four of each
 ///   sensor wait. A barometer needs a filter with an [extra state](NavState#extra-states) for its bias. A
 ///   magnetometer needs three more, for its bias along each axis, and the Earth's field in
 ///   [`magnetic_field`](InsConfig::magnetic_field). Without them, every sample is reported as unused, and its
-///   numbers aren't looked at. The magnetometer corrects the heading, but [not the
-///   tilt](crate::mag#what-the-model-leaves-out).
-/// - **Position and velocity from another source:** a [`PositionFix`] or a [`VelocityFix`] is fused, waits or is too late
+///   numbers aren't looked at. A pressure that belongs to a height below -1 km or above 20 km is reported as unused too.
+///   The magnetometer corrects the heading, but [not the tilt](crate::mag#what-the-model-leaves-out).
+/// - **Position and velocity from another source:** a [`PositionFix`](crate::PositionFix) or a [`VelocityFix`](crate::VelocityFix) is fused, waits or is too late
 ///   as a fix is, and up to four of each wait, whichever source they are from. They need no setting, and say themselves
 ///   which point they are about.
 /// - **Measurements that this library doesn't know:** they come through [`handle_custom`](Self::handle_custom) and are
@@ -205,6 +211,50 @@ impl InsConfig {
 /// The position of a fix is fused first, then its velocity if it has one, with one
 /// [`MeasurementReport`] each. Every other measurement has one too.
 /// [`SensorEvent::available_at`] is not used.
+///
+/// # Late measurements
+///
+/// A GNSS receiver needs time to work out a fix. When it comes, the IMU data have gone on by 100 to 200 ms. An INS from
+/// [`new`](Self::new) reports such a fix as unused. **Don't give it a new stamp:** in simulated weaves at 25 m/s, fixes
+/// that were 200 ms late and stamped with their arrival made the position twelve times as wrong. Two other kinds of INS
+/// fuse a late measurement at its own time, also between two IMU samples. In the same flights, their position,
+/// velocity and attitude were at most 6% more wrong than with fixes on time:
+///
+/// | | [`with_rollback`](Self::with_rollback) | [`with_delayed_horizon`](Self::with_delayed_horizon) |
+/// |---|---|---|
+/// | How it works | goes back, fuses the measurement, and repeats all steps since then | the filter stays behind by the longest delay, and the newest IMU data take its state to the present |
+/// | A late measurement costs | up to as many steps of the filter as are stored, in one call | the same as one on time |
+/// | [`state`](Self::state) and [`covariance`](Self::covariance) | of the present | of the filter, at [`filter_time`](Self::filter_time) |
+/// | Stated uncertainty of the [`solution`](Estimator::solution) | of the present | of the filter, so a little too small |
+/// | Size with 19 states in `f64` | 153 kB for 40 steps | 20 kB for 30 steps and 8 waiting measurements |
+///
+/// So take a rollback on a computer, and a delayed horizon on a microcontroller. An INS from `new` with that filter has
+/// 9 kB.
+///
+/// - **The size is that of the value itself.** Making it, or moving it, needs as much of the stack, and several times that
+///   without optimization: to make a rollback of 64 steps in a `Box`, 1 MB was enough with it, and 2 MB weren't without.
+/// - **A measurement is reported once, when nothing can change the verdict any more.** That is when it is as old as the
+///   oldest step that is stored. Its [`measured_at`](MeasurementReport::measured_at) says which one it was. The same goes
+///   for an error of fusing it.
+/// - **[`finish`](Estimator::finish) gives the reports and the error that a rollback still holds back** at the end of a
+///   run. A delayed
+///   horizon has not fused its last measurements by then, and gives no report on them.
+/// - **What is older than the stored steps** is reported as unused at once.
+/// - **If the delayed filter fails a prediction, so does every later IMU sample.** Start afresh then.
+///
+/// The choice is made with the filter:
+///
+/// ```
+/// # use strapdown::estimate::covariance::Dense;
+/// # use strapdown::estimate::gaussian::Ekf;
+/// # use strapdown::nalgebra::SMatrix;
+/// # use strapdown::{Ins, InsConfig, Micros, NavError, NavState15};
+/// # fn make(mean: NavState15<f64>, covariance: SMatrix<f64, 15, 15>, config: InsConfig) -> Result<(), NavError> {
+/// let filter: Ekf<NavState15<f64>> = Ekf::new(mean, Dense::new(covariance)?)?;
+/// let ins = Ins::new(filter, Micros(0), config)?.with_delayed_horizon::<30, 8>()?;
+/// # Ok(())
+/// # }
+/// ```
 ///
 /// # Gaps in the IMU data
 ///
@@ -280,7 +330,7 @@ impl InsConfig {
 /// the position of a fix is rejected, its velocity is still tried. By default, the rejection of a position or
 /// velocity of GNSS also makes the filter less sure of what was measured, and the fifth failure in a row of one kind is
 /// fused all the same, reported as [`Outcome::Forced`](crate::Outcome::Forced), so that a filter that was itself
-/// wrong finds its way back. The same goes for a [`PositionFix`] that is a
+/// wrong finds its way back. The same goes for a [`PositionFix`](crate::PositionFix) that is a
 /// [reference](crate::PositionFix::is_reference). Anything else that is rejected changes nothing. [`GateConfig`] says why.
 ///
 /// # Examples
@@ -364,15 +414,13 @@ impl InsConfig {
 /// # Ok::<(), strapdown::NavError>(())
 /// ```
 #[derive(Clone, Debug)]
-pub struct Ins<F, T, const E: usize, const N: usize, X = NoCustom> {
-    filter: F,
+pub struct Ins<F, T, const E: usize, const N: usize, X = NoCustom, H = OnTime<F, T, E, N>> {
+    /// The filter, and what is stored to take in late measurements.
+    history: H,
     config: InsConfig,
-    gates: Option<Gates<T>>,
-    /// The time of the filter's state.
-    filter_time: Micros,
     /// The end of the newest IMU interval, also while a gap after it is open.
     current: Micros,
-    /// The motion from `filter_time` to `current`, if they differ.
+    /// The motion from the time of `history` to `current`, if they differ.
     pending: Option<Motion>,
     /// The newest raw IMU sample.
     previous: Option<ImuIncrement>,
@@ -380,6 +428,7 @@ pub struct Ins<F, T, const E: usize, const N: usize, X = NoCustom> {
     gap: Option<OpenGap>,
     /// Never holds a measurement from before `current`.
     waiting: Waiting<X>,
+    filter: PhantomData<fn() -> (F, T)>,
 }
 
 impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize> Ins<F, T, E, N> {
@@ -416,33 +465,90 @@ where
             });
         }
         Ok(Self {
-            filter,
-            gates: config.gate.as_ref().map(Gates::new).transpose()?,
+            history: OnTime::new(GatedFilter::new(filter, &config)?, start),
             config,
-            filter_time: start,
             current: start,
             pending: None,
             previous: None,
             gap: None,
             waiting: Waiting::default(),
+            filter: PhantomData,
         })
     }
 
+    /// The same INS, but one that goes back for a [late measurement](Self#late-measurements): it stores the last `STEPS`
+    /// steps, and calculates anew all that came after the measurement.
+    ///
+    /// The last 200 ms are 20 steps at the default [filter interval](InsConfig::filter_interval) of 10 ms, and **every
+    /// measurement in that time takes two more**: one for itself, and one because it splits a step. A gap in the IMU
+    /// data takes at most ten. If there are too few, the late measurement is reported as unused.
+    ///
+    /// Call this before the first event, because there is no going back to before it.
+    pub fn with_rollback<const STEPS: usize>(self) -> RollbackIns<F, T, E, N, STEPS, X> {
+        let history = WithRollback::new(self.history, self.config);
+        Ins {
+            history,
+            config: self.config,
+            current: self.current,
+            pending: self.pending,
+            previous: self.previous,
+            gap: self.gap,
+            waiting: self.waiting,
+            filter: PhantomData,
+        }
+    }
+
+    /// The same INS, but one whose filter waits for [late measurements](Self#late-measurements): it stays `STEPS` steps
+    /// behind, and up to `WAITING` measurements wait for it.
+    ///
+    /// The last 200 ms are 20 steps at the default [filter interval](InsConfig::filter_interval) of 10 ms, and **every
+    /// measurement in that time that comes without a delay takes one more**, because it splits a step. If there are too
+    /// few, the late measurement is reported as unused, and so is one for which there is no place left to wait.
+    ///
+    /// Call this before the first event, because the filter can't go back to before it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NavError::Filter`] if the state of the filter isn't finite.
+    pub fn with_delayed_horizon<const STEPS: usize, const WAITING: usize>(
+        self,
+    ) -> Result<DelayedHorizonIns<F, T, E, N, STEPS, WAITING, X>, NavError> {
+        Ok(Ins {
+            history: WithDelayedHorizon::new(self.history, self.config)?,
+            config: self.config,
+            current: self.current,
+            pending: self.pending,
+            previous: self.previous,
+            gap: self.gap,
+            waiting: self.waiting,
+            filter: PhantomData,
+        })
+    }
+}
+
+impl<F, T, const E: usize, const N: usize, X, H> Ins<F, T, E, N, X, H>
+where
+    F: InsFilter<T, E, N>,
+    T: RealField + Copy,
+    X: CustomMeasurement<F, T>,
+    H: History<F, T, E, N, X>,
+{
     /// The mean of the filter at [`filter_time`](Self::filter_time).
     pub fn state(&self) -> NavState<T, E, N> {
-        self.filter.mean()
+        self.history.filter().mean()
     }
 
     /// The covariance of the filter at [`filter_time`](Self::filter_time), in the order of the
     /// error state of [`NavState`] and in SI units.
     pub fn covariance(&self) -> SMatrix<T, N, N> {
-        self.filter.covariance()
+        self.history.filter().covariance()
     }
 
     /// The time of the filter's own state. It can be earlier than the newest IMU sample, by less
-    /// than the [`filter_interval`](InsConfig::filter_interval).
-    pub const fn filter_time(&self) -> Micros {
-        self.filter_time
+    /// than the [`filter_interval`](InsConfig::filter_interval), and by the whole delay with a
+    /// [delayed horizon](Self::with_delayed_horizon).
+    pub fn filter_time(&self) -> Micros {
+        self.history.filter_time()
     }
 
     /// Takes in a measurement that this library doesn't know and that was valid at `measured_at`. It is fused, waits or is
@@ -484,7 +590,7 @@ where
         let mut outcome = Ok(());
         if let Some(gap) = self.gap {
             outcome = self.bridge(&gap, increment, report);
-            if self.filter_time < gap.end {
+            if self.history.time() < gap.end {
                 // A prediction failed. The next sample tries again from there.
                 return outcome;
             }
@@ -504,12 +610,15 @@ where
         report: &mut dyn FnMut(MeasurementReport),
     ) -> Result<(), NavError> {
         let sensors = self.config.noise;
-        if self.filter_time < open.start {
-            self.predict(&sensors)?;
-        }
-        let gap = Gap::new(open, after, &self.filter.mean());
-        let noise = gap.noise(&sensors);
         let mut outcome = Ok(());
+        if self.history.time() < open.start {
+            outcome = self.predict(&sensors, report);
+            if self.history.time() < open.start {
+                return outcome;
+            }
+        }
+        let gap = Gap::new(open, after, &self.history.present());
+        let noise = gap.noise(&sensors);
         for (end, sample) in gap.samples(self.current, self.config.filter_interval) {
             let taken_in = self.take_in(end, &sample, &noise, report);
             outcome = outcome.and(taken_in);
@@ -517,7 +626,7 @@ where
                 return outcome;
             }
         }
-        let predicted = self.predict(&noise);
+        let predicted = self.predict(&noise, report);
         outcome.and(predicted)
     }
 
@@ -535,16 +644,17 @@ where
         let mut outcome = Ok(());
         while let Some(stamped) = self.waiting.take_oldest_until(end) {
             rest = self.advance(rest, stamped.measured_at, end);
-            if let Err(error) = self.predict_to_measurement(&stamped, noise, report) {
-                return outcome.and(Err(error));
-            }
-            let fused = self.fuse(&stamped, report);
+            let fused = self.fuse(stamped, noise, report);
             outcome = outcome.and(fused);
+            if self.history.time() < self.current {
+                // The prediction failed.
+                return outcome;
+            }
         }
         self.advance(rest, end, end);
-        let lag = self.current.since(self.filter_time);
+        let lag = self.current.since(self.history.time());
         if lag.is_some_and(|lag| lag >= self.config.filter_interval) {
-            let predicted = self.predict(noise);
+            let predicted = self.predict(noise, report);
             outcome = outcome.and(predicted);
         }
         outcome
@@ -569,7 +679,7 @@ where
     }
 
     /// Fuses a measurement if its time has come, keeps it if that is still ahead, and drops it if it has
-    /// passed, or if this INS can't use any of its kind.
+    /// passed, if this INS can't use any of its kind, or if it is a pressure that has no height.
     fn handle_measurement(
         &mut self,
         stamped: Stamped<X>,
@@ -580,12 +690,13 @@ where
             return Ok(());
         }
         stamped.measurement.check()?;
-        if stamped.measured_at < self.current {
+        let has_no_height = matches!(&stamped.measurement, Measurement::Baro(sample) if !sample.has_height());
+        let oldest = self.history.horizon().unwrap_or(self.current);
+        if has_no_height || stamped.measured_at < oldest {
             stamped.report_unused(report);
-        } else if stamped.measured_at == self.current {
+        } else if stamped.measured_at <= self.current {
             let noise = self.config.noise;
-            self.predict_to_measurement(&stamped, &noise, report)?;
-            self.fuse(&stamped, report)?;
+            self.fuse(stamped, &noise, report)?;
         } else if let Some(dropped) = self.waiting.insert(stamped) {
             dropped.report_unused(report);
         }
@@ -641,153 +752,40 @@ where
     }
 
     /// Predicts the filter through the pending motion, whose samples have this `noise`, to the current time.
-    fn predict(&mut self, noise: &InsNoise) -> Result<(), NavError> {
+    fn predict(&mut self, noise: &InsNoise, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
         if let Some(motion) = self.pending {
-            self.filter.predict(noise, &motion)?;
-            self.pending = None;
-            self.filter_time = self.current;
+            let step = Step {
+                motion,
+                noise: *noise,
+                gyro_rate: self.gyro_rate(),
+            };
+            let predicted = self.history.predict(step, self.current, report);
+            if self.history.time() == self.current {
+                self.pending = None;
+            }
+            return predicted;
         }
         Ok(())
     }
 
-    /// Predicts the filter to the time of a measurement, which is the current time. If that fails, the measurement is
-    /// reported as unused.
-    fn predict_to_measurement(
+    /// Fuses a measurement from no later than the current time. If the filter isn't there yet, it is predicted first. If
+    /// that fails, the measurement is reported as unused.
+    fn fuse(
         &mut self,
-        stamped: &Stamped<X>,
+        stamped: Stamped<X>,
         noise: &InsNoise,
         report: &mut dyn FnMut(MeasurementReport),
     ) -> Result<(), NavError> {
-        self.predict(noise).inspect_err(|_| stamped.report_unused(report))
-    }
-
-    /// Updates the filter, which is at the time of the measurement, with each part of it, and reports them.
-    fn fuse(&mut self, stamped: &Stamped<X>, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
-        let mut decisions = Decisions::default();
-        let result = self.update(&stamped.measurement, &mut decisions);
-        stamped.report(decisions, report);
-        result
-    }
-
-    /// Updates the filter with each part of `measurement` and notes the decisions. If the position of a fix
-    /// fails, its velocity is not tried; if it is only rejected, the velocity is.
-    fn update(&mut self, measurement: &Measurement<X>, decisions: &mut Decisions) -> Result<(), NavError> {
-        let [first, second] = decisions;
-        match measurement {
-            Measurement::Gnss(fix) => {
-                *first = Some(self.update_position(fix)?);
-                *second = self.update_velocity(fix)?;
+        let mut outcome = Ok(());
+        if self.history.time() < stamped.measured_at {
+            outcome = self.predict(noise, report);
+            if self.history.time() < stamped.measured_at {
+                stamped.report_unused(report);
+                return outcome;
             }
-            Measurement::Baro(sample) => *first = Some(self.update_height(sample)?),
-            Measurement::Mag(sample) => *first = self.update_heading(sample)?,
-            Measurement::Position(fix) => *first = Some(self.update_other_position(fix)?),
-            Measurement::Velocity(fix) => *first = Some(self.update_other_velocity(fix)?),
-            Measurement::Custom {
-                measurement,
-                degrees_of_freedom,
-                ..
-            } => *first = self.update_custom(measurement, *degrees_of_freedom)?,
         }
-        Ok(())
-    }
-
-    /// Updates the filter with the position of `fix`, unless its gate rejects that.
-    fn update_position(&mut self, fix: &GnssFix) -> Result<Decision, NavError> {
-        let model = PositionModel::new(fix, self.config.gnss_lever_arm)?;
-        let gate = self.gates.as_mut().map(|gates| &mut gates.position);
-        let measurement = EcefPoint::new(fix.position);
-        Ok(gates::update(&mut self.filter, gate, &model, &measurement)?)
-    }
-
-    /// Updates the filter with the velocity of `fix`, if it has one and its gate doesn't reject it.
-    fn update_velocity(&mut self, fix: &GnssFix) -> Result<Option<Decision>, NavError> {
-        let lever_arm = self.config.gnss_lever_arm;
-        let rate = self.gyro_rate();
-        let decision = match &fix.velocity {
-            FixVelocity::None => return Ok(None),
-            FixVelocity::Ground {
-                north,
-                east,
-                covariance,
-            } => {
-                let model = GroundVelocityModel::new(covariance, lever_arm, rate);
-                let gate = self.gates.as_mut().map(|gates| &mut gates.ground_velocity);
-                let measurement = Vector2::new(north.value, east.value).map(narrow);
-                gates::update(&mut self.filter, gate, &model, &measurement)?
-            }
-            FixVelocity::Full { velocity, covariance } => {
-                let model = VelocityModel::new(&fix.position, covariance, lever_arm, rate)?;
-                let gate = self.gates.as_mut().map(|gates| &mut gates.velocity);
-                gates::update(&mut self.filter, gate, &model, &velocity.si().map(narrow))?
-            }
-        };
-        Ok(Some(decision))
-    }
-
-    /// Updates the filter with the height that a barometer gives, unless its gate rejects that.
-    fn update_height(&mut self, sample: &BaroSample) -> Result<Decision, NavError> {
-        let height = pressure_height(sample.pressure)?;
-        let model = BaroModel::new(height, sample.sigma)?;
-        let gate = self.gates.as_mut().map(|gates| &mut gates.height);
-        let measurement = Vector1::new(narrow(height.value));
-        Ok(gates::update(&mut self.filter, gate, &model, &measurement)?)
-    }
-
-    /// Updates the filter with the turn that a magnetometer shows, if it shows one and its gate doesn't reject
-    /// it.
-    fn update_heading(&mut self, sample: &MagSample) -> Result<Option<Decision>, NavError> {
-        let Some(field) = self.config.magnetic_field else {
-            return Ok(None);
-        };
-        let unmodeled = self.config.unmodeled_magnetic_field;
-        let sigma = MagneticFluxDensity::new::<tesla>(libm::hypot(sample.sigma.value, unmodeled.value));
-        let model = MagModel::new(&self.filter.mean(), field, sigma)?;
-        let Some(turn) = model.measured_turn(sample.field) else {
-            return Ok(None);
-        };
-        let gate = self.gates.as_mut().map(|gates| &mut gates.heading);
-        Ok(Some(gates::update(&mut self.filter, gate, &model, &turn)?))
-    }
-
-    /// Updates the filter with a position that isn't from GNSS, unless its gate rejects that. Only the gate of a reference
-    /// has a way back.
-    fn update_other_position(&mut self, fix: &PositionFix) -> Result<Decision, NavError> {
-        let model = PositionModel::of_other(fix)?;
-        let gate = self.gates.as_mut().map(|gates| {
-            if fix.is_reference {
-                &mut gates.reference
-            } else {
-                gates.others.for_dimension::<3>()
-            }
-        });
-        let measurement = EcefPoint::new(fix.position);
-        Ok(gates::update(&mut self.filter, gate, &model, &measurement)?)
-    }
-
-    /// Updates the filter with a velocity that isn't from GNSS, unless its gate rejects that.
-    fn update_other_velocity(&mut self, fix: &VelocityFix) -> Result<Decision, NavError> {
-        let place = self.filter.mean().position;
-        let model = VelocityModel::new(&place, &fix.covariance, fix.lever_arm, self.gyro_rate())?;
-        let velocity = Geodetic::from_ecef(&place)?.ned_to_ecef() * fix.velocity;
-        let gate = self.gates.as_mut().map(|gates| gates.others.for_dimension::<3>());
-        Ok(gates::update(
-            &mut self.filter,
-            gate,
-            &model,
-            &velocity.si().map(narrow),
-        )?)
-    }
-
-    /// Lets a custom measurement update the filter, unless its gate rejects that or it shows nothing.
-    fn update_custom(&mut self, measurement: &X, degrees_of_freedom: u8) -> Result<Option<Decision>, NavError> {
-        let update = CustomUpdate {
-            gyro_rate: self.gyro_rate(),
-            filter: &mut self.filter,
-            gates: self.gates.as_mut().map(|gates| &mut gates.others),
-            degrees_of_freedom,
-        };
-        let Fused(decision) = measurement.fuse(update)?;
-        Ok(decision)
+        let fused = self.history.update(&self.config, stamped, report);
+        outcome.and(fused)
     }
 
     /// What the gyroscope read over the newest IMU interval.
@@ -797,11 +795,12 @@ where
     }
 }
 
-impl<F, T, const E: usize, const N: usize, X> Estimator for Ins<F, T, E, N, X>
+impl<F, T, const E: usize, const N: usize, X, H> Estimator for Ins<F, T, E, N, X, H>
 where
     F: InsFilter<T, E, N>,
     T: RealField + Copy,
     X: CustomMeasurement<F, T>,
+    H: History<F, T, E, N, X>,
 {
     /// Takes in one event, as described for [`Ins`].
     ///
@@ -813,8 +812,8 @@ where
     /// - [`NavError::TimeMismatch`] if IMU data or a gap do not follow on from what came before.
     ///   It gives the stamp that was needed and the one that was found.
     /// - [`NavError::Invalid`] if an IMU interval or a gap is empty, if a covariance of a fix is not
-    ///   symmetric, within rounding, and positive definite, if the deviation of a barometer or a magnetometer is
-    ///   not more than zero, or if a pressure belongs to a height below -1 km or above 20 km.
+    ///   symmetric, within rounding, and positive definite, or if the deviation of a barometer or a magnetometer is
+    ///   not more than zero.
     /// - [`NavError::NearEarthCentre`] if a fix is within 50 km of the Earth's centre.
     ///
     /// [`NavError::Filter`] means that a step of the filter failed:
@@ -827,6 +826,7 @@ where
     ///   [`solution`](Self::solution) or, if a gap is still open, at its end.
     ///
     /// If several steps fail, the first error is returned.
+    /// With [late measurements](Ins#late-measurements), the error of an update can come with a later event.
     fn handle(&mut self, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
         let measured_at = event.measured_at;
         let measurement = match event.sample {
@@ -871,9 +871,9 @@ where
     /// latitude, being within 50 km of the Earth's centre or not finite.
     fn solution(&self) -> NavSolution {
         let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
-        let mean = self.filter.mean();
+        let mean = self.history.present();
         let state = self.pending.map_or(mean, |motion| mechanize(&mean, &motion));
-        let covariance = self.filter.covariance().map(wide);
+        let covariance = self.history.filter().covariance().map(wide);
         let to_ned = Geodetic::from_ecef(&state.position)
             .ok()
             .map(|place| place.ned_to_ecef().inverse());
@@ -888,6 +888,10 @@ where
             velocity_covariance: block_along_ned(&covariance, 3, to_ned),
             attitude_covariance: block_along_ned(&covariance, 6, to_ned),
         }
+    }
+
+    fn finish(&mut self, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
+        self.history.finish(report)
     }
 }
 
@@ -909,6 +913,9 @@ mod aiding_tests;
 
 #[cfg(test)]
 mod gap_tests;
+
+#[cfg(test)]
+mod late_tests;
 
 #[cfg(test)]
 mod outside_tests;
@@ -2315,7 +2322,7 @@ mod tests {
                 &[imu(end), event(end, SensorSample::Gnss(fix_displaced_by(5_000.0)))],
             );
         }
-        let gates = ins.gates.as_ref().unwrap();
+        let gates = ins.history.gates().unwrap();
         assert_eq!(gates.position.consecutive_rejections(), 3);
         assert_eq!(gates.velocity.consecutive_rejections(), 0);
     }
@@ -2496,12 +2503,12 @@ mod tests {
             let mut ins = Unreliable::ins(&[Some(first)]);
             handle_all(&mut ins, &[gnss(4_000), gnss(7_000)]);
             handle_all(&mut ins, before);
-            ins.filter.prediction_errors.extend(prediction_errors);
+            ins.history.filter_mut().prediction_errors.extend(prediction_errors);
             let (reports, result) = try_handle(&mut ins, &event);
             assert_eq!(result, Err(NavError::Filter(first)));
             assert_eq!(reports.len(), 4);
             assert_eq!(ins.solution().time, Micros(reached));
-            assert!(ins.filter.prediction_errors.is_empty());
+            assert!(ins.history.filter_mut().prediction_errors.is_empty());
         }
     }
 
@@ -2515,7 +2522,7 @@ mod tests {
             (gnss(10_000), both(10_000, Outcome::Unused).to_vec()),
         ] {
             let error = FilterError::NotPositiveDefinite;
-            ins.filter.prediction_errors.push_back(Some(error));
+            ins.history.filter_mut().prediction_errors.push_back(Some(error));
             let (reports, result) = try_handle(&mut ins, &event);
             assert_eq!(result, Err(NavError::Filter(error)));
             assert_eq!(summary(&reports), reported);
@@ -2540,7 +2547,7 @@ mod tests {
             &mut ins,
             &[event(10_000, SensorSample::Imu(a)), gnss(14_000), gnss(17_000)],
         );
-        ins.filter.prediction_errors.push_back(Some(error));
+        ins.history.filter_mut().prediction_errors.push_back(Some(error));
         let (reports, result) = try_handle(&mut ins, &event(20_000, SensorSample::Imu(b)));
         assert_eq!(result, Err(NavError::Filter(error)));
         // The fix that needed the prediction is used up, and the other still waits.

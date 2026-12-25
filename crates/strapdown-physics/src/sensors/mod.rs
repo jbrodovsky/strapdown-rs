@@ -55,6 +55,7 @@ const RANGE_STREAM: u32 = 7;
 const ODOMETRY_STREAMS: [u32; 2] = [8, 9];
 const POSITION_STREAM: u32 = 10;
 const HEADING_STREAM: u32 = 11;
+// 12 is for the slip of a rover's wheels.
 
 /// What the sensors of a flight see at one time.
 ///

@@ -66,31 +66,31 @@ pub(super) type Decisions = [Option<Decision>; 2];
 
 /// A measurement and the time at which it was valid.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Stamped<X> {
+pub struct Stamped<X> {
     pub(super) measured_at: Micros,
     pub(super) measurement: Measurement<X>,
 }
 
 impl<X> Stamped<X> {
-    /// Reports each part of the measurement: with the decision on it, or as unused if there is none.
-    pub(super) fn report(&self, decisions: Decisions, report: &mut dyn FnMut(MeasurementReport)) {
-        for (part, decision) in self.measurement.parts().into_iter().zip(decisions) {
-            let Some((kind, degrees_of_freedom)) = part else {
-                continue;
-            };
-            report(MeasurementReport {
+    /// The report on each part of the measurement: with the decision on it, or as unused if there is none.
+    pub(super) fn reports(&self, decisions: Decisions) -> [Option<MeasurementReport>; 2] {
+        let [first, second] = self.measurement.parts();
+        let [on_first, on_second] = decisions;
+        [(first, on_first), (second, on_second)].map(|(part, decision)| {
+            let (kind, degrees_of_freedom) = part?;
+            Some(MeasurementReport {
                 measured_at: self.measured_at,
                 kind,
                 nis: decision.map(|decision| decision.nis),
                 degrees_of_freedom,
                 outcome: decision.map_or(Outcome::Unused, |decision| decision.outcome),
-            });
-        }
+            })
+        })
     }
 
     /// Reports each part of the measurement as unused.
     pub(super) fn report_unused(&self, report: &mut dyn FnMut(MeasurementReport)) {
-        self.report([None; 2], report);
+        self.reports([None; 2]).into_iter().flatten().for_each(report);
     }
 
     /// Whether `other` is from the same sensor. All position fixes count as one, and so do all velocity fixes

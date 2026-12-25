@@ -166,8 +166,9 @@ pub struct StartSigmas {
     /// degrees off. When it was told 2 degrees, it took minutes from 90 degrees off, and was up to 392 m away in the
     /// meantime. In a hover it rarely came right at all.
     ///
-    /// A UKF with a magnetometer needs [less than 41 degrees](crate::mag#with-an-unscented-filter). When it was told
-    /// 30, it came right within 7 s from 90 degrees off, but took up to two minutes from 179.
+    /// A UKF with a magnetometer [should be told less than 41
+    /// degrees](crate::mag#with-an-unscented-filter). When it was told 30, it came right within 7 s from 90 degrees off,
+    /// but took up to two minutes from 179.
     pub heading: Angle,
     /// Of the accelerometer bias along every axis.
     pub accel_bias: Acceleration,

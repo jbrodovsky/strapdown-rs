@@ -38,4 +38,11 @@ assert_eq!(north, Vec3::north_east_down::<length::meter>(100.0, 0.0, 0.0));
 
 It re-exports `estimate`, `nalgebra` and `uom`, whose types appear in its API.
 
+## Coming from `strapdown-core`
+
+`strapdown-core` is version 1 of this project. This crate is a rewrite under a new name, not an update: nothing of the old
+API is kept. The particle filter and the navigation by maps of gravity and magnetic anomalies stay in version 1. The
+simulated sensors and vehicles are in [`strapdown-physics`](https://crates.io/crates/strapdown-physics), and the
+command-line tool is [`strapdown-cli`](https://crates.io/crates/strapdown-cli).
+
 Licensed under either Apache-2.0 or MIT, at your option.

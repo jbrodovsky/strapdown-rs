@@ -41,7 +41,8 @@ A fix hardly ever comes at the time of an IMU sample. An `Ins` cuts the IMU samp
 the state of the nearest sample instead would be wrong: at 25 m/s and 10 ms, the vehicle has moved on by 0.25 m.
 
 A fix can arrive a little before the IMU sample that goes past its time. It then waits for it, and up to four can wait.
-A fix that is older than the state of the filter isn't used, and is reported as `Unused`.
+A fix that is older than the state of the filter isn't used, and is reported as `Unused`, unless you choose one of two ways
+to use [late fixes](../navigation/late-fixes.md).
 
 ## Reports
 

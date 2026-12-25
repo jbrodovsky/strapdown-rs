@@ -1,0 +1,25 @@
+# Changelog
+
+All notable changes to `strapdown`, `strapdown-physics` and `strapdown-cli` are documented in this file. They share one
+version.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the crates adhere to
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0, a minor version bump (0.x) may contain breaking
+changes.
+
+`strapdown-core`, `strapdown-geonav` and `strapdown-sim` are v1, and not in here.
+
+## [Unreleased]
+
+The first release of the rewrite. [What changed since
+`strapdown-core`](crates/strapdown/README.md#coming-from-strapdown-core) is in the README of `strapdown`.
+
+### Added
+
+- `strapdown`: an inertial navigation system for microcontrollers and computers. It mechanizes in ECEF and fuses GNSS, a
+  barometer and a magnetometer with an EKF or a UKF from `estimate`, or with measurements of your own. Measurements that
+  come late can be fused at their own time.
+- `strapdown-physics`: simulated vehicles, and the IMU, GNSS, barometer and magnetometer that they carry.
+- `strapdown-cli`: the `strapdown` command, which imports and replays recordings.
+
+[Unreleased]: https://github.com/jbrodovsky/strapdown-rs/commits/v2

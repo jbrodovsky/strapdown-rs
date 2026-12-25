@@ -30,6 +30,10 @@
 //! - With the throttle closed and little airspeed, friction holds the motor still. The book's equation turns it
 //!   backwards.
 //!
+//! **In a stall, the elevator and the pitch rate still act as in normal flight.** Their lift and their pitching torque
+//! have the same coefficients at every angle of attack. In a real stall both change, so don't rely on this aircraft
+//! for how one recovers from a deep stall.
+//!
 //! The air that the propeller blows over the tail is left out, so the surfaces do nothing at rest. The
 //! coefficients of the side are linear in the sideslip, and so good for small angles only.
 //!
