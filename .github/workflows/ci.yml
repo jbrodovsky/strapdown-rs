@@ -6,6 +6,8 @@ on:
   push:
     branches: [v2, main]
   pull_request:
+  # publish.yml runs these jobs before it publishes.
+  workflow_call:
 
 permissions:
   contents: read
