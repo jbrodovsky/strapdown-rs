@@ -666,6 +666,23 @@ fn a_pressure_that_is_far_off_gives_no_wrong_start() {
     }
 }
 
+#[test]
+fn a_pressure_that_has_no_height_is_left_out() {
+    let (mut alignment, mut vehicle) = (alignment(), Vehicle::leaning());
+    vehicle.measure(&mut alignment, 20);
+    let before = alignment.start(vehicle.time);
+    assert!(before.is_ok());
+    for pascals in [-1.0, 0.0, 5_000.0, 120_000.0] {
+        let sample = BaroSample {
+            pressure: Pressure::new::<pressure::pascal>(pascals),
+            ..vehicle.baro()
+        };
+        let handled = alignment.handle(&event(vehicle.time, SensorSample::Baro(sample)));
+        assert_eq!(handled, Ok(()));
+        assert_eq!(alignment.start(vehicle.time), before, "{pascals} Pa");
+    }
+}
+
 /// It holds the start back for as long as it is among the newest, but only if somebody needs the barometer.
 #[test]
 fn a_pressure_that_is_far_off_is_named() {
@@ -1041,7 +1058,7 @@ fn a_number_that_cannot_be_used_is_refused_and_does_no_harm() {
                 pressure: Pressure::new::<pressure::pascal>(f64::NAN),
                 ..vehicle.baro()
             }),
-            "pressure in the standard atmosphere",
+            "barometer pressure",
         ),
         (
             SensorSample::Mag(MagSample {

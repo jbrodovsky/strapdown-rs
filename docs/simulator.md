@@ -11,7 +11,8 @@ it looks like a real vehicle: sensor events come out, and commands go in.
 | Takes commands | no | yes, it is a `Plant` |
 | For | navigation | control |
 
-Every run has a seed. The same seed gives the same flight, bit for bit, on the same machine.
+Every run has a seed. The same seed gives the same flight, bit for bit, on the same machine. It has been [the same
+on a microcontroller](extending/firmware.md#the-same-bits) too.
 If a run has several vehicles, `Seed` also has the `VehicleId`, so that each has its own sensor errors and gusts.
 
 ## Theory
@@ -38,7 +39,8 @@ change as it burns fuel or drops a stage.
 ## A robot on wheels
 
 `DifferentialRover` is a robot with two driven wheels. It has the same sensors and is a `Plant` too, but no forces: it goes
-where its wheels roll. It can do without an IMU. [Flat ground](navigation/flat-ground.md) has an example.
+where its wheels roll. It can do without an IMU, and with a magnetometer it needs a
+`magnetic_field`. [Flat ground](navigation/flat-ground.md) has an example.
 
 ## A closed loop
 

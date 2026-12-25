@@ -174,7 +174,9 @@ impl Case {
             }
             let ours = Moment::of(flight.state(), &earth, time);
             let differences = Differences::between(&ours, &nasas);
-            if !differences.are_within_the_limits() {
+            // The attitude has been far better than its limit. A tenth of that shows sooner if it gets worse.
+            let tighter = Angle::new::<angle::degree>(0.0005);
+            if !(differences.are_within_the_limits() && differences.attitude < tighter) {
                 misses.push(format!("{} s: {differences}", time.as_seconds()));
             }
             largest = largest.or_larger(&differences);

@@ -110,10 +110,19 @@ pub struct BaroSample {
 }
 
 impl BaroSample {
-    /// Checks that the pressure has a height, and that the deviation can be one.
+    /// Checks that the pressure is finite, and that the deviation can be one.
     pub(crate) fn check(&self) -> Result<(), NavError> {
-        pressure_height(self.pressure)?;
+        if !self.pressure.is_finite() {
+            return Err(NavError::NonFinite {
+                what: "barometer pressure",
+            });
+        }
         check_more_than_zero(self.sigma.value, "barometer sigma")
+    }
+
+    /// Whether the pressure is one of the [standard atmosphere](crate::standard_atmosphere), and so has a height.
+    pub(crate) fn has_height(&self) -> bool {
+        pressure_height(self.pressure).is_ok()
     }
 }
 

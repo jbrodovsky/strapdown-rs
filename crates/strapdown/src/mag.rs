@@ -48,9 +48,13 @@
 //!
 //! A UKF tries out states as far away as the square root of the number of states times each deviation: 4.4 deviations
 //! for the 19 states of a filter with both biases. If one of them turns the prediction by more than half a circle, the
-//! filter takes it for a turn the other way, and corrects itself in the wrong direction. **So the deviation of the
-//! heading has to stay under 41 degrees**, and that of the magnetometer's bias under 0.72 of the Earth's horizontal
-//! field: 15 uT where that is 21 uT. An EKF has no such limits.
+//! filter takes it for a turn the other way. An EKF has no such limits.
+//!
+//! - **The deviation of the magnetometer's bias has to stay under 0.72 of the Earth's horizontal field**: 15 uT where
+//!   that is 21 uT. Beyond it, the filter corrects the bias in the wrong direction.
+//! - **That of the heading should stay under 41 degrees.** Beyond it, the filter still turns the right way, but not as
+//!   far as an EKF: with 1 uT for the bias, it turned 1% less at 60 degrees, and 20% less at 80. In simulated weaves
+//!   that started 90 degrees off, a UKF that was told 60 was right within 10 s, and one that was told 80 was not.
 //!
 //! # Near the magnetic poles
 //!
@@ -513,13 +517,26 @@ mod tests {
         }
     }
 
-    /// The limits in the documentation. Beyond them, a UKF turns the vehicle or the bias the wrong way.
+    /// The limit of the bias in the documentation. Beyond it, a UKF corrects the bias the wrong way.
     #[test]
     fn a_ukf_goes_wrong_where_the_documentation_says_so() {
-        let [ekf, ukf] = with_ekf_and_ukf(42.0, 1.0);
-        assert!(ekf.x > 10.0 && ukf.x < -10.0, "{ekf} {ukf}");
         let [ekf, ukf] = with_ekf_and_ukf(6.0, 16.0);
         assert!(ekf.y > 3.0 && ukf.y < -3.0, "{ekf} {ukf}");
+    }
+
+    /// The numbers in the documentation. `estimate` before 0.5 turned the vehicle the wrong way from 42 degrees on.
+    #[test]
+    fn a_ukf_that_hardly_knows_its_heading_turns_the_right_way_but_less() {
+        for (heading, least, most) in [
+            (42.0, 0.99, 1.0),
+            (60.0, 0.98, 0.99),
+            (80.0, 0.79, 0.82),
+            (180.0, 0.9, 1.0),
+        ] {
+            let [ekf, ukf] = with_ekf_and_ukf(heading, 1.0);
+            let share = ukf.x / ekf.x;
+            assert!(least < share && share < most, "{heading}: {share}");
+        }
     }
 
     #[test]
