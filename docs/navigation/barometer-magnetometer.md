@@ -51,6 +51,34 @@ Here `magnetic_field()` is 21 µT to the north, 1.5 to the east and 43 down, whi
 
 The [vehicle that hovers](../simulator.md#a-closed-loop) has both sensors.
 
+## A phone in a car
+
+The [import of a phone recording](../tool/replay.md#import-a-recording-of-your-own) keeps both sensors. Here is what they did
+on real drives in 60 s without fixes, after each 120 s with them. Every line is a drive:
+
+![With a barometer the height was better on all 25 drives. With a magnetometer the position was worse on all 5](../figures/phone_sensors.svg)
+
+**Use the barometer.** Its config is
+
+```toml
+baro = true
+baro_bias_walk_m_per_sqrt_h = 30.0
+```
+
+- Without fixes, the typical error of the height was about half as large, and the largest ones about a third. The horizontal
+  position hardly changed.
+- The bias walks faster than in the weather alone, for which the default of 6 is meant. With 6, the height between fixes that
+  came every 5 s was about twice as far from the receiver's. With 30, it was 10 % farther than without a barometer, so there
+  the barometer doesn't pay.
+
+**Leave the magnetometer out**, as is the default. The iron of the car was 14 to 206 µT strong at the phone, against 19 µT of
+the Earth's horizontal field, and it changed during a drive. With the default settings the heading went wrong, and the
+position with it. With settings that let the bias change quickly, the filter all but ignored the sensor, and was no better
+than without it.
+
+The drives are private recordings of Android phones and iPhones. The noise that the import states and the walk of 30 were
+chosen on five of them.
+
 ## Next
 
 - [Alignment at rest](alignment.md): how all of this starts.

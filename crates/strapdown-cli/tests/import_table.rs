@@ -989,11 +989,8 @@ fn the_shipped_recording_imports() {
     let expected = ImportSummary {
         imu_samples: 5365,
         fixes: 5365,
-        gaps: 0,
         segments: 1,
-        dropped_fixes: 0,
-        skipped_samples: 0,
-        force_sign_flipped: false,
+        ..ImportSummary::default()
     };
     assert_eq!(summary, expected);
     let runs = read_runs(&output);
