@@ -560,7 +560,11 @@ noise, with 7628 m.
 - **2025-08-03_18-15-59:** strapdown got lost here with documented noise. Its RMS error is 33.5 m
   with a fix every 5 s, against 1.83 m for fusion-nav, and 321 m in outages, against 79.1 m. It has
   a large error with tuned noise too: with a fix every 5 s strapdown is off by up to 136 m,
-  fusion-nav by up to 16.9 m and EKF2 by up to 260 m. Nobody has looked into the cause yet.
+  fusion-nav by up to 16.9 m and EKF2 by up to 260 m. **The cause was found after this run:** the
+  heading of the start is so far off that the filter blames a bias of the gyroscope for it. strapdown
+  now [searches for the heading](../docs/navigation/unknown-heading.md), and with documented noise has
+  1.29 m and 42.6 m here. The tables above are from before that, and this recording had been seen when
+  the search was made.
 - **2025-09-26_19-03-38** has strapdown far too sure of itself. With tuned noise its NIS is 5.943
   with a fix every 5 s and 4.432 in outages. EKF2 has 3.031 and 2.256 there, fusion-nav 0.022 and
   0.727. **The cause was found after this run:** 16 034 of the 16 506 fixes have an altitude of
@@ -580,7 +584,8 @@ noise, with 7628 m.
   105 degrees off, and strapdown gets lost: its median error is 27.7 m with a fix every 5 s and
   148 m in outages. An earlier form of the outlier check did less harm on it. The present one was
   chosen by its results on the tuning recordings, before the run. EKF2+heading gets lost on this
-  drive too, with a fix every 5 s. fusion-nav and EKF2 don't.
+  drive too, with a fix every 5 s. fusion-nav and EKF2 don't. It is the same fault as on
+  2025-08-03_18-15-59, and has the same repair since.
 
 ### What favours whom
 

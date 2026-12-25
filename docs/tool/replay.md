@@ -16,7 +16,7 @@ ekf               1     10597       0       133       0             0.999       
 ukf               1     10597       0       133       0             0.998             1.243
 ```
 
-The plot of the tracks is `target/replay/track.svg`.
+The plot of the tracks is `target/replay/track.svg`. To see more of it, [open the log](view.md) in a viewer.
 
 **The NIS per degree of freedom** compares how far the fixes are from where the filter expected them with how far off it
 said that they may be. It is about 1 if the filter is right about its uncertainty, and larger if it is too sure of itself.
@@ -36,7 +36,7 @@ Then look at these four things, because they go wrong most often:
 
 | What | How to see it |
 |---|---|
-| **The heading at the start.** A phone's heading in a car can be far off | Begin the recording while you drive, or set `align = true` for one that begins at rest |
+| **The heading at the start.** A phone's heading in a car can be far off | A replay [searches for the right one](../navigation/unknown-heading.md) as soon as the vehicle moves. Set `align = true` for a recording that begins at rest |
 | **The time of the fixes.** Some phones stamp them late | The course from GNSS turns later than the gyroscope. Correct it with `--fix-offset-s`, which is then negative |
 | **The noise.** The defaults are for a phone | NIS far from 1 |
 | **Rejected fixes** | More than a quarter gives a warning |

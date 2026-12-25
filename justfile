@@ -9,16 +9,17 @@ default:
     @just --list
 
 # Every CI job, in order.
-ci: fmt deny clippy test rustdoc user-guide bare-metal same-bits no-c package benchmarks
+ci: fmt deny clippy test rustdoc user-guide bare-metal same-bits no-c package benchmarks viewer
 
 # rustfmt: check formatting.
 fmt:
     cargo fmt --all --check
 
-# Apply formatting, in benchmarks/ too (not a CI job; the fix for a failing `fmt`).
+# Apply formatting, in benchmarks/ and viewer/ too (not a CI job; the fix for a failing `fmt`).
 fmt-fix:
     cargo fmt --all
     cd benchmarks && cargo fmt
+    cd viewer && uv run ruff format
 
 # Rules and reasons are in deny.toml. Needs `cargo install cargo-deny`.
 # dependencies: no GPL, LGPL or AGPL, crates.io sources only, one copy of the shared crates.
@@ -97,3 +98,18 @@ benchmarks:
     cd benchmarks && cargo fmt --check
     cd benchmarks && cargo clippy --locked --all-targets -- -D warnings
     cd benchmarks && cargo test --locked --release
+
+# The tests read logs that the commands here write, so they notice a change of the format.
+# viewer: format, lint, licenses and tests of the Python package in viewer/. Needs uv.
+viewer:
+    cargo run --release -p strapdown-cli -- import --from table --stamps start --fix-offset-s 0.805 crates/strapdown-cli/tests/fixtures/test_data.csv -o target/test_data.mcap
+    cargo run --release -p strapdown-cli -- replay examples/replay.toml
+    cd viewer && uv run --locked ruff format --check
+    cd viewer && uv run --locked ruff check
+    cd viewer && uv run --locked --with pip-licenses==5.5.0 pip-licenses --allow-only="0BSD;Apache-2.0;Apache-2.0 OR BSD-2-Clause;BSD License;BSD-2-Clause;BSD-3-Clause;BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0;MIT;MIT License;MIT OR Apache-2.0;MIT-CMU;PSF-2.0"
+    cd viewer && uv run --locked pytest
+
+# Not a CI job. `just view flight.mcap --follow` shows a log while it is written.
+# Show a log in the Rerun viewer.
+view *arguments:
+    uv run --project viewer strapdown-view {{arguments}}

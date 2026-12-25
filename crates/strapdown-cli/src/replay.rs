@@ -32,8 +32,9 @@ use strapdown::estimate::gaussian::{Ekf, Ukf};
 use strapdown::uom::si::f64::{Length, MagneticFluxDensity, Time};
 use strapdown::uom::si::{length, magnetic_flux_density, time};
 use strapdown::{
-    Covariance, Estimator, FixVelocity, InsConfig, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution,
-    NavState, NavState15, NavState19, Outcome, SensorEvent, SensorSample, SensorSource, StartState,
+    Covariance, Estimator, FixVelocity, HeadingSearch, InsConfig, InsFilter, MeasurementKind, MeasurementReport,
+    Micros, NavError, NavSolution, NavState, NavState15, NavState19, Outcome, SensorEvent, SensorSample, SensorSource,
+    StartState,
 };
 use strapdown_physics::VehicleId;
 
@@ -107,13 +108,19 @@ pub struct AnyIns {
     baro: bool,
 }
 
+/// How many headings are tried beside the one that the start states.
+const OTHER_HEADINGS: usize = 7;
+
+/// An INS around the filter `F`, or several while the heading isn't known.
+type Search<F, const E: usize, const N: usize> = HeadingSearch<InsByHistory<F, E, N>, OTHER_HEADINGS>;
+
 /// An INS of each [`EstimatorKind`], without and with states for the biases of a barometer and a magnetometer.
 #[derive(Clone, Debug)]
 enum InsByKind {
-    Ekf(InsByHistory<Ekf<NavState15<f64>>, 0, 15>),
-    Ukf(InsByHistory<Ukf<NavState15<f64>>, 0, 15>),
-    AidedEkf(InsByHistory<Ekf<NavState19<f64>>, 4, 19>),
-    AidedUkf(InsByHistory<Ukf<NavState19<f64>>, 4, 19>),
+    Ekf(Search<Ekf<NavState15<f64>>, 0, 15>),
+    Ukf(Search<Ukf<NavState15<f64>>, 0, 15>),
+    AidedEkf(Search<Ekf<NavState19<f64>>, 4, 19>),
+    AidedUkf(Search<Ukf<NavState19<f64>>, 4, 19>),
 }
 
 impl AnyIns {
@@ -130,21 +137,16 @@ impl AnyIns {
     /// 50 km of the Earth's centre, and [`NavError::Filter`] if the filter refuses the start.
     pub fn new(config: &EstimatorConfig, start: &StartState, date: Option<Date>) -> Result<Self, NavError> {
         let ins_config = ins_config(config, start, date)?;
-        let late = config.late_measurements;
         let ins = if config.baro || config.mag {
             let start = with_both_biases(start, config)?;
             match config.kind {
-                EstimatorKind::Ekf => {
-                    InsByKind::AidedEkf(InsByHistory::new(ekf(&start)?, start.time, ins_config, late)?)
-                }
-                EstimatorKind::Ukf => {
-                    InsByKind::AidedUkf(InsByHistory::new(ukf(&start)?, start.time, ins_config, late)?)
-                }
+                EstimatorKind::Ekf => InsByKind::AidedEkf(search(config, &start, ins_config, ekf)?),
+                EstimatorKind::Ukf => InsByKind::AidedUkf(search(config, &start, ins_config, ukf)?),
             }
         } else {
             match config.kind {
-                EstimatorKind::Ekf => InsByKind::Ekf(InsByHistory::new(ekf(start)?, start.time, ins_config, late)?),
-                EstimatorKind::Ukf => InsByKind::Ukf(InsByHistory::new(ukf(start)?, start.time, ins_config, late)?),
+                EstimatorKind::Ekf => InsByKind::Ekf(search(config, start, ins_config, ekf)?),
+                EstimatorKind::Ukf => InsByKind::Ukf(search(config, start, ins_config, ukf)?),
             }
         };
         Ok(Self {
@@ -172,6 +174,22 @@ impl InsByKind {
             Self::AidedEkf(ins) => ins,
             Self::AidedUkf(ins) => ins,
         }
+    }
+}
+
+/// The INS around what `filter` makes of a start, for each heading that is tried. That is only the one of `start` if
+/// `config` wants no search.
+fn search<F: InsFilter<f64, E, N>, const E: usize, const N: usize>(
+    config: &EstimatorConfig,
+    start: &StartState,
+    ins_config: InsConfig,
+    filter: impl Fn(&StartState) -> Result<F, NavError>,
+) -> Result<Search<F, E, N>, NavError> {
+    let make = |start: &StartState| InsByHistory::new(filter(start)?, start.time, ins_config, config.late_measurements);
+    if config.heading_search {
+        HeadingSearch::new(start, make)
+    } else {
+        Ok(HeadingSearch::without_search(make(start)?))
     }
 }
 
