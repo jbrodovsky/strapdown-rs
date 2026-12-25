@@ -335,7 +335,7 @@ An unknown key is an error. These are all of them, and what they are if they are
 | **`[sensors]`** | | |
 | `imu` | needed | `lsm6dso`, `icm42688p`, `bmi088` or `adis16495` |
 | `imu_noise_scale` | 1 | what the noise is multiplied by, because the vehicle shakes |
-| `imu_interval_s` | 0.01 | |
+| `imu_interval_s` | 0.01 | no other sensor can be faster |
 | `accel_bias_walk_m_s2_per_sqrt_s`, `gyro_bias_walk_rad_s_per_sqrt_s` | 0 | |
 | **`[sensors.gnss]`** | no receiver | |
 | `position_ned_m`, `velocity_ned_m_s` | 1.5, 1.5, 3 and 0.1, 0.1, 0.2 | standard deviations |
