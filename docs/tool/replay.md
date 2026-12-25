@@ -29,6 +29,9 @@ From the phone app Sensor Logger:
 cargo run --release -p strapdown-cli -- import --from sensor-logger <folder> -o drive.mcap
 ```
 
+A barometer in the phone [makes the height better](../navigation/barometer-magnetometer.md#a-phone-in-a-car) while there are no
+fixes. For one in a car, set `baro = true` and `baro_bias_walk_m_per_sqrt_h = 30.0`.
+
 Then look at these four things, because they go wrong most often:
 
 | What | How to see it |
