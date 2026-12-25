@@ -59,6 +59,7 @@
 //!   above the ground.
 
 mod drive;
+mod encoders;
 mod models;
 mod pose_stream;
 mod state;
@@ -92,6 +93,7 @@ use state::{PlanarProcess, PlanarState, StateVector};
 use travel::{Since, Travel};
 
 pub use drive::{DifferentialDrive, WheelNoise, WheelRates};
+pub use encoders::{EncoderConfig, WheelEncoders, WheelTicks};
 
 /// Where a vehicle is on its plane, and where it points.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

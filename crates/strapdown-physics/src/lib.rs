@@ -22,7 +22,7 @@
 //! truly is.
 //!
 //! A [`DifferentialRover`] is a robot on flat ground that steers with its two driven wheels. It is a [`Plant`](strapdown::Plant)
-//! with the same sensors, but it moves as its wheels roll, without forces.
+//! with the same sensors, but it moves as its wheels roll, without forces. The wheels can slip, and have encoders that count.
 //!
 //! Several vehicles can be in one run. Each has a [`VehicleId`], which its [`Seed`] holds, so that no two of them draw
 //! the same random numbers.
@@ -80,7 +80,7 @@ pub use gusts::{GustConditions, Gusts};
 pub use launcher::Launcher;
 pub use multirotor::{Feet, Multirotor, Rotors};
 pub use plant::{SimulatedPlant, Simulator, SimulatorConfig};
-pub use rover::{DifferentialRover, RoverConfig};
+pub use rover::{DifferentialRover, RoverConfig, RoverEncoders, WheelSlip};
 pub use seed::{Seed, VehicleId};
 pub use sensors::{
     AirspeedErrors, BaroErrors, GnssErrors, ImuErrors, MagErrors, OdometryErrors, PoseErrors, RangeErrors,

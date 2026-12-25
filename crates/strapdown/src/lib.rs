@@ -87,7 +87,10 @@ pub use ins::{CustomMeasurement, CustomUpdate, Fused, GateConfig, Ins, InsConfig
 pub use mag::MagModel;
 pub use nalgebra;
 pub use noise::{AccelBiasWalk, AccelNoise, BaroBiasWalk, GyroBiasWalk, GyroNoise, MagBiasWalk};
-pub use planar::{DifferentialDrive, PlanarConfig, PlanarNavigator, PlanarPose, PlanarStart, WheelNoise, WheelRates};
+pub use planar::{
+    DifferentialDrive, EncoderConfig, PlanarConfig, PlanarNavigator, PlanarPose, PlanarStart, WheelEncoders,
+    WheelNoise, WheelRates, WheelTicks,
+};
 pub use process::InsNoise;
 pub use quantity::{
     AngularRate, Cross, ForceVector, LinearAcceleration, LinearVelocity, MagneticField, Position, Quantity,

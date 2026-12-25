@@ -35,7 +35,8 @@ is for a small robot indoors. For a car, change `acceleration` and `turn_rate_ch
 `PlanarNavigator` is an `Estimator`, as an `Ins` is, so whatever takes a `NavSolution` takes its solution too.
 
 A robot with two driven wheels has a `DifferentialDrive`. It makes an `OdometrySample` from the speeds of the wheels, and the
-speeds of the wheels from a speed and a turn rate. For anything else, fill in the `OdometrySample` yourself, and leave what
+speeds of the wheels from a speed and a turn rate. If its encoders count ticks, `WheelEncoders` makes the sample from those, and
+finds out how unsure it is. For anything else, fill in the `OdometrySample` yourself, and leave what
 your sensor doesn't measure as `None`.
 
 ## Theory
@@ -76,7 +77,7 @@ time (s)       wheels  visual odo.   wheels+IMU  wheels+tags    IMU+mocap       
 
 ![With wheels or visual odometry alone, the error grows to about 20 cm. With tags or motion capture it stays bounded](../figures/flat_ground.svg)
 
-This is one run, and simulated. The simulated wheels don't slip but for that 0.5%, so expect more drift from real ones. Over 60 runs of
+This is one run, and simulated. The simulated wheels don't slip but for that 0.5%, so expect more drift from real ones, as [below](#wheels-that-slip). Over 60 runs of
 each set, the errors fit the uncertainty that the navigator states, or are smaller.
 
 ## How it was checked
@@ -137,10 +138,54 @@ Error of the speed in cm/s with poses alone, by the time between them:
 
 ![The error of the speed grows with the time between poses, and is about three times as large with poses that are good to 3 cm](../figures/flat_ground_poses.svg)
 
+## Wheels that slip
+
+A wheel that slips says that the robot moved. So the simulated `DifferentialRover` can have wheels that slip, and encoders that
+count whole ticks. What the robot takes for its wheels and what they truly are can differ:
+
+```rust
+--8<-- "crates/strapdown-examples/examples/wheel_slip.rs:encoders"
+```
+
+`slip` and `turn` in the `EncoderConfig` are what the robot allows for. They become the uncertainty of each sample: the further
+a wheel goes, and the more the robot turns, the less sure it is. A robot that turns on the spot goes nowhere, but its wheels do.
+
+```bash
+cargo run --release -p strapdown-examples --example wheel_slip
+```
+
+This drives 60 robots with encoders alone, with an IMU alone and with both. Each slips in its own way, and has wheels that are
+typically off by 0.5% in their size and by 1% in their distance. They first stand still for five seconds. After a minute, the left
+wheel comes onto a wet patch and slips by 30% for one second:
+
+```text
+Error over 60 runs, and what the navigator states for it:
+               s      position (m)     heading (deg)
+  encoders    30     0.25     0.40     6.28     9.45
+  encoders    59     0.71     1.16     7.58    13.65
+  encoders    89     2.40     2.21    29.59    16.93
+       IMU    30     0.92     8.95    19.36    29.92
+       IMU    59     2.92    13.14    37.91    57.99
+       IMU    89     5.99    17.94    57.01    86.23
+      both    30     0.02     0.16     0.32     3.17
+      both    59     0.06     0.42     0.55     4.58
+      both    89     0.19     0.77     1.62     5.87
+```
+
+![With encoders alone, one second on a wet patch turns the heading by 30 degrees. With an IMU too, it hardly shows](../figures/wheel_slip.svg)
+
+- **Together they are ten times as good as either.** While the robot stands still, the encoders show the bias of the gyroscope.
+  From then on, the gyroscope holds the heading and the encoders the distance.
+- **The wet patch isn't in what the encoders state.** Nothing tells them of it. The gyroscope feels the turn, so with both the
+  error stays well within what is stated.
+- **With both, the navigator is too careful:** it states three to ten times the true error.
+- **A robot that always turns the same way is further off than stated.** An error in the distance of the wheels then adds up, and
+  the navigator takes it to average out.
+
 ## What to look out for
 
 - **Without fixes, the position drifts**, whatever the sensors. An IMU alone loses it within seconds.
-- **State the noise of odometry with the slip in it.** `position_drift` and `heading_drift` are for errors that don't average
+- **State the noise of odometry with the slip in it.** `WheelEncoders` does that. `position_drift` and `heading_drift` are for errors that don't average
   out, such as a wheel that is a little too small.
 - **A fix may come up to half a second late.** It is compared with where the vehicle was then. An older one is reported as
   `Unused`.

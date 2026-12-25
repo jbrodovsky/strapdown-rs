@@ -898,6 +898,9 @@ version = "0.1.0"
 dependencies = [
  "num-traits",
  "plotters",
+ "rand_chacha",
+ "rand_core",
+ "rand_distr",
  "strapdown",
  "strapdown-physics",
 ]

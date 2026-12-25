@@ -1,22 +1,59 @@
 //! A robot on flat ground that steers with its two driven wheels.
 //!
-//! Unlike the vehicles that [`FlightDynamics`](crate::FlightDynamics) moves, it has no forces: the wheels don't slip, and
-//! the robot goes where they roll. That is enough to test navigation and control at the speeds of a small robot. A wheel
-//! that slips can be had as the scale error of its [odometry](crate::OdometryErrors).
+//! Unlike the vehicles that [`FlightDynamics`](crate::FlightDynamics) moves, it has no forces: the robot
+//! goes where its wheels roll. That is enough to test navigation and control at the speeds of a small robot.
+//!
+//! A wheel can slip, though: it then goes less far than it turns. How much is up to you, since there are no forces to say
+//! it. [`WheelSlip`] is the little that wheels always do, and [`DifferentialRover::set_slip`] is for a wet floor or a robot
+//! that is stuck. Wheels never slide sideways here.
 
-use strapdown::nalgebra::{Rotation2, Vector2, Vector3};
+use rand_chacha::ChaCha12Rng;
+use rand_distr::{Distribution, StandardNormal};
+use strapdown::nalgebra::{Rotation2, Vector2, Vector3, try_convert};
 use strapdown::uom::si::angle::radian;
 use strapdown::uom::si::angular_velocity::radian_per_second;
 use strapdown::uom::si::f64::{Angle, AngularVelocity, Length, Time};
 use strapdown::uom::si::length::meter;
 use strapdown::uom::si::velocity::meter_per_second;
 use strapdown::{
-    Air, AngularRate, Body, DifferentialDrive, Geodetic, ImuIncrement, LinearVelocity, Ltp, Micros, NavError,
-    PlanarPose, Plant, Position, RollPitchHeading, Rot, SensorEvent, SensorSource, TangentPlane, Vec3, WheelRates,
-    earth_rate, gravity, standard_atmosphere,
+    Air, AngularRate, Body, DifferentialDrive, EncoderConfig, Geodetic, ImuIncrement, LinearVelocity, Ltp, Micros,
+    NavError, PlanarPose, Plant, Position, RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource,
+    TangentPlane, Vec3, WheelEncoders, WheelRates, WheelTicks, earth_rate, gravity, standard_atmosphere,
 };
 
-use crate::{AirRelative, BodyState, SensorSuite, SimulatedPlant, Truth};
+use crate::{AirRelative, BodyState, Seed, SensorSuite, SimulatedPlant, Truth};
+
+/// What the random numbers of the slip are for. The sensors use the smaller ones.
+const SLIP_STREAM: u32 = 12;
+
+/// Encoders on the driven wheels of a [`DifferentialRover`].
+///
+/// They count whole ticks, and the [`WheelEncoders`] of the robot make [odometry](SensorSample::Odometry) of those, as on
+/// a real one.
+///
+/// **What the robot takes for its wheels is in `config`**, and what they truly are is in [`RoverConfig::drive`]. If the two differ, the
+/// odometry drifts as with real wheels that were measured badly.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RoverEncoders {
+    /// What the robot knows of its encoders.
+    pub config: EncoderConfig,
+    /// The time from one reading of the counters to the next.
+    pub interval: Micros,
+    /// The time of the first reading. The first sample comes with the second.
+    pub first_at: Micros,
+}
+
+/// How much the wheels of a [`DifferentialRover`] slip all the time, each for itself.
+///
+/// The slip is the part of its way that a wheel turns without rolling on. It is a first-order Gauss-Markov process with a
+/// mean of zero: what a wheel slips on average is the same as a smaller wheel.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WheelSlip {
+    /// The standard deviation of the slip: 0.02 is two percent.
+    pub deviation: f64,
+    /// How fast it changes. After this time, all but 1/e of it is forgotten.
+    pub time_constant: Time,
+}
 
 /// What a [`DifferentialRover`] is like, and how it lets time pass.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,11 +71,13 @@ pub struct RoverConfig {
     pub step: Micros,
     /// The time from one sample of the IMU to the next, a whole number of steps, or `None` if the robot has no IMU.
     pub imu_interval: Option<Micros>,
+    /// The encoders on the wheels, if there are any.
+    pub encoders: Option<RoverEncoders>,
 }
 
 impl RoverConfig {
     /// A robot with these wheels, which reach a new speed in 0.1 s and turn at 20 rad/s at most. It has an IMU at 100 Hz,
-    /// and steps of 1 ms.
+    /// no encoders, and steps of 1 ms.
     pub fn new(plane: TangentPlane, drive: DifferentialDrive) -> Self {
         Self {
             plane,
@@ -47,6 +86,7 @@ impl RoverConfig {
             fastest_wheel: AngularVelocity::new::<radian_per_second>(20.0),
             step: Micros(1_000),
             imu_interval: Some(Micros(10_000)),
+            encoders: None,
         }
     }
 
@@ -64,6 +104,9 @@ impl RoverConfig {
         if self.step == Micros(0) {
             return invalid("rover step: zero");
         }
+        if self.encoders.is_some_and(|encoders| encoders.interval == Micros(0)) {
+            return invalid("encoder interval: zero");
+        }
         match self.imu_interval {
             Some(Micros(0)) => invalid("imu interval: zero"),
             Some(interval) if !interval.0.is_multiple_of(self.step.0) => {
@@ -80,9 +123,133 @@ struct Motion {
     /// North and east of the plane's origin.
     place: Vector2<f64>,
     heading: f64,
+    /// How fast the wheels turn.
     wheels: WheelRates,
+    /// How fast they would turn at this speed if they didn't slip.
+    rolling: WheelRates,
 }
 
+/// How much the wheels slip.
+#[derive(Clone, Debug, Default)]
+struct Slip {
+    /// What comes and goes by itself, and where its random numbers are from.
+    random: Option<(WheelSlip, ChaCha12Rng)>,
+    /// The part of it that comes and goes, left and right.
+    wandering: [f64; 2],
+    /// What was asked for, and how much of it there is by now.
+    asked: [f64; 2],
+    reached: [f64; 2],
+}
+
+impl Slip {
+    /// Goes on by `seconds`. `passed` is the part of a change of the wheels that has happened by then.
+    fn step(&mut self, seconds: f64, passed: f64) {
+        for (reached, asked) in self.reached.iter_mut().zip(self.asked) {
+            *reached += (asked - *reached) * passed;
+        }
+        if let Some((slip, rng)) = &mut self.random {
+            let kept = libm::exp(-seconds / slip.time_constant.value);
+            let new = slip.deviation * libm::sqrt(1.0 - kept * kept);
+            for part in &mut self.wandering {
+                let normal: f64 = StandardNormal.sample(rng);
+                *part = *part * kept + new * normal;
+            }
+        }
+    }
+
+    /// How fast wheels that turn at these `rates` roll.
+    fn rolling(&self, rates: WheelRates) -> WheelRates {
+        let [left, right] = [0, 1].map(|side: usize| {
+            let part = |parts: &[f64; 2]| parts.get(side).copied().unwrap_or_default();
+            1.0 - part(&self.wandering) - part(&self.reached)
+        });
+        WheelRates {
+            left: rates.left * left,
+            right: rates.right * right,
+        }
+    }
+}
+
+/// The counter of one wheel.
+#[derive(Clone, Copy, Debug, Default)]
+struct Counter {
+    ticks: i32,
+    /// The part of the next tick that the wheel has gone, from 0 to 1.
+    part: f64,
+}
+
+impl Counter {
+    /// The wheel goes on by `turns`.
+    fn go_on(&mut self, turns: f64, ticks_per_turn: u32) -> Result<(), NavError> {
+        let gone = self.part + turns * f64::from(ticks_per_turn);
+        let whole = libm::floor(gone);
+        let ticks = try_convert::<f64, i32>(whole).ok_or(NavError::Invalid {
+            what: "wheel rates: too many ticks in one step",
+        })?;
+        self.ticks = self.ticks.wrapping_add(ticks);
+        self.part = gone - whole;
+        Ok(())
+    }
+}
+
+/// The encoders as they run.
+#[derive(Clone, Copy, Debug)]
+struct Encoders {
+    settings: RoverEncoders,
+    left: Counter,
+    right: Counter,
+    /// What makes odometry of the counts, and when it last did. `None` before the first reading.
+    running: Option<(WheelEncoders, Micros)>,
+}
+
+impl Encoders {
+    fn new(settings: RoverEncoders) -> Result<Self, NavError> {
+        // Whether the settings can be used shows at once, and not only at the first reading.
+        WheelEncoders::new(settings.config, WheelTicks::default())?;
+        Ok(Self {
+            settings,
+            left: Counter::default(),
+            right: Counter::default(),
+            running: None,
+        })
+    }
+
+    /// The wheels go on for `seconds` at these mean `rates`.
+    fn go_on(&mut self, rates: WheelRates, seconds: f64) -> Result<(), NavError> {
+        let ticks = self.settings.config.ticks_per_turn;
+        let turns = |rate: AngularVelocity| rate.get::<radian_per_second>() * seconds / core::f64::consts::TAU;
+        self.left.go_on(turns(rates.left), ticks)?;
+        self.right.go_on(turns(rates.right), ticks)
+    }
+
+    const fn ticks(&self) -> WheelTicks {
+        WheelTicks {
+            left: self.left.ticks,
+            right: self.right.ticks,
+        }
+    }
+
+    /// Reads the counters if that is due at `now`. The sample is of the time since the last reading.
+    fn read(&mut self, now: Micros) -> Result<Option<SensorEvent>, NavError> {
+        let ticks = self.ticks();
+        let Some((encoders, last)) = &mut self.running else {
+            if now >= self.settings.first_at {
+                self.running = Some((WheelEncoders::new(self.settings.config, ticks)?, now));
+            }
+            return Ok(None);
+        };
+        let Some(passed) = now.since(*last).filter(|passed| *passed >= self.settings.interval) else {
+            return Ok(None);
+        };
+        let sample = encoders.step(ticks, passed)?;
+        *last = now;
+        Ok(Some(SensorEvent {
+            measured_at: now,
+            available_at: now,
+            sample: SensorSample::Odometry(sample),
+        }))
+    }
+}
 /// A simulated robot that steers with its two driven wheels, with a [`SensorSuite`] on board.
 ///
 /// It is a [`Plant`] that takes [`WheelRates`]. It starts at a standstill, and a command is held until the next one. The
@@ -145,6 +312,8 @@ pub struct DifferentialRover {
     config: RoverConfig,
     sensors: SensorSuite,
     motion: Motion,
+    slip: Slip,
+    encoders: Option<Encoders>,
     /// What the wheels are told to do.
     command: WheelRates,
     time: Micros,
@@ -160,7 +329,8 @@ impl DifferentialRover {
     /// # Errors
     ///
     /// - [`NavError::Invalid`] if the wheel lag, the speed of the fastest wheel, the step or the interval of the IMU
-    ///   isn't more than zero, or that interval isn't a whole number of steps.
+    ///   isn't more than zero, or that interval isn't a whole number of steps. Also if [`WheelEncoders`] can't use the
+    ///   settings of the encoders, or they have an interval of zero.
     /// - [`NavError::NonFinite`] if `pose` holds a NaN or an infinity.
     /// - The errors of [`standard_atmosphere`], for the height of the plane.
     pub fn new(config: RoverConfig, sensors: SensorSuite, time: Micros, pose: PlanarPose) -> Result<Self, NavError> {
@@ -173,7 +343,10 @@ impl DifferentialRover {
                 place: Vector2::new(pose.north.get::<meter>(), pose.east.get::<meter>()),
                 heading: pose.heading.get::<radian>(),
                 wheels: WheelRates::default(),
+                rolling: WheelRates::default(),
             },
+            slip: Slip::default(),
+            encoders: config.encoders.map(Encoders::new).transpose()?,
             command: WheelRates::default(),
             time,
             increment: NOTHING,
@@ -181,6 +354,45 @@ impl DifferentialRover {
         };
         rover.measure()?;
         Ok(rover)
+    }
+
+    /// The robot with wheels that always slip a little, as `seed` says.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NavError::Invalid`] if the deviation is negative or not finite, or the time constant isn't more than zero.
+    pub fn with_slip(mut self, slip: WheelSlip, seed: Seed) -> Result<Self, NavError> {
+        let is_usable = |number: f64| number.is_finite() && number >= 0.0;
+        if !(is_usable(slip.deviation) && is_usable(slip.time_constant.value) && slip.time_constant.value > 0.0) {
+            return Err(NavError::Invalid { what: "wheel slip" });
+        }
+        let mut rng = seed.generator(SLIP_STREAM);
+        self.slip.wandering = [(); 2].map(|()| {
+            let normal: f64 = StandardNormal.sample(&mut rng);
+            normal * slip.deviation
+        });
+        self.slip.random = Some((slip, rng));
+        Ok(self)
+    }
+
+    /// From now on, the left and the right wheel slip by these parts of their way, on top of what they
+    /// [always](Self::with_slip) do: 0 on a good floor, and 1 for a wheel that spins on the spot. The floor gets hold of the wheels, or
+    /// loses it, with the time constant with which the wheels answer.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NavError::NonFinite`] if one of the two is a NaN or an infinity. The slip stays as it was then.
+    pub const fn set_slip(&mut self, left: f64, right: f64) -> Result<(), NavError> {
+        if !(left.is_finite() && right.is_finite()) {
+            return Err(NavError::NonFinite { what: "wheel slip" });
+        }
+        self.slip.asked = [left, right];
+        Ok(())
+    }
+
+    /// What the counters of the encoders show, or `None` if there are none.
+    pub fn wheel_ticks(&self) -> Option<WheelTicks> {
+        self.encoders.as_ref().map(Encoders::ticks)
     }
 
     /// Where the robot truly is. The heading counts whole turns.
@@ -192,7 +404,7 @@ impl DifferentialRover {
         }
     }
 
-    /// How fast the wheels truly turn.
+    /// How fast the wheels truly turn. If they slip, the robot goes another way.
     pub const fn wheel_rates(&self) -> WheelRates {
         self.motion.wheels
     }
@@ -202,15 +414,20 @@ impl DifferentialRover {
         &self.sensors
     }
 
-    /// The speed ahead in m/s and the turn rate in rad/s with the wheels at these rates.
+    /// The speed ahead in m/s and the turn rate in rad/s with the wheels rolling at these rates.
     fn speeds(&self, wheels: WheelRates) -> (f64, f64) {
         let (forward, turn_rate) = self.config.drive.motion(wheels);
         (forward.get::<meter_per_second>(), turn_rate.get::<radian_per_second>())
     }
 
+    /// The part of a change of the wheels that happens in one step.
+    fn passed_in_step(&self) -> f64 {
+        -libm::expm1(-(self.config.step.as_time() / self.config.wheel_lag).value)
+    }
+
     /// The rates of the wheels one step after `self.motion.wheels`.
     fn next_wheels(&self) -> WheelRates {
-        let passed = -libm::expm1(-(self.config.step.as_time() / self.config.wheel_lag).value);
+        let passed = self.passed_in_step();
         let fastest = self.config.fastest_wheel.value;
         let next = |now: AngularVelocity, asked: AngularVelocity| {
             let asked = AngularVelocity::new::<radian_per_second>(asked.value.clamp(-fastest, fastest));
@@ -232,8 +449,13 @@ impl DifferentialRover {
         })?;
         let seconds = self.config.step.as_seconds();
         let wheels = self.next_wheels();
-        let (before, turning_before) = self.speeds(self.motion.wheels);
-        let (after, turning_after) = self.speeds(wheels);
+        if let Some(encoders) = &mut self.encoders {
+            encoders.go_on(mean(self.motion.wheels, wheels), seconds)?;
+        }
+        self.slip.step(seconds, self.passed_in_step());
+        let rolling = self.slip.rolling(wheels);
+        let (before, turning_before) = self.speeds(self.motion.rolling);
+        let (after, turning_after) = self.speeds(rolling);
         let speed = f64::midpoint(before, after);
         let turn_rate = f64::midpoint(turning_before, turning_after);
         let turn = turn_rate * seconds;
@@ -246,6 +468,7 @@ impl DifferentialRover {
             place: self.motion.place + Rotation2::new(halfway) * Vector2::new(speed * seconds * chord, 0.0),
             heading: self.motion.heading + turn,
             wheels,
+            rolling,
         };
         self.time = Micros(end);
         Ok(())
@@ -303,11 +526,24 @@ impl DifferentialRover {
             magnetic_field: Vec3::zeros(),
             height_above_ground: Length::default(),
         };
-        self.sensors.sample(self.time, &truth, increment)?;
+        // The counters have only been read if there is room for the sample.
+        let mut encoders = self.encoders;
+        let odometry = encoders.as_mut().map(|encoders| encoders.read(self.time)).transpose()?;
+        self.sensors
+            .sample_with(self.time, &truth, increment, odometry.flatten())?;
+        self.encoders = encoders;
         if increment.is_some() {
             self.increment = NOTHING;
         }
         Ok(())
+    }
+}
+
+/// The rates halfway between the two.
+fn mean(before: WheelRates, after: WheelRates) -> WheelRates {
+    WheelRates {
+        left: (before.left + after.left) / 2.0,
+        right: (before.right + after.right) / 2.0,
     }
 }
 
@@ -333,7 +569,7 @@ impl SimulatedPlant for DifferentialRover {
     }
 
     fn true_state(&self) -> BodyState {
-        let (speed, turn_rate) = self.speeds(self.motion.wheels);
+        let (speed, turn_rate) = self.speeds(self.motion.rolling);
         let attitude = self.attitude(self.motion.heading);
         BodyState {
             position: self.position(),
