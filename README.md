@@ -216,6 +216,8 @@ page. CI runs on Linux, macOS and Windows.
 - Contributions: see [CONTRIBUTING.md](CONTRIBUTING.md) for the setup, the lint gate and the
   pull-request checklist.
 
+For a security vulnerability, follow [SECURITY.md](SECURITY.md) instead of opening an issue.
+
 This project follows the [Contributor Covenant](CODE_OF_CONDUCT.md).
 
 ## Citing
