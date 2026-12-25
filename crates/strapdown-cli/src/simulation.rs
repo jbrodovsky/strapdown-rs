@@ -36,7 +36,7 @@
 //! let plane = TangentPlane::new(scenario.origin()?);
 //! let drive = DifferentialDrive::new(Length::new::<meter>(0.05), Length::new::<meter>(0.3))?;
 //! let batch = simulate_with(&scenario, NonZeroUsize::MIN, |seed| {
-//!     let config = RoverConfig { imu_interval: scenario.imu_interval()?, ..RoverConfig::new(plane, drive) };
+//!     let config = RoverConfig { imu_interval: Some(scenario.imu_interval()?), ..RoverConfig::new(plane, drive) };
 //!     let rover = DifferentialRover::new(config, scenario.sensor_suite(seed)?, Micros(0), PlanarPose::default())?;
 //!     let rates = [8.0, 10.0].map(AngularVelocity::new::<radian_per_second>);
 //!     let circle = move |_: &SensorEvent, _: &dyn Estimator| Some(WheelRates { left: rates[0], right: rates[1] });
