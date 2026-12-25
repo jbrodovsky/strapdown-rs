@@ -66,7 +66,7 @@ pub struct SensorErrors {
     pub airspeed: Option<AirspeedErrors>,
     /// The range finder.
     pub range: Option<RangeErrors>,
-    /// What shows how the vehicle moves along its own axes, such as wheel encoders and a camera.
+    /// What shows how the vehicle moves along its own axes, such as wheel encoders and visual odometry.
     pub odometry: [Option<OdometryErrors>; 2],
     /// What sees the vehicle from outside, or sees something of known place from it.
     pub pose: Option<PoseErrors>,

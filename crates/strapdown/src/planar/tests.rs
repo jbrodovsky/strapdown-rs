@@ -12,7 +12,7 @@ use uom::si::velocity::meter_per_second;
 use super::{PlanarConfig, PlanarNavigator, PlanarPose, PlanarStart};
 use crate::planar::state::PlanarState;
 use crate::{
-    Covariance, Estimator, FixVelocity, Geodetic, GnssFix, HeadingFix, ImuIncrement, LatitudeLongitude,
+    Covariance, Estimator, FixVelocity, GateConfig, Geodetic, GnssFix, HeadingFix, ImuIncrement, LatitudeLongitude,
     MeasurementKind, MeasurementReport, Micros, NavError, OdometrySample, Outcome, PositionFix, Reading, SensorEvent,
     SensorSample, SourceId, TangentPlane, Vec3, VelocityFix,
 };
@@ -210,17 +210,66 @@ fn an_imu_with_poses_finds_its_biases() {
     assert_near(&navigator, &CIRCLE.at(Micros(60_000_000)), 0.005, 0.01);
 }
 
-/// Neither wheels nor an IMU: positions and headings carry the filter, and the caller learns that nothing shows the
-/// motion.
-#[test]
-fn poses_alone_are_filtered_but_do_not_count_as_motion() {
+/// Feeds poses, or only positions, at this interval for 10 s, and gives how `advance` ends 100 ms after each second.
+fn drive_with_fixes(interval: u64, has_headings: bool) -> (PlanarNavigator, Vec<Result<(), NavError>>) {
     let mut navigator = navigator();
-    for now in steps(10).filter(|now| now.0.is_multiple_of(20_000)) {
-        handle(&mut navigator, &event(now, CIRCLE.position_fix(now, Vector2::zeros())));
-        handle(&mut navigator, &event(now, CIRCLE.heading_fix(now)));
+    let mut ends = Vec::new();
+    for now in steps(10) {
+        if now.0.is_multiple_of(interval) {
+            handle(&mut navigator, &event(now, CIRCLE.position_fix(now, Vector2::zeros())));
+            if has_headings {
+                handle(&mut navigator, &event(now, CIRCLE.heading_fix(now)));
+            }
+        }
+        if now.0 % 1_000_000 == 100_000 {
+            ends.push(navigator.clone().advance(now));
+        }
     }
+    (navigator, ends)
+}
+
+/// Neither wheels nor an IMU, as with motion capture alone.
+#[test]
+fn frequent_poses_alone_are_enough() {
+    let (mut navigator, ends) = drive_with_fixes(20_000, true);
+    assert!(ends.iter().all(Result::is_ok), "{ends:?}");
     assert_near(&navigator, &CIRCLE.at(Micros(10_000_000)), 0.01, 0.01);
-    let silent = navigator.advance(Micros(10_000_000));
+
+    navigator.advance(Micros(10_250_000)).unwrap();
+    let since = Micros(10_000_000);
+    assert_eq!(navigator.advance(Micros(10_250_001)), Err(NavError::NoMotion { since }));
+}
+
+#[test]
+fn rare_poses_or_positions_alone_do_not_show_the_motion() {
+    for (interval, has_headings) in [(260_000, true), (20_000, false)] {
+        let (mut navigator, ends) = drive_with_fixes(interval, has_headings);
+        // The first 100 ms go by the start.
+        assert!(ends.iter().skip(1).all(Result::is_err), "{interval}: {ends:?}");
+        let silent = navigator.advance(Micros(10_000_000));
+        assert_eq!(silent, Err(NavError::NoMotion { since: Micros(0) }));
+    }
+}
+
+/// Something else that is taken for the vehicle doesn't show how the vehicle moves.
+#[test]
+fn rejected_poses_do_not_count_as_motion() {
+    let config = PlanarConfig {
+        gate: Some(GateConfig {
+            inflation: 1.0,
+            forced_after: None,
+            ..GateConfig::default()
+        }),
+        ..PlanarConfig::new(plane())
+    };
+    let mut navigator = PlanarNavigator::new(config, start_at(0.0, 0.0)).unwrap();
+    let elsewhere = position_fix(Vector2::new(50.0, 0.0), Vector2::zeros());
+    for now in steps(1).take(20) {
+        let outcomes =
+            [elsewhere, heading_fix(0.0)].map(|sample| handle(&mut navigator, &event(now, sample))[0].outcome);
+        assert_eq!(outcomes, [Outcome::Rejected, Outcome::Accepted]);
+    }
+    let silent = navigator.advance(Micros(300_000));
     assert_eq!(silent, Err(NavError::NoMotion { since: Micros(0) }));
 }
 
