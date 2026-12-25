@@ -103,6 +103,8 @@ nav:
   - The command-line tool:
       - tool/index.md
       - Import and replay: tool/replay.md
+      - Look at a log: tool/view.md
+      - The log format: tool/log-format.md
   - Making it yours:
       - Measurements of your own: extending/measurements.md
       - Estimators of your own: extending/parts.md
