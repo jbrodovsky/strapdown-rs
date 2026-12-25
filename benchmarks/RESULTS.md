@@ -44,7 +44,8 @@ With tuned noise (an error is the median over the recordings of each one's media
   could be chance. strapdown has the lower errors, 0.58 against 1.02 m, on all 22.
 - **fusion-nav, outages:** strapdown beat it, but not by its errors: 14.4 against 14.7 m, lower on
   13 of 22, no more than chance. The NIS decides, better on 21, and [the tuning](#the-tuning) didn't
-  look at that.
+  look at that. [Hardly any of the fixes it is about](#nis-and-not-valid) come right after an outage,
+  so it says little about the outages.
 - **EKF2, outages:** strapdown beat it, but only just. Its errors are 14.4 against 16.7 m, lower on
   18 of 22, and its NIS is better on 17. Neither beat the other without 2025-06-14_21-17-02, [which
   has few fixes](#the-recording-with-few-fixes), or without the three recordings on which a prototype
@@ -518,9 +519,11 @@ without 2025-06-14_21-17-02 was worked out from the tables afterwards.
   such fixes too. This is in the import, so every filter gets the same.
 - **The schedule of a fix every 5 s** lets through the first fix that comes 5 s after the last one,
   less 0.1 s. Before, it had a slot of 1 s every 5 s, which a slow receiver could miss each time.
+- **strapdown fills a hole in the IMU data** of up to 1 s from the samples before and after it. In the
+  first run it went on at the same velocity, without turning.
 
-The first two came from looking at results on recordings to score. The noise settings were tuned
-afresh by the same rule, and came out the same for every filter.
+The first two came from looking at results on recordings to score, and the last one from simulated
+turns. The noise settings were tuned afresh by the same rule, and came out the same for every filter.
 
 | strapdown | First run | This run |
 | --- | ---: | ---: |
@@ -583,8 +586,9 @@ strapdown did, too.
 
 - **The heading at rest.** While a vehicle stands still, nothing that strapdown measures shows the
   heading, and it becomes sure of it all the same. Where the heading of the start is far off, as a
-  phone's often is, this can raise the errors of a recording. The search for the heading begins only
-  when the vehicle moves. The documentation of `strapdown::Ins` says how large the effect is.
+  phone's often is, this can raise the errors of a recording. The search for the heading starts at
+  once, but it can't tell the headings apart before the vehicle speeds up, brakes or turns. The
+  documentation of `strapdown::Ins` says how large the effect is.
 - **The outlier check.** strapdown leaves out a fix that looks wrong to it. If it is strapdown that
   is wrong, this can make matters worse. A
   [test in the repository](../crates/strapdown-physics/tests/gate_recovery.rs) has a simulated
