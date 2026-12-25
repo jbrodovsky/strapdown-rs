@@ -14,14 +14,20 @@ use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::{Matrix2, Matrix3, UnitQuaternion, Vector2, Vector3};
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Time, Velocity};
-use strapdown::uom::si::{acceleration, angle, angular_velocity, length, time, velocity};
-use strapdown::{
-    AccelBiasWalk, AccelNoise, BaroBiasWalk, Body, Covariance, Estimator, FixVelocity, Geodetic, GnssFix, GyroBiasWalk,
-    GyroNoise, ImuIncrement, Ins, InsConfig, InsNoise, LatitudeLongitude, Ltp, MagBiasWalk, Micros, NavState15, Ned,
-    RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+use strapdown::uom::si::{
+    acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, time, velocity,
 };
+use strapdown::{
+    AccelBiasWalk, AccelNoise, BaroBiasWalk, BaroSample, Body, Covariance, Estimator, FixVelocity, Geodetic, GnssFix,
+    GyroBiasWalk, GyroNoise, ImuIncrement, Ins, InsConfig, InsNoise, LatitudeLongitude, Ltp, MagBiasWalk, MagSample,
+    MeasurementKind, Micros, NavState15, Ned, Outcome, RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource,
+    StartSigmas, StartState, Vec3, standard_atmosphere,
+};
+use strapdown_cli::config::{Date, EstimatorConfig, EstimatorKind};
 use strapdown_cli::import::{self, ImportError, ImportSummary, SensorLoggerOptions};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
+use strapdown_cli::magnetic_field::earth_magnetic_field;
+use strapdown_cli::replay::AnyIns;
 use strapdown_physics::{
     GnssErrors, ImuErrors, LocalMotion, PrescribedMotion, Seed, SimulatedSensors, Trajectory, Weave,
 };
@@ -207,6 +213,8 @@ struct Recording {
     orientation: Table,
     location: Table,
     location_gps: Option<Table>,
+    barometer: Option<Table>,
+    magnetometer: Option<Table>,
 }
 
 /// The stamp of `time`, which is in microseconds of the simulated run.
@@ -335,6 +343,8 @@ fn simulate(errors: ImuErrors) -> Recording {
             rows: Vec::new(),
         },
         location_gps: None,
+        barometer: None,
+        magnetometer: None,
     };
     let (mut total, mut accelerometer, mut gravity) = (vector_table(), vector_table(), vector_table());
     let mut before: Option<(i64, ImuIncrement)> = None;
@@ -419,6 +429,43 @@ fn in_iphone_order(mut recording: Recording) -> Recording {
     recording
 }
 
+/// How much higher than it is the barometer puts the phone, in metres, as it does in a high.
+const BARO_BIAS: f64 = 80.0;
+/// The field of the iron in the vehicle along the phone's axes, in microteslas.
+const IRON: [f64; 3] = [60.0, -40.0, 30.0];
+/// The day of [`EPOCH`].
+const DAY: Date = Date {
+    year: 2023,
+    month: 11,
+    day: 14,
+};
+
+/// The recording of an Android phone that has a barometer, with a sample every 25 ms, and a magnetometer, with one every
+/// 20 ms. Both start before the gyro and have stamps of their own.
+fn with_aiding() -> Recording {
+    let field = earth_magnetic_field(&motion().truth(Micros(0)).position, DAY).unwrap();
+    let field = field.get::<magnetic_flux_density::microtesla>();
+    let mut magnetometer = vector_table();
+    for time in (4_000..RUN).step_by(20_000) {
+        let read = phone_to_ned(time).inverse() * field + Vector3::from(IRON);
+        push_vector(&mut magnetometer, time, &read);
+    }
+    let pressure = |time: i64| {
+        let truth = motion().truth(Micros(time.unsigned_abs()));
+        let height = Geodetic::from_ecef(&truth.position).unwrap().height() + Length::new::<length::meter>(BARO_BIAS);
+        let pressure = standard_atmosphere(height).unwrap().pressure;
+        cells(time, &[0.0, pressure.get::<pressure::hectopascal>()])
+    };
+    Recording {
+        barometer: Some(Table {
+            columns: vec!["time", "seconds_elapsed", "relativeAltitude", "pressure"],
+            rows: (2_000..RUN).step_by(25_000).map(pressure).collect(),
+        }),
+        magnetometer: Some(magnetometer),
+        ..android()
+    }
+}
+
 /// An empty folder for one test. Each needs its own name.
 fn empty_folder(name: &str) -> PathBuf {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sensor_logger").join(name);
@@ -446,6 +493,8 @@ fn write_folder(name: &str, recording: &Recording) -> PathBuf {
     write("Orientation.csv", Some(&recording.orientation));
     write("Location.csv", Some(&recording.location));
     write("LocationGps.csv", recording.location_gps.as_ref());
+    write("Barometer.csv", recording.barometer.as_ref());
+    write("Magnetometer.csv", recording.magnetometer.as_ref());
     folder
 }
 
@@ -482,6 +531,22 @@ impl Run {
             _ => None,
         };
         self.events.iter().filter_map(fix).collect()
+    }
+
+    fn pressures(&self) -> Vec<(Micros, BaroSample)> {
+        let pressure = |event: &SensorEvent| match event.sample {
+            SensorSample::Baro(sample) => Some((event.measured_at, sample)),
+            _ => None,
+        };
+        self.events.iter().filter_map(pressure).collect()
+    }
+
+    fn fields(&self) -> Vec<(Micros, MagSample)> {
+        let field = |event: &SensorEvent| match event.sample {
+            SensorSample::Mag(sample) => Some((event.measured_at, sample)),
+            _ => None,
+        };
+        self.events.iter().filter_map(field).collect()
     }
 
     /// The start and the end of each gap.
@@ -528,6 +593,8 @@ fn import_with(name: &str, recording: &Recording, options: SensorLoggerOptions) 
     assert_eq!(summary.imu_samples, count(|run| run.increments().len()));
     assert_eq!(summary.fixes, count(|run| run.fixes().len()));
     assert_eq!(summary.gaps, count(|run| run.gaps().len()));
+    assert_eq!(summary.baro_samples, count(|run| run.pressures().len()));
+    assert_eq!(summary.mag_samples, count(|run| run.fields().len()));
     (summary, runs)
 }
 
@@ -620,12 +687,10 @@ fn an_android_folder_imports() {
     let expected = ImportSummary {
         imu_samples: GYRO_SAMPLES - 100,
         fixes: FIXES - 1 - 1,
-        gaps: 0,
         segments: 1,
         // The last fix comes at 120 s, after the last gyro stamp.
         dropped_fixes: 1,
-        skipped_samples: 0,
-        force_sign_flipped: false,
+        ..ImportSummary::default()
     };
     assert_eq!(summary, expected);
 
@@ -901,6 +966,26 @@ fn a_fix_has_the_reported_accuracies() {
         let expected = Matrix2::from_diagonal_element(speed * speed);
         assert!((covariance.si() - expected).amax() < 1e-9 * expected.amax());
     }
+}
+
+/// An iPhone writes an altitude of 0 with a good accuracy for a fix from a car's receiver, which has none.
+#[test]
+fn an_iphones_altitude_of_zero_is_no_height() {
+    let vertical_sigmas = |name: &str, mut recording: Recording| {
+        for (row, altitude) in [(10, "0"), (11, "0.0"), (12, "0.5")] {
+            recording.location.set(row, "altitude", altitude);
+            recording.location.set(row, "verticalAccuracy", "9.5");
+        }
+        let (_, runs) = import(name, &recording);
+        let fixes = runs[0].fixes();
+        [11.0, 12.0, 13.0].map(|seconds| {
+            let time = Micros(log_time(seconds));
+            let (_, fix) = fixes.iter().find(|(at, _)| *at == time).unwrap();
+            fix.position_covariance.si().m33.sqrt()
+        })
+    };
+    assert_eq!(vertical_sigmas("altitude_iphone", iphone()), [1000.0, 1000.0, 9.5]);
+    assert_eq!(vertical_sigmas("altitude_android", android()), [9.5; 3]);
 }
 
 /// An iPhone writes a negative accuracy when the value itself is invalid.
@@ -1586,6 +1671,9 @@ fn the_command_imports_a_folder_and_prints_the_counts() {
         "gaps: 0",
         "GNSS fixes: 118",
         "dropped fixes: 1",
+        "barometer samples: 0",
+        "magnetometer samples: 0",
+        "unreadable samples: 0",
         "skipped samples: 0",
         "force sign flipped: no",
     ];
@@ -1997,4 +2085,137 @@ fn the_command_takes_a_fix_offset_and_refuses_stamps() {
         message.contains("--stamps") && message.contains("sensor-logger") && !message.contains("--fix-offset"),
         "{message}"
     );
+}
+
+/// Both sensors keep their own stamps, and only the samples from the run's start to its last IMU stamp are written.
+#[test]
+fn the_barometer_and_the_magnetometer_keep_their_rates() {
+    let recording = with_aiding();
+    let (summary, runs) = import("aiding", &recording);
+    let (without, reference) = import("aiding_reference", &android());
+    let run = &runs[0];
+    let of_run = |first: i64, spacing: usize| {
+        (first..RUN)
+            .step_by(spacing)
+            .filter(|time| (1_000_000..RUN - 10_000).contains(time))
+    };
+    let stamps = |first, spacing| {
+        of_run(first, spacing)
+            .map(|time| Micros(time.abs_diff(FIRST_GYRO)))
+            .collect::<Vec<_>>()
+    };
+    let pressures = run.pressures();
+    assert_eq!(
+        pressures.iter().map(|(time, _)| *time).collect::<Vec<_>>(),
+        stamps(2_000, 25_000)
+    );
+    let fields = run.fields();
+    assert_eq!(
+        fields.iter().map(|(time, _)| *time).collect::<Vec<_>>(),
+        stamps(4_000, 20_000)
+    );
+
+    // The values of the first ones, whose units and axes differ from those in the files.
+    let barometer = recording.barometer.as_ref().unwrap();
+    let hectopascals = barometer.number(barometer.row_at(1.002), "pressure");
+    assert!((pressures[0].1.pressure.get::<pressure::pascal>() - 100.0 * hectopascals).abs() < 1e-6);
+    let magnetometer = recording.magnetometer.as_ref().unwrap();
+    let row = magnetometer.row_at(1.004);
+    let expected = Vector3::from(["x", "y", "z"].map(|axis| magnetometer.number(row, axis)));
+    let read = fields[0].1.field.get::<magnetic_flux_density::microtesla>();
+    assert!((read - expected).norm() < 1e-9);
+
+    // Nothing else changes but what the start says of the two biases.
+    let others = ImportSummary {
+        baro_samples: 0,
+        mag_samples: 0,
+        ..summary
+    };
+    assert_eq!(others, without);
+    assert!(largest_difference(run, &reference[0]) < 1e-300);
+    assert_eq!(run.fixes(), reference[0].fixes());
+    let sigmas = run.start.sigmas;
+    assert_eq!(sigmas.baro_bias, Length::new::<length::meter>(100.0));
+    let mag_bias = sigmas.mag_bias.get::<magnetic_flux_density::microtesla>();
+    assert!((mag_bias - 100.0).abs() < 1e-9);
+    let without = reference[0].start.sigmas;
+    assert_eq!((without.baro_bias, without.mag_bias), Default::default());
+}
+
+/// An INS that uses both finds their biases, so their units, axes and signs are right.
+#[test]
+fn an_ins_can_use_the_barometer_and_the_magnetometer() {
+    let (_, runs) = import("aided_ins", &with_aiding());
+    let start = runs[0].start;
+    let config = EstimatorConfig {
+        baro: true,
+        mag: true,
+        ..EstimatorConfig::new(EstimatorKind::Ekf)
+    };
+    let mut ins = AnyIns::new(&config, &start, Some(DAY)).unwrap();
+    let (mut accepted, mut rejected) = (0_u32, 0_u32);
+    for event in &runs[0].events {
+        ins.handle(event, &mut |report| {
+            if matches!(report.kind, MeasurementKind::BaroHeight | MeasurementKind::MagHeading) {
+                *(if report.outcome == Outcome::Accepted {
+                    &mut accepted
+                } else {
+                    &mut rejected
+                }) += 1;
+            }
+        })
+        .unwrap();
+    }
+    assert_eq!(rejected, 0);
+    assert!(accepted > 10_000, "{accepted}");
+    let solution = ins.solution();
+    let end = Micros(solution.time.0.saturating_add(FIRST_GYRO.unsigned_abs()));
+    let truth = motion().truth(end).attitude.raw() * mount().inverse();
+    let error = solution.attitude.raw().angle_to(&truth);
+    assert!(error < 0.03, "{error}");
+}
+
+/// Not every phone has these sensors, and the app writes an empty file for one that gave nothing.
+#[test]
+fn a_missing_or_empty_barometer_is_no_error() {
+    let (reference, _) = import("no_aiding", &android());
+    let folder = write_folder("empty_aiding", &android());
+    for file in ["Barometer.csv", "Magnetometer.csv"] {
+        fs::write(folder.join(file), "").unwrap();
+    }
+    assert_eq!(import_folder(&folder).unwrap(), reference);
+}
+
+/// One bad row costs that row, and rows out of order are sorted. A file that has other columns is an error.
+#[test]
+fn unreadable_rows_of_the_barometer_and_the_magnetometer_are_counted() {
+    let (reference, _) = import("aiding_complete", &with_aiding());
+    let mut recording = with_aiding();
+    let barometer = recording.barometer.as_mut().unwrap();
+    let row = barometer.row_at(20.002);
+    barometer.set(row, "pressure", "");
+    barometer.rows.swap(2000, 2001);
+    let magnetometer = recording.magnetometer.as_mut().unwrap();
+    for (row, column) in [
+        (magnetometer.row_at(30.004), "y"),
+        (magnetometer.row_at(40.004), "time"),
+    ] {
+        magnetometer.set(row, column, "NaN");
+    }
+    let (summary, runs) = import("aiding_unreadable", &recording);
+    let expected = ImportSummary {
+        baro_samples: reference.baro_samples - 1,
+        mag_samples: reference.mag_samples - 2,
+        unreadable_samples: 3,
+        ..reference
+    };
+    assert_eq!(summary, expected);
+    assert!(runs[0].pressures().is_sorted_by_key(|(time, _)| *time));
+
+    for (file, column) in [("Barometer.csv", "pressure"), ("Magnetometer.csv", "x")] {
+        let folder = write_folder("aiding_columns", &with_aiding());
+        fs::write(folder.join(file), "time,other\n1,2\n").unwrap();
+        let message = import_folder(&folder).unwrap_err().to_string();
+        assert!(message.contains(file) && message.contains(column), "{message}");
+    }
 }

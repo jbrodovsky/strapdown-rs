@@ -20,7 +20,7 @@ const FALSE_ALARM: f64 = 0.05;
 /// is as wrong as it says has 1. Above that, it is too sure of itself, and below, it is more careful than it need be.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Consistency {
-    /// The average at each moment.
+    /// The average at each moment. One that a run has no numbers for is left out.
     pub moments: Vec<MeanNees>,
     /// The least and the most that chance leaves. An estimator that is as wrong as it says has all of its numbers in here in
     /// 95 % of the cases.
@@ -82,16 +82,16 @@ impl Batch {
         let runs = u32::try_from(finished.len()).ok()?;
         let share = |number: f64| number / f64::from(runs) / f64::from(DEGREES_OF_FREEDOM);
         let mean_at = |(moment, time): (usize, &Micros)| {
-            let nees: Vec<_> = finished.iter().filter_map(|run| run.nees.get(moment)).collect();
+            let nees: Vec<_> = finished.iter().map(|run| run.nees.get(moment)).collect::<Option<_>>()?;
             let mean = |part: fn(&Nees) -> f64| share(nees.iter().map(|nees| part(nees)).sum());
-            MeanNees {
+            Some(MeanNees {
                 time: *time,
                 nees: Nees {
                     position: mean(|nees| nees.position),
                     velocity: mean(|nees| nees.velocity),
                     attitude: mean(|nees| nees.attitude),
                 },
-            }
+            })
         };
         // Each number has its part of the false alarms, so that all of them together have no more.
         let numbers = self.moments.len().saturating_mul(3);
@@ -99,7 +99,7 @@ impl Batch {
         let (least, most) = chi_squared_bounds(runs, DEGREES_OF_FREEDOM, probability).ok()?;
         let per_degree = |bound: f64| bound / f64::from(DEGREES_OF_FREEDOM);
         Some(Consistency {
-            moments: self.moments.iter().enumerate().map(mean_at).collect(),
+            moments: self.moments.iter().enumerate().filter_map(mean_at).collect(),
             range: (per_degree(least), per_degree(most)),
         })
     }
@@ -215,7 +215,7 @@ impl fmt::Display for Batch {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let seconds = self.duration.as_seconds();
         match self.runs.as_slice() {
-            [] => writeln!(f, "no runs")?,
+            [] => return writeln!(f, "no runs"),
             [run] => writeln!(f, "1 run of {seconds} s, with seed {}", run.seed)?,
             [first, .., last] => {
                 let count = self.runs.len();

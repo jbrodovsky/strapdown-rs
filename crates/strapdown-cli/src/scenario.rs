@@ -199,7 +199,7 @@ pub struct Sensors {
     #[serde(default = "one")]
     pub imu_noise_scale: f64,
     /// The time from one of its samples to the next, in seconds, which is a whole number of milliseconds for an x500. The
-    /// default is 0.01.
+    /// default is 0.01. No other sensor can have a shorter one.
     #[serde(default = "imu_interval")]
     pub imu_interval_s: f64,
     /// The random walk of the accelerometer's bias, in m/s^2 per square root of a second. The default is 0.

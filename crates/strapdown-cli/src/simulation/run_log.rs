@@ -65,9 +65,29 @@ impl RunLog {
         self.write(&LogItem::Solution { name, solution })
     }
 
+    /// Writes the solution at the end of the run, unless the log has it.
+    pub(super) fn write_last_solution(&mut self, index: usize, estimator: &dyn Estimator) -> Result<(), LogError> {
+        let solution = estimator.solution();
+        match self.estimators.get(index) {
+            Some((name, interval)) if interval.lacks(&solution) => {
+                let name = name.clone();
+                self.write(&LogItem::Solution { name, solution })
+            }
+            _ => Ok(()),
+        }
+    }
+
     pub(super) fn write_truth(&mut self, time: Micros, state: BodyState) -> Result<(), LogError> {
         let since = self.truth_at.and_then(|written| time.since(written));
         if since.is_some_and(|since| since < LOGGED_EVERY) {
+            return Ok(());
+        }
+        self.write_last_truth(time, state)
+    }
+
+    /// Writes the `state` of the vehicle at `time`, unless the log has it.
+    pub(super) fn write_last_truth(&mut self, time: Micros, state: BodyState) -> Result<(), LogError> {
+        if self.truth_at == Some(time) {
             return Ok(());
         }
         self.truth_at = Some(time);
