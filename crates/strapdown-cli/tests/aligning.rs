@@ -161,17 +161,22 @@ struct Replayed {
 }
 
 fn replay(folder: &Path, align: bool, mag: bool) -> Replayed {
-    let output = folder.join(format!("align-{align}-mag-{mag}"));
+    let estimator = EstimatorConfig {
+        mag,
+        ..EstimatorConfig::new(EstimatorKind::Ekf)
+    };
+    replay_with(folder, align, estimator)
+}
+
+fn replay_with(folder: &Path, align: bool, estimator: EstimatorConfig) -> Replayed {
+    let output = folder.join(format!("align-{align}-search-{}", estimator.heading_search));
     let config = ReplayConfig {
         source: Source::Recording {
             path: folder.join("drive.mcap"),
             date: Some(DATE),
             align,
         },
-        estimator: vec![EstimatorConfig {
-            mag,
-            ..EstimatorConfig::new(EstimatorKind::Ekf)
-        }],
+        estimator: vec![estimator],
         output: Output::new(output.clone()),
     };
     let mut summaries = run(&config).unwrap();
@@ -201,7 +206,12 @@ fn heading_error(solution: &NavSolution) -> (f64, f64) {
 #[test]
 fn a_filter_that_starts_after_the_rest_knows_that_it_does_not_know_the_heading() {
     let folder = folder("no_magnetometer", &[recording(120, 50.0, 57.0)]);
-    let (as_logged, aligned) = (replay(&folder, false, false), replay(&folder, true, false));
+    let one_filter = EstimatorConfig {
+        heading_search: false,
+        ..EstimatorConfig::new(EstimatorKind::Ekf)
+    };
+    let as_logged = replay_with(&folder, false, one_filter);
+    let (searched, aligned) = (replay(&folder, false, false), replay(&folder, true, false));
     assert_eq!((as_logged.summary.aligned, aligned.summary.aligned), (0, 1));
     // It starts some seconds before the car moves, and the estimator gets nothing from before that.
     let start = aligned.starts[0];
@@ -212,7 +222,7 @@ fn a_filter_that_starts_after_the_rest_knows_that_it_does_not_know_the_heading()
     );
     assert!(aligned.solutions[0].time > start.time);
     assert!(aligned.solutions[0].time < Micros(start.time.0 + SECOND));
-    // The filter that ran through the rest has grown sure of a heading that it never saw.
+    // One filter that ran through the rest has grown sure of a heading that it never saw.
     let departure = |replayed: &Replayed| {
         let last = replayed
             .solutions
@@ -224,6 +234,10 @@ fn a_filter_that_starts_after_the_rest_knows_that_it_does_not_know_the_heading()
     let ((logged_error, logged_sigma), (error, sigma)) = (departure(&as_logged), departure(&aligned));
     println!("at the departure: {logged_error:.2} ({logged_sigma:.2}) as logged, {error:.2} ({sigma:.2}) aligned");
     assert!(logged_error > 2.0 * logged_sigma && logged_sigma < 40.0);
+    assert!(error < sigma && sigma > 50.0);
+    // Several that ran through it still say that they don't know.
+    let (error, sigma) = departure(&searched);
+    println!("at the departure: {error:.2} ({sigma:.2}) with a search");
     assert!(error < sigma && sigma > 50.0);
     let ((logged_error, logged_sigma), (error, sigma)) = (
         heading_error(as_logged.solutions.last().unwrap()),

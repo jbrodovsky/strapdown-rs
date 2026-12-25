@@ -21,6 +21,7 @@ other sample -> what should it have been? -> gate -> correct the state and its b
 | [Gates and wrong fixes](gates.md) | what happens to a measurement that can't be right | `GateConfig`, `MeasurementReport` |
 | [Barometer and magnetometer](barometer-magnetometer.md) | two sensors with a bias of their own | `NavState16`, `NavState19` |
 | [Alignment at rest](alignment.md) | where the navigation starts | `Alignment`, `Standstill` |
+| [A start without a heading](unknown-heading.md) | how to find the heading once the vehicle moves | `HeadingSearch` |
 | [Flat ground](flat-ground.md) | a robot with wheel encoders, visual odometry, an IMU or motion capture, and no GNSS | `PlanarNavigator`, `OdometrySample` |
 
 ## Which state to choose
