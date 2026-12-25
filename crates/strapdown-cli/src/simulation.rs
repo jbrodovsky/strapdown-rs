@@ -56,7 +56,6 @@ mod summary;
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::thread::ScopedJoinHandle;
 use std::{panic, thread};
 
 use strapdown::{Estimator, Micros, NavError, SensorEvent};
@@ -193,7 +192,7 @@ pub struct Batch {
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 pub fn simulate(scenario: &Scenario, threads: NonZeroUsize) -> Result<Batch, SimulationError> {
-    let motion = motion(scenario)?;
+    let motion = motion(scenario, scenario.runs.first_seed)?;
     simulate_with(scenario, threads, |seed| carried(scenario, motion, seed))
 }
 
@@ -216,16 +215,16 @@ where
     P: SimulatedPlant<Error = NavError>,
     C: FnMut(&SensorEvent, &dyn Estimator) -> Option<P::Actuators>,
 {
-    let plan = Plan::new(scenario)?;
+    let plan = Plan::new(scenario, scenario.runs.first_seed)?;
     let seeds = scenario.runs.seeds().ok_or(SimulationError::Runs {
         what: "first_seed: the seeds of all the runs must be below 2^64",
     })?;
     let first = *seeds.start();
-    let runs = in_parallel(scenario.runs.count, threads, |index| {
+    let runs = first_error_or_all(scenario.runs.count, threads, |index| {
         let seed = first.saturating_add(u64::from(index));
         plan.fly(seed, new_vehicle(Seed::single(seed)), None)
-    });
-    Ok(plan.batch(runs.into_iter().collect::<Result<_, _>>()?))
+    })?;
+    Ok(plan.batch(runs))
 }
 
 /// Makes the run of `scenario` with this `seed` again, and writes it to `log` if there is one, replacing any file there. The
@@ -238,7 +237,7 @@ where
 ///
 /// The same as [`simulate`], and a [`SimulationError`] if the log can't be written. An older log stays as it was then.
 pub fn repeat(scenario: &Scenario, seed: u64, log: Option<&Path>) -> Result<Batch, SimulationError> {
-    let motion = motion(scenario)?;
+    let motion = motion(scenario, seed)?;
     repeat_with(scenario, seed, log, |seed| carried(scenario, motion, seed))
 }
 
@@ -257,7 +256,7 @@ where
     P: SimulatedPlant<Error = NavError>,
     C: FnMut(&SensorEvent, &dyn Estimator) -> Option<P::Actuators>,
 {
-    let plan = Plan::new(scenario)?;
+    let plan = Plan::new(scenario, seed)?;
     let vehicle = new_vehicle(Seed::single(seed));
     let Some(path) = log else {
         return Ok(plan.batch(vec![plan.fly(seed, vehicle, None)?]));
@@ -270,8 +269,8 @@ where
     Ok(plan.batch(vec![run]))
 }
 
-/// The motion of the vehicle, if it is prescribed.
-fn motion(scenario: &Scenario) -> Result<Motion, SimulationError> {
+/// The motion of the vehicle, if it is prescribed. `seed` is that of the first run.
+fn motion(scenario: &Scenario, seed: u64) -> Result<Motion, SimulationError> {
     let motion = match scenario.vehicle {
         Vehicle::Still { heading_deg } => Motion::Still(still(heading_deg)),
         Vehicle::Weave {
@@ -288,7 +287,6 @@ fn motion(scenario: &Scenario) -> Result<Motion, SimulationError> {
                 roll_rate_rad_s,
                 roll_frequency_hz,
             ];
-            let seed = scenario.runs.first_seed;
             Motion::Weave(weave(numbers).map_err(|cause| SimulationError::Start { seed, cause })?)
         }
         Vehicle::X500 { .. } | Vehicle::Own {} => return Err(SimulationError::NeedsCommands),
@@ -313,30 +311,67 @@ fn carried(scenario: &Scenario, motion: Motion, seed: Seed) -> Result<(Carried<M
     Ok((vehicle, |_, _| None))
 }
 
-/// What `work` gives for each number below `count`, in their order, whichever of the `threads` did it.
-fn in_parallel<T: Send>(count: u32, threads: NonZeroUsize, work: impl Fn(u32) -> T + Sync) -> Vec<T> {
+/// What `work` gives for each number below `count`, in their order, whichever of the `threads` did it. If it fails, gives the
+/// error of the lowest number for which it does, and soon stops working on higher ones.
+fn first_error_or_all<T: Send, E: Send>(
+    count: u32,
+    threads: NonZeroUsize,
+    work: impl Fn(u32) -> Result<T, E> + Sync,
+) -> Result<Vec<T>, E> {
     let next = AtomicU32::new(0);
+    let end = AtomicU32::new(count);
     let worker = || {
         let mut done = Vec::new();
         // The counter goes past `count` by one per thread at most.
         loop {
             let index = next.fetch_add(1, Ordering::Relaxed);
-            if index >= count {
+            if index >= end.load(Ordering::Relaxed) {
                 break done;
             }
-            done.push((index, work(index)));
+            let result = work(index);
+            if result.is_err() {
+                end.fetch_min(index, Ordering::Relaxed);
+            }
+            done.push((index, result));
         }
     };
+    let helpers = threads
+        .get()
+        .min(usize::try_from(count).unwrap_or(usize::MAX))
+        .saturating_sub(1);
     let mut done = thread::scope(|scope| {
-        // Every worker is started before the first is waited for.
-        let mut workers = Vec::new();
-        for _ in 0..threads.get() {
-            workers.push(scope.spawn(worker));
+        // If the system has no more threads to give, those that it gave do the work.
+        let start = |_| thread::Builder::new().spawn_scoped(scope, worker).ok();
+        let started: Vec<_> = (0..helpers).map_while(start).collect();
+        let mut done = worker();
+        for helper in started {
+            done.extend(helper.join().unwrap_or_else(|cause| panic::resume_unwind(cause)));
         }
-        let results =
-            |worker: ScopedJoinHandle<'_, _>| worker.join().unwrap_or_else(|cause| panic::resume_unwind(cause));
-        workers.into_iter().flat_map(results).collect::<Vec<_>>()
+        done
     });
     done.sort_unstable_by_key(|(index, _)| *index);
     done.into_iter().map(|(_, result)| result).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZeroUsize;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::first_error_or_all;
+
+    #[test]
+    fn the_lowest_error_is_given_and_ends_the_work() {
+        for threads in [1, 4, 100].map(|threads| NonZeroUsize::new(threads).unwrap()) {
+            let calls = AtomicU32::new(0);
+            let work = |index| {
+                calls.fetch_add(1, Ordering::Relaxed);
+                if index % 7 == 5 { Err(index) } else { Ok(index) }
+            };
+            assert_eq!(first_error_or_all(1_000_000, threads, work), Err(5));
+            assert!(calls.into_inner() < 100_000);
+            let all = first_error_or_all(5, threads, |index| if index < 5 { Ok(index) } else { Err(()) });
+            assert_eq!(all, Ok(vec![0, 1, 2, 3, 4]));
+        }
+    }
 }

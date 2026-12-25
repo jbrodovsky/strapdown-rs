@@ -1,7 +1,7 @@
 //! Sensors that can be bought, with the numbers of their datasheets.
 //!
 //! **A number that isn't in the datasheet isn't here either.** Above all, that is how the bias of an IMU moves while it
-//! runs. It has to be measured, as `strapdown noise` does, and `bias_walk` is 0 until you set it.
+//! runs. It has to be measured on a recording at rest, and `bias_walk` is 0 until you set it.
 //!
 //! All numbers are typical ones at room temperature, for a sensor on a board that doesn't shake.
 
@@ -151,6 +151,9 @@ impl GnssErrors {
     /// R50 vertically, over a baseline of 1 km with a good ground plane, and a velocity to 0.05 m/s for half of the time, at
     /// 30 m/s. These are medians, so the standard deviations are larger: by 1/1.177 of a CEP in two directions, and by 1/0.674 of an
     /// R50 in one. The part that grows with the baseline is left out.
+    ///
+    /// The datasheet gives one number for the velocity, and doesn't say in how many directions. It is taken for each of
+    /// north, east and down by itself. So the error of the whole velocity has a median of 0.11 m/s, which is on the safe side.
     ///
     /// **Every fix here has a new error.** Those of a real receiver last for minutes, and near buildings they are far
     /// larger. So it is the best that this receiver does, not what it does in a city. The datasheet doesn't say how long

@@ -8,8 +8,6 @@ cargo run --release -p strapdown-cli -- simulate examples/simulate.toml
 ```
 
 ```text
-    Finished `release` profile [optimized] target(s) in 25.20s
-     Running `/home/user/strapdown-noise/target/release/examples/many_runs --figure`
 1000 runs of 120 s, with seeds 1 to 1000
 
 ekf: no run failed
@@ -116,6 +114,8 @@ from_s = 90.0
 kind = "ekf"
 imu = "bmi088"
 imu_noise_scale = 5.0
+accel_bias_walk_m_s2_per_sqrt_s = 1e-4
+gyro_bias_walk_rad_s_per_sqrt_s = 1e-6
 ```
 
 | Section | What it says |
@@ -173,6 +173,7 @@ Tell an estimator how large they are, and it adds them to the uncertainty that i
 
 ```toml
 [[estimator]]
+kind = "ekf"
 gnss_lasting_error_ned_m = [3.5, 3.5, 5.25]
 ```
 
@@ -181,7 +182,7 @@ wrong as before.
 
 A barometer helps, but its bias and a lasting error of the GNSS height look alike to a filter:
 
-| In the same runs | Median of the height's RMS error |
+| In the runs of 20 minutes | Median of the height's RMS error |
 |---|---|
 | without a barometer | 4.5 m |
 | with one | 3.8 m |

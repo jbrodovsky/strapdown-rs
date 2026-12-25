@@ -142,7 +142,7 @@ impl Scenario {
     pub(crate) fn start_state(&self, truth: &BodyState, time: Micros, seed: Seed) -> Result<StartState, NavError> {
         let sigmas = self.start_sigmas();
         let mut rng = ChaCha12Rng::seed_from_u64(seed.run);
-        rng.set_stream(START_STREAM);
+        rng.set_stream(u64::from(seed.vehicle.0) << 32 | START_STREAM);
         let mut draw = || Vector3::<f64>::from_fn(|_, _| StandardNormal.sample(&mut rng));
         let position = truth.position + Vec3::from_si(draw() * sigmas.position.value);
         let velocity = truth.velocity + Vec3::from_si(draw() * sigmas.velocity.value);

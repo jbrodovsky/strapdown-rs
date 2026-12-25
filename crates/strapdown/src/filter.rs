@@ -4,14 +4,14 @@ use estimate::filter::{InflateObserved, Predict, Update};
 use estimate::gaussian::GaussianReport;
 use nalgebra::{Const, RealField};
 
-use crate::{BaroModel, GroundVelocityModel, InsNoise, MagModel, PositionModel, VelocityModel};
+use crate::{BaroModel, GroundVelocityModel, InsNoise, MagModel, PositionModel, RestModel, VelocityModel};
 
 /// A filter that [`Ins`](crate::Ins) can run.
 ///
 /// These are the `estimate` filters whose state is a [`NavState`](crate::NavState), whose belief
 /// is a [`Gaussian`](estimate::gaussian::Gaussian), and which accept the process model
 /// [`InsNoise`] and the measurement models [`PositionModel`], [`VelocityModel`],
-/// [`GroundVelocityModel`], [`BaroModel`] and [`MagModel`]. Every such filter has this trait, and nothing else can.
+/// [`GroundVelocityModel`], [`BaroModel`], [`MagModel`] and [`RestModel`]. Every such filter has this trait, and nothing else can.
 ///
 /// **For a process model of one's own,** wrap one of `estimate`'s filters in a type that has the same traits. In its
 /// `Predict<InsNoise>` it may do what it likes with the state. In all others it calls the filter inside. That takes
@@ -30,11 +30,13 @@ pub trait InsFilter<T: RealField + Copy, const E: usize, const N: usize>:
     + Update<GroundVelocityModel<T>, Report = GaussianReport<T, Const<2>>>
     + Update<BaroModel<T>, Report = GaussianReport<T, Const<1>>>
     + Update<MagModel<T>, Report = GaussianReport<T, Const<1>>>
+    + Update<RestModel<T>, Report = GaussianReport<T, Const<6>>>
     + InflateObserved<PositionModel<T>>
     + InflateObserved<VelocityModel<T>>
     + InflateObserved<GroundVelocityModel<T>>
     + InflateObserved<BaroModel<T>>
     + InflateObserved<MagModel<T>>
+    + InflateObserved<RestModel<T>>
     + Clone
 {
 }
@@ -47,11 +49,13 @@ impl<F, T: RealField + Copy, const E: usize, const N: usize> InsFilter<T, E, N> 
         + Update<GroundVelocityModel<T>, Report = GaussianReport<T, Const<2>>>
         + Update<BaroModel<T>, Report = GaussianReport<T, Const<1>>>
         + Update<MagModel<T>, Report = GaussianReport<T, Const<1>>>
+        + Update<RestModel<T>, Report = GaussianReport<T, Const<6>>>
         + InflateObserved<PositionModel<T>>
         + InflateObserved<VelocityModel<T>>
         + InflateObserved<GroundVelocityModel<T>>
         + InflateObserved<BaroModel<T>>
         + InflateObserved<MagModel<T>>
+        + InflateObserved<RestModel<T>>
         + Clone
 {
 }

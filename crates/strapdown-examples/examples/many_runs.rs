@@ -39,11 +39,9 @@ fn attitude(consistency: &Consistency) -> Vec<(f64, f64)> {
 }
 
 fn main() -> ExampleResult {
-    // --8<-- [start:simulate]
     let scenario = Scenario::read(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/simulate.toml"))?;
     let threads = thread::available_parallelism().unwrap_or(NonZeroUsize::MIN);
     let batch = simulate(&scenario, threads)?;
-    // --8<-- [end:simulate]
     let mut out = stdout().lock();
     write!(out, "{batch}")?;
 

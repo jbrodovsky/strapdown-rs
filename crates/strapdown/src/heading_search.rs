@@ -4,8 +4,9 @@ use core::f64::consts::{PI, TAU};
 
 use nalgebra::{Matrix3, UnitQuaternion, Vector3};
 use uom::si::angle;
-use uom::si::f64::Angle;
+use uom::si::f64::{Angle, Length};
 
+use crate::ins::with_deviations;
 use crate::{
     AngularRate, Body, Covariance, Ecef, Estimator, Geodetic, MeasurementReport, Micros, NavError, NavSolution, Ned,
     Quantity, Rot, SensorEvent, StartState, Vec3,
@@ -246,11 +247,17 @@ impl<I: Estimator, const OTHERS: usize> HeadingSearch<I, OTHERS> {
         let lowest = self.best.cost;
         self.best.cost = 0.0;
         let solution = self.best.estimator.solution();
+        // All were given the same fixes, so an error of the receiver that lasts is no difference between them.
+        let shared = self.best.estimator.lasting_position_error();
+        let apart = NavSolution {
+            position_covariance: with_deviations(&solution.position_covariance, shared, -1.0),
+            ..solution
+        };
         for slot in &mut self.others {
             let Some(other) = slot else { continue };
             other.cost -= lowest;
-            let is_same = Difference::between(&solution, &other.estimator.solution())
-                .is_some_and(|difference| difference.is_small(&solution));
+            let is_same = Difference::between(&apart, &other.estimator.solution())
+                .is_some_and(|difference| difference.is_small(&apart));
             if other.cost > MARGIN || is_same {
                 *slot = None;
             }
@@ -321,6 +328,10 @@ impl<I: Estimator, const OTHERS: usize> Estimator for HeadingSearch<I, OTHERS> {
 
     fn finish(&mut self, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
         self.for_each(report, Estimator::finish)
+    }
+
+    fn lasting_position_error(&self) -> [Length; 3] {
+        self.best.estimator.lasting_position_error()
     }
 
     fn rate(&self) -> Option<Vec3<Body, AngularRate>> {
@@ -426,7 +437,8 @@ fn about<Q: Quantity>(covariance: &Covariance<Ned, Q>, difference: &Vector3<f64>
 mod tests {
     use std::vec::Vec;
 
-    use uom::si::f64::{Acceleration, AngularVelocity, Length, MagneticFluxDensity, Velocity};
+    use uom::si::f64::{Acceleration, AngularVelocity, MagneticFluxDensity, Velocity};
+    use uom::si::length;
 
     use super::*;
     use crate::{Covariance, LatitudeLongitude, MeasurementKind, Outcome, StartBiases, StartSigmas};
@@ -439,11 +451,17 @@ mod tests {
         off: f64,
         /// Of the position, along each axis and in square metres.
         variance: f64,
+        /// The part of the variance that stands for errors of the receiver that last.
+        lasting: f64,
     }
 
     impl Estimator for Scripted {
         fn handle(&mut self, _: &SensorEvent, _: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
             Ok(())
+        }
+
+        fn lasting_position_error(&self) -> [Length; 3] {
+            [Length::new::<length::meter>(self.lasting.sqrt()); 3]
         }
 
         fn solution(&self) -> NavSolution {
@@ -506,6 +524,7 @@ mod tests {
                 start: *start,
                 off: heading(start),
                 variance: 1.0,
+                lasting: 0.0,
             })
         })
         .unwrap()
@@ -620,6 +639,27 @@ mod tests {
             })
             .unwrap();
         assert_eq!(search.running(), 1);
+    }
+
+    /// Each is 3 m from the next, and all state 10 m. If that is an error of the fixes, which they share, they differ.
+    #[test]
+    fn a_lasting_error_of_the_fixes_does_not_make_estimators_agree() {
+        let running = |lasting| {
+            let mut search = search(180.0);
+            let place = search.best().start.position;
+            search
+                .for_each(&mut |_| {}, |one, report| {
+                    one.start.attitude = start(0.0).attitude;
+                    one.start.position = place + Vec3::earth_fixed::<length::meter>(one.off / 15.0, 0.0, 0.0);
+                    (one.variance, one.lasting) = (1.0 + 100.0, lasting);
+                    report(report_with(1.0));
+                    Ok(())
+                })
+                .unwrap();
+            search.running()
+        };
+        assert_eq!(running(100.0), 8);
+        assert!(running(0.0) < 8);
     }
 
     #[test]

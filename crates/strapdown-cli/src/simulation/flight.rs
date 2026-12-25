@@ -9,7 +9,7 @@ use super::run_log::RunLog;
 use super::{Batch, Failure, Nees, Run, RunResult, SimulationError};
 use crate::config::EstimatorConfig;
 use crate::log::{LogError, LogItem};
-use crate::replay::{AnyIns, check_names};
+use crate::replay::{AnyIns, ReplayError, check_names};
 use crate::scenario::physics::interval;
 use crate::scenario::{Fault, Scenario, SilentSensor};
 
@@ -28,7 +28,8 @@ pub(super) struct Plan<'a> {
 }
 
 impl<'a> Plan<'a> {
-    pub(super) fn new(scenario: &'a Scenario) -> Result<Self, SimulationError> {
+    /// `seed` is that of the first run.
+    pub(super) fn new(scenario: &'a Scenario, seed: u64) -> Result<Self, SimulationError> {
         check_estimators(scenario)?;
         let runs = &scenario.runs;
         if runs.count == 0 || runs.count > MOST_RUNS {
@@ -37,13 +38,15 @@ impl<'a> Plan<'a> {
             });
         }
         let refused = |what| move |_| SimulationError::Runs { what };
-        let imu_interval = scenario.imu_interval().map_err(|cause| SimulationError::Start {
-            seed: runs.first_seed,
-            cause,
-        })?;
+        let imu_interval = scenario
+            .imu_interval()
+            .map_err(|cause| SimulationError::Start { seed, cause })?;
         let too_short = "duration_s: it must be at least one interval of the IMU, in seconds";
         let duration = interval(runs.duration_s, too_short).map_err(refused(too_short))?;
         let intervals = duration.0.checked_div(imu_interval.0).unwrap_or(0);
+        if intervals == 0 {
+            return Err(SimulationError::Runs { what: too_short });
+        }
         let duration = Micros(intervals.saturating_mul(imu_interval.0));
         let every = "scored_every_s: it must be more than zero, in seconds";
         let scored_every = interval(runs.scored_every_s, every).map_err(refused(every))?;
@@ -59,7 +62,7 @@ impl<'a> Plan<'a> {
             duration,
             scored_from,
             scored_every,
-            moments: moments(duration, runs.moments)?,
+            moments: moments(intervals, imu_interval, runs.moments)?,
         })
     }
 
@@ -136,6 +139,13 @@ fn check_estimators(scenario: &Scenario) -> Result<(), SimulationError> {
     }
     for estimator in estimators {
         estimator.check_named()?;
+        if estimator.mag && scenario.place.date.is_none() {
+            let what = "mag: the Earth's magnetic field needs a day, so state the `date` in `[place]`";
+            return Err(SimulationError::Estimator(ReplayError::Setting {
+                name: estimator.name().to_owned(),
+                cause: NavError::Invalid { what },
+            }));
+        }
     }
     Ok(check_names(&estimators.iter().map(EstimatorConfig::name))?)
 }
@@ -176,16 +186,25 @@ fn lasting(scenario: &Scenario) -> Result<Vec<Lasting>, SimulationError> {
     scenario.fault.iter().enumerate().map(check).collect()
 }
 
-/// `count` evenly spaced times, of which the last is `duration`.
-fn moments(duration: Micros, count: u32) -> Result<Vec<Micros>, SimulationError> {
+/// `count` times in a run of so many `intervals` of the IMU, each at the end of one, and as evenly spaced as that allows. The
+/// last is the end of the run.
+fn moments(intervals: u64, imu_interval: Micros, count: u32) -> Result<Vec<Micros>, SimulationError> {
     let count = u64::from(count);
     if count == 0 || count > 1_000 {
         return Err(SimulationError::Runs {
             what: "moments: it must be from 1 to 1 000",
         });
     }
+    if count > intervals {
+        return Err(SimulationError::Runs {
+            what: "moments: a run must have at least as many intervals of the IMU",
+        });
+    }
     // No overflow: a duration of 10^16 us is three centuries.
-    let moment = |number: u64| duration.0.saturating_mul(number).checked_div(count).map(Micros);
+    let moment = |number: u64| {
+        let passed = intervals.saturating_mul(number).checked_div(count)?;
+        Some(Micros(passed.saturating_mul(imu_interval.0)))
+    };
     Ok((1..=count).filter_map(moment).collect())
 }
 
@@ -289,7 +308,7 @@ where
                 self.log_state()?;
             }
             if heard.is_ok() && self.elapsed() >= self.plan.duration {
-                return Ok(());
+                return Ok(self.finish()?);
             }
             let until = Micros(self.vehicle.time().0.saturating_add(self.plan.imu_interval.0));
             if let Err(cause) = heard.and_then(|()| self.vehicle.advance(until)) {
@@ -300,6 +319,30 @@ where
                 return Ok(());
             }
         }
+    }
+
+    /// Ends a run that the vehicle got through: the log gets the last state if it lacks that, and the reports that the
+    /// estimators have held back.
+    fn finish(&mut self) -> Result<(), LogError> {
+        let time = self.vehicle.time();
+        if let Some(log) = &mut self.log {
+            log.write_last_truth(time, self.vehicle.true_state())?;
+        }
+        for (index, listener) in self.listeners.iter_mut().enumerate() {
+            if listener.failure.is_some() {
+                continue;
+            }
+            if let Some(log) = &mut self.log {
+                log.write_last_solution(index, &listener.estimator)?;
+            }
+            let mut reports = Vec::new();
+            let finished = listener.estimator.finish(&mut |report| reports.push(report));
+            listener.fail_on(finished, time);
+            if let Some(log) = &mut self.log {
+                log.write_reports(index, reports)?;
+            }
+        }
+        Ok(())
     }
 
     /// Gives every event that is available to the estimators and to the commander. The inner error is the vehicle's.
@@ -367,7 +410,9 @@ where
         };
         log.write_truth(self.vehicle.time(), self.vehicle.true_state())?;
         for (index, listener) in self.listeners.iter().enumerate() {
-            log.write_solution(index, &listener.estimator)?;
+            if listener.failure.is_none() {
+                log.write_solution(index, &listener.estimator)?;
+            }
         }
         Ok(())
     }

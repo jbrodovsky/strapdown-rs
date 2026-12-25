@@ -104,15 +104,16 @@ impl GnssLastingErrors {
 pub struct GnssGaps {
     /// When the first one begins.
     pub first_at: Micros,
-    /// How long each one takes, which must be less than `every`. A fix at its end is there again.
+    /// How long each one takes, which must be more than zero and less than `every`. A fix at its end is there again.
     pub lasts: Micros,
     /// The time from the beginning of one to that of the next.
     pub every: Micros,
 }
 
 impl GnssGaps {
-    /// Checks that there is time between the gaps.
+    /// Checks that the gaps take time, and that there is time between them.
     fn check(&self) -> Result<(), NavError> {
+        check_interval("gnss gaps: how long each lasts", self.lasts)?;
         if self.lasts >= self.every {
             return Err(NavError::Invalid {
                 what: "gnss gaps: each has to end before the next begins",
@@ -375,15 +376,14 @@ mod tests {
         (0..count).map(error_at).collect()
     }
 
-    /// For each kind of error, the standard deviation along north, and the correlation of two that are `apart` fixes apart.
-    fn statistics(errors: &[Option<[Vector3<f64>; 2]>], apart: usize) -> [(f64, f64); 2] {
-        [0, 1].map(|kind| {
-            let north: Vec<f64> = errors.iter().map(|error| error.unwrap()[kind].x).collect();
-            let variance = north.iter().map(|error| error * error).sum::<f64>() / north.len() as f64;
-            let products = north.iter().zip(&north[apart..]).map(|(now, then)| now * then);
-            let covariance = products.sum::<f64>() / north.len().saturating_sub(apart) as f64;
-            (variance.sqrt(), covariance / variance)
-        })
+    /// The standard deviation of one kind of error along one axis, and the correlation of two that are `apart` fixes
+    /// apart.
+    fn statistics(errors: &[Option<[Vector3<f64>; 2]>], kind: usize, axis: usize, apart: usize) -> (f64, f64) {
+        let along: Vec<f64> = errors.iter().map(|error| error.unwrap()[kind][axis]).collect();
+        let variance = along.iter().map(|error| error * error).sum::<f64>() / along.len() as f64;
+        let products = along.iter().zip(&along[apart..]).map(|(now, then)| now * then);
+        let covariance = products.sum::<f64>() / along.len().saturating_sub(apart) as f64;
+        (variance.sqrt(), covariance / variance)
     }
 
     /// v1 took a factor per fix, so a faster receiver had errors that lasted less long.
@@ -394,11 +394,20 @@ mod tests {
             // 2,000 time constants of the position, so its deviation is good to about 2 % and its correlation to 0.03.
             let count = 200_000 * 1_000_000 / interval;
             let errors = errors_of(only_lasting(Micros(interval)), count, 3);
-            let [(position, position_left), (velocity, velocity_left)] = statistics(&errors, apart);
-            assert!((position / POSITION[0] - 1.0).abs() < 0.08, "{position}");
-            assert!((velocity / VELOCITY[0] - 1.0).abs() < 0.04, "{velocity}");
-            assert!((position_left - (-1.0_f64).exp()).abs() < 0.1, "{position_left}");
-            assert!((velocity_left - (-5.0_f64).exp()).abs() < 0.05, "{velocity_left}");
+            for axis in 0..3 {
+                let (position, position_left) = statistics(&errors, 0, axis, apart);
+                let (velocity, velocity_left) = statistics(&errors, 1, axis, apart);
+                assert!((position / POSITION[axis] - 1.0).abs() < 0.08, "{axis}: {position}");
+                assert!((velocity / VELOCITY[axis] - 1.0).abs() < 0.04, "{axis}: {velocity}");
+                assert!(
+                    (position_left - (-1.0_f64).exp()).abs() < 0.1,
+                    "{axis}: {position_left}"
+                );
+                assert!(
+                    (velocity_left - (-5.0_f64).exp()).abs() < 0.05,
+                    "{axis}: {velocity_left}"
+                );
+            }
         }
     }
 
@@ -485,5 +494,10 @@ mod tests {
             every: Micros(10),
         };
         assert!(matches!(refused(None, Some(always)), NavError::Invalid { .. }));
+        let never = GnssGaps {
+            lasts: Micros(0),
+            ..always
+        };
+        assert!(matches!(refused(None, Some(never)), NavError::Invalid { .. }));
     }
 }

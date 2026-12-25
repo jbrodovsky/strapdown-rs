@@ -18,10 +18,12 @@ The first release of the rewrite. [What changed since
 
 - `strapdown`: an inertial navigation system for microcontrollers and computers. It mechanizes in ECEF and fuses GNSS, a
   barometer and a magnetometer with an EKF or a UKF from `estimate`, or with measurements of your own. Measurements that
-  come late can be fused at their own time. A start whose heading isn't known gets a search for it.
+  come late can be fused at their own time. A start whose heading isn't known gets a search for it. A vehicle on the road
+  can make use of its stops.
 - `strapdown-physics`: simulated vehicles, and the IMU, GNSS, barometer and magnetometer that they carry, with the numbers
   of some that can be bought.
-- `strapdown-cli`: the `strapdown` command, which imports and replays recordings, and makes many simulated runs of a
-  scenario to say how large the errors are and whether the estimators know.
+- `strapdown-cli`: the `strapdown` command, which imports and replays recordings, finds the noise of an IMU that lies still,
+  and makes many simulated runs of a scenario to say how large the errors are and whether the estimators know. From a
+  phone's folder it reads the IMU, the fixes, the barometer and the magnetometer.
 
 [Unreleased]: https://github.com/jbrodovsky/strapdown-rs/commits/v2

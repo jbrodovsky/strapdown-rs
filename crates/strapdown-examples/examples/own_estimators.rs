@@ -7,6 +7,7 @@ use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::filter::{Filter, InflateObserved, Predict, Update, UpdateReport};
 use strapdown::estimate::gaussian::Ekf;
 use strapdown::estimate::model::MeasurementModel;
+use strapdown::uom::si::f64::Length;
 use strapdown::uom::si::{angular_velocity, length};
 use strapdown::{
     Ecef, Estimator, GyroNoise, Ins, InsNoise, MeasurementReport, Micros, Motion, NavError, NavSolution, NavState15,
@@ -39,6 +40,10 @@ impl<E: Estimator> Estimator for Smooth<E> {
 
     fn finish(&mut self, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
         self.wrapped.finish(report)
+    }
+
+    fn lasting_position_error(&self) -> [Length; 3] {
+        self.wrapped.lasting_position_error()
     }
 
     fn solution(&self) -> NavSolution {

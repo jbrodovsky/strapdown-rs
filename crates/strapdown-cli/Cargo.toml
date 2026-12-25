@@ -10,6 +10,8 @@ repository.workspace = true
 categories = ["science::robotics", "command-line-utilities"]
 keywords.workspace = true
 rust-version.workspace = true
+# The recording of a real drive stays in the repository, and so does the test that is about it.
+exclude = ["tests/fixtures/", "tests/replay_baseline.rs"]
 
 [[bin]]
 name = "strapdown"

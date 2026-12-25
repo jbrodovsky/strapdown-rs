@@ -8,7 +8,7 @@ downloads the rest, the viewer included. That takes about 800 MB on the disk. Fr
 uv run --project viewer strapdown-view target/replay/replay.mcap
 ```
 
-![The navigation tab for a replay of the recording that is here. The standard deviations of position, velocity and attitude fall at the start, and have short peaks where fixes are missing. Below them are the NIS and the biases.](../figures/view_replay.png)
+![The navigation tab for a replay of the recording that is here, from before its ends were cut off. The standard deviations of position, velocity and attitude fall at the start, and have short peaks where fixes are missing. Below them are the NIS and the biases.](../figures/view_replay.png)
 
 | Tab | What it shows |
 |---|---|

@@ -2,7 +2,7 @@
 # filters were compared, but after a prototype of this version of strapdown had been scored on four of the
 # recordings. Three of those are to score, and are marked with prototype_was_scored below.
 #
-# This is what was seen of the recordings before the final run:
+# This is what was seen of the recordings before the tables of RESULTS.md were made:
 # - A prototype of this version was scored before the recordings were split, on 2025-03-01_16-46-39, which
 #   is tuned on, and on three of those to score: 2023-08-04_21-47-58, 2025-07-04_17-24-46 and
 #   2025-11-16_16-08-14. It was an EKF of the same library with the same 15 states in the same Earth-fixed
@@ -13,8 +13,8 @@
 #   and with fixes that came 0.2 s late. The errors and the NIS were seen, those with withheld fixes
 #   included.
 # - The other set became strapdown's default after that, which is its documented noise here.
-# - No error of this version at a withheld fix was computed on the other 19 before the final run, nor on any
-#   of the 22 between the prototype and that run. No rival had been run on the 22.
+# - No error of this version at a withheld fix was computed on the other 19 before the first scored run,
+#   on 2026-12-22, nor on any of the 22 between the prototype and that run. No rival had been run on the 22.
 # - The gate of strapdown was chosen on the tuning recordings only.
 # - strapdown's EKF had been run on all 28 recordings that are not empty, with every fix given to it. Its
 #   NIS and its distance to each next fix were seen, and the NIS of its UKF, which is not compared here.
@@ -29,17 +29,20 @@
 # - The version of strapdown before this one, v1, was run on 20 of the 22 for the author's papers
 #   (papers/anom_combined). Its errors at the recorded fixes were computed there, with every fix and with one
 #   fix a minute, to which errors had been added.
+# - In that first run every filter was scored on all 22. After it, 2025-08-03_18-15-59 and
+#   2025-09-26_19-03-38 were examined, on which strapdown did worst. Its search for a heading and the import
+#   of an iPhone's altitude come from that, and were tried on these recordings. So the tables here are from
+#   recordings that had been seen.
 #
 # The recordings are private so far. Only their names are here, which are the times at which they began.
 #
 # use = "tune": the noise settings of every filter are chosen on these. There are five: one from each
 #   phone that made more than one usable recording. 2025-03-01_16-46-39 is among them because it is the
 #   source of the table that is shipped with this repository and replayed by its tests
-#   (crates/strapdown-cli/tests/fixtures/test_data.csv). strapdown's default noise was chosen after a
+#   (crates/strapdown-cli/tests/fixtures/test_data.csv, without its first and last ten minutes). strapdown's default noise was chosen after a
 #   prototype had been scored on it and on the three that are marked, so a score on any of these four can
 #   favour strapdown.
-# use = "score": every other usable recording. The filters are compared on them once, when everything else
-#   is final.
+# use = "score": every other usable recording. Nothing is tuned on them.
 # use = "leave out": not usable, for the reason that is given.
 #
 # prototype_was_scored = true: on a recording to score, that the prototype had been scored on it. Every verdict

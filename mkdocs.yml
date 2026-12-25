@@ -94,6 +94,7 @@ nav:
       - Mechanization: navigation/mechanization.md
       - The error state and the filter: navigation/filter.md
       - GNSS outages: navigation/outages.md
+      - Stops: navigation/stops.md
       - Late fixes: navigation/late-fixes.md
       - Gates and wrong fixes: navigation/gates.md
       - Barometer and magnetometer: navigation/barometer-magnetometer.md
@@ -105,6 +106,7 @@ nav:
       - tool/index.md
       - Import and replay: tool/replay.md
       - Many simulated runs: tool/simulate.md
+      - The noise of an IMU: tool/noise.md
       - Look at a log: tool/view.md
       - The log format: tool/log-format.md
   - Making it yours:

@@ -1,8 +1,20 @@
 # strapdown-cli
 
 The command-line tool of [strapdown](https://github.com/jbrodovsky/strapdown-rs/tree/v2), in
-development. The binary is `strapdown`. It has three commands: `import` turns a recording into a log,
-`replay` runs a log through any number of estimators, and `simulate` makes many simulated runs, whose truth is known.
+development. The binary is `strapdown`. It has four commands: `import` turns a recording into a log,
+`replay` runs a log through any number of estimators, `simulate` makes many simulated runs, whose truth is known, and
+`noise` finds the noise of an IMU that lay still.
+
+## Measuring the noise of an IMU
+
+```bash
+cargo run --release -p strapdown-cli -- noise <folder or log>
+```
+
+This reads a recording in which the sensor lay still, and prints the white noise, the bias instability and the random walk
+of the bias of each axis, with how sure it is. Then come the lines for a config file. A number that the recording is too short to
+show is printed as a limit. If the sensor moved, a warning says so. A folder of the Sensor Logger app needs no GNSS fix
+for this. [How to record, and what the numbers mean](https://github.com/jbrodovsky/strapdown-rs/blob/v2/docs/tool/noise.md), is in the guide.
 
 ## Importing a recording
 
@@ -29,11 +41,17 @@ Android phones and of iPhones.
   that would cost more than 1 % of a file's rows, the import is refused and names the line: one stamp
   that is an hour ahead would otherwise cost an hour of the recording. The same goes for a table.
 - If the accelerometer reads gravity upside down, every force is negated, and the summary says so.
+- An iPhone in a car can get its fixes from the car's receiver. Those have no altitude, and the phone writes 0 for it as if
+  it were good to 10 m. The import states such a height to 1000 m.
+- The barometer and the magnetometer are written at their own rates if the phone has them. The replay uses them only if
+  its config says so. **Use the barometer, but not a magnetometer in a car**: see
+  [the guide](https://github.com/jbrodovsky/strapdown-rs/blob/v2/docs/navigation/barometer-magnetometer.md#a-phone-in-a-car).
 - `--fix-offset-s <seconds>` corrects fixes that the receiver stamped late or early. See below.
 
 What it doesn't do yet:
 
-- From a folder, it reads only the gyroscope, accelerometer, orientation, GNSS and metadata files.
+- From a folder, it reads only the gyroscope, accelerometer, orientation, GNSS, barometer, magnetometer and metadata files.
+- From a table, it reads no barometer and no magnetometer.
 - It takes the phone's orientation as it is. In a vehicle, the heading can be far off, and nothing
   in the import checks it. The log states it with a standard deviation of 1 rad, so a replay
   searches for the right one (`heading_search` below).
@@ -80,8 +98,9 @@ cargo run --release -p strapdown-cli -- replay examples/replay.toml
 ```
 
 This runs a log through the estimators that a config file names, and prints a row for each.
-[`examples/replay.toml`](../../examples/replay.toml) replays the shipped recording with an EKF and a
-UKF, and says how to import it first.
+[`examples/replay.toml`](https://github.com/jbrodovsky/strapdown-rs/blob/v2/examples/replay.toml) replays the recording
+of a real drive with an EKF and a UKF, and says how to import it first. Both are in the repository, and not in the
+package on crates.io.
 
 ```toml
 [source]
@@ -129,6 +148,9 @@ key or part is an error, and nothing runs.
 | | `mag` | whether a magnetometer corrects the heading | `false` |
 | | `mag_bias_walk_ut_per_sqrt_h` | random walk of the magnetometer's bias, µT/√h; only with `mag = true` | 0.0 |
 | | `unmodeled_magnetic_field_ut` | how far the field may be from the one that the estimator expects, for all reasons but noise, µT; only with `mag = true` | 5.0 |
+| | `standstill` | for a vehicle on the road: whether to make use of its stops, which keeps the errors small without GNSS. A drive that is perfectly smooth can pass for a stop, so not for boats and aircraft | `false` |
+| | `standstill_accel_noise_m_s2_per_sqrt_hz` | accelerometer noise while the vehicle stands with its engine running, m/s²/√Hz; only with `standstill = true`. With too much, a car that creeps passes for one that stands | 0.006 |
+| | `standstill_gyro_noise_rad_s_per_sqrt_hz` | gyroscope noise at the same time, rad/s/√Hz; only with `standstill = true` | 2e-4 |
 | | `late_measurements` | what becomes of a measurement that the log has after newer IMU data: `"unused"`, `"rollback"` (goes back up to 64 filter steps and calculates them anew) or `"delayed_horizon"` (the filter stays 40 steps behind). A step is 10 ms or less, and each measurement splits one | `"unused"` |
 | | `heading_search` | whether to try eight headings at once if the start states its own to no better than 22.5°, until one fits | `true` |
 | `[output]` | `folder` | where the results go; it is made if needed | required |
@@ -142,8 +164,8 @@ itself, because the gates of positions and of velocities share one filter: while
 what the other accepts can throw the estimate far off, for good.
 
 With `baro = true` or `mag = true`, the log's start must state the standard deviation of that sensor's bias:
-`baro_bias_m` or `mag_bias_t`. The importers don't write these, because a recording doesn't say how good its
-sensors are. An estimator that needs one that is missing stops at the start and names it.
+`baro_bias_m` or `mag_bias_t`. The import of a phone's folder writes 100 m and 100 µT if it has these sensors. A table's
+import doesn't write them. An estimator that needs one that is missing stops at the start and names it.
 
 The folder gets two files:
 
@@ -330,7 +352,7 @@ An unknown key is an error. These are all of them, and what they are if they are
 | **`[sensors]`** | | |
 | `imu` | needed | `lsm6dso`, `icm42688p`, `bmi088` or `adis16495` |
 | `imu_noise_scale` | 1 | what the noise is multiplied by, because the vehicle shakes |
-| `imu_interval_s` | 0.01 | |
+| `imu_interval_s` | 0.01 | no other sensor can be faster |
 | `accel_bias_walk_m_s2_per_sqrt_s`, `gyro_bias_walk_rad_s_per_sqrt_s` | 0 | |
 | **`[sensors.gnss]`** | no receiver | |
 | `position_ned_m`, `velocity_ned_m_s` | 1.5, 1.5, 3 and 0.1, 0.1, 0.2 | standard deviations |

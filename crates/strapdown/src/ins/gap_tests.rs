@@ -43,7 +43,12 @@ fn a_gap_is_filled_with_the_motion_around_it() {
         ins
     };
     // Also if the data begin with a gap. Then the sample after it stands for the one before it too.
-    for (ins, start) in [(after_a_sample(), 10_000), (ins_with(config()), 0)] {
+    for start in [10_000, 0] {
+        let ins = if start == 0 {
+            ins_with(config())
+        } else {
+            after_a_sample()
+        };
         let with_every_sample = with_every_sample(&ins, start);
         let mut bridged = ins;
         handle_all(&mut bridged, &[gap(start, start + 100_000), turning(start + 110_000)]);

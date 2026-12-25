@@ -202,6 +202,7 @@ fn ins_config(config: &EstimatorConfig, start: &StartState, date: Option<Date>) 
         })?;
         ins_config.magnetic_field = Some(earth_magnetic_field(&start.position, date)?);
     }
+    ins_config.standstill = config.standstill_limits(&ins_config.noise, start);
     Ok(ins_config)
 }
 
@@ -261,6 +262,10 @@ impl Estimator for AnyIns {
 
     fn finish(&mut self, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
         self.ins.estimator_mut().finish(report)
+    }
+
+    fn lasting_position_error(&self) -> [Length; 3] {
+        self.ins.estimator().lasting_position_error()
     }
 
     fn solution(&self) -> NavSolution {
