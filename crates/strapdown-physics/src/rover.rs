@@ -97,9 +97,7 @@ impl RoverConfig {
             (self.wheel_lag.value, "rover wheel lag"),
             (self.fastest_wheel.value, "rover fastest wheel"),
         ] {
-            if !(number.is_finite() && number > 0.0) {
-                return invalid(what);
-            }
+            check_more_than_zero(number, what)?;
         }
         if self.step == Micros(0) {
             return invalid("rover step: zero");
@@ -115,6 +113,17 @@ impl RoverConfig {
             _ => Ok(()),
         }
     }
+}
+
+/// Checks that `number` is finite and more than zero. An error calls it `what`.
+fn check_more_than_zero(number: f64, what: &'static str) -> Result<(), NavError> {
+    if !number.is_finite() {
+        return Err(NavError::NonFinite { what });
+    }
+    if number <= 0.0 {
+        return Err(NavError::Invalid { what });
+    }
+    Ok(())
 }
 
 /// How the robot moves at one time, in SI units.
@@ -331,7 +340,7 @@ impl DifferentialRover {
     /// - [`NavError::Invalid`] if the wheel lag, the speed of the fastest wheel, the step or the interval of the IMU
     ///   isn't more than zero, or that interval isn't a whole number of steps. Also if [`WheelEncoders`] can't use the
     ///   settings of the encoders, or they have an interval of zero.
-    /// - [`NavError::NonFinite`] if `pose` holds a NaN or an infinity.
+    /// - [`NavError::NonFinite`] if `pose` or one of the settings holds a NaN or an infinity.
     /// - The errors of [`standard_atmosphere`], for the height of the plane.
     pub fn new(config: RoverConfig, sensors: SensorSuite, time: Micros, pose: PlanarPose) -> Result<Self, NavError> {
         config.check()?;
@@ -360,12 +369,16 @@ impl DifferentialRover {
     ///
     /// # Errors
     ///
-    /// Returns [`NavError::Invalid`] if the deviation is negative or not finite, or the time constant isn't more than zero.
+    /// Returns [`NavError::Invalid`] if the deviation is negative or the time constant isn't more than zero, and
+    /// [`NavError::NonFinite`] if one of the two is a NaN or an infinity.
     pub fn with_slip(mut self, slip: WheelSlip, seed: Seed) -> Result<Self, NavError> {
-        let is_usable = |number: f64| number.is_finite() && number >= 0.0;
-        if !(is_usable(slip.deviation) && is_usable(slip.time_constant.value) && slip.time_constant.value > 0.0) {
+        if !slip.deviation.is_finite() {
+            return Err(NavError::NonFinite { what: "wheel slip" });
+        }
+        if slip.deviation < 0.0 {
             return Err(NavError::Invalid { what: "wheel slip" });
         }
+        check_more_than_zero(slip.time_constant.value, "wheel slip time constant")?;
         let mut rng = seed.generator(SLIP_STREAM);
         self.slip.wandering = [(); 2].map(|()| {
             let normal: f64 = StandardNormal.sample(&mut rng);
@@ -378,6 +391,9 @@ impl DifferentialRover {
     /// From now on, the left and the right wheel slip by these parts of their way, on top of what they
     /// [always](Self::with_slip) do: 0 on a good floor, and 1 for a wheel that spins on the spot. The floor gets hold of the wheels, or
     /// loses it, with the time constant with which the wheels answer.
+    ///
+    /// Any finite number is allowed. Below 0, a wheel goes farther than it turns, as one that slides down a ramp does. Above 1, it goes
+    /// the other way than it turns, as when something pushes the robot back.
     ///
     /// # Errors
     ///

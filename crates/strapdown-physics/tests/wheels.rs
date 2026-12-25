@@ -12,9 +12,9 @@ use rand_distr::{Distribution, StandardNormal};
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Time, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, time, velocity};
 use strapdown::{
-    DifferentialDrive, EncoderConfig, Estimator, Geodetic, LatitudeLongitude, Micros, OdometrySample, PlanarConfig,
-    PlanarNavigator, PlanarPose, PlanarStart, Plant, SensorEvent, SensorSample, SensorSource, SourceId, TangentPlane,
-    WheelRates, WheelTicks,
+    DifferentialDrive, EncoderConfig, Estimator, Geodetic, LatitudeLongitude, Micros, NavError, OdometrySample,
+    PlanarConfig, PlanarNavigator, PlanarPose, PlanarStart, Plant, SensorEvent, SensorSample, SensorSource, SourceId,
+    TangentPlane, WheelRates, WheelTicks,
 };
 use strapdown_physics::{
     DifferentialRover, ImuErrors, RoverConfig, RoverEncoders, Seed, SensorErrors, SensorSuite, SimulatedPlant,
@@ -218,7 +218,20 @@ fn a_wheel_that_spins_says_that_the_robot_moves() {
     rover.set_slip(1.0, 0.0).unwrap();
     let (_, turned) = way(&drive(&mut rover, ahead, 1));
     assert!(turned.abs() < 1e-3 && rover.pose().heading < degrees(-50.0));
-    assert!(rover.set_slip(f64::NAN, 0.0).is_err());
+}
+
+#[test]
+fn slip_below_zero_goes_farther_and_above_one_the_other_way() {
+    let ahead = stated().wheel_rates(speed(0.2), turning(0.0));
+    for (slip, expected) in [(-1.0, 2.0), (2.0, -1.0)] {
+        let mut rover = rover(stated(), None, false, 1);
+        rover.set_slip(slip, slip).unwrap();
+        drive(&mut rover, ahead, 2);
+        let before = rover.pose();
+        drive(&mut rover, ahead, 5);
+        let north = (rover.pose().north - before.north).value;
+        assert!((north - expected).abs() < 1e-3, "{slip}: {north}");
+    }
 }
 
 #[test]
@@ -249,28 +262,45 @@ fn slip_has_its_size_and_repeats_with_its_seed() {
 
 #[test]
 fn unusable_wheels_are_refused() {
-    let refused = |change: fn(&mut RoverEncoders)| {
-        let mut encoders = encoders();
-        change(&mut encoders);
-        let config = RoverConfig {
-            encoders: Some(encoders),
-            ..RoverConfig::new(plane(), stated())
-        };
+    let error = |change: fn(&mut RoverConfig, &mut RoverEncoders)| {
+        let (mut config, mut encoders) = (RoverConfig::new(plane(), stated()), encoders());
+        change(&mut config, &mut encoders);
+        config.encoders = Some(encoders);
         let sensors = SensorSuite::new(SensorErrors::new(ImuErrors::perfect()), Seed::single(1)).unwrap();
-        DifferentialRover::new(config, sensors, Micros(0), PlanarPose::default()).is_err()
+        DifferentialRover::new(config, sensors, Micros(0), PlanarPose::default()).err()
     };
-    assert!(!refused(|_| {}));
-    assert!(refused(|encoders| encoders.interval = Micros(0)));
-    assert!(refused(|encoders| encoders.config.ticks_per_turn = 0));
-    let slips = |change: fn(&mut WheelSlip)| {
+    assert_eq!(error(|_, _| {}), None);
+    assert!(is_invalid(error(|_, encoders| encoders.interval = Micros(0))));
+    assert!(is_invalid(error(|_, encoders| encoders.config.ticks_per_turn = 0)));
+    assert!(is_not_finite(error(|_, encoders| encoders.config.slip *= f64::NAN)));
+    assert!(is_invalid(error(|config, _| config.wheel_lag *= 0.0)));
+    assert!(is_not_finite(error(|config, _| config.wheel_lag *= f64::NAN)));
+    assert!(is_not_finite(error(|config, _| config.fastest_wheel *= f64::INFINITY)));
+}
+
+#[test]
+fn unusable_slip_is_refused() {
+    let error = |change: fn(&mut WheelSlip)| {
         let mut slip = slip();
         change(&mut slip);
-        rover(stated(), None, false, 1).with_slip(slip, Seed::single(1)).is_ok()
+        rover(stated(), None, false, 1).with_slip(slip, Seed::single(1)).err()
     };
-    assert!(slips(|_| {}));
-    assert!(!slips(|slip| slip.deviation = -0.1));
-    assert!(!slips(|slip| slip.deviation = f64::NAN));
-    assert!(!slips(|slip| slip.time_constant *= 0.0));
+    assert_eq!(error(|_| {}), None);
+    assert!(is_invalid(error(|slip| slip.deviation = -0.1)));
+    assert!(is_not_finite(error(|slip| slip.deviation = f64::NAN)));
+    assert!(is_invalid(error(|slip| slip.time_constant *= 0.0)));
+    assert!(is_invalid(error(|slip| slip.time_constant *= -1.0)));
+    assert!(is_not_finite(error(|slip| slip.time_constant *= f64::INFINITY)));
+    let mut robot = rover(stated(), None, false, 1);
+    assert!(is_not_finite(robot.set_slip(f64::NAN, 0.0).err()));
+}
+
+const fn is_invalid(error: Option<NavError>) -> bool {
+    matches!(error, Some(NavError::Invalid { .. }))
+}
+
+const fn is_not_finite(error: Option<NavError>) -> bool {
+    matches!(error, Some(NavError::NonFinite { .. }))
 }
 
 // The navigator.
@@ -351,20 +381,17 @@ const SUREST: f64 = 1.5;
 #[test]
 fn encoders_alone_know_how_far_they_are_off() {
     let score = score(mixed, false);
-    eprintln!("{score:?}");
     assert!(score[0] < SUREST && score[1] < SUREST, "{score:?}");
 }
 
 #[test]
 fn encoders_with_an_imu_know_how_far_they_are_off() {
     let score = score(mixed, true);
-    eprintln!("{score:?}");
     assert!(score[0] < SUREST && score[1] < SUREST, "{score:?}");
 }
 
 #[test]
 fn a_robot_that_turns_on_the_spot_knows_how_far_it_is_off() {
     let score = score(on_the_spot, false);
-    eprintln!("{score:?}");
     assert!(score[0] < SUREST && score[1] < SUREST, "{score:?}");
 }
