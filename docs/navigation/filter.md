@@ -55,6 +55,15 @@ recording that is [shipped here](../tool/replay.md), both do about equally well.
 **The numbers of a data sheet are for a sensor on a table.** In flight, vibration makes the noise several times as
 large, here five times. If the filter believes in too little noise, it is too sure of itself and rejects good fixes.
 
+A [config](../tool/replay.md#the-config) can name an IMU of the [catalogue](../simulator.md#sensors-that-can-be-bought) and that factor:
+
+```toml
+[[estimator]]
+kind = "ekf"
+imu = "bmi088"
+imu_noise_scale = 5.0
+```
+
 ### The antenna
 
 A receiver measures where its antenna is. `InsConfig::gnss_lever_arm` says where that is from the point that you

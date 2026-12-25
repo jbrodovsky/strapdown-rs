@@ -31,7 +31,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use serde::de::value::SeqAccessDeserializer;
-use serde::de::{DeserializeOwned, SeqAccess, Visitor};
+use serde::de::{DeserializeOwned, Error as _, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use strapdown::uom::si::f64::MagneticFluxDensity;
 use strapdown::uom::si::magnetic_flux_density::microtesla;
@@ -40,6 +40,7 @@ use strapdown::{
     AccelBiasWalk, AccelNoise, BaroBiasWalk, Body, GateConfig, GyroBiasWalk, GyroNoise, InsConfig, InsNoise,
     MagBiasWalk, Micros, NavError, Position, Vec3,
 };
+use strapdown_physics::ImuModel;
 
 use crate::replay::ReplayError;
 
@@ -216,18 +217,26 @@ pub struct EstimatorConfig {
     pub name: Option<String>,
     /// Which estimator it is.
     pub kind: EstimatorKind,
-    /// Accelerometer noise, in m/s^2 per square root of a hertz.
-    #[serde(default = "default_accel_noise")]
-    pub accel_noise_m_s2_per_sqrt_hz: f64,
-    /// Gyroscope noise, in rad/s per square root of a hertz.
-    #[serde(default = "default_gyro_noise")]
-    pub gyro_noise_rad_s_per_sqrt_hz: f64,
-    /// The random walk of the accelerometer bias, in m/s^2 per square root of a second.
-    #[serde(default = "default_accel_bias_walk")]
-    pub accel_bias_walk_m_s2_per_sqrt_s: f64,
-    /// The random walk of the gyroscope bias, in rad/s per square root of a second.
-    #[serde(default = "default_gyro_bias_walk")]
-    pub gyro_bias_walk_rad_s_per_sqrt_s: f64,
+    /// Which IMU it is, for its noise. In a config file, its [name](ImuModel::name).
+    #[serde(default, deserialize_with = "imu_model")]
+    pub imu: Option<ImuModel>,
+    /// What the noise of [`imu`](Self::imu) is multiplied by, because the vehicle shakes it. It must be positive. `None`
+    /// is 1, and the only choice without `imu`.
+    #[serde(default)]
+    pub imu_noise_scale: Option<f64>,
+    /// Accelerometer noise, in m/s^2 per square root of a hertz. `None` is that of [`imu`](Self::imu), or 0.05
+    /// without one.
+    #[serde(default)]
+    pub accel_noise_m_s2_per_sqrt_hz: Option<f64>,
+    /// Gyroscope noise, in rad/s per square root of a hertz. `None` is that of [`imu`](Self::imu), or 1e-3 without one.
+    #[serde(default)]
+    pub gyro_noise_rad_s_per_sqrt_hz: Option<f64>,
+    /// The random walk of the accelerometer bias, in m/s^2 per square root of a second. `None` is 1e-3.
+    #[serde(default)]
+    pub accel_bias_walk_m_s2_per_sqrt_s: Option<f64>,
+    /// The random walk of the gyroscope bias, in rad/s per square root of a second. `None` is 1e-5.
+    #[serde(default)]
+    pub gyro_bias_walk_rad_s_per_sqrt_s: Option<f64>,
     /// What the standard deviations that the GNSS receiver states are multiplied by, for position
     /// and velocity. It must be positive.
     #[serde(default = "default_gnss_scale")]
@@ -281,21 +290,22 @@ pub struct EstimatorConfig {
     pub heading_search: bool,
 }
 
-const fn default_accel_noise() -> f64 {
-    0.05
+/// The IMU whose name a config has.
+fn imu_model<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<ImuModel>, D::Error> {
+    let Some(name) = Option::<String>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
+    ImuModel::from_name(&name).map(Some).ok_or_else(|| {
+        let known = ImuModel::ALL.map(ImuModel::name).join("`, `");
+        D::Error::custom(format!("unknown IMU `{name}`, expected one of `{known}`"))
+    })
 }
 
-const fn default_gyro_noise() -> f64 {
-    1e-3
-}
-
-const fn default_accel_bias_walk() -> f64 {
-    1e-3
-}
-
-const fn default_gyro_bias_walk() -> f64 {
-    1e-5
-}
+/// The defaults of the noise settings, which suit a phone in a car.
+const ACCEL_NOISE: f64 = 0.05;
+const GYRO_NOISE: f64 = 1e-3;
+const ACCEL_BIAS_WALK: f64 = 1e-3;
+const GYRO_BIAS_WALK: f64 = 1e-5;
 
 const fn default_gnss_scale() -> f64 {
     1.0
@@ -366,10 +376,12 @@ impl EstimatorConfig {
         Self {
             name: None,
             kind,
-            accel_noise_m_s2_per_sqrt_hz: default_accel_noise(),
-            gyro_noise_rad_s_per_sqrt_hz: default_gyro_noise(),
-            accel_bias_walk_m_s2_per_sqrt_s: default_accel_bias_walk(),
-            gyro_bias_walk_rad_s_per_sqrt_s: default_gyro_bias_walk(),
+            imu: None,
+            imu_noise_scale: None,
+            accel_noise_m_s2_per_sqrt_hz: None,
+            gyro_noise_rad_s_per_sqrt_hz: None,
+            accel_bias_walk_m_s2_per_sqrt_s: None,
+            gyro_bias_walk_rad_s_per_sqrt_s: None,
             gnss_scale: default_gnss_scale(),
             gnss_lever_arm_m: [0.0; 3],
             gate: default_gate(),
@@ -393,29 +405,7 @@ impl EstimatorConfig {
 
     /// Checks that the settings can be used. The error names the setting.
     fn check(&self) -> Result<(), NavError> {
-        let densities = [
-            (
-                self.accel_noise_m_s2_per_sqrt_hz,
-                "accel_noise_m_s2_per_sqrt_hz: it must be finite and zero or more",
-            ),
-            (
-                self.gyro_noise_rad_s_per_sqrt_hz,
-                "gyro_noise_rad_s_per_sqrt_hz: it must be finite and zero or more",
-            ),
-            (
-                self.accel_bias_walk_m_s2_per_sqrt_s,
-                "accel_bias_walk_m_s2_per_sqrt_s: it must be finite and zero or more",
-            ),
-            (
-                self.gyro_bias_walk_rad_s_per_sqrt_s,
-                "gyro_bias_walk_rad_s_per_sqrt_s: it must be finite and zero or more",
-            ),
-        ];
-        for (density, what) in densities {
-            if !(density.is_finite() && density >= 0.0) {
-                return Err(NavError::Invalid { what });
-            }
-        }
+        self.check_imu()?;
         if !(self.gnss_scale.is_finite() && self.gnss_scale > 0.0) {
             return Err(NavError::Invalid {
                 what: "gnss_scale: it must be more than zero",
@@ -428,6 +418,59 @@ impl EstimatorConfig {
         }
         self.check_gate()?;
         self.check_baro_and_mag()
+    }
+
+    /// Checks the noise settings of the IMU.
+    fn check_imu(&self) -> Result<(), NavError> {
+        let is_bad = |setting: Option<f64>| !setting.is_none_or(|density| density.is_finite() && density >= 0.0);
+        let what = if is_bad(self.accel_noise_m_s2_per_sqrt_hz) {
+            "accel_noise_m_s2_per_sqrt_hz: it must be finite and zero or more"
+        } else if is_bad(self.gyro_noise_rad_s_per_sqrt_hz) {
+            "gyro_noise_rad_s_per_sqrt_hz: it must be finite and zero or more"
+        } else if is_bad(self.accel_bias_walk_m_s2_per_sqrt_s) {
+            "accel_bias_walk_m_s2_per_sqrt_s: it must be finite and zero or more"
+        } else if is_bad(self.gyro_bias_walk_rad_s_per_sqrt_s) {
+            "gyro_bias_walk_rad_s_per_sqrt_s: it must be finite and zero or more"
+        } else if self.imu.is_none() && self.imu_noise_scale.is_some() {
+            "imu_noise_scale: it has no use without `imu`"
+        } else if !self
+            .imu_noise_scale
+            .is_none_or(|scale| scale.is_finite() && scale > 0.0)
+        {
+            "imu_noise_scale: it must be more than zero"
+        } else if !self.imu_noise_has_a_variance() {
+            "accel_noise_m_s2_per_sqrt_hz, gyro_noise_rad_s_per_sqrt_hz or imu_noise_scale: it is too large"
+        } else {
+            return Ok(());
+        };
+        Err(NavError::Invalid { what })
+    }
+
+    /// Whether the squares of the IMU's noise, which a filter works with, are finite.
+    fn imu_noise_has_a_variance(&self) -> bool {
+        let (accel, gyro) = self.imu_noise();
+        [accel.si(), gyro.si()]
+            .iter()
+            .all(|density| (density * density).is_finite())
+    }
+
+    /// The noise of the IMU. A number that is set wins over that of the model, and that over the default.
+    fn imu_noise(&self) -> (AccelNoise, GyroNoise) {
+        let model = self
+            .imu
+            .map(|model| model.errors().with_vibration(self.imu_noise_scale.unwrap_or(1.0)));
+        let accel = AccelNoise::per_root_hertz::<acceleration::meter_per_second_squared>;
+        let gyro = GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>;
+        (
+            self.accel_noise_m_s2_per_sqrt_hz
+                .map(accel)
+                .or_else(|| model.map(|model| model.accel_noise))
+                .unwrap_or_else(|| accel(ACCEL_NOISE)),
+            self.gyro_noise_rad_s_per_sqrt_hz
+                .map(gyro)
+                .or_else(|| model.map(|model| model.gyro_noise))
+                .unwrap_or_else(|| gyro(GYRO_NOISE)),
+        )
     }
 
     /// Checks the settings of the gate, which only make sense if it is on.
@@ -515,21 +558,18 @@ impl EstimatorConfig {
         };
         let baro_bias_walk = self.baro_bias_walk_m_per_sqrt_h.unwrap_or(BARO_BIAS_WALK);
         let mag_bias_walk = self.mag_bias_walk_ut_per_sqrt_h.unwrap_or(MAG_BIAS_WALK);
+        let (accel, gyro) = self.imu_noise();
         let mut config = InsConfig {
             gnss_lever_arm: self.lever_arm(),
             gate: self.gate.then_some(gate),
             ..InsConfig::new(InsNoise {
-                accel: AccelNoise::per_root_hertz::<acceleration::meter_per_second_squared>(
-                    self.accel_noise_m_s2_per_sqrt_hz,
-                ),
-                gyro: GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(
-                    self.gyro_noise_rad_s_per_sqrt_hz,
-                ),
+                accel,
+                gyro,
                 accel_bias: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(
-                    self.accel_bias_walk_m_s2_per_sqrt_s,
+                    self.accel_bias_walk_m_s2_per_sqrt_s.unwrap_or(ACCEL_BIAS_WALK),
                 ),
                 gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(
-                    self.gyro_bias_walk_rad_s_per_sqrt_s,
+                    self.gyro_bias_walk_rad_s_per_sqrt_s.unwrap_or(GYRO_BIAS_WALK),
                 ),
                 baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(baro_bias_walk),
                 mag_bias: MagBiasWalk::per_root_hour::<microtesla>(mag_bias_walk),
@@ -547,6 +587,8 @@ mod tests {
     use core::num::NonZeroU32;
 
     use strapdown::{GateConfig, NavError};
+
+    use strapdown_physics::ImuModel;
 
     use super::EstimatorConfig;
 
@@ -576,6 +618,56 @@ mod tests {
                     gyro_noise_rad_s_per_sqrt_hz = 2.1e-3\naccel_noise_m_s2_per_sqrt_hz = 0.13";
         assert_eq!(noise(keys), [0.13, 2.1e-3, 3.3e-4, 4.7e-6].map(f64::to_bits));
         assert_eq!(noise(""), [0.05, 1e-3, 1e-3, 1e-5].map(f64::to_bits));
+    }
+
+    #[test]
+    fn an_imu_has_the_noise_of_its_model_unless_a_key_says_otherwise() {
+        let model = ImuModel::Icm42688p.errors();
+        let walks = [1e-3, 1e-5];
+        let expected = |accel, gyro| [accel, gyro, walks[0], walks[1]].map(f64::to_bits);
+        let (accel, gyro) = (model.accel_noise.si(), model.gyro_noise.si());
+        assert_eq!(noise("imu = \"icm42688p\""), expected(accel, gyro));
+        assert_eq!(
+            noise("imu = \"icm42688p\"\nimu_noise_scale = 5.0"),
+            expected(accel * 5.0, gyro * 5.0)
+        );
+        assert_eq!(
+            noise("imu = \"icm42688p\"\naccel_noise_m_s2_per_sqrt_hz = 0.13"),
+            expected(0.13, gyro)
+        );
+    }
+
+    #[test]
+    fn an_unknown_imu_is_refused_with_the_names_of_those_that_are_known() {
+        let refusal = toml::from_str::<EstimatorConfig>("kind = \"ekf\"\nimu = \"mpu6000\"").unwrap_err();
+        let expected = "unknown IMU `mpu6000`, expected one of `lsm6dso`, `icm42688p`, `bmi088`, `adis16495`";
+        assert_eq!(refusal.message(), expected);
+    }
+
+    #[test]
+    fn a_scale_must_be_positive_and_needs_an_imu() {
+        for (keys, what) in [
+            ("imu_noise_scale = 2.0", "imu_noise_scale: it has no use without `imu`"),
+            (
+                "imu = \"bmi088\"\nimu_noise_scale = 0.0",
+                "imu_noise_scale: it must be more than zero",
+            ),
+            (
+                "imu = \"bmi088\"\nimu_noise_scale = nan",
+                "imu_noise_scale: it must be more than zero",
+            ),
+            (
+                "imu = \"bmi088\"\nimu_noise_scale = 1e308",
+                "accel_noise_m_s2_per_sqrt_hz, gyro_noise_rad_s_per_sqrt_hz or imu_noise_scale: it is too large",
+            ),
+            (
+                "gyro_noise_rad_s_per_sqrt_hz = 1e200",
+                "accel_noise_m_s2_per_sqrt_hz, gyro_noise_rad_s_per_sqrt_hz or imu_noise_scale: it is too large",
+            ),
+        ] {
+            let config: EstimatorConfig = toml::from_str(&format!("kind = \"ekf\"\n{keys}")).unwrap();
+            assert_eq!(config.check(), Err(NavError::Invalid { what }));
+        }
     }
 
     #[test]
