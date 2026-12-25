@@ -11,6 +11,9 @@
 //!
 //! and say in the commit why each one moved.
 //!
+//! The package on crates.io has neither the recording nor this file. There, `import_table.rs` imports and replays a
+//! simulated drive.
+//!
 //! # What the numbers show, and what they don't
 //!
 //! - **The horizontal errors are not errors from the truth.** They are distances from fixes that the
@@ -20,12 +23,14 @@
 //! - **`keep_every_5_s`** has at most 4 s between a scored fix and one that was used. It shows whether
 //!   frames, times and signs are right, more than how good the inertial navigation is.
 //! - **`outage_120_s_60_s`** has up to 60 s of inertial navigation alone, so it depends on attitude and
-//!   biases. When this was written, 5 of the 30 outages made up half of the mean square, so the RMS is
-//!   mostly about the worst ones, and the median about the usual one. The 95th percentile and the
+//!   biases. The RMS is more than three times the median, so it is mostly about the worst ones, and
+//!   the median about the usual one. The 95th percentile and the
 //!   maximum are left out, because they hang on even fewer.
 //! - **`every_fix`** has the normalised innovation squared (NIS) per degree of freedom, which is 1 if
 //!   the stated uncertainty fits the innovations. It isn't expected to be 1 here: a receiver's errors
 //!   last from one fix to the next, and the filter takes them for independent.
+//! - The first and the last ten minutes of the drive are cut off, because they show where it began and ended. So
+//!   the vehicle already moves at the start.
 //! - The recording is a table of 1 s averages, so none of this is what the 100 Hz recording would
 //!   give. It is also one of four recordings that a prototype was run on with two settings of the
 //!   noise. One of the two became the default after all four had been seen, so this recording says
@@ -46,7 +51,7 @@ use strapdown::Micros;
 use strapdown::uom::si::f64::Time;
 use strapdown::uom::si::{length, time};
 use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
-use strapdown_cli::import::{self, Stamps, TableOptions};
+use strapdown_cli::import::{self, ImportSummary, Stamps, TableOptions};
 use strapdown_cli::replay::run;
 use strapdown_cli::score::{Withhold, score_withheld};
 
@@ -81,23 +86,24 @@ fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
 }
 
-/// The shipped recording as a log in `folder`.
-fn import_recording(folder: &Path) -> PathBuf {
+/// The shipped recording as a log in `folder`, and what the import counted. It has 1 row a second, each stamped at its
+/// start, with its real fix 0.805 s into it.
+fn import_recording(folder: &Path) -> (PathBuf, ImportSummary) {
     let table = fixture("test_data.csv");
     let log = folder.join("test_data.mcap");
     let options = TableOptions {
         stamps: Stamps::Start,
         fix_offset: Time::new::<time::second>(0.805),
     };
-    import::to_file(&table, &log, |out| import::table(&table, options, out)).unwrap();
-    log
+    let summary = import::to_file(&table, &log, |out| import::table(&table, options, out)).unwrap();
+    (log, summary)
 }
 
 /// Replays the recording in every way that the baseline has.
 fn measure() -> Numbers {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("replay_baseline");
     fs::create_dir_all(&folder).unwrap();
-    let log = import_recording(&folder);
+    let (log, _) = import_recording(&folder);
     let estimators = [EstimatorKind::Ekf, EstimatorKind::Ukf].map(EstimatorConfig::new);
     let config = ReplayConfig {
         source: Source::Recording {
@@ -206,6 +212,25 @@ fn record<'a>(measured: &'a Numbers, path: &Path) -> Result<(), Vec<&'a str>> {
         .collect();
     fs::write(path, serde_json::to_string_pretty(&rounded).unwrap() + "\n").unwrap();
     Ok(())
+}
+
+#[test]
+fn every_row_of_the_recording_is_imported() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("shipped_recording");
+    fs::create_dir_all(&folder).unwrap();
+    // 4,166 rows, 1 s apart, each complete and with a fix. The first row's fix starts the run, at the first stamp after
+    // it, which is where the second row begins. So every row but the first is an IMU sample, and every fix but the first
+    // is an event.
+    let expected = ImportSummary {
+        imu_samples: 4165,
+        fixes: 4165,
+        gaps: 0,
+        segments: 1,
+        dropped_fixes: 0,
+        skipped_samples: 0,
+        force_sign_flipped: false,
+    };
+    assert_eq!(import_recording(&folder).1, expected);
 }
 
 #[test]

@@ -12,9 +12,12 @@ cargo run --release -p strapdown-cli -- replay examples/replay.toml
 
 ```text
 estimator  segments  accepted  forced  rejected  unused  position NIS/DOF  velocity NIS/DOF
-ekf               1     10597       0       133       0             0.999             1.250
-ukf               1     10597       0       133       0             0.998             1.243
+ekf               1      8220       0       110       0             1.135             1.304
+ukf               1      8220       0       110       0             1.135             1.304
 ```
+
+The recording is a drive of 70 minutes with a phone. Ten minutes at each end are cut off, because they would show where it
+began and ended.
 
 The plot of the tracks is `target/replay/track.svg`. To see more of it, [open the log](view.md) in a viewer.
 
