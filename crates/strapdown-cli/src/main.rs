@@ -2,8 +2,10 @@
 
 use std::error::Error;
 use std::io::{self, Write};
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::thread;
 
 use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
@@ -12,6 +14,8 @@ use strapdown::uom::si::time;
 use strapdown_cli::config::{ReplayConfig, Source};
 use strapdown_cli::import::{self, ImportError, ImportSummary, SensorLoggerOptions, Stamps, TableOptions};
 use strapdown_cli::replay::{Summary, run, summary_table};
+use strapdown_cli::scenario::Scenario;
+use strapdown_cli::simulation::{Batch, repeat, simulate};
 
 /// Inertial navigation from recorded IMU and GNSS data.
 #[derive(Debug, Parser)]
@@ -37,6 +41,26 @@ enum Command {
         /// The TOML config file. Paths in it are relative to the folder in which this command runs.
         config: PathBuf,
     },
+    /// Make many simulated runs of a scenario, and print how large the errors were and whether the estimators knew.
+    ///
+    /// Each run has a seed, which settles all that is random in it. So any run can be made again, and the number of
+    /// threads doesn't change the results.
+    Simulate(SimulateArguments),
+}
+
+#[derive(Debug, Args)]
+struct SimulateArguments {
+    /// The TOML file of the scenario.
+    scenario: PathBuf,
+    /// On how many threads [default: one for each core].
+    #[arg(long)]
+    threads: Option<NonZeroUsize>,
+    /// Make only the run with this seed.
+    #[arg(long, conflicts_with = "threads")]
+    seed: Option<u64>,
+    /// Write that run to a log, replacing any file there.
+    #[arg(long, value_name = "FILE.mcap", requires = "seed")]
+    log: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -124,6 +148,15 @@ fn import_recording(arguments: &ImportArguments) -> Result<ImportSummary, Import
     }
 }
 
+fn simulate_scenario(arguments: &SimulateArguments) -> Result<Batch, Box<dyn Error>> {
+    let scenario = Scenario::read(&arguments.scenario)?;
+    if let Some(seed) = arguments.seed {
+        return Ok(repeat(&scenario, seed, arguments.log.as_deref())?);
+    }
+    let cores = || thread::available_parallelism().unwrap_or(NonZeroUsize::MIN);
+    Ok(simulate(&scenario, arguments.threads.unwrap_or_else(cores))?)
+}
+
 /// What to print once a command is done.
 struct Done {
     /// For the standard output.
@@ -137,6 +170,10 @@ fn execute(command: &Command) -> Result<Done, Box<dyn Error>> {
     Ok(match command {
         Command::Import(arguments) => Done {
             results: format!("{}\n", import_recording(arguments)?),
+            warnings: Vec::new(),
+        },
+        Command::Simulate(arguments) => Done {
+            results: simulate_scenario(arguments)?.to_string(),
             warnings: Vec::new(),
         },
         Command::Replay { config } => {

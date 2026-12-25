@@ -1024,6 +1024,7 @@ dependencies = [
  "mcap",
  "rand_chacha",
  "rand_core",
+ "rand_distr",
  "serde",
  "serde_json",
  "strapdown",
@@ -1043,6 +1044,7 @@ dependencies = [
  "rand_core",
  "rand_distr",
  "strapdown",
+ "strapdown-cli",
  "strapdown-physics",
 ]
 

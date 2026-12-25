@@ -1,8 +1,8 @@
 # strapdown-cli
 
 The command-line tool of [strapdown](https://github.com/jbrodovsky/strapdown-rs/tree/v2), in
-development. The binary is `strapdown`. It has two commands: `import` turns a recording into a log, and
-`replay` runs a log through any number of estimators.
+development. The binary is `strapdown`. It has three commands: `import` turns a recording into a log,
+`replay` runs a log through any number of estimators, and `simulate` makes many simulated runs, whose truth is known.
 
 ## Importing a recording
 
@@ -293,6 +293,60 @@ fn main() -> Result<(), ReplayError> {
 To keep the INS and change only its filter, make an `Ins` around your own instead. For the settings of a
 config, `EstimatorConfig::ins_config` gives those of the INS. The documentation of `replay_estimators` has
 an example.
+
+## Simulating many runs
+
+```bash
+cargo run --release -p strapdown-cli -- simulate examples/simulate.toml
+cargo run --release -p strapdown-cli -- simulate examples/simulate.toml --seed 17 --log target/run-17.mcap
+```
+
+The first makes every run of a scenario, on all cores or on as many `--threads` as you say, and prints how large the errors
+were and whether the estimators knew. The second makes one of them again, bit for bit, and writes its log.
+[The guide](../../docs/tool/simulate.md) explains the output.
+
+An unknown key is an error. These are all of them, and what they are if they are left out:
+
+| Key | Default | |
+|---|---|---|
+| **`[runs]`** | | |
+| `count` | needed | how many runs, up to 1 000 000 |
+| `duration_s` | needed | how long each is |
+| `first_seed` | 1 | the others have the numbers after it |
+| `scored_from_s` | 0 | errors before this don't count |
+| `scored_every_s` | 1 | from one look at the errors to the next |
+| `moments` | 10 | how often in a run the estimators are asked how wrong they may be |
+| **`[vehicle]`** | | |
+| `kind` | needed | `still`, `weave`, or, for a program that commands it, `x500` or `own` |
+| `heading_deg` | 0 | of `still` and `x500` |
+| `speed_m_s`, `acceleration_m_s2`, `period_s`, `roll_rate_rad_s`, `roll_frequency_hz` | 25, 6, 12, 0.6, 2 | of `weave` |
+| **`[place]`** | | |
+| `latitude_deg`, `longitude_deg`, `height_m` | 45, 10, 100 | where the vehicle starts |
+| `date` | none | the day, which a magnetometer needs |
+| **`[weather]`** | calm | only for a vehicle that flies |
+| `wind_ned_m_s` | needed | towards the north, the east and down |
+| `gusts` | none | `speed_at_20_feet_m_s`, `height_above_ground_m` and `airspeed_m_s` |
+| **`[sensors]`** | | |
+| `imu` | needed | `lsm6dso`, `icm42688p`, `bmi088` or `adis16495` |
+| `imu_noise_scale` | 1 | what the noise is multiplied by, because the vehicle shakes |
+| `imu_interval_s` | 0.01 | |
+| `accel_bias_walk_m_s2_per_sqrt_s`, `gyro_bias_walk_rad_s_per_sqrt_s` | 0 | |
+| **`[sensors.gnss]`** | no receiver | |
+| `position_ned_m`, `velocity_ned_m_s` | 1.5, 1.5, 3 and 0.1, 0.1, 0.2 | standard deviations |
+| `interval_s`, `delay_s` | 1, 0 | |
+| `lever_arm_m` | 0, 0, 0 | forward, right and down |
+| **`[sensors.baro]`** | no barometer | `noise_pa` is 1.3 and `interval_s` 0.02 |
+| **`[sensors.mag]`** | no magnetometer | `noise_ut` is 0.015 and `interval_s` 0.01 |
+| **`[start]`** | | standard deviations of the errors at the start, which the estimators are told |
+| `position_m`, `velocity_m_s`, `tilt_deg`, `heading_deg` | 2, 0.2, 1, 2 | |
+| `accel_bias_m_s2`, `gyro_bias_rad_s`, `baro_bias_m`, `mag_bias_ut` | 0.03, 0.001, 4, 0.5 | the sensors have them too |
+| **`[[fault]]`** | none | lasts from `from_s` to `until_s`, or to the end |
+| `kind = "outage"` | | silences the `sensor`: `gnss`, `baro` or `mag` |
+| `kind = "gnss_offset"` | | moves the fixes by `offset_ned_m` |
+| `kind = "imu_bias"` | | adds `accel_m_s2` and `gyro_rad_s` |
+| **`[[estimator]]`** | needed | [as for a replay](#replaying-a-log). The first one is what a commander knows |
+
+A program can bring a vehicle and what commands it: see `strapdown_cli::simulation`.
 
 ## Logs
 

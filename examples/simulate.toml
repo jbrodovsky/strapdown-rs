@@ -1,0 +1,49 @@
+# A thousand runs of a vehicle that weaves for two minutes and has no GNSS fix for the last 30 s. From the repository root:
+#
+#   cargo run --release -p strapdown-cli -- simulate examples/simulate.toml
+#
+# and one of them again, with a log to look at:
+#
+#   cargo run --release -p strapdown-cli -- simulate examples/simulate.toml --seed 17 --log target/run-17.mcap
+#
+# Every other key and its default are in the documentation of `strapdown_cli::scenario`.
+
+[runs]
+count = 1000
+duration_s = 120.0
+scored_from_s = 30.0
+
+[vehicle]
+kind = "weave"
+
+[sensors]
+imu = "bmi088"
+imu_noise_scale = 5.0
+accel_bias_walk_m_s2_per_sqrt_s = 1e-4
+gyro_bias_walk_rad_s_per_sqrt_s = 1e-6
+
+[sensors.gnss]
+position_ned_m = [1.5, 1.5, 3.0]
+velocity_ned_m_s = [0.1, 0.1, 0.2]
+
+[[fault]]
+kind = "outage"
+sensor = "gnss"
+from_s = 90.0
+
+# This one is told the truth about its sensors.
+[[estimator]]
+name = "ekf"
+kind = "ekf"
+imu = "bmi088"
+imu_noise_scale = 5.0
+accel_bias_walk_m_s2_per_sqrt_s = 1e-4
+gyro_bias_walk_rad_s_per_sqrt_s = 1e-6
+
+# This one believes the datasheet, and doesn't know that the vehicle shakes its IMU.
+[[estimator]]
+name = "ekf, datasheet"
+kind = "ekf"
+imu = "bmi088"
+accel_bias_walk_m_s2_per_sqrt_s = 1e-4
+gyro_bias_walk_rad_s_per_sqrt_s = 1e-6

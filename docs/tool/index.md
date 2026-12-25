@@ -1,12 +1,12 @@
 # The command-line tool
 
-`strapdown` runs recorded sensor data through the navigation, without a program of your own. It has two commands, and
-[Import and replay](replay.md) shows both:
+`strapdown` runs recorded or simulated sensor data through the navigation, without a program of your own. Its commands are:
 
 | Command | What it does |
 |---|---|
-| `import` | turns a recording of real sensors into a log |
-| `replay` | runs a log through one or more estimators |
+| `import` | [turns a recording](replay.md) of real sensors into a log |
+| `replay` | [runs a log through](replay.md) one or more estimators |
+| `simulate` | [makes many simulated runs](simulate.md), and says how large the errors were and whether the estimators knew |
 
 Run it from the repository:
 

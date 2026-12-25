@@ -4,6 +4,7 @@
 //! events, and the solutions and reports of a replay. See [`log`]. An importer turns a recording
 //! into one. See [`import`]. A replay runs a log through the estimators that a [`config`] names.
 //! See [`mod@replay`], and [`score`] for how far an estimator is from the fixes that it wasn't given.
+//! A [`simulation`] makes many runs of a [`scenario`] instead, whose truth is known.
 
 pub mod config;
 pub mod files;
@@ -13,7 +14,9 @@ pub mod magnetic_field;
 mod outcomes;
 pub mod plot;
 pub mod replay;
+pub mod scenario;
 pub mod score;
+pub mod simulation;
 pub mod table;
 
 pub use files::FileError;

@@ -51,7 +51,7 @@ pub use named::NamedEstimator;
 
 use at_rest::starts_at_rest;
 use by_history::InsByHistory;
-use named::check_names;
+pub(crate) use named::check_names;
 
 /// An INS whose filter was chosen when the program ran, by an [`EstimatorConfig`].
 ///
@@ -607,7 +607,7 @@ fn replay_from(
     if estimators.is_empty() {
         return Err(ReplayError::NoEstimator { log: log.to_owned() });
     }
-    check_names(&estimators)?;
+    check_names(&estimators.iter().map(|estimator| estimator.name.as_str()))?;
     let solution_interval = output
         .solution_interval()
         .ok_or_else(|| ReplayError::SolutionInterval {

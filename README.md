@@ -37,7 +37,7 @@ does. Until then, `uvx --with-requirements docs/requirements.txt mkdocs serve` s
 |---|---|---|
 | [`strapdown`](crates/strapdown/) | Navigation: units and frames, the Earth, the state and its mechanization, alignment, and the inertial navigation system | yes |
 | [`strapdown-physics`](crates/strapdown-physics/) | The simulated world: sensors, vehicles, wind and ground | yes |
-| [`strapdown-cli`](crates/strapdown-cli/) | The `strapdown` command: import and replay, with logs and plots | no |
+| [`strapdown-cli`](crates/strapdown-cli/) | The `strapdown` command: import, replay and simulate, with logs and plots | no |
 
 The mathematics of filters is in `estimate`, not here.
 
@@ -76,7 +76,7 @@ stand on flat ground, land on it and slide over it, and a launcher brings the ai
 
 [`strapdown-cli`](crates/strapdown-cli/) has the log format: MCAP files of start states, sensor
 events, solutions and measurement reports, written and read as a stream. Its command-line tool,
-`strapdown`, has two commands. `import` turns a recording into a log. It reads a folder of the Sensor
+`strapdown`, has three commands. `import` turns a recording into a log. It reads a folder of the Sensor
 Logger phone app, or a table as v1 replayed it:
 
 ```bash
@@ -99,6 +99,9 @@ cargo run --release -p strapdown-cli -- replay examples/replay.toml
 ```
 
 The plot is then in `target/replay/track.svg`.
+
+`simulate` makes many runs of a [scenario](examples/simulate.toml), each with its own seed, and says how large the errors were
+and whether the estimators knew. [The guide](docs/tool/simulate.md) shows it.
 
 In a [first comparison](benchmarks/RESULTS.md) on 22 phone recordings of drives, none of strapdown's
 EKF, `fusion-nav` and PX4's EKF2 was the best throughout. With tuned noise settings, strapdown and
