@@ -292,7 +292,9 @@ pub struct EstimatorConfig {
 
 /// The IMU whose name a config has.
 fn imu_model<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<ImuModel>, D::Error> {
-    let name = String::deserialize(deserializer)?;
+    let Some(name) = Option::<String>::deserialize(deserializer)? else {
+        return Ok(None);
+    };
     ImuModel::from_name(&name).map(Some).ok_or_else(|| {
         let known = ImuModel::ALL.map(ImuModel::name).join("`, `");
         D::Error::custom(format!("unknown IMU `{name}`, expected one of `{known}`"))
@@ -436,10 +438,20 @@ impl EstimatorConfig {
             .is_none_or(|scale| scale.is_finite() && scale > 0.0)
         {
             "imu_noise_scale: it must be more than zero"
+        } else if !self.imu_noise_has_a_variance() {
+            "accel_noise_m_s2_per_sqrt_hz, gyro_noise_rad_s_per_sqrt_hz or imu_noise_scale: it is too large"
         } else {
             return Ok(());
         };
         Err(NavError::Invalid { what })
+    }
+
+    /// Whether the squares of the IMU's noise, which a filter works with, are finite.
+    fn imu_noise_has_a_variance(&self) -> bool {
+        let (accel, gyro) = self.imu_noise();
+        [accel.si(), gyro.si()]
+            .iter()
+            .all(|density| (density * density).is_finite())
     }
 
     /// The noise of the IMU. A number that is set wins over that of the model, and that over the default.
@@ -643,6 +655,14 @@ mod tests {
             (
                 "imu = \"bmi088\"\nimu_noise_scale = nan",
                 "imu_noise_scale: it must be more than zero",
+            ),
+            (
+                "imu = \"bmi088\"\nimu_noise_scale = 1e308",
+                "accel_noise_m_s2_per_sqrt_hz, gyro_noise_rad_s_per_sqrt_hz or imu_noise_scale: it is too large",
+            ),
+            (
+                "gyro_noise_rad_s_per_sqrt_hz = 1e200",
+                "accel_noise_m_s2_per_sqrt_hz, gyro_noise_rad_s_per_sqrt_hz or imu_noise_scale: it is too large",
             ),
         ] {
             let config: EstimatorConfig = toml::from_str(&format!("kind = \"ekf\"\n{keys}")).unwrap();
