@@ -60,6 +60,10 @@ pub struct SensorLoggerOptions {
 /// from magnetic north, and on an iPhone one to north, west, up, from true north. That difference
 /// between the norths is ignored. The heading comes from a compass, which can be far off in a vehicle.
 ///
+/// **An iPhone's altitude of exactly 0 is taken as missing**, whatever accuracy it states. The fixes that it gets from a
+/// car's receiver have no altitude, and the phone writes 0 and an accuracy of some 10 m. Such a fix is written at a height
+/// of 0 with the standard deviation of a missing accuracy, which is 1000 m. On Android 0 is a height as any other.
+///
 /// From version 1.51 on, the app changes an iPhone's quaternions if its setting "Standardise Units &
 /// Frames" is on, and does not say how. Such a recording is refused. So is one that may be such a
 /// recording, because its version or the setting cannot be read.
@@ -96,7 +100,7 @@ pub fn sensor_logger(
     let platform = Platform::read(&folder.join("Metadata.csv"))?;
     let attitudes = read_attitudes(&folder.join("Orientation.csv"), platform, origin)?;
     let fix_path = first_that_exists(folder, "LocationGps.csv", "Location.csv")?;
-    let fixes = read_fixes(&fix_path, origin, fix_offset)?;
+    let fixes = read_fixes(&fix_path, platform, origin, fix_offset)?;
 
     let mut readings = accelerometer.at_the_stamps_of(&gyroscope);
     if readings.is_empty() {
@@ -368,6 +372,15 @@ impl Platform {
             Self::Iphone => north_west_up_to_ned() * Rot::<Body, NorthWestUp>::from_raw(quaternion),
         }
     }
+
+    /// Whether a receiver measured this `height`, in metres. An iPhone writes exactly 0 for one that it wasn't given, as
+    /// by a car's receiver, and states an accuracy all the same. On Android heights can be whole metres, so 0 is one.
+    fn measured(self, height: f64) -> bool {
+        match self {
+            Self::Android => true,
+            Self::Iphone => height != 0.0,
+        }
+    }
 }
 
 /// Whether the app may have changed the quaternions of an iPhone, going by its `version`, such as
@@ -392,10 +405,18 @@ fn read_attitudes(path: &Path, platform: Platform, origin: i64) -> Result<Vec<Ti
 
 /// The fixes in the file at `path`, each at its stamp plus `offset` microseconds. A row without a
 /// usable time or position is `None`.
-fn read_fixes(path: &Path, origin: i64, offset: i64) -> Result<Vec<Option<Timed<GnssFix>>>, ImportError> {
+fn read_fixes(
+    path: &Path,
+    platform: Platform,
+    origin: i64,
+    offset: i64,
+) -> Result<Vec<Option<Timed<GnssFix>>>, ImportError> {
     let fix = |row: Result<Row<i64, 8>, ImportError>| {
         let Row { stamp, numbers, .. } = row?;
-        let report = FixReport::from_numbers(numbers);
+        let mut report = FixReport::from_numbers(numbers);
+        if !platform.measured(report.height) {
+            report.vertical_accuracy = f64::NAN;
+        }
         let time = stamp.map(|stamp| since(stamp, origin).saturating_add(offset));
         Ok(time.zip(report.to_fix()).map(|(time, value)| Timed { time, value }))
     };
