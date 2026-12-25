@@ -29,6 +29,8 @@ Android phones and of iPhones.
   that would cost more than 1 % of a file's rows, the import is refused and names the line: one stamp
   that is an hour ahead would otherwise cost an hour of the recording. The same goes for a table.
 - If the accelerometer reads gravity upside down, every force is negated, and the summary says so.
+- An iPhone in a car can get its fixes from the car's receiver. Those have no altitude, and the phone writes 0 for it as if
+  it were good to 10 m. The import states such a height to 1000 m.
 - `--fix-offset-s <seconds>` corrects fixes that the receiver stamped late or early. See below.
 
 What it doesn't do yet:
