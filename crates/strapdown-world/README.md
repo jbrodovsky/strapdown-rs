@@ -1,6 +1,6 @@
 # strapdown-world
 
-Simulated rooms for ground robots: floor plans, and a 2D lidar that sees them.
+Simulated rooms for ground robots: floor plans, a 2D lidar that sees them, motion capture and tags.
 
 This crate is part of strapdown v2, which is in development on the `v2` branch of
 [strapdown-rs](https://github.com/jbrodovsky/strapdown-rs). It has:
@@ -9,7 +9,9 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
   YAML file). Three plans are included: an office, a long corridor with nothing to hold on to, and a ring;
 - `Scene`, what is around a robot now. It says how far something is, and whether the robot's outline touches anything;
 - `Lidar`, which turns while the robot moves, so its scans are smeared as real ones are. It has noise, missing returns, a
-  smallest and a largest range, and a delay. The same seed gives the same scans.
+  smallest and a largest range, and a delay. The same seed gives the same scans;
+- `MotionCapture` and `TagCamera`, which show the robot where it is while they see something. A flat tag is now and then taken
+  the wrong way round, as a real one is.
 
 Everything is seen from above: there is no height. The crate allocates and reads files, so it is for simulations on a
 desktop computer and not for a microcontroller.

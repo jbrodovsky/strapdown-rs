@@ -1,6 +1,6 @@
 [package]
 name = "strapdown-world"
-description = "Simulated rooms for ground robots: floor plans, and a 2D lidar that sees them."
+description = "Simulated rooms for ground robots: floor plans, a 2D lidar that sees them, motion capture and tags."
 readme = "README.md"
 version.workspace = true
 authors.workspace = true

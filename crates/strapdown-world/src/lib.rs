@@ -4,6 +4,8 @@
 //! around a robot now: it says how far something is in a direction, and whether the robot touches anything. A [`Lidar`]
 //! looks at it from a robot that moves.
 //!
+//! [`MotionCapture`] and a [`TagCamera`] show where the robot is without GNSS, for as long as they see something.
+//!
 //! The world is flat: everything is as seen from above, and as high as the lidar. That is enough to test mapping and
 //! driving, and thousands of times faster than a 3D engine.
 //!
@@ -12,6 +14,7 @@
 //! [`DifferentialRover`](strapdown_physics::DifferentialRover).
 
 mod error;
+mod fixes;
 mod geometry;
 mod lidar;
 mod map_image;
@@ -19,6 +22,8 @@ mod plan;
 mod scene;
 
 pub use error::WorldError;
+pub use fixes::motion_capture::{Hiding, MotionCapture, MotionCaptureConfig};
+pub use fixes::tags::{Tag, TagCamera, TagCameraConfig};
 pub use geometry::Wall;
 pub use lidar::{Lidar, LidarConfig, Scan};
 pub use plan::FloorPlan;

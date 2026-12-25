@@ -10,7 +10,7 @@ use strapdown::{NavError, PlanarPose};
 
 use crate::error::check_not_negative;
 use crate::geometry::Wall;
-use crate::{WorldError, map_image};
+use crate::{Tag, WorldError, map_image};
 
 /// The walls of a building on one floor, and a good place to start from.
 ///
@@ -35,12 +35,28 @@ use crate::{WorldError, map_image};
 /// # Ok::<(), strapdown_world::WorldError>(())
 /// ```
 ///
+/// `tags` names the flat square [tags](Tag) on the walls that a [`TagCamera`](crate::TagCamera) knows. `heading_deg` is the
+/// way that a tag faces, and `size` its side:
+///
+/// ```
+/// # use strapdown_world::FloorPlan;
+/// let plan = FloorPlan::from_toml(
+///     r#"
+///     walls = [[[0.0, 0.0], [0.0, 5.0]]]
+///     tags = [{ north = 0.0, east = 2.0, heading_deg = 0.0, size = 0.2 }]
+///     "#,
+/// )?;
+/// assert_eq!(plan.tags().len(), 1);
+/// # Ok::<(), strapdown_world::WorldError>(())
+/// ```
+///
 /// [`load`](Self::load) also reads the maps that ROS tools save, a PGM image with a YAML file beside it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FloorPlan {
     name: String,
     start: PlanarPose,
     walls: Vec<Wall>,
+    tags: Vec<Tag>,
 }
 
 /// A plan as it is in a file.
@@ -52,6 +68,8 @@ struct PlanFile {
     #[serde(default)]
     start: StartFile,
     walls: Vec<Vec<[f64; 2]>>,
+    #[serde(default)]
+    tags: Vec<TagFile>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -61,6 +79,33 @@ struct StartFile {
     east: f64,
     #[serde(default)]
     heading_deg: f64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TagFile {
+    north: f64,
+    east: f64,
+    heading_deg: f64,
+    size: f64,
+}
+
+impl From<TagFile> for Tag {
+    fn from(tag: TagFile) -> Self {
+        Self {
+            place: pose(tag.north, tag.east, tag.heading_deg),
+            size: Length::new::<length::meter>(tag.size),
+        }
+    }
+}
+
+/// A pose from metres and degrees.
+fn pose(north: f64, east: f64, heading: f64) -> PlanarPose {
+    PlanarPose {
+        north: Length::new::<length::meter>(north),
+        east: Length::new::<length::meter>(east),
+        heading: Angle::new::<angle::degree>(heading),
+    }
 }
 
 impl FloorPlan {
@@ -86,7 +131,20 @@ impl FloorPlan {
             name: name.into(),
             start,
             walls,
+            tags: Vec::new(),
         })
+    }
+
+    /// The same plan with these tags on its walls, instead of those that it had.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NavError::NonFinite`] or [`NavError::Invalid`] if a number of a tag isn't finite, or its size isn't more than
+    /// zero.
+    pub fn with_tags(mut self, tags: Vec<Tag>) -> Result<Self, NavError> {
+        tags.iter().try_for_each(Tag::check)?;
+        self.tags = tags;
+        Ok(self)
     }
 
     /// Reads a plan from the text of a TOML file.
@@ -96,18 +154,15 @@ impl FloorPlan {
     /// Returns [`WorldError::Toml`] if the text isn't such a plan, and otherwise the errors of [`new`](Self::new).
     pub fn from_toml(text: &str) -> Result<Self, WorldError> {
         let file: PlanFile = toml::from_str(text)?;
-        let start = PlanarPose {
-            north: Length::new::<length::meter>(file.start.north),
-            east: Length::new::<length::meter>(file.start.east),
-            heading: Angle::new::<angle::degree>(file.start.heading_deg),
-        };
+        let start = pose(file.start.north, file.start.east, file.start.heading_deg);
         let walls = file.walls.iter().flat_map(|corners| {
             corners.iter().zip(corners.iter().skip(1)).map(|(from, to)| Wall {
                 from: Vector2::from(*from),
                 to: Vector2::from(*to),
             })
         });
-        Ok(Self::new(file.name, start, walls.collect())?)
+        let plan = Self::new(file.name, start, walls.collect())?;
+        Ok(plan.with_tags(file.tags.into_iter().map(Tag::from).collect())?)
     }
 
     /// Reads a plan from a file: a TOML file, or the YAML file of a map that ROS tools saved (`map_server`, `slam_toolbox`
@@ -133,7 +188,8 @@ impl FloorPlan {
         Ok(Self::new(name, PlanarPose::default(), walls)?)
     }
 
-    /// An office floor of 16 by 11 m: six rooms with doors of 1 m along a corridor, and some furniture.
+    /// An office floor of 16 by 11 m: six rooms with doors of 1 m along a corridor, and some furniture. Ten tags
+    /// of 20 cm hang in the corridor.
     ///
     /// # Errors
     ///
@@ -174,6 +230,11 @@ impl FloorPlan {
     /// The walls.
     pub fn walls(&self) -> &[Wall] {
         &self.walls
+    }
+
+    /// The tags on the walls.
+    pub fn tags(&self) -> &[Tag] {
+        &self.tags
     }
 }
 

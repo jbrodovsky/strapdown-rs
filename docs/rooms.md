@@ -1,7 +1,7 @@
-# Rooms and a lidar
+# Rooms, and what a robot sees there
 
 A robot that makes a map or avoids things needs something to see. `strapdown-world` has rooms, seen from above, and a 2D
-lidar that looks at their walls.
+lidar that looks at their walls. [Motion capture and tags](#motion-capture-and-tags) show it where it is.
 
 ```rust
 --8<-- "crates/strapdown-examples/examples/rooms.rs:scene"
@@ -11,7 +11,7 @@ Three floor plans come with it:
 
 | Plan | What it is good for |
 |---|---|
-| `FloorPlan::office()` | six rooms with furniture along a corridor, 16 by 11 m |
+| `FloorPlan::office()` | six rooms with furniture along a corridor, 16 by 11 m, with ten tags in the corridor |
 | `FloorPlan::corridor()` | 40 m with smooth walls. In the middle, nothing that the lidar sees tells how far the robot has come |
 | `FloorPlan::ring()` | a corridor of 44 m that ends where it begins |
 
@@ -60,8 +60,64 @@ it turns at 1.5 rad/s, and the end of the scan is 9 degrees off.
 
 **The same seed gives the same scans, bit for bit**, and one more wall changes only the beams that meet it.
 
+## Motion capture and tags
+
+There is no GNSS in a room. Most labs have one of two other things, and each fails in its own way.
+
+**Motion capture** is exact, frequent and a little late. It sees only its volume, and loses the robot whenever somebody stands
+in the way. Then nothing comes, and no message says so:
+
+```rust
+--8<-- "crates/strapdown-examples/examples/without_gnss.rs:ceiling"
+```
+
+**A camera that looks at tags** knows where each tag hangs. `TagCamera` puts the four corners of a tag into a picture, adds noise to
+them, and works out from the corners where the camera is, as a real detector does. So the fix gets worse with the distance and
+with a steep angle, and a tag that is too far away, edge on or behind a wall isn't found:
+
+```rust
+--8<-- "crates/strapdown-examples/examples/without_gnss.rs:tags"
+```
+
+A plan can have tags too, in `tags` of its TOML file. Both give `Position` and `Heading` events for a `PlanarNavigator`.
+
+**A flat tag has two possible orientations.** From far away, it looks the same whether its left or its right edge is the nearer
+one, and now and then the wrong one is taken. The ambiguity, from 0 to 1, says how little the picture tells them apart. Many who use
+tags drop those above 0.2, and so does `TagCameraConfig::small()`.
+
+A robot that doesn't know where it is can begin with the first position and heading that it gets:
+
+```rust
+--8<-- "crates/strapdown-examples/examples/without_gnss.rs:start"
+```
+
+```bash
+cargo run --release -p strapdown-examples --example without_gnss
+```
+
+The robot drives along the corridor of the office and back, by where it takes itself to be. It has wheel encoders and no IMU. With
+tags, it first has to turn until it sees one:
+
+```text
+                  knows at ends at   fixes  rejected  error (cm)  worst (cm)
+  motion capture    0.02 s    66 s    6818         0        23.4        61.8
+      clear tags    2.56 s    69 s     806         6         1.8         6.2
+        all tags    2.56 s    70 s    1092        58         8.5        61.0
+```
+
+![With motion capture the error is about a millimetre until the robot leaves the volume, and then grows to 60 cm. With tags it stays below 7 cm, but jumps by up to 60 cm if ambiguous ones are used](figures/without_gnss.svg)
+
+- **Motion capture** covers only the western 9 m here. Beyond that, the encoders are all there is.
+- **Clear tags** keep the robot within a few centimetres all along the corridor.
+- **All tags**, however ambiguous, make it jump by half a metre. The navigator rejects some of the wrong ones, but believes
+  five in a row.
+
+This is one run of each, and simulated.
+
 ## What is left out
 
 - Height. A real lidar looks over a low box and under a table.
 - Glass, mirrors, and walls that a beam only grazes. Instead, a set part of all returns is missing at random.
+- Pictures. Only the corners of the tags are simulated: there is no blur, and no tag is taken for another. The camera is level,
+  and as high as the tags.
 - Beams with a width. A real one that meets an edge gives a range between the two sides.
