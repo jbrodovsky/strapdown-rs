@@ -68,6 +68,13 @@ impl RoverConfig {
         if self.step == Micros(0) {
             return invalid("rover step: zero");
         }
+        if let Some(field) = self.magnetic_field
+            && !field.si().iter().all(|number| number.is_finite())
+        {
+            return Err(NavError::NonFinite {
+                what: "rover magnetic field",
+            });
+        }
         match self.imu_interval {
             Some(Micros(0)) => invalid("imu interval: zero"),
             Some(interval) if !interval.0.is_multiple_of(self.step.0) => {

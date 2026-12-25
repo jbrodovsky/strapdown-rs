@@ -280,7 +280,9 @@ fn a_magnetometer_without_a_usable_field_is_refused() {
     assert_eq!(refusal(None), Some(NavError::Invalid { what }));
     assert!(matches!(
         refusal(Some(field * f64::NAN)),
-        Some(NavError::NonFinite { .. })
+        Some(NavError::NonFinite {
+            what: "rover magnetic field"
+        })
     ));
 }
 

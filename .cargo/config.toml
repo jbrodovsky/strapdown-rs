@@ -10,6 +10,7 @@ rustdocflags = ["--html-in-header", "katex-header.html"]
 # Rust 1.99 and later compile some comparisons of enums wrongly, so that two equal values count as different. This turns
 # off the step of LLVM that does it: https://github.com/rust-lang/rust/issues/165528. It broke a test of
 # the autopilot that was here. A RUSTFLAGS environment variable replaces this list.
+# crates/strapdown-firmware/same-bits.sh repeats these flags: change them there too.
 rustflags = ["-C", "llvm-args=-enable-dfa-jump-thread=false"]
 
 # Cargo ignores an alias that shadows a built-in subcommand, hence `docs` and not `doc`.

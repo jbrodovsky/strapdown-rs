@@ -377,9 +377,9 @@ fn steps_of_10_ms_take_an_x500_to_the_same_place() {
         *dynamics.state()
     };
     let (fine, coarse) = (turned_to_and_fro(STEP), turned_to_and_fro(Micros(10_000)));
-    let angle = (fine.attitude.inverse() * coarse.attitude).raw().angle();
+    let degrees = (fine.attitude.inverse() * coarse.attitude).raw().angle().to_degrees();
     assert!((coarse.position - fine.position).norm() < Length::new::<length::millimeter>(1.0));
-    assert!(angle.to_degrees() < 0.005, "{angle}");
+    assert!(degrees < 0.005, "{degrees}");
 }
 
 // The increments.

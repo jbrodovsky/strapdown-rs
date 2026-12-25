@@ -21,7 +21,8 @@ doesn't have one, and calculates `f64` in software.
 What was simulated on a desktop is what flies, down to the last bit. CI checks it: an x500 flies for 10 s in gusts, with an
 IMU, a GNSS receiver, a barometer and a magnetometer, and an EKF and a UKF navigate it. The flight runs on x86-64 and on a
 Cortex-M7 that QEMU emulates, with `f64` calculated by its floating-point unit and in software. All three give the
-same bits for the true state, both solutions and their covariances.
+same bits for the true state, both solutions and their covariances. The check also
+fails if a filter fuses nothing of one of the sensors.
 
 ```bash
 crates/strapdown-firmware/same-bits.sh

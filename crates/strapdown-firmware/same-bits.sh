@@ -15,15 +15,15 @@ emulate() {
         -semihosting-config enable=on,target=native -kernel "$1"
 }
 
-cargo run --release -p strapdown-firmware >"$folder/host.txt"
+cargo run --locked --release -p strapdown-firmware >"$folder/host.txt"
 cat "$folder/host.txt"
 
-cargo build --release -p strapdown-firmware --target "$target" --target-dir "$folder/software"
+cargo build --locked --release -p strapdown-firmware --target "$target" --target-dir "$folder/software"
 emulate "$folder/software/$target/release/strapdown-firmware" >"$folder/software.txt"
-diff "$folder/host.txt" "$folder/software.txt"
+diff -u "$folder/host.txt" "$folder/software.txt"
 echo "Cortex-M7, f64 in software: the same bits"
 
-cargo --config "$cortex_m7" build --release -p strapdown-firmware --target "$target" --target-dir "$folder/hardware"
+cargo --config "$cortex_m7" build --locked --release -p strapdown-firmware --target "$target" --target-dir "$folder/hardware"
 emulate "$folder/hardware/$target/release/strapdown-firmware" >"$folder/hardware.txt"
-diff "$folder/host.txt" "$folder/hardware.txt"
+diff -u "$folder/host.txt" "$folder/hardware.txt"
 echo "Cortex-M7, f64 by the floating-point unit: the same bits"
