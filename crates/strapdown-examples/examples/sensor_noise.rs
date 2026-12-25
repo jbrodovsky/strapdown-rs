@@ -3,6 +3,7 @@
 use std::io::{Write, stdout};
 use std::path::Path;
 
+use strapdown::uom::si::time;
 use strapdown::{GyroBiasWalk, Micros, RollPitchHeading, SensorSample, SensorSource};
 use strapdown_cli::allan::allan_variance;
 use strapdown_cli::noise::{ImuNoise, Stretch};
@@ -43,10 +44,10 @@ fn lie_still(duration: Micros) -> Result<(Stretch, Vec<f64>), Box<dyn std::error
 
 /// The Allan deviation in the figure. Both axes have the powers of ten.
 fn figure(sums: &[f64]) -> Figure {
-    let points = allan_variance(sums, INTERVAL.as_seconds());
+    let points = allan_variance(sums, INTERVAL.as_time());
     let (white, walk) = (imu().gyro_noise.si(), imu().gyro_bias_walk.si());
     let curve = |variance: &dyn Fn(f64) -> f64| -> Vec<(f64, f64)> {
-        let times = points.iter().map(|point| point.time);
+        let times = points.iter().map(|point| point.time.get::<time::second>());
         times
             .map(|time| (time.log10(), 0.5 * variance(time).log10()))
             .filter(|(_, deviation)| *deviation > -5.0)
@@ -54,7 +55,7 @@ fn figure(sums: &[f64]) -> Figure {
     };
     let measured = points
         .iter()
-        .map(|point| (point.time.log10(), 0.5 * point.variance.log10()));
+        .map(|point| (point.time.get::<time::second>().log10(), 0.5 * point.variance.log10()));
     Figure::new(
         "time that is averaged over (s, power of ten)",
         "Allan deviation (rad/s, power of ten)",

@@ -91,7 +91,8 @@ The command finds the $N$, $B$ and $K$ with which the measured curve is the most
 32 samples, because there the curve shows the low-pass filter of the sensor.
 
 A config has no key for $B$. The filter knows a bias that walks, and none that flickers. If $B$ is found and $K$ isn't, the bias still
-moves: a walk of about $B / \sqrt{\tau}$ covers it, with the $\tau$ at which the curve is the lowest.
+moves: a walk of about $B^2 / N$ covers it, with the two numbers of the table. Such a bias has walked by $B$ after
+$(N / B)^2$ seconds, which is about when the white noise has averaged out as far as $B$.
 
 The program that made the output and the figure is
 [`sensor_noise.rs`](https://github.com/jbrodovsky/strapdown-rs/blob/v2/crates/strapdown-examples/examples/sensor_noise.rs).

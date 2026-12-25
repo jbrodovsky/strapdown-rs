@@ -16,7 +16,7 @@ use strapdown::{
 };
 use strapdown_cli::allan::Amount;
 use strapdown_cli::log::{LogItem, LogWriter};
-use strapdown_cli::noise::{ImuNoise, NoiseError, Stretch};
+use strapdown_cli::noise::{self, ImuNoise, NoiseError, Stretch};
 use strapdown_physics::{ImuErrors, PrescribedMotion, Seed, SimulatedSensors, Stationary, VehicleId};
 
 /// Between two samples of the IMU.
@@ -45,12 +45,17 @@ fn imu() -> ImuErrors {
 
 /// What it measures in `duration` on a table that isn't level.
 fn increments(duration: Micros) -> Vec<ImuIncrement> {
+    increments_of(imu(), INTERVAL, duration, 1)
+}
+
+/// What an IMU with these errors measures there every `interval`.
+fn increments_of(errors: ImuErrors, interval: Micros, duration: Micros, seed: u64) -> Vec<ImuIncrement> {
     let attitude = RollPitchHeading {
         roll: Angle::new::<angle::degree>(5.0),
         ..RollPitchHeading::default()
     };
     let motion = PrescribedMotion::new(place(), Stationary { attitude });
-    let mut sensors = SimulatedSensors::new(motion, imu(), INTERVAL, None, duration, Seed::single(1)).unwrap();
+    let mut sensors = SimulatedSensors::new(motion, errors, interval, None, duration, Seed::single(seed)).unwrap();
     let events = std::iter::from_fn(|| sensors.next().unwrap());
     events
         .map(|event| match event.sample {
@@ -97,6 +102,11 @@ fn write_folder(folder: &Path, increments: &[ImuIncrement]) {
     fs::write(folder.join("TotalAcceleration.csv"), accelerometer).unwrap();
 }
 
+fn assert_close(amount: Amount, real: f64) {
+    let found = amount.found().unwrap();
+    assert!((found / real - 1.0).abs() < 0.1, "{found} for {real}");
+}
+
 /// Issue 502 asks for 10 %. Two days are enough for that.
 #[test]
 fn the_noise_that_was_put_in_is_found() {
@@ -107,17 +117,13 @@ fn the_noise_that_was_put_in_is_found() {
     let noise = ImuNoise::of(&stretch, Path::new("simulated")).unwrap();
     assert_eq!(noise.samples, 1_728_000);
     let put_in = imu();
-    let is_close = |amount: Amount, real: f64| {
-        let found = amount.found().unwrap();
-        assert!((found / real - 1.0).abs() < 0.1, "{found} for {real}");
-    };
     for axis in noise.accel {
-        is_close(axis.white, put_in.accel_noise.si());
-        is_close(axis.walk, put_in.accel_bias_walk.si());
+        assert_close(axis.white.map(AccelNoise::si), put_in.accel_noise.si());
+        assert_close(axis.walk.map(AccelBiasWalk::si), put_in.accel_bias_walk.si());
     }
     for axis in noise.gyro {
-        is_close(axis.white, put_in.gyro_noise.si());
-        is_close(axis.walk, put_in.gyro_bias_walk.si());
+        assert_close(axis.white.map(GyroNoise::si), put_in.gyro_noise.si());
+        assert_close(axis.walk.map(GyroBiasWalk::si), put_in.gyro_bias_walk.si());
     }
     assert_eq!(noise.warning(), None);
 }
@@ -231,4 +237,118 @@ fn a_stretch_that_is_too_short_or_constant_is_an_error() {
     }
     let error = ImuNoise::of(&stretch, Path::new("constant")).unwrap_err();
     assert!(matches!(error, NoiseError::Constant { .. }), "{error}");
+}
+
+fn noise_of(increments: &[ImuIncrement]) -> Result<ImuNoise, NoiseError> {
+    let mut stretch = Stretch::default();
+    for increment in increments {
+        stretch.push(increment);
+    }
+    ImuNoise::of(&stretch, Path::new("simulated"))
+}
+
+/// 100 recordings with six axes each, half of them with a bias that walks so fast that it hides the white noise in the
+/// long averages. A false alarm in one of a hundred would already be more than it should be.
+#[test]
+fn a_sensor_that_lies_still_gives_no_warning() {
+    let restless = ImuErrors {
+        accel_bias_walk: AccelBiasWalk::from_si(1e-3),
+        gyro_bias_walk: GyroBiasWalk::from_si(1e-4),
+        ..imu()
+    };
+    for seed in 0..50 {
+        for errors in [imu(), restless] {
+            let noise = noise_of(&increments_of(errors, INTERVAL, Micros(600_000_000), seed)).unwrap();
+            assert_eq!(noise.warning(), None, "seed {seed}");
+        }
+    }
+}
+
+#[test]
+fn a_fast_imu_shows_the_same_noise() {
+    let noise = noise_of(&increments_of(imu(), Micros(2_500), HALF_AN_HOUR, 1)).unwrap();
+    assert_eq!(noise.samples, 720_000);
+    assert_eq!(noise.warning(), None);
+    for axis in noise.gyro {
+        assert_close(axis.white.map(GyroNoise::si), imu().gyro_noise.si());
+    }
+}
+
+/// An iPhone writes gravity apart from the rest of the force.
+#[test]
+fn the_folder_of_an_iphone_gives_what_that_of_another_phone_does() {
+    let (android, iphone) = (folder("android"), folder("iphone"));
+    let increments = increments(HALF_AN_HOUR);
+    write_folder(&android, &increments);
+    write_folder(&iphone, &increments);
+    let whole = fs::read_to_string(iphone.join("TotalAcceleration.csv")).unwrap();
+    let mut gravity = String::from("time,z,y,x\n");
+    let mut rest = gravity.clone();
+    for line in whole.lines().skip(1) {
+        let fields: Vec<&str> = line.split(',').collect();
+        let [stamp, z, y, x] = fields[..] else { panic!("{line}") };
+        writeln!(gravity, "{stamp},9.75,0,0").unwrap();
+        writeln!(rest, "{stamp},{},{y},{x}", z.parse::<f64>().unwrap() - 9.75).unwrap();
+    }
+    fs::remove_file(iphone.join("TotalAcceleration.csv")).unwrap();
+    fs::write(iphone.join("Gravity.csv"), gravity).unwrap();
+    fs::write(iphone.join("Accelerometer.csv"), rest).unwrap();
+    let [android, iphone] = [android, iphone].map(|folder| strapdown_noise(&folder));
+    assert!(iphone.status.success(), "{}", text(&iphone.stderr));
+    assert_eq!(text(&iphone.stdout), text(&android.stdout));
+}
+
+#[test]
+fn a_recording_that_cannot_be_read_is_an_error() {
+    let folder = folder("errors");
+    let error = noise::read(&folder.join("missing.mcap")).unwrap_err();
+    assert!(matches!(error, NoiseError::Log(_)), "{error}");
+    let error = noise::read(&folder).unwrap_err();
+    assert!(matches!(error, NoiseError::Import(_)), "{error}");
+    let path = folder.join("garbage.mcap");
+    fs::write(&path, "not a log").unwrap();
+    let error = noise::read(&path).unwrap_err();
+    assert!(matches!(error, NoiseError::Log(_)), "{error}");
+}
+
+/// Two runs in one log, of 100 and of 300 samples.
+#[test]
+fn the_longest_run_of_a_log_is_taken() {
+    let path = folder("runs").join("runs.mcap");
+    let increments = increments(HALF_AN_HOUR);
+    let mut log = LogWriter::create(&path).unwrap();
+    let mut time = 0;
+    for run in [&increments[..100], &increments[100..400]] {
+        let start = StartState {
+            time: Micros(time),
+            ..start()
+        };
+        log.write(VehicleId(0), &LogItem::Start(start)).unwrap();
+        for increment in run {
+            time += INTERVAL.0;
+            let imu = SensorSample::Imu(*increment);
+            log.write(VehicleId(0), &event(Micros(time), Micros(time), imu))
+                .unwrap();
+        }
+    }
+    log.finish().unwrap();
+    assert_eq!(noise::read(&path).unwrap().samples(), 300);
+}
+
+#[test]
+fn a_sample_that_is_no_number_is_an_error() {
+    let mut increments = increments(HALF_AN_HOUR);
+    increments[7].angle = increments[7].angle * f64::NAN;
+    let error = noise_of(&increments).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            NoiseError::NotFinite {
+                sensor: "gyroscope",
+                axis: "x",
+                ..
+            }
+        ),
+        "{error}"
+    );
 }

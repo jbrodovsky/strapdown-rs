@@ -7,7 +7,9 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use strapdown::nalgebra::Vector3;
-use strapdown::{ImuIncrement, SensorSample, SensorSource};
+use strapdown::uom::si::f64::{Acceleration, AngularVelocity, Time};
+use strapdown::uom::si::{acceleration, angular_velocity, time};
+use strapdown::{AccelBiasWalk, AccelNoise, GyroBiasWalk, GyroNoise, ImuIncrement, Micros, SensorSample, SensorSource};
 
 use crate::allan::{self, Amount, SignalNoise, allan_variance, fit};
 use crate::import::{ImportError, imu_of_sensor_logger};
@@ -51,6 +53,16 @@ pub enum NoiseError {
         /// The axis.
         axis: &'static str,
     },
+    /// A sample isn't a finite number.
+    #[error("{}: the {sensor} has a sample along {axis} that isn't a finite number", path.display())]
+    NotFinite {
+        /// The recording.
+        path: PathBuf,
+        /// Which of the two it is.
+        sensor: &'static str,
+        /// The axis.
+        axis: &'static str,
+    },
 }
 
 /// What an IMU measured over a stretch of time without a gap, along x, y and z.
@@ -63,8 +75,7 @@ pub struct Stretch {
     forces: [Vec<f64>; 3],
     /// The sums of the angular rates from the first one on, in rad/s.
     rates: [Vec<f64>; 3],
-    /// How long it is, in seconds.
-    duration: f64,
+    duration: Micros,
 }
 
 impl Stretch {
@@ -76,10 +87,10 @@ impl Stretch {
 
     /// Adds a sample. One without a length is left out.
     pub fn push(&mut self, increment: &ImuIncrement) {
-        let seconds = increment.interval.0 as f64 * 1e-6;
-        if seconds <= 0.0 {
+        if increment.interval == Micros(0) {
             return;
         }
+        let seconds = increment.interval.as_seconds();
         // The means over the interval. So stamps that jitter don't turn gravity into noise.
         let force = increment.velocity.si() / seconds;
         let rate = increment.angle.si() / seconds;
@@ -92,7 +103,7 @@ impl Stretch {
             }
             sums.push(sums.last().unwrap_or(&0.0) + value);
         }
-        self.duration += seconds;
+        self.duration = Micros(self.duration.0.saturating_add(increment.interval.0));
     }
 }
 
@@ -149,18 +160,23 @@ pub fn read(recording: &Path) -> Result<Stretch, NoiseError> {
     Ok(stretches.finish())
 }
 
+/// The noise of one axis of an accelerometer.
+pub type AccelAxisNoise = SignalNoise<AccelNoise, Acceleration, AccelBiasWalk>;
+/// The noise of one axis of a gyroscope.
+pub type GyroAxisNoise = SignalNoise<GyroNoise, AngularVelocity, GyroBiasWalk>;
+
 /// The noise of an IMU along x, y and z.
 ///
 /// It prints as a table, and then as the lines of a [`config`](crate::config) unless there is a
 /// [warning](Self::warning).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ImuNoise {
-    /// That of the accelerometer, from m/s^2.
-    pub accel: [SignalNoise; 3],
-    /// That of the gyroscope, from rad/s.
-    pub gyro: [SignalNoise; 3],
-    /// How long the stretch is that it is from, in seconds.
-    pub duration: f64,
+    /// That of the accelerometer.
+    pub accel: [AccelAxisNoise; 3],
+    /// That of the gyroscope.
+    pub gyro: [GyroAxisNoise; 3],
+    /// How long the stretch is that it is from.
+    pub duration: Time,
     /// How many samples the stretch has.
     pub samples: usize,
 }
@@ -170,8 +186,9 @@ impl ImuNoise {
     ///
     /// # Errors
     ///
-    /// Returns [`NoiseError::TooShort`] for a stretch with fewer than [`allan::LEAST_SAMPLES`] samples, and
-    /// [`NoiseError::Constant`] if an axis always reads the same.
+    /// Returns [`NoiseError::TooShort`] for a stretch with fewer than [`allan::LEAST_SAMPLES`] samples,
+    /// [`NoiseError::NotFinite`] if a sample isn't a finite number, and [`NoiseError::Constant`] if an axis always reads
+    /// the same.
     pub fn of(stretch: &Stretch, recording: &Path) -> Result<Self, NoiseError> {
         let samples = stretch.samples();
         if samples < allan::LEAST_SAMPLES {
@@ -180,8 +197,17 @@ impl ImuNoise {
                 samples,
             });
         }
-        let interval = stretch.duration / samples as f64;
+        let duration = stretch.duration.as_time();
+        let interval = duration / samples as f64;
         let along = |sensor, axis, sums: &[f64]| {
+            // A sum that isn't finite stays that way to the end.
+            if !sums.last().is_some_and(|sum| sum.is_finite()) {
+                return Err(NoiseError::NotFinite {
+                    path: recording.to_owned(),
+                    sensor,
+                    axis,
+                });
+            }
             fit(&allan_variance(sums, interval)).ok_or_else(|| NoiseError::Constant {
                 path: recording.to_owned(),
                 sensor,
@@ -192,10 +218,44 @@ impl ImuNoise {
             Ok([along(sensor, "x", x)?, along(sensor, "y", y)?, along(sensor, "z", z)?])
         };
         Ok(Self {
-            accel: of("accelerometer", &stretch.forces)?,
-            gyro: of("gyroscope", &stretch.rates)?,
-            duration: stretch.duration,
+            accel: of("accelerometer", &stretch.forces)?.map(|noise| {
+                noise.map(
+                    AccelNoise::from_si,
+                    Acceleration::new::<acceleration::meter_per_second_squared>,
+                    AccelBiasWalk::from_si,
+                )
+            }),
+            gyro: of("gyroscope", &stretch.rates)?.map(|noise| {
+                noise.map(
+                    GyroNoise::from_si,
+                    AngularVelocity::new::<angular_velocity::radian_per_second>,
+                    GyroBiasWalk::from_si,
+                )
+            }),
+            duration,
             samples,
+        })
+    }
+
+    /// The noise of the accelerometer in SI units.
+    fn accel_in_si(&self) -> [SignalNoise; 3] {
+        self.accel.map(|noise| {
+            noise.map(
+                AccelNoise::si,
+                |instability| instability.get::<acceleration::meter_per_second_squared>(),
+                AccelBiasWalk::si,
+            )
+        })
+    }
+
+    /// The noise of the gyroscope in SI units.
+    fn gyro_in_si(&self) -> [SignalNoise; 3] {
+        self.gyro.map(|noise| {
+            noise.map(
+                GyroNoise::si,
+                |instability| instability.get::<angular_velocity::radian_per_second>(),
+                GyroBiasWalk::si,
+            )
         })
     }
 
@@ -206,7 +266,7 @@ impl ImuNoise {
                 .zip(noises)
                 .map(move |(axis, noise)| (format!("{sensor} {axis}"), noise))
         };
-        named("accelerometer", self.accel).chain(named("gyroscope", self.gyro))
+        named("accelerometer", self.accel_in_si()).chain(named("gyroscope", self.gyro_in_si()))
     }
 
     /// A warning if the signals aren't those of a sensor that lies still. The numbers then mean nothing.
@@ -219,7 +279,8 @@ impl ImuNoise {
             format!(
                 "the sensor moved or vibrated, or its temperature changed, so these numbers don't describe its noise: \
                  for the {name}, averages over {:.3} s differ by {:.2} times what they would for a sensor that lies still",
-                misfit.time, misfit.factor
+                misfit.time.get::<time::second>(),
+                misfit.factor
             )
         })
     }
@@ -233,7 +294,7 @@ fn cell(amount: Amount) -> String {
     }
 }
 
-/// The line of a config that sets `key` to the largest of `amounts`. If none was found, it is a comment that says so.
+/// The line of a config that sets `key` to the largest of the `amounts` that were found. If none was found, it is a comment that says so.
 fn setting(key: &str, amounts: [Amount; 3]) -> String {
     let found = amounts.into_iter().filter_map(Amount::found).reduce(f64::max);
     let limit = amounts.into_iter().map(Amount::at_most).fold(0.0, f64::max);
@@ -245,12 +306,9 @@ fn setting(key: &str, amounts: [Amount; 3]) -> String {
 
 impl fmt::Display for ImuNoise {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let rate = self.samples as f64 / self.duration;
-        writeln!(
-            f,
-            "The longest stretch without a gap: {:.0} s at {rate:.1} Hz\n",
-            self.duration
-        )?;
+        let seconds = self.duration.get::<time::second>();
+        let rate = self.samples as f64 / seconds;
+        writeln!(f, "The longest stretch without a gap: {seconds:.0} s at {rate:.1} Hz\n")?;
         let rows: Vec<_> = self
             .axes()
             .map(|(name, noise)| [name, cell(noise.white), cell(noise.instability), cell(noise.walk)])
@@ -269,15 +327,12 @@ impl fmt::Display for ImuNoise {
             f,
             "\n# For an estimator in a config file: the largest of the three axes."
         )?;
+        let (accel, gyro) = (self.accel_in_si(), self.gyro_in_si());
         let white = |noise: SignalNoise| noise.white;
         let walk = |noise: SignalNoise| noise.walk;
-        writeln!(f, "{}", setting("accel_noise_m_s2_per_sqrt_hz", self.accel.map(white)))?;
-        writeln!(f, "{}", setting("gyro_noise_rad_s_per_sqrt_hz", self.gyro.map(white)))?;
-        writeln!(
-            f,
-            "{}",
-            setting("accel_bias_walk_m_s2_per_sqrt_s", self.accel.map(walk))
-        )?;
-        writeln!(f, "{}", setting("gyro_bias_walk_rad_s_per_sqrt_s", self.gyro.map(walk)))
+        writeln!(f, "{}", setting("accel_noise_m_s2_per_sqrt_hz", accel.map(white)))?;
+        writeln!(f, "{}", setting("gyro_noise_rad_s_per_sqrt_hz", gyro.map(white)))?;
+        writeln!(f, "{}", setting("accel_bias_walk_m_s2_per_sqrt_s", accel.map(walk)))?;
+        writeln!(f, "{}", setting("gyro_bias_walk_rad_s_per_sqrt_s", gyro.map(walk)))
     }
 }

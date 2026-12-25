@@ -92,26 +92,21 @@ pub fn sensor_logger(
     out: &mut LogWriter,
 ) -> Result<ImportSummary, ImportError> {
     let fix_offset = offset_in_microseconds(folder, options.fix_offset)?;
-    let gyroscope_path = folder.join("Gyroscope.csv");
-    let gyroscope = imu_rows(&gyroscope_path, AXES)?;
-    let origin = gyroscope.first().map_or(0, |row| row.stamp);
-    let gyroscope = Stream::new::<angular_velocity::radian_per_second>(&gyroscope_path, gyroscope, origin)?;
-    let accelerometer = Accelerometer::read(folder, origin)?;
+    let ImuFiles {
+        mut readings,
+        origin,
+        skipped,
+        accelerometer_path,
+    } = ImuFiles::read(folder)?;
     let platform = Platform::read(&folder.join("Metadata.csv"))?;
     let attitudes = read_attitudes(&folder.join("Orientation.csv"), platform, origin)?;
     let fix_path = first_that_exists(folder, "LocationGps.csv", "Location.csv")?;
     let fixes = read_fixes(&fix_path, platform, origin, fix_offset)?;
 
-    let mut readings = accelerometer.at_the_stamps_of(&gyroscope);
-    if readings.is_empty() {
-        return Err(ImportError::NoForce {
-            path: accelerometer.path,
-        });
-    }
     let oriented = readings
         .iter()
         .filter_map(|reading| Some((reading.value.force, nearest(&attitudes, reading.time)?.value)));
-    let force_sign_flipped = force_is_reversed(&accelerometer.path, oriented)?;
+    let force_sign_flipped = force_is_reversed(&accelerometer_path, oriented)?;
     if force_sign_flipped {
         for reading in &mut readings {
             reading.value.force = -reading.value.force;
@@ -127,7 +122,7 @@ pub fn sensor_logger(
         fix_offset,
     };
     Ok(ImportSummary {
-        skipped_samples: gyroscope.skipped.saturating_add(accelerometer.skipped()),
+        skipped_samples: skipped,
         force_sign_flipped,
         ..write_runs(&recording, out)?
     })
@@ -136,18 +131,7 @@ pub fn sensor_logger(
 /// The samples of the IMU in `folder`, and the holes between them, without anything that a run needs besides. So this also
 /// reads a recording without a single fix, such as that of a phone on a table.
 pub(super) fn imu(folder: &Path) -> Result<Vec<ImuPiece>, ImportError> {
-    let gyroscope_path = folder.join("Gyroscope.csv");
-    let rows = imu_rows(&gyroscope_path, AXES)?;
-    let origin = rows.first().map_or(0, |row| row.stamp);
-    let gyroscope = Stream::new::<angular_velocity::radian_per_second>(&gyroscope_path, rows, origin)?;
-    let accelerometer = Accelerometer::read(folder, origin)?;
-    let readings = accelerometer.at_the_stamps_of(&gyroscope);
-    if readings.is_empty() {
-        return Err(ImportError::NoForce {
-            path: accelerometer.path,
-        });
-    }
-    Ok(pieces(&readings))
+    Ok(pieces(&ImuFiles::read(folder)?.readings))
 }
 
 /// The path of the file `preferred` in `folder` if there is one, and else that of `other`.
@@ -287,6 +271,42 @@ impl Accelerometer {
             })
         };
         gyroscope.samples.iter().filter_map(reading).collect()
+    }
+}
+
+/// What the files of the gyroscope and the accelerometer hold.
+struct ImuFiles {
+    /// At the stamps of the gyroscope. There is at least one.
+    readings: Vec<Timed<Reading>>,
+    /// The stamp of the gyroscope's first row, from which all times count.
+    origin: i64,
+    /// How many rows were left out.
+    skipped: usize,
+    /// The file to name if the force is wrong.
+    accelerometer_path: PathBuf,
+}
+
+impl ImuFiles {
+    fn read(folder: &Path) -> Result<Self, ImportError> {
+        let gyroscope_path = folder.join("Gyroscope.csv");
+        let rows = imu_rows(&gyroscope_path, AXES)?;
+        let origin = rows.first().map_or(0, |row| row.stamp);
+        let gyroscope = Stream::new::<angular_velocity::radian_per_second>(&gyroscope_path, rows, origin)?;
+        let accelerometer = Accelerometer::read(folder, origin)?;
+        let readings = accelerometer.at_the_stamps_of(&gyroscope);
+        let skipped = gyroscope.skipped.saturating_add(accelerometer.skipped());
+        let accelerometer_path = accelerometer.path;
+        if readings.is_empty() {
+            return Err(ImportError::NoForce {
+                path: accelerometer_path,
+            });
+        }
+        Ok(Self {
+            readings,
+            origin,
+            skipped,
+            accelerometer_path,
+        })
     }
 }
 
