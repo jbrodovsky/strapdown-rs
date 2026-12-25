@@ -16,7 +16,7 @@ ekf               1     10597       0       133       0             0.999       
 ukf               1     10597       0       133       0             0.998             1.243
 ```
 
-The plot of the tracks is `target/replay/track.svg`.
+The plot of the tracks is `target/replay/track.svg`. To see more of it, [open the log](view.md) in a viewer.
 
 **The NIS per degree of freedom** compares how far the fixes are from where the filter expected them with how far off it
 said that they may be. It is about 1 if the filter is right about its uncertainty, and larger if it is too sure of itself.
