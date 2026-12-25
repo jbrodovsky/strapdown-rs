@@ -13,7 +13,7 @@ use strapdown::{AngularRate, Body, ImuIncrement, LinearAcceleration, Ned, Rot, V
 use super::csv_file::{EastNorthUp, FIX_COLUMNS, Row, east_north_up_to_ned, in_order, rows};
 use super::order::TimeOrder;
 use super::{
-    FixReport, ImportError, ImportSummary, ImuPiece, Recording, Timed, force_is_reversed, micros,
+    Aiding, FixReport, ImportError, ImportSummary, ImuPiece, Recording, Timed, force_is_reversed, micros,
     offset_in_microseconds, write_runs,
 };
 use crate::log::LogWriter;
@@ -209,6 +209,7 @@ pub fn table(csv: &Path, options: TableOptions, out: &mut LogWriter) -> Result<I
         fixes: in_order(fixes),
         fixes_without_position,
         fix_offset,
+        aiding: Aiding::default(),
     };
     Ok(ImportSummary {
         skipped_samples,

@@ -31,11 +31,15 @@ Android phones and of iPhones.
 - If the accelerometer reads gravity upside down, every force is negated, and the summary says so.
 - An iPhone in a car can get its fixes from the car's receiver. Those have no altitude, and the phone writes 0 for it as if
   it were good to 10 m. The import states such a height to 1000 m.
+- The barometer and the magnetometer are written at their own rates if the phone has them. The replay uses them only if
+  its config says so. **Use the barometer, but not a magnetometer in a car**: see
+  [the guide](https://github.com/jbrodovsky/strapdown-rs/blob/v2/docs/navigation/barometer-magnetometer.md#a-phone-in-a-car).
 - `--fix-offset-s <seconds>` corrects fixes that the receiver stamped late or early. See below.
 
 What it doesn't do yet:
 
-- From a folder, it reads only the gyroscope, accelerometer, orientation, GNSS and metadata files.
+- From a folder, it reads only the gyroscope, accelerometer, orientation, GNSS, barometer, magnetometer and metadata files.
+- From a table, it reads no barometer and no magnetometer.
 - It takes the phone's orientation as it is. In a vehicle, the heading can be far off, and nothing
   in the import checks it. The log states it with a standard deviation of 1 rad, so a replay
   searches for the right one (`heading_search` below).
@@ -82,8 +86,9 @@ cargo run --release -p strapdown-cli -- replay examples/replay.toml
 ```
 
 This runs a log through the estimators that a config file names, and prints a row for each.
-[`examples/replay.toml`](../../examples/replay.toml) replays the shipped recording with an EKF and a
-UKF, and says how to import it first.
+[`examples/replay.toml`](https://github.com/jbrodovsky/strapdown-rs/blob/v2/examples/replay.toml) replays the recording
+of a real drive with an EKF and a UKF, and says how to import it first. Both are in the repository, and not in the
+package on crates.io.
 
 ```toml
 [source]
@@ -146,8 +151,8 @@ itself, because the gates of positions and of velocities share one filter: while
 what the other accepts can throw the estimate far off, for good.
 
 With `baro = true` or `mag = true`, the log's start must state the standard deviation of that sensor's bias:
-`baro_bias_m` or `mag_bias_t`. The importers don't write these, because a recording doesn't say how good its
-sensors are. An estimator that needs one that is missing stops at the start and names it.
+`baro_bias_m` or `mag_bias_t`. The import of a phone's folder writes 100 m and 100 µT if it has these sensors. A table's
+import doesn't write them. An estimator that needs one that is missing stops at the start and names it.
 
 The folder gets two files:
 

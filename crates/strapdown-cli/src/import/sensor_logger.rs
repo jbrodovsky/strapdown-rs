@@ -1,13 +1,16 @@
 //! Folders of the Sensor Logger phone app: one CSV file per sensor, each with its own stamps.
 
+use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use csv::ByteRecord;
 use strapdown::nalgebra::{Quaternion, UnitQuaternion};
-use strapdown::uom::si::f64::Time;
-use strapdown::uom::si::{acceleration, angular_velocity};
+use strapdown::uom::si::f64::{MagneticFluxDensity, Pressure, Time};
+use strapdown::uom::si::{acceleration, angular_velocity, magnetic_flux_density, pressure};
 use strapdown::{
-    AngularRate, Body, Frame, GnssFix, ImuIncrement, LinearAcceleration, Ned, Quantity, Rot, UnitOf, Vec3,
+    AngularRate, BaroSample, Body, Frame, GnssFix, ImuIncrement, LinearAcceleration, MagSample, Ned, Quantity, Rot,
+    UnitOf, Vec3,
 };
 
 use super::csv_file::{
@@ -16,7 +19,7 @@ use super::csv_file::{
 };
 use super::order::TimeOrder;
 use super::{
-    FixReport, ImportError, ImportSummary, ImuPiece, Recording, Timed, force_is_reversed, micros, nearest,
+    Aiding, FixReport, ImportError, ImportSummary, ImuPiece, Recording, Timed, force_is_reversed, micros, nearest,
     offset_in_microseconds, write_runs,
 };
 use crate::files::io_error;
@@ -24,6 +27,10 @@ use crate::log::LogWriter;
 
 /// The longest time between two samples of a sensor that is not a hole, in microseconds.
 const LONGEST_SPACING: i64 = 100_000;
+/// The standard deviation that is stated for a pressure, in pascals.
+const PRESSURE_SIGMA: f64 = 30.0;
+/// The standard deviation that is stated for a magnetic field, in microteslas along each axis.
+const FIELD_SIGMA: f64 = 1.0;
 /// The columns of a sensor with three axes.
 const AXES: [&str; 3] = ["x", "y", "z"];
 /// The first version of the app that changes the quaternions of an iPhone if it standardises them.
@@ -51,6 +58,8 @@ pub struct SensorLoggerOptions {
 /// | `Metadata.csv` | The axes that the orientation refers to |
 /// | `LocationGps.csv` | Fixes |
 /// | `Location.csv` | Fixes, if there is no `LocationGps.csv` |
+/// | `Barometer.csv` | Pressure, if there is one |
+/// | `Magnetometer.csv` | Magnetic field, if there is one |
 ///
 /// The body axes of the log are the phone's own axes. Time zero is the first gyroscope stamp, and
 /// times are rounded to microseconds. A fix counts as measured at its stamp plus
@@ -75,6 +84,17 @@ pub struct SensorLoggerOptions {
 ///
 /// Rows of the gyroscope and the accelerometer that are not later than the row before them are
 /// skipped and counted, and a file that would lose more than 1 % of its rows in this way is refused. See the [module](super) for the rules on fixes, runs and gaps.
+///
+/// **The barometer and the magnetometer** keep their own rates. Not every phone has them, so either file may be missing or
+/// empty. Their rows are put in the order of time, and those with a time or a number that cannot be read are left out and
+/// counted. The app doesn't say how good these sensors are, so the log gets numbers that suit a phone in a car:
+///
+/// | | Noise of a sample | Bias at the start of a run |
+/// |---|---|---|
+/// | Barometer | 30 Pa, which is 2.5 m of height | 100 m |
+/// | Magnetometer | 1 µT along each axis | 100 µT along each axis |
+///
+/// The field is the one that the phone has corrected for the iron in itself, but not for that in the vehicle.
 ///
 /// Nothing is written to `out` if a file cannot be read.
 ///
@@ -102,6 +122,8 @@ pub fn sensor_logger(
     let fix_path = first_that_exists(folder, "LocationGps.csv", "Location.csv")?;
     let fixes = read_fixes(&fix_path, platform, origin, fix_offset)?;
 
+    let (aiding, unreadable_samples) = read_aiding(folder, origin)?;
+
     let mut readings = accelerometer.at_the_stamps_of(&gyroscope);
     if readings.is_empty() {
         return Err(ImportError::NoForce {
@@ -125,10 +147,12 @@ pub fn sensor_logger(
         fixes_without_position: fixes.iter().filter(|fix| fix.is_none()).count(),
         fixes: in_order(fixes.into_iter().flatten().collect()),
         fix_offset,
+        aiding,
     };
     Ok(ImportSummary {
         skipped_samples: gyroscope.skipped.saturating_add(accelerometer.skipped()),
         force_sign_flipped,
+        unreadable_samples,
         ..write_runs(&recording, out)?
     })
 }
@@ -404,4 +428,49 @@ fn read_fixes(
         Ok(time.zip(report.to_fix()).map(|(time, value)| Timed { time, value }))
     };
     rows(path, FIX_COLUMNS)?.map(fix).collect()
+}
+
+/// What the barometer and the magnetometer in `folder` measured, and how many of their rows cannot be used.
+fn read_aiding(folder: &Path, origin: i64) -> Result<(Aiding, usize), ImportError> {
+    let (baro, bad_pressures) = read_optional(&folder.join("Barometer.csv"), ["pressure"], origin, |[pressure]| {
+        BaroSample {
+            pressure: Pressure::new::<pressure::hectopascal>(pressure),
+            sigma: Pressure::new::<pressure::pascal>(PRESSURE_SIGMA),
+        }
+    })?;
+    let (mag, bad_fields) = read_optional(&folder.join("Magnetometer.csv"), AXES, origin, |[x, y, z]| MagSample {
+        field: Vec3::imu_axes::<magnetic_flux_density::microtesla>(x, y, z),
+        sigma: MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(FIELD_SIGMA),
+    })?;
+    Ok((Aiding { baro, mag }, bad_pressures.saturating_add(bad_fields)))
+}
+
+/// The samples in the file at `path` of a sensor that a phone may not have, in the order of time, and how many of its rows
+/// cannot be used. There are none if there is no file, or if it is empty.
+fn read_optional<S, const N: usize>(
+    path: &Path,
+    columns: [&'static str; N],
+    origin: i64,
+    sample: impl Fn([f64; N]) -> S,
+) -> Result<(Vec<Timed<S>>, usize), ImportError> {
+    let size = match fs::metadata(path) {
+        Ok(file) => file.len(),
+        Err(cause) if cause.kind() == ErrorKind::NotFound => 0,
+        Err(cause) => return Err(io_error(path)(cause).into()),
+    };
+    if size == 0 {
+        return Ok((Vec::new(), 0));
+    }
+    let (mut samples, mut unusable) = (Vec::new(), 0_usize);
+    for row in rows::<i64, N>(path, columns)? {
+        let Row { stamp, numbers, .. } = row?;
+        match stamp {
+            Some(stamp) if numbers.iter().all(|number| number.is_finite()) => samples.push(Timed {
+                time: since(stamp, origin),
+                value: sample(numbers),
+            }),
+            _ => unusable = unusable.saturating_add(1),
+        }
+    }
+    Ok((in_order(samples), unusable))
 }
