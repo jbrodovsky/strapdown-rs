@@ -421,10 +421,8 @@ fn a_bad_sample_is_refused_and_forgotten() {
     };
     let not_finite = |what| NavError::NonFinite { what };
     let invalid = |what| NavError::Invalid { what };
-    let air = "pressure in the standard atmosphere";
     for (sample, error) in [
-        (height(f64::NAN), not_finite(air)),
-        (height(0.0), invalid(air)),
+        (height(f64::NAN), not_finite("barometer pressure")),
         (height_sigma(f64::INFINITY), not_finite("barometer sigma")),
         (height_sigma(0.0), invalid("barometer sigma")),
         (field(f64::NAN), not_finite("magnetometer field")),
@@ -435,6 +433,27 @@ fn a_bad_sample_is_refused_and_forgotten() {
         for at in [14_000, 10_000, 5_000] {
             let (reports, result) = try_handle(&mut ins, &event(at, sample));
             assert_eq!((reports, result), (Vec::new(), Err(error)));
+            assert_eq!(snapshot(&ins), before);
+        }
+    }
+    assert_eq!(handle_all(&mut ins, &[imu(20_000)]), []);
+}
+
+/// One bad sample must not end a replay, which stops at the first error.
+#[test]
+fn a_pressure_that_has_no_height_is_unused() {
+    let mut ins = aided_with(aided_config());
+    handle_all(&mut ins, &[imu(10_000)]);
+    let before = snapshot(&ins);
+    for pascals in [-1.0, 0.0, 5_000.0, 120_000.0] {
+        // Whether it would wait, be fused at once or be too old.
+        for at in [14_000, 10_000, 5_000] {
+            let sample = BaroSample {
+                pressure: Pressure::new::<pressure::pascal>(pascals),
+                ..pressure_at(0.0)
+            };
+            let reports = handle_all(&mut ins, &[event(at, SensorSample::Baro(sample))]);
+            assert_eq!(summary(&reports), [(at, HEIGHT, Outcome::Unused)], "{pascals} Pa");
             assert_eq!(snapshot(&ins), before);
         }
     }

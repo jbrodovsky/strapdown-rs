@@ -143,7 +143,7 @@
 //! the nose 80 degrees up, 10 at 89 degrees, and useless at 90. The magnetometer doesn't mind.
 //!
 //! **Near a magnetic pole there is none either.** The limit is a deviation of 30 degrees, which is under 10 uT along
-//! the ground with the numbers above. A UKF [has to know its heading to 40](crate::mag#with-an-unscented-filter), and
+//! the ground with the numbers above. A UKF [should know its heading to 40](crate::mag#with-an-unscented-filter), and
 //! the deviation is worked out for small angles. In truth it is 37 degrees by then.
 //!
 //! # A disturbed field
@@ -415,6 +415,7 @@ impl Alignment {
     ///
     /// Of the measurements, it uses those from after the vehicle was found to stand. Airspeeds, ranges,
     /// velocities that aren't from GNSS, and positions from [another source](AlignmentConfig::position_from) change nothing.
+    /// Neither does a pressure that belongs to a height below -1 km or above 20 km.
     ///
     /// # Errors
     ///
@@ -422,8 +423,8 @@ impl Alignment {
     ///
     /// - [`NavError::NonFinite`] if the event holds a NaN or an infinity.
     /// - [`NavError::TimeMismatch`] if IMU data don't follow on from those before.
-    /// - [`NavError::Invalid`] if an IMU interval is empty, if a covariance of a fix can't be one, if a deviation is
-    ///   not more than zero, or if a pressure belongs to a height below -1 km or above 20 km.
+    /// - [`NavError::Invalid`] if an IMU interval is empty, if a covariance of a fix can't be one, or if a deviation
+    ///   is not more than zero.
     /// - [`NavError::NearEarthCentre`] if a fix is within 50 km of the Earth's centre.
     ///
     /// If it was an IMU sample, the alignment also starts over, because nobody knows what the vehicle did meanwhile.
@@ -436,7 +437,7 @@ impl Alignment {
             SensorSample::Position(fix) => return self.handle_other_position(event.measured_at, fix),
             SensorSample::Baro(sample) => {
                 sample.check()?;
-                if let Some(second) = self.second_of(event.measured_at) {
+                if let Some(second) = self.second_of(event.measured_at).filter(|_| sample.has_height()) {
                     second.add_baro(sample)?;
                 }
             }

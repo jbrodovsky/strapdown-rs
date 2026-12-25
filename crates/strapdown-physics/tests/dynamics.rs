@@ -5,8 +5,8 @@
 // Says that the helpers are test code too, so that Clippy lets them unwrap.
 #![cfg(test)]
 
-use strapdown::nalgebra::{Matrix3, UnitQuaternion, Vector1, Vector2, Vector3};
-use strapdown::uom::si::f64::{Angle, Length, Mass, Velocity};
+use strapdown::nalgebra::{Matrix3, UnitQuaternion, Vector1, Vector2, Vector3, Vector4};
+use strapdown::uom::si::f64::{Angle, AngularVelocity, Length, Mass, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, mass, velocity};
 use strapdown::{
     Body, Geodetic, ImuIncrement, LatitudeLongitude, LinearVelocity, Micros, Motion, NavError, NavState, NavState15,
@@ -14,7 +14,7 @@ use strapdown::{
 };
 use strapdown_physics::{
     Airframe, BodyState, Conditions, Earth, Environment, FlightDynamics, GustConditions, Gusts, Loads, MassProperties,
-    Seed, Wind,
+    Multirotor, Seed, Wind,
 };
 
 /// The step that the simulator takes by default.
@@ -345,6 +345,41 @@ fn halving_the_step_cuts_the_error_sixteen_times() {
         let ratio = (coarse[index] - exact).norm() / (fine[index] - exact).norm();
         assert!((12.0..20.0).contains(&ratio), "number {index}: {ratio}");
     }
+}
+
+/// The documentation of `FlightDynamics::step` says so. The motors make the x500 the more demanding of the two vehicles.
+#[test]
+fn steps_of_10_ms_take_an_x500_to_the_same_place() {
+    let turned_to_and_fro = |step: Micros| {
+        let level = BodyState {
+            attitude: place().ned_to_ecef() * Rot::level_north(),
+            ..body([0.0; 3], [0.0; 3])
+        };
+        // In rad/s. The first number carries the vehicle.
+        let speed = |number| AngularVelocity::new::<angular_velocity::radian_per_second>(number);
+        let turning = Vector4::repeat(757.0);
+        let calm = environment(Wind::Calm);
+        let mut dynamics = FlightDynamics::new(Multirotor::x500().unwrap(), calm, level, turning, Micros(0));
+        for quarter in 0..20 {
+            let signs = match quarter % 4 {
+                0 => [1.0, -1.0, -1.0, 1.0],
+                1 => [-1.0, 1.0, 1.0, -1.0],
+                2 => [1.0, -1.0, 1.0, -1.0],
+                _ => [-1.0, 1.0, -1.0, 1.0],
+            };
+            steps(
+                &mut dynamics,
+                signs.map(|sign| speed(757.0 + 40.0 * sign)),
+                step,
+                Micros(200_000),
+            );
+        }
+        *dynamics.state()
+    };
+    let (fine, coarse) = (turned_to_and_fro(STEP), turned_to_and_fro(Micros(10_000)));
+    let degrees = (fine.attitude.inverse() * coarse.attitude).raw().angle().to_degrees();
+    assert!((coarse.position - fine.position).norm() < Length::new::<length::millimeter>(1.0));
+    assert!(degrees < 0.005, "{degrees}");
 }
 
 // The increments.

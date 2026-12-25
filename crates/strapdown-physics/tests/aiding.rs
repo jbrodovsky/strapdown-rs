@@ -554,7 +554,7 @@ fn assert_finds_its_heading<F: InsFilter<f64, 4, 19>>(
 fn a_start_that_is_told_how_wrong_it_is_finds_its_heading() {
     every_seed(24, |seed| {
         assert_finds_its_heading(seed, 179.0, 60.0, ekf);
-        // The sigma points of a UKF go round the circle from 41 degrees on.
+        // The documentation of `mag` asks for less than 41 degrees with a UKF.
         assert_finds_its_heading(seed, 90.0, 30.0, ukf);
     });
 }

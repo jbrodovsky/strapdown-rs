@@ -103,6 +103,18 @@ impl Unfinished {
         &self.path
     }
 
+    /// Removes the file that has the name that this one is to get, if there is one.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`FileError`] if it can't be removed.
+    pub fn remove_older(&self) -> Result<(), FileError> {
+        match fs::remove_file(&self.output) {
+            Err(cause) if cause.kind() != ErrorKind::NotFound => Err(io_error(&self.output)(cause)),
+            _ => Ok(()),
+        }
+    }
+
     /// Gives the file its name, replacing any file that has it.
     ///
     /// # Errors

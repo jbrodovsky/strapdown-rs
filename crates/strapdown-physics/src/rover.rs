@@ -16,9 +16,10 @@ use strapdown::uom::si::f64::{Angle, AngularVelocity, Length, Time};
 use strapdown::uom::si::length::meter;
 use strapdown::uom::si::velocity::meter_per_second;
 use strapdown::{
-    Air, AngularRate, Body, DifferentialDrive, EncoderConfig, Geodetic, ImuIncrement, LinearVelocity, Ltp, Micros,
-    NavError, PlanarPose, Plant, Position, RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource,
-    TangentPlane, Vec3, WheelEncoders, WheelRates, WheelTicks, earth_rate, gravity, standard_atmosphere,
+    Air, AngularRate, Body, DifferentialDrive, EncoderConfig, Geodetic, ImuIncrement, LinearVelocity, Ltp,
+    MagneticField, Micros, NavError, Ned, PlanarPose, Plant, Position, RollPitchHeading, Rot, SensorEvent,
+    SensorSample, SensorSource, TangentPlane, Vec3, WheelEncoders, WheelRates, WheelTicks, earth_rate, gravity,
+    standard_atmosphere,
 };
 
 use crate::{AirRelative, BodyState, Seed, SensorSuite, SimulatedPlant, Truth};
@@ -73,11 +74,14 @@ pub struct RoverConfig {
     pub imu_interval: Option<Micros>,
     /// The encoders on the wheels, if there are any.
     pub encoders: Option<RoverEncoders>,
+    /// The Earth's magnetic field, which is the same everywhere on the plane, or `None` if the robot has no
+    /// magnetometer. It moves nothing.
+    pub magnetic_field: Option<Vec3<Ned, MagneticField>>,
 }
 
 impl RoverConfig {
     /// A robot with these wheels, which reach a new speed in 0.1 s and turn at 20 rad/s at most. It has an IMU at 100 Hz,
-    /// no encoders, and steps of 1 ms.
+    /// no encoders, steps of 1 ms and no magnetic field.
     pub fn new(plane: TangentPlane, drive: DifferentialDrive) -> Self {
         Self {
             plane,
@@ -87,6 +91,7 @@ impl RoverConfig {
             step: Micros(1_000),
             imu_interval: Some(Micros(10_000)),
             encoders: None,
+            magnetic_field: None,
         }
     }
 
@@ -104,6 +109,13 @@ impl RoverConfig {
         }
         if self.encoders.is_some_and(|encoders| encoders.interval == Micros(0)) {
             return invalid("encoder interval: zero");
+        }
+        if let Some(field) = self.magnetic_field
+            && !field.si().iter().all(|number| number.is_finite())
+        {
+            return Err(NavError::NonFinite {
+                what: "rover magnetic field",
+            });
         }
         match self.imu_interval {
             Some(Micros(0)) => invalid("imu interval: zero"),
@@ -340,10 +352,16 @@ impl DifferentialRover {
     /// - [`NavError::Invalid`] if the wheel lag, the speed of the fastest wheel, the step or the interval of the IMU
     ///   isn't more than zero, or that interval isn't a whole number of steps. Also if [`WheelEncoders`] can't use the
     ///   settings of the encoders, or they have an interval of zero.
+    /// - [`NavError::Invalid`] if `sensors` has a magnetometer and `config` has no magnetic field.
     /// - [`NavError::NonFinite`] if `pose` or one of the settings holds a NaN or an infinity.
     /// - The errors of [`standard_atmosphere`], for the height of the plane.
     pub fn new(config: RoverConfig, sensors: SensorSuite, time: Micros, pose: PlanarPose) -> Result<Self, NavError> {
         config.check()?;
+        if sensors.mag_bias().is_some() && config.magnetic_field.is_none() {
+            return Err(NavError::Invalid {
+                what: "rover magnetic field: a magnetometer needs one",
+            });
+        }
         let ground = Geodetic::from_ecef(&config.plane.to_ecef(&Vec3::zeros()))?;
         let mut rover = Self {
             config,
@@ -539,7 +557,7 @@ impl DifferentialRover {
                 velocity: state.attitude.inverse() * state.velocity,
                 air: self.air,
             },
-            magnetic_field: Vec3::zeros(),
+            magnetic_field: self.config.magnetic_field.unwrap_or_else(Vec3::zeros),
             height_above_ground: Length::default(),
         };
         // The counters have only been read if there is room for the sample.

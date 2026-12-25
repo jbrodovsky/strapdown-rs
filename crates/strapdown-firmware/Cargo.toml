@@ -1,0 +1,31 @@
+[package]
+name = "strapdown-firmware"
+description = "One simulated flight on a Cortex-M7 and on the host, to compare the bits."
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+# Never published: it is a check of the other crates.
+publish = false
+
+[[bin]]
+name = "strapdown-firmware"
+test = false
+bench = false
+
+[dependencies]
+libm.workspace = true
+strapdown.workspace = true
+strapdown-physics.workspace = true
+
+# The bare-metal runtime. On the host, the same flight runs with `std`.
+[target.'cfg(target_os = "none")'.dependencies]
+cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7"
+cortex-m-semihosting = "0.5"
+panic-semihosting = { version = "0.6", features = ["exit"] }
+
+[lints]
+workspace = true

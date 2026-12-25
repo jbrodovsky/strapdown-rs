@@ -186,8 +186,8 @@ impl InsConfig {
 ///   sensor wait. A barometer needs a filter with an [extra state](NavState#extra-states) for its bias. A
 ///   magnetometer needs three more, for its bias along each axis, and the Earth's field in
 ///   [`magnetic_field`](InsConfig::magnetic_field). Without them, every sample is reported as unused, and its
-///   numbers aren't looked at. The magnetometer corrects the heading, but [not the
-///   tilt](crate::mag#what-the-model-leaves-out).
+///   numbers aren't looked at. A pressure that belongs to a height below -1 km or above 20 km is reported as unused too.
+///   The magnetometer corrects the heading, but [not the tilt](crate::mag#what-the-model-leaves-out).
 /// - **Position and velocity from another source:** a [`PositionFix`] or a [`VelocityFix`] is fused, waits or is too late
 ///   as a fix is, and up to four of each wait, whichever source they are from. They need no setting, and say themselves
 ///   which point they are about.
@@ -569,7 +569,7 @@ where
     }
 
     /// Fuses a measurement if its time has come, keeps it if that is still ahead, and drops it if it has
-    /// passed, or if this INS can't use any of its kind.
+    /// passed, if this INS can't use any of its kind, or if it is a pressure that has no height.
     fn handle_measurement(
         &mut self,
         stamped: Stamped<X>,
@@ -580,7 +580,8 @@ where
             return Ok(());
         }
         stamped.measurement.check()?;
-        if stamped.measured_at < self.current {
+        let has_no_height = matches!(&stamped.measurement, Measurement::Baro(sample) if !sample.has_height());
+        if has_no_height || stamped.measured_at < self.current {
             stamped.report_unused(report);
         } else if stamped.measured_at == self.current {
             let noise = self.config.noise;
@@ -813,8 +814,8 @@ where
     /// - [`NavError::TimeMismatch`] if IMU data or a gap do not follow on from what came before.
     ///   It gives the stamp that was needed and the one that was found.
     /// - [`NavError::Invalid`] if an IMU interval or a gap is empty, if a covariance of a fix is not
-    ///   symmetric, within rounding, and positive definite, if the deviation of a barometer or a magnetometer is
-    ///   not more than zero, or if a pressure belongs to a height below -1 km or above 20 km.
+    ///   symmetric, within rounding, and positive definite, or if the deviation of a barometer or a magnetometer is
+    ///   not more than zero.
     /// - [`NavError::NearEarthCentre`] if a fix is within 50 km of the Earth's centre.
     ///
     /// [`NavError::Filter`] means that a step of the filter failed:

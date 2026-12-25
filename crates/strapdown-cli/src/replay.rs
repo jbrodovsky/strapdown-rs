@@ -594,7 +594,8 @@ fn replay_from(
         .write_all(plot.svg().as_bytes())
         .map_err(io_error(files.plot.path()))?;
     drop(plot_file);
-    // Neither has the name of a folder, so the second is as good as sure to follow the first.
+    // The older plot goes first. So if a step fails, no plot is beside a log that it doesn't belong to.
+    files.plot.remove_older()?;
     files.log.put_in_place()?;
     files.plot.put_in_place()?;
     let summary = |(estimator, tally): (&NamedEstimator<'_>, &Tally)| tally.summary(&estimator.name);
