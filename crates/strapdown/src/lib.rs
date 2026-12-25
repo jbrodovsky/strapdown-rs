@@ -50,6 +50,7 @@ pub mod events;
 pub mod filter;
 pub mod frames;
 pub mod gnss;
+pub mod heading_search;
 pub mod health;
 pub mod imu;
 pub mod ins;
@@ -81,6 +82,7 @@ pub use events::{
 pub use filter::InsFilter;
 pub use frames::{Body, Ecef, Frame, Ltp, Ned, NorthEastDown, RollPitchHeading, Rot, TangentPlane, Vec3};
 pub use gnss::{EcefPoint, FixVelocity, GnssFix, GroundVelocityModel, PositionModel, VelocityModel};
+pub use heading_search::HeadingSearch;
 pub use health::{Doubt, HealthLimits, NavHealth, NavQuantity};
 pub use imu::{ImuIncrement, Motion};
 pub use ins::{

@@ -31,6 +31,7 @@ is an error, and nothing runs.
 the sensor events, the solutions, and what was done with each measurement. Every number reads back bit for bit. An
 hour of IMU data at 100 Hz takes about 100 MB.
 
-Another program can write such a log with `strapdown_cli::log`, and add records of its own.
+[Look at a log](view.md) in 3D and as plots, also while it is written. [The log format](log-format.md) is there for programs
+of your own.
 
 A log of a recording has the places of the recording in it. Treat it like the recording.

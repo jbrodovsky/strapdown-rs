@@ -17,7 +17,7 @@ filter propagate that state (`InsNoise`), GNSS fixes with their measurement mode
 (`BaroModel`) and a magnetometer (`MagModel`), time-stamped sensor events (`SensorEvent`), the starting
 state (`StartState`), a detector of vehicles that stand still (`Standstill`), the alignment that finds the
 starting state of one (`Alignment`), an inertial navigation system that runs any Gaussian filter from
-`estimate` on those events (`Ins`), a judge of what in its solution can be trusted (`NavHealth`) and the
+`estimate` on those events (`Ins`), a search for a heading that isn't known at the start (`HeadingSearch`), a judge of what in its solution can be trusted (`NavHealth`) and the
 error type (`NavError`).
 
 Two parts can be your own. Whatever turns events into a solution is an `Estimator`, and its documentation says
