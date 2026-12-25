@@ -72,6 +72,11 @@ impl DifferentialDrive {
         })
     }
 
+    /// In metres.
+    pub(super) const fn wheel_radius(&self) -> f64 {
+        self.wheel_radius
+    }
+
     /// The speed ahead and the turn rate, positive to the right, of the robot when its wheels turn at these `rates`.
     pub fn motion(&self, rates: WheelRates) -> (Velocity, AngularVelocity) {
         let [left, right] = [rates.left, rates.right].map(|rate| rate.get::<radian_per_second>() * self.wheel_radius);
@@ -93,12 +98,33 @@ impl DifferentialDrive {
     }
 
     /// What wheel encoders that read these `rates` show of the robot's motion.
+    ///
+    /// [`WheelEncoders`](crate::WheelEncoders) does it from the counts of the encoders, and finds out how far those may be
+    /// off.
     pub fn odometry(&self, source: SourceId, rates: WheelRates, noise: WheelNoise) -> OdometrySample {
+        let sigmas = WheelRates {
+            left: noise.rate,
+            right: noise.rate,
+        };
+        self.odometry_with(source, rates, sigmas, noise.sideways)
+    }
+
+    /// The same with a standard deviation for each wheel.
+    ///
+    /// The errors of the two wheels are independent. Those of their sum and their difference are too, if both wheels have
+    /// the same deviation. If they haven't, that is left out, because a sample can't say it.
+    pub(super) fn odometry_with(
+        &self,
+        source: SourceId,
+        rates: WheelRates,
+        sigmas: WheelRates,
+        sideways: Velocity,
+    ) -> OdometrySample {
         let (forward, turn_rate) = self.motion(rates);
-        // The errors of the two wheels are independent, and so are those of their sum and their difference.
-        let wheel = noise.rate.get::<radian_per_second>() * self.wheel_radius;
-        let forward_sigma = Velocity::new::<meter_per_second>(wheel / core::f64::consts::SQRT_2);
-        let turn_sigma = wheel * core::f64::consts::SQRT_2 / self.track_width;
+        let [left, right] = [sigmas.left, sigmas.right].map(|sigma| sigma.get::<radian_per_second>());
+        let both = libm::hypot(left, right) * self.wheel_radius;
+        let forward_sigma = Velocity::new::<meter_per_second>(both / 2.0);
+        let turn_sigma = both / self.track_width;
         OdometrySample {
             source,
             forward: Some(Reading {
@@ -107,7 +133,7 @@ impl DifferentialDrive {
             }),
             right: Some(Reading {
                 value: Velocity::default(),
-                sigma: noise.sideways,
+                sigma: sideways,
             }),
             turn_rate: Some(Reading {
                 value: turn_rate,
