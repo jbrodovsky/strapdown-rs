@@ -2,16 +2,18 @@
 
 use std::vec::Vec;
 
-use estimate::consistency::chi_squared_quantile;
+use estimate::FilterError;
 use estimate::covariance::Dense;
 use estimate::gaussian::Ekf;
+use uom::si::angle::radian;
 use uom::si::f64::Velocity;
 use uom::si::velocity::{self, meter_per_second};
 
-use super::rest::{BELIEVABLE_OF_SIX, BELIEVABLE_OF_THREE, RestModel};
-use super::tests::{EkfIns, STEP, config, event, gap, handle_all, imu, ins_with, rest, start};
+use super::rest::{ImuMeans, RestModel};
+use super::tests::{EkfIns, STEP, Unreliable, config, event, gap, gnss, handle_all, imu, ins_with, rest, start};
 use super::{GateConfig, Ins, InsConfig};
 use crate::process::assert_jacobian_matches;
+use crate::standstill::ImuSum;
 use crate::{
     AccelNoise, BiasSigmas, Ecef, Estimator, GyroNoise, ImuIncrement, InsNoise, LinearVelocity, MeasurementKind,
     MeasurementReport, Micros, Movement, NavError, NavState15, Outcome, SensorEvent, SensorSample, StartState, Vec3,
@@ -77,16 +79,8 @@ fn starting_with(velocity: Vec3<Ecef, LinearVelocity>, sigma: f64) -> EkfIns {
     Ins::new(Ekf::new(start.mean(), covariance).unwrap(), start.time, watchful()).unwrap()
 }
 
-#[test]
-fn the_limits_are_those_of_the_default_gate() {
-    let probability = GateConfig::default().probability;
-    for (limit, numbers) in [(BELIEVABLE_OF_THREE, 3), (BELIEVABLE_OF_SIX, 6)] {
-        let quantile = chi_squared_quantile(probability, numbers).unwrap();
-        assert!((limit / quantile - 1.0).abs() < 1e-6, "{limit} is not {quantile}");
-    }
-}
-
-/// Without the velocity, what the IMU reads isn't that of a vehicle at rest either.
+/// Without the velocity, what the IMU reads isn't that of a vehicle at rest either. And the state isn't held, so that the
+/// push isn't lost.
 #[test]
 fn nothing_is_learnt_from_a_standstill_that_the_gate_rejects() {
     // This gate lets hardly anything through.
@@ -100,12 +94,110 @@ fn nothing_is_learnt_from_a_standstill_that_the_gate_rejects() {
     };
     let mut ins = ins_with(config);
     let reports = handle_all(&mut ins, &pushed(0, 5 * SECOND, 0.02));
-    let (rejected, unused): (Vec<&MeasurementReport>, Vec<&MeasurementReport>) = reports
-        .iter()
-        .partition(|report| report.kind == MeasurementKind::StandingStill);
-    assert!(!rejected.is_empty() && !unused.is_empty());
-    assert!(rejected.iter().all(|report| report.outcome == Outcome::Rejected));
-    assert!(unused.iter().all(|report| report.outcome == Outcome::Unused));
+    assert!(
+        reports.iter().all(|report| report.outcome != Outcome::Accepted),
+        "{reports:?}"
+    );
+    assert!((speed(&ins) - 0.1).abs() < 0.002, "{} m/s", speed(&ins));
+}
+
+/// The gate of a filter in `f32` can say no to what was believable by a hair in `f64`. Here a looser belief plays that part.
+#[test]
+fn the_state_is_not_held_if_the_filter_refuses_the_standstill() {
+    let mut ins = ins_with(watchful());
+    let mut stricter = watchful();
+    stricter.gate = Some(GateConfig {
+        probability: 1e-9,
+        ..GateConfig::default()
+    });
+    ins.history = ins_with(stricter).history;
+    let reports = handle_all(&mut ins, &pushed(0, 5 * SECOND, 0.02));
+    let of_kind = |kind, outcome| {
+        let mut reports = reports.iter().filter(|report| report.kind == kind).peekable();
+        reports.peek().is_some() && reports.all(|report| report.outcome == outcome)
+    };
+    assert!(
+        of_kind(MeasurementKind::StandingStill, Outcome::Rejected),
+        "{reports:?}"
+    );
+    assert!((speed(&ins) - 0.1).abs() < 0.002, "{} m/s", speed(&ins));
+}
+
+/// Neither while the state is held nor when what was withheld is released.
+#[test]
+fn the_rate_of_turn_is_always_that_of_the_newest_sample() {
+    let mut ins = starting_with(Vec3::zeros(), 0.2);
+    let turn = ImuIncrement {
+        angle: Vec3::forward_right_down::<radian>(0.0, 0.0, 2e-3),
+        ..rest(STEP)
+    };
+    let turning = (3 * SECOND..4 * SECOND).step_by(10_000).skip(1);
+    let turning = turning.map(|end| event(end, SensorSample::Imu(turn)));
+    for event in resting(0, 3 * SECOND).into_iter().chain(turning) {
+        let SensorSample::Imu(sample) = event.sample else {
+            panic!("{event:?}")
+        };
+        handle_all(&mut ins, &[event]);
+        assert_eq!(ins.gyro_rate(), sample.angle / sample.interval.as_time());
+    }
+    // 99 samples of 2 mrad.
+    let turned = (ins.solution().attitude.inverse() * start().attitude).raw().angle();
+    assert!((turned - 0.198).abs() < 2e-3, "{turned} rad");
+}
+
+/// If the IMU data stop in the block in which it sets off, the filter gets what was withheld all the same.
+#[test]
+fn nothing_is_lost_in_a_gap_either() {
+    let mut ins = starting_with(Vec3::zeros(), 0.2);
+    handle_all(&mut ins, &resting(0, 3 * SECOND));
+    let until = 3 * SECOND + 100_000;
+    handle_all(&mut ins, &pushed(3 * SECOND, until, 2.0));
+    assert!(speed(&ins) < 0.01, "{} m/s", speed(&ins));
+    handle_all(&mut ins, &[gap(until, until + 20_000)]);
+    assert!((speed(&ins) - 0.2).abs() < 0.01, "{} m/s", speed(&ins));
+    handle_all(&mut ins, &pushed(until + 20_000, until + 100_000, 2.0));
+    assert!((speed(&ins) - 0.4).abs() < 0.02, "{} m/s", speed(&ins));
+}
+
+/// Then the filter isn't at the end of the sample, and nothing can be said about a standstill there.
+#[test]
+fn a_failed_prediction_starts_the_search_afresh() {
+    let mut ins = Ins::new(Unreliable::new(super::tests::ekf(), &[]), start().time, watchful()).unwrap();
+    handle_all(&mut ins, &resting(0, 3 * SECOND - 10_000));
+    handle_all(&mut ins, &[gnss(3 * SECOND - 5_000)]);
+    let error = FilterError::NotPositiveDefinite;
+    ins.history.filter_mut().prediction_errors.push_back(Some(error));
+    let mut reports = Vec::new();
+    let result = ins.handle(&imu(3 * SECOND), &mut |report| reports.push(report));
+    assert_eq!(result, Err(NavError::Filter(error)));
+    assert!(
+        reports
+            .iter()
+            .all(|report| report.kind != MeasurementKind::StandingStill)
+    );
+    let shorter = event(3 * SECOND, SensorSample::Imu(rest(Micros(5_000))));
+    handle_all(&mut ins, &[shorter]);
+    let reports = handle_all(&mut ins, &resting(3 * SECOND, 6 * SECOND));
+    let first = times(&reports, MeasurementKind::StandingStill)[0];
+    assert!((5 * SECOND - 10_000..=5 * SECOND + 200_000).contains(&first), "{first}");
+}
+
+/// A motor that idles can make the IMU noisier at rest than the filter is told.
+#[test]
+fn the_filter_never_trusts_the_means_more_than_at_rest() {
+    let config = watchful();
+    let mut block = ImuSum::zero();
+    block.add(&rest(Micros(200_000)));
+    let quiet = InsNoise {
+        accel: AccelNoise::from_si(0.0),
+        gyro: GyroNoise::from_si(0.0),
+        ..config.noise
+    };
+    let limits = config.standstill.unwrap();
+    let means = ImuMeans::of(&block, &limits, &quiet);
+    assert_eq!(means.by_filter, means.at_rest);
+    let means = ImuMeans::of(&block, &limits, &config.noise);
+    assert!(means.by_filter[0] > means.at_rest[0] && means.by_filter[1] > means.at_rest[1]);
 }
 
 #[test]
@@ -121,7 +213,7 @@ fn a_standstill_is_not_used_unless_the_config_asks() {
 }
 
 #[test]
-fn limits_that_are_none_are_refused() {
+fn invalid_standstill_limits_are_refused() {
     let mut config = watchful();
     let limits = config.standstill.as_mut().unwrap();
     limits.gyro_mean *= -1.0;

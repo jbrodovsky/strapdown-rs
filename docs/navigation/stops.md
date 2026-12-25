@@ -25,6 +25,10 @@ means of the IMU five times a second, and holds the state still in between. The 
 **The noise has to be that at rest**, with the engine running, and not that on the way. The noise that a filter is told includes how the road
 shakes the IMU. With limits from that, a car that creeps along in a queue passes for one that stands.
 
+**The limits are held against what the IMU reads, with its biases.** `Movement::limits` allows for biases around zero. If the start comes
+from an `Alignment`, it knows the biases and has small deviations for them. Then add the norms of its biases: that of the gyroscope to
+`gyro_mean`, and that of the accelerometer to `accel_offset`. `strapdown replay` does so.
+
 For `strapdown replay`, `standstill = true` [turns it on](../tool/replay.md), with a noise that suits a phone in a car.
 
 ## Example

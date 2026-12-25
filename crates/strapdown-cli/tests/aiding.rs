@@ -410,6 +410,30 @@ fn a_standstill_is_used_if_the_config_asks_for_it() {
     }
 }
 
+/// As after an alignment: the start knows the biases well, and they are far larger than their deviations.
+#[test]
+fn a_standstill_is_found_although_the_imu_has_biases_that_the_start_knows() {
+    let folder = folder("standstill_with_biases");
+    let log = folder.join("parked.mcap");
+    let (mut start, mut events) = standing();
+    let accel = Vec3::imu_axes::<acceleration::meter_per_second_squared>(0.0, 0.0, 0.5);
+    let gyro = Vec3::imu_axes::<angular_velocity::radian_per_second>(0.0, 0.02, 0.0);
+    start.biases.accel = accel;
+    start.biases.gyro = gyro;
+    start.sigmas.gyro_bias = AngularVelocity::new::<angular_velocity::radian_per_second>(1e-4);
+    start.sigmas.accel_bias = Acceleration::new::<acceleration::meter_per_second_squared>(0.01);
+    for event in &mut events {
+        if let SensorSample::Imu(increment) = &mut event.sample {
+            increment.angle = increment.angle + gyro * STEP.as_time();
+            increment.velocity = increment.velocity + accel * STEP.as_time();
+        }
+    }
+    write_log(&log, start, &events);
+    let estimator = toml::from_str("kind = \"ekf\"\nstandstill = true").unwrap();
+    let (_, reports) = replayed(&config(&log, estimator));
+    assert_eq!(fused_and_unused(&reports, MeasurementKind::StandingStill).0, 16);
+}
+
 #[test]
 fn a_date_is_read_from_a_config_file() {
     let read = |date: &str| {

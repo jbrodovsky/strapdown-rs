@@ -181,7 +181,7 @@ impl Movement {
     }
 
     /// Checks that these can be limits. The error names the first that can't.
-    fn check(&self) -> Result<(), NavError> {
+    pub(crate) fn check(&self) -> Result<(), NavError> {
         let named = [
             (self.accel_spread.value, "standstill accelerometer spread"),
             (self.accel_offset.value, "standstill accelerometer offset"),

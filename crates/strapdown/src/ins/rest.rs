@@ -1,27 +1,26 @@
 //! What an INS makes of a vehicle on the ground that stands still. [`Ins`](super::Ins#standing-still) says what for.
+//!
+//! The velocity of zero is the zero velocity update of Groves, section 15.3.1. What the IMU reads at rest holds the zero
+//! angular rate update of section 15.3.2.
 
 use estimate::FilterError;
+use estimate::consistency::chi_squared_quantile;
 use estimate::model::{GaussianMeasurement, LinearizeMeasurement, MeasurementModel};
-use nalgebra::{Const, DimMin, RealField, SMatrix, SVector, Vector3};
-use uom::si::f64::Velocity;
+use nalgebra::{RealField, SMatrix, SVector, Vector3};
+use uom::si::f64::{Time, Velocity};
 use uom::si::velocity::meter_per_second;
 
 use crate::process::attitude_matrix;
 use crate::standstill::ImuSum;
 use crate::state::{narrow, wide};
 use crate::{
-    Body, Covariance, ImuIncrement, InsNoise, LinearVelocity, Movement, NavError, NavState, Ned, RotationVector,
-    Standstill, Vec3, VelocityModel, earth_rate, gravity,
+    Body, Covariance, GateConfig, ImuIncrement, InsNoise, LinearVelocity, Motion, Movement, NavError, NavState, Ned,
+    RotationVector, Standstill, Vec3, VelocityModel, earth_rate, gravity,
 };
 
 /// How far the velocity of a vehicle that stands may be off zero, as a standard deviation in m/s. It may still roll out
 /// when the standstill is seen, and has begun to roll before that is over.
 const STANDING_SPEED: f64 = 0.05;
-/// The squares of three independent numbers with a deviation of 1 add up to more than this with a probability of 1e-3,
-/// which is that of the default gate. A wrong standstill does more harm than one that is found a block later.
-pub(super) const BELIEVABLE_OF_THREE: f64 = 16.266_236_196_238_1;
-/// The same for six numbers.
-pub(super) const BELIEVABLE_OF_SIX: f64 = 22.457_744_484_825_3;
 /// What the means of a gyroscope and an accelerometer without noise are still uncertain by, in rad/s and in m/s^2.
 const LEAST_DEVIATIONS: [f64; 2] = [1e-6, 1e-3];
 
@@ -29,11 +28,32 @@ const LEAST_DEVIATIONS: [f64; 2] = [1e-6, 1e-3];
 #[derive(Clone, Debug)]
 pub(super) struct Rest {
     detector: Standstill,
+    limits: BelievableLimits,
     /// Whether the state is held.
     held: bool,
     /// What the IMU measured on top of what it would at rest, in the block that isn't over yet. If the vehicle turns out to
     /// have moved in it, the filter gets this.
     withheld: (Vec3<Body, RotationVector>, Vec3<Body, LinearVelocity>),
+}
+
+/// How large the normalised squares of the innovations may be for a standstill to be believable.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct BelievableLimits {
+    velocity: f64,
+    means: f64,
+}
+
+impl BelievableLimits {
+    /// Those of `gate`, but no wider than those of the default gate. A wrong standstill does more harm than one that is found
+    /// a block later.
+    fn of(gate: Option<&GateConfig>) -> Result<Self, FilterError> {
+        let widest = GateConfig::default().probability;
+        let probability = gate.map_or(widest, |gate| gate.probability.min(widest));
+        Ok(Self {
+            velocity: chi_squared_quantile(probability, 3)?,
+            means: chi_squared_quantile(probability, 6)?,
+        })
+    }
 }
 
 /// What a block of IMU data shows of a vehicle that stands.
@@ -51,7 +71,7 @@ pub(super) struct ImuMeans {
     pub(super) values: SVector<f64, 6>,
     /// How uncertain the rate and the force are by the noise at rest.
     pub(super) at_rest: [f64; 2],
-    /// The same by the noise that the filter is told.
+    /// The same by the noise that the filter is told, and no less than at rest.
     pub(super) by_filter: [f64; 2],
 }
 
@@ -64,10 +84,13 @@ impl ImuMeans {
         values.fixed_rows_mut::<3>(3).copy_from(force.si());
         let (rate, force) = limits.deviations_of_a_block();
         let root = libm::sqrt(block.duration.as_seconds());
+        let at_rest = at_least([rate.value, force.value]);
+        let [rate, force] = at_least([noise.gyro.si() / root, noise.accel.si() / root]);
+        let [least_rate, least_force] = at_rest;
         Self {
             values,
-            at_rest: at_least([rate.value, force.value]),
-            by_filter: at_least([noise.gyro.si() / root, noise.accel.si() / root]),
+            at_rest,
+            by_filter: [rate.max(least_rate), force.max(least_force)],
         }
     }
 }
@@ -79,35 +102,46 @@ fn at_least([rate, force]: [f64; 2]) -> [f64; 2] {
 }
 
 impl Rest {
-    pub(super) fn new(limits: Movement) -> Result<Self, NavError> {
+    /// `gate` is the one behind which the filter is.
+    pub(super) fn new(limits: Movement, gate: Option<&GateConfig>) -> Result<Self, NavError> {
         Ok(Self {
             detector: Standstill::new(limits)?,
+            limits: BelievableLimits::of(gate)?,
             held: false,
             withheld: (Vec3::zeros(), Vec3::zeros()),
         })
     }
 
-    /// Takes in what the IMU `measured`, and gives what the filter is to integrate for it. If the state is held, that is
-    /// what an IMU at rest in `state` reads. After it was let go, it is `measured` with all that was withheld.
-    pub(super) fn take_in<T: RealField + Copy, const E: usize, const N: usize>(
+    /// What the filter is to integrate instead of what the IMU `measured`, if the state is held: what an IMU at rest in
+    /// `state` reads. The rest is withheld.
+    pub(super) fn hold_back<T: RealField + Copy, const E: usize, const N: usize>(
         &mut self,
         measured: &ImuIncrement,
         state: &NavState<T, E, N>,
-    ) -> ImuIncrement {
-        let (angle, velocity) = &mut self.withheld;
+    ) -> Option<ImuIncrement> {
         if !self.held {
-            let whole = ImuIncrement {
-                angle: measured.angle + *angle,
-                velocity: measured.velocity + *velocity,
-                interval: measured.interval,
-            };
-            (*angle, *velocity) = (Vec3::zeros(), Vec3::zeros());
-            return whole;
+            return None;
         }
         let at_rest = increment_at_rest(state, measured);
+        let (angle, velocity) = &mut self.withheld;
         *angle = *angle + measured.angle - at_rest.angle;
         *velocity = *velocity + measured.velocity - at_rest.velocity;
-        at_rest
+        Some(at_rest)
+    }
+
+    /// If the state isn't held any more, gives all that was withheld, once. It has no duration, because the filter has
+    /// integrated that time already.
+    pub(super) fn release(&mut self) -> Option<Motion> {
+        let nothing = (Vec3::zeros(), Vec3::zeros());
+        if self.held || self.withheld == nothing {
+            return None;
+        }
+        let (rotation, velocity) = core::mem::replace(&mut self.withheld, nothing);
+        Some(Motion {
+            rotation,
+            velocity,
+            duration: Time::default(),
+        })
     }
 
     /// Looks for a standstill in what the IMU `measured`. At the end of a block, says whether the vehicle stood in it, and with what
@@ -125,17 +159,21 @@ impl Rest {
         Ok(self.detector.is_still().then_some(standing))
     }
 
+    pub(super) const fn limits(&self) -> BelievableLimits {
+        self.limits
+    }
+
     /// Holds the state from now on, and forgets what was withheld, because it was only noise.
     pub(super) fn hold(&mut self) {
         self.held = true;
         self.withheld = (Vec3::zeros(), Vec3::zeros());
     }
 
-    /// Forgets everything, as at a gap in the IMU data.
+    /// Lets the state go and looks for a standstill afresh, as at a gap in the IMU data. What was withheld can still be
+    /// [released](Self::release).
     pub(super) fn start_over(&mut self) {
         self.detector.start_over();
         self.held = false;
-        self.withheld = (Vec3::zeros(), Vec3::zeros());
     }
 }
 
@@ -167,7 +205,7 @@ pub(super) fn standing_velocity<T: RealField + Copy, const E: usize, const N: us
 ///
 /// They show the biases of the gyroscope and the tilt, but no heading: that would only show in how the turn of the Earth
 /// is shared between the axes, which is far below the noise of a small gyroscope.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RestModel<T: RealField + Copy> {
     noise: SMatrix<T, 6, 6>,
 }
@@ -223,18 +261,20 @@ impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeMeasurement<N
 /// Whether a filter with this `state` and `covariance` can believe that the vehicle stands, and that the IMU then reads
 /// `means`. A vehicle that brakes evenly also has an IMU that reads the same all the time, but it reads another tilt.
 ///
-/// The gates ask the same, but a filter that goes back for late measurements only says later what they decided.
+/// The gates ask the same about the velocity, but a filter that goes back for late measurements only says later what they decided.
+/// `limits` are how far off the two may be.
 pub(super) fn is_believable<T: RealField + Copy, const E: usize, const N: usize>(
     state: &NavState<T, E, N>,
     covariance: &SMatrix<T, N, N>,
     means: &ImuMeans,
+    limits: BelievableLimits,
 ) -> bool {
     let covariance = covariance.map(wide);
     let velocity = standing_velocity(state).is_ok_and(|model| {
         LinearizeMeasurement::<NavState<T, E, N>>::observation_jacobian(&model, state).is_ok_and(|jacobian| {
             let expected = variances(&jacobian.map(wide), &covariance) + model.measurement_noise(state).map(wide);
             let innovation: Vector3<T> = model.observe(state);
-            is_within(&innovation.map(wide), expected, BELIEVABLE_OF_THREE)
+            is_within(&innovation.map(wide), expected, limits.velocity)
         })
     });
     let model = RestModel::<T>::new(means.at_rest);
@@ -242,7 +282,7 @@ pub(super) fn is_believable<T: RealField + Copy, const E: usize, const N: usize>
         LinearizeMeasurement::<NavState<T, E, N>>::observation_jacobian(&model, state).is_ok_and(|jacobian| {
             let expected = variances(&jacobian.map(wide), &covariance) + model.measurement_noise(state).map(wide);
             let innovation: SVector<T, 6> = model.observe(state) - means.values.map(narrow);
-            is_within(&innovation.map(wide), expected, BELIEVABLE_OF_SIX)
+            is_within(&innovation.map(wide), expected, limits.means)
         });
     velocity && at_rest
 }
@@ -256,11 +296,8 @@ fn variances<const M: usize, const N: usize>(
 }
 
 /// Whether the normalised square of `innovation`, whose covariance is `expected`, is no more than `limit`.
-fn is_within<const M: usize>(innovation: &SVector<f64, M>, expected: SMatrix<f64, M, M>, limit: f64) -> bool
-where
-    Const<M>: DimMin<Const<M>, Output = Const<M>>,
-{
+fn is_within<const M: usize>(innovation: &SVector<f64, M>, expected: SMatrix<f64, M, M>, limit: f64) -> bool {
     expected
         .cholesky()
-        .is_some_and(|factor| innovation.dot(&(factor.inverse() * innovation)) <= limit)
+        .is_some_and(|factor| innovation.dot(&factor.solve(innovation)) <= limit)
 }

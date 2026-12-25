@@ -38,7 +38,7 @@ use strapdown::uom::si::magnetic_flux_density::microtesla;
 use strapdown::uom::si::{acceleration, angular_velocity, length};
 use strapdown::{
     AccelBiasWalk, AccelNoise, BaroBiasWalk, BiasSigmas, Body, GateConfig, GyroBiasWalk, GyroNoise, InsConfig,
-    InsNoise, MagBiasWalk, Micros, Movement, NavError, Position, Vec3,
+    InsNoise, MagBiasWalk, Micros, Movement, NavError, Position, StartState, Vec3,
 };
 use strapdown_physics::ImuModel;
 
@@ -555,8 +555,8 @@ impl EstimatorConfig {
         Err(NavError::Invalid { what })
     }
 
-    /// The limits by which an INS tells that the vehicle stands, if it is to, with `biases` that have these deviations.
-    pub(crate) fn standstill_limits(&self, noise: &InsNoise, biases: &BiasSigmas) -> Option<Movement> {
+    /// The limits by which an INS tells that the vehicle stands, if it is to, at `start`.
+    pub(crate) fn standstill_limits(&self, noise: &InsNoise, start: &StartState) -> Option<Movement> {
         let accel = self
             .standstill_accel_noise_m_s2_per_sqrt_hz
             .unwrap_or(STANDSTILL_ACCEL_NOISE);
@@ -568,7 +568,22 @@ impl EstimatorConfig {
             gyro: GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(gyro),
             ..*noise
         };
-        self.standstill.then(|| Movement::limits(&at_rest, biases))
+        let sigmas = &start.sigmas;
+        let around_zero = Movement::limits(
+            &at_rest,
+            &BiasSigmas {
+                accel: sigmas.accel_bias,
+                gyro: sigmas.gyro_bias,
+                baro: sigmas.baro_bias,
+                mag: sigmas.mag_bias,
+            },
+        );
+        // The IMU reads the biases that the start knows too.
+        self.standstill.then(|| Movement {
+            gyro_mean: around_zero.gyro_mean + start.biases.gyro.norm(),
+            accel_offset: around_zero.accel_offset + start.biases.accel.norm(),
+            ..around_zero
+        })
     }
 
     /// Checks that the settings can be used. The error also names the estimator.
