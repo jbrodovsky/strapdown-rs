@@ -225,11 +225,8 @@ fn every_row_of_the_recording_is_imported() {
     let expected = ImportSummary {
         imu_samples: 4165,
         fixes: 4165,
-        gaps: 0,
         segments: 1,
-        dropped_fixes: 0,
-        skipped_samples: 0,
-        force_sign_flipped: false,
+        ..ImportSummary::default()
     };
     let (log, summary) = import_recording(&folder);
     assert_eq!(summary, expected);
@@ -354,10 +351,10 @@ fn the_example_has_the_documented_defaults() {
         kind: EstimatorKind::Ekf,
         imu: None,
         imu_noise_scale: None,
-        accel_noise_m_s2_per_sqrt_hz: 0.05,
-        gyro_noise_rad_s_per_sqrt_hz: 1e-3,
-        accel_bias_walk_m_s2_per_sqrt_s: 1e-3,
-        gyro_bias_walk_rad_s_per_sqrt_s: 1e-5,
+        accel_noise_m_s2_per_sqrt_hz: None,
+        gyro_noise_rad_s_per_sqrt_hz: None,
+        accel_bias_walk_m_s2_per_sqrt_s: None,
+        gyro_bias_walk_rad_s_per_sqrt_s: None,
         gnss_scale: 1.0,
         gnss_lever_arm_m: [0.0; 3],
         gate: true,
