@@ -6,17 +6,19 @@ cd "$(dirname "$0")/.."
 
 crates=$(cargo metadata --no-deps --locked --format-version 1 \
   | jq -r '.packages[] | select(.publish != []) | "\(.name) \(.version)"')
+index=$(mktemp)
+trap 'rm -f "$index"' EXIT
 missing=()
 while read -r name version; do
   # The path in the index for names of four characters and more, which all of ours have.
   url="https://index.crates.io/${name:0:2}/${name:2:2}/$name"
-  status=$(curl --silent --show-error --retry 3 --output /tmp/index --write-out '%{http_code}' "$url")
+  status=$(curl --silent --show-error --retry 3 --output "$index" --write-out '%{http_code}' "$url")
   case $status in
     200) ;;
-    404) : > /tmp/index ;;
+    404) : > "$index" ;;
     *) echo "::error::crates.io answered $status for $name"; exit 1 ;;
   esac
-  if jq --exit-status --slurp --arg version "$version" 'any(.[]; .vers == $version)' /tmp/index > /dev/null; then
+  if jq --exit-status --slurp --arg version "$version" 'any(.[]; .vers == $version)' "$index" > /dev/null; then
     echo "$name $version is on crates.io already."
   else
     missing+=(--package "$name")

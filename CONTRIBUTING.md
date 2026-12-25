@@ -108,11 +108,11 @@ can be yanked but never replaced.
 
 1. In a pull request, set the new versions in the `Cargo.toml` of each crate and in the
    dependencies between them, and run `cargo check` so that `Cargo.lock` follows.
-   `strapdown-geonav` has a version of its own.
+   `strapdown-core` and `strapdown-sim` always have the same one, and `strapdown-geonav` has its own.
 2. Merge it, and wait for CI on `main`. To check the packages first, run the workflow by hand from
    the Actions tab. That never uploads.
-3. Create a GitHub release with the new tag `vx.y.z`, the version of `strapdown-core`, or push the
-   tag.
+3. Create a GitHub release with the new tag `vx.y.z`, the version of `strapdown-core` and
+   `strapdown-sim`, or push the tag.
 4. The workflow runs the checks. Then it waits: approve the `release` environment in the workflow
    run, and it publishes.
 

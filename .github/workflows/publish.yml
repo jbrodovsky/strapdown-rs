@@ -40,14 +40,16 @@ jobs:
       # release from paying a full libhdf5 + libnetcdf build every time.
       - uses: Swatinem/rust-cache@v2
 
-      # `strapdown-geonav` has a version of its own, so the tag is only compared with the core.
-      - name: Check that the tag is the version of strapdown-core
+      # `strapdown-geonav` has a version of its own.
+      - name: Check that the tag is the version of strapdown-core and strapdown-sim
         if: github.event_name == 'push'
         run: |
-          version=$(cargo metadata --no-deps --locked --format-version 1 \
-            | jq -r '.packages[] | select(.name == "strapdown-core") | .version')
-          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::The tag is $GITHUB_REF_NAME, but strapdown-core is $version."
+          other=$(cargo metadata --no-deps --locked --format-version 1 \
+            | jq -r --arg tag "$GITHUB_REF_NAME" '.packages[]
+              | select(.name == "strapdown-core" or .name == "strapdown-sim")
+              | select("v" + .version != $tag) | "\(.name) \(.version)"')
+          if [ -n "$other" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml says: $other"
             exit 1
           fi
 
