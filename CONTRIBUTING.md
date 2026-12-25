@@ -97,3 +97,35 @@ preserves the per-metric `note`, `gated` and tolerance overrides already in the 
 annotating a number is not undone by the next re-bless. See the module documentation in
 `core/tests/perf_baseline.rs` for what these numbers do and do not measure, and
 `book/src/development/performance.md` for the current values.
+
+## Releasing
+
+The `Publish Crates` workflow uploads `strapdown-core`,
+`strapdown-geonav` and `strapdown-sim` to crates.io. Nothing is published from a desktop.
+
+**1.0.0 is published together with the JOSS paper. Don't tag it as a test:** a version on crates.io
+can be yanked but never replaced.
+
+1. In a pull request, set the new versions in the `Cargo.toml` of each crate and in the
+   dependencies between them, and run `cargo check` so that `Cargo.lock` follows.
+   `strapdown-core` and `strapdown-sim` always have the same one, and `strapdown-geonav` has its own.
+2. Merge it, and wait for CI on `main`. To check the packages first, run the workflow by hand from
+   the Actions tab. That never uploads.
+3. Create a GitHub release with the new tag `vx.y.z`, the version of `strapdown-core` and
+   `strapdown-sim`, or push the tag.
+4. The workflow runs the checks. Then it waits: approve the `release` environment in the workflow
+   run, and it publishes.
+
+If publishing fails halfway, run the failed job again: it publishes only the crates that are missing.
+
+### Once, before the first release
+
+1. In the repository's settings on GitHub, under Environments, make `release`. Limit it to the tags
+   `v*` and `strapdown-v*` (those of v2), and add a required reviewer.
+2. `strapdown-geonav` and `strapdown-sim` are not on crates.io yet, and crates.io can only trust a
+   workflow with a crate that exists. So make a token there that may publish new crates and new
+   versions and expires in a few days, and save it as the secret `NEW_CRATES_TOKEN` of the `release`
+   environment.
+3. Release as above. Then delete that secret, and `CARGO_TOKEN` if there is one, and revoke the
+   tokens. In the settings of each crate on crates.io, add a trusted publisher: owner `jbrodovsky`,
+   repository `strapdown-rs`, workflow `publish.yml`, environment `release`.
