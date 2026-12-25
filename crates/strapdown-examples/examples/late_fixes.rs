@@ -76,7 +76,7 @@ fn navigate(flight: &Flight, mut ins: impl Estimator) -> ExampleResult<(Errors, 
         }
     }
     // --8<-- [start:finish]
-    ins.finish(&mut count);
+    ins.finish(&mut count)?;
     // --8<-- [end:finish]
     Ok((errors, used))
 }

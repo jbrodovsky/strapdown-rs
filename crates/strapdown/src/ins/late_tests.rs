@@ -23,7 +23,7 @@ fn turning(intervals: core::ops::RangeInclusive<u64>) -> Vec<SensorEvent> {
 /// The reports that `ins` held back.
 fn finish(ins: &mut impl Estimator) -> Vec<MeasurementReport> {
     let mut reports = Vec::new();
-    ins.finish(&mut |report| reports.push(report));
+    ins.finish(&mut |report| reports.push(report)).unwrap();
     reports
 }
 
@@ -151,7 +151,7 @@ fn late_fixes_pass_the_gate_in_the_order_of_their_times() {
         for event in &events {
             ins.handle(event, &mut |report| reports.push(report)).unwrap();
         }
-        ins.finish(&mut |report| reports.push(report));
+        ins.finish(&mut |report| reports.push(report)).unwrap();
         assert_eq!(summary(&reports), expected);
     };
     check(Box::new(ins_with(config()).with_rollback::<16>()));
@@ -196,6 +196,40 @@ fn a_filter_that_refuses_a_late_fix_says_so_once() {
     let unused = (velocity.0, velocity.1, Outcome::Unused);
     let error = Err(NavError::from(FilterError::NonFinite));
     assert_eq!(failures, [(vec![position, unused], error)]);
+}
+
+/// An error whose report is still held back at the end isn't lost.
+#[test]
+fn finishing_returns_the_error_of_a_measurement() {
+    // A rollback fuses a measurement more than once, and this one fails every time.
+    let failures = [Some(FilterError::NonFinite); 8];
+    let mut ins = Unreliable::ins(&failures).with_rollback::<8>();
+    assert_eq!(handle_all(&mut ins, &[imu(10_000), gnss(10_000), imu(20_000)]), []);
+    let mut reports = Vec::new();
+    let result = ins.finish(&mut |report| reports.push(report));
+    assert_eq!(result, Err(NavError::Filter(FilterError::NonFinite)));
+    assert_eq!(summary(&reports), both(10_000, Outcome::Unused));
+    assert_eq!(ins.finish(&mut |report| reports.push(report)), Ok(()));
+    assert_eq!(reports.len(), 2);
+}
+
+/// The step that makes the error of a measurement final can itself fail.
+#[test]
+fn the_error_of_an_older_measurement_comes_before_that_of_the_step() {
+    let (older, newer) = (FilterError::NonFinite, FilterError::Degenerate);
+    let mut unreliable = Unreliable::ins(&[Some(older)]);
+    // The delayed filter goes from 0 to 10 ms, fuses the fix, and then fails to go on to 20 ms.
+    unreliable
+        .history
+        .filter_mut()
+        .prediction_errors
+        .extend([None, Some(newer)]);
+    let mut ins = unreliable.with_delayed_horizon::<2, 4>().unwrap();
+    handle_all(&mut ins, &[imu(10_000), gnss(10_000), imu(20_000)]);
+    let (_, fused) = try_handle(&mut ins, &imu(30_000));
+    assert_eq!(fused, Err(NavError::Filter(older)));
+    let (_, stepped) = try_handle(&mut ins, &imu(40_000));
+    assert_eq!(stepped, Err(NavError::Filter(newer)));
 }
 
 /// Joining IMU samples and storing steps get along.

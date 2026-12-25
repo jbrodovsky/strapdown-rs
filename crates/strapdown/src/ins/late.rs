@@ -77,8 +77,10 @@ mod sealed {
             report: &mut dyn FnMut(MeasurementReport),
         ) -> Result<(), NavError>;
 
-        /// Gives the reports that it has held back.
-        fn finish(&mut self, _report: &mut dyn FnMut(MeasurementReport)) {}
+        /// Gives the reports that it has held back, and the first of the errors.
+        fn finish(&mut self, _report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
+            Ok(())
+        }
     }
 }
 
@@ -228,6 +230,9 @@ where
     X: CustomMeasurement<F, T>,
 {
     fn split(&self, step: &Step, from: Micros, at: Micros, to: Micros) -> Option<(Step, Step)> {
+        if !(from < at && at < to) {
+            return None;
+        }
         let fraction = at.since(from)?.as_seconds() / to.since(from)?.as_seconds();
         let (first, second) = step.motion.split(fraction);
         Some((
@@ -314,9 +319,10 @@ where
 
     fn predict(&mut self, step: Step, end: Micros, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
         let mut outcome = Ok(());
-        self.0
-            .predict_with(step, end, |verdict, _| verdict.pass_on(report, &mut outcome))?;
-        outcome
+        let predicted = self
+            .0
+            .predict_with(step, end, |verdict, _| verdict.pass_on(report, &mut outcome));
+        outcome.and_then(|()| Ok(predicted?))
     }
 
     fn update(
@@ -331,12 +337,17 @@ where
         });
         match updated {
             Ok(()) => outcome,
-            Err(error) => refuse(&stamped, error, report),
+            Err(error) => {
+                let refused = refuse(&stamped, error, report);
+                outcome.and(refused)
+            }
         }
     }
 
-    fn finish(&mut self, report: &mut dyn FnMut(MeasurementReport)) {
-        self.0.flush(|verdict, _| verdict.pass_on(report, &mut Ok(())));
+    fn finish(&mut self, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
+        let mut outcome = Ok(());
+        self.0.flush(|verdict, _| verdict.pass_on(report, &mut outcome));
+        outcome
     }
 }
 
@@ -392,9 +403,13 @@ where
 
     fn predict(&mut self, step: Step, end: Micros, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
         let mut outcome = Ok(());
-        self.0
-            .step_with(step, end, |verdict, _| verdict.pass_on(report, &mut outcome))?;
-        outcome
+        let stepped = self
+            .0
+            .step_with(step, end, |verdict, _| verdict.pass_on(report, &mut outcome));
+        outcome.and_then(|()| {
+            stepped?;
+            Ok(())
+        })
     }
 
     fn update(
@@ -409,7 +424,10 @@ where
         });
         match updated {
             Ok(()) => outcome,
-            Err(error) => refuse(&stamped, error, report),
+            Err(error) => {
+                let refused = refuse(&stamped, error, report);
+                outcome.and(refused)
+            }
         }
     }
 }

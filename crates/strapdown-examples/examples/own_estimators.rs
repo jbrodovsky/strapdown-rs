@@ -37,8 +37,8 @@ impl<E: Estimator> Estimator for Smooth<E> {
         handled
     }
 
-    fn finish(&mut self, report: &mut dyn FnMut(MeasurementReport)) {
-        self.wrapped.finish(report);
+    fn finish(&mut self, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
+        self.wrapped.finish(report)
     }
 
     fn solution(&self) -> NavSolution {

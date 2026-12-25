@@ -231,11 +231,13 @@ impl InsConfig {
 /// So take a rollback on a computer, and a delayed horizon on a microcontroller. An INS from `new` with that filter has
 /// 9 kB.
 ///
-/// - **The size is that of the value itself.** Making it, or moving it, needs as much of the stack.
+/// - **The size is that of the value itself.** Making it, or moving it, needs as much of the stack, and several times that
+///   without optimization: to make a rollback of 64 steps in a `Box`, 1 MB was enough with it, and 2 MB weren't without.
 /// - **A measurement is reported once, when nothing can change the verdict any more.** That is when it is as old as the
 ///   oldest step that is stored. Its [`measured_at`](MeasurementReport::measured_at) says which one it was. The same goes
 ///   for an error of fusing it.
-/// - **[`finish`](Estimator::finish) gives the reports that a rollback still holds back** at the end of a run. A delayed
+/// - **[`finish`](Estimator::finish) gives the reports and the error that a rollback still holds back** at the end of a
+///   run. A delayed
 ///   horizon has not fused its last measurements by then, and gives no report on them.
 /// - **What is older than the stored steps** is reported as unused at once.
 /// - **If the delayed filter fails a prediction, so does every later IMU sample.** Start afresh then.
@@ -888,8 +890,8 @@ where
         }
     }
 
-    fn finish(&mut self, report: &mut dyn FnMut(MeasurementReport)) {
-        self.history.finish(report);
+    fn finish(&mut self, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
+        self.history.finish(report)
     }
 }
 

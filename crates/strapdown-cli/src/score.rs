@@ -456,7 +456,7 @@ fn score_run(
         let (time, position) = method.antenna(&estimator.solution());
         track.push(time, position);
     }
-    estimator.end(&mut count);
+    estimator.end(&mut count)?;
     compared.distances.extend(horizontal_distances(&track, &withheld));
     Ok(())
 }

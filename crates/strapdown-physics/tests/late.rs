@@ -201,7 +201,7 @@ where
             }
         }
     }
-    ins.finish(&mut |report| reports.push(report));
+    ins.finish(&mut |report| reports.push(report)).unwrap();
     let (_, truth) = flight
         .truth
         .iter()

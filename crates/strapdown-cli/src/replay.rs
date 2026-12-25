@@ -241,8 +241,8 @@ impl Estimator for AnyIns {
         self.ins.estimator_mut().handle(&event, report)
     }
 
-    fn finish(&mut self, report: &mut dyn FnMut(MeasurementReport)) {
-        self.ins.estimator_mut().finish(report);
+    fn finish(&mut self, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
+        self.ins.estimator_mut().finish(report)
     }
 
     fn solution(&self) -> NavSolution {
@@ -455,13 +455,14 @@ impl<'a> Running<'a> {
     }
 
     /// Ends the run, and gives `report` what the estimator still held back.
-    pub(crate) fn end(mut self, report: &mut dyn FnMut(MeasurementReport)) {
+    pub(crate) fn end(mut self, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), ReplayError> {
         let tally = &mut *self.tally;
-        self.estimator.finish(&mut |measurement| {
+        let finished = self.estimator.finish(&mut |measurement| {
             tally.add(&measurement);
             report(measurement);
         });
         tally.end_run();
+        finished.map_err(|cause| failed(self.name, self.estimator.solution().time, cause))
     }
 }
 
@@ -783,7 +784,7 @@ impl Recorded<'_> {
         }
         let name = self.running.name;
         let mut reports = Vec::new();
-        self.running.end(&mut |report| reports.push(report));
+        self.running.end(&mut |report| reports.push(report))?;
         write_reports(name, reports, recorder)
     }
 

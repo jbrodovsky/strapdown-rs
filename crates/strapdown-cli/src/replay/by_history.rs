@@ -42,7 +42,7 @@ impl<F: InsFilter<f64, E, N>, const E: usize, const N: usize> Estimator for InsB
         }
     }
 
-    fn finish(&mut self, report: &mut dyn FnMut(MeasurementReport)) {
+    fn finish(&mut self, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
         match self {
             Self::OnTime(ins) => ins.finish(report),
             Self::Rollback(ins) => ins.finish(report),
