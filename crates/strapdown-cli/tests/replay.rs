@@ -287,7 +287,7 @@ fn code_and_config_give_identical_output() {
     let settings = "accel_noise_m_s2_per_sqrt_hz = 0.04\ngyro_noise_rad_s_per_sqrt_hz = 2e-3\n\
                     accel_bias_walk_m_s2_per_sqrt_s = 3e-4\ngyro_bias_walk_rad_s_per_sqrt_s = 4e-6\n\
                     gnss_lever_arm_m = [0.5, 0, -1]\ngate_probability = 0.5\ngate_inflation = 1.25\n\
-                    gate_forced_after = 3\n";
+                    gate_forced_after = 3\ngnss_lasting_error_ned_m = [1, 2, 3]\n";
     let toml = format!(
         "[source]\nkind = \"recording\"\npath = {log:?}\n\n\
          [[estimator]]\nkind = \"ekf\"\n{settings}\n[[estimator]]\nkind = \"ukf\"\n{settings}\n\
@@ -312,6 +312,7 @@ fn code_and_config_give_identical_output() {
             inflation: 1.25,
             forced_after: NonZeroU32::new(3),
         }),
+        lasting_gnss_error: [1.0, 2.0, 3.0].map(Length::new::<length::meter>),
         ..InsConfig::new(noise)
     };
     let mean: NavState15<f64> = recording.0.mean();
@@ -969,6 +970,13 @@ fn settings_that_cannot_be_used_are_refused_before_any_output() {
         let error = text(&score_withheld(&estimator, &log, Withhold::None).unwrap_err());
         assert!(error.contains("`scaled`") && error.contains("gnss_scale"), "{error}");
     }
+    for deviation in [-1.0, f64::NAN, f64::INFINITY] {
+        let estimator = EstimatorConfig {
+            gnss_lasting_error_ned_m: [1.0, 1.0, deviation],
+            ..ekf()
+        };
+        refused(&config(&log, &output, &[estimator]), "gnss_lasting_error_ned_m");
+    }
     for density in [-1e-3, f64::NAN] {
         let estimator = EstimatorConfig {
             gyro_noise_rad_s_per_sqrt_hz: Some(density),
@@ -1054,6 +1062,7 @@ fn the_example_has_the_documented_defaults() {
         accel_bias_walk_m_s2_per_sqrt_s: None,
         gyro_bias_walk_rad_s_per_sqrt_s: None,
         gnss_scale: 1.0,
+        gnss_lasting_error_ned_m: [0.0; 3],
         gnss_lever_arm_m: [0.0; 3],
         gate: true,
         gate_probability: None,

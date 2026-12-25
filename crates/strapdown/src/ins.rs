@@ -12,8 +12,8 @@ mod waiting;
 
 use core::marker::PhantomData;
 
-use nalgebra::{Matrix3, RealField, SMatrix};
-use uom::si::f64::MagneticFluxDensity;
+use nalgebra::{Matrix3, RealField, SMatrix, Vector3};
+use uom::si::f64::{Length, MagneticFluxDensity};
 use uom::si::magnetic_flux_density::microtesla;
 
 use crate::error::check_zero_or_more;
@@ -123,11 +123,33 @@ pub struct InsConfig {
     /// The normalised innovation squared of a good heading is far below 1 because of this: about 0.015 with a noise of
     /// 0.5 uT.
     pub unmodeled_magnetic_field: MagneticFluxDensity,
+    /// How far off the GNSS receiver is for longer than one fix, as standard deviations along north, east and down. The
+    /// ionosphere and reflected signals do that to every receiver. As variances, they are added to the
+    /// [`position_covariance`](NavSolution::position_covariance) of the solution.
+    ///
+    /// **With zero, the default, the solution states too small an uncertainty of the position.** A receiver doesn't say
+    /// that the next fix is off by about the same as this one, so the filter takes a hundred fixes with one error for a
+    /// hundred opinions. In 300 simulated weaves of 10 minutes with 3.5 m along each horizontal axis and 5.25 m of height,
+    /// which changed over some 100 s, the squared error of the position was 24 to 28 times what was stated. With these
+    /// numbers here, it was 0.7 to 0.8 times that.
+    ///
+    /// **It changes only what is stated, not the position itself.** The filter still follows the fixes, and with them their
+    /// error. In simulation, one that knows how long the errors last trusts the velocities more, and is a third closer. But
+    /// on five recordings of phones in cars, such a filter was further from fixes that were kept from it than this one,
+    /// and on one of them more than three times as far.
+    ///
+    /// - [`Ins::covariance`] stays that of the filter, without this.
+    /// - The gates don't know of it either. They judge a fix by the filter's own uncertainty.
+    /// - A [`NavHealth`](crate::NavHealth) sees it. So a limit on the uncertainty of the position has to leave room for it.
+    /// - What is stated is too large if something else holds the position better than the receiver, as a barometer can hold
+    ///   the height.
+    pub lasting_gnss_error: [Length; 3],
 }
 
 impl InsConfig {
     /// The settings for sensors with `noise`: no lever arm, a filter interval
-    /// of 10 ms, the default gate, no magnetic field, and 5 uT that it doesn't model.
+    /// of 10 ms, the default gate, no magnetic field, 5 uT that it doesn't model, and
+    /// no lasting error of the GNSS receiver.
     pub fn new(noise: InsNoise) -> Self {
         Self {
             noise,
@@ -136,6 +158,7 @@ impl InsConfig {
             gate: Some(GateConfig::default()),
             magnetic_field: None,
             unmodeled_magnetic_field: MagneticFluxDensity::new::<microtesla>(5.0),
+            lasting_gnss_error: [Length::default(); 3],
         }
     }
 
@@ -153,6 +176,9 @@ impl InsConfig {
         ];
         for (density, what) in densities {
             check_zero_or_more(density, what)?;
+        }
+        for deviation in self.lasting_gnss_error {
+            check_zero_or_more(deviation.value, "lasting gnss error")?;
         }
         if !is_finite(self.gnss_lever_arm.si()) {
             return Err(NavError::NonFinite { what: "gnss lever arm" });
@@ -885,7 +911,10 @@ where
             attitude: state.attitude,
             accel_bias: state.accel_bias(),
             gyro_bias: state.gyro_bias(),
-            position_covariance: block_along_ned(&covariance, 0, to_ned),
+            position_covariance: with_deviations(
+                &block_along_ned(&covariance, 0, to_ned),
+                self.config.lasting_gnss_error,
+            ),
             velocity_covariance: block_along_ned(&covariance, 3, to_ned),
             attitude_covariance: block_along_ned(&covariance, 6, to_ned),
         }
@@ -907,6 +936,12 @@ fn block_along_ned<Q: Quantity, const N: usize>(
         || Covariance::from_si(Matrix3::repeat(f64::NAN)),
         |to_ned| to_ned * Covariance::from_si(covariance.fixed_view::<3, 3>(first, first).into_owned()),
     )
+}
+
+/// `covariance` and that of independent errors with these `deviations`.
+fn with_deviations(covariance: &Covariance<Ned, Position>, deviations: [Length; 3]) -> Covariance<Ned, Position> {
+    let variances = Vector3::from(deviations.map(|deviation| deviation.value * deviation.value));
+    Covariance::from_si(covariance.si() + Matrix3::from_diagonal(&variances))
 }
 
 #[cfg(test)]
@@ -1923,7 +1958,38 @@ mod tests {
                 what: "filter interval"
             })
         );
+        let what = "lasting gnss error";
+        let lasting = |down| InsConfig {
+            lasting_gnss_error: [1.0, 1.0, down].map(Length::new::<length::meter>),
+            ..config()
+        };
+        assert_eq!(refusal(lasting(-1.0)), Some(NavError::Invalid { what }));
+        assert_eq!(refusal(lasting(f64::NAN)), Some(NavError::NonFinite { what }));
         assert_eq!(refusal(config()), None);
+    }
+
+    #[test]
+    fn a_lasting_error_is_stated_and_changes_nothing_else() {
+        let mut without = ins_with(config());
+        let mut with = ins_with(InsConfig {
+            lasting_gnss_error: [3.0, 4.0, 5.0].map(Length::new::<length::meter>),
+            ..config()
+        });
+        let reports = handle_a_minute(&mut without);
+        assert_eq!(handle_a_minute(&mut with), reports);
+        assert_eq!(with.covariance(), without.covariance());
+        let (with, without) = (with.solution(), without.solution());
+        let added = with.position_covariance.si() - without.position_covariance.si();
+        let expected = Matrix3::from_diagonal(&Vector3::new(9.0, 16.0, 25.0));
+        assert!((added - expected).amax() < 1e-12, "{added}");
+        let position_covariance = without.position_covariance;
+        assert_eq!(
+            NavSolution {
+                position_covariance,
+                ..with
+            },
+            without
+        );
     }
 
     #[test]
