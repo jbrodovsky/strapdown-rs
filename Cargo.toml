@@ -144,9 +144,12 @@ must_use_candidate = "allow"
 module_name_repetitions = "allow"
 # The fields of a log record end in their unit, which can be the same for all of them.
 struct_field_names = "allow"
+# `EstimatorConfig` has a bool for each switch of the config file: `true` and `false` are what TOML has for that.
+struct_excessive_bools = "allow"
 
 # Every stable rustdoc lint: broken or private intra-doc links, invalid code blocks and
 # attributes, bare URLs, unescaped backticks, missing crate docs, invalid tables, footnotes.
+
 [workspace.lints.rustdoc]
 all = { level = "deny", priority = -1 }
 

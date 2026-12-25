@@ -78,7 +78,8 @@ alignment, tilt           0.19    0.18
 ![What the filter states falls from 50 to 10 degrees, while its heading gets worse, from 50 to 73 degrees](../figures/at_rest.svg)
 
 The alignment doesn't know the heading either. But it says so, and the filter that starts from it can still find the
-heading when the vehicle sets off.
+heading when the vehicle sets off. If the heading can be off by more than some 20°, start [a search](unknown-heading.md) from it
+instead of one filter.
 
 ## What it can't see
 
@@ -87,4 +88,4 @@ all. The documentation of the `align` module has the numbers, from thousands of 
 
 ## Next
 
-- [The simulator](../simulator.md): vehicles to try all of this on.
+- [A start without a heading](unknown-heading.md): what to do with a heading that nobody knows.

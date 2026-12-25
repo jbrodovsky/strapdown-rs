@@ -314,7 +314,8 @@ impl InsConfig {
 ///
 /// **So don't run a filter while the vehicle stands.** An [`Alignment`](crate::Alignment) takes its place there. It finds
 /// the start state from the same events, stays as uncertain as it has to be, and hands over when the vehicle is to move.
-/// Without a magnetometer it finds no heading either, and says so.
+/// Without a magnetometer it finds no heading either, and says so. A [`HeadingSearch`](crate::HeadingSearch) then finds
+/// it once the vehicle moves: a single filter whose heading is far off can get lost.
 ///
 /// A hover is no better than standing still. A magnetometer holds the heading in both, as well as its bias is known, and
 /// [as long as the field on board stays the same](InsConfig::unmodeled_magnetic_field). But it doesn't put right a
