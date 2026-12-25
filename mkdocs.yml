@@ -104,6 +104,7 @@ nav:
   - The command-line tool:
       - tool/index.md
       - Import and replay: tool/replay.md
+      - The noise of an IMU: tool/noise.md
       - Look at a log: tool/view.md
       - The log format: tool/log-format.md
   - Making it yours:

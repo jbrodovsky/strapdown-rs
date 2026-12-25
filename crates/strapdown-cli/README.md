@@ -1,8 +1,19 @@
 # strapdown-cli
 
 The command-line tool of [strapdown](https://github.com/jbrodovsky/strapdown-rs/tree/v2), in
-development. The binary is `strapdown`. It has two commands: `import` turns a recording into a log, and
-`replay` runs a log through any number of estimators.
+development. The binary is `strapdown`. It has three commands: `import` turns a recording into a log,
+`replay` runs a log through any number of estimators, and `noise` finds the noise of an IMU that lay still.
+
+## Measuring the noise of an IMU
+
+```bash
+cargo run --release -p strapdown-cli -- noise <folder or log>
+```
+
+This reads a recording in which the sensor lay still, and prints the white noise, the bias instability and the random walk
+of the bias of each axis, with how sure it is. Then come the lines for a config file. A number that the recording is too short to
+show is printed as a limit. If the sensor moved, a warning says so. A folder of the Sensor Logger app needs no GNSS fix
+for this. [How to record, and what the numbers mean](https://github.com/jbrodovsky/strapdown-rs/blob/v2/docs/tool/noise.md), is in the guide.
 
 ## Importing a recording
 
