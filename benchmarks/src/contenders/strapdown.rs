@@ -64,9 +64,11 @@ mod tests {
 
     #[test]
     fn the_documented_defaults_are_those_of_a_replay() {
-        assert_eq!(
+        let (documented, replay) = (
             config(&CONTENDER.documented_defaults),
-            EstimatorConfig::new(EstimatorKind::Ekf)
+            EstimatorConfig::new(EstimatorKind::Ekf),
         );
+        assert_eq!(documented.ins_config().unwrap(), replay.ins_config().unwrap());
+        assert_eq!(documented.gnss_scale, replay.gnss_scale);
     }
 }
