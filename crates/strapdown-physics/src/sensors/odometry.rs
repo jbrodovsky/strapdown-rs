@@ -1,4 +1,5 @@
-//! Odometry: wheel encoders, a camera or anything else that shows how the vehicle moves along its own axes.
+//! Odometry: wheel encoders, visual odometry or anything else that shows how the vehicle moves along its own axes. Only the
+//! result is simulated, and no ticks or images.
 
 use rand_chacha::ChaCha12Rng;
 use strapdown::uom::si::angular_velocity::radian_per_second;

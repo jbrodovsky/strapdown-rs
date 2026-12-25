@@ -17,8 +17,9 @@
 //! | Heading | motion capture, tags of known place | [`Heading`](crate::SensorSample::Heading) |
 //! | Velocity over the ground | GNSS, radar | [`Velocity`](crate::SensorSample::Velocity), [`Gnss`](crate::SensorSample::Gnss) |
 //!
-//! **Only one of the first two rows has to be there.** Any mix works, and each sensor has its own pace. If one of several
-//! fails, the others go on. A wheel encoder and a gyroscope are better together than either, because the encoder shows the
+//! **Something has to show the motion**: a sensor of the first two rows, or positions and headings that both come often, as
+//! motion capture gives them. Any mix works, and each sensor has its own pace. If one of several fails, the others go on.
+//! A wheel encoder and a gyroscope are better together than either, because the encoder shows the
 //! gyroscope's bias whenever the robot stands still.
 //!
 //! What a sensor doesn't show, nobody knows. With odometry alone, the position drifts. With an IMU alone, the
@@ -28,7 +29,12 @@
 //!
 //! The filter goes on to the time of each event. [`Estimator::advance`] moves the solution on from there to the
 //! present, for a control loop that runs at its own pace. That stops once no sensor has shown the motion for
-//! [`longest_silence`](PlanarConfig::longest_silence). A position alone doesn't count as motion.
+//! [`longest_silence`](PlanarConfig::longest_silence).
+//!
+//! **Fixes count as motion while they come often.** One fix says where the vehicle is, and only several say how it moves.
+//! So positions and headings count once both have come for half of `longest_silence`, without a gap as long as that. A tag
+//! that is seen every other second doesn't count, and neither do positions without headings, or fixes that are rejected.
+//! The time between two fixes and the time that one is on its way have to be less than `longest_silence` together.
 //!
 //! **Events may come late.** A camera needs a while to find a tag. A position or a heading that is up to half a second
 //! old is compared with where the vehicle was then: the navigator remembers how it has moved since. An odometry or IMU
@@ -54,6 +60,7 @@
 
 mod drive;
 mod models;
+mod pose_stream;
 mod state;
 mod travel;
 
@@ -80,6 +87,7 @@ use crate::{
     SensorSample, TangentPlane, Vec3, VelocityFix,
 };
 use models::{NumberModel, Point, PointModel, Shown};
+use pose_stream::PoseStream;
 use state::{PlanarProcess, PlanarState, StateVector};
 use travel::{Since, Travel};
 
@@ -143,7 +151,8 @@ pub struct PlanarConfig {
     pub gnss_lever_arm: Vec3<Body, Position>,
     /// Which fixes are rejected as outliers, or `None` to fuse every one.
     pub gate: Option<GateConfig>,
-    /// For how long the solution goes on without a sensor that shows the motion.
+    /// For how long the solution goes on when nothing shows the motion. Positions and headings that are further apart than
+    /// this don't count as [motion](self#time).
     pub longest_silence: Micros,
 }
 
@@ -324,8 +333,10 @@ pub struct PlanarNavigator {
     filter_time: Micros,
     /// What the solution is for: the same or later.
     time: Micros,
-    /// The time of the newest reading that shows the motion.
+    /// The time of the newest odometry or IMU reading, or that of the start.
     motion_at: Micros,
+    /// The fixes, which show the motion too if they come often.
+    poses: PoseStream,
 }
 
 impl PlanarNavigator {
@@ -355,6 +366,7 @@ impl PlanarNavigator {
             filter_time: start.time,
             time: start.time,
             motion_at: start.time,
+            poses: PoseStream::new(config.longest_silence),
             config,
         })
     }
@@ -378,6 +390,13 @@ impl PlanarNavigator {
     fn present(&self) -> PlanarState {
         let ahead = self.time.since(self.filter_time).unwrap_or_default();
         self.mean().after(ahead.as_seconds(), self.process.change_time)
+    }
+
+    /// The newest time at which something has shown the motion.
+    fn motion_shown_at(&self) -> Micros {
+        self.poses
+            .motion_at()
+            .map_or(self.motion_at, |time| time.max(self.motion_at))
     }
 
     /// The filter goes on to `time`, unless it is there already.
@@ -529,6 +548,9 @@ impl PlanarNavigator {
         let decision = update_through_gate(&mut self.filter, gate, &model, &measured)?;
         // Whoever carried the vehicle away has turned it too.
         self.loosen(&decision, &[NORTH, EAST, HEADING])?;
+        if decision.outcome == Outcome::Accepted {
+            self.poses.hear_position(measured_at);
+        }
         Ok(Some(decision))
     }
 
@@ -582,6 +604,9 @@ impl PlanarNavigator {
         let gate = self.gates.as_mut().map(|gates| &mut gates.heading);
         let decision = update_through_gate(&mut self.filter, gate, &model, &measured)?;
         self.loosen(&decision, &[HEADING])?;
+        if decision.outcome == Outcome::Accepted {
+            self.poses.hear_heading(measured_at);
+        }
         Ok(Some(decision))
     }
 
@@ -761,11 +786,12 @@ impl Estimator for PlanarNavigator {
 
     /// Moves the solution on to `now`. An earlier time than that of the solution leaves it as it is.
     fn advance(&mut self, now: Micros) -> Result<(), NavError> {
+        let since = self.motion_shown_at();
         if now
-            .since(self.motion_at)
+            .since(since)
             .is_some_and(|silence| silence > self.config.longest_silence)
         {
-            return Err(NavError::NoMotion { since: self.motion_at });
+            return Err(NavError::NoMotion { since });
         }
         self.time = self.time.max(now);
         Ok(())

@@ -1,5 +1,6 @@
-//! Three checks of the navigator for flat ground: does it know how wrong it is, what does the time of a late fix matter,
-//! and does it find itself again after somebody has carried the robot away?
+//! Four checks of the navigator for flat ground: does it know how wrong it is, what does the time of a late fix matter,
+//! does it find itself again after somebody has carried the robot away, and how often do poses have to come if there is
+//! nothing else?
 
 use std::error::Error;
 use std::io::{Write, stdout};
@@ -14,6 +15,7 @@ use strapdown_examples::figure::{Color, Corner, Figure, save_panels};
 use strapdown_examples::{ExampleResult, wants_figure};
 use strapdown_physics::{
     DifferentialRover, ImuErrors, OdometryErrors, PoseErrors, RoverConfig, Seed, SensorErrors, SensorSuite,
+    SimulatedPlant,
 };
 
 const RUNS: u32 = 60;
@@ -23,6 +25,9 @@ const TICK: usize = 10_000;
 const CARRIED_AT: Micros = Micros(20_000_000);
 /// How far it is carried to the east, in metres.
 const CARRIED: f64 = 2.0;
+/// The times between poses to try, in microseconds. If they came any less often, 30 ms late as they are, the navigator would
+/// say now and then that nothing shows the motion.
+const POSE_INTERVALS: [u64; 5] = [10_000, 20_000, 50_000, 100_000, 200_000];
 
 fn meters(number: f64) -> Length {
     Length::new::<length::meter>(number)
@@ -161,6 +166,30 @@ fn on_its_way(setup: &Setup, plane: &TangentPlane, mut event: SensorEvent) -> Se
 /// takes for its mean.
 fn drive(setup: &Setup, seed: u32) -> Result<Vec<(f64, f64)>, NavError> {
     let plane = plane()?;
+    let mut squares = Vec::new();
+    run(setup, seed, &mut |now, rover, navigator| {
+        let (truth, solution) = (rover.pose(), navigator.solution());
+        let truth = Vec3::north_east_down::<length::meter>(
+            truth.north.get::<length::meter>(),
+            truth.east.get::<length::meter>(),
+            0.0,
+        ) + way_carried(setup, now);
+        let error = plane.to_local(&solution.position) - truth;
+        squares.push((
+            error.si().xy().norm_squared(),
+            solution.position_covariance.si().trace(),
+        ));
+    })?;
+    Ok(squares)
+}
+
+/// Drives one robot for a minute, and shows `look` where it is and where it thinks to be every tenth of a second.
+fn run(
+    setup: &Setup,
+    seed: u32,
+    look: &mut dyn FnMut(Micros, &DifferentialRover, &PlanarNavigator),
+) -> Result<(), NavError> {
+    let plane = plane()?;
     let start = PlanarStart {
         time: Micros(0),
         pose: PlanarPose::default(),
@@ -191,7 +220,6 @@ fn drive(setup: &Setup, seed: u32) -> Result<Vec<(f64, f64)>, NavError> {
     let suite = SensorSuite::new(errors, Seed::single(u64::from(seed)))?;
     let mut rover = DifferentialRover::new(config, suite, Micros(0), PlanarPose::default())?;
 
-    let mut squares = Vec::new();
     for now in (0..=DURATION.0).step_by(TICK).map(Micros) {
         // A new speed and turn rate every two seconds, which look random and are others in each run.
         let part = (now.as_seconds() / 2.0).floor() + f64::from(seed);
@@ -203,20 +231,27 @@ fn drive(setup: &Setup, seed: u32) -> Result<Vec<(f64, f64)>, NavError> {
         }
         navigator.advance(now)?;
         if now.0.is_multiple_of(100_000) {
-            let (truth, solution) = (rover.pose(), navigator.solution());
-            let truth = Vec3::north_east_down::<length::meter>(
-                truth.north.get::<length::meter>(),
-                truth.east.get::<length::meter>(),
-                0.0,
-            ) + way_carried(setup, now);
-            let error = plane.to_local(&solution.position) - truth;
-            squares.push((
-                error.si().xy().norm_squared(),
-                solution.position_covariance.si().trace(),
-            ));
+            look(now, &rover, &navigator);
         }
     }
-    Ok(squares)
+    Ok(())
+}
+
+/// The root of the mean square error of the speed ahead, in m/s, of robots with these poses and nothing else.
+fn speed_error(fixes: PoseErrors) -> Result<f64, NavError> {
+    let setup = Setup {
+        odometry: None,
+        ..Setup::with_wheels("poses", Some(fixes))
+    };
+    let (mut sum, mut count) = (0.0, 0_u32);
+    for seed in 0..RUNS {
+        run(&setup, seed, &mut |_, rover, navigator| {
+            let (truth, estimate) = (rover.true_state().velocity.norm(), navigator.solution().velocity.norm());
+            sum += (estimate - truth).get::<velocity::meter_per_second>().powi(2);
+            count = count.saturating_add(1);
+        })?;
+    }
+    Ok((sum / f64::from(count)).sqrt())
 }
 
 /// Drives all robots with this setup.
@@ -326,6 +361,40 @@ fn check_carried(out: &mut impl Write) -> ExampleResult {
     save(out, "flat_ground_carried", &[figure])
 }
 
+/// How well a robot that has nothing but poses knows its speed, by how often they come.
+fn check_poses_alone(out: &mut impl Write) -> ExampleResult {
+    writeln!(
+        out,
+        "Error of the speed in cm/s with poses alone, by the time between them:"
+    )?;
+    write!(out, "{:>28}", "ms")?;
+    for interval in POSE_INTERVALS {
+        write!(out, "{:>7}", interval / 1000)?;
+    }
+    writeln!(out)?;
+    let mut figure = Figure::new("time between poses (ms)", "error of the speed (cm/s)").legend(Corner::UpperLeft);
+    for (name, fixes, color) in [
+        ("good to 2 mm and 0.5 deg", motion_capture(), Color::Blue),
+        ("good to 3 cm and 2 deg", tags(), Color::Orange),
+    ] {
+        write!(out, "{name:>28}")?;
+        let mut course = Vec::new();
+        for interval in POSE_INTERVALS {
+            let fixes = PoseErrors {
+                interval: Micros(interval),
+                delay: Micros(30_000),
+                ..fixes
+            };
+            let error = 100.0 * speed_error(fixes)?;
+            write!(out, "{error:>7.1}")?;
+            course.push((Micros(interval).as_seconds() * 1000.0, error));
+        }
+        writeln!(out)?;
+        figure = figure.line(name, color, course);
+    }
+    save(out, "flat_ground_poses", &[figure])
+}
+
 fn save(out: &mut impl Write, name: &str, panels: &[Figure]) -> ExampleResult {
     if wants_figure() {
         writeln!(out, "wrote {}", save_panels(name, panels)?.display())?;
@@ -337,5 +406,6 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut out = stdout().lock();
     check_uncertainty(&mut out)?;
     check_late_fixes(&mut out)?;
-    check_carried(&mut out)
+    check_carried(&mut out)?;
+    check_poses_alone(&mut out)
 }
