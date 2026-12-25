@@ -262,7 +262,7 @@ pub struct GnssLasting {
 pub struct Gaps {
     /// When the first one begins, in seconds after the start.
     pub first_at_s: f64,
-    /// How long each one takes, in seconds.
+    /// How long each one takes, in seconds: more than zero and less than `every_s`.
     pub lasts_s: f64,
     /// The time from the beginning of one to that of the next, in seconds.
     pub every_s: f64,

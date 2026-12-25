@@ -416,7 +416,6 @@ fn a_barometer_helps_against_a_lasting_error_most_if_its_bias_may_not_wander() {
         batch.runs.iter().map(error).sum::<f64>() / batch.runs.len() as f64
     };
     let [without, wandering, fixed] = [0, 1, 2].map(height);
-    println!("without {without}, wandering {wandering}, fixed {fixed}");
     assert!(wandering < without, "{wandering} against {without}");
     assert!(fixed < 0.8 * wandering, "{fixed} against {wandering}");
 }
@@ -450,6 +449,35 @@ fn gaps_silence_the_receiver_again_and_again() {
     };
     let seconds: Vec<u64> = items(&log).into_iter().filter_map(fix_at).collect();
     assert_eq!(seconds, [1, 2, 3, 4, 8, 9, 10, 11, 12, 16, 17, 18, 19, 20]);
+}
+
+#[test]
+fn lasting_errors_and_gaps_that_cannot_be_used_are_named() {
+    let with_gnss = |gnss: &str| Scenario::from_toml(&WEAVE.replace("gnss = {}", &format!("gnss = {{ {gnss} }}")));
+    let refused = |gnss: &str| {
+        let scenario = with_gnss(gnss).unwrap();
+        simulate(&scenario, threads(1)).unwrap_err().to_string()
+    };
+    for (gnss, expected) in [
+        ("lasting = { position_time_constant_s = 0.0 }", "gnss time constants"),
+        (
+            "gaps = { first_at_s = 0, lasts_s = 0, every_s = 10 }",
+            "how long each lasts",
+        ),
+        (
+            "gaps = { first_at_s = 0, lasts_s = 10, every_s = 10 }",
+            "before the next begins",
+        ),
+        (
+            "gaps = { first_at_s = -1, lasts_s = 5, every_s = 10 }",
+            "sensors.gnss.gaps",
+        ),
+    ] {
+        let error = refused(gnss);
+        assert!(error.contains(expected), "{error}");
+    }
+    let error = with_gnss("gaps = { lasts_s = 5 }").unwrap_err().to_string();
+    assert!(error.contains("first_at_s"), "{error}");
 }
 
 #[test]
