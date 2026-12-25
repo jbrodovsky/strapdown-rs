@@ -7,7 +7,7 @@ use uom::si::angle;
 use uom::si::f64::Angle;
 
 use crate::{
-    AngularRate, Body, Covariance, Estimator, Geodetic, MeasurementReport, Micros, NavError, NavSolution, Ned,
+    AngularRate, Body, Covariance, Ecef, Estimator, Geodetic, MeasurementReport, Micros, NavError, NavSolution, Ned,
     Quantity, Rot, SensorEvent, StartState, Vec3,
 };
 
@@ -121,6 +121,8 @@ struct Candidate<I> {
     estimator: I,
     /// Half the sum of the NIS, less what the best one had after the last event.
     cost: f64,
+    /// Whether the last thing that it was to do failed.
+    has_failed: bool,
 }
 
 impl<I: Estimator, const OTHERS: usize> HeadingSearch<I, OTHERS> {
@@ -146,10 +148,8 @@ impl<I: Estimator, const OTHERS: usize> HeadingSearch<I, OTHERS> {
             // The shorter way round.
             let off = if turn > PI { turn - TAU } else { turn };
             let deviations = off / stated;
-            *other = Some(Candidate {
-                estimator: make(&turned(&start, off)?)?,
-                cost: 0.5 * deviations * deviations,
-            });
+            let estimator = make(&turned(&start, off)?)?;
+            *other = Some(Candidate::new(estimator, 0.5 * deviations * deviations));
         }
         Ok(search)
     }
@@ -158,7 +158,7 @@ impl<I: Estimator, const OTHERS: usize> HeadingSearch<I, OTHERS> {
     /// between the two while it runs.
     pub const fn without_search(estimator: I) -> Self {
         Self {
-            best: Candidate { estimator, cost: 0.0 },
+            best: Candidate::new(estimator, 0.0),
             others: [const { None }; OTHERS],
         }
     }
@@ -198,25 +198,36 @@ impl<I: Estimator, const OTHERS: usize> HeadingSearch<I, OTHERS> {
             return act(&mut self.best.estimator, report);
         }
         let mut has_measured = false;
-        let mut outcome = self.best.act(&mut act, &mut |one| {
+        let outcome = self.best.act(&mut act, &mut |one| {
             has_measured = true;
             report(one);
         });
+        for other in self.others.iter_mut().flatten() {
+            // Its error is of no use: another one's success ends it, and the best one's error stands for all.
+            let _ = other.act(&mut act, &mut |_| has_measured = true);
+        }
+        let is_left = self.drop_failed();
+        if has_measured || outcome.is_err() {
+            self.compare();
+        }
+        if is_left { Ok(()) } else { outcome }
+    }
+
+    /// Drops all that have failed, unless every one has. Says whether one is left that hasn't.
+    fn drop_failed(&mut self) -> bool {
+        if self.best.has_failed {
+            let mut others = self.others.iter_mut().flatten();
+            let Some(other) = others.find(|other| !other.has_failed) else {
+                return false;
+            };
+            core::mem::swap(&mut self.best, other);
+        }
         for slot in &mut self.others {
-            let Some(other) = slot else { continue };
-            let result = other.act(&mut act, &mut |_| {});
-            if result.is_ok() && outcome.is_err() {
-                core::mem::swap(&mut self.best, other);
-                outcome = Ok(());
-                *slot = None;
-            } else if result.is_err() && outcome.is_ok() {
+            if slot.as_ref().is_some_and(|other| other.has_failed) {
                 *slot = None;
             }
         }
-        if has_measured {
-            self.compare();
-        }
-        outcome
+        true
     }
 
     /// How likely the measurements are with `other`, relative to the best one.
@@ -248,20 +259,34 @@ impl<I: Estimator, const OTHERS: usize> HeadingSearch<I, OTHERS> {
 }
 
 impl<I> Candidate<I> {
-    /// Does `act` with the estimator, and adds what it reports to the cost.
+    const fn new(estimator: I, cost: f64) -> Self {
+        Self {
+            estimator,
+            cost,
+            has_failed: false,
+        }
+    }
+
+    /// Does `act` with the estimator, adds what it reports to the cost, and notes whether it failed.
     fn act(
         &mut self,
         act: &mut impl FnMut(&mut I, &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError>,
         report: &mut dyn FnMut(MeasurementReport),
     ) -> Result<(), NavError> {
-        let Self { estimator, cost } = self;
-        act(estimator, &mut |one| {
+        let Self {
+            estimator,
+            cost,
+            has_failed,
+        } = self;
+        let outcome = act(estimator, &mut |one| {
             if let Some(nis) = one.nis {
                 // A NaN costs the most as well.
                 *cost += (0.5 * nis).min(COST_LIMIT);
             }
             report(one);
-        })
+        });
+        *has_failed = outcome.is_err();
+        outcome
     }
 }
 
@@ -271,30 +296,23 @@ impl<I: Estimator, const OTHERS: usize> Estimator for HeadingSearch<I, OTHERS> {
         self.for_each(report, |estimator, report| estimator.handle(event, report))
     }
 
-    /// The solution of the estimator that fits best. While the search is on, its covariances are larger than that
-    /// estimator's own, by how far the others are from it and how well they fit.
+    /// The solution of the estimator that fits best. While the search is on, its covariances are of all that are still
+    /// running, each as likely as it fits: how uncertain they are themselves, and how far they are from the best one.
     fn solution(&self) -> NavSolution {
         let best = self.best.estimator.solution();
         if !self.is_searching() {
             return best;
         }
-        let total: f64 = 1.0
-            + self
-                .others
-                .iter()
-                .flatten()
-                .map(|other| self.likelihood(other))
-                .sum::<f64>();
-        let mut solution = best;
+        let mut spread = Spread::of(&best);
         for other in self.others.iter().flatten() {
-            let share = self.likelihood(other) / total;
-            if let Some(difference) = Difference::between(&best, &other.estimator.solution()) {
-                solution.position_covariance = widened(&solution.position_covariance, &difference.position, share);
-                solution.velocity_covariance = widened(&solution.velocity_covariance, &difference.velocity, share);
-                solution.attitude_covariance = widened(&solution.attitude_covariance, &difference.attitude, share);
-            }
+            spread.add(&best, &other.estimator.solution(), self.likelihood(other));
         }
-        solution
+        NavSolution {
+            position_covariance: spread.mean(&spread.position),
+            velocity_covariance: spread.mean(&spread.velocity),
+            attitude_covariance: spread.mean(&spread.attitude),
+            ..best
+        }
     }
 
     fn advance(&mut self, now: Micros) -> Result<(), NavError> {
@@ -323,6 +341,8 @@ fn turned(start: &StartState, angle: f64) -> Result<StartState, NavError> {
 
 /// How far one solution is from another, along north, east and down and in SI units.
 struct Difference {
+    /// The axes of the best solution.
+    to_ned: Rot<Ecef, Ned>,
     position: Vector3<f64>,
     velocity: Vector3<f64>,
     attitude: Vector3<f64>,
@@ -334,6 +354,7 @@ impl Difference {
         let to_ned = Geodetic::from_ecef(&best.position).ok()?.ned_to_ecef().inverse();
         let turn = other.attitude.raw() * best.attitude.raw().inverse();
         Some(Self {
+            to_ned,
             position: *(to_ned * (other.position - best.position)).si(),
             velocity: *(to_ned * (other.velocity - best.velocity)).si(),
             attitude: to_ned.raw() * turn.scaled_axis(),
@@ -355,9 +376,50 @@ fn is_within(difference: &Vector3<f64>, covariance: &Matrix3<f64>) -> bool {
         .is_some_and(|factor| difference.dot(&factor.solve(difference)) < SAME)
 }
 
-/// `covariance`, and `share` times the square of `difference`.
-fn widened<Q: Quantity>(covariance: &Covariance<Ned, Q>, difference: &Vector3<f64>, share: f64) -> Covariance<Ned, Q> {
-    Covariance::from_si(covariance.si() + difference * difference.transpose() * share)
+/// The mean square of the errors of the best solution if any of several can be the right one. Along the axes of the best
+/// one, in the squares of the SI units, and not yet divided by the weight.
+struct Spread {
+    position: Matrix3<f64>,
+    velocity: Matrix3<f64>,
+    attitude: Matrix3<f64>,
+    weight: f64,
+}
+
+impl Spread {
+    /// With the best solution alone, at a weight of 1.
+    const fn of(best: &NavSolution) -> Self {
+        Self {
+            position: *best.position_covariance.si(),
+            velocity: *best.velocity_covariance.si(),
+            attitude: *best.attitude_covariance.si(),
+            weight: 1.0,
+        }
+    }
+
+    /// Counts `other` with `weight`. Leaves it out if one of the two has no latitude.
+    fn add(&mut self, best: &NavSolution, other: &NavSolution, weight: f64) {
+        let Some(difference) = Difference::between(best, other) else {
+            return;
+        };
+        let Ok(place) = Geodetic::from_ecef(&other.position) else {
+            return;
+        };
+        let turn = difference.to_ned * place.ned_to_ecef();
+        self.position += about(&(turn * other.position_covariance), &difference.position) * weight;
+        self.velocity += about(&(turn * other.velocity_covariance), &difference.velocity) * weight;
+        self.attitude += about(&(turn * other.attitude_covariance), &difference.attitude) * weight;
+        self.weight += weight;
+    }
+
+    /// One of the three, as the covariance that it is.
+    fn mean<Q: Quantity>(&self, sum: &Matrix3<f64>) -> Covariance<Ned, Q> {
+        Covariance::from_si(sum / self.weight)
+    }
+}
+
+/// The mean square about a point that is `difference` from the mean, in the square of the SI unit.
+fn about<Q: Quantity>(covariance: &Covariance<Ned, Q>, difference: &Vector3<f64>) -> Matrix3<f64> {
+    covariance.si() + difference * difference.transpose()
 }
 
 #[cfg(test)]
@@ -375,6 +437,8 @@ mod tests {
         start: StartState,
         /// Degrees from the stated heading.
         off: f64,
+        /// Of the position, along each axis and in square metres.
+        variance: f64,
     }
 
     impl Estimator for Scripted {
@@ -391,7 +455,7 @@ mod tests {
                 attitude: self.start.attitude,
                 accel_bias: Vec3::zeros(),
                 gyro_bias: Vec3::zeros(),
-                position_covariance: Covariance::from_si(Matrix3::identity()),
+                position_covariance: Covariance::from_si(Matrix3::identity() * self.variance),
                 velocity_covariance: Covariance::from_si(Matrix3::identity()),
                 attitude_covariance: Covariance::from_si(
                     Matrix3::identity() * sigmas.heading.get::<angle::radian>().powi(2),
@@ -441,6 +505,7 @@ mod tests {
             Ok(Scripted {
                 start: *start,
                 off: heading(start),
+                variance: 1.0,
             })
         })
         .unwrap()
@@ -575,6 +640,39 @@ mod tests {
         );
         assert_eq!(search.running(), 6);
         assert!(!headings(&search).contains(&0) && !headings(&search).contains(&90));
+    }
+
+    /// The first estimator and the one after it fail, once they have reported a fit that no other one has. If one of them
+    /// stayed, it would lead.
+    #[test]
+    fn all_that_fail_are_dropped_whichever_of_them_comes_first() {
+        let mut search = search(180.0);
+        let outcome = search.for_each(&mut |_| {}, |one, report| {
+            let has_failed = [0, 45].contains(&whole(one.off));
+            report(report_with(if has_failed { 0.0 } else { 4.0 }));
+            if has_failed {
+                Err(NavError::Invalid { what: "test" })
+            } else {
+                Ok(())
+            }
+        });
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(search.running(), 6);
+        assert!(!headings(&search).contains(&0) && !headings(&search).contains(&45));
+    }
+
+    /// Only the stated heading and one other are left, at the same place and equally likely.
+    #[test]
+    fn the_solution_counts_how_uncertain_the_others_are_themselves() {
+        let mut search = search(180.0);
+        for slot in search.others.iter_mut().skip(1) {
+            *slot = None;
+        }
+        let other = search.others[0].as_mut().unwrap();
+        other.cost = 0.0;
+        other.estimator.variance = 100.0;
+        let variance = search.solution().position_covariance.si().m11;
+        assert!((variance - 50.5).abs() < 1e-9, "{variance}");
     }
 
     /// 57 degrees are the radian that the start states. The eight are a coarse picture of that.
