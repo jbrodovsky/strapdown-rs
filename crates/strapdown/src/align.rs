@@ -143,7 +143,7 @@
 //! the nose 80 degrees up, 10 at 89 degrees, and useless at 90. The magnetometer doesn't mind.
 //!
 //! **Near a magnetic pole there is none either.** The limit is a deviation of 30 degrees, which is under 10 uT along
-//! the ground with the numbers above. A UKF [has to know its heading to 40](crate::mag#with-an-unscented-filter), and
+//! the ground with the numbers above. A UKF [should know its heading to 40](crate::mag#with-an-unscented-filter), and
 //! the deviation is worked out for small angles. In truth it is 37 degrees by then.
 //!
 //! # A disturbed field
