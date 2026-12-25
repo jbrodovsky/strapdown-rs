@@ -188,7 +188,7 @@ fn a_failed_prediction_in_a_gap_is_tried_again() {
             handle_all(&mut ins, &[turning(10_000), gap(10_000, gap_end), useless_fix(65_000)]);
             ins
         });
-        ins.filter.prediction_errors.extend(&predictions);
+        ins.history.filter_mut().prediction_errors.extend(&predictions);
 
         let (reports, result) = try_handle(&mut ins, &resume);
         assert_eq!(result, Err(NavError::Filter(error)), "{predictions:?}");
@@ -224,10 +224,10 @@ fn a_gap_costs_at_most_ten_predictions_and_one_for_each_measurement() {
         handle_all(&mut ins, &[gap(0, hour)]);
         handle_all(&mut ins, fixes);
         // The filter takes one from here for each prediction.
-        ins.filter.prediction_errors.extend([None; 100]);
+        ins.history.filter_mut().prediction_errors.extend([None; 100]);
         handle_all(&mut ins, &[event(hour + STEP.0, SensorSample::Imu(moving(0)))]);
         assert_eq!(ins.filter_time(), Micros(hour + STEP.0));
         // One more is that of the sample after the gap.
-        assert_eq!(100 - ins.filter.prediction_errors.len(), most + 1);
+        assert_eq!(100 - ins.history.filter_mut().prediction_errors.len(), most + 1);
     }
 }

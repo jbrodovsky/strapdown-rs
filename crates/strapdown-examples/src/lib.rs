@@ -16,7 +16,7 @@ pub mod setup;
 use std::error::Error;
 
 /// What a program of the guide returns.
-pub type ExampleResult = Result<(), Box<dyn Error>>;
+pub type ExampleResult<T = ()> = Result<T, Box<dyn Error>>;
 
 /// Whether the program was asked to draw its figures.
 pub fn wants_figure() -> bool {

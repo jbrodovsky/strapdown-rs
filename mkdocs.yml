@@ -94,6 +94,7 @@ nav:
       - Mechanization: navigation/mechanization.md
       - The error state and the filter: navigation/filter.md
       - GNSS outages: navigation/outages.md
+      - Late fixes: navigation/late-fixes.md
       - Gates and wrong fixes: navigation/gates.md
       - Barometer and magnetometer: navigation/barometer-magnetometer.md
       - Alignment at rest: navigation/alignment.md

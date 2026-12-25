@@ -83,7 +83,10 @@ pub use frames::{Body, Ecef, Frame, Ltp, Ned, NorthEastDown, RollPitchHeading, R
 pub use gnss::{EcefPoint, FixVelocity, GnssFix, GroundVelocityModel, PositionModel, VelocityModel};
 pub use health::{Doubt, HealthLimits, NavHealth, NavQuantity};
 pub use imu::{ImuIncrement, Motion};
-pub use ins::{CustomMeasurement, CustomUpdate, Fused, GateConfig, Ins, InsConfig, NoCustom};
+pub use ins::{
+    CustomMeasurement, CustomUpdate, DelayedHorizonIns, Fused, GateConfig, History, Ins, InsConfig, NoCustom, OnTime,
+    RollbackIns, WithDelayedHorizon, WithRollback,
+};
 pub use mag::MagModel;
 pub use nalgebra;
 pub use noise::{AccelBiasWalk, AccelNoise, BaroBiasWalk, GyroBiasWalk, GyroNoise, MagBiasWalk};

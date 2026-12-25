@@ -22,7 +22,7 @@ use strapdown::{
     StartState, Vec3,
 };
 use strapdown_cli::OutcomeCounts;
-use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
+use strapdown_cli::config::{EstimatorConfig, EstimatorKind, LateMeasurements, Output, ReplayConfig, Source};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
 use strapdown_cli::replay::{AnyIns, NamedEstimator, ReplayError, Summary, replay_estimators, run, summary_table};
 use strapdown_cli::score::{
@@ -1060,6 +1060,7 @@ fn the_example_has_the_documented_defaults() {
         mag: false,
         mag_bias_walk_ut_per_sqrt_h: None,
         unmodeled_magnetic_field_ut: None,
+        late_measurements: LateMeasurements::Unused,
     };
     assert_eq!(ekf(), expected);
 }

@@ -67,6 +67,13 @@ pub trait Estimator {
         Ok(())
     }
 
+    /// Gives the reports that the estimator still holds back, at the end of a run.
+    ///
+    /// Some hold back the report on a measurement until no late one can change it, as an `Ins` [with a
+    /// rollback](crate::Ins::with_rollback) does. The default does nothing. **A type that wraps another estimator must
+    /// pass this on to it.**
+    fn finish(&mut self, _report: &mut dyn FnMut(MeasurementReport)) {}
+
     /// How fast the vehicle turns relative to the Earth, for an estimator that knows it without an IMU.
     ///
     /// The default is `None`: ask the gyroscope. An estimator that gives a rate here needs no IMU samples, and its

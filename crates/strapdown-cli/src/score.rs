@@ -10,8 +10,8 @@ use std::path::Path;
 use strapdown::uom::si::f64::Length;
 use strapdown::uom::si::length;
 use strapdown::{
-    Body, Ecef, Estimator, Geodetic, GnssFix, MeasurementKind, Micros, NavError, NavSolution, Position, SensorEvent,
-    SensorSample, SensorSource, StartState, Vec3,
+    Body, Ecef, Estimator, Geodetic, GnssFix, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution,
+    Position, SensorEvent, SensorSample, SensorSource, StartState, Vec3,
 };
 
 use crate::config::EstimatorConfig;
@@ -249,7 +249,7 @@ pub struct WithheldScore {
     pub errors: ErrorSummary,
     /// The normalised innovation squared (NIS) **per degree of freedom** of the positions that the
     /// estimator did get, also of those that it rejected, or NaN if it got none. The NIS of a
-    /// [`MeasurementReport`](strapdown::MeasurementReport) is not divided in this way.
+    /// [`MeasurementReport`] is not divided in this way.
     pub position_nis_per_degree_of_freedom: f64,
 }
 
@@ -441,21 +441,22 @@ fn score_run(
     let (time, position) = method.antenna(&estimator.solution());
     track.push(time, position);
     let mut schedule = Withholding::new(method.withhold);
+    let mut count = |report: MeasurementReport| {
+        // A report may come long after its fix, so it is the time of the fix that counts.
+        if report.kind == MeasurementKind::GnssPosition && method.counts(report.measured_at, start.time) {
+            compared.position_nis.add(&report);
+        }
+    };
     while let Some(event) = events.next()? {
         if let Some(fix) = method.fix_kept_back(&mut schedule, &event, start.time) {
             withheld.push((event.measured_at, fix));
             continue;
         }
-        estimator.handle(&event, &mut |report| {
-            // A report may come long after its fix, so it is the time of the fix that counts.
-            if report.kind == MeasurementKind::GnssPosition && method.counts(report.measured_at, start.time) {
-                compared.position_nis.add(&report);
-            }
-        })?;
+        estimator.handle(&event, &mut count)?;
         let (time, position) = method.antenna(&estimator.solution());
         track.push(time, position);
     }
-    estimator.end();
+    estimator.end(&mut count);
     compared.distances.extend(horizontal_distances(&track, &withheld));
     Ok(())
 }
