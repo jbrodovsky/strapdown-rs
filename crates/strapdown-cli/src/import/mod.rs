@@ -1,7 +1,8 @@
 //! Importers: recordings turned into [logs](crate::log).
 //!
 //! An importer reads a recording and writes it as one or more runs. Each run is a start state and
-//! the sensor events after it: IMU increments, gaps and GNSS fixes.
+//! the sensor events after it: IMU increments, gaps and GNSS fixes. An import of a phone's folder adds what its barometer and
+//! its magnetometer measured.
 //!
 //! # Rules that every importer shares
 //!
@@ -46,10 +47,10 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Time, Velocity};
-use strapdown::uom::si::{acceleration, angle, angular_velocity, length, time, velocity};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, time, velocity};
 use strapdown::{
-    Body, Covariance, FixVelocity, Geodetic, GnssFix, ImuIncrement, LatitudeLongitude, LinearAcceleration,
-    LinearVelocity, Micros, Ned, Rot, SensorEvent, SensorSample, StartBiases, StartSigmas, StartState, Vec3,
+    BaroSample, Body, Covariance, FixVelocity, Geodetic, GnssFix, ImuIncrement, LatitudeLongitude, LinearAcceleration,
+    LinearVelocity, MagSample, Micros, Ned, Rot, SensorEvent, SensorSample, StartBiases, StartSigmas, StartState, Vec3,
 };
 use strapdown_physics::VehicleId;
 
@@ -82,6 +83,15 @@ const ORIENTATION_REACH: i64 = 1_000_000;
 /// first five minutes of IMU data against GNSS put its error at 40 degrees RMS on iPhones and 62 to 66
 /// on Android phones, which is 0.7 to 1.15 rad.
 const HEADING_SIGMA: f64 = 1.0;
+/// The standard deviation of a barometer's bias at the start of a run, in metres.
+///
+/// The weather makes the height of the standard atmosphere wrong by up to a hundred metres or more.
+const BARO_BIAS_SIGMA: f64 = 100.0;
+/// The standard deviation of a magnetometer's bias at the start of a run, in microteslas along each axis.
+///
+/// It is the iron of the vehicle that a phone is in. On five drives, what turned with the phone was 14 to 206 microteslas
+/// strong.
+const MAG_BIAS_SIGMA: f64 = 100.0;
 /// How many samples the sign of the force is taken from.
 const SIGN_SAMPLES: usize = 400;
 /// The least vertical force that can be gravity, in m/s^2: half of standard gravity.
@@ -124,6 +134,12 @@ pub struct ImportSummary {
     pub segments: usize,
     /// Fixes that no run could use.
     pub dropped_fixes: usize,
+    /// Pressures of a barometer written. Those outside every run are not counted.
+    pub baro_samples: usize,
+    /// Fields of a magnetometer written. Those outside every run are not counted.
+    pub mag_samples: usize,
+    /// Rows of the barometer and the magnetometer left out because their time or a number could not be read.
+    pub unreadable_samples: usize,
     /// Rows passed over because they were not later than the row before them: of the gyroscope and
     /// the accelerometer, or of a table.
     pub skipped_samples: usize,
@@ -138,6 +154,9 @@ impl fmt::Display for ImportSummary {
         writeln!(f, "gaps: {}", self.gaps)?;
         writeln!(f, "GNSS fixes: {}", self.fixes)?;
         writeln!(f, "dropped fixes: {}", self.dropped_fixes)?;
+        writeln!(f, "barometer samples: {}", self.baro_samples)?;
+        writeln!(f, "magnetometer samples: {}", self.mag_samples)?;
+        writeln!(f, "unreadable samples: {}", self.unreadable_samples)?;
         writeln!(f, "skipped samples: {}", self.skipped_samples)?;
         let flipped = if self.force_sign_flipped { "yes" } else { "no" };
         write!(f, "force sign flipped: {flipped}")
@@ -199,6 +218,28 @@ const fn micros(time: i64) -> Micros {
 struct Timed<S> {
     time: i64,
     value: S,
+}
+
+impl<S: Copy> Timed<S> {
+    /// The same time with what `change` makes of the value.
+    fn map<T>(&self, change: impl FnOnce(S) -> T) -> Timed<T> {
+        Timed {
+            time: self.time,
+            value: change(self.value),
+        }
+    }
+}
+
+impl Timed<SensorSample> {
+    /// This sample as an event, available as soon as it was measured.
+    const fn event(&self) -> SensorEvent {
+        let time = micros(self.time);
+        SensorEvent {
+            measured_at: time,
+            available_at: time,
+            sample: self.value,
+        }
+    }
 }
 
 /// The value measured closest to `time`. `values` must be in the order of their times.
@@ -329,6 +370,39 @@ struct Recording {
     fixes_without_position: usize,
     /// What was added to the time of each fix, in microseconds.
     fix_offset: i64,
+    /// What a barometer and a magnetometer measured, in the order of time.
+    aiding: Aiding,
+}
+
+/// What a barometer and a magnetometer measured. By default, there is neither.
+#[derive(Default)]
+struct Aiding {
+    /// The pressures, in the order of time.
+    baro: Vec<Timed<BaroSample>>,
+    /// The fields, in the order of time.
+    mag: Vec<Timed<MagSample>>,
+}
+
+impl Aiding {
+    /// How far the biases of these sensors can be from zero at the start of a run: that of the barometer, then that of
+    /// the magnetometer. Zero, which the log leaves out, for a sensor without a sample in the whole recording. A run that
+    /// has none of its own, while another has, still gets the deviation, so that one config can replay them all.
+    fn start_sigmas(&self) -> (Length, MagneticFluxDensity) {
+        let of_sensor = |is_missing, sigma| if is_missing { 0.0 } else { sigma };
+        (
+            Length::new::<length::meter>(of_sensor(self.baro.is_empty(), BARO_BIAS_SIGMA)),
+            MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(of_sensor(
+                self.mag.is_empty(),
+                MAG_BIAS_SIGMA,
+            )),
+        )
+    }
+}
+
+/// Those of `values` that were measured from `first` to `last`, both included. They must be in the order of time.
+fn between<S>(values: &[Timed<S>], first: i64, last: i64) -> impl Iterator<Item = &Timed<S>> {
+    let from = values.partition_point(|value| value.time < first);
+    values.iter().skip(from).take_while(move |value| value.time <= last)
 }
 
 /// Why fixes could not start a run.
@@ -418,7 +492,7 @@ fn find_start(recording: &Recording, pieces: &[ImuPiece], refused: &mut Refused)
             east.get::<velocity::meter_per_second>(),
             0.0,
         );
-        let state = start_state(micros(time), &fix.value, velocity, attitude.value)?;
+        let state = start_state(micros(time), &fix.value, velocity, attitude.value, &recording.aiding)?;
         return Some(RunStart {
             state,
             piece,
@@ -435,10 +509,12 @@ fn start_state(
     fix: &GnssFix,
     velocity: Vec3<Ned, LinearVelocity>,
     attitude: Rot<Body, Ned>,
+    aiding: &Aiding,
 ) -> Option<StartState> {
     let ned_to_ecef = Geodetic::from_ecef(&fix.position).ok()?.ned_to_ecef();
     // One number holds for every direction, so it must cover the worst one.
     let variance = fix.position_covariance.si().diagonal().max();
+    let (baro_bias, mag_bias) = aiding.start_sigmas();
     Some(StartState {
         time,
         position: fix.position,
@@ -452,11 +528,21 @@ fn start_state(
             heading: Angle::new::<angle::radian>(HEADING_SIGMA),
             accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.1),
             gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(3.2e-3),
-            // A recording doesn't say how good its barometer and its magnetometer are. The log leaves these out.
-            baro_bias: Length::default(),
-            mag_bias: MagneticFluxDensity::default(),
+            baro_bias,
+            mag_bias,
         },
     })
+}
+
+/// The samples of `recording` that belong to the run from `start` to `last`, in the order of time. At the same time, a fix
+/// comes first.
+fn samples_of_run(recording: &Recording, start: &RunStart, last: i64) -> Vec<Timed<SensorSample>> {
+    let first = i64::try_from(start.state.time.0).unwrap_or(i64::MAX);
+    let later_fixes = recording.fixes.get(start.fix.saturating_add(1)..).unwrap_or_default();
+    let fixes = between(later_fixes, first, last).map(|fix| fix.map(SensorSample::Gnss));
+    let pressures = between(&recording.aiding.baro, first, last).map(|sample| sample.map(SensorSample::Baro));
+    let fields = between(&recording.aiding.mag, first, last).map(|sample| sample.map(SensorSample::Mag));
+    csv_file::in_order(fixes.chain(pressures).chain(fields).collect())
 }
 
 /// Writes the run over `pieces` from `start`, and adds what it wrote to `summary`.
@@ -469,39 +555,32 @@ fn write_run(
 ) -> Result<(), ImportError> {
     out.write(VEHICLE, &LogItem::Start(start.state))?;
     summary.segments = summary.segments.saturating_add(1);
-    let mut fixes = recording
-        .fixes
-        .iter()
-        .skip(start.fix.saturating_add(1))
-        .skip_while(|fix| micros(fix.time) < start.state.time)
-        .peekable();
-    let mut write_fix = |fix: &Timed<GnssFix>, out: &mut LogWriter| {
-        summary.fixes = summary.fixes.saturating_add(1);
-        let time = micros(fix.time);
-        out.write(
-            VEHICLE,
-            &LogItem::Event(SensorEvent {
-                measured_at: time,
-                available_at: time,
-                sample: SensorSample::Gnss(fix.value),
-            }),
-        )
-    };
-    let mut last_stamp = 0;
+    let last_stamp = pieces.last().map_or(0, |piece| piece.end);
+    let mut samples = samples_of_run(recording, start, last_stamp).into_iter().peekable();
     for piece in pieces.iter().skip(start.piece) {
-        while let Some(fix) = fixes.next_if(|fix| fix.time < piece.end) {
-            write_fix(fix, out)?;
+        while let Some(sample) = samples.next_if(|sample| sample.time < piece.end) {
+            write_event(&sample.event(), out, summary)?;
         }
-        out.write(VEHICLE, &LogItem::Event(piece.event()))?;
-        if piece.increment.is_some() {
-            summary.imu_samples = summary.imu_samples.saturating_add(1);
-        } else {
-            summary.gaps = summary.gaps.saturating_add(1);
-        }
-        last_stamp = piece.end;
+        write_event(&piece.event(), out, summary)?;
     }
-    while let Some(fix) = fixes.next_if(|fix| fix.time <= last_stamp) {
-        write_fix(fix, out)?;
+    for sample in samples {
+        write_event(&sample.event(), out, summary)?;
     }
+    Ok(())
+}
+
+/// Writes `event`, and counts it in `summary`.
+fn write_event(event: &SensorEvent, out: &mut LogWriter, summary: &mut ImportSummary) -> Result<(), ImportError> {
+    out.write(VEHICLE, &LogItem::Event(*event))?;
+    let count = match event.sample {
+        SensorSample::Imu(_) => &mut summary.imu_samples,
+        SensorSample::ImuGap { .. } => &mut summary.gaps,
+        SensorSample::Gnss(_) => &mut summary.fixes,
+        SensorSample::Baro(_) => &mut summary.baro_samples,
+        SensorSample::Mag(_) => &mut summary.mag_samples,
+        // No importer reads another sensor.
+        _ => return Ok(()),
+    };
+    *count = count.saturating_add(1);
     Ok(())
 }
