@@ -1,14 +1,21 @@
 name: Publish Crates
 
+# Publishes `strapdown-core`, `strapdown-geonav` and `strapdown-sim` to crates.io when a `v*` tag is
+# pushed. Creating a release on GitHub with a new tag pushes the tag, so that works too. Run by hand,
+# it checks and packages the crates and uploads nothing.
+#
+# crates.io trusts this file by name, this repository and the `release` environment (Trusted
+# Publishing), so no API token is stored. Renaming the file or the environment breaks publishing
+# until the settings of each crate on crates.io are changed to match. See "Releasing" in
+# CONTRIBUTING.md.
+
 on:
-  release:
-    types: [published]
+  push:
+    tags: ["v*"]
   workflow_dispatch:
-    inputs:
-      dry_run:
-        description: "Run `cargo publish --dry-run` without uploading"
-        type: boolean
-        default: true
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -33,42 +40,59 @@ jobs:
       # release from paying a full libhdf5 + libnetcdf build every time.
       - uses: Swatinem/rust-cache@v2
 
+      # `strapdown-geonav` has a version of its own, so the tag is only compared with the core.
+      - name: Check that the tag is the version of strapdown-core
+        if: github.event_name == 'push'
+        run: |
+          version=$(cargo metadata --no-deps --locked --format-version 1 \
+            | jq -r '.packages[] | select(.name == "strapdown-core") | .version')
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but strapdown-core is $version."
+            exit 1
+          fi
+
       - name: Format check
         run: cargo fmt --all -- --check
 
       - name: Lint
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
       - name: Test
         run: cargo test --workspace --all-features --locked
 
+      # All three at once: checked one by one, the second looks for the new version of the first
+      # on crates.io, where it is not yet.
+      - name: Package (dry run)
+        run: cargo publish --workspace --dry-run --locked
+
   publish:
     name: Publish to crates.io
     needs: verify
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Its required reviewer is what makes publishing a person's decision.
+    environment: release
+    permissions:
+      contents: read
+      id-token: write # Exchanged for a short-lived crates.io token.
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@1.91
 
-      - uses: Swatinem/rust-cache@v2
+      # crates.io can only trust a workflow with a crate that exists, and `strapdown-geonav` and
+      # `strapdown-sim` do not yet. Their first version needs a token that may make new crates. It
+      # is in the `release` environment for that one run and is deleted afterwards.
+      - name: Look for a token for new crates
+        id: new-crates
+        run: echo "given=${{ secrets.NEW_CRATES_TOKEN != '' }}" >> "$GITHUB_OUTPUT"
 
-      # Order matters: strapdown-sim and strapdown-geonav both depend on
-      # strapdown-core, so it has to exist on crates.io first. `cargo publish`
-      # blocks until each crate is available in the index before returning, so
-      # the next step can resolve it.
-      - name: Publish strapdown-core
-        run: cargo publish -p strapdown-core --locked ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) && '--dry-run' || '' }}
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_TOKEN }}
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+        if: steps.new-crates.outputs.given == 'false'
 
-      - name: Publish strapdown-geonav
-        run: cargo publish -p strapdown-geonav --locked ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) && '--dry-run' || '' }}
+      # Leaves out what is on crates.io already, so a run that failed halfway can be run again.
+      - run: .github/publish-missing.sh
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_TOKEN }}
-
-      - name: Publish strapdown-sim
-        run: cargo publish -p strapdown-sim --locked ${{ (github.event_name == 'workflow_dispatch' && inputs.dry_run) && '--dry-run' || '' }}
-        env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_TOKEN }}
+          CARGO_REGISTRY_TOKEN: ${{ secrets.NEW_CRATES_TOKEN || steps.auth.outputs.token }}
