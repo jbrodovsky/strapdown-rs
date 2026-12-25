@@ -900,6 +900,7 @@ dependencies = [
  "plotters",
  "strapdown",
  "strapdown-physics",
+ "strapdown-world",
 ]
 
 [[package]]
@@ -911,6 +912,20 @@ dependencies = [
  "rand_core",
  "rand_distr",
  "strapdown",
+]
+
+[[package]]
+name = "strapdown-world"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "rand_chacha",
+ "rand_distr",
+ "serde",
+ "strapdown",
+ "strapdown-physics",
+ "thiserror",
+ "toml",
 ]
 
 [[package]]

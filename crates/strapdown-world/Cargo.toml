@@ -1,0 +1,25 @@
+[package]
+name = "strapdown-world"
+description = "Simulated rooms for ground robots: floor plans, and a 2D lidar that sees them."
+readme = "README.md"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+categories = ["science::robotics", "simulation"]
+keywords = ["robotics", "simulation", "lidar", "navigation", "map"]
+rust-version.workspace = true
+
+[dependencies]
+libm.workspace = true
+rand_chacha.workspace = true
+rand_distr.workspace = true
+serde = { workspace = true, features = ["std"] }
+strapdown.workspace = true
+strapdown-physics.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

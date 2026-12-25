@@ -58,6 +58,7 @@ pub mod noise;
 pub mod planar;
 pub mod process;
 pub mod quantity;
+pub mod scan;
 pub mod standstill;
 pub mod start;
 pub mod state;
@@ -93,6 +94,7 @@ pub use quantity::{
     AngularRate, Cross, ForceVector, LinearAcceleration, LinearVelocity, MagneticField, Position, Quantity,
     RotationVector, Scalar, TorqueVector, UnitOf,
 };
+pub use scan::{Beam, LaserScan};
 pub use standstill::{Movement, Standstill};
 pub use start::{BiasSigmas, StartBiases, StartSigmas, StartState};
 pub use state::{NavState, NavState15, NavState16, NavState19, mechanize};

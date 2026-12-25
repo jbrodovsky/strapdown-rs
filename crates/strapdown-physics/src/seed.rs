@@ -60,8 +60,10 @@ impl Seed {
 
     /// The generator for `purpose`, such as one sensor of the vehicle.
     ///
-    /// The upper half of the number of its stream is the vehicle, and the lower half the purpose.
-    pub(crate) fn generator(self, purpose: u32) -> ChaCha12Rng {
+    /// The upper half of the number of its stream is the vehicle, and the lower half the purpose. This crate uses the
+    /// purposes below 100, and `strapdown-world` those from 100 to 199. Two sensors with the same one would have the same
+    /// noise.
+    pub fn generator(self, purpose: u32) -> ChaCha12Rng {
         let mut rng = ChaCha12Rng::seed_from_u64(self.run);
         rng.set_stream(u64::from(self.vehicle.0) << 32 | u64::from(purpose));
         rng
