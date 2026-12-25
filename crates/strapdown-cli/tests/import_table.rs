@@ -1014,6 +1014,8 @@ fn simulated_table() -> Table {
         interval: Micros(1_000_000),
         first_at: Micros(INTO_THE_ROW),
         lever_arm: Vec3::zeros(),
+        lasting: None,
+        gaps: None,
     };
     let duration = Micros(SIMULATED_ROWS * 1_000_000);
     let mut sensors = SimulatedSensors::new(

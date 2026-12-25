@@ -282,6 +282,8 @@ fn sensor_errors() -> SensorErrors {
             interval: Micros(200_000),
             first_at: Micros(100_000),
             lever_arm: Vec3::zeros(),
+            lasting: None,
+            gaps: None,
         }),
         baro: Some(BaroErrors {
             noise: pascals(2.0),

@@ -37,7 +37,7 @@ use crate::{AirRelative, BodyState, Seed};
 pub use airspeed::AirspeedErrors;
 pub use baro::BaroErrors;
 pub use catalogue::ImuModel;
-pub use gnss::GnssErrors;
+pub use gnss::{GnssErrors, GnssGaps, GnssLastingErrors};
 pub use imu::ImuErrors;
 pub use mag::MagErrors;
 pub use odometry::OdometryErrors;
@@ -58,6 +58,7 @@ const ODOMETRY_STREAMS: [u32; 2] = [8, 9];
 const POSITION_STREAM: u32 = 10;
 const HEADING_STREAM: u32 = 11;
 // 12 is for the slip of a rover's wheels.
+const GNSS_LASTING_STREAM: u32 = 13;
 
 /// What the sensors of a flight see at one time.
 ///

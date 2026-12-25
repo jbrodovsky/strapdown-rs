@@ -38,6 +38,8 @@ fn gnss_errors() -> GnssErrors {
         interval: Micros(1_000_000),
         first_at: Micros(1_004_000),
         lever_arm: Vec3::zeros(),
+        lasting: None,
+        gaps: None,
     }
 }
 

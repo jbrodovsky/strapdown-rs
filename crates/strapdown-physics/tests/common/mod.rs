@@ -94,6 +94,8 @@ pub(crate) fn sensor_errors() -> SensorErrors {
             interval: Micros(1_000_000),
             first_at: Micros(1_005_000),
             lever_arm: Vec3::forward_right_down::<length::meter>(0.3, 0.1, -0.2),
+            lasting: None,
+            gaps: None,
         }),
         baro: Some(baro_errors()),
         // Its bias stays the same throughout a flight.

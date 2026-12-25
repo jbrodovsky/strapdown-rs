@@ -183,6 +183,8 @@ fn every_sensor() -> SensorErrors {
             interval: Micros(100_000),
             first_at: START,
             lever_arm: Vec3::forward_right_down::<length::meter>(0.3, 0.1, -0.2),
+            lasting: None,
+            gaps: None,
         }),
         gnss_delay: Micros(126_000),
         baro: Some(reading(

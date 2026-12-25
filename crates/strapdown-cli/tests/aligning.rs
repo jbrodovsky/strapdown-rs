@@ -87,6 +87,8 @@ fn recording(rest: u32, off: f64, sigma: f64) -> (StartState, Vec<SensorEvent>) 
         interval: Micros(SECOND),
         first_at: Micros(1_004_000),
         lever_arm: Vec3::zeros(),
+        lasting: None,
+        gaps: None,
     };
     let duration = Micros(u64::from(rest).saturating_add(40).saturating_mul(SECOND));
     let mut sensors = SimulatedSensors::new(

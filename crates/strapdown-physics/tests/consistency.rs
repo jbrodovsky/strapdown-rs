@@ -96,6 +96,8 @@ fn gnss_errors() -> GnssErrors {
         interval: Micros(1_000_000),
         first_at: Micros(1_004_000),
         lever_arm: Vec3::forward_right_down::<length::meter>(0.3, 0.1, -0.2),
+        lasting: None,
+        gaps: None,
     }
 }
 

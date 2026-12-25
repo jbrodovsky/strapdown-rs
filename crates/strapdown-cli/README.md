@@ -357,6 +357,11 @@ An unknown key is an error. These are all of them, and what they are if they are
 | `position_ned_m`, `velocity_ned_m_s` | 1.5, 1.5, 3 and 0.1, 0.1, 0.2 | standard deviations |
 | `interval_s`, `delay_s` | 1, 0 | |
 | `lever_arm_m` | 0, 0, 0 | forward, right and down |
+| **`[sensors.gnss.lasting]`** | none | the errors that last from one fix to the next |
+| `position_ned_m`, `position_time_constant_s` | 3.5, 3.5, 5.25 and 100 | standard deviations, and how long until 1/e is left |
+| `velocity_ned_m_s`, `velocity_time_constant_s` | 0, 0, 0 and 10 | |
+| **`[sensors.gnss.gaps]`** | none | times without a fix, in every run the same |
+| `first_at_s`, `lasts_s`, `every_s` | needed | when the first begins, how long each is, and from one to the next |
 | **`[sensors.baro]`** | no barometer | `noise_pa` is 1.3 and `interval_s` 0.02 |
 | **`[sensors.mag]`** | no magnetometer | `noise_ut` is 0.015 and `interval_s` 0.01 |
 | **`[start]`** | | standard deviations of the errors at the start, which the estimators are told |

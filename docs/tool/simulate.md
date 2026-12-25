@@ -150,9 +150,37 @@ The commander gets each event after the filters have, and knows the first filter
 program makes the vehicle too, and it can be anything that is a `SimulatedPlant`. The documentation of
 `strapdown_cli::simulation` drives a robot on wheels like that.
 
+## Errors of a receiver that last
+
+With `position_ned_m` alone, every fix has a new error, and a filter averages these away. **The errors of a real receiver last**, from
+the ionosphere and from reflected signals. This adds such errors, of the size that a phone has under an open sky, and gaps as under
+bridges:
+
+```toml
+[sensors.gnss.lasting]      # 3.5 m along north and east and 5.25 m down, over some 100 s
+
+[sensors.gnss.gaps]
+first_at_s = 60.0
+lasts_s = 5.0
+every_s = 45.0
+```
+
+No filter here knows that errors last. So it takes a hundred fixes with the same error for a hundred opinions, and is far too sure
+of its position. In 300 runs of 20 minutes with the lasting errors, without the gaps, the NEES of the position was about 25. The
+velocity and the attitude stayed near 1.
+
+A barometer helps, but its bias and a lasting error of the GNSS height look alike to a filter:
+
+| In the same runs | Median of the height's RMS error |
+|---|---|
+| without a barometer | 4.5 m |
+| with one | 3.8 m |
+| with one whose bias the filter takes for constant, `baro_bias_walk_m_per_sqrt_h = 0.0` | 2.1 m |
+
+The last one was told the truth, since the simulated bias hardly changes. The weather changes a real one.
+
 ## What it doesn't show
 
-- **Every fix has a new error.** Those of a real receiver last for minutes, so a real filter does worse. [The comparison](../comparison.md)
-  has recordings.
+- No estimator knows that the errors of fixes last. It can only be told that they are larger, with `gnss_scale`. [The comparison](../comparison.md) has recordings.
 - A fault comes at the same time in every run.
 - The IMU can't fall silent.

@@ -18,8 +18,9 @@ use crate::{BodyState, PrescribedMotion, Seed, Trajectory};
 /// the time it was measured.
 ///
 /// Each fix is of the antenna's position and velocity, with all three components of the velocity.
-/// Its covariances are the squares of the standard deviations in [`GnssErrors`], so a deviation
-/// of zero gives a fix that [`Ins`](strapdown::Ins) refuses.
+/// Its variances are those of all of its error, the noise and the lasting errors together, in
+/// [`GnssErrors`]. An axis on which both are zero gives a fix that [`Ins`](strapdown::Ins) refuses.
+/// In one of the [`GnssGaps`](crate::GnssGaps) there is no fix, and nothing else changes.
 ///
 /// # Examples
 ///
@@ -66,9 +67,10 @@ impl<M: Trajectory> SimulatedSensors<M> {
     ///
     /// # Errors
     ///
-    /// Returns [`NavError::Invalid`] if the IMU or GNSS interval is zero, or if a density, a
-    /// deviation, a limit or the time constant is negative, and [`NavError::NonFinite`] if one of
-    /// those or the lever arm holds a NaN or an infinity.
+    /// Returns [`NavError::Invalid`] if the IMU or GNSS interval or the time constant of a
+    /// [`GnssLastingErrors`](crate::GnssLastingErrors) is zero, if a density, a deviation, a limit or a time constant is
+    /// negative, or if [`GnssGaps`](crate::GnssGaps) take no time or leave none between them, and
+    /// [`NavError::NonFinite`] if one of those numbers or the lever arm holds a NaN or an infinity.
     pub fn new(
         motion: PrescribedMotion<M>,
         imu: ImuErrors,
@@ -116,7 +118,7 @@ impl<M: Trajectory> SimulatedSensors<M> {
         self.gnss.as_ref()?.next.filter(|next| *next <= self.duration)
     }
 
-    /// The receiver's fix at `time`, if there is a receiver.
+    /// The receiver's fix at `time`, if there is a receiver and it has one then.
     fn gnss_sample(&mut self, time: Micros) -> Option<SensorSample> {
         let gnss = self.gnss.as_mut()?;
         gnss.move_on(time);
@@ -127,7 +129,7 @@ impl<M: Trajectory> SimulatedSensors<M> {
             attitude: truth.attitude,
             rate: self.motion.angular_rate(time),
         };
-        Some(SensorSample::Gnss(gnss.sensor.fix(&body)))
+        gnss.sensor.fix(time, &body).map(SensorSample::Gnss)
     }
 }
 
@@ -136,13 +138,17 @@ impl<M: Trajectory> SensorSource for SimulatedSensors<M> {
     type Error = Infallible;
 
     fn next(&mut self) -> Result<Option<SensorEvent>, Infallible> {
-        let imu = self.next_imu();
-        let fix = self.next_fix();
-        // The IMU goes first when both are due at once.
-        let due = match (imu, fix) {
-            (Some(end), fix) if fix.is_none_or(|fix| end <= fix) => Some((end, self.imu_sample(end))),
-            (_, Some(time)) => self.gnss_sample(time).map(|sample| (time, sample)),
-            _ => None,
+        // The IMU goes first when both are due at once. In a gap, a fix that was due doesn't come, and the next one is.
+        let due = loop {
+            match (self.next_imu(), self.next_fix()) {
+                (Some(end), fix) if fix.is_none_or(|fix| end <= fix) => break Some((end, self.imu_sample(end))),
+                (_, Some(time)) => {
+                    if let Some(sample) = self.gnss_sample(time) {
+                        break Some((time, sample));
+                    }
+                }
+                _ => break None,
+            }
         };
         Ok(due.map(|(time, sample)| {
             self.time = time;
@@ -168,7 +174,7 @@ mod tests {
     };
 
     use super::{GnssErrors, ImuErrors, SimulatedSensors};
-    use crate::{PrescribedMotion, Seed, Stationary, Trajectory, Weave};
+    use crate::{GnssGaps, PrescribedMotion, Seed, Stationary, Trajectory, Weave};
 
     const STEP: Micros = Micros(10_000);
 
@@ -219,6 +225,8 @@ mod tests {
             interval: Micros(100_000),
             first_at: Micros(4_000),
             lever_arm: Vec3::forward_right_down::<length::meter>(0.3, 0.1, -0.2),
+            lasting: None,
+            gaps: None,
         }
     }
 
@@ -269,6 +277,38 @@ mod tests {
     fn adding_gnss_leaves_the_imu_unchanged() {
         let run = |gnss| events(simulate(imu_errors(), gnss, Micros(1_000_000), 3));
         assert_eq!(imu_events(&run(Some(gnss_errors()))), run(None));
+    }
+
+    /// One gap takes away the first fix, and another is still there when the run ends.
+    #[test]
+    fn a_gap_takes_away_fixes_and_changes_no_other_event() {
+        let gaps = GnssGaps {
+            first_at: Micros(0),
+            lasts: Micros(250_000),
+            every: Micros(800_000),
+        };
+        let with_gaps = GnssErrors {
+            gaps: Some(gaps),
+            ..gnss_errors()
+        };
+        let duration = Micros(1_000_000);
+        let run = |gnss| simulate(imu_errors(), Some(gnss), duration, 3);
+        let is_in_a_gap = |event: &SensorEvent| {
+            let is_fix = matches!(event.sample, SensorSample::Gnss(_));
+            is_fix && (event.measured_at < Micros(250_000) || event.measured_at >= Micros(800_000))
+        };
+        let expected: Vec<_> = events(run(gnss_errors()))
+            .into_iter()
+            .filter(|event| !is_in_a_gap(event))
+            .collect();
+        assert_eq!(fixes(&expected).len(), 5);
+        assert_eq!(events(run(with_gaps)), expected);
+
+        let (mut without, mut with) = (run(gnss_errors()), run(with_gaps));
+        while let Ok(Some(_)) = without.next() {}
+        while let Ok(Some(_)) = with.next() {}
+        assert_eq!(with.truth(), without.truth());
+        assert_eq!(with.time, duration);
     }
 
     #[test]

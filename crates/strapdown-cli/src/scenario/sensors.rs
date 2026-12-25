@@ -1,15 +1,41 @@
 //! The sensors of a scenario, as `strapdown-physics` simulates them.
 
-use strapdown::uom::si::f64::{Acceleration, AngularVelocity, MagneticFluxDensity, Pressure};
-use strapdown::uom::si::{acceleration, angular_velocity, length, magnetic_flux_density, pressure};
+use strapdown::uom::si::f64::{Acceleration, AngularVelocity, MagneticFluxDensity, Pressure, Time};
+use strapdown::uom::si::{acceleration, angular_velocity, length, magnetic_flux_density, pressure, time};
 use strapdown::{AccelBiasWalk, GyroBiasWalk, Micros, NavError, Vec3, standard_atmosphere};
-use strapdown_physics::{BaroErrors, GnssErrors, ImuErrors, MagErrors, Seed, SensorErrors, SensorSuite};
+use strapdown_physics::{
+    BaroErrors, GnssErrors, GnssGaps, GnssLastingErrors, ImuErrors, MagErrors, Seed, SensorErrors, SensorSuite,
+};
 
-use super::Scenario;
 use super::physics::{interval, meters, meters_per_second};
+use super::{Gaps, GnssLasting, Scenario};
 
 /// The pressure of the air falls by this times its density with each metre, in m/s^2.
 const STANDARD_GRAVITY: f64 = 9.806_65;
+
+/// `lasting` with its units.
+fn lasting_errors(lasting: GnssLasting) -> GnssLastingErrors {
+    GnssLastingErrors {
+        position_ned: lasting.position_ned_m.map(meters),
+        position_time_constant: Time::new::<time::second>(lasting.position_time_constant_s),
+        velocity_ned: lasting.velocity_ned_m_s.map(meters_per_second),
+        velocity_time_constant: Time::new::<time::second>(lasting.velocity_time_constant_s),
+    }
+}
+
+/// `gaps` in microseconds.
+fn gnss_gaps(gaps: Gaps) -> Result<GnssGaps, NavError> {
+    let time = |seconds| {
+        Micros::from_seconds(seconds).ok_or(NavError::Invalid {
+            what: "sensors.gnss.gaps: each time must be zero or more seconds",
+        })
+    };
+    Ok(GnssGaps {
+        first_at: time(gaps.first_at_s)?,
+        lasts: time(gaps.lasts_s)?,
+        every: time(gaps.every_s)?,
+    })
+}
 
 impl Scenario {
     /// The time from one sample of the IMU to the next.
@@ -83,6 +109,8 @@ impl Scenario {
             interval,
             first_at: interval,
             lever_arm: Vec3::forward_right_down::<length::meter>(forward, right, down),
+            lasting: gnss.lasting.map(lasting_errors),
+            gaps: gnss.gaps.map(gnss_gaps).transpose()?,
         }))
     }
 

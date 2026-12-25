@@ -342,6 +342,8 @@ fn minute() -> Vec<LogItem> {
         interval: Micros(1_000_000),
         first_at: Micros(1_000_000),
         lever_arm: Vec3::forward_right_down::<length::meter>(0.5, 0.0, -1.0),
+        lasting: None,
+        gaps: None,
     };
     let mut sensors = SimulatedSensors::new(
         motion,

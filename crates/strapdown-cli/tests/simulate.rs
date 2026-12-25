@@ -377,6 +377,109 @@ fn a_filter_with_every_sensor_is_as_wrong_as_it_says() {
     assert!(consistency.is_consistent(), "{consistency}");
 }
 
+/// A receiver whose errors are mostly of the kind that lasts.
+fn lasting_gnss() -> strapdown_cli::scenario::GnssSensor {
+    strapdown_cli::scenario::GnssSensor {
+        position_ned_m: [0.5, 0.5, 0.75],
+        lasting: Some(strapdown_cli::scenario::GnssLasting::default()),
+        ..strapdown_cli::scenario::GnssSensor::default()
+    }
+}
+
+/// The bias of a barometer and a lasting error of the GNSS height look alike to a filter, so the bias takes on part of the
+/// error if it may wander. In v1 that made the height worse than without a barometer, by 31 %.
+#[test]
+fn a_barometer_helps_against_a_lasting_error_most_if_its_bias_may_not_wander() {
+    let mut scenario = weave("");
+    scenario.runs.count = 16;
+    scenario.runs.duration_s = 600.0;
+    scenario.runs.scored_from_s = 120.0;
+    scenario.sensors.gnss = Some(lasting_gnss());
+    scenario.sensors.baro = Some(strapdown_cli::scenario::BaroSensor {
+        interval_s: 0.1,
+        ..strapdown_cli::scenario::BaroSensor::default()
+    });
+    let with_baro = |name: &str, walk| EstimatorConfig {
+        name: Some(name.to_owned()),
+        baro: true,
+        baro_bias_walk_m_per_sqrt_h: walk,
+        ..scenario.estimator[0].clone()
+    };
+    let with_baros = [with_baro("wandering", None), with_baro("fixed", Some(0.0))];
+    scenario.estimator.extend(with_baros);
+    let batch = simulate(&scenario, threads(4)).unwrap();
+    let height = |estimator: usize| -> f64 {
+        let error = |run: &strapdown_cli::simulation::Run| {
+            let result = run.results[estimator].as_ref().unwrap();
+            result.errors.height.rms.get::<length::meter>()
+        };
+        batch.runs.iter().map(error).sum::<f64>() / batch.runs.len() as f64
+    };
+    let [without, wandering, fixed] = [0, 1, 2].map(height);
+    assert!(wandering < without, "{wandering} against {without}");
+    assert!(fixed < 0.8 * wandering, "{fixed} against {wandering}");
+}
+
+/// A filter takes the errors of the fixes for independent, and averages them away. Those that last stay.
+#[test]
+fn a_filter_is_too_sure_of_itself_when_the_errors_of_the_fixes_last() {
+    let mut scenario = weave("");
+    scenario.sensors.gnss = Some(lasting_gnss());
+    scenario.runs.count = 40;
+    let consistency = simulate(&scenario, threads(4)).unwrap().consistency(0).unwrap();
+    assert!(!consistency.is_consistent(), "{consistency}");
+}
+
+#[test]
+fn gaps_silence_the_receiver_again_and_again() {
+    let mut scenario = weave("");
+    scenario.sensors.gnss = Some(strapdown_cli::scenario::GnssSensor {
+        gaps: Some(strapdown_cli::scenario::Gaps {
+            first_at_s: 4.5,
+            lasts_s: 3.0,
+            every_s: 8.0,
+        }),
+        ..strapdown_cli::scenario::GnssSensor::default()
+    });
+    let log = folder("gaps").join("run.mcap");
+    repeat(&scenario, 1, Some(&log)).unwrap();
+    let fix_at = |item: LogItem| match item {
+        LogItem::Event(event) if matches!(event.sample, SensorSample::Gnss(_)) => Some(event.measured_at.0 / 1_000_000),
+        _ => None,
+    };
+    let seconds: Vec<u64> = items(&log).into_iter().filter_map(fix_at).collect();
+    assert_eq!(seconds, [1, 2, 3, 4, 8, 9, 10, 11, 12, 16, 17, 18, 19, 20]);
+}
+
+#[test]
+fn lasting_errors_and_gaps_that_cannot_be_used_are_named() {
+    let with_gnss = |gnss: &str| Scenario::from_toml(&WEAVE.replace("gnss = {}", &format!("gnss = {{ {gnss} }}")));
+    let refused = |gnss: &str| {
+        let scenario = with_gnss(gnss).unwrap();
+        simulate(&scenario, threads(1)).unwrap_err().to_string()
+    };
+    for (gnss, expected) in [
+        ("lasting = { position_time_constant_s = 0.0 }", "gnss time constants"),
+        (
+            "gaps = { first_at_s = 0, lasts_s = 0, every_s = 10 }",
+            "how long each lasts",
+        ),
+        (
+            "gaps = { first_at_s = 0, lasts_s = 10, every_s = 10 }",
+            "before the next begins",
+        ),
+        (
+            "gaps = { first_at_s = -1, lasts_s = 5, every_s = 10 }",
+            "sensors.gnss.gaps",
+        ),
+    ] {
+        let error = refused(gnss);
+        assert!(error.contains(expected), "{error}");
+    }
+    let error = with_gnss("gaps = { lasts_s = 5 }").unwrap_err().to_string();
+    assert!(error.contains("first_at_s"), "{error}");
+}
+
 #[test]
 fn a_magnetometer_needs_a_day() {
     let error = refusal(|scenario| scenario.sensors.mag = Some(strapdown_cli::scenario::MagSensor::default()));

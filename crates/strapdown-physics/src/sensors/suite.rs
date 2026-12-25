@@ -165,8 +165,9 @@ impl SensorSuite {
     ///
     /// # Errors
     ///
-    /// Returns [`NavError::Invalid`] if an interval or the time constant of a [`ReadingErrors`] is zero, if a
-    /// density, a deviation, a limit or a time constant is negative, or if the delays are so long that more than
+    /// Returns [`NavError::Invalid`] if an interval, or the time constant of a [`ReadingErrors`] or of a
+    /// [`GnssLastingErrors`](crate::GnssLastingErrors) is zero, if a density, a deviation, a limit or a time constant is
+    /// negative, if [`GnssGaps`](crate::GnssGaps) take no time or leave none between them, or if the delays are so long that more than
     /// 32 events could be on their way at once. Returns [`NavError::NonFinite`] if a number is a NaN or an
     /// infinity.
     pub fn new(errors: SensorErrors, seed: Seed) -> Result<Self, NavError> {

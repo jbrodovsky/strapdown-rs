@@ -130,6 +130,8 @@ fn receiver() -> GnssErrors {
         // A fix rarely comes just when an IMU sample does.
         first_at: Micros(1_004_000),
         lever_arm: Vec3::zeros(),
+        lasting: None,
+        gaps: None,
     }
 }
 

@@ -156,7 +156,8 @@ impl GnssErrors {
     /// north, east and down by itself. So the error of the whole velocity has a median of 0.11 m/s, which is on the safe side.
     ///
     /// **Every fix here has a new error.** Those of a real receiver last for minutes, and near buildings they are far
-    /// larger. So it is the best that this receiver does, not what it does in a city.
+    /// larger. So it is the best that this receiver does, not what it does in a city. The datasheet doesn't say how long
+    /// they last: set [`lasting`](Self::lasting) for that.
     pub fn zed_f9p_rtk() -> Self {
         let meters = Length::new::<length::meter>;
         let speed = Velocity::new::<velocity::meter_per_second>(0.05 / MEDIAN_OF_ONE);
@@ -164,6 +165,8 @@ impl GnssErrors {
         Self {
             position_ned: [horizontal, horizontal, meters(0.01 / MEDIAN_OF_ONE)],
             velocity_ned: [speed; 3],
+            lasting: None,
+            gaps: None,
             interval: Micros(125_000),
             first_at: Micros(125_000),
             lever_arm: Vec3::zeros(),
