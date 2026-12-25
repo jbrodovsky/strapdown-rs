@@ -91,6 +91,16 @@ jobs:
       - run: rustup show
       - run: cargo build -p strapdown -p strapdown-physics --target thumbv7em-none-eabihf
 
+  same-bits:
+    name: Same bits on a Cortex-M7
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install --yes qemu-system-arm
+      - run: rustup show
+      - run: crates/strapdown-firmware/same-bits.sh
+
   no-c:
     name: No C toolchain
     runs-on: ubuntu-latest
