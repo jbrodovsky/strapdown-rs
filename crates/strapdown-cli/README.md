@@ -86,8 +86,9 @@ cargo run --release -p strapdown-cli -- replay examples/replay.toml
 ```
 
 This runs a log through the estimators that a config file names, and prints a row for each.
-[`examples/replay.toml`](../../examples/replay.toml) replays the shipped recording with an EKF and a
-UKF, and says how to import it first.
+[`examples/replay.toml`](https://github.com/jbrodovsky/strapdown-rs/blob/v2/examples/replay.toml) replays the recording
+of a real drive with an EKF and a UKF, and says how to import it first. Both are in the repository, and not in the
+package on crates.io.
 
 ```toml
 [source]
