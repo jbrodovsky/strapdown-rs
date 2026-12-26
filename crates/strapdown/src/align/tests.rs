@@ -16,7 +16,7 @@ use crate::{
     Geodetic, GnssFix, GyroBiasWalk, GyroNoise, HeadingFix, ImuId, ImuIncrement, ImuTrouble, InsConfig, InsNoise,
     LatitudeLongitude, LinearAcceleration, MagBiasWalk, MagSample, MagneticField, Micros, NavError, Ned, Position,
     PositionFix, RollPitchHeading, Rot, SensorEvent, SensorSample, SourceId, SpareImuSample, StartState, Vec3,
-    earth_rate, gravity, standard_atmosphere,
+    WindWalk, earth_rate, gravity, standard_atmosphere,
 };
 
 fn degrees(number: f64) -> Angle {
@@ -59,6 +59,7 @@ fn ins() -> InsConfig {
             gyro_bias: GyroBiasWalk::from_si(1e-5),
             baro_bias: BaroBiasWalk::from_si(0.1),
             mag_bias: MagBiasWalk::from_si(0.0),
+            wind: WindWalk::LIGHT_TURBULENCE,
         })
     }
 }

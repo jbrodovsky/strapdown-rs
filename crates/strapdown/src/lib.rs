@@ -10,7 +10,8 @@
 //! inertial sensors and the random walks of biases ([`noise`]), the process model that lets an `estimate`
 //! filter propagate that state ([`InsNoise`]), GNSS fixes with their measurement models
 //! ([`GnssFix`], [`PositionModel`], [`GroundPositionModel`], [`VelocityModel`], [`GroundVelocityModel`]), the measurement models of a
-//! barometer ([`BaroModel`]) and a magnetometer ([`MagModel`]), time-stamped sensor events
+//! barometer ([`BaroModel`]), a magnetometer ([`MagModel`]) and those of the way
+//! through the air ([`AirspeedModel`], [`SideslipModel`]), time-stamped sensor events
 //! ([`SensorEvent`]), the sources that they come from ([`SensorSource`]) and those that can be flown
 //! ([`Plant`]), the starting state ([`StartState`]), a detector of vehicles that stand still ([`Standstill`]), the
 //! alignment that finds the starting state of one ([`Alignment`]), an inertial navigation system that runs any
@@ -39,6 +40,7 @@ extern crate std;
 #[macro_use]
 pub extern crate uom;
 
+mod airspeed;
 pub mod align;
 pub mod atmosphere;
 pub mod baro;
@@ -66,6 +68,7 @@ pub mod state;
 pub mod time;
 pub mod units;
 
+pub use airspeed::{AirspeedModel, SideslipModel};
 pub use align::{
     Aligner, Alignment, AlignmentConfig, HeadingOrigin, HiddenMovement, Missing, NotAligned, PositionOrigin,
     RedundantAlignment, RedundantStart, SensorProblem, StatedHeading,
@@ -95,7 +98,7 @@ pub use ins::{
 };
 pub use mag::MagModel;
 pub use nalgebra;
-pub use noise::{AccelBiasWalk, AccelNoise, BaroBiasWalk, GyroBiasWalk, GyroNoise, MagBiasWalk};
+pub use noise::{AccelBiasWalk, AccelNoise, BaroBiasWalk, GyroBiasWalk, GyroNoise, MagBiasWalk, WindWalk};
 pub use planar::{
     DifferentialDrive, EncoderConfig, PlanarConfig, PlanarNavigator, PlanarPose, PlanarStart, WheelEncoders,
     WheelNoise, WheelRates, WheelTicks,
@@ -108,7 +111,7 @@ pub use quantity::{
 pub use redundant::{ImuTrouble, RedundancyConfig, RedundantIns};
 pub use standstill::{Movement, Standstill};
 pub use start::{BiasSigmas, StartBiases, StartSigmas, StartState};
-pub use state::{NavState, NavState15, NavState16, NavState19, mechanize};
+pub use state::{NavState, NavState15, NavState16, NavState19, NavState21, mechanize};
 pub use time::Micros;
 
 /// The README, so that its examples are compiled with the documentation tests.

@@ -11,10 +11,10 @@ use strapdown::estimate::gaussian::{Ekf, Ukf};
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, velocity};
 use strapdown::{
-    AccelBiasWalk, AccelNoise, BaroBiasWalk, BaroSample, Estimator, Geodetic, GyroBiasWalk, GyroNoise, ImuIncrement,
-    Ins, InsConfig, InsFilter, InsNoise, LatitudeLongitude, MagBiasWalk, MagSample, MagneticField, MeasurementKind,
-    MeasurementReport, Micros, NavSolution, Ned, Outcome, SensorEvent, SensorSample, SensorSource, StartBiases,
-    StartSigmas, StartState, Vec3, earth_rate, gravity, standard_atmosphere,
+    AccelBiasWalk, AccelNoise, AirspeedSample, BaroBiasWalk, BaroSample, Estimator, Geodetic, GyroBiasWalk, GyroNoise,
+    ImuIncrement, Ins, InsConfig, InsFilter, InsNoise, LatitudeLongitude, MagBiasWalk, MagSample, MagneticField,
+    MeasurementKind, MeasurementReport, Micros, NavSolution, Ned, Outcome, SensorEvent, SensorSample, SensorSource,
+    StartBiases, StartSigmas, StartState, Vec3, WindWalk, earth_rate, gravity, standard_atmosphere,
 };
 use strapdown_cli::config::{Date, EstimatorConfig, EstimatorKind, LateMeasurements, Output, ReplayConfig, Source};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
@@ -269,6 +269,7 @@ fn a_config_gives_what_the_same_filter_in_code_gives() {
             gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-5),
             baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(12.0),
             mag_bias: MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.25),
+            wind: WindWalk::LIGHT_TURBULENCE,
         })
     };
     let covariance = || Dense::new(start.covariance().unwrap()).unwrap();
@@ -371,6 +372,70 @@ fn settings_that_cannot_be_used_are_refused_by_name() {
             let reason = format!("{key}: it must be finite and zero or more");
             refused(&format!("{sensor} = true\n{key} = {number}"), &reason);
         }
+    }
+}
+
+#[test]
+fn the_settings_of_an_airspeed_sensor_are_refused_by_name() {
+    let refused = |keys: &str, reason: &str| {
+        let config: EstimatorConfig = toml::from_str(&format!("kind = \"ekf\"\n{keys}")).unwrap();
+        let error = AnyIns::new(&config, &drive(1).0, None).unwrap_err().to_string();
+        assert!(error.contains(reason), "{error}");
+    };
+    for (key, range) in [
+        ("least_airspeed_m_s", "more than zero"),
+        ("wind_walk_m_s_per_sqrt_s", "finite and zero or more"),
+        ("sideslip_deg", "more than zero"),
+    ] {
+        let without = format!("{key}: it has no use without `airspeed = true`");
+        refused(&format!("{key} = 1.0"), &without);
+        for number in ["-1.0", "nan", "inf"] {
+            let reason = format!("{key}: it must be {range}");
+            refused(&format!("airspeed = true\n{key} = {number}"), &reason);
+        }
+    }
+}
+
+/// `events` with an airspeed of 20 m/s five times a second, each between two IMU samples.
+fn with_airspeeds(events: &[SensorEvent]) -> Vec<SensorEvent> {
+    let sample = SensorSample::Airspeed(AirspeedSample {
+        dynamic_pressure: Pressure::new::<pressure::pascal>(240.0),
+        sigma: Pressure::new::<pressure::pascal>(10.0),
+    });
+    let times = (195_000..).step_by(200_000).map(Micros);
+    let last = events.last().unwrap().measured_at;
+    let airspeeds = times.take_while(|time| *time <= last).map(|time| SensorEvent {
+        measured_at: time,
+        available_at: time,
+        sample,
+    });
+    let mut all: Vec<_> = events.iter().copied().chain(airspeeds).collect();
+    all.sort_by_key(|event| event.available_at);
+    all
+}
+
+#[test]
+fn an_airspeed_sensor_is_used_if_the_config_asks_for_it() {
+    let folder = folder("airspeed");
+    let log = folder.join("drive.mcap");
+    let (mut start, events) = drive(10);
+    // The estimator has states for these biases too, but nobody has to state them for sensors that aren't used.
+    start.sigmas.baro_bias = Length::default();
+    start.sigmas.mag_bias = MagneticFluxDensity::default();
+    write_log(&log, start, &with_airspeeds(&events));
+    let slow = "least_airspeed_m_s = 25.0";
+    for kind in ["ekf", "ukf"] {
+        let fused = |keys: &str| {
+            let estimator = toml::from_str(&format!("kind = \"{kind}\"\n{keys}")).unwrap();
+            let (_, reports) = replayed(&config(&log, estimator));
+            [MeasurementKind::Airspeed, MeasurementKind::Sideslip].map(|kind| fused_and_unused(&reports, kind))
+        };
+        assert_eq!(fused(""), [(0, 50), (0, 0)]);
+        let [airspeed, sideslip] = fused("airspeed = true");
+        assert!(airspeed.0 > 40 && sideslip == (0, 0), "{airspeed:?}");
+        let [airspeed, sideslip] = fused("airspeed = true\nsideslip_deg = 17.0");
+        assert!(airspeed.0 > 40 && sideslip.0 > 40, "{airspeed:?}, {sideslip:?}");
+        assert_eq!(fused(&format!("airspeed = true\n{slow}")), [(0, 50), (0, 0)]);
     }
 }
 
