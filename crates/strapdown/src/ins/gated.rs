@@ -6,7 +6,7 @@
 use estimate::FilterError;
 use estimate::filter::{Estimate, Filter};
 use nalgebra::{RealField, SMatrix, Vector1, Vector2, Vector3};
-use uom::si::f64::{MagneticFluxDensity, Velocity};
+use uom::si::f64::{MagneticFluxDensity, Time, Velocity};
 use uom::si::magnetic_flux_density::tesla;
 
 use super::InsConfig;
@@ -18,11 +18,26 @@ use super::waiting::{Decisions, Measurement};
 use crate::airspeed::true_airspeed;
 use crate::state::narrow;
 use crate::{
-    AirspeedModel, AirspeedSample, AngularRate, BaroModel, BaroSample, Body, Covariance, EcefPoint, FixVelocity,
+    AirspeedModel, AirspeedSample, AngularRate, BaroModel, BaroSample, Body, Covariance, Ecef, EcefPoint, FixVelocity,
     Geodetic, GnssFix, GroundPositionModel, GroundVelocityModel, InsFilter, InsNoise, LinearVelocity, MagModel,
     MagSample, Motion, NavError, NavState, Ned, Outcome, PositionFix, PositionModel, SideslipModel, Vec3, VelocityFix,
     VelocityModel, pressure_height,
 };
+
+/// `fix` with a position that is less sure along the way of a vehicle that has this `velocity`, because the time of the fix
+/// is off by `error`.
+fn with_timing_error(fix: &GnssFix, error: Time, velocity: Vec3<Ecef, LinearVelocity>) -> Result<GnssFix, NavError> {
+    if error.value == 0.0 {
+        return Ok(*fix);
+    }
+    let to_ned = Geodetic::from_ecef(&fix.position)?.ned_to_ecef().inverse();
+    let way = *(to_ned * velocity * error).si();
+    let position_covariance = Covariance::from_si(fix.position_covariance.si() + way * way.transpose());
+    Ok(GnssFix {
+        position_covariance,
+        ..*fix
+    })
+}
 
 /// The `covariance` that a receiver states of a velocity, with an error of `unmodeled` more along each axis.
 fn with_unmodeled<const D: usize>(
@@ -111,6 +126,7 @@ where
     /// Updates the filter with the position of `fix`, or with its place alone if it has no height, unless the gate
     /// rejects that.
     fn update_position(&mut self, config: &InsConfig, fix: &GnssFix) -> Result<Decision, NavError> {
+        let fix = &with_timing_error(fix, config.gnss_timing_error, self.filter.mean().velocity)?;
         if !fix.has_height {
             let model = GroundPositionModel::new(fix, config.gnss_lever_arm)?;
             let gate = self.gates.as_mut().map(|gates| &mut gates.ground_position);

@@ -15,7 +15,7 @@ mod waiting;
 use core::marker::PhantomData;
 
 use nalgebra::{Matrix3, RealField, SMatrix, Vector3};
-use uom::si::f64::{Acceleration, Angle, Length, MagneticFluxDensity, Velocity};
+use uom::si::f64::{Acceleration, Angle, Length, MagneticFluxDensity, Time, Velocity};
 use uom::si::magnetic_flux_density::microtesla;
 use uom::si::velocity::meter_per_second;
 
@@ -158,6 +158,12 @@ pub struct InsConfig {
     /// - What is stated is too large if something else holds the position better than the receiver, as a barometer can hold
     ///   the height.
     pub lasting_gnss_error: [Length; 3],
+    /// How far the time of a fix may be off without the receiver saying so, as a standard deviation. The faster the vehicle goes,
+    /// the less sure the filter then takes the position to be along its way.
+    ///
+    /// **With zero, the default, the filter believes the receiver.** An RTK receiver states 1 cm, but at 20 m/s a vehicle goes that
+    /// far in half a millisecond. Set it for a fast vehicle with a good receiver. 0.03 s is a good start.
+    pub gnss_timing_error: Time,
     /// How far the velocity of a fix is off for reasons that the receiver doesn't state, as a standard deviation along each
     /// axis. As a variance, it is added to that of each fix.
     ///
@@ -223,6 +229,7 @@ impl InsConfig {
             least_airspeed: Velocity::new::<meter_per_second>(8.0),
             sideslip: None,
             lasting_gnss_error: [Length::default(); 3],
+            gnss_timing_error: Time::default(),
             unmodeled_gnss_velocity: Velocity::default(),
             unaided_acceleration: None,
             standstill: None,
@@ -242,6 +249,7 @@ impl InsConfig {
             (noise.wind.si(), "wind walk"),
             (self.unmodeled_magnetic_field.value, "unmodeled magnetic field"),
             (self.unmodeled_gnss_velocity.value, "unmodeled gnss velocity"),
+            (self.gnss_timing_error.value, "gnss timing error"),
         ];
         for (density, what) in densities {
             check_zero_or_more(density, what)?;
@@ -1238,7 +1246,7 @@ mod tests {
     use estimate::manifold::Manifold;
     use estimate::model::{MeasurementModel, ProcessModel};
     use nalgebra::{Matrix2, Matrix3, RealField, Rotation3, SMatrix, Vector2, Vector3};
-    use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
+    use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Time, Velocity};
     use uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, velocity};
 
     use super::{GateConfig, Ins, InsConfig};
@@ -2250,6 +2258,35 @@ mod tests {
             },
             without
         );
+    }
+
+    #[test]
+    fn a_timing_error_makes_the_position_unsure_along_the_way() {
+        // At 20 m/s to the east, 0.05 s are 1 m.
+        let deviations_after_a_fix = |seconds: f64| {
+            let to_ecef = Geodetic::from_ecef(&start().position).unwrap().ned_to_ecef();
+            let mut start = start();
+            start.velocity = to_ecef * Vec3::north_east_down::<velocity::meter_per_second>(0.0, 20.0, 0.0);
+            start.sigmas.position = Length::new::<length::meter>(100.0);
+            let covariance = Dense::new(start.covariance().unwrap()).unwrap();
+            let config = InsConfig {
+                gnss_timing_error: Time::new::<uom::si::time::second>(seconds),
+                gate: None,
+                ..config()
+            };
+            let mut ins: EkfIns = Ins::new(Ekf::new(start.mean(), covariance).unwrap(), start.time, config).unwrap();
+            let mut fix = fix(0.0);
+            fix.position_covariance = Covariance::from_standard_deviations::<length::meter>([0.01; 3]);
+            fix.velocity = FixVelocity::None;
+            handle_all(&mut ins, &[event(0, SensorSample::Gnss(fix)), imu(10_000)]);
+            ins.solution()
+                .position_covariance
+                .standard_deviations::<length::meter>()
+        };
+        let [north, east, down] = deviations_after_a_fix(0.05);
+        assert!((east - 1.0).abs() < 0.01, "{east}");
+        assert!(north < 0.02 && down < 0.02, "{north} {down}");
+        assert!(deviations_after_a_fix(0.0)[1] < 0.02);
     }
 
     #[test]
