@@ -37,6 +37,16 @@ drifts by 0.1 deg/s each second      160.9 m       3.4 m         1       14.00 s
 
 ![The error of one INS whose gyroscope drifts is above 20 m for long. With three it stays under 4 m](../figures/several_imus.svg)
 
+## One set of axes
+
+**The samples of every IMU have to be along the axes of the vehicle**: forward, right and down. Boards often have an IMU that is
+turned by 90° or upside down. Turn its samples before they go into the alignment or the INS, as
+[`SpareImuSample`](https://github.com/jbrodovsky/strapdown-rs/blob/v2/crates/strapdown/src/events.rs) shows. Nothing here
+knows how an IMU is mounted.
+
+If you forget it, a healthy IMU counts as one that has failed. One that is turned about the vertical even passes the alignment,
+because it measures the same gravity, and is found only when the vehicle rolls or pitches.
+
 ## The start
 
 Every filter has to start with the bias of its own gyroscope. [At rest](alignment.md), a `RedundantAlignment` measures them all:

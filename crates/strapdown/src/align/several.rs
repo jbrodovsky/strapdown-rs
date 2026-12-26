@@ -105,6 +105,10 @@ impl<const SPARES: usize> AsRef<StartState> for RedundantStart<SPARES> {
 /// without it. **With two IMUs, nobody can say which one is wrong** if they measure different forces, and it is the spare
 /// one that is named.
 ///
+/// **An IMU whose samples aren't along the axes of the [body](crate::Body) isn't always found.** One that is turned about
+/// the vertical measures the same gravity as the others at rest, and contradicts them only once the vehicle moves.
+/// [`SpareImuSample`](crate::SpareImuSample#axes) shows how to turn its samples.
+///
 /// It takes as much memory as all the alignments together.
 ///
 /// # Examples
