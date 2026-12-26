@@ -58,7 +58,7 @@ struct Arguments {
     all_sensors: bool,
     /// Compare them with this track instead of the fixes: a CSV table with the columns
     /// time_s,lat,lon,height of where the antenna was. The time is that of the log.
-    #[arg(long, value_name = "FILE", conflicts_with_all = ["recordings", "all_sensors"])]
+    #[arg(long, value_name = "FILE", conflicts_with = "recordings")]
     reference: Option<PathBuf>,
     /// How far forward, right and down of the IMU the antenna is, in metres.
     #[arg(long, num_args = 3, value_names = ["FORWARD", "RIGHT", "DOWN"], requires = "reference",
@@ -225,7 +225,8 @@ fn print_scores_against(track: &Path, arguments: &Arguments) -> Result<bool, Str
             "  {:<14}{:>10}{:>10}{:>10}{:>10}{:>10}{:>10}{:>10}{:>10}",
             "", "points", "median m", "p95 m", "points", "median m", "rms m", "p95 m", "max m"
         );
-        for contender in &CONTENDERS {
+        let with_every_sensor = WITH_EVERY_SENSOR.iter().filter(|_| arguments.all_sensors);
+        for contender in CONTENDERS.iter().chain(with_every_sensor) {
             let scored = score_against(
                 contender,
                 &arguments.tuning(contender),
