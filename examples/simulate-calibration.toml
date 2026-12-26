@@ -1,5 +1,6 @@
 # 300 runs of a vehicle that makes long turns, with an IMU whose axes are a little too long, too short and askew. One filter
-# learns how much, and the other doesn't know of it. Neither has a GNSS fix for the last minute. From the repository root:
+# learns how much, and the other doesn't know of it. Neither has a GNSS fix for the last minute. The errors of the receiver
+# are new in every fix, and both filters know that. From the repository root:
 #
 #   cargo run --release -p strapdown-cli -- simulate examples/simulate-calibration.toml
 
@@ -30,9 +31,11 @@ from_s = 180.0
 name = "without"
 kind = "ekf"
 imu = "industrial"
+gnss_lasting_error_ned_m = [0.0, 0.0, 0.0]
 
 [[estimator]]
 name = "with"
 kind = "ekf"
 imu = "industrial"
+gnss_lasting_error_ned_m = [0.0, 0.0, 0.0]
 imu_calibration = true

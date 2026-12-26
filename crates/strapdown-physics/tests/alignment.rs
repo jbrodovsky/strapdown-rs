@@ -1314,21 +1314,12 @@ fn assert_changes(changes: &[Change], expected: &[(f64, NavQuantity, Option<Doub
     }
 }
 
-/// The alignment gives the position the deviation of one fix, so it takes two or three more until position and height
-/// are known to 1.5 m.
+/// The alignment gives the position the deviation of one fix, which is within the limits for an ordinary receiver.
 #[test]
-fn a_start_from_the_alignment_is_trusted_after_three_seconds() {
-    use NavQuantity::{Height, Position};
-    let uncertain = Some(Doubt::TooUncertain);
+fn a_start_from_the_alignment_is_trusted_at_once() {
     watched_flights(FOREVER, |mut vehicle| {
         let changes = vehicle.fly(seconds(60), |_| true);
-        let expected = [
-            (18.0, Position, uncertain),
-            (18.0, Height, uncertain),
-            (19.0, Position, None),
-            (20.0, Height, None),
-        ];
-        assert_changes(&changes, &expected);
+        assert_changes(&changes, &[]);
     });
 }
 
@@ -1342,21 +1333,15 @@ fn half_a_minute_without_gnss_costs_position_and_velocity_until_it_is_back() {
         // The last fix was measured at 59.005 s.
         let since = Micros(59_005_000);
         let expected = [
-            (65.0, Position, Some(Doubt::TooUncertain)),
+            (66.5, Position, Some(Doubt::TooUncertain)),
             (67.5, Velocity, Some(Doubt::TooUncertain)),
             (69.0, Position, Some(Doubt::NotMeasured { since })),
             (69.0, Velocity, Some(Doubt::NotMeasured { since })),
         ];
         assert_changes(&changes, &expected);
         let changes = vehicle.fly(seconds(120), |_| true);
-        let expected = [
-            (90.0, Position, Some(Doubt::TooUncertain)),
-            (90.0, Velocity, None),
-            (91.0, Position, None),
-        ];
-        // The gate rejects one good fix in 1,000, which makes the filter less sure. That is within the limits for a filter
-        // that has settled, but not always for one that is just coming back.
-        assert_changes(changes.first_chunk::<3>().unwrap(), &expected);
+        let expected = [(90.0, Position, None), (90.0, Velocity, None)];
+        assert_changes(&changes, &expected);
         assert_eq!(vehicle.doubts, [None; 5]);
     });
 }

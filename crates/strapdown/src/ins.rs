@@ -1244,12 +1244,12 @@ mod tests {
     use super::{GateConfig, Ins, InsConfig};
     use crate::state::narrow;
     use crate::{
-        AccelBiasWalk, AccelNoise, AngularRate, BaroBiasWalk, Body, Covariance, EcefPoint, Estimator, FixVelocity,
-        Geodetic, GnssFix, GroundVelocityModel, GyroBiasWalk, GyroNoise, ImuIncrement, InsFilter, InsNoise,
-        LastingGnssError, LatitudeLongitude, MagBiasWalk, MeasurementKind, MeasurementReport, Micros, Motion, NavError,
-        NavSolution, NavState15, NavState16, Ned, Outcome, PositionModel, RangeSample, RollPitchHeading, Rot,
-        SensorEvent, SensorSample, StartBiases, StartSigmas, StartState, Vec3, VelocityModel, WindWalk, earth_rate,
-        gravity, mechanize,
+        AccelBiasWalk, AccelNoise, AngularRate, BaroBiasWalk, Body, Covariance, Doubt, EcefPoint, Estimator,
+        FixVelocity, Geodetic, GnssFix, GroundVelocityModel, GyroBiasWalk, GyroNoise, HealthLimits, ImuIncrement,
+        InsFilter, InsNoise, LastingGnssError, LatitudeLongitude, MagBiasWalk, MeasurementKind, MeasurementReport,
+        Micros, Motion, NavError, NavHealth, NavQuantity, NavSolution, NavState15, NavState16, Ned, Outcome,
+        PositionModel, RangeSample, RollPitchHeading, Rot, SensorEvent, SensorSample, StartBiases, StartSigmas,
+        StartState, Vec3, VelocityModel, WindWalk, earth_rate, gravity, mechanize,
     };
 
     pub(super) type State = NavState15<f64>;
@@ -2230,7 +2230,10 @@ mod tests {
 
     #[test]
     fn a_lasting_error_is_stated_and_changes_nothing_else() {
-        let mut without = ins_with(config());
+        let mut without = ins_with(InsConfig {
+            lasting_gnss_error: LastingGnssError::NorthEastDown([Length::default(); 3]),
+            ..config()
+        });
         let mut with = ins_with(InsConfig {
             lasting_gnss_error: LastingGnssError::NorthEastDown([3.0, 4.0, 5.0].map(Length::new::<length::meter>)),
             ..config()
@@ -2254,10 +2257,14 @@ mod tests {
 
     /// The lasting errors of an INS that takes them from the receiver, after fixes with these variances, one a second.
     fn lasting_after(fixes: impl IntoIterator<Item = ([f64; 3], bool)>) -> [f64; 3] {
-        let mut ins = ins_with(InsConfig {
-            lasting_gnss_error: LastingGnssError::AsStated,
-            ..config()
-        });
+        let (lasting, _) = solution_after(fixes);
+        lasting
+    }
+
+    /// The same, and the solution.
+    fn solution_after(fixes: impl IntoIterator<Item = ([f64; 3], bool)>) -> ([f64; 3], NavSolution) {
+        assert_eq!(config().lasting_gnss_error, LastingGnssError::AsStated);
+        let mut ins = ins_with(config());
         assert_eq!(ins.lasting_position_error(), [Length::default(); 3]);
         for (start, (variances, has_height)) in (0..).step_by(1_000_000).zip(fixes) {
             let position_covariance = Covariance::from_si(Matrix3::from_diagonal(&Vector3::from(variances)));
@@ -2276,7 +2283,7 @@ mod tests {
         let added = ins.solution().position_covariance.si().trace() - own;
         let expected: f64 = lasting.iter().map(|deviation| deviation * deviation).sum();
         assert!((added - expected).abs() < 1e-9, "{added} {expected}");
-        lasting
+        (lasting, ins.solution())
     }
 
     #[test]
@@ -2296,6 +2303,21 @@ mod tests {
         let lasting = lasting_after(without_height);
         assert!(lasting[0] < 1.3 && lasting[1] < 1.6, "{lasting:?}");
         assert_close([2.0, 3.0, lasting[2]], [2.0, 3.0, 5.0]);
+    }
+
+    /// The default limits are for a receiver that is good to 1.5 m along north and east, and to 3 m in height.
+    #[test]
+    fn an_ordinary_receiver_is_trusted_and_a_poor_one_is_not() {
+        let doubts_of = |deviations: [f64; 3]| {
+            let fix = (deviations.map(|deviation| deviation * deviation), true);
+            let (_, solution) = solution_after([fix; 60]);
+            let health = NavHealth::new(HealthLimits::default(), &solution).unwrap();
+            [NavQuantity::Position, NavQuantity::Height].map(|quantity| health.check(quantity, solution.time).err())
+        };
+        assert_eq!(doubts_of([0.02, 0.02, 0.03]), [None, None]);
+        assert_eq!(doubts_of([1.5, 1.5, 3.0]), [None, None]);
+        assert_eq!(doubts_of([2.5, 2.5, 3.0]), [Some(Doubt::TooUncertain), None]);
+        assert_eq!(doubts_of([15.0, 15.0, 25.0]), [Some(Doubt::TooUncertain); 2]);
     }
 
     #[test]
@@ -2423,6 +2445,7 @@ mod tests {
                     inflation,
                     ..GateConfig::default()
                 }),
+                lasting_gnss_error: LastingGnssError::NorthEastDown([Length::default(); 3]),
                 ..config()
             });
             let bad = GnssFix {

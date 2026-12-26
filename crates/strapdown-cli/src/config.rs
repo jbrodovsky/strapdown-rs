@@ -378,8 +378,9 @@ pub struct EstimatorConfig {
     #[serde(default = "default_gnss_scale")]
     pub gnss_scale: f64,
     /// How far off the receiver is for longer than one fix, as standard deviations along north, east and down in metres.
-    /// The estimator adds it to the uncertainty of the position that it states, and does nothing else with it. See
-    /// [`InsConfig::lasting_gnss_error`].
+    /// The estimator adds it to the uncertainty of the position that it states, and does nothing else with it. `None` is what
+    /// the receiver [states of its fixes](LastingGnssError::AsStated), and zeros are right for a simulated receiver whose errors are
+    /// new in every fix.
     #[serde(default)]
     pub gnss_lasting_error_ned_m: Option<[f64; 3]>,
     /// From the point that the estimator navigates to the GNSS antenna, in metres along the axes of the

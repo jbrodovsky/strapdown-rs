@@ -6,13 +6,16 @@ use std::vec::Vec;
 
 use estimate::FilterError;
 use estimate::manifold::Manifold;
+use nalgebra::Matrix3;
 
 use super::tests::{
     EkfIns, Matrix15, State, Unreliable, both, config, event, fix, gap, gnss, handle_all, imu, ins_with, moving,
     summary, try_handle,
 };
 use super::{Ins, InsConfig};
-use crate::{Estimator, MeasurementReport, Micros, NavError, Outcome, SensorEvent, SensorSample};
+use crate::{
+    Covariance, Estimator, MeasurementReport, Micros, NavError, NavSolution, Outcome, SensorEvent, SensorSample,
+};
 
 /// The IMU data of `intervals` times 10 ms, in a turn.
 fn turning(intervals: core::ops::RangeInclusive<u64>) -> Vec<SensorEvent> {
@@ -63,8 +66,12 @@ fn a_rollback_makes_the_same_of_a_fix_however_late_it_is() {
         assert_eq!(summary(&reports), both(44_000, Outcome::Accepted), "{samples}");
         ins
     });
-    // Every bit is the same.
-    assert_eq!(first.solution(), second.solution());
+    // Every bit is the same. How much a fix says about the errors that last depends a little on when it comes.
+    let but_for_lasting_errors = |ins: &dyn Estimator| NavSolution {
+        position_covariance: Covariance::from_si(Matrix3::zeros()),
+        ..ins.solution()
+    };
+    assert_eq!(but_for_lasting_errors(&first), but_for_lasting_errors(&second));
     assert_eq!(first.covariance(), second.covariance());
     assert_close(
         (&first.state(), &first.covariance()),

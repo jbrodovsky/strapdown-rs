@@ -43,14 +43,16 @@ cargo run --release -p strapdown-examples --example navigate
 ```
 
 ```text
-  15 s: 0.73 m off, and sure to 0.43 m north, 0.43 m east, 0.83 m down
-  30 s: 0.56 m off, and sure to 0.38 m north, 0.38 m east, 0.76 m down
-  45 s: 0.33 m off, and sure to 0.38 m north, 0.38 m east, 0.75 m down
-  60 s: 0.69 m off, and sure to 0.38 m north, 0.38 m east, 0.74 m down
+  15 s: 0.73 m off, and sure to 1.52 m north, 1.52 m east, 2.81 m down
+  30 s: 0.56 m off, and sure to 1.54 m north, 1.53 m east, 2.99 m down
+  45 s: 0.33 m off, and sure to 1.54 m north, 1.54 m east, 3.05 m down
+  60 s: 0.69 m off, and sure to 1.54 m north, 1.54 m east, 3.07 m down
 ```
 
 Each fix of the receiver is off by 1.5 m to the north and to the east and by 3 m in height (one standard deviation). The
-solution is better than that, because the IMU ties the fixes together.
+solution is better than that, because the IMU ties the fixes together. **But it doesn't claim to be**: the errors of a real receiver
+last from one fix to the next, and no filter averages those away. Here they are new in every fix.
+[More on that](navigation/filter.md#in-strapdown).
 
 What the program does:
 
