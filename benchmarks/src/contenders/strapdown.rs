@@ -3,11 +3,12 @@
 //! Its settings are the defaults of `strapdown replay`, and its noise settings are the densities of
 //! [`Tuning`] as they are.
 
-use strapdown::{Estimator, MeasurementReport, NavError, NavSolution, SensorEvent, StartState};
-use strapdown_cli::config::{Date, EstimatorConfig, EstimatorKind};
+use strapdown::{Estimator, MeasurementReport, Micros, NavError, NavSolution, SensorEvent, StartState};
+use strapdown_cli::config::{Date, EstimatorConfig, EstimatorKind, LateMeasurements};
 use strapdown_cli::replay::AnyIns;
 
 use super::{Contender, Navigator, Tuning};
+use crate::degradation::Degradation;
 
 /// strapdown's EKF.
 pub(super) const CONTENDER: Contender = Contender {
@@ -19,6 +20,7 @@ pub(super) const CONTENDER: Contender = Contender {
         accel_bias_walk: 1e-3,
         gyro_bias_walk: 1e-5,
         gnss_scale: 1.0,
+        degradation: Degradation::NONE,
     },
     start,
 };
@@ -37,12 +39,14 @@ pub(super) const WITH_EVERY_SENSOR: Contender = Contender {
             gnss_timing_error_s: 0.03,
             gnss_unmodeled_velocity_m_s: 0.3,
             unaided_acceleration_m_s2: Some(0.3),
-            gyro_bias_walk_rad_s_per_sqrt_s: Some(GYRO_BIAS_WALK),
             ..config(tuning)
         };
         Ok(Box::new(Strapdown(AnyIns::new(&config, start, Some(FIELD_DATE))?)))
     },
-    ..CONTENDER
+    documented_defaults: Tuning {
+        gyro_bias_walk: GYRO_BIAS_WALK,
+        ..CONTENDER.documented_defaults
+    },
 };
 
 /// How fast the bias of a gyroscope walks that warms up in flight, in rad/s/√s. It is what PX4 takes, and ten times
@@ -73,6 +77,11 @@ fn config(tuning: &Tuning) -> EstimatorConfig {
         accel_bias_walk_m_s2_per_sqrt_s: Some(tuning.accel_bias_walk),
         gyro_bias_walk_rad_s_per_sqrt_s: Some(tuning.gyro_bias_walk),
         gnss_scale: tuning.gnss_scale,
+        late_measurements: if tuning.degradation.gnss_delay > Micros(0) {
+            LateMeasurements::Rollback
+        } else {
+            LateMeasurements::Unused
+        },
         ..EstimatorConfig::new(EstimatorKind::Ekf)
     }
 }

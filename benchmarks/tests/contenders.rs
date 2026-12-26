@@ -20,6 +20,7 @@ use strapdown::{
     StartBiases, StartSigmas, StartState, Vec3, standard_atmosphere,
 };
 use strapdown_benchmarks::contenders::{CONTENDERS, Contender, Navigator, Start, Tuning, WITH_EVERY_SENSOR};
+use strapdown_benchmarks::degradation::Degradation;
 use strapdown_benchmarks::harness::{Score, score, sensor_rates};
 use strapdown_cli::config::Date;
 use strapdown_cli::log::{LogItem, LogWriter};
@@ -903,6 +904,7 @@ const NO_TUNING: Tuning = Tuning {
     accel_bias_walk: 0.0,
     gyro_bias_walk: 0.0,
     gnss_scale: 1.0,
+    degradation: Degradation::NONE,
 };
 
 /// The score of a [`Contender`] that `start` makes, over 150 s.

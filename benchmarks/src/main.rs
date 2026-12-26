@@ -13,6 +13,7 @@ use strapdown::uom::si::length;
 use strapdown::{Micros, Vec3};
 use strapdown_benchmarks::comparison::{Drive, Noise, Settings, compare};
 use strapdown_benchmarks::contenders::{CONTENDERS, Contender, Tuning, WITH_EVERY_SENSOR};
+use strapdown_benchmarks::degradation::Degradation;
 use strapdown_benchmarks::forecast::{ForecastScore, score_forecasts};
 use strapdown_benchmarks::harness::{SETTLING, Score, score, sensor_rates};
 use strapdown_benchmarks::page::{self, Results};
@@ -52,6 +53,20 @@ struct Arguments {
     /// told, in place of what its authors document.
     #[arg(long, num_args = 2, value_names = ["ACCEL", "GYRO"], conflicts_with = "recordings")]
     imu_noise: Option<Vec<f64>>,
+    /// The random walk of the gyroscope's bias, in rad/s per root second, that every filter is told, in place of what its authors
+    /// document.
+    #[arg(long, value_name = "WALK", conflicts_with = "recordings")]
+    gyro_bias_walk: Option<f64>,
+    /// Take the magnetometer away.
+    #[arg(long, conflicts_with = "recordings")]
+    without_mag: bool,
+    /// Give the IMU ten times the noise of a typical consumer IMU, and a constant bias of three times what one has, on top of its
+    /// own errors. The filters aren't told.
+    #[arg(long, conflicts_with = "recordings")]
+    noisy_imu: bool,
+    /// Hand over each fix this much later than it was measured, with the time at which it was. At most 0.5 s.
+    #[arg(long, value_name = "SECONDS", default_value = "0", value_parser = delay, conflicts_with = "recordings")]
+    late_gnss: Micros,
     /// Also run strapdown and EKF2 with every sensor in the log that they can use, and print how often each of
     /// these sensors measured.
     #[arg(long, conflicts_with = "recordings")]
@@ -90,6 +105,16 @@ fn seconds(text: &str) -> Result<Micros, String> {
     Micros::from_seconds(seconds).ok_or_else(|| "it must be zero or more".to_owned())
 }
 
+/// The longest delay of a fix that every contender can be set up for.
+const LONGEST_DELAY: Micros = Micros(500_000);
+
+fn delay(text: &str) -> Result<Micros, String> {
+    let delay = seconds(text)?;
+    (delay <= LONGEST_DELAY)
+        .then_some(delay)
+        .ok_or_else(|| "it must be 0.5 s or less".to_owned())
+}
+
 impl Arguments {
     fn withhold(&self) -> Withhold {
         match self.outage.as_deref() {
@@ -100,7 +125,17 @@ impl Arguments {
 
     /// The settings of `contender`: those that its authors document, but for the noise in the arguments.
     fn tuning(&self, contender: &Contender) -> Tuning {
-        let documented = contender.documented_defaults;
+        let documented = Tuning {
+            degradation: Degradation {
+                without_mag: self.without_mag,
+                noisy_imu: self.noisy_imu,
+                gnss_delay: self.late_gnss,
+            },
+            gyro_bias_walk: self
+                .gyro_bias_walk
+                .unwrap_or(contender.documented_defaults.gyro_bias_walk),
+            ..contender.documented_defaults
+        };
         match self.imu_noise.as_deref() {
             Some(&[accel_noise, gyro_noise]) => Tuning {
                 accel_noise,
