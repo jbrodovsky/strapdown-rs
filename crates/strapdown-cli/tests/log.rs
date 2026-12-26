@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use strapdown::nalgebra::{Matrix2, Matrix3, Quaternion, UnitQuaternion};
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Velocity};
@@ -681,6 +682,9 @@ fn what_is_left_of_a_cut_log_becomes_a_whole_one() {
     let summary = repair(&cut, &repaired).unwrap();
     assert_eq!(usize::try_from(summary.items).unwrap(), left.len());
     assert_same_bits(&read_log(&repaired), &left);
+    // Its index is right too, which other tools read first.
+    let index = mcap::Summary::read(&fs::read(&repaired).unwrap()).unwrap().unwrap();
+    assert_eq!(index.stats.unwrap().message_count, summary.items);
     let last = left.iter().rev().find_map(|item| match item {
         LogItem::Event(event) => Some(event.available_at),
         _ => None,
@@ -696,19 +700,31 @@ fn a_log_cut_anywhere_is_repaired_or_refused() {
     let (cut, repaired) = (scratch("cut_to_repair"), scratch("repaired_anywhere"));
     write_log(&cut, &items);
     let bytes = fs::read(&cut).unwrap();
-    let mut whole = 0;
+    let [(_, chunk, chunk_length)] = top_level_records(&bytes)
+        .into_iter()
+        .filter(|record| record.0 == CHUNK)
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("not one chunk");
+    };
+    let chunk_end = chunk.saturating_add(HEAD).saturating_add(chunk_length);
     for length in 0..bytes.len() {
         fs::write(&cut, &bytes[..length]).unwrap();
         fs::remove_file(&repaired).ok();
-        if repair(&cut, &repaired).is_ok() {
+        // Also if the data has its end, and only what follows it was cut.
+        if length >= chunk_end {
+            assert!(read_error(&cut).to_string().contains("strapdown repair"), "{length}");
+            repair(&cut, &repaired).unwrap();
             assert_same_bits(&read_log(&repaired), &items);
-            whole += 1;
         } else {
+            let error = repair(&cut, &repaired).unwrap_err();
+            assert!(
+                matches!(error, RepairError::Nothing { .. }),
+                "cut to {length} bytes: {error}"
+            );
             assert!(!repaired.exists(), "cut to {length} bytes");
         }
     }
-    // From the end of its only chunk on.
-    assert!(whole > 100, "{whole}");
 }
 
 #[test]
@@ -730,10 +746,80 @@ fn only_a_log_that_was_cut_short_is_repaired() {
 
     let cut = &bytes[..bytes.len() * 6 / 10];
     fs::write(&log, cut).unwrap();
-    assert!(matches!(repair(&log, &log), Err(RepairError::SameFile { .. })));
+    let folder = log.parent().unwrap();
+    let around = folder
+        .join("..")
+        .join(folder.file_name().unwrap())
+        .join(log.file_name().unwrap());
+    for same in [&log, &around] {
+        assert!(matches!(repair(&log, same), Err(RepairError::SameFile { .. })));
+    }
+    #[cfg(unix)]
+    {
+        let link = scratch("link_to_the_cut_log");
+        fs::remove_file(&link).ok();
+        std::os::unix::fs::symlink(&log, &link).unwrap();
+        assert!(matches!(repair(&log, &link), Err(RepairError::SameFile { .. })));
+    }
     assert_eq!(fs::read(&log).unwrap(), cut);
-    // Its error says what helps.
-    assert!(read_error(&log).to_string().contains("strapdown repair"));
+}
+
+/// What the documentation warns of: with a damaged opcode, a whole chunk is passed over, and the end that would show it is cut.
+#[test]
+fn a_chunk_that_damage_hides_is_missing_from_a_repaired_log() {
+    let items = minute();
+    let (cut, repaired) = (scratch("hidden_chunk"), scratch("without_the_hidden_chunk"));
+    write_log(&cut, &items);
+    let mut bytes = fs::read(&cut).unwrap();
+    let chunks: Vec<_> = top_level_records(&bytes)
+        .into_iter()
+        .filter(|record| record.0 == CHUNK)
+        .collect();
+    bytes[chunks[2].1] = 0x86;
+    fs::write(&cut, &bytes[..chunks[5].1]).unwrap();
+
+    repair(&cut, &repaired).unwrap();
+    let read = read_log(&repaired);
+    let before = read
+        .iter()
+        .zip(&items)
+        .take_while(|(read, written)| read == written)
+        .count();
+    assert!(before < read.len(), "there is no hole");
+    let hidden = items.iter().position(|item| *item == read[before]).unwrap();
+    assert_same_bits(&read[before..], &items[hidden..][..read.len() - before]);
+}
+
+#[test]
+fn the_program_repairs_a_log_and_names_the_command_that_does() {
+    let (cut, repaired) = (scratch("program_cut"), scratch("program_repaired"));
+    write_log(&cut, &minute());
+    let bytes = fs::read(&cut).unwrap();
+    fs::write(&cut, &bytes[..bytes.len() * 6 / 10]).unwrap();
+    fs::remove_file(&repaired).ok();
+    let run = |log: &Path| {
+        Command::new(env!("CARGO_BIN_EXE_strapdown"))
+            .arg("repair")
+            .args([log, Path::new("-o"), &repaired])
+            .output()
+            .unwrap()
+    };
+    let hint = format!("strapdown repair {} -o ", cut.display());
+    assert!(read_error(&cut).to_string().contains(&hint));
+    let output = run(&cut);
+    let printed = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success());
+    assert!(printed.contains("runs: 1\nlast event: "), "{printed}");
+    assert!(read_log(&repaired).len() > 3000);
+
+    fs::write(&cut, &bytes[..100]).unwrap();
+    let output = run(&cut);
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success());
+    assert!(
+        error.contains("so early that nothing") && !error.contains("strapdown repair"),
+        "{error}"
+    );
 }
 
 /// The same bound as for a killed writer, at cuts all through a log of many chunks.

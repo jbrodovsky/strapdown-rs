@@ -148,5 +148,10 @@ refuses it, because it can't tell whether something is missing. This makes a who
 strapdown repair drive.mcap.partial --output drive.mcap
 ```
 
-At most the last 65 KiB are lost, which is under 3 s of IMU data at 100 Hz. The command prints when the last sensor event was. The old
-file stays as it is. A log that is damaged in the middle isn't repaired.
+If the log was only cut short, at most the last 65 KiB are lost, which is under 3 s of IMU data at 100 Hz. The command prints when
+the last sensor event was. The old file stays as it is.
+
+!!! warning "A log that is damaged in the middle too"
+    The new log has only what could still be read. Damage inside a chunk is an error, and nothing is written. But damage between
+    two chunks can hide a whole one, and what would show that is at the end that was cut off. So if the disk itself may be faulty,
+    look for gaps in the new log before you trust it.

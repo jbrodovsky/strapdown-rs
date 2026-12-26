@@ -43,7 +43,8 @@
 //! that [`LogWriter::finish`] never ran. Beyond what was cut off, or never reached the file, the
 //! messages of at most one chunk are lost: 65 KiB, which is under 3 s of 100 Hz IMU data.
 //!
-//! [`repair`] makes a whole log of what is left, which everything can read then.
+//! [`repair`] makes a whole log of what is left, which everything can read then. If the log is damaged in the middle too, more
+//! can be missing from it, and nothing shows that.
 //!
 //! # A damaged log
 //!
@@ -180,10 +181,13 @@ pub struct FlightTruth {
 }
 
 /// What to do about a log that can't be read, if something can be done.
-const fn what_helps(cause: &McapError) -> &'static str {
+fn what_helps(path: &Path, cause: &McapError) -> String {
     match cause {
-        McapError::UnexpectedEof => ". `strapdown repair` saves what is left of a log that was cut short",
-        _ => "",
+        McapError::UnexpectedEof => format!(
+            ". If it was cut short, this saves what is left: strapdown repair {} -o whole.mcap",
+            path.display()
+        ),
+        _ => String::new(),
     }
 }
 
@@ -208,7 +212,7 @@ pub enum LogError {
         cause: McapError,
     },
     /// The file is not MCAP, or it is damaged or cut short.
-    #[error("{}: not MCAP, damaged or cut short: {cause}{}", path.display(), what_helps(cause))]
+    #[error("{}: not MCAP, damaged or cut short: {cause}{}", path.display(), what_helps(path, cause))]
     Read {
         /// The log.
         path: PathBuf,
@@ -834,7 +838,7 @@ impl LogReader {
             match self.parse(opcode)? {
                 Record::Metadata(metadata) if metadata.name == IMPORT_NAME => {
                     let offset = metadata.metadata.get(FIX_OFFSET_KEY);
-                    self.fix_offset = offset.and_then(|offset| offset.parse().ok());
+                    self.fix_offset = offset.and_then(|offset| offset.parse().ok()).or(self.fix_offset);
                 }
                 Record::Channel(channel) => {
                     let (id, topic) = (channel.id, channel.topic);

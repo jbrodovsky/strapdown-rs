@@ -55,7 +55,8 @@ enum Command {
     },
     /// Make a whole log of one that was cut short, because the computer lost its power or the program was killed.
     ///
-    /// All but the last moment is kept. The old log stays as it is, and one that is damaged in another way isn't repaired.
+    /// The old log stays as it is. If it was only cut short, all but the last moment is kept. If it is damaged in the middle
+    /// too, that is an error, or more can be missing without a word: the new log has only what could still be read.
     Repair {
         /// The log that was cut short.
         log: PathBuf,
