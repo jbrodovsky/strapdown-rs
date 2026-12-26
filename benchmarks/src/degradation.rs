@@ -1,6 +1,7 @@
 //! Makes the sensors of a log worse, in the same way for every contender.
 
 use std::collections::VecDeque;
+use std::iter;
 
 use rand_chacha::ChaCha12Rng;
 use rand_core::SeedableRng;
@@ -56,15 +57,24 @@ impl Degraded {
         }
     }
 
-    /// What a contender gets at the time of `event`, in this order.
+    /// What a contender gets up to the time at which `event` is available, in this order. A fix that arrives together with
+    /// another event comes after it.
     pub(crate) fn pass(&mut self, event: &SensorEvent) -> Vec<SensorEvent> {
-        let mut event = *event;
+        let now = event.available_at;
+        let mut events = self.arrived(|due| due < now);
+        events.extend(self.degrade(*event));
+        events.extend(self.arrived(|due| due <= now));
+        events
+    }
+
+    /// The `event` with the errors of its sensor, or `None` if there is no such sensor or the event is on its way for longer.
+    fn degrade(&mut self, mut event: SensorEvent) -> Option<SensorEvent> {
         match &mut event.sample {
-            SensorSample::Mag(_) if self.degradation.without_mag => return Vec::new(),
+            SensorSample::Mag(_) if self.degradation.without_mag => return None,
             SensorSample::Gnss(_) if self.degradation.gnss_delay > Micros(0) => {
                 event.available_at.0 += self.degradation.gnss_delay.0;
                 self.on_their_way.push_back(event);
-                return Vec::new();
+                return None;
             }
             SensorSample::Imu(increment) => {
                 if let Some(noise) = &mut self.noise {
@@ -73,14 +83,12 @@ impl Degraded {
             }
             _ => {}
         }
-        let mut events = vec![event];
-        while let Some(fix) = self
-            .on_their_way
-            .pop_front_if(|fix| fix.available_at <= event.measured_at)
-        {
-            events.push(fix);
-        }
-        events
+        Some(event)
+    }
+
+    /// Takes out the fixes that were on their way and are due by now, as `is_due` tells from the time at which they arrive.
+    fn arrived(&mut self, is_due: impl Fn(Micros) -> bool) -> Vec<SensorEvent> {
+        iter::from_fn(|| self.on_their_way.pop_front_if(|fix| is_due(fix.available_at))).collect()
     }
 }
 
@@ -190,6 +198,30 @@ mod tests {
         };
         assert_eq!(degraded.pass(&still(30_000)), [still(30_000), late]);
         assert_eq!(degraded.pass(&still(40_000)), [still(40_000)]);
+    }
+
+    /// Other data can be late, too, and the next fix can come before any other data do.
+    #[test]
+    fn a_late_fix_arrives_on_time_whatever_the_next_event_is() {
+        let late = |time| SensorEvent {
+            available_at: Micros(time + 20_000),
+            ..fix(time)
+        };
+        let with_first_fix = || {
+            let mut degraded = Degraded::new(Degradation {
+                gnss_delay: Micros(20_000),
+                ..Degradation::default()
+            });
+            assert_eq!(degraded.pass(&fix(0)), []);
+            degraded
+        };
+        let measured_before = SensorEvent {
+            available_at: Micros(20_000),
+            ..still(15_000)
+        };
+        assert_eq!(with_first_fix().pass(&measured_before), [measured_before, late(0)]);
+        assert_eq!(with_first_fix().pass(&fix(20_000)), [late(0)]);
+        assert_eq!(with_first_fix().pass(&still(25_000)), [late(0), still(25_000)]);
     }
 
     #[test]
