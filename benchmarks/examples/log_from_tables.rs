@@ -146,6 +146,7 @@ fn fix(row: [f64; 10]) -> Result<SensorEvent, Box<dyn Error>> {
         available_at: time,
         sample: SensorSample::Gnss(GnssFix {
             position: place.to_ecef(),
+            has_height: true,
             position_covariance: Covariance::from_standard_deviations::<length::meter>([
                 horizontal, horizontal, vertical,
             ]),

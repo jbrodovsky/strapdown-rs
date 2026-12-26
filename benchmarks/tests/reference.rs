@@ -79,6 +79,7 @@ fn write_log(name: &str, antenna: [f64; 2], off: f64) -> PathBuf {
                 time,
                 SensorSample::Gnss(GnssFix {
                     position: place(antenna[0], antenna[1] + off).to_ecef(),
+                    has_height: true,
                     position_covariance: Covariance::from_standard_deviations::<length::meter>([0.5; 3]),
                     velocity: FixVelocity::Full {
                         velocity: Vec3::zeros(),
