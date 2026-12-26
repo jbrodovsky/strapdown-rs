@@ -869,6 +869,7 @@ enum KindRecord {
     Heading(u8),
     StandingStill,
     ImuAtRest,
+    Gravity,
     /// With the number of the source.
     Custom(u8),
 }
@@ -898,6 +899,7 @@ impl ReportRecord {
             MeasurementKind::Heading(source) => KindRecord::Heading(source.0),
             MeasurementKind::StandingStill => KindRecord::StandingStill,
             MeasurementKind::ImuAtRest => KindRecord::ImuAtRest,
+            MeasurementKind::Gravity => KindRecord::Gravity,
             MeasurementKind::Custom(source) => KindRecord::Custom(source.0),
             _ => return None,
         };
@@ -933,6 +935,7 @@ impl From<ReportRecord> for MeasurementReport {
                 KindRecord::Heading(source) => MeasurementKind::Heading(SourceId(source)),
                 KindRecord::StandingStill => MeasurementKind::StandingStill,
                 KindRecord::ImuAtRest => MeasurementKind::ImuAtRest,
+                KindRecord::Gravity => MeasurementKind::Gravity,
                 KindRecord::Custom(source) => MeasurementKind::Custom(SourceId(source)),
             },
             nis: record.nis.map(|nis| nis.0),

@@ -1,0 +1,219 @@
+//! How an [`Ins`](super::Ins) levels itself on gravity while it has no fixes.
+
+use std::vec::Vec;
+
+use uom::si::acceleration::meter_per_second_squared;
+use uom::si::angle::radian;
+use uom::si::angular_velocity::radian_per_second;
+use uom::si::f64::Acceleration;
+use uom::si::velocity::meter_per_second;
+
+use super::InsConfig;
+use super::level::{GravityModel, Leveling};
+use super::tests::{EkfIns, STEP, config, event, gap, gnss, handle_all, imu, ins_with, rest, start};
+use crate::process::assert_jacobian_matches;
+use crate::{
+    Body, Estimator, ImuIncrement, MeasurementKind, MeasurementReport, Micros, Motion, Outcome, SensorEvent,
+    SensorSample, Vec3,
+};
+
+const SECOND: u64 = 1_000_000;
+
+fn acceleration(number: f64) -> Acceleration {
+    Acceleration::new::<meter_per_second_squared>(number)
+}
+
+/// The config of an INS that levels itself.
+fn levelling() -> InsConfig {
+    InsConfig {
+        unaided_acceleration: Some(acceleration(0.3)),
+        ..config()
+    }
+}
+
+/// IMU samples from `from` to `until`: those of a vehicle at rest with `more` in each.
+fn samples(from: u64, until: u64, more: &ImuIncrement) -> Vec<SensorEvent> {
+    let sample = ImuIncrement {
+        angle: rest(STEP).angle + more.angle,
+        velocity: rest(STEP).velocity + more.velocity,
+        interval: STEP,
+    };
+    let ends = (from..=until).step_by(10_000).skip(1);
+    ends.map(|end| event(end, SensorSample::Imu(sample))).collect()
+}
+
+/// What a gyroscope reads too much over a step if it is off by `rate` in rad/s about the axis to the right.
+fn pitching(rate: f64) -> ImuIncrement {
+    ImuIncrement {
+        angle: Vec3::forward_right_down::<radian>(0.0, rate * STEP.as_seconds(), 0.0),
+        velocity: Vec3::zeros(),
+        interval: STEP,
+    }
+}
+
+/// What an accelerometer reads over a step of a vehicle that speeds up by `rate` in m/s^2.
+fn speeding_up(rate: f64) -> ImuIncrement {
+    ImuIncrement {
+        angle: Vec3::zeros(),
+        velocity: Vec3::forward_right_down::<meter_per_second>(rate * STEP.as_seconds(), 0.0, 0.0),
+        interval: STEP,
+    }
+}
+
+/// When the INS levelled itself.
+fn times(reports: &[MeasurementReport]) -> Vec<u64> {
+    let of_kind = reports.iter().filter(|report| report.kind == MeasurementKind::Gravity);
+    of_kind
+        .inspect(|report| assert_eq!((report.outcome, report.degrees_of_freedom), (Outcome::Accepted, 3)))
+        .map(|report| report.measured_at.0)
+        .collect()
+}
+
+/// How far the state is tilted off that at the start, in degrees, and how fast it is, in m/s.
+fn tilt_and_speed(ins: &EkfIns) -> [f64; 2] {
+    let solution = ins.solution();
+    let tilt = (start().attitude.inverse() * solution.attitude)
+        .raw()
+        .angle()
+        .to_degrees();
+    [tilt, solution.velocity.norm().get::<meter_per_second>()]
+}
+
+#[test]
+fn it_keeps_the_tilt_from_drifting_off() {
+    // The bias of the gyroscope is 3 mrad/s off, and the filter isn't told that it might be.
+    let events = samples(0, 60 * SECOND, &pitching(3e-3));
+    let sure = |config: InsConfig| {
+        let mut ins = ins_with(config);
+        let reports = handle_all(&mut ins, &events);
+        (tilt_and_speed(&ins), times(&reports).len())
+    };
+    let ([tilt, speed], count) = sure(config());
+    assert!(
+        tilt > 10.0 && speed > 50.0 && count == 0,
+        "{tilt} degrees, {speed} m/s, {count} times"
+    );
+    let ([levelled, slower], count) = sure(levelling());
+    assert!(
+        levelled < 0.2 * tilt && slower < 0.2 * speed,
+        "{levelled} degrees, {slower} m/s"
+    );
+    assert_eq!(count, 59);
+}
+
+#[test]
+fn it_begins_a_second_after_the_last_fix() {
+    let mut ins = ins_with(levelling());
+    assert_eq!(
+        times(&handle_all(&mut ins, &samples(0, 3 * SECOND, &pitching(0.0)))),
+        [2, 3].map(|time| time * SECOND)
+    );
+    // Fixes that are half a second apart leave it no room.
+    for half_second in 6..12 {
+        let from = half_second * SECOND / 2;
+        assert_eq!(times(&handle_all(&mut ins, &[gnss(from)])), []);
+        assert_eq!(
+            times(&handle_all(&mut ins, &samples(from, from + SECOND / 2, &pitching(0.0)))),
+            []
+        );
+    }
+    // The last of them was at 5.5 s.
+    let reports = handle_all(&mut ins, &samples(6 * SECOND, 8 * SECOND, &pitching(0.0)));
+    assert_eq!(times(&reports), [7 * SECOND + SECOND / 2]);
+}
+
+#[test]
+fn a_gap_in_the_imu_data_begins_a_new_second() {
+    let mut ins = ins_with(levelling());
+    let mut events = samples(0, 2 * SECOND + SECOND / 2, &pitching(0.0));
+    events.push(gap(5 * SECOND / 2, 3 * SECOND));
+    events.extend(samples(3 * SECOND, 5 * SECOND, &pitching(0.0)));
+    assert_eq!(
+        times(&handle_all(&mut ins, &events)),
+        [2, 4, 5].map(|time| time * SECOND)
+    );
+}
+
+/// Speeding up at half of gravity makes the force 12% larger.
+#[test]
+fn a_second_in_which_the_vehicle_accelerates_hard_is_left_out() {
+    let mut ins = ins_with(levelling());
+    assert_eq!(
+        times(&handle_all(&mut ins, &samples(0, 5 * SECOND, &speeding_up(4.9)))),
+        []
+    );
+}
+
+/// While the vehicle turns, the force is that along its axes at the end of the second.
+#[test]
+fn the_mean_force_is_along_the_axes_at_the_end() {
+    let mut leveling = Leveling::new(acceleration(0.3), Micros(0));
+    let state = start().mean::<f64, 0, 15>();
+    // A quarter of a turn to the right in the second, with a force that stays north, as it would without gravity.
+    let steps = 100_u32;
+    let angle = std::f64::consts::FRAC_PI_2 / f64::from(steps);
+    let mean = (0..2 * steps).find_map(|step| {
+        let turned = angle * f64::from(step);
+        let motion = Motion {
+            rotation: Vec3::forward_right_down::<radian>(0.0, 0.0, angle),
+            velocity: Vec3::<Body, _>::forward_right_down::<meter_per_second>(turned.cos(), -turned.sin(), 0.0)
+                * 0.0981,
+            duration: STEP.as_time(),
+        };
+        leveling.look(&motion, Micros(10_000 * u64::from(step + 1)), &state)
+    });
+    let force = *mean.unwrap().force.si();
+    let turned = angle * f64::from(2 * steps);
+    assert!((force.x - 9.81 * turned.cos()).abs() < 0.2, "{force}");
+    assert!((force.y + 9.81 * turned.sin()).abs() < 0.2, "{force}");
+}
+
+/// A plane at 20 m/s that turns to the right by 0.1 rad/s speeds up by 2 m/s^2 to the right.
+#[test]
+fn what_turns_the_velocity_with_the_vehicle_is_left_out_and_makes_it_less_sure() {
+    let mut leveling = Leveling::new(acceleration(0.3), Micros(0));
+    let mut state = start().mean::<f64, 0, 15>();
+    state.velocity = state.attitude * Vec3::<Body, _>::forward_right_down::<meter_per_second>(20.0, 0.0, 0.0);
+    let motion = Motion {
+        rotation: Vec3::forward_right_down::<radian>(0.0, 0.0, 0.1 * STEP.as_seconds()),
+        velocity: Vec3::<Body, _>::forward_right_down::<meter_per_second>(0.0, 2.0, -9.81) * STEP.as_seconds(),
+        duration: STEP.as_time(),
+    };
+    let mean = (1..=200).find_map(|step| leveling.look(&motion, Micros(10_000 * step), &state));
+    let mean = mean.unwrap();
+    let force = *mean.force.si();
+    assert!(force.x.abs() < 0.11 && force.y.abs() < 0.01, "{force}");
+    assert!((mean.sigma.value - 2.0_f64.hypot(0.3)).abs() < 1e-9);
+}
+
+/// A gyroscope that is off by as much as the filter knows doesn't pass for a turn.
+#[test]
+fn the_known_bias_of_the_gyroscopes_is_no_turn() {
+    let mut leveling = Leveling::new(acceleration(0.3), Micros(0));
+    let bias = Vec3::<Body, _>::forward_right_down::<radian_per_second>(0.02, 0.0, 0.02);
+    let mut state = start().mean::<f64, 0, 15>();
+    state.velocity = state.attitude * Vec3::<Body, _>::forward_right_down::<meter_per_second>(20.0, 0.0, 0.0);
+    let state = state.with_biases(Vec3::zeros(), bias);
+    let motion = Motion {
+        rotation: bias * STEP.as_time(),
+        velocity: Vec3::<Body, _>::forward_right_down::<meter_per_second>(0.0, 0.0, -9.81) * STEP.as_seconds(),
+        duration: STEP.as_time(),
+    };
+    let mean = (1..=200).find_map(|step| leveling.look(&motion, Micros(10_000 * step), &state));
+    let mean = mean.unwrap();
+    let force = *mean.force.si();
+    assert!(force.x.abs() < 1e-9 && force.y.abs() < 1e-9, "{force}");
+    assert!((mean.sigma.value - 0.3).abs() < 1e-9);
+}
+
+#[test]
+fn the_jacobian_matches_differences() {
+    assert_jacobian_matches::<_, 3>("gravity", &GravityModel::<f64>::new(acceleration(0.3)));
+}
+
+#[test]
+fn it_only_levels_itself_if_the_config_asks() {
+    assert_eq!(config().unaided_acceleration, None);
+    let resting: Vec<_> = (1..=500).map(|step| imu(10_000 * step)).collect();
+    assert_eq!(handle_all(&mut ins_with(config()), &resting), []);
+}

@@ -44,6 +44,22 @@ recording that is [shipped here](../tool/replay.md), both do about equally well.
 the next, and the filter takes them for independent. Say how large they are in `InsConfig::lasting_gnss_error`, and the solution
 adds them. [Simulated runs](../tool/simulate.md#errors-of-a-receiver-that-last) show how much that is.
 
+**A receiver's velocity is not as good as it says while the vehicle turns and accelerates.** It comes a few hundredths of a second
+late, and the antenna is not where the IMU is. `InsConfig::unmodeled_gnss_velocity` adds an error for that. It is zero until you
+set it, and 0.3 m/s is a good start for an aircraft.
+
+### An aircraft with a small IMU
+
+Four settings were found on public recordings of multirotors and fixed-wing aircraft. None of them is a default, because they don't suit
+a car or a ship:
+
+| Setting | In a [replay](../tool/replay.md) | Good start | Why |
+|---|---|---|---|
+| `InsConfig::unmodeled_gnss_velocity` | `gnss_unmodeled_velocity_m_s` | 0.3 m/s | see above |
+| `InsConfig::gnss_timing_error` | `gnss_timing_error_s` | 0.03 s | an RTK receiver states 1 cm, but its fix doesn't say to the millisecond when it was valid, and the vehicle moves |
+| `InsConfig::unaided_acceleration` | `unaided_acceleration_m_s2` | 0.3 m/s² | [levels the state](outages.md#levelling-on-gravity) without fixes |
+| `InsNoise::gyro_bias` | `gyro_bias_walk_rad_s_per_sqrt_s` | 1e-4 rad/s/√s | the IMU warms up in flight. In one log, the bias of a gyroscope went from 3 to 26 mrad/s in 9 minutes |
+
 ### The noise of the sensors
 
 `InsNoise` is what the filter believes about the IMU. The units are those of a data sheet:

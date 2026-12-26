@@ -41,6 +41,21 @@ The IMU is a small one for drones, on a vehicle that shakes, and its 178 m are t
 seed gives another number. A car that stops on its way [can make use of that](stops.md). Other sensors help: a barometer keeps the height, and a magnetometer the heading.
 With [positions from a map or distances to beacons](../extending/measurements.md), the error stops growing.
 
+## Levelling on gravity
+
+Most of the drift of a small IMU comes from the tilt: the bias of a gyroscope turns the state slowly, and a part of gravity then passes
+for an acceleration. But an aircraft can't accelerate one way for long. So on average, what the accelerometer reads is what
+holds the aircraft against gravity, and shows where down is.
+
+An `Ins` makes use of that if you set `InsConfig::unaided_acceleration` to how much the vehicle accelerates on average over a second.
+0.3 m/s² is a good start. It begins a second after the last fix, position, velocity or airspeed, and is reported as `Gravity`.
+
+It allows for turns: a plane keeps flying nose first, so the INS subtracts the force that this takes. A multirotor can turn without
+changing its course, so the measurement counts for less, the larger that force is.
+
+**It can harm a vehicle that speeds up or brakes for long**, because the INS takes a part of that for a tilt. Seconds in which the
+rest of the force is more than 10% off that of gravity are left out.
+
 ## What to do about it
 
 Go on for as long as the uncertainty that the solution states is small enough for what the vehicle does. A `NavHealth`

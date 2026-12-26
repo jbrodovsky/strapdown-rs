@@ -5,22 +5,48 @@
 
 use estimate::FilterError;
 use estimate::filter::{Estimate, Filter};
-use nalgebra::{RealField, Vector1, Vector2, Vector3};
-use uom::si::f64::MagneticFluxDensity;
+use nalgebra::{RealField, SMatrix, Vector1, Vector2, Vector3};
+use uom::si::f64::{MagneticFluxDensity, Time, Velocity};
 use uom::si::magnetic_flux_density::tesla;
 
 use super::InsConfig;
 use super::custom::{CustomMeasurement, CustomUpdate, Fused};
 use super::gates::{self, Decision, Gates};
+use super::level::{GravityModel, MeanForce};
 use super::rest::{ImuMeans, RestModel, standing_velocity};
 use super::waiting::{Decisions, Measurement};
 use crate::airspeed::true_airspeed;
 use crate::state::narrow;
 use crate::{
-    AirspeedModel, AirspeedSample, AngularRate, BaroModel, BaroSample, Body, EcefPoint, FixVelocity, Geodetic, GnssFix,
-    GroundPositionModel, GroundVelocityModel, InsFilter, InsNoise, MagModel, MagSample, Motion, NavError, NavState,
-    Outcome, PositionFix, PositionModel, SideslipModel, Vec3, VelocityFix, VelocityModel, pressure_height,
+    AirspeedModel, AirspeedSample, AngularRate, BaroModel, BaroSample, Body, Covariance, Ecef, EcefPoint, FixVelocity,
+    Geodetic, GnssFix, GroundPositionModel, GroundVelocityModel, InsFilter, InsNoise, LinearVelocity, MagModel,
+    MagSample, Motion, NavError, NavState, Ned, Outcome, PositionFix, PositionModel, SideslipModel, Vec3, VelocityFix,
+    VelocityModel, pressure_height,
 };
+
+/// `fix` with a position that is less sure along the way of a vehicle that has this `velocity`, because the time of the fix
+/// is off by `error`.
+fn with_timing_error(fix: &GnssFix, error: Time, velocity: Vec3<Ecef, LinearVelocity>) -> Result<GnssFix, NavError> {
+    if error.value == 0.0 {
+        return Ok(*fix);
+    }
+    let to_ned = Geodetic::from_ecef(&fix.position)?.ned_to_ecef().inverse();
+    let way = *(to_ned * velocity * error).si();
+    let position_covariance = Covariance::from_si(fix.position_covariance.si() + way * way.transpose());
+    Ok(GnssFix {
+        position_covariance,
+        ..*fix
+    })
+}
+
+/// The `covariance` that a receiver states of a velocity, with an error of `unmodeled` more along each axis.
+fn with_unmodeled<const D: usize>(
+    covariance: &Covariance<Ned, LinearVelocity, D>,
+    unmodeled: Velocity,
+) -> Covariance<Ned, LinearVelocity, D> {
+    let variance = unmodeled.value * unmodeled.value;
+    Covariance::from_si(covariance.si() + SMatrix::from_diagonal_element(variance))
+}
 
 /// The motion over one step of the filter.
 #[derive(Clone, Copy, Debug)]
@@ -80,6 +106,7 @@ where
             Measurement::Airspeed { sample, .. } => *decisions = self.update_airspeed(config, sample)?,
             Measurement::Position(fix) => *first = Some(self.update_other_position(fix)?),
             Measurement::Velocity(fix) => *first = Some(self.update_other_velocity(fix)?),
+            Measurement::Gravity(mean) => *first = Some(self.update_level(mean)?),
             Measurement::Standing(standing) => {
                 let decision = self.update_standing()?;
                 *first = Some(decision);
@@ -99,6 +126,7 @@ where
     /// Updates the filter with the position of `fix`, or with its place alone if it has no height, unless the gate
     /// rejects that.
     fn update_position(&mut self, config: &InsConfig, fix: &GnssFix) -> Result<Decision, NavError> {
+        let fix = &with_timing_error(fix, config.gnss_timing_error, self.filter.mean().velocity)?;
         if !fix.has_height {
             let model = GroundPositionModel::new(fix, config.gnss_lever_arm)?;
             let gate = self.gates.as_mut().map(|gates| &mut gates.ground_position);
@@ -114,6 +142,7 @@ where
     fn update_velocity(&mut self, config: &InsConfig, fix: &GnssFix) -> Result<Option<Decision>, NavError> {
         let lever_arm = config.gnss_lever_arm;
         let rate = self.gyro_rate;
+        let unmodeled = config.unmodeled_gnss_velocity;
         let decision = match &fix.velocity {
             FixVelocity::None => return Ok(None),
             FixVelocity::Ground {
@@ -121,13 +150,15 @@ where
                 east,
                 covariance,
             } => {
-                let model = GroundVelocityModel::new(covariance, lever_arm, rate);
+                let covariance = with_unmodeled(covariance, unmodeled);
+                let model = GroundVelocityModel::new(&covariance, lever_arm, rate);
                 let gate = self.gates.as_mut().map(|gates| &mut gates.ground_velocity);
                 let measurement = Vector2::new(north.value, east.value).map(narrow);
                 gates::update(&mut self.filter, gate, &model, &measurement)?
             }
             FixVelocity::Full { velocity, covariance } => {
-                let model = VelocityModel::new(&fix.position, covariance, lever_arm, rate)?;
+                let covariance = with_unmodeled(covariance, unmodeled);
+                let model = VelocityModel::new(&fix.position, &covariance, lever_arm, rate)?;
                 let gate = self.gates.as_mut().map(|gates| &mut gates.velocity);
                 gates::update(&mut self.filter, gate, &model, &velocity.si().map(narrow))?
             }
@@ -228,6 +259,14 @@ where
             &model,
             &means.values.map(narrow),
         )?)
+    }
+
+    /// Updates the filter with a mean specific force, as that of a vehicle that doesn't accelerate, unless its gate rejects that.
+    fn update_level(&mut self, mean: &MeanForce) -> Result<Decision, NavError> {
+        let model = GravityModel::new(mean.sigma);
+        let gate = self.gates.as_mut().map(|gates| gates.others.for_dimension::<3>());
+        let measurement = mean.force.si().map(narrow);
+        Ok(gates::update(&mut self.filter, gate, &model, &measurement)?)
     }
 
     /// Lets a custom measurement update the filter, unless its gate rejects that or it shows nothing.
