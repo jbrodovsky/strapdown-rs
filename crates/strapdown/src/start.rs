@@ -76,6 +76,12 @@ pub struct StartState {
     pub sigmas: StartSigmas,
 }
 
+impl AsRef<Self> for StartState {
+    fn as_ref(&self) -> &Self {
+        self
+    }
+}
+
 /// The biases with which a filter starts: what each sensor reads above the truth.
 ///
 /// An [`Alignment`](crate::Alignment) finds those of the gyroscope and the barometer. The default is zero for all, which

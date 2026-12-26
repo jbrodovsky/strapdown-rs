@@ -256,6 +256,7 @@ impl InsConfig {
 ///   comes, the solution stays where the gap begins, and measurements inside the gap wait.
 /// - **Odometry and headings from another source:** nothing fuses these yet, and each is reported as unused. A
 ///   [`PlanarNavigator`](crate::PlanarNavigator) fuses them.
+/// - **Spare IMUs:** their samples change nothing. A [`RedundantIns`](crate::RedundantIns) uses them.
 /// - **Airspeed and range:** nothing fuses these yet. They change nothing, and there is no report on them,
 ///   because no [`MeasurementKind`] stands for them.
 ///
@@ -999,8 +1000,8 @@ where
             SensorSample::Mag(sample) => Measurement::Mag(sample),
             SensorSample::Position(fix) => Measurement::Position(fix),
             SensorSample::Velocity(fix) => Measurement::Velocity(fix),
-            // Nothing fuses these yet.
-            SensorSample::Airspeed(_) | SensorSample::Range(_) => return Ok(()),
+            // Nothing fuses the first two yet, and a spare IMU is for a `RedundantIns`.
+            SensorSample::Airspeed(_) | SensorSample::Range(_) | SensorSample::SpareImu(_) => return Ok(()),
             SensorSample::Odometry(sample) => {
                 report(MeasurementReport::unused(
                     measured_at,

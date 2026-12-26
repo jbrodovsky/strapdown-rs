@@ -54,7 +54,14 @@ pub struct SensorEvent {
 pub enum SensorSample {
     /// The motion that the IMU measured over an interval.
     Imu(ImuIncrement),
-    /// There are no IMU data from the time of the event until `until`.
+    /// The same from one more IMU of the vehicle, along the axes of the [body](crate::Body) and not
+    /// [its own](SpareImuSample#axes).
+    ///
+    /// A [`RedundantIns`](crate::RedundantIns) navigates by all of them. Any other estimator goes by
+    /// [`Imu`](Self::Imu) alone, and leaves this out.
+    SpareImu(SpareImuSample),
+    /// There are no IMU data from the time of the event until `until`. This is about the IMU of [`Imu`](Self::Imu), not
+    /// about a spare one.
     ImuGap {
         /// When the IMU data resume.
         until: Micros,
@@ -77,6 +84,69 @@ pub enum SensorSample {
     Odometry(OdometrySample),
     /// Which way the vehicle points.
     Heading(HeadingFix),
+}
+
+/// Which IMU of a vehicle a sample is from.
+///
+/// The IMU whose samples come as [`SensorSample::Imu`] is number 0, [`ImuId::FIRST`]. The spare ones have the numbers from
+/// 1 on, without holes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ImuId(pub u8);
+
+impl ImuId {
+    /// The IMU whose samples come as [`SensorSample::Imu`].
+    pub const FIRST: Self = Self(0);
+}
+
+/// The motion that a spare IMU measured over an interval.
+///
+/// # Axes
+///
+/// **Every IMU of a vehicle has to give its samples along the same axes**, those of the [body](crate::Body). If one is
+/// mounted another way round on the board, turn its samples before they go into an estimator or an alignment. Nothing here
+/// knows how an IMU is mounted, and a [`RedundantIns`](crate::RedundantIns) takes a healthy one whose axes differ for one
+/// that has failed:
+///
+/// ```
+/// use strapdown::uom::si::{angle, velocity};
+/// use strapdown::{Body, Frame, ImuId, ImuIncrement, LinearVelocity, Micros, Rot, RotationVector};
+/// use strapdown::{SpareImuSample, Vec3};
+/// # use strapdown::nalgebra::{UnitQuaternion, Vector3};
+///
+/// /// The axes of the second IMU, as its data sheet draws them.
+/// struct SecondImu;
+/// impl Frame for SecondImu {}
+///
+/// fn second_imu(
+///     mounting: Rot<SecondImu, Body>,
+///     angle: Vec3<SecondImu, RotationVector>,
+///     velocity: Vec3<SecondImu, LinearVelocity>,
+///     interval: Micros,
+/// ) -> SpareImuSample {
+///     let increment = ImuIncrement {
+///         angle: mounting * angle,
+///         velocity: mounting * velocity,
+///         interval,
+///     };
+///     SpareImuSample { imu: ImuId(1), increment }
+/// }
+/// # // Its x axis points to the right of the vehicle.
+/// # let quarter_turn = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), core::f64::consts::FRAC_PI_2);
+/// # let mounting = Rot::from_raw(quarter_turn);
+/// # let angle = Vec3::from_si(Vector3::new(0.0, -0.001, 0.0));
+/// # let velocity = Vec3::from_si(Vector3::new(0.0, 0.0, -0.098));
+/// # let sample = second_imu(mounting, angle, velocity, Micros(10_000)).increment;
+/// # let roll = Vec3::forward_right_down::<angle::radian>(0.001, 0.0, 0.0);
+/// # assert!((sample.angle - roll).si().norm() < 1e-12);
+/// # let up = Vec3::forward_right_down::<velocity::meter_per_second>(0.0, 0.0, -0.098);
+/// # assert!((sample.velocity - up).si().norm() < 1e-12);
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpareImuSample {
+    /// Which of them it was: 1 or more.
+    pub imu: ImuId,
+    /// What it measured, along the axes of the [body](crate::Body).
+    pub increment: ImuIncrement,
 }
 
 /// The pressure that a barometer read.

@@ -4,8 +4,8 @@ use core::mem;
 
 use strapdown::uom::si::f64::Pressure;
 use strapdown::{
-    AngularRate, Body, ImuIncrement, LinearAcceleration, MagneticField, Micros, NavError, SensorEvent, SensorSample,
-    Vec3,
+    AngularRate, Body, ImuId, ImuIncrement, LinearAcceleration, MagneticField, Micros, NavError, SensorEvent,
+    SensorSample, SpareImuSample, Vec3,
 };
 
 use super::airspeed::AirspeedSensor;
@@ -17,8 +17,8 @@ use super::odometry::Odometer;
 use super::pose::{HeadingTracker, PositionTracker};
 use super::range::RangeFinder;
 use super::{
-    AirspeedErrors, BaroErrors, GnssErrors, ImuErrors, MagErrors, ODOMETRY_STREAMS, OdometryErrors, PoseErrors,
-    RangeErrors, ReadingErrors, Truth,
+    AirspeedErrors, BaroErrors, FIRST_IMU, GnssErrors, ImuErrors, MagErrors, ODOMETRY_STREAMS, OdometryErrors,
+    PoseErrors, RangeErrors, ReadingErrors, SPARE_IMUS, Truth,
 };
 use crate::Seed;
 
@@ -54,6 +54,10 @@ pub struct SensorErrors {
     /// The IMU. It has no interval here, since it measures whenever [`SensorSuite::sample`] gets an increment, and
     /// no delay: a sample is available at the end of its interval.
     pub imu: ImuErrors,
+    /// One or two more IMUs, which measure at the same times and at the same place as the first one. Their noise and their
+    /// biases are their own. The first has the number 1, and the second 2, whether the first is there or not. Of the samples
+    /// for one time, theirs come before that of the first IMU: what waits for that one then has them all.
+    pub spare_imus: [Option<ImuErrors>; 2],
     /// The GNSS receiver.
     pub gnss: Option<GnssErrors>,
     /// How long after it was measured a fix is available.
@@ -77,6 +81,7 @@ impl SensorErrors {
     pub const fn new(imu: ImuErrors) -> Self {
         Self {
             imu,
+            spare_imus: [None; 2],
             gnss: None,
             gnss_delay: Micros(0),
             baro: None,
@@ -147,6 +152,7 @@ impl SensorErrors {
 #[derive(Clone, Debug)]
 pub struct SensorSuite {
     imu: Imu,
+    spare_imus: [Option<Imu>; 2],
     gnss: Option<Scheduled<Receiver>>,
     baro: Option<Scheduled<Barometer>>,
     mag: Option<Scheduled<Magnetometer>>,
@@ -181,8 +187,13 @@ impl SensorSuite {
                 .map(|errors| Odometer::scheduled(errors, seed, stream))
                 .transpose()
         };
+        let [first_spare, second_spare] = errors.spare_imus;
+        let [first_streams, second_streams] = SPARE_IMUS;
+        let spare =
+            |errors: Option<ImuErrors>, streams| errors.map(|errors| Imu::new(errors, seed, streams)).transpose();
         let suite = Self {
-            imu: Imu::new(errors.imu, seed)?,
+            imu: Imu::new(errors.imu, seed, FIRST_IMU)?,
+            spare_imus: [spare(first_spare, first_streams)?, spare(second_spare, second_streams)?],
             gnss: gnss.transpose()?,
             baro: scheduled(errors.baro, |errors| Barometer::new(errors, seed))?,
             mag: scheduled(errors.mag, |errors| Magnetometer::new(errors, seed))?,
@@ -246,13 +257,22 @@ impl SensorSuite {
             });
         }
         self.time = time;
-        let imu = increment.map(|ideal| SensorEvent {
+        let now = |sample| SensorEvent {
             measured_at: time,
             available_at: time,
-            sample: SensorSample::Imu(self.imu.measure(ideal)),
-        });
+            sample,
+        };
+        let imu = increment.map(|ideal| now(SensorSample::Imu(self.imu.measure(ideal))));
+        let [first_spare, second_spare] = &mut self.spare_imus;
+        let spare = |imu: &mut Option<Imu>, number| {
+            let increment = imu.as_mut()?.measure(increment?);
+            let imu = ImuId(number);
+            Some(now(SensorSample::SpareImu(SpareImuSample { imu, increment })))
+        };
         let [first, second] = &mut self.odometry;
         let events = [
+            spare(first_spare, 1),
+            spare(second_spare, 2),
             imu,
             self.gnss.as_mut().and_then(|sensor| sensor.event(time, truth)),
             self.baro.as_mut().and_then(|sensor| sensor.event(time, truth)),
@@ -271,7 +291,7 @@ impl SensorSuite {
         Ok(())
     }
 
-    /// How many sensors measure at `time`. The IMU does if it gets an increment.
+    /// How many sensors measure at `time`. The IMUs do if they get an increment.
     fn count_due(&self, time: Micros, imu: bool) -> usize {
         let [first, second] = &self.odometry;
         let others = [
@@ -285,7 +305,12 @@ impl SensorSuite {
             self.position.as_ref().is_some_and(|sensor| sensor.is_due(time)),
             self.heading.as_ref().is_some_and(|sensor| sensor.is_due(time)),
         ];
-        others.into_iter().chain([imu]).filter(|due| *due).count()
+        let imus = if imu { self.count_imus() } else { 0 };
+        others.into_iter().filter(|due| *due).count().saturating_add(imus)
+    }
+
+    fn count_imus(&self) -> usize {
+        self.spare_imus.iter().flatten().count().saturating_add(1)
     }
 
     /// The true biases of the accelerometer and the gyroscope at the last IMU sample, or those of turning it on
@@ -308,7 +333,7 @@ impl SensorSuite {
 
     /// The most events that can be on their way at once, if all that are available are taken after each call.
     fn places_needed(&self) -> u64 {
-        let imu = 1;
+        let imus = self.count_imus() as u64;
         let [first, second] = &self.odometry;
         [
             self.gnss.as_ref().map_or(0, Scheduled::places_needed),
@@ -322,7 +347,7 @@ impl SensorSuite {
             self.heading.as_ref().map_or(0, Scheduled::places_needed),
         ]
         .into_iter()
-        .fold(imu, u64::saturating_add)
+        .fold(imus, u64::saturating_add)
     }
 }
 

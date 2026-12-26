@@ -10,7 +10,7 @@ use strapdown::{
 };
 
 use super::flicker::{self, Flicker};
-use super::{IMU_CALIBRATION_STREAM, IMU_FLICKER_STREAM, IMU_STREAM, check_magnitudes, gauss_markov_step, normals};
+use super::{ImuStreams, check_magnitudes, gauss_markov_step, normals};
 use crate::Seed;
 
 /// The errors of a simulated IMU. Every axis of each sensor has the same, independently of the
@@ -307,19 +307,19 @@ pub(super) struct Imu {
 }
 
 impl Imu {
-    /// An IMU that has just been turned on, if its errors can be used.
-    pub(super) fn new(errors: ImuErrors, seed: Seed) -> Result<Self, NavError> {
+    /// An IMU that has just been turned on, if its errors can be used. Its random numbers are those of `streams`.
+    pub(super) fn new(errors: ImuErrors, seed: Seed, streams: ImuStreams) -> Result<Self, NavError> {
         errors.check()?;
-        let mut rng = seed.generator(IMU_STREAM);
+        let mut rng = seed.generator(streams.noise);
         let accel_bias = normals(&mut rng) * errors.accel_turn_on.value;
         let gyro_bias = normals(&mut rng) * errors.gyro_turn_on.value;
-        let mut flicker_rng = seed.generator(IMU_FLICKER_STREAM);
+        let mut flicker_rng = seed.generator(streams.flicker);
         Ok(Self {
             errors,
             rng,
             accel_bias,
             gyro_bias,
-            calibration: Calibration::new(&errors, &mut seed.generator(IMU_CALIBRATION_STREAM)),
+            calibration: Calibration::new(&errors, &mut seed.generator(streams.calibration)),
             flicker: [
                 Flicker::new(errors.accel_bias_instability.value, &mut flicker_rng),
                 Flicker::new(errors.gyro_bias_instability.value, &mut flicker_rng),
@@ -406,6 +406,7 @@ mod tests {
     use strapdown::uom::si::{acceleration, angle, angular_velocity, ratio};
     use strapdown::{ImuIncrement, Micros, Vec3};
 
+    use super::super::FIRST_IMU;
     use super::{Imu, ImuErrors};
     use crate::{ImuGrade, ImuModel, Seed};
 
@@ -436,7 +437,7 @@ mod tests {
         };
         let error_of = |motion: ImuIncrement, axis: usize| -> Vec<f64> {
             let error = |seed| {
-                let reading = Imu::new(errors, Seed::single(seed)).unwrap().measure(motion);
+                let reading = Imu::new(errors, Seed::single(seed), FIRST_IMU).unwrap().measure(motion);
                 (rate_of(&reading) - rate_of(&motion))[axis]
             };
             (0..4_000).map(error).collect()
@@ -465,7 +466,7 @@ mod tests {
             accel_limit: Acceleration::new::<acceleration::meter_per_second_squared>(20.0),
             ..ImuErrors::perfect()
         };
-        let mut imu = Imu::new(errors, Seed::single(1)).unwrap();
+        let mut imu = Imu::new(errors, Seed::single(1), FIRST_IMU).unwrap();
         let reading = imu.measure(increment([0.0; 3], [1.3, -0.2, 90.0]));
         let force = reading.velocity.si() / 0.01;
         assert!((force - Vector3::new(1.5, 0.0, 20.0)).norm() < 1e-9, "{force}");
@@ -480,8 +481,8 @@ mod tests {
             gyro_scale: Ratio::new::<ratio::part_per_million>(5_000.0),
             ..plain
         };
-        let mut plain = Imu::new(plain, Seed::single(5)).unwrap();
-        let mut with = Imu::new(with, Seed::single(5)).unwrap();
+        let mut plain = Imu::new(plain, Seed::single(5), FIRST_IMU).unwrap();
+        let mut with = Imu::new(with, Seed::single(5), FIRST_IMU).unwrap();
         for _ in 0..100 {
             let noise = rate_of(&plain.measure(still));
             let both = rate_of(&with.measure(still));
@@ -495,7 +496,7 @@ mod tests {
         let told = errors.filter_noise();
         let biases: Vec<f64> = (0..3_000)
             .map(|seed| {
-                let mut imu = Imu::new(errors.without_noise(), Seed::single(seed)).unwrap();
+                let mut imu = Imu::new(errors.without_noise(), Seed::single(seed), FIRST_IMU).unwrap();
                 rate_of(&imu.measure(increment([0.0; 3], [0.0, 0.0, -9.806_65])))[1]
             })
             .collect();
@@ -519,7 +520,7 @@ mod tests {
             ..ImuErrors::perfect()
         };
         for errors in [negative, endless] {
-            assert!(Imu::new(errors, Seed::single(1)).is_err());
+            assert!(Imu::new(errors, Seed::single(1), FIRST_IMU).is_err());
         }
     }
 }

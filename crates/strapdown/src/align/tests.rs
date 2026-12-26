@@ -8,14 +8,15 @@ use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDen
 use uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, velocity};
 
 use super::{
-    Alignment, AlignmentConfig, HeadingOrigin, HiddenMovement, Missing, PositionOrigin, SensorProblem, StatedHeading,
+    Aligner, Alignment, AlignmentConfig, HeadingOrigin, HiddenMovement, Missing, PositionOrigin, RedundantAlignment,
+    SensorProblem, StatedHeading,
 };
 use crate::{
     AccelBiasWalk, AccelNoise, AngularRate, BaroBiasWalk, BaroSample, BiasSigmas, Body, Covariance, FixVelocity,
-    Geodetic, GnssFix, GyroBiasWalk, GyroNoise, HeadingFix, ImuIncrement, InsConfig, InsNoise, LatitudeLongitude,
-    LinearAcceleration, MagBiasWalk, MagSample, MagneticField, Micros, NavError, Ned, Position, PositionFix,
-    RollPitchHeading, Rot, SensorEvent, SensorSample, SourceId, StartState, Vec3, earth_rate, gravity,
-    standard_atmosphere,
+    Geodetic, GnssFix, GyroBiasWalk, GyroNoise, HeadingFix, ImuId, ImuIncrement, ImuTrouble, InsConfig, InsNoise,
+    LatitudeLongitude, LinearAcceleration, MagBiasWalk, MagSample, MagneticField, Micros, NavError, Ned, Position,
+    PositionFix, RollPitchHeading, Rot, SensorEvent, SensorSample, SourceId, SpareImuSample, StartState, Vec3,
+    earth_rate, gravity, standard_atmosphere,
 };
 
 fn degrees(number: f64) -> Angle {
@@ -1572,4 +1573,155 @@ fn what_is_missing_prints_as_sentences() {
         "the vehicle has stood for only 3 s, and has to for 10 s, after it seemed to move: the magnetic field has \
          changed by 1.5 uT since it came to stand, so it turns, or something nearby has moved"
     );
+}
+
+// ---- Several IMUs ----
+
+/// What the IMUs of one vehicle get wrong.
+#[derive(Clone, Copy)]
+struct ImuFault {
+    gyro_bias: Vec3<Body, AngularRate>,
+    /// In m/s^2, to the right.
+    accel_bias: f64,
+    /// Whether it sends anything after so many seconds.
+    sends_after: fn(u64) -> bool,
+}
+
+/// An IMU with a gyroscope that is off by this many radians per second about the nose.
+fn imu(gyro_bias: f64) -> ImuFault {
+    ImuFault {
+        gyro_bias: Vec3::forward_right_down::<angular_velocity::radian_per_second>(gyro_bias, 0.0, 0.0),
+        accel_bias: 0.0,
+        sends_after: |_| true,
+    }
+}
+
+fn redundant<const SPARES: usize>() -> RedundantAlignment<SPARES> {
+    let one = Alignment::new(ins(), config()).unwrap();
+    RedundantAlignment::new(one.clone(), [(); SPARES].map(|()| one.clone()))
+}
+
+/// Lets a vehicle that leans stand for `seconds` more, with an IMU for each of `imus`.
+fn stand(vehicle: &mut Vehicle, alignment: &mut impl Aligner, imus: &[ImuFault], seconds: u32) {
+    for sample in 1..=seconds.checked_mul(100).unwrap() {
+        vehicle.go_on();
+        let now = vehicle.time;
+        let mut handle = |sample| alignment.handle(&event(now, sample)).unwrap();
+        for (number, fault) in (0_u8..).zip(imus) {
+            let wrong = Vehicle {
+                gyro_bias: fault.gyro_bias,
+                push: Vec3::forward_right_down::<acceleration::meter_per_second_squared>(0.0, fault.accel_bias, 0.0),
+                ..*vehicle
+            };
+            if (fault.sends_after)(now.0 / 1_000_000) {
+                let increment = wrong.increment();
+                handle(match number {
+                    0 => SensorSample::Imu(increment),
+                    _ => SensorSample::SpareImu(SpareImuSample {
+                        imu: ImuId(number),
+                        increment,
+                    }),
+                });
+            }
+        }
+        if sample % 100 == 0 {
+            handle(SensorSample::Gnss(vehicle.fix()));
+            handle(SensorSample::Baro(vehicle.baro()));
+            handle(SensorSample::Mag(vehicle.mag()));
+        }
+    }
+}
+
+/// What keeps a vehicle with these IMUs from a start after 15 s.
+fn obstacles<const SPARES: usize>(imus: &[ImuFault]) -> Vec<Missing> {
+    let (mut vehicle, mut alignment) = (Vehicle::leaning(), redundant::<SPARES>());
+    stand(&mut vehicle, &mut alignment, imus, 15);
+    match alignment.start(vehicle.time) {
+        Ok(_) => Vec::new(),
+        Err(missing) => missing.reasons().collect(),
+    }
+}
+
+#[test]
+fn each_imu_gets_the_bias_of_its_own_gyroscope() {
+    let (mut vehicle, mut alignment) = (Vehicle::leaning(), redundant::<2>());
+    let biases = [1e-3, -2e-3, 3e-3];
+    stand(&mut vehicle, &mut alignment, &biases.map(imu), 15);
+    let start = alignment.start(vehicle.time).unwrap();
+    assert_eq!(start.as_ref(), &start.first);
+    let [second, third] = start.spares;
+    for (start, bias) in [start.first, second, third].iter().zip(biases) {
+        let wrong = (start.biases.gyro - imu(bias).gyro_bias).norm();
+        assert!(
+            wrong < start.sigmas.gyro_bias,
+            "{:?} instead of {bias}",
+            start.biases.gyro
+        );
+        assert_eq!(start.time, vehicle.time);
+    }
+    alignment.start_over();
+    assert!(alignment.start(vehicle.time).is_err());
+}
+
+#[test]
+fn an_imu_that_contradicts_the_others_holds_the_start_back() {
+    let good = imu(1e-3);
+    let silent = ImuFault {
+        sends_after: |second| second < 8,
+        ..good
+    };
+    let never_heard = ImuFault {
+        sends_after: |_| false,
+        ..good
+    };
+    // The gyroscope is off by 6 degrees per second, or the accelerometer by 0.5 m/s^2.
+    let turning = imu(0.1);
+    let leaning = ImuFault {
+        accel_bias: 0.5,
+        ..good
+    };
+    for (faulty, trouble) in [
+        (silent, ImuTrouble::Silent),
+        (never_heard, ImuTrouble::Silent),
+        (turning, ImuTrouble::Disagrees),
+        (leaning, ImuTrouble::Disagrees),
+    ] {
+        for number in 0..3_u8 {
+            let mut imus = [good; 3];
+            imus[usize::from(number)] = faulty;
+            let expected = Missing::Imu {
+                imu: ImuId(number),
+                trouble,
+            };
+            assert_eq!(obstacles::<2>(&imus), [expected]);
+        }
+        // With two, a silent or a turning one shows, but not which of two forces is wrong.
+        let expected = Missing::Imu { imu: ImuId(1), trouble };
+        assert_eq!(obstacles::<1>(&[good, faulty]), [expected]);
+    }
+    assert_eq!(obstacles::<2>(&[good; 3]), []);
+}
+
+#[test]
+fn what_all_imus_lack_is_said_as_for_one() {
+    let silent = ImuFault {
+        sends_after: |_| false,
+        ..imu(0.0)
+    };
+    assert_eq!(obstacles::<2>(&[silent; 3]), [Missing::ImuData]);
+    let turning = obstacles::<2>(&[imu(0.1); 3]);
+    assert!(matches!(turning[..], [Missing::Moving(_)]), "{turning:?}");
+}
+
+#[test]
+fn an_imu_without_an_alignment_is_refused() {
+    let mut alignment = redundant::<1>();
+    for number in [0, 2] {
+        let sample = SpareImuSample {
+            imu: ImuId(number),
+            increment: Vehicle::leaning().increment(),
+        };
+        let refused = alignment.handle(&event(Micros(10_000), SensorSample::SpareImu(sample)));
+        assert_eq!(refused, Err(NavError::Invalid { what: "imu number" }));
+    }
 }
