@@ -34,9 +34,10 @@ const HOLE: i64 = 3;
 
 /// Which end of its interval a row's stamp is at.
 ///
-/// Each row of a table holds averages over an interval, and the table does not say which. The files
-/// that came with v1 are stamped at the start, and so are those that the `memsnav` package made before
-/// 2026-12-22. Files that it made since are stamped at the end.
+/// Each row of a table holds averages over an interval, and the table does not encode which end
+/// its timestamp labels. The files that came with v1 are stamped at the start. For other files,
+/// check the writer's convention; a file's date does not establish it. A fix's measurement time
+/// is independent of this choice; see [`TableOptions::fix_offset`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stamps {
     /// A row covers from its stamp to the next row's.

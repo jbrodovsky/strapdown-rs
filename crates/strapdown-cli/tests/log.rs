@@ -13,9 +13,9 @@ use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Magn
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, velocity};
 use strapdown::{
     AirspeedSample, BaroSample, Body, Covariance, FixVelocity, Geodetic, GnssFix, HeadingFix, ImuId, ImuIncrement,
-    LatitudeLongitude, MagSample, MeasurementKind, MeasurementReport, Micros, NavSolution, Ned, OdometrySample,
+    LatitudeLongitude, MagSample, MeasurementKind, MeasurementReport, Micros, Motion, NavSolution, Ned, OdometrySample,
     Outcome, Position, PositionFix, Quantity, RangeSample, Reading, RollPitchHeading, Rot, SensorEvent, SensorSample,
-    SensorSource, SourceId, SpareImuSample, StartBiases, StartSigmas, StartState, Vec3, VelocityFix,
+    SensorSource, SourceId, SpareImuSample, StartBiases, StartSigmas, StartState, Vec3, VelocityFix, mechanize,
 };
 use strapdown_cli::log::{FlightTruth, LogError, LogItem, LogReader, LogWriter, RepairError, repair};
 use strapdown_physics::{BodyState, GnssErrors, ImuErrors, PrescribedMotion, Seed, SimulatedSensors, VehicleId, Weave};
@@ -53,6 +53,84 @@ fn read_log(path: &Path) -> Vec<LogItem> {
         .unwrap()
         .map(|record| record.unwrap().item)
         .collect()
+}
+
+/// A rotating body's noiseless increments must describe the interval ending at the event's stamp,
+/// through both the generator and the log. Using the next interval reproduces v1's one-row lead.
+#[test]
+fn rotating_imu_intervals_end_at_the_logged_time() {
+    let motion = PrescribedMotion::new(place(45.0, 10.0, 100.0), Weave::default());
+    let interval = Micros(10_000);
+    let duration = Micros(600_000_000);
+    let receiver = GnssErrors {
+        sky: None,
+        interval: Micros(1_000_000),
+        first_at: Micros(3_000),
+        ..GnssErrors::single_frequency()
+    };
+    let mut sensors = SimulatedSensors::new(
+        motion,
+        ImuErrors::perfect(),
+        interval,
+        Some(receiver),
+        duration,
+        Seed::single(0),
+    )
+    .unwrap();
+    let path = scratch("rotating_interval_ends");
+    let mut writer = LogWriter::create(&path).unwrap();
+    while let Ok(Some(event)) = sensors.next() {
+        writer.write(VehicleId(0), &LogItem::Event(event)).unwrap();
+    }
+    writer.finish().unwrap();
+
+    let mut state = motion.truth(Micros(0));
+    let mut shifted = state;
+    let (mut previous, mut previous_shifted) = (None, None);
+    let (mut peak, mut shifted_peak) = (0.0_f64, 0.0_f64);
+    let mut time = Micros(0);
+    let mut fixes = 0;
+    for item in read_log(&path) {
+        let LogItem::Event(event) = item else {
+            panic!("only sensor events were written")
+        };
+        if let SensorSample::Gnss(fix) = event.sample {
+            fixes += 1;
+            let truth = motion.truth(event.measured_at);
+            assert_eq!(event.available_at, event.measured_at);
+            assert!((fix.position - truth.position).norm().get::<length::meter>() < 1e-9);
+            let FixVelocity::Full { velocity, .. } = fix.velocity else {
+                panic!("the receiver reports all velocity components")
+            };
+            assert!((velocity - truth.velocity).norm().get::<velocity::meter_per_second>() < 1e-12);
+            continue;
+        }
+        let SensorSample::Imu(increment) = event.sample else {
+            panic!("only IMU and GNSS were simulated")
+        };
+        let end = Micros(time.0 + interval.0);
+        assert_eq!(event.measured_at, end);
+        assert_eq!(event.available_at, end);
+        assert_eq!(increment, motion.increment(time, end));
+        state = mechanize(&state, &Motion::corrected(previous.as_ref(), &increment));
+        previous = Some(increment);
+
+        let next = motion.increment(end, Micros(end.0 + interval.0));
+        shifted = mechanize(&shifted, &Motion::corrected(previous_shifted.as_ref(), &next));
+        previous_shifted = Some(next);
+        let truth = motion.truth(end);
+        let error = (state.position - truth.position).norm().get::<length::meter>();
+        let shifted_error = (shifted.position - truth.position).norm().get::<length::meter>();
+        assert!(error.is_finite() && shifted_error.is_finite());
+        peak = peak.max(error);
+        shifted_peak = shifted_peak.max(shifted_error);
+        time = end;
+    }
+    assert_eq!(time, duration);
+    assert_eq!(fixes, 600);
+    println!("interval ends: {peak} m; one interval early: {shifted_peak} m");
+    assert!(peak < 0.03, "correct interval: {peak} m");
+    assert!(shifted_peak > 100.0, "one interval early: {shifted_peak} m");
 }
 
 /// The error of a log that cannot be opened or read to its end.

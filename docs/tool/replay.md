@@ -44,6 +44,34 @@ Then look at these four things, because they go wrong most often:
 | **The noise.** The defaults are for a phone. [Measure that of yours](noise.md) | NIS far from 1 |
 | **Rejected fixes** | More than a quarter gives a warning |
 
+## Import a resampled table
+
+For a CSV table, state whether each timestamp labels the start or the end of its IMU averaging
+interval. There is no default:
+
+```bash
+cargo run --release -p strapdown-cli -- import --from table --stamps end \
+  --fix-offset-s -0.7 table.csv -o drive.mcap
+```
+
+A row stamped `t` with `--stamps end` contains the mean rate and specific force over the interval
+ending at `t`. With `--stamps start`, it contains the interval starting at `t`. Both become IMU
+increments stamped at their interval ends in the log. The orientation is treated as an interval
+average at its midpoint. A fix is measured at the row's stamp plus `--fix-offset-s`, independently
+of the IMU convention. In the example, each fix was taken 0.7 s before its row's end stamp.
+
+The v1 tables, including the shipped fixture above, label bin starts. If a 1 s bin's label moves
+from its start to its end, a fix offset of `0.3` s becomes `-0.7` s to keep the same measurement time.
+Changing `--stamps` alone does not recover the time at which each fix was taken. A single offset
+can only approximate fixes whose positions within their bins vary; prefer the raw Sensor Logger
+import, which keeps each fix's own timestamp.
+
+The preprocessing work from [issue #426](https://github.com/jbrodovsky/strapdown-rs/issues/426)
+belongs in `mems-nav-dataset`: label IMU bins at their ends and place fixes using their actual
+measurement times. Import support here does not rewrite or repair those processed datasets. The
+v2 simulator already produces interval-end IMU events and instantaneous GNSS fixes; v1's generator
+in `attic/` remains historical code.
+
 ## The config
 
 `setup` makes a config file for you:
