@@ -1,4 +1,4 @@
-//! The small vehicle that `aiding.rs` and `alignment.rs` simulate: the errors of its sensors, what its filter is told of
+//! The small vehicle that `aiding.rs`, `airspeed.rs` and `alignment.rs` simulate: the errors of its sensors, what its filter is told of
 //! them, and how such a filter is made.
 
 use std::thread;
@@ -17,7 +17,7 @@ use strapdown::uom::si::{
 };
 use strapdown::{
     AccelBiasWalk, BaroBiasWalk, Geodetic, GyroBiasWalk, InsConfig, InsNoise, LatitudeLongitude, MagBiasWalk,
-    MagneticField, Micros, NavState19, Ned, Rot, StartBiases, StartSigmas, StartState, Vec3, pressure_height,
+    MagneticField, Micros, NavState, Ned, Rot, StartBiases, StartSigmas, StartState, Vec3, WindWalk, pressure_height,
     standard_atmosphere,
 };
 use strapdown_physics::{BaroErrors, GnssErrors, ImuErrors, MagErrors, SensorErrors};
@@ -142,12 +142,17 @@ pub(crate) fn config() -> InsConfig {
             baro_bias: BaroBiasWalk::per_root_second::<length::meter>(baro_walk),
             // Nothing changes the bias of the magnetometer in these flights.
             mag_bias: MagBiasWalk::from_si(0.0),
+            wind: WindWalk::LIGHT_TURBULENCE,
         })
     }
 }
 
 /// The state `truth` at `time`, moved by errors with the deviations of [`start_sigmas`]. Nothing is known of the biases.
-pub(crate) fn start_near(truth: &NavState19<f64>, time: Micros, seed: u64) -> StartState {
+pub(crate) fn start_near<const E: usize, const N: usize>(
+    truth: &NavState<f64, E, N>,
+    time: Micros,
+    seed: u64,
+) -> StartState {
     let mut rng = ChaCha12Rng::seed_from_u64(seed);
     // The simulation uses streams 0 to 2 and 4 to 7 of the same seed, and leaves this one to the start.
     rng.set_stream(3);
@@ -167,13 +172,20 @@ pub(crate) fn start_near(truth: &NavState19<f64>, time: Micros, seed: u64) -> St
     }
 }
 
-pub(crate) type Matrix19 = SMatrix<f64, 19, 19>;
+/// The covariance of a filter with `N` states.
+pub(crate) type Square<const N: usize> = SMatrix<f64, N, N>;
 
-pub(crate) fn ekf(mean: NavState19<f64>, covariance: &Matrix19) -> Ekf<NavState19<f64>> {
+pub(crate) fn ekf<const E: usize, const N: usize>(
+    mean: NavState<f64, E, N>,
+    covariance: &Square<N>,
+) -> Ekf<NavState<f64, E, N>> {
     Ekf::new(mean, Dense::new(*covariance).unwrap()).unwrap()
 }
 
-pub(crate) fn ukf(mean: NavState19<f64>, covariance: &Matrix19) -> Ukf<NavState19<f64>> {
+pub(crate) fn ukf<const E: usize, const N: usize>(
+    mean: NavState<f64, E, N>,
+    covariance: &Square<N>,
+) -> Ukf<NavState<f64, E, N>> {
     Ukf::new(mean, Dense::new(*covariance).unwrap()).unwrap()
 }
 

@@ -19,7 +19,7 @@ use strapdown::{
     GateConfig, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, Ins, InsConfig, InsFilter, InsNoise, LatitudeLongitude,
     MagBiasWalk, MagSample, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, NavState15, Outcome,
     Position, RangeSample, RollPitchHeading, SensorEvent, SensorSample, SensorSource, StartBiases, StartSigmas,
-    StartState, Vec3,
+    StartState, Vec3, WindWalk,
 };
 use strapdown_cli::OutcomeCounts;
 use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
@@ -307,6 +307,7 @@ fn code_and_config_give_identical_output() {
         gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(4e-6),
         baro_bias: BaroBiasWalk::from_si(0.0),
         mag_bias: MagBiasWalk::from_si(0.0),
+        wind: WindWalk::LIGHT_TURBULENCE,
     };
     let config = InsConfig {
         gnss_lever_arm: Vec3::forward_right_down::<length::meter>(0.5, 0.0, -1.0),
@@ -720,11 +721,12 @@ fn samples_that_no_estimator_uses_are_copied_and_change_nothing() {
         assert_eq!(bits(&solutions(&with, name)), bits(&solutions(&without, name)));
         let (of_fixes, others): (Vec<_>, Vec<_>) = reports(&with, name).into_iter().partition(is_of_a_fix);
         assert_eq!(bits(&of_fixes), bits(&reports(&without, name)));
-        // The log says of each height and each heading that it wasn't used. There are no reports on the other two.
+        // The log says of each height, heading and airspeed that it wasn't used. There are no reports on the others.
         let unused = |sample: &SensorEvent| {
             let kind = match sample.sample {
                 SensorSample::Baro(_) => MeasurementKind::BaroHeight,
                 SensorSample::Mag(_) => MeasurementKind::MagHeading,
+                SensorSample::Airspeed(_) => MeasurementKind::Airspeed,
                 _ => return None,
             };
             Some(MeasurementReport {
@@ -736,7 +738,7 @@ fn samples_that_no_estimator_uses_are_copied_and_change_nothing() {
             })
         };
         let expected: Vec<_> = with_samples.iter().filter_map(unused).collect();
-        assert_eq!(expected.len(), 2 * events.len().div_ceil(50));
+        assert_eq!(expected.len(), 3 * events.len().div_ceil(50));
         assert_eq!(others, expected);
     }
     let plot = |folder: &Path| fs::read(folder.join("track.svg")).unwrap();

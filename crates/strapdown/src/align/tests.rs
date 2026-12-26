@@ -14,7 +14,7 @@ use crate::{
     AccelBiasWalk, AccelNoise, AngularRate, BaroBiasWalk, BaroSample, BiasSigmas, Body, Covariance, FixVelocity,
     Geodetic, GnssFix, GyroBiasWalk, GyroNoise, HeadingFix, ImuIncrement, InsConfig, InsNoise, LatitudeLongitude,
     LinearAcceleration, MagBiasWalk, MagSample, MagneticField, Micros, NavError, Ned, Position, PositionFix,
-    RollPitchHeading, Rot, SensorEvent, SensorSample, SourceId, StartState, Vec3, earth_rate, gravity,
+    RollPitchHeading, Rot, SensorEvent, SensorSample, SourceId, StartState, Vec3, WindWalk, earth_rate, gravity,
     standard_atmosphere,
 };
 
@@ -58,6 +58,7 @@ fn ins() -> InsConfig {
             gyro_bias: GyroBiasWalk::from_si(1e-5),
             baro_bias: BaroBiasWalk::from_si(0.1),
             mag_bias: MagBiasWalk::from_si(0.0),
+            wind: WindWalk::LIGHT_TURBULENCE,
         })
     }
 }

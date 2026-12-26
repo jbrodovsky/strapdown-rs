@@ -14,7 +14,8 @@ use strapdown::uom::si::{
 use strapdown::{
     AccelBiasWalk, AngularRate, BaroBiasWalk, Body, Estimator, Geodetic, GyroBiasWalk, Ins, InsConfig, InsFilter,
     InsNoise, LatitudeLongitude, MagBiasWalk, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution,
-    NavState19, Outcome, Plant, Rot, SensorEvent, SensorSource, StartBiases, StartSigmas, StartState, Vec3, earth_rate,
+    NavState19, Outcome, Plant, Rot, SensorEvent, SensorSource, StartBiases, StartSigmas, StartState, Vec3, WindWalk,
+    earth_rate,
 };
 use strapdown_physics::{
     BaroErrors, BodyState, Earth, Environment, FlightDynamics, GnssErrors, GustConditions, Gusts, ImuErrors, MagErrors,
@@ -343,6 +344,7 @@ fn config() -> InsConfig {
             gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-6),
             baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(6.0),
             mag_bias: MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.1),
+            wind: WindWalk::LIGHT_TURBULENCE,
         })
     }
 }

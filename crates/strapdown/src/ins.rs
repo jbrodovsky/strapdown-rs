@@ -14,10 +14,11 @@ mod waiting;
 use core::marker::PhantomData;
 
 use nalgebra::{Matrix3, RealField, SMatrix, Vector3};
-use uom::si::f64::{Length, MagneticFluxDensity};
+use uom::si::f64::{Angle, Length, MagneticFluxDensity, Velocity};
 use uom::si::magnetic_flux_density::microtesla;
+use uom::si::velocity::meter_per_second;
 
-use crate::error::check_zero_or_more;
+use crate::error::{check_more_than_zero, check_zero_or_more};
 use crate::gnss::is_finite;
 use crate::mag::horizontal;
 use crate::state::wide;
@@ -45,7 +46,7 @@ pub use rest::RestModel;
 /// use strapdown::uom::si::f64::MagneticFluxDensity;
 /// use strapdown::uom::si::{acceleration, angular_velocity, length, magnetic_flux_density};
 /// use strapdown::{
-///     AccelBiasWalk, AccelNoise, BaroBiasWalk, GyroBiasWalk, GyroNoise, InsConfig, InsNoise, MagBiasWalk, Micros,
+///     AccelBiasWalk, AccelNoise, BaroBiasWalk, GyroBiasWalk, GyroNoise, InsConfig, InsNoise, MagBiasWalk, WindWalk, Micros,
 ///     Vec3,
 /// };
 ///
@@ -56,6 +57,7 @@ pub use rest::RestModel;
 ///     gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-5),
 ///     baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(6.0),
 ///     mag_bias: MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.0),
+///     wind: WindWalk::LIGHT_TURBULENCE,
 /// };
 /// let config = InsConfig {
 ///     gnss_lever_arm: Vec3::forward_right_down::<length::meter>(0.3, 0.0, -0.2),
@@ -153,6 +155,24 @@ pub struct InsConfig {
     /// - What is stated is too large if something else holds the position better than the receiver, as a barometer can hold
     ///   the height.
     pub lasting_gnss_error: [Length; 3],
+    /// The airspeed from which on an airspeed sensor is used. Below it, its samples are reported as unused. 8 m/s by default.
+    ///
+    /// At a low airspeed the sensor measures next to nothing, and it only reads what comes from ahead. **Set this to somewhat
+    /// less than the slowest airspeed at which the vehicle flies on its wings,** if it can do without them, as one that takes
+    /// off vertically does.
+    ///
+    /// It has no use without an airspeed sensor.
+    pub least_airspeed: Velocity,
+    /// For an **aircraft that flies on its wings**: how far its nose is off from where it flies to through the air, as the
+    /// standard deviation of the angle, or `None`, the default, to make no use of that.
+    ///
+    /// Such an aircraft turns its nose into the air that comes at it. So with the airspeed and the heading, the filter knows in
+    /// which direction it moves through the air too, and not only how fast. It uses this with each sample of the airspeed
+    /// sensor from the [least airspeed](Self::least_airspeed) on, and reports it as [`MeasurementKind::Sideslip`].
+    /// 17 degrees, or 0.3 rad, is what PX4 takes for a plane.
+    ///
+    /// **Leave it out for a multirotor,** which flies sideways as well as ahead.
+    pub sideslip: Option<Angle>,
     /// For a **vehicle on a road that shakes it**: the limits by which the INS tells that it stands, or `None`, the
     /// default, to make no use of a standstill. [What it does with one](Ins#standing-still) and what can go wrong is
     /// described there.
@@ -170,7 +190,8 @@ pub struct InsConfig {
 
 impl InsConfig {
     /// The settings for sensors with `noise`: no lever arm, a filter interval
-    /// of 10 ms, the default gate, no magnetic field, 5 uT that it doesn't model,
+    /// of 10 ms, the default gate, no magnetic field, 5 uT that it doesn't model, a least airspeed of 8 m/s, no use of
+    /// how an aircraft slips,
     /// no lasting error of the GNSS receiver, and no use of a standstill.
     pub fn new(noise: InsNoise) -> Self {
         Self {
@@ -180,6 +201,8 @@ impl InsConfig {
             gate: Some(GateConfig::default()),
             magnetic_field: None,
             unmodeled_magnetic_field: MagneticFluxDensity::new::<microtesla>(5.0),
+            least_airspeed: Velocity::new::<meter_per_second>(8.0),
+            sideslip: None,
             lasting_gnss_error: [Length::default(); 3],
             standstill: None,
         }
@@ -195,6 +218,7 @@ impl InsConfig {
             (noise.gyro_bias.si(), "gyroscope bias walk"),
             (noise.baro_bias.si(), "barometer bias walk"),
             (noise.mag_bias.si(), "magnetometer bias walk"),
+            (noise.wind.si(), "wind walk"),
             (self.unmodeled_magnetic_field.value, "unmodeled magnetic field"),
         ];
         for (density, what) in densities {
@@ -203,6 +227,9 @@ impl InsConfig {
         for deviation in self.lasting_gnss_error {
             check_zero_or_more(deviation.value, "lasting gnss error")?;
         }
+        check_more_than_zero(self.least_airspeed.value, "least airspeed")?;
+        self.sideslip
+            .map_or(Ok(()), |angle| check_more_than_zero(angle.value, "sideslip"))?;
         if !is_finite(self.gnss_lever_arm.si()) {
             return Err(NavError::NonFinite { what: "gnss lever arm" });
         }
@@ -219,7 +246,7 @@ impl InsConfig {
     }
 }
 
-/// An inertial navigation system that is corrected by GNSS, a barometer and a magnetometer.
+/// An inertial navigation system that is corrected by GNSS, a barometer, a magnetometer and an airspeed sensor.
 ///
 /// `F` is the filter, for example an `estimate` EKF or UKF: changing one for the other changes
 /// only the line that makes it. `T`, `E` and `N` are those of its [`NavState`]. `X` is a
@@ -244,6 +271,11 @@ impl InsConfig {
 ///   [`magnetic_field`](InsConfig::magnetic_field). Without them, every sample is reported as unused, and its
 ///   numbers aren't looked at. A pressure that belongs to a height below -1 km or above 20 km is reported as unused too.
 ///   The magnetometer corrects the heading, but [not the tilt](crate::mag#what-the-model-leaves-out).
+/// - **Airspeed:** a sample is fused, waits or is too late as a fix is, and up to four wait. It needs a filter with two more
+///   [extra states](NavState#extra-states), for the wind, so six in all. Without them, or below the
+///   [`least_airspeed`](InsConfig::least_airspeed), it is reported as unused. While there is GNSS, the filter learns the
+///   wind from it, and without GNSS it limits how fast the velocity can get wrong. For an aircraft that flies on its wings,
+///   [`sideslip`](InsConfig::sideslip) makes it worth much more.
 /// - **Position and velocity from another source:** a [`PositionFix`](crate::PositionFix) or a [`VelocityFix`](crate::VelocityFix) is fused, waits or is too late
 ///   as a fix is, and up to four of each wait, whichever source they are from. They need no setting, and say themselves
 ///   which point they are about.
@@ -256,8 +288,8 @@ impl InsConfig {
 ///   comes, the solution stays where the gap begins, and measurements inside the gap wait.
 /// - **Odometry and headings from another source:** nothing fuses these yet, and each is reported as unused. A
 ///   [`PlanarNavigator`](crate::PlanarNavigator) fuses them.
-/// - **Airspeed and range:** nothing fuses these yet. They change nothing, and there is no report on them,
-///   because no [`MeasurementKind`] stands for them.
+/// - **Range:** nothing fuses it yet. It changes nothing, and there is no report on it, because no [`MeasurementKind`]
+///   stands for it.
 ///
 /// The position of a fix is fused first, then its velocity if it has one, with one
 /// [`MeasurementReport`] each. Every other measurement has one too.
@@ -407,7 +439,7 @@ impl InsConfig {
 ///
 /// If the config has a [`gate`](InsConfig::gate), a measurement that looks wrong is not fused, and
 /// is reported as [`Outcome::Rejected`](crate::Outcome::Rejected) with its normalised innovation
-/// squared. Positions, full velocities, ground velocities, heights and headings have a gate each, and what is from any other source is judged apart from them. So if
+/// squared. Positions, full velocities, ground velocities, heights, headings, airspeeds and sideslips have a gate each, and what is from any other source is judged apart from them. So if
 /// the position of a fix is rejected, its velocity is still tried. By default, the rejection of a position or
 /// velocity of GNSS also makes the filter less sure of what was measured, and the fifth failure in a row of one kind is
 /// fused all the same, reported as [`Outcome::Forced`](crate::Outcome::Forced), so that a filter that was itself
@@ -423,7 +455,7 @@ impl InsConfig {
 /// use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, velocity};
 /// use strapdown::{
 ///     AccelBiasWalk, AccelNoise, BaroBiasWalk, Estimator, Geodetic, GyroBiasWalk, GyroNoise, ImuIncrement,
-///     Ins, InsConfig, InsNoise, LatitudeLongitude, MagBiasWalk, Micros, NavState15, Rot, SensorEvent,
+///     Ins, InsConfig, InsNoise, LatitudeLongitude, MagBiasWalk, WindWalk, Micros, NavState15, Rot, SensorEvent,
 ///     SensorSample, StartBiases, StartSigmas, StartState, Vec3,
 /// };
 ///
@@ -459,6 +491,7 @@ impl InsConfig {
 ///     gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-5),
 ///     baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(6.0),
 ///     mag_bias: MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.0),
+///     wind: WindWalk::LIGHT_TURBULENCE,
 /// };
 ///
 /// // For an unscented filter, write `Ukf` here.
@@ -874,6 +907,7 @@ where
             // `Ins::new` lets no filter without states for the magnetometer's bias have a field.
             Measurement::Baro(_) => E > 0,
             Measurement::Mag(_) => self.config.magnetic_field.and_then(horizontal).is_some(),
+            Measurement::Airspeed { .. } => E > 4,
         }
     }
 
@@ -974,8 +1008,8 @@ where
     /// - [`NavError::TimeMismatch`] if IMU data or a gap do not follow on from what came before.
     ///   It gives the stamp that was needed and the one that was found.
     /// - [`NavError::Invalid`] if an IMU interval or a gap is empty, if a covariance of a fix is not
-    ///   symmetric, within rounding, and positive definite, or if the deviation of a barometer or a magnetometer is
-    ///   not more than zero.
+    ///   symmetric, within rounding, and positive definite, or if the deviation of a barometer, a magnetometer or an
+    ///   airspeed sensor is not more than zero.
     /// - [`NavError::NearEarthCentre`] if a fix is within 50 km of the Earth's centre.
     ///
     /// [`NavError::Filter`] means that a step of the filter failed:
@@ -999,8 +1033,12 @@ where
             SensorSample::Mag(sample) => Measurement::Mag(sample),
             SensorSample::Position(fix) => Measurement::Position(fix),
             SensorSample::Velocity(fix) => Measurement::Velocity(fix),
-            // Nothing fuses these yet.
-            SensorSample::Airspeed(_) | SensorSample::Range(_) => return Ok(()),
+            SensorSample::Airspeed(sample) => Measurement::Airspeed {
+                sample,
+                slips: self.config.sideslip.is_some(),
+            },
+            // Nothing fuses it yet.
+            SensorSample::Range(_) => return Ok(()),
             SensorSample::Odometry(sample) => {
                 report(MeasurementReport::unused(
                     measured_at,
@@ -1094,6 +1132,9 @@ pub(crate) fn with_deviations(
 mod aiding_tests;
 
 #[cfg(test)]
+mod airspeed_tests;
+
+#[cfg(test)]
 mod gap_tests;
 
 #[cfg(test)]
@@ -1121,17 +1162,17 @@ mod tests {
     use estimate::manifold::Manifold;
     use estimate::model::{MeasurementModel, ProcessModel};
     use nalgebra::{Matrix2, Matrix3, RealField, Rotation3, SMatrix, Vector2, Vector3};
-    use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Velocity};
-    use uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, velocity};
+    use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
+    use uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, velocity};
 
     use super::{GateConfig, Ins, InsConfig};
     use crate::state::narrow;
     use crate::{
-        AccelBiasWalk, AccelNoise, AirspeedSample, AngularRate, BaroBiasWalk, Body, Covariance, EcefPoint, Estimator,
-        FixVelocity, Geodetic, GnssFix, GroundVelocityModel, GyroBiasWalk, GyroNoise, ImuIncrement, InsFilter,
-        InsNoise, LatitudeLongitude, MagBiasWalk, MeasurementKind, MeasurementReport, Micros, Motion, NavError,
-        NavSolution, NavState15, NavState16, Ned, Outcome, PositionModel, RangeSample, RollPitchHeading, Rot,
-        SensorEvent, SensorSample, StartBiases, StartSigmas, StartState, Vec3, VelocityModel, earth_rate, gravity,
+        AccelBiasWalk, AccelNoise, AngularRate, BaroBiasWalk, Body, Covariance, EcefPoint, Estimator, FixVelocity,
+        Geodetic, GnssFix, GroundVelocityModel, GyroBiasWalk, GyroNoise, ImuIncrement, InsFilter, InsNoise,
+        LatitudeLongitude, MagBiasWalk, MeasurementKind, MeasurementReport, Micros, Motion, NavError, NavSolution,
+        NavState15, NavState16, Ned, Outcome, PositionModel, RangeSample, RollPitchHeading, Rot, SensorEvent,
+        SensorSample, StartBiases, StartSigmas, StartState, Vec3, VelocityModel, WindWalk, earth_rate, gravity,
         mechanize,
     };
 
@@ -1185,6 +1226,7 @@ mod tests {
                 gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-5),
                 baro_bias: BaroBiasWalk::per_root_second::<length::meter>(0.1),
                 mag_bias: MagBiasWalk::from_si(0.0),
+                wind: WindWalk::LIGHT_TURBULENCE,
             })
         }
     }
@@ -1568,26 +1610,18 @@ mod tests {
 
     #[test]
     fn a_sample_that_nothing_fuses_changes_and_reports_nothing() {
-        let (pascals, meters) = (Pressure::new::<pressure::pascal>, Length::new::<length::meter>);
-        let samples = [
-            SensorSample::Airspeed(AirspeedSample {
-                dynamic_pressure: pascals(0.0),
-                sigma: pascals(1.0),
-            }),
-            SensorSample::Range(RangeSample {
-                distance: meters(0.2),
-                sigma: meters(0.02),
-            }),
-        ];
+        let meters = Length::new::<length::meter>;
+        let sample = SensorSample::Range(RangeSample {
+            distance: meters(0.2),
+            sigma: meters(0.02),
+        });
         let mut ins = ins_with(config());
         handle_all(&mut ins, &[imu(10_000)]);
         let before = snapshot(&ins);
-        for sample in samples {
-            // Whether it is late, on time or early.
-            for at in [4_000, 10_000, 17_000] {
-                assert_eq!(handle_all(&mut ins, &[event(at, sample)]), []);
-                assert_eq!(snapshot(&ins), before);
-            }
+        // Whether it is late, on time or early.
+        for at in [4_000, 10_000, 17_000] {
+            assert_eq!(handle_all(&mut ins, &[event(at, sample)]), []);
+            assert_eq!(snapshot(&ins), before);
         }
         assert_eq!(handle_all(&mut ins, &[imu(20_000)]), []);
     }

@@ -149,6 +149,10 @@ pub enum MeasurementKind {
     BaroHeight,
     /// The turn about the vertical that a magnetometer shows.
     MagHeading,
+    /// How fast the vehicle moves through the air, by its airspeed sensor.
+    Airspeed,
+    /// That the vehicle [doesn't slip sideways](crate::InsConfig::sideslip) through the air.
+    Sideslip,
     /// A position from this source, which is no GNSS receiver: a [`PositionFix`](crate::PositionFix), or a
     /// [`CustomMeasurement`](crate::CustomMeasurement) that shows as much.
     Position(SourceId),

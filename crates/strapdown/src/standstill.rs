@@ -76,7 +76,7 @@ const GRAVITY_VARIES: f64 = 0.04;
 /// use strapdown::uom::si::f64::{Acceleration, AngularVelocity, Length, MagneticFluxDensity};
 /// use strapdown::uom::si::{acceleration, angular_velocity, length, magnetic_flux_density};
 /// use strapdown::{
-///     AccelBiasWalk, AccelNoise, BaroBiasWalk, BiasSigmas, GyroBiasWalk, GyroNoise, InsNoise, MagBiasWalk, Movement,
+///     AccelBiasWalk, AccelNoise, BaroBiasWalk, BiasSigmas, GyroBiasWalk, GyroNoise, InsNoise, MagBiasWalk, WindWalk, Movement,
 ///     Standstill,
 /// };
 ///
@@ -87,6 +87,7 @@ const GRAVITY_VARIES: f64 = 0.04;
 ///     gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-6),
 ///     baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(6.0),
 ///     mag_bias: MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.0),
+///     wind: WindWalk::LIGHT_TURBULENCE,
 /// };
 /// let biases = BiasSigmas {
 ///     accel: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
@@ -332,7 +333,7 @@ mod tests {
     use super::{BLOCKS, MOST_OF_ONE, MOST_OF_SPREAD, MOST_OF_THREE, Movement, Standstill, WINDOW};
     use crate::{
         AccelBiasWalk, AccelNoise, BaroBiasWalk, BiasSigmas, GyroBiasWalk, GyroNoise, ImuIncrement, InsNoise,
-        MagBiasWalk, Micros, NavError, Vec3,
+        MagBiasWalk, Micros, NavError, Vec3, WindWalk,
     };
 
     const G: f64 = 9.806_65;
@@ -347,6 +348,7 @@ mod tests {
             gyro_bias: GyroBiasWalk::from_si(1e-6),
             baro_bias: BaroBiasWalk::from_si(0.1),
             mag_bias: MagBiasWalk::from_si(0.0),
+            wind: WindWalk::LIGHT_TURBULENCE,
         }
     }
 

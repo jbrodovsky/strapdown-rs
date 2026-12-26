@@ -5,8 +5,8 @@ use core::mem;
 use super::gates::Decision;
 use super::rest::Standing;
 use crate::{
-    BaroSample, FixVelocity, GnssFix, MagSample, MeasurementKind, MeasurementReport, Micros, NavError, Outcome,
-    PositionFix, VelocityFix,
+    AirspeedSample, BaroSample, FixVelocity, GnssFix, MagSample, MeasurementKind, MeasurementReport, Micros, NavError,
+    Outcome, PositionFix, VelocityFix,
 };
 
 /// What a sensor other than the IMU measured. `X` is what this library doesn't know.
@@ -15,6 +15,11 @@ pub(super) enum Measurement<X> {
     Gnss(GnssFix),
     Baro(BaroSample),
     Mag(MagSample),
+    Airspeed {
+        sample: AirspeedSample,
+        /// Whether the filter is also to use that the vehicle doesn't slip sideways.
+        slips: bool,
+    },
     Position(PositionFix),
     Velocity(VelocityFix),
     Standing(Standing),
@@ -33,6 +38,7 @@ impl<X> Measurement<X> {
             Self::Gnss(fix) => fix.check(),
             Self::Baro(sample) => sample.check(),
             Self::Mag(sample) => sample.check(),
+            Self::Airspeed { sample, .. } => sample.check(),
             Self::Position(fix) => fix.check(),
             Self::Velocity(fix) => fix.check(),
             Self::Standing(_) | Self::Custom { .. } => Ok(()),
@@ -53,6 +59,14 @@ impl<X> Measurement<X> {
             }
             Self::Baro(_) => [Some((MeasurementKind::BaroHeight, 1)), None],
             Self::Mag(_) => [Some((MeasurementKind::MagHeading, 1)), None],
+            Self::Airspeed { slips, .. } => {
+                let sideslip = if *slips {
+                    Some((MeasurementKind::Sideslip, 1))
+                } else {
+                    None
+                };
+                [Some((MeasurementKind::Airspeed, 1)), sideslip]
+            }
             Self::Position(fix) => [Some((MeasurementKind::Position(fix.source), 3)), None],
             Self::Velocity(fix) => [Some((MeasurementKind::Velocity(fix.source), 3)), None],
             Self::Standing(standing) => {
@@ -124,13 +138,13 @@ const PER_SENSOR: usize = 4;
 pub(super) struct Waiting<X> {
     /// In the order in which they came, with the free slots at the end. There are enough for all six sensors, and
     /// one for a measurement that is one too many.
-    slots: [Option<Stamped<X>>; 6 * PER_SENSOR + 1],
+    slots: [Option<Stamped<X>>; 7 * PER_SENSOR + 1],
 }
 
 impl<X> Default for Waiting<X> {
     fn default() -> Self {
         Self {
-            slots: [const { None }; 6 * PER_SENSOR + 1],
+            slots: [const { None }; 7 * PER_SENSOR + 1],
         }
     }
 }

@@ -98,6 +98,7 @@ nav:
       - Late fixes: navigation/late-fixes.md
       - Gates and wrong fixes: navigation/gates.md
       - Barometer and magnetometer: navigation/barometer-magnetometer.md
+      - Airspeed and wind: navigation/airspeed.md
       - Alignment at rest: navigation/alignment.md
       - A start without a heading: navigation/unknown-heading.md
       - Flat ground, with any sensor of motion: navigation/flat-ground.md
