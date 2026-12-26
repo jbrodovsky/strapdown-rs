@@ -11,6 +11,7 @@
 pub mod beacon;
 pub mod figure;
 pub mod hover;
+pub mod quad_plane;
 pub mod setup;
 
 use std::error::Error;

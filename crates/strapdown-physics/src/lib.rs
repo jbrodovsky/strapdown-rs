@@ -13,8 +13,9 @@
 //! [`FlightDynamics`] simulates a vehicle that moves by the forces and torques on it, with gravity, air and
 //! wind from an [`Environment`]. The vehicle is an [`Airframe`]: it says how heavy it is and what acts on it,
 //! under the [`Conditions`] around it.
-//! [`BodyState`] and [`AirRelative`] are the true state that comes out. Two of the airframes here fly: the
-//! [`Multirotor`] and the [`Aerosonde`], a small fixed-wing aircraft. Both can stand on flat [`Ground`], land on it
+//! [`BodyState`] and [`AirRelative`] are the true state that comes out. Three of the airframes here fly: the
+//! [`Multirotor`], the [`Aerosonde`], a small fixed-wing aircraft, and the [`QuadPlane`], which has the rotors of the one
+//! and the wing of the other. All can stand on flat [`Ground`], land on it
 //! and slide over it. A [`Launcher`] brings the aircraft up to flying speed.
 //!
 //! A [`Simulator`] is such a vehicle with a [`SensorSuite`] on board. It is a [`Plant`](strapdown::Plant): it gives
@@ -69,6 +70,7 @@ pub mod gusts;
 pub mod launcher;
 pub mod multirotor;
 pub mod plant;
+pub mod quad_plane;
 mod resting;
 pub mod rover;
 pub mod seed;
@@ -85,6 +87,7 @@ pub use gusts::{GustConditions, Gusts};
 pub use launcher::Launcher;
 pub use multirotor::{Feet, Multirotor, Rotors};
 pub use plant::{SimulatedPlant, Simulator, SimulatorConfig};
+pub use quad_plane::{QuadPlane, QuadPlaneActuators};
 pub use rover::{DifferentialRover, RoverConfig, RoverEncoders, WheelSlip};
 pub use seed::{Seed, VehicleId};
 pub use sensors::{
