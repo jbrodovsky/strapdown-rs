@@ -71,7 +71,18 @@ PX4's EKF2 was:
 | 12 rovers | 25 % larger, better in 4 of 12 | 42 % smaller, better in 11 of 12 |
 | 12 boats | 8 % smaller, better in 5 of 12 | 57 % smaller, better in all |
 
-The simulated vehicles never slip sideways, which flatters the setting. On five real drives it made no clear difference.
+The simulated vehicles never slip sideways, which flatters the setting. On five real drives of rovers and a boat it made no clear
+difference.
+
+**In a car, keep the defaults.** On 25 real drives with a phone in a car, the setting took only 4 % off the RMS error, and was better on
+18 of them. But what it needs, `unaided_acceleration`, didn't pay there. The best settings that were found with it on five of the
+drives were better than the defaults on 10 of the 20 others, and worse on 9. With its defaults, strapdown had half the error of EKF2,
+and was better on all 25:
+
+![strapdown with its defaults was better than EKF2 on all 25 drives. Its settings for aircraft helped only where the defaults did worst](../figures/phone_outages.svg)
+
+Levelling made the largest errors smaller: those on the seven drives where the defaults were more than 58 m off. On most of the
+others it did harm. None of these used the magnetometer, which [does harm in a car](barometer-magnetometer.md#a-phone-in-a-car).
 
 **Leave it out for whatever flies.** A multirotor doesn't move along its nose. In the replay config, the setting is
 `moves_nose_first = true`.

@@ -33,6 +33,10 @@
 #   2025-09-26_19-03-38 were examined, on which strapdown did worst. Its search for a heading and the import
 #   of an iPhone's altitude come from that, and were tried on these recordings. So the tables here are from
 #   recordings that had been seen.
+# - On 2026-12-26, strapdown with every sensor and EKF2 with every sensor were scored on 25 recordings without their
+#   first and last kilometres, 60 s without fixes after each 120 s with them: with moves_nose_first and without
+#   it, and with a magnetometer and without one. Nothing was changed after that. Then one other combination, chosen on the five to
+#   tune on, was scored once on the 20 others.
 #
 # The recordings are private so far. Only their names are here, which are the times at which they began.
 #
