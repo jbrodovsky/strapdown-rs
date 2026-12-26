@@ -72,6 +72,22 @@ and says why if they stop, if one is far from the others, if the vehicle slowly 
 
 `HeadingOrigin::Stated` is for a heading that you know yourself. Nothing checks that one.
 
+## A noisier IMU than you said
+
+If the IMU is noisier than `ins.noise` says, its noise looks like a movement, and there is never a start: "the IMU is too noisy".
+Correct the numbers, or say how much more is all right:
+
+```rust
+let config = AlignmentConfig {
+    most_noise: 5.0, // times the stated noise
+    ..AlignmentConfig::new(&ins.noise, biases)
+};
+```
+
+The alignment then measures the noise at rest. **Make the filter with `alignment.noise()`** instead of the noise that you stated, or it
+will be too sure of itself, and warn whoever flies the vehicle if `excess_noise` returns something. A vehicle that moves is still found, but a
+slow movement has to be larger. An IMU above the limit is refused.
+
 ## Example
 
 ```bash

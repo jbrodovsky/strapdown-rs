@@ -320,7 +320,7 @@ pub fn score_withheld(config: &EstimatorConfig, log: &Path, withhold: Withhold) 
 /// use strapdown::estimate::gaussian::Ekf;
 /// use strapdown::uom::si::{acceleration, angular_velocity};
 /// use strapdown::{
-///     AccelBiasWalk, AccelNoise, BaroBiasWalk, GyroBiasWalk, GyroNoise, Ins, InsConfig, InsNoise, MagBiasWalk,
+///     AccelBiasWalk, AccelNoise, BaroBiasWalk, GyroBiasWalk, GyroNoise, Ins, InsConfig, InsNoise, MagBiasWalk, WindWalk,
 ///     Micros, NavState15, StartState, Vec3,
 /// };
 /// use strapdown_cli::replay::ReplayError;
@@ -334,6 +334,7 @@ pub fn score_withheld(config: &EstimatorConfig, log: &Path, withhold: Withhold) 
 ///     gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-5),
 ///     baro_bias: BaroBiasWalk::from_si(0.0),
 ///     mag_bias: MagBiasWalk::from_si(0.0),
+///     wind: WindWalk::LIGHT_TURBULENCE,
 /// };
 /// let log = Path::new("drive.mcap");
 /// let score = score_estimator("ekf, no reset", log, Withhold::None, Micros(0), Vec3::zeros(), |start| {

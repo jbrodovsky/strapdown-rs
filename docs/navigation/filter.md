@@ -55,6 +55,7 @@ adds them. [Simulated runs](../tool/simulate.md#errors-of-a-receiver-that-last) 
 | `accel_bias` | how quickly their bias walks | 1e-4 m/s²/√s |
 | `gyro_bias` | the same for the gyroscopes | 1e-6 rad/s/√s |
 | `baro_bias`, `mag_bias` | the same for a barometer and a magnetometer | see [there](barometer-magnetometer.md) |
+| `wind` | how fast the wind changes, for an airspeed sensor | see [there](airspeed.md) |
 
 **The numbers of a data sheet are for a sensor on a table.** In flight, vibration makes the noise several times as
 large, here five times. If the filter believes in too little noise, it is too sure of itself and rejects good fixes.

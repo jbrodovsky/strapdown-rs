@@ -86,4 +86,4 @@ chosen on five of them.
 
 ## Next
 
-- [Alignment at rest](alignment.md): how all of this starts.
+- [Airspeed and wind](airspeed.md): a sensor for what flies.

@@ -5,7 +5,8 @@ use estimate::gaussian::GaussianReport;
 use nalgebra::{Const, RealField};
 
 use crate::{
-    BaroModel, GroundPositionModel, GroundVelocityModel, InsNoise, MagModel, PositionModel, RestModel, VelocityModel,
+    AirspeedModel, BaroModel, GroundPositionModel, GroundVelocityModel, InsNoise, MagModel, PositionModel, RestModel,
+    SideslipModel, VelocityModel,
 };
 
 /// A filter that [`Ins`](crate::Ins) can run.
@@ -13,7 +14,7 @@ use crate::{
 /// These are the `estimate` filters whose state is a [`NavState`](crate::NavState), whose belief
 /// is a [`Gaussian`](estimate::gaussian::Gaussian), and which accept the process model
 /// [`InsNoise`] and the measurement models [`PositionModel`], [`GroundPositionModel`], [`VelocityModel`],
-/// [`GroundVelocityModel`], [`BaroModel`], [`MagModel`] and [`RestModel`]. Every such filter has this trait, and nothing else can.
+/// [`GroundVelocityModel`], [`BaroModel`], [`MagModel`], [`AirspeedModel`], [`SideslipModel`] and [`RestModel`]. Every such filter has this trait, and nothing else can.
 ///
 /// **For a process model of one's own,** wrap one of `estimate`'s filters in a type that has the same traits. In its
 /// `Predict<InsNoise>` it may do what it likes with the state. In all others it calls the filter inside. That takes
@@ -33,6 +34,8 @@ pub trait InsFilter<T: RealField + Copy, const E: usize, const N: usize>:
     + Update<GroundVelocityModel<T>, Report = GaussianReport<T, Const<2>>>
     + Update<BaroModel<T>, Report = GaussianReport<T, Const<1>>>
     + Update<MagModel<T>, Report = GaussianReport<T, Const<1>>>
+    + Update<AirspeedModel<T>, Report = GaussianReport<T, Const<1>>>
+    + Update<SideslipModel<T>, Report = GaussianReport<T, Const<1>>>
     + Update<RestModel<T>, Report = GaussianReport<T, Const<6>>>
     + InflateObserved<PositionModel<T>>
     + InflateObserved<GroundPositionModel<T>>
@@ -40,6 +43,8 @@ pub trait InsFilter<T: RealField + Copy, const E: usize, const N: usize>:
     + InflateObserved<GroundVelocityModel<T>>
     + InflateObserved<BaroModel<T>>
     + InflateObserved<MagModel<T>>
+    + InflateObserved<AirspeedModel<T>>
+    + InflateObserved<SideslipModel<T>>
     + InflateObserved<RestModel<T>>
     + Clone
 {
@@ -54,6 +59,8 @@ impl<F, T: RealField + Copy, const E: usize, const N: usize> InsFilter<T, E, N> 
         + Update<GroundVelocityModel<T>, Report = GaussianReport<T, Const<2>>>
         + Update<BaroModel<T>, Report = GaussianReport<T, Const<1>>>
         + Update<MagModel<T>, Report = GaussianReport<T, Const<1>>>
+        + Update<AirspeedModel<T>, Report = GaussianReport<T, Const<1>>>
+        + Update<SideslipModel<T>, Report = GaussianReport<T, Const<1>>>
         + Update<RestModel<T>, Report = GaussianReport<T, Const<6>>>
         + InflateObserved<PositionModel<T>>
         + InflateObserved<GroundPositionModel<T>>
@@ -61,6 +68,8 @@ impl<F, T: RealField + Copy, const E: usize, const N: usize> InsFilter<T, E, N> 
         + InflateObserved<GroundVelocityModel<T>>
         + InflateObserved<BaroModel<T>>
         + InflateObserved<MagModel<T>>
+        + InflateObserved<AirspeedModel<T>>
+        + InflateObserved<SideslipModel<T>>
         + InflateObserved<RestModel<T>>
         + Clone
 {
@@ -105,7 +114,7 @@ mod tests {
     use estimate::gaussian::{Ekf, Ukf};
 
     use super::InsFilter;
-    use crate::{NavState15, NavState16, NavState19};
+    use crate::{NavState15, NavState16, NavState19, NavState21};
 
     /// This compiles only if they do.
     #[test]
@@ -119,5 +128,7 @@ mod tests {
         check::<Ukf<NavState16<f64>>, f64, 1, 16>();
         check::<Ekf<NavState19<f64>>, f64, 4, 19>();
         check::<Ukf<NavState19<f32>>, f32, 4, 19>();
+        check::<Ekf<NavState21<f32>>, f32, 6, 21>();
+        check::<Ukf<NavState21<f64>>, f64, 6, 21>();
     }
 }
