@@ -42,7 +42,7 @@ recording that is [shipped here](../tool/replay.md), both do about equally well.
 
 **Out of the box, the stated uncertainty of the position is too small with a real GNSS receiver.** Its errors last from one fix to
 the next, and the filter takes them for independent. Set `InsConfig::lasting_gnss_error` to `LastingGnssError::AsStated`, and the
-solution adds what the receiver states of its newest fix. [Simulated runs](../tool/simulate.md#errors-of-a-receiver-that-last) show how much that is.
+solution adds what the receiver states of its fixes. [Simulated runs](../tool/simulate.md#errors-of-a-receiver-that-last) show how much that is.
 
 ### The noise of the sensors
 

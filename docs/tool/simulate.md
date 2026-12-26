@@ -177,7 +177,7 @@ kind = "ekf"
 gnss_lasting_error_ned_m = [3.5, 3.5, 5.25]
 ```
 
-If you don't know that, let it take what the receiver states of its newest fix, with `gnss_lasting_error_as_stated = true`.
+If you don't know that, let it take what the receiver states of its fixes, with `gnss_lasting_error_as_stated = true`.
 
 In 300 runs of 10 minutes, the NEES of the position was then 0.7 to 0.8 instead of 24 to 28. The position itself is the same, and as
 wrong as before.

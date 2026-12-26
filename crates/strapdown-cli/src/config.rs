@@ -382,7 +382,7 @@ pub struct EstimatorConfig {
     /// [`InsConfig::lasting_gnss_error`].
     #[serde(default)]
     pub gnss_lasting_error_ned_m: [f64; 3],
-    /// Whether to take what the receiver states of its newest fix for how far off it is for longer than that, in the place of
+    /// Whether to take what the receiver states of its fixes for how far off it is for longer than one, in the place of
     /// numbers in [`gnss_lasting_error_ned_m`](Self::gnss_lasting_error_ned_m). See [`LastingGnssError::AsStated`].
     #[serde(default)]
     pub gnss_lasting_error_as_stated: bool,
