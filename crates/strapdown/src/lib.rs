@@ -110,8 +110,11 @@ pub use quantity::{
 };
 pub use redundant::{ImuTrouble, RedundancyConfig, RedundantIns};
 pub use standstill::{Movement, Standstill};
-pub use start::{BiasSigmas, StartBiases, StartSigmas, StartState};
-pub use state::{NavState, NavState15, NavState16, NavState19, NavState21, mechanize};
+pub use start::{BiasSigmas, CalibrationSigmas, StartBiases, StartSigmas, StartState};
+pub use state::{
+    ImuCalibration, NavState, NavState15, NavState16, NavState19, NavState21, NavState33, NavState37, NavState39,
+    mechanize,
+};
 pub use time::Micros;
 
 /// The README, so that its examples are compiled with the documentation tests.
