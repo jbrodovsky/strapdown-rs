@@ -30,7 +30,7 @@ use crate::{
 };
 use gap::{Gap, OpenGap};
 use gated::{GatedFilter, Step};
-use level::{Leveling, MeanForce};
+use level::{Leveling, MeanForce, shows_velocity};
 use rest::{Rest, is_believable};
 use waiting::{Measurement, Stamped, Waiting};
 
@@ -426,8 +426,8 @@ impl InsConfig {
 /// is most of the drift of a small IMU. But a vehicle can't accelerate one way for long, so **over some seconds, the
 /// accelerometer shows where down is.**
 ///
-/// With [`unaided_acceleration`](InsConfig::unaided_acceleration), the INS makes use of that as soon as no fix, no
-/// [other](crate::PositionFix) position or velocity and no airspeed has come for a second. It then fuses the mean specific force of each
+/// With [`unaided_acceleration`](InsConfig::unaided_acceleration), the INS makes use of that as soon as it has fused no fix, no
+/// [other](crate::PositionFix) position or velocity and no airspeed for a second. Those that it rejects don't count. It then fuses the mean specific force of each
 /// second as that of a vehicle that doesn't accelerate, reported as [`MeasurementKind::Gravity`].
 ///
 /// **A turn is allowed for.** A plane that turns keeps flying nose first, so the INS subtracts the force that this takes, which follows
@@ -967,9 +967,6 @@ where
             return Ok(());
         }
         stamped.measurement.check()?;
-        if stamped.measurement.shows_velocity() {
-            self.note_aid();
-        }
         let has_no_height = matches!(&stamped.measurement, Measurement::Baro(sample) if !sample.has_height());
         let oldest = self.history.horizon().unwrap_or(self.current);
         if has_no_height || stamped.measured_at < oldest {
@@ -1043,7 +1040,15 @@ where
                 noise: *noise,
                 gyro_rate: self.gyro_rate(),
             };
-            let predicted = self.history.predict(step, self.current, report);
+            // A filter that lags behind fuses here what it has kept.
+            let mut is_aided = false;
+            let predicted = self.history.predict(step, self.current, &mut |made| {
+                is_aided |= shows_velocity(&made);
+                report(made);
+            });
+            if is_aided {
+                self.note_aid();
+            }
             if self.history.time() == self.current {
                 self.pending = None;
             }
@@ -1068,7 +1073,14 @@ where
                 return outcome;
             }
         }
-        let fused = self.history.update(&self.config, stamped, report);
+        let mut is_aided = false;
+        let fused = self.history.update(&self.config, stamped, &mut |made| {
+            is_aided |= shows_velocity(&made);
+            report(made);
+        });
+        if is_aided {
+            self.note_aid();
+        }
         outcome.and(fused)
     }
 

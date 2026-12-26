@@ -48,15 +48,6 @@ impl<X> Measurement<X> {
         }
     }
 
-    /// Whether it shows the velocity of the vehicle, if only by where it is from one time to the next.
-    pub(super) const fn shows_velocity(&self) -> bool {
-        match self {
-            Self::Gnss(_) | Self::Position(_) | Self::Velocity(_) | Self::Airspeed { .. } | Self::Standing(_) => true,
-            Self::Baro(_) | Self::Mag(_) | Self::Gravity(_) => false,
-            Self::Custom { kind, .. } => matches!(kind, MeasurementKind::Position(_) | MeasurementKind::Velocity(_)),
-        }
-    }
-
     /// The parts that are fused by themselves, in that order, each with its degrees of freedom.
     const fn parts(&self) -> [Option<(MeasurementKind, u8)>; 2] {
         match self {

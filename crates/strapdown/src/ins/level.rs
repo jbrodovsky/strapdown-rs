@@ -9,7 +9,9 @@ use uom::si::f64::Acceleration;
 use crate::imu::turn;
 use crate::process::attitude_matrix;
 use crate::state::narrow;
-use crate::{Body, LinearAcceleration, Micros, Motion, NavState, Vec3, gravity};
+use crate::{
+    Body, LinearAcceleration, MeasurementKind, MeasurementReport, Micros, Motion, NavState, Outcome, Vec3, gravity,
+};
 
 /// How long nothing may have shown the velocity before the INS levels itself, and over how long it then averages.
 const BLOCK: Micros = Micros(1_000_000);
@@ -35,6 +37,22 @@ pub(super) struct MeanForce {
     pub(super) force: Vec3<Body, LinearAcceleration>,
     /// How far each component is off what holds the vehicle against gravity, as a standard deviation.
     pub(super) sigma: Acceleration,
+}
+
+/// Whether the filter has learned from what `report` is on how fast the vehicle is, if only by where it is from one time to the
+/// next. A measurement that it rejected taught it nothing.
+pub(super) const fn shows_velocity(report: &MeasurementReport) -> bool {
+    let is_fused = matches!(report.outcome, Outcome::Accepted | Outcome::Forced);
+    is_fused
+        && matches!(
+            report.kind,
+            MeasurementKind::GnssPosition
+                | MeasurementKind::GnssVelocity
+                | MeasurementKind::Position(_)
+                | MeasurementKind::Velocity(_)
+                | MeasurementKind::Airspeed
+                | MeasurementKind::StandingStill
+        )
 }
 
 impl Leveling {

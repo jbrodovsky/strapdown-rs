@@ -13,8 +13,8 @@ use super::level::{GravityModel, Leveling};
 use super::tests::{EkfIns, STEP, config, event, gap, gnss, handle_all, imu, ins_with, rest, start};
 use crate::process::assert_jacobian_matches;
 use crate::{
-    Body, Estimator, ImuIncrement, MeasurementKind, MeasurementReport, Micros, Motion, Outcome, SensorEvent,
-    SensorSample, Vec3,
+    Body, Covariance, Estimator, FixVelocity, GateConfig, ImuIncrement, MeasurementKind, MeasurementReport, Micros,
+    Motion, Outcome, SensorEvent, SensorSample, Vec3,
 };
 
 const SECOND: u64 = 1_000_000;
@@ -120,6 +120,43 @@ fn it_begins_a_second_after_the_last_fix() {
     // The last of them was at 5.5 s.
     let reports = handle_all(&mut ins, &samples(6 * SECOND, 8 * SECOND, &pitching(0.0)));
     assert_eq!(times(&reports), [7 * SECOND + SECOND / 2]);
+}
+
+/// A fix that the filter rejects shows it nothing, however often one comes.
+#[test]
+fn fixes_that_are_rejected_do_not_keep_it_from_levelling() {
+    let gate = GateConfig {
+        inflation: 1.0,
+        forced_after: None,
+        ..GateConfig::default()
+    };
+    let mut ins = ins_with(InsConfig {
+        gate: Some(gate),
+        ..levelling()
+    });
+    let mut reports = Vec::new();
+    for half_second in 0..12 {
+        let from = half_second * SECOND / 2;
+        reports.extend(handle_all(&mut ins, &samples(from, from + SECOND / 2, &pitching(0.0))));
+        reports.extend(handle_all(&mut ins, &[far_off(from + SECOND / 2)]));
+    }
+    let on_fixes = reports.iter().filter(|report| report.kind != MeasurementKind::Gravity);
+    assert_eq!(on_fixes.clone().count(), 24);
+    assert!(on_fixes.into_iter().all(|report| report.outcome == Outcome::Rejected));
+    assert_eq!(times(&reports), [2, 3, 4, 5, 6].map(|time| time * SECOND));
+}
+
+/// A fix that is 100 km up and climbs with 1 km/s.
+fn far_off(at: u64) -> SensorEvent {
+    let mut event = gnss(at);
+    if let SensorSample::Gnss(fix) = &mut event.sample {
+        fix.position = fix.position * 1.02;
+        fix.velocity = FixVelocity::Full {
+            velocity: Vec3::from_si(*fix.position.si() * 1e-4),
+            covariance: Covariance::from_standard_deviations::<meter_per_second>([0.1; 3]),
+        };
+    }
+    event
 }
 
 #[test]
