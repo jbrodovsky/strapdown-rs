@@ -24,7 +24,7 @@ use uom::si::{angle, velocity};
 
 use crate::error::check_more_than_zero;
 use crate::process::attitude_matrix;
-use crate::state::{WIND_STATES, narrow};
+use crate::state::{Groups, narrow};
 use crate::{Ecef, Geodetic, LinearVelocity, NavError, NavState, Vec3, standard_atmosphere};
 
 /// Predicts how fast the vehicle moves through the air.
@@ -160,8 +160,10 @@ fn jacobian<T: RealField + Copy, const E: usize, const N: usize>(
         .copy_from(&by_attitude.transpose());
     // The wind counts the other way. Its change with the position is left out: north turns by 1 degree in 100 km.
     let by_wind = place.ned_to_ecef().raw().inverse() * -by_velocity;
-    for (state, number) in jacobian.iter_mut().skip(WIND_STATES).zip(by_wind.iter()) {
-        *state = *number;
+    if let Some(start) = Groups::present::<N>().wind {
+        jacobian
+            .fixed_view_mut::<1, 2>(0, start)
+            .copy_from(&by_wind.xy().transpose());
     }
     Ok(jacobian.map(narrow))
 }
@@ -221,7 +223,7 @@ mod tests {
 
     use super::{AirspeedModel, SideslipModel, true_airspeed};
     use crate::process::{assert_jacobian_matches, sample_state};
-    use crate::{Geodetic, NavError, NavState19, NavState21, Vec3};
+    use crate::{Geodetic, NavError, NavState19, NavState39, Vec3};
 
     fn meters_per_second(number: f64) -> Velocity {
         Velocity::new::<velocity::meter_per_second>(number)
@@ -246,7 +248,7 @@ mod tests {
     }
 
     /// The sample state with the velocity along its own axes and the wind given in m/s.
-    fn flying(velocity: [f64; 3], wind: [f64; 2]) -> NavState21<f64> {
+    fn flying(velocity: [f64; 3], wind: [f64; 2]) -> NavState39<f64> {
         let mut state = sample_state();
         let to_ecef = Geodetic::from_ecef(&state.position).unwrap().ned_to_ecef();
         let wind = Vec3::north_east_down::<velocity::meter_per_second>(wind[0], wind[1], 0.0);

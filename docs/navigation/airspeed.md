@@ -32,7 +32,7 @@ position by that many metres each second.
 
 ## In strapdown
 
-Take the state that has the wind, `NavState21`, and give the `Ins` the events of the sensor. Without that state it reports them
+Take a state that has the wind, such as `NavState21`, and give the `Ins` the events of the sensor. Without that state it reports them
 as `Unused`, as it does with those below the least airspeed.
 
 - `InsConfig::least_airspeed`, 8 m/s by default, is the airspeed from which on the sensor is used. A slow vehicle has next to no
@@ -43,8 +43,8 @@ as `Unused`, as it does with those below the least airspeed.
   3 to 4 times as wrong as it said. `WindWalk::LIGHT_TURBULENCE`, 0.4 m/s/√s, is what gusts of 1 m/s that last for 12.5 s are, and
   `WindWalk::of_gusts` calculates others.
 
-The wind starts at zero, with a standard deviation of 10 m/s along each axis. The state also has the biases of a
-[barometer and a magnetometer](barometer-magnetometer.md), and works without these sensors.
+The wind starts at zero, with a standard deviation of 10 m/s along each axis. `NavState21` also has the biases
+of a [barometer and a magnetometer](barometer-magnetometer.md), and works without these sensors. `NavState<f64, 2, 17>` has the wind alone.
 
 In the config of a [replay](../tool/replay.md):
 
@@ -57,4 +57,5 @@ sideslip_deg = 17.0   # only for an aircraft that flies on its wings
 
 ## Next
 
+- [Scale errors and misalignment](imu-calibration.md): the errors of the IMU that show when the vehicle turns.
 - [Alignment at rest](alignment.md): how all of this starts.

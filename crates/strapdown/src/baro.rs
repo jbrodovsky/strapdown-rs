@@ -20,7 +20,7 @@ use uom::si::acceleration;
 use uom::si::f64::{Acceleration, Length, Pressure};
 
 use crate::error::check_more_than_zero;
-use crate::state::narrow;
+use crate::state::{Groups, narrow};
 use crate::{Geodetic, NavError, NavState, standard_atmosphere};
 
 /// Predicts the height that a barometer gives: that of the vehicle, plus the bias.
@@ -126,9 +126,8 @@ impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeMeasurement<N
         let down = place.ned_to_ecef().raw() * Vector3::z_axis();
         let mut jacobian = SMatrix::<f64, 1, N>::zeros();
         jacobian.fixed_view_mut::<1, 3>(0, 0).copy_from(&-down.transpose());
-        // The bias of the barometer comes right after the 15 states that all have, if there is one.
-        if let Some(bias) = jacobian.get_mut(15) {
-            *bias = 1.0;
+        if let Some(start) = Groups::present::<N>().baro {
+            jacobian.fixed_view_mut::<1, 1>(0, start).fill(1.0);
         }
         Ok(jacobian.map(narrow))
     }
@@ -144,7 +143,7 @@ mod tests {
 
     use super::BaroModel;
     use crate::process::{assert_jacobian_matches, sample_state};
-    use crate::{Geodetic, NavError, NavState15, NavState16, NavState21, Vec3, pressure_height, standard_atmosphere};
+    use crate::{Geodetic, NavError, NavState15, NavState16, NavState39, Vec3, pressure_height, standard_atmosphere};
 
     fn meters(number: f64) -> Length {
         Length::new::<length::meter>(number)
@@ -198,7 +197,7 @@ mod tests {
         state.position = Vec3::zeros();
         assert!(Geodetic::from_ecef(&state.position).is_err());
         assert!(model::<f64>().observe(&state).x.is_nan());
-        let jacobian = LinearizeMeasurement::<NavState21<f64>>::observation_jacobian(&model::<f64>(), &state);
+        let jacobian = LinearizeMeasurement::<NavState39<f64>>::observation_jacobian(&model::<f64>(), &state);
         assert_eq!(jacobian, Err(FilterError::NonFinite));
     }
 

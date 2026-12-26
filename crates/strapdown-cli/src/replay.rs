@@ -34,9 +34,9 @@ use strapdown::estimate::gaussian::{Ekf, Ukf};
 use strapdown::uom::si::f64::{Length, MagneticFluxDensity, Time};
 use strapdown::uom::si::{length, magnetic_flux_density, time};
 use strapdown::{
-    Body, Covariance, Estimator, FixVelocity, GnssFix, HeadingSearch, InsConfig, InsFilter, MeasurementKind,
-    MeasurementReport, Micros, NavError, NavSolution, NavState, NavState15, NavState19, NavState21, Outcome, Position,
-    SensorEvent, SensorSample, StartState, Vec3,
+    Body, CalibrationSigmas, Covariance, Estimator, FixVelocity, GnssFix, HeadingSearch, InsConfig, InsFilter,
+    MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, NavState, NavState15, NavState19, NavState21,
+    NavState33, NavState37, NavState39, Outcome, Position, SensorEvent, SensorSample, StartState, Vec3,
 };
 use strapdown_physics::VehicleId;
 
@@ -120,7 +120,7 @@ const OTHER_HEADINGS: usize = 7;
 type Search<F, const E: usize, const N: usize> = HeadingSearch<InsByHistory<F, E, N>, OTHER_HEADINGS>;
 
 /// An INS of each [`EstimatorKind`]: without extra states, with those for the biases of a barometer and a magnetometer, and
-/// with those for the wind too.
+/// with those for the wind too. Each is there again with states for the calibration of the IMU.
 #[derive(Clone, Debug)]
 enum InsByKind {
     Ekf(Search<Ekf<NavState15<f64>>, 0, 15>),
@@ -129,6 +129,12 @@ enum InsByKind {
     AidedUkf(Search<Ukf<NavState19<f64>>, 4, 19>),
     AirspeedEkf(Search<Ekf<NavState21<f64>>, 6, 21>),
     AirspeedUkf(Search<Ukf<NavState21<f64>>, 6, 21>),
+    CalibratingEkf(Search<Ekf<NavState33<f64>>, 18, 33>),
+    CalibratingUkf(Search<Ukf<NavState33<f64>>, 18, 33>),
+    CalibratingAidedEkf(Search<Ekf<NavState37<f64>>, 22, 37>),
+    CalibratingAidedUkf(Search<Ukf<NavState37<f64>>, 22, 37>),
+    CalibratingAirspeedEkf(Search<Ekf<NavState39<f64>>, 24, 39>),
+    CalibratingAirspeedUkf(Search<Ukf<NavState39<f64>>, 24, 39>),
 }
 
 impl AnyIns {
@@ -145,24 +151,12 @@ impl AnyIns {
     /// 50 km of the Earth's centre, and [`NavError::Filter`] if the filter refuses the start.
     pub fn new(config: &EstimatorConfig, start: &StartState, date: Option<Date>) -> Result<Self, NavError> {
         let ins_config = ins_config(config, start, date)?;
-        let ins = if config.airspeed {
-            let start = with_both_biases(start, config)?;
-            match config.kind {
-                EstimatorKind::Ekf => InsByKind::AirspeedEkf(search(config, &start, ins_config, ekf)?),
-                EstimatorKind::Ukf => InsByKind::AirspeedUkf(search(config, &start, ins_config, ukf)?),
-            }
-        } else if config.baro || config.mag {
-            let start = with_both_biases(start, config)?;
-            match config.kind {
-                EstimatorKind::Ekf => InsByKind::AidedEkf(search(config, &start, ins_config, ekf)?),
-                EstimatorKind::Ukf => InsByKind::AidedUkf(search(config, &start, ins_config, ukf)?),
-            }
+        let start = if config.airspeed || config.baro || config.mag {
+            with_both_biases(start, config)?
         } else {
-            match config.kind {
-                EstimatorKind::Ekf => InsByKind::Ekf(search(config, start, ins_config, ekf)?),
-                EstimatorKind::Ukf => InsByKind::Ukf(search(config, start, ins_config, ukf)?),
-            }
+            *start
         };
+        let ins = InsByKind::new(config, &start, ins_config)?;
         Ok(Self {
             ins,
             gnss_scale: config.gnss_scale,
@@ -171,7 +165,46 @@ impl AnyIns {
     }
 }
 
+/// Which sensors besides the GNSS receiver an estimator has states for.
+#[derive(Clone, Copy)]
+enum Aiding {
+    None,
+    BaroAndMag,
+    Airspeed,
+}
+
 impl InsByKind {
+    fn new(config: &EstimatorConfig, start: &StartState, ins_config: InsConfig) -> Result<Self, NavError> {
+        use EstimatorKind::{Ekf, Ukf};
+        let kind = config.kind;
+        let aiding = if config.airspeed {
+            Aiding::Airspeed
+        } else if config.baro || config.mag {
+            Aiding::BaroAndMag
+        } else {
+            Aiding::None
+        };
+        Ok(if config.imu_calibration {
+            match (aiding, kind) {
+                (Aiding::None, Ekf) => Self::CalibratingEkf(search(config, start, ins_config, ekf)?),
+                (Aiding::None, Ukf) => Self::CalibratingUkf(search(config, start, ins_config, ukf)?),
+                (Aiding::BaroAndMag, Ekf) => Self::CalibratingAidedEkf(search(config, start, ins_config, ekf)?),
+                (Aiding::BaroAndMag, Ukf) => Self::CalibratingAidedUkf(search(config, start, ins_config, ukf)?),
+                (Aiding::Airspeed, Ekf) => Self::CalibratingAirspeedEkf(search(config, start, ins_config, ekf)?),
+                (Aiding::Airspeed, Ukf) => Self::CalibratingAirspeedUkf(search(config, start, ins_config, ukf)?),
+            }
+        } else {
+            match (aiding, kind) {
+                (Aiding::None, Ekf) => Self::Ekf(search(config, start, ins_config, ekf)?),
+                (Aiding::None, Ukf) => Self::Ukf(search(config, start, ins_config, ukf)?),
+                (Aiding::BaroAndMag, Ekf) => Self::AidedEkf(search(config, start, ins_config, ekf)?),
+                (Aiding::BaroAndMag, Ukf) => Self::AidedUkf(search(config, start, ins_config, ukf)?),
+                (Aiding::Airspeed, Ekf) => Self::AirspeedEkf(search(config, start, ins_config, ekf)?),
+                (Aiding::Airspeed, Ukf) => Self::AirspeedUkf(search(config, start, ins_config, ukf)?),
+            }
+        })
+    }
+
     const fn estimator(&self) -> &dyn Estimator {
         match self {
             Self::Ekf(ins) => ins,
@@ -180,6 +213,12 @@ impl InsByKind {
             Self::AidedUkf(ins) => ins,
             Self::AirspeedEkf(ins) => ins,
             Self::AirspeedUkf(ins) => ins,
+            Self::CalibratingEkf(ins) => ins,
+            Self::CalibratingUkf(ins) => ins,
+            Self::CalibratingAidedEkf(ins) => ins,
+            Self::CalibratingAidedUkf(ins) => ins,
+            Self::CalibratingAirspeedEkf(ins) => ins,
+            Self::CalibratingAirspeedUkf(ins) => ins,
         }
     }
 
@@ -191,6 +230,12 @@ impl InsByKind {
             Self::AidedUkf(ins) => ins,
             Self::AirspeedEkf(ins) => ins,
             Self::AirspeedUkf(ins) => ins,
+            Self::CalibratingEkf(ins) => ins,
+            Self::CalibratingUkf(ins) => ins,
+            Self::CalibratingAidedEkf(ins) => ins,
+            Self::CalibratingAidedUkf(ins) => ins,
+            Self::CalibratingAirspeedEkf(ins) => ins,
+            Self::CalibratingAirspeedUkf(ins) => ins,
         }
     }
 }
@@ -201,9 +246,13 @@ fn search<F: InsFilter<f64, E, N>, const E: usize, const N: usize>(
     config: &EstimatorConfig,
     start: &StartState,
     ins_config: InsConfig,
-    filter: impl Fn(&StartState) -> Result<F, NavError>,
+    filter: impl Fn(&StartState, &CalibrationSigmas) -> Result<F, NavError>,
 ) -> Result<Search<F, E, N>, NavError> {
-    let make = |start: &StartState| InsByHistory::new(filter(start)?, start.time, ins_config, config.late_measurements);
+    let calibration = config.calibration_sigmas();
+    let make = |start: &StartState| {
+        let filter = filter(start, &calibration)?;
+        InsByHistory::new(filter, start.time, ins_config, config.late_measurements)
+    };
     if config.heading_search {
         HeadingSearch::new(start, make)
     } else {
@@ -224,13 +273,19 @@ fn ins_config(config: &EstimatorConfig, start: &StartState, date: Option<Date>) 
     Ok(ins_config)
 }
 
-fn ekf<const E: usize, const N: usize>(start: &StartState) -> Result<Ekf<NavState<f64, E, N>>, NavError> {
-    let covariance = Dense::new(start.covariance()?)?;
+fn ekf<const E: usize, const N: usize>(
+    start: &StartState,
+    calibration: &CalibrationSigmas,
+) -> Result<Ekf<NavState<f64, E, N>>, NavError> {
+    let covariance = Dense::new(start.covariance_with(calibration)?)?;
     Ok(Ekf::new(start.mean(), covariance)?.with_covariance_reset(true))
 }
 
-fn ukf<const E: usize, const N: usize>(start: &StartState) -> Result<Ukf<NavState<f64, E, N>>, NavError> {
-    let covariance = Dense::new(start.covariance()?)?;
+fn ukf<const E: usize, const N: usize>(
+    start: &StartState,
+    calibration: &CalibrationSigmas,
+) -> Result<Ukf<NavState<f64, E, N>>, NavError> {
+    let covariance = Dense::new(start.covariance_with(calibration)?)?;
     Ok(Ukf::new(start.mean(), covariance)?.with_covariance_reset(true))
 }
 
