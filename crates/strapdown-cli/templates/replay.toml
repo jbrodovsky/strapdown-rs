@@ -81,6 +81,14 @@ kind = "ekf"
 #gnss_lasting_error_ned_m = [1.0, 1.0, 2.0]
 # From the point that is navigated to the antenna, in m along the x, y and z axes of the log's IMU data.
 #gnss_lever_arm_m = [0.0, 0.0, 0.0]
+# How far the time of a fix may be off, in s. 0.03 is a good start for an aircraft.
+#gnss_timing_error_s = 0.0
+# How far the velocity of a fix is off for reasons that the receiver doesn't state, in m/s. 0.3 is a good start for an aircraft.
+#gnss_unmodeled_velocity_m_s = 0.0
+
+# How much the vehicle accelerates on average over a second, in m/s^2. The estimator then levels itself on gravity while it has
+# no fixes. No default: without it, it doesn't.
+#unaided_acceleration_m_s2 = 0.3
 
 # Whether measurements that look wrong are rejected. The next three need this.
 #gate = true
