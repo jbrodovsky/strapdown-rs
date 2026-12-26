@@ -83,7 +83,13 @@ impl Water {
         if !self.level.value.is_finite() || !self.current.si().iter().all(|number| number.is_finite()) {
             return Err(NavError::NonFinite { what: "water" });
         }
-        check_magnitudes("density of the water", &[density])
+        check_magnitudes("density of the water", &[density])?;
+        if density <= 0.0 {
+            return Err(NavError::Invalid {
+                what: "density of the water",
+            });
+        }
+        Ok(())
     }
 
     /// The surface straight above or below `position` at `time`.
@@ -136,6 +142,9 @@ impl Default for Surface {
 /// Waves as the wind makes them. The [module](self) has the equations.
 ///
 /// Vehicles whose waters have a copy of the same waves are on the same sea.
+///
+/// They are laid out on a plane that touches the Earth at their origin. Up to 100 km from there, that makes them longer by less than a
+/// part in 5000. Much farther away, take waves with an origin of their own.
 #[derive(Debug, Clone)]
 pub struct Waves {
     /// The phases are for here.
@@ -365,6 +374,16 @@ mod tests {
         assert!(waves(0.1, f64::INFINITY, 0).is_err());
         let nowhere = Water::sea(meters(f64::NAN));
         assert_eq!(nowhere.check(), Err(NavError::NonFinite { what: "water" }));
+        for density in [0.0, -1.0] {
+            let nothing = Water {
+                density: super::MassDensity::new::<super::mass_density::kilogram_per_cubic_meter>(density),
+                ..Water::sea(meters(1.0))
+            };
+            let error = NavError::Invalid {
+                what: "density of the water",
+            };
+            assert_eq!(nothing.check(), Err(error));
+        }
         assert_eq!(surface(&Water::fresh(meters(1.0)), 3.0, 4.0).velocity, Vector3::zeros());
     }
 }

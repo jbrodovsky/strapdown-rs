@@ -4,15 +4,15 @@
 #![cfg(test)]
 
 use strapdown::nalgebra::{SVector, Vector3};
-use strapdown::uom::si::f64::{Angle, AngularVelocity, Length, Time};
-use strapdown::uom::si::{angle, angular_velocity, length, magnetic_flux_density, time, velocity};
+use strapdown::uom::si::f64::{Angle, AngularVelocity, Force, Length, Time};
+use strapdown::uom::si::{angle, angular_velocity, force, length, magnetic_flux_density, time, velocity};
 use strapdown::{
     Geodetic, LatitudeLongitude, LinearVelocity, Micros, NavError, Ned, Plant, SensorSample, SensorSource,
     TangentPlane, Vec3,
 };
 use strapdown_physics::{
-    BaroErrors, Boat, BoatActuators, Car, Earth, Environment, FlightDynamics, GnssErrors, ImuErrors, MagErrors, Seed,
-    SensorErrors, SensorSuite, Simulator, SimulatorConfig, Water, Waves, Wind,
+    BaroErrors, Boat, BoatActuators, Car, CarActuators, Earth, Environment, FlightDynamics, GnssErrors, Ground,
+    ImuErrors, MagErrors, Seed, SensorErrors, SensorSuite, Simulator, SimulatorConfig, Water, Waves, Wind,
 };
 
 /// The step that the simulator takes by default, and that of the reference.
@@ -268,6 +268,60 @@ fn it_rides_the_waves_and_goes_hardly_anywhere() {
     assert!(roll > 0.05 && off_square < 0.5 * roll, "{off_square} {roll}");
     let place = seen(&boat).place;
     assert!(place.x.hypot(place.y) < 6.0, "{place}");
+}
+
+/// The waves come from behind or from ahead, or at an angle, so it pitches with the slope, and rolls only in the last case.
+#[test]
+fn it_pitches_in_waves_along_its_keel() {
+    for (nose, rolls) in [(90.0_f64, false), (-90.0, false), (45.0, true)] {
+        let water = waves(0.5, 5.0);
+        let mut boat = FlightDynamics::afloat(
+            Boat::otter().unwrap(),
+            environment(),
+            water,
+            below(),
+            degrees(nose),
+            SVector::zeros(),
+            Micros(0),
+        )
+        .unwrap();
+        let (mut roll, mut pitch, mut off_square) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for tick in 100..=600_u32 {
+            run(&mut boat, f64::from(tick) * 0.1, |_| propellers(0.0, 0.0));
+            let [rolled, pitched, _] = seen(&boat).attitude;
+            let pull = boat.conditions().unwrap().water.unwrap().pull.si().normalize();
+            (roll, pitch) = (roll.max(rolled.abs()), pitch.max(pitched.abs()));
+            off_square = off_square.max(pull.x.hypot(pull.y));
+        }
+        assert!(pitch > 0.04 && off_square < 0.5 * pitch, "{nose}: {pitch} {off_square}");
+        assert_eq!(roll > 0.5 * pitch, rolls, "{nose}: {roll} {pitch}");
+    }
+}
+
+/// Only a boat asks how the water is.
+#[test]
+fn a_car_does_not_notice_the_water() {
+    let drive = |water: Option<Water>| {
+        let ground = Ground::grass(meters(LEVEL - 1.0));
+        let car = Car::f1tenth().unwrap();
+        let states = SVector::zeros();
+        let car =
+            FlightDynamics::on_ground(car, environment(), ground, below(), degrees(0.0), states, Micros(0)).unwrap();
+        let mut car = match water {
+            Some(water) => car.with_water(water).unwrap(),
+            None => car,
+        };
+        let command = CarActuators {
+            steering: degrees(5.0),
+            drive: Force::new::<force::newton>(3.0),
+            brake: Force::default(),
+        };
+        for _ in 0..1_000 {
+            car.step(&command, STEP).unwrap();
+        }
+        *car.state()
+    };
+    assert_eq!(drive(Some(waves(0.3, 3.0))), drive(None));
 }
 
 #[test]

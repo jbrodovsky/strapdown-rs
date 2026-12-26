@@ -71,6 +71,7 @@ pub mod fixed_wing;
 pub mod ground;
 pub mod gusts;
 pub mod launcher;
+mod limits;
 pub mod multirotor;
 pub mod plant;
 pub mod quad_plane;

@@ -428,7 +428,7 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
     /// # Errors
     ///
     /// Returns [`NavError::NonFinite`] if a number of `water` is a NaN or an infinity, and [`NavError::Invalid`] if its
-    /// density is negative.
+    /// density isn't more than zero.
     pub fn with_water(mut self, water: Water) -> Result<Self, NavError> {
         water.check()?;
         self.water = Some(water);
@@ -439,6 +439,8 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
     ///
     /// This is a boat at its pier: neither the current nor the waves move it, and its propellers can turn. A program can
     /// align its navigation then, which a boat that rocks and drifts makes hard.
+    ///
+    /// **Call it before the first step.** It stops any vehicle at once, also one that flies, and takes it off its launcher.
     #[must_use]
     pub fn moored(mut self) -> Self {
         let body = &mut self.moving.body;
@@ -457,7 +459,7 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
     pub fn launch(&mut self) -> Result<(), NavError> {
         let waiting = self.rail.as_mut().filter(|rail| rail.is_waiting());
         let rail = waiting.ok_or(NavError::Invalid {
-            what: "launch: no aircraft waits on a launcher",
+            what: "launch: nothing holds the vehicle",
         })?;
         rail.launch(self.time);
         Ok(())

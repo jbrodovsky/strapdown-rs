@@ -49,6 +49,8 @@
 //! - How the boat changes the waves, and waves that aren't long compared to it. Each acts as if the surface were flat over
 //!   the length of the boat, with the slope and the motion that it has below the centre of mass. The ones that the boat
 //!   makes itself are part of its drag.
+//! - Going under. What lifts it grows with the depth, also when a real boat has no more hull to push under, so it always comes up
+//!   again. The water has no bottom either.
 //! - Capsizing. What rights it grows up to a roll of 90 degrees, while a real boat gives up much earlier.
 //! - Propellers that push less the faster the boat is, and those that come out of the water one by one. A boat that is more
 //!   than half way out of the water gradually loses everything but its weight.
@@ -90,6 +92,7 @@ use strapdown::uom::si::f64::{AngularVelocity, Area, Length, Mass, MassDensity, 
 use strapdown::uom::si::{angular_velocity, area, length, mass, time, volume};
 use strapdown::{Body, NavError, Position, Vec3};
 
+use crate::limits::command_within;
 use crate::{Airframe, Conditions, Loads, MassProperties, WaterRelative};
 
 /// Into how many strips the drag of crossing water cuts a hull.
@@ -102,6 +105,9 @@ const STRIPS: u32 = 20;
 ///
 /// The six numbers of [`added_mass`](Self::added_mass) and of [`damping`](Self::damping) are for the motion forward, right
 /// and down, and for the turns about these axes. They hold at the [middle](Self::middle).
+///
+/// Nothing checks the numbers of a boat of your own. Ones that make no sense can show up as an error of the first steps, or as a
+/// boat that doesn't float well.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Boat {
     /// The mass and the inertia of the whole boat, without the water that moves with it.
@@ -419,8 +425,7 @@ impl Propellers {
 
     /// The closest speed to `asked` that they can do, in rad/s.
     const fn limited(&self, asked: AngularVelocity) -> f64 {
-        // Not with `clamp`, which panics if a limit is a NaN.
-        asked.value.max(-self.max_reverse_speed.value).min(self.max_speed.value)
+        command_within(asked.value, -self.max_reverse_speed.value, self.max_speed.value)
     }
 }
 

@@ -90,6 +90,7 @@ use strapdown::uom::si::{force, length, mass};
 use strapdown::{Ecef, NavError, Position, Vec3, gravity};
 
 use crate::fixed_wing::{self, Airflow, Propeller, WING_SPAN, stalled};
+use crate::limits::command_within;
 use crate::multirotor::PLACES;
 use crate::{Aerosonde, Airframe, Conditions, ContactPoint, FixedWingActuators, Loads, MassProperties};
 
@@ -146,10 +147,11 @@ impl QuadPlane {
         })
     }
 
-    /// Its states after `actuators` have been held for a while. A demand past a limit ends at the limit.
+    /// Its states after `actuators` have been held for a while. A demand past a limit ends at the limit, and one that isn't
+    /// finite is a NaN.
     pub fn settled(actuators: &QuadPlaneActuators) -> SVector<f64, 8> {
         let [front_right, back_left, front_left, back_right] =
-            actuators.rotors.map(|throttle| throttle.clamp(0.0, 1.0));
+            actuators.rotors.map(|throttle| command_within(throttle, 0.0, 1.0));
         let [elevator, aileron, rudder, throttle] = Aerosonde::settled(&actuators.wing).into();
         SVector::from([
             front_right,

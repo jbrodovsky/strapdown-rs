@@ -302,7 +302,7 @@ fn an_aircraft_that_is_launched_over_ground_can_land_on_it() {
 #[test]
 fn only_an_aircraft_that_waits_on_a_launcher_can_be_launched() {
     let nothing_waits = Err(NavError::Invalid {
-        what: "launch: no aircraft waits on a launcher",
+        what: "launch: nothing holds the vehicle",
     });
     let mut flight = waiting_on(launcher());
     assert_eq!(flight.launch(), Ok(()));

@@ -88,6 +88,7 @@ use strapdown::uom::si::f64::{AngularVelocity, Force, Length, Mass, MassRate, Ti
 use strapdown::uom::si::{angular_velocity, force, length, mass, mass_rate, time};
 use strapdown::{NavError, Vec3};
 
+use crate::limits::command_within;
 use crate::{Airframe, Conditions, ContactPoint, Loads, MassProperties};
 
 /// A multirotor with four rotors in an X. The [module](self) says which motor is where, and has the equations.
@@ -220,12 +221,7 @@ impl Airframe<4> for Multirotor {
         _conditions: &Conditions,
     ) -> SVector<f64, 4> {
         let highest = self.rotors.max_speed.value;
-        // Not with `clamp`, which panics when the highest speed is negative or a NaN.
-        let commands = SVector::from(commands.map(|command| match command.value {
-            backwards if backwards < 0.0 => 0.0,
-            too_fast if too_fast > highest => highest,
-            speed => speed,
-        }));
+        let commands = SVector::from(commands.map(|command| command_within(command.value, 0.0, highest)));
         commands.zip_map(speeds, |command, speed| {
             let time = if command > speed {
                 self.rotors.speed_up_time
