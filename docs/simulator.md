@@ -192,6 +192,10 @@ in the air, a step of 1 ms never changed the force by more than 0.0058 g
 
 ![The height stays near 40 m, while the airspeed goes up to 25 m/s and back. Meanwhile the weight goes over from the rotors to the wing and back.](figures/quad_plane.svg)
 
+**In a descent, its rotors lift as in a hover.** The propeller has no numbers for air that comes from below, so the model takes it for
+still. A real rotor changes its lift there and can sink into its own wash. The landing above is slow, at half a metre per second, but don't use this
+model to find out how fast an aircraft can come down.
+
 The wing, the motors and the propellers have published numbers. **Where the rotors are and what they weigh is our choice**, and no real
 aircraft was measured for it.
 
