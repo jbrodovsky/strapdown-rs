@@ -1,7 +1,7 @@
 //! What the filter of a [`PlanarNavigator`](super::PlanarNavigator) estimates, and how that goes on by itself.
 
 use estimate::model::{GaussianProcess, LinearizeProcess, ProcessModel};
-use nalgebra::{Rotation2, SMatrix, SVector, Vector2};
+use nalgebra::{Rotation2, SMatrix, SVector, Vector2, Vector3};
 
 /// How many numbers a [`PlanarState`] has.
 pub(super) const STATES: usize = 11;
@@ -80,6 +80,11 @@ impl PlanarState {
     /// The position along north and east.
     pub(super) const fn position(&self) -> Vector2<f64> {
         Vector2::new(self.north, self.east)
+    }
+
+    /// The speeds ahead and to the right, and the turn rate.
+    pub(super) const fn rates(&self) -> Vector3<f64> {
+        Vector3::new(self.forward, self.right, self.turn_rate)
     }
 
     /// From the body axes to north and east.

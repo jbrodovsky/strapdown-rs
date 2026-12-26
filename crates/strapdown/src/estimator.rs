@@ -100,6 +100,13 @@ pub trait Estimator {
     fn rate(&self) -> Option<Vec3<Body, AngularRate>> {
         None
     }
+
+    /// Whether the motion comes from one or several IMUs. An estimator that goes by one IMU needs all of its samples, and
+    /// has no [`rate`](Self::rate). A [`RedundantIns`](crate::RedundantIns) goes by IMUs and has a rate all the same. The
+    /// default is right for all others.
+    fn goes_by_imu(&self) -> bool {
+        self.rate().is_none()
+    }
 }
 
 /// What became of one measurement.
@@ -149,6 +156,10 @@ pub enum MeasurementKind {
     BaroHeight,
     /// The turn about the vertical that a magnetometer shows.
     MagHeading,
+    /// How fast the vehicle moves through the air, by its airspeed sensor.
+    Airspeed,
+    /// That the vehicle [doesn't slip sideways](crate::InsConfig::sideslip) through the air.
+    Sideslip,
     /// A position from this source, which is no GNSS receiver: a [`PositionFix`](crate::PositionFix), or a
     /// [`CustomMeasurement`](crate::CustomMeasurement) that shows as much.
     Position(SourceId),

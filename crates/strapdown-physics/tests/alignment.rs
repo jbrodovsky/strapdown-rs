@@ -30,7 +30,7 @@ use strapdown_physics::{
 };
 
 use common::{
-    IMU_INTERVAL, Matrix19, RUNS, TICK, config, degrees, earth_field, ekf, every_seed, height_bias, mean, meters,
+    IMU_INTERVAL, RUNS, Square, TICK, config, degrees, earth_field, ekf, every_seed, height_bias, mean, meters,
     microteslas, origin, sensor_errors, start_near, start_sigmas, ukf,
 };
 
@@ -1088,7 +1088,7 @@ fn a_field_nearby_stays_hidden_where_it_only_turns_the_earths() {
 
 // The flight after it.
 
-type MakeFilter<F> = fn(NavState19<f64>, &Matrix19) -> F;
+type MakeFilter<F> = fn(NavState19<f64>, &Square<19>) -> F;
 
 /// How right a filter is at one moment of a flight.
 #[derive(Clone, Copy)]

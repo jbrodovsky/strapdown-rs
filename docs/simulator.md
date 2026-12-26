@@ -35,7 +35,7 @@ change as it burns fuel or drops a stage.
 | Vehicles | `Multirotor::x500()` with the numbers of PX4's x500, and the `Aerosonde` of Beard and McLain, *Small Unmanned Aircraft* |
 | Wind | calm, steady, changing with the height, or with gusts of the Dryden model |
 | Ground | flat, with friction. `Launcher` throws an aircraft |
-| Sensors | IMU, GNSS, barometer, magnetometer, airspeed, range finder, odometry, motion capture. Each has noise and, but for the IMU, a delay. Most have a bias and a limit. The errors of the receiver can last, and it can have gaps |
+| Sensors | IMU, GNSS, barometer, magnetometer, airspeed, range finder, odometry, motion capture. Each has noise and, but for the IMU, a delay. Most have a bias and a limit. The errors of the receiver can come from the satellites over it |
 
 ## Sensors that can be bought
 
@@ -46,15 +46,76 @@ So that a simulation can start from a real part and not from made-up numbers:
 | `ImuModel::Lsm6dso` | ST LSM6DSO, as in phones | 80 µg/√Hz, 3.8 mdps/√Hz |
 | `ImuModel::Icm42688p` | TDK ICM-42688-P, as in autopilots | 70 µg/√Hz, 2.8 mdps/√Hz |
 | `ImuModel::Bmi088` | Bosch BMI088, as in autopilots | 175 µg/√Hz, 14 mdps/√Hz |
-| `ImuModel::Adis16495` | Analog Devices ADIS16495-2, tactical grade | 17 µg/√Hz, 2.2 mdps/√Hz |
+| `ImuModel::Icm20602`, `Icm20649`, `Icm20689` | TDK, as in autopilots | 100, 285 and 150 µg/√Hz, 4, 17.5 and 6 mdps/√Hz |
+| `ImuModel::Bmi055` | Bosch BMI055, as in autopilots | 150 µg/√Hz, 14 mdps/√Hz |
+| `ImuModel::Adis16448`, `Adis16470` | Analog Devices, industrial grade | 14.5 and 8 °/h of bias instability |
+| `ImuModel::Adis16495` | Analog Devices ADIS16495-2, tactical grade | 17 µg/√Hz, 2.2 mdps/√Hz, 1.6 °/h |
 | `GnssErrors::zed_f9p_rtk()` | u-blox ZED-F9P with an RTK fix | 1 cm for half of the fixes, 8 a second |
 | `BaroErrors::bmp388()` | Bosch BMP388, set up for a drone | 1.3 Pa of noise, 50 Pa of bias |
 | `MagErrors::rm3100()` | PNI RM3100 | 15 nT of noise |
 
-`ImuModel::errors()` has the noise and the range, and `uncalibrated()` also the offsets that the part has when it comes from the shop.
+`ImuModel::errors()` has the noise and the range, and `uncalibrated()` also the offsets, scale errors and misalignments that the part has
+when it comes from the shop. `filter_noise()` says what a filter should be told.
 Each says in its documentation which datasheet its numbers are from, and in which conditions they hold.
 
-**What a datasheet leaves out is left out here, too.** No walk of the bias is set, because the datasheets don't give one.
+**What a datasheet leaves out is left out here, too.** Those of cheap parts don't say how the bias moves in a run, so in the simulation
+it doesn't. `filter_noise()` then takes the walk of its grade.
+
+## Grades of IMU
+
+Often the question isn't which part to take, but how good it has to be. `ImuGrade` has a typical IMU of each of the five classes that the trade
+uses, and its documentation has every number, with its source. In a [scenario](tool/simulate.md#the-scenario), `imu = "tactical"` is one of them.
+
+| | Bias instability | Angular random walk | Off after 1 min | after 10 min | after 1 h |
+|---|---|---|---|---|---|
+| `Consumer` | 10 °/h | 0.3 °/√h | 1.8 km | 900 km | lost |
+| `Industrial` | 5 °/h | 0.2 °/√h | 460 m | 400 km | lost |
+| `Tactical` | 0.5 °/h | 0.1 °/√h | 28 m | 4.9 km | 310 km |
+| `Navigation` | 0.001 °/h | 0.002 °/√h | 0.75 m | 70 m | 870 m |
+| `Strategic` | 0.0001 °/h | 0.0005 °/√h | 0.06 m | 6.3 m | 130 m |
+
+The last three columns are of an INS that starts without any error, lies still and has no other sensor. A barometer holds its height. They are the root
+mean square of 40 runs. **A filter that has had GNSS does much better**, because by then it knows most of the bias.
+
+![The Allan deviations of the five gyroscopes. The dots of the simulated ones lie on the lines that their numbers give](figures/imu_grades_allan.svg)
+
+![The horizontal error against time for the five grades, both as powers of ten](figures/imu_grades_drift.svg)
+
+An axis of a simulated IMU has white noise, a bias at the start, a random walk of that bias, a bias instability, a scale error and a
+misalignment, and the gyroscope feels the specific force. **The mount doesn't shake**: `with_vibration` is a number of its own, and on
+a real vehicle often the largest.
+
+!!! warning "No filter here knows of scale errors"
+
+    In 300 runs of a consumer IMU on a vehicle that rolls from side to side, the squared error of the attitude was up to 47 times what the
+    filter stated. With five times the noise it was still 19 times. It was 1 with a tactical IMU. The position was as wrong as stated until the fixes stopped.
+
+## A receiver with satellites
+
+With `sky`, the errors of a fix aren't drawn for north, east and down. Each satellite has errors of its range, and the fix is what a receiver
+makes of them:
+
+```rust
+--8<-- "crates/strapdown-examples/examples/gnss_sky.rs:receivers"
+```
+
+![An hour of fixes. Errors that are new in every fix scatter around zero, those under an open sky wander, and those in a street jump by tens of metres](figures/gnss_sky.svg)
+
+| 50 hours with other satellites each | Across, 50 % | 95 % | Height, 50 % | 95 % |
+|---|---|---|---|---|
+| new in every fix | 1.2 m | 2.4 m | 1.4 m | 3.9 m |
+| open sky | 1.1 m | 2.4 m | 1.3 m | 4.2 m |
+| street of 20 m between houses of 20 m | 4.4 m | 11.1 m | 11.6 m | 27.5 m |
+
+The first two are of the same size. But a filter can average the first ones away, and not the second.
+
+- **The satellites** are those of GPS, Galileo, GLONASS and BeiDou, on circular orbits.
+- **What is wrong with a range** is the orbit and the clock, what a standard correction leaves of the delays in the ionosphere and the
+  troposphere, reflected signals, and noise.
+- **A street** hides low satellites, and lets some signals in by a detour off the houses. The receiver doesn't know, and states too small an error.
+
+The GPS standard says that receivers of today are good to 3 m across and to 5 m in height, for 95 % of the time. We chose one of the numbers,
+the slope of the ionosphere's error, to be near that. The street wasn't compared with recordings.
 
 ## A robot on wheels
 
@@ -105,5 +166,7 @@ is controlled. [The full comparison](https://github.com/jbrodovsky/strapdown-rs/
 - The aircraft: the air that the propeller blows over the tail.
 - The ground: anything that isn't flat. A hard landing breaks nothing.
 - A battery, and motors that fail.
+- The IMU: temperature, and a bias from vibration.
+- The receiver: its own filter, which smooths the fixes of real ones, loss of lock, carrier phase, and jamming.
 
 A controller that flies here hasn't flown. It has only passed the first test.

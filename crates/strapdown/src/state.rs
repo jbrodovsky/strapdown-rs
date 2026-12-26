@@ -5,13 +5,14 @@
 
 use estimate::manifold::so3::{Left, So3};
 use estimate::manifold::{Manifold, Tangent};
-use nalgebra::{Const, RealField, SMatrix, SVector, UnitQuaternion, Vector3};
+use nalgebra::allocator::Allocator;
+use nalgebra::{Const, DefaultAllocator, Matrix3, OMatrix, RealField, SMatrix, SVector, UnitQuaternion, Vector3};
 use uom::si::f64::{Length, Time};
 use uom::si::length;
 
 use crate::{
-    AngularRate, Body, Ecef, LinearAcceleration, LinearVelocity, MagneticField, Motion, Position, Rot, RotationVector,
-    Vec3, earth_rate, gravity,
+    AngularRate, Body, Ecef, LinearAcceleration, LinearVelocity, MagneticField, Motion, Ned, Position, Rot,
+    RotationVector, Vec3, earth_rate, gravity,
 };
 
 /// The state of the navigation system.
@@ -19,7 +20,7 @@ use crate::{
 /// Position, velocity and attitude are always `f64`. The sensor biases and the `E` extra states
 /// have the filter's scalar type `T`. `N` is the number of dimensions of the error state and must
 /// be `15 + E`: three each for position, velocity, attitude, accelerometer bias and gyroscope
-/// bias, then the extra states. `E` is 0, 1 or 4. A program with another `E` or `N` does not build.
+/// bias, then the extra states. `E` is 0, 1, 4 or 6. A program with another `E` or `N` does not build.
 ///
 /// # Extra states
 ///
@@ -29,20 +30,25 @@ use crate::{
 ///   true one. It holds what the weather and the geoid do to [`pressure_height`](crate::pressure_height).
 /// - With four, the other three are **the bias of the magnetometer**, in teslas along forward, right and down: what it
 ///   reads above the Earth's field. It holds the field of iron and currents on board, which turns with the vehicle.
+/// - With six, the last two are **the wind** where the vehicle is, in m/s: how the air moves towards the north and the
+///   east. An airspeed sensor says nothing of the velocity over the ground without it.
 ///
-/// [`BaroModel`](crate::BaroModel) uses the first and [`MagModel`](crate::MagModel) the others. An [`Ins`](crate::Ins)
+/// [`BaroModel`](crate::BaroModel) uses the first, [`MagModel`](crate::MagModel) the next three, and
+/// [`AirspeedModel`](crate::AirspeedModel) and [`SideslipModel`](crate::SideslipModel) the wind. An [`Ins`](crate::Ins)
 /// fuses a sensor only if its states are there.
 ///
 /// A filter needs the deviation of each at the start, which are
 /// [`StartSigmas::baro_bias`](crate::StartSigmas::baro_bias) and
 /// [`StartSigmas::mag_bias`](crate::StartSigmas::mag_bias), and their random walks in [`InsNoise`](crate::InsNoise). A
-/// filter with a magnetometer but no barometer has the first state too, with any deviation above zero.
+/// filter with a magnetometer but no barometer has the first state too, with any deviation above zero. The same goes for
+/// one with an airspeed sensor but without one of the others. Nobody has to state the wind: a
+/// [`StartState`](crate::StartState) takes it for zero, with a deviation of 10 m/s along each axis.
 ///
 /// # Error state
 ///
 /// As a [`Manifold`], the state takes an error of `N` elements in the order position, velocity, attitude, accelerometer
-/// bias, gyroscope bias, extra states. They are in SI units: metres, m/s, radians, m/s^2, rad/s, and metres and teslas
-/// for the extra states. All but the attitude add. The attitude error `psi` is a rotation vector about the Earth-fixed
+/// bias, gyroscope bias, extra states. They are in SI units: metres, m/s, radians, m/s^2, rad/s, and metres, teslas
+/// and m/s for the extra states. All but the attitude add. The attitude error `psi` is a rotation vector about the Earth-fixed
 /// axes: `q+ = Exp(psi) q`.
 ///
 /// # Examples
@@ -111,8 +117,8 @@ pub struct NavState<T: RealField + Copy, const E: usize, const N: usize> {
     accel_bias: Vector3<T>,
     /// In rad/s, along the body axes.
     gyro_bias: Vector3<T>,
-    /// The [biases of a barometer and of a magnetometer](Self#extra-states), in m and in T along the body axes. The
-    /// mechanization holds them constant.
+    /// The [biases of a barometer and of a magnetometer, and the wind](Self#extra-states), in m, in T along the body axes
+    /// and in m/s along north and east. The mechanization holds them constant.
     extra: SVector<T, E>,
 }
 
@@ -125,11 +131,17 @@ pub type NavState16<T> = NavState<T, 1, 16>;
 /// A [`NavState`] with four extra states: the biases of a barometer and of a magnetometer.
 pub type NavState19<T> = NavState<T, 4, 19>;
 
+/// A [`NavState`] with six extra states: the biases of a barometer and of a magnetometer, and the wind.
+pub type NavState21<T> = NavState<T, 6, 21>;
+
+/// Where the wind begins in the error state, if it is there.
+pub(crate) const WIND_STATES: usize = 19;
+
 impl<T: RealField + Copy, const E: usize, const N: usize> NavState<T, E, N> {
     /// Fails the build if there is no such state. Every function that relies on `E` or `N` names this constant.
     pub(crate) const DIMENSIONS_AGREE: () = assert!(
-        N == 15 + E && matches!(E, 0 | 1 | 4),
-        "a NavState needs 0, 1 or 4 extra states, and N == 15 + E"
+        N == 15 + E && matches!(E, 0 | 1 | 4 | 6),
+        "a NavState needs 0, 1, 4 or 6 extra states, and N == 15 + E"
     );
 
     /// The state with this position, velocity and attitude. Its biases and extra states are zero.
@@ -174,7 +186,17 @@ impl<T: RealField + Copy, const E: usize, const N: usize> NavState<T, E, N> {
     /// stays as it is.
     #[must_use]
     pub fn with_mag_bias(mut self, bias: Vec3<Body, MagneticField>) -> Self {
-        for (state, number) in self.extra.iter_mut().skip(1).zip(bias.si()) {
+        for (state, number) in self.extra.iter_mut().skip(1).take(3).zip(bias.si()) {
+            *state = narrow(*number);
+        }
+        self
+    }
+
+    /// This state with another [wind](Self::wind), rounded to `T`. What it has along down is left out. One without those
+    /// states stays as it is.
+    #[must_use]
+    pub fn with_wind(mut self, wind: Vec3<Ned, LinearVelocity>) -> Self {
+        for (state, number) in self.extra.iter_mut().skip(4).zip(wind.si()) {
             *state = narrow(*number);
         }
         self
@@ -201,6 +223,13 @@ impl<T: RealField + Copy, const E: usize, const N: usize> NavState<T, E, N> {
     pub fn mag_bias(&self) -> Option<Vec3<Body, MagneticField>> {
         let [forward, right, down] = [1, 2, 3].map(|index| self.extra.get(index).copied().map(wide));
         Some(Vec3::from_si(Vector3::new(forward?, right?, down?)))
+    }
+
+    /// The wind where the vehicle is: how the air moves over the ground. It has no part along down. `None` if there are
+    /// fewer than six [extra states](Self#extra-states).
+    pub fn wind(&self) -> Option<Vec3<Ned, LinearVelocity>> {
+        let [north, east] = [4, 5].map(|index| self.extra.get(index).copied().map(wide));
+        Some(Vec3::from_si(Vector3::new(north?, east?, 0.0)))
     }
 
     /// This state with its biases and extra states converted to the scalar type `U`, for example
@@ -257,14 +286,55 @@ impl<T: RealField + Copy, const E: usize, const N: usize> Manifold for NavState<
         error.fixed_rows_mut::<E>(15).copy_from(&(self.extra - base.extra));
         error
     }
+
+    /// Only the attitude is curved, so the rest is the identity. Without this, a filter would find it by moving the state
+    /// along each of its dimensions, both ways.
+    fn reset_jacobian(&self, correction: &Tangent<Self>) -> Option<OMatrix<T, Const<N>, Const<N>>>
+    where
+        DefaultAllocator: Allocator<Const<N>, Const<N>>,
+    {
+        let turn: Vector3<f64> = correction.fixed_rows::<3>(6).into_owned().map(wide);
+        let mut jacobian = OMatrix::<T, Const<N>, Const<N>>::identity();
+        let of_attitude = left_jacobian(&turn).map(narrow);
+        jacobian.view_mut((6, 6), (3, 3)).copy_from(&of_attitude);
+        Some(jacobian)
+    }
 }
 
-/// The part of `all` for the first `N` error states of a [`NavState`] that has both extra biases. A state without one
-/// of the biases ignores its numbers in this way.
+/// How the rotation by `turn`, a rotation vector, changes if that changes a little: `exp(turn + small)` is
+/// `exp(left_jacobian(turn) * small) * exp(turn)`.
+fn left_jacobian(turn: &Vector3<f64>) -> Matrix3<f64> {
+    /// Below this angle, the first terms of the series are exact in `f64`, and the closed form isn't.
+    const SMALL: f64 = 1e-2;
+    let angle_squared = turn.norm_squared();
+    let angle = libm::sqrt(angle_squared);
+    let (once, twice) = if angle < SMALL {
+        let squared = angle_squared;
+        (
+            0.5 - squared / 24.0 + squared * squared / 720.0,
+            1.0 / 6.0 - squared / 120.0 + squared * squared / 5_040.0,
+        )
+    } else {
+        (
+            (1.0 - libm::cos(angle)) / angle_squared,
+            (angle - libm::sin(angle)) / (angle_squared * angle),
+        )
+    };
+    let cross = turn.cross_matrix();
+    Matrix3::identity() + cross * once + cross * cross * twice
+}
+
+/// The part of `all` for the first `N` error states of a [`NavState`] that has all extra states. A state without some
+/// of them ignores their numbers in this way.
 ///
 /// Fails the build if no state has `N` of them.
-pub(crate) fn first_states<const N: usize>(all: &SMatrix<f64, 19, 19>) -> SMatrix<f64, N, N> {
-    const { assert!(matches!(N, 15 | 16 | 19), "a NavState has 15, 16 or 19 error states") };
+pub(crate) fn first_states<const N: usize>(all: &SMatrix<f64, 21, 21>) -> SMatrix<f64, N, N> {
+    const {
+        assert!(
+            matches!(N, 15 | 16 | 19 | 21),
+            "a NavState has 15, 16, 19 or 21 error states"
+        );
+    };
     all.fixed_view::<N, N>(0, 0).into_owned()
 }
 
@@ -403,11 +473,38 @@ mod tests {
         axioms::check(&base, &target, &delta, 1e-8).unwrap();
     }
 
+    /// The Jacobian must be what the definition gives: move the correction along each dimension, both ways.
+    #[test]
+    fn the_reset_jacobian_is_that_of_small_steps() {
+        const STEP: f64 = 1e-6;
+        let position = place(48.0, 11.0, 500.0).to_ecef();
+        let start = NavState19::<f64>::new(position, Vec3::zeros(), Rot::from_raw(turn(0.3, -0.2, 2.0)));
+        for size in [0.0, 1e-9, 1e-4, 0.009_9, 0.010_1, 0.5, 3.0] {
+            let mut correction = SVector::<f64, 19>::repeat(0.01);
+            let along = Vector3::new(0.48, -0.6, 0.64);
+            correction.fixed_rows_mut::<3>(6).copy_from(&(along * size));
+            let end = start.boxplus(&correction);
+            let exact = start.reset_jacobian(&correction).unwrap();
+            for column in 0..19 {
+                let mut small = SVector::<f64, 19>::zeros();
+                small[column] = STEP;
+                let ahead = start.boxplus(&(correction + small)).boxminus(&end);
+                let behind = start.boxplus(&(correction - small)).boxminus(&end);
+                let numerical = (ahead - behind) / (2.0 * STEP);
+                // A position is only known to a nanometre, which is a thousandth of a step.
+                let limit = if column < 3 { 2e-3 } else { 1e-8 };
+                let error = (exact.column(column) - numerical).amax();
+                assert!(error < limit, "{error} in column {column} after a turn by {size}");
+            }
+        }
+    }
+
     #[test]
     fn the_error_state_satisfies_the_manifold_axioms() {
         check_axioms::<0, 15>();
         check_axioms::<1, 16>();
         check_axioms::<4, 19>();
+        check_axioms::<6, 21>();
     }
 
     #[test]

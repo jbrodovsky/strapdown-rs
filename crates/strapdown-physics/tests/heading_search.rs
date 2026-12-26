@@ -11,7 +11,7 @@ use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity
 use strapdown::{
     AccelBiasWalk, BaroBiasWalk, Estimator, Geodetic, GyroBiasWalk, HeadingSearch, Ins, InsConfig, InsNoise,
     LatitudeLongitude, MagBiasWalk, Micros, NavError, NavState15, Rot, SensorSample, SensorSource, StartBiases,
-    StartSigmas, StartState, Vec3,
+    StartSigmas, StartState, Vec3, WindWalk,
 };
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, Seed, SimulatedSensors, Weave};
 
@@ -33,6 +33,7 @@ fn imu_errors() -> ImuErrors {
 
 fn gnss_errors() -> GnssErrors {
     GnssErrors {
+        sky: None,
         position_ned: [1.5, 1.5, 3.0].map(Length::new::<length::meter>),
         velocity_ned: [0.1, 0.1, 0.2].map(Velocity::new::<velocity::meter_per_second>),
         interval: Micros(1_000_000),
@@ -84,6 +85,7 @@ fn navigation(start: &StartState) -> Result<Navigation, NavError> {
         gyro_bias: imu.gyro_bias_walk,
         baro_bias: BaroBiasWalk::from_si(0.0),
         mag_bias: MagBiasWalk::from_si(0.0),
+        wind: WindWalk::LIGHT_TURBULENCE,
     });
     let filter = Ekf::new(start.mean(), Dense::new(start.covariance()?)?)?.with_covariance_reset(true);
     Ins::new(filter, start.time, config)
