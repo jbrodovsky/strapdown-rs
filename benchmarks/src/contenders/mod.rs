@@ -73,7 +73,7 @@ pub const CONTENDERS: [Contender; 4] = [
 
 /// strapdown and EKF2 with every sensor that they can use of those in a log.
 ///
-/// Both use a barometer and a magnetometer. EKF2 also uses an airspeed sensor, which strapdown can't yet.
+/// Both use a barometer, a magnetometer and an airspeed sensor.
 pub const WITH_EVERY_SENSOR: [Contender; 2] = [strapdown::WITH_EVERY_SENSOR, ekf2::WITH_EVERY_SENSOR];
 
 /// `increment`, which ends at `time`, in equal parts of at most `longest`, each with its end.

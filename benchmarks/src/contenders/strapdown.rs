@@ -23,19 +23,25 @@ pub(super) const CONTENDER: Contender = Contender {
     start,
 };
 
-/// The same with a barometer and a magnetometer. It can't use an airspeed sensor.
+/// The same with a barometer, a magnetometer and an airspeed sensor. While the airspeed is above 8 m/s, it takes the vehicle
+/// for a plane that doesn't slip sideways, with the deviation that PX4 has for that. EKF2 is told the same.
 pub(super) const WITH_EVERY_SENSOR: Contender = Contender {
     name: "strapdown, all",
     start: |start, tuning| {
         let config = EstimatorConfig {
             baro: true,
             mag: true,
+            airspeed: true,
+            sideslip_deg: Some(EKF2_BETA_NOISE.to_degrees()),
             ..config(tuning)
         };
         Ok(Box::new(Strapdown(AnyIns::new(&config, start, Some(FIELD_DATE))?)))
     },
     ..CONTENDER
 };
+
+/// PX4's default for the deviation of the sideslip, in radians.
+const EKF2_BETA_NOISE: f64 = 0.3;
 
 /// The day for which the Earth's magnetic field is taken, whenever the log is from, because a log doesn't say.
 ///

@@ -10,7 +10,7 @@ use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity
 use strapdown::{
     AccelBiasWalk, BaroBiasWalk, Estimator, Geodetic, GyroBiasWalk, ImuId, ImuIncrement, ImuTrouble, Ins, InsConfig,
     InsNoise, LatitudeLongitude, MagBiasWalk, Micros, NavState15, RedundancyConfig, RedundantIns, SensorEvent,
-    SensorSample, SensorSource, SpareImuSample, StartBiases, StartSigmas, StartState, Vec3,
+    SensorSample, SensorSource, SpareImuSample, StartBiases, StartSigmas, StartState, Vec3, WindWalk,
 };
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, Seed, SimulatedSensors, Weave};
 
@@ -87,6 +87,7 @@ fn ins(truth: &NavState15<f64>) -> Nav {
         gyro_bias: imu.gyro_bias_walk,
         baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(0.0),
         mag_bias: MagBiasWalk::per_root_hour::<strapdown::uom::si::magnetic_flux_density::microtesla>(0.0),
+        wind: WindWalk::LIGHT_TURBULENCE,
     });
     let start = StartState {
         time: Micros(0),

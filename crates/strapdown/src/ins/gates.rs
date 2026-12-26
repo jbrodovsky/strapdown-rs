@@ -67,7 +67,7 @@ use crate::{NavError, Outcome};
 /// use core::num::NonZeroU32;
 /// use strapdown::uom::si::{acceleration, angular_velocity, length, magnetic_flux_density};
 /// use strapdown::{
-///     AccelBiasWalk, AccelNoise, BaroBiasWalk, GateConfig, GyroBiasWalk, GyroNoise, InsConfig, InsNoise, MagBiasWalk,
+///     AccelBiasWalk, AccelNoise, BaroBiasWalk, GateConfig, GyroBiasWalk, GyroNoise, InsConfig, InsNoise, MagBiasWalk, WindWalk,
 /// };
 ///
 /// let noise = InsNoise {
@@ -77,6 +77,7 @@ use crate::{NavError, Outcome};
 ///     gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-5),
 ///     baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(6.0),
 ///     mag_bias: MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.0),
+///     wind: WindWalk::LIGHT_TURBULENCE,
 /// };
 /// let default = GateConfig { probability: 0.999, inflation: 4.0, forced_after: NonZeroU32::new(5) };
 /// assert_eq!(InsConfig::new(noise).gate, Some(default));
@@ -178,6 +179,8 @@ pub(super) struct Gates<T> {
     pub(super) ground_velocity: Gate<T, Const<2>>,
     pub(super) height: Gate<T, Const<1>>,
     pub(super) heading: Gate<T, Const<1>>,
+    pub(super) airspeed: Gate<T, Const<1>>,
+    pub(super) sideslip: Gate<T, Const<1>>,
     /// For position fixes that are a reference, other than those of GNSS. All their sources share it.
     pub(super) reference: Gate<T, Const<3>>,
     /// For other fixes and custom measurements.
@@ -197,6 +200,8 @@ impl<T: RealField + Copy> Gates<T> {
             ground_velocity: config.gate()?,
             height: Gate::new(probability, only_reject).map_err(refused)?,
             heading: Gate::new(probability, only_reject).map_err(refused)?,
+            airspeed: Gate::new(probability, only_reject).map_err(refused)?,
+            sideslip: Gate::new(probability, only_reject).map_err(refused)?,
             reference: config.gate()?,
             others: PlainGates::new(probability).map_err(refused)?,
         })
