@@ -215,15 +215,15 @@ mod tests {
     /// Some numbers count only if a sensor is used, so each option is taken in beside an estimator that uses all of them.
     #[test]
     fn the_defaults_of_an_estimator_are_true() {
-        let sensors = ["baro", "mag", "standstill"];
-        let all = "kind = 'ekf'\nbaro = true\nmag = true\nstandstill = true\n";
+        let sensors = ["baro", "mag", "airspeed", "standstill"];
+        let all = "kind = 'ekf'\nbaro = true\nmag = true\nairspeed = true\nstandstill = true\n";
         let with_all: EstimatorConfig = read(all);
         let bare: EstimatorConfig = read("kind = 'ekf'");
         let mut count: usize = 0;
         for Entry { key, value, .. } in entries().into_iter().filter(|entry| entry.section == "estimator") {
             let line = format!("{key} = {value}");
             match key {
-                "kind" | "imu" => continue,
+                "kind" | "imu" | "sideslip_deg" => continue,
                 "imu_noise_scale" => {
                     let imu = "kind = 'ekf'\nimu = 'bmi088'\n";
                     let scaled: EstimatorConfig = read(&format!("{imu}{line}"));
@@ -258,6 +258,7 @@ mod tests {
             gate,
             baro,
             mag,
+            airspeed,
             standstill,
             gnss_scale,
             late_measurements,
@@ -265,7 +266,7 @@ mod tests {
             ..
         } = config;
         format!(
-            "{} {:?} {gate} {baro} {mag} {standstill} {gnss_scale} {late_measurements:?} {heading_search}",
+            "{} {:?} {gate} {baro} {mag} {airspeed} {standstill} {gnss_scale} {late_measurements:?} {heading_search}",
             config.name(),
             config.ins_config().unwrap()
         )

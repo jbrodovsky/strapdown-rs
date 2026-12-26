@@ -60,7 +60,9 @@ kind = "ekf"
 # What the output calls it. No two may have the same name. The default is its kind.
 #name = "ekf"
 
-# Which IMU it is, for its noise: "lsm6dso", "icm42688p", "bmi088" or "adis16495". No default.
+# Which IMU it is, for its noise. No default. A part: "lsm6dso", "icm20602", "icm20649", "icm20689", "icm42688p", "bmi055",
+# "bmi088", "adis16448", "adis16470" or "adis16495". Or a typical one of a grade: "consumer", "industrial", "tactical",
+# "navigation" or "strategic".
 #imu = "icm42688p"
 # What the noise of that IMU is multiplied by, because the vehicle shakes it. It needs `imu`.
 #imu_noise_scale = 1.0
@@ -68,7 +70,7 @@ kind = "ekf"
 # `strapdown noise` finds these four from a recording in which the IMU lay still. The defaults suit a phone in a car.
 #accel_noise_m_s2_per_sqrt_hz = 0.05
 #gyro_noise_rad_s_per_sqrt_hz = 1e-3
-# How fast their biases wander, per root second.
+# How fast their biases wander, per root second. These win too, where something is known of the bias of that IMU.
 #accel_bias_walk_m_s2_per_sqrt_s = 1e-3
 #gyro_bias_walk_rad_s_per_sqrt_s = 1e-5
 
@@ -100,6 +102,16 @@ kind = "ekf"
 #mag_bias_walk_ut_per_sqrt_h = 0.0
 # How far the field may be from the one that is expected, for all reasons but noise, in microteslas. It needs `mag = true`.
 #unmodeled_magnetic_field_ut = 5.0
+
+# Whether an airspeed sensor is used. The filter then estimates the wind too. The next three need this.
+#airspeed = false
+# The airspeed from which on the sensor is used, in m/s.
+#least_airspeed_m_s = 8.0
+# How fast the wind changes along north and east, in m/s per root second.
+#wind_walk_m_s_per_sqrt_s = 0.4
+# Only for an aircraft that flies on its wings, never for a multirotor: how far its nose is off from where it flies to through
+# the air, in degrees. No default: without it, no use is made of that.
+#sideslip_deg = 17.0
 
 # Whether to make use of the stops of a vehicle on the road. Not for boats and aircraft.
 #standstill = false
