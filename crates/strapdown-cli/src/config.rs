@@ -444,7 +444,7 @@ pub struct EstimatorConfig {
     /// Whether the estimator also learns the [scale errors and the misalignment](strapdown::ImuCalibration) of the IMU,
     /// from how the vehicle turns and accelerates while it has fixes. It starts from those that are usual for
     /// [`imu`](Self::imu), or for a cheap one that nobody has calibrated. That makes 18 states more, and each step of the
-    /// filter takes several times as long.
+    /// filter takes about nine times as long.
     #[serde(default)]
     pub imu_calibration: bool,
     /// For a vehicle on the ground: whether to make use of it when it [stands still](InsConfig::standstill). The noise at

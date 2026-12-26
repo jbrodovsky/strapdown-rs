@@ -642,8 +642,13 @@ fn a_filter_that_learns_the_calibration_of_its_imu_knows_its_attitude_and_drifts
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/simulate-calibration.toml");
     let mut scenario = Scenario::read(&path).unwrap();
     scenario.runs.count = 40;
+    // Told of more noise, a filter without the states knows its attitude too, but drifts more.
+    let mut careful = scenario.estimator[0].clone();
+    careful.name = Some("careful".into());
+    careful.imu_noise_scale = Some(10.0);
+    scenario.estimator.push(careful);
     let batch = simulate(&scenario, threads(4)).unwrap();
-    let [without, with] = [0, 1].map(|index| {
+    let [without, with, careful] = [0, 1, 2].map(|index| {
         let nees = batch.consistency(index).unwrap().moments[5].nees.attitude;
         let of_run =
             |run: &strapdown_cli::simulation::Run| run.results[index].as_ref().unwrap().errors.horizontal.largest;
@@ -657,6 +662,7 @@ fn a_filter_that_learns_the_calibration_of_its_imu_knows_its_attitude_and_drifts
     });
     assert!(without.0 > 10.0 && with.0 < 2.0, "{without:?} {with:?}");
     assert!(with.1 < 0.7 * without.1, "{without:?} {with:?}");
+    assert!(careful.0 < 2.0 && with.1 < 0.7 * careful.1, "{with:?} {careful:?}");
 }
 
 /// A vehicle that can't be made ends the simulation, with its seed.
