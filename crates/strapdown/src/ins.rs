@@ -161,6 +161,9 @@ pub struct InsConfig {
     /// less than the slowest airspeed at which the vehicle flies on its wings,** if it can do without them, as one that takes
     /// off vertically does.
     ///
+    /// While the filter takes the vehicle to move through the air at less than 1 m/s, the samples are unused, too. They don't
+    /// say from where the wind comes, so it stays unknown until the vehicle moves.
+    ///
     /// It has no use without an airspeed sensor.
     pub least_airspeed: Velocity,
     /// For an **aircraft that flies on its wings**: how far its nose is off from where it flies to through the air, as the

@@ -122,6 +122,9 @@ fn variance<T: RealField + Copy>(sigma: Velocity, what: &'static str) -> Result<
     Ok(narrow(sigma.value * sigma.value))
 }
 
+/// The slowest motion through the air, in m/s, whose direction means something. Next to zero it is rounding.
+const LEAST_AIRFLOW: f64 = 1.0;
+
 /// The true airspeed at which a vehicle at `height` has this dynamic pressure, and how far it is off if the pressure is off
 /// by `sigma`. The air is that of a [standard day](standard_atmosphere).
 ///
@@ -140,6 +143,12 @@ fn through_air<T: RealField + Copy, const E: usize, const N: usize>(
 ) -> Option<Vec3<Ecef, LinearVelocity>> {
     let to_ecef = Geodetic::from_ecef(&state.position).ok()?.ned_to_ecef();
     Some(state.velocity - to_ecef * state.wind().unwrap_or_else(Vec3::zeros))
+}
+
+/// Whether `state` moves through the air fast enough to say from where the air comes, so that a measured airspeed can correct
+/// it. A vehicle that hovers in an unknown wind doesn't, whatever its sensor reads.
+pub(crate) fn has_airflow<T: RealField + Copy, const E: usize, const N: usize>(state: &NavState<T, E, N>) -> bool {
+    through_air(state).is_some_and(|air| air.norm().value >= LEAST_AIRFLOW)
 }
 
 /// The derivative of a measurement of how the vehicle moves through the air: with respect to that velocity, `by_velocity`, and
