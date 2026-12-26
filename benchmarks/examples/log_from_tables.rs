@@ -11,7 +11,7 @@ use std::fs;
 use std::path::Path;
 
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
-use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, velocity};
 use strapdown::{
     Body, Covariance, FixVelocity, Geodetic, GnssFix, ImuIncrement, LatitudeLongitude, Micros, Ned, RollPitchHeading,
     Rot, SensorEvent, SensorSample, StartBiases, StartSigmas, StartState, Vec3,
@@ -88,8 +88,9 @@ fn start([time, latitude, longitude, height, roll, pitch, heading]: [f64; 7]) ->
             heading: Angle::new::<angle::degree>(6.0),
             accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.3),
             gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(0.01),
-            baro_bias: Length::default(),
-            mag_bias: MagneticFluxDensity::default(),
+            // The log has neither sensor, but a filter that could use them asks for these.
+            baro_bias: Length::new::<length::meter>(10.0),
+            mag_bias: MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(5.0),
         },
     })
 }

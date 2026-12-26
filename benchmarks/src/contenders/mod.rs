@@ -19,6 +19,8 @@ use ::strapdown::{
     MeasurementReport, Micros, NavError, Ned, Outcome, Quantity, StartState, UnitOf, Vec3,
 };
 
+use crate::degradation::Degradation;
+
 /// The noise settings of a filter, in the same units for all of them.
 ///
 /// Each contender turns them into its filter's own units.
@@ -36,6 +38,8 @@ pub struct Tuning {
     /// What the standard deviations that the GNSS receiver states are multiplied by, for position and
     /// velocity.
     pub gnss_scale: f64,
+    /// What is wrong with the sensors. A contender may only use how late the fixes come.
+    pub degradation: Degradation,
 }
 
 /// An estimator that can say that its solution should not be used.

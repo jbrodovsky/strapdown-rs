@@ -32,6 +32,7 @@ use strapdown::{
 };
 
 use super::{Contender, Navigator, Test, Tuning, components, fix_position, fix_velocity, parts, report_of, vector};
+use crate::degradation::Degradation;
 
 /// fusion-nav, as its version 0.1.0 is published.
 pub(super) const CONTENDER: Contender = Contender {
@@ -43,6 +44,7 @@ pub(super) const CONTENDER: Contender = Contender {
         accel_bias_walk: 2.2e-3,
         gyro_bias_walk: 1.1e-4,
         gnss_scale: 1.0,
+        degradation: Degradation::NONE,
     },
     start,
 };
