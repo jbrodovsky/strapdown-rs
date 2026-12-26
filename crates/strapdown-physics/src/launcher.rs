@@ -146,6 +146,15 @@ pub(crate) struct Rail {
 }
 
 impl Rail {
+    /// What holds a vehicle where it is until its launch, and then lets go of it at once.
+    pub(crate) fn mooring() -> Self {
+        Self {
+            acceleration: Vec3::zeros(),
+            duration: Time::default(),
+            launched_at: None,
+        }
+    }
+
     /// Whether the aircraft still waits for its launch.
     pub(crate) const fn is_waiting(&self) -> bool {
         self.launched_at.is_none()

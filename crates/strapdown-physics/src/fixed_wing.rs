@@ -138,6 +138,7 @@ use strapdown::uom::si::f64::{Angle, Length, Mass, MassDensity};
 use strapdown::uom::si::{length, mass};
 use strapdown::{Body, LinearVelocity, NavError, Vec3};
 
+use crate::limits::command_within;
 use crate::{Airframe, Conditions, ContactPoint, Loads, MassProperties};
 
 // The airframe.
@@ -348,14 +349,15 @@ impl Aerosonde {
         })
     }
 
-    /// Its states after `actuators` have been held for a while. A demand past a limit ends at the limit.
+    /// Its states after `actuators` have been held for a while. A demand past a limit ends at the limit, and one that isn't
+    /// finite is a NaN.
     pub fn settled(actuators: &FixedWingActuators) -> SVector<f64, 4> {
-        let surface = |angle: Angle| angle.value.clamp(-SURFACE_LIMIT, SURFACE_LIMIT);
+        let surface = |angle: Angle| command_within(angle.value, -SURFACE_LIMIT, SURFACE_LIMIT);
         Vector4::new(
             surface(actuators.elevator),
             surface(actuators.aileron),
             surface(actuators.rudder),
-            actuators.throttle.clamp(0.0, 1.0),
+            command_within(actuators.throttle, 0.0, 1.0),
         )
     }
 }

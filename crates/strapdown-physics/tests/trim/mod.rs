@@ -107,6 +107,7 @@ impl Trim {
             },
             air: through_air,
             ground: None,
+            water: None,
         };
         let Loads { force, torque } = aircraft.loads(&self.lag, &conditions);
         let down = Vec3::<Ned, LinearAcceleration>::north_east_down::<acceleration::meter_per_second_squared>(

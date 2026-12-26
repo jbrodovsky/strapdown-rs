@@ -80,6 +80,7 @@ use strapdown::uom::si::f64::{Angle, AngularVelocity, Force, Length, Mass, Power
 use strapdown::uom::si::{angle, angular_velocity, force, length, mass, power, time};
 use strapdown::{NavError, Ned, Position, Vec3};
 
+use crate::limits::{command_within, within};
 use crate::{Airframe, Conditions, Contact, ContactPoint, Loads, MassProperties};
 
 /// A tyre that rolls slower than this, in m/s, slips as if it rolled this fast. A car that stands still would otherwise
@@ -295,7 +296,7 @@ impl Wheel {
             let speed = along_path.norm();
             return along_path * (-most * libm::tanh(speed / BRAKE_SPEED) / speed.max(f64::MIN_POSITIVE));
         }
-        let along = limited(drive - brake * libm::tanh(rolling / BRAKE_SPEED), most);
+        let along = within(drive - brake * libm::tanh(rolling / BRAKE_SPEED), -most, most);
         let slip = libm::atan(sliding / libm::fabs(rolling).max(SLOWEST_SLIP));
         let left_over = libm::sqrt((most * most - along * along).max(0.0));
         forward * along - right * (left_over * libm::tanh(self.stiffness * slip))
@@ -317,12 +318,12 @@ impl Airframe<3> for Car {
     ) -> SVector<f64, 3> {
         let CarActuators { steering, drive, brake } = *actuators;
         let asked = SVector::from([
-            limited(steering.value, self.max_steering.value),
-            limited(drive.value, self.max_drive.value),
-            limited(brake.value, self.max_brake.value).max(0.0),
+            command_within(steering.value, -self.max_steering.value, self.max_steering.value),
+            command_within(drive.value, -self.max_drive.value, self.max_drive.value),
+            command_within(brake.value, 0.0, self.max_brake.value),
         ]);
         let mut rate = (asked - states) / self.lag.value;
-        rate.x = limited(rate.x, self.max_steering_rate.value);
+        rate.x = within(rate.x, -self.max_steering_rate.value, self.max_steering_rate.value);
         rate
     }
 
@@ -334,7 +335,8 @@ impl Airframe<3> for Car {
         let Some(ground) = conditions.ground else { return loads };
         let [steering, drive, brake] = (*states).into();
         let speed = conditions.body.velocity.norm().value;
-        let drive = limited(drive, self.max_power.value / speed.max(f64::MIN_POSITIVE));
+        let most = self.max_power.value / speed.max(f64::MIN_POSITIVE);
+        let drive = within(drive, -most, most);
         let wheels = self.wheels().map(|wheel| {
             let contact = wheel.point.touch(conditions);
             (wheel, contact)
@@ -386,16 +388,4 @@ impl Airframe<3> for Car {
 fn along_ground(pointing: Vec3<Ned, Position>) -> Option<Vector3<f64>> {
     let pointing = pointing.si();
     Vector3::new(pointing.x, pointing.y, 0.0).try_normalize(1e-6)
-}
-
-/// `number`, or `most` with its sign if it is larger than that. Not with `clamp`, which panics if `most` is negative or a
-/// NaN.
-const fn limited(number: f64, most: f64) -> f64 {
-    if number > most {
-        most
-    } else if number < -most {
-        -most
-    } else {
-        number
-    }
 }

@@ -71,6 +71,7 @@ fn turning_in(air: AirRelative, rate: Vec3<Body, AngularRate>) -> Conditions {
         },
         air,
         ground: None,
+        water: None,
     }
 }
 
