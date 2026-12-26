@@ -14,11 +14,12 @@ use super::custom::{CustomMeasurement, CustomUpdate, Fused};
 use super::gates::{self, Decision, Gates};
 use super::rest::{ImuMeans, RestModel, standing_velocity};
 use super::waiting::{Decisions, Measurement};
+use crate::airspeed::true_airspeed;
 use crate::state::narrow;
 use crate::{
-    AngularRate, BaroModel, BaroSample, Body, EcefPoint, FixVelocity, Geodetic, GnssFix, GroundPositionModel,
-    GroundVelocityModel, InsFilter, InsNoise, MagModel, MagSample, Motion, NavError, NavState, Outcome, PositionFix,
-    PositionModel, Vec3, VelocityFix, VelocityModel, pressure_height,
+    AirspeedModel, AirspeedSample, AngularRate, BaroModel, BaroSample, Body, EcefPoint, FixVelocity, Geodetic, GnssFix,
+    GroundPositionModel, GroundVelocityModel, InsFilter, InsNoise, MagModel, MagSample, Motion, NavError, NavState,
+    Outcome, PositionFix, PositionModel, SideslipModel, Vec3, VelocityFix, VelocityModel, pressure_height,
 };
 
 /// The motion over one step of the filter.
@@ -76,6 +77,7 @@ where
             }
             Measurement::Baro(sample) => *first = Some(self.update_height(sample)?),
             Measurement::Mag(sample) => *first = self.update_heading(config, sample)?,
+            Measurement::Airspeed { sample, .. } => *decisions = self.update_airspeed(config, sample)?,
             Measurement::Position(fix) => *first = Some(self.update_other_position(fix)?),
             Measurement::Velocity(fix) => *first = Some(self.update_other_velocity(fix)?),
             Measurement::Standing(standing) => {
@@ -171,6 +173,28 @@ where
         });
         let measurement = EcefPoint::new(fix.position);
         Ok(gates::update(&mut self.filter, gate, &model, &measurement)?)
+    }
+
+    /// Fuses an airspeed, and then that the vehicle doesn't slip sideways, if the config asks for that. Neither is used below
+    /// the [least airspeed](InsConfig::least_airspeed), or where the standard atmosphere has no air.
+    fn update_airspeed(&mut self, config: &InsConfig, sample: &AirspeedSample) -> Result<Decisions, NavError> {
+        let height = Geodetic::from_ecef(&self.filter.mean().position)?.height();
+        let Some([airspeed, sigma]) = true_airspeed(sample.dynamic_pressure, sample.sigma, height)
+            .filter(|[airspeed, _]| *airspeed >= config.least_airspeed)
+        else {
+            return Ok([None; 2]);
+        };
+        let model = AirspeedModel::new(sigma)?;
+        let gate = self.gates.as_mut().map(|gates| &mut gates.airspeed);
+        let measurement = Vector1::new(narrow(airspeed.value));
+        let on_airspeed = gates::update(&mut self.filter, gate, &model, &measurement)?;
+        let Some(sideslip) = config.sideslip else {
+            return Ok([Some(on_airspeed), None]);
+        };
+        let model = SideslipModel::new(airspeed, sideslip)?;
+        let gate = self.gates.as_mut().map(|gates| &mut gates.sideslip);
+        let on_sideslip = gates::update(&mut self.filter, gate, &model, &Vector1::zeros())?;
+        Ok([Some(on_airspeed), Some(on_sideslip)])
     }
 
     /// Updates the filter with a velocity that isn't from GNSS, unless its gate rejects that.

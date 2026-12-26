@@ -5,7 +5,7 @@ use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Magn
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, velocity};
 use strapdown::{
     AccelBiasWalk, BaroBiasWalk, Geodetic, GyroBiasWalk, InsConfig, InsNoise, LatitudeLongitude, MagBiasWalk, Micros,
-    NavError, NavSolution, NavState15, Ned, Rot, StartBiases, StartSigmas, StartState, Vec3,
+    NavError, NavSolution, NavState15, Ned, Rot, StartBiases, StartSigmas, StartState, Vec3, WindWalk,
 };
 use strapdown_physics::{GnssErrors, ImuErrors};
 
@@ -90,6 +90,7 @@ pub fn ins_config() -> InsConfig {
         gyro_bias: imu.gyro_bias_walk,
         baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(6.0),
         mag_bias: MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.0),
+        wind: WindWalk::LIGHT_TURBULENCE,
     })
 }
 

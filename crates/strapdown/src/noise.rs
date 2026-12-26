@@ -16,6 +16,7 @@
 //! | | rate random walk | deg/h per root hour | [`per_root_hour`](GyroBiasWalk::per_root_hour) |
 //! | [`BaroBiasWalk`] | none (the weather) | m per root hour | [`per_root_hour`](BaroBiasWalk::per_root_hour) |
 //! | [`MagBiasWalk`] | none (the vehicle) | uT per root hour | [`per_root_hour`](MagBiasWalk::per_root_hour) |
+//! | [`WindWalk`] | none (the weather) | m/s per root second | [`per_root_second`](WindWalk::per_root_second) |
 //!
 //! `uom` has no ug, mg or degree per hour. [`units`](crate::units) has them: `micro_standard_gravity`,
 //! `milli_standard_gravity` and `degree_per_hour`.
@@ -42,6 +43,8 @@
 //! not finite.
 
 use core::ops::Mul;
+
+use uom::si::f64::{Time, Velocity};
 
 use crate::quantity::{
     AngularRate, LinearAcceleration, LinearVelocity, MagneticField, Position, RotationVector, UnitOf,
@@ -268,6 +271,46 @@ densities! {
         per_root_second: MagneticField / ROOT_SECOND,
         /// `number` of the flux density `U` per root hour, which is divided by 60 to be per root second.
         per_root_hour: MagneticField / ROOT_HOUR,
+    }
+
+    /// The random walk of the wind along north and along east. The SI unit is m/s per root second.
+    ///
+    /// After `t` seconds, the wind has changed by a standard deviation of this number times the root of `t`. For a vehicle
+    /// that flies, that is also because it comes to where the wind is another.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use strapdown::WindWalk;
+    /// use strapdown::uom::si::f64::{Time, Velocity};
+    /// use strapdown::uom::si::{time, velocity};
+    ///
+    /// let walk = WindWalk::per_root_second::<velocity::meter_per_second>(0.4);
+    /// assert_eq!(walk, WindWalk::LIGHT_TURBULENCE);
+    /// // Gusts of 1 m/s, each of which lasts for 12.5 s.
+    /// let gusts = WindWalk::of_gusts(
+    ///     Velocity::new::<velocity::meter_per_second>(1.0),
+    ///     Time::new::<time::second>(12.5),
+    /// );
+    /// assert!((gusts.si() - walk.si()).abs() < 1e-12);
+    /// ```
+    WindWalk {
+        /// `number` of the velocity `U` per root second.
+        per_root_second: LinearVelocity / ROOT_SECOND,
+        /// `number` of the velocity `U` per root hour, which is divided by 60 to be per root second.
+        per_root_hour: LinearVelocity / ROOT_HOUR,
+    }
+}
+
+impl WindWalk {
+    /// 0.4 m/s per root second. It is the walk of gusts of 1 m/s that last for 12.5 s, about what the Dryden model has for a
+    /// light turbulence and an aircraft that flies with 15 to 20 m/s, 50 m above the ground.
+    pub const LIGHT_TURBULENCE: Self = Self(0.4);
+
+    /// The walk of gusts with the standard deviation `gust` and the time constant `lasting`. Over a time much shorter than
+    /// that, they change the wind as much as this walk does. Over a longer time the walk goes on, and the gusts don't.
+    pub fn of_gusts(gust: Velocity, lasting: Time) -> Self {
+        Self(gust.value * libm::sqrt(2.0 / lasting.value))
     }
 }
 
