@@ -16,10 +16,10 @@ use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Magn
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, velocity};
 use strapdown::{
     AccelBiasWalk, AccelNoise, AirspeedSample, BaroBiasWalk, BaroSample, Covariance, Estimator, FixVelocity,
-    GateConfig, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, Ins, InsConfig, InsFilter, InsNoise, LatitudeLongitude,
-    MagBiasWalk, MagSample, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, NavState15, Outcome,
-    Position, RangeSample, RollPitchHeading, SensorEvent, SensorSample, SensorSource, StartBiases, StartSigmas,
-    StartState, Vec3, WindWalk,
+    GateConfig, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, Ins, InsConfig, InsFilter, InsNoise, LastingGnssError,
+    LatitudeLongitude, MagBiasWalk, MagSample, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution,
+    NavState15, Outcome, Position, RangeSample, RollPitchHeading, SensorEvent, SensorSample, SensorSource, StartBiases,
+    StartSigmas, StartState, Vec3, WindWalk,
 };
 use strapdown_cli::OutcomeCounts;
 use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
@@ -317,7 +317,7 @@ fn code_and_config_give_identical_output() {
             inflation: 1.25,
             forced_after: NonZeroU32::new(3),
         }),
-        lasting_gnss_error: [1.0, 2.0, 3.0].map(Length::new::<length::meter>),
+        lasting_gnss_error: LastingGnssError::NorthEastDown([1.0, 2.0, 3.0].map(Length::new::<length::meter>)),
         ..InsConfig::new(noise)
     };
     let mean: NavState15<f64> = recording.0.mean();
@@ -983,6 +983,12 @@ fn settings_that_cannot_be_used_are_refused_before_any_output() {
         };
         refused(&config(&log, &output, &[estimator]), "gnss_lasting_error_ned_m");
     }
+    let both = EstimatorConfig {
+        gnss_lasting_error_ned_m: [1.0; 3],
+        gnss_lasting_error_as_stated: true,
+        ..ekf()
+    };
+    refused(&config(&log, &output, &[both]), "gnss_lasting_error_as_stated");
     for density in [-1e-3, f64::NAN] {
         let estimator = EstimatorConfig {
             gyro_noise_rad_s_per_sqrt_hz: Some(density),

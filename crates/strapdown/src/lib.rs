@@ -92,8 +92,8 @@ pub use heading_search::HeadingSearch;
 pub use health::{Doubt, HealthLimits, NavHealth, NavQuantity};
 pub use imu::{ImuIncrement, Motion};
 pub use ins::{
-    CustomMeasurement, CustomUpdate, DelayedHorizonIns, Fused, GateConfig, History, Ins, InsConfig, NoCustom, OnTime,
-    RestModel, RollbackIns, WithDelayedHorizon, WithRollback,
+    CustomMeasurement, CustomUpdate, DelayedHorizonIns, Fused, GateConfig, History, Ins, InsConfig, LastingGnssError,
+    NoCustom, OnTime, RestModel, RollbackIns, WithDelayedHorizon, WithRollback,
 };
 pub use mag::MagModel;
 pub use nalgebra;

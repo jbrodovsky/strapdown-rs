@@ -41,8 +41,8 @@ recording that is [shipped here](../tool/replay.md), both do about equally well.
 `NavSolution` has the state, and the covariances of position, velocity and attitude along north, east and down.
 
 **Out of the box, the stated uncertainty of the position is too small with a real GNSS receiver.** Its errors last from one fix to
-the next, and the filter takes them for independent. Say how large they are in `InsConfig::lasting_gnss_error`, and the solution
-adds them. [Simulated runs](../tool/simulate.md#errors-of-a-receiver-that-last) show how much that is.
+the next, and the filter takes them for independent. Set `InsConfig::lasting_gnss_error` to `LastingGnssError::AsStated`, and the
+solution adds what the receiver states of its newest fix. [Simulated runs](../tool/simulate.md#errors-of-a-receiver-that-last) show how much that is.
 
 ### The noise of the sensors
 
