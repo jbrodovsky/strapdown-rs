@@ -12,8 +12,8 @@ use std::thread;
 use strapdown::nalgebra::{UnitQuaternion, Vector3};
 use strapdown::uom::si::length;
 use strapdown::{
-    Body, Estimator, Geodetic, MeasurementReport, Micros, NavError, NavSolution, Rot, SensorEvent, SensorSample,
-    SensorSource, StartState, Vec3,
+    AngularRate, Body, Estimator, FixVelocity, Geodetic, GnssFix, LinearVelocity, MeasurementReport, Micros, NavError,
+    NavSolution, Position, Rot, SensorEvent, SensorSample, SensorSource, StartState, Vec3,
 };
 use strapdown_cli::log::{LogError, LogReader};
 use strapdown_cli::score::{ErrorSummary, Withhold, Withholding, score_estimator};
@@ -230,23 +230,46 @@ pub(crate) fn with_causes(error: &dyn Error) -> String {
 
 /// How often a contender said that its solution was not valid.
 #[derive(Clone, Copy, Debug, Default)]
-struct Validity {
+pub(crate) struct Validity {
     solutions: usize,
     not_valid: usize,
 }
 
 /// A contender during one run, in body axes that are level at its start.
-struct Entrant {
+pub(crate) struct Entrant {
     navigator: Box<dyn Navigator>,
     /// From the body axes of the recording to those that the navigator gets.
     level: Rot<Body, Body>,
     /// When the solutions begin to count.
     settled_at: Micros,
     validity: Rc<Cell<Validity>>,
+    /// From the IMU to the antenna, in the body axes of the recording, if the two are apart.
+    lever_arm: Option<Vec3<Body, Position>>,
+    /// How fast the vehicle turned in the newest IMU sample, in the same axes.
+    turning: Vec3<Body, AngularRate>,
 }
 
 impl Entrant {
-    fn start(
+    /// The same, for fixes of an antenna that is not where the IMU is.
+    pub(crate) fn with_lever_arm(self, lever_arm: Vec3<Body, Position>) -> Self {
+        Self {
+            lever_arm: Some(lever_arm),
+            ..self
+        }
+    }
+
+    /// Moves `fix` from the antenna to the IMU, with the attitude that the contender has now.
+    fn move_to_imu(&self, fix: &mut GnssFix) {
+        let Some(lever_arm) = self.lever_arm else { return };
+        let attitude = self.solution().attitude;
+        fix.position = fix.position - attitude * lever_arm;
+        if let FixVelocity::Full { velocity, .. } = &mut fix.velocity {
+            let around = self.turning.si().cross(lever_arm.si());
+            *velocity = *velocity - attitude * Vec3::<Body, LinearVelocity>::from_si(around);
+        }
+    }
+
+    pub(crate) fn start(
         contender: &Contender,
         tuning: &Tuning,
         start: &StartState,
@@ -262,6 +285,8 @@ impl Entrant {
             level,
             settled_at: Micros(start.time.0.saturating_add(SETTLING.0)),
             validity: Rc::clone(validity),
+            lever_arm: None,
+            turning: Vec3::zeros(),
         })
     }
 
@@ -286,9 +311,11 @@ impl Estimator for Entrant {
         let mut levelled = *event;
         match &mut levelled.sample {
             SensorSample::Imu(increment) => {
+                self.turning = Vec3::from_si(increment.angle.si() / increment.interval.as_seconds());
                 increment.angle = self.level * increment.angle;
                 increment.velocity = self.level * increment.velocity;
             }
+            SensorSample::Gnss(fix) => self.move_to_imu(fix),
             SensorSample::Mag(mag) => mag.field = self.level * mag.field,
             _ => {}
         }

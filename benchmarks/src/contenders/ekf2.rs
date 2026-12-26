@@ -49,7 +49,8 @@
 //! - For the airspeed they are what PX4 sets on every plane (`rc.fw_defaults`): it uses an airspeed above
 //!   8 m/s, and takes the plane not to slip sideways. With the two it estimates the wind.
 //! - A log doesn't say whether a vehicle flies on its wings, which PX4 tells EKF2. So that is taken to be so
-//!   while the airspeed is above 8 m/s, and never without an airspeed sensor.
+//!   while the airspeed is above 8 m/s, and never without an airspeed sensor. That costs it nothing: as long as
+//!   it has no airspeed, EKF2 corrects only its wind by the sideslip (`Ekf::fuseSideslip`).
 //!
 //! What it does by itself stays on: its gates, its resets, its yaw estimator and its use of gravity
 //! while it has no position.
