@@ -6,16 +6,14 @@ use std::vec::Vec;
 
 use estimate::FilterError;
 use estimate::manifold::Manifold;
-use nalgebra::Matrix3;
+use uom::si::f64::Length;
 
 use super::tests::{
     EkfIns, Matrix15, State, Unreliable, both, config, event, fix, gap, gnss, handle_all, imu, ins_with, moving,
     summary, try_handle,
 };
 use super::{Ins, InsConfig};
-use crate::{
-    Covariance, Estimator, MeasurementReport, Micros, NavError, NavSolution, Outcome, SensorEvent, SensorSample,
-};
+use crate::{Estimator, MeasurementReport, Micros, NavError, Outcome, SensorEvent, SensorSample};
 
 /// The IMU data of `intervals` times 10 ms, in a turn.
 fn turning(intervals: core::ops::RangeInclusive<u64>) -> Vec<SensorEvent> {
@@ -66,12 +64,8 @@ fn a_rollback_makes_the_same_of_a_fix_however_late_it_is() {
         assert_eq!(summary(&reports), both(44_000, Outcome::Accepted), "{samples}");
         ins
     });
-    // Every bit is the same. How much a fix says about the errors that last depends a little on when it comes.
-    let but_for_lasting_errors = |ins: &dyn Estimator| NavSolution {
-        position_covariance: Covariance::from_si(Matrix3::zeros()),
-        ..ins.solution()
-    };
-    assert_eq!(but_for_lasting_errors(&first), but_for_lasting_errors(&second));
+    // Every bit is the same.
+    assert_eq!(first.solution(), second.solution());
     assert_eq!(first.covariance(), second.covariance());
     assert_close(
         (&first.state(), &first.covariance()),
@@ -258,4 +252,64 @@ fn a_late_fix_can_be_from_the_middle_of_joined_samples() {
     assert_eq!(summary(&finish(&mut late)), both(44_000, Outcome::Accepted));
     let error = (on_time.solution().position - late.solution().position).si().norm();
     assert!(error < 1e-3, "{error:e}");
+}
+
+/// Checks that a fix that the gate rejects leaves the lasting error as it was, to the last bit.
+fn assert_a_rejected_fix_states_nothing(mut ins: impl Estimator) {
+    for end in (10_000..=20_000_000).step_by(10_000) {
+        handle_all(&mut ins, &[imu(end)]);
+        if end % 1_000_000 == 0 && end < 20_000_000 {
+            handle_all(&mut ins, &[gnss(end)]);
+        }
+    }
+    let before = ins.lasting_position_error();
+    assert!(before.iter().all(|deviation| deviation.value > 0.5), "{before:?}");
+    let far_off = event(20_000_000, SensorSample::Gnss(fix(500.0)));
+    let mut reports = handle_all(&mut ins, &[far_off]);
+    let samples: Vec<_> = (20_010_000..=20_400_000).step_by(10_000).map(imu).collect();
+    reports.extend(handle_all(&mut ins, &samples));
+    reports.extend(finish(&mut ins));
+    let position = reports.first().map(|report| report.outcome);
+    assert_eq!(position, Some(Outcome::Rejected));
+    assert_eq!(ins.lasting_position_error(), before);
+}
+
+#[test]
+fn a_rejected_fix_leaves_the_lasting_error_alone() {
+    assert_a_rejected_fix_states_nothing(ins_with(config()));
+    assert_a_rejected_fix_states_nothing(ins_with(config()).with_rollback::<24>());
+    assert_a_rejected_fix_states_nothing(ins_with(config()).with_delayed_horizon::<24, 4>().unwrap());
+}
+
+/// Checks that a fix from 44 ms says nothing of the lasting error before the filter fuses it.
+fn assert_a_waiting_fix_states_nothing(mut ins: impl Estimator, given_after: usize) {
+    let nothing = [Length::default(); 3];
+    let mut events = turning(1..=30);
+    let rest = events.split_off(given_after);
+    handle_all(&mut ins, &events);
+    handle_all(&mut ins, &[gnss(44_000)]);
+    assert_eq!(ins.lasting_position_error(), nothing);
+    handle_all(&mut ins, &rest);
+    assert_ne!(ins.lasting_position_error(), nothing);
+}
+
+#[test]
+fn a_waiting_fix_leaves_the_lasting_error_alone() {
+    assert_a_waiting_fix_states_nothing(ins_with(config()), 4);
+    assert_a_waiting_fix_states_nothing(ins_with(config()).with_rollback::<24>(), 4);
+    assert_a_waiting_fix_states_nothing(ins_with(config()).with_delayed_horizon::<12, 4>().unwrap(), 10);
+}
+
+/// A rollback goes back with the lasting error too, so that a fix counts by what the filter knew at its time.
+#[test]
+fn a_late_fix_states_the_same_lasting_error_as_one_on_time() {
+    let [early, late] = [4, 15].map(|samples| {
+        let mut ins = ins_with(config()).with_rollback::<24>();
+        handle_all(&mut ins, &[gnss(0)]);
+        with_a_fix_after(&mut ins, samples);
+        ins.lasting_position_error()
+    });
+    for (one, other) in early.iter().zip(&late) {
+        assert!((one.value - other.value).abs() < 1e-5, "{early:?} {late:?}");
+    }
 }
