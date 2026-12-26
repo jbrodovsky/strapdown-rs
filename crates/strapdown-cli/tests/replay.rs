@@ -12,8 +12,12 @@ use std::rc::Rc;
 
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::{Ekf, Ukf};
-use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Velocity};
-use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, velocity};
+use strapdown::uom::si::f64::{
+    Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Time, Velocity,
+};
+use strapdown::uom::si::{
+    acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, time, velocity,
+};
 use strapdown::{
     AccelBiasWalk, AccelNoise, AirspeedSample, BaroBiasWalk, BaroSample, Covariance, Estimator, FixVelocity,
     GateConfig, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, Ins, InsConfig, InsFilter, InsNoise, LatitudeLongitude,
@@ -291,7 +295,7 @@ fn code_and_config_give_identical_output() {
     let settings = "accel_noise_m_s2_per_sqrt_hz = 0.04\ngyro_noise_rad_s_per_sqrt_hz = 2e-3\n\
                     accel_bias_walk_m_s2_per_sqrt_s = 3e-4\ngyro_bias_walk_rad_s_per_sqrt_s = 4e-6\n\
                     gnss_lever_arm_m = [0.5, 0, -1]\ngate_probability = 0.5\ngate_inflation = 1.25\n\
-                    gate_forced_after = 3\ngnss_lasting_error_ned_m = [1, 2, 3]\ngnss_unmodeled_velocity_m_s = 0.3\nunaided_acceleration_m_s2 = 0.4\n";
+                    gate_forced_after = 3\ngnss_lasting_error_ned_m = [1, 2, 3]\ngnss_unmodeled_velocity_m_s = 0.3\ngnss_timing_error_s = 0.02\nunaided_acceleration_m_s2 = 0.4\n";
     let toml = format!(
         "[source]\nkind = \"recording\"\npath = {log:?}\n\n\
          [[estimator]]\nkind = \"ekf\"\n{settings}\n[[estimator]]\nkind = \"ukf\"\n{settings}\n\
@@ -319,6 +323,7 @@ fn code_and_config_give_identical_output() {
         }),
         lasting_gnss_error: [1.0, 2.0, 3.0].map(Length::new::<length::meter>),
         unaided_acceleration: Some(Acceleration::new::<acceleration::meter_per_second_squared>(0.4)),
+        gnss_timing_error: Time::new::<time::second>(0.02),
         unmodeled_gnss_velocity: Velocity::new::<velocity::meter_per_second>(0.3),
         ..InsConfig::new(noise)
     };
@@ -963,6 +968,11 @@ fn settings_for_an_aircraft_that_cannot_be_used_are_refused() {
             ..ekf()
         };
         refused(velocity, "gnss_unmodeled_velocity_m_s");
+        let timing = EstimatorConfig {
+            gnss_timing_error_s: number,
+            ..ekf()
+        };
+        refused(timing, "gnss_timing_error_s");
     }
     for number in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         let acceleration = EstimatorConfig {

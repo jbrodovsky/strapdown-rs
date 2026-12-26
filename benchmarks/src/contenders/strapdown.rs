@@ -34,6 +34,7 @@ pub(super) const WITH_EVERY_SENSOR: Contender = Contender {
             mag: true,
             airspeed: true,
             sideslip_deg: Some(EKF2_BETA_NOISE.to_degrees()),
+            gnss_timing_error_s: 0.03,
             gnss_unmodeled_velocity_m_s: 0.3,
             unaided_acceleration_m_s2: Some(0.3),
             gyro_bias_walk_rad_s_per_sqrt_s: Some(GYRO_BIAS_WALK),

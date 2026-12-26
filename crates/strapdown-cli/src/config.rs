@@ -34,8 +34,9 @@ use serde::de::value::SeqAccessDeserializer;
 use serde::de::{DeserializeOwned, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use strapdown::uom::si::angle::degree;
-use strapdown::uom::si::f64::{Acceleration, Angle, Length, MagneticFluxDensity, Velocity};
+use strapdown::uom::si::f64::{Acceleration, Angle, Length, MagneticFluxDensity, Time, Velocity};
 use strapdown::uom::si::magnetic_flux_density::microtesla;
+use strapdown::uom::si::time::second;
 use strapdown::uom::si::velocity::meter_per_second;
 use strapdown::uom::si::{acceleration, angular_velocity, length};
 use strapdown::{
@@ -381,6 +382,10 @@ pub struct EstimatorConfig {
     /// [`InsConfig::lasting_gnss_error`].
     #[serde(default)]
     pub gnss_lasting_error_ned_m: [f64; 3],
+    /// How far the time of a fix may be off without the receiver saying so, as a standard deviation in seconds. See
+    /// [`InsConfig::gnss_timing_error`].
+    #[serde(default)]
+    pub gnss_timing_error_s: f64,
     /// How far the velocity of a fix is off along each axis for reasons that the receiver doesn't state, as a standard
     /// deviation in m/s. See [`InsConfig::unmodeled_gnss_velocity`].
     #[serde(default)]
@@ -577,6 +582,7 @@ impl EstimatorConfig {
             gyro_bias_walk_rad_s_per_sqrt_s: None,
             gnss_scale: default_gnss_scale(),
             gnss_lasting_error_ned_m: [0.0; 3],
+            gnss_timing_error_s: 0.0,
             gnss_unmodeled_velocity_m_s: 0.0,
             unaided_acceleration_m_s2: None,
             gnss_lever_arm_m: [0.0; 3],
@@ -619,6 +625,11 @@ impl EstimatorConfig {
         if !self.gnss_lasting_error_ned_m.iter().all(is_usable) {
             return Err(NavError::Invalid {
                 what: "gnss_lasting_error_ned_m: they must be finite and zero or more",
+            });
+        }
+        if !is_usable(&self.gnss_timing_error_s) {
+            return Err(NavError::Invalid {
+                what: "gnss_timing_error_s: it must be finite and zero or more",
             });
         }
         if !is_usable(&self.gnss_unmodeled_velocity_m_s) {
@@ -880,6 +891,7 @@ impl EstimatorConfig {
             gnss_lever_arm: self.lever_arm(),
             gate: self.gate.then_some(gate),
             sideslip: self.sideslip_deg.map(Angle::new::<degree>),
+            gnss_timing_error: Time::new::<second>(self.gnss_timing_error_s),
             unmodeled_gnss_velocity: Velocity::new::<meter_per_second>(self.gnss_unmodeled_velocity_m_s),
             unaided_acceleration: self
                 .unaided_acceleration_m_s2

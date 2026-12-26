@@ -50,12 +50,13 @@ set it, and 0.3 m/s is a good start for an aircraft.
 
 ### An aircraft with a small IMU
 
-Three settings were found on public recordings of multirotors and fixed-wing aircraft. None of them is a default, because they don't suit
+Four settings were found on public recordings of multirotors and fixed-wing aircraft. None of them is a default, because they don't suit
 a car or a ship:
 
 | Setting | In a [replay](../tool/replay.md) | Good start | Why |
 |---|---|---|---|
 | `InsConfig::unmodeled_gnss_velocity` | `gnss_unmodeled_velocity_m_s` | 0.3 m/s | see above |
+| `InsConfig::gnss_timing_error` | `gnss_timing_error_s` | 0.03 s | an RTK receiver states 1 cm, but its fix doesn't say to the millisecond when it was valid, and the vehicle moves |
 | `InsConfig::unaided_acceleration` | `unaided_acceleration_m_s2` | 0.3 m/s² | [levels the state](outages.md#levelling-on-gravity) without fixes |
 | `InsNoise::gyro_bias` | `gyro_bias_walk_rad_s_per_sqrt_s` | 1e-4 rad/s/√s | the IMU warms up in flight. In one log, the bias of a gyroscope went from 3 to 26 mrad/s in 9 minutes |
 
