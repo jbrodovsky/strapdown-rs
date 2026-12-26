@@ -7,7 +7,7 @@ use strapdown::{Micros, NavError, NavState15, SensorEvent, SensorSample, SensorS
 use super::gnss::Receiver;
 use super::imu::Imu;
 use super::suite::Scheduled;
-use super::{GnssErrors, ImuErrors, check_interval};
+use super::{FIRST_IMU, GnssErrors, ImuErrors, check_interval};
 use crate::{BodyState, PrescribedMotion, Seed, Trajectory};
 
 /// A simulated IMU and GNSS receiver carried along a [`PrescribedMotion`].
@@ -79,7 +79,7 @@ impl<M: Trajectory> SimulatedSensors<M> {
         duration: Micros,
         seed: Seed,
     ) -> Result<Self, NavError> {
-        let imu = Imu::new(imu, seed)?;
+        let imu = Imu::new(imu, seed, FIRST_IMU)?;
         check_interval("imu interval", imu_interval)?;
         let gnss = gnss.map(|errors| Receiver::scheduled(errors, Micros(0), seed));
         Ok(Self {
@@ -220,6 +220,7 @@ mod tests {
     /// A fix every 100 ms, the first at 4 ms.
     fn gnss_errors() -> GnssErrors {
         GnssErrors {
+            sky: None,
             position_ned: [1.5, 2.0, 3.0].map(Length::new::<length::meter>),
             velocity_ned: [0.1, 0.15, 0.2].map(Velocity::new::<velocity::meter_per_second>),
             interval: Micros(100_000),

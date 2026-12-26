@@ -104,6 +104,8 @@ instead of one filter.
 A slow turn about the vertical looks like a bias of the gyroscope. With a stated heading, no such turn is found at
 all. A magnetometer or another source of headings shows one once it is larger than their noise. The documentation of the `align` module has the numbers, from thousands of simulated vehicles.
 
+A vehicle with [several IMUs](several-imus.md#the-start) needs a `RedundantAlignment`.
+
 ## Next
 
 - [A start without a heading](unknown-heading.md): what to do with a heading that nobody knows.

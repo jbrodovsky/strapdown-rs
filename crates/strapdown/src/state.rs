@@ -5,7 +5,8 @@
 
 use estimate::manifold::so3::{Left, So3};
 use estimate::manifold::{Manifold, Tangent};
-use nalgebra::{Const, RealField, SMatrix, SVector, UnitQuaternion, Vector3};
+use nalgebra::allocator::Allocator;
+use nalgebra::{Const, DefaultAllocator, Matrix3, OMatrix, RealField, SMatrix, SVector, UnitQuaternion, Vector3};
 use uom::si::f64::{Length, Time};
 use uom::si::length;
 
@@ -257,6 +258,42 @@ impl<T: RealField + Copy, const E: usize, const N: usize> Manifold for NavState<
         error.fixed_rows_mut::<E>(15).copy_from(&(self.extra - base.extra));
         error
     }
+
+    /// Only the attitude is curved, so the rest is the identity. Without this, a filter would find it by moving the state
+    /// along each of its dimensions, both ways.
+    fn reset_jacobian(&self, correction: &Tangent<Self>) -> Option<OMatrix<T, Const<N>, Const<N>>>
+    where
+        DefaultAllocator: Allocator<Const<N>, Const<N>>,
+    {
+        let turn: Vector3<f64> = correction.fixed_rows::<3>(6).into_owned().map(wide);
+        let mut jacobian = OMatrix::<T, Const<N>, Const<N>>::identity();
+        let of_attitude = left_jacobian(&turn).map(narrow);
+        jacobian.view_mut((6, 6), (3, 3)).copy_from(&of_attitude);
+        Some(jacobian)
+    }
+}
+
+/// How the rotation by `turn`, a rotation vector, changes if that changes a little: `exp(turn + small)` is
+/// `exp(left_jacobian(turn) * small) * exp(turn)`.
+fn left_jacobian(turn: &Vector3<f64>) -> Matrix3<f64> {
+    /// Below this angle, the first terms of the series are exact in `f64`, and the closed form isn't.
+    const SMALL: f64 = 1e-2;
+    let angle_squared = turn.norm_squared();
+    let angle = libm::sqrt(angle_squared);
+    let (once, twice) = if angle < SMALL {
+        let squared = angle_squared;
+        (
+            0.5 - squared / 24.0 + squared * squared / 720.0,
+            1.0 / 6.0 - squared / 120.0 + squared * squared / 5_040.0,
+        )
+    } else {
+        (
+            (1.0 - libm::cos(angle)) / angle_squared,
+            (angle - libm::sin(angle)) / (angle_squared * angle),
+        )
+    };
+    let cross = turn.cross_matrix();
+    Matrix3::identity() + cross * once + cross * cross * twice
 }
 
 /// The part of `all` for the first `N` error states of a [`NavState`] that has both extra biases. A state without one
@@ -401,6 +438,32 @@ mod tests {
         target.extra = SVector::repeat(-1.0);
         let delta = SVector::<f64, N>::from_fn(|row, _| 0.1 * f64::from(u8::try_from(row).unwrap()) - 0.7);
         axioms::check(&base, &target, &delta, 1e-8).unwrap();
+    }
+
+    /// The Jacobian must be what the definition gives: move the correction along each dimension, both ways.
+    #[test]
+    fn the_reset_jacobian_is_that_of_small_steps() {
+        const STEP: f64 = 1e-6;
+        let position = place(48.0, 11.0, 500.0).to_ecef();
+        let start = NavState19::<f64>::new(position, Vec3::zeros(), Rot::from_raw(turn(0.3, -0.2, 2.0)));
+        for size in [0.0, 1e-9, 1e-4, 0.009_9, 0.010_1, 0.5, 3.0] {
+            let mut correction = SVector::<f64, 19>::repeat(0.01);
+            let along = Vector3::new(0.48, -0.6, 0.64);
+            correction.fixed_rows_mut::<3>(6).copy_from(&(along * size));
+            let end = start.boxplus(&correction);
+            let exact = start.reset_jacobian(&correction).unwrap();
+            for column in 0..19 {
+                let mut small = SVector::<f64, 19>::zeros();
+                small[column] = STEP;
+                let ahead = start.boxplus(&(correction + small)).boxminus(&end);
+                let behind = start.boxplus(&(correction - small)).boxminus(&end);
+                let numerical = (ahead - behind) / (2.0 * STEP);
+                // A position is only known to a nanometre, which is a thousandth of a step.
+                let limit = if column < 3 { 2e-3 } else { 1e-8 };
+                let error = (exact.column(column) - numerical).amax();
+                assert!(error < limit, "{error} in column {column} after a turn by {size}");
+            }
+        }
     }
 
     #[test]

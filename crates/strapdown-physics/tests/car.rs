@@ -127,21 +127,35 @@ fn it_stands_still_with_its_brakes_on_and_hardly_rolls_without() {
 /// The radius from the path itself: half the distance between two places on opposite sides of the circle.
 #[test]
 fn a_slow_car_drives_the_circle_that_its_steering_gives() {
-    for steering in [-20.0_f64, 5.0, 10.0, 20.0] {
+    // On both sides of 0.5 m/s, from where on the slip is that of the equations. Backwards, too.
+    for (steering, speed) in [
+        (-20.0_f64, 0.4),
+        (5.0, 0.4),
+        (10.0, 0.4),
+        (20.0, 0.4),
+        (10.0, 0.8),
+        (-20.0, 0.8),
+        (10.0, -0.8),
+        (-20.0, -0.8),
+    ] {
         let mut car = f1tenth();
         let expected = car_radius(steering);
-        drive_at(&mut car, 0.4, steering, 3.0);
+        drive_at(&mut car, speed, steering, 3.0);
         let start = *car.state();
         let half_a_turn = core::f64::consts::PI / turn(&car).abs();
-        drive_at(&mut car, 0.4, steering, half_a_turn);
+        drive_at(&mut car, speed, steering, half_a_turn);
         let across = moved(&car, &start);
         // The centre of mass is in front of the rear axle, so it goes round a circle that is a little larger.
         let found = (across.norm_squared() / 4.0 - 0.171_45_f64.powi(2)).sqrt();
         assert!(
             (found / expected - 1.0).abs() < 0.02,
-            "{steering} deg: {found} m and not {expected} m"
+            "{steering} deg, {speed} m/s: {found} m and not {expected} m"
         );
-        assert_eq!(turn(&car) > 0.0, steering > 0.0, "positive is to the right");
+        assert_eq!(
+            turn(&car) > 0.0,
+            steering * speed > 0.0,
+            "positive is to the right, and backwards the nose goes the other way"
+        );
     }
 }
 
@@ -196,20 +210,46 @@ fn a_car_with_soft_rear_tyres_spins() {
     assert!(sideways(&tail_happy) > 60.0, "{}", sideways(&tail_happy));
 }
 
-/// `v^2 / (2 mu g)` if all the wheels brake with all their grip.
+/// `v^2 / (2 a)`, where `a` is what the brakes can do, or `mu g` if they lock the wheels. Forwards and backwards.
 #[test]
 fn it_brakes_as_hard_as_its_brakes_or_its_tyres_allow() {
-    let mut car = f1tenth();
-    drive_at(&mut car, 5.0, 0.0, 4.0);
-    let start = *car.state();
-    let speed = velocity(&car).x;
-    drive(&mut car, command(0.0, 0.0, 1_000.0), 3.0);
-    let distance = moved(&car, &start).norm();
-    let shortest = speed * speed / (2.0 * 9.51);
-    // The brakes lag by 20 ms.
-    let expected = shortest + speed * 0.02;
-    assert!((distance - expected).abs() < 0.1, "{distance} m and not {expected} m");
-    assert!(velocity(&car).norm() < 1e-3);
+    let car = Car::f1tenth().unwrap();
+    let strong = Car {
+        max_brake: Force::new::<force::newton>(200.0),
+        ..car
+    };
+    // The brakes lag by 20 ms, but strong ones soon have the little that the tyres take.
+    for (car, most, late) in [(car, 9.51, 0.02), (strong, FRICTION * GRAVITY, 0.004)] {
+        for wanted in [5.0, -5.0] {
+            let mut car = standing(&car);
+            drive_at(&mut car, wanted, 0.0, 4.0);
+            let start = *car.state();
+            let speed = velocity(&car).x.abs();
+            drive(&mut car, command(0.0, 0.0, 1_000.0), 3.0);
+            let distance = moved(&car, &start).norm();
+            let expected = speed * speed / (2.0 * most) + speed * late;
+            assert!(
+                (distance - expected).abs() < 0.03,
+                "{wanted} m/s: {distance} m and not {expected} m"
+            );
+            assert!(velocity(&car).norm() < 1e-3);
+        }
+    }
+}
+
+/// Steering alone moves nothing, and it then drives off in the direction in which its wheels point.
+#[test]
+fn a_car_that_stands_can_steer() {
+    for steering in [-20.0, 20.0] {
+        let mut car = f1tenth();
+        let start = *car.state();
+        drive(&mut car, command(steering, 0.0, 0.0), 1.0);
+        assert!(moved(&car, &start).norm() < 1e-4, "{}", moved(&car, &start));
+        assert!(turn(&car).abs() < 1e-4, "{}", turn(&car));
+        drive(&mut car, command(steering, 2.0, 0.0), 1.0);
+        assert!(velocity(&car).x > 0.3, "{}", velocity(&car));
+        assert_eq!(turn(&car) > 0.0, steering > 0.0);
+    }
 }
 
 /// Braking takes the grip that a turn needs.

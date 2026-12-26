@@ -22,8 +22,8 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
   - `Multirotor`, with four rotors that lag, push and drag, and the numbers of PX4's x500;
   - `Aerosonde`, a fixed-wing aircraft of 11 kg that stalls, with a propeller and its motor, from published
     numbers;
-  - `QuadPlane`, which is the Aerosonde with four rotors to take off and land vertically. Its forces hold for air from every
-    direction;
+  - `QuadPlane`, which is the Aerosonde with four rotors to take off and land vertically. It has forces for air from
+    every direction, though its rotors take a descent for a hover;
   - `Car`, which steers its front wheels, and whose tyres slide when they are asked for more than their grip;
   - `Boat`, which floats and steers with two propellers. Its model and the numbers of the Otter are from T. I. Fossen's
     [Python Vehicle Simulator](https://github.com/cybergalactic/PythonVehicleSimulator), Copyright (c) 2018 The Python

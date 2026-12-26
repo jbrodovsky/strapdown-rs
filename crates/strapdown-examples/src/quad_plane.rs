@@ -274,9 +274,9 @@ mod tests {
         assert!(part(returns - 10.0, returns).all(|now| now.on_rotors < 0.01 && now.airspeed > 23.0));
         assert!(part(85.0, 90.0).all(|now| now.on_rotors > 0.95 && now.airspeed.abs() < 0.5));
         // It stays near its height all the way.
-        assert!(part(leaves, 90.0).all(|now| (now.height - HEIGHT).abs() < 5.0));
-        // And no step changes the force by more than a hundredth of the weight.
-        assert!(part(1.0, 90.0).all(|now| now.jump < 0.01));
+        assert!(part(leaves, 90.0).all(|now| (HEIGHT - 3.2..HEIGHT + 2.3).contains(&now.height)));
+        // And no step changes the force by more than 0.006 of the weight.
+        assert!(part(1.0, 90.0).all(|now| now.jump < 0.006));
         let end = flight.last().unwrap();
         assert!(
             end.is_on_ground && end.pitch.abs() < 5.0 && end.height.abs() < 0.05,

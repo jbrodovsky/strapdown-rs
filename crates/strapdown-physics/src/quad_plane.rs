@@ -19,8 +19,14 @@
 //! The coefficients of the side are linear in the sideslip up to 90 degrees. Linear, they give a side force like that of a
 //! plate of 0.72 m^2, which is more than a real one has. So in wind from the side, it needs more tilt than a real one.
 //!
-//! **Left out** are the air that the rotors blow over the wing and the tail, the drag of the booms and of rotors that stand
-//! still, and what the wind across a rotor does to it.
+//! **A rotor doesn't notice that the aircraft sinks.** Air that comes from below, against its push, counts as still, because the
+//! propeller has no measured numbers for that. So in a descent a rotor lifts as in a hover, while it loses lift in a climb. A real one
+//! changes its lift there, and one that sinks into its own wash loses some and shakes. Don't judge from this how fast an aircraft can
+//! come down.
+//!
+//! **Left out** are also the air that the rotors blow over the wing and the tail, the drag of the booms and of rotors that stand
+//! still, and what the wind across a rotor does to it. The centre of mass stays where the Aerosonde has it, though the rotors on top would
+//! lift it by 2 cm.
 //!
 //! # Where the numbers come from
 //!
@@ -109,6 +115,8 @@ pub struct QuadPlaneActuators {
 /// An aircraft with a wing, a propeller and four rotors that lift it. The [module](self) has its equations, the source of
 /// its numbers and an example.
 ///
+/// While it sinks, its rotors lift as in a hover, however fast that is.
+///
 /// Eight numbers lag behind its [`QuadPlaneActuators`]: the throttles of the four rotors, and then the four of the
 /// [`Aerosonde`]. [`settled`](Self::settled) gives them for a start.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -160,7 +168,8 @@ impl QuadPlane {
         self.mass.mass() * gravity(position).norm()
     }
 
-    /// The throttle at which one rotor lifts with `thrust` in a hover, in air of this density. More than 1 is more than it can.
+    /// The throttle at which one rotor lifts with `thrust` in a hover, in air of this density, which has to be more than zero. More than
+    /// 1 is more than it can.
     pub fn rotor_throttle(thrust: Force, density: MassDensity) -> f64 {
         Propeller::throttle_at_rest(thrust.get::<force::newton>(), density)
     }
@@ -352,6 +361,27 @@ mod tests {
             assert!((lift - 4.0 * newtons).abs() < 1e-9, "{lift}");
         }
         assert!(QuadPlane::rotor_throttle(Force::new::<force::newton>(200.0), density) > 1.0);
+    }
+
+    /// There are no numbers for a propeller that is pushed backwards through the air, so the documentation has to say this.
+    #[test]
+    fn a_rotor_that_sinks_lifts_as_in_a_hover_and_one_that_climbs_lifts_less() {
+        let rotors_alone = |down: f64| {
+            let lift = |rotors| {
+                let wing = FixedWingActuators::default();
+                -loads(&QuadPlaneActuators { rotors, wing }, Vector3::new(0.0, 0.0, down))
+                    .force
+                    .si()
+                    .z
+            };
+            lift([0.64; 4]) - lift([0.0; 4])
+        };
+        let hover = rotors_alone(0.0);
+        assert!((hover - 137.1).abs() < 0.1, "{hover}");
+        for down in [0.1, 5.0, 10.0] {
+            assert!((rotors_alone(down) - hover).abs() < 1e-9, "{down} m/s");
+        }
+        assert!(rotors_alone(-10.0) < 0.85 * hover, "{}", rotors_alone(-10.0));
     }
 
     /// Air from every direction, at the speeds of a change from one kind of flight to the other. A small turn of the air may

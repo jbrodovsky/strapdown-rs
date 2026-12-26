@@ -4,11 +4,12 @@ use strapdown::uom::si::f64::{Acceleration, AngularVelocity, MagneticFluxDensity
 use strapdown::uom::si::{acceleration, angular_velocity, length, magnetic_flux_density, pressure, time};
 use strapdown::{AccelBiasWalk, GyroBiasWalk, Micros, NavError, Vec3, standard_atmosphere};
 use strapdown_physics::{
-    BaroErrors, GnssErrors, GnssGaps, GnssLastingErrors, ImuErrors, MagErrors, Seed, SensorErrors, SensorSuite,
+    BaroErrors, GnssErrors, GnssGaps, GnssLastingErrors, GnssSky, GnssSystems, ImuErrors, ImuModel, MagErrors, Seed,
+    SensorErrors, SensorSuite, Street,
 };
 
-use super::physics::{interval, meters, meters_per_second};
-use super::{Gaps, GnssLasting, Scenario};
+use super::physics::{degrees, interval, meters, meters_per_second};
+use super::{Gaps, GnssLasting, Scenario, SkySensor, SkySystems};
 
 /// The pressure of the air falls by this times its density with each metre, in m/s^2.
 const STANDARD_GRAVITY: f64 = 9.806_65;
@@ -35,6 +36,52 @@ fn gnss_gaps(gaps: Gaps) -> Result<GnssGaps, NavError> {
         lasts: time(gaps.lasts_s)?,
         every: time(gaps.every_s)?,
     })
+}
+
+fn acceleration(number: f64) -> Acceleration {
+    Acceleration::new::<acceleration::meter_per_second_squared>(number)
+}
+
+fn rate(number: f64) -> AngularVelocity {
+    AngularVelocity::new::<angular_velocity::radian_per_second>(number)
+}
+
+/// The errors of `model` with biases at the start. The errors of a grade have them, and those of a part don't: it gets what
+/// a phone has.
+fn with_usual_biases(model: ImuModel) -> ImuErrors {
+    match model {
+        ImuModel::Typical(grade) => grade.errors(),
+        part => ImuErrors {
+            accel_turn_on: acceleration(0.03),
+            gyro_turn_on: rate(1e-3),
+            ..part.errors()
+        },
+    }
+}
+
+/// `sky` with its units.
+fn gnss_sky(sky: SkySensor) -> GnssSky {
+    let open = GnssSky::open(match sky.systems {
+        SkySystems::Gps => GnssSystems::Gps,
+        SkySystems::GpsAndGalileo => GnssSystems::GpsAndGalileo,
+        SkySystems::All => GnssSystems::All,
+    });
+    let seconds = Time::new::<time::second>;
+    GnssSky {
+        mask: sky.mask_deg.map_or(open.mask, degrees),
+        multipath: sky.multipath.unwrap_or(open.multipath),
+        multipath_time_constant: sky
+            .multipath_time_constant_s
+            .map_or(open.multipath_time_constant, seconds),
+        ionosphere: sky.ionosphere_m.map_or(open.ionosphere, meters),
+        starts_at: sky.starts_at_h.map(Time::new::<time::hour>),
+        street: sky.street.map(|street| Street {
+            direction: degrees(street.direction_deg),
+            width: meters(street.width_m),
+            height: meters(street.height_m),
+        }),
+        ..open
+    }
 }
 
 impl Scenario {
@@ -83,17 +130,30 @@ impl Scenario {
                 what: "sensors.imu_noise_scale: it must be more than zero",
             });
         }
+        let errors = sensors.imu.errors().with_vibration(scale);
+        let usual = with_usual_biases(sensors.imu);
         Ok(ImuErrors {
-            accel_bias_walk: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(
-                sensors.accel_bias_walk_m_s2_per_sqrt_s,
+            accel_bias_walk: sensors.accel_bias_walk_m_s2_per_sqrt_s.map_or(
+                errors.accel_bias_walk,
+                AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>,
             ),
-            gyro_bias_walk: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(
-                sensors.gyro_bias_walk_rad_s_per_sqrt_s,
+            gyro_bias_walk: sensors.gyro_bias_walk_rad_s_per_sqrt_s.map_or(
+                errors.gyro_bias_walk,
+                GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>,
             ),
-            accel_turn_on: Acceleration::new::<acceleration::meter_per_second_squared>(start.accel_bias_m_s2),
-            gyro_turn_on: AngularVelocity::new::<angular_velocity::radian_per_second>(start.gyro_bias_rad_s),
-            ..sensors.imu.errors().with_vibration(scale)
+            accel_turn_on: start.accel_bias_m_s2.map_or(usual.accel_turn_on, acceleration),
+            gyro_turn_on: start.gyro_bias_rad_s.map_or(usual.gyro_turn_on, rate),
+            ..errors
         })
+    }
+
+    /// How uncertain the biases of the accelerometer and of the gyroscope are at the start.
+    pub(super) fn bias_deviations(&self) -> (Acceleration, AngularVelocity) {
+        let told = with_usual_biases(self.sensors.imu).filter_noise();
+        (
+            self.start.accel_bias_m_s2.map_or(told.accel_bias, acceleration),
+            self.start.gyro_bias_rad_s.map_or(told.gyro_bias, rate),
+        )
     }
 
     fn gnss_errors(&self) -> Result<Option<GnssErrors>, NavError> {
@@ -103,9 +163,16 @@ impl Scenario {
         let what = "sensors.gnss.interval_s: it must be more than zero, in seconds";
         let interval = self.not_faster_than_the_imu(interval(gnss.interval_s, what)?)?;
         let [forward, right, down] = gnss.lever_arm_m;
+        let (position, velocity) = match gnss.sky {
+            None => ([1.5, 1.5, 3.0], [0.1, 0.1, 0.2]),
+            Some(_) => ([0.0; 3], [0.0; 3]),
+        };
+        let position = gnss.position_ned_m.unwrap_or(position);
+        let velocity = gnss.velocity_ned_m_s.unwrap_or(velocity);
         Ok(Some(GnssErrors {
-            position_ned: gnss.position_ned_m.map(meters),
-            velocity_ned: gnss.velocity_ned_m_s.map(meters_per_second),
+            position_ned: position.map(meters),
+            velocity_ned: velocity.map(meters_per_second),
+            sky: gnss.sky.map(gnss_sky),
             interval,
             first_at: interval,
             lever_arm: Vec3::forward_right_down::<length::meter>(forward, right, down),
