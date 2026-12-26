@@ -5,9 +5,10 @@ use core::iter;
 use nalgebra::Matrix3;
 
 use super::rest::beyond_doubt;
-use super::{Alignment, Missing, NotAligned, PositionOrigin};
+use super::{Alignment, ExcessNoise, Missing, NotAligned, PositionOrigin};
 use crate::{
-    Body, ImuId, ImuTrouble, LinearAcceleration, Micros, NavError, SensorEvent, SensorSample, StartState, Vec3,
+    Body, ImuId, ImuTrouble, InsNoise, LinearAcceleration, Micros, NavError, SensorEvent, SensorSample, StartState,
+    Vec3,
 };
 
 /// What finds the start of a vehicle at rest: an [`Alignment`] for one IMU, or a [`RedundantAlignment`] for several.
@@ -39,6 +40,10 @@ pub trait Aligner {
 
     /// Where the position comes from at the moment.
     fn position_from(&self) -> PositionOrigin;
+
+    /// The IMU that is noisier than stated, if one is, and [by how much](Alignment::excess_noise). Of several, it is the
+    /// one with the most.
+    fn excess_noise(&self) -> Option<(ImuId, ExcessNoise)>;
 }
 
 impl Aligner for Alignment {
@@ -62,6 +67,10 @@ impl Aligner for Alignment {
 
     fn position_from(&self) -> PositionOrigin {
         Self::position_from(self)
+    }
+
+    fn excess_noise(&self) -> Option<(ImuId, ExcessNoise)> {
+        Self::excess_noise(self).map(|excess| (ImuId::FIRST, excess))
     }
 }
 
@@ -139,6 +148,11 @@ impl<const SPARES: usize> RedundantAlignment<SPARES> {
     /// They should differ only in what depends on the IMU: its noise, its biases and the limits that follow from these.
     pub const fn new(first: Alignment, spares: [Alignment; SPARES]) -> Self {
         Self { first, spares }
+    }
+
+    /// The noise that the filter of `imu` should be told, as [`Alignment::noise`] says. `None` if there is no such IMU.
+    pub fn noise_of(&self, imu: ImuId) -> Option<InsNoise> {
+        self.lanes().find(|(id, _)| *id == imu).map(|(_, lane)| lane.noise())
     }
 
     fn lanes(&self) -> impl Iterator<Item = (ImuId, &Alignment)> + Clone {
@@ -238,6 +252,11 @@ impl<const SPARES: usize> Aligner for RedundantAlignment<SPARES> {
 
     fn position_from(&self) -> PositionOrigin {
         self.first.position_from()
+    }
+
+    fn excess_noise(&self) -> Option<(ImuId, ExcessNoise)> {
+        let noisy = self.lanes().filter_map(|(imu, lane)| Some((imu, lane.excess_noise()?)));
+        noisy.max_by(|(_, one), (_, other)| one.largest().total_cmp(&other.largest()))
     }
 }
 

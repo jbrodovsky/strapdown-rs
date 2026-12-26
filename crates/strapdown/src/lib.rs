@@ -67,8 +67,8 @@ pub mod time;
 pub mod units;
 
 pub use align::{
-    Aligner, Alignment, AlignmentConfig, HeadingOrigin, HiddenMovement, Missing, NotAligned, PositionOrigin,
-    RedundantAlignment, RedundantStart, SensorProblem, StatedHeading,
+    Aligner, Alignment, AlignmentConfig, ExcessNoise, HeadingOrigin, HiddenMovement, Missing, NotAligned,
+    PositionOrigin, RedundantAlignment, RedundantStart, SensorProblem, StatedHeading,
 };
 pub use atmosphere::{Air, pressure_height, standard_atmosphere};
 pub use baro::BaroModel;

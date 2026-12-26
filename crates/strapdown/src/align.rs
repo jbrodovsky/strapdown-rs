@@ -208,6 +208,28 @@
 //! From 9.8 uT on there [is none](Missing::MagBiasTooLarge). The same helps if a vehicle is refused wherever it stands.
 //! Then its magnetometer is worse than it is said to be, and a calibration is better.
 //!
+//! # An IMU that is noisier than stated
+//!
+//! Its noise goes over the limits of the [`Standstill`], so the vehicle [never has a start](Missing::TooNoisy). That is
+//! right for a filter that believes in the stated noise. If you can tell the filter a larger one, say how much is allowed
+//! in [`AlignmentConfig::most_noise`]. The alignment then measures the noise while the vehicle stands, makes its limits and
+//! the deviations of the start from that, and [says it](Alignment::noise). [`Alignment::excess_noise`] is for a warning.
+//!
+//! **A movement isn't taken for noise.** Only what is new every 20 ms counts, so a vehicle that sways, turns or is pushed is
+//! as noisy as before. Neither is a spike now and then, because the median counts. But the limits get wider, so a
+//! movement has to be larger to be found. In simulation, this is what was found in all of 20 cases, with a gyroscope that is
+//! good to 1e-3 rad/s per root hertz:
+//!
+//! | | As noisy as stated | Four times as noisy |
+//! |---|---|---|
+//! | A steady turn | 0.6 degrees per second | 1.7 |
+//! | Swaying to and fro every 2 s | up to 0.6 degrees per second | up to 2.9 |
+//!
+//! The noise was found to 3 % then, and an IMU as noisy as stated never got more. Close below the limit, the start comes and
+//! goes: at 4.7 times the noise with 5 allowed, it was there for 83 % of the time.
+//!
+//! It is the noise of the vehicle at rest, without what the motors add. So nothing below the stated noise is ever used.
+//!
 //! # Several IMUs
 //!
 //! An [`Alignment`] goes by the first IMU and passes over the samples of the others. A [`RedundantAlignment`] has one of
@@ -215,7 +237,9 @@
 //! gyroscope, and it finds an IMU that contradicts the others.
 
 mod averages;
+mod excess;
 mod missing;
+mod noise_meter;
 mod rest;
 mod several;
 
@@ -237,8 +261,11 @@ use crate::{
     Standstill, StartBiases, StartSigmas, StartState, Vec3, earth_rate,
 };
 use averages::Averages;
+use excess::check_most_noise;
+use noise_meter::NoiseMeter;
 use rest::{HEARD_ENOUGH, Rest, beyond_doubt};
 
+pub use excess::ExcessNoise;
 pub use missing::{HiddenMovement, Missing, NotAligned, SensorProblem};
 pub use several::{Aligner, RedundantAlignment, RedundantStart};
 
@@ -305,6 +332,12 @@ pub struct AlignmentConfig {
     /// What still counts as standing. If the vehicle isn't found to stand, [`Missing::Moving`] shows what it measured
     /// against these.
     pub limits: Movement,
+    /// How many times the [stated noise](InsConfig::noise) the IMU may have. With 1, nothing above the `limits` counts as
+    /// standing. With more, [a noisy IMU](self#an-imu-that-is-noisier-than-stated) does, too.
+    ///
+    /// **Then give the filter the noise that [`Alignment::noise`] returns.** One with the stated noise would be too sure
+    /// of itself.
+    pub most_noise: f64,
     /// Where the [heading](self#the-heading) comes from.
     pub heading_from: HeadingOrigin,
     /// Whether to wait until the barometer has been heard [for long enough](self#how-long-a-sensor-has-to-be-heard)
@@ -317,12 +350,13 @@ pub struct AlignmentConfig {
 
 impl AlignmentConfig {
     /// The settings for an IMU with `noise` and for sensors with `biases`: the [limits](Movement::limits) that follow
-    /// from them, a heading from the magnetometer, a barometer, and
+    /// from them, no more noise than stated, a heading from the magnetometer, a barometer, and
     /// positions from GNSS.
     pub fn new(noise: &InsNoise, biases: BiasSigmas) -> Self {
         Self {
             biases,
             limits: Movement::limits(noise, &biases),
+            most_noise: 1.0,
             heading_from: HeadingOrigin::Magnetometer,
             needs_barometer: true,
             position_from: PositionOrigin::Gnss,
@@ -332,6 +366,7 @@ impl AlignmentConfig {
     /// Checks that every number can be used but the limits, which [`Standstill::new`] checks.
     fn check(&self) -> Result<(), NavError> {
         self.heading_from.check()?;
+        check_most_noise(self.most_noise)?;
         let named = [
             (self.biases.accel.value, "accelerometer bias sigma"),
             (self.biases.gyro.value, "gyroscope bias sigma"),
@@ -353,7 +388,8 @@ impl AlignmentConfig {
 /// **It starts over whenever the vehicle moves**, and after a gap in the IMU data. The
 /// [module](self#a-vehicle-that-moves-slowly) says which slow movements it finds, and when.
 ///
-/// It remembers one mean per second and sensor, which take about 7 kB, however many samples there are.
+/// It remembers one mean per second and sensor, and the noise of the last 2 s. That takes about 9 kB, however many
+/// samples there are.
 ///
 /// **Ask for the start before anything pushes the vehicle.** A push of 0.5 m/s^2 or more isn't noticed for 0.2 s, and a
 /// gentle one for longer: one of 0.2 m/s^2 for up to 0.5 s, and one of 0.1 for up to 3, by when the vehicle goes at
@@ -444,10 +480,13 @@ pub struct Alignment {
     ins: InsConfig,
     config: AlignmentConfig,
     standstill: Standstill,
+    noise_meter: NoiseMeter,
     /// The end of the newest IMU data.
     time: Option<Micros>,
     /// What was measured since the vehicle stands, or why it isn't said to stand.
     standing: Result<Rest, Missing>,
+    /// How much noisier than stated the IMU is, if the vehicle stands only with that allowed.
+    excess: Option<ExcessNoise>,
 }
 
 impl Alignment {
@@ -463,9 +502,11 @@ impl Alignment {
         Ok(Self {
             ins,
             standstill: Standstill::new(config.limits)?,
+            noise_meter: NoiseMeter::new(),
             config,
             time: None,
             standing: Err(Missing::ImuData),
+            excess: None,
         })
     }
 
@@ -617,18 +658,25 @@ impl Alignment {
         }
         self.time = None;
         self.standstill.update(increment)?;
+        self.noise_meter.add(increment);
         self.time = Some(end);
+        let is_new = self.standstill.finished_block().is_some();
+        if is_new {
+            self.allow_for_noise();
+        }
         if self.standstill.is_still() {
             if let Err(reason) = self.standing {
                 let since = Micros(end.0.saturating_sub(increment.interval.0));
                 self.standing = Ok(Rest::since(since, reason.hidden_movement()));
             }
+            let noise = self.noise();
             let rest = self.standing.as_mut().ok();
-            if let Some(moved) = rest.and_then(|rest| rest.add_increment(increment, &self.ins.noise)) {
+            if let Some(moved) = rest.and_then(|rest| rest.add_increment(increment, &noise)) {
                 self.start_over_because(Missing::HiddenMovement(moved));
             }
-        } else if let Some(movement) = self.standstill.movement() {
-            self.standing = Err(Missing::Moving(movement));
+        } else if let Some(movement) = self.standstill.movement().filter(|_| is_new) {
+            let excess = self.excess_in_the_way();
+            self.standing = Err(excess.map_or(Missing::Moving(movement), Missing::TooNoisy));
         }
         follows
     }
@@ -697,6 +745,8 @@ impl Alignment {
     }
 
     fn start_over_because(&mut self, reason: Missing) {
+        self.excess = None;
+        self.noise_meter = NoiseMeter::new();
         self.standstill.start_over();
         self.standing = Err(reason);
     }
@@ -722,7 +772,7 @@ impl Alignment {
 
     /// The variance that the noise and the walk of the bias leave in the mean specific force, in (m/s^2)^2.
     fn force_variance(&self, averages: &Averages) -> f64 {
-        let InsNoise { accel, accel_bias, .. } = self.ins.noise;
+        let InsNoise { accel, accel_bias, .. } = self.noise();
         averages.averaged(accel.si()) + averages.walked(accel_bias.si())
     }
 
@@ -785,7 +835,7 @@ impl Alignment {
         baro_height: Option<(f64, f64)>,
     ) -> StartState {
         let AlignmentConfig { biases, .. } = self.config;
-        let InsNoise { gyro, gyro_bias, .. } = self.ins.noise;
+        let InsNoise { gyro, gyro_bias, .. } = self.noise();
         let turn = Rot::<Ned, Ned>::from_raw(UnitQuaternion::from_axis_angle(
             &Vector3::z_axis(),
             heading.heading.value,
