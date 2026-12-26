@@ -4,8 +4,8 @@ use std::collections::VecDeque;
 use std::path::Path;
 
 use strapdown::{
-    Alignment, AlignmentConfig, BiasSigmas, Geodetic, Micros, Missing, NavError, NotAligned, SensorSample,
-    SensorSource, StartState, StatedHeading,
+    Alignment, AlignmentConfig, BiasSigmas, Geodetic, HeadingOrigin, Micros, Missing, NavError, NotAligned,
+    SensorSample, SensorSource, StartState, StatedHeading,
 };
 
 use super::{ReplayError, failed, ins_config, with_scaled_fix};
@@ -51,7 +51,11 @@ fn alignment(settings: &EstimatorConfig, start: &StartState, date: Option<Date>)
         sigma: start.sigmas.heading,
     };
     let config = AlignmentConfig {
-        heading: (!settings.mag).then_some(stated),
+        heading_from: if settings.mag {
+            HeadingOrigin::Magnetometer
+        } else {
+            HeadingOrigin::Stated(stated)
+        },
         needs_barometer: settings.baro,
         ..AlignmentConfig::new(&ins.noise, biases)
     };

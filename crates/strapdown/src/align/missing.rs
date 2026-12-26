@@ -28,6 +28,9 @@ pub enum HiddenMovement {
     /// The magnetic field has changed by this much since the vehicle came to stand. So it turns slowly, or something
     /// nearby has moved or been switched on.
     FieldChange(MagneticFluxDensity),
+    /// The [other source](crate::HeadingOrigin::Other) that the heading comes from says that the vehicle has turned by this
+    /// much since it came to stand.
+    Turn(Angle),
 }
 
 /// Why what a sensor measured isn't enough for a start.
@@ -42,6 +45,8 @@ pub enum SensorProblem {
     /// last 10 s. The magnetometer never has this problem, because there it is a
     /// [change of the field](HiddenMovement::FieldChange).
     Disagrees(Length),
+    /// The same for a source of headings.
+    DisagreesOnHeading(Angle),
 }
 
 /// One thing that an [`Alignment`](crate::Alignment) lacks, and why.
@@ -81,9 +86,24 @@ pub enum Missing {
     },
     /// There are no samples of the barometer that a start could rest on.
     BaroSamples(SensorProblem),
+    /// There are no headings that a start could rest on, if they are to come from
+    /// [another source](crate::HeadingOrigin::Other) than the magnetometer.
+    Headings {
+        /// The source.
+        source: SourceId,
+        /// What is wrong with its headings.
+        problem: SensorProblem,
+    },
+    /// The headings of that source are too uncertain by its own account. The limit is 30 degrees.
+    HeadingTooUncertain {
+        /// The source.
+        source: SourceId,
+        /// The standard deviation that it states.
+        sigma: Angle,
+    },
     /// Nobody said which way the Earth's magnetic field points here:
     /// [`InsConfig::magnetic_field`](crate::InsConfig::magnetic_field) is `None`. Without it there is no heading, unless
-    /// the [caller states one](crate::AlignmentConfig::heading).
+    /// it comes [from elsewhere](crate::AlignmentConfig::heading_from).
     MagneticModel,
     /// There are no samples of the magnetometer that a heading could rest on.
     MagSamples(SensorProblem),
@@ -129,6 +149,11 @@ impl fmt::Display for HiddenMovement {
                  moved",
                 change.get::<microtesla>()
             ),
+            Self::Turn(angle) => write!(
+                f,
+                "its heading has turned by {:.1} deg since it came to stand",
+                angle.get::<degree>()
+            ),
         }
     }
 }
@@ -164,6 +189,12 @@ impl SensorProblem {
                 distance.get::<meter>(),
                 full_seconds(STOOD_ENOUGH)
             ),
+            Self::DisagreesOnHeading(angle) => write!(
+                f,
+                "{sensor} disagrees with itself: for a moment it was {:.0} deg off the rest of the last {} s",
+                angle.get::<degree>(),
+                full_seconds(STOOD_ENOUGH)
+            ),
         }
     }
 }
@@ -191,6 +222,16 @@ impl fmt::Display for Missing {
             Self::Fixes(problem) => problem.write_for(f, &"GNSS"),
             Self::Positions { source, problem } => problem.write_for(f, &format_args!("position source {}", source.0)),
             Self::BaroSamples(problem) => problem.write_for(f, &"the barometer"),
+            Self::Headings { source, problem } => {
+                write!(f, "no heading: ")?;
+                problem.write_for(f, &format_args!("heading source {}", source.0))
+            }
+            Self::HeadingTooUncertain { source, sigma } => write!(
+                f,
+                "no heading: heading source {} says that it is uncertain by {:.0} deg",
+                source.0,
+                sigma.get::<degree>()
+            ),
             Self::MagneticModel => write!(f, "no heading: the Earth's magnetic field here isn't known"),
             Self::MagSamples(problem) => {
                 write!(f, "no heading: ")?;
