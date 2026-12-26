@@ -140,6 +140,7 @@ impl Withholding {
 /// let fix = GnssFix {
 ///     position: place(13.0),
 ///     position_covariance: Covariance::from_standard_deviations::<length::meter>([4.0, 4.0, 6.0]),
+///     has_height: true,
 ///     velocity: FixVelocity::None,
 /// };
 /// let errors = horizontal_errors(&track, &[(Micros(500_000), fix)]);

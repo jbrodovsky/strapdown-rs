@@ -16,9 +16,9 @@ use super::rest::{ImuMeans, RestModel, standing_velocity};
 use super::waiting::{Decisions, Measurement};
 use crate::state::narrow;
 use crate::{
-    AngularRate, BaroModel, BaroSample, Body, EcefPoint, FixVelocity, Geodetic, GnssFix, GroundVelocityModel,
-    InsFilter, InsNoise, MagModel, MagSample, Motion, NavError, NavState, Outcome, PositionFix, PositionModel, Vec3,
-    VelocityFix, VelocityModel, pressure_height,
+    AngularRate, BaroModel, BaroSample, Body, EcefPoint, FixVelocity, Geodetic, GnssFix, GroundPositionModel,
+    GroundVelocityModel, InsFilter, InsNoise, MagModel, MagSample, Motion, NavError, NavState, Outcome, PositionFix,
+    PositionModel, Vec3, VelocityFix, VelocityModel, pressure_height,
 };
 
 /// The motion over one step of the filter.
@@ -94,8 +94,14 @@ where
         Ok(())
     }
 
-    /// Updates the filter with the position of `fix`, unless its gate rejects that.
+    /// Updates the filter with the position of `fix`, or with its place alone if it has no height, unless the gate
+    /// rejects that.
     fn update_position(&mut self, config: &InsConfig, fix: &GnssFix) -> Result<Decision, NavError> {
+        if !fix.has_height {
+            let model = GroundPositionModel::new(fix, config.gnss_lever_arm)?;
+            let gate = self.gates.as_mut().map(|gates| &mut gates.ground_position);
+            return Ok(gates::update(&mut self.filter, gate, &model, &Vector2::zeros())?);
+        }
         let model = PositionModel::new(fix, config.gnss_lever_arm)?;
         let gate = self.gates.as_mut().map(|gates| &mut gates.position);
         let measurement = EcefPoint::new(fix.position);

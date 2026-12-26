@@ -106,6 +106,8 @@ struct Vehicle {
     /// How far its fixes are from [`place`].
     offset: Vec3<Ned, Position>,
     fix_velocity: FixVelocity,
+    /// Whether its fixes have a height.
+    has_height: bool,
     /// Which sensors work.
     works: Works,
     time: Micros,
@@ -126,6 +128,7 @@ impl Vehicle {
             push: Vec3::zeros(),
             offset: Vec3::zeros(),
             fix_velocity: moving_at(0.0, 0.0, 0.0),
+            has_height: true,
             works: |_| true,
             time: Micros(0),
         }
@@ -156,6 +159,7 @@ impl Vehicle {
         GnssFix {
             position: place().to_ecef() + place().ned_to_ecef() * self.offset + attitude * ins().gnss_lever_arm,
             position_covariance: Covariance::from_standard_deviations::<length::meter>([1.5, 1.0, 3.0]),
+            has_height: self.has_height,
             velocity: self.fix_velocity,
         }
     }
@@ -425,6 +429,32 @@ fn a_fix_that_moves_starts_it_over() {
     assert!(moves(missing_after(0, rising(0.36), 12)));
     assert_eq!(missing_after(0, ground(0.17), 30), []);
     assert_eq!(missing_after(0, rising(0.34), 30), []);
+}
+
+/// Only the velocity of a fix without a height counts, and that as much as any other.
+#[test]
+fn a_fix_without_a_height_is_no_position_but_shows_a_movement() {
+    let without_height = Vehicle {
+        has_height: false,
+        ..Vehicle::leaning()
+    };
+    let missing = aligned(without_height, config()).unwrap_err();
+    assert_eq!(missing, [Missing::Fixes(SensorProblem::Silent)]);
+
+    // One fix shows the first beyond doubt, and it takes ten for the second.
+    for (north, seconds) in [(0.6, 1), (0.18, 12)] {
+        let (mut alignment, mut vehicle) = (alignment(), without_height);
+        if seconds == 1 {
+            vehicle.measure(&mut alignment, 20);
+        }
+        vehicle.fix_velocity = moving_at(north, 0.0, 0.0);
+        vehicle.measure(&mut alignment, seconds);
+        let missing = reasons(&alignment, &vehicle);
+        assert!(
+            matches!(missing[..], [Missing::HiddenMovement(HiddenMovement::Speed(_))]),
+            "{north}: {missing:?}"
+        );
+    }
 }
 
 #[test]

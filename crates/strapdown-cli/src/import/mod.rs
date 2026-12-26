@@ -20,7 +20,8 @@
 //!   Nothing is taken to be better than 1 mm and 0.1 m/s.
 //! - **Invalid values:** a negative accuracy says that the value itself is invalid. With a negative
 //!   horizontal accuracy the fix has no position, and with a negative accuracy of the speed it has no
-//!   velocity. A negative vertical accuracy counts as 1000 m.
+//!   velocity. With a negative vertical accuracy it [has no height](GnssFix::has_height), so that only its
+//!   place is fused. A run that starts there takes the height for good to 1000 m.
 //! - **Invalid places:** a fix has no position either if its latitude is beyond 90 degrees or its
 //!   longitude beyond 180 either way, if one of its coordinates is not finite, or if its height puts it
 //!   within 50 km of the Earth's centre.
@@ -261,7 +262,7 @@ struct FixReport {
     height: f64,
     /// In metres.
     horizontal_accuracy: f64,
-    /// In metres.
+    /// In metres. A negative one says that there is no height.
     vertical_accuracy: f64,
     /// In m/s.
     speed: f64,
@@ -297,6 +298,8 @@ impl FixReport {
         Some(GnssFix {
             position,
             position_covariance: Covariance::from_standard_deviations::<length::meter>(deviations),
+            // A missing accuracy is NaN, and doesn't make the height invalid.
+            has_height: self.vertical_accuracy.is_nan() || self.vertical_accuracy >= 0.0,
             velocity: self.velocity(),
         })
     }

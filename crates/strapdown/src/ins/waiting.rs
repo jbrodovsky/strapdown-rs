@@ -48,7 +48,8 @@ impl<X> Measurement<X> {
                     FixVelocity::Ground { .. } => Some((MeasurementKind::GnssVelocity, 2)),
                     FixVelocity::Full { .. } => Some((MeasurementKind::GnssVelocity, 3)),
                 };
-                [Some((MeasurementKind::GnssPosition, 3)), velocity]
+                let position = if fix.has_height { 3 } else { 2 };
+                [Some((MeasurementKind::GnssPosition, position)), velocity]
             }
             Self::Baro(_) => [Some((MeasurementKind::BaroHeight, 1)), None],
             Self::Mag(_) => [Some((MeasurementKind::MagHeading, 1)), None],

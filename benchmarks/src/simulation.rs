@@ -224,6 +224,7 @@ impl Errors {
             position_covariance: Covariance::from_si(Matrix3::from_diagonal(&Vector3::from_fn(|axis, _| {
                 variance(axis)
             }))),
+            has_height: true,
             velocity,
         }
     }
@@ -474,6 +475,7 @@ mod tests {
         let fix = GnssFix {
             position: origin().to_ecef(),
             position_covariance: Covariance::from_standard_deviations::<length::meter>(WHITE),
+            has_height: true,
             velocity: FixVelocity::Full {
                 velocity: Vec3::from_si(full),
                 covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([VELOCITY; 3]),

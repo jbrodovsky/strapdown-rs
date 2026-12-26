@@ -9,7 +9,7 @@
 //! [`Motion`]), the navigation state and its mechanization ([`NavState`], [`mechanize`]), the noise of
 //! inertial sensors and the random walks of biases ([`noise`]), the process model that lets an `estimate`
 //! filter propagate that state ([`InsNoise`]), GNSS fixes with their measurement models
-//! ([`GnssFix`], [`PositionModel`], [`VelocityModel`], [`GroundVelocityModel`]), the measurement models of a
+//! ([`GnssFix`], [`PositionModel`], [`GroundPositionModel`], [`VelocityModel`], [`GroundVelocityModel`]), the measurement models of a
 //! barometer ([`BaroModel`]) and a magnetometer ([`MagModel`]), time-stamped sensor events
 //! ([`SensorEvent`]), the sources that they come from ([`SensorSource`]) and those that can be flown
 //! ([`Plant`]), the starting state ([`StartState`]), a detector of vehicles that stand still ([`Standstill`]), the
@@ -82,7 +82,9 @@ pub use events::{
 };
 pub use filter::InsFilter;
 pub use frames::{Body, Ecef, Frame, Ltp, Ned, NorthEastDown, RollPitchHeading, Rot, TangentPlane, Vec3};
-pub use gnss::{EcefPoint, FixVelocity, GnssFix, GroundVelocityModel, PositionModel, VelocityModel};
+pub use gnss::{
+    EcefPoint, FixVelocity, GnssFix, GroundPositionModel, GroundVelocityModel, PositionModel, VelocityModel,
+};
 pub use heading_search::HeadingSearch;
 pub use health::{Doubt, HealthLimits, NavHealth, NavQuantity};
 pub use imu::{ImuIncrement, Motion};
