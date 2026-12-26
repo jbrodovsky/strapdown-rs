@@ -10,6 +10,7 @@ use uom::si::length::meter;
 use uom::si::magnetic_flux_density::microtesla;
 use uom::si::velocity::meter_per_second;
 
+use super::excess::ExcessNoise;
 use super::rest::{HEARD_ENOUGH, STOOD_ENOUGH};
 use crate::{ImuId, ImuTrouble, Micros, Movement, SourceId};
 
@@ -60,6 +61,9 @@ pub enum Missing {
     /// The IMU shows that the vehicle moves, or did within the last 2 s. If it stands, compare these numbers with the
     /// [limits](crate::AlignmentConfig::limits).
     Moving(Movement),
+    /// The IMU is noisier than [allowed](crate::AlignmentConfig::most_noise). The vehicle would be said to stand
+    /// otherwise. Either the stated noise is too small, or the IMU is broken, or something shakes it.
+    TooNoisy(ExcessNoise),
     /// No IMU data have come for half a second.
     ImuSilent {
         /// Since when.
@@ -219,6 +223,7 @@ impl fmt::Display for Missing {
                 movement.gyro_spread.get::<degree_per_second>(),
                 movement.gyro_mean.get::<degree_per_second>(),
             ),
+            Self::TooNoisy(excess) => write!(f, "the IMU is too noisy: the noise of {excess}"),
             Self::ImuSilent { since } => write!(f, "no IMU data since {:.1} s", since.as_seconds()),
             Self::Imu { imu, trouble } => match trouble {
                 ImuTrouble::Silent => write!(f, "nothing usable from IMU {}, but from another one", imu.0),

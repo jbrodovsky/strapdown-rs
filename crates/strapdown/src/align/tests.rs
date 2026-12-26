@@ -1,5 +1,7 @@
 //! The tests of the alignment.
 
+mod noisy;
+
 use std::string::ToString;
 use std::vec::Vec;
 
