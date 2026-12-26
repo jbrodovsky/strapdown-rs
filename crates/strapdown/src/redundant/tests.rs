@@ -189,6 +189,36 @@ fn a_spare_imu_that_disagrees_changes_nothing() {
     assert_eq!((ins.selected(), ins.switches()), (ImuId::FIRST, 0));
 }
 
+/// The trouble with the last of three healthy IMUs in a roll. It is mounted a quarter turn around, and `to_body` turns its
+/// samples.
+fn trouble_in_a_roll(to_body: Rot<Body, Body>) -> Option<ImuTrouble> {
+    let quarter_turn = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), core::f64::consts::FRAC_PI_2);
+    let to_its_axes = Rot::<Body, Body>::from_raw(quarter_turn.inverse());
+    let mut ins = three();
+    for step in 1..=250 {
+        let end = Micros(STEP.0.saturating_mul(step));
+        for imu in 0..=2 {
+            let mut event = sample(imu, end, 0.5);
+            if let SensorSample::SpareImu(spare) = &mut event.sample
+                && spare.imu == ImuId(2)
+            {
+                spare.increment.angle = to_body * (to_its_axes * spare.increment.angle);
+                spare.increment.velocity = to_body * (to_its_axes * spare.increment.velocity);
+            }
+            ins.handle(&event, &mut |_| {}).unwrap();
+        }
+    }
+    ins.trouble(ImuId(2))
+}
+
+#[test]
+fn the_samples_of_an_imu_have_to_be_along_the_axes_of_the_body() {
+    let quarter_turn = UnitQuaternion::from_axis_angle(&Vector3::z_axis(), core::f64::consts::FRAC_PI_2);
+    assert_eq!(trouble_in_a_roll(Rot::from_raw(quarter_turn)), None);
+    let as_it_is = Rot::from_raw(UnitQuaternion::identity());
+    assert_eq!(trouble_in_a_roll(as_it_is), Some(ImuTrouble::Disagrees));
+}
+
 #[test]
 fn an_imu_is_believed_again_after_its_probation() {
     let mut ins = three();

@@ -97,6 +97,12 @@ pub enum ImuTrouble {
 /// vehicle with one IMU needs nothing of this, and an estimator that knows of one IMU works with the data of a vehicle that
 /// has several.
 ///
+/// # Axes
+///
+/// The samples of every IMU have to be along the axes of the [body](Body), however it is mounted. The IMUs are compared
+/// axis by axis, and the solution goes from one to another. [`SpareImuSample`](crate::SpareImuSample#axes) shows how to turn
+/// them. One whose axes are a few degrees off can already count as wrong: 3 degrees are 0.5 m/s^2 of gravity.
+///
 /// # When another one takes over
 ///
 /// - **An IMU is silent** for [too long](RedundancyConfig::longest_silence).
