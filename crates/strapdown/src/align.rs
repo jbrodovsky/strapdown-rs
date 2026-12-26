@@ -8,7 +8,7 @@
 //! | Part | From | Its deviation |
 //! |---|---|---|
 //! | Tilt | the mean specific force | the accelerometer's bias, over gravity |
-//! | Heading | the mean magnetic field, levelled with the tilt | see [below](#the-heading) |
+//! | Heading | the mean magnetic field, levelled with the tilt, or [another source](#a-heading-from-elsewhere) | see [below](#the-heading) |
 //! | Position | the mean of the fixes of [one source](#where-the-position-comes-from) | that of one fix, along the axis where it is largest |
 //! | Velocity | zero | 0.1 m/s |
 //! | Gyroscope's bias | the mean rate of turn less the Earth's | what is left of the noise, and the walk since |
@@ -62,6 +62,9 @@
 //!   wind, or a door that opens. In simulation, a wind of 10 m/s that pressed onto the sensor with all its strength never
 //!   held a start back, one of 15 m/s did for 0.03 % of the time, and one of 20 m/s for 3 to 8 %.
 //! - **The magnetometer** seems to show [another field](HiddenMovement::FieldChange), so the alignment starts over.
+//! - **A [heading from another source](#a-heading-from-elsewhere)** is found if its mean over one second is further
+//!   from the rest than the errors of two of them explain. That is about 8 degrees, if they are good to 1 degree. If
+//!   it is so far off that the vehicle [seems to turn](HiddenMovement::Turn), the alignment starts over too.
 //!
 //! What stays below that isn't noticed. If the barometer is off for one second, the start has its bias wrong by up to 2 m
 //! then, and states 3. But if the pressure changes for good, the bias lags behind for the next 10 s, and a start can have
@@ -72,10 +75,10 @@
 //! # A vehicle that moves slowly
 //!
 //! [`Standstill`] can't see a slow tilt, a slow turn or a drift at a constant speed. So once a second, the newest 5 s
-//! are held against the first 5 s after the vehicle came to stand. If gravity, the magnetic field or the position has
-//! moved by more than the noise, the walk of the biases and the errors of the fixes explain, or if the mean velocity of
-//! the fixes isn't zero, the alignment starts over and [says what it was](HiddenMovement). Chance alone does that about
-//! once in 20 hours, and it costs 12 s.
+//! are held against the first 5 s after the vehicle came to stand. If gravity, the magnetic field, the position or a
+//! [heading from another source](#a-heading-from-elsewhere) has moved by more than the noise, the walk of the biases
+//! and the errors of the fixes explain, or if the mean velocity of the fixes isn't zero, the alignment starts over and
+//! [says what it was](HiddenMovement). Chance alone does that about once in 20 hours, and it costs 12 s.
 //!
 //! What counts is how far the vehicle has moved, so a slow movement is found late. Until then, the start is wrong. In
 //! simulation, with the sensors of a small vehicle that shakes, and for movements that began while it stood:
@@ -99,9 +102,9 @@
 //! - **A swing to and fro**, as of a boat at its anchor, averages out. With 0.5 degrees to each side in 20 s there was
 //!   a start for 99 % of the time, and 1 in 10 was off by more than five times its deviation. With 1 degree it was
 //!   there for 59 % of the time, and 6 in 10 were that far off, by up to 0.26 degrees per second.
-//! - **With a [stated heading](AlignmentConfig::heading), no turn is found**, because nobody asks the magnetometer.
-//!   After 5 minutes at 0.1 or 0.2 degrees per second, nearly all vehicles had a start with a heading that was 30 or 60
-//!   degrees off.
+//! - **With a [stated heading](HeadingOrigin::Stated), no turn is found**, because nobody asks the magnetometer.
+//!   After 5 minutes at 0.1 or 0.2 degrees per second, nearly all vehicles had a start with a heading that was 30 or
+//!   60 degrees off.
 //!
 //! After a turn at 0.1 or 0.2 degrees per second, or a swing of 1 degree, a filter with a magnetometer had a heading
 //! that was 4 to 5 degrees off (RMS) after a minute in a hover, instead of 3. If the magnetometer failed at the start,
@@ -137,14 +140,32 @@
 //! times the field along down. With 1 uT of bias and the default of 5 uT for the rest, that is 14 degrees at 45 degrees
 //! north, where 21 uT are along the ground.
 //!
-//! **Without a magnetometer there is no heading.** For a recording in which none was on board, a caller can
-//! [state one](AlignmentConfig::heading). The nose of the vehicle must not point up or down then, because the
-//! error of the tilt turns the heading. In simulation, one that was stated without an error was 1 degree off (RMS) with
-//! the nose 80 degrees up, 10 at 89 degrees, and useless at 90. The magnetometer doesn't mind.
+//! **Without a magnetometer there is no heading,** unless it comes [from elsewhere](#a-heading-from-elsewhere). The
+//! nose of the vehicle must not point up or down then, because the error of the tilt turns the heading. In simulation,
+//! one that was stated without an error was 1 degree off (RMS) with the nose 80 degrees up, 10 at 89 degrees, and
+//! useless at 90. The magnetometer doesn't mind.
 //!
-//! **Near a magnetic pole there is none either.** The limit is a deviation of 30 degrees, which is under 10 uT along
-//! the ground with the numbers above. A UKF [should know its heading to 40](crate::mag#with-an-unscented-filter), and
-//! the deviation is worked out for small angles. In truth it is 37 degrees by then.
+//! **Near a magnetic pole the magnetometer shows none.** The limit is a deviation of 30 degrees, which is under 10 uT
+//! along the ground with the numbers above. A UKF [should know its heading to 40](crate::mag#with-an-unscented-filter),
+//! and the deviation is worked out for small angles. In truth it is 37 degrees by then.
+//!
+//! # A heading from elsewhere
+//!
+//! [`AlignmentConfig::heading_from`] names where the heading comes from, if not from the magnetometer. That isn't asked
+//! at all then, so it doesn't matter what disturbs it.
+//!
+//! - **[Another source](HeadingOrigin::Other)**, such as motion capture or two GNSS antennas. The start has the mean
+//!   of its [`HeadingFix`]es, and the deviation of one of them, because an error such as that of badly placed markers
+//!   doesn't average out. The source [has to be heard for long enough](#how-long-a-sensor-has-to-be-heard) and has to
+//!   agree with itself. If its headings are good to only 30 degrees or worse, [there is
+//!   none](Missing::HeadingTooUncertain). It shows a slow turn sooner than a magnetometer: with ten headings a second
+//!   that were good to 0.5 degrees, vehicles that turned for five minutes at 0.05, 0.1 or 0.2 degrees per second had
+//!   a start for 35, 9 or 0 % of the time. The bias of the gyroscope was wrong by more than five deviations in 0.5 %
+//!   and in 32 % of those at 0.05 and at 0.1.
+//! - **[The caller](HeadingOrigin::Stated)**, for a recording in which no magnetometer was on board, or for a vehicle
+//!   that always starts from the same stand. Nothing checks that heading.
+//!
+//! [`Alignment::take_heading_from`] changes this at any time.
 //!
 //! # A disturbed field
 //!
@@ -173,12 +194,13 @@
 //! would do no harm. With 1 uT that came and went every 20 s, there was a start for only 40 % of the time, and with a
 //! magnetometer that changed by 5 uT while it warmed up for 59 %, although no heading was further off than it may be.
 //!
-//! **At a place where the field is disturbed,** move the vehicle away from whatever it is, or state a heading. If neither
-//! can be done, say that the magnetometer has a [larger bias](BiasSigmas::mag). That widens the check, and the deviation
-//! of the heading with it, so that the start stays honest: where the Earth's field is 21 uT along the ground, a bias of
-//! 1, 3, 5 or 8 uT lets 3, 9, 15 or 24 uT along down pass, and states a heading to 14, 16, 19 or 26 degrees. From 9.8 uT
-//! on there [is none](Missing::MagBiasTooLarge). The same helps if a vehicle is refused wherever it stands. Then its
-//! magnetometer is worse than it is said to be, and a calibration is better.
+//! **At a place where the field is disturbed,** move the vehicle away from whatever it is, or take the heading
+//! [from elsewhere](#a-heading-from-elsewhere). If neither
+//! can be done, say that the magnetometer has a [larger bias](BiasSigmas::mag). That widens the check, and the
+//! deviation of the heading with it, so that the start stays honest: where the Earth's field is 21 uT along the ground,
+//! a bias of 1, 3, 5 or 8 uT lets 3, 9, 15 or 24 uT along down pass, and states a heading to 14, 16, 19 or 26 degrees.
+//! From 9.8 uT on there [is none](Missing::MagBiasTooLarge). The same helps if a vehicle is refused wherever it stands.
+//! Then its magnetometer is worse than it is said to be, and a calibration is better.
 
 mod averages;
 mod missing;
@@ -197,8 +219,8 @@ use uom::si::velocity::meter_per_second;
 use crate::error::check_zero_or_more;
 use crate::mag::horizontal;
 use crate::{
-    BiasSigmas, Body, FixVelocity, Geodetic, GnssFix, ImuIncrement, InsConfig, InsNoise, MagneticField, Micros,
-    Movement, NavError, Ned, Position, PositionFix, RollPitchHeading, Rot, SensorEvent, SensorSample, SourceId,
+    BiasSigmas, Body, FixVelocity, Geodetic, GnssFix, HeadingFix, ImuIncrement, InsConfig, InsNoise, MagneticField,
+    Micros, Movement, NavError, Ned, Position, PositionFix, RollPitchHeading, Rot, SensorEvent, SensorSample, SourceId,
     Standstill, StartBiases, StartSigmas, StartState, Vec3, earth_rate,
 };
 use averages::Averages;
@@ -234,6 +256,32 @@ pub enum PositionOrigin {
     Other(SourceId),
 }
 
+/// Where an [`Alignment`] takes the [heading](self#the-heading) from.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum HeadingOrigin {
+    /// The magnetometer: each [`SensorSample::Mag`].
+    #[default]
+    Magnetometer,
+    /// Each [`SensorSample::Heading`] of this source.
+    Other(SourceId),
+    /// The caller, who knows it. [No slow turn is found](self#a-vehicle-that-moves-slowly) then, so state one only for
+    /// a vehicle that can't turn meanwhile.
+    Stated(StatedHeading),
+}
+
+impl HeadingOrigin {
+    /// Checks the numbers of a stated heading.
+    fn check(&self) -> Result<(), NavError> {
+        let Self::Stated(stated) = self else {
+            return Ok(());
+        };
+        if !stated.heading.is_finite() {
+            return Err(NavError::NonFinite { what: "stated heading" });
+        }
+        check_zero_or_more(stated.sigma.value, "stated heading sigma")
+    }
+}
+
 /// What an [`Alignment`] is told besides the [`InsConfig`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AlignmentConfig {
@@ -243,9 +291,8 @@ pub struct AlignmentConfig {
     /// What still counts as standing. If the vehicle isn't found to stand, [`Missing::Moving`] shows what it measured
     /// against these.
     pub limits: Movement,
-    /// The heading, if it is known from elsewhere. The magnetometer isn't asked then, so
-    /// [no slow turn is found](self#a-vehicle-that-moves-slowly). State one only for a vehicle that can't turn meanwhile.
-    pub heading: Option<StatedHeading>,
+    /// Where the [heading](self#the-heading) comes from.
+    pub heading_from: HeadingOrigin,
     /// Whether to wait until the barometer has been heard [for long enough](self#how-long-a-sensor-has-to-be-heard)
     /// and [agrees with itself](self#a-measurement-that-is-far-off). Without it, the start state has the deviation in
     /// `biases` for its bias.
@@ -262,7 +309,7 @@ impl AlignmentConfig {
         Self {
             biases,
             limits: Movement::limits(noise, &biases),
-            heading: None,
+            heading_from: HeadingOrigin::Magnetometer,
             needs_barometer: true,
             position_from: PositionOrigin::Gnss,
         }
@@ -270,17 +317,12 @@ impl AlignmentConfig {
 
     /// Checks that every number can be used but the limits, which [`Standstill::new`] checks.
     fn check(&self) -> Result<(), NavError> {
-        let stated =
-            |angle: fn(&StatedHeading) -> Angle| self.heading.as_ref().map_or(0.0, |stated| angle(stated).value);
-        if !stated(|stated| stated.heading).is_finite() {
-            return Err(NavError::NonFinite { what: "stated heading" });
-        }
+        self.heading_from.check()?;
         let named = [
             (self.biases.accel.value, "accelerometer bias sigma"),
             (self.biases.gyro.value, "gyroscope bias sigma"),
             (self.biases.baro.value, "barometer bias sigma"),
             (self.biases.mag.value, "magnetometer bias sigma"),
-            (stated(|stated| stated.sigma), "stated heading sigma"),
         ];
         named
             .into_iter()
@@ -310,8 +352,9 @@ impl AlignmentConfig {
 /// use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, velocity};
 /// use strapdown::{
 ///     AccelBiasWalk, AccelNoise, Alignment, AlignmentConfig, BaroBiasWalk, BiasSigmas, Covariance, FixVelocity,
-///     Geodetic, GnssFix, GyroBiasWalk, GyroNoise, ImuIncrement, InsConfig, InsNoise, LatitudeLongitude, MagBiasWalk,
-///     Micros, Missing, SensorEvent, SensorProblem, SensorSample, StatedHeading, Vec3, earth_rate,
+///     Geodetic, GnssFix, GyroBiasWalk, GyroNoise, HeadingOrigin, ImuIncrement, InsConfig, InsNoise,
+///     LatitudeLongitude, MagBiasWalk, Micros, Missing, SensorEvent, SensorProblem, SensorSample, StatedHeading, Vec3,
+///     earth_rate,
 /// };
 ///
 /// let ins = InsConfig::new(InsNoise {
@@ -330,7 +373,7 @@ impl AlignmentConfig {
 /// };
 /// // This recording has neither a magnetometer nor a barometer, but somebody noted the heading.
 /// let config = AlignmentConfig {
-///     heading: Some(StatedHeading {
+///     heading_from: HeadingOrigin::Stated(StatedHeading {
 ///         heading: Angle::new::<angle::degree>(90.0),
 ///         sigma: Angle::new::<angle::degree>(5.0),
 ///     }),
@@ -414,8 +457,9 @@ impl Alignment {
     /// Takes in one event.
     ///
     /// Of the measurements, it uses those from after the vehicle was found to stand. Airspeeds, ranges,
-    /// velocities that aren't from GNSS, and positions from [another source](AlignmentConfig::position_from) change nothing.
-    /// Neither does a pressure that belongs to a height below -1 km or above 20 km.
+    /// velocities that aren't from GNSS, and positions and headings from other sources than [those that are
+    /// asked](AlignmentConfig) change nothing. Neither does a pressure that belongs to a height below -1 km or above 20
+    /// km.
     ///
     /// # Errors
     ///
@@ -443,17 +487,17 @@ impl Alignment {
             }
             SensorSample::Mag(sample) => {
                 sample.check()?;
-                // A heading that is stated doesn't depend on the field, so that may change.
-                let asked = self.config.heading.is_none();
+                // A heading from elsewhere doesn't depend on the field, so that may change.
+                let asked = self.config.heading_from == HeadingOrigin::Magnetometer;
                 if let Some(second) = self.second_of(event.measured_at).filter(|_| asked) {
                     second.add_mag(sample);
                 }
             }
+            SensorSample::Heading(fix) => return self.handle_heading(event.measured_at, fix),
             SensorSample::Airspeed(_)
             | SensorSample::Range(_)
             | SensorSample::Velocity(_)
-            | SensorSample::Odometry(_)
-            | SensorSample::Heading(_) => {}
+            | SensorSample::Odometry(_) => {}
         }
         Ok(())
     }
@@ -473,6 +517,30 @@ impl Alignment {
     /// Where the [position](self#where-the-position-comes-from) comes from at the moment.
     pub const fn position_from(&self) -> PositionOrigin {
         self.config.position_from
+    }
+
+    /// Takes the [heading](self#the-heading) from `origin` from now on. If that is another one than before, all
+    /// headings and magnetic fields so far are forgotten. What the other sensors measured stays.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NavError::NonFinite`] or [`NavError::Invalid`] if a stated heading or its deviation can't be used. The
+    /// origin is the one from before then.
+    pub fn take_heading_from(&mut self, origin: HeadingOrigin) -> Result<(), NavError> {
+        origin.check()?;
+        if self.config.heading_from == origin {
+            return Ok(());
+        }
+        self.config.heading_from = origin;
+        if let Ok(rest) = &mut self.standing {
+            rest.forget_headings();
+        }
+        Ok(())
+    }
+
+    /// Where the [heading](self#the-heading) comes from at the moment.
+    pub const fn heading_from(&self) -> HeadingOrigin {
+        self.config.heading_from
     }
 
     /// Forgets all measurements, for instance because the vehicle has flown since the last one. The next IMU sample may
@@ -591,6 +659,17 @@ impl Alignment {
         Ok(())
     }
 
+    /// Adds a heading to what was measured at rest, if it is from the source that is asked.
+    fn handle_heading(&mut self, measured_at: Micros, fix: &HeadingFix) -> Result<(), NavError> {
+        fix.check()?;
+        if self.config.heading_from == HeadingOrigin::Other(fix.source)
+            && let Some(second) = self.second_of(measured_at)
+        {
+            second.add_heading(fix);
+        }
+        Ok(())
+    }
+
     /// What is missing if the source of the position has this problem.
     const fn missing_fixes(&self, problem: SensorProblem) -> Missing {
         match self.config.position_from {
@@ -636,11 +715,16 @@ impl Alignment {
         })
     }
 
-    /// The heading that the caller stated, or else that of the magnetometer.
+    /// The heading from where the settings say.
     fn heading(&self, rest: &Rest, tilt: &Tilt) -> Result<StatedHeading, Missing> {
-        if let Some(stated) = self.config.heading {
-            return Ok(stated);
+        match self.config.heading_from {
+            HeadingOrigin::Magnetometer => self.magnetic_heading(rest, tilt),
+            HeadingOrigin::Other(source) => outside_heading(rest, source),
+            HeadingOrigin::Stated(stated) => Ok(stated),
         }
+    }
+
+    fn magnetic_heading(&self, rest: &Rest, tilt: &Tilt) -> Result<StatedHeading, Missing> {
         let earth = self.ins.magnetic_field.ok_or(Missing::MagneticModel)?;
         let (measured, noise) = rest.field().map_err(Missing::MagSamples)?;
         let measured = tilt.levelled * Vec3::<Body, MagneticField>::from_si(measured);
@@ -718,6 +802,17 @@ impl Alignment {
             },
         }
     }
+}
+
+/// The heading that `source` gave.
+fn outside_heading(rest: &Rest, source: SourceId) -> Result<StatedHeading, Missing> {
+    let (heading, sigma) = rest
+        .heading()
+        .map_err(|problem| Missing::Headings { source, problem })?;
+    if sigma.value > MOST_UNCERTAIN_HEADING {
+        return Err(Missing::HeadingTooUncertain { source, sigma });
+    }
+    Ok(StatedHeading { heading, sigma })
 }
 
 /// How a vehicle leans.

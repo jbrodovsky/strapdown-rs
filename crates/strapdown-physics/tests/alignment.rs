@@ -17,15 +17,16 @@ use strapdown::nalgebra::{SMatrix, SVector, UnitQuaternion, Vector3};
 use strapdown::uom::si::f64::{Angle, AngularVelocity, Time, Velocity};
 use strapdown::uom::si::{angle, angular_velocity, length, time, velocity};
 use strapdown::{
-    Alignment, AlignmentConfig, BiasSigmas, Doubt, Estimator, FixVelocity, Geodetic, HealthLimits, HiddenMovement,
-    ImuIncrement, Ins, InsConfig, InsFilter, InsNoise, LatitudeLongitude, MagneticField, MeasurementKind, Micros,
-    Missing, Movement, NavHealth, NavQuantity, NavState19, Ned, RollPitchHeading, SensorEvent, SensorProblem,
-    SensorSample, Standstill, StartState, StatedHeading, Vec3, standard_atmosphere,
+    Alignment, AlignmentConfig, BiasSigmas, Doubt, Estimator, FixVelocity, Geodetic, HeadingOrigin, HealthLimits,
+    HiddenMovement, ImuIncrement, Ins, InsConfig, InsFilter, InsNoise, LatitudeLongitude, MagneticField,
+    MeasurementKind, Micros, Missing, Movement, NavHealth, NavQuantity, NavState19, Ned, PositionOrigin,
+    RollPitchHeading, SensorEvent, SensorProblem, SensorSample, SourceId, Standstill, StartState, StatedHeading, Vec3,
+    standard_atmosphere,
 };
 use strapdown_physics::{
     Aerosonde, AirRelative, Airframe, BodyState, Earth, Environment, FixedWingActuators, FlightDynamics, Ground,
-    Launcher, LocalMotion, Multirotor, PrescribedMotion, RollPitchHeadingRate, Seed, SensorErrors, SensorSuite,
-    Trajectory, Truth, Weave, Wind,
+    Launcher, LocalMotion, Multirotor, PoseErrors, PrescribedMotion, RollPitchHeadingRate, Seed, SensorErrors,
+    SensorSuite, Trajectory, Truth, Weave, Wind,
 };
 
 use common::{
@@ -943,9 +944,9 @@ fn ten_minutes_without_a_magnetometer_show_no_heading() {
         heading: degrees(42.0),
         sigma: degrees(5.0),
     };
-    let start_after = |minutes: u32, heading| {
+    let start_after = |minutes: u32, heading_from| {
         let told = AlignmentConfig {
-            heading,
+            heading_from,
             ..AlignmentConfig::new(&config().noise, biases())
         };
         let mut rig = Rig::with_sensors(Box::new(x500_on_grass(|_| rotors_at(0.0))), &sensors, 1);
@@ -956,14 +957,86 @@ fn ten_minutes_without_a_magnetometer_show_no_heading() {
         alignment.start(rig.time)
     };
     for minutes in [1, 10] {
-        let missing = start_after(minutes, None).unwrap_err();
+        let missing = start_after(minutes, HeadingOrigin::Magnetometer).unwrap_err();
         assert_eq!(
             missing.reasons().collect::<Vec<_>>(),
             [Missing::MagSamples(SensorProblem::Silent)]
         );
         // Whoever knows it can say so, and it doesn't get better by waiting either.
-        let start = start_after(minutes, Some(stated)).unwrap();
+        let start = start_after(minutes, HeadingOrigin::Stated(stated)).unwrap();
         assert_eq!(start.sigmas.heading, stated.sigma);
+    }
+}
+
+/// Motion capture that sees a pose ten times a second.
+fn motion_capture() -> PoseErrors {
+    PoseErrors {
+        source: SourceId(1),
+        position: meters(0.02),
+        heading: Some(degrees(0.5)),
+        lever_arm: Vec3::zeros(),
+        interval: Micros(100_000),
+        first_at: Micros(100_000),
+        delay: Micros(0),
+    }
+}
+
+/// The largest errors at each second until `end` of 40 vehicles that move as `motion` says, indoors: motion capture gives
+/// them their position and their heading, and they have neither GNSS nor a magnetometer.
+fn errors_indoors(motion: Creeping, end: u32) -> Vec<f64> {
+    let sensors = SensorErrors {
+        pose: Some(motion_capture()),
+        ..sensor_errors()
+    };
+    let source = motion_capture().source;
+    let told = AlignmentConfig {
+        position_from: PositionOrigin::Other(source),
+        heading_from: HeadingOrigin::Other(source),
+        ..AlignmentConfig::new(&config().noise, biases())
+    };
+    let ins = InsConfig {
+        magnetic_field: None,
+        ..config()
+    };
+    let errors = every_seed(40, |seed| {
+        let world = Box::new(PrescribedMotion::new(origin(), motion));
+        let mut rig = Rig::with_sensors(world, &sensors, seed);
+        let mut alignment = Alignment::new(ins, told).unwrap();
+        let mut errors = Vec::new();
+        for second in 1..=end {
+            for event in rig.events(seconds(second)) {
+                if !without_gnss(&event.sample) || !without_magnetometer(&event.sample) {
+                    continue;
+                }
+                alignment.handle(&event).unwrap();
+            }
+            if let Ok(start) = alignment.start(rig.time) {
+                errors.push(errors_of(&start, &rig.truth()).largest());
+            }
+        }
+        errors
+    });
+    errors.into_iter().flatten().collect()
+}
+
+/// The documentation of `align` has the numbers for more turns.
+#[test]
+fn motion_capture_alone_gives_a_good_start() {
+    let errors = errors_indoors(Creeping::default(), 600);
+    assert!(errors.len() >= looks(588), "{}", errors.len());
+    assert!(errors.into_iter().fold(0.0, f64::max) < MOST_BY_CHANCE);
+}
+
+#[test]
+fn motion_capture_shows_a_slow_turn() {
+    for (turn, most) in [(0.1, looks(300) / 8), (0.2, 0)] {
+        let motion = Creeping {
+            until: 300.0,
+            turn,
+            ..Creeping::default()
+        };
+        let starts = errors_indoors(motion, 300).len();
+        assert!(starts <= most, "{turn} degrees per second: {starts} starts");
     }
 }
 

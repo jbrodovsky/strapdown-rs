@@ -20,7 +20,7 @@ Don't start a filter while the vehicle stands. (For the stops on its way, there 
 | Part | From |
 |---|---|
 | Tilt | the mean specific force |
-| Heading | the magnetometer, or a `StatedHeading` |
+| Heading | the magnetometer, or [from elsewhere](#without-a-magnetometer) |
 | Position, and the bias of the barometer | the mean of the fixes, from GNSS or [another source](#without-gnss) |
 | Velocity | zero, to within 0.1 m/s |
 | Bias of the gyroscopes | the mean rate, less that of the Earth |
@@ -52,7 +52,25 @@ let config = AlignmentConfig {
 The alignment then takes the `SensorSample::Position` events of source 1 and doesn't ask GNSS at all. It uses one source at
 a time, and `take_positions_from` changes it. The source also has to know the height.
 
-A `StatedHeading` and `needs_barometer: false` take the place of a magnetometer and a barometer.
+With `needs_barometer: false` it doesn't wait for a barometer either.
+
+## Without a magnetometer
+
+Indoors, steel and currents make a magnetometer useless. Motion capture, tags of known place or two GNSS antennas show the
+heading too. Say where it comes from:
+
+```rust
+let config = AlignmentConfig {
+    heading_from: HeadingOrigin::Other(SourceId(1)),
+    ..AlignmentConfig::new(&ins.noise, biases)
+};
+```
+
+The alignment then takes the `SensorSample::Heading` events of source 1 and doesn't ask the magnetometer. It holds the start back
+and says why if they stop, if one is far from the others, if the vehicle slowly turns, or if they are good to only 30° or worse.
+`take_heading_from` changes the source.
+
+`HeadingOrigin::Stated` is for a heading that you know yourself. Nothing checks that one.
 
 ## Example
 
@@ -84,7 +102,7 @@ instead of one filter.
 ## What it can't see
 
 A slow turn about the vertical looks like a bias of the gyroscope. With a stated heading, no such turn is found at
-all. The documentation of the `align` module has the numbers, from thousands of simulated vehicles.
+all. A magnetometer or another source of headings shows one once it is larger than their noise. The documentation of the `align` module has the numbers, from thousands of simulated vehicles.
 
 ## Next
 
