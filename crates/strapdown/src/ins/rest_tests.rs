@@ -5,18 +5,22 @@ use std::vec::Vec;
 use estimate::FilterError;
 use estimate::covariance::Dense;
 use estimate::gaussian::Ekf;
+use nalgebra::{Matrix3, UnitQuaternion};
+use uom::si::acceleration::meter_per_second_squared;
 use uom::si::angle::radian;
+use uom::si::angular_velocity::radian_per_second;
 use uom::si::f64::Velocity;
 use uom::si::velocity::{self, meter_per_second};
 
-use super::rest::{ImuMeans, RestModel};
+use super::rest::{ImuMeans, RestModel, increment_at_rest};
 use super::tests::{EkfIns, STEP, Unreliable, config, event, gap, gnss, handle_all, imu, ins_with, rest, start};
 use super::{GateConfig, Ins, InsConfig};
 use crate::process::assert_jacobian_matches;
 use crate::standstill::ImuSum;
 use crate::{
-    AccelNoise, BiasSigmas, Ecef, Estimator, GyroNoise, ImuIncrement, InsNoise, LinearVelocity, MeasurementKind,
-    MeasurementReport, Micros, Movement, NavError, NavState15, Outcome, SensorEvent, SensorSample, StartState, Vec3,
+    AccelNoise, BiasSigmas, Body, Ecef, Estimator, GyroNoise, ImuCalibration, ImuIncrement, InsNoise, LinearVelocity,
+    MeasurementKind, MeasurementReport, Micros, Motion, Movement, NavError, NavState, NavState15, NavState33, Outcome,
+    Rot, SensorEvent, SensorSample, StartState, Vec3, mechanize,
 };
 
 const SECOND: u64 = 1_000_000;
@@ -335,4 +339,38 @@ fn a_single_precision_filter_stands_too() {
     let reports = handle_all(&mut ins, &resting(0, 60 * SECOND));
     assert_eq!(times(&reports, MeasurementKind::StandingStill).len(), 291);
     assert!(speed(&ins) < 0.01, "{} m/s", speed(&ins));
+}
+
+/// A state at rest whose IMU has the scale errors and the misalignment of a cheap one.
+fn miscalibrated_at_rest() -> NavState33<f64> {
+    let calibration = ImuCalibration {
+        accel: Matrix3::new(5e-3, -4e-3, 3e-3, 2e-3, -6e-3, 4e-3, -3e-3, 5e-3, 6e-3),
+        gyro: Matrix3::new(-6e-3, 3e-3, 4e-3, -5e-3, 5e-3, 2e-3, 4e-3, -3e-3, 6e-3),
+    };
+    let start = start();
+    let tilt = Rot::<Body, Body>::from_raw(UnitQuaternion::from_euler_angles(0.2, -0.3, 0.0));
+    NavState::new(start.position, Vec3::zeros(), start.attitude * tilt)
+        .with_biases(
+            Vec3::forward_right_down::<meter_per_second_squared>(0.03, -0.02, 0.05),
+            Vec3::forward_right_down::<radian_per_second>(1e-3, 2e-3, -1e-3),
+        )
+        .with_imu_calibration(&calibration)
+}
+
+/// The filter takes the biases and the calibration out of what it is given, so they have to be in what it is given while the
+/// state is held.
+#[test]
+fn a_held_state_with_a_calibration_stays_at_rest() {
+    let start = miscalibrated_at_rest();
+    let mut state = start;
+    for _ in 0..1_000 {
+        state = mechanize(
+            &state,
+            &Motion::corrected(None, &increment_at_rest(&state, &rest(STEP))),
+        );
+    }
+    let speed = state.velocity.norm().get::<meter_per_second>();
+    let turned = (state.attitude.inverse() * start.attitude).raw().angle();
+    // Without the calibration, it is 0.7 m/s after these 10 s.
+    assert!(speed < 1e-3 && turned < 1e-6, "{speed} m/s and {turned} rad");
 }

@@ -113,6 +113,10 @@ kind = "ekf"
 # the air, in degrees. No default: without it, no use is made of that.
 #sideslip_deg = 17.0
 
+# Whether to learn the scale errors and the misalignment of the IMU too, from how the vehicle moves while it has fixes. Each
+# step of the filter takes about nine times as long.
+#imu_calibration = false
+
 # Whether to make use of the stops of a vehicle on the road. Not for boats and aircraft.
 #standstill = false
 # The noise while the vehicle stands with its engine running, in the units of the IMU's above. It needs `standstill = true`.

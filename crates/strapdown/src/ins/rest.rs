@@ -6,13 +6,13 @@
 use estimate::FilterError;
 use estimate::consistency::chi_squared_quantile;
 use estimate::model::{GaussianMeasurement, LinearizeMeasurement, MeasurementModel};
-use nalgebra::{RealField, SMatrix, SVector, Vector3};
+use nalgebra::{Matrix3, RealField, SMatrix, SVector, Vector3};
 use uom::si::f64::{Time, Velocity};
 use uom::si::velocity::meter_per_second;
 
 use crate::process::attitude_matrix;
 use crate::standstill::ImuSum;
-use crate::state::{narrow, wide};
+use crate::state::{Groups, narrow, wide};
 use crate::{
     Body, Covariance, GateConfig, ImuIncrement, InsNoise, LinearVelocity, Motion, Movement, NavError, NavState, Ned,
     RotationVector, Standstill, Vec3, VelocityModel, earth_rate, gravity,
@@ -178,17 +178,30 @@ impl Rest {
 }
 
 /// What the IMU of a vehicle that stands in `state` would read over the interval of `measured`.
-fn increment_at_rest<T: RealField + Copy, const E: usize, const N: usize>(
+pub(super) fn increment_at_rest<T: RealField + Copy, const E: usize, const N: usize>(
     state: &NavState<T, E, N>,
     measured: &ImuIncrement,
 ) -> ImuIncrement {
     let to_body = state.attitude.inverse();
     let duration = measured.interval.as_time();
+    let mut rate = to_body * earth_rate() + state.gyro_bias();
+    let mut force = to_body * -gravity(&state.position) + state.accel_bias();
+    if let Some(calibration) = state.imu_calibration() {
+        rate = Vec3::from_si(miscalibrated(&calibration.gyro, rate.si()));
+        force = Vec3::from_si(miscalibrated(&calibration.accel, force.si()));
+    }
     ImuIncrement {
-        angle: (to_body * earth_rate() + state.gyro_bias()) * duration,
-        velocity: (to_body * -gravity(&state.position) + state.accel_bias()) * duration,
+        angle: rate * duration,
+        velocity: force * duration,
         interval: measured.interval,
     }
+}
+
+/// The reading of which [`mechanize`](crate::mechanize) makes `calibrated`. It takes out `calibration` times the reading, not
+/// times the true motion, so this is a series, whose terms get smaller by a factor of a hundred or more.
+fn miscalibrated(calibration: &Matrix3<f64>, calibrated: &Vector3<f64>) -> Vector3<f64> {
+    let first = calibrated + calibration * calibrated;
+    calibrated + calibration * first
 }
 
 /// The model of the velocity of a vehicle that stands in `state`. What it measures is zero.
@@ -228,8 +241,13 @@ impl<T: RealField + Copy, const E: usize, const N: usize> MeasurementModel<NavSt
 impl<T: RealField + Copy, const E: usize, const N: usize> GaussianMeasurement<NavState<T, E, N>> for RestModel<T> {
     fn observe(&self, state: &NavState<T, E, N>) -> SVector<T, 6> {
         let to_body = state.attitude.inverse();
-        let rate = to_body * earth_rate() + state.gyro_bias();
-        let force = to_body * -gravity(&state.position) + state.accel_bias();
+        let (true_rate, true_force) = (to_body * earth_rate(), to_body * -gravity(&state.position));
+        let mut rate = true_rate + state.gyro_bias();
+        let mut force = true_force + state.accel_bias();
+        if let Some(calibration) = state.imu_calibration() {
+            rate = rate + Vec3::from_si(calibration.gyro * true_rate.si());
+            force = force + Vec3::from_si(calibration.accel * true_force.si());
+        }
         let mut means = SVector::<f64, 6>::zeros();
         means.fixed_rows_mut::<3>(0).copy_from(rate.si());
         means.fixed_rows_mut::<3>(3).copy_from(force.si());
@@ -254,6 +272,24 @@ impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeMeasurement<N
             .fixed_view_mut::<3, 3>(3, 6)
             .copy_from(&(to_body * (-gravity(&state.position)).si().cross_matrix()));
         jacobian.fixed_view_mut::<3, 3>(3, 9).fill_with_identity();
+        if let (Some(start), Some(calibration)) = (Groups::present::<N>().calibration, state.imu_calibration()) {
+            let rate = to_body * earth_rate().si();
+            let force = to_body * -gravity(&state.position).si();
+            let columns = (start..).step_by(3);
+            for (column, force) in columns.clone().zip(&force) {
+                jacobian.fixed_view_mut::<3, 3>(3, column).fill_diagonal(*force);
+            }
+            for (column, rate) in columns.skip(3).zip(&rate) {
+                jacobian.fixed_view_mut::<3, 3>(0, column).fill_diagonal(*rate);
+            }
+            // What the tilt adds to the readings goes through the calibration too.
+            for (row, matrix) in [(0, calibration.gyro), (3, calibration.accel)] {
+                let by_tilt: SMatrix<f64, 3, 3> = jacobian.fixed_view::<3, 3>(row, 6).into_owned();
+                jacobian
+                    .fixed_view_mut::<3, 3>(row, 6)
+                    .copy_from(&(by_tilt + matrix * by_tilt));
+            }
+        }
         Ok(jacobian.map(narrow))
     }
 }
