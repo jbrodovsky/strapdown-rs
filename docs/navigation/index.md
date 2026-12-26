@@ -33,6 +33,11 @@ other sample -> what should it have been? -> gate -> correct the state and its b
 | `NavState15` | position, velocity, attitude, the biases of the accelerometers and gyroscopes | GNSS and IMU only |
 | `NavState16` | and the bias of a barometer | a steadier height |
 | `NavState19` | and the biases of a magnetometer along its three axes | a vehicle that hovers or stands |
+| `NavState21` | and the wind along north and east | an airspeed sensor |
+| `NavState33`, `NavState37`, `NavState39` | those of `NavState15`, `NavState19` and `NavState21`, and the scale errors and the misalignment of the IMU | [a cheap IMU that turns a lot](imu-calibration.md) |
+
+These are the usual ones. Each group of states can be there without the others, but for the magnetometer, which needs the barometer: `NavState<f64, 2, 17>`
+has the wind and nothing else that is extra. The documentation of `NavState` lists them all.
 
 ## Can the solution be trusted?
 

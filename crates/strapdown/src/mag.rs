@@ -73,7 +73,7 @@ use uom::si::f64::MagneticFluxDensity;
 
 use crate::error::check_more_than_zero;
 use crate::gnss::is_finite;
-use crate::state::narrow;
+use crate::state::{Groups, narrow};
 use crate::{Body, Ecef, Geodetic, MagneticField, NavError, NavState, Ned, Rot, RotationVector, Vec3};
 
 /// The least horizontal part of a field that shows a direction, in teslas. The World Magnetic Model calls the places
@@ -208,15 +208,14 @@ impl<T: RealField + Copy, const E: usize, const N: usize> GaussianMeasurement<Na
 }
 
 impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeMeasurement<NavState<T, E, N>> for MagModel<T> {
-    fn observation_jacobian(&self, state: &NavState<T, E, N>) -> Result<SMatrix<T, 1, N>, FilterError> {
+    fn observation_jacobian(&self, _: &NavState<T, E, N>) -> Result<SMatrix<T, 1, N>, FilterError> {
         let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
         let down = self.to_ned.inverse().raw() * Vector3::z_axis();
         let mut jacobian = SMatrix::<f64, 1, N>::zeros();
         jacobian.fixed_view_mut::<1, 3>(0, 6).copy_from(&down.transpose());
-        // The error state ends with this bias, if there is one.
-        if state.mag_bias().is_some() {
+        if let Some(start) = Groups::present::<N>().mag {
             jacobian
-                .fixed_view_mut::<1, 3>(0, 16)
+                .fixed_view_mut::<1, 3>(0, start)
                 .copy_from(&self.turn_by_bias().transpose());
         }
         Ok(jacobian.map(narrow))

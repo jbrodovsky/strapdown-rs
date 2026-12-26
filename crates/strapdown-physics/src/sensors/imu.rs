@@ -5,8 +5,8 @@ use strapdown::nalgebra::{Matrix3, Vector3};
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Ratio, Time};
 use strapdown::uom::si::{acceleration, angular_velocity};
 use strapdown::{
-    AccelBiasWalk, AccelNoise, AngularRate, Body, GyroBiasWalk, GyroNoise, ImuIncrement, LinearAcceleration, NavError,
-    Vec3,
+    AccelBiasWalk, AccelNoise, AngularRate, Body, CalibrationSigmas, GyroBiasWalk, GyroNoise, ImuIncrement,
+    LinearAcceleration, NavError, Vec3,
 };
 
 use super::flicker::{self, Flicker};
@@ -90,8 +90,9 @@ pub struct ImuErrors {
 
 /// What a filter should be told of an IMU: see [`ImuErrors::filter_noise`].
 ///
-/// The first four are the first four of [`InsNoise`](strapdown::InsNoise), and the last two those of
-/// [`StartSigmas`](strapdown::StartSigmas).
+/// The first four are the first four of [`InsNoise`](strapdown::InsNoise), and the next two those of
+/// [`StartSigmas`](strapdown::StartSigmas). The last is for
+/// [`StartState::covariance_with`](strapdown::StartState::covariance_with).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ImuFilterNoise {
     /// The noise of the accelerometer.
@@ -106,6 +107,9 @@ pub struct ImuFilterNoise {
     pub accel_bias: Acceleration,
     /// How uncertain the gyroscope's bias is at the start, as a standard deviation on each axis.
     pub gyro_bias: AngularVelocity,
+    /// How large the scale errors and the misalignment are, for a filter with
+    /// [states](strapdown::NavState#extra-states) for them.
+    pub calibration: CalibrationSigmas,
 }
 
 /// # The bias instability
@@ -173,7 +177,8 @@ impl ImuErrors {
     /// - **The biases at the start** also have to cover what looks like a bias to a vehicle that is nearly level and doesn't
     ///   turn: the scale and the misalignment of the accelerometer times 1 g, and what 1 g does to the gyroscope.
     ///
-    /// Nothing here covers the scale and the misalignment of the gyroscope in a turn. **Neither does it know of
+    /// Only a filter with [states](strapdown::NavState#extra-states) for the calibration knows of the scale and the
+    /// misalignment of the gyroscope in a turn. **Neither does it know of
     /// vibration**, unless you have called [`with_vibration`](Self::with_vibration).
     ///
     /// # Examples
@@ -210,6 +215,12 @@ impl ImuErrors {
                 self.gyro_bias_walk.si(),
                 flicker::equivalent_walk(gyro_flicker),
             )),
+            calibration: CalibrationSigmas {
+                accel_scale: self.accel_scale,
+                accel_misalignment: self.accel_misalignment,
+                gyro_scale: self.gyro_scale,
+                gyro_misalignment: self.gyro_misalignment,
+            },
             accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(accel_bias),
             gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(gyro_bias),
         }

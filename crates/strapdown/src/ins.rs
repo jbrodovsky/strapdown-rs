@@ -21,7 +21,7 @@ use uom::si::velocity::meter_per_second;
 use crate::error::{check_more_than_zero, check_zero_or_more};
 use crate::gnss::is_finite;
 use crate::mag::horizontal;
-use crate::state::wide;
+use crate::state::{Groups, wide};
 use crate::{
     AngularRate, Body, Covariance, Ecef, Estimator, Geodetic, ImuIncrement, InsFilter, InsNoise, MagneticField,
     MeasurementKind, MeasurementReport, Micros, Motion, Movement, NavError, NavSolution, NavState, Ned, Position,
@@ -575,7 +575,7 @@ where
     /// or rounds to one of them in `T`, and if its inflation is below 1 or not finite. Both say which one it is.
     pub fn with_custom(filter: F, start: Micros, config: InsConfig) -> Result<Self, NavError> {
         config.check()?;
-        if config.magnetic_field.is_some() && E < 4 {
+        if config.magnetic_field.is_some() && Groups::present::<N>().mag.is_none() {
             return Err(NavError::Invalid {
                 what: "magnetic field for a filter without a magnetometer's bias",
             });
@@ -905,9 +905,9 @@ where
             // It comes from the INS itself, if the config asks for it.
             Measurement::Standing(_) => self.rest.is_some(),
             // `Ins::new` lets no filter without states for the magnetometer's bias have a field.
-            Measurement::Baro(_) => E > 0,
+            Measurement::Baro(_) => Groups::present::<N>().baro.is_some(),
             Measurement::Mag(_) => self.config.magnetic_field.and_then(horizontal).is_some(),
-            Measurement::Airspeed { .. } => E > 4,
+            Measurement::Airspeed { .. } => Groups::present::<N>().wind.is_some(),
         }
     }
 

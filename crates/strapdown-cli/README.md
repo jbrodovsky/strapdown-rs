@@ -162,6 +162,7 @@ key or part is an error, and nothing runs.
 | | `least_airspeed_m_s` | the airspeed from which on it is used, m/s; only with `airspeed = true` | 8.0 |
 | | `wind_walk_m_s_per_sqrt_s` | random walk of the wind along north and east, m/s/√s; only with `airspeed = true` | 0.4 |
 | | `sideslip_deg` | for an aircraft that flies on its wings, not for a multirotor: how far its nose is off from where it flies to through the air, as a standard deviation, °; only with `airspeed = true`. PX4 takes 17 | none: it isn't used |
+| | `imu_calibration` | whether to learn the scale errors and the misalignment of the IMU too, from how the vehicle moves while it has fixes. It starts from those that are usual for `imu`, or for a cheap IMU. Each step of the filter takes about ten times as long | `false` |
 | | `standstill` | for a vehicle on the road: whether to make use of its stops, which keeps the errors small without GNSS. A drive that is perfectly smooth can pass for a stop, so not for boats and aircraft | `false` |
 | | `standstill_accel_noise_m_s2_per_sqrt_hz` | accelerometer noise while the vehicle stands with its engine running, m/s²/√Hz; only with `standstill = true`. With too much, a car that creeps passes for one that stands | 0.006 |
 | | `standstill_gyro_noise_rad_s_per_sqrt_hz` | gyroscope noise at the same time, rad/s/√Hz; only with `standstill = true` | 2e-4 |

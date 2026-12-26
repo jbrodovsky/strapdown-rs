@@ -1,12 +1,12 @@
 //! Where a filter starts, and how sure it is of that.
 
-use nalgebra::{RealField, SMatrix};
-use uom::si::angle;
-use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
+use nalgebra::{Matrix3, RealField, SMatrix, SVector};
+use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Ratio, Velocity};
+use uom::si::{angle, ratio};
 
 use crate::error::check_zero_or_more;
 use crate::gnss::ned_covariance_in_ecef;
-use crate::state::{WIND_STATES, first_states, narrow};
+use crate::state::{Groups, narrow};
 use crate::{
     AngularRate, Body, Covariance, Ecef, LinearAcceleration, LinearVelocity, MagneticField, Micros, NavError, NavState,
     Ned, Position, Rot, RotationVector, Vec3,
@@ -261,6 +261,76 @@ impl StartSigmas {
     }
 }
 
+/// How large the scale errors and the misalignment of an IMU are, as standard deviations. A filter with
+/// [states](NavState#extra-states) for the [calibration of the IMU](crate::ImuCalibration) starts with them.
+///
+/// The default is for a cheap MEMS sensor that nobody has calibrated. `strapdown-physics` knows them for typical grades of
+/// IMU.
+///
+/// # Examples
+///
+/// ```
+/// use strapdown::uom::si::f64::{Angle, Ratio};
+/// use strapdown::uom::si::{angle, ratio};
+/// use strapdown::CalibrationSigmas;
+///
+/// // An IMU whose scales have been calibrated, but not its axes.
+/// let sigmas = CalibrationSigmas {
+///     accel_scale: Ratio::new::<ratio::part_per_million>(300.0),
+///     gyro_scale: Ratio::new::<ratio::part_per_million>(150.0),
+///     ..CalibrationSigmas::default()
+/// };
+/// assert_eq!(sigmas.gyro_misalignment, Angle::new::<angle::radian>(5e-3));
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CalibrationSigmas {
+    /// Of the scale of each axis of the accelerometer. The default is 0.3 %.
+    pub accel_scale: Ratio,
+    /// Of how far each axis of the accelerometer leans towards each of the others. The default is 3 mrad.
+    pub accel_misalignment: Angle,
+    /// Of the scale of each axis of the gyroscope. The default is 0.5 %.
+    pub gyro_scale: Ratio,
+    /// Of how far each axis of the gyroscope leans towards each of the others. The default is 5 mrad.
+    pub gyro_misalignment: Angle,
+}
+
+impl Default for CalibrationSigmas {
+    fn default() -> Self {
+        Self {
+            accel_scale: Ratio::new::<ratio::ratio>(3e-3),
+            accel_misalignment: Angle::new::<angle::radian>(3e-3),
+            gyro_scale: Ratio::new::<ratio::ratio>(5e-3),
+            gyro_misalignment: Angle::new::<angle::radian>(5e-3),
+        }
+    }
+}
+
+impl CalibrationSigmas {
+    /// Checks that these are finite and not negative. The error names the bad one.
+    fn check(&self) -> Result<(), NavError> {
+        let named = [
+            (self.accel_scale.value, "accelerometer scale sigma"),
+            (self.accel_misalignment.value, "accelerometer misalignment sigma"),
+            (self.gyro_scale.value, "gyroscope scale sigma"),
+            (self.gyro_misalignment.value, "gyroscope misalignment sigma"),
+        ];
+        named
+            .into_iter()
+            .try_for_each(|(deviation, what)| check_zero_or_more(deviation, what))
+    }
+
+    /// The variance of each state of the calibration, in the order of the error state.
+    fn variances(&self) -> SVector<f64, 18> {
+        let matrix = |scale: Ratio, misalignment: Angle| {
+            let scale = Matrix3::from_diagonal_element(scale.value);
+            scale + (Matrix3::from_element(1.0) - Matrix3::identity()) * misalignment.value
+        };
+        let accel = matrix(self.accel_scale, self.accel_misalignment);
+        let gyro = matrix(self.gyro_scale, self.gyro_misalignment);
+        SVector::from_iterator(accel.iter().chain(&gyro).map(|sigma| sigma * sigma))
+    }
+}
+
 impl StartState {
     /// The mean a filter starts from, with those of the biases that it has states for.
     pub fn mean<T: RealField + Copy, const E: usize, const N: usize>(&self) -> NavState<T, E, N> {
@@ -272,14 +342,17 @@ impl StartState {
     }
 
     /// The covariance a filter starts from, in the order of the error state of [`NavState`] and in SI units. `N` is the
-    /// number of its error states: 15, 16, 19 or 21. A program with another `N` does not build:
+    /// number of its error states, as [`NavState`] lists them. A program with another `N` does not build:
     ///
     /// ```compile_fail,E0080
     /// use strapdown::StartState;
     /// use strapdown::nalgebra::SMatrix;
     ///
-    /// let covariance: fn(&StartState) -> Result<SMatrix<f64, 17, 17>, _> = StartState::covariance;
+    /// let covariance: fn(&StartState) -> Result<SMatrix<f64, 20, 20>, _> = StartState::covariance;
     /// ```
+    ///
+    /// The calibration of the IMU, if there are states for it, gets the [default deviations](CalibrationSigmas::default).
+    /// [`covariance_with`](Self::covariance_with) takes others.
     ///
     /// # Errors
     ///
@@ -288,16 +361,30 @@ impl StartState {
     /// [`StartSigmas`], also for those that the filter has no state for. Returns [`NavError::NearEarthCentre`] if the
     /// position is within 50 km of the Earth's centre, where tilt and heading have no meaning.
     pub fn covariance<T: RealField + Copy, const N: usize>(&self) -> Result<SMatrix<T, N, N>, NavError> {
+        self.covariance_with(&CalibrationSigmas::default())
+    }
+
+    /// As [`covariance`](Self::covariance), for an IMU whose scale errors and misalignment are about as large as
+    /// `calibration` says.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`covariance`](Self::covariance), also for the deviations of `calibration`.
+    pub fn covariance_with<T: RealField + Copy, const N: usize>(
+        &self,
+        calibration: &CalibrationSigmas,
+    ) -> Result<SMatrix<T, N, N>, NavError> {
+        let groups = Groups::present::<N>();
         self.sigmas.check()?;
+        calibration.check()?;
         let square = |sigma: f64| sigma * sigma;
         let sigmas = &self.sigmas;
-        let mut covariance = SMatrix::<f64, 21, 21>::zeros();
+        let mut covariance = SMatrix::<f64, N, N>::zeros();
         for (start, sigma) in [
             (0, sigmas.position.value),
             (3, sigmas.velocity.value),
             (9, sigmas.accel_bias.value),
             (12, sigmas.gyro_bias.value),
-            (16, sigmas.mag_bias.value),
         ] {
             covariance
                 .fixed_view_mut::<3, 3>(start, start)
@@ -306,13 +393,27 @@ impl StartState {
         covariance
             .fixed_view_mut::<3, 3>(6, 6)
             .copy_from(self.attitude_covariance()?.si());
-        covariance
-            .fixed_view_mut::<1, 1>(15, 15)
-            .fill(square(sigmas.baro_bias.value));
-        covariance
-            .fixed_view_mut::<2, 2>(WIND_STATES, WIND_STATES)
-            .fill_diagonal(square(WIND_SIGMA));
-        Ok(first_states::<N>(&covariance).map(narrow))
+        if let Some(start) = groups.baro {
+            covariance
+                .fixed_view_mut::<1, 1>(start, start)
+                .fill(square(sigmas.baro_bias.value));
+        }
+        if let Some(start) = groups.mag {
+            covariance
+                .fixed_view_mut::<3, 3>(start, start)
+                .fill_diagonal(square(sigmas.mag_bias.value));
+        }
+        if let Some(start) = groups.wind {
+            covariance
+                .fixed_view_mut::<2, 2>(start, start)
+                .fill_diagonal(square(WIND_SIGMA));
+        }
+        if let Some(start) = groups.calibration {
+            covariance
+                .fixed_view_mut::<18, 18>(start, start)
+                .copy_from(&SMatrix::from_diagonal(&calibration.variances()));
+        }
+        Ok(covariance.map(narrow))
     }
 
     /// The covariance of the attitude error along the Earth-fixed axes.

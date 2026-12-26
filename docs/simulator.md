@@ -85,10 +85,11 @@ An axis of a simulated IMU has white noise, a bias at the start, a random walk o
 misalignment, and the gyroscope feels the specific force. **The mount doesn't shake**: `with_vibration` is a number of its own, and on
 a real vehicle often the largest.
 
-!!! warning "No filter here knows of scale errors"
+!!! warning "A filter doesn't know of scale errors unless you ask for it"
 
     In 300 runs of a consumer IMU on a vehicle that rolls from side to side, the squared error of the attitude was up to 47 times what the
     filter stated. With five times the noise it was still 19 times. It was 1 with a tactical IMU. The position was as wrong as stated until the fixes stopped.
+    [A filter can learn these errors](navigation/imu-calibration.md), for ten times the computing time.
 
 ## A receiver with satellites
 
