@@ -5,6 +5,8 @@ RUST_BACKTRACE = "1"
 # KaTeX in rustdoc, so `$...$` and `$$...$$` in doc comments render as math. The path is relative
 # to the workspace root, where cargo runs rustdoc. A RUSTDOCFLAGS environment variable replaces
 # this list.
+# Published crates carry a copy of this header and request it through docs.rs metadata.
+# .github/check-packages.sh checks those copies against the original.
 [build]
 rustdocflags = ["--html-in-header", "katex-header.html"]
 # Rust 1.99 and later compile some comparisons of enums wrongly, so that two equal values count as different. This turns

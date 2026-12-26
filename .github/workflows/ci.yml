@@ -126,6 +126,8 @@ jobs:
       - run: rustup show
       # Builds each crate from the files that it would have on crates.io. Nothing is uploaded.
       - run: cargo publish --workspace --dry-run --locked
+      - name: Check packaged READMEs, licences and math renderer
+        run: bash .github/check-packages.sh target
 
   # `benchmarks/` is a workspace of its own, so the jobs above don't reach it.
   benchmarks:
