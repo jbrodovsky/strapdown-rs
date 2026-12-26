@@ -209,7 +209,9 @@ pub trait Airframe<const A: usize> {
     ///
     /// What the ground does to the [contact points](Self::contact_points) is left out too: the simulator adds it. The
     /// ground is in the `conditions` for what else it does, such as the lift that a wing gains close to it, and for a
-    /// landing gear that the airframe models by itself. Such an airframe names no contact points for it.
+    /// landing gear that the airframe models by itself. An airframe that works out the whole push of the ground names no contact
+    /// points for it. One that leaves the push to the simulator and adds only the grip, as [`Car`](crate::Car) does, names them as
+    /// [wheels](ContactPoint::wheel).
     ///
     /// The rate of the body is relative to inertial space. The air turns with the Earth, so relative to the air, a
     /// vehicle turns up to 0.004 deg/s faster or slower.
@@ -479,7 +481,9 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
         Ok(Conditions {
             body: *body,
             air: self.environment.air_at(place, body)?,
-            ground: self.ground().map(|ground| ground.relative_to(place, body)),
+            ground: self
+                .ground()
+                .map(|ground| ground.relative_to(place, body, self.environment.earth.rate_vector())),
         })
     }
 

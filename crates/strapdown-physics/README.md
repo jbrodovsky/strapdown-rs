@@ -17,11 +17,12 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
   `MagErrors`, `AirspeedErrors`, `RangeErrors`). Every sensor has its own random numbers, so adding
   one leaves what the others report unchanged.
 - `FlightDynamics`, a rigid body with six degrees of freedom that moves by the forces and torques of an
-  `Airframe`. Its true state is a `BodyState`, and it returns the increments of a perfect IMU. There are two
+  `Airframe`. Its true state is a `BodyState`, and it returns the increments of a perfect IMU. There are three
   airframes, and any other you write yourself:
   - `Multirotor`, with four rotors that lag, push and drag, and the numbers of PX4's x500;
   - `Aerosonde`, a fixed-wing aircraft of 11 kg that stalls, with a propeller and its motor, from published
     numbers;
+  - `Car`, which steers its front wheels, and whose tyres slide when they are asked for more than their grip;
 
   An `Airframe` states its mass, forces and torques for its present `Conditions`: how the body moves, the air around it and
   the ground below it. It can have states of its own, such as the fuel on board, and its mass can change with them. Its
