@@ -60,6 +60,10 @@ adds what the receiver states of its fixes to the uncertainty of the position. I
 **The numbers of a data sheet are for a sensor on a table.** In flight, vibration makes the noise several times as
 large, here five times. If the filter believes in too little noise, it is too sure of itself and rejects good fixes.
 
+**A small IMU warms up in flight, and its bias moves with that.** On recorded flights of drones, a gyroscope bias that walks by 1e-4 rad/s/√s
+did better than 1e-5, and 3e-4 worse again. The gyroscope of one of them went from 3 to 26 mrad/s in 9 minutes. A
+recording at rest, in which the IMU is already warm, doesn't show it.
+
 [`strapdown noise`](../tool/noise.md) finds the numbers of a sensor of your own, from a recording in which it lies still.
 A [config](../tool/replay.md#the-config) can name an IMU of the [catalogue](../simulator.md#sensors-that-can-be-bought) and that factor:
 
