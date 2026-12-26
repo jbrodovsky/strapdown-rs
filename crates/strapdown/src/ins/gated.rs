@@ -15,7 +15,7 @@ use super::gates::{self, Decision, Gates};
 use super::rest::{ImuMeans, RestModel, standing_velocity};
 use super::waiting::{Decisions, Measurement};
 use super::{InsConfig, LastingGnssError, own_position_covariance};
-use crate::airspeed::true_airspeed;
+use crate::airspeed::{has_airflow, true_airspeed};
 use crate::state::narrow;
 use crate::{
     AirspeedModel, AirspeedSample, AngularRate, BaroModel, BaroSample, Body, Covariance, EcefPoint, FixVelocity,
@@ -211,11 +211,12 @@ where
     }
 
     /// Fuses an airspeed, and then that the vehicle doesn't slip sideways, if the config asks for that. Neither is used below
-    /// the [least airspeed](InsConfig::least_airspeed), or where the standard atmosphere has no air.
+    /// the [least airspeed](InsConfig::least_airspeed), where the standard atmosphere has no air, or while the filter takes the
+    /// vehicle to stand still in the air.
     fn update_airspeed(&mut self, config: &InsConfig, sample: &AirspeedSample) -> Result<Decisions, NavError> {
         let height = Geodetic::from_ecef(&self.filter.mean().position)?.height();
         let Some([airspeed, sigma]) = true_airspeed(sample.dynamic_pressure, sample.sigma, height)
-            .filter(|[airspeed, _]| *airspeed >= config.least_airspeed)
+            .filter(|[airspeed, _]| *airspeed >= config.least_airspeed && has_airflow(&self.filter.mean()))
         else {
             return Ok([None; 2]);
         };

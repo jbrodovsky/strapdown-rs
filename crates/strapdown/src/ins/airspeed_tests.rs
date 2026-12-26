@@ -198,6 +198,24 @@ fn a_low_airspeed_is_unused() {
     assert!(reports.iter().all(|report| report.outcome == Outcome::Unused));
 }
 
+/// The wind is taken to be zero at the start, so a vehicle that hardly moves in a strong one contradicts its sensor.
+#[test]
+fn a_vehicle_that_stands_in_an_unknown_wind_makes_no_use_of_its_airspeed() {
+    let outcomes = |over_ground: f64| {
+        let mut state = flying();
+        state.velocity = state.velocity * (over_ground / 20.0);
+        let covariance = Dense::new(state.covariance().unwrap()).unwrap();
+        let ekf = Ekf::new(state.mean(), covariance).unwrap();
+        let mut ins: AirspeedIns<_> = Ins::new(ekf, state.time, on_wings()).unwrap();
+        let reports = handle_all(&mut ins, &[flown(state.time.0, 12.0)]);
+        reports.iter().map(|report| report.outcome).collect::<Vec<_>>()
+    };
+    for over_ground in [0.0, 1e-9, 0.9] {
+        assert_eq!(outcomes(over_ground), [Outcome::Unused; 2], "{over_ground}");
+    }
+    assert_eq!(outcomes(1.1), [Outcome::Accepted; 2]);
+}
+
 #[test]
 fn an_airspeed_that_cannot_be_is_rejected_and_nothing_else_is() {
     let mut ins = ekf_with(on_wings());

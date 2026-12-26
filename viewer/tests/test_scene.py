@@ -102,6 +102,12 @@ def test_every_sensor_that_strapdown_logs_is_shown(tmp_path):
     position = {"source": 4, "position_ecef_m": ecef(1, 2, 3), "covariance_ned_m2": diagonal(1.0)}
     samples = {
         "imu": {"interval_us": 10_000, "angle_rad": [0.01, 0.0, 0.0], "velocity_m_s": [0.0, 0.0, -0.0981]},
+        "spare_imu": {
+            "imu": 1,
+            "interval_us": 10_000,
+            "angle_rad": [0.0, 0.01, 0.0],
+            "velocity_m_s": [0.0, 0.0, 0.0],
+        },
         "gnss": {"position_ecef_m": ecef(1, 2, 3)},
         "mag": {"field_body_t": [2e-5, 0.0, 4e-5]},
         "airspeed": {"dynamic_pressure_pa": 100.0},
@@ -118,9 +124,10 @@ def test_every_sensor_that_strapdown_logs_is_shown(tmp_path):
     heard = {name.split("/")[2] for name in shown.names if name.endswith("/heard")}
     assert heard == {
         *("imu", "gnss", "mag", "airspeed", "range", "imu_gap"),
-        *("position_4", "odometry_1", "heading_2", "velocity_3"),
+        *("spare_imu_1", "position_4", "odometry_1", "heading_2", "velocity_3"),
     }
     np.testing.assert_allclose(shown.numbers("vehicle_0/sensors/imu/rate")[1], [np.degrees([1.0, 0.0, 0.0])])
+    np.testing.assert_allclose(shown.numbers("vehicle_0/sensors/spare_imu_1/rate")[1], [np.degrees([0.0, 1.0, 0.0])])
     np.testing.assert_allclose(shown.numbers("vehicle_0/sensors/imu/specific_force")[1], [[0.0, 0.0, -9.81]])
     np.testing.assert_allclose(shown.numbers("vehicle_0/sensors/odometry_1/forward_m_s")[1], [[1.0]])
     np.testing.assert_allclose(shown.numbers("vehicle_0/sensors/velocity_3/velocity")[1], [[1.0, 0.0, 0.0]])
