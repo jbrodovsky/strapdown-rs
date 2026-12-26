@@ -71,7 +71,11 @@ impl Leveling {
         if end.since(self.aided_at)? <= BLOCK {
             return None;
         }
-        let block = self.block.map_or(*motion, |block| block.then(motion));
+        let motion = Motion {
+            rotation: motion.rotation - state.gyro_bias() * motion.duration,
+            ..*motion
+        };
+        let block = self.block.map_or(motion, |block| block.then(&motion));
         if block.duration < BLOCK.as_time() {
             self.block = Some(block);
             return None;
