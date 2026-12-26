@@ -134,24 +134,24 @@
 use core::f64::consts::{PI, TAU};
 
 use strapdown::nalgebra::{Matrix3, SVector, Vector3, Vector4};
-use strapdown::uom::si::f64::{Angle, Length, Mass};
+use strapdown::uom::si::f64::{Angle, Length, Mass, MassDensity};
 use strapdown::uom::si::{length, mass};
-use strapdown::{NavError, Vec3};
+use strapdown::{Body, LinearVelocity, NavError, Vec3};
 
-use crate::{AirRelative, Airframe, Conditions, ContactPoint, Loads, MassProperties};
+use crate::{Airframe, Conditions, ContactPoint, Loads, MassProperties};
 
 // The airframe.
 
 /// In kg.
-const MASS: f64 = 11.0;
+pub(crate) const MASS: f64 = 11.0;
 /// About the forward, right and down axis, in kg m^2.
-const INERTIA: [f64; 3] = [0.8244, 1.135, 1.759];
+pub(crate) const INERTIA: [f64; 3] = [0.8244, 1.135, 1.759];
 /// The product of inertia of the forward and the down axis, in kg m^2.
-const INERTIA_FORWARD_DOWN: f64 = 0.1204;
+pub(crate) const INERTIA_FORWARD_DOWN: f64 = 0.1204;
 /// In m^2.
 const WING_AREA: f64 = 0.55;
 /// In m.
-const WING_SPAN: f64 = 2.8956;
+pub(crate) const WING_SPAN: f64 = 2.8956;
 /// Of the wing, front to back, in m.
 const CHORD: f64 = 0.189_94;
 
@@ -281,7 +281,7 @@ const SURFACE_LIMIT: f64 = PI / 6.0;
 /// No list has a value for the motor. 0.1 s is an estimate: a 20-inch propeller of 0.1 kg has an inertia of about
 /// 0.002 kg m^2, so 45 A more than it needs, which are 3 N m, bring it from 80 to 105 turns per second in 0.1 s. The
 /// 45 A are assumed too: that much, the speed controller is taken to allow.
-const TIME_CONSTANTS: Vector4<f64> = Vector4::new(0.02, 0.02, 0.02, 0.1);
+pub(crate) const TIME_CONSTANTS: Vector4<f64> = Vector4::new(0.02, 0.02, 0.02, 0.1);
 
 /// What the elevator, the ailerons, the rudder and the motor of a fixed-wing aircraft are told to do.
 ///
@@ -380,28 +380,11 @@ impl Airframe<4> for Aerosonde {
         let Conditions { body, air, .. } = conditions;
         let [elevator, aileron, rudder, throttle] = (*states).into();
         let [roll_rate, pitch_rate, yaw_rate] = (*body.rate.si()).into();
-        let flow = Airflow::new(air);
-
+        let flow = Airflow::new(&air.velocity, air.air.density);
         let along = flow.longitudinal(pitch_rate, elevator);
-        let across = |row: &Lateral| flow.lateral(row, [roll_rate, yaw_rate], [aileron, rudder]);
-        // The lift is square to the air that comes at the aircraft from ahead and below, and the drag is along it.
-        let (sine, cosine) = libm::sincos(flow.angle_of_attack);
-        let propeller = Propeller::new(throttle, air);
-
-        let force = Vector3::new(
-            propeller.thrust + along.lift * sine - along.drag * cosine,
-            across(&SIDE),
-            -along.lift * cosine - along.drag * sine,
-        );
-        let torque = Vector3::new(
-            WING_SPAN * across(&ROLL) - propeller.torque,
-            along.pitch,
-            WING_SPAN * across(&YAW),
-        );
-        Loads {
-            force: Vec3::from_si(force),
-            torque: Vec3::from_si(torque),
-        }
+        let across = flow.lateral_loads([roll_rate, yaw_rate], [aileron, rudder]);
+        let propeller = Propeller::new(throttle, air.velocity.si().x, air.air.density);
+        flow.sum(&along, &across, &propeller)
     }
 
     /// The two ends of the belly, the two tips of the wing and the tail.
@@ -415,11 +398,11 @@ impl Airframe<4> for Aerosonde {
 }
 
 /// How the air comes at the wing.
-struct Airflow {
+pub(crate) struct Airflow {
     /// From below, in rad. At rest, both angles are zero.
-    angle_of_attack: f64,
+    pub(crate) angle_of_attack: f64,
     /// From the right, in rad.
-    sideslip: f64,
+    pub(crate) sideslip: f64,
     /// The force of a coefficient of 1, in N: the dynamic pressure times the area of the wing.
     force_scale: f64,
     /// The force of a coefficient of 1 for each m/s that a rate moves the wing through the air, in N s/m. It is
@@ -428,17 +411,24 @@ struct Airflow {
 }
 
 /// The forces and the torque in the plane of symmetry, in N and N m.
-struct LongitudinalLoads {
+pub(crate) struct LongitudinalLoads {
     lift: f64,
     drag: f64,
     pitch: f64,
 }
 
+/// The force to the right in N, and the torques that roll and yaw to the right, in N m.
+pub(crate) struct LateralLoads {
+    side: f64,
+    roll: f64,
+    yaw: f64,
+}
+
 impl Airflow {
-    fn new(air: &AirRelative) -> Self {
-        let [forward, right, down] = (*air.velocity.si()).into();
-        let airspeed = air.velocity.norm().value;
-        let density = air.air.density.value;
+    pub(crate) fn new(velocity: &Vec3<Body, LinearVelocity>, density: MassDensity) -> Self {
+        let [forward, right, down] = (*velocity.si()).into();
+        let airspeed = velocity.norm().value;
+        let density = density.value;
         Self {
             angle_of_attack: libm::atan2(down, forward),
             sideslip: libm::atan2(right, libm::hypot(forward, down)),
@@ -448,7 +438,7 @@ impl Airflow {
     }
 
     /// Lift, drag and pitching torque.
-    fn longitudinal(&self, pitch_rate: f64, elevator: f64) -> LongitudinalLoads {
+    pub(crate) fn longitudinal(&self, pitch_rate: f64, elevator: f64) -> LongitudinalLoads {
         let angle = self.angle_of_attack;
         let (sine, cosine) = libm::sincos(angle);
         let stalled = stalled(angle);
@@ -470,6 +460,31 @@ impl Airflow {
         }
     }
 
+    /// Side force, and the torques about the forward and the down axis.
+    pub(crate) fn lateral_loads(&self, rates: [f64; 2], surfaces: [f64; 2]) -> LateralLoads {
+        LateralLoads {
+            side: self.lateral(&SIDE, rates, surfaces),
+            roll: WING_SPAN * self.lateral(&ROLL, rates, surfaces),
+            yaw: WING_SPAN * self.lateral(&YAW, rates, surfaces),
+        }
+    }
+
+    /// All of these together, along the axes of the body.
+    pub(crate) fn sum(&self, along: &LongitudinalLoads, across: &LateralLoads, propeller: &Propeller) -> Loads {
+        // The lift is square to the air that comes at the aircraft from ahead and below, and the drag is along it.
+        let (sine, cosine) = libm::sincos(self.angle_of_attack);
+        let force = Vector3::new(
+            propeller.thrust + along.lift * sine - along.drag * cosine,
+            across.side,
+            -along.lift * cosine - along.drag * sine,
+        );
+        let torque = Vector3::new(across.roll - propeller.torque, along.pitch, across.yaw);
+        Loads {
+            force: Vec3::from_si(force),
+            torque: Vec3::from_si(torque),
+        }
+    }
+
     /// The force to the side that `row` stands for, in N. For a torque, it is the one that acts at the end of an
     /// arm as long as the span.
     fn lateral(&self, row: &Lateral, [roll_rate, yaw_rate]: [f64; 2], [aileron, rudder]: [f64; 2]) -> f64 {
@@ -481,29 +496,29 @@ impl Airflow {
 
 /// How much of the wing is stalled at an angle of attack in rad: 0 in normal flight, 1/2 at [`STALL_ANGLE`] to
 /// either side, and 1 far past it.
-fn stalled(angle_of_attack: f64) -> f64 {
+pub(crate) fn stalled(angle_of_attack: f64) -> f64 {
     let above = libm::exp(-STALL_SHARPNESS * (angle_of_attack - STALL_ANGLE));
     let below = libm::exp(STALL_SHARPNESS * (angle_of_attack + STALL_ANGLE));
     (1.0 + above + below) / ((1.0 + above) * (1.0 + below))
 }
 
 /// What the propeller does.
-struct Propeller {
+pub(crate) struct Propeller {
     /// Forward, in N. It is negative if the aircraft flies faster than the propeller pulls.
-    thrust: f64,
+    pub(crate) thrust: f64,
     /// What it takes to turn it, in N m. It is negative if the air turns it.
-    torque: f64,
+    pub(crate) torque: f64,
 }
 
 impl Propeller {
-    /// The propeller at the speed where its torque is the motor's.
+    /// The propeller at the speed where its torque is the motor's. It flies at `speed`, in m/s along its axis.
     ///
     /// The motor's torque falls linearly with its speed. The propeller's is quadratic, so this is the positive
     /// root of `square n^2 + linear n = torque_at_rest`, with `n` in turns per second.
-    fn new(throttle: f64, air: &AirRelative) -> Self {
-        let density = air.air.density.value;
+    pub(crate) fn new(throttle: f64, speed: f64, density: MassDensity) -> Self {
+        let density = density.value;
         // How many diameters it flies in a second. Air from behind counts as still.
-        let advance = air.velocity.si().x.max(0.0) / PROPELLER_DIAMETER;
+        let advance = speed.max(0.0) / PROPELLER_DIAMETER;
         let force_scale = density * libm::pow(PROPELLER_DIAMETER, 4.0);
         let torque_scale = force_scale * PROPELLER_DIAMETER;
 
@@ -525,5 +540,15 @@ impl Propeller {
             thrust: force_scale * quadratic(&THRUST),
             torque: torque_scale * quadratic(&PROPELLER_TORQUE),
         }
+    }
+
+    /// The throttle that gives this thrust, in N, where the propeller stays in its place. Below zero counts as zero.
+    pub(crate) fn throttle_at_rest(thrust: f64, density: MassDensity) -> f64 {
+        let force_scale = density.value * libm::pow(PROPELLER_DIAMETER, 4.0);
+        let square = thrust.max(0.0) / (force_scale * THRUST.constant);
+        let turns = libm::sqrt(square);
+        let torque = force_scale * PROPELLER_DIAMETER * PROPELLER_TORQUE.constant * square;
+        let current = torque / MOTOR_CONSTANT + IDLE_CURRENT;
+        (current * RESISTANCE + TAU * MOTOR_CONSTANT * turns) / BATTERY_VOLTAGE
     }
 }

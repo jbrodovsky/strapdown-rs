@@ -173,16 +173,16 @@ impl Multirotor {
 }
 
 /// Where a rotor is, and which way it turns the vehicle. Each number is 1 or -1.
-struct Place {
+pub(crate) struct Place {
     /// 1 in front of the centre of mass.
-    front: f64,
+    pub(crate) front: f64,
     /// 1 to the right of it.
-    right: f64,
+    pub(crate) right: f64,
     /// 1 if the drag of the rotor turns the vehicle to the right.
-    turns: f64,
+    pub(crate) turns: f64,
 }
 
-const PLACES: [Place; 4] = [
+pub(crate) const PLACES: [Place; 4] = [
     Place {
         front: 1.0,
         right: 1.0,
