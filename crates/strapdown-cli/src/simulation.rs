@@ -47,7 +47,7 @@
 //! ```
 
 mod errors;
-mod faults;
+pub(crate) mod faults;
 mod flight;
 mod motion;
 mod run_log;

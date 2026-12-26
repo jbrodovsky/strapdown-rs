@@ -112,6 +112,8 @@ fn measure() -> Numbers {
             date: None,
             align: false,
         },
+        withhold: None,
+        corrupt: None,
         estimator: estimators.to_vec(),
         output: Output::new(folder.join("output")),
     };
@@ -325,6 +327,13 @@ fn numbers_that_are_missing_on_either_side_are_differences() {
     let differences = differences(&measured, &baseline);
     assert_eq!(differences.len(), 2, "{differences:?}");
     assert!(differences[0].starts_with("new") && differences[1].starts_with("old"));
+}
+
+#[test]
+fn the_example_with_outages_changes_the_fixes() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/replay-outages.toml");
+    let config = ReplayConfig::read(&example).unwrap();
+    assert!(config.withhold.is_some() && config.corrupt.is_some());
 }
 
 /// It is here and not in `replay.rs`, because the package doesn't have the example.

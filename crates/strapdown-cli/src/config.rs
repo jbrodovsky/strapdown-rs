@@ -43,6 +43,9 @@ use strapdown::{
 use strapdown_physics::ImuModel;
 
 use crate::replay::ReplayError;
+use crate::scenario::{Fault, GnssLasting};
+use crate::score::Withhold;
+use crate::simulation::faults::Lasting;
 
 /// A day. A config file has it without quotes: `date = 2026-06-21`.
 pub use toml::value::Date;
@@ -107,6 +110,8 @@ pub(crate) fn from_toml<C: DeserializeOwned>(path: &Path, text: &str) -> Result<
 /// };
 /// let config = ReplayConfig {
 ///     source: Source::Recording { path: PathBuf::from("target/test_data.mcap"), date: None, align: false },
+///     withhold: None,
+///     corrupt: None,
 ///     estimator: vec![EstimatorConfig::new(EstimatorKind::Ekf), cautious],
 ///     output: Output::new(PathBuf::from("target/replay")),
 /// };
@@ -117,6 +122,12 @@ pub(crate) fn from_toml<C: DeserializeOwned>(path: &Path, text: &str) -> Result<
 pub struct ReplayConfig {
     /// Where the sensor events come from.
     pub source: Source,
+    /// Which fixes no estimator gets. Without this section they get all.
+    #[serde(default)]
+    pub withhold: Option<WithholdFixes>,
+    /// The errors that are added to the fixes. Without this section there are none.
+    #[serde(default)]
+    pub corrupt: Option<CorruptFixes>,
     /// The estimators to run, each on every event. There must be at least one, and their names must
     /// differ.
     #[serde(default, deserialize_with = "estimator_sections")]
@@ -171,6 +182,123 @@ pub enum Source {
         #[serde(default)]
         align: bool,
     },
+}
+
+/// Which fixes the estimators of a replay don't get, to see how they do without. In a config file, `kind` says which
+/// schedule it is.
+///
+/// Each run of the log begins the schedule anew, at the start that the log has. [`Withhold`] has the details.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+///
+/// use strapdown_cli::config::WithholdFixes;
+///
+/// // A minute with fixes, then half a minute without, and so on.
+/// let outages: WithholdFixes = toml::from_str("kind = 'outages'\non_s = 60.0\noff_s = 30.0")?;
+/// assert_eq!(outages, WithholdFixes::Outages { on_s: 60.0, off_s: 30.0 });
+/// # Ok::<(), toml::de::Error>(())
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WithholdFixes {
+    /// They get one fix in so many seconds.
+    KeepEvery {
+        /// The time from one fix that they get to the next, in seconds: more than zero.
+        every_s: f64,
+    },
+    /// They get every fix for some time, then none for some time, and so on.
+    Outages {
+        /// How long they get the fixes, in seconds: more than zero.
+        on_s: f64,
+        /// How long they get none, in seconds: more than zero.
+        off_s: f64,
+    },
+}
+
+impl WithholdFixes {
+    /// The schedule, if its times can be used.
+    pub(crate) fn schedule(&self) -> Result<Withhold, NavError> {
+        let time = |seconds, what| {
+            Micros::from_seconds(seconds)
+                .filter(|time| *time > Micros(0))
+                .ok_or(NavError::Invalid { what })
+        };
+        Ok(match *self {
+            Self::KeepEvery { every_s } => {
+                Withhold::KeepEvery(time(every_s, "withhold.every_s: it must be more than zero seconds")?)
+            }
+            Self::Outages { on_s, off_s } => Withhold::Outage {
+                on: time(on_s, "withhold.on_s: it must be more than zero seconds")?,
+                off: time(off_s, "withhold.off_s: it must be more than zero seconds")?,
+            },
+        })
+    }
+}
+
+/// The errors that a replay adds to every fix of its log, to see how the estimators do with a worse receiver.
+///
+/// They come on top of those that the recording has. All estimators get the same fixes. **Each fix also states the noise
+/// and what lasts**, as an [`AddedGnssErrors`](strapdown_physics::AddedGnssErrors) does, but not an [`offset`](Self::offset).
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CorruptFixes {
+    /// What the random numbers are drawn from: the same seed gives the same errors. The default is 0.
+    pub seed: u64,
+    /// The standard deviations of noise of the position along north, east and down, in metres. It is new in every fix. The
+    /// default is 0.
+    pub position_ned_m: [f64; 3],
+    /// The standard deviations of noise of the velocity along north, east and down, in m/s. The default is 0.
+    pub velocity_ned_m_s: [f64; 3],
+    /// Errors that last from one fix to the next. Without this section there are none.
+    pub lasting: Option<GnssLasting>,
+    /// Times in which every position is off by the same distance.
+    pub offset: Vec<FixOffset>,
+}
+
+/// Some time in which the positions of the fixes are off by the same distance, and don't say so.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FixOffset {
+    /// How far, in metres north, east and down.
+    pub offset_ned_m: [f64; 3],
+    /// When it begins, in seconds after the start that the log has for a run.
+    pub from_s: f64,
+    /// When it ends. Without it, it lasts until the end of the run.
+    #[serde(default)]
+    pub until_s: Option<f64>,
+}
+
+impl CorruptFixes {
+    /// The offsets, if their numbers can be used.
+    pub(crate) fn offsets(&self) -> Result<Vec<Lasting>, NavError> {
+        self.offset.iter().map(FixOffset::fault).collect()
+    }
+}
+
+impl FixOffset {
+    fn fault(&self) -> Result<Lasting, NavError> {
+        let Self {
+            offset_ned_m,
+            from_s,
+            until_s,
+        } = *self;
+        if !offset_ned_m.iter().all(|distance| distance.is_finite()) {
+            return Err(NavError::NonFinite {
+                what: "corrupt.offset.offset_ned_m",
+            });
+        }
+        Lasting::new(Fault::GnssOffset {
+            offset_ned_m,
+            from_s,
+            until_s,
+        })
+        .ok_or(NavError::Invalid {
+            what: "corrupt.offset: from_s must be zero or more seconds, and until_s later",
+        })
+    }
 }
 
 /// The estimator parts to choose from: an inertial navigation system with one of these filters.

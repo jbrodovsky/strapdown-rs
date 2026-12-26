@@ -178,6 +178,8 @@ fn replay_with(folder: &Path, align: bool, estimator: EstimatorConfig) -> Replay
             date: Some(DATE),
             align,
         },
+        withhold: None,
+        corrupt: None,
         estimator: vec![estimator],
         output: Output::new(output.clone()),
     };

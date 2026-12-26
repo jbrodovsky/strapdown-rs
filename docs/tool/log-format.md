@@ -58,6 +58,10 @@ There is a new `/start` wherever an estimator starts again, such as after a long
 A program can add channels that begin with `/extra/`. Their messages have a `vehicle` and a `time_us`, and any other fields.
 A replay passes over them.
 
+`strapdown replay` writes one itself if its config [withholds or corrupts fixes](replay.md#with-fewer-and-worse-fixes).
+`/extra/recorded_fix` has each fix that the estimators didn't get as it was recorded: `withheld`, which is `true` or
+`false`, and the recorded `position_ecef_m`.
+
 A reader should pass over a channel that it doesn't know if it only shows the log. `strapdown replay` refuses one that
 doesn't begin with `/extra/`, as it could be a sensor that the result depends on.
 

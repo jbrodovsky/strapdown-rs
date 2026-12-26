@@ -7,7 +7,8 @@
 //!
 //! - `replay.mcap`, a [log](crate::log) of the start states and events that the estimators were
 //!   given, with their solutions and reports. **It contains the positions of the recording.** It can
-//!   be replayed again.
+//!   be replayed again. If the config withholds or corrupts fixes, the events are those that the estimators got, and
+//!   `/extra/recorded_fix` has each of the others: whether it was withheld, and where it was as recorded.
 //! - `track.svg`, a plot of the ground tracks and fixes in metres north and east of the first start.
 //!   It has no latitude or longitude, but shows the shape of the route.
 //!
@@ -20,6 +21,7 @@
 mod at_rest;
 mod by_history;
 mod error;
+mod fix_changes;
 mod named;
 mod warning;
 
@@ -32,18 +34,19 @@ use strapdown::estimate::gaussian::{Ekf, Ukf};
 use strapdown::uom::si::f64::{Length, MagneticFluxDensity, Time};
 use strapdown::uom::si::{length, magnetic_flux_density, time};
 use strapdown::{
-    Covariance, Estimator, FixVelocity, HeadingSearch, InsConfig, InsFilter, MeasurementKind, MeasurementReport,
-    Micros, NavError, NavSolution, NavState, NavState15, NavState19, Outcome, SensorEvent, SensorSample, SensorSource,
-    StartState,
+    Body, Covariance, Estimator, FixVelocity, GnssFix, HeadingSearch, InsConfig, InsFilter, MeasurementKind,
+    MeasurementReport, Micros, NavError, NavSolution, NavState, NavState15, NavState19, Outcome, Position, SensorEvent,
+    SensorSample, StartState, Vec3,
 };
 use strapdown_physics::VehicleId;
 
 use crate::config::{Date, EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
 use crate::files::{Unfinished, io_error};
-use crate::log::{LogError, LogItem, LogReader, LogWriter, Segment, SolutionInterval};
+use crate::log::{LogError, LogItem, LogReader, LogWriter, SolutionInterval};
 use crate::magnetic_field::earth_magnetic_field;
 use crate::outcomes::OutcomeCounts;
 use crate::plot::{GroundTrack, REPLAY_SPACING};
+use crate::score::{ErrorSummary, Track, antenna, horizontal_distances};
 use crate::table::table;
 
 pub use error::ReplayError;
@@ -51,6 +54,7 @@ pub use named::NamedEstimator;
 
 use at_rest::starts_at_rest;
 use by_history::InsByHistory;
+use fix_changes::{ChangedRun, FixChanges};
 pub(crate) use named::check_names;
 
 /// An INS whose filter was chosen when the program ran, by an [`EstimatorConfig`].
@@ -316,9 +320,16 @@ pub struct Summary {
     pub position_nis_per_degree_of_freedom: f64,
     /// The NIS of the velocities, also per degree of freedom, and in the same way.
     pub velocity_nis_per_degree_of_freedom: f64,
+    /// How far the estimator was from the fixes as they were recorded, in the plane of north and east. `None` if the
+    /// config neither [withholds](ReplayConfig::withhold) nor [corrupts](ReplayConfig::corrupt) any.
+    ///
+    /// It is about the fixes that the estimator didn't get like that: all of them if they are corrupted, and otherwise
+    /// those that are withheld. **They are no truth**, but have the errors of the receiver.
+    pub errors_at_recorded_fixes: Option<ErrorSummary>,
 }
 
-/// `summaries` as a table for a terminal, with a dash for a NIS that there is not.
+/// `summaries` as a table for a terminal, with a dash for a NIS that there is not. A second table has the errors at the
+/// recorded fixes, if there are any.
 pub fn summary_table(summaries: &[Summary]) -> String {
     let headings = [
         "estimator",
@@ -352,7 +363,45 @@ pub fn summary_table(summaries: &[Summary]) -> String {
             ]
         })
         .collect();
-    table(headings, &rows)
+    let mut tables = table(headings, &rows);
+    if let Some(errors) = error_table(summaries) {
+        tables.push('\n');
+        tables.push_str(&errors);
+    }
+    tables
+}
+
+/// How far the estimators were from the recorded fixes, or `None` if no summary says.
+fn error_table(summaries: &[Summary]) -> Option<String> {
+    let headings = [
+        "distance from the recorded fixes",
+        "fixes",
+        "RMS m",
+        "median m",
+        "95% m",
+        "max m",
+    ];
+    let metres = |distance: Length| {
+        let distance = distance.get::<length::meter>();
+        if distance.is_nan() {
+            "-".to_owned()
+        } else {
+            format!("{distance:.1}")
+        }
+    };
+    let row = |summary: &Summary| {
+        let errors = summary.errors_at_recorded_fixes?;
+        Some([
+            summary.name.clone(),
+            errors.count.to_string(),
+            metres(errors.rms),
+            metres(errors.median),
+            metres(errors.p95),
+            metres(errors.max),
+        ])
+    };
+    let rows: Vec<_> = summaries.iter().filter_map(row).collect();
+    (!rows.is_empty()).then(|| table(headings, &rows))
 }
 
 /// The NIS of some measurements, and their degrees of freedom.
@@ -378,7 +427,7 @@ impl NisTotal {
 }
 
 /// What has become of the fixes that one estimator was given, over all runs so far.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Tally {
     segments: usize,
     aligned: usize,
@@ -387,6 +436,8 @@ pub(crate) struct Tally {
     waiting: usize,
     position: NisTotal,
     velocity: NisTotal,
+    /// How far it was from the fixes as recorded, if any are changed.
+    distances: Option<Vec<Length>>,
 }
 
 impl Tally {
@@ -432,6 +483,7 @@ impl Tally {
             counts: self.counts,
             position_nis_per_degree_of_freedom: self.position.per_degree(),
             velocity_nis_per_degree_of_freedom: self.velocity.per_degree(),
+            errors_at_recorded_fixes: self.distances.clone().map(ErrorSummary::new),
         }
     }
 }
@@ -537,16 +589,21 @@ pub fn run(config: &ReplayConfig) -> Result<Vec<Summary>, ReplayError> {
         estimator.check_named()?;
     }
     let Source::Recording { path, date, align } = &config.source;
+    let changes = || FixChanges::new(config.withhold.as_ref(), config.corrupt.as_ref());
     let any_ins = config.estimator.iter().map(|estimator| {
-        NamedEstimator::new(estimator.name(), move |start| {
+        let new_estimator = |start: &StartState| -> Result<Box<dyn Estimator>, NavError> {
             Ok(Box::new(AnyIns::new(estimator, start, *date)?))
-        })
+        };
+        NamedEstimator {
+            lever_arm: estimator.lever_arm(),
+            ..NamedEstimator::new(estimator.name(), new_estimator)
+        }
     });
     let starts = match config.estimator.first() {
-        Some(estimator) if *align => starts_at_rest(path, estimator, *date)?,
+        Some(estimator) if *align => starts_at_rest(path, estimator, *date, changes()?)?,
         _ => Vec::new(),
     };
-    replay_from(&starts, path, any_ins.collect(), &config.output)
+    replay_from(&starts, changes()?, path, any_ins.collect(), &config.output)
 }
 
 /// Does what [`run`] does for any estimators: runs `log` through each of `estimators`, and writes the
@@ -598,13 +655,14 @@ pub fn replay_estimators(
     estimators: Vec<NamedEstimator<'_>>,
     output: &Output,
 ) -> Result<Vec<Summary>, ReplayError> {
-    replay_from(&[], log, estimators, output)
+    replay_from(&[], FixChanges::none(), log, estimators, output)
 }
 
 /// Does what [`replay_estimators`] does, but begins each run at its start in `starts`, if there is one. The log's own
-/// start and the events up to that time are left out.
+/// start and the events up to that time are left out. The fixes have `changes`.
 fn replay_from(
     starts: &[Option<StartState>],
+    changes: FixChanges,
     log: &Path,
     mut estimators: Vec<NamedEstimator<'_>>,
     output: &Output,
@@ -630,9 +688,20 @@ fn replay_from(
         ),
         solution_interval,
     };
-    let mut tallies = vec![Tally::default(); estimators.len()];
-    replay_runs(starts, &mut estimators, &mut reader, &mut tallies, &mut recorder)
-        .map_err(|error| root_cause(error, &mut reader))?;
+    let new_tally = Tally {
+        distances: changes.change_something().then(Vec::new),
+        ..Tally::default()
+    };
+    let mut tallies = vec![new_tally; estimators.len()];
+    replay_runs(
+        starts,
+        changes,
+        &mut estimators,
+        &mut reader,
+        &mut tallies,
+        &mut recorder,
+    )
+    .map_err(|error| root_cause(error, &mut reader))?;
     if tallies.iter().all(Tally::is_empty) {
         return Err(ReplayError::NoRun { path: log.to_owned() });
     }
@@ -712,60 +781,89 @@ struct Recorded<'a> {
     index: usize,
     running: Running<'a>,
     solution_interval: SolutionInterval,
+    /// Where its antenna was, if the fixes are changed.
+    track: Option<AntennaTrack>,
 }
 
-/// Replays every run of `log` through new estimators, from its start in `starts` if there is one.
+/// Where the antenna of an estimator was during a run.
+struct AntennaTrack {
+    track: Track,
+    /// From the point that the estimator navigates to the antenna.
+    lever_arm: Vec3<Body, Position>,
+}
+
+impl AntennaTrack {
+    fn push(&mut self, solution: &NavSolution) {
+        let (time, position) = antenna(solution, self.lever_arm);
+        self.track.push(time, position);
+    }
+}
+
+/// Replays every run of `log` through new estimators, from its start in `starts` if there is one. The fixes have
+/// `changes`.
 fn replay_runs(
     starts: &[Option<StartState>],
+    mut changes: FixChanges,
     estimators: &mut [NamedEstimator<'_>],
     log: &mut LogReader,
     tallies: &mut [Tally],
     recorder: &mut Recorder,
 ) -> Result<(), ReplayError> {
     let mut starts = starts.iter().copied();
-    while let Some((mut start, mut events)) = log.next_segment()? {
+    while let Some((mut start, events)) = log.next_segment()? {
+        recorder.vehicle = events.vehicle();
+        let mut run = ChangedRun::new(events, &start, &mut changes);
         if let Some(at_rest) = starts.next().flatten() {
             start = at_rest;
-            pass_over(&mut events, start.time)?;
+            pass_over(&mut run, start.time)?;
             for tally in &mut *tallies {
                 tally.aligned = tally.aligned.saturating_add(1);
             }
         }
         let mut recorded = Vec::new();
         for (index, (estimator, tally)) in estimators.iter_mut().zip(&mut *tallies).enumerate() {
-            let NamedEstimator { name, new_estimator } = estimator;
-            recorded.push(Recorded {
+            recorded.push(Recorded::start(
                 index,
-                running: Running::start(name, &start, tally, new_estimator)?,
-                solution_interval: SolutionInterval::new(recorder.solution_interval),
-            });
+                estimator,
+                tally,
+                &start,
+                recorder.solution_interval,
+            )?);
         }
-        recorder.vehicle = events.vehicle();
-        replay_run(&start, &mut events, recorded, recorder)?;
+        replay_run(&start, run, recorded, recorder)?;
     }
     Ok(())
 }
 
-/// Passes over the `events` up to the IMU data that end at `time`.
-fn pass_over(events: &mut Segment<'_>, time: Micros) -> Result<(), LogError> {
-    while let Some(event) = events.next()? {
-        if matches!(event.sample, SensorSample::Imu(_)) && event.measured_at >= time {
+/// Passes over the events of `run` up to the IMU data that end at `time`.
+fn pass_over(run: &mut ChangedRun<'_, '_>, time: Micros) -> Result<(), ReplayError> {
+    while let Some(changed) = run.next()? {
+        let is_imu = |event: SensorEvent| matches!(event.sample, SensorSample::Imu(_)) && event.measured_at >= time;
+        if changed.event.is_some_and(is_imu) {
             break;
         }
     }
     Ok(())
 }
 
-/// Gives the `events` of one run to `estimators`, which are at `start`.
+/// Gives the events of one `run` to `estimators`, which are at `start`.
 fn replay_run(
     start: &StartState,
-    events: &mut Segment<'_>,
+    mut run: ChangedRun<'_, '_>,
     mut estimators: Vec<Recorded<'_>>,
     recorder: &mut Recorder,
 ) -> Result<(), ReplayError> {
     recorder.write(&LogItem::Start(*start))?;
     recorder.plot.start_run(&start.position);
-    while let Some(event) = events.next()? {
+    let mut recorded_fixes = Vec::new();
+    while let Some(changed) = run.next()? {
+        if let Some(recorded) = changed.recorded {
+            recorder.write(&recorded.log_item())?;
+            recorded_fixes.push((recorded.time, recorded.fix));
+        }
+        let Some(event) = changed.event else {
+            continue;
+        };
         recorder.write(&LogItem::Event(event))?;
         if let SensorSample::Gnss(fix) = &event.sample {
             recorder.plot.add_fix(event.measured_at, &fix.position);
@@ -775,17 +873,45 @@ fn replay_run(
         }
     }
     for estimator in estimators {
-        estimator.end(recorder)?;
+        estimator.end(&recorded_fixes, recorder)?;
     }
     Ok(())
 }
 
-impl Recorded<'_> {
+impl<'a> Recorded<'a> {
+    /// Starts `estimator`, the one at `index`, at `start`.
+    fn start(
+        index: usize,
+        estimator: &'a mut NamedEstimator<'_>,
+        tally: &'a mut Tally,
+        start: &StartState,
+        solution_interval: Micros,
+    ) -> Result<Self, ReplayError> {
+        let lever_arm = estimator.lever_arm;
+        let mut track = tally.distances.is_some().then(|| AntennaTrack {
+            track: Track::default(),
+            lever_arm,
+        });
+        let running = Running::start(&estimator.name, start, tally, &mut estimator.new_estimator)?;
+        if let Some(track) = &mut track {
+            track.push(&running.solution());
+        }
+        Ok(Self {
+            index,
+            running,
+            solution_interval: SolutionInterval::new(solution_interval),
+            track,
+        })
+    }
+
     /// Gives `event` to the estimator, and records its reports and, after an IMU event, its solution.
     fn handle(&mut self, event: &SensorEvent, recorder: &mut Recorder) -> Result<(), ReplayError> {
         let mut reports = Vec::new();
         self.running.handle(event, &mut |report| reports.push(report))?;
         write_reports(self.running.name, reports, recorder)?;
+        if let Some(track) = &mut self.track {
+            track.push(&self.running.solution());
+        }
         if !matches!(event.sample, SensorSample::Imu(_)) {
             return Ok(());
         }
@@ -799,11 +925,15 @@ impl Recorded<'_> {
         Ok(())
     }
 
-    /// Ends the run, and writes its last solution if the log does not have it, and the last reports.
-    fn end(self, recorder: &mut Recorder) -> Result<(), ReplayError> {
+    /// Ends the run, and writes its last solution if the log does not have it, and the last reports. The distances from
+    /// `recorded_fixes` are kept.
+    fn end(self, recorded_fixes: &[(Micros, GnssFix)], recorder: &mut Recorder) -> Result<(), ReplayError> {
         let solution = self.running.solution();
         if self.solution_interval.lacks(&solution) {
             self.write(&solution, recorder)?;
+        }
+        if let (Some(track), Some(distances)) = (&self.track, &mut self.running.tally.distances) {
+            distances.extend(horizontal_distances(&track.track, recorded_fixes));
         }
         let name = self.running.name;
         let mut reports = Vec::new();

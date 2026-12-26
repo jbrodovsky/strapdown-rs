@@ -40,6 +40,8 @@ use strapdown_physics::ImuModel;
 
 use crate::config::{ConfigError, Date, EstimatorConfig, estimator_sections, known_imu, read_file};
 
+pub(crate) use sensors::lasting_errors;
+
 /// A vehicle with its sensors and estimators, and the seeds of the runs that it makes.
 ///
 /// # Examples

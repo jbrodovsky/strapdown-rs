@@ -46,6 +46,20 @@ pub enum ReplayError {
         /// Which setting, and why.
         cause: NavError,
     },
+    /// The fixes can't be withheld or corrupted as the config says.
+    #[error("{cause}")]
+    FixSetting {
+        /// Which setting, and why.
+        cause: NavError,
+    },
+    /// A fix can't get the errors that the config asks for.
+    #[error("the fix at {:.6} s: {cause}", time.as_seconds())]
+    Fix {
+        /// The time of the fix.
+        time: Micros,
+        /// What was wrong.
+        cause: NavError,
+    },
     /// The interval between solutions cannot be used.
     #[error(
         "{}: a `solution_interval_s` of {} cannot be used: it must be zero or more seconds",

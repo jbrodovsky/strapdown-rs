@@ -7,7 +7,7 @@ use crate::scenario::{Fault, SilentSensor};
 
 /// A fault and the time that it lasts.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Lasting {
+pub(crate) struct Lasting {
     fault: Fault,
     from: Micros,
     until: Micros,
@@ -15,7 +15,7 @@ pub(super) struct Lasting {
 
 impl Lasting {
     /// `None` if the times of `fault` can't be used.
-    pub(super) fn new(fault: Fault) -> Option<Self> {
+    pub(crate) fn new(fault: Fault) -> Option<Self> {
         let (from, until) = fault.period()?;
         Some(Self { fault, from, until })
     }
@@ -68,7 +68,7 @@ fn add_bias(increment: &mut ImuIncrement, [forward, right, down]: [f64; 3], [rol
 }
 
 /// What is left of `event` after all of `faults`, or `None` if one of them silences it. The run began at `started`.
-pub(super) fn apply(faults: &[Lasting], started: Micros, event: SensorEvent) -> Option<SensorEvent> {
+pub(crate) fn apply(faults: &[Lasting], started: Micros, event: SensorEvent) -> Option<SensorEvent> {
     faults
         .iter()
         .try_fold(event, |event, fault| fault.apply(started, event))

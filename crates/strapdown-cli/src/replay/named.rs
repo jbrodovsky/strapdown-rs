@@ -1,6 +1,6 @@
 //! The estimators that a replay is given.
 
-use strapdown::{Estimator, NavError, StartState};
+use strapdown::{Body, Estimator, NavError, Position, StartState, Vec3};
 
 use super::ReplayError;
 
@@ -12,6 +12,8 @@ type NewEstimator<'a> = dyn FnMut(&StartState) -> Result<Box<dyn Estimator>, Nav
 pub struct NamedEstimator<'a> {
     pub(super) name: String,
     pub(super) new_estimator: Box<NewEstimator<'a>>,
+    /// From the point that it navigates to the GNSS antenna, along the axes of the log's IMU data.
+    pub(super) lever_arm: Vec3<Body, Position>,
 }
 
 impl<'a> NamedEstimator<'a> {
@@ -35,6 +37,7 @@ impl<'a> NamedEstimator<'a> {
         Self {
             name: name.into(),
             new_estimator: Box::new(new_estimator),
+            lever_arm: Vec3::zeros(),
         }
     }
 }
