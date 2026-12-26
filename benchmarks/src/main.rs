@@ -53,6 +53,10 @@ struct Arguments {
     /// told, in place of what its authors document.
     #[arg(long, num_args = 2, value_names = ["ACCEL", "GYRO"], conflicts_with = "recordings")]
     imu_noise: Option<Vec<f64>>,
+    /// The random walk of the gyroscope's bias, in rad/s per root second, that every filter is told, in place of what its authors
+    /// document.
+    #[arg(long, value_name = "WALK", conflicts_with = "recordings")]
+    gyro_bias_walk: Option<f64>,
     /// Take the magnetometer away.
     #[arg(long, conflicts_with = "recordings")]
     without_mag: bool,
@@ -127,6 +131,9 @@ impl Arguments {
                 noisy_imu: self.noisy_imu,
                 gnss_delay: self.late_gnss,
             },
+            gyro_bias_walk: self
+                .gyro_bias_walk
+                .unwrap_or(contender.documented_defaults.gyro_bias_walk),
             ..contender.documented_defaults
         };
         match self.imu_noise.as_deref() {
