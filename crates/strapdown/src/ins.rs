@@ -201,9 +201,11 @@ pub struct InsConfig {
 ///   the height.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LastingGnssError {
-    /// As much as the receiver states of the newest fix that it gave, even if the gate rejected that. **Take this if you don't
-    /// know the receiver better than it does itself.** It follows the receiver from an open field into a street, and suits one
-    /// with an RTK fix as well. Without a fix the last one counts, and before the first nothing is added.
+    /// As much as the receiver states of its fixes. **Take this if you don't know the receiver better than it does itself.** It
+    /// follows the receiver from an open field into a street, and suits one with an RTK fix as well.
+    ///
+    /// Each fix counts by as much as it moves the position. So a single one that states 1000 m changes nothing, and after an
+    /// outage the first one counts almost alone. Before the first fix nothing is added, and without fixes it stays as it is.
     AsStated,
     /// Always these standard deviations along north, east and down. With zeros, nothing is added.
     NorthEastDown([Length; 3]),
@@ -582,7 +584,7 @@ pub struct Ins<F, T, const E: usize, const N: usize, X = NoCustom, H = OnTime<F,
     waiting: Waiting<X>,
     /// Whether the vehicle stands, if the config asks for that.
     rest: Option<Rest>,
-    /// What the receiver stated of its newest fix, as standard deviations along north, east and down.
+    /// What the receiver stated of the fixes that the position follows, as standard deviations along north, east and down.
     stated_by_receiver: [Length; 3],
     filter: PhantomData<fn() -> (F, T)>,
 }
@@ -933,7 +935,7 @@ where
             return Ok(());
         }
         if let Measurement::Gnss(fix) = &stamped.measurement {
-            self.note_stated_error(fix);
+            self.follow_stated_error(fix);
         }
         if stamped.measured_at <= self.current {
             let noise = self.config.noise;
@@ -944,13 +946,31 @@ where
         Ok(())
     }
 
-    /// Remembers how far off the receiver takes this fix to be. One without a height says nothing about that.
-    fn note_stated_error(&mut self, fix: &GnssFix) {
-        let variances = fix.position_covariance.si().diagonal();
-        let known = if fix.has_height { 3 } else { 2 };
-        for (deviation, variance) in self.stated_by_receiver.iter_mut().zip(&variances).take(known) {
-            *deviation = Length::new::<length::meter>(libm::sqrt(*variance));
+    /// Moves the lasting error towards what the receiver states of this `fix`, by as much as the position follows it. A fix
+    /// without a height says nothing about that.
+    fn follow_stated_error(&mut self, fix: &GnssFix) {
+        if self.config.lasting_gnss_error != LastingGnssError::AsStated {
+            return;
         }
+        let known = if fix.has_height { 3 } else { 2 };
+        let own = self.own_position_covariance().si().diagonal();
+        let stated = fix.position_covariance.si().diagonal();
+        let deviations = self.stated_by_receiver.iter_mut().take(known);
+        for (deviation, (own, stated)) in deviations.zip(own.iter().zip(&stated)) {
+            let gain = own / (own + stated);
+            // Not if the filter's covariance is lost: a NaN would stay for good.
+            if gain.is_finite() {
+                *deviation += (Length::new::<length::meter>(libm::sqrt(*stated)) - *deviation) * gain;
+            }
+        }
+    }
+
+    /// The filter's own covariance of the position, at its mean and without lasting errors.
+    fn own_position_covariance(&self) -> Covariance<Ned, Position> {
+        let to_ned = Geodetic::from_ecef(&self.history.present().position)
+            .ok()
+            .map(|place| place.ned_to_ecef().inverse());
+        block_along_ned(&self.history.filter().covariance().map(wide), 0, to_ned)
     }
 
     /// Whether the state and the settings have what it takes to use a measurement like this one.
@@ -2236,39 +2256,50 @@ mod tests {
         );
     }
 
-    #[test]
-    fn what_the_receiver_states_of_its_newest_fix_can_be_its_lasting_error() {
-        let config = InsConfig {
+    /// The lasting errors of an INS that takes them from the receiver, after fixes with these variances, one a second.
+    fn lasting_after(fixes: impl IntoIterator<Item = ([f64; 3], bool)>) -> [f64; 3] {
+        let mut ins = ins_with(InsConfig {
             lasting_gnss_error: LastingGnssError::AsStated,
             ..config()
-        };
-        let mut ins = ins_with(config);
+        });
         assert_eq!(ins.lasting_position_error(), [Length::default(); 3]);
-        let stated = |ins: &dyn Estimator| ins.lasting_position_error().map(|deviation| deviation.value);
-        let with_variances = |north, east, down| GnssFix {
-            position_covariance: Covariance::from_si(Matrix3::from_diagonal(&Vector3::new(north, east, down))),
-            ..fix(0.0)
+        for (start, (variances, has_height)) in (0..).step_by(1_000_000).zip(fixes) {
+            let position_covariance = Covariance::from_si(Matrix3::from_diagonal(&Vector3::from(variances)));
+            let fix = GnssFix {
+                position_covariance,
+                has_height,
+                ..fix(0.0)
+            };
+            handle_all(&mut ins, &[event(start, SensorSample::Gnss(fix))]);
+            for end in (start..).step_by(10_000).skip(1).take(100) {
+                handle_all(&mut ins, &[imu(end)]);
+            }
+        }
+        let own = ins.own_position_covariance().si().trace();
+        let lasting = ins.lasting_position_error().map(|deviation| deviation.value);
+        let added = ins.solution().position_covariance.si().trace() - own;
+        let expected: f64 = lasting.iter().map(|deviation| deviation * deviation).sum();
+        assert!((added - expected).abs() < 1e-9, "{added} {expected}");
+        lasting
+    }
+
+    #[test]
+    fn the_lasting_error_can_be_what_the_receiver_states() {
+        let good = ([4.0, 9.0, 25.0], true);
+        let assert_close = |lasting: [f64; 3], expected: [f64; 3]| {
+            for (one, other) in lasting.iter().zip(&expected) {
+                assert!((one - other).abs() < 0.1 * other, "{lasting:?} {expected:?}");
+            }
         };
-        handle_all(
-            &mut ins,
-            &[event(0, SensorSample::Gnss(with_variances(4.0, 9.0, 25.0)))],
-        );
-        assert_eq!(stated(&ins), [2.0, 3.0, 5.0]);
-        let without = Ins::covariance(&ins);
-        let position_covariance = ins.solution().position_covariance;
-        let added = position_covariance.si().trace() - without.fixed_view::<3, 3>(0, 0).trace();
-        assert!((added - 38.0).abs() < 1e-9, "{added}");
-        // One without a height leaves that of the last one.
-        let flat = GnssFix {
-            has_height: false,
-            ..with_variances(1.0, 1.0, 1.0)
-        };
-        handle_all(&mut ins, &[imu(10_000), event(10_000, SensorSample::Gnss(flat))]);
-        assert_eq!(stated(&ins), [1.0, 1.0, 5.0]);
-        // One from before the time of the filter isn't used, and says nothing.
-        let late = event(5_000, SensorSample::Gnss(with_variances(100.0, 100.0, 100.0)));
-        handle_all(&mut ins, &[late]);
-        assert_eq!(stated(&ins), [1.0, 1.0, 5.0]);
+        assert_close(lasting_after([good; 60]), [2.0, 3.0, 5.0]);
+        // One that knows nothing is no fix to follow.
+        let with_a_bad_one = [good; 60].into_iter().chain([([1e6; 3], true)]);
+        assert_close(lasting_after(with_a_bad_one), [2.0, 3.0, 5.0]);
+        // Those without a height leave it as it was.
+        let without_height = [good; 60].into_iter().chain([([1.0, 1.0, 1e6], false); 60]);
+        let lasting = lasting_after(without_height);
+        assert!(lasting[0] < 1.3 && lasting[1] < 1.6, "{lasting:?}");
+        assert_close([2.0, 3.0, lasting[2]], [2.0, 3.0, 5.0]);
     }
 
     #[test]
