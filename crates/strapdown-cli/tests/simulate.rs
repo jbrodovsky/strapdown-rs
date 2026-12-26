@@ -499,6 +499,7 @@ fn lasting_errors_and_gaps_that_cannot_be_used_are_named() {
             "sensors.gnss.gaps",
         ),
         ("sky = { mask_deg = -1.0 }", "gnss sky"),
+        ("sky = { mask_deg = 180.0 }", "from 0 to 90 degrees"),
     ] {
         let error = refused(gnss);
         assert!(error.contains(expected), "{error}");
