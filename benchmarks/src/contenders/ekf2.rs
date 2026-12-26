@@ -100,13 +100,15 @@ pub(super) const CONTENDER_TOLD_HEADING: Contender = Contender {
     ..CONTENDER
 };
 
-/// The same filter as [`CONTENDER`], with every sensor that a log can have.
+/// The same filter as [`CONTENDER`], with every sensor that a log can have. It has been running when the log begins, as
+/// in a vehicle, and knows as much of the start as strapdown is told: see [`Ekf2::lead_in`].
 pub(super) const WITH_EVERY_SENSOR: Contender = Contender {
     name: "EKF2, all",
     start: |start, tuning| {
         let mut ekf2 = Ekf2::new(start, tuning)?;
         apply_sensor_defaults(&mut ekf2.filter);
         ekf2.uses_every_sensor = true;
+        ekf2.lead_in()?;
         Ok(Box::new(ekf2))
     },
     ..CONTENDER
@@ -125,8 +127,18 @@ pub(crate) const STEP: Micros = Micros(10_000);
 /// if the rest of the time had not passed.
 const LONGEST_SAMPLE: Micros = Micros(20_000);
 
-/// What its clock shows at the start. It takes a time of 0 for "never".
-const CLOCK_AT_START: u64 = 1_000_000;
+/// What its clock shows at the start. It takes a time of 0 for "never", and before the start there is [`LEAD_IN`].
+const CLOCK_AT_START: u64 = 1_000_000 + LEAD_IN.0;
+
+/// For how long before the start [`Ekf2::lead_in`] runs it.
+const LEAD_IN: Micros = Micros(10_000_000);
+
+/// The time between the fixes of the lead-in.
+const LEAD_IN_FIXES: Micros = Micros(200_000);
+
+/// For how long the receiver has to pass its checks before EKF2 uses it, in the lead-in and after it.
+const HEALTHY_IN_LEAD_IN: Micros = Micros(1_000_000);
+const HEALTHY: Micros = Micros(10_000_000);
 
 /// The gravity that it calculates with, in m/s^2.
 const GRAVITY: f64 = 9.806_65;
@@ -280,6 +292,75 @@ impl Ekf2 {
         })
     }
 
+    /// Runs the filter for the [`LEAD_IN`] before the start, up to the state that it is to start from.
+    ///
+    /// A log begins shortly before a take-off, or in the air. In a vehicle, EKF2 has levelled itself, checked the receiver
+    /// and found its heading long before. Here it gets what the sensors would have measured if the vehicle had come to its
+    /// start straight ahead, at the velocity and the attitude that it has there, and is told the heading. Then it forgets
+    /// what it learned about the biases of the IMU, because this one has none.
+    fn lead_in(&mut self) -> Result<(), NavError> {
+        let start = self.start;
+        let to_ned = Geodetic::from_ecef(&start.position)?.ned_to_ecef().inverse();
+        let attitude = to_ned * start.attitude;
+        self.untold = Some(attitude);
+        self.filter
+            .set_min_required_gps_health_time(HEALTHY_IN_LEAD_IN.0 as u32);
+        let up = Vec3::north_east_down::<acceleration::meter_per_second_squared>(0.0, 0.0, -GRAVITY);
+        let still = ImuIncrement {
+            angle: Vec3::zeros(),
+            velocity: (attitude.inverse() * up) * STEP.as_time(),
+            interval: STEP,
+        };
+        for time in (0..LEAD_IN.0).step_by(STEP.0 as usize).map(|passed| LEAD_IN.0 - passed) {
+            if time.is_multiple_of(LEAD_IN_FIXES.0) {
+                self.give_before_start(Micros(time), to_ned)?;
+            }
+            let end = CLOCK_AT_START - time + STEP.0;
+            self.give_imu(end, &still);
+            if self.filter.update() {
+                self.tell_heading();
+            }
+        }
+        self.untold = None;
+        self.filter.reset_gyro_bias_cov();
+        self.filter.reset_accel_bias_cov();
+        self.filter.set_min_required_gps_health_time(HEALTHY.0 as u32);
+        Ok(())
+    }
+
+    /// Gives the filter the fix that there would have been this long `before` the start, as sure as the start is.
+    fn give_before_start(&mut self, before: Micros, to_ned: Rot<Ecef, Ned>) -> Result<(), NavError> {
+        let start = self.start;
+        let place = Geodetic::from_ecef(&(start.position - start.velocity * before.as_time()))?;
+        let velocity = components::<velocity::meter_per_second, _, _>(to_ned * start.velocity);
+        self.filter.set_gps_data(&GnssSample::new(
+            CLOCK_AT_START - before.0,
+            place.latitude().get::<angle::degree>(),
+            place.longitude().get::<angle::degree>(),
+            place.height().get::<length::meter>() as f32,
+            velocity,
+            start.sigmas.position.get::<length::meter>() as f32,
+            start.sigmas.position.get::<length::meter>() as f32,
+            start.sigmas.velocity.get::<velocity::meter_per_second>() as f32,
+            DILUTION,
+            FIX_TYPE,
+            SATELLITES,
+        ));
+        Ok(())
+    }
+
+    /// Gives the filter an IMU sample that ends at `end` on its clock.
+    fn give_imu(&mut self, end: u64, motion: &ImuIncrement) {
+        let seconds = motion.interval.as_seconds() as f32;
+        self.filter.set_imu_data(&ImuSample::new(
+            end,
+            components::<angle::radian, _, _>(motion.angle),
+            components::<velocity::meter_per_second, _, _>(motion.velocity),
+            seconds,
+            seconds,
+        ));
+    }
+
     /// Gives the filter an IMU sample that ends at `time`, in parts if it is too long for it.
     fn predict(&mut self, time: Micros, increment: &ImuIncrement, report: &mut dyn FnMut(MeasurementReport)) {
         let longest = if increment.interval <= LONGEST_SAMPLE {
@@ -315,14 +396,7 @@ impl Ekf2 {
 
     fn step(&mut self, end: Micros, motion: &ImuIncrement, report: &mut dyn FnMut(MeasurementReport)) {
         self.choose_velocity_fusion();
-        let seconds = motion.interval.as_seconds() as f32;
-        self.filter.set_imu_data(&ImuSample::new(
-            self.clock(end),
-            components::<angle::radian, _, _>(motion.angle),
-            components::<velocity::meter_per_second, _, _>(motion.velocity),
-            seconds,
-            seconds,
-        ));
+        self.give_imu(self.clock(end), motion);
         self.time = end;
         if let Some(attitude) = &mut self.untold {
             *attitude = *attitude * Rot::from_raw(UnitQuaternion::from_scaled_axis(*motion.angle.si()));
@@ -400,8 +474,11 @@ impl Ekf2 {
         let time = self.clock(time);
         match sample {
             SensorSample::Baro(baro) => {
-                let height = pressure_height(baro.pressure)?.get::<length::meter>();
-                self.filter.set_baro_data(&BaroSample::new(time, height as f32));
+                // A pressure that no height has is a fault of the sensor. PX4 doesn't give EKF2 such samples.
+                if let Ok(height) = pressure_height(baro.pressure) {
+                    let height = height.get::<length::meter>() as f32;
+                    self.filter.set_baro_data(&BaroSample::new(time, height));
+                }
             }
             SensorSample::Mag(mag) => {
                 let field = components::<magnetic_flux_density::gauss, _, _>(mag.field);
