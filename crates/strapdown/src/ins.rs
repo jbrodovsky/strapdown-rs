@@ -8,13 +8,14 @@ mod gap;
 mod gated;
 mod gates;
 mod late;
+mod level;
 mod rest;
 mod waiting;
 
 use core::marker::PhantomData;
 
 use nalgebra::{Matrix3, RealField, SMatrix, Vector3};
-use uom::si::f64::{Angle, Length, MagneticFluxDensity, Velocity};
+use uom::si::f64::{Acceleration, Angle, Length, MagneticFluxDensity, Time, Velocity};
 use uom::si::magnetic_flux_density::microtesla;
 use uom::si::velocity::meter_per_second;
 
@@ -29,6 +30,7 @@ use crate::{
 };
 use gap::{Gap, OpenGap};
 use gated::{GatedFilter, Step};
+use level::{Leveling, MeanForce, shows_velocity};
 use rest::{Rest, is_believable};
 use waiting::{Measurement, Stamped, Waiting};
 
@@ -36,6 +38,7 @@ pub use custom::{CustomMeasurement, CustomUpdate, Fused, NoCustom};
 pub use gates::GateConfig;
 pub(crate) use gates::{Decision as GateDecision, update as update_through_gate};
 pub use late::{DelayedHorizonIns, History, OnTime, RollbackIns, WithDelayedHorizon, WithRollback};
+pub use level::GravityModel;
 pub use rest::RestModel;
 
 /// The settings of an [`Ins`].
@@ -133,6 +136,29 @@ pub struct InsConfig {
     /// **With zeros, the solution states too small an uncertainty of the position**, by a factor of ten and more.
     /// [`LastingGnssError`] says why.
     pub lasting_gnss_error: LastingGnssError,
+    /// How far the time of a fix may be off without the receiver saying so, as a standard deviation. The faster the vehicle goes,
+    /// the less sure the filter then takes the position to be along its way.
+    ///
+    /// **With zero, the default, the filter believes the receiver.** An RTK receiver states 1 cm, but at 20 m/s a vehicle goes that
+    /// far in half a millisecond. Set it for a fast vehicle with a good receiver. 0.03 s is a good start.
+    pub gnss_timing_error: Time,
+    /// How far the velocity of a fix is off for reasons that the receiver doesn't state, as a standard deviation along each
+    /// axis. As a variance, it is added to that of each fix.
+    ///
+    /// Such reasons are a stamp that is late by some hundredths of a second while the vehicle accelerates, an antenna that
+    /// isn't where the [lever arm](Self::gnss_lever_arm) says while it turns, and errors that last for longer than one fix.
+    ///
+    /// **With zero, the default, the filter believes the receiver,** and holds on to velocities that are stated to a few cm/s.
+    /// Set it for a vehicle that turns and accelerates hard, as an aircraft does. 0.3 m/s is a good start: PX4 takes no
+    /// velocity to be better than that.
+    pub unmodeled_gnss_velocity: Velocity,
+    /// For a **vehicle that flies**: how much it accelerates on average over a second, as a standard deviation, or `None`, the
+    /// default, to make nothing of that. [Without fixes](Ins#levelling-without-fixes), the INS then takes the mean of the
+    /// specific force for gravity, which keeps its tilt from drifting off.
+    ///
+    /// 0.3 m/s^2 did best on public recordings of multirotors and fixed-wing aircraft, of 0.1, 0.3 and 1. It has to be more than
+    /// zero.
+    pub unaided_acceleration: Option<Acceleration>,
     /// The airspeed from which on an airspeed sensor is used. Below it, its samples are reported as unused. 8 m/s by default.
     ///
     /// At a low airspeed the sensor measures next to nothing, and it only reads what comes from ahead. **Set this to somewhat
@@ -241,8 +267,8 @@ impl LastingGnssError {
 impl InsConfig {
     /// The settings for sensors with `noise`: no lever arm, a filter interval
     /// of 10 ms, the default gate, no magnetic field, 5 uT that it doesn't model, a least airspeed of 8 m/s, no use of
-    /// how an aircraft slips,
-    /// the lasting errors that the GNSS receiver states, and no use of a standstill.
+    /// how an aircraft slips, the lasting errors that the GNSS receiver states and no others of its errors, no levelling
+    /// without fixes, and no use of a standstill.
     pub fn new(noise: InsNoise) -> Self {
         Self {
             noise,
@@ -254,6 +280,9 @@ impl InsConfig {
             least_airspeed: Velocity::new::<meter_per_second>(8.0),
             sideslip: None,
             lasting_gnss_error: LastingGnssError::default(),
+            gnss_timing_error: Time::default(),
+            unmodeled_gnss_velocity: Velocity::default(),
+            unaided_acceleration: None,
             standstill: None,
         }
     }
@@ -270,6 +299,8 @@ impl InsConfig {
             (noise.mag_bias.si(), "magnetometer bias walk"),
             (noise.wind.si(), "wind walk"),
             (self.unmodeled_magnetic_field.value, "unmodeled magnetic field"),
+            (self.unmodeled_gnss_velocity.value, "unmodeled gnss velocity"),
+            (self.gnss_timing_error.value, "gnss timing error"),
         ];
         for (density, what) in densities {
             check_zero_or_more(density, what)?;
@@ -278,6 +309,9 @@ impl InsConfig {
         check_more_than_zero(self.least_airspeed.value, "least airspeed")?;
         self.sideslip
             .map_or(Ok(()), |angle| check_more_than_zero(angle.value, "sideslip"))?;
+        self.unaided_acceleration.map_or(Ok(()), |acceleration| {
+            check_more_than_zero(acceleration.value, "unaided acceleration")
+        })?;
         if !is_finite(self.gnss_lever_arm.si()) {
             return Err(NavError::NonFinite { what: "gnss lever arm" });
         }
@@ -431,6 +465,23 @@ impl InsConfig {
 ///
 /// **Of each sensor, only four measurements can wait for the end of the gap.** Those that come after them are reported
 /// as unused, although they are the freshest. With a fix every 0.1 s, a gap of 1 s uses the first four.
+///
+/// # Levelling without fixes
+///
+/// Without fixes, an error of the gyroscope's bias tilts the state more and more, and gravity then passes for an acceleration. That
+/// is most of the drift of a small IMU. But a vehicle can't accelerate one way for long, so **over some seconds, the
+/// accelerometer shows where down is.**
+///
+/// With [`unaided_acceleration`](InsConfig::unaided_acceleration), the INS makes use of that as soon as it has fused no fix, no
+/// [other](crate::PositionFix) position or velocity and no airspeed for a second. Those that it rejects don't count. It then fuses the mean specific force of each
+/// second as that of a vehicle that doesn't accelerate, reported as [`MeasurementKind::Gravity`].
+///
+/// **A turn is allowed for.** A plane that turns keeps flying nose first, so the INS subtracts the force that this takes, which follows
+/// from its velocity and the gyroscope. A multirotor can turn without changing its course, so the measurement counts for
+/// less, the larger that force is. A second in which the rest is more than 10% off gravity is left out.
+///
+/// **It helps while the vehicle hovers or cruises, and harms while it speeds up or brakes for long.** Its attitude is also
+/// surer of itself than it should be then, because the errors of one second are like those of the next.
 ///
 /// # Standing still
 ///
@@ -593,6 +644,8 @@ pub struct Ins<F, T, const E: usize, const N: usize, X = NoCustom, H = OnTime<F,
     waiting: Waiting<X>,
     /// Whether the vehicle stands, if the config asks for that.
     rest: Option<Rest>,
+    /// Levels the state without fixes, if the config asks for that.
+    level: Option<Leveling>,
     filter: PhantomData<fn() -> (F, T)>,
 }
 
@@ -637,6 +690,7 @@ where
             previous: None,
             gap: None,
             waiting: Waiting::default(),
+            level: config.unaided_acceleration.map(|sigma| Leveling::new(sigma, start)),
             rest: config
                 .standstill
                 .map(|limits| Rest::new(limits, config.gate.as_ref()))
@@ -664,6 +718,7 @@ where
             gap: self.gap,
             waiting: self.waiting,
             rest: self.rest,
+            level: self.level,
             filter: PhantomData,
         }
     }
@@ -692,6 +747,7 @@ where
             gap: self.gap,
             waiting: self.waiting,
             rest: self.rest,
+            level: self.level,
             filter: PhantomData,
         })
     }
@@ -769,6 +825,8 @@ where
         }
         let noise = self.config.noise;
         let motion = self.motion_of(increment);
+        let state = self.history.present();
+        let force = self.level.as_mut().and_then(|level| level.look(&motion, end, &state));
         let taken_in = self.integrate(end, motion, &noise, report);
         if self.current < end {
             // A prediction failed, and the rest of the increment is lost.
@@ -776,7 +834,25 @@ where
             return outcome.and(taken_in);
         }
         let stood = self.look_for_standstill(increment, report);
-        outcome.and(taken_in).and(stood)
+        let levelled = force.map_or(Ok(()), |force| self.level_with(force, report));
+        outcome.and(taken_in).and(stood).and(levelled)
+    }
+
+    /// Fuses the mean specific force of the second that has just ended, as that of a vehicle that doesn't accelerate.
+    fn level_with(&mut self, force: MeanForce, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
+        let stamped = Stamped {
+            measured_at: self.current,
+            measurement: Measurement::Gravity(force),
+        };
+        let noise = self.config.noise;
+        self.fuse(stamped, &noise, report)
+    }
+
+    /// Notes that something shows the velocity, so that there is no need to level the state.
+    const fn note_aid(&mut self) {
+        if let Some(level) = &mut self.level {
+            level.note_aid(self.current);
+        }
     }
 
     /// The motion that the filter is to integrate for `increment`: that of an IMU at rest while the state is held.
@@ -792,6 +868,9 @@ where
     fn let_go(&mut self) {
         if let Some(rest) = &mut self.rest {
             rest.start_over();
+        }
+        if let Some(level) = &mut self.level {
+            level.start_over();
         }
         self.release_withheld();
     }
@@ -837,6 +916,8 @@ where
         });
         if let Some(rest) = self.rest.as_mut().filter(|_| !is_refused) {
             rest.hold();
+            // The filter gets made-up data from now on, which say nothing about the tilt.
+            self.note_aid();
         }
         self.release_withheld();
         fused
@@ -955,6 +1036,7 @@ where
             }
             // It comes from the INS itself, if the config asks for it.
             Measurement::Standing(_) => self.rest.is_some(),
+            Measurement::Gravity(_) => self.level.is_some(),
             // `Ins::new` lets no filter without states for the magnetometer's bias have a field.
             Measurement::Baro(_) => Groups::present::<N>().baro.is_some(),
             Measurement::Mag(_) => self.config.magnetic_field.and_then(horizontal).is_some(),
@@ -1006,7 +1088,15 @@ where
                 noise: *noise,
                 gyro_rate: self.gyro_rate(),
             };
-            let predicted = self.history.predict(step, self.current, report);
+            // A filter that lags behind fuses here what it has kept.
+            let mut is_aided = false;
+            let predicted = self.history.predict(step, self.current, &mut |made| {
+                is_aided |= shows_velocity(&made);
+                report(made);
+            });
+            if is_aided {
+                self.note_aid();
+            }
             if self.history.time() == self.current {
                 self.pending = None;
             }
@@ -1031,7 +1121,14 @@ where
                 return outcome;
             }
         }
-        let fused = self.history.update(&self.config, stamped, report);
+        let mut is_aided = false;
+        let fused = self.history.update(&self.config, stamped, &mut |made| {
+            is_aided |= shows_velocity(&made);
+            report(made);
+        });
+        if is_aided {
+            self.note_aid();
+        }
         outcome.and(fused)
     }
 
@@ -1206,6 +1303,9 @@ mod gap_tests;
 mod late_tests;
 
 #[cfg(test)]
+mod level_tests;
+
+#[cfg(test)]
 mod outside_tests;
 
 #[cfg(test)]
@@ -1227,7 +1327,7 @@ mod tests {
     use estimate::manifold::Manifold;
     use estimate::model::{MeasurementModel, ProcessModel};
     use nalgebra::{Matrix2, Matrix3, RealField, Rotation3, SMatrix, Vector2, Vector3};
-    use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
+    use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Time, Velocity};
     use uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, velocity};
 
     use super::{GateConfig, Ins, InsConfig, own_position_covariance};
@@ -2307,6 +2407,68 @@ mod tests {
         assert_eq!(doubts_of([1.5, 1.5, 3.0]), [None, None]);
         assert_eq!(doubts_of([2.5, 2.5, 3.0]), [Some(Doubt::TooUncertain), None]);
         assert_eq!(doubts_of([15.0, 15.0, 25.0]), [Some(Doubt::TooUncertain); 2]);
+    }
+
+    #[test]
+    fn a_timing_error_makes_the_position_unsure_along_the_way() {
+        // At 20 m/s to the east, 0.05 s are 1 m.
+        let deviations_after_a_fix = |seconds: f64| {
+            let to_ecef = Geodetic::from_ecef(&start().position).unwrap().ned_to_ecef();
+            let mut start = start();
+            start.velocity = to_ecef * Vec3::north_east_down::<velocity::meter_per_second>(0.0, 20.0, 0.0);
+            start.sigmas.position = Length::new::<length::meter>(100.0);
+            let covariance = Dense::new(start.covariance().unwrap()).unwrap();
+            let config = InsConfig {
+                gnss_timing_error: Time::new::<uom::si::time::second>(seconds),
+                gate: None,
+                ..config()
+            };
+            let mut ins: EkfIns = Ins::new(Ekf::new(start.mean(), covariance).unwrap(), start.time, config).unwrap();
+            let mut fix = fix(0.0);
+            fix.position_covariance = Covariance::from_standard_deviations::<length::meter>([0.01; 3]);
+            fix.velocity = FixVelocity::None;
+            handle_all(&mut ins, &[event(0, SensorSample::Gnss(fix)), imu(10_000)]);
+            ins.solution()
+                .position_covariance
+                .standard_deviations::<length::meter>()
+        };
+        let [north, east, down] = deviations_after_a_fix(0.05);
+        assert!((east - 1.0).abs() < 0.01, "{east}");
+        assert!(north < 0.02 && down < 0.02, "{north} {down}");
+        assert!(deviations_after_a_fix(0.0)[1] < 0.02);
+    }
+
+    #[test]
+    fn an_unmodeled_velocity_error_is_as_a_receiver_that_states_it() {
+        // 0.5 m/s is stated by one, and by the other 0.3 m/s, with 0.4 m/s that nobody states.
+        let after_a_fix = |stated: f64, unmodeled: f64, is_full: bool| {
+            let mut ins = ins_with(InsConfig {
+                unmodeled_gnss_velocity: Velocity::new::<velocity::meter_per_second>(unmodeled),
+                ..config()
+            });
+            let mut fix = fix(0.5);
+            if is_full {
+                let FixVelocity::Full { covariance, .. } = &mut fix.velocity else {
+                    panic!("a velocity along three axes");
+                };
+                *covariance = Covariance::from_standard_deviations::<velocity::meter_per_second>([stated; 3]);
+            } else {
+                fix.velocity = over_ground(0.02, 0.03, stated);
+            }
+            handle_all(
+                &mut ins,
+                &[imu(10_000), event(14_000, SensorSample::Gnss(fix)), imu(20_000)],
+            );
+            ins.solution()
+        };
+        for is_full in [true, false] {
+            let (stated, unmodeled) = (after_a_fix(0.5, 0.0, is_full), after_a_fix(0.3, 0.4, is_full));
+            let difference = stated.velocity.si() - unmodeled.velocity.si();
+            assert!(difference.amax() < 1e-9, "{difference}");
+            let difference = stated.velocity_covariance.si() - unmodeled.velocity_covariance.si();
+            assert!(difference.amax() < 1e-9, "{difference}");
+            assert_ne!(after_a_fix(0.3, 0.0, is_full).velocity, unmodeled.velocity);
+        }
     }
 
     #[test]

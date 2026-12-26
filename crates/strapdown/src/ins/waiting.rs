@@ -3,6 +3,7 @@
 use core::mem;
 
 use super::gates::Decision;
+use super::level::MeanForce;
 use super::rest::Standing;
 use crate::{
     AirspeedSample, BaroSample, FixVelocity, GnssFix, MagSample, MeasurementKind, MeasurementReport, Micros, NavError,
@@ -23,6 +24,8 @@ pub(super) enum Measurement<X> {
     Position(PositionFix),
     Velocity(VelocityFix),
     Standing(Standing),
+    /// It comes from the INS itself, as `Standing` does.
+    Gravity(MeanForce),
     Custom {
         measurement: X,
         kind: MeasurementKind,
@@ -41,7 +44,7 @@ impl<X> Measurement<X> {
             Self::Airspeed { sample, .. } => sample.check(),
             Self::Position(fix) => fix.check(),
             Self::Velocity(fix) => fix.check(),
-            Self::Standing(_) | Self::Custom { .. } => Ok(()),
+            Self::Standing(_) | Self::Gravity(_) | Self::Custom { .. } => Ok(()),
         }
     }
 
@@ -69,6 +72,7 @@ impl<X> Measurement<X> {
             }
             Self::Position(fix) => [Some((MeasurementKind::Position(fix.source), 3)), None],
             Self::Velocity(fix) => [Some((MeasurementKind::Velocity(fix.source), 3)), None],
+            Self::Gravity(_) => [Some((MeasurementKind::Gravity, 3)), None],
             Self::Standing(standing) => {
                 let at_rest = if standing.are_news {
                     Some((MeasurementKind::ImuAtRest, 6))
