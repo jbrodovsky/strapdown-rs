@@ -1,7 +1,8 @@
 //! The filters that are compared, each behind the same interface.
 //!
-//! A contender gets the start state and the sensor events that strapdown gets, and nothing else: no
-//! barometer, no magnetometer, no word of when the vehicle stands still, and no course as a heading.
+//! The [`CONTENDERS`] use the IMU and GNSS, and nothing else: no barometer, no magnetometer, no word of
+//! when the vehicle stands still, and no course as a heading. A log can have more, which an autopilot
+//! uses too, so [`WITH_EVERY_SENSOR`] has two of them with all the sensors that each can use.
 //! What a filter does by itself with these data, such as gating, resetting or coasting, stays on.
 //! Each module says which of its filter's settings differ from that filter's defaults, and why.
 
@@ -69,6 +70,11 @@ pub const CONTENDERS: [Contender; 4] = [
     ekf2::CONTENDER,
     ekf2::CONTENDER_TOLD_HEADING,
 ];
+
+/// strapdown and EKF2 with every sensor that they can use of those in a log.
+///
+/// Both use a barometer and a magnetometer. EKF2 also uses an airspeed sensor, which strapdown can't yet.
+pub const WITH_EVERY_SENSOR: [Contender; 2] = [strapdown::WITH_EVERY_SENSOR, ekf2::WITH_EVERY_SENSOR];
 
 /// `increment`, which ends at `time`, in equal parts of at most `longest`, each with its end.
 ///

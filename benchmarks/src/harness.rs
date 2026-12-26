@@ -87,6 +87,35 @@ fn count_withheld(log: &Path) -> Result<[usize; 2], LogError> {
     Ok(counts)
 }
 
+/// The sensors besides the IMU and GNSS that a contender may use, and how often each measures in `log`: the
+/// number of its samples over the time for which there are IMU data. 0 stands for one that isn't there.
+///
+/// # Errors
+///
+/// Returns why the log cannot be read.
+pub fn sensor_rates(log: &Path) -> Result<[(&'static str, f64); 3], String> {
+    count_samples(log).map_err(|error| with_causes(&error))
+}
+
+fn count_samples(log: &Path) -> Result<[(&'static str, f64); 3], LogError> {
+    let mut reader = LogReader::open(log)?;
+    let (mut counts, mut seconds) = ([0_usize; 3], 0.0);
+    while let Some((_, mut events)) = reader.next_segment()? {
+        while let Some(event) = events.next()? {
+            match event.sample {
+                SensorSample::Imu(increment) => seconds += increment.interval.as_seconds(),
+                SensorSample::Baro(_) => counts[0] += 1,
+                SensorSample::Mag(_) => counts[1] += 1,
+                SensorSample::Airspeed(_) => counts[2] += 1,
+                _ => {}
+            }
+        }
+    }
+    let rate = |count| if count == 0 { 0.0 } else { count as f64 / seconds };
+    let [baro, mag, airspeed] = counts.map(rate);
+    Ok([("barometer", baro), ("magnetometer", mag), ("airspeed", airspeed)])
+}
+
 /// Does `run` for each of `jobs` on at most `threads` threads, and returns the results in the order of the
 /// jobs.
 pub(crate) fn in_parallel<Job: Sync, Done: Send>(
@@ -254,17 +283,20 @@ impl Entrant {
 
 impl Estimator for Entrant {
     fn handle(&mut self, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
-        let SensorSample::Imu(mut increment) = event.sample else {
-            return self.navigator.handle(event, report);
-        };
-        increment.angle = self.level * increment.angle;
-        increment.velocity = self.level * increment.velocity;
-        let levelled = SensorEvent {
-            sample: SensorSample::Imu(increment),
-            ..*event
-        };
+        let mut levelled = *event;
+        match &mut levelled.sample {
+            SensorSample::Imu(increment) => {
+                increment.angle = self.level * increment.angle;
+                increment.velocity = self.level * increment.velocity;
+            }
+            SensorSample::Mag(mag) => mag.field = self.level * mag.field,
+            _ => {}
+        }
         self.navigator.handle(&levelled, report)?;
-        self.check_solution()
+        if matches!(event.sample, SensorSample::Imu(_)) {
+            self.check_solution()?;
+        }
+        Ok(())
     }
 
     fn solution(&self) -> NavSolution {

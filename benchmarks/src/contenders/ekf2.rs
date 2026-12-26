@@ -42,21 +42,32 @@
 //!   growing: see [`RIVALS`](crate::comparison::RIVALS) for what that does to the comparison. PX4 corrected
 //!   this on 2026-10-14 (pull request 29171 of PX4-Autopilot). The crate, at 0.2.0, does not have that yet.
 //!
+//! `EKF2, all` also gets the barometer, the magnetometer and the airspeed sensor, with these settings:
+//!
+//! - For the barometer and the magnetometer, they are PX4's defaults. It finds its heading with the
+//!   magnetometer, as it does on a vehicle, so it isn't told that of the start.
+//! - For the airspeed they are what PX4 sets on every plane (`rc.fw_defaults`): it uses an airspeed above
+//!   8 m/s, and takes the plane not to slip sideways. With the two it estimates the wind.
+//! - A log doesn't say whether a vehicle flies on its wings, which PX4 tells EKF2. So that is taken to be so
+//!   while the airspeed is above 8 m/s, and never without an airspeed sensor.
+//!
 //! What it does by itself stays on: its gates, its resets, its yaw estimator and its use of gravity
 //! while it has no position.
 
 use std::collections::VecDeque;
 use std::f64::consts::PI;
 
-use ::ekf2::types::{GnssSample, ImuSample};
-use ::ekf2::{ControlStatus, Ekf, GnssControl, HeightReference, ImuControl, SolnStatus};
+use ::ekf2::types::{AirspeedSample, BaroSample, GnssSample, ImuSample, MagSample};
+use ::ekf2::{ControlStatus, Ekf, GnssControl, HeightReference, ImuControl, MagCheckControl, SolnStatus};
 use strapdown::nalgebra::{Matrix3, Quaternion, UnitQuaternion, Vector3, Vector4};
-use strapdown::uom::si::f64::{Angle, Length};
-use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
+use strapdown::uom::si::f64::{Angle, Length, Pressure};
+use strapdown::uom::si::{
+    acceleration, angle, angular_velocity, length, magnetic_flux_density, mass_density, pressure, velocity,
+};
 use strapdown::{
     AngularRate, Body, Covariance, Ecef, Estimator, Geodetic, GnssFix, ImuIncrement, LatitudeLongitude,
     LinearAcceleration, LinearVelocity, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, Ned,
-    Position, Quantity, Rot, SensorEvent, SensorSample, StartState, Vec3,
+    Position, Quantity, Rot, SensorEvent, SensorSample, StartState, Vec3, pressure_height, standard_atmosphere,
 };
 
 use super::{Contender, Navigator, Test, Tuning, components, fix_position, fix_velocity, parts, report_of, vector};
@@ -88,6 +99,24 @@ pub(super) const CONTENDER_TOLD_HEADING: Contender = Contender {
     ..CONTENDER
 };
 
+/// The same filter as [`CONTENDER`], with every sensor that a log can have.
+pub(super) const WITH_EVERY_SENSOR: Contender = Contender {
+    name: "EKF2, all",
+    start: |start, tuning| {
+        let mut ekf2 = Ekf2::new(start, tuning)?;
+        apply_sensor_defaults(&mut ekf2.filter);
+        ekf2.uses_every_sensor = true;
+        Ok(Box::new(ekf2))
+    },
+    ..CONTENDER
+};
+
+/// The airspeed from which on it is used, in m/s: `EKF2_ARSP_THR` of a plane.
+const LEAST_AIRSPEED: f32 = 8.0;
+
+/// The density of the air at sea level that an equivalent airspeed is for, in kg/m^3.
+const SEA_LEVEL_DENSITY: f64 = 1.225;
+
 /// The time between EKF2's predictions, `EKF2_PREDICT_US`.
 pub(crate) const STEP: Micros = Micros(10_000);
 
@@ -116,6 +145,8 @@ struct Ekf2 {
     /// The attitude of the start, turned on with the gyroscope since then, until the filter has been told
     /// its heading. `None` if it finds that by itself.
     untold: Option<Rot<Body, Ned>>,
+    /// Whether it uses more than the IMU and GNSS.
+    uses_every_sensor: bool,
 }
 
 struct Waiting {
@@ -159,6 +190,20 @@ fn apply_firmware_defaults(filter: &mut Ekf) {
     params.set_gyro_bias_limit_rad_s(0.15);
 }
 
+/// The same as [`apply_firmware_defaults`] for the barometer, the magnetometer and the airspeed sensor of a plane.
+fn apply_sensor_defaults(filter: &mut Ekf) {
+    let mut params = filter.params_mut();
+    // EKF2_BARO_NOISE
+    params.set_baro_noise(3.5);
+    // EKF2_MAG_CHECK
+    params.set_mag_check_mask(MagCheckControl::STRENGTH);
+    // EKF2_WIND_NSD
+    params.set_wind_nsd(0.05);
+    // EKF2_ARSP_THR and EKF2_FUSE_BETA, which do nothing without an airspeed sensor.
+    params.set_airspeed_fusion_threshold_m_s(LEAST_AIRSPEED);
+    params.set_sideslip_fusion_enabled(true);
+}
+
 impl Estimator for Ekf2 {
     fn handle(&mut self, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
         self.coast(event.measured_at.min(self.resumes_at), report);
@@ -172,6 +217,7 @@ impl Estimator for Ekf2 {
                 self.resumes_at = *until;
                 Ok(())
             }
+            sample if self.uses_every_sensor => self.give_other(event.measured_at, sample),
             _ => Ok(()),
         }
     }
@@ -229,6 +275,7 @@ impl Ekf2 {
             waiting: VecDeque::new(),
             tested_at: 0,
             untold: None,
+            uses_every_sensor: false,
         })
     }
 
@@ -344,6 +391,40 @@ impl Ekf2 {
             FIX_TYPE,
             SATELLITES,
         ));
+        Ok(())
+    }
+
+    /// Gives the filter what a sensor besides the IMU and GNSS measured, if it knows that sensor.
+    fn give_other(&mut self, time: Micros, sample: &SensorSample) -> Result<(), NavError> {
+        let time = self.clock(time);
+        match sample {
+            SensorSample::Baro(baro) => {
+                let height = pressure_height(baro.pressure)?.get::<length::meter>();
+                self.filter.set_baro_data(&BaroSample::new(time, height as f32));
+            }
+            SensorSample::Mag(mag) => {
+                let field = components::<magnetic_flux_density::gauss, _, _>(mag.field);
+                self.filter.set_mag_data(&MagSample::new(time, field));
+            }
+            SensorSample::Airspeed(airspeed) => self.give_airspeed(time, airspeed.dynamic_pressure)?,
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Gives the filter the airspeed that this pressure stands for, at `time` on its clock.
+    fn give_airspeed(&mut self, time: u64, dynamic_pressure: Pressure) -> Result<(), NavError> {
+        let height = Geodetic::from_ecef(&self.solution().position)?.height();
+        let density = standard_atmosphere(height)?
+            .density
+            .get::<mass_density::kilogram_per_cubic_meter>();
+        // Noise can make it negative at a low airspeed.
+        let pressure = dynamic_pressure.get::<pressure::pascal>().max(0.0);
+        let airspeed = (2.0 * pressure / density).sqrt() as f32;
+        self.filter.set_is_fixed_wing(airspeed > LEAST_AIRSPEED);
+        let true_over_equivalent = (SEA_LEVEL_DENSITY / density).sqrt() as f32;
+        self.filter
+            .set_airspeed_data(&AirspeedSample::new(time, airspeed, true_over_equivalent));
         Ok(())
     }
 

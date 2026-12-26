@@ -11,8 +11,8 @@ use std::time::Instant;
 use clap::Parser;
 use strapdown::Micros;
 use strapdown_benchmarks::comparison::{Drive, Noise, Settings, compare};
-use strapdown_benchmarks::contenders::CONTENDERS;
-use strapdown_benchmarks::harness::{SETTLING, Score, score};
+use strapdown_benchmarks::contenders::{CONTENDERS, WITH_EVERY_SENSOR};
+use strapdown_benchmarks::harness::{SETTLING, Score, score, sensor_rates};
 use strapdown_benchmarks::page::{self, Results};
 use strapdown_benchmarks::recordings::{Logs, Split, Use};
 use strapdown_benchmarks::simulation::{DRIVES, SECONDS, simulate};
@@ -41,6 +41,10 @@ struct Arguments {
     #[arg(long, num_args = 2, value_names = ["ON", "OFF"], value_parser = seconds,
           conflicts_with_all = ["keep_every", "recordings"])]
     outage: Option<Vec<Micros>>,
+    /// Also run strapdown and EKF2 with every sensor in the log that each can use, and print how often each of
+    /// these sensors measured. strapdown can't use an airspeed sensor yet.
+    #[arg(long, conflicts_with = "recordings")]
+    all_sensors: bool,
     /// The folder with the logs of the recordings in recordings.toml, for the published comparison.
     #[arg(long, value_name = "FOLDER")]
     recordings: Option<PathBuf>,
@@ -114,13 +118,18 @@ fn print_scores(arguments: &Arguments) -> Result<bool, String> {
     let may_open = |log: &PathBuf| split.check_may_open(log, arguments.score);
     arguments.logs.iter().try_for_each(may_open)?;
     let mut none_failed = true;
+    let with_every_sensor = WITH_EVERY_SENSOR.iter().filter(|_| arguments.all_sensors);
+    let contenders: Vec<_> = CONTENDERS.iter().chain(with_every_sensor).collect();
     for log in &arguments.logs {
         println!("{}", log.display());
+        if arguments.all_sensors {
+            println!("  {}", sensors(log));
+        }
         println!(
             "  {:<14}{:>8}{:>10}{:>10}{:>10}{:>10}{:>9}{:>12}",
             "", "fixes", "median m", "rms m", "p95 m", "max m", "NIS/DOF", "not valid"
         );
-        for contender in &CONTENDERS {
+        for contender in &contenders {
             let scored = score(contender, &contender.documented_defaults, log, arguments.withhold());
             none_failed &= scored.is_ok();
             let result = scored.map_or_else(|error| format!("  failed: {error}"), |score| row(&score));
@@ -128,6 +137,18 @@ fn print_scores(arguments: &Arguments) -> Result<bool, String> {
         }
     }
     Ok(none_failed)
+}
+
+/// Which sensors besides the IMU and GNSS are in `log`, in words.
+fn sensors(log: &Path) -> String {
+    let words = |(sensor, rate): (&str, f64)| {
+        if rate == 0.0 {
+            format!("no {sensor}")
+        } else {
+            format!("{sensor} at {rate:.1} Hz")
+        }
+    };
+    sensor_rates(log).map_or_else(|error| format!("failed: {error}"), |rates| rates.map(words).join(", "))
 }
 
 /// Prints how to make each log in `logs` from the recordings in `raw`.
