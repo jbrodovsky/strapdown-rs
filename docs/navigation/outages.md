@@ -48,13 +48,33 @@ for an acceleration. But an aircraft can't accelerate one way for long. So on av
 holds the aircraft against gravity, and shows where down is.
 
 An `Ins` makes use of that if you set `InsConfig::unaided_acceleration` to how much the vehicle accelerates on average over a second.
-0.3 m/s² is a good start. It begins a second after the last fix, position, velocity or airspeed, and is reported as `Gravity`.
+0.3 m/s² is a good start. Levelling begins a second after the last fix, position, velocity or airspeed, and is reported as `Gravity`.
 
 It allows for turns: a plane keeps flying nose first, so the INS subtracts the force that this takes. A multirotor can turn without
 changing its course, so the measurement counts for less, the larger that force is.
 
 **It can harm a vehicle that speeds up or brakes for long**, because the INS takes a part of that for a tilt. Seconds in which the
 rest of the force is more than 10% off that of gravity are left out.
+
+### Rovers and boats
+
+A rover gathers speed for several seconds, and brakes for as long. With `InsConfig::moves_nose_first`, an `Ins` learns while it has
+fixes how much the vehicle accelerates over ten seconds, and trusts gravity less for it. `unaided_acceleration` is then what it
+begins with, and the least that it assumes. Such a vehicle can't turn without changing its course, so the force in a turn also
+tells how fast it is.
+
+On simulated drives without GNSS for 60 s at a time, which had no part in choosing how it learns, the RMS error against that of
+PX4's EKF2 was:
+
+| | without the setting | with it |
+|---|---:|---:|
+| 12 rovers | 25 % larger, better in 4 of 12 | 42 % smaller, better in 11 of 12 |
+| 12 boats | 8 % smaller, better in 5 of 12 | 57 % smaller, better in all |
+
+The simulated vehicles never slip sideways, which flatters the setting. On five real drives it made no clear difference.
+
+**Leave it out for whatever flies.** A multirotor doesn't move along its nose. In the replay config, the setting is
+`moves_nose_first = true`.
 
 ## What to do about it
 

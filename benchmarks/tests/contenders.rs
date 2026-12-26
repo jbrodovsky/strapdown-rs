@@ -905,6 +905,7 @@ const NO_TUNING: Tuning = Tuning {
     gyro_bias_walk: 0.0,
     gnss_scale: 1.0,
     degradation: Degradation::NONE,
+    moves_nose_first: false,
 };
 
 /// The score of a [`Contender`] that `start` makes, over 150 s.

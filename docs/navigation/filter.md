@@ -51,7 +51,7 @@ set it, and 0.3 m/s is a good start for an aircraft.
 ### An aircraft with a small IMU
 
 Four settings were found on public recordings of multirotors and fixed-wing aircraft. None of them is a default, because they don't suit
-a car or a ship:
+a car or a ship. For a rover or a boat, there is [another one](outages.md#rovers-and-boats) to go with the third:
 
 | Setting | In a [replay](../tool/replay.md) | Good start | Why |
 |---|---|---|---|

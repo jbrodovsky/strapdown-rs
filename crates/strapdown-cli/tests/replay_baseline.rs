@@ -369,6 +369,7 @@ fn the_example_has_the_documented_defaults() {
         gnss_timing_error_s: 0.0,
         gnss_unmodeled_velocity_m_s: 0.0,
         unaided_acceleration_m_s2: None,
+        moves_nose_first: false,
         gnss_lever_arm_m: [0.0; 3],
         gate: true,
         gate_probability: None,

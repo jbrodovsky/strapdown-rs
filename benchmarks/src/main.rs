@@ -71,6 +71,10 @@ struct Arguments {
     /// these sensors measured.
     #[arg(long, conflicts_with = "recordings")]
     all_sensors: bool,
+    /// Tell strapdown with every sensor that the vehicle only moves along its nose, as a rover and most boats do. EKF2 has no
+    /// such setting.
+    #[arg(long, requires = "all_sensors")]
+    nose_first: bool,
     /// Compare them with this track instead of the fixes: a CSV table with the columns
     /// time_s,lat,lon,height of where the antenna was. The time is that of the log.
     #[arg(long, value_name = "FILE", conflicts_with = "recordings")]
@@ -131,6 +135,7 @@ impl Arguments {
                 noisy_imu: self.noisy_imu,
                 gnss_delay: self.late_gnss,
             },
+            moves_nose_first: self.nose_first,
             gyro_bias_walk: self
                 .gyro_bias_walk
                 .unwrap_or(contender.documented_defaults.gyro_bias_walk),

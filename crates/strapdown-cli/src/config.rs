@@ -395,6 +395,10 @@ pub struct EstimatorConfig {
     /// For a vehicle that flies: how much it accelerates on average over a second, as a standard deviation in m/s^2. With it, the
     /// estimator levels itself on gravity while it has no fixes. See [`InsConfig::unaided_acceleration`].
     pub unaided_acceleration_m_s2: Option<f64>,
+    /// Whether the vehicle only moves along its nose, as a rover and most boats do. The estimator then learns how much it
+    /// accelerates. It needs `unaided_acceleration_m_s2`. See [`InsConfig::moves_nose_first`].
+    #[serde(default)]
+    pub moves_nose_first: bool,
     /// From the point that the estimator navigates to the GNSS antenna, in metres along the axes of the
     /// log's IMU data. For a phone recording these are the phone's own, not the vehicle's.
     #[serde(default)]
@@ -587,6 +591,7 @@ impl EstimatorConfig {
             gnss_timing_error_s: 0.0,
             gnss_unmodeled_velocity_m_s: 0.0,
             unaided_acceleration_m_s2: None,
+            moves_nose_first: false,
             gnss_lever_arm_m: [0.0; 3],
             gate: default_gate(),
             gate_probability: None,
@@ -643,6 +648,11 @@ impl EstimatorConfig {
         if !self.unaided_acceleration_m_s2.is_none_or(is_positive) {
             return Err(NavError::Invalid {
                 what: "unaided_acceleration_m_s2: it must be finite and more than zero",
+            });
+        }
+        if self.moves_nose_first && self.unaided_acceleration_m_s2.is_none() {
+            return Err(NavError::Invalid {
+                what: "moves_nose_first: it has no use without `unaided_acceleration_m_s2`",
             });
         }
         if !self.gnss_lever_arm_m.iter().all(|length| length.is_finite()) {
@@ -905,6 +915,7 @@ impl EstimatorConfig {
             unaided_acceleration: self
                 .unaided_acceleration_m_s2
                 .map(Acceleration::new::<acceleration::meter_per_second_squared>),
+            moves_nose_first: self.moves_nose_first,
             lasting_gnss_error: self.lasting_gnss_error(),
             ..InsConfig::new(InsNoise {
                 accel,
