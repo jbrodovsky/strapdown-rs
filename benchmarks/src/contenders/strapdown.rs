@@ -3,6 +3,7 @@
 //! Its settings are the defaults of `strapdown replay`, and its noise settings are the densities of
 //! [`Tuning`] as they are.
 
+use strapdown::uom::si::f64::{Length, MagneticFluxDensity};
 use strapdown::{Estimator, MeasurementReport, Micros, NavError, NavSolution, SensorEvent, StartState};
 use strapdown_cli::config::{Date, EstimatorConfig, EstimatorKind, LateMeasurements};
 use strapdown_cli::replay::AnyIns;
@@ -29,12 +30,14 @@ pub(super) const CONTENDER: Contender = Contender {
 /// The same with a barometer, a magnetometer and an airspeed sensor. While the airspeed is above 8 m/s, it takes the vehicle
 /// for a plane that doesn't slip sideways, with the deviation that PX4 has for that. EKF2 is told the same. And it has the
 /// settings that strapdown's guide recommends for an aircraft.
+///
+/// A log without a barometer or a magnetometer states no deviation for its bias, and strapdown then doesn't expect one.
 pub(super) const WITH_EVERY_SENSOR: Contender = Contender {
     name: "strapdown, all",
     start: |start, tuning| {
         let config = EstimatorConfig {
-            baro: true,
-            mag: true,
+            baro: start.sigmas.baro_bias > Length::default(),
+            mag: start.sigmas.mag_bias > MagneticFluxDensity::default(),
             airspeed: true,
             sideslip_deg: Some(EKF2_BETA_NOISE.to_degrees()),
             gnss_timing_error_s: 0.03,
