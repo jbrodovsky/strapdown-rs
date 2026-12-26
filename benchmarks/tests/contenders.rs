@@ -51,6 +51,7 @@ fn sigmas() -> StartSigmas {
 /// A receiver like a phone's: a fix a second, each 4 ms after an IMU sample.
 fn receiver() -> GnssErrors {
     GnssErrors {
+        sky: None,
         position_ned: [2.0, 2.0, 3.0].map(Length::new::<length::meter>),
         velocity_ned: [0.2, 0.2, 0.3].map(Velocity::new::<velocity::meter_per_second>),
         interval: Micros(SECOND),

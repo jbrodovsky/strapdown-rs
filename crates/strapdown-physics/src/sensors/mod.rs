@@ -20,13 +20,16 @@ mod added_gnss;
 mod airspeed;
 mod baro;
 mod catalogue;
+mod flicker;
 mod gnss;
+mod grade;
 mod imu;
 mod mag;
 mod odometry;
 mod pose;
 mod range;
 mod simulated;
+mod sky;
 mod suite;
 
 use rand_chacha::ChaCha12Rng;
@@ -42,12 +45,14 @@ pub use airspeed::AirspeedErrors;
 pub use baro::BaroErrors;
 pub use catalogue::ImuModel;
 pub use gnss::{GnssErrors, GnssGaps, GnssLastingErrors};
-pub use imu::ImuErrors;
+pub use grade::ImuGrade;
+pub use imu::{ImuErrors, ImuFilterNoise};
 pub use mag::MagErrors;
 pub use odometry::OdometryErrors;
 pub use pose::PoseErrors;
 pub use range::RangeErrors;
 pub use simulated::SimulatedSensors;
+pub use sky::{GnssSky, GnssSystems, Street};
 pub use suite::{SensorErrors, SensorSuite};
 
 // What the random numbers of each sensor's errors are for. Two numbers belong to others: 0 to the gusts, and 3
@@ -65,6 +70,9 @@ const HEADING_STREAM: u32 = 11;
 const GNSS_LASTING_STREAM: u32 = 13;
 const ADDED_GNSS_STREAM: u32 = 14;
 const ADDED_GNSS_LASTING_STREAM: u32 = 15;
+const IMU_FLICKER_STREAM: u32 = 16;
+const IMU_CALIBRATION_STREAM: u32 = 17;
+const GNSS_SKY_STREAM: u32 = 18;
 
 /// What the sensors of a flight see at one time.
 ///

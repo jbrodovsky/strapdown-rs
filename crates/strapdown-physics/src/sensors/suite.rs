@@ -290,7 +290,7 @@ impl SensorSuite {
 
     /// The true biases of the accelerometer and the gyroscope at the last IMU sample, or those of turning it on
     /// before the first.
-    pub const fn imu_biases(&self) -> (Vec3<Body, LinearAcceleration>, Vec3<Body, AngularRate>) {
+    pub fn imu_biases(&self) -> (Vec3<Body, LinearAcceleration>, Vec3<Body, AngularRate>) {
         self.imu.biases()
     }
 

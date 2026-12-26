@@ -83,6 +83,7 @@ fn origin() -> Geodetic {
 fn recording(rest: u32, off: f64, sigma: f64) -> (StartState, Vec<SensorEvent>) {
     let motion = PrescribedMotion::new(origin(), Departure { at: rest });
     let receiver = GnssErrors {
+        sky: None,
         position_ned: [1.5, 1.5, 3.0].map(Length::new::<length::meter>),
         velocity_ned: [0.1, 0.1, 0.2].map(Velocity::new::<velocity::meter_per_second>),
         interval: Micros(SECOND),
