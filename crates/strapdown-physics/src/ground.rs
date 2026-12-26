@@ -17,6 +17,9 @@
 //!
 //! Up is square to the ellipsoid. A point that isn't below the ground has neither force.
 //!
+//! A [wheel](ContactPoint::wheel) has no grip from here, because a tyre holds on in another way than a foot. Its airframe
+//! works out what the tyre does, from how hard the ground [pushes](ContactPoint::touch). The [`Car`](crate::Car) does so.
+//!
 //! # Where a point holds on
 //!
 //! A point holds on where it touched down. If the spring along the ground would then have to pull with more than the
@@ -81,13 +84,13 @@
 //! ```
 
 use strapdown::nalgebra::Vector3;
-use strapdown::uom::si::f64::{Acceleration, Length, Mass, MassRate, SurfaceTension};
-use strapdown::uom::si::{acceleration, mass_rate, surface_tension};
+use strapdown::uom::si::f64::{Acceleration, Force, Length, Mass, MassRate, SurfaceTension};
+use strapdown::uom::si::{acceleration, force, mass_rate, surface_tension};
 use strapdown::{AngularRate, Body, Ecef, LinearVelocity, Micros, NavError, Ned, Position, Rot, Vec3};
 
 use crate::environment::Place;
 use crate::sensors::check_magnitudes;
-use crate::{BodyState, GroundRelative, Loads};
+use crate::{BodyState, Conditions, GroundRelative, Loads};
 
 /// The most points with which a vehicle can touch the ground.
 const MAX_POINTS: usize = 8;
@@ -115,10 +118,16 @@ impl Ground {
     }
 
     /// Where `body`, which is in `place`, is above this ground.
-    pub(crate) fn relative_to(&self, place: &Place, body: &BodyState) -> GroundRelative {
+    pub(crate) fn relative_to(
+        &self,
+        place: &Place,
+        body: &BodyState,
+        earth_rate: Vec3<Ecef, AngularRate>,
+    ) -> GroundRelative {
         GroundRelative {
             height: place.height - self.height,
             attitude: place.ned_to_ecef.inverse() * body.attitude,
+            rate: body.rate - body.attitude.inverse() * earth_rate,
             friction: self.friction,
         }
     }
@@ -133,6 +142,18 @@ pub struct ContactPoint {
     pub stiffness: SurfaceTension,
     /// The force for each m/s. The unit kg/s is N per m/s.
     pub damping: MassRate,
+    /// Whether it is a wheel. Then the ground only pushes it up, and the [`Airframe`](crate::Airframe) itself has to add
+    /// the force of its tyre along the ground. If it doesn't, the vehicle slides as on ice.
+    pub is_wheel: bool,
+}
+
+/// How a [`ContactPoint`] touches the ground.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Contact {
+    /// How hard the ground pushes the point straight up. Never less than zero.
+    pub push: Force,
+    /// How the point moves over the ground.
+    pub velocity: Vec3<Ned, LinearVelocity>,
 }
 
 impl ContactPoint {
@@ -149,7 +170,44 @@ impl ContactPoint {
             place,
             stiffness: SurfaceTension::new::<surface_tension::newton_per_meter>(stiffness.value),
             damping: MassRate::new::<mass_rate::kilogram_per_second>(damping),
+            is_wheel: false,
         }
+    }
+
+    /// The same as [`new`](Self::new), but for a [wheel](Self::is_wheel).
+    pub fn wheel(place: Vec3<Body, Position>, load: Mass, sink: Length) -> Self {
+        Self {
+            is_wheel: true,
+            ..Self::new(place, load, sink)
+        }
+    }
+
+    /// How this point of a vehicle in these `conditions` touches the ground. `None` if it is in the air.
+    ///
+    /// An airframe can work out from this what its tyres do.
+    pub fn touch(&self, conditions: &Conditions) -> Option<Contact> {
+        let ground = conditions.ground?;
+        let body = &conditions.body;
+        let depth = (ground.attitude * self.place).si().z - ground.height.value;
+        if depth <= 0.0 {
+            return None;
+        }
+        let along_body = body.attitude.inverse() * body.velocity + ground.rate.cross(self.place);
+        let velocity = ground.attitude * along_body;
+        Some(Contact {
+            push: Force::new::<force::newton>(self.push(depth, velocity.si().z)),
+            velocity,
+        })
+    }
+
+    /// How hard the ground pushes the point up, in N, at this depth in m, while it moves down at this speed in m/s.
+    fn push(&self, depth: f64, down: f64) -> f64 {
+        (self.stiffness.value * depth + self.damping.value * down).max(0.0)
+    }
+
+    /// The friction between this point and a ground with the friction `ground`.
+    const fn friction(&self, ground: f64) -> f64 {
+        if self.is_wheel { 0.0 } else { ground }
     }
 
     fn check(&self) -> Result<(), NavError> {
@@ -297,14 +355,16 @@ struct Touch {
 
 impl AboveGround {
     fn new(ground: &Ground, body: &BodyState, place: &Place, earth_rate: Vec3<Ecef, AngularRate>) -> Self {
-        let GroundRelative { height, attitude, .. } = ground.relative_to(place, body);
+        let GroundRelative {
+            height, attitude, rate, ..
+        } = ground.relative_to(place, body, earth_rate);
         Self {
             position: body.position,
             height: height.value,
             to_ned: attitude,
             ned_to_ecef: place.ned_to_ecef,
             velocity: place.ned_to_ecef.inverse() * body.velocity,
-            rate: body.rate - body.attitude.inverse() * earth_rate,
+            rate,
         }
     }
 
@@ -331,7 +391,7 @@ impl AboveGround {
 impl Touch {
     /// How hard the ground pushes the point up, in N.
     fn push(&self, point: &ContactPoint) -> f64 {
-        (point.stiffness.value * self.depth + point.damping.value * self.velocity.z).max(0.0)
+        point.push(self.depth, self.velocity.z)
     }
 
     /// The force of the ground on the point, in N.
@@ -339,14 +399,14 @@ impl Touch {
         let push = self.push(point);
         let along_ground = Vector3::new(self.velocity.x, self.velocity.y, 0.0);
         let hold = self.stretch * -point.stiffness.value - along_ground * point.damping.value;
-        let grip = shortened(hold, friction * push);
+        let grip = shortened(hold, point.friction(friction) * push);
         Vector3::new(grip.x, grip.y, -push)
     }
 
     /// How far the point drags along the place where it holds on, in m: as far as the spring is stretched beyond what
     /// the friction holds.
     fn dragged(&self, point: &ContactPoint, friction: f64) -> Vector3<f64> {
-        let longest = friction * self.push(point) / point.stiffness.value;
+        let longest = point.friction(friction) * self.push(point) / point.stiffness.value;
         self.stretch - shortened(self.stretch, longest)
     }
 }
