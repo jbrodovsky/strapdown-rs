@@ -442,7 +442,7 @@ fn a_filter_that_is_told_of_the_lasting_errors_says_how_wrong_it_is() {
     scenario.runs.scored_from_s = 120.0;
     let told = EstimatorConfig {
         name: Some("told".to_owned()),
-        gnss_lasting_error_ned_m: [3.5, 3.5, 5.25],
+        gnss_lasting_error_ned_m: Some([3.5, 3.5, 5.25]),
         ..scenario.estimator[0].clone()
     };
     scenario.estimator.push(told);
@@ -469,9 +469,9 @@ fn a_filter_that_takes_the_lasting_errors_from_the_receiver_says_how_wrong_it_is
     scenario.runs.duration_s = 60.0;
     let stated = EstimatorConfig {
         name: Some("stated".to_owned()),
-        gnss_lasting_error_as_stated: true,
         ..scenario.estimator[0].clone()
     };
+    scenario.estimator[0].gnss_lasting_error_ned_m = Some([0.0; 3]);
     scenario.estimator.push(stated);
     let batch = simulate(&scenario, threads(4)).unwrap();
     let [without, with] = [0, 1].map(|index| batch.consistency(index).unwrap().moments.last().unwrap().nees.position);

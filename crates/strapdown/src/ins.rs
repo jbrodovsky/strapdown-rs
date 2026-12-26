@@ -130,8 +130,9 @@ pub struct InsConfig {
     /// 0.5 uT.
     pub unmodeled_magnetic_field: MagneticFluxDensity,
     /// How far off the GNSS receiver is for longer than one fix, by the ionosphere and by reflected signals. The solution
-    /// adds that to its [`position_covariance`](NavSolution::position_covariance). By default it adds nothing, and then
-    /// **it states too small an uncertainty of the position**. [`LastingGnssError`] says why, and what to take.
+    /// adds that to its [`position_covariance`](NavSolution::position_covariance). The default is what the receiver states.
+    /// **With zeros, the solution states too small an uncertainty of the position**, by a factor of ten and more.
+    /// [`LastingGnssError`] says why.
     pub lasting_gnss_error: LastingGnssError,
     /// The airspeed from which on an airspeed sensor is used. Below it, its samples are reported as unused. 8 m/s by default.
     ///
@@ -193,29 +194,24 @@ pub struct InsConfig {
 /// - A [`HeadingSearch`](crate::HeadingSearch) leaves it out when it compares its estimators, which all follow the same
 ///   fixes.
 /// - A [`NavHealth`](crate::NavHealth) sees it, in both of its limits on the position: the horizontal one and that of
-///   the height. Each is 1.5 m by default, and has to leave room for it.
+///   the height. Their defaults leave room for that of an ordinary receiver.
 /// - A start that comes from a fix, as that of an [`Alignment`](crate::Alignment) does, may state the receiver's whole error
 ///   already. Then the lasting part counts twice until the filter has averaged the first fixes, and what is stated is too
 ///   large.
 /// - What is stated is too large if something else holds the position better than the receiver, as a barometer can hold
 ///   the height.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum LastingGnssError {
-    /// As much as the receiver states of its fixes. **Take this if you don't know the receiver better than it does itself.** It
-    /// follows the receiver from an open field into a street, and suits one with an RTK fix as well.
+    /// As much as the receiver states of its fixes. This is the default, and right if you don't know
+    /// the receiver better than it does itself. It follows the receiver from an open field into a street, and suits one with an RTK fix as well.
     ///
     /// Each fix counts by as much as it moves the position. So a single one that states 1000 m changes nothing, and after an
     /// outage the first one counts almost alone. Before the first fix nothing is added, and without fixes it stays as it is.
+    #[default]
     AsStated,
-    /// Always these standard deviations along north, east and down. With zeros, nothing is added.
+    /// Always these standard deviations along north, east and down. With zeros, nothing is added. That is
+    /// right for a simulated receiver whose errors are new in every fix.
     NorthEastDown([Length; 3]),
-}
-
-/// No lasting error.
-impl Default for LastingGnssError {
-    fn default() -> Self {
-        Self::NorthEastDown([Length::default(); 3])
-    }
 }
 
 impl LastingGnssError {
@@ -234,7 +230,7 @@ impl InsConfig {
     /// The settings for sensors with `noise`: no lever arm, a filter interval
     /// of 10 ms, the default gate, no magnetic field, 5 uT that it doesn't model, a least airspeed of 8 m/s, no use of
     /// how an aircraft slips,
-    /// no lasting error of the GNSS receiver, and no use of a standstill.
+    /// the lasting errors that the GNSS receiver states, and no use of a standstill.
     pub fn new(noise: InsNoise) -> Self {
         Self {
             noise,

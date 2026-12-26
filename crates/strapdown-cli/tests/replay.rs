@@ -978,17 +978,11 @@ fn settings_that_cannot_be_used_are_refused_before_any_output() {
     }
     for deviation in [-1.0, f64::NAN, f64::INFINITY] {
         let estimator = EstimatorConfig {
-            gnss_lasting_error_ned_m: [1.0, 1.0, deviation],
+            gnss_lasting_error_ned_m: Some([1.0, 1.0, deviation]),
             ..ekf()
         };
         refused(&config(&log, &output, &[estimator]), "gnss_lasting_error_ned_m");
     }
-    let both = EstimatorConfig {
-        gnss_lasting_error_ned_m: [1.0; 3],
-        gnss_lasting_error_as_stated: true,
-        ..ekf()
-    };
-    refused(&config(&log, &output, &[both]), "gnss_lasting_error_as_stated");
     for density in [-1e-3, f64::NAN] {
         let estimator = EstimatorConfig {
             gyro_noise_rad_s_per_sqrt_hz: Some(density),

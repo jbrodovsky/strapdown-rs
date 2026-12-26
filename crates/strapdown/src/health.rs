@@ -199,8 +199,8 @@ pub struct HealthLimits {
 impl Default for HealthLimits {
     fn default() -> Self {
         Self {
-            position: Length::new::<meter>(1.5),
-            height: Length::new::<meter>(1.5),
+            position: Length::new::<meter>(3.0),
+            height: Length::new::<meter>(5.0),
             velocity: Velocity::new::<meter_per_second>(0.5),
             tilt: Angle::new::<degree>(2.0),
             heading: Angle::new::<degree>(15.0),
