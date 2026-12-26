@@ -1,0 +1,38 @@
+# 300 runs of a vehicle that makes long turns, with an IMU whose axes are a little too long, too short and askew. One filter
+# learns how much, and the other doesn't know of it. Neither has a GNSS fix for the last minute. From the repository root:
+#
+#   cargo run --release -p strapdown-cli -- simulate examples/simulate-calibration.toml
+
+[runs]
+count = 300
+duration_s = 240.0
+scored_from_s = 60.0
+moments = 8
+
+[vehicle]
+kind = "weave"
+period_s = 60.0
+roll_rate_rad_s = 0.1
+roll_frequency_hz = 0.1
+
+[sensors]
+imu = "industrial"
+
+[sensors.gnss]
+interval_s = 0.2
+
+[[fault]]
+kind = "outage"
+sensor = "gnss"
+from_s = 180.0
+
+[[estimator]]
+name = "without"
+kind = "ekf"
+imu = "industrial"
+
+[[estimator]]
+name = "with"
+kind = "ekf"
+imu = "industrial"
+imu_calibration = true
