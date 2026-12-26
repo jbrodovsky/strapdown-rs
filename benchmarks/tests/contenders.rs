@@ -349,6 +349,31 @@ fn every_sensor_is_used_by_who_can_use_it() {
     assert!(with < 60.0 && with < 0.5 * without, "{with} m, {without} m");
 }
 
+/// Some phones have no barometer, and their logs don't state how far off one would be.
+#[test]
+fn a_log_without_a_barometer_or_a_magnetometer_can_be_scored() {
+    let with_others = drive(weave(), receiver(), 200).with_other_sensors(&weave(), Vec3::zeros());
+    let is_baro = |event: &SensorEvent| matches!(event.sample, SensorSample::Baro(_));
+    let is_mag = |event: &SensorEvent| matches!(event.sample, SensorSample::Mag(_));
+    let mut without_baro = with_others.clone().without(is_baro);
+    without_baro.start.sigmas.baro_bias = Length::default();
+    let mut without_mag = with_others.without(is_mag);
+    without_mag.start.sigmas.mag_bias = MagneticFluxDensity::default();
+    for (name, drive) in [("no-baro", without_baro), ("no-mag", without_mag)] {
+        let log = drive.write(name);
+        for contender in &WITH_EVERY_SENSOR {
+            let withhold = Withhold::KeepEvery(Micros(5 * SECOND));
+            let scored = score(contender, &contender.documented_defaults, &log, withhold).unwrap();
+            assert!(
+                scored.errors.median < 10.0,
+                "{name}, {}: {} m",
+                contender.name,
+                scored.errors.median
+            );
+        }
+    }
+}
+
 /// EKF2 finds its heading with the magnetometer where nothing else shows it: before the vehicle sets off.
 #[test]
 fn ekf2_finds_its_heading_with_a_magnetometer() {
