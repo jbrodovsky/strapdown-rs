@@ -139,6 +139,9 @@ pub struct InsConfig {
     /// less than the slowest airspeed at which the vehicle flies on its wings,** if it can do without them, as one that takes
     /// off vertically does.
     ///
+    /// While the filter takes the vehicle to move through the air at less than 1 m/s, the samples are unused, too. They don't
+    /// say from where the wind comes, so it stays unknown until the vehicle moves.
+    ///
     /// It has no use without an airspeed sensor.
     pub least_airspeed: Velocity,
     /// For an **aircraft that flies on its wings**: how far its nose is off from where it flies to through the air, as the
@@ -333,6 +336,7 @@ impl InsConfig {
 ///   comes, the solution stays where the gap begins, and measurements inside the gap wait.
 /// - **Odometry and headings from another source:** nothing fuses these yet, and each is reported as unused. A
 ///   [`PlanarNavigator`](crate::PlanarNavigator) fuses them.
+/// - **Spare IMUs:** their samples change nothing. A [`RedundantIns`](crate::RedundantIns) uses them.
 /// - **Range:** nothing fuses it yet. It changes nothing, and there is no report on it, because no [`MeasurementKind`]
 ///   stands for it.
 ///
@@ -1084,8 +1088,8 @@ where
                 sample,
                 slips: self.config.sideslip.is_some(),
             },
-            // Nothing fuses it yet.
-            SensorSample::Range(_) => return Ok(()),
+            // Nothing fuses the first yet, and a spare IMU is for a `RedundantIns`.
+            SensorSample::Range(_) | SensorSample::SpareImu(_) => return Ok(()),
             SensorSample::Odometry(sample) => {
                 report(MeasurementReport::unused(
                     measured_at,
