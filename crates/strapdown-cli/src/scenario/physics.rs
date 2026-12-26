@@ -25,7 +25,7 @@ use crate::magnetic_field::earth_magnetic_field;
 /// The random numbers of the start. `strapdown-physics` uses the streams 0 to 2 and 4 upwards of the same seed.
 const START_STREAM: u64 = 3;
 
-fn degrees(number: f64) -> Angle {
+pub(super) fn degrees(number: f64) -> Angle {
     Angle::new::<angle::degree>(number)
 }
 
@@ -161,13 +161,14 @@ impl Scenario {
 
     fn start_sigmas(&self) -> StartSigmas {
         let start = &self.start;
+        let (accel_bias, gyro_bias) = self.bias_deviations();
         StartSigmas {
             position: meters(start.position_m),
             velocity: meters_per_second(start.velocity_m_s),
             tilt: degrees(start.tilt_deg),
             heading: degrees(start.heading_deg),
-            accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(start.accel_bias_m_s2),
-            gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(start.gyro_bias_rad_s),
+            accel_bias,
+            gyro_bias,
             baro_bias: meters(start.baro_bias_m),
             mag_bias: MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(start.mag_bias_ut),
         }

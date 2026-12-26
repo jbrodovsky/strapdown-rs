@@ -277,6 +277,7 @@ fn sensor_errors() -> SensorErrors {
     let speed = Velocity::new::<velocity::meter_per_second>;
     SensorErrors {
         gnss: Some(GnssErrors {
+            sky: None,
             position_ned: [1.5, 1.5, 3.0].map(meters),
             velocity_ned: [0.1, 0.1, 0.2].map(speed),
             interval: Micros(200_000),

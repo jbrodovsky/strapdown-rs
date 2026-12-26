@@ -124,6 +124,7 @@ const STREAM: u64 = 3;
 /// The numbers of the receiver that `strapdown-physics` simulates. It knows of no lasting error.
 fn receiver() -> GnssErrors {
     GnssErrors {
+        sky: None,
         position_ned: WHITE.map(Length::new::<length::meter>),
         velocity_ned: [VELOCITY, VELOCITY, VELOCITY].map(Velocity::new::<velocity::meter_per_second>),
         interval: Micros(1_000_000),

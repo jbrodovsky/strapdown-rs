@@ -382,7 +382,7 @@ fn a_filter_with_every_sensor_is_as_wrong_as_it_says() {
 /// A receiver whose errors are mostly of the kind that lasts.
 fn lasting_gnss() -> strapdown_cli::scenario::GnssSensor {
     strapdown_cli::scenario::GnssSensor {
-        position_ned_m: [0.5, 0.5, 0.75],
+        position_ned_m: Some([0.5, 0.5, 0.75]),
         lasting: Some(strapdown_cli::scenario::GnssLasting::default()),
         ..strapdown_cli::scenario::GnssSensor::default()
     }
@@ -498,12 +498,54 @@ fn lasting_errors_and_gaps_that_cannot_be_used_are_named() {
             "gaps = { first_at_s = -1, lasts_s = 5, every_s = 10 }",
             "sensors.gnss.gaps",
         ),
+        ("sky = { mask_deg = -1.0 }", "gnss sky"),
+        ("sky = { mask_deg = 180.0 }", "from 0 to 90 degrees"),
     ] {
         let error = refused(gnss);
         assert!(error.contains(expected), "{error}");
     }
     let error = with_gnss("gaps = { lasts_s = 5 }").unwrap_err().to_string();
     assert!(error.contains("first_at_s"), "{error}");
+}
+
+/// The grade's own numbers, on both sides: the filter is told what is simulated.
+#[test]
+fn a_better_grade_drifts_less_and_a_filter_knows_by_how_much() {
+    let median = |grade: &str| {
+        let text = format!(
+            r#"
+            runs = {{ count = 60, duration_s = 90.0, scored_from_s = 60.0 }}
+            vehicle = {{ kind = "still" }}
+            sensors = {{ imu = "{grade}", gnss = {{}} }}
+            estimator = [{{ kind = "ekf", imu = "{grade}" }}]
+            [[fault]]
+            kind = "outage"
+            sensor = "gnss"
+            from_s = 45.0
+            "#
+        );
+        let batch = simulate(&Scenario::from_toml(&text).unwrap(), threads(4)).unwrap();
+        let mut errors = largest(&batch);
+        errors.sort_by(|one, other| one.partial_cmp(other).unwrap());
+        errors[30].get::<length::meter>()
+    };
+    let [consumer, tactical, strategic] = ["consumer", "tactical", "strategic"].map(median);
+    assert!(consumer > 2.0 * tactical, "{consumer} {tactical}");
+    assert!(tactical > strategic, "{tactical} {strategic}");
+}
+
+#[test]
+fn a_street_makes_the_fixes_worse() {
+    let median = |sky: &str| {
+        let text = WEAVE.replace("gnss = {}", &format!("gnss = {{ sky = {{ {sky} }} }}"));
+        let batch = simulate(&Scenario::from_toml(&text).unwrap(), threads(4)).unwrap();
+        let mut errors = largest(&batch);
+        errors.sort_by(|one, other| one.partial_cmp(other).unwrap());
+        errors[3].get::<length::meter>()
+    };
+    let street = "street = { direction_deg = 0.0, width_m = 20.0, height_m = 20.0 }";
+    let (open, street) = (median(""), median(street));
+    assert!(street > 2.0 * open, "{street} {open}");
 }
 
 #[test]

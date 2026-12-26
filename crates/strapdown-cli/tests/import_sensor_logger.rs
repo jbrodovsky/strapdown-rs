@@ -318,6 +318,7 @@ fn location_cells(time: i64, fix: &GnssFix) -> Vec<String> {
 /// gyro stamps are 10, 20, ... ms, and the accelerometer's are 5, 15, ... ms.
 fn simulate(errors: ImuErrors) -> Recording {
     let receiver = GnssErrors {
+        sky: None,
         position_ned: [1.5, 1.5, 3.0].map(Length::new::<length::meter>),
         velocity_ned: [0.1, 0.1, 0.1].map(Velocity::new::<velocity::meter_per_second>),
         interval: Micros(1_000_000),

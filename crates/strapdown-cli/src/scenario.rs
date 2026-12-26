@@ -195,7 +195,8 @@ pub struct GustsConfig {
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sensors {
-    /// The IMU, for its noise and its range. In a config file, its [name](ImuModel::name).
+    /// The IMU, for its errors: a part, or a typical one of a grade, such as `tactical`. In a config file, its
+    /// [name](ImuModel::name).
     #[serde(deserialize_with = "known_imu")]
     pub imu: ImuModel,
     /// What its noise is multiplied by, because the vehicle shakes it. The default is 1.
@@ -205,12 +206,14 @@ pub struct Sensors {
     /// default is 0.01. No other sensor can have a shorter one.
     #[serde(default = "imu_interval")]
     pub imu_interval_s: f64,
-    /// The random walk of the accelerometer's bias, in m/s^2 per square root of a second. The default is 0.
+    /// The random walk of the accelerometer's bias, in m/s^2 per square root of a second. `None` is that of
+    /// [`imu`](Self::imu), which is 0 for a part.
     #[serde(default)]
-    pub accel_bias_walk_m_s2_per_sqrt_s: f64,
-    /// The random walk of the gyroscope's bias, in rad/s per square root of a second. The default is 0.
+    pub accel_bias_walk_m_s2_per_sqrt_s: Option<f64>,
+    /// The random walk of the gyroscope's bias, in rad/s per square root of a second. `None` is that of
+    /// [`imu`](Self::imu), which is 0 for a part.
     #[serde(default)]
-    pub gyro_bias_walk_rad_s_per_sqrt_s: f64,
+    pub gyro_bias_walk_rad_s_per_sqrt_s: Option<f64>,
     /// The GNSS receiver.
     #[serde(default)]
     pub gnss: Option<GnssSensor>,
@@ -227,10 +230,12 @@ pub struct Sensors {
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GnssSensor {
-    /// The standard deviations of the position along north, east and down, in metres. The default is 1.5, 1.5 and 3.
-    pub position_ned_m: [f64; 3],
-    /// The standard deviations of the velocity along north, east and down, in m/s. The default is 0.1, 0.1 and 0.2.
-    pub velocity_ned_m_s: [f64; 3],
+    /// The standard deviations of the position along north, east and down, in metres. `None` is 1.5, 1.5 and 3 without a
+    /// [`sky`](Self::sky).
+    pub position_ned_m: Option<[f64; 3]>,
+    /// The standard deviations of the velocity along north, east and down, in m/s. `None` is 0.1, 0.1 and 0.2 without a
+    /// [`sky`](Self::sky).
+    pub velocity_ned_m_s: Option<[f64; 3]>,
     /// The time from one fix to the next, in seconds. The first one comes after it too. The default is 1.
     pub interval_s: f64,
     /// How long after it was measured a fix is available, in seconds. The default is 0.
@@ -238,10 +243,59 @@ pub struct GnssSensor {
     /// From the point that is navigated to the antenna, in metres forward, right and down. The default is 0. An estimator
     /// has to be told of it.
     pub lever_arm_m: [f64; 3],
+    /// The satellites and the errors of the ranges to them. With this section, the defaults of `position_ned_m` and
+    /// `velocity_ned_m_s` are 0, and any that are set come on top.
+    pub sky: Option<SkySensor>,
     /// The errors that last from one fix to the next. Without this section there are none.
     pub lasting: Option<GnssLasting>,
     /// Times without a fix that come again and again. Without this section there are none.
     pub gaps: Option<Gaps>,
+}
+
+/// The satellites over a receiver, as in [`GnssSky`](strapdown_physics::GnssSky), whose [`open`](strapdown_physics::GnssSky::open)
+/// sky has the defaults.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SkySensor {
+    /// Whose satellites the receiver uses: `gps`, `gps_and_galileo` or `all`. The default is `gps_and_galileo`.
+    pub systems: SkySystems,
+    /// No satellite that is lower than this is used, in degrees from 0 to 90. The default is 10.
+    pub mask_deg: Option<f64>,
+    /// What the errors from reflected signals are multiplied by. The default is 2.
+    pub multipath: Option<f64>,
+    /// How long the errors from reflected signals last, in seconds. The default is 60.
+    pub multipath_time_constant_s: Option<f64>,
+    /// What is left of the delay in the ionosphere, straight up, in metres. The default is 1. A receiver for two frequencies has 0.
+    pub ionosphere_m: Option<f64>,
+    /// When the run begins in the days of the satellites, in hours. Without it, every run has a time of its own.
+    pub starts_at_h: Option<f64>,
+    /// The houses on both sides of a street. Without this section there are none.
+    pub street: Option<StreetConfig>,
+}
+
+/// Whose satellites a receiver uses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkySystems {
+    /// GPS alone.
+    Gps,
+    /// GPS and Galileo.
+    #[default]
+    GpsAndGalileo,
+    /// GPS, Galileo, GLONASS and `BeiDou`.
+    All,
+}
+
+/// A street that goes where the vehicle goes, as in [`Street`](strapdown_physics::Street).
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StreetConfig {
+    /// Where it leads, clockwise from true north, in degrees.
+    pub direction_deg: f64,
+    /// From house to house, in metres.
+    pub width_m: f64,
+    /// Of the houses, in metres.
+    pub height_m: f64,
 }
 
 /// The errors of a receiver that last. After its time, all but 1/e of an error has made way for new error.
@@ -304,10 +358,12 @@ pub struct StartDeviations {
     pub tilt_deg: f64,
     /// Of the heading, in degrees. The default is 2.
     pub heading_deg: f64,
-    /// Of the accelerometer's bias, in m/s^2. The default is 0.03.
-    pub accel_bias_m_s2: f64,
-    /// Of the gyroscope's bias, in rad/s. The default is 0.001.
-    pub gyro_bias_rad_s: f64,
+    /// Of the accelerometer's bias, in m/s^2. `None` is 0.03 for a part. For a grade, the bias is as large as is usual for it,
+    /// and the estimators are also told of its scale error and misalignment, as
+    /// [`ImuErrors::filter_noise`](strapdown_physics::ImuErrors::filter_noise) says.
+    pub accel_bias_m_s2: Option<f64>,
+    /// Of the gyroscope's bias, in rad/s. `None` is 0.001 for a part, and what is usual for a grade.
+    pub gyro_bias_rad_s: Option<f64>,
     /// Of the barometer's bias, in metres. The default is 4, which is about the 50 Pa of a BMP388.
     pub baro_bias_m: f64,
     /// Of the magnetometer's bias, in microteslas. The default is 0.5.
@@ -419,11 +475,12 @@ impl Default for Place {
 impl Default for GnssSensor {
     fn default() -> Self {
         Self {
-            position_ned_m: [1.5, 1.5, 3.0],
-            velocity_ned_m_s: [0.1, 0.1, 0.2],
+            position_ned_m: None,
+            velocity_ned_m_s: None,
             interval_s: 1.0,
             delay_s: 0.0,
             lever_arm_m: [0.0; 3],
+            sky: None,
             lasting: None,
             gaps: None,
         }
@@ -466,8 +523,8 @@ impl Default for StartDeviations {
             velocity_m_s: 0.2,
             tilt_deg: 1.0,
             heading_deg: 2.0,
-            accel_bias_m_s2: 0.03,
-            gyro_bias_rad_s: 1e-3,
+            accel_bias_m_s2: None,
+            gyro_bias_rad_s: None,
             baro_bias_m: 4.0,
             mag_bias_ut: 0.5,
         }
