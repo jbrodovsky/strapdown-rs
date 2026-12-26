@@ -32,7 +32,7 @@ change as it burns fuel or drops a stage.
 
 | Part | What is there |
 |---|---|
-| Vehicles | `Multirotor::x500()` with the numbers of PX4's x500, the `Aerosonde` of Beard and McLain, *Small Unmanned Aircraft*, and the [`Car`](#a-car) |
+| Vehicles | `Multirotor::x500()` with the numbers of PX4's x500, the `Aerosonde` of Beard and McLain, *Small Unmanned Aircraft*, the [`QuadPlane`](#an-aircraft-that-takes-off-vertically) and the [`Car`](#a-car) |
 | Wind | calm, steady, changing with the height, or with gusts of the Dryden model |
 | Ground | flat, with friction. `Launcher` throws an aircraft |
 | Sensors | IMU, GNSS, barometer, magnetometer, airspeed, range finder, odometry, motion capture. Each has noise and, but for the IMU, a delay. Most have a bias and a limit. The errors of the receiver can last, and it can have gaps |
@@ -97,6 +97,43 @@ speed           radius        across
 At 6 m/s, the circle that its wheels point round would take 2 g. The tyres hold 1.05 g, so the front of the car slides and it
 goes wide. The motor uses up some of the grip too, because it tries to keep the speed.
 
+## An aircraft that takes off vertically
+
+`QuadPlane` has the wing, the tail and the propeller of the Aerosonde, and four rotors that lift it. It starts and lands on the
+rotors and flies on its wing in between. The hard part is the change from one to the other, where the wing is stalled, so its forces hold for air
+from every direction.
+
+```rust
+--8<-- "crates/strapdown-examples/src/quad_plane.rs:world"
+```
+
+Here a small controller, which knows the true state, takes it up to 40 m, flies away at 25 m/s, and comes back to a hover:
+
+```bash
+cargo run --release -p strapdown-examples --example quad_plane
+```
+
+```text
+ time   height   airspeed  nose up    on rotors
+ 19 s   39.9 m    0.0 m/s     0.0°        100 %
+ 23 s   40.2 m   14.1 m/s     0.6°         77 %
+ 26 s   36.9 m   23.9 m/s     5.8°          0 %
+ 30 s   40.9 m   26.2 m/s     3.9°          0 %
+ 55 s   40.0 m   24.9 m/s     4.6°          0 %
+ 62 s   42.1 m   20.5 m/s     2.4°         57 %
+ 66 s   40.5 m   16.0 m/s     0.3°         76 %
+ 72 s   39.7 m   11.2 m/s     1.7°         88 %
+ 85 s   39.7 m   -0.3 m/s    -1.6°        101 %
+105 s   10.2 m    0.2 m/s    -0.0°         98 %
+134 s    0.0 m    0.0 m/s    -0.0°          0 %
+in the air, a step of 1 ms never changed the force by more than 0.0058 g
+```
+
+![The height stays near 40 m, while the airspeed goes up to 25 m/s and back. Meanwhile the weight goes over from the rotors to the wing and back.](figures/quad_plane.svg)
+
+The wing, the motors and the propellers have published numbers. **Where the rotors are and what they weigh is our choice**, and no real
+aircraft was measured for it.
+
 ## A closed loop
 
 This x500 is in the air in a wind of 5 m/s:
@@ -138,6 +175,7 @@ is controlled. [The full comparison](https://github.com/jbrodovsky/strapdown-rs/
 
 - The multirotor: the drag of its body, the density of the air, gyroscopic torques of the rotors.
 - The aircraft: the air that the propeller blows over the tail.
+- The aircraft with rotors: the air that they blow over the wing, and the drag of rotors that stand still.
 - The car: the drag of the air, what it takes to roll, and wheels that spin up.
 - The ground: anything that isn't flat. A hard landing breaks nothing.
 - A battery, and motors that fail.

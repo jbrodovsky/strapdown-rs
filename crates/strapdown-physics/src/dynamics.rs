@@ -449,6 +449,11 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
         &self.moving.body
     }
 
+    /// The airframe's own states, such as the speeds of its rotors. The airframe says what they are.
+    pub const fn states(&self) -> &SVector<f64, A> {
+        &self.moving.states
+    }
+
     /// The time that this state is for.
     pub const fn time(&self) -> Micros {
         self.time
