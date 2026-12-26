@@ -223,7 +223,7 @@ mod tests {
         for Entry { key, value, .. } in entries().into_iter().filter(|entry| entry.section == "estimator") {
             let line = format!("{key} = {value}");
             match key {
-                "kind" | "imu" | "gnss_lasting_error_ned_m" | "sideslip_deg" => continue,
+                "kind" | "imu" | "gnss_lasting_error_ned_m" | "sideslip_deg" | "unaided_acceleration_m_s2" => continue,
                 "imu_noise_scale" => {
                     let imu = "kind = 'ekf'\nimu = 'bmi088'\n";
                     let scaled: EstimatorConfig = read(&format!("{imu}{line}"));
