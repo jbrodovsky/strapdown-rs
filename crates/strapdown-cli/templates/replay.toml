@@ -1,0 +1,120 @@
+# A replay, for `strapdown replay <this file>`.
+#
+# It works once `path` names a log. `strapdown import` makes one from a recording.
+#
+# An option with a `#` right in front of it is off. Take the `#` away to change it. The value is the default, unless the
+# line above says that there is none. An unknown key is an error.
+#
+# Paths are relative to the folder in which the command runs, not to that of this file.
+
+[source]
+kind = "recording"
+# The log, of a recording or of a simulated flight.
+path = "recording.mcap"
+# The day of the recording, from 2020 to 2029. No default. Only `mag` needs it, for the Earth's magnetic field.
+#date = 2026-06-21
+# Whether to find the start of each run while the vehicle is at rest. It is for recordings that begin with some 12 s at rest.
+#align = false
+
+# Which fixes the estimators don't get, to see how they do without. If this section is off, they get all.
+#[withhold]
+# "outages" gives them the fixes for `on_s` seconds, then none for `off_s` seconds, and so on.
+# "keep_every" gives them one fix in `every_s` seconds. Take that key in then, and leave out the other two.
+#kind = "outages"
+# No defaults for these three.
+#on_s = 60.0
+#off_s = 30.0
+#every_s = 5.0
+
+# Errors that are added to the fixes, to see how the estimators do with a worse receiver. If this section is off, there are
+# none.
+#[corrupt]
+# What the errors are drawn from. The same seed gives the same errors.
+#seed = 0
+# Noise that is new in every fix: standard deviations along north, east and down, in m and in m/s.
+#position_ned_m = [0.0, 0.0, 0.0]
+#velocity_ned_m_s = [0.0, 0.0, 0.0]
+
+# Added errors that last from one fix to the next. If this section is off, there are none.
+#[corrupt.lasting]
+# Standard deviations of the position in m, and for how many seconds such an error lasts.
+#position_ned_m = [3.5, 3.5, 5.25]
+#position_time_constant_s = 100.0
+# The same for the velocity, in m/s.
+#velocity_ned_m_s = [0.0, 0.0, 0.0]
+#velocity_time_constant_s = 10.0
+
+# Some time in which all positions are off by the same distance, without saying so. There can be several such sections.
+#[[corrupt.offset]]
+# How far, in m along north, east and down. No default.
+#offset_ned_m = [20.0, 0.0, 0.0]
+# When it begins, in seconds after the start of the run. No default.
+#from_s = 60.0
+# When it ends. No default: without it, the offset lasts until the end of the run.
+#until_s = 90.0
+
+# An estimator. There can be several such sections, and each gets the same measurements.
+[[estimator]]
+# "ekf" or "ukf": an extended or an unscented Kalman filter.
+kind = "ekf"
+# What the output calls it. No two may have the same name. The default is its kind.
+#name = "ekf"
+
+# Which IMU it is, for its noise: "lsm6dso", "icm42688p", "bmi088" or "adis16495". No default.
+#imu = "icm42688p"
+# What the noise of that IMU is multiplied by, because the vehicle shakes it. It needs `imu`.
+#imu_noise_scale = 1.0
+# The noise of the accelerometer in m/s^2 and of the gyroscope in rad/s, per root hertz. It wins over that of `imu`.
+# `strapdown noise` finds these four from a recording in which the IMU lay still. The defaults suit a phone in a car.
+#accel_noise_m_s2_per_sqrt_hz = 0.05
+#gyro_noise_rad_s_per_sqrt_hz = 1e-3
+# How fast their biases wander, per root second.
+#accel_bias_walk_m_s2_per_sqrt_s = 1e-3
+#gyro_bias_walk_rad_s_per_sqrt_s = 1e-5
+
+# What the standard deviations that the receiver states are multiplied by.
+#gnss_scale = 1.0
+# How far off the receiver is for longer than one fix, in m along north, east and down. It is only added to the stated
+# uncertainty of the position.
+#gnss_lasting_error_ned_m = [0.0, 0.0, 0.0]
+# From the point that is navigated to the antenna, in m along the x, y and z axes of the log's IMU data.
+#gnss_lever_arm_m = [0.0, 0.0, 0.0]
+
+# Whether measurements that look wrong are rejected. The next three need this.
+#gate = true
+# The probability that a good measurement is accepted, between 0 and 1.
+#gate_probability = 0.999
+# What the variance of what was measured is multiplied by after each rejection, 1 or more.
+#gate_inflation = 4.0
+# Which failure in a row is fused all the same. 0 stands for never.
+#gate_forced_after = 5
+
+# Whether a barometer corrects the height.
+#baro = false
+# How fast its bias wanders with the weather, in m per root hour. It needs `baro = true`.
+#baro_bias_walk_m_per_sqrt_h = 6.0
+
+# Whether a magnetometer corrects the heading. It needs `date` above. Don't use one in a car.
+#mag = false
+# How fast its bias wanders, in microteslas per root hour. It needs `mag = true`.
+#mag_bias_walk_ut_per_sqrt_h = 0.0
+# How far the field may be from the one that is expected, for all reasons but noise, in microteslas. It needs `mag = true`.
+#unmodeled_magnetic_field_ut = 5.0
+
+# Whether to make use of the stops of a vehicle on the road. Not for boats and aircraft.
+#standstill = false
+# The noise while the vehicle stands with its engine running, in the units of the IMU's above. It needs `standstill = true`.
+#standstill_accel_noise_m_s2_per_sqrt_hz = 0.006
+#standstill_gyro_noise_rad_s_per_sqrt_hz = 2e-4
+
+# What becomes of a measurement that comes after newer IMU data: "unused", "rollback" (goes back and calculates anew) or
+# "delayed_horizon" (the filter stays behind and waits for it).
+#late_measurements = "unused"
+# Whether to try eight headings at once if the start of a run doesn't know its own to 22.5 degrees.
+#heading_search = true
+
+[output]
+# The folder for the log and the plot of the replay. It is made if needed.
+folder = "replay"
+# The least time between two solutions in the log, in seconds. 0 writes one after every sample of the IMU.
+#solution_interval_s = 0.1
