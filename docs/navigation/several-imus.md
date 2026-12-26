@@ -37,7 +37,17 @@ drifts by 0.1 deg/s each second      160.9 m       3.4 m         1       14.00 s
 
 ![The error of one INS whose gyroscope drifts is above 20 m for long. With three it stays under 4 m](../figures/several_imus.svg)
 
-## How a failure is found
+## The start
+
+Every filter has to start with the bias of its own gyroscope. [At rest](alignment.md), a `RedundantAlignment` measures them all:
+it has an `Alignment` for each IMU, and its start has a `StartState` for each. Don't copy the start of one IMU to the others.
+An alignment knows the bias of its gyroscope to about 0.02°/s, and that of the next one can be off by 1°/s.
+
+It also finds an IMU that has failed before the vehicle moves. There is no start while one is silent, seems to move while another
+stands, or measures another gravity than the others. `Missing::Imu` names it. With two IMUs that measure a different gravity,
+nobody knows which is wrong, and it names the spare one.
+
+## How a failure is found in flight
 
 | What is looked at | Finds | Needs |
 |---|---|---|

@@ -330,9 +330,29 @@ fn bad_settings_are_refused() {
     for config in bad {
         assert!(RedundantIns::new(scripted(0.0), [scripted(0.0)], config).is_err());
     }
-    let mut late = scripted(0.0);
-    late.solution.time = STEP;
-    assert!(RedundantIns::new(scripted(0.0), [late], usual).is_err());
+}
+
+#[test]
+fn the_starts_may_be_one_sample_apart() {
+    let config = RedundancyConfig::default();
+    let starting_at = |time: Micros| {
+        let mut one = scripted(0.0);
+        one.solution.time = time;
+        one
+    };
+    let ins = RedundantIns::new(starting_at(STEP), [starting_at(Micros(0))], config).unwrap();
+    assert_eq!(ins.solution().time, STEP);
+    let later = Micros(config.longest_silence.0 + 1);
+    for (first, spare) in [(later, Micros(0)), (Micros(0), later)] {
+        let refused = RedundantIns::new(starting_at(first), [starting_at(spare)], config);
+        assert_eq!(
+            refused.err(),
+            Some(NavError::TimeMismatch {
+                expected: later,
+                found: Micros(0)
+            })
+        );
+    }
 }
 
 #[test]

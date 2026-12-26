@@ -207,10 +207,17 @@
 //! a bias of 1, 3, 5 or 8 uT lets 3, 9, 15 or 24 uT along down pass, and states a heading to 14, 16, 19 or 26 degrees.
 //! From 9.8 uT on there [is none](Missing::MagBiasTooLarge). The same helps if a vehicle is refused wherever it stands.
 //! Then its magnetometer is worse than it is said to be, and a calibration is better.
+//!
+//! # Several IMUs
+//!
+//! An [`Alignment`] goes by the first IMU and passes over the samples of the others. A [`RedundantAlignment`] has one of
+//! them for each IMU, so that every estimator of a [`RedundantIns`](crate::RedundantIns) starts with the bias of its own
+//! gyroscope, and it finds an IMU that contradicts the others.
 
 mod averages;
 mod missing;
 mod rest;
+mod several;
 
 use core::f64::consts::FRAC_PI_6;
 
@@ -233,6 +240,7 @@ use averages::Averages;
 use rest::{HEARD_ENOUGH, Rest, beyond_doubt};
 
 pub use missing::{HiddenMovement, Missing, NotAligned, SensorProblem};
+pub use several::{Aligner, RedundantAlignment, RedundantStart};
 
 /// How old the newest IMU data may be, so that the vehicle is still said to stand.
 const IMU_SILENCE: Micros = Micros(500_000);
@@ -700,7 +708,6 @@ impl Alignment {
 
     /// Levels the vehicle with the mean specific force, which points up at rest (Groves section 5.6.3).
     fn tilt(&self, averages: &Averages) -> Tilt {
-        let InsNoise { accel, accel_bias, .. } = self.ins.noise;
         let force = averages.imu.specific_force();
         let (forward, right, down) = (force.si().x, force.si().y, force.si().z);
         let levelled = Rot::from_roll_pitch_heading(RollPitchHeading {
@@ -708,9 +715,15 @@ impl Alignment {
             pitch: Angle::new::<radian>(libm::atan2(forward, libm::hypot(right, down))),
             heading: Angle::default(),
         });
-        let uncertain = libm::sqrt(averages.averaged(accel.si()) + averages.walked(accel_bias.si()));
+        let uncertain = libm::sqrt(self.force_variance(averages));
         let sigma = libm::hypot(self.config.biases.accel.value, uncertain) / force.si().norm();
         Tilt { levelled, sigma }
+    }
+
+    /// The variance that the noise and the walk of the bias leave in the mean specific force, in (m/s^2)^2.
+    fn force_variance(&self, averages: &Averages) -> f64 {
+        let InsNoise { accel, accel_bias, .. } = self.ins.noise;
+        averages.averaged(accel.si()) + averages.walked(accel_bias.si())
     }
 
     /// Where the antenna is, or whatever else the fixes are of.

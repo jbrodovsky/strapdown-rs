@@ -210,24 +210,32 @@ impl<I: Estimator, const SPARES: usize> RedundantIns<I, SPARES> {
     /// An estimator for the [first](ImuId::FIRST) IMU and those for the spare ones, in the order of their numbers. The
     /// first one is selected.
     ///
-    /// They should all start with the same state.
+    /// Each should start with what its own IMU shows, above all with the bias of its own gyroscope. A
+    /// [`RedundantAlignment`](crate::RedundantAlignment) finds that. The IMUs needn't measure at the same moments, so
+    /// neither do the starts have to be for the same one.
     ///
     /// # Errors
     ///
     /// Returns [`NavError::Invalid`] or [`NavError::NonFinite`] if a limit or a time in `config` isn't more than zero, and
-    /// [`NavError::TimeMismatch`] if the estimators start at different times.
+    /// [`NavError::TimeMismatch`] if an estimator starts earlier than another one by more than the
+    /// [longest silence](RedundancyConfig::longest_silence).
     pub fn new(first: I, spares: [I; SPARES], config: RedundancyConfig) -> Result<Self, NavError> {
         config.check()?;
         let first = Lane::new(first);
         let spares = spares.map(Lane::new);
-        if let Some(other) = spares.iter().find(|spare| spare.data_end != first.data_end) {
+        let newest = spares
+            .iter()
+            .map(|spare| spare.data_end)
+            .fold(first.data_end, Micros::max);
+        let is_late = |lane: &&Lane<I>| lane.is_silent(newest, config.longest_silence);
+        if let Some(late) = iter::once(&first).chain(&spares).find(is_late) {
             return Err(NavError::TimeMismatch {
-                expected: first.data_end,
-                found: other.data_end,
+                expected: newest,
+                found: late.data_end,
             });
         }
         Ok(Self {
-            advanced_to: first.data_end,
+            advanced_to: newest,
             first,
             spares,
             selected: ImuId::FIRST,
