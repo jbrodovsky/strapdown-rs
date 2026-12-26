@@ -79,6 +79,8 @@ kind = "ekf"
 # How far off the receiver is for longer than one fix, in m along north, east and down. It is only added to the stated
 # uncertainty of the position.
 #gnss_lasting_error_ned_m = [0.0, 0.0, 0.0]
+# Whether to take what the receiver states of its fixes for that instead.
+#gnss_lasting_error_as_stated = false
 # From the point that is navigated to the antenna, in m along the x, y and z axes of the log's IMU data.
 #gnss_lever_arm_m = [0.0, 0.0, 0.0]
 
