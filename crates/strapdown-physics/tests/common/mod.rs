@@ -89,6 +89,7 @@ fn baro_errors() -> BaroErrors {
 pub(crate) fn sensor_errors() -> SensorErrors {
     SensorErrors {
         gnss: Some(GnssErrors {
+            sky: None,
             position_ned: [1.5, 1.5, 3.0].map(meters),
             velocity_ned: [0.1, 0.1, 0.2].map(Velocity::new::<velocity::meter_per_second>),
             interval: Micros(1_000_000),

@@ -124,7 +124,7 @@ gyro_bias_walk_rad_s_per_sqrt_s = 1e-6
 | `[vehicle]` | `still`, `weave`, `x500` or `own` |
 | `[place]` | where the vehicle starts. The Earth's magnetic field also needs a `date` |
 | `[weather]` | the wind and its gusts, for a vehicle that flies |
-| `[sensors]` | the IMU by its part number, GNSS, a barometer and a magnetometer |
+| `[sensors]` | the IMU by its part number or its [grade](../simulator.md#grades-of-imu), GNSS, a barometer and a magnetometer |
 | `[start]` | how far off the start is. The filters are told that |
 | `[[fault]]` | `outage` silences a sensor, `gnss_offset` moves the fixes, and `imu_bias` adds a bias |
 | `[[estimator]]` | the filters, which all get the same events |
@@ -189,6 +189,19 @@ A barometer helps, but its bias and a lasting error of the GNSS height look alik
 | with one whose bias the filter takes for constant, `baro_bias_walk_m_per_sqrt_h = 0.0` | 2.1 m |
 
 The last one was told the truth, since the simulated bias hardly changes. The weather changes a real one.
+
+A [sky](../simulator.md#a-receiver-with-satellites) is more realistic than both. Its errors also come from where the satellites are:
+
+```toml
+[sensors.gnss.sky]          # GPS and Galileo, over an open field
+
+[sensors.gnss.sky.street]   # and now between houses
+direction_deg = 30.0
+width_m = 20.0
+height_m = 20.0
+```
+
+The filters are too sure of their position here, too, for the same reason.
 
 ## What it doesn't show
 
