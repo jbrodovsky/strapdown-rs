@@ -3,7 +3,8 @@
 //! [`v1`] compares it with its predecessor. [`contenders`] are other published filters, and
 //! [`harness`] scores them and strapdown on the same data.
 //!
-//! [`mod@reference`] scores them against a track that is known better than by the fixes.
+//! [`mod@reference`] scores them against a track that is known better than by the fixes, and [`forecast`] by how well they know
+//! the next fix.
 //!
 //! The published comparison goes like this. [`recordings`] says which recordings are for what, and keeps
 //! those to score closed until they are asked for. [`tune`] chooses the noise of each filter by the same
@@ -12,6 +13,7 @@
 
 pub mod comparison;
 pub mod contenders;
+pub mod forecast;
 pub mod harness;
 pub mod page;
 pub mod recordings;
