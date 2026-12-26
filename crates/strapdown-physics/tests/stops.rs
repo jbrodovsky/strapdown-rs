@@ -16,7 +16,7 @@ use strapdown::uom::si::{acceleration, angle, angular_velocity, length, time, ve
 use strapdown::{
     AccelBiasWalk, BaroBiasWalk, BiasSigmas, Estimator, Geodetic, GyroBiasWalk, ImuIncrement, Ins, InsConfig,
     InsFilter, InsNoise, LatitudeLongitude, MagBiasWalk, MeasurementKind, Micros, Movement, NavState15, Rot,
-    SensorSample, SensorSource, StartBiases, StartSigmas, StartState, Vec3,
+    SensorSample, SensorSource, StartBiases, StartSigmas, StartState, Vec3, WindWalk,
 };
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, Seed, SimulatedSensors, StopAndGo};
 
@@ -85,6 +85,7 @@ fn imu_errors() -> ImuErrors {
 
 fn gnss_errors() -> GnssErrors {
     GnssErrors {
+        sky: None,
         position_ned: [1.5, 1.5, 3.0].map(Length::new::<length::meter>),
         velocity_ned: [0.1, 0.1, 0.2].map(Velocity::new::<velocity::meter_per_second>),
         interval: Micros(1_000_000),
@@ -122,6 +123,7 @@ fn noise_of(imu: ImuErrors) -> InsNoise {
         gyro_bias: imu.gyro_bias_walk,
         baro_bias: BaroBiasWalk::from_si(0.0),
         mag_bias: MagBiasWalk::from_si(0.0),
+        wind: WindWalk::LIGHT_TURBULENCE,
     }
 }
 

@@ -12,7 +12,8 @@ use clap::Parser;
 use strapdown::uom::si::length;
 use strapdown::{Micros, Vec3};
 use strapdown_benchmarks::comparison::{Drive, Noise, Settings, compare};
-use strapdown_benchmarks::contenders::{CONTENDERS, WITH_EVERY_SENSOR};
+use strapdown_benchmarks::contenders::{CONTENDERS, Contender, Tuning, WITH_EVERY_SENSOR};
+use strapdown_benchmarks::forecast::{ForecastScore, score_forecasts};
 use strapdown_benchmarks::harness::{SETTLING, Score, score, sensor_rates};
 use strapdown_benchmarks::page::{self, Results};
 use strapdown_benchmarks::recordings::{Logs, Split, Use};
@@ -43,8 +44,16 @@ struct Arguments {
     #[arg(long, num_args = 2, value_names = ["ON", "OFF"], value_parser = seconds,
           conflicts_with_all = ["keep_every", "recordings"])]
     outage: Option<Vec<Micros>>,
-    /// Also run strapdown and EKF2 with every sensor in the log that each can use, and print how often each of
-    /// these sensors measured. strapdown can't use an airspeed sensor yet.
+    /// Instead, give them every fix, and compare each with where they say that it will be before they get it. Prints also the
+    /// normalised innovation squared (NIS, 1 is right) and the log score (lower is better) of position and velocity, per axis.
+    #[arg(long, conflicts_with_all = ["keep_every", "outage", "recordings", "reference"])]
+    every_fix: bool,
+    /// The noise of the accelerometer, in m/s^2 per root hertz, and of the gyroscope, in rad/s per root hertz, that every filter is
+    /// told, in place of what its authors document.
+    #[arg(long, num_args = 2, value_names = ["ACCEL", "GYRO"], conflicts_with = "recordings")]
+    imu_noise: Option<Vec<f64>>,
+    /// Also run strapdown and EKF2 with every sensor in the log that they can use, and print how often each of
+    /// these sensors measured.
     #[arg(long, conflicts_with = "recordings")]
     all_sensors: bool,
     /// Compare them with this track instead of the fixes: a CSV table with the columns
@@ -86,6 +95,19 @@ impl Arguments {
         match self.outage.as_deref() {
             Some(&[on, off]) => Withhold::Outage { on, off },
             _ => Withhold::KeepEvery(self.keep_every),
+        }
+    }
+
+    /// The settings of `contender`: those that its authors document, but for the noise in the arguments.
+    fn tuning(&self, contender: &Contender) -> Tuning {
+        let documented = contender.documented_defaults;
+        match self.imu_noise.as_deref() {
+            Some(&[accel_noise, gyro_noise]) => Tuning {
+                accel_noise,
+                gyro_noise,
+                ..documented
+            },
+            _ => documented,
         }
     }
 
@@ -138,18 +160,53 @@ fn print_scores(arguments: &Arguments) -> Result<bool, String> {
         if arguments.all_sensors {
             println!("  {}", sensors(log));
         }
+        if arguments.every_fix {
+            none_failed &= print_forecasts(&contenders, log, arguments);
+            continue;
+        }
         println!(
             "  {:<14}{:>8}{:>10}{:>10}{:>10}{:>10}{:>9}{:>12}",
             "", "fixes", "median m", "rms m", "p95 m", "max m", "NIS/DOF", "not valid"
         );
         for contender in &contenders {
-            let scored = score(contender, &contender.documented_defaults, log, arguments.withhold());
+            let scored = score(contender, &arguments.tuning(contender), log, arguments.withhold());
             none_failed &= scored.is_ok();
             let result = scored.map_or_else(|error| format!("  failed: {error}"), |score| row(&score));
             println!("  {:<14}{result}", contender.name);
         }
     }
     Ok(none_failed)
+}
+
+/// Prints how well each of `contenders` knew the next fix of `log`. Returns whether none failed.
+fn print_forecasts(contenders: &[&Contender], log: &Path, arguments: &Arguments) -> bool {
+    println!("  {:<14}{:^38}{:^20}{:^20}", "", "", "position", "velocity");
+    println!(
+        "  {:<14}{:>8}{:>10}{:>10}{:>10}{:>10}{:>10}{:>10}{:>10}",
+        "", "fixes", "median m", "rms m", "p95 m", "NIS", "log", "NIS", "log"
+    );
+    let mut none_failed = true;
+    for contender in contenders {
+        let scored = score_forecasts(contender, &arguments.tuning(contender), log);
+        none_failed &= scored.is_ok();
+        let row = |score: ForecastScore| {
+            let (errors, position, velocity) = (score.errors, score.position, score.velocity);
+            format!(
+                "{:>8}{:>10.3}{:>10.3}{:>10.3}{:>10.3}{:>10.3}{:>10.3}{:>10.3}",
+                errors.count,
+                errors.median,
+                errors.rms,
+                errors.p95,
+                position.nis,
+                position.log_score,
+                velocity.nis,
+                velocity.log_score
+            )
+        };
+        let result = scored.map_or_else(|error| format!("  failed: {error}"), row);
+        println!("  {:<14}{result}", contender.name);
+    }
+    none_failed
 }
 
 /// Runs the contenders on the logs in `arguments` and prints how far they were from the track in the file at `track`.
@@ -171,7 +228,7 @@ fn print_scores_against(track: &Path, arguments: &Arguments) -> Result<bool, Str
         for contender in &CONTENDERS {
             let scored = score_against(
                 contender,
-                &contender.documented_defaults,
+                &arguments.tuning(contender),
                 log,
                 arguments.withhold(),
                 &reference,

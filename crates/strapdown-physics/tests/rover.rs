@@ -533,7 +533,7 @@ const SUREST: f64 = 1.4;
 fn check(errors: &SensorErrors, has_imu: bool, metres: f64) {
     let score = score(errors, has_imu);
     assert!(score.position < SUREST && score.heading < SUREST, "{score:?}");
-    // Late odometry shows another speed than that of the present, for which the covariance doesn't allow.
+    // The robot changes its speed more abruptly than the covariance allows for.
     assert!(score.velocity < 2.5, "{score:?}");
     assert!(score.metres < metres, "{score:?}");
     if errors.pose.is_some() {
@@ -587,4 +587,17 @@ fn wheels_and_an_imu_with_a_tag_each_second_are_right_to_centimetres() {
 #[test]
 fn an_imu_with_a_tag_each_second_is_right_to_centimetres() {
     check(&sensors(NO_SENSOR, Some(tags())), true, 0.08);
+}
+
+/// The IMU shows how the robot has moved since the picture, so it doesn't matter that the odometry of the camera comes
+/// late.
+#[test]
+fn late_visual_odometry_beside_an_imu_is_as_good_as_on_time() {
+    let on_time = OdometryErrors {
+        delay: Micros(0),
+        ..visual_odometry()
+    };
+    let [late, on_time] = [visual_odometry(), on_time].map(|camera| score(&sensors([Some(camera), None], None), true));
+    assert!(late.metres < 1.2 * on_time.metres, "{late:?}, {on_time:?}");
+    assert!(late.position < SUREST && late.heading < SUREST, "{late:?}");
 }

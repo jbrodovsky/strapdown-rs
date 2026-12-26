@@ -21,7 +21,7 @@ use strapdown::{
     AccelBiasWalk, AccelNoise, BaroBiasWalk, BaroSample, Body, Covariance, Estimator, FixVelocity, Geodetic, GnssFix,
     GyroBiasWalk, GyroNoise, ImuIncrement, Ins, InsConfig, InsNoise, LatitudeLongitude, Ltp, MagBiasWalk, MagSample,
     MeasurementKind, Micros, NavState15, Ned, Outcome, RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource,
-    StartSigmas, StartState, Vec3, standard_atmosphere,
+    StartSigmas, StartState, Vec3, WindWalk, standard_atmosphere,
 };
 use strapdown_cli::config::{Date, EstimatorConfig, EstimatorKind};
 use strapdown_cli::import::{self, ImportError, ImportSummary, SensorLoggerOptions};
@@ -318,6 +318,7 @@ fn location_cells(time: i64, fix: &GnssFix) -> Vec<String> {
 /// gyro stamps are 10, 20, ... ms, and the accelerometer's are 5, 15, ... ms.
 fn simulate(errors: ImuErrors) -> Recording {
     let receiver = GnssErrors {
+        sky: None,
         position_ned: [1.5, 1.5, 3.0].map(Length::new::<length::meter>),
         velocity_ned: [0.1, 0.1, 0.1].map(Velocity::new::<velocity::meter_per_second>),
         interval: Micros(1_000_000),
@@ -615,6 +616,7 @@ fn replay(run: &Run) -> EkfIns {
         gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-5),
         baro_bias: BaroBiasWalk::from_si(0.0),
         mag_bias: MagBiasWalk::from_si(0.0),
+        wind: WindWalk::LIGHT_TURBULENCE,
     };
     let filter: Ekf<NavState15<f64>> = Ekf::new(start.mean(), Dense::new(start.covariance().unwrap()).unwrap())
         .unwrap()

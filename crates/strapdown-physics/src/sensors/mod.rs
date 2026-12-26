@@ -20,13 +20,16 @@ mod added_gnss;
 mod airspeed;
 mod baro;
 mod catalogue;
+mod flicker;
 mod gnss;
+mod grade;
 mod imu;
 mod mag;
 mod odometry;
 mod pose;
 mod range;
 mod simulated;
+mod sky;
 mod suite;
 
 use rand_chacha::ChaCha12Rng;
@@ -42,17 +45,18 @@ pub use airspeed::AirspeedErrors;
 pub use baro::BaroErrors;
 pub use catalogue::ImuModel;
 pub use gnss::{GnssErrors, GnssGaps, GnssLastingErrors};
-pub use imu::ImuErrors;
+pub use grade::ImuGrade;
+pub use imu::{ImuErrors, ImuFilterNoise};
 pub use mag::MagErrors;
 pub use odometry::OdometryErrors;
 pub use pose::PoseErrors;
 pub use range::RangeErrors;
 pub use simulated::SimulatedSensors;
+pub use sky::{GnssSky, GnssSystems, Street};
 pub use suite::{SensorErrors, SensorSuite};
 
 // What the random numbers of each sensor's errors are for. Two numbers belong to others: 0 to the gusts, and 3
 // to the errors of a filter's start, which are drawn outside this crate. A new sensor gets the next number.
-const IMU_STREAM: u32 = 1;
 const GNSS_STREAM: u32 = 2;
 const BARO_STREAM: u32 = 4;
 const MAG_STREAM: u32 = 5;
@@ -65,6 +69,36 @@ const HEADING_STREAM: u32 = 11;
 const GNSS_LASTING_STREAM: u32 = 13;
 const ADDED_GNSS_STREAM: u32 = 14;
 const ADDED_GNSS_LASTING_STREAM: u32 = 15;
+// 16 and 17 are those of the first IMU, as 1 is.
+const GNSS_SKY_STREAM: u32 = 18;
+// 19 to 24 are those of the spare IMUs.
+
+/// What the random numbers of an IMU are for.
+#[derive(Clone, Copy, Debug)]
+struct ImuStreams {
+    /// The noise and the walks of the biases.
+    noise: u32,
+    flicker: u32,
+    calibration: u32,
+}
+
+const FIRST_IMU: ImuStreams = ImuStreams {
+    noise: 1,
+    flicker: 16,
+    calibration: 17,
+};
+const SPARE_IMUS: [ImuStreams; 2] = [
+    ImuStreams {
+        noise: 19,
+        flicker: 20,
+        calibration: 21,
+    },
+    ImuStreams {
+        noise: 22,
+        flicker: 23,
+        calibration: 24,
+    },
+];
 
 /// What the sensors of a flight see at one time.
 ///

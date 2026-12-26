@@ -12,7 +12,7 @@ use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Magn
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, velocity};
 use strapdown::{
     AccelBiasWalk, BaroBiasWalk, Estimator, Geodetic, GyroBiasWalk, Ins, InsConfig, InsNoise, LatitudeLongitude,
-    MagBiasWalk, Micros, NavState15, SensorSample, SensorSource, StartBiases, StartSigmas, StartState, Vec3,
+    MagBiasWalk, Micros, NavState15, SensorSample, SensorSource, StartBiases, StartSigmas, StartState, Vec3, WindWalk,
 };
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, Seed, SimulatedSensors, Weave};
 
@@ -25,6 +25,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let place = Geodetic::new(below, Length::new::<length::meter>(100.0))?;
     let imu = ImuErrors::bmi088();
     let gnss = GnssErrors {
+        sky: None,
         position_ned: [1.5, 1.5, 3.0].map(Length::new::<length::meter>),
         velocity_ned: [0.1, 0.1, 0.2].map(Velocity::new::<velocity::meter_per_second>),
         interval: Micros(1_000_000),
@@ -67,6 +68,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-6),
         baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(6.0),
         mag_bias: MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.0),
+        wind: WindWalk::LIGHT_TURBULENCE,
     };
     let mut ins = Ins::new(filter, start.time, InsConfig::new(noise))?;
 

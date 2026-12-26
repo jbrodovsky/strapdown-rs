@@ -3,19 +3,28 @@
 use rand_chacha::ChaCha12Rng;
 use strapdown::nalgebra::{Matrix3, Vector3};
 use strapdown::uom::si::f64::{Length, Time, Velocity};
-use strapdown::uom::si::{length, velocity};
 use strapdown::{
     Body, Covariance, Ecef, FixVelocity, Geodetic, GnssFix, LinearVelocity, Micros, NavError, Position, SensorSample,
     Vec3, earth_rate,
 };
 
+use super::sky::{GnssSky, GnssSystems, Sky, SkyErrors};
 use super::suite::{Scheduled, Sensor};
-use super::{GNSS_LASTING_STREAM, GNSS_STREAM, Truth, check_interval, check_magnitudes, gauss_markov_step, normals};
+use super::{
+    GNSS_LASTING_STREAM, GNSS_SKY_STREAM, GNSS_STREAM, Truth, check_interval, check_magnitudes, gauss_markov_step,
+    normals,
+};
 use crate::{BodyState, Seed};
 
 /// The errors of a simulated GNSS receiver, and when and where it measures.
 ///
-/// Each fix states the standard deviations of all of its error: the noise, and what [lasts](Self::lasting).
+/// There are two ways to say how large its errors are, which add up if both are used:
+///
+/// - as numbers along north, east and down: [`position_ned`](Self::position_ned), [`velocity_ned`](Self::velocity_ned) and
+///   [`lasting`](Self::lasting). They are the same everywhere and at all times.
+/// - as errors of the ranges to the satellites, with a [`sky`](Self::sky). **This is the more realistic one.**
+///
+/// Each fix states the covariance of all of its error, as far as the receiver knows it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GnssErrors {
     /// The standard deviations of the position noise along north, east and down. It is new in every fix.
@@ -25,6 +34,8 @@ pub struct GnssErrors {
     /// The errors that last from one fix to the next, which every real receiver has. `None` makes a filter look better
     /// than it is, because it can average the noise away.
     pub lasting: Option<GnssLastingErrors>,
+    /// The satellites, and the errors of the ranges to them. `None` is a receiver whose errors don't depend on them.
+    pub sky: Option<GnssSky>,
     /// The times without a fix.
     pub gaps: Option<GnssGaps>,
     /// The time from one fix to the next.
@@ -131,6 +142,21 @@ impl GnssGaps {
 }
 
 impl GnssErrors {
+    /// The receiver of a small drone, without corrections from the ground: GPS and Galileo under an [open sky](GnssSky::open), 5 times a second,
+    /// with its antenna at the point that is navigated.
+    pub fn single_frequency() -> Self {
+        Self {
+            position_ned: [Length::default(); 3],
+            velocity_ned: [Velocity::default(); 3],
+            lasting: None,
+            sky: Some(GnssSky::open(GnssSystems::GpsAndGalileo)),
+            gaps: None,
+            interval: Micros(200_000),
+            first_at: Micros(200_000),
+            lever_arm: Vec3::zeros(),
+        }
+    }
+
     /// Checks that the interval is not zero and that the numbers can be used.
     fn check(&self) -> Result<(), NavError> {
         check_interval("gnss interval", self.interval)?;
@@ -140,6 +166,7 @@ impl GnssErrors {
         check_magnitudes("gnss position noise", &self.position_deviations())?;
         check_magnitudes("gnss velocity noise", &self.velocity_deviations())?;
         self.lasting.map_or(Ok(()), |lasting| lasting.check())?;
+        self.sky.map_or(Ok(()), |sky| sky.check())?;
         self.gaps.map_or(Ok(()), |gaps| gaps.check())
     }
 
@@ -213,6 +240,7 @@ pub(super) struct Receiver {
     errors: GnssErrors,
     rng: ChaCha12Rng,
     lasting: Option<Lasting>,
+    sky: Option<Sky>,
 }
 
 impl Receiver {
@@ -227,6 +255,7 @@ impl Receiver {
                 lasting: errors
                     .lasting
                     .map(|lasting| Lasting::new(lasting, seed.generator(GNSS_LASTING_STREAM))),
+                sky: errors.sky.map(|sky| Sky::new(sky, seed.generator(GNSS_SKY_STREAM))),
             },
             next: Some(errors.first_at),
             interval: errors.interval,
@@ -234,7 +263,7 @@ impl Receiver {
         })
     }
 
-    /// The fix at `time` of a receiver on a body in this state, or `None` in a gap.
+    /// The fix at `time` of a receiver on a body in this state, or `None` in a gap and with too few satellites.
     pub(super) fn fix(&mut self, time: Micros, body: &BodyState) -> Option<GnssFix> {
         let lever_arm = self.errors.lever_arm;
         // The antenna also moves as the body turns relative to the Earth.
@@ -244,10 +273,10 @@ impl Receiver {
         // A fix in a gap is made and thrown away, so that those after it are the same as without the gap.
         let fix = self.fix_at(time, position, velocity);
         let in_a_gap = self.errors.gaps.is_some_and(|gaps| gaps.contain(time));
-        (!in_a_gap).then_some(fix)
+        fix.filter(|_| !in_a_gap)
     }
 
-    /// The standard deviations of all of a fix's error, in metres and in m/s.
+    /// The standard deviations of a fix's error along north, east and down without that of the sky, in metres and in m/s.
     fn stated_deviations(&self) -> [[f64; 3]; 2] {
         let noise = [self.errors.position_deviations(), self.errors.velocity_deviations()];
         let Some(lasting) = &self.lasting else {
@@ -265,13 +294,13 @@ impl Receiver {
     /// errors along north, east and down there.
     ///
     /// A position within 50 km of the Earth's centre, or not finite, has no north, east and down.
-    /// The fix is then NaN, which an estimator refuses.
+    /// The fix is then NaN, which an estimator refuses. There is none if the sky doesn't allow one.
     fn fix_at(
         &mut self,
         time: Micros,
         position: Vec3<Ecef, Position>,
         velocity: Vec3<Ecef, LinearVelocity>,
-    ) -> GnssFix {
+    ) -> Option<GnssFix> {
         let ned_to_ecef = Geodetic::from_ecef(&position).map_or_else(
             |_| Matrix3::repeat(f64::NAN),
             |place| place.ned_to_ecef().raw().to_rotation_matrix().into_inner(),
@@ -282,20 +311,29 @@ impl Receiver {
             .map_or_else(|| [Vector3::zeros(); 2], |lasting| lasting.step_to(time));
         let (position_noise, velocity_noise) = (self.errors.position_deviations(), self.errors.velocity_deviations());
         let mut error = |noise: [f64; 3], lasting: Vector3<f64>| {
-            ned_to_ecef * (normals::<3>(&mut self.rng).component_mul(&Vector3::from(noise)) + lasting)
+            normals::<3>(&mut self.rng).component_mul(&Vector3::from(noise)) + lasting
         };
         let position_error = error(position_noise, lasting_position);
         let velocity_error = error(velocity_noise, lasting_velocity);
-        let [position_deviations, velocity_deviations] = self.stated_deviations();
-        GnssFix {
-            position: position + Vec3::from_si(position_error),
-            position_covariance: Covariance::from_standard_deviations::<length::meter>(position_deviations),
+        let sky = match &mut self.sky {
+            // Without a sky, or without a north, the receiver gets a fix from no satellites.
+            Some(sky) if ned_to_ecef.iter().all(|number| number.is_finite()) => {
+                sky.errors(time, position.si(), &ned_to_ecef)?
+            }
+            _ => SkyErrors::none(),
+        };
+        let [position_covariance, velocity_covariance] = self.stated_deviations().map(|deviations| {
+            Matrix3::from_diagonal(&Vector3::from(deviations).map(|deviation| deviation * deviation))
+        });
+        Some(GnssFix {
+            position: position + Vec3::from_si(ned_to_ecef * (position_error + sky.position)),
+            position_covariance: Covariance::from_si(position_covariance + sky.position_covariance),
             has_height: true,
             velocity: FixVelocity::Full {
-                velocity: velocity + Vec3::from_si(velocity_error),
-                covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>(velocity_deviations),
+                velocity: velocity + Vec3::from_si(ned_to_ecef * (velocity_error + sky.velocity)),
+                covariance: Covariance::from_si(velocity_covariance + sky.velocity_covariance),
             },
-        }
+        })
     }
 }
 

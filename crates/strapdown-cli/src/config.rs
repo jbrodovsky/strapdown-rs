@@ -33,12 +33,14 @@ use std::path::{Path, PathBuf};
 use serde::de::value::SeqAccessDeserializer;
 use serde::de::{DeserializeOwned, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use strapdown::uom::si::f64::{Length, MagneticFluxDensity};
+use strapdown::uom::si::angle::degree;
+use strapdown::uom::si::f64::{Angle, Length, MagneticFluxDensity, Velocity};
 use strapdown::uom::si::magnetic_flux_density::microtesla;
+use strapdown::uom::si::velocity::meter_per_second;
 use strapdown::uom::si::{acceleration, angular_velocity, length};
 use strapdown::{
     AccelBiasWalk, AccelNoise, BaroBiasWalk, BiasSigmas, Body, GateConfig, GyroBiasWalk, GyroNoise, InsConfig,
-    InsNoise, MagBiasWalk, Micros, Movement, NavError, Position, StartState, Vec3,
+    InsNoise, MagBiasWalk, Micros, Movement, NavError, Position, StartState, Vec3, WindWalk,
 };
 use strapdown_physics::ImuModel;
 
@@ -348,7 +350,7 @@ pub struct EstimatorConfig {
     pub name: Option<String>,
     /// Which estimator it is.
     pub kind: EstimatorKind,
-    /// Which IMU it is, for its noise. In a config file, its [name](ImuModel::name).
+    /// Which IMU it is, for its noise: a part, or a typical one of a grade, such as `tactical`. In a config file, its [name](ImuModel::name).
     #[serde(default, deserialize_with = "imu_model")]
     pub imu: Option<ImuModel>,
     /// What the noise of [`imu`](Self::imu) is multiplied by, because the vehicle shakes it. It must be positive. `None`
@@ -362,10 +364,12 @@ pub struct EstimatorConfig {
     /// Gyroscope noise, in rad/s per square root of a hertz. `None` is that of [`imu`](Self::imu), or 1e-3 without one.
     #[serde(default)]
     pub gyro_noise_rad_s_per_sqrt_hz: Option<f64>,
-    /// The random walk of the accelerometer bias, in m/s^2 per square root of a second. `None` is 1e-3.
+    /// The random walk of the accelerometer bias, in m/s^2 per square root of a second. `None` is that which suits
+    /// [`imu`](Self::imu), if it is a grade or its datasheet says how stable its bias is, and otherwise 1e-3.
     #[serde(default)]
     pub accel_bias_walk_m_s2_per_sqrt_s: Option<f64>,
-    /// The random walk of the gyroscope bias, in rad/s per square root of a second. `None` is 1e-5.
+    /// The random walk of the gyroscope bias, in rad/s per square root of a second. `None` is that which suits
+    /// [`imu`](Self::imu), if it is a grade or its datasheet says how stable its bias is, and otherwise 1e-5.
     #[serde(default)]
     pub gyro_bias_walk_rad_s_per_sqrt_s: Option<f64>,
     /// What the standard deviations that the GNSS receiver states are multiplied by, for position
@@ -416,6 +420,22 @@ pub struct EstimatorConfig {
     /// microteslas. `None` is the default of [`InsConfig::unmodeled_magnetic_field`], and the only choice without `mag`.
     #[serde(default)]
     pub unmodeled_magnetic_field_ut: Option<f64>,
+    /// Whether an airspeed sensor is used. The estimator then also estimates the [wind](strapdown::NavState::wind).
+    #[serde(default)]
+    pub airspeed: bool,
+    /// The airspeed in m/s from which on the sensor is used, as [`InsConfig::least_airspeed`] describes. `None` is the
+    /// default there, and the only choice without `airspeed`.
+    #[serde(default)]
+    pub least_airspeed_m_s: Option<f64>,
+    /// The random walk of the wind along north and east, in m/s per square root of a second. `None` is
+    /// [`WindWalk::LIGHT_TURBULENCE`], and the only choice without `airspeed`.
+    #[serde(default)]
+    pub wind_walk_m_s_per_sqrt_s: Option<f64>,
+    /// For an **aircraft that flies on its wings**: how far its nose is off from where it flies to through the air, as a
+    /// standard deviation in degrees. `None` makes no use of that, as it has to be for a multirotor, and is the only choice
+    /// without `airspeed`. See [`InsConfig::sideslip`].
+    #[serde(default)]
+    pub sideslip_deg: Option<f64>,
     /// For a vehicle on the ground: whether to make use of it when it [stands still](InsConfig::standstill). The noise at
     /// rest and the deviations of the biases at the start say what counts as standing.
     #[serde(default)]
@@ -530,7 +550,7 @@ impl ReplayConfig {
 
 impl EstimatorConfig {
     /// An estimator of `kind` with the default settings: noise that suits a phone, the receiver's own
-    /// standard deviations, no lever arm, the default gate, neither a barometer nor a magnetometer, no use for what
+    /// standard deviations, no lever arm, the default gate, no barometer, magnetometer or airspeed sensor, no use for what
     /// comes late, and a search for a heading that isn't known.
     pub const fn new(kind: EstimatorKind) -> Self {
         Self {
@@ -554,6 +574,10 @@ impl EstimatorConfig {
             mag: false,
             mag_bias_walk_ut_per_sqrt_h: None,
             unmodeled_magnetic_field_ut: None,
+            airspeed: false,
+            least_airspeed_m_s: None,
+            wind_walk_m_s_per_sqrt_s: None,
+            sideslip_deg: None,
             standstill: false,
             standstill_accel_noise_m_s2_per_sqrt_hz: None,
             standstill_gyro_noise_rad_s_per_sqrt_hz: None,
@@ -588,6 +612,7 @@ impl EstimatorConfig {
         }
         self.check_gate()?;
         self.check_baro_and_mag()?;
+        self.check_airspeed()?;
         self.check_standstill()
     }
 
@@ -644,6 +669,16 @@ impl EstimatorConfig {
         )
     }
 
+    /// The random walks of the biases that suit the IMU, in SI units, or the defaults if nothing is known of them.
+    fn usual_bias_walks(&self) -> (f64, f64) {
+        self.imu
+            .map(|model| model.errors().filter_noise())
+            .filter(|noise| noise.gyro_bias_walk.si() > 0.0)
+            .map_or((ACCEL_BIAS_WALK, GYRO_BIAS_WALK), |noise| {
+                (noise.accel_bias_walk.si(), noise.gyro_bias_walk.si())
+            })
+    }
+
     /// Checks the settings of the gate, which only make sense if it is on.
     fn check_gate(&self) -> Result<(), NavError> {
         let probability_is_good = |probability: f64| probability > 0.0 && probability < 1.0;
@@ -680,6 +715,31 @@ impl EstimatorConfig {
             "mag_bias_walk_ut_per_sqrt_h: it must be finite and zero or more"
         } else if is_bad(self.unmodeled_magnetic_field_ut) {
             "unmodeled_magnetic_field_ut: it must be finite and zero or more"
+        } else {
+            return Ok(());
+        };
+        Err(NavError::Invalid { what })
+    }
+
+    /// Checks the settings of the airspeed sensor, which only make sense with one.
+    fn check_airspeed(&self) -> Result<(), NavError> {
+        let without_use = |setting: Option<f64>| !self.airspeed && setting.is_some();
+        let is_bad = |setting: Option<f64>| !setting.is_none_or(|number| number.is_finite() && number > 0.0);
+        let what = if without_use(self.least_airspeed_m_s) {
+            "least_airspeed_m_s: it has no use without `airspeed = true`"
+        } else if without_use(self.wind_walk_m_s_per_sqrt_s) {
+            "wind_walk_m_s_per_sqrt_s: it has no use without `airspeed = true`"
+        } else if without_use(self.sideslip_deg) {
+            "sideslip_deg: it has no use without `airspeed = true`"
+        } else if is_bad(self.least_airspeed_m_s) {
+            "least_airspeed_m_s: it must be more than zero"
+        } else if !self
+            .wind_walk_m_s_per_sqrt_s
+            .is_none_or(|walk| walk.is_finite() && walk >= 0.0)
+        {
+            "wind_walk_m_s_per_sqrt_s: it must be finite and zero or more"
+        } else if is_bad(self.sideslip_deg) {
+            "sideslip_deg: it must be more than zero"
         } else {
             return Ok(());
         };
@@ -756,7 +816,8 @@ impl EstimatorConfig {
     /// They leave out what is not the INS's, or not known here:
     ///
     /// - [`gnss_scale`](Self::gnss_scale): an [`AnyIns`](crate::replay::AnyIns) scales each fix before the INS gets it.
-    /// - [`baro`](Self::baro): an INS uses a barometer if its filter has a state for the bias.
+    /// - [`baro`](Self::baro) and [`airspeed`](Self::airspeed): an INS uses these sensors if its filter has states for the
+    ///   bias and the wind.
     /// - [`heading_search`](Self::heading_search) and [`late_measurements`](Self::late_measurements): those are chosen
     ///   when the INS is made.
     /// - [`standstill`](Self::standstill): its limits also depend on the biases at the start.
@@ -781,25 +842,34 @@ impl EstimatorConfig {
         let baro_bias_walk = self.baro_bias_walk_m_per_sqrt_h.unwrap_or(BARO_BIAS_WALK);
         let mag_bias_walk = self.mag_bias_walk_ut_per_sqrt_h.unwrap_or(MAG_BIAS_WALK);
         let (accel, gyro) = self.imu_noise();
+        let (accel_walk, gyro_walk) = self.usual_bias_walks();
         let mut config = InsConfig {
             gnss_lever_arm: self.lever_arm(),
             gate: self.gate.then_some(gate),
+            sideslip: self.sideslip_deg.map(Angle::new::<degree>),
             lasting_gnss_error: self.gnss_lasting_error_ned_m.map(Length::new::<length::meter>),
             ..InsConfig::new(InsNoise {
                 accel,
                 gyro,
                 accel_bias: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(
-                    self.accel_bias_walk_m_s2_per_sqrt_s.unwrap_or(ACCEL_BIAS_WALK),
+                    self.accel_bias_walk_m_s2_per_sqrt_s.unwrap_or(accel_walk),
                 ),
                 gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(
-                    self.gyro_bias_walk_rad_s_per_sqrt_s.unwrap_or(GYRO_BIAS_WALK),
+                    self.gyro_bias_walk_rad_s_per_sqrt_s.unwrap_or(gyro_walk),
                 ),
                 baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(baro_bias_walk),
                 mag_bias: MagBiasWalk::per_root_hour::<microtesla>(mag_bias_walk),
+                wind: self.wind_walk_m_s_per_sqrt_s.map_or(
+                    WindWalk::LIGHT_TURBULENCE,
+                    WindWalk::per_root_second::<meter_per_second>,
+                ),
             })
         };
         if let Some(field) = self.unmodeled_magnetic_field_ut {
             config.unmodeled_magnetic_field = MagneticFluxDensity::new::<microtesla>(field);
+        }
+        if let Some(airspeed) = self.least_airspeed_m_s {
+            config.least_airspeed = Velocity::new::<meter_per_second>(airspeed);
         }
         Ok(config)
     }
@@ -861,9 +931,27 @@ mod tests {
     }
 
     #[test]
+    fn the_bias_walks_are_those_of_a_grade_and_of_a_datasheet_that_has_them() {
+        for name in ["tactical", "adis16470"] {
+            let told = ImuModel::from_name(name).unwrap().errors().filter_noise();
+            let expected = [
+                told.accel.si(),
+                told.gyro.si(),
+                told.accel_bias_walk.si(),
+                told.gyro_bias_walk.si(),
+            ];
+            assert_eq!(noise(&format!("imu = \"{name}\"")), expected.map(f64::to_bits));
+        }
+        let own = noise("imu = \"tactical\"\ngyro_bias_walk_rad_s_per_sqrt_s = 4.7e-6");
+        assert_eq!(own[3], 4.7e-6_f64.to_bits());
+    }
+
+    #[test]
     fn an_unknown_imu_is_refused_with_the_names_of_those_that_are_known() {
         let refusal = toml::from_str::<EstimatorConfig>("kind = \"ekf\"\nimu = \"mpu6000\"").unwrap_err();
-        let expected = "unknown IMU `mpu6000`, expected one of `lsm6dso`, `icm42688p`, `bmi088`, `adis16495`";
+        let expected = "unknown IMU `mpu6000`, expected one of `lsm6dso`, `icm20602`, `icm20649`, \
+                        `icm20689`, `icm42688p`, `bmi055`, `bmi088`, `adis16448`, `adis16470`, `adis16495`, \
+                        `consumer`, `industrial`, `tactical`, `navigation`, `strategic`";
         assert_eq!(refusal.message(), expected);
     }
 

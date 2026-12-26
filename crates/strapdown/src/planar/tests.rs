@@ -290,6 +290,85 @@ fn a_late_pose_is_compared_with_where_the_vehicle_was() {
     }
 }
 
+/// The vehicle speeds up and turns ever faster, and an IMU shows it. For the last 300 ms, nothing else does,
+/// and then something comes that shows the speed from before.
+#[test]
+fn late_speeds_are_compared_with_how_fast_the_vehicle_was() {
+    let rates = |time: Micros| (0.5 * time.as_seconds(), 0.2 * time.as_seconds());
+    let imu = |now: Micros| {
+        // The mean over the step.
+        let (forward, turn_rate) = rates(Micros(now.0 - STEP / 2));
+        let still = Circle {
+            speed: forward,
+            turn_rate,
+        };
+        still.imu(0.0, Vector2::new(0.5, 0.0))
+    };
+    let (now, taken) = (Micros(3_000_000), Micros(2_700_000));
+    let odometry = |time: Micros| {
+        let (speed, turn_rate) = rates(time);
+        Circle { speed, turn_rate }.odometry()
+    };
+    let (forward, turn_rate) = rates(taken);
+    // The heading is the integral of the turn rate.
+    let heading = 0.1 * taken.as_seconds() * taken.as_seconds();
+    let lever_arm = Vector2::new(0.2, -0.1);
+    let arm_velocity = Vector2::new(-lever_arm.y, lever_arm.x) * turn_rate;
+    let velocity = Rotation2::new(heading) * (Vector2::new(forward, 0.0) + arm_velocity);
+    let velocity = SensorSample::Velocity(VelocityFix {
+        source: CEILING,
+        velocity: Vec3::from_si(Vector3::new(velocity.x, velocity.y, 0.0)),
+        covariance: Covariance::from_standard_deviations::<meter_per_second>([0.01; 3]),
+        lever_arm: Vec3::from_si(Vector3::new(lever_arm.x, lever_arm.y, 0.0)),
+    });
+    for sample in [odometry(taken), velocity] {
+        let mut navigator = navigator();
+        for time in steps(3) {
+            handle(&mut navigator, &event(time, imu(time)));
+            if time < taken {
+                handle(&mut navigator, &event(time, odometry(time)));
+            }
+        }
+        for _ in 0..20 {
+            let reports = handle(&mut navigator, &late(taken, now, sample));
+            assert_eq!(reports[0].outcome, Outcome::Accepted);
+        }
+        let state = navigator.present();
+        let (forward, turn_rate) = rates(now);
+        assert!((state.forward - forward).abs() < 0.002, "{state:?}");
+        assert!((state.turn_rate - turn_rate).abs() < 0.002, "{state:?}");
+    }
+}
+
+/// Nothing shows the turn rate but an antenna 3 m ahead. How that has changed since a late fix is unknown, so a surprise
+/// means less than from a fix that is on time.
+#[test]
+fn a_late_velocity_allows_for_a_turn_that_nothing_showed() {
+    let now = Micros(20_000_000);
+    let nis = |taken: Micros| {
+        let mut navigator = navigator();
+        for time in steps(20) {
+            let wheels = OdometrySample {
+                source: WHEELS,
+                forward: Some(speed(0.0)),
+                right: Some(speed(0.0)),
+                turn_rate: None,
+            };
+            handle(&mut navigator, &event(time, SensorSample::Odometry(wheels)));
+            handle(&mut navigator, &event(time, heading_fix(0.0)));
+        }
+        let fix = SensorSample::Velocity(VelocityFix {
+            source: CEILING,
+            velocity: Vec3::from_si(Vector3::new(0.0, 0.5, 0.0)),
+            covariance: Covariance::from_standard_deviations::<meter_per_second>([0.01; 3]),
+            lever_arm: Vec3::from_si(Vector3::new(3.0, 0.0, 0.0)),
+        });
+        handle(&mut navigator, &late(taken, now, fix))[0].nis.unwrap()
+    };
+    let (on_time, late) = (nis(now), nis(Micros(19_600_000)));
+    assert!(late < 0.7 * on_time, "{late} after {on_time}");
+}
+
 #[test]
 fn what_is_too_late_changes_nothing() {
     let now = Micros(20_000_000);
