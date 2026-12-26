@@ -218,7 +218,7 @@ class Vehicle:
         """Show what a sensor measured, how old that was when it came, and when the sensor was silent."""
         sources = defaultdict(list)
         for row in rows:
-            sources[row.get("source")].append(row)
+            sources[row.get("source", row.get("imu"))].append(row)
         for source, samples in sources.items():
             name = sensor if source is None else f"{sensor}_{source}"
             times = times_of(samples, "measured_at_us")
@@ -458,6 +458,7 @@ def _show_velocity(vehicle: Vehicle, name: str, times: Array, rows: list[Row]) -
 
 SENSORS: dict[str, Callable[[Vehicle, str, Array, list[Row]], None]] = {
     "imu": _show_imu,
+    "spare_imu": _show_imu,
     "gnss": _show_positions,
     "position": _show_positions,
     "velocity": _show_velocity,

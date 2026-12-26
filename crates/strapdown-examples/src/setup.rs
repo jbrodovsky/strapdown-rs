@@ -69,6 +69,7 @@ pub fn imu_errors() -> ImuErrors {
 /// A receiver with a fix every second.
 pub fn gnss_errors() -> GnssErrors {
     GnssErrors {
+        sky: None,
         position_ned: [1.5, 1.5, 3.0].map(meters),
         velocity_ned: [0.1, 0.1, 0.2].map(meters_per_second),
         interval: Micros(1_000_000),

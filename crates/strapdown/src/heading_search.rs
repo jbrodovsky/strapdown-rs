@@ -337,6 +337,10 @@ impl<I: Estimator, const OTHERS: usize> Estimator for HeadingSearch<I, OTHERS> {
     fn rate(&self) -> Option<Vec3<Body, AngularRate>> {
         self.best.estimator.rate()
     }
+
+    fn goes_by_imu(&self) -> bool {
+        self.best.estimator.goes_by_imu()
+    }
 }
 
 /// `start` with a heading that is larger by `angle`, in radians.

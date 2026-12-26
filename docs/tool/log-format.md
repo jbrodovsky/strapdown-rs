@@ -26,7 +26,8 @@ All of them have the two times as well.
 | Channel | Fields |
 |---|---|
 | `/imu` | `interval_us`, and over that interval the integrated rate `angle_rad` and specific force `velocity_m_s`, both in body axes |
-| `/imu_gap` | `until_us`: there is no IMU data until then |
+| `/spare_imu` | the same from another IMU of the vehicle, with its number `imu`, from 1 on |
+| `/imu_gap` | `until_us`: there is no data of the first IMU until then |
 | `/gnss` | `position_ecef_m`, `position_covariance_ned_m2`, `has_height` (if false, the height in the two before it only stands in for one; without this field, it is true), and `velocity`, whose `kind` is `none`, `ground` (with `north_east_m_s` and `covariance_ne_m2_s2`) or `full` (with `velocity_ecef_m_s` and `covariance_ned_m2_s2`) |
 | `/baro` | `pressure_pa`, `sigma_pa` |
 | `/mag` | `field_body_t`, `sigma_t` |

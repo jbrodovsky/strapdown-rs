@@ -154,6 +154,7 @@ const fn ukf() -> EstimatorConfig {
 /// A receiver with a fix a second, each 4 ms after an IMU sample.
 fn receiver() -> GnssErrors {
     GnssErrors {
+        sky: None,
         position_ned: [1.5, 1.5, 3.0].map(Length::new::<length::meter>),
         velocity_ned: [0.1, 0.1, 0.2].map(Velocity::new::<velocity::meter_per_second>),
         interval: Micros(SECOND),
