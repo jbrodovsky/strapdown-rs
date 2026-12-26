@@ -167,6 +167,24 @@ fn the_mean_force_is_along_the_axes_at_the_end() {
     assert!((force.y + 9.81 * turned.sin()).abs() < 0.2, "{force}");
 }
 
+/// A plane at 20 m/s that turns to the right by 0.1 rad/s speeds up by 2 m/s^2 to the right.
+#[test]
+fn what_turns_the_velocity_with_the_vehicle_is_left_out_and_makes_it_less_sure() {
+    let mut leveling = Leveling::new(acceleration(0.3), Micros(0));
+    let mut state = start().mean::<f64, 0, 15>();
+    state.velocity = state.attitude * Vec3::<Body, _>::forward_right_down::<meter_per_second>(20.0, 0.0, 0.0);
+    let motion = Motion {
+        rotation: Vec3::forward_right_down::<radian>(0.0, 0.0, 0.1 * STEP.as_seconds()),
+        velocity: Vec3::<Body, _>::forward_right_down::<meter_per_second>(0.0, 2.0, -9.81) * STEP.as_seconds(),
+        duration: STEP.as_time(),
+    };
+    let mean = (1..=200).find_map(|step| leveling.look(&motion, Micros(10_000 * step), &state));
+    let mean = mean.unwrap();
+    let force = *mean.force.si();
+    assert!(force.x.abs() < 0.11 && force.y.abs() < 0.01, "{force}");
+    assert!((mean.sigma.value - 2.0_f64.hypot(0.3)).abs() < 1e-9);
+}
+
 #[test]
 fn the_jacobian_matches_differences() {
     assert_jacobian_matches::<_, 3>("gravity", &GravityModel::<f64>::new(acceleration(0.3)));

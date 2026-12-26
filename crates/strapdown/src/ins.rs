@@ -424,10 +424,13 @@ impl InsConfig {
 ///
 /// With [`unaided_acceleration`](InsConfig::unaided_acceleration), the INS makes use of that as soon as no fix, no
 /// [other](crate::PositionFix) position or velocity and no airspeed has come for a second. It then fuses the mean specific force of each
-/// second as that of a vehicle that doesn't accelerate, reported as [`MeasurementKind::Gravity`]. A second in which the force is more than
-/// 10% off that of gravity is left out.
+/// second as that of a vehicle that doesn't accelerate, reported as [`MeasurementKind::Gravity`].
 ///
-/// **It helps while the vehicle hovers or cruises, and harms while it speeds up, brakes or circles for long.** Its attitude is also
+/// **A turn is allowed for.** A plane that turns keeps flying nose first, so the INS subtracts the force that this takes, which follows
+/// from its velocity and the gyroscope. A multirotor can turn without changing its course, so the measurement counts for
+/// less, the larger that force is. A second in which the rest is more than 10% off gravity is left out.
+///
+/// **It helps while the vehicle hovers or cruises, and harms while it speeds up or brakes for long.** Its attitude is also
 /// surer of itself than it should be then, because the errors of one second are like those of the next.
 ///
 /// # Standing still

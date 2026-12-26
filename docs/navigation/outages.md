@@ -50,8 +50,11 @@ holds the aircraft against gravity, and shows where down is.
 An `Ins` makes use of that if you set `InsConfig::unaided_acceleration` to how much the vehicle accelerates on average over a second.
 0.3 m/s² is a good start. It begins a second after the last fix, position, velocity or airspeed, and is reported as `Gravity`.
 
-**It can harm a vehicle that speeds up, brakes or circles for long**, because the INS takes a part of that for a tilt. Seconds in which the
-force is more than 10% off that of gravity are left out, which is a bank of 25 degrees.
+It allows for turns: a plane keeps flying nose first, so the INS subtracts the force that this takes. A multirotor can turn without
+changing its course, so the measurement counts for less, the larger that force is.
+
+**It can harm a vehicle that speeds up or brakes for long**, because the INS takes a part of that for a tilt. Seconds in which the
+rest of the force is more than 10% off that of gravity are left out.
 
 ## What to do about it
 
