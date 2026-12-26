@@ -1,11 +1,12 @@
 //! What the sensors measured during a part of a rest, averaged.
 
-use nalgebra::{Matrix1, Matrix3, SMatrix, SVector, Vector1, Vector3};
+use nalgebra::{Matrix1, Matrix3, SMatrix, SVector, Vector1, Vector2, Vector3};
 
 use crate::baro::height_deviation;
 use crate::standstill::ImuSum;
 use crate::{
-    BaroSample, Body, Covariance, Ecef, ImuIncrement, MagSample, Micros, NavError, Ned, Position, Vec3, pressure_height,
+    BaroSample, Body, Covariance, Ecef, HeadingFix, ImuIncrement, MagSample, Micros, NavError, Ned, Position, Vec3,
+    pressure_height,
 };
 
 /// Independent measurements of the same `D` numbers, in SI units.
@@ -75,6 +76,9 @@ pub(super) struct Averages {
     pub(super) baro_height: Mean<1>,
     /// What the magnetometer read along the body axes.
     pub(super) field: Mean<3>,
+    /// The headings from another source, as arrows of length 1 along north and east. Angles have no mean where they jump
+    /// from 180 to -180 degrees.
+    pub(super) heading: Mean<2>,
 }
 
 impl Averages {
@@ -87,6 +91,7 @@ impl Averages {
             velocity: Mean::new(),
             baro_height: Mean::new(),
             field: Mean::new(),
+            heading: Mean::new(),
         }
     }
 
@@ -104,6 +109,7 @@ impl Averages {
             velocity: Mean::of_all(parts.iter().map(|part| &part.velocity)),
             baro_height: Mean::of_all(parts.iter().map(|part| &part.baro_height)),
             field: Mean::of_all(parts.iter().map(|part| &part.field)),
+            heading: Mean::of_all(parts.iter().map(|part| &part.heading)),
         }
     }
 
@@ -144,6 +150,20 @@ impl Averages {
         let variance = sample.sigma.value * sample.sigma.value;
         self.field
             .add(*sample.field.si(), SMatrix::from_diagonal_element(variance));
+    }
+
+    /// Adds a heading, with its variance in square radians along both axes.
+    pub(super) fn add_heading(&mut self, fix: &HeadingFix) {
+        let (sin, cos) = libm::sincos(fix.heading.value);
+        let variance = fix.sigma.value * fix.sigma.value;
+        self.heading
+            .add(Vector2::new(cos, sin), SMatrix::from_diagonal_element(variance));
+    }
+
+    /// Forgets all that shows the heading.
+    pub(super) fn forget_headings(&mut self) {
+        self.field = Mean::new();
+        self.heading = Mean::new();
     }
 
     /// The time of the newest IMU data.

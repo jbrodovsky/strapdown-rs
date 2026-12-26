@@ -7,8 +7,8 @@ use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::Ekf;
 use strapdown::uom::si::angle;
 use strapdown::{
-    Alignment, AlignmentConfig, BiasSigmas, Body, Estimator, Ins, Micros, NavError, NavState15, Ned, RollPitchHeading,
-    Rot, SensorSample, SensorSource, StatedHeading,
+    Alignment, AlignmentConfig, BiasSigmas, Body, Estimator, HeadingOrigin, Ins, Micros, NavError, NavState15, Ned,
+    RollPitchHeading, Rot, SensorSample, SensorSource, StatedHeading,
 };
 use strapdown_examples::figure::{Color, Corner, Figure};
 use strapdown_examples::setup::{
@@ -44,7 +44,7 @@ fn alignment() -> Result<Alignment, NavError> {
     };
     // No magnetometer and no barometer on board, so somebody has to state the heading.
     let config = AlignmentConfig {
-        heading: Some(StatedHeading {
+        heading_from: HeadingOrigin::Stated(StatedHeading {
             heading: degrees(HEADING_OFF),
             sigma: degrees(HEADING_OFF),
         }),

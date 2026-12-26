@@ -380,7 +380,8 @@ impl OdometrySample {
 ///
 /// Motion capture and tags find the position too. Give that as a [`PositionFix`] with the same stamp and source.
 ///
-/// A [`PlanarNavigator`](crate::PlanarNavigator) fuses these. An [`Ins`](crate::Ins) doesn't yet, and reports them as
+/// A [`PlanarNavigator`](crate::PlanarNavigator) fuses these, and an [`Alignment`](crate::Alignment) can
+/// [start from them](crate::HeadingOrigin::Other). An [`Ins`](crate::Ins) doesn't use them yet, and reports them as
 /// [unused](crate::Outcome::Unused).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HeadingFix {
