@@ -259,7 +259,7 @@ pub struct GnssSensor {
 pub struct SkySensor {
     /// Whose satellites the receiver uses: `gps`, `gps_and_galileo` or `all`. The default is `gps_and_galileo`.
     pub systems: SkySystems,
-    /// No satellite that is lower than this is used, in degrees. The default is 10.
+    /// No satellite that is lower than this is used, in degrees from 0 to 90. The default is 10.
     pub mask_deg: Option<f64>,
     /// What the errors from reflected signals are multiplied by. The default is 2.
     pub multipath: Option<f64>,
