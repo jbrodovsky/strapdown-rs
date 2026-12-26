@@ -9,12 +9,14 @@ use std::thread;
 use std::time::Instant;
 
 use clap::Parser;
-use strapdown::Micros;
+use strapdown::uom::si::length;
+use strapdown::{Micros, Vec3};
 use strapdown_benchmarks::comparison::{Drive, Noise, Settings, compare};
-use strapdown_benchmarks::contenders::CONTENDERS;
-use strapdown_benchmarks::harness::{SETTLING, Score, score};
+use strapdown_benchmarks::contenders::{CONTENDERS, WITH_EVERY_SENSOR};
+use strapdown_benchmarks::harness::{SETTLING, Score, score, sensor_rates};
 use strapdown_benchmarks::page::{self, Results};
 use strapdown_benchmarks::recordings::{Logs, Split, Use};
+use strapdown_benchmarks::reference::{Reference, ReferenceScore, score_against};
 use strapdown_benchmarks::simulation::{DRIVES, SECONDS, simulate};
 use strapdown_benchmarks::tune::{SEED, factors, tune, tuning_drives};
 use strapdown_cli::score::Withhold;
@@ -41,6 +43,18 @@ struct Arguments {
     #[arg(long, num_args = 2, value_names = ["ON", "OFF"], value_parser = seconds,
           conflicts_with_all = ["keep_every", "recordings"])]
     outage: Option<Vec<Micros>>,
+    /// Also run strapdown and EKF2 with every sensor in the log that each can use, and print how often each of
+    /// these sensors measured. strapdown can't use an airspeed sensor yet.
+    #[arg(long, conflicts_with = "recordings")]
+    all_sensors: bool,
+    /// Compare them with this track instead of the fixes: a CSV table with the columns
+    /// time_s,lat,lon,height of where the antenna was. The time is that of the log.
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["recordings", "all_sensors"])]
+    reference: Option<PathBuf>,
+    /// How far forward, right and down of the IMU the antenna is, in metres.
+    #[arg(long, num_args = 3, value_names = ["FORWARD", "RIGHT", "DOWN"], requires = "reference",
+          allow_negative_numbers = true)]
+    lever_arm: Option<Vec<f64>>,
     /// The folder with the logs of the recordings in recordings.toml, for the published comparison.
     #[arg(long, value_name = "FOLDER")]
     recordings: Option<PathBuf>,
@@ -113,14 +127,22 @@ fn print_scores(arguments: &Arguments) -> Result<bool, String> {
     let split = Split::new()?;
     let may_open = |log: &PathBuf| split.check_may_open(log, arguments.score);
     arguments.logs.iter().try_for_each(may_open)?;
+    if let Some(track) = &arguments.reference {
+        return print_scores_against(track, arguments);
+    }
     let mut none_failed = true;
+    let with_every_sensor = WITH_EVERY_SENSOR.iter().filter(|_| arguments.all_sensors);
+    let contenders: Vec<_> = CONTENDERS.iter().chain(with_every_sensor).collect();
     for log in &arguments.logs {
         println!("{}", log.display());
+        if arguments.all_sensors {
+            println!("  {}", sensors(log));
+        }
         println!(
             "  {:<14}{:>8}{:>10}{:>10}{:>10}{:>10}{:>9}{:>12}",
             "", "fixes", "median m", "rms m", "p95 m", "max m", "NIS/DOF", "not valid"
         );
-        for contender in &CONTENDERS {
+        for contender in &contenders {
             let scored = score(contender, &contender.documented_defaults, log, arguments.withhold());
             none_failed &= scored.is_ok();
             let result = scored.map_or_else(|error| format!("  failed: {error}"), |score| row(&score));
@@ -128,6 +150,67 @@ fn print_scores(arguments: &Arguments) -> Result<bool, String> {
         }
     }
     Ok(none_failed)
+}
+
+/// Runs the contenders on the logs in `arguments` and prints how far they were from the track in the file at `track`.
+/// Returns whether none failed.
+fn print_scores_against(track: &Path, arguments: &Arguments) -> Result<bool, String> {
+    let lever_arm = match arguments.lever_arm.as_deref() {
+        Some(&[forward, right, down]) => Vec3::forward_right_down::<length::meter>(forward, right, down),
+        _ => Vec3::zeros(),
+    };
+    let reference = Reference::read(track, lever_arm)?;
+    let mut none_failed = true;
+    for log in &arguments.logs {
+        println!("{}", log.display());
+        println!("  {:<14}{:^30}{:^50}", "", "with fixes", "without fixes for over 1 s");
+        println!(
+            "  {:<14}{:>10}{:>10}{:>10}{:>10}{:>10}{:>10}{:>10}{:>10}",
+            "", "points", "median m", "p95 m", "points", "median m", "rms m", "p95 m", "max m"
+        );
+        for contender in &CONTENDERS {
+            let scored = score_against(
+                contender,
+                &contender.documented_defaults,
+                log,
+                arguments.withhold(),
+                &reference,
+            );
+            none_failed &= scored.is_ok();
+            let row = |score: ReferenceScore| {
+                let (with, without) = (score.with_fixes, score.without_fixes);
+                format!(
+                    "{:>10}{:>10.2}{:>10.2}{:>10}{:>10.2}{:>10.2}{:>10.2}{:>10.2}",
+                    with.count,
+                    with.median,
+                    with.p95,
+                    without.count,
+                    without.median,
+                    without.rms,
+                    without.p95,
+                    without.max
+                )
+            };
+            println!(
+                "  {:<14}{}",
+                contender.name,
+                scored.map_or_else(|error| format!("  failed: {error}"), row)
+            );
+        }
+    }
+    Ok(none_failed)
+}
+
+/// Which sensors besides the IMU and GNSS are in `log`, in words.
+fn sensors(log: &Path) -> String {
+    let words = |(sensor, rate): (&str, f64)| {
+        if rate == 0.0 {
+            format!("no {sensor}")
+        } else {
+            format!("{sensor} at {rate:.1} Hz")
+        }
+    };
+    sensor_rates(log).map_or_else(|error| format!("failed: {error}"), |rates| rates.map(words).join(", "))
 }
 
 /// Prints how to make each log in `logs` from the recordings in `raw`.

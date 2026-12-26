@@ -7,17 +7,23 @@ use std::path::{Path, PathBuf};
 
 use strapdown::nalgebra::{UnitQuaternion, Vector3};
 use strapdown::uom::si::f64::{
-    Acceleration, Angle, AngularVelocity, Frequency, Length, MagneticFluxDensity, Time, Velocity,
+    Acceleration, Angle, AngularVelocity, Frequency, Length, MagneticFluxDensity, Pressure, Time, Velocity,
 };
-use strapdown::uom::si::{acceleration, angle, angular_velocity, frequency, length, time, velocity};
+use strapdown::uom::si::{
+    acceleration, angle, angular_velocity, frequency, length, magnetic_flux_density, mass_density, pressure, time,
+    velocity,
+};
 use strapdown::{
-    AngularRate, Body, Covariance, Ecef, Estimator, FixVelocity, Geodetic, GnssFix, LatitudeLongitude,
-    LinearAcceleration, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, NavState15, Ned, Outcome,
-    RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource, StartBiases, StartSigmas, StartState, Vec3,
+    AirspeedSample, AngularRate, BaroSample, Body, Covariance, Ecef, Estimator, FixVelocity, Geodetic, GnssFix,
+    LatitudeLongitude, LinearAcceleration, LinearVelocity, MagSample, MeasurementKind, MeasurementReport, Micros,
+    NavError, NavSolution, NavState15, Ned, Outcome, RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource,
+    StartBiases, StartSigmas, StartState, Vec3, standard_atmosphere,
 };
-use strapdown_benchmarks::contenders::{CONTENDERS, Contender, Navigator, Start, Tuning};
-use strapdown_benchmarks::harness::{Score, score};
+use strapdown_benchmarks::contenders::{CONTENDERS, Contender, Navigator, Start, Tuning, WITH_EVERY_SENSOR};
+use strapdown_benchmarks::harness::{Score, score, sensor_rates};
+use strapdown_cli::config::Date;
 use strapdown_cli::log::{LogItem, LogWriter};
+use strapdown_cli::magnetic_field::earth_magnetic_field;
 use strapdown_cli::score::Withhold;
 use strapdown_physics::{
     GnssErrors, ImuErrors, LocalMotion, PrescribedMotion, RollPitchHeadingRate, Seed, SimulatedSensors, Trajectory,
@@ -158,11 +164,67 @@ impl Drive {
         let mount: Rot<Body, Body> = Rot::from_raw(mount);
         self.start.attitude = self.start.attitude * mount.inverse();
         for event in &mut self.events {
-            if let SensorSample::Imu(increment) = &mut event.sample {
-                increment.angle = mount * increment.angle;
-                increment.velocity = mount * increment.velocity;
+            match &mut event.sample {
+                SensorSample::Imu(increment) => {
+                    increment.angle = mount * increment.angle;
+                    increment.velocity = mount * increment.velocity;
+                }
+                SensorSample::Mag(mag) => mag.field = mount * mag.field,
+                _ => {}
             }
         }
+        self
+    }
+
+    /// The same drive along `motion` with a barometer, a magnetometer and an airspeed sensor without errors, five times
+    /// a second in this `wind`.
+    fn with_other_sensors<M: Trajectory>(
+        mut self,
+        motion: &PrescribedMotion<M>,
+        wind: Vec3<Ned, LinearVelocity>,
+    ) -> Self {
+        let date = Date {
+            year: 2026,
+            month: 1,
+            day: 1,
+        };
+        let field = earth_magnetic_field(&self.start.position, date).unwrap();
+        self.start.sigmas.baro_bias = Length::new::<length::meter>(100.0);
+        self.start.sigmas.mag_bias = MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(10.0);
+        let last = self.events.last().unwrap().measured_at.0;
+        for time in (100_000..last).step_by(200_000).map(Micros) {
+            let truth = motion.truth(time);
+            let place = Geodetic::from_ecef(&truth.position).unwrap();
+            let air = standard_atmosphere(place.height()).unwrap();
+            let to_ned = place.ned_to_ecef().inverse();
+            let through_air = (to_ned * truth.velocity - wind).get::<velocity::meter_per_second>();
+            let density = air.density.get::<mass_density::kilogram_per_cubic_meter>();
+            let samples = [
+                SensorSample::Baro(BaroSample {
+                    pressure: air.pressure,
+                    sigma: Pressure::new::<pressure::pascal>(42.0),
+                }),
+                SensorSample::Mag(MagSample {
+                    field: (to_ned * truth.attitude).inverse() * field,
+                    sigma: MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(5.0),
+                }),
+                SensorSample::Airspeed(AirspeedSample {
+                    dynamic_pressure: Pressure::new::<pressure::pascal>(0.5 * density * through_air.norm_squared()),
+                    sigma: Pressure::new::<pressure::pascal>(20.0),
+                }),
+            ];
+            self.events.extend(samples.map(|sample| SensorEvent {
+                measured_at: time,
+                available_at: time,
+                sample,
+            }));
+        }
+        self.events.sort_by_key(|event| event.measured_at);
+        self
+    }
+
+    fn without(mut self, is_left_out: impl Fn(&SensorEvent) -> bool) -> Self {
+        self.events.retain(|event| !is_left_out(event));
         self
     }
 
@@ -234,6 +296,98 @@ fn position_reports(contender: &Contender, drive: &Drive) -> Vec<MeasurementRepo
 fn the_contenders_are_strapdown_and_the_published_filters() {
     let names = CONTENDERS.map(|contender| contender.name);
     assert_eq!(names.as_slice(), ["strapdown", "fusion-nav", "EKF2", "EKF2+heading"]);
+}
+
+/// The published comparison is of the IMU and GNSS alone, whatever else a log has.
+#[test]
+fn other_sensors_change_nothing_for_who_does_not_get_them() {
+    let plain = drive(weave(), receiver(), 60);
+    let mut with_more = plain.clone().with_other_sensors(&weave(), Vec3::zeros());
+    with_more.start = plain.start;
+    for contender in &CONTENDERS {
+        let [alone, with_more] = [&plain, &with_more].map(|drive| solutions(contender, drive));
+        assert_eq!(alone, with_more, "{}", contender.name);
+    }
+}
+
+/// How far `contender` is off 60 s after the last fix.
+fn error_after_an_outage(contender: &Contender, drive: &Drive) -> f64 {
+    let until = Micros(240 * SECOND);
+    let is_lost = |event: &SensorEvent| matches!(event.sample, SensorSample::Gnss(_)) && event.measured_at > until;
+    let solutions = solutions(contender, &drive.clone().without(is_lost));
+    horizontal_error(solutions.last().unwrap(), &weave())
+}
+
+#[test]
+fn every_sensor_is_used_by_who_can_use_it() {
+    let wind = Vec3::north_east_down::<velocity::meter_per_second>(4.0, -3.0, 0.0);
+    let drive = drive(weave(), receiver(), 300).with_other_sensors(&weave(), wind);
+    let [ours, ekf2] = &WITH_EVERY_SENSOR;
+
+    let mut navigator = started(ours, &drive);
+    let mut used = Vec::new();
+    for event in &drive.events {
+        let mut note = |report: MeasurementReport| {
+            if report.outcome == Outcome::Accepted {
+                used.push(report.kind);
+            }
+        };
+        navigator.handle(event, &mut note).unwrap();
+    }
+    for kind in [MeasurementKind::BaroHeight, MeasurementKind::MagHeading] {
+        let count = used.iter().filter(|used| **used == kind).count();
+        assert!(count > 1000, "{kind:?}: {count}");
+    }
+
+    // Without the airspeed it knows neither its own speed nor the wind.
+    let is_airspeed = |event: &SensorEvent| matches!(event.sample, SensorSample::Airspeed(_));
+    let without_airspeed = drive.clone().without(is_airspeed);
+    let [with, without] = [&drive, &without_airspeed].map(|drive| error_after_an_outage(ekf2, drive));
+    println!("EKF2 after 60 s without a fix: {with:.1} m, and {without:.1} m without the airspeed");
+    assert!(with < 60.0 && with < 0.5 * without, "{with} m, {without} m");
+}
+
+/// EKF2 finds its heading with the magnetometer where nothing else shows it: before the vehicle sets off.
+#[test]
+fn ekf2_finds_its_heading_with_a_magnetometer() {
+    let motion = PrescribedMotion::new(origin(), OnTheSpot(0.05));
+    let drive = drive(motion, receiver(), 30).with_other_sensors(&motion, Vec3::zeros());
+    let [_, ekf2] = &WITH_EVERY_SENSOR;
+    let (error, _) = heading_error(solutions(ekf2, &drive).last().unwrap(), &motion);
+    assert!(error.abs() < 5.0, "{error} degrees");
+}
+
+/// The magnetometer is turned with the IMU, or its heading would be wrong for an IMU that isn't mounted level.
+#[test]
+fn a_mount_changes_little_for_who_uses_a_magnetometer() {
+    let drive = drive(weave(), receiver(), 200).with_other_sensors(&weave(), Vec3::zeros());
+    let mount = UnitQuaternion::from_euler_angles(0.4, -0.6, 0.0);
+    let [level, mounted] = [
+        drive.clone().write("mag-level"),
+        drive.mounted(mount).write("mag-mounted"),
+    ];
+    for contender in &WITH_EVERY_SENSOR {
+        let [level, mounted] = [&level, &mounted].map(|log| {
+            let withhold = Withhold::KeepEvery(Micros(5 * SECOND));
+            score(contender, &contender.documented_defaults, log, withhold).unwrap()
+        });
+        let (level, mounted) = (level.errors.median, mounted.errors.median);
+        assert!(
+            (level - mounted).abs() < 0.3,
+            "{}: {level} m, {mounted} m",
+            contender.name
+        );
+    }
+}
+
+#[test]
+fn the_rates_of_the_other_sensors() {
+    let drive = drive(weave(), receiver(), 20).with_other_sensors(&weave(), Vec3::zeros());
+    let is_mag = |event: &SensorEvent| matches!(event.sample, SensorSample::Mag(_));
+    let rates = sensor_rates(&drive.without(is_mag).write("rates")).unwrap();
+    for ((name, rate), expected) in rates.into_iter().zip([5.0, 0.0, 5.0]) {
+        assert!((rate - expected).abs() < 0.1, "{name}: {rate} Hz");
+    }
 }
 
 /// Standing still, and turning on the spot at a steady rate, in rad/s.

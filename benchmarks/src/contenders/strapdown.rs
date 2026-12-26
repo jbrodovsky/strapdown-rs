@@ -4,7 +4,7 @@
 //! [`Tuning`] as they are.
 
 use strapdown::{Estimator, MeasurementReport, NavError, NavSolution, SensorEvent, StartState};
-use strapdown_cli::config::{EstimatorConfig, EstimatorKind};
+use strapdown_cli::config::{Date, EstimatorConfig, EstimatorKind};
 use strapdown_cli::replay::AnyIns;
 
 use super::{Contender, Navigator, Tuning};
@@ -21,6 +21,29 @@ pub(super) const CONTENDER: Contender = Contender {
         gnss_scale: 1.0,
     },
     start,
+};
+
+/// The same with a barometer and a magnetometer. It can't use an airspeed sensor.
+pub(super) const WITH_EVERY_SENSOR: Contender = Contender {
+    name: "strapdown, all",
+    start: |start, tuning| {
+        let config = EstimatorConfig {
+            baro: true,
+            mag: true,
+            ..config(tuning)
+        };
+        Ok(Box::new(Strapdown(AnyIns::new(&config, start, Some(FIELD_DATE))?)))
+    },
+    ..CONTENDER
+};
+
+/// The day for which the Earth's magnetic field is taken, whenever the log is from, because a log doesn't say.
+///
+/// The field turns by less than 0.2 degrees a year in most places, and EKF2 has one table for all years too.
+const FIELD_DATE: Date = Date {
+    year: 2026,
+    month: 1,
+    day: 1,
 };
 
 fn start(start: &StartState, tuning: &Tuning) -> Result<Box<dyn Navigator>, NavError> {
