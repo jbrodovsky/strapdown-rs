@@ -613,6 +613,29 @@ fn the_example_shows_which_of_its_filters_knows_its_imu() {
     assert_eq!(is_consistent, [true, false], "{batch}");
 }
 
+/// The other file that the guide shows.
+#[test]
+fn a_filter_that_learns_the_calibration_of_its_imu_knows_its_attitude_and_drifts_less() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/simulate-calibration.toml");
+    let mut scenario = Scenario::read(&path).unwrap();
+    scenario.runs.count = 40;
+    let batch = simulate(&scenario, threads(4)).unwrap();
+    let [without, with] = [0, 1].map(|index| {
+        let nees = batch.consistency(index).unwrap().moments[5].nees.attitude;
+        let of_run =
+            |run: &strapdown_cli::simulation::Run| run.results[index].as_ref().unwrap().errors.horizontal.largest;
+        let mut errors: Vec<_> = batch
+            .runs
+            .iter()
+            .map(|run| of_run(run).get::<length::meter>())
+            .collect();
+        errors.sort_by(f64::total_cmp);
+        (nees, errors[20])
+    });
+    assert!(without.0 > 10.0 && with.0 < 2.0, "{without:?} {with:?}");
+    assert!(with.1 < 0.7 * without.1, "{without:?} {with:?}");
+}
+
 /// A vehicle that can't be made ends the simulation, with its seed.
 #[test]
 fn a_vehicle_that_cannot_be_made_is_an_error() {

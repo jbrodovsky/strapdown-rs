@@ -377,6 +377,7 @@ fn the_example_has_the_documented_defaults() {
         mag_bias_walk_ut_per_sqrt_h: None,
         unmodeled_magnetic_field_ut: None,
         airspeed: false,
+        imu_calibration: false,
         least_airspeed_m_s: None,
         wind_walk_m_s_per_sqrt_s: None,
         sideslip_deg: None,

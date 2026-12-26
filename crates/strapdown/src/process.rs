@@ -13,7 +13,7 @@ use estimate::model::{GaussianProcess, LinearizeProcess, ProcessModel};
 use nalgebra::{Matrix3, RealField, SMatrix};
 
 use crate::earth::gravity_gradient;
-use crate::state::{WIND_STATES, first_states, narrow};
+use crate::state::{Groups, narrow, sensor_errors};
 use crate::{
     AccelBiasWalk, AccelNoise, BaroBiasWalk, GyroBiasWalk, GyroNoise, MagBiasWalk, Motion, NavState, WindWalk,
     earth_rate, mechanize,
@@ -94,7 +94,7 @@ impl<T: RealField + Copy, const E: usize, const N: usize> GaussianProcess<NavSta
 
     fn process_noise(&self, _: &NavState<T, E, N>, motion: &Motion) -> SMatrix<T, N, N> {
         let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
-        first_states::<N>(&noise_matrix(self, motion.duration.value)).map(narrow)
+        noise_matrix::<N>(self, motion.duration.value).map(narrow)
     }
 }
 
@@ -106,9 +106,11 @@ impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeProcess<NavSt
 }
 
 /// The process noise over `seconds`. White acceleration noise is integrated into velocity and
-/// position; every other state is a random walk (Groves section 14.2).
-fn noise_matrix(densities: &InsNoise, seconds: f64) -> SMatrix<f64, 21, 21> {
-    let mut noise = SMatrix::<f64, 21, 21>::zeros();
+/// position; every other state is a random walk (Groves section 14.2), except the calibration of the IMU, which is
+/// constant.
+fn noise_matrix<const N: usize>(densities: &InsNoise, seconds: f64) -> SMatrix<f64, N, N> {
+    let groups = Groups::present::<N>();
+    let mut noise = SMatrix::<f64, N, N>::zeros();
     let accel = densities.accel.si() * densities.accel.si();
     let variance = |density: f64| density * density * seconds;
     let position = accel * seconds * seconds * seconds / 3.0;
@@ -126,20 +128,27 @@ fn noise_matrix(densities: &InsNoise, seconds: f64) -> SMatrix<f64, 21, 21> {
     noise
         .fixed_view_mut::<3, 3>(12, 12)
         .fill_diagonal(variance(densities.gyro_bias.si()));
-    noise
-        .fixed_view_mut::<1, 1>(15, 15)
-        .fill(variance(densities.baro_bias.si()));
-    noise
-        .fixed_view_mut::<3, 3>(16, 16)
-        .fill_diagonal(variance(densities.mag_bias.si()));
-    noise
-        .fixed_view_mut::<2, 2>(WIND_STATES, WIND_STATES)
-        .fill_diagonal(variance(densities.wind.si()));
+    if let Some(start) = groups.baro {
+        noise
+            .fixed_view_mut::<1, 1>(start, start)
+            .fill(variance(densities.baro_bias.si()));
+    }
+    if let Some(start) = groups.mag {
+        noise
+            .fixed_view_mut::<3, 3>(start, start)
+            .fill_diagonal(variance(densities.mag_bias.si()));
+    }
+    if let Some(start) = groups.wind {
+        noise
+            .fixed_view_mut::<2, 2>(start, start)
+            .fill_diagonal(variance(densities.wind.si()));
+    }
     noise
 }
 
 /// The derivative of one three-element block of the next error state with respect to each block of
-/// the present one. The extra states do not move the navigation states.
+/// the present one. Of the extra states, only the calibration of the IMU moves the navigation states, and it does so as a
+/// bias that changes with the motion.
 struct Row {
     position: Matrix3<f64>,
     velocity: Matrix3<f64>,
@@ -149,13 +158,34 @@ struct Row {
 }
 
 impl Row {
-    /// Writes this row into `jacobian`, starting at row `start`.
-    fn write<const N: usize>(&self, jacobian: &mut SMatrix<f64, N, N>, start: usize) {
+    /// Writes this row for `motion` into `jacobian`, starting at row `start`.
+    fn write<const N: usize>(&self, jacobian: &mut SMatrix<f64, N, N>, start: usize, motion: &Motion) {
         jacobian.fixed_view_mut::<3, 3>(start, 0).copy_from(&self.position);
         jacobian.fixed_view_mut::<3, 3>(start, 3).copy_from(&self.velocity);
         jacobian.fixed_view_mut::<3, 3>(start, 6).copy_from(&self.attitude);
         jacobian.fixed_view_mut::<3, 3>(start, 9).copy_from(&self.accel_bias);
         jacobian.fixed_view_mut::<3, 3>(start, 12).copy_from(&self.gyro_bias);
+        let Some(calibration) = Groups::present::<N>().calibration else {
+            return;
+        };
+        let seconds = motion.duration.value;
+        // In no time nothing moves, and there is nothing to divide by.
+        if seconds <= 0.0 {
+            return;
+        }
+        let of_accel = motion
+            .velocity
+            .si()
+            .iter()
+            .map(|change| self.accel_bias * (change / seconds));
+        let of_gyro = motion
+            .rotation
+            .si()
+            .iter()
+            .map(|turn| self.gyro_bias * (turn / seconds));
+        for (column, block) in (calibration..).step_by(3).zip(of_accel.chain(of_gyro)) {
+            jacobian.fixed_view_mut::<3, 3>(start, column).copy_from(&block);
+        }
     }
 }
 
@@ -167,9 +197,9 @@ fn ins_jacobian<T: RealField + Copy, const E: usize, const N: usize>(
 ) -> SMatrix<f64, N, N> {
     let velocity = velocity_row(state, motion);
     let mut jacobian = SMatrix::<f64, N, N>::identity();
-    position_row(&velocity, motion.duration.value).write(&mut jacobian, 0);
-    velocity.write(&mut jacobian, 3);
-    attitude_row(state, motion).write(&mut jacobian, 6);
+    position_row(&velocity, motion.duration.value).write(&mut jacobian, 0, motion);
+    velocity.write(&mut jacobian, 3, motion);
+    attitude_row(state, motion).write(&mut jacobian, 6, motion);
     jacobian
 }
 
@@ -180,8 +210,8 @@ fn velocity_row<T: RealField + Copy, const E: usize, const N: usize>(
 ) -> Row {
     let seconds = motion.duration.value;
     let attitude = attitude_matrix(state);
-    let bias_change = state.accel_bias().si() * seconds;
-    let specific_force_change = attitude * (motion.velocity.si() - bias_change);
+    let (_, bias_change) = sensor_errors(state, motion);
+    let specific_force_change = attitude * (motion.velocity - bias_change).si();
     Row {
         position: gravity_gradient(&state.position) * seconds,
         velocity: Matrix3::identity() - earth_rate().si().cross_matrix() * (2.0 * seconds),
@@ -210,8 +240,8 @@ fn attitude_row<T: RealField + Copy, const E: usize, const N: usize>(
     motion: &Motion,
 ) -> Row {
     let seconds = motion.duration.value;
-    let rotation = motion.rotation.si() - state.gyro_bias().si() * seconds;
-    let turned = Matrix3::identity() + rotation.cross_matrix() * 0.5;
+    let (bias_turn, _) = sensor_errors(state, motion);
+    let turned = Matrix3::identity() + (motion.rotation - bias_turn).si().cross_matrix() * 0.5;
     Row {
         position: Matrix3::zeros(),
         velocity: Matrix3::zeros(),
@@ -230,7 +260,7 @@ pub(crate) fn attitude_matrix<T: RealField + Copy, const E: usize, const N: usiz
 
 /// A tilted, moving state with every bias, for the tests of the models.
 #[cfg(test)]
-pub(crate) fn sample_state() -> crate::NavState21<f64> {
+pub(crate) fn sample_state() -> crate::NavState39<f64> {
     use uom::si::f64::{Angle, Length};
     use uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, velocity};
 
@@ -259,18 +289,22 @@ pub(crate) fn sample_state() -> crate::NavState21<f64> {
     .with_wind(crate::Vec3::north_east_down::<velocity::meter_per_second>(
         6.0, -8.0, 0.0,
     ))
+    .with_imu_calibration(&crate::ImuCalibration {
+        accel: Matrix3::new(3.0, -1.0, 2.0, 0.5, -2.0, 1.0, 0.0, 2.0, 4.0) * 1e-3,
+        gyro: Matrix3::new(-5.0, 4.0, 1.0, 2.0, 3.0, -4.0, 1.0, 0.0, 2.0) * 1e-3,
+    })
 }
 
 /// The Jacobian of `model` at [`sample_state`], by central differences through `boxplus` and `boxminus`.
 #[cfg(test)]
-fn measurement_differences<M, const R: usize>(model: &M) -> SMatrix<f64, R, 21>
+fn measurement_differences<M, const R: usize>(model: &M) -> SMatrix<f64, R, 39>
 where
-    M: estimate::model::GaussianMeasurement<crate::NavState21<f64>>,
+    M: estimate::model::GaussianMeasurement<crate::NavState39<f64>>,
     M::Z: estimate::manifold::Manifold<Scalar = f64, Dim = nalgebra::Const<R>>,
 {
     use estimate::manifold::Manifold;
 
-    let mut jacobian = SMatrix::<f64, R, 21>::zeros();
+    let mut jacobian = SMatrix::<f64, R, 39>::zeros();
     for (index, mut column) in jacobian.column_iter_mut().enumerate() {
         let size = match index {
             0..3 => 10.0,
@@ -279,7 +313,7 @@ where
             16..19 => 1e-10,
             _ => 1e-4,
         };
-        let mut step = nalgebra::SVector::<f64, 21>::zeros();
+        let mut step = nalgebra::SVector::<f64, 39>::zeros();
         step[index] = size;
         let forward = model.observe(&sample_state().boxplus(&step));
         let backward = model.observe(&sample_state().boxplus(&-step));
@@ -292,7 +326,7 @@ where
 #[cfg(test)]
 pub(crate) fn assert_jacobian_matches<M, const R: usize>(name: &str, model: &M)
 where
-    M: estimate::model::LinearizeMeasurement<crate::NavState21<f64>>,
+    M: estimate::model::LinearizeMeasurement<crate::NavState39<f64>>,
     M::Z: estimate::manifold::Manifold<Scalar = f64, Dim = nalgebra::Const<R>>,
 {
     let analytic = model.observation_jacobian(&sample_state()).unwrap();
@@ -312,10 +346,10 @@ mod tests {
     use crate::state::narrow;
     use crate::{
         AccelBiasWalk, AccelNoise, BaroBiasWalk, GyroBiasWalk, GyroNoise, MagBiasWalk, Motion, NavState, NavState15,
-        NavState21, Vec3, WindWalk, mechanize,
+        NavState39, Vec3, WindWalk, mechanize,
     };
 
-    type Matrix21 = SMatrix<f64, 21, 21>;
+    type Matrix39 = SMatrix<f64, 39, 39>;
 
     /// The numbers are in SI units.
     const NOISE: InsNoise = InsNoise {
@@ -337,15 +371,15 @@ mod tests {
     }
 
     /// The transition Jacobian by central differences through `boxplus` and `boxminus`.
-    fn differences(start: &NavState21<f64>, transition: impl Fn(&NavState21<f64>) -> NavState21<f64>) -> Matrix21 {
-        let mut jacobian = Matrix21::zeros();
+    fn differences(start: &NavState39<f64>, transition: impl Fn(&NavState39<f64>) -> NavState39<f64>) -> Matrix39 {
+        let mut jacobian = Matrix39::zeros();
         for (index, mut column) in jacobian.column_iter_mut().enumerate() {
             let size = match index {
                 0..3 => 10.0,
                 3..6 => 0.01,
                 _ => 1e-4,
             };
-            let mut step = SVector::<f64, 21>::zeros();
+            let mut step = SVector::<f64, 39>::zeros();
             step[index] = size;
             let forward = transition(&start.boxplus(&step));
             let backward = transition(&start.boxplus(&-step));
@@ -373,7 +407,14 @@ mod tests {
         assert_eq!(NOISE.transition(&start, &motion()), mechanize(&start, &motion()));
     }
 
-    fn assert_is_a_covariance(noise: &Matrix21) {
+    #[test]
+    fn in_no_time_no_error_changes() {
+        let (nothing, _) = motion().split(0.0);
+        let jacobian = NOISE.transition_jacobian(&state(), &nothing).unwrap();
+        assert_eq!(jacobian, Matrix39::identity());
+    }
+
+    fn assert_is_a_covariance(noise: &Matrix39) {
         assert_eq!(*noise, noise.transpose());
         let smallest = noise.symmetric_eigen().eigenvalues.min();
         assert!(smallest > -1e-12 * noise.amax(), "eigenvalue {smallest}");
@@ -386,7 +427,7 @@ mod tests {
             duration: Time::new::<time::second>(seconds),
             ..motion()
         };
-        let noise: Matrix21 = NOISE.process_noise(&state(), &motion);
+        let noise: Matrix39 = NOISE.process_noise(&state(), &motion);
         assert_is_a_covariance(&noise);
         let variances = [
             (0, 0.05 * 0.05 * seconds * seconds * seconds / 3.0),
@@ -422,10 +463,10 @@ mod tests {
         let (first, second) = whole.split(0.5);
         let start = state();
         let middle = NOISE.transition(&start, &first);
-        let half: Matrix21 = NOISE.process_noise(&start, &first);
+        let half: Matrix39 = NOISE.process_noise(&start, &first);
         let transition = NOISE.transition_jacobian(&middle, &second).unwrap();
         let halves = transition * half * transition.transpose() + half;
-        let whole: Matrix21 = NOISE.process_noise(&start, &whole);
+        let whole: Matrix39 = NOISE.process_noise(&start, &whole);
         for (row, column) in [(0, 0), (0, 3), (3, 0), (3, 3)] {
             let expected = whole.fixed_view::<3, 3>(row, column);
             let error = (halves.fixed_view::<3, 3>(row, column) - expected).amax();

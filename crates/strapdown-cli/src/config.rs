@@ -39,8 +39,8 @@ use strapdown::uom::si::magnetic_flux_density::microtesla;
 use strapdown::uom::si::velocity::meter_per_second;
 use strapdown::uom::si::{acceleration, angular_velocity, length};
 use strapdown::{
-    AccelBiasWalk, AccelNoise, BaroBiasWalk, BiasSigmas, Body, GateConfig, GyroBiasWalk, GyroNoise, InsConfig,
-    InsNoise, MagBiasWalk, Micros, Movement, NavError, Position, StartState, Vec3, WindWalk,
+    AccelBiasWalk, AccelNoise, BaroBiasWalk, BiasSigmas, Body, CalibrationSigmas, GateConfig, GyroBiasWalk, GyroNoise,
+    InsConfig, InsNoise, MagBiasWalk, Micros, Movement, NavError, Position, StartState, Vec3, WindWalk,
 };
 use strapdown_physics::ImuModel;
 
@@ -436,6 +436,12 @@ pub struct EstimatorConfig {
     /// without `airspeed`. See [`InsConfig::sideslip`].
     #[serde(default)]
     pub sideslip_deg: Option<f64>,
+    /// Whether the estimator also learns the [scale errors and the misalignment](strapdown::ImuCalibration) of the IMU,
+    /// from how the vehicle turns and accelerates while it has fixes. It starts from those that are usual for
+    /// [`imu`](Self::imu), or for a cheap one that nobody has calibrated. That makes 18 states more, and each step of the
+    /// filter takes several times as long.
+    #[serde(default)]
+    pub imu_calibration: bool,
     /// For a vehicle on the ground: whether to make use of it when it [stands still](InsConfig::standstill). The noise at
     /// rest and the deviations of the biases at the start say what counts as standing.
     #[serde(default)]
@@ -575,6 +581,7 @@ impl EstimatorConfig {
             mag_bias_walk_ut_per_sqrt_h: None,
             unmodeled_magnetic_field_ut: None,
             airspeed: false,
+            imu_calibration: false,
             least_airspeed_m_s: None,
             wind_walk_m_s_per_sqrt_s: None,
             sideslip_deg: None,
@@ -677,6 +684,12 @@ impl EstimatorConfig {
             .map_or((ACCEL_BIAS_WALK, GYRO_BIAS_WALK), |noise| {
                 (noise.accel_bias_walk.si(), noise.gyro_bias_walk.si())
             })
+    }
+
+    /// How large the scale errors and the misalignment of [`imu`](Self::imu) usually are.
+    pub(crate) fn calibration_sigmas(&self) -> CalibrationSigmas {
+        self.imu
+            .map_or_else(CalibrationSigmas::default, |model| model.filter_noise().calibration)
     }
 
     /// Checks the settings of the gate, which only make sense if it is on.
