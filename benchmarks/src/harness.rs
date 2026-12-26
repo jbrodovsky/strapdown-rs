@@ -19,6 +19,7 @@ use strapdown_cli::log::{LogError, LogReader};
 use strapdown_cli::score::{ErrorSummary, Withhold, Withholding, score_estimator};
 
 use crate::contenders::{Contender, Navigator, Tuning};
+use crate::degradation::Degraded;
 
 /// How long at the beginning of each run a contender gets every fix and nothing counts. PX4's EKF2 needs
 /// this to check the receiver and to find its heading, which it often can't from a fix every few seconds.
@@ -238,6 +239,7 @@ pub(crate) struct Validity {
 /// A contender during one run, in body axes that are level at its start.
 pub(crate) struct Entrant {
     navigator: Box<dyn Navigator>,
+    sensors: Degraded,
     /// From the body axes of the recording to those that the navigator gets.
     level: Rot<Body, Body>,
     /// When the solutions begin to count.
@@ -282,6 +284,7 @@ impl Entrant {
         };
         Ok(Self {
             navigator: (contender.start)(&levelled, tuning)?,
+            sensors: Degraded::new(tuning.degradation),
             level,
             settled_at: Micros(start.time.0.saturating_add(SETTLING.0)),
             validity: Rc::clone(validity),
@@ -304,10 +307,9 @@ impl Entrant {
         }
         Ok(())
     }
-}
 
-impl Estimator for Entrant {
-    fn handle(&mut self, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
+    /// Gives the navigator what it gets of `event`, in its own axes.
+    fn hand_over(&mut self, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
         let mut levelled = *event;
         match &mut levelled.sample {
             SensorSample::Imu(increment) => {
@@ -322,6 +324,15 @@ impl Estimator for Entrant {
         self.navigator.handle(&levelled, report)?;
         if matches!(event.sample, SensorSample::Imu(_)) {
             self.check_solution()?;
+        }
+        Ok(())
+    }
+}
+
+impl Estimator for Entrant {
+    fn handle(&mut self, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
+        for event in self.sensors.pass(event) {
+            self.hand_over(&event, report)?;
         }
         Ok(())
     }

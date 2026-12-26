@@ -59,7 +59,9 @@ use std::collections::VecDeque;
 use std::f64::consts::PI;
 
 use ::ekf2::types::{AirspeedSample, BaroSample, GnssSample, ImuSample, MagSample};
-use ::ekf2::{ControlStatus, Ekf, GnssControl, HeightReference, ImuControl, MagCheckControl, SolnStatus};
+use ::ekf2::{
+    ControlStatus, Ekf, EkfConfig, EkfError, GnssControl, HeightReference, ImuControl, MagCheckControl, SolnStatus,
+};
 use strapdown::nalgebra::{Matrix3, Quaternion, UnitQuaternion, Vector3, Vector4};
 use strapdown::uom::si::f64::{Angle, Length, Pressure};
 use strapdown::uom::si::{
@@ -72,6 +74,7 @@ use strapdown::{
 };
 
 use super::{Contender, Navigator, Test, Tuning, components, fix_position, fix_velocity, parts, report_of, vector};
+use crate::degradation::Degradation;
 
 /// PX4's EKF2, in the version that `ekf2` 0.2.0 contains, which finds its heading by itself.
 pub(super) const CONTENDER: Contender = Contender {
@@ -84,6 +87,7 @@ pub(super) const CONTENDER: Contender = Contender {
         accel_bias_walk: 3e-4,
         gyro_bias_walk: 1e-4,
         gnss_scale: 1.0,
+        degradation: Degradation::NONE,
     },
     start: |start, tuning| Ok(Box::new(Ekf2::new(start, tuning)?)),
 };
@@ -140,6 +144,8 @@ const LEAD_IN_FIXES: Micros = Micros(200_000);
 const HEALTHY_IN_LEAD_IN: Micros = Micros(1_000_000);
 const HEALTHY: Micros = Micros(10_000_000);
 
+/// How much further back than the latest fix its buffers reach, in ms.
+const DELAY_MARGIN: f32 = 100.0;
 /// The gravity that it calculates with, in m/s^2.
 const GRAVITY: f64 = 9.806_65;
 
@@ -262,9 +268,20 @@ impl Navigator for Ekf2 {
     }
 }
 
+/// EKF2 with buffers for fixes that are as late as `delay`. They can't grow later.
+fn with_room_for(delay: Micros) -> Result<Ekf<'static>, EkfError> {
+    if delay == Micros(0) {
+        return Ekf::new();
+    }
+    Ekf::with_config(EkfConfig {
+        predict_interval_us: STEP.0 as i32,
+        delay_max_ms: (delay.as_seconds() * 1e3) as f32 + DELAY_MARGIN,
+    })
+}
+
 impl Ekf2 {
     fn new(start: &StartState, tuning: &Tuning) -> Result<Self, NavError> {
-        let mut filter = Ekf::new().map_err(|_| NavError::Invalid {
+        let mut filter = with_room_for(tuning.degradation.gnss_delay).map_err(|_| NavError::Invalid {
             what: "the memory for EKF2",
         })?;
         apply_firmware_defaults(&mut filter);
