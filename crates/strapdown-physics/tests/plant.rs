@@ -178,6 +178,7 @@ where
 fn every_sensor() -> SensorErrors {
     SensorErrors {
         gnss: Some(GnssErrors {
+            sky: None,
             position_ned: [1.5, 2.0, 3.0].map(meters),
             velocity_ned: [0.1, 0.15, 0.2].map(Velocity::new::<velocity::meter_per_second>),
             interval: Micros(100_000),

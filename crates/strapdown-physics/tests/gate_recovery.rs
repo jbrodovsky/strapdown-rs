@@ -92,6 +92,7 @@ fn imu_errors() -> ImuErrors {
 
 fn gnss_errors() -> GnssErrors {
     GnssErrors {
+        sky: None,
         position_ned: [4.0, 4.0, 8.0].map(Length::new::<length::meter>),
         velocity_ned: [0.1, 0.1, 0.2].map(Velocity::new::<velocity::meter_per_second>),
         interval: Micros(1_000_000),

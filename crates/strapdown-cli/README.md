@@ -140,12 +140,12 @@ key or part is an error, and nothing runs.
 | | `from_s`, `until_s` | when that begins and ends, s after the start of the run: a fix at `from_s` itself isn't off, and one at `until_s` is | required, the end of the run |
 | `[[estimator]]` | `kind` | `"ekf"` or `"ukf"` | required |
 | | `name` | what the output calls it; no two may be the same | its kind |
-| | `imu` | which IMU it is, for its noise: `"lsm6dso"`, `"icm42688p"`, `"bmi088"` or `"adis16495"` | none |
+| | `imu` | which IMU it is, for its noise: a part such as `"bmi088"`, or a grade such as `"tactical"`. [`[sensors]`](#simulating-many-runs) has all | none |
 | | `imu_noise_scale` | factor on the noise of that IMU, because the vehicle shakes it; only with `imu` | 1.0 |
 | | `accel_noise_m_s2_per_sqrt_hz` | accelerometer noise, m/s²/√Hz | that of `imu`, or 0.05 |
 | | `gyro_noise_rad_s_per_sqrt_hz` | gyroscope noise, rad/s/√Hz | that of `imu`, or 1e-3 |
-| | `accel_bias_walk_m_s2_per_sqrt_s` | random walk of the accelerometer bias, m/s²/√s | 1e-3 |
-| | `gyro_bias_walk_rad_s_per_sqrt_s` | random walk of the gyroscope bias, rad/s/√s | 1e-5 |
+| | `accel_bias_walk_m_s2_per_sqrt_s` | random walk of the accelerometer bias, m/s²/√s | that of `imu` if it is known, or 1e-3 |
+| | `gyro_bias_walk_rad_s_per_sqrt_s` | random walk of the gyroscope bias, rad/s/√s | that of `imu` if it is known, or 1e-5 |
 | | `gnss_scale` | factor on the standard deviations that the receiver states, for position and velocity | 1.0 |
 | | `gnss_lasting_error_ned_m` | how far off the receiver is for longer than one fix, m along north, east and down. It is added to the stated uncertainty of the position, and changes nothing else | `[0, 0, 0]` |
 | | `gnss_lever_arm_m` | from the point that is navigated to the antenna, m along the axes of the log's IMU data: `[x, y, z]`. For a phone recording these are the phone's own, not the vehicle's | `[0, 0, 0]` |
@@ -381,14 +381,21 @@ An unknown key is an error. These are all of them, and what they are if they are
 | `wind_ned_m_s` | needed | towards the north, the east and down |
 | `gusts` | none | `speed_at_20_feet_m_s`, `height_above_ground_m` and `airspeed_m_s` |
 | **`[sensors]`** | | |
-| `imu` | needed | `lsm6dso`, `icm42688p`, `bmi088` or `adis16495` |
+| `imu` | needed | a part: `lsm6dso`, `icm20602`, `icm20649`, `icm20689`, `icm42688p`, `bmi055`, `bmi088`, `adis16448`, `adis16470` or `adis16495`. Or a typical one of a grade: `consumer`, `industrial`, `tactical`, `navigation` or `strategic` |
 | `imu_noise_scale` | 1 | what the noise is multiplied by, because the vehicle shakes |
 | `imu_interval_s` | 0.01 | no other sensor can be faster |
-| `accel_bias_walk_m_s2_per_sqrt_s`, `gyro_bias_walk_rad_s_per_sqrt_s` | 0 | |
+| `accel_bias_walk_m_s2_per_sqrt_s`, `gyro_bias_walk_rad_s_per_sqrt_s` | that of the grade, or 0 for a part | |
 | **`[sensors.gnss]`** | no receiver | |
-| `position_ned_m`, `velocity_ned_m_s` | 1.5, 1.5, 3 and 0.1, 0.1, 0.2 | standard deviations |
+| `position_ned_m`, `velocity_ned_m_s` | 1.5, 1.5, 3 and 0.1, 0.1, 0.2, or 0 with a sky | standard deviations |
 | `interval_s`, `delay_s` | 1, 0 | |
 | `lever_arm_m` | 0, 0, 0 | forward, right and down |
+| **`[sensors.gnss.sky]`** | none | the satellites, and the errors of the ranges to them |
+| `systems` | `gps_and_galileo` | or `gps` or `all` |
+| `mask_deg` | 10 | no lower satellite is used |
+| `multipath`, `multipath_time_constant_s` | 2 and 60 | errors from reflected signals, in those of an airliner, and how long they last |
+| `ionosphere_m` | 1 | what a correction leaves of the delay straight up. 0 for a receiver with two frequencies |
+| `starts_at_h` | another one in every run | when the run begins in the days of the satellites |
+| **`[sensors.gnss.sky.street]`** | none | `direction_deg`, `width_m` and `height_m` of the houses, all needed |
 | **`[sensors.gnss.lasting]`** | none | the errors that last from one fix to the next |
 | `position_ned_m`, `position_time_constant_s` | 3.5, 3.5, 5.25 and 100 | standard deviations, and how long until 1/e is left |
 | `velocity_ned_m_s`, `velocity_time_constant_s` | 0, 0, 0 and 10 | |
@@ -398,7 +405,7 @@ An unknown key is an error. These are all of them, and what they are if they are
 | **`[sensors.mag]`** | no magnetometer | `noise_ut` is 0.015 and `interval_s` 0.01 |
 | **`[start]`** | | standard deviations of the errors at the start, which the estimators are told |
 | `position_m`, `velocity_m_s`, `tilt_deg`, `heading_deg` | 2, 0.2, 1, 2 | |
-| `accel_bias_m_s2`, `gyro_bias_rad_s`, `baro_bias_m`, `mag_bias_ut` | 0.03, 0.001, 4, 0.5 | the sensors have them too |
+| `accel_bias_m_s2`, `gyro_bias_rad_s`, `baro_bias_m`, `mag_bias_ut` | 0.03, 0.001, 4, 0.5 | the sensors have them too. The first two are those of the grade, if `imu` is one |
 | **`[[fault]]`** | none | lasts from `from_s` to `until_s`, or to the end |
 | `kind = "outage"` | | silences the `sensor`: `gnss`, `baro` or `mag` |
 | `kind = "gnss_offset"` | | moves the fixes by `offset_ned_m` |
