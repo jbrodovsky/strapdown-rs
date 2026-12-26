@@ -6,7 +6,7 @@
 use estimate::FilterError;
 use estimate::consistency::chi_squared_quantile;
 use estimate::model::{GaussianMeasurement, LinearizeMeasurement, MeasurementModel};
-use nalgebra::{RealField, SMatrix, SVector, Vector3};
+use nalgebra::{Matrix3, RealField, SMatrix, SVector, Vector3};
 use uom::si::f64::{Time, Velocity};
 use uom::si::velocity::meter_per_second;
 
@@ -178,17 +178,30 @@ impl Rest {
 }
 
 /// What the IMU of a vehicle that stands in `state` would read over the interval of `measured`.
-fn increment_at_rest<T: RealField + Copy, const E: usize, const N: usize>(
+pub(super) fn increment_at_rest<T: RealField + Copy, const E: usize, const N: usize>(
     state: &NavState<T, E, N>,
     measured: &ImuIncrement,
 ) -> ImuIncrement {
     let to_body = state.attitude.inverse();
     let duration = measured.interval.as_time();
+    let mut rate = to_body * earth_rate() + state.gyro_bias();
+    let mut force = to_body * -gravity(&state.position) + state.accel_bias();
+    if let Some(calibration) = state.imu_calibration() {
+        rate = Vec3::from_si(miscalibrated(&calibration.gyro, rate.si()));
+        force = Vec3::from_si(miscalibrated(&calibration.accel, force.si()));
+    }
     ImuIncrement {
-        angle: (to_body * earth_rate() + state.gyro_bias()) * duration,
-        velocity: (to_body * -gravity(&state.position) + state.accel_bias()) * duration,
+        angle: rate * duration,
+        velocity: force * duration,
         interval: measured.interval,
     }
+}
+
+/// The reading of which [`mechanize`](crate::mechanize) makes `calibrated`. It takes out `calibration` times the reading, not
+/// times the true motion, so this is a series, whose terms get smaller by a factor of a hundred or more.
+fn miscalibrated(calibration: &Matrix3<f64>, calibrated: &Vector3<f64>) -> Vector3<f64> {
+    let first = calibrated + calibration * calibrated;
+    calibrated + calibration * first
 }
 
 /// The model of the velocity of a vehicle that stands in `state`. What it measures is zero.

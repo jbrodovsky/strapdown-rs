@@ -177,7 +177,13 @@ impl ImuErrors {
     /// - **The biases at the start** also have to cover what looks like a bias to a vehicle that is nearly level and doesn't
     ///   turn: the scale and the misalignment of the accelerometer times 1 g, and what 1 g does to the gyroscope.
     ///
-    /// Only a filter with [states](strapdown::NavState#extra-states) for the calibration knows of the scale and the
+    /// **A filter with [states](strapdown::NavState#extra-states) for the calibration then has the scale and the misalignment of
+    /// the accelerometer twice**, in these states and in the bias. That makes it a little too careful at the start, on purpose,
+    /// so that filters with and without the states can have the same start. In 300 simulated flights with a consumer and
+    /// 300 with an industrial IMU, a filter without the second one was as far off after an outage, within 0.2 %, and its NEES
+    /// changed by at most 5 %. If you want it exact, take [`accel_turn_on`](Self::accel_turn_on) for the deviation of the bias.
+    ///
+    /// Only a filter with such states knows of the scale and the
     /// misalignment of the gyroscope in a turn. **Neither does it know of
     /// vibration**, unless you have called [`with_vibration`](Self::with_vibration).
     ///

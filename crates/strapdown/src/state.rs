@@ -213,6 +213,10 @@ impl Groups {
 ///
 /// A [`NavState`] with [states](NavState#extra-states) for it learns it in flight, from how the vehicle turns and
 /// accelerates while it has fixes.
+///
+/// **The numbers have to be small**, of a few percent at most. The mechanization multiplies the matrices by what the IMU reads
+/// instead of by the true motion, which leaves out their squares: with 1 %, that is 0.01 % of the motion. For an IMU that is off
+/// by more, correct the readings before the [`Ins`](crate::Ins) gets them.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ImuCalibration {
     /// That of the accelerometer, along forward, right and down.

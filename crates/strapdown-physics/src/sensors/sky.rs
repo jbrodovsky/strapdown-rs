@@ -1,5 +1,7 @@
 //! The satellites over a GNSS receiver, and the errors of its fixes that follow from where they are.
 
+use core::f64::consts::FRAC_PI_2;
+
 use rand_chacha::ChaCha12Rng;
 use strapdown::nalgebra::{Matrix3, Matrix4, SVector, Vector3, Vector4};
 use strapdown::uom::si::f64::{Angle, Length, Time, Velocity};
@@ -66,7 +68,7 @@ use super::{check_magnitudes, gauss_markov_step, normals};
 pub struct GnssSky {
     /// Whose satellites the receiver uses.
     pub systems: GnssSystems,
-    /// It uses no satellite that is lower than this above the horizon.
+    /// It uses no satellite that is lower than this above the horizon: from 0° to 90°.
     pub mask: Angle,
     /// The houses on both sides, or `None` for an open sky.
     pub street: Option<Street>,
@@ -281,6 +283,12 @@ impl GnssSky {
                 self.starts_at.map_or(0.0, |time| time.value),
             ],
         )?;
+        // An angle of 90° can be off in its last bits.
+        if self.mask.value > FRAC_PI_2 + 1e-9 {
+            return Err(NavError::Invalid {
+                what: "gnss sky: the mask must be from 0 to 90 degrees",
+            });
+        }
         check_magnitudes("gnss sky: the size of the street", &street)?;
         let direction = self.street.map_or(0.0, |street| street.direction.value);
         if !direction.is_finite() {
@@ -740,6 +748,16 @@ mod tests {
     fn numbers_that_cannot_be_used_are_refused() {
         let open = GnssSky::open(GnssSystems::Gps);
         assert!(open.check().is_ok());
+        let with_mask = |degrees| GnssSky {
+            mask: Angle::new::<angle::degree>(degrees),
+            ..open
+        };
+        assert!([0.0, 90.0].iter().all(|degrees| with_mask(*degrees).check().is_ok()));
+        assert!(
+            [-1.0, 90.1, 180.0]
+                .iter()
+                .all(|degrees| with_mask(*degrees).check().is_err())
+        );
         let silent = GnssSky {
             range_noise: Length::default(),
             ..open
