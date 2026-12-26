@@ -569,7 +569,8 @@ pub(crate) fn root_cause(error: ReplayError, log: &mut LogReader) -> ReplayError
 ///
 /// # Errors
 ///
-/// Returns a [`ReplayError`], and leaves no output, if a setting of an estimator cannot be used, or if
+/// Returns a [`ReplayError`], and leaves no output, if a setting of an estimator, of [`withhold`](ReplayConfig::withhold) or
+/// of [`corrupt`](ReplayConfig::corrupt) cannot be used, if a fix is at no place to which an error can be added, or if
 /// [`replay_estimators`] fails.
 ///
 /// # Examples
@@ -812,7 +813,7 @@ fn replay_runs(
     let mut starts = starts.iter().copied();
     while let Some((mut start, events)) = log.next_segment()? {
         recorder.vehicle = events.vehicle();
-        let mut run = ChangedRun::new(events, &start, &mut changes);
+        let mut run = ChangedRun::new(events, &start, &mut changes)?;
         if let Some(at_rest) = starts.next().flatten() {
             start = at_rest;
             pass_over(&mut run, start.time)?;

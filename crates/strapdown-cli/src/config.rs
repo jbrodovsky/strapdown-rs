@@ -43,9 +43,9 @@ use strapdown::{
 use strapdown_physics::ImuModel;
 
 use crate::replay::ReplayError;
-use crate::scenario::{Fault, GnssLasting};
+use crate::scenario::GnssLasting;
 use crate::score::Withhold;
-use crate::simulation::faults::Lasting;
+use crate::simulation::faults::Period;
 
 /// A day. A config file has it without quotes: `date = 2026-06-21`.
 pub use toml::value::Date;
@@ -192,8 +192,6 @@ pub enum Source {
 /// # Examples
 ///
 /// ```
-/// use std::path::Path;
-///
 /// use strapdown_cli::config::WithholdFixes;
 ///
 /// // A minute with fixes, then half a minute without, and so on.
@@ -245,7 +243,8 @@ impl WithholdFixes {
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CorruptFixes {
-    /// What the random numbers are drawn from: the same seed gives the same errors. The default is 0.
+    /// What the random numbers are drawn from: the same seed gives the same errors. Each run of the log has numbers of its
+    /// own. The default is 0.
     pub seed: u64,
     /// The standard deviations of noise of the position along north, east and down, in metres. It is new in every fix. The
     /// default is 0.
@@ -259,6 +258,9 @@ pub struct CorruptFixes {
 }
 
 /// Some time in which the positions of the fixes are off by the same distance, and don't say so.
+///
+/// It is about the fixes that were measured after `from_s` and up to `until_s`, as with a
+/// [`Fault`](crate::scenario::Fault). So one at `from_s` itself is not off, and one at `until_s` is.
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FixOffset {
@@ -271,32 +273,33 @@ pub struct FixOffset {
     pub until_s: Option<f64>,
 }
 
+/// A [`FixOffset`] whose numbers can be used.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Offset {
+    pub(crate) ned_m: [f64; 3],
+    pub(crate) period: Period,
+}
+
 impl CorruptFixes {
     /// The offsets, if their numbers can be used.
-    pub(crate) fn offsets(&self) -> Result<Vec<Lasting>, NavError> {
-        self.offset.iter().map(FixOffset::fault).collect()
+    pub(crate) fn offsets(&self) -> Result<Vec<Offset>, NavError> {
+        self.offset.iter().map(FixOffset::checked).collect()
     }
 }
 
 impl FixOffset {
-    fn fault(&self) -> Result<Lasting, NavError> {
-        let Self {
-            offset_ned_m,
-            from_s,
-            until_s,
-        } = *self;
-        if !offset_ned_m.iter().all(|distance| distance.is_finite()) {
+    fn checked(&self) -> Result<Offset, NavError> {
+        if !self.offset_ned_m.iter().all(|distance| distance.is_finite()) {
             return Err(NavError::NonFinite {
                 what: "corrupt.offset.offset_ned_m",
             });
         }
-        Lasting::new(Fault::GnssOffset {
-            offset_ned_m,
-            from_s,
-            until_s,
-        })
-        .ok_or(NavError::Invalid {
+        let period = Period::from_seconds(self.from_s, self.until_s).ok_or(NavError::Invalid {
             what: "corrupt.offset: from_s must be zero or more seconds, and until_s later",
+        })?;
+        Ok(Offset {
+            ned_m: self.offset_ned_m,
+            period,
         })
     }
 }

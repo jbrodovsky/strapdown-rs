@@ -137,7 +137,7 @@ key or part is an error, and nothing runs.
 | `[corrupt.lasting]` | `position_ned_m`, `position_time_constant_s` | standard deviations of an added error of the position that lasts, m, and for how long, s | `[3.5, 3.5, 5.25]`, 100 |
 | | `velocity_ned_m_s`, `velocity_time_constant_s` | the same for the velocity, m/s and s | `[0, 0, 0]`, 10 |
 | `[[corrupt.offset]]` | `offset_ned_m` | how far all positions are off for some time, m along north, east and down | required |
-| | `from_s`, `until_s` | when that begins and ends, s after the start of the run | required, the end of the run |
+| | `from_s`, `until_s` | when that begins and ends, s after the start of the run: a fix at `from_s` itself isn't off, and one at `until_s` is | required, the end of the run |
 | `[[estimator]]` | `kind` | `"ekf"` or `"ukf"` | required |
 | | `name` | what the output calls it; no two may be the same | its kind |
 | | `imu` | which IMU it is, for its noise: `"lsm6dso"`, `"icm42688p"`, `"bmi088"` or `"adis16495"` | none |
@@ -220,7 +220,7 @@ A `[withhold]` or `[corrupt]` section changes the fixes before the estimators ge
 with a worse receiver. [`examples/replay-outages.toml`](https://github.com/jbrodovsky/strapdown-rs/blob/v2/examples/replay-outages.toml)
 has both.
 
-- **All estimators get the same fixes**, and each run of the log begins the schedule anew.
+- **All estimators get the same fixes**, and each run of the log begins with the schedule and with errors anew.
 - **A corrupted fix states its noise and what lasts**: their variances are added to its own. It doesn't state an offset.
 - **Withholding doesn't change the errors** of the fixes that are given.
 - **A second table** says how far each estimator was from the fixes as they were recorded, in the plane of north and east:

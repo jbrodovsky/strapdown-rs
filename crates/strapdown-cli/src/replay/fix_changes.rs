@@ -3,31 +3,36 @@
 use strapdown::uom::si::f64::{Length, Velocity};
 use strapdown::uom::si::{length, velocity};
 use strapdown::{GnssFix, Micros, NavError, SensorEvent, SensorSample, SensorSource, StartState};
-use strapdown_physics::{AddedGnssErrors, Seed};
+use strapdown_physics::{AddedGnssErrors, Seed, VehicleId};
 
 use super::ReplayError;
-use crate::config::{CorruptFixes, WithholdFixes};
+use crate::config::{CorruptFixes, Offset, WithholdFixes};
 use crate::log::{LogItem, Segment};
 use crate::scenario::lasting_errors;
 use crate::score::{Withhold, Withholding};
-use crate::simulation::faults::{self, Lasting};
+use crate::simulation::faults::move_by;
 
 /// The changes that a config asks for, as they go through a log.
 ///
-/// Every pass over a log needs new ones, and must give them every event of it. Then a fix is changed in the same way
-/// each time, whoever gets it.
+/// Every pass over a log needs new ones, and must give them every run of it, and those the events from the first on. Then a
+/// fix is changed in the same way each time, whoever gets it. A pass may leave a run before its end, because each begins
+/// with a schedule and with errors of its own.
 pub(super) struct FixChanges {
     withhold: Option<Withhold>,
     corrupt: Option<Corruption>,
-    /// When the present run began.
+    /// How many runs have begun.
+    runs: u32,
+    /// When the present one began.
     started: Micros,
     schedule: Withholding,
 }
 
 /// The errors that the fixes get.
 struct Corruption {
+    config: CorruptFixes,
+    /// Those of the present run.
     errors: AddedGnssErrors,
-    offsets: Vec<Lasting>,
+    offsets: Vec<Offset>,
 }
 
 /// An event after the changes.
@@ -46,9 +51,15 @@ pub(super) struct ChangedRun<'a, 'c> {
 
 impl<'a, 'c> ChangedRun<'a, 'c> {
     /// The `events` of a run that has the start `start` in the log.
-    pub(super) fn new(events: Segment<'a>, start: &StartState, changes: &'c mut FixChanges) -> Self {
-        changes.begin_run(start.time);
-        Self { events, changes }
+    pub(super) fn new(
+        events: Segment<'a>,
+        start: &StartState,
+        changes: &'c mut FixChanges,
+    ) -> Result<Self, ReplayError> {
+        changes
+            .begin_run(start.time)
+            .map_err(|cause| ReplayError::FixSetting { cause })?;
+        Ok(Self { events, changes })
     }
 
     /// The next event. `None` at the end of the run.
@@ -84,6 +95,7 @@ impl FixChanges {
         Self {
             withhold: None,
             corrupt: None,
+            runs: 0,
             started: Micros(0),
             schedule: Withholding::new(Withhold::None),
         }
@@ -95,9 +107,14 @@ impl FixChanges {
     }
 
     /// Begins with a run whose start in the log is at `started`.
-    fn begin_run(&mut self, started: Micros) {
+    fn begin_run(&mut self, started: Micros) -> Result<(), NavError> {
+        if let Some(corruption) = &mut self.corrupt {
+            corruption.errors = errors_of_run(&corruption.config, self.runs)?;
+        }
+        self.runs = self.runs.saturating_add(1);
         self.started = started;
         self.schedule = Withholding::new(self.withhold.unwrap_or(Withhold::None));
+        Ok(())
     }
 
     /// The next event of the run, with the changes.
@@ -110,18 +127,21 @@ impl FixChanges {
         };
         let time = event.measured_at;
         // A withheld fix gets its errors too, so that those of the others don't depend on the schedule.
-        let corrupted = match &mut self.corrupt {
+        let given = match &mut self.corrupt {
             Some(corruption) => corruption
-                .apply(self.started, event, &fix)
+                .apply(self.started, time, &fix)
                 .map_err(|cause| ReplayError::Fix { time, cause })?,
-            None => Some(event),
+            None => fix,
         };
         let kept = time.since(self.started).is_none_or(|since| self.schedule.keeps(since));
-        let event = corrupted.filter(|_| kept);
-        let recorded = (event.is_none() || self.corrupt.is_some()).then_some(RecordedFix {
+        let recorded = (!kept || self.corrupt.is_some()).then_some(RecordedFix {
             time,
             fix,
-            withheld: event.is_none(),
+            withheld: !kept,
+        });
+        let event = kept.then_some(SensorEvent {
+            sample: SensorSample::Gnss(given),
+            ..event
         });
         Ok(Changed { event, recorded })
     }
@@ -130,21 +150,35 @@ impl FixChanges {
 impl Corruption {
     fn new(config: &CorruptFixes) -> Result<Self, NavError> {
         Ok(Self {
-            errors: AddedGnssErrors::new(
-                config.position_ned_m.map(Length::new::<length::meter>),
-                config.velocity_ned_m_s.map(Velocity::new::<velocity::meter_per_second>),
-                config.lasting.map(lasting_errors),
-                Seed::single(config.seed),
-            )?,
+            config: config.clone(),
+            errors: errors_of_run(config, 0)?,
             offsets: config.offsets()?,
         })
     }
 
-    /// `event`, whose fix is `fix`, with the errors. The run began at `started`.
-    fn apply(&mut self, started: Micros, event: SensorEvent, fix: &GnssFix) -> Result<Option<SensorEvent>, NavError> {
-        let sample = SensorSample::Gnss(self.errors.add_to(event.measured_at, fix)?);
-        Ok(faults::apply(&self.offsets, started, SensorEvent { sample, ..event }))
+    /// `fix`, which was measured at `time` in a run that began at `started`, with the errors.
+    fn apply(&mut self, started: Micros, time: Micros, fix: &GnssFix) -> Result<GnssFix, NavError> {
+        let mut fix = self.errors.add_to(time, fix)?;
+        let elapsed = time.since(started).unwrap_or_default();
+        for offset in self.offsets.iter().filter(|offset| offset.period.contains(elapsed)) {
+            move_by(&mut fix, offset.ned_m)?;
+        }
+        Ok(fix)
     }
+}
+
+/// The noise and what lasts, as at the beginning of the run with this number. Each run has random numbers of its own.
+fn errors_of_run(config: &CorruptFixes, number: u32) -> Result<AddedGnssErrors, NavError> {
+    let seed = Seed {
+        run: config.seed,
+        vehicle: VehicleId(number),
+    };
+    AddedGnssErrors::new(
+        config.position_ned_m.map(Length::new::<length::meter>),
+        config.velocity_ned_m_s.map(Velocity::new::<velocity::meter_per_second>),
+        config.lasting.map(lasting_errors),
+        seed,
+    )
 }
 
 impl RecordedFix {

@@ -14,7 +14,7 @@ use strapdown::{
 };
 use strapdown_cli::config::ReplayConfig;
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
-use strapdown_cli::replay::{Summary, run, summary_table};
+use strapdown_cli::replay::{ReplayError, Summary, run, summary_table};
 use strapdown_cli::score::{Withhold, score_withheld};
 use strapdown_physics::{
     GnssErrors, ImuErrors, PrescribedMotion, Seed, SimulatedSensors, Stationary, Trajectory, VehicleId, Weave,
@@ -38,7 +38,8 @@ fn recording<M: Trajectory>(name: &str, motion: M, seconds: u64) -> PathBuf {
         position_ned: [1.5, 1.5, 3.0].map(Length::new::<length::meter>),
         velocity_ned: [0.1, 0.1, 0.2].map(Velocity::new::<velocity::meter_per_second>),
         interval: Micros(SECOND),
-        first_at: Micros(1_004_000),
+        // On whole seconds, where the times of the configs here begin and end.
+        first_at: Micros(SECOND),
         lever_arm: Vec3::forward_right_down::<length::meter>(1.0, 0.0, -1.0),
         lasting: None,
         gaps: None,
@@ -210,11 +211,11 @@ fn corrupted_fixes_are_off_as_the_config_says_and_state_the_noise() {
         assert_eq!(summary.errors_at_recorded_fixes.unwrap().count, recorded.len());
     }
 
-    // An offset comes on top, only in its time, and is not stated.
+    // An offset comes on top and is not stated. It holds after its beginning and up to its end.
     let offset = "[[corrupt.offset]]\noffset_ned_m = [0.0, 50.0, 0.0]\nfrom_s = 30.0\nuntil_s = 40.0\n";
     let jump = replayed(&config(&folder, false, &format!("{noise}{offset}")));
     for ((time, fix), (_, without)) in jump.fixes.iter().zip(&noisy.fixes) {
-        let expected = if (30 * SECOND..40 * SECOND).contains(&time.0) {
+        let expected = if time.0 > 30 * SECOND && time.0 <= 40 * SECOND {
             50.0
         } else {
             0.0
@@ -227,7 +228,7 @@ fn corrupted_fixes_are_off_as_the_config_says_and_state_the_noise() {
     let withhold = "[withhold]\nkind = \"keep_every\"\nevery_s = 5.0\n";
     let few = replayed(&config(&folder, false, &format!("{noise}{withhold}")));
     // The first comes a second after the start, which is too early.
-    assert_eq!(few.fixes.len(), 11);
+    assert_eq!(few.fixes.len(), 12);
     assert!(few.fixes.iter().all(|fix| noisy.fixes.contains(fix)));
     let other_seed = replayed(&config(&folder, false, &noise.replace('3', "4")));
     assert_ne!(other_seed.fixes, noisy.fixes);
@@ -245,6 +246,25 @@ fn a_start_at_rest_is_found_from_the_changed_fixes() {
     assert_eq!(moved.summaries[0].aligned, 1);
     let distance = moved.start.unwrap().position - plain.start.unwrap().position;
     assert!((distance.si().norm() - 100.0).abs() < 1.0, "{distance:?}");
+}
+
+/// It must not pass for a fix that is withheld.
+#[test]
+fn a_fix_that_is_moved_to_no_place_is_an_error() {
+    let folder = recording("no_place", Weave::default(), 5);
+    let to_the_centre = "[[corrupt.offset]]\noffset_ned_m = [0.0, 0.0, 6.368e6]\nfrom_s = 0.0\n";
+    let twice = to_the_centre.repeat(2);
+    let error = run(&config(&folder, false, &twice)).unwrap_err();
+    assert!(
+        matches!(
+            error,
+            ReplayError::Fix {
+                time: Micros(SECOND),
+                ..
+            }
+        ),
+        "{error}"
+    );
 }
 
 #[test]

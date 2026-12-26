@@ -32,7 +32,7 @@ pub(super) fn starts_at_rest(
     while let Some((start, events)) = reader.next_segment()? {
         let alignment =
             alignment(settings, &start, date).map_err(|cause| failed(settings.name(), start.time, cause))?;
-        let run = ChangedRun::new(events, &start, &mut changes);
+        let run = ChangedRun::new(events, &start, &mut changes)?;
         starts.push(end_of_rest(alignment, run, settings.gnss_scale)?);
     }
     Ok(starts)
