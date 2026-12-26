@@ -42,7 +42,7 @@ Android phones and of iPhones.
   that is an hour ahead would otherwise cost an hour of the recording. The same goes for a table.
 - If the accelerometer reads gravity upside down, every force is negated, and the summary says so.
 - An iPhone in a car can get its fixes from the car's receiver. Those have no altitude, and the phone writes 0 for it as if
-  it were good to 10 m. The import states such a height to 1000 m.
+  it were good to 10 m. The import writes such a fix without a height, so that a replay uses only its place.
 - The barometer and the magnetometer are written at their own rates if the phone has them. The replay uses them only if
   its config says so. **Use the barometer, but not a magnetometer in a car**: see
   [the guide](https://github.com/jbrodovsky/strapdown-rs/blob/v2/docs/navigation/barometer-magnetometer.md#a-phone-in-a-car).
@@ -128,6 +128,16 @@ key or part is an error, and nothing runs.
 | | `path` | the log, of a recording or of a simulated flight | required |
 | | `date` | the day of the recording, without quotes: `date = 2026-06-21`. Only `mag` needs it, for the Earth's magnetic field; it must be in 2020 to 2029 | none |
 | | `align` | whether to find the start of each run [at rest](#a-recording-that-begins-at-rest) | `false` |
+| `[withhold]` | `kind` | which fixes no estimator gets: `"keep_every"` or `"outages"`. [More below](#with-fewer-and-worse-fixes) | without the section, all are given |
+| | `every_s` | with `"keep_every"`: the time from one fix that is given to the next, s | required |
+| | `on_s`, `off_s` | with `"outages"`: how long the fixes are given, and then how long they are not, s | required |
+| `[corrupt]` | `seed` | what the added errors are drawn from; the same seed gives the same errors | 0 |
+| | `position_ned_m` | standard deviations of noise that is added to the position, m along north, east and down | `[0, 0, 0]` |
+| | `velocity_ned_m_s` | the same for the velocity, m/s | `[0, 0, 0]` |
+| `[corrupt.lasting]` | `position_ned_m`, `position_time_constant_s` | standard deviations of an added error of the position that lasts, m, and for how long, s | `[3.5, 3.5, 5.25]`, 100 |
+| | `velocity_ned_m_s`, `velocity_time_constant_s` | the same for the velocity, m/s and s | `[0, 0, 0]`, 10 |
+| `[[corrupt.offset]]` | `offset_ned_m` | how far all positions are off for some time, m along north, east and down | required |
+| | `from_s`, `until_s` | when that begins and ends, s after the start of the run: a fix at `from_s` itself isn't off, and one at `until_s` is | required, the end of the run |
 | `[[estimator]]` | `kind` | `"ekf"` or `"ukf"` | required |
 | | `name` | what the output calls it; no two may be the same | its kind |
 | | `imu` | which IMU it is, for its noise: `"lsm6dso"`, `"icm42688p"`, `"bmi088"` or `"adis16495"` | none |
@@ -203,6 +213,23 @@ agreement with GNSS, not the distance from the truth.
 
 A replay writes more than it reads: a six-hour log of 670 MB gave 1.2 GB with two estimators, in 21 s
 on a desktop computer and with 14 MB of memory.
+
+### With fewer and worse fixes
+
+A `[withhold]` or `[corrupt]` section changes the fixes before the estimators get them, to see what they do in a tunnel or
+with a worse receiver. [`examples/replay-outages.toml`](https://github.com/jbrodovsky/strapdown-rs/blob/v2/examples/replay-outages.toml)
+has both.
+
+- **All estimators get the same fixes**, and each run of the log begins with the schedule and with errors anew.
+- **A corrupted fix states its noise and what lasts**: their variances are added to its own. It doesn't state an offset.
+- **Withholding doesn't change the errors** of the fixes that are given.
+- **A second table** says how far each estimator was from the fixes as they were recorded, in the plane of north and east:
+  from all of them if they are corrupted, and otherwise from those that are withheld. The recorded fixes have the errors of
+  their receiver, so this isn't the distance from the truth.
+- **`replay.mcap` has the fixes that the estimators got.** The recorded positions of the others are in
+  `/extra/recorded_fix`, with `withheld` true or false.
+- With `align = true`, the starts are found from the changed fixes, too.
+- The track of a run is then held in memory: 10 to 20 MB for each estimator and hour at 100 Hz.
 
 ### A recording that begins at rest
 

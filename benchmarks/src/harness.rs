@@ -412,6 +412,7 @@ mod tests {
         let fix = SensorSample::Gnss(GnssFix {
             position: start.position,
             position_covariance: Covariance::from_standard_deviations::<length::meter>([1.0; 3]),
+            has_height: true,
             velocity: FixVelocity::None,
         });
         let imu = SensorSample::Imu(ImuIncrement {

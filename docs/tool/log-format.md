@@ -27,7 +27,7 @@ All of them have the two times as well.
 |---|---|
 | `/imu` | `interval_us`, and over that interval the integrated rate `angle_rad` and specific force `velocity_m_s`, both in body axes |
 | `/imu_gap` | `until_us`: there is no IMU data until then |
-| `/gnss` | `position_ecef_m`, `position_covariance_ned_m2`, and `velocity`, whose `kind` is `none`, `ground` (with `north_east_m_s` and `covariance_ne_m2_s2`) or `full` (with `velocity_ecef_m_s` and `covariance_ned_m2_s2`) |
+| `/gnss` | `position_ecef_m`, `position_covariance_ned_m2`, `has_height` (if false, the height in the two before it only stands in for one; without this field, it is true), and `velocity`, whose `kind` is `none`, `ground` (with `north_east_m_s` and `covariance_ne_m2_s2`) or `full` (with `velocity_ecef_m_s` and `covariance_ned_m2_s2`) |
 | `/baro` | `pressure_pa`, `sigma_pa` |
 | `/mag` | `field_body_t`, `sigma_t` |
 | `/airspeed` | `dynamic_pressure_pa`, `sigma_pa` |
@@ -57,6 +57,10 @@ There is a new `/start` wherever an estimator starts again, such as after a long
 
 A program can add channels that begin with `/extra/`. Their messages have a `vehicle` and a `time_us`, and any other fields.
 A replay passes over them.
+
+`strapdown replay` writes one itself if its config [withholds or corrupts fixes](replay.md#with-fewer-and-worse-fixes).
+`/extra/recorded_fix` has each fix that the estimators didn't get as it was recorded: `withheld`, which is `true` or
+`false`, and the recorded `position_ecef_m`.
 
 A reader should pass over a channel that it doesn't know if it only shows the log. `strapdown replay` refuses one that
 doesn't begin with `/extra/`, as it could be a sensor that the result depends on.

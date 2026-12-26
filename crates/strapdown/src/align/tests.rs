@@ -7,10 +7,12 @@ use nalgebra::Vector3;
 use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Velocity};
 use uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, velocity};
 
-use super::{Alignment, AlignmentConfig, HiddenMovement, Missing, PositionOrigin, SensorProblem, StatedHeading};
+use super::{
+    Alignment, AlignmentConfig, HeadingOrigin, HiddenMovement, Missing, PositionOrigin, SensorProblem, StatedHeading,
+};
 use crate::{
     AccelBiasWalk, AccelNoise, AngularRate, BaroBiasWalk, BaroSample, BiasSigmas, Body, Covariance, FixVelocity,
-    Geodetic, GnssFix, GyroBiasWalk, GyroNoise, ImuIncrement, InsConfig, InsNoise, LatitudeLongitude,
+    Geodetic, GnssFix, GyroBiasWalk, GyroNoise, HeadingFix, ImuIncrement, InsConfig, InsNoise, LatitudeLongitude,
     LinearAcceleration, MagBiasWalk, MagSample, MagneticField, Micros, NavError, Ned, Position, PositionFix,
     RollPitchHeading, Rot, SensorEvent, SensorSample, SourceId, StartState, Vec3, earth_rate, gravity,
     standard_atmosphere,
@@ -104,6 +106,8 @@ struct Vehicle {
     /// How far its fixes are from [`place`].
     offset: Vec3<Ned, Position>,
     fix_velocity: FixVelocity,
+    /// Whether its fixes have a height.
+    has_height: bool,
     /// Which sensors work.
     works: Works,
     time: Micros,
@@ -124,6 +128,7 @@ impl Vehicle {
             push: Vec3::zeros(),
             offset: Vec3::zeros(),
             fix_velocity: moving_at(0.0, 0.0, 0.0),
+            has_height: true,
             works: |_| true,
             time: Micros(0),
         }
@@ -154,6 +159,7 @@ impl Vehicle {
         GnssFix {
             position: place().to_ecef() + place().ned_to_ecef() * self.offset + attitude * ins().gnss_lever_arm,
             position_covariance: Covariance::from_standard_deviations::<length::meter>([1.5, 1.0, 3.0]),
+            has_height: self.has_height,
             velocity: self.fix_velocity,
         }
     }
@@ -423,6 +429,32 @@ fn a_fix_that_moves_starts_it_over() {
     assert!(moves(missing_after(0, rising(0.36), 12)));
     assert_eq!(missing_after(0, ground(0.17), 30), []);
     assert_eq!(missing_after(0, rising(0.34), 30), []);
+}
+
+/// Only the velocity of a fix without a height counts, and that as much as any other.
+#[test]
+fn a_fix_without_a_height_is_no_position_but_shows_a_movement() {
+    let without_height = Vehicle {
+        has_height: false,
+        ..Vehicle::leaning()
+    };
+    let missing = aligned(without_height, config()).unwrap_err();
+    assert_eq!(missing, [Missing::Fixes(SensorProblem::Silent)]);
+
+    // One fix shows the first beyond doubt, and it takes ten for the second.
+    for (north, seconds) in [(0.6, 1), (0.18, 12)] {
+        let (mut alignment, mut vehicle) = (alignment(), without_height);
+        if seconds == 1 {
+            vehicle.measure(&mut alignment, 20);
+        }
+        vehicle.fix_velocity = moving_at(north, 0.0, 0.0);
+        vehicle.measure(&mut alignment, seconds);
+        let missing = reasons(&alignment, &vehicle);
+        assert!(
+            matches!(missing[..], [Missing::HiddenMovement(HiddenMovement::Speed(_))]),
+            "{north}: {missing:?}"
+        );
+    }
 }
 
 #[test]
@@ -848,11 +880,14 @@ fn there_is_no_heading_without_a_magnetometer_unless_it_is_stated() {
         heading: degrees(131.0),
         sigma: degrees(4.0),
     };
-    for (heading, expected) in [
-        (None, Err([Missing::MagneticModel].to_vec())),
-        (Some(stated), Ok(stated.sigma)),
+    for (heading_from, expected) in [
+        (HeadingOrigin::Magnetometer, Err([Missing::MagneticModel].to_vec())),
+        (HeadingOrigin::Stated(stated), Ok(stated.sigma)),
     ] {
-        let config = AlignmentConfig { heading, ..config() };
+        let config = AlignmentConfig {
+            heading_from,
+            ..config()
+        };
         let mut vehicle = Vehicle::leaning();
         let mut alignment = Alignment::new(without_field, config).unwrap();
         vehicle.measure(&mut alignment, 600);
@@ -873,7 +908,7 @@ fn a_stated_heading_beats_the_magnetometer() {
         sigma: degrees(4.0),
     };
     let config = AlignmentConfig {
-        heading: Some(stated),
+        heading_from: HeadingOrigin::Stated(stated),
         ..config()
     };
     let mut vehicle = Vehicle::leaning();
@@ -1109,7 +1144,7 @@ fn a_setting_that_cannot_be_used_is_refused_by_name() {
     let what = "magnetometer bias sigma";
     assert_eq!(refusal(ins(), bias), NavError::NonFinite { what });
     let stated = |heading, sigma| AlignmentConfig {
-        heading: Some(StatedHeading { heading, sigma }),
+        heading_from: HeadingOrigin::Stated(StatedHeading { heading, sigma }),
         ..config()
     };
     let what = "stated heading";
@@ -1239,6 +1274,266 @@ fn a_change_of_the_source_only_forgets_the_fixes() {
     measure_with_motion_capture(&mut alignment, &mut vehicle, 7, 0.0);
     let start = alignment.start(vehicle.time).unwrap();
     assert!((start.position - place().to_ecef()).si().norm() < 1e-3, "{start:?}");
+}
+
+/// Lets `alignment` measure for `seconds`, with a heading once a second from motion capture, good to 1 degree.
+fn measure_with_headings(alignment: &mut Alignment, vehicle: &mut Vehicle, seconds: u32) {
+    for _ in 0..seconds {
+        vehicle.measure(alignment, 1);
+        let fix = heading_event(vehicle, vehicle.attitude.heading, degrees(1.0));
+        alignment.handle(&fix).unwrap();
+    }
+}
+
+fn heading_event(vehicle: &Vehicle, heading: Angle, sigma: Angle) -> SensorEvent {
+    let source = MOTION_CAPTURE;
+    event(
+        vehicle.time,
+        SensorSample::Heading(HeadingFix { source, heading, sigma }),
+    )
+}
+
+fn with_outside_heading() -> Alignment {
+    let config = AlignmentConfig {
+        heading_from: HeadingOrigin::Other(MOTION_CAPTURE),
+        ..config()
+    };
+    let without_field = InsConfig {
+        magnetic_field: None,
+        ..ins()
+    };
+    Alignment::new(without_field, config).unwrap()
+}
+
+#[test]
+fn another_source_can_give_the_heading() {
+    // Around 180 degrees, the headings jump to -180.
+    for heading in [130.0, 179.9, -179.9] {
+        let (mut alignment, mut vehicle) = (with_outside_heading(), Vehicle::with_attitude(8.5, -3.0, heading));
+        // Nobody asks the magnetometer, so it doesn't matter what comes near.
+        for (second, off) in (1..=20_u32).zip([-0.3, 0.3].into_iter().cycle()) {
+            vehicle.field = field(f64::from(second), 0.0, 0.0);
+            vehicle.measure(&mut alignment, 1);
+            let measured = degrees((heading + off + 180.0).rem_euclid(360.0) - 180.0);
+            alignment
+                .handle(&heading_event(&vehicle, measured, degrees(1.0)))
+                .unwrap();
+        }
+        let start = alignment.start(vehicle.time).unwrap();
+        assert!(turned(&start, &vehicle) < 1e-3, "{start:?}");
+        assert_near(start.sigmas.heading.value, 1.0_f64.to_radians());
+    }
+}
+
+#[test]
+fn a_heading_that_cannot_be_used_is_refused_and_does_no_harm() {
+    let (mut alignment, mut vehicle) = (with_outside_heading(), Vehicle::leaning());
+    measure_with_headings(&mut alignment, &mut vehicle, 20);
+    let before = alignment.start(vehicle.time);
+    assert!(before.is_ok());
+    let sigma_must_be = |what| NavError::Invalid { what };
+    for (heading, sigma, error) in [
+        (f64::NAN, 1.0, NavError::NonFinite { what: "heading fix" }),
+        (f64::INFINITY, 1.0, NavError::NonFinite { what: "heading fix" }),
+        (10.0, 0.0, sigma_must_be("heading fix sigma")),
+        (10.0, -1.0, sigma_must_be("heading fix sigma")),
+        (
+            10.0,
+            f64::NAN,
+            NavError::NonFinite {
+                what: "heading fix sigma",
+            },
+        ),
+    ] {
+        let refused = alignment.handle(&heading_event(&vehicle, degrees(heading), degrees(sigma)));
+        assert_eq!(refused, Err(error));
+        assert_eq!(alignment.start(vehicle.time), before);
+    }
+}
+
+#[test]
+fn a_heading_source_that_is_silent_or_unsure_holds_it_back() {
+    let (mut alignment, mut vehicle) = (with_outside_heading(), Vehicle::leaning());
+    let source = MOTION_CAPTURE;
+    vehicle.measure(&mut alignment, 20);
+    let silent = Missing::Headings {
+        source,
+        problem: SensorProblem::Silent,
+    };
+    assert_eq!(reasons(&alignment, &vehicle), [silent]);
+    assert_eq!(
+        silent.to_string(),
+        "no heading: nothing from heading source 7 in the last 5 s"
+    );
+    // Those of a source that nobody named don't help.
+    let other = SensorSample::Heading(HeadingFix {
+        source: SourceId(8),
+        heading: vehicle.attitude.heading,
+        sigma: degrees(1.0),
+    });
+    alignment.handle(&event(vehicle.time, other)).unwrap();
+    assert_eq!(reasons(&alignment, &vehicle), [silent]);
+
+    measure_with_headings(&mut alignment, &mut vehicle, 7);
+    assert_eq!(reasons(&alignment, &vehicle), []);
+    vehicle.measure(&mut alignment, 7);
+    assert_eq!(reasons(&alignment, &vehicle), [silent]);
+
+    for _ in 0..20 {
+        vehicle.measure(&mut alignment, 1);
+        let unsure = heading_event(&vehicle, vehicle.attitude.heading, degrees(31.0));
+        alignment.handle(&unsure).unwrap();
+    }
+    let missing = alignment.start(vehicle.time).unwrap_err();
+    assert!(matches!(
+        missing.reasons().collect::<Vec<_>>()[..],
+        [Missing::HeadingTooUncertain { .. }]
+    ));
+    assert_eq!(
+        missing.to_string(),
+        "no heading: heading source 7 says that it is uncertain by 31 deg"
+    );
+}
+
+/// Whether the only thing that `alignment` lacks is that the headings disagree, and by how much then.
+fn disagreement(alignment: &Alignment, vehicle: &Vehicle) -> Option<Angle> {
+    match reasons(alignment, vehicle)[..] {
+        [
+            Missing::Headings {
+                source: MOTION_CAPTURE,
+                problem: SensorProblem::DisagreesOnHeading(angle),
+            },
+        ] => Some(angle),
+        _ => None,
+    }
+}
+
+#[test]
+fn one_heading_that_is_far_off_holds_it_back() {
+    for off in [10.0, -20.0, 90.0, 180.0] {
+        let (mut alignment, mut vehicle) = (with_outside_heading(), Vehicle::leaning());
+        measure_with_headings(&mut alignment, &mut vehicle, 20);
+        vehicle.measure(&mut alignment, 1);
+        let wrong = vehicle.attitude.heading + degrees(off);
+        alignment.handle(&heading_event(&vehicle, wrong, degrees(1.0))).unwrap();
+        for _ in 0..10 {
+            let angle = disagreement(&alignment, &vehicle).unwrap();
+            assert!((angle - degrees(off).abs()).abs() < degrees(0.01), "{off}: {angle:?}");
+            measure_with_headings(&mut alignment, &mut vehicle, 1);
+        }
+        measure_with_headings(&mut alignment, &mut vehicle, 1);
+        let start = alignment.start(vehicle.time).unwrap();
+        assert!(turned(&start, &vehicle) < 1e-4, "{start:?}");
+    }
+    let problem = SensorProblem::DisagreesOnHeading(degrees(20.4));
+    let source = MOTION_CAPTURE;
+    assert_eq!(
+        Missing::Headings { source, problem }.to_string(),
+        "no heading: heading source 7 disagrees with itself: for a moment it was 20 deg off the rest of the last 10 s"
+    );
+}
+
+/// It comes while the vehicle has just come to stand, so it is among what later headings are compared with.
+#[test]
+fn an_early_heading_that_is_far_off_is_no_turn() {
+    for off in [10.0, -20.0, 90.0, 180.0] {
+        let (mut alignment, mut vehicle) = (with_outside_heading(), Vehicle::leaning());
+        measure_with_headings(&mut alignment, &mut vehicle, 5);
+        vehicle.measure(&mut alignment, 1);
+        let wrong = vehicle.attitude.heading + degrees(off);
+        alignment.handle(&heading_event(&vehicle, wrong, degrees(1.0))).unwrap();
+        let mut disagreed = 0;
+        for _ in 0..30 {
+            measure_with_headings(&mut alignment, &mut vehicle, 1);
+            disagreed += u32::from(disagreement(&alignment, &vehicle).is_some());
+            let missing = alignment.start(vehicle.time).err();
+            let moved = missing.is_some_and(|missing| missing.to_string().contains("seem"));
+            assert!(!moved, "{off}");
+        }
+        assert!((4..=10).contains(&disagreed), "{off}: {disagreed}");
+        assert!(alignment.start(vehicle.time).is_ok(), "{off}");
+    }
+}
+
+/// The mean of such headings has a direction, but it says nothing.
+#[test]
+fn headings_that_contradict_each_other_within_a_second_hold_it_back() {
+    let halves = |a, b| [a, b, a, b, a, b, a, b, a, b];
+    let mostly = [0.0, 0.0, 0.0, 0.0, 180.0, 0.0, 0.0, 0.0, 0.0, 180.0];
+    let half_wrong = [halves(90.0, -90.0), halves(0.0, 180.0), halves(0.0, 179.0)];
+    // Among headings that are as uncertain as 25 degrees, a few that are wrong aren't noticed.
+    for (sigma, cases) in [(1.0, &[mostly][..]), (1.0, &half_wrong), (25.0, &half_wrong)] {
+        for offs in cases {
+            let (mut alignment, mut vehicle) = (with_outside_heading(), Vehicle::leaning());
+            for _ in 0..20 {
+                vehicle.measure(&mut alignment, 1);
+                for off in *offs {
+                    let heading = vehicle.attitude.heading + degrees(off);
+                    let fix = heading_event(&vehicle, heading, degrees(sigma));
+                    alignment.handle(&fix).unwrap();
+                }
+            }
+            let angle = disagreement(&alignment, &vehicle).unwrap_or_else(|| panic!("{offs:?} {sigma}"));
+            assert!(angle > degrees(45.0) && angle < degrees(90.1), "{offs:?}: {angle:?}");
+        }
+    }
+}
+
+#[test]
+fn a_slow_turn_that_another_source_sees_starts_it_over() {
+    let (mut alignment, mut vehicle) = (with_outside_heading(), Vehicle::leaning());
+    let turn = (1..=40).find_map(|second| {
+        vehicle.measure(&mut alignment, 1);
+        let heading = vehicle.attitude.heading + degrees(0.2 * f64::from(second));
+        alignment
+            .handle(&heading_event(&vehicle, heading, degrees(1.0)))
+            .unwrap();
+        match reasons(&alignment, &vehicle)[..] {
+            [Missing::HiddenMovement(HiddenMovement::Turn(turn))] => Some(turn),
+            _ => None,
+        }
+    });
+    let turn = turn.unwrap();
+    assert!(turn > degrees(3.0) && turn < degrees(4.0), "{turn:?}");
+    assert_eq!(
+        HiddenMovement::Turn(degrees(3.42)).to_string(),
+        "its heading has turned by 3.4 deg since it came to stand"
+    );
+}
+
+#[test]
+fn a_change_of_where_the_heading_comes_from_only_forgets_the_headings() {
+    let (mut alignment, mut vehicle) = (alignment(), Vehicle::leaning());
+    vehicle.measure(&mut alignment, 20);
+    assert_eq!(alignment.heading_from(), HeadingOrigin::Magnetometer);
+    alignment.take_heading_from(HeadingOrigin::Magnetometer).unwrap();
+    assert_eq!(reasons(&alignment, &vehicle), [], "that was no change");
+
+    let stated = |heading| {
+        HeadingOrigin::Stated(StatedHeading {
+            heading,
+            sigma: degrees(2.0),
+        })
+    };
+    let what = "stated heading";
+    let refused = alignment.take_heading_from(stated(degrees(f64::NAN)));
+    assert_eq!(refused, Err(NavError::NonFinite { what }));
+    assert_eq!(alignment.heading_from(), HeadingOrigin::Magnetometer);
+    alignment.take_heading_from(stated(vehicle.attitude.heading)).unwrap();
+    let start = alignment.start(vehicle.time).unwrap();
+    assert_near(start.sigmas.heading.value, 2.0_f64.to_radians());
+
+    let origin = HeadingOrigin::Other(MOTION_CAPTURE);
+    alignment.take_heading_from(origin).unwrap();
+    let problem = SensorProblem::Silent;
+    let source = MOTION_CAPTURE;
+    assert_eq!(reasons(&alignment, &vehicle), [Missing::Headings { source, problem }]);
+    measure_with_headings(&mut alignment, &mut vehicle, 7);
+    assert_eq!(reasons(&alignment, &vehicle), []);
+
+    alignment.take_heading_from(HeadingOrigin::Magnetometer).unwrap();
+    let forgotten = Missing::MagSamples(SensorProblem::Silent);
+    assert_eq!(reasons(&alignment, &vehicle), [forgotten]);
 }
 
 #[test]

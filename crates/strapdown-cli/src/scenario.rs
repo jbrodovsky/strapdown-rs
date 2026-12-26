@@ -35,10 +35,13 @@ mod sensors;
 use std::path::Path;
 
 use serde::Deserialize;
-use strapdown::Micros;
 use strapdown_physics::ImuModel;
 
 use crate::config::{ConfigError, Date, EstimatorConfig, estimator_sections, known_imu, read_file};
+
+use crate::simulation::faults::Period;
+
+pub(crate) use sensors::lasting_errors;
 
 /// A vehicle with its sensors and estimators, and the seeds of the runs that it makes.
 ///
@@ -502,12 +505,10 @@ impl Runs {
 
 impl Fault {
     /// When the fault begins and ends. `None` if one of the times can't be used, or it would end before it begins.
-    pub(crate) fn period(&self) -> Option<(Micros, Micros)> {
+    pub(crate) fn period(&self) -> Option<Period> {
         let (Self::Outage { from_s, until_s, .. }
         | Self::GnssOffset { from_s, until_s, .. }
         | Self::ImuBias { from_s, until_s, .. }) = *self;
-        let from = Micros::from_seconds(from_s)?;
-        let until = until_s.map_or(Some(Micros(u64::MAX)), Micros::from_seconds)?;
-        (from < until).then_some((from, until))
+        Period::from_seconds(from_s, until_s)
     }
 }

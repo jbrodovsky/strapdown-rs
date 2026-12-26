@@ -78,7 +78,7 @@ pub struct GnssLastingErrors {
 
 impl GnssLastingErrors {
     /// Checks that the numbers can be used.
-    fn check(&self) -> Result<(), NavError> {
+    pub(super) fn check(&self) -> Result<(), NavError> {
         check_magnitudes(
             "gnss lasting position error",
             &self.position_ned.map(|deviation| deviation.value),
@@ -158,7 +158,7 @@ impl GnssErrors {
 ///
 /// It draws from a stream of its own, so the noise is the same with it and without.
 #[derive(Clone, Debug)]
-struct Lasting {
+pub(super) struct Lasting {
     /// The standard deviations, in metres and in m/s.
     deviations: [Vector3<f64>; 2],
     /// The time constants, in seconds.
@@ -171,8 +171,8 @@ struct Lasting {
 }
 
 impl Lasting {
-    fn new(errors: GnssLastingErrors, seed: Seed) -> Self {
-        let mut rng = seed.generator(GNSS_LASTING_STREAM);
+    /// Errors that can be used, drawn from `rng`.
+    pub(super) fn new(errors: GnssLastingErrors, mut rng: ChaCha12Rng) -> Self {
         Self {
             deviations: [
                 errors.position_ned.map(|deviation| deviation.value).into(),
@@ -185,8 +185,13 @@ impl Lasting {
         }
     }
 
+    /// The standard deviations of the position, in metres, and of the velocity, in m/s.
+    pub(super) const fn deviations(&self) -> [Vector3<f64>; 2] {
+        self.deviations
+    }
+
     /// The errors of the position, in metres, and of the velocity, in m/s, at `time`.
-    fn step_to(&mut self, time: Micros) -> [Vector3<f64>; 2] {
+    pub(super) fn step_to(&mut self, time: Micros) -> [Vector3<f64>; 2] {
         let elapsed = time.since(self.at).unwrap_or_default().as_seconds();
         for (now, time_constant) in self.now.iter_mut().zip(self.time_constants) {
             let (kept, renewed) = gauss_markov_step(elapsed, time_constant);
@@ -219,7 +224,9 @@ impl Receiver {
             sensor: Self {
                 errors,
                 rng: seed.generator(GNSS_STREAM),
-                lasting: errors.lasting.map(|lasting| Lasting::new(lasting, seed)),
+                lasting: errors
+                    .lasting
+                    .map(|lasting| Lasting::new(lasting, seed.generator(GNSS_LASTING_STREAM))),
             },
             next: Some(errors.first_at),
             interval: errors.interval,
@@ -283,6 +290,7 @@ impl Receiver {
         GnssFix {
             position: position + Vec3::from_si(position_error),
             position_covariance: Covariance::from_standard_deviations::<length::meter>(position_deviations),
+            has_height: true,
             velocity: FixVelocity::Full {
                 velocity: velocity + Vec3::from_si(velocity_error),
                 covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>(velocity_deviations),

@@ -115,7 +115,8 @@ pub struct MeasurementReport {
     /// This is the whole NIS, **not** divided by the degrees of freedom: its mean in a consistent filter
     /// is [`degrees_of_freedom`](Self::degrees_of_freedom).
     pub nis: Option<f64>,
-    /// How many numbers the measurement has.
+    /// How many numbers the measurement has. The position of a fix has two instead of three if the fix [has no
+    /// height](crate::GnssFix::has_height).
     pub degrees_of_freedom: u8,
     /// What was done with the measurement.
     pub outcome: Outcome,

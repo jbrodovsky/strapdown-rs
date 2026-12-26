@@ -189,7 +189,9 @@ fn execute(command: &Command) -> Result<Done, Box<dyn Error>> {
         Command::Replay { config } => {
             let config = ReplayConfig::read(config)?;
             let summaries = run(&config)?;
-            let mut warnings: Vec<_> = summaries.iter().filter_map(Summary::warning).collect();
+            // The warnings are about recordings, and would say little about errors that were asked for.
+            let recorded = summaries.iter().filter(|_| config.corrupt.is_none());
+            let mut warnings: Vec<_> = recorded.filter_map(Summary::warning).collect();
             warnings.extend(summaries.first().and_then(|summary| not_aligned(&config, summary)));
             Done {
                 results: summary_table(&summaries),

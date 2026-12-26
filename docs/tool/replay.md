@@ -65,6 +65,49 @@ folder = "drive"
 
 [All keys and their defaults](https://github.com/jbrodovsky/strapdown-rs/blob/v2/crates/strapdown-cli/README.md#replaying-a-log) are in the README of the tool.
 
+## With fewer and worse fixes
+
+A drive under an open sky says little about a tunnel. A replay can withhold some of the fixes, and add errors to the others:
+
+```toml
+[withhold]
+kind = "outages"            # or "keep_every", with `every_s`
+on_s = 60.0
+off_s = 30.0
+
+[corrupt]
+seed = 1
+position_ned_m = [3.0, 3.0, 5.0]
+
+[corrupt.lasting]           # errors that last for some 100 s
+position_ned_m = [5.0, 5.0, 8.0]
+```
+
+All estimators get the same fixes. A second table says how far each was from the fixes **as they were recorded**, also from
+those that it didn't get:
+
+```bash
+cargo run --release -p strapdown-cli -- replay examples/replay-outages.toml
+```
+
+```text
+estimator  segments  accepted  forced  rejected  unused  position NIS/DOF  velocity NIS/DOF
+ekf               1      5515       0        55       0             0.553             1.286
+ukf               1      5515       0        55       0             0.553             1.286
+
+distance from the recorded fixes  fixes  RMS m  median m  95% m  max m
+ekf                                4165   21.0       7.7   37.2  310.1
+ukf                                4165   21.0       7.7   37.5  310.0
+```
+
+The recorded fixes have errors of their own, so this is not the distance from the truth. For that, [simulate](simulate.md).
+
+The large errors are from the outages: with the `[corrupt]` section alone, none is above 27 m. The IMU data of this recording
+are averages over a second, so an IMU that reports more often does better.
+
+A corrupted fix also states the noise and what lasts. To see what an estimator does with an error that nobody states, add a
+`[[corrupt.offset]]`.
+
 ## Replay a flight
 
 The log of a simulated flight can be replayed, too, whichever program wrote it. The same estimator gives the same solutions, bit for bit, and

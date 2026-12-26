@@ -519,6 +519,7 @@ mod tests {
         let fix = GnssFix {
             position: measured,
             position_covariance: Covariance::from_standard_deviations::<length::centimeter>([10.0; 3]),
+            has_height: true,
             velocity: FixVelocity::None,
         };
         let model = PositionModel::new(&fix, lever_arm).unwrap();
