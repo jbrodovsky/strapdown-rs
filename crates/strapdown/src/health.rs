@@ -7,7 +7,8 @@
 //! # A doubt has to last
 //!
 //! **A [`NavHealth`] answers for the moment, and doesn't remember what it said before.** Whoever acts on a doubt has to
-//! wait until it has lasted for some seconds, or it acts for nothing. In simulation, with the default limits:
+//! wait until it has lasted for some seconds, or it acts for nothing. In simulation, with limits of 1.5 m for position and
+//! height, and an estimator that adds no [lasting errors](crate::LastingGnssError):
 //!
 //! | Flights | How often the answer changed | Shortest answer |
 //! |---|---|---|
@@ -169,15 +170,17 @@ pub enum Doubt {
 
 /// From when on a [`NavHealth`] doubts a quantity.
 ///
-/// The defaults are for a vehicle that has to stay within 3 m in a hover, and land within 3 m of its start.
+/// The defaults are for an ordinary receiver, good to 1.5 m along north and east and to 3 m in height, and an estimator that
+/// adds [its lasting errors](crate::LastingGnssError). **A vehicle that has to stay within less needs lower limits, and a
+/// better receiver.**
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HealthLimits {
-    /// The largest deviation of the position. The default is 1.5 m, because about 95 % of all errors are within two
-    /// deviations. With a receiver that is good to 1.5 m along north and east, the position is known to 0.6 m, and to
-    /// 1.0 m after a good fix that was [rejected](crate::GateConfig) by chance.
+    /// The largest deviation of the position. The default is 3 m: about 95 % of all errors are within two deviations, so
+    /// within 6 m. With an ordinary receiver, the deviation is about 2.2 m. The receivers of 20 recorded flights were within
+    /// this limit for at least 99 % of the time in 15 of them.
     pub position: Length,
-    /// The largest deviation of the height. The default is 1.5 m, as for the position. With 3 m for the receiver and a
-    /// barometer, the height is known to 0.7 m, and to 1.3 m after such a fix.
+    /// The largest deviation of the height. The default is 5 m. With an ordinary receiver it is about 3.1 m, also with a
+    /// barometer.
     pub height: Length,
     /// The largest deviation of the velocity. The default is 0.5 m/s. A controller that flies 1 m/s for each metre that it
     /// is off holds its position to 0.5 m with that.
@@ -199,8 +202,8 @@ pub struct HealthLimits {
 impl Default for HealthLimits {
     fn default() -> Self {
         Self {
-            position: Length::new::<meter>(1.5),
-            height: Length::new::<meter>(1.5),
+            position: Length::new::<meter>(3.0),
+            height: Length::new::<meter>(5.0),
             velocity: Velocity::new::<meter_per_second>(0.5),
             tilt: Angle::new::<degree>(2.0),
             heading: Angle::new::<degree>(15.0),
@@ -245,9 +248,8 @@ impl HealthLimits {
 /// fix and ten times a second. Then [`check`](Self::check) what is needed. The answer holds for the moment: [wait until a
 /// doubt has lasted](self#a-doubt-has-to-last) before you act on it.
 ///
-/// An estimator that starts from an [`Alignment`](crate::Alignment) isn't sure of its position and height at first,
-/// because the alignment states the deviation of one fix. In simulation, both were trusted 3 s later. Without GNSS, the
-/// position was doubted after 7 s and the velocity after 9, and both were back with the second fix. Whoever can make do
+/// In simulation with an ordinary receiver, the position was doubted 8 s after GNSS was lost and the velocity after 9, and
+/// both were back with the first fix. Whoever can make do
 /// with less, such as a failsafe, needs a second `NavHealth` with other limits.
 ///
 /// # Examples
@@ -268,7 +270,7 @@ impl HealthLimits {
 ///     attitude: Geodetic::from_ecef(&position)?.ned_to_ecef() * Rot::level_north(),
 ///     accel_bias: Vec3::zeros(),
 ///     gyro_bias: Vec3::zeros(),
-///     position_covariance: Covariance::from_standard_deviations::<length::meter>([0.5, 0.5, 2.0]),
+///     position_covariance: Covariance::from_standard_deviations::<length::meter>([0.5, 0.5, 6.0]),
 ///     velocity_covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([0.1; 3]),
 ///     attitude_covariance: Covariance::from_standard_deviations::<angle::degree>([0.2, 0.2, 3.0]),
 /// };
@@ -719,13 +721,13 @@ mod tests {
             health.add_solution(&solution);
             doubts(&health, START)
         };
-        // Along two axes together, 0.9 and 1.2 m are 1.5 m, and 1.2 and 1.6 degrees are 2.
-        let just_under = with([0.89, 1.2, 1.49], [0.1, 0.3, 0.38], [1.19, 1.6, 14.9]);
+        // Along two axes together, 1.8 and 2.4 m are 3 m, and 1.2 and 1.6 degrees are 2.
+        let just_under = with([1.79, 2.4, 4.99], [0.1, 0.3, 0.38], [1.19, 1.6, 14.9]);
         assert_eq!(just_under, []);
         let good = ([0.5; 3], [0.1; 3], [0.2, 0.2, 3.0]);
         let doubted = |quantity| [(quantity, Doubt::TooUncertain)];
-        assert_eq!(with([0.91, 1.2, 1.49], good.1, good.2), doubted(Position));
-        assert_eq!(with([0.89, 1.2, 1.51], good.1, good.2), doubted(Height));
+        assert_eq!(with([1.81, 2.4, 4.99], good.1, good.2), doubted(Position));
+        assert_eq!(with([1.79, 2.4, 5.01], good.1, good.2), doubted(Height));
         assert_eq!(with(good.0, [0.1, 0.3, 0.39], good.2), doubted(NavQuantity::Velocity));
         assert_eq!(with(good.0, good.1, [1.21, 1.6, 14.9]), doubted(Tilt));
         assert_eq!(with(good.0, good.1, [1.19, 1.6, 15.1]), doubted(Heading));

@@ -4,8 +4,9 @@ use strapdown::nalgebra::UnitQuaternion;
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, velocity};
 use strapdown::{
-    AccelBiasWalk, BaroBiasWalk, Geodetic, GyroBiasWalk, InsConfig, InsNoise, LatitudeLongitude, MagBiasWalk, Micros,
-    NavError, NavSolution, NavState15, Ned, Rot, StartBiases, StartSigmas, StartState, Vec3, WindWalk,
+    AccelBiasWalk, BaroBiasWalk, Geodetic, GyroBiasWalk, InsConfig, InsNoise, LastingGnssError, LatitudeLongitude,
+    MagBiasWalk, Micros, NavError, NavSolution, NavState15, Ned, Rot, StartBiases, StartSigmas, StartState, Vec3,
+    WindWalk,
 };
 use strapdown_physics::{GnssErrors, ImuErrors};
 
@@ -80,18 +81,22 @@ pub fn gnss_errors() -> GnssErrors {
     }
 }
 
-/// The settings of an INS that knows how much noise the simulated IMU makes.
+/// The settings of an INS that knows how much noise the simulated IMU makes, and that the errors of the simulated
+/// receiver are new in every fix.
 pub fn ins_config() -> InsConfig {
     let imu = imu_errors();
-    InsConfig::new(InsNoise {
-        accel: imu.accel_noise,
-        gyro: imu.gyro_noise,
-        accel_bias: imu.accel_bias_walk,
-        gyro_bias: imu.gyro_bias_walk,
-        baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(6.0),
-        mag_bias: MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.0),
-        wind: WindWalk::LIGHT_TURBULENCE,
-    })
+    InsConfig {
+        lasting_gnss_error: LastingGnssError::NorthEastDown([Length::default(); 3]),
+        ..InsConfig::new(InsNoise {
+            accel: imu.accel_noise,
+            gyro: imu.gyro_noise,
+            accel_bias: imu.accel_bias_walk,
+            gyro_bias: imu.gyro_bias_walk,
+            baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(6.0),
+            mag_bias: MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.0),
+            wind: WindWalk::LIGHT_TURBULENCE,
+        })
+    }
 }
 
 /// A start that is one standard deviation away from the true state `truth` in position, velocity, tilt and heading.

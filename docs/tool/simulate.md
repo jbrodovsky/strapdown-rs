@@ -116,6 +116,7 @@ imu = "bmi088"
 imu_noise_scale = 5.0
 accel_bias_walk_m_s2_per_sqrt_s = 1e-4
 gyro_bias_walk_rad_s_per_sqrt_s = 1e-6
+gnss_lasting_error_ned_m = [0.0, 0.0, 0.0]   # the simulated errors are new in every fix
 ```
 
 | Section | What it says |
@@ -165,11 +166,10 @@ lasts_s = 5.0
 every_s = 45.0
 ```
 
-No filter here knows that errors last. So it takes a hundred fixes with the same error for a hundred opinions, and is far too sure
-of its position. In 300 runs of 20 minutes with the lasting errors, without the gaps, the NEES of the position was about 25. The
-velocity and the attitude stayed near 1.
+No filter here knows that errors last. It takes a hundred fixes with the same error for a hundred opinions. So **an estimator adds what
+the receiver states of its fixes** to the uncertainty of the position. The position itself stays the same.
 
-Tell an estimator how large they are, and it adds them to the uncertainty that it states:
+If you know better how large the errors are that last, say so:
 
 ```toml
 [[estimator]]
@@ -177,10 +177,18 @@ kind = "ekf"
 gnss_lasting_error_ned_m = [3.5, 3.5, 5.25]
 ```
 
-If you don't know that, let it take what the receiver states of its fixes, with `gnss_lasting_error_as_stated = true`.
+**With zeros, it adds nothing.** That is right for a simulated receiver without `lasting` or `sky`, whose errors are new in every fix, as
+[above](#the-scenario). With any other, the filter is then far too sure of its position. This is the NEES of the position after three
+minutes, in 200 runs each:
 
-In 300 runs of 10 minutes, the NEES of the position was then 0.7 to 0.8 instead of 24 to 28. The position itself is the same, and as
-wrong as before.
+| Errors of the fixes | With zeros | As stated by the receiver |
+|---|---|---|
+| new in every fix | 1.0 | 0.01 |
+| these ones, that last | 119 | 0.7 |
+| from a sky, as below | 212 | 1.0 |
+| from a sky, over a street of 20 m between houses of 20 m | 575 | 3.9 |
+
+In the street, reflected signals are off by more than the receiver knows.
 
 A barometer helps, but its bias and a lasting error of the GNSS height look alike to a filter:
 
@@ -203,10 +211,8 @@ width_m = 20.0
 height_m = 20.0
 ```
 
-The filters are too sure of their position here, too, for the same reason.
-
 ## What it doesn't show
 
-- No estimator corrects errors of fixes that last. It can only state them, with `gnss_lasting_error_as_stated` or `gnss_lasting_error_ned_m`. [The comparison](../comparison.md) has recordings.
+- No estimator corrects errors of fixes that last. It only states them. [The comparison](../comparison.md) has recordings.
 - A fault comes at the same time in every run.
 - The IMU can't fall silent.

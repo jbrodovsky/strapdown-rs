@@ -129,8 +129,9 @@ pub struct InsConfig {
     /// 0.5 uT.
     pub unmodeled_magnetic_field: MagneticFluxDensity,
     /// How far off the GNSS receiver is for longer than one fix, by the ionosphere and by reflected signals. The solution
-    /// adds that to its [`position_covariance`](NavSolution::position_covariance). By default it adds nothing, and then
-    /// **it states too small an uncertainty of the position**. [`LastingGnssError`] says why, and what to take.
+    /// adds that to its [`position_covariance`](NavSolution::position_covariance). The default is what the receiver states.
+    /// **With zeros, the solution states too small an uncertainty of the position**, by a factor of ten and more.
+    /// [`LastingGnssError`] says why.
     pub lasting_gnss_error: LastingGnssError,
     /// The airspeed from which on an airspeed sensor is used. Below it, its samples are reported as unused. 8 m/s by default.
     ///
@@ -192,30 +193,25 @@ pub struct InsConfig {
 /// - A [`HeadingSearch`](crate::HeadingSearch) leaves it out when it compares its estimators, which all follow the same
 ///   fixes.
 /// - A [`NavHealth`](crate::NavHealth) sees it, in both of its limits on the position: the horizontal one and that of
-///   the height. Each is 1.5 m by default, and has to leave room for it.
+///   the height. Their defaults leave room for that of an ordinary receiver.
 /// - A start that comes from a fix, as that of an [`Alignment`](crate::Alignment) does, may state the receiver's whole error
 ///   already. Then the lasting part counts twice until the filter has averaged the first fixes, and what is stated is too
 ///   large.
 /// - What is stated is too large if something else holds the position better than the receiver, as a barometer can hold
 ///   the height.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum LastingGnssError {
-    /// As much as the receiver states of its fixes. **Take this if you don't know the receiver better than it does itself.** It
-    /// follows the receiver from an open field into a street, and suits one with an RTK fix as well.
+    /// As much as the receiver states of its fixes. This is the default, and right if you don't know
+    /// the receiver better than it does itself. It follows the receiver from an open field into a street, and suits one with an RTK fix as well.
     ///
     /// Each fix that is fused counts by as much as it moves the position. So a single one that states 1000 m changes
     /// nothing, and neither does one that is rejected or unused. After an outage the first one counts almost alone. Before
     /// the first fix nothing is added, and without fixes it stays as it is.
+    #[default]
     AsStated,
-    /// Always these standard deviations along north, east and down. With zeros, nothing is added.
+    /// Always these standard deviations along north, east and down. With zeros, nothing is added. That is
+    /// right for a simulated receiver whose errors are new in every fix.
     NorthEastDown([Length; 3]),
-}
-
-/// No lasting error.
-impl Default for LastingGnssError {
-    fn default() -> Self {
-        Self::NorthEastDown([Length::default(); 3])
-    }
 }
 
 impl LastingGnssError {
@@ -234,7 +230,7 @@ impl InsConfig {
     /// The settings for sensors with `noise`: no lever arm, a filter interval
     /// of 10 ms, the default gate, no magnetic field, 5 uT that it doesn't model, a least airspeed of 8 m/s, no use of
     /// how an aircraft slips,
-    /// no lasting error of the GNSS receiver, and no use of a standstill.
+    /// the lasting errors that the GNSS receiver states, and no use of a standstill.
     pub fn new(noise: InsNoise) -> Self {
         Self {
             noise,
@@ -1224,12 +1220,12 @@ mod tests {
     use super::{GateConfig, Ins, InsConfig, own_position_covariance};
     use crate::state::narrow;
     use crate::{
-        AccelBiasWalk, AccelNoise, AngularRate, BaroBiasWalk, Body, Covariance, EcefPoint, Estimator, FixVelocity,
-        Geodetic, GnssFix, GroundVelocityModel, GyroBiasWalk, GyroNoise, ImuIncrement, InsFilter, InsNoise,
-        LastingGnssError, LatitudeLongitude, MagBiasWalk, MeasurementKind, MeasurementReport, Micros, Motion, NavError,
-        NavSolution, NavState15, NavState16, Ned, Outcome, PositionModel, RangeSample, RollPitchHeading, Rot,
-        SensorEvent, SensorSample, StartBiases, StartSigmas, StartState, Vec3, VelocityModel, WindWalk, earth_rate,
-        gravity, mechanize,
+        AccelBiasWalk, AccelNoise, AngularRate, BaroBiasWalk, Body, Covariance, Doubt, EcefPoint, Estimator,
+        FixVelocity, Geodetic, GnssFix, GroundVelocityModel, GyroBiasWalk, GyroNoise, HealthLimits, ImuIncrement,
+        InsFilter, InsNoise, LastingGnssError, LatitudeLongitude, MagBiasWalk, MeasurementKind, MeasurementReport,
+        Micros, Motion, NavError, NavHealth, NavQuantity, NavSolution, NavState15, NavState16, Ned, Outcome,
+        PositionModel, RangeSample, RollPitchHeading, Rot, SensorEvent, SensorSample, StartBiases, StartSigmas,
+        StartState, Vec3, VelocityModel, WindWalk, earth_rate, gravity, mechanize,
     };
 
     pub(super) type State = NavState15<f64>;
@@ -2210,7 +2206,10 @@ mod tests {
 
     #[test]
     fn a_lasting_error_is_stated_and_changes_nothing_else() {
-        let mut without = ins_with(config());
+        let mut without = ins_with(InsConfig {
+            lasting_gnss_error: LastingGnssError::NorthEastDown([Length::default(); 3]),
+            ..config()
+        });
         let mut with = ins_with(InsConfig {
             lasting_gnss_error: LastingGnssError::NorthEastDown([3.0, 4.0, 5.0].map(Length::new::<length::meter>)),
             ..config()
@@ -2234,10 +2233,14 @@ mod tests {
 
     /// The lasting errors of an INS that takes them from the receiver, after fixes with these variances, one a second.
     fn lasting_after(fixes: impl IntoIterator<Item = ([f64; 3], bool)>) -> [f64; 3] {
-        let mut ins = ins_with(InsConfig {
-            lasting_gnss_error: LastingGnssError::AsStated,
-            ..config()
-        });
+        let (lasting, _) = solution_after(fixes);
+        lasting
+    }
+
+    /// The same, and the solution.
+    fn solution_after(fixes: impl IntoIterator<Item = ([f64; 3], bool)>) -> ([f64; 3], NavSolution) {
+        assert_eq!(config().lasting_gnss_error, LastingGnssError::AsStated);
+        let mut ins = ins_with(config());
         assert_eq!(ins.lasting_position_error(), [Length::default(); 3]);
         for (start, (variances, has_height)) in (0..).step_by(1_000_000).zip(fixes) {
             let position_covariance = Covariance::from_si(Matrix3::from_diagonal(&Vector3::from(variances)));
@@ -2256,7 +2259,7 @@ mod tests {
         let added = ins.solution().position_covariance.si().trace() - own;
         let expected: f64 = lasting.iter().map(|deviation| deviation * deviation).sum();
         assert!((added - expected).abs() < 1e-9, "{added} {expected}");
-        lasting
+        (lasting, ins.solution())
     }
 
     #[test]
@@ -2276,6 +2279,21 @@ mod tests {
         let lasting = lasting_after(without_height);
         assert!(lasting[0] < 1.3 && lasting[1] < 1.6, "{lasting:?}");
         assert_close([2.0, 3.0, lasting[2]], [2.0, 3.0, 5.0]);
+    }
+
+    /// The default limits are for a receiver that is good to 1.5 m along north and east, and to 3 m in height.
+    #[test]
+    fn an_ordinary_receiver_is_trusted_and_a_poor_one_is_not() {
+        let doubts_of = |deviations: [f64; 3]| {
+            let fix = (deviations.map(|deviation| deviation * deviation), true);
+            let (_, solution) = solution_after([fix; 60]);
+            let health = NavHealth::new(HealthLimits::default(), &solution).unwrap();
+            [NavQuantity::Position, NavQuantity::Height].map(|quantity| health.check(quantity, solution.time).err())
+        };
+        assert_eq!(doubts_of([0.02, 0.02, 0.03]), [None, None]);
+        assert_eq!(doubts_of([1.5, 1.5, 3.0]), [None, None]);
+        assert_eq!(doubts_of([2.5, 2.5, 3.0]), [Some(Doubt::TooUncertain), None]);
+        assert_eq!(doubts_of([15.0, 15.0, 25.0]), [Some(Doubt::TooUncertain); 2]);
     }
 
     #[test]
@@ -2403,6 +2421,7 @@ mod tests {
                     inflation,
                     ..GateConfig::default()
                 }),
+                lasting_gnss_error: LastingGnssError::NorthEastDown([Length::default(); 3]),
                 ..config()
             });
             let bad = GnssFix {
