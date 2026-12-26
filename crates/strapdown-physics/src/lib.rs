@@ -13,13 +13,16 @@
 //! [`FlightDynamics`] simulates a vehicle that moves by the forces and torques on it, with gravity, air and
 //! wind from an [`Environment`]. The vehicle is an [`Airframe`]: it says how heavy it is and what acts on it,
 //! under the [`Conditions`] around it.
-//! [`BodyState`] and [`AirRelative`] are the true state that comes out. Two airframes are here: the
+//! [`BodyState`] and [`AirRelative`] are the true state that comes out. Two of the airframes here fly: the
 //! [`Multirotor`] and the [`Aerosonde`], a small fixed-wing aircraft. Both can stand on flat [`Ground`], land on it
 //! and slide over it. A [`Launcher`] brings the aircraft up to flying speed.
 //!
 //! A [`Simulator`] is such a vehicle with a [`SensorSuite`] on board. It is a [`Plant`](strapdown::Plant): it gives
 //! sensor events and takes commands, so an autopilot can fly it. As a [`SimulatedPlant`], it also says where the vehicle
 //! truly is.
+//!
+//! A [`Car`] is an [`Airframe`] too. It steers its front wheels, and its tyres slide if they are asked for more than their
+//! grip.
 //!
 //! A [`DifferentialRover`] is a robot on flat ground that steers with its two driven wheels. It is a [`Plant`](strapdown::Plant)
 //! with the same sensors, but it moves as its wheels roll, without forces. The wheels can slip, and have encoders that count.
@@ -57,6 +60,7 @@
 extern crate std;
 
 pub mod body;
+pub mod car;
 pub mod dynamics;
 pub mod environment;
 pub mod fixed_wing;
@@ -72,10 +76,11 @@ pub mod sensors;
 pub mod trajectory;
 
 pub use body::{AirRelative, BodyState, Conditions, GroundRelative};
+pub use car::{Car, CarActuators, Tyres};
 pub use dynamics::{Airframe, FlightDynamics, Loads, MassProperties};
 pub use environment::{Earth, Environment, Wind};
 pub use fixed_wing::{Aerosonde, FixedWingActuators};
-pub use ground::{ContactPoint, Ground, Touchdown};
+pub use ground::{Contact, ContactPoint, Ground, Touchdown};
 pub use gusts::{GustConditions, Gusts};
 pub use launcher::Launcher;
 pub use multirotor::{Feet, Multirotor, Rotors};

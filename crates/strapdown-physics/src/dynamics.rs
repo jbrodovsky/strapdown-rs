@@ -479,7 +479,9 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
         Ok(Conditions {
             body: *body,
             air: self.environment.air_at(place, body)?,
-            ground: self.ground().map(|ground| ground.relative_to(place, body)),
+            ground: self
+                .ground()
+                .map(|ground| ground.relative_to(place, body, self.environment.earth.rate_vector())),
         })
     }
 

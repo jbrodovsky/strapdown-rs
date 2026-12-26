@@ -32,7 +32,7 @@ change as it burns fuel or drops a stage.
 
 | Part | What is there |
 |---|---|
-| Vehicles | `Multirotor::x500()` with the numbers of PX4's x500, and the `Aerosonde` of Beard and McLain, *Small Unmanned Aircraft* |
+| Vehicles | `Multirotor::x500()` with the numbers of PX4's x500, the `Aerosonde` of Beard and McLain, *Small Unmanned Aircraft*, and the [`Car`](#a-car) |
 | Wind | calm, steady, changing with the height, or with gusts of the Dryden model |
 | Ground | flat, with friction. `Launcher` throws an aircraft |
 | Sensors | IMU, GNSS, barometer, magnetometer, airspeed, range finder, odometry, motion capture. Each has noise and, but for the IMU, a delay. Most have a bias and a limit. The errors of the receiver can last, and it can have gaps |
@@ -61,6 +61,41 @@ Each says in its documentation which datasheet its numbers are from, and in whic
 `DifferentialRover` is a robot with two driven wheels. It has the same sensors and is a `Plant` too, but no forces: it goes
 where its wheels roll. It can do without an IMU, and with a magnetometer it needs a
 `magnetic_field`. [Flat ground](navigation/flat-ground.md) has an example.
+
+## A car
+
+`Car` steers its front wheels, and each of its four tyres holds on to the ground only as well as the friction and the load on
+it allow. It is an `Airframe` like the aircraft, so a `Simulator` gives it the same sensors. `Car::f1tenth()` has the numbers of
+the small racing cars of F1TENTH:
+
+```rust
+--8<-- "crates/strapdown-examples/examples/car.rs:car"
+```
+
+It is told how far to steer, and how hard to push and to brake:
+
+```rust
+--8<-- "crates/strapdown-examples/examples/car.rs:step"
+```
+
+Here it steers by 10° at three speeds:
+
+```bash
+cargo run --release -p strapdown-examples --example car
+```
+
+```text
+Its wheels point round a circle of 1.87 m.
+speed           radius        across
+1 m/s           1.90 m        0.05 g
+3 m/s           2.06 m        0.43 g
+6 m/s           4.30 m        0.82 g
+```
+
+![Three paths that turn to the right. At 1 and 3 m/s they are nearly the same circle. At 6 m/s the car goes much wider.](figures/car.svg)
+
+At 6 m/s, the circle that its wheels point round would take 2 g. The tyres hold 1.05 g, so the front of the car slides and it
+goes wide. The motor uses up some of the grip too, because it tries to keep the speed.
 
 ## A closed loop
 
@@ -103,6 +138,7 @@ is controlled. [The full comparison](https://github.com/jbrodovsky/strapdown-rs/
 
 - The multirotor: the drag of its body, the density of the air, gyroscopic torques of the rotors.
 - The aircraft: the air that the propeller blows over the tail.
+- The car: the drag of the air, what it takes to roll, and wheels that spin up.
 - The ground: anything that isn't flat. A hard landing breaks nothing.
 - A battery, and motors that fail.
 
