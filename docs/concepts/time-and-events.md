@@ -16,12 +16,13 @@ A `SensorEvent` has the time of the measurement, `measured_at`, and a sample:
 | `Gnss` | a fix: position, and velocity if the receiver gives it, with their standard deviations | corrects the state |
 | `Baro` | air pressure | corrects the height, if the state has a bias for it |
 | `Mag` | the magnetic field along the axes of the body | corrects the heading, if the state has a bias for it |
+| `Airspeed` | the dynamic pressure of the air that comes from ahead | shows the wind, or the velocity without GNSS, if the state has the wind |
 | `Position` | a position from something other than GNSS, such as a map, and which source it is from | corrects the state |
 | `Velocity` | the same for a velocity | corrects the state |
 | `Odometry` | the speed along the axes of the vehicle and its turn rate, or some of these | reports it as `Unused` |
 | `Heading` | where the vehicle points, from something other than a magnetometer | reports it as `Unused` |
 
-There are samples of an airspeed sensor and a range finder too. The navigation doesn't use them. They are for an autopilot. `Odometry` and
+There are samples of a range finder too. The navigation doesn't use them. They are for an autopilot. `Odometry` and
 `Heading` are for a [`PlanarNavigator`](../navigation/flat-ground.md).
 
 A sensor that none of these fits can still take part, as a [measurement of your own](../extending/measurements.md).

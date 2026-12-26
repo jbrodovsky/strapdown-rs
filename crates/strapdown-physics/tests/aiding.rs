@@ -29,8 +29,8 @@ use strapdown_physics::{
 };
 
 use common::{
-    IMU_INTERVAL, Matrix19, RUNS, config, degrees, earth_field, ekf, every_seed, height_bias, mean, meters,
-    microteslas, origin, sensor_errors, start_near, start_sigmas, ukf,
+    IMU_INTERVAL, RUNS, Square, config, degrees, earth_field, ekf, every_seed, height_bias, mean, meters, microteslas,
+    origin, sensor_errors, start_near, start_sigmas, ukf,
 };
 
 /// What disturbs the sensors for a part of a flight, although the filter isn't told of it.
@@ -143,7 +143,7 @@ impl<M: Trajectory> Flight<M> {
 /// The INS that begins at `start` with the filter that `filter` makes.
 fn ins_from<F: InsFilter<f64, 4, 19>>(
     start: &StartState,
-    filter: fn(NavState19<f64>, &Matrix19) -> F,
+    filter: fn(NavState19<f64>, &Square<19>) -> F,
     config: InsConfig,
 ) -> Ins<F, f64, 4, 19> {
     Ins::new(filter(start.mean(), &start.covariance().unwrap()), start.time, config).unwrap()
@@ -340,7 +340,7 @@ fn position_errors<M: Trajectory + Copy, F: InsFilter<f64, 4, 19>>(
     motion: M,
     seed: u64,
     disturbance: &Disturbance,
-    filter: fn(NavState19<f64>, &Matrix19) -> F,
+    filter: fn(NavState19<f64>, &Square<19>) -> F,
     during: Range<Micros>,
 ) -> Vec<[f64; 2]> {
     let mut flight = Flight::new(motion, seed);
@@ -367,7 +367,7 @@ fn largest(numbers: impl IntoIterator<Item = f64>) -> f64 {
 fn assert_keeps_its_position<F: InsFilter<f64, 4, 19>>(
     seed: u64,
     disturbance: &Disturbance,
-    filter: fn(NavState19<f64>, &Matrix19) -> F,
+    filter: fn(NavState19<f64>, &Square<19>) -> F,
 ) {
     let errors = position_errors(Weave::default(), seed, disturbance, filter, ONE_MINUTE..THREE_MINUTES);
     let [ground, height] = [0, 1].map(|index| largest(errors.iter().map(|error| error[index])));
@@ -451,7 +451,7 @@ struct Upset<M> {
 fn assert_comes_right<M: Trajectory + Copy, F: InsFilter<f64, 4, 19>>(
     seed: u64,
     upset: &Upset<M>,
-    filter: fn(NavState19<f64>, &Matrix19) -> F,
+    filter: fn(NavState19<f64>, &Square<19>) -> F,
 ) {
     let disturbance = Disturbance {
         during: ONE_MINUTE..Micros(u64::MAX),
@@ -528,7 +528,7 @@ fn assert_finds_its_heading<F: InsFilter<f64, 4, 19>>(
     seed: u64,
     error: f64,
     told: f64,
-    filter: fn(NavState19<f64>, &Matrix19) -> F,
+    filter: fn(NavState19<f64>, &Square<19>) -> F,
 ) {
     let mut flight = Flight::new(Weave::default(), seed);
     let mut start = flight.start(seed);
@@ -588,7 +588,7 @@ fn weave<F: InsFilter<f64, 4, 19>>(
     seed: u64,
     errors: &SensorErrors,
     config: InsConfig,
-    filter: fn(NavState19<f64>, &Matrix19) -> F,
+    filter: fn(NavState19<f64>, &Square<19>) -> F,
 ) -> Run {
     let mut flight = Flight::with_sensors(Weave::default(), errors, seed);
     let mut ins = ins_from(&flight.start(seed), filter, config);
@@ -637,7 +637,7 @@ fn mean_nis(reports: &[&MeasurementReport]) -> f64 {
 /// to be off by 5 uT, and arrives at 0.2 uT. In these flights they are only off by the noise of 0.5 uT. **If the 5 uT
 /// are real and last, it is the other way round:** they don't average out, and the filter is far too sure. `InsConfig`
 /// says so.
-fn assert_consistent<F: InsFilter<f64, 4, 19>>(filter: fn(NavState19<f64>, &Matrix19) -> F) {
+fn assert_consistent<F: InsFilter<f64, 4, 19>>(filter: fn(NavState19<f64>, &Square<19>) -> F) {
     let runs = every_seed(RUNS, |seed| weave(seed, &sensor_errors(), config(), filter));
     assert_is_chance(runs.iter().map(|run| run.nees), 16);
     let (_, high) = chi_squared_bounds(RUNS, 3, 0.95).unwrap();
@@ -680,7 +680,9 @@ fn noisy_magnetometer() -> (SensorErrors, InsConfig) {
 
 /// Checks that the filter that `filter` makes is right about all its states and about the headings, if it knows the
 /// [`noisy_magnetometer`].
-fn assert_consistent_with_a_noisy_magnetometer<F: InsFilter<f64, 4, 19>>(filter: fn(NavState19<f64>, &Matrix19) -> F) {
+fn assert_consistent_with_a_noisy_magnetometer<F: InsFilter<f64, 4, 19>>(
+    filter: fn(NavState19<f64>, &Square<19>) -> F,
+) {
     let (errors, config) = noisy_magnetometer();
     let runs = every_seed(RUNS, |seed| weave(seed, &errors, config, filter));
     assert_is_chance(runs.iter().map(|run| run.nees), 16);

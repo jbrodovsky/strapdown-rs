@@ -857,6 +857,8 @@ enum KindRecord {
     GnssVelocity,
     BaroHeight,
     MagHeading,
+    Airspeed,
+    Sideslip,
     /// With the number of the source.
     Position(u8),
     /// With the number of the source.
@@ -888,6 +890,8 @@ impl ReportRecord {
             MeasurementKind::GnssVelocity => KindRecord::GnssVelocity,
             MeasurementKind::BaroHeight => KindRecord::BaroHeight,
             MeasurementKind::MagHeading => KindRecord::MagHeading,
+            MeasurementKind::Airspeed => KindRecord::Airspeed,
+            MeasurementKind::Sideslip => KindRecord::Sideslip,
             MeasurementKind::Position(source) => KindRecord::Position(source.0),
             MeasurementKind::Velocity(source) => KindRecord::Velocity(source.0),
             MeasurementKind::Odometry(source) => KindRecord::Odometry(source.0),
@@ -921,6 +925,8 @@ impl From<ReportRecord> for MeasurementReport {
                 KindRecord::GnssVelocity => MeasurementKind::GnssVelocity,
                 KindRecord::BaroHeight => MeasurementKind::BaroHeight,
                 KindRecord::MagHeading => MeasurementKind::MagHeading,
+                KindRecord::Airspeed => MeasurementKind::Airspeed,
+                KindRecord::Sideslip => MeasurementKind::Sideslip,
                 KindRecord::Position(source) => MeasurementKind::Position(SourceId(source)),
                 KindRecord::Velocity(source) => MeasurementKind::Velocity(SourceId(source)),
                 KindRecord::Odometry(source) => MeasurementKind::Odometry(SourceId(source)),

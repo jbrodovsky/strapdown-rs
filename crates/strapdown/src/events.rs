@@ -157,6 +157,18 @@ pub struct AirspeedSample {
     pub sigma: Pressure,
 }
 
+impl AirspeedSample {
+    /// Checks that the pressure is finite, and that the deviation can be one.
+    pub(crate) fn check(&self) -> Result<(), NavError> {
+        if !self.dynamic_pressure.is_finite() {
+            return Err(NavError::NonFinite {
+                what: "dynamic pressure",
+            });
+        }
+        check_more_than_zero(self.sigma.value, "airspeed sensor sigma")
+    }
+}
+
 /// The distance to the ground that a range finder read.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RangeSample {

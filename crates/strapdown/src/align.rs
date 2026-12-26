@@ -359,7 +359,7 @@ impl AlignmentConfig {
 /// use strapdown::{
 ///     AccelBiasWalk, AccelNoise, Alignment, AlignmentConfig, BaroBiasWalk, BiasSigmas, Covariance, FixVelocity,
 ///     Geodetic, GnssFix, GyroBiasWalk, GyroNoise, HeadingOrigin, ImuIncrement, InsConfig, InsNoise,
-///     LatitudeLongitude, MagBiasWalk, Micros, Missing, SensorEvent, SensorProblem, SensorSample, StatedHeading, Vec3,
+///     LatitudeLongitude, MagBiasWalk, WindWalk, Micros, Missing, SensorEvent, SensorProblem, SensorSample, StatedHeading, Vec3,
 ///     earth_rate,
 /// };
 ///
@@ -370,6 +370,7 @@ impl AlignmentConfig {
 ///     gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-6),
 ///     baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(6.0),
 ///     mag_bias: MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.0),
+///     wind: WindWalk::LIGHT_TURBULENCE,
 /// });
 /// let biases = BiasSigmas {
 ///     accel: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),

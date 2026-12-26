@@ -158,6 +158,10 @@ key or part is an error, and nothing runs.
 | | `mag` | whether a magnetometer corrects the heading | `false` |
 | | `mag_bias_walk_ut_per_sqrt_h` | random walk of the magnetometer's bias, µT/√h; only with `mag = true` | 0.0 |
 | | `unmodeled_magnetic_field_ut` | how far the field may be from the one that the estimator expects, for all reasons but noise, µT; only with `mag = true` | 5.0 |
+| | `airspeed` | whether an airspeed sensor is used, and the wind estimated | `false` |
+| | `least_airspeed_m_s` | the airspeed from which on it is used, m/s; only with `airspeed = true` | 8.0 |
+| | `wind_walk_m_s_per_sqrt_s` | random walk of the wind along north and east, m/s/√s; only with `airspeed = true` | 0.4 |
+| | `sideslip_deg` | for an aircraft that flies on its wings, not for a multirotor: how far its nose is off from where it flies to through the air, as a standard deviation, °; only with `airspeed = true`. PX4 takes 17 | none: it isn't used |
 | | `standstill` | for a vehicle on the road: whether to make use of its stops, which keeps the errors small without GNSS. A drive that is perfectly smooth can pass for a stop, so not for boats and aircraft | `false` |
 | | `standstill_accel_noise_m_s2_per_sqrt_hz` | accelerometer noise while the vehicle stands with its engine running, m/s²/√Hz; only with `standstill = true`. With too much, a car that creeps passes for one that stands | 0.006 |
 | | `standstill_gyro_noise_rad_s_per_sqrt_hz` | gyroscope noise at the same time, rad/s/√Hz; only with `standstill = true` | 2e-4 |
