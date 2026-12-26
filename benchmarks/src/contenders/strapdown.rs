@@ -25,7 +25,7 @@ pub(super) const CONTENDER: Contender = Contender {
 
 /// The same with a barometer, a magnetometer and an airspeed sensor. While the airspeed is above 8 m/s, it takes the vehicle
 /// for a plane that doesn't slip sideways, with the deviation that PX4 has for that. EKF2 is told the same. And it has the
-/// setting for the velocities of a receiver that strapdown's guide recommends for an aircraft.
+/// settings that strapdown's guide recommends for an aircraft.
 pub(super) const WITH_EVERY_SENSOR: Contender = Contender {
     name: "strapdown, all",
     start: |start, tuning| {
@@ -35,12 +35,18 @@ pub(super) const WITH_EVERY_SENSOR: Contender = Contender {
             airspeed: true,
             sideslip_deg: Some(EKF2_BETA_NOISE.to_degrees()),
             gnss_unmodeled_velocity_m_s: 0.3,
+            unaided_acceleration_m_s2: Some(0.3),
+            gyro_bias_walk_rad_s_per_sqrt_s: Some(GYRO_BIAS_WALK),
             ..config(tuning)
         };
         Ok(Box::new(Strapdown(AnyIns::new(&config, start, Some(FIELD_DATE))?)))
     },
     ..CONTENDER
 };
+
+/// How fast the bias of a gyroscope walks that warms up in flight, in rad/s/√s. It is what PX4 takes, and ten times
+/// strapdown's default. In one public log, the bias went from 3 to 26 mrad/s in 9 minutes.
+const GYRO_BIAS_WALK: f64 = 1e-4;
 
 /// PX4's default for the deviation of the sideslip, in radians.
 const EKF2_BETA_NOISE: f64 = 0.3;

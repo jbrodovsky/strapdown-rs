@@ -12,6 +12,7 @@ use uom::si::magnetic_flux_density::tesla;
 use super::InsConfig;
 use super::custom::{CustomMeasurement, CustomUpdate, Fused};
 use super::gates::{self, Decision, Gates};
+use super::level::{GravityModel, MeanForce};
 use super::rest::{ImuMeans, RestModel, standing_velocity};
 use super::waiting::{Decisions, Measurement};
 use crate::airspeed::true_airspeed;
@@ -90,6 +91,7 @@ where
             Measurement::Airspeed { sample, .. } => *decisions = self.update_airspeed(config, sample)?,
             Measurement::Position(fix) => *first = Some(self.update_other_position(fix)?),
             Measurement::Velocity(fix) => *first = Some(self.update_other_velocity(fix)?),
+            Measurement::Gravity(mean) => *first = Some(self.update_level(mean)?),
             Measurement::Standing(standing) => {
                 let decision = self.update_standing()?;
                 *first = Some(decision);
@@ -241,6 +243,14 @@ where
             &model,
             &means.values.map(narrow),
         )?)
+    }
+
+    /// Updates the filter with a mean specific force, as that of a vehicle that doesn't accelerate, unless its gate rejects that.
+    fn update_level(&mut self, mean: &MeanForce) -> Result<Decision, NavError> {
+        let model = GravityModel::new(mean.sigma);
+        let gate = self.gates.as_mut().map(|gates| gates.others.for_dimension::<3>());
+        let measurement = mean.force.si().map(narrow);
+        Ok(gates::update(&mut self.filter, gate, &model, &measurement)?)
     }
 
     /// Lets a custom measurement update the filter, unless its gate rejects that or it shows nothing.

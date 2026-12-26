@@ -167,6 +167,9 @@ pub enum MeasurementKind {
     StandingStill,
     /// What the gyroscope and the accelerometer read of a vehicle that [stands still](crate::InsConfig::standstill).
     ImuAtRest,
+    /// The mean specific force of a vehicle that is taken not to accelerate, while nothing else shows its
+    /// velocity: see [`InsConfig::unaided_acceleration`](crate::InsConfig::unaided_acceleration).
+    Gravity,
     /// Another [`CustomMeasurement`](crate::CustomMeasurement) from this source.
     Custom(SourceId),
 }
