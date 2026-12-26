@@ -17,7 +17,7 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
   `MagErrors`, `AirspeedErrors`, `RangeErrors`). Every sensor has its own random numbers, so adding
   one leaves what the others report unchanged.
 - `FlightDynamics`, a rigid body with six degrees of freedom that moves by the forces and torques of an
-  `Airframe`. Its true state is a `BodyState`, and it returns the increments of a perfect IMU. There are four
+  `Airframe`. Its true state is a `BodyState`, and it returns the increments of a perfect IMU. There are five
   airframes, and any other you write yourself:
   - `Multirotor`, with four rotors that lag, push and drag, and the numbers of PX4's x500;
   - `Aerosonde`, a fixed-wing aircraft of 11 kg that stalls, with a propeller and its motor, from published
@@ -25,12 +25,16 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
   - `QuadPlane`, which is the Aerosonde with four rotors to take off and land vertically. Its forces hold for air from every
     direction;
   - `Car`, which steers its front wheels, and whose tyres slide when they are asked for more than their grip;
+  - `Boat`, which floats and steers with two propellers. Its model and the numbers of the Otter are from T. I. Fossen's
+    [Python Vehicle Simulator](https://github.com/cybergalactic/PythonVehicleSimulator), Copyright (c) 2018 The Python
+    Packaging Authority, [MIT licence](LICENSE-PythonVehicleSimulator);
 
   An `Airframe` states its mass, forces and torques for its present `Conditions`: how the body moves, the air around it and
   the ground below it. It can have states of its own, such as the fuel on board, and its mass can change with them. Its
   contact points stay where they are relative to the centre of mass;
 - `Ground`, flat and with friction, on which such a body can stand, land and slide. It touches the ground with the
   `ContactPoint`s of its `Airframe`. It can start at rest there, and says when it touched down, and how;
+- `Water`, salty or fresh, with a current and with `Waves`, for an airframe that floats;
 - `Launcher`, a rail that brings a fixed-wing aircraft up to flying speed. The aircraft lies still on it until it is
   launched;
 - `Environment`, with what is around that body: gravity and air (`Earth`), wind that is steady, changes with

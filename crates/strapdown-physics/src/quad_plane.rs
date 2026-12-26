@@ -268,6 +268,7 @@ mod tests {
                 air: standard_atmosphere(Length::default()).unwrap(),
             },
             ground: None,
+            water: None,
         }
     }
 

@@ -27,14 +27,15 @@ J\,\dot{\omega} = \tau - \omega \times J \omega .
 $$
 
 `FlightDynamics` solves this over the WGS84 Earth, in steps of 1 ms with a fourth-order Runge-Kutta method. What acts on the vehicle
-is up to its `Airframe`, which is told the vehicle's motion, the air around it and the ground below it. Its mass and inertia can
+is up to its `Airframe`, which is told the vehicle's motion, the air around it, the ground below it and the water that it floats on. Its mass and inertia can
 change as it burns fuel or drops a stage.
 
 | Part | What is there |
 |---|---|
-| Vehicles | `Multirotor::x500()` with the numbers of PX4's x500, the `Aerosonde` of Beard and McLain, *Small Unmanned Aircraft*, the [`QuadPlane`](#an-aircraft-that-takes-off-vertically) and the [`Car`](#a-car) |
+| Vehicles | `Multirotor::x500()` with the numbers of PX4's x500, the `Aerosonde` of Beard and McLain, *Small Unmanned Aircraft*, the [`QuadPlane`](#an-aircraft-that-takes-off-vertically), the [`Car`](#a-car) and the [`Boat`](#a-boat) |
 | Wind | calm, steady, changing with the height, or with gusts of the Dryden model |
 | Ground | flat, with friction. `Launcher` throws an aircraft |
+| Water | salty or fresh, with a current and with waves of a chosen height and period |
 | Sensors | IMU, GNSS, barometer, magnetometer, airspeed, range finder, odometry, motion capture. Each has noise and, but for the IMU, a delay. Most have a bias and a limit. The errors of the receiver can last, and it can have gaps |
 
 ## Sensors that can be bought
@@ -162,6 +163,43 @@ cargo run --release -p strapdown-examples --example hover
 The controller never sees the true state. Its fixes are off by 1.5 m to the north and to the east. It is as simple as one can
 be that holds a quadrotor in the wind, and there to show the loop.
 
+## A boat
+
+`Boat` has two hulls, and steers with its two propellers. It is an `Airframe` too, and carries the same sensors.
+`Boat::otter()` is the Otter of Maritime Robotics, 2 m long, with the model and the numbers of T. I. Fossen's
+[Python Vehicle Simulator](https://github.com/cybergalactic/PythonVehicleSimulator), which has an MIT licence. It floats on `Water`:
+
+```rust
+--8<-- "crates/strapdown-examples/examples/boat.rs:boat"
+```
+
+It is told how fast to turn its propellers:
+
+```rust
+--8<-- "crates/strapdown-examples/examples/boat.rs:step"
+```
+
+Here the left one is the faster one, once in still water and once in a current:
+
+```bash
+cargo run --release -p strapdown-examples --example boat
+```
+
+```text
+in 40 s, it was never more than 0.7 cm from the published model
+a current of 0.5 m/s to the east took it 19.6 m along
+```
+
+![The boat goes round a circle of 16 m in still water, on the dots of the published model. In the current, the circle becomes a row of loops to the east.](figures/boat.svg)
+
+- **One thing is not as published.** The published model counts the 25 kg of load twice, and because of that sails off at 8 cm/s with its
+  propellers stopped. Ours lies still, and is compared with the published model without the second count.
+- **It doesn't hold its course by itself.** With both propellers at the same speed, it ends up in a circle. The published one does too.
+- **The model was checked against another model**, not against a real boat.
+
+`Waves::new` makes a sea of 12 waves that all go the same way. The boat goes up and down with them, leans with their slope, and is
+pushed to and fro. That part isn't in the published model, so there was nothing to check it against.
+
 ## How it was checked
 
 NASA has published what six flight simulators compute for ten simple flights of a ball or a brick. strapdown's flies all
@@ -177,6 +215,7 @@ is controlled. [The full comparison](https://github.com/jbrodovsky/strapdown-rs/
 - The aircraft: the air that the propeller blows over the tail.
 - The aircraft with rotors: the air that they blow over the wing, and the drag of rotors that stand still.
 - The car: the drag of the air, what it takes to roll, and wheels that spin up.
+- The boat: the wind on what is above the water, capsizing, and waves that are short compared to it.
 - The ground: anything that isn't flat. A hard landing breaks nothing.
 - A battery, and motors that fail.
 
