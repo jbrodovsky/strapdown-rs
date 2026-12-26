@@ -4,6 +4,7 @@
 
 | Command | What it does |
 |---|---|
+| `setup` | [prints a config file](replay.md#the-config) for a replay, with every option explained |
 | `import` | [turns a recording](replay.md) of real sensors into a log |
 | `replay` | [runs a log through](replay.md) one or more estimators |
 | `simulate` | [makes many simulated runs](simulate.md), and says how large the errors were and whether the estimators knew |

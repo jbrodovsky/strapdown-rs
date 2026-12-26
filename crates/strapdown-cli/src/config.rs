@@ -480,9 +480,9 @@ const BARO_BIAS_WALK: f64 = 6.0;
 /// The default of [`EstimatorConfig::mag_bias_walk_ut_per_sqrt_h`].
 const MAG_BIAS_WALK: f64 = 0.0;
 /// The default of [`EstimatorConfig::standstill_accel_noise_m_s2_per_sqrt_hz`].
-const STANDSTILL_ACCEL_NOISE: f64 = 0.006;
+pub(crate) const STANDSTILL_ACCEL_NOISE: f64 = 0.006;
 /// The default of [`EstimatorConfig::standstill_gyro_noise_rad_s_per_sqrt_hz`].
-const STANDSTILL_GYRO_NOISE: f64 = 2e-4;
+pub(crate) const STANDSTILL_GYRO_NOISE: f64 = 2e-4;
 
 /// Where the results go.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
