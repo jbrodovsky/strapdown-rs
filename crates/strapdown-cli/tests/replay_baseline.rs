@@ -366,6 +366,7 @@ fn the_example_has_the_documented_defaults() {
         gyro_bias_walk_rad_s_per_sqrt_s: None,
         gnss_scale: 1.0,
         gnss_lasting_error_ned_m: [0.0; 3],
+        gnss_unmodeled_velocity_m_s: 0.0,
         gnss_lever_arm_m: [0.0; 3],
         gate: true,
         gate_probability: None,

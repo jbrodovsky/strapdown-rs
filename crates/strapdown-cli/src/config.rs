@@ -381,6 +381,10 @@ pub struct EstimatorConfig {
     /// [`InsConfig::lasting_gnss_error`].
     #[serde(default)]
     pub gnss_lasting_error_ned_m: [f64; 3],
+    /// How far the velocity of a fix is off along each axis for reasons that the receiver doesn't state, as a standard
+    /// deviation in m/s. See [`InsConfig::unmodeled_gnss_velocity`].
+    #[serde(default)]
+    pub gnss_unmodeled_velocity_m_s: f64,
     /// From the point that the estimator navigates to the GNSS antenna, in metres along the axes of the
     /// log's IMU data. For a phone recording these are the phone's own, not the vehicle's.
     #[serde(default)]
@@ -570,6 +574,7 @@ impl EstimatorConfig {
             gyro_bias_walk_rad_s_per_sqrt_s: None,
             gnss_scale: default_gnss_scale(),
             gnss_lasting_error_ned_m: [0.0; 3],
+            gnss_unmodeled_velocity_m_s: 0.0,
             gnss_lever_arm_m: [0.0; 3],
             gate: default_gate(),
             gate_probability: None,
@@ -610,6 +615,11 @@ impl EstimatorConfig {
         if !self.gnss_lasting_error_ned_m.iter().all(is_usable) {
             return Err(NavError::Invalid {
                 what: "gnss_lasting_error_ned_m: they must be finite and zero or more",
+            });
+        }
+        if !is_usable(&self.gnss_unmodeled_velocity_m_s) {
+            return Err(NavError::Invalid {
+                what: "gnss_unmodeled_velocity_m_s: it must be finite and zero or more",
             });
         }
         if !self.gnss_lever_arm_m.iter().all(|length| length.is_finite()) {
@@ -860,6 +870,7 @@ impl EstimatorConfig {
             gnss_lever_arm: self.lever_arm(),
             gate: self.gate.then_some(gate),
             sideslip: self.sideslip_deg.map(Angle::new::<degree>),
+            unmodeled_gnss_velocity: Velocity::new::<meter_per_second>(self.gnss_unmodeled_velocity_m_s),
             lasting_gnss_error: self.gnss_lasting_error_ned_m.map(Length::new::<length::meter>),
             ..InsConfig::new(InsNoise {
                 accel,
