@@ -215,7 +215,7 @@ mod tests {
     /// Some numbers count only if a sensor is used, so each option is taken in beside an estimator that uses all of them.
     #[test]
     fn the_defaults_of_an_estimator_are_true() {
-        let sensors = ["baro", "mag", "airspeed", "standstill"];
+        let sensors = ["baro", "mag", "airspeed", "imu_calibration", "standstill"];
         let all = "kind = 'ekf'\nbaro = true\nmag = true\nairspeed = true\nstandstill = true\n";
         let with_all: EstimatorConfig = read(all);
         let bare: EstimatorConfig = read("kind = 'ekf'");
