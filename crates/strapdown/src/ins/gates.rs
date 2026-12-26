@@ -172,6 +172,8 @@ const BAD_FORCED_AFTER: NavError = NavError::Invalid {
 #[derive(Clone, Debug)]
 pub(super) struct Gates<T> {
     pub(super) position: Gate<T, Const<3>>,
+    /// For the fixes without a height.
+    pub(super) ground_position: Gate<T, Const<2>>,
     pub(super) velocity: Gate<T, Const<3>>,
     pub(super) ground_velocity: Gate<T, Const<2>>,
     pub(super) height: Gate<T, Const<1>>,
@@ -190,6 +192,7 @@ impl<T: RealField + Copy> Gates<T> {
         let refused = |_| BAD_PROBABILITY;
         Ok(Self {
             position: config.gate()?,
+            ground_position: config.gate()?,
             velocity: config.gate()?,
             ground_velocity: config.gate()?,
             height: Gate::new(probability, only_reject).map_err(refused)?,

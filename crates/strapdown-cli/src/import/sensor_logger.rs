@@ -70,8 +70,8 @@ pub struct SensorLoggerOptions {
 /// between the norths is ignored. The heading comes from a compass, which can be far off in a vehicle.
 ///
 /// **An iPhone's altitude of exactly 0 is taken as missing**, whatever accuracy it states. The fixes that it gets from a
-/// car's receiver have no altitude, and the phone writes 0 and an accuracy of some 10 m. Such a fix is written at a height
-/// of 0 with the standard deviation of a missing accuracy, which is 1000 m. On Android 0 is a height as any other.
+/// car's receiver have no altitude, and the phone writes 0 and an accuracy of some 10 m. Such a fix is written as
+/// one that [has no height](GnssFix::has_height). On Android 0 is a height as any other.
 ///
 /// From version 1.51 on, the app changes an iPhone's quaternions if its setting "Standardise Units &
 /// Frames" is on, and does not say how. Such a recording is refused. So is one that may be such a
@@ -458,7 +458,7 @@ fn read_fixes(
         let Row { stamp, numbers, .. } = row?;
         let mut report = FixReport::from_numbers(numbers);
         if !platform.measured(report.height) {
-            report.vertical_accuracy = f64::NAN;
+            report.vertical_accuracy = -1.0;
         }
         let time = stamp.map(|stamp| since(stamp, origin).saturating_add(offset));
         Ok(time.zip(report.to_fix()).map(|(time, value)| Timed { time, value }))

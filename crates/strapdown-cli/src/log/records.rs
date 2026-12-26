@@ -385,6 +385,9 @@ pub(super) struct GnssRecord {
     available_at_us: u64,
     position_ecef_m: Triple,
     position_covariance_ned_m2: Rows<3>,
+    /// Only written if it is false.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    has_height: Option<bool>,
     velocity: VelocityRecord,
 }
 
@@ -452,6 +455,7 @@ impl GnssRecord {
             available_at_us: event.available_at.0,
             position_ecef_m: components::<length::meter, _, _>(fix.position),
             position_covariance_ned_m2: rows(&fix.position_covariance),
+            has_height: (!fix.has_height).then_some(false),
             velocity: (&fix.velocity).into(),
         }
     }
@@ -462,6 +466,7 @@ impl From<GnssRecord> for SensorEvent {
         let fix = GnssFix {
             position: vector::<length::meter, _, _>(record.position_ecef_m),
             position_covariance: covariance(record.position_covariance_ned_m2),
+            has_height: record.has_height.unwrap_or(true),
             velocity: record.velocity.into(),
         };
         event(record.measured_at_us, record.available_at_us, SensorSample::Gnss(fix))

@@ -3,8 +3,9 @@
 //! A fix is of the receiver's antenna, which sits at a lever arm from the point the navigation
 //! state describes. Each part of a fix has its own `estimate` measurement model, so that its
 //! normalised innovation squared has as many degrees of freedom as the part has numbers:
-//! [`PositionModel`] three, [`VelocityModel`] three and [`GroundVelocityModel`] two. Phones
-//! report speed and bearing but no vertical speed, and so give only the last kind of velocity.
+//! [`PositionModel`] three, or [`GroundPositionModel`] two if the receiver doesn't know its height,
+//! [`VelocityModel`] three and [`GroundVelocityModel`] two. Phones report speed and bearing but no
+//! vertical speed, and so give only the last kind of velocity.
 //!
 //! `estimate` calculates with plain numbers, so those that a model gives it are in SI units: a velocity in
 //! m/s and its noise in (m/s)^2, and the noise of a position in m^2. The Jacobians are with respect to the
@@ -15,7 +16,7 @@ use core::marker::PhantomData;
 use estimate::FilterError;
 use estimate::manifold::{Manifold, Tangent};
 use estimate::model::{GaussianMeasurement, LinearizeMeasurement, MeasurementModel};
-use nalgebra::{Const, Matrix2, Matrix3, RealField, SMatrix, Vector2, Vector3};
+use nalgebra::{Const, Matrix2, Matrix2x3, Matrix3, RealField, SMatrix, Vector2, Vector3};
 use uom::si::f64::Velocity;
 
 use crate::process::attitude_matrix;
@@ -54,6 +55,7 @@ use crate::{
 ///     position: place.to_ecef(),
 ///     // The third is that of the height.
 ///     position_covariance: Covariance::from_standard_deviations::<length::meter>([4.0, 4.0, 6.0]),
+///     has_height: true,
 ///     velocity: FixVelocity::Ground {
 ///         north: Velocity::new::<velocity::kilometer_per_hour>(-30.0),
 ///         east: Velocity::new::<velocity::kilometer_per_hour>(40.0),
@@ -82,6 +84,13 @@ pub struct GnssFix {
     pub position: Vec3<Ecef, Position>,
     /// The covariance of the position along north, east and down at the fix.
     pub position_covariance: Covariance<Ned, Position>,
+    /// Whether the receiver knows its height. Some report a place without one, such as one that sees too few satellites.
+    ///
+    /// If this is false, the height of [`position`](Self::position) is only a stand-in, and so is the deviation down. An
+    /// [`Ins`](crate::Ins) then fuses the place alone, and the height stays what its other sensors make it. A stand-in
+    /// that is fused won't do, however large its deviation: an hour of zeros with one of 1000 m pulls like a single fix
+    /// with one of 16 m.
+    pub has_height: bool,
     /// The antenna's velocity, if the receiver reports one. [`FixVelocity`] says along which axes it is.
     pub velocity: FixVelocity,
 }
@@ -298,6 +307,43 @@ impl<T: RealField + Copy> PositionModel<T> {
     }
 }
 
+/// Predicts where the antenna is over the ground, for a fix [without a height](GnssFix::has_height).
+///
+/// It predicts how far north and east of the fix the antenna is, in metres. What was measured is zero for both.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GroundPositionModel<T: RealField + Copy> {
+    /// From the point the state describes to the antenna, along the body axes.
+    lever_arm: Vec3<Body, Position>,
+    /// The place that the receiver reports, at any height.
+    place: Vec3<Ecef, Position>,
+    /// Takes a distance along the Earth-fixed axes to its components north and east at that place.
+    north_east: Matrix2x3<f64>,
+    /// The covariance of the measured place, in m^2, along north and east.
+    noise: Matrix2<T>,
+}
+
+impl<T: RealField + Copy> GroundPositionModel<T> {
+    /// The model of the place of `fix`, from an antenna at `lever_arm`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NavError::NonFinite`] if the fix's position holds a NaN or an infinity, and
+    /// [`NavError::NearEarthCentre`] if it is within 50 km of the Earth's centre.
+    pub fn new(fix: &GnssFix, lever_arm: Vec3<Body, Position>) -> Result<Self, NavError> {
+        Ok(Self {
+            lever_arm,
+            place: fix.position,
+            north_east: north_east_at(&Geodetic::from_ecef(&fix.position)?),
+            noise: fix
+                .position_covariance
+                .si()
+                .fixed_view::<2, 2>(0, 0)
+                .into_owned()
+                .map(narrow),
+        })
+    }
+}
+
 /// Predicts all three components of the antenna's velocity, in m/s along the Earth-fixed axes.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VelocityModel<T: RealField + Copy> {
@@ -378,14 +424,34 @@ impl<T: RealField + Copy, const E: usize, const N: usize> GaussianMeasurement<Na
 
 impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeMeasurement<NavState<T, E, N>> for PositionModel<T> {
     fn observation_jacobian(&self, state: &NavState<T, E, N>) -> Result<SMatrix<T, 3, N>, FilterError> {
-        let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
-        let arm = state.attitude * self.lever_arm;
-        let mut jacobian = SMatrix::<f64, 3, N>::zeros();
-        jacobian.fixed_view_mut::<3, 3>(0, 0).fill_with_identity();
-        jacobian
-            .fixed_view_mut::<3, 3>(0, 6)
-            .copy_from(&-arm.si().cross_matrix());
-        Ok(jacobian.map(narrow))
+        Ok(position_jacobian(state, self.lever_arm).map(narrow))
+    }
+}
+
+impl<T: RealField + Copy, const E: usize, const N: usize> MeasurementModel<NavState<T, E, N>>
+    for GroundPositionModel<T>
+{
+    type Z = Vector2<T>;
+}
+
+impl<T: RealField + Copy, const E: usize, const N: usize> GaussianMeasurement<NavState<T, E, N>>
+    for GroundPositionModel<T>
+{
+    fn observe(&self, state: &NavState<T, E, N>) -> Vector2<T> {
+        let from_fix = antenna_position(state, self.lever_arm) - self.place;
+        (self.north_east * from_fix.si()).map(narrow)
+    }
+
+    fn measurement_noise(&self, _: &NavState<T, E, N>) -> Matrix2<T> {
+        self.noise
+    }
+}
+
+impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeMeasurement<NavState<T, E, N>>
+    for GroundPositionModel<T>
+{
+    fn observation_jacobian(&self, state: &NavState<T, E, N>) -> Result<SMatrix<T, 2, N>, FilterError> {
+        Ok((self.north_east * position_jacobian(state, self.lever_arm)).map(narrow))
     }
 }
 
@@ -458,6 +524,21 @@ fn antenna_position<T: RealField + Copy, const E: usize, const N: usize>(
     state.position + state.attitude * lever_arm
 }
 
+/// The derivative of [`antenna_position`] with respect to the error state.
+fn position_jacobian<T: RealField + Copy, const E: usize, const N: usize>(
+    state: &NavState<T, E, N>,
+    lever_arm: Vec3<Body, Position>,
+) -> SMatrix<f64, 3, N> {
+    let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
+    let arm = state.attitude * lever_arm;
+    let mut jacobian = SMatrix::<f64, 3, N>::zeros();
+    jacobian.fixed_view_mut::<3, 3>(0, 0).fill_with_identity();
+    jacobian
+        .fixed_view_mut::<3, 3>(0, 6)
+        .copy_from(&-arm.si().cross_matrix());
+    jacobian
+}
+
 /// The velocity relative to the Earth of an antenna at `lever_arm`, while the gyroscope reads
 /// `rate`. It is the velocity of the vehicle's reference point plus the cross product of the vehicle's
 /// rate of turn relative to the Earth and the lever arm.
@@ -506,9 +587,14 @@ fn north_east_rows<T: RealField + Copy, const E: usize, const N: usize>(
     lever_arm: Vec3<Body, Position>,
 ) -> Option<SMatrix<f64, 2, 3>> {
     let antenna = Geodetic::from_ecef(&antenna_position(state, lever_arm)).ok()?;
-    let to_ned = antenna.ned_to_ecef().inverse();
+    Some(north_east_at(&antenna))
+}
+
+/// The matrix that takes a vector along the Earth-fixed axes to its components north and east at `place`.
+fn north_east_at(place: &Geodetic) -> Matrix2x3<f64> {
+    let to_ned = place.ned_to_ecef().inverse();
     let rotation = to_ned.raw().to_rotation_matrix().into_inner();
-    Some(rotation.fixed_rows::<2>(0).into_owned())
+    rotation.fixed_rows::<2>(0).into_owned()
 }
 
 /// Whether `matrix` holds no NaN and no infinity.
@@ -540,7 +626,9 @@ mod tests {
     use uom::si::f64::{Angle, Length};
     use uom::si::{angle, angular_velocity, length, velocity};
 
-    use super::{EcefPoint, FixVelocity, GnssFix, GroundVelocityModel, PositionModel, VelocityModel};
+    use super::{
+        EcefPoint, FixVelocity, GnssFix, GroundPositionModel, GroundVelocityModel, PositionModel, VelocityModel,
+    };
     use crate::process::assert_jacobian_matches;
     use crate::{
         AngularRate, Body, Covariance, Geodetic, LatitudeLongitude, LinearVelocity, NavError, NavState, NavState15,
@@ -567,6 +655,7 @@ mod tests {
         GnssFix {
             position: place(0.0, 0.0, 0.0).to_ecef(),
             position_covariance: Covariance::from_standard_deviations::<length::meter>([1.0, 2.0, 3.0]),
+            has_height: true,
             velocity: FixVelocity::None,
         }
     }
@@ -580,6 +669,8 @@ mod tests {
     fn measurement_jacobians_match_differences() {
         let position: PositionModel<f64> = PositionModel::new(&fix_at_origin(), LEVER_ARM).unwrap();
         assert_jacobian_matches("position", &position);
+        let place: GroundPositionModel<f64> = GroundPositionModel::new(&fix_at_origin(), LEVER_ARM).unwrap();
+        assert_jacobian_matches("place", &place);
         let velocity: VelocityModel<f64> =
             VelocityModel::new(&fix_at_origin().position, &unit_covariance(), LEVER_ARM, RATE).unwrap();
         assert_jacobian_matches("velocity", &velocity);
@@ -603,6 +694,20 @@ mod tests {
             Vec3::zeros(),
             Vec3::forward_right_down::<angular_velocity::radian_per_second>(0.0, 0.0, 0.5),
         )
+    }
+
+    /// The stand-in for the height doesn't show, and neither does the deviation down.
+    #[test]
+    fn a_fix_without_a_height_measures_north_and_east_whatever_its_height_says() {
+        let state = level_northbound();
+        // The antenna is 2 m north of the vehicle, which is 300 m below the stand-in and 7 m west of the place.
+        let ahead = Vec3::forward_right_down::<length::meter>(2.0, 0.0, 0.0);
+        let mut fix = fix_at_origin();
+        fix.position = fix.position + Vec3::earth_fixed::<length::meter>(300.0, 7.0, 0.0);
+        let model: GroundPositionModel<f64> = GroundPositionModel::new(&fix, ahead).unwrap();
+        // North at the place is 7 m of 6378 km further around the Earth.
+        assert!((model.observe(&state) - Vector2::new(2.0, -7.0)).norm() < 1e-3);
+        assert_eq!(model.measurement_noise(&state), Matrix2::new(1.0, 0.0, 0.0, 4.0));
     }
 
     #[test]

@@ -154,6 +154,7 @@ impl Vehicle {
         GnssFix {
             position: place().to_ecef() + place().ned_to_ecef() * self.offset + attitude * ins().gnss_lever_arm,
             position_covariance: Covariance::from_standard_deviations::<length::meter>([1.5, 1.0, 3.0]),
+            has_height: true,
             velocity: self.fix_velocity,
         }
     }

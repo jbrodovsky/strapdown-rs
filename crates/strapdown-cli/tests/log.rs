@@ -115,6 +115,7 @@ fn gnss(time: u64, velocity: FixVelocity) -> LogItem {
         position: place(45.0, -75.0, 100.0).to_ecef(),
         // Not symmetric, so that a transposed matrix would show.
         position_covariance: Covariance::from_si(Matrix3::new(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0)),
+        has_height: true,
         velocity,
     };
     event(time, SensorSample::Gnss(fix))
@@ -987,6 +988,20 @@ fn a_full_disk_is_reported_as_one() {
 }
 
 #[test]
+fn a_fix_without_a_height_is_read_as_one() {
+    let mut item = gnss(30_000, FixVelocity::None);
+    if let LogItem::Event(event) = &mut item
+        && let SensorSample::Gnss(fix) = &mut event.sample
+    {
+        fix.has_height = false;
+    }
+    let items = [LogItem::Start(start(5)), item, gnss(40_000, FixVelocity::None)];
+    let path = scratch("no_height");
+    write_log(&path, &items);
+    assert_eq!(read_log(&path), items);
+}
+
+#[test]
 fn messages_carry_their_channels_and_times_in_nanoseconds() {
     let path = scratch("headers");
     write_log(
@@ -1251,6 +1266,7 @@ fn format_2_events() -> Vec<(LogItem, &'static str, &'static str)> {
         SensorSample::Gnss(GnssFix {
             position: Vec3::earth_fixed::<length::meter>(28.5, 29.5, 30.5),
             position_covariance: covariance(31.0),
+            has_height: true,
             velocity,
         })
     };

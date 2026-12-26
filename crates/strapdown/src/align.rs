@@ -35,7 +35,8 @@
 //! velocity. A [`VelocityFix`](crate::VelocityFix) isn't used, so only the way shows that the vehicle drifts.
 //!
 //! **The source has to know the height too.** One number states how uncertain the position is, and it is that of the worst
-//! axis.
+//! axis. A fix that [has no height](GnssFix::has_height) counts for nothing here, except that its velocity can show that the
+//! vehicle moves.
 //!
 //! [`Alignment::take_positions_from`] changes the source, for instance if the one before has fallen silent. The vehicle
 //! needn't stand for ten more seconds then, but the new source has to be heard for long enough:
@@ -364,6 +365,7 @@ impl AlignmentConfig {
 /// let fix = GnssFix {
 ///     position: place.to_ecef(),
 ///     position_covariance: Covariance::from_standard_deviations::<length::meter>([1.5, 1.5, 3.0]),
+///     has_height: true,
 ///     velocity: FixVelocity::None,
 /// };
 /// for hundredth in 1_501..=2_200 {
@@ -570,7 +572,7 @@ impl Alignment {
         if let Some(speed) = speed {
             let speed = HiddenMovement::Speed(Velocity::new::<meter_per_second>(speed));
             self.start_over_because(Missing::HiddenMovement(speed));
-        } else if let Some(second) = self.second_of(measured_at) {
+        } else if let Some(second) = self.second_of(measured_at).filter(|_| fix.has_height) {
             second.add_fix(&fix.position, &fix.position_covariance);
             if let Some((velocity, covariance)) = velocity {
                 second.add_velocity(velocity, covariance);

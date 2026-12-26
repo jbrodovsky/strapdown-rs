@@ -420,6 +420,7 @@ fn gnss_corrects_position_and_velocity() {
             let fix = GnssFix {
                 position: plane().to_ecef(&Vec3::from_si(Vector3::new(place.x, place.y, 0.0))),
                 position_covariance: Covariance::from_standard_deviations::<meter>([0.02; 3]),
+                has_height: true,
                 velocity: FixVelocity::Ground {
                     north: Velocity::new::<meter_per_second>(velocity.x),
                     east: Velocity::new::<meter_per_second>(velocity.y),

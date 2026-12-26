@@ -953,6 +953,8 @@ fn a_fix_has_the_reported_accuracies() {
         let variances = Vector3::new(horizontal, horizontal, vertical).map(|sigma: f64| sigma * sigma);
         let expected = Matrix3::from_diagonal(&variances);
         assert!((fix.position_covariance.si() - expected).amax() < 1e-9 * expected.amax());
+        // Only the negative accuracy says that the height is invalid.
+        assert_eq!(fix.has_height, time != Micros(log_time(20.0)));
         let FixVelocity::Ground {
             north,
             east,
@@ -971,7 +973,7 @@ fn a_fix_has_the_reported_accuracies() {
 /// An iPhone writes an altitude of 0 with a good accuracy for a fix from a car's receiver, which has none.
 #[test]
 fn an_iphones_altitude_of_zero_is_no_height() {
-    let vertical_sigmas = |name: &str, mut recording: Recording| {
+    let has_height = |name: &str, mut recording: Recording| {
         for (row, altitude) in [(10, "0"), (11, "0.0"), (12, "0.5")] {
             recording.location.set(row, "altitude", altitude);
             recording.location.set(row, "verticalAccuracy", "9.5");
@@ -981,11 +983,12 @@ fn an_iphones_altitude_of_zero_is_no_height() {
         [11.0, 12.0, 13.0].map(|seconds| {
             let time = Micros(log_time(seconds));
             let (_, fix) = fixes.iter().find(|(at, _)| *at == time).unwrap();
-            fix.position_covariance.si().m33.sqrt()
+            assert!(fix.has_height || fix.position_covariance.si().m33.sqrt() > 999.0);
+            fix.has_height
         })
     };
-    assert_eq!(vertical_sigmas("altitude_iphone", iphone()), [1000.0, 1000.0, 9.5]);
-    assert_eq!(vertical_sigmas("altitude_android", android()), [9.5; 3]);
+    assert_eq!(has_height("altitude_iphone", iphone()), [false, false, true]);
+    assert_eq!(has_height("altitude_android", android()), [true; 3]);
 }
 
 /// An iPhone writes a negative accuracy when the value itself is invalid.
@@ -1489,6 +1492,7 @@ fn fix_at_start() -> GnssFix {
     GnssFix {
         position: truth.position,
         position_covariance: Covariance::from_standard_deviations::<length::meter>([1.0; 3]),
+        has_height: true,
         velocity: FixVelocity::Full {
             velocity: truth.velocity,
             covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([1.0; 3]),

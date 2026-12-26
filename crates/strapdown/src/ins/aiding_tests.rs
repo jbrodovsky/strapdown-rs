@@ -11,14 +11,14 @@ use uom::si::f64::{Angle, Length, MagneticFluxDensity, Pressure};
 use uom::si::{angle, length, magnetic_flux_density, pressure};
 
 use super::tests::{
-    Unreliable, both, config, ekf, ekf_with_baro_bias, event, gap, gnss, handle_all, imu, moving, start, summary,
+    Unreliable, both, config, ekf, ekf_with_baro_bias, event, fix, gap, gnss, handle_all, imu, moving, start, summary,
     try_handle,
 };
 use super::{Ins, InsConfig};
 use crate::{
-    BaroModel, BaroSample, Body, Estimator, Geodetic, InsFilter, MagModel, MagSample, MagneticField, MeasurementKind,
-    Micros, Motion, NavError, NavSolution, NavState, NavState19, Ned, Outcome, RollPitchHeading, Rot, SensorEvent,
-    SensorSample, Vec3, pressure_height, standard_atmosphere,
+    BaroModel, BaroSample, Body, Covariance, Estimator, Geodetic, GnssFix, InsFilter, MagModel, MagSample,
+    MagneticField, MeasurementKind, Micros, Motion, NavError, NavSolution, NavState, NavState19, Ned, Outcome,
+    RollPitchHeading, Rot, SensorEvent, SensorSample, Vec3, pressure_height, standard_atmosphere,
 };
 
 type AidedEkf = Ekf<NavState19<f64>>;
@@ -547,4 +547,36 @@ fn a_failed_update_leaves_the_sample_unused() {
         let reports = handle_all(&mut ins, &[sample]);
         assert_eq!(summary(&reports), [(0, kind, Outcome::Accepted)]);
     }
+}
+
+/// Fixes whose height is a stand-in, 300 m off, for a minute. The barometer keeps the height.
+#[test]
+fn a_fix_without_a_height_leaves_the_height_to_the_barometer() {
+    let mut fix = fix(0.0);
+    let to_ecef = Geodetic::from_ecef(&fix.position).unwrap().ned_to_ecef();
+    fix.position = fix.position + to_ecef * Vec3::north_east_down::<length::meter>(0.0, 0.0, 300.0);
+    fix.position_covariance = Covariance::from_standard_deviations::<length::meter>([1.5, 1.5, 1000.0]);
+    let height_error = |has_height: bool| {
+        let mut ins = aided_with(aided_config());
+        let sample = SensorSample::Gnss(GnssFix { has_height, ..fix });
+        for end in (10_000..=60_000_000).step_by(10_000) {
+            let mut events = std::vec![imu(end)];
+            if end % 100_000 == 0 {
+                events.push(baro(end, 0.0));
+                events.push(event(end, sample));
+            }
+            for report in handle_all(&mut ins, &events) {
+                if report.kind == MeasurementKind::GnssPosition {
+                    assert_eq!(report.outcome, Outcome::Accepted);
+                    assert_eq!(report.degrees_of_freedom, if has_height { 3 } else { 2 });
+                }
+            }
+        }
+        let off = to_ecef.inverse() * (ins.solution().position - start().position);
+        assert!(off.si().xy().norm() < 0.5, "{off:?}");
+        off.si().z.abs()
+    };
+    let (without, with) = (height_error(false), height_error(true));
+    assert!(without < 0.01, "{without}");
+    assert!(with > 0.05, "{with}");
 }

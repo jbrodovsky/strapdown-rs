@@ -1240,6 +1240,7 @@ mod tests {
         GnssFix {
             position: antenna + Vec3::earth_fixed::<length::meter>(offset, -offset, offset),
             position_covariance: Covariance::from_standard_deviations::<length::meter>([1.5, 1.5, 3.0]),
+            has_height: true,
             velocity: FixVelocity::Full {
                 velocity: Vec3::earth_fixed::<velocity::meter_per_second>(0.05 * offset, 0.0, -0.05 * offset),
                 covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([0.1, 0.1, 0.2]),
