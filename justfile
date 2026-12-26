@@ -89,8 +89,15 @@ no-c:
     fi
 
 # package: builds each crate as crates.io would get it, and uploads nothing.
+#
+# In a new folder each time: cargo takes a crate that it built here before for the same one, as long as its version is, and would
+# check the other crates against the old code.
 package:
-    cargo publish --workspace --dry-run --locked --allow-dirty
+    #!/usr/bin/env bash
+    set -euo pipefail
+    folder=$(mktemp -d)
+    trap 'rm -rf "$folder"' EXIT
+    cargo publish --workspace --dry-run --locked --allow-dirty --target-dir "$folder"
 
 # Needs a C++17 compiler and libclang (AGENTS.md, "Commands").
 # benchmarks: format, lint and test the separate workspace in benchmarks/.
