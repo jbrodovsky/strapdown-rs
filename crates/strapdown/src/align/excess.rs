@@ -94,24 +94,43 @@ impl Alignment {
         self.excess.map_or(self.ins.noise, |excess| excess.on(&self.ins.noise))
     }
 
-    /// Lets the vehicle stand with a noisier IMU if it doesn't without, up to the limit. Once it stands so, the noise is
-    /// averaged until it moves. To be called with each new look of the standstill.
+    /// Measures the noise, and averages it until the vehicle moves. Then lets the vehicle stand with a noisier IMU if it
+    /// doesn't without, up to the limit. To be called with each new look of the standstill.
     pub(super) fn allow_for_noise(&mut self) {
-        let before = self.excess.take().filter(|_| self.standing.is_ok());
+        let was_standing = self.standing.is_ok();
+        let before = self.measured.filter(|_| was_standing);
+        self.measured = self
+            .measured_excess()
+            .map(|newest| before.map_or(newest, |before| before.averaged_with(newest)));
         let is_within = |movement: Movement| movement.is_within(&self.config.limits);
-        if before.is_some() || !self.standstill.movement().is_none_or(is_within) {
-            let measured = self.measured_excess();
-            let averaged = measured.map(|newest| before.map_or(newest, |before| before.averaged_with(newest)));
-            self.excess = averaged.filter(|excess| (1.0..=self.config.most_noise).contains(&excess.largest()));
-        }
+        let is_needed = (was_standing && self.excess.is_some()) || !self.standstill.movement().is_none_or(is_within);
+        self.excess = self
+            .measured
+            .filter(|excess| is_needed && excess.largest() <= self.config.most_noise);
         self.standstill.set_limits(self.limits_with(self.excess));
         if !self.standstill.is_still() {
             self.excess = None;
         }
     }
 
+    /// Whether the vehicle stands, and its IMU isn't noisier than allowed.
+    pub(super) fn is_at_rest(&self) -> bool {
+        self.standstill.is_still() && !self.is_too_noisy()
+    }
+
+    /// Whether more noise was measured than is allowed. The limits of the movement have room for some more than stated, so
+    /// they don't show it. If no more than stated is allowed, only they count: by chance, half of all good IMUs seem to have
+    /// a little more.
+    fn is_too_noisy(&self) -> bool {
+        let limit = self.config.most_noise;
+        limit > 1.0 && self.measured.is_some_and(|measured| measured.largest() > limit)
+    }
+
     /// The excess, if the vehicle would stand if that much was allowed.
     pub(super) fn excess_in_the_way(&self) -> Option<ExcessNoise> {
+        if self.standstill.is_still() {
+            return self.measured;
+        }
         let excess = self.measured_excess()?;
         let limits = self.limits_with(Some(excess));
         let movement = self.standstill.movement()?;

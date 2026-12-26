@@ -214,6 +214,8 @@
 //! right for a filter that believes in the stated noise. If you can tell the filter a larger one, say how much is allowed
 //! in [`AlignmentConfig::most_noise`]. The alignment then measures the noise while the vehicle stands, makes its limits and
 //! the deviations of the start from that, and [says it](Alignment::noise). [`Alignment::excess_noise`] is for a warning.
+//! An IMU that is noisier than allowed is refused, even if it stays within the usual limits. One that does and is no noisier
+//! than allowed counts as good, and the filter gets the stated noise.
 //!
 //! **A movement isn't taken for noise.** Only what is new every 20 ms counts, so a vehicle that sways, turns or is pushed is
 //! as noisy as before. Neither is a spike now and then, because the median counts. But the limits get wider, so a
@@ -332,8 +334,9 @@ pub struct AlignmentConfig {
     /// What still counts as standing. If the vehicle isn't found to stand, [`Missing::Moving`] shows what it measured
     /// against these.
     pub limits: Movement,
-    /// How many times the [stated noise](InsConfig::noise) the IMU may have. With 1, nothing above the `limits` counts as
-    /// standing. With more, [a noisy IMU](self#an-imu-that-is-noisier-than-stated) does, too.
+    /// How many times the [stated noise](InsConfig::noise) the IMU may have. With 1, only the `limits` count, and
+    /// they have room for a little more noise. With more, [a noisy IMU](self#an-imu-that-is-noisier-than-stated) stands,
+    /// too, but none that is measured to be noisier than this.
     ///
     /// **Then give the filter the noise that [`Alignment::noise`] returns.** One with the stated noise would be too sure
     /// of itself.
@@ -485,7 +488,9 @@ pub struct Alignment {
     time: Option<Micros>,
     /// What was measured since the vehicle stands, or why it isn't said to stand.
     standing: Result<Rest, Missing>,
-    /// How much noisier than stated the IMU is, if the vehicle stands only with that allowed.
+    /// How much noisier than stated the IMU was measured to be, averaged while the vehicle stands.
+    measured: Option<ExcessNoise>,
+    /// The same, if the vehicle stands only with that allowed.
     excess: Option<ExcessNoise>,
 }
 
@@ -506,6 +511,7 @@ impl Alignment {
             config,
             time: None,
             standing: Err(Missing::ImuData),
+            measured: None,
             excess: None,
         })
     }
@@ -664,7 +670,7 @@ impl Alignment {
         if is_new {
             self.allow_for_noise();
         }
-        if self.standstill.is_still() {
+        if self.is_at_rest() {
             if let Err(reason) = self.standing {
                 let since = Micros(end.0.saturating_sub(increment.interval.0));
                 self.standing = Ok(Rest::since(since, reason.hidden_movement()));
@@ -746,6 +752,7 @@ impl Alignment {
 
     fn start_over_because(&mut self, reason: Missing) {
         self.excess = None;
+        self.measured = None;
         self.noise_meter = NoiseMeter::new();
         self.standstill.start_over();
         self.standing = Err(reason);

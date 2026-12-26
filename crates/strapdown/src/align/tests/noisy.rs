@@ -139,6 +139,22 @@ fn an_imu_that_is_noisier_than_allowed_is_refused() {
     }
 }
 
+/// The usual limits of a movement have room for some more noise than stated, and that mustn't hide it.
+#[test]
+fn an_imu_that_is_noisier_than_allowed_is_refused_although_it_would_pass_for_standing() {
+    let passes = |seed: &u64| after(NoisyImu::new(*seed, 1.3), config()).0.standstill.is_still();
+    assert!((0..20).filter(passes).count() > 10);
+    for seed in 0..20 {
+        let (alignment, vehicle) = after(NoisyImu::new(seed, 1.3), allowing(1.1));
+        let reasons = reasons(&alignment, &vehicle);
+        let [Missing::TooNoisy(excess)] = reasons[..] else {
+            panic!("{reasons:?}");
+        };
+        assert!(excess.largest() > 1.1, "{excess:?}");
+        assert_eq!(alignment.excess_noise(), None);
+    }
+}
+
 #[test]
 fn an_imu_with_one_broken_axis_is_refused() {
     for axis in 0..3 {
