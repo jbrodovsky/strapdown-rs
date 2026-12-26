@@ -456,6 +456,28 @@ fn a_filter_that_is_told_of_the_lasting_errors_says_how_wrong_it_is() {
     }
 }
 
+/// Under a sky with satellites, no number has to be found: the receiver states how far off it is.
+#[test]
+fn a_filter_that_takes_the_lasting_errors_from_the_receiver_says_how_wrong_it_is() {
+    let sky = weave("").sensors.gnss;
+    let mut scenario = weave("");
+    scenario.sensors.gnss = Some(strapdown_cli::scenario::GnssSensor {
+        sky: Some(strapdown_cli::scenario::SkySensor::default()),
+        ..sky.unwrap()
+    });
+    scenario.runs.count = 60;
+    scenario.runs.duration_s = 60.0;
+    let stated = EstimatorConfig {
+        name: Some("stated".to_owned()),
+        gnss_lasting_error_as_stated: true,
+        ..scenario.estimator[0].clone()
+    };
+    scenario.estimator.push(stated);
+    let batch = simulate(&scenario, threads(4)).unwrap();
+    let [without, with] = [0, 1].map(|index| batch.consistency(index).unwrap().moments.last().unwrap().nees.position);
+    assert!(without > 10.0 && (0.6..1.6).contains(&with), "{without} {with}");
+}
+
 #[test]
 fn gaps_silence_the_receiver_again_and_again() {
     let mut scenario = weave("");

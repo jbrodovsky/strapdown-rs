@@ -40,7 +40,8 @@ use strapdown::uom::si::velocity::meter_per_second;
 use strapdown::uom::si::{acceleration, angular_velocity, length};
 use strapdown::{
     AccelBiasWalk, AccelNoise, BaroBiasWalk, BiasSigmas, Body, CalibrationSigmas, GateConfig, GyroBiasWalk, GyroNoise,
-    InsConfig, InsNoise, MagBiasWalk, Micros, Movement, NavError, Position, StartState, Vec3, WindWalk,
+    InsConfig, InsNoise, LastingGnssError, MagBiasWalk, Micros, Movement, NavError, Position, StartState, Vec3,
+    WindWalk,
 };
 use strapdown_physics::ImuModel;
 
@@ -381,6 +382,10 @@ pub struct EstimatorConfig {
     /// [`InsConfig::lasting_gnss_error`].
     #[serde(default)]
     pub gnss_lasting_error_ned_m: [f64; 3],
+    /// Whether to take what the receiver states of its fixes for how far off it is for longer than one, in the place of
+    /// numbers in [`gnss_lasting_error_ned_m`](Self::gnss_lasting_error_ned_m). See [`LastingGnssError::AsStated`].
+    #[serde(default)]
+    pub gnss_lasting_error_as_stated: bool,
     /// From the point that the estimator navigates to the GNSS antenna, in metres along the axes of the
     /// log's IMU data. For a phone recording these are the phone's own, not the vehicle's.
     #[serde(default)]
@@ -570,6 +575,7 @@ impl EstimatorConfig {
             gyro_bias_walk_rad_s_per_sqrt_s: None,
             gnss_scale: default_gnss_scale(),
             gnss_lasting_error_ned_m: [0.0; 3],
+            gnss_lasting_error_as_stated: false,
             gnss_lever_arm_m: [0.0; 3],
             gate: default_gate(),
             gate_probability: None,
@@ -610,6 +616,11 @@ impl EstimatorConfig {
         if !self.gnss_lasting_error_ned_m.iter().all(is_usable) {
             return Err(NavError::Invalid {
                 what: "gnss_lasting_error_ned_m: they must be finite and zero or more",
+            });
+        }
+        if self.gnss_lasting_error_as_stated && self.gnss_lasting_error_ned_m.iter().any(|deviation| *deviation > 0.0) {
+            return Err(NavError::Invalid {
+                what: "gnss_lasting_error_ned_m: it has no use with gnss_lasting_error_as_stated = true",
             });
         }
         if !self.gnss_lever_arm_m.iter().all(|length| length.is_finite()) {
@@ -684,6 +695,14 @@ impl EstimatorConfig {
             .map_or((ACCEL_BIAS_WALK, GYRO_BIAS_WALK), |noise| {
                 (noise.accel_bias_walk.si(), noise.gyro_bias_walk.si())
             })
+    }
+
+    fn lasting_gnss_error(&self) -> LastingGnssError {
+        if self.gnss_lasting_error_as_stated {
+            LastingGnssError::AsStated
+        } else {
+            LastingGnssError::NorthEastDown(self.gnss_lasting_error_ned_m.map(Length::new::<length::meter>))
+        }
     }
 
     /// How large the scale errors and the misalignment of [`imu`](Self::imu) usually are.
@@ -860,7 +879,7 @@ impl EstimatorConfig {
             gnss_lever_arm: self.lever_arm(),
             gate: self.gate.then_some(gate),
             sideslip: self.sideslip_deg.map(Angle::new::<degree>),
-            lasting_gnss_error: self.gnss_lasting_error_ned_m.map(Length::new::<length::meter>),
+            lasting_gnss_error: self.lasting_gnss_error(),
             ..InsConfig::new(InsNoise {
                 accel,
                 gyro,
