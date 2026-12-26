@@ -340,6 +340,35 @@ fn late_speeds_are_compared_with_how_fast_the_vehicle_was() {
     }
 }
 
+/// Nothing shows the turn rate but an antenna 3 m ahead. How that has changed since a late fix is unknown, so a surprise
+/// means less than from a fix that is on time.
+#[test]
+fn a_late_velocity_allows_for_a_turn_that_nothing_showed() {
+    let now = Micros(20_000_000);
+    let nis = |taken: Micros| {
+        let mut navigator = navigator();
+        for time in steps(20) {
+            let wheels = OdometrySample {
+                source: WHEELS,
+                forward: Some(speed(0.0)),
+                right: Some(speed(0.0)),
+                turn_rate: None,
+            };
+            handle(&mut navigator, &event(time, SensorSample::Odometry(wheels)));
+            handle(&mut navigator, &event(time, heading_fix(0.0)));
+        }
+        let fix = SensorSample::Velocity(VelocityFix {
+            source: CEILING,
+            velocity: Vec3::from_si(Vector3::new(0.0, 0.5, 0.0)),
+            covariance: Covariance::from_standard_deviations::<meter_per_second>([0.01; 3]),
+            lever_arm: Vec3::from_si(Vector3::new(3.0, 0.0, 0.0)),
+        });
+        handle(&mut navigator, &late(taken, now, fix))[0].nis.unwrap()
+    };
+    let (on_time, late) = (nis(now), nis(Micros(19_600_000)));
+    assert!(late < 0.7 * on_time, "{late} after {on_time}");
+}
+
 #[test]
 fn what_is_too_late_changes_nothing() {
     let now = Micros(20_000_000);

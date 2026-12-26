@@ -605,15 +605,18 @@ impl PlanarNavigator {
         };
         let turned = Rotation2::new(since.turn);
         let arm = lever_arm.si().xy();
-        let gained = since.rates.xy() + Vector2::new(-arm.y, arm.x) * since.rates.z;
-        let speed_variance = self.change_variances(self.lateness(measured_at)).xy().max();
+        // How a turn moves the point, along the axes of the vehicle.
+        let sideways = Vector2::new(-arm.y, arm.x);
+        let gained = since.rates.xy() + sideways * since.rates.z;
+        let unsure = self.change_variances(self.lateness(measured_at));
+        let gained_covariance = Matrix2::from_diagonal(&unsure.xy()) + sideways * sideways.transpose() * unsure.z;
+        let heading = self.mean().to_plane();
         let model = PointModel {
             shown: Point::Velocity,
             lever_arm: arm,
             covariance: turned.matrix() * covariance * turned.matrix().transpose()
-                + Matrix2::identity() * speed_variance,
+                + heading.matrix() * gained_covariance * heading.matrix().transpose(),
         };
-        let heading = self.mean().to_plane();
         let gate = self.gates.as_mut().map(|gates| &mut gates.velocity);
         let measured = turned * velocity + heading * gained;
         let decision = update_through_gate(&mut self.filter, gate, &model, &measured)?;
