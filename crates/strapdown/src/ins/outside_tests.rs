@@ -87,6 +87,7 @@ fn other_fixes_are_fused_as_by_hand() {
     let as_gnss = GnssFix {
         position: position.position,
         position_covariance: position.covariance,
+        has_height: true,
         velocity: FixVelocity::None,
     };
     let model = PositionModel::new(&as_gnss, lever_arm()).unwrap();

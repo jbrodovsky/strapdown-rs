@@ -230,6 +230,7 @@ fn fix_near(position: &Vec3<strapdown::Ecef, Position>, offset: [f64; 3], sigma:
     GnssFix {
         position: *position + axes * Vec3::north_east_down::<length::meter>(north, east, down),
         position_covariance: Covariance::from_standard_deviations::<length::meter>([sigma; 3]),
+        has_height: true,
         velocity: FixVelocity::None,
     }
 }

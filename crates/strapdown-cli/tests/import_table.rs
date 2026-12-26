@@ -438,6 +438,18 @@ fn a_fix_has_what_the_row_says() {
     assert!((fixes[1].1.position_covariance.si() - expected).amax() < 1e-12);
 }
 
+/// A receiver without a height states a vertical accuracy of -1.
+#[test]
+fn a_negative_vertical_accuracy_makes_a_fix_without_a_height() {
+    let mut table = Table::still(4, 1_000_000);
+    table.set(2, "verticalAccuracy", "-1");
+    let (summary, runs) = import("no_height", &table, start_stamps(0.0));
+    // The first row makes the start.
+    assert_eq!((summary.fixes, summary.dropped_fixes), (3, 0));
+    let has_height: Vec<_> = runs[0].fixes().iter().map(|(_, fix)| fix.has_height).collect();
+    assert_eq!(has_height, [true, false, true]);
+}
+
 /// The heading is far less certain than the tilt, which gravity shows.
 #[test]
 fn a_start_states_its_uncertainty() {

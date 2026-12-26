@@ -290,6 +290,7 @@ impl Receiver {
         GnssFix {
             position: position + Vec3::from_si(position_error),
             position_covariance: Covariance::from_standard_deviations::<length::meter>(position_deviations),
+            has_height: true,
             velocity: FixVelocity::Full {
                 velocity: velocity + Vec3::from_si(velocity_error),
                 covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>(velocity_deviations),

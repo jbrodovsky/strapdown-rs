@@ -42,7 +42,7 @@ Android phones and of iPhones.
   that is an hour ahead would otherwise cost an hour of the recording. The same goes for a table.
 - If the accelerometer reads gravity upside down, every force is negated, and the summary says so.
 - An iPhone in a car can get its fixes from the car's receiver. Those have no altitude, and the phone writes 0 for it as if
-  it were good to 10 m. The import states such a height to 1000 m.
+  it were good to 10 m. The import writes such a fix without a height, so that a replay uses only its place.
 - The barometer and the magnetometer are written at their own rates if the phone has them. The replay uses them only if
   its config says so. **Use the barometer, but not a magnetometer in a car**: see
   [the guide](https://github.com/jbrodovsky/strapdown-rs/blob/v2/docs/navigation/barometer-magnetometer.md#a-phone-in-a-car).
