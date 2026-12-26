@@ -12,6 +12,7 @@
 //! one run have errors of their own.
 //!
 //! [`AddedGnssErrors`] makes the fixes of a real recording worse, also from a seed.
+//! [`raw_gnss`] provides per-satellite signals, sampled by its caller at each requested epoch.
 //!
 //! Each sensor has a file with its model, and draws from a random stream of its own. So adding one changes
 //! nothing that the others report.
@@ -28,6 +29,7 @@ mod mag;
 mod odometry;
 mod pose;
 mod range;
+pub mod raw_gnss;
 mod simulated;
 mod sky;
 mod suite;
@@ -72,6 +74,7 @@ const ADDED_GNSS_LASTING_STREAM: u32 = 15;
 // 16 and 17 are those of the first IMU, as 1 is.
 const GNSS_SKY_STREAM: u32 = 18;
 // 19 to 24 are those of the spare IMUs.
+// 25 and 26 are for the raw GNSS signal model and its injected faults (raw_gnss).
 
 /// What the random numbers of an IMU are for.
 #[derive(Clone, Copy, Debug)]

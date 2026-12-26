@@ -217,7 +217,7 @@ impl Orbits {
 }
 
 /// Where every satellite is, in the order of [`GnssSystems`].
-fn satellites(seconds: f64) -> impl Iterator<Item = Vector3<f64>> {
+pub(super) fn satellites(seconds: f64) -> impl Iterator<Item = Vector3<f64>> {
     let gps = GPS_PLANES.iter().flat_map(move |(node, arguments)| {
         arguments
             .iter()
@@ -235,7 +235,7 @@ fn satellites(seconds: f64) -> impl Iterator<Item = Vector3<f64>> {
 }
 
 impl GnssSystems {
-    const fn count(self) -> usize {
+    pub(super) const fn count(self) -> usize {
         match self {
             Self::Gps => SLOTS,
             Self::GpsAndGalileo => 2 * SLOTS,
@@ -314,14 +314,14 @@ impl GnssSky {
 
 /// How many times longer the way through the ionosphere is than straight up, for a satellite whose direction has this sine of its
 /// elevation: that through a thin shell at a height of 350 km.
-fn ionosphere_factor(sine: f64) -> f64 {
+pub(super) fn ionosphere_factor(sine: f64) -> f64 {
     const EARTH_OVER_SHELL: f64 = 6371.0 / (6371.0 + 350.0);
     let cosine_squared = 1.0 - sine * sine;
     1.0 / libm::sqrt(1.0 - EARTH_OVER_SHELL * EARTH_OVER_SHELL * cosine_squared)
 }
 
 /// The same for the troposphere, as in RTCA DO-229.
-fn troposphere_factor(sine: f64) -> f64 {
+pub(super) fn troposphere_factor(sine: f64) -> f64 {
     1.001 / libm::sqrt(0.002_001 + sine * sine)
 }
 
@@ -401,25 +401,38 @@ struct Range {
 }
 
 /// The sums of a weighted least-squares fix of a position and a clock, or of their rates.
-struct LeastSquares {
+pub(super) struct LeastSquares {
     normal: Matrix4<f64>,
     right: Vector4<f64>,
 }
 
 impl LeastSquares {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             normal: Matrix4::zeros(),
             right: Vector4::zeros(),
         }
     }
 
-    fn add(&mut self, direction: &Vector3<f64>, error: f64, deviation: f64) {
+    pub(super) fn add(&mut self, direction: &Vector3<f64>, error: f64, deviation: f64) {
         // A step towards the satellite shortens the range.
         let row = Vector4::new(-direction.x, -direction.y, -direction.z, 1.0);
         let weight = 1.0 / (deviation * deviation);
         self.normal += row * row.transpose() * weight;
         self.right += row * (weight * error);
+    }
+
+    /// The four unknowns (ECEF position or velocity and clock in range units), and their covariance.
+    pub(super) fn solve_full(&self) -> Option<(Vector4<f64>, Matrix4<f64>)> {
+        let factor = self.normal.cholesky()?;
+        let covariance = factor.inverse();
+        let solution = factor.solve(&self.right);
+        (solution
+            .iter()
+            .chain(covariance.iter())
+            .all(|number| number.is_finite())
+            && covariance.diagonal().min() > 0.0)
+            .then_some((solution, covariance))
     }
 
     /// The error of the fix and its covariance, or `None` without enough satellites.
