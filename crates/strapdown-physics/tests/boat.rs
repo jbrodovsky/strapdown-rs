@@ -392,3 +392,31 @@ fn its_sensors_notice_that_it_drifts() {
     assert!((drift - Vector3::new(0.0, 0.8, 0.0)).norm() < 0.02, "{drift}");
     assert!((pushes - Vector3::new(0.0, 0.0, -9.82)).norm() < 0.2, "{pushes}");
 }
+
+/// Its propellers turn already, and its IMU feels that it doesn't move.
+#[test]
+fn a_moored_boat_stays_until_it_is_let_go() {
+    let fjord = Water {
+        current: current(0.0, 0.8),
+        ..waves(0.3, 3.0)
+    };
+    let mut boat = otter(fjord).moored();
+    let still = *boat.state();
+    let ahead = propellers(50.0, 50.0);
+    for _ in 0..5_000 {
+        boat.step(&ahead, Micros(1_000)).unwrap();
+    }
+    assert_eq!(boat.state().position, still.position);
+    assert_eq!(boat.state().velocity, Vec3::zeros());
+    assert!(boat.states().iter().all(|speed| *speed > 49.0), "{}", boat.states());
+    let felt = boat.take_increment().unwrap().velocity.si() / 5.0;
+    assert!((felt - Vector3::new(0.0, 0.0, -9.81)).norm() < 0.02, "{felt}");
+
+    boat.launch().unwrap();
+    assert!(boat.launch().is_err());
+    for _ in 0..5_000 {
+        boat.step(&ahead, Micros(1_000)).unwrap();
+    }
+    let went = (boat.state().position - still.position).norm();
+    assert!(went > meters(3.0), "{went:?}");
+}

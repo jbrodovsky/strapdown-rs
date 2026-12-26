@@ -192,6 +192,8 @@ a current of 0.5 m/s to the east took it 19.6 m along
 
 ![The boat goes round a circle of 16 m in still water, on the dots of the published model. In the current, the circle becomes a row of loops to the east.](figures/boat.svg)
 
+To start a program that has to align its navigation first, hold the boat still with `.moored()`. `launch` lets go of it.
+
 - **One thing is not as published.** The published model counts the 25 kg of load twice, and because of that sails off at 8 cm/s with its
   propellers stopped. Ours lies still, and is compared with the published model without the second count.
 - **It doesn't hold its course by itself.** With both propellers at the same speed, it ends up in a circle. The published one does too.

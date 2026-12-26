@@ -27,7 +27,7 @@
 //! part of `f` and `M`.
 //!
 //! [`FlightDynamics::afloat`] starts a vehicle that floats on [water](crate::water). What the water does to it is up to its
-//! airframe, as with the air.
+//! airframe, as with the air. [`FlightDynamics::moored`] holds it there until it is let go.
 //!
 //! [`FlightDynamics::on_launcher`] starts an aircraft on the rail of a [launcher](crate::launcher). There, the rail
 //! gives `v'`, and `q'` and `w'` are zero. An IMU measures `C^T (v' - g(p) + 2 e x v)`.
@@ -433,11 +433,25 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
         Ok(self)
     }
 
-    /// Launches the aircraft that waits on a launcher. The next step is its first one along the rail.
+    /// Holds the vehicle still where it is, until [`launch`](Self::launch) lets go of it.
+    ///
+    /// This is a boat at its pier: neither the current nor the waves move it, and its propellers can turn. A program can
+    /// align its navigation then, which a boat that rocks and drifts makes hard.
+    #[must_use]
+    pub fn moored(mut self) -> Self {
+        let body = &mut self.moving.body;
+        body.velocity = Vec3::zeros();
+        body.rate = body.attitude.inverse() * self.environment.earth.rate_vector();
+        self.rail = Some(Rail::mooring());
+        self
+    }
+
+    /// Launches the aircraft that waits on a launcher, or lets go of a vehicle that is [moored](Self::moored). The next step
+    /// is its first one along the rail, or on its own.
     ///
     /// # Errors
     ///
-    /// Returns [`NavError::Invalid`] if none waits: the vehicle isn't on a launcher, or was launched before.
+    /// Returns [`NavError::Invalid`] if none waits: nothing holds the vehicle, or it was launched before.
     pub fn launch(&mut self) -> Result<(), NavError> {
         let waiting = self.rail.as_mut().filter(|rail| rail.is_waiting());
         let rail = waiting.ok_or(NavError::Invalid {

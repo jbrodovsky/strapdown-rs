@@ -238,7 +238,8 @@ impl<F: Airframe<A>, const A: usize> Simulator<F, A> {
         self.dynamics.take_touchdown()
     }
 
-    /// Launches the aircraft that waits on a [launcher](crate::launcher).
+    /// Launches the aircraft that waits on a [launcher](crate::launcher), or lets go of a vehicle that is
+    /// [moored](FlightDynamics::moored).
     ///
     /// # Errors
     ///
