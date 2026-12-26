@@ -71,8 +71,8 @@ pub use solution_interval::SolutionInterval;
 
 use records::{
     AirspeedRecord, BaroRecord, ExtraRecord, GapRecord, GnssRecord, HeadingRecord, ImuRecord, MagRecord,
-    OdometryRecord, OfVehicle, PositionRecord, RangeRecord, ReadExtraRecord, ReportRecord, SolutionRecord, StartRecord,
-    VehicleRecord, VelocityFixRecord,
+    OdometryRecord, OfVehicle, PositionRecord, RangeRecord, ReadExtraRecord, ReportRecord, SolutionRecord,
+    SpareImuRecord, StartRecord, VehicleRecord, VelocityFixRecord,
 };
 use truth_record::TruthRecord;
 
@@ -93,6 +93,7 @@ const FORMAT: &str = "2";
 const MESSAGE_ENCODING: &str = "json";
 const START: &str = "/start";
 const IMU: &str = "/imu";
+const SPARE_IMU: &str = "/spare_imu";
 const IMU_GAP: &str = "/imu_gap";
 const GNSS: &str = "/gnss";
 const BARO: &str = "/baro";
@@ -302,6 +303,7 @@ pub enum LogError {
 const fn event_channel(sample: &SensorSample) -> Option<&'static str> {
     match sample {
         SensorSample::Imu(_) => Some(IMU),
+        SensorSample::SpareImu(_) => Some(SPARE_IMU),
         SensorSample::ImuGap { .. } => Some(IMU_GAP),
         SensorSample::Gnss(_) => Some(GNSS),
         SensorSample::Baro(_) => Some(BARO),
@@ -500,6 +502,9 @@ impl LogWriter {
         match &event.sample {
             SensorSample::Imu(increment) => {
                 self.encoded(vehicle, channel, logged, published, &ImuRecord::new(event, increment))
+            }
+            SensorSample::SpareImu(sample) => {
+                self.encoded(vehicle, channel, logged, published, &SpareImuRecord::new(event, sample))
             }
             SensorSample::ImuGap { until } => {
                 self.encoded(vehicle, channel, logged, published, &GapRecord::new(event, *until))
@@ -838,6 +843,7 @@ impl LogReader {
         let item = match channel {
             START => LogItem::Start(self.json::<StartRecord>(channel, data)?.into()),
             IMU => LogItem::Event(self.json::<ImuRecord>(channel, data)?.into()),
+            SPARE_IMU => LogItem::Event(self.json::<SpareImuRecord>(channel, data)?.into()),
             IMU_GAP => LogItem::Event(self.json::<GapRecord>(channel, data)?.into()),
             GNSS => LogItem::Event(self.json::<GnssRecord>(channel, data)?.into()),
             BARO => LogItem::Event(self.json::<BaroRecord>(channel, data)?.into()),

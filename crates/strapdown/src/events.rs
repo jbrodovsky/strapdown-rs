@@ -54,7 +54,13 @@ pub struct SensorEvent {
 pub enum SensorSample {
     /// The motion that the IMU measured over an interval.
     Imu(ImuIncrement),
-    /// There are no IMU data from the time of the event until `until`.
+    /// The same from one more IMU of the vehicle. Its axes have to be turned into those of the body too.
+    ///
+    /// A [`RedundantIns`](crate::RedundantIns) navigates by all of them. Any other estimator goes by
+    /// [`Imu`](Self::Imu) alone, and leaves this out.
+    SpareImu(SpareImuSample),
+    /// There are no IMU data from the time of the event until `until`. This is about the IMU of [`Imu`](Self::Imu), not
+    /// about a spare one.
     ImuGap {
         /// When the IMU data resume.
         until: Micros,
@@ -77,6 +83,27 @@ pub enum SensorSample {
     Odometry(OdometrySample),
     /// Which way the vehicle points.
     Heading(HeadingFix),
+}
+
+/// Which IMU of a vehicle a sample is from.
+///
+/// The IMU whose samples come as [`SensorSample::Imu`] is number 0, [`ImuId::FIRST`]. The spare ones have the numbers from
+/// 1 on, without holes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ImuId(pub u8);
+
+impl ImuId {
+    /// The IMU whose samples come as [`SensorSample::Imu`].
+    pub const FIRST: Self = Self(0);
+}
+
+/// The motion that a spare IMU measured over an interval.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpareImuSample {
+    /// Which of them it was: 1 or more.
+    pub imu: ImuId,
+    /// What it measured.
+    pub increment: ImuIncrement,
 }
 
 /// The pressure that a barometer read.

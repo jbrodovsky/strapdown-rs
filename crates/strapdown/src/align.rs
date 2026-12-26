@@ -501,7 +501,8 @@ impl Alignment {
                 }
             }
             SensorSample::Heading(fix) => return self.handle_heading(event.measured_at, fix),
-            SensorSample::Airspeed(_)
+            SensorSample::SpareImu(_)
+            | SensorSample::Airspeed(_)
             | SensorSample::Range(_)
             | SensorSample::Velocity(_)
             | SensorSample::Odometry(_) => {}

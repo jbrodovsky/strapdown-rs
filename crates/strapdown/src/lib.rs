@@ -14,7 +14,7 @@
 //! ([`SensorEvent`]), the sources that they come from ([`SensorSource`]) and those that can be flown
 //! ([`Plant`]), the starting state ([`StartState`]), a detector of vehicles that stand still ([`Standstill`]), the
 //! alignment that finds the starting state of one ([`Alignment`]), an inertial navigation system that runs any
-//! Gaussian filter from `estimate` on those events ([`Ins`]), also with measurements that this library doesn't know ([`CustomMeasurement`]), a judge of what in its solution can be trusted
+//! Gaussian filter from `estimate` on those events ([`Ins`]), also with measurements that this library doesn't know ([`CustomMeasurement`]), one such system for each IMU of a vehicle ([`RedundantIns`]), a judge of what in its solution can be trusted
 //! ([`NavHealth`]) and the error type ([`NavError`]).
 //!
 //! For a vehicle on flat ground, a [`PlanarNavigator`] does without an IMU. It goes by whatever shows how the vehicle
@@ -59,6 +59,7 @@ pub mod noise;
 pub mod planar;
 pub mod process;
 pub mod quantity;
+pub mod redundant;
 pub mod standstill;
 pub mod start;
 pub mod state;
@@ -77,8 +78,8 @@ pub use error::NavError;
 pub use estimate;
 pub use estimator::{Estimator, MeasurementKind, MeasurementReport, NavSolution, Outcome};
 pub use events::{
-    AirspeedSample, BaroSample, HeadingFix, MagSample, OdometrySample, Plant, PositionFix, RangeSample, Reading,
-    SensorEvent, SensorSample, SensorSource, SourceId, VelocityFix,
+    AirspeedSample, BaroSample, HeadingFix, ImuId, MagSample, OdometrySample, Plant, PositionFix, RangeSample, Reading,
+    SensorEvent, SensorSample, SensorSource, SourceId, SpareImuSample, VelocityFix,
 };
 pub use filter::InsFilter;
 pub use frames::{Body, Ecef, Frame, Ltp, Ned, NorthEastDown, RollPitchHeading, Rot, TangentPlane, Vec3};
@@ -104,6 +105,7 @@ pub use quantity::{
     AngularRate, Cross, ForceVector, LinearAcceleration, LinearVelocity, MagneticField, Position, Quantity,
     RotationVector, Scalar, TorqueVector, UnitOf,
 };
+pub use redundant::{ImuTrouble, RedundancyConfig, RedundantIns};
 pub use standstill::{Movement, Standstill};
 pub use start::{BiasSigmas, StartBiases, StartSigmas, StartState};
 pub use state::{NavState, NavState15, NavState16, NavState19, mechanize};
