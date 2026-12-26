@@ -28,7 +28,8 @@
 //! ```
 //!
 //! and the middle of the rear axle then goes round a circle with the radius `L / tan(steering)`. This holds while the car
-//! is slow. The faster it turns, the more its tyres slip. A car whose rear tyres are the stiffer ones goes wide.
+//! is slow. Below 0.5 m/s, a tyre resists a push from the side more than a real one, as its slip counts as smaller than it is only
+//! above that. The faster it turns, the more its tyres slip. A car whose rear tyres are the stiffer ones goes wide.
 //!
 //! The steering and the forces follow their commands with a lag.
 //!
@@ -118,13 +119,14 @@ pub struct Car {
     pub max_steering_rate: AngularVelocity,
     /// The largest force of the motor, forwards or backwards.
     pub max_drive: Force,
-    /// The largest power of the motor. From `max_power / max_drive` on, the force gets smaller the faster the car is.
+    /// The largest power of the motor. From `max_power / max_drive` on, the force gets smaller the faster the car is. That goes by its whole
+    /// speed, so a car that slides sideways has less force than its wheels could take.
     pub max_power: Power,
     /// The share of the motor's force that goes to the front wheels: 0 for a car with rear-wheel drive, 1 for one with
     /// front-wheel drive.
     pub front_drive: f64,
     /// The largest force of the brakes, all wheels together. Each wheel gets as large a part of it as it carries of the
-    /// load, so all four lock at once.
+    /// load, so all four lock at once if the motor is off. Where it pushes, a wheel locks later.
     pub max_brake: Force,
     /// The time constant with which the steering, the motor and the brakes follow their commands.
     pub lag: Time,
