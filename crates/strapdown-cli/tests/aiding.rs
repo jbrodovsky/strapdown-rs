@@ -161,6 +161,8 @@ fn config(log: &Path, estimator: EstimatorConfig) -> ReplayConfig {
             date: Some(DATE),
             align: false,
         },
+        withhold: None,
+        corrupt: None,
         estimator: vec![estimator],
         output: Output {
             solution_interval_s: 0.0,

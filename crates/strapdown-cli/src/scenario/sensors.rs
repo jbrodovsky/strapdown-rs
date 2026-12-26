@@ -14,7 +14,7 @@ use super::{Gaps, GnssLasting, Scenario};
 const STANDARD_GRAVITY: f64 = 9.806_65;
 
 /// `lasting` with its units.
-fn lasting_errors(lasting: GnssLasting) -> GnssLastingErrors {
+pub(crate) fn lasting_errors(lasting: GnssLasting) -> GnssLastingErrors {
     GnssLastingErrors {
         position_ned: lasting.position_ned_m.map(meters),
         position_time_constant: Time::new::<time::second>(lasting.position_time_constant_s),

@@ -13,10 +13,11 @@ use strapdown::{
     Geodetic, LatitudeLongitude, MagSample, Micros, NavSolution, RollPitchHeading, Rot, SensorEvent, SensorSample,
     SensorSource, StartBiases, StartSigmas, StartState, Vec3,
 };
-use strapdown_cli::config::{Date, EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
+use strapdown_cli::config::{CorruptFixes, Date, EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
 use strapdown_cli::magnetic_field::earth_magnetic_field;
 use strapdown_cli::replay::{Summary, run};
+use strapdown_cli::scenario::GnssLasting;
 use strapdown_physics::{
     GnssErrors, ImuErrors, LocalMotion, PrescribedMotion, RollPitchHeadingRate, Seed, SimulatedSensors, Trajectory,
     VehicleId,
@@ -178,6 +179,8 @@ fn replay_with(folder: &Path, align: bool, estimator: EstimatorConfig) -> Replay
             date: Some(DATE),
             align,
         },
+        withhold: None,
+        corrupt: None,
         estimator: vec![estimator],
         output: Output::new(output.clone()),
     };
@@ -328,4 +331,53 @@ fn the_command_says_how_many_runs_have_no_rest() {
     assert_eq!(said(""), "");
     let warning = said("align = true");
     assert!(warning.contains("1 of 1 runs start as the log says"), "{warning}");
+}
+
+/// The search for the starts leaves a run once the car moves, and the replay goes on to its end. Both must give the next
+/// run the same errors all the same. The clock of the second run begins at zero again.
+#[test]
+fn every_run_starts_where_its_corrupted_fixes_are() {
+    let folder = folder("corrupted", &[recording(20, 0.0, 3.0), recording(20, 0.0, 3.0)]);
+    let output = folder.join("out");
+    let config = ReplayConfig {
+        source: Source::Recording {
+            path: folder.join("drive.mcap"),
+            date: Some(DATE),
+            align: true,
+        },
+        withhold: None,
+        corrupt: Some(CorruptFixes {
+            seed: 5,
+            lasting: Some(GnssLasting {
+                position_ned_m: [100.0; 3],
+                position_time_constant_s: 10_000.0,
+                ..GnssLasting::default()
+            }),
+            ..CorruptFixes::default()
+        }),
+        estimator: vec![EstimatorConfig::new(EstimatorKind::Ekf)],
+        output: Output::new(output.clone()),
+    };
+    assert_eq!(run(&config).unwrap()[0].aligned, 2);
+
+    // Each start with the first fix after it.
+    let (mut starts, mut fixes) = (Vec::new(), Vec::new());
+    for record in LogReader::open(&output.join("replay.mcap")).unwrap() {
+        match record.unwrap().item {
+            LogItem::Start(start) => starts.push(start.position),
+            LogItem::Event(event) => {
+                if let (SensorSample::Gnss(fix), true) = (event.sample, fixes.len() < starts.len()) {
+                    fixes.push(fix.position);
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_eq!((starts.len(), fixes.len()), (2, 2));
+    for (start, fix) in starts.iter().zip(&fixes) {
+        let distance = (*fix - *start).si().norm();
+        assert!(distance < 25.0, "{distance}");
+    }
+    let between = (fixes[1] - fixes[0]).si().norm();
+    assert!(between > 50.0, "each run has errors of its own: {between}");
 }

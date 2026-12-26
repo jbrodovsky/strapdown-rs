@@ -11,9 +11,12 @@
 //! build turns on the `std` feature of `num-traits`. A [`Seed`] names the vehicle too, so the sensors of two vehicles in
 //! one run have errors of their own.
 //!
+//! [`AddedGnssErrors`] makes the fixes of a real recording worse, also from a seed.
+//!
 //! Each sensor has a file with its model, and draws from a random stream of its own. So adding one changes
 //! nothing that the others report.
 
+mod added_gnss;
 mod airspeed;
 mod baro;
 mod catalogue;
@@ -34,6 +37,7 @@ use strapdown::{Body, Geodetic, MagneticField, Micros, NavError, Ned, Rot, Vec3}
 
 use crate::{AirRelative, BodyState, Seed};
 
+pub use added_gnss::AddedGnssErrors;
 pub use airspeed::AirspeedErrors;
 pub use baro::BaroErrors;
 pub use catalogue::ImuModel;
@@ -59,6 +63,8 @@ const POSITION_STREAM: u32 = 10;
 const HEADING_STREAM: u32 = 11;
 // 12 is for the slip of a rover's wheels.
 const GNSS_LASTING_STREAM: u32 = 13;
+const ADDED_GNSS_STREAM: u32 = 14;
+const ADDED_GNSS_LASTING_STREAM: u32 = 15;
 
 /// What the sensors of a flight see at one time.
 ///

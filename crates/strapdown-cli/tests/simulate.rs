@@ -101,6 +101,8 @@ fn the_log_of_a_run_can_be_replayed() {
             date: None,
             align: false,
         },
+        withhold: None,
+        corrupt: None,
         estimator: scenario.estimator,
         output: Output::new(folder.join("replay")),
     };

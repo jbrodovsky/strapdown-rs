@@ -370,6 +370,11 @@ pub fn score_estimator(
     })
 }
 
+/// The time of `solution`, and where the antenna at the end of `lever_arm` is then.
+pub(crate) fn antenna(solution: &NavSolution, lever_arm: Vec3<Body, Position>) -> (Micros, Vec3<Ecef, Position>) {
+    (solution.time, solution.position + solution.attitude * lever_arm)
+}
+
 /// How an estimator is compared with the fixes.
 #[derive(Clone, Copy)]
 struct Method {
@@ -383,7 +388,7 @@ struct Method {
 impl Method {
     /// The antenna's place in `solution`, with its time.
     fn antenna(&self, solution: &NavSolution) -> (Micros, Vec3<Ecef, Position>) {
-        (solution.time, solution.position + solution.attitude * self.lever_arm)
+        antenna(solution, self.lever_arm)
     }
 
     /// Whether what was measured at `time` counts in a run that began at `start`. A time before that

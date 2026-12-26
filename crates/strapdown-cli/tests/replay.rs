@@ -136,6 +136,8 @@ fn config(log: &Path, folder: &Path, estimators: &[EstimatorConfig]) -> ReplayCo
             date: None,
             align: false,
         },
+        withhold: None,
+        corrupt: None,
         estimator: estimators.to_vec(),
         output: Output::new(folder.to_owned()),
     }
@@ -1513,6 +1515,7 @@ fn any_estimator_can_be_replayed() {
         counts: counts([6, 0, 0, 6]),
         position_nis_per_degree_of_freedom: 2.0,
         velocity_nis_per_degree_of_freedom: f64::NAN,
+        errors_at_recorded_fixes: None,
     };
     assert_eq!(bits(&summaries[1..]), bits(&[expected]));
     assert_eq!(given.take().len(), 6);
@@ -1674,6 +1677,7 @@ fn the_summary_table_has_a_row_for_each_estimator() {
         counts: counts([12_345, 42, 0, 7]),
         position_nis_per_degree_of_freedom: nis,
         velocity_nis_per_degree_of_freedom: f64::NAN,
+        errors_at_recorded_fixes: None,
     };
     let table = summary_table(&[summary("ekf", 0.98765), summary("a longer name", 1.0)]);
     let lines: Vec<_> = table.lines().collect();
@@ -1694,6 +1698,7 @@ fn good_summary() -> Summary {
         counts: counts([80, 0, 0, 0]),
         position_nis_per_degree_of_freedom: 1.0,
         velocity_nis_per_degree_of_freedom: 1.0,
+        errors_at_recorded_fixes: None,
     }
 }
 
@@ -1710,6 +1715,7 @@ fn a_summary_warns_above_its_limits_only() {
         Summary {
             position_nis_per_degree_of_freedom: 10.0,
             velocity_nis_per_degree_of_freedom: 10.0,
+            errors_at_recorded_fixes: None,
             ..good.clone()
         },
         // Nothing was measured.
@@ -1717,6 +1723,7 @@ fn a_summary_warns_above_its_limits_only() {
             counts: OutcomeCounts::default(),
             position_nis_per_degree_of_freedom: f64::NAN,
             velocity_nis_per_degree_of_freedom: f64::NAN,
+            errors_at_recorded_fixes: None,
             ..good.clone()
         },
     ] {
@@ -1732,6 +1739,7 @@ fn a_summary_warns_above_its_limits_only() {
     };
     let velocity = Summary {
         velocity_nis_per_degree_of_freedom: f64::INFINITY,
+        errors_at_recorded_fixes: None,
         ..good
     };
     for (summary, reason, others) in [

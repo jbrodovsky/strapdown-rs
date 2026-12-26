@@ -5,12 +5,13 @@ use std::path::Path;
 
 use strapdown::{
     Alignment, AlignmentConfig, BiasSigmas, Geodetic, HeadingOrigin, Micros, Missing, NavError, NotAligned,
-    SensorSample, SensorSource, StartState, StatedHeading,
+    SensorSample, StartState, StatedHeading,
 };
 
+use super::fix_changes::{ChangedRun, FixChanges};
 use super::{ReplayError, failed, ins_config, with_scaled_fix};
 use crate::config::{Date, EstimatorConfig};
-use crate::log::{LogError, LogReader, Segment};
+use crate::log::LogReader;
 
 /// The time from one start to the next that is asked for. The newest one is 3 s younger than the oldest that is kept.
 const ASK_EVERY: Micros = Micros(1_000_000);
@@ -19,18 +20,20 @@ const ASK_EVERY: Micros = Micros(1_000_000);
 const KEPT: usize = 4;
 
 /// The start at the end of the rest with which each run of `log` begins, or `None` for a run that doesn't begin with
-/// one. `settings` say how good the sensors are.
+/// one. `settings` say how good the sensors are, and the fixes have `changes`.
 pub(super) fn starts_at_rest(
     log: &Path,
     settings: &EstimatorConfig,
     date: Option<Date>,
+    mut changes: FixChanges,
 ) -> Result<Vec<Option<StartState>>, ReplayError> {
     let mut reader = LogReader::open(log)?;
     let mut starts = Vec::new();
-    while let Some((start, mut events)) = reader.next_segment()? {
+    while let Some((start, events)) = reader.next_segment()? {
         let alignment =
             alignment(settings, &start, date).map_err(|cause| failed(settings.name(), start.time, cause))?;
-        starts.push(end_of_rest(alignment, &mut events, settings.gnss_scale)?);
+        let run = ChangedRun::new(events, &start, &mut changes)?;
+        starts.push(end_of_rest(alignment, run, settings.gnss_scale)?);
     }
     Ok(starts)
 }
@@ -68,12 +71,15 @@ fn alignment(settings: &EstimatorConfig, start: &StartState, date: Option<Date>)
 /// start is from before that then, so the run is only longer.
 fn end_of_rest(
     mut alignment: Alignment,
-    events: &mut Segment<'_>,
+    mut run: ChangedRun<'_, '_>,
     gnss_scale: f64,
-) -> Result<Option<StartState>, LogError> {
+) -> Result<Option<StartState>, ReplayError> {
     let mut found = VecDeque::new();
     let mut next_ask = Micros(0);
-    while let Some(event) = events.next()? {
+    while let Some(changed) = run.next()? {
+        let Some(event) = changed.event else {
+            continue;
+        };
         // After an event that it can't use, the alignment starts over or leaves it out. Whether that ends the replay is
         // up to the estimators.
         alignment.handle(&with_scaled_fix(&event, gnss_scale)).ok();
