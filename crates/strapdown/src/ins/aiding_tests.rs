@@ -1,12 +1,13 @@
 //! How an [`Ins`] deals with the samples of a barometer and of a magnetometer.
 
+use core::num::NonZeroU32;
 use std::vec::Vec;
 
 use estimate::covariance::{Covariance as _, Dense};
 use estimate::filter::{Filter, Predict, Update};
 use estimate::gaussian::Ekf;
 use estimate::manifold::Manifold;
-use nalgebra::{SMatrix, Vector1};
+use nalgebra::{Matrix3, SMatrix, Vector1, Vector3};
 use uom::si::f64::{Angle, Length, MagneticFluxDensity, Pressure};
 use uom::si::{angle, length, magnetic_flux_density, pressure};
 
@@ -16,9 +17,9 @@ use super::tests::{
 };
 use super::{Ins, InsConfig};
 use crate::{
-    BaroModel, BaroSample, Body, Covariance, Estimator, Geodetic, GnssFix, InsFilter, MagModel, MagSample,
-    MagneticField, MeasurementKind, Micros, Motion, NavError, NavSolution, NavState, NavState19, Ned, Outcome,
-    RollPitchHeading, Rot, SensorEvent, SensorSample, Vec3, pressure_height, standard_atmosphere,
+    BaroModel, BaroSample, Body, Covariance, Estimator, FixVelocity, GateConfig, Geodetic, GnssFix, InsFilter,
+    MagModel, MagSample, MagneticField, MeasurementKind, Micros, Motion, NavError, NavSolution, NavState, NavState19,
+    Ned, Outcome, RollPitchHeading, Rot, SensorEvent, SensorSample, Vec3, pressure_height, standard_atmosphere,
 };
 
 type AidedEkf = Ekf<NavState19<f64>>;
@@ -579,4 +580,55 @@ fn a_fix_without_a_height_leaves_the_height_to_the_barometer() {
     let (without, with) = (height_error(false), height_error(true));
     assert!(without < 0.01, "{without}");
     assert!(with > 0.05, "{with}");
+}
+
+/// The gate has 2 degrees of freedom, and what is said of the height plays no part in it.
+#[test]
+fn a_place_that_is_far_off_is_rejected_until_it_is_forced() {
+    let mut far_off = fix(0.0);
+    let to_ecef = Geodetic::from_ecef(&far_off.position).unwrap().ned_to_ecef();
+    far_off.position = far_off.position + to_ecef * Vec3::north_east_down::<length::meter>(500.0, 0.0, 0.0);
+    far_off.has_height = false;
+    far_off.velocity = FixVelocity::None;
+    let config = InsConfig {
+        gate: Some(GateConfig {
+            inflation: 1.0,
+            forced_after: NonZeroU32::new(3),
+            ..GateConfig::default()
+        }),
+        ..aided_config()
+    };
+    let mut ins = aided_with(config);
+    let mut outcomes = Vec::new();
+    for end in (10_000..=30_000).step_by(10_000) {
+        let reports = handle_all(&mut ins, &[imu(end), event(end, SensorSample::Gnss(far_off))]);
+        for report in reports {
+            assert_eq!(report.degrees_of_freedom, 2);
+            outcomes.push(report.outcome);
+        }
+    }
+    assert_eq!(outcomes, [Outcome::Rejected, Outcome::Rejected, Outcome::Forced]);
+}
+
+/// A receiver without a height may have nothing to say about how good it is.
+#[test]
+fn a_fix_without_a_height_needs_a_covariance_only_for_the_place() {
+    let handled = |has_height, down: f64, north: f64| {
+        let variances = Vector3::new(north, 2.0, down);
+        let sample = SensorSample::Gnss(GnssFix {
+            has_height,
+            position_covariance: Covariance::from_si(Matrix3::from_diagonal(&variances)),
+            ..fix(0.0)
+        });
+        let mut ins = aided_with(aided_config());
+        try_handle(&mut ins, &imu(10_000)).1.unwrap();
+        try_handle(&mut ins, &event(10_000, sample)).1
+    };
+    let what = "gnss position covariance";
+    for down in [0.0, -1.0, f64::NAN] {
+        assert_eq!(handled(false, down, 2.0), Ok(()));
+        assert!(handled(true, down, 2.0).is_err());
+    }
+    assert_eq!(handled(false, 1.0, 0.0), Err(NavError::Invalid { what }));
+    assert_eq!(handled(false, 1.0, f64::NAN), Err(NavError::NonFinite { what }));
 }

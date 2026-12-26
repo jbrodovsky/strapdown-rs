@@ -86,7 +86,8 @@ pub struct GnssFix {
     pub position_covariance: Covariance<Ned, Position>,
     /// Whether the receiver knows its height. Some report a place without one, such as one that sees too few satellites.
     ///
-    /// If this is false, the height of [`position`](Self::position) is only a stand-in, and so is the deviation down. An
+    /// If this is false, the height of [`position`](Self::position) is only a stand-in, and the covariance needs
+    /// good numbers only for north and east. The stand-in must be finite, so that the fix has a latitude. An
     /// [`Ins`](crate::Ins) then fuses the place alone, and the height stays what its other sensors make it. A stand-in
     /// that is fused won't do, however large its deviation: an hour of zeros with one of 1000 m pulls like a single fix
     /// with one of 16 m.
@@ -99,7 +100,7 @@ impl GnssFix {
     /// Checks that the fix has finite numbers, covariances that can be one, and a latitude. The error names the
     /// part of the fix.
     pub(crate) fn check(&self) -> Result<(), NavError> {
-        let position_covariance = self.position_covariance.si();
+        let (position_covariance_finite, position_covariance_possible) = self.check_position_covariance();
         let (velocity_finite, velocity_covariance_finite, velocity_covariance_possible) = match &self.velocity {
             FixVelocity::None => (true, true, true),
             FixVelocity::Ground {
@@ -119,7 +120,7 @@ impl GnssFix {
         };
         for (finite, what) in [
             (is_finite(self.position.si()), "gnss position"),
-            (is_finite(position_covariance), "gnss position covariance"),
+            (position_covariance_finite, "gnss position covariance"),
             (velocity_finite, "gnss velocity"),
             (velocity_covariance_finite, "gnss velocity covariance"),
         ] {
@@ -128,7 +129,7 @@ impl GnssFix {
             }
         }
         for (possible, what) in [
-            (is_covariance(position_covariance), "gnss position covariance"),
+            (position_covariance_possible, "gnss position covariance"),
             (velocity_covariance_possible, "gnss velocity covariance"),
         ] {
             if !possible {
@@ -136,6 +137,17 @@ impl GnssFix {
             }
         }
         Geodetic::from_ecef(&self.position).map(|_| ())
+    }
+
+    /// Whether the covariance of the position is finite, and whether it can be one. Without a height, only the part for
+    /// north and east is used.
+    fn check_position_covariance(&self) -> (bool, bool) {
+        let covariance = self.position_covariance.si();
+        if self.has_height {
+            return (is_finite(covariance), is_covariance(covariance));
+        }
+        let place = covariance.fixed_view::<2, 2>(0, 0).into_owned();
+        (is_finite(&place), is_covariance(&place))
     }
 }
 
