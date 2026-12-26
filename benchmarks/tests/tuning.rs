@@ -12,6 +12,7 @@ use strapdown::{
 };
 use strapdown_benchmarks::comparison::{Drive, Noise, STRAPDOWN, Settings, compare};
 use strapdown_benchmarks::contenders::{CONTENDERS, Contender, Navigator, Tuning};
+use strapdown_benchmarks::degradation::Degradation;
 use strapdown_benchmarks::recordings::{Logs, Recording, Split, Use};
 use strapdown_benchmarks::simulation::{Simulated, SimulatedDrive, simulate};
 use strapdown_benchmarks::tune::{SAMPLES, factors, tune, tuning_drives};
@@ -96,6 +97,7 @@ const ONES: Tuning = Tuning {
     accel_bias_walk: 1.0,
     gyro_bias_walk: 1.0,
     gnss_scale: 1.0,
+    degradation: Degradation::NONE,
 };
 
 /// It is further off the further its gyroscope noise is from 3, and fails with much accelerometer noise.

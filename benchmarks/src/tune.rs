@@ -50,6 +50,7 @@ pub fn scaled(tuning: &Tuning, factors: &Factors) -> Tuning {
         accel_bias_walk: tuning.accel_bias_walk * accel_bias_walk,
         gyro_bias_walk: tuning.gyro_bias_walk * gyro_bias_walk,
         gnss_scale: tuning.gnss_scale * gnss_scale,
+        ..*tuning
     }
 }
 
@@ -216,6 +217,7 @@ fn geometric_mean(errors: &[Result<f64, String>]) -> Result<f64, String> {
 mod tests {
     use super::*;
     use crate::contenders::CONTENDERS;
+    use crate::degradation::Degradation;
 
     #[test]
     fn the_same_seed_gives_the_same_factors_and_the_first_are_all_1() {
@@ -252,6 +254,7 @@ mod tests {
             accel_bias_walk: 2.2e-3 * 4.0,
             gyro_bias_walk: 1.1e-4 * 5.0,
             gnss_scale: 6.0,
+            degradation: Degradation::NONE,
         };
         assert_eq!(tuning, expected);
     }

@@ -13,6 +13,7 @@
 
 pub mod comparison;
 pub mod contenders;
+pub mod degradation;
 pub mod forecast;
 pub mod harness;
 pub mod page;
