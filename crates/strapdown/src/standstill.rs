@@ -173,7 +173,7 @@ impl Movement {
     }
 
     /// Whether none of the four is over its limit.
-    fn is_within(&self, limits: &Self) -> bool {
+    pub(crate) fn is_within(&self, limits: &Self) -> bool {
         self.accel_spread <= limits.accel_spread
             && self.accel_offset <= limits.accel_offset
             && self.gyro_spread <= limits.gyro_spread
@@ -289,6 +289,11 @@ impl Standstill {
 
     pub(crate) const fn limits(&self) -> &Movement {
         &self.limits
+    }
+
+    /// Takes other limits from now on, also for what it has measured. The caller has checked them.
+    pub(crate) const fn set_limits(&mut self, limits: Movement) {
+        self.limits = limits;
     }
 
     /// The newest block, if the last increment was the end of it.
