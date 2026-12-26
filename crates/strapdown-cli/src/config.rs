@@ -41,7 +41,8 @@ use strapdown::uom::si::velocity::meter_per_second;
 use strapdown::uom::si::{acceleration, angular_velocity, length};
 use strapdown::{
     AccelBiasWalk, AccelNoise, BaroBiasWalk, BiasSigmas, Body, CalibrationSigmas, GateConfig, GyroBiasWalk, GyroNoise,
-    InsConfig, InsNoise, MagBiasWalk, Micros, Movement, NavError, Position, StartState, Vec3, WindWalk,
+    InsConfig, InsNoise, LastingGnssError, MagBiasWalk, Micros, Movement, NavError, Position, StartState, Vec3,
+    WindWalk,
 };
 use strapdown_physics::ImuModel;
 
@@ -378,10 +379,11 @@ pub struct EstimatorConfig {
     #[serde(default = "default_gnss_scale")]
     pub gnss_scale: f64,
     /// How far off the receiver is for longer than one fix, as standard deviations along north, east and down in metres.
-    /// The estimator adds it to the uncertainty of the position that it states, and does nothing else with it. See
-    /// [`InsConfig::lasting_gnss_error`].
+    /// The estimator adds it to the uncertainty of the position that it states, and does nothing else with it. `None` is what
+    /// the receiver [states of its fixes](LastingGnssError::AsStated), and zeros are right for a simulated receiver whose errors are
+    /// new in every fix.
     #[serde(default)]
-    pub gnss_lasting_error_ned_m: [f64; 3],
+    pub gnss_lasting_error_ned_m: Option<[f64; 3]>,
     /// How far the time of a fix may be off without the receiver saying so, as a standard deviation in seconds. See
     /// [`InsConfig::gnss_timing_error`].
     #[serde(default)]
@@ -581,7 +583,7 @@ impl EstimatorConfig {
             accel_bias_walk_m_s2_per_sqrt_s: None,
             gyro_bias_walk_rad_s_per_sqrt_s: None,
             gnss_scale: default_gnss_scale(),
-            gnss_lasting_error_ned_m: [0.0; 3],
+            gnss_lasting_error_ned_m: None,
             gnss_timing_error_s: 0.0,
             gnss_unmodeled_velocity_m_s: 0.0,
             unaided_acceleration_m_s2: None,
@@ -622,7 +624,7 @@ impl EstimatorConfig {
             });
         }
         let is_usable = |deviation: &f64| deviation.is_finite() && *deviation >= 0.0;
-        if !self.gnss_lasting_error_ned_m.iter().all(is_usable) {
+        if !self.gnss_lasting_error_ned_m.iter().flatten().all(is_usable) {
             return Err(NavError::Invalid {
                 what: "gnss_lasting_error_ned_m: they must be finite and zero or more",
             });
@@ -714,6 +716,13 @@ impl EstimatorConfig {
             .filter(|noise| noise.gyro_bias_walk.si() > 0.0)
             .map_or((ACCEL_BIAS_WALK, GYRO_BIAS_WALK), |noise| {
                 (noise.accel_bias_walk.si(), noise.gyro_bias_walk.si())
+            })
+    }
+
+    fn lasting_gnss_error(&self) -> LastingGnssError {
+        self.gnss_lasting_error_ned_m
+            .map_or(LastingGnssError::AsStated, |deviations| {
+                LastingGnssError::NorthEastDown(deviations.map(Length::new::<length::meter>))
             })
     }
 
@@ -896,7 +905,7 @@ impl EstimatorConfig {
             unaided_acceleration: self
                 .unaided_acceleration_m_s2
                 .map(Acceleration::new::<acceleration::meter_per_second_squared>),
-            lasting_gnss_error: self.gnss_lasting_error_ned_m.map(Length::new::<length::meter>),
+            lasting_gnss_error: self.lasting_gnss_error(),
             ..InsConfig::new(InsNoise {
                 accel,
                 gyro,

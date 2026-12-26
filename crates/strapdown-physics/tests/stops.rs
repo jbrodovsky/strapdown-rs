@@ -15,8 +15,8 @@ use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Magn
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, time, velocity};
 use strapdown::{
     AccelBiasWalk, BaroBiasWalk, BiasSigmas, Estimator, Geodetic, GyroBiasWalk, ImuIncrement, Ins, InsConfig,
-    InsFilter, InsNoise, LatitudeLongitude, MagBiasWalk, MeasurementKind, Micros, Movement, NavState15, Rot,
-    SensorSample, SensorSource, StartBiases, StartSigmas, StartState, Vec3, WindWalk,
+    InsFilter, InsNoise, LastingGnssError, LatitudeLongitude, MagBiasWalk, MeasurementKind, Micros, Movement,
+    NavState15, Rot, SensorSample, SensorSource, StartBiases, StartSigmas, StartState, Vec3, WindWalk,
 };
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, Seed, SimulatedSensors, StopAndGo};
 
@@ -111,6 +111,7 @@ fn config(road: Road, uses_stops: bool) -> InsConfig {
     };
     InsConfig {
         standstill: uses_stops.then(|| Movement::limits(&noise_of(imu_errors()), &biases)),
+        lasting_gnss_error: LastingGnssError::NONE,
         ..InsConfig::new(noise)
     }
 }

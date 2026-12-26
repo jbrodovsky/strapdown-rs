@@ -16,9 +16,9 @@ use strapdown::uom::si::{
     acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, time, velocity,
 };
 use strapdown::{
-    AccelBiasWalk, BaroBiasWalk, Geodetic, GyroBiasWalk, InsConfig, InsNoise, LatitudeLongitude, MagBiasWalk,
-    MagneticField, Micros, NavState, Ned, Rot, StartBiases, StartSigmas, StartState, Vec3, WindWalk, pressure_height,
-    standard_atmosphere,
+    AccelBiasWalk, BaroBiasWalk, Geodetic, GyroBiasWalk, InsConfig, InsNoise, LastingGnssError, LatitudeLongitude,
+    MagBiasWalk, MagneticField, Micros, NavState, Ned, Rot, StartBiases, StartSigmas, StartState, Vec3, WindWalk,
+    pressure_height, standard_atmosphere,
 };
 use strapdown_physics::{BaroErrors, GnssErrors, ImuErrors, MagErrors, SensorErrors};
 
@@ -135,6 +135,7 @@ pub(crate) fn config() -> InsConfig {
     InsConfig {
         gnss_lever_arm: gnss.unwrap().lever_arm,
         magnetic_field: Some(earth_field()),
+        lasting_gnss_error: LastingGnssError::NONE,
         ..InsConfig::new(InsNoise {
             accel: imu.accel_noise,
             gyro: imu.gyro_noise,

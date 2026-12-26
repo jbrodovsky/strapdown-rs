@@ -20,10 +20,10 @@ use strapdown::uom::si::{
 };
 use strapdown::{
     AccelBiasWalk, AccelNoise, AirspeedSample, BaroBiasWalk, BaroSample, Covariance, Estimator, FixVelocity,
-    GateConfig, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, Ins, InsConfig, InsFilter, InsNoise, LatitudeLongitude,
-    MagBiasWalk, MagSample, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, NavState15, Outcome,
-    Position, RangeSample, RollPitchHeading, SensorEvent, SensorSample, SensorSource, StartBiases, StartSigmas,
-    StartState, Vec3, WindWalk,
+    GateConfig, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, Ins, InsConfig, InsFilter, InsNoise, LastingGnssError,
+    LatitudeLongitude, MagBiasWalk, MagSample, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution,
+    NavState15, Outcome, Position, RangeSample, RollPitchHeading, SensorEvent, SensorSample, SensorSource, StartBiases,
+    StartSigmas, StartState, Vec3, WindWalk,
 };
 use strapdown_cli::OutcomeCounts;
 use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
@@ -321,7 +321,7 @@ fn code_and_config_give_identical_output() {
             inflation: 1.25,
             forced_after: NonZeroU32::new(3),
         }),
-        lasting_gnss_error: [1.0, 2.0, 3.0].map(Length::new::<length::meter>),
+        lasting_gnss_error: LastingGnssError::NorthEastDown([1.0, 2.0, 3.0].map(Length::new::<length::meter>)),
         unaided_acceleration: Some(Acceleration::new::<acceleration::meter_per_second_squared>(0.4)),
         gnss_timing_error: Time::new::<time::second>(0.02),
         unmodeled_gnss_velocity: Velocity::new::<velocity::meter_per_second>(0.3),
@@ -1015,7 +1015,7 @@ fn settings_that_cannot_be_used_are_refused_before_any_output() {
     }
     for deviation in [-1.0, f64::NAN, f64::INFINITY] {
         let estimator = EstimatorConfig {
-            gnss_lasting_error_ned_m: [1.0, 1.0, deviation],
+            gnss_lasting_error_ned_m: Some([1.0, 1.0, deviation]),
             ..ekf()
         };
         refused(&config(&log, &output, &[estimator]), "gnss_lasting_error_ned_m");

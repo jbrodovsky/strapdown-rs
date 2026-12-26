@@ -70,6 +70,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         mag_bias: MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.0),
         wind: WindWalk::LIGHT_TURBULENCE,
     };
+    // The defaults are for a real receiver, whose errors last. Those simulated here are new in every fix, so the uncertainty of
+    // the position comes out too large. `LastingGnssError::NONE` would make it right.
     let mut ins = Ins::new(filter, start.time, InsConfig::new(noise))?;
 
     // Sensor events in, a solution out.

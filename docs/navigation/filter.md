@@ -40,9 +40,9 @@ recording that is [shipped here](../tool/replay.md), both do about equally well.
 
 `NavSolution` has the state, and the covariances of position, velocity and attitude along north, east and down.
 
-**Out of the box, the stated uncertainty of the position is too small with a real GNSS receiver.** Its errors last from one fix to
-the next, and the filter takes them for independent. Say how large they are in `InsConfig::lasting_gnss_error`, and the solution
-adds them. [Simulated runs](../tool/simulate.md#errors-of-a-receiver-that-last) show how much that is.
+**The errors of a real GNSS receiver last from one fix to the next**, and the filter takes them for independent. So the solution
+adds what the receiver states of its fixes to the uncertainty of the position. If you know the receiver better than it does itself, set
+`InsConfig::lasting_gnss_error`. [Simulated runs](../tool/simulate.md#errors-of-a-receiver-that-last) show how much that is.
 
 **A receiver's velocity is not as good as it says while the vehicle turns and accelerates.** It comes a few hundredths of a second
 late, and the antenna is not where the IMU is. `InsConfig::unmodeled_gnss_velocity` adds an error for that. It is zero until you
@@ -75,6 +75,10 @@ a car or a ship:
 
 **The numbers of a data sheet are for a sensor on a table.** In flight, vibration makes the noise several times as
 large, here five times. If the filter believes in too little noise, it is too sure of itself and rejects good fixes.
+
+**A small IMU warms up in flight, and its bias moves with that.** On recorded flights of drones, a gyroscope bias that walks by 1e-4 rad/s/√s
+did better than 1e-5, and 3e-4 worse again. The gyroscope of one of them went from 3 to 26 mrad/s in 9 minutes. A
+recording at rest, in which the IMU is already warm, doesn't show it.
 
 [`strapdown noise`](../tool/noise.md) finds the numbers of a sensor of your own, from a recording in which it lies still.
 A [config](../tool/replay.md#the-config) can name an IMU of the [catalogue](../simulator.md#sensors-that-can-be-bought) and that factor:
