@@ -67,7 +67,7 @@ let config = AlignmentConfig {
 ```
 
 The alignment then takes the `SensorSample::Heading` events of source 1 and doesn't ask the magnetometer. It holds the start back
-and says why if they stop, if one is far from the others, if the vehicle slowly turns, or if they are good to only 30° or worse.
+and says why if they stop, if one is far from the others, if the vehicle slowly turns, or if they are worse than 30°.
 `take_heading_from` changes the source.
 
 `HeadingOrigin::Stated` is for a heading that you know yourself. Nothing checks that one.

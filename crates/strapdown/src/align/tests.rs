@@ -1296,6 +1296,32 @@ fn another_source_can_give_the_heading() {
 }
 
 #[test]
+fn a_heading_that_cannot_be_used_is_refused_and_does_no_harm() {
+    let (mut alignment, mut vehicle) = (with_outside_heading(), Vehicle::leaning());
+    measure_with_headings(&mut alignment, &mut vehicle, 20);
+    let before = alignment.start(vehicle.time);
+    assert!(before.is_ok());
+    let sigma_must_be = |what| NavError::Invalid { what };
+    for (heading, sigma, error) in [
+        (f64::NAN, 1.0, NavError::NonFinite { what: "heading fix" }),
+        (f64::INFINITY, 1.0, NavError::NonFinite { what: "heading fix" }),
+        (10.0, 0.0, sigma_must_be("heading fix sigma")),
+        (10.0, -1.0, sigma_must_be("heading fix sigma")),
+        (
+            10.0,
+            f64::NAN,
+            NavError::NonFinite {
+                what: "heading fix sigma",
+            },
+        ),
+    ] {
+        let refused = alignment.handle(&heading_event(&vehicle, degrees(heading), degrees(sigma)));
+        assert_eq!(refused, Err(error));
+        assert_eq!(alignment.start(vehicle.time), before);
+    }
+}
+
+#[test]
 fn a_heading_source_that_is_silent_or_unsure_holds_it_back() {
     let (mut alignment, mut vehicle) = (with_outside_heading(), Vehicle::leaning());
     let source = MOTION_CAPTURE;
@@ -1339,21 +1365,87 @@ fn a_heading_source_that_is_silent_or_unsure_holds_it_back() {
     );
 }
 
+/// Whether the only thing that `alignment` lacks is that the headings disagree, and by how much then.
+fn disagreement(alignment: &Alignment, vehicle: &Vehicle) -> Option<Angle> {
+    match reasons(alignment, vehicle)[..] {
+        [
+            Missing::Headings {
+                source: MOTION_CAPTURE,
+                problem: SensorProblem::DisagreesOnHeading(angle),
+            },
+        ] => Some(angle),
+        _ => None,
+    }
+}
+
 #[test]
 fn one_heading_that_is_far_off_holds_it_back() {
-    for off in [10.0, -20.0, 180.0] {
+    for off in [10.0, -20.0, 90.0, 180.0] {
         let (mut alignment, mut vehicle) = (with_outside_heading(), Vehicle::leaning());
         measure_with_headings(&mut alignment, &mut vehicle, 20);
         vehicle.measure(&mut alignment, 1);
         let wrong = vehicle.attitude.heading + degrees(off);
         alignment.handle(&heading_event(&vehicle, wrong, degrees(1.0))).unwrap();
-        for _ in 0..9 {
-            assert!(alignment.start(vehicle.time).is_err(), "{off}");
+        for _ in 0..10 {
+            let angle = disagreement(&alignment, &vehicle).unwrap();
+            assert!((angle - degrees(off).abs()).abs() < degrees(0.01), "{off}: {angle:?}");
             measure_with_headings(&mut alignment, &mut vehicle, 1);
         }
-        measure_with_headings(&mut alignment, &mut vehicle, 5);
+        measure_with_headings(&mut alignment, &mut vehicle, 1);
         let start = alignment.start(vehicle.time).unwrap();
         assert!(turned(&start, &vehicle) < 1e-4, "{start:?}");
+    }
+    let problem = SensorProblem::DisagreesOnHeading(degrees(20.4));
+    let source = MOTION_CAPTURE;
+    assert_eq!(
+        Missing::Headings { source, problem }.to_string(),
+        "no heading: heading source 7 disagrees with itself: for a moment it was 20 deg off the rest of the last 10 s"
+    );
+}
+
+/// It comes while the vehicle has just come to stand, so it is among what later headings are compared with.
+#[test]
+fn an_early_heading_that_is_far_off_is_no_turn() {
+    for off in [10.0, -20.0, 90.0, 180.0] {
+        let (mut alignment, mut vehicle) = (with_outside_heading(), Vehicle::leaning());
+        measure_with_headings(&mut alignment, &mut vehicle, 5);
+        vehicle.measure(&mut alignment, 1);
+        let wrong = vehicle.attitude.heading + degrees(off);
+        alignment.handle(&heading_event(&vehicle, wrong, degrees(1.0))).unwrap();
+        let mut disagreed = 0;
+        for _ in 0..30 {
+            measure_with_headings(&mut alignment, &mut vehicle, 1);
+            disagreed += u32::from(disagreement(&alignment, &vehicle).is_some());
+            let missing = alignment.start(vehicle.time).err();
+            let moved = missing.is_some_and(|missing| missing.to_string().contains("seem"));
+            assert!(!moved, "{off}");
+        }
+        assert!((4..=10).contains(&disagreed), "{off}: {disagreed}");
+        assert!(alignment.start(vehicle.time).is_ok(), "{off}");
+    }
+}
+
+/// The mean of such headings has a direction, but it says nothing.
+#[test]
+fn headings_that_contradict_each_other_within_a_second_hold_it_back() {
+    let halves = |a, b| [a, b, a, b, a, b, a, b, a, b];
+    let mostly = [0.0, 0.0, 0.0, 0.0, 180.0, 0.0, 0.0, 0.0, 0.0, 180.0];
+    let half_wrong = [halves(90.0, -90.0), halves(0.0, 180.0), halves(0.0, 179.0)];
+    // Among headings that are as uncertain as 25 degrees, a few that are wrong aren't noticed.
+    for (sigma, cases) in [(1.0, &[mostly][..]), (1.0, &half_wrong), (25.0, &half_wrong)] {
+        for offs in cases {
+            let (mut alignment, mut vehicle) = (with_outside_heading(), Vehicle::leaning());
+            for _ in 0..20 {
+                vehicle.measure(&mut alignment, 1);
+                for off in *offs {
+                    let heading = vehicle.attitude.heading + degrees(off);
+                    let fix = heading_event(&vehicle, heading, degrees(sigma));
+                    alignment.handle(&fix).unwrap();
+                }
+            }
+            let angle = disagreement(&alignment, &vehicle).unwrap_or_else(|| panic!("{offs:?} {sigma}"));
+            assert!(angle > degrees(45.0) && angle < degrees(90.1), "{offs:?}: {angle:?}");
+        }
     }
 }
 

@@ -63,8 +63,8 @@
 //!   held a start back, one of 15 m/s did for 0.03 % of the time, and one of 20 m/s for 3 to 8 %.
 //! - **The magnetometer** seems to show [another field](HiddenMovement::FieldChange), so the alignment starts over.
 //! - **A [heading from another source](#a-heading-from-elsewhere)** is found if its mean over one second is further
-//!   from the rest than the errors of two of them explain. That is about 8 degrees, if they are good to 1 degree. If
-//!   it is so far off that the vehicle [seems to turn](HiddenMovement::Turn), the alignment starts over too.
+//!   from the rest than the errors of two of them explain. That is about 8 degrees, if they are good to 1 degree. They
+//!   may not be further than 5.5 deviations (RMS) from their own mean either, be it within one second or in all.
 //!
 //! What stays below that isn't noticed. If the barometer is off for one second, the start has its bias wrong by up to 2 m
 //! then, and states 3. But if the pressure changes for good, the bias lags behind for the next 10 s, and a start can have
@@ -157,11 +157,16 @@
 //! - **[Another source](HeadingOrigin::Other)**, such as motion capture or two GNSS antennas. The start has the mean
 //!   of its [`HeadingFix`]es, and the deviation of one of them, because an error such as that of badly placed markers
 //!   doesn't average out. The source [has to be heard for long enough](#how-long-a-sensor-has-to-be-heard) and has to
-//!   agree with itself. If its headings are good to only 30 degrees or worse, [there is
+//!   agree with itself. If its headings are worse than 30 degrees, [there is
 //!   none](Missing::HeadingTooUncertain). It shows a slow turn sooner than a magnetometer: with ten headings a second
 //!   that were good to 0.5 degrees, vehicles that turned for five minutes at 0.05, 0.1 or 0.2 degrees per second had
 //!   a start for 35, 9 or 0 % of the time. The bias of the gyroscope was wrong by more than five deviations in 0.5 %
 //!   and in 32 % of those at 0.05 and at 0.1.
+//!
+//!   **An error that wanders looks like a turn**, such as one of two antennas that a reflection causes: for a turn, each
+//!   heading counts as if it had an error of its own. With ten a second that are good to 0.5 degrees, the alignment starts
+//!   over if their mean over 5 s has moved by 0.55 degrees. If a source wanders by more while the vehicle stands, state
+//!   a larger deviation for it.
 //! - **[The caller](HeadingOrigin::Stated)**, for a recording in which no magnetometer was on board, or for a vehicle
 //!   that always starts from the same stand. Nothing checks that heading.
 //!

@@ -84,6 +84,9 @@ impl Rest {
             // Nobody knows yet which of them are right.
             older.antenna = Mean::new();
         }
+        if self.stray_heading().is_some() {
+            older.heading = Mean::new();
+        }
         let first = self.first.get_or_insert(older);
         if first.field.is_empty() {
             first.field = older.field;
@@ -167,6 +170,9 @@ impl Rest {
     pub(super) fn heading(&self) -> Result<(Angle, Angle), SensorProblem> {
         let off_by = |angle| SensorProblem::DisagreesOnHeading(Angle::new::<radian>(angle));
         let headings = self.mean_of(|second| &second.heading, headings_apart, off_by)?;
+        if let Some(angle) = self.scattered_headings() {
+            return Err(off_by(angle));
+        }
         let (arrow, covariance) = headings.with_covariance_of_one().ok_or(SensorProblem::Silent)?;
         Ok((
             Angle::new::<radian>(libm::atan2(arrow.y, arrow.x)),
@@ -209,7 +215,7 @@ impl Rest {
         speed(&self.newest())
             .or_else(|| tilted(first, &newest, noise))
             .or_else(|| field_changed(first, &newest, noise))
-            .or_else(|| turned(first, &newest))
+            .or_else(|| self.turned(first, &newest))
             .or_else(|| self.displaced(first, &newest))
     }
 
@@ -220,6 +226,14 @@ impl Rest {
         self.stray_fix()
             .is_none()
             .then_some(HiddenMovement::Distance(Length::new::<meter>(displaced)))
+    }
+
+    /// How far the heading that another source gives has turned. A stray one is no movement either.
+    fn turned(&self, first: &Averages, newest: &Averages) -> Option<HiddenMovement> {
+        let turn = turned(first, newest)?;
+        self.stray_heading()
+            .is_none()
+            .then_some(HiddenMovement::Turn(Angle::new::<radian>(turn)))
     }
 
     /// How far what a sensor measured in one second is [`Apart`] from all the rest. The largest such distance.
@@ -234,6 +248,19 @@ impl Rest {
 
     fn stray_fix(&self) -> Option<f64> {
         self.stray_second(|second| &second.antenna, positions_apart)
+    }
+
+    /// How far a heading is off the others, if one is stray. It doesn't matter whether that is within a second.
+    fn stray_heading(&self) -> Option<f64> {
+        self.scattered_headings()
+            .or_else(|| self.stray_second(|second| &second.heading, headings_apart))
+    }
+
+    /// How far the headings of one second, or all of them, are [`scattered`]. The largest such angle.
+    fn scattered_headings(&self) -> Option<f64> {
+        let all = self.newest().heading;
+        let seconds = self.seconds.iter().map(|second| &second.heading);
+        seconds.chain([&all]).filter_map(scattered).max_by(f64::total_cmp)
     }
 }
 
@@ -271,12 +298,15 @@ fn field_changed(first: &Averages, newest: &Averages, noise: &InsNoise) -> Optio
     Some(HiddenMovement::FieldChange(MagneticFluxDensity::new::<tesla>(change)))
 }
 
-/// How far the heading that another source gives has turned.
-fn turned(first: &Averages, newest: &Averages) -> Option<HiddenMovement> {
+/// The angle between two parts of a rest, if the errors of the headings from another source don't explain it.
+///
+/// Each heading counts as if it had an error of its own, unlike in [`headings_apart`]. An error that wanders can then look
+/// like a turn. But if ten headings a second counted as one, a vehicle that turns at 0.2 degrees per second would have a
+/// start for a quarter of the time, and each with a wrong bias of the gyroscope.
+fn turned(first: &Averages, newest: &Averages) -> Option<f64> {
     let (before, uncertain_before) = first.heading.with_covariance()?;
     let (after, uncertain_after) = newest.heading.with_covariance()?;
-    let turn = angle_beyond_doubt(before, after, uncertain_before.m11 + uncertain_after.m11)?;
-    Some(HiddenMovement::Turn(Angle::new::<radian>(turn)))
+    angle_beyond_doubt(before, after, uncertain_before.m11 + uncertain_after.m11)
 }
 
 /// The variance of a random walk of the density `walk` from the end of `first` until that of `newest`.
@@ -309,6 +339,19 @@ fn headings_apart(here: &Mean<2>, there: &Mean<2>) -> Option<f64> {
     let (here, uncertain_here) = here.with_covariance_of_one()?;
     let (there, uncertain_there) = there.with_covariance_of_one()?;
     angle_beyond_doubt(here, there, uncertain_here.m11 + uncertain_there.m11)
+}
+
+/// How far headings are from their mean, if the errors of single ones don't explain it. The mean of headings that point
+/// every way says nothing, although it has a direction.
+///
+/// Their arrows, all of length 1, have a mean that is the shorter the more they differ. For normal errors, its length
+/// gives their variance.
+fn scattered(headings: &Mean<2>) -> Option<f64> {
+    let (arrow, uncertain) = headings.with_covariance_of_one()?;
+    let length = arrow.norm().min(1.0);
+    let variance = -2.0 * libm::log(length);
+    // Two headings that differ by twice this angle have such a mean.
+    (variance > MOST_OF_THREE * uncertain.m11).then(|| libm::acos(length))
 }
 
 /// The angle between two arrows, if it is more than errors with this variance explain.
