@@ -18,6 +18,14 @@ env:
 # `rust-toolchain.toml` chooses the toolchain, its components and its targets; `rustup show`
 # installs them.
 jobs:
+  release-check:
+    name: Release scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: bash -n .github/check-release.sh .github/publish-missing.sh
+      - run: python3 -m unittest discover -s .github/tests
+
   fmt:
     name: Format
     runs-on: ubuntu-latest
