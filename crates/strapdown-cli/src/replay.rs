@@ -35,8 +35,8 @@ use strapdown::uom::si::f64::{Length, MagneticFluxDensity, Time};
 use strapdown::uom::si::{length, magnetic_flux_density, time};
 use strapdown::{
     Body, Covariance, Estimator, FixVelocity, GnssFix, HeadingSearch, InsConfig, InsFilter, MeasurementKind,
-    MeasurementReport, Micros, NavError, NavSolution, NavState, NavState15, NavState19, Outcome, Position, SensorEvent,
-    SensorSample, StartState, Vec3,
+    MeasurementReport, Micros, NavError, NavSolution, NavState, NavState15, NavState19, NavState21, Outcome, Position,
+    SensorEvent, SensorSample, StartState, Vec3,
 };
 use strapdown_physics::VehicleId;
 
@@ -60,7 +60,8 @@ pub(crate) use named::check_names;
 /// An INS whose filter was chosen when the program ran, by an [`EstimatorConfig`].
 ///
 /// Every filter has the covariance reset on, which matters after a gap in the IMU data. It has states for the biases of
-/// a barometer and a magnetometer only if the config asks for one of these sensors. It reports the samples of a sensor
+/// a barometer and a magnetometer only if the config asks for one of these sensors or for an airspeed sensor, and for the
+/// wind only with the latter. It reports the samples of a sensor
 /// that isn't asked for as unused.
 ///
 /// # Examples
@@ -118,13 +119,16 @@ const OTHER_HEADINGS: usize = 7;
 /// An INS around the filter `F`, or several while the heading isn't known.
 type Search<F, const E: usize, const N: usize> = HeadingSearch<InsByHistory<F, E, N>, OTHER_HEADINGS>;
 
-/// An INS of each [`EstimatorKind`], without and with states for the biases of a barometer and a magnetometer.
+/// An INS of each [`EstimatorKind`]: without extra states, with those for the biases of a barometer and a magnetometer, and
+/// with those for the wind too.
 #[derive(Clone, Debug)]
 enum InsByKind {
     Ekf(Search<Ekf<NavState15<f64>>, 0, 15>),
     Ukf(Search<Ukf<NavState15<f64>>, 0, 15>),
     AidedEkf(Search<Ekf<NavState19<f64>>, 4, 19>),
     AidedUkf(Search<Ukf<NavState19<f64>>, 4, 19>),
+    AirspeedEkf(Search<Ekf<NavState21<f64>>, 6, 21>),
+    AirspeedUkf(Search<Ukf<NavState21<f64>>, 6, 21>),
 }
 
 impl AnyIns {
@@ -141,7 +145,13 @@ impl AnyIns {
     /// 50 km of the Earth's centre, and [`NavError::Filter`] if the filter refuses the start.
     pub fn new(config: &EstimatorConfig, start: &StartState, date: Option<Date>) -> Result<Self, NavError> {
         let ins_config = ins_config(config, start, date)?;
-        let ins = if config.baro || config.mag {
+        let ins = if config.airspeed {
+            let start = with_both_biases(start, config)?;
+            match config.kind {
+                EstimatorKind::Ekf => InsByKind::AirspeedEkf(search(config, &start, ins_config, ekf)?),
+                EstimatorKind::Ukf => InsByKind::AirspeedUkf(search(config, &start, ins_config, ukf)?),
+            }
+        } else if config.baro || config.mag {
             let start = with_both_biases(start, config)?;
             match config.kind {
                 EstimatorKind::Ekf => InsByKind::AidedEkf(search(config, &start, ins_config, ekf)?),
@@ -168,6 +178,8 @@ impl InsByKind {
             Self::Ukf(ins) => ins,
             Self::AidedEkf(ins) => ins,
             Self::AidedUkf(ins) => ins,
+            Self::AirspeedEkf(ins) => ins,
+            Self::AirspeedUkf(ins) => ins,
         }
     }
 
@@ -177,6 +189,8 @@ impl InsByKind {
             Self::Ukf(ins) => ins,
             Self::AidedEkf(ins) => ins,
             Self::AidedUkf(ins) => ins,
+            Self::AirspeedEkf(ins) => ins,
+            Self::AirspeedUkf(ins) => ins,
         }
     }
 }
@@ -220,8 +234,8 @@ fn ukf<const E: usize, const N: usize>(start: &StartState) -> Result<Ukf<NavStat
     Ok(Ukf::new(start.mean(), covariance)?.with_covariance_reset(true))
 }
 
-/// `start` for a filter with states for the biases of a barometer and a magnetometer, of which `config` uses one or
-/// both.
+/// `start` for a filter with states for the biases of a barometer and a magnetometer, of which `config` uses one,
+/// both or none.
 ///
 /// An unscented filter needs a deviation above zero for each state. That of a sensor that isn't used is set to 1, whatever
 /// the start says: nothing measures that bias, so it tells the filter nothing about the other states.
@@ -249,7 +263,7 @@ impl Estimator for AnyIns {
     /// Takes in one event, as an [`Ins`](strapdown::Ins) does. The covariances of a fix are first multiplied by the
     /// square of the scale.
     fn handle(&mut self, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
-        // An INS would use it if its filter has a state for the bias, which it also has for a magnetometer alone.
+        // An INS would use it if its filter has a state for the bias, which it also has for one of the other sensors alone.
         if matches!(event.sample, SensorSample::Baro(_)) && !self.baro {
             report(MeasurementReport {
                 measured_at: event.measured_at,

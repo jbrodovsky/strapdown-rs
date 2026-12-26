@@ -1452,6 +1452,16 @@ fn format_2_results() -> Vec<(LogItem, &'static str, &'static str)> {
             r#"{"vehicle":3,"measured_at_us":108,"kind":"mag_heading","nis":null,"degrees_of_freedom":1,"outcome":"unused"}"#,
         ),
         (
+            report(109, MeasurementKind::Airspeed, Some(0.5), 1, Outcome::Accepted),
+            "/report/ukf",
+            r#"{"vehicle":3,"measured_at_us":109,"kind":"airspeed","nis":0.5,"degrees_of_freedom":1,"outcome":"accepted"}"#,
+        ),
+        (
+            report(109, MeasurementKind::Sideslip, Some(20.5), 1, Outcome::Rejected),
+            "/report/ukf",
+            r#"{"vehicle":3,"measured_at_us":109,"kind":"sideslip","nis":20.5,"degrees_of_freedom":1,"outcome":"rejected"}"#,
+        ),
+        (
             report(
                 110,
                 MeasurementKind::Position(SourceId(7)),

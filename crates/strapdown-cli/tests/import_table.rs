@@ -19,6 +19,7 @@ use strapdown::{
     AccelBiasWalk, AccelNoise, BaroBiasWalk, Body, Estimator, FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise,
     ImuIncrement, Ins, InsConfig, InsNoise, LatitudeLongitude, MagBiasWalk, MeasurementKind, MeasurementReport, Micros,
     NavState15, Ned, RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource, StartSigmas, StartState, Vec3,
+    WindWalk,
 };
 use strapdown_cli::import::{self, ImportError, ImportSummary, Stamps, TableOptions};
 use strapdown_cli::log::{LogItem, LogReader, LogWriter};
@@ -245,6 +246,7 @@ fn replay(run: &Run, mut report: impl FnMut(&MeasurementReport, &EkfIns)) -> Ekf
         gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-5),
         baro_bias: BaroBiasWalk::from_si(0.0),
         mag_bias: MagBiasWalk::from_si(0.0),
+        wind: WindWalk::LIGHT_TURBULENCE,
     };
     let filter: Ekf<NavState15<f64>> = Ekf::new(start.mean(), Dense::new(start.covariance().unwrap()).unwrap())
         .unwrap()

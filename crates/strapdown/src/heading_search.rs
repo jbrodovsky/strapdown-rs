@@ -61,7 +61,7 @@ const SAME: f64 = 1.0;
 /// use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 /// use strapdown::{
 ///     AccelBiasWalk, AccelNoise, BaroBiasWalk, Estimator, Geodetic, GyroBiasWalk, GyroNoise, HeadingSearch, Ins,
-///     InsConfig, InsNoise, LatitudeLongitude, MagBiasWalk, Micros, NavState15, Rot, StartBiases, StartSigmas,
+///     InsConfig, InsNoise, LatitudeLongitude, MagBiasWalk, WindWalk, Micros, NavState15, Rot, StartBiases, StartSigmas,
 ///     StartState, Vec3,
 /// };
 ///
@@ -97,6 +97,7 @@ const SAME: f64 = 1.0;
 ///     gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(1e-6),
 ///     baro_bias: BaroBiasWalk::from_si(0.0),
 ///     mag_bias: MagBiasWalk::from_si(0.0),
+///     wind: WindWalk::LIGHT_TURBULENCE,
 /// });
 ///
 /// // Called once for each heading.

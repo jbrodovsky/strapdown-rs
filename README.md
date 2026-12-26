@@ -59,8 +59,8 @@ What the design describes is the goal, not what exists.
 - the noise of inertial sensors in the units of a datasheet (`AccelNoise`, `GyroNoise`,
   `AccelBiasWalk`, `GyroBiasWalk`);
 - the navigation state and its Earth-frame mechanization (`NavState`, `mechanize`);
-- an inertial navigation system (`Ins`) that takes the events of an IMU, a GNSS receiver, a barometer and
-  a magnetometer and runs any Gaussian filter from `estimate`, such as an EKF or a UKF;
+- an inertial navigation system (`Ins`) that takes the events of an IMU, a GNSS receiver, a barometer,
+  a magnetometer and an airspeed sensor and runs any Gaussian filter from `estimate`, such as an EKF or a UKF;
 - what every estimator, every source of sensor events and every vehicle or simulator that takes commands has
   in common (`Estimator`, `SensorSource`, `Plant`);
 - the error type (`NavError`).

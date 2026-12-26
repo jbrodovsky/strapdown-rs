@@ -144,7 +144,7 @@ mod tests {
 
     use super::BaroModel;
     use crate::process::{assert_jacobian_matches, sample_state};
-    use crate::{Geodetic, NavError, NavState15, NavState16, NavState19, Vec3, pressure_height, standard_atmosphere};
+    use crate::{Geodetic, NavError, NavState15, NavState16, NavState21, Vec3, pressure_height, standard_atmosphere};
 
     fn meters(number: f64) -> Length {
         Length::new::<length::meter>(number)
@@ -198,7 +198,7 @@ mod tests {
         state.position = Vec3::zeros();
         assert!(Geodetic::from_ecef(&state.position).is_err());
         assert!(model::<f64>().observe(&state).x.is_nan());
-        let jacobian = LinearizeMeasurement::<NavState19<f64>>::observation_jacobian(&model::<f64>(), &state);
+        let jacobian = LinearizeMeasurement::<NavState21<f64>>::observation_jacobian(&model::<f64>(), &state);
         assert_eq!(jacobian, Err(FilterError::NonFinite));
     }
 

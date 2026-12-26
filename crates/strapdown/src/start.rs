@@ -6,13 +6,19 @@ use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDen
 
 use crate::error::check_zero_or_more;
 use crate::gnss::ned_covariance_in_ecef;
-use crate::state::{first_states, narrow};
+use crate::state::{WIND_STATES, first_states, narrow};
 use crate::{
     AngularRate, Body, Covariance, Ecef, LinearAcceleration, LinearVelocity, MagneticField, Micros, NavError, NavState,
     Ned, Position, Rot, RotationVector, Vec3,
 };
 
+/// The deviation of the wind along each axis at the start of every run, in m/s. Nobody has measured it by then.
+const WIND_SIGMA: f64 = 10.0;
+
 /// The state in which a run starts, and its uncertainty.
+///
+/// It doesn't hold the [wind](NavState::wind), which nobody knows at the start. A filter with states for it begins with none,
+/// and with a deviation of 10 m/s along north and along east.
 ///
 /// # Examples
 ///
@@ -266,7 +272,7 @@ impl StartState {
     }
 
     /// The covariance a filter starts from, in the order of the error state of [`NavState`] and in SI units. `N` is the
-    /// number of its error states: 15, 16 or 19. A program with another `N` does not build:
+    /// number of its error states: 15, 16, 19 or 21. A program with another `N` does not build:
     ///
     /// ```compile_fail,E0080
     /// use strapdown::StartState;
@@ -285,7 +291,7 @@ impl StartState {
         self.sigmas.check()?;
         let square = |sigma: f64| sigma * sigma;
         let sigmas = &self.sigmas;
-        let mut covariance = SMatrix::<f64, 19, 19>::zeros();
+        let mut covariance = SMatrix::<f64, 21, 21>::zeros();
         for (start, sigma) in [
             (0, sigmas.position.value),
             (3, sigmas.velocity.value),
@@ -303,6 +309,9 @@ impl StartState {
         covariance
             .fixed_view_mut::<1, 1>(15, 15)
             .fill(square(sigmas.baro_bias.value));
+        covariance
+            .fixed_view_mut::<2, 2>(WIND_STATES, WIND_STATES)
+            .fill_diagonal(square(WIND_SIGMA));
         Ok(first_states::<N>(&covariance).map(narrow))
     }
 
