@@ -16,7 +16,7 @@ use strapdown::{
     Outcome, Position, PositionFix, Quantity, RangeSample, Reading, RollPitchHeading, Rot, SensorEvent, SensorSample,
     SensorSource, SourceId, StartBiases, StartSigmas, StartState, Vec3, VelocityFix,
 };
-use strapdown_cli::log::{FlightTruth, LogError, LogItem, LogReader, LogWriter};
+use strapdown_cli::log::{FlightTruth, LogError, LogItem, LogReader, LogWriter, RepairError, repair};
 use strapdown_physics::{BodyState, GnssErrors, ImuErrors, PrescribedMotion, Seed, SimulatedSensors, VehicleId, Weave};
 
 fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
@@ -663,6 +663,77 @@ fn bytes_after_the_end_are_an_error() {
             "{message}"
         );
     }
+}
+
+#[test]
+fn what_is_left_of_a_cut_log_becomes_a_whole_one() {
+    let items = minute();
+    let (cut, repaired) = (scratch("to_repair"), scratch("repaired"));
+    write_log(&cut, &items);
+    let bytes = fs::read(&cut).unwrap();
+    fs::write(&cut, &bytes[..bytes.len() * 6 / 10]).unwrap();
+    let left: Vec<_> = LogReader::open(&cut)
+        .unwrap()
+        .flatten()
+        .map(|record| record.item)
+        .collect();
+
+    let summary = repair(&cut, &repaired).unwrap();
+    assert_eq!(usize::try_from(summary.items).unwrap(), left.len());
+    assert_same_bits(&read_log(&repaired), &left);
+    let last = left.iter().rev().find_map(|item| match item {
+        LogItem::Event(event) => Some(event.available_at),
+        _ => None,
+    });
+    assert_eq!(summary.until, last);
+    assert_eq!(fs::read(&cut).unwrap().len(), bytes.len() * 6 / 10);
+}
+
+/// Whatever is left, it becomes a log with the same items, or there is an error and no file.
+#[test]
+fn a_log_cut_anywhere_is_repaired_or_refused() {
+    let items = every_kind();
+    let (cut, repaired) = (scratch("cut_to_repair"), scratch("repaired_anywhere"));
+    write_log(&cut, &items);
+    let bytes = fs::read(&cut).unwrap();
+    let mut whole = 0;
+    for length in 0..bytes.len() {
+        fs::write(&cut, &bytes[..length]).unwrap();
+        fs::remove_file(&repaired).ok();
+        if repair(&cut, &repaired).is_ok() {
+            assert_same_bits(&read_log(&repaired), &items);
+            whole += 1;
+        } else {
+            assert!(!repaired.exists(), "cut to {length} bytes");
+        }
+    }
+    // From the end of its only chunk on.
+    assert!(whole > 100, "{whole}");
+}
+
+#[test]
+fn only_a_log_that_was_cut_short_is_repaired() {
+    let (log, repaired) = (scratch("not_to_repair"), scratch("not_repaired"));
+    write_log(&log, &minute());
+    let refused = |bytes: &[u8]| {
+        fs::write(&log, bytes).unwrap();
+        fs::write(&repaired, "older").unwrap();
+        let error = repair(&log, &repaired).unwrap_err();
+        assert_eq!(fs::read_to_string(&repaired).unwrap(), "older");
+        error
+    };
+    let bytes = fs::read(&log).unwrap();
+    assert!(matches!(refused(&bytes), RepairError::Whole { .. }));
+    let mut damaged = bytes[..bytes.len() * 6 / 10].to_vec();
+    damaged[bytes.len() / 3] ^= 1;
+    assert!(matches!(refused(&damaged), RepairError::Log(_)));
+
+    let cut = &bytes[..bytes.len() * 6 / 10];
+    fs::write(&log, cut).unwrap();
+    assert!(matches!(repair(&log, &log), Err(RepairError::SameFile { .. })));
+    assert_eq!(fs::read(&log).unwrap(), cut);
+    // Its error says what helps.
+    assert!(read_error(&log).to_string().contains("strapdown repair"));
 }
 
 /// The same bound as for a killed writer, at cuts all through a log of many chunks.
