@@ -209,12 +209,21 @@ pub enum LastingGnssError {
     /// the first fix nothing is added, and without fixes it stays as it is.
     #[default]
     AsStated,
-    /// Always these standard deviations along north, east and down. With zeros, nothing is added. That is
-    /// right for a simulated receiver whose errors are new in every fix.
+    /// Always these standard deviations along north, east and down. [`NONE`](Self::NONE) has zeros.
     NorthEastDown([Length; 3]),
 }
 
 impl LastingGnssError {
+    /// Zeros along north, east and down: nothing is added. Only for a simulated receiver whose errors are new in every fix.
+    pub const NONE: Self = {
+        let zero = Length {
+            dimension: PhantomData,
+            units: PhantomData,
+            value: 0.0,
+        };
+        Self::NorthEastDown([zero; 3])
+    };
+
     /// Checks that the deviations can be used.
     fn check(&self) -> Result<(), NavError> {
         let Self::NorthEastDown(deviations) = self else {
@@ -2207,7 +2216,7 @@ mod tests {
     #[test]
     fn a_lasting_error_is_stated_and_changes_nothing_else() {
         let mut without = ins_with(InsConfig {
-            lasting_gnss_error: LastingGnssError::NorthEastDown([Length::default(); 3]),
+            lasting_gnss_error: LastingGnssError::NONE,
             ..config()
         });
         let mut with = ins_with(InsConfig {
@@ -2421,7 +2430,7 @@ mod tests {
                     inflation,
                     ..GateConfig::default()
                 }),
-                lasting_gnss_error: LastingGnssError::NorthEastDown([Length::default(); 3]),
+                lasting_gnss_error: LastingGnssError::NONE,
                 ..config()
             });
             let bad = GnssFix {

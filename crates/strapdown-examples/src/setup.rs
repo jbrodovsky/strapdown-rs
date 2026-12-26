@@ -86,7 +86,7 @@ pub fn gnss_errors() -> GnssErrors {
 pub fn ins_config() -> InsConfig {
     let imu = imu_errors();
     InsConfig {
-        lasting_gnss_error: LastingGnssError::NorthEastDown([Length::default(); 3]),
+        lasting_gnss_error: LastingGnssError::NONE,
         ..InsConfig::new(InsNoise {
             accel: imu.accel_noise,
             gyro: imu.gyro_noise,

@@ -18,8 +18,8 @@ use strapdown::uom::si::f64::{Angle, AngularVelocity, Time, Velocity};
 use strapdown::uom::si::{angle, angular_velocity, length, time, velocity};
 use strapdown::{
     Alignment, AlignmentConfig, BiasSigmas, Doubt, Estimator, FixVelocity, Geodetic, HeadingOrigin, HealthLimits,
-    HiddenMovement, ImuIncrement, Ins, InsConfig, InsFilter, InsNoise, LatitudeLongitude, MagneticField,
-    MeasurementKind, Micros, Missing, Movement, NavHealth, NavQuantity, NavState19, Ned, PositionOrigin,
+    HiddenMovement, ImuIncrement, Ins, InsConfig, InsFilter, InsNoise, LastingGnssError, LatitudeLongitude,
+    MagneticField, MeasurementKind, Micros, Missing, Movement, NavHealth, NavQuantity, NavState19, Ned, PositionOrigin,
     RollPitchHeading, SensorEvent, SensorProblem, SensorSample, SourceId, Standstill, StartState, StatedHeading, Vec3,
     standard_atmosphere,
 };
@@ -1227,7 +1227,12 @@ impl Watched {
         let mut alignment = alignment(config());
         rig.run(seconds(18), |event| alignment.handle(event).unwrap());
         let start = alignment.start(rig.time).ok()?;
-        let ins = Ins::new(ekf(start.mean(), &start.covariance().unwrap()), start.time, config()).unwrap();
+        // The default limits are for a filter that says what a receiver states, although the errors here are new in every fix.
+        let config = InsConfig {
+            lasting_gnss_error: LastingGnssError::AsStated,
+            ..config()
+        };
+        let ins = Ins::new(ekf(start.mean(), &start.covariance().unwrap()), start.time, config).unwrap();
         Some(Self {
             health: NavHealth::new(HealthLimits::default(), &ins.solution()).unwrap(),
             rig,
