@@ -3,6 +3,7 @@
 use estimate::FilterError;
 use estimate::model::{GaussianMeasurement, LinearizeMeasurement, MeasurementModel};
 use nalgebra::{RealField, SMatrix, Vector3};
+use uom::si::acceleration::meter_per_second_squared;
 use uom::si::f64::Acceleration;
 
 use crate::imu::turn;
@@ -27,12 +28,12 @@ pub(super) struct Leveling {
     aided_at: Micros,
 }
 
-/// The mean specific force over a block.
+/// The mean specific force over a block, less what turns the velocity of the vehicle along with its axes.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct MeanForce {
     /// Along the body axes at the end of the block.
     pub(super) force: Vec3<Body, LinearAcceleration>,
-    /// How far each component is off that of a vehicle that doesn't accelerate, as a standard deviation.
+    /// How far each component is off what holds the vehicle against gravity, as a standard deviation.
     pub(super) sigma: Acceleration,
 }
 
@@ -58,6 +59,9 @@ impl Leveling {
 
     /// Takes in the `motion` up to `end`. At the end of a block, returns the mean force in it, if that is about as large as
     /// gravity makes it in `state`.
+    ///
+    /// A plane that turns flies on nose first, so a part of the force turns its velocity as fast as its axes. A multirotor may
+    /// turn about without that. So this part is left out, and is taken to be as uncertain as it is large.
     pub(super) fn look<T: RealField + Copy, const E: usize, const N: usize>(
         &mut self,
         motion: &Motion,
@@ -74,11 +78,13 @@ impl Leveling {
         }
         self.block = None;
         let to_end = turn(-block.rotation);
-        let force = to_end * (block.velocity / block.duration);
+        let rate = block.rotation.si() / block.duration.value;
+        let turning = Vec3::from_si(rate.cross((state.attitude.inverse() * state.velocity).si()));
+        let force = to_end * (block.velocity / block.duration) - turning;
         let ratio = force.si().norm() / gravity(&state.position).si().norm();
         ((ratio - 1.0).abs() < MOST_OFF).then_some(MeanForce {
             force,
-            sigma: self.sigma,
+            sigma: Acceleration::new::<meter_per_second_squared>(libm::hypot(self.sigma.value, turning.si().norm())),
         })
     }
 }
