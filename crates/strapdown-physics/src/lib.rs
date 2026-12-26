@@ -25,6 +25,8 @@
 //! A [`Car`] is an [`Airframe`] too. It steers its front wheels, and its tyres slide if they are asked for more than their
 //! grip.
 //!
+//! A [`Boat`] is one more. It floats on [`Water`], which can flow and have [`Waves`], and steers with its two propellers.
+//!
 //! A [`DifferentialRover`] is a robot on flat ground that steers with its two driven wheels. It is a [`Plant`](strapdown::Plant)
 //! with the same sensors, but it moves as its wheels roll, without forces. The wheels can slip, and have encoders that count.
 //!
@@ -60,6 +62,7 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod boat;
 pub mod body;
 pub mod car;
 pub mod dynamics;
@@ -76,8 +79,10 @@ pub mod rover;
 pub mod seed;
 pub mod sensors;
 pub mod trajectory;
+pub mod water;
 
-pub use body::{AirRelative, BodyState, Conditions, GroundRelative};
+pub use boat::{Boat, BoatActuators, Buoyancy, Hulls, Propellers};
+pub use body::{AirRelative, BodyState, Conditions, GroundRelative, WaterRelative};
 pub use car::{Car, CarActuators, Tyres};
 pub use dynamics::{Airframe, FlightDynamics, Loads, MassProperties};
 pub use environment::{Earth, Environment, Wind};
@@ -96,6 +101,7 @@ pub use sensors::{
     Truth,
 };
 pub use trajectory::{LocalMotion, PrescribedMotion, RollPitchHeadingRate, Stationary, StopAndGo, Trajectory, Weave};
+pub use water::{Water, Waves};
 
 /// The README, so that its examples are compiled with the documentation tests.
 #[cfg(doctest)]

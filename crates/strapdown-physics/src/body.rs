@@ -1,9 +1,9 @@
-//! Where a simulated body is, and how it moves through the air and over the ground.
+//! Where a simulated body is, and how it moves through the air, over the ground and on the water.
 //!
 //! These are the true values that the simulator computes and that its sensors measure.
 
-use strapdown::uom::si::f64::Length;
-use strapdown::{Air, AngularRate, Body, Ecef, LinearVelocity, Ned, Position, Rot, Vec3};
+use strapdown::uom::si::f64::{Length, MassDensity};
+use strapdown::{Air, AngularRate, Body, Ecef, LinearAcceleration, LinearVelocity, Ned, Position, Rot, Vec3};
 
 /// The state of a rigid body.
 ///
@@ -66,6 +66,24 @@ pub struct GroundRelative {
     pub friction: f64,
 }
 
+/// Where a body is above the surface of the [`Water`](crate::Water), and how it moves relative to it.
+///
+/// The surface is the one straight below or above the centre of mass, with its waves.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WaterRelative {
+    /// The height of the centre of mass above the surface, square to it. It is negative below.
+    pub height: Length,
+    /// The velocity relative to the water at the surface: that relative to the Earth, minus the current and what the waves
+    /// add.
+    pub velocity: Vec3<Body, LinearVelocity>,
+    /// The angular rate relative to the Earth. It is zero for a vehicle that lies still.
+    pub rate: Vec3<Body, AngularRate>,
+    /// Gravity as a cork on the water feels it: minus the acceleration of the water. It is square to the surface.
+    pub pull: Vec3<Body, LinearAcceleration>,
+    /// The mass of a cubic metre of the water.
+    pub density: MassDensity,
+}
+
 /// Everything around a vehicle that can act on it, at one time.
 ///
 /// An [`Airframe`](crate::Airframe) works out its forces from this.
@@ -77,4 +95,6 @@ pub struct Conditions {
     pub air: AirRelative,
     /// The ground below it. `None` if there is none.
     pub ground: Option<GroundRelative>,
+    /// The water that it is in or above. `None` if there is none.
+    pub water: Option<WaterRelative>,
 }

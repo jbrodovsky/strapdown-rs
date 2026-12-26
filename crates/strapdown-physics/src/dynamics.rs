@@ -26,6 +26,9 @@
 //! [`FlightDynamics::with_ground`] puts [ground](crate::ground) below the vehicle. Its forces and torques are then
 //! part of `f` and `M`.
 //!
+//! [`FlightDynamics::afloat`] starts a vehicle that floats on [water](crate::water). What the water does to it is up to its
+//! airframe, as with the air. [`FlightDynamics::moored`] holds it there until it is let go.
+//!
 //! [`FlightDynamics::on_launcher`] starts an aircraft on the rail of a [launcher](crate::launcher). There, the rail
 //! gives `v'`, and `q'` and `w'` are zero. An IMU measures `C^T (v' - g(p) + 2 e x v)`.
 //!
@@ -94,16 +97,18 @@
 use core::iter;
 
 use strapdown::nalgebra::{Matrix3, Quaternion, SVector, UnitQuaternion, Vector3};
-use strapdown::uom::si::f64::{Angle, Mass, Time};
+use strapdown::uom::si::f64::{Angle, Length, Mass, MassDensity, Time};
 use strapdown::{
-    AngularRate, Body, Ecef, ForceVector, ImuIncrement, LatitudeLongitude, LinearAcceleration, LinearVelocity, Micros,
-    NavError, Rot, TorqueVector, Vec3,
+    AngularRate, Body, Ecef, ForceVector, Geodetic, ImuIncrement, LatitudeLongitude, LinearAcceleration,
+    LinearVelocity, Micros, NavError, RollPitchHeading, Rot, TorqueVector, Vec3,
 };
 
 use crate::environment::Place;
 use crate::ground::Footing;
 use crate::launcher::Rail;
-use crate::{AirRelative, BodyState, Conditions, ContactPoint, Environment, Ground, Launcher, Touchdown, resting};
+use crate::{
+    AirRelative, BodyState, Conditions, ContactPoint, Environment, Ground, Launcher, Touchdown, Water, resting,
+};
 
 /// How far an inertia matrix may be from symmetric, as a part of its largest element. Rounding leaves that much
 /// when a matrix is turned to other axes.
@@ -219,6 +224,14 @@ pub trait Airframe<const A: usize> {
     fn contact_points(&self) -> impl Iterator<Item = ContactPoint> {
         iter::empty()
     }
+
+    /// How high its centre of mass is above still water with this `density` while it floats there, level. `None` if it doesn't
+    /// float.
+    ///
+    /// What the water does to it is part of the [`loads`](Self::loads).
+    fn height_afloat(&self, _density: MassDensity) -> Option<Length> {
+        None
+    }
 }
 
 /// A vehicle in flight: its shape, what is around it and how it moves.
@@ -230,6 +243,8 @@ pub struct FlightDynamics<F, const A: usize> {
     environment: Environment,
     /// `None` if there is no ground.
     footing: Option<Footing>,
+    /// `None` if there is no water.
+    water: Option<Water>,
     /// `None` if the vehicle is free, and not on a launcher.
     rail: Option<Rail>,
     moving: Moving<A>,
@@ -259,6 +274,7 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
             airframe,
             environment,
             footing: None,
+            water: None,
             rail: None,
             moving: Moving { body: start, states },
             time,
@@ -306,6 +322,59 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
         Self::new(airframe, environment, standing, states, time).with_ground(ground)
     }
 
+    /// The vehicle `airframe` in `environment`, which floats on `water` from `time` on, with its own `states`.
+    ///
+    /// Its centre of mass is above the place `below`, and its nose has the true heading `heading`. It is level and doesn't
+    /// move over the ground, as if somebody had held it and lets go now. A current takes it along from the first step on, and
+    /// the waves lift it.
+    ///
+    /// The environment's [`Earth`](crate::Earth) has to measure heights from the ellipsoid, as [`Earth::wgs84`] does.
+    ///
+    /// [`Earth::wgs84`]: crate::Earth::wgs84
+    ///
+    /// # Errors
+    ///
+    /// The same as [`with_water`](Self::with_water). Also returns [`NavError::NonFinite`] if `heading` isn't finite, and
+    /// [`NavError::Invalid`] if the airframe doesn't [float](Airframe::height_afloat), or if `below` isn't a place on the
+    /// Earth.
+    pub fn afloat(
+        airframe: F,
+        environment: Environment,
+        water: Water,
+        below: LatitudeLongitude,
+        heading: Angle,
+        states: SVector<f64, A>,
+        time: Micros,
+    ) -> Result<Self, NavError> {
+        if !heading.is_finite() {
+            return Err(NavError::NonFinite { what: "heading" });
+        }
+        water.check()?;
+        let above = airframe.height_afloat(water.density).ok_or(NavError::Invalid {
+            what: "airframe: it doesn't float",
+        })?;
+        let still = Geodetic::new(below, water.level)?;
+        let level = Place {
+            height: water.level,
+            ned_to_ecef: still.ned_to_ecef(),
+        };
+        let wave = water.surface(&still.to_ecef(), time, &level).height;
+        let place = Geodetic::new(below, water.level + wave + above)?;
+        let turned = Rot::from_roll_pitch_heading(RollPitchHeading {
+            roll: Angle::default(),
+            pitch: Angle::default(),
+            heading,
+        });
+        let attitude = place.ned_to_ecef() * turned;
+        let floating = BodyState {
+            position: place.to_ecef(),
+            velocity: Vec3::zeros(),
+            attitude,
+            rate: attitude.inverse() * environment.earth.rate_vector(),
+        };
+        Self::new(airframe, environment, floating, states, time).with_water(water)
+    }
+
     /// The aircraft `airframe` in `environment`, which lies on the rail of `launcher` from `time` on, with its
     /// own `states`. It stays there until [`launch`](Self::launch).
     ///
@@ -350,11 +419,39 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
         Ok(self)
     }
 
-    /// Launches the aircraft that waits on a launcher. The next step is its first one along the rail.
+    /// Puts `water` below or around the vehicle. To start on it, use [`afloat`](Self::afloat).
+    ///
+    /// Only an airframe that asks for it feels it. The others fall through.
     ///
     /// # Errors
     ///
-    /// Returns [`NavError::Invalid`] if none waits: the vehicle isn't on a launcher, or was launched before.
+    /// Returns [`NavError::NonFinite`] if a number of `water` is a NaN or an infinity, and [`NavError::Invalid`] if its
+    /// density is negative.
+    pub fn with_water(mut self, water: Water) -> Result<Self, NavError> {
+        water.check()?;
+        self.water = Some(water);
+        Ok(self)
+    }
+
+    /// Holds the vehicle still where it is, until [`launch`](Self::launch) lets go of it.
+    ///
+    /// This is a boat at its pier: neither the current nor the waves move it, and its propellers can turn. A program can
+    /// align its navigation then, which a boat that rocks and drifts makes hard.
+    #[must_use]
+    pub fn moored(mut self) -> Self {
+        let body = &mut self.moving.body;
+        body.velocity = Vec3::zeros();
+        body.rate = body.attitude.inverse() * self.environment.earth.rate_vector();
+        self.rail = Some(Rail::mooring());
+        self
+    }
+
+    /// Launches the aircraft that waits on a launcher, or lets go of a vehicle that is [moored](Self::moored). The next step
+    /// is its first one along the rail, or on its own.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NavError::Invalid`] if none waits: nothing holds the vehicle, or it was launched before.
     pub fn launch(&mut self) -> Result<(), NavError> {
         let waiting = self.rail.as_mut().filter(|rail| rail.is_waiting());
         let rail = waiting.ok_or(NavError::Invalid {
@@ -487,6 +584,11 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
             ground: self
                 .ground()
                 .map(|ground| ground.relative_to(place, body, self.environment.earth.rate_vector())),
+            // The waves of the start of a step last for all of it, as gusts do.
+            water: self
+                .water
+                .as_ref()
+                .map(|water| water.relative_to(place, body, self.time, &self.environment.earth)),
         })
     }
 
@@ -498,6 +600,11 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
     /// The ground below the vehicle, if there is one.
     pub fn ground(&self) -> Option<&Ground> {
         self.footing.as_ref().map(Footing::ground)
+    }
+
+    /// The water that the vehicle can float on, if there is some.
+    pub const fn water(&self) -> Option<&Water> {
+        self.water.as_ref()
     }
 
     /// Whether the vehicle touches the ground with at least one of its [points](Airframe::contact_points).

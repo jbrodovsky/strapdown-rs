@@ -185,6 +185,7 @@ fn moving_through(air: AirRelative) -> Conditions {
         },
         air,
         ground: None,
+        water: None,
     }
 }
 
