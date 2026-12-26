@@ -1,7 +1,7 @@
 # strapdown-cli
 
 The command-line tool of [strapdown](https://github.com/jbrodovsky/strapdown-rs/tree/v2), in
-development. The binary is `strapdown`. It has four commands: `import` turns a recording into a log,
+development. The binary is `strapdown`. It has five commands: `setup` prints a config file for a replay, `import` turns a recording into a log,
 `replay` runs a log through any number of estimators, `simulate` makes many simulated runs, whose truth is known, and
 `noise` finds the noise of an IMU that lay still.
 
@@ -118,6 +118,9 @@ gnss_scale = 2.0
 [output]
 folder = "drive"
 ```
+
+`strapdown setup --output replay.toml` writes such a file with every option in it, commented out, with its default and what it
+does.
 
 **Paths are relative to the folder in which the command runs**, not to that of the config. An unknown
 key or part is an error, and nothing runs.

@@ -3,7 +3,7 @@
 use std::error::Error;
 use std::io::{self, Write};
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::thread;
 
@@ -16,6 +16,7 @@ use strapdown_cli::import::{self, ImportError, ImportSummary, SensorLoggerOption
 use strapdown_cli::noise::{self, ImuNoise};
 use strapdown_cli::replay::{Summary, run, summary_table};
 use strapdown_cli::scenario::Scenario;
+use strapdown_cli::setup::{REPLAY_TEMPLATE, SetupError, write_new};
 use strapdown_cli::simulation::{Batch, repeat, simulate};
 
 /// Inertial navigation from recorded IMU and GNSS data.
@@ -56,6 +57,14 @@ enum Command {
     /// Each run has a seed, which settles all that is random in it. So any run can be made again, and the number of
     /// threads doesn't change the results.
     Simulate(SimulateArguments),
+    /// Print a config file for `replay`, with every option and what it does.
+    ///
+    /// What a replay needs is filled in. The rest is commented out, with its default. Name your log in it, and it works.
+    Setup {
+        /// Write it to this new file instead. A file that is there already is never replaced.
+        #[arg(short, long, value_name = "FILE.toml")]
+        output: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Args)]
@@ -167,6 +176,18 @@ fn simulate_scenario(arguments: &SimulateArguments) -> Result<Batch, Box<dyn Err
     Ok(simulate(&scenario, arguments.threads.unwrap_or_else(cores))?)
 }
 
+/// Writes the template to `output`, and returns what to print.
+fn set_up(output: Option<&Path>) -> Result<String, SetupError> {
+    let Some(path) = output else {
+        return Ok(REPLAY_TEMPLATE.to_owned());
+    };
+    write_new(path, REPLAY_TEMPLATE)?;
+    let path = path.display();
+    Ok(format!(
+        "wrote {path}. Name your log in it, then run: strapdown replay {path}\n"
+    ))
+}
+
 /// What to print once a command is done.
 struct Done {
     /// For the standard output.
@@ -198,6 +219,10 @@ fn execute(command: &Command) -> Result<Done, Box<dyn Error>> {
                 warnings,
             }
         }
+        Command::Setup { output } => Done {
+            results: set_up(output.as_deref())?,
+            warnings: Vec::new(),
+        },
         Command::Noise { recording } => {
             let noise = ImuNoise::of(&noise::read(recording)?, recording)?;
             Done {

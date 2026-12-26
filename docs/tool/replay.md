@@ -46,6 +46,17 @@ Then look at these four things, because they go wrong most often:
 
 ## The config
 
+`setup` makes a config file for you:
+
+```bash
+cargo run --release -p strapdown-cli -- setup --output replay.toml
+```
+
+Name your log in it, and it works. Every other option is in it too, commented out, with its default and a line on what it does.
+A file that is there already is never replaced. Without `--output`, the text goes to the terminal.
+
+Only a few lines are needed:
+
 ```toml
 [source]
 kind = "recording"
