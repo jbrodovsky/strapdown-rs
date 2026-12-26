@@ -14,8 +14,9 @@ use strapdown::uom::si::{
     thermodynamic_temperature, time, velocity,
 };
 use strapdown::{
-    AccelBiasWalk, Air, Body, FixVelocity, Geodetic, GyroBiasWalk, ImuIncrement, LatitudeLongitude, LinearVelocity,
-    Micros, NavError, Ned, RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource, Vec3, standard_atmosphere,
+    AccelBiasWalk, Air, Body, FixVelocity, Geodetic, GyroBiasWalk, ImuId, ImuIncrement, LatitudeLongitude,
+    LinearVelocity, Micros, NavError, Ned, RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource, Vec3,
+    standard_atmosphere,
 };
 use strapdown_physics::{
     AirRelative, AirspeedErrors, BaroErrors, BodyState, GnssErrors, ImuErrors, MagErrors, PrescribedMotion,
@@ -438,6 +439,45 @@ fn adding_a_sensor_leaves_the_numbers_of_the_others_unchanged() {
     }
 }
 
+#[test]
+fn spare_imus_measure_at_the_same_times_with_errors_of_their_own() {
+    let errors = |spare_imus| SensorErrors {
+        spare_imus,
+        ..every_sensor()
+    };
+    let without = fly(&every_sensor(), SECOND);
+    let with = fly(&errors([Some(imu_errors()); 2]), SECOND);
+    let of_imu = |number| -> Vec<_> {
+        with.iter()
+            .filter_map(|event| match event.sample {
+                SensorSample::Imu(increment) if number == 0 => Some((event.measured_at, increment)),
+                SensorSample::SpareImu(spare) if spare.imu == ImuId(number) => {
+                    Some((event.measured_at, spare.increment))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let [first, second, third] = [0, 1, 2].map(of_imu);
+    assert_eq!(first.len(), 100);
+    for (one, other) in [(&first, &second), (&first, &third), (&second, &third)] {
+        assert_eq!(one.len(), other.len());
+        assert!(
+            one.iter()
+                .zip(other)
+                .all(|(one, other)| one.0 == other.0 && one.1 != other.1)
+        );
+    }
+    let is_spare = |event: &&SensorEvent| matches!(event.sample, SensorSample::SpareImu(_));
+    let others: Vec<_> = with.iter().filter(|event| !is_spare(event)).copied().collect();
+    assert_eq!(others, without, "the spare ones change nothing of the others");
+    // The second spare one is the same whether the first is there or not.
+    let alone = fly(&errors([None, Some(imu_errors())]), SECOND);
+    let alone: Vec<_> = alone.iter().filter(is_spare).copied().collect();
+    let expected: Vec<_> = with.iter().filter(is_spare).skip(1).step_by(2).copied().collect();
+    assert_eq!(alone, expected);
+}
+
 /// Two sensors with one random stream between them would have the same noise. The streams of the same seed that
 /// others use are taken too: 0 by the gusts, and 3 by the errors of a filter's start.
 #[test]
@@ -455,6 +495,7 @@ fn no_two_sensors_share_their_random_numbers() {
     };
     let errors = SensorErrors {
         imu,
+        spare_imus: [Some(imu); 2],
         gnss: Some(one),
         ..only_bias()
     };
@@ -474,6 +515,7 @@ fn no_two_sensors_share_their_random_numbers() {
     let first_numbers: Vec<f64> = suite
         .map(|event| match event.sample {
             SensorSample::Imu(sample) => sample.velocity.si().x,
+            SensorSample::SpareImu(sample) => sample.increment.velocity.si().x,
             SensorSample::Gnss(fix) => {
                 let error = place().ned_to_ecef().inverse() * (fix.position - truth.state.position);
                 error.si().x
@@ -486,7 +528,7 @@ fn no_two_sensors_share_their_random_numbers() {
         })
         .chain(of_others)
         .collect();
-    assert_eq!(first_numbers.len(), 8);
+    assert_eq!(first_numbers.len(), 10);
     for (index, number) in first_numbers.iter().enumerate() {
         assert!(number.abs() < 5.0);
         let others = &first_numbers[index + 1..];

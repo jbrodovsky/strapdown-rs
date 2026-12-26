@@ -9,10 +9,10 @@ use strapdown::nalgebra::{Quaternion, SMatrix, UnitQuaternion, Vector3};
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, velocity};
 use strapdown::{
-    AirspeedSample, BaroSample, Body, Covariance, Ecef, FixVelocity, Frame, GnssFix, HeadingFix, ImuIncrement,
+    AirspeedSample, BaroSample, Body, Covariance, Ecef, FixVelocity, Frame, GnssFix, HeadingFix, ImuId, ImuIncrement,
     MagSample, MeasurementKind, MeasurementReport, Micros, NavSolution, OdometrySample, Outcome, PositionFix, Quantity,
-    RangeSample, Reading, Rot, SensorEvent, SensorSample, SourceId, StartBiases, StartSigmas, StartState, UnitOf, Vec3,
-    VelocityFix,
+    RangeSample, Reading, Rot, SensorEvent, SensorSample, SourceId, SpareImuSample, StartBiases, StartSigmas,
+    StartState, UnitOf, Vec3, VelocityFix,
 };
 use strapdown_physics::VehicleId;
 
@@ -336,19 +336,52 @@ impl ImuRecord {
             velocity_m_s: components::<velocity::meter_per_second, _, _>(increment.velocity),
         }
     }
+
+    fn increment(&self) -> ImuIncrement {
+        ImuIncrement {
+            angle: vector::<angle::radian, _, _>(self.angle_rad),
+            velocity: vector::<velocity::meter_per_second, _, _>(self.velocity_m_s),
+            interval: Micros(self.interval_us),
+        }
+    }
 }
 
 impl From<ImuRecord> for SensorEvent {
     fn from(record: ImuRecord) -> Self {
-        let increment = ImuIncrement {
-            angle: vector::<angle::radian, _, _>(record.angle_rad),
-            velocity: vector::<velocity::meter_per_second, _, _>(record.velocity_m_s),
-            interval: Micros(record.interval_us),
-        };
         event(
             record.measured_at_us,
             record.available_at_us,
-            SensorSample::Imu(increment),
+            SensorSample::Imu(record.increment()),
+        )
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct SpareImuRecord {
+    imu: u8,
+    #[serde(flatten)]
+    sample: ImuRecord,
+}
+
+impl SpareImuRecord {
+    pub(super) fn new(event: &SensorEvent, sample: &SpareImuSample) -> Self {
+        Self {
+            imu: sample.imu.0,
+            sample: ImuRecord::new(event, &sample.increment),
+        }
+    }
+}
+
+impl From<SpareImuRecord> for SensorEvent {
+    fn from(record: SpareImuRecord) -> Self {
+        let sample = SpareImuSample {
+            imu: ImuId(record.imu),
+            increment: record.sample.increment(),
+        };
+        event(
+            record.sample.measured_at_us,
+            record.sample.available_at_us,
+            SensorSample::SpareImu(sample),
         )
     }
 }

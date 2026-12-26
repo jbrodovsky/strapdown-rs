@@ -102,6 +102,7 @@ nav:
       - Scale errors and misalignment of the IMU: navigation/imu-calibration.md
       - Alignment at rest: navigation/alignment.md
       - A start without a heading: navigation/unknown-heading.md
+      - Several IMUs: navigation/several-imus.md
       - Flat ground, with any sensor of motion: navigation/flat-ground.md
   - The simulator: simulator.md
   - The command-line tool:
