@@ -32,6 +32,7 @@ use crate::Seed;
 /// let recorded = GnssFix {
 ///     position: Geodetic::new(place, Length::new::<length::meter>(100.0))?.to_ecef(),
 ///     position_covariance: Covariance::from_standard_deviations::<length::meter>([3.0, 3.0, 5.0]),
+///     has_height: true,
 ///     velocity: FixVelocity::None,
 /// };
 /// let noise = [4.0, 4.0, 12.0].map(Length::new::<length::meter>);
@@ -100,6 +101,7 @@ impl AddedGnssErrors {
             position_covariance: Covariance::from_si(
                 fix.position_covariance.si() + Matrix3::from_diagonal(&position_variances),
             ),
+            has_height: fix.has_height,
             velocity: with_velocity_error(&fix.velocity, ned_to_ecef, velocity, velocity_variances),
         })
     }
@@ -165,6 +167,7 @@ mod tests {
         GnssFix {
             position: place().to_ecef(),
             position_covariance: Covariance::from_standard_deviations::<length::meter>([1.0, 2.0, 3.0]),
+            has_height: true,
             velocity,
         }
     }
