@@ -322,8 +322,8 @@ impl Ekf2 {
             }
         }
         self.untold = None;
-        self.filter.reset_gyro_bias_cov();
-        self.filter.reset_accel_bias_cov();
+        self.filter.reset_gyro_bias();
+        self.filter.reset_accel_bias();
         self.filter.set_min_required_gps_health_time(HEALTHY.0 as u32);
         Ok(())
     }
@@ -695,6 +695,10 @@ fn place_and_axes(
 
 #[cfg(test)]
 mod tests {
+    use strapdown::uom::si::f64::{Acceleration, AngularVelocity, MagneticFluxDensity, Velocity};
+    use strapdown::uom::si::{angular_velocity, magnetic_flux_density};
+    use strapdown::{RollPitchHeading, StartBiases, StartSigmas};
+
     use super::*;
 
     #[test]
@@ -707,6 +711,40 @@ mod tests {
             ("EKF2_GYR_B_NOISE", 0.001),
         ];
         assert_eq!(settings, documented);
+    }
+
+    #[test]
+    fn nothing_is_known_of_the_biases_at_the_start() {
+        let place = LatitudeLongitude {
+            latitude: Angle::new::<angle::degree>(40.0),
+            longitude: Angle::new::<angle::degree>(-75.0),
+        };
+        let place = Geodetic::new(place, Length::new::<length::meter>(100.0)).unwrap();
+        let attitude = RollPitchHeading {
+            roll: Angle::new::<angle::degree>(3.0),
+            pitch: Angle::new::<angle::degree>(-5.0),
+            heading: Angle::new::<angle::degree>(70.0),
+        };
+        let start = StartState {
+            time: Micros(5_000_000),
+            position: place.to_ecef(),
+            velocity: Vec3::zeros(),
+            attitude: place.ned_to_ecef() * Rot::<Body, Ned>::from_roll_pitch_heading(attitude),
+            biases: StartBiases::default(),
+            sigmas: StartSigmas {
+                position: Length::new::<length::meter>(1.0),
+                velocity: Velocity::new::<velocity::meter_per_second>(1.0),
+                tilt: Angle::new::<angle::radian>(0.05),
+                heading: Angle::new::<angle::radian>(0.3),
+                accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.3),
+                gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(0.01),
+                baro_bias: Length::new::<length::meter>(100.0),
+                mag_bias: MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(10.0),
+            },
+        };
+        let mut ekf2 = Ekf2::new(&start, &WITH_EVERY_SENSOR.documented_defaults).unwrap();
+        ekf2.lead_in().unwrap();
+        assert_eq!([ekf2.filter.gyro_bias(), ekf2.filter.accel_bias()], [[0.0; 3]; 2]);
     }
 
     /// EKF2 counts on past 90 degrees when it crosses a pole.
