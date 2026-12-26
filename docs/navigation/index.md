@@ -24,6 +24,7 @@ other sample -> what should it have been? -> gate -> correct the state and its b
 | [Airspeed and wind](airspeed.md) | a sensor for what flies, and the wind that it needs | `NavState21`, `AirspeedModel`, `SideslipModel` |
 | [Alignment at rest](alignment.md) | where the navigation starts | `Alignment`, `Standstill` |
 | [A start without a heading](unknown-heading.md) | how to find the heading once the vehicle moves | `HeadingSearch` |
+| [Several IMUs](several-imus.md) | what to do when one of them fails | `RedundantIns`, `RedundantAlignment` |
 | [Flat ground](flat-ground.md) | a robot with wheel encoders, visual odometry, an IMU or motion capture, and no GNSS | `PlanarNavigator`, `OdometrySample` |
 
 ## Which state to choose

@@ -11,7 +11,7 @@ use uom::si::magnetic_flux_density::microtesla;
 use uom::si::velocity::meter_per_second;
 
 use super::rest::{HEARD_ENOUGH, STOOD_ENOUGH};
-use crate::{Micros, Movement, SourceId};
+use crate::{ImuId, ImuTrouble, Micros, Movement, SourceId};
 
 /// A movement that the IMU doesn't show, as in smooth, straight flight or in a slow turn. Something else does.
 ///
@@ -64,6 +64,13 @@ pub enum Missing {
     ImuSilent {
         /// Since when.
         since: Micros,
+    },
+    /// One of [several IMUs](crate::RedundantAlignment#what-it-checks) contradicts the others.
+    Imu {
+        /// Which one.
+        imu: ImuId,
+        /// What is wrong with it.
+        trouble: ImuTrouble,
     },
     /// The IMU shows no movement, but something else does.
     HiddenMovement(HiddenMovement),
@@ -213,6 +220,10 @@ impl fmt::Display for Missing {
                 movement.gyro_mean.get::<degree_per_second>(),
             ),
             Self::ImuSilent { since } => write!(f, "no IMU data since {:.1} s", since.as_seconds()),
+            Self::Imu { imu, trouble } => match trouble {
+                ImuTrouble::Silent => write!(f, "nothing usable from IMU {}, but from another one", imu.0),
+                ImuTrouble::Disagrees => write!(f, "IMU {} contradicts the others", imu.0),
+            },
             Self::HiddenMovement(movement) => write!(f, "the vehicle seems to move: {movement}"),
             Self::Time { stood, after } => {
                 let (stood, needed) = (full_seconds(*stood), full_seconds(STOOD_ENOUGH));
