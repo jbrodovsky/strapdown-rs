@@ -15,6 +15,10 @@ $$
 \tilde f = (I + M_a)\, f, \qquad \tilde \omega = (I + M_g)\, \omega .
 $$
 
+**The numbers beside the diagonal are more than axes that aren't at right angles.** Three of the six of each sensor say how the whole sensor is
+turned in the vehicle. If both are turned by the same angle, that looks just like another attitude, and no fix can tell the two apart. The filter
+then keeps to what it was told at the start: that these numbers are around zero, and by how much.
+
 The filter can estimate $M_a$ and $M_g$, which makes 18 states more. They are constant. The fixes show them as they show a
 bias: a turn that was measured wrongly tilts the state, a tilt makes a wrong acceleration, and that makes a wrong velocity.
 
@@ -37,13 +41,14 @@ gyroscopes, which feel the acceleration in a long turn. No state here is for tha
 
 !!! warning "Telling the filter of more noise is not the same"
 
-    That makes the attitude as wrong as stated, too. But a filter that trusts its IMU less also learns less about it: after the
-    same outage, the position was two to three times as far off.
+    A filter without these states knows its attitude just as well if it is told ten times the noise, with `imu_noise_scale = 10.0`. Its NEES
+    is 1.5 then. But a filter that trusts its IMU less also learns less about it: with the industrial IMU, it was off by 47 m
+    after the same outage, and not by 22 m.
 
 ## What it costs
 
-A step of the filter with 33 states takes about ten times as long as one with 15, and the filter needs six times the memory. On a desktop
-computer that is 20 µs, which matters little. **On a microcontroller, measure it first.**
+A prediction with 33 states takes about nine times as long as one with 15: 15 µs instead of 1.7 µs, measured with an EKF in `f64` on a
+desktop computer, where it matters little. The filter needs 9 kB instead of 2 kB. **On a microcontroller, measure it first.**
 
 It is worth nothing where these errors don't show: on a vehicle that hardly turns, or with an IMU whose maker has calibrated it well. If
 your vehicle swings to and fro quickly, the errors cancel, and the position gains little, although the attitude is as wrong

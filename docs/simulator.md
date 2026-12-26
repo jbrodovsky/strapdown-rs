@@ -89,7 +89,7 @@ a real vehicle often the largest.
 
     In 300 runs of a consumer IMU on a vehicle that rolls from side to side, the squared error of the attitude was up to 47 times what the
     filter stated. With five times the noise it was still 19 times. It was 1 with a tactical IMU. The position was as wrong as stated until the fixes stopped.
-    [A filter can learn these errors](navigation/imu-calibration.md), for ten times the computing time.
+    [A filter can learn these errors](navigation/imu-calibration.md), for about nine times the computing time.
 
 ## A receiver with satellites
 

@@ -30,21 +30,19 @@ fn runs(grade: &str) -> Result<Batch, Box<dyn std::error::Error>> {
 }
 
 /// The largest horizontal error of each run in metres, from the smallest to the largest, and the share of the runs in which
-/// it was no larger. The run is left out if the estimator with this `index` failed.
-fn shares(batch: &Batch, index: usize) -> Vec<(f64, f64)> {
+/// it was no larger. An error if the estimator with this `index` failed in one.
+fn shares(batch: &Batch, index: usize) -> Result<Vec<(f64, f64)>, &'static str> {
     let error = |run: &strapdown_cli::simulation::Run| {
         let result = run.results.get(index)?.as_ref().ok()?;
         Some(result.errors.horizontal.largest.get::<length::meter>())
     };
-    let mut errors: Vec<_> = batch.runs.iter().filter_map(error).collect();
+    let errors: Option<Vec<_>> = batch.runs.iter().map(error).collect();
+    let mut errors = errors.ok_or("a run failed")?;
     errors.sort_by(f64::total_cmp);
-    let count = batch.runs.len() as f64;
+    let count = errors.len() as f64;
     let numbers = (1_u32..).map(f64::from);
-    errors
-        .into_iter()
-        .zip(numbers)
-        .map(|(error, number)| (error, 100.0 * number / count))
-        .collect()
+    let shares = errors.into_iter().zip(numbers);
+    Ok(shares.map(|(error, number)| (error, 100.0 * number / count)).collect())
 }
 
 /// The error that half of the runs stay below, in metres.
@@ -78,7 +76,7 @@ fn main() -> ExampleResult {
     for grade in GRADES {
         let batch = runs(grade)?;
         for (index, (name, color)) in FILTERS.into_iter().enumerate() {
-            let shares = shares(&batch, index);
+            let shares = shares(&batch, index)?;
             let consistency = batch.consistency(index).ok_or("no run was finished")?;
             let at = |seconds: f64| {
                 let moment = consistency

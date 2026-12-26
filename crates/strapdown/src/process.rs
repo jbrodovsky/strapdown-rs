@@ -210,6 +210,8 @@ fn velocity_row<T: RealField + Copy, const E: usize, const N: usize>(
 ) -> Row {
     let seconds = motion.duration.value;
     let attitude = attitude_matrix(state);
+    // Without what the gyroscope's error does to the rotation correction. That is a part of half the angle by which the bias
+    // turns in one step, which no filter notices.
     let (_, bias_change) = sensor_errors(state, motion);
     let specific_force_change = attitude * (motion.velocity - bias_change).si();
     Row {
