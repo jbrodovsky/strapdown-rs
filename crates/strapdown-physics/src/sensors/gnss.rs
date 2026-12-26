@@ -42,7 +42,7 @@ pub struct GnssErrors {
 /// forgotten, and new error has taken its place. How often the receiver measures changes nothing about that.
 ///
 /// A filter that takes the errors of the fixes for independent, as [`Ins`](strapdown::Ins) does, becomes too sure of
-/// itself with these.
+/// itself with these. An [`InsConfig`](strapdown::InsConfig::lasting_gnss_error) can say how large they are.
 ///
 /// # Examples
 ///

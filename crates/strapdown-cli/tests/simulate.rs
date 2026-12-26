@@ -430,6 +430,30 @@ fn a_filter_is_too_sure_of_itself_when_the_errors_of_the_fixes_last() {
     assert!(!consistency.is_consistent(), "{consistency}");
 }
 
+/// Told how large they are, it states how wrong it is. Where it says it is stays the same.
+#[test]
+fn a_filter_that_is_told_of_the_lasting_errors_says_how_wrong_it_is() {
+    let mut scenario = weave("");
+    scenario.sensors.gnss = Some(lasting_gnss());
+    scenario.runs.count = 40;
+    scenario.runs.duration_s = 400.0;
+    scenario.runs.scored_from_s = 120.0;
+    let told = EstimatorConfig {
+        name: Some("told".to_owned()),
+        gnss_lasting_error_ned_m: [3.5, 3.5, 5.25],
+        ..scenario.estimator[0].clone()
+    };
+    scenario.estimator.push(told);
+    let batch = simulate(&scenario, threads(4)).unwrap();
+    assert!(!batch.consistency(0).unwrap().is_consistent());
+    let told = batch.consistency(1).unwrap();
+    assert!(told.is_consistent(), "{told}");
+    for run in &batch.runs {
+        let [without, with] = [0, 1].map(|estimator| run.results[estimator].as_ref().unwrap().errors);
+        assert_eq!(with, without);
+    }
+}
+
 #[test]
 fn gaps_silence_the_receiver_again_and_again() {
     let mut scenario = weave("");

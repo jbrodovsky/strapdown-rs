@@ -169,9 +169,20 @@ No filter here knows that errors last. So it takes a hundred fixes with the same
 of its position. In 300 runs of 20 minutes with the lasting errors, without the gaps, the NEES of the position was about 25. The
 velocity and the attitude stayed near 1.
 
+Tell an estimator how large they are, and it adds them to the uncertainty that it states:
+
+```toml
+[[estimator]]
+kind = "ekf"
+gnss_lasting_error_ned_m = [3.5, 3.5, 5.25]
+```
+
+In 300 runs of 10 minutes, the NEES of the position was then 0.7 to 0.8 instead of 24 to 28. The position itself is the same, and as
+wrong as before.
+
 A barometer helps, but its bias and a lasting error of the GNSS height look alike to a filter:
 
-| In the same runs | Median of the height's RMS error |
+| In the runs of 20 minutes | Median of the height's RMS error |
 |---|---|
 | without a barometer | 4.5 m |
 | with one | 3.8 m |
@@ -181,6 +192,6 @@ The last one was told the truth, since the simulated bias hardly changes. The we
 
 ## What it doesn't show
 
-- No estimator knows that the errors of fixes last. It can only be told that they are larger, with `gnss_scale`. [The comparison](../comparison.md) has recordings.
+- No estimator corrects errors of fixes that last. It can only state them, with `gnss_lasting_error_ned_m`. [The comparison](../comparison.md) has recordings.
 - A fault comes at the same time in every run.
 - The IMU can't fall silent.

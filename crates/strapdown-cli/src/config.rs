@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use serde::de::value::SeqAccessDeserializer;
 use serde::de::{DeserializeOwned, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
-use strapdown::uom::si::f64::MagneticFluxDensity;
+use strapdown::uom::si::f64::{Length, MagneticFluxDensity};
 use strapdown::uom::si::magnetic_flux_density::microtesla;
 use strapdown::uom::si::{acceleration, angular_velocity, length};
 use strapdown::{
@@ -241,6 +241,11 @@ pub struct EstimatorConfig {
     /// and velocity. It must be positive.
     #[serde(default = "default_gnss_scale")]
     pub gnss_scale: f64,
+    /// How far off the receiver is for longer than one fix, as standard deviations along north, east and down in metres.
+    /// The estimator adds it to the uncertainty of the position that it states, and does nothing else with it. See
+    /// [`InsConfig::lasting_gnss_error`].
+    #[serde(default)]
+    pub gnss_lasting_error_ned_m: [f64; 3],
     /// From the point that the estimator navigates to the GNSS antenna, in metres along the axes of the
     /// log's IMU data. For a phone recording these are the phone's own, not the vehicle's.
     #[serde(default)]
@@ -407,6 +412,7 @@ impl EstimatorConfig {
             accel_bias_walk_m_s2_per_sqrt_s: None,
             gyro_bias_walk_rad_s_per_sqrt_s: None,
             gnss_scale: default_gnss_scale(),
+            gnss_lasting_error_ned_m: [0.0; 3],
             gnss_lever_arm_m: [0.0; 3],
             gate: default_gate(),
             gate_probability: None,
@@ -436,6 +442,12 @@ impl EstimatorConfig {
         if !(self.gnss_scale.is_finite() && self.gnss_scale > 0.0) {
             return Err(NavError::Invalid {
                 what: "gnss_scale: it must be more than zero",
+            });
+        }
+        let is_usable = |deviation: &f64| deviation.is_finite() && *deviation >= 0.0;
+        if !self.gnss_lasting_error_ned_m.iter().all(is_usable) {
+            return Err(NavError::Invalid {
+                what: "gnss_lasting_error_ned_m: they must be finite and zero or more",
             });
         }
         if !self.gnss_lever_arm_m.iter().all(|length| length.is_finite()) {
@@ -641,6 +653,7 @@ impl EstimatorConfig {
         let mut config = InsConfig {
             gnss_lever_arm: self.lever_arm(),
             gate: self.gate.then_some(gate),
+            lasting_gnss_error: self.gnss_lasting_error_ned_m.map(Length::new::<length::meter>),
             ..InsConfig::new(InsNoise {
                 accel,
                 gyro,

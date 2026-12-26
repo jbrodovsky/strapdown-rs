@@ -264,6 +264,10 @@ impl Estimator for AnyIns {
         self.ins.estimator_mut().finish(report)
     }
 
+    fn lasting_position_error(&self) -> [Length; 3] {
+        self.ins.estimator().lasting_position_error()
+    }
+
     fn solution(&self) -> NavSolution {
         self.ins.estimator().solution()
     }

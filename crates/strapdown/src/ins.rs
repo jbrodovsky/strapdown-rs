@@ -13,8 +13,8 @@ mod waiting;
 
 use core::marker::PhantomData;
 
-use nalgebra::{Matrix3, RealField, SMatrix};
-use uom::si::f64::MagneticFluxDensity;
+use nalgebra::{Matrix3, RealField, SMatrix, Vector3};
+use uom::si::f64::{Length, MagneticFluxDensity};
 use uom::si::magnetic_flux_density::microtesla;
 
 use crate::error::check_zero_or_more;
@@ -126,6 +126,33 @@ pub struct InsConfig {
     /// The normalised innovation squared of a good heading is far below 1 because of this: about 0.015 with a noise of
     /// 0.5 uT.
     pub unmodeled_magnetic_field: MagneticFluxDensity,
+    /// How far off the GNSS receiver is for longer than one fix, as standard deviations along north, east and down. The
+    /// ionosphere and reflected signals do that to every receiver. As variances, they are added to the
+    /// [`position_covariance`](NavSolution::position_covariance) of the solution.
+    ///
+    /// **With zero, the default, the solution states too small an uncertainty of the position.** A receiver doesn't say
+    /// that the next fix is off by about the same as this one, so the filter takes a hundred fixes with one error for a
+    /// hundred opinions. In 300 simulated weaves of 10 minutes with 3.5 m along each horizontal axis and 5.25 m of height,
+    /// which changed over some 100 s, the squared error of the position was 24 to 28 times what was stated. With these
+    /// numbers here, it was 0.7 to 0.8 times that.
+    ///
+    /// **It changes only what is stated, not the position itself.** The filter still follows the fixes, and with them their
+    /// error. In simulation, one that knows how long the errors last trusts the velocities more, and is a third closer. But
+    /// on five recordings of phones in cars, such a filter was further from fixes that were kept from it than this one,
+    /// and on one of them more than three times as far.
+    ///
+    /// - [`Ins::covariance`] stays that of the filter, without this.
+    /// - The gates don't know of it either. They judge a fix by the filter's own uncertainty.
+    /// - A [`HeadingSearch`](crate::HeadingSearch) leaves it out when it compares its estimators, which all follow the same
+    ///   fixes.
+    /// - A [`NavHealth`](crate::NavHealth) sees it, in both of its limits on the position: the horizontal one and that of
+    ///   the height. Each is 1.5 m by default, and has to leave room for it.
+    /// - It is there from the start, before the first fix. A start that comes from a fix, as that of an
+    ///   [`Alignment`](crate::Alignment) does, may state the receiver's whole error already. Then the lasting part counts
+    ///   twice until the filter has averaged the first fixes, and what is stated is too large.
+    /// - What is stated is too large if something else holds the position better than the receiver, as a barometer can hold
+    ///   the height.
+    pub lasting_gnss_error: [Length; 3],
     /// For a **vehicle on a road that shakes it**: the limits by which the INS tells that it stands, or `None`, the
     /// default, to make no use of a standstill. [What it does with one](Ins#standing-still) and what can go wrong is
     /// described there.
@@ -143,8 +170,8 @@ pub struct InsConfig {
 
 impl InsConfig {
     /// The settings for sensors with `noise`: no lever arm, a filter interval
-    /// of 10 ms, the default gate, no magnetic field, 5 uT that it doesn't model, and
-    /// no use of a standstill.
+    /// of 10 ms, the default gate, no magnetic field, 5 uT that it doesn't model,
+    /// no lasting error of the GNSS receiver, and no use of a standstill.
     pub fn new(noise: InsNoise) -> Self {
         Self {
             noise,
@@ -153,6 +180,7 @@ impl InsConfig {
             gate: Some(GateConfig::default()),
             magnetic_field: None,
             unmodeled_magnetic_field: MagneticFluxDensity::new::<microtesla>(5.0),
+            lasting_gnss_error: [Length::default(); 3],
             standstill: None,
         }
     }
@@ -171,6 +199,9 @@ impl InsConfig {
         ];
         for (density, what) in densities {
             check_zero_or_more(density, what)?;
+        }
+        for deviation in self.lasting_gnss_error {
+            check_zero_or_more(deviation.value, "lasting gnss error")?;
         }
         if !is_finite(self.gnss_lever_arm.si()) {
             return Err(NavError::NonFinite { what: "gnss lever arm" });
@@ -505,8 +536,8 @@ where
     /// # Errors
     ///
     /// Returns [`NavError::NonFinite`] if a noise, the lever arm, the magnetic field, the part of it that isn't
-    /// modeled or a limit of [`standstill`](InsConfig::standstill) is a NaN or an infinity in `config`. Returns
-    /// [`NavError::Invalid`] if a noise, the part that isn't modeled or such a limit is negative, if the config has a magnetic field but the filter no [states](NavState#extra-states) for
+    /// modeled, the [`lasting_gnss_error`](InsConfig::lasting_gnss_error) or a limit of [`standstill`](InsConfig::standstill) is a NaN or an infinity in `config`. Returns
+    /// [`NavError::Invalid`] if a noise, the part that isn't modeled, a lasting error or such a limit is negative, if the config has a magnetic field but the filter no [states](NavState#extra-states) for
     /// the bias of the magnetometer, if the filter interval is zero, if the gate's probability is not between 0 and 1
     /// or rounds to one of them in `T`, and if its inflation is below 1 or not finite. Both say which one it is.
     pub fn with_custom(filter: F, start: Micros, config: InsConfig) -> Result<Self, NavError> {
@@ -998,7 +1029,8 @@ where
     /// interval. While a gap is open, that is where the gap begins.
     ///
     /// The covariances are the filter's own, at [`filter_time`](Ins::filter_time), turned into
-    /// north, east and down at the solution's position. They are NaN if that position has no
+    /// north, east and down at the solution's position. That of the position also has the variances of the
+    /// [`lasting_gnss_error`](InsConfig::lasting_gnss_error). They are NaN if that position has no
     /// latitude, being within 50 km of the Earth's centre or not finite.
     fn solution(&self) -> NavSolution {
         let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
@@ -1015,7 +1047,11 @@ where
             attitude: state.attitude,
             accel_bias: state.accel_bias(),
             gyro_bias: state.gyro_bias(),
-            position_covariance: block_along_ned(&covariance, 0, to_ned),
+            position_covariance: with_deviations(
+                &block_along_ned(&covariance, 0, to_ned),
+                self.config.lasting_gnss_error,
+                1.0,
+            ),
             velocity_covariance: block_along_ned(&covariance, 3, to_ned),
             attitude_covariance: block_along_ned(&covariance, 6, to_ned),
         }
@@ -1023,6 +1059,11 @@ where
 
     fn finish(&mut self, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
         self.history.finish(report)
+    }
+
+    /// The [`lasting_gnss_error`](InsConfig::lasting_gnss_error).
+    fn lasting_position_error(&self) -> [Length; 3] {
+        self.config.lasting_gnss_error
     }
 }
 
@@ -1037,6 +1078,16 @@ fn block_along_ned<Q: Quantity, const N: usize>(
         || Covariance::from_si(Matrix3::repeat(f64::NAN)),
         |to_ned| to_ned * Covariance::from_si(covariance.fixed_view::<3, 3>(first, first).into_owned()),
     )
+}
+
+/// `covariance` and `times` that of independent errors with these `deviations`. With -1, it takes them out again.
+pub(crate) fn with_deviations(
+    covariance: &Covariance<Ned, Position>,
+    deviations: [Length; 3],
+    times: f64,
+) -> Covariance<Ned, Position> {
+    let variances = Vector3::from(deviations.map(|deviation| deviation.value * deviation.value));
+    Covariance::from_si(covariance.si() + Matrix3::from_diagonal(&variances) * times)
 }
 
 #[cfg(test)]
@@ -2056,7 +2107,38 @@ mod tests {
                 what: "filter interval"
             })
         );
+        let what = "lasting gnss error";
+        let lasting = |down| InsConfig {
+            lasting_gnss_error: [1.0, 1.0, down].map(Length::new::<length::meter>),
+            ..config()
+        };
+        assert_eq!(refusal(lasting(-1.0)), Some(NavError::Invalid { what }));
+        assert_eq!(refusal(lasting(f64::NAN)), Some(NavError::NonFinite { what }));
         assert_eq!(refusal(config()), None);
+    }
+
+    #[test]
+    fn a_lasting_error_is_stated_and_changes_nothing_else() {
+        let mut without = ins_with(config());
+        let mut with = ins_with(InsConfig {
+            lasting_gnss_error: [3.0, 4.0, 5.0].map(Length::new::<length::meter>),
+            ..config()
+        });
+        let reports = handle_a_minute(&mut without);
+        assert_eq!(handle_a_minute(&mut with), reports);
+        assert_eq!(with.covariance(), without.covariance());
+        let (with, without) = (with.solution(), without.solution());
+        let added = with.position_covariance.si() - without.position_covariance.si();
+        let expected = Matrix3::from_diagonal(&Vector3::new(9.0, 16.0, 25.0));
+        assert!((added - expected).amax() < 1e-12, "{added}");
+        let position_covariance = without.position_covariance;
+        assert_eq!(
+            NavSolution {
+                position_covariance,
+                ..with
+            },
+            without
+        );
     }
 
     #[test]

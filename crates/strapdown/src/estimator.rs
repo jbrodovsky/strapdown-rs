@@ -1,5 +1,7 @@
 //! What an estimator is, and what it gives out.
 
+use uom::si::f64::Length;
+
 use crate::{
     AngularRate, Body, Covariance, Ecef, LinearAcceleration, LinearVelocity, Micros, NavError, Ned, Position, Rot,
     RotationVector, SensorEvent, SourceId, Vec3,
@@ -79,6 +81,16 @@ pub trait Estimator {
     /// later. All the reports are given even so.
     fn finish(&mut self, _report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
         Ok(())
+    }
+
+    /// How much of the uncertainty of the position in [`solution`](Self::solution) stands for errors of the receiver that
+    /// last, as standard deviations along north, east and down.
+    ///
+    /// Two estimators that are given the same fixes share these errors. So a [`HeadingSearch`](crate::HeadingSearch)
+    /// leaves them out when it asks whether two have come to the same position. The default is zero. **A type that wraps
+    /// another estimator should pass this on.**
+    fn lasting_position_error(&self) -> [Length; 3] {
+        [Length::default(); 3]
     }
 
     /// How fast the vehicle turns relative to the Earth, for an estimator that knows it without an IMU.

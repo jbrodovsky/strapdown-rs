@@ -1,5 +1,6 @@
 //! An INS with each way to deal with late measurements.
 
+use strapdown::uom::si::f64::Length;
 use strapdown::{
     DelayedHorizonIns, Estimator, Ins, InsConfig, InsFilter, MeasurementReport, Micros, NavError, NavSolution,
     RollbackIns, SensorEvent,
@@ -47,6 +48,14 @@ impl<F: InsFilter<f64, E, N>, const E: usize, const N: usize> Estimator for InsB
             Self::OnTime(ins) => ins.finish(report),
             Self::Rollback(ins) => ins.finish(report),
             Self::DelayedHorizon(ins) => ins.finish(report),
+        }
+    }
+
+    fn lasting_position_error(&self) -> [Length; 3] {
+        match self {
+            Self::OnTime(ins) => ins.lasting_position_error(),
+            Self::Rollback(ins) => ins.lasting_position_error(),
+            Self::DelayedHorizon(ins) => ins.lasting_position_error(),
         }
     }
 
