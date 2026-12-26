@@ -1,11 +1,11 @@
-//! How the vehicle has moved in the last while, so that a fix which comes late can still be used.
+//! How the vehicle has moved in the last while, so that a reading or a fix which comes late can still be used.
 
-use nalgebra::{Rotation2, Vector2};
+use nalgebra::{Rotation2, Vector2, Vector3};
 
 use super::state::{PlanarState, way_along_arc};
 use crate::Micros;
 
-/// How late a fix may be.
+/// How late a reading or a fix may be.
 pub(super) const LATEST: Micros = Micros(500_000);
 /// The time from one remembered moment to the next.
 const INTERVAL: Micros = Micros(20_000);
@@ -19,6 +19,8 @@ struct Moment {
     time: Micros,
     position: Vector2<f64>,
     heading: f64,
+    /// How much the [rates](PlanarState::rates) had changed, without what late readings and fixes corrected.
+    rates: Vector3<f64>,
 }
 
 /// What lies between an earlier moment and the present.
@@ -28,6 +30,8 @@ pub(super) struct Since {
     pub(super) place: Vector2<f64>,
     /// How far it has turned since.
     pub(super) turn: f64,
+    /// How much its [rates](PlanarState::rates) have changed since.
+    pub(super) rates: Vector3<f64>,
 }
 
 /// The way of the last [`LATEST`].
@@ -48,6 +52,7 @@ impl Travel {
                 time,
                 position: Vector2::zeros(),
                 heading: 0.0,
+                rates: Vector3::zeros(),
             },
         };
         travel.keep();
@@ -63,14 +68,25 @@ impl Travel {
 
     /// Goes on to `time`, at which the vehicle has got from `before` to `after`.
     pub(super) fn go_on(&mut self, time: Micros, before: &PlanarState, after: &PlanarState) {
+        self.keep_if_due();
         let along = before.to_plane().inverse() * (after.position() - before.position());
         self.newest = Moment {
             time,
             position: self.newest.position + Rotation2::new(self.newest.heading) * along,
             heading: self.newest.heading + after.heading - before.heading,
+            rates: self.newest.rates + after.rates() - before.rates(),
         };
+    }
+
+    /// A sensor has just shown that the rates had changed by this much more until the newest moment.
+    pub(super) fn show_change(&mut self, rates: Vector3<f64>) {
+        self.newest.rates += rates;
+    }
+
+    /// Keeps the newest moment, of which nothing more will be shown, unless the last one that was kept is too close.
+    fn keep_if_due(&mut self) {
         let kept = self.moments.iter().flatten().map(|moment| moment.time).max();
-        let age = kept.and_then(|kept| time.since(kept));
+        let age = kept.and_then(|kept| self.newest.time.since(kept));
         if age.is_none_or(|age| age >= INTERVAL) {
             self.keep();
         }
@@ -94,6 +110,7 @@ impl Travel {
         Some(Since {
             place: Rotation2::new(-self.newest.heading) * (then.position - self.newest.position),
             turn: self.newest.heading - then.heading,
+            rates: self.newest.rates - then.rates,
         })
     }
 }
@@ -117,6 +134,7 @@ impl Moment {
             time,
             position: self.position + axes * way_along_arc(arc * share, turn * share),
             heading: self.heading + turn * share,
+            rates: self.rates.lerp(&later.rates, share),
         }
     }
 }
@@ -126,7 +144,7 @@ mod tests {
     use super::{LATEST, Travel};
     use crate::Micros;
     use crate::planar::state::PlanarState;
-    use nalgebra::Vector2;
+    use nalgebra::{Vector2, Vector3};
 
     const STEP: u64 = 4_000;
     /// 500 steps.
@@ -159,6 +177,24 @@ mod tests {
             let place = now.position() + now.to_plane() * since.place;
             assert!((place - then.position()).norm() < 1e-6, "{late}: {place:?}");
             assert!((since.turn - (now.heading - then.heading)).abs() < 1e-9);
+        }
+    }
+
+    /// The turn rate grows by 1 rad/s in each second, which a sensor shows after every step.
+    #[test]
+    fn it_knows_how_the_rates_have_changed() {
+        let mut travel = Travel::new(Micros(0));
+        let state = PlanarState::default();
+        for end in (STEP..=NOW).step_by(4_000) {
+            travel.go_on(Micros(end), &state, &state);
+            travel.show_change(Vector3::new(0.0, 0.0, Micros(STEP).as_seconds()));
+        }
+        for late in [0, 1_000, 4_000, 33_333, 250_000, LATEST.0] {
+            let gained = travel.since(Micros(NOW - late)).unwrap().rates;
+            assert!(
+                (gained.z - Micros(late).as_seconds()).abs() < 1e-9,
+                "{late}: {gained:?}"
+            );
         }
     }
 

@@ -189,6 +189,8 @@ Error over 60 runs, and what the navigator states for it:
   out, such as a wheel that is a little too small.
 - **A fix may come up to half a second late.** It is compared with where the vehicle was then. An older one is reported as
   `Unused`.
+- **Odometry and velocities may come as late.** They are compared with how fast the vehicle was then. So visual odometry
+  that takes 40 ms beside an IMU is as good as without the delay. Only the readings of the IMU itself should be on time.
 - **A source that is wrong for five fixes in a row is believed.** Somebody may have carried the robot away, and then its
   wheels are what is wrong. So decide which source goes first, and give the navigator only that one.
 - **Poses alone show the motion only while they come often.** Positions and headings count once both have come for an eighth

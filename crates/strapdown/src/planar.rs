@@ -37,8 +37,9 @@
 //! The time between two fixes and the time that one is on its way have to be less than `longest_silence` together.
 //!
 //! **Events may come late.** A camera needs a while to find a tag. A position or a heading that is up to half a second
-//! old is compared with where the vehicle was then: the navigator remembers how it has moved since. An odometry or IMU
-//! reading that is late counts for the present, with more uncertainty. What is older is reported as
+//! old is compared with where the vehicle was then: the navigator remembers how it has moved since. In the same way, odometry
+//! and velocities are compared with how fast it was then. So visual odometry may take its time beside an IMU. Only a late
+//! IMU reading counts for the present, with more uncertainty. What is older is reported as
 //! [unused](crate::Outcome::Unused). An event costs the same whenever it comes.
 //!
 //! # Wrong fixes
@@ -448,26 +449,32 @@ impl PlanarNavigator {
         Ok(report.nis())
     }
 
-    /// Fuses each reading. They are independent, so the sum of their NIS is that of the whole sample.
-    fn fuse_odometry(&mut self, sample: &OdometrySample, late_by: f64) -> Result<GateDecision, NavError> {
-        let (speed_variance, turn_variance) = self.change_within(late_by);
+    /// Fuses each reading, with what has changed `since` added to it. They are independent, so the sum of their NIS is
+    /// that of the whole sample.
+    fn fuse_odometry(
+        &mut self,
+        sample: &OdometrySample,
+        since: &Since,
+        late_by: f64,
+    ) -> Result<GateDecision, NavError> {
         let speed = |reading: crate::Reading<Velocity>| {
             let sigma = reading.sigma.get::<meter_per_second>();
-            (reading.value.get::<meter_per_second>(), sigma * sigma + speed_variance)
+            (reading.value.get::<meter_per_second>(), sigma * sigma)
         };
         let turn = |reading: crate::Reading<AngularVelocity>| {
             let sigma = reading.sigma.get::<radian_per_second>();
-            (reading.value.get::<radian_per_second>(), sigma * sigma + turn_variance)
+            (reading.value.get::<radian_per_second>(), sigma * sigma)
         };
+        let (changes, unsure) = (since.rates, self.change_variances(late_by));
         let readings = [
-            (Shown::Forward, sample.forward.map(speed)),
-            (Shown::Right, sample.right.map(speed)),
-            (Shown::TurnRate, sample.turn_rate.map(turn)),
+            (Shown::Forward, sample.forward.map(speed), changes.x, unsure.x),
+            (Shown::Right, sample.right.map(speed), changes.y, unsure.y),
+            (Shown::TurnRate, sample.turn_rate.map(turn), changes.z, unsure.z),
         ];
         let mut nis = 0.0;
-        for (shown, reading) in readings {
+        for (shown, reading, change, unsure) in readings {
             if let Some((value, variance)) = reading {
-                nis += self.fuse(shown, value, variance)?;
+                nis += self.fuse(shown, value + change, variance + unsure)?;
             }
         }
         Ok(GateDecision {
@@ -482,6 +489,30 @@ impl PlanarNavigator {
         (speed * speed, self.process.turn * self.process.turn * late_by)
     }
 
+    /// How uncertain it is by how much the rates have changed since a reading that is this late, as variances. That is no
+    /// more than how uncertain the rates themselves are: an IMU, for example, shows how they change.
+    fn change_variances(&self, late_by: f64) -> Vector3<f64> {
+        let (speed, turn) = self.change_within(late_by);
+        let covariance = self.filter.belief().covariance().dense();
+        let rates = covariance.fixed_view::<3, 3>(FORWARD, FORWARD).diagonal();
+        Vector3::new(speed, speed, turn).inf(&rates)
+    }
+
+    /// Fuses a reading of the motion with `fuse`. If it is on time, what it changes is how the vehicle has moved, and
+    /// not only a correction of the estimate.
+    fn learn_motion<T>(
+        &mut self,
+        measured_at: Micros,
+        fuse: impl FnOnce(&mut Self) -> Result<T, NavError>,
+    ) -> Result<T, NavError> {
+        let before = self.mean().rates();
+        let fused = fuse(self);
+        if measured_at == self.filter_time {
+            self.travel.show_change(self.mean().rates() - before);
+        }
+        fused
+    }
+
     fn handle_imu(&mut self, end: Micros, sample: &ImuIncrement) -> Result<(), NavError> {
         sample.check()?;
         if self.is_too_late(end) {
@@ -489,6 +520,10 @@ impl PlanarNavigator {
         }
         self.predict(end)?;
         self.motion_at = self.motion_at.max(end);
+        self.learn_motion(end, |navigator| navigator.fuse_imu(end, sample))
+    }
+
+    fn fuse_imu(&mut self, end: Micros, sample: &ImuIncrement) -> Result<(), NavError> {
         let seconds = sample.interval.as_seconds();
         let turn = sample.angle.si().z / seconds;
         let force = sample.velocity.si() / seconds;
@@ -556,8 +591,8 @@ impl PlanarNavigator {
         Ok(Some(decision))
     }
 
-    /// Fuses a velocity along north and east. If it is late, it counts for the present all the same, turned as the
-    /// vehicle has turned since.
+    /// Fuses a velocity along north and east. If it is late, what has changed since is added: how the vehicle has
+    /// turned, and how fast it moves and turns.
     fn fuse_velocity(
         &mut self,
         velocity: Vector2<f64>,
@@ -569,15 +604,19 @@ impl PlanarNavigator {
             return Ok(None);
         };
         let turned = Rotation2::new(since.turn);
-        let (speed_variance, _) = self.change_within(self.lateness(measured_at));
+        let arm = lever_arm.si().xy();
+        let gained = since.rates.xy() + Vector2::new(-arm.y, arm.x) * since.rates.z;
+        let speed_variance = self.change_variances(self.lateness(measured_at)).xy().max();
         let model = PointModel {
             shown: Point::Velocity,
-            lever_arm: lever_arm.si().xy(),
+            lever_arm: arm,
             covariance: turned.matrix() * covariance * turned.matrix().transpose()
                 + Matrix2::identity() * speed_variance,
         };
+        let heading = self.mean().to_plane();
         let gate = self.gates.as_mut().map(|gates| &mut gates.velocity);
-        let decision = update_through_gate(&mut self.filter, gate, &model, &(turned * velocity))?;
+        let measured = turned * velocity + heading * gained;
+        let decision = update_through_gate(&mut self.filter, gate, &model, &measured)?;
         self.loosen(&decision, &[HEADING, FORWARD, RIGHT])?;
         Ok(Some(decision))
     }
@@ -618,12 +657,16 @@ impl PlanarNavigator {
         sample: &OdometrySample,
     ) -> Result<Option<GateDecision>, NavError> {
         sample.check()?;
-        if self.is_too_late(measured_at) {
-            return Ok(None);
-        }
         self.predict(measured_at)?;
+        let Some(since) = self.travel.since(measured_at) else {
+            return Ok(None);
+        };
         self.motion_at = self.motion_at.max(measured_at);
-        self.fuse_odometry(sample, self.lateness(measured_at)).map(Some)
+        let late_by = self.lateness(measured_at);
+        self.learn_motion(measured_at, |navigator| {
+            navigator.fuse_odometry(sample, &since, late_by)
+        })
+        .map(Some)
     }
 
     fn handle_heading(&mut self, measured_at: Micros, fix: &HeadingFix) -> Result<Option<GateDecision>, NavError> {
