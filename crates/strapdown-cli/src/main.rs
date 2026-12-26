@@ -13,6 +13,7 @@ use strapdown::uom::si::f64::Time;
 use strapdown::uom::si::time;
 use strapdown_cli::config::{ReplayConfig, Source};
 use strapdown_cli::import::{self, ImportError, ImportSummary, SensorLoggerOptions, Stamps, TableOptions};
+use strapdown_cli::log::repair;
 use strapdown_cli::noise::{self, ImuNoise};
 use strapdown_cli::replay::{Summary, run, summary_table};
 use strapdown_cli::scenario::Scenario;
@@ -51,6 +52,17 @@ enum Command {
     Noise {
         /// The recording: a folder of the Sensor Logger app, which needs no GNSS fix, or a log.
         recording: PathBuf,
+    },
+    /// Make a whole log of one that was cut short, because the computer lost its power or the program was killed.
+    ///
+    /// The old log stays as it is. If it was only cut short, all but the last moment is kept. If it is damaged in the middle
+    /// too, that is an error, or more can be missing without a word: the new log has only what could still be read.
+    Repair {
+        /// The log that was cut short.
+        log: PathBuf,
+        /// The log to write, replacing any file there.
+        #[arg(short, long, value_name = "FILE.mcap")]
+        output: PathBuf,
     },
     /// Make many simulated runs of a scenario, and print how large the errors were and whether the estimators knew.
     ///
@@ -219,6 +231,10 @@ fn execute(command: &Command) -> Result<Done, Box<dyn Error>> {
                 warnings,
             }
         }
+        Command::Repair { log, output } => Done {
+            results: format!("{}\n", repair(log, output)?),
+            warnings: Vec::new(),
+        },
         Command::Setup { output } => Done {
             results: set_up(output.as_deref())?,
             warnings: Vec::new(),

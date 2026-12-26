@@ -43,6 +43,9 @@
 //! that [`LogWriter::finish`] never ran. Beyond what was cut off, or never reached the file, the
 //! messages of at most one chunk are lost: 65 KiB, which is under 3 s of 100 Hz IMU data.
 //!
+//! [`repair`] makes a whole log of what is left, which everything can read then. If the log is damaged in the middle too, more
+//! can be missing from it, and nothing shows that.
+//!
 //! # A damaged log
 //!
 //! Nothing from a damaged chunk is given. Damage between chunks can make a reader pass over a whole
@@ -67,6 +70,7 @@ use strapdown::uom::si::f64::Velocity;
 use strapdown::{MeasurementReport, Micros, NavSolution, SensorEvent, SensorSample, SensorSource, StartState};
 use strapdown_physics::{BodyState, VehicleId};
 
+pub use repair::{RepairError, Repaired, repair};
 pub use solution_interval::SolutionInterval;
 
 use records::{
@@ -77,6 +81,7 @@ use records::{
 use truth_record::TruthRecord;
 
 mod records;
+mod repair;
 mod solution_interval;
 mod truth_record;
 
@@ -176,6 +181,17 @@ pub struct FlightTruth {
     pub airspeed: Velocity,
 }
 
+/// What to do about a log that can't be read, if something can be done.
+fn what_helps(path: &Path, cause: &McapError) -> String {
+    match cause {
+        McapError::UnexpectedEof => format!(
+            ". If it was cut short, this saves what is left: strapdown repair {} -o whole.mcap",
+            path.display()
+        ),
+        _ => String::new(),
+    }
+}
+
 /// Why a log could not be written or read. Every message starts with the path of the file.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -197,7 +213,7 @@ pub enum LogError {
         cause: McapError,
     },
     /// The file is not MCAP, or it is damaged or cut short.
-    #[error("{}: not MCAP, damaged or cut short: {cause}", path.display())]
+    #[error("{}: not MCAP, damaged or cut short: {cause}{}", path.display(), what_helps(path, cause))]
     Read {
         /// The log.
         path: PathBuf,
@@ -618,6 +634,8 @@ pub struct LogReader {
     record: Vec<u8>,
     /// The topic of each channel, by its number.
     channels: BTreeMap<u16, String>,
+    /// What an import added to the stamp of each fix, in microseconds, if it says so.
+    fix_offset: Option<i64>,
     /// A start state that ended a segment and has not been given out.
     pending_start: Option<(VehicleId, StartState)>,
     /// The vehicle of the runs that have been given out.
@@ -665,6 +683,7 @@ impl LogReader {
             mcap: LinearReader::new_with_options(options),
             record: Vec::new(),
             channels: BTreeMap::new(),
+            fix_offset: None,
             pending_start: None,
             vehicle: None,
             started: false,
@@ -817,10 +836,15 @@ impl LogReader {
     fn read_record(&mut self) -> Result<Option<LogRecord>, LogError> {
         while let Some(opcode) = self.next_record()? {
             // The summary after the data repeats the channels, and holds no messages.
-            if self.data_ended || opcode != op::CHANNEL && opcode != op::MESSAGE {
+            let is_known = matches!(opcode, op::CHANNEL | op::MESSAGE | op::METADATA);
+            if self.data_ended || !is_known {
                 continue;
             }
             match self.parse(opcode)? {
+                Record::Metadata(metadata) if metadata.name == IMPORT_NAME => {
+                    let offset = metadata.metadata.get(FIX_OFFSET_KEY);
+                    self.fix_offset = offset.and_then(|offset| offset.parse().ok()).or(self.fix_offset);
+                }
                 Record::Channel(channel) => {
                     let (id, topic) = (channel.id, channel.topic);
                     self.channels.insert(id, topic);

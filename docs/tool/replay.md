@@ -138,3 +138,20 @@ mag = true
 [output]
 folder = "target/multirotor-replay"
 ```
+
+## A log that was cut short
+
+If the computer loses its power while it writes a log, the log has no end, and its name is still `drive.mcap.partial`. A replay
+refuses it, because it can't tell whether something is missing. This makes a whole log of what is left:
+
+```bash
+strapdown repair drive.mcap.partial --output drive.mcap
+```
+
+If the log was only cut short, at most the last 65 KiB are lost, which is under 3 s of IMU data at 100 Hz. The command prints when
+the last sensor event was. The old file stays as it is.
+
+!!! warning "A log that is damaged in the middle too"
+    The new log has only what could still be read. Damage inside a chunk is an error, and nothing is written. But damage between
+    two chunks can hide a whole one, and what would show that is at the end that was cut off. So if the disk itself may be faulty,
+    look for gaps in the new log before you trust it.
