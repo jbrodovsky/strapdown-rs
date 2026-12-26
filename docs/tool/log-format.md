@@ -70,5 +70,6 @@ doesn't begin with `/extra/`, as it could be a sensor that the result depends on
 A program writes to `flight.mcap.partial`, and gives the file its name once it is complete. If there is such a file already,
 it writes to `flight.mcap.partial-1`. The messages come in chunks of 64 KiB, and each has a checksum. To follow a log, read
 one whole chunk after the other. A program that is stopped leaves a file without an end, whose complete chunks are good.
+[`strapdown repair`](replay.md#a-log-that-was-cut-short) makes a whole log of them.
 
 MCAP allows messages outside of chunks too. The viewer reads them, but they have no checksum.
