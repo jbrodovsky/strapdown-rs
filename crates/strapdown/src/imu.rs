@@ -131,7 +131,7 @@ impl Motion {
 }
 
 /// The rotation by the rotation vector `rotation`: from the body axes after it to those before it.
-fn turn(rotation: Vec3<Body, RotationVector>) -> Rot<Body, Body> {
+pub(crate) fn turn(rotation: Vec3<Body, RotationVector>) -> Rot<Body, Body> {
     Rot::from_raw(UnitQuaternion::from_scaled_axis(*rotation.si()))
 }
 

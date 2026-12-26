@@ -34,7 +34,7 @@ use serde::de::value::SeqAccessDeserializer;
 use serde::de::{DeserializeOwned, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use strapdown::uom::si::angle::degree;
-use strapdown::uom::si::f64::{Angle, Length, MagneticFluxDensity, Velocity};
+use strapdown::uom::si::f64::{Acceleration, Angle, Length, MagneticFluxDensity, Velocity};
 use strapdown::uom::si::magnetic_flux_density::microtesla;
 use strapdown::uom::si::velocity::meter_per_second;
 use strapdown::uom::si::{acceleration, angular_velocity, length};
@@ -385,6 +385,9 @@ pub struct EstimatorConfig {
     /// deviation in m/s. See [`InsConfig::unmodeled_gnss_velocity`].
     #[serde(default)]
     pub gnss_unmodeled_velocity_m_s: f64,
+    /// For a vehicle that flies: how much it accelerates on average over a second, as a standard deviation in m/s^2. With it, the
+    /// estimator levels itself on gravity while it has no fixes. See [`InsConfig::unaided_acceleration`].
+    pub unaided_acceleration_m_s2: Option<f64>,
     /// From the point that the estimator navigates to the GNSS antenna, in metres along the axes of the
     /// log's IMU data. For a phone recording these are the phone's own, not the vehicle's.
     #[serde(default)]
@@ -575,6 +578,7 @@ impl EstimatorConfig {
             gnss_scale: default_gnss_scale(),
             gnss_lasting_error_ned_m: [0.0; 3],
             gnss_unmodeled_velocity_m_s: 0.0,
+            unaided_acceleration_m_s2: None,
             gnss_lever_arm_m: [0.0; 3],
             gate: default_gate(),
             gate_probability: None,
@@ -620,6 +624,12 @@ impl EstimatorConfig {
         if !is_usable(&self.gnss_unmodeled_velocity_m_s) {
             return Err(NavError::Invalid {
                 what: "gnss_unmodeled_velocity_m_s: it must be finite and zero or more",
+            });
+        }
+        let is_positive = |acceleration: f64| acceleration.is_finite() && acceleration > 0.0;
+        if !self.unaided_acceleration_m_s2.is_none_or(is_positive) {
+            return Err(NavError::Invalid {
+                what: "unaided_acceleration_m_s2: it must be finite and more than zero",
             });
         }
         if !self.gnss_lever_arm_m.iter().all(|length| length.is_finite()) {
@@ -871,6 +881,9 @@ impl EstimatorConfig {
             gate: self.gate.then_some(gate),
             sideslip: self.sideslip_deg.map(Angle::new::<degree>),
             unmodeled_gnss_velocity: Velocity::new::<meter_per_second>(self.gnss_unmodeled_velocity_m_s),
+            unaided_acceleration: self
+                .unaided_acceleration_m_s2
+                .map(Acceleration::new::<acceleration::meter_per_second_squared>),
             lasting_gnss_error: self.gnss_lasting_error_ned_m.map(Length::new::<length::meter>),
             ..InsConfig::new(InsNoise {
                 accel,
