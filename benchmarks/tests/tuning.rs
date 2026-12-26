@@ -98,6 +98,7 @@ const ONES: Tuning = Tuning {
     gyro_bias_walk: 1.0,
     gnss_scale: 1.0,
     degradation: Degradation::NONE,
+    moves_nose_first: false,
 };
 
 /// It is further off the further its gyroscope noise is from 3, and fails with much accelerometer noise.

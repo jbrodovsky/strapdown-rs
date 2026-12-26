@@ -10,6 +10,7 @@ mod gates;
 mod late;
 mod level;
 mod rest;
+mod usual;
 mod waiting;
 
 use core::marker::PhantomData;
@@ -159,6 +160,15 @@ pub struct InsConfig {
     /// 0.3 m/s^2 did best on public recordings of multirotors and fixed-wing aircraft, of 0.1, 0.3 and 1. It has to be more than
     /// zero.
     pub unaided_acceleration: Option<Acceleration>,
+    /// For a **vehicle that only moves along its nose**, as a rover and most boats do: `true` makes more of
+    /// [`unaided_acceleration`](Self::unaided_acceleration), without which it has no use. `false` is the default.
+    ///
+    /// Such a vehicle gathers speed for several seconds, which passes for a tilt. So while something shows its velocity, the
+    /// INS [learns how much it accelerates](Ins#levelling-without-fixes), and `unaided_acceleration` is only what it begins with, and the
+    /// least that it assumes. In a turn, the INS then also learns from the force how fast the vehicle is.
+    ///
+    /// **Leave it out for what flies.** A multirotor doesn't turn nose first.
+    pub moves_nose_first: bool,
     /// The airspeed from which on an airspeed sensor is used. Below it, its samples are reported as unused. 8 m/s by default.
     ///
     /// At a low airspeed the sensor measures next to nothing, and it only reads what comes from ahead. **Set this to somewhat
@@ -268,7 +278,7 @@ impl InsConfig {
     /// The settings for sensors with `noise`: no lever arm, a filter interval
     /// of 10 ms, the default gate, no magnetic field, 5 uT that it doesn't model, a least airspeed of 8 m/s, no use of
     /// how an aircraft slips, the lasting errors that the GNSS receiver states and no others of its errors, no levelling
-    /// without fixes, and no use of a standstill.
+    /// without fixes and a vehicle that may move sideways, and no use of a standstill.
     pub fn new(noise: InsNoise) -> Self {
         Self {
             noise,
@@ -283,6 +293,7 @@ impl InsConfig {
             gnss_timing_error: Time::default(),
             unmodeled_gnss_velocity: Velocity::default(),
             unaided_acceleration: None,
+            moves_nose_first: false,
             standstill: None,
         }
     }
@@ -482,6 +493,13 @@ impl InsConfig {
 ///
 /// **It helps while the vehicle hovers or cruises, and harms while it speeds up or brakes for long.** Its attitude is also
 /// surer of itself than it should be then, because the errors of one second are like those of the next.
+///
+/// **A vehicle that only moves along its nose, as a rover or a boat, does that all the time.** With
+/// [`moves_nose_first`](InsConfig::moves_nose_first), the INS learns how much it accelerates. While something shows the velocity,
+/// it compares the mean force of each second with gravity, adds up the difference along the ground over ten seconds, and takes the
+/// variance of these sums. That is how errors that last count for more than those that change. After about five minutes, it has
+/// forgotten most of what it learned. Without fixes, it learns nothing. The force in a turn also tells how fast such a vehicle is, so
+/// it then corrects the velocity too.
 ///
 /// # Standing still
 ///
@@ -690,7 +708,9 @@ where
             previous: None,
             gap: None,
             waiting: Waiting::default(),
-            level: config.unaided_acceleration.map(|sigma| Leveling::new(sigma, start)),
+            level: config
+                .unaided_acceleration
+                .map(|sigma| Leveling::new(sigma, config.moves_nose_first, start)),
             rest: config
                 .standstill
                 .map(|limits| Rest::new(limits, config.gate.as_ref()))

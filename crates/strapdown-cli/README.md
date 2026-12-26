@@ -154,6 +154,7 @@ key or part is an error, and nothing runs.
 | | `gnss_timing_error_s` | how far the time of a fix may be off without the receiver saying so, s. It makes the position less sure along the way of a fast vehicle. 0.03 is a good start for an aircraft | 0 |
 | | `gnss_unmodeled_velocity_m_s` | how far the velocity of a fix is off for reasons that the receiver doesn't state, m/s along each axis. 0.3 is a good start for an aircraft | 0 |
 | | `unaided_acceleration_m_s2` | for a vehicle that flies: how much it accelerates on average over a second, m/s². With it, the estimator levels itself on gravity while it has no fixes. 0.3 is a good start | not used |
+| | `moves_nose_first` | whether the vehicle only moves along its nose, as a rover and most boats do, and nothing that flies. The estimator then learns how much it accelerates, and starts with `unaided_acceleration_m_s2`, which this needs | `false` |
 | | `gnss_lever_arm_m` | from the point that is navigated to the antenna, m along the axes of the log's IMU data: `[x, y, z]`. For a phone recording these are the phone's own, not the vehicle's | `[0, 0, 0]` |
 | | `gate` | whether measurements that look wrong are rejected | `true` |
 | | `gate_probability` | probability that a good measurement is accepted, between 0 and 1; not with `gate = false` | 0.999 |

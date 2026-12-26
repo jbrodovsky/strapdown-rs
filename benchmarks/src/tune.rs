@@ -255,6 +255,7 @@ mod tests {
             gyro_bias_walk: 1.1e-4 * 5.0,
             gnss_scale: 6.0,
             degradation: Degradation::NONE,
+            moves_nose_first: false,
         };
         assert_eq!(tuning, expected);
     }

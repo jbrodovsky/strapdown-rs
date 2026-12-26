@@ -40,6 +40,9 @@ pub struct Tuning {
     pub gnss_scale: f64,
     /// What is wrong with the sensors. A contender may only use how late the fixes come.
     pub degradation: Degradation,
+    /// Whether the vehicle only moves along its nose, as a rover and most boats do. A contender may use that if it has a setting
+    /// for it.
+    pub moves_nose_first: bool,
 }
 
 /// An estimator that can say that its solution should not be used.

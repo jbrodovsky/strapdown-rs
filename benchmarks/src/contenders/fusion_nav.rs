@@ -45,6 +45,7 @@ pub(super) const CONTENDER: Contender = Contender {
         gyro_bias_walk: 1.1e-4,
         gnss_scale: 1.0,
         degradation: Degradation::NONE,
+        moves_nose_first: false,
     },
     start,
 };

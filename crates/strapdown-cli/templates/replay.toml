@@ -89,6 +89,9 @@ kind = "ekf"
 # How much the vehicle accelerates on average over a second, in m/s^2. The estimator then levels itself on gravity while it has
 # no fixes. No default: without it, it doesn't.
 #unaided_acceleration_m_s2 = 0.3
+# Whether the vehicle only moves along its nose, as a rover and most boats do, and nothing that flies. The estimator then learns
+# how much it accelerates. It needs `unaided_acceleration_m_s2`.
+#moves_nose_first = false
 
 # Whether measurements that look wrong are rejected. The next three need this.
 #gate = true

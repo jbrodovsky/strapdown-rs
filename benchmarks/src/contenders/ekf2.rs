@@ -88,6 +88,7 @@ pub(super) const CONTENDER: Contender = Contender {
         gyro_bias_walk: 1e-4,
         gnss_scale: 1.0,
         degradation: Degradation::NONE,
+        moves_nose_first: false,
     },
     start: |start, tuning| Ok(Box::new(Ekf2::new(start, tuning)?)),
 };

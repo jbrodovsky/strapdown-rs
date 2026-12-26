@@ -2,14 +2,16 @@
 
 use std::vec::Vec;
 
+use estimate::covariance::Dense;
+use estimate::gaussian::Ekf;
 use uom::si::acceleration::meter_per_second_squared;
 use uom::si::angle::radian;
 use uom::si::angular_velocity::radian_per_second;
-use uom::si::f64::Acceleration;
+use uom::si::f64::{Acceleration, Velocity};
 use uom::si::velocity::meter_per_second;
 
 use super::InsConfig;
-use super::level::{GravityModel, Leveling};
+use super::level::{GravityModel, Leveling, MeanForce};
 use super::tests::{EkfIns, STEP, config, event, gap, gnss, handle_all, imu, ins_with, rest, start};
 use crate::process::assert_jacobian_matches;
 use crate::{
@@ -184,7 +186,7 @@ fn a_second_in_which_the_vehicle_accelerates_hard_is_left_out() {
 /// While the vehicle turns, the force is that along its axes at the end of the second.
 #[test]
 fn the_mean_force_is_along_the_axes_at_the_end() {
-    let mut leveling = Leveling::new(acceleration(0.3), Micros(0));
+    let mut leveling = Leveling::new(acceleration(0.3), false, Micros(0));
     let state = start().mean::<f64, 0, 15>();
     // A quarter of a turn to the right in the second, with a force that stays north, as it would without gravity.
     let steps = 100_u32;
@@ -208,7 +210,7 @@ fn the_mean_force_is_along_the_axes_at_the_end() {
 /// A plane at 20 m/s that turns to the right by 0.1 rad/s speeds up by 2 m/s^2 to the right.
 #[test]
 fn what_turns_the_velocity_with_the_vehicle_is_left_out_and_makes_it_less_sure() {
-    let mut leveling = Leveling::new(acceleration(0.3), Micros(0));
+    let mut leveling = Leveling::new(acceleration(0.3), false, Micros(0));
     let mut state = start().mean::<f64, 0, 15>();
     state.velocity = state.attitude * Vec3::<Body, _>::forward_right_down::<meter_per_second>(20.0, 0.0, 0.0);
     let motion = Motion {
@@ -226,7 +228,7 @@ fn what_turns_the_velocity_with_the_vehicle_is_left_out_and_makes_it_less_sure()
 /// A gyroscope that is off by as much as the filter knows doesn't pass for a turn.
 #[test]
 fn the_known_bias_of_the_gyroscopes_is_no_turn() {
-    let mut leveling = Leveling::new(acceleration(0.3), Micros(0));
+    let mut leveling = Leveling::new(acceleration(0.3), false, Micros(0));
     let bias = Vec3::<Body, _>::forward_right_down::<radian_per_second>(0.02, 0.0, 0.02);
     let mut state = start().mean::<f64, 0, 15>();
     state.velocity = state.attitude * Vec3::<Body, _>::forward_right_down::<meter_per_second>(20.0, 0.0, 0.0);
@@ -245,7 +247,89 @@ fn the_known_bias_of_the_gyroscopes_is_no_turn() {
 
 #[test]
 fn the_jacobian_matches_differences() {
-    assert_jacobian_matches::<_, 3>("gravity", &GravityModel::<f64>::new(acceleration(0.3)));
+    for turn_rate in [
+        Vec3::zeros(),
+        Vec3::forward_right_down::<radian_per_second>(0.1, -0.2, 0.3),
+    ] {
+        let mean = MeanForce {
+            force: Vec3::zeros(),
+            turn_rate,
+            sigma: acceleration(0.3),
+        };
+        assert_jacobian_matches::<_, 3>("gravity", &GravityModel::<f64>::new(&mean));
+    }
+}
+
+/// A vehicle that moves nose first at 10 m/s and turns by 0.1 rad/s has 1 m/s^2 to the right in its force, which tells how fast it
+/// is.
+#[test]
+fn a_turn_tells_how_fast_a_vehicle_is_that_moves_nose_first() {
+    // The filter begins with a vehicle that stands, but knows that this may be 10 m/s off.
+    let mut start = start();
+    start.sigmas.velocity = Velocity::new::<meter_per_second>(10.0);
+    let filter = Ekf::new(
+        start.mean::<f64, 0, 15>(),
+        Dense::new(start.covariance().unwrap()).unwrap(),
+    )
+    .unwrap();
+    let error_after = |moves_nose_first: bool| {
+        let config = InsConfig {
+            moves_nose_first,
+            ..levelling()
+        };
+        let mut ins = EkfIns::new(filter.clone(), Micros(0), config).unwrap();
+        let turn = ImuIncrement {
+            angle: Vec3::forward_right_down::<radian>(0.0, 0.0, 0.1 * STEP.as_seconds()),
+            velocity: Vec3::forward_right_down::<meter_per_second>(0.0, STEP.as_seconds(), 0.0),
+            interval: STEP,
+        };
+        let reports = handle_all(&mut ins, &samples(0, 20 * SECOND, &turn));
+        assert!(times(&reports).len() > 10);
+        let solution = ins.solution();
+        let velocity = solution.attitude.inverse() * solution.velocity;
+        (velocity - Vec3::forward_right_down::<meter_per_second>(10.0, 0.0, 0.0))
+            .norm()
+            .get::<meter_per_second>()
+    };
+    let [other, nose_first] = [false, true].map(error_after);
+    assert!(other > 10.0 && nose_first < 1.0, "{other} m/s, {nose_first} m/s");
+}
+
+/// Learns from a vehicle that `speeds_up` by so much in each second while fixes show its velocity, and returns how far off it then
+/// takes the force to be.
+fn learned(moves_nose_first: bool, speeds_up: impl Fn(u64) -> f64) -> f64 {
+    let mut leveling = Leveling::new(acceleration(0.3), moves_nose_first, Micros(0));
+    let state = start().mean::<f64, 0, 15>();
+    let mut look = |step: u64, rate: f64, is_aided: bool| {
+        let motion = Motion {
+            rotation: Vec3::zeros(),
+            velocity: Vec3::<Body, _>::forward_right_down::<meter_per_second>(rate, 0.0, -9.81) * STEP.as_seconds(),
+            duration: STEP.as_time(),
+        };
+        let now = Micros(step.saturating_mul(10_000));
+        let mean = leveling.look(&motion, now, &state);
+        if is_aided {
+            leveling.note_aid(now);
+        }
+        mean.map(|mean| mean.sigma.value)
+    };
+    for step in 0..60_000 {
+        assert_eq!(look(step, speeds_up(step / 100), true), None);
+    }
+    (60_000..60_300).find_map(|step| look(step, 0.0, false)).unwrap()
+}
+
+#[test]
+fn it_learns_how_a_vehicle_accelerates_that_moves_nose_first() {
+    // 1 m/s^2 for ten seconds, and then as much the other way.
+    let gathers_speed = |second: u64| if (second / 10).is_multiple_of(2) { 1.0 } else { -1.0 };
+    let sigma = learned(true, gathers_speed);
+    assert!((sigma - 5.0_f64.sqrt()).abs() < 0.3, "{sigma}");
+    assert!((learned(false, gathers_speed) - 0.3).abs() < 1e-9);
+    // What changes from one second to the next doesn't pass for a tilt.
+    let shakes = |second: u64| if second.is_multiple_of(2) { 1.0 } else { -1.0 };
+    let sigma = learned(true, shakes);
+    assert!(sigma < 0.35, "{sigma}");
 }
 
 #[test]

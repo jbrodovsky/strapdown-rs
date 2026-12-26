@@ -298,7 +298,7 @@ where
 
     /// Updates the filter with a mean specific force, as that of a vehicle that doesn't accelerate, unless its gate rejects that.
     fn update_level(&mut self, mean: &MeanForce) -> Result<Decision, NavError> {
-        let model = GravityModel::new(mean.sigma);
+        let model = GravityModel::new(mean);
         let gate = self.gates.as_mut().map(|gates| gates.others.for_dimension::<3>());
         let measurement = mean.force.si().map(narrow);
         Ok(gates::update(&mut self.filter, gate, &model, &measurement)?)

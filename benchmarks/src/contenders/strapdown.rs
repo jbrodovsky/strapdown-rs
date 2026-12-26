@@ -21,6 +21,7 @@ pub(super) const CONTENDER: Contender = Contender {
         gyro_bias_walk: 1e-5,
         gnss_scale: 1.0,
         degradation: Degradation::NONE,
+        moves_nose_first: false,
     },
     start,
 };
@@ -39,6 +40,7 @@ pub(super) const WITH_EVERY_SENSOR: Contender = Contender {
             gnss_timing_error_s: 0.03,
             gnss_unmodeled_velocity_m_s: 0.3,
             unaided_acceleration_m_s2: Some(0.3),
+            moves_nose_first: tuning.moves_nose_first,
             ..config(tuning)
         };
         Ok(Box::new(Strapdown(AnyIns::new(&config, start, Some(FIELD_DATE))?)))
