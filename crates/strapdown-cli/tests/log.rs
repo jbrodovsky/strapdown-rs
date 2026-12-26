@@ -11,10 +11,10 @@ use strapdown::nalgebra::{Matrix2, Matrix3, Quaternion, UnitQuaternion};
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, velocity};
 use strapdown::{
-    AirspeedSample, BaroSample, Body, Covariance, FixVelocity, Geodetic, GnssFix, HeadingFix, ImuIncrement,
+    AirspeedSample, BaroSample, Body, Covariance, FixVelocity, Geodetic, GnssFix, HeadingFix, ImuId, ImuIncrement,
     LatitudeLongitude, MagSample, MeasurementKind, MeasurementReport, Micros, NavSolution, Ned, OdometrySample,
     Outcome, Position, PositionFix, Quantity, RangeSample, Reading, RollPitchHeading, Rot, SensorEvent, SensorSample,
-    SensorSource, SourceId, StartBiases, StartSigmas, StartState, Vec3, VelocityFix,
+    SensorSource, SourceId, SpareImuSample, StartBiases, StartSigmas, StartState, Vec3, VelocityFix,
 };
 use strapdown_cli::log::{FlightTruth, LogError, LogItem, LogReader, LogWriter};
 use strapdown_physics::{BodyState, GnssErrors, ImuErrors, PrescribedMotion, Seed, SimulatedSensors, VehicleId, Weave};
@@ -252,6 +252,17 @@ fn other_heading(source: u8, heading: f64, sigma: f64) -> SensorSample {
     })
 }
 
+fn spare_imu(number: u8) -> SensorSample {
+    SensorSample::SpareImu(SpareImuSample {
+        imu: ImuId(number),
+        increment: ImuIncrement {
+            angle: Vec3::imu_axes::<angle::radian>(0.1, -0.2, 0.3),
+            velocity: Vec3::imu_axes::<velocity::meter_per_second>(0.4, 0.5, -0.6),
+            interval: Micros(4_000),
+        },
+    })
+}
+
 /// An item of every kind, with every choice that an item holds.
 fn every_kind() -> Vec<LogItem> {
     vec![
@@ -263,6 +274,7 @@ fn every_kind() -> Vec<LogItem> {
                 until: Micros(u64::MAX),
             },
         ),
+        event(25_000, spare_imu(2)),
         gnss(30_000, FixVelocity::None),
         gnss(
             40_000,
@@ -1011,6 +1023,7 @@ fn messages_carry_their_channels_and_times_in_nanoseconds() {
             LogItem::Start(start(5)),
             imu(10_000),
             event(20_000, SensorSample::ImuGap { until: Micros(30_000) }),
+            event(20_000, spare_imu(1)),
             gnss(30_000, FixVelocity::None),
             event(40_000, baro(1.0, 1.0)),
             event(40_000, mag([1.0; 3], 1.0)),
@@ -1038,6 +1051,7 @@ fn messages_carry_their_channels_and_times_in_nanoseconds() {
         ("/start", 5_000, 5_000),
         ("/imu", 10_007_000, 10_000_000),
         ("/imu_gap", 20_007_000, 20_000_000),
+        ("/spare_imu", 20_007_000, 20_000_000),
         ("/gnss", 30_007_000, 30_000_000),
         ("/baro", 40_007_000, 40_000_000),
         ("/mag", 40_007_000, 40_000_000),
@@ -1285,6 +1299,18 @@ fn format_2_events() -> Vec<(LogItem, &'static str, &'static str)> {
             sample(14, 15, SensorSample::Imu(increment)),
             "/imu",
             r#"{"vehicle":3,"measured_at_us":14,"available_at_us":15,"interval_us":16,"angle_rad":[17.5,18.5,19.5],"velocity_m_s":[20.5,21.5,22.5]}"#,
+        ),
+        (
+            sample(
+                14,
+                15,
+                SensorSample::SpareImu(SpareImuSample {
+                    imu: ImuId(2),
+                    increment,
+                }),
+            ),
+            "/spare_imu",
+            r#"{"vehicle":3,"imu":2,"measured_at_us":14,"available_at_us":15,"interval_us":16,"angle_rad":[17.5,18.5,19.5],"velocity_m_s":[20.5,21.5,22.5]}"#,
         ),
         (
             sample(23, 24, SensorSample::ImuGap { until: Micros(25) }),
