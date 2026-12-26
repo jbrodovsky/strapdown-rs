@@ -5,8 +5,8 @@
 
 use estimate::FilterError;
 use estimate::filter::{Estimate, Filter};
-use nalgebra::{RealField, Vector1, Vector2, Vector3};
-use uom::si::f64::MagneticFluxDensity;
+use nalgebra::{RealField, SMatrix, Vector1, Vector2, Vector3};
+use uom::si::f64::{MagneticFluxDensity, Velocity};
 use uom::si::magnetic_flux_density::tesla;
 
 use super::InsConfig;
@@ -17,10 +17,20 @@ use super::waiting::{Decisions, Measurement};
 use crate::airspeed::true_airspeed;
 use crate::state::narrow;
 use crate::{
-    AirspeedModel, AirspeedSample, AngularRate, BaroModel, BaroSample, Body, EcefPoint, FixVelocity, Geodetic, GnssFix,
-    GroundPositionModel, GroundVelocityModel, InsFilter, InsNoise, MagModel, MagSample, Motion, NavError, NavState,
-    Outcome, PositionFix, PositionModel, SideslipModel, Vec3, VelocityFix, VelocityModel, pressure_height,
+    AirspeedModel, AirspeedSample, AngularRate, BaroModel, BaroSample, Body, Covariance, EcefPoint, FixVelocity,
+    Geodetic, GnssFix, GroundPositionModel, GroundVelocityModel, InsFilter, InsNoise, LinearVelocity, MagModel,
+    MagSample, Motion, NavError, NavState, Ned, Outcome, PositionFix, PositionModel, SideslipModel, Vec3, VelocityFix,
+    VelocityModel, pressure_height,
 };
+
+/// The `covariance` that a receiver states of a velocity, with an error of `unmodeled` more along each axis.
+fn with_unmodeled<const D: usize>(
+    covariance: &Covariance<Ned, LinearVelocity, D>,
+    unmodeled: Velocity,
+) -> Covariance<Ned, LinearVelocity, D> {
+    let variance = unmodeled.value * unmodeled.value;
+    Covariance::from_si(covariance.si() + SMatrix::from_diagonal_element(variance))
+}
 
 /// The motion over one step of the filter.
 #[derive(Clone, Copy, Debug)]
@@ -114,6 +124,7 @@ where
     fn update_velocity(&mut self, config: &InsConfig, fix: &GnssFix) -> Result<Option<Decision>, NavError> {
         let lever_arm = config.gnss_lever_arm;
         let rate = self.gyro_rate;
+        let unmodeled = config.unmodeled_gnss_velocity;
         let decision = match &fix.velocity {
             FixVelocity::None => return Ok(None),
             FixVelocity::Ground {
@@ -121,13 +132,15 @@ where
                 east,
                 covariance,
             } => {
-                let model = GroundVelocityModel::new(covariance, lever_arm, rate);
+                let covariance = with_unmodeled(covariance, unmodeled);
+                let model = GroundVelocityModel::new(&covariance, lever_arm, rate);
                 let gate = self.gates.as_mut().map(|gates| &mut gates.ground_velocity);
                 let measurement = Vector2::new(north.value, east.value).map(narrow);
                 gates::update(&mut self.filter, gate, &model, &measurement)?
             }
             FixVelocity::Full { velocity, covariance } => {
-                let model = VelocityModel::new(&fix.position, covariance, lever_arm, rate)?;
+                let covariance = with_unmodeled(covariance, unmodeled);
+                let model = VelocityModel::new(&fix.position, &covariance, lever_arm, rate)?;
                 let gate = self.gates.as_mut().map(|gates| &mut gates.velocity);
                 gates::update(&mut self.filter, gate, &model, &velocity.si().map(narrow))?
             }

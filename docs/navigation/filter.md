@@ -44,6 +44,10 @@ recording that is [shipped here](../tool/replay.md), both do about equally well.
 the next, and the filter takes them for independent. Say how large they are in `InsConfig::lasting_gnss_error`, and the solution
 adds them. [Simulated runs](../tool/simulate.md#errors-of-a-receiver-that-last) show how much that is.
 
+**A receiver's velocity is not as good as it says while the vehicle turns and accelerates.** It comes a few hundredths of a second
+late, and the antenna is not where the IMU is. `InsConfig::unmodeled_gnss_velocity` adds an error for that. It is zero until you
+set it, and 0.3 m/s is a good start for an aircraft.
+
 ### The noise of the sensors
 
 `InsNoise` is what the filter believes about the IMU. The units are those of a data sheet:

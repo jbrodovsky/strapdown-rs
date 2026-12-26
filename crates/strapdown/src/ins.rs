@@ -155,6 +155,16 @@ pub struct InsConfig {
     /// - What is stated is too large if something else holds the position better than the receiver, as a barometer can hold
     ///   the height.
     pub lasting_gnss_error: [Length; 3],
+    /// How far the velocity of a fix is off for reasons that the receiver doesn't state, as a standard deviation along each
+    /// axis. As a variance, it is added to that of each fix.
+    ///
+    /// Such reasons are a stamp that is late by some hundredths of a second while the vehicle accelerates, an antenna that
+    /// isn't where the [lever arm](Self::gnss_lever_arm) says while it turns, and errors that last for longer than one fix.
+    ///
+    /// **With zero, the default, the filter believes the receiver,** and holds on to velocities that are stated to a few cm/s.
+    /// Set it for a vehicle that turns and accelerates hard, as an aircraft does. 0.3 m/s is a good start: PX4 takes no
+    /// velocity to be better than that.
+    pub unmodeled_gnss_velocity: Velocity,
     /// The airspeed from which on an airspeed sensor is used. Below it, its samples are reported as unused. 8 m/s by default.
     ///
     /// At a low airspeed the sensor measures next to nothing, and it only reads what comes from ahead. **Set this to somewhat
@@ -191,8 +201,7 @@ pub struct InsConfig {
 impl InsConfig {
     /// The settings for sensors with `noise`: no lever arm, a filter interval
     /// of 10 ms, the default gate, no magnetic field, 5 uT that it doesn't model, a least airspeed of 8 m/s, no use of
-    /// how an aircraft slips,
-    /// no lasting error of the GNSS receiver, and no use of a standstill.
+    /// how an aircraft slips, no errors of the GNSS receiver but those that it states, and no use of a standstill.
     pub fn new(noise: InsNoise) -> Self {
         Self {
             noise,
@@ -204,6 +213,7 @@ impl InsConfig {
             least_airspeed: Velocity::new::<meter_per_second>(8.0),
             sideslip: None,
             lasting_gnss_error: [Length::default(); 3],
+            unmodeled_gnss_velocity: Velocity::default(),
             standstill: None,
         }
     }
@@ -220,6 +230,7 @@ impl InsConfig {
             (noise.mag_bias.si(), "magnetometer bias walk"),
             (noise.wind.si(), "wind walk"),
             (self.unmodeled_magnetic_field.value, "unmodeled magnetic field"),
+            (self.unmodeled_gnss_velocity.value, "unmodeled gnss velocity"),
         ];
         for (density, what) in densities {
             check_zero_or_more(density, what)?;
@@ -2174,6 +2185,39 @@ mod tests {
             },
             without
         );
+    }
+
+    #[test]
+    fn an_unmodeled_velocity_error_is_as_a_receiver_that_states_it() {
+        // 0.5 m/s is stated by one, and by the other 0.3 m/s, with 0.4 m/s that nobody states.
+        let after_a_fix = |stated: f64, unmodeled: f64, is_full: bool| {
+            let mut ins = ins_with(InsConfig {
+                unmodeled_gnss_velocity: Velocity::new::<velocity::meter_per_second>(unmodeled),
+                ..config()
+            });
+            let mut fix = fix(0.5);
+            if is_full {
+                let FixVelocity::Full { covariance, .. } = &mut fix.velocity else {
+                    panic!("a velocity along three axes");
+                };
+                *covariance = Covariance::from_standard_deviations::<velocity::meter_per_second>([stated; 3]);
+            } else {
+                fix.velocity = over_ground(0.02, 0.03, stated);
+            }
+            handle_all(
+                &mut ins,
+                &[imu(10_000), event(14_000, SensorSample::Gnss(fix)), imu(20_000)],
+            );
+            ins.solution()
+        };
+        for is_full in [true, false] {
+            let (stated, unmodeled) = (after_a_fix(0.5, 0.0, is_full), after_a_fix(0.3, 0.4, is_full));
+            let difference = stated.velocity.si() - unmodeled.velocity.si();
+            assert!(difference.amax() < 1e-9, "{difference}");
+            let difference = stated.velocity_covariance.si() - unmodeled.velocity_covariance.si();
+            assert!(difference.amax() < 1e-9, "{difference}");
+            assert_ne!(after_a_fix(0.3, 0.0, is_full).velocity, unmodeled.velocity);
+        }
     }
 
     #[test]

@@ -24,7 +24,8 @@ pub(super) const CONTENDER: Contender = Contender {
 };
 
 /// The same with a barometer, a magnetometer and an airspeed sensor. While the airspeed is above 8 m/s, it takes the vehicle
-/// for a plane that doesn't slip sideways, with the deviation that PX4 has for that. EKF2 is told the same.
+/// for a plane that doesn't slip sideways, with the deviation that PX4 has for that. EKF2 is told the same. And it has the
+/// setting for the velocities of a receiver that strapdown's guide recommends for an aircraft.
 pub(super) const WITH_EVERY_SENSOR: Contender = Contender {
     name: "strapdown, all",
     start: |start, tuning| {
@@ -33,6 +34,7 @@ pub(super) const WITH_EVERY_SENSOR: Contender = Contender {
             mag: true,
             airspeed: true,
             sideslip_deg: Some(EKF2_BETA_NOISE.to_degrees()),
+            gnss_unmodeled_velocity_m_s: 0.3,
             ..config(tuning)
         };
         Ok(Box::new(Strapdown(AnyIns::new(&config, start, Some(FIELD_DATE))?)))
