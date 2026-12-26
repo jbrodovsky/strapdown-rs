@@ -348,7 +348,7 @@ pub struct EstimatorConfig {
     pub name: Option<String>,
     /// Which estimator it is.
     pub kind: EstimatorKind,
-    /// Which IMU it is, for its noise. In a config file, its [name](ImuModel::name).
+    /// Which IMU it is, for its noise: a part, or a typical one of a grade, such as `tactical`. In a config file, its [name](ImuModel::name).
     #[serde(default, deserialize_with = "imu_model")]
     pub imu: Option<ImuModel>,
     /// What the noise of [`imu`](Self::imu) is multiplied by, because the vehicle shakes it. It must be positive. `None`
@@ -362,10 +362,12 @@ pub struct EstimatorConfig {
     /// Gyroscope noise, in rad/s per square root of a hertz. `None` is that of [`imu`](Self::imu), or 1e-3 without one.
     #[serde(default)]
     pub gyro_noise_rad_s_per_sqrt_hz: Option<f64>,
-    /// The random walk of the accelerometer bias, in m/s^2 per square root of a second. `None` is 1e-3.
+    /// The random walk of the accelerometer bias, in m/s^2 per square root of a second. `None` is that which suits
+    /// [`imu`](Self::imu), if it is a grade or its datasheet says how stable its bias is, and otherwise 1e-3.
     #[serde(default)]
     pub accel_bias_walk_m_s2_per_sqrt_s: Option<f64>,
-    /// The random walk of the gyroscope bias, in rad/s per square root of a second. `None` is 1e-5.
+    /// The random walk of the gyroscope bias, in rad/s per square root of a second. `None` is that which suits
+    /// [`imu`](Self::imu), if it is a grade or its datasheet says how stable its bias is, and otherwise 1e-5.
     #[serde(default)]
     pub gyro_bias_walk_rad_s_per_sqrt_s: Option<f64>,
     /// What the standard deviations that the GNSS receiver states are multiplied by, for position
@@ -644,6 +646,16 @@ impl EstimatorConfig {
         )
     }
 
+    /// The random walks of the biases that suit the IMU, in SI units, or the defaults if nothing is known of them.
+    fn usual_bias_walks(&self) -> (f64, f64) {
+        self.imu
+            .map(|model| model.errors().filter_noise())
+            .filter(|noise| noise.gyro_bias_walk.si() > 0.0)
+            .map_or((ACCEL_BIAS_WALK, GYRO_BIAS_WALK), |noise| {
+                (noise.accel_bias_walk.si(), noise.gyro_bias_walk.si())
+            })
+    }
+
     /// Checks the settings of the gate, which only make sense if it is on.
     fn check_gate(&self) -> Result<(), NavError> {
         let probability_is_good = |probability: f64| probability > 0.0 && probability < 1.0;
@@ -781,6 +793,7 @@ impl EstimatorConfig {
         let baro_bias_walk = self.baro_bias_walk_m_per_sqrt_h.unwrap_or(BARO_BIAS_WALK);
         let mag_bias_walk = self.mag_bias_walk_ut_per_sqrt_h.unwrap_or(MAG_BIAS_WALK);
         let (accel, gyro) = self.imu_noise();
+        let (accel_walk, gyro_walk) = self.usual_bias_walks();
         let mut config = InsConfig {
             gnss_lever_arm: self.lever_arm(),
             gate: self.gate.then_some(gate),
@@ -789,10 +802,10 @@ impl EstimatorConfig {
                 accel,
                 gyro,
                 accel_bias: AccelBiasWalk::per_root_second::<acceleration::meter_per_second_squared>(
-                    self.accel_bias_walk_m_s2_per_sqrt_s.unwrap_or(ACCEL_BIAS_WALK),
+                    self.accel_bias_walk_m_s2_per_sqrt_s.unwrap_or(accel_walk),
                 ),
                 gyro_bias: GyroBiasWalk::per_root_second::<angular_velocity::radian_per_second>(
-                    self.gyro_bias_walk_rad_s_per_sqrt_s.unwrap_or(GYRO_BIAS_WALK),
+                    self.gyro_bias_walk_rad_s_per_sqrt_s.unwrap_or(gyro_walk),
                 ),
                 baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(baro_bias_walk),
                 mag_bias: MagBiasWalk::per_root_hour::<microtesla>(mag_bias_walk),
@@ -861,9 +874,27 @@ mod tests {
     }
 
     #[test]
+    fn the_bias_walks_are_those_of_a_grade_and_of_a_datasheet_that_has_them() {
+        for name in ["tactical", "adis16470"] {
+            let told = ImuModel::from_name(name).unwrap().errors().filter_noise();
+            let expected = [
+                told.accel.si(),
+                told.gyro.si(),
+                told.accel_bias_walk.si(),
+                told.gyro_bias_walk.si(),
+            ];
+            assert_eq!(noise(&format!("imu = \"{name}\"")), expected.map(f64::to_bits));
+        }
+        let own = noise("imu = \"tactical\"\ngyro_bias_walk_rad_s_per_sqrt_s = 4.7e-6");
+        assert_eq!(own[3], 4.7e-6_f64.to_bits());
+    }
+
+    #[test]
     fn an_unknown_imu_is_refused_with_the_names_of_those_that_are_known() {
         let refusal = toml::from_str::<EstimatorConfig>("kind = \"ekf\"\nimu = \"mpu6000\"").unwrap_err();
-        let expected = "unknown IMU `mpu6000`, expected one of `lsm6dso`, `icm42688p`, `bmi088`, `adis16495`";
+        let expected = "unknown IMU `mpu6000`, expected one of `lsm6dso`, `icm20602`, `icm20649`, \
+                        `icm20689`, `icm42688p`, `bmi055`, `bmi088`, `adis16448`, `adis16470`, `adis16495`, \
+                        `consumer`, `industrial`, `tactical`, `navigation`, `strategic`";
         assert_eq!(refusal.message(), expected);
     }
 

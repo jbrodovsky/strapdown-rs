@@ -59,6 +59,7 @@ fn earth_field() -> Vec3<Ned, MagneticField> {
 fn drive(seconds: u64) -> (StartState, Vec<SensorEvent>) {
     let motion = PrescribedMotion::new(origin(), Weave::default());
     let receiver = GnssErrors {
+        sky: None,
         position_ned: [1.5, 1.5, 3.0].map(meters),
         velocity_ned: [0.1, 0.1, 0.2].map(Velocity::new::<velocity::meter_per_second>),
         interval: Micros(1_000_000),

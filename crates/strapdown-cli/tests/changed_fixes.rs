@@ -35,6 +35,7 @@ fn recording<M: Trajectory>(name: &str, motion: M, seconds: u64) -> PathBuf {
     };
     let origin = Geodetic::new(place, Length::new::<length::meter>(100.0)).unwrap();
     let receiver = GnssErrors {
+        sky: None,
         position_ned: [1.5, 1.5, 3.0].map(Length::new::<length::meter>),
         velocity_ned: [0.1, 0.1, 0.2].map(Velocity::new::<velocity::meter_per_second>),
         interval: Micros(SECOND),

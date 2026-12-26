@@ -1021,6 +1021,7 @@ fn motion() -> PrescribedMotion<Weave> {
 /// fix that was measured [`INTO_THE_ROW`].
 fn simulated_table() -> Table {
     let receiver = GnssErrors {
+        sky: None,
         position_ned: POSITION_NOISE.map(Length::new::<length::meter>),
         velocity_ned: [0.1, 0.1, 0.1].map(Velocity::new::<velocity::meter_per_second>),
         interval: Micros(1_000_000),

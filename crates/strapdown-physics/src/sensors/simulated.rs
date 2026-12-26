@@ -220,6 +220,7 @@ mod tests {
     /// A fix every 100 ms, the first at 4 ms.
     fn gnss_errors() -> GnssErrors {
         GnssErrors {
+            sky: None,
             position_ned: [1.5, 2.0, 3.0].map(Length::new::<length::meter>),
             velocity_ned: [0.1, 0.15, 0.2].map(Velocity::new::<velocity::meter_per_second>),
             interval: Micros(100_000),
