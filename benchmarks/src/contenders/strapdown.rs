@@ -39,12 +39,14 @@ pub(super) const WITH_EVERY_SENSOR: Contender = Contender {
             gnss_timing_error_s: 0.03,
             gnss_unmodeled_velocity_m_s: 0.3,
             unaided_acceleration_m_s2: Some(0.3),
-            gyro_bias_walk_rad_s_per_sqrt_s: Some(GYRO_BIAS_WALK),
             ..config(tuning)
         };
         Ok(Box::new(Strapdown(AnyIns::new(&config, start, Some(FIELD_DATE))?)))
     },
-    ..CONTENDER
+    documented_defaults: Tuning {
+        gyro_bias_walk: GYRO_BIAS_WALK,
+        ..CONTENDER.documented_defaults
+    },
 };
 
 /// How fast the bias of a gyroscope walks that warms up in flight, in rad/s/√s. It is what PX4 takes, and ten times
