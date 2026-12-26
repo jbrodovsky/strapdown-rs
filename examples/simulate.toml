@@ -39,6 +39,8 @@ imu = "bmi088"
 imu_noise_scale = 5.0
 accel_bias_walk_m_s2_per_sqrt_s = 1e-4
 gyro_bias_walk_rad_s_per_sqrt_s = 1e-6
+# The simulated errors of the receiver are new in every fix. Those of a real one last.
+gnss_lasting_error_ned_m = [0.0, 0.0, 0.0]
 
 # This one believes the datasheet, and doesn't know that the vehicle shakes its IMU.
 [[estimator]]
@@ -47,3 +49,4 @@ kind = "ekf"
 imu = "bmi088"
 accel_bias_walk_m_s2_per_sqrt_s = 1e-4
 gyro_bias_walk_rad_s_per_sqrt_s = 1e-6
+gnss_lasting_error_ned_m = [0.0, 0.0, 0.0]
