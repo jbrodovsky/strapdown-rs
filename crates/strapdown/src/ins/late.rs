@@ -5,6 +5,7 @@ use core::fmt::Debug;
 use estimate::FilterError;
 use estimate::fusion::{DelayedHorizon, Models, PropagateEstimate, Rollback, SplitInput, SplitSteps};
 use nalgebra::RealField;
+use uom::si::f64::Length;
 
 use super::custom::{CustomMeasurement, NoCustom};
 use super::gated::{GatedFilter, Step};
@@ -40,6 +41,7 @@ impl<H, F, T: RealField + Copy, const E: usize, const N: usize, X> History<F, T,
 
 mod sealed {
     use nalgebra::RealField;
+    use uom::si::f64::Length;
 
     use super::{InsConfig, MeasurementReport, Micros, NavError, NavState, Stamped, Step};
 
@@ -47,6 +49,10 @@ mod sealed {
     pub trait Keeper<F, T: RealField + Copy, const E: usize, const N: usize, X> {
         /// The filter as it is, which can be behind the present.
         fn filter(&self) -> &F;
+
+        /// What the receiver stated of the fixes that the position of the filter follows, as standard deviations along
+        /// north, east and down.
+        fn stated_by_receiver(&self) -> [Length; 3];
 
         /// The time of the filter.
         fn filter_time(&self) -> Micros;
@@ -151,6 +157,10 @@ where
 {
     fn filter(&self) -> &F {
         &self.filter.filter
+    }
+
+    fn stated_by_receiver(&self) -> [Length; 3] {
+        self.filter.stated_by_receiver
     }
 
     fn filter_time(&self) -> Micros {
@@ -301,6 +311,10 @@ where
         &self.0.filter().filter
     }
 
+    fn stated_by_receiver(&self) -> [Length; 3] {
+        self.0.filter().stated_by_receiver
+    }
+
     fn filter_time(&self) -> Micros {
         self.0.time()
     }
@@ -383,6 +397,10 @@ where
 {
     fn filter(&self) -> &F {
         &self.0.filter().filter
+    }
+
+    fn stated_by_receiver(&self) -> [Length; 3] {
+        self.0.filter().stated_by_receiver
     }
 
     fn filter_time(&self) -> Micros {

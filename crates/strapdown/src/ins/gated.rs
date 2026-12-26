@@ -6,20 +6,22 @@
 use estimate::FilterError;
 use estimate::filter::{Estimate, Filter};
 use nalgebra::{RealField, Vector1, Vector2, Vector3};
-use uom::si::f64::MagneticFluxDensity;
+use uom::si::f64::{Length, MagneticFluxDensity};
+use uom::si::length::meter;
 use uom::si::magnetic_flux_density::tesla;
 
-use super::InsConfig;
 use super::custom::{CustomMeasurement, CustomUpdate, Fused};
 use super::gates::{self, Decision, Gates};
 use super::rest::{ImuMeans, RestModel, standing_velocity};
 use super::waiting::{Decisions, Measurement};
+use super::{InsConfig, LastingGnssError, own_position_covariance};
 use crate::airspeed::true_airspeed;
 use crate::state::narrow;
 use crate::{
-    AirspeedModel, AirspeedSample, AngularRate, BaroModel, BaroSample, Body, EcefPoint, FixVelocity, Geodetic, GnssFix,
-    GroundPositionModel, GroundVelocityModel, InsFilter, InsNoise, MagModel, MagSample, Motion, NavError, NavState,
-    Outcome, PositionFix, PositionModel, SideslipModel, Vec3, VelocityFix, VelocityModel, pressure_height,
+    AirspeedModel, AirspeedSample, AngularRate, BaroModel, BaroSample, Body, Covariance, EcefPoint, FixVelocity,
+    Geodetic, GnssFix, GroundPositionModel, GroundVelocityModel, InsFilter, InsNoise, MagModel, MagSample, Motion,
+    NavError, NavState, Ned, Outcome, Position, PositionFix, PositionModel, SideslipModel, Vec3, VelocityFix,
+    VelocityModel, pressure_height,
 };
 
 /// The motion over one step of the filter.
@@ -39,6 +41,8 @@ pub(super) struct GatedFilter<F, T, const E: usize, const N: usize> {
     pub(super) gates: Option<Gates<T>>,
     /// What the gyroscope read last.
     gyro_rate: Vec3<Body, AngularRate>,
+    /// What the receiver stated of the fixes that the position follows, as standard deviations along north, east and down.
+    pub(super) stated_by_receiver: [Length; 3],
 }
 
 impl<F, T, const E: usize, const N: usize> GatedFilter<F, T, E, N>
@@ -51,6 +55,7 @@ where
             filter,
             gates: config.gate.as_ref().map(Gates::new).transpose()?,
             gyro_rate: Vec3::zeros(),
+            stated_by_receiver: [Length::default(); 3],
         })
     }
 
@@ -72,7 +77,7 @@ where
         let [first, second] = decisions;
         match measurement {
             Measurement::Gnss(fix) => {
-                *first = Some(self.update_position(config, fix)?);
+                *first = Some(self.follow_position(config, fix)?);
                 *second = self.update_velocity(config, fix)?;
             }
             Measurement::Baro(sample) => *first = Some(self.update_height(sample)?),
@@ -94,6 +99,36 @@ where
             } => *first = self.update_custom(measurement, *degrees_of_freedom)?,
         }
         Ok(())
+    }
+
+    /// [Updates](Self::update_position) the filter with the position of `fix`. If it is fused, the lasting error follows what
+    /// the receiver states of it, by as much as the position does.
+    fn follow_position(&mut self, config: &InsConfig, fix: &GnssFix) -> Result<Decision, NavError> {
+        if config.lasting_gnss_error != LastingGnssError::AsStated {
+            return self.update_position(config, fix);
+        }
+        let own = own_position_covariance(&self.filter.mean(), &self.filter.covariance());
+        let decision = self.update_position(config, fix)?;
+        if decision.outcome != Outcome::Rejected {
+            self.follow_stated_error(fix, &own);
+        }
+        Ok(decision)
+    }
+
+    /// Moves the lasting error towards what the receiver states of this `fix`, given the filter's `own` covariance before it.
+    /// A fix without a height says nothing about that.
+    fn follow_stated_error(&mut self, fix: &GnssFix, own: &Covariance<Ned, Position>) {
+        let known = if fix.has_height { 3 } else { 2 };
+        let own = own.si().diagonal();
+        let stated = fix.position_covariance.si().diagonal();
+        let deviations = self.stated_by_receiver.iter_mut().take(known);
+        for (deviation, (own, stated)) in deviations.zip(own.iter().zip(&stated)) {
+            let gain = own / (own + stated);
+            // Not if the filter's covariance is lost: a NaN would stay for good.
+            if gain.is_finite() {
+                *deviation += (Length::new::<meter>(libm::sqrt(*stated)) - *deviation) * gain;
+            }
+        }
     }
 
     /// Updates the filter with the position of `fix`, or with its place alone if it has no height, unless the gate

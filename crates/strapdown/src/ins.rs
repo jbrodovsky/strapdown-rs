@@ -15,7 +15,6 @@ use core::marker::PhantomData;
 
 use nalgebra::{Matrix3, RealField, SMatrix, Vector3};
 use uom::si::f64::{Angle, Length, MagneticFluxDensity, Velocity};
-use uom::si::length;
 use uom::si::magnetic_flux_density::microtesla;
 use uom::si::velocity::meter_per_second;
 
@@ -24,9 +23,9 @@ use crate::gnss::is_finite;
 use crate::mag::horizontal;
 use crate::state::{Groups, wide};
 use crate::{
-    AngularRate, Body, Covariance, Ecef, Estimator, Geodetic, GnssFix, ImuIncrement, InsFilter, InsNoise,
-    MagneticField, MeasurementKind, MeasurementReport, Micros, Motion, Movement, NavError, NavSolution, NavState, Ned,
-    Position, Quantity, Rot, SensorEvent, SensorSample, Vec3, mechanize,
+    AngularRate, Body, Covariance, Ecef, Estimator, Geodetic, ImuIncrement, InsFilter, InsNoise, MagneticField,
+    MeasurementKind, MeasurementReport, Micros, Motion, Movement, NavError, NavSolution, NavState, Ned, Position,
+    Quantity, Rot, SensorEvent, SensorSample, Vec3, mechanize,
 };
 use gap::{Gap, OpenGap};
 use gated::{GatedFilter, Step};
@@ -204,8 +203,9 @@ pub enum LastingGnssError {
     /// As much as the receiver states of its fixes. **Take this if you don't know the receiver better than it does itself.** It
     /// follows the receiver from an open field into a street, and suits one with an RTK fix as well.
     ///
-    /// Each fix counts by as much as it moves the position. So a single one that states 1000 m changes nothing, and after an
-    /// outage the first one counts almost alone. Before the first fix nothing is added, and without fixes it stays as it is.
+    /// Each fix that is fused counts by as much as it moves the position. So a single one that states 1000 m changes
+    /// nothing, and neither does one that is rejected or unused. After an outage the first one counts almost alone. Before
+    /// the first fix nothing is added, and without fixes it stays as it is.
     AsStated,
     /// Always these standard deviations along north, east and down. With zeros, nothing is added.
     NorthEastDown([Length; 3]),
@@ -584,8 +584,6 @@ pub struct Ins<F, T, const E: usize, const N: usize, X = NoCustom, H = OnTime<F,
     waiting: Waiting<X>,
     /// Whether the vehicle stands, if the config asks for that.
     rest: Option<Rest>,
-    /// What the receiver stated of the fixes that the position follows, as standard deviations along north, east and down.
-    stated_by_receiver: [Length; 3],
     filter: PhantomData<fn() -> (F, T)>,
 }
 
@@ -634,7 +632,6 @@ where
                 .standstill
                 .map(|limits| Rest::new(limits, config.gate.as_ref()))
                 .transpose()?,
-            stated_by_receiver: [Length::default(); 3],
             filter: PhantomData,
         })
     }
@@ -658,7 +655,6 @@ where
             gap: self.gap,
             waiting: self.waiting,
             rest: self.rest,
-            stated_by_receiver: self.stated_by_receiver,
             filter: PhantomData,
         }
     }
@@ -687,7 +683,6 @@ where
             gap: self.gap,
             waiting: self.waiting,
             rest: self.rest,
-            stated_by_receiver: self.stated_by_receiver,
             filter: PhantomData,
         })
     }
@@ -934,9 +929,6 @@ where
             stamped.report_unused(report);
             return Ok(());
         }
-        if let Measurement::Gnss(fix) = &stamped.measurement {
-            self.follow_stated_error(fix);
-        }
         if stamped.measured_at <= self.current {
             let noise = self.config.noise;
             self.fuse(stamped, &noise, report)?;
@@ -944,33 +936,6 @@ where
             dropped.report_unused(report);
         }
         Ok(())
-    }
-
-    /// Moves the lasting error towards what the receiver states of this `fix`, by as much as the position follows it. A fix
-    /// without a height says nothing about that.
-    fn follow_stated_error(&mut self, fix: &GnssFix) {
-        if self.config.lasting_gnss_error != LastingGnssError::AsStated {
-            return;
-        }
-        let known = if fix.has_height { 3 } else { 2 };
-        let own = self.own_position_covariance().si().diagonal();
-        let stated = fix.position_covariance.si().diagonal();
-        let deviations = self.stated_by_receiver.iter_mut().take(known);
-        for (deviation, (own, stated)) in deviations.zip(own.iter().zip(&stated)) {
-            let gain = own / (own + stated);
-            // Not if the filter's covariance is lost: a NaN would stay for good.
-            if gain.is_finite() {
-                *deviation += (Length::new::<length::meter>(libm::sqrt(*stated)) - *deviation) * gain;
-            }
-        }
-    }
-
-    /// The filter's own covariance of the position, at its mean and without lasting errors.
-    fn own_position_covariance(&self) -> Covariance<Ned, Position> {
-        let to_ned = Geodetic::from_ecef(&self.history.present().position)
-            .ok()
-            .map(|place| place.ned_to_ecef().inverse());
-        block_along_ned(&self.history.filter().covariance().map(wide), 0, to_ned)
     }
 
     /// Whether the state and the settings have what it takes to use a measurement like this one.
@@ -1179,10 +1144,21 @@ where
     /// The [`lasting_gnss_error`](InsConfig::lasting_gnss_error).
     fn lasting_position_error(&self) -> [Length; 3] {
         match self.config.lasting_gnss_error {
-            LastingGnssError::AsStated => self.stated_by_receiver,
+            LastingGnssError::AsStated => self.history.stated_by_receiver(),
             LastingGnssError::NorthEastDown(deviations) => deviations,
         }
     }
+}
+
+/// The filter's own covariance of the position at `mean`, along north, east and down and without lasting errors.
+fn own_position_covariance<T: RealField + Copy, const E: usize, const N: usize>(
+    mean: &NavState<T, E, N>,
+    covariance: &SMatrix<T, N, N>,
+) -> Covariance<Ned, Position> {
+    let to_ned = Geodetic::from_ecef(&mean.position)
+        .ok()
+        .map(|place| place.ned_to_ecef().inverse());
+    block_along_ned(&covariance.map(wide), 0, to_ned)
 }
 
 /// The covariance of the three error states from `first` on, which are along the Earth-fixed axes, along
@@ -1245,7 +1221,7 @@ mod tests {
     use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
     use uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, velocity};
 
-    use super::{GateConfig, Ins, InsConfig};
+    use super::{GateConfig, Ins, InsConfig, own_position_covariance};
     use crate::state::narrow;
     use crate::{
         AccelBiasWalk, AccelNoise, AngularRate, BaroBiasWalk, Body, Covariance, EcefPoint, Estimator, FixVelocity,
@@ -2275,7 +2251,7 @@ mod tests {
                 handle_all(&mut ins, &[imu(end)]);
             }
         }
-        let own = ins.own_position_covariance().si().trace();
+        let own = own_position_covariance(&ins.state(), &ins.covariance()).si().trace();
         let lasting = ins.lasting_position_error().map(|deviation| deviation.value);
         let added = ins.solution().position_covariance.si().trace() - own;
         let expected: f64 = lasting.iter().map(|deviation| deviation * deviation).sum();
