@@ -28,6 +28,8 @@ const WEAVE: &str = r#"
     imu_noise_scale = 5.0
     accel_bias_walk_m_s2_per_sqrt_s = 0.0
     gyro_bias_walk_rad_s_per_sqrt_s = 0.0
+    # The simulated errors are new in every fix.
+    gnss_lasting_error_ned_m = [0.0, 0.0, 0.0]
 "#;
 
 /// [`WEAVE`] with `more` sections after it.
@@ -442,7 +444,7 @@ fn a_filter_that_is_told_of_the_lasting_errors_says_how_wrong_it_is() {
     scenario.runs.scored_from_s = 120.0;
     let told = EstimatorConfig {
         name: Some("told".to_owned()),
-        gnss_lasting_error_ned_m: [3.5, 3.5, 5.25],
+        gnss_lasting_error_ned_m: Some([3.5, 3.5, 5.25]),
         ..scenario.estimator[0].clone()
     };
     scenario.estimator.push(told);
@@ -469,7 +471,7 @@ fn a_filter_that_takes_the_lasting_errors_from_the_receiver_says_how_wrong_it_is
     scenario.runs.duration_s = 60.0;
     let stated = EstimatorConfig {
         name: Some("stated".to_owned()),
-        gnss_lasting_error_as_stated: true,
+        gnss_lasting_error_ned_m: None,
         ..scenario.estimator[0].clone()
     };
     scenario.estimator.push(stated);

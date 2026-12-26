@@ -26,8 +26,8 @@ use strapdown::uom::si::f64::{
 use strapdown::uom::si::{acceleration, angle, angular_velocity, frequency, length, time, velocity};
 use strapdown::{
     AccelBiasWalk, AccelNoise, BaroBiasWalk, Covariance, Estimator, FixVelocity, GateConfig, Geodetic, GnssFix,
-    GyroBiasWalk, Ins, InsConfig, InsNoise, LatitudeLongitude, MagBiasWalk, Micros, NavState15, Outcome, Rot,
-    SensorEvent, SensorSample, SensorSource, StartBiases, StartSigmas, StartState, Vec3, WindWalk,
+    GyroBiasWalk, Ins, InsConfig, InsNoise, LastingGnssError, LatitudeLongitude, MagBiasWalk, Micros, NavState15,
+    Outcome, Rot, SensorEvent, SensorSample, SensorSource, StartBiases, StartSigmas, StartState, Vec3, WindWalk,
 };
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, Seed, SimulatedSensors, Weave};
 
@@ -157,6 +157,7 @@ fn drive(gate: Option<GateConfig>) -> (Vec<f64>, usize) {
     let imu = imu_errors();
     let config = InsConfig {
         gate,
+        lasting_gnss_error: LastingGnssError::NONE,
         ..InsConfig::new(InsNoise {
             accel: TOLD_ACCEL_NOISE,
             gyro: imu.gyro_noise,
