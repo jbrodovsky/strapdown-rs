@@ -13,9 +13,9 @@ use strapdown::uom::si::{
 };
 use strapdown::{
     AccelBiasWalk, AngularRate, BaroBiasWalk, Body, Estimator, Geodetic, GyroBiasWalk, Ins, InsConfig, InsFilter,
-    InsNoise, LatitudeLongitude, MagBiasWalk, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution,
-    NavState19, Outcome, Plant, Rot, SensorEvent, SensorSource, StartBiases, StartSigmas, StartState, Vec3, WindWalk,
-    earth_rate,
+    InsNoise, LastingGnssError, LatitudeLongitude, MagBiasWalk, MeasurementKind, MeasurementReport, Micros, NavError,
+    NavSolution, NavState19, Outcome, Plant, Rot, SensorEvent, SensorSource, StartBiases, StartSigmas, StartState,
+    Vec3, WindWalk, earth_rate,
 };
 use strapdown_physics::{
     BaroErrors, BodyState, Earth, Environment, FlightDynamics, GnssErrors, GustConditions, Gusts, ImuErrors, MagErrors,
@@ -338,6 +338,7 @@ fn config() -> InsConfig {
         magnetic_field: Some(Vec3::north_east_down::<magnetic_flux_density::microtesla>(
             21.0, 1.5, 43.0,
         )),
+        lasting_gnss_error: LastingGnssError::NONE,
         ..InsConfig::new(InsNoise {
             accel: imu.accel_noise,
             gyro: imu.gyro_noise,

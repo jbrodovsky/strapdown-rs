@@ -94,7 +94,7 @@ pub use health::{Doubt, HealthLimits, NavHealth, NavQuantity};
 pub use imu::{ImuIncrement, Motion};
 pub use ins::{
     CustomMeasurement, CustomUpdate, DelayedHorizonIns, Fused, GateConfig, GravityModel, History, Ins, InsConfig,
-    NoCustom, OnTime, RestModel, RollbackIns, WithDelayedHorizon, WithRollback,
+    LastingGnssError, NoCustom, OnTime, RestModel, RollbackIns, WithDelayedHorizon, WithRollback,
 };
 pub use mag::MagModel;
 pub use nalgebra;
