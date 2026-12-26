@@ -76,11 +76,9 @@ kind = "ekf"
 
 # What the standard deviations that the receiver states are multiplied by.
 #gnss_scale = 1.0
-# How far off the receiver is for longer than one fix, in m along north, east and down. It is only added to the stated
-# uncertainty of the position.
-#gnss_lasting_error_ned_m = [0.0, 0.0, 0.0]
-# Whether to take what the receiver states of its fixes for that instead.
-#gnss_lasting_error_as_stated = false
+# How far off the receiver is for longer than one fix, in m along north, east and down. If this is off, it is what the
+# receiver states of each fix, which suits a real one. For errors that are new in every fix, use [0.0, 0.0, 0.0].
+#gnss_lasting_error_ned_m = [1.0, 1.0, 2.0]
 # From the point that is navigated to the antenna, in m along the x, y and z axes of the log's IMU data.
 #gnss_lever_arm_m = [0.0, 0.0, 0.0]
 

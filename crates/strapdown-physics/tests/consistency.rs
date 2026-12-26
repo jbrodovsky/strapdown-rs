@@ -33,8 +33,8 @@ use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Magn
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
     AccelBiasWalk, BaroBiasWalk, Estimator, GateConfig, Geodetic, GyroBiasWalk, Ins, InsConfig, InsFilter, InsNoise,
-    LatitudeLongitude, MagBiasWalk, MeasurementKind, MeasurementReport, Micros, NavState15, Outcome, Rot, SensorEvent,
-    SensorSample, SensorSource, StartBiases, StartSigmas, StartState, Vec3, WindWalk,
+    LastingGnssError, LatitudeLongitude, MagBiasWalk, MeasurementKind, MeasurementReport, Micros, NavState15, Outcome,
+    Rot, SensorEvent, SensorSample, SensorSource, StartBiases, StartSigmas, StartState, Vec3, WindWalk,
 };
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, Seed, SimulatedSensors, Weave};
 
@@ -108,6 +108,7 @@ fn config(gate: Option<GateConfig>) -> InsConfig {
     InsConfig {
         gnss_lever_arm: gnss_errors().lever_arm,
         gate,
+        lasting_gnss_error: LastingGnssError::NONE,
         ..InsConfig::new(InsNoise {
             accel: imu.accel_noise,
             gyro: imu.gyro_noise,

@@ -12,7 +12,7 @@ use super::tests::{
     EkfIns, Matrix15, State, Unreliable, both, config, event, fix, gap, gnss, handle_all, imu, ins_with, moving,
     summary, try_handle,
 };
-use super::{Ins, InsConfig, LastingGnssError};
+use super::{Ins, InsConfig};
 use crate::{Estimator, MeasurementReport, Micros, NavError, Outcome, SensorEvent, SensorSample};
 
 /// The IMU data of `intervals` times 10 ms, in a turn.
@@ -254,14 +254,6 @@ fn a_late_fix_can_be_from_the_middle_of_joined_samples() {
     assert!(error < 1e-3, "{error:e}");
 }
 
-/// An INS that takes the lasting errors from the receiver.
-fn as_stated() -> EkfIns {
-    ins_with(InsConfig {
-        lasting_gnss_error: LastingGnssError::AsStated,
-        ..config()
-    })
-}
-
 /// Checks that a fix that the gate rejects leaves the lasting error as it was, to the last bit.
 fn assert_a_rejected_fix_states_nothing(mut ins: impl Estimator) {
     for end in (10_000..=20_000_000).step_by(10_000) {
@@ -284,9 +276,9 @@ fn assert_a_rejected_fix_states_nothing(mut ins: impl Estimator) {
 
 #[test]
 fn a_rejected_fix_leaves_the_lasting_error_alone() {
-    assert_a_rejected_fix_states_nothing(as_stated());
-    assert_a_rejected_fix_states_nothing(as_stated().with_rollback::<24>());
-    assert_a_rejected_fix_states_nothing(as_stated().with_delayed_horizon::<24, 4>().unwrap());
+    assert_a_rejected_fix_states_nothing(ins_with(config()));
+    assert_a_rejected_fix_states_nothing(ins_with(config()).with_rollback::<24>());
+    assert_a_rejected_fix_states_nothing(ins_with(config()).with_delayed_horizon::<24, 4>().unwrap());
 }
 
 /// Checks that a fix from 44 ms says nothing of the lasting error before the filter fuses it.
@@ -303,16 +295,16 @@ fn assert_a_waiting_fix_states_nothing(mut ins: impl Estimator, given_after: usi
 
 #[test]
 fn a_waiting_fix_leaves_the_lasting_error_alone() {
-    assert_a_waiting_fix_states_nothing(as_stated(), 4);
-    assert_a_waiting_fix_states_nothing(as_stated().with_rollback::<24>(), 4);
-    assert_a_waiting_fix_states_nothing(as_stated().with_delayed_horizon::<12, 4>().unwrap(), 10);
+    assert_a_waiting_fix_states_nothing(ins_with(config()), 4);
+    assert_a_waiting_fix_states_nothing(ins_with(config()).with_rollback::<24>(), 4);
+    assert_a_waiting_fix_states_nothing(ins_with(config()).with_delayed_horizon::<12, 4>().unwrap(), 10);
 }
 
 /// A rollback goes back with the lasting error too, so that a fix counts by what the filter knew at its time.
 #[test]
 fn a_late_fix_states_the_same_lasting_error_as_one_on_time() {
     let [early, late] = [4, 15].map(|samples| {
-        let mut ins = as_stated().with_rollback::<24>();
+        let mut ins = ins_with(config()).with_rollback::<24>();
         handle_all(&mut ins, &[gnss(0)]);
         with_a_fix_after(&mut ins, samples);
         ins.lasting_position_error()

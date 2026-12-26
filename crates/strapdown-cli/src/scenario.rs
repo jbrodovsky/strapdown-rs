@@ -55,7 +55,7 @@ pub(crate) use sensors::lasting_errors;
 ///     runs = { count = 20, duration_s = 30.0 }
 ///     vehicle = { kind = "weave", speed_m_s = 15.0 }
 ///     sensors = { imu = "bmi088", gnss = { interval_s = 0.2 } }
-///     estimator = [{ kind = "ekf", imu = "bmi088" }]
+///     estimator = [{ kind = "ekf", imu = "bmi088", gnss_lasting_error_ned_m = [0, 0, 0] }]
 ///     "#,
 /// )?;
 /// assert_eq!(scenario.runs.seeds(), Some(1..=20));

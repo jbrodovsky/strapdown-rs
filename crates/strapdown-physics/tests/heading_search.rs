@@ -10,8 +10,8 @@ use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Magn
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
     AccelBiasWalk, BaroBiasWalk, Estimator, Geodetic, GyroBiasWalk, HeadingSearch, Ins, InsConfig, InsNoise,
-    LatitudeLongitude, MagBiasWalk, Micros, NavError, NavState15, Rot, SensorSample, SensorSource, StartBiases,
-    StartSigmas, StartState, Vec3, WindWalk,
+    LastingGnssError, LatitudeLongitude, MagBiasWalk, Micros, NavError, NavState15, Rot, SensorSample, SensorSource,
+    StartBiases, StartSigmas, StartState, Vec3, WindWalk,
 };
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, Seed, SimulatedSensors, Weave};
 
@@ -78,15 +78,18 @@ type Navigation = Ins<Ekf<NavState15<f64>>, f64, 0, 15>;
 
 fn navigation(start: &StartState) -> Result<Navigation, NavError> {
     let imu = imu_errors();
-    let config = InsConfig::new(InsNoise {
-        accel: imu.accel_noise,
-        gyro: imu.gyro_noise,
-        accel_bias: imu.accel_bias_walk,
-        gyro_bias: imu.gyro_bias_walk,
-        baro_bias: BaroBiasWalk::from_si(0.0),
-        mag_bias: MagBiasWalk::from_si(0.0),
-        wind: WindWalk::LIGHT_TURBULENCE,
-    });
+    let config = InsConfig {
+        lasting_gnss_error: LastingGnssError::NONE,
+        ..InsConfig::new(InsNoise {
+            accel: imu.accel_noise,
+            gyro: imu.gyro_noise,
+            accel_bias: imu.accel_bias_walk,
+            gyro_bias: imu.gyro_bias_walk,
+            baro_bias: BaroBiasWalk::from_si(0.0),
+            mag_bias: MagBiasWalk::from_si(0.0),
+            wind: WindWalk::LIGHT_TURBULENCE,
+        })
+    };
     let filter = Ekf::new(start.mean(), Dense::new(start.covariance()?)?)?.with_covariance_reset(true);
     Ins::new(filter, start.time, config)
 }
