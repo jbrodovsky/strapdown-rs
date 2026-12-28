@@ -27,7 +27,7 @@
 //! # A position without a height
 //!
 //! A lidar that scans level finds only where on the map the vehicle is. **Give such a fix a height of zero, with a
-//! deviation of 1000 km**: a [`PositionFix`](crate::PositionFix) then says nothing of the height, which the range
+//! deviation of 1000 km**: a [`PositionFix`] then says nothing of the height, which the range
 //! finder and the barometer hold. 1 km isn't enough: at 100 Hz, an hour of such fixes says as much as one of 2 m. The
 //! [report](crate::MeasurementReport) of such a fix still says that it has three numbers, but its mean NIS is two.
 //!
