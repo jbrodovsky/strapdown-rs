@@ -7,8 +7,8 @@ use nalgebra::Matrix3;
 use super::rest::beyond_doubt;
 use super::{Alignment, ExcessNoise, Missing, NotAligned, PositionOrigin};
 use crate::{
-    Body, ImuId, ImuTrouble, InsNoise, LinearAcceleration, Micros, NavError, SensorEvent, SensorSample, StartState,
-    Vec3,
+    Body, ImuId, ImuTrouble, InsNoise, LinearAcceleration, Micros, NavError, NavSolution, SensorEvent, SensorSample,
+    StartState, Vec3,
 };
 
 /// What finds the start of a vehicle at rest: an [`Alignment`] for one IMU, or a [`RedundantAlignment`] for several.
@@ -34,6 +34,15 @@ pub trait Aligner {
 
     /// Forgets all measurements, as [`Alignment::start_over`] does.
     fn start_over(&mut self);
+
+    /// Starts over after a run that ended with the solution `end`.
+    ///
+    /// The default is [`start_over`](Self::start_over): one that measures where the vehicle is does that anew. One that was
+    /// told where the vehicle is can go on from `end` instead, because the vehicle has moved since then. **A type that wraps
+    /// another aligner must pass this on to it.**
+    fn start_over_after(&mut self, _end: &NavSolution) {
+        self.start_over();
+    }
 
     /// Takes the position from `origin` from now on, as [`Alignment::take_positions_from`] does.
     fn take_positions_from(&mut self, origin: PositionOrigin);
