@@ -57,11 +57,12 @@ def write_log(
     chunk_size: int = 1024,
     log_format: str = "2",
     use_chunking: bool = True,
+    frame: str | None = None,
 ) -> Path:
     with path.open("wb") as file:
         writer = Writer(file, chunk_size=chunk_size, compression=CompressionType.NONE, use_chunking=use_chunking)
         writer.start()
-        writer.add_metadata("strapdown", {"format": log_format})
+        writer.add_metadata("strapdown", {"format": log_format} | ({"frame": frame} if frame else {}))
         channels = {}
         for channel, fields in messages:
             if channel not in channels:

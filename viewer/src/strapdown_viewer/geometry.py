@@ -2,6 +2,7 @@
 
 Points are rows. Frames are named: `ecef` is fixed to the Earth, `ned` points north, east and down, and `body` points
 forward, right and down. A `Plane` is one NED frame for a whole log, which touches the ellipsoid (WGS 84) at its origin.
+In a log that is nowhere on the Earth, `ecef` has the axes of a local plane, and `ned` has the same.
 """
 
 from dataclasses import dataclass
@@ -87,15 +88,29 @@ def small_rotation_vectors(rotations: Array) -> Array:
 
 @dataclass(frozen=True)
 class Plane:
-    """The NED frame whose origin is a point on or above the Earth."""
+    """The NED frame whose origin is a point on or above the Earth, or in a local frame that is nowhere on it."""
 
     origin: Array
     axes: Array
+    is_local: bool = False
 
     @classmethod
     def at(cls, ecef: Array) -> "Plane":
         """The plane whose origin is at `ecef`."""
         return cls(ecef, ned_axes(ecef[None])[0])
+
+    @classmethod
+    def local_at(cls, origin: Array) -> "Plane":
+        """The plane with its origin at `origin` in a local frame, whose axes it has."""
+        return cls(origin, np.eye(3), is_local=True)
+
+    def ned_axes(self, ecef: Array) -> Array:
+        """The rotations to the axes north, east and down at each point. A local frame has them everywhere."""
+        return np.broadcast_to(self.axes, (len(ecef), 3, 3)) if self.is_local else ned_axes(ecef)
+
+    def heights(self, ecef: Array) -> Array:
+        """How high each point is in metres: above the ellipsoid, or above the origin of the local frame."""
+        return -ecef[:, 2] if self.is_local else geodetic(ecef)[2]
 
     def positions(self, ecef: Array) -> Array:
         """The points in metres north, east and down of the origin."""

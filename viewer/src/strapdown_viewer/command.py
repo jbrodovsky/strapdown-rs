@@ -12,7 +12,7 @@ from typing import BinaryIO
 import rerun as rr
 
 from strapdown_viewer.layout import Part, blueprint
-from strapdown_viewer.log import POLL_SECONDS, CutShortError, LogError, being_written, check, read_batches
+from strapdown_viewer.log import POLL_SECONDS, CutShortError, LogError, being_written, check, is_local, read_batches
 from strapdown_viewer.scene import Handler, Scene, Vehicle
 
 CHUNKS_AT_ONCE = 256
@@ -37,7 +37,7 @@ def show(file: BinaryIO, recording: rr.RecordingStream, dashboard: Dashboard, *,
     Raises a `LogError` if the file isn't a log, and a `CutShortError` if it isn't complete. All that
     could be read is shown.
     """
-    scene = Scene(recording, dashboard.handlers, is_growing=follow)
+    scene = Scene(recording, dashboard.handlers, is_growing=follow, is_local=is_local(file, follow=follow))
     arranged: dict[int, set[str]] = {}
     batches = read_batches(file, follow=follow)
     at_once = 1 if follow else CHUNKS_AT_ONCE
