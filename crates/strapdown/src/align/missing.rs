@@ -297,14 +297,54 @@ pub struct NotAligned {
 }
 
 impl NotAligned {
-    /// The vehicle doesn't stand.
-    pub(super) const fn because(reason: Missing) -> Self {
-        Self {
-            standing: Some(reason),
+    /// Only this is missing. An [`Aligner`](crate::Aligner) of one's own says so with it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use strapdown::{Missing, NotAligned, SensorProblem, SourceId};
+    ///
+    /// let source = SourceId(3);
+    /// let problem = SensorProblem::Silent;
+    /// let missing = NotAligned::because(Missing::Headings { source, problem }).and(Missing::Positions { source, problem });
+    /// assert_eq!(
+    ///     missing.to_string(),
+    ///     "nothing from position source 3 in the last 5 s; no heading: nothing from heading source 3 in the last 5 s"
+    /// );
+    /// ```
+    pub const fn because(reason: Missing) -> Self {
+        let nothing = Self {
+            standing: None,
             fixes: None,
             heading: None,
             baro_samples: None,
+        };
+        nothing.and(reason)
+    }
+
+    /// This is missing, too. There is one reason each for the rest, the position, the heading and the barometer, in this
+    /// order. A second one for the same takes the place of the first.
+    #[must_use]
+    pub const fn and(mut self, reason: Missing) -> Self {
+        match reason {
+            Missing::ImuData
+            | Missing::Moving(_)
+            | Missing::TooNoisy(_)
+            | Missing::ImuSilent { .. }
+            | Missing::Imu { .. }
+            | Missing::HiddenMovement(_)
+            | Missing::Time { .. } => self.standing = Some(reason),
+            Missing::Fixes(_) | Missing::Positions { .. } => self.fixes = Some(reason),
+            Missing::BaroSamples(problem) => self.baro_samples = Some(problem),
+            Missing::Headings { .. }
+            | Missing::HeadingTooUncertain { .. }
+            | Missing::MagneticModel
+            | Missing::MagSamples(_)
+            | Missing::FieldTooWeak { .. }
+            | Missing::MagBiasTooLarge { .. }
+            | Missing::Disturbed { .. } => self.heading = Some(reason),
         }
+        self
     }
 
     /// Each thing that is missing, once.
