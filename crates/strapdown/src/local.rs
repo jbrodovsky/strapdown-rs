@@ -504,7 +504,7 @@ impl Estimator for LocalNavigator {
     ///   or a gap is empty.
     /// - [`NavError::TimeMismatch`] if IMU data or a gap don't follow on from what came before. It gives the stamp that
     ///   was needed and the one that was found.
-    /// - [`NavError::Invalid`] for any GNSS fix, which is reported as [`Outcome::Unused`].
+    /// - [`NavError::Invalid`] for any GNSS fix, which is reported as [`Outcome::Unused`](crate::Outcome::Unused).
     ///
     /// [`NavError::Filter`] means that a step of the filter failed. A measurement that needed it is reported as unused,
     /// the rest of the event is handled, and the first error is returned. If it was a prediction, such as after an IMU
