@@ -217,6 +217,7 @@ fn body(attitude: RollPitchHeading, through_air: Vec3<Body, LinearVelocity>) -> 
         },
         magnetic_field: Vec3::north_east_down::<magnetic_flux_density::microtesla>(21.0, 1.5, 43.0),
         height_above_ground: meters(50.0),
+        is_local: false,
     }
 }
 
@@ -259,6 +260,7 @@ fn in_flight(time: Micros, wind: Vec3<Ned, LinearVelocity>) -> Truth {
         },
         magnetic_field: Vec3::north_east_down::<magnetic_flux_density::microtesla>(21.0, 1.5, 43.0),
         height_above_ground: here.height(),
+        is_local: false,
     }
 }
 

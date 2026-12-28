@@ -5,7 +5,7 @@ use rand_chacha::ChaCha12Rng;
 use strapdown::uom::si::angular_velocity::radian_per_second;
 use strapdown::uom::si::f64::{AngularVelocity, Velocity};
 use strapdown::uom::si::velocity::meter_per_second;
-use strapdown::{Micros, NavError, OdometrySample, Reading, SensorSample, SourceId, earth_rate};
+use strapdown::{Micros, NavError, OdometrySample, Reading, SensorSample, SourceId};
 
 use super::suite::{Scheduled, Sensor};
 use super::{Truth, check_interval, check_magnitudes, normals};
@@ -94,7 +94,7 @@ impl Sensor for Odometer {
     fn measure(&mut self, _time: Micros, truth: &Truth) -> Option<SensorSample> {
         let to_body = truth.state.attitude.inverse();
         let velocity = *(to_body * truth.state.velocity).si() * self.speed_factor;
-        let turn_rate = (truth.state.rate - to_body * earth_rate()).si().z * self.turn_factor;
+        let turn_rate = (truth.state.rate - to_body * truth.ground_rate()).si().z * self.turn_factor;
         // Drawn even for what it doesn't measure, so that leaving one out changes nothing for the others.
         let [noise] = normals::<3>(&mut self.rng).data.0;
         let speed = |value: f64, noise: f64, sigma: Velocity| Reading {

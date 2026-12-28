@@ -183,6 +183,7 @@ fn seen(motion: &PrescribedMotion<Carried>, time: Micros, gust: Vector2<f64>) ->
         },
         magnetic_field: earth_field(),
         height_above_ground: place.height(),
+        is_local: false,
     }
 }
 

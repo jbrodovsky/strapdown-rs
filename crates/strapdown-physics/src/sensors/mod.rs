@@ -36,7 +36,7 @@ use rand_chacha::ChaCha12Rng;
 use rand_distr::{Distribution, StandardNormal};
 use strapdown::nalgebra::SVector;
 use strapdown::uom::si::f64::{Length, Time};
-use strapdown::{Body, Geodetic, MagneticField, Micros, NavError, Ned, Rot, Vec3};
+use strapdown::{AngularRate, Body, Ecef, Geodetic, MagneticField, Micros, NavError, Ned, Rot, Vec3, earth_rate};
 
 use crate::{AirRelative, BodyState, Seed};
 
@@ -107,6 +107,10 @@ const SPARE_IMUS: [ImuStreams; 2] = [
 pub struct Truth {
     /// Where the vehicle is and how it moves.
     pub state: BodyState,
+    /// Whether the vehicle is on a [local plane](strapdown::TangentPlane::local), which is nowhere on the Earth. The
+    /// axes of `state` are then north, east and down, and the ground doesn't turn. A [`SensorSuite`] with a GNSS
+    /// receiver refuses this.
+    pub is_local: bool,
     /// How it moves through the air, and that air.
     pub air: AirRelative,
     /// The magnetic field at the vehicle.
@@ -142,8 +146,16 @@ impl Truth {
 
     /// The attitude relative to north, east and down, or `None` within 50 km of the Earth's centre.
     fn body_to_ned(&self) -> Option<Rot<Body, Ned>> {
+        if self.is_local {
+            return Some(Rot::from_raw(*self.state.attitude.raw()));
+        }
         let place = Geodetic::from_ecef(&self.state.position).ok()?;
         Some(place.ned_to_ecef().inverse() * self.state.attitude)
+    }
+
+    /// How fast the ground turns relative to inertial space.
+    fn ground_rate(&self) -> Vec3<Ecef, AngularRate> {
+        if self.is_local { Vec3::zeros() } else { earth_rate() }
     }
 }
 

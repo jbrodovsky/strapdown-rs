@@ -46,6 +46,7 @@ impl<M: Trajectory> Carried<M> {
         let height = Geodetic::from_ecef(&state.position)?.height();
         Ok(Truth {
             state,
+            is_local: false,
             air: AirRelative {
                 velocity: state.attitude.inverse() * state.velocity,
                 air: standard_atmosphere(height)?,
