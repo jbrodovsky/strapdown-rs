@@ -695,6 +695,11 @@ fn a_position_without_a_place_is_only_for_a_local_plane() {
     let result =
         |plane, fix| navigator_on(plane).handle(&event(Micros(STEP), SensorSample::Position(fix)), &mut |_| {});
     assert_eq!(result(TangentPlane::local(), near_zero), Ok(()));
+    let without_height = PositionFix {
+        covariance: Covariance::from_standard_deviations::<meter>([0.1, 0.1, f64::INFINITY]),
+        ..near_zero
+    };
+    assert_eq!(result(TangentPlane::local(), without_height), Ok(()));
     assert_eq!(result(plane(), near_zero), Err(NavError::NearEarthCentre));
     assert!(matches!(
         result(TangentPlane::local(), nan),

@@ -219,6 +219,16 @@ fn an_other_fix_with_bad_numbers_is_refused_by_name() {
                 what: "position fix covariance",
             },
         ),
+        // It has no height, and an INS needs one.
+        (
+            PositionFix {
+                covariance: Covariance::from_standard_deviations::<length::meter>([1.0, 1.0, f64::INFINITY]),
+                ..position
+            },
+            NavError::NonFinite {
+                what: "position fix covariance",
+            },
+        ),
         (
             PositionFix {
                 covariance: Covariance::from_si(singular),
