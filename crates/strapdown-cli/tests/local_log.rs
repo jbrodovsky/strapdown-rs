@@ -16,6 +16,7 @@ use strapdown::{
 use strapdown_cli::config::{EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
 use strapdown_cli::log::{FlightTruth, LogError, LogItem, LogReader, LogWriter, repair};
 use strapdown_cli::replay::{NamedEstimator, ReplayError, replay_estimators, run};
+use strapdown_cli::score::{Withhold, score_withheld};
 use strapdown_physics::{
     DifferentialRover, ImuErrors, OdometryErrors, PoseErrors, RoverConfig, Seed, SensorErrors, SensorSuite,
     SimulatedPlant, VehicleId,
@@ -227,6 +228,9 @@ fn an_ins_is_not_replayed_without_a_place_on_the_earth() {
             assert!(matches!(error, ReplayError::LocalLog { .. }), "{error}");
             assert!(!folder.join("replay.mcap").exists());
         }
+        let every_second = Withhold::KeepEvery(Micros(1_000_000));
+        let error = score_withheld(&EstimatorConfig::new(EstimatorKind::Ekf), &log, every_second).unwrap_err();
+        assert!(matches!(error, ReplayError::LocalLog { .. }), "{error}");
     }
 }
 

@@ -660,9 +660,7 @@ pub fn run(config: &ReplayConfig) -> Result<Vec<Summary>, ReplayError> {
         estimator.check_named()?;
     }
     let Source::Recording { path, date, align } = &config.source;
-    if LogReader::open(path)?.is_local() {
-        return Err(ReplayError::LocalLog { path: path.clone() });
-    }
+    refuse_local(path)?;
     let changes = || FixChanges::new(config.withhold.as_ref(), config.corrupt.as_ref());
     let any_ins = config.estimator.iter().map(|estimator| {
         let new_estimator = |start: &StartState| -> Result<Box<dyn Estimator>, NavError> {
@@ -1034,6 +1032,14 @@ fn write_reports(name: &str, reports: Vec<MeasurementReport>, recorder: &mut Rec
     for report in reports {
         let name = name.to_owned();
         recorder.write(&LogItem::Report { name, report })?;
+    }
+    Ok(())
+}
+
+/// Refuses a log whose vehicles are nowhere on the Earth: an INS can't tell the gravity there.
+pub(crate) fn refuse_local(path: &Path) -> Result<(), ReplayError> {
+    if LogReader::open(path)?.is_local() {
+        return Err(ReplayError::LocalLog { path: path.to_owned() });
     }
     Ok(())
 }
