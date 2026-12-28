@@ -165,7 +165,7 @@ impl QuadPlane {
         ])
     }
 
-    /// Its weight at a place.
+    /// Its weight at a place on the Earth.
     pub fn weight(&self, position: &Vec3<Ecef, Position>) -> Force {
         self.mass.mass() * gravity(position).norm()
     }

@@ -31,7 +31,9 @@ use rand_distr::{Distribution, StandardUniform};
 use strapdown::nalgebra::Vector3;
 use strapdown::uom::si::f64::{Angle, Length, MassDensity, Time};
 use strapdown::uom::si::mass_density;
-use strapdown::{Ecef, Geodetic, LinearAcceleration, LinearVelocity, Micros, NavError, Ned, Position, Vec3};
+use strapdown::{
+    Ecef, Geodetic, LinearAcceleration, LinearVelocity, Ltp, Micros, NavError, Ned, Position, TangentPlane, Vec3,
+};
 
 use crate::environment::Place;
 use crate::sensors::check_magnitudes;
@@ -49,7 +51,7 @@ const GRAVITY: f64 = 9.806_65;
 /// Water with a flat or a wavy surface.
 #[derive(Debug, Clone)]
 pub struct Water {
-    /// The height of the still surface above the ellipsoid.
+    /// The height of the still surface above the ellipsoid, or above the origin of [local water](Earth::local).
     pub level: Length,
     /// The mass of a cubic metre.
     pub density: MassDensity,
@@ -87,6 +89,20 @@ impl Water {
         if density <= 0.0 {
             return Err(NavError::Invalid {
                 what: "density of the water",
+            });
+        }
+        Ok(())
+    }
+
+    /// Checks that the waves are on the Earth if the water is, and only then.
+    pub(crate) fn check_locality(&self, earth: &Earth) -> Result<(), NavError> {
+        if self
+            .waves
+            .as_ref()
+            .is_some_and(|waves| waves.is_local != earth.is_local)
+        {
+            return Err(NavError::Invalid {
+                what: "waves: on the Earth, but the environment isn't, or the other way round",
             });
         }
         Ok(())
@@ -151,6 +167,8 @@ pub struct Waves {
     origin: Vec3<Ecef, Position>,
     /// Where the waves go to: a direction along the surface at the origin, with the length 1.
     towards: Vector3<f64>,
+    /// Whether the origin is nowhere on the Earth.
+    is_local: bool,
     /// Of each plain wave, in m.
     amplitude: f64,
     /// The frequency in rad/s and the phase in rad of each.
@@ -172,6 +190,22 @@ impl Waves {
     /// negative, the period isn't more than zero, or the waves are so steep that they would break: higher than a seventh of
     /// their length.
     pub fn new(origin: Geodetic, towards: Angle, height: Length, period: Time, seed: Seed) -> Result<Self, NavError> {
+        Self::on_plane(TangentPlane::new(origin), towards, height, period, seed)
+    }
+
+    /// The same waves on a `plane`, near its origin. With a [local](TangentPlane::local) one, they are for a vehicle on
+    /// [local water](Earth::local).
+    ///
+    /// # Errors
+    ///
+    /// The same as [`new`](Self::new).
+    pub fn on_plane(
+        plane: TangentPlane,
+        towards: Angle,
+        height: Length,
+        period: Time,
+        seed: Seed,
+    ) -> Result<Self, NavError> {
         if !towards.value.is_finite() || !period.value.is_finite() {
             return Err(NavError::NonFinite { what: "waves" });
         }
@@ -188,7 +222,7 @@ impl Waves {
             });
         }
         let (sin, cos) = libm::sincos(towards.value);
-        let along: Vec3<Ned, Position> = Vec3::from_si(Vector3::new(cos, sin, 0.0));
+        let along: Vec3<Ltp, Position> = Vec3::from_si(Vector3::new(cos, sin, 0.0));
 
         let mut rng = Seed::single(seed.run).generator(WAVE_STREAM);
         let peak = TAU / period.value;
@@ -203,8 +237,9 @@ impl Waves {
             (frequency, TAU * turn)
         });
         Ok(Self {
-            origin: origin.to_ecef(),
-            towards: *(origin.ned_to_ecef() * along).si(),
+            origin: plane.to_ecef(&Vec3::zeros()),
+            towards: *(plane.axes() * along).si(),
+            is_local: plane.is_local(),
             // The variance of the surface is the square of a quarter of the significant height.
             amplitude: height.value / 4.0 * libm::sqrt(2.0 / f64::from(WAVE_COUNT)),
             plain,

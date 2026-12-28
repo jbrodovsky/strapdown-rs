@@ -105,6 +105,7 @@ fn flat_earth() -> Earth {
         rate: AngularVelocity::new::<angular_velocity::radian_per_second>(0.0),
         gravity: |_| Vec3::<_, LinearAcceleration>::from_si(Vector3::new(-GRAVITY, 0.0, 0.0)),
         height: |_| Ok(meters(HEIGHT)),
+        is_local: false,
     }
 }
 
