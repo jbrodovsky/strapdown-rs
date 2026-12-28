@@ -90,6 +90,12 @@ pub enum ReplayError {
         /// The log.
         path: PathBuf,
     },
+    /// The log is of a vehicle that is nowhere on the Earth, and the estimators of a config need a place on it.
+    #[error("{}: its vehicle is nowhere on the Earth, and an INS needs to know where on the Earth it is", path.display())]
+    LocalLog {
+        /// The log.
+        path: PathBuf,
+    },
     /// An estimator could not start, or could not use an event.
     #[error("estimator `{name}`, at {:.6} s: {cause}", time.as_seconds())]
     Estimator {

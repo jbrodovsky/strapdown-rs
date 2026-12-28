@@ -93,7 +93,11 @@ pub fn repair(cut: &Path, output: &Path) -> Result<Repaired, RepairError> {
         return Err(RepairError::SameFile { path: cut.to_owned() });
     }
     let (unfinished, file) = Unfinished::create(output)?;
-    let mut writer = LogWriter::start(unfinished.path(), file)?;
+    let mut writer = if reader.is_local() {
+        LogWriter::start_local(unfinished.path(), file)?
+    } else {
+        LogWriter::start(unfinished.path(), file)?
+    };
     let mut repaired = Repaired {
         path: output.to_owned(),
         items: 0,
