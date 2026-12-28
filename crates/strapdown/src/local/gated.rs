@@ -13,16 +13,16 @@ use uom::si::angle::radian;
 use uom::si::f64::Length;
 use uom::si::length::meter;
 
-use super::State;
 use super::history::Step;
 use super::models::{GroundModel, Number, NumberModel, Point, PointModel};
 use super::process::LocalProcess;
 use super::waiting::Aid;
+use super::{LocalConfig, State};
 use crate::baro::height_deviation;
 use crate::ins::{GateDecision, update_through_gate};
 use crate::planar::wrapped;
 use crate::{
-    AngularRate, BaroSample, Body, GateConfig, HeadingFix, NavError, Outcome, PositionFix, RangeSample, Vec3,
+    AngularRate, BaroSample, Body, GateConfig, HeadingFix, InsNoise, NavError, Outcome, PositionFix, RangeSample, Vec3,
     VelocityFix, pressure_height,
 };
 
@@ -66,6 +66,8 @@ impl Gates {
 #[derive(Clone, Debug)]
 pub(super) struct GatedFilter {
     filter: Ekf<State>,
+    /// The noise outside of gaps.
+    noise: InsNoise,
     gates: Option<Gates>,
     /// What the gyroscope read last, with its bias.
     gyro: Vec3<Body, AngularRate>,
@@ -74,10 +76,11 @@ pub(super) struct GatedFilter {
 }
 
 impl GatedFilter {
-    pub(super) fn new(mean: State, covariance: &Matrix16, gate: Option<&GateConfig>) -> Result<Self, NavError> {
+    pub(super) fn new(mean: State, covariance: &Matrix16, config: &LocalConfig) -> Result<Self, NavError> {
         Ok(Self {
             filter: filter(mean, covariance)?,
-            gates: gate.map(Gates::new).transpose()?,
+            noise: config.noise,
+            gates: config.gate.as_ref().map(Gates::new).transpose()?,
             gyro: Vec3::zeros(),
             knows_baro_bias: false,
         })
@@ -93,7 +96,12 @@ impl GatedFilter {
 
     /// Predicts through `step`. If that fails, nothing has changed.
     pub(super) fn predict(&mut self, step: &Step) -> Result<(), FilterError> {
-        self.filter.predict(&LocalProcess(step.noise), &step.motion)?;
+        let noise = InsNoise {
+            accel: step.noise.accel,
+            gyro: step.noise.gyro,
+            ..self.noise
+        };
+        self.filter.predict(&LocalProcess(noise), &step.motion)?;
         self.gyro = step.gyro;
         Ok(())
     }

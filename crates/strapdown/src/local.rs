@@ -49,16 +49,19 @@
 //!
 //! **Fixes may come late.** A camera needs a while to find a tag. The navigator remembers the last half second. For a
 //! measurement from then, it goes back, fuses it where it belongs, and repeats all that came after it. So the result is
-//! that of a measurement on time, also across a gap. What is older is reported as unused. A measurement from after the
-//! newest IMU sample waits for the sample that covers it.
+//! nearly that of a measurement on time, also across a gap. The difference is that the motion within one step of the
+//! filter counts as even: with a vibration of 30 m/s^2 at 45 Hz, the speed at the time of the fix can be off by up
+//! to 0.1 m/s. By the end of the step that is made up for, so no motion is lost. What is older is reported as unused. A
+//! measurement from after the newest IMU sample waits for the sample that covers it.
 //!
 //! - **The longer it was on its way, the more there is to repeat:** at least the time that it is late, and up to 50 ms
 //!   more. One that is newer than the last step of the filter costs nothing extra.
 //! - **The decision on a measurement is reported once.** A repetition judges the later ones anew, and may decide
 //!   otherwise.
-//! - **There is room for 256 measurements.** With more than 450 per second, the navigator remembers less than half a
-//!   second. After hundreds within a few milliseconds, it takes no late ones until the filter has stepped again.
-//! - **A navigator has about 82 kB.** Making or moving it needs as much of the stack, and several times that
+//! - **There is room for 256 measurements, and for 256 steps of the filter.** With more than 450 of either per second,
+//!   the navigator remembers less than half a second. After hundreds within a few milliseconds, it takes no late ones
+//!   until the filter has stepped again.
+//! - **A navigator has about 103 kB.** Making or moving it needs as much of the stack, and several times that
 //!   without optimization.
 //!
 //! # Wrong fixes
@@ -97,7 +100,7 @@ use crate::{
     NavError, NavSolution, NavState16, Ned, SensorEvent, SensorSample, StartState, Vec3,
 };
 use gated::GatedFilter;
-use history::{History, Step};
+use history::{History, ImuNoise, LATEST, Step};
 use waiting::{Aid, Stamped, Waiting};
 
 /// The state, whose position and velocity are along the axes of the room.
@@ -109,7 +112,8 @@ pub struct LocalConfig {
     /// The noise of the IMU, and how the biases change. Those of a magnetometer and the wind aren't used.
     pub noise: InsNoise,
     /// The least time from one step of the filter to the next, unless a measurement asks for one: more than zero. The
-    /// solution is new after every IMU sample all the same.
+    /// solution is new after every IMU sample all the same. With less than about 2 ms, the navigator [remembers
+    /// less](self#time) than half a second.
     pub filter_interval: Micros,
     /// Which measurements are rejected as outliers, or `None` to fuse every one.
     pub gate: Option<GateConfig>,
@@ -231,8 +235,7 @@ pub struct LocalNavigator {
     filter: GatedFilter,
     /// What the filter's belief is for.
     filter_time: Micros,
-    /// The motion from there to the present.
-    pending: Option<Step>,
+    /// The motion until the present, and what the filter was given.
     history: History,
     /// The end of the newest IMU sample, or of what has been made up for a gap.
     current: Micros,
@@ -267,12 +270,11 @@ impl LocalNavigator {
             }
         }
         let mean = mean.with_baro_bias(Length::default());
-        let filter = GatedFilter::new(mean, &start.covariance_on_local_plane()?, config.gate.as_ref())?;
+        let filter = GatedFilter::new(mean, &start.covariance_on_local_plane()?, &config)?;
         Ok(Self {
             history: History::new(start.time, &filter),
             filter,
             filter_time: start.time,
-            pending: None,
             current: start.time,
             previous: None,
             gap: None,
@@ -284,9 +286,10 @@ impl LocalNavigator {
     /// The state at the time of the [`solution`](Estimator::solution). Its position and velocity are along the axes of
     /// the room.
     pub fn state(&self) -> NavState16<f64> {
-        let mean = self.filter.mean();
-        self.pending
-            .map_or(mean, |step| mechanize_in::<OnLocalPlane, _, _, _>(&mean, &step.motion))
+        let pending = self.history.motion_since(self.filter_time);
+        pending.fold(self.filter.mean(), |state, motion| {
+            mechanize_in::<OnLocalPlane, _, _, _>(&state, &motion)
+        })
     }
 
     /// The covariance of the error of the state, in the order and the units of [`NavState`](crate::NavState). It is
@@ -389,12 +392,16 @@ impl LocalNavigator {
         if self.current < end {
             self.move_on(end, &rest, noise);
         }
-        let lag = self.current.since(self.filter_time).unwrap_or_default();
-        if lag >= self.config.filter_interval {
+        if self.lag() >= self.config.filter_interval {
             let predicted = self.predict_until(self.current);
             outcome = outcome.and(predicted);
         }
         outcome
+    }
+
+    /// How far the filter is behind the present.
+    fn lag(&self) -> Micros {
+        self.current.since(self.filter_time).unwrap_or_default()
     }
 
     /// Moves the present on to `end`, by `motion`. The filter follows later.
@@ -404,28 +411,21 @@ impl LocalNavigator {
             start: self.current,
             end,
             motion: *motion,
-            noise: *noise,
+            noise: ImuNoise {
+                accel: noise.accel,
+                gyro: noise.gyro,
+            },
             gyro: gyro.unwrap_or_else(Vec3::zeros),
         };
-        self.history.add_step(&step);
-        self.pending = Some(self.pending.map_or(step, |pending| pending.then(&step)));
+        self.history.add_step(&step, self.filter_time);
         self.current = end;
     }
 
     /// Brings the filter to `time`, which is no later than the present. If that fails, it stays where it is, and so it
     /// does from then on: it can't leave out the motion that it can't follow.
     fn predict_until(&mut self, time: Micros) -> Result<(), NavError> {
-        let Some(pending) = &self.pending else {
-            return Ok(());
-        };
-        let (step, rest) = pending.split(time);
-        if let Some(step) = step {
-            self.filter.predict(&step)?;
-            self.pending = rest;
-            self.filter_time = step.end;
-            self.history.arrive(step.end, &self.filter);
-        }
-        Ok(())
+        let followed = self.history.follow(&mut self.filter, &mut self.filter_time, time);
+        followed.map_err(NavError::from)
     }
 
     /// Fuses a measurement if its time has come, and keeps it if that is still ahead.
@@ -465,23 +465,29 @@ impl LocalNavigator {
     /// Fuses a measurement that the filter hasn't gone past yet. `None` if it shows nothing.
     fn fuse_in_turn(&mut self, stamped: &Stamped) -> Result<Option<GateDecision>, NavError> {
         self.predict_until(stamped.measured_at)?;
-        let decision = self.filter.fuse(&stamped.aid, self.config.floor)?;
-        if decision.is_some() {
-            self.history.add_aid(stamped);
-        }
-        Ok(decision)
+        let decision = self.filter.fuse(&stamped.aid, self.config.floor);
+        let shows_something = matches!(decision, Ok(Some(_)));
+        self.history
+            .stop(stamped.measured_at, shows_something.then_some(stamped.aid));
+        decision
     }
 
     /// Goes back to fuse a measurement. `None` if it shows nothing or is too old.
     fn fuse_late(&mut self, stamped: &Stamped) -> Result<Option<GateDecision>, NavError> {
-        let repeated = self.history.repeat_with(stamped, self.current, self.config.floor);
-        let Some(repeated) = repeated.transpose()? else {
+        let age = self.current.since(stamped.measured_at);
+        if age.is_none_or(|age| age > LATEST) {
+            return Ok(None);
+        }
+        // It only lags behind by more than that if it can't follow. Then no measurement helps it any more.
+        if self.lag() >= self.config.filter_interval {
+            self.predict_until(self.current)?;
+        }
+        let repeated = self.history.repeat_with(stamped, self.filter_time, self.config.floor);
+        let Some((filter, decision)) = repeated.transpose()? else {
             return Ok(None);
         };
-        self.filter = repeated.filter;
-        self.filter_time = self.current;
-        self.pending = None;
-        repeated.decision
+        self.filter = filter;
+        decision
     }
 }
 

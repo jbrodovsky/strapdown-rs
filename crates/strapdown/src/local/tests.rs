@@ -1001,7 +1001,7 @@ fn an_absurd_sample_ends_it_and_is_an_error_each_time() {
         };
         results.push(try_handle(&mut navigator, &sample).0);
     }
-    for at in [98_000, 101_000, 240_000] {
+    for at in [50_000, 98_000, 101_000, 240_000] {
         let (result, reports) = try_handle(&mut navigator, &event(at, heading(0.0)));
         assert!(matches!(result, Err(NavError::Filter(_))), "{at}: {result:?}");
         assert_eq!(reports, [(at, MeasurementKind::Heading(SOURCE), Outcome::Unused)]);
@@ -1042,8 +1042,8 @@ fn a_position_says_whether_it_has_a_height() {
 
 /// The documentation says so.
 #[test]
-fn it_has_about_82_kb() {
-    assert!((80_000..84_000).contains(&size_of::<LocalNavigator>()));
+fn it_has_about_103_kb() {
+    assert!((101_000..105_000).contains(&size_of::<LocalNavigator>()));
 }
 
 /// What an IMU with a sample every `interval` microseconds shows while the vehicle speeds up like this to the north.
@@ -1161,4 +1161,162 @@ fn the_health_doubts_a_height_that_nothing_measures() {
     for of_height in [range(2.0), baro(100.0)] {
         assert_eq!(doubted_with(&[flat, heading(0.0), of_height]), []);
     }
+}
+
+/// How far north the vehicle is at a time in microseconds, in m, and how fast it goes, in m/s. It is pushed to and fro
+/// with up to 4 m/s^2, and it vibrates with up to 30 m/s^2.
+fn shaken(at: u64) -> (f64, f64) {
+    let seconds = Micros(at).as_seconds();
+    let swing = |per_second: f64, most: f64| {
+        let rate = core::f64::consts::TAU * per_second;
+        let (sin, cos) = (rate * seconds).sin_cos();
+        (most / (rate * rate) * (1.0 - cos), most / rate * sin)
+    };
+    let (push, vibration) = (swing(0.8, 4.0), swing(45.0, 30.0));
+    (push.0 + vibration.0, push.1 + vibration.1)
+}
+
+/// The IMU sample of the shaken vehicle that ends then.
+fn shaken_imu(at: u64, interval: u64) -> SensorEvent {
+    let gained = shaken(at).1 - shaken(at.saturating_sub(interval)).1;
+    fast_imu(at, interval, gained / Micros(interval).as_seconds())
+}
+
+/// By how much the speed was off at worst, in m/s, in flights with exact fixes that say to have this deviation, and
+/// which flight that was: the interval of the IMU, that of the fixes, and how late they were, in microseconds. No fix
+/// may be rejected.
+fn worst_speed(deviation: f64, lates: &[u64]) -> (f64, [u64; 3]) {
+    let SensorSample::Position(fix) = position([0.0; 3], false) else {
+        panic!("a position");
+    };
+    let mut worst = (0.0_f64, [0; 3]);
+    for interval in [1_000, 2_500, 4_000] {
+        for between in [5_000_u64, 10_000, 33_000] {
+            for late in lates {
+                let mut navigator = navigator();
+                let mut next = between;
+                for at in (interval..=3_000_000).step_by(usize::try_from(interval).unwrap()) {
+                    handle(&mut navigator, &shaken_imu(at, interval));
+                    while next.saturating_add(*late) <= at {
+                        let fix = PositionFix {
+                            position: Vec3::from_si(Vector3::new(shaken(next).0, 0.0, -2.0)),
+                            covariance: Covariance::from_standard_deviations::<length::meter>([deviation; 3]),
+                            ..fix
+                        };
+                        let told = handle(&mut navigator, &event(next, SensorSample::Position(fix)));
+                        assert_eq!(told[0].2, Outcome::Accepted, "{interval} {between} {late}, at {at}");
+                        next = next.saturating_add(between);
+                    }
+                    let off = (navigator.solution().velocity.si().x - shaken(at).1).abs();
+                    if off > worst.0 {
+                        worst = (off, [interval, between, *late]);
+                    }
+                }
+            }
+        }
+    }
+    worst
+}
+
+const LATE: [u64; 6] = [2_000, 5_000, 7_000, 9_500, 12_000, 15_000];
+
+/// A fix that nobody could learn anything from must not change where the IMU says the vehicle goes, however late it is.
+#[test]
+fn late_fixes_without_worth_leave_the_speed_to_the_imu() {
+    let (off, flight) = worst_speed(1e5, &LATE);
+    assert!(off < 1e-6, "{off}, {flight:?}");
+}
+
+#[test]
+fn late_fixes_are_as_good_as_those_on_time_while_it_shakes() {
+    for lates in [&[0][..], &LATE] {
+        let (off, flight) = worst_speed(2e-3, lates);
+        assert!(off < 0.02, "{off}, {flight:?}");
+    }
+}
+
+/// Goes through a flight that is shaken and turns, with a gap and with sensors that come on time, late and in between
+/// the samples of the IMU, and shows `check` the navigator after each event.
+fn shaken_flight(interval: u64, mut check: impl FnMut(&LocalNavigator)) {
+    // How often each sensor measures, how late it is, and what it shows. The last range is while the vehicle is on its
+    // side, so it shows nothing then.
+    let sensors = [
+        (33_000_u64, 7_000, position([0.0; 3], true)),
+        (20_300, 61_000, position([0.02, 0.0, 0.0], false)),
+        (5_100, 0, heading(0.0)),
+        (12_700, 3_300, range(2.0)),
+        (50_000, 0, baro(100.0)),
+        (100_000, 400_000, position([3.0; 3], false)),
+    ];
+    let mut next = sensors.map(|(between, _, _)| between);
+    let mut navigator = navigator();
+    for at in (interval..=2_000_000).step_by(usize::try_from(interval).unwrap()) {
+        if (1_000_000..1_040_000).contains(&at) {
+            continue;
+        }
+        if at == 1_040_000 {
+            let begin = 1_000_000_u64.saturating_sub(interval);
+            handle(&mut navigator, &gap(begin, at.saturating_sub(interval)));
+        }
+        let SensorSample::Imu(mut sample) = shaken_imu(at, interval).sample else {
+            panic!("an IMU sample");
+        };
+        // It rolls onto its side and back.
+        let roll = match at {
+            1_300_000..1_500_000 => 7.0,
+            1_600_000..1_800_000 => -7.0,
+            _ => 0.0,
+        };
+        sample.angle = Vec3::from_si(Vector3::new(roll, 0.3, 0.1) * sample.interval.as_seconds());
+        handle(&mut navigator, &event(at, SensorSample::Imu(sample)));
+        check(&navigator);
+        for ((between, late, sample), next) in sensors.iter().zip(&mut next) {
+            while next.saturating_add(*late) <= at {
+                handle(&mut navigator, &event(*next, *sample));
+                check(&navigator);
+                *next = next.saturating_add(*between);
+            }
+        }
+    }
+}
+
+/// What makes sure that going back loses nothing and counts nothing twice: from wherever it starts, a repetition gets to
+/// the very same filter, to the last bit.
+#[test]
+fn a_repetition_without_a_new_measurement_changes_nothing() {
+    for interval in [1_000, 2_500, 4_000, 20_000] {
+        let mut events = 0_usize;
+        let mut repeated = 0;
+        shaken_flight(interval, |navigator| {
+            events += 1;
+            if !events.is_multiple_of(29) {
+                return;
+            }
+            let expected = std::format!("{:?}", navigator.filter);
+            // Each repetition brings the later snapshots up to date, so each needs a history of its own.
+            for first in 0..navigator.history.snapshots() {
+                let mut history = navigator.history.clone();
+                let found = history.repeat(first, usize::MAX, navigator.filter_time, navigator.config.floor);
+                let found = std::format!("{:?}", found.unwrap().0);
+                assert!(found == expected, "{interval}, event {events}, from snapshot {first}");
+                repeated += 1;
+            }
+        });
+        assert!(repeated > 100, "{repeated}");
+    }
+}
+
+/// Measurements between the steps cut them, and there has to be room for all the pieces.
+#[test]
+fn it_remembers_half_a_second_with_many_measurements_on_time() {
+    let mut navigator = navigator();
+    for at in (1_000..=2_000_000).step_by(1_000) {
+        handle(&mut navigator, &fast_imu(at, 1_000, 0.0));
+        // 435 per second, each at a time of its own.
+        for number in at.saturating_sub(1_000).div_ceil(2_300)..at.div_ceil(2_300) {
+            handle(&mut navigator, &event(number.saturating_mul(2_300), heading(0.0)));
+        }
+    }
+    let told = handle(&mut navigator, &event(1_500_000, position([0.0; 3], true)));
+    assert_eq!(told[0].2, Outcome::Accepted);
 }

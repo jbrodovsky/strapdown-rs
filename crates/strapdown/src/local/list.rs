@@ -28,9 +28,16 @@ impl<T, const N: usize> List<T, N> {
         self.items.get(index)?.as_ref()
     }
 
+    pub(super) fn get_mut(&mut self, index: usize) -> Option<&mut T> {
+        self.items.get_mut(index)?.as_mut()
+    }
+
+    pub(super) fn last(&self) -> Option<&T> {
+        self.get(self.len().checked_sub(1)?)
+    }
+
     pub(super) fn last_mut(&mut self) -> Option<&mut T> {
-        let last = self.len().checked_sub(1)?;
-        self.items.get_mut(last)?.as_mut()
+        self.get_mut(self.len().checked_sub(1)?)
     }
 
     pub(super) fn len(&self) -> usize {

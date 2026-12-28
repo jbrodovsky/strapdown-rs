@@ -48,11 +48,11 @@ cargo run --release -p strapdown-examples --example room
 ```
 
 ```text
- 1 s:   1.6 mm off, and states   1.2 mm
-20 s:   1.6 mm off, and states   1.1 mm
-21 s:  20.3 mm off, and states  16.9 mm
-22 s:  64.2 mm off, and states  54.1 mm
-25 s: 374.7 mm off, and states 345.1 mm
+ 1 s:   1.5 mm off, and states   1.2 mm
+20 s:   1.7 mm off, and states   1.1 mm
+21 s:  21.4 mm off, and states  17.0 mm
+22 s:  68.1 mm off, and states  54.3 mm
+25 s: 401.6 mm off, and states 345.7 mm
 ```
 
 Once the cameras lose it, the error grows, and so does what the navigator states. This is one run with a cheap IMU.
@@ -66,12 +66,12 @@ down:** `[0.03, 0.03, f64::INFINITY]`. `PositionFix::has_height` then says no. T
 ## Late and wrong fixes
 
 A camera or a lidar needs time to find the vehicle. Stamp the fix with when it was measured. **For one that is up to half a second
-late, the navigator goes back**, fuses it where it belongs, and repeats all that came after it. The result is that of a fix on
-time, also across a gap in the IMU data. An older one is reported as `Unused`.
+late, the navigator goes back**, fuses it where it belongs, and repeats all that came after it. The result is nearly
+that of a fix on time, also across a gap in the IMU data. An older one is reported as `Unused`.
 
-This takes memory and time. A navigator has 82 kB, so mind the stack of a microcontroller. The later a fix, the more there is to
-repeat: on a desktop computer, one that was 60 ms late took 50 µs more than one on time, and one that was 500 ms late 190 µs. There is room for
-256 measurements, so with more than 450 a second it remembers less than half a second.
+This takes memory and time. A navigator has 103 kB, so mind the stack of a microcontroller. The later a fix, the more there is to
+repeat: on a desktop computer, one that was 60 ms late took 15 µs more than one on time, and one that was 500 ms late 80 µs. There is room for
+256 measurements and 256 steps of the filter, so with more than 450 a second it remembers less than half a second.
 
 Every measurement passes a [gate](gates.md). A position that says that it `is_reference`, and every heading, has a way back when
 it was rejected five times in a row. All others are only rejected. So say `is_reference` of the source that you trust most.
@@ -83,9 +83,9 @@ time. The errors are the root of their mean square, from 5 s after the start:
 
 | | Along the floor | Height | Heading |
 |---|---|---|---|
-| motion capture, 100 a second, good to 2 mm and 0.6° | 1.1 mm | 0.7 mm | 0.07° |
+| motion capture, 100 a second, good to 2 mm and 0.6° | 1.1 mm | 0.6 mm | 0.07° |
 | the same, 60 ms late | 1.3 mm | 0.8 mm | 0.07° |
-| lidar without a height, 10 a second, good to 3 cm and 40 ms late, with a range finder and a barometer | 21 mm | 2.7 mm | 0.13° |
+| lidar without a height, 10 a second, good to 3 cm and 40 ms late, with a range finder and a barometer | 22 mm | 2.7 mm | 0.13° |
 
 After 5 s without fixes, it was off by 0.33 m with motion capture before, and by 0.52 m with the lidar. In all of these flights, the
 errors were as large as the navigator stated. They also were in simulated flights with fixes that were 200, 400 and 500 ms late, and no more than
