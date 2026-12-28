@@ -9,7 +9,12 @@ default:
     @just --list
 
 # Every CI job, in order.
-ci: fmt deny clippy test rustdoc user-guide bare-metal same-bits no-c package benchmarks viewer
+ci: fmt deny clippy test rustdoc user-guide bare-metal same-bits no-c package benchmarks viewer release-check
+
+# Release script regressions with fake Cargo and registry responses; never uploads.
+release-check:
+    bash -n .github/check-release.sh .github/publish-missing.sh
+    python3 -m unittest discover -s .github/tests
 
 # rustfmt: check formatting.
 fmt:
