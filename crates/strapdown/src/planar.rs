@@ -58,6 +58,13 @@
 //! - **The axes of the IMU are those of the vehicle:** forward, right and down.
 //! - **The vehicle is near the origin of its plane.** The plane is straight and the Earth isn't: 10 km away, it is 8 m
 //!   above the ground.
+//!
+//! # Without a place on the Earth
+//!
+//! A robot in a building needs no latitude. Its [plane](PlanarConfig::plane) can be a [local
+//! one](crate::TangentPlane::local), and all works as above, but the numbers of a [`NavSolution`] and of a
+//! [`PositionFix`] are then coordinates on the axes of that plane. **A GNSS fix is refused**, because nobody has said
+//! where on the Earth the plane is.
 
 mod drive;
 mod encoders;
@@ -124,7 +131,8 @@ pub struct PlanarStart {
 /// The settings of a [`PlanarNavigator`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlanarConfig {
-    /// The ground. Its origin should be at the height of the floor.
+    /// The ground. Its origin should be at the height of the floor. Without GNSS, it can be a
+    /// [local plane](TangentPlane::local), which is nowhere on the Earth.
     pub plane: TangentPlane,
     /// How hard the vehicle speeds up and brakes, as a standard deviation. Too small a number makes the solution lag
     /// behind, and too large a one makes it noisy.
@@ -269,7 +277,7 @@ impl Gates {
 /// Navigates a vehicle on flat ground with whatever shows how it moves. The [module](self) says how.
 ///
 /// It is an [`Estimator`], so whatever goes by a [`NavSolution`] works with it: an autopilot, a log. There, the vehicle
-/// is level and on the plane. [`pose`](Self::pose) has the same without the Earth.
+/// is level and on the plane. [`pose`](Self::pose) has the same as north, east and heading on the plane.
 ///
 /// # Examples
 ///
@@ -280,14 +288,13 @@ impl Gates {
 /// use strapdown::uom::si::f64::{Angle, AngularVelocity, Length, Velocity};
 /// use strapdown::uom::si::{angle, angular_velocity, length, velocity};
 /// use strapdown::{
-///     Covariance, DifferentialDrive, Estimator, Geodetic, LatitudeLongitude, Micros, PlanarConfig, PlanarNavigator,
-///     PlanarPose, PlanarStart, PositionFix, SensorEvent, SensorSample, SourceId, TangentPlane, Vec3, WheelNoise,
+///     Covariance, DifferentialDrive, Estimator, Micros, PlanarConfig, PlanarNavigator, PlanarPose, PlanarStart,
+///     PositionFix, SensorEvent, SensorSample, SourceId, TangentPlane, Vec3, WheelNoise,
 /// };
 ///
 /// let metres = Length::new::<length::meter>;
-/// // Any place will do for a room without GNSS.
-/// let equator = LatitudeLongitude { latitude: Angle::default(), longitude: Angle::default() };
-/// let plane = TangentPlane::new(Geodetic::new(equator, metres(0.0))?);
+/// // A room, wherever on the Earth it is.
+/// let plane = TangentPlane::local();
 /// let start = PlanarStart {
 ///     time: Micros(0),
 ///     pose: PlanarPose::default(),
@@ -679,7 +686,11 @@ impl PlanarNavigator {
     }
 
     fn handle_position(&mut self, measured_at: Micros, fix: &PositionFix) -> Result<Option<GateDecision>, NavError> {
-        fix.check()?;
+        if self.config.plane.is_local() {
+            fix.check_numbers()?;
+        } else {
+            fix.check()?;
+        }
         self.predict(measured_at)?;
         self.fuse_position(
             fix.position,
@@ -703,6 +714,11 @@ impl PlanarNavigator {
         fix: &GnssFix,
         report: &mut dyn FnMut(MeasurementReport),
     ) -> Result<(), NavError> {
+        if self.config.plane.is_local() {
+            let what = "gnss fix: the plane is nowhere on the Earth";
+            let refused = Err(NavError::Invalid { what });
+            return tell(MeasurementKind::GnssPosition, 2, measured_at, refused, report);
+        }
         fix.check()?;
         self.predict(measured_at)?;
         let lever_arm = self.config.gnss_lever_arm;
@@ -774,6 +790,8 @@ impl Estimator for PlanarNavigator {
     ///
     /// - [`NavError::NonFinite`] or [`NavError::Invalid`] if a number of the event can't be used, or
     ///   [`NavError::NearEarthCentre`]. The event then changes nothing.
+    /// - [`NavError::Invalid`] for a GNSS fix on a [local plane](TangentPlane::local), whatever is in it. That changes
+    ///   nothing either.
     /// - [`NavError::TimeMismatch`] if it was measured after it became available. That changes nothing either.
     /// - [`NavError::Filter`] if a step of the filter failed.
     ///

@@ -563,3 +563,141 @@ fn settings_that_make_no_sense_are_refused() {
     assert!(refused(config, certain));
     assert!(refused(config, start_at(f64::NAN, 0.0)));
 }
+
+// On a plane that is nowhere on the Earth.
+
+/// Every kind of event that shows something on a plane.
+fn events_on(plane: &TangentPlane, now: Micros) -> Vec<SensorEvent> {
+    let truth = CIRCLE.at(now);
+    let mut samples = Vec::from([CIRCLE.odometry(), CIRCLE.imu(0.01, Vector2::new(0.1, -0.15))]);
+    if now.0.is_multiple_of(200_000) {
+        let place = Vector3::new(truth.north + 0.004, truth.east - 0.003, -0.3);
+        samples.push(SensorSample::Position(PositionFix {
+            source: CEILING,
+            position: plane.to_ecef(&Vec3::from_si(place)),
+            covariance: Covariance::from_standard_deviations::<meter>([0.005; 3]),
+            lever_arm: Vec3::from_si(Vector3::new(0.0, 0.0, -0.3)),
+            is_reference: false,
+        }));
+        samples.push(CIRCLE.heading_fix(now));
+        samples.push(SensorSample::Velocity(VelocityFix {
+            source: CEILING,
+            velocity: Vec3::from_si(truth.velocity().push(0.0)),
+            covariance: Covariance::from_standard_deviations::<meter_per_second>([0.05; 3]),
+            lever_arm: Vec3::zeros(),
+        }));
+    }
+    samples.into_iter().map(|sample| event(now, sample)).collect()
+}
+
+fn navigator_on(plane: TangentPlane) -> PlanarNavigator {
+    PlanarNavigator::new(PlanarConfig::new(plane), start_at(0.0, 0.0)).unwrap()
+}
+
+/// A plane at the origin of its frame, and one that is somewhere else in it.
+fn local_planes() -> [TangentPlane; 2] {
+    let origin = Vec3::from_si(Vector3::new(12.0, -7.0, 1.5));
+    [TangentPlane::local(), TangentPlane::local_at(origin).unwrap()]
+}
+
+#[test]
+fn the_same_events_give_the_same_pose_on_a_local_plane() {
+    for local in local_planes() {
+        let (mut on_earth, mut nowhere) = (navigator_on(plane()), navigator_on(local));
+        for now in steps(20) {
+            for (event, same) in events_on(&plane(), now).iter().zip(&events_on(&local, now)) {
+                let (reports, others) = (handle(&mut on_earth, event), handle(&mut nowhere, same));
+                let outcomes = |reports: &[MeasurementReport]| -> Vec<_> {
+                    reports.iter().map(|report| (report.kind, report.outcome)).collect()
+                };
+                assert_eq!(outcomes(&reports), outcomes(&others));
+            }
+        }
+        let (pose, other) = (on_earth.pose(), nowhere.pose());
+        // The coordinates of the Earth are rounded to a nanometre.
+        assert!((pose.north - other.north).value.abs() < 1e-8, "{pose:?} {other:?}");
+        assert!((pose.east - other.east).value.abs() < 1e-8, "{pose:?} {other:?}");
+        assert!((pose.heading - other.heading).value.abs() < 1e-8, "{pose:?} {other:?}");
+    }
+}
+
+#[test]
+fn the_solution_on_a_local_plane_has_its_coordinates() {
+    for local in local_planes() {
+        let mut navigator = navigator_on(local);
+        for now in steps(5) {
+            for event in events_on(&local, now) {
+                handle(&mut navigator, &event);
+            }
+        }
+        let (solution, pose) = (navigator.solution(), navigator.pose());
+        let origin = local.to_ecef(&Vec3::zeros());
+        let expected = origin.si() + Vector3::new(pose.north.value, pose.east.value, 0.0);
+        assert_eq!(*solution.position.si(), expected);
+        let angles = (local.axes().inverse() * solution.attitude).roll_pitch_heading();
+        assert!((angles.heading - pose.heading).value.abs() < 1e-12, "{angles:?}");
+        assert!(angles.roll.value.abs() < 1e-12 && angles.pitch.value.abs() < 1e-12);
+        let course = CIRCLE.at(Micros(5_000_000)).velocity().push(0.0);
+        assert!(
+            (solution.velocity.si() - course).norm() < 0.02,
+            "{:?}",
+            solution.velocity
+        );
+    }
+}
+
+#[test]
+fn a_local_plane_refuses_gnss_and_changes_nothing() {
+    // One has coordinates that could be of the plane, and the other a place on the Earth.
+    let places = [Vec3::zeros(), plane().to_ecef(&Vec3::zeros())];
+    for (local, position) in local_planes()
+        .into_iter()
+        .flat_map(|plane| places.map(|place| (plane, place)))
+    {
+        let mut navigator = navigator_on(local);
+        handle(&mut navigator, &event(Micros(STEP), CIRCLE.odometry()));
+        let before = navigator.solution();
+        let fix = GnssFix {
+            position,
+            position_covariance: Covariance::from_standard_deviations::<meter>([0.02; 3]),
+            has_height: true,
+            velocity: FixVelocity::None,
+        };
+        let mut reports = Vec::new();
+        let result = navigator.handle(&event(Micros(2 * STEP), SensorSample::Gnss(fix)), &mut |report| {
+            reports.push(report);
+        });
+        let what = "gnss fix: the plane is nowhere on the Earth";
+        assert_eq!(result, Err(NavError::Invalid { what }));
+        let [report] = reports[..] else { panic!("{reports:?}") };
+        assert_eq!(
+            (report.kind, report.outcome),
+            (MeasurementKind::GnssPosition, Outcome::Unused)
+        );
+        assert_eq!(navigator.solution(), before);
+    }
+}
+
+#[test]
+fn a_position_without_a_place_is_only_for_a_local_plane() {
+    let fix = position_fix(Vector2::zeros(), Vector2::zeros());
+    let SensorSample::Position(fix) = fix else {
+        panic!("{fix:?}")
+    };
+    let near_zero = PositionFix {
+        position: Vec3::zeros(),
+        ..fix
+    };
+    let nan = PositionFix {
+        position: Vec3::from_si(Vector3::repeat(f64::NAN)),
+        ..fix
+    };
+    let result =
+        |plane, fix| navigator_on(plane).handle(&event(Micros(STEP), SensorSample::Position(fix)), &mut |_| {});
+    assert_eq!(result(TangentPlane::local(), near_zero), Ok(()));
+    assert_eq!(result(plane(), near_zero), Err(NavError::NearEarthCentre));
+    assert!(matches!(
+        result(TangentPlane::local(), nan),
+        Err(NavError::NonFinite { .. })
+    ));
+}
