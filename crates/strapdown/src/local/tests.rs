@@ -12,10 +12,10 @@ use uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_densi
 use super::{LocalConfig, LocalNavigator};
 use crate::{
     AccelBiasWalk, AccelNoise, AirspeedSample, BaroBiasWalk, BaroSample, Covariance, Estimator, FixVelocity,
-    GateConfig, GnssFix, GyroBiasWalk, GyroNoise, HeadingFix, ImuIncrement, InsNoise, MagBiasWalk, MagSample,
-    MeasurementKind, MeasurementReport, Micros, NavError, OdometrySample, Outcome, PositionFix, RangeSample, Reading,
-    RollPitchHeading, Rot, SensorEvent, SensorSample, SourceId, StartBiases, StartSigmas, StartState, TangentPlane,
-    Vec3, VelocityFix, WindWalk, standard_atmosphere,
+    GateConfig, GnssFix, GyroBiasWalk, GyroNoise, HeadingFix, HealthLimits, ImuIncrement, InsNoise, MagBiasWalk,
+    MagSample, MeasurementKind, MeasurementReport, Micros, NavError, NavHealth, NavQuantity, OdometrySample, Outcome,
+    PositionFix, RangeSample, Reading, RollPitchHeading, Rot, SensorEvent, SensorSample, SourceId, StartBiases,
+    StartSigmas, StartState, TangentPlane, Vec3, VelocityFix, WindWalk, standard_atmosphere,
 };
 
 const GRAVITY: f64 = 9.806_65;
@@ -1115,4 +1115,50 @@ fn a_burst_of_measurements_leaves_no_hole_in_the_motion() {
     let told = handle(&mut navigator, &event(30_000, heading(0.0)));
     assert_eq!(told[0].2, Outcome::Accepted);
     check(&navigator, 5.0);
+}
+
+/// The quantities that a [`NavHealth`] doubts after 90 s of these samples, five times a second.
+fn doubted_with(samples: &[SensorSample]) -> Vec<NavQuantity> {
+    let mut navigator = navigator();
+    let mut health = NavHealth::new(HealthLimits::default(), &navigator.solution()).unwrap();
+    for step in 1..=22_500 {
+        handle(&mut navigator, &imu(after(step)));
+        if step % 50 == 0 {
+            for sample in samples {
+                let event = event(after(step), *sample);
+                navigator
+                    .handle(&event, &mut |report| health.add_report(&report))
+                    .unwrap();
+            }
+        }
+        health.add_solution(&navigator.solution());
+    }
+    let now = navigator.solution().time;
+    let quantities = [
+        NavQuantity::Position,
+        NavQuantity::Height,
+        NavQuantity::Velocity,
+        NavQuantity::Tilt,
+        NavQuantity::Heading,
+    ];
+    let is_doubted = |quantity: &NavQuantity| health.check(*quantity, now).is_err();
+    quantities.into_iter().filter(is_doubted).collect()
+}
+
+#[test]
+fn the_health_doubts_a_height_that_nothing_measures() {
+    let SensorSample::Position(fix) = position([0.0; 3], true) else {
+        panic!("a position");
+    };
+    let flat = SensorSample::Position(PositionFix {
+        covariance: Covariance::from_standard_deviations::<length::meter>([0.02, 0.02, f64::INFINITY]),
+        ..fix
+    });
+    assert_eq!(doubted_with(&[SensorSample::Position(fix), heading(0.0)]), []);
+    // The velocity is that in all directions, and nothing shows how fast the vehicle climbs.
+    let unknown = [NavQuantity::Height, NavQuantity::Velocity];
+    assert_eq!(doubted_with(&[flat, heading(0.0)]), unknown);
+    for of_height in [range(2.0), baro(100.0)] {
+        assert_eq!(doubted_with(&[flat, heading(0.0), of_height]), []);
+    }
 }

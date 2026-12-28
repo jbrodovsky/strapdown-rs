@@ -40,9 +40,12 @@
 //! of a GNSS fix shows, and one of [`MeasurementKind::Velocity`] what its velocity shows, from the first one that is
 //! fused on. So a vehicle that has lost GNSS can still trust its position. All sources of a position are judged as one,
 //! and all of a velocity: if half of their last ten measurements were rejected, none of them counts. A position
-//! [without a height](crate::PositionFix::has_height) doesn't show one, and is judged apart from those that have one.
-//! The same goes for all positions in a [`PlanarNavigator`](crate::PlanarNavigator), which has no height. They don't
-//! show the heading, because many are too coarse for that. A [`MeasurementKind::Heading`] does, and
+//! [without a height](crate::PositionFix::has_height) is judged apart from those that have one, and doesn't show one.
+//! But a [`PlanarNavigator`](crate::PlanarNavigator) takes the height of the ground for granted, and states a variance of
+//! exactly zero for it. With such a solution, a position shows the height even if it has none, as nothing else is left to
+//! measure.
+//!
+//! Positions don't show the heading, because many are too coarse for that. A [`MeasurementKind::Heading`] does, and
 //! [`MeasurementKind::Odometry`] shows the velocity. A [`MeasurementKind::Range`] shows the height. A vehicle that
 //! [stands still](MeasurementKind::StandingStill) shows its velocity too, as a fix does. A [`MeasurementKind::Custom`]
 //! shows nothing here.
@@ -417,7 +420,8 @@ impl NavHealth {
     fn check_measured(&self, quantity: NavQuantity, now: Micros) -> Result<(), Doubt> {
         let records = || {
             let known = self.records.iter();
-            let other_places = self.other_places.iter().filter(|_| quantity != NavQuantity::Height);
+            let shows_places = quantity != NavQuantity::Height || self.deviations.is_height_given();
+            let other_places = self.other_places.iter().filter(move |_| shows_places);
             let other_positions = self.other_positions.iter().chain(other_places);
             let fixes = other_positions.chain(&self.other_velocities);
             let others = fixes
@@ -465,6 +469,11 @@ struct Deviations {
 }
 
 impl Deviations {
+    /// Whether the height is taken for granted, as on flat ground, and so needs nothing that measures it.
+    fn is_height_given(&self) -> bool {
+        self.height == Length::default()
+    }
+
     /// They are all NaN if a number of the solution is.
     fn of(solution: &NavSolution) -> Self {
         let (position, velocity) = (solution.position_covariance.si(), solution.velocity_covariance.si());

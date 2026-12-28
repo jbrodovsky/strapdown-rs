@@ -12,9 +12,9 @@ use uom::si::velocity::meter_per_second;
 use super::{PlanarConfig, PlanarNavigator, PlanarPose, PlanarStart};
 use crate::planar::state::PlanarState;
 use crate::{
-    Covariance, Estimator, FixVelocity, GateConfig, Geodetic, GnssFix, HeadingFix, ImuIncrement, LatitudeLongitude,
-    MeasurementKind, MeasurementReport, Micros, NavError, OdometrySample, Outcome, PositionFix, Reading, SensorEvent,
-    SensorSample, SourceId, TangentPlane, Vec3, VelocityFix,
+    Covariance, Estimator, FixVelocity, GateConfig, Geodetic, GnssFix, HeadingFix, HealthLimits, ImuIncrement,
+    LatitudeLongitude, MeasurementKind, MeasurementReport, Micros, NavError, NavHealth, NavQuantity, OdometrySample,
+    Outcome, PositionFix, Reading, SensorEvent, SensorSample, SourceId, TangentPlane, Vec3, VelocityFix,
 };
 
 const WHEELS: SourceId = SourceId(1);
@@ -711,4 +711,52 @@ fn a_position_without_a_place_is_only_for_a_local_plane() {
         result(TangentPlane::local(), nan),
         Err(NavError::NonFinite { .. })
     ));
+}
+
+const QUANTITIES: [NavQuantity; 5] = [
+    NavQuantity::Position,
+    NavQuantity::Height,
+    NavQuantity::Velocity,
+    NavQuantity::Tilt,
+    NavQuantity::Heading,
+];
+
+/// The quantities that a [`NavHealth`] doubts after 90 s at rest with these samples, 50 times a second.
+fn doubted_with(plane: TangentPlane, samples: &[SensorSample]) -> Vec<NavQuantity> {
+    let mut navigator = navigator_on(plane);
+    let mut health = NavHealth::new(HealthLimits::default(), &navigator.solution()).unwrap();
+    for at in steps(90).filter(|at| at.0.is_multiple_of(20_000)) {
+        for sample in samples {
+            navigator
+                .handle(&event(at, *sample), &mut |report| health.add_report(&report))
+                .unwrap();
+        }
+        health.add_solution(&navigator.solution());
+    }
+    let now = navigator.solution().time;
+    let is_doubted = |quantity: &NavQuantity| health.check(*quantity, now).is_err();
+    QUANTITIES.into_iter().filter(is_doubted).collect()
+}
+
+/// The ground holds the height and the tilt, so a robot whose position is seen has nothing to doubt.
+#[test]
+fn the_health_trusts_the_height_of_the_ground() {
+    for plane in [plane(), TangentPlane::local()] {
+        let SensorSample::Position(fix) = position_fix(Vector2::zeros(), Vector2::zeros()) else {
+            panic!("a position");
+        };
+        let fix = PositionFix {
+            position: plane.to_ecef(&Vec3::zeros()),
+            lever_arm: Vec3::zeros(),
+            ..fix
+        };
+        let flat = PositionFix {
+            covariance: Covariance::from_standard_deviations::<meter>([0.005, 0.005, f64::INFINITY]),
+            ..fix
+        };
+        for fix in [fix, flat] {
+            let samples = [SensorSample::Position(fix), heading_fix(0.0)];
+            assert_eq!(doubted_with(plane, &samples), [], "{fix:?}");
+        }
+    }
 }
