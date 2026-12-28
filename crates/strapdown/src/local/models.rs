@@ -1,11 +1,10 @@
-//! What the filter expects of each measurement, now or a little while ago.
+//! What the filter expects of each measurement.
 
 use estimate::FilterError;
 use estimate::model::{GaussianMeasurement, LinearizeMeasurement, MeasurementModel};
-use nalgebra::{Matrix1, Matrix3, SMatrix, Vector1, Vector3};
+use nalgebra::{Matrix1, Matrix2, Matrix3, SMatrix, Vector1, Vector2, Vector3};
 
 use super::State;
-use super::travel::Since;
 use crate::process::attitude_matrix;
 
 /// The cosine of 60 degrees. A vehicle that is tilted by more has its range finder off the floor beside it, and its
@@ -19,11 +18,12 @@ pub(super) enum Point {
     Velocity,
 }
 
-/// The position or the velocity of such a point, when it was measured.
+/// The position or the velocity of such a point.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct PointModel {
     pub(super) shown: Point,
-    pub(super) since: Since,
+    /// What the gyroscope reads, with its bias, in rad/s.
+    pub(super) gyro: Vector3<f64>,
     /// Forward, right and down of the vehicle.
     pub(super) lever_arm: Vector3<f64>,
     pub(super) covariance: Matrix3<f64>,
@@ -32,7 +32,7 @@ pub(super) struct PointModel {
 impl PointModel {
     /// How the lever arm makes the point move, along the axes of the body.
     fn swing(&self, state: &State) -> Vector3<f64> {
-        (self.since.gyro - state.gyro_bias().si()).cross(&self.lever_arm)
+        (self.gyro - state.gyro_bias().si()).cross(&self.lever_arm)
     }
 }
 
@@ -42,10 +42,9 @@ impl MeasurementModel<State> for PointModel {
 
 impl GaussianMeasurement<State> for PointModel {
     fn observe(&self, state: &State) -> Vector3<f64> {
-        let then = self.since.state(state);
         match self.shown {
-            Point::Position => then.position.si() + then.attitude.raw() * self.lever_arm,
-            Point::Velocity => then.velocity.si() + then.attitude.raw() * self.swing(state),
+            Point::Position => state.position.si() + state.attitude.raw() * self.lever_arm,
+            Point::Velocity => state.velocity.si() + state.attitude.raw() * self.swing(state),
         }
     }
 
@@ -56,8 +55,7 @@ impl GaussianMeasurement<State> for PointModel {
 
 impl LinearizeMeasurement<State> for PointModel {
     fn observation_jacobian(&self, state: &State) -> Result<SMatrix<f64, 3, 16>, FilterError> {
-        let then = self.since.state(state);
-        let attitude = attitude_matrix(&then);
+        let attitude = attitude_matrix(state);
         let mut jacobian = SMatrix::<f64, 3, 16>::zeros();
         let (first, beside) = match self.shown {
             Point::Position => (0, self.lever_arm),
@@ -70,7 +68,31 @@ impl LinearizeMeasurement<State> for PointModel {
         jacobian.fixed_view_mut::<3, 3>(0, first).fill_with_identity();
         let of_attitude = -(attitude * beside).cross_matrix();
         jacobian.fixed_view_mut::<3, 3>(0, 6).copy_from(&of_attitude);
-        Ok(jacobian * self.since.jacobian(state))
+        Ok(jacobian)
+    }
+}
+
+/// The same without its third number, for a sensor that finds no height.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct GroundModel(pub(super) PointModel);
+
+impl MeasurementModel<State> for GroundModel {
+    type Z = Vector2<f64>;
+}
+
+impl GaussianMeasurement<State> for GroundModel {
+    fn observe(&self, state: &State) -> Vector2<f64> {
+        self.0.observe(state).xy()
+    }
+
+    fn measurement_noise(&self, _: &State) -> Matrix2<f64> {
+        self.0.covariance.fixed_view::<2, 2>(0, 0).into_owned()
+    }
+}
+
+impl LinearizeMeasurement<State> for GroundModel {
+    fn observation_jacobian(&self, state: &State) -> Result<SMatrix<f64, 2, 16>, FilterError> {
+        Ok(self.0.observation_jacobian(state)?.fixed_rows::<2>(0).into_owned())
     }
 }
 
@@ -85,18 +107,17 @@ pub(super) enum Number {
     Heading,
 }
 
-/// The number that a sensor should have shown when it measured.
+/// The number that such a sensor should show.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct NumberModel {
     pub(super) shown: Number,
-    pub(super) since: Since,
     pub(super) variance: f64,
 }
 
 impl NumberModel {
-    /// Whether the vehicle was upright enough then for the sensor to show anything.
+    /// Whether the vehicle is upright enough for the sensor to show anything.
     pub(super) fn is_upright(&self, state: &State) -> bool {
-        let attitude = attitude_matrix(&self.since.state(state));
+        let attitude = attitude_matrix(state);
         match self.shown {
             Number::BaroHeight => true,
             Number::Range { .. } => attitude.m33 > STEEPEST,
@@ -104,35 +125,25 @@ impl NumberModel {
         }
     }
 
-    /// The number that the sensor should have shown, if the state is `now` at present.
-    pub(super) fn expected(&self, now: &State) -> f64 {
-        self.number(&self.since.state(now))
-    }
-
-    /// How [`expected`](Self::expected) changes with the state.
-    pub(super) fn expected_change(&self, now: &State) -> SMatrix<f64, 1, 16> {
-        self.row(&self.since.state(now)) * self.since.jacobian(now)
-    }
-
-    /// The number for the state of the time of the measurement.
-    fn number(&self, then: &State) -> f64 {
-        let height = -then.position.si().z;
-        let attitude = attitude_matrix(then);
+    /// The number that the sensor should show in this state.
+    pub(super) fn expected(&self, state: &State) -> f64 {
+        let height = -state.position.si().z;
+        let attitude = attitude_matrix(state);
         match self.shown {
-            Number::BaroHeight => height + then.baro_bias().unwrap_or_default().value,
+            Number::BaroHeight => height + state.baro_bias().unwrap_or_default().value,
             Number::Range { floor } => (height - floor) / attitude.m33,
             Number::Heading => libm::atan2(attitude.m21, attitude.m11),
         }
     }
 
-    /// How the number changes with the position, the attitude and the bias of the barometer of that state.
-    fn row(&self, then: &State) -> SMatrix<f64, 1, 16> {
-        let attitude = attitude_matrix(then);
+    /// How [`expected`](Self::expected) changes with the state.
+    pub(super) fn expected_change(&self, state: &State) -> SMatrix<f64, 1, 16> {
+        let attitude = attitude_matrix(state);
         let (of_height, of_attitude, of_bias) = match self.shown {
             Number::BaroHeight => (1.0, Vector3::zeros(), 1.0),
             Number::Range { .. } => {
                 let cosine = attitude.m33;
-                let slope = -self.number(then) / cosine;
+                let slope = -self.expected(state) / cosine;
                 let of_attitude = Vector3::new(attitude.m23, -attitude.m13, 0.0) * slope;
                 (1.0 / cosine, of_attitude, 0.0)
             }
@@ -178,9 +189,8 @@ mod tests {
     use uom::si::f64::Length;
     use uom::si::length::meter;
 
-    use super::super::travel::Travel;
-    use super::{Number, NumberModel, Point, PointModel, Since, State};
-    use crate::{Micros, Rot, Vec3};
+    use super::{GroundModel, Number, NumberModel, Point, PointModel, State};
+    use crate::{Rot, Vec3};
 
     fn state(tilt: Vector3<f64>) -> State {
         State::new(
@@ -192,12 +202,13 @@ mod tests {
         .with_baro_bias(Length::new::<meter>(12.0))
     }
 
-    /// A vehicle that turned at this rate for no time.
-    fn now() -> Since {
-        let mut travel = Travel::new(Micros(0));
-        let gyro = Vector3::new(1.0, -2.0, 0.5);
-        travel.go_on(Micros(0), Vec3::zeros(), Vec3::zeros(), gyro);
-        travel.since(Micros(0)).unwrap()
+    fn point(shown: Point, lever_arm: Vector3<f64>) -> PointModel {
+        PointModel {
+            shown,
+            gyro: Vector3::new(1.0, -2.0, 0.5),
+            lever_arm,
+            covariance: Matrix3::identity(),
+        }
     }
 
     fn assert_jacobian_matches<M, const R: usize>(name: &str, model: &M, state: &State)
@@ -221,32 +232,20 @@ mod tests {
         for tilt in [Vector3::new(0.3, -0.4, 1.7), Vector3::new(-0.5, 0.2, -2.5)] {
             let state = state(tilt);
             for shown in [Point::Position, Point::Velocity] {
-                let model = PointModel {
-                    shown,
-                    since: now(),
-                    lever_arm: Vector3::new(0.3, -0.1, 0.2),
-                    covariance: Matrix3::identity(),
-                };
+                let model = point(shown, Vector3::new(0.3, -0.1, 0.2));
                 assert_jacobian_matches("point", &model, &state);
+                assert_jacobian_matches("along the ground", &GroundModel(model), &state);
             }
             for shown in [Number::BaroHeight, Number::Range { floor: -1.0 }, Number::Heading] {
-                let model = NumberModel {
-                    shown,
-                    since: now(),
-                    variance: 1.0,
-                };
+                let model = NumberModel { shown, variance: 1.0 };
                 assert_jacobian_matches("number", &model, &state);
             }
         }
     }
 
     fn number(shown: Number, state: &State) -> f64 {
-        let model = NumberModel {
-            shown,
-            since: now(),
-            variance: 1.0,
-        };
-        model.number(state)
+        let model = NumberModel { shown, variance: 1.0 };
+        model.expected(state)
     }
 
     #[test]
@@ -264,11 +263,7 @@ mod tests {
     #[test]
     fn a_sensor_shows_nothing_of_a_vehicle_on_its_side() {
         let is_upright = |shown, tilt: Vector3<f64>| {
-            let model = NumberModel {
-                shown,
-                since: now(),
-                variance: 1.0,
-            };
+            let model = NumberModel { shown, variance: 1.0 };
             model.is_upright(&state(tilt))
         };
         let (roll, pitch) = (Vector3::x() * 1.2, Vector3::y() * 1.2);
@@ -285,12 +280,7 @@ mod tests {
 
     #[test]
     fn a_velocity_is_that_of_the_point_with_the_lever_arm() {
-        let model = PointModel {
-            shown: Point::Velocity,
-            since: now(),
-            lever_arm: Vector3::new(1.0, 0.0, 0.0),
-            covariance: Matrix3::identity(),
-        };
+        let model = point(Point::Velocity, Vector3::x());
         let found = model.observe(&state(Vector3::zeros()));
         // It turns by (0.9, -1.8, 0.45) rad/s without the bias.
         assert!((found - Vector3::new(1.0, 2.45, 2.3)).norm() < 1e-12, "{found}");

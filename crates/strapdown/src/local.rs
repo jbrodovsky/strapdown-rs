@@ -26,16 +26,18 @@
 //!
 //! # A position without a height
 //!
-//! A lidar that scans level finds only where on the map the vehicle is. **Give such a fix a height of zero, with a
-//! deviation of 1000 km**: a [`PositionFix`] then says nothing of the height, which the range
-//! finder and the barometer hold. 1 km isn't enough: at 100 Hz, an hour of such fixes says as much as one of 2 m. The
-//! [report](crate::MeasurementReport) of such a fix still says that it has three numbers, but its mean NIS is two.
+//! A lidar that scans level finds only where on the map the vehicle is. **Give such a fix an infinite deviation along
+//! down.** It then [has no height](crate::PositionFix::has_height): it is judged and fused as two numbers, and the
+//! [report](crate::MeasurementReport) says so. The range finder and the barometer have to hold the height.
 //!
 //! # The barometer and the range finder
 //!
 //! The pressure doesn't tell how high the floor of a room is. So **the first reading of the barometer says how far it
 //! is off**, given the height that the filter has then, and all later ones show changes from there. The weather and the
-//! air conditioning change the pressure too, which [`InsNoise::baro_bias`] allows for.
+//! air conditioning change the pressure too, which [`InsNoise::baro_bias`] allows for. No gate judges that first
+//! reading, because there is nothing yet to compare it with. If it was wrong, the later ones are rejected until the
+//! filter has become unsure of its height. So wait until the barometer has settled before you give the navigator its
+//! readings.
 //!
 //! The range finder measures to a level [`floor`](LocalConfig::floor). It is unused while the vehicle is tilted by more
 //! than 60 degrees. Above a table, its readings don't fit, and the gate rejects them.
@@ -45,18 +47,27 @@
 //! The IMU data have to be without holes, as for an [`Ins`](crate::Ins): each sample begins where the last one ended,
 //! and a hole is an error unless an [`ImuGap`](crate::SensorSample::ImuGap) says so. A gap is bridged as there.
 //!
-//! **Fixes may come late.** A camera needs a while to find a tag. A measurement that is up to half a second old is
-//! compared with where the vehicle was then, how fast it was, and which way it pointed: the navigator remembers what
-//! the IMU has shown since. This costs the same however late it is, and takes no filter that goes back. What is older
-//! is reported as unused. A measurement from after the newest IMU sample waits for the sample that covers it.
+//! **Fixes may come late.** A camera needs a while to find a tag. The navigator remembers the last half second. For a
+//! measurement from then, it goes back, fuses it where it belongs, and repeats all that came after it. So the result is
+//! that of a measurement on time, also across a gap. What is older is reported as unused. A measurement from after the
+//! newest IMU sample waits for the sample that covers it.
+//!
+//! - **The longer it was on its way, the more there is to repeat:** at least the time that it is late, and up to 50 ms
+//!   more. One that is newer than the last step of the filter costs nothing extra.
+//! - **The decision on a measurement is reported once.** A repetition judges the later ones anew, and may decide
+//!   otherwise.
+//! - **There is room for 256 measurements.** With more than 450 per second, the navigator remembers less than half a
+//!   second.
+//! - **A navigator has about 82 kB.** Making or moving it needs as much of the stack, and several times that
+//!   without optimization.
 //!
 //! # Wrong fixes
 //!
 //! Every measurement passes a [gate](GateConfig), if there is one. As in an `Ins`, a position that says that it
 //! [is a reference](crate::PositionFix::is_reference) forces its way in when it has been rejected for long. **Say so of
 //! the source that you trust most**, such as motion capture. Without a reference, a navigator that is wrong and sure of
-//! itself can take long to come back. A heading forces its way in too, because no other sensor here could bring it
-//! back. All others are only ever rejected.
+//! itself can take long to come back. A heading forces its way in too, whatever its source, because no other sensor
+//! here could bring it back. An [`Ins`](crate::Ins) never forces one. All others are only ever rejected.
 //!
 //! # What it takes for granted
 //!
@@ -66,34 +77,27 @@
 //!   the Earth turn, use an [`Ins`](crate::Ins).
 //! - **The axes of the IMU are those of the vehicle:** forward, right and down.
 
+mod gated;
+mod history;
+mod list;
 mod models;
 mod process;
-mod travel;
 mod waiting;
 
-use estimate::covariance::{Covariance as _, Dense};
-use estimate::filter::{Filter, Predict};
-use estimate::gate::{Gate, GateRecovery};
-use estimate::gaussian::Ekf;
-use nalgebra::{Const, Matrix3, SMatrix, Vector1, Vector3};
-use uom::si::angle::radian;
+use nalgebra::{Matrix3, SMatrix};
 use uom::si::f64::Length;
-use uom::si::length::meter;
 
-use crate::baro::height_deviation;
 use crate::gnss::is_finite;
-use crate::ins::{Gap, GateDecision, OpenGap, update_through_gate};
-use crate::planar::{tell, wrapped};
-use crate::state::{mechanize_in, remove_biases};
+use crate::ins::{Gap, GateDecision, OpenGap};
+use crate::planar::tell;
+use crate::state::mechanize_in;
 use crate::surroundings::{OnLocalPlane, Surroundings};
 use crate::{
-    BaroSample, Covariance, Estimator, GateConfig, HeadingFix, ImuIncrement, InsNoise, MeasurementKind,
-    MeasurementReport, Micros, Motion, NavError, NavSolution, NavState16, Ned, Outcome, PositionFix, RangeSample,
-    SensorEvent, SensorSample, StartState, VelocityFix, pressure_height,
+    Covariance, Estimator, GateConfig, ImuIncrement, InsNoise, MeasurementKind, MeasurementReport, Micros, Motion,
+    NavError, NavSolution, NavState16, Ned, SensorEvent, SensorSample, StartState, Vec3,
 };
-use models::{Number, NumberModel, Point, PointModel};
-use process::LocalProcess;
-use travel::{Since, Travel};
+use gated::GatedFilter;
+use history::{History, Step};
 use waiting::{Aid, Stamped, Waiting};
 
 /// The state, whose position and velocity are along the axes of the room.
@@ -137,35 +141,6 @@ impl LocalConfig {
             return Err(NavError::NonFinite { what: "floor" });
         }
         self.gate.as_ref().map_or(Ok(()), GateConfig::check)
-    }
-}
-
-/// The gates, one for each kind of measurement.
-#[derive(Clone, Debug)]
-struct Gates {
-    /// For the positions that are a reference.
-    reference: Gate<f64, Const<3>>,
-    position: Gate<f64, Const<3>>,
-    velocity: Gate<f64, Const<3>>,
-    heading: Gate<f64, Const<1>>,
-    height: Gate<f64, Const<1>>,
-    range: Gate<f64, Const<1>>,
-}
-
-impl Gates {
-    fn new(config: &GateConfig) -> Result<Self, NavError> {
-        let probability = config.probability;
-        let refused = |_| NavError::Invalid {
-            what: "gate probability",
-        };
-        Ok(Self {
-            reference: config.gate()?,
-            position: Gate::new(probability, GateRecovery::none()).map_err(refused)?,
-            velocity: Gate::new(probability, GateRecovery::none()).map_err(refused)?,
-            heading: config.gate()?,
-            height: Gate::new(probability, GateRecovery::none()).map_err(refused)?,
-            range: Gate::new(probability, GateRecovery::none()).map_err(refused)?,
-        })
     }
 }
 
@@ -253,13 +228,12 @@ impl Gates {
 #[derive(Clone, Debug)]
 pub struct LocalNavigator {
     config: LocalConfig,
-    filter: Ekf<State>,
-    gates: Option<Gates>,
-    travel: Travel,
+    filter: GatedFilter,
     /// What the filter's belief is for.
     filter_time: Micros,
     /// The motion from there to the present.
-    pending: Option<Motion>,
+    pending: Option<Step>,
+    history: History,
     /// The end of the newest IMU sample, or of what has been made up for a gap.
     current: Micros,
     /// The newest IMU sample.
@@ -267,8 +241,6 @@ pub struct LocalNavigator {
     /// A gap that no sample has come after yet.
     gap: Option<OpenGap>,
     waiting: Waiting,
-    /// Whether the barometer has said how far it is off.
-    knows_baro_bias: bool,
 }
 
 impl LocalNavigator {
@@ -295,17 +267,16 @@ impl LocalNavigator {
             }
         }
         let mean = mean.with_baro_bias(Length::default());
+        let filter = GatedFilter::new(mean, &start.covariance_on_local_plane()?, config.gate.as_ref())?;
         Ok(Self {
-            filter: filter(mean, &start.covariance_on_local_plane()?)?,
-            gates: config.gate.as_ref().map(Gates::new).transpose()?,
-            travel: Travel::new(start.time),
+            history: History::new(start.time, &filter),
+            filter,
             filter_time: start.time,
             pending: None,
             current: start.time,
             previous: None,
             gap: None,
             waiting: Waiting::default(),
-            knows_baro_bias: false,
             config,
         })
     }
@@ -313,19 +284,15 @@ impl LocalNavigator {
     /// The state at the time of the [`solution`](Estimator::solution). Its position and velocity are along the axes of
     /// the room.
     pub fn state(&self) -> NavState16<f64> {
-        let mean = self.mean();
+        let mean = self.filter.mean();
         self.pending
-            .map_or(mean, |motion| mechanize_in::<OnLocalPlane, _, _, _>(&mean, &motion))
+            .map_or(mean, |step| mechanize_in::<OnLocalPlane, _, _, _>(&mean, &step.motion))
     }
 
     /// The covariance of the error of the state, in the order and the units of [`NavState`](crate::NavState). It is
     /// that of the newest step of the filter, up to one [`filter_interval`](LocalConfig::filter_interval) ago.
     pub fn covariance(&self) -> SMatrix<f64, 16, 16> {
-        self.filter.belief().covariance().dense()
-    }
-
-    fn mean(&self) -> State {
-        *self.filter.belief().mean()
+        self.filter.covariance()
     }
 
     /// When the next IMU interval or gap must start.
@@ -383,15 +350,15 @@ impl LocalNavigator {
         report: &mut dyn FnMut(MeasurementReport),
     ) -> Result<(), NavError> {
         let sensors = self.config.noise;
-        let mut outcome = self.predict(&sensors);
-        let state = self.mean();
+        let mut outcome = self.predict_until(self.current);
+        let state = self.filter.mean();
         let gap = Gap::with_gravity(open, after, &state, OnLocalPlane::gravity(&state.position));
         let noise = gap.noise(&sensors);
         for (end, sample) in gap.samples(self.current, self.config.filter_interval) {
             let taken_in = self.take_in(end, &sample, &noise, report);
             outcome = outcome.and(taken_in);
         }
-        let predicted = self.predict(&noise);
+        let predicted = self.predict_until(self.current);
         outcome.and(predicted)
     }
 
@@ -411,47 +378,53 @@ impl LocalNavigator {
             let part = stamped.measured_at.since(self.current).unwrap_or_default();
             if Micros(0) < part && part < whole {
                 let (before, after) = rest.split(part.as_seconds() / whole.as_seconds());
-                self.move_on(stamped.measured_at, &before);
+                self.move_on(stamped.measured_at, &before, noise);
                 rest = after;
             } else if part == whole && whole > Micros(0) {
-                self.move_on(end, &rest);
+                self.move_on(end, &rest, noise);
             }
-            let fused = self.fuse(&stamped, noise, report);
+            let fused = self.fuse(&stamped, report);
             outcome = outcome.and(fused);
         }
         if self.current < end {
-            self.move_on(end, &rest);
+            self.move_on(end, &rest, noise);
         }
         let lag = self.current.since(self.filter_time).unwrap_or_default();
         if lag >= self.config.filter_interval {
-            let predicted = self.predict(noise);
+            let predicted = self.predict_until(self.current);
             outcome = outcome.and(predicted);
         }
         outcome
     }
 
-    /// Moves the present on to `time`, by `motion`. The filter follows later.
-    fn move_on(&mut self, time: Micros, motion: &Motion) {
-        let (rotation, velocity) = remove_biases(&self.mean(), motion);
-        self.travel.go_on(time, rotation, velocity, self.gyro());
-        self.pending = Some(self.pending.map_or(*motion, |pending| pending.then(motion)));
-        self.current = time;
+    /// Moves the present on to `end`, by `motion`. The filter follows later.
+    fn move_on(&mut self, end: Micros, motion: &Motion, noise: &InsNoise) {
+        let gyro = self.previous.map(|sample| sample.angle / sample.interval.as_time());
+        let step = Step {
+            start: self.current,
+            end,
+            motion: *motion,
+            noise: *noise,
+            gyro: gyro.unwrap_or_else(Vec3::zeros),
+        };
+        self.history.add_step(&step);
+        self.pending = Some(self.pending.map_or(step, |pending| pending.then(&step)));
+        self.current = end;
     }
 
-    /// What the gyroscope read over the newest sample, in rad/s.
-    fn gyro(&self) -> Vector3<f64> {
-        self.previous.map_or_else(Vector3::zeros, |sample| {
-            sample.angle.si() / sample.interval.as_seconds()
-        })
-    }
-
-    /// Brings the filter to the present. If that fails, the next step tries again.
-    fn predict(&mut self, noise: &InsNoise) -> Result<(), NavError> {
-        if let Some(motion) = &self.pending {
-            self.filter.predict(&LocalProcess(*noise), motion)?;
-            self.pending = None;
+    /// Brings the filter to `time`, which is no later than the present. If that fails, it stays where it is, and so it
+    /// does from then on: it can't leave out the motion that it can't follow.
+    fn predict_until(&mut self, time: Micros) -> Result<(), NavError> {
+        let Some(pending) = &self.pending else {
+            return Ok(());
+        };
+        let (step, rest) = pending.split(time);
+        if let Some(step) = step {
+            self.filter.predict(&step)?;
+            self.pending = rest;
+            self.filter_time = step.end;
+            self.history.arrive(step.end, &self.filter);
         }
-        self.filter_time = self.current;
         Ok(())
     }
 
@@ -464,8 +437,7 @@ impl LocalNavigator {
     ) -> Result<(), NavError> {
         let stamped = Stamped { measured_at, aid };
         if measured_at <= self.current {
-            let noise = self.config.noise;
-            return self.fuse(&stamped, &noise, report);
+            return self.fuse(&stamped, report);
         }
         if let Some(dropped) = self.waiting.insert(stamped) {
             report(dropped.unused());
@@ -474,23 +446,12 @@ impl LocalNavigator {
     }
 
     /// Fuses a measurement from no later than the present, and reports what became of it.
-    fn fuse(
-        &mut self,
-        stamped: &Stamped,
-        noise: &InsNoise,
-        report: &mut dyn FnMut(MeasurementReport),
-    ) -> Result<(), NavError> {
-        let Some(since) = self.travel.since(stamped.measured_at) else {
-            report(stamped.unused());
-            return Ok(());
+    fn fuse(&mut self, stamped: &Stamped, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
+        let fused = if stamped.measured_at >= self.filter_time {
+            self.fuse_in_turn(stamped)
+        } else {
+            self.fuse_late(stamped)
         };
-        let fused = self.predict(noise).and_then(|()| match &stamped.aid {
-            Aid::Position(fix) => self.fuse_position(fix, since).map(Some),
-            Aid::Velocity(fix) => self.fuse_velocity(fix, since).map(Some),
-            Aid::Heading(fix) => self.fuse_heading(fix, since),
-            Aid::Baro(sample) => self.fuse_height(sample, since).map(Some),
-            Aid::Range(sample) => self.fuse_range(sample, since),
-        });
         let unused = stamped.unused();
         tell(
             unused.kind,
@@ -501,119 +462,27 @@ impl LocalNavigator {
         )
     }
 
-    fn fuse_position(&mut self, fix: &PositionFix, since: Since) -> Result<GateDecision, NavError> {
-        let model = PointModel {
-            shown: Point::Position,
-            since,
-            lever_arm: *fix.lever_arm.si(),
-            covariance: *fix.covariance.si(),
-        };
-        let gate = self.gates.as_mut().map(|gates| {
-            if fix.is_reference {
-                &mut gates.reference
-            } else {
-                &mut gates.position
-            }
-        });
-        Ok(update_through_gate(&mut self.filter, gate, &model, fix.position.si())?)
-    }
-
-    fn fuse_velocity(&mut self, fix: &VelocityFix, since: Since) -> Result<GateDecision, NavError> {
-        let model = PointModel {
-            shown: Point::Velocity,
-            since,
-            lever_arm: *fix.lever_arm.si(),
-            covariance: *fix.covariance.si(),
-        };
-        let gate = self.gates.as_mut().map(|gates| &mut gates.velocity);
-        Ok(update_through_gate(&mut self.filter, gate, &model, fix.velocity.si())?)
-    }
-
-    /// `None` if the nose points so far up or down that there is no heading.
-    fn fuse_heading(&mut self, fix: &HeadingFix, since: Since) -> Result<Option<GateDecision>, NavError> {
-        let sigma = fix.sigma.get::<radian>();
-        let model = NumberModel {
-            shown: Number::Heading,
-            since,
-            variance: sigma * sigma,
-        };
-        if !model.is_upright(&self.mean()) {
-            return Ok(None);
+    /// Fuses a measurement that the filter hasn't gone past yet. `None` if it shows nothing.
+    fn fuse_in_turn(&mut self, stamped: &Stamped) -> Result<Option<GateDecision>, NavError> {
+        self.predict_until(stamped.measured_at)?;
+        let decision = self.filter.fuse(&stamped.aid, self.config.floor)?;
+        if decision.is_some() {
+            self.history.add_aid(stamped);
         }
-        // Of all the headings that mean the same, the nearest to what the filter expects.
-        let expected = model.expected(&self.mean());
-        let measured = expected + wrapped(fix.heading.get::<radian>() - expected).get::<radian>();
-        let gate = self.gates.as_mut().map(|gates| &mut gates.heading);
-        let decision = update_through_gate(&mut self.filter, gate, &model, &Vector1::new(measured))?;
-        Ok(Some(decision))
+        Ok(decision)
     }
 
-    /// `None` without a floor, or if the vehicle is tilted by so much that the sensor looks elsewhere.
-    fn fuse_range(&mut self, sample: &RangeSample, since: Since) -> Result<Option<GateDecision>, NavError> {
-        let Some(floor) = self.config.floor else {
+    /// Goes back to fuse a measurement. `None` if it shows nothing or is too old.
+    fn fuse_late(&mut self, stamped: &Stamped) -> Result<Option<GateDecision>, NavError> {
+        let repeated = self.history.repeat_with(stamped, self.current, self.config.floor);
+        let Some((filter, decision)) = repeated.transpose()? else {
             return Ok(None);
         };
-        let sigma = sample.sigma.get::<meter>();
-        let model = NumberModel {
-            shown: Number::Range {
-                floor: floor.get::<meter>(),
-            },
-            since,
-            variance: sigma * sigma,
-        };
-        if !model.is_upright(&self.mean()) {
-            return Ok(None);
-        }
-        let gate = self.gates.as_mut().map(|gates| &mut gates.range);
-        let measured = Vector1::new(sample.distance.get::<meter>());
-        Ok(Some(update_through_gate(&mut self.filter, gate, &model, &measured)?))
+        self.filter = filter;
+        self.filter_time = self.current;
+        self.pending = None;
+        decision
     }
-
-    fn fuse_height(&mut self, sample: &BaroSample, since: Since) -> Result<GateDecision, NavError> {
-        let height = pressure_height(sample.pressure)?;
-        let sigma = height_deviation(height, sample.sigma)?.get::<meter>();
-        let model = NumberModel {
-            shown: Number::BaroHeight,
-            since,
-            variance: sigma * sigma,
-        };
-        if !self.knows_baro_bias {
-            self.learn_baro_bias(height, &model)?;
-            self.knows_baro_bias = true;
-            return Ok(GateDecision {
-                outcome: Outcome::Accepted,
-                nis: 0.0,
-            });
-        }
-        let gate = self.gates.as_mut().map(|gates| &mut gates.height);
-        let measured = Vector1::new(height.get::<meter>());
-        Ok(update_through_gate(&mut self.filter, gate, &model, &measured)?)
-    }
-
-    /// Takes the first reading of the barometer for the height that the filter has, and the rest for the bias. This is
-    /// what an update does if nothing was known of the bias, but without the rounding that a huge variance would bring.
-    fn learn_baro_bias(&mut self, height: Length, model: &NumberModel) -> Result<(), NavError> {
-        const BIAS: usize = 15;
-        let mean = self.mean().with_baro_bias(Length::default());
-        let bias = height - Length::new::<meter>(model.expected(&mean));
-        // The bias is wrong by the noise, and by as much as the height is wrong the other way.
-        let mut errors = SMatrix::<f64, 16, 16>::identity();
-        let of_height = model.expected_change(&mean).map(|change| -change);
-        errors.fixed_view_mut::<1, 16>(BIAS, 0).copy_from(&of_height);
-        errors.fixed_view_mut::<1, 1>(BIAS, BIAS).fill(0.0);
-        let mut covariance = errors * self.covariance() * errors.transpose();
-        covariance
-            .fixed_view_mut::<1, 1>(BIAS, BIAS)
-            .add_scalar_mut(model.variance);
-        let symmetric = (covariance + covariance.transpose()) * 0.5;
-        self.filter = filter(mean.with_baro_bias(bias), &symmetric)?;
-        Ok(())
-    }
-}
-
-/// The filter with this belief.
-fn filter(mean: State, covariance: &SMatrix<f64, 16, 16>) -> Result<Ekf<State>, NavError> {
-    Ok(Ekf::new(mean, Dense::new(*covariance)?)?.with_covariance_reset(true))
 }
 
 /// The part of the covariance for three states from `first` on. The axes of the room are north, east and down.
@@ -638,7 +507,9 @@ impl Estimator for LocalNavigator {
     /// - [`NavError::Invalid`] for any GNSS fix, which is reported as [`Outcome::Unused`].
     ///
     /// [`NavError::Filter`] means that a step of the filter failed. A measurement that needed it is reported as unused,
-    /// the rest of the event is handled, and the first error is returned.
+    /// the rest of the event is handled, and the first error is returned. If it was a prediction, such as after an IMU
+    /// sample with an absurd number, **the filter stays behind for good**, and every event that needs it fails: make a
+    /// new navigator.
     fn handle(&mut self, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
         let at = event.measured_at;
         let mut leave = |kind, degrees_of_freedom| {

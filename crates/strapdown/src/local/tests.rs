@@ -4,6 +4,7 @@ use std::vec::Vec;
 
 use core::num::NonZeroU32;
 
+use estimate::manifold::Manifold;
 use nalgebra::{Matrix3, Vector3};
 use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Velocity};
 use uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, velocity};
@@ -721,7 +722,7 @@ fn a_position_without_a_height_leaves_the_height_alone() {
         SensorSample::Position(PositionFix {
             source: SOURCE,
             position: Vec3::from_si(Vector3::new(north, 0.0, 0.0)),
-            covariance: Covariance::from_standard_deviations::<length::meter>([0.02, 0.02, 1e6]),
+            covariance: Covariance::from_standard_deviations::<length::meter>([0.02, 0.02, f64::INFINITY]),
             lever_arm: Vec3::zeros(),
             is_reference: true,
         })
@@ -896,4 +897,151 @@ fn settings_and_starts_that_cannot_be_are_refused_by_name() {
         refused(config, StartState { sigmas, ..start }),
         invalid("start tilt sigma")
     );
+}
+
+/// Everything that a flight with a turn, a gap and all kinds of sensors gives, with what is late by so much from the
+/// `first` one on.
+fn with_all_sensors(late: u64) -> (LocalNavigator, Vec<Told>) {
+    let mut navigator = navigator();
+    let mut told = Vec::new();
+    let mut on_its_way: Vec<SensorEvent> = Vec::new();
+    for step in 1..=500_u64 {
+        let end = after(step);
+        // No data from 1.2 s to 1.28 s.
+        if (301..=320).contains(&step) {
+            continue;
+        }
+        if step == 321 {
+            told.extend(handle(&mut navigator, &gap(after(300), after(320))));
+        }
+        let interval = Micros(STEP);
+        let seconds = interval.as_seconds();
+        let sample = ImuIncrement {
+            angle: Vec3::from_si(Vector3::new(0.0, 0.0, 0.7) * seconds),
+            velocity: Vec3::from_si(Vector3::new(0.3, -0.2, -GRAVITY) * seconds),
+            interval,
+        };
+        told.extend(handle(&mut navigator, &event(end, SensorSample::Imu(sample))));
+        // These are never late.
+        if step % 3 == 0 {
+            told.extend(handle(&mut navigator, &event(end, range(2.0))));
+            told.extend(handle(&mut navigator, &event(end, baro(545.0))));
+        }
+        if step % 5 == 0 {
+            on_its_way.push(event(end, heading(0.7 * Micros(end).as_seconds().to_degrees())));
+            // In between two samples, and one of them is wrong.
+            let off = if step == 200 { 3.0 } else { 0.0 };
+            on_its_way.push(event(end.saturating_sub(1_000), position([off; 3], false)));
+        }
+        while let Some(first) = on_its_way.first().copied()
+            && first.measured_at.0.saturating_add(late) <= end.min(after(480))
+        {
+            on_its_way.remove(0);
+            told.extend(handle(&mut navigator, &first));
+        }
+    }
+    for event in on_its_way {
+        told.extend(handle(&mut navigator, &event));
+    }
+    told.sort_by_key(|(at, kind, _)| (*at, std::format!("{kind:?}")));
+    (navigator, told)
+}
+
+#[test]
+fn it_makes_the_same_of_measurements_however_late_they_are() {
+    let (on_time, told_on_time) = with_all_sensors(0);
+    for late in [2_000, 30_000, 60_000, 170_000, 400_000] {
+        let (navigator, told) = with_all_sensors(late);
+        assert_eq!(told.len(), told_on_time.len());
+        assert!(told.iter().all(|(_, _, outcome)| *outcome != Outcome::Unused));
+        // How the steps are cut makes a little difference.
+        let state = navigator.state().boxminus(&on_time.state()).amax();
+        assert!(state < 1e-4, "{late}: {state:e}");
+        for index in 0..16 {
+            let [found, expected] = [&navigator, &on_time].map(|navigator| navigator.covariance()[(index, index)]);
+            assert!(
+                (found / expected - 1.0).abs() < 0.01,
+                "{late}, {index}: {found:e} {expected:e}"
+            );
+        }
+    }
+}
+
+#[test]
+fn with_more_measurements_than_fit_it_remembers_less() {
+    let mut navigator = navigator();
+    for step in 1..=250 {
+        handle(&mut navigator, &imu(after(step)));
+        for _ in 0..5 {
+            handle(&mut navigator, &event(after(step), range(2.0)));
+        }
+    }
+    // 1250 per second.
+    let mut at = |back: u64| handle(&mut navigator, &event(after(250 - back), position([0.0; 3], true)))[0].2;
+    assert_eq!(at(120), Outcome::Unused);
+    assert_eq!(at(30), Outcome::Accepted);
+}
+
+/// A sample with an absurd number is one that the filter can't follow, and it can't leave it out either.
+#[test]
+fn an_absurd_sample_ends_it_and_is_an_error_each_time() {
+    let mut navigator = navigator();
+    stand_until(&mut navigator, 100_000);
+    let absurd = ImuIncrement {
+        angle: Vec3::zeros(),
+        velocity: Vec3::from_si(Vector3::new(1e300, 0.0, 0.0)),
+        interval: Micros(STEP),
+    };
+    let mut results = Vec::new();
+    for step in 26..=60 {
+        let sample = if step == 26 {
+            event(after(26), SensorSample::Imu(absurd))
+        } else {
+            imu(after(step))
+        };
+        results.push(try_handle(&mut navigator, &sample).0);
+    }
+    for at in [98_000, 101_000, 240_000] {
+        let (result, reports) = try_handle(&mut navigator, &event(at, heading(0.0)));
+        assert!(matches!(result, Err(NavError::Filter(_))), "{at}: {result:?}");
+        assert_eq!(reports, [(at, MeasurementKind::Heading(SOURCE), Outcome::Unused)]);
+    }
+    assert!(results[5..].iter().all(Result::is_err), "{results:?}");
+}
+
+#[test]
+fn a_position_says_whether_it_has_a_height() {
+    let with_deviations = |deviations| {
+        let SensorSample::Position(fix) = position([0.0; 3], false) else {
+            panic!("a position");
+        };
+        SensorSample::Position(PositionFix {
+            covariance: Covariance::from_standard_deviations::<length::meter>(deviations),
+            ..fix
+        })
+    };
+    let mut navigator = navigator();
+    let mut numbers = Vec::new();
+    for deviations in [[0.1; 3], [0.1, 0.1, f64::INFINITY]] {
+        let sample = with_deviations(deviations);
+        for at in [0, STEP] {
+            navigator
+                .handle(&event(at, sample), &mut |report| {
+                    numbers.push(report.degrees_of_freedom);
+                })
+                .unwrap();
+        }
+    }
+    navigator
+        .handle(&imu(STEP), &mut |report| numbers.push(report.degrees_of_freedom))
+        .unwrap();
+    assert_eq!(numbers, [3, 2, 3, 2]);
+    let nowhere = with_deviations([f64::INFINITY, 0.1, f64::INFINITY]);
+    assert!(try_handle(&mut navigator, &event(0, nowhere)).0.is_err());
+}
+
+/// The documentation says so.
+#[test]
+fn it_has_about_82_kb() {
+    assert!((80_000..84_000).contains(&size_of::<LocalNavigator>()));
 }

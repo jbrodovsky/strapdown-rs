@@ -139,10 +139,11 @@ impl Setup {
                 if self.is_flat {
                     let position = fix.position.si();
                     fix.position = Vec3::from_si(Vector3::new(position.x, position.y, 0.0));
-                    let along_floor = meters(self.position);
-                    let deviations = [along_floor, along_floor, Length::new::<length::kilometer>(1_000.0)];
-                    fix.covariance =
-                        Covariance::from_standard_deviations::<length::meter>(deviations.map(|sigma| sigma.value));
+                    fix.covariance = Covariance::from_standard_deviations::<length::meter>([
+                        self.position,
+                        self.position,
+                        f64::INFINITY,
+                    ]);
                 }
             }
             SensorSample::Heading(_) => {}
@@ -465,7 +466,6 @@ fn fixes_that_are_60_ms_late_are_nearly_as_good() {
 fn a_level_lidar_a_range_finder_and_a_barometer_are_enough() {
     let flights = fly_all(&LIDAR);
     assert_accurate(&flights, [0.03, 0.004, 0.2]);
-    // Its third number says nothing.
     assert_nis(&flights, MeasurementKind::Position(TRACKER), 2.0);
     assert_nis(&flights, MeasurementKind::Range, 1.0);
     assert_nis(&flights, MeasurementKind::BaroHeight, 1.0);
