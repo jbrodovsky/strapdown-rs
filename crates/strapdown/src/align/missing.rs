@@ -151,7 +151,8 @@ impl fmt::Display for HiddenMovement {
             ),
             Self::Distance(distance) => write!(
                 f,
-                "its fixes say that it is {:.0} m from where it came to stand",
+                "its fixes say that it is {:.*} m from where it came to stand",
+                decimals(*distance),
                 distance.get::<meter>()
             ),
             Self::FieldChange(change) => write!(
@@ -183,6 +184,11 @@ const fn full_seconds(time: Micros) -> u64 {
     time.0 / 1_000_000
 }
 
+/// With how many decimals a distance is said. Motion capture finds a few centimetres, which aren't "0 m".
+fn decimals(distance: Length) -> usize {
+    if distance.get::<meter>() < 10.0 { 2 } else { 0 }
+}
+
 impl SensorProblem {
     /// Says it of `sensor`.
     fn write_for(self, f: &mut fmt::Formatter<'_>, sensor: &dyn fmt::Display) -> fmt::Result {
@@ -196,7 +202,8 @@ impl SensorProblem {
             ),
             Self::Disagrees(distance) => write!(
                 f,
-                "{sensor} disagrees with itself: for a moment it was {:.0} m off the rest of the last {} s",
+                "{sensor} disagrees with itself: for a moment it was {:.*} m off the rest of the last {} s",
+                decimals(distance),
                 distance.get::<meter>(),
                 full_seconds(STOOD_ENOUGH)
             ),
