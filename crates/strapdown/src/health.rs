@@ -36,13 +36,14 @@
 //!
 //! # Fixes that aren't from GNSS
 //!
-//! A [`PositionFix`](crate::PositionFix), or any other report of [`MeasurementKind::Position`], shows what the position of
-//! a GNSS fix shows, and one of [`MeasurementKind::Velocity`] what its velocity shows, from the first one that is fused
-//! on. So a vehicle that has lost GNSS can still trust its position. All sources of a position are judged as one, and all
-//! of a velocity: if half of their last ten measurements were rejected, none of them counts. They don't show the heading,
-//! because many are too coarse for that. A [`MeasurementKind::Heading`] does, and [`MeasurementKind::Odometry`] shows the
-//! velocity. A [`MeasurementKind::Range`] shows the height. A vehicle that [stands still](MeasurementKind::StandingStill) shows its velocity too, as a fix does. A
-//! [`MeasurementKind::Custom`] shows nothing here.
+//! A [`PositionFix`](crate::PositionFix), or any other report of [`MeasurementKind::Position`], shows what the position
+//! of a GNSS fix shows, and one of [`MeasurementKind::Velocity`] what its velocity shows, from the first one that is
+//! fused on. So a vehicle that has lost GNSS can still trust its position. All sources of a position are judged as one,
+//! and all of a velocity: if half of their last ten measurements were rejected, none of them counts. They don't show
+//! the heading, because many are too coarse for that. A [`MeasurementKind::Heading`] does, and
+//! [`MeasurementKind::Odometry`] shows the velocity. A [`MeasurementKind::Range`] shows the height. A vehicle that
+//! [stands still](MeasurementKind::StandingStill) shows its velocity too, as a fix does. A [`MeasurementKind::Custom`]
+//! shows nothing here.
 //!
 //! # What it can't see
 //!

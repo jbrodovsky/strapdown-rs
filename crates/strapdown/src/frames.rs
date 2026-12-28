@@ -677,10 +677,10 @@ impl<Source: Frame, Target: Frame, Q: Quantity> Mul<Vec3<Source, Q>> for Rot<Sou
 /// coordinates along the axes of the plane, and a `Rot<Body, Ecef>` is the attitude relative to those.
 /// [`to_ecef`](Self::to_ecef) and [`to_local`](Self::to_local) only add and subtract the origin.
 ///
-/// A [`PlanarNavigator`](crate::PlanarNavigator) and a [`LocalNavigator`](crate::LocalNavigator) work on such a plane. What needs a place on the Earth doesn't: a
-/// [`GnssFix`](crate::GnssFix), an [`Ins`](crate::Ins), [`gravity`](crate::gravity) and [`Geodetic::from_ecef`]. That
-/// one refuses coordinates within 50 km of zero, but takes larger ones for a place, so ask [`is_local`](Self::is_local)
-/// first.
+/// A [`PlanarNavigator`](crate::PlanarNavigator) and a [`LocalNavigator`](crate::LocalNavigator) work on such a plane.
+/// What needs a place on the Earth doesn't: a [`GnssFix`](crate::GnssFix), an [`Ins`](crate::Ins),
+/// [`gravity`](crate::gravity) and [`Geodetic::from_ecef`]. That one refuses coordinates within 50 km of zero, but
+/// takes larger ones for a place, so ask [`is_local`](Self::is_local) first.
 ///
 /// # Examples
 ///

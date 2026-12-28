@@ -38,7 +38,7 @@ This crate is part of strapdown v2, which is in development on the `v2` branch o
 - `Launcher`, a rail that brings a fixed-wing aircraft up to flying speed. The aircraft lies still on it until it is
   launched;
 - `Environment`, with what is around that body: gravity and air (`Earth`), wind that is steady, changes with
-  the height or has gusts (`Wind`), and the magnetic field;
+  the height or has gusts (`Wind`), and the magnetic field. `Earth::local` is for a room, a hall or a pool that is nowhere on the Earth;
 - `Simulator`, which joins `FlightDynamics` and `SensorSuite` into one vehicle that flies. It implements
   `strapdown::Plant`: it gives sensor events and takes commands, so an autopilot can fly it. The `hover` program
   in `strapdown-examples` has the smallest one that does. It is also a `SimulatedPlant`, which tells a test or a

@@ -15,7 +15,8 @@
 //! grip = -(stiffness s + damping v)        along the ground, and never more than friction * push
 //! ```
 //!
-//! Up is square to the ellipsoid, or to the [local plane](crate::Earth::local). A point that isn't below the ground has neither force.
+//! Up is square to the ellipsoid, or to the [local plane](crate::Earth::local). A point that isn't below the ground has
+//! neither force.
 //!
 //! A [wheel](ContactPoint::wheel) has no grip from here, because a tyre holds on in another way than a foot. Its airframe
 //! works out what the tyre does, from how hard the ground [pushes](ContactPoint::touch). The [`Car`](crate::Car) does so.

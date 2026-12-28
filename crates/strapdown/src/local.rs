@@ -16,9 +16,9 @@
 //! | Distance to the floor | range finder that looks down | [`Range`](crate::SensorSample::Range) |
 //! | Changes of the height | barometer | [`Baro`](crate::SensorSample::Baro) |
 //!
-//! An IMU alone loses its position within seconds. **Something has to show the position, and something the height.** The
-//! heading shows by itself whenever the vehicle speeds up or slows down between position fixes, but in a hover, only
-//! heading fixes show it.
+//! An IMU alone loses its position within seconds. **Something has to show the position, and something the height.**
+//! The heading shows by itself whenever the vehicle speeds up or slows down between position fixes, but in a hover,
+//! only heading fixes show it.
 //!
 //! **A [`GnssFix`](crate::GnssFix) is refused**, because nobody has said where on the Earth the room is. A
 //! magnetometer, an airspeed sensor and odometry are reported as [unused](crate::Outcome::Unused). Indoors, steel turns
@@ -27,15 +27,15 @@
 //! # A position without a height
 //!
 //! A lidar that scans level finds only where on the map the vehicle is. **Give such a fix a height of zero, with a
-//! deviation of 1000 km**: a [`PositionFix`](crate::PositionFix) then says nothing of the height, which the range finder and the barometer hold.
-//! 1 km isn't enough: at 100 Hz, an hour of such fixes says as much as one of 2 m. The
+//! deviation of 1000 km**: a [`PositionFix`](crate::PositionFix) then says nothing of the height, which the range
+//! finder and the barometer hold. 1 km isn't enough: at 100 Hz, an hour of such fixes says as much as one of 2 m. The
 //! [report](crate::MeasurementReport) of such a fix still says that it has three numbers, but its mean NIS is two.
 //!
 //! # The barometer and the range finder
 //!
-//! The pressure doesn't tell how high the floor of a room is. So **the first reading of the barometer says how far it is off**, given
-//! the height that the filter has then, and all later ones show changes from there. The weather and the air conditioning change
-//! the pressure too, which [`InsNoise::baro_bias`] allows for.
+//! The pressure doesn't tell how high the floor of a room is. So **the first reading of the barometer says how far it
+//! is off**, given the height that the filter has then, and all later ones show changes from there. The weather and the
+//! air conditioning change the pressure too, which [`InsNoise::baro_bias`] allows for.
 //!
 //! The range finder measures to a level [`floor`](LocalConfig::floor). It is unused while the vehicle is tilted by more
 //! than 60 degrees. Above a table, its readings don't fit, and the gate rejects them.
@@ -45,24 +45,25 @@
 //! The IMU data have to be without holes, as for an [`Ins`](crate::Ins): each sample begins where the last one ended,
 //! and a hole is an error unless an [`ImuGap`](crate::SensorSample::ImuGap) says so. A gap is bridged as there.
 //!
-//! **Fixes may come late.** A camera needs a while to find a tag. A measurement that is up to half a second old is compared with
-//! where the vehicle was then, how fast it was, and which way it pointed: the navigator remembers what the IMU has shown since. This costs the same however
-//! late it is, and takes no filter that goes back. What is older is reported as unused. A measurement from after
-//! the newest IMU sample waits for the sample that covers it.
+//! **Fixes may come late.** A camera needs a while to find a tag. A measurement that is up to half a second old is
+//! compared with where the vehicle was then, how fast it was, and which way it pointed: the navigator remembers what
+//! the IMU has shown since. This costs the same however late it is, and takes no filter that goes back. What is older
+//! is reported as unused. A measurement from after the newest IMU sample waits for the sample that covers it.
 //!
 //! # Wrong fixes
 //!
-//! Every measurement passes a [gate](GateConfig), if there is one. As in an `Ins`, a position that says that it [is a
-//! reference](crate::PositionFix::is_reference) forces its way in when it has been rejected for long. **Say so of the source that you
-//! trust most**, such as motion capture. Without a reference, a navigator that is wrong and sure of itself can take long to come
-//! back. A heading forces its way in too, because no other sensor here could bring it back. All others are only ever
-//! rejected.
+//! Every measurement passes a [gate](GateConfig), if there is one. As in an `Ins`, a position that says that it
+//! [is a reference](crate::PositionFix::is_reference) forces its way in when it has been rejected for long. **Say so of
+//! the source that you trust most**, such as motion capture. Without a reference, a navigator that is wrong and sure of
+//! itself can take long to come back. A heading forces its way in too, because no other sensor here could bring it
+//! back. All others are only ever rejected.
 //!
 //! # What it takes for granted
 //!
 //! - **The room doesn't turn, and gravity is 9.80665 m/s^2.** The real Earth turns by 0.004 degrees per second, and its
-//!   gravity differs by up to 0.3 % from place to place. The filter takes both for biases, so leave room for that in the
-//!   [start](crate::StartSigmas): 0.03 m/s^2 and 0.004 degrees per second. With an IMU that is good enough to feel the Earth turn, use an [`Ins`](crate::Ins).
+//!   gravity differs by up to 0.3 % from place to place. The filter takes both for biases, so leave room for that in
+//!   the [start](crate::StartSigmas): 0.03 m/s^2 and 0.004 degrees per second. With an IMU that is good enough to feel
+//!   the Earth turn, use an [`Ins`](crate::Ins).
 //! - **The axes of the IMU are those of the vehicle:** forward, right and down.
 
 mod models;
@@ -103,13 +104,13 @@ type State = NavState16<f64>;
 pub struct LocalConfig {
     /// The noise of the IMU, and how the biases change. Those of a magnetometer and the wind aren't used.
     pub noise: InsNoise,
-    /// The least time from one step of the filter to the next, unless a measurement asks for one: more than zero. The solution is new after
-    /// every IMU sample all the same.
+    /// The least time from one step of the filter to the next, unless a measurement asks for one: more than zero. The
+    /// solution is new after every IMU sample all the same.
     pub filter_interval: Micros,
     /// Which measurements are rejected as outliers, or `None` to fuse every one.
     pub gate: Option<GateConfig>,
-    /// How high the floor below the range finder is above the origin. It has to be level. `None` leaves the range finder
-    /// unused, for a place with stairs or furniture.
+    /// How high the floor below the range finder is above the origin. It has to be level. `None` leaves the range
+    /// finder unused, for a place with stairs or furniture.
     pub floor: Option<Length>,
 }
 
@@ -171,8 +172,8 @@ impl Gates {
 /// An inertial navigation system for a room, a hall or a map that is nowhere on the Earth. The [module](self) says what
 /// it goes by and what it takes for granted.
 ///
-/// It is an [`Estimator`], so whatever goes by a [`NavSolution`] works with it: an autopilot, a log. On the Earth, use an
-/// [`Ins`](crate::Ins). For a robot that stays on the floor and may have no IMU, there is the
+/// It is an [`Estimator`], so whatever goes by a [`NavSolution`] works with it: an autopilot, a log. On the Earth, use
+/// an [`Ins`](crate::Ins). For a robot that stays on the floor and may have no IMU, there is the
 /// [`PlanarNavigator`](crate::PlanarNavigator).
 ///
 /// # Examples
@@ -317,8 +318,8 @@ impl LocalNavigator {
             .map_or(mean, |motion| mechanize_in::<OnLocalPlane, _, _, _>(&mean, &motion))
     }
 
-    /// The covariance of the error of the state, in the order and the units of [`NavState`](crate::NavState). It is that of the
-    /// newest step of the filter, up to one [`filter_interval`](LocalConfig::filter_interval) ago.
+    /// The covariance of the error of the state, in the order and the units of [`NavState`](crate::NavState). It is
+    /// that of the newest step of the filter, up to one [`filter_interval`](LocalConfig::filter_interval) ago.
     pub fn covariance(&self) -> SMatrix<f64, 16, 16> {
         self.filter.belief().covariance().dense()
     }
@@ -589,8 +590,8 @@ impl LocalNavigator {
         Ok(update_through_gate(&mut self.filter, gate, &model, &measured)?)
     }
 
-    /// Takes the first reading of the barometer for the height that the filter has, and the rest for the bias. This is what an
-    /// update does if nothing was known of the bias, but without the rounding that a huge variance would bring.
+    /// Takes the first reading of the barometer for the height that the filter has, and the rest for the bias. This is
+    /// what an update does if nothing was known of the bias, but without the rounding that a huge variance would bring.
     fn learn_baro_bias(&mut self, height: Length, model: &NumberModel) -> Result<(), NavError> {
         const BIAS: usize = 15;
         let mean = self.mean().with_baro_bias(Length::default());
@@ -630,14 +631,14 @@ impl Estimator for LocalNavigator {
     ///
     /// These change nothing, and the next good event is accepted:
     ///
-    /// - [`NavError::NonFinite`] or [`NavError::Invalid`] if a number of the event can't be used, or if an IMU interval or a
-    ///   gap is empty.
-    /// - [`NavError::TimeMismatch`] if IMU data or a gap don't follow on from what came before. It gives the stamp that was
-    ///   needed and the one that was found.
+    /// - [`NavError::NonFinite`] or [`NavError::Invalid`] if a number of the event can't be used, or if an IMU interval
+    ///   or a gap is empty.
+    /// - [`NavError::TimeMismatch`] if IMU data or a gap don't follow on from what came before. It gives the stamp that
+    ///   was needed and the one that was found.
     /// - [`NavError::Invalid`] for any GNSS fix, which is reported as [`Outcome::Unused`].
     ///
-    /// [`NavError::Filter`] means that a step of the filter failed. A measurement that needed it is reported as unused, the
-    /// rest of the event is handled, and the first error is returned.
+    /// [`NavError::Filter`] means that a step of the filter failed. A measurement that needed it is reported as unused,
+    /// the rest of the event is handled, and the first error is returned.
     fn handle(&mut self, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
         let at = event.measured_at;
         let mut leave = |kind, degrees_of_freedom| {
@@ -685,8 +686,8 @@ impl Estimator for LocalNavigator {
         self.handle_aid(at, aid, report)
     }
 
-    /// The state at the end of the newest IMU sample. While a gap is open, that is where the gap begins. The covariances
-    /// are the filter's own, up to one [`filter_interval`](LocalConfig::filter_interval) old.
+    /// The state at the end of the newest IMU sample. While a gap is open, that is where the gap begins. The
+    /// covariances are the filter's own, up to one [`filter_interval`](LocalConfig::filter_interval) old.
     fn solution(&self) -> NavSolution {
         let state = self.state();
         let covariance = self.covariance();

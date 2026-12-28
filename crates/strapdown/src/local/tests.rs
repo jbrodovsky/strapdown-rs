@@ -435,8 +435,8 @@ fn what_is_too_old_is_unused() {
     assert_unchanged(&before, &navigator);
 }
 
-/// A fix that is late has to bring the filter to about the same belief as one that is on time. The rest is the noise of the IMU
-/// in between.
+/// A fix that is late has to bring the filter to about the same belief as one that is on time. The rest is the noise of
+/// the IMU in between.
 #[test]
 fn a_late_fix_teaches_as_much_as_one_on_time() {
     let run = |late: u64| {

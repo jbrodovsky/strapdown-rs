@@ -257,6 +257,18 @@ Added on 2026-12-24, when James asked for vehicles on a plane that presume no se
 
 What it leaves out: slopes, bumps, a bias of the odometry's scale as a state, and maps.
 
+#### A room in three dimensions
+
+Added on 2026-12-28.
+
+- **`LocalNavigator` is an estimator of its own, not a setting of `Ins`.** An `Ins` needs a latitude for its solution, its covariance along north, east and down, and for its barometer, its stops and its start. All of these would have to ask where they are. The two share what is the same: the mechanization and its Jacobian, the noise, the gates and the way across a gap. The first two are written once for any surroundings, and on the Earth they give the same bits as before.
+- **Sixteen states, `f64`, and always an EKF.** The barometer is always there, and its first reading sets its zero.
+- **Late fixes cost the same as others,** as on flat ground: a fix is compared with where the vehicle was then, by what the IMU has shown since. The noise of the IMU in that time is left out.
+- **A source without a height says so with a deviation of 1000 km,** so that no event had to change.
+- **The simulator has a local Earth** that doesn't turn, with standard gravity. A start says which of the two it is on, and it is an error if that isn't the one of the environment.
+
+What it leaves out: magnetometers, odometry and floors that aren't level.
+
 ### The standard autopilot
 
 ```rust

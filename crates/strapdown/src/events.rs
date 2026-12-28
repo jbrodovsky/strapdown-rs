@@ -241,8 +241,8 @@ impl AirspeedSample {
 
 /// The distance to the ground that a range finder read.
 ///
-/// A [`LocalNavigator`](crate::LocalNavigator) fuses it if the [floor](crate::LocalConfig::floor) is level. The other estimators
-/// don't use it: it is for whoever controls the vehicle.
+/// A [`LocalNavigator`](crate::LocalNavigator) fuses it if the [floor](crate::LocalConfig::floor) is level. The other
+/// estimators don't use it: it is for whoever controls the vehicle.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RangeSample {
     /// The distance along the body's down axis. If the vehicle is tilted, that is more than its height. Noise can
@@ -486,9 +486,9 @@ impl OdometrySample {
 ///
 /// Motion capture and tags find the position too. Give that as a [`PositionFix`] with the same stamp and source.
 ///
-/// A [`PlanarNavigator`](crate::PlanarNavigator) and a [`LocalNavigator`](crate::LocalNavigator) fuse these, and an [`Alignment`](crate::Alignment) can
-/// [start from them](crate::HeadingOrigin::Other). An [`Ins`](crate::Ins) doesn't use them yet, and reports them as
-/// [unused](crate::Outcome::Unused).
+/// A [`PlanarNavigator`](crate::PlanarNavigator) and a [`LocalNavigator`](crate::LocalNavigator) fuse these, and an
+/// [`Alignment`](crate::Alignment) can [start from them](crate::HeadingOrigin::Other). An [`Ins`](crate::Ins) doesn't
+/// use them yet, and reports them as [unused](crate::Outcome::Unused).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HeadingFix {
     /// Where it is from.

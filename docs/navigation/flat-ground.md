@@ -3,6 +3,8 @@
 A robot in a room has no GNSS, and may have no IMU. It has *something* that shows how it moves: wheel encoders, visual
 odometry, an IMU, motion capture, or some of them. `PlanarNavigator` finds out from that where the robot is, whatever it is.
 
+For a vehicle that flies in a room, there is a [navigator in three dimensions](room.md). It needs an IMU.
+
 ## No sensor is special
 
 An `Ins` is built around an IMU, which carries the state on. A `PlanarNavigator` carries it on by itself, because a vehicle

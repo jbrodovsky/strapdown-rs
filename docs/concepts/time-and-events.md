@@ -22,8 +22,10 @@ A `SensorEvent` has the time of the measurement, `measured_at`, and a sample:
 | `Odometry` | the speed along the axes of the vehicle and its turn rate, or some of these | reports it as `Unused` |
 | `Heading` | where the vehicle points, from something other than a magnetometer | reports it as `Unused` |
 
-There are samples of a range finder too. The navigation doesn't use them. They are for an autopilot. `Odometry` and
-`Heading` are for a [`PlanarNavigator`](../navigation/flat-ground.md).
+| `Range` | how far it is to the ground along an axis of the vehicle | nothing: it is for an autopilot |
+
+`Odometry` is for a [`PlanarNavigator`](../navigation/flat-ground.md), `Range` for a [`LocalNavigator`](../navigation/room.md), and
+`Heading` for both.
 
 A sensor that none of these fits can still take part, as a [measurement of your own](../extending/measurements.md).
 
