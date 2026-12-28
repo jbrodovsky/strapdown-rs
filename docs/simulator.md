@@ -119,6 +119,56 @@ The first two are of the same size. But a filter can average the first ones away
 The GPS standard says that receivers of today are good to 3 m across and to 5 m in height, for 95 % of the time. We chose one of the numbers,
 the slope of the ionosphere's error, to be near that. The street wasn't compared with recordings.
 
+## Raw GNSS signals
+
+`strapdown_physics::sensors::raw_gnss::RawGnss` produces one raw epoch at a time. Call
+`receiver.epoch(simulator.time(), &simulator.true_state(), &faults)` beside the simulator's
+sensor loop, after advancing it. Supply the antenna state if it is offset from the vehicle's
+centre of mass. The raw receiver has its own schedule: call it only at the epochs you want,
+with strictly increasing times. It allocates nothing and works on the microcontroller too.
+
+Each `GnssEpoch` holds the visible satellites in stable slot order, their reception-time
+Earth-fixed positions and velocities, and pseudorange, Doppler and accumulated carrier phase.
+Phase is a typed angle: read `angle::revolution` for cycles. Positive Doppler means approach,
+and is minus the derivative of phase in cycles per second. Satellite IDs are stable simulated
+slots, rather than broadcast PRNs.
+
+- `SimpleSignalModel::new(SignalErrors::default(), seed)` adds a receiver clock offset and
+  drift, independent satellite clock offsets and drifts, residual ionosphere and troposphere
+  delays, tracking noise, and integer carrier ambiguities. The defaults use the GPS L1 wavelength
+  for every constellation. Ionosphere delays code and advances carrier; troposphere delays both.
+- `GnssSignalModel` is the replaceable propagation and tracking interface. It receives geometry
+  for one visible satellite and returns its observables and deviations, or no signal. A model
+  from another crate can replace the simple one without changing the sky or the simulator.
+- `SignalFault` adds a receiver-wide or satellite-specific outage, extra noise, or an unreported
+  bias over `[start, end)`. Added noise increases reported variances. Overlapping noises add
+  in variance, biases add directly, and outages win. The model still advances during an outage.
+- `epoch.least_squares(approximate_position)` solves position and clock from code, then velocity
+  and clock drift from Doppler. It uses the observations and known orbits, without truth or
+  the simulated error components. Fewer than four satellites, unusable geometry or failure to
+  converge return an error. Zero-noise signals are supported; the fix solver needs positive
+  code and Doppler deviations. Velocity covariance includes a conservative first-order bound
+  for uncertainty in the code-derived geometry and its correlation with Doppler errors.
+  Carrier ambiguities are not resolved or used in this fix.
+
+The same seeds and call sequence give the same bytes in the same build, including faults.
+Streams 25 and 26 belong to the signal model and faults; existing sensors are unaffected.
+As with the other sensors, changes to dependencies or their floating-point features can change
+normal draws. Compare explicit fields when serialising, because native Rust structs have padding.
+
+The uncertainty describes a single epoch. Satellite clocks and atmosphere residuals persist
+between epochs and are independent between satellites; tracking noise is new in each epoch.
+Clock and atmosphere errors correlate the three channels. Tests over 2,000 independent seeds
+check position and velocity errors against the least-squares covariances at the start and after
+600 seconds, including accumulated clock drift. Unreported bias faults can make a fix overconfident.
+
+This reuses the circular sky and atmosphere mappings of the fix-level receiver, without another
+dependency. It evaluates orbits at reception time and differentiates them over one second.
+It omits signal transit time, Sagnac, relativity, multipath, acquisition, cycle slips and ambiguity
+resolution. Ambiguities persist through outages and satellite rising/setting. It is a simple
+signal simulator, not a broadcast-ephemeris or RF simulator. Raw epochs stay beside the simulator's
+normal events; tightly coupled and ultratight INS fusion are separate work.
+
 ## A robot on wheels
 
 `DifferentialRover` is a robot with two driven wheels. It has the same sensors and is a `Plant` too, but no forces: it goes
@@ -287,6 +337,7 @@ is controlled. [The full comparison](https://github.com/jbrodovsky/strapdown-rs/
 - The ground: anything that isn't flat. A hard landing breaks nothing.
 - A battery, and motors that fail.
 - The IMU: temperature, and a bias from vibration.
-- The receiver: its own filter, which smooths the fixes of real ones, loss of lock, carrier phase, and jamming.
+- The fix-level receiver: its own filter, which smooths the fixes of real ones, loss of lock, carrier phase, and jamming.
+  The optional raw-signal receiver above supplies carrier phase, but does not model tracking loops or jamming.
 
 A controller that flies here hasn't flown. It has only passed the first test.
