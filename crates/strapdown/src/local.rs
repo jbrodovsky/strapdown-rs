@@ -58,9 +58,10 @@
 //!   more. One that is newer than the last step of the filter costs nothing extra.
 //! - **The decision on a measurement is reported once.** A repetition judges the later ones anew, and may decide
 //!   otherwise.
-//! - **There is room for 256 measurements, and for 256 steps of the filter.** With more than 450 of either per second,
-//!   the navigator remembers less than half a second. After hundreds within a few milliseconds, it takes no late ones
-//!   until the filter has stepped again.
+//! - **There is room for 256 measurements, and for 256 steps of the filter.** The filter also ends a step at each
+//!   measurement. With more than 450 per second of both together, the navigator remembers less than half a second, and
+//!   above about 5,000 measurements per second it takes hardly any late one. After hundreds within a few milliseconds,
+//!   it takes no late ones until the filter has stepped again.
 //! - **A navigator has about 103 kB.** Making or moving it needs as much of the stack, and several times that
 //!   without optimization.
 //!
@@ -514,8 +515,8 @@ impl Estimator for LocalNavigator {
     ///
     /// [`NavError::Filter`] means that a step of the filter failed. A measurement that needed it is reported as unused,
     /// the rest of the event is handled, and the first error is returned. If it was a prediction, such as after an IMU
-    /// sample with an absurd number, **the filter stays behind for good**, and every event that needs it fails: make a
-    /// new navigator.
+    /// sample with an absurd number, **the filter stays behind for good**, and every event that needs it fails. The solution
+    /// means nothing from then on, even if it looks plausible again: make a new navigator.
     fn handle(&mut self, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
         let at = event.measured_at;
         let mut leave = |kind, degrees_of_freedom| {

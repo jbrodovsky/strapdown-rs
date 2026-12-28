@@ -1289,7 +1289,7 @@ fn a_repetition_without_a_new_measurement_changes_nothing() {
         let mut repeated = 0;
         shaken_flight(interval, |navigator| {
             events += 1;
-            if !events.is_multiple_of(29) {
+            if !events.is_multiple_of(7) {
                 return;
             }
             let expected = std::format!("{:?}", navigator.filter);

@@ -71,7 +71,7 @@ that of a fix on time, also across a gap in the IMU data. An older one is report
 
 This takes memory and time. A navigator has 103 kB, so mind the stack of a microcontroller. The later a fix, the more there is to
 repeat: on a desktop computer, one that was 60 ms late took 15 µs more than one on time, and one that was 500 ms late 80 µs. There is room for
-256 measurements and 256 steps of the filter, so with more than 450 a second it remembers less than half a second.
+256 measurements and 256 steps of the filter, so with more than 450 a second of both together it remembers less than half a second.
 
 Every measurement passes a [gate](gates.md). A position that says that it `is_reference`, and every heading, has a way back when
 it was rejected five times in a row. All others are only rejected. So say `is_reference` of the source that you trust most.
