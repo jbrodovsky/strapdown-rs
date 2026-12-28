@@ -6,6 +6,10 @@ This is what another program needs to read a log or to write one. In Rust, `stra
 A log is an [MCAP](https://mcap.dev) file, for which there are libraries in many languages. It isn't compressed. A metadata
 record with the name `strapdown` comes first, and says `"format": "2"`. Refuse any other number.
 
+If the vehicles are nowhere on the Earth, such as a robot in a room, that record also says `"frame": "local"`. A field with
+`ecef` in its name then has the axes of the room, of which the third points down, and `ned` has the same axes. Refuse any other
+frame. Without `frame`, the log is on the Earth.
+
 Each message is a JSON object on the channel of its kind. The first field is always `vehicle`, a number that is 0 if there
 is only one.
 

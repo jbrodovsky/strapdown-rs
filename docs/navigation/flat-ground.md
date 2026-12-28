@@ -25,8 +25,11 @@ you. Each sensor has its own pace, and if one of several fails, the others go on
 --8<-- "crates/strapdown-examples/examples/flat_ground.rs:navigator"
 ```
 
-The plane is the floor, with the origin where you want it. Without GNSS, any place on the Earth will do. `PlanarConfig::new`
-is for a small robot indoors. For a car, change `acceleration` and `turn_rate_change`.
+The plane is the floor, with the origin where you want it. This one is at a place on the Earth, which GNSS needs. A robot that
+does without GNSS needs no such place: `TangentPlane::local()` is [a plane that is nowhere on the
+Earth](../concepts/frames-and-units.md#nowhere-on-the-earth).
+
+`PlanarConfig::new` is for a small robot indoors. For a car, change `acceleration` and `turn_rate_change`.
 
 ```rust
 --8<-- "crates/strapdown-examples/examples/flat_ground.rs:loop"

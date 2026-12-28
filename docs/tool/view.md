@@ -24,6 +24,8 @@ simulated flight has one, and then there are errors.
 - A lane says `silent` when a sensor hasn't been heard for more than about three of its usual intervals.
 - The NIS per degree of freedom should be about 1 on average. If it is much larger, the filter is too sure of itself.
 - A log with several vehicles has tabs for each.
+- The height is above the ellipsoid. If the log is [nowhere on the Earth](log-format.md), it is above the origin of its own
+  frame.
 
 ## While it is flown
 
