@@ -57,7 +57,7 @@
 //! - **The decision on a measurement is reported once.** A repetition judges the later ones anew, and may decide
 //!   otherwise.
 //! - **There is room for 256 measurements.** With more than 450 per second, the navigator remembers less than half a
-//!   second.
+//!   second. After hundreds within a few milliseconds, it takes no late ones until the filter has stepped again.
 //! - **A navigator has about 82 kB.** Making or moving it needs as much of the stack, and several times that
 //!   without optimization.
 //!
@@ -475,13 +475,13 @@ impl LocalNavigator {
     /// Goes back to fuse a measurement. `None` if it shows nothing or is too old.
     fn fuse_late(&mut self, stamped: &Stamped) -> Result<Option<GateDecision>, NavError> {
         let repeated = self.history.repeat_with(stamped, self.current, self.config.floor);
-        let Some((filter, decision)) = repeated.transpose()? else {
+        let Some(repeated) = repeated.transpose()? else {
             return Ok(None);
         };
-        self.filter = filter;
+        self.filter = repeated.filter;
         self.filter_time = self.current;
         self.pending = None;
-        decision
+        repeated.decision
     }
 }
 

@@ -1045,3 +1045,74 @@ fn a_position_says_whether_it_has_a_height() {
 fn it_has_about_82_kb() {
     assert!((80_000..84_000).contains(&size_of::<LocalNavigator>()));
 }
+
+/// What an IMU with a sample every `interval` microseconds shows while the vehicle speeds up like this to the north.
+fn fast_imu(at: u64, interval: u64, north: f64) -> SensorEvent {
+    let interval = Micros(interval);
+    let sample = ImuIncrement {
+        angle: Vec3::zeros(),
+        velocity: Vec3::from_si(Vector3::new(north, 0.0, -GRAVITY) * interval.as_seconds()),
+        interval,
+    };
+    event(at, SensorSample::Imu(sample))
+}
+
+/// Late fixes that come more often than the filter has to step must not keep it from remembering.
+#[test]
+fn late_fixes_can_come_faster_than_the_filter_steps() {
+    // The time between IMU samples, and between fixes, and how late these are, in microseconds.
+    for (interval, between, late) in [
+        (2_500, 5_000, 60_000),
+        (1_000, 5_000, 60_000),
+        (1_000, 5_000, 400_000),
+        (1_000, 8_000, 200_000),
+    ] {
+        let mut navigator = navigator();
+        let mut told = Vec::new();
+        for at in (interval..=3_000_000).step_by(usize::try_from(interval).unwrap()) {
+            handle(&mut navigator, &fast_imu(at, interval, 0.0));
+            // Two sources, of which the second one is later.
+            for (sample, late) in [(position([0.0; 3], false), late), (heading(0.0), late + 30_000)] {
+                if let Some(measured_at) = at.checked_sub(late)
+                    && measured_at.is_multiple_of(between)
+                {
+                    told.extend(handle(&mut navigator, &event(measured_at, sample)));
+                }
+            }
+        }
+        let unused = told.iter().filter(|(_, _, outcome)| *outcome == Outcome::Unused);
+        assert_eq!(unused.count(), 0, "{interval} {between} {late}, of {}", told.len());
+    }
+}
+
+/// More measurements than fit, while the vehicle speeds up: the navigator forgets where it could go back to, but not how
+/// it has moved.
+#[test]
+fn a_burst_of_measurements_leaves_no_hole_in_the_motion() {
+    let mut navigator = navigator();
+    let speed_up = |navigator: &mut LocalNavigator, at: u64| handle(navigator, &fast_imu(at * 1_000, 1_000, 50.0));
+    let check = |navigator: &LocalNavigator, expected: f64| {
+        let speed = navigator.solution().velocity.si().x;
+        assert!((speed - expected).abs() < 1e-3, "{speed}, not {expected}");
+    };
+    for at in 1..=9 {
+        speed_up(&mut navigator, at);
+    }
+    for number in 0..300 {
+        // Within 8 ms, in turn.
+        let told = handle(&mut navigator, &event(1_000 + number * 80 / 3, heading(0.0)));
+        assert_eq!(told[0].2, Outcome::Accepted);
+        check(&navigator, 0.45);
+    }
+    for measured_at in (500..9_000).step_by(100) {
+        handle(&mut navigator, &event(measured_at, heading(0.0)));
+        check(&navigator, 0.45);
+    }
+    // Then it remembers again.
+    for at in 10..=100 {
+        speed_up(&mut navigator, at);
+    }
+    let told = handle(&mut navigator, &event(30_000, heading(0.0)));
+    assert_eq!(told[0].2, Outcome::Accepted);
+    check(&navigator, 5.0);
+}

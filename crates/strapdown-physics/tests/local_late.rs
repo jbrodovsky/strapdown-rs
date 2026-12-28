@@ -23,8 +23,6 @@ use strapdown::{
     SourceId, StartBiases, StartSigmas, StartState, Vec3, WindWalk,
 };
 
-/// From one IMU sample to the next.
-const STEP: u64 = 5_000;
 const GRAVITY: f64 = 9.806_65;
 const ACCEL_NOISE: f64 = 0.02;
 const GYRO_NOISE: f64 = 3e-4;
@@ -34,11 +32,15 @@ const GYRO_NOISE: f64 = 3e-4;
 struct Case {
     runs: u64,
     end: u64,
+    /// From one IMU sample to the next, in microseconds.
+    step: u64,
     /// The deviation of the fixes in m.
     fix: f64,
     /// From one fix to the next, in microseconds.
     interval: u64,
     late: u64,
+    /// How late the fixes of a second source are, which measures at the same times.
+    second: Option<u64>,
     /// How wrong the biases are at the start, in m/s^2 and rad/s.
     biases: (f64, f64),
     /// The acceleration to the north from this time to that one, in m/s^2. It goes back as fast later.
@@ -58,9 +60,11 @@ struct Gap {
 const LATE: Case = Case {
     runs: 200,
     end: 6_000_000,
+    step: 5_000,
     fix: 0.002,
     interval: 10_000,
     late: 0,
+    second: None,
     biases: (0.05, 1e-3),
     push: None,
     gap: None,
@@ -104,8 +108,8 @@ impl Case {
     fn way(&self) -> Vec<(f64, f64)> {
         let (mut north, mut speed) = (0.0, 0.0);
         let mut way = vec![(north, speed)];
-        for from in (0..self.end).step_by(5_000) {
-            let seconds = Micros(STEP).as_seconds();
+        for from in (0..self.end).step_by(usize::try_from(self.step).unwrap()) {
+            let seconds = Micros(self.step).as_seconds();
             let faster = speed + self.acceleration(from) * seconds;
             north += f64::midpoint(speed, faster) * seconds;
             speed = faster;
@@ -143,7 +147,7 @@ fn fly(case: &Case, seed: u64) -> Flight {
     let mut rng = ChaCha12Rng::seed_from_u64(seed);
     let mut draw = |sigma: f64| Vector3::from_fn(|_, _| StandardNormal.sample(&mut rng)) * sigma;
     let way = case.way();
-    let at = |time: u64| way[usize::try_from(time / STEP).unwrap()];
+    let at = |time: u64| way[usize::try_from(time.checked_div(case.step).unwrap()).unwrap()];
     let truth = |time: u64| (Vector3::x() * at(time).0, Vector3::x() * at(time).1);
 
     let sigmas = sigmas(case);
@@ -167,9 +171,11 @@ fn fly(case: &Case, seed: u64) -> Flight {
         moments: Vec::new(),
         outcomes: Vec::new(),
     };
-    let mut next_fix = case.interval;
-    for end in (STEP..=case.end).step_by(5_000) {
-        let begin = end.saturating_sub(STEP);
+    // How late the fixes of each source are, and when it measures the next one.
+    let mut sources = vec![(case.late, case.interval)];
+    sources.extend(case.second.map(|late| (late, case.interval)));
+    for end in (case.step..=case.end).step_by(usize::try_from(case.step).unwrap()) {
+        let begin = end.saturating_sub(case.step);
         if let Some(gap) = case.gap {
             if (gap.start..gap.end).contains(&begin) {
                 continue;
@@ -180,38 +186,40 @@ fn fly(case: &Case, seed: u64) -> Flight {
                 navigator.handle(&event(gap.start, sample), &mut |_| {}).unwrap();
             }
         }
-        let seconds = Micros(STEP).as_seconds();
+        let seconds = Micros(case.step).as_seconds();
         let force = Vector3::new(case.acceleration(begin), 0.0, -GRAVITY) + accel_bias;
         let sample = ImuIncrement {
             angle: Vec3::from_si(gyro_bias * seconds + draw(GYRO_NOISE * seconds.sqrt())),
             velocity: Vec3::from_si(force * seconds + draw(ACCEL_NOISE * seconds.sqrt())),
-            interval: Micros(STEP),
+            interval: Micros(case.step),
         };
         navigator
             .handle(&event(end, SensorSample::Imu(sample)), &mut |_| {})
             .unwrap();
-        while next_fix.saturating_add(case.late) <= end {
-            let measured_at = next_fix;
-            next_fix = next_fix.saturating_add(case.interval);
-            if case
-                .gap
-                .is_some_and(|gap| !gap.has_fixes && measured_at > gap.start && measured_at <= gap.end)
-            {
-                continue;
+        for (source, (late, next_fix)) in (1..).zip(&mut sources) {
+            while next_fix.saturating_add(*late) <= end {
+                let measured_at = *next_fix;
+                *next_fix = next_fix.saturating_add(case.interval);
+                if case
+                    .gap
+                    .is_some_and(|gap| !gap.has_fixes && measured_at > gap.start && measured_at <= gap.end)
+                {
+                    continue;
+                }
+                let fix = PositionFix {
+                    source: SourceId(source),
+                    position: Vec3::from_si(truth(measured_at).0 + draw(case.fix)),
+                    covariance: Covariance::from_standard_deviations::<length::meter>([case.fix; 3]),
+                    lever_arm: Vec3::zeros(),
+                    is_reference: false,
+                };
+                navigator
+                    .handle(&event(measured_at, SensorSample::Position(fix)), &mut |report| {
+                        assert_ne!(report.outcome, Outcome::Unused, "{case:?}, at {end}");
+                        flight.outcomes.push(report.outcome);
+                    })
+                    .unwrap();
             }
-            let fix = PositionFix {
-                source: SourceId(1),
-                position: Vec3::from_si(truth(measured_at).0 + draw(case.fix)),
-                covariance: Covariance::from_standard_deviations::<length::meter>([case.fix; 3]),
-                lever_arm: Vec3::zeros(),
-                is_reference: false,
-            };
-            navigator
-                .handle(&event(measured_at, SensorSample::Position(fix)), &mut |report| {
-                    assert_ne!(report.outcome, Outcome::Unused);
-                    flight.outcomes.push(report.outcome);
-                })
-                .unwrap();
         }
         let (position, velocity) = truth(end);
         let state = navigator.state();
@@ -286,6 +294,29 @@ fn assert_consistent(case: &Case, times: &[u64]) {
 fn late_fixes_leave_the_filter_as_sure_as_it_may_be() {
     for late in [0, 60_000, 200_000, 500_000] {
         assert_consistent(&Case { late, ..LATE }, &[1_000_000, 3_000_000, 6_000_000]);
+    }
+}
+
+/// So the filter never has to step by itself: each fix takes it to the present.
+#[test]
+fn late_fixes_can_come_faster_than_the_filter_steps() {
+    // The IMU's interval, that of the fixes, and how late one source is, and the other.
+    for (step, interval, late, second) in [
+        (2_500, 5_000, 60_000, None),
+        (1_000, 5_000, 400_000, None),
+        (1_000, 8_000, 200_000, None),
+        (1_000, 5_000, 60_000, Some(150_000)),
+    ] {
+        let case = Case {
+            runs: 48,
+            end: 2_000_000,
+            step,
+            interval,
+            late,
+            second,
+            ..LATE
+        };
+        assert_consistent(&case, &[1_000_000, 2_000_000]);
     }
 }
 

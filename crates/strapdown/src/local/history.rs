@@ -87,14 +87,21 @@ struct Snapshot {
 #[derive(Clone, Debug)]
 pub(super) struct History {
     snapshots: List<Snapshot, SNAPSHOTS>,
-    /// All the motion since the first snapshot, without holes.
+    /// All the motion since the first snapshot, without holes. Without a snapshot, the last motion, for the next one.
     steps: List<Step, STEPS>,
     /// All that was fused or rejected since the first snapshot, in the order of the stamps.
     aids: List<Stamped, AIDS>,
 }
 
-/// The filter after a repetition, and what was decided on the measurement that it was for.
-pub(super) type Repeated = (GatedFilter, Result<Option<GateDecision>, NavError>);
+/// What a repetition leads to.
+pub(super) struct Repeated {
+    /// The filter now.
+    pub(super) filter: GatedFilter,
+    /// What was decided on the measurement that it was for.
+    pub(super) decision: Result<Option<GateDecision>, NavError>,
+    /// The filter now, but before the measurements of now, if a snapshot is due.
+    arrived: Option<GatedFilter>,
+}
 
 impl History {
     /// The history of a filter that starts at `time`.
@@ -108,11 +115,17 @@ impl History {
         history
     }
 
-    /// Notes that the filter has got to `time`, and stores it if the last time is long enough ago.
-    pub(super) fn arrive(&mut self, time: Micros, filter: &GatedFilter) {
+    /// Whether the last snapshot is long enough before `time`, and all the motion since then is known.
+    fn is_due(&mut self, time: Micros) -> bool {
         let newest = self.snapshots.last_mut();
         let age = newest.and_then(|newest| time.since(newest.time));
-        if age.is_some_and(|age| age < BETWEEN_SNAPSHOTS) {
+        let is_covered = self.steps.get(0).is_none_or(|first| first.start <= time);
+        is_covered && age.is_none_or(|age| age >= BETWEEN_SNAPSHOTS)
+    }
+
+    /// Notes that the filter has got to `time`, and stores it if that is due.
+    pub(super) fn arrive(&mut self, time: Micros, filter: &GatedFilter) {
+        if !self.is_due(time) {
             return;
         }
         let is_too_old = |time_then: Micros| time.since(time_then).is_some_and(|age| age >= LATEST);
@@ -136,7 +149,11 @@ impl History {
             return;
         }
         while self.steps.is_full() {
-            self.forget_oldest();
+            if self.snapshots.get(0).is_some() {
+                self.forget_oldest();
+            } else {
+                self.steps.remove_first(1);
+            }
         }
         self.steps.push(*step);
     }
@@ -165,15 +182,15 @@ impl History {
             .checked_sub(1)
     }
 
-    /// Forgets the first snapshot and what only that one needs. Without a snapshot, nothing else is needed.
+    /// Forgets the first snapshot and what only that one needs. If it was the last one, the motion stays: the filter
+    /// may be behind it, and the next snapshot is from where the filter is.
     fn forget_oldest(&mut self) {
         self.snapshots.remove_first(1);
         let first = self.snapshots.get(0).map(|first| first.time);
-        let is_needed = |end: Micros| first.is_some_and(|first| end >= first);
-        let steps = self
-            .steps
-            .count_first(|step| !is_needed(step.end) || Some(step.end) == first);
-        let aids = self.aids.count_first(|aid| !is_needed(aid.measured_at));
+        let steps = first.map_or(0, |first| self.steps.count_first(|step| step.end <= first));
+        let aids = self
+            .aids
+            .count_first(|aid| first.is_none_or(|first| aid.measured_at < first));
         self.steps.remove_first(steps);
         self.aids.remove_first(aids);
     }
@@ -194,13 +211,20 @@ impl History {
         }
         let place = self.insert(late)?;
         let first = self.snapshot_before(late.measured_at)?;
-        let repeated = self.repeat(first, place, now, floor);
-        if !matches!(repeated, Ok((_, Ok(Some(_))))) {
+        let mut repeated = self.repeat(first, place, now, floor);
+        let decision = repeated.as_ref().map(|repeated| &repeated.decision);
+        if !matches!(decision, Ok(Ok(Some(_)))) {
             self.aids.remove(place);
         }
-        if repeated.is_err() {
+        match &mut repeated {
+            // The filter has got to now by this alone, if late measurements come so often that it never has to step.
+            Ok(repeated) => {
+                if let Some(arrived) = repeated.arrived.take() {
+                    self.arrive(now, &arrived);
+                }
+            }
             // Those after it may know of the measurement already.
-            self.snapshots.truncate(first.saturating_add(1));
+            Err(_) => self.snapshots.truncate(first.saturating_add(1)),
         }
         Some(repeated.map_err(NavError::from))
     }
@@ -214,6 +238,7 @@ impl History {
         now: Micros,
         floor: Option<Length>,
     ) -> Result<Repeated, FilterError> {
+        let is_due = self.is_due(now);
         let mut snapshots = self.snapshots.iter_mut().skip(first);
         let Some(start) = snapshots.next() else {
             return Err(FilterError::OutsideHorizon);
@@ -222,7 +247,7 @@ impl History {
         let mut snapshots = snapshots.peekable();
         let known = self.aids.count_first(|aid| aid.measured_at < time);
         let mut aids = self.aids.iter().enumerate().skip(known).peekable();
-        let mut decision = Ok(None);
+        let (mut decision, mut arrived) = (Ok(None), None);
         loop {
             while let Some((index, aid)) = aids.next_if(|(_, aid)| aid.measured_at <= time) {
                 // The others have been reported.
@@ -232,7 +257,11 @@ impl History {
                 }
             }
             if time >= now {
-                return Ok((filter, decision));
+                return Ok(Repeated {
+                    filter,
+                    decision,
+                    arrived,
+                });
             }
             let aid = aids.peek().map_or(now, |(_, aid)| aid.measured_at);
             let snapshot = snapshots.peek().map_or(now, |snapshot| snapshot.time);
@@ -241,6 +270,9 @@ impl History {
             time = next;
             if let Some(snapshot) = snapshots.next_if(|snapshot| snapshot.time <= time) {
                 snapshot.filter = filter.clone();
+            }
+            if is_due && time >= now {
+                arrived = Some(filter.clone());
             }
         }
     }
