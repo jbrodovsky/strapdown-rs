@@ -700,6 +700,12 @@ fn a_position_without_a_place_is_only_for_a_local_plane() {
         ..near_zero
     };
     assert_eq!(result(TangentPlane::local(), without_height), Ok(()));
+    assert_eq!(result(plane(), without_height), Err(NavError::NearEarthCentre));
+    let on_the_earth = PositionFix {
+        position: fix.position,
+        ..without_height
+    };
+    assert_eq!(result(plane(), on_the_earth), Ok(()));
     assert_eq!(result(plane(), near_zero), Err(NavError::NearEarthCentre));
     assert!(matches!(
         result(TangentPlane::local(), nan),
