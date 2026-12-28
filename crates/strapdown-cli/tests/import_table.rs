@@ -1174,6 +1174,22 @@ fn a_simulated_table_replays_and_the_wrong_stamps_show() {
     assert!(wrong.velocity_nis > 3.0 * right.velocity_nis, "{wrong:?}");
 }
 
+/// Moving a bin's label from its start to its end must preserve its IMU interval and its fix's
+/// actual measurement time. Changing the convention without the fix offset would move the fixes.
+#[test]
+fn restamping_a_turning_table_preserves_the_measurements() {
+    let mut table = simulated_table();
+    let (_, start) = import("turning_start", &table, start_stamps(0.3));
+    for row in 0..table.rows.len() {
+        table.set(row, "time", &time_cell((row as u64 + 1) * 1_000_000));
+    }
+    let (_, end) = import("turning_end", &table, end_stamps(-0.7));
+    assert_eq!(start.len(), 1);
+    assert_eq!(end.len(), 1);
+    assert_eq!(start[0].start, end[0].start);
+    assert_eq!(start[0].events, end[0].events);
+}
+
 /// The two commands, one after the other, as a user runs them on a recording.
 #[test]
 fn a_simulated_drive_is_imported_and_replayed_by_the_commands() {
