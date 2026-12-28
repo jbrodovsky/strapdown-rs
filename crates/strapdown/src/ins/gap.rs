@@ -21,16 +21,16 @@ const MOST_SAMPLES: u64 = 10;
 
 /// A gap that no sample has come after yet.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct OpenGap {
-    pub(super) start: Micros,
-    pub(super) end: Micros,
+pub(crate) struct OpenGap {
+    pub(crate) start: Micros,
+    pub(crate) end: Micros,
     /// The sample before it, if there was one.
-    pub(super) before: Option<ImuIncrement>,
+    pub(crate) before: Option<ImuIncrement>,
 }
 
 /// A gap, with what is known of the motion on both sides of it.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Gap {
+pub(crate) struct Gap {
     start: Micros,
     end: Micros,
     before: Reading,
@@ -53,13 +53,14 @@ impl Reading {
     fn new<T: RealField + Copy, const E: usize, const N: usize>(
         sample: &ImuIncrement,
         state: &NavState<T, E, N>,
+        gravity: Vec3<Ecef, LinearAcceleration>,
     ) -> Self {
         let interval = sample.interval.as_time();
         let specific_force = sample.velocity / interval;
         Self {
             turn_rate: sample.angle / interval - state.gyro_bias(),
             specific_force,
-            acceleration: state.attitude * specific_force + gravity(&state.position),
+            acceleration: state.attitude * specific_force + gravity,
             interval: sample.interval,
         }
     }
@@ -68,23 +69,33 @@ impl Reading {
 impl Gap {
     /// The gap `open`, now that the sample `after` it is there. If none came before it, that one stands for it too.
     /// `state` is the one from which the filter goes on.
-    pub(super) fn new<T: RealField + Copy, const E: usize, const N: usize>(
+    pub(crate) fn new<T: RealField + Copy, const E: usize, const N: usize>(
         open: &OpenGap,
         after: &ImuIncrement,
         state: &NavState<T, E, N>,
     ) -> Self {
+        Self::with_gravity(open, after, state, gravity(&state.position))
+    }
+
+    /// The same where gravity is this.
+    pub(crate) fn with_gravity<T: RealField + Copy, const E: usize, const N: usize>(
+        open: &OpenGap,
+        after: &ImuIncrement,
+        state: &NavState<T, E, N>,
+        gravity: Vec3<Ecef, LinearAcceleration>,
+    ) -> Self {
         Self {
             start: open.start,
             end: open.end,
-            before: Reading::new(open.before.as_ref().unwrap_or(after), state),
-            after: Reading::new(after, state),
+            before: Reading::new(open.before.as_ref().unwrap_or(after), state, gravity),
+            after: Reading::new(after, state, gravity),
             gyro_bias: state.gyro_bias(),
         }
     }
 
     /// Samples that fill the gap from the time `start` on, each with the time of its end. They are as long as
     /// `usual_interval`, but for the last one, and longer if there would be more than [`MOST_SAMPLES`].
-    pub(super) fn samples(
+    pub(crate) fn samples(
         self,
         mut start: Micros,
         usual_interval: Micros,
@@ -133,7 +144,7 @@ impl Gap {
     /// and the noise doesn't allow for that.
     ///
     /// The noise is the same all through the gap. So it makes no difference if a measurement splits the gap.
-    pub(super) fn noise(&self, sensors: &InsNoise) -> InsNoise {
+    pub(crate) fn noise(&self, sensors: &InsNoise) -> InsNoise {
         let length = self.length().as_seconds();
         let reach = fmin(length, REACH);
         let unknown = |before: f64, after: f64| {

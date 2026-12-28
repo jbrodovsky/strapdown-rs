@@ -486,7 +486,7 @@ pub(crate) fn mechanize_in<S: Surroundings, T: RealField + Copy, const E: usize,
 }
 
 /// The rotation and velocity change of `motion` with the biases and the calibration of `state` taken out.
-fn remove_biases<T: RealField + Copy, const E: usize, const N: usize>(
+pub(crate) fn remove_biases<T: RealField + Copy, const E: usize, const N: usize>(
     state: &NavState<T, E, N>,
     motion: &Motion,
 ) -> (Vec3<Body, RotationVector>, Vec3<Body, LinearVelocity>) {

@@ -240,6 +240,9 @@ impl AirspeedSample {
 }
 
 /// The distance to the ground that a range finder read.
+///
+/// A [`LocalNavigator`](crate::LocalNavigator) fuses it if the [floor](crate::LocalConfig::floor) is level. The other estimators
+/// don't use it: it is for whoever controls the vehicle.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RangeSample {
     /// The distance along the body's down axis. If the vehicle is tilted, that is more than its height. Noise can
@@ -247,6 +250,13 @@ pub struct RangeSample {
     pub distance: Length,
     /// The standard deviation of the noise, [without a bias](BaroSample).
     pub sigma: Length,
+}
+
+impl RangeSample {
+    /// Checks that the distance is finite, and that the deviation can be one.
+    pub(crate) fn check(&self) -> Result<(), NavError> {
+        check_reading(self.distance.value, self.sigma.value, "range", "range sigma")
+    }
 }
 
 /// Which source a measurement is from, if it is none of the sensors that this library knows.
@@ -323,6 +333,10 @@ pub struct PositionFix {
     pub position: Vec3<Ecef, Position>,
     /// The covariance of the position along north, east and down there. It must be symmetric and positive definite, with
     /// the [same room for rounding](GnssFix) as that of a GNSS fix.
+    ///
+    /// For a source that finds no height, make the deviation along down 1000 km. The height then hardly counts, whatever
+    /// it is, not even after an hour of fixes. Such a fix is still judged as one of three numbers, so the
+    /// [gate](crate::GateConfig) is a little wider than it would have to be.
     pub covariance: Covariance<Ned, Position>,
     /// From the point that the state describes to the one whose position this is, along the axes of the IMU data.
     pub lever_arm: Vec3<Body, Position>,
@@ -333,7 +347,9 @@ pub struct PositionFix {
     /// filter away, so set this only for the source that is trusted most at the moment. If several are references, they
     /// share one count of the failures in a row, whatever their [`source`](Self::source).
     ///
-    /// A [`PlanarNavigator`](crate::PlanarNavigator) treats every fix like this, whatever is set here.
+    /// A [`PlanarNavigator`](crate::PlanarNavigator) treats every fix like this, whatever is set here. A
+    /// [`LocalNavigator`](crate::LocalNavigator) does as an `Ins`. The room that it is in may have nothing better than motion
+    /// capture or tags, so set this there for one of them.
     pub is_reference: bool,
 }
 
@@ -470,7 +486,7 @@ impl OdometrySample {
 ///
 /// Motion capture and tags find the position too. Give that as a [`PositionFix`] with the same stamp and source.
 ///
-/// A [`PlanarNavigator`](crate::PlanarNavigator) fuses these, and an [`Alignment`](crate::Alignment) can
+/// A [`PlanarNavigator`](crate::PlanarNavigator) and a [`LocalNavigator`](crate::LocalNavigator) fuse these, and an [`Alignment`](crate::Alignment) can
 /// [start from them](crate::HeadingOrigin::Other). An [`Ins`](crate::Ins) doesn't use them yet, and reports them as
 /// [unused](crate::Outcome::Unused).
 #[derive(Clone, Copy, Debug, PartialEq)]

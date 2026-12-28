@@ -12,11 +12,12 @@ use estimate::FilterError;
 use estimate::model::{GaussianProcess, LinearizeProcess, ProcessModel};
 use nalgebra::{Matrix3, RealField, SMatrix};
 
+use crate::error::check_zero_or_more;
 use crate::state::{Groups, narrow, sensor_errors};
 use crate::surroundings::{OnEarth, Surroundings};
 use crate::{
-    AccelBiasWalk, AccelNoise, BaroBiasWalk, GyroBiasWalk, GyroNoise, MagBiasWalk, Motion, NavState, WindWalk,
-    mechanize,
+    AccelBiasWalk, AccelNoise, BaroBiasWalk, GyroBiasWalk, GyroNoise, MagBiasWalk, Motion, NavError, NavState,
+    WindWalk, mechanize,
 };
 
 /// The noise of the inertial sensors, and the random walks of the biases of all sensors.
@@ -83,6 +84,24 @@ pub struct InsNoise {
     pub wind: WindWalk,
 }
 
+impl InsNoise {
+    /// Checks that every number can be a density. The error names the one that can't.
+    pub(crate) fn check(&self) -> Result<(), NavError> {
+        let densities = [
+            (self.accel.si(), "accelerometer noise"),
+            (self.gyro.si(), "gyroscope noise"),
+            (self.accel_bias.si(), "accelerometer bias walk"),
+            (self.gyro_bias.si(), "gyroscope bias walk"),
+            (self.baro_bias.si(), "barometer bias walk"),
+            (self.mag_bias.si(), "magnetometer bias walk"),
+            (self.wind.si(), "wind walk"),
+        ];
+        densities
+            .into_iter()
+            .try_for_each(|(density, what)| check_zero_or_more(density, what))
+    }
+}
+
 impl<T: RealField + Copy, const E: usize, const N: usize> ProcessModel<NavState<T, E, N>> for InsNoise {
     type Input = Motion;
 }
@@ -108,7 +127,7 @@ impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeProcess<NavSt
 /// The process noise over `seconds`. White acceleration noise is integrated into velocity and
 /// position; every other state is a random walk (Groves section 14.2), except the calibration of the IMU, which is
 /// constant.
-fn noise_matrix<const N: usize>(densities: &InsNoise, seconds: f64) -> SMatrix<f64, N, N> {
+pub(crate) fn noise_matrix<const N: usize>(densities: &InsNoise, seconds: f64) -> SMatrix<f64, N, N> {
     let groups = Groups::present::<N>();
     let mut noise = SMatrix::<f64, N, N>::zeros();
     let accel = densities.accel.si() * densities.accel.si();
@@ -191,7 +210,7 @@ impl Row {
 
 /// The Jacobian of [`mechanize_in`](crate::state::mechanize_in) the same surroundings about `state`, to first order in the
 /// interval (Groves section 14.2). The biases and extra states are constant, so their rows are those of the identity.
-fn ins_jacobian<S: Surroundings, T: RealField + Copy, const E: usize, const N: usize>(
+pub(crate) fn ins_jacobian<S: Surroundings, T: RealField + Copy, const E: usize, const N: usize>(
     state: &NavState<T, E, N>,
     motion: &Motion,
 ) -> SMatrix<f64, N, N> {

@@ -760,12 +760,12 @@ fn along_ground(covariance: &Matrix3<f64>) -> Matrix2<f64> {
 }
 
 /// This many radians as an angle from minus half a turn to half a turn.
-fn wrapped(radians: f64) -> Angle {
+pub(crate) fn wrapped(radians: f64) -> Angle {
     Angle::new::<radian>(libm::remainder(radians, core::f64::consts::TAU))
 }
 
 /// Reports what became of a measurement, and gives its error if it had one.
-fn tell(
+pub(crate) fn tell(
     kind: MeasurementKind,
     degrees_of_freedom: u8,
     measured_at: Micros,

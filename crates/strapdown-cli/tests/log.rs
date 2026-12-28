@@ -1787,6 +1787,11 @@ fn format_2_planar_results() -> Vec<(LogItem, &'static str, &'static str)> {
             r#"{"vehicle":3,"measured_at_us":122,"kind":"imu_at_rest","nis":null,"degrees_of_freedom":6,"outcome":"unused"}"#,
         ),
         (
+            report(126, MeasurementKind::Range, Some(127.5), 1, Outcome::Rejected),
+            "/report/ukf",
+            r#"{"vehicle":3,"measured_at_us":126,"kind":"range","nis":127.5,"degrees_of_freedom":1,"outcome":"rejected"}"#,
+        ),
+        (
             report(124, MeasurementKind::Gravity, Some(125.5), 3, Outcome::Accepted),
             "/report/ukf",
             r#"{"vehicle":3,"measured_at_us":124,"kind":"gravity","nis":125.5,"degrees_of_freedom":3,"outcome":"accepted"}"#,

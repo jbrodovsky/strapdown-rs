@@ -41,7 +41,7 @@
 //! on. So a vehicle that has lost GNSS can still trust its position. All sources of a position are judged as one, and all
 //! of a velocity: if half of their last ten measurements were rejected, none of them counts. They don't show the heading,
 //! because many are too coarse for that. A [`MeasurementKind::Heading`] does, and [`MeasurementKind::Odometry`] shows the
-//! velocity. A vehicle that [stands still](MeasurementKind::StandingStill) shows its velocity too, as a fix does. A
+//! velocity. A [`MeasurementKind::Range`] shows the height. A vehicle that [stands still](MeasurementKind::StandingStill) shows its velocity too, as a fix does. A
 //! [`MeasurementKind::Custom`] shows nothing here.
 //!
 //! # What it can't see
@@ -142,6 +142,7 @@ impl NavQuantity {
             }
             MeasurementKind::Odometry(_) => matches!(self, Self::Velocity),
             MeasurementKind::Heading(_) => matches!(self, Self::Heading),
+            MeasurementKind::Range => matches!(self, Self::Height),
             _ => false,
         }
     }
@@ -318,6 +319,8 @@ pub struct NavHealth {
     odometry: Option<Record>,
     /// The same for the headings that aren't from a magnetometer.
     other_headings: Option<Record>,
+    /// The same for a range finder.
+    ranges: Option<Record>,
     motion: Motion,
 }
 
@@ -350,6 +353,7 @@ impl NavHealth {
             other_velocities: None,
             odometry: None,
             other_headings: None,
+            ranges: None,
             motion: Motion::default(),
         })
     }
@@ -369,6 +373,7 @@ impl NavHealth {
             }
             MeasurementKind::Odometry(_) => Record::add_to(&mut self.odometry, report),
             MeasurementKind::Heading(_) => Record::add_to(&mut self.other_headings, report),
+            MeasurementKind::Range => Record::add_to(&mut self.ranges, report),
             _ => {}
         }
         self.motion.add_report(report);
@@ -406,7 +411,10 @@ impl NavHealth {
         let records = || {
             let known = self.records.iter();
             let fixes = self.other_positions.iter().chain(&self.other_velocities);
-            let others = fixes.chain(&self.odometry).chain(&self.other_headings);
+            let others = fixes
+                .chain(&self.odometry)
+                .chain(&self.other_headings)
+                .chain(&self.ranges);
             known
                 .chain(self.places.iter().filter(|_| quantity != NavQuantity::Height))
                 .filter(|record| quantity.shown_by().contains(&record.kind))
@@ -828,6 +836,7 @@ mod tests {
             [NavQuantity::Velocity, Tilt]
         );
         assert_eq!(trusted_with(&[MeasurementKind::ImuAtRest]), []);
+        assert_eq!(trusted_with(&[MeasurementKind::Range]), [Height]);
         assert_eq!(trusted_with(&[MAP, wheels, tag]), ALL);
     }
 

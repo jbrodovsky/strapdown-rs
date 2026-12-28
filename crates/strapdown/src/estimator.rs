@@ -154,6 +154,8 @@ pub enum MeasurementKind {
     GnssVelocity,
     /// The height that a barometer's pressure gives.
     BaroHeight,
+    /// The distance to the floor that a [range finder](crate::RangeSample) shows.
+    Range,
     /// The turn about the vertical that a magnetometer shows.
     MagHeading,
     /// How fast the vehicle moves through the air, by its airspeed sensor.
@@ -187,8 +189,9 @@ pub enum Outcome {
     /// It was fused.
     Accepted,
     /// It was fused although it looked wrong, because too many before it had been rejected. This only happens to the
-    /// position and velocity of a GNSS fix, and to a [`PositionFix`](crate::PositionFix) that is a
-    /// [reference](crate::PositionFix::is_reference).
+    /// position and velocity of a GNSS fix, to a [`PositionFix`](crate::PositionFix) that is a
+    /// [reference](crate::PositionFix::is_reference), and to what [`PlanarNavigator`](crate::PlanarNavigator#wrong-fixes) and
+    /// [`LocalNavigator`](crate::LocalNavigator) let force its way in.
     Forced,
     /// It was not fused, because it looked wrong.
     Rejected,
