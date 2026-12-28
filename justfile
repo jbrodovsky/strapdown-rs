@@ -98,6 +98,7 @@ package:
     folder=$(mktemp -d)
     trap 'rm -rf "$folder"' EXIT
     cargo publish --workspace --dry-run --locked --allow-dirty --target-dir "$folder"
+    bash .github/check-packages.sh "$folder"
 
 # Needs a C++17 compiler and libclang (AGENTS.md, "Commands").
 # benchmarks: format, lint and test the separate workspace in benchmarks/.

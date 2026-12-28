@@ -11,6 +11,10 @@ categories.workspace = true
 keywords.workspace = true
 rust-version.workspace = true
 
+# docs.rs builds from the packaged crate, without the workspace rustdoc flags.
+[package.metadata.docs.rs]
+rustdoc-args = ["--html-in-header", "katex-header.html"]
+
 [dependencies]
 estimate.workspace = true
 libm.workspace = true

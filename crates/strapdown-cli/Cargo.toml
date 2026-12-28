@@ -19,6 +19,10 @@ path = "src/main.rs"
 # Its pages would overwrite those of the `strapdown` library.
 doc = false
 
+# docs.rs builds from the packaged crate, without the workspace rustdoc flags.
+[package.metadata.docs.rs]
+rustdoc-args = ["--html-in-header", "katex-header.html"]
+
 [dependencies]
 clap.workspace = true
 csv.workspace = true
