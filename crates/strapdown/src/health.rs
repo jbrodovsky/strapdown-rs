@@ -39,8 +39,10 @@
 //! A [`PositionFix`](crate::PositionFix), or any other report of [`MeasurementKind::Position`], shows what the position
 //! of a GNSS fix shows, and one of [`MeasurementKind::Velocity`] what its velocity shows, from the first one that is
 //! fused on. So a vehicle that has lost GNSS can still trust its position. All sources of a position are judged as one,
-//! and all of a velocity: if half of their last ten measurements were rejected, none of them counts. They don't show
-//! the heading, because many are too coarse for that. A [`MeasurementKind::Heading`] does, and
+//! and all of a velocity: if half of their last ten measurements were rejected, none of them counts. A position
+//! [without a height](crate::PositionFix::has_height) doesn't show one, and is judged apart from those that have one.
+//! The same goes for all positions in a [`PlanarNavigator`](crate::PlanarNavigator), which has no height. They don't
+//! show the heading, because many are too coarse for that. A [`MeasurementKind::Heading`] does, and
 //! [`MeasurementKind::Odometry`] shows the velocity. A [`MeasurementKind::Range`] shows the height. A vehicle that
 //! [stands still](MeasurementKind::StandingStill) shows its velocity too, as a fix does. A [`MeasurementKind::Custom`]
 //! shows nothing here.
@@ -105,7 +107,7 @@ const SHOWS_HEADING: f64 = 2.0;
 /// | Quantity | Its deviation is the RMS of | Shown by |
 /// |---|---|---|
 /// | [`Position`](Self::Position) | the distance along the ground | the positions of fixes, also [others](self#fixes-that-arent-from-gnss) |
-/// | [`Height`](Self::Height) | the height | the positions of fixes [that have one](crate::GnssFix::has_height), the barometer |
+/// | [`Height`](Self::Height) | the height | the positions of fixes [that have one](crate::GnssFix::has_height), the barometer, a range finder |
 /// | [`Velocity`](Self::Velocity) | the speed, in all directions | the velocities and positions of fixes |
 /// | [`Tilt`](Self::Tilt) | the angle between down and where the solution has it | the velocities and positions of fixes |
 /// | [`Heading`](Self::Heading) | the heading | the magnetometer, and fixes [while the vehicle accelerates](self#the-heading-without-a-magnetometer) |
@@ -314,6 +316,8 @@ pub struct NavHealth {
     places: Option<Record>,
     /// Of all positions that aren't from GNSS, from the first that was fused on.
     other_positions: Option<Record>,
+    /// The same for those without a height.
+    other_places: Option<Record>,
     /// The same for the velocities.
     other_velocities: Option<Record>,
     /// The same for odometry.
@@ -351,6 +355,7 @@ impl NavHealth {
             }),
             places: None,
             other_positions: None,
+            other_places: None,
             other_velocities: None,
             odometry: None,
             other_headings: None,
@@ -368,6 +373,7 @@ impl NavHealth {
             .for_each(|record| record.add(report));
         match report.kind {
             MeasurementKind::GnssPosition if is_place => Record::add_to(&mut self.places, report),
+            MeasurementKind::Position(_) if is_place => Record::add_to(&mut self.other_places, report),
             MeasurementKind::Position(_) => Record::add_to(&mut self.other_positions, report),
             MeasurementKind::Velocity(_) | MeasurementKind::StandingStill => {
                 Record::add_to(&mut self.other_velocities, report);
@@ -411,7 +417,9 @@ impl NavHealth {
     fn check_measured(&self, quantity: NavQuantity, now: Micros) -> Result<(), Doubt> {
         let records = || {
             let known = self.records.iter();
-            let fixes = self.other_positions.iter().chain(&self.other_velocities);
+            let other_places = self.other_places.iter().filter(|_| quantity != NavQuantity::Height);
+            let other_positions = self.other_positions.iter().chain(other_places);
+            let fixes = other_positions.chain(&self.other_velocities);
             let others = fixes
                 .chain(&self.odometry)
                 .chain(&self.other_headings)
@@ -562,9 +570,13 @@ impl Motion {
     }
 }
 
-/// Whether `report` is on the position of a fix [without a height](crate::GnssFix::has_height).
-fn is_without_height(report: &MeasurementReport) -> bool {
-    report.kind == MeasurementKind::GnssPosition && report.degrees_of_freedom == 2
+/// Whether `report` is on a position without a height, [from GNSS](crate::GnssFix::has_height) or [from another
+/// source](crate::PositionFix::has_height).
+const fn is_without_height(report: &MeasurementReport) -> bool {
+    matches!(
+        report.kind,
+        MeasurementKind::GnssPosition | MeasurementKind::Position(_)
+    ) && report.degrees_of_freedom == 2
 }
 
 /// Along north and east, in m/s. `None` if the solution has no place on the Earth.
@@ -815,6 +827,23 @@ mod tests {
     }
 
     const MAP: MeasurementKind = MeasurementKind::Position(SourceId(1));
+
+    #[test]
+    fn another_fix_without_a_height_does_not_show_one_either() {
+        let doubted = |degrees_of_freedom: u8| {
+            let mut health = health();
+            for tenth in 1..=100 {
+                health.add_report(&MeasurementReport {
+                    degrees_of_freedom,
+                    ..report(MAP, after(tenth), Accepted)
+                });
+            }
+            let doubts = doubts_in_a_hover(&health, after(100));
+            doubts.into_iter().map(|(quantity, _)| quantity).collect::<Vec<_>>()
+        };
+        assert_eq!(doubted(3), [Heading]);
+        assert_eq!(doubted(2), [Height, Heading]);
+    }
 
     #[test]
     fn other_fixes_show_what_those_of_gnss_do_but_no_heading() {

@@ -1614,6 +1614,21 @@ fn format_2_other_fixes() -> Vec<(LogItem, &'static str, &'static str)> {
             "/position",
             r#"{"vehicle":3,"measured_at_us":123,"available_at_us":124,"source":7,"position_ecef_m":[125.5,126.5,127.5],"covariance_ned_m2":[[128.0,129.0,130.0],[131.0,132.0,133.0],[134.0,135.0,136.0]],"lever_arm_body_m":[137.5,138.5,139.5],"is_reference":false}"#,
         ),
+        // Without a height.
+        (
+            sample(
+                125,
+                126,
+                other_position(
+                    7,
+                    [125.5, 126.5, 0.0],
+                    Matrix3::from_diagonal(&[4.0, 9.0, f64::INFINITY].into()),
+                    [0.0; 3],
+                ),
+            ),
+            "/position",
+            r#"{"vehicle":3,"measured_at_us":125,"available_at_us":126,"source":7,"position_ecef_m":[125.5,126.5,0.0],"covariance_ned_m2":[[4.0,0.0,0.0],[0.0,9.0,0.0],[0.0,0.0,0.0]],"has_height":false,"lever_arm_body_m":[0.0,0.0,0.0],"is_reference":false}"#,
+        ),
         (
             sample(
                 140,

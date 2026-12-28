@@ -6,6 +6,7 @@
 //! One that also takes commands is a [`Plant`]. A control loop needs that, and so can't be closed around a
 //! recording.
 
+use nalgebra::Matrix3;
 use uom::si::f64::{Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Velocity};
 
 use crate::error::check_more_than_zero;
@@ -334,9 +335,10 @@ pub struct PositionFix {
     /// The covariance of the position along north, east and down there. It must be symmetric and positive definite, with
     /// the [same room for rounding](GnssFix) as that of a GNSS fix.
     ///
-    /// For a source that finds no height, make the deviation along down 1000 km. The height then hardly counts, whatever
-    /// it is, not even after an hour of fixes. Such a fix is still judged as one of three numbers, so the
-    /// [gate](crate::GateConfig) is a little wider than it would have to be.
+    /// **For a source that finds no height, make the deviation along down infinite.** The fix then [has no
+    /// height](Self::has_height): the third number of the position and of the covariance only stand in for one. A
+    /// [`LocalNavigator`](crate::LocalNavigator) and a [`PlanarNavigator`](crate::PlanarNavigator) take such a fix. An
+    /// [`Ins`](crate::Ins) and an [`Alignment`](crate::Alignment) refuse it.
     pub covariance: Covariance<Ned, Position>,
     /// From the point that the state describes to the one whose position this is, along the axes of the IMU data.
     pub lever_arm: Vec3<Body, Position>,
@@ -354,16 +356,57 @@ pub struct PositionFix {
 }
 
 impl PositionFix {
-    /// Checks that the numbers are finite, that the covariance can be one, and that the position has a latitude.
+    /// Whether it says how high the vehicle is: not if the [deviation along down](Self::covariance) is infinite.
+    ///
+    /// # Examples
+    ///
+    /// A lidar that scans level, and a map:
+    ///
+    /// ```
+    /// use strapdown::uom::si::length;
+    /// use strapdown::{Covariance, PositionFix, SourceId, TangentPlane, Vec3};
+    ///
+    /// let place = Vec3::north_east_down::<length::meter>(2.0, -1.0, 0.0);
+    /// let fix = PositionFix {
+    ///     source: SourceId(1),
+    ///     position: TangentPlane::local().to_ecef(&place),
+    ///     covariance: Covariance::from_standard_deviations::<length::meter>([0.03, 0.03, f64::INFINITY]),
+    ///     lever_arm: Vec3::zeros(),
+    ///     is_reference: true,
+    /// };
+    /// assert!(!fix.has_height());
+    /// ```
+    pub fn has_height(&self) -> bool {
+        self.covariance.si().m33 != f64::INFINITY
+    }
+
+    /// Checks that the numbers are finite, that the covariance can be one, and that the position has a latitude and a
+    /// height.
     pub(crate) fn check(&self) -> Result<(), NavError> {
+        check_finite(self.position, "position fix")?;
+        check_covariance(&self.covariance, "position fix covariance")?;
         self.check_numbers()?;
         Geodetic::from_ecef(&self.position).map(|_| ())
     }
 
-    /// The same without the latitude, which a position on a local plane doesn't have.
+    /// The same without the latitude, which a position on a local plane doesn't have, and without the height.
     pub(crate) fn check_numbers(&self) -> Result<(), NavError> {
         check_finite(self.position, "position fix")?;
-        check_covariance(&self.covariance, "position fix covariance")?;
+        let covariance = self.covariance.si();
+        let covariance = if self.has_height() {
+            *covariance
+        } else {
+            // Only the numbers along the ground are used.
+            let mut alone = Matrix3::identity();
+            alone
+                .fixed_view_mut::<2, 2>(0, 0)
+                .copy_from(&covariance.fixed_view::<2, 2>(0, 0));
+            alone
+        };
+        check_covariance(
+            &Covariance::<Ned, Position>::from_si(covariance),
+            "position fix covariance",
+        )?;
         check_finite(self.lever_arm, "position fix lever arm")
     }
 }
