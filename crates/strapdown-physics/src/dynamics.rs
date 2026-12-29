@@ -610,6 +610,22 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
         &self.environment
     }
 
+    /// Says that the ground below the vehicle is at this `height` from now on. Without [ground](Self::with_ground), nothing
+    /// changes.
+    ///
+    /// That is how to have **uneven ground**: call this before each step with the height of the ground at the place where the
+    /// vehicle is. The ground counts as level all around it, at that height. So that suits hills and slopes, but not a step
+    /// that is higher than a leg: the vehicle would be pushed out of it with a force that no real one feels.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NavError::NonFinite`] if `height` is a NaN or an infinity. The ground is then as it was.
+    pub fn move_ground(&mut self, height: Length) -> Result<(), NavError> {
+        self.footing
+            .as_mut()
+            .map_or(Ok(()), |footing| footing.move_ground(height))
+    }
+
     /// The ground below the vehicle, if there is one.
     pub fn ground(&self) -> Option<&Ground> {
         self.footing.as_ref().map(Footing::ground)

@@ -304,6 +304,40 @@ fn an_aerosonde_leans_on_a_wing() {
     assert!((roll.value - level).abs() < SINK / 1.45, "{roll:?}");
 }
 
+/// The ground gets 0.2 m higher with each metre to the north, and the vehicle moves on while it falls.
+#[test]
+fn on_uneven_ground_a_vehicle_rests_where_the_slope_is() {
+    let mut dynamics = over_grass(x500(), calm(), body(0.5, [0.0; 3], [0.5, 0.0, 0.0]));
+    let start = Geodetic::from_ecef(&dynamics.state().position).unwrap();
+    let north = |state: &BodyState| {
+        (start.ned_to_ecef().inverse() * (state.position - start.to_ecef()))
+            .si()
+            .x
+    };
+    for _ in 0..8_000 {
+        let slope = grass().height + meters(0.2 * north(dynamics.state()));
+        dynamics.move_ground(slope).unwrap();
+        dynamics.step(&motors_off(), STEP).unwrap();
+    }
+    let rises = 0.2 * north(dynamics.state());
+    assert!(rises > 0.02, "{rises} m");
+    let above = height(dynamics.state()) - rises;
+    // As high as the same one on level ground, whose legs sink in as far.
+    assert!((above - (0.227 - SINK)).abs() < 1e-3, "{above} m");
+    assert!(dynamics.is_on_ground());
+    assert!(dynamics.take_touchdown().is_some());
+}
+
+#[test]
+fn the_ground_moves_only_to_a_height() {
+    let mut dynamics = over_grass(x500(), calm(), body(1.0, [0.0; 3], [0.0; 3]));
+    assert!(matches!(
+        dynamics.move_ground(meters(f64::NAN)),
+        Err(NavError::NonFinite { .. })
+    ));
+    assert_eq!(dynamics.ground(), Some(&grass()));
+}
+
 // Falling.
 
 /// The energy of a vehicle and of the springs that it stands on, in J.

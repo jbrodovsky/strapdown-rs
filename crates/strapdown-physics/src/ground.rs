@@ -275,6 +275,14 @@ impl Footing {
         &self.ground
     }
 
+    pub(crate) const fn move_ground(&mut self, height: Length) -> Result<(), NavError> {
+        if !height.value.is_finite() {
+            return Err(NavError::NonFinite { what: "ground height" });
+        }
+        self.ground.height = height;
+        Ok(())
+    }
+
     pub(crate) fn points(&self) -> impl Iterator<Item = &ContactPoint> {
         self.feet.iter().flatten().map(|foot| &foot.point)
     }

@@ -227,6 +227,16 @@ impl<F: Airframe<A>, const A: usize> Simulator<F, A> {
         self.dynamics.air()
     }
 
+    /// Says how high the ground below the vehicle is from now on, for its legs and for its range finder. The same as
+    /// [`FlightDynamics::move_ground`], which says what to do on uneven ground.
+    ///
+    /// # Errors
+    ///
+    /// The same as [`FlightDynamics::move_ground`].
+    pub fn move_ground(&mut self, height: Length) -> Result<(), NavError> {
+        self.dynamics.move_ground(height)
+    }
+
     /// Whether the vehicle truly touches the ground. The same as [`FlightDynamics::is_on_ground`].
     pub fn is_on_ground(&self) -> bool {
         self.dynamics.is_on_ground()
