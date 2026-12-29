@@ -156,6 +156,17 @@ class Vehicle:
         self._draw_dart(name, colour)
         self._columns(name, times, rr.Transform3D.columns(translation=positions, mat3x3=body_to_ned))
 
+    def show(self, name: str, time: float, what: rr.AsComponents) -> None:
+        """Show anything that Rerun can draw, such as a mesh, from `time` on, in the place of what `name` showed before.
+
+        In the 3D view, it is in metres north, east and down of the origin of `plane`. Under that of a vehicle, such as
+        `world/truth/hull`, it moves with that, in metres ahead, to the right and down of it.
+        """
+        rr.set_time(TIMELINE, duration=time, recording=self._recording)
+        rr.log(self.path(name), what, recording=self._recording)
+        self.newest = max(self.newest, time)
+        self.shown.add(name)
+
     def show_silences(self) -> None:
         """Say of each lane that has stopped, that it has."""
         for name, lane in self.lanes.items():

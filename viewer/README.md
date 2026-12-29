@@ -41,7 +41,7 @@ sys.exit(run(Dashboard("robot", {"/extra/battery": add_battery}, tabs), "robot-v
 ```
 
 A handler gets the new messages of its channel, each time that there are some. `Vehicle` has methods for plots, dots,
-lanes, tracks and points in 3D.
+lanes, tracks and points in 3D, and `show` takes anything else that Rerun can draw.
 
 ## Working on it
 
