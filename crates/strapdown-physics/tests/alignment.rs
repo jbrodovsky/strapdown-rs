@@ -332,6 +332,7 @@ impl Rig {
             },
             magnetic_field: earth_field() + self.nearby,
             height_above_ground: place.height(),
+            is_local: false,
         }
     }
 }

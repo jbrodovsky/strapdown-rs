@@ -638,9 +638,10 @@ pub(crate) fn root_cause(error: ReplayError, log: &mut LogReader) -> ReplayError
 ///
 /// # Errors
 ///
-/// Returns a [`ReplayError`], and leaves no output, if a setting of an estimator, of [`withhold`](ReplayConfig::withhold) or
-/// of [`corrupt`](ReplayConfig::corrupt) cannot be used, if a fix is at no place to which an error can be added, or if
-/// [`replay_estimators`] fails.
+/// Returns a [`ReplayError`], and leaves no output, if a setting of an estimator, of
+/// [`withhold`](ReplayConfig::withhold) or of [`corrupt`](ReplayConfig::corrupt) cannot be used, if a fix is at no
+/// place to which an error can be added, if the log is [local](LogReader::is_local), because every [`AnyIns`] needs a
+/// place on the Earth, or if [`replay_estimators`] fails.
 ///
 /// # Examples
 ///
@@ -659,6 +660,7 @@ pub fn run(config: &ReplayConfig) -> Result<Vec<Summary>, ReplayError> {
         estimator.check_named()?;
     }
     let Source::Recording { path, date, align } = &config.source;
+    refuse_local(path)?;
     let changes = || FixChanges::new(config.withhold.as_ref(), config.corrupt.as_ref());
     let any_ins = config.estimator.iter().map(|estimator| {
         let new_estimator = |start: &StartState| -> Result<Box<dyn Estimator>, NavError> {
@@ -749,13 +751,20 @@ fn replay_from(
         })?;
     let mut reader = LogReader::open(log)?;
     let files = OutputFiles::create(&output.folder, log)?;
+    let plot = GroundTrack::new(
+        estimators.iter().map(|estimator| estimator.name.as_str()),
+        REPLAY_SPACING,
+    );
+    let (new_log, plot) = if reader.is_local() {
+        let new_log = LogWriter::start_local(files.log.path(), files.log_file)?;
+        (new_log, plot.on_local_plane())
+    } else {
+        (LogWriter::start(files.log.path(), files.log_file)?, plot)
+    };
     let mut recorder = Recorder {
-        log: LogWriter::start(files.log.path(), files.log_file)?,
+        log: new_log,
         vehicle: VehicleId::default(),
-        plot: GroundTrack::new(
-            estimators.iter().map(|estimator| estimator.name.as_str()),
-            REPLAY_SPACING,
-        ),
+        plot,
         solution_interval,
     };
     let new_tally = Tally {
@@ -1023,6 +1032,14 @@ fn write_reports(name: &str, reports: Vec<MeasurementReport>, recorder: &mut Rec
     for report in reports {
         let name = name.to_owned();
         recorder.write(&LogItem::Report { name, report })?;
+    }
+    Ok(())
+}
+
+/// Refuses a log whose vehicles are nowhere on the Earth: an INS can't tell the gravity there.
+pub(crate) fn refuse_local(path: &Path) -> Result<(), ReplayError> {
+    if LogReader::open(path)?.is_local() {
+        return Err(ReplayError::LocalLog { path: path.to_owned() });
     }
     Ok(())
 }

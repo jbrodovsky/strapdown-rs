@@ -173,7 +173,8 @@ normal events; tightly coupled and ultratight INS fusion are separate work.
 
 `DifferentialRover` is a robot with two driven wheels. It has the same sensors and is a `Plant` too, but no forces: it goes
 where its wheels roll. It can do without an IMU, and with a magnetometer it needs a
-`magnetic_field`. [Flat ground](navigation/flat-ground.md) has an example.
+`magnetic_field`. Its ground can be [nowhere on the Earth](concepts/frames-and-units.md#nowhere-on-the-earth).
+[Flat ground](navigation/flat-ground.md) has an example.
 
 ## A car
 

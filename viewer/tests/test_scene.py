@@ -150,3 +150,34 @@ def test_all_darts_grow_with_the_track(tmp_path):
             vehicle.pose(name, np.array([north]), np.zeros((1, 3)), attitude, 0)
     sizes = vehicle._dart_sizes
     assert sizes["world/truth"] == sizes["world/estimate/ekf"] == pytest.approx(30.0)
+
+
+HEADING_EAST = [np.sqrt(0.5), 0.0, 0.0, np.sqrt(0.5)]
+"""The attitude of a level vehicle whose nose points along the second axis of its plane."""
+
+
+def local_drive(corner: list[float]) -> list:
+    """To the east, 0.2 m above the floor of a room with this corner. The estimate is 0.1 m too far north."""
+    motion = {"velocity_ecef_m_s": [0.0, 1.5, 0.0], "attitude_body_to_ecef_wxyz": HEADING_EAST}
+    messages = [("/start", {"time_us": 0, "position_ecef_m": corner})]
+    for second in (1, 2):
+        for message, north in [(solution, 0.1), (truth, 0.0)]:
+            place = np.array(corner) + np.array([north, 1.5 * second, -0.2])
+            channel, fields = message(second, place.tolist())
+            messages.append((channel, fields | motion))
+    return messages
+
+
+# The second is so far from the origin that it could be a place on the Earth.
+@pytest.mark.parametrize("corner", [[0.0, 0.0, 0.0], [500e3, 4600e3, 0.0]])
+@pytest.mark.parametrize("follow", [False, True])
+def test_a_drive_that_is_nowhere_on_the_earth_is_shown_along_its_own_axes(tmp_path, corner, follow):
+    log = write_log(tmp_path / "a.mcap", local_drive(corner), frame="local")
+    shown = show_log(log, follow=follow)
+    expected = [("height", 0.2), ("ground_speed", 1.5), ("climb_rate", 0.0), ("course", 90.0)]
+    for name, value in [*expected, ("roll", 0.0), ("pitch", 0.0), ("heading", 90.0)]:
+        _, values = shown.numbers(f"vehicle_0/truth/{name}")
+        np.testing.assert_allclose(values, [[value]] * 2, atol=1e-6)
+    for axis, error in [("north", 0.1), ("east", 0.0), ("down", 0.0)]:
+        _, values = shown.numbers(f"vehicle_0/estimate/ekf/error/position/{axis}")
+        np.testing.assert_allclose(values[:, 0], [error] * 2, atol=1e-6)

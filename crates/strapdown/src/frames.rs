@@ -9,8 +9,9 @@ use nalgebra::{UnitQuaternion, Vector3};
 use uom::si::angle;
 use uom::si::f64::Angle;
 
+use crate::gnss::is_finite;
 use crate::quantity::{Cross, Quantity, Scalar, UnitOf, scalar_from_si};
-use crate::{Geodetic, Position};
+use crate::{Geodetic, NavError, Position};
 
 /// Marks a type as a reference frame for [`Vec3`] and [`Rot`].
 ///
@@ -661,9 +662,25 @@ impl<Source: Frame, Target: Frame, Q: Quantity> Mul<Vec3<Source, Q>> for Rot<Sou
     }
 }
 
-/// A flat north, east, down frame touching the ellipsoid at a fixed origin.
+/// A flat north, east, down frame with a fixed origin.
 ///
 /// Unlike [`Ned`], it does not move with the vehicle: its axes stay those of the origin.
+///
+/// # On the Earth, or nowhere on it
+///
+/// [`new`](Self::new) makes a plane that touches the ellipsoid at a place. A robot in a building may not know that
+/// place, nor need it. [`local`](Self::local) makes a plane for it that is nowhere on the Earth: the floor of a room, a
+/// map, the frame of a motion capture system. Its axes are only called north, east and down. North is where you want
+/// it, and down is where things fall.
+///
+/// **On a local plane, what has [`Ecef`] in its type isn't fixed to the Earth.** A `Vec3<Ecef, Position>` holds
+/// coordinates along the axes of the plane, and a `Rot<Body, Ecef>` is the attitude relative to those.
+/// [`to_ecef`](Self::to_ecef) and [`to_local`](Self::to_local) only add and subtract the origin.
+///
+/// A [`PlanarNavigator`](crate::PlanarNavigator) works on such a plane. What needs a place on the Earth doesn't: a
+/// [`GnssFix`](crate::GnssFix), an [`Ins`](crate::Ins), [`gravity`](crate::gravity) and [`Geodetic::from_ecef`]. That
+/// one refuses coordinates within 50 km of zero, but takes larger ones for a place, so ask [`is_local`](Self::is_local)
+/// first.
 ///
 /// # Examples
 ///
@@ -689,10 +706,23 @@ impl<Source: Frame, Target: Frame, Q: Quantity> Mul<Vec3<Source, Q>> for Rot<Sou
 /// assert!((local.z + 10.0).abs() < 1e-8); // Down is positive.
 /// # Ok::<(), strapdown::NavError>(())
 /// ```
+///
+/// A room:
+///
+/// ```
+/// use strapdown::uom::si::length;
+/// use strapdown::{TangentPlane, Vec3};
+///
+/// let room = TangentPlane::local();
+/// let door = room.to_ecef(&Vec3::north_east_down::<length::meter>(3.0, -1.5, 0.0));
+/// assert_eq!(door, Vec3::earth_fixed::<length::meter>(3.0, -1.5, 0.0));
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TangentPlane {
     origin: Vec3<Ecef, Position>,
     axes: Rot<Ltp, Ecef>,
+    /// Whether it is nowhere on the Earth. The axes don't tell: those at the South Pole can be the same.
+    is_local: bool,
 }
 
 impl TangentPlane {
@@ -701,7 +731,41 @@ impl TangentPlane {
         Self {
             origin: origin.to_ecef(),
             axes: Rot::from_raw(*origin.ned_to_ecef().raw()),
+            is_local: false,
         }
+    }
+
+    /// A plane that is [nowhere on the Earth](Self#on-the-earth-or-nowhere-on-it). A position is the same three numbers
+    /// on the plane and in [`Ecef`].
+    pub fn local() -> Self {
+        Self {
+            origin: Vec3::zeros(),
+            axes: Rot::from_raw(UnitQuaternion::identity()),
+            is_local: true,
+        }
+    }
+
+    /// The same, with its origin at `origin` in a larger local frame, such as a map with several rooms. The axes are
+    /// those of that frame.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NavError::NonFinite`] if `origin` holds a NaN or an infinity.
+    pub fn local_at(origin: Vec3<Ecef, Position>) -> Result<Self, NavError> {
+        if !is_finite(origin.si()) {
+            return Err(NavError::NonFinite {
+                what: "origin of the local plane",
+            });
+        }
+        Ok(Self {
+            origin,
+            ..Self::local()
+        })
+    }
+
+    /// Whether it is [nowhere on the Earth](Self#on-the-earth-or-nowhere-on-it).
+    pub const fn is_local(&self) -> bool {
+        self.is_local
     }
 
     /// The coordinates on this plane of an Earth-fixed `position`.
@@ -724,7 +788,7 @@ impl TangentPlane {
 mod tests {
     use super::{Body, Ecef, Ltp, Ned, RollPitchHeading, Rot, TangentPlane, Vec3};
     use crate::quantity::{AngularRate, LinearVelocity, Position};
-    use crate::{Geodetic, LatitudeLongitude};
+    use crate::{Geodetic, LatitudeLongitude, NavError};
     use nalgebra::{UnitQuaternion, Vector3};
     use rand_chacha::ChaCha12Rng;
     use rand_chacha::rand_core::{Rng, SeedableRng};
@@ -905,6 +969,40 @@ mod tests {
                 .get::<length::meter>()
                 < 1e-8
         );
+    }
+
+    #[test]
+    fn positions_on_a_local_plane_are_its_coordinates() {
+        let plane = TangentPlane::local();
+        let point = [1.25, -3.5, 0.1];
+        let on_plane = Vec3::<Ltp, Position>::from_si(point.into());
+        assert_eq!(plane.to_ecef(&on_plane).si(), on_plane.si());
+        assert_eq!(plane.to_local(&plane.to_ecef(&on_plane)), on_plane);
+
+        let origin = Vec3::from_si([10.0, 20.0, -4.0].into());
+        let moved = TangentPlane::local_at(origin).unwrap();
+        assert_eq!(moved.to_ecef(&Vec3::zeros()), origin);
+        assert_eq!(moved.axes(), plane.axes());
+        assert_eq!(*moved.to_ecef(&on_plane).si(), origin.si() + on_plane.si());
+        assert_eq!(TangentPlane::local_at(Vec3::zeros()), Ok(plane));
+    }
+
+    /// The axes don't tell: at the South Pole, they are those of a local plane.
+    #[test]
+    fn only_a_plane_without_a_place_is_local() {
+        let pole = TangentPlane::new(place(-90.0, 0.0, 0.0));
+        let same_origin = TangentPlane::local_at(pole.to_ecef(&Vec3::zeros())).unwrap();
+        assert!((pole.axes().raw().angle_to(same_origin.axes().raw())) < 1e-15);
+        assert!(!pole.is_local());
+        assert!(same_origin.is_local() && TangentPlane::local().is_local());
+        assert_ne!(pole, same_origin);
+    }
+
+    #[test]
+    fn a_local_plane_needs_a_finite_origin() {
+        let origin = Vec3::from_si([0.0, f64::NAN, 0.0].into());
+        let what = "origin of the local plane";
+        assert_eq!(TangentPlane::local_at(origin), Err(NavError::NonFinite { what }));
     }
 
     #[test]

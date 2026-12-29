@@ -19,6 +19,9 @@ from mcap.stream_reader import StreamReader, breakup_chunk
 FORMAT = "2"
 """The format of the logs that this version reads."""
 
+LOCAL_FRAME = "local"
+"""What a log says of its frame if its vehicles are nowhere on the Earth. The others say nothing."""
+
 POLL_SECONDS = 0.1
 """How long to wait before looking whether a log has grown."""
 
@@ -115,6 +118,17 @@ def check(file: BinaryIO) -> None:
     file.seek(0)
 
 
+def is_local(file: BinaryIO, *, follow: bool = False) -> bool:
+    """Whether the vehicles of a log are nowhere on the Earth. If so, its `ecef` fields have the axes of a local plane.
+
+    With `follow`, this waits until that has been written. Raises a `LogError` if the file isn't a log.
+    """
+    stream = _Growing(file) if follow else file
+    beginning = _read_beginning(file.name, StreamReader(stream, emit_chunks=True).records)
+    file.seek(0)
+    return beginning.is_local
+
+
 def read_batches(file: BinaryIO, *, follow: bool = False) -> Iterator[list[Entry]]:
     """Give the messages of a log in their order, one chunk of the file at a time.
 
@@ -128,7 +142,7 @@ def read_batches(file: BinaryIO, *, follow: bool = False) -> Iterator[list[Entry
     """
     stream = _Growing(file) if follow else file
     records = StreamReader(stream, emit_chunks=True, validate_crcs=True).records
-    channels = _read_beginning(file.name, records)
+    channels = _read_beginning(file.name, records).channels
     loose: list[Entry] = []
     loose_bytes = 0
     try:
@@ -152,14 +166,22 @@ def read_batches(file: BinaryIO, *, follow: bool = False) -> Iterator[list[Entry
         raise CutShortError(f"{file.name}: the log is cut short, damaged or still being written") from error
 
 
-def _read_beginning(name: str, records: Iterator[McapRecord]) -> dict[int, str]:
-    """Read up to the record that says that this is a log. Returns the channels that come before it."""
+class _Beginning(NamedTuple):
+    """What a log says before its messages."""
+
+    channels: dict[int, str]
+    """The channels that come before the record that says that this is a log."""
+    is_local: bool
+
+
+def _read_beginning(name: str, records: Iterator[McapRecord]) -> _Beginning:
+    """Read up to the record that says that this is a log."""
     channels: dict[int, str] = {}
     try:
         for record in records:
             if isinstance(record, Metadata) and record.name == "strapdown":
                 _check_format(name, record.metadata.get("format"))
-                return channels
+                return _Beginning(channels, _is_local_frame(name, record.metadata.get("frame")))
             if isinstance(record, Channel):
                 channels[record.id] = record.topic
             elif isinstance(record, Chunk):
@@ -172,6 +194,12 @@ def _read_beginning(name: str, records: Iterator[McapRecord]) -> dict[int, str]:
 def _check_format(name: str, found: str | None) -> None:
     if found != FORMAT:
         raise LogError(f"{name}: the log has format {found}, and this version reads format {FORMAT}")
+
+
+def _is_local_frame(name: str, found: str | None) -> bool:
+    if found not in (None, LOCAL_FRAME):
+        raise LogError(f"{name}: the positions of the log are in the frame `{found}`, which this version doesn't know")
+    return found == LOCAL_FRAME
 
 
 def _entries(chunk: Chunk, channels: dict[int, str]) -> list[Entry]:

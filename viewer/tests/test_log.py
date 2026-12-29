@@ -10,7 +10,7 @@ from mcap.data_stream import RecordBuilder
 from mcap.records import Channel, Chunk, DataEnd, Footer, Header, Message, Metadata
 
 from strapdown_viewer import log as log_module
-from strapdown_viewer.log import MAGIC, CutShortError, LogError, being_written, check, read_batches
+from strapdown_viewer.log import MAGIC, CutShortError, LogError, being_written, check, is_local, read_batches
 
 
 def read(path, *, follow=False):
@@ -202,3 +202,16 @@ def bytes_of(*records) -> bytes:
     for record in records:
         record.write(builder)
     return builder.end()
+
+
+def test_a_log_says_whether_it_is_on_the_earth(tmp_path):
+    def frame_of(frame: str | None) -> bool:
+        with write_log(tmp_path / "a.mcap", messages(3), frame=frame).open("rb") as file:
+            found = is_local(file)
+            assert file.tell() == 0
+        return found
+
+    assert not frame_of(None)
+    assert frame_of("local")
+    with pytest.raises(LogError, match="lunar"):
+        frame_of("lunar")

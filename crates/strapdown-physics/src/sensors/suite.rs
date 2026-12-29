@@ -123,6 +123,7 @@ impl SensorErrors {
 /// };
 /// let truth = Truth {
 ///     state,
+///     is_local: false,
 ///     air: AirRelative {
 ///         velocity: Vec3::zeros(),
 ///         air: standard_atmosphere(Length::new::<length::meter>(0.0))?,
@@ -234,6 +235,7 @@ impl SensorSuite {
     /// An error changes nothing. Nothing has measured, no event is lost, and the call can be made again.
     ///
     /// - [`NavError::NonFinite`] if `truth` or `increment` holds a NaN or an infinity.
+    /// - [`NavError::Invalid`] if there is a GNSS receiver and `truth` is nowhere on the Earth.
     /// - [`NavError::Invalid`] if there may not be room for the events of every sensor that is due, because too many
     ///   weren't taken. Take those that are available, and call again.
     pub fn sample(&mut self, time: Micros, truth: &Truth, increment: Option<ImuIncrement>) -> Result<(), NavError> {
@@ -249,6 +251,11 @@ impl SensorSuite {
         other: Option<SensorEvent>,
     ) -> Result<(), NavError> {
         truth.check()?;
+        if truth.is_local && self.gnss.is_some() {
+            return Err(NavError::Invalid {
+                what: "gnss receiver: the vehicle is nowhere on the Earth",
+            });
+        }
         increment.as_ref().map_or(Ok(()), check_increment)?;
         let due = self.count_due(time, increment.is_some());
         if due.saturating_add(usize::from(other.is_some())) > self.waiting.count_free() {

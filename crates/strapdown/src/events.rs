@@ -317,6 +317,9 @@ pub struct PositionFix {
     /// Where it is from.
     pub source: SourceId,
     /// The position along the Earth-fixed axes. [`Geodetic::to_ecef`] gives it.
+    ///
+    /// On a [local plane](crate::TangentPlane#on-the-earth-or-nowhere-on-it), it has the coordinates of that, and
+    /// [`TangentPlane::to_ecef`](crate::TangentPlane::to_ecef) gives it.
     pub position: Vec3<Ecef, Position>,
     /// The covariance of the position along north, east and down there. It must be symmetric and positive definite, with
     /// the [same room for rounding](GnssFix) as that of a GNSS fix.
@@ -337,10 +340,15 @@ pub struct PositionFix {
 impl PositionFix {
     /// Checks that the numbers are finite, that the covariance can be one, and that the position has a latitude.
     pub(crate) fn check(&self) -> Result<(), NavError> {
+        self.check_numbers()?;
+        Geodetic::from_ecef(&self.position).map(|_| ())
+    }
+
+    /// The same without the latitude, which a position on a local plane doesn't have.
+    pub(crate) fn check_numbers(&self) -> Result<(), NavError> {
         check_finite(self.position, "position fix")?;
         check_covariance(&self.covariance, "position fix covariance")?;
-        check_finite(self.lever_arm, "position fix lever arm")?;
-        Geodetic::from_ecef(&self.position).map(|_| ())
+        check_finite(self.lever_arm, "position fix lever arm")
     }
 }
 

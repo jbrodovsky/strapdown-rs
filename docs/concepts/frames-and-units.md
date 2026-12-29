@@ -21,6 +21,15 @@ longitude, and gravity and the turning of the Earth are easy to write down in it
 **The flat plane is for flying near one place.** The Earth curves away from it, by 7.8 m at 10 km and by 785 m at 100 km.
 So a height always comes from the ellipsoid (WGS84), never from the plane.
 
+### Nowhere on the Earth
+
+A robot in a room has a floor, but often no latitude. `TangentPlane::local()` is a plane for it. Its axes are those of the room,
+with the third one down, and its origin is where you want it.
+
+The types stay the same there, but `Ecef` then stands for the axes of the room: a `Vec3<Ecef, Position>` holds plain
+coordinates. The [navigator for flat ground](../navigation/flat-ground.md) works on such a plane, and so does the simulated
+robot, whose IMU then feels the standard gravity and no turning of the Earth. Both refuse GNSS, and an `Ins` needs the Earth.
+
 !!! note "Heights are above the ellipsoid"
     That isn't the height above the sea. The two differ by up to about 100 m, depending on the place.
 

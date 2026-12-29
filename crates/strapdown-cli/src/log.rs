@@ -26,6 +26,10 @@
 //! The first field of every message is `vehicle`, the [number](VehicleId) of the vehicle that it is about. In a log of a
 //! single vehicle, that is 0. A replay takes a log of one vehicle only.
 //!
+//! If the vehicle is nowhere on the Earth, but on a [local plane](strapdown::TangentPlane::local), the first metadata
+//! record also has a `frame`, which is `local`. All fields with `ecef` in their names are then along the axes of that
+//! plane. [`LogWriter::start_local`] writes it, and [`LogReader::is_local`] tells.
+//!
 //! Another program can log things of its own beside these, each on a channel that begins with `/extra/`. Only `vehicle`
 //! and `time_us` have a meaning here.
 //!
@@ -89,6 +93,10 @@ mod truth_record;
 const METADATA_NAME: &str = "strapdown";
 /// The key of the format number in that record.
 const FORMAT_KEY: &str = "format";
+/// The key of the frame in that record, if the log isn't on the Earth.
+const FRAME_KEY: &str = "frame";
+/// The frame of a local plane.
+const LOCAL_FRAME: &str = "local";
 /// The name of the metadata record that says how a recording was imported.
 const IMPORT_NAME: &str = "import";
 /// The key of the fix offset in that record.
@@ -232,6 +240,14 @@ pub enum LogError {
         /// The log.
         path: PathBuf,
         /// The format number that the log states.
+        found: String,
+    },
+    /// The positions of the log are in a frame that this version does not know.
+    #[error("{}: the positions of the log are in the frame `{found}`, which this version does not know", path.display())]
+    Frame {
+        /// The log.
+        path: PathBuf,
+        /// The frame that the log states.
         found: String,
     },
     /// The log has a message on a channel that this version does not know.
@@ -410,17 +426,34 @@ impl LogWriter {
         Self::start_in(path, Box::new(BufWriter::new(file)))
     }
 
+    /// The same for a vehicle that is nowhere on the Earth, but on a [local plane](strapdown::TangentPlane::local). The
+    /// log says so, because its numbers can't.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`LogError`] if the file cannot be written.
+    pub fn start_local(path: &Path, file: File) -> Result<Self, LogError> {
+        Self::start_with(path, Box::new(BufWriter::new(file)), Some(LOCAL_FRAME))
+    }
+
     /// Starts a log in `output`, which errors call `path`.
     fn start_in(path: &Path, output: Box<dyn Output>) -> Result<Self, LogError> {
+        Self::start_with(path, output, None)
+    }
+
+    /// Starts a log in `output` whose positions are in `frame`, or on the Earth if there is none.
+    fn start_with(path: &Path, output: Box<dyn Output>, frame: Option<&str>) -> Result<Self, LogError> {
         let failed = |cause| not_written(path, cause);
         let mut mcap = WriteOptions::new()
             .compression(None)
             .chunk_size(Some(CHUNK_BYTES))
             .create(output)
             .map_err(failed)?;
+        let mut metadata = BTreeMap::from([(FORMAT_KEY.to_owned(), FORMAT.to_owned())]);
+        metadata.extend(frame.map(|frame| (FRAME_KEY.to_owned(), frame.to_owned())));
         mcap.write_metadata(&Metadata {
             name: METADATA_NAME.to_owned(),
-            metadata: BTreeMap::from([(FORMAT_KEY.to_owned(), FORMAT.to_owned())]),
+            metadata,
         })
         .map_err(failed)?;
         Ok(Self {
@@ -634,6 +667,7 @@ pub struct LogReader {
     record: Vec<u8>,
     /// The topic of each channel, by its number.
     channels: BTreeMap<u16, String>,
+    is_local: bool,
     /// What an import added to the stamp of each fix, in microseconds, if it says so.
     fix_offset: Option<i64>,
     /// A start state that ended a segment and has not been given out.
@@ -662,7 +696,7 @@ impl LogReader {
     /// # Errors
     ///
     /// Returns a [`LogError`] if the file cannot be read, is not MCAP, is not a strapdown log, or
-    /// is a log in another format.
+    /// is a log in another format or in an unknown frame.
     pub fn open(path: &Path) -> Result<Self, LogError> {
         let file = File::open(path).map_err(|cause| LogError::Io {
             path: path.to_owned(),
@@ -683,6 +717,7 @@ impl LogReader {
             mcap: LinearReader::new_with_options(options),
             record: Vec::new(),
             channels: BTreeMap::new(),
+            is_local: false,
             fix_offset: None,
             pending_start: None,
             vehicle: None,
@@ -692,6 +727,12 @@ impl LogReader {
         };
         reader.check_format()?;
         Ok(reader)
+    }
+
+    /// Whether the vehicle is nowhere on the Earth, but on a [local plane](strapdown::TangentPlane::local). Positions,
+    /// velocities and attitudes are then along the axes of that plane.
+    pub const fn is_local(&self) -> bool {
+        self.is_local
     }
 
     /// The start state of the next run, with the sensor events that belong to it. `None` at the
@@ -742,19 +783,32 @@ impl LogReader {
         Ok(Some((vehicle, item)))
     }
 
-    /// Reads up to the metadata record that marks a log, and checks the format it states.
+    /// Reads up to the metadata record that marks a log, and checks the format and the frame that it states.
     fn check_format(&mut self) -> Result<(), LogError> {
         while let Some(opcode) = self.next_record()? {
             match self.parse(opcode)? {
                 Record::Metadata(metadata) if metadata.name == METADATA_NAME => {
-                    return match metadata.metadata.get(FORMAT_KEY) {
-                        Some(format) if format == FORMAT => Ok(()),
-                        Some(format) => Err(LogError::Format {
-                            path: self.path.clone(),
-                            found: format.clone(),
-                        }),
+                    match metadata.metadata.get(FORMAT_KEY) {
+                        Some(format) if format == FORMAT => {}
+                        Some(format) => {
+                            return Err(LogError::Format {
+                                path: self.path.clone(),
+                                found: format.clone(),
+                            });
+                        }
                         None => break,
+                    }
+                    self.is_local = match metadata.metadata.get(FRAME_KEY) {
+                        None => false,
+                        Some(frame) if frame == LOCAL_FRAME => true,
+                        Some(frame) => {
+                            return Err(LogError::Frame {
+                                path: self.path.clone(),
+                                found: frame.clone(),
+                            });
+                        }
                     };
+                    return Ok(());
                 }
                 Record::Message { .. } => break,
                 _ => {}

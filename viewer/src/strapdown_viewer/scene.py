@@ -1,7 +1,8 @@
 """Turns the messages of a log into what the viewer shows.
 
 `Scene.add` can be called again and again, with a whole log or with what has just been written. All positions are in
-metres north, east and down of the first start in the log, which is the origin of the 3D view.
+metres north, east and down of the first start in the log, which is the origin of the 3D view. In a log that is
+nowhere on the Earth, those are the axes of its own frame.
 """
 
 import re
@@ -267,13 +268,13 @@ class Vehicle:
         times = times_of(rows, "time_us")
         ecef = column(rows, "position_ecef_m")
         body_to_ecef = geometry.matrices(column(rows, "attitude_body_to_ecef_wxyz"))
-        to_ned = geometry.ned_axes(ecef)
+        to_ned = self.plane.ned_axes(ecef)
         velocity = geometry.rotate(to_ned, column(rows, "velocity_ecef_m_s"))
         position, body_to_ned = self.plane.positions(ecef), self.plane.attitudes(body_to_ecef)
         self.track(f"{WORLD}/{name}_track", times, position, colour)
         self.pose(f"{WORLD}/{name}", times, position, body_to_ned, colour)
         numbers = {
-            "height": geometry.geodetic(ecef)[2],
+            "height": self.plane.heights(ecef),
             "ground_speed": np.hypot(velocity[:, 0], velocity[:, 1]),
             "climb_rate": -velocity[:, 2],
             "course": _courses(velocity),
@@ -293,7 +294,7 @@ class Vehicle:
     def _show_errors(self, name: str, rows: list[Row], truths: list[Row]) -> None:
         times = times_of(rows, "time_us")
         true_position = column(truths, "position_ecef_m")
-        to_ned = geometry.ned_axes(true_position)
+        to_ned = self.plane.ned_axes(true_position)
         turned = geometry.matrices(column(rows, "attitude_body_to_ecef_wxyz")) @ np.swapaxes(
             geometry.matrices(column(truths, "attitude_body_to_ecef_wxyz")), 1, 2
         )
@@ -347,12 +348,20 @@ class Vehicle:
 
 
 class Scene:
-    """All vehicles of a log. `handlers` say how to show channels that begin with `/extra/` better than as plots."""
+    """All vehicles of a log. `handlers` say how to show channels that begin with `/extra/` better than as plots.
+
+    `is_local` is what `strapdown_viewer.log.is_local` says of the log.
+    """
 
     def __init__(
-        self, recording: rr.RecordingStream, handlers: Mapping[str, Handler] | None = None, is_growing: bool = False
+        self,
+        recording: rr.RecordingStream,
+        handlers: Mapping[str, Handler] | None = None,
+        is_growing: bool = False,
+        is_local: bool = False,
     ) -> None:
         self._is_growing = is_growing
+        self._plane_at = Plane.local_at if is_local else Plane.at
         self.vehicles: dict[int, Vehicle] = {}
         self._recording = recording
         self._handlers = dict(handlers or {})
@@ -364,7 +373,7 @@ class Scene:
         channels: dict[tuple[int, str], list[Row]] = defaultdict(list)
         for channel, fields in entries:
             if channel == "/start" and self._plane is None:
-                self._plane = Plane.at(np.array(fields["position_ecef_m"]))
+                self._plane = self._plane_at(np.array(fields["position_ecef_m"], dtype=np.float64))
             channels[fields["vehicle"], channel].append(fields)
         if self._plane is None:
             return

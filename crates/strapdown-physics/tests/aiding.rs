@@ -95,6 +95,7 @@ impl<M: Trajectory> Flight<M> {
             },
             magnetic_field: earth_field() + place.ned_to_ecef().inverse() * (state.attitude * disturbance.field),
             height_above_ground: place.height(),
+            is_local: false,
         }
     }
 

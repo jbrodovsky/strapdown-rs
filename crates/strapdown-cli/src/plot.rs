@@ -51,6 +51,8 @@ const DASHES: [&str; 3] = ["none", "12 6", "3 6"];
 pub struct GroundTrack {
     /// The plane whose origin is the start of the first run.
     plane: Option<TangentPlane>,
+    /// Whether that is nowhere on the Earth.
+    is_local: bool,
     fixes: Points,
     /// The name and the track of each estimator.
     tracks: Vec<(String, Points)>,
@@ -61,16 +63,28 @@ impl GroundTrack {
     pub fn new<'a>(names: impl Iterator<Item = &'a str>, spacing: Micros) -> Self {
         Self {
             plane: None,
+            is_local: false,
             fixes: Points::new(FIX_SPACING),
             tracks: names.map(|name| (name.to_owned(), Points::new(spacing))).collect(),
         }
+    }
+
+    /// The plot for a vehicle that is nowhere on the Earth, but on a [local plane](TangentPlane::local). Call this
+    /// before the first run.
+    #[must_use]
+    pub fn on_local_plane(self) -> Self {
+        Self { is_local: true, ..self }
     }
 
     /// Begins a run at `position`. No line joins it to the one before it.
     pub fn start_run(&mut self, position: &Vec3<Ecef, Position>) {
         if self.plane.is_none() {
             // A position without a latitude has no plane, but no estimator starts there either.
-            self.plane = Geodetic::from_ecef(position).ok().map(TangentPlane::new);
+            self.plane = if self.is_local {
+                TangentPlane::local_at(*position).ok()
+            } else {
+                Geodetic::from_ecef(position).ok().map(TangentPlane::new)
+            };
         }
         self.fixes.start_run();
         for (_, track) in &mut self.tracks {

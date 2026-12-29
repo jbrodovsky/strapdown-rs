@@ -6,20 +6,25 @@
 //! A wheel can slip, though: it then goes less far than it turns. How much is up to you, since there are no forces to say
 //! it. [`WheelSlip`] is the little that wheels always do, and [`DifferentialRover::set_slip`] is for a wet floor or a robot
 //! that is stuck. Wheels never slide sideways here.
+//!
+//! The ground can be a [local plane](TangentPlane::local), which is nowhere on the Earth. Gravity is then the standard
+//! 9.80665 m/s^2 straight down, nothing turns below the robot, and the air is that at sea level. Every sensor works
+//! there but a GNSS receiver.
 
 use rand_chacha::ChaCha12Rng;
 use rand_distr::{Distribution, StandardNormal};
 use strapdown::nalgebra::{Rotation2, Vector2, Vector3, try_convert};
+use strapdown::uom::si::acceleration::{meter_per_second_squared, standard_gravity};
 use strapdown::uom::si::angle::radian;
 use strapdown::uom::si::angular_velocity::radian_per_second;
-use strapdown::uom::si::f64::{Angle, AngularVelocity, Length, Time};
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Time};
 use strapdown::uom::si::length::meter;
 use strapdown::uom::si::velocity::meter_per_second;
 use strapdown::{
-    Air, AngularRate, Body, DifferentialDrive, EncoderConfig, Geodetic, ImuIncrement, LinearVelocity, Ltp,
-    MagneticField, Micros, NavError, Ned, PlanarPose, Plant, Position, RollPitchHeading, Rot, SensorEvent,
-    SensorSample, SensorSource, TangentPlane, Vec3, WheelEncoders, WheelRates, WheelTicks, earth_rate, gravity,
-    standard_atmosphere,
+    Air, AngularRate, Body, DifferentialDrive, Ecef, EncoderConfig, Geodetic, ImuIncrement, LinearAcceleration,
+    LinearVelocity, Ltp, MagneticField, Micros, NavError, Ned, PlanarPose, Plant, Position, RollPitchHeading, Rot,
+    SensorEvent, SensorSample, SensorSource, TangentPlane, Vec3, WheelEncoders, WheelRates, WheelTicks, earth_rate,
+    gravity, standard_atmosphere,
 };
 
 use crate::{AirRelative, BodyState, Seed, SensorSuite, SimulatedPlant, Truth};
@@ -59,7 +64,7 @@ pub struct WheelSlip {
 /// What a [`DifferentialRover`] is like, and how it lets time pass.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RoverConfig {
-    /// The ground.
+    /// The ground. On a [local plane](TangentPlane::local), there is no turning Earth below it.
     pub plane: TangentPlane,
     /// The wheels.
     pub drive: DifferentialDrive,
@@ -287,16 +292,14 @@ impl Encoders {
 /// use strapdown::uom::si::f64::{AngularVelocity, Length, Velocity};
 /// use strapdown::uom::si::{angle, angular_velocity, length, velocity};
 /// use strapdown::{
-///     DifferentialDrive, Geodetic, LatitudeLongitude, Micros, PlanarPose, Plant, SensorSample, SensorSource, SourceId,
-///     TangentPlane,
+///     DifferentialDrive, Micros, PlanarPose, Plant, SensorSample, SensorSource, SourceId, TangentPlane,
 /// };
 /// use strapdown_physics::{
 ///     DifferentialRover, ImuErrors, OdometryErrors, RoverConfig, Seed, SensorErrors, SensorSuite,
 /// };
 ///
 /// let metres = Length::new::<length::meter>;
-/// let place = LatitudeLongitude { latitude: Default::default(), longitude: Default::default() };
-/// let plane = TangentPlane::new(Geodetic::new(place, metres(0.0))?);
+/// let plane = TangentPlane::local();
 /// let drive = DifferentialDrive::new(metres(0.033), metres(0.16))?;
 ///
 /// let wheels = OdometryErrors {
@@ -342,6 +345,8 @@ pub struct DifferentialRover {
     increment: ImuIncrement,
     /// The air at the origin of the plane.
     air: Air,
+    /// How the Earth turns below the plane.
+    earth_rate: Vec3<Ecef, AngularRate>,
 }
 
 impl DifferentialRover {
@@ -352,7 +357,8 @@ impl DifferentialRover {
     /// - [`NavError::Invalid`] if the wheel lag, the speed of the fastest wheel, the step or the interval of the IMU
     ///   isn't more than zero, or that interval isn't a whole number of steps. Also if [`WheelEncoders`] can't use the
     ///   settings of the encoders, or they have an interval of zero.
-    /// - [`NavError::Invalid`] if `sensors` has a magnetometer and `config` has no magnetic field.
+    /// - [`NavError::Invalid`] if `sensors` has a magnetometer and `config` has no magnetic field, or if it has a GNSS
+    ///   receiver and the plane is nowhere on the Earth.
     /// - [`NavError::NonFinite`] if `pose` or one of the settings holds a NaN or an infinity.
     /// - The errors of [`standard_atmosphere`], for the height of the plane.
     pub fn new(config: RoverConfig, sensors: SensorSuite, time: Micros, pose: PlanarPose) -> Result<Self, NavError> {
@@ -362,7 +368,7 @@ impl DifferentialRover {
                 what: "rover magnetic field: a magnetometer needs one",
             });
         }
-        let ground = Geodetic::from_ecef(&config.plane.to_ecef(&Vec3::zeros()))?;
+        let is_local = config.plane.is_local();
         let mut rover = Self {
             config,
             sensors,
@@ -377,7 +383,8 @@ impl DifferentialRover {
             command: WheelRates::default(),
             time,
             increment: NOTHING,
-            air: standard_atmosphere(ground.height())?,
+            air: standard_atmosphere(ground_height(&config.plane)?)?,
+            earth_rate: if is_local { Vec3::zeros() } else { earth_rate() },
         };
         rover.measure()?;
         Ok(rover)
@@ -513,8 +520,8 @@ impl DifferentialRover {
         let attitude = self.attitude(heading);
         let to_body = attitude.inverse();
         let velocity = attitude * Vec3::<Body, LinearVelocity>::from_si(Vector3::new(speed, 0.0, 0.0));
-        let coriolis = *earth_rate().si() * 2.0;
-        let outside = coriolis.cross(velocity.si()) - gravity(&self.position()).si();
+        let coriolis = *self.earth_rate.si() * 2.0;
+        let outside = coriolis.cross(velocity.si()) - self.gravity().si();
         let own = Vector3::new(acceleration, speed * turn_rate, 0.0);
         let force = own + to_body.raw() * outside;
         let rate = self.rate(heading, turn_rate);
@@ -526,7 +533,17 @@ impl DifferentialRover {
         };
     }
 
-    fn attitude(&self, heading: f64) -> Rot<Body, strapdown::Ecef> {
+    /// What pulls at the robot. Without an Earth, that is the standard gravity, down from the plane.
+    fn gravity(&self) -> Vec3<Ecef, LinearAcceleration> {
+        let plane = &self.config.plane;
+        if !plane.is_local() {
+            return gravity(&self.position());
+        }
+        let pull = Acceleration::new::<standard_gravity>(1.0).get::<meter_per_second_squared>();
+        plane.axes() * Vec3::north_east_down::<meter_per_second_squared>(0.0, 0.0, pull)
+    }
+
+    fn attitude(&self, heading: f64) -> Rot<Body, Ecef> {
         let level = Rot::<Body, Ltp>::from_roll_pitch_heading(RollPitchHeading {
             heading: Angle::new::<radian>(heading),
             ..RollPitchHeading::default()
@@ -536,10 +553,10 @@ impl DifferentialRover {
 
     /// The turn rate relative to inertial space.
     fn rate(&self, heading: f64, turn_rate: f64) -> Vec3<Body, AngularRate> {
-        self.attitude(heading).inverse() * earth_rate() + Vec3::from_si(Vector3::new(0.0, 0.0, turn_rate))
+        self.attitude(heading).inverse() * self.earth_rate + Vec3::from_si(Vector3::new(0.0, 0.0, turn_rate))
     }
 
-    fn position(&self) -> Vec3<strapdown::Ecef, Position> {
+    fn position(&self) -> Vec3<Ecef, Position> {
         let place = self.motion.place;
         self.config
             .plane
@@ -553,6 +570,7 @@ impl DifferentialRover {
         let state = self.true_state();
         let truth = Truth {
             state,
+            is_local: self.config.plane.is_local(),
             air: AirRelative {
                 velocity: state.attitude.inverse() * state.velocity,
                 air: self.air,
@@ -571,6 +589,14 @@ impl DifferentialRover {
         }
         Ok(())
     }
+}
+
+/// How high the origin of `plane` is above the ellipsoid. A local plane has no height, and counts as at sea level.
+fn ground_height(plane: &TangentPlane) -> Result<Length, NavError> {
+    if plane.is_local() {
+        return Ok(Length::default());
+    }
+    Ok(Geodetic::from_ecef(&plane.to_ecef(&Vec3::zeros()))?.height())
 }
 
 /// The rates halfway between the two.

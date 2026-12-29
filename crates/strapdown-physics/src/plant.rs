@@ -271,6 +271,7 @@ impl<F: Airframe<A>, const A: usize> Simulator<F, A> {
             .map_or_else(Length::default, |ground| ground.height);
         Ok(Truth {
             state,
+            is_local: false,
             air: self.air()?,
             magnetic_field: environment.magnetic_field,
             height_above_ground: height - ground_height,
