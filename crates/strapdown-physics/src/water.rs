@@ -80,6 +80,46 @@ impl Water {
         }
     }
 
+    /// The height of the surface straight above or below `position` at `time`, counted as the [`level`](Self::level) is.
+    ///
+    /// It is for whoever draws the water, or checks what a vehicle does in it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`NavError`] if there is no such place on this `earth`, or if the waves are on the Earth and `earth` isn't, or the other
+    /// way round.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use strapdown::uom::si::f64::{Angle, Length, Time};
+    /// use strapdown::uom::si::{length, time};
+    /// use strapdown::{Micros, TangentPlane, Vec3};
+    /// use strapdown_physics::{Earth, Seed, Water, Waves};
+    ///
+    /// let meters = Length::new::<length::meter>;
+    /// let plane = TangentPlane::local();
+    /// let period = Time::new::<time::second>(3.0);
+    /// let waves = Waves::on_plane(plane, Angle::default(), meters(0.3), period, Seed::single(1))?;
+    /// let still = Water::fresh(meters(2.0));
+    /// let wavy = Water { waves: Some(waves), ..still.clone() };
+    ///
+    /// let here = plane.to_ecef(&Vec3::zeros());
+    /// assert_eq!(still.surface_height(&here, Micros(0), &Earth::local())?, meters(2.0));
+    /// assert_ne!(wavy.surface_height(&here, Micros(0), &Earth::local())?, meters(2.0));
+    /// # Ok::<(), strapdown::NavError>(())
+    /// ```
+    pub fn surface_height(
+        &self,
+        position: &Vec3<Ecef, Position>,
+        time: Micros,
+        earth: &Earth,
+    ) -> Result<Length, NavError> {
+        self.check_locality(earth)?;
+        let place = earth.place_at(position)?;
+        Ok(self.level + self.surface(position, time, &place).height)
+    }
+
     pub(crate) fn check(&self) -> Result<(), NavError> {
         let density = self.density.value;
         if !self.level.value.is_finite() || !self.current.si().iter().all(|number| number.is_finite()) {
@@ -288,8 +328,8 @@ mod tests {
     use strapdown::{Geodetic, LatitudeLongitude, Micros, NavError, Vec3};
 
     use super::{Surface, Water, Waves};
-    use crate::Seed;
     use crate::environment::Place;
+    use crate::{Earth, Seed};
 
     fn meters(number: f64) -> Length {
         Length::new::<length::meter>(number)
@@ -377,6 +417,24 @@ mod tests {
         let off = surface(&still, 5.0, 10.0).height - surface(&flowing, 25.0, 10.0).height;
         // The surface that it is measured on isn't quite flat, because the Earth isn't.
         assert!(off.value.abs() < 1e-3, "{off:?}");
+    }
+
+    #[test]
+    fn the_height_of_the_surface_is_that_of_the_waves_above_the_still_level() {
+        let water = Water {
+            waves: Some(waves(0.5, 3.0, 4).unwrap()),
+            ..Water::sea(meters(40.0))
+        };
+        let away = here().ned_to_ecef() * Vec3::north_east_down::<length::meter>(0.0, 13.0, 0.0);
+        let (place, time) = (here().to_ecef() + away, Micros::from_seconds(8.0).unwrap());
+        let height = water.surface_height(&place, time, &Earth::wgs84()).unwrap();
+        let above = height - water.level - surface(&water, 13.0, 8.0).height;
+        // The direction of north there is that at the origin, but for a part in a million.
+        assert!(above.value.abs() < 1e-6, "{above:?}");
+        assert!(
+            water.surface_height(&place, time, &Earth::local()).is_err(),
+            "the waves are on the Earth"
+        );
     }
 
     #[test]

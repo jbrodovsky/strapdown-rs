@@ -27,10 +27,7 @@ pub struct Environment {
 impl Environment {
     /// Where a body is over the Earth.
     pub(crate) fn place_of(&self, body: &BodyState) -> Result<Place, NavError> {
-        Ok(Place {
-            height: (self.earth.height)(&body.position)?,
-            ned_to_ecef: self.earth.ned_to_ecef(&body.position)?,
-        })
+        self.earth.place_at(&body.position)
     }
 
     /// The air at a body in `place`, and how the body moves through it.
@@ -137,6 +134,14 @@ impl Earth {
             height: |position| Ok(Length::new::<meter>(-position.si().z)),
             is_local: true,
         }
+    }
+
+    /// How high `position` is, and its axes.
+    pub(crate) fn place_at(&self, position: &Vec3<Ecef, Position>) -> Result<Place, NavError> {
+        Ok(Place {
+            height: (self.height)(position)?,
+            ned_to_ecef: self.ned_to_ecef(position)?,
+        })
     }
 
     /// Which way north, east and down are at a position.
