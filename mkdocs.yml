@@ -104,6 +104,7 @@ nav:
       - A start without a heading: navigation/unknown-heading.md
       - Several IMUs: navigation/several-imus.md
       - Flat ground, with any sensor of motion: navigation/flat-ground.md
+      - In a room, in three dimensions: navigation/room.md
   - The simulator: simulator.md
   - The command-line tool:
       - tool/index.md

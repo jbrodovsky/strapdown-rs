@@ -90,7 +90,7 @@ use crate::error::{check_more_than_zero, check_zero_or_more};
 use crate::gnss::is_finite;
 use crate::ins::{GateDecision, update_through_gate};
 use crate::{
-    AccelBiasWalk, AccelNoise, AngularRate, Body, Covariance, Estimator, FixVelocity, GateConfig, GnssFix,
+    AccelBiasWalk, AccelNoise, AngularRate, Body, Covariance, Estimator, FixVelocity, GateConfig, Geodetic, GnssFix,
     GyroBiasWalk, GyroNoise, HeadingFix, ImuIncrement, LinearVelocity, Ltp, MeasurementKind, MeasurementReport, Micros,
     NavError, NavSolution, OdometrySample, Outcome, Position, PositionFix, RollPitchHeading, Rot, SensorEvent,
     SensorSample, TangentPlane, Vec3, VelocityFix,
@@ -686,10 +686,10 @@ impl PlanarNavigator {
     }
 
     fn handle_position(&mut self, measured_at: Micros, fix: &PositionFix) -> Result<Option<GateDecision>, NavError> {
-        if self.config.plane.is_local() {
-            fix.check_numbers()?;
-        } else {
-            fix.check()?;
+        // The height isn't used, so the fix needs none.
+        fix.check_numbers()?;
+        if !self.config.plane.is_local() {
+            Geodetic::from_ecef(&fix.position)?;
         }
         self.predict(measured_at)?;
         self.fuse_position(
@@ -760,12 +760,12 @@ fn along_ground(covariance: &Matrix3<f64>) -> Matrix2<f64> {
 }
 
 /// This many radians as an angle from minus half a turn to half a turn.
-fn wrapped(radians: f64) -> Angle {
+pub(crate) fn wrapped(radians: f64) -> Angle {
     Angle::new::<radian>(libm::remainder(radians, core::f64::consts::TAU))
 }
 
 /// Reports what became of a measurement, and gives its error if it had one.
-fn tell(
+pub(crate) fn tell(
     kind: MeasurementKind,
     degrees_of_freedom: u8,
     measured_at: Micros,

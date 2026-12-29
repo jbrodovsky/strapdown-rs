@@ -15,7 +15,8 @@
 //! grip = -(stiffness s + damping v)        along the ground, and never more than friction * push
 //! ```
 //!
-//! Up is square to the ellipsoid. A point that isn't below the ground has neither force.
+//! Up is square to the ellipsoid, or to the [local plane](crate::Earth::local). A point that isn't below the ground has
+//! neither force.
 //!
 //! A [wheel](ContactPoint::wheel) has no grip from here, because a tyre holds on in another way than a foot. Its airframe
 //! works out what the tyre does, from how hard the ground [pushes](ContactPoint::touch). The [`Car`](crate::Car) does so.
@@ -98,7 +99,7 @@ const MAX_POINTS: usize = 8;
 /// Flat ground at one height.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ground {
-    /// The height above the ellipsoid.
+    /// The height above the ellipsoid, or above the origin of a [local plane](crate::Earth::local).
     pub height: Length,
     /// The coefficient of friction: how hard the ground can hold on to a point, over how hard it pushes it up.
     pub friction: f64,

@@ -12,10 +12,10 @@
 use strapdown::nalgebra::Vector3;
 use strapdown::uom::si::f64::{Acceleration, Angle, Force, Length, Mass};
 use strapdown::uom::si::{acceleration, angle, length};
-use strapdown::{Geodetic, LatitudeLongitude, NavError, RollPitchHeading, Rot, Vec3};
+use strapdown::{NavError, RollPitchHeading, Rot, Vec3};
 
 use crate::ground::Footing;
-use crate::{BodyState, Earth};
+use crate::{BodyState, Earth, StartPlace};
 
 /// The bank to the right with which the search starts, in degrees. So a vehicle that can't stand level always leans to
 /// that side, and rounding doesn't decide it.
@@ -38,22 +38,22 @@ pub(crate) fn state(
     footing: &Footing,
     mass: Mass,
     earth: &Earth,
-    below: LatitudeLongitude,
+    below: StartPlace,
     heading: Angle,
 ) -> Result<BodyState, NavError> {
     if !heading.is_finite() {
         return Err(NavError::NonFinite { what: "heading" });
     }
     let ground_height = footing.ground().height;
-    let surface = Geodetic::new(below, ground_height)?;
-    let gravity = surface.ned_to_ecef().inverse() * (earth.gravity)(&surface.to_ecef());
+    let surface = below.up(ground_height, earth)?;
+    let gravity = surface.ned_to_ecef.inverse() * (earth.gravity)(&surface.position);
     let weight = mass * Acceleration::new::<acceleration::meter_per_second_squared>(gravity.si().z);
     let Pose { height, roll, pitch } = Pose::find(weight, footing)?;
 
-    let place = Geodetic::new(below, ground_height + height)?;
-    let attitude = place.ned_to_ecef() * Rot::from_roll_pitch_heading(RollPitchHeading { roll, pitch, heading });
+    let place = below.up(ground_height + height, earth)?;
+    let attitude = place.ned_to_ecef * Rot::from_roll_pitch_heading(RollPitchHeading { roll, pitch, heading });
     Ok(BodyState {
-        position: place.to_ecef(),
+        position: place.position,
         velocity: Vec3::zeros(),
         attitude,
         rate: attitude.inverse() * earth.rate_vector(),

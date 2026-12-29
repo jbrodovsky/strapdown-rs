@@ -10,9 +10,9 @@ use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Magn
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, velocity};
 use strapdown::{
     AirspeedSample, BaroSample, Body, Covariance, Ecef, FixVelocity, Frame, GnssFix, HeadingFix, ImuId, ImuIncrement,
-    MagSample, MeasurementKind, MeasurementReport, Micros, NavSolution, OdometrySample, Outcome, PositionFix, Quantity,
-    RangeSample, Reading, Rot, SensorEvent, SensorSample, SourceId, SpareImuSample, StartBiases, StartSigmas,
-    StartState, UnitOf, Vec3, VelocityFix,
+    MagSample, MeasurementKind, MeasurementReport, Micros, NavSolution, Ned, OdometrySample, Outcome, Position,
+    PositionFix, Quantity, RangeSample, Reading, Rot, SensorEvent, SensorSample, SourceId, SpareImuSample, StartBiases,
+    StartSigmas, StartState, UnitOf, Vec3, VelocityFix,
 };
 use strapdown_physics::VehicleId;
 
@@ -641,10 +641,23 @@ pub(super) struct PositionRecord {
     source: u8,
     position_ecef_m: Triple,
     covariance_ned_m2: Rows<3>,
+    /// Only written if it is false. The third row and column of the covariance are zero then, because JSON has no infinity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    has_height: Option<bool>,
     lever_arm_body_m: Triple,
     /// Older logs don't have it.
     #[serde(default)]
     is_reference: bool,
+}
+
+/// The covariance of a position along the ground, with this variance along down.
+fn without_height(covariance: &Covariance<Ned, Position>, down: f64) -> Covariance<Ned, Position> {
+    let mut alone = SMatrix::<f64, 3, 3>::zeros();
+    alone
+        .fixed_view_mut::<2, 2>(0, 0)
+        .copy_from(&covariance.si().fixed_view::<2, 2>(0, 0));
+    alone.m33 = down;
+    Covariance::from_si(alone)
 }
 
 impl PositionRecord {
@@ -654,7 +667,12 @@ impl PositionRecord {
             available_at_us: event.available_at.0,
             source: fix.source.0,
             position_ecef_m: components::<length::meter, _, _>(fix.position),
-            covariance_ned_m2: rows(&fix.covariance),
+            covariance_ned_m2: rows(&if fix.has_height() {
+                fix.covariance
+            } else {
+                without_height(&fix.covariance, 0.0)
+            }),
+            has_height: (!fix.has_height()).then_some(false),
             lever_arm_body_m: components::<length::meter, _, _>(fix.lever_arm),
             is_reference: fix.is_reference,
         }
@@ -663,10 +681,15 @@ impl PositionRecord {
 
 impl From<PositionRecord> for SensorEvent {
     fn from(record: PositionRecord) -> Self {
+        let known = covariance(record.covariance_ned_m2);
         let fix = PositionFix {
             source: SourceId(record.source),
             position: vector::<length::meter, _, _>(record.position_ecef_m),
-            covariance: covariance(record.covariance_ned_m2),
+            covariance: if record.has_height.unwrap_or(true) {
+                known
+            } else {
+                without_height(&known, f64::INFINITY)
+            },
             lever_arm: vector::<length::meter, _, _>(record.lever_arm_body_m),
             is_reference: record.is_reference,
         };
@@ -903,6 +926,7 @@ enum KindRecord {
     StandingStill,
     ImuAtRest,
     Gravity,
+    Range,
     /// With the number of the source.
     Custom(u8),
 }
@@ -933,6 +957,7 @@ impl ReportRecord {
             MeasurementKind::StandingStill => KindRecord::StandingStill,
             MeasurementKind::ImuAtRest => KindRecord::ImuAtRest,
             MeasurementKind::Gravity => KindRecord::Gravity,
+            MeasurementKind::Range => KindRecord::Range,
             MeasurementKind::Custom(source) => KindRecord::Custom(source.0),
             _ => return None,
         };
@@ -969,6 +994,7 @@ impl From<ReportRecord> for MeasurementReport {
                 KindRecord::StandingStill => MeasurementKind::StandingStill,
                 KindRecord::ImuAtRest => MeasurementKind::ImuAtRest,
                 KindRecord::Gravity => MeasurementKind::Gravity,
+                KindRecord::Range => MeasurementKind::Range,
                 KindRecord::Custom(source) => MeasurementKind::Custom(SourceId(source)),
             },
             nis: record.nis.map(|nis| nis.0),

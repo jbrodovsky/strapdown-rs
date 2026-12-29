@@ -280,6 +280,18 @@ cargo run --release -p strapdown-examples --example hover
 The controller never sees the true state. Its fixes are off by 1.5 m to the north and to the east. It is as simple as one can
 be that holds a quadrotor in the wind, and there to show the loop.
 
+## Nowhere on the Earth
+
+A vehicle can also be simulated in a room, which has a floor but no latitude. `Earth::local()` says so: gravity is 9.80665 m/s²
+everywhere, and nothing turns. The place to start from is then so far north and east of the origin of the room:
+
+```rust
+--8<-- "crates/strapdown-examples/examples/room.rs:world"
+```
+
+`FlightDynamics::afloat` does the same for a boat, such as in a pool, and `Waves::on_plane` makes waves there. A GNSS receiver has
+nothing to receive in a room, so the simulator refuses it. [In a room](navigation/room.md) has a navigator to go with it.
+
 ## A boat
 
 `Boat` has two hulls, and steers with its two propellers. It is an `Airframe` too, and carries the same sensors.

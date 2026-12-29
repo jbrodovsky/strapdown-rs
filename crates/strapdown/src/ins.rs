@@ -29,13 +29,13 @@ use crate::{
     MeasurementKind, MeasurementReport, Micros, Motion, Movement, NavError, NavSolution, NavState, Ned, Position,
     Quantity, Rot, SensorEvent, SensorSample, Vec3, mechanize,
 };
-use gap::{Gap, OpenGap};
 use gated::{GatedFilter, Step};
 use level::{Leveling, MeanForce, shows_velocity};
 use rest::{Rest, is_believable};
 use waiting::{Measurement, Stamped, Waiting};
 
 pub use custom::{CustomMeasurement, CustomUpdate, Fused, NoCustom};
+pub(crate) use gap::{Gap, OpenGap};
 pub use gates::GateConfig;
 pub(crate) use gates::{Decision as GateDecision, update as update_through_gate};
 pub use late::{DelayedHorizonIns, History, OnTime, RollbackIns, WithDelayedHorizon, WithRollback};
@@ -300,21 +300,14 @@ impl InsConfig {
 
     /// Checks that every number can be used.
     pub(crate) fn check(&self) -> Result<(), NavError> {
-        let noise = &self.noise;
-        let densities = [
-            (noise.accel.si(), "accelerometer noise"),
-            (noise.gyro.si(), "gyroscope noise"),
-            (noise.accel_bias.si(), "accelerometer bias walk"),
-            (noise.gyro_bias.si(), "gyroscope bias walk"),
-            (noise.baro_bias.si(), "barometer bias walk"),
-            (noise.mag_bias.si(), "magnetometer bias walk"),
-            (noise.wind.si(), "wind walk"),
+        self.noise.check()?;
+        let sizes = [
             (self.unmodeled_magnetic_field.value, "unmodeled magnetic field"),
             (self.unmodeled_gnss_velocity.value, "unmodeled gnss velocity"),
             (self.gnss_timing_error.value, "gnss timing error"),
         ];
-        for (density, what) in densities {
-            check_zero_or_more(density, what)?;
+        for (size, what) in sizes {
+            check_zero_or_more(size, what)?;
         }
         self.lasting_gnss_error.check()?;
         check_more_than_zero(self.least_airspeed.value, "least airspeed")?;
@@ -380,10 +373,10 @@ impl InsConfig {
 ///   must start at its end. The first sample after it says how to [get across](#gaps-in-the-imu-data). Until that
 ///   comes, the solution stays where the gap begins, and measurements inside the gap wait.
 /// - **Odometry and headings from another source:** nothing fuses these yet, and each is reported as unused. A
-///   [`PlanarNavigator`](crate::PlanarNavigator) fuses them.
+///   [`PlanarNavigator`](crate::PlanarNavigator) fuses them, and a [`LocalNavigator`](crate::LocalNavigator) the headings.
 /// - **Spare IMUs:** their samples change nothing. A [`RedundantIns`](crate::RedundantIns) uses them.
-/// - **Range:** nothing fuses it yet. It changes nothing, and there is no report on it, because no [`MeasurementKind`]
-///   stands for it.
+/// - **Range:** it changes nothing here, and there is no report on it. A [`LocalNavigator`](crate::LocalNavigator) fuses
+///   it.
 ///
 /// The position of a fix is fused first, then its velocity if it has one, with one
 /// [`MeasurementReport`] each. Every other measurement has one too.
@@ -1205,7 +1198,7 @@ where
                 sample,
                 slips: self.config.sideslip.is_some(),
             },
-            // Nothing fuses the first yet, and a spare IMU is for a `RedundantIns`.
+            // An INS doesn't know how high the ground is, and a spare IMU is for a `RedundantIns`.
             SensorSample::Range(_) | SensorSample::SpareImu(_) => return Ok(()),
             SensorSample::Odometry(sample) => {
                 report(MeasurementReport::unused(

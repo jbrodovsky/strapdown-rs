@@ -50,6 +50,9 @@ use crate::{NavError, Outcome};
 /// the same reason: with a way back, a map that is wrong could force out a receiver that is right. If GNSS is lost and
 /// they are all that is left, the filter's uncertainty grows until they fit again.
 ///
+/// **A [`LocalNavigator`](crate::LocalNavigator) differs in one thing:** each [`HeadingFix`](crate::HeadingFix) has a
+/// way back there, whatever its source, because it has nothing else that could correct a heading that is far off.
+///
 /// The price is that a sensor can stay shut out for minutes or for good, if its bias at the start is further off than
 /// the start says. With deviations that are right, this happened to the barometer in one simulated start of 1,000. The
 /// filter then goes on without it.
@@ -95,18 +98,19 @@ pub struct GateConfig {
     /// nearer to 1 than 0.999.
     pub probability: f64,
     /// The factor by which each rejection of a position or velocity multiplies the filter's variance of what was
-    /// measured: 1 or more. It isn't for a height or a heading, which [have no way
-    /// back](Self#the-ways-back-for-a-reference). The larger it is, the sooner a filter that is wrong finds its way back,
-    /// but also the sooner a run of bad measurements is believed. At 1, a filter that is wrong and sure of itself may
-    /// reject every measurement until one is [forced](Self::forced_after).
+    /// measured: 1 or more. It isn't for a height or a heading, which
+    /// [have no way back](Self#the-ways-back-for-a-reference), but for a heading in a
+    /// [`LocalNavigator`](crate::local#wrong-fixes). The larger it is, the sooner a filter that is wrong finds its way
+    /// back, but also the sooner a run of bad measurements is believed. At 1, a filter that is wrong and sure of itself
+    /// may reject every measurement until one is [forced](Self::forced_after).
     pub inflation: f64,
     /// Which failure in a row of a position or velocity is fused all the same, and reported as
     /// [`Outcome::Forced`]: with 5, four measurements are rejected and the fifth is fused. 1 fuses
     /// every measurement, and only reports the outliers as forced. `None` never forces one, and then
     /// a filter that is wrong may never find its way back.
     ///
-    /// Each kind of measurement is counted by itself, and any that is accepted starts its count again. A height or a
-    /// heading is never forced.
+    /// Each kind of measurement is counted by itself, and any that is accepted starts its count again. A height is never
+    /// forced, and a heading only in a [`LocalNavigator`](crate::LocalNavigator).
     pub forced_after: Option<NonZeroU32>,
 }
 

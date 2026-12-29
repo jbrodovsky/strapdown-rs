@@ -10,9 +10,10 @@ use nalgebra::{Const, DefaultAllocator, Matrix3, OMatrix, RealField, SVector, Un
 use uom::si::f64::{Length, Time};
 use uom::si::length;
 
+use crate::surroundings::{OnEarth, Surroundings};
 use crate::{
     AngularRate, Body, Ecef, LinearAcceleration, LinearVelocity, MagneticField, Motion, Ned, Position, Rot,
-    RotationVector, Vec3, earth_rate, gravity,
+    RotationVector, Vec3,
 };
 
 /// The state of the navigation system.
@@ -460,24 +461,32 @@ pub fn mechanize<T: RealField + Copy, const E: usize, const N: usize>(
     state: &NavState<T, E, N>,
     motion: &Motion,
 ) -> NavState<T, E, N> {
+    mechanize_in::<OnEarth, T, E, N>(state, motion)
+}
+
+/// [`mechanize`] in other surroundings.
+pub(crate) fn mechanize_in<S: Surroundings, T: RealField + Copy, const E: usize, const N: usize>(
+    state: &NavState<T, E, N>,
+    motion: &Motion,
+) -> NavState<T, E, N> {
     let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
     let duration = motion.duration;
     let (rotation, velocity_change) = remove_biases(state, motion);
-    // The specific force is turned into the Earth-fixed axes at the middle of the interval, to
-    // first order in the Earth's rotation.
+    // The specific force is turned into the axes of the position at the middle of the interval, to
+    // first order in how these turn.
     let turned = state.attitude * velocity_change;
-    let specific_force_change = turned - earth_rate().cross(turned) * (duration / 2.0);
-    let velocity = advance_velocity(state, specific_force_change, duration);
+    let specific_force_change = turned - S::rate().cross(turned) * (duration / 2.0);
+    let velocity = advance_velocity::<S, T, E, N>(state, specific_force_change, duration);
     NavState {
         position: state.position + (state.velocity + velocity) * (duration / 2.0),
         velocity,
-        attitude: advance_attitude(state.attitude, rotation, duration),
+        attitude: advance_attitude::<S>(state.attitude, rotation, duration),
         ..*state
     }
 }
 
 /// The rotation and velocity change of `motion` with the biases and the calibration of `state` taken out.
-fn remove_biases<T: RealField + Copy, const E: usize, const N: usize>(
+pub(crate) fn remove_biases<T: RealField + Copy, const E: usize, const N: usize>(
     state: &NavState<T, E, N>,
     motion: &Motion,
 ) -> (Vec3<Body, RotationVector>, Vec3<Body, LinearVelocity>) {
@@ -506,28 +515,28 @@ pub(crate) fn sensor_errors<T: RealField + Copy, const E: usize, const N: usize>
 
 /// The velocity at the end of an interval, with gravity taken at its middle position and the
 /// Coriolis acceleration at its middle velocity.
-fn advance_velocity<T: RealField + Copy, const E: usize, const N: usize>(
+fn advance_velocity<S: Surroundings, T: RealField + Copy, const E: usize, const N: usize>(
     state: &NavState<T, E, N>,
     specific_force_change: Vec3<Ecef, LinearVelocity>,
     duration: Time,
 ) -> Vec3<Ecef, LinearVelocity> {
     let start = state.velocity;
-    let gravity = gravity(&(state.position + start * (duration / 2.0)));
-    let acceleration_at = |velocity| gravity - earth_rate().cross(velocity) * 2.0;
+    let gravity = S::gravity(&(state.position + start * (duration / 2.0)));
+    let acceleration_at = |velocity| gravity - S::rate().cross(velocity) * 2.0;
     let middle = start + (specific_force_change + acceleration_at(start) * duration) * 0.5;
     start + specific_force_change + acceleration_at(middle) * duration
 }
 
 /// The attitude after the body has turned by `rotation` relative to inertial space while the
-/// Earth turned for `duration`.
-fn advance_attitude(
+/// surroundings turned for `duration`.
+fn advance_attitude<S: Surroundings>(
     attitude: Rot<Body, Ecef>,
     rotation: Vec3<Body, RotationVector>,
     duration: Time,
 ) -> Rot<Body, Ecef> {
-    let earth = UnitQuaternion::from_scaled_axis(*(earth_rate() * -duration).si());
+    let around = UnitQuaternion::from_scaled_axis(*(S::rate() * -duration).si());
     let body = UnitQuaternion::from_scaled_axis(*rotation.si());
-    let turned = earth * attitude.raw() * body;
+    let turned = around * attitude.raw() * body;
     Rot::from_raw(UnitQuaternion::new_normalize(turned.into_inner()))
 }
 

@@ -6,6 +6,7 @@
 //! One that also takes commands is a [`Plant`]. A control loop needs that, and so can't be closed around a
 //! recording.
 
+use nalgebra::Matrix3;
 use uom::si::f64::{Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Velocity};
 
 use crate::error::check_more_than_zero;
@@ -240,6 +241,9 @@ impl AirspeedSample {
 }
 
 /// The distance to the ground that a range finder read.
+///
+/// A [`LocalNavigator`](crate::LocalNavigator) fuses it if the [floor](crate::LocalConfig::floor) is level. The other
+/// estimators don't use it: it is for whoever controls the vehicle.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RangeSample {
     /// The distance along the body's down axis. If the vehicle is tilted, that is more than its height. Noise can
@@ -247,6 +251,13 @@ pub struct RangeSample {
     pub distance: Length,
     /// The standard deviation of the noise, [without a bias](BaroSample).
     pub sigma: Length,
+}
+
+impl RangeSample {
+    /// Checks that the distance is finite, and that the deviation can be one.
+    pub(crate) fn check(&self) -> Result<(), NavError> {
+        check_reading(self.distance.value, self.sigma.value, "range", "range sigma")
+    }
 }
 
 /// Which source a measurement is from, if it is none of the sensors that this library knows.
@@ -323,6 +334,11 @@ pub struct PositionFix {
     pub position: Vec3<Ecef, Position>,
     /// The covariance of the position along north, east and down there. It must be symmetric and positive definite, with
     /// the [same room for rounding](GnssFix) as that of a GNSS fix.
+    ///
+    /// **For a source that finds no height, make the deviation along down infinite.** The fix then [has no
+    /// height](Self::has_height): the third number of the position and of the covariance only stand in for one. A
+    /// [`LocalNavigator`](crate::LocalNavigator) and a [`PlanarNavigator`](crate::PlanarNavigator) take such a fix. An
+    /// [`Ins`](crate::Ins) and an [`Alignment`](crate::Alignment) refuse it.
     pub covariance: Covariance<Ned, Position>,
     /// From the point that the state describes to the one whose position this is, along the axes of the IMU data.
     pub lever_arm: Vec3<Body, Position>,
@@ -333,21 +349,64 @@ pub struct PositionFix {
     /// filter away, so set this only for the source that is trusted most at the moment. If several are references, they
     /// share one count of the failures in a row, whatever their [`source`](Self::source).
     ///
-    /// A [`PlanarNavigator`](crate::PlanarNavigator) treats every fix like this, whatever is set here.
+    /// A [`PlanarNavigator`](crate::PlanarNavigator) treats every fix like this, whatever is set here. A
+    /// [`LocalNavigator`](crate::LocalNavigator) does as an `Ins`. The room that it is in may have nothing better than motion
+    /// capture or tags, so set this there for one of them.
     pub is_reference: bool,
 }
 
 impl PositionFix {
-    /// Checks that the numbers are finite, that the covariance can be one, and that the position has a latitude.
+    /// Whether it says how high the vehicle is: not if the [deviation along down](Self::covariance) is infinite.
+    ///
+    /// # Examples
+    ///
+    /// A lidar that scans level, and a map:
+    ///
+    /// ```
+    /// use strapdown::uom::si::length;
+    /// use strapdown::{Covariance, PositionFix, SourceId, TangentPlane, Vec3};
+    ///
+    /// let place = Vec3::north_east_down::<length::meter>(2.0, -1.0, 0.0);
+    /// let fix = PositionFix {
+    ///     source: SourceId(1),
+    ///     position: TangentPlane::local().to_ecef(&place),
+    ///     covariance: Covariance::from_standard_deviations::<length::meter>([0.03, 0.03, f64::INFINITY]),
+    ///     lever_arm: Vec3::zeros(),
+    ///     is_reference: true,
+    /// };
+    /// assert!(!fix.has_height());
+    /// ```
+    pub fn has_height(&self) -> bool {
+        self.covariance.si().m33 != f64::INFINITY
+    }
+
+    /// Checks that the numbers are finite, that the covariance can be one, and that the position has a latitude and a
+    /// height.
     pub(crate) fn check(&self) -> Result<(), NavError> {
+        check_finite(self.position, "position fix")?;
+        check_covariance(&self.covariance, "position fix covariance")?;
         self.check_numbers()?;
         Geodetic::from_ecef(&self.position).map(|_| ())
     }
 
-    /// The same without the latitude, which a position on a local plane doesn't have.
+    /// The same without the latitude, which a position on a local plane doesn't have, and without the height.
     pub(crate) fn check_numbers(&self) -> Result<(), NavError> {
         check_finite(self.position, "position fix")?;
-        check_covariance(&self.covariance, "position fix covariance")?;
+        let covariance = self.covariance.si();
+        let covariance = if self.has_height() {
+            *covariance
+        } else {
+            // Only the numbers along the ground are used.
+            let mut alone = Matrix3::identity();
+            alone
+                .fixed_view_mut::<2, 2>(0, 0)
+                .copy_from(&covariance.fixed_view::<2, 2>(0, 0));
+            alone
+        };
+        check_covariance(
+            &Covariance::<Ned, Position>::from_si(covariance),
+            "position fix covariance",
+        )?;
         check_finite(self.lever_arm, "position fix lever arm")
     }
 }
@@ -470,9 +529,9 @@ impl OdometrySample {
 ///
 /// Motion capture and tags find the position too. Give that as a [`PositionFix`] with the same stamp and source.
 ///
-/// A [`PlanarNavigator`](crate::PlanarNavigator) fuses these, and an [`Alignment`](crate::Alignment) can
-/// [start from them](crate::HeadingOrigin::Other). An [`Ins`](crate::Ins) doesn't use them yet, and reports them as
-/// [unused](crate::Outcome::Unused).
+/// A [`PlanarNavigator`](crate::PlanarNavigator) and a [`LocalNavigator`](crate::LocalNavigator) fuse these, and an
+/// [`Alignment`](crate::Alignment) can [start from them](crate::HeadingOrigin::Other). An [`Ins`](crate::Ins) doesn't
+/// use them yet, and reports them as [unused](crate::Outcome::Unused).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HeadingFix {
     /// Where it is from.

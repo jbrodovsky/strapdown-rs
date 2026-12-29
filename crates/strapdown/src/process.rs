@@ -12,11 +12,12 @@ use estimate::FilterError;
 use estimate::model::{GaussianProcess, LinearizeProcess, ProcessModel};
 use nalgebra::{Matrix3, RealField, SMatrix};
 
-use crate::earth::gravity_gradient;
+use crate::error::check_zero_or_more;
 use crate::state::{Groups, narrow, sensor_errors};
+use crate::surroundings::{OnEarth, Surroundings};
 use crate::{
-    AccelBiasWalk, AccelNoise, BaroBiasWalk, GyroBiasWalk, GyroNoise, MagBiasWalk, Motion, NavState, WindWalk,
-    earth_rate, mechanize,
+    AccelBiasWalk, AccelNoise, BaroBiasWalk, GyroBiasWalk, GyroNoise, MagBiasWalk, Motion, NavError, NavState,
+    WindWalk, mechanize,
 };
 
 /// The noise of the inertial sensors, and the random walks of the biases of all sensors.
@@ -83,6 +84,24 @@ pub struct InsNoise {
     pub wind: WindWalk,
 }
 
+impl InsNoise {
+    /// Checks that every number can be a density. The error names the one that can't.
+    pub(crate) fn check(&self) -> Result<(), NavError> {
+        let densities = [
+            (self.accel.si(), "accelerometer noise"),
+            (self.gyro.si(), "gyroscope noise"),
+            (self.accel_bias.si(), "accelerometer bias walk"),
+            (self.gyro_bias.si(), "gyroscope bias walk"),
+            (self.baro_bias.si(), "barometer bias walk"),
+            (self.mag_bias.si(), "magnetometer bias walk"),
+            (self.wind.si(), "wind walk"),
+        ];
+        densities
+            .into_iter()
+            .try_for_each(|(density, what)| check_zero_or_more(density, what))
+    }
+}
+
 impl<T: RealField + Copy, const E: usize, const N: usize> ProcessModel<NavState<T, E, N>> for InsNoise {
     type Input = Motion;
 }
@@ -101,14 +120,14 @@ impl<T: RealField + Copy, const E: usize, const N: usize> GaussianProcess<NavSta
 impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeProcess<NavState<T, E, N>> for InsNoise {
     fn transition_jacobian(&self, state: &NavState<T, E, N>, motion: &Motion) -> Result<SMatrix<T, N, N>, FilterError> {
         let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
-        Ok(ins_jacobian(state, motion).map(narrow))
+        Ok(ins_jacobian::<OnEarth, T, E, N>(state, motion).map(narrow))
     }
 }
 
 /// The process noise over `seconds`. White acceleration noise is integrated into velocity and
 /// position; every other state is a random walk (Groves section 14.2), except the calibration of the IMU, which is
 /// constant.
-fn noise_matrix<const N: usize>(densities: &InsNoise, seconds: f64) -> SMatrix<f64, N, N> {
+pub(crate) fn noise_matrix<const N: usize>(densities: &InsNoise, seconds: f64) -> SMatrix<f64, N, N> {
     let groups = Groups::present::<N>();
     let mut noise = SMatrix::<f64, N, N>::zeros();
     let accel = densities.accel.si() * densities.accel.si();
@@ -189,22 +208,22 @@ impl Row {
     }
 }
 
-/// The Jacobian of [`mechanize`] about `state`, to first order in the interval (Groves section
-/// 14.2). The biases and extra states are constant, so their rows are those of the identity.
-fn ins_jacobian<T: RealField + Copy, const E: usize, const N: usize>(
+/// The Jacobian of [`mechanize_in`](crate::state::mechanize_in) the same surroundings about `state`, to first order in the
+/// interval (Groves section 14.2). The biases and extra states are constant, so their rows are those of the identity.
+pub(crate) fn ins_jacobian<S: Surroundings, T: RealField + Copy, const E: usize, const N: usize>(
     state: &NavState<T, E, N>,
     motion: &Motion,
 ) -> SMatrix<f64, N, N> {
-    let velocity = velocity_row(state, motion);
+    let velocity = velocity_row::<S, T, E, N>(state, motion);
     let mut jacobian = SMatrix::<f64, N, N>::identity();
     position_row(&velocity, motion.duration.value).write(&mut jacobian, 0, motion);
     velocity.write(&mut jacobian, 3, motion);
-    attitude_row(state, motion).write(&mut jacobian, 6, motion);
+    attitude_row::<S, T, E, N>(state, motion).write(&mut jacobian, 6, motion);
     jacobian
 }
 
 /// How the velocity at the end of the interval depends on the state at its start.
-fn velocity_row<T: RealField + Copy, const E: usize, const N: usize>(
+fn velocity_row<S: Surroundings, T: RealField + Copy, const E: usize, const N: usize>(
     state: &NavState<T, E, N>,
     motion: &Motion,
 ) -> Row {
@@ -215,8 +234,8 @@ fn velocity_row<T: RealField + Copy, const E: usize, const N: usize>(
     let (_, bias_change) = sensor_errors(state, motion);
     let specific_force_change = attitude * (motion.velocity - bias_change).si();
     Row {
-        position: gravity_gradient(&state.position) * seconds,
-        velocity: Matrix3::identity() - earth_rate().si().cross_matrix() * (2.0 * seconds),
+        position: S::gravity_gradient(&state.position) * seconds,
+        velocity: Matrix3::identity() - S::rate().si().cross_matrix() * (2.0 * seconds),
         attitude: -specific_force_change.cross_matrix(),
         accel_bias: -attitude * seconds,
         gyro_bias: attitude * motion.velocity.si().cross_matrix() * (seconds / 2.0),
@@ -237,7 +256,7 @@ fn position_row(velocity: &Row, seconds: f64) -> Row {
 }
 
 /// How the attitude error at the end of the interval depends on the state at its start.
-fn attitude_row<T: RealField + Copy, const E: usize, const N: usize>(
+fn attitude_row<S: Surroundings, T: RealField + Copy, const E: usize, const N: usize>(
     state: &NavState<T, E, N>,
     motion: &Motion,
 ) -> Row {
@@ -247,7 +266,7 @@ fn attitude_row<T: RealField + Copy, const E: usize, const N: usize>(
     Row {
         position: Matrix3::zeros(),
         velocity: Matrix3::zeros(),
-        attitude: Matrix3::identity() - earth_rate().si().cross_matrix() * seconds,
+        attitude: Matrix3::identity() - S::rate().si().cross_matrix() * seconds,
         accel_bias: Matrix3::zeros(),
         gyro_bias: -attitude_matrix(state) * turned * seconds,
     }

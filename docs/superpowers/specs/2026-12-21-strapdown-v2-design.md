@@ -257,6 +257,18 @@ Added on 2026-12-24, when James asked for vehicles on a plane that presume no se
 
 What it leaves out: slopes, bumps, a bias of the odometry's scale as a state, and maps.
 
+#### A room in three dimensions
+
+Added on 2026-12-28.
+
+- **`LocalNavigator` is an estimator of its own, not a setting of `Ins`.** An `Ins` needs a latitude for its solution, its covariance along north, east and down, and for its barometer, its stops and its start. All of these would have to ask where they are. The two share what is the same: the mechanization and its Jacobian, the noise, the gates and the way across a gap. The first two are written once for any surroundings, and on the Earth they give the same bits as before.
+- **Sixteen states, `f64`, and always an EKF.** The barometer is always there, and its first reading sets its zero.
+- **For a late fix, the filter goes back,** unlike on flat ground. To compare the fix with where the vehicle was then, without going back, leaves out the noise of the IMU since then and what has been learned of its biases. The filter was then far too sure of itself after a gap in the IMU data (a NEES of 91 instead of 6), and rejected 64 % of good fixes that were 400 ms late while the biases were unknown. `estimate`'s `Rollback` would store the filter for each of its steps, and so take several times the memory. This one stores it every 50 ms and repeats a little more. The filter goes through the very steps that are stored, with the same stops, so that a repetition without a new measurement gives the same filter to the last bit. When the two were cut differently, vibration changed the speed by up to 0.6 m/s. It costs 103 kB.
+- **A source without a height says so with an infinite deviation along down,** so that no event had to change. An `Ins` still refuses it.
+- **The simulator has a local Earth** that doesn't turn, with standard gravity. A start says which of the two it is on, and it is an error if that isn't the one of the environment.
+
+What it leaves out: magnetometers, odometry and floors that aren't level.
+
 ### The standard autopilot
 
 ```rust

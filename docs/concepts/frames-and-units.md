@@ -27,8 +27,9 @@ A robot in a room has a floor, but often no latitude. `TangentPlane::local()` is
 with the third one down, and its origin is where you want it.
 
 The types stay the same there, but `Ecef` then stands for the axes of the room: a `Vec3<Ecef, Position>` holds plain
-coordinates. The [navigator for flat ground](../navigation/flat-ground.md) works on such a plane, and so does the simulated
-robot, whose IMU then feels the standard gravity and no turning of the Earth. Both refuse GNSS, and an `Ins` needs the Earth.
+coordinates. The navigators for [flat ground](../navigation/flat-ground.md) and for [a room](../navigation/room.md) work on such a
+plane, and so do [simulated vehicles](../simulator.md#nowhere-on-the-earth), whose IMU then feels the standard gravity and no
+turning of the Earth. All of them refuse GNSS, and an `Ins` needs the Earth.
 
 !!! note "Heights are above the ellipsoid"
     That isn't the height above the sea. The two differ by up to about 100 m, depending on the place.

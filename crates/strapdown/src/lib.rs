@@ -21,6 +21,9 @@
 //! For a vehicle on flat ground, a [`PlanarNavigator`] does without an IMU. It goes by whatever shows how the vehicle
 //! moves: wheel encoders, visual odometry, an IMU, motion capture, or several of them.
 //!
+//! For a vehicle that flies or dives in a room or on a map without a place on the Earth, a [`LocalNavigator`] goes by an IMU and
+//! by motion capture, tags, a lidar, a range finder or a barometer.
+//!
 //! [`estimate`], [`nalgebra`] and [`uom`] appear in the public API, so all three are re-exported: use
 //! these re-exports to get matching versions.
 //!
@@ -56,6 +59,7 @@ pub mod heading_search;
 pub mod health;
 pub mod imu;
 pub mod ins;
+pub mod local;
 pub mod mag;
 pub mod noise;
 pub mod planar;
@@ -65,6 +69,7 @@ pub mod redundant;
 pub mod standstill;
 pub mod start;
 pub mod state;
+mod surroundings;
 pub mod time;
 pub mod units;
 
@@ -96,6 +101,7 @@ pub use ins::{
     CustomMeasurement, CustomUpdate, DelayedHorizonIns, Fused, GateConfig, GravityModel, History, Ins, InsConfig,
     LastingGnssError, NoCustom, OnTime, RestModel, RollbackIns, WithDelayedHorizon, WithRollback,
 };
+pub use local::{LocalConfig, LocalNavigator};
 pub use mag::MagModel;
 pub use nalgebra;
 pub use noise::{AccelBiasWalk, AccelNoise, BaroBiasWalk, GyroBiasWalk, GyroNoise, MagBiasWalk, WindWalk};

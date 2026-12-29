@@ -12,7 +12,8 @@
 //!
 //! [`FlightDynamics`] simulates a vehicle that moves by the forces and torques on it, with gravity, air and
 //! wind from an [`Environment`]. The vehicle is an [`Airframe`]: it says how heavy it is and what acts on it,
-//! under the [`Conditions`] around it.
+//! under the [`Conditions`] around it. The ground and the water are somewhere on the Earth, or they are those of a room,
+//! a hall or a pool that is [nowhere on it](Earth::local).
 //! [`BodyState`] and [`AirRelative`] are the true state that comes out. Three of the airframes here fly: the
 //! [`Multirotor`], the [`Aerosonde`], a small fixed-wing aircraft, and the [`QuadPlane`], which has the rotors of the one
 //! and the wing of the other. All can stand on flat [`Ground`], land on it
@@ -86,7 +87,7 @@ pub use boat::{Boat, BoatActuators, Buoyancy, Hulls, Propellers};
 pub use body::{AirRelative, BodyState, Conditions, GroundRelative, WaterRelative};
 pub use car::{Car, CarActuators, Tyres};
 pub use dynamics::{Airframe, FlightDynamics, Loads, MassProperties};
-pub use environment::{Earth, Environment, Wind};
+pub use environment::{Earth, Environment, StartPlace, Wind};
 pub use fixed_wing::{Aerosonde, FixedWingActuators};
 pub use ground::{Contact, ContactPoint, Ground, Touchdown};
 pub use gusts::{GustConditions, Gusts};

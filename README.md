@@ -61,6 +61,8 @@ What the design describes is the goal, not what exists.
 - the navigation state and its Earth-frame mechanization (`NavState`, `mechanize`);
 - an inertial navigation system (`Ins`) that takes the events of an IMU, a GNSS receiver, a barometer,
   a magnetometer and an airspeed sensor and runs any Gaussian filter from `estimate`, such as an EKF or a UKF;
+- two navigators for where nobody knows the latitude: `PlanarNavigator` for a robot on flat ground, and `LocalNavigator`
+  for a vehicle with an IMU in a room;
 - what every estimator, every source of sensor events and every vehicle or simulator that takes commands has
   in common (`Estimator`, `SensorSource`, `Plant`);
 - the error type (`NavError`).

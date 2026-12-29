@@ -443,7 +443,7 @@ it back a piece at a time, so a long recording is never in memory whole.
   itself.
 - Besides IMU data and fixes, a log can hold samples of a barometer, a magnetometer, an airspeed sensor and
   a range finder. `replay` copies those into its own log. An estimator uses the first two if its config says so,
-  and otherwise the log says `unused` for each of their samples. Nothing uses the other two yet.
+  and otherwise the log says `unused` for each of their samples. `replay` uses neither of the other two.
 - A start can have the `biases` that an estimator learned while it aligned itself at rest. A log leaves them out if
   all are zero, as in a recording.
 - A log leaves out the standard deviation of a barometer's or a magnetometer's bias if the start's `StartSigmas`

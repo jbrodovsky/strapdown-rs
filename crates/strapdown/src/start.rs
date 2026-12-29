@@ -380,9 +380,27 @@ impl StartState {
         &self,
         calibration: &CalibrationSigmas,
     ) -> Result<SMatrix<T, N, N>, NavError> {
-        let groups = Groups::present::<N>();
         self.sigmas.check()?;
         calibration.check()?;
+        let covariance = self.assemble::<N>(calibration, &self.attitude_covariance()?);
+        Ok(covariance.map(narrow))
+    }
+
+    /// As [`covariance`](Self::covariance), for a start on a [local plane](crate::TangentPlane::local), whose axes are north,
+    /// east and down everywhere.
+    pub(crate) fn covariance_on_local_plane<const N: usize>(&self) -> Result<SMatrix<f64, N, N>, NavError> {
+        self.sigmas.check()?;
+        let attitude = Covariance::from_si(*self.attitude_covariance_along_ned().si());
+        Ok(self.assemble(&CalibrationSigmas::default(), &attitude))
+    }
+
+    /// The covariance with this part for the attitude. The numbers have been checked.
+    fn assemble<const N: usize>(
+        &self,
+        calibration: &CalibrationSigmas,
+        attitude: &Covariance<Ecef, RotationVector>,
+    ) -> SMatrix<f64, N, N> {
+        let groups = Groups::present::<N>();
         let square = |sigma: f64| sigma * sigma;
         let sigmas = &self.sigmas;
         let mut covariance = SMatrix::<f64, N, N>::zeros();
@@ -396,9 +414,7 @@ impl StartState {
                 .fixed_view_mut::<3, 3>(start, start)
                 .fill_diagonal(square(sigma));
         }
-        covariance
-            .fixed_view_mut::<3, 3>(6, 6)
-            .copy_from(self.attitude_covariance()?.si());
+        covariance.fixed_view_mut::<3, 3>(6, 6).copy_from(attitude.si());
         if let Some(start) = groups.baro {
             covariance
                 .fixed_view_mut::<1, 1>(start, start)
@@ -419,15 +435,19 @@ impl StartState {
                 .fixed_view_mut::<18, 18>(start, start)
                 .copy_from(&SMatrix::from_diagonal(&calibration.variances()));
         }
-        Ok(covariance.map(narrow))
+        covariance
     }
 
     /// The covariance of the attitude error along the Earth-fixed axes.
     fn attitude_covariance(&self) -> Result<Covariance<Ecef, RotationVector>, NavError> {
+        ned_covariance_in_ecef(&self.position, &self.attitude_covariance_along_ned())
+    }
+
+    /// The covariance of the attitude error along north, east and down.
+    fn attitude_covariance_along_ned(&self) -> Covariance<Ned, RotationVector> {
         let StartSigmas { tilt, heading, .. } = self.sigmas;
         let deviations = [tilt, tilt, heading].map(|deviation| deviation.get::<angle::radian>());
-        let along_ned = Covariance::<Ned, _>::from_standard_deviations::<angle::radian>(deviations);
-        ned_covariance_in_ecef(&self.position, &along_ned)
+        Covariance::from_standard_deviations::<angle::radian>(deviations)
     }
 }
 

@@ -2,7 +2,8 @@
 //!
 //! The vehicle is an [`Airframe`]: it says how heavy it is and which [`Loads`] act on it. [`FlightDynamics`] adds
 //! gravity and integrates the motion. It works along the axes of the turning Earth, so nothing in it depends on
-//! where on the Earth the vehicle is.
+//! where on the Earth the vehicle is. With [local ground or water](crate::Earth::local), it works along the axes of
+//! that, which don't turn.
 //!
 //! # Equations
 //!
@@ -99,15 +100,16 @@ use core::iter;
 use strapdown::nalgebra::{Matrix3, Quaternion, SVector, UnitQuaternion, Vector3};
 use strapdown::uom::si::f64::{Angle, Length, Mass, MassDensity, Time};
 use strapdown::{
-    AngularRate, Body, Ecef, ForceVector, Geodetic, ImuIncrement, LatitudeLongitude, LinearAcceleration,
-    LinearVelocity, Micros, NavError, RollPitchHeading, Rot, TorqueVector, Vec3,
+    AngularRate, Body, Ecef, ForceVector, ImuIncrement, LinearAcceleration, LinearVelocity, Micros, NavError,
+    RollPitchHeading, Rot, TorqueVector, Vec3,
 };
 
 use crate::environment::Place;
 use crate::ground::Footing;
 use crate::launcher::Rail;
 use crate::{
-    AirRelative, BodyState, Conditions, ContactPoint, Environment, Ground, Launcher, Touchdown, Water, resting,
+    AirRelative, BodyState, Conditions, ContactPoint, Environment, Ground, Launcher, StartPlace, Touchdown, Water,
+    resting,
 };
 
 /// How far an inertia matrix may be from symmetric, as a part of its largest element. Rounding leaves that much
@@ -294,7 +296,8 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
     /// push it from the first step on, and it gives by a part of what it sinks in. Finding out how it stands takes less
     /// time than 0.1 s of simulated flight.
     ///
-    /// The environment's [`Earth`](crate::Earth) has to measure heights from the ellipsoid, as [`Earth::wgs84`] does.
+    /// The environment's [`Earth`](crate::Earth) has to measure heights from the ellipsoid, as [`Earth::wgs84`] does, or be
+    /// [local](crate::Earth::local).
     ///
     /// [`Earth::wgs84`]: crate::Earth::wgs84
     ///
@@ -303,12 +306,12 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
     /// The same as [`with_ground`](Self::with_ground). Also returns [`NavError::NonFinite`] if `heading` isn't finite,
     /// and [`NavError::Invalid`] if the airframe has no [points](Airframe::contact_points) that can carry it, if it
     /// falls over because they aren't around its centre of mass, if they are so stiff that they hardly give, or if
-    /// `below` isn't a place on the Earth.
+    /// `below` isn't a place on the Earth or on the local ground, whichever the environment has.
     pub fn on_ground(
         airframe: F,
         environment: Environment,
         ground: Ground,
-        below: LatitudeLongitude,
+        below: impl Into<StartPlace>,
         heading: Angle,
         states: SVector<f64, A>,
         time: Micros,
@@ -318,7 +321,7 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
             &footing,
             airframe.mass(&states)?.mass(),
             &environment.earth,
-            below,
+            below.into(),
             heading,
         )?;
         Self::new(airframe, environment, standing, states, time).with_ground(ground)
@@ -330,7 +333,8 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
     /// move over the ground, as if somebody had held it and lets go now. A current takes it along from the first step on, and
     /// the waves lift it.
     ///
-    /// The environment's [`Earth`](crate::Earth) has to measure heights from the ellipsoid, as [`Earth::wgs84`] does.
+    /// The environment's [`Earth`](crate::Earth) has to measure heights from the ellipsoid, as [`Earth::wgs84`] does, or be
+    /// [local](crate::Earth::local).
     ///
     /// [`Earth::wgs84`]: crate::Earth::wgs84
     ///
@@ -338,12 +342,12 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
     ///
     /// The same as [`with_water`](Self::with_water). Also returns [`NavError::NonFinite`] if `heading` isn't finite, and
     /// [`NavError::Invalid`] if the airframe doesn't [float](Airframe::height_afloat), or if `below` isn't a place on the
-    /// Earth.
+    /// Earth or on the local water, whichever the environment has.
     pub fn afloat(
         airframe: F,
         environment: Environment,
         water: Water,
-        below: LatitudeLongitude,
+        below: impl Into<StartPlace>,
         heading: Angle,
         states: SVector<f64, A>,
         time: Micros,
@@ -352,24 +356,26 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
             return Err(NavError::NonFinite { what: "heading" });
         }
         water.check()?;
+        water.check_locality(&environment.earth)?;
         let above = airframe.height_afloat(water.density).ok_or(NavError::Invalid {
             what: "airframe: it doesn't float",
         })?;
-        let still = Geodetic::new(below, water.level)?;
+        let below = below.into();
+        let still = below.up(water.level, &environment.earth)?;
         let level = Place {
             height: water.level,
-            ned_to_ecef: still.ned_to_ecef(),
+            ned_to_ecef: still.ned_to_ecef,
         };
-        let wave = water.surface(&still.to_ecef(), time, &level).height;
-        let place = Geodetic::new(below, water.level + wave + above)?;
+        let wave = water.surface(&still.position, time, &level).height;
+        let place = below.up(water.level + wave + above, &environment.earth)?;
         let turned = Rot::from_roll_pitch_heading(RollPitchHeading {
             roll: Angle::default(),
             pitch: Angle::default(),
             heading,
         });
-        let attitude = place.ned_to_ecef() * turned;
+        let attitude = place.ned_to_ecef * turned;
         let floating = BodyState {
-            position: place.to_ecef(),
+            position: place.position,
             velocity: Vec3::zeros(),
             attitude,
             rate: attitude.inverse() * environment.earth.rate_vector(),
@@ -385,7 +391,8 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
     /// # Errors
     ///
     /// Returns [`NavError::NonFinite`] if a number of `launcher` is a NaN or an infinity, and [`NavError::Invalid`] if
-    /// its rail is steeper than 90 degrees, or has no length or no speed.
+    /// its rail is steeper than 90 degrees, or has no length or no speed. A launcher stands on the Earth, so it is also
+    /// invalid in a [local](crate::Earth::local) environment.
     pub fn on_launcher(
         airframe: F,
         environment: Environment,
@@ -428,9 +435,11 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
     /// # Errors
     ///
     /// Returns [`NavError::NonFinite`] if a number of `water` is a NaN or an infinity, and [`NavError::Invalid`] if its
-    /// density isn't more than zero.
+    /// density isn't more than zero, or if its waves are on the Earth and the environment [isn't](crate::Earth::local), or
+    /// the other way round.
     pub fn with_water(mut self, water: Water) -> Result<Self, NavError> {
         water.check()?;
+        water.check_locality(&self.environment.earth)?;
         self.water = Some(water);
         Ok(self)
     }

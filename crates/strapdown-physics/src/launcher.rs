@@ -112,6 +112,11 @@ impl Launcher {
     /// An aircraft that waits on the rail, and the rail.
     pub(crate) fn set_up(&self, earth: &Earth) -> Result<(BodyState, Rail), NavError> {
         self.check()?;
+        if earth.is_local {
+            return Err(NavError::Invalid {
+                what: "launcher: it is on the Earth, but the environment isn't",
+            });
+        }
         let angles = RollPitchHeading {
             pitch: self.elevation,
             heading: self.course,

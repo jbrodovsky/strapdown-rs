@@ -117,6 +117,7 @@ pub(crate) fn round_earth_at_rest() -> Earth {
         rate: AngularVelocity::new::<angular_velocity::radian_per_second>(0.0),
         gravity: |position| Vec3::from_si(inverse_square(position.si())),
         height: |position| Ok(position.norm() - Length::new::<length::meter>(6_371_007.180_9)),
+        is_local: false,
     }
 }
 

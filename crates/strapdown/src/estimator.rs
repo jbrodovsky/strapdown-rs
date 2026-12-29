@@ -122,8 +122,8 @@ pub struct MeasurementReport {
     /// This is the whole NIS, **not** divided by the degrees of freedom: its mean in a consistent filter
     /// is [`degrees_of_freedom`](Self::degrees_of_freedom).
     pub nis: Option<f64>,
-    /// How many numbers the measurement has. The position of a fix has two instead of three if the fix [has no
-    /// height](crate::GnssFix::has_height).
+    /// How many numbers the measurement has. The position of a fix has two instead of three if the fix has no height,
+    /// [from GNSS](crate::GnssFix::has_height) or [from another source](crate::PositionFix::has_height).
     pub degrees_of_freedom: u8,
     /// What was done with the measurement.
     pub outcome: Outcome,
@@ -154,6 +154,8 @@ pub enum MeasurementKind {
     GnssVelocity,
     /// The height that a barometer's pressure gives.
     BaroHeight,
+    /// The distance to the floor that a [range finder](crate::RangeSample) shows.
+    Range,
     /// The turn about the vertical that a magnetometer shows.
     MagHeading,
     /// How fast the vehicle moves through the air, by its airspeed sensor.
@@ -187,8 +189,9 @@ pub enum Outcome {
     /// It was fused.
     Accepted,
     /// It was fused although it looked wrong, because too many before it had been rejected. This only happens to the
-    /// position and velocity of a GNSS fix, and to a [`PositionFix`](crate::PositionFix) that is a
-    /// [reference](crate::PositionFix::is_reference).
+    /// position and velocity of a GNSS fix, to a [`PositionFix`](crate::PositionFix) that is a
+    /// [reference](crate::PositionFix::is_reference), and to what [`PlanarNavigator`](crate::PlanarNavigator#wrong-fixes) and
+    /// [`LocalNavigator`](crate::LocalNavigator) let force its way in.
     Forced,
     /// It was not fused, because it looked wrong.
     Rejected,
