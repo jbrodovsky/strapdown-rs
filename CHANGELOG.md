@@ -17,6 +17,7 @@ these crates start at 0.7.0.
 - An `Ins` fuses the speeds of an `OdometrySample`, with the new `BodySpeedModel`.
 - `blocks::ODOMETER_SCALE`: a state for the scale error of an odometer.
 - `SensorSample::WaterSpeed` for the speed of a boat through the water, and `blocks::WATER_CURRENT` for the current.
+- `blocks::GNSS_DELAY`: a state for the delay of the GNSS receiver.
 
 ### Changed
 
