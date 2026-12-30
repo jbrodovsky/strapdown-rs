@@ -83,6 +83,14 @@ pub enum NoiseError {
         /// Which point it is, counted from 1.
         point: usize,
     },
+    /// The uncertainty of a point is 1 or more, which it can't be as a share of the point.
+    #[error("{}: point {point} has an uncertainty of 1 or more. It is a share of the deviation: 0.05 for 5 %", path.display())]
+    UncertaintyNotAShare {
+        /// The file.
+        path: PathBuf,
+        /// Which point it is, counted from 1.
+        point: usize,
+    },
     /// There are too few points for three numbers.
     #[error("{}: there are {points} points, and at least {} are needed", path.display(), allan::LEAST_POINTS)]
     TooFewPoints {
@@ -287,14 +295,14 @@ impl ImuAllan {
     pub fn noise(&self) -> ImuNoise {
         ImuNoise {
             accel: self.accel.each_ref().map(|axis| {
-                axis.fit.noise.map(
+                axis.fit.noise().map(
                     AccelNoise::from_si,
                     Acceleration::new::<acceleration::meter_per_second_squared>,
                     AccelBiasWalk::from_si,
                 )
             }),
             gyro: self.gyro.each_ref().map(|axis| {
-                axis.fit.noise.map(
+                axis.fit.noise().map(
                     GyroNoise::from_si,
                     AngularVelocity::new::<angular_velocity::radian_per_second>,
                     GyroBiasWalk::from_si,
