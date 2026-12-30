@@ -44,6 +44,7 @@ class Runs(unittest.TestCase):
             "configuration 3 f32 delayed-horizon",
             "bytes ins 20568",
             "bytes navigation 62496",
+            "stack held 142104",
             "stack start 344600",
             "stack step 51000",
             "clock 50000 2000000",
@@ -57,6 +58,7 @@ class Runs(unittest.TestCase):
             run = report.read_run(path)
         self.assertEqual((run["imus"], run["number"], run["history"]), (3, "f32", "delayed-horizon"))
         self.assertEqual(run["bytes_navigation"], [62496])
+        self.assertEqual(run["stack_held"], [142104])
         self.assertEqual(run["stack_step"], [51000])
         self.assertEqual(run["clock"], [50000, 2000000])
         self.assertEqual(run["ticks_all"], [1250, 4948000, 31871])
