@@ -141,7 +141,7 @@ use crate::{
 /// # Ok::<(), strapdown::NavError>(())
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct NavState<T: RealField + Copy, const E: usize, const N: usize, const B: u16 = { blocks::STANDARD }> {
+pub struct NavState<T: RealField + Copy, const E: usize, const N: usize, const B: u32 = { blocks::STANDARD }> {
     /// Position.
     pub position: Vec3<Ecef, Position>,
     /// Velocity relative to the Earth.
@@ -189,9 +189,11 @@ pub type NavState39<T> = NavState<T, 24, 39>;
 
 /// The blocks of states that a [`NavState`] can have beside its position, velocity and attitude.
 ///
-/// Each constant is one block. Join those that a state should have with `|`, and give the list as the last parameter of
+/// Each constant is one block, a bit of a `u32`. Join those that a state should have with `|`, and give the list as the last parameter of
 /// [`NavState`]: `{ blocks::GYRO_BIAS | blocks::WIND }`. Their order in the error state is the order in which they are
-/// listed here, whatever their order in the list. **Join them with `|` and not with `+`**: a block that is named twice is
+/// listed here, whatever their order in the list. The four parts of the calibration are the exception: the numbers of
+/// one sensor keep the order of its matrix, so its scale errors and its misalignment are not one after the other when both
+/// are there. **Join them with `|` and not with `+`**: a block that is named twice is
 /// then that block once, where a sum would name another block.
 ///
 /// [`error_states`](blocks::error_states) and [`extra_states`](blocks::extra_states) count the states of a list, so nobody has to:
@@ -199,7 +201,7 @@ pub type NavState39<T> = NavState<T, 24, 39>;
 /// ```
 /// use strapdown::{NavState, blocks};
 ///
-/// const LIST: u16 = blocks::GYRO_BIAS | blocks::MAG_BIAS;
+/// const LIST: u32 = blocks::GYRO_BIAS | blocks::MAG_BIAS;
 /// type Compass = NavState<f64, { blocks::extra_states(LIST) }, { blocks::error_states(LIST) }, LIST>;
 ///
 /// assert_eq!(Compass::layout().states().count(), 15);
@@ -230,36 +232,36 @@ pub mod blocks {
     /// **A state with a list is another type than a standard state with the same states.** `NavState15<T>` and
     /// `NavState<T, 0, 15, { ACCEL_BIAS | GYRO_BIAS }>` have the same states in the same order and compute the same bits,
     /// but a function that takes one doesn't take the other.
-    pub const STANDARD: u16 = 1 << 15;
+    pub const STANDARD: u32 = 1 << 31;
     /// No blocks: position, velocity and attitude alone.
-    pub const NONE: u16 = 0;
+    pub const NONE: u32 = 0;
     /// The bias of the accelerometer: three states.
-    pub const ACCEL_BIAS: u16 = 1;
+    pub const ACCEL_BIAS: u32 = 1;
     /// The bias of the gyroscope: three states.
-    pub const GYRO_BIAS: u16 = 1 << 1;
+    pub const GYRO_BIAS: u32 = 1 << 1;
     /// The bias of the barometer: one state.
-    pub const BARO_BIAS: u16 = 1 << 2;
+    pub const BARO_BIAS: u32 = 1 << 2;
     /// The bias of the magnetometer: three states.
-    pub const MAG_BIAS: u16 = 1 << 3;
+    pub const MAG_BIAS: u32 = 1 << 3;
     /// The wind towards the north and the east: two states.
-    pub const WIND: u16 = 1 << 4;
+    pub const WIND: u32 = 1 << 4;
     /// The scale errors and the misalignment of the IMU: eighteen states. It is the four blocks below at once, and a
     /// list has either this one or some of those.
-    pub const IMU_CALIBRATION: u16 = 1 << 5;
+    pub const IMU_CALIBRATION: u32 = 1 << 5;
     /// The scale errors of the accelerometer, which are the diagonal of
     /// [`ImuCalibration::accel`](crate::ImuCalibration::accel): three states.
-    pub const ACCEL_SCALE: u16 = 1 << 6;
+    pub const ACCEL_SCALE: u32 = 1 << 6;
     /// The misalignment of the accelerometer, which is the rest of that matrix: six states.
-    pub const ACCEL_MISALIGNMENT: u16 = 1 << 7;
+    pub const ACCEL_MISALIGNMENT: u32 = 1 << 7;
     /// The scale errors of the gyroscope, which are the diagonal of
     /// [`ImuCalibration::gyro`](crate::ImuCalibration::gyro): three states.
-    pub const GYRO_SCALE: u16 = 1 << 8;
+    pub const GYRO_SCALE: u32 = 1 << 8;
     /// The misalignment of the gyroscope, which is the rest of that matrix: six states.
-    pub const GYRO_MISALIGNMENT: u16 = 1 << 9;
+    pub const GYRO_MISALIGNMENT: u32 = 1 << 9;
 
     /// What the antenna of the GNSS receiver is farther from the IMU than the settings say, along the axes of the body:
     /// three states. See [`NavState::gnss_lever_arm`](crate::NavState::gnss_lever_arm).
-    pub const GNSS_LEVER_ARM: u16 = 1 << 10;
+    pub const GNSS_LEVER_ARM: u32 = 1 << 10;
 
     /// The number of error states of a state with the blocks of `list`: the `N` of its [`NavState`](crate::NavState).
     ///
@@ -276,7 +278,7 @@ pub mod blocks {
     /// assert_eq!(blocks::error_states(blocks::STANDARD), 0);
     /// ```
     #[must_use]
-    pub const fn error_states(list: u16) -> usize {
+    pub const fn error_states(list: u32) -> usize {
         match super::Groups::listed(list) {
             Some(groups) => groups.dimensions,
             None => 0,
@@ -297,7 +299,7 @@ pub mod blocks {
     /// assert_eq!(blocks::extra_states(blocks::GYRO_BIAS | blocks::WIND), 2);
     /// ```
     #[must_use]
-    pub const fn extra_states(list: u16) -> usize {
+    pub const fn extra_states(list: u32) -> usize {
         match super::Groups::listed(list) {
             Some(groups) => groups.dimensions.saturating_sub(groups.extra),
             None => 0,
@@ -305,11 +307,11 @@ pub mod blocks {
     }
 
     /// Every block that there is.
-    pub(crate) const ALL: u16 = ACCEL_BIAS | GYRO_BIAS | BARO_BIAS | MAG_BIAS | WIND | IMU_CALIBRATION;
+    pub(crate) const ALL: u32 = ACCEL_BIAS | GYRO_BIAS | BARO_BIAS | MAG_BIAS | WIND | IMU_CALIBRATION;
     /// Every constant that a list may name.
-    pub(crate) const KNOWN: u16 = ALL | CALIBRATION_PARTS | GNSS_LEVER_ARM;
+    pub(crate) const KNOWN: u32 = ALL | CALIBRATION_PARTS | GNSS_LEVER_ARM;
     /// The parts of the calibration of the IMU, in the order of the bits of [`Groups::calibration_parts`](super::Groups).
-    pub(crate) const CALIBRATION_PARTS: u16 = ACCEL_SCALE | ACCEL_MISALIGNMENT | GYRO_SCALE | GYRO_MISALIGNMENT;
+    pub(crate) const CALIBRATION_PARTS: u32 = ACCEL_SCALE | ACCEL_MISALIGNMENT | GYRO_SCALE | GYRO_MISALIGNMENT;
 }
 
 /// The states of position, velocity and attitude, which every [`NavState`] has.
@@ -398,7 +400,7 @@ impl Groups {
 
     /// The groups of the blocks in `list`, a sum of constants of [`blocks`], one after the other. `None` if the list
     /// names a block that there isn't.
-    const fn listed(list: u16) -> Option<Self> {
+    const fn listed(list: u32) -> Option<Self> {
         if list & !blocks::KNOWN != 0 {
             return None;
         }
@@ -413,14 +415,20 @@ impl Groups {
             return None;
         };
         let calibration_states = Self::states_of(calibration_parts);
-        let has_any = if calibration_states > 0 { list } else { 0 };
+        let calibration = if calibration_states > 0 {
+            let start = next;
+            next = next.saturating_add(calibration_states);
+            Some(start)
+        } else {
+            None
+        };
         Some(Self {
             accel_bias,
             gyro_bias,
             baro,
             mag,
             wind,
-            calibration: Self::place(has_any, list, calibration_states, &mut next),
+            calibration,
             lever_arm: Self::place(list, blocks::GNSS_LEVER_ARM, 3, &mut next),
             calibration_parts,
             extra,
@@ -429,7 +437,7 @@ impl Groups {
     }
 
     /// The parts of the calibration that `list` names. `None` if it names the whole and a part of it.
-    const fn parts_in(list: u16) -> Option<u8> {
+    const fn parts_in(list: u32) -> Option<u8> {
         let parts = Self::part(list, blocks::ACCEL_SCALE, 0b0001)
             | Self::part(list, blocks::ACCEL_MISALIGNMENT, 0b0010)
             | Self::part(list, blocks::GYRO_SCALE, 0b0100)
@@ -442,7 +450,7 @@ impl Groups {
     }
 
     /// The bit `part` if `list` has `block`.
-    const fn part(list: u16, block: u16, part: u8) -> u8 {
+    const fn part(list: u32, block: u32, part: u8) -> u8 {
         if list & block == 0 { 0 } else { part }
     }
 
@@ -493,7 +501,7 @@ impl Groups {
     }
 
     /// Where `block` begins if `list` has it, which is at `next`. Moves `next` past its `states`.
-    const fn place(list: u16, block: u16, states: usize, next: &mut usize) -> Option<usize> {
+    const fn place(list: u32, block: u32, states: usize, next: &mut usize) -> Option<usize> {
         if list & block == 0 {
             return None;
         }
@@ -503,7 +511,7 @@ impl Groups {
     }
 
     /// The groups of a state with `dimensions` and the blocks of `list`, or `None` if there is no such state.
-    const fn with(dimensions: usize, list: u16) -> Option<Self> {
+    const fn with(dimensions: usize, list: u32) -> Option<Self> {
         if list == blocks::STANDARD {
             return Self::of(dimensions);
         }
@@ -520,7 +528,7 @@ impl Groups {
     }
 
     /// The groups in an error state with `N` dimensions and the blocks of `B`. Fails the build if there is no such state.
-    pub(crate) const fn chosen<const N: usize, const B: u16>() -> Self {
+    pub(crate) const fn chosen<const N: usize, const B: u32>() -> Self {
         const {
             match Self::with(N, B) {
                 Some(groups) => groups,
@@ -555,7 +563,7 @@ pub struct ImuCalibration {
     pub gyro: Matrix3<f64>,
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> NavState<T, E, N, B> {
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> NavState<T, E, N, B> {
     /// Fails the build if there is no such state. Every function that relies on `E` or `N` names this constant.
     pub(crate) const DIMENSIONS_AGREE: () = assert!(
         match Groups::with(N, B) {
@@ -746,7 +754,7 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> NavState
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> Manifold for NavState<T, E, N, B> {
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> Manifold for NavState<T, E, N, B> {
     type Scalar = T;
     type Dim = Const<N>;
 
@@ -849,7 +857,7 @@ pub(crate) fn narrow<T: RealField>(value: f64) -> T {
 ///
 /// The state's biases and its calibration of the IMU are removed from the motion first, and are themselves held
 /// constant, as are the other extra states. Everything is computed in `f64`.
-pub fn mechanize<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+pub fn mechanize<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
     state: &NavState<T, E, N, B>,
     motion: &Motion,
 ) -> NavState<T, E, N, B> {
@@ -857,7 +865,7 @@ pub fn mechanize<T: RealField + Copy, const E: usize, const N: usize, const B: u
 }
 
 /// [`mechanize`] in other surroundings.
-pub(crate) fn mechanize_in<S: Surroundings, T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+pub(crate) fn mechanize_in<S: Surroundings, T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
     state: &NavState<T, E, N, B>,
     motion: &Motion,
 ) -> NavState<T, E, N, B> {
@@ -878,7 +886,7 @@ pub(crate) fn mechanize_in<S: Surroundings, T: RealField + Copy, const E: usize,
 }
 
 /// The rotation and velocity change of `motion` with the biases and the calibration of `state` taken out.
-pub(crate) fn remove_biases<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+pub(crate) fn remove_biases<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
     state: &NavState<T, E, N, B>,
     motion: &Motion,
 ) -> (Vec3<Body, RotationVector>, Vec3<Body, LinearVelocity>) {
@@ -890,7 +898,7 @@ pub(crate) fn remove_biases<T: RealField + Copy, const E: usize, const N: usize,
 }
 
 /// What the biases and the calibration of `state` have added to the rotation and to the velocity change of `motion`.
-pub(crate) fn sensor_errors<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+pub(crate) fn sensor_errors<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
     state: &NavState<T, E, N, B>,
     motion: &Motion,
 ) -> (Vec3<Body, RotationVector>, Vec3<Body, LinearVelocity>) {
@@ -907,7 +915,7 @@ pub(crate) fn sensor_errors<T: RealField + Copy, const E: usize, const N: usize,
 
 /// The velocity at the end of an interval, with gravity taken at its middle position and the
 /// Coriolis acceleration at its middle velocity.
-fn advance_velocity<S: Surroundings, T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+fn advance_velocity<S: Surroundings, T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
     state: &NavState<T, E, N, B>,
     specific_force_change: Vec3<Ecef, LinearVelocity>,
     duration: Time,
@@ -973,7 +981,7 @@ mod tests {
     }
 
     /// Checks both manifold axioms between two states that differ in every part.
-    fn check_axioms<const E: usize, const N: usize, const B: u16>() {
+    fn check_axioms<const E: usize, const N: usize, const B: u32>() {
         let mut base: NavState<f64, E, N, B> = NavState::new(
             place(45.0, -75.0, 100.0).to_ecef(),
             Vec3::earth_fixed::<velocity::meter_per_second>(200.0, -100.0, 50.0),
@@ -1040,7 +1048,7 @@ mod tests {
     }
 
     /// The lists that name the blocks of each standard state, with its number of dimensions.
-    const STANDARD_LISTS: [(usize, u16); 12] = [
+    const STANDARD_LISTS: [(usize, u32); 12] = [
         (15, BIASES),
         (16, BIASES | BARO_BIAS),
         (17, BIASES | WIND),
@@ -1054,7 +1062,7 @@ mod tests {
         (37, BIASES | BARO_BIAS | MAG_BIAS | IMU_CALIBRATION),
         (39, ALL),
     ];
-    const BIASES: u16 = ACCEL_BIAS | GYRO_BIAS;
+    const BIASES: u32 = ACCEL_BIAS | GYRO_BIAS;
 
     /// So a state that lists the blocks of a standard one computes what that one does.
     #[test]
@@ -1138,7 +1146,7 @@ mod tests {
     #[test]
     fn the_states_of_a_list_are_counted_for_the_caller() {
         use super::blocks::{error_states, extra_states};
-        const LIST: u16 = GYRO_BIAS | MAG_BIAS | WIND;
+        const LIST: u32 = GYRO_BIAS | MAG_BIAS | WIND;
         type Counted = NavState<f64, { extra_states(LIST) }, { error_states(LIST) }, LIST>;
         assert_eq!(Counted::layout().states().count(), 17);
         assert_eq!((error_states(LIST), extra_states(LIST)), (17, 5));

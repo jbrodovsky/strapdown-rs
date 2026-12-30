@@ -657,10 +657,10 @@ fn a_fix_without_a_height_needs_a_covariance_only_for_the_place() {
 type Compass = NavState<f64, 3, 18, { blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::MAG_BIAS }>;
 /// Every block, listed: the standard state of 39 dimensions.
 type Listed = NavState<f64, 24, 39, { blocks::ACCEL_BIAS | blocks::GYRO_BIAS | ALL_EXTRA }>;
-const ALL_EXTRA: u16 = blocks::BARO_BIAS | blocks::MAG_BIAS | blocks::WIND | blocks::IMU_CALIBRATION;
+const ALL_EXTRA: u32 = blocks::BARO_BIAS | blocks::MAG_BIAS | blocks::WIND | blocks::IMU_CALIBRATION;
 
 /// An EKF with the mean and the covariance of the start for a state with a list of blocks.
-fn listed_ekf<const E: usize, const N: usize, const B: u16>() -> Ekf<NavState<f64, E, N, B>> {
+fn listed_ekf<const E: usize, const N: usize, const B: u32>() -> Ekf<NavState<f64, E, N, B>> {
     let mean = start().mean_with_blocks();
     let covariance = start()
         .covariance_with_blocks::<f64, N, B>(&BlockSigmas::default())

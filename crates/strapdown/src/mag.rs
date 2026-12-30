@@ -151,7 +151,7 @@ impl<T: RealField + Copy> MagModel<T> {
     /// Returns [`NavError::NonFinite`] if one of the numbers is a NaN or an infinity. Returns [`NavError::Invalid`]
     /// if `sigma` is not more than zero, or if the horizontal part of `field` is under 2 uT. Returns
     /// [`NavError::NearEarthCentre`] if the state is within 50 km of the Earth's centre.
-    pub fn new<const E: usize, const N: usize, const B: u16>(
+    pub fn new<const E: usize, const N: usize, const B: u32>(
         state: &NavState<T, E, N, B>,
         field: Vec3<Ned, MagneticField>,
         sigma: MagneticFluxDensity,
@@ -196,13 +196,13 @@ pub(crate) fn horizontal(field: Vec3<Ned, MagneticField>) -> Option<Vector2<f64>
     Some(field.si().xy()).filter(|horizontal| horizontal.norm() >= LEAST_HORIZONTAL_FIELD)
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> MeasurementModel<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> MeasurementModel<NavState<T, E, N, B>>
     for MagModel<T>
 {
     type Z = So2<T>;
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> GaussianMeasurement<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> GaussianMeasurement<NavState<T, E, N, B>>
     for MagModel<T>
 {
     fn observe(&self, state: &NavState<T, E, N, B>) -> So2<T> {
@@ -218,7 +218,7 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> Gaussian
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> LinearizeMeasurement<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> LinearizeMeasurement<NavState<T, E, N, B>>
     for MagModel<T>
 {
     fn observation_jacobian(&self, _: &NavState<T, E, N, B>) -> Result<SMatrix<T, 1, N>, FilterError> {

@@ -17,7 +17,7 @@ fn a_layout_has_as_many_states_as_the_filter() {
     fn check<const E: usize, const N: usize>() {
         of::<E, N, { blocks::STANDARD }>();
     }
-    fn of<const E: usize, const N: usize, const B: u16>() {
+    fn of<const E: usize, const N: usize, const B: u32>() {
         let layout = NavState::<f64, E, N, B>::layout();
         assert_eq!(layout.states().count(), N);
         assert!(layout.states().enumerate().all(|(index, state)| state.index == index));
