@@ -53,37 +53,39 @@ keeps both as the artifact `footprint` of the job "Cost on a Cortex-M7". These a
 
 | INS | Error state | Late measurements | Fixes | Mean step, million instructions | Worst step | Of 1.92 million | Flash, kB | Navigation, kB | Stack to start, kB | Stack to step, kB |
 | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | `f64` | on time |  | 0.06 | 0.56 | 29 % | 188 | 11 | 21 | 71 |
-| 1 | `f64` | delayed horizon |  | 0.06 | 0.58 | 30 % | 204 | 23 | 32 | 83 |
-| 1 | `f32` | on time |  | 0.04 | 0.39 | 20 % | 183 | 10 | 15 | 43 |
-| 1 | `f32` | delayed horizon |  | 0.05 | 0.41 | 21 % | 198 | 20 | 22 | 48 |
-| 2 | `f64` | on time | at once | 0.13 | 1.17 | 61 % | 206 | 26 | 118 | 72 |
-| 2 | `f64` | on time | spread | 0.14 | 0.71 | 37 % | 207 | 26 | 118 | 73 |
-| 2 | `f64` | delayed horizon | at once | 0.14 | 1.18 | 61 % | 224 | 50 | 219 | 83 |
-| 2 | `f64` | delayed horizon | spread | 0.15 | 0.72 | 38 % | 224 | 50 | 219 | 85 |
-| 2 | `f32` | on time | at once | 0.09 | 0.85 | 44 % | 203 | 23 | 109 | 45 |
-| 2 | `f32` | on time | spread | 0.11 | 0.52 | 27 % | 203 | 23 | 109 | 46 |
-| 2 | `f32` | delayed horizon | at once | 0.11 | 0.85 | 44 % | 221 | 44 | 200 | 50 |
-| 2 | `f32` | delayed horizon | spread | 0.12 | 0.53 | 28 % | 221 | 44 | 200 | 51 |
-| 3 | `f64` | on time | at once | 0.19 | 1.75 | 91 % | 209 | 40 | 204 | 72 |
-| 3 | `f64` | on time | spread | 0.21 | 0.73 | 38 % | 209 | 40 | 204 | 73 |
-| 3 | `f64` | delayed horizon | at once | 0.21 | 1.77 | 92 % | 227 | 74 | 399 | 83 |
-| 3 | `f64` | delayed horizon | spread | 0.23 | 0.74 | 38 % | 227 | 74 | 399 | 85 |
-| 3 | `f32` | on time | at once | 0.14 | 1.28 | 67 % | 206 | 35 | 182 | 45 |
-| 3 | `f32` | on time | spread | 0.16 | 0.54 | 28 % | 206 | 35 | 182 | 46 |
-| 3 | `f32` | delayed horizon | at once | 0.16 | 1.28 | 66 % | 223 | 66 | 356 | 50 |
-| 3 | `f32` | delayed horizon | spread | 0.18 | 0.55 | 28 % | 223 | 66 | 356 | 51 |
+| 1 | `f64` | on time |  | 0.06 | 0.56 | 29 % | 187 | 11 | 25 | 49 |
+| 1 | `f64` | delayed horizon |  | 0.06 | 0.58 | 30 % | 204 | 23 | 32 | 61 |
+| 1 | `f32` | on time |  | 0.04 | 0.39 | 20 % | 182 | 10 | 17 | 35 |
+| 1 | `f32` | delayed horizon |  | 0.05 | 0.41 | 21 % | 198 | 20 | 22 | 41 |
+| 2 | `f64` | on time | at once | 0.13 | 1.17 | 61 % | 201 | 26 | 24 | 52 |
+| 2 | `f64` | on time | spread | 0.14 | 0.71 | 37 % | 201 | 26 | 24 | 53 |
+| 2 | `f64` | delayed horizon | at once | 0.14 | 1.18 | 61 % | 217 | 50 | 32 | 65 |
+| 2 | `f64` | delayed horizon | spread | 0.15 | 0.72 | 38 % | 217 | 50 | 32 | 66 |
+| 2 | `f32` | on time | at once | 0.09 | 0.85 | 44 % | 198 | 23 | 17 | 38 |
+| 2 | `f32` | on time | spread | 0.11 | 0.52 | 27 % | 198 | 23 | 17 | 40 |
+| 2 | `f32` | delayed horizon | at once | 0.10 | 0.85 | 44 % | 214 | 44 | 24 | 45 |
+| 2 | `f32` | delayed horizon | spread | 0.12 | 0.53 | 28 % | 214 | 44 | 24 | 47 |
+| 3 | `f64` | on time | at once | 0.19 | 1.75 | 91 % | 203 | 40 | 24 | 52 |
+| 3 | `f64` | on time | spread | 0.21 | 0.72 | 38 % | 203 | 40 | 24 | 53 |
+| 3 | `f64` | delayed horizon | at once | 0.20 | 1.77 | 92 % | 219 | 74 | 32 | 65 |
+| 3 | `f64` | delayed horizon | spread | 0.22 | 0.74 | 38 % | 219 | 74 | 32 | 66 |
+| 3 | `f32` | on time | at once | 0.14 | 1.27 | 66 % | 200 | 35 | 17 | 38 |
+| 3 | `f32` | on time | spread | 0.16 | 0.54 | 28 % | 200 | 35 | 17 | 40 |
+| 3 | `f32` | delayed horizon | at once | 0.16 | 1.27 | 66 % | 215 | 66 | 24 | 45 |
+| 3 | `f32` | delayed horizon | spread | 0.18 | 0.55 | 28 % | 215 | 66 | 24 | 47 |
 
 - **The worst step** is the one with a fix, a pressure and a magnetic field at once. An STM32H7 at 480 MHz has 1.92 million
   cycles for a step of 4 ms. QEMU counts instructions and not cycles: a Cortex-M7 does up to two instructions in a cycle,
   and takes many cycles for a division or for memory that isn't in its cache. So this is a comparison and no promise.
-- **The flash** is that of the firmware less the 17 kB of one that makes the same measurements and doesn't navigate.
+- **The flash** is that of the firmware less the 18 kB of one that makes the same measurements and doesn't navigate.
   It is built as fast code (`opt-level = 3` with link-time optimisation, the profile `firmware` of the workspace).
-- **The navigation** is `size_of` all INS together: what a firmware keeps in a static.
+- **The navigation** is `size_of` all INS together, and what chooses between them: what a firmware keeps in statics.
+  More than half of an INS without a history is room for [measurements that wait](../navigation/late-fixes.md): 6.1 of
+  11.1 kB.
 - **The stack** is what was used beyond that, found by painting it. A step needs the same for one INS as for three, as
-  they take turns. **The start needs more than a step once there are several,** because each INS is built on the stack and
-  moved into the `RedundantIns`. With three INS and a delayed horizon that is 399 kB, which is most of the 512 kB of
-  the largest block of RAM of an STM32H743.
+  they take turns. About 42 kB of a step with `f64` are the update of the filter in `estimate`.
+- **The start needs the stack for one INS,** however many there are, [if each stays where it was
+  built](#where-each-ins-stays).
 - **`f32` for the error state** saves a third of the instructions and more of the stack of a step, and little of the
   flash and of the navigation itself.
 - **A delayed horizon** doubles the bytes of an INS. It moves the cost of a fix to a later step and doesn't raise the worst
@@ -93,3 +95,21 @@ keeps both as the artifact `footprint` of the job "Cost on a Cortex-M7". These a
   longer, for the events that wait.
 
 The report also lists the flash by crate and the ten largest symbols of the smallest and the largest firmware.
+
+### Where each INS stays
+
+A `RedundantIns` that owns its INS has to be given them by value, and Rust then builds each on the stack and moves it,
+several times over. Three INS with a delayed horizon needed 399 kB of stack for that, which is most of the largest block
+of RAM of an STM32H743. A borrowed estimator is an estimator too, so each INS can stay where it was built:
+
+```rust
+fn navigation<'a, I: Estimator>(slots: &'a mut [Option<I>; 3]) -> Result<RedundantIns<&'a mut I, 2>, NavError> {
+    let missing = NavError::Invalid { what: "an INS" };
+    let [first, second, third] = slots;
+    let spares = [second.as_mut().ok_or(missing)?, third.as_mut().ok_or(missing)?];
+    RedundantIns::new(first.as_mut().ok_or(missing)?, spares, RedundancyConfig::default())
+}
+```
+
+The slots are a static of the firmware, and each is filled with `*slot = Some(ins)`. The start then needs 32 kB of stack,
+whether for one INS or for three. The firmware that is measured above does it this way.

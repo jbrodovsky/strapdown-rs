@@ -602,3 +602,27 @@ fn the_events_that_wait_take_little_room() {
     // The guide says 1.8 kB for each estimator.
     assert_eq!(size_of::<Held>(), 1792);
 }
+
+#[test]
+fn the_estimators_can_stay_where_they_are() {
+    let (mut first, mut second, mut third) = (scripted(0.0), scripted(1.0), scripted(2.0));
+    let mut ins = RedundantIns::new(&mut first, [&mut second, &mut third], RedundancyConfig::default()).unwrap();
+    assert!(ins.goes_by_imu());
+    run_borrowed(&mut ins, 3);
+    ins.handle(&reading(end_of(3)), &mut |_| {}).unwrap();
+    assert_eq!(ins.solution().time, end_of(3));
+    ins.finish(&mut |_| {}).unwrap();
+    for estimator in [&first, &second, &third] {
+        assert_eq!((estimator.solution.time, estimator.heard.len()), (end_of(3), 1));
+    }
+}
+
+/// Gives each of three borrowed estimators the samples of this many steps.
+fn run_borrowed(ins: &mut RedundantIns<&mut Scripted, 2>, steps: u64) {
+    for step in 1..=steps {
+        for imu in 0..3 {
+            ins.handle(&sample(imu, end_of(step), 0.0), &mut |_| {}).unwrap();
+        }
+        ins.advance(end_of(step)).unwrap();
+    }
+}
