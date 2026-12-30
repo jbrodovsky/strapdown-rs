@@ -72,6 +72,8 @@ impl From<fmt::Error> for Failure {
 trait Probe {
     /// Marks the stack as unused from here on down.
     fn mark_stack(&mut self);
+    /// How many bytes of the stack were in use at the mark: the frames of the callers, which hold the navigation.
+    fn stack_held(&mut self) -> Option<u32>;
     /// How many bytes of the stack were used below the mark.
     fn stack_used(&mut self) -> Option<u32>;
     /// Starts the clock of one step.
@@ -124,6 +126,7 @@ fn run(out: &mut impl Write, probe: &mut impl Probe) -> Result<(), Failure> {
     // Each INS stays here, as in the statics of a firmware, and is no part of the stack that is measured.
     let mut slots = slots();
     probe.mark_stack();
+    write_stack(out, "held", probe.stack_held())?;
     build(&mut slots, &rest.start())?;
     let mut navigation = join(&mut slots)?;
     write_stack(out, "start", probe.stack_used())?;
@@ -175,6 +178,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     impl Probe for Nothing {
         fn mark_stack(&mut self) {}
+
+        fn stack_held(&mut self) -> Option<u32> {
+            None
+        }
 
         fn stack_used(&mut self) -> Option<u32> {
             None
@@ -231,6 +238,10 @@ mod target {
         fn mark_stack(&mut self) {
             self.marked = cortex_m_stack::current_stack_in_use();
             cortex_m_stack::repaint_stack();
+        }
+
+        fn stack_held(&mut self) -> Option<u32> {
+            Some(self.marked)
         }
 
         fn stack_used(&mut self) -> Option<u32> {

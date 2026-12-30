@@ -146,6 +146,9 @@ fn mark(range: (f64, f64), number: f64, digits: usize) -> String {
     format!("{number:.digits$} {sign}")
 }
 
+/// How far from 1 the ratio of a measurement has to be for a finding: less than this is nothing to act on.
+const WORTH_SAYING: f64 = 0.1;
+
 impl Consistency {
     /// Whether no NEES is beyond what chance explains. The NIS doesn't count here, because [an estimator that knows how wrong it is
     /// can have another one than 1](Self::of_measurements).
@@ -154,6 +157,9 @@ impl Consistency {
     }
 
     /// The states whose errors aren't as large as the estimator says, from the one that is so earliest on.
+    ///
+    /// A state has one finding, with the ratio of its worst moment. So if an estimator is too sure of a state early and not
+    /// sure enough later, the finding says only the one that is further from 1, from the first moment of either.
     pub fn of_states(&self) -> Vec<Finding> {
         let mut findings: Vec<Finding> = Vec::new();
         for moment in &self.moments {
@@ -181,8 +187,12 @@ impl Consistency {
     /// An estimator that knows how wrong it is can have these. One that is told of the [errors of a receiver that
     /// last](strapdown::LastingGnssError) expects the fixes to be off by that, but each is off by the same as the one before. So
     /// the NIS of its positions is far below 1.
+    ///
+    /// With many measurements, chance explains so little that a ratio of 1.02 is beyond it. Only a ratio that is off by
+    /// more than a tenth is a finding. The range of chance is still with each [`MeanNis`].
     pub fn of_measurements(&self) -> Vec<Finding> {
-        let is_wrong = |sensor: &&MeanNis| !is_inside(sensor.range, sensor.nis);
+        let is_wrong =
+            |sensor: &&MeanNis| !is_inside(sensor.range, sensor.nis) && (sensor.nis.sqrt() - 1.0).abs() > WORTH_SAYING;
         let finding = |sensor: &MeanNis| Finding {
             subject: Subject::Measurement(sensor.name),
             ratio: sensor.nis.sqrt(),

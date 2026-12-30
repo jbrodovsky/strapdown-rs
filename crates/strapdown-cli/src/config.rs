@@ -75,6 +75,12 @@ pub enum ConfigError {
         /// Where it is wrong, and how.
         cause: toml::de::Error,
     },
+    /// The file is neither a config for a replay nor a scenario.
+    #[error("{}: neither a config for `replay`, which has a `[source]`, nor a scenario, which has a `[vehicle]`", path.display())]
+    Neither {
+        /// The file.
+        path: PathBuf,
+    },
     /// A file of [parts](crate::parts) has one that can't be used.
     #[error("{}: part `{part}`: {problem}", path.display())]
     Part {
