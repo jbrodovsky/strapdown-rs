@@ -199,7 +199,7 @@ key or part is an error, and nothing runs.
 | | `standstill_accel_noise_m_s2_per_sqrt_hz` | accelerometer noise while the vehicle stands with its engine running, m/s²/√Hz; only with `standstill = true`. With too much, a car that creeps passes for one that stands | 0.006 |
 | | `standstill_gyro_noise_rad_s_per_sqrt_hz` | gyroscope noise at the same time, rad/s/√Hz; only with `standstill = true` | 2e-4 |
 | | `late_measurements` | what becomes of a measurement that the log has after newer IMU data: `"unused"`, `"rollback"` (goes back up to 64 filter steps and calculates them anew) or `"delayed_horizon"` (the filter stays 40 steps behind). A step is 10 ms or less, and each measurement splits one | `"unused"` |
-| | `heading_search` | whether to try eight headings at once if the start states its own to no better than 22.5°, until one fits | `true` |
+| | `heading_search` | whether to try eight headings at once if the start states its own to no better than 22.5°, until one fits. Only with the scheme `single` | `true` |
 | `[output]` | `folder` | where the results go; it is made if needed | required |
 | | `solution_interval_s` | least time between two solutions in the log, s; 0 writes one after every IMU sample | 0.1 |
 
