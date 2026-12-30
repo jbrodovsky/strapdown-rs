@@ -98,7 +98,7 @@ such a filter finds 0.98 %, -0.81 % and 1.19 % in two minutes. The configs of th
 
 ## Example
 
-[`simulate-calibration.toml`](https://github.com/jbrodovsky/strapdown-rs/blob/v2/examples/simulate-calibration.toml) has the runs with
+[`simulate-calibration.toml`](https://github.com/jbrodovsky/strapdown-rs/blob/main/examples/simulate-calibration.toml) has the runs with
 the industrial IMU:
 
 ```toml
