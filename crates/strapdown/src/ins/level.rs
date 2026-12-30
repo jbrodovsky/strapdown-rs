@@ -56,7 +56,8 @@ pub(super) struct MeanForce {
 }
 
 /// Whether the filter has learned from what `report` is on how fast the vehicle is, if only by where it is from one time to the
-/// next. A measurement that it rejected taught it nothing.
+/// next. A measurement that it rejected taught it nothing. Neither does the speed through the water count: the current may be
+/// anything, and a log that reads ahead alone doesn't show how the vehicle rolls.
 pub(super) const fn shows_velocity(report: &MeasurementReport) -> bool {
     let is_fused = matches!(report.outcome, Outcome::Accepted | Outcome::Forced);
     is_fused
@@ -67,7 +68,6 @@ pub(super) const fn shows_velocity(report: &MeasurementReport) -> bool {
                 | MeasurementKind::Position(_)
                 | MeasurementKind::Velocity(_)
                 | MeasurementKind::Odometry(_)
-                | MeasurementKind::WaterSpeed(_)
                 | MeasurementKind::Airspeed
                 | MeasurementKind::StandingStill
         )

@@ -9,7 +9,7 @@ use strapdown::{
     Sensor, SensorEvent, SourceId, Stage, StartState,
 };
 
-use super::{AnyIns, ekf};
+use super::{AnyIns, ekf, receiver, with_scaled_fix};
 use crate::config::{Date, EstimatorConfig, Scheme};
 use crate::scenario::MOST_RECEIVERS;
 
@@ -33,7 +33,11 @@ type Cascade = CascadedIns<AnyIns, SecondIns, Stages>;
 
 /// The estimator that an [`EstimatorConfig`] asks for, with any [`Scheme`].
 #[derive(Clone, Debug)]
-pub struct AnyScheme(Navigators);
+pub struct AnyScheme {
+    navigators: Navigators,
+    /// That of the config. Each fix is scaled before any INS gets it, because the second one of a cascade is no [`AnyIns`].
+    gnss_scale: f64,
+}
 
 #[derive(Clone, Debug)]
 enum Navigators {
@@ -44,12 +48,9 @@ enum Navigators {
 
 /// Each receiver has an INS for itself. The barometer, the magnetometer and the airspeed sensor are for all of them.
 fn heard_by(sensor: Sensor) -> HeardBy {
-    match sensor {
-        Sensor::Gnss => HeardBy::Local(0),
-        Sensor::Position(SourceId(source)) | Sensor::Velocity(SourceId(source)) if source < MOST_RECEIVERS => {
-            HeardBy::Local(usize::from(source))
-        }
-        Sensor::Position(_) | Sensor::Velocity(_) => HeardBy::Nobody,
+    match (receiver(sensor), sensor) {
+        (Some(number), _) => HeardBy::Local(usize::from(number)),
+        (None, Sensor::Position(_) | Sensor::Velocity(_)) => HeardBy::Nobody,
         _ => HeardBy::All,
     }
 }
@@ -70,22 +71,27 @@ impl AnyScheme {
     ///
     /// Those of [`AnyIns::new`], and [`NavError::Invalid`] if the scheme can't do what another setting asks for.
     pub fn new(config: &EstimatorConfig, start: &StartState, date: Option<Date>) -> Result<Self, NavError> {
-        config.check_scheme()?;
+        config.check()?;
         // Several INS would each choose a heading of their own.
         let one = EstimatorConfig {
             scheme: Scheme::Single,
+            gnss_scale: 1.0,
             heading_search: config.heading_search && config.scheme == Scheme::Single,
             ..config.clone()
         };
-        Ok(Self(match config.scheme {
+        let navigators = match config.scheme {
             Scheme::Single => Navigators::Single(Box::new(AnyIns::new(&one, start, date)?)),
             Scheme::Federated => Navigators::Federated(Box::new(federated(&one, start, date)?)),
             Scheme::Cascaded => Navigators::Cascaded(Box::new(cascaded(&one, start, date)?)),
-        }))
+        };
+        Ok(Self {
+            navigators,
+            gnss_scale: config.gnss_scale,
+        })
     }
 
     const fn estimator(&self) -> &dyn Estimator {
-        match &self.0 {
+        match &self.navigators {
             Navigators::Single(ins) => &**ins,
             Navigators::Federated(ins) => &**ins,
             Navigators::Cascaded(ins) => &**ins,
@@ -93,7 +99,7 @@ impl AnyScheme {
     }
 
     const fn estimator_mut(&mut self) -> &mut dyn Estimator {
-        match &mut self.0 {
+        match &mut self.navigators {
             Navigators::Single(ins) => &mut **ins,
             Navigators::Federated(ins) => &mut **ins,
             Navigators::Cascaded(ins) => &mut **ins,
@@ -103,7 +109,7 @@ impl AnyScheme {
     /// The covariances of the biases of the accelerometer and the gyroscope, as [`AnyIns::bias_covariances`] has them.
     /// `None` for a [federated](Scheme::Federated) INS, whose biases are an average that states no uncertainty.
     pub fn bias_covariances(&self) -> Option<(Covariance<Body, LinearAcceleration>, Covariance<Body, AngularRate>)> {
-        match &self.0 {
+        match &self.navigators {
             Navigators::Single(ins) => Some(ins.bias_covariances()),
             Navigators::Federated(_) => None,
             Navigators::Cascaded(ins) => {
@@ -134,7 +140,8 @@ fn cascaded(config: &EstimatorConfig, start: &StartState, date: Option<Date>) ->
 
 impl Estimator for AnyScheme {
     fn handle(&mut self, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
-        self.estimator_mut().handle(event, report)
+        let event = with_scaled_fix(event, self.gnss_scale);
+        self.estimator_mut().handle(&event, report)
     }
 
     fn finish(&mut self, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
@@ -151,5 +158,148 @@ impl Estimator for AnyScheme {
 
     fn joint_covariance(&self) -> SMatrix<f64, 9, 9> {
         self.estimator().joint_covariance()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use strapdown::nalgebra::Matrix3;
+    use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Velocity};
+    use strapdown::uom::si::{angle, length, velocity};
+    use strapdown::{
+        FixVelocity, Geodetic, GnssFix, ImuIncrement, LatitudeLongitude, PositionFix, Rot, SensorSample, StartBiases,
+        StartSigmas, Vec3, VelocityFix, gravity,
+    };
+
+    use super::*;
+    use crate::config::EstimatorKind;
+
+    const STEP: Micros = Micros(10_000);
+
+    fn place() -> Geodetic {
+        let below = LatitudeLongitude {
+            latitude: Angle::new::<angle::degree>(45.0),
+            longitude: Angle::new::<angle::degree>(10.0),
+        };
+        Geodetic::new(below, Length::default()).unwrap()
+    }
+
+    fn start() -> StartState {
+        StartState {
+            time: Micros(0),
+            position: place().to_ecef(),
+            velocity: Vec3::zeros(),
+            attitude: place().ned_to_ecef() * Rot::level_north(),
+            biases: StartBiases::default(),
+            sigmas: StartSigmas {
+                position: Length::new::<length::meter>(2.0),
+                velocity: Velocity::new::<velocity::meter_per_second>(0.2),
+                tilt: Angle::new::<angle::degree>(1.0),
+                heading: Angle::new::<angle::degree>(2.0),
+                accel_bias: Acceleration::default(),
+                gyro_bias: AngularVelocity::default(),
+                baro_bias: Length::default(),
+                mag_bias: strapdown::uom::si::f64::MagneticFluxDensity::default(),
+            },
+        }
+    }
+
+    /// Ten seconds at rest. Once a second, each of `sources` measures a position a metre off and a velocity, with this
+    /// `deviation` in m and a tenth of that in m/s. Source 0 sends a fix.
+    fn events(sources: &[u8], deviation: f64) -> Vec<SensorEvent> {
+        let position =
+            place().to_ecef() + place().ned_to_ecef() * Vec3::north_east_down::<length::meter>(1.0, 0.0, 0.0);
+        let variance = deviation * deviation;
+        let position_covariance = Covariance::from_si(Matrix3::identity() * variance);
+        let velocity_covariance = Covariance::from_si(Matrix3::identity() * (variance * 0.01));
+        let force = start().attitude.inverse() * -gravity(&start().position);
+        let imu = SensorSample::Imu(ImuIncrement {
+            angle: Vec3::zeros(),
+            velocity: force * STEP.as_time(),
+            interval: STEP,
+        });
+        let of_source = |source: u8| match source {
+            0 => vec![SensorSample::Gnss(GnssFix {
+                position,
+                position_covariance,
+                has_height: true,
+                velocity: FixVelocity::Full {
+                    velocity: Vec3::zeros(),
+                    covariance: velocity_covariance,
+                },
+            })],
+            _ => vec![
+                SensorSample::Position(PositionFix {
+                    source: SourceId(source),
+                    position,
+                    covariance: position_covariance,
+                    lever_arm: Vec3::zeros(),
+                    is_reference: false,
+                }),
+                SensorSample::Velocity(VelocityFix {
+                    source: SourceId(source),
+                    velocity: Vec3::zeros(),
+                    covariance: velocity_covariance,
+                    lever_arm: Vec3::zeros(),
+                }),
+            ],
+        };
+        let mut events = Vec::new();
+        for step in 1..=1_000_u64 {
+            let mut samples = vec![imu];
+            if step.is_multiple_of(100) {
+                samples.extend(sources.iter().flat_map(|source| of_source(*source)));
+            }
+            let time = Micros(step.saturating_mul(STEP.0));
+            events.extend(samples.into_iter().map(|sample| SensorEvent {
+                measured_at: time,
+                available_at: time,
+                sample,
+            }));
+        }
+        events
+    }
+
+    /// The position and its covariance after `events`.
+    fn end(scheme: Scheme, gnss_scale: f64, events: &[SensorEvent]) -> ([f64; 3], Matrix3<f64>) {
+        let config = EstimatorConfig {
+            scheme,
+            gnss_scale,
+            ..EstimatorConfig::new(EstimatorKind::Ekf)
+        };
+        let mut estimator = AnyScheme::new(&config, &start(), None).unwrap();
+        for event in events {
+            estimator.handle(event, &mut |_| {}).unwrap();
+        }
+        let solution = estimator.solution();
+        ((*solution.position.si()).into(), *solution.position_covariance.si())
+    }
+
+    /// A scale of 2 is the same as twice the deviations, which are squared and doubled without a rounding.
+    #[test]
+    fn each_scheme_scales_every_receiver() {
+        for scheme in [Scheme::Single, Scheme::Federated, Scheme::Cascaded] {
+            for sources in [&[0_u8, 1, 2][..], &[0], &[1], &[2]] {
+                let scaled = end(scheme, 2.0, &events(sources, 1.0));
+                assert_eq!(
+                    scaled,
+                    end(scheme, 1.0, &events(sources, 2.0)),
+                    "{scheme:?} {sources:?}"
+                );
+                assert_ne!(
+                    scaled,
+                    end(scheme, 1.0, &events(sources, 1.0)),
+                    "{scheme:?} {sources:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_source_that_is_no_receiver_is_not_scaled() {
+        for scheme in [Scheme::Single, Scheme::Federated, Scheme::Cascaded] {
+            let map = events(&[7], 1.0);
+            assert_eq!(end(scheme, 2.0, &map), end(scheme, 1.0, &map), "{scheme:?}");
+        }
     }
 }

@@ -487,8 +487,11 @@ pub struct EstimatorConfig {
     /// [`imu`](Self::imu), if it is a grade or its datasheet says how stable its bias is, and otherwise 1e-5.
     #[serde(default)]
     pub gyro_bias_walk_rad_s_per_sqrt_s: Option<f64>,
-    /// What the standard deviations that the GNSS receiver states are multiplied by, for position
+    /// What the standard deviations that each GNSS receiver states are multiplied by, for position
     /// and velocity. It must be positive.
+    ///
+    /// The positions and velocities of the sources 1 and 2 are those of the second and the third receiver. Those of other sources
+    /// stay as they are.
     #[serde(default = "default_gnss_scale")]
     pub gnss_scale: f64,
     /// How far off the receiver is for longer than one fix, as standard deviations along north, east and down in metres.
@@ -720,7 +723,7 @@ impl EstimatorConfig {
     }
 
     /// Checks that the settings can be used. The error names the setting.
-    fn check(&self) -> Result<(), NavError> {
+    pub(crate) fn check(&self) -> Result<(), NavError> {
         self.check_scheme()?;
         self.check_imu()?;
         if !(self.gnss_scale.is_finite() && self.gnss_scale > 0.0) {

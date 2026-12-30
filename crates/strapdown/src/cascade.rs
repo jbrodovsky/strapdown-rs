@@ -9,7 +9,7 @@ use nalgebra::{RealField, SMatrix, SVector};
 use uom::si::f64::Length;
 
 use crate::error::check_more_than_zero;
-use crate::gnss::is_finite;
+use crate::gnss::{is_covariance, is_finite};
 use crate::state::{narrow, wide};
 use crate::{
     Body, CustomMeasurement, CustomUpdate, Ecef, Estimator, Fused, Geodetic, History, Ins, InsFilter, LinearVelocity,
@@ -205,7 +205,8 @@ pub struct KnownSolution {
     /// How the vehicle is turned.
     pub attitude: Rot<Body, Ecef>,
     /// The joint covariance of the position, the velocity and the attitude, three rows and columns each, along the
-    /// Earth-fixed axes and in SI units. The error of the attitude is a rotation vector, as in a [`NavState`].
+    /// Earth-fixed axes and in SI units. The error of the attitude is a rotation vector, as in a [`NavState`]. It has to be
+    /// symmetric but for rounding, and positive definite.
     pub covariance: SMatrix<f64, 9, 9>,
 }
 
@@ -223,12 +224,14 @@ impl KnownSolution {
         for start in [0, 3, 6] {
             each.fixed_view_mut::<3, 3>(start, start).copy_from(&turn);
         }
+        let covariance = each * navigator.joint_covariance() * each.transpose();
         Ok(Self {
             source,
             position: solution.position,
             velocity: solution.velocity,
             attitude: solution.attitude,
-            covariance: each * navigator.joint_covariance() * each.transpose(),
+            // Of an `f32` filter, the rounding can be more than is taken for symmetric.
+            covariance: (covariance + covariance.transpose()) * 0.5,
         })
     }
 }
@@ -254,7 +257,7 @@ where
         if !is_good {
             return Err(NavError::NonFinite { what: "known solution" });
         }
-        if self.covariance.cholesky().is_none() {
+        if !is_covariance(&self.covariance) {
             return Err(NavError::Invalid {
                 what: "covariance of a known solution",
             });
