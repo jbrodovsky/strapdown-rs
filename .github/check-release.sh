@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # Fails unless the tag, every published crate and the changelog name the same version.
 #
-# Usage: check-release.sh strapdown-v0.7.0
+# Usage: check-release.sh v0.7.0
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-if [[ $# != 1 || $1 != strapdown-v* ]]; then
-  echo "::error::Usage: check-release.sh strapdown-v<version>"
+if [[ $# != 1 || $1 != v[0-9]* ]]; then
+  echo "::error::Usage: check-release.sh v<version>"
   exit 1
 fi
-version=${1#strapdown-v}
+version=${1#v}
 other=$(cargo metadata --no-deps --locked --format-version 1 \
   | jq -r --arg version "$version" \
     '.packages[] | select(.publish != [] and .version != $version) | "\(.name) \(.version)"')

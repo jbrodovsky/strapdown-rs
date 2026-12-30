@@ -17,10 +17,10 @@ For a change:
 ## Releasing
 
 The [`Publish`](.github/workflows/publish.yml) workflow uploads `strapdown`, `strapdown-physics` and `strapdown-cli` to
-crates.io on `strapdown-v*` tags (all with the same version), and `strapdown-viewer` to PyPI on `viewer-v*` tags.
+crates.io on `v*` tags (all with the same version), and `strapdown-viewer` to PyPI on `viewer-v*` tags.
 Only the first version of a new crate is published by hand.
 
-### Rust crates (`strapdown-v*`)
+### Rust crates (`v*`)
 
 1. In a pull request, set the new version in `Cargo.toml`, in `[workspace.package]` and for both crates in
    `[workspace.dependencies]`. Run `cargo check` here and in `benchmarks/`, so that both `Cargo.lock` files follow. Move
@@ -30,7 +30,7 @@ Only the first version of a new crate is published by hand.
    selecting `main` (or the intended commit's branch). That runs all CI jobs, including one workspace-wide
    `cargo publish --workspace --dry-run --locked` that builds the packaged crates together, without credentials or
    uploads. It does not test crates.io permissions or the OIDC exchange.
-3. Create a GitHub release with the new tag `strapdown-vx.y.z`, or push the tag. Tags without `strapdown-` are v1's.
+3. Create a GitHub release with the new tag `vx.y.z`, or push the tag.
 4. The workflow runs CI, and checks that the tag, the manifests and the changelog agree. Then it waits: approve the
    `release` environment in the workflow run, and it publishes.
 
@@ -65,7 +65,7 @@ environment, so `publish-viewer` deliberately omits `environment:`.
 2. In the settings of each crate on crates.io, add a trusted publisher: owner `jbrodovsky`, repository `strapdown-rs`,
    workflow `publish.yml`, environment `release`. Then enable **require trusted publishing** for each.
 3. In the repository's settings on GitHub, under Environments, make `release`. Use selected **tag** rules for
-   `strapdown-v*`, and add a required reviewer. Disable administrator bypass if approvals must always apply. Preventing
+   `v*`, and add a required reviewer. Disable administrator bypass if approvals must always apply. Preventing
    self-review needs another reviewer when James starts a release. The YAML names this environment but cannot create its
    protection rules; configure these before pushing a release tag. Also protect release tags from changes and deletion in
    repository rulesets.

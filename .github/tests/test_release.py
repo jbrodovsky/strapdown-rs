@@ -102,21 +102,22 @@ print(status, end="")
     def test_tag_and_versions(self):
         for arguments in (
             (),
-            ("v0.1.0",),
-            ("strapdown-v0.2.0",),
-            ("strapdown-v0.1.0", "extra"),
+            ("viewer-v0.1.0",),
+            ("strapdown-v0.1.0",),
+            ("v0.2.0",),
+            ("v0.1.0", "extra"),
         ):
             with self.subTest(arguments=arguments):
                 self.assertNotEqual(
                     self.run_script("check-release.sh", *arguments).returncode, 0
                 )
         self.assertEqual(
-            self.run_script("check-release.sh", "strapdown-v0.1.0").returncode, 0
+            self.run_script("check-release.sh", "v0.1.0").returncode, 0
         )
         self.packages[1]["version"] = "0.2.0"
         self.metadata()
         self.assertNotEqual(
-            self.run_script("check-release.sh", "strapdown-v0.1.0").returncode, 0
+            self.run_script("check-release.sh", "v0.1.0").returncode, 0
         )
 
     def test_changelog_requires_a_dated_heading(self):
@@ -128,7 +129,7 @@ print(status, end="")
             with self.subTest(heading=heading):
                 (self.root / "CHANGELOG.md").write_text(heading + "\n")
                 self.assertNotEqual(
-                    self.run_script("check-release.sh", "strapdown-v0.1.0").returncode,
+                    self.run_script("check-release.sh", "v0.1.0").returncode,
                     0,
                 )
 

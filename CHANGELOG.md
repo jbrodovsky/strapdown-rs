@@ -32,5 +32,5 @@ The first release of the rewrite. [What changed since
   phone's folder it reads the IMU, the fixes, the barometer and the magnetometer. A replay can withhold some of the fixes or
   make them worse, and says how far the estimators were from them.
 
-[Unreleased]: https://github.com/jbrodovsky/strapdown-rs/compare/strapdown-v0.7.0...main
-[0.7.0]: https://github.com/jbrodovsky/strapdown-rs/releases/tag/strapdown-v0.7.0
+[Unreleased]: https://github.com/jbrodovsky/strapdown-rs/compare/v0.7.0...main
+[0.7.0]: https://github.com/jbrodovsky/strapdown-rs/releases/tag/v0.7.0

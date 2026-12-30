@@ -203,5 +203,5 @@ jobs:
         run: |
           folder=$(mktemp -d)
           trap 'rm -rf "$folder"' EXIT
-          (cd viewer && uv build --out-dir "$folder")
+          (cd viewer && uv build --no-create-gitignore --out-dir "$folder")
           bash .github/check-viewer-package.sh "$folder"
