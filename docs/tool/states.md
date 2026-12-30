@@ -59,7 +59,14 @@ measures at all: with `mag = true` alone, the filter has a state for the baromet
 
 **"Given by" says what a measurement needs**: a sensor, another source than a GNSS receiver, or only an assumption about the
 vehicle, such as that it stands still. For a scenario there is one column more, "in the scenario", which says whether its simulated vehicle
-gives the measurement. For a replay there is none, because the recording isn't read.
+has the sensor. An assumption has a dash there: it needs no sensor, and nobody checks it against the vehicle. If an estimator
+counts on a sensor that the vehicle doesn't have, a line under the table names it:
+
+```text
+The vehicle of the scenario has no barometer or magnetometer, so nothing gives this estimator baro_height or mag_heading.
+```
+
+For a replay there is no such column, because the recording isn't read.
 
 `position` and `velocity` are those of [a source other than GNSS](../extending/measurements.md). Each such fix brings its own lever arm, which
 isn't in the list. A measurement of your own isn't in it either.
@@ -81,7 +88,7 @@ isn't in the list. A measurement of your own isn't in it either.
 ```
 
 The names of the measurements are those of the reports in [a log](log-format.md). The unit of a ratio is empty. `in_scenario` is
-`true` or `false` for a scenario, and `null` for a replay.
+`true` or `false` for a sensor in a scenario, and `null` for an assumption and for a replay.
 
 ## Other navigators
 

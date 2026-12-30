@@ -158,6 +158,39 @@ fn a_scenario_says_which_measurements_its_vehicle_gives() {
     );
 }
 
+/// An assumption needs no sensor, so nothing is said of it. A sensor that the vehicle lacks is named under the table.
+#[test]
+fn a_scenario_names_the_sensors_that_an_estimator_counts_on_in_vain() {
+    let text = fs::read_to_string(example("simulate.toml")).unwrap();
+    let with_more = text.replacen(
+        "kind = \"ekf\"",
+        "kind = \"ekf\"\nbaro = true\nmag = true\nstandstill = true",
+        1,
+    );
+    let folder = folder("counts-on").unwrap();
+    let config = folder.join("scenario.toml");
+    fs::write(&config, with_more).unwrap();
+    let reports = read(&config).unwrap();
+    let answer = |name: &str| {
+        reports[0]
+            .measurements
+            .iter()
+            .find(|one| one.name == name)
+            .unwrap()
+            .in_scenario
+    };
+    assert_eq!(answer("baro_height"), Some(false));
+    assert_eq!(answer("standing_still"), None);
+    let printed = reports[0].to_string();
+    let line = "The vehicle of the scenario has no barometer or magnetometer, so nothing gives this estimator baro_height or \
+                mag_heading.";
+    assert!(printed.contains(line), "{printed}");
+    // Another source than a GNSS receiver is not counted on.
+    assert!(!reports[1].to_string().contains("The vehicle of the scenario"));
+    let json = serde_json::to_value(&reports[0]).unwrap();
+    assert_eq!(json["measurements"][2]["given_by"], "barometer");
+}
+
 #[test]
 fn the_command_describes_the_navigators_that_no_config_has() {
     for (navigator, count, measurement) in [("local", 16, "range"), ("planar", 11, "odometry")] {

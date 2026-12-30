@@ -58,13 +58,31 @@ pub struct MeasurementReport {
     /// The places of the states that change what it should read. A filter also learns of others from it, through the correlations
     /// between them.
     pub shows: Vec<usize>,
-    /// What gives it: a sensor, `another source` than a GNSS receiver, or `an assumption` about the vehicle.
-    pub given_by: &'static str,
-    /// Whether the vehicle of the scenario gives it: it has the sensor, or it is an assumption, which needs none. `None`
-    /// for a config for a replay, whose recording isn't read, and for a navigator without a config.
+    /// What gives it.
+    pub given_by: GivenBy,
+    /// Whether the vehicle of the scenario has the sensor that gives it. `None` for an assumption, which needs no sensor and
+    /// which nobody checks against the vehicle, for a config for a replay, whose recording isn't read, and for a navigator
+    /// without a config.
     pub in_scenario: Option<bool>,
-    #[serde(skip)]
-    giver: Giver,
+}
+
+/// What gives a measurement. As JSON it is the name: a sensor, `another source` than a GNSS receiver, or `an assumption`
+/// about the vehicle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GivenBy(pub Giver);
+
+impl Serialize for GivenBy {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.0.name())
+    }
+}
+
+impl MeasurementReport {
+    /// Whether the estimator counts on a sensor for it that the vehicle of the scenario doesn't have. Another source than a
+    /// GNSS receiver is not counted on: a filter takes its fixes if there are any.
+    fn is_missed(&self) -> bool {
+        self.in_scenario == Some(false) && self.given_by.0 != Giver::OtherSource
+    }
 }
 
 impl FilterReport {
@@ -74,9 +92,8 @@ impl FilterReport {
             shows: (layout.states().map(|state| state.index))
                 .filter(|index| observation.states.contains(*index))
                 .collect(),
-            given_by: observation.observer.given_by().name(),
+            given_by: GivenBy(observation.observer.given_by()),
             in_scenario: None,
-            giver: observation.observer.given_by(),
         };
         Self {
             name: name.to_owned(),
@@ -95,18 +112,19 @@ impl FilterReport {
         Ok(Self::new(config.name(), &ins.layout(), ins.observations()))
     }
 
-    /// This report for a vehicle with `sensors`: each measurement says whether the vehicle gives it.
+    /// This report for a vehicle with `sensors`: each measurement that a sensor gives says whether the vehicle has it.
     #[must_use]
     pub fn in_a_scenario(mut self, sensors: &Sensors) -> Self {
         for measurement in &mut self.measurements {
-            measurement.in_scenario = Some(match measurement.giver {
-                Giver::Gnss => sensors.gnss.is_some(),
-                Giver::Barometer => sensors.baro.is_some(),
-                Giver::Magnetometer => sensors.mag.is_some(),
-                Giver::Imu | Giver::Assumption => true,
+            measurement.in_scenario = match measurement.given_by.0 {
+                Giver::Assumption => None,
+                Giver::Gnss => Some(sensors.gnss.is_some()),
+                Giver::Barometer => Some(sensors.baro.is_some()),
+                Giver::Magnetometer => Some(sensors.mag.is_some()),
+                Giver::Imu => Some(true),
                 // A simulated vehicle has no other sensors.
-                _ => false,
-            });
+                _ => Some(false),
+            };
         }
         self
     }
@@ -169,15 +187,15 @@ impl fmt::Display for FilterReport {
             [
                 measurement.name.to_owned(),
                 ranges(measurement.shows.iter().copied()),
-                measurement.given_by.to_owned(),
+                measurement.given_by.0.name().to_owned(),
             ]
         };
         let with_answer = |measurement: &MeasurementReport| {
             let [name, shows, given_by] = cells(measurement);
-            let answer = if measurement.in_scenario == Some(true) {
-                "yes"
-            } else {
-                "no"
+            let answer = match measurement.in_scenario {
+                Some(true) => "yes",
+                Some(false) => "no",
+                None => "-",
             };
             [name, shows, given_by, answer.to_owned()]
         };
@@ -192,6 +210,17 @@ impl fmt::Display for FilterReport {
             let rows: Vec<_> = self.measurements.iter().map(cells).collect();
             write!(f, "{}", table(headings, &rows))?;
         }
+        let missed: Vec<_> = self.measurements.iter().filter(|one| one.is_missed()).collect();
+        if !missed.is_empty() {
+            let names: Vec<_> = missed.iter().map(|one| one.name).collect();
+            let givers: Vec<_> = missed.iter().map(|one| one.given_by.0.name()).collect();
+            writeln!(
+                f,
+                "\nThe vehicle of the scenario has no {}, so nothing gives this estimator {}.",
+                unique(&givers).join(" or "),
+                names.join(" or ")
+            )?;
+        }
         let is_hidden = |index: &usize| self.measurements.iter().all(|one| !one.shows.contains(index));
         let hidden = ranges(self.states.iter().map(|state| state.index).filter(is_hidden));
         if hidden.is_empty() {
@@ -199,6 +228,17 @@ impl fmt::Display for FilterReport {
         }
         writeln!(f, "\nNo measurement shows {hidden} directly.")
     }
+}
+
+/// The names without those that came before.
+fn unique<'a>(names: &[&'a str]) -> Vec<&'a str> {
+    let mut unique = Vec::new();
+    for name in names {
+        if !unique.contains(name) {
+            unique.push(*name);
+        }
+    }
+    unique
 }
 
 impl StateReport {
