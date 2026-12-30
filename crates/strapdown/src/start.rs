@@ -393,16 +393,15 @@ impl StartState {
         Ok(covariance.map(narrow))
     }
 
-    /// As [`covariance_with`](Self::covariance_with), for a state with a [list of blocks](crate::blocks): the covariance
-    /// that goes with this `mean`, which says what the blocks are. A block that isn't there needs no deviation, but all
-    /// of [`StartSigmas`] are checked.
+    /// As [`covariance_with`](Self::covariance_with), for a state with the [list of blocks](crate::blocks) `B`: the twin
+    /// of [`mean_with_blocks`](Self::mean_with_blocks). A block that isn't there needs no deviation, but all of
+    /// [`StartSigmas`] are checked.
     ///
     /// # Errors
     ///
     /// Those of [`covariance_with`](Self::covariance_with).
-    pub fn covariance_of<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+    pub fn covariance_with_blocks<T: RealField + Copy, const N: usize, const B: u16>(
         &self,
-        _mean: &NavState<T, E, N, B>,
         calibration: &CalibrationSigmas,
     ) -> Result<SMatrix<T, N, N>, NavError> {
         self.sigmas.check()?;
