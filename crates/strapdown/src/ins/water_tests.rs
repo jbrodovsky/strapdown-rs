@@ -107,19 +107,16 @@ fn tilt_with_a_log_alone(config: InsConfig) -> (f64, usize) {
         angle: rest(STEP).angle + Vec3::forward_right_down::<radian>(3e-3 * STEP.as_seconds(), 0.0, 0.0),
         ..rest(STEP)
     };
-    let mut levelled = 0;
-    for step in 1..=6_000_u64 {
-        let now = step * STEP.0;
+    let mut reports = vec![];
+    for now in (0..=60_000_000).step_by(10_000).skip(1) {
         let mut events = vec![event(now, SensorSample::Imu(rolling))];
-        if step % 10 == 0 {
+        if now.is_multiple_of(100_000) {
             events.push(log(now, Some(0.0), None));
         }
-        let reports = handle_all(&mut ins, &events);
-        levelled += reports
-            .iter()
-            .filter(|report| report.kind == MeasurementKind::Gravity)
-            .count();
+        reports.extend(handle_all(&mut ins, &events));
     }
+    let of_gravity = reports.iter().filter(|report| report.kind == MeasurementKind::Gravity);
+    let levelled = of_gravity.count();
     let turn = start().attitude.inverse() * ins.state().attitude;
     (turn.raw().angle().to_degrees(), levelled)
 }
