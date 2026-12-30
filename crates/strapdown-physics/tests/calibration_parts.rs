@@ -21,7 +21,7 @@ use strapdown::{
 use strapdown_physics::{LocalMotion, PrescribedMotion, RollPitchHeadingRate, Trajectory};
 
 /// Both biases of the IMU, and of its calibration the scale errors of the gyroscope alone.
-const WITH_GYRO_SCALE: u16 = blocks::ACCEL_BIAS + blocks::GYRO_BIAS + blocks::GYRO_SCALE;
+const WITH_GYRO_SCALE: u16 = blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::GYRO_SCALE;
 type State = NavState<f64, 3, 18, WITH_GYRO_SCALE>;
 
 const IMU_INTERVAL: Micros = Micros(10_000);

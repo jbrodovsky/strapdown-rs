@@ -89,7 +89,7 @@ They are four [blocks](index.md#which-state-to-choose) of a state that lists its
 use strapdown::{NavState, blocks};
 
 /// Both biases of the IMU, and the scale errors of the gyroscope: 9 + 3 + 3 + 3 states.
-type State = NavState<f64, 3, 18, { blocks::ACCEL_BIAS + blocks::GYRO_BIAS + blocks::GYRO_SCALE }>;
+type State = NavState<f64, 3, 18, { blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::GYRO_SCALE }>;
 ```
 
 `NavState::imu_calibration` then has zeros for the parts that are no states, and `CalibrationSigmas` is used for those that are. In a

@@ -412,7 +412,7 @@ macro_rules! assert_jacobian_matches {
         let (name, model) = ($name, $model);
         check::<_, _, 24, 39, STANDARD>(name, model);
         check::<_, _, 0, 9, NONE>(name, model);
-        check::<_, _, 2, 14, { GYRO_BIAS + WIND }>(name, model);
+        check::<_, _, 2, 14, { GYRO_BIAS | WIND }>(name, model);
         check::<_, _, 21, 33, MOST_BUT_GYRO_BIAS>(name, model);
         check::<_, _, 9, 24, PARTS_OF_THE_CALIBRATION>(name, model);
     }};
@@ -423,15 +423,15 @@ pub(crate) use assert_jacobian_matches;
 /// A list without the bias of the gyroscope and that of the barometer, which the standard states can't leave out.
 #[cfg(test)]
 pub(crate) const MOST_BUT_GYRO_BIAS: u16 =
-    crate::blocks::ACCEL_BIAS + crate::blocks::MAG_BIAS + crate::blocks::IMU_CALIBRATION;
+    crate::blocks::ACCEL_BIAS | crate::blocks::MAG_BIAS | crate::blocks::IMU_CALIBRATION;
 
 /// A list with the misalignment of the accelerometer and the scale errors of the gyroscope, which are parts of the calibration
 /// of the IMU, beside both biases.
 #[cfg(test)]
 pub(crate) const PARTS_OF_THE_CALIBRATION: u16 = crate::blocks::ACCEL_BIAS
-    + crate::blocks::GYRO_BIAS
-    + crate::blocks::ACCEL_MISALIGNMENT
-    + crate::blocks::GYRO_SCALE;
+    | crate::blocks::GYRO_BIAS
+    | crate::blocks::ACCEL_MISALIGNMENT
+    | crate::blocks::GYRO_SCALE;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -597,21 +597,21 @@ pub(crate) mod tests {
     fn the_jacobian_of_any_list_of_blocks_matches_differences() {
         check_jacobian::<0, 9, { blocks::NONE }>();
         check_jacobian::<0, 12, { blocks::ACCEL_BIAS }>();
-        check_jacobian::<2, 14, { blocks::GYRO_BIAS + blocks::WIND }>();
-        check_jacobian::<3, 15, { blocks::ACCEL_BIAS + blocks::MAG_BIAS }>();
+        check_jacobian::<2, 14, { blocks::GYRO_BIAS | blocks::WIND }>();
+        check_jacobian::<3, 15, { blocks::ACCEL_BIAS | blocks::MAG_BIAS }>();
         check_jacobian::<18, 27, { blocks::IMU_CALIBRATION }>();
-        check_jacobian::<21, 33, { blocks::GYRO_BIAS + blocks::MAG_BIAS + blocks::IMU_CALIBRATION }>();
+        check_jacobian::<21, 33, { blocks::GYRO_BIAS | blocks::MAG_BIAS | blocks::IMU_CALIBRATION }>();
         check_jacobian::<3, 12, { blocks::GYRO_SCALE }>();
         check_jacobian::<6, 15, { blocks::ACCEL_MISALIGNMENT }>();
         check_jacobian::<9, 24, { super::PARTS_OF_THE_CALIBRATION }>();
-        check_jacobian::<10, 19, { blocks::BARO_BIAS + blocks::ACCEL_SCALE + blocks::GYRO_MISALIGNMENT }>();
+        check_jacobian::<10, 19, { blocks::BARO_BIAS | blocks::ACCEL_SCALE | blocks::GYRO_MISALIGNMENT }>();
     }
 
     /// The four parts of the calibration together are the whole: all that a filter gets is the same, bit for bit.
     #[test]
     fn the_four_parts_of_the_calibration_are_the_whole() {
         const PARTS: u16 =
-            blocks::ACCEL_SCALE + blocks::ACCEL_MISALIGNMENT + blocks::GYRO_SCALE + blocks::GYRO_MISALIGNMENT;
+            blocks::ACCEL_SCALE | blocks::ACCEL_MISALIGNMENT | blocks::GYRO_SCALE | blocks::GYRO_MISALIGNMENT;
         let whole = sample_of::<18, 27, { blocks::IMU_CALIBRATION }>();
         let parts = sample_of::<18, 27, PARTS>();
         assert_eq!(parts.imu_calibration(), whole.imu_calibration());
@@ -651,7 +651,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_state_without_a_block_has_no_noise_for_it() {
-        let state = sample_of::<2, 14, { blocks::GYRO_BIAS + blocks::WIND }>();
+        let state = sample_of::<2, 14, { blocks::GYRO_BIAS | blocks::WIND }>();
         let noise: SMatrix<f64, 14, 14> = NOISE.process_noise(&state, &motion());
         let seconds = motion().duration.value;
         let expected = [(6, 1e-6), (9, 1e-10), (12, 0.09), (13, 0.09)];

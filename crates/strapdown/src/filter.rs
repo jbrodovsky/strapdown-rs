@@ -147,6 +147,6 @@ mod tests {
         check::<Ekf<NavState21<f32>>, f32, 6, 21, STANDARD>();
         check::<Ukf<NavState21<f64>>, f64, 6, 21, STANDARD>();
         check::<Ekf<NavState<f64, 0, 9, NONE>>, f64, 0, 9, NONE>();
-        check::<Ukf<NavState<f32, 2, 14, { GYRO_BIAS + WIND }>>, f32, 2, 14, { GYRO_BIAS + WIND }>();
+        check::<Ukf<NavState<f32, 2, 14, { GYRO_BIAS | WIND }>>, f32, 2, 14, { GYRO_BIAS | WIND }>();
     }
 }
