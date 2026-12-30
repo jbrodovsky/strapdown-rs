@@ -9,7 +9,7 @@ use std::process::Command;
 use std::{fs, thread};
 
 use strapdown_cli::scenario::Scenario;
-use strapdown_cli::simulation::{SimulationError, SourceShare, error_budget, simulate};
+use strapdown_cli::simulation::{BudgetAt, SimulationError, SourceShare, error_budget, simulate};
 
 const RUNS: f64 = 200.0;
 
@@ -96,6 +96,30 @@ fn a_source_that_grows_takes_a_larger_share() {
     let (quiet, noisy) = (weave(""), weave("imu_noise_scale = 5.0"));
     assert!(share_of(&noisy, gyroscope) > share_of(&quiet, gyroscope) + 0.1);
     assert_eq!(share_of(&quiet, "barometer noise"), 0.0);
+}
+
+/// At rest nothing tells one heading from another, so the search for it goes on to the end.
+#[test]
+fn headings_that_may_be_right_are_a_source() {
+    let still = |heading_deg: f64| {
+        let toml = WEAVE.replace("kind = \"weave\"", "kind = \"still\"");
+        let scenario = Scenario::from_toml(&format!("{toml}\n[start]\nheading_deg = {heading_deg}")).unwrap();
+        error_budget(&scenario).unwrap()[0].moments.last().unwrap().clone()
+    };
+    let others = |budget: &BudgetAt| {
+        let found = budget
+            .sources
+            .iter()
+            .find(|share| share.source == "other headings that may be right");
+        found.map_or(0.0, |share| share.parts.heading)
+    };
+    let (open, known) = (still(180.0), still(2.0));
+    assert!(others(&open) > 0.9, "{open:?}");
+    // Eight headings around the circle, each as likely as the others, are 104 degrees off on average.
+    assert!((90.0..120.0).contains(&open.deviations.heading), "{open:?}");
+    let total: f64 = open.sources.iter().map(|share| share.parts.heading).sum();
+    assert!((total - 1.0).abs() < 1e-9, "{total}");
+    assert_eq!(others(&known), 0.0);
 }
 
 #[test]

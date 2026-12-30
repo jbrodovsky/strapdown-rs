@@ -12,8 +12,8 @@ use strapdown::uom::si::f64::Angle;
 use strapdown::{
     AccelBiasWalk, AccelNoise, AirspeedModel, BaroBiasWalk, BaroModel, BodySpeedModel, CalibrationSigmas, Estimator,
     Geodetic, GravityModel, GroundPositionModel, GroundVelocityModel, GyroBiasWalk, GyroNoise, InsConfig, InsFilter,
-    InsNoise, MagBiasWalk, MagModel, Motion, NavError, NavState, PositionModel, RestModel, SideslipModel, StartState,
-    StateBlock, VelocityModel, WindWalk,
+    InsNoise, MagBiasWalk, MagModel, Motion, NavError, NavSolution, NavState, PositionModel, RestModel, SideslipModel,
+    StartState, StateBlock, VelocityModel, WindWalk,
 };
 
 use super::{Search, search};
@@ -251,8 +251,30 @@ where
                 attitude: Matrix3::zeros(),
             });
         }
+        if self.is_searching() {
+            shares.push(other_headings(&self.solution(), &self.best().solution()));
+        }
         Ok(shares)
     }
+}
+
+/// What a search for the heading adds to the covariance of the `best` estimator, because another one may be right: what its
+/// `solution` states on top.
+fn other_headings(solution: &NavSolution, best: &NavSolution) -> Share {
+    Share {
+        source: "other headings that may be right",
+        position: more_than_nothing(solution.position_covariance.si() - best.position_covariance.si()),
+        velocity: more_than_nothing(solution.velocity_covariance.si() - best.velocity_covariance.si()),
+        attitude: more_than_nothing(solution.attitude_covariance.si() - best.attitude_covariance.si()),
+    }
+}
+
+/// `difference` without what is negative in it. The others can be a little surer of themselves than the best one, and no
+/// source takes anything away.
+fn more_than_nothing(difference: Matrix3<f64>) -> Matrix3<f64> {
+    let mut parts = difference.symmetric_eigen();
+    parts.eigenvalues.apply(|variance| *variance = variance.max(0.0));
+    parts.recompose()
 }
 
 /// The INS that `config` asks for, as [`AnyIns::new`](super::AnyIns::new) makes it, with a budget.

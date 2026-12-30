@@ -77,4 +77,6 @@ That agrees with the thousand runs of the same scenario. This is the root mean s
   `unmodeled_magnetic_field_ut` covers that with a margin. In a simulated weave, the real errors of the velocity were 0.8 times the budget.
 - A bias or an offset from a `[[fault]]` is the same in every run, so it has no variance, and the command refuses it. An `outage` works.
 - Only an estimator of the kind `ekf` can do it, and only on a vehicle that needs no commands.
+- While an estimator still [searches for its heading](../navigation/unknown-heading.md), the shares are those of the one that fits best, and
+  `other headings that may be right` is what the search adds because it could be another.
 - What the filter adds of its own accord, as after a rejected measurement, is a source too, if it happens. With perfect sensors it seldom does.
