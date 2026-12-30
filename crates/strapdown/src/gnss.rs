@@ -17,7 +17,7 @@ use estimate::FilterError;
 use estimate::manifold::{Manifold, Tangent};
 use estimate::model::{GaussianMeasurement, LinearizeMeasurement, MeasurementModel};
 use nalgebra::{Const, Matrix2, Matrix2x3, Matrix3, RealField, SMatrix, Vector2, Vector3};
-use uom::si::f64::Velocity;
+use uom::si::f64::{Length, Velocity};
 
 use crate::process::attitude_matrix;
 use crate::state::{Groups, narrow, wide};
@@ -97,6 +97,26 @@ pub struct GnssFix {
 }
 
 impl GnssFix {
+    /// Whether the receiver states this fix to be better than `deviation` along some direction. The one along down doesn't
+    /// matter for a fix without a height.
+    ///
+    /// A filter with [states](crate::NavState::gnss_error) for an error of the receiver that lasts takes such a fix to be
+    /// worse than the receiver says, if `deviation` is that of the lasting error. More than a few such fixes mean that
+    /// [`BlockNoise::gnss_error`](crate::BlockNoise::gnss_error) is too large for the receiver.
+    pub fn states_less_than(&self, deviation: Length) -> bool {
+        self.smallest_variance() < deviation.value * deviation.value
+    }
+
+    /// The smallest variance that the receiver states along any direction, without that along down if there is no height.
+    pub(crate) fn smallest_variance(&self) -> f64 {
+        let stated = self.position_covariance.si();
+        if self.has_height {
+            return stated.symmetric_eigenvalues().min();
+        }
+        let level = stated.fixed_view::<2, 2>(0, 0).into_owned();
+        level.symmetric_eigenvalues().min()
+    }
+
     /// Checks that the fix has finite numbers, covariances that can be one, and a latitude. The error names the
     /// part of the fix.
     pub(crate) fn check(&self) -> Result<(), NavError> {

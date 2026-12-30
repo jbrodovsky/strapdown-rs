@@ -46,19 +46,27 @@ fn with_timing_error(fix: &GnssFix, error: Time, velocity: Vec3<Ecef, LinearVelo
 ///
 /// A receiver states all of its error. The states account for `lasting` squared of it, so that much is taken from what
 /// is stated along each axis, and never more than 15/16 of the smallest variance: a fix stays at least a quarter as
-/// uncertain as its receiver says.
+/// uncertain as its receiver says. Of a fix without a height, only what is stated along north and east counts and changes.
 pub(super) fn new_in_each_fix(fix: &GnssFix, lasting: Length) -> GnssFix {
-    let stated = fix.position_covariance.si();
-    let smallest = stated.symmetric_eigenvalues().min();
+    let taken = taken_from(fix, lasting);
+    if !(taken.is_finite() && taken > 0.0) {
+        return *fix;
+    }
+    let along_down = if fix.has_height { taken } else { 0.0 };
+    let taken = Matrix3::from_diagonal(&Vector3::new(taken, taken, along_down));
+    GnssFix {
+        position_covariance: Covariance::from_si(fix.position_covariance.si() - taken),
+        ..*fix
+    }
+}
+
+/// The variance that [`new_in_each_fix`] takes out along each axis.
+fn taken_from(fix: &GnssFix, lasting: Length) -> f64 {
     let wanted = lasting.value * lasting.value;
-    let taken = wanted.min(smallest * (15.0 / 16.0));
-    if wanted.is_finite() && taken.is_finite() && taken > 0.0 {
-        GnssFix {
-            position_covariance: Covariance::from_si(stated - Matrix3::identity() * taken),
-            ..*fix
-        }
+    if wanted.is_finite() {
+        wanted.min(fix.smallest_variance() * (15.0 / 16.0))
     } else {
-        *fix
+        0.0
     }
 }
 
