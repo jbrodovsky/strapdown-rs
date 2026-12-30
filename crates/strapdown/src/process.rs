@@ -94,6 +94,8 @@ pub struct InsNoise {
 /// How the [blocks](crate::blocks) of a state change that [`InsNoise`] has no field of its own for. A filter without a
 /// block ignores what is here for it.
 ///
+/// Write `..BlockNoise::DEFAULT` for the rest, so that your code still compiles when a new block brings a field.
+///
 /// # Examples
 ///
 /// A receiver whose error wanders by 3 m and is another after ten minutes:
@@ -116,6 +118,11 @@ pub struct InsNoise {
 pub struct BlockNoise {
     /// The [lasting error of the GNSS position](crate::blocks::GNSS_ERROR) along north, east and down. The default
     /// is 1.5 m that last 5 minutes.
+    ///
+    /// **It has to be less than what the receiver states of a fix.** A receiver that changes between metres and centimetres,
+    /// as with RTK, has no one deviation that is right. While it states 2 cm, a filter with the default holds each fix to be
+    /// off by 1.5 m, 75 times as much. [`GnssFix::states_less_than`](crate::GnssFix::states_less_than) finds such fixes. For
+    /// such a receiver, leave the block out.
     pub gnss_error: GaussMarkov<Length>,
     /// The [current of the water](crate::blocks::WATER_CURRENT) along north and east. The default is 0.5 m/s that last an
     /// hour.
@@ -209,7 +216,8 @@ impl Default for BlockNoise {
 pub struct GaussMarkov<Q> {
     /// Its standard deviation in the long run.
     pub deviation: Q,
-    /// How long it takes to fall to 37 %. It has to be more than zero.
+    /// How long it takes to fall to 37 %. With zero it forgets at once, and is another in
+    /// each step.
     pub time_constant: Time,
 }
 

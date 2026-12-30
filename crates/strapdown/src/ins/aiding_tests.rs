@@ -806,6 +806,29 @@ fn an_ins_with_states_for_the_lasting_error_adds_none_to_its_solution() {
     assert!((15..18).all(|state| covariance[(state, state)] < 1.5 * 1.5));
 }
 
+/// Such a fix needn't state how far its height is off, so nothing may come of what is there.
+#[test]
+fn what_is_new_in_a_fix_without_a_height_goes_by_north_and_east_alone() {
+    use super::gated::new_in_each_fix;
+    let lasting = Length::new::<length::meter>(3.0);
+    for down in [25.0, 0.01, 0.0, -1.0, f64::NAN] {
+        let fix = GnssFix {
+            position: start().position,
+            position_covariance: Covariance::from_si(Matrix3::from_diagonal(&Vector3::new(25.0, 36.0, down))),
+            has_height: false,
+            velocity: FixVelocity::None,
+        };
+        let left = new_in_each_fix(&fix, lasting).position_covariance;
+        let level = [left.si()[(0, 0)], left.si()[(1, 1)]];
+        assert!(
+            (level[0] - 16.0).abs() < 1e-12 && (level[1] - 27.0).abs() < 1e-12,
+            "{level:?} with {down}"
+        );
+        assert!(!fix.states_less_than(lasting), "{down}");
+        assert!(fix.states_less_than(Length::new::<length::meter>(5.1)), "{down}");
+    }
+}
+
 #[test]
 fn what_is_new_in_a_fix_is_what_its_receiver_states_less_the_part_that_lasts() {
     use super::gated::new_in_each_fix;
