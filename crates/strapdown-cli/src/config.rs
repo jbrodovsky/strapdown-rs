@@ -754,15 +754,23 @@ impl EstimatorConfig {
 
     /// What the file of its [`imu`](Self::imu) doesn't state and this estimator makes up for.
     pub fn gaps(&self) -> Vec<String> {
-        let Some(imu @ ImuPart::Own { grade, .. }) = self.imu else {
+        let Some(imu @ ImuPart::Own { grade, missing, .. }) = self.imu else {
             return Vec::new();
         };
         let mut gaps = Vec::new();
         let are_set = self.accel_bias_walk_m_s2_per_sqrt_s.is_some() && self.gyro_bias_walk_rad_s_per_sqrt_s.is_some();
         if !are_set && imu.errors().filter_noise().gyro_bias_walk.si() <= 0.0 {
+            // A file can state both as zero. That is no gap of the file, but no filter can follow a bias that it takes for fixed.
+            let is_stated =
+                !missing.lacks("gyro.bias_walk_deg_h_per_sqrt_s") && !missing.lacks("gyro.bias_instability_deg_h");
+            let why = if is_stated {
+                "states that the bias of the gyroscope doesn't move, and a filter that takes that for true can't follow a bias"
+            } else {
+                "doesn't state how the bias of the gyroscope moves"
+            };
             gaps.push(format!(
-                "estimator `{}`: the file of its IMU doesn't state how the bias of the gyroscope moves. The walks that no key \
-                 sets are {ACCEL_BIAS_WALK} m/s^2/√s and {GYRO_BIAS_WALK} rad/s/√s",
+                "estimator `{}`: the file of its IMU {why}. The walks that no key sets are {ACCEL_BIAS_WALK} m/s^2/√s and \
+                 {GYRO_BIAS_WALK} rad/s/√s",
                 self.name()
             ));
         }

@@ -37,7 +37,7 @@ use crate::config::{ConfigError, text_of, toml_error};
 
 pub use listing::PartsReport;
 pub use section::{
-    AccelSection, BaroSection, GnssSection, Grade, GyroSection, ImuPart, ImuSection, MagSection, PriceClass,
+    AccelSection, BaroSection, GnssSection, Grade, GyroSection, ImuGaps, ImuPart, ImuSection, MagSection, PriceClass,
 };
 
 /// The parts of the catalogue, as a file of parts.

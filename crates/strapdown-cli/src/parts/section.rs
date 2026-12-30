@@ -398,8 +398,8 @@ pub enum ImuPart {
         errors: ImuErrors,
         /// How good it is, if its file says so.
         grade: Option<ImuGrade>,
-        /// Which of [`ImuPart::OPTIONAL`] its file doesn't state, in that order.
-        missing: [bool; 7],
+        /// What its file doesn't state.
+        missing: ImuGaps,
     },
 }
 
@@ -441,16 +441,43 @@ impl ImuPart {
     /// [`ImuSection::not_stated`] lists them. A number that the file states as zero is no gap. Those of the catalogue
     /// have none here: `strapdown parts` lists what their datasheets don't say.
     pub fn gaps(&self) -> Vec<&'static str> {
-        let Self::Own { missing, .. } = self else {
-            return Vec::new();
-        };
-        let gaps = Self::OPTIONAL
-            .iter()
-            .zip(missing)
-            .filter(|(_, is_missing)| **is_missing);
-        gaps.map(|(key, _)| *key).collect()
+        match self {
+            Self::Model(_) => Vec::new(),
+            Self::Own { missing, .. } => missing.keys(),
+        }
     }
 }
+
+/// The keys of [`ImuPart::OPTIONAL`] that the file of an IMU doesn't state.
+///
+/// It is made from the keys and asked by them, so nobody has to know an order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ImuGaps(u8);
+
+impl ImuGaps {
+    /// The gaps of a file that doesn't state these keys, as [`ImuSection::not_stated`] lists them. Keys that aren't among
+    /// [`ImuPart::OPTIONAL`] don't count.
+    pub fn of(not_stated: &[&str]) -> Self {
+        let bits = ImuPart::OPTIONAL.iter().zip(BITS);
+        let missing = bits.filter(|(key, _)| not_stated.contains(key));
+        Self(missing.fold(0, |gaps, (_, bit)| gaps | bit))
+    }
+
+    /// Whether the file doesn't state this `key`.
+    pub fn lacks(self, key: &str) -> bool {
+        self.keys().contains(&key)
+    }
+
+    /// The keys that are missing, in the order of [`ImuPart::OPTIONAL`].
+    pub fn keys(self) -> Vec<&'static str> {
+        let bits = ImuPart::OPTIONAL.into_iter().zip(BITS);
+        let missing = bits.filter(|(_, bit)| self.0 & bit != 0);
+        missing.map(|(key, _)| key).collect()
+    }
+}
+
+/// The bit of each key of [`ImuPart::OPTIONAL`] in an [`ImuGaps`].
+const BITS: [u8; 7] = [1, 2, 4, 8, 16, 32, 64];
 
 impl ImuSection {
     /// The keys of the numbers that it doesn't state.
@@ -553,7 +580,7 @@ impl ImuSection {
         Ok(ImuPart::Own {
             errors,
             grade: self.grade.map(ImuGrade::from),
-            missing: ImuPart::OPTIONAL.map(|key| not_stated.contains(&key)),
+            missing: ImuGaps::of(&not_stated),
         })
     }
 }
