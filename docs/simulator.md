@@ -61,7 +61,7 @@ Each says in its documentation which datasheet its numbers are from, and in whic
 that too, with the output rates, bandwidths and prices, and a config can name parts from a file of your own.
 
 **What a datasheet leaves out is left out here, too.** Those of cheap parts don't say how the bias moves in a run, so in the simulation
-it doesn't. `filter_noise()` then takes the walk of its grade. `unstated_terms()` lists what is missing.
+it doesn't. `filter_noise()` then takes the walk of its grade. `unstated_terms()` lists what is missing, by what `states()` says of each datasheet.
 
 `allan_deviation(time)` gives the Allan deviation that an IMU's numbers stand for. Lay it over
 [the curve of a recording](tool/noise.md#the-curve-as-data), and you see where the numbers are wrong. `filter_noise()` has the same function, for
