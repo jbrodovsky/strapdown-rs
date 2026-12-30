@@ -60,7 +60,7 @@ use crate::{
 /// bit. So does an [`Ins`](crate::Ins), also with a [rollback](crate::Ins::with_rollback) or a
 /// [delayed horizon](crate::Ins::with_delayed_horizon): it takes its blocks from the state of its filter. For the start,
 /// [`StartState::mean_with_blocks`](crate::StartState::mean_with_blocks) and
-/// [`StartState::covariance_of`](crate::StartState::covariance_of) make the mean and the covariance. The navigators for
+/// [`StartState::covariance_with_blocks`](crate::StartState::covariance_with_blocks) make the mean and the covariance. The navigators for
 /// flat ground and for a room have states of their own, and the configs of the `strapdown` tool name the standard
 /// states only, so far.
 ///
