@@ -1,0 +1,44 @@
+[package]
+name = "strapdown-cli"
+description = "Command-line tool and log format for strapdown."
+readme = "README.md"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+categories = ["science::robotics", "command-line-utilities"]
+keywords.workspace = true
+rust-version.workspace = true
+# The recording of a real drive stays in the repository, and so does the test that is about it.
+exclude = ["tests/fixtures/", "tests/replay_baseline.rs"]
+
+[[bin]]
+name = "strapdown"
+path = "src/main.rs"
+# Its pages would overwrite those of the `strapdown` library.
+doc = false
+
+# docs.rs builds from the packaged crate, without the workspace rustdoc flags.
+[package.metadata.docs.rs]
+rustdoc-args = ["--html-in-header", "katex-header.html"]
+
+[dependencies]
+clap.workspace = true
+csv.workspace = true
+jiff.workspace = true
+libm.workspace = true
+mcap.workspace = true
+rand_chacha.workspace = true
+rand_core.workspace = true
+rand_distr.workspace = true
+serde = { workspace = true, features = ["std"] }
+serde_json.workspace = true
+strapdown.workspace = true
+strapdown-physics.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+world_magnetic_model.workspace = true
+
+[lints]
+workspace = true

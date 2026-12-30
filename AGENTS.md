@@ -1,146 +1,98 @@
-# Repository Guidelines
+# Repository guidelines
 
-When asked to execute on an issue or new high-level feature request, ask the user if this should be completed on the current branch or to create a new branch. This project is at 1.0, so `strapdown-core` and `strapdown-sim` follow semantic versioning: a breaking change to a `pub` item needs a major bump and cannot ride along with a fix. `strapdown-geonav` is deliberately held at 0.x (see `geonav/Cargo.toml`) and its API may still move. When a change would break a published API, say so and propose the additive form instead.
+This is the `v2` branch: a rewrite of strapdown, in development. v1 lives on `main`. Read the
+[design](docs/superpowers/specs/2026-12-21-strapdown-v2-design.md) before changing anything.
+Stage 1 is planned in [docs/superpowers/plans](docs/superpowers/plans/).
 
-## Project Structure & Module Organization
-This is a Cargo workspace with three crates.
-- `core/`: `strapdown-core` library (INS algorithms, filters, simulation utilities).
-- `sim/`: `strapdown-sim` CLI for open/closed-loop runs and GNSS degradation.
-- `geonav/`: experimental geophysical navigation module.
-- `docs/`, `book/`: design notes and the mdBook user guide.
-- `papers/joss/`: the JOSS submission manuscript.
-- `examples/`: usage examples and sample scenario configs.
-- Test fixtures live in `core/tests/`; sample datasets are not vendored.
+## Layout
 
-## Build, Test, and Development Commands
-Plain Cargo, no environment manager. `rust-toolchain.toml` pins the toolchain and
-`.cargo/config.toml` defines the aliases below.
-- `cargo build --workspace --release`: build all crates.
-- `cargo test --workspace`: run all tests.
-- `cargo test --package strapdown-core`: test a single crate.
-- `cargo lint`: clippy over the workspace with all features; `cargo lint-fix` applies what
-  it can. **Not CI parity on its own** -- see the gates section below.
-- `cargo lint-min` / `cargo test-min`: the `-p strapdown-core --no-default-features`
-  configuration CI also gates on, which `cargo lint` cannot see.
-- `cargo fmt --all`: run rustfmt; `cargo fmt-check` checks without writing.
-- `cargo docs`: build the API docs with KaTeX (aliased, because cargo ignores an alias that
-  shadows a built-in subcommand such as `doc`).
-- `cargo coverage`: coverage; needs `cargo install cargo-tarpaulin` first.
-- Example run: `./target/release/strapdown-sim dr -i input.csv -o output.csv`. The
-  subcommand comes first -- `-i` before it is rejected -- and there is no `open-loop`
-  subcommand: the modes are `dr`, `ol`, `cl`, `pf`, `config` and `syn`. Use `dr` for dead
-  reckoning; `ol` is not implemented and writes no output.
+- `crates/`: the Rust workspace. So far `crates/strapdown/` (time, frames, Earth model, IMU
+  corrections, mechanization, process models, GNSS measurement models, sensor events, the INS, the
+  navigators for flat ground and for a room, the choice between several IMUs, errors), `crates/strapdown-physics/` (exactly known motion, ideal IMU increments and simulated
+  IMU and GNSS, with the tests that check the mechanization and the filter against them) and
+  `crates/strapdown-cli/` (the `strapdown` binary with its `import`, `replay`, `simulate` and `noise` commands, and
+  behind them the MCAP log format, the importers, the replay's config, the scoring, and the many runs of a scenario).
+- `crates/strapdown-examples/`: the programs that the user guide quotes. Never published. With `--figure`, each draws
+  its figure into `docs/figures`.
+- `crates/strapdown-firmware/`: one simulated flight that runs on an emulated Cortex-M7 and on the host, to compare the
+  bits. Never published.
+- `crates/strapdown-footprint/`: the navigation alone as firmware for a Cortex-M7, with one to three INS, to measure its
+  flash, RAM, stack and instructions for each step. Never published. `measure.sh` builds and runs them all, and
+  `report.py` writes the report.
+- `examples/`: config files for `strapdown replay` and `strapdown simulate`.
+- `examples/own-ins/`: a package outside of this workspace, with a lock file of its own, on which the guide shows the
+  same-bits check. When a dependency moves, run `cargo check` there, too.
+- `benchmarks/`: a separate, unpublished workspace that compares v2 with v1, and v2's EKF with two
+  published filters, `fusion-nav` and PX4's EKF2. `src/contenders/` has an adapter for each filter, and
+  the program scores them all on the same logs.
+- `viewer/`: `strapdown-view`, a Python package that shows logs in Rerun. No crate depends on it. Only its `log.py` reads
+  the log, and that knows nothing of Rerun.
+- `docs/` and `mkdocs.yml`: the user guide, and in `docs/superpowers/` the design and plans, which aren't part of it. The
+  guide quotes the examples between `// --8<-- [start:name]` and `[end:name]`, and their output: if one changes, run it
+  again and bring its page up to date. `papers/`: paper sources; their scripts need code on `main`.
+- `attic/`: v1 as it was, to refer back to. Nothing builds, tests or publishes it.
 
-## Coding Style & Naming Conventions
-- Rust formatting via rustfmt (4-space indentation); keep functions focused and small.
-- Naming: `snake_case` for functions/vars, `CamelCase` for types, `SCREAMING_SNAKE_CASE` for constants.
-- Prefer descriptive names over symbols; add Rust doc comments (`///`) and cite Groves equations when relevant.
-- Use `assert_approx_eq` for floating-point comparisons in tests.
+## Commands
 
-## Code Quality Gates
+[`just`](https://github.com/casey/just) is the task runner: `cargo install just`, or your system's package. The
+[`justfile`](justfile) wraps plain cargo, and `rust-toolchain.toml` pins Rust 1.100. Before pushing, run `just ci`,
+which runs these CI jobs:
 
-These are **enforced**, not advisory. `cargo lint` and one blocking CI job run
-`cargo clippy --workspace --all-targets --all-features -- -D warnings`, and every lint level
-in `[workspace.lints]` is `deny`, so a plain `cargo build` fails the same way CI does.
+```bash
+just fmt          # formatting; `just fmt-fix` applies it
+just deny         # licenses, sources, duplicates: `cargo install cargo-deny`
+just clippy       # every warning is an error
+just test         # in release with overflow checks, then the doctests
+just rustdoc
+just user-guide   # strict build of the user guide; needs uv
+just bare-metal   # the no_std crates for thumbv7em-none-eabihf
+just same-bits    # one flight on an emulated Cortex-M7 and here, then `examples/own-ins`; needs qemu-system-arm and python3
+just footprint    # what one to three INS cost on an emulated Cortex-M7; needs qemu-system-arm and python3
+just no-c         # no dependency may need a C compiler
+just package      # the crates as crates.io would get them; uploads nothing
+just benchmarks   # format, lint and test benchmarks/
+just viewer       # format, lint, licenses and tests of viewer/; needs uv
+```
 
-**`cargo lint` is half the gate.** A second blocking job lints
-`-p strapdown-core --all-targets --no-default-features`, and the two configurations disagree
-about what is dead: an item used only behind a feature gate is live under `--all-features` and
-orphaned without it. That is `cargo lint-min`, with `cargo test-min` as its test counterpart.
+`just view <log>` shows a log, `just serve` shows the user guide, `just examples` runs the programs it quotes, `just figures` redraws their figures,
+and `just audit` checks for security advisories. `just footprint` compares with `crates/strapdown-footprint/baseline.json`,
+which belongs to one compiler and one lock file: after a change of the toolchain or of a dependency, or one that is meant
+to cost or to save, write it anew with `just footprint-baseline` and bring the table in `docs/extending/firmware.md` up to date. `just` alone lists every recipe. If a CI job changes, change its
+recipe too.
 
-Run `cargo lint`, `cargo lint-min` and `cargo fmt-check` before pushing; there is no
-warning-level grace period.
+Building `benchmarks/` compiles PX4's C++ for the `ekf2` crate. That needs a C++17 compiler and
+libclang with clang's own headers: `apt install g++ clang libclang-dev` on Debian and Ubuntu. If the
+build can't find libclang, set `LIBCLANG_PATH` to the folder that holds `libclang.so`. If it can't find
+`stddef.h`, name a folder that has it: `BINDGEN_EXTRA_CLANG_ARGS="-I<folder>"`.
 
-**What is on** (`Cargo.toml`, `[workspace.lints]`):
-- `clippy::pedantic` and `clippy::nursery`, both at `deny`.
-- `rust_2018_idioms`, `unreachable_pub`, `missing_debug_implementations`, `missing_docs`.
-- The zero-panic policy of #254: `clippy::unwrap_used`, `clippy::expect_used` and
-  `clippy::panic` are denied **in library code**. `clippy.toml` exempts tests, which
-  legitimately unwrap in order to assert.
-- `clippy::missing_errors_doc` and `clippy::missing_panics_doc`.
-- `clippy::needless_pass_by_value`.
+## Code
 
-**What this means when you write code:**
-- No `unwrap()`, `expect()` or `panic!()` in a library crate. Return `StrapdownError`
-  (`core/src/error.rs`) instead; it has a variant for every failure the mechanization and the
-  filters can reach, and adding one is cheaper than adding a panic.
-- Every `pub` item needs a doc comment, including struct fields and enum variants. A
-  `fn -> Result` needs an `# Errors` section saying when each variant is returned.
-- New public functions take references unless the callee stores the value.
-- Derive or implement `Debug` on every public type.
+- Names are descriptive `snake_case` (types `CamelCase`, constants `SCREAMING_SNAKE_CASE`);
+  avoid abbreviations and mathematical symbols.
+- Keep functions short and focused on one task.
+- Every public item has a doc comment, and a fallible function has an `# Errors` section.
+- Where an equation comes from Groves, *Principles of GNSS, Inertial, and Multisensor Integrated
+  Navigation Systems* (2nd ed.), cite it by number.
+- Library code never panics: no `unwrap`, `expect` or `panic!` outside tests. Return `NavError`.
+- Lints are denied for the whole workspace. If one is wrong here, relax it once in
+  `[workspace.lints]` with a reason, never with an `#[allow]` at the call site.
+- No GPL, LGPL or AGPL dependencies, dev-dependencies included. MPL-2.0 is the one copyleft license
+  allowed, for crates used unmodified. `cargo deny` checks the licenses. Never add another copyleft license or
+  an exception to deny.toml unless James approves it.
+- Crates under `crates/` need no C compiler. `strapdown` and `strapdown-physics` are `no_std`.
+- General algorithms (filters, gating, consistency statistics) belong in `estimate`, not here.
+- Autopilots, missions and failsafes belong in Brant, not here. No crate here depends on it.
 
-**Adding an exception.** If a lint is genuinely wrong for this codebase, relax it **once, in
-`[workspace.lints.clippy]`, with a comment giving the reason** -- not with a scattered
-`#[allow]` at the call site. The existing allows are all written that way and each carries its
-justification (`suboptimal_flops` changes floating-point results in the mechanization;
-`similar_names` contradicts the Groves-derived naming; `doc_markdown` cannot tell LaTeX from
-Rust in the KaTeX maths, see #329). Two `#[allow]`s exist at call sites; both carry a `reason`.
+## Data
 
-**Toolchain pinning.** `pedantic` and `nursery` are lint *groups*, so a newer clippy can add a
-lint this code has never been checked against. The pin therefore lives in five places that must
-agree: `channel` in `rust-toolchain.toml`, `rust-version` in `Cargo.toml`, `msrv` in
-`clippy.toml`, and the `dtolnay/rust-toolchain@1.91` pins in `.github/workflows/rust.yml` and
-`publish.yml`. `rust-toolchain.toml` is what makes a local `cargo clippy` give the same answer
-as CI, which a floating `stable` cannot. Raising the MSRV is a breaking change. A
-forward-looking `allow` for a lint the pinned toolchain does not know about is made inert by
-`unknown_lints = "allow"` in `[workspace.lints.rust]`. `deploy-book.yml` deliberately uses
-`cargo +stable install mdbook`, since a third-party tool need not honour our MSRV.
+Never write to `data/`. `data/raw` holds the only copy of the recordings, and another process may
+be rebuilding the rest of `data/`. Never commit a private recording or anything derived from one
+that shows a location.
 
-## Testing Guidelines
-- Unit tests live alongside modules; integration tests live in `core/tests/integration_tests.rs`.
-- Tests should be deterministic; seed RNGs when applicable.
-- Name test functions in `snake_case` and keep fixtures minimal.
-- Navigation accuracy is gated, not just asserted. `core/tests/perf_baseline.rs` scores every
-  filter over a fixed scenario matrix and compares the result against
-  `core/tests/perf_baseline.json`; it fails both when a metric gets worse and when it gets
-  better, the second asking for the baseline to be re-blessed. It rides in
-  `cargo test --workspace --all-features`, so there is no extra command to run before pushing.
-  `CONTRIBUTING.md` has the bless workflow and `book/src/development/performance.md` the
-  current numbers. Note that this is *accuracy*, not wall-clock: nothing here measures runtime.
-- Do not tighten `core/tests/integration_tests.rs`'s thresholds to match a baseline number.
-  Several of them are derived physical bounds with their derivations written out, and they
-  answer a different question -- "is this physically possible?" rather than "is this worse than
-  yesterday?".
+## Branches and commits
 
-## Commit & Pull Request Guidelines
-- Commit subjects are short, imperative, and plain (e.g., "Update RBPF documentation..."). Use `Fixes #123` when closing issues.
-- PRs should include a concise description, linked issue(s), and any new flags/configs or dataset notes. Add tests when behavior changes.
-
-## Environment & Configuration
-- **No environment manager.** `git clone && cargo build` is the whole setup. `rust-toolchain.toml`
-  fetches the pinned toolchain; `.cargo/config.toml` carries the env vars and aliases that
-  `pixi.toml` used to. Pixi was removed in #335.
-- **Build prerequisites** beyond Rust: a C/C++ compiler and **cmake >= 3.26**, needed only when a
-  feature that touches a C library is on (`geonav` always; `strapdown-core`'s `hdf5`/`netcdf`;
-  `strapdown-sim`'s `plotting`, for freetype). libhdf5, libnetcdf, zlib and freetype are all
-  compiled from vendored sources, so no system library is ever searched for. Ubuntu 22.04 (cmake
-  3.22) and Debian 12 (3.25) are too old and need a newer cmake.
-- **`HDF5_DIR` must stay unset.** `hdf5-metno-sys`'s build script prefers a system library
-  whenever that variable is set, *even with the `static` feature on*, and the vendored netCDF
-  build then fails confusingly against those headers. A leftover `pixi shell` is the likely way
-  to hit this.
-- libfontconfig is a **runtime** dependency of the `plotting` feature (it is `dlopen`ed), not a
-  build-time one: a machine without it builds fine and fails when it first renders text.
-- **`gh` must be 2.71 or newer** -- not a build prerequisite (nothing here needs it to build,
-  test or lint), but the PR and issue workflow does. Older clients request the `projectCards`
-  field GitHub removed with Projects (classic): `gh pr view`/`gh issue view` exit 1 on a
-  deprecation notice, and `gh pr edit` exits 1 while leaving the body **unchanged**. No Debian
-  or Ubuntu package is new enough (Ubuntu 26.04 and Debian trixie ship 2.46, bookworm 2.23), so
-  take it from [cli.github.com](https://github.com/cli/cli/blob/trunk/docs/install_linux.md) or
-  put the release binary on `PATH`. Diagnosed in #365; `gh api` was never affected.
-- The repository is a **two-language monorepo**. Three Rust crates in a Cargo workspace, and
-  the Python `analysis` package in a uv workspace declared by the root `pyproject.toml`. The
-  `analysis/` package was untracked between `c5f72c6` and the monorepo change and is checked in
-  again now; the two analysis notebooks under `examples/` are still untracked, because they
-  import filterpy against the environment pixi used to provide.
-- **The Python half has its own gate**, and it is separate from the Rust one:
-  `uv run ruff check`, `uv run ruff format --check`, `uv run pytest -q` from the repository
-  root -- `just check-python`, or `.github/workflows/python.yml` in CI. Configuration lives in
-  `[tool.ruff]` and `[tool.pytest.ini_options]` in the root `pyproject.toml`.
-- **Never import pygmt at module scope.** It `dlopen`s the GMT C library on import, so a
-  module-scope import makes importing `analysis` fail wherever GMT is absent -- every
-  subcommand, including the ones that draw no maps, and CI, which installs no GMT on purpose.
-  Import it inside the function that uses it, as `plot_geo_map` and `download_maps` do.
-- Python bindings to the Rust crates are still future work (`strapdown_py` is a commented-out
-  Cargo member); `analysis/` is post-processing, not bindings.
-- Scenarios use YAML/JSON configs; CSV inputs follow Sensor Logger-style IMU/GNSS columns.
+- Feature branches are named `v2-<feature>` and go into `v2` by pull request. Nothing here
+  targets `main`.
+- Commit subjects are short, imperative and plain. Commit messages carry no attribution lines.
+- `gh` must be 2.71 or newer. Older versions fail on `gh pr view` and leave the body unchanged on
+  `gh pr edit`.

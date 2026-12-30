@@ -1,0 +1,29 @@
+[package]
+name = "strapdown-physics"
+description = "Exactly known motion and simulated sensors for testing inertial navigation."
+readme = "README.md"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+categories.workspace = true
+keywords.workspace = true
+rust-version.workspace = true
+# NASA's page names no licence for the results that the test of its cases compares with, so the published crate
+# leaves them out, and the test with them, since it can't run without them.
+exclude = ["tests/nasa.rs", "tests/nasa_cases", "tests/fixtures/nasa"]
+
+# docs.rs builds from the packaged crate, without the workspace rustdoc flags.
+[package.metadata.docs.rs]
+rustdoc-args = ["--html-in-header", "katex-header.html"]
+
+[dependencies]
+libm.workspace = true
+rand_chacha.workspace = true
+rand_core.workspace = true
+rand_distr.workspace = true
+strapdown.workspace = true
+
+[lints]
+workspace = true

@@ -1,131 +1,105 @@
-# Contribution Guidelines
+# Contributing
 
-Thank you for considerating contributing to this project. At time of writing this is being developed as part of a PhD dissertation. The goal is to make this a high-performance, memory-safe, and cross-platform implementation of strapdown INS algorithms that can be easily integrated into existing systems. The project is open to contributions from the community, and any feedback or suggestions for improvement are welcome.
+strapdown v2 is in development on the `v2` branch; v1 lives on `main`. Read the
+[design](docs/superpowers/specs/2026-12-21-strapdown-v2-design.md) first.
 
-If you are a developer, researcher, or enthusiast interested in contributing to this project, please first reach out to [James Brodovsky](mailto:jbrodovsky@temple.edu). Contribution are welcome, but primary authorship will remain with the original author.
+Please contact [James Brodovsky](mailto:jbrodovsky@temple.edu) before starting work.
+Contributions are welcome; primary authorship remains with the original author. Report bugs and
+ask for features by opening an issue, and say whether it is about v1 or v2.
 
-If you find a bug while using this software please open an issue and report it as such. If you have a feature request please similarly open an issue to request it.
+For v2:
 
-## Setting up
-
-There is no environment manager to install -- `git clone && cargo build` is the whole setup.
-`rust-toolchain.toml` fetches the pinned toolchain automatically on the first cargo command
-(a few hundred MB the first time), and `.cargo/config.toml` provides the aliases below.
-
-Beyond Rust you need a **C/C++ compiler and cmake >= 3.26**, because libhdf5, libnetcdf, zlib
-and freetype are compiled from vendored sources rather than linked from the system. That is
-what lets every crate build and document anywhere without `apt install` (#335). Two things to
-watch for:
-
-- **Ubuntu 22.04 ships cmake 3.22 and Debian 12 ships 3.25 -- both too old.** Install a newer
-  one from [Kitware's APT repository](https://apt.kitware.com/), or `pip install cmake`, or
-  `snap install cmake --classic`. Ubuntu 24.04 and Fedora 40+ are fine as shipped.
-- **Make sure `HDF5_DIR` is not set** in your shell. Its build script prefers a system library
-  whenever that variable exists, even when asked for a vendored build, and the netCDF build
-  then fails against those headers in a way that does not name the cause.
-
-`strapdown-core` on its own needs none of this: `cargo build -p strapdown-core` uses no C
-toolchain at all.
-
-Nothing here needs the [GitHub CLI](https://cli.github.com/) to build, test or lint, so this is
-only relevant if you use `gh` to open and review pull requests. If you do, it must be **2.71 or
-newer**. Older clients ask for the `projectCards` field that GitHub removed along with Projects
-(classic), so `gh pr view` and `gh issue view` exit 1 on a deprecation notice, and `gh pr edit`
-exits 1 while leaving the pull request body **unchanged** -- easy to miss. No Debian or Ubuntu
-release ships a new enough package (Ubuntu 26.04 and Debian trixie are on 2.46, Debian 12 on
-2.23), so install it from
-[cli.github.com's apt repository](https://github.com/cli/cli/blob/trunk/docs/install_linux.md)
-or put the release binary on your `PATH`.
-
-## Before you open a pull request
-
-The workspace enforces a strict lint gate rather than a warning-level one. All of these must
-be clean, and CI runs exactly the same commands on the same pinned 1.91 toolchain:
-
-```bash
-cargo fmt-check   # cargo fmt --all -- --check
-cargo lint        # cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo lint-min    # cargo clippy -p strapdown-core --all-targets --no-default-features -- -D warnings
-cargo test --workspace --all-features
-cargo test-min    # cargo test -p strapdown-core --no-default-features
-```
-
-`just ci` runs all of these, the other blocking CI commands, the Python checks and the book build
-in one go. What it can't cover is CI's macOS and Windows runs.
-
-`cargo lint` alone is not the whole gate. The two configurations disagree about what is dead:
-an item used only behind a feature gate is live under `--all-features` and unused without it,
-so `cargo lint-min` and `cargo test-min` catch what `cargo lint` cannot.
-
-`clippy::pedantic` and `clippy::nursery` are denied workspace-wide, as are `missing_docs` and
-the zero-panic lints (`unwrap_used`, `expect_used`, `panic`) in library code -- return a
-`StrapdownError` instead. Every `pub` item, including struct fields and enum variants, needs a
-doc comment.
-
-If a lint is genuinely wrong for this codebase, relax it once in `[workspace.lints.clippy]` in
-the root `Cargo.toml` with a comment explaining why, rather than adding an `#[allow]` at the
-call site. `AGENTS.md` has the full policy, including which lints are already relaxed and on
-what grounds.
-
-### Performance baselines
-
-`core/tests/perf_baseline.rs` scores every filter over a fixed set of scenarios and compares
-the result against `core/tests/perf_baseline.json`, a checked-in record of what the navigation
-solution measured when it was last blessed. It runs as part of `cargo test --workspace
---all-features`, so the five commands above already cover it -- there is no sixth command to
-remember. `cargo perf` runs it alone and prints the table.
-
-It fails in **both** directions. A metric more than 10% worse than its baseline is a
-regression. A metric more than 25% better is *also* a failure, and the message says to
-re-bless: an improvement that is not recorded is one the next change can silently undo.
-
-```bash
-UPDATE_PERF_BASELINE=1 cargo test -p strapdown-core --test perf_baseline
-# PowerShell:
-$env:UPDATE_PERF_BASELINE=1; cargo test -p strapdown-core --test perf_baseline
-```
-
-That one command is the whole bless: it rewrites `core/tests/perf_baseline.json` *and*
-regenerates `book/src/development/baseline-tables.md`, which
-`book/src/development/performance.md` includes. The book used to hold those 45 rows by hand and
-they drifted; the gate now fails if the generated fragment does not match the file it comes
-from, so there is no second step to forget (#380).
-
-Review the diff before committing it -- every changed number is a claim about the navigation
-solution, and the pull request description should say which change produced it. Blessing
-preserves the per-metric `note`, `gated` and tolerance overrides already in the file, so
-annotating a number is not undone by the next re-bless. See the module documentation in
-`core/tests/perf_baseline.rs` for what these numbers do and do not measure, and
-`book/src/development/performance.md` for the current values.
+1. Branch from `v2` as `v2-<feature>` and open the pull request into `v2`.
+2. Follow [AGENTS.md](AGENTS.md), which has the code rules and the commands CI runs. `just ci`
+   runs all of them, and they must pass.
+3. Add what a user will notice to `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md).
 
 ## Releasing
 
-The `Publish Crates` workflow uploads `strapdown-core`,
-`strapdown-geonav` and `strapdown-sim` to crates.io. Nothing is published from a desktop.
+The [`Publish`](.github/workflows/publish.yml) workflow uploads `strapdown`, `strapdown-physics` and `strapdown-cli` to
+crates.io on `strapdown-v*` tags (all with the same version), and `strapdown-viewer` to PyPI on `viewer-v*` tags.
+Nothing is published from a desktop.
 
-**1.0.0 is published together with the JOSS paper. Don't tag it as a test:** a version on crates.io
-can be yanked but never replaced.
+### Rust crates (`strapdown-v*`)
 
-1. In a pull request, set the new versions in the `Cargo.toml` of each crate and in the
-   dependencies between them, and run `cargo check` so that `Cargo.lock` follows.
-   `strapdown-core` and `strapdown-sim` always have the same one, and `strapdown-geonav` has its own.
-2. Merge it, and wait for CI on `main`. To check the packages first, run the workflow by hand from
-   the Actions tab. That never uploads.
-3. Create a GitHub release with the new tag `vx.y.z`, the version of `strapdown-core` and
-   `strapdown-sim`, or push the tag.
-4. The workflow runs the checks. Then it waits: approve the `release` environment in the workflow
-   run, and it publishes.
+1. In a pull request, set the new version in `Cargo.toml`, in `[workspace.package]` and for both crates in
+   `[workspace.dependencies]`. Run `cargo check` here and in `benchmarks/`, so that both `Cargo.lock` files follow. Move
+   the `## [Unreleased]` entries in `CHANGELOG.md` under `## [x.y.z] - date`. Every dependency has to be on crates.io, so
+   release `estimate` first if this needs a new version of it.
+2. Merge it, and wait for CI. To check the packages first, run the `Publish` workflow by hand from the Actions tab,
+   selecting `v2` (or the intended commit's branch). That runs all CI jobs, including one workspace-wide
+   `cargo publish --workspace --dry-run --locked` that builds the packaged crates together, without credentials or
+   uploads. It does not test crates.io permissions or the OIDC exchange. GitHub only shows the manual-run button once
+   a workflow with `workflow_dispatch` exists on the default branch; if necessary, use
+   `gh workflow run publish.yml --ref v2` while that workflow also exists on `main`.
+3. Create a GitHub release with the new tag `strapdown-vx.y.z`, or push the tag. Tags without `strapdown-` are v1's.
+4. The workflow runs CI, and checks that the tag, the manifests and the changelog agree. Then it waits: approve the
+   `release` environment in the workflow run, and it publishes.
 
-If publishing fails halfway, run the failed job again: it publishes only the crates that are missing.
+If it fails halfway, rerun the failed job on the same tag and commit: it queries the public crates.io index and passes
+only the missing packages to Cargo together. Cargo orders them by dependency and waits for the index after each upload.
+A yanked version also counts as already published. An HTTP failure or malformed response stops the retry before any
+upload; if an upload succeeded but index propagation timed out, wait for the version to appear before retrying.
+A version on crates.io can be yanked but never replaced, so fix a bad release with a new one; never move a published
+tag. The publishing step uses `--no-verify` because the preceding CI
+already built the packages from that commit, keeping dependency build scripts away from publishing credentials.
+
+### Python viewer (`viewer-v*`)
+
+`strapdown-viewer` in `viewer/` is versioned independently of the Rust crates and published to PyPI via Trusted
+Publishing (`pypa/gh-action-pypi-publish`). PyPI trusts `publish.yml` in `jbrodovsky/strapdown-rs` with no GitHub
+environment, so `publish-viewer` deliberately omits `environment:`.
+
+1. In a pull request, set the new version in `viewer/pyproject.toml` and run `uv lock` in `viewer/` so `viewer/uv.lock`
+   matches.
+2. Merge it, and wait for CI. You can also run `Publish` via `workflow_dispatch` to dry-run building and checking the
+   sdist and wheel (`viewer-dist` artifact) without uploading anything.
+3. Create a GitHub release with the new tag `viewer-vx.y.z`, or push the tag.
+4. The workflow runs CI, checks that the tag, `viewer/pyproject.toml` and `viewer/uv.lock` agree, builds and validates
+   the sdist and wheel in a separate job without OIDC permissions, and then publishes them to PyPI with PEP 740
+   attestations.
 
 ### Once, before the first release
 
-1. In the repository's settings on GitHub, under Environments, make `release`. Limit it to the tags
-   `v*` and `strapdown-v*` (those of v2), and add a required reviewer.
-2. `strapdown-geonav` and `strapdown-sim` are not on crates.io yet, and crates.io can only trust a
-   workflow with a crate that exists. So make a token there that may publish new crates and new
-   versions and expires in a few days, and save it as the secret `NEW_CRATES_TOKEN` of the `release`
+1. In the repository's settings on GitHub, under Environments, make `release`. Use selected **tag** rules for
+   `strapdown-v*`, and add a required reviewer. Add `v*` only if legacy v1 releases also need this environment. Disable
+   administrator bypass if approvals must always apply. Preventing self-review needs another reviewer when James
+   starts a release. The YAML names this environment but cannot create its protection rules; configure these before
+   pushing a release tag. Also protect release tags from changes and deletion in repository rulesets.
+2. crates.io can only trust a workflow with a crate that exists, so a new crate needs a token once. Make one on crates.io
+   that may publish new crates and expires in a few days, and save it as the secret `NEW_CRATES_TOKEN` of the `release`
    environment.
-3. Release as above. Then delete that secret, and `CARGO_TOKEN` if there is one, and revoke the
-   tokens. In the settings of each crate on crates.io, add a trusted publisher: owner `jbrodovsky`,
-   repository `strapdown-rs`, workflow `publish.yml`, environment `release`.
+3. Release as above. A present `NEW_CRATES_TOKEN` selects the bootstrap path instead of OIDC. Keep it only until all
+   three crates have been published, including any retry; it must have permission to update any existing crate selected
+   in the same run as well as create new ones. Then delete the environment secret and revoke the token. In the settings
+   of each crate on crates.io, add a
+   trusted publisher: owner `jbrodovsky`, repository `strapdown-rs`, workflow `publish.yml`, environment `release`.
+4. Once every crate has its publisher configured, enable **require trusted publishing** for each. Remove any obsolete
+   repository `CARGO_TOKEN` secret and revoke its token after checking whether legacy v1 still needs it. A successful
+   dry run does not prove this external setup; check it in each crate's settings before approving the first OIDC run.
+   Adding a new crate later needs a bootstrap plan too: an API token cannot update existing crates that already require
+   trusted publishing. Do not leave a bootstrap secret installed as a permanent fallback.
+5. On PyPI, register a pending trusted publisher for `strapdown-viewer` with owner `jbrodovsky`, repository
+   `strapdown-rs`, workflow `publish.yml`, and no environment. PyPI converts the pending publisher to a project
+   publisher automatically on the first `viewer-v*` upload.
+
+### Scope and remaining v1 work
+
+These steps cover the three v2 crates, `strapdown-viewer`, and the workflow in the tagged v2 commit. They do not
+migrate `main`'s legacy release workflow or update `book/src/development/building.md` there. Issue
+[#434](https://github.com/jbrodovsky/strapdown-rs/issues/434) also asks for a verified manual dry run on `main` and the
+JOSS-linked v1 1.0.0 publication. Those remain separate work; do not tag or publish 1.0.0 to test this workflow. Neither
+a local dry run nor this change configures remote settings or proves a real publication. Crate packaging metadata and
+documentation are tracked in [#463](https://github.com/jbrodovsky/strapdown-rs/issues/463).
+
+The upstream references are [Cargo's publish command](https://doc.rust-lang.org/cargo/commands/cargo-publish.html),
+[crates.io Trusted Publishing](https://crates.io/docs/trusted-publishing), the
+[authentication action](https://github.com/rust-lang/crates-io-auth-action),
+[PyPI Trusted Publishers](https://docs.pypi.org/trusted-publishers/),
+[gh-action-pypi-publish](https://github.com/pypa/gh-action-pypi-publish),
+[GitHub environment protection](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments),
+and the [January 2026 crates.io update](https://blog.rust-lang.org/2026/01/21/crates-io-development-update/), which
+describes trusted-publishing-only mode and blocked triggers. The toolchain is pinned by `rust-toolchain.toml`;
+workspace publishing supports unpublished dependencies in one dry run.
+
+Contributions are dual licensed under MIT and Apache-2.0, as in the [README](README.md#license).

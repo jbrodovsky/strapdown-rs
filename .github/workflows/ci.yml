@@ -1,0 +1,207 @@
+name: CI
+
+# Pull requests are not filtered by base branch: one that builds on another feature branch must
+# still get CI.
+on:
+  push:
+    branches: [v2, main]
+  pull_request:
+  # publish.yml runs these jobs before it publishes.
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+# `rust-toolchain.toml` chooses the toolchain, its components and its targets; `rustup show`
+# installs them.
+jobs:
+  release-check:
+    name: Release scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: bash -n .github/check-release.sh .github/publish-missing.sh .github/check-viewer-release.sh .github/check-viewer-package.sh
+      - run: python3 -m unittest discover -s .github/tests
+
+  fmt:
+    name: Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show
+      - run: cargo fmt --all --check
+
+  deny:
+    name: Dependencies
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      # No GPL, LGPL or AGPL, crates.io sources only, one copy of the crates that must be shared.
+      # Rules and reasons: deny.toml. Security advisories are in audit.yml.
+      - run: cargo deny --locked check bans licenses sources
+      # Licenses only: the benchmarks need v1 from git, and v1's nalgebra beside v2's.
+      - run: cargo deny --locked --manifest-path benchmarks/Cargo.toml --config deny.toml check licenses
+      # The example outside the workspace has a lock file of its own.
+      - run: cargo deny --locked --manifest-path examples/own-ins/Cargo.toml --config deny.toml check bans licenses sources
+
+  clippy:
+    name: Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test:
+    name: Test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show
+      # Without this, the commands below would bring an outdated Cargo.lock up to date and pass.
+      - name: Fail if Cargo.lock is out of date
+        run: cargo metadata --locked --format-version 1 > /dev/null
+      # The release profile, which users get, wraps around on overflow. Here it must panic.
+      - run: cargo test --workspace --release
+        env:
+          CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: true
+      # Stable Rust doesn't check the error codes of `compile_fail` tests.
+      - run: RUSTC_BOOTSTRAP=1 cargo test --doc --workspace
+      # Cargo gives all crates of a build one `uom`, with the features that any of them asks for. `unit!` makes
+      # a unit for each number type among those, and the workspace turns on only `f64`. These are defaults.
+      - run: cargo check -p strapdown --features uom/f32,uom/autoconvert
+
+  doc:
+    name: Docs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show
+      - run: cargo doc --workspace --no-deps
+
+  user-guide:
+    name: User guide
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      # setup-uv publishes no floating major tag, so it is pinned exactly.
+      - uses: astral-sh/setup-uv@v10.4.0
+      - run: uvx --with-requirements docs/requirements.txt mkdocs build --strict
+
+  embedded:
+    name: Build for thumbv7em-none-eabihf
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show
+      - run: cargo build -p strapdown -p strapdown-physics --target thumbv7em-none-eabihf
+
+  same-bits:
+    name: Same bits on a Cortex-M7
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install --yes qemu-system-arm
+      - run: rustup show
+      - run: crates/strapdown-firmware/same-bits.sh
+      # The same check on a crate that isn't in the workspace.
+      - run: cargo fmt --check --manifest-path examples/own-ins/Cargo.toml
+      - run: cargo clippy --locked --manifest-path examples/own-ins/Cargo.toml -- -D warnings
+      - run: crates/strapdown-firmware/same-bits.sh --locked --manifest-path examples/own-ins/Cargo.toml
+
+  footprint:
+    name: Cost on a Cortex-M7
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install --yes qemu-system-arm
+      - run: rustup show
+      - run: crates/strapdown-footprint/measure.sh
+      # Also for numbers that fail, which are then the ones to look at.
+      - run: cat target/footprint/footprint.md >>"$GITHUB_STEP_SUMMARY"
+        if: always()
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: footprint
+          path: |
+            target/footprint/footprint.json
+            target/footprint/footprint.md
+
+  no-c:
+    name: No C toolchain
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show
+      - name: Fail if a dependency builds or binds C code
+        shell: bash
+        run: |
+          tree=$(cargo tree --workspace -e normal,build --prefix none)
+          if grep -E '^(cc|cmake|bindgen) ' <<<"$tree"; then
+            echo "::error::a dependency needs a C toolchain"
+            exit 1
+          fi
+
+  package:
+    name: Package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show
+      # Builds each crate from the files that it would have on crates.io. Nothing is uploaded.
+      - run: cargo publish --workspace --dry-run --locked
+      - name: Check packaged READMEs, licences and math renderer
+        run: bash .github/check-packages.sh target
+
+  # `benchmarks/` is a workspace of its own, so the jobs above don't reach it.
+  benchmarks:
+    name: Benchmarks
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: benchmarks
+    steps:
+      - uses: actions/checkout@v5
+      # The `ekf2` crate compiles PX4's C++ and reads its headers with libclang.
+      - run: sudo apt-get update && sudo apt-get install --yes clang libclang-dev
+      - run: rustup show
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked --release
+
+  # The tests read logs that the commands here write, so they notice a change of the format.
+  viewer:
+    name: Viewer
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup show
+      - uses: astral-sh/setup-uv@v10.4.0
+      - run: cargo run --release -p strapdown-cli -- import --from table --stamps start --fix-offset-s 0.805 crates/strapdown-cli/tests/fixtures/test_data.csv -o target/test_data.mcap
+      - run: cargo run --release -p strapdown-cli -- replay examples/replay.toml
+      - run: uv run --locked ruff format --check
+        working-directory: viewer
+      - run: uv run --locked ruff check
+        working-directory: viewer
+      # An allow list, as in deny.toml: no GPL, LGPL or AGPL.
+      - run: uv run --locked --with pip-licenses==5.5.0 pip-licenses --allow-only="0BSD;Apache-2.0;Apache-2.0 OR BSD-2-Clause;BSD License;BSD-2-Clause;BSD-3-Clause;BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0;MIT;MIT License;MIT OR Apache-2.0;MIT-CMU;PSF-2.0"
+        working-directory: viewer
+      - run: uv run --locked pytest
+        working-directory: viewer
+      - name: Build and check viewer package
+        shell: bash
+        run: |
+          folder=$(mktemp -d)
+          trap 'rm -rf "$folder"' EXIT
+          (cd viewer && uv build --out-dir "$folder")
+          bash .github/check-viewer-package.sh "$folder"

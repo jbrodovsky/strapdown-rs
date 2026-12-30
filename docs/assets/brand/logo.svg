@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="256" height="256" role="img" aria-label="strapdown logo">
+<g transform="translate(0 0) scale(1.0)">
+<rect width="100" height="100" rx="22" fill="#35184F"/>
+<g stroke="#4B2A6B" stroke-width="0.8"><line x1="25" y1="6" x2="25" y2="94"/><line x1="6" y1="25" x2="94" y2="25"/><line x1="50" y1="6" x2="50" y2="94"/><line x1="6" y1="50" x2="94" y2="50"/><line x1="75" y1="6" x2="75" y2="94"/><line x1="6" y1="75" x2="94" y2="75"/></g>
+<line x1="43.0" y1="56.0" x2="43.00" y2="20.00" stroke="#F5F7FA" stroke-opacity="0.55" stroke-width="2.2" stroke-dasharray="4.0 3.5"/>
+<line x1="43.0" y1="56.0" x2="80.00" y2="66.00" stroke="#F5F7FA" stroke-opacity="0.55" stroke-width="2.2" stroke-dasharray="4.0 3.5"/>
+<line x1="43.0" y1="56.0" x2="23.00" y2="80.00" stroke="#F5F7FA" stroke-opacity="0.55" stroke-width="2.2" stroke-dasharray="4.0 3.5"/>
+<line x1="43.00" y1="56.00" x2="55.06" y2="28.90" stroke="#C9A2FF" stroke-width="3.6" stroke-linecap="round"/><polygon points="58.52,21.14 59.10,30.70 51.03,27.11" fill="#C9A2FF" stroke="#C9A2FF" stroke-width="1.80" stroke-linejoin="round"/>
+<line x1="43.00" y1="56.00" x2="67.92" y2="76.27" stroke="#C9A2FF" stroke-width="3.6" stroke-linecap="round"/><polygon points="74.52,81.64 65.13,79.70 70.71,72.84" fill="#C9A2FF" stroke="#C9A2FF" stroke-width="1.80" stroke-linejoin="round"/>
+<line x1="43.00" y1="56.00" x2="20.91" y2="66.87" stroke="#C9A2FF" stroke-width="3.6" stroke-linecap="round"/><polygon points="13.29,70.62 18.96,62.90 22.86,70.83" fill="#C9A2FF" stroke="#C9A2FF" stroke-width="1.80" stroke-linejoin="round"/>
+<circle cx="43.0" cy="56.0" r="4.4" fill="#F5F7FA"/>
+</g>
+</svg>

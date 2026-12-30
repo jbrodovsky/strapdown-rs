@@ -1,0 +1,4 @@
+# Docs toolchain. Preview with `just serve`, or directly:
+#   uvx --with-requirements docs/requirements.txt mkdocs serve
+mkdocs==1.6.1
+mkdocs-material==9.8.2

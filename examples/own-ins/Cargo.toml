@@ -1,0 +1,27 @@
+# A crate outside of strapdown's workspace: an INS of its own that has to calculate the same bits on a microcontroller
+# as on a desktop computer. `crates/strapdown-firmware/same-bits.sh --manifest-path examples/own-ins/Cargo.toml` checks
+# it. Somebody else's crate names a version or a `git` and `rev` of strapdown where this one has a path.
+[package]
+name = "own-ins"
+description = "An INS of one's own, checked for the same bits on a Cortex-M7 and on the host."
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+strapdown = { path = "../../crates/strapdown" }
+
+# The bare-metal runtime. On the host, the same program runs with `std`.
+[target.'cfg(target_os = "none")'.dependencies]
+cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7"
+cortex-m-semihosting = "0.5"
+panic-semihosting = { version = "0.6", features = ["exit"] }
+
+# The settings that the firmware gets, on the host too.
+[profile.release]
+overflow-checks = true
+
+# Not a member of strapdown's workspace.
+[workspace]

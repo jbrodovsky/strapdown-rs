@@ -1,0 +1,189 @@
+/* Brand stylesheet for the strapdown user guide.
+ *
+ * estimate, regulate and orientate share this file word for word except for the colour values
+ * at the top of :root, so the three sites read as one family with a palette each. Regenerate rather than
+ * hand-edit if the family changes: the source of truth is the brand kit in the project files.
+ */
+
+@import url("https://fonts.googleapis.com/css2?family=Archivo:wght@500;600&display=swap");
+
+:root {
+  /* This crate's accent: bright for dark surfaces, deep for text on light ones. */
+  --brand-accent: #c9a2ff;
+  --brand-accent-deep: #6d3bb0;
+  --brand-accent-soft: rgba(201, 162, 255, 0.14);
+  /* This crate's base: the header, the logo tile and the dark-mode background. */
+  --brand-ink: #35184f;
+  --brand-ink-light: #4b2a6b;
+  --brand-night: #100818;
+  --brand-night-raised: #1a0f26;
+  --brand-footer: #0b0511;
+
+  /* Shared by the whole family. */
+  --brand-paper: #f5f7fa;
+  --brand-slate: #4a5872;
+  --brand-grid-light: #e1e7ef;
+  --brand-grid-dark: #17233b;
+  --brand-heading-font: "Archivo", var(--md-text-font, sans-serif), sans-serif;
+}
+
+/* ---- Colour scheme --------------------------------------------------------------------------- */
+
+[data-md-color-primary="custom"] {
+  --md-primary-fg-color: var(--brand-ink);
+  --md-primary-fg-color--light: var(--brand-ink-light);
+  --md-primary-fg-color--dark: var(--brand-night);
+  --md-primary-bg-color: var(--brand-paper);
+  --md-primary-bg-color--light: rgba(245, 247, 250, 0.7);
+}
+
+[data-md-color-accent="custom"] {
+  --md-accent-fg-color: var(--brand-accent-deep);
+  --md-accent-fg-color--transparent: var(--brand-accent-soft);
+}
+
+[data-md-color-scheme="default"] {
+  --md-default-bg-color: #ffffff;
+  --md-typeset-a-color: var(--brand-accent-deep);
+  --md-code-bg-color: var(--brand-paper);
+}
+
+[data-md-color-scheme="slate"] {
+  --md-default-bg-color: var(--brand-night);
+  --md-code-bg-color: var(--brand-night-raised);
+  --md-footer-bg-color: var(--brand-footer);
+  --md-footer-bg-color--dark: var(--brand-night);
+  --md-typeset-a-color: var(--brand-accent);
+  --md-accent-fg-color: var(--brand-accent);
+}
+
+/* ---- Header: the navy bar every site shares, underlined in the crate's own colour ------------ */
+
+.md-header {
+  background-color: var(--brand-ink);
+  box-shadow: inset 0 -3px 0 var(--brand-accent);
+}
+
+.md-header__button.md-logo img {
+  height: 1.6rem;
+  border-radius: 0.3rem;
+}
+
+.md-header__topic:first-child {
+  font-family: var(--brand-heading-font);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+/* ---- Type ------------------------------------------------------------------------------------ */
+
+.md-typeset h1,
+.md-typeset h2,
+.md-typeset h3 {
+  font-family: var(--brand-heading-font);
+  color: var(--md-default-fg-color);
+  letter-spacing: -0.015em;
+}
+
+.md-typeset h1 {
+  font-weight: 600;
+  font-size: 2.1em;
+}
+
+.md-typeset h2 {
+  font-weight: 600;
+  padding-bottom: 0.25em;
+  border-bottom: 1px solid var(--md-default-fg-color--lightest);
+}
+
+.md-typeset h3 {
+  font-weight: 500;
+}
+
+/* The accent marks what you can act on: links, the active nav entry, the reading position. */
+.md-nav__link--active,
+.md-nav__item .md-nav__link--active code {
+  color: var(--md-typeset-a-color);
+  font-weight: 600;
+}
+
+.md-typeset table:not([class]) th {
+  background-color: var(--brand-paper);
+  font-family: var(--brand-heading-font);
+  font-weight: 600;
+}
+
+[data-md-color-scheme="slate"] .md-typeset table:not([class]) th {
+  background-color: var(--brand-night-raised);
+}
+
+/* ---- Home page hero -------------------------------------------------------------------------- */
+
+/* The banner already carries the crate's name; the h1 stays for search and screen readers. */
+.md-typeset h1.crate-title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.crate-hero {
+  margin: 0 0 2.2em;
+}
+
+.crate-hero img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 0.6rem;
+  outline: 1px solid var(--md-default-fg-color--lightest);
+}
+
+.crate-hero p:last-child {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6em;
+  margin-top: 1.2em;
+}
+
+.md-typeset .crate-hero .md-button {
+  margin: 0;
+  border-radius: 0.4rem;
+  font-family: var(--brand-heading-font);
+  font-weight: 600;
+}
+
+.md-typeset .crate-hero .md-button--primary {
+  background-color: var(--brand-ink);
+  border-color: var(--brand-ink);
+  color: var(--brand-paper);
+  box-shadow: inset 0 -3px 0 var(--brand-accent);
+}
+
+[data-md-color-scheme="slate"] .md-typeset .crate-hero .md-button--primary {
+  background-color: var(--brand-accent);
+  border-color: var(--brand-accent);
+  color: var(--brand-night);
+  box-shadow: none;
+}
+
+[data-md-color-scheme="slate"] .md-typeset .crate-hero .md-button:not(.md-button--primary) {
+  color: var(--md-default-fg-color);
+  border-color: var(--md-default-fg-color--lighter);
+}
+
+.md-typeset .crate-hero .md-button:focus-visible {
+  outline: 2px solid var(--brand-accent);
+  outline-offset: 2px;
+}
+
+/* ---- Footer: the family line ----------------------------------------------------------------- */
+
+.md-copyright a {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--brand-accent);
+  text-underline-offset: 0.2em;
+}

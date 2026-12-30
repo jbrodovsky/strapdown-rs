@@ -1,152 +1,129 @@
-# strapdown-rs
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/brand/banner-dark.svg">
+    <img alt="strapdown: Inertial navigation in Rust. Written the way the math is written." src="docs/assets/brand/banner-light.svg" width="100%">
+  </picture>
+</p>
 
-[![JOSS review status](https://joss.theoj.org/papers/5079592cc860d1435482a4a7764edcd4/status.svg)](https://joss.theoj.org/papers/5079592cc860d1435482a4a7764edcd4)
-[![CI](https://github.com/jbrodovsky/strapdown-rs/actions/workflows/rust.yml/badge.svg)](https://github.com/jbrodovsky/strapdown-rs/actions/workflows/rust.yml)
-[![Crates.io](https://img.shields.io/crates/v/strapdown-core.svg)](https://crates.io/crates/strapdown-core)
-[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+<p align="center">
+  <a href="https://github.com/jbrodovsky/strapdown-rs/actions/workflows/ci.yml?query=branch%3Av2"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/jbrodovsky/strapdown-rs/ci.yml?branch=v2&style=flat-square&logo=github&label=CI"></a>
+  <a href="#what-works-today"><img alt="status: v2 in development" src="https://img.shields.io/badge/status-v2%20in%20development-orange?style=flat-square"></a>
+  <a href="#which-crate-does-what"><img alt="no_std, allocation-free" src="https://img.shields.io/badge/no__std-allocation--free-6D3BB0?style=flat-square"></a>
+  <a href="rust-toolchain.toml"><img alt="MSRV 1.100" src="https://img.shields.io/badge/MSRV-1.100-6D3BB0?style=flat-square&logo=rust"></a>
+  <a href="#license"><img alt="license: MIT or Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue?style=flat-square"></a>
+</p>
 
-**Strapdown inertial navigation and GNSS-degradation simulation in Rust.**
+# strapdown
 
-`strapdown-rs` is a library and command-line toolkit for research on inertial navigation
-systems (INS), particularly when GNSS is unavailable or untrustworthy. It provides:
+Inertial navigation in Rust.
 
-- local-level strapdown mechanization (Groves, *Principles of GNSS, Inertial, and Multisensor
-  Integrated Navigation Systems*, 2nd ed., §5.4);
-- four loosely coupled navigation filters behind one trait;
-- a simulator that replays recorded or synthetic IMU/GNSS data while removing, thinning or
-  corrupting the GNSS stream according to a seeded scenario file.
+> **This is the `v2` branch. v2 is in development and is not usable yet.** v1 (`strapdown-core`,
+> `strapdown-sim` and `strapdown-geonav`) lives on the
+> [`main` branch](https://github.com/jbrodovsky/strapdown-rs/tree/main). A copy of its code is in
+> [`attic/`](attic/), to refer back to.
 
-**📖 [User guide](https://jbrodovsky.github.io/strapdown-rs/)** ·
-**📚 [API documentation](https://docs.rs/strapdown-core)** ·
-**▶️ [Runnable examples](#runnable-examples)** ·
-**🔧 [Example scenarios](examples/configs/)**
+strapdown v2 is a toolkit for inertial navigation, built on the filters of
+[`estimate`](https://github.com/jbrodovsky/estimate), and a simulator of vehicles and their sensors to try it in. It
+is a rewrite: v1's design is not kept, and no compatibility with it is offered.
 
-## Statement of need
+An autopilot that was developed here until December 2026 is now a project of its own, Brant, which uses these crates.
 
-Navigation algorithms are commonly prototyped in MATLAB or Python. There they are fast only
-once rewritten in vectorized form, which is especially awkward for particle filters. Real
-GNSS-denied data is expensive, regulated and impossible to repeat exactly.
+The user guide in [`docs/`](docs/index.md) explains the theory and each part, with examples. It goes online when v2
+does. Until then, `uvx --with-requirements docs/requirements.txt mkdocs serve` shows it on your computer.
 
-`strapdown-rs` addresses both problems:
-- Filters are written plainly and compiled, so the same code serves research scripts,
-  experiments and applications.
-- Any trajectory can be run under controlled, reproducible GNSS outages and faults, so
-  algorithms are compared under identical conditions.
+## Which crate does what
 
-It is aimed at graduate students, researchers and engineers working on INS/GNSS integration
-and alternative positioning, navigation and timing (PNT).
-
-## What it does
-
-- **Filters.** All four implement the `NavigationFilter` trait:
-  - error-state Kalman filter (ESKF, the default): 15 error states, plus a barometric bias
-    state unless `--no-estimate-baro-bias`;
-  - extended Kalman filter (EKF);
-  - unscented Kalman filter (UKF);
-  - Rao-Blackwellized particle filter after Canciani & Raquet (2017).
-- **Aiding.** GNSS position and velocity, barometric altitude with bias estimation, and
-  magnetometer heading (World Magnetic Model declination). Chi-squared innovation gating with
-  recovery.
-- **Library API only** (nothing in `strapdown-sim` uses these):
-  - ZUPT/ZARU measurement models, and a stationarity detector (`strapdown::stationary`) to
-    decide when to apply them; the detector is not wired in automatically;
-  - coarse alignment and IMU calibration (the `strapdown::alignment` and
-    `strapdown::calibration` modules);
-  - lever-arm compensation (`InsEngine::builder().with_lever_arm(...)`).
-- **GNSS degradation.**
-  - Schedulers: pass-through, fixed interval, duty-cycle outages.
-  - Faults: correlated AR(1) noise, slow bias drift, position hijacking, combinations.
-  - Configured from TOML, YAML or JSON files, or from CLI flags.
-- **Synthetic trajectories** with IMU error models by sensor grade (`strapdown-sim syn`).
-- **Metrics.** RMSE, CEP, NEES and NIS.
-- **Output.** The CLI writes CSV. The library also writes HDF5, NetCDF and MCAP.
-- **Experimental:** gravity and magnetic anomaly map aiding (`strapdown-geonav`).
-
-It is loosely coupled only. There are no pseudorange or carrier-phase models, and no
-raw-signal processing.
-
-## Repository layout
-
-The repository is a two-language monorepo. The Rust crates form a Cargo workspace. The
-Python package is a [uv](https://docs.astral.sh/uv/) workspace declared by the root
-`pyproject.toml`. Neither is a member of the other.
-
-| Path | Language | What it is |
+| Crate | What it does | `no_std` |
 |---|---|---|
-| [`core/`](core/) | Rust | `strapdown-core`: mechanization, filters, measurement models, scenario engine |
-| [`sim/`](sim/) | Rust | `strapdown-sim`: the command-line simulator |
-| [`geonav/`](geonav/) | Rust | `strapdown-geonav`: experimental gravity and magnetic anomaly aiding |
-| [`analysis/`](analysis/) | Python | the `analyze` CLI: preprocessing, measurement statistics, result comparison |
-| [`examples/`](examples/) | — | scenario configuration files |
-| [`conf/`](conf/) | — | the experiment recipes behind the published results |
+| [`strapdown`](crates/strapdown/) | Navigation: units and frames, the Earth, the state and its mechanization, alignment, and the inertial navigation system | yes |
+| [`strapdown-physics`](crates/strapdown-physics/) | The simulated world: sensors, vehicles, wind and ground | yes |
+| [`strapdown-cli`](crates/strapdown-cli/) | The `strapdown` command: import, replay and simulate, with logs and plots | no |
 
-## Installation
+The mathematics of filters is in `estimate`, not here.
 
-`rust-toolchain.toml` fetches the pinned Rust toolchain (1.91) on the first `cargo` command.
-What else you need depends on what you build.
+The plan is written down in the [design](docs/superpowers/specs/2026-12-21-strapdown-v2-design.md).
+What the design describes is the goal, not what exists.
 
-**Library only.** `strapdown-core` with default features needs nothing beyond Rust:
+## What works today
 
-```bash
-cargo add strapdown-core --git https://github.com/jbrodovsky/strapdown-rs
-```
+[`strapdown`](crates/strapdown/) has:
 
-The library crate is imported as `strapdown`:
+- time in whole microseconds (`Micros`);
+- vectors that carry their reference frame and what they measure in the type, such as a
+  `Vec3<Ecef, Position>`, with `uom`'s units to write them down in, and covariances that do the same
+  (`Covariance`);
+- rotations between two frames (`Rot`), the frames `Ecef`, `Ned`, `Ltp` and `Body`, and attitudes from
+  roll, pitch and heading (`RollPitchHeading`);
+- the WGS84 Earth model (`Geodetic`, `gravity`) and a local tangent plane (`TangentPlane`);
+- raw IMU increments and their coning and sculling corrections (`ImuIncrement`, `Motion`);
+- the noise of inertial sensors in the units of a datasheet (`AccelNoise`, `GyroNoise`,
+  `AccelBiasWalk`, `GyroBiasWalk`);
+- the navigation state and its Earth-frame mechanization (`NavState`, `mechanize`);
+- an inertial navigation system (`Ins`) that takes the events of an IMU, a GNSS receiver, a barometer,
+  a magnetometer and an airspeed sensor and runs any Gaussian filter from `estimate`, such as an EKF or a UKF;
+- two navigators for where nobody knows the latitude: `PlanarNavigator` for a robot on flat ground, and `LocalNavigator`
+  for a vehicle with an IMU in a room;
+- what every estimator, every source of sensor events and every vehicle or simulator that takes commands has
+  in common (`Estimator`, `SensorSource`, `Plant`);
+- the error type (`NavError`).
 
-```rust
-use strapdown::StrapdownState;
-```
+[`strapdown-physics`](crates/strapdown-physics/) makes motion that is known exactly, with the IMU increments
+a perfect sensor would report along it, and simulates sensors with errors: an IMU, a GNSS receiver, a
+barometer, a magnetometer, an airspeed sensor and a range finder. The mechanization is tested against the
+first. With the second, the EKF's and UKF's stated uncertainty is checked against their real error over many
+runs. It also simulates a vehicle that moves by the forces and torques on it, in wind and over the real
+Earth, and compares that with [NASA's reference flights](crates/strapdown-physics/NASA.md). Two vehicles are
+there: a multirotor with the numbers of PX4's x500, and the Aerosonde, a small fixed-wing aircraft. Both can
+stand on flat ground, land on it and slide over it, and a launcher brings the aircraft up to flying speed.
 
-**Simulator.**
-
-```bash
-cargo install --git https://github.com/jbrodovsky/strapdown-rs strapdown-sim
-```
-
-The simulator has two features: `plotting` (on by default) and `geonav` (geophysical aiding,
-below). Both build C libraries -- FreeType for `plotting`, netCDF (from vendored sources) for
-`geonav`'s maps -- so they need a C/C++ compiler, and `geonav` also needs **cmake 3.26 or
-newer** with `HDF5_DIR` unset. HDF5, NetCDF and MCAP *output* are `strapdown-core` library
-features that the simulator never enables: the CLI writes CSV only. See the
-[installation guide](https://jbrodovsky.github.io/strapdown-rs/installation/installation.html).
-
-Version 1.0 is not on crates.io yet. Only `strapdown-core` is there, as a pre-1.0 release
-with a different API; `strapdown-sim` and `strapdown-geonav` are not published at all. 1.0.0
-is published together with the JOSS paper; until then, install from git as above.
-
-**Developing.** From a clone:
-
-```bash
-cargo build --workspace --release
-```
-
-```bash
-uv sync
-```
-
-`just setup` runs `cargo fetch` and `uv sync`: it downloads the Rust dependencies but does not
-build them. The `analyze` map-drawing subcommands also need the GMT C library;
-every other subcommand runs without it.
-
-## Quick start
+[`strapdown-cli`](crates/strapdown-cli/) has the log format: MCAP files of start states, sensor
+events, solutions and measurement reports, written and read as a stream. Its command-line tool,
+`strapdown`, has three commands. `import` turns a recording into a log. It reads a folder of the Sensor
+Logger phone app, or a table as v1 replayed it:
 
 ```bash
-# A 10-minute synthetic trajectory: noisy IMU, GNSS and barometer records (add --no-noise for the truth)
-strapdown-sim syn -o synthetic.csv --duration-s 600 --seed 42
-
-# Closed loop (ESKF) with a duty-cycled outage: 50 s denied, then 100 s available, repeating
-strapdown-sim cl -i synthetic.csv -o eskf.csv --seed 42 --sched duty --on-s 100 --off-s 50
-
-# Dead reckoning: no aiding at all
-strapdown-sim dr -i synthetic.csv -o dr.csv
+cargo run --release -p strapdown-cli -- import --from sensor-logger <folder> -o drive.mcap
+cargo run --release -p strapdown-cli -- import --from table --stamps start <file.csv> -o drive.mcap
 ```
 
-Use `--filter ukf` or `--filter ekf` to select another filter. `strapdown-sim pf` runs the
-particle filter. `strapdown-sim <command> --help` lists every option. Logging is controlled
-with `--log-level` and `--log-file`; see the
-[logging guide](https://jbrodovsky.github.io/strapdown-rs/user-guide/logging.html).
+`--stamps` says whether each row of the table is stamped at its start or its end. Tables made from
+iPhone recordings have another orientation frame and must not be imported this way; their raw
+recordings can be. See [`strapdown-cli`](crates/strapdown-cli/).
 
-Geophysical aiding is experimental and behind a feature:
+`replay` runs a log through the estimators that a config file names, such as an EKF and a UKF side by
+side. It writes a log of their solutions, a plot of their tracks and a summary table. This does it with
+the recording that is shipped here:
+
+```bash
+cargo run --release -p strapdown-cli -- import --from table --stamps start --fix-offset-s 0.805 \
+  crates/strapdown-cli/tests/fixtures/test_data.csv -o target/test_data.mcap
+cargo run --release -p strapdown-cli -- replay examples/replay.toml
+```
+
+The plot is then in `target/replay/track.svg`.
+
+`simulate` makes many runs of a [scenario](examples/simulate.toml), each with its own seed, and says how large the errors were
+and whether the estimators knew. [The guide](docs/tool/simulate.md) shows it.
+
+`noise` finds the noise, the bias instability and the walk of the bias of an IMU, from a recording in which it [lay
+still](docs/tool/noise.md).
+
+In a [comparison](benchmarks/RESULTS.md) on 22 phone recordings of drives, none of strapdown's
+EKF, `fusion-nav` and PX4's EKF2 was the best throughout. With tuned noise settings, strapdown and
+`fusion-nav` had about the same errors. strapdown was closer than EKF2 to the GNSS fixes that were
+withheld, but with a fix every 5 s EKF2 stated its own uncertainty better, and on simulated drives,
+where the truth is known, EKF2 had lower errors than strapdown through 60 s without fixes. With the
+noise settings that each filter's authors document, strapdown had the lowest errors through such
+outages on the recordings. But its settings were picked after a prototype had been tried on three of
+these recordings, and after a first run, in which it got lost on one other, it was changed because of
+that. All errors on the recordings are distances from fixes
+of the same receiver, not from the truth. The recordings aren't public yet, so nobody else can repeat
+the comparison.
+
+## Building
+
+Rust is the only requirement. `rust-toolchain.toml` fetches Rust 1.100 on the first `cargo`
+command.
 
 ```bash
 cargo install --git https://github.com/jbrodovsky/strapdown-rs strapdown-sim --features geonav
@@ -216,8 +193,6 @@ page. CI runs on Linux, macOS and Windows.
 - Contributions: see [CONTRIBUTING.md](CONTRIBUTING.md) for the setup, the lint gate and the
   pull-request checklist.
 
-For a security vulnerability, follow [SECURITY.md](SECURITY.md) instead of opening an issue.
-
 This project follows the [Contributor Covenant](CODE_OF_CONDUCT.md).
 
 ## Citing
@@ -228,4 +203,9 @@ added on acceptance.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+Licensed under either the [Apache License, Version 2.0](LICENSE-APACHE) or the
+[MIT license](LICENSE-MIT), at your option. Unless you state otherwise, any contribution you
+intentionally submit for inclusion in this work is dual licensed in the same way, without any
+additional terms or conditions.
+
+The code in `attic/` stays under v1's [MIT license](attic/LICENSE).

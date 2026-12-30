@@ -1,0 +1,20 @@
+{
+  "ekf/every_fix/measurements": 8220.0,
+  "ekf/every_fix/position_nis": 1.1347,
+  "ekf/every_fix/velocity_nis": 1.3041,
+  "ekf/keep_every_5_s/median_m": 4.9538,
+  "ekf/keep_every_5_s/rms_m": 6.2488,
+  "ekf/keep_every_5_s/scored_fixes": 3333.0,
+  "ekf/outage_120_s_60_s/median_m": 26.5374,
+  "ekf/outage_120_s_60_s/rms_m": 93.3672,
+  "ekf/outage_120_s_60_s/scored_fixes": 1380.0,
+  "ukf/every_fix/measurements": 8220.0,
+  "ukf/every_fix/position_nis": 1.1347,
+  "ukf/every_fix/velocity_nis": 1.3036,
+  "ukf/keep_every_5_s/median_m": 4.9562,
+  "ukf/keep_every_5_s/rms_m": 6.2484,
+  "ukf/keep_every_5_s/scored_fixes": 3333.0,
+  "ukf/outage_120_s_60_s/median_m": 26.6287,
+  "ukf/outage_120_s_60_s/rms_m": 93.4389,
+  "ukf/outage_120_s_60_s/scored_fixes": 1380.0
+}

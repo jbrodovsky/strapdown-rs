@@ -1,0 +1,123 @@
+<svg width="1600" height="960" viewBox="0 0 1600 960" xmlns="http://www.w3.org/2000/svg" font-family="sans-serif">
+<rect width="1600" height="960" fill="#FFFFFF"/>
+<text x="60" y="45" font-size="28" fill="#1F2937" font-weight="bold">A phone in a car, 60 s without GNSS at a time: 25 drives</text>
+<circle cx="68" cy="92" r="8" fill="#0072B2" stroke="#FFFFFF" stroke-width="2"/>
+<text x="88" y="100" font-size="24" text-anchor="start" fill="#1F2937" >strapdown, defaults</text>
+<rect x="353" y="85" width="14" height="14" fill="#D55E00" stroke="#FFFFFF" stroke-width="2"/>
+<text x="380" y="100" font-size="24" text-anchor="start" fill="#1F2937" >strapdown, set up for aircraft, with moves_nose_first</text>
+<path d="M1070 82l10 10l-10 10l-10 -10z" fill="#CC79A7" stroke="#FFFFFF" stroke-width="2"/>
+<text x="1090" y="100" font-size="24" text-anchor="start" fill="#1F2937" >EKF2</text>
+<line x1="120" x2="120" y1="135" y2="825" stroke="#E5E7EB" stroke-width="2"/>
+<text x="120" y="860" font-size="24" text-anchor="middle" fill="#1F2937" >20</text>
+<line x1="309" x2="309" y1="135" y2="825" stroke="#E5E7EB" stroke-width="2"/>
+<text x="309" y="860" font-size="24" text-anchor="middle" fill="#1F2937" >30</text>
+<line x1="548" x2="548" y1="135" y2="825" stroke="#E5E7EB" stroke-width="2"/>
+<text x="548" y="860" font-size="24" text-anchor="middle" fill="#1F2937" >50</text>
+<line x1="872" x2="872" y1="135" y2="825" stroke="#E5E7EB" stroke-width="2"/>
+<text x="872" y="860" font-size="24" text-anchor="middle" fill="#1F2937" >100</text>
+<line x1="1196" x2="1196" y1="135" y2="825" stroke="#E5E7EB" stroke-width="2"/>
+<text x="1196" y="860" font-size="24" text-anchor="middle" fill="#1F2937" >200</text>
+<line x1="1520" x2="1520" y1="135" y2="825" stroke="#E5E7EB" stroke-width="2"/>
+<text x="1520" y="860" font-size="24" text-anchor="middle" fill="#1F2937" >400</text>
+<line x1="227" x2="1243" y1="155" y2="155" stroke="#E5E7EB" stroke-width="3"/>
+<path d="M1243 145l10 10l-10 10l-10 -10z" fill="#CC79A7" stroke="#FFFFFF" stroke-width="2"/>
+<rect x="625" y="148" width="14" height="14" fill="#D55E00" stroke="#FFFFFF" stroke-width="2"/>
+<circle cx="227" cy="155" r="8" fill="#0072B2" stroke="#FFFFFF" stroke-width="2"/>
+<line x1="239" x2="1062" y1="182" y2="182" stroke="#E5E7EB" stroke-width="3"/>
+<path d="M1062 172l10 10l-10 10l-10 -10z" fill="#CC79A7" stroke="#FFFFFF" stroke-width="2"/>
+<rect x="708" y="175" width="14" height="14" fill="#D55E00" stroke="#FFFFFF" stroke-width="2"/>
+<circle cx="239" cy="182" r="8" fill="#0072B2" stroke="#FFFFFF" stroke-width="2"/>
+<line x1="273" x2="1343" y1="209" y2="209" stroke="#E5E7EB" stroke-width="3"/>
+<path d="M1343 199l10 10l-10 10l-10 -10z" fill="#CC79A7" stroke="#FFFFFF" stroke-width="2"/>
+<rect x="685" y="202" width="14" height="14" fill="#D55E00" stroke="#FFFFFF" stroke-width="2"/>
+<circle cx="273" cy="209" r="8" fill="#0072B2" stroke="#FFFFFF" stroke-width="2"/>
+<line x1="345" x2="716" y1="236" y2="236" stroke="#E5E7EB" stroke-width="3"/>
+<path d="M716 226l10 10l-10 10l-10 -10z" fill="#CC79A7" stroke="#FFFFFF" stroke-width="2"/>
+<rect x="569" y="229" width="14" height="14" fill="#D55E00" stroke="#FFFFFF" stroke-width="2"/>
+<circle cx="345" cy="236" r="8" fill="#0072B2" stroke="#FFFFFF" stroke-width="2"/>
+<line x1="361" x2="769" y1="263" y2="263" stroke="#E5E7EB" stroke-width="3"/>
+<path d="M769 253l10 10l-10 10l-10 -10z" fill="#CC79A7" stroke="#FFFFFF" stroke-width="2"/>
+<rect x="668" y="256" width="14" height="14" fill="#D55E00" stroke="#FFFFFF" stroke-width="2"/>
+<circle cx="361" cy="263" r="8" fill="#0072B2" stroke="#FFFFFF" stroke-width="2"/>
+<line x1="367" x2="624" y1="290" y2="290" stroke="#E5E7EB" stroke-width="3"/>
+<path d="M569 280l10 10l-10 10l-10 -10z" fill="#CC79A7" stroke="#FFFFFF" stroke-width="2"/>
+<rect x="617" y="283" width="14" height="14" fill="#D55E00" stroke="#FFFFFF" stroke-width="2"/>
+<circle cx="367" cy="290" r="8" fill="#0072B2" stroke="#FFFFFF" stroke-width="2"/>
+<line x1="391" x2="719" y1="317" y2="317" stroke="#E5E7EB" stroke-width="3"/>
+<path d="M719 307l10 10l-10 10l-10 -10z" fill="#CC79A7" stroke="#FFFFFF" stroke-width="2"/>
+<rect x="495" y="310" width="14" height="14" fill="#D55E00" stroke="#FFFFFF" stroke-width="2"/>
+<circle cx="391" cy="317" r="8" fill="#0072B2" stroke="#FFFFFF" stroke-width="2"/>
+<line x1="405" x2="675" y1="344" y2="344" stroke="#E5E7EB" stroke-width="3"/>
+<path d="M675 334l10 10l-10 10l-10 -10z" fill="#CC79A7" stroke="#FFFFFF" stroke-width="2"/>
+<rect x="516" y="337" width="14" height="14" fill="#D55E00" stroke="#FFFFFF" stroke-width="2"/>
+<circle cx="405" cy="344" r="8" fill="#0072B2" stroke="#FFFFFF" stroke-width="2"/>
+<line x1="400" x2="551" y1="371" y2="371" stroke="#E5E7EB" stroke-width="3"/>
+<path d="M551 361l10 10l-10 10l-10 -10z" fill="#CC79A7" stroke="#FFFFFF" stroke-width="2"/>
+<rect x="393" y="364" width="14" height="14" fill="#D55E00" stroke="#FFFFFF" stroke-width="2"/>
+<circle cx="406" cy="371" r="8" fill="#0072B2" stroke="#FFFFFF" stroke-width="2"/>
+<line x1="418" x2="750" y1="398" y2="398" stroke="#E5E7EB" stroke-width="3"/>
+<path d="M656 388l10 10l-10 10l-10 -10z" fill="#CC79A7" stroke="#FFFFFF" stroke-width="2"/>
+<rect x="743" y="391" width="14" height="14" fill="#D55E00" stroke="#FFFFFF" stroke-width="2"/>
+<circle cx="418" cy="398" r="8" fill="#0072B2" stroke="#FFFFFF" stroke-width="2"/>
+<line x1="430" x2="742" y1="425" y2="425" stroke="#E5E7EB" stroke-width="3"/>
+<path d="M684 415l10 10l-10 10l-10 -10z" fill="#CC79A7" stroke="#FFFFFF" stroke-width="2"/>
+<rect x="735" y="418" width="14" height="14" fill="#D55E00" stroke="#FFFFFF" stroke-width="2"/>
+<circle cx="430" cy="425" r="8" fill="#0072B2" stroke="#FFFFFF" stroke-width="2"/>
+<line x1="477" x2="965" y1="452" y2="452" stroke="#E5E7EB" stroke-width="3"/>
+<path d="M955 442l10 10l-10 10l-10 -10z" fill="#CC79A7" stroke="#FFFFFF" stroke-width="2"/>
+<rect x="958" y="445" width="14" height="14" fill="#D55E00" stroke="#FFFFFF" stroke-width="2"/>
+<circle cx="477" cy="452" r="8" fill="#0072B2" stroke="#FFFFFF" stroke-width="2"/>
+<line x1="501" x2="742" y1="479" y2="479" stroke="#E5E7EB" stroke-width="3"/>
+<path d="M681 469l10 10l-10 10l-10 -10z" fill="#CC79A7" stroke="#FFFFFF" stroke-width="2"/>
+<rect x="735" y="472" width="14" height="14" fill="#D55E00" stroke="#FFFFFF" stroke-width="2"/>
+<circle cx="501" cy="479" r="8" fill="#0072B2" stroke="#FFFFFF" stroke-width="2"/>
+<line x1="509" x2="702" y1="506" y2="506" stroke="#E5E7EB" stroke-width="3"/>
+<path d="M702 496l10 10l-10 10l-10 -10z" fill="#CC79A7" stroke="#FFFFFF" stroke-width="2"/>
+<rect x="630" y="499" width="14" height="14" fill="#D55E00" stroke="#FFFFFF" stroke-width="2"/>
+<circle cx="509" cy="506" r="8" fill="#0072B2" stroke="#FFFFFF" stroke-width="2"/>
+<line x1="421" x2="713" y1="533" y2="533" stroke="#E5E7EB" stroke-width="3"/>
+<path d="M713 523l10 10l-10 10l-10 -10z" fill="#CC79A7" stroke="#FFFFFF" stroke-width="2"/>
+<rect x="414" y="526" width="14" height="14" fill="#D55E00" stroke="#FFFFFF" stroke-width="2"/>
+<circle cx="515" cy="533" r="8" fill="#0072B2" stroke="#FFFFFF" stroke-width="2"/>
+<line x1="534" x2="792" y1="560" y2="560" stroke="#E5E7EB" stroke-width="3"/>
+<path d="M792 550l10 10l-10 10l-10 -10z" fill="#CC79A7" stroke="#FFFFFF" stroke-width="2"/>
+<rect x="634" y="553" width="14" height="14" fill="#D55E00" stroke="#FFFFFF" stroke-width="2"/>
+<circle cx="534" cy="560" r="8" fill="#0072B2" stroke="#FFFFFF" stroke-width="2"/>
+<line x1="547" x2="650" y1="587" y2="587" stroke="#E5E7EB" stroke-width="3"/>
+<path d="M650 577l10 10l-10 10l-10 -10z" fill="#CC79A7" stroke="#FFFFFF" stroke-width="2"/>
+<rect x="619" y="580" width="14" height="14" fill="#D55E00" stroke="#FFFFFF" stroke-width="2"/>
+<circle cx="547" cy="587" r="8" fill="#0072B2" stroke="#FFFFFF" stroke-width="2"/>
+<line x1="589" x2="783" y1="614" y2="614" stroke="#E5E7EB" stroke-width="3"/>
+<path d="M783 604l10 10l-10 10l-10 -10z" fill="#CC79A7" stroke="#FFFFFF" stroke-width="2"/>
+<rect x="625" y="607" width="14" height="14" fill="#D55E00" stroke="#FFFFFF" stroke-width="2"/>
+<circle cx="589" cy="614" r="8" fill="#0072B2" stroke="#FFFFFF" stroke-width="2"/>
+<line x1="540" x2="960" y1="641" y2="641" stroke="#E5E7EB" stroke-width="3"/>
+<path d="M960 631l10 10l-10 10l-10 -10z" fill="#CC79A7" stroke="#FFFFFF" stroke-width="2"/>
+<rect x="533" y="634" width="14" height="14" fill="#D55E00" stroke="#FFFFFF" stroke-width="2"/>
+<circle cx="629" cy="641" r="8" fill="#0072B2" stroke="#FFFFFF" stroke-width="2"/>
+<line x1="612" x2="1157" y1="668" y2="668" stroke="#E5E7EB" stroke-width="3"/>
+<path d="M1157 658l10 10l-10 10l-10 -10z" fill="#CC79A7" stroke="#FFFFFF" stroke-width="2"/>
+<rect x="605" y="661" width="14" height="14" fill="#D55E00" stroke="#FFFFFF" stroke-width="2"/>
+<circle cx="806" cy="668" r="8" fill="#0072B2" stroke="#FFFFFF" stroke-width="2"/>
+<line x1="671" x2="1018" y1="695" y2="695" stroke="#E5E7EB" stroke-width="3"/>
+<path d="M1018 685l10 10l-10 10l-10 -10z" fill="#CC79A7" stroke="#FFFFFF" stroke-width="2"/>
+<rect x="664" y="688" width="14" height="14" fill="#D55E00" stroke="#FFFFFF" stroke-width="2"/>
+<circle cx="845" cy="695" r="8" fill="#0072B2" stroke="#FFFFFF" stroke-width="2"/>
+<line x1="733" x2="971" y1="722" y2="722" stroke="#E5E7EB" stroke-width="3"/>
+<path d="M971 712l10 10l-10 10l-10 -10z" fill="#CC79A7" stroke="#FFFFFF" stroke-width="2"/>
+<rect x="726" y="715" width="14" height="14" fill="#D55E00" stroke="#FFFFFF" stroke-width="2"/>
+<circle cx="950" cy="722" r="8" fill="#0072B2" stroke="#FFFFFF" stroke-width="2"/>
+<line x1="819" x2="1050" y1="749" y2="749" stroke="#E5E7EB" stroke-width="3"/>
+<path d="M1050 739l10 10l-10 10l-10 -10z" fill="#CC79A7" stroke="#FFFFFF" stroke-width="2"/>
+<rect x="812" y="742" width="14" height="14" fill="#D55E00" stroke="#FFFFFF" stroke-width="2"/>
+<circle cx="981" cy="749" r="8" fill="#0072B2" stroke="#FFFFFF" stroke-width="2"/>
+<line x1="822" x2="1149" y1="776" y2="776" stroke="#E5E7EB" stroke-width="3"/>
+<path d="M1149 766l10 10l-10 10l-10 -10z" fill="#CC79A7" stroke="#FFFFFF" stroke-width="2"/>
+<rect x="815" y="769" width="14" height="14" fill="#D55E00" stroke="#FFFFFF" stroke-width="2"/>
+<circle cx="1024" cy="776" r="8" fill="#0072B2" stroke="#FFFFFF" stroke-width="2"/>
+<line x1="781" x2="1438" y1="803" y2="803" stroke="#E5E7EB" stroke-width="3"/>
+<path d="M1438 793l10 10l-10 10l-10 -10z" fill="#CC79A7" stroke="#FFFFFF" stroke-width="2"/>
+<rect x="774" y="796" width="14" height="14" fill="#D55E00" stroke="#FFFFFF" stroke-width="2"/>
+<circle cx="1037" cy="803" r="8" fill="#0072B2" stroke="#FFFFFF" stroke-width="2"/>
+<text x="820" y="905" font-size="24" text-anchor="middle" fill="#1F2937" >RMS of the horizontal error, m. Every line is a drive</text>
+</svg>

@@ -18,7 +18,9 @@ while read -r name version; do
     404) : > "$index" ;;
     *) echo "::error::crates.io answered $status for $name"; exit 1 ;;
   esac
-  if jq --exit-status --slurp --arg version "$version" 'any(.[]; .vers == $version)' "$index" > /dev/null; then
+  # Keep parsing separate from the conditional: an invalid response must stop the run, not be treated as a missing version.
+  published=$(jq --slurp --arg version "$version" 'any(.[]; .vers == $version)' "$index")
+  if [ "$published" = true ]; then
     echo "$name $version is on crates.io already."
   else
     missing+=(--package "$name")
@@ -29,5 +31,5 @@ if [ ${#missing[@]} -eq 0 ]; then
   echo "Nothing is left to publish."
   exit 0
 fi
-# The `verify` job has built these packages from the same commit. Without a second build, no code of a dependency runs beside the token.
+# CI has built these packages from the same commit. Without a second build, no code of a dependency runs beside the token.
 cargo publish --locked --no-verify "${missing[@]}" "$@"

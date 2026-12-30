@@ -1,0 +1,31 @@
+# Replays a recorded drive without its GNSS fixes for 30 s of every 90 s, and with fixes that are worse than those of the
+# phone in between. The summary says how far each estimator was from the fixes as they were recorded.
+#
+# examples/replay.toml says how to import the recording first. Then:
+#
+#     cargo run --release -p strapdown-cli -- replay examples/replay-outages.toml
+
+[source]
+kind = "recording"
+path = "target/test_data.mcap"
+
+[withhold]
+kind = "outages"
+on_s = 60.0
+off_s = 30.0
+
+[corrupt]
+seed = 1
+position_ned_m = [3.0, 3.0, 5.0]
+
+[corrupt.lasting]           # errors that last for some 100 s
+position_ned_m = [5.0, 5.0, 8.0]
+
+[[estimator]]
+kind = "ekf"
+
+[[estimator]]
+kind = "ukf"
+
+[output]
+folder = "target/replay-outages"
