@@ -43,8 +43,10 @@ pub struct CurveReport {
     pub points: Vec<PointReport>,
     /// The density of the white noise, in the unit per root hertz.
     pub white_noise: TermReport,
-    /// The bias instability, in the unit.
+    /// The bias instability, in the unit: the `B` of IEEE Std 952.
     pub bias_instability: TermReport,
+    /// The floor that it gives the curve, `0.664` times it, if it was found. A datasheet calls this the bias instability.
+    pub floor: Option<f64>,
     /// The random walk of the bias, in the unit per root second.
     pub bias_walk: TermReport,
     /// Where the fit is the farthest from the curve, if that is more than chance.
@@ -131,8 +133,9 @@ impl From<&AxisAllan> for CurveReport {
             points: points.iter().map(point).collect(),
             white_noise: TermReport::of(fit, Kind::White),
             bias_instability: TermReport::of(fit, Kind::Instability),
+            floor: fit.floor(),
             bias_walk: TermReport::of(fit, Kind::Walk),
-            misfit: fit.noise.misfit.map(|misfit| MisfitReport {
+            misfit: fit.noise().misfit.map(|misfit| MisfitReport {
                 time_s: seconds(misfit.time),
                 factor: misfit.factor,
             }),

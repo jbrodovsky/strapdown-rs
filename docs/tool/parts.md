@@ -17,7 +17,7 @@ icm20649      consumer     9000           197       4000            17.5        
 icm20689      consumer     8000           250       2000               6         -      10-100 USD
 icm42688p     consumer    32000          3979       2000             2.8         -        < 10 USD
 bmi055        consumer     2000           230       2000              14         -        < 10 USD
-bmi088        consumer     2000           523       2000              14         -        < 10 USD
+bmi088        consumer     2000           532       2000              14         -        < 10 USD
 adis16448   industrial    819.2           330       1000              11      14.5               -
 adis16470   industrial     2000           550       2000           5.667         8    100-1000 USD
 adis16495     tactical     4250           550        450             2.2       1.6  1000-10000 USD
