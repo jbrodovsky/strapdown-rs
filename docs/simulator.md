@@ -60,7 +60,11 @@ when it comes from the shop. `filter_noise()` says what a filter should be told.
 Each says in its documentation which datasheet its numbers are from, and in which conditions they hold.
 
 **What a datasheet leaves out is left out here, too.** Those of cheap parts don't say how the bias moves in a run, so in the simulation
-it doesn't. `filter_noise()` then takes the walk of its grade.
+it doesn't. `filter_noise()` then takes the walk of its grade. `unstated_terms()` lists what is missing.
+
+`allan_deviation(time)` gives the Allan deviation that an IMU's numbers stand for. Lay it over
+[the curve of a recording](tool/noise.md#the-curve-as-data), and you see where the numbers are wrong. `filter_noise()` has the same function, for
+the IMU that the filter believes in.
 
 ## Grades of IMU
 

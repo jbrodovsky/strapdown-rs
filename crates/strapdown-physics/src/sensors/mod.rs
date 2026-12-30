@@ -19,6 +19,7 @@
 
 mod added_gnss;
 mod airspeed;
+mod allan;
 mod baro;
 mod catalogue;
 mod flicker;
@@ -44,6 +45,7 @@ use crate::{AirRelative, BodyState, Seed};
 
 pub use added_gnss::AddedGnssErrors;
 pub use airspeed::AirspeedErrors;
+pub use allan::{AllanTerm, ImuAllanDeviation};
 pub use baro::BaroErrors;
 pub use catalogue::ImuModel;
 pub use gnss::{GnssErrors, GnssGaps, GnssLastingErrors};

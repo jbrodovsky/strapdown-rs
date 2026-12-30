@@ -2,6 +2,7 @@
 
 use std::io::{Write, stdout};
 
+use strapdown::uom::si::f64::Time;
 use strapdown::uom::si::time;
 use strapdown::{Micros, Motion, RollPitchHeading, SensorSample, SensorSource, Vec3, mechanize, units};
 use strapdown_cli::allan::allan_variance;
@@ -58,11 +59,8 @@ fn measured(grade: ImuGrade) -> Result<Vec<(f64, f64)>, Box<dyn std::error::Erro
 
 /// What the numbers of the grade say that the Allan deviation is after this time, in degrees per hour.
 fn expected(errors: &ImuErrors, seconds: f64) -> f64 {
-    let in_degrees_per_hour = |rate: f64| rate.to_degrees() * 3600.0;
-    let noise = in_degrees_per_hour(errors.gyro_noise.si()) / seconds.sqrt();
-    let walk = in_degrees_per_hour(errors.gyro_bias_walk.si()) * (seconds / 3.0).sqrt();
-    let instability = errors.gyro_bias_instability.get::<units::degree_per_hour>();
-    (noise * noise + walk * walk + instability * instability).sqrt()
+    let deviation = errors.allan_deviation(Time::new::<time::second>(seconds));
+    deviation.gyro.get::<units::degree_per_hour>()
 }
 
 /// How far an INS that started without an error is from where it stands, after each of [`TIMES`].
