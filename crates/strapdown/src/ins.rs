@@ -529,7 +529,7 @@ impl InsConfig {
 /// accelerometer shows where down is.**
 ///
 /// With [`unaided_acceleration`](InsConfig::unaided_acceleration), the INS makes use of that as soon as it has fused no fix, no
-/// [other](crate::PositionFix) position or velocity and no airspeed for a second. Those that it rejects don't count. It then fuses the mean specific force of each
+/// [other](crate::PositionFix) position or velocity and no airspeed for a second. Those that it rejects don't count, nor does a [speed through the water](crate::WaterSpeedSample). It then fuses the mean specific force of each
 /// second as that of a vehicle that doesn't accelerate, reported as [`MeasurementKind::Gravity`].
 ///
 /// **A turn is allowed for.** A plane that turns keeps flying nose first, so the INS subtracts the force that this takes, which follows
