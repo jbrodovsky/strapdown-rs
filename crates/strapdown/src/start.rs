@@ -339,6 +339,8 @@ pub struct BlockSigmas {
     /// Of the [lasting error](crate::NavState::gnss_error) of the GNSS position, along north, east and down. The default
     /// is 1.5 m, as that of [`BlockNoise::gnss_error`](crate::BlockNoise::gnss_error).
     pub gnss_error: Length,
+    /// Of the [scale error of the odometer](crate::NavState::odometer_scale), as a ratio. The default is 0.02.
+    pub odometer_scale: f64,
 }
 
 impl Default for BlockSigmas {
@@ -347,6 +349,7 @@ impl Default for BlockSigmas {
             calibration: CalibrationSigmas::default(),
             gnss_lever_arm: Length::new::<uom::si::length::centimeter>(10.0),
             gnss_error: Length::new::<uom::si::length::meter>(1.5),
+            odometer_scale: 0.02,
         }
     }
 }
@@ -365,7 +368,8 @@ impl BlockSigmas {
     fn check(&self) -> Result<(), NavError> {
         self.calibration.check()?;
         check_zero_or_more(self.gnss_lever_arm.value, "GNSS lever arm sigma")?;
-        check_zero_or_more(self.gnss_error.value, "lasting GNSS error sigma")
+        check_zero_or_more(self.gnss_error.value, "lasting GNSS error sigma")?;
+        check_zero_or_more(self.odometer_scale, "odometer scale sigma")
     }
 }
 
@@ -502,10 +506,13 @@ impl StartState {
                 .fill_diagonal(square(sigma));
         }
         covariance.fixed_view_mut::<3, 3>(6, 6).copy_from(attitude.si());
-        if let Some(start) = groups.baro {
-            covariance
-                .fixed_view_mut::<1, 1>(start, start)
-                .fill(square(sigmas.baro_bias.value));
+        let of_one = [
+            (groups.baro, sigmas.baro_bias.value),
+            (groups.odometer_scale, blocks.odometer_scale),
+        ];
+        for (start, sigma) in of_one {
+            let Some(start) = start else { continue };
+            covariance.fixed_view_mut::<1, 1>(start, start).fill(square(sigma));
         }
         if let Some(start) = groups.mag {
             covariance
@@ -766,6 +773,28 @@ mod tests {
             start.covariance_with_blocks::<f64, 15, LIST>(&negative),
             Err(NavError::Invalid { .. })
         ));
+    }
+
+    #[test]
+    fn the_scale_error_of_an_odometer_starts_as_unsure_as_it_is_said_to_be() {
+        use crate::{BlockSigmas, NavState, blocks};
+        const LIST: u32 = blocks::BARO_BIAS | blocks::ODOMETER_SCALE;
+        let start = start_at(place(45.0, 10.0, 100.0));
+        let mean: NavState<f64, 2, 11, LIST> = start.mean_with_blocks();
+        assert_eq!(mean.odometer_scale(), Some(0.0));
+        let variance_with = |odometer_scale: f64| {
+            let sigmas = BlockSigmas {
+                odometer_scale,
+                ..BlockSigmas::default()
+            };
+            let covariance = start.covariance_with_blocks::<f64, 11, LIST>(&sigmas);
+            covariance.map(|covariance| covariance[(10, 10)])
+        };
+        assert!((BlockSigmas::default().odometer_scale - 0.02).abs() < 1e-15);
+        assert!((variance_with(0.05).unwrap() - 0.0025).abs() < 1e-15);
+        for wrong in [-0.01, f64::NAN] {
+            assert!(variance_with(wrong).is_err());
+        }
     }
 
     #[test]

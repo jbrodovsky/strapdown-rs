@@ -186,6 +186,16 @@ fn the_lasting_error_of_the_gnss_position_is_named_along_north_east_and_down() {
 }
 
 #[test]
+fn the_scale_error_of_an_odometer_is_one_state_without_a_unit() {
+    let layout = NavState::<f64, 4, 13, { blocks::GNSS_ERROR | blocks::ODOMETER_SCALE }>::layout();
+    let last = layout.states().last().unwrap();
+    assert_eq!((last.index, last.block, last.unit), (12, StateBlock::OdometerScale, ""));
+    assert_eq!(StateBlock::OdometerScale.name(), "odometer scale");
+    assert_eq!(StateBlock::OdometerScale.needed_by(), Some("odometer"));
+    assert!(!NavState15::<f64>::layout().has(StateBlock::OdometerScale));
+}
+
+#[test]
 fn a_part_of_the_calibration_names_its_numbers() {
     let layout = NavState::<f64, 9, 18, { blocks::GYRO_SCALE | blocks::ACCEL_MISALIGNMENT }>::layout();
     let named = |block| {

@@ -8,13 +8,15 @@ use uom::si::f64::Velocity;
 
 use crate::error::check_more_than_zero;
 use crate::process::attitude_matrix;
-use crate::state::narrow;
+use crate::state::{Groups, narrow};
 use crate::{NavError, NavState};
 
 /// Predicts how fast the vehicle moves over the ground along one of its own axes, in m/s: forward or to the right.
 ///
 /// The speed is that of the point that the state describes. An [`Ins`](crate::Ins) makes one of these for each speed of
 /// an [`OdometrySample`](crate::OdometrySample).
+///
+/// A state with the [scale error of the odometer](NavState::odometer_scale) has the speed that much larger.
 ///
 /// # Examples
 ///
@@ -95,6 +97,11 @@ impl<T: RealField + Copy> BodySpeedModel<T> {
     }
 }
 
+/// How much more than the vehicle moves its odometer reads, as a factor.
+fn scale_of<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(state: &NavState<T, E, N, B>) -> f64 {
+    1.0 + state.odometer_scale().unwrap_or(0.0)
+}
+
 impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> MeasurementModel<NavState<T, E, N, B>>
     for BodySpeedModel<T>
 {
@@ -105,7 +112,8 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> Gaussian
     for BodySpeedModel<T>
 {
     fn observe(&self, state: &NavState<T, E, N, B>) -> Vector1<T> {
-        Vector1::new(narrow(self.axis_of(state).dot(state.velocity.si())))
+        let speed = self.axis_of(state).dot(state.velocity.si());
+        Vector1::new(narrow(scale_of(state) * speed))
     }
 
     fn measurement_noise(&self, _: &NavState<T, E, N, B>) -> Matrix1<T> {
@@ -126,6 +134,12 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> Lineariz
         jacobian
             .fixed_view_mut::<1, 3>(0, 6)
             .copy_from(&by_attitude.transpose());
+        if let Some(start) = Groups::chosen::<N, B>().odometer_scale {
+            jacobian *= scale_of(state);
+            jacobian
+                .fixed_view_mut::<1, 1>(0, start)
+                .fill(axis.dot(state.velocity.si()));
+        }
         Ok(jacobian.map(narrow))
     }
 }
@@ -138,7 +152,7 @@ mod tests {
 
     use super::BodySpeedModel;
     use crate::process::{assert_jacobian_matches, sample_state};
-    use crate::{NavError, Vec3};
+    use crate::{NavError, NavState, Vec3, blocks};
 
     fn meters_per_second(number: f64) -> Velocity {
         Velocity::new::<velocity::meter_per_second>(number)
@@ -159,6 +173,19 @@ mod tests {
         assert!((forward.observe(&state).x - 4.0).abs() < 1e-9);
         assert!((right.observe(&state).x + 0.5).abs() < 1e-9);
         assert!((right.measurement_noise(&state).x - 0.04).abs() < 1e-12);
+    }
+
+    #[test]
+    fn an_odometer_with_a_scale_error_reads_that_much_more() {
+        type State = NavState<f64, 1, 10, { blocks::ODOMETER_SCALE }>;
+        let sample = sample_state();
+        let state = State::new(sample.position, sample.velocity, sample.attitude);
+        let model = BodySpeedModel::<f64>::forward(meters_per_second(0.1)).unwrap();
+        let (exact, off) = (
+            model.observe(&state).x,
+            model.observe(&state.with_odometer_scale(0.05)).x,
+        );
+        assert!((off - 1.05 * exact).abs() < 1e-12 && exact.abs() > 1.0);
     }
 
     #[test]

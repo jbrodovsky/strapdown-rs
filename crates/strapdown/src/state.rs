@@ -70,6 +70,8 @@ use crate::{
 ///
 /// [`blocks::GNSS_ERROR`] is the [error of the GNSS position that lasts](Self::gnss_error) from fix to fix.
 ///
+/// [`blocks::ODOMETER_SCALE`] is the [scale error of an odometer](Self::odometer_scale), for wheels whose size isn't known well.
+///
 /// [`blocks::GNSS_LEVER_ARM`] is the [error of the lever arm](Self::gnss_lever_arm) of the GNSS antenna, for an antenna
 /// whose place nobody has measured well.
 ///
@@ -269,6 +271,10 @@ pub mod blocks {
     /// [`NavState::gnss_error`](crate::NavState::gnss_error).
     pub const GNSS_ERROR: u32 = 1 << 11;
 
+    /// The scale error of an odometer: one state. See
+    /// [`NavState::odometer_scale`](crate::NavState::odometer_scale).
+    pub const ODOMETER_SCALE: u32 = 1 << 12;
+
     /// The number of error states of a state with the blocks of `list`: the `N` of its [`NavState`](crate::NavState).
     ///
     /// It is zero if `list` is no list of blocks. [`STANDARD`] is none: the number of states says which blocks such a
@@ -315,7 +321,7 @@ pub mod blocks {
     /// Every block that there is.
     pub(crate) const ALL: u32 = ACCEL_BIAS | GYRO_BIAS | BARO_BIAS | MAG_BIAS | WIND | IMU_CALIBRATION;
     /// Every constant that a list may name.
-    pub(crate) const KNOWN: u32 = ALL | CALIBRATION_PARTS | GNSS_LEVER_ARM | GNSS_ERROR;
+    pub(crate) const KNOWN: u32 = ALL | CALIBRATION_PARTS | GNSS_LEVER_ARM | GNSS_ERROR | ODOMETER_SCALE;
     /// The parts of the calibration of the IMU, in the order of the bits of [`Groups::calibration_parts`](super::Groups).
     pub(crate) const CALIBRATION_PARTS: u32 = ACCEL_SCALE | ACCEL_MISALIGNMENT | GYRO_SCALE | GYRO_MISALIGNMENT;
 }
@@ -353,6 +359,8 @@ pub(crate) struct Groups {
     pub lever_arm: Option<usize>,
     /// The lasting error of the GNSS position, along north, east and down: three states.
     pub gnss_error: Option<usize>,
+    /// The scale error of an odometer: one state.
+    pub odometer_scale: Option<usize>,
     /// Which parts of the calibration are there: a bit each for the scale errors and the misalignment of the
     /// accelerometer, then for those of the gyroscope.
     pub calibration_parts: u8,
@@ -373,6 +381,7 @@ impl Groups {
         calibration: None,
         lever_arm: None,
         gnss_error: None,
+        odometer_scale: None,
         calibration_parts: 0,
         extra: BASE_STATES,
         dimensions: BASE_STATES,
@@ -402,6 +411,7 @@ impl Groups {
             calibration,
             lever_arm: None,
             gnss_error: None,
+            odometer_scale: None,
             calibration_parts: if calibration.is_some() { WHOLE_CALIBRATION } else { 0 },
             extra: COMMON_STATES,
             dimensions,
@@ -441,6 +451,7 @@ impl Groups {
             calibration,
             lever_arm: Self::place(list, blocks::GNSS_LEVER_ARM, 3, &mut next),
             gnss_error: Self::place(list, blocks::GNSS_ERROR, 3, &mut next),
+            odometer_scale: Self::place(list, blocks::ODOMETER_SCALE, 1, &mut next),
             calibration_parts,
             extra,
             dimensions: next,
@@ -741,6 +752,25 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> NavState
     /// independent ones.
     pub fn gnss_error(&self) -> Option<Vec3<Ned, Position>> {
         self.group::<3>(Groups::chosen::<N, B>().gnss_error).map(Vec3::from_si)
+    }
+
+    /// This state with another [scale error of the odometer](Self::odometer_scale), rounded to `T`. One without that state
+    /// stays as it is.
+    #[must_use]
+    pub fn with_odometer_scale(self, error: f64) -> Self {
+        self.with_group(Groups::chosen::<N, B>().odometer_scale, &[error])
+    }
+
+    /// The scale error of the odometer, as a ratio: 0.01 if it reads one percent more than the vehicle moves. `None`
+    /// without a [block](blocks::ODOMETER_SCALE) for it.
+    ///
+    /// Wheels have one if they are smaller or larger than stated. It counts for both speeds of every
+    /// [`OdometrySample`](crate::OdometrySample), whichever source that is from, so a filter with this block should get
+    /// the odometry of one sensor. While there is GNSS, the velocity is known and shows it. The filter takes it
+    /// for constant.
+    pub fn odometer_scale(&self) -> Option<f64> {
+        self.group::<1>(Groups::chosen::<N, B>().odometer_scale)
+            .map(|error| error.x)
     }
 
     /// What the antenna of the GNSS receiver is farther from the IMU along each axis of the body than the

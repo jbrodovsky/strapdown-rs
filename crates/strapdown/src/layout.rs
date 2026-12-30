@@ -58,6 +58,8 @@ pub enum StateBlock {
     GnssLeverArm,
     /// How far the positions of the GNSS receiver are off for longer than a fix.
     GnssError,
+    /// The scale error of an odometer.
+    OdometerScale,
 }
 
 impl StateBlock {
@@ -79,6 +81,7 @@ impl StateBlock {
             Self::GyroCalibration => "gyroscope calibration",
             Self::GnssLeverArm => "GNSS lever arm",
             Self::GnssError => "GNSS error",
+            Self::OdometerScale => "odometer scale",
         }
     }
 
@@ -91,6 +94,7 @@ impl StateBlock {
             Self::GnssLeverArm | Self::GnssError => Some("GNSS receiver"),
             Self::MagBias => Some("magnetometer"),
             Self::Wind => Some("airspeed sensor"),
+            Self::OdometerScale => Some("odometer"),
             Self::Position | Self::Velocity | Self::Attitude | Self::Heading | Self::TurnRate | Self::SpeedChange => {
                 None
             }
@@ -168,7 +172,7 @@ static ON_A_PLANE: [BlockRows; 7] = [
     rows(StateBlock::AccelBias, &["forward", "right"], "m/s^2"),
 ];
 /// The [extra states](crate::NavState#extra-states), in their order.
-static EXTRA: [BlockRows; 7] = [
+static EXTRA: [BlockRows; 8] = [
     rows(StateBlock::BaroBias, &["up"], "m"),
     rows(StateBlock::MagBias, FORWARD_RIGHT_DOWN, "T"),
     rows(StateBlock::Wind, &["north", "east"], "m/s"),
@@ -176,6 +180,7 @@ static EXTRA: [BlockRows; 7] = [
     rows(StateBlock::GyroCalibration, CALIBRATION, ""),
     rows(StateBlock::GnssLeverArm, FORWARD_RIGHT_DOWN, "m"),
     rows(StateBlock::GnssError, NORTH_EAST_DOWN, "m"),
+    rows(StateBlock::OdometerScale, &["error"], ""),
 ];
 
 /// The states of a filter, in the order of its error state.
@@ -260,6 +265,7 @@ impl StateLayout {
             StateBlock::GyroCalibration => groups.has_calibration_of(true),
             StateBlock::GnssLeverArm => groups.lever_arm.is_some(),
             StateBlock::GnssError => groups.gnss_error.is_some(),
+            StateBlock::OdometerScale => groups.odometer_scale.is_some(),
             _ => true,
         };
         self.first.iter().chain(&EXTRA).filter(is_there)
