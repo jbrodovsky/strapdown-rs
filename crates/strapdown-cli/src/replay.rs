@@ -31,13 +31,14 @@ use std::path::Path;
 
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::{Ekf, Ukf};
+use strapdown::nalgebra::Matrix3;
 use strapdown::uom::si::f64::{Length, MagneticFluxDensity, Time};
 use strapdown::uom::si::{length, magnetic_flux_density, time};
 use strapdown::{
-    Body, CalibrationSigmas, Covariance, Estimator, FixVelocity, GnssFix, HeadingSearch, InsConfig, InsFilter,
-    MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, NavState, NavState15, NavState19, NavState21,
-    NavState33, NavState37, NavState39, Observation, Observer, Outcome, Position, SensorEvent, SensorSample,
-    StartState, StateLayout, Vec3,
+    AngularRate, Body, CalibrationSigmas, Covariance, Estimator, FixVelocity, GnssFix, HeadingSearch, InsConfig,
+    InsFilter, LinearAcceleration, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, NavState,
+    NavState15, NavState19, NavState21, NavState33, NavState37, NavState39, Observation, Observer, Outcome, Position,
+    SensorEvent, SensorSample, StartState, StateLayout, Vec3,
 };
 use strapdown_physics::VehicleId;
 
@@ -172,6 +173,14 @@ impl AnyIns {
         self.ins.layout()
     }
 
+    /// The covariances of the [accelerometer's](NavSolution::accel_bias) and the [gyroscope's](NavSolution::gyro_bias) bias, along
+    /// the axes of the body. With [`late_measurements = "delayed-horizon"`](EstimatorConfig::late_measurements) they are those of
+    /// the filter, which is a little behind the solution.
+    pub fn bias_covariances(&self) -> (Covariance<Body, LinearAcceleration>, Covariance<Body, AngularRate>) {
+        let [accel, gyro] = self.ins.bias_covariances();
+        (Covariance::from_si(accel), Covariance::from_si(gyro))
+    }
+
     /// The measurements that it can fuse, each with the states that it shows.
     pub fn observations(&self) -> impl Iterator<Item = Observation> + use<> {
         let baro = self.baro;
@@ -238,6 +247,23 @@ impl InsByKind {
         }
     }
 
+    fn bias_covariances(&self) -> [Matrix3<f64>; 2] {
+        match self {
+            Self::Ekf(ins) => bias_covariances_of(ins),
+            Self::Ukf(ins) => bias_covariances_of(ins),
+            Self::AidedEkf(ins) => bias_covariances_of(ins),
+            Self::AidedUkf(ins) => bias_covariances_of(ins),
+            Self::AirspeedEkf(ins) => bias_covariances_of(ins),
+            Self::AirspeedUkf(ins) => bias_covariances_of(ins),
+            Self::CalibratingEkf(ins) => bias_covariances_of(ins),
+            Self::CalibratingUkf(ins) => bias_covariances_of(ins),
+            Self::CalibratingAidedEkf(ins) => bias_covariances_of(ins),
+            Self::CalibratingAidedUkf(ins) => bias_covariances_of(ins),
+            Self::CalibratingAirspeedEkf(ins) => bias_covariances_of(ins),
+            Self::CalibratingAirspeedUkf(ins) => bias_covariances_of(ins),
+        }
+    }
+
     const fn estimator(&self) -> &dyn Estimator {
         match self {
             Self::Ekf(ins) => ins,
@@ -276,6 +302,15 @@ impl InsByKind {
 /// The states of the filter in an INS, which its type has.
 const fn layout_of<F: InsFilter<f64, E, N>, const E: usize, const N: usize>(_: &Search<F, E, N>) -> StateLayout {
     NavState::<f64, E, N>::layout()
+}
+
+/// The covariances of the biases of the accelerometer and the gyroscope, which every filter here has.
+fn bias_covariances_of<F: InsFilter<f64, E, N>, const E: usize, const N: usize>(
+    ins: &Search<F, E, N>,
+) -> [Matrix3<f64>; 2] {
+    let covariance = ins.best().covariance();
+    // Every filter has at least 15 states, and these are there in all.
+    [9, 12].map(|first| covariance.fixed_view::<3, 3>(first, first).into_owned())
 }
 
 /// The INS around what `filter` makes of a start, for each heading that is tried. That is only the one of `start` if

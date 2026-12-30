@@ -21,7 +21,7 @@ use strapdown_cli::parts::{Parts, PartsReport};
 use strapdown_cli::replay::{Summary, run, summary_table};
 use strapdown_cli::scenario::Scenario;
 use strapdown_cli::setup::{REPLAY_TEMPLATE, SetupError, write_new};
-use strapdown_cli::simulation::{Batch, repeat, simulate};
+use strapdown_cli::simulation::{Batch, BatchReport, repeat, simulate};
 use strapdown_cli::states::{self, FilterReport};
 
 /// Inertial navigation from recorded IMU and GNSS data.
@@ -144,6 +144,9 @@ struct SimulateArguments {
     /// Write that run to a log, replacing any file there.
     #[arg(long, value_name = "FILE.mcap", requires = "seed")]
     log: Option<PathBuf>,
+    /// Also write what the tables say to this file, replacing any file there.
+    #[arg(long, value_name = "FILE.json")]
+    json: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -268,8 +271,11 @@ fn execute(command: &Command) -> Result<Done, Box<dyn Error>> {
         },
         Command::Simulate(arguments) => {
             let scenario = Scenario::read(&arguments.scenario)?;
+            let batch = simulate_scenario(&scenario, arguments)?;
+            let json = arguments.json.as_deref();
+            json.map_or(Ok(()), |json| write_json(json, &BatchReport::from(&batch)))?;
             Done {
-                results: simulate_scenario(&scenario, arguments)?.to_string(),
+                results: batch.to_string(),
                 warnings: scenario.gaps(),
             }
         }

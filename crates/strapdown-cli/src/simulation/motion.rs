@@ -2,12 +2,16 @@
 
 use strapdown::uom::si::f64::{Length, Time};
 use strapdown::{
-    Geodetic, MagneticField, Micros, NavError, Ned, Plant, SensorEvent, SensorSource, Vec3, standard_atmosphere,
+    AngularRate, Body, Geodetic, LinearAcceleration, MagneticField, Micros, NavError, Ned, Plant, SensorEvent,
+    SensorSource, Vec3, standard_atmosphere,
 };
 use strapdown_physics::{
     AirRelative, BodyState, LocalMotion, PrescribedMotion, SensorSuite, SimulatedPlant, Stationary, Trajectory, Truth,
     Weave,
 };
+
+/// The biases of an accelerometer and a gyroscope.
+pub(super) type ImuBiases = (Vec3<Body, LinearAcceleration>, Vec3<Body, AngularRate>);
 
 /// A vehicle on a [`PrescribedMotion`], in still air. There is nothing to command. Its sensors measure when its IMU does.
 #[derive(Clone, Debug)]
@@ -78,6 +82,10 @@ impl<M: Trajectory> SimulatedPlant for Carried<M> {
             attitude: truth.attitude,
             rate: self.motion.angular_rate(self.time),
         }
+    }
+
+    fn true_imu_biases(&self) -> Option<ImuBiases> {
+        Some(self.sensors.imu_biases())
     }
 }
 

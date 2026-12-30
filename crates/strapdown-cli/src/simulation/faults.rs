@@ -3,6 +3,7 @@
 use strapdown::uom::si::{acceleration, angular_velocity, length};
 use strapdown::{Geodetic, GnssFix, ImuIncrement, Micros, NavError, SensorEvent, SensorSample, Vec3};
 
+use super::motion::ImuBiases;
 use crate::scenario::{Fault, SilentSensor};
 
 /// A fault and the time that it lasts.
@@ -78,10 +79,31 @@ pub(crate) fn move_by(fix: &mut GnssFix, [north, east, down]: [f64; 3]) -> Resul
     Ok(())
 }
 
+/// `biases` of the IMU with those that `faults` add at `now`.
+pub(super) fn biases_with(faults: &[Lasting], started: Micros, now: Micros, biases: ImuBiases) -> ImuBiases {
+    let elapsed = now.since(started).unwrap_or_default();
+    let lasting = faults.iter().filter(|fault| fault.period.contains(elapsed));
+    lasting.fold(biases, |(accel, gyro), fault| match fault.fault {
+        Fault::ImuBias {
+            accel_m_s2, gyro_rad_s, ..
+        } => {
+            let (more_accel, more_gyro) = bias(accel_m_s2, gyro_rad_s);
+            (accel + more_accel, gyro + more_gyro)
+        }
+        _ => (accel, gyro),
+    })
+}
+
+fn bias([forward, right, down]: [f64; 3], [roll, pitch, yaw]: [f64; 3]) -> ImuBiases {
+    (
+        Vec3::forward_right_down::<acceleration::meter_per_second_squared>(forward, right, down),
+        Vec3::forward_right_down::<angular_velocity::radian_per_second>(roll, pitch, yaw),
+    )
+}
+
 /// Adds a bias in m/s^2 and one in rad/s to what the IMU has measured.
-fn add_bias(increment: &mut ImuIncrement, [forward, right, down]: [f64; 3], [roll, pitch, yaw]: [f64; 3]) {
-    let accel = Vec3::forward_right_down::<acceleration::meter_per_second_squared>(forward, right, down);
-    let gyro = Vec3::forward_right_down::<angular_velocity::radian_per_second>(roll, pitch, yaw);
+fn add_bias(increment: &mut ImuIncrement, accel_m_s2: [f64; 3], gyro_rad_s: [f64; 3]) {
+    let (accel, gyro) = bias(accel_m_s2, gyro_rad_s);
     let interval = increment.interval.as_time();
     increment.velocity = increment.velocity + accel * interval;
     increment.angle = increment.angle + gyro * interval;
@@ -92,4 +114,48 @@ pub(super) fn apply(faults: &[Lasting], started: Micros, event: SensorEvent) -> 
     faults
         .iter()
         .try_fold(event, |event, fault| fault.apply(started, event))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a fault adds to a sample is what it adds to the truth, at the same times.
+    #[test]
+    fn a_bias_that_a_fault_adds_is_part_of_the_true_one() {
+        let fault = Fault::ImuBias {
+            from_s: 1.0,
+            until_s: Some(2.0),
+            accel_m_s2: [0.1, 0.2, 0.3],
+            gyro_rad_s: [0.01, 0.02, 0.03],
+        };
+        let faults = [Lasting::new(fault).unwrap()];
+        let started = Micros(5_000_000);
+        let interval = Micros(10_000);
+        for (now, is_there) in [
+            (6_000_000, false),
+            (6_010_000, true),
+            (7_000_000, true),
+            (7_010_000, false),
+        ] {
+            let now = Micros(now);
+            let mut increment = ImuIncrement {
+                velocity: Vec3::zeros(),
+                angle: Vec3::zeros(),
+                interval,
+            };
+            let event = SensorEvent {
+                measured_at: now,
+                available_at: now,
+                sample: SensorSample::Imu(increment),
+            };
+            if let Some(SensorSample::Imu(after)) = apply(&faults, started, event).map(|event| event.sample) {
+                increment = after;
+            }
+            let (accel, gyro) = biases_with(&faults, started, now, (Vec3::zeros(), Vec3::zeros()));
+            assert_eq!(accel != Vec3::zeros(), is_there, "{now:?}");
+            assert_eq!(increment.velocity, accel * interval.as_time());
+            assert_eq!(increment.angle, gyro * interval.as_time());
+        }
+    }
 }

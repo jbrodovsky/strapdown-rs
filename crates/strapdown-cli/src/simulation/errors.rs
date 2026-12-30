@@ -7,6 +7,9 @@ use strapdown::uom::si::{angle, length, velocity};
 use strapdown::{Geodetic, NavError, NavSolution};
 use strapdown_physics::BodyState;
 
+use super::motion::ImuBiases;
+use crate::replay::AnyIns;
+
 /// The errors of a solution at one moment, along north, east and down, in SI units. That of the attitude is the rotation
 /// about these axes that is left.
 #[derive(Clone, Copy, Debug)]
@@ -14,34 +17,54 @@ pub(super) struct Offsets {
     position: Vector3<f64>,
     velocity: Vector3<f64>,
     attitude: Vector3<f64>,
+    /// Of the biases of the accelerometer and the gyroscope along the axes of the body, if the truth is known.
+    biases: Option<[Vector3<f64>; 2]>,
 }
 
 impl Offsets {
-    pub(super) fn new(solution: &NavSolution, truth: &BodyState) -> Result<Self, NavError> {
+    pub(super) fn new(solution: &NavSolution, truth: &BodyState, biases: Option<ImuBiases>) -> Result<Self, NavError> {
         let to_ned = Geodetic::from_ecef(&solution.position)?.ned_to_ecef().inverse();
         let turn = (to_ned * truth.attitude) * (to_ned * solution.attitude).inverse();
         Ok(Self {
             position: *(to_ned * (truth.position - solution.position)).si(),
             velocity: *(to_ned * (truth.velocity - solution.velocity)).si(),
             attitude: turn.raw().scaled_axis(),
+            biases: biases
+                .map(|(accel, gyro)| [*(accel - solution.accel_bias).si(), *(gyro - solution.gyro_bias).si()]),
         })
     }
 
-    /// The squares of the errors by the uncertainties that `solution` states: the normalised estimation error squared
-    /// (NEES).
-    pub(super) fn nees(&self, solution: &NavSolution) -> Result<Nees, NavError> {
+    /// How large they are.
+    pub(super) fn sizes(&self) -> ErrorSizes {
+        ErrorSizes {
+            position: Length::new::<length::meter>(self.position.norm()),
+            velocity: Velocity::new::<velocity::meter_per_second>(self.velocity.norm()),
+            attitude: Angle::new::<angle::radian>(self.attitude.norm()),
+        }
+    }
+
+    /// The squares of the errors by the uncertainties that `estimator` states with its `solution`: the normalised estimation error
+    /// squared (NEES).
+    pub(super) fn nees(&self, solution: &NavSolution, estimator: &AnyIns) -> Result<Nees, NavError> {
         let nees = |error: &Vector3<f64>, covariance: &SMatrix<f64, 3, 3>| {
             consistency::nees(&Vector3::zeros(), covariance, error)
+        };
+        let (accel, gyro) = estimator.bias_covariances();
+        let of_bias = |index: usize, covariance| {
+            let error = self.biases.and_then(|biases| biases.get(index).copied());
+            error.map(|error| nees(&error, covariance)).transpose()
         };
         Ok(Nees {
             position: nees(&self.position, solution.position_covariance.si())?,
             velocity: nees(&self.velocity, solution.velocity_covariance.si())?,
             attitude: nees(&self.attitude, solution.attitude_covariance.si())?,
+            accel_bias: of_bias(0, accel.si())?,
+            gyro_bias: of_bias(1, gyro.si())?,
         })
     }
 }
 
-/// The normalised estimation error squared of three parts of a solution. Each has three degrees of freedom: over many runs
+/// The normalised estimation error squared of the parts of a solution. Each has three degrees of freedom: over many runs
 /// of an estimator that is as wrong as it says, it averages 3.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Nees {
@@ -51,6 +74,22 @@ pub struct Nees {
     pub velocity: f64,
     /// Of the attitude.
     pub attitude: f64,
+    /// Of the accelerometer's bias, if the vehicle knows the [true one](strapdown_physics::SimulatedPlant::true_imu_biases). That
+    /// includes what a [fault](crate::scenario::Fault::ImuBias) adds, and not the scale errors.
+    pub accel_bias: Option<f64>,
+    /// Of the gyroscope's bias, as that of the accelerometer's.
+    pub gyro_bias: Option<f64>,
+}
+
+/// How large the errors of a solution are at one moment, in space.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ErrorSizes {
+    /// The distance from the true position.
+    pub position: Length,
+    /// The difference to the true velocity.
+    pub velocity: Velocity,
+    /// The angle of the rotation from the estimated attitude to the true one.
+    pub attitude: Angle,
 }
 
 /// What an error was over a run.
@@ -115,6 +154,7 @@ impl Collected {
             position,
             velocity,
             attitude,
+            ..
         } = offsets;
         self.count += 1.0;
         self.horizontal.add(position.xy().norm_squared());
