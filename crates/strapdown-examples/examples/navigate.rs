@@ -69,6 +69,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(6.0),
         mag_bias: MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.0),
         wind: WindWalk::LIGHT_TURBULENCE,
+        blocks: strapdown::BlockNoise::DEFAULT,
     };
     // The defaults are for a real receiver, whose errors last. Those simulated here are new in every fix, so the uncertainty of
     // the position comes out too large. `LastingGnssError::NONE` would make it right.

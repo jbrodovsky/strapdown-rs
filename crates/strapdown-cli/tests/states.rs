@@ -291,4 +291,6 @@ fn the_command_takes_a_part_of_the_calibration_and_refuses_it_beside_the_whole()
     assert!(!twice.status.success());
     let error = String::from_utf8_lossy(&twice.stderr);
     assert!(error.contains("don't go together"), "{error}");
+    let lasting = strapdown(&["states", config, "--blocks", "gnss_lever_arm,gnss_error"]).unwrap();
+    assert!(String::from_utf8_lossy(&lasting.stdout).contains("15 states"));
 }

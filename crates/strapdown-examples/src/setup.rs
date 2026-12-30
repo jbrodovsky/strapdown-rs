@@ -95,6 +95,7 @@ pub fn ins_config() -> InsConfig {
             baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(6.0),
             mag_bias: MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.0),
             wind: WindWalk::LIGHT_TURBULENCE,
+            blocks: strapdown::BlockNoise::DEFAULT,
         })
     }
 }

@@ -111,6 +111,7 @@ pub(crate) fn some_noise() -> InsNoise {
         baro_bias: BaroBiasWalk::from_si(0.0),
         mag_bias: MagBiasWalk::from_si(0.0),
         wind: WindWalk::from_si(0.0),
+        blocks: crate::BlockNoise::DEFAULT,
     }
 }
 
@@ -168,6 +169,20 @@ fn the_error_of_the_lever_arm_is_named_in_metres() {
     assert_eq!(StateBlock::GnssLeverArm.name(), "GNSS lever arm");
     assert_eq!(StateBlock::GnssLeverArm.needed_by(), Some("GNSS receiver"));
     assert!(!NavState15::<f64>::layout().has(StateBlock::GnssLeverArm));
+}
+
+#[test]
+fn the_lasting_error_of_the_gnss_position_is_named_along_north_east_and_down() {
+    let layout = NavState::<f64, 6, 15, { blocks::GNSS_LEVER_ARM | blocks::GNSS_ERROR }>::layout();
+    let named: Vec<_> = layout
+        .states()
+        .filter(|state| state.block == StateBlock::GnssError)
+        .map(|state| (state.index, state.component, state.unit))
+        .collect();
+    assert_eq!(named, [(12, "north", "m"), (13, "east", "m"), (14, "down", "m")]);
+    assert_eq!(StateBlock::GnssError.name(), "GNSS error");
+    assert_eq!(StateBlock::GnssError.needed_by(), Some("GNSS receiver"));
+    assert!(!NavState15::<f64>::layout().has(StateBlock::GnssError));
 }
 
 #[test]

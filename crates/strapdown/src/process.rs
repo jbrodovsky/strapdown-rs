@@ -8,9 +8,12 @@
 //! implementation: position, velocity, attitude, accelerometer bias, gyroscope bias, extra states. The
 //! noise and the Jacobians are in its SI units.
 
+use core::marker::PhantomData;
+
 use estimate::FilterError;
 use estimate::model::{GaussianProcess, LinearizeProcess, ProcessModel};
 use nalgebra::{Matrix3, RealField, SMatrix};
+use uom::si::f64::{Length, Time};
 
 use crate::error::check_zero_or_more;
 use crate::state::{Groups, narrow, sensor_errors};
@@ -40,6 +43,7 @@ use crate::{
 ///     baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(6.0),
 ///     mag_bias: MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.0),
 ///     wind: WindWalk::LIGHT_TURBULENCE,
+///     blocks: strapdown::BlockNoise::DEFAULT,
 /// };
 /// assert_eq!(noise.baro_bias.si(), 0.1);
 /// ```
@@ -82,6 +86,101 @@ pub struct InsNoise {
     /// per root second was 3 to 4 times as wrong as it said. [`WindWalk::LIGHT_TURBULENCE`] is a good start. A filter without
     /// [states](NavState#extra-states) for the wind ignores this.
     pub wind: WindWalk,
+    /// The noise of the [blocks](crate::blocks) that have no field here. `BlockNoise::DEFAULT` is right for a filter
+    /// without them.
+    pub blocks: BlockNoise,
+}
+
+/// How the [blocks](crate::blocks) of a state change that [`InsNoise`] has no field of its own for. A filter without a
+/// block ignores what is here for it.
+///
+/// Write `..BlockNoise::DEFAULT` for the rest, so that your code still compiles when a new block brings a field.
+///
+/// # Examples
+///
+/// A receiver whose error wanders by 3 m and is another after ten minutes:
+///
+/// ```
+/// use strapdown::uom::si::f64::{Length, Time};
+/// use strapdown::uom::si::{length, time};
+/// use strapdown::{BlockNoise, GaussMarkov};
+///
+/// let noise = BlockNoise {
+///     gnss_error: GaussMarkov {
+///         deviation: Length::new::<length::meter>(3.0),
+///         time_constant: Time::new::<time::minute>(10.0),
+///     },
+///     ..BlockNoise::DEFAULT
+/// };
+/// assert!(noise.gnss_error.kept_over(Time::new::<time::minute>(10.0)) < 0.37);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BlockNoise {
+    /// The [lasting error of the GNSS position](crate::blocks::GNSS_ERROR) along north, east and down. The default
+    /// is 1.5 m that last 5 minutes.
+    ///
+    /// **It has to be less than what the receiver states of a fix.** A receiver that changes between metres and centimetres,
+    /// as with RTK, has no one deviation that is right. While it states 2 cm, a filter with the default holds each fix to be
+    /// off by 1.5 m, 75 times as much. [`GnssFix::states_less_than`](crate::GnssFix::states_less_than) finds such fixes. For
+    /// such a receiver, leave the block out.
+    pub gnss_error: GaussMarkov<Length>,
+}
+
+impl BlockNoise {
+    /// What [`Default`] gives, for a constant.
+    pub const DEFAULT: Self = Self {
+        gnss_error: GaussMarkov {
+            deviation: Length {
+                dimension: PhantomData,
+                units: PhantomData,
+                value: 1.5,
+            },
+            time_constant: Time {
+                dimension: PhantomData,
+                units: PhantomData,
+                value: 300.0,
+            },
+        },
+    };
+
+    /// By how much the lasting error of the GNSS position shrinks over `seconds`, and the variance that the same time
+    /// adds to it (Groves equations 14.84 and 14.85), with the place of its states: `None` in a state without them.
+    fn of_gnss_error<const N: usize, const B: u32>(&self, seconds: f64) -> Option<(usize, f64, f64)> {
+        let start = Groups::chosen::<N, B>().gnss_error?;
+        let kept = self.gnss_error.kept_over(Time::new::<uom::si::time::second>(seconds));
+        let deviation = self.gnss_error.deviation.value;
+        Some((start, kept, deviation * deviation * (1.0 - kept * kept)))
+    }
+}
+
+impl Default for BlockNoise {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// A quantity that wanders about zero and forgets where it was: a first-order Gauss-Markov process (Groves section
+/// 14.2.6).
+///
+/// After the time constant, 37 % of what it was is left. In the long run it is `deviation` away from zero.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GaussMarkov<Q> {
+    /// Its standard deviation in the long run.
+    pub deviation: Q,
+    /// How long it takes to fall to 37 %. With zero it forgets at once, and is another in
+    /// each step.
+    pub time_constant: Time,
+}
+
+impl<Q> GaussMarkov<Q> {
+    /// The part of it that is left after `interval`: 1 after no time, and 0 if the time constant is not more than zero.
+    pub fn kept_over(&self, interval: Time) -> f64 {
+        if self.time_constant.value > 0.0 {
+            libm::exp(-interval.value / self.time_constant.value)
+        } else {
+            0.0
+        }
+    }
 }
 
 impl InsNoise {
@@ -95,6 +194,11 @@ impl InsNoise {
             (self.baro_bias.si(), "barometer bias walk"),
             (self.mag_bias.si(), "magnetometer bias walk"),
             (self.wind.si(), "wind walk"),
+            (self.blocks.gnss_error.deviation.value, "lasting GNSS error"),
+            (
+                self.blocks.gnss_error.time_constant.value,
+                "time constant of the lasting GNSS error",
+            ),
         ];
         densities
             .into_iter()
@@ -112,7 +216,12 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> Gaussian
     for InsNoise
 {
     fn transition(&self, state: &NavState<T, E, N, B>, motion: &Motion) -> NavState<T, E, N, B> {
-        mechanize(state, motion)
+        let moved = mechanize(state, motion);
+        let decay = self.blocks.of_gnss_error::<N, B>(motion.duration.value);
+        match (decay, moved.gnss_error()) {
+            (Some((_, kept, _)), Some(error)) => moved.with_gnss_error(error * kept),
+            _ => moved,
+        }
     }
 
     fn process_noise(&self, _: &NavState<T, E, N, B>, motion: &Motion) -> SMatrix<T, N, N> {
@@ -130,7 +239,11 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> Lineariz
         motion: &Motion,
     ) -> Result<SMatrix<T, N, N>, FilterError> {
         let () = NavState::<T, E, N, B>::DIMENSIONS_AGREE;
-        Ok(ins_jacobian::<OnEarth, T, E, N, B>(state, motion).map(narrow))
+        let mut jacobian = ins_jacobian::<OnEarth, T, E, N, B>(state, motion);
+        if let Some((start, kept, _)) = self.blocks.of_gnss_error::<N, B>(motion.duration.value) {
+            jacobian.fixed_view_mut::<3, 3>(start, start).fill_diagonal(kept);
+        }
+        Ok(jacobian.map(narrow))
     }
 }
 
@@ -175,6 +288,9 @@ pub(crate) fn noise_matrix<const N: usize, const B: u32>(densities: &InsNoise, s
         noise
             .fixed_view_mut::<2, 2>(start, start)
             .fill_diagonal(variance(densities.wind.si()));
+    }
+    if let Some((start, _, added)) = densities.blocks.of_gnss_error::<N, B>(seconds) {
+        noise.fixed_view_mut::<3, 3>(start, start).fill_diagonal(added);
     }
     noise
 }
@@ -358,6 +474,7 @@ pub(crate) fn sample_of<const E: usize, const N: usize, const B: u32>() -> NavSt
         .with_gnss_lever_arm(crate::Vec3::forward_right_down::<uom::si::length::meter>(
             0.2, -0.1, 0.3,
         ))
+        .with_gnss_error(crate::Vec3::north_east_down::<uom::si::length::meter>(1.2, -0.7, 2.1))
 }
 
 /// How far to move the state with this `index` of a state with the blocks of the list `B`, to take a difference.
@@ -412,7 +529,8 @@ macro_rules! assert_jacobian_matches {
     ($name:expr, $model:expr) => {{
         use $crate::blocks::{GYRO_BIAS, NONE, STANDARD, WIND};
         use $crate::process::{
-            MOST_BUT_GYRO_BIAS, PARTS_OF_THE_CALIBRATION, WITH_THE_LEVER_ARM, assert_jacobian_matches_in as check,
+            MOST_BUT_GYRO_BIAS, PARTS_OF_THE_CALIBRATION, WITH_THE_GNSS_ERROR, WITH_THE_LEVER_ARM,
+            assert_jacobian_matches_in as check,
         };
         let (name, model) = ($name, $model);
         check::<_, _, 24, 39, STANDARD>(name, model);
@@ -421,6 +539,7 @@ macro_rules! assert_jacobian_matches {
         check::<_, _, 21, 33, MOST_BUT_GYRO_BIAS>(name, model);
         check::<_, _, 9, 24, PARTS_OF_THE_CALIBRATION>(name, model);
         check::<_, _, 3, 18, WITH_THE_LEVER_ARM>(name, model);
+        check::<_, _, 6, 18, WITH_THE_GNSS_ERROR>(name, model);
     }};
 }
 #[cfg(test)]
@@ -443,6 +562,11 @@ pub(crate) const PARTS_OF_THE_CALIBRATION: u32 = crate::blocks::ACCEL_BIAS
 #[cfg(test)]
 pub(crate) const WITH_THE_LEVER_ARM: u32 =
     crate::blocks::ACCEL_BIAS | crate::blocks::GYRO_BIAS | crate::blocks::GNSS_LEVER_ARM;
+
+/// A list with the lasting error of the GNSS position and the error of the lever arm, beside the bias of the gyroscope.
+#[cfg(test)]
+pub(crate) const WITH_THE_GNSS_ERROR: u32 =
+    crate::blocks::GYRO_BIAS | crate::blocks::GNSS_LEVER_ARM | crate::blocks::GNSS_ERROR;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -470,6 +594,7 @@ pub(crate) mod tests {
         baro_bias: BaroBiasWalk::from_si(0.2),
         mag_bias: MagBiasWalk::from_si(3e-8),
         wind: WindWalk::from_si(0.3),
+        blocks: crate::BlockNoise::DEFAULT,
     };
 
     fn motion() -> Motion {
@@ -596,12 +721,88 @@ pub(crate) mod tests {
             };
             let mut step = SVector::<f64, N>::zeros();
             step[index] = size;
-            let forward = mechanize(&start.boxplus(&step), &motion());
-            let backward = mechanize(&start.boxplus(&-step), &motion());
+            let forward = NOISE.transition(&start.boxplus(&step), &motion());
+            let backward = NOISE.transition(&start.boxplus(&-step), &motion());
             let column = forward.boxminus(&backward) / (2.0 * size);
             let error = (analytic.column(index) - column).amax();
             assert!(error < 2e-5, "column {index} of {N}: largest difference {error:e}");
         }
+    }
+
+    /// A lasting error of the GNSS position that is 3 m in the long run and falls to 37 % in a minute.
+    fn with_a_lasting_error() -> InsNoise {
+        InsNoise {
+            blocks: crate::BlockNoise {
+                gnss_error: crate::GaussMarkov {
+                    deviation: uom::si::f64::Length::new::<uom::si::length::meter>(3.0),
+                    time_constant: Time::new::<uom::si::time::second>(60.0),
+                },
+            },
+            ..NOISE
+        }
+    }
+
+    #[test]
+    fn a_lasting_gnss_error_fades_and_gets_back_what_it_lost() {
+        type State = NavState<f64, 3, 12, { blocks::GNSS_ERROR }>;
+        let noise = with_a_lasting_error();
+        let start: State = sample_of();
+        let seconds = motion().duration.value;
+        let kept = libm::exp(-seconds / 60.0);
+        let before = start.gnss_error().unwrap();
+        let after = noise.transition(&start, &motion()).gnss_error().unwrap();
+        assert!((*after.si() - *before.si() * kept).amax() < 1e-15);
+        let jacobian: SMatrix<f64, 12, 12> = noise.transition_jacobian(&start, &motion()).unwrap();
+        let added: SMatrix<f64, 12, 12> = noise.process_noise(&start, &motion());
+        for state in 9..12 {
+            assert!((jacobian[(state, state)] - kept).abs() < 1e-15);
+            assert!((added[(state, state)] - 9.0 * (1.0 - kept * kept)).abs() < 1e-15);
+            // In the long run it is as uncertain as it is said to be, whatever it started with.
+            let settled = (0..200_000).fold(0.0, |variance, _| kept * kept * variance + added[(state, state)]);
+            assert!((settled - 9.0_f64).abs() < 1e-6, "{settled}");
+        }
+        // Nothing else of the state or of the noise knows of it.
+        let plain = mechanize(&start, &motion());
+        assert_eq!(noise.transition(&start, &motion()).with_gnss_error(before), plain);
+        assert_eq!(
+            added.fixed_view::<9, 9>(0, 0),
+            NOISE.process_noise(&start, &motion()).fixed_view::<9, 9>(0, 0)
+        );
+    }
+
+    #[test]
+    fn a_lasting_error_without_a_time_is_new_in_every_step() {
+        let noise = InsNoise {
+            blocks: crate::BlockNoise {
+                gnss_error: crate::GaussMarkov {
+                    time_constant: Time::default(),
+                    ..with_a_lasting_error().blocks.gnss_error
+                },
+            },
+            ..NOISE
+        };
+        let start: NavState<f64, 3, 12, { blocks::GNSS_ERROR }> = sample_of();
+        let after = noise.transition(&start, &motion());
+        assert_eq!(after.gnss_error(), Some(crate::Vec3::zeros()));
+        let added: SMatrix<f64, 12, 12> = noise.process_noise(&start, &motion());
+        assert!((added[(9, 9)] - 9.0_f64).abs() < 1e-15);
+        assert!(noise.check().is_ok());
+        let negative = InsNoise {
+            blocks: crate::BlockNoise {
+                gnss_error: crate::GaussMarkov {
+                    deviation: uom::si::f64::Length::new::<uom::si::length::meter>(-1.0),
+                    ..crate::BlockNoise::DEFAULT.gnss_error
+                },
+            },
+            ..NOISE
+        };
+        assert_eq!(
+            negative.check(),
+            Err(crate::NavError::Invalid {
+                what: "lasting GNSS error"
+            })
+        );
+        assert_eq!(crate::BlockNoise::default(), crate::BlockNoise::DEFAULT);
     }
 
     #[test]
@@ -614,6 +815,8 @@ pub(crate) mod tests {
         check_jacobian::<21, 33, { blocks::GYRO_BIAS | blocks::MAG_BIAS | blocks::IMU_CALIBRATION }>();
         check_jacobian::<3, 12, { blocks::GYRO_SCALE }>();
         check_jacobian::<3, 18, { super::WITH_THE_LEVER_ARM }>();
+        check_jacobian::<6, 18, { super::WITH_THE_GNSS_ERROR }>();
+        check_jacobian::<3, 12, { blocks::GNSS_ERROR }>();
         check_jacobian::<6, 15, { blocks::WIND | blocks::BARO_BIAS | blocks::GNSS_LEVER_ARM }>();
         check_jacobian::<6, 15, { blocks::ACCEL_MISALIGNMENT }>();
         check_jacobian::<9, 24, { super::PARTS_OF_THE_CALIBRATION }>();

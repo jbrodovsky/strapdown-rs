@@ -336,6 +336,7 @@ pub fn score_withheld(config: &EstimatorConfig, log: &Path, withhold: Withhold) 
 ///     baro_bias: BaroBiasWalk::from_si(0.0),
 ///     mag_bias: MagBiasWalk::from_si(0.0),
 ///     wind: WindWalk::LIGHT_TURBULENCE,
+///     blocks: strapdown::BlockNoise::DEFAULT,
 /// };
 /// let log = Path::new("drive.mcap");
 /// let score = score_estimator("ekf, no reset", log, Withhold::None, Micros(0), Vec3::zeros(), |start| {
