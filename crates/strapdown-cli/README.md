@@ -173,7 +173,7 @@ key or part is an error, and nothing runs.
 | | `gyro_noise_rad_s_per_sqrt_hz` | gyroscope noise, rad/s/√Hz | that of `imu`, or 1e-3 |
 | | `accel_bias_walk_m_s2_per_sqrt_s` | random walk of the accelerometer bias, m/s²/√s | that of `imu` if it is known, or 1e-3 |
 | | `gyro_bias_walk_rad_s_per_sqrt_s` | random walk of the gyroscope bias, rad/s/√s | that of `imu` if it is known, or 1e-5 |
-| | `gnss_scale` | factor on the standard deviations that the receiver states, for position and velocity | 1.0 |
+| | `gnss_scale` | factor on the standard deviations that each receiver states, for position and velocity. The sources 1 and 2 are receivers, as under `scheme`, and other sources stay as they are | 1.0 |
 | | `gnss_lasting_error_ned_m` | how far off the receiver is for longer than one fix, m along north, east and down. It is added to the stated uncertainty of the position, and changes nothing else. `[0, 0, 0]` is right for a simulated receiver without `lasting` or `sky` | what the receiver states of its fixes |
 | | `gnss_timing_error_s` | how far the time of a fix may be off without the receiver saying so, s. It makes the position less sure along the way of a fast vehicle. 0.03 is a good start for an aircraft | 0 |
 | | `gnss_unmodeled_velocity_m_s` | how far the velocity of a fix is off for reasons that the receiver doesn't state, m/s along each axis. 0.3 is a good start for an aircraft | 0 |
