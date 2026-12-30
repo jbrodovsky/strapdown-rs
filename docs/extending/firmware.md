@@ -113,26 +113,26 @@ These are the numbers of 30 December 2026:
 
 | INS | Error state | Late measurements | Fixes | Mean step, million instructions | Worst step | Of 1.92 million | Flash, kB | Navigation, kB | Held, kB | Stack to start, kB | Stack to step, kB | RAM of 512 kB |
 | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | `f64` | on time |  | 0.03 | 0.28 | 15 % | 190 | 11 | 11 | 16 | 26 | 7 % |
-| 1 | `f64` | delayed horizon |  | 0.04 | 0.30 | 16 % | 205 | 22 | 22 | 24 | 38 | 12 % |
-| 1 | `f32` | on time |  | 0.03 | 0.25 | 13 % | 182 | 10 | 10 | 13 | 24 | 7 % |
-| 1 | `f32` | delayed horizon |  | 0.03 | 0.27 | 14 % | 197 | 19 | 19 | 18 | 29 | 9 % |
-| 2 | `f64` | on time | at once | 0.07 | 0.61 | 32 % | 203 | 27 | 30 | 16 | 28 | 11 % |
-| 2 | `f64` | on time | spread | 0.07 | 0.35 | 18 % | 203 | 27 | 30 | 16 | 30 | 12 % |
-| 2 | `f64` | delayed horizon | at once | 0.08 | 0.63 | 33 % | 219 | 48 | 51 | 24 | 40 | 18 % |
-| 2 | `f64` | delayed horizon | spread | 0.08 | 0.38 | 20 % | 219 | 48 | 51 | 24 | 41 | 18 % |
-| 2 | `f32` | on time | at once | 0.06 | 0.56 | 29 % | 197 | 24 | 26 | 13 | 27 | 10 % |
-| 2 | `f32` | on time | spread | 0.06 | 0.33 | 17 % | 197 | 24 | 26 | 13 | 28 | 11 % |
-| 2 | `f32` | delayed horizon | at once | 0.08 | 0.56 | 29 % | 212 | 43 | 46 | 20 | 32 | 15 % |
-| 2 | `f32` | delayed horizon | spread | 0.08 | 0.35 | 18 % | 212 | 43 | 46 | 20 | 33 | 15 % |
-| 3 | `f64` | on time | at once | 0.10 | 0.92 | 48 % | 205 | 40 | 45 | 16 | 28 | 14 % |
-| 3 | `f64` | on time | spread | 0.10 | 0.37 | 19 % | 205 | 40 | 45 | 16 | 30 | 15 % |
-| 3 | `f64` | delayed horizon | at once | 0.12 | 0.94 | 49 % | 221 | 72 | 77 | 24 | 40 | 23 % |
-| 3 | `f64` | delayed horizon | spread | 0.12 | 0.39 | 20 % | 221 | 72 | 77 | 24 | 41 | 23 % |
-| 3 | `f32` | on time | at once | 0.09 | 0.84 | 44 % | 199 | 35 | 40 | 13 | 27 | 13 % |
-| 3 | `f32` | on time | spread | 0.10 | 0.34 | 18 % | 199 | 35 | 40 | 13 | 28 | 13 % |
-| 3 | `f32` | delayed horizon | at once | 0.11 | 0.84 | 44 % | 214 | 64 | 69 | 20 | 32 | 20 % |
-| 3 | `f32` | delayed horizon | spread | 0.12 | 0.36 | 19 % | 214 | 64 | 69 | 20 | 33 | 20 % |
+| 1 | `f64` | on time |  | 0.03 | 0.28 | 15 % | 193 | 8 | 8 | 16 | 26 | 7 % |
+| 1 | `f64` | delayed horizon |  | 0.03 | 0.30 | 16 % | 209 | 19 | 19 | 22 | 38 | 11 % |
+| 1 | `f32` | on time |  | 0.03 | 0.25 | 13 % | 188 | 7 | 7 | 13 | 24 | 6 % |
+| 1 | `f32` | delayed horizon |  | 0.03 | 0.27 | 14 % | 203 | 16 | 16 | 16 | 29 | 9 % |
+| 2 | `f64` | on time | at once | 0.07 | 0.61 | 32 % | 208 | 21 | 24 | 16 | 29 | 10 % |
+| 2 | `f64` | on time | spread | 0.07 | 0.35 | 18 % | 208 | 21 | 24 | 16 | 30 | 11 % |
+| 2 | `f64` | delayed horizon | at once | 0.08 | 0.63 | 33 % | 224 | 43 | 46 | 22 | 40 | 17 % |
+| 2 | `f64` | delayed horizon | spread | 0.08 | 0.38 | 20 % | 224 | 43 | 46 | 22 | 42 | 17 % |
+| 2 | `f32` | on time | at once | 0.06 | 0.56 | 29 % | 203 | 18 | 21 | 13 | 27 | 9 % |
+| 2 | `f32` | on time | spread | 0.06 | 0.33 | 17 % | 203 | 18 | 21 | 13 | 28 | 10 % |
+| 2 | `f32` | delayed horizon | at once | 0.08 | 0.56 | 29 % | 218 | 37 | 40 | 17 | 32 | 14 % |
+| 2 | `f32` | delayed horizon | spread | 0.08 | 0.35 | 18 % | 218 | 37 | 40 | 17 | 33 | 14 % |
+| 3 | `f64` | on time | at once | 0.10 | 0.92 | 48 % | 210 | 32 | 37 | 16 | 29 | 13 % |
+| 3 | `f64` | on time | spread | 0.10 | 0.37 | 19 % | 210 | 32 | 37 | 16 | 30 | 13 % |
+| 3 | `f64` | delayed horizon | at once | 0.12 | 0.94 | 49 % | 226 | 64 | 69 | 22 | 40 | 21 % |
+| 3 | `f64` | delayed horizon | spread | 0.12 | 0.39 | 20 % | 226 | 64 | 69 | 22 | 42 | 22 % |
+| 3 | `f32` | on time | at once | 0.09 | 0.84 | 44 % | 205 | 27 | 32 | 13 | 27 | 12 % |
+| 3 | `f32` | on time | spread | 0.10 | 0.34 | 18 % | 205 | 27 | 32 | 13 | 28 | 12 % |
+| 3 | `f32` | delayed horizon | at once | 0.11 | 0.84 | 44 % | 220 | 56 | 61 | 17 | 32 | 18 % |
+| 3 | `f32` | delayed horizon | spread | 0.12 | 0.36 | 19 % | 220 | 56 | 61 | 17 | 33 | 18 % |
 
 - **The worst step** is the one with a fix, a pressure and a magnetic field at once. An STM32H7 at 480 MHz has 1.92 million
   cycles for a step of 4 ms. QEMU counts instructions and not cycles: a Cortex-M7 does up to two instructions in a cycle,
@@ -140,9 +140,9 @@ These are the numbers of 30 December 2026:
 - **The flash** is that of the firmware less the 18 kB of one that makes the same measurements and doesn't navigate.
   It is built as fast code (`opt-level = 3` with link-time optimisation, the profile `firmware` of the workspace).
 - **The navigation** is `size_of` all INS together, and what chooses between them: what a firmware keeps in statics.
-  More than half of an INS without a history is room for [measurements that wait](../navigation/late-fixes.md): 6.1 of
-  11.2 kB, for four of each sensor. Where the IMU is much faster than every other sensor, two are enough:
-  `ins.with_room_ahead::<2>(|_| {})` gives 3 kB of it back for each INS.
+  Two fifths of an INS without a history are room for [measurements that wait](../navigation/late-fixes.md): 3.4 of
+  8.5 kB, for four of each sensor. Where the IMU is much faster than every other sensor, two are enough:
+  `ins.with_room_ahead::<2>(|_| {})` gives 1.7 kB of it back for each INS.
 - **The stack** is what was used beyond that, found by painting it. A step needs the same for one INS as for three, as
   they take turns.
 - **The start needs the stack for one INS,** however many there are, [if each stays where it was
@@ -153,7 +153,7 @@ These are the numbers of 30 December 2026:
   gate refuses a measurement and no IMU is switched. Why the difference is as large as it is wasn't found.
 - **`f32` for the error state** saves a tenth of the instructions and of the stack of a step, and little of the
   flash and of the navigation itself.
-- **A delayed horizon** doubles the bytes of an INS. It moves the cost of a fix to a later step and doesn't raise the worst
+- **A delayed horizon** more than doubles the bytes of an INS. It moves the cost of a fix to a later step and doesn't raise the worst
   one.
 - **Fixes that are spread** ([`RedundancyConfig::spread_fixes`](../navigation/several-imus.md#the-longest-step)) bring the
   worst step of three INS down from 49 % of the budget to 20 %, a little more than that of one. The mean step is
