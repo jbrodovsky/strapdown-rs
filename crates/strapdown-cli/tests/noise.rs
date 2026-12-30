@@ -556,8 +556,8 @@ fn a_unit_gives_the_lines_for_a_config_and_for_a_part() {
     let gyro = settings("deg/h");
     for line in [
         "gyro_noise_rad_s_per_sqrt_hz = 2.91e-5",
-        "# gyro_bias_walk_rad_s_per_sqrt_s: the points don't show it",
-        "[gyro]",
+        "# gyro_bias_walk_rad_s_per_sqrt_s: the points don't show it. It is below ",
+        "`[imu.gyro]` of an `[[imu]]`",
         "angular_random_walk_deg_per_sqrt_h = 1.00e-1",
         "bias_instability_deg_h = 7.98e-1",
     ] {
@@ -567,7 +567,7 @@ fn a_unit_gives_the_lines_for_a_config_and_for_a_part() {
     let accel = settings("ug");
     for line in [
         "accel_noise_m_s2_per_sqrt_hz = 5.89e-5",
-        "[accel]",
+        "`[imu.accel]` of an `[[imu]]`",
         "velocity_random_walk_m_s_per_sqrt_h = 3.53e-3",
         "bias_instability_ug = 7.98e-1",
     ] {
@@ -578,6 +578,28 @@ fn a_unit_gives_the_lines_for_a_config_and_for_a_part() {
     assert!(settings("rad/s").contains("gyro_noise_rad_s_per_sqrt_hz = 6.00e0"));
     assert!(settings("m/s^2").contains("accel_noise_m_s2_per_sqrt_hz = 6.00e0"));
     assert!(settings("deg/s").contains("angular_random_walk_deg_per_sqrt_h = 3.60e2"));
+}
+
+#[test]
+fn the_json_of_points_says_their_unit_if_one_was_given() {
+    let folder = folder("unit-json");
+    let (csv, json) = (folder.join("points.csv"), folder.join("points.json"));
+    fs::write(&csv, PLOT).unwrap();
+    let run = |unit: &[&str]| {
+        let command = &mut Command::new(env!("CARGO_BIN_EXE_strapdown"));
+        let output = command
+            .args(["noise", "--points"])
+            .arg(&csv)
+            .arg("--json")
+            .arg(&json)
+            .args(unit)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        read_json(&json)
+    };
+    assert_eq!(run(&["--unit", "ug"])["unit"], "ug");
+    assert!(run(&[]).get("unit").is_none());
 }
 
 #[test]

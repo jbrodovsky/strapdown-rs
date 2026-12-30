@@ -8,7 +8,7 @@ use strapdown::uom::si::f64::Time;
 use strapdown::uom::si::time;
 
 use super::{AxisAllan, NoiseError, cell};
-use crate::allan::{self, AllanPoint, Kind, Lack, fit};
+use crate::allan::{self, AllanPoint, Amount, Kind, Lack, fit, floor_of};
 use crate::table::table;
 
 /// How well a point can be read off a plot, as a share of it, if its row doesn't say.
@@ -150,6 +150,18 @@ impl PointsUnit {
         )
     }
 
+    /// As it is written after `--unit`.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::DegreesPerHour => "deg/h",
+            Self::DegreesPerSecond => "deg/s",
+            Self::RadiansPerSecond => "rad/s",
+            Self::MicroG => "ug",
+            Self::MilliG => "mg",
+            Self::MetersPerSecondSquared => "m/s^2",
+        }
+    }
+
     /// How many rad/s or m/s² one of it is.
     fn in_si(self) -> f64 {
         match self {
@@ -177,7 +189,7 @@ impl Keys {
         if unit.is_of_a_gyroscope() {
             let per_hour = 3600.0_f64.to_degrees();
             Self {
-                section: "gyro",
+                section: "imu.gyro",
                 estimator: ["gyro_noise_rad_s_per_sqrt_hz", "gyro_bias_walk_rad_s_per_sqrt_s"],
                 part: [
                     ("angular_random_walk_deg_per_sqrt_h", 60.0_f64.to_degrees()),
@@ -188,7 +200,7 @@ impl Keys {
         } else {
             let micro_g = 1e6 / STANDARD_GRAVITY;
             Self {
-                section: "accel",
+                section: "imu.accel",
                 estimator: ["accel_noise_m_s2_per_sqrt_hz", "accel_bias_walk_m_s2_per_sqrt_s"],
                 // 1 m/s/sqrt(h) is 1/60 m/s²/sqrt(Hz).
                 part: [
@@ -201,12 +213,12 @@ impl Keys {
     }
 }
 
-/// `key = value`, or a comment that says that the points don't show it.
-fn line(key: &str, amount: Option<f64>) -> String {
-    amount.map_or_else(
-        || format!("# {key}: the points don't show it"),
-        |value| format!("{key} = {value:.2e}"),
-    )
+/// `key = value`, or a comment that says that the points don't show it, and below what it then is.
+fn line(key: &str, amount: Amount) -> String {
+    match amount {
+        Amount::Found { value, .. } => format!("{key} = {value:.2e}"),
+        Amount::Below(limit) => format!("# {key}: the points don't show it. It is below {limit:.2e}"),
+    }
 }
 
 impl AxisAllan {
@@ -216,21 +228,21 @@ impl AxisAllan {
     /// The bias instability of a part is the [floor of the curve](allan::AllanFit::floor), as on a datasheet.
     pub fn settings(&self, unit: PointsUnit) -> String {
         let keys = Keys::of(unit);
-        let si = |amount: Option<f64>| amount.map(|value| value * unit.in_si());
-        let found = |kind| si(self.fit.amount(kind).found());
-        let (white, walk, floor) = (found(Kind::White), found(Kind::Walk), si(self.fit.floor()));
+        let in_si = |kind| self.fit.amount(kind).map(|value| value * unit.in_si());
+        let (white, walk) = (in_si(Kind::White), in_si(Kind::Walk));
+        let floor = in_si(Kind::Instability).map(floor_of);
         let [noise_key, walk_key] = keys.estimator;
-        let part = [white, floor, walk];
-        let part_lines = keys.part.iter().zip(part).map(|((key, factor), amount)| {
-            let in_its_unit = amount.map(|value| value * factor);
-            line(key, in_its_unit)
-        });
+        let part_lines = keys
+            .part
+            .iter()
+            .zip([white, floor, walk])
+            .map(|((key, factor), amount)| line(key, amount.map(|value| value * factor)));
         let mut lines = vec![
             "# For an estimator in a config file, in SI units.".to_owned(),
             line(noise_key, white),
             line(walk_key, walk),
             format!(
-                "\n# For `[{}]` of a part in a parts file, as a datasheet states them.",
+                "\n# For `[{}]` of an `[[imu]]` in a parts file, as a datasheet states them.",
                 keys.section
             ),
         ];

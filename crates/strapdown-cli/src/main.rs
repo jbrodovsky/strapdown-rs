@@ -16,7 +16,7 @@ use strapdown_cli::files::write_json;
 use strapdown_cli::import::{self, ImportError, ImportSummary, SensorLoggerOptions, Stamps, TableOptions};
 use strapdown_cli::log::repair;
 use strapdown_cli::noise::points::PointsUnit;
-use strapdown_cli::noise::report::{CurveReport, ImuReport};
+use strapdown_cli::noise::report::{CurveReport, ImuReport, PointsReport};
 use strapdown_cli::noise::{self, ImuAllan};
 use strapdown_cli::parts::{Parts, PartsReport};
 use strapdown_cli::replay::{Summary, run, summary_table};
@@ -397,13 +397,19 @@ fn find_noise(arguments: &NoiseArguments) -> Result<Done, Box<dyn Error>> {
     let json = arguments.json.as_deref();
     if let Some(file) = &arguments.points {
         let curve = noise::points::read(file)?;
-        json.map_or(Ok(()), |json| write_json(json, &CurveReport::from(&curve)))?;
-        let settings = arguments.unit.map(|unit| format!("\n{}", curve.settings(unit.into())));
+        let unit = arguments.unit.map(PointsUnit::from);
+        let report = PointsReport {
+            unit: unit.map(PointsUnit::name),
+            curve: CurveReport::from(&curve),
+        };
+        json.map_or(Ok(()), |json| write_json(json, &report))?;
+        let settings = unit.map(|unit| format!("\n{}", curve.settings(unit)));
         return Ok(Done {
             results: curve.to_string() + &settings.unwrap_or_default(),
             warnings: Vec::new(),
         });
     }
+    // `requires = "points"` doesn't do this: clap drops a requirement that conflicts with an argument that is there.
     if arguments.unit.is_some() {
         refuse(
             ErrorKind::ArgumentConflict,
