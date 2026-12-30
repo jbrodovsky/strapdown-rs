@@ -598,8 +598,9 @@ impl Arm {
         &self,
         state: &NavState<T, E, N, B>,
     ) -> Vec3<Ecef, Position> {
+        // The place is looked up only by a state that has the error: it costs thousands of instructions.
         let error = state.gnss_error().filter(|_| self.is_of_gnss);
-        let along_earth = error.zip(Geodetic::from_ecef(&state.position).ok());
+        let along_earth = error.and_then(|error| Some((error, Geodetic::from_ecef(&state.position).ok()?)));
         along_earth.map_or_else(Vec3::zeros, |(error, place)| place.ned_to_ecef() * error)
     }
 
@@ -650,8 +651,10 @@ fn position_jacobian<T: RealField + Copy, const E: usize, const N: usize, const 
             .fixed_view_mut::<3, 3>(0, column)
             .copy_from(&attitude_matrix(state));
     }
-    let north_east_down = Geodetic::from_ecef(&state.position).ok();
-    if let Some((column, place)) = lever_arm.lasting_column::<N, B>().zip(north_east_down) {
+    let lasting = lever_arm
+        .lasting_column::<N, B>()
+        .and_then(|column| Some((column, Geodetic::from_ecef(&state.position).ok()?)));
+    if let Some((column, place)) = lasting {
         // The lasting error is along north, east and down. How those turn with the position is left out: a metre of
         // error over the radius of the Earth.
         jacobian
