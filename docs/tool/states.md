@@ -50,6 +50,9 @@ Position, velocity and attitude are along the [Earth-fixed axes](../concepts/fra
 measurement shows a state if that state changes what the sensor should read. Here, the GNSS velocity shows the attitude and the gyroscope's
 bias only because the antenna is beside the IMU. Without the lever arm, it shows 3-5 alone.
 
+**"Shows" is what the filter's model knows,** not all of the physics. With a lever arm and `imu_calibration`, the turn rate that moves
+the antenna depends on the gyroscope's calibration too, but the model of the GNSS velocity leaves that out, and so does the list.
+
 **A state that no measurement shows isn't lost.** A filter finds the bias of a gyroscope from how the velocity goes wrong over time. But it
 takes longer, and the vehicle has to move for it. A line under the tables names those states, if there are any. It also shows a state that nothing
 measures at all: with `mag = true` alone, the filter has a state for the barometer's bias, but gets no height from one.
