@@ -82,8 +82,13 @@ keeps both as the artifact `footprint` of the job "Cost on a Cortex-M7". These a
 - **The navigation** is `size_of` all INS together: what a firmware keeps in a static.
 - **The stack** is what was used beyond that, found by painting it. A step needs the same for one INS as for three, as
   they take turns. **The start needs more than a step once there are several,** because each INS is built on the stack and
-  moved into the `RedundantIns`. With three INS and a delayed horizon that is 399 kB, which is most of the 512 kB of
-  the largest block of RAM of an STM32H743.
+  moved into the `RedundantIns`. With three INS and a delayed horizon that is 399 kB.
+- **The function that builds the navigation holds it twice:** once where it is returned to, and once where it is kept.
+  The report calls that "held". For three INS with a delayed horizon it is 148 kB, so the deepest stack in all is 547 kB.
+  **That doesn't fit the 512 kB of the largest block of RAM of an STM32H743,** as this firmware is built. All other rows
+  fit.
+- **These counts are lower than those of a simulated flight** with the same filters. Here the vehicle stands still, no
+  gate refuses a measurement and no IMU is switched. Why the difference is as large as it is wasn't found.
 - **`f32` for the error state** saves a third of the instructions and more of the stack of a step, and little of the
   flash and of the navigation itself.
 - **A delayed horizon** doubles the bytes of an INS. It moves the cost of a fix to a later step and doesn't raise the worst
