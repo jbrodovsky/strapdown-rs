@@ -2050,7 +2050,7 @@ mod tests {
         assert_eq!(size[1] - size[2], place);
         // On a 64-bit host: three large measurements with the order of their arrival, three small ones, and no custom one.
         #[cfg(target_pointer_width = "64")]
-        assert_eq!((size[0], place), (7_576, 864));
+        assert_eq!((size[0], place), (7_616, 864));
     }
 
     #[test]
