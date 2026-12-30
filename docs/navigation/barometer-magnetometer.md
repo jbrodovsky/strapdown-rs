@@ -48,8 +48,8 @@ Here `magnetic_field()` is 21 µT to the north, 1.5 to the east and 43 down, whi
   sure of a wrong heading that it rejected good fixes.
 - **With that allowance, the NIS of the heading is far below 1, and without it above 1.** The model leaves out that an
   error of the tilt turns the measured field, by the tangent of the field's dip. In simulated weaves with a noise of
-  0.25 µT and no allowance, the NIS was 1.00 at the magnetic equator, 1.03 at 45° north and 1.12 at 65° north. So in
-  `strapdown simulate`, neither number says that the magnetometer is wrong.
+  0.25 µT and no allowance, the NIS was about 1.0 at the magnetic equator, 1.03 at 45° north and 1.1 at 65° north. Another
+  motion moves these in the second decimal. So in `strapdown simulate`, neither number says that the magnetometer is wrong.
 - **With a `Ukf`, state less than 41° for the heading at the start.** Otherwise some of the states that it tries are more than half
   a turn away. An EKF has no such limit.
 

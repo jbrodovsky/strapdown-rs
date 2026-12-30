@@ -34,9 +34,10 @@
 //!
 //! **A filter that is told only the noise of the magnetometer therefore has a normalised innovation squared above 1**,
 //! and the more so the steeper the field and the quieter the magnetometer. In simulated weaves with a noise of
-//! 0.25 uT and no allowance, it was 1.00 at the magnetic equator, 1.03 at 45 degrees north and 1.12 at 65 degrees
-//! north. With the 0.015 uT of a good magnetometer it was 12 at 45 degrees north. That is this omission and no fault
-//! of the samples.
+//! 0.25 uT and no allowance, it was about 1.0 at the magnetic equator, 1.03 at 45 degrees north and 1.1 at 65 degrees
+//! north. With the 0.015 uT of a good magnetometer it was about 12 at 45 degrees north. The numbers are those of one
+//! motion and one set of sensors, and move in the second decimal with another. That is this omission and no fault of
+//! the samples.
 //!
 //! **So the noise has to allow for it.** An [`Ins`](crate::Ins) adds
 //! [`unmodeled_magnetic_field`](crate::InsConfig::unmodeled_magnetic_field) to the noise of each sample. With a noise
