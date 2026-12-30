@@ -51,14 +51,15 @@ pub struct AirRelative {
     pub air: Air,
 }
 
-/// Where a body is above the flat [`Ground`](crate::Ground).
+/// Where a body is above the [`Ground`](crate::Ground).
 ///
 /// How fast it moves over the ground is in its [`BodyState`], whose velocity is relative to the Earth.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GroundRelative {
-    /// The height of the centre of mass above the ground.
+    /// The height of the centre of mass above the ground, square to it.
     pub height: Length,
-    /// The rotation from the body axes to north, east and down, where down is square to the ground.
+    /// The rotation from the body axes to north, east and down, where down is square to the ground. Where the ground
+    /// [slopes](crate::Incline), these axes lean with it.
     pub attitude: Rot<Body, Ned>,
     /// The angular rate relative to the ground. It is zero for a vehicle that stands still.
     pub rate: Vec3<Body, AngularRate>,
