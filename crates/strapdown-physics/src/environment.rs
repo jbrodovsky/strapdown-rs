@@ -145,7 +145,7 @@ impl Earth {
     }
 
     /// Which way north, east and down are at a position.
-    fn ned_to_ecef(&self, position: &Vec3<Ecef, Position>) -> Result<Rot<Ned, Ecef>, NavError> {
+    pub(crate) fn ned_to_ecef(&self, position: &Vec3<Ecef, Position>) -> Result<Rot<Ned, Ecef>, NavError> {
         if self.is_local {
             return Ok(axes_of(&TangentPlane::local()));
         }

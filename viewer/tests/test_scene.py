@@ -96,6 +96,7 @@ def test_a_handler_can_show_anything_that_rerun_draws(tmp_path):
     corners = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
 
     def add_wall(vehicle, rows):
+        vehicle.show("world/hull", None, rr.Mesh3D(vertex_positions=corners))
         for row in rows:
             vehicle.show(
                 "world/wall", row["time_us"] / 1e6, rr.Mesh3D(vertex_positions=np.array(corners) * row["size_m"])
@@ -108,14 +109,17 @@ def test_a_handler_can_show_anything_that_rerun_draws(tmp_path):
     with log.open("rb") as file:
         show(file, recording, Dashboard("test", {"/extra/wall": add_wall}))
     recording.disconnect()
-    walls = {}
+    walls, hulls = {}, []
     for chunk in RrdReader(output).stream().to_chunks():
         batch = chunk.to_record_batch()
+        if str(chunk.entity_path) == "/world/vehicle_0/hull":
+            hulls.append(chunk.is_static)
         if str(chunk.entity_path) == "/world/vehicle_0/wall":
             times = batch.column(TIMELINE).to_pylist()
             walls |= dict(zip(times, batch.column("Mesh3D:vertex_positions").to_pylist(), strict=True))
     assert [time.total_seconds() for time in sorted(walls)] == [1.0, 2.0]
     assert walls[max(walls)][1] == [2.0, 0.0, 0.0]
+    assert hulls and all(hulls), "it is there all along"
 
 
 def test_each_vehicle_is_shown_by_itself(tmp_path):
