@@ -79,9 +79,12 @@ bare-metal:
     cargo build -p strapdown -p strapdown-physics --target thumbv7em-none-eabihf
 
 # Needs qemu-system-arm: `apt install qemu-system-arm` on Debian and Ubuntu.
-# same-bits: one flight on an emulated Cortex-M7 and here, with every bit the same.
+# same-bits: one flight on an emulated Cortex-M7 and here, with every bit the same, and then a crate from outside.
 same-bits:
     crates/strapdown-firmware/same-bits.sh
+    cargo fmt --check --manifest-path examples/own-ins/Cargo.toml
+    cargo clippy --locked --manifest-path examples/own-ins/Cargo.toml -- -D warnings
+    crates/strapdown-firmware/same-bits.sh --locked --manifest-path examples/own-ins/Cargo.toml
 
 # Needs qemu-system-arm and python3.
 # footprint: flash, RAM, stack and instructions of one to three INS on an emulated Cortex-M7, into target/footprint.

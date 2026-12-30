@@ -110,6 +110,10 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install --yes qemu-system-arm
       - run: rustup show
       - run: crates/strapdown-firmware/same-bits.sh
+      # The same check on a crate that isn't in the workspace.
+      - run: cargo fmt --check --manifest-path examples/own-ins/Cargo.toml
+      - run: cargo clippy --locked --manifest-path examples/own-ins/Cargo.toml -- -D warnings
+      - run: crates/strapdown-firmware/same-bits.sh --locked --manifest-path examples/own-ins/Cargo.toml
 
   footprint:
     name: Cost on a Cortex-M7
