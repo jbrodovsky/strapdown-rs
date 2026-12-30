@@ -144,8 +144,9 @@ for `timeout` around the emulator.
 |---|---|---|
 | [just](https://github.com/casey/just) | all of them | `cargo install --locked just` |
 | [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) | `just deny`, `just audit` | `cargo install --locked cargo-deny` |
-| [uv](https://docs.astral.sh/uv/) | `just user-guide`, `just viewer`, `just serve` | from its site |
-| [QEMU](https://www.qemu.org) and Python 3 | `just same-bits`, `just footprint`: flights on an emulated Cortex-M7 | `sudo apt install --no-install-recommends qemu-system-arm python3` |
+| [uv](https://docs.astral.sh/uv/) | `just user-guide`, `just viewer`, `just serve`, `just view`, `just fmt-fix` | from its site |
+| [QEMU](https://www.qemu.org) | `just same-bits`, `just footprint`: flights on an emulated Cortex-M7 | `sudo apt install --no-install-recommends qemu-system-arm` |
+| Python 3 | `just same-bits`, `just footprint`, `just release-check` | `sudo apt install python3` |
 | A C++17 compiler and libclang | `just benchmarks`, which compiles PX4's EKF2 | `sudo apt install g++ clang libclang-dev` |
 
 The ARM builds need no cross compiler: [`rust-toolchain.toml`](rust-toolchain.toml) adds the
