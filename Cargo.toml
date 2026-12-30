@@ -48,8 +48,8 @@ rand_distr = { version = "0.6", default-features = false }
 serde = { version = "1", default-features = false, features = ["derive"] }
 # `float_roundtrip` makes every number read back as the number that was written.
 serde_json = { version = "1", features = ["float_roundtrip"] }
-strapdown = { path = "crates/strapdown", version = "0.1.0" }
-strapdown-physics = { path = "crates/strapdown-physics", version = "0.1.0" }
+strapdown = { path = "crates/strapdown", version = "0.7.0" }
+strapdown-physics = { path = "crates/strapdown-physics", version = "0.7.0" }
 thiserror = "2"
 # Config files.
 toml = { version = "1", default-features = false, features = [
