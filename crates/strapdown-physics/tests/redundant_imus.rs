@@ -91,6 +91,7 @@ fn ins(truth: &NavState15<f64>) -> Nav {
             baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(0.0),
             mag_bias: MagBiasWalk::per_root_hour::<strapdown::uom::si::magnetic_flux_density::microtesla>(0.0),
             wind: WindWalk::LIGHT_TURBULENCE,
+            blocks: strapdown::BlockNoise::DEFAULT,
         })
     };
     let start = StartState {

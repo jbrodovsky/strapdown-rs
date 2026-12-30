@@ -58,6 +58,8 @@ pub enum StateBlock {
     GyroCalibration,
     /// What the lever arm of the GNSS antenna is longer than the settings say.
     GnssLeverArm,
+    /// How far the positions of the GNSS receiver are off for longer than a fix.
+    GnssError,
 }
 
 impl StateBlock {
@@ -78,6 +80,7 @@ impl StateBlock {
             Self::AccelCalibration => "accelerometer calibration",
             Self::GyroCalibration => "gyroscope calibration",
             Self::GnssLeverArm => "GNSS lever arm",
+            Self::GnssError => "GNSS error",
         }
     }
 
@@ -87,7 +90,7 @@ impl StateBlock {
             Self::AccelBias | Self::AccelCalibration => Some("accelerometer"),
             Self::GyroBias | Self::GyroCalibration => Some("gyroscope"),
             Self::BaroBias => Some("barometer"),
-            Self::GnssLeverArm => Some("GNSS receiver"),
+            Self::GnssLeverArm | Self::GnssError => Some("GNSS receiver"),
             Self::MagBias => Some("magnetometer"),
             Self::Wind => Some("airspeed sensor"),
             Self::Position | Self::Velocity | Self::Attitude | Self::Heading | Self::TurnRate | Self::SpeedChange => {
@@ -167,13 +170,14 @@ static ON_A_PLANE: [BlockRows; 7] = [
     rows(StateBlock::AccelBias, &["forward", "right"], "m/s^2"),
 ];
 /// The [extra states](crate::NavState#extra-states), in their order.
-static EXTRA: [BlockRows; 6] = [
+static EXTRA: [BlockRows; 7] = [
     rows(StateBlock::BaroBias, &["up"], "m"),
     rows(StateBlock::MagBias, FORWARD_RIGHT_DOWN, "T"),
     rows(StateBlock::Wind, &["north", "east"], "m/s"),
     rows(StateBlock::AccelCalibration, CALIBRATION, ""),
     rows(StateBlock::GyroCalibration, CALIBRATION, ""),
     rows(StateBlock::GnssLeverArm, FORWARD_RIGHT_DOWN, "m"),
+    rows(StateBlock::GnssError, NORTH_EAST_DOWN, "m"),
 ];
 
 /// The states of a filter, in the order of its error state.
@@ -257,6 +261,7 @@ impl StateLayout {
             StateBlock::AccelCalibration => groups.has_calibration_of(false),
             StateBlock::GyroCalibration => groups.has_calibration_of(true),
             StateBlock::GnssLeverArm => groups.lever_arm.is_some(),
+            StateBlock::GnssError => groups.gnss_error.is_some(),
             _ => true,
         };
         self.first.iter().chain(&EXTRA).filter(is_there)

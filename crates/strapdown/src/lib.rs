@@ -114,7 +114,7 @@ pub use planar::{
     DifferentialDrive, EncoderConfig, PlanarConfig, PlanarNavigator, PlanarPose, PlanarStart, WheelEncoders,
     WheelNoise, WheelRates, WheelTicks,
 };
-pub use process::InsNoise;
+pub use process::{BlockNoise, GaussMarkov, InsNoise};
 pub use quantity::{
     AngularRate, Cross, ForceVector, LinearAcceleration, LinearVelocity, MagneticField, Position, Quantity,
     RotationVector, Scalar, TorqueVector, UnitOf,

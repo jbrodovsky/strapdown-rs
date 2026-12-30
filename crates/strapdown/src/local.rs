@@ -222,6 +222,7 @@ impl LocalConfig {
 ///     baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(6.0),
 ///     mag_bias: MagBiasWalk::from_si(0.0),
 ///     wind: WindWalk::from_si(0.0),
+///     blocks: strapdown::BlockNoise::DEFAULT,
 /// };
 /// let mut navigator = LocalNavigator::new(LocalConfig::new(noise), start)?;
 ///

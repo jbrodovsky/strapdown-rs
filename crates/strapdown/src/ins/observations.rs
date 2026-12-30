@@ -8,16 +8,17 @@ use crate::{MeasurementKind, Observation, StateBlock, StateLayout};
 /// The lever arm of the antenna makes its position depend on the attitude, and its velocity on the attitude and on how fast the
 /// vehicle turns, which is what the gyroscope reads without its bias.
 fn of_gnss(config: &InsConfig, layout: &StateLayout) -> [Option<Observation>; 2] {
-    use StateBlock::{Attitude, GnssLeverArm, GyroBias, Position, Velocity};
+    use StateBlock::{Attitude, GnssError, GnssLeverArm, GyroBias, Position, Velocity};
     // A filter with states for the error of the lever arm takes the antenna to be beside the IMU, wherever the settings put it.
     let is_beside = layout.has(GnssLeverArm) || config.gnss_lever_arm.si().iter().any(|along| *along != 0.0);
+    // Blocks that the layout doesn't have are left out when they are selected.
     let (position, velocity): (&[_], &[_]) = if is_beside {
         (
-            &[Position, Attitude, GnssLeverArm],
+            &[Position, Attitude, GnssLeverArm, GnssError],
             &[Velocity, Attitude, GyroBias, GnssLeverArm],
         )
     } else {
-        (&[Position], &[Velocity])
+        (&[Position, GnssError], &[Velocity])
     };
     [
         Some(by(MeasurementKind::GnssPosition, layout.select_blocks(position))),
@@ -240,6 +241,11 @@ mod tests {
     #[test]
     fn with_the_lever_arm_each_measurement_shows_its_own() {
         each_measurement_shows::<3, 18, { crate::process::WITH_THE_LEVER_ARM }>(7);
+    }
+
+    #[test]
+    fn with_the_lasting_gnss_error_each_measurement_shows_its_own() {
+        each_measurement_shows::<6, 18, { crate::process::WITH_THE_GNSS_ERROR }>(7);
     }
 
     #[test]

@@ -17,7 +17,7 @@ use estimate::FilterError;
 use estimate::manifold::{Manifold, Tangent};
 use estimate::model::{GaussianMeasurement, LinearizeMeasurement, MeasurementModel};
 use nalgebra::{Const, Matrix2, Matrix2x3, Matrix3, RealField, SMatrix, Vector2, Vector3};
-use uom::si::f64::Velocity;
+use uom::si::f64::{Length, Velocity};
 
 use crate::process::attitude_matrix;
 use crate::state::{Groups, narrow, wide};
@@ -97,6 +97,26 @@ pub struct GnssFix {
 }
 
 impl GnssFix {
+    /// Whether the receiver states this fix to be better than `deviation` along some direction. The one along down doesn't
+    /// matter for a fix without a height.
+    ///
+    /// A filter with [states](crate::NavState::gnss_error) for an error of the receiver that lasts takes such a fix to be
+    /// worse than the receiver says, if `deviation` is that of the lasting error. More than a few such fixes mean that
+    /// [`BlockNoise::gnss_error`](crate::BlockNoise::gnss_error) is too large for the receiver.
+    pub fn states_less_than(&self, deviation: Length) -> bool {
+        self.smallest_variance() < deviation.value * deviation.value
+    }
+
+    /// The smallest variance that the receiver states along any direction, without that along down if there is no height.
+    pub(crate) fn smallest_variance(&self) -> f64 {
+        let stated = self.position_covariance.si();
+        if self.has_height {
+            return stated.symmetric_eigenvalues().min();
+        }
+        let level = stated.fixed_view::<2, 2>(0, 0).into_owned();
+        level.symmetric_eigenvalues().min()
+    }
+
     /// Checks that the fix has finite numbers, covariances that can be one, and a latitude. The error names the
     /// part of the fix.
     pub(crate) fn check(&self) -> Result<(), NavError> {
@@ -617,6 +637,28 @@ impl Arm {
         }
     }
 
+    /// The [lasting error](NavState::gnss_error) of the receiver's positions at `state`, along the axes of the Earth.
+    /// Zero for another antenna, in a state without it, and where there is no north.
+    fn lasting_error<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
+        &self,
+        state: &NavState<T, E, N, B>,
+    ) -> Vec3<Ecef, Position> {
+        // The place is looked up only by a state that has the error: it costs thousands of instructions.
+        let error = state.gnss_error().filter(|_| self.is_of_gnss);
+        let along_earth = error.and_then(|error| Some((error, Geodetic::from_ecef(&state.position).ok()?)));
+        along_earth.map_or_else(Vec3::zeros, |(error, place)| place.ned_to_ecef() * error)
+    }
+
+    /// Where the states of the lasting error begin in a state with `N` dimensions and the blocks of `B`, if they count
+    /// for this antenna.
+    const fn lasting_column<const N: usize, const B: u32>(&self) -> Option<usize> {
+        if self.is_of_gnss {
+            Groups::chosen::<N, B>().gnss_error
+        } else {
+            None
+        }
+    }
+
     /// Where the states of the error begin in a state with `N` dimensions and the blocks of `B`, if they count for this
     /// antenna.
     const fn column<const N: usize, const B: u32>(&self) -> Option<usize> {
@@ -633,7 +675,7 @@ fn antenna_position<T: RealField + Copy, const E: usize, const N: usize, const B
     state: &NavState<T, E, N, B>,
     lever_arm: Arm,
 ) -> Vec3<Ecef, Position> {
-    state.position + state.attitude * lever_arm.at(state)
+    state.position + state.attitude * lever_arm.at(state) + lever_arm.lasting_error(state)
 }
 
 /// The derivative of [`antenna_position`] with respect to the error state.
@@ -653,6 +695,16 @@ fn position_jacobian<T: RealField + Copy, const E: usize, const N: usize, const 
         jacobian
             .fixed_view_mut::<3, 3>(0, column)
             .copy_from(&attitude_matrix(state));
+    }
+    let lasting = lever_arm
+        .lasting_column::<N, B>()
+        .and_then(|column| Some((column, Geodetic::from_ecef(&state.position).ok()?)));
+    if let Some((column, place)) = lasting {
+        // The lasting error is along north, east and down. How those turn with the position is left out: a metre of
+        // error over the radius of the Earth.
+        jacobian
+            .fixed_view_mut::<3, 3>(0, column)
+            .copy_from(place.ned_to_ecef().raw().to_rotation_matrix().matrix());
     }
     jacobian
 }

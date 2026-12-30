@@ -65,6 +65,7 @@ pub use rest::RestModel;
 ///     baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(6.0),
 ///     mag_bias: MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.0),
 ///     wind: WindWalk::LIGHT_TURBULENCE,
+///     blocks: strapdown::BlockNoise::DEFAULT,
 /// };
 /// let config = InsConfig {
 ///     gnss_lever_arm: Vec3::forward_right_down::<length::meter>(0.3, 0.0, -0.2),
@@ -320,6 +321,7 @@ impl InsConfig {
     /// #     baro_bias: BaroBiasWalk::from_si(0.0),
     /// #     mag_bias: MagBiasWalk::from_si(0.0),
     /// #     wind: WindWalk::from_si(0.0),
+    /// #     blocks: strapdown::BlockNoise::DEFAULT,
     /// # };
     /// let config = InsConfig::new(noise);
     /// let count = |layout: StateLayout| config.observations(&layout).count();
@@ -647,6 +649,7 @@ impl InsConfig {
 ///     baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(6.0),
 ///     mag_bias: MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.0),
 ///     wind: WindWalk::LIGHT_TURBULENCE,
+///     blocks: strapdown::BlockNoise::DEFAULT,
 /// };
 ///
 /// // For an unscented filter, write `Ukf` here.
@@ -1349,6 +1352,10 @@ where
 
     /// The [`lasting_gnss_error`](InsConfig::lasting_gnss_error).
     fn lasting_position_error(&self) -> [Length; 3] {
+        if Groups::chosen::<N, B>().gnss_error.is_some() {
+            // The filter has states for it, so its own covariance of the position already counts it.
+            return [Length::default(); 3];
+        }
         match self.config.lasting_gnss_error {
             LastingGnssError::AsStated => self.history.stated_by_receiver(),
             LastingGnssError::NorthEastDown(deviations) => deviations,
@@ -1492,6 +1499,7 @@ mod tests {
                 baro_bias: BaroBiasWalk::per_root_second::<length::meter>(0.1),
                 mag_bias: MagBiasWalk::from_si(0.0),
                 wind: WindWalk::LIGHT_TURBULENCE,
+                blocks: crate::BlockNoise::DEFAULT,
             })
         }
     }
@@ -1979,7 +1987,7 @@ mod tests {
         assert_eq!(place % 7, 0);
         // On a 64-bit host, where a measurement with the order of its arrival is 224 bytes.
         #[cfg(target_pointer_width = "64")]
-        assert_eq!((size[0], place), (10_304, 1_568));
+        assert_eq!((size[0], place), (10_320, 1_568));
     }
 
     #[test]

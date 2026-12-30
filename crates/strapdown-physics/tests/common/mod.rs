@@ -145,6 +145,7 @@ pub(crate) fn config() -> InsConfig {
             // Nothing changes the bias of the magnetometer in these flights.
             mag_bias: MagBiasWalk::from_si(0.0),
             wind: WindWalk::LIGHT_TURBULENCE,
+            blocks: strapdown::BlockNoise::DEFAULT,
         })
     }
 }

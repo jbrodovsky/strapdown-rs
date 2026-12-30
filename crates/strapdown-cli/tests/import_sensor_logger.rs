@@ -617,6 +617,7 @@ fn replay(run: &Run) -> EkfIns {
         baro_bias: BaroBiasWalk::from_si(0.0),
         mag_bias: MagBiasWalk::from_si(0.0),
         wind: WindWalk::LIGHT_TURBULENCE,
+        blocks: strapdown::BlockNoise::DEFAULT,
     };
     let filter: Ekf<NavState15<f64>> = Ekf::new(start.mean(), Dense::new(start.covariance().unwrap()).unwrap())
         .unwrap()

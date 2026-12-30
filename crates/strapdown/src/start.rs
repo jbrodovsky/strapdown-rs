@@ -336,6 +336,9 @@ pub struct BlockSigmas {
     /// Of the [error of the lever arm](crate::NavState::gnss_lever_arm) of the GNSS antenna, along each axis of the body.
     /// The default is 10 cm.
     pub gnss_lever_arm: Length,
+    /// Of the [lasting error](crate::NavState::gnss_error) of the GNSS position, along north, east and down. The default
+    /// is 1.5 m, as that of [`BlockNoise::gnss_error`](crate::BlockNoise::gnss_error).
+    pub gnss_error: Length,
 }
 
 impl Default for BlockSigmas {
@@ -343,6 +346,7 @@ impl Default for BlockSigmas {
         Self {
             calibration: CalibrationSigmas::default(),
             gnss_lever_arm: Length::new::<uom::si::length::centimeter>(10.0),
+            gnss_error: Length::new::<uom::si::length::meter>(1.5),
         }
     }
 }
@@ -360,7 +364,8 @@ impl BlockSigmas {
     /// Checks that these are finite and not negative. The error names the bad one.
     fn check(&self) -> Result<(), NavError> {
         self.calibration.check()?;
-        check_zero_or_more(self.gnss_lever_arm.value, "GNSS lever arm sigma")
+        check_zero_or_more(self.gnss_lever_arm.value, "GNSS lever arm sigma")?;
+        check_zero_or_more(self.gnss_error.value, "lasting GNSS error sigma")
     }
 }
 
@@ -488,6 +493,7 @@ impl StartState {
             (groups.accel_bias, sigmas.accel_bias.value),
             (groups.gyro_bias, sigmas.gyro_bias.value),
             (groups.lever_arm, blocks.gnss_lever_arm.value),
+            (groups.gnss_error, blocks.gnss_error.value),
         ];
         for (start, sigma) in of_three {
             let Some(start) = start else { continue };
@@ -731,6 +737,35 @@ mod tests {
             let exact = covariance(0.0).unwrap();
             assert!(exact.iter().all(|value| value.is_finite()), "{what}");
         }
+    }
+
+    #[test]
+    fn the_lasting_error_of_the_gnss_position_starts_as_unsure_as_it_is_said_to_be() {
+        use crate::{BlockSigmas, NavState, blocks};
+        const LIST: u32 = blocks::GYRO_BIAS | blocks::GNSS_ERROR;
+        let start = start_at(place(45.0, 10.0, 100.0));
+        let mean: NavState<f64, 3, 15, LIST> = start.mean_with_blocks();
+        assert_eq!(mean.gnss_error(), Some(Vec3::zeros()));
+        let default = start
+            .covariance_with_blocks::<f64, 15, LIST>(&BlockSigmas::default())
+            .unwrap();
+        let larger = BlockSigmas {
+            gnss_error: Length::new::<length::meter>(4.0),
+            ..BlockSigmas::default()
+        };
+        let told = start.covariance_with_blocks::<f64, 15, LIST>(&larger).unwrap();
+        for state in 12..15 {
+            assert!((default[(state, state)] - 2.25_f64).abs() < 1e-15);
+            assert!((told[(state, state)] - 16.0_f64).abs() < 1e-15);
+        }
+        let negative = BlockSigmas {
+            gnss_error: Length::new::<length::meter>(-1.0),
+            ..BlockSigmas::default()
+        };
+        assert!(matches!(
+            start.covariance_with_blocks::<f64, 15, LIST>(&negative),
+            Err(NavError::Invalid { .. })
+        ));
     }
 
     #[test]

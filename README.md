@@ -131,6 +131,30 @@ cd strapdown-rs
 cargo test --workspace --release
 ```
 
+## Running the full CI locally
+
+The tools below are optional: building, testing and using strapdown need only
+[Rust](https://rustup.rs) and the linker that its installer asks for (on Ubuntu, `sudo apt install
+build-essential`). With all of them, `just ci` runs every job of
+[`ci.yml`](.github/workflows/ci.yml) on your computer, the embedded ones included, and each recipe
+also runs alone. The commands are for Ubuntu, and the recipes need a Linux with bash and coreutils,
+for `timeout` around the emulator.
+
+| Tool | Recipes that need it | Install |
+|---|---|---|
+| [just](https://github.com/casey/just) | all of them | `cargo install --locked just` |
+| [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) | `just deny`, `just audit` | `cargo install --locked cargo-deny` |
+| [uv](https://docs.astral.sh/uv/) | `just user-guide`, `just viewer`, `just serve`, `just view`, `just fmt-fix` | from its site |
+| [QEMU](https://www.qemu.org) | `just same-bits`, `just footprint`: flights on an emulated Cortex-M7 | `sudo apt install --no-install-recommends qemu-system-arm` |
+| Python 3 | `just same-bits`, `just footprint`, `just release-check` | `sudo apt install python3` |
+| A C++17 compiler and libclang | `just benchmarks`, which compiles PX4's EKF2 | `sudo apt install g++ clang libclang-dev` |
+
+The ARM builds need no cross compiler: [`rust-toolchain.toml`](rust-toolchain.toml) adds the
+`thumbv7em-none-eabihf` target with the first `cargo` command, and Rust's own linker links the
+firmware, so there is no `arm-none-eabi-gcc` to install. `just bare-metal` builds the `no_std`
+crates for that target and needs no emulator. [AGENTS.md](AGENTS.md) says what each recipe checks,
+and what to do when the build of `benchmarks/` can't find libclang.
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). This project follows the
