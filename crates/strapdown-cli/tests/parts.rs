@@ -213,6 +213,21 @@ fn the_built_in_receiver_barometer_and_magnetometer_have_names_too() {
     assert_eq!(named.sensors.mag.unwrap().model, Some(MagErrors::rm3100()));
 }
 
+/// A noise of zero is as little use as none.
+#[test]
+fn a_part_with_a_noise_of_zero_is_refused() {
+    let folder = folder("zero").unwrap();
+    let parts = "[[imu]]\nname = \"mute\"\nsource = \"nowhere\"\naccel = { noise_ug_per_sqrt_hz = 0 }\n\
+                 gyro = { noise_mdeg_s_per_sqrt_hz = 3.8 }\n";
+    fs::write(folder.join("parts.toml"), format!("{PARTS}{parts}")).unwrap();
+    let error = Scenario::from_toml(&scenario_text(&folder, "imu = \"mute\"", "my-imu")).unwrap_err();
+    let message = error.to_string();
+    assert!(
+        message.contains("states `accel.noise_ug_per_sqrt_hz` as 0"),
+        "{message}"
+    );
+}
+
 #[test]
 fn a_replay_names_the_parts_of_a_file() {
     let folder = folder("replay").unwrap();

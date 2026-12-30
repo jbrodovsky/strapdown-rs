@@ -234,7 +234,7 @@ fn degrees_of_freedom(sums: f64, length: f64) -> f64 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct AllanFit {
     /// How much there is of each kind.
-    pub noise: SignalNoise,
+    noise: SignalNoise,
     /// The most likely squares of the three numbers.
     squares: Vector3<f64>,
     /// The time of the point that says the most about each kind.
@@ -242,6 +242,22 @@ pub struct AllanFit {
 }
 
 impl AllanFit {
+    /// How much there is of each kind.
+    pub const fn noise(&self) -> &SignalNoise {
+        &self.noise
+    }
+
+    /// The floor that the bias instability gives the curve: `0.664` times it, by IEEE Std 952. `None` if the instability was
+    /// not found.
+    ///
+    /// A datasheet calls this floor the bias instability, or the in-run bias stability, and so does a simulated IMU.
+    pub fn floor(&self) -> Option<f64> {
+        self.noise
+            .instability
+            .found()
+            .map(|instability| instability * (2.0 * LN_2 / PI).sqrt())
+    }
+
     /// The Allan deviation at `time` that the three kinds have together, in the signal's unit.
     ///
     /// It has the most likely amount of each, even of one that is too little to count as [found](Amount::Found).
@@ -270,10 +286,18 @@ impl AllanFit {
         }
     }
 
+    /// Whether no kind was found: then the times aren't what is missing.
+    fn shows_nothing(&self) -> bool {
+        Kind::ALL.into_iter().all(|kind| self.amount(kind).found().is_none())
+    }
+
     /// What the curve lacks to show this kind, or `None` if the kind was found.
     pub fn lacks(&self, kind: Kind) -> Option<Lack> {
         if self.amount(kind).found().is_some() {
             return None;
+        }
+        if self.shows_nothing() {
+            return Some(Lack::Certainty);
         }
         Some(match kind {
             Kind::White => Lack::ShorterTimes,
@@ -292,8 +316,9 @@ pub enum Lack {
     LongerTimes,
     /// The curve begins too late: it takes points at shorter averaging times.
     ShorterTimes,
-    /// The curve goes from the white noise over into the walk, and what lies between them can't be told from their sum. More
-    /// points, or a longer recording, make each point more certain.
+    /// The points are too uncertain. Either the curve goes from the white noise over into the walk, and what lies between
+    /// them can't be told from their sum, or no kind was found at all. More points, or a longer recording, make each point
+    /// more certain.
     Certainty,
 }
 
@@ -646,7 +671,7 @@ mod tests {
         for (index, sum) in sums.iter_mut().enumerate() {
             *sum += 0.05 * (2.0 * PI * index as f64 * INTERVAL / 100.0).cos();
         }
-        let misfit = fit(&allan_variance(&sums, interval())).unwrap().noise.misfit.unwrap();
+        let misfit = fit(&allan_variance(&sums, interval())).unwrap().noise().misfit.unwrap();
         assert!(misfit.size() > 2.0, "{misfit:?}");
     }
 
@@ -700,7 +725,7 @@ mod tests {
     #[test]
     fn a_curve_of_a_walk_alone_limits_the_white_noise_by_its_first_points() {
         let points = exact_day(400.0, Vector3::new(0.0, 0.0, WALK.powi(2)));
-        let Amount::Below(limit) = fit(&points).unwrap().noise.white else {
+        let Amount::Below(limit) = fit(&points).unwrap().noise().white else {
             panic!("no limit")
         };
         // With so much white noise, the first point would be as high as it is without a walk.

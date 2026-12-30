@@ -9,11 +9,14 @@ use super::{Batch, ErrorSizes};
 /// What an error doesn't exceed in half of the runs, in 90 % and in 99 % of them. A run that failed counts as infinitely wrong.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct Percentiles {
-    /// In half of the runs.
+    /// In half of the runs. `p50` in a JSON file.
+    #[serde(rename = "p50")]
     pub median: f64,
-    /// In 90 % of the runs.
+    /// In 90 % of the runs. `p90` in a JSON file.
+    #[serde(rename = "p90")]
     pub most: f64,
-    /// In 99 % of the runs.
+    /// In 99 % of the runs. `p99` in a JSON file.
+    #[serde(rename = "p99")]
     pub nearly_all: f64,
 }
 

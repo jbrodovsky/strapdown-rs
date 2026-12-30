@@ -17,6 +17,9 @@ BUDGET = {
     "ram_bytes": 512 * 1024,
     "cycles_per_step": 1_920_000,
 }
+# QEMU's mps2-an500 moves SysTick on once in this many instructions. Another number means that the loop of known
+# length isn't what the firmware takes it for.
+INSTRUCTIONS_PER_TICK = 40
 # The firmware without navigation: what it needs is the measurement itself.
 NOTHING = "none"
 FLASH_SECTIONS = (".vector_table", ".text", ".rodata", ".data")
@@ -132,6 +135,11 @@ def measure(folder, name):
     run = read_run(folder / f"{name}.txt")
     clock_ticks, clock_instructions = run["clock"]
     per_tick = clock_instructions / clock_ticks
+    if round(per_tick) != INSTRUCTIONS_PER_TICK:
+        sys.exit(
+            f"{name}: a tick of the clock is {per_tick:.1f} instructions and not {INSTRUCTIONS_PER_TICK}. "
+            "The loop that calibrates it has changed, so no count can be trusted."
+        )
     steps, total, most = run["ticks_all"]
     fixes, fix_total, _ = run["ticks_fix"]
     by_crate = Counter()
@@ -153,6 +161,7 @@ def measure(folder, name):
         "static_ram_bytes": sections.get(".data", 0) + sections.get(".bss", 0),
         "ins_bytes": run["bytes_ins"][0],
         "navigation_bytes": run["bytes_navigation"][0],
+        "stack_bytes_held": run["stack_held"][0],
         "stack_bytes_to_start": run["stack_start"][0],
         "stack_bytes_to_step": run["stack_step"][0],
         "steps": steps,
@@ -204,18 +213,20 @@ def markdown(nothing, runs):
         "",
         f"The flash is that of the firmware less the {kilobytes(nothing['flash_bytes'])} kB of one without navigation. "
         "The navigation is what a firmware",
-        "keeps in a static, and the stack is what was used beyond it. The last column is the navigation and the deeper of",
-        "the two stacks.",
+        "keeps in a static. Held is the stack of the function that keeps the navigation, less that of the firmware without",
+        "navigation: the slots of the INS, and what chooses between them. The two stacks are what was",
+        "used below that. The last column is what is held and the deeper of the two stacks.",
         "",
-        "| INS | Numbers | History | Fixes | Flash, kB | Navigation, kB | Stack to start, kB | Stack to step, kB "
-        "| RAM of the budget |",
-        "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |",
+        "| INS | Numbers | History | Fixes | Flash, kB | Navigation, kB | Held, kB | Stack to start, kB "
+        "| Stack to step, kB | RAM of the budget |",
+        "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for run in runs:
         lines.append(
             f"| {run['imus']} | {run['number']} | {run['history']} | {run['fixes']} | "
             f"{kilobytes(run['flash_bytes_of_the_navigation'])} | "
-            f"{kilobytes(run['navigation_bytes'])} | {kilobytes(run['stack_bytes_to_start'])} | "
+            f"{kilobytes(run['navigation_bytes'])} | {kilobytes(run['stack_bytes_held_for_the_navigation'])} | "
+            f"{kilobytes(run['stack_bytes_to_start'])} | "
             f"{kilobytes(run['stack_bytes_to_step'])} | {share(run['ram_bytes'], BUDGET['ram_bytes'])} |"
         )
     for run in (runs[0], runs[-1]):
@@ -233,7 +244,9 @@ def main():
     runs = [measure(folder, name) for name in ORDER]
     for run in runs:
         run["flash_bytes_of_the_navigation"] = run["flash_bytes"] - nothing["flash_bytes"]
-        run["ram_bytes"] = run["navigation_bytes"] + max(run["stack_bytes_to_start"], run["stack_bytes_to_step"])
+        held = run["stack_bytes_held"] - nothing["stack_bytes_held"]
+        run["stack_bytes_held_for_the_navigation"] = held
+        run["ram_bytes"] = held + max(run["stack_bytes_to_start"], run["stack_bytes_to_step"])
     report = {
         "target": "thumbv7em-none-eabihf with target-cpu=cortex-m7, in QEMU's mps2-an500",
         "budget": BUDGET,
@@ -242,6 +255,12 @@ def main():
     }
     (out / "footprint.json").write_text(json.dumps(report, indent=2) + "\n")
     (out / "footprint.md").write_text(markdown(nothing, runs))
+    too_slow = [run["name"] for run in runs if run["instructions_worst"] > BUDGET["cycles_per_step"]]
+    if too_slow:
+        sys.exit(f"The worst step is over the budget of {BUDGET['cycles_per_step']} instructions: {', '.join(too_slow)}")
+    too_large = [run["name"] for run in runs if run["ram_bytes"] > BUDGET["ram_bytes"]]
+    if too_large:
+        sys.exit(f"What is held and the stack are over the budget of {BUDGET['ram_bytes']} bytes: {', '.join(too_large)}")
 
 
 if __name__ == "__main__":

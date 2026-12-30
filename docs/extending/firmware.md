@@ -51,28 +51,28 @@ crates/strapdown-footprint/measure.sh
 That builds a firmware for each row, runs it, and writes `footprint.md` and `footprint.json` into `target/footprint`. CI
 keeps both as the artifact `footprint` of the job "Cost on a Cortex-M7". These are the numbers of 30 December 2026:
 
-| INS | Error state | Late measurements | Fixes | Mean step, million instructions | Worst step | Of 1.92 million | Flash, kB | Navigation, kB | Stack to start, kB | Stack to step, kB |
-| ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | `f64` | on time |  | 0.06 | 0.56 | 29 % | 187 | 11 | 25 | 49 |
-| 1 | `f64` | delayed horizon |  | 0.06 | 0.58 | 30 % | 204 | 23 | 32 | 61 |
-| 1 | `f32` | on time |  | 0.04 | 0.39 | 20 % | 182 | 10 | 17 | 35 |
-| 1 | `f32` | delayed horizon |  | 0.05 | 0.41 | 21 % | 198 | 20 | 22 | 41 |
-| 2 | `f64` | on time | at once | 0.13 | 1.17 | 61 % | 201 | 26 | 24 | 52 |
-| 2 | `f64` | on time | spread | 0.14 | 0.71 | 37 % | 201 | 26 | 24 | 53 |
-| 2 | `f64` | delayed horizon | at once | 0.14 | 1.18 | 61 % | 217 | 50 | 32 | 65 |
-| 2 | `f64` | delayed horizon | spread | 0.15 | 0.72 | 38 % | 217 | 50 | 32 | 66 |
-| 2 | `f32` | on time | at once | 0.09 | 0.85 | 44 % | 198 | 23 | 17 | 38 |
-| 2 | `f32` | on time | spread | 0.11 | 0.52 | 27 % | 198 | 23 | 17 | 40 |
-| 2 | `f32` | delayed horizon | at once | 0.10 | 0.85 | 44 % | 214 | 44 | 24 | 45 |
-| 2 | `f32` | delayed horizon | spread | 0.12 | 0.53 | 28 % | 214 | 44 | 24 | 47 |
-| 3 | `f64` | on time | at once | 0.19 | 1.75 | 91 % | 203 | 40 | 24 | 52 |
-| 3 | `f64` | on time | spread | 0.21 | 0.72 | 38 % | 203 | 40 | 24 | 53 |
-| 3 | `f64` | delayed horizon | at once | 0.20 | 1.77 | 92 % | 219 | 74 | 32 | 65 |
-| 3 | `f64` | delayed horizon | spread | 0.22 | 0.74 | 38 % | 219 | 74 | 32 | 66 |
-| 3 | `f32` | on time | at once | 0.14 | 1.27 | 66 % | 200 | 35 | 17 | 38 |
-| 3 | `f32` | on time | spread | 0.16 | 0.54 | 28 % | 200 | 35 | 17 | 40 |
-| 3 | `f32` | delayed horizon | at once | 0.16 | 1.27 | 66 % | 215 | 66 | 24 | 45 |
-| 3 | `f32` | delayed horizon | spread | 0.18 | 0.55 | 28 % | 215 | 66 | 24 | 47 |
+| INS | Error state | Late measurements | Fixes | Mean step, million instructions | Worst step | Of 1.92 million | Flash, kB | Navigation, kB | Held, kB | Stack to start, kB | Stack to step, kB | RAM of 512 kB |
+| ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | `f64` | on time |  | 0.06 | 0.56 | 29 % | 187 | 11 | 11 | 25 | 49 | 12 % |
+| 1 | `f64` | delayed horizon |  | 0.06 | 0.58 | 30 % | 204 | 23 | 23 | 32 | 61 | 16 % |
+| 1 | `f32` | on time |  | 0.04 | 0.39 | 20 % | 182 | 10 | 9 | 17 | 35 | 9 % |
+| 1 | `f32` | delayed horizon |  | 0.05 | 0.41 | 21 % | 198 | 20 | 20 | 22 | 41 | 12 % |
+| 2 | `f64` | on time | at once | 0.13 | 1.17 | 61 % | 200 | 26 | 29 | 24 | 52 | 16 % |
+| 2 | `f64` | on time | spread | 0.14 | 0.71 | 37 % | 200 | 26 | 29 | 24 | 53 | 16 % |
+| 2 | `f64` | delayed horizon | at once | 0.14 | 1.18 | 61 % | 217 | 50 | 53 | 32 | 65 | 23 % |
+| 2 | `f64` | delayed horizon | spread | 0.15 | 0.72 | 38 % | 217 | 50 | 53 | 32 | 66 | 23 % |
+| 2 | `f32` | on time | at once | 0.09 | 0.85 | 44 % | 197 | 23 | 26 | 17 | 38 | 13 % |
+| 2 | `f32` | on time | spread | 0.11 | 0.52 | 27 % | 197 | 23 | 26 | 17 | 40 | 13 % |
+| 2 | `f32` | delayed horizon | at once | 0.10 | 0.85 | 44 % | 213 | 44 | 47 | 24 | 45 | 18 % |
+| 2 | `f32` | delayed horizon | spread | 0.12 | 0.53 | 28 % | 213 | 44 | 47 | 24 | 47 | 18 % |
+| 3 | `f64` | on time | at once | 0.19 | 1.75 | 91 % | 202 | 40 | 45 | 24 | 52 | 19 % |
+| 3 | `f64` | on time | spread | 0.21 | 0.72 | 38 % | 202 | 40 | 45 | 24 | 53 | 19 % |
+| 3 | `f64` | delayed horizon | at once | 0.20 | 1.77 | 92 % | 218 | 74 | 79 | 32 | 65 | 28 % |
+| 3 | `f64` | delayed horizon | spread | 0.22 | 0.74 | 38 % | 218 | 74 | 79 | 32 | 66 | 28 % |
+| 3 | `f32` | on time | at once | 0.14 | 1.27 | 66 % | 199 | 35 | 40 | 17 | 38 | 15 % |
+| 3 | `f32` | on time | spread | 0.16 | 0.54 | 28 % | 199 | 35 | 40 | 17 | 40 | 16 % |
+| 3 | `f32` | delayed horizon | at once | 0.16 | 1.27 | 66 % | 215 | 66 | 72 | 24 | 45 | 23 % |
+| 3 | `f32` | delayed horizon | spread | 0.18 | 0.55 | 28 % | 215 | 66 | 72 | 24 | 47 | 23 % |
 
 - **The worst step** is the one with a fix, a pressure and a magnetic field at once. An STM32H7 at 480 MHz has 1.92 million
   cycles for a step of 4 ms. QEMU counts instructions and not cycles: a Cortex-M7 does up to two instructions in a cycle,
@@ -86,6 +86,10 @@ keeps both as the artifact `footprint` of the job "Cost on a Cortex-M7". These a
   they take turns. About 42 kB of a step with `f64` are the update of the filter in `estimate`.
 - **The start needs the stack for one INS,** however many there are, [if each stays where it was
   built](#where-each-ins-stays).
+- **Held** is the stack of the function that keeps the slots, less that of the firmware without navigation: the
+  navigation as this firmware really holds it. The RAM of the budget is that and the deeper of the two stacks.
+- **These counts are lower than those of a simulated flight** with the same filters. Here the vehicle stands still, no
+  gate refuses a measurement and no IMU is switched. Why the difference is as large as it is wasn't found.
 - **`f32` for the error state** saves a third of the instructions and more of the stack of a step, and little of the
   flash and of the navigation itself.
 - **A delayed horizon** doubles the bytes of an INS. It moves the cost of a fix to a later step and doesn't raise the worst
@@ -99,8 +103,8 @@ The report also lists the flash by crate and the ten largest symbols of the smal
 ### Where each INS stays
 
 A `RedundantIns` that owns its INS has to be given them by value, and Rust then builds each on the stack and moves it,
-several times over. Three INS with a delayed horizon needed 399 kB of stack for that, which is most of the largest block
-of RAM of an STM32H743. A borrowed estimator is an estimator too, so each INS can stay where it was built:
+several times over. Three INS with a delayed horizon needed 399 kB of stack for that, and 148 kB more for the two
+copies that the function which built them held: more than the 512 kB of the largest block of RAM of an STM32H743. A borrowed estimator is an estimator too, so each INS can stay where it was built:
 
 ```rust
 fn navigation<'a, I: Estimator>(slots: &'a mut [Option<I>; 3]) -> Result<RedundantIns<&'a mut I, 2>, NavError> {

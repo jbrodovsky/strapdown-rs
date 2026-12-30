@@ -92,13 +92,19 @@ time_s,deviation,uncertainty
 `strapdown noise --points points.csv` then finds the same three numbers, **in the unit of the points**:
 
 ```text
-in the unit of the points           amount                         where
-noise, 1/sqrt(Hz)           6.00e0 ± 8.3 %                  read at 10 s
-bias instability           1.20e0 ± 18.3 %                read at 3000 s
-bias walk, 1/sqrt(s)             < 2.52e-2  needs longer averaging times
+in the unit of the points           amount                                           where
+noise, 1/sqrt(Hz)           6.00e0 ± 8.3 %                                    read at 10 s
+bias instability           1.20e0 ± 18.3 %                                  read at 3000 s
+bias walk, 1/sqrt(s)             < 2.52e-2                    needs longer averaging times
+floor of the curve                 7.98e-1  0.664 of the instability: a datasheet's number
 ```
 
-`uncertainty` says how well you could read a point, as a share of it. Without one, it is 0.1. The result can't know how
+**The floor is the number to copy.** "Bias instability" in the table is the $B$ of IEEE Std 952, whose curve ends in a
+floor of $0.664 B$. A datasheet's bias instability, or in-run bias stability, is that floor, and so is the
+`bias_instability` of a simulated IMU. Here the plot ends at about 0.8 deg/h, and that is the
+floor of the last row.
+
+`uncertainty` says how well you could read a point, as a share of it: 0.05 for 5 %. Without one, it is 0.1. The result can't know how
 typical the maker's own sensor was.
 
 "Read at" is the point that says the most about a number. If a number isn't found, the last column says what the plot lacks.
@@ -114,9 +120,10 @@ recording has:
 | `points` | the curve: `time_s`, `deviation`, its `uncertainty` as a share of it, and the deviation of the `fit` |
 | `white_noise`, `bias_instability`, `bias_walk` | `value`, `uncertainty` and `read_at_s` if it was found |
 | | or else `below`, and what it `lacks`: `longer_times`, `shorter_times` or `certainty` |
+| `floor` | 0.664 times the `value` of `bias_instability`, if that was found: what a datasheet calls the bias instability |
 | `misfit` | where the fit is the farthest from the curve, if that is more than chance |
 
-`certainty` means that the instability is hidden between the white noise and the walk. A longer recording tells them apart only slowly.
+`certainty` means that the instability is hidden between the white noise and the walk, or that the points are too uncertain to show any of the three. A longer recording tells them apart only slowly.
 
 In a Rust program, [`ImuAllan`](https://github.com/jbrodovsky/strapdown-rs/blob/v2/crates/strapdown-cli/src/noise.rs) has the same.
 

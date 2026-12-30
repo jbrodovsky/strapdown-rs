@@ -189,11 +189,13 @@ pub fn read(path: &Path) -> Result<Vec<FilterReport>, ReplayError> {
 /// The estimators of a file. Only a scenario has a vehicle.
 fn estimators_of(path: &Path) -> Result<Vec<EstimatorConfig>, ConfigError> {
     let file: toml::Table = from_toml(path, &text_of(path)?)?;
-    Ok(if file.contains_key("vehicle") {
-        Scenario::read(path)?.estimator
-    } else {
-        read_file::<ReplayConfig>(path)?.estimator
-    })
+    if file.contains_key("vehicle") {
+        return Ok(Scenario::read(path)?.estimator);
+    }
+    if !file.contains_key("source") {
+        return Err(ConfigError::Neither { path: path.to_owned() });
+    }
+    Ok(read_file::<ReplayConfig>(path)?.estimator)
 }
 
 /// A day on which there is a model of the Earth's magnetic field.
