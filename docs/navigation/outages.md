@@ -49,6 +49,7 @@ holds the aircraft against gravity, and shows where down is.
 
 An `Ins` makes use of that if you set `InsConfig::unaided_acceleration` to how much the vehicle accelerates on average over a second.
 0.3 m/s² is a good start. Levelling begins a second after the last fix, position, velocity or airspeed, and is reported as `Gravity`.
+The speed through the water doesn't hold it off, because the current may be anything.
 
 It allows for turns: a plane keeps flying nose first, so the INS subtracts the force that this takes. A multirotor can turn without
 changing its course, so the measurement counts for less, the larger that force is.
