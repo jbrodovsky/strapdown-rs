@@ -1,18 +1,23 @@
 name: Publish
 
-# Publishes `strapdown`, `strapdown-physics` and `strapdown-cli` to crates.io when a `strapdown-v*` tag is pushed.
-# Creating a release on GitHub with a new tag pushes the tag, so that works too. Run by hand, it runs CI, which packages
-# the crates, and uploads nothing.
+# Publishes `strapdown`, `strapdown-physics` and `strapdown-cli` to crates.io when a `strapdown-v*` tag is pushed, and
+# `strapdown-viewer` to PyPI when a `viewer-v*` tag is pushed. Creating a release on GitHub with a new tag pushes the
+# tag, so that works too. Run by hand, it runs CI and builds and checks the `strapdown-viewer` archives, and uploads
+# nothing.
 #
-# The tags start with `strapdown-` because version 1 had plain ones, and `v0.2.0` and `v0.3.0` are taken.
+# The crate tags start with `strapdown-` because version 1 had plain ones, and `v0.2.0` and `v0.3.0` are taken. The viewer
+# tags start with `viewer-` so `strapdown-viewer` can version and release independently of the Rust crates.
 #
-# crates.io trusts this file by name, this repository and the `release` environment (Trusted Publishing), so no API token
-# is stored. Renaming the file or the environment breaks publishing until the settings of each crate on crates.io are
-# changed to match. See "Releasing" in CONTRIBUTING.md.
+# crates.io trusts this file by name, this repository and the `release` environment (Trusted Publishing). PyPI trusts
+# this file by name and this repository without a GitHub environment (Trusted Publishing). Neither stores an API token.
+# Renaming this file or changing the environment breaks publishing until the registry settings match. See "Releasing"
+# in CONTRIBUTING.md.
 
 on:
   push:
-    tags: ["strapdown-v*"]
+    tags:
+      - "strapdown-v*"
+      - "viewer-v*"
   workflow_dispatch:
 
 permissions:
@@ -27,8 +32,8 @@ jobs:
     uses: ./.github/workflows/ci.yml
 
   version:
-    name: Version
-    if: github.event_name == 'push'
+    name: Version (crates)
+    if: github.event_name == 'push' && startsWith(github.ref_name, 'strapdown-v')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -40,7 +45,7 @@ jobs:
   publish:
     name: Publish to crates.io
     needs: [ci, version]
-    if: github.event_name == 'push'
+    if: github.event_name == 'push' && startsWith(github.ref_name, 'strapdown-v')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Its required reviewer is what makes publishing a person's decision.
@@ -51,15 +56,59 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - run: rustup show
-      # crates.io can only trust a workflow with a crate that exists. The first version of each crate needs a token that
-      # may make new ones. It is in the `release` environment for that one run and is deleted afterwards.
-      - name: Look for a token for new crates
-        id: new-crates
-        run: echo "given=${{ secrets.NEW_CRATES_TOKEN != '' }}" >> "$GITHUB_OUTPUT"
+      # crates.io can only trust a workflow with a crate that exists, so the first version of a new crate is published by hand.
       - uses: rust-lang/crates-io-auth-action@v1
         id: auth
-        if: steps.new-crates.outputs.given == 'false'
       # Leaves out what is on crates.io already, so a run that failed halfway can be run again.
       - run: .github/publish-missing.sh
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.NEW_CRATES_TOKEN || steps.auth.outputs.token }}
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+
+  version-viewer:
+    name: Version (viewer)
+    if: github.event_name == 'push' && startsWith(github.ref_name, 'viewer-v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check that the tag, pyproject.toml and uv.lock agree
+        run: .github/check-viewer-release.sh "$GITHUB_REF_NAME"
+
+  build-viewer:
+    name: Build strapdown-viewer
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref_name, 'viewer-v'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      # setup-uv publishes no floating major tag, so it is pinned exactly.
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Build sdist and wheel
+        run: uv build --out-dir "$GITHUB_WORKSPACE/dist/viewer"
+        working-directory: viewer
+      - name: Check packaged sdist and wheel
+        run: bash .github/check-viewer-package.sh dist/viewer
+      - name: Upload distribution packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: viewer-dist
+          path: dist/viewer/
+          if-no-files-found: error
+
+  publish-viewer:
+    name: Publish strapdown-viewer to PyPI
+    needs: [ci, version-viewer, build-viewer]
+    if: github.event_name == 'push' && startsWith(github.ref_name, 'viewer-v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # PyPI trusts this workflow without a GitHub environment (no `environment:` key).
+    permissions:
+      id-token: write # Exchanged for a short-lived PyPI token (Trusted Publishing) and PEP 740 attestations.
+    steps:
+      - name: Download distribution packages
+        uses: actions/download-artifact@v4
+        with:
+          name: viewer-dist
+          path: dist/
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
