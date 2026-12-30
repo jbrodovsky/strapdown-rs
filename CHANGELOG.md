@@ -15,6 +15,7 @@ these crates start at 0.7.0.
 ### Added
 
 - An `Ins` fuses the speeds of an `OdometrySample`, with the new `BodySpeedModel`.
+- `blocks::ODOMETER_SCALE`: a state for the scale error of an odometer.
 
 ### Changed
 
