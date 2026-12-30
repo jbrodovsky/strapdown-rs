@@ -8,10 +8,14 @@ use crate::{MeasurementKind, Observation, StateBlock, StateLayout};
 /// The lever arm of the antenna makes its position depend on the attitude, and its velocity on the attitude and on how fast the
 /// vehicle turns, which is what the gyroscope reads without its bias.
 fn of_gnss(config: &InsConfig, layout: &StateLayout) -> [Option<Observation>; 2] {
-    use StateBlock::{Attitude, GyroBias, Position, Velocity};
-    let is_beside = config.gnss_lever_arm.si().iter().any(|along| *along != 0.0);
+    use StateBlock::{Attitude, GnssLeverArm, GyroBias, Position, Velocity};
+    // A filter with states for the error of the lever arm takes the antenna to be beside the IMU, wherever the settings put it.
+    let is_beside = layout.has(GnssLeverArm) || config.gnss_lever_arm.si().iter().any(|along| *along != 0.0);
     let (position, velocity): (&[_], &[_]) = if is_beside {
-        (&[Position, Attitude], &[Velocity, Attitude, GyroBias])
+        (
+            &[Position, Attitude, GnssLeverArm],
+            &[Velocity, Attitude, GyroBias, GnssLeverArm],
+        )
     } else {
         (&[Position], &[Velocity])
     };
@@ -166,11 +170,19 @@ mod tests {
                                 assert_shows(name, states, &jacobian(&model));
                             }
                             MeasurementKind::Position(_) => {
-                                let model = PositionModel::new(&fix, Vec3::zeros()).unwrap();
+                                let other = crate::PositionFix {
+                                    source: crate::SourceId(1),
+                                    position: fix.position,
+                                    covariance: fix.position_covariance,
+                                    lever_arm: Vec3::zeros(),
+                                    is_reference: false,
+                                };
+                                let model = PositionModel::of_other(&other).unwrap();
                                 assert_shows(name, states, &jacobian(&model));
                             }
                             MeasurementKind::GnssVelocity => {
-                                assert_shows(name, states, &jacobian(&velocity(config.gnss_lever_arm, rate)));
+                                let model = velocity(config.gnss_lever_arm, rate).of_the_gnss_antenna();
+                                assert_shows(name, states, &jacobian(&model));
                             }
                             MeasurementKind::Velocity(_) => {
                                 assert_shows(name, states, &jacobian(&velocity(Vec3::zeros(), rate)));
@@ -221,6 +233,13 @@ mod tests {
         11
     );
     each_measurement_shows!(of_nine_states_each_measurement_shows_its_own, 0, 9, blocks::NONE, 7);
+    each_measurement_shows!(
+        with_the_lever_arm_each_measurement_shows_its_own,
+        3,
+        18,
+        crate::process::WITH_THE_LEVER_ARM,
+        7
+    );
     each_measurement_shows!(
         with_a_magnetometer_alone_each_measurement_shows_its_own,
         3,

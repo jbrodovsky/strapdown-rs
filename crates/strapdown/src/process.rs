@@ -355,6 +355,9 @@ pub(crate) fn sample_of<const E: usize, const N: usize, const B: u16>() -> NavSt
         .with_mag_bias(full.mag_bias().unwrap())
         .with_wind(full.wind().unwrap())
         .with_imu_calibration(&calibration)
+        .with_gnss_lever_arm(crate::Vec3::forward_right_down::<uom::si::length::meter>(
+            0.2, -0.1, 0.3,
+        ))
 }
 
 /// How far to move the state with this `index` of a state with the blocks of the list `B`, to take a difference.
@@ -408,13 +411,16 @@ pub(crate) fn assert_jacobian_matches_in<M, const R: usize, const E: usize, cons
 macro_rules! assert_jacobian_matches {
     ($name:expr, $model:expr) => {{
         use $crate::blocks::{GYRO_BIAS, NONE, STANDARD, WIND};
-        use $crate::process::{MOST_BUT_GYRO_BIAS, PARTS_OF_THE_CALIBRATION, assert_jacobian_matches_in as check};
+        use $crate::process::{
+            MOST_BUT_GYRO_BIAS, PARTS_OF_THE_CALIBRATION, WITH_THE_LEVER_ARM, assert_jacobian_matches_in as check,
+        };
         let (name, model) = ($name, $model);
         check::<_, _, 24, 39, STANDARD>(name, model);
         check::<_, _, 0, 9, NONE>(name, model);
         check::<_, _, 2, 14, { GYRO_BIAS | WIND }>(name, model);
         check::<_, _, 21, 33, MOST_BUT_GYRO_BIAS>(name, model);
         check::<_, _, 9, 24, PARTS_OF_THE_CALIBRATION>(name, model);
+        check::<_, _, 3, 18, WITH_THE_LEVER_ARM>(name, model);
     }};
 }
 #[cfg(test)]
@@ -432,6 +438,11 @@ pub(crate) const PARTS_OF_THE_CALIBRATION: u16 = crate::blocks::ACCEL_BIAS
     | crate::blocks::GYRO_BIAS
     | crate::blocks::ACCEL_MISALIGNMENT
     | crate::blocks::GYRO_SCALE;
+
+/// A list with the error of the lever arm of the GNSS antenna, beside both biases.
+#[cfg(test)]
+pub(crate) const WITH_THE_LEVER_ARM: u16 =
+    crate::blocks::ACCEL_BIAS | crate::blocks::GYRO_BIAS | crate::blocks::GNSS_LEVER_ARM;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -602,6 +613,8 @@ pub(crate) mod tests {
         check_jacobian::<18, 27, { blocks::IMU_CALIBRATION }>();
         check_jacobian::<21, 33, { blocks::GYRO_BIAS | blocks::MAG_BIAS | blocks::IMU_CALIBRATION }>();
         check_jacobian::<3, 12, { blocks::GYRO_SCALE }>();
+        check_jacobian::<3, 18, { super::WITH_THE_LEVER_ARM }>();
+        check_jacobian::<6, 15, { blocks::WIND | blocks::BARO_BIAS | blocks::GNSS_LEVER_ARM }>();
         check_jacobian::<6, 15, { blocks::ACCEL_MISALIGNMENT }>();
         check_jacobian::<9, 24, { super::PARTS_OF_THE_CALIBRATION }>();
         check_jacobian::<10, 19, { blocks::BARO_BIAS | blocks::ACCEL_SCALE | blocks::GYRO_MISALIGNMENT }>();

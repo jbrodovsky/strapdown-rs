@@ -95,6 +95,21 @@ imu_noise_scale = 5.0
 A receiver measures where its antenna is. `InsConfig::gnss_lever_arm` says where that is from the point that you
 navigate. Then a turn of the vehicle doesn't look like a motion.
 
+If nobody has measured that place well, a filter can find it. A state that [lists its blocks](index.md#which-state-to-choose) can
+have `blocks::GNSS_LEVER_ARM`: three states for what the antenna is farther from the IMU than the settings say, along the axes
+of the body. `BlockSigmas::gnss_lever_arm` says how wrong the settings may be, 10 cm unless you say otherwise:
+
+```rust
+use strapdown::{NavState, blocks};
+
+const LIST: u16 = blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::GNSS_LEVER_ARM;
+type State = NavState<f64, { blocks::extra_states(LIST) }, { blocks::error_states(LIST) }, LIST>;
+```
+
+The filter learns it while the vehicle turns, and only then. In a simulated flight that turns about all three axes, with settings
+that are off by 0.3 m, 0.3 m and 0.5 m, it has each to a millimetre after two minutes. On a steady circle with the nose along the
+path it doesn't find the part along forward: an antenna farther ahead looks like a vehicle farther along the circle.
+
 ### What fixes can't show
 
 **The heading shows only when the vehicle accelerates.** A filter whose heading is off expects the velocity to change in the wrong

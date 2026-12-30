@@ -185,14 +185,14 @@ where
                 covariance,
             } => {
                 let covariance = with_unmodeled(covariance, unmodeled);
-                let model = GroundVelocityModel::new(&covariance, lever_arm, rate);
+                let model = GroundVelocityModel::new(&covariance, lever_arm, rate).of_the_gnss_antenna();
                 let gate = self.gates.as_mut().map(|gates| &mut gates.ground_velocity);
                 let measurement = Vector2::new(north.value, east.value).map(narrow);
                 gates::update(&mut self.filter, gate, &model, &measurement)?
             }
             FixVelocity::Full { velocity, covariance } => {
                 let covariance = with_unmodeled(covariance, unmodeled);
-                let model = VelocityModel::new(&fix.position, &covariance, lever_arm, rate)?;
+                let model = VelocityModel::new(&fix.position, &covariance, lever_arm, rate)?.of_the_gnss_antenna();
                 let gate = self.gates.as_mut().map(|gates| &mut gates.velocity);
                 gates::update(&mut self.filter, gate, &model, &velocity.si().map(narrow))?
             }

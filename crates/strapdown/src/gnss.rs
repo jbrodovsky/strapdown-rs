@@ -280,7 +280,7 @@ impl<T: RealField + Copy> Manifold for EcefPoint<T> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PositionModel<T: RealField + Copy> {
     /// From the point the state describes to the antenna, along the body axes.
-    lever_arm: Vec3<Body, Position>,
+    lever_arm: Arm,
     /// The covariance of the measured position, in m^2, along the Earth-fixed axes.
     noise: Matrix3<T>,
 }
@@ -293,7 +293,7 @@ impl<T: RealField + Copy> PositionModel<T> {
     /// Returns [`NavError::NonFinite`] if the fix's position holds a NaN or an infinity, and
     /// [`NavError::NearEarthCentre`] if it is within 50 km of the Earth's centre.
     pub fn new(fix: &GnssFix, lever_arm: Vec3<Body, Position>) -> Result<Self, NavError> {
-        Self::at(&fix.position, &fix.position_covariance, lever_arm)
+        Self::at(&fix.position, &fix.position_covariance, Arm::of_gnss(lever_arm))
     }
 
     /// The model of a position from any other source, of the point at `lever_arm`.
@@ -303,14 +303,14 @@ impl<T: RealField + Copy> PositionModel<T> {
     /// Returns [`NavError::NonFinite`] if the position holds a NaN or an infinity, and
     /// [`NavError::NearEarthCentre`] if it is within 50 km of the Earth's centre.
     pub fn of_other(fix: &PositionFix) -> Result<Self, NavError> {
-        Self::at(&fix.position, &fix.covariance, fix.lever_arm)
+        Self::at(&fix.position, &fix.covariance, Arm::fixed(fix.lever_arm))
     }
 
     /// The model of a `position` with this `covariance`, of the point at `lever_arm`.
     fn at(
         position: &Vec3<Ecef, Position>,
         covariance: &Covariance<Ned, Position>,
-        lever_arm: Vec3<Body, Position>,
+        lever_arm: Arm,
     ) -> Result<Self, NavError> {
         Ok(Self {
             lever_arm,
@@ -325,7 +325,7 @@ impl<T: RealField + Copy> PositionModel<T> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GroundPositionModel<T: RealField + Copy> {
     /// From the point the state describes to the antenna, along the body axes.
-    lever_arm: Vec3<Body, Position>,
+    lever_arm: Arm,
     /// The place that the receiver reports, at any height.
     place: Vec3<Ecef, Position>,
     /// Takes a distance along the Earth-fixed axes to its components north and east at that place.
@@ -343,7 +343,7 @@ impl<T: RealField + Copy> GroundPositionModel<T> {
     /// [`NavError::NearEarthCentre`] if it is within 50 km of the Earth's centre.
     pub fn new(fix: &GnssFix, lever_arm: Vec3<Body, Position>) -> Result<Self, NavError> {
         Ok(Self {
-            lever_arm,
+            lever_arm: Arm::of_gnss(lever_arm),
             place: fix.position,
             north_east: north_east_at(&Geodetic::from_ecef(&fix.position)?),
             noise: fix
@@ -360,7 +360,7 @@ impl<T: RealField + Copy> GroundPositionModel<T> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct VelocityModel<T: RealField + Copy> {
     /// From the point the state describes to the antenna, along the body axes.
-    lever_arm: Vec3<Body, Position>,
+    lever_arm: Arm,
     /// What the gyroscope reads at the fix: relative to inertial space, with its bias.
     rate: Vec3<Body, AngularRate>,
     /// The covariance of the measured velocity, in (m/s)^2, along the Earth-fixed axes.
@@ -382,10 +382,18 @@ impl<T: RealField + Copy> VelocityModel<T> {
         rate: Vec3<Body, AngularRate>,
     ) -> Result<Self, NavError> {
         Ok(Self {
-            lever_arm,
+            lever_arm: Arm::fixed(lever_arm),
             rate,
             noise: ned_covariance_in_ecef(fix_position, covariance)?.si().map(narrow),
         })
+    }
+
+    /// This model for the antenna of the GNSS receiver: a state with a [block](crate::blocks::GNSS_LEVER_ARM) for the
+    /// error of its lever arm then adds that to the lever arm.
+    #[must_use]
+    pub const fn of_the_gnss_antenna(mut self) -> Self {
+        self.lever_arm.is_of_gnss = true;
+        self
     }
 }
 
@@ -397,7 +405,7 @@ impl<T: RealField + Copy> VelocityModel<T> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GroundVelocityModel<T: RealField + Copy> {
     /// From the point the state describes to the antenna, along the body axes.
-    lever_arm: Vec3<Body, Position>,
+    lever_arm: Arm,
     /// What the gyroscope reads at the fix: relative to inertial space, with its bias.
     rate: Vec3<Body, AngularRate>,
     /// The covariance of the measured velocity, in (m/s)^2, along north and east.
@@ -413,10 +421,17 @@ impl<T: RealField + Copy> GroundVelocityModel<T> {
         rate: Vec3<Body, AngularRate>,
     ) -> Self {
         Self {
-            lever_arm,
+            lever_arm: Arm::fixed(lever_arm),
             rate,
             noise: covariance.si().map(narrow),
         }
+    }
+
+    /// This model for the antenna of the GNSS receiver, as [`VelocityModel::of_the_gnss_antenna`].
+    #[must_use]
+    pub const fn of_the_gnss_antenna(mut self) -> Self {
+        self.lever_arm.is_of_gnss = true;
+        self
     }
 }
 
@@ -540,26 +555,80 @@ pub(crate) fn ned_covariance_in_ecef<Q: Quantity>(
     Ok(Geodetic::from_ecef(position)?.ned_to_ecef() * *covariance)
 }
 
+/// Where an antenna is against the IMU, and whether it is that of the GNSS receiver.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Arm {
+    /// The lever arm that the settings or the fix give.
+    stated: Vec3<Body, Position>,
+    /// Whether a state's [error of the GNSS lever arm](NavState::gnss_lever_arm) counts for it.
+    is_of_gnss: bool,
+}
+
+impl Arm {
+    /// The antenna of the GNSS receiver.
+    const fn of_gnss(stated: Vec3<Body, Position>) -> Self {
+        Self {
+            stated,
+            is_of_gnss: true,
+        }
+    }
+
+    /// Another antenna or sensor, whose lever arm no state corrects.
+    const fn fixed(stated: Vec3<Body, Position>) -> Self {
+        Self {
+            stated,
+            is_of_gnss: false,
+        }
+    }
+
+    /// The lever arm for a filter at `state`: with the error that the state has for it, if it has one.
+    fn at<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+        &self,
+        state: &NavState<T, E, N, B>,
+    ) -> Vec3<Body, Position> {
+        match state.gnss_lever_arm() {
+            Some(error) if self.is_of_gnss => self.stated + error,
+            _ => self.stated,
+        }
+    }
+
+    /// Where the states of the error begin in a state with `N` dimensions and the blocks of `B`, if they count for this
+    /// antenna.
+    const fn column<const N: usize, const B: u16>(&self) -> Option<usize> {
+        if self.is_of_gnss {
+            Groups::chosen::<N, B>().lever_arm
+        } else {
+            None
+        }
+    }
+}
+
 /// The position of an antenna at `lever_arm`.
 fn antenna_position<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
     state: &NavState<T, E, N, B>,
-    lever_arm: Vec3<Body, Position>,
+    lever_arm: Arm,
 ) -> Vec3<Ecef, Position> {
-    state.position + state.attitude * lever_arm
+    state.position + state.attitude * lever_arm.at(state)
 }
 
 /// The derivative of [`antenna_position`] with respect to the error state.
 fn position_jacobian<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
     state: &NavState<T, E, N, B>,
-    lever_arm: Vec3<Body, Position>,
+    lever_arm: Arm,
 ) -> SMatrix<f64, 3, N> {
     let () = NavState::<T, E, N, B>::DIMENSIONS_AGREE;
-    let arm = state.attitude * lever_arm;
+    let arm = state.attitude * lever_arm.at(state);
     let mut jacobian = SMatrix::<f64, 3, N>::zeros();
     jacobian.fixed_view_mut::<3, 3>(0, 0).fill_with_identity();
     jacobian
         .fixed_view_mut::<3, 3>(0, 6)
         .copy_from(&-arm.si().cross_matrix());
+    if let Some(column) = lever_arm.column::<N, B>() {
+        // A longer lever arm moves the antenna along the axes of the body.
+        jacobian
+            .fixed_view_mut::<3, 3>(0, column)
+            .copy_from(&attitude_matrix(state));
+    }
     jacobian
 }
 
@@ -568,12 +637,19 @@ fn position_jacobian<T: RealField + Copy, const E: usize, const N: usize, const 
 /// rate of turn relative to the Earth and the lever arm.
 fn antenna_velocity<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
     state: &NavState<T, E, N, B>,
-    lever_arm: Vec3<Body, Position>,
+    lever_arm: Arm,
     rate: Vec3<Body, AngularRate>,
 ) -> Vec3<Ecef, LinearVelocity> {
+    state.velocity + state.attitude * turn_over_earth(state, rate).cross(lever_arm.at(state))
+}
+
+/// How fast the vehicle turns relative to the Earth, while the gyroscope reads `rate`.
+fn turn_over_earth<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+    state: &NavState<T, E, N, B>,
+    rate: Vec3<Body, AngularRate>,
+) -> Vec3<Body, AngularRate> {
     // The gyroscope measures the turn relative to inertial space, which includes the Earth's.
-    let turn_over_earth = body_rate(state, rate) - state.attitude.inverse() * earth_rate();
-    state.velocity + state.attitude * turn_over_earth.cross(lever_arm)
+    body_rate(state, rate) - state.attitude.inverse() * earth_rate()
 }
 
 /// The rate of turn relative to inertial space: `rate` with the gyroscope bias taken out.
@@ -587,10 +663,11 @@ fn body_rate<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
 /// The derivative of [`antenna_velocity`] with respect to the error state.
 fn velocity_jacobian<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
     state: &NavState<T, E, N, B>,
-    lever_arm: Vec3<Body, Position>,
+    antenna: Arm,
     rate: Vec3<Body, AngularRate>,
 ) -> SMatrix<f64, 3, N> {
     let () = NavState::<T, E, N, B>::DIMENSIONS_AGREE;
+    let lever_arm = antenna.at(state);
     let attitude = attitude_matrix(state);
     let arm = attitude * lever_arm.si();
     let swing = attitude * body_rate(state, rate).cross(lever_arm).si();
@@ -603,6 +680,12 @@ fn velocity_jacobian<T: RealField + Copy, const E: usize, const N: usize, const 
             .fixed_view_mut::<3, 3>(0, column)
             .copy_from(&(attitude * lever_arm.si().cross_matrix()));
     }
+    if let Some(column) = antenna.column::<N, B>() {
+        // The end of a longer lever arm swings faster as the vehicle turns.
+        jacobian
+            .fixed_view_mut::<3, 3>(0, column)
+            .copy_from(&(attitude * turn_over_earth(state, rate).si().cross_matrix()));
+    }
     jacobian
 }
 
@@ -610,7 +693,7 @@ fn velocity_jacobian<T: RealField + Copy, const E: usize, const N: usize, const 
 /// antenna, or `None` if the antenna's position has no latitude.
 fn north_east_rows<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
     state: &NavState<T, E, N, B>,
-    lever_arm: Vec3<Body, Position>,
+    lever_arm: Arm,
 ) -> Option<SMatrix<f64, 2, 3>> {
     let antenna = Geodetic::from_ecef(&antenna_position(state, lever_arm)).ok()?;
     Some(north_east_at(&antenna))
@@ -705,6 +788,37 @@ mod tests {
         // sample state would exceed the limit without a bug.
         let ground: GroundVelocityModel<f64> = GroundVelocityModel::new(&unit_covariance(), LEVER_ARM, RATE);
         assert_jacobian_matches!("ground velocity", &ground);
+        // Those of the GNSS antenna, which a state's error of the lever arm counts for.
+        assert_jacobian_matches!("antenna velocity", &velocity.of_the_gnss_antenna());
+        assert_jacobian_matches!("antenna ground velocity", &ground.of_the_gnss_antenna());
+    }
+
+    /// Only the antenna of the GNSS receiver is where the state's error of the lever arm puts it.
+    #[test]
+    fn the_error_of_the_lever_arm_moves_the_gnss_antenna_and_no_other() {
+        use crate::process::{WITH_THE_LEVER_ARM, sample_of};
+        let state = sample_of::<3, 18, WITH_THE_LEVER_ARM>();
+        let without = state.with_gnss_lever_arm(Vec3::zeros());
+        let error = state.gnss_lever_arm().unwrap();
+        let of_gnss: PositionModel<f64> = PositionModel::new(&fix_at_origin(), LEVER_ARM).unwrap();
+        let moved = of_gnss.observe(&state).boxminus(&of_gnss.observe(&without));
+        assert!((moved - (state.attitude * error).si()).amax() < 1e-9);
+        let other = crate::PositionFix {
+            source: crate::SourceId(1),
+            is_reference: false,
+            position: fix_at_origin().position,
+            covariance: fix_at_origin().position_covariance,
+            lever_arm: LEVER_ARM,
+        };
+        let of_other: PositionModel<f64> = PositionModel::of_other(&other).unwrap();
+        assert_eq!(of_other.observe(&state), of_other.observe(&without));
+        let velocity: VelocityModel<f64> =
+            VelocityModel::new(&fix_at_origin().position, &unit_covariance(), LEVER_ARM, RATE).unwrap();
+        assert_eq!(velocity.observe(&state), velocity.observe(&without));
+        assert_ne!(
+            velocity.of_the_gnss_antenna().observe(&state),
+            velocity.of_the_gnss_antenna().observe(&without)
+        );
     }
 
     /// A level vehicle heading north at latitude and longitude zero, moving at 1 m/s north,

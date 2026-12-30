@@ -311,6 +311,59 @@ impl Default for CalibrationSigmas {
     }
 }
 
+/// How uncertain the [blocks](crate::blocks) of a state are at the start that [`StartSigmas`] has no number for, as
+/// standard deviations. A block that a state doesn't have needs none.
+///
+/// # Examples
+///
+/// An antenna whose place on the vehicle was measured with a ruler:
+///
+/// ```
+/// use strapdown::BlockSigmas;
+/// use strapdown::uom::si::f64::Length;
+/// use strapdown::uom::si::length;
+///
+/// let sigmas = BlockSigmas {
+///     gnss_lever_arm: Length::new::<length::centimeter>(2.0),
+///     ..BlockSigmas::default()
+/// };
+/// assert_eq!(sigmas.calibration, strapdown::CalibrationSigmas::default());
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BlockSigmas {
+    /// Of the scale errors and the misalignment of the IMU.
+    pub calibration: CalibrationSigmas,
+    /// Of the [error of the lever arm](crate::NavState::gnss_lever_arm) of the GNSS antenna, along each axis of the body.
+    /// The default is 10 cm.
+    pub gnss_lever_arm: Length,
+}
+
+impl Default for BlockSigmas {
+    fn default() -> Self {
+        Self {
+            calibration: CalibrationSigmas::default(),
+            gnss_lever_arm: Length::new::<uom::si::length::centimeter>(10.0),
+        }
+    }
+}
+
+impl From<CalibrationSigmas> for BlockSigmas {
+    fn from(calibration: CalibrationSigmas) -> Self {
+        Self {
+            calibration,
+            ..Self::default()
+        }
+    }
+}
+
+impl BlockSigmas {
+    /// Checks that these are finite and not negative. The error names the bad one.
+    fn check(&self) -> Result<(), NavError> {
+        self.calibration.check()?;
+        check_zero_or_more(self.gnss_lever_arm.value, "GNSS lever arm sigma")
+    }
+}
+
 impl CalibrationSigmas {
     /// Checks that these are finite and not negative. The error names the bad one.
     fn check(&self) -> Result<(), NavError> {
@@ -389,25 +442,26 @@ impl StartState {
     ) -> Result<SMatrix<T, N, N>, NavError> {
         self.sigmas.check()?;
         calibration.check()?;
-        let covariance = self.assemble::<N>(Groups::present::<N>(), calibration, &self.attitude_covariance()?);
+        let blocks = BlockSigmas::from(*calibration);
+        let covariance = self.assemble::<N>(Groups::present::<N>(), &blocks, &self.attitude_covariance()?);
         Ok(covariance.map(narrow))
     }
 
     /// As [`covariance_with`](Self::covariance_with), for a state with a [list of blocks](crate::blocks): the covariance
     /// that goes with this `mean`, which says what the blocks are. A block that isn't there needs no deviation, but all
-    /// of [`StartSigmas`] are checked.
+    /// of [`StartSigmas`] and of `blocks` are checked.
     ///
     /// # Errors
     ///
-    /// Those of [`covariance_with`](Self::covariance_with).
+    /// Those of [`covariance_with`](Self::covariance_with), also for the deviations of `blocks`.
     pub fn covariance_of<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
         &self,
         _mean: &NavState<T, E, N, B>,
-        calibration: &CalibrationSigmas,
+        blocks: &BlockSigmas,
     ) -> Result<SMatrix<T, N, N>, NavError> {
         self.sigmas.check()?;
-        calibration.check()?;
-        let covariance = self.assemble::<N>(Groups::chosen::<N, B>(), calibration, &self.attitude_covariance()?);
+        blocks.check()?;
+        let covariance = self.assemble::<N>(Groups::chosen::<N, B>(), blocks, &self.attitude_covariance()?);
         Ok(covariance.map(narrow))
     }
 
@@ -416,14 +470,14 @@ impl StartState {
     pub(crate) fn covariance_on_local_plane<const N: usize>(&self) -> Result<SMatrix<f64, N, N>, NavError> {
         self.sigmas.check()?;
         let attitude = Covariance::from_si(*self.attitude_covariance_along_ned().si());
-        Ok(self.assemble(Groups::present::<N>(), &CalibrationSigmas::default(), &attitude))
+        Ok(self.assemble(Groups::present::<N>(), &BlockSigmas::default(), &attitude))
     }
 
     /// The covariance with this part for the attitude. The numbers have been checked.
     fn assemble<const N: usize>(
         &self,
         groups: Groups,
-        calibration: &CalibrationSigmas,
+        blocks: &BlockSigmas,
         attitude: &Covariance<Ecef, RotationVector>,
     ) -> SMatrix<f64, N, N> {
         let square = |sigma: f64| sigma * sigma;
@@ -434,6 +488,7 @@ impl StartState {
             (Some(3), sigmas.velocity.value),
             (groups.accel_bias, sigmas.accel_bias.value),
             (groups.gyro_bias, sigmas.gyro_bias.value),
+            (groups.lever_arm, blocks.gnss_lever_arm.value),
         ];
         for (start, sigma) in of_three {
             let Some(start) = start else { continue };
@@ -457,7 +512,7 @@ impl StartState {
                 .fixed_view_mut::<2, 2>(start, start)
                 .fill_diagonal(square(WIND_SIGMA));
         }
-        for (element, variance) in calibration.variances().iter().enumerate() {
+        for (element, variance) in blocks.calibration.variances().iter().enumerate() {
             let place = groups.calibration_element(element);
             if let Some(entry) = place.and_then(|place| covariance.get_mut((place, place))) {
                 *entry = *variance;
@@ -677,6 +732,32 @@ mod tests {
             let exact = covariance(0.0).unwrap();
             assert!(exact.iter().all(|value| value.is_finite()), "{what}");
         }
+    }
+
+    #[test]
+    fn the_error_of_the_lever_arm_starts_as_unsure_as_it_is_said_to_be() {
+        use crate::{BlockSigmas, NavState, blocks};
+        let start = start_at(place(45.0, 10.0, 100.0));
+        let mean: NavState<f64, 3, 15, { blocks::GYRO_BIAS | blocks::GNSS_LEVER_ARM }> = start.mean_with_blocks();
+        let default = start.covariance_of(&mean, &BlockSigmas::default()).unwrap();
+        let ruler = BlockSigmas {
+            gnss_lever_arm: Length::new::<length::centimeter>(2.0),
+            ..BlockSigmas::default()
+        };
+        let measured = start.covariance_of(&mean, &ruler).unwrap();
+        for state in 12..15 {
+            assert!((default[(state, state)] - 0.01_f64).abs() < 1e-15);
+            assert!((measured[(state, state)] - 4e-4_f64).abs() < 1e-15);
+        }
+        assert_eq!(mean.gnss_lever_arm(), Some(Vec3::zeros()));
+        let negative = BlockSigmas {
+            gnss_lever_arm: Length::new::<length::meter>(-1.0),
+            ..BlockSigmas::default()
+        };
+        assert!(matches!(
+            start.covariance_of(&mean, &negative),
+            Err(NavError::Invalid { .. })
+        ));
     }
 
     #[test]

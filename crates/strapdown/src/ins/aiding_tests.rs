@@ -17,7 +17,7 @@ use super::tests::{
 };
 use super::{Ins, InsConfig};
 use crate::{
-    BaroModel, BaroSample, Body, CalibrationSigmas, Covariance, Estimator, FixVelocity, GateConfig, Geodetic, GnssFix,
+    BaroModel, BaroSample, BlockSigmas, Body, Covariance, Estimator, FixVelocity, GateConfig, Geodetic, GnssFix,
     InsFilter, MagModel, MagSample, MagneticField, MeasurementKind, Micros, Motion, NavError, NavSolution, NavState,
     NavState19, NavState39, Ned, Outcome, RollPitchHeading, Rot, SensorEvent, SensorSample, Vec3, blocks,
     pressure_height, standard_atmosphere,
@@ -662,7 +662,7 @@ const ALL_EXTRA: u16 = blocks::BARO_BIAS | blocks::MAG_BIAS | blocks::WIND | blo
 /// An EKF with the mean and the covariance of the start for a state with a list of blocks.
 fn listed_ekf<const E: usize, const N: usize, const B: u16>() -> Ekf<NavState<f64, E, N, B>> {
     let mean = start().mean_with_blocks();
-    let covariance = start().covariance_of(&mean, &CalibrationSigmas::default()).unwrap();
+    let covariance = start().covariance_of(&mean, &BlockSigmas::default()).unwrap();
     Ekf::new(mean, Dense::new(covariance).unwrap()).unwrap()
 }
 

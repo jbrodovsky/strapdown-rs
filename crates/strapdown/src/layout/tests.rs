@@ -154,6 +154,23 @@ fn a_layout_names_the_blocks_of_a_list_and_no_other() {
 }
 
 #[test]
+fn the_error_of_the_lever_arm_is_named_in_metres() {
+    let layout = NavState::<f64, 4, 13, { blocks::BARO_BIAS | blocks::GNSS_LEVER_ARM }>::layout();
+    let of_arm: Vec<_> = layout
+        .states()
+        .filter(|state| state.block == StateBlock::GnssLeverArm)
+        .collect();
+    let named: Vec<_> = of_arm
+        .iter()
+        .map(|state| (state.index, state.component, state.unit))
+        .collect();
+    assert_eq!(named, [(10, "forward", "m"), (11, "right", "m"), (12, "down", "m")]);
+    assert_eq!(StateBlock::GnssLeverArm.name(), "GNSS lever arm");
+    assert_eq!(StateBlock::GnssLeverArm.needed_by(), Some("GNSS receiver"));
+    assert!(!NavState15::<f64>::layout().has(StateBlock::GnssLeverArm));
+}
+
+#[test]
 fn a_part_of_the_calibration_names_its_numbers() {
     let layout = NavState::<f64, 9, 18, { blocks::GYRO_SCALE | blocks::ACCEL_MISALIGNMENT }>::layout();
     let named = |block| {

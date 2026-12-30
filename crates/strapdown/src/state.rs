@@ -68,6 +68,9 @@ use crate::{
 /// and the misalignment, of the accelerometer and of the gyroscope, each on its own. Their numbers keep the order that
 /// they have in the whole, so all four together are the whole, bit for bit.
 ///
+/// [`blocks::GNSS_LEVER_ARM`] is the [error of the lever arm](Self::gnss_lever_arm) of the GNSS antenna, for an antenna
+/// whose place nobody has measured well.
+///
 /// A filter needs the deviation of each at the start, which are
 /// [`StartSigmas::baro_bias`](crate::StartSigmas::baro_bias) and
 /// [`StartSigmas::mag_bias`](crate::StartSigmas::mag_bias), and their random walks in [`InsNoise`](crate::InsNoise). A
@@ -254,6 +257,10 @@ pub mod blocks {
     /// The misalignment of the gyroscope, which is the rest of that matrix: six states.
     pub const GYRO_MISALIGNMENT: u16 = 1 << 9;
 
+    /// What the antenna of the GNSS receiver is farther from the IMU than the settings say, along the axes of the body:
+    /// three states. See [`NavState::gnss_lever_arm`](crate::NavState::gnss_lever_arm).
+    pub const GNSS_LEVER_ARM: u16 = 1 << 10;
+
     /// The number of error states of a state with the blocks of `list`: the `N` of its [`NavState`](crate::NavState).
     ///
     /// It is zero if `list` is no list of blocks. [`STANDARD`] is none: the number of states says which blocks such a
@@ -300,7 +307,7 @@ pub mod blocks {
     /// Every block that there is.
     pub(crate) const ALL: u16 = ACCEL_BIAS | GYRO_BIAS | BARO_BIAS | MAG_BIAS | WIND | IMU_CALIBRATION;
     /// Every constant that a list may name.
-    pub(crate) const KNOWN: u16 = ALL | CALIBRATION_PARTS;
+    pub(crate) const KNOWN: u16 = ALL | CALIBRATION_PARTS | GNSS_LEVER_ARM;
     /// The parts of the calibration of the IMU, in the order of the bits of [`Groups::calibration_parts`](super::Groups).
     pub(crate) const CALIBRATION_PARTS: u16 = ACCEL_SCALE | ACCEL_MISALIGNMENT | GYRO_SCALE | GYRO_MISALIGNMENT;
 }
@@ -334,6 +341,8 @@ pub(crate) struct Groups {
     /// The matrix of the accelerometer, column by column, and then that of the gyroscope, without the numbers of the
     /// parts that aren't there.
     pub calibration: Option<usize>,
+    /// What the lever arm of the GNSS antenna is longer than the settings say: three states.
+    pub lever_arm: Option<usize>,
     /// Which parts of the calibration are there: a bit each for the scale errors and the misalignment of the
     /// accelerometer, then for those of the gyroscope.
     pub calibration_parts: u8,
@@ -352,6 +361,7 @@ impl Groups {
         mag: None,
         wind: None,
         calibration: None,
+        lever_arm: None,
         calibration_parts: 0,
         extra: BASE_STATES,
         dimensions: BASE_STATES,
@@ -379,6 +389,7 @@ impl Groups {
             mag,
             wind,
             calibration,
+            lever_arm: None,
             calibration_parts: if calibration.is_some() { WHOLE_CALIBRATION } else { 0 },
             extra: COMMON_STATES,
             dimensions,
@@ -410,6 +421,7 @@ impl Groups {
             mag,
             wind,
             calibration: Self::place(has_any, list, calibration_states, &mut next),
+            lever_arm: Self::place(list, blocks::GNSS_LEVER_ARM, 3, &mut next),
             calibration_parts,
             extra,
             dimensions: next,
@@ -640,6 +652,13 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> NavState
         self.with_group(Groups::chosen::<N, B>().wind, wind.si().iter().take(2))
     }
 
+    /// This state with another [error of the lever arm](Self::gnss_lever_arm) of the GNSS antenna, rounded to `T`. One
+    /// without those states stays as it is.
+    #[must_use]
+    pub fn with_gnss_lever_arm(self, error: Vec3<Body, Position>) -> Self {
+        self.with_group(Groups::chosen::<N, B>().lever_arm, error.si())
+    }
+
     /// This state with another [calibration of the IMU](Self::imu_calibration), rounded to `T`. One without those states
     /// stays as it is.
     #[must_use]
@@ -683,6 +702,15 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> NavState
     pub fn wind(&self) -> Option<Vec3<Ned, LinearVelocity>> {
         let wind = self.group::<2>(Groups::chosen::<N, B>().wind)?;
         Some(Vec3::from_si(Vector3::new(wind.x, wind.y, 0.0)))
+    }
+
+    /// What the antenna of the GNSS receiver is farther from the IMU along each axis of the body than the
+    /// [settings](crate::InsConfig::gnss_lever_arm) say. `None` without a [block](blocks::GNSS_LEVER_ARM) for it.
+    ///
+    /// The models of a GNSS fix add it to the lever arm of the settings. A filter learns it while the vehicle turns: a
+    /// vehicle that only goes straight can't tell it from an error of its position.
+    pub fn gnss_lever_arm(&self) -> Option<Vec3<Body, Position>> {
+        self.group::<3>(Groups::chosen::<N, B>().lever_arm).map(Vec3::from_si)
     }
 
     /// The scale errors and the misalignment of the IMU. `None` without [states](Self#extra-states) for them. With
