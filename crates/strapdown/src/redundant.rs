@@ -148,10 +148,14 @@ pub enum ImuTrouble {
 /// A GNSS fix is what an estimator needs the longest for, and all of them fuse it in the same step. On a
 /// microcontroller, that step can take longer than the time until the next sample. With
 /// [`RedundancyConfig::spread_fixes`], only the selected estimator takes in each event as it comes. The next one runs one
-/// sample of its IMU behind, and the third one two. Each still gets its events in their order, so it calculates the same
-/// as without this, only a step or two later, and no two of them fuse a fix in the same step. That holds for an
-/// [`Ins`](crate::Ins) with a delayed horizon too, which fuses a fix some time after it came.
+/// sample of its IMU behind, and the third one two, and each takes in a measurement only when one sample more than
+/// that has come after it. Each still gets its events in their order, so it calculates the same as without this, only
+/// a few steps later. That holds for an [`Ins`](crate::Ins) with a delayed horizon too, which fuses a fix some time
+/// after it came.
 ///
+/// - **No other estimator fuses a fix in the same turn of the loop as the selected one,** whether the loop hands over
+///   its fix before the samples of the turn or after them. With three, the two spares are a turn apart as well if the
+///   loop keeps to one order. They can meet only if a fix is handed over between the samples of their two IMUs.
 /// - **The IMUs are compared as their samples come,** so a failure is found as fast as without this.
 /// - **An estimator that takes over catches up** with its next event. Until then, its solution is
 ///   [carried on](Self#time) with the last sample of its IMU.
@@ -483,8 +487,19 @@ impl<I: Estimator, const SPARES: usize> RedundantIns<I, SPARES> {
             Some(ImuTrouble::Disagrees) => 1,
             Some(ImuTrouble::Silent) => 2,
         };
+        // If some run behind, all are compared at the time of the one that is furthest behind, where all have had the
+        // same measurements.
+        let common = self.lanes().map(|(_, lane)| lane.data_end).min().unwrap_or_default();
+        let is_spread = self.config.spread_fixes;
+        let cost = |lane: &Lane<I>| {
+            if is_spread {
+                lane.past_costs.at(common)
+            } else {
+                lane.cost
+            }
+        };
         let better = |(_, one): &(ImuId, &Lane<I>), (_, other): &(ImuId, &Lane<I>)| {
-            rank(one).cmp(&rank(other)).then(one.cost.total_cmp(&other.cost))
+            rank(one).cmp(&rank(other)).then(cost(one).total_cmp(&cost(other)))
         };
         let Some((best, lane)) = self.lanes().min_by(better) else {
             return;
@@ -560,7 +575,11 @@ impl<I: Estimator> Lane<I> {
     }
 
     /// An event has come for an estimator that runs `lag` samples of its IMU behind. It goes behind those that wait, and
-    /// the estimator takes in the oldest ones until only `lag` samples are left, and what came after them.
+    /// the estimator takes in the oldest ones while more than `lag` samples wait.
+    ///
+    /// So a measurement waits until one sample more than `lag` has come after it. However the samples and the
+    /// measurements of a turn of the loop are ordered, it is then taken in a turn later than by the selected estimator,
+    /// which takes in everything as it comes.
     ///
     /// A sample comes as [`SensorSample::Imu`] here, also that of a spare IMU.
     fn take_in_behind(
@@ -573,6 +592,9 @@ impl<I: Estimator> Lane<I> {
         if let SensorSample::Imu(increment) = event.sample {
             self.hear(event.measured_at, &increment, memory);
         }
+        if lag == 0 && self.held.is_empty() {
+            return self.take_in_event(event, report);
+        }
         let mut outcome = Ok(());
         let mut waiting = *event;
         while let Err(back) = self.held.push(waiting) {
@@ -581,7 +603,7 @@ impl<I: Estimator> Lane<I> {
             outcome = outcome.and(done);
             waiting = back;
         }
-        while self.held.samples() > lag || self.held.starts_with_a_measurement() {
+        while self.held.samples() > lag || lag == 0 && self.held.starts_with_a_measurement() {
             let done = self.take_in_oldest(report);
             outcome = outcome.and(done);
         }
@@ -603,16 +625,26 @@ impl<I: Estimator> Lane<I> {
         let Some(event) = self.held.pop() else {
             return Ok(());
         };
-        let done = match event.sample {
+        self.take_in_event(&event, report)
+    }
+
+    /// The estimator takes in an event that has waited, or that needn't.
+    fn take_in_event(
+        &mut self,
+        event: &SensorEvent,
+        report: &mut dyn FnMut(MeasurementReport),
+    ) -> Result<(), NavError> {
+        match event.sample {
             SensorSample::Imu(increment) => {
-                let taken_in = self.give_sample(&event, &increment, report);
+                let taken_in = self.give_sample(event, &increment, report);
                 self.fade_cost(&increment);
+                // Noted with a sample only: a measurement that follows it may still wait in another estimator, and counts
+                // from the next sample on in all of them.
+                self.past_costs.note(self.data_end, self.cost);
                 taken_in
             }
-            _ => self.take_in_measurement(&event, report),
-        };
-        self.past_costs.note(self.data_end, self.cost);
-        done
+            _ => self.take_in_measurement(event, report),
+        }
     }
 
     /// The estimator takes in an event that isn't of an IMU.

@@ -480,12 +480,61 @@ fn a_fix_is_taken_in_by_one_estimator_in_each_step() {
     let counts = |ins: &RedundantIns<Scripted, 2>| heard(ins).iter().map(Vec::len).collect::<Vec<_>>();
     assert_eq!(counts(&ins), [1, 0, 0]);
     run(&mut ins, 1..2, |_| Some(0.0));
-    assert_eq!(counts(&ins), [1, 1, 0]);
+    assert_eq!(counts(&ins), [1, 0, 0]);
     run(&mut ins, 2..3, |_| Some(0.0));
+    assert_eq!(counts(&ins), [1, 1, 0]);
+    run(&mut ins, 3..4, |_| Some(0.0));
     assert_eq!(counts(&ins), [1, 1, 1]);
     // Each got it before the samples that came after it.
     assert_eq!(heard(&ins), [[(STEP, STEP)], [(STEP, STEP)], [(STEP, STEP)]]);
-    assert_eq!(steps_taken_in(&ins), [3, 2, 1]);
+    assert_eq!(steps_taken_in(&ins), [4, 3, 2]);
+}
+
+/// A loop may read its receiver before its IMUs. The samples of the turn in which the fix came then come after it.
+#[test]
+fn a_fix_that_comes_before_the_samples_of_its_turn_is_spread_too() {
+    let mut ins = three_that_spread();
+    run(&mut ins, 0..5, |_| Some(0.0));
+    ins.handle(&fix(end_of(5)), &mut |_| {}).unwrap();
+    let counts = |ins: &RedundantIns<Scripted, 2>| heard(ins).iter().map(Vec::len).collect::<Vec<_>>();
+    run(&mut ins, 5..6, |_| Some(0.0));
+    assert_eq!(counts(&ins), [1, 0, 0]);
+    run(&mut ins, 6..7, |_| Some(0.0));
+    assert_eq!(counts(&ins), [1, 1, 0]);
+    run(&mut ins, 7..8, |_| Some(0.0));
+    assert_eq!(counts(&ins), [1, 1, 1]);
+}
+
+#[test]
+fn two_estimators_never_take_in_a_fix_in_the_same_turn() {
+    let turns_with_the_fix = |fix_first: bool| {
+        let mut ins = two();
+        ins.config.spread_fixes = true;
+        run(&mut ins, 0..5, |_| Some(0.0));
+        if fix_first {
+            ins.handle(&fix(end_of(5)), &mut |_| {}).unwrap();
+        }
+        let mut turns = Vec::new();
+        for step in 5..9_u64 {
+            let before: Vec<usize> = heard(&ins).iter().map(Vec::len).collect();
+            run(&mut ins, step..step.saturating_add(1), |_| Some(0.0));
+            if !fix_first && step == 5 {
+                ins.handle(&fix(end_of(6)), &mut |_| {}).unwrap();
+            }
+            let after: Vec<usize> = heard(&ins).iter().map(Vec::len).collect();
+            turns.push(
+                after
+                    .iter()
+                    .zip(&before)
+                    .filter(|(after, before)| after > before)
+                    .count(),
+            );
+        }
+        turns
+    };
+    // With the fix first, the selected one took it in before these turns.
+    assert_eq!(turns_with_the_fix(true), [0, 1, 0, 0]);
+    assert_eq!(turns_with_the_fix(false), [1, 0, 1, 0]);
 }
 
 #[test]
@@ -517,7 +566,7 @@ fn what_comes_after_a_fix_waits_behind_it() {
     ins.handle(&reading(STEP), &mut |_| {}).unwrap();
     assert_eq!(heard(&ins)[0].len(), 2);
     assert_eq!(heard(&ins)[1].len(), 0);
-    run(&mut ins, 1..3, |_| Some(0.0));
+    run(&mut ins, 1..4, |_| Some(0.0));
     assert_eq!(heard(&ins)[2], [(STEP, STEP), (STEP, STEP)]);
 }
 
@@ -570,12 +619,12 @@ fn the_fit_is_compared_where_both_have_the_fix() {
     ins.spares[0].estimator.nis = MISFIT;
     ins.handle(&fix(Micros(400_000)), &mut |_| {}).unwrap();
     assert_eq!(ins.selected(), ImuId::FIRST);
-    run(&mut ins, 100..101, |imu| Some(if imu == 0 { 1.0 } else { 0.0 }));
+    run(&mut ins, 100..102, |imu| Some(if imu == 0 { 1.0 } else { 0.0 }));
     assert_eq!((ins.selected(), heard(&ins)[1].len()), (ImuId::FIRST, 1));
 }
 
 #[test]
-fn more_events_than_there_is_room_for_end_the_wait() {
+fn with_more_events_than_there_is_room_for_the_oldest_stop_waiting() {
     let mut ins = three_that_spread();
     run(&mut ins, 0..1, |_| Some(0.0));
     ins.handle(&fix(STEP), &mut |_| {}).unwrap();
@@ -583,9 +632,14 @@ fn more_events_than_there_is_room_for_end_the_wait() {
     for _ in 0..6 {
         ins.handle(&reading(STEP), &mut |_| {}).unwrap();
     }
-    assert_eq!(heard(&ins)[1].len(), 0);
+    let counts = |ins: &RedundantIns<Scripted, 2>| heard(ins).iter().map(Vec::len).collect::<Vec<_>>();
+    assert_eq!(counts(&ins), [7, 0, 0]);
+    // The next one takes the place of the sample, and the one after it that of the fix.
     ins.handle(&reading(STEP), &mut |_| {}).unwrap();
-    assert_eq!(heard(&ins).iter().map(Vec::len).collect::<Vec<_>>(), [8, 8, 8]);
+    assert_eq!(counts(&ins), [8, 0, 0]);
+    assert_eq!(steps_taken_in(&ins), [1, 1, 1]);
+    ins.handle(&reading(STEP), &mut |_| {}).unwrap();
+    assert_eq!(counts(&ins), [9, 1, 1]);
 }
 
 #[test]
@@ -600,5 +654,5 @@ fn the_end_takes_in_what_still_waits() {
 #[test]
 fn the_events_that_wait_take_little_room() {
     // The guide says 1.8 kB for each estimator.
-    assert_eq!(size_of::<Held>(), 1792);
+    assert_eq!(size_of::<Held>(), 1816);
 }
