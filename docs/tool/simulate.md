@@ -104,6 +104,10 @@ The findings are in the order in which they begin, and give a ratio of standard 
 runs, chance explains so little that a small ratio is a finding too.** Look at how large it is. No finding doesn't prove that a filter is right,
 either, because two mistakes can cancel.
 
+**One finding is expected: `mag_heading`.** With the usual allowance for the field that nobody models, an estimator "is not sure enough of what
+it expects of mag_heading", by a wide margin, and without the allowance it is a little too sure. Neither says that the magnetometer is wrong:
+[the page on the magnetometer](../navigation/barometer-magnetometer.md#in-strapdown) says why.
+
 Its errors are only a fifth larger, so they alone would not give it away. But what it says about them is worthless after the
 outage:
 
