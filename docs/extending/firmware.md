@@ -40,7 +40,7 @@ The Aerosonde isn't in this flight.
 ## The same bits of your own INS
 
 The check takes any program that prints its states, so it can prove the same of an INS that you put together.
-[`examples/own-ins`](https://github.com/jbrodovsky/strapdown-rs/tree/v2/examples/own-ins) is such a crate, outside of
+[`examples/own-ins`](https://github.com/jbrodovsky/strapdown-rs/tree/main/examples/own-ins) is such a crate, outside of
 strapdown's workspace: an EKF whose error state and covariance are `f32`, with an IMU and a GNSS receiver.
 
 ```rust
