@@ -51,7 +51,7 @@ use crate::{
 /// use strapdown::{NavState, blocks};
 ///
 /// // The bias of the gyroscope and that of the magnetometer: 9 + 3 + 3 states, 3 of them extra.
-/// type Compass = NavState<f64, 3, 15, { blocks::GYRO_BIAS + blocks::MAG_BIAS }>;
+/// type Compass = NavState<f64, 3, 15, { blocks::GYRO_BIAS | blocks::MAG_BIAS }>;
 /// assert_eq!(Compass::layout().states().count(), 15);
 /// ```
 ///
@@ -191,9 +191,21 @@ pub type NavState39<T> = NavState<T, 24, 39>;
 
 /// The blocks of states that a [`NavState`] can have beside its position, velocity and attitude.
 ///
-/// Each constant is one block. Add those that a state should have, and give the sum as the last parameter of
-/// [`NavState`]: `{ blocks::GYRO_BIAS + blocks::WIND }`. Their order in the error state is the order in which they are
-/// listed here, whatever the order of the sum.
+/// Each constant is one block. Join those that a state should have with `|`, and give the list as the last parameter of
+/// [`NavState`]: `{ blocks::GYRO_BIAS | blocks::WIND }`. Their order in the error state is the order in which they are
+/// listed here, whatever their order in the list. **Join them with `|` and not with `+`**: a block that is named twice is
+/// then that block once, where a sum would name another block.
+///
+/// [`error_states`](blocks::error_states) and [`extra_states`](blocks::extra_states) count the states of a list, so nobody has to:
+///
+/// ```
+/// use strapdown::{NavState, blocks};
+///
+/// const LIST: u16 = blocks::GYRO_BIAS | blocks::MAG_BIAS;
+/// type Compass = NavState<f64, { blocks::extra_states(LIST) }, { blocks::error_states(LIST) }, LIST>;
+///
+/// assert_eq!(Compass::layout().states().count(), 15);
+/// ```
 ///
 /// # Examples
 ///
@@ -204,7 +216,7 @@ pub type NavState39<T> = NavState<T, 24, 39>;
 /// use strapdown::uom::si::length;
 /// use strapdown::{Geodetic, NavState, Rot, Vec3, blocks};
 ///
-/// type Small = NavState<f64, 2, 14, { blocks::GYRO_BIAS + blocks::WIND }>;
+/// type Small = NavState<f64, 2, 14, { blocks::GYRO_BIAS | blocks::WIND }>;
 ///
 /// let position = Vec3::earth_fixed::<length::kilometer>(6378.137, 0.0, 0.0);
 /// let attitude = Geodetic::from_ecef(&position)?.ned_to_ecef() * Rot::level_north();
@@ -216,6 +228,10 @@ pub type NavState39<T> = NavState<T, 24, 39>;
 pub mod blocks {
     /// The blocks that the number of dimensions gives, as [`NavState`](crate::NavState) says under "Extra states". This is
     /// what a `NavState` without a list of blocks has.
+    ///
+    /// **A state with a list is another type than a standard state with the same states.** `NavState15<T>` and
+    /// `NavState<T, 0, 15, { ACCEL_BIAS | GYRO_BIAS }>` have the same states in the same order and compute the same bits,
+    /// but a function that takes one doesn't take the other.
     pub const STANDARD: u16 = 1 << 15;
     /// No blocks: position, velocity and attitude alone.
     pub const NONE: u16 = 0;
@@ -231,6 +247,49 @@ pub mod blocks {
     pub const WIND: u16 = 1 << 4;
     /// The scale errors and the misalignment of the IMU: eighteen states.
     pub const IMU_CALIBRATION: u16 = 1 << 5;
+    /// The number of error states of a state with the blocks of `list`: the `N` of its [`NavState`](crate::NavState).
+    ///
+    /// It is zero if `list` is no list of blocks. [`STANDARD`] is none: the number of states says which blocks such a
+    /// state has, and not the other way round.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use strapdown::blocks;
+    ///
+    /// assert_eq!(blocks::error_states(blocks::NONE), 9);
+    /// assert_eq!(blocks::error_states(blocks::GYRO_BIAS | blocks::WIND), 14);
+    /// assert_eq!(blocks::error_states(blocks::STANDARD), 0);
+    /// ```
+    #[must_use]
+    pub const fn error_states(list: u16) -> usize {
+        match super::Groups::listed(list) {
+            Some(groups) => groups.dimensions,
+            None => 0,
+        }
+    }
+
+    /// The number of [extra states](crate::NavState#extra-states) of a state with the blocks of `list`: the `E` of its
+    /// [`NavState`](crate::NavState), which counts every block but the two biases of the IMU.
+    ///
+    /// It is zero if `list` is no list of blocks, as [`error_states`] is.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use strapdown::blocks;
+    ///
+    /// assert_eq!(blocks::extra_states(blocks::ACCEL_BIAS | blocks::GYRO_BIAS), 0);
+    /// assert_eq!(blocks::extra_states(blocks::GYRO_BIAS | blocks::WIND), 2);
+    /// ```
+    #[must_use]
+    pub const fn extra_states(list: u16) -> usize {
+        match super::Groups::listed(list) {
+            Some(groups) => groups.dimensions.saturating_sub(groups.extra),
+            None => 0,
+        }
+    }
+
     /// Every block that there is.
     pub(crate) const ALL: u16 = ACCEL_BIAS | GYRO_BIAS | BARO_BIAS | MAG_BIAS | WIND | IMU_CALIBRATION;
 }
@@ -836,8 +895,8 @@ mod tests {
     fn a_state_with_any_list_of_blocks_satisfies_the_manifold_axioms() {
         check_axioms::<0, 9, NONE>();
         check_axioms::<0, 12, ACCEL_BIAS>();
-        check_axioms::<2, 14, { GYRO_BIAS + WIND }>();
-        check_axioms::<3, 15, { ACCEL_BIAS + MAG_BIAS }>();
+        check_axioms::<2, 14, { GYRO_BIAS | WIND }>();
+        check_axioms::<3, 15, { ACCEL_BIAS | MAG_BIAS }>();
         check_axioms::<18, 27, IMU_CALIBRATION>();
         check_axioms::<24, 39, { ALL }>();
     }
@@ -845,19 +904,19 @@ mod tests {
     /// The lists that name the blocks of each standard state, with its number of dimensions.
     const STANDARD_LISTS: [(usize, u16); 12] = [
         (15, BIASES),
-        (16, BIASES + BARO_BIAS),
-        (17, BIASES + WIND),
-        (18, BIASES + BARO_BIAS + WIND),
-        (19, BIASES + BARO_BIAS + MAG_BIAS),
-        (21, BIASES + BARO_BIAS + MAG_BIAS + WIND),
-        (33, BIASES + IMU_CALIBRATION),
-        (34, BIASES + BARO_BIAS + IMU_CALIBRATION),
-        (35, BIASES + WIND + IMU_CALIBRATION),
-        (36, BIASES + BARO_BIAS + WIND + IMU_CALIBRATION),
-        (37, BIASES + BARO_BIAS + MAG_BIAS + IMU_CALIBRATION),
+        (16, BIASES | BARO_BIAS),
+        (17, BIASES | WIND),
+        (18, BIASES | BARO_BIAS | WIND),
+        (19, BIASES | BARO_BIAS | MAG_BIAS),
+        (21, BIASES | BARO_BIAS | MAG_BIAS | WIND),
+        (33, BIASES | IMU_CALIBRATION),
+        (34, BIASES | BARO_BIAS | IMU_CALIBRATION),
+        (35, BIASES | WIND | IMU_CALIBRATION),
+        (36, BIASES | BARO_BIAS | WIND | IMU_CALIBRATION),
+        (37, BIASES | BARO_BIAS | MAG_BIAS | IMU_CALIBRATION),
         (39, ALL),
     ];
-    const BIASES: u16 = ACCEL_BIAS + GYRO_BIAS;
+    const BIASES: u16 = ACCEL_BIAS | GYRO_BIAS;
 
     /// So a state that lists the blocks of a standard one computes what that one does.
     #[test]
@@ -874,7 +933,7 @@ mod tests {
 
     #[test]
     fn a_list_puts_its_blocks_one_after_the_other() {
-        let groups = Groups::with(17, GYRO_BIAS + MAG_BIAS + WIND).unwrap();
+        let groups = Groups::with(17, GYRO_BIAS | MAG_BIAS | WIND).unwrap();
         assert_eq!((groups.accel_bias, groups.gyro_bias), (None, Some(9)));
         assert_eq!((groups.baro, groups.mag, groups.wind), (None, Some(12), Some(15)));
         assert_eq!((groups.calibration, groups.extra, groups.dimensions), (None, 12, 17));
@@ -883,10 +942,28 @@ mod tests {
 
     #[test]
     fn there_is_no_state_with_another_size_than_its_blocks_or_with_an_unknown_block() {
-        assert_eq!(Groups::with(15, GYRO_BIAS + WIND), None);
-        assert_eq!(Groups::with(9, 1 << 9), None);
+        assert_eq!(Groups::with(15, GYRO_BIAS | WIND), None);
+        assert_eq!(Groups::with(9, 1 << 14), None);
         assert_eq!(Groups::with(20, STANDARD), None);
-        assert_eq!(Groups::with(15, STANDARD + WIND), None);
+        assert_eq!(Groups::with(15, STANDARD | WIND), None);
+    }
+
+    #[test]
+    fn the_states_of_a_list_are_counted_for_the_caller() {
+        use super::blocks::{error_states, extra_states};
+        const LIST: u16 = GYRO_BIAS | MAG_BIAS | WIND;
+        type Counted = NavState<f64, { extra_states(LIST) }, { error_states(LIST) }, LIST>;
+        assert_eq!(Counted::layout().states().count(), 17);
+        assert_eq!((error_states(LIST), extra_states(LIST)), (17, 5));
+        assert_eq!((error_states(NONE), extra_states(NONE)), (9, 0));
+        assert_eq!(
+            (error_states(super::blocks::ALL), extra_states(super::blocks::ALL)),
+            (39, 24)
+        );
+        // Neither is a list of blocks.
+        assert_eq!((error_states(STANDARD), error_states(1 << 14)), (0, 0));
+        // Named twice, a block is there once.
+        assert_eq!(error_states(GYRO_BIAS | GYRO_BIAS), 12);
     }
 
     #[test]

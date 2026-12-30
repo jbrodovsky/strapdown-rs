@@ -225,7 +225,7 @@ mod tests {
         with_a_magnetometer_alone_each_measurement_shows_its_own,
         3,
         18,
-        blocks::ACCEL_BIAS + blocks::GYRO_BIAS + blocks::MAG_BIAS,
+        blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::MAG_BIAS,
         8
     );
     each_measurement_shows!(
