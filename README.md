@@ -6,8 +6,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/jbrodovsky/strapdown-rs/actions/workflows/ci.yml?query=branch%3Av2"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/jbrodovsky/strapdown-rs/ci.yml?branch=v2&style=flat-square&logo=github&label=CI"></a>
-  <a href="#what-works-today"><img alt="status: v2 in development" src="https://img.shields.io/badge/status-v2%20in%20development-orange?style=flat-square"></a>
+  <a href="https://github.com/jbrodovsky/strapdown-rs/actions/workflows/ci.yml?query=branch%3Amain"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/jbrodovsky/strapdown-rs/ci.yml?branch=main&style=flat-square&logo=github&label=CI"></a>
+  <a href="https://crates.io/crates/strapdown"><img alt="crates.io" src="https://img.shields.io/crates/v/strapdown?style=flat-square"></a>
   <a href="#which-crate-does-what"><img alt="no_std, allocation-free" src="https://img.shields.io/badge/no__std-allocation--free-6D3BB0?style=flat-square"></a>
   <a href="rust-toolchain.toml"><img alt="MSRV 1.100" src="https://img.shields.io/badge/MSRV-1.100-6D3BB0?style=flat-square&logo=rust"></a>
   <a href="#license"><img alt="license: MIT or Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue?style=flat-square"></a>
@@ -17,19 +17,18 @@
 
 Inertial navigation in Rust.
 
-> **This is the `v2` branch. v2 is in development and is not usable yet.** v1 (`strapdown-core`,
-> `strapdown-sim` and `strapdown-geonav`) lives on the
-> [`main` branch](https://github.com/jbrodovsky/strapdown-rs/tree/main). A copy of its code is in
-> [`attic/`](attic/), to refer back to.
+> **Early days.** The interface of the crates can still change, and they have flown in simulation only, never on a real
+> vehicle. This is version 2, a rewrite. Version 1 (`strapdown-core`, `strapdown-sim` and
+> `strapdown-geonav`) is in [`attic/`](attic/), to refer back to, and gets no more updates.
 
-strapdown v2 is a toolkit for inertial navigation, built on the filters of
-[`estimate`](https://github.com/jbrodovsky/estimate), and a simulator of vehicles and their sensors to try it in. It
-is a rewrite: v1's design is not kept, and no compatibility with it is offered.
+strapdown is a toolkit for inertial navigation, built on the filters of
+[`estimate`](https://github.com/jbrodovsky/estimate), and a simulator of vehicles and their sensors to try it in. Nothing
+of version 1's design is kept, and no compatibility with it is offered.
 
 An autopilot that was developed here until December 2026 is now a project of its own, Brant, which uses these crates.
 
-The user guide in [`docs/`](docs/index.md) explains the theory and each part, with examples. It goes online when v2
-does. Until then, `uvx --with-requirements docs/requirements.txt mkdocs serve` shows it on your computer.
+The [user guide](https://jbrodovsky.github.io/strapdown-rs/) explains the theory and each part, with examples. Its source
+is in [`docs/`](docs/index.md).
 
 ## Which crate does what
 
@@ -126,12 +125,38 @@ Rust is the only requirement. `rust-toolchain.toml` fetches Rust 1.100 on the fi
 command.
 
 ```bash
-git clone --branch v2 https://github.com/jbrodovsky/strapdown-rs
+git clone https://github.com/jbrodovsky/strapdown-rs
 cd strapdown-rs
 cargo test --workspace --release
 ```
 
+## Running the full CI locally
+
+The tools below are optional: building, testing and using strapdown need only
+[Rust](https://rustup.rs) and the linker that its installer asks for (on Ubuntu, `sudo apt install
+build-essential`). With all of them, `just ci` runs every job of
+[`ci.yml`](.github/workflows/ci.yml) on your computer, the embedded ones included, and each recipe
+also runs alone. The commands are for Ubuntu, and the recipes need a Linux with bash and coreutils,
+for `timeout` around the emulator.
+
+| Tool | Recipes that need it | Install |
+|---|---|---|
+| [just](https://github.com/casey/just) | all of them | `cargo install --locked just` |
+| [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) | `just deny`, `just audit` | `cargo install --locked cargo-deny` |
+| [uv](https://docs.astral.sh/uv/) | `just user-guide`, `just viewer`, `just serve`, `just view`, `just fmt-fix` | from its site |
+| [QEMU](https://www.qemu.org) | `just same-bits`, `just footprint`: flights on an emulated Cortex-M7 | `sudo apt install --no-install-recommends qemu-system-arm` |
+| Python 3 | `just same-bits`, `just footprint`, `just release-check` | `sudo apt install python3` |
+| A C++17 compiler and libclang | `just benchmarks`, which compiles PX4's EKF2 | `sudo apt install g++ clang libclang-dev` |
+
+The ARM builds need no cross compiler: [`rust-toolchain.toml`](rust-toolchain.toml) adds the
+`thumbv7em-none-eabihf` target with the first `cargo` command, and Rust's own linker links the
+firmware, so there is no `arm-none-eabi-gcc` to install. `just bare-metal` builds the `no_std`
+crates for that target and needs no emulator. [AGENTS.md](AGENTS.md) says what each recipe checks,
+and what to do when the build of `benchmarks/` can't find libclang.
+
 ## Contributing
+
+For a security vulnerability, follow [SECURITY.md](SECURITY.md) instead of opening an issue.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). This project follows the
 [Contributor Covenant](CODE_OF_CONDUCT.md).
