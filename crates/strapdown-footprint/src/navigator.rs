@@ -18,18 +18,20 @@ pub(crate) const IMUS: u8 = if cfg!(feature = "three") {
 /// The bytes of one INS and of all of the navigation.
 pub(crate) const SIZES: (usize, usize) = (size_of::<OneIns>(), size_of::<Navigation>());
 
-/// What this build navigates with, as the report names it: how many INS, their numbers and their history.
-pub(crate) const fn name() -> (u8, &'static str, &'static str) {
+/// What this build navigates with, as the report names it: how many INS, their numbers, their history, and when
+/// they take in a fix.
+pub(crate) const fn name() -> (u8, &'static str, &'static str, &'static str) {
     if cfg!(feature = "none") {
-        return (0, "none", "none");
+        return (0, "none", "none", "none");
     }
+    let fixes = if cfg!(feature = "spread") { "spread" } else { "at-once" };
     let number = if cfg!(feature = "single") { "f32" } else { "f64" };
     let history = if cfg!(feature = "delayed") {
         "delayed-horizon"
     } else {
         "on-time"
     };
-    (IMUS, number, history)
+    (IMUS, number, history, fixes)
 }
 
 /// How often each of the four kinds of measurement was fused.
@@ -164,7 +166,11 @@ mod chosen {
         #[cfg(any(feature = "two", feature = "three"))]
         let first = {
             let spares = core::array::from_fn(|_| first.clone());
-            Navigation::new(first, spares, strapdown::RedundancyConfig::default())?
+            let config = strapdown::RedundancyConfig {
+                spread_fixes: cfg!(feature = "spread"),
+                ..strapdown::RedundancyConfig::default()
+            };
+            Navigation::new(first, spares, config)?
         };
         Ok(first)
     }

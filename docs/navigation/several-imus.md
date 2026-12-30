@@ -79,5 +79,37 @@ of the same type. A wrong GNSS fix isn't found either, since all filters get it.
 
 ## What it costs
 
-Each INS takes as much time and memory as one on its own. A microcontroller may not have the time for three with `f64`. Then
-take two, or filters with `f32`.
+Each INS takes as much time and memory as one on its own. [Firmware](../extending/firmware.md#what-it-costs) has the
+numbers of one, two and three on a Cortex-M7.
+
+### The longest step
+
+A GNSS fix is what an INS needs the longest for, and all of them fuse it in the same step. Three with `f64` then need
+92 % of the 1.92 million cycles that an STM32H7 at 480 MHz has in 4 ms, though a mean step needs a tenth of them.
+
+```rust
+let config = RedundancyConfig {
+    spread_fixes: true,
+    ..RedundancyConfig::default()
+};
+```
+
+With this, only the selected INS takes in each event as it comes. The second one runs one sample of its IMU behind, and
+the third one two, and each takes in a fix only when one sample more than that has come after it. So the longest step
+comes down to 37 %. That holds for INS with a [delayed horizon](late-fixes.md) too, which fuse a fix some time after it
+came.
+
+- **No other INS fuses a fix in the same turn of the loop as the selected one,** whether your loop hands over its fix
+  before the samples of a turn or after them. With three, the two spares are a turn apart as well if the loop keeps to
+  one order. They can meet only if a fix is handed over between the samples of their two IMUs.
+- **Each INS calculates the same as without this,** bit for bit, only a few steps later: it gets the same events in
+  the same order.
+- **A failure is found as fast.** The IMUs are compared as their samples come, before an INS takes them in.
+- **An INS that takes over catches up** with its next event. Until then, its solution is carried on with the last sample
+  of its IMU.
+- **How well two INS fit the measurements** is compared at the time of the one that is behind, where both have had the
+  same measurements.
+- **Eight events can wait for an INS,** which takes 1.8 kB for each. If more come while it waits, it takes in the
+  oldest ones early.
+
+A desktop computer has no use for this, so it is off by default.
