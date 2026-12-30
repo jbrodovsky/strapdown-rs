@@ -256,7 +256,7 @@ fn the_jacobian_matches_differences() {
             turn_rate,
             sigma: acceleration(0.3),
         };
-        assert_jacobian_matches::<_, 3>("gravity", &GravityModel::<f64>::new(&mean));
+        assert_jacobian_matches!("gravity", &GravityModel::<f64>::new(&mean));
     }
 }
 

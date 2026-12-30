@@ -638,6 +638,10 @@ impl SimulatedPlant for DifferentialRover {
             rate: self.rate(self.motion.heading, turn_rate),
         }
     }
+
+    fn true_imu_biases(&self) -> Option<(Vec3<Body, LinearAcceleration>, Vec3<Body, AngularRate>)> {
+        Some(self.sensors.imu_biases())
+    }
 }
 
 impl Plant for DifferentialRover {

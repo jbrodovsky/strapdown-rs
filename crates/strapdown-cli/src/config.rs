@@ -30,6 +30,11 @@ use std::fs;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
+use crate::parts::{ImuPart, Parts, optional_part, parts_file, with_parts};
+use crate::replay::ReplayError;
+use crate::scenario::GnssLasting;
+use crate::score::Withhold;
+use crate::simulation::faults::Period;
 use serde::de::value::SeqAccessDeserializer;
 use serde::de::{DeserializeOwned, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
@@ -44,12 +49,6 @@ use strapdown::{
     InsConfig, InsNoise, LastingGnssError, MagBiasWalk, Micros, Movement, NavError, Position, StartState, Vec3,
     WindWalk,
 };
-use strapdown_physics::ImuModel;
-
-use crate::replay::ReplayError;
-use crate::scenario::GnssLasting;
-use crate::score::Withhold;
-use crate::simulation::faults::Period;
 
 /// A day. A config file has it without quotes: `date = 2026-06-21`.
 pub use toml::value::Date;
@@ -76,26 +75,55 @@ pub enum ConfigError {
         /// Where it is wrong, and how.
         cause: toml::de::Error,
     },
+    /// The file is neither a config for a replay nor a scenario.
+    #[error("{}: neither a config for `replay`, which has a `[source]`, nor a scenario, which has a `[vehicle]`", path.display())]
+    Neither {
+        /// The file.
+        path: PathBuf,
+    },
+    /// A file of [parts](crate::parts) has one that can't be used.
+    #[error("{}: part `{part}`: {problem}", path.display())]
+    Part {
+        /// The file of the parts.
+        path: PathBuf,
+        /// The name of the part.
+        part: String,
+        /// What is wrong with it.
+        problem: String,
+    },
 }
 
-/// Reads the TOML file at `path`.
+/// Reads the TOML file at `path`, and the file of parts that it names, if it does.
 pub(crate) fn read_file<C: DeserializeOwned>(path: &Path) -> Result<C, ConfigError> {
     from_toml(path, &text_of(path)?)
 }
 
-fn text_of(path: &Path) -> Result<String, ConfigError> {
+pub(crate) fn text_of(path: &Path) -> Result<String, ConfigError> {
     fs::read_to_string(path).map_err(|cause| ConfigError::Io {
         path: path.to_owned(),
         cause,
     })
 }
 
-/// Reads the `text` of the file at `path`.
+/// Reads the `text` of the config file at `path`, and the file of parts that it names, if it does.
 pub(crate) fn from_toml<C: DeserializeOwned>(path: &Path, text: &str) -> Result<C, ConfigError> {
-    toml::from_str(text).map_err(|cause| ConfigError::Toml {
-        path: path.to_owned(),
-        cause,
+    let Some(file) = parts_file(text) else {
+        return toml::from_str(text).map_err(toml_error(path));
+    };
+    let parts = text_of(&file)?;
+    Parts::from_toml(&file, &parts)?;
+    let with_parts = with_parts(text, &parts).map_err(toml_error(path))?;
+    C::deserialize(toml::Deserializer::from(with_parts)).map_err(|mut cause| {
+        // So that the message shows the line.
+        cause.set_input(Some(text));
+        toml_error(path)(cause)
     })
+}
+
+/// Makes a [`ConfigError::Toml`] about `path`.
+pub(crate) fn toml_error(path: &Path) -> impl FnOnce(toml::de::Error) -> ConfigError {
+    let path = path.to_owned();
+    move |cause| ConfigError::Toml { path, cause }
 }
 
 /// The settings of a replay.
@@ -117,6 +145,7 @@ pub(crate) fn from_toml<C: DeserializeOwned>(path: &Path, text: &str) -> Result<
 ///     withhold: None,
 ///     corrupt: None,
 ///     estimator: vec![EstimatorConfig::new(EstimatorKind::Ekf), cautious],
+///     parts: None,
 ///     output: Output::new(PathBuf::from("target/replay")),
 /// };
 /// assert_eq!(config.estimator[0].name(), "ekf");
@@ -136,6 +165,10 @@ pub struct ReplayConfig {
     /// differ.
     #[serde(default, deserialize_with = "estimator_sections")]
     pub estimator: Vec<EstimatorConfig>,
+    /// A file of [parts](crate::parts) of your own, whose names an estimator's `imu` can then have. It is read together with the
+    /// config, and has no use in a config that is made in code.
+    #[serde(default)]
+    pub parts: Option<PathBuf>,
     /// Where the results go.
     pub output: Output,
 }
@@ -316,6 +349,10 @@ pub enum EstimatorKind {
     Ekf,
     /// An unscented Kalman filter.
     Ukf,
+    /// An extended Kalman filter on the [full state](strapdown::full_state), with the attitude as roll, pitch and
+    /// heading. The other two estimate an error and correct the state with it.
+    #[serde(rename = "full_state_ekf")]
+    FullStateEkf,
 }
 
 impl EstimatorKind {
@@ -324,6 +361,7 @@ impl EstimatorKind {
         match self {
             Self::Ekf => "ekf",
             Self::Ukf => "ukf",
+            Self::FullStateEkf => "full_state_ekf",
         }
     }
 }
@@ -352,9 +390,10 @@ pub struct EstimatorConfig {
     pub name: Option<String>,
     /// Which estimator it is.
     pub kind: EstimatorKind,
-    /// Which IMU it is, for its noise: a part, or a typical one of a grade, such as `tactical`. In a config file, its [name](ImuModel::name).
-    #[serde(default, deserialize_with = "imu_model")]
-    pub imu: Option<ImuModel>,
+    /// Which IMU it is, for its noise: a part, or a typical one of a grade, such as `tactical`. In a config file, its
+    /// [name](strapdown_physics::ImuModel::name), or that of a part from the file that `parts` names.
+    #[serde(default, deserialize_with = "optional_part")]
+    pub imu: Option<ImuPart>,
     /// What the noise of [`imu`](Self::imu) is multiplied by, because the vehicle shakes it. It must be positive. `None`
     /// is 1, and the only choice without `imu`.
     #[serde(default)]
@@ -481,24 +520,6 @@ pub struct EstimatorConfig {
     /// See [`HeadingSearch`](strapdown::HeadingSearch).
     #[serde(default = "default_heading_search")]
     pub heading_search: bool,
-}
-
-/// The IMU whose name a config has, for a key that can be left out.
-fn imu_model<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<ImuModel>, D::Error> {
-    let name = Option::<String>::deserialize(deserializer)?;
-    name.as_deref().map(imu_called).transpose()
-}
-
-/// The IMU whose name a config has.
-pub(crate) fn known_imu<'de, D: Deserializer<'de>>(deserializer: D) -> Result<ImuModel, D::Error> {
-    imu_called(&String::deserialize(deserializer)?)
-}
-
-fn imu_called<E: serde::de::Error>(name: &str) -> Result<ImuModel, E> {
-    ImuModel::from_name(name).ok_or_else(|| {
-        let known = ImuModel::ALL.map(ImuModel::name).join("`, `");
-        E::custom(format!("unknown IMU `{name}`, expected one of `{known}`"))
-    })
 }
 
 /// The defaults of the noise settings, which suit a phone in a car.
@@ -736,6 +757,38 @@ impl EstimatorConfig {
             })
     }
 
+    /// What the file of its [`imu`](Self::imu) doesn't state and this estimator makes up for.
+    pub fn gaps(&self) -> Vec<String> {
+        let Some(imu @ ImuPart::Own { grade, missing, .. }) = self.imu else {
+            return Vec::new();
+        };
+        let mut gaps = Vec::new();
+        let are_set = self.accel_bias_walk_m_s2_per_sqrt_s.is_some() && self.gyro_bias_walk_rad_s_per_sqrt_s.is_some();
+        if !are_set && imu.errors().filter_noise().gyro_bias_walk.si() <= 0.0 {
+            // A file can state both as zero. That is no gap of the file, but no filter can follow a bias that it takes for fixed.
+            let is_stated =
+                !missing.lacks("gyro.bias_walk_deg_h_per_sqrt_s") && !missing.lacks("gyro.bias_instability_deg_h");
+            let why = if is_stated {
+                "states that the bias of the gyroscope doesn't move, and a filter that takes that for true can't follow a bias"
+            } else {
+                "doesn't state how the bias of the gyroscope moves"
+            };
+            gaps.push(format!(
+                "estimator `{}`: the file of its IMU {why}. The walks that no key sets are {ACCEL_BIAS_WALK} m/s^2/√s and \
+                 {GYRO_BIAS_WALK} rad/s/√s",
+                self.name()
+            ));
+        }
+        if self.imu_calibration && grade.is_none() {
+            gaps.push(format!(
+                "estimator `{}`: the file of its IMU states no `grade`. Its scale errors are taken to be those of a \
+                 consumer IMU",
+                self.name()
+            ));
+        }
+        gaps
+    }
+
     /// How large the scale errors and the misalignment of [`imu`](Self::imu) usually are.
     pub(crate) fn calibration_sigmas(&self) -> CalibrationSigmas {
         self.imu
@@ -932,6 +985,7 @@ impl EstimatorConfig {
                     WindWalk::LIGHT_TURBULENCE,
                     WindWalk::per_root_second::<meter_per_second>,
                 ),
+                blocks: strapdown::BlockNoise::DEFAULT,
             })
         };
         if let Some(field) = self.unmodeled_magnetic_field_ut {
@@ -1020,7 +1074,7 @@ mod tests {
         let refusal = toml::from_str::<EstimatorConfig>("kind = \"ekf\"\nimu = \"mpu6000\"").unwrap_err();
         let expected = "unknown IMU `mpu6000`, expected one of `lsm6dso`, `icm20602`, `icm20649`, \
                         `icm20689`, `icm42688p`, `bmi055`, `bmi088`, `adis16448`, `adis16470`, `adis16495`, \
-                        `consumer`, `industrial`, `tactical`, `navigation`, `strategic`";
+                        `consumer`, `industrial`, `tactical`, `navigation`, `strategic`, or a part from the file that `parts` names";
         assert_eq!(refusal.message(), expected);
     }
 

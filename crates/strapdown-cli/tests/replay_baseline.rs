@@ -115,6 +115,7 @@ fn measure() -> Numbers {
         withhold: None,
         corrupt: None,
         estimator: estimators.to_vec(),
+        parts: None,
         output: Output::new(folder.join("output")),
     };
     let mut numbers = Numbers::new();

@@ -143,6 +143,7 @@ fn config(log: &Path, folder: &Path, estimators: &[EstimatorConfig]) -> ReplayCo
         withhold: None,
         corrupt: None,
         estimator: estimators.to_vec(),
+        parts: None,
         output: Output::new(folder.to_owned()),
     }
 }
@@ -313,6 +314,7 @@ fn code_and_config_give_identical_output() {
         baro_bias: BaroBiasWalk::from_si(0.0),
         mag_bias: MagBiasWalk::from_si(0.0),
         wind: WindWalk::LIGHT_TURBULENCE,
+        blocks: strapdown::BlockNoise::DEFAULT,
     };
     let config = InsConfig {
         gnss_lever_arm: Vec3::forward_right_down::<length::meter>(0.5, 0.0, -1.0),
@@ -1152,7 +1154,8 @@ fn a_rejected_fix_counts_towards_the_nis() {
 const fn next_kind(kind: EstimatorKind) -> Option<EstimatorKind> {
     match kind {
         EstimatorKind::Ekf => Some(EstimatorKind::Ukf),
-        EstimatorKind::Ukf => None,
+        EstimatorKind::Ukf => Some(EstimatorKind::FullStateEkf),
+        EstimatorKind::FullStateEkf => None,
     }
 }
 

@@ -245,7 +245,7 @@ The workflows in `.github/workflows/`:
 | `rust.yml` | the blocking Rust gate. `minimal`: `strapdown-core` with no default features (build, `clippy -D warnings`, test) on Linux, macOS and Windows. `full`: format check, `clippy -D warnings` and the whole test suite with all features, on Linux. `vendored`: builds the vendored netCDF/HDF5 on macOS and Windows. Two advisory jobs: `platform-spread`, which reports how far the accuracy metrics differ across the three platforms, and `semver`, which runs `cargo semver-checks` against the last release |
 | `python.yml` | lints and tests the `analysis` package (`ruff check`, `ruff format --check`, `pytest`), deliberately without GMT installed |
 | `deploy-book.yml` | builds this book and the rustdoc, checks links, and deploys to GitHub Pages |
-| `publish.yml` | verifies, then publishes the crates to crates.io on a release; a manual run takes a `dry_run` input |
+| `publish.yml` | on a `v*` tag: checks, tests and packages the crates, waits for an approval of the `release` environment, then publishes them to crates.io. A manual run stops after the packaging and uploads nothing |
 | `draft-pdf.yml` | renders the JOSS paper in `papers/joss/` when it changes |
 | `copilot-setup-steps.yml` | toolchain provisioning for the Copilot coding agent only |
 

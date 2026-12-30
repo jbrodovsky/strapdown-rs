@@ -14,10 +14,10 @@ use strapdown::{
     AccelBiasWalk, AccelNoise, Geodetic, GyroBiasWalk, GyroNoise, ImuIncrement, LatitudeLongitude, Micros,
     RollPitchHeading, SensorEvent, SensorSample, SensorSource, StartBiases, StartSigmas, StartState,
 };
-use strapdown_cli::allan::Amount;
+use strapdown_cli::allan::{AllanPoint, Amount};
 use strapdown_cli::log::{LogItem, LogWriter};
-use strapdown_cli::noise::{self, ImuNoise, NoiseError, Stretch};
-use strapdown_physics::{ImuErrors, PrescribedMotion, Seed, SimulatedSensors, Stationary, VehicleId};
+use strapdown_cli::noise::{self, AxisAllan, ImuAllan, ImuNoise, NoiseError, Stretch};
+use strapdown_physics::{ImuErrors, ImuModel, PrescribedMotion, Seed, SimulatedSensors, Stationary, VehicleId};
 
 /// Between two samples of the IMU.
 const INTERVAL: Micros = Micros(100_000);
@@ -351,4 +351,263 @@ fn a_sample_that_is_no_number_is_an_error() {
         ),
         "{error}"
     );
+}
+
+/// A log of an IMU that lies still for this long, in a folder of its own.
+fn still_log(name: &str, duration: Micros) -> PathBuf {
+    let path = folder(name).join("still.mcap");
+    let mut log = LogWriter::create(&path).unwrap();
+    log.write(VehicleId(0), &LogItem::Start(start())).unwrap();
+    let stamps = (INTERVAL.0..).step_by(100_000);
+    for (time, increment) in stamps.zip(increments(duration)) {
+        let imu = SensorSample::Imu(increment);
+        log.write(VehicleId(0), &event(Micros(time), Micros(time), imu))
+            .unwrap();
+    }
+    log.finish().unwrap();
+    path
+}
+
+fn read_json(path: &Path) -> serde_json::Value {
+    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
+#[test]
+fn the_curve_and_its_fit_are_written_as_json() {
+    let recording = still_log("json", HALF_AN_HOUR);
+    let json = recording.with_file_name("noise.json");
+    let output = Command::new(env!("CARGO_BIN_EXE_strapdown"))
+        .arg("noise")
+        .arg(&recording)
+        .arg("--json")
+        .arg(&json)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), text(&strapdown_noise(&recording).stdout));
+    let report = read_json(&json);
+    assert_eq!(report["duration_s"], 1800.0);
+    assert_eq!(report["samples"], 18_000);
+    assert!(report["warning"].is_null());
+    let axes = report["axes"].as_array().unwrap();
+    assert_eq!(axes.len(), 6);
+    let gyro = &axes[3];
+    assert_eq!(
+        (&gyro["sensor"], &gyro["axis"], &gyro["unit"]),
+        (&"gyroscope".into(), &"x".into(), &"rad/s".into())
+    );
+    // 32, 64 and so on up to 4096 samples of 0.1 s.
+    let points = gyro["points"].as_array().unwrap();
+    assert_eq!(points.len(), 8);
+    assert!((points[0]["time_s"].as_f64().unwrap() - 3.2).abs() < 1e-9);
+    let first = points[0]["deviation"].as_f64().unwrap() / points[0]["fit"].as_f64().unwrap();
+    assert!((first - 1.0).abs() < 0.05, "{first}");
+    let white = gyro["white_noise"]["value"].as_f64().unwrap();
+    assert!((white / 2e-4 - 1.0).abs() < 0.1, "{white}");
+    assert!((gyro["white_noise"]["read_at_s"].as_f64().unwrap() - 3.2).abs() < 1e-9);
+    assert_eq!(gyro["bias_walk"]["lacks"], "longer_times");
+    assert!(gyro["bias_walk"]["below"].as_f64().unwrap() > 5e-6);
+}
+
+fn noise_of_points(name: &str, points: &str) -> (Output, PathBuf) {
+    let folder = folder(name);
+    let (csv, json) = (folder.join("points.csv"), folder.join("noise.json"));
+    fs::write(&csv, points).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_strapdown"))
+        .arg("noise")
+        .arg("--points")
+        .arg(&csv)
+        .arg("--json")
+        .arg(&json)
+        .output()
+        .unwrap();
+    (output, json)
+}
+
+/// A gyroscope of 6 deg/h per root hertz, whose curve ends in its floor of 0.8 deg/h.
+#[test]
+fn points_of_a_plot_give_the_noise_in_their_unit() {
+    let points = "# deg/h\ntime_s, deviation, uncertainty\n1,6.05,\n10,2.06,0.05\n100,1.0,\n1000,0.82,\n3000,0.81,\n";
+    let (output, json) = noise_of_points("points", points);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let printed = text(&output.stdout);
+    assert!(printed.contains("needs longer averaging times"), "{printed}");
+    let report = read_json(&json);
+    let number = |term: &str, key: &str| report[term][key].as_f64().unwrap();
+    assert!((number("white_noise", "value") / 6.0 - 1.0).abs() < 0.1, "{report}");
+    // The floor is 0.66 times the instability.
+    assert!(
+        (number("bias_instability", "value") * 0.664 / 0.8 - 1.0).abs() < 0.15,
+        "{report}"
+    );
+    // The floor is in the report and the table, since a datasheet and the simulator call it the bias instability.
+    let floor = report["floor"].as_f64().unwrap();
+    assert!(
+        (floor / number("bias_instability", "value") - 0.6643).abs() < 1e-3,
+        "{report}"
+    );
+    assert!(printed.contains("floor of the curve"), "{printed}");
+    assert_eq!(report["bias_walk"]["lacks"], "longer_times");
+    assert!((report["points"][1]["uncertainty"].as_f64().unwrap() - 0.05).abs() < 1e-12);
+}
+
+/// Points at good times that are each uncertain by 90 % show nothing, and shorter times wouldn't help.
+#[test]
+fn points_that_are_too_uncertain_lack_certainty() {
+    let points = "time_s,deviation,uncertainty\n1,6,0.9\n10,2,0.9\n100,1,0.9\n1000,0.8,0.9\n";
+    let (output, json) = noise_of_points("uncertain", points);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let report = read_json(&json);
+    for term in ["white_noise", "bias_instability", "bias_walk"] {
+        assert_eq!(report[term]["lacks"], "certainty", "{report}");
+    }
+    assert!(!text(&output.stdout).contains("averaging times"));
+}
+
+#[test]
+fn points_that_cannot_be_used_are_errors() {
+    for (name, points, message) in [
+        ("few", "time_s,deviation\n1,2\n2,1\n", "there are 2 points"),
+        ("zero", "time_s,deviation\n1,2\n2,0\n", "point 2 has a number"),
+        ("word", "time_s,deviation\n1,much\n", "line: 2"),
+        (
+            "percent",
+            "time_s,deviation,uncertainty\n1,6,5\n10,2,5\n100,1,5\n1000,0.8,5\n",
+            "0.05 for 5 %",
+        ),
+        ("column", "time_s,sigma\n1,2\n", "missing field `deviation`"),
+    ] {
+        let (output, json) = noise_of_points(name, points);
+        let printed = text(&output.stderr);
+        assert!(
+            !output.status.success() && printed.contains(message),
+            "{name}: {printed}"
+        );
+        assert!(!json.exists());
+    }
+}
+
+/// The averaging times and the Allan deviations of three axes together, where they are known to 3 %.
+fn together(axes: &[AxisAllan; 3]) -> Vec<(strapdown::uom::si::f64::Time, f64)> {
+    let [x, y, z] = axes.each_ref().map(|axis| axis.points.iter());
+    let mean = |((x, y), z): ((&AllanPoint, &AllanPoint), &AllanPoint)| {
+        let deviation = ((x.variance + y.variance + z.variance) / 3.0).sqrt();
+        (x.uncertainty() < 0.03 * 3.0_f64.sqrt()).then_some((x.time, deviation))
+    };
+    x.zip(y).zip(z).filter_map(mean).collect()
+}
+
+/// Issue 606 asks for 10 %. Each lies still for half a day.
+#[test]
+fn every_imu_of_the_catalogue_has_the_curve_that_its_numbers_predict() {
+    std::thread::scope(|scope| {
+        for model in ImuModel::ALL {
+            scope.spawn(move || check_the_curve(model));
+        }
+    });
+}
+
+fn check_the_curve(model: ImuModel) {
+    const HALF_A_DAY: Micros = Micros(43_200_000_000);
+    let errors = model.errors();
+    let mut stretch = Stretch::default();
+    for increment in increments_of(errors, INTERVAL, HALF_A_DAY, 3) {
+        stretch.push(&increment);
+    }
+    let measured = ImuAllan::of(&stretch, Path::new(model.name())).unwrap();
+    let (accel, gyro) = (together(&measured.accel), together(&measured.gyro));
+    assert!(accel.len() >= 5, "{}", accel.len());
+    for ((time, accel), (_, gyro)) in accel.into_iter().zip(gyro) {
+        let predicted = errors.allan_deviation(time);
+        for (what, ratio) in [
+            ("accelerometer", accel / predicted.accel.value),
+            ("gyroscope", gyro / predicted.gyro.value),
+        ] {
+            let seconds = time.value;
+            assert!(
+                (ratio - 1.0).abs() < 0.1,
+                "{}, {what}, {seconds} s: {ratio}",
+                model.name()
+            );
+        }
+    }
+}
+
+/// The points of a plot whose curve falls from 6 at 1 s to a floor of 0.8.
+const PLOT: &str = "time_s, deviation, uncertainty\n1,6.05,\n10,2.06,0.05\n100,1.0,\n1000,0.82,\n3000,0.81,\n";
+
+/// The lines that `--unit` adds for the points of `PLOT`, which are in `unit`.
+fn settings(unit: &str) -> String {
+    let folder = folder(&format!("unit-{}", unit.replace('/', "-")));
+    let csv = folder.join("points.csv");
+    fs::write(&csv, PLOT).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_strapdown"))
+        .args(["noise", "--unit", unit, "--points"])
+        .arg(&csv)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    text(&output.stdout).to_owned()
+}
+
+/// 6 deg/h per root hertz are 0.1 deg per root hour, and the bias instability of a part is the floor.
+#[test]
+fn a_unit_gives_the_lines_for_a_config_and_for_a_part() {
+    let gyro = settings("deg/h");
+    for line in [
+        "gyro_noise_rad_s_per_sqrt_hz = 2.91e-5",
+        "# gyro_bias_walk_rad_s_per_sqrt_s: the points don't show it. It is below ",
+        "`[imu.gyro]` of an `[[imu]]`",
+        "angular_random_walk_deg_per_sqrt_h = 1.00e-1",
+        "bias_instability_deg_h = 7.98e-1",
+    ] {
+        assert!(gyro.contains(line), "{line}\n{gyro}");
+    }
+    // The same numbers as micro-g: 6 ug per root hertz are 5.88e-5 m/s² per root hertz.
+    let accel = settings("ug");
+    for line in [
+        "accel_noise_m_s2_per_sqrt_hz = 5.89e-5",
+        "`[imu.accel]` of an `[[imu]]`",
+        "velocity_random_walk_m_s_per_sqrt_h = 3.53e-3",
+        "bias_instability_ug = 7.98e-1",
+    ] {
+        assert!(accel.contains(line), "{line}\n{accel}");
+    }
+    // A thousand times as much in milli-g, and the same number in rad/s as in m/s².
+    assert!(settings("mg").contains("bias_instability_ug = 7.98e2"));
+    assert!(settings("rad/s").contains("gyro_noise_rad_s_per_sqrt_hz = 6.00e0"));
+    assert!(settings("m/s^2").contains("accel_noise_m_s2_per_sqrt_hz = 6.00e0"));
+    assert!(settings("deg/s").contains("angular_random_walk_deg_per_sqrt_h = 3.60e2"));
+}
+
+#[test]
+fn the_json_of_points_says_their_unit_if_one_was_given() {
+    let folder = folder("unit-json");
+    let (csv, json) = (folder.join("points.csv"), folder.join("points.json"));
+    fs::write(&csv, PLOT).unwrap();
+    let run = |unit: &[&str]| {
+        let command = &mut Command::new(env!("CARGO_BIN_EXE_strapdown"));
+        let output = command
+            .args(["noise", "--points"])
+            .arg(&csv)
+            .arg("--json")
+            .arg(&json)
+            .args(unit)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        read_json(&json)
+    };
+    assert_eq!(run(&["--unit", "ug"])["unit"], "ug");
+    assert!(run(&[]).get("unit").is_none());
+}
+
+#[test]
+fn a_unit_without_points_is_refused() {
+    let output = Command::new(env!("CARGO_BIN_EXE_strapdown"))
+        .args(["noise", "nowhere", "--unit", "deg/h"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(text(&output.stderr).contains("--unit is for the points"));
 }

@@ -23,7 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - run: bash -n .github/check-release.sh .github/publish-missing.sh
+      - run: bash -n .github/check-release.sh .github/publish-missing.sh .github/check-viewer-release.sh .github/check-viewer-package.sh
       - run: python3 -m unittest discover -s .github/tests
 
   fmt:
@@ -48,6 +48,8 @@ jobs:
       - run: cargo deny --locked check bans licenses sources
       # Licenses only: the benchmarks need v1 from git, and v1's nalgebra beside v2's.
       - run: cargo deny --locked --manifest-path benchmarks/Cargo.toml --config deny.toml check licenses
+      # The example outside the workspace has a lock file of its own.
+      - run: cargo deny --locked --manifest-path examples/own-ins/Cargo.toml --config deny.toml check bans licenses sources
 
   clippy:
     name: Clippy
@@ -110,6 +112,30 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install --yes qemu-system-arm
       - run: rustup show
       - run: crates/strapdown-firmware/same-bits.sh
+      # The same check on a crate that isn't in the workspace.
+      - run: cargo fmt --check --manifest-path examples/own-ins/Cargo.toml
+      - run: cargo clippy --locked --manifest-path examples/own-ins/Cargo.toml -- -D warnings
+      - run: crates/strapdown-firmware/same-bits.sh --locked --manifest-path examples/own-ins/Cargo.toml
+
+  footprint:
+    name: Cost on a Cortex-M7
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install --yes qemu-system-arm
+      - run: rustup show
+      - run: crates/strapdown-footprint/measure.sh
+      # Also for numbers that fail, which are then the ones to look at.
+      - run: cat target/footprint/footprint.md >>"$GITHUB_STEP_SUMMARY"
+        if: always()
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: footprint
+          path: |
+            target/footprint/footprint.json
+            target/footprint/footprint.md
 
   no-c:
     name: No C toolchain
@@ -172,3 +198,10 @@ jobs:
         working-directory: viewer
       - run: uv run --locked pytest
         working-directory: viewer
+      - name: Build and check viewer package
+        shell: bash
+        run: |
+          folder=$(mktemp -d)
+          trap 'rm -rf "$folder"' EXIT
+          (cd viewer && uv build --out-dir "$folder")
+          bash .github/check-viewer-package.sh "$folder"

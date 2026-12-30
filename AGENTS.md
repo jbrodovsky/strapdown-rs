@@ -16,7 +16,12 @@ Stage 1 is planned in [docs/superpowers/plans](docs/superpowers/plans/).
   its figure into `docs/figures`.
 - `crates/strapdown-firmware/`: one simulated flight that runs on an emulated Cortex-M7 and on the host, to compare the
   bits. Never published.
+- `crates/strapdown-footprint/`: the navigation alone as firmware for a Cortex-M7, with one to three INS, to measure its
+  flash, RAM, stack and instructions for each step. Never published. `measure.sh` builds and runs them all, and
+  `report.py` writes the report.
 - `examples/`: config files for `strapdown replay` and `strapdown simulate`.
+- `examples/own-ins/`: a package outside of this workspace, with a lock file of its own, on which the guide shows the
+  same-bits check. When a dependency moves, run `cargo check` there, too.
 - `benchmarks/`: a separate, unpublished workspace that compares v2 with v1, and v2's EKF with two
   published filters, `fusion-nav` and PX4's EKF2. `src/contenders/` has an adapter for each filter, and
   the program scores them all on the same logs.
@@ -41,7 +46,8 @@ just test         # in release with overflow checks, then the doctests
 just rustdoc
 just user-guide   # strict build of the user guide; needs uv
 just bare-metal   # the no_std crates for thumbv7em-none-eabihf
-just same-bits    # one flight on an emulated Cortex-M7 and here; needs qemu-system-arm
+just same-bits    # one flight on an emulated Cortex-M7 and here, then `examples/own-ins`; needs qemu-system-arm and python3
+just footprint    # what one to three INS cost on an emulated Cortex-M7; needs qemu-system-arm and python3
 just no-c         # no dependency may need a C compiler
 just package      # the crates as crates.io would get them; uploads nothing
 just benchmarks   # format, lint and test benchmarks/
@@ -49,7 +55,9 @@ just viewer       # format, lint, licenses and tests of viewer/; needs uv
 ```
 
 `just view <log>` shows a log, `just serve` shows the user guide, `just examples` runs the programs it quotes, `just figures` redraws their figures,
-and `just audit` checks for security advisories. `just` alone lists every recipe. If a CI job changes, change its
+and `just audit` checks for security advisories. `just footprint` compares with `crates/strapdown-footprint/baseline.json`,
+which belongs to one compiler and one lock file: after a change of the toolchain or of a dependency, or one that is meant
+to cost or to save, write it anew with `just footprint-baseline` and bring the table in `docs/extending/firmware.md` up to date. `just` alone lists every recipe. If a CI job changes, change its
 recipe too.
 
 Building `benchmarks/` compiles PX4's C++ for the `ekf2` crate. That needs a C++17 compiler and

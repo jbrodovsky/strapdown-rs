@@ -126,15 +126,80 @@ Rust is the only requirement. `rust-toolchain.toml` fetches Rust 1.100 on the fi
 command.
 
 ```bash
-git clone --branch v2 https://github.com/jbrodovsky/strapdown-rs
-cd strapdown-rs
-cargo test --workspace --release
+cargo install --git https://github.com/jbrodovsky/strapdown-rs strapdown-sim --features geonav
 ```
 
-## Contributing
+```bash
+# Reads the gravity map from data_gravity.nc beside the input. The default filter, the ESKF,
+# has no geophysical arm, so pick the UKF or the EKF.
+strapdown-sim cl -i data.csv -o out.csv --geo --gravity-resolution one-minute --filter ukf
+```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). This project follows the
-[Contributor Covenant](CODE_OF_CONDUCT.md).
+## Runnable examples
+
+Seven examples live in [`core/examples/`](core/examples/): `aiding`, `basic_ins`, `eskf`,
+`gnss_outage`, `kalman_filters`, `lever_arm` and `score_run`. Start with the two below. Both
+generate their own trajectory, so there is no dataset to fetch first.
+
+```bash
+# Minimal InsEngine usage: propagate IMU, fuse GNSS, read the solution.
+cargo run -p strapdown-core --example basic_ins
+```
+
+```bash
+# Coasting through a GNSS outage, and recovery when the signal returns.
+cargo run -p strapdown-core --example gnss_outage
+```
+
+**Read `basic_ins` first.** It is the propagate/update/read loop that every application is
+built around, on a trajectory simple enough to check by hand. It also spells out the
+specific-force sign convention, the most common way to get a first integration wrong: an
+accelerometer at rest reads **−9.81 m/s² on the down axis** in NED, because it senses the
+ground pushing up.
+
+**Then `gnss_outage`.** It shows the error staying flat while aided, growing while coasting,
+and collapsing on recovery. It then explains why the coasting error is several times
+*smaller* than double-integrating the accelerometer bias would predict: the filter absorbed
+most of the bias into a fraction of a degree of pitch, which position and velocity aiding
+cannot tell apart from bias.
+
+## Running the tests
+
+```bash
+# Every Rust test, all features (as CI runs it)
+cargo test --workspace --all-features
+```
+
+```bash
+# The minimal-feature configuration CI also tests
+cargo test-min
+```
+
+```bash
+# The Python analysis package
+uv run pytest -q
+```
+
+The accuracy regression suite (`core/tests/perf_baseline.rs`) runs every filter over
+recorded and synthetic scenarios. It fails if a gated metric moves beyond tolerance. Its
+results are published as the
+[performance baselines](https://jbrodovsky.github.io/strapdown-rs/development/performance.html)
+page. CI runs on Linux, macOS and Windows.
+
+## Contributing and support
+
+- Bugs and feature requests: [open an issue](https://github.com/jbrodovsky/strapdown-rs/issues).
+- Questions about using the toolkit: open an issue with the *question* template.
+- Contributions: see [CONTRIBUTING.md](CONTRIBUTING.md) for the setup, the lint gate and the
+  pull-request checklist.
+
+This project follows the [Contributor Covenant](CODE_OF_CONDUCT.md).
+
+## Citing
+
+If you use `strapdown-rs` in research, please cite it using [CITATION.cff](CITATION.cff)
+(GitHub's "Cite this repository" button). The JOSS paper is under review; its DOI will be
+added on acceptance.
 
 ## License
 

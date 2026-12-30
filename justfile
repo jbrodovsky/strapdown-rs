@@ -9,11 +9,11 @@ default:
     @just --list
 
 # Every CI job, in order.
-ci: fmt deny clippy test rustdoc user-guide bare-metal same-bits no-c package benchmarks viewer release-check
+ci: fmt deny clippy test rustdoc user-guide bare-metal same-bits footprint no-c package benchmarks viewer release-check
 
 # Release script regressions with fake Cargo and registry responses; never uploads.
 release-check:
-    bash -n .github/check-release.sh .github/publish-missing.sh
+    bash -n .github/check-release.sh .github/publish-missing.sh .github/check-viewer-release.sh .github/check-viewer-package.sh
     python3 -m unittest discover -s .github/tests
 
 # rustfmt: check formatting.
@@ -31,6 +31,7 @@ fmt-fix:
 deny:
     cargo deny --locked check bans licenses sources
     cargo deny --locked --manifest-path benchmarks/Cargo.toml --config deny.toml check licenses
+    cargo deny --locked --manifest-path examples/own-ins/Cargo.toml --config deny.toml check bans licenses sources
 
 # Not in `just ci`: the Audit workflow runs it weekly and when dependencies change.
 # Security advisories, yanked versions and unmaintained direct dependencies.
@@ -79,9 +80,21 @@ bare-metal:
     cargo build -p strapdown -p strapdown-physics --target thumbv7em-none-eabihf
 
 # Needs qemu-system-arm: `apt install qemu-system-arm` on Debian and Ubuntu.
-# same-bits: one flight on an emulated Cortex-M7 and here, with every bit the same.
+# same-bits: one flight on an emulated Cortex-M7 and here, with every bit the same, and then a crate from outside.
 same-bits:
     crates/strapdown-firmware/same-bits.sh
+    cargo fmt --check --manifest-path examples/own-ins/Cargo.toml
+    cargo clippy --locked --manifest-path examples/own-ins/Cargo.toml -- -D warnings
+    crates/strapdown-firmware/same-bits.sh --locked --manifest-path examples/own-ins/Cargo.toml
+
+# Needs qemu-system-arm and python3.
+# footprint: flash, RAM, stack and instructions of one to three INS on an emulated Cortex-M7, into target/footprint.
+footprint:
+    crates/strapdown-footprint/measure.sh
+
+# footprint-baseline: the same, but writes crates/strapdown-footprint/baseline.json anew, for a change that is meant to cost or to save.
+footprint-baseline:
+    crates/strapdown-footprint/measure.sh --baseline
 
 # no C toolchain: fails if a dependency builds or binds C code.
 no-c:
@@ -121,6 +134,7 @@ viewer:
     cd viewer && uv run --locked ruff check
     cd viewer && uv run --locked --with pip-licenses==5.5.0 pip-licenses --allow-only="0BSD;Apache-2.0;Apache-2.0 OR BSD-2-Clause;BSD License;BSD-2-Clause;BSD-3-Clause;BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0;MIT;MIT License;MIT OR Apache-2.0;MIT-CMU;PSF-2.0"
     cd viewer && uv run --locked pytest
+    folder=$(mktemp -d) && trap 'rm -rf "$folder"' EXIT && (cd viewer && uv build --out-dir "$folder") && bash .github/check-viewer-package.sh "$folder"
 
 # Not a CI job. `just view flight.mcap --follow` shows a log while it is written.
 # Show a log in the Rerun viewer.

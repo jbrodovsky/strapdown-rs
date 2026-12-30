@@ -1,7 +1,9 @@
 //! A vehicle and its sensors as one thing that flies, for an autopilot to drive.
 
 use strapdown::uom::si::f64::Length;
-use strapdown::{ImuIncrement, Micros, NavError, Plant, SensorEvent, SensorSource};
+use strapdown::{
+    AngularRate, Body, ImuIncrement, LinearAcceleration, Micros, NavError, Plant, SensorEvent, SensorSource, Vec3,
+};
 
 use crate::{AirRelative, Airframe, BodyState, FlightDynamics, SensorSuite, Touchdown, Truth};
 
@@ -68,6 +70,12 @@ pub trait SimulatedPlant: Plant {
 
     /// Where the vehicle truly is and how it moves.
     fn true_state(&self) -> BodyState;
+
+    /// The true biases of the accelerometer and the gyroscope at the last IMU sample: what they read above the truth. The default
+    /// is `None`, for a vehicle that doesn't know them.
+    fn true_imu_biases(&self) -> Option<(Vec3<Body, LinearAcceleration>, Vec3<Body, AngularRate>)> {
+        None
+    }
 }
 
 /// A vehicle that flies: [`FlightDynamics`] moves it, and a [`SensorSuite`] measures how.
@@ -305,6 +313,10 @@ impl<F: Airframe<A>, const A: usize> SimulatedPlant for Simulator<F, A> {
 
     fn true_state(&self) -> BodyState {
         *self.state()
+    }
+
+    fn true_imu_biases(&self) -> Option<(Vec3<Body, LinearAcceleration>, Vec3<Body, AngularRate>)> {
+        Some(self.sensors.imu_biases())
     }
 }
 

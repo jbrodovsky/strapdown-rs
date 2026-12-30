@@ -138,8 +138,8 @@ pub(crate) fn true_airspeed(dynamic_pressure: Pressure, sigma: Pressure, height:
 }
 
 /// How the vehicle moves through the air, or `None` where the wind has no direction, because there is no north.
-fn through_air<T: RealField + Copy, const E: usize, const N: usize>(
-    state: &NavState<T, E, N>,
+fn through_air<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
+    state: &NavState<T, E, N, B>,
 ) -> Option<Vec3<Ecef, LinearVelocity>> {
     let to_ecef = Geodetic::from_ecef(&state.position).ok()?.ned_to_ecef();
     Some(state.velocity - to_ecef * state.wind().unwrap_or_else(Vec3::zeros))
@@ -147,18 +147,20 @@ fn through_air<T: RealField + Copy, const E: usize, const N: usize>(
 
 /// Whether `state` moves through the air fast enough to say from where the air comes, so that a measured airspeed can correct
 /// it. A vehicle that hovers in an unknown wind doesn't, whatever its sensor reads.
-pub(crate) fn has_airflow<T: RealField + Copy, const E: usize, const N: usize>(state: &NavState<T, E, N>) -> bool {
+pub(crate) fn has_airflow<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
+    state: &NavState<T, E, N, B>,
+) -> bool {
     through_air(state).is_some_and(|air| air.norm().value >= LEAST_AIRFLOW)
 }
 
 /// The derivative of a measurement of how the vehicle moves through the air: with respect to that velocity, `by_velocity`, and
 /// to the attitude, `by_attitude`, both along the Earth-fixed axes.
-fn jacobian<T: RealField + Copy, const E: usize, const N: usize>(
-    state: &NavState<T, E, N>,
+fn jacobian<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
+    state: &NavState<T, E, N, B>,
     by_velocity: &Vector3<f64>,
     by_attitude: &Vector3<f64>,
 ) -> Result<SMatrix<T, 1, N>, FilterError> {
-    let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
+    let () = NavState::<T, E, N, B>::DIMENSIONS_AGREE;
     let place = Geodetic::from_ecef(&state.position).map_err(|_| FilterError::NonFinite)?;
     let mut jacobian = SMatrix::<f64, 1, N>::zeros();
     jacobian
@@ -169,7 +171,7 @@ fn jacobian<T: RealField + Copy, const E: usize, const N: usize>(
         .copy_from(&by_attitude.transpose());
     // The wind counts the other way. Its change with the position is left out: north turns by 1 degree in 100 km.
     let by_wind = place.ned_to_ecef().raw().inverse() * -by_velocity;
-    if let Some(start) = Groups::present::<N>().wind {
+    if let Some(start) = Groups::chosen::<N, B>().wind {
         jacobian
             .fixed_view_mut::<1, 2>(0, start)
             .copy_from(&by_wind.xy().transpose());
@@ -177,45 +179,57 @@ fn jacobian<T: RealField + Copy, const E: usize, const N: usize>(
     Ok(jacobian.map(narrow))
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> MeasurementModel<NavState<T, E, N>> for AirspeedModel<T> {
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> MeasurementModel<NavState<T, E, N, B>>
+    for AirspeedModel<T>
+{
     type Z = Vector1<T>;
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> GaussianMeasurement<NavState<T, E, N>> for AirspeedModel<T> {
-    fn observe(&self, state: &NavState<T, E, N>) -> Vector1<T> {
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> GaussianMeasurement<NavState<T, E, N, B>>
+    for AirspeedModel<T>
+{
+    fn observe(&self, state: &NavState<T, E, N, B>) -> Vector1<T> {
         Vector1::new(narrow(through_air(state).map_or(f64::NAN, |air| air.norm().value)))
     }
 
-    fn measurement_noise(&self, _: &NavState<T, E, N>) -> Matrix1<T> {
+    fn measurement_noise(&self, _: &NavState<T, E, N, B>) -> Matrix1<T> {
         Matrix1::new(self.noise)
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeMeasurement<NavState<T, E, N>> for AirspeedModel<T> {
-    fn observation_jacobian(&self, state: &NavState<T, E, N>) -> Result<SMatrix<T, 1, N>, FilterError> {
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> LinearizeMeasurement<NavState<T, E, N, B>>
+    for AirspeedModel<T>
+{
+    fn observation_jacobian(&self, state: &NavState<T, E, N, B>) -> Result<SMatrix<T, 1, N>, FilterError> {
         let air = through_air(state).ok_or(FilterError::NonFinite)?;
         let ahead = air.si().try_normalize(0.0).ok_or(FilterError::NonFinite)?;
         jacobian(state, &ahead, &Vector3::zeros())
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> MeasurementModel<NavState<T, E, N>> for SideslipModel<T> {
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> MeasurementModel<NavState<T, E, N, B>>
+    for SideslipModel<T>
+{
     type Z = Vector1<T>;
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> GaussianMeasurement<NavState<T, E, N>> for SideslipModel<T> {
-    fn observe(&self, state: &NavState<T, E, N>) -> Vector1<T> {
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> GaussianMeasurement<NavState<T, E, N, B>>
+    for SideslipModel<T>
+{
+    fn observe(&self, state: &NavState<T, E, N, B>) -> Vector1<T> {
         let to_the_right = through_air(state).map_or(f64::NAN, |air| (state.attitude.inverse() * air).si().y);
         Vector1::new(narrow(to_the_right))
     }
 
-    fn measurement_noise(&self, _: &NavState<T, E, N>) -> Matrix1<T> {
+    fn measurement_noise(&self, _: &NavState<T, E, N, B>) -> Matrix1<T> {
         Matrix1::new(self.noise)
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeMeasurement<NavState<T, E, N>> for SideslipModel<T> {
-    fn observation_jacobian(&self, state: &NavState<T, E, N>) -> Result<SMatrix<T, 1, N>, FilterError> {
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> LinearizeMeasurement<NavState<T, E, N, B>>
+    for SideslipModel<T>
+{
+    fn observation_jacobian(&self, state: &NavState<T, E, N, B>) -> Result<SMatrix<T, 1, N>, FilterError> {
         let air = through_air(state).ok_or(FilterError::NonFinite)?;
         let right: Vector3<f64> = attitude_matrix(state).column(1).into_owned();
         // An error `psi` of the attitude turns `right` into `right + psi x right`.
@@ -252,8 +266,8 @@ mod tests {
 
     #[test]
     fn the_jacobians_match_differences() {
-        assert_jacobian_matches("airspeed", &airspeed());
-        assert_jacobian_matches("sideslip", &sideslip());
+        assert_jacobian_matches!("airspeed", &airspeed());
+        assert_jacobian_matches!("sideslip", &sideslip());
     }
 
     /// The sample state with the velocity along its own axes and the wind given in m/s.

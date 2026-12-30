@@ -183,6 +183,7 @@ fn replay_with(folder: &Path, align: bool, estimator: EstimatorConfig) -> Replay
         withhold: None,
         corrupt: None,
         estimator: vec![estimator],
+        parts: None,
         output: Output::new(output.clone()),
     };
     let mut summaries = run(&config).unwrap();
@@ -357,6 +358,7 @@ fn every_run_starts_where_its_corrupted_fixes_are() {
             ..CorruptFixes::default()
         }),
         estimator: vec![EstimatorConfig::new(EstimatorKind::Ekf)],
+        parts: None,
         output: Output::new(output.clone()),
     };
     assert_eq!(run(&config).unwrap()[0].aligned, 2);

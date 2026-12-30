@@ -32,6 +32,13 @@
 //! corrects its tilt with the magnetometer: in simulated hovers, a motor that added 5 uT to the field then tilted the
 //! vehicle by 5 degrees, and without it by 0.1.
 //!
+//! **A filter that is told only the noise of the magnetometer therefore has a normalised innovation squared above 1**,
+//! and the more so the steeper the field and the quieter the magnetometer. In simulated weaves with a noise of
+//! 0.25 uT and no allowance, it was about 1.0 at the magnetic equator, 1.03 at 45 degrees north and 1.1 at 65 degrees
+//! north. With the 0.015 uT of a good magnetometer it was about 12 at 45 degrees north. The numbers are those of one
+//! motion and one set of sensors, and move in the second decimal with another. That is this omission and no fault of
+//! the samples.
+//!
 //! **So the noise has to allow for it.** An [`Ins`](crate::Ins) adds
 //! [`unmodeled_magnetic_field`](crate::InsConfig::unmodeled_magnetic_field) to the noise of each sample. With a noise
 //! of 0.5 uT and nothing else, a filter is soon too sure of its heading, of the magnetometer's bias and of the
@@ -144,8 +151,8 @@ impl<T: RealField + Copy> MagModel<T> {
     /// Returns [`NavError::NonFinite`] if one of the numbers is a NaN or an infinity. Returns [`NavError::Invalid`]
     /// if `sigma` is not more than zero, or if the horizontal part of `field` is under 2 uT. Returns
     /// [`NavError::NearEarthCentre`] if the state is within 50 km of the Earth's centre.
-    pub fn new<const E: usize, const N: usize>(
-        state: &NavState<T, E, N>,
+    pub fn new<const E: usize, const N: usize, const B: u32>(
+        state: &NavState<T, E, N, B>,
         field: Vec3<Ned, MagneticField>,
         sigma: MagneticFluxDensity,
     ) -> Result<Self, NavError> {
@@ -189,12 +196,16 @@ pub(crate) fn horizontal(field: Vec3<Ned, MagneticField>) -> Option<Vector2<f64>
     Some(field.si().xy()).filter(|horizontal| horizontal.norm() >= LEAST_HORIZONTAL_FIELD)
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> MeasurementModel<NavState<T, E, N>> for MagModel<T> {
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> MeasurementModel<NavState<T, E, N, B>>
+    for MagModel<T>
+{
     type Z = So2<T>;
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> GaussianMeasurement<NavState<T, E, N>> for MagModel<T> {
-    fn observe(&self, state: &NavState<T, E, N>) -> So2<T> {
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> GaussianMeasurement<NavState<T, E, N, B>>
+    for MagModel<T>
+{
+    fn observe(&self, state: &NavState<T, E, N, B>) -> So2<T> {
         let attitude = |attitude: Rot<Body, Ecef>| So3::<f64, Left>::from_unit_quaternion(*attitude.raw());
         let turn = attitude(state.attitude).boxminus(&attitude(self.attitude));
         let about_ned = self.to_ned * Vec3::<Ecef, RotationVector>::from_si(turn);
@@ -202,18 +213,20 @@ impl<T: RealField + Copy, const E: usize, const N: usize> GaussianMeasurement<Na
         So2::from_radians(narrow(about_ned.si().z + by_bias))
     }
 
-    fn measurement_noise(&self, _: &NavState<T, E, N>) -> Matrix1<T> {
+    fn measurement_noise(&self, _: &NavState<T, E, N, B>) -> Matrix1<T> {
         Matrix1::new(self.noise)
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeMeasurement<NavState<T, E, N>> for MagModel<T> {
-    fn observation_jacobian(&self, _: &NavState<T, E, N>) -> Result<SMatrix<T, 1, N>, FilterError> {
-        let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> LinearizeMeasurement<NavState<T, E, N, B>>
+    for MagModel<T>
+{
+    fn observation_jacobian(&self, _: &NavState<T, E, N, B>) -> Result<SMatrix<T, 1, N>, FilterError> {
+        let () = NavState::<T, E, N, B>::DIMENSIONS_AGREE;
         let down = self.to_ned.inverse().raw() * Vector3::z_axis();
         let mut jacobian = SMatrix::<f64, 1, N>::zeros();
         jacobian.fixed_view_mut::<1, 3>(0, 6).copy_from(&down.transpose());
-        if let Some(start) = Groups::present::<N>().mag {
+        if let Some(start) = Groups::chosen::<N, B>().mag {
             jacobian
                 .fixed_view_mut::<1, 3>(0, start)
                 .copy_from(&self.turn_by_bias().transpose());
@@ -316,7 +329,7 @@ mod tests {
     #[test]
     fn the_jacobian_matches_differences() {
         let model: MagModel<f64> = MagModel::new(&sample_state(), field(), microteslas(0.5)).unwrap();
-        assert_jacobian_matches("magnetometer", &model);
+        assert_jacobian_matches!("magnetometer", &model);
     }
 
     #[test]

@@ -166,6 +166,7 @@ fn drive(gate: Option<GateConfig>) -> (Vec<f64>, usize) {
             baro_bias: BaroBiasWalk::from_si(0.0),
             mag_bias: MagBiasWalk::from_si(0.0),
             wind: WindWalk::LIGHT_TURBULENCE,
+            blocks: strapdown::BlockNoise::DEFAULT,
         })
     };
     let covariance = Dense::new(start.covariance().unwrap()).unwrap();

@@ -41,6 +41,15 @@ other sample -> what should it have been? -> gate -> correct the state and its b
 These are the usual ones. Each group of states can be there without the others, but for the magnetometer, which needs the barometer: `NavState<f64, 2, 17>`
 has the wind and nothing else that is extra. The documentation of `NavState` lists them all.
 
+A state can also list its blocks one by one, and then none needs another, nor the biases of the IMU:
+`NavState<f64, 3, 15, { blocks::GYRO_BIAS | blocks::MAG_BIAS }>` has the bias of the gyroscope and that of the magnetometer,
+and `NavState9` has position, velocity and attitude alone. The mechanization, the process model and the sensor models take
+such a state, and so does an `Ins`: start it from `StartState::mean_with_blocks` and `StartState::covariance_with_blocks`. The configs of
+the `strapdown` tool name the states of the table only, so far.
+
+The calibration of the IMU comes in four such blocks too: the scale errors and the misalignment, of the accelerometer and of
+the gyroscope. `blocks::GYRO_SCALE` alone is three states, for a gyroscope whose axes are square but whose scale isn't known.
+
 ## Can the solution be trusted?
 
 An estimator always gives a solution, however wrong it is. A `NavHealth` takes in the solutions and the reports, and says

@@ -3,6 +3,7 @@
 use rand_chacha::ChaCha12Rng;
 use strapdown::nalgebra::Vector3;
 
+use super::allan::gauss_markov_allan_variance;
 use super::{gauss_markov_step, normals};
 
 /// How many Gauss-Markov processes add up to the noise.
@@ -55,6 +56,14 @@ pub(super) fn deviation(allan_deviation: f64) -> f64 {
     allan_deviation * libm::sqrt(PROCESSES as f64)
 }
 
+/// The Allan variance of the noise, for averages over `seconds`. It is about flat from 10 s to an hour.
+pub(super) fn allan_variance(allan_deviation: f64, seconds: f64) -> f64 {
+    let of_one = TIME_CONSTANTS
+        .iter()
+        .map(|time_constant| gauss_markov_allan_variance(seconds / time_constant));
+    allan_deviation * allan_deviation * of_one.sum::<f64>()
+}
+
 /// The density of the random walk that changes by as much as the noise within [`FILTER_HORIZON`].
 pub(super) fn equivalent_walk(allan_deviation: f64) -> f64 {
     let changed: f64 = TIME_CONSTANTS
@@ -66,13 +75,8 @@ pub(super) fn equivalent_walk(allan_deviation: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Flicker, TIME_CONSTANTS, deviation, equivalent_walk};
+    use super::{Flicker, allan_variance, deviation, equivalent_walk};
     use crate::Seed;
-
-    /// The Allan variance of a Gauss-Markov process with a standard deviation of 1, over averages of `ratio` time constants.
-    fn allan_variance(ratio: f64) -> f64 {
-        (2.0 * ratio - 3.0 + 4.0 * (-ratio).exp() - (-2.0 * ratio).exp()) / (ratio * ratio)
-    }
 
     /// The exact Allan deviation of the sum, which is 1 for ideal flicker noise.
     #[test]
@@ -80,11 +84,8 @@ mod tests {
         for step in 0..=60 {
             // From 10 s to 3600 s.
             let seconds = 10.0 * 360_f64.powf(f64::from(step) / 60.0);
-            let variance: f64 = TIME_CONSTANTS
-                .iter()
-                .map(|time_constant| allan_variance(seconds / time_constant))
-                .sum();
-            assert!((variance.sqrt() - 1.0).abs() < 0.05, "{seconds} s: {}", variance.sqrt());
+            let deviation = allan_variance(2.0, seconds).sqrt() / 2.0;
+            assert!((deviation - 1.0).abs() < 0.05, "{seconds} s: {deviation}");
         }
     }
 

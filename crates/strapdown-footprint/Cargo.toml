@@ -1,0 +1,48 @@
+[package]
+name = "strapdown-footprint"
+description = "What the navigation costs on a Cortex-M7: flash, RAM, stack and instructions for each step."
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+# Never published: it measures the other crates.
+publish = false
+
+[[bin]]
+name = "strapdown-footprint"
+test = false
+bench = false
+
+[features]
+# One build measures one firmware, so what it navigates with is chosen here, and nothing else gets into the binary.
+# Without any of these: one INS, `f64` throughout, and no history for late measurements.
+# No navigation at all: the sensors measure, and nobody listens. What this build needs is the measurement itself, and the
+# report takes it off the others.
+none = []
+# Two IMUs, with an INS each.
+two = []
+# Three IMUs, with an INS each.
+three = []
+# The error state and its covariance in `f32`. The position, velocity and attitude stay in `f64`.
+single = []
+# Each INS waits for late measurements with a delayed horizon.
+delayed = []
+# With two or three INS: they take in a GNSS fix one after the other, and not all in the same step.
+spread = []
+
+[dependencies]
+strapdown.workspace = true
+
+# The bare-metal runtime. On the host, the same program runs with `std`, without the measurements of the target.
+[target.'cfg(target_os = "none")'.dependencies]
+cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7"
+cortex-m-semihosting = "0.5"
+# Paints the stack and finds how far it was used, so that this crate needs no `unsafe` for it.
+cortex-m-stack = "0.2"
+panic-semihosting = { version = "0.6", features = ["exit"] }
+
+[lints]
+workspace = true

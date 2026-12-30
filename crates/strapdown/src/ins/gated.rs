@@ -5,7 +5,7 @@
 
 use estimate::FilterError;
 use estimate::filter::{Estimate, Filter};
-use nalgebra::{RealField, SMatrix, Vector1, Vector2, Vector3};
+use nalgebra::{Matrix3, RealField, SMatrix, Vector1, Vector2, Vector3};
 use uom::si::f64::{Length, MagneticFluxDensity, Time, Velocity};
 use uom::si::length::meter;
 use uom::si::magnetic_flux_density::tesla;
@@ -17,7 +17,7 @@ use super::rest::{ImuMeans, RestModel, standing_velocity};
 use super::waiting::{Decisions, Measurement};
 use super::{InsConfig, LastingGnssError, own_position_covariance};
 use crate::airspeed::{has_airflow, true_airspeed};
-use crate::state::narrow;
+use crate::state::{Groups, narrow};
 use crate::{
     AirspeedModel, AirspeedSample, AngularRate, BaroModel, BaroSample, Body, Covariance, Ecef, EcefPoint, FixVelocity,
     Geodetic, GnssFix, GroundPositionModel, GroundVelocityModel, InsFilter, InsNoise, LinearVelocity, MagModel,
@@ -38,6 +38,35 @@ fn with_timing_error(fix: &GnssFix, error: Time, velocity: Vec3<Ecef, LinearVelo
         position_covariance,
         ..*fix
     })
+}
+
+/// The `fix` with the part of its stated covariance that is new in each fix, for a filter with
+/// [states](NavState::gnss_error) for an error that lasts and is `lasting` in the long run.
+///
+/// A receiver states all of its error. The states account for `lasting` squared of it, so that much is taken from what
+/// is stated along each axis, and never more than 15/16 of the smallest variance: a fix stays at least a quarter as
+/// uncertain as its receiver says. Of a fix without a height, only what is stated along north and east counts and changes.
+pub(super) fn new_in_each_fix(fix: &GnssFix, lasting: Length) -> GnssFix {
+    let taken = taken_from(fix, lasting);
+    if !(taken.is_finite() && taken > 0.0) {
+        return *fix;
+    }
+    let along_down = if fix.has_height { taken } else { 0.0 };
+    let taken = Matrix3::from_diagonal(&Vector3::new(taken, taken, along_down));
+    GnssFix {
+        position_covariance: Covariance::from_si(fix.position_covariance.si() - taken),
+        ..*fix
+    }
+}
+
+/// The variance that [`new_in_each_fix`] takes out along each axis.
+fn taken_from(fix: &GnssFix, lasting: Length) -> f64 {
+    let wanted = lasting.value * lasting.value;
+    if wanted.is_finite() {
+        wanted.min(fix.smallest_variance() * (15.0 / 16.0))
+    } else {
+        0.0
+    }
 }
 
 /// The `covariance` that a receiver states of a velocity, with an error of `unmodeled` more along each axis.
@@ -61,7 +90,7 @@ pub struct Step {
 
 /// A filter behind its gates.
 #[derive(Clone, Debug)]
-pub(super) struct GatedFilter<F, T, const E: usize, const N: usize> {
+pub struct GatedFilter<F, T, const E: usize, const N: usize> {
     pub(super) filter: F,
     pub(super) gates: Option<Gates<T>>,
     /// What the gyroscope read last.
@@ -70,9 +99,9 @@ pub(super) struct GatedFilter<F, T, const E: usize, const N: usize> {
     pub(super) stated_by_receiver: [Length; 3],
 }
 
-impl<F, T, const E: usize, const N: usize> GatedFilter<F, T, E, N>
+impl<F, T, const E: usize, const N: usize, const B: u32> GatedFilter<F, T, E, N>
 where
-    F: InsFilter<T, E, N>,
+    F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
 {
     pub(super) fn new(filter: F, config: &InsConfig) -> Result<Self, NavError> {
@@ -161,6 +190,13 @@ where
     /// rejects that.
     fn update_position(&mut self, config: &InsConfig, fix: &GnssFix) -> Result<Decision, NavError> {
         let fix = &with_timing_error(fix, config.gnss_timing_error, self.filter.mean().velocity)?;
+        let has_states = Groups::chosen::<N, B>().gnss_error.is_some();
+        let lasting = config.noise.blocks.gnss_error.deviation;
+        let fix = &if has_states {
+            new_in_each_fix(fix, lasting)
+        } else {
+            *fix
+        };
         if !fix.has_height {
             let model = GroundPositionModel::new(fix, config.gnss_lever_arm)?;
             let gate = self.gates.as_mut().map(|gates| &mut gates.ground_position);
@@ -266,7 +302,7 @@ where
     /// Updates the filter with a velocity that isn't from GNSS, unless its gate rejects that.
     fn update_other_velocity(&mut self, fix: &VelocityFix) -> Result<Decision, NavError> {
         let place = self.filter.mean().position;
-        let model = VelocityModel::new(&place, &fix.covariance, fix.lever_arm, self.gyro_rate)?;
+        let model = VelocityModel::of_other(&place, &fix.covariance, fix.lever_arm, self.gyro_rate)?;
         let velocity = Geodetic::from_ecef(&place)?.ned_to_ecef() * fix.velocity;
         let gate = self.gates.as_mut().map(|gates| gates.others.for_dimension::<3>());
         Ok(gates::update(
@@ -321,12 +357,12 @@ where
     }
 }
 
-impl<F, T, const E: usize, const N: usize> Filter for GatedFilter<F, T, E, N>
+impl<F, T, const E: usize, const N: usize, const B: u32> Filter for GatedFilter<F, T, E, N>
 where
-    F: InsFilter<T, E, N>,
+    F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
 {
-    type State = NavState<T, E, N>;
+    type State = NavState<T, E, N, B>;
     type Belief = F::Belief;
 
     fn belief(&self) -> &F::Belief {
@@ -334,12 +370,12 @@ where
     }
 }
 
-impl<F, T, const E: usize, const N: usize> Estimate for GatedFilter<F, T, E, N>
+impl<F, T, const E: usize, const N: usize, const B: u32> Estimate for GatedFilter<F, T, E, N>
 where
-    F: InsFilter<T, E, N>,
+    F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
 {
-    fn estimate(&self) -> Result<NavState<T, E, N>, FilterError> {
+    fn estimate(&self) -> Result<NavState<T, E, N, B>, FilterError> {
         Ok(self.filter.mean())
     }
 }

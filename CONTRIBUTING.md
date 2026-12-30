@@ -17,7 +17,10 @@ For v2:
 ## Releasing
 
 The [`Publish`](.github/workflows/publish.yml) workflow uploads `strapdown`, `strapdown-physics` and `strapdown-cli` to
-crates.io, all with the same version. Nothing is published from a desktop.
+crates.io on `strapdown-v*` tags (all with the same version), and `strapdown-viewer` to PyPI on `viewer-v*` tags.
+Nothing is published from a desktop.
+
+### Rust crates (`strapdown-v*`)
 
 1. In a pull request, set the new version in `Cargo.toml`, in `[workspace.package]` and for both crates in
    `[workspace.dependencies]`. Run `cargo check` here and in `benchmarks/`, so that both `Cargo.lock` files follow. Move
@@ -41,6 +44,21 @@ A version on crates.io can be yanked but never replaced, so fix a bad release wi
 tag. The publishing step uses `--no-verify` because the preceding CI
 already built the packages from that commit, keeping dependency build scripts away from publishing credentials.
 
+### Python viewer (`viewer-v*`)
+
+`strapdown-viewer` in `viewer/` is versioned independently of the Rust crates and published to PyPI via Trusted
+Publishing (`pypa/gh-action-pypi-publish`). PyPI trusts `publish.yml` in `jbrodovsky/strapdown-rs` with no GitHub
+environment, so `publish-viewer` deliberately omits `environment:`.
+
+1. In a pull request, set the new version in `viewer/pyproject.toml` and run `uv lock` in `viewer/` so `viewer/uv.lock`
+   matches.
+2. Merge it, and wait for CI. You can also run `Publish` via `workflow_dispatch` to dry-run building and checking the
+   sdist and wheel (`viewer-dist` artifact) without uploading anything.
+3. Create a GitHub release with the new tag `viewer-vx.y.z`, or push the tag.
+4. The workflow runs CI, checks that the tag, `viewer/pyproject.toml` and `viewer/uv.lock` agree, builds and validates
+   the sdist and wheel in a separate job without OIDC permissions, and then publishes them to PyPI with PEP 740
+   attestations.
+
 ### Once, before the first release
 
 1. In the repository's settings on GitHub, under Environments, make `release`. Use selected **tag** rules for
@@ -61,19 +79,24 @@ already built the packages from that commit, keeping dependency build scripts aw
    dry run does not prove this external setup; check it in each crate's settings before approving the first OIDC run.
    Adding a new crate later needs a bootstrap plan too: an API token cannot update existing crates that already require
    trusted publishing. Do not leave a bootstrap secret installed as a permanent fallback.
+5. On PyPI, register a pending trusted publisher for `strapdown-viewer` with owner `jbrodovsky`, repository
+   `strapdown-rs`, workflow `publish.yml`, and no environment. PyPI converts the pending publisher to a project
+   publisher automatically on the first `viewer-v*` upload.
 
 ### Scope and remaining v1 work
 
-These steps cover the three v2 crates and the workflow in the tagged v2 commit. They do not migrate `main`'s legacy
-release workflow or update `book/src/development/building.md` there. Issue [#434](https://github.com/jbrodovsky/strapdown-rs/issues/434)
-also asks for a verified manual dry run on `main` and the JOSS-linked v1 1.0.0 publication. Those remain separate work;
-do not tag or publish 1.0.0 to test this workflow. Neither a local dry run nor this change configures remote settings or
-proves a real publication. Crate packaging metadata and documentation are tracked in
-[#463](https://github.com/jbrodovsky/strapdown-rs/issues/463).
+These steps cover the three v2 crates, `strapdown-viewer`, and the workflow in the tagged v2 commit. They do not
+migrate `main`'s legacy release workflow or update `book/src/development/building.md` there. Issue
+[#434](https://github.com/jbrodovsky/strapdown-rs/issues/434) also asks for a verified manual dry run on `main` and the
+JOSS-linked v1 1.0.0 publication. Those remain separate work; do not tag or publish 1.0.0 to test this workflow. Neither
+a local dry run nor this change configures remote settings or proves a real publication. Crate packaging metadata and
+documentation are tracked in [#463](https://github.com/jbrodovsky/strapdown-rs/issues/463).
 
 The upstream references are [Cargo's publish command](https://doc.rust-lang.org/cargo/commands/cargo-publish.html),
 [crates.io Trusted Publishing](https://crates.io/docs/trusted-publishing), the
 [authentication action](https://github.com/rust-lang/crates-io-auth-action),
+[PyPI Trusted Publishers](https://docs.pypi.org/trusted-publishers/),
+[gh-action-pypi-publish](https://github.com/pypa/gh-action-pypi-publish),
 [GitHub environment protection](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments),
 and the [January 2026 crates.io update](https://blog.rust-lang.org/2026/01/21/crates-io-development-update/), which
 describes trusted-publishing-only mode and blocked triggers. The toolchain is pinned by `rust-toolchain.toml`;

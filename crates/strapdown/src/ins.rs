@@ -9,11 +9,14 @@ mod gated;
 mod gates;
 mod late;
 mod level;
+mod observations;
 mod rest;
 mod usual;
 mod waiting;
 
 use core::marker::PhantomData;
+
+use estimate::filter::Filter;
 
 use nalgebra::{Matrix3, RealField, SMatrix, Vector3};
 use uom::si::f64::{Acceleration, Angle, Length, MagneticFluxDensity, Time, Velocity};
@@ -26,8 +29,8 @@ use crate::mag::horizontal;
 use crate::state::{Groups, wide};
 use crate::{
     AngularRate, Body, Covariance, Ecef, Estimator, Geodetic, ImuIncrement, InsFilter, InsNoise, MagneticField,
-    MeasurementKind, MeasurementReport, Micros, Motion, Movement, NavError, NavSolution, NavState, Ned, Position,
-    Quantity, Rot, SensorEvent, SensorSample, Vec3, mechanize,
+    MeasurementKind, MeasurementReport, Micros, Motion, Movement, NavError, NavSolution, NavState, Ned, Observation,
+    Position, Quantity, Rot, SensorEvent, SensorSample, StateLayout, Vec3, mechanize,
 };
 use gated::{GatedFilter, Step};
 use level::{Leveling, MeanForce, shows_velocity};
@@ -62,6 +65,7 @@ pub use rest::RestModel;
 ///     baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(6.0),
 ///     mag_bias: MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.0),
 ///     wind: WindWalk::LIGHT_TURBULENCE,
+///     blocks: strapdown::BlockNoise::DEFAULT,
 /// };
 /// let config = InsConfig {
 ///     gnss_lever_arm: Vec3::forward_right_down::<length::meter>(0.3, 0.0, -0.2),
@@ -298,6 +302,40 @@ impl InsConfig {
         }
     }
 
+    /// The measurements that an [`Ins`] with these settings can fuse and whose filter has the states in `layout`, each with the states
+    /// that it shows. A [`CustomMeasurement`] is left out, because only its author knows what it shows.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use strapdown::{
+    /// #     AccelBiasWalk, AccelNoise, BaroBiasWalk, GyroBiasWalk, GyroNoise, InsNoise, MagBiasWalk, WindWalk,
+    /// # };
+    /// use strapdown::{InsConfig, NavState, NavState15, NavState19, StateLayout, blocks};
+    ///
+    /// # let noise = InsNoise {
+    /// #     accel: AccelNoise::from_si(1e-3),
+    /// #     gyro: GyroNoise::from_si(1e-4),
+    /// #     accel_bias: AccelBiasWalk::from_si(0.0),
+    /// #     gyro_bias: GyroBiasWalk::from_si(0.0),
+    /// #     baro_bias: BaroBiasWalk::from_si(0.0),
+    /// #     mag_bias: MagBiasWalk::from_si(0.0),
+    /// #     wind: WindWalk::from_si(0.0),
+    /// #     blocks: strapdown::BlockNoise::DEFAULT,
+    /// # };
+    /// let config = InsConfig::new(noise);
+    /// let count = |layout: StateLayout| config.observations(&layout).count();
+    /// // The second filter can use a barometer, too.
+    /// assert_eq!(count(NavState19::<f64>::layout()), count(NavState15::<f64>::layout()) + 1);
+    /// // So can a filter of ten states, which has the bias of the barometer and no other.
+    /// let with_a_barometer = NavState::<f64, 1, 10, { blocks::BARO_BIAS }>::layout();
+    /// assert!(with_a_barometer.has(strapdown::StateBlock::BaroBias));
+    /// assert_eq!(count(with_a_barometer), count(NavState15::<f64>::layout()) + 1);
+    /// ```
+    pub fn observations(&self, layout: &StateLayout) -> impl Iterator<Item = Observation> + use<> {
+        observations::of(self, layout)
+    }
+
     /// Checks that every number can be used.
     pub(crate) fn check(&self) -> Result<(), NavError> {
         self.noise.check()?;
@@ -338,6 +376,13 @@ impl InsConfig {
 /// only the line that makes it. `T`, `E` and `N` are those of its [`NavState`]. `X` is a
 /// [measurement of one's own](CustomMeasurement), and can be left out if there is none. `H` is what it does about
 /// [late measurements](#late-measurements), and can be left out if none are to be fused.
+///
+/// # Which states
+///
+/// The state of the filter says which states there are: one of the standard ones, such as
+/// [`NavState15`](crate::NavState15), or one with a [list of blocks](crate::blocks). With a list, the last parameter of
+/// the type, `B`, is that list. Nobody has to write it: `Ins::new` takes it from the filter. A sensor whose states
+/// aren't there is reported as [`Outcome::Unused`](crate::Outcome::Unused), as with a standard state.
 ///
 /// # Events
 ///
@@ -469,6 +514,7 @@ impl InsConfig {
 ///
 /// **Of each sensor, only four measurements can wait for the end of the gap.** Those that come after them are reported
 /// as unused, although they are the freshest. With a fix every 0.1 s, a gap of 1 s uses the first four.
+/// [`with_room_ahead`](Self::with_room_ahead) changes that number.
 ///
 /// # Levelling without fixes
 ///
@@ -603,6 +649,7 @@ impl InsConfig {
 ///     baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(6.0),
 ///     mag_bias: MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.0),
 ///     wind: WindWalk::LIGHT_TURBULENCE,
+///     blocks: strapdown::BlockNoise::DEFAULT,
 /// };
 ///
 /// // For an unscented filter, write `Ukf` here.
@@ -639,7 +686,7 @@ impl InsConfig {
 /// # Ok::<(), strapdown::NavError>(())
 /// ```
 #[derive(Clone, Debug)]
-pub struct Ins<F, T, const E: usize, const N: usize, X = NoCustom, H = OnTime<F, T, E, N>> {
+pub struct Ins<F, T, const E: usize, const N: usize, X = NoCustom, H = OnTime<F, T, E, N>, const AHEAD: usize = 4> {
     /// The filter, and what is stored to take in late measurements.
     history: H,
     config: InsConfig,
@@ -652,7 +699,7 @@ pub struct Ins<F, T, const E: usize, const N: usize, X = NoCustom, H = OnTime<F,
     /// The gap in the IMU data that began at `current`, until the filter is across it.
     gap: Option<OpenGap>,
     /// Never holds a measurement from before `current`.
-    waiting: Waiting<X>,
+    waiting: Waiting<X, AHEAD>,
     /// Whether the vehicle stands, if the config asks for that.
     rest: Option<Rest>,
     /// Levels the state without fixes, if the config asks for that.
@@ -660,7 +707,14 @@ pub struct Ins<F, T, const E: usize, const N: usize, X = NoCustom, H = OnTime<F,
     filter: PhantomData<fn() -> (F, T)>,
 }
 
-impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize> Ins<F, T, E, N> {
+impl<
+    F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
+    T: RealField + Copy,
+    const E: usize,
+    const N: usize,
+    const B: u32,
+> Ins<F, T, E, N, NoCustom, OnTime<F, T, E, N>>
+{
     /// An INS that runs `filter`, whose state is the one at `start`.
     ///
     /// # Errors
@@ -671,9 +725,9 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     }
 }
 
-impl<F, T, const E: usize, const N: usize, X> Ins<F, T, E, N, X>
+impl<F, T, const E: usize, const N: usize, const B: u32, X> Ins<F, T, E, N, X, OnTime<F, T, E, N>>
 where
-    F: InsFilter<T, E, N>,
+    F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
     X: CustomMeasurement<F, T>,
 {
@@ -688,7 +742,7 @@ where
     /// or rounds to one of them in `T`, and if its inflation is below 1 or not finite. Both say which one it is.
     pub fn with_custom(filter: F, start: Micros, config: InsConfig) -> Result<Self, NavError> {
         config.check()?;
-        if config.magnetic_field.is_some() && Groups::present::<N>().mag.is_none() {
+        if config.magnetic_field.is_some() && Groups::chosen::<N, B>().mag.is_none() {
             return Err(NavError::Invalid {
                 what: "magnetic field for a filter without a magnetometer's bias",
             });
@@ -719,7 +773,8 @@ where
     /// measurement in that time takes two more**: one for itself, and one because it splits a step. A
     /// [standstill](Self#standing-still) is a measurement every 200 ms. A gap in the IMU data takes at most ten. If there are too few, the late measurement is reported as unused.
     ///
-    /// Call this before the first event, because there is no going back to before it.
+    /// Call this before the first event, because there is no going back to before it, and before
+    /// [`with_room_ahead`](Self::with_room_ahead): an INS with another room than four has no such method.
     pub fn with_rollback<const STEPS: usize>(self) -> RollbackIns<F, T, E, N, STEPS, X> {
         let history = WithRollback::new(self.history, self.config);
         Ins {
@@ -743,7 +798,8 @@ where
     /// measurement in that time that comes without a delay takes one more**, because it splits a step. A
     /// [standstill](Self#standing-still) is one every 200 ms, and also has to wait. If there are too few, the late measurement is reported as unused, and so is one for which there is no place left to wait.
     ///
-    /// Call this before the first event, because the filter can't go back to before it.
+    /// Call this before the first event, because the filter can't go back to before it, and before
+    /// [`with_room_ahead`](Self::with_room_ahead): an INS with another room than four has no such method.
     ///
     /// # Errors
     ///
@@ -766,15 +822,48 @@ where
     }
 }
 
-impl<F, T, const E: usize, const N: usize, X, H> Ins<F, T, E, N, X, H>
+impl<F, T, const E: usize, const N: usize, const B: u32, X, H, const AHEAD: usize> Ins<F, T, E, N, X, H, AHEAD>
 where
-    F: InsFilter<T, E, N>,
+    F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
     X: CustomMeasurement<F, T>,
     H: History<F, T, E, N, X>,
 {
+    /// The same INS, but one in which `ROOM` measurements of each sensor can [wait](Self#events) for the IMU data that
+    /// cover them, and not four.
+    ///
+    /// A measurement waits only while it is stamped later than the newest IMU sample. Where the IMU is much faster
+    /// than every other sensor, two are enough, and each place less saves the size of seven measurements: 1.5 kB of the
+    /// 6 kB that four take. A longer [gap](Self#gaps-in-the-imu-data) in the IMU data needs more. With none, a measurement from after
+    /// the newest IMU sample is reported as unused.
+    ///
+    /// **Call this last**, after [`with_rollback`](Self::with_rollback) or
+    /// [`with_delayed_horizon`](Self::with_delayed_horizon): those two exist only for the room of four, so after this
+    /// the compiler finds no such method.
+    ///
+    /// Before the first event nothing waits, and `report` is never called: `|_| {}` does. Later, the measurements that
+    /// wait move over in the order in which they came, and each for which there is no room any more is reported as
+    /// [`Outcome::Unused`](crate::Outcome::Unused), as it would have been had the room been this small all along.
+    pub fn with_room_ahead<const ROOM: usize>(
+        self,
+        mut report: impl FnMut(MeasurementReport),
+    ) -> Ins<F, T, E, N, X, H, ROOM> {
+        Ins {
+            history: self.history,
+            config: self.config,
+            current: self.current,
+            pending: self.pending,
+            previous: self.previous,
+            gap: self.gap,
+            waiting: self.waiting.with_room(&mut report),
+            rest: self.rest,
+            level: self.level,
+            filter: PhantomData,
+        }
+    }
+
     /// The mean of the filter at [`filter_time`](Self::filter_time).
-    pub fn state(&self) -> NavState<T, E, N> {
+    pub fn state(&self) -> NavState<T, E, N, B> {
         self.history.filter().mean()
     }
 
@@ -1051,9 +1140,9 @@ where
             Measurement::Standing(_) => self.rest.is_some(),
             Measurement::Gravity(_) => self.level.is_some(),
             // `Ins::new` lets no filter without states for the magnetometer's bias have a field.
-            Measurement::Baro(_) => Groups::present::<N>().baro.is_some(),
+            Measurement::Baro(_) => Groups::chosen::<N, B>().baro.is_some(),
             Measurement::Mag(_) => self.config.magnetic_field.and_then(horizontal).is_some(),
-            Measurement::Airspeed { .. } => Groups::present::<N>().wind.is_some(),
+            Measurement::Airspeed { .. } => Groups::chosen::<N, B>().wind.is_some(),
         }
     }
 
@@ -1152,9 +1241,10 @@ where
     }
 }
 
-impl<F, T, const E: usize, const N: usize, X, H> Estimator for Ins<F, T, E, N, X, H>
+impl<F, T, const E: usize, const N: usize, const B: u32, X, H, const AHEAD: usize> Estimator
+    for Ins<F, T, E, N, X, H, AHEAD>
 where
-    F: InsFilter<T, E, N>,
+    F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
     X: CustomMeasurement<F, T>,
     H: History<F, T, E, N, X>,
@@ -1232,7 +1322,7 @@ where
     /// [`lasting_gnss_error`](InsConfig::lasting_gnss_error). They are NaN if that position has no
     /// latitude, being within 50 km of the Earth's centre or not finite.
     fn solution(&self) -> NavSolution {
-        let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
+        let () = NavState::<T, E, N, B>::DIMENSIONS_AGREE;
         let mean = self.history.present();
         let state = self.pending.map_or(mean, |motion| mechanize(&mean, &motion));
         let covariance = self.history.filter().covariance().map(wide);
@@ -1262,6 +1352,10 @@ where
 
     /// The [`lasting_gnss_error`](InsConfig::lasting_gnss_error).
     fn lasting_position_error(&self) -> [Length; 3] {
+        if Groups::chosen::<N, B>().gnss_error.is_some() {
+            // The filter has states for it, so its own covariance of the position already counts it.
+            return [Length::default(); 3];
+        }
         match self.config.lasting_gnss_error {
             LastingGnssError::AsStated => self.history.stated_by_receiver(),
             LastingGnssError::NorthEastDown(deviations) => deviations,
@@ -1270,8 +1364,8 @@ where
 }
 
 /// The filter's own covariance of the position at `mean`, along north, east and down and without lasting errors.
-fn own_position_covariance<T: RealField + Copy, const E: usize, const N: usize>(
-    mean: &NavState<T, E, N>,
+fn own_position_covariance<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
+    mean: &NavState<T, E, N, B>,
     covariance: &SMatrix<T, N, N>,
 ) -> Covariance<Ned, Position> {
     let to_ned = Geodetic::from_ecef(&mean.position)
@@ -1405,6 +1499,7 @@ mod tests {
                 baro_bias: BaroBiasWalk::per_root_second::<length::meter>(0.1),
                 mag_bias: MagBiasWalk::from_si(0.0),
                 wind: WindWalk::LIGHT_TURBULENCE,
+                blocks: crate::BlockNoise::DEFAULT,
             })
         }
     }
@@ -1843,6 +1938,65 @@ mod tests {
         assert_eq!(summary(&reports), expected.concat());
         // The slots are free again.
         assert_eq!(handle_all(&mut ins, &[gnss(24_000)]), []);
+    }
+
+    #[test]
+    fn the_room_for_waiting_fixes_can_be_chosen() {
+        let mut ins = ins_with(config()).with_room_ahead::<2>(|_| {});
+        handle_all(&mut ins, &[imu(10_000), gnss(13_000), gnss(16_000)]);
+        let reports = handle_all(&mut ins, &[gnss(12_000)]);
+        assert_eq!(summary(&reports), both(16_000, Outcome::Unused));
+        let reports = handle_all(&mut ins, &[imu(20_000)]);
+        let expected = [12_000, 13_000].map(|at| both(at, Outcome::Accepted));
+        assert_eq!(summary(&reports), expected.concat());
+    }
+
+    #[test]
+    fn what_waits_keeps_its_order_in_another_room() {
+        let mut ins = ins_with(config());
+        handle_all(&mut ins, &[imu(10_000), gnss(13_000), gnss(13_000), gnss(12_000)]);
+        let mut ins = ins.with_room_ahead::<3>(|_| {});
+        let reports = handle_all(&mut ins, &[imu(20_000)]);
+        let expected = [12_000, 13_000, 13_000].map(|at| both(at, Outcome::Accepted));
+        assert_eq!(summary(&reports), expected.concat());
+    }
+
+    #[test]
+    fn what_has_no_room_any_more_is_reported_as_unused() {
+        let mut ins = ins_with(config());
+        handle_all(&mut ins, &[imu(10_000), gnss(13_000), gnss(12_000), gnss(14_000)]);
+        let mut reports = Vec::new();
+        let mut ins = ins.with_room_ahead::<2>(|report| reports.push(report));
+        // The latest of the three, as if the room had been two all along.
+        assert_eq!(summary(&reports), both(14_000, Outcome::Unused));
+        let reports = handle_all(&mut ins, &[imu(20_000)]);
+        let expected = [12_000, 13_000].map(|at| both(at, Outcome::Accepted));
+        assert_eq!(summary(&reports), expected.concat());
+    }
+
+    /// The docs of the guide state these sizes: a place is seven measurements.
+    #[test]
+    fn each_place_less_saves_seven_measurements() {
+        let size = [
+            size_of_val(&ins_with(config())),
+            size_of_val(&ins_with(config()).with_room_ahead::<3>(|_| {})),
+            size_of_val(&ins_with(config()).with_room_ahead::<2>(|_| {})),
+        ];
+        let place = size[0] - size[1];
+        assert_eq!(size[1] - size[2], place);
+        assert_eq!(place % 7, 0);
+        // On a 64-bit host, where a measurement with the order of its arrival is 224 bytes.
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!((size[0], place), (10_320, 1_568));
+    }
+
+    #[test]
+    fn without_room_a_fix_from_after_the_newest_sample_is_unused() {
+        let mut ins = ins_with(config()).with_room_ahead::<0>(|_| {});
+        let reports = handle_all(&mut ins, &[imu(10_000), gnss(13_000)]);
+        assert_eq!(summary(&reports), both(13_000, Outcome::Unused));
+        let reports = handle_all(&mut ins, &[gnss(10_000)]);
+        assert_eq!(summary(&reports), both(10_000, Outcome::Accepted));
     }
 
     #[test]

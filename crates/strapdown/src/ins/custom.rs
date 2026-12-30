@@ -174,9 +174,9 @@ pub struct CustomUpdate<'a, F, T> {
 
 impl<F, T: RealField + Copy> CustomUpdate<'_, F, T> {
     /// What the filter expects the state to be at the time of the measurement.
-    pub fn state<const E: usize, const N: usize>(&self) -> NavState<T, E, N>
+    pub fn state<const E: usize, const N: usize, const B: u32>(&self) -> NavState<T, E, N, B>
     where
-        F: InsFilter<T, E, N>,
+        F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     {
         self.filter.mean()
     }

@@ -24,6 +24,8 @@
 //! For a vehicle that flies or dives in a room or on a map without a place on the Earth, a [`LocalNavigator`] goes by an IMU and
 //! by motion capture, tags, a lidar, a range finder or a barometer.
 //!
+//! [`layout`] says which states each of these estimates, and which of them each measurement shows.
+//!
 //! [`estimate`], [`nalgebra`] and [`uom`] appear in the public API, so all three are re-exported: use
 //! these re-exports to get matching versions.
 //!
@@ -54,11 +56,13 @@ pub mod estimator;
 pub mod events;
 pub mod filter;
 pub mod frames;
+pub mod full_state;
 pub mod gnss;
 pub mod heading_search;
 pub mod health;
 pub mod imu;
 pub mod ins;
+pub mod layout;
 pub mod local;
 pub mod mag;
 pub mod noise;
@@ -101,6 +105,7 @@ pub use ins::{
     CustomMeasurement, CustomUpdate, DelayedHorizonIns, Fused, GateConfig, GravityModel, History, Ins, InsConfig,
     LastingGnssError, NoCustom, OnTime, RestModel, RollbackIns, WithDelayedHorizon, WithRollback,
 };
+pub use layout::{Giver, Observation, Observer, StateBlock, StateLayout, StateRow, StateSet};
 pub use local::{LocalConfig, LocalNavigator};
 pub use mag::MagModel;
 pub use nalgebra;
@@ -109,17 +114,17 @@ pub use planar::{
     DifferentialDrive, EncoderConfig, PlanarConfig, PlanarNavigator, PlanarPose, PlanarStart, WheelEncoders,
     WheelNoise, WheelRates, WheelTicks,
 };
-pub use process::InsNoise;
+pub use process::{BlockNoise, GaussMarkov, InsNoise};
 pub use quantity::{
     AngularRate, Cross, ForceVector, LinearAcceleration, LinearVelocity, MagneticField, Position, Quantity,
     RotationVector, Scalar, TorqueVector, UnitOf,
 };
 pub use redundant::{ImuTrouble, RedundancyConfig, RedundantIns};
 pub use standstill::{Movement, Standstill};
-pub use start::{BiasSigmas, CalibrationSigmas, StartBiases, StartSigmas, StartState};
+pub use start::{BiasSigmas, BlockSigmas, CalibrationSigmas, StartBiases, StartSigmas, StartState};
 pub use state::{
-    ImuCalibration, NavState, NavState15, NavState16, NavState19, NavState21, NavState33, NavState37, NavState39,
-    mechanize,
+    ImuCalibration, NavState, NavState9, NavState15, NavState16, NavState19, NavState21, NavState33, NavState37,
+    NavState39, blocks, mechanize,
 };
 pub use time::Micros;
 

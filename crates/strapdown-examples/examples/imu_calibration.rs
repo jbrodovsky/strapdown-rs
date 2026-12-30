@@ -21,9 +21,9 @@ fn runs(grade: &str) -> Result<Batch, Box<dyn std::error::Error>> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/simulate-calibration.toml");
     let mut scenario = Scenario::read(&path)?;
     let imu = ImuModel::from_name(grade).ok_or("no such IMU")?;
-    scenario.sensors.imu = imu;
+    scenario.sensors.imu = imu.into();
     for estimator in &mut scenario.estimator {
-        estimator.imu = Some(imu);
+        estimator.imu = Some(imu.into());
     }
     let threads = thread::available_parallelism().unwrap_or(NonZeroUsize::MIN);
     Ok(simulate(&scenario, threads)?)

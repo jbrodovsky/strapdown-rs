@@ -1,5 +1,6 @@
 //! An INS with each way to deal with late measurements.
 
+use strapdown::nalgebra::SMatrix;
 use strapdown::uom::si::f64::Length;
 use strapdown::{
     DelayedHorizonIns, Estimator, Ins, InsConfig, InsFilter, MeasurementReport, Micros, NavError, NavSolution,
@@ -31,6 +32,15 @@ impl<F: InsFilter<f64, E, N>, const E: usize, const N: usize> InsByHistory<F, E,
             LateMeasurements::Rollback => Self::Rollback(Box::new(ins.with_rollback())),
             LateMeasurements::DelayedHorizon => Self::DelayedHorizon(Box::new(ins.with_delayed_horizon()?)),
         })
+    }
+
+    /// The covariance of the filter's state.
+    pub(super) fn covariance(&self) -> SMatrix<f64, N, N> {
+        match self {
+            Self::OnTime(ins) => ins.covariance(),
+            Self::Rollback(ins) => ins.covariance(),
+            Self::DelayedHorizon(ins) => ins.covariance(),
+        }
     }
 }
 

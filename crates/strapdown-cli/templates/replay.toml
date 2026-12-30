@@ -7,6 +7,10 @@
 #
 # Paths are relative to the folder in which the command runs, not to that of this file.
 
+# A file of sensors of your own, whose names the `imu` of an estimator can then have. No default. `strapdown parts` lists the
+# built-in ones.
+#parts = "my-parts.toml"
+
 [source]
 kind = "recording"
 # The log, of a recording or of a simulated flight.

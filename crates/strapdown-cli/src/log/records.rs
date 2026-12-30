@@ -1022,4 +1022,42 @@ mod tests {
         };
         assert!(!fix.is_reference);
     }
+
+    /// Whoever reads the list of `strapdown states` looks for these names in a log.
+    #[test]
+    fn a_report_calls_its_measurement_what_an_observer_does() {
+        let source = SourceId(3);
+        for kind in [
+            MeasurementKind::GnssPosition,
+            MeasurementKind::GnssVelocity,
+            MeasurementKind::BaroHeight,
+            MeasurementKind::MagHeading,
+            MeasurementKind::Airspeed,
+            MeasurementKind::Sideslip,
+            MeasurementKind::Position(source),
+            MeasurementKind::Velocity(source),
+            MeasurementKind::Odometry(source),
+            MeasurementKind::Heading(source),
+            MeasurementKind::StandingStill,
+            MeasurementKind::ImuAtRest,
+            MeasurementKind::Gravity,
+            MeasurementKind::Range,
+            MeasurementKind::Custom(source),
+        ] {
+            let report = MeasurementReport {
+                measured_at: Micros(0),
+                kind,
+                nis: None,
+                degrees_of_freedom: 1,
+                outcome: Outcome::Unused,
+            };
+            let written = serde_json::to_value(ReportRecord::new(&report).unwrap().kind).unwrap();
+            // A kind with a source is written as an object with one key.
+            let name = written.as_str().map_or_else(
+                || written.as_object().unwrap().keys().next().unwrap().clone(),
+                str::to_owned,
+            );
+            assert_eq!(name, strapdown::Observer::Measurement(kind).name());
+        }
+    }
 }

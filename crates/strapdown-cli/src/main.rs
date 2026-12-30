@@ -11,14 +11,20 @@ use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use strapdown::uom::si::f64::Time;
 use strapdown::uom::si::time;
-use strapdown_cli::config::{ReplayConfig, Source};
+use strapdown::{StateLayout, blocks};
+use strapdown_cli::config::{EstimatorConfig, ReplayConfig, Source};
+use strapdown_cli::files::write_json;
 use strapdown_cli::import::{self, ImportError, ImportSummary, SensorLoggerOptions, Stamps, TableOptions};
 use strapdown_cli::log::repair;
-use strapdown_cli::noise::{self, ImuNoise};
+use strapdown_cli::noise::points::PointsUnit;
+use strapdown_cli::noise::report::{CurveReport, ImuReport, PointsReport};
+use strapdown_cli::noise::{self, ImuAllan};
+use strapdown_cli::parts::{Parts, PartsReport};
 use strapdown_cli::replay::{Summary, run, summary_table};
 use strapdown_cli::scenario::Scenario;
 use strapdown_cli::setup::{REPLAY_TEMPLATE, SetupError, write_new};
-use strapdown_cli::simulation::{Batch, repeat, simulate};
+use strapdown_cli::simulation::{Batch, BatchReport, repeat, simulate};
+use strapdown_cli::states::{self, FilterReport};
 
 /// Inertial navigation from recorded IMU and GNSS data.
 #[derive(Debug, Parser)]
@@ -49,10 +55,7 @@ enum Command {
     /// Prints the white noise, the bias instability and the random walk of the bias of each axis, and the lines for a
     /// config file. They come from the longest stretch without a gap. A number that the recording is too short to show
     /// is printed as a limit.
-    Noise {
-        /// The recording: a folder of the Sensor Logger app, which needs no GNSS fix, or a log.
-        recording: PathBuf,
-    },
+    Noise(NoiseArguments),
     /// Make a whole log of one that was cut short, because the computer lost its power or the program was killed.
     ///
     /// The old log stays as it is. If it was only cut short, all but the last moment is kept. If it is damaged in the middle
@@ -69,6 +72,37 @@ enum Command {
     /// Each run has a seed, which settles all that is random in it. So any run can be made again, and the number of
     /// threads doesn't change the results.
     Simulate(SimulateArguments),
+    /// List the sensors that a config can name, with their rates, ranges and noise, and where the numbers are from.
+    ///
+    /// A dash stands for a number that the datasheet or the file of the part doesn't state.
+    Parts {
+        /// Also list the parts in this TOML file, which a config can name with `parts = "FILE.toml"`.
+        #[arg(value_name = "FILE.toml")]
+        file: Option<PathBuf>,
+        /// Also write the list to this file, replacing any file there.
+        #[arg(long, value_name = "FILE.json")]
+        json: Option<PathBuf>,
+    },
+    /// List the states of the filters that a config asks for, and which of them each measurement shows.
+    ///
+    /// The states are in the order of the filter's covariance. A state that no measurement shows directly is only found through
+    /// others: a gyroscope's bias shows in how the velocity goes wrong.
+    States {
+        /// A config for `replay`, or a scenario for `simulate`.
+        #[arg(value_name = "CONFIG.toml", required_unless_present = "navigator")]
+        config: Option<PathBuf>,
+        /// Describe this navigator of the library instead, which no config can ask for.
+        #[arg(long, conflicts_with = "config")]
+        navigator: Option<OtherNavigator>,
+        /// Describe a filter with these blocks of states and the settings of the config, in place of the states that the
+        /// config names: one that a program builds with the library. `none` is position, velocity and attitude alone, and
+        /// changes nothing beside other blocks.
+        #[arg(long, value_name = "BLOCK,...", value_delimiter = ',', conflicts_with = "navigator")]
+        blocks: Option<Vec<Block>>,
+        /// Also write the list to this file, replacing any file there.
+        #[arg(long, value_name = "FILE.json")]
+        json: Option<PathBuf>,
+    },
     /// Print a config file for `replay`, with every option and what it does.
     ///
     /// What a replay needs is filled in. The rest is commented out, with its default. Name your log in it, and it works.
@@ -77,6 +111,123 @@ enum Command {
         #[arg(short, long, value_name = "FILE.toml")]
         output: Option<PathBuf>,
     },
+}
+
+/// The navigators that need no place on the Earth.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum OtherNavigator {
+    /// For a room or a map, with an IMU.
+    Local,
+    /// For flat ground, with or without an IMU.
+    Planar,
+}
+
+/// The blocks of states that a filter of the library can have besides position, velocity and attitude.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+#[value(rename_all = "snake_case")]
+enum Block {
+    /// No block.
+    None,
+    /// The bias of the accelerometer.
+    AccelBias,
+    /// The bias of the gyroscope.
+    GyroBias,
+    /// The bias of a barometer.
+    BaroBias,
+    /// The bias of a magnetometer.
+    MagBias,
+    /// The wind.
+    Wind,
+    /// The scale errors and the misalignment of the IMU: all four parts below, so not together with one of them.
+    ImuCalibration,
+    /// The scale errors of the accelerometer.
+    AccelScale,
+    /// The misalignment of the accelerometer.
+    AccelMisalignment,
+    /// The scale errors of the gyroscope.
+    GyroScale,
+    /// The misalignment of the gyroscope.
+    GyroMisalignment,
+    /// The error of the lever arm to the GNSS antenna.
+    GnssLeverArm,
+    /// The error of the GNSS receiver that lasts from fix to fix.
+    GnssError,
+}
+
+impl Block {
+    /// Its constant in the library.
+    const fn bit(self) -> u32 {
+        match self {
+            Self::None => blocks::NONE,
+            Self::AccelBias => blocks::ACCEL_BIAS,
+            Self::GyroBias => blocks::GYRO_BIAS,
+            Self::BaroBias => blocks::BARO_BIAS,
+            Self::MagBias => blocks::MAG_BIAS,
+            Self::Wind => blocks::WIND,
+            Self::ImuCalibration => blocks::IMU_CALIBRATION,
+            Self::AccelScale => blocks::ACCEL_SCALE,
+            Self::AccelMisalignment => blocks::ACCEL_MISALIGNMENT,
+            Self::GyroScale => blocks::GYRO_SCALE,
+            Self::GyroMisalignment => blocks::GYRO_MISALIGNMENT,
+            Self::GnssLeverArm => blocks::GNSS_LEVER_ARM,
+            Self::GnssError => blocks::GNSS_ERROR,
+        }
+    }
+}
+
+/// The units that points of a plot can have.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum UnitOfPoints {
+    /// Of a gyroscope.
+    #[value(name = "deg/h")]
+    DegreesPerHour,
+    /// Of a gyroscope.
+    #[value(name = "deg/s")]
+    DegreesPerSecond,
+    /// Of a gyroscope.
+    #[value(name = "rad/s")]
+    RadiansPerSecond,
+    /// Of an accelerometer: millionths of standard gravity.
+    #[value(name = "ug")]
+    MicroG,
+    /// Of an accelerometer: thousandths of standard gravity.
+    #[value(name = "mg")]
+    MilliG,
+    /// Of an accelerometer.
+    #[value(name = "m/s^2")]
+    MetersPerSecondSquared,
+}
+
+impl From<UnitOfPoints> for PointsUnit {
+    fn from(unit: UnitOfPoints) -> Self {
+        match unit {
+            UnitOfPoints::DegreesPerHour => Self::DegreesPerHour,
+            UnitOfPoints::DegreesPerSecond => Self::DegreesPerSecond,
+            UnitOfPoints::RadiansPerSecond => Self::RadiansPerSecond,
+            UnitOfPoints::MicroG => Self::MicroG,
+            UnitOfPoints::MilliG => Self::MilliG,
+            UnitOfPoints::MetersPerSecondSquared => Self::MetersPerSecondSquared,
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+struct NoiseArguments {
+    /// The recording: a folder of the Sensor Logger app, which needs no GNSS fix, or a log.
+    #[arg(required_unless_present = "points")]
+    recording: Option<PathBuf>,
+    /// Take the curve from this CSV file instead: points that you read off the plot in a datasheet.
+    ///
+    /// It has the columns `time_s`, for the averaging time, and `deviation`, for the Allan deviation in any unit. A column
+    /// `uncertainty` can say how well each could be read, as a share of it [default: 0.1].
+    #[arg(long, value_name = "FILE.csv", conflicts_with = "recording")]
+    points: Option<PathBuf>,
+    /// The unit of the deviations of the points. With it, the lines for a config and for a parts file are printed too.
+    #[arg(long, value_name = "UNIT")]
+    unit: Option<UnitOfPoints>,
+    /// Also write the Allan deviation and what was found in it to this file, replacing any file there.
+    #[arg(long, value_name = "FILE.json")]
+    json: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -92,6 +243,9 @@ struct SimulateArguments {
     /// Write that run to a log, replacing any file there.
     #[arg(long, value_name = "FILE.mcap", requires = "seed")]
     log: Option<PathBuf>,
+    /// Also write what the tables say to this file, replacing any file there.
+    #[arg(long, value_name = "FILE.json")]
+    json: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -179,13 +333,12 @@ fn import_recording(arguments: &ImportArguments) -> Result<ImportSummary, Import
     }
 }
 
-fn simulate_scenario(arguments: &SimulateArguments) -> Result<Batch, Box<dyn Error>> {
-    let scenario = Scenario::read(&arguments.scenario)?;
+fn simulate_scenario(scenario: &Scenario, arguments: &SimulateArguments) -> Result<Batch, Box<dyn Error>> {
     if let Some(seed) = arguments.seed {
-        return Ok(repeat(&scenario, seed, arguments.log.as_deref())?);
+        return Ok(repeat(scenario, seed, arguments.log.as_deref())?);
     }
     let cores = || thread::available_parallelism().unwrap_or(NonZeroUsize::MIN);
-    Ok(simulate(&scenario, arguments.threads.unwrap_or_else(cores))?)
+    Ok(simulate(scenario, arguments.threads.unwrap_or_else(cores))?)
 }
 
 /// Writes the template to `output`, and returns what to print.
@@ -215,10 +368,16 @@ fn execute(command: &Command) -> Result<Done, Box<dyn Error>> {
             results: format!("{}\n", import_recording(arguments)?),
             warnings: Vec::new(),
         },
-        Command::Simulate(arguments) => Done {
-            results: simulate_scenario(arguments)?.to_string(),
-            warnings: Vec::new(),
-        },
+        Command::Simulate(arguments) => {
+            let scenario = Scenario::read(&arguments.scenario)?;
+            let batch = simulate_scenario(&scenario, arguments)?;
+            let json = arguments.json.as_deref();
+            json.map_or(Ok(()), |json| write_json(json, &BatchReport::from(&batch)))?;
+            Done {
+                results: batch.to_string(),
+                warnings: scenario.gaps(),
+            }
+        }
         Command::Replay { config } => {
             let config = ReplayConfig::read(config)?;
             let summaries = run(&config)?;
@@ -226,6 +385,7 @@ fn execute(command: &Command) -> Result<Done, Box<dyn Error>> {
             let recorded = summaries.iter().filter(|_| config.corrupt.is_none());
             let mut warnings: Vec<_> = recorded.filter_map(Summary::warning).collect();
             warnings.extend(summaries.first().and_then(|summary| not_aligned(&config, summary)));
+            warnings.extend(config.estimator.iter().flat_map(EstimatorConfig::gaps));
             Done {
                 results: summary_table(&summaries),
                 warnings,
@@ -239,13 +399,99 @@ fn execute(command: &Command) -> Result<Done, Box<dyn Error>> {
             results: set_up(output.as_deref())?,
             warnings: Vec::new(),
         },
-        Command::Noise { recording } => {
-            let noise = ImuNoise::of(&noise::read(recording)?, recording)?;
-            Done {
-                results: noise.to_string(),
-                warnings: noise.warning().into_iter().collect(),
-            }
-        }
+        Command::Noise(arguments) => find_noise(arguments)?,
+        Command::Parts { file, json } => list_parts(file.as_deref(), json.as_deref())?,
+        Command::States {
+            config,
+            navigator,
+            blocks,
+            json,
+        } => list_states(config.as_deref(), *navigator, blocks.as_deref(), json.as_deref())?,
+    })
+}
+
+/// Lists the parts that are built in, and those of `file`.
+fn list_parts(file: Option<&Path>, json: Option<&Path>) -> Result<Done, Box<dyn Error>> {
+    let mut parts = Parts::built_in()?;
+    if let Some(file) = file {
+        parts.append(Parts::read(file)?);
+    }
+    json.map_or(Ok(()), |json| write_json(json, &PartsReport::from(&parts)))?;
+    Ok(Done {
+        results: parts.to_string(),
+        warnings: Vec::new(),
+    })
+}
+
+/// Lists the states of the filters in `config`, or of `navigator`.
+fn list_states(
+    config: Option<&Path>,
+    navigator: Option<OtherNavigator>,
+    blocks: Option<&[Block]>,
+    json: Option<&Path>,
+) -> Result<Done, Box<dyn Error>> {
+    let list = blocks.map(|blocks| blocks.iter().fold(blocks::NONE, |list, block| list | block.bit()));
+    let layout = match list {
+        Some(list) => Some(StateLayout::of_blocks(list).ok_or("these blocks don't go together in one filter")?),
+        None => None,
+    };
+    let filters = match (navigator, config) {
+        (Some(OtherNavigator::Local), _) => vec![FilterReport::local()],
+        (Some(OtherNavigator::Planar), _) => vec![FilterReport::planar()?],
+        (None, Some(config)) => states::read(config, layout.as_ref())?,
+        // Clap has made sure that one of them is there.
+        (None, None) => refuse(ErrorKind::MissingRequiredArgument, "a config or --navigator is needed"),
+    };
+    json.map_or(Ok(()), |json| write_json(json, &filters))?;
+    let tables: Vec<_> = filters.iter().map(FilterReport::to_string).collect();
+    let has_mag = |filter: &FilterReport| {
+        filter
+            .measurements
+            .iter()
+            .any(|measurement| measurement.name == "mag_heading")
+    };
+    let unchecked = "a magnetometer needs a `date` in the config, which wasn't checked here";
+    let needs_a_day = config.is_some() && navigator.is_none() && filters.iter().any(has_mag);
+    Ok(Done {
+        results: tables.join("\n"),
+        warnings: needs_a_day.then(|| unchecked.to_owned()).into_iter().collect(),
+    })
+}
+
+/// Finds the noise in a recording or in the points of a plot.
+fn find_noise(arguments: &NoiseArguments) -> Result<Done, Box<dyn Error>> {
+    let json = arguments.json.as_deref();
+    if let Some(file) = &arguments.points {
+        let curve = noise::points::read(file)?;
+        let unit = arguments.unit.map(PointsUnit::from);
+        let report = PointsReport {
+            unit: unit.map(PointsUnit::name),
+            curve: CurveReport::from(&curve),
+        };
+        json.map_or(Ok(()), |json| write_json(json, &report))?;
+        let settings = unit.map(|unit| format!("\n{}", curve.settings(unit)));
+        return Ok(Done {
+            results: curve.to_string() + &settings.unwrap_or_default(),
+            warnings: Vec::new(),
+        });
+    }
+    // `requires = "points"` doesn't do this: clap drops a requirement that conflicts with an argument that is there.
+    if arguments.unit.is_some() {
+        refuse(
+            ErrorKind::ArgumentConflict,
+            "--unit is for the points of --points: a recording has its units",
+        );
+    }
+    // Clap has made sure that it is there.
+    let Some(recording) = &arguments.recording else {
+        refuse(ErrorKind::MissingRequiredArgument, "a recording or --points is needed");
+    };
+    let allan = ImuAllan::of(&noise::read(recording)?, recording)?;
+    json.map_or(Ok(()), |json| write_json(json, &ImuReport::from(&allan)))?;
+    let noise = allan.noise();
+    Ok(Done {
+        results: noise.to_string(),
+        warnings: noise.warning().into_iter().collect(),
     })
 }
 

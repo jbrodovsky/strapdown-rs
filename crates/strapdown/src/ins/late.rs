@@ -3,7 +3,10 @@
 use core::fmt::Debug;
 
 use estimate::FilterError;
+use estimate::filter::Filter;
 use estimate::fusion::{DelayedHorizon, Models, PropagateEstimate, Rollback, SplitInput, SplitSteps};
+use estimate::manifold::Manifold;
+use nalgebra::Const;
 use nalgebra::RealField;
 use uom::si::f64::Length;
 
@@ -16,8 +19,8 @@ use super::{Ins, InsConfig};
 use crate::{InsFilter, MeasurementReport, Micros, NavError, NavState, mechanize};
 
 /// An [`Ins`] that [goes back](Ins::with_rollback) for late measurements.
-pub type RollbackIns<F, T, const E: usize, const N: usize, const STEPS: usize, X = NoCustom> =
-    Ins<F, T, E, N, X, WithRollback<F, T, E, N, STEPS, X>>;
+pub type RollbackIns<F, T, const E: usize, const N: usize, const STEPS: usize, X = NoCustom, const AHEAD: usize = 4> =
+    Ins<F, T, E, N, X, WithRollback<F, T, E, N, STEPS, X>, AHEAD>;
 
 /// An [`Ins`] whose filter [waits](Ins::with_delayed_horizon) for late measurements.
 pub type DelayedHorizonIns<
@@ -28,13 +31,17 @@ pub type DelayedHorizonIns<
     const STEPS: usize,
     const WAITING: usize,
     X = NoCustom,
-> = Ins<F, T, E, N, X, WithDelayedHorizon<F, T, E, N, STEPS, WAITING, X>>;
+    const AHEAD: usize = 4,
+> = Ins<F, T, E, N, X, WithDelayedHorizon<F, T, E, N, STEPS, WAITING, X>, AHEAD>;
 
 /// What an [`Ins`] does about [late measurements](Ins#late-measurements): [`OnTime`], [`WithRollback`] or
 /// [`WithDelayedHorizon`], and nothing else.
-pub trait History<F, T: RealField + Copy, const E: usize, const N: usize, X>: sealed::Keeper<F, T, E, N, X> {}
+pub trait History<F: Filter, T: RealField + Copy, const E: usize, const N: usize, X>:
+    sealed::Keeper<F, T, E, N, X>
+{
+}
 
-impl<H, F, T: RealField + Copy, const E: usize, const N: usize, X> History<F, T, E, N, X> for H where
+impl<H, F: Filter, T: RealField + Copy, const E: usize, const N: usize, X> History<F, T, E, N, X> for H where
     H: sealed::Keeper<F, T, E, N, X>
 {
 }
@@ -43,10 +50,10 @@ mod sealed {
     use nalgebra::RealField;
     use uom::si::f64::Length;
 
-    use super::{InsConfig, MeasurementReport, Micros, NavError, NavState, Stamped, Step};
+    use super::{Filter, InsConfig, MeasurementReport, Micros, NavError, Stamped, Step};
 
     /// The filter of an INS, with what is needed to give it a measurement from before the present.
-    pub trait Keeper<F, T: RealField + Copy, const E: usize, const N: usize, X> {
+    pub trait Keeper<F: Filter, T: RealField + Copy, const E: usize, const N: usize, X> {
         /// The filter as it is, which can be behind the present.
         fn filter(&self) -> &F;
 
@@ -58,7 +65,7 @@ mod sealed {
         fn filter_time(&self) -> Micros;
 
         /// The state at the [`time`](Self::time).
-        fn present(&self) -> NavState<T, E, N>;
+        fn present(&self) -> F::State;
 
         /// Where the last step ended.
         fn time(&self) -> Micros;
@@ -92,7 +99,7 @@ mod sealed {
 
 /// What became of one measurement.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Verdict {
+pub struct Verdict {
     reports: [Option<MeasurementReport>; 2],
     outcome: Result<(), NavError>,
 }
@@ -108,13 +115,13 @@ impl Verdict {
 }
 
 /// Fuses `stamped`, which is from the time of the filter.
-fn fuse<F, T, const E: usize, const N: usize, X>(
+fn fuse<F, T, const E: usize, const N: usize, const B: u32, X>(
     filter: &mut GatedFilter<F, T, E, N>,
     config: &InsConfig,
     stamped: &Stamped<X>,
 ) -> Verdict
 where
-    F: InsFilter<T, E, N>,
+    F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
     X: CustomMeasurement<F, T>,
 {
@@ -149,9 +156,9 @@ impl<F, T, const E: usize, const N: usize> OnTime<F, T, E, N> {
     }
 }
 
-impl<F, T, const E: usize, const N: usize, X> sealed::Keeper<F, T, E, N, X> for OnTime<F, T, E, N>
+impl<F, T, const E: usize, const N: usize, const B: u32, X> sealed::Keeper<F, T, E, N, X> for OnTime<F, T, E, N>
 where
-    F: InsFilter<T, E, N>,
+    F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
     X: CustomMeasurement<F, T>,
 {
@@ -167,7 +174,7 @@ where
         self.time
     }
 
-    fn present(&self) -> NavState<T, E, N> {
+    fn present(&self) -> NavState<T, E, N, B> {
         self.filter.filter.mean()
     }
 
@@ -199,7 +206,7 @@ where
 
 /// How `estimate`'s wrappers predict and update the filter of an INS.
 #[derive(Clone, Debug)]
-pub(super) struct InsModels<X> {
+pub struct InsModels<X> {
     config: InsConfig,
     measurement: core::marker::PhantomData<fn() -> X>,
 }
@@ -213,9 +220,9 @@ impl<X> InsModels<X> {
     }
 }
 
-impl<F, T, const E: usize, const N: usize, X> Models<GatedFilter<F, T, E, N>> for InsModels<X>
+impl<F, T, const E: usize, const N: usize, const B: u32, X> Models<GatedFilter<F, T, E, N>> for InsModels<X>
 where
-    F: InsFilter<T, E, N>,
+    F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
     X: CustomMeasurement<F, T>,
 {
@@ -233,9 +240,9 @@ where
     }
 }
 
-impl<F, T, const E: usize, const N: usize, X> SplitInput<GatedFilter<F, T, E, N>, Micros> for InsModels<X>
+impl<F, T, const E: usize, const N: usize, const B: u32, X> SplitInput<GatedFilter<F, T, E, N>, Micros> for InsModels<X>
 where
-    F: InsFilter<T, E, N>,
+    F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
     X: CustomMeasurement<F, T>,
 {
@@ -255,13 +262,13 @@ where
     }
 }
 
-impl<F, T, const E: usize, const N: usize, X> PropagateEstimate<GatedFilter<F, T, E, N>> for InsModels<X>
+impl<F, T, const E: usize, const N: usize, const B: u32, X> PropagateEstimate<GatedFilter<F, T, E, N>> for InsModels<X>
 where
-    F: InsFilter<T, E, N>,
+    F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
     X: CustomMeasurement<F, T>,
 {
-    fn propagate(&self, state: &NavState<T, E, N>, step: &Step) -> Result<NavState<T, E, N>, FilterError> {
+    fn propagate(&self, state: &NavState<T, E, N, B>, step: &Step) -> Result<NavState<T, E, N, B>, FilterError> {
         Ok(mechanize(state, &step.motion))
     }
 }
@@ -279,19 +286,20 @@ fn refuse<X>(
     }
 }
 
-/// An [`Ins`] [with a rollback](Ins::with_rollback).
+/// An [`Ins`] [with a rollback](Ins::with_rollback). `F` is an [`InsFilter`](crate::InsFilter) on any
+/// [`NavState`], and `X` what [`Ins::with_custom`] takes.
 #[derive(Clone, Debug)]
 pub struct WithRollback<F, T, const E: usize, const N: usize, const STEPS: usize, X>(
     Rollback<GatedFilter<F, T, E, N>, InsModels<X>, Micros, STEPS, SplitSteps>,
 )
 where
-    F: InsFilter<T, E, N>,
-    T: RealField + Copy,
-    X: CustomMeasurement<F, T>;
+    GatedFilter<F, T, E, N>: Filter<State: Manifold<Dim = Const<N>> + Clone + Debug>,
+    InsModels<X>: Models<GatedFilter<F, T, E, N>, Input = Step, Measurement = Stamped<X>>,
+    X: Clone + Debug;
 
-impl<F, T, const E: usize, const N: usize, const STEPS: usize, X> WithRollback<F, T, E, N, STEPS, X>
+impl<F, T, const E: usize, const N: usize, const B: u32, const STEPS: usize, X> WithRollback<F, T, E, N, STEPS, X>
 where
-    F: InsFilter<T, E, N>,
+    F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
     X: CustomMeasurement<F, T>,
 {
@@ -300,10 +308,10 @@ where
     }
 }
 
-impl<F, T, const E: usize, const N: usize, const STEPS: usize, X> sealed::Keeper<F, T, E, N, X>
+impl<F, T, const E: usize, const N: usize, const B: u32, const STEPS: usize, X> sealed::Keeper<F, T, E, N, X>
     for WithRollback<F, T, E, N, STEPS, X>
 where
-    F: InsFilter<T, E, N>,
+    F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
     X: CustomMeasurement<F, T>,
 {
@@ -319,7 +327,7 @@ where
         self.0.time()
     }
 
-    fn present(&self) -> NavState<T, E, N> {
+    fn present(&self) -> NavState<T, E, N, B> {
         self.filter().mean()
     }
 
@@ -365,20 +373,21 @@ where
     }
 }
 
-/// An [`Ins`] [with a delayed horizon](Ins::with_delayed_horizon).
+/// An [`Ins`] [with a delayed horizon](Ins::with_delayed_horizon). `F` is an [`InsFilter`](crate::InsFilter) on any
+/// [`NavState`], and `X` what [`Ins::with_custom`] takes.
 #[derive(Clone, Debug)]
 pub struct WithDelayedHorizon<F, T, const E: usize, const N: usize, const STEPS: usize, const WAITING: usize, X>(
     DelayedHorizon<GatedFilter<F, T, E, N>, InsModels<X>, Micros, STEPS, WAITING, SplitSteps>,
 )
 where
-    F: InsFilter<T, E, N>,
-    T: RealField + Copy,
-    X: CustomMeasurement<F, T>;
+    GatedFilter<F, T, E, N>: Filter<State: Manifold<Dim = Const<N>> + Clone + Debug>,
+    InsModels<X>: Models<GatedFilter<F, T, E, N>, Input = Step, Measurement = Stamped<X>>,
+    X: Clone + Debug;
 
-impl<F, T, const E: usize, const N: usize, const STEPS: usize, const WAITING: usize, X>
+impl<F, T, const E: usize, const N: usize, const B: u32, const STEPS: usize, const WAITING: usize, X>
     WithDelayedHorizon<F, T, E, N, STEPS, WAITING, X>
 where
-    F: InsFilter<T, E, N>,
+    F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
     X: CustomMeasurement<F, T>,
 {
@@ -388,10 +397,10 @@ where
     }
 }
 
-impl<F, T, const E: usize, const N: usize, const STEPS: usize, const WAITING: usize, X> sealed::Keeper<F, T, E, N, X>
-    for WithDelayedHorizon<F, T, E, N, STEPS, WAITING, X>
+impl<F, T, const E: usize, const N: usize, const B: u32, const STEPS: usize, const WAITING: usize, X>
+    sealed::Keeper<F, T, E, N, X> for WithDelayedHorizon<F, T, E, N, STEPS, WAITING, X>
 where
-    F: InsFilter<T, E, N>,
+    F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
     X: CustomMeasurement<F, T>,
 {
@@ -407,7 +416,7 @@ where
         self.0.delayed_time()
     }
 
-    fn present(&self) -> NavState<T, E, N> {
+    fn present(&self) -> NavState<T, E, N, B> {
         *self.0.output()
     }
 

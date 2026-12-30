@@ -8,8 +8,8 @@ use strapdown::uom::si::f64::{Angle, AngularVelocity, Length};
 use strapdown::uom::si::{angle, length, velocity};
 use strapdown::{Geodetic, LatitudeLongitude, Micros, Plant, SensorEvent, SensorSource, Vec3};
 use strapdown_physics::{
-    Earth, Environment, FlightDynamics, Ground, GustConditions, Gusts, ImuErrors, Multirotor, Seed, SensorErrors,
-    SensorSuite, SimulatedPlant, Simulator, SimulatorConfig, VehicleId, Wind,
+    Earth, Environment, FlightDynamics, Ground, GustConditions, Gusts, ImuErrors, ImuGrade, ImuModel, Multirotor, Seed,
+    SensorErrors, SensorSuite, SimulatedPlant, Simulator, SimulatorConfig, VehicleId, Wind,
 };
 
 fn meters(number: f64) -> Length {
@@ -36,6 +36,10 @@ fn gusts(seed: Seed) -> Wind {
 
 /// An x500 that stands on the ground, with its motors off.
 fn standing(seed: Seed, east: f64) -> Simulator<Multirotor, 4> {
+    standing_with(ImuErrors::bmi088(), seed, east)
+}
+
+fn standing_with(imu: ImuErrors, seed: Seed, east: f64) -> Simulator<Multirotor, 4> {
     let environment = Environment {
         earth: Earth::wgs84(),
         wind: gusts(seed),
@@ -51,7 +55,7 @@ fn standing(seed: Seed, east: f64) -> Simulator<Multirotor, 4> {
         Micros(0),
     )
     .unwrap();
-    let sensors = SensorSuite::new(SensorErrors::new(ImuErrors::bmi088()), seed).unwrap();
+    let sensors = SensorSuite::new(SensorErrors::new(imu), seed).unwrap();
     let motors_off = [AngularVelocity::default(); 4];
     Simulator::new(dynamics, sensors, motors_off, SimulatorConfig::default()).unwrap()
 }
@@ -111,4 +115,15 @@ fn the_gusts_of_two_vehicles_differ() {
     };
     assert_eq!(wind(1), wind(1));
     assert!((wind(1) - wind(2)).norm().value > 0.01);
+}
+
+/// Whoever scores an estimate gets the biases that the sensors have.
+#[test]
+fn a_vehicle_knows_the_true_biases_of_its_imu() {
+    let imu = ImuModel::Typical(ImuGrade::Consumer).uncalibrated();
+    let mut vehicle = standing_with(imu, Seed::single(3), 0.0);
+    vehicle.advance(Micros(20_000)).unwrap();
+    let biases = vehicle.true_imu_biases().unwrap();
+    assert_eq!(biases, vehicle.sensors().imu_biases());
+    assert!(biases.0 != Vec3::zeros() && biases.1 != Vec3::zeros());
 }

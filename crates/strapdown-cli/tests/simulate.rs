@@ -10,11 +10,13 @@ use std::path::{Path, PathBuf};
 use strapdown::uom::si::f64::{AngularVelocity, Length};
 use strapdown::uom::si::{angular_velocity, length};
 use strapdown::{Estimator, MeasurementKind, Micros, NavError, SensorEvent, SensorSample};
-use strapdown_cli::config::{EstimatorConfig, LateMeasurements, Output, ReplayConfig, Source};
+use strapdown_cli::config::{EstimatorConfig, EstimatorKind, LateMeasurements, Output, ReplayConfig, Source};
 use strapdown_cli::log::{LogItem, LogReader};
 use strapdown_cli::replay;
 use strapdown_cli::scenario::Scenario;
-use strapdown_cli::simulation::{Batch, SimulationError, repeat, repeat_with, simulate, simulate_with};
+use strapdown_cli::simulation::{
+    Batch, BatchReport, Failure, Finding, SimulationError, Subject, repeat, repeat_with, simulate, simulate_with,
+};
 
 /// A vehicle that weaves, and an estimator that is told what is simulated.
 const WEAVE: &str = r#"
@@ -106,6 +108,7 @@ fn the_log_of_a_run_can_be_replayed() {
         withhold: None,
         corrupt: None,
         estimator: scenario.estimator,
+        parts: None,
         output: Output::new(folder.join("replay")),
     };
     replay::run(&config).unwrap();
@@ -132,6 +135,109 @@ fn a_filter_that_knows_its_sensors_is_as_wrong_as_it_says() {
     let consistency = simulate(&scenario, threads(4)).unwrap().consistency(0).unwrap();
     assert!(consistency.is_consistent(), "{consistency}");
     assert_eq!(consistency.moments.len(), 10);
+    // The biases count too, and so does every fix.
+    let last = consistency.moments.last().unwrap().nees;
+    assert!(last.accel_bias.is_some() && last.gyro_bias.is_some(), "{last:?}");
+    let sensors: Vec<_> = consistency.sensors.iter().map(|sensor| sensor.name).collect();
+    assert_eq!(sensors, ["gnss_position", "gnss_velocity"]);
+    assert!(consistency.to_string().contains("It is as wrong as it says"));
+}
+
+/// The findings say of what the filter is too sure, or not sure enough.
+#[test]
+fn the_findings_say_which_way_a_filter_is_wrong_and_about_what() {
+    let mut scenario = weave("");
+    scenario.runs.count = 40;
+    scenario.runs.duration_s = 60.0;
+    let mut careful = scenario.estimator[0].clone();
+    careful.name = Some("careful".to_owned());
+    careful.gnss_scale = 3.0;
+    scenario.estimator[0].imu_noise_scale = Some(0.5);
+    scenario.estimator.push(careful);
+    let batch = simulate(&scenario, threads(4)).unwrap();
+    let [believes, careful] = [0, 1].map(|index| batch.consistency(index).unwrap());
+    let about = |findings: &[Finding], subject| findings.iter().find(|one| one.subject == subject).copied();
+    let attitude = about(&believes.of_states(), Subject::Attitude).unwrap();
+    assert!(attitude.is_too_sure() && attitude.ratio > 1.4, "{batch}");
+    assert!(attitude.since <= attitude.worst_at && attitude.since.is_some());
+    assert!(attitude.to_string().starts_with("It is too sure of the attitude from "));
+    // Its fixes are three times as good as it thinks.
+    let position = about(&careful.of_measurements(), Subject::Measurement("gnss_position")).unwrap();
+    assert!(
+        !position.is_too_sure() && (0.3..0.5).contains(&position.ratio),
+        "{batch}"
+    );
+    assert!(
+        position
+            .to_string()
+            .starts_with("It is not sure enough of what it expects of gnss_position")
+    );
+}
+
+/// There is a fix each second, and the first is after 1 s. That at 5 s counts.
+#[test]
+fn measurements_before_the_errors_count_do_not_count() {
+    let mut scenario = weave("");
+    scenario.runs.count = 2;
+    let mut counts = |from| {
+        scenario.runs.scored_from_s = from;
+        let consistency = simulate(&scenario, threads(2)).unwrap().consistency(0).unwrap();
+        consistency.sensors[0].count
+    };
+    assert_eq!(counts(0.0) - counts(5.0), 2 * 4);
+}
+
+#[test]
+fn the_errors_over_time_are_spread_over_the_runs() {
+    let mut batch = simulate(&weave(""), threads(4)).unwrap();
+    let last = |batch: &Batch| *batch.errors_over_time(0).last().unwrap();
+    let mut sizes: Vec<_> = batch
+        .runs
+        .iter()
+        .map(|run| run.results[0].as_ref().unwrap().sizes.last().unwrap().position)
+        .map(|size| size.get::<length::meter>())
+        .collect();
+    sizes.sort_by(f64::total_cmp);
+    assert_eq!(last(&batch).time, batch.duration);
+    assert_eq!(last(&batch).position.median, sizes[2]);
+    assert_eq!(last(&batch).position.nearly_all, sizes[5]);
+    // A run that failed is worse than any other, and a program reads no number for it.
+    batch.runs[0].results[0] = Err(Failure {
+        time: Micros(7),
+        cause: NavError::NearEarthCentre,
+    });
+    assert_eq!(last(&batch).position.nearly_all, f64::INFINITY);
+    let report = serde_json::to_value(BatchReport::from(&batch)).unwrap();
+    let estimator = &report["estimators"][0];
+    assert_eq!(estimator["failures"][0]["seed"], 1);
+    assert!(estimator["errors_over_time"][9]["position_m"]["p99"].is_null());
+}
+
+#[test]
+fn the_command_writes_its_tables_as_json() {
+    let folder = folder("json");
+    let (scenario, json) = (folder.join("scenario.toml"), folder.join("batch.json"));
+    fs::write(&scenario, WEAVE).unwrap();
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_strapdown"))
+        .arg("simulate")
+        .arg(&scenario)
+        .arg("--json")
+        .arg(&json)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let written: serde_json::Value = serde_json::from_str(&fs::read_to_string(&json).unwrap()).unwrap();
+    let batch = simulate(&weave(""), threads(4)).unwrap();
+    assert_eq!(written["runs"], 6);
+    let consistency = batch.consistency(0).unwrap();
+    let report = &written["estimators"][0]["consistency"];
+    assert_eq!(report["is_consistent"], consistency.is_consistent());
+    let close = |value: &serde_json::Value, expected: f64| (value.as_f64().unwrap() - expected).abs() < 1e-12;
+    assert!(close(
+        &report["nees"][9]["attitude"],
+        consistency.moments[9].nees.attitude
+    ));
+    assert!(close(&report["nis"][0]["nis"], consistency.sensors[0].nis));
 }
 
 /// This one thinks that its IMU is ten times better than it is.
@@ -367,7 +473,7 @@ fn a_filter_with_every_sensor_is_as_wrong_as_it_says() {
     scenario.runs.count = 60;
     scenario.sensors.baro = Some(strapdown_cli::scenario::BaroSensor::default());
     scenario.sensors.mag = Some(strapdown_cli::scenario::MagSensor {
-        noise_ut: 5.0,
+        noise_ut: Some(5.0),
         ..strapdown_cli::scenario::MagSensor::default()
     });
     scenario.estimator[0] = EstimatorConfig {
@@ -400,7 +506,7 @@ fn a_barometer_helps_against_a_lasting_error_most_if_its_bias_may_not_wander() {
     scenario.runs.scored_from_s = 120.0;
     scenario.sensors.gnss = Some(lasting_gnss());
     scenario.sensors.baro = Some(strapdown_cli::scenario::BaroSensor {
-        interval_s: 0.1,
+        interval_s: Some(0.1),
         ..strapdown_cli::scenario::BaroSensor::default()
     });
     let with_baro = |name: &str, walk| EstimatorConfig {
@@ -452,6 +558,8 @@ fn a_filter_that_is_told_of_the_lasting_errors_says_how_wrong_it_is() {
     assert!(!batch.consistency(0).unwrap().is_consistent());
     let told = batch.consistency(1).unwrap();
     assert!(told.is_consistent(), "{told}");
+    // It expects the fixes to be further off than they are from one to the next.
+    assert!(!told.of_measurements()[0].is_too_sure(), "{told}");
     for run in &batch.runs {
         let [without, with] = [0, 1].map(|estimator| run.results[estimator].as_ref().unwrap().errors);
         assert_eq!(with, without);
@@ -636,6 +744,29 @@ fn the_example_shows_which_of_its_filters_knows_its_imu() {
     let batch = simulate(&scenario, threads(4)).unwrap();
     let is_consistent = [0, 1].map(|index| batch.consistency(index).unwrap().is_consistent());
     assert_eq!(is_consistent, [true, false], "{batch}");
+}
+
+/// Both files that the guide shows, with a filter on the full state for each of their estimators: no run fails, and
+/// each estimator is found as right or wrong about itself as with the filter of the file.
+#[test]
+fn the_examples_run_with_a_filter_on_the_full_state() {
+    for name in ["simulate", "simulate-calibration"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../examples/{name}.toml"));
+        let mut scenario = Scenario::read(&path).unwrap();
+        scenario.runs.count = 40;
+        let verdicts = |scenario: &Scenario| {
+            let batch = simulate(scenario, threads(4)).unwrap();
+            for run in &batch.runs {
+                assert!(run.results.iter().all(Result::is_ok), "{name}: {batch}");
+            }
+            [0, 1].map(|index| batch.consistency(index).unwrap().is_consistent())
+        };
+        let as_written = verdicts(&scenario);
+        for estimator in &mut scenario.estimator {
+            estimator.kind = EstimatorKind::FullStateEkf;
+        }
+        assert_eq!(verdicts(&scenario), as_written, "{name}");
+    }
 }
 
 /// The other file that the guide shows.

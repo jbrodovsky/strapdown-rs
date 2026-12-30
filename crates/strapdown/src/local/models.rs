@@ -285,4 +285,43 @@ mod tests {
         // It turns by (0.9, -1.8, 0.45) rad/s without the bias.
         assert!((found - Vector3::new(1.0, 2.45, 2.3)).norm() < 1e-12, "{found}");
     }
+
+    /// What [`LocalConfig::observations`](crate::LocalConfig::observations) says, against the models.
+    #[test]
+    fn each_measurement_depends_on_the_states_that_it_shows() {
+        use crate::layout::tests::{assert_shows, some_noise};
+        use crate::{LocalConfig, LocalNavigator, MeasurementKind, Observer};
+
+        assert_eq!(LocalNavigator::layout().states().count(), 16);
+        let config = LocalConfig::new(some_noise());
+        let state = state(Vector3::new(0.3, -0.4, 1.7));
+        let number = |shown| NumberModel { shown, variance: 1.0 }.expected_change(&state);
+        let at_the_vehicle = |shown| point(shown, Vector3::zeros()).observation_jacobian(&state).unwrap();
+        for seen in config.observations() {
+            let (name, states) = (seen.observer.name(), seen.states);
+            match seen.observer {
+                Observer::Measurement(MeasurementKind::Position(_)) => {
+                    assert_shows(name, states, &at_the_vehicle(Point::Position));
+                }
+                Observer::Measurement(MeasurementKind::Velocity(_)) => {
+                    assert_shows(name, states, &at_the_vehicle(Point::Velocity));
+                }
+                Observer::Measurement(MeasurementKind::Heading(_)) => {
+                    assert_shows(name, states, &number(Number::Heading));
+                }
+                Observer::Measurement(MeasurementKind::BaroHeight) => {
+                    assert_shows(name, states, &number(Number::BaroHeight));
+                }
+                Observer::Measurement(MeasurementKind::Range) => {
+                    assert_shows(name, states, &number(Number::Range { floor: 0.0 }));
+                }
+                other => panic!("{other:?} has no model here"),
+            }
+        }
+        let without_floor = LocalConfig { floor: None, ..config };
+        assert_eq!(
+            (config.observations().count(), without_floor.observations().count()),
+            (5, 4)
+        );
+    }
 }

@@ -9,6 +9,8 @@
 | `replay` | [runs a log through](replay.md) one or more estimators |
 | `repair` | [makes a whole log](replay.md#a-log-that-was-cut-short) of one that was cut short |
 | `simulate` | [makes many simulated runs](simulate.md), and says how large the errors were and whether the estimators knew |
+| `parts` | [lists the sensors](parts.md) that a config can name, and those of a file of your own |
+| `states` | [lists what the filters of a config estimate](states.md), and what each measurement shows of it |
 | `noise` | [finds the noise of an IMU](noise.md), from a recording in which it lay still |
 
 Run it from the repository:

@@ -93,6 +93,7 @@ nav:
       - IMU increments: navigation/increments.md
       - Mechanization: navigation/mechanization.md
       - The error state and the filter: navigation/filter.md
+      - A filter on the full state: navigation/full-state.md
       - GNSS outages: navigation/outages.md
       - Stops: navigation/stops.md
       - Late fixes: navigation/late-fixes.md
@@ -110,6 +111,8 @@ nav:
       - tool/index.md
       - Import and replay: tool/replay.md
       - Many simulated runs: tool/simulate.md
+      - Sensors by their name: tool/parts.md
+      - What a filter estimates: tool/states.md
       - The noise of an IMU: tool/noise.md
       - Look at a log: tool/view.md
       - The log format: tool/log-format.md

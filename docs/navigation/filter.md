@@ -95,6 +95,62 @@ imu_noise_scale = 5.0
 A receiver measures where its antenna is. `InsConfig::gnss_lever_arm` says where that is from the point that you
 navigate. Then a turn of the vehicle doesn't look like a motion.
 
+If nobody has measured that place well, a filter can find it. A state that [lists its blocks](index.md#which-state-to-choose) can
+have `blocks::GNSS_LEVER_ARM`: three states for what the antenna is farther from the IMU than the settings say, along the axes
+of the body. `BlockSigmas::gnss_lever_arm` says how wrong the settings may be, 10 cm unless you say otherwise:
+
+```rust
+use strapdown::{NavState, blocks};
+
+const LIST: u32 = blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::GNSS_LEVER_ARM;
+type State = NavState<f64, { blocks::extra_states(LIST) }, { blocks::error_states(LIST) }, LIST>;
+```
+
+The filter learns it while the vehicle turns, and only then. In a simulated flight that turns about all three axes, with settings
+that are off by 0.3 to 0.5 m on each axis, it is sure of each to within a centimetre or two after two minutes, and right within that. On a steady circle with the nose along the
+path it doesn't find the part along forward: an antenna farther ahead looks like a vehicle farther along the circle.
+
+### An error of the receiver that lasts
+
+The air above and the orbits of the satellites shift every fix of some minutes alike. By default the solution only states that
+error: the filter itself still takes the fixes for independent. A state that [lists its blocks](index.md#which-state-to-choose)
+can have `blocks::GNSS_ERROR` instead: three states for the part of the receiver's error that lasts, along north, east and down.
+The filter lets it wander about zero as a first-order Gauss-Markov process, and `BlockNoise::gnss_error` in the noise says how
+large it is in the long run and after what time 37 % of it are left:
+
+```rust
+use strapdown::uom::si::f64::{Length, Time};
+use strapdown::uom::si::{length, time};
+use strapdown::{BlockNoise, GaussMarkov, NavState, blocks};
+
+const LIST: u32 = blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::GNSS_ERROR;
+type State = NavState<f64, { blocks::extra_states(LIST) }, { blocks::error_states(LIST) }, LIST>;
+
+let noise = BlockNoise {
+    gnss_error: GaussMarkov {
+        deviation: Length::new::<length::meter>(3.0),
+        time_constant: Time::new::<time::second>(100.0),
+    },
+    ..BlockNoise::DEFAULT
+};
+```
+
+A receiver states all of its error, so such a filter takes the part that its states account for out of what each fix states,
+and never more than 15/16 of it. Its solution adds nothing for `InsConfig::lasting_gnss_error`, because its own covariance
+already counts the error.
+
+That needs a receiver that states more than the lasting error of each fix. One that changes between metres and centimetres, as with
+RTK, has no one deviation that is right, and the filter then holds its best fixes to be much worse than they are.
+`GnssFix::states_less_than` says which fixes these are. For such a receiver, leave the block out.
+
+**It makes the filter honest. It makes it more accurate only over times much longer than the error lasts.** Fixes alone can't tell
+this error from an error of the position. The filter only knows that the error wanders about zero, so it can average some of it out
+over several time constants. In 60 simulated flights of five minutes, with a receiver that is off by 3 m for some 100 s and by 1 m
+anew in each fix, a filter of 15 states was 4 times as wrong about its position as its own covariance said (a NEES of 48 where
+3 is right). With the three states it was as wrong as it said (3.0), and its fixes were as far off as it expected (a NIS of 3.0).
+The numbers have to be about right: they were the simulated ones here. On recordings of phones, an earlier filter with such
+states did worse than one without, so try it on your own data first.
+
 ### What fixes can't show
 
 **The heading shows only when the vehicle accelerates.** A filter whose heading is off expects the velocity to change in the wrong
@@ -112,4 +168,5 @@ The program in [Getting started](../getting-started.md#write-a-program) is this 
 
 - [GNSS outages](outages.md): the same filter without its fixes.
 - [Gates and wrong fixes](gates.md): when a fix is too far off to be believed.
+- [A filter on the full state](full-state.md): the other form, to compare with.
 - [estimate's guide](https://jbrodovsky.github.io/estimate/) for how an EKF and a UKF work.
