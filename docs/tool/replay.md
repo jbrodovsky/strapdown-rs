@@ -69,7 +69,7 @@ import, which keeps each fix's own timestamp.
 The preprocessing work from [issue #426](https://github.com/jbrodovsky/strapdown-rs/issues/426)
 belongs in `mems-nav-dataset`: label IMU bins at their ends and place fixes using their actual
 measurement times. Import support here does not rewrite or repair those processed datasets. The
-v2 simulator already produces interval-end IMU events and instantaneous GNSS fixes; v1's generator
+simulator already produces interval-end IMU events and instantaneous GNSS fixes; v1's generator
 in `attic/` remains historical code.
 
 ## The config
@@ -102,7 +102,7 @@ gnss_scale = 2.0
 folder = "drive"
 ```
 
-[All keys and their defaults](https://github.com/jbrodovsky/strapdown-rs/blob/v2/crates/strapdown-cli/README.md#replaying-a-log) are in the README of the tool.
+[All keys and their defaults](https://github.com/jbrodovsky/strapdown-rs/blob/main/crates/strapdown-cli/README.md#replaying-a-log) are in the README of the tool.
 
 ## With fewer and worse fixes
 

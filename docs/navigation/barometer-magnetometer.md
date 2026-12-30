@@ -74,7 +74,7 @@ baro_bias_walk_m_per_sqrt_h = 30.0
 - The bias walks faster than in the weather alone, for which the default of 6 is meant. With 6, the height between fixes that
   came every 5 s was about twice as far from the receiver's. With 30, it was 10 % farther than without a barometer, so there
   the barometer doesn't pay.
-- An iPhone in a car can get fixes from the car's receiver, which [have no height](https://github.com/jbrodovsky/strapdown-rs/blob/v2/crates/strapdown/src/gnss.rs).
+- An iPhone in a car can get fixes from the car's receiver, which [have no height](https://github.com/jbrodovsky/strapdown-rs/blob/main/crates/strapdown/src/gnss.rs).
   Then only their place is fused, and the barometer holds the height until one with a height comes: for 90 minutes in one drive.
 
 **Leave the magnetometer out**, as is the default. The iron of the car was 14 to 206 µT strong at the phone, against 19 µT of
@@ -83,7 +83,7 @@ position with it. With settings that let the bias change quickly, the filter all
 than without it.
 
 If you do use it, as on a walk, take an EKF. The import states 100 µT for the bias at the start, and with that a UKF
-corrects the bias [in the wrong direction](https://github.com/jbrodovsky/strapdown-rs/blob/v2/crates/strapdown/src/mag.rs).
+corrects the bias [in the wrong direction](https://github.com/jbrodovsky/strapdown-rs/blob/main/crates/strapdown/src/mag.rs).
 
 The drives are private recordings of Android phones and iPhones. The noise that the import states and the walk of 30 were
 chosen on five of them.

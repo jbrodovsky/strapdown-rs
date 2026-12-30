@@ -20,5 +20,5 @@ Before you rely on this:
   had been seen.
 - The recordings aren't public yet, so nobody else can repeat this.
 
-[The full results](https://github.com/jbrodovsky/strapdown-rs/blob/v2/benchmarks/RESULTS.md) have every number, and how each filter was set up. The program that scores
+[The full results](https://github.com/jbrodovsky/strapdown-rs/blob/main/benchmarks/RESULTS.md) have every number, and how each filter was set up. The program that scores
 them is in `benchmarks/`.

@@ -1,7 +1,6 @@
 name: Docs
 
-# Builds the MkDocs user guide and deploys it to GitHub Pages on every push to main. While v2 has its own branch, main
-# still has v1 and deploys v1's book to the same address. This takes its place when v2 is merged into main.
+# Builds the MkDocs user guide and deploys it to GitHub Pages on every push to main.
 
 on:
   push:
