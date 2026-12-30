@@ -335,7 +335,7 @@ struct PerfectRun {
 
 impl PerfectRun {
     fn new(scenario: &Scenario, motion: Motion) -> Result<Self, NavError> {
-        let (sensors, _) = super::carried(scenario, motion, Seed::single(scenario.runs.first_seed))?;
+        let (sensors, _) = super::carried(scenario, motion.clone(), Seed::single(scenario.runs.first_seed))?;
         let [forward, right, down] = scenario.sensors.gnss.unwrap_or_default().lever_arm_m;
         Ok(Self {
             motion: PrescribedMotion::new(scenario.origin()?, motion),

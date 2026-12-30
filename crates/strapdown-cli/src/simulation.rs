@@ -70,6 +70,7 @@ use strapdown_physics::{PrescribedMotion, Seed, SimulatedPlant};
 use crate::files::{FileError, Unfinished};
 use crate::log::{LogError, LogWriter};
 use crate::replay::ReplayError;
+use crate::scenario::LegsPath;
 use crate::scenario::physics::{still, weave};
 use crate::scenario::{Scenario, Vehicle};
 
@@ -208,7 +209,7 @@ pub struct Batch {
 /// ```
 pub fn simulate(scenario: &Scenario, threads: NonZeroUsize) -> Result<Batch, SimulationError> {
     let motion = motion(scenario, scenario.runs.first_seed)?;
-    simulate_with(scenario, threads, |seed| carried(scenario, motion, seed))
+    simulate_with(scenario, threads, |seed| carried(scenario, motion.clone(), seed))
 }
 
 /// Makes every run of `scenario` with the vehicles and the commanders that `new_vehicle` makes, on so many `threads`.
@@ -286,8 +287,9 @@ where
 
 /// The motion of the vehicle, if it is prescribed. `seed` is that of the first run.
 fn motion(scenario: &Scenario, seed: u64) -> Result<Motion, SimulationError> {
-    let motion = match scenario.vehicle {
-        Vehicle::Still { heading_deg } => Motion::Still(still(heading_deg)),
+    let no_start = |cause| SimulationError::Start { seed, cause };
+    let motion = match &scenario.vehicle {
+        Vehicle::Still { heading_deg } => Motion::Still(still(*heading_deg)),
         Vehicle::Weave {
             speed_m_s,
             acceleration_m_s2,
@@ -296,14 +298,20 @@ fn motion(scenario: &Scenario, seed: u64) -> Result<Motion, SimulationError> {
             roll_frequency_hz,
         } => {
             let numbers = [
-                speed_m_s,
-                acceleration_m_s2,
-                period_s,
-                roll_rate_rad_s,
-                roll_frequency_hz,
+                *speed_m_s,
+                *acceleration_m_s2,
+                *period_s,
+                *roll_rate_rad_s,
+                *roll_frequency_hz,
             ];
-            Motion::Weave(weave(numbers).map_err(|cause| SimulationError::Start { seed, cause })?)
+            Motion::Weave(weave(numbers).map_err(no_start)?)
         }
+        Vehicle::Legs {
+            speed_m_s,
+            heading_deg,
+            banks,
+            legs,
+        } => Motion::Legs(LegsPath::new(*speed_m_s, *heading_deg, *banks, legs).map_err(no_start)?),
         Vehicle::X500 { .. } | Vehicle::Own {} => return Err(SimulationError::NeedsCommands),
     };
     if scenario.weather.is_some() {

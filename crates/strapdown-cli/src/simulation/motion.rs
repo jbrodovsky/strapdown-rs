@@ -10,6 +10,8 @@ use strapdown_physics::{
     Weave,
 };
 
+use crate::scenario::LegsPath;
+
 /// The biases of an accelerometer and a gyroscope.
 pub(super) type ImuBiases = (Vec3<Body, LinearAcceleration>, Vec3<Body, AngularRate>);
 
@@ -110,10 +112,11 @@ impl<M: Trajectory> Plant for Carried<M> {
 }
 
 /// A motion that a scenario can prescribe.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) enum Motion {
     Still(Stationary),
     Weave(Weave),
+    Legs(LegsPath),
 }
 
 impl Trajectory for Motion {
@@ -121,6 +124,7 @@ impl Trajectory for Motion {
         match self {
             Self::Still(still) => still.at(time),
             Self::Weave(weave) => weave.at(time),
+            Self::Legs(path) => path.at(time),
         }
     }
 }
