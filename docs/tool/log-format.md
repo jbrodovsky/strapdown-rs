@@ -1,7 +1,7 @@
 # The log format
 
 This is what another program needs to read a log or to write one. In Rust, `strapdown_cli::log` does both. In Python,
-[`log.py`](https://github.com/jbrodovsky/strapdown-rs/blob/v2/viewer/src/strapdown_viewer/log.py) reads one.
+[`log.py`](https://github.com/jbrodovsky/strapdown-rs/blob/main/viewer/src/strapdown_viewer/log.py) reads one.
 
 A log is an [MCAP](https://mcap.dev) file, for which there are libraries in many languages. It isn't compressed. A metadata
 record with the name `strapdown` comes first, and says `"format": "2"`. Refuse any other number.

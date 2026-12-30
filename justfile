@@ -134,7 +134,7 @@ viewer:
     cd viewer && uv run --locked ruff check
     cd viewer && uv run --locked --with pip-licenses==5.5.0 pip-licenses --allow-only="0BSD;Apache-2.0;Apache-2.0 OR BSD-2-Clause;BSD License;BSD-2-Clause;BSD-3-Clause;BSD-3-Clause AND 0BSD AND MIT AND Zlib AND CC0-1.0;MIT;MIT License;MIT OR Apache-2.0;MIT-CMU;PSF-2.0"
     cd viewer && uv run --locked pytest
-    folder=$(mktemp -d) && trap 'rm -rf "$folder"' EXIT && (cd viewer && uv build --out-dir "$folder") && bash .github/check-viewer-package.sh "$folder"
+    folder=$(mktemp -d) && trap 'rm -rf "$folder"' EXIT && (cd viewer && uv build --no-create-gitignore --out-dir "$folder") && bash .github/check-viewer-package.sh "$folder"
 
 # Not a CI job. `just view flight.mcap --follow` shows a log while it is written.
 # Show a log in the Rerun viewer.

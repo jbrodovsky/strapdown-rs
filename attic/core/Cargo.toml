@@ -1,6 +1,8 @@
 [package]
 name = "strapdown-core"
-version = "1.0.0"
+# In the attic: kept to refer back to, never published from here.
+publish = false
+version = "0.6.0"
 description = "A toolbox for building and analyzing strapdown inertial navigation systems as well as simulating various scenarios of GNSS signal degradation."
 readme = "README.md"
 keywords = ["strapdown", "inertial", "navigation", "IMU", "INS"]
