@@ -5,7 +5,7 @@ use strapdown::{
     AngularRate, Body, ImuIncrement, LinearAcceleration, Micros, NavError, Plant, SensorEvent, SensorSource, Vec3,
 };
 
-use crate::{AirRelative, Airframe, BodyState, FlightDynamics, SensorSuite, Touchdown, Truth};
+use crate::{AirRelative, Airframe, BodyState, FlightDynamics, Incline, SensorSuite, Touchdown, Truth};
 
 /// How a [`Simulator`] lets time pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -235,14 +235,14 @@ impl<F: Airframe<A>, const A: usize> Simulator<F, A> {
         self.dynamics.air()
     }
 
-    /// Says how high the ground below the vehicle is from now on, for its legs and for its range finder. The same as
+    /// Says how high the ground below the vehicle is from now on, and how it rises, for its legs and for its range finder. The same as
     /// [`FlightDynamics::move_ground`], which says what to do on uneven ground.
     ///
     /// # Errors
     ///
     /// The same as [`FlightDynamics::move_ground`].
-    pub fn move_ground(&mut self, height: Length) -> Result<(), NavError> {
-        self.dynamics.move_ground(height)
+    pub fn move_ground(&mut self, height: Length, incline: Incline) -> Result<(), NavError> {
+        self.dynamics.move_ground(height, incline)
     }
 
     /// Whether the vehicle truly touches the ground. The same as [`FlightDynamics::is_on_ground`].
@@ -283,10 +283,7 @@ impl<F: Airframe<A>, const A: usize> Simulator<F, A> {
         let environment = self.dynamics.environment();
         let state = *self.state();
         let height = (environment.earth.height)(&state.position)?;
-        let ground_height = self
-            .dynamics
-            .ground()
-            .map_or_else(Length::default, |ground| ground.height);
+        let ground_height = self.dynamics.ground_height()?.unwrap_or_default();
         Ok(Truth {
             state,
             is_local: environment.earth.is_local,

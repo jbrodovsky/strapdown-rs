@@ -1,4 +1,4 @@
-//! Flat ground that a vehicle can stand on, land on and slide over.
+//! Ground that a vehicle can stand on, land on and slide over. It is flat, unless somebody moves it.
 //!
 //! The ground is a [`Ground`]: how high it is, and how much friction it has. A vehicle touches it with a few
 //! [`ContactPoint`]s, such as its feet, which its [`Airframe`](crate::Airframe) names. Only these points touch.
@@ -15,7 +15,7 @@
 //! grip = -(stiffness s + damping v)        along the ground, and never more than friction * push
 //! ```
 //!
-//! Up is square to the ellipsoid, or to the [local plane](crate::Earth::local). A point that isn't below the ground has
+//! Up is square to the ellipsoid, or to the [local plane](crate::Earth::local), or to a [slope](self#uneven-ground). A point that isn't below the ground has
 //! neither force.
 //!
 //! A [wheel](ContactPoint::wheel) has no grip from here, because a tyre holds on in another way than a foot. Its airframe
@@ -30,6 +30,13 @@
 //! The places change between the [steps](crate::FlightDynamics::step) of the motion, and stay where they are during
 //! one. A step looks at the forces four times, twice of them at guesses of where the vehicle will be. A guess must not
 //! drag anything along. A step that fails also has nothing to undo then.
+//!
+//! # Uneven ground
+//!
+//! [`FlightDynamics::move_ground`](crate::FlightDynamics::move_ground) says how high the ground below the vehicle is, and
+//! its [`Incline`]. From then on, the ground is a plane through that place. The equations above hold square to that plane
+//! and along it, in place of up and level. So a vehicle leans with a slope, rolls and slides down on it, and needs a
+//! push to climb.
 //!
 //! # What to expect of it
 //!
@@ -84,9 +91,9 @@
 //! # Ok::<(), strapdown::NavError>(())
 //! ```
 
-use strapdown::nalgebra::Vector3;
+use strapdown::nalgebra::{Quaternion, UnitQuaternion, Vector3};
 use strapdown::uom::si::f64::{Acceleration, Force, Length, Mass, MassRate, SurfaceTension};
-use strapdown::uom::si::{acceleration, force, mass_rate, surface_tension};
+use strapdown::uom::si::{acceleration, force, length, mass_rate, surface_tension};
 use strapdown::{AngularRate, Body, Ecef, LinearVelocity, Micros, NavError, Ned, Position, Rot, Vec3};
 
 use crate::environment::Place;
@@ -96,13 +103,45 @@ use crate::{BodyState, Conditions, GroundRelative, Loads};
 /// The most points with which a vehicle can touch the ground.
 const MAX_POINTS: usize = 8;
 
-/// Flat ground at one height.
+/// Ground at one height, at first the same everywhere. The [module](self#uneven-ground) says how it gets uneven.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Ground {
     /// The height above the ellipsoid, or above the origin of a [local plane](crate::Earth::local).
     pub height: Length,
     /// The coefficient of friction: how hard the ground can hold on to a point, over how hard it pushes it up.
     pub friction: f64,
+}
+
+/// How the ground rises: so many metres up for each metre to the north, and for each to the east.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Incline {
+    /// Of 0.2, the ground is 20 cm higher one metre to the north. It is negative where the ground falls to the north.
+    pub north: f64,
+    /// The same to the east.
+    pub east: f64,
+}
+
+impl Incline {
+    /// Level ground.
+    pub const LEVEL: Self = Self { north: 0.0, east: 0.0 };
+
+    /// The rotation from axes that lean with the ground, the third of them square into it, to north, east and down. It
+    /// turns about a level axis.
+    fn to_level(self) -> Rot<Ned, Ned> {
+        let into_ground = Vector3::new(self.north, self.east, 1.0).normalize();
+        // With the third axis, this is half way of the turn.
+        let half_way = Quaternion::new(1.0 + into_ground.z, -into_ground.y, into_ground.x, 0.0);
+        Rot::from_raw(UnitQuaternion::from_quaternion(half_way))
+    }
+}
+
+/// Where the ground was said to have an incline.
+#[derive(Debug, Clone, Copy)]
+struct Slant {
+    incline: Incline,
+    to_level: Rot<Ned, Ned>,
+    /// The place of the vehicle then. The height of the ground is that below it.
+    seen_at: Vec3<Ecef, Position>,
 }
 
 impl Ground {
@@ -119,12 +158,7 @@ impl Ground {
     }
 
     /// Where `body`, which is in `place`, is above this ground.
-    pub(crate) fn relative_to(
-        &self,
-        place: &Place,
-        body: &BodyState,
-        earth_rate: Vec3<Ecef, AngularRate>,
-    ) -> GroundRelative {
+    fn relative_to(&self, place: &Place, body: &BodyState, earth_rate: Vec3<Ecef, AngularRate>) -> GroundRelative {
         GroundRelative {
             height: place.height - self.height,
             attitude: place.ned_to_ecef.inverse() * body.attitude,
@@ -151,9 +185,9 @@ pub struct ContactPoint {
 /// How a [`ContactPoint`] touches the ground.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Contact {
-    /// How hard the ground pushes the point straight up. Never less than zero.
+    /// How hard the ground pushes the point up, square to itself. Never less than zero.
     pub push: Force,
-    /// How the point moves over the ground.
+    /// How the point moves over the ground, along the axes of [`GroundRelative::attitude`].
     pub velocity: Vec3<Ned, LinearVelocity>,
 }
 
@@ -235,6 +269,8 @@ pub struct Touchdown {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Footing {
     ground: Ground,
+    /// `None` on level ground.
+    slant: Option<Slant>,
     feet: [Option<Foot>; MAX_POINTS],
     /// The first since the last call of `take_touchdown`.
     touchdown: Option<Touchdown>,
@@ -266,6 +302,7 @@ impl Footing {
         feet.iter().flatten().try_for_each(|foot| foot.point.check())?;
         Ok(Self {
             ground,
+            slant: None,
             feet,
             touchdown: None,
         })
@@ -275,12 +312,45 @@ impl Footing {
         &self.ground
     }
 
-    pub(crate) const fn move_ground(&mut self, height: Length) -> Result<(), NavError> {
-        if !height.value.is_finite() {
-            return Err(NavError::NonFinite { what: "ground height" });
-        }
+    /// Moves the ground below a vehicle at `seen_at` to this height. Both numbers have to be [checked](check_surface).
+    pub(crate) fn move_ground(&mut self, height: Length, incline: Incline, seen_at: Vec3<Ecef, Position>) {
         self.ground.height = height;
-        Ok(())
+        self.slant = (incline != Incline::LEVEL).then(|| Slant {
+            incline,
+            to_level: incline.to_level(),
+            seen_at,
+        });
+    }
+
+    /// How high the ground is straight below `position`, which is in `place`.
+    pub(crate) fn height_below(&self, position: &Vec3<Ecef, Position>, place: &Place) -> Length {
+        self.slant.map_or(self.ground.height, |slant| {
+            let moved = place.ned_to_ecef.inverse() * (*position - slant.seen_at);
+            let Incline { north, east } = slant.incline;
+            self.ground.height + Length::new::<length::meter>(moved.si().x * north + moved.si().y * east)
+        })
+    }
+
+    /// `place` as it is over ground that leans: its height square to the ground, and axes that lean with it.
+    fn over_ground(&self, position: &Vec3<Ecef, Position>, place: &Place) -> Place {
+        let Some(slant) = self.slant else { return *place };
+        let above = place.height - self.height_below(position, place);
+        let straightness = (slant.to_level * Vec3::<Ned, Position>::from_si(Vector3::z())).si().z;
+        Place {
+            height: self.ground.height + above * straightness,
+            ned_to_ecef: place.ned_to_ecef * slant.to_level,
+        }
+    }
+
+    /// Where `body`, which is in `place`, is above the ground.
+    pub(crate) fn relative_to(
+        &self,
+        place: &Place,
+        body: &BodyState,
+        earth_rate: Vec3<Ecef, AngularRate>,
+    ) -> GroundRelative {
+        let place = self.over_ground(&body.position, place);
+        self.ground.relative_to(&place, body, earth_rate)
     }
 
     pub(crate) fn points(&self) -> impl Iterator<Item = &ContactPoint> {
@@ -298,7 +368,7 @@ impl Footing {
 
     /// What the ground does to `body`, which is in `place`.
     pub(crate) fn loads(&self, body: &BodyState, place: &Place, earth_rate: Vec3<Ecef, AngularRate>) -> Loads {
-        let above = AboveGround::new(&self.ground, body, place, earth_rate);
+        let above = AboveGround::new(&self.ground, body, &self.over_ground(&body.position, place), earth_rate);
         let mut loads = Loads {
             force: Vec3::zeros(),
             torque: Vec3::zeros(),
@@ -329,7 +399,7 @@ impl Footing {
 
     /// With the vehicle at `body`, its points let go, take hold, or drag along the place where they hold.
     pub(crate) fn take_hold(&mut self, body: &BodyState, place: &Place, earth_rate: Vec3<Ecef, AngularRate>) {
-        let above = AboveGround::new(&self.ground, body, place, earth_rate);
+        let above = AboveGround::new(&self.ground, body, &self.over_ground(&body.position, place), earth_rate);
         for foot in self.feet.iter_mut().flatten() {
             foot.holds_at = above.touch(foot).map(|touch| {
                 let dragged = Vec3::<Ned, Position>::from_si(touch.dragged(&foot.point, self.ground.friction));
@@ -337,6 +407,17 @@ impl Footing {
             });
         }
     }
+}
+
+/// Checks where somebody wants the ground to be.
+pub(crate) const fn check_surface(height: Length, incline: Incline) -> Result<(), NavError> {
+    if !height.value.is_finite() {
+        return Err(NavError::NonFinite { what: "ground height" });
+    }
+    if !(incline.north.is_finite() && incline.east.is_finite()) {
+        return Err(NavError::NonFinite { what: "ground incline" });
+    }
+    Ok(())
 }
 
 /// Where a body is above the ground, and how it moves over it.
@@ -352,7 +433,8 @@ struct AboveGround {
     rate: Vec3<Body, AngularRate>,
 }
 
-/// A point below the ground. The bare numbers are in SI units, and along north, east and down.
+/// A point below the ground. The bare numbers are in SI units, and along north, east and down, or axes that lean with the
+/// ground.
 struct Touch {
     /// Where it is on the Earth.
     position: Vec3<Ecef, Position>,

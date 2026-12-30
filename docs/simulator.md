@@ -34,7 +34,7 @@ change as it burns fuel or drops a stage.
 |---|---|
 | Vehicles | `Multirotor::x500()` with the numbers of PX4's x500, the `Aerosonde` of Beard and McLain, *Small Unmanned Aircraft*, the [`QuadPlane`](#an-aircraft-that-takes-off-vertically), the [`Car`](#a-car) and the [`Boat`](#a-boat) |
 | Wind | calm, steady, changing with the height, or with gusts of the Dryden model |
-| Ground | flat, with friction. `Launcher` throws an aircraft |
+| Ground | flat, with friction, or a slope that you move along with the vehicle (`move_ground`). `Launcher` throws an aircraft |
 | Water | salty or fresh, with a current and with waves of a chosen height and period |
 | Sensors | IMU, GNSS, barometer, magnetometer, airspeed, range finder, odometry, motion capture. Each has noise and, but for the IMU, a delay. Most have a bias and a limit. The errors of the receiver can come from the satellites over it |
 
@@ -357,7 +357,8 @@ is controlled. [The full comparison](https://github.com/jbrodovsky/strapdown-rs/
 - The aircraft with rotors: the air that they blow over the wing, and the drag of rotors that stand still.
 - The car: the drag of the air, what it takes to roll, and wheels that spin up.
 - The boat: the wind on what is above the water, capsizing, and waves that are short compared to it.
-- The ground: anything that isn't flat. A hard landing breaks nothing.
+- The ground: anything smaller than the vehicle, such as a kerb or a stone. It is one plane below the vehicle at a time. A
+  hard landing breaks nothing.
 - A battery, and motors that fail.
 - The IMU: temperature, and a bias from vibration.
 - The fix-level receiver: its own filter, which smooths the fixes of real ones, loss of lock, carrier phase, and jamming.
