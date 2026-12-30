@@ -79,6 +79,23 @@ imu = "industrial"
 imu_calibration = true
 ```
 
+## Only a part of it
+
+Eighteen states are a lot for a filter on a microcontroller, and a flight doesn't show them all. A state can have the calibration in
+parts: the scale errors (three states) and the misalignment (six), of the accelerometer and of the gyroscope, each on its own.
+They are four [blocks](index.md#which-state-to-choose) of a state that lists its blocks:
+
+```rust
+use strapdown::{NavState, blocks};
+
+/// Both biases of the IMU, and the scale errors of the gyroscope: 9 + 3 + 3 + 3 states.
+type State = NavState<f64, 3, 18, { blocks::ACCEL_BIAS + blocks::GYRO_BIAS + blocks::GYRO_SCALE }>;
+```
+
+`NavState::imu_calibration` then has zeros for the parts that are no states, and `CalibrationSigmas` is used for those that are. In a
+simulated flight that turns about all three axes, a gyroscope with scale errors of 1.0 %, -0.8 % and 1.2 % and no other error,
+such a filter finds 0.98 %, -0.81 % and 1.19 % in two minutes. The configs of the tool know the whole calibration only.
+
 ## Example
 
 [`simulate-calibration.toml`](https://github.com/jbrodovsky/strapdown-rs/blob/v2/examples/simulate-calibration.toml) has the runs with

@@ -1,0 +1,185 @@
+//! A part of the calibration of an IMU as the only one that a filter has states for, checked against a simulated flight.
+//!
+//! The gyroscope of the flight has scale errors and nothing else: no noise, no bias, no misalignment. The filter has
+//! states for those scale errors and none for the rest of the calibration, and it has to find what was put in.
+
+// Says that the helpers are test code too, so that Clippy lets them unwrap.
+#![cfg(test)]
+
+use strapdown::estimate::covariance::Dense;
+use strapdown::estimate::gaussian::Ekf;
+use strapdown::nalgebra::{Matrix3, Vector3};
+use strapdown::uom::si::f64::Time;
+use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Ratio, Velocity};
+use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, ratio, velocity};
+use strapdown::{
+    AccelBiasWalk, AccelNoise, BaroBiasWalk, CalibrationSigmas, Covariance, Estimator, FixVelocity, Geodetic, GnssFix,
+    GyroBiasWalk, GyroNoise, Ins, InsConfig, InsNoise, LastingGnssError, LatitudeLongitude, MagBiasWalk, Micros,
+    NavState, RollPitchHeading, SensorEvent, SensorSample, StartBiases, StartSigmas, StartState, Vec3, WindWalk,
+    blocks,
+};
+use strapdown_physics::{LocalMotion, PrescribedMotion, RollPitchHeadingRate, Trajectory};
+
+/// Both biases of the IMU, and of its calibration the scale errors of the gyroscope alone.
+const WITH_GYRO_SCALE: u16 = blocks::ACCEL_BIAS + blocks::GYRO_BIAS + blocks::GYRO_SCALE;
+type State = NavState<f64, 3, 18, WITH_GYRO_SCALE>;
+
+const IMU_INTERVAL: Micros = Micros(10_000);
+const FIX_INTERVAL: u64 = 200_000;
+const TWO_MINUTES: u64 = 120_000_000;
+
+/// The scale errors that the gyroscope of the flight has, along forward, right and down.
+fn put_in() -> Vector3<f64> {
+    Vector3::new(0.010, -0.008, 0.012)
+}
+
+/// A vehicle that flies a level circle to the right and rolls over and over, like a rolling missile in a turn.
+///
+/// It turns about all three of its axes for the whole flight, which a filter needs to tell the scale errors of a gyroscope
+/// from each other: the roll is about forward, and the turn of the heading is about right and down in turns as the vehicle
+/// rolls. The turn of the velocity shows the filter its heading.
+#[derive(Clone, Copy, Debug)]
+struct RollingCircle;
+
+impl RollingCircle {
+    /// In m/s.
+    const SPEED: f64 = 10.0;
+    /// In rad/s.
+    const HEADING_RATE: f64 = 0.2;
+    /// In rad/s.
+    const ROLL_RATE: f64 = 0.3;
+}
+
+impl Trajectory for RollingCircle {
+    fn at(&self, time: Time) -> LocalMotion {
+        let heading = Self::HEADING_RATE * time.value;
+        let radius = Self::SPEED / Self::HEADING_RATE;
+        let (sin, cos) = heading.sin_cos();
+        LocalMotion {
+            position: Vec3::north_east_down::<length::meter>(radius * sin, radius * (1.0 - cos), 0.0),
+            velocity: Vec3::north_east_down::<velocity::meter_per_second>(Self::SPEED * cos, Self::SPEED * sin, 0.0),
+            acceleration: Vec3::north_east_down::<acceleration::meter_per_second_squared>(
+                -Self::SPEED * Self::HEADING_RATE * sin,
+                Self::SPEED * Self::HEADING_RATE * cos,
+                0.0,
+            ),
+            attitude: RollPitchHeading {
+                roll: Angle::new::<angle::radian>(Self::ROLL_RATE * time.value),
+                heading: Angle::new::<angle::radian>(heading),
+                ..RollPitchHeading::default()
+            },
+            attitude_rate: RollPitchHeadingRate {
+                roll: AngularVelocity::new::<angular_velocity::radian_per_second>(Self::ROLL_RATE),
+                heading: AngularVelocity::new::<angular_velocity::radian_per_second>(Self::HEADING_RATE),
+                ..RollPitchHeadingRate::default()
+            },
+        }
+    }
+}
+
+fn origin() -> Geodetic {
+    let below = LatitudeLongitude {
+        latitude: Angle::new::<angle::degree>(45.0),
+        longitude: Angle::new::<angle::degree>(10.0),
+    };
+    Geodetic::new(below, Length::new::<length::meter>(100.0)).unwrap()
+}
+
+/// A filter that is told of an IMU with little noise, and of an antenna at the IMU.
+fn config() -> InsConfig {
+    InsConfig {
+        lasting_gnss_error: LastingGnssError::NONE,
+        ..InsConfig::new(InsNoise {
+            accel: AccelNoise::per_root_hertz::<acceleration::meter_per_second_squared>(1e-3),
+            gyro: GyroNoise::per_root_hertz::<angular_velocity::radian_per_second>(1e-4),
+            accel_bias: AccelBiasWalk::from_si(0.0),
+            gyro_bias: GyroBiasWalk::from_si(0.0),
+            baro_bias: BaroBiasWalk::from_si(0.0),
+            mag_bias: MagBiasWalk::from_si(0.0),
+            wind: WindWalk::from_si(0.0),
+        })
+    }
+}
+
+/// The start of the filter: the truth, with what it may be off by.
+fn start<M: Trajectory>(motion: &PrescribedMotion<M>) -> StartState {
+    let truth = motion.truth(Micros(0));
+    StartState {
+        time: Micros(0),
+        position: truth.position,
+        velocity: truth.velocity,
+        attitude: truth.attitude,
+        biases: StartBiases::default(),
+        sigmas: StartSigmas {
+            position: Length::new::<length::meter>(1.0),
+            velocity: Velocity::new::<velocity::meter_per_second>(0.1),
+            tilt: Angle::new::<angle::degree>(0.5),
+            heading: Angle::new::<angle::degree>(1.0),
+            accel_bias: Acceleration::new::<acceleration::meter_per_second_squared>(0.01),
+            gyro_bias: AngularVelocity::new::<angular_velocity::radian_per_second>(1e-4),
+            baro_bias: Length::new::<length::meter>(1.0),
+            mag_bias: MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(1.0),
+        },
+    }
+}
+
+/// A fix without errors, of the position and the velocity at `time`.
+fn fix<M: Trajectory>(motion: &PrescribedMotion<M>, time: Micros) -> SensorEvent {
+    let truth = motion.truth(time);
+    let fix = GnssFix {
+        position: truth.position,
+        position_covariance: Covariance::from_standard_deviations::<length::meter>([0.5, 0.5, 0.5]),
+        has_height: true,
+        velocity: FixVelocity::Full {
+            velocity: truth.velocity,
+            covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([0.05, 0.05, 0.05]),
+        },
+    };
+    SensorEvent {
+        measured_at: time,
+        available_at: time,
+        sample: SensorSample::Gnss(fix),
+    }
+}
+
+#[test]
+fn a_filter_with_the_scale_errors_of_the_gyroscope_alone_finds_them() {
+    let motion = PrescribedMotion::new(origin(), RollingCircle);
+    let start = start(&motion);
+    let mean: State = start.mean_with_blocks();
+    let sigmas = CalibrationSigmas {
+        gyro_scale: Ratio::new::<ratio::percent>(2.0),
+        ..CalibrationSigmas::default()
+    };
+    let covariance = start.covariance_of(&mean, &sigmas).unwrap();
+    let filter = Ekf::new(mean, Dense::new(covariance).unwrap()).unwrap();
+    let mut ins = Ins::new(filter, start.time, config()).unwrap();
+    for time in (0..=TWO_MINUTES).step_by(10_000).skip(1).map(Micros) {
+        let mut increment = motion.increment(time.since(IMU_INTERVAL).unwrap(), time);
+        increment.angle = increment.angle + Vec3::from_si(put_in().component_mul(increment.angle.si()));
+        let imu = SensorEvent {
+            measured_at: time,
+            available_at: time,
+            sample: SensorSample::Imu(increment),
+        };
+        ins.handle(&imu, &mut |_| {}).unwrap();
+        if time.0.is_multiple_of(FIX_INTERVAL) {
+            ins.handle(&fix(&motion, time), &mut |_| {}).unwrap();
+        }
+    }
+    let found = ins.state().imu_calibration().unwrap();
+    let covariance = ins.covariance();
+    let deviations = Vector3::from_fn(|axis, _| covariance[(15 + axis, 15 + axis)].sqrt());
+    assert_eq!(found.accel, Matrix3::zeros());
+    assert_eq!(found.gyro, Matrix3::from_diagonal(&found.gyro.diagonal()));
+    for axis in 0..3 {
+        let (error, deviation) = (found.gyro[(axis, axis)] - put_in()[axis], deviations[axis]);
+        // The filter began with 2 %, and what was put in is about 1 %.
+        assert!(deviation < 2.5e-3, "axis {axis}: still unsure by {deviation}");
+        assert!(
+            error.abs() < 3.0 * deviation,
+            "axis {axis}: off by {error} with a deviation of {deviation}"
+        );
+        assert!(error.abs() < 5e-4, "axis {axis}: off by {error}");
+    }
+}

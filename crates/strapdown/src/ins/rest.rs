@@ -283,15 +283,23 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> Lineariz
         if let Some(column) = groups.accel_bias {
             jacobian.fixed_view_mut::<3, 3>(3, column).fill_with_identity();
         }
-        if let (Some(start), Some(calibration)) = (groups.calibration, state.imu_calibration()) {
+        if let Some(calibration) = state.imu_calibration() {
             let rate = to_body * earth_rate().si();
             let force = to_body * -gravity(&state.position).si();
-            let columns = (start..).step_by(3);
-            for (column, force) in columns.clone().zip(&force) {
-                jacobian.fixed_view_mut::<3, 3>(3, column).fill_diagonal(*force);
-            }
-            for (column, rate) in columns.skip(3).zip(&rate) {
-                jacobian.fixed_view_mut::<3, 3>(0, column).fill_diagonal(*rate);
+            // Each number of a matrix adds one axis of the true motion to one reading.
+            let mut element = 0_usize;
+            for (first_row, motion) in [(3_usize, force), (0, rate)] {
+                for (axis, reading) in motion
+                    .iter()
+                    .flat_map(|axis| [0_usize, 1, 2].map(|reading| (*axis, reading)))
+                {
+                    let row = first_row.saturating_add(reading);
+                    let place = groups.calibration_element(element);
+                    if let Some(entry) = place.and_then(|column| jacobian.get_mut((row, column))) {
+                        *entry = axis;
+                    }
+                    element = element.saturating_add(1);
+                }
             }
             // What the tilt adds to the readings goes through the calibration too.
             for (row, matrix) in [(0, calibration.gyro), (3, calibration.accel)] {

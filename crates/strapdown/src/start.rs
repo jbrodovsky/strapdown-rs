@@ -457,10 +457,11 @@ impl StartState {
                 .fixed_view_mut::<2, 2>(start, start)
                 .fill_diagonal(square(WIND_SIGMA));
         }
-        if let Some(start) = groups.calibration {
-            covariance
-                .fixed_view_mut::<18, 18>(start, start)
-                .copy_from(&SMatrix::from_diagonal(&calibration.variances()));
+        for (element, variance) in calibration.variances().iter().enumerate() {
+            let place = groups.calibration_element(element);
+            if let Some(entry) = place.and_then(|place| covariance.get_mut((place, place))) {
+                *entry = *variance;
+            }
         }
         covariance
     }

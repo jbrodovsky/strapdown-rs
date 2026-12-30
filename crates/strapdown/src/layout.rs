@@ -220,7 +220,8 @@ impl StateLayout {
             StateBlock::Wind => groups.wind.is_some(),
             StateBlock::AccelBias => groups.accel_bias.is_some(),
             StateBlock::GyroBias => groups.gyro_bias.is_some(),
-            StateBlock::AccelCalibration | StateBlock::GyroCalibration => groups.calibration.is_some(),
+            StateBlock::AccelCalibration => groups.has_calibration_of(false),
+            StateBlock::GyroCalibration => groups.has_calibration_of(true),
             _ => true,
         };
         self.first.iter().chain(&EXTRA).filter(is_there)
@@ -228,9 +229,22 @@ impl StateLayout {
 
     /// Each state, the first one first.
     pub fn states(&self) -> impl Iterator<Item = StateRow> + use<> {
-        let states = self.blocks().flat_map(|rows| {
+        let groups = self.extra;
+        let states = self.blocks().flat_map(move |rows| {
             let BlockRows { block, unit, .. } = rows;
-            rows.components.iter().map(|component| (*block, *component, *unit))
+            // Of a calibration, only the numbers of the parts that are there.
+            let first = match block {
+                StateBlock::AccelCalibration => Some(0_usize),
+                StateBlock::GyroCalibration => Some(9),
+                _ => None,
+            };
+            let is_there = move |number: usize| {
+                first.is_none_or(|first| groups.calibration_element(first.saturating_add(number)).is_some())
+            };
+            let components = rows.components.iter().enumerate();
+            components
+                .filter(move |(number, _)| is_there(*number))
+                .map(|(_, component)| (*block, *component, *unit))
         });
         states.enumerate().map(|(index, (block, component, unit))| StateRow {
             index,

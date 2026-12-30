@@ -207,9 +207,9 @@ impl Row {
                 .fixed_view_mut::<3, 3>(start, column)
                 .copy_from(&self.gyro_bias);
         }
-        let Some(calibration) = groups.calibration else {
+        if groups.calibration.is_none() {
             return;
-        };
+        }
         let seconds = motion.duration.value;
         // In no time nothing moves, and there is nothing to divide by.
         if seconds <= 0.0 {
@@ -225,8 +225,13 @@ impl Row {
             .si()
             .iter()
             .map(|turn| self.gyro_bias * (turn / seconds));
-        for (column, block) in (calibration..).step_by(3).zip(of_accel.chain(of_gyro)) {
-            jacobian.fixed_view_mut::<3, 3>(start, column).copy_from(&block);
+        let blocks = of_accel.chain(of_gyro);
+        // Each column is what one number of the calibration does, in the order of an `ImuCalibration`.
+        let columns = blocks.flat_map(|block| [0, 1, 2].map(|column| block.column(column).into_owned()));
+        for (element, column) in columns.enumerate() {
+            if let Some(place) = groups.calibration_element(element) {
+                jacobian.fixed_view_mut::<3, 1>(start, place).copy_from(&column);
+            }
         }
     }
 }
@@ -403,12 +408,13 @@ pub(crate) fn assert_jacobian_matches_in<M, const R: usize, const E: usize, cons
 macro_rules! assert_jacobian_matches {
     ($name:expr, $model:expr) => {{
         use $crate::blocks::{GYRO_BIAS, NONE, STANDARD, WIND};
-        use $crate::process::{MOST_BUT_GYRO_BIAS, assert_jacobian_matches_in as check};
+        use $crate::process::{MOST_BUT_GYRO_BIAS, PARTS_OF_THE_CALIBRATION, assert_jacobian_matches_in as check};
         let (name, model) = ($name, $model);
         check::<_, _, 24, 39, STANDARD>(name, model);
         check::<_, _, 0, 9, NONE>(name, model);
         check::<_, _, 2, 14, { GYRO_BIAS + WIND }>(name, model);
         check::<_, _, 21, 33, MOST_BUT_GYRO_BIAS>(name, model);
+        check::<_, _, 9, 24, PARTS_OF_THE_CALIBRATION>(name, model);
     }};
 }
 #[cfg(test)]
@@ -418,6 +424,14 @@ pub(crate) use assert_jacobian_matches;
 #[cfg(test)]
 pub(crate) const MOST_BUT_GYRO_BIAS: u16 =
     crate::blocks::ACCEL_BIAS + crate::blocks::MAG_BIAS + crate::blocks::IMU_CALIBRATION;
+
+/// A list with the misalignment of the accelerometer and the scale errors of the gyroscope, which are parts of the calibration
+/// of the IMU, beside both biases.
+#[cfg(test)]
+pub(crate) const PARTS_OF_THE_CALIBRATION: u16 = crate::blocks::ACCEL_BIAS
+    + crate::blocks::GYRO_BIAS
+    + crate::blocks::ACCEL_MISALIGNMENT
+    + crate::blocks::GYRO_SCALE;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -587,6 +601,32 @@ pub(crate) mod tests {
         check_jacobian::<3, 15, { blocks::ACCEL_BIAS + blocks::MAG_BIAS }>();
         check_jacobian::<18, 27, { blocks::IMU_CALIBRATION }>();
         check_jacobian::<21, 33, { blocks::GYRO_BIAS + blocks::MAG_BIAS + blocks::IMU_CALIBRATION }>();
+        check_jacobian::<3, 12, { blocks::GYRO_SCALE }>();
+        check_jacobian::<6, 15, { blocks::ACCEL_MISALIGNMENT }>();
+        check_jacobian::<9, 24, { super::PARTS_OF_THE_CALIBRATION }>();
+        check_jacobian::<10, 19, { blocks::BARO_BIAS + blocks::ACCEL_SCALE + blocks::GYRO_MISALIGNMENT }>();
+    }
+
+    /// The four parts of the calibration together are the whole: all that a filter gets is the same, bit for bit.
+    #[test]
+    fn the_four_parts_of_the_calibration_are_the_whole() {
+        const PARTS: u16 =
+            blocks::ACCEL_SCALE + blocks::ACCEL_MISALIGNMENT + blocks::GYRO_SCALE + blocks::GYRO_MISALIGNMENT;
+        let whole = sample_of::<18, 27, { blocks::IMU_CALIBRATION }>();
+        let parts = sample_of::<18, 27, PARTS>();
+        assert_eq!(parts.imu_calibration(), whole.imu_calibration());
+        assert_eq!(
+            mechanize(&parts, &motion()).boxminus(&parts).map(f64::to_bits),
+            mechanize(&whole, &motion()).boxminus(&whole).map(f64::to_bits)
+        );
+        assert_eq!(
+            NOISE.transition_jacobian(&parts, &motion()).unwrap().map(f64::to_bits),
+            NOISE.transition_jacobian(&whole, &motion()).unwrap().map(f64::to_bits)
+        );
+        assert_eq!(
+            NOISE.process_noise(&parts, &motion()).map(f64::to_bits),
+            NOISE.process_noise(&whole, &motion()).map(f64::to_bits)
+        );
     }
 
     /// A state that lists every block is the standard one with 39 dimensions: all that a filter gets is the same, bit for
