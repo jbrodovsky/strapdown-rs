@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Only the latest release and `main` get fixes. There is no release yet, and reports about `main` are welcome. Version 1, which is
+Only the latest release and `main` get fixes. Version 1, which is
 in `attic/` and on crates.io as `strapdown-core`, `strapdown-sim`, `strapdown-geonav` and `strapdown-rs`, gets none.
 
 ## Reporting a vulnerability

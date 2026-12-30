@@ -18,8 +18,8 @@ An inertial navigation system adds up what its gyroscopes and accelerometers mea
 corrects itself with GNSS and other sensors. The code that runs in the simulator is the code for the microcontroller: it is
 `no_std`, never allocates and never panics.
 
-!!! warning "Status: not released yet"
-    The crates aren't on crates.io yet, and their interface can still change. They have flown in simulation
+!!! warning "Status: early days"
+    The interface of the crates can still change. They have flown in simulation
     only, never on a real vehicle. Version 1 (`strapdown-core`, `strapdown-sim` and `strapdown-geonav`) is another
     program, with a particle filter and map matching that this one doesn't have. Its code and its book are in
     [`attic/`](https://github.com/jbrodovsky/strapdown-rs/tree/main/attic).

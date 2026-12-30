@@ -7,7 +7,7 @@
 
 <p align="center">
   <a href="https://github.com/jbrodovsky/strapdown-rs/actions/workflows/ci.yml?query=branch%3Amain"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/jbrodovsky/strapdown-rs/ci.yml?branch=main&style=flat-square&logo=github&label=CI"></a>
-  <a href="#what-works-today"><img alt="status: pre-release" src="https://img.shields.io/badge/status-pre--release-orange?style=flat-square"></a>
+  <a href="https://crates.io/crates/strapdown"><img alt="crates.io" src="https://img.shields.io/crates/v/strapdown?style=flat-square"></a>
   <a href="#which-crate-does-what"><img alt="no_std, allocation-free" src="https://img.shields.io/badge/no__std-allocation--free-6D3BB0?style=flat-square"></a>
   <a href="rust-toolchain.toml"><img alt="MSRV 1.100" src="https://img.shields.io/badge/MSRV-1.100-6D3BB0?style=flat-square&logo=rust"></a>
   <a href="#license"><img alt="license: MIT or Apache-2.0" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue?style=flat-square"></a>
@@ -17,8 +17,8 @@
 
 Inertial navigation in Rust.
 
-> **Not released yet.** The crates aren't on crates.io, their interface can still change, and they have flown in
-> simulation only, never on a real vehicle. This is version 2, a rewrite. Version 1 (`strapdown-core`, `strapdown-sim` and
+> **Early days.** The interface of the crates can still change, and they have flown in simulation only, never on a real
+> vehicle. This is version 2, a rewrite. Version 1 (`strapdown-core`, `strapdown-sim` and
 > `strapdown-geonav`) is in [`attic/`](attic/), to refer back to, and gets no more updates.
 
 strapdown is a toolkit for inertial navigation, built on the filters of

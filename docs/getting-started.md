@@ -13,12 +13,12 @@ cd strapdown-rs
 
 ## Write a program
 
-The crates aren't on crates.io yet, so a program depends on the repository:
+The crates are on [crates.io](https://crates.io/crates/strapdown):
 
 ```toml
 [dependencies]
-strapdown = { git = "https://github.com/jbrodovsky/strapdown-rs" }
-strapdown-physics = { git = "https://github.com/jbrodovsky/strapdown-rs" }
+strapdown = "0.7"
+strapdown-physics = "0.7"
 ```
 
 ??? warning "With Rust 1.99 or later, add a compiler flag"

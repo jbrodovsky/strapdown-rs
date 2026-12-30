@@ -1,6 +1,6 @@
 # Repository guidelines
 
-strapdown is a toolkit for inertial navigation, not released yet. This is version 2, a rewrite of what is in `attic/`. Read the
+strapdown is a toolkit for inertial navigation. This is version 2, a rewrite of what is in `attic/`. Read the
 [design](docs/superpowers/specs/2026-12-21-strapdown-v2-design.md) before changing anything.
 Stage 1 is planned in [docs/superpowers/plans](docs/superpowers/plans/).
 
