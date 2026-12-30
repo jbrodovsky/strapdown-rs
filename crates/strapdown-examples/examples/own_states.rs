@@ -274,7 +274,7 @@ fn main() -> ExampleResult {
     let mut out = stdout().lock();
     // --8<-- [start:layout]
     let layout = WithScale::layout().with_outside(SonarScale::STATES);
-    if let Some(last) = layout.states().last() {
+    if let Some(last) = layout.and_then(|layout| layout.states().last()) {
         writeln!(out, "state {}: {}, {}", last.index, last.block.name(), last.component)?;
     }
     // --8<-- [end:layout]

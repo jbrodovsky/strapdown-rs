@@ -66,7 +66,8 @@ Three things can't be shared:
 
 Once a second, the positions, velocities and attitudes of all are compared with how uncertain they are. If they are too far
 apart and all but one agree, that one is left out. `takes_part` tells which are in, and tell the operator, too. One
-that was left out goes on with its sensor, and is back once it has agreed with the others for 10 s.
+that was left out goes on with its sensor, and is back once it has agreed with the others for 10 s. If none is left, all numbers of the
+solution are NaN, until two agree with each other for that long.
 
 **This takes three.** Two that contradict each other don't show which one is wrong. Both stay in, `is_split` says so, and the
 solution states how far they are apart as part of its uncertainty.

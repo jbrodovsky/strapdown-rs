@@ -158,6 +158,13 @@ impl Default for FederationConfig {
 /// An estimator that was left out goes on with its sensors, and takes part again once it has agreed with the others for a
 /// [while](FederationConfig::probation). The solution jumps when that changes.
 ///
+/// # When none is left
+///
+/// If each estimator has been left out, because it was wrong or because it failed on data of the IMU, **there is no solution:
+/// all numbers of it are NaN**, and [`takes_part`](Self::takes_part) says `false` for each. The estimators still have finite solutions, but nothing
+/// says that one of them is right. Two that agree with each other for the [while](FederationConfig::probation) take part again.
+/// One alone doesn't, as there is nothing to compare it with.
+///
 /// # Cost
 ///
 /// Each of them costs as much as if it were alone. [`solution`](Estimator::solution) also inverts a matrix of nine by nine for
@@ -201,6 +208,8 @@ pub struct FederatedIns<I, A, const LOCALS: usize> {
 struct Local<I> {
     estimator: I,
     takes_part: bool,
+    /// Whether it failed on the newest data of an IMU where another didn't. What it says is then of an earlier time.
+    has_failed: bool,
     /// When it last contradicted the others.
     wrong_at: Micros,
 }
@@ -251,6 +260,7 @@ impl<I: Estimator, A: Fn(Sensor) -> HeardBy, const LOCALS: usize> FederatedIns<I
             locals: locals.map(|estimator| Local {
                 estimator,
                 takes_part: true,
+                has_failed: false,
                 wrong_at: Micros(0),
             }),
             heard_by,
@@ -265,6 +275,11 @@ impl<I: Estimator, A: Fn(Sensor) -> HeardBy, const LOCALS: usize> FederatedIns<I
     /// Whether the estimator with this number is part of the solution. `false` if there is none.
     pub fn takes_part(&self, local: usize) -> bool {
         self.locals.get(local).is_some_and(|local| local.takes_part)
+    }
+
+    /// Whether no estimator takes part, so that there is no solution.
+    fn is_nobody_left(&self) -> bool {
+        self.locals.iter().all(|local| !local.takes_part)
     }
 
     /// Whether the estimators that take part contradicted each other in the last comparison, and it isn't known which one is
@@ -288,7 +303,8 @@ impl<I: Estimator, A: Fn(Sensor) -> HeardBy, const LOCALS: usize> FederatedIns<I
             return Err(error);
         }
         for (local, outcome) in self.locals.iter_mut().zip(&outcomes) {
-            if outcome.is_err() {
+            local.has_failed = outcome.is_err();
+            if local.has_failed {
                 local.leave_out(event.measured_at);
             }
         }
@@ -351,9 +367,11 @@ impl<I: Estimator, A: Fn(Sensor) -> HeardBy, const LOCALS: usize> FederatedIns<I
         Ok(())
     }
 
-    /// Whether the estimators that take part agree, and `candidate` with them.
+    /// Whether the estimators that take part agree, and `candidate` with them. If none takes part, a candidate is compared
+    /// with all others.
     fn verdict(&self, beliefs: &Beliefs<LOCALS>, candidate: Option<usize>) -> Result<Verdict, NavError> {
-        let chosen = beliefs.chosen(|index| self.takes_part(index) || candidate == Some(index));
+        let with_all = candidate.is_some() && self.is_nobody_left();
+        let chosen = beliefs.chosen(|index| with_all || self.takes_part(index) || candidate == Some(index));
         if chosen.iter().all(Option::is_none) {
             return Ok(Verdict::Unchecked);
         }
@@ -366,7 +384,13 @@ impl<I: Estimator, A: Fn(Sensor) -> HeardBy, const LOCALS: usize> FederatedIns<I
             return Ok(());
         }
         let is_there = beliefs.of_each.get(candidate).is_some_and(Option::is_some);
-        let agrees = is_there && self.verdict(beliefs, Some(candidate))? == Verdict::NoFault;
+        let agrees = is_there
+            && match self.verdict(beliefs, Some(candidate))? {
+                Verdict::NoFault => true,
+                // Of those that were all left out, the others agree.
+                Verdict::Excluded(wrong) => self.is_nobody_left() && wrong != candidate,
+                _ => false,
+            };
         if let Some(local) = self.locals.get_mut(candidate) {
             if !agrees {
                 local.wrong_at = now;
@@ -377,7 +401,7 @@ impl<I: Estimator, A: Fn(Sensor) -> HeardBy, const LOCALS: usize> FederatedIns<I
         Ok(())
     }
 
-    /// What each estimator says, or `None` if none has a finite solution.
+    /// What each estimator says that hasn't failed, or `None` if none has a finite solution.
     fn beliefs(&self) -> Option<Beliefs<LOCALS>> {
         let solutions = self.locals.each_ref().map(|local| local.estimator.solution());
         let place = |solution: &NavSolution| Geodetic::from_ecef(&solution.position).ok();
@@ -387,6 +411,9 @@ impl<I: Estimator, A: Fn(Sensor) -> HeardBy, const LOCALS: usize> FederatedIns<I
         let to_ecef = place.ned_to_ecef();
         let mut of_each = [const { None }; LOCALS];
         for ((belief, local), solution) in of_each.iter_mut().zip(&self.locals).zip(&solutions) {
+            if local.has_failed {
+                continue;
+            }
             let apart = apart(solution, &reference, to_ecef.inverse());
             *belief = Dense::new(local.estimator.joint_covariance())
                 .and_then(|covariance| Gaussian::new(apart, covariance))
@@ -399,13 +426,10 @@ impl<I: Estimator, A: Fn(Sensor) -> HeardBy, const LOCALS: usize> FederatedIns<I
         })
     }
 
-    /// The solution that the estimators have together, with its joint covariance, or `None` if none of them has one.
+    /// The solution of the estimators that take part, with its joint covariance, or `None` if none does or none has one.
     fn joined(&self) -> Option<(NavSolution, SMatrix<f64, 9, 9>)> {
         let beliefs = self.beliefs()?;
-        let mut chosen = beliefs.chosen(|index| self.takes_part(index));
-        if chosen.iter().all(Option::is_none) {
-            chosen = beliefs.chosen(|_| true);
-        }
+        let chosen = beliefs.chosen(|index| self.takes_part(index));
         let fused = fuse(chosen.iter().copied().flatten())?;
         let mut covariance = fused.covariance().dense();
         if self.is_split {
@@ -462,8 +486,8 @@ impl<I: Estimator, A: Fn(Sensor) -> HeardBy, const LOCALS: usize> Estimator for 
         self.compare(self.now)
     }
 
-    /// The solution of all estimators that take part. The biases are an average. All of it is NaN if none of them has a
-    /// solution.
+    /// The solution of all estimators that take part. The biases are an average. **All of it is NaN if
+    /// [none takes part](FederatedIns#when-none-is-left)**, or none of them has a solution.
     fn solution(&self) -> NavSolution {
         self.joined().map_or_else(|| lost(self.now), |(solution, _)| solution)
     }

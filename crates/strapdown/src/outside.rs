@@ -46,7 +46,7 @@
 //!     Ok(WithOutside::new(Ekf::new(start.mean_with_blocks(), Dense::new(covariance)?)?, SonarScale))
 //! }
 //!
-//! let layout = State::layout().with_outside(SonarScale::STATES);
+//! let layout = State::layout().with_outside(SonarScale::STATES).unwrap();
 //! assert_eq!(layout.states().last().unwrap().block.name(), "sonar scale");
 //! ```
 
@@ -461,7 +461,7 @@ mod tests {
     fn the_layout_has_the_names_of_the_block() {
         let layout = State::<f64>::layout();
         assert!(layout.has(StateBlock::Outside("")));
-        let layout = layout.with_outside(Drift::STATES);
+        let layout = layout.with_outside(Drift::STATES).unwrap();
         let last: Vec<_> = layout.states().skip(15).collect();
         let found: Vec<_> = last
             .iter()
@@ -472,7 +472,22 @@ mod tests {
         assert_eq!(last[0].block.needed_by(), None);
 
         let plain = StateLayout::of_blocks(BIASES).unwrap();
-        assert_eq!(plain.with_outside(Drift::STATES), plain);
+        assert_eq!(plain.with_outside(Drift::STATES), None);
         assert!(!plain.has(StateBlock::Outside("clock")));
+    }
+
+    #[test]
+    fn a_layout_takes_no_other_number_of_names_than_it_has_states() {
+        static ONE: OutsideStates = OutsideStates {
+            name: "one",
+            states: &[("a", "")],
+        };
+        static THREE: OutsideStates = OutsideStates {
+            name: "three",
+            states: &[("a", ""), ("b", ""), ("c", "")],
+        };
+        let layout = StateLayout::of_blocks(BIASES | outside(2)).unwrap();
+        assert_eq!((layout.with_outside(&ONE), layout.with_outside(&THREE)), (None, None));
+        assert!(layout.with_outside(Drift::STATES).is_some());
     }
 }
