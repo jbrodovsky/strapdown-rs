@@ -179,6 +179,13 @@ pitch (deg)
 <circle cx="1398" cy="577" r="8" opacity="1" fill="#1A73E8" stroke="none" stroke-width="1"/>
 <circle cx="1488" cy="577" r="8" opacity="1" fill="#1A73E8" stroke="none" stroke-width="1"/>
 <circle cx="1579" cy="577" r="8" opacity="1" fill="#1A73E8" stroke="none" stroke-width="1"/>
+<circle cx="136" cy="315" r="8" opacity="1" fill="#0B7D5A" stroke="none" stroke-width="1"/>
+<circle cx="496" cy="320" r="8" opacity="1" fill="#0B7D5A" stroke="none" stroke-width="1"/>
+<circle cx="857" cy="316" r="8" opacity="1" fill="#0B7D5A" stroke="none" stroke-width="1"/>
+<circle cx="1218" cy="321" r="8" opacity="1" fill="#0B7D5A" stroke="none" stroke-width="1"/>
+<circle cx="1398" cy="324" r="8" opacity="1" fill="#0B7D5A" stroke="none" stroke-width="1"/>
+<circle cx="1488" cy="325" r="8" opacity="1" fill="#0B7D5A" stroke="none" stroke-width="1"/>
+<circle cx="1579" cy="326" r="8" opacity="1" fill="#0B7D5A" stroke="none" stroke-width="1"/>
 <circle cx="136" cy="318" r="8" opacity="1" fill="#E8710A" stroke="none" stroke-width="1"/>
 <circle cx="496" cy="238" r="8" opacity="1" fill="#E8710A" stroke="none" stroke-width="1"/>
 <circle cx="857" cy="161" r="8" opacity="1" fill="#E8710A" stroke="none" stroke-width="1"/>
@@ -186,13 +193,17 @@ pitch (deg)
 <circle cx="1398" cy="47" r="8" opacity="1" fill="#E8710A" stroke="none" stroke-width="1"/>
 <circle cx="1488" cy="64" r="8" opacity="1" fill="#E8710A" stroke="none" stroke-width="1"/>
 <circle cx="1579" cy="72" r="8" opacity="1" fill="#E8710A" stroke="none" stroke-width="1"/>
-<rect x="141" y="25" width="226" height="94" opacity="0.85" fill="#FFFFFF" stroke="none"/>
+<rect x="141" y="25" width="439" height="126" opacity="0.85" fill="#FFFFFF" stroke="none"/>
 <text x="217" y="45" dy="0.76em" text-anchor="start" font-family="sans-serif" font-size="20.967741935483872" opacity="1" fill="#202124">
 error state
 </text>
 <text x="217" y="78" dy="0.76em" text-anchor="start" font-family="sans-serif" font-size="20.967741935483872" opacity="1" fill="#202124">
+error state without its reset
+</text>
+<text x="217" y="110" dy="0.76em" text-anchor="start" font-family="sans-serif" font-size="20.967741935483872" opacity="1" fill="#202124">
 full state
 </text>
 <circle cx="181" cy="55" r="8" opacity="1" fill="#1A73E8" stroke="none" stroke-width="1"/>
-<circle cx="181" cy="88" r="8" opacity="1" fill="#E8710A" stroke="none" stroke-width="1"/>
+<circle cx="181" cy="88" r="8" opacity="1" fill="#0B7D5A" stroke="none" stroke-width="1"/>
+<circle cx="181" cy="120" r="8" opacity="1" fill="#E8710A" stroke="none" stroke-width="1"/>
 </svg>

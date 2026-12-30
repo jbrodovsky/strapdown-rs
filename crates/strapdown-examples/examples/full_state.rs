@@ -1,5 +1,5 @@
-//! The same flights with a filter on the error of the state and with one on the state itself, with the nose further
-//! and further up and an attitude that is wrong at the start.
+//! The same flights with a filter on the error of the state, with and without the reset of its covariance, and with one
+//! on the state itself, with the nose further and further up and an attitude that is wrong at the start.
 
 use std::io::{Write, stdout};
 
@@ -96,6 +96,11 @@ fn error_state(start: &StartState) -> Result<Ekf<NavState15<f64>>, NavError> {
     Ok(Ekf::new(start.mean(), Dense::new(start.covariance()?)?)?.with_covariance_reset(true))
 }
 
+/// The same, but its covariance stays in the coordinates of the attitude before a correction.
+fn without_reset(start: &StartState) -> Result<Ekf<NavState15<f64>>, NavError> {
+    Ok(Ekf::new(start.mean(), Dense::new(start.covariance()?)?)?)
+}
+
 fn full_state(start: &StartState) -> Result<FullStateEkf<f64, 0, 15>, NavError> {
     Ok(FullStateEkf::new(start.mean(), Dense::new(start.covariance()?)?)?)
 }
@@ -124,44 +129,46 @@ fn outcome(flights: &[Vec<f64>]) -> Outcome {
     }
 }
 
+/// The flights at one pitch with one filter.
+fn flights<F: InsFilter<f64, 0, 15>>(
+    pitch: f64,
+    filter: impl Fn(&StartState) -> Result<F, NavError>,
+) -> ExampleResult<Outcome> {
+    let flown: Vec<_> = (0..FLIGHTS)
+        .map(|seed| fly(pitch, seed, &filter))
+        .collect::<Result<_, _>>()?;
+    Ok(outcome(&flown))
+}
+
 fn main() -> ExampleResult {
     let mut out = stdout().lock();
+    writeln!(out, "attitude off, median of {FLIGHTS} flights (deg)")?;
+    writeln!(out, "              error state     without its reset        full state")?;
     writeln!(
         out,
-        "attitude off, median of {FLIGHTS} flights (deg)    error state           full state"
+        "pitch (deg)   10 s    60 s      10 s    60 s      10 s    60 s  gave up"
     )?;
-    writeln!(
-        out,
-        "pitch (deg)                              10 s    60 s      10 s    60 s  gave up"
-    )?;
-    let (mut error_points, mut full_points) = (Vec::new(), Vec::new());
+    let (mut error_points, mut plain_points, mut full_points) = (Vec::new(), Vec::new(), Vec::new());
     for pitch in PITCHES {
-        let flights = |full: bool| {
-            (0..FLIGHTS)
-                .map(|seed| {
-                    if full {
-                        fly(pitch, seed, full_state)
-                    } else {
-                        fly(pitch, seed, error_state)
-                    }
-                })
-                .collect::<Result<Vec<_>, _>>()
-        };
-        let (error, full) = (outcome(&flights(false)?), outcome(&flights(true)?));
+        let error = flights(pitch, error_state)?;
+        let plain = flights(pitch, without_reset)?;
+        let full = flights(pitch, full_state)?;
         writeln!(
             out,
-            "{pitch:>4.0} {:>42.2} {:>7.2} {:>9.2} {:>7.2} {:>8}",
-            error.after_ten, error.at_end, full.after_ten, full.at_end, full.gave_up
+            "{pitch:>4.0} {:>14.2} {:>7.2} {:>9.2} {:>7.2} {:>9.2} {:>7.2} {:>8}",
+            error.after_ten, error.at_end, plain.after_ten, plain.at_end, full.after_ten, full.at_end, full.gave_up
         )?;
         // A median of the flights that were left says nothing of them all.
         if full.gave_up == 0 {
             error_points.push((pitch, error.after_ten));
+            plain_points.push((pitch, plain.after_ten));
             full_points.push((pitch, full.after_ten));
         }
     }
     if wants_figure() {
         let figure = Figure::new("pitch (deg)", "attitude off after 10 s (deg)")
             .dots("error state", Color::Blue, error_points)
+            .dots("error state without its reset", Color::Green, plain_points)
             .dots("full state", Color::Orange, full_points);
         writeln!(out, "wrote {}", figure.save("full_state")?.display())?;
     }

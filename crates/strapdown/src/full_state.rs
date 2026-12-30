@@ -16,6 +16,11 @@
 //!   roll and heading, the linearization fails, and within 0.06° of it an update is refused with
 //!   [`FilterError::Degenerate`].
 //!
+//! It also has no reset of the covariance after a correction, as a textbook filter of this form has none, where
+//! [`Ekf::with_covariance_reset`](estimate::gaussian::KalmanFilter::with_covariance_reset) gives the error-state form
+//! one. After a correction of 20° that is the larger part of what differs in level flight: an error-state filter
+//! without the reset is then as slow as this one, and only what this one loses more with the nose up is the form's.
+//!
 //! So the error-state form is the right one for a vehicle that may point anywhere, and the default. The full-state form
 //! is there to compare with, and for those who have to match a filter of that form.
 //!
