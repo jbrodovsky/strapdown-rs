@@ -147,7 +147,7 @@ recording has:
 
 `certainty` means that the instability is hidden between the white noise and the walk, or that the points are too uncertain to show any of the three. A longer recording tells them apart only slowly.
 
-In a Rust program, [`ImuAllan`](https://github.com/jbrodovsky/strapdown-rs/blob/v2/crates/strapdown-cli/src/noise.rs) has the same.
+In a Rust program, [`ImuAllan`](https://github.com/jbrodovsky/strapdown-rs/blob/main/crates/strapdown-cli/src/noise.rs) has the same.
 
 ## How it works
 
@@ -170,4 +170,4 @@ moves: a walk of about $B^2 / N$ covers it, with the two numbers of the table. S
 $(N / B)^2$ seconds, which is about when the white noise has averaged out as far as $B$.
 
 The program that made the output and the figure is
-[`sensor_noise.rs`](https://github.com/jbrodovsky/strapdown-rs/blob/v2/crates/strapdown-examples/examples/sensor_noise.rs).
+[`sensor_noise.rs`](https://github.com/jbrodovsky/strapdown-rs/blob/main/crates/strapdown-examples/examples/sensor_noise.rs).

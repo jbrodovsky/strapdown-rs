@@ -7,18 +7,18 @@ This page builds an inertial navigation system in a program.
 Rust is the only requirement. The repository chooses its version of Rust, which the first `cargo` command installs.
 
 ```bash
-git clone --branch v2 https://github.com/jbrodovsky/strapdown-rs
+git clone https://github.com/jbrodovsky/strapdown-rs
 cd strapdown-rs
 ```
 
 ## Write a program
 
-v2 isn't on crates.io yet, so a program depends on the repository:
+The crates are on [crates.io](https://crates.io/crates/strapdown):
 
 ```toml
 [dependencies]
-strapdown = { git = "https://github.com/jbrodovsky/strapdown-rs", branch = "v2" }
-strapdown-physics = { git = "https://github.com/jbrodovsky/strapdown-rs", branch = "v2" }
+strapdown = "0.7"
+strapdown-physics = "0.7"
 ```
 
 ??? warning "With Rust 1.99 or later, add a compiler flag"
