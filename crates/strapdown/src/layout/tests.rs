@@ -17,7 +17,7 @@ fn a_layout_has_as_many_states_as_the_filter() {
     fn check<const E: usize, const N: usize>() {
         of::<E, N, { blocks::STANDARD }>();
     }
-    fn of<const E: usize, const N: usize, const B: u16>() {
+    fn of<const E: usize, const N: usize, const B: u32>() {
         let layout = NavState::<f64, E, N, B>::layout();
         assert_eq!(layout.states().count(), N);
         assert!(layout.states().enumerate().all(|(index, state)| state.index == index));
@@ -36,6 +36,8 @@ fn a_layout_has_as_many_states_as_the_filter() {
     of::<2, 14, { blocks::GYRO_BIAS | blocks::WIND }>();
     of::<3, 18, { blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::MAG_BIAS }>();
     of::<18, 27, { blocks::IMU_CALIBRATION }>();
+    of::<3, 12, { blocks::ACCEL_SCALE }>();
+    of::<9, 24, { blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::GYRO_SCALE | blocks::GYRO_MISALIGNMENT }>();
     let _: [fn() -> StateLayout; 7] = [
         NavState15::<f64>::layout,
         NavState16::<f64>::layout,
@@ -149,4 +151,46 @@ fn a_layout_names_the_blocks_of_a_list_and_no_other() {
     assert!(!layout.has(AccelBias) && !layout.has(BaroBias) && !layout.has(MagBias));
     let none = NavState::<f64, 0, 9, { blocks::NONE }>::layout();
     assert!(!none.has(GyroBias) && none.has(Attitude));
+}
+
+#[test]
+fn the_error_of_the_lever_arm_is_named_in_metres() {
+    let layout = NavState::<f64, 4, 13, { blocks::BARO_BIAS | blocks::GNSS_LEVER_ARM }>::layout();
+    let of_arm: Vec<_> = layout
+        .states()
+        .filter(|state| state.block == StateBlock::GnssLeverArm)
+        .collect();
+    let named: Vec<_> = of_arm
+        .iter()
+        .map(|state| (state.index, state.component, state.unit))
+        .collect();
+    assert_eq!(named, [(10, "forward", "m"), (11, "right", "m"), (12, "down", "m")]);
+    assert_eq!(StateBlock::GnssLeverArm.name(), "GNSS lever arm");
+    assert_eq!(StateBlock::GnssLeverArm.needed_by(), Some("GNSS receiver"));
+    assert!(!NavState15::<f64>::layout().has(StateBlock::GnssLeverArm));
+}
+
+#[test]
+fn a_part_of_the_calibration_names_its_numbers() {
+    let layout = NavState::<f64, 9, 18, { blocks::GYRO_SCALE | blocks::ACCEL_MISALIGNMENT }>::layout();
+    let named = |block| {
+        let of_block = layout.states().filter(move |state| state.block == block);
+        of_block.map(|state| (state.index, state.component)).collect::<Vec<_>>()
+    };
+    assert_eq!(
+        named(StateBlock::AccelCalibration),
+        [
+            (9, "right by forward"),
+            (10, "down by forward"),
+            (11, "forward by right"),
+            (12, "down by right"),
+            (13, "forward by down"),
+            (14, "right by down"),
+        ]
+    );
+    assert_eq!(
+        named(StateBlock::GyroCalibration),
+        [(15, "forward by forward"), (16, "right by right"), (17, "down by down")]
+    );
+    assert!(!layout.has(StateBlock::GyroBias));
 }

@@ -56,6 +56,8 @@ pub enum StateBlock {
     AccelCalibration,
     /// The scale errors and the misalignment of the gyroscope.
     GyroCalibration,
+    /// What the lever arm of the GNSS antenna is longer than the settings say.
+    GnssLeverArm,
 }
 
 impl StateBlock {
@@ -75,6 +77,7 @@ impl StateBlock {
             Self::Wind => "wind",
             Self::AccelCalibration => "accelerometer calibration",
             Self::GyroCalibration => "gyroscope calibration",
+            Self::GnssLeverArm => "GNSS lever arm",
         }
     }
 
@@ -84,6 +87,7 @@ impl StateBlock {
             Self::AccelBias | Self::AccelCalibration => Some("accelerometer"),
             Self::GyroBias | Self::GyroCalibration => Some("gyroscope"),
             Self::BaroBias => Some("barometer"),
+            Self::GnssLeverArm => Some("GNSS receiver"),
             Self::MagBias => Some("magnetometer"),
             Self::Wind => Some("airspeed sensor"),
             Self::Position | Self::Velocity | Self::Attitude | Self::Heading | Self::TurnRate | Self::SpeedChange => {
@@ -163,12 +167,13 @@ static ON_A_PLANE: [BlockRows; 7] = [
     rows(StateBlock::AccelBias, &["forward", "right"], "m/s^2"),
 ];
 /// The [extra states](crate::NavState#extra-states), in their order.
-static EXTRA: [BlockRows; 5] = [
+static EXTRA: [BlockRows; 6] = [
     rows(StateBlock::BaroBias, &["up"], "m"),
     rows(StateBlock::MagBias, FORWARD_RIGHT_DOWN, "T"),
     rows(StateBlock::Wind, &["north", "east"], "m/s"),
     rows(StateBlock::AccelCalibration, CALIBRATION, ""),
     rows(StateBlock::GyroCalibration, CALIBRATION, ""),
+    rows(StateBlock::GnssLeverArm, FORWARD_RIGHT_DOWN, "m"),
 ];
 
 /// The states of a filter, in the order of its error state.
@@ -186,6 +191,33 @@ impl StateLayout {
         Self {
             first: &ON_EARTH,
             extra,
+        }
+    }
+
+    /// That of a [`NavState`](crate::NavState) with the blocks of `list`, which is joined from the constants of
+    /// [`blocks`](crate::blocks) and known only when the program runs. `None` if the list names a block that there
+    /// isn't, as [`STANDARD`](crate::blocks::STANDARD) does, which is no list.
+    ///
+    /// [`NavState::layout`](crate::NavState::layout) gives the same for a list in a type.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use strapdown::{NavState, StateBlock, StateLayout, blocks};
+    ///
+    /// let list = blocks::GYRO_BIAS | blocks::MAG_BIAS;
+    /// let layout = StateLayout::of_blocks(list).ok_or("not a list")?;
+    /// assert!(layout.has(StateBlock::MagBias) && !layout.has(StateBlock::BaroBias));
+    /// assert_eq!(layout.states().count(), blocks::error_states(list));
+    /// assert_eq!(layout, NavState::<f64, 3, 15, { blocks::GYRO_BIAS | blocks::MAG_BIAS }>::layout());
+    /// assert_eq!(StateLayout::of_blocks(blocks::STANDARD), None);
+    /// # Ok::<(), &str>(())
+    /// ```
+    #[must_use]
+    pub const fn of_blocks(list: u32) -> Option<Self> {
+        match Groups::listed(list) {
+            Some(extra) => Some(Self::on_earth(extra)),
+            None => None,
         }
     }
 
@@ -222,7 +254,9 @@ impl StateLayout {
             StateBlock::Wind => groups.wind.is_some(),
             StateBlock::AccelBias => groups.accel_bias.is_some(),
             StateBlock::GyroBias => groups.gyro_bias.is_some(),
-            StateBlock::AccelCalibration | StateBlock::GyroCalibration => groups.calibration.is_some(),
+            StateBlock::AccelCalibration => groups.has_calibration_of(false),
+            StateBlock::GyroCalibration => groups.has_calibration_of(true),
+            StateBlock::GnssLeverArm => groups.lever_arm.is_some(),
             _ => true,
         };
         self.first.iter().chain(&EXTRA).filter(is_there)
@@ -230,9 +264,22 @@ impl StateLayout {
 
     /// Each state, the first one first.
     pub fn states(&self) -> impl Iterator<Item = StateRow> + use<> {
-        let states = self.blocks().flat_map(|rows| {
+        let groups = self.extra;
+        let states = self.blocks().flat_map(move |rows| {
             let BlockRows { block, unit, .. } = rows;
-            rows.components.iter().map(|component| (*block, *component, *unit))
+            // Of a calibration, only the numbers of the parts that are there.
+            let first = match block {
+                StateBlock::AccelCalibration => Some(0_usize),
+                StateBlock::GyroCalibration => Some(9),
+                _ => None,
+            };
+            let is_there = move |number: usize| {
+                first.is_none_or(|first| groups.calibration_element(first.saturating_add(number)).is_some())
+            };
+            let components = rows.components.iter().enumerate();
+            components
+                .filter(move |(number, _)| is_there(*number))
+                .map(|(_, component)| (*block, *component, *unit))
         });
         states.enumerate().map(|(index, (block, component, unit))| StateRow {
             index,

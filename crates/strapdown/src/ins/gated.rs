@@ -70,7 +70,7 @@ pub struct GatedFilter<F, T, const E: usize, const N: usize> {
     pub(super) stated_by_receiver: [Length; 3],
 }
 
-impl<F, T, const E: usize, const N: usize, const B: u16> GatedFilter<F, T, E, N>
+impl<F, T, const E: usize, const N: usize, const B: u32> GatedFilter<F, T, E, N>
 where
     F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
@@ -266,7 +266,7 @@ where
     /// Updates the filter with a velocity that isn't from GNSS, unless its gate rejects that.
     fn update_other_velocity(&mut self, fix: &VelocityFix) -> Result<Decision, NavError> {
         let place = self.filter.mean().position;
-        let model = VelocityModel::new(&place, &fix.covariance, fix.lever_arm, self.gyro_rate)?;
+        let model = VelocityModel::of_other(&place, &fix.covariance, fix.lever_arm, self.gyro_rate)?;
         let velocity = Geodetic::from_ecef(&place)?.ned_to_ecef() * fix.velocity;
         let gate = self.gates.as_mut().map(|gates| gates.others.for_dimension::<3>());
         Ok(gates::update(
@@ -321,7 +321,7 @@ where
     }
 }
 
-impl<F, T, const E: usize, const N: usize, const B: u16> Filter for GatedFilter<F, T, E, N>
+impl<F, T, const E: usize, const N: usize, const B: u32> Filter for GatedFilter<F, T, E, N>
 where
     F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
@@ -334,7 +334,7 @@ where
     }
 }
 
-impl<F, T, const E: usize, const N: usize, const B: u16> Estimate for GatedFilter<F, T, E, N>
+impl<F, T, const E: usize, const N: usize, const B: u32> Estimate for GatedFilter<F, T, E, N>
 where
     F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
