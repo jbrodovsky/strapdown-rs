@@ -237,15 +237,19 @@ fn observe(scenario: &Scenario) -> Result<Vec<ObservabilityReport>, SimulationEr
     Ok(estimators.into_iter().filter_map(report).collect())
 }
 
-/// When to look at the measurements: every so often, and at the end.
+/// When to look at the measurements: every so often, and at the end. The run goes from one end of an interval of the IMU to the
+/// next, so each look is at one, or it would see what came after it.
 fn looks(plan: &Plan<'_>) -> Vec<Micros> {
     let end = plan.moments.last().copied().unwrap_or_default();
     let step = Micros::from_seconds((end.as_seconds() / MOST_STEPS).max(STEP_S)).unwrap_or(end);
     let mut times: Vec<_> = (1_u64..)
-        .map_while(|index| step.0.checked_mul(index).map(Micros))
+        .map_while(|index| step.0.checked_mul(index)?.checked_next_multiple_of(plan.imu_interval.0))
+        .map(Micros)
         .take_while(|time| *time < end)
         .collect();
     times.push(end);
+    // With an interval of more than a second, several looks come to the same end.
+    times.dedup();
     times
 }
 
