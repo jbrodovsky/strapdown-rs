@@ -10,11 +10,11 @@ uv run --project viewer strapdown-view flight.mcap --save flight.rrd        # a 
 uv run --project viewer strapdown-view flight.mcap --connect rerun+http://192.168.1.5:9876/proxy
 ```
 
-[uv](https://docs.astral.sh/uv/) installs what it needs, the viewer included. The guide has [a page about it](../docs/tool/view.md).
+[uv](https://docs.astral.sh/uv/) installs what it needs, the viewer included. The guide has [a page about it](https://jbrodovsky.github.io/strapdown-rs/tool/view/).
 
 This is a Python package beside the Rust crates, and no crate depends on it. Rerun's Rust library needs a C compiler and
 several hundred crates, which strapdown does without. Only `log.py` reads the log, and it knows nothing of Rerun, so
-another viewer can take the place of this one. [The log format](../docs/tool/log-format.md) has a page too.
+another viewer can take the place of this one. [The log format](https://jbrodovsky.github.io/strapdown-rs/tool/log-format/) has a page too.
 
 ## A dashboard of your own
 

@@ -23,7 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - run: bash -n .github/check-release.sh .github/publish-missing.sh
+      - run: bash -n .github/check-release.sh .github/publish-missing.sh .github/check-viewer-release.sh .github/check-viewer-package.sh
       - run: python3 -m unittest discover -s .github/tests
 
   fmt:
@@ -198,3 +198,10 @@ jobs:
         working-directory: viewer
       - run: uv run --locked pytest
         working-directory: viewer
+      - name: Build and check viewer package
+        shell: bash
+        run: |
+          folder=$(mktemp -d)
+          trap 'rm -rf "$folder"' EXIT
+          (cd viewer && uv build --out-dir "$folder")
+          bash .github/check-viewer-package.sh "$folder"
