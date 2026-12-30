@@ -310,7 +310,7 @@ impl InsConfig {
     /// # use strapdown::{
     /// #     AccelBiasWalk, AccelNoise, BaroBiasWalk, GyroBiasWalk, GyroNoise, InsNoise, MagBiasWalk, WindWalk,
     /// # };
-    /// use strapdown::{InsConfig, NavState15, NavState19, StateLayout};
+    /// use strapdown::{InsConfig, NavState, NavState15, NavState19, StateLayout, blocks};
     ///
     /// # let noise = InsNoise {
     /// #     accel: AccelNoise::from_si(1e-3),
@@ -325,6 +325,10 @@ impl InsConfig {
     /// let count = |layout: StateLayout| config.observations(&layout).count();
     /// // The second filter can use a barometer, too.
     /// assert_eq!(count(NavState19::<f64>::layout()), count(NavState15::<f64>::layout()) + 1);
+    /// // So can a filter of ten states, which has the bias of the barometer and no other.
+    /// let with_a_barometer = NavState::<f64, 1, 10, { blocks::BARO_BIAS }>::layout();
+    /// assert!(with_a_barometer.has(strapdown::StateBlock::BaroBias));
+    /// assert_eq!(count(with_a_barometer), count(NavState15::<f64>::layout()) + 1);
     /// ```
     pub fn observations(&self, layout: &StateLayout) -> impl Iterator<Item = Observation> + use<> {
         observations::of(self, layout)

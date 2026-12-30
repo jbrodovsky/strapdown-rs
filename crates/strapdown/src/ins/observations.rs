@@ -43,7 +43,11 @@ fn of_rest(config: &InsConfig, layout: &StateLayout) -> [Option<Observation>; 3]
 fn of_other_sensors(config: &InsConfig, layout: &StateLayout) -> [Option<Observation>; 4] {
     use StateBlock::{Attitude, BaroBias, MagBias, Position, Velocity, Wind};
     let blocks = |blocks: &[StateBlock]| layout.select_blocks(blocks);
-    let field = config.magnetic_field.and_then(horizontal);
+    // An INS refuses a magnetic field without the state for the magnetometer's bias.
+    let field = config
+        .magnetic_field
+        .and_then(horizontal)
+        .filter(|_| layout.has(MagBias));
     let through_air = layout.has(Wind);
     [
         layout
@@ -85,14 +89,13 @@ mod tests {
     use super::super::rest::{RestModel, standing_velocity};
     use super::*;
     use crate::layout::tests::{assert_shows, some_noise};
-    use crate::process::sample_state;
+    use crate::process::sample_of;
     use crate::{
-        AirspeedModel, BaroModel, Covariance, MagModel, Movement, NavState15, NavState39, PositionModel, SideslipModel,
-        Vec3, VelocityModel,
+        AirspeedModel, BaroModel, Covariance, MagModel, Movement, NavState15, PositionModel, SideslipModel, Vec3,
+        VelocityModel,
     };
     use crate::{FixVelocity, GnssFix};
-
-    type State = NavState39<f64>;
+    use crate::{NavState, blocks};
 
     /// Settings with which everything is used, and the antenna at `lever_arm`.
     fn everything(lever_arm: Vector3<f64>, moves_nose_first: bool) -> InsConfig {
@@ -114,91 +117,124 @@ mod tests {
         }
     }
 
-    fn jacobian<M, const R: usize>(model: &M) -> SMatrix<f64, R, 39>
-    where
-        M: LinearizeMeasurement<State>,
-        M::Z: estimate::manifold::Manifold<Scalar = f64, Dim = Const<R>>,
-    {
-        model.observation_jacobian(&sample_state()).unwrap()
+    /// Checks, for a state with a list of blocks, that each measurement depends on the states that it is said to show.
+    macro_rules! each_measurement_shows {
+        ($name:ident, $extra:literal, $states:literal, $blocks:expr, $count:literal) => {
+            #[test]
+            fn $name() {
+                fn jacobian<M, const R: usize>(model: &M) -> SMatrix<f64, R, $states>
+                where
+                    M: LinearizeMeasurement<NavState<f64, $extra, $states, { $blocks }>>,
+                    M::Z: estimate::manifold::Manifold<Scalar = f64, Dim = Const<R>>,
+                {
+                    model
+                        .observation_jacobian(&sample_of::<$extra, $states, { $blocks }>())
+                        .unwrap()
+                }
+                let state = sample_of::<$extra, $states, { $blocks }>();
+
+                let rate = Vec3::from_si(Vector3::new(0.3, -0.2, 0.5));
+                let one = Velocity::new::<uom::si::velocity::meter_per_second>(1.0);
+                for (lever_arm, moves_nose_first) in [(Vector3::zeros(), false), (Vector3::new(0.4, -0.3, 0.2), true)] {
+                    let config = everything(lever_arm, moves_nose_first);
+                    let ned = Covariance::from_si(nalgebra::Matrix3::identity());
+                    let velocity = |arm, rate| {
+                        VelocityModel::<f64>::new(&state.position, &Covariance::from_si(*ned.si()), arm, rate).unwrap()
+                    };
+                    let mean = MeanForce {
+                        force: Vec3::zeros(),
+                        turn_rate: if moves_nose_first { rate } else { Vec3::zeros() },
+                        sigma: Acceleration::new::<uom::si::acceleration::meter_per_second_squared>(1.0),
+                    };
+                    let fix = GnssFix {
+                        position: state.position,
+                        position_covariance: ned,
+                        has_height: true,
+                        velocity: FixVelocity::None,
+                    };
+                    let mut count = 0_usize;
+                    for Observation { observer, states } in
+                        config.observations(&NavState::<f64, $extra, $states, { $blocks }>::layout())
+                    {
+                        let crate::Observer::Measurement(kind) = observer else {
+                            panic!("{observer:?}");
+                        };
+                        let name = observer.name();
+                        match kind {
+                            MeasurementKind::GnssPosition => {
+                                let model = PositionModel::new(&fix, config.gnss_lever_arm).unwrap();
+                                assert_shows(name, states, &jacobian(&model));
+                            }
+                            MeasurementKind::Position(_) => {
+                                let model = PositionModel::new(&fix, Vec3::zeros()).unwrap();
+                                assert_shows(name, states, &jacobian(&model));
+                            }
+                            MeasurementKind::GnssVelocity => {
+                                assert_shows(name, states, &jacobian(&velocity(config.gnss_lever_arm, rate)));
+                            }
+                            MeasurementKind::Velocity(_) => {
+                                assert_shows(name, states, &jacobian(&velocity(Vec3::zeros(), rate)));
+                            }
+                            MeasurementKind::BaroHeight => {
+                                let sigma = Pressure::new::<uom::si::pressure::pascal>(1.0);
+                                let model = BaroModel::new(Length::default(), sigma).unwrap();
+                                assert_shows(name, states, &jacobian(&model));
+                            }
+                            MeasurementKind::MagHeading => {
+                                let sigma = uom::si::f64::MagneticFluxDensity::new::<
+                                    uom::si::magnetic_flux_density::tesla,
+                                >(1e-6);
+                                let model = MagModel::new(&state, config.magnetic_field.unwrap(), sigma).unwrap();
+                                assert_shows(name, states, &jacobian(&model));
+                            }
+                            MeasurementKind::Airspeed => {
+                                assert_shows(name, states, &jacobian(&AirspeedModel::new(one).unwrap()));
+                            }
+                            MeasurementKind::Sideslip => {
+                                let angle = Angle::new::<uom::si::angle::radian>(0.1);
+                                assert_shows(name, states, &jacobian(&SideslipModel::new(one, angle).unwrap()));
+                            }
+                            MeasurementKind::StandingStill => {
+                                assert_shows(name, states, &jacobian(&standing_velocity(&state).unwrap()));
+                            }
+                            MeasurementKind::ImuAtRest => {
+                                assert_shows(name, states, &jacobian(&RestModel::new([1.0, 1.0])));
+                            }
+                            MeasurementKind::Gravity => {
+                                assert_shows(name, states, &jacobian(&GravityModel::new(&mean)));
+                            }
+                            other => panic!("{other:?} has no model here"),
+                        }
+                        count = count.saturating_add(1);
+                    }
+                    assert_eq!(count, $count);
+                }
+            }
+        };
     }
 
-    #[test]
-    fn each_measurement_depends_on_the_states_that_it_shows() {
-        let state = sample_state();
-        let rate = Vec3::from_si(Vector3::new(0.3, -0.2, 0.5));
-        let one = Velocity::new::<uom::si::velocity::meter_per_second>(1.0);
-        for (lever_arm, moves_nose_first) in [(Vector3::zeros(), false), (Vector3::new(0.4, -0.3, 0.2), true)] {
-            let config = everything(lever_arm, moves_nose_first);
-            let ned = Covariance::from_si(nalgebra::Matrix3::identity());
-            let velocity = |arm, rate| {
-                VelocityModel::<f64>::new(&state.position, &Covariance::from_si(*ned.si()), arm, rate).unwrap()
-            };
-            let mean = MeanForce {
-                force: Vec3::zeros(),
-                turn_rate: if moves_nose_first { rate } else { Vec3::zeros() },
-                sigma: Acceleration::new::<uom::si::acceleration::meter_per_second_squared>(1.0),
-            };
-            let fix = GnssFix {
-                position: state.position,
-                position_covariance: ned,
-                has_height: true,
-                velocity: FixVelocity::None,
-            };
-            let mut count = 0;
-            for Observation { observer, states } in config.observations(&State::layout()) {
-                let crate::Observer::Measurement(kind) = observer else {
-                    panic!("{observer:?}");
-                };
-                let name = observer.name();
-                match kind {
-                    MeasurementKind::GnssPosition => {
-                        let model = PositionModel::new(&fix, config.gnss_lever_arm).unwrap();
-                        assert_shows(name, states, &jacobian(&model));
-                    }
-                    MeasurementKind::Position(_) => {
-                        let model = PositionModel::new(&fix, Vec3::zeros()).unwrap();
-                        assert_shows(name, states, &jacobian(&model));
-                    }
-                    MeasurementKind::GnssVelocity => {
-                        assert_shows(name, states, &jacobian(&velocity(config.gnss_lever_arm, rate)));
-                    }
-                    MeasurementKind::Velocity(_) => {
-                        assert_shows(name, states, &jacobian(&velocity(Vec3::zeros(), rate)));
-                    }
-                    MeasurementKind::BaroHeight => {
-                        let sigma = Pressure::new::<uom::si::pressure::pascal>(1.0);
-                        let model = BaroModel::new(Length::default(), sigma).unwrap();
-                        assert_shows(name, states, &jacobian(&model));
-                    }
-                    MeasurementKind::MagHeading => {
-                        let sigma =
-                            uom::si::f64::MagneticFluxDensity::new::<uom::si::magnetic_flux_density::tesla>(1e-6);
-                        let model = MagModel::new(&state, config.magnetic_field.unwrap(), sigma).unwrap();
-                        assert_shows(name, states, &jacobian(&model));
-                    }
-                    MeasurementKind::Airspeed => {
-                        assert_shows(name, states, &jacobian(&AirspeedModel::new(one).unwrap()));
-                    }
-                    MeasurementKind::Sideslip => {
-                        let angle = Angle::new::<uom::si::angle::radian>(0.1);
-                        assert_shows(name, states, &jacobian(&SideslipModel::new(one, angle).unwrap()));
-                    }
-                    MeasurementKind::StandingStill => {
-                        assert_shows(name, states, &jacobian(&standing_velocity(&state).unwrap()));
-                    }
-                    MeasurementKind::ImuAtRest => {
-                        assert_shows(name, states, &jacobian(&RestModel::new([1.0, 1.0])));
-                    }
-                    MeasurementKind::Gravity => {
-                        assert_shows(name, states, &jacobian(&GravityModel::new(&mean)));
-                    }
-                    other => panic!("{other:?} has no model here"),
-                }
-                count += 1;
-            }
-            assert_eq!(count, 11);
-        }
-    }
+    each_measurement_shows!(
+        each_measurement_depends_on_the_states_that_it_shows,
+        24,
+        39,
+        blocks::STANDARD,
+        11
+    );
+    each_measurement_shows!(of_nine_states_each_measurement_shows_its_own, 0, 9, blocks::NONE, 7);
+    each_measurement_shows!(
+        with_a_magnetometer_alone_each_measurement_shows_its_own,
+        3,
+        18,
+        blocks::ACCEL_BIAS + blocks::GYRO_BIAS + blocks::MAG_BIAS,
+        8
+    );
+    each_measurement_shows!(
+        with_wind_and_no_bias_each_measurement_shows_its_own,
+        2,
+        11,
+        blocks::WIND,
+        9
+    );
 
     #[test]
     fn a_filter_without_states_for_a_sensor_does_not_use_it() {

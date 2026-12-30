@@ -5,6 +5,9 @@ use estimate::manifold::Manifold;
 use nalgebra::{Const, SVector};
 
 use super::{StateBlock, StateLayout, StateSet};
+use std::vec::Vec;
+
+use crate::blocks;
 use crate::process::sample_state;
 use crate::{AccelBiasWalk, AccelNoise, BaroBiasWalk, GyroBiasWalk, GyroNoise, InsNoise, MagBiasWalk, WindWalk};
 use crate::{NavState, NavState15, NavState16, NavState19, NavState21, NavState33, NavState37, NavState39};
@@ -12,7 +15,10 @@ use crate::{NavState, NavState15, NavState16, NavState19, NavState21, NavState33
 #[test]
 fn a_layout_has_as_many_states_as_the_filter() {
     fn check<const E: usize, const N: usize>() {
-        let layout = NavState::<f64, E, N>::layout();
+        of::<E, N, { blocks::STANDARD }>();
+    }
+    fn of<const E: usize, const N: usize, const B: u16>() {
+        let layout = NavState::<f64, E, N, B>::layout();
         assert_eq!(layout.states().count(), N);
         assert!(layout.states().enumerate().all(|(index, state)| state.index == index));
     }
@@ -25,6 +31,11 @@ fn a_layout_has_as_many_states_as_the_filter() {
     check::<18, 33>();
     check::<22, 37>();
     check::<24, 39>();
+    of::<0, 9, { blocks::NONE }>();
+    of::<0, 12, { blocks::GYRO_BIAS }>();
+    of::<2, 14, { blocks::GYRO_BIAS + blocks::WIND }>();
+    of::<3, 18, { blocks::ACCEL_BIAS + blocks::GYRO_BIAS + blocks::MAG_BIAS }>();
+    of::<18, 27, { blocks::IMU_CALIBRATION }>();
     let _: [fn() -> StateLayout; 7] = [
         NavState15::<f64>::layout,
         NavState16::<f64>::layout,
@@ -122,4 +133,20 @@ fn a_set_of_states_ignores_places_that_no_filter_has() {
     let all = layout.select(|_| true);
     assert!(all.contains(14) && !all.contains(15) && !all.contains(64) && !all.contains(usize::MAX));
     assert!(!layout.has(StateBlock::Wind) && layout.has(StateBlock::GyroBias));
+}
+
+#[test]
+fn a_layout_names_the_blocks_of_a_list_and_no_other() {
+    use StateBlock::{AccelBias, Attitude, BaroBias, GyroBias, MagBias, Position, Velocity, Wind};
+    let layout = NavState::<f64, 2, 14, { blocks::GYRO_BIAS + blocks::WIND }>::layout();
+    let mut named = Vec::new();
+    for state in layout.states() {
+        if named.last() != Some(&state.block) {
+            named.push(state.block);
+        }
+    }
+    assert_eq!(named, [Position, Velocity, Attitude, GyroBias, Wind]);
+    assert!(!layout.has(AccelBias) && !layout.has(BaroBias) && !layout.has(MagBias));
+    let none = NavState::<f64, 0, 9, { blocks::NONE }>::layout();
+    assert!(!none.has(GyroBias) && none.has(Attitude));
 }
