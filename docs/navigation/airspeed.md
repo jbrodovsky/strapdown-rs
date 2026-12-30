@@ -57,5 +57,6 @@ sideslip_deg = 17.0   # only for an aircraft that flies on its wings
 
 ## Next
 
+- [Wheels and other odometry](odometry.md): a speed over the ground.
 - [Scale errors and misalignment](imu-calibration.md): the errors of the IMU that show when the vehicle turns.
 - [Alignment at rest](alignment.md): how all of this starts.

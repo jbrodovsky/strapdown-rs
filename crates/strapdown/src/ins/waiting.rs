@@ -7,7 +7,7 @@ use super::level::MeanForce;
 use super::rest::Standing;
 use crate::{
     AirspeedSample, BaroSample, FixVelocity, GnssFix, MagSample, MeasurementKind, MeasurementReport, Micros, NavError,
-    Outcome, PositionFix, VelocityFix,
+    OdometrySample, Outcome, PositionFix, VelocityFix,
 };
 
 /// What a sensor other than the IMU measured. `X` is what this library doesn't know.
@@ -23,6 +23,8 @@ pub(super) enum Measurement<X> {
     },
     Position(PositionFix),
     Velocity(VelocityFix),
+    /// Its speeds are fused, each by itself, and its turn rate isn't.
+    Odometry(OdometrySample),
     Standing(Standing),
     /// It comes from the INS itself, as `Standing` does.
     Gravity(MeanForce),
@@ -44,6 +46,7 @@ impl<X> Measurement<X> {
             Self::Airspeed { sample, .. } => sample.check(),
             Self::Position(fix) => fix.check(),
             Self::Velocity(fix) => fix.check(),
+            Self::Odometry(sample) => sample.check(),
             Self::Standing(_) | Self::Gravity(_) | Self::Custom { .. } => Ok(()),
         }
     }
@@ -72,6 +75,16 @@ impl<X> Measurement<X> {
             }
             Self::Position(fix) => [Some((MeasurementKind::Position(fix.source), 3)), None],
             Self::Velocity(fix) => [Some((MeasurementKind::Velocity(fix.source), 3)), None],
+            Self::Odometry(sample) => {
+                let kind = MeasurementKind::Odometry(sample.source);
+                let forward = if sample.forward.is_some() {
+                    Some((kind, 1))
+                } else {
+                    None
+                };
+                let right = if sample.right.is_some() { Some((kind, 1)) } else { None };
+                [forward, right]
+            }
             Self::Gravity(_) => [Some((MeasurementKind::Gravity, 3)), None],
             Self::Standing(standing) => {
                 let at_rest = if standing.are_news {
@@ -125,7 +138,7 @@ impl<X> Stamped<X> {
 
 impl<X> Measurement<X> {
     /// The row of [`Waiting`] for the sensor of this measurement. All position fixes count as one sensor, and so do all
-    /// velocity fixes and all custom measurements. What the INS makes itself never waits, and has no row.
+    /// velocity fixes together with the odometry, and all custom measurements. What the INS makes itself never waits, and has no row.
     const fn row(&self) -> Option<usize> {
         match self {
             Self::Gnss(_) => Some(0),
@@ -133,7 +146,7 @@ impl<X> Measurement<X> {
             Self::Mag(_) => Some(2),
             Self::Airspeed { .. } => Some(3),
             Self::Position(_) => Some(4),
-            Self::Velocity(_) => Some(5),
+            Self::Velocity(_) | Self::Odometry(_) => Some(5),
             Self::Custom { .. } => Some(6),
             Self::Standing(_) | Self::Gravity(_) => None,
         }

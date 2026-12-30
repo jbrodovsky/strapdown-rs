@@ -36,7 +36,7 @@ fn names(report: &FilterReport) -> BTreeSet<&'static str> {
 
 #[test]
 fn the_keys_of_an_estimator_decide_its_states_and_measurements() {
-    let plain = ["gnss_position", "gnss_velocity", "position", "velocity"];
+    let plain = ["gnss_position", "gnss_velocity", "odometry", "position", "velocity"];
     for kind in [EstimatorKind::Ekf, EstimatorKind::Ukf] {
         for (baro, mag, airspeed, count, more) in [
             (false, false, false, 15, vec![]),

@@ -19,13 +19,13 @@ A `SensorEvent` has the time of the measurement, `measured_at`, and a sample:
 | `Airspeed` | the dynamic pressure of the air that comes from ahead | shows the wind, or the velocity without GNSS, if the state has the wind |
 | `Position` | a position from something other than GNSS, such as a map, and which source it is from | corrects the state |
 | `Velocity` | the same for a velocity | corrects the state |
-| `Odometry` | the speed along the axes of the vehicle and its turn rate, or some of these | reports it as `Unused` |
+| `Odometry` | the speed along the axes of the vehicle and its turn rate, or some of these | corrects the velocity with each speed, and leaves the turn rate |
 | `Heading` | where the vehicle points, from something other than a magnetometer | reports it as `Unused` |
 
 | `Range` | how far it is to the ground along an axis of the vehicle | nothing: it is for an autopilot |
 
-`Odometry` is for a [`PlanarNavigator`](../navigation/flat-ground.md), `Range` for a [`LocalNavigator`](../navigation/room.md), and
-`Heading` for both.
+A [`PlanarNavigator`](../navigation/flat-ground.md) uses all of an `Odometry` sample. `Range` is for a [`LocalNavigator`](../navigation/room.md), and
+`Heading` is for these two.
 
 A sensor that none of these fits can still take part, as a [measurement of your own](../extending/measurements.md).
 
