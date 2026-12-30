@@ -134,6 +134,61 @@ fn the_command_prints_tables_and_writes_the_same_as_json() {
     assert_eq!(first["states"][12]["needed_by"], "gyroscope");
     assert_eq!(first["states"][0]["needed_by"], serde_json::Value::Null);
     assert_eq!(first["measurements"][0]["shows"], serde_json::json!([0, 1, 2]));
+    assert_eq!(first["measurements"][0]["given_by"], "GNSS receiver");
+}
+
+/// A scenario has a vehicle, so its report says which measurements that vehicle gives. A replay's recording isn't read.
+#[test]
+fn a_scenario_says_which_measurements_its_vehicle_gives() {
+    let given = |file: &str| {
+        let reports = read(&example(file)).unwrap();
+        let measurements = reports[0].measurements.iter();
+        measurements.map(|one| (one.name, one.in_scenario)).collect::<Vec<_>>()
+    };
+    let in_scenario = given("simulate.toml");
+    assert!(in_scenario.contains(&("gnss_position", Some(true))), "{in_scenario:?}");
+    assert!(in_scenario.contains(&("position", Some(false))), "{in_scenario:?}");
+    assert!(given("replay.toml").iter().all(|(_, given)| given.is_none()));
+    let printed = read(&example("simulate.toml")).unwrap()[0].to_string();
+    assert!(printed.contains("in the scenario"), "{printed}");
+    assert!(
+        !read(&example("replay.toml")).unwrap()[0]
+            .to_string()
+            .contains("in the scenario")
+    );
+}
+
+/// An assumption needs no sensor, so nothing is said of it. A sensor that the vehicle lacks is named under the table.
+#[test]
+fn a_scenario_names_the_sensors_that_an_estimator_counts_on_in_vain() {
+    let text = fs::read_to_string(example("simulate.toml")).unwrap();
+    let with_more = text.replacen(
+        "kind = \"ekf\"",
+        "kind = \"ekf\"\nbaro = true\nmag = true\nstandstill = true",
+        1,
+    );
+    let folder = folder("counts-on").unwrap();
+    let config = folder.join("scenario.toml");
+    fs::write(&config, with_more).unwrap();
+    let reports = read(&config).unwrap();
+    let answer = |name: &str| {
+        reports[0]
+            .measurements
+            .iter()
+            .find(|one| one.name == name)
+            .unwrap()
+            .in_scenario
+    };
+    assert_eq!(answer("baro_height"), Some(false));
+    assert_eq!(answer("standing_still"), None);
+    let printed = reports[0].to_string();
+    let line = "The vehicle of the scenario has no barometer or magnetometer, so nothing gives this estimator baro_height or \
+                mag_heading.";
+    assert!(printed.contains(line), "{printed}");
+    // Another source than a GNSS receiver is not counted on.
+    assert!(!reports[1].to_string().contains("The vehicle of the scenario"));
+    let json = serde_json::to_value(&reports[0]).unwrap();
+    assert_eq!(json["measurements"][2]["given_by"], "barometer");
 }
 
 #[test]

@@ -56,6 +56,7 @@ pub mod estimator;
 pub mod events;
 pub mod filter;
 pub mod frames;
+pub mod full_state;
 pub mod gnss;
 pub mod heading_search;
 pub mod health;
@@ -104,7 +105,7 @@ pub use ins::{
     CustomMeasurement, CustomUpdate, DelayedHorizonIns, Fused, GateConfig, GravityModel, History, Ins, InsConfig,
     LastingGnssError, NoCustom, OnTime, RestModel, RollbackIns, WithDelayedHorizon, WithRollback,
 };
-pub use layout::{Observation, Observer, StateBlock, StateLayout, StateRow, StateSet};
+pub use layout::{Giver, Observation, Observer, StateBlock, StateLayout, StateRow, StateSet};
 pub use local::{LocalConfig, LocalNavigator};
 pub use mag::MagModel;
 pub use nalgebra;

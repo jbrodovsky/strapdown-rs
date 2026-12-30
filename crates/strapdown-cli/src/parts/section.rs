@@ -398,6 +398,8 @@ pub enum ImuPart {
         errors: ImuErrors,
         /// How good it is, if its file says so.
         grade: Option<ImuGrade>,
+        /// What its file doesn't state.
+        missing: ImuGaps,
     },
 }
 
@@ -420,30 +422,62 @@ impl ImuPart {
     pub fn filter_noise(&self) -> strapdown_physics::ImuFilterNoise {
         match self {
             Self::Model(model) => model.filter_noise(),
-            Self::Own { errors, grade } => errors.filter_noise().completed_by(grade.unwrap_or(ImuGrade::Consumer)),
+            Self::Own { errors, grade, .. } => errors.filter_noise().completed_by(grade.unwrap_or(ImuGrade::Consumer)),
         }
     }
 
-    /// The keys that the file of an own part has nothing for, or zero, although a simulation or a filter could use them. Those of the
-    /// catalogue have none here: `strapdown parts` lists what their datasheets don't say.
+    /// The keys that a simulation or a filter can use, and can do without.
+    pub const OPTIONAL: [&'static str; 7] = [
+        "grade",
+        "accel.range_g",
+        "accel.bias_instability_ug",
+        "accel.bias_walk_ug_per_sqrt_s",
+        "gyro.range_deg_s",
+        "gyro.bias_instability_deg_h",
+        "gyro.bias_walk_deg_h_per_sqrt_s",
+    ];
+
+    /// The keys of [`OPTIONAL`](Self::OPTIONAL) that the file of an own part doesn't state, as
+    /// [`ImuSection::not_stated`] lists them. A number that the file states as zero is no gap. Those of the catalogue
+    /// have none here: `strapdown parts` lists what their datasheets don't say.
     pub fn gaps(&self) -> Vec<&'static str> {
-        let Self::Own { errors, grade } = self else {
-            return Vec::new();
-        };
-        let has_limit = |limit: f64| limit < f64::MAX;
-        let is_there = [
-            ("grade", grade.is_some()),
-            ("accel.range_g", has_limit(errors.accel_limit.value)),
-            ("accel.bias_instability_ug", errors.accel_bias_instability.value > 0.0),
-            ("accel.bias_walk_ug_per_sqrt_s", errors.accel_bias_walk.si() > 0.0),
-            ("gyro.range_deg_s", has_limit(errors.gyro_limit.value)),
-            ("gyro.bias_instability_deg_h", errors.gyro_bias_instability.value > 0.0),
-            ("gyro.bias_walk_deg_h_per_sqrt_s", errors.gyro_bias_walk.si() > 0.0),
-        ];
-        let gaps = is_there.iter().filter(|(_, is_there)| !is_there);
-        gaps.map(|(key, _)| *key).collect()
+        match self {
+            Self::Model(_) => Vec::new(),
+            Self::Own { missing, .. } => missing.keys(),
+        }
     }
 }
+
+/// The keys of [`ImuPart::OPTIONAL`] that the file of an IMU doesn't state.
+///
+/// It is made from the keys and asked by them, so nobody has to know an order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ImuGaps(u8);
+
+impl ImuGaps {
+    /// The gaps of a file that doesn't state these keys, as [`ImuSection::not_stated`] lists them. Keys that aren't among
+    /// [`ImuPart::OPTIONAL`] don't count.
+    pub fn of(not_stated: &[&str]) -> Self {
+        let bits = ImuPart::OPTIONAL.iter().zip(BITS);
+        let missing = bits.filter(|(key, _)| not_stated.contains(key));
+        Self(missing.fold(0, |gaps, (_, bit)| gaps | bit))
+    }
+
+    /// Whether the file doesn't state this `key`.
+    pub fn lacks(self, key: &str) -> bool {
+        self.keys().contains(&key)
+    }
+
+    /// The keys that are missing, in the order of [`ImuPart::OPTIONAL`].
+    pub fn keys(self) -> Vec<&'static str> {
+        let bits = ImuPart::OPTIONAL.into_iter().zip(BITS);
+        let missing = bits.filter(|(_, bit)| self.0 & bit != 0);
+        missing.map(|(key, _)| key).collect()
+    }
+}
+
+/// The bit of each key of [`ImuPart::OPTIONAL`] in an [`ImuGaps`].
+const BITS: [u8; 7] = [1, 2, 4, 8, 16, 32, 64];
 
 impl ImuSection {
     /// The keys of the numbers that it doesn't state.
@@ -542,9 +576,11 @@ impl ImuSection {
             ),
             ..unlimited
         };
+        let not_stated = self.not_stated();
         Ok(ImuPart::Own {
             errors,
             grade: self.grade.map(ImuGrade::from),
+            missing: ImuGaps::of(&not_stated),
         })
     }
 }

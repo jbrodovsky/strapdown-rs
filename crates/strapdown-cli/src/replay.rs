@@ -31,6 +31,7 @@ use std::path::Path;
 
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::{Ekf, Ukf};
+use strapdown::full_state::FullStateEkf;
 use strapdown::nalgebra::Matrix3;
 use strapdown::uom::si::f64::{Length, MagneticFluxDensity, Time};
 use strapdown::uom::si::{length, magnetic_flux_density, time};
@@ -128,16 +129,22 @@ type Search<F, const E: usize, const N: usize> = HeadingSearch<InsByHistory<F, E
 enum InsByKind {
     Ekf(Search<Ekf<NavState15<f64>>, 0, 15>),
     Ukf(Search<Ukf<NavState15<f64>>, 0, 15>),
+    FullStateEkf(Search<FullStateEkf<f64, 0, 15>, 0, 15>),
     AidedEkf(Search<Ekf<NavState19<f64>>, 4, 19>),
     AidedUkf(Search<Ukf<NavState19<f64>>, 4, 19>),
+    AidedFullStateEkf(Search<FullStateEkf<f64, 4, 19>, 4, 19>),
     AirspeedEkf(Search<Ekf<NavState21<f64>>, 6, 21>),
     AirspeedUkf(Search<Ukf<NavState21<f64>>, 6, 21>),
+    AirspeedFullStateEkf(Search<FullStateEkf<f64, 6, 21>, 6, 21>),
     CalibratingEkf(Search<Ekf<NavState33<f64>>, 18, 33>),
     CalibratingUkf(Search<Ukf<NavState33<f64>>, 18, 33>),
+    CalibratingFullStateEkf(Search<FullStateEkf<f64, 18, 33>, 18, 33>),
     CalibratingAidedEkf(Search<Ekf<NavState37<f64>>, 22, 37>),
     CalibratingAidedUkf(Search<Ukf<NavState37<f64>>, 22, 37>),
+    CalibratingAidedFullStateEkf(Search<FullStateEkf<f64, 22, 37>, 22, 37>),
     CalibratingAirspeedEkf(Search<Ekf<NavState39<f64>>, 24, 39>),
     CalibratingAirspeedUkf(Search<Ukf<NavState39<f64>>, 24, 39>),
+    CalibratingAirspeedFullStateEkf(Search<FullStateEkf<f64, 24, 39>, 24, 39>),
 }
 
 impl AnyIns {
@@ -200,7 +207,7 @@ enum Aiding {
 
 impl InsByKind {
     fn new(config: &EstimatorConfig, start: &StartState, ins_config: InsConfig) -> Result<Self, NavError> {
-        use EstimatorKind::{Ekf, Ukf};
+        use EstimatorKind::{Ekf, FullStateEkf, Ukf};
         let kind = config.kind;
         let aiding = if config.airspeed {
             Aiding::Airspeed
@@ -213,19 +220,35 @@ impl InsByKind {
             match (aiding, kind) {
                 (Aiding::None, Ekf) => Self::CalibratingEkf(search(config, start, ins_config, ekf)?),
                 (Aiding::None, Ukf) => Self::CalibratingUkf(search(config, start, ins_config, ukf)?),
+                (Aiding::None, FullStateEkf) => {
+                    Self::CalibratingFullStateEkf(search(config, start, ins_config, full_state_ekf)?)
+                }
                 (Aiding::BaroAndMag, Ekf) => Self::CalibratingAidedEkf(search(config, start, ins_config, ekf)?),
                 (Aiding::BaroAndMag, Ukf) => Self::CalibratingAidedUkf(search(config, start, ins_config, ukf)?),
+                (Aiding::BaroAndMag, FullStateEkf) => {
+                    Self::CalibratingAidedFullStateEkf(search(config, start, ins_config, full_state_ekf)?)
+                }
                 (Aiding::Airspeed, Ekf) => Self::CalibratingAirspeedEkf(search(config, start, ins_config, ekf)?),
                 (Aiding::Airspeed, Ukf) => Self::CalibratingAirspeedUkf(search(config, start, ins_config, ukf)?),
+                (Aiding::Airspeed, FullStateEkf) => {
+                    Self::CalibratingAirspeedFullStateEkf(search(config, start, ins_config, full_state_ekf)?)
+                }
             }
         } else {
             match (aiding, kind) {
                 (Aiding::None, Ekf) => Self::Ekf(search(config, start, ins_config, ekf)?),
                 (Aiding::None, Ukf) => Self::Ukf(search(config, start, ins_config, ukf)?),
+                (Aiding::None, FullStateEkf) => Self::FullStateEkf(search(config, start, ins_config, full_state_ekf)?),
                 (Aiding::BaroAndMag, Ekf) => Self::AidedEkf(search(config, start, ins_config, ekf)?),
                 (Aiding::BaroAndMag, Ukf) => Self::AidedUkf(search(config, start, ins_config, ukf)?),
+                (Aiding::BaroAndMag, FullStateEkf) => {
+                    Self::AidedFullStateEkf(search(config, start, ins_config, full_state_ekf)?)
+                }
                 (Aiding::Airspeed, Ekf) => Self::AirspeedEkf(search(config, start, ins_config, ekf)?),
                 (Aiding::Airspeed, Ukf) => Self::AirspeedUkf(search(config, start, ins_config, ukf)?),
+                (Aiding::Airspeed, FullStateEkf) => {
+                    Self::AirspeedFullStateEkf(search(config, start, ins_config, full_state_ekf)?)
+                }
             }
         })
     }
@@ -234,16 +257,22 @@ impl InsByKind {
         match self {
             Self::Ekf(ins) => layout_of(ins),
             Self::Ukf(ins) => layout_of(ins),
+            Self::FullStateEkf(ins) => layout_of(ins),
             Self::AidedEkf(ins) => layout_of(ins),
             Self::AidedUkf(ins) => layout_of(ins),
+            Self::AidedFullStateEkf(ins) => layout_of(ins),
             Self::AirspeedEkf(ins) => layout_of(ins),
             Self::AirspeedUkf(ins) => layout_of(ins),
+            Self::AirspeedFullStateEkf(ins) => layout_of(ins),
             Self::CalibratingEkf(ins) => layout_of(ins),
             Self::CalibratingUkf(ins) => layout_of(ins),
+            Self::CalibratingFullStateEkf(ins) => layout_of(ins),
             Self::CalibratingAidedEkf(ins) => layout_of(ins),
             Self::CalibratingAidedUkf(ins) => layout_of(ins),
+            Self::CalibratingAidedFullStateEkf(ins) => layout_of(ins),
             Self::CalibratingAirspeedEkf(ins) => layout_of(ins),
             Self::CalibratingAirspeedUkf(ins) => layout_of(ins),
+            Self::CalibratingAirspeedFullStateEkf(ins) => layout_of(ins),
         }
     }
 
@@ -251,16 +280,22 @@ impl InsByKind {
         match self {
             Self::Ekf(ins) => bias_covariances_of(ins),
             Self::Ukf(ins) => bias_covariances_of(ins),
+            Self::FullStateEkf(ins) => bias_covariances_of(ins),
             Self::AidedEkf(ins) => bias_covariances_of(ins),
             Self::AidedUkf(ins) => bias_covariances_of(ins),
+            Self::AidedFullStateEkf(ins) => bias_covariances_of(ins),
             Self::AirspeedEkf(ins) => bias_covariances_of(ins),
             Self::AirspeedUkf(ins) => bias_covariances_of(ins),
+            Self::AirspeedFullStateEkf(ins) => bias_covariances_of(ins),
             Self::CalibratingEkf(ins) => bias_covariances_of(ins),
             Self::CalibratingUkf(ins) => bias_covariances_of(ins),
+            Self::CalibratingFullStateEkf(ins) => bias_covariances_of(ins),
             Self::CalibratingAidedEkf(ins) => bias_covariances_of(ins),
             Self::CalibratingAidedUkf(ins) => bias_covariances_of(ins),
+            Self::CalibratingAidedFullStateEkf(ins) => bias_covariances_of(ins),
             Self::CalibratingAirspeedEkf(ins) => bias_covariances_of(ins),
             Self::CalibratingAirspeedUkf(ins) => bias_covariances_of(ins),
+            Self::CalibratingAirspeedFullStateEkf(ins) => bias_covariances_of(ins),
         }
     }
 
@@ -268,16 +303,22 @@ impl InsByKind {
         match self {
             Self::Ekf(ins) => ins,
             Self::Ukf(ins) => ins,
+            Self::FullStateEkf(ins) => ins,
             Self::AidedEkf(ins) => ins,
             Self::AidedUkf(ins) => ins,
+            Self::AidedFullStateEkf(ins) => ins,
             Self::AirspeedEkf(ins) => ins,
             Self::AirspeedUkf(ins) => ins,
+            Self::AirspeedFullStateEkf(ins) => ins,
             Self::CalibratingEkf(ins) => ins,
             Self::CalibratingUkf(ins) => ins,
+            Self::CalibratingFullStateEkf(ins) => ins,
             Self::CalibratingAidedEkf(ins) => ins,
             Self::CalibratingAidedUkf(ins) => ins,
+            Self::CalibratingAidedFullStateEkf(ins) => ins,
             Self::CalibratingAirspeedEkf(ins) => ins,
             Self::CalibratingAirspeedUkf(ins) => ins,
+            Self::CalibratingAirspeedFullStateEkf(ins) => ins,
         }
     }
 
@@ -285,16 +326,22 @@ impl InsByKind {
         match self {
             Self::Ekf(ins) => ins,
             Self::Ukf(ins) => ins,
+            Self::FullStateEkf(ins) => ins,
             Self::AidedEkf(ins) => ins,
             Self::AidedUkf(ins) => ins,
+            Self::AidedFullStateEkf(ins) => ins,
             Self::AirspeedEkf(ins) => ins,
             Self::AirspeedUkf(ins) => ins,
+            Self::AirspeedFullStateEkf(ins) => ins,
             Self::CalibratingEkf(ins) => ins,
             Self::CalibratingUkf(ins) => ins,
+            Self::CalibratingFullStateEkf(ins) => ins,
             Self::CalibratingAidedEkf(ins) => ins,
             Self::CalibratingAidedUkf(ins) => ins,
+            Self::CalibratingAidedFullStateEkf(ins) => ins,
             Self::CalibratingAirspeedEkf(ins) => ins,
             Self::CalibratingAirspeedUkf(ins) => ins,
+            Self::CalibratingAirspeedFullStateEkf(ins) => ins,
         }
     }
 }
@@ -352,6 +399,14 @@ fn ekf<const E: usize, const N: usize>(
 ) -> Result<Ekf<NavState<f64, E, N>>, NavError> {
     let covariance = Dense::new(start.covariance_with(calibration)?)?;
     Ok(Ekf::new(start.mean(), covariance)?.with_covariance_reset(true))
+}
+
+fn full_state_ekf<const E: usize, const N: usize>(
+    start: &StartState,
+    calibration: &CalibrationSigmas,
+) -> Result<FullStateEkf<f64, E, N>, NavError> {
+    let covariance = Dense::new(start.covariance_with(calibration)?)?;
+    Ok(FullStateEkf::new(start.mean(), covariance)?)
 }
 
 fn ukf<const E: usize, const N: usize>(

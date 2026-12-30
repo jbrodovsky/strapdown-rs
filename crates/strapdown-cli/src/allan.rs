@@ -106,6 +106,11 @@ pub enum Amount<T = f64> {
     ),
 }
 
+/// The floor that a bias instability gives an Allan deviation: `0.664` times it, by IEEE Std 952.
+pub fn floor_of(instability: f64) -> f64 {
+    instability * (2.0 * LN_2 / PI).sqrt()
+}
+
 impl<T> Amount<T> {
     /// The same with the number that `convert` makes of its own, such as one with a unit.
     pub fn map<U>(self, convert: impl FnOnce(T) -> U) -> Amount<U> {
@@ -252,10 +257,7 @@ impl AllanFit {
     ///
     /// A datasheet calls this floor the bias instability, or the in-run bias stability, and so does a simulated IMU.
     pub fn floor(&self) -> Option<f64> {
-        self.noise
-            .instability
-            .found()
-            .map(|instability| instability * (2.0 * LN_2 / PI).sqrt())
+        self.noise.instability.found().map(floor_of)
     }
 
     /// The Allan deviation at `time` that the three kinds have together, in the signal's unit.

@@ -65,5 +65,55 @@ class Runs(unittest.TestCase):
         self.assertEqual(run["ticks_all"], [1250, 4948000, 31871])
 
 
+class Baseline(unittest.TestCase):
+    def run_with(self, **numbers):
+        return {"name": "one-f64-on-time-at-once", **{key: 1000 for key in report.COMPARED}, **numbers}
+
+    def test_numbers_within_the_tolerance_pass(self):
+        baseline = report.baseline_of([self.run_with()])
+        runs = [self.run_with(instructions_worst=1010, instructions_mean=990, stack_bytes_to_step=970)]
+        self.assertEqual(report.off_the_baseline(runs, baseline), [])
+
+    def test_a_number_that_got_worse_is_named(self):
+        baseline = report.baseline_of([self.run_with()])
+        lines = report.off_the_baseline([self.run_with(instructions_worst=1011)], baseline)
+        expected = "one-f64-on-time-at-once: the worst step is 1,011, 1.1% more than the 1,000 of the baseline."
+        self.assertEqual(lines, [expected])
+
+    def test_a_size_may_move_more_than_a_count_of_instructions(self):
+        baseline = report.baseline_of([self.run_with()])
+        self.assertEqual(report.off_the_baseline([self.run_with(navigation_bytes=1030)], baseline), [])
+        lines = report.off_the_baseline([self.run_with(navigation_bytes=1031)], baseline)
+        expected = "one-f64-on-time-at-once: the navigation is 1,031, 3.1% more than the 1,000 of the baseline."
+        self.assertEqual(lines, [expected])
+
+    def test_a_baseline_of_zero_is_named_without_a_share(self):
+        baseline = report.baseline_of([self.run_with(stack_bytes_to_start=0)])
+        self.assertEqual(report.off_the_baseline([self.run_with(stack_bytes_to_start=0)], baseline), [])
+        lines = report.off_the_baseline([self.run_with(stack_bytes_to_start=8)], baseline)
+        expected = "one-f64-on-time-at-once: the stack to start is 8, and was 0 in the baseline."
+        self.assertEqual(lines, [expected])
+
+    def test_a_number_that_got_better_asks_for_a_new_baseline_too(self):
+        baseline = report.baseline_of([self.run_with()])
+        lines = report.off_the_baseline([self.run_with(flash_bytes_of_the_navigation=900)], baseline)
+        expected = "one-f64-on-time-at-once: the flash is 900, 10.0% less than the 1,000 of the baseline."
+        self.assertEqual(lines, [expected])
+
+    def test_a_run_and_a_baseline_need_each_other(self):
+        lines = report.off_the_baseline([self.run_with()], {"three-f32-on-time-spread": {}})
+        expected = [
+            "three-f32-on-time-spread: is in the baseline and was not measured.",
+            "one-f64-on-time-at-once: has no baseline.",
+        ]
+        self.assertEqual(lines, expected)
+
+    def test_the_baseline_in_the_repository_has_every_run_and_number(self):
+        baseline = report.json.loads(report.BASELINE.read_text())
+        self.assertEqual(list(baseline), report.ORDER)
+        for numbers in baseline.values():
+            self.assertEqual(list(numbers), list(report.COMPARED))
+
+
 if __name__ == "__main__":
     unittest.main()

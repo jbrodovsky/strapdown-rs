@@ -15,7 +15,8 @@ use strapdown_cli::config::{EstimatorConfig, ReplayConfig, Source};
 use strapdown_cli::files::write_json;
 use strapdown_cli::import::{self, ImportError, ImportSummary, SensorLoggerOptions, Stamps, TableOptions};
 use strapdown_cli::log::repair;
-use strapdown_cli::noise::report::{CurveReport, ImuReport};
+use strapdown_cli::noise::points::PointsUnit;
+use strapdown_cli::noise::report::{CurveReport, ImuReport, PointsReport};
 use strapdown_cli::noise::{self, ImuAllan};
 use strapdown_cli::parts::{Parts, PartsReport};
 use strapdown_cli::replay::{Summary, run, summary_table};
@@ -115,6 +116,42 @@ enum OtherNavigator {
     Planar,
 }
 
+/// The units that points of a plot can have.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum UnitOfPoints {
+    /// Of a gyroscope.
+    #[value(name = "deg/h")]
+    DegreesPerHour,
+    /// Of a gyroscope.
+    #[value(name = "deg/s")]
+    DegreesPerSecond,
+    /// Of a gyroscope.
+    #[value(name = "rad/s")]
+    RadiansPerSecond,
+    /// Of an accelerometer: millionths of standard gravity.
+    #[value(name = "ug")]
+    MicroG,
+    /// Of an accelerometer: thousandths of standard gravity.
+    #[value(name = "mg")]
+    MilliG,
+    /// Of an accelerometer.
+    #[value(name = "m/s^2")]
+    MetersPerSecondSquared,
+}
+
+impl From<UnitOfPoints> for PointsUnit {
+    fn from(unit: UnitOfPoints) -> Self {
+        match unit {
+            UnitOfPoints::DegreesPerHour => Self::DegreesPerHour,
+            UnitOfPoints::DegreesPerSecond => Self::DegreesPerSecond,
+            UnitOfPoints::RadiansPerSecond => Self::RadiansPerSecond,
+            UnitOfPoints::MicroG => Self::MicroG,
+            UnitOfPoints::MilliG => Self::MilliG,
+            UnitOfPoints::MetersPerSecondSquared => Self::MetersPerSecondSquared,
+        }
+    }
+}
+
 #[derive(Debug, Args)]
 struct NoiseArguments {
     /// The recording: a folder of the Sensor Logger app, which needs no GNSS fix, or a log.
@@ -126,6 +163,9 @@ struct NoiseArguments {
     /// `uncertainty` can say how well each could be read, as a share of it [default: 0.1].
     #[arg(long, value_name = "FILE.csv", conflicts_with = "recording")]
     points: Option<PathBuf>,
+    /// The unit of the deviations of the points. With it, the lines for a config and for a parts file are printed too.
+    #[arg(long, value_name = "UNIT")]
+    unit: Option<UnitOfPoints>,
     /// Also write the Allan deviation and what was found in it to this file, replacing any file there.
     #[arg(long, value_name = "FILE.json")]
     json: Option<PathBuf>,
@@ -357,11 +397,24 @@ fn find_noise(arguments: &NoiseArguments) -> Result<Done, Box<dyn Error>> {
     let json = arguments.json.as_deref();
     if let Some(file) = &arguments.points {
         let curve = noise::points::read(file)?;
-        json.map_or(Ok(()), |json| write_json(json, &CurveReport::from(&curve)))?;
+        let unit = arguments.unit.map(PointsUnit::from);
+        let report = PointsReport {
+            unit: unit.map(PointsUnit::name),
+            curve: CurveReport::from(&curve),
+        };
+        json.map_or(Ok(()), |json| write_json(json, &report))?;
+        let settings = unit.map(|unit| format!("\n{}", curve.settings(unit)));
         return Ok(Done {
-            results: curve.to_string(),
+            results: curve.to_string() + &settings.unwrap_or_default(),
             warnings: Vec::new(),
         });
+    }
+    // `requires = "points"` doesn't do this: clap drops a requirement that conflicts with an argument that is there.
+    if arguments.unit.is_some() {
+        refuse(
+            ErrorKind::ArgumentConflict,
+            "--unit is for the points of --points: a recording has its units",
+        );
     }
     // Clap has made sure that it is there.
     let Some(recording) = &arguments.recording else {
