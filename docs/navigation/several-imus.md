@@ -82,6 +82,10 @@ of the same type. A wrong GNSS fix isn't found either, since all filters get it.
 Each INS takes as much time and memory as one on its own. [Firmware](../extending/firmware.md#what-it-costs) has the
 numbers of one, two and three on a Cortex-M7.
 
+A `RedundantIns` can own its INS, as in the example, or borrow them: `RedundantIns<&mut I, 2>`. On a microcontroller,
+[borrow them](../extending/firmware.md#where-each-ins-stays), or the start needs the stack for all of them several times
+over.
+
 ### The longest step
 
 A GNSS fix is what an INS needs the longest for, and all of them fuse it in the same step. Three with `f64` then need

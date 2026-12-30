@@ -4,7 +4,7 @@ use core::mem::size_of;
 
 use strapdown::{NavError, SensorEvent, StartState};
 
-pub(crate) use chosen::{Navigation, OneIns, build, handle};
+pub(crate) use chosen::{Navigation, OneIns, handle, join, one};
 
 /// How many IMUs the vehicle has, and so how many INS run.
 pub(crate) const IMUS: u8 = if cfg!(feature = "three") {
@@ -15,8 +15,37 @@ pub(crate) const IMUS: u8 = if cfg!(feature = "three") {
     1
 };
 
+/// Where each INS stays, as in the statics of a firmware. What navigates has references to them.
+pub(crate) type Slots = [Option<OneIns>; IMUS as usize];
+
+/// The slots before the start.
+pub(crate) fn slots() -> Slots {
+    core::array::from_fn(|_| None)
+}
+
 /// The bytes of one INS and of all of the navigation.
-pub(crate) const SIZES: (usize, usize) = (size_of::<OneIns>(), size_of::<Navigation>());
+pub(crate) const SIZES: (usize, usize) = (
+    size_of::<OneIns>(),
+    size_of::<Slots>().saturating_add(size_of::<Navigation<'static>>()),
+);
+
+/// The error of a slot that is empty when it is needed.
+const EMPTY: NavError = NavError::Invalid {
+    what: "navigation: not built",
+};
+
+/// Starts each INS in its slot. Never inlined, so that the stack it needs can be measured apart.
+///
+/// # Errors
+///
+/// Returns the [`NavError`] of the start, the filter or the INS.
+#[inline(never)]
+pub(crate) fn build(slots: &mut Slots, start: &StartState) -> Result<(), NavError> {
+    for slot in slots {
+        *slot = Some(one(start)?);
+    }
+    Ok(())
+}
 
 /// What this build navigates with, as the report names it: how many INS, their numbers, their history, and when
 /// they take in a fix.
@@ -44,27 +73,37 @@ mod chosen {
 
     use strapdown::Micros;
 
-    use super::{Fused, NavError, SensorEvent, StartState};
+    use super::{EMPTY, Fused, NavError, SensorEvent, Slots, StartState};
 
-    /// No navigation.
-    pub(crate) struct Nothing;
+    /// No navigation: it only counts the events.
+    pub(crate) struct Nothing(u32);
 
-    /// Nothing, which takes no bytes.
+    /// Nothing but a number.
     pub(crate) type OneIns = Nothing;
-    /// Nothing, which takes no bytes.
-    pub(crate) type Navigation = Nothing;
+    /// Nothing but a number.
+    pub(crate) struct Navigation<'a>(&'a mut Nothing);
 
     /// Starts nothing, but looks at the start as an INS does.
     ///
     /// # Errors
     ///
     /// Returns [`NavError::Invalid`] if the start isn't at time zero.
-    #[inline(never)]
-    pub(crate) fn build(start: &StartState) -> Result<Navigation, NavError> {
+    pub(crate) fn one(start: &StartState) -> Result<OneIns, NavError> {
         if start.time != Micros(0) {
             return Err(NavError::Invalid { what: "start time" });
         }
-        Ok(Nothing)
+        Ok(Nothing(0))
+    }
+
+    /// What navigates: nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NavError::Invalid`] if the slot is empty.
+    #[inline(never)]
+    pub(crate) fn join(slots: &mut Slots) -> Result<Navigation<'_>, NavError> {
+        let [only] = slots;
+        only.as_mut().map(Navigation).ok_or(EMPTY)
     }
 
     /// Looks at the event, so that the sensors still have to make it, and says that all was fused.
@@ -72,7 +111,13 @@ mod chosen {
     /// # Errors
     ///
     /// Returns [`NavError::Invalid`] if the event was measured after it was there.
-    pub(crate) fn handle(_: &mut Navigation, event: &SensorEvent, fused: &mut Fused) -> Result<(), NavError> {
+    pub(crate) fn handle(
+        navigation: &mut Navigation<'_>,
+        event: &SensorEvent,
+        fused: &mut Fused,
+    ) -> Result<(), NavError> {
+        let Navigation(Nothing(events)) = navigation;
+        *events = events.saturating_add(1);
         if black_box(event).available_at < event.measured_at {
             return Err(NavError::Invalid { what: "event times" });
         }
@@ -91,7 +136,7 @@ mod chosen {
         LastingGnssError, MagBiasWalk, MeasurementKind, MeasurementReport, NavState19, Outcome, WindWalk,
     };
 
-    use super::{Fused, NavError, SensorEvent, StartState};
+    use super::{EMPTY, Fused, NavError, SensorEvent, Slots, StartState};
     use crate::rest::magnetic_field;
 
     /// The numbers of the error state and its covariance.
@@ -119,15 +164,15 @@ mod chosen {
     #[cfg(feature = "delayed")]
     pub(crate) type OneIns = strapdown::DelayedHorizonIns<Filter, Number, 4, 19, 24, 16>;
 
-    /// All of the navigation.
+    /// What navigates: the one INS, or a choice between them.
     #[cfg(not(any(feature = "two", feature = "three")))]
-    pub(crate) type Navigation = OneIns;
-    /// All of the navigation.
+    pub(crate) struct Navigation<'a>(&'a mut OneIns);
+    /// What navigates: the one INS, or a choice between them.
     #[cfg(all(feature = "two", not(feature = "three")))]
-    pub(crate) type Navigation = strapdown::RedundantIns<OneIns, 1>;
-    /// All of the navigation.
+    pub(crate) type Navigation<'a> = strapdown::RedundantIns<&'a mut OneIns, 1>;
+    /// What navigates: the one INS, or a choice between them.
     #[cfg(feature = "three")]
-    pub(crate) type Navigation = strapdown::RedundantIns<OneIns, 2>;
+    pub(crate) type Navigation<'a> = strapdown::RedundantIns<&'a mut OneIns, 2>;
 
     /// The settings of each INS: the noise of a BMI088, and a magnetic field that is known.
     fn config() -> InsConfig {
@@ -146,7 +191,12 @@ mod chosen {
         }
     }
 
-    fn one(start: &StartState) -> Result<OneIns, NavError> {
+    /// Starts one INS.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`NavError`] of the start, the filter or the INS.
+    pub(crate) fn one(start: &StartState) -> Result<OneIns, NavError> {
         let covariance = Dense::new(start.covariance()?)?;
         let filter: Filter = Ekf::new(start.mean(), covariance)?;
         let ins = Ins::new(filter, start.time, config())?;
@@ -155,23 +205,35 @@ mod chosen {
         Ok(ins)
     }
 
-    /// Starts the navigation. Never inlined, so that the stack it needs can be measured apart.
+    /// What navigates by the INS in the slots. Never inlined, so that the stack it needs can be measured apart.
     ///
     /// # Errors
     ///
-    /// Returns the [`NavError`] of the start, the filter or the INS.
+    /// Returns [`NavError::Invalid`] if a slot is empty, and the error of the [`RedundantIns`](strapdown::RedundantIns).
     #[inline(never)]
-    pub(crate) fn build(start: &StartState) -> Result<Navigation, NavError> {
-        let first = one(start)?;
+    pub(crate) fn join(slots: &mut Slots) -> Result<Navigation<'_>, NavError> {
         #[cfg(any(feature = "two", feature = "three"))]
-        let first = {
-            let spares = core::array::from_fn(|_| first.clone());
-            let config = strapdown::RedundancyConfig {
-                spread_fixes: cfg!(feature = "spread"),
-                ..strapdown::RedundancyConfig::default()
-            };
-            Navigation::new(first, spares, config)?
+        let config = strapdown::RedundancyConfig {
+            spread_fixes: cfg!(feature = "spread"),
+            ..strapdown::RedundancyConfig::default()
         };
+        #[cfg(not(any(feature = "two", feature = "three")))]
+        let [first] = slots;
+        #[cfg(all(feature = "two", not(feature = "three")))]
+        let [first, second] = slots;
+        #[cfg(feature = "three")]
+        let [first, second, third] = slots;
+        let first = first.as_mut().ok_or(EMPTY)?;
+        #[cfg(not(any(feature = "two", feature = "three")))]
+        let first = Navigation(first);
+        #[cfg(all(feature = "two", not(feature = "three")))]
+        let first = Navigation::new(first, [second.as_mut().ok_or(EMPTY)?], config)?;
+        #[cfg(feature = "three")]
+        let first = Navigation::new(
+            first,
+            [second.as_mut().ok_or(EMPTY)?, third.as_mut().ok_or(EMPTY)?],
+            config,
+        )?;
         Ok(first)
     }
 
@@ -180,7 +242,13 @@ mod chosen {
     /// # Errors
     ///
     /// Returns the [`NavError`] of the navigation.
-    pub(crate) fn handle(navigation: &mut Navigation, event: &SensorEvent, fused: &mut Fused) -> Result<(), NavError> {
+    pub(crate) fn handle(
+        navigation: &mut Navigation<'_>,
+        event: &SensorEvent,
+        fused: &mut Fused,
+    ) -> Result<(), NavError> {
+        #[cfg(not(any(feature = "two", feature = "three")))]
+        let Navigation(navigation) = navigation;
         navigation.handle(event, &mut |report| count(fused, &report))
     }
 

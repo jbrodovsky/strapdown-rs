@@ -213,8 +213,8 @@ def markdown(nothing, runs):
         "",
         f"The flash is that of the firmware less the {kilobytes(nothing['flash_bytes'])} kB of one without navigation. "
         "The navigation is what a firmware",
-        "keeps in a static. Held is the stack of the function that builds the navigation, less that of the firmware without",
-        "navigation: it has the navigation itself, and every copy that building it leaves there. The two stacks are what was",
+        "keeps in a static. Held is the stack of the function that keeps the navigation, less that of the firmware without",
+        "navigation: the slots of the INS, and what chooses between them. The two stacks are what was",
         "used below that. The last column is what is held and the deeper of the two stacks.",
         "",
         "| INS | Numbers | History | Fixes | Flash, kB | Navigation, kB | Held, kB | Stack to start, kB "
@@ -258,6 +258,9 @@ def main():
     too_slow = [run["name"] for run in runs if run["instructions_worst"] > BUDGET["cycles_per_step"]]
     if too_slow:
         sys.exit(f"The worst step is over the budget of {BUDGET['cycles_per_step']} instructions: {', '.join(too_slow)}")
+    too_large = [run["name"] for run in runs if run["ram_bytes"] > BUDGET["ram_bytes"]]
+    if too_large:
+        sys.exit(f"What is held and the stack are over the budget of {BUDGET['ram_bytes']} bytes: {', '.join(too_large)}")
 
 
 if __name__ == "__main__":

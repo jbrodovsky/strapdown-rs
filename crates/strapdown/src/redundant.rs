@@ -313,6 +313,9 @@ impl<I: Estimator, const SPARES: usize> RedundantIns<I, SPARES> {
     }
 
     /// The estimator of `imu`, or `None` if there is no such IMU.
+    ///
+    /// If the estimators are [borrowed](Estimator#impl-Estimator-for-&mut+I), `I` is `&mut` an estimator, and this is a
+    /// reference to that. Its functions can be called on it all the same.
     pub fn estimator(&self, imu: ImuId) -> Option<&I> {
         self.lane(imu).map(|lane| &lane.estimator)
     }
