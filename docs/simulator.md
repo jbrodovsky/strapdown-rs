@@ -66,6 +66,11 @@ it doesn't. `filter_noise()` then takes the walk of its grade. `unstated_terms()
 [the curve of a recording](tool/noise.md#the-curve-as-data), and you see where the numbers are wrong. `filter_noise()` has the same function, for
 the IMU that the filter believes in.
 
+The curves can be laid over each other, but one number can't be copied: `gyro_bias_instability` and `accel_bias_instability`
+are the floor of the curve, as on a datasheet. The `bias_instability` that `strapdown noise` fits is the $B$ of IEEE Std 952,
+which is 1.5 times the floor. Its report has the [`floor`](tool/noise.md#from-the-plot-in-a-datasheet) too, and that is
+the number for here.
+
 ## Grades of IMU
 
 Often the question isn't which part to take, but how good it has to be. `ImuGrade` has a typical IMU of each of the five classes that the trade
