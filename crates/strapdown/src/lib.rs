@@ -15,7 +15,7 @@
 //! ([`SensorEvent`]), the sources that they come from ([`SensorSource`]) and those that can be flown
 //! ([`Plant`]), the starting state ([`StartState`]), a detector of vehicles that stand still ([`Standstill`]), the
 //! alignment that finds the starting state of one ([`Alignment`]), an inertial navigation system that runs any
-//! Gaussian filter from `estimate` on those events ([`Ins`]), also with measurements that this library doesn't know ([`CustomMeasurement`]), one such system for each IMU of a vehicle ([`RedundantIns`]), a judge of what in its solution can be trusted
+//! Gaussian filter from `estimate` on those events ([`Ins`]), also with measurements that this library doesn't know ([`CustomMeasurement`]), one such system for each IMU of a vehicle ([`RedundantIns`]) or for each aiding sensor ([`FederatedIns`]), a judge of what in its solution can be trusted
 //! ([`NavHealth`]) and the error type ([`NavError`]).
 //!
 //! For a vehicle on flat ground, a [`PlanarNavigator`] does without an IMU. It goes by whatever shows how the vehicle
@@ -54,6 +54,7 @@ pub mod earth;
 pub mod error;
 pub mod estimator;
 pub mod events;
+pub mod federated;
 pub mod filter;
 pub mod frames;
 pub mod full_state;
@@ -95,6 +96,7 @@ pub use events::{
     AirspeedSample, BaroSample, HeadingFix, ImuId, MagSample, OdometrySample, Plant, PositionFix, RangeSample, Reading,
     SensorEvent, SensorSample, SensorSource, SourceId, SpareImuSample, VelocityFix, WaterSpeedSample,
 };
+pub use federated::{FederatedIns, FederationConfig, HeardBy, Sensor};
 pub use filter::InsFilter;
 pub use frames::{Body, Ecef, Frame, Ltp, Ned, NorthEastDown, RollPitchHeading, Rot, TangentPlane, Vec3};
 pub use gnss::{

@@ -31,7 +31,7 @@ Every part is a type parameter, so a swap is a change of one line, and costs not
 | Part | Trait | What is there |
 |---|---|---|
 | Filter in the `Ins` | `InsFilter` | any Gaussian filter of [estimate](https://jbrodovsky.github.io/estimate/), such as `Ekf` and `Ukf` |
-| Estimator | `Estimator` | `Ins`, `RedundantIns` for [several IMUs](../navigation/several-imus.md), `PlanarNavigator` for [flat ground](../navigation/flat-ground.md) and `LocalNavigator` for [a room](../navigation/room.md) |
+| Estimator | `Estimator` | `Ins`, `RedundantIns` for [several IMUs](../navigation/several-imus.md), `FederatedIns` with [a filter for each sensor](../navigation/federated.md), `PlanarNavigator` for [flat ground](../navigation/flat-ground.md) and `LocalNavigator` for [a room](../navigation/room.md) |
 | Simulated vehicle | `Airframe` | `Multirotor`, `Aerosonde` |
 
 [Estimators of your own](../extending/parts.md) shows how to add one.
