@@ -662,7 +662,9 @@ const ALL_EXTRA: u16 = blocks::BARO_BIAS | blocks::MAG_BIAS | blocks::WIND | blo
 /// An EKF with the mean and the covariance of the start for a state with a list of blocks.
 fn listed_ekf<const E: usize, const N: usize, const B: u16>() -> Ekf<NavState<f64, E, N, B>> {
     let mean = start().mean_with_blocks();
-    let covariance = start().covariance_of(&mean, &BlockSigmas::default()).unwrap();
+    let covariance = start()
+        .covariance_with_blocks::<f64, N, B>(&BlockSigmas::default())
+        .unwrap();
     Ekf::new(mean, Dense::new(covariance).unwrap()).unwrap()
 }
 
@@ -744,8 +746,7 @@ fn an_ins_on_a_list_of_the_standard_blocks_has_the_same_covariance() {
     let standard: Ekf<NavState39<f64>> =
         Ekf::new(start().mean(), Dense::new(start().covariance().unwrap()).unwrap()).unwrap();
     let mut standard = Ins::new(standard, start().time, aided_config()).unwrap();
-    let mut listed: Ins<Ekf<Listed>, f64, 24, 39, _, _, 4, { blocks::ACCEL_BIAS | blocks::GYRO_BIAS | ALL_EXTRA }> =
-        Ins::new(listed_ekf(), start().time, aided_config()).unwrap();
+    let mut listed: Ins<Ekf<Listed>, f64, 24, 39> = Ins::new(listed_ekf(), start().time, aided_config()).unwrap();
     handle_all(&mut standard, &short_flight());
     handle_all(&mut listed, &short_flight());
     assert_eq!(

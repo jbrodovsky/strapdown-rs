@@ -447,16 +447,15 @@ impl StartState {
         Ok(covariance.map(narrow))
     }
 
-    /// As [`covariance_with`](Self::covariance_with), for a state with a [list of blocks](crate::blocks): the covariance
-    /// that goes with this `mean`, which says what the blocks are. A block that isn't there needs no deviation, but all
-    /// of [`StartSigmas`] and of `blocks` are checked.
+    /// As [`covariance_with`](Self::covariance_with), for a state with the [list of blocks](crate::blocks) `B`: the twin
+    /// of [`mean_with_blocks`](Self::mean_with_blocks). A block that isn't there needs no deviation, but all of
+    /// [`StartSigmas`] and of `blocks` are checked.
     ///
     /// # Errors
     ///
     /// Those of [`covariance_with`](Self::covariance_with), also for the deviations of `blocks`.
-    pub fn covariance_of<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+    pub fn covariance_with_blocks<T: RealField + Copy, const N: usize, const B: u16>(
         &self,
-        _mean: &NavState<T, E, N, B>,
         blocks: &BlockSigmas,
     ) -> Result<SMatrix<T, N, N>, NavError> {
         self.sigmas.check()?;
@@ -739,12 +738,16 @@ mod tests {
         use crate::{BlockSigmas, NavState, blocks};
         let start = start_at(place(45.0, 10.0, 100.0));
         let mean: NavState<f64, 3, 15, { blocks::GYRO_BIAS | blocks::GNSS_LEVER_ARM }> = start.mean_with_blocks();
-        let default = start.covariance_of(&mean, &BlockSigmas::default()).unwrap();
+        let default = start
+            .covariance_with_blocks::<f64, 15, { blocks::GYRO_BIAS | blocks::GNSS_LEVER_ARM }>(&BlockSigmas::default())
+            .unwrap();
         let ruler = BlockSigmas {
             gnss_lever_arm: Length::new::<length::centimeter>(2.0),
             ..BlockSigmas::default()
         };
-        let measured = start.covariance_of(&mean, &ruler).unwrap();
+        let measured = start
+            .covariance_with_blocks::<f64, 15, { blocks::GYRO_BIAS | blocks::GNSS_LEVER_ARM }>(&ruler)
+            .unwrap();
         for state in 12..15 {
             assert!((default[(state, state)] - 0.01_f64).abs() < 1e-15);
             assert!((measured[(state, state)] - 4e-4_f64).abs() < 1e-15);
@@ -755,7 +758,7 @@ mod tests {
             ..BlockSigmas::default()
         };
         assert!(matches!(
-            start.covariance_of(&mean, &negative),
+            start.covariance_with_blocks::<f64, 15, { blocks::GYRO_BIAS | blocks::GNSS_LEVER_ARM }>(&negative),
             Err(NavError::Invalid { .. })
         ));
     }

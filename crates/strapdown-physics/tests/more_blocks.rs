@@ -210,7 +210,9 @@ fn a_filter_with_the_scale_errors_of_the_gyroscope_alone_finds_them() {
         gyro_scale: Ratio::new::<ratio::percent>(2.0),
         ..CalibrationSigmas::default()
     };
-    let covariance = start.covariance_of(&mean, &sigmas.into()).unwrap();
+    let covariance = start
+        .covariance_with_blocks::<f64, 18, WITH_GYRO_SCALE>(&sigmas.into())
+        .unwrap();
     let filter = Ekf::new(mean, Dense::new(covariance).unwrap()).unwrap();
     let mut ins = Ins::new(filter, start.time, config()).unwrap();
     for time in (0..=TWO_MINUTES).step_by(10_000).skip(1).map(Micros) {
@@ -259,7 +261,9 @@ fn a_filter_with_states_for_the_lever_arm_finds_where_the_antenna_is() {
         gnss_lever_arm: Length::new::<length::meter>(0.5),
         ..BlockSigmas::default()
     };
-    let covariance = start.covariance_of(&mean, &sigmas).unwrap();
+    let covariance = start
+        .covariance_with_blocks::<f64, 18, WITH_LEVER_ARM>(&sigmas)
+        .unwrap();
     let config = InsConfig {
         gnss_lever_arm: stated,
         ..config()
