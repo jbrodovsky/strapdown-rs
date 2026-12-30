@@ -29,6 +29,8 @@ three = []
 single = []
 # Each INS waits for late measurements with a delayed horizon.
 delayed = []
+# With two or three INS: they take in a GNSS fix one after the other, and not all in the same step.
+spread = []
 
 [dependencies]
 strapdown.workspace = true
