@@ -105,11 +105,11 @@ use strapdown::{
 };
 
 use crate::environment::Place;
-use crate::ground::Footing;
+use crate::ground::{Footing, check_surface};
 use crate::launcher::Rail;
 use crate::{
-    AirRelative, BodyState, Conditions, ContactPoint, Environment, Ground, Launcher, StartPlace, Touchdown, Water,
-    resting,
+    AirRelative, BodyState, Conditions, ContactPoint, Environment, Ground, Incline, Launcher, StartPlace, Touchdown,
+    Water, resting,
 };
 
 /// How far an inertia matrix may be from symmetric, as a part of its largest element. Rounding leaves that much
@@ -595,8 +595,9 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
             body: *body,
             air: self.environment.air_at(place, body)?,
             ground: self
-                .ground()
-                .map(|ground| ground.relative_to(place, body, self.environment.earth.rate_vector())),
+                .footing
+                .as_ref()
+                .map(|footing| footing.relative_to(place, body, self.environment.earth.rate_vector())),
             // The waves of the start of a step last for all of it, as gusts do.
             water: self
                 .water
@@ -610,7 +611,42 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
         &self.environment
     }
 
-    /// The ground below the vehicle, if there is one.
+    /// Says that the ground below the vehicle is at this `height` from now on, and rises from there as `incline` says.
+    /// Without [ground](Self::with_ground), nothing changes.
+    ///
+    /// That is how to have **uneven ground**: call this before each step with the height and the incline of the ground at the
+    /// place where the vehicle is. All its points then stand on the plane through that place. The vehicle leans with it, rolls
+    /// and slides down, and climbing costs a push.
+    ///
+    /// The incline has to belong to the heights. If the ground rises and `incline` is level, a vehicle that drives sinks in
+    /// deeper the faster it is. It should also change little over the length of the vehicle: a kerb or a sharp bend gives
+    /// it a kick that no real one feels.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NavError::NonFinite`] if a number is a NaN or an infinity, whether there is ground or not. The ground is then
+    /// as it was.
+    pub fn move_ground(&mut self, height: Length, incline: Incline) -> Result<(), NavError> {
+        check_surface(height, incline)?;
+        if let Some(footing) = &mut self.footing {
+            footing.move_ground(height, incline, self.moving.body.position);
+        }
+        Ok(())
+    }
+
+    /// How high the ground is straight below the vehicle. `None` without ground.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the vehicle has no place on the Earth, such as in the middle of it.
+    pub fn ground_height(&self) -> Result<Option<Length>, NavError> {
+        let Some(footing) = &self.footing else { return Ok(None) };
+        let body = &self.moving.body;
+        let place = self.environment.place_of(body)?;
+        Ok(Some(footing.height_below(&body.position, &place)))
+    }
+
+    /// The ground below the vehicle, if there is one, with the height that it was moved to last.
     pub fn ground(&self) -> Option<&Ground> {
         self.footing.as_ref().map(Footing::ground)
     }
