@@ -114,10 +114,10 @@ impl Rest {
 
     /// What the filter is to integrate instead of what the IMU `measured`, if the state is held: what an IMU at rest in
     /// `state` reads. The rest is withheld.
-    pub(super) fn hold_back<T: RealField + Copy, const E: usize, const N: usize>(
+    pub(super) fn hold_back<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
         &mut self,
         measured: &ImuIncrement,
-        state: &NavState<T, E, N>,
+        state: &NavState<T, E, N, B>,
     ) -> Option<ImuIncrement> {
         if !self.held {
             return None;
@@ -178,8 +178,8 @@ impl Rest {
 }
 
 /// What the IMU of a vehicle that stands in `state` would read over the interval of `measured`.
-pub(super) fn increment_at_rest<T: RealField + Copy, const E: usize, const N: usize>(
-    state: &NavState<T, E, N>,
+pub(super) fn increment_at_rest<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+    state: &NavState<T, E, N, B>,
     measured: &ImuIncrement,
 ) -> ImuIncrement {
     let to_body = state.attitude.inverse();
@@ -205,8 +205,8 @@ fn miscalibrated(calibration: &Matrix3<f64>, calibrated: &Vector3<f64>) -> Vecto
 }
 
 /// The model of the velocity of a vehicle that stands in `state`. What it measures is zero.
-pub(super) fn standing_velocity<T: RealField + Copy, const E: usize, const N: usize>(
-    state: &NavState<T, E, N>,
+pub(super) fn standing_velocity<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+    state: &NavState<T, E, N, B>,
 ) -> Result<VelocityModel<T>, NavError> {
     let deviations = [Velocity::new::<meter_per_second>(STANDING_SPEED).value; 3];
     let covariance = Covariance::<Ned, _>::from_standard_deviations::<meter_per_second>(deviations);
@@ -234,12 +234,16 @@ impl<T: RealField + Copy> RestModel<T> {
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> MeasurementModel<NavState<T, E, N>> for RestModel<T> {
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> MeasurementModel<NavState<T, E, N, B>>
+    for RestModel<T>
+{
     type Z = SVector<T, 6>;
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> GaussianMeasurement<NavState<T, E, N>> for RestModel<T> {
-    fn observe(&self, state: &NavState<T, E, N>) -> SVector<T, 6> {
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> GaussianMeasurement<NavState<T, E, N, B>>
+    for RestModel<T>
+{
+    fn observe(&self, state: &NavState<T, E, N, B>) -> SVector<T, 6> {
         let to_body = state.attitude.inverse();
         let (true_rate, true_force) = (to_body * earth_rate(), to_body * -gravity(&state.position));
         let mut rate = true_rate + state.gyro_bias();
@@ -254,25 +258,32 @@ impl<T: RealField + Copy, const E: usize, const N: usize> GaussianMeasurement<Na
         means.map(narrow)
     }
 
-    fn measurement_noise(&self, _: &NavState<T, E, N>) -> SMatrix<T, 6, 6> {
+    fn measurement_noise(&self, _: &NavState<T, E, N, B>) -> SMatrix<T, 6, 6> {
         self.noise
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeMeasurement<NavState<T, E, N>> for RestModel<T> {
-    fn observation_jacobian(&self, state: &NavState<T, E, N>) -> Result<SMatrix<T, 6, N>, FilterError> {
-        let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> LinearizeMeasurement<NavState<T, E, N, B>>
+    for RestModel<T>
+{
+    fn observation_jacobian(&self, state: &NavState<T, E, N, B>) -> Result<SMatrix<T, 6, N>, FilterError> {
+        let () = NavState::<T, E, N, B>::DIMENSIONS_AGREE;
         let to_body = attitude_matrix(state).transpose();
         let mut jacobian = SMatrix::<f64, 6, N>::zeros();
         jacobian
             .fixed_view_mut::<3, 3>(0, 6)
             .copy_from(&(to_body * earth_rate().si().cross_matrix()));
-        jacobian.fixed_view_mut::<3, 3>(0, 12).fill_with_identity();
+        let groups = Groups::chosen::<N, B>();
+        if let Some(column) = groups.gyro_bias {
+            jacobian.fixed_view_mut::<3, 3>(0, column).fill_with_identity();
+        }
         jacobian
             .fixed_view_mut::<3, 3>(3, 6)
             .copy_from(&(to_body * (-gravity(&state.position)).si().cross_matrix()));
-        jacobian.fixed_view_mut::<3, 3>(3, 9).fill_with_identity();
-        if let (Some(start), Some(calibration)) = (Groups::present::<N>().calibration, state.imu_calibration()) {
+        if let Some(column) = groups.accel_bias {
+            jacobian.fixed_view_mut::<3, 3>(3, column).fill_with_identity();
+        }
+        if let (Some(start), Some(calibration)) = (groups.calibration, state.imu_calibration()) {
             let rate = to_body * earth_rate().si();
             let force = to_body * -gravity(&state.position).si();
             let columns = (start..).step_by(3);
@@ -299,15 +310,15 @@ impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeMeasurement<N
 ///
 /// The gates ask the same about the velocity, but a filter that goes back for late measurements only says later what they decided.
 /// `limits` are how far off the two may be.
-pub(super) fn is_believable<T: RealField + Copy, const E: usize, const N: usize>(
-    state: &NavState<T, E, N>,
+pub(super) fn is_believable<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+    state: &NavState<T, E, N, B>,
     covariance: &SMatrix<T, N, N>,
     means: &ImuMeans,
     limits: BelievableLimits,
 ) -> bool {
     let covariance = covariance.map(wide);
     let velocity = standing_velocity(state).is_ok_and(|model| {
-        LinearizeMeasurement::<NavState<T, E, N>>::observation_jacobian(&model, state).is_ok_and(|jacobian| {
+        LinearizeMeasurement::<NavState<T, E, N, B>>::observation_jacobian(&model, state).is_ok_and(|jacobian| {
             let expected = variances(&jacobian.map(wide), &covariance) + model.measurement_noise(state).map(wide);
             let innovation: Vector3<T> = model.observe(state);
             is_within(&innovation.map(wide), expected, limits.velocity)
@@ -315,7 +326,7 @@ pub(super) fn is_believable<T: RealField + Copy, const E: usize, const N: usize>
     });
     let model = RestModel::<T>::new(means.at_rest);
     let at_rest =
-        LinearizeMeasurement::<NavState<T, E, N>>::observation_jacobian(&model, state).is_ok_and(|jacobian| {
+        LinearizeMeasurement::<NavState<T, E, N, B>>::observation_jacobian(&model, state).is_ok_and(|jacobian| {
             let expected = variances(&jacobian.map(wide), &covariance) + model.measurement_noise(state).map(wide);
             let innovation: SVector<T, 6> = model.observe(state) - means.values.map(narrow);
             is_within(&innovation.map(wide), expected, limits.means)

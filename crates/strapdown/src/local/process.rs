@@ -20,17 +20,17 @@ impl ProcessModel<State> for LocalProcess {
 
 impl GaussianProcess<State> for LocalProcess {
     fn transition(&self, state: &State, motion: &Motion) -> State {
-        mechanize_in::<OnLocalPlane, _, _, _>(state, motion)
+        mechanize_in::<OnLocalPlane, _, _, _, _>(state, motion)
     }
 
     fn process_noise(&self, _: &State, motion: &Motion) -> SMatrix<f64, 16, 16> {
-        noise_matrix(&self.0, motion.duration.value)
+        noise_matrix::<16, { crate::blocks::STANDARD }>(&self.0, motion.duration.value)
     }
 }
 
 impl LinearizeProcess<State> for LocalProcess {
     fn transition_jacobian(&self, state: &State, motion: &Motion) -> Result<SMatrix<f64, 16, 16>, FilterError> {
-        Ok(ins_jacobian::<OnLocalPlane, _, _, _>(state, motion))
+        Ok(ins_jacobian::<OnLocalPlane, _, _, _, _>(state, motion))
     }
 }
 

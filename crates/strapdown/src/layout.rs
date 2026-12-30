@@ -173,7 +173,8 @@ static EXTRA: [BlockRows; 5] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StateLayout {
     first: &'static [BlockRows],
-    /// Which of the [`EXTRA`] blocks follow. Those of a planar filter are none.
+    /// Which biases of the IMU are among the first blocks, and which of the [`EXTRA`] blocks follow. Those of a planar
+    /// filter are none.
     extra: Groups,
 }
 
@@ -198,7 +199,11 @@ impl StateLayout {
     pub(crate) const fn on_a_plane() -> Self {
         Self {
             first: &ON_A_PLANE,
-            extra: Groups::NONE,
+            extra: Groups {
+                gyro_bias: Some(8),
+                accel_bias: Some(9),
+                ..Groups::NONE
+            },
         }
     }
 
@@ -213,9 +218,12 @@ impl StateLayout {
             StateBlock::BaroBias => groups.baro.is_some(),
             StateBlock::MagBias => groups.mag.is_some(),
             StateBlock::Wind => groups.wind.is_some(),
-            _ => groups.calibration.is_some(),
+            StateBlock::AccelBias => groups.accel_bias.is_some(),
+            StateBlock::GyroBias => groups.gyro_bias.is_some(),
+            StateBlock::AccelCalibration | StateBlock::GyroCalibration => groups.calibration.is_some(),
+            _ => true,
         };
-        self.first.iter().chain(EXTRA.iter().filter(is_there))
+        self.first.iter().chain(&EXTRA).filter(is_there)
     }
 
     /// Each state, the first one first.

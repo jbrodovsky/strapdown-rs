@@ -316,7 +316,7 @@ impl LocalNavigator {
     pub fn state(&self) -> NavState16<f64> {
         let pending = self.history.motion_since(self.filter_time);
         pending.fold(self.filter.mean(), |state, motion| {
-            mechanize_in::<OnLocalPlane, _, _, _>(&state, &motion)
+            mechanize_in::<OnLocalPlane, _, _, _, _>(&state, &motion)
         })
     }
 

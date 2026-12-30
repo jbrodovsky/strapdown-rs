@@ -207,7 +207,7 @@ fn the_filter_never_trusts_the_means_more_than_at_rest() {
 #[test]
 fn the_jacobian_matches_differences() {
     let model = RestModel::<f64>::new([1e-4, 1e-2]);
-    assert_jacobian_matches::<_, 6>("IMU at rest", &model);
+    assert_jacobian_matches!("IMU at rest", &model);
 }
 
 #[test]
