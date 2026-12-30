@@ -17,7 +17,7 @@ The first release of the rewrite. [What changed since
 ### Added
 
 - `strapdown`: an inertial navigation system for microcontrollers and computers. It mechanizes in ECEF and fuses GNSS, a
-  barometer, a magnetometer, the speed of wheels and that of a boat through the water with an EKF or a UKF from `estimate`, or with measurements of your own. Measurements that
+  barometer, a magnetometer, the speed of wheels and that of a boat through the water with an EKF or a UKF from `estimate`, or with measurements of your own, which can bring states of their own. Measurements that
   come late can be fused at their own time. A start whose heading isn't known gets a search for it. A vehicle on the road
   can make use of its stops. A filter with states for them learns the scale errors and the misalignment of its IMU.
 - `strapdown-physics`: simulated vehicles, and the IMU, GNSS, barometer and magnetometer that they carry, with the numbers

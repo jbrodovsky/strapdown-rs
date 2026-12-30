@@ -9,7 +9,7 @@ use crate::gnss::ned_covariance_in_ecef;
 use crate::state::{Groups, narrow};
 use crate::{
     AngularRate, Body, Covariance, Ecef, LinearAcceleration, LinearVelocity, MagneticField, Micros, NavError, NavState,
-    Ned, Position, Rot, RotationVector, Vec3,
+    Ned, NoiseWithOutside, OutsideBlock, Position, Rot, RotationVector, Vec3,
 };
 
 /// The deviation of the wind along each axis at the start of every run, in m/s. Nobody has measured it by then.
@@ -480,6 +480,33 @@ impl StartState {
         blocks.check()?;
         let covariance = self.assemble::<N>(Groups::chosen::<N, B>(), blocks, &self.attitude_covariance()?);
         Ok(covariance.map(narrow))
+    }
+
+    /// As [`covariance_with_blocks`](Self::covariance_with_blocks), for a state with the states of `outside` after its other
+    /// blocks. Without a [`WithOutside`](crate::WithOutside), they stay as certain as they start.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`covariance_with_blocks`](Self::covariance_with_blocks). Nothing checks the numbers of `outside`, but the
+    /// covariance of a filter refuses them if they aren't positive definite.
+    pub fn covariance_with_outside<
+        T: RealField + Copy,
+        P: OutsideBlock<COUNT>,
+        const COUNT: usize,
+        const N: usize,
+        const B: u32,
+    >(
+        &self,
+        blocks: &BlockSigmas,
+        outside: &P,
+    ) -> Result<SMatrix<T, N, N>, NavError> {
+        let mut covariance = self.covariance_with_blocks::<T, N, B>(blocks)?;
+        let start = NoiseWithOutside::<P, COUNT>::start::<N, B>();
+        let of_block = outside.start_covariance().map(narrow);
+        covariance
+            .fixed_view_mut::<COUNT, COUNT>(start, start)
+            .copy_from(&of_block);
+        Ok(covariance)
     }
 
     /// As [`covariance`](Self::covariance), for a start on a [local plane](crate::TangentPlane::local), whose axes are north,

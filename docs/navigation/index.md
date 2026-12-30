@@ -51,6 +51,8 @@ the `strapdown` tool name the states of the table only, so far.
 The calibration of the IMU comes in four such blocks too: the scale errors and the misalignment, of the accelerometer and of
 the gyroscope. `blocks::GYRO_SCALE` alone is three states, for a gyroscope whose axes are square but whose scale isn't known.
 
+`blocks::outside` makes room for [states that your own crate brings](../extending/measurements.md#a-state-for-an-error-of-the-sensor).
+
 ## Can the solution be trusted?
 
 An estimator always gives a solution, however wrong it is. A `NavHealth` takes in the solutions and the reports, and says

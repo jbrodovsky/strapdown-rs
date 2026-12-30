@@ -80,6 +80,8 @@ use crate::{
 /// [`blocks::GNSS_LEVER_ARM`] is the [error of the lever arm](Self::gnss_lever_arm) of the GNSS antenna, for an antenna
 /// whose place nobody has measured well.
 ///
+/// [`blocks::outside`] has room for [states that another crate brings](crate::outside).
+///
 /// A filter needs the deviation of each at the start, which are
 /// [`StartSigmas::baro_bias`](crate::StartSigmas::baro_bias) and
 /// [`StartSigmas::mag_bias`](crate::StartSigmas::mag_bias), and their random walks in [`InsNoise`](crate::InsNoise). A
@@ -287,6 +289,43 @@ pub mod blocks {
     /// The delay of the GNSS receiver: one state. See [`NavState::gnss_delay`](crate::NavState::gnss_delay).
     pub const GNSS_DELAY: u32 = 1 << 14;
 
+    /// A block with this number of `states` that a crate outside of this one brings. It comes after all others.
+    ///
+    /// This library doesn't know what the numbers mean. An [`OutsideBlock`](crate::OutsideBlock) says how they change and
+    /// how uncertain they start, and a [`CustomMeasurement`](crate::CustomMeasurement) sees them through
+    /// [`NavState::outside`](crate::NavState::outside).
+    ///
+    /// **A list takes one of these.** Several quantities go into one block together. More than 31 states are none that a
+    /// list can have, and [`error_states`] is then zero.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use strapdown::blocks;
+    ///
+    /// const LIST: u32 = blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::outside(2);
+    /// assert_eq!((blocks::extra_states(LIST), blocks::error_states(LIST)), (2, 17));
+    /// assert_eq!(blocks::error_states(blocks::outside(32)), 0);
+    /// ```
+    #[must_use]
+    pub const fn outside(states: u32) -> u32 {
+        if states > MOST_OUTSIDE {
+            return NO_BLOCK;
+        }
+        states << OUTSIDE_SHIFT
+    }
+
+    /// The number of states of the [outside block](outside) in `list`.
+    pub(crate) const fn outside_states(list: u32) -> usize {
+        ((list >> OUTSIDE_SHIFT) & MOST_OUTSIDE) as usize
+    }
+
+    /// Where the number of outside states is in a list: in the five bits from here on.
+    const OUTSIDE_SHIFT: u32 = 25;
+    pub(crate) const MOST_OUTSIDE: u32 = 0b1_1111;
+    /// A bit that is no block, so that a list with it is none.
+    const NO_BLOCK: u32 = 1 << 30;
+
     /// The number of error states of a state with the blocks of `list`: the `N` of its [`NavState`](crate::NavState).
     ///
     /// It is zero if `list` is no list of blocks. [`STANDARD`] is none: the number of states says which blocks such a
@@ -333,8 +372,14 @@ pub mod blocks {
     /// Every block that there is.
     pub(crate) const ALL: u32 = ACCEL_BIAS | GYRO_BIAS | BARO_BIAS | MAG_BIAS | WIND | IMU_CALIBRATION;
     /// Every constant that a list may name.
-    pub(crate) const KNOWN: u32 =
-        ALL | CALIBRATION_PARTS | GNSS_LEVER_ARM | GNSS_ERROR | ODOMETER_SCALE | WATER_CURRENT | GNSS_DELAY;
+    pub(crate) const KNOWN: u32 = ALL
+        | CALIBRATION_PARTS
+        | GNSS_LEVER_ARM
+        | GNSS_ERROR
+        | ODOMETER_SCALE
+        | WATER_CURRENT
+        | GNSS_DELAY
+        | outside(MOST_OUTSIDE);
     /// The parts of the calibration of the IMU, in the order of the bits of [`Groups::calibration_parts`](super::Groups).
     pub(crate) const CALIBRATION_PARTS: u32 = ACCEL_SCALE | ACCEL_MISALIGNMENT | GYRO_SCALE | GYRO_MISALIGNMENT;
 }
@@ -378,6 +423,8 @@ pub(crate) struct Groups {
     pub water_current: Option<usize>,
     /// The delay of the GNSS receiver: one state.
     pub gnss_delay: Option<usize>,
+    /// The states that a crate outside of this one brings.
+    pub outside: Option<usize>,
     /// Which parts of the calibration are there: a bit each for the scale errors and the misalignment of the
     /// accelerometer, then for those of the gyroscope.
     pub calibration_parts: u8,
@@ -401,6 +448,7 @@ impl Groups {
         odometer_scale: None,
         water_current: None,
         gnss_delay: None,
+        outside: None,
         calibration_parts: 0,
         extra: BASE_STATES,
         dimensions: BASE_STATES,
@@ -433,6 +481,7 @@ impl Groups {
             odometer_scale: None,
             water_current: None,
             gnss_delay: None,
+            outside: None,
             calibration_parts: if calibration.is_some() { WHOLE_CALIBRATION } else { 0 },
             extra: COMMON_STATES,
             dimensions,
@@ -475,6 +524,12 @@ impl Groups {
             odometer_scale: Self::place(list, blocks::ODOMETER_SCALE, 1, &mut next),
             water_current: Self::place(list, blocks::WATER_CURRENT, 2, &mut next),
             gnss_delay: Self::place(list, blocks::GNSS_DELAY, 1, &mut next),
+            outside: Self::place(
+                list,
+                blocks::outside(blocks::MOST_OUTSIDE),
+                blocks::outside_states(list),
+                &mut next,
+            ),
             calibration_parts,
             extra,
             dimensions: next,
@@ -814,6 +869,29 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> NavState
     pub fn gnss_delay(&self) -> Option<Time> {
         self.group::<1>(Groups::chosen::<N, B>().gnss_delay)
             .map(|delay| Time::new::<uom::si::time::second>(delay.x))
+    }
+
+    /// This state with other numbers in the [states from outside](Self::outside), rounded to `T`. One with another number of
+    /// them stays as it is.
+    #[must_use]
+    pub fn with_outside<const COUNT: usize>(self, states: &SVector<f64, COUNT>) -> Self {
+        self.with_group(Self::outside_start::<COUNT>(), states)
+    }
+
+    /// The states that a crate outside of this one [brings](crate::outside), in the units of that crate. `None` unless the
+    /// list has [`blocks::outside(COUNT)`](blocks::outside).
+    ///
+    /// They are the last ones of the error state, so in the Jacobian of a measurement model they are its last `COUNT` columns.
+    pub fn outside<const COUNT: usize>(&self) -> Option<SVector<f64, COUNT>> {
+        self.group(Self::outside_start::<COUNT>())
+    }
+
+    /// Where the states from outside begin in the error state, if there are `COUNT` of them.
+    const fn outside_start<const COUNT: usize>() -> Option<usize> {
+        match Groups::chosen::<N, B>().outside {
+            Some(start) if N.saturating_sub(start) == COUNT => Some(start),
+            _ => None,
+        }
     }
 
     /// This state with another [scale error of the odometer](Self::odometer_scale), rounded to `T`. One without that state
@@ -1280,6 +1358,7 @@ mod tests {
         );
         // Neither is a list of blocks.
         assert_eq!((error_states(STANDARD), error_states(1 << 30)), (0, 0));
+        assert_eq!(error_states(super::blocks::outside(32)), 0);
         // Named twice, a block is there once.
         assert_eq!(error_states(GYRO_BIAS | GYRO_BIAS), 12);
     }

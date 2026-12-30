@@ -18,7 +18,8 @@ use crate::{
 ///
 /// **For a process model of one's own,** wrap one of `estimate`'s filters in a type that has the same traits. In its
 /// `Predict<InsNoise>` it may do what it likes with the state. In all others it calls the filter inside. That takes
-/// about 45 lines, and `examples/own_estimators.rs` in `strapdown-examples` has an example.
+/// about 45 lines, and `examples/own_estimators.rs` in `strapdown-examples` has an example. For states of a sensor that only
+/// change with the time, [`WithOutside`](crate::WithOutside) is such a type.
 ///
 /// Two things are there for the gate that an INS puts before each measurement:
 ///
