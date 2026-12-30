@@ -70,6 +70,8 @@ use crate::{
 ///
 /// [`blocks::GNSS_ERROR`] is the [error of the GNSS position that lasts](Self::gnss_error) from fix to fix.
 ///
+/// [`blocks::GNSS_DELAY`] is the [delay of the GNSS receiver](Self::gnss_delay), for one whose fixes are older than their stamps say.
+///
 /// [`blocks::WATER_CURRENT`] is the [current of the water](Self::water_current), which a filter needs for the speed of a boat
 /// through it.
 ///
@@ -282,6 +284,9 @@ pub mod blocks {
     /// [`NavState::water_current`](crate::NavState::water_current).
     pub const WATER_CURRENT: u32 = 1 << 13;
 
+    /// The delay of the GNSS receiver: one state. See [`NavState::gnss_delay`](crate::NavState::gnss_delay).
+    pub const GNSS_DELAY: u32 = 1 << 14;
+
     /// The number of error states of a state with the blocks of `list`: the `N` of its [`NavState`](crate::NavState).
     ///
     /// It is zero if `list` is no list of blocks. [`STANDARD`] is none: the number of states says which blocks such a
@@ -329,7 +334,7 @@ pub mod blocks {
     pub(crate) const ALL: u32 = ACCEL_BIAS | GYRO_BIAS | BARO_BIAS | MAG_BIAS | WIND | IMU_CALIBRATION;
     /// Every constant that a list may name.
     pub(crate) const KNOWN: u32 =
-        ALL | CALIBRATION_PARTS | GNSS_LEVER_ARM | GNSS_ERROR | ODOMETER_SCALE | WATER_CURRENT;
+        ALL | CALIBRATION_PARTS | GNSS_LEVER_ARM | GNSS_ERROR | ODOMETER_SCALE | WATER_CURRENT | GNSS_DELAY;
     /// The parts of the calibration of the IMU, in the order of the bits of [`Groups::calibration_parts`](super::Groups).
     pub(crate) const CALIBRATION_PARTS: u32 = ACCEL_SCALE | ACCEL_MISALIGNMENT | GYRO_SCALE | GYRO_MISALIGNMENT;
 }
@@ -371,6 +376,8 @@ pub(crate) struct Groups {
     pub odometer_scale: Option<usize>,
     /// The current of the water, along north and east: two states.
     pub water_current: Option<usize>,
+    /// The delay of the GNSS receiver: one state.
+    pub gnss_delay: Option<usize>,
     /// Which parts of the calibration are there: a bit each for the scale errors and the misalignment of the
     /// accelerometer, then for those of the gyroscope.
     pub calibration_parts: u8,
@@ -393,6 +400,7 @@ impl Groups {
         gnss_error: None,
         odometer_scale: None,
         water_current: None,
+        gnss_delay: None,
         calibration_parts: 0,
         extra: BASE_STATES,
         dimensions: BASE_STATES,
@@ -424,6 +432,7 @@ impl Groups {
             gnss_error: None,
             odometer_scale: None,
             water_current: None,
+            gnss_delay: None,
             calibration_parts: if calibration.is_some() { WHOLE_CALIBRATION } else { 0 },
             extra: COMMON_STATES,
             dimensions,
@@ -465,6 +474,7 @@ impl Groups {
             gnss_error: Self::place(list, blocks::GNSS_ERROR, 3, &mut next),
             odometer_scale: Self::place(list, blocks::ODOMETER_SCALE, 1, &mut next),
             water_current: Self::place(list, blocks::WATER_CURRENT, 2, &mut next),
+            gnss_delay: Self::place(list, blocks::GNSS_DELAY, 1, &mut next),
             calibration_parts,
             extra,
             dimensions: next,
@@ -784,6 +794,26 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> NavState
     pub fn water_current(&self) -> Option<Vec3<Ned, LinearVelocity>> {
         let current = self.group::<2>(Groups::chosen::<N, B>().water_current)?;
         Some(Vec3::from_si(Vector3::new(current.x, current.y, 0.0)))
+    }
+
+    /// This state with another [delay of the GNSS receiver](Self::gnss_delay), rounded to `T`. One without that state stays as
+    /// it is.
+    #[must_use]
+    pub fn with_gnss_delay(self, delay: Time) -> Self {
+        self.with_group(Groups::chosen::<N, B>().gnss_delay, &[delay.value])
+    }
+
+    /// How much older the position and the velocity of a GNSS fix are than its stamp says. It is less than zero if they are
+    /// newer. `None` without a [block](blocks::GNSS_DELAY) for it.
+    ///
+    /// Such a fix is where the antenna was: behind by the velocity times the delay. So the filter learns the delay
+    /// while the acceleration changes, as when the vehicle speeds up and brakes, or turns to one side and then to the other. At a
+    /// constant velocity it looks like an error of the position, and on a steady circle like one of the heading. The filter takes the delay for constant and the acceleration for constant during it, so this is for
+    /// what is left of a delay, up to about 0.2 s. Put what you know of it into
+    /// [`measured_at`](crate::SensorEvent::measured_at).
+    pub fn gnss_delay(&self) -> Option<Time> {
+        self.group::<1>(Groups::chosen::<N, B>().gnss_delay)
+            .map(|delay| Time::new::<uom::si::time::second>(delay.x))
     }
 
     /// This state with another [scale error of the odometer](Self::odometer_scale), rounded to `T`. One without that state
@@ -1231,7 +1261,7 @@ mod tests {
     #[test]
     fn there_is_no_state_with_another_size_than_its_blocks_or_with_an_unknown_block() {
         assert_eq!(Groups::with(15, GYRO_BIAS | WIND), None);
-        assert_eq!(Groups::with(9, 1 << 14), None);
+        assert_eq!(Groups::with(9, 1 << 30), None);
         assert_eq!(Groups::with(20, STANDARD), None);
         assert_eq!(Groups::with(15, STANDARD | WIND), None);
     }
@@ -1249,7 +1279,7 @@ mod tests {
             (39, 24)
         );
         // Neither is a list of blocks.
-        assert_eq!((error_states(STANDARD), error_states(1 << 14)), (0, 0));
+        assert_eq!((error_states(STANDARD), error_states(1 << 30)), (0, 0));
         // Named twice, a block is there once.
         assert_eq!(error_states(GYRO_BIAS | GYRO_BIAS), 12);
     }

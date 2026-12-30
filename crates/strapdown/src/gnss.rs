@@ -17,13 +17,13 @@ use estimate::FilterError;
 use estimate::manifold::{Manifold, Tangent};
 use estimate::model::{GaussianMeasurement, LinearizeMeasurement, MeasurementModel};
 use nalgebra::{Const, Matrix2, Matrix2x3, Matrix3, RealField, SMatrix, Vector2, Vector3};
-use uom::si::f64::{Length, Velocity};
+use uom::si::f64::{Length, Time, Velocity};
 
 use crate::process::attitude_matrix;
 use crate::state::{Groups, narrow, wide};
 use crate::{
-    AngularRate, Body, Covariance, Ecef, Geodetic, LinearVelocity, NavError, NavState, Ned, Position, PositionFix,
-    Quantity, Vec3, earth_rate,
+    AngularRate, Body, Covariance, Ecef, Geodetic, LinearAcceleration, LinearVelocity, NavError, NavState, Ned,
+    Position, PositionFix, Quantity, Vec3, earth_rate,
 };
 
 /// What a GNSS receiver reports at one time.
@@ -383,6 +383,8 @@ pub struct VelocityModel<T: RealField + Copy> {
     lever_arm: Arm,
     /// What the gyroscope reads at the fix: relative to inertial space, with its bias.
     rate: Vec3<Body, AngularRate>,
+    /// Of the vehicle, for a state with a delay.
+    acceleration: Vec3<Ecef, LinearAcceleration>,
     /// The covariance of the measured velocity, in (m/s)^2, along the Earth-fixed axes.
     noise: Matrix3<T>,
 }
@@ -430,8 +432,17 @@ impl<T: RealField + Copy> VelocityModel<T> {
         Ok(Self {
             lever_arm,
             rate,
+            acceleration: Vec3::zeros(),
             noise: ned_covariance_in_ecef(position, covariance)?.si().map(narrow),
         })
+    }
+
+    /// The same model for a vehicle with this `acceleration` relative to the Earth. Only a state with the
+    /// [delay of the GNSS receiver](NavState::gnss_delay) needs it: the velocity was another one that long ago. Without it, the
+    /// model takes the velocity for constant.
+    #[must_use]
+    pub const fn with_acceleration(self, acceleration: Vec3<Ecef, LinearAcceleration>) -> Self {
+        Self { acceleration, ..self }
     }
 }
 
@@ -446,6 +457,8 @@ pub struct GroundVelocityModel<T: RealField + Copy> {
     lever_arm: Arm,
     /// What the gyroscope reads at the fix: relative to inertial space, with its bias.
     rate: Vec3<Body, AngularRate>,
+    /// Of the vehicle, for a state with a delay.
+    acceleration: Vec3<Ecef, LinearAcceleration>,
     /// The covariance of the measured velocity, in (m/s)^2, along north and east.
     noise: Matrix2<T>,
 }
@@ -462,6 +475,7 @@ impl<T: RealField + Copy> GroundVelocityModel<T> {
         Self {
             lever_arm: Arm::of_gnss(lever_arm),
             rate,
+            acceleration: Vec3::zeros(),
             noise: covariance.si().map(narrow),
         }
     }
@@ -475,8 +489,17 @@ impl<T: RealField + Copy> GroundVelocityModel<T> {
         Self {
             lever_arm: Arm::fixed(lever_arm),
             rate,
+            acceleration: Vec3::zeros(),
             noise: covariance.si().map(narrow),
         }
+    }
+
+    /// The same model for a vehicle with this `acceleration` relative to the Earth. Only a state with the
+    /// [delay of the GNSS receiver](NavState::gnss_delay) needs it: the velocity was another one that long ago. Without it, the
+    /// model takes the velocity for constant.
+    #[must_use]
+    pub const fn with_acceleration(self, acceleration: Vec3<Ecef, LinearAcceleration>) -> Self {
+        Self { acceleration, ..self }
     }
 }
 
@@ -543,7 +566,9 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> Gaussian
     for VelocityModel<T>
 {
     fn observe(&self, state: &NavState<T, E, N, B>) -> Vector3<T> {
-        antenna_velocity(state, self.lever_arm, self.rate).si().map(narrow)
+        antenna_velocity(state, self.lever_arm, self.rate, self.acceleration)
+            .si()
+            .map(narrow)
     }
 
     fn measurement_noise(&self, _: &NavState<T, E, N, B>) -> Matrix3<T> {
@@ -555,7 +580,7 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> Lineariz
     for VelocityModel<T>
 {
     fn observation_jacobian(&self, state: &NavState<T, E, N, B>) -> Result<SMatrix<T, 3, N>, FilterError> {
-        Ok(velocity_jacobian(state, self.lever_arm, self.rate).map(narrow))
+        Ok(velocity_jacobian(state, self.lever_arm, self.rate, self.acceleration).map(narrow))
     }
 }
 
@@ -571,7 +596,7 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> Gaussian
     fn observe(&self, state: &NavState<T, E, N, B>) -> Vector2<T> {
         north_east_rows(state, self.lever_arm).map_or_else(
             || Vector2::repeat(narrow(f64::NAN)),
-            |rows| (rows * antenna_velocity(state, self.lever_arm, self.rate).si()).map(narrow),
+            |rows| (rows * antenna_velocity(state, self.lever_arm, self.rate, self.acceleration).si()).map(narrow),
         )
     }
 
@@ -588,7 +613,7 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> Lineariz
         // 1 part in 6 million per metre. Moving east turns them by about tan(latitude)/R, which is
         // no more than that up to 45 degrees but grows without limit towards the poles.
         let rows = north_east_rows(state, self.lever_arm).ok_or(FilterError::NonFinite)?;
-        Ok((rows * velocity_jacobian(state, self.lever_arm, self.rate)).map(narrow))
+        Ok((rows * velocity_jacobian(state, self.lever_arm, self.rate, self.acceleration)).map(narrow))
     }
 }
 
@@ -649,6 +674,23 @@ impl Arm {
         along_earth.map_or_else(Vec3::zeros, |(error, place)| place.ned_to_ecef() * error)
     }
 
+    /// The [delay](NavState::gnss_delay) of the receiver at `state`. `None` for another antenna and in a state without it.
+    fn delay<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
+        &self,
+        state: &NavState<T, E, N, B>,
+    ) -> Option<Time> {
+        state.gnss_delay().filter(|_| self.is_of_gnss)
+    }
+
+    /// Where the delay is in a state with `N` dimensions and the blocks of `B`, if it counts for this antenna.
+    const fn delay_column<const N: usize, const B: u32>(&self) -> Option<usize> {
+        if self.is_of_gnss {
+            Groups::chosen::<N, B>().gnss_delay
+        } else {
+            None
+        }
+    }
+
     /// Where the states of the lasting error begin in a state with `N` dimensions and the blocks of `B`, if they count
     /// for this antenna.
     const fn lasting_column<const N: usize, const B: u32>(&self) -> Option<usize> {
@@ -670,12 +712,22 @@ impl Arm {
     }
 }
 
-/// The position of an antenna at `lever_arm`.
-fn antenna_position<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
+/// The position of an antenna at `lever_arm` now, with the lasting error of the receiver.
+fn position_now<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
     state: &NavState<T, E, N, B>,
     lever_arm: Arm,
 ) -> Vec3<Ecef, Position> {
     state.position + state.attitude * lever_arm.at(state) + lever_arm.lasting_error(state)
+}
+
+/// The position of an antenna at `lever_arm`, as a receiver with the delay of the state reports it.
+fn antenna_position<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
+    state: &NavState<T, E, N, B>,
+    lever_arm: Arm,
+) -> Vec3<Ecef, Position> {
+    let now = position_now(state, lever_arm);
+    // The end of the lever arm has moved a little otherwise than the vehicle, by millimetres.
+    lever_arm.delay(state).map_or(now, |delay| now - state.velocity * delay)
 }
 
 /// The derivative of [`antenna_position`] with respect to the error state.
@@ -706,6 +758,14 @@ fn position_jacobian<T: RealField + Copy, const E: usize, const N: usize, const 
             .fixed_view_mut::<3, 3>(0, column)
             .copy_from(place.ned_to_ecef().raw().to_rotation_matrix().matrix());
     }
+    if let (Some(column), Some(delay)) = (lever_arm.delay_column::<N, B>(), lever_arm.delay(state)) {
+        jacobian
+            .fixed_view_mut::<3, 3>(0, 3)
+            .copy_from(&Matrix3::from_diagonal_element(-delay.value));
+        jacobian
+            .fixed_view_mut::<3, 1>(0, column)
+            .copy_from(&-state.velocity.si());
+    }
     jacobian
 }
 
@@ -716,8 +776,10 @@ fn antenna_velocity<T: RealField + Copy, const E: usize, const N: usize, const B
     state: &NavState<T, E, N, B>,
     lever_arm: Arm,
     rate: Vec3<Body, AngularRate>,
+    acceleration: Vec3<Ecef, LinearAcceleration>,
 ) -> Vec3<Ecef, LinearVelocity> {
-    state.velocity + state.attitude * turn_over_earth(state, rate).cross(lever_arm.at(state))
+    let now = state.velocity + state.attitude * turn_over_earth(state, rate).cross(lever_arm.at(state));
+    lever_arm.delay(state).map_or(now, |delay| now - acceleration * delay)
 }
 
 /// How fast the vehicle turns relative to the Earth, while the gyroscope reads `rate`.
@@ -742,6 +804,7 @@ fn velocity_jacobian<T: RealField + Copy, const E: usize, const N: usize, const 
     state: &NavState<T, E, N, B>,
     antenna: Arm,
     rate: Vec3<Body, AngularRate>,
+    acceleration: Vec3<Ecef, LinearAcceleration>,
 ) -> SMatrix<f64, 3, N> {
     let () = NavState::<T, E, N, B>::DIMENSIONS_AGREE;
     let lever_arm = antenna.at(state);
@@ -763,6 +826,11 @@ fn velocity_jacobian<T: RealField + Copy, const E: usize, const N: usize, const 
             .fixed_view_mut::<3, 3>(0, column)
             .copy_from(&(attitude * turn_over_earth(state, rate).si().cross_matrix()));
     }
+    if let Some(column) = antenna.delay_column::<N, B>() {
+        jacobian
+            .fixed_view_mut::<3, 1>(0, column)
+            .copy_from(&-acceleration.si());
+    }
     jacobian
 }
 
@@ -772,7 +840,8 @@ fn north_east_rows<T: RealField + Copy, const E: usize, const N: usize, const B:
     state: &NavState<T, E, N, B>,
     lever_arm: Arm,
 ) -> Option<SMatrix<f64, 2, 3>> {
-    let antenna = Geodetic::from_ecef(&antenna_position(state, lever_arm)).ok()?;
+    // In a delay of 0.2 s at 300 m/s, north turns by some 1e-5 rad.
+    let antenna = Geodetic::from_ecef(&position_now(state, lever_arm)).ok()?;
     Some(north_east_at(&antenna))
 }
 
@@ -809,7 +878,7 @@ mod tests {
     use estimate::manifold::{Manifold, axioms};
     use estimate::model::{GaussianMeasurement, LinearizeMeasurement, MeasurementModel};
     use nalgebra::{Matrix2, Matrix3, Vector2, Vector3};
-    use uom::si::f64::{Angle, Length};
+    use uom::si::f64::{Angle, Length, Time};
     use uom::si::{angle, angular_velocity, length, velocity};
 
     use super::{
@@ -817,8 +886,8 @@ mod tests {
     };
     use crate::process::assert_jacobian_matches;
     use crate::{
-        AngularRate, Body, Covariance, Geodetic, LatitudeLongitude, LinearVelocity, NavError, NavState, NavState15,
-        Ned, Position, Rot, Vec3, earth_rate,
+        AngularRate, Body, Covariance, Ecef, Geodetic, LatitudeLongitude, LinearAcceleration, LinearVelocity, NavError,
+        NavState, NavState15, Ned, Position, Rot, Vec3, earth_rate,
     };
 
     fn place(latitude_degrees: f64, longitude_degrees: f64, height_meters: f64) -> Geodetic {
@@ -834,6 +903,7 @@ mod tests {
 
     const LEVER_ARM: Vec3<Body, Position> = Vec3::from_si(Vector3::new(0.4, -0.2, -0.9));
     const RATE: Vec3<Body, AngularRate> = Vec3::from_si(Vector3::new(0.5, -1.0, 0.7));
+    const ACCELERATION: Vec3<Ecef, LinearAcceleration> = Vec3::from_si(Vector3::new(2.0, -3.0, 1.5));
 
     /// A fix at latitude and longitude zero, where north is +z, east is +y and down is -x, with
     /// a different variance along each of north, east and down.
@@ -858,12 +928,15 @@ mod tests {
         let place: GroundPositionModel<f64> = GroundPositionModel::new(&fix_at_origin(), LEVER_ARM).unwrap();
         assert_jacobian_matches!("place", &place);
         let velocity: VelocityModel<f64> =
-            VelocityModel::new(&fix_at_origin().position, &unit_covariance(), LEVER_ARM, RATE).unwrap();
+            VelocityModel::new(&fix_at_origin().position, &unit_covariance(), LEVER_ARM, RATE)
+                .unwrap()
+                .with_acceleration(ACCELERATION);
         assert_jacobian_matches!("velocity", &velocity);
         // This one's largest difference, 7e-6, is close to the limit. The Jacobian leaves out how the
         // axes depend on position, on purpose, and what that misses grows with speed: a faster
         // sample state would exceed the limit without a bug.
-        let ground: GroundVelocityModel<f64> = GroundVelocityModel::new(&unit_covariance(), LEVER_ARM, RATE);
+        let ground: GroundVelocityModel<f64> =
+            GroundVelocityModel::new(&unit_covariance(), LEVER_ARM, RATE).with_acceleration(ACCELERATION);
         assert_jacobian_matches!("ground velocity", &ground);
         // Those of the GNSS antenna, which a state's error of the lever arm counts for.
         assert_jacobian_matches!("antenna velocity", &velocity);
@@ -899,6 +972,30 @@ mod tests {
         assert_ne!(ground.observe(&state), ground.observe(&without));
         let other_ground: GroundVelocityModel<f64> = GroundVelocityModel::of_other(&unit_covariance(), LEVER_ARM, RATE);
         assert_eq!(other_ground.observe(&state), other_ground.observe(&without));
+    }
+
+    /// The fix of a receiver with a delay is where the vehicle was, as fast as it was then. Other sources have no delay.
+    #[test]
+    fn the_delay_of_the_receiver_takes_its_fixes_back_in_time_and_no_others() {
+        use crate::process::{WITH_THE_GNSS_DELAY, sample_of};
+        let state = sample_of::<6, 18, WITH_THE_GNSS_DELAY>();
+        let without = state.with_gnss_delay(Time::default());
+        let delay = state.gnss_delay().unwrap();
+        let of_gnss: PositionModel<f64> = PositionModel::new(&fix_at_origin(), LEVER_ARM).unwrap();
+        let moved = of_gnss.observe(&state).boxminus(&of_gnss.observe(&without));
+        assert!((moved + (state.velocity * delay).si()).amax() < 1e-8);
+        let covariance = unit_covariance();
+        let new: VelocityModel<f64> =
+            VelocityModel::new(&fix_at_origin().position, &covariance, LEVER_ARM, RATE).unwrap();
+        // Without an acceleration, the velocity is as it was.
+        assert_eq!(new.observe(&state), new.observe(&without));
+        let new = new.with_acceleration(ACCELERATION);
+        let changed = new.observe(&state) - new.observe(&without);
+        assert!((changed + (ACCELERATION * delay).si()).amax() < 1e-12);
+        let other: VelocityModel<f64> =
+            VelocityModel::of_other(&fix_at_origin().position, &covariance, LEVER_ARM, RATE).unwrap();
+        let other = other.with_acceleration(ACCELERATION);
+        assert_eq!(other.observe(&state), other.observe(&without));
     }
 
     /// A level vehicle heading north at latitude and longitude zero, moving at 1 m/s north,

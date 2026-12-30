@@ -8,17 +8,22 @@ use crate::{MeasurementKind, Observation, StateBlock, StateLayout};
 /// The lever arm of the antenna makes its position depend on the attitude, and its velocity on the attitude and on how fast the
 /// vehicle turns, which is what the gyroscope reads without its bias.
 fn of_gnss(config: &InsConfig, layout: &StateLayout) -> [Option<Observation>; 2] {
-    use StateBlock::{Attitude, GnssError, GnssLeverArm, GyroBias, Position, Velocity};
+    use StateBlock::{Attitude, GnssDelay, GnssError, GnssLeverArm, GyroBias, Position, Velocity};
     // A filter with states for the error of the lever arm takes the antenna to be beside the IMU, wherever the settings put it.
     let is_beside = layout.has(GnssLeverArm) || config.gnss_lever_arm.si().iter().any(|along| *along != 0.0);
     // Blocks that the layout doesn't have are left out when they are selected.
-    let (position, velocity): (&[_], &[_]) = if is_beside {
-        (
+    let (position, velocity): (&[_], &[_]) = match (is_beside, layout.has(GnssDelay)) {
+        // A fix that is late is off by the velocity.
+        (true, true) => (
+            &[Position, Velocity, Attitude, GnssLeverArm, GnssError, GnssDelay],
+            &[Velocity, Attitude, GyroBias, GnssLeverArm, GnssDelay],
+        ),
+        (true, false) => (
             &[Position, Attitude, GnssLeverArm, GnssError],
             &[Velocity, Attitude, GyroBias, GnssLeverArm],
-        )
-    } else {
-        (&[Position, GnssError], &[Velocity])
+        ),
+        (false, true) => (&[Position, Velocity, GnssError, GnssDelay], &[Velocity, GnssDelay]),
+        (false, false) => (&[Position, GnssError], &[Velocity]),
     };
     [
         Some(by(MeasurementKind::GnssPosition, layout.select_blocks(position))),
@@ -152,7 +157,10 @@ mod tests {
             let config = everything(lever_arm, moves_nose_first);
             let ned = Covariance::from_si(nalgebra::Matrix3::identity());
             let covariance = Covariance::from_si(*ned.si());
-            let velocity = |arm, rate| VelocityModel::<f64>::new(&state.position, &covariance, arm, rate).unwrap();
+            let velocity = |arm, rate| {
+                let model = VelocityModel::<f64>::new(&state.position, &covariance, arm, rate).unwrap();
+                model.with_acceleration(Vec3::from_si(Vector3::new(1.0, 2.0, 3.0)))
+            };
             let other_velocity =
                 |rate| VelocityModel::<f64>::of_other(&state.position, &covariance, Vec3::zeros(), rate).unwrap();
             let mean = MeanForce {
@@ -272,6 +280,12 @@ mod tests {
     #[test]
     fn with_the_current_of_the_water_each_measurement_shows_its_own() {
         each_measurement_shows::<3, 15, { crate::process::WITH_THE_WATER_CURRENT }>(9);
+    }
+
+    #[test]
+    fn with_the_delay_of_the_receiver_each_measurement_shows_its_own() {
+        each_measurement_shows::<6, 18, { crate::process::WITH_THE_GNSS_DELAY }>(9);
+        each_measurement_shows::<1, 10, { blocks::GNSS_DELAY }>(8);
     }
 
     #[test]

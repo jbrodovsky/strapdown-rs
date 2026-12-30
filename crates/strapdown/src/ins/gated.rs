@@ -22,8 +22,9 @@ use crate::state::{Groups, narrow};
 use crate::{
     AirspeedModel, AirspeedSample, AngularRate, BaroModel, BaroSample, Body, BodySpeedModel, Covariance, Ecef,
     EcefPoint, FixVelocity, Geodetic, GnssFix, GroundPositionModel, GroundVelocityModel, InsFilter, InsNoise,
-    LinearVelocity, MagModel, MagSample, Motion, NavError, NavState, Ned, Outcome, Position, PositionFix,
-    PositionModel, Reading, SideslipModel, Vec3, VelocityFix, VelocityModel, pressure_height,
+    LinearAcceleration, LinearVelocity, MagModel, MagSample, Motion, NavError, NavState, Ned, Outcome, Position,
+    PositionFix, PositionModel, Reading, SideslipModel, Vec3, VelocityFix, VelocityModel, earth_rate, gravity,
+    pressure_height,
 };
 
 /// `fix` with a position that is less sure along the way of a vehicle that has this `velocity`, because the time of the fix
@@ -97,6 +98,8 @@ pub struct GatedFilter<F, T, const E: usize, const N: usize> {
     pub(super) gates: Option<Gates<T>>,
     /// What the gyroscope read last.
     gyro_rate: Vec3<Body, AngularRate>,
+    /// What the accelerometer read over the last step.
+    specific_force: Vec3<Body, LinearAcceleration>,
     /// What the receiver stated of the fixes that the position follows, as standard deviations along north, east and down.
     pub(super) stated_by_receiver: [Length; 3],
 }
@@ -111,6 +114,7 @@ where
             filter,
             gates: config.gate.as_ref().map(Gates::new).transpose()?,
             gyro_rate: Vec3::zeros(),
+            specific_force: Vec3::zeros(),
             stated_by_receiver: [Length::default(); 3],
         })
     }
@@ -119,6 +123,9 @@ where
     pub(super) fn predict(&mut self, noise: &InsNoise, step: &Step) -> Result<(), FilterError> {
         self.filter.predict(&noise.with_imu(step.noise), &step.motion)?;
         self.gyro_rate = step.gyro_rate;
+        if step.motion.duration.value > 0.0 {
+            self.specific_force = step.motion.velocity / step.motion.duration;
+        }
         Ok(())
     }
 
@@ -216,11 +223,23 @@ where
         Ok(gates::update(&mut self.filter, gate, &model, &measurement)?)
     }
 
+    /// The acceleration of the vehicle relative to the Earth, or zero for a filter that has no use for it because it has no
+    /// delay of the receiver.
+    fn acceleration(&self) -> Vec3<Ecef, LinearAcceleration> {
+        if Groups::chosen::<N, B>().gnss_delay.is_none() {
+            return Vec3::zeros();
+        }
+        let state = self.filter.mean();
+        let coriolis = earth_rate().cross(state.velocity) * 2.0;
+        state.attitude * (self.specific_force - state.accel_bias()) + gravity(&state.position) - coriolis
+    }
+
     /// Updates the filter with the velocity of `fix`, if it has one and its gate doesn't reject it.
     fn update_velocity(&mut self, config: &InsConfig, fix: &GnssFix) -> Result<Option<Decision>, NavError> {
         let lever_arm = config.gnss_lever_arm;
         let rate = self.gyro_rate;
         let unmodeled = config.unmodeled_gnss_velocity;
+        let acceleration = self.acceleration();
         let decision = match &fix.velocity {
             FixVelocity::None => return Ok(None),
             FixVelocity::Ground {
@@ -229,14 +248,15 @@ where
                 covariance,
             } => {
                 let covariance = with_unmodeled(covariance, unmodeled);
-                let model = GroundVelocityModel::new(&covariance, lever_arm, rate);
+                let model = GroundVelocityModel::new(&covariance, lever_arm, rate).with_acceleration(acceleration);
                 let gate = self.gates.as_mut().map(|gates| &mut gates.ground_velocity);
                 let measurement = Vector2::new(north.value, east.value).map(narrow);
                 gates::update(&mut self.filter, gate, &model, &measurement)?
             }
             FixVelocity::Full { velocity, covariance } => {
                 let covariance = with_unmodeled(covariance, unmodeled);
-                let model = VelocityModel::new(&fix.position, &covariance, lever_arm, rate)?;
+                let model =
+                    VelocityModel::new(&fix.position, &covariance, lever_arm, rate)?.with_acceleration(acceleration);
                 let gate = self.gates.as_mut().map(|gates| &mut gates.velocity);
                 gates::update(&mut self.filter, gate, &model, &velocity.si().map(narrow))?
             }

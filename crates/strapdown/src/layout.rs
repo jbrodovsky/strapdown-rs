@@ -58,6 +58,8 @@ pub enum StateBlock {
     GnssLeverArm,
     /// How far the positions of the GNSS receiver are off for longer than a fix.
     GnssError,
+    /// How much older a GNSS fix is than its stamp.
+    GnssDelay,
     /// The scale error of an odometer.
     OdometerScale,
     /// The current of the water.
@@ -83,6 +85,7 @@ impl StateBlock {
             Self::GyroCalibration => "gyroscope calibration",
             Self::GnssLeverArm => "GNSS lever arm",
             Self::GnssError => "GNSS error",
+            Self::GnssDelay => "GNSS delay",
             Self::OdometerScale => "odometer scale",
             Self::WaterCurrent => "water current",
         }
@@ -94,7 +97,7 @@ impl StateBlock {
             Self::AccelBias | Self::AccelCalibration => Some("accelerometer"),
             Self::GyroBias | Self::GyroCalibration => Some("gyroscope"),
             Self::BaroBias => Some("barometer"),
-            Self::GnssLeverArm | Self::GnssError => Some("GNSS receiver"),
+            Self::GnssLeverArm | Self::GnssError | Self::GnssDelay => Some("GNSS receiver"),
             Self::MagBias => Some("magnetometer"),
             Self::Wind => Some("airspeed sensor"),
             Self::OdometerScale => Some("odometer"),
@@ -176,7 +179,7 @@ static ON_A_PLANE: [BlockRows; 7] = [
     rows(StateBlock::AccelBias, &["forward", "right"], "m/s^2"),
 ];
 /// The [extra states](crate::NavState#extra-states), in their order.
-static EXTRA: [BlockRows; 9] = [
+static EXTRA: [BlockRows; 10] = [
     rows(StateBlock::BaroBias, &["up"], "m"),
     rows(StateBlock::MagBias, FORWARD_RIGHT_DOWN, "T"),
     rows(StateBlock::Wind, &["north", "east"], "m/s"),
@@ -186,6 +189,7 @@ static EXTRA: [BlockRows; 9] = [
     rows(StateBlock::GnssError, NORTH_EAST_DOWN, "m"),
     rows(StateBlock::OdometerScale, &["error"], ""),
     rows(StateBlock::WaterCurrent, &["north", "east"], "m/s"),
+    rows(StateBlock::GnssDelay, &["delay"], "s"),
 ];
 
 /// The states of a filter, in the order of its error state.
@@ -270,6 +274,7 @@ impl StateLayout {
             StateBlock::GyroCalibration => groups.has_calibration_of(true),
             StateBlock::GnssLeverArm => groups.lever_arm.is_some(),
             StateBlock::GnssError => groups.gnss_error.is_some(),
+            StateBlock::GnssDelay => groups.gnss_delay.is_some(),
             StateBlock::OdometerScale => groups.odometer_scale.is_some(),
             StateBlock::WaterCurrent => groups.water_current.is_some(),
             _ => true,

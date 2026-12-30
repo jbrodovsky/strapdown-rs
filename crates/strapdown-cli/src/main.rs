@@ -156,6 +156,8 @@ enum Block {
     OdometerScale,
     /// The current of the water.
     WaterCurrent,
+    /// The delay of the GNSS receiver.
+    GnssDelay,
 }
 
 impl Block {
@@ -177,6 +179,7 @@ impl Block {
             Self::GnssError => blocks::GNSS_ERROR,
             Self::OdometerScale => blocks::ODOMETER_SCALE,
             Self::WaterCurrent => blocks::WATER_CURRENT,
+            Self::GnssDelay => blocks::GNSS_DELAY,
         }
     }
 }

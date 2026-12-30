@@ -210,6 +210,16 @@ fn the_current_of_the_water_is_named_along_north_and_east() {
 }
 
 #[test]
+fn the_delay_of_the_gnss_receiver_is_one_state_in_seconds() {
+    let layout = NavState::<f64, 3, 12, { blocks::WATER_CURRENT | blocks::GNSS_DELAY }>::layout();
+    let last = layout.states().last().unwrap();
+    assert_eq!((last.index, last.block, last.unit), (11, StateBlock::GnssDelay, "s"));
+    assert_eq!(StateBlock::GnssDelay.name(), "GNSS delay");
+    assert_eq!(StateBlock::GnssDelay.needed_by(), Some("GNSS receiver"));
+    assert!(!NavState15::<f64>::layout().has(StateBlock::GnssDelay));
+}
+
+#[test]
 fn a_part_of_the_calibration_names_its_numbers() {
     let layout = NavState::<f64, 9, 18, { blocks::GYRO_SCALE | blocks::ACCEL_MISALIGNMENT }>::layout();
     let named = |block| {

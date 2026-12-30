@@ -110,6 +110,18 @@ The filter learns it while the vehicle turns, and only then. In a simulated flig
 that are off by 0.3 to 0.5 m on each axis, it is sure of each to within a centimetre or two after two minutes, and right within that. On a steady circle with the nose along the
 path it doesn't find the part along forward: an antenna farther ahead looks like a vehicle farther along the circle.
 
+### A receiver whose fixes are late
+
+A fix that is older than its stamp puts the vehicle behind where it is: at 10 m/s, 80 ms are 0.8 m. If you know the delay, take it out of
+`measured_at`, and the filter [goes back](late-fixes.md) that far. For what you don't know, a state that [lists its
+blocks](index.md#which-state-to-choose) can have `blocks::GNSS_DELAY`: one state for how much older the positions and velocities are than
+their stamps. `BlockSigmas::gnss_delay` says how much that may be, 0.05 s unless you say otherwise.
+
+The filter learns it while the acceleration changes. In a simulated flight of two minutes that weaves from side to side, without noise,
+with fixes that are 80 ms late, it found 79.8 ms and stated 1.4 ms. At a constant velocity a delay looks like an error of the position, and
+on a steady circle like one of the heading, so there it stays as unsure as it was, or nearly. The state counts for the GNSS
+receiver alone. It takes the acceleration for constant during the delay, so it is for a rest of up to about 0.2 s.
+
 ### An error of the receiver that lasts
 
 The air above and the orbits of the satellites shift every fix of some minutes alike. By default the solution only states that
