@@ -679,16 +679,7 @@ impl InsConfig {
 /// # Ok::<(), strapdown::NavError>(())
 /// ```
 #[derive(Clone, Debug)]
-pub struct Ins<
-    F,
-    T,
-    const E: usize,
-    const N: usize,
-    X = NoCustom,
-    H = OnTime<F, T, E, N>,
-    const AHEAD: usize = 4,
-    const B: u16 = { crate::blocks::STANDARD },
-> {
+pub struct Ins<F, T, const E: usize, const N: usize, X = NoCustom, H = OnTime<F, T, E, N>, const AHEAD: usize = 4> {
     /// The filter, and what is stored to take in late measurements.
     history: H,
     config: InsConfig,
@@ -715,7 +706,7 @@ impl<
     const E: usize,
     const N: usize,
     const B: u16,
-> Ins<F, T, E, N, NoCustom, OnTime<F, T, E, N>, 4, B>
+> Ins<F, T, E, N, NoCustom, OnTime<F, T, E, N>>
 {
     /// An INS that runs `filter`, whose state is the one at `start`.
     ///
@@ -727,7 +718,7 @@ impl<
     }
 }
 
-impl<F, T, const E: usize, const N: usize, const B: u16, X> Ins<F, T, E, N, X, OnTime<F, T, E, N>, 4, B>
+impl<F, T, const E: usize, const N: usize, const B: u16, X> Ins<F, T, E, N, X, OnTime<F, T, E, N>>
 where
     F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
@@ -777,7 +768,7 @@ where
     ///
     /// Call this before the first event, because there is no going back to before it, and before
     /// [`with_room_ahead`](Self::with_room_ahead): an INS with another room than four has no such method.
-    pub fn with_rollback<const STEPS: usize>(self) -> RollbackIns<F, T, E, N, STEPS, X, 4, B> {
+    pub fn with_rollback<const STEPS: usize>(self) -> RollbackIns<F, T, E, N, STEPS, X> {
         let history = WithRollback::new(self.history, self.config);
         Ins {
             history,
@@ -808,7 +799,7 @@ where
     /// Returns [`NavError::Filter`] if the state of the filter isn't finite.
     pub fn with_delayed_horizon<const STEPS: usize, const WAITING: usize>(
         self,
-    ) -> Result<DelayedHorizonIns<F, T, E, N, STEPS, WAITING, X, 4, B>, NavError> {
+    ) -> Result<DelayedHorizonIns<F, T, E, N, STEPS, WAITING, X>, NavError> {
         Ok(Ins {
             history: WithDelayedHorizon::new(self.history, self.config)?,
             config: self.config,
@@ -824,7 +815,7 @@ where
     }
 }
 
-impl<F, T, const E: usize, const N: usize, const B: u16, X, H, const AHEAD: usize> Ins<F, T, E, N, X, H, AHEAD, B>
+impl<F, T, const E: usize, const N: usize, const B: u16, X, H, const AHEAD: usize> Ins<F, T, E, N, X, H, AHEAD>
 where
     F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
@@ -849,7 +840,7 @@ where
     pub fn with_room_ahead<const ROOM: usize>(
         self,
         mut report: impl FnMut(MeasurementReport),
-    ) -> Ins<F, T, E, N, X, H, ROOM, B> {
+    ) -> Ins<F, T, E, N, X, H, ROOM> {
         Ins {
             history: self.history,
             config: self.config,
@@ -1244,7 +1235,7 @@ where
 }
 
 impl<F, T, const E: usize, const N: usize, const B: u16, X, H, const AHEAD: usize> Estimator
-    for Ins<F, T, E, N, X, H, AHEAD, B>
+    for Ins<F, T, E, N, X, H, AHEAD>
 where
     F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
