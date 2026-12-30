@@ -1,7 +1,10 @@
-"""Turns the runs of measure.sh into footprint.json and footprint.md.
+"""Turns the runs of measure.sh into footprint.json and footprint.md, and compares them with baseline.json.
 
 For each firmware, the folder of the runs has its ELF file and what it wrote on the emulated Cortex-M7. The sizes of the
 flash and of the static RAM are read from the ELF file, and the rest from what the firmware measured itself.
+
+    report.py RUNS OUT              fails if a number is off the baseline by more than the tolerance
+    report.py RUNS OUT --baseline   writes the baseline anew
 """
 
 import json
@@ -20,6 +23,21 @@ BUDGET = {
 # QEMU's mps2-an500 moves SysTick on once in this many instructions. Another number means that the loop of known
 # length isn't what the firmware takes it for.
 INSTRUCTIONS_PER_TICK = 40
+# What a change may not make worse without saying so. The counts of instructions repeat exactly from one computer to
+# another, and the sizes nearly, so the counts get the smaller tolerance.
+BASELINE = Path(__file__).with_name("baseline.json")
+COMPARED = {
+    "instructions_mean": "the mean step",
+    "instructions_worst": "the worst step",
+    "flash_bytes_of_the_navigation": "the flash",
+    "navigation_bytes": "the navigation",
+    "stack_bytes_held_for_the_navigation": "what is held",
+    "stack_bytes_to_start": "the stack to start",
+    "stack_bytes_to_step": "the stack to step",
+}
+# By how much a number may differ from the baseline, as a share of it.
+TOLERANCE_OF_INSTRUCTIONS = 0.01
+TOLERANCE_OF_BYTES = 0.03
 # The firmware without navigation: what it needs is the measurement itself.
 NOTHING = "none"
 FLASH_SECTIONS = (".vector_table", ".text", ".rodata", ".data")
@@ -238,6 +256,54 @@ def markdown(nothing, runs):
     return "\n".join(lines) + "\n"
 
 
+def baseline_of(runs):
+    """The numbers of each run that are compared from one change to the next."""
+    return {run["name"]: {key: run[key] for key in COMPARED} for run in runs}
+
+
+def tolerance_of(key):
+    """By how much the number with this key may differ from the baseline, as a share of it."""
+    return TOLERANCE_OF_INSTRUCTIONS if key.startswith("instructions") else TOLERANCE_OF_BYTES
+
+
+def change_from(was, now):
+    """In words how far `now` is from `was`. A baseline of zero has no share to state."""
+    if was == 0:
+        return f"{now:,}, and was 0 in the baseline"
+    change = f"{abs(now - was) / abs(was):.1%} {'more' if now > was else 'less'}"
+    return f"{now:,}, {change} than the {was:,} of the baseline"
+
+
+def off_the_baseline(runs, baseline):
+    """A line for each number that is off the baseline by more than its tolerance, and for each run without one."""
+    lines = []
+    for name in sorted(baseline.keys() - {run["name"] for run in runs}):
+        lines.append(f"{name}: is in the baseline and was not measured.")
+    for run in runs:
+        before = baseline.get(run["name"])
+        if before is None:
+            lines.append(f"{run['name']}: has no baseline.")
+            continue
+        for key, words in COMPARED.items():
+            was, now = before.get(key), run[key]
+            if was is None:
+                lines.append(f"{run['name']}: {words} has no baseline.")
+            elif abs(now - was) > tolerance_of(key) * abs(was):
+                lines.append(f"{run['name']}: {words} is {change_from(was, now)}.")
+    return lines
+
+
+def over_the_budget(runs):
+    """What to say if a run needs more than the chip has, or nothing."""
+    too_slow = [run["name"] for run in runs if run["instructions_worst"] > BUDGET["cycles_per_step"]]
+    if too_slow:
+        return f"The worst step is over the budget of {BUDGET['cycles_per_step']} instructions: {', '.join(too_slow)}"
+    too_large = [run["name"] for run in runs if run["ram_bytes"] > BUDGET["ram_bytes"]]
+    if too_large:
+        return f"What is held and the stack are over the budget of {BUDGET['ram_bytes']} bytes: {', '.join(too_large)}"
+    return None
+
+
 def main():
     folder, out = Path(sys.argv[1]), Path(sys.argv[2])
     nothing = measure(folder, NOTHING)
@@ -255,12 +321,15 @@ def main():
     }
     (out / "footprint.json").write_text(json.dumps(report, indent=2) + "\n")
     (out / "footprint.md").write_text(markdown(nothing, runs))
-    too_slow = [run["name"] for run in runs if run["instructions_worst"] > BUDGET["cycles_per_step"]]
-    if too_slow:
-        sys.exit(f"The worst step is over the budget of {BUDGET['cycles_per_step']} instructions: {', '.join(too_slow)}")
-    too_large = [run["name"] for run in runs if run["ram_bytes"] > BUDGET["ram_bytes"]]
-    if too_large:
-        sys.exit(f"What is held and the stack are over the budget of {BUDGET['ram_bytes']} bytes: {', '.join(too_large)}")
+    if over := over_the_budget(runs):
+        sys.exit(over)
+    if sys.argv[3:] == ["--baseline"]:
+        BASELINE.write_text(json.dumps(baseline_of(runs), indent=2) + "\n")
+        return
+    off = off_the_baseline(runs, json.loads(BASELINE.read_text()))
+    if off:
+        hint = "If that is meant, write a new baseline with `just footprint-baseline`, and bring docs/extending/firmware.md up to date."
+        sys.exit("\n".join([*off, hint]))
 
 
 if __name__ == "__main__":

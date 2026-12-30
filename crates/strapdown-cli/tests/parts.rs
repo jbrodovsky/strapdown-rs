@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use strapdown_cli::config::{ConfigError, ReplayConfig};
-use strapdown_cli::parts::{ImuPart, Parts};
+use strapdown_cli::parts::{ImuGaps, ImuPart, Parts};
 use strapdown_cli::scenario::Scenario;
-use strapdown_physics::{BaroErrors, GnssErrors, ImuErrors, ImuGrade, ImuModel, MagErrors, Seed};
+use strapdown_physics::{AllanTerm, BaroErrors, GnssErrors, ImuErrors, ImuGrade, ImuModel, MagErrors, Seed};
 
 /// Parts of each kind. The IMU has the noise of an ADIS16470, and the others are ten times worse than those of the catalogue.
 const PARTS: &str = r#"
@@ -94,7 +94,7 @@ fn the_built_in_imus_have_the_numbers_of_the_catalogue() {
     let names: Vec<_> = parts.imu.iter().map(|part| part.name.as_str()).collect();
     assert_eq!(names, ImuModel::ALL.map(ImuModel::name));
     for (part, model) in parts.imu.iter().zip(ImuModel::ALL) {
-        let ImuPart::Own { errors, grade } = part.part().unwrap() else {
+        let ImuPart::Own { errors, grade, .. } = part.part().unwrap() else {
             panic!("a section makes a part of one's own");
         };
         assert_eq!(grade, Some(model.grade()), "{model:?}");
@@ -157,6 +157,93 @@ fn the_other_built_in_sensors_have_the_numbers_of_the_catalogue() {
     assert_near(mag.noise.value, expected.noise.value, "mag noise");
     assert_near(mag.limit.value, expected.limit.value, "mag limit");
     assert_eq!(mag.interval, expected.interval);
+}
+
+/// The file of the catalogue and the library say the same of what a datasheet states.
+#[test]
+fn the_catalogue_and_the_library_agree_on_what_a_datasheet_states() {
+    let keys = [
+        (AllanTerm::AccelNoise, "accel.noise_ug_per_sqrt_hz"),
+        (AllanTerm::AccelBiasInstability, "accel.bias_instability_ug"),
+        (AllanTerm::AccelBiasWalk, "accel.bias_walk_ug_per_sqrt_s"),
+        (AllanTerm::GyroNoise, "gyro.noise_mdeg_s_per_sqrt_hz"),
+        (AllanTerm::GyroBiasInstability, "gyro.bias_instability_deg_h"),
+        (AllanTerm::GyroBiasWalk, "gyro.bias_walk_deg_h_per_sqrt_s"),
+    ];
+    let parts = Parts::built_in().unwrap();
+    for (part, model) in parts.imu.iter().zip(ImuModel::ALL) {
+        let not_stated = part.not_stated();
+        for (term, key) in keys {
+            assert_eq!(model.states(term), !not_stated.contains(&key), "{} {key}", part.name);
+        }
+        // What a simulation makes up for is what the listing calls not stated.
+        let gaps = part.part().unwrap().gaps();
+        let expected: Vec<_> = ImuPart::OPTIONAL
+            .into_iter()
+            .filter(|key| not_stated.contains(key))
+            .collect();
+        assert_eq!(gaps, expected, "{}", part.name);
+    }
+}
+
+#[test]
+fn a_number_that_a_file_states_as_zero_is_no_gap() {
+    let text = r#"
+[[imu]]
+name = "steady"
+source = "a test report"
+accel = { noise_ug_per_sqrt_hz = 80, bias_walk_ug_per_sqrt_s = 0 }
+gyro = { noise_mdeg_s_per_sqrt_hz = 3.8 }
+"#;
+    let parts = Parts::from_toml(Path::new("parts.toml"), text).unwrap();
+    let gaps = parts.imu[0].part().unwrap().gaps();
+    assert!(!gaps.contains(&"accel.bias_walk_ug_per_sqrt_s"), "{gaps:?}");
+    assert!(gaps.contains(&"gyro.bias_walk_deg_h_per_sqrt_s"), "{gaps:?}");
+}
+
+#[test]
+fn the_gaps_of_an_imu_are_asked_by_their_keys() {
+    let gaps = ImuGaps::of(&["gyro.range_deg_s", "grade", "price"]);
+    assert_eq!(gaps.keys(), ["grade", "gyro.range_deg_s"]);
+    assert!(gaps.lacks("grade") && !gaps.lacks("accel.range_g") && !gaps.lacks("price"));
+    assert_eq!(ImuGaps::default().keys(), Vec::<&str>::new());
+    assert_eq!(ImuGaps::of(&ImuPart::OPTIONAL).keys(), ImuPart::OPTIONAL);
+}
+
+/// A stated zero is no gap of the file. But a filter still needs a walk for the gyroscope's bias, and takes one that nobody
+/// stated: that is said, and in other words than for a file that is silent.
+#[test]
+fn an_estimator_says_so_when_it_does_not_take_a_stated_walk_of_zero() {
+    let folder = folder("stated-zero").unwrap();
+    let imu = |name: &str, gyro: &str| {
+        format!(
+            "[[imu]]\nname = \"{name}\"\nsource = \"a test report\"\ngrade = \"consumer\"\n\
+             accel = {{ noise_ug_per_sqrt_hz = 80, range_g = 16, bias_instability_ug = 0, bias_walk_ug_per_sqrt_s = 0 }}\n\
+             gyro = {{ noise_mdeg_s_per_sqrt_hz = 3.8, range_deg_s = 2000, {gyro} }}\n"
+        )
+    };
+    let fixed = imu("fixed", "bias_instability_deg_h = 0, bias_walk_deg_h_per_sqrt_s = 0");
+    let half = imu("half", "bias_instability_deg_h = 0, bias_walk_deg_h_per_sqrt_s = 2");
+    let silent = imu("silent", "bias_instability_deg_h = 0");
+    fs::write(folder.join("parts.toml"), [fixed, half, silent].concat()).unwrap();
+    let gaps = |imu: &str| {
+        let sensors = format!("imu = \"{imu}\"");
+        Scenario::from_toml(&scenario_text(&folder, &sensors, imu))
+            .unwrap()
+            .gaps()
+    };
+    let fixed = gaps("fixed");
+    assert_eq!(fixed.len(), 1, "{fixed:?}");
+    assert!(
+        fixed[0].contains("estimator `ekf`") && fixed[0].contains("states that the bias"),
+        "{}",
+        fixed[0]
+    );
+    // The accelerometer's walk of zero is taken as it is, so there is nothing to say.
+    assert_eq!(gaps("half"), Vec::<String>::new());
+    let silent = gaps("silent");
+    assert_eq!(silent.len(), 2, "{silent:?}");
+    assert!(silent[1].contains("doesn't state how the bias"), "{}", silent[1]);
 }
 
 /// Everything that a user needs to choose a part, or its key among those that aren't stated.
