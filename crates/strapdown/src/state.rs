@@ -13,7 +13,7 @@ use uom::si::length;
 use crate::surroundings::{OnEarth, Surroundings};
 use crate::{
     AngularRate, Body, Ecef, LinearAcceleration, LinearVelocity, MagneticField, Motion, Ned, Position, Rot,
-    RotationVector, Vec3,
+    RotationVector, StateLayout, Vec3,
 };
 
 /// The state of the navigation system.
@@ -173,6 +173,14 @@ pub(crate) struct Groups {
 }
 
 impl Groups {
+    /// No groups.
+    pub(crate) const NONE: Self = Self {
+        baro: None,
+        mag: None,
+        wind: None,
+        calibration: None,
+    };
+
     /// The groups in an error state with `dimensions`, or `None` if there is no such state.
     const fn of(dimensions: usize) -> Option<Self> {
         let (others, calibration) = match dimensions.checked_sub(CALIBRATION_STATES) {
@@ -233,6 +241,12 @@ impl<T: RealField + Copy, const E: usize, const N: usize> NavState<T, E, N> {
         N == COMMON_STATES + E && Groups::of(N).is_some(),
         "a NavState needs 0, 1, 2, 3, 4 or 6 extra states or 18 more than that, and N == 15 + E"
     );
+
+    /// Which states it has, in the order of the [error state](Self#error-state).
+    pub const fn layout() -> StateLayout {
+        let () = Self::DIMENSIONS_AGREE;
+        StateLayout::on_earth(Groups::present::<N>())
+    }
 
     /// The `COUNT` extra states of the group that begins at `start` in the error state, if it is there.
     fn group<const COUNT: usize>(&self, start: Option<usize>) -> Option<SVector<f64, COUNT>> {

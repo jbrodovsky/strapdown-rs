@@ -111,6 +111,7 @@ nav:
       - Import and replay: tool/replay.md
       - Many simulated runs: tool/simulate.md
       - Sensors by their name: tool/parts.md
+      - What a filter estimates: tool/states.md
       - The noise of an IMU: tool/noise.md
       - Look at a log: tool/view.md
       - The log format: tool/log-format.md

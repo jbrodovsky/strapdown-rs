@@ -1,0 +1,167 @@
+//! What a config's filters estimate, as `strapdown states` lists it: against the filters, the reports of a replay and the examples.
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use strapdown::{Observer, Outcome};
+use strapdown_cli::config::{EstimatorConfig, EstimatorKind, ReplayConfig};
+use strapdown_cli::log::{LogItem, LogReader};
+use strapdown_cli::replay::{ReplayError, run};
+use strapdown_cli::scenario::Scenario;
+use strapdown_cli::simulation::repeat;
+use strapdown_cli::states::{FilterReport, read};
+
+/// A new folder for the files of the test `name`.
+fn folder(name: &str) -> io::Result<PathBuf> {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("states").join(name);
+    fs::remove_dir_all(&folder).ok();
+    fs::create_dir_all(&folder)?;
+    Ok(folder)
+}
+
+fn strapdown(arguments: &[&str]) -> io::Result<Output> {
+    Command::new(env!("CARGO_BIN_EXE_strapdown")).args(arguments).output()
+}
+
+fn example(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples").join(name)
+}
+
+fn names(report: &FilterReport) -> BTreeSet<&'static str> {
+    report.measurements.iter().map(|one| one.name).collect()
+}
+
+#[test]
+fn the_keys_of_an_estimator_decide_its_states_and_measurements() {
+    let plain = ["gnss_position", "gnss_velocity", "position", "velocity"];
+    for kind in [EstimatorKind::Ekf, EstimatorKind::Ukf] {
+        for (baro, mag, airspeed, count, more) in [
+            (false, false, false, 15, vec![]),
+            (true, false, false, 19, vec!["baro_height"]),
+            (false, true, false, 19, vec!["mag_heading"]),
+            (true, true, false, 19, vec!["baro_height", "mag_heading"]),
+            (false, false, true, 21, vec!["airspeed"]),
+            (true, true, true, 21, vec!["airspeed", "baro_height", "mag_heading"]),
+        ] {
+            for imu_calibration in [false, true] {
+                let config = EstimatorConfig {
+                    baro,
+                    mag,
+                    airspeed,
+                    imu_calibration,
+                    ..EstimatorConfig::new(kind)
+                };
+                let report = FilterReport::of(&config).unwrap();
+                let calibration = if imu_calibration { 18 } else { 0 };
+                assert_eq!(report.states.len(), count + calibration, "{config:?}");
+                let expected: BTreeSet<_> = plain.into_iter().chain(more.iter().copied()).collect();
+                assert_eq!(names(&report), expected, "{config:?}");
+            }
+        }
+    }
+}
+
+/// Simulates 20 s, replays them, and compares what the filter fused with what the list says that it can.
+#[test]
+fn a_replay_fuses_what_the_list_says() {
+    let folder = folder("replay").unwrap();
+    let log = folder.join("weave.mcap");
+    let scenario = Scenario::from_toml(
+        "runs = { count = 1, duration_s = 20.0 }\n\
+         vehicle = { kind = \"weave\" }\n\
+         place = { date = 2026-06-21 }\n\
+         sensors = { imu = \"bmi088\", gnss = {}, baro = {}, mag = {} }\n\
+         estimator = [{ kind = \"ekf\", baro = true, mag = true }]\n",
+    )
+    .unwrap();
+    repeat(&scenario, 1, Some(&log)).unwrap();
+    let config = folder.join("replay.toml");
+    let text = format!(
+        "source = {{ kind = \"recording\", path = '{}', date = 2026-06-21 }}\n\
+         estimator = [{{ kind = \"ekf\", baro = true, mag = true }}]\n\
+         output = {{ folder = '{}' }}\n",
+        log.display(),
+        folder.join("out").display()
+    );
+    fs::write(&config, text).unwrap();
+    run(&ReplayConfig::read(&config).unwrap()).unwrap();
+
+    let mut fused = BTreeSet::new();
+    for record in LogReader::open(&folder.join("out/replay.mcap")).unwrap() {
+        if let LogItem::Report { report, .. } = record.unwrap().item
+            && report.outcome != Outcome::Unused
+        {
+            fused.insert(Observer::Measurement(report.kind).name());
+        }
+    }
+    let expected = ["baro_height", "gnss_position", "gnss_velocity", "mag_heading"];
+    assert_eq!(fused, BTreeSet::from(expected));
+    assert!(names(&read(&config).unwrap()[0]).is_superset(&fused));
+}
+
+#[test]
+fn it_reads_the_configs_of_replays_and_simulations() {
+    for (file, estimators) in [
+        ("replay.toml", 2),
+        ("replay-outages.toml", 2),
+        ("simulate.toml", 2),
+        ("simulate-calibration.toml", 2),
+    ] {
+        let reports = read(&example(file)).unwrap();
+        assert_eq!(reports.len(), estimators, "{file}");
+        assert!(reports.iter().all(|report| report.states.len() >= 15), "{file}");
+    }
+}
+
+#[test]
+fn the_command_prints_tables_and_writes_the_same_as_json() {
+    let folder = folder("command").unwrap();
+    let json = folder.join("states.json");
+    let config = example("simulate-calibration.toml");
+    let output = strapdown(&["states", config.to_str().unwrap(), "--json", json.to_str().unwrap()]).unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let reports = read(&config).unwrap();
+    let tables: Vec<_> = reports.iter().map(ToString::to_string).collect();
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), tables.join("\n"));
+
+    let written: serde_json::Value = serde_json::from_str(&fs::read_to_string(&json).unwrap()).unwrap();
+    assert_eq!(written, serde_json::to_value(&reports).unwrap());
+    let first = &written[0];
+    assert_eq!(first["states"][12]["block"], "gyroscope bias");
+    assert_eq!(first["states"][12]["needed_by"], "gyroscope");
+    assert_eq!(first["states"][0]["needed_by"], serde_json::Value::Null);
+    assert_eq!(first["measurements"][0]["shows"], serde_json::json!([0, 1, 2]));
+}
+
+#[test]
+fn the_command_describes_the_navigators_that_no_config_has() {
+    for (navigator, count, measurement) in [("local", 16, "range"), ("planar", 11, "odometry")] {
+        let output = strapdown(&["states", "--navigator", navigator]).unwrap();
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(text.starts_with(&format!("{navigator}: {count} states\n")), "{text}");
+        assert!(text.contains(&format!("\n{measurement} ")), "{text}");
+    }
+    assert!(!strapdown(&["states"]).unwrap().status.success());
+}
+
+#[test]
+fn a_setting_that_cannot_be_used_is_an_error_with_the_name_of_the_estimator() {
+    let config = folder("setting").unwrap().join("replay.toml");
+    let text = |estimator: &str| {
+        format!(
+            "source = {{ kind = \"recording\", path = \"none.mcap\" }}\noutput = {{ folder = \"out\" }}\n{estimator}"
+        )
+    };
+    let write = |estimator: &str| fs::write(&config, text(estimator));
+    write("estimator = [{ name = \"mine\", kind = \"ekf\", gnss_scale = -1.0 }]").unwrap();
+    let error = read(&config).unwrap_err();
+    assert!(
+        matches!(&error, ReplayError::Setting { name, .. } if name == "mine"),
+        "{error}"
+    );
+    write("").unwrap();
+    assert!(matches!(read(&config), Err(ReplayError::NoEstimator { .. })));
+}

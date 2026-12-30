@@ -1,0 +1,329 @@
+//! Which states a filter has, in which order, and which of them each measurement shows.
+//!
+//! What a filter estimates follows from its settings. A program that prints a covariance, checks a config or draws an
+//! error budget needs to know it, and can ask instead of repeating the rules:
+//!
+//! | Navigator | States | Measurements |
+//! |---|---|---|
+//! | [`Ins`](crate::Ins) | [`NavState::layout`](crate::NavState::layout) | [`InsConfig::observations`](crate::InsConfig::observations) |
+//! | [`LocalNavigator`](crate::LocalNavigator) | [`layout`](crate::LocalNavigator::layout) | [`LocalConfig::observations`](crate::LocalConfig::observations) |
+//! | [`PlanarNavigator`](crate::PlanarNavigator) | [`layout`](crate::PlanarNavigator::layout) | [`PlanarConfig::observations`](crate::PlanarConfig::observations) |
+//! | [`RedundantIns`](crate::RedundantIns) | [`states`](crate::RedundantIns::states): those of one filter for each IMU | those of the filter |
+//!
+//! # Examples
+//!
+//! ```
+//! use strapdown::NavState19;
+//!
+//! let layout = NavState19::<f64>::layout();
+//! let bias = layout.states().nth(15).unwrap();
+//! assert_eq!((bias.block.name(), bias.component, bias.unit), ("barometer bias", "up", "m"));
+//! assert_eq!(bias.block.needed_by(), Some("barometer"));
+//! ```
+
+use crate::state::Groups;
+use crate::{MeasurementKind, SourceId};
+
+/// States that belong together, because they are one quantity along several axes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum StateBlock {
+    /// Where the vehicle is.
+    Position,
+    /// How fast it moves over the ground.
+    Velocity,
+    /// Which way the axes of the body point.
+    Attitude,
+    /// Which way the nose points, on a plane.
+    Heading,
+    /// How fast the vehicle turns, on a plane.
+    TurnRate,
+    /// How fast the speeds along the axes of the body change, on a plane.
+    SpeedChange,
+    /// What the accelerometer reads above the truth.
+    AccelBias,
+    /// What the gyroscope reads above the truth.
+    GyroBias,
+    /// How far the height of the barometer is above the true one.
+    BaroBias,
+    /// What the magnetometer reads above the Earth's field.
+    MagBias,
+    /// How the air moves.
+    Wind,
+    /// The scale errors and the misalignment of the accelerometer.
+    AccelCalibration,
+    /// The scale errors and the misalignment of the gyroscope.
+    GyroCalibration,
+}
+
+impl StateBlock {
+    /// The name for a table.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Position => "position",
+            Self::Velocity => "velocity",
+            Self::Attitude => "attitude",
+            Self::Heading => "heading",
+            Self::TurnRate => "turn rate",
+            Self::SpeedChange => "speed change",
+            Self::AccelBias => "accelerometer bias",
+            Self::GyroBias => "gyroscope bias",
+            Self::BaroBias => "barometer bias",
+            Self::MagBias => "magnetometer bias",
+            Self::Wind => "wind",
+            Self::AccelCalibration => "accelerometer calibration",
+            Self::GyroCalibration => "gyroscope calibration",
+        }
+    }
+
+    /// The sensor that the states are there for. `None` for those of the motion itself.
+    pub const fn needed_by(self) -> Option<&'static str> {
+        match self {
+            Self::AccelBias | Self::AccelCalibration => Some("accelerometer"),
+            Self::GyroBias | Self::GyroCalibration => Some("gyroscope"),
+            Self::BaroBias => Some("barometer"),
+            Self::MagBias => Some("magnetometer"),
+            Self::Wind => Some("airspeed sensor"),
+            Self::Position | Self::Velocity | Self::Attitude | Self::Heading | Self::TurnRate | Self::SpeedChange => {
+                None
+            }
+        }
+    }
+}
+
+/// One element of the error state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StateRow {
+    /// Its place in the error state, and its row in the covariance.
+    pub index: usize,
+    /// What it is a part of.
+    pub block: StateBlock,
+    /// Which part: an axis. For a calibration, `right by forward` is what each unit along forward adds to the reading along
+    /// right.
+    pub component: &'static str,
+    /// The unit of the error. Empty for a ratio.
+    pub unit: &'static str,
+}
+
+/// The states of a block.
+#[derive(Debug, PartialEq, Eq)]
+struct BlockRows {
+    block: StateBlock,
+    components: &'static [&'static str],
+    unit: &'static str,
+}
+
+const EARTH_FIXED: &[&str] = &["x", "y", "z"];
+const NORTH_EAST_DOWN: &[&str] = &["north", "east", "down"];
+const FORWARD_RIGHT_DOWN: &[&str] = &["forward", "right", "down"];
+/// Column by column, as in an [`ImuCalibration`](crate::ImuCalibration).
+const CALIBRATION: &[&str] = &[
+    "forward by forward",
+    "right by forward",
+    "down by forward",
+    "forward by right",
+    "right by right",
+    "down by right",
+    "forward by down",
+    "right by down",
+    "down by down",
+];
+
+const fn rows(block: StateBlock, components: &'static [&'static str], unit: &'static str) -> BlockRows {
+    BlockRows {
+        block,
+        components,
+        unit,
+    }
+}
+
+/// The states that every [`NavState`](crate::NavState) has, with the first three blocks along these axes.
+const fn common(axes: &'static [&'static str]) -> [BlockRows; 5] {
+    [
+        rows(StateBlock::Position, axes, "m"),
+        rows(StateBlock::Velocity, axes, "m/s"),
+        rows(StateBlock::Attitude, axes, "rad"),
+        rows(StateBlock::AccelBias, FORWARD_RIGHT_DOWN, "m/s^2"),
+        rows(StateBlock::GyroBias, FORWARD_RIGHT_DOWN, "rad/s"),
+    ]
+}
+
+static ON_EARTH: [BlockRows; 5] = common(EARTH_FIXED);
+static IN_A_ROOM: [BlockRows; 5] = common(NORTH_EAST_DOWN);
+/// The order is that of the numbers in the planar filter's state.
+static ON_A_PLANE: [BlockRows; 7] = [
+    rows(StateBlock::Position, &["north", "east"], "m"),
+    rows(StateBlock::Heading, &["down"], "rad"),
+    rows(StateBlock::Velocity, &["forward", "right"], "m/s"),
+    rows(StateBlock::TurnRate, &["down"], "rad/s"),
+    rows(StateBlock::SpeedChange, &["forward", "right"], "m/s^2"),
+    rows(StateBlock::GyroBias, &["down"], "rad/s"),
+    rows(StateBlock::AccelBias, &["forward", "right"], "m/s^2"),
+];
+/// The [extra states](crate::NavState#extra-states), in their order.
+static EXTRA: [BlockRows; 5] = [
+    rows(StateBlock::BaroBias, &["up"], "m"),
+    rows(StateBlock::MagBias, FORWARD_RIGHT_DOWN, "T"),
+    rows(StateBlock::Wind, &["north", "east"], "m/s"),
+    rows(StateBlock::AccelCalibration, CALIBRATION, ""),
+    rows(StateBlock::GyroCalibration, CALIBRATION, ""),
+];
+
+/// The states of a filter, in the order of its error state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StateLayout {
+    first: &'static [BlockRows],
+    /// Which of the [`EXTRA`] blocks follow. Those of a planar filter are none.
+    extra: Groups,
+}
+
+impl StateLayout {
+    /// That of a [`NavState`](crate::NavState) with these extra states.
+    pub(crate) const fn on_earth(extra: Groups) -> Self {
+        Self {
+            first: &ON_EARTH,
+            extra,
+        }
+    }
+
+    /// That of a [`NavState`](crate::NavState) along the axes of a room.
+    pub(crate) const fn in_a_room(extra: Groups) -> Self {
+        Self {
+            first: &IN_A_ROOM,
+            extra,
+        }
+    }
+
+    /// That of the planar filter.
+    pub(crate) const fn on_a_plane() -> Self {
+        Self {
+            first: &ON_A_PLANE,
+            extra: Groups::NONE,
+        }
+    }
+
+    /// Whether the filter has the states of this block.
+    pub fn has(&self, block: StateBlock) -> bool {
+        self.blocks().any(|rows| rows.block == block)
+    }
+
+    fn blocks(&self) -> impl Iterator<Item = &'static BlockRows> + use<> {
+        let groups = self.extra;
+        let is_there = move |rows: &&BlockRows| match rows.block {
+            StateBlock::BaroBias => groups.baro.is_some(),
+            StateBlock::MagBias => groups.mag.is_some(),
+            StateBlock::Wind => groups.wind.is_some(),
+            _ => groups.calibration.is_some(),
+        };
+        self.first.iter().chain(EXTRA.iter().filter(is_there))
+    }
+
+    /// Each state, the first one first.
+    pub fn states(&self) -> impl Iterator<Item = StateRow> + use<> {
+        let states = self.blocks().flat_map(|rows| {
+            let BlockRows { block, unit, .. } = rows;
+            rows.components.iter().map(|component| (*block, *component, *unit))
+        });
+        states.enumerate().map(|(index, (block, component, unit))| StateRow {
+            index,
+            block,
+            component,
+            unit,
+        })
+    }
+
+    /// The states for which `wanted` holds.
+    pub(crate) fn select(&self, wanted: impl Fn(&StateRow) -> bool) -> StateSet {
+        let bits = self.states().filter(wanted).map(|state| bit(state.index));
+        StateSet(bits.fold(0, |set, bit| set | bit))
+    }
+
+    /// The states of these blocks.
+    pub(crate) fn select_blocks(&self, blocks: &[StateBlock]) -> StateSet {
+        self.select(|state| blocks.contains(&state.block))
+    }
+}
+
+/// Some states of a [`StateLayout`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StateSet(u64);
+
+impl StateSet {
+    /// Whether the state with this [index](StateRow::index) is one of them.
+    pub fn contains(&self, index: usize) -> bool {
+        self.0 & bit(index) != 0
+    }
+}
+
+/// The bit of a state in a [`StateSet`]. No filter here has more than 39.
+fn bit(index: usize) -> u64 {
+    u32::try_from(index)
+        .ok()
+        .and_then(|index| 1_u64.checked_shl(index))
+        .unwrap_or(0)
+}
+
+/// What shows some states of a filter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Observer {
+    /// A measurement of this kind. Its [source](SourceId) is number 0, and stands for any.
+    Measurement(MeasurementKind),
+    /// The gyroscope of a [`PlanarNavigator`](crate::PlanarNavigator), which measures there as any other sensor does.
+    Gyroscope,
+    /// The accelerometer of a [`PlanarNavigator`](crate::PlanarNavigator).
+    Accelerometer,
+}
+
+impl Observer {
+    /// The name for a program to read.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Measurement(kind) => match kind {
+                MeasurementKind::GnssPosition => "gnss_position",
+                MeasurementKind::GnssVelocity => "gnss_velocity",
+                MeasurementKind::BaroHeight => "baro_height",
+                MeasurementKind::Range => "range",
+                MeasurementKind::MagHeading => "mag_heading",
+                MeasurementKind::Airspeed => "airspeed",
+                MeasurementKind::Sideslip => "sideslip",
+                MeasurementKind::Position(_) => "position",
+                MeasurementKind::Velocity(_) => "velocity",
+                MeasurementKind::Odometry(_) => "odometry",
+                MeasurementKind::Heading(_) => "heading",
+                MeasurementKind::StandingStill => "standing_still",
+                MeasurementKind::ImuAtRest => "imu_at_rest",
+                MeasurementKind::Gravity => "gravity",
+                MeasurementKind::Custom(_) => "custom",
+            },
+            Self::Gyroscope => "gyroscope",
+            Self::Accelerometer => "accelerometer",
+        }
+    }
+}
+
+/// The states that a measurement shows directly: those that change what it should read. Through the correlations between the states, a
+/// filter learns of others from it, too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Observation {
+    /// The measurement.
+    pub observer: Observer,
+    /// The states. **A sensor beside the point that is navigated shows more:** its position also the attitude, and its velocity
+    /// also the attitude and the turn rate or the bias of the gyroscope. That is in here for the lever arm of a GNSS antenna,
+    /// which the settings have, and not for that of a [`PositionFix`](crate::PositionFix) or a [`VelocityFix`](crate::VelocityFix),
+    /// which each fix brings.
+    pub states: StateSet,
+}
+
+/// Any source, for the kinds that have one.
+pub(crate) const ANY: SourceId = SourceId(0);
+
+/// The observation by a measurement of this `kind`.
+pub(crate) const fn by(kind: MeasurementKind, states: StateSet) -> Observation {
+    Observation {
+        observer: Observer::Measurement(kind),
+        states,
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

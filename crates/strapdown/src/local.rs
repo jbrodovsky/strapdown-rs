@@ -93,12 +93,14 @@ use uom::si::f64::Length;
 
 use crate::gnss::is_finite;
 use crate::ins::{Gap, GateDecision, OpenGap};
+use crate::layout::{ANY, by};
 use crate::planar::tell;
-use crate::state::mechanize_in;
+use crate::state::{Groups, mechanize_in};
 use crate::surroundings::{OnLocalPlane, Surroundings};
 use crate::{
     Covariance, Estimator, GateConfig, ImuIncrement, InsNoise, MeasurementKind, MeasurementReport, Micros, Motion,
-    NavError, NavSolution, NavState16, Ned, SensorEvent, SensorSample, StartState, Vec3,
+    NavError, NavSolution, NavState16, Ned, Observation, SensorEvent, SensorSample, StartState, StateBlock,
+    StateLayout, StateRow, Vec3,
 };
 use gated::GatedFilter;
 use history::{History, ImuNoise, LATEST, Step};
@@ -133,6 +135,26 @@ impl LocalConfig {
             gate: Some(GateConfig::default()),
             floor: Some(Length::default()),
         }
+    }
+
+    /// The measurements that a [`LocalNavigator`] with these settings can fuse, each with the states that it shows.
+    pub fn observations(&self) -> impl Iterator<Item = Observation> + use<> {
+        let layout = LocalNavigator::layout();
+        let blocks = |blocks: &[StateBlock]| layout.select_blocks(blocks);
+        let height = |state: &StateRow| state.block == StateBlock::Position && state.component == "down";
+        // Turning about the vertical doesn't change the distance to a level floor.
+        let tilt = |state: &StateRow| state.block == StateBlock::Attitude && state.component != "down";
+        let of_baro = layout.select(|state| height(state) || state.block == StateBlock::BaroBias);
+        let of_range = layout.select(|state| height(state) || tilt(state));
+        [
+            Some(by(MeasurementKind::Position(ANY), blocks(&[StateBlock::Position]))),
+            Some(by(MeasurementKind::Velocity(ANY), blocks(&[StateBlock::Velocity]))),
+            Some(by(MeasurementKind::Heading(ANY), blocks(&[StateBlock::Attitude]))),
+            Some(by(MeasurementKind::BaroHeight, of_baro)),
+            self.floor.map(|_| by(MeasurementKind::Range, of_range)),
+        ]
+        .into_iter()
+        .flatten()
     }
 
     fn check(&self) -> Result<(), NavError> {
@@ -248,6 +270,11 @@ pub struct LocalNavigator {
 }
 
 impl LocalNavigator {
+    /// Which states its filter has, in their order.
+    pub const fn layout() -> StateLayout {
+        StateLayout::in_a_room(Groups::present::<16>())
+    }
+
     /// A navigator that starts from `start`. Its position, velocity and attitude are along the axes of a [local
     /// plane](crate::TangentPlane::local), whose [`to_ecef`](crate::TangentPlane::to_ecef) and
     /// [`axes`](crate::TangentPlane::axes) give them. What it says of the barometer and the magnetometer isn't used.

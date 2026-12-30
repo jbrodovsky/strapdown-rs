@@ -9,6 +9,7 @@ mod gated;
 mod gates;
 mod late;
 mod level;
+mod observations;
 mod rest;
 mod usual;
 mod waiting;
@@ -26,8 +27,8 @@ use crate::mag::horizontal;
 use crate::state::{Groups, wide};
 use crate::{
     AngularRate, Body, Covariance, Ecef, Estimator, Geodetic, ImuIncrement, InsFilter, InsNoise, MagneticField,
-    MeasurementKind, MeasurementReport, Micros, Motion, Movement, NavError, NavSolution, NavState, Ned, Position,
-    Quantity, Rot, SensorEvent, SensorSample, Vec3, mechanize,
+    MeasurementKind, MeasurementReport, Micros, Motion, Movement, NavError, NavSolution, NavState, Ned, Observation,
+    Position, Quantity, Rot, SensorEvent, SensorSample, StateLayout, Vec3, mechanize,
 };
 use gated::{GatedFilter, Step};
 use level::{Leveling, MeanForce, shows_velocity};
@@ -296,6 +297,35 @@ impl InsConfig {
             moves_nose_first: false,
             standstill: None,
         }
+    }
+
+    /// The measurements that an [`Ins`] with these settings can fuse and whose filter has the states in `layout`, each with the states
+    /// that it shows. A [`CustomMeasurement`] is left out, because only its author knows what it shows.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// # use strapdown::{
+    /// #     AccelBiasWalk, AccelNoise, BaroBiasWalk, GyroBiasWalk, GyroNoise, InsNoise, MagBiasWalk, WindWalk,
+    /// # };
+    /// use strapdown::{InsConfig, NavState15, NavState19, StateLayout};
+    ///
+    /// # let noise = InsNoise {
+    /// #     accel: AccelNoise::from_si(1e-3),
+    /// #     gyro: GyroNoise::from_si(1e-4),
+    /// #     accel_bias: AccelBiasWalk::from_si(0.0),
+    /// #     gyro_bias: GyroBiasWalk::from_si(0.0),
+    /// #     baro_bias: BaroBiasWalk::from_si(0.0),
+    /// #     mag_bias: MagBiasWalk::from_si(0.0),
+    /// #     wind: WindWalk::from_si(0.0),
+    /// # };
+    /// let config = InsConfig::new(noise);
+    /// let count = |layout: StateLayout| config.observations(&layout).count();
+    /// // The second filter can use a barometer, too.
+    /// assert_eq!(count(NavState19::<f64>::layout()), count(NavState15::<f64>::layout()) + 1);
+    /// ```
+    pub fn observations(&self, layout: &StateLayout) -> impl Iterator<Item = Observation> + use<> {
+        observations::of(self, layout)
     }
 
     /// Checks that every number can be used.

@@ -22,6 +22,7 @@ use strapdown_cli::replay::{Summary, run, summary_table};
 use strapdown_cli::scenario::Scenario;
 use strapdown_cli::setup::{REPLAY_TEMPLATE, SetupError, write_new};
 use strapdown_cli::simulation::{Batch, repeat, simulate};
+use strapdown_cli::states::{self, FilterReport};
 
 /// Inertial navigation from recorded IMU and GNSS data.
 #[derive(Debug, Parser)]
@@ -80,6 +81,21 @@ enum Command {
         #[arg(long, value_name = "FILE.json")]
         json: Option<PathBuf>,
     },
+    /// List the states of the filters that a config asks for, and which of them each measurement shows.
+    ///
+    /// The states are in the order of the filter's covariance. A state that no measurement shows directly is only found through
+    /// others: a gyroscope's bias shows in how the velocity goes wrong.
+    States {
+        /// A config for `replay`, or a scenario for `simulate`.
+        #[arg(value_name = "CONFIG.toml", required_unless_present = "navigator")]
+        config: Option<PathBuf>,
+        /// Describe this navigator of the library instead, which no config can ask for.
+        #[arg(long, conflicts_with = "config")]
+        navigator: Option<OtherNavigator>,
+        /// Also write the list to this file, replacing any file there.
+        #[arg(long, value_name = "FILE.json")]
+        json: Option<PathBuf>,
+    },
     /// Print a config file for `replay`, with every option and what it does.
     ///
     /// What a replay needs is filled in. The rest is commented out, with its default. Name your log in it, and it works.
@@ -88,6 +104,15 @@ enum Command {
         #[arg(short, long, value_name = "FILE.toml")]
         output: Option<PathBuf>,
     },
+}
+
+/// The navigators that need no place on the Earth.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+enum OtherNavigator {
+    /// For a room or a map, with an IMU.
+    Local,
+    /// For flat ground, with or without an IMU.
+    Planar,
 }
 
 #[derive(Debug, Args)]
@@ -271,6 +296,11 @@ fn execute(command: &Command) -> Result<Done, Box<dyn Error>> {
         },
         Command::Noise(arguments) => find_noise(arguments)?,
         Command::Parts { file, json } => list_parts(file.as_deref(), json.as_deref())?,
+        Command::States {
+            config,
+            navigator,
+            json,
+        } => list_states(config.as_deref(), *navigator, json.as_deref())?,
     })
 }
 
@@ -284,6 +314,35 @@ fn list_parts(file: Option<&Path>, json: Option<&Path>) -> Result<Done, Box<dyn 
     Ok(Done {
         results: parts.to_string(),
         warnings: Vec::new(),
+    })
+}
+
+/// Lists the states of the filters in `config`, or of `navigator`.
+fn list_states(
+    config: Option<&Path>,
+    navigator: Option<OtherNavigator>,
+    json: Option<&Path>,
+) -> Result<Done, Box<dyn Error>> {
+    let filters = match (navigator, config) {
+        (Some(OtherNavigator::Local), _) => vec![FilterReport::local()],
+        (Some(OtherNavigator::Planar), _) => vec![FilterReport::planar()?],
+        (None, Some(config)) => states::read(config)?,
+        // Clap has made sure that one of them is there.
+        (None, None) => refuse(ErrorKind::MissingRequiredArgument, "a config or --navigator is needed"),
+    };
+    json.map_or(Ok(()), |json| write_json(json, &filters))?;
+    let tables: Vec<_> = filters.iter().map(FilterReport::to_string).collect();
+    let has_mag = |filter: &FilterReport| {
+        filter
+            .measurements
+            .iter()
+            .any(|measurement| measurement.name == "mag_heading")
+    };
+    let unchecked = "a magnetometer needs a `date` in the config, which wasn't checked here";
+    let needs_a_day = config.is_some() && navigator.is_none() && filters.iter().any(has_mag);
+    Ok(Done {
+        results: tables.join("\n"),
+        warnings: needs_a_day.then(|| unchecked.to_owned()).into_iter().collect(),
     })
 }
 

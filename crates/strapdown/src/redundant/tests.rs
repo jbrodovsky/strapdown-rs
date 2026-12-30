@@ -7,7 +7,7 @@ use uom::si::f64::Pressure;
 use uom::si::length;
 
 use super::*;
-use crate::{BaroSample, LatitudeLongitude, MeasurementKind, Outcome, Rot, SpareImuSample};
+use crate::{BaroSample, LatitudeLongitude, MeasurementKind, Outcome, Rot, SpareImuSample, StateBlock};
 
 const STEP: Micros = Micros(4_000);
 /// The NIS of a reading that the estimator of one IMU doesn't fit.
@@ -400,4 +400,13 @@ fn the_median_goes_by_component() {
     assert_eq!(median(&vectors.into_iter(), 3), Vector3::new(2.0, 4.0, 2.0));
     assert_eq!(median(&vectors.into_iter().take(2), 2), Vector3::new(1.5, 4.5, 2.0));
     assert_eq!(median(&vectors.into_iter().take(0), 0), Vector3::zeros());
+}
+
+#[test]
+fn each_imu_has_the_states_of_its_filter() {
+    let layout = NavState15::<f64>::layout();
+    let ins = three();
+    assert_eq!(ins.states(layout).count(), 3 * 15);
+    let (imu, state) = ins.states(layout).nth(15 + 12).unwrap();
+    assert_eq!((imu, state.index, state.block), (ImuId(1), 12, StateBlock::GyroBias));
 }

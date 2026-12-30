@@ -29,6 +29,16 @@ from. A dash stands for what the datasheet doesn't state. With a file, it lists 
 barometer and a magnetometer of your own, in the units of a datasheet. A config names the file with `parts = "my-parts.toml"` above its first
 section, and then the part: `imu = "my-imu"`. The rules are in the documentation of `strapdown_cli::parts`.
 
+## What a filter estimates
+
+```bash
+cargo run --release -p strapdown-cli -- states examples/replay.toml --json target/states.json
+```
+
+This lists the states of each estimator's filter in the order of its covariance, with their units and the sensor that each is there for, and which
+of them each measurement shows. It takes a config for `replay` or a scenario for `simulate`, and reads no recording. [What it
+says](https://github.com/jbrodovsky/strapdown-rs/blob/v2/docs/tool/states.md) is in the guide.
+
 ## Importing a recording
 
 A recording of the Sensor Logger phone app:
