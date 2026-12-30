@@ -41,7 +41,7 @@ class Names(unittest.TestCase):
 class Runs(unittest.TestCase):
     def test_the_lines_of_a_firmware_are_read(self):
         lines = [
-            "configuration 3 f32 delayed-horizon",
+            "configuration 3 f32 delayed-horizon spread",
             "bytes ins 20568",
             "bytes navigation 62496",
             "stack held 142104",
@@ -57,6 +57,7 @@ class Runs(unittest.TestCase):
             path.write_text("\n".join(lines) + "\n")
             run = report.read_run(path)
         self.assertEqual((run["imus"], run["number"], run["history"]), (3, "f32", "delayed-horizon"))
+        self.assertEqual(run["fixes"], "spread")
         self.assertEqual(run["bytes_navigation"], [62496])
         self.assertEqual(run["stack_held"], [142104])
         self.assertEqual(run["stack_step"], [51000])

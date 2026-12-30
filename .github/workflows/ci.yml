@@ -48,6 +48,8 @@ jobs:
       - run: cargo deny --locked check bans licenses sources
       # Licenses only: the benchmarks need v1 from git, and v1's nalgebra beside v2's.
       - run: cargo deny --locked --manifest-path benchmarks/Cargo.toml --config deny.toml check licenses
+      # The example outside the workspace has a lock file of its own.
+      - run: cargo deny --locked --manifest-path examples/own-ins/Cargo.toml --config deny.toml check bans licenses sources
 
   clippy:
     name: Clippy
@@ -110,6 +112,10 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install --yes qemu-system-arm
       - run: rustup show
       - run: crates/strapdown-firmware/same-bits.sh
+      # The same check on a crate that isn't in the workspace.
+      - run: cargo fmt --check --manifest-path examples/own-ins/Cargo.toml
+      - run: cargo clippy --locked --manifest-path examples/own-ins/Cargo.toml -- -D warnings
+      - run: crates/strapdown-firmware/same-bits.sh --locked --manifest-path examples/own-ins/Cargo.toml
 
   footprint:
     name: Cost on a Cortex-M7

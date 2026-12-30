@@ -24,10 +24,12 @@ INSTRUCTIONS_PER_TICK = 40
 NOTHING = "none"
 FLASH_SECTIONS = (".vector_table", ".text", ".rodata", ".data")
 ORDER = [
-    f"{imus}-{number}-{history}"
+    f"{imus}-{number}-{history}-{fixes}"
     for imus in ("one", "two", "three")
     for number in ("f64", "f32")
     for history in ("on-time", "delayed-horizon")
+    for fixes in ("at-once", "spread")
+    if imus != "one" or fixes == "at-once"
 ]
 SECTION_HAS_BYTES_OF_PROGRAM = 0x2
 SYMBOL_IS_OBJECT_OR_FUNCTION = (1, 2)
@@ -120,7 +122,7 @@ def read_run(path):
         if len(words) < 2:
             continue
         if words[0] == "configuration":
-            run["imus"], run["number"], run["history"] = int(words[1]), words[2], words[3]
+            run["imus"], run["number"], run["history"], run["fixes"] = int(words[1]), *words[2:5]
         elif words[0] in ("bytes", "stack", "ticks"):
             run[f"{words[0]}_{words[1]}"] = [int(word) for word in words[2:]]
         elif words[0] in ("clock", "fused"):
@@ -151,6 +153,7 @@ def measure(folder, name):
         "imus": run["imus"],
         "number": run["number"],
         "history": run["history"],
+        "fixes": run["fixes"],
         "flash_bytes": flash,
         "sections": sections,
         "flash_bytes_by_crate": dict(by_crate.most_common()),
@@ -193,14 +196,14 @@ def markdown(nothing, runs):
         "## Time",
         "",
         "Instructions for all that the sensors measured in one step of 4 ms. The worst step has a fix, a pressure and a",
-        "magnetic field.",
+        "magnetic field. Several INS take in a fix all at once, or spread over as many steps.",
         "",
-        "| INS | Numbers | History | Mean step | Mean step with a fix | Worst step | Of the budget |",
-        "| --- | --- | --- | ---: | ---: | ---: | ---: |",
+        "| INS | Numbers | History | Fixes | Mean step | Mean step with a fix | Worst step | Of the budget |",
+        "| --- | --- | --- | --- | ---: | ---: | ---: | ---: |",
     ]
     for run in runs:
         lines.append(
-            f"| {run['imus']} | {run['number']} | {run['history']} | {run['instructions_mean']:,} | "
+            f"| {run['imus']} | {run['number']} | {run['history']} | {run['fixes']} | {run['instructions_mean']:,} | "
             f"{run['instructions_with_a_fix_mean']:,} | {run['instructions_worst']:,} | "
             f"{share(run['instructions_worst'], BUDGET['cycles_per_step'])} |"
         )
@@ -210,17 +213,18 @@ def markdown(nothing, runs):
         "",
         f"The flash is that of the firmware less the {kilobytes(nothing['flash_bytes'])} kB of one without navigation. "
         "The navigation is what a firmware",
-        "keeps in a static. Held is the stack of the function that builds the navigation, less that of the firmware without",
-        "navigation: it has the navigation itself, and every copy that building it leaves there. The two stacks are what was",
+        "keeps in a static. Held is the stack of the function that keeps the navigation, less that of the firmware without",
+        "navigation: the slots of the INS, and what chooses between them. The two stacks are what was",
         "used below that. The last column is what is held and the deeper of the two stacks.",
         "",
-        "| INS | Numbers | History | Flash, kB | Navigation, kB | Held, kB | Stack to start, kB | Stack to step, kB "
-        "| RAM of the budget |",
-        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        "| INS | Numbers | History | Fixes | Flash, kB | Navigation, kB | Held, kB | Stack to start, kB "
+        "| Stack to step, kB | RAM of the budget |",
+        "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |",
     ]
     for run in runs:
         lines.append(
-            f"| {run['imus']} | {run['number']} | {run['history']} | {kilobytes(run['flash_bytes_of_the_navigation'])} | "
+            f"| {run['imus']} | {run['number']} | {run['history']} | {run['fixes']} | "
+            f"{kilobytes(run['flash_bytes_of_the_navigation'])} | "
             f"{kilobytes(run['navigation_bytes'])} | {kilobytes(run['stack_bytes_held_for_the_navigation'])} | "
             f"{kilobytes(run['stack_bytes_to_start'])} | "
             f"{kilobytes(run['stack_bytes_to_step'])} | {share(run['ram_bytes'], BUDGET['ram_bytes'])} |"
@@ -254,6 +258,9 @@ def main():
     too_slow = [run["name"] for run in runs if run["instructions_worst"] > BUDGET["cycles_per_step"]]
     if too_slow:
         sys.exit(f"The worst step is over the budget of {BUDGET['cycles_per_step']} instructions: {', '.join(too_slow)}")
+    too_large = [run["name"] for run in runs if run["ram_bytes"] > BUDGET["ram_bytes"]]
+    if too_large:
+        sys.exit(f"What is held and the stack are over the budget of {BUDGET['ram_bytes']} bytes: {', '.join(too_large)}")
 
 
 if __name__ == "__main__":
