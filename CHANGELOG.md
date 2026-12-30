@@ -12,6 +12,16 @@ these crates start at 0.7.0.
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-30
+
+No change to the code.
+
+### Changed
+
+- The crates link the [user guide](https://jbrodovsky.github.io/strapdown-rs/) as their homepage, and docs.rs as their
+  documentation.
+- Their READMEs no longer say that they are in development on a branch.
+
 ## [0.7.0] - 2026-12-30
 
 The first release of the rewrite. [What changed since
@@ -32,5 +42,6 @@ The first release of the rewrite. [What changed since
   phone's folder it reads the IMU, the fixes, the barometer and the magnetometer. A replay can withhold some of the fixes or
   make them worse, and says how far the estimators were from them.
 
-[Unreleased]: https://github.com/jbrodovsky/strapdown-rs/compare/v0.7.0...main
+[Unreleased]: https://github.com/jbrodovsky/strapdown-rs/compare/v0.7.1...main
+[0.7.1]: https://github.com/jbrodovsky/strapdown-rs/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/jbrodovsky/strapdown-rs/releases/tag/v0.7.0
