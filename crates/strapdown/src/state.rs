@@ -357,7 +357,7 @@ impl Groups {
 
     /// The groups of the blocks in `list`, a sum of constants of [`blocks`], one after the other. `None` if the list
     /// names a block that there isn't.
-    const fn listed(list: u16) -> Option<Self> {
+    pub(crate) const fn listed(list: u16) -> Option<Self> {
         if list & !blocks::ALL != 0 {
             return None;
         }

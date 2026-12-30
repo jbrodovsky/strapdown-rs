@@ -112,6 +112,17 @@ impl FilterReport {
         Ok(Self::new(config.name(), &ins.layout(), ins.observations()))
     }
 
+    /// As [`of`](Self::of), for a filter with the settings of `config` and the states of `layout` in place of its own: one
+    /// that a program builds with the library from a [list of blocks](strapdown::blocks), which no config can ask for.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`of`](Self::of).
+    pub fn with_layout(config: &EstimatorConfig, layout: &StateLayout) -> Result<Self, NavError> {
+        let ins = AnyIns::new(config, &some_start()?, Some(SOME_DAY))?;
+        Ok(Self::new(config.name(), layout, ins.observations_with(layout)))
+    }
+
     /// This report for a vehicle with `sensors`: each measurement that a sensor gives says whether the vehicle has it.
     #[must_use]
     pub fn in_a_scenario(mut self, sensors: &Sensors) -> Self {
@@ -258,13 +269,17 @@ impl StateReport {
 /// # Errors
 ///
 /// Returns a [`ReplayError`] if the file cannot be read, is neither, or has an estimator with a setting that cannot be used.
-pub fn read(path: &Path) -> Result<Vec<FilterReport>, ReplayError> {
+pub fn read(path: &Path, layout: Option<&StateLayout>) -> Result<Vec<FilterReport>, ReplayError> {
     let (estimators, sensors) = estimators_of(path)?;
     if estimators.is_empty() {
         return Err(ReplayError::NoEstimator { log: path.to_owned() });
     }
     let report = |config: &EstimatorConfig| {
-        let filter = FilterReport::of(config).map_err(|cause| ReplayError::Setting {
+        let described = layout.map_or_else(
+            || FilterReport::of(config),
+            |layout| FilterReport::with_layout(config, layout),
+        );
+        let filter = described.map_err(|cause| ReplayError::Setting {
             name: config.name().to_owned(),
             cause,
         })?;

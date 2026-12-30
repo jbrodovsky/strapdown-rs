@@ -187,6 +187,33 @@ impl StateLayout {
         }
     }
 
+    /// That of a [`NavState`](crate::NavState) with the blocks of `list`, which is joined from the constants of
+    /// [`blocks`](crate::blocks) and known only when the program runs. `None` if the list names a block that there
+    /// isn't, as [`STANDARD`](crate::blocks::STANDARD) does, which is no list.
+    ///
+    /// [`NavState::layout`](crate::NavState::layout) gives the same for a list in a type.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use strapdown::{NavState, StateBlock, StateLayout, blocks};
+    ///
+    /// let list = blocks::GYRO_BIAS | blocks::MAG_BIAS;
+    /// let layout = StateLayout::of_blocks(list).ok_or("not a list")?;
+    /// assert!(layout.has(StateBlock::MagBias) && !layout.has(StateBlock::BaroBias));
+    /// assert_eq!(layout.states().count(), blocks::error_states(list));
+    /// assert_eq!(layout, NavState::<f64, 3, 15, { blocks::GYRO_BIAS | blocks::MAG_BIAS }>::layout());
+    /// assert_eq!(StateLayout::of_blocks(blocks::STANDARD), None);
+    /// # Ok::<(), &str>(())
+    /// ```
+    #[must_use]
+    pub const fn of_blocks(list: u16) -> Option<Self> {
+        match Groups::listed(list) {
+            Some(extra) => Some(Self::on_earth(extra)),
+            None => None,
+        }
+    }
+
     /// That of a [`NavState`](crate::NavState) along the axes of a room.
     pub(crate) const fn in_a_room(extra: Groups) -> Self {
         Self {

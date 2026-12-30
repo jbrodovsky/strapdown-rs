@@ -11,6 +11,7 @@ use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use strapdown::uom::si::f64::Time;
 use strapdown::uom::si::time;
+use strapdown::{StateLayout, blocks};
 use strapdown_cli::config::{EstimatorConfig, ReplayConfig, Source};
 use strapdown_cli::files::write_json;
 use strapdown_cli::import::{self, ImportError, ImportSummary, SensorLoggerOptions, Stamps, TableOptions};
@@ -93,6 +94,10 @@ enum Command {
         /// Describe this navigator of the library instead, which no config can ask for.
         #[arg(long, conflicts_with = "config")]
         navigator: Option<OtherNavigator>,
+        /// Describe a filter with these blocks of states and the settings of the config, in place of the states that the
+        /// config names: one that a program builds with the library. `none` is position, velocity and attitude alone.
+        #[arg(long, value_name = "BLOCK,...", value_delimiter = ',', conflicts_with = "navigator")]
+        blocks: Option<Vec<Block>>,
         /// Also write the list to this file, replacing any file there.
         #[arg(long, value_name = "FILE.json")]
         json: Option<PathBuf>,
@@ -114,6 +119,41 @@ enum OtherNavigator {
     Local,
     /// For flat ground, with or without an IMU.
     Planar,
+}
+
+/// The blocks of states that a filter of the library can have besides position, velocity and attitude.
+#[derive(Clone, Copy, Debug, ValueEnum)]
+#[value(rename_all = "snake_case")]
+enum Block {
+    /// No block.
+    None,
+    /// The bias of the accelerometer.
+    AccelBias,
+    /// The bias of the gyroscope.
+    GyroBias,
+    /// The bias of a barometer.
+    BaroBias,
+    /// The bias of a magnetometer.
+    MagBias,
+    /// The wind.
+    Wind,
+    /// The scale errors and the misalignment of the IMU.
+    ImuCalibration,
+}
+
+impl Block {
+    /// Its constant in the library.
+    const fn bit(self) -> u16 {
+        match self {
+            Self::None => blocks::NONE,
+            Self::AccelBias => blocks::ACCEL_BIAS,
+            Self::GyroBias => blocks::GYRO_BIAS,
+            Self::BaroBias => blocks::BARO_BIAS,
+            Self::MagBias => blocks::MAG_BIAS,
+            Self::Wind => blocks::WIND,
+            Self::ImuCalibration => blocks::IMU_CALIBRATION,
+        }
+    }
 }
 
 /// The units that points of a plot can have.
@@ -345,8 +385,9 @@ fn execute(command: &Command) -> Result<Done, Box<dyn Error>> {
         Command::States {
             config,
             navigator,
+            blocks,
             json,
-        } => list_states(config.as_deref(), *navigator, json.as_deref())?,
+        } => list_states(config.as_deref(), *navigator, blocks.as_deref(), json.as_deref())?,
     })
 }
 
@@ -367,12 +408,15 @@ fn list_parts(file: Option<&Path>, json: Option<&Path>) -> Result<Done, Box<dyn 
 fn list_states(
     config: Option<&Path>,
     navigator: Option<OtherNavigator>,
+    blocks: Option<&[Block]>,
     json: Option<&Path>,
 ) -> Result<Done, Box<dyn Error>> {
+    let list = blocks.map(|blocks| blocks.iter().fold(blocks::NONE, |list, block| list | block.bit()));
+    let layout = list.and_then(StateLayout::of_blocks);
     let filters = match (navigator, config) {
         (Some(OtherNavigator::Local), _) => vec![FilterReport::local()],
         (Some(OtherNavigator::Planar), _) => vec![FilterReport::planar()?],
-        (None, Some(config)) => states::read(config)?,
+        (None, Some(config)) => states::read(config, layout.as_ref())?,
         // Clap has made sure that one of them is there.
         (None, None) => refuse(ErrorKind::MissingRequiredArgument, "a config or --navigator is needed"),
     };

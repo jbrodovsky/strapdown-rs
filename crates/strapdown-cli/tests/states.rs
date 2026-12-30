@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use strapdown::{Observer, Outcome};
+use strapdown::{Observer, Outcome, StateLayout, blocks};
 use strapdown_cli::config::{EstimatorConfig, EstimatorKind, ReplayConfig};
 use strapdown_cli::log::{LogItem, LogReader};
 use strapdown_cli::replay::{ReplayError, run};
@@ -99,7 +99,7 @@ fn a_replay_fuses_what_the_list_says() {
     }
     let expected = ["baro_height", "gnss_position", "gnss_velocity", "mag_heading"];
     assert_eq!(fused, BTreeSet::from(expected));
-    assert!(names(&read(&config).unwrap()[0]).is_superset(&fused));
+    assert!(names(&read(&config, None).unwrap()[0]).is_superset(&fused));
 }
 
 #[test]
@@ -110,7 +110,7 @@ fn it_reads_the_configs_of_replays_and_simulations() {
         ("simulate.toml", 2),
         ("simulate-calibration.toml", 2),
     ] {
-        let reports = read(&example(file)).unwrap();
+        let reports = read(&example(file), None).unwrap();
         assert_eq!(reports.len(), estimators, "{file}");
         assert!(reports.iter().all(|report| report.states.len() >= 15), "{file}");
     }
@@ -123,7 +123,7 @@ fn the_command_prints_tables_and_writes_the_same_as_json() {
     let config = example("simulate-calibration.toml");
     let output = strapdown(&["states", config.to_str().unwrap(), "--json", json.to_str().unwrap()]).unwrap();
     assert!(output.status.success(), "{output:?}");
-    let reports = read(&config).unwrap();
+    let reports = read(&config, None).unwrap();
     let tables: Vec<_> = reports.iter().map(ToString::to_string).collect();
     assert_eq!(String::from_utf8(output.stdout).unwrap(), tables.join("\n"));
 
@@ -141,7 +141,7 @@ fn the_command_prints_tables_and_writes_the_same_as_json() {
 #[test]
 fn a_scenario_says_which_measurements_its_vehicle_gives() {
     let given = |file: &str| {
-        let reports = read(&example(file)).unwrap();
+        let reports = read(&example(file), None).unwrap();
         let measurements = reports[0].measurements.iter();
         measurements.map(|one| (one.name, one.in_scenario)).collect::<Vec<_>>()
     };
@@ -149,10 +149,10 @@ fn a_scenario_says_which_measurements_its_vehicle_gives() {
     assert!(in_scenario.contains(&("gnss_position", Some(true))), "{in_scenario:?}");
     assert!(in_scenario.contains(&("position", Some(false))), "{in_scenario:?}");
     assert!(given("replay.toml").iter().all(|(_, given)| given.is_none()));
-    let printed = read(&example("simulate.toml")).unwrap()[0].to_string();
+    let printed = read(&example("simulate.toml"), None).unwrap()[0].to_string();
     assert!(printed.contains("in the scenario"), "{printed}");
     assert!(
-        !read(&example("replay.toml")).unwrap()[0]
+        !read(&example("replay.toml"), None).unwrap()[0]
             .to_string()
             .contains("in the scenario")
     );
@@ -170,7 +170,7 @@ fn a_scenario_names_the_sensors_that_an_estimator_counts_on_in_vain() {
     let folder = folder("counts-on").unwrap();
     let config = folder.join("scenario.toml");
     fs::write(&config, with_more).unwrap();
-    let reports = read(&config).unwrap();
+    let reports = read(&config, None).unwrap();
     let answer = |name: &str| {
         reports[0]
             .measurements
@@ -212,11 +212,48 @@ fn a_setting_that_cannot_be_used_is_an_error_with_the_name_of_the_estimator() {
     };
     let write = |estimator: &str| fs::write(&config, text(estimator));
     write("estimator = [{ name = \"mine\", kind = \"ekf\", gnss_scale = -1.0 }]").unwrap();
-    let error = read(&config).unwrap_err();
+    let error = read(&config, None).unwrap_err();
     assert!(
         matches!(&error, ReplayError::Setting { name, .. } if name == "mine"),
         "{error}"
     );
     write("").unwrap();
-    assert!(matches!(read(&config), Err(ReplayError::NoEstimator { .. })));
+    assert!(matches!(read(&config, None), Err(ReplayError::NoEstimator { .. })));
+}
+
+/// A filter that only the library builds: the settings of the config, and the states of a list.
+#[test]
+fn a_list_of_blocks_is_described_with_the_settings_of_a_config() {
+    let config = EstimatorConfig {
+        baro: true,
+        mag: true,
+        ..EstimatorConfig::new(EstimatorKind::Ekf)
+    };
+    let nine = FilterReport::with_layout(&config, &StateLayout::of_blocks(blocks::NONE).unwrap()).unwrap();
+    assert_eq!(nine.states.len(), 9);
+    assert!(!names(&nine).contains("baro_height") && !names(&nine).contains("mag_heading"));
+    let list = blocks::GYRO_BIAS | blocks::MAG_BIAS;
+    let compass = FilterReport::with_layout(&config, &StateLayout::of_blocks(list).unwrap()).unwrap();
+    assert_eq!(compass.states.len(), 15);
+    assert!(names(&compass).contains("mag_heading") && !names(&compass).contains("baro_height"));
+    let all = blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::BARO_BIAS | blocks::MAG_BIAS;
+    let listed = FilterReport::with_layout(&config, &StateLayout::of_blocks(all).unwrap()).unwrap();
+    assert_eq!(listed, FilterReport::of(&config).unwrap());
+}
+
+#[test]
+fn the_command_takes_a_list_of_blocks() {
+    let config = example("replay.toml");
+    let config = config.to_str().unwrap();
+    let output = strapdown(&["states", config, "--blocks", "gyro_bias,wind"]).unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let printed = String::from_utf8(output.stdout).unwrap();
+    assert!(printed.contains("wind") && printed.contains("gyroscope bias"));
+    assert!(!printed.contains("accelerometer bias"), "{printed}");
+    let none = strapdown(&["states", config, "--blocks", "none"]).unwrap();
+    assert!(!String::from_utf8(none.stdout).unwrap().contains("bias"));
+    let unknown = strapdown(&["states", config, "--blocks", "clock"]).unwrap();
+    assert!(!unknown.status.success());
+    let both = strapdown(&["states", "--navigator", "local", "--blocks", "wind"]).unwrap();
+    assert!(!both.status.success());
 }
