@@ -96,11 +96,7 @@ impl GatedFilter {
 
     /// Predicts through `step`. If that fails, nothing has changed.
     pub(super) fn predict(&mut self, step: &Step) -> Result<(), FilterError> {
-        let noise = InsNoise {
-            accel: step.noise.accel,
-            gyro: step.noise.gyro,
-            ..self.noise
-        };
+        let noise = self.noise.with_imu(step.noise);
         self.filter.predict(&LocalProcess(noise), &step.motion)?;
         self.gyro = step.gyro;
         Ok(())

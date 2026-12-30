@@ -17,6 +17,7 @@ use super::rest::{ImuMeans, RestModel, standing_velocity};
 use super::waiting::{Decisions, Measurement};
 use super::{InsConfig, LastingGnssError, own_position_covariance};
 use crate::airspeed::{has_airflow, true_airspeed};
+use crate::process::ImuNoise;
 use crate::state::{Groups, narrow};
 use crate::{
     AirspeedModel, AirspeedSample, AngularRate, BaroModel, BaroSample, Body, BodySpeedModel, Covariance, Ecef,
@@ -74,8 +75,9 @@ fn with_unmodeled<const D: usize>(
 #[derive(Clone, Copy, Debug)]
 pub struct Step {
     pub(super) motion: Motion,
-    /// Of the samples that the motion is from.
-    pub(super) noise: InsNoise,
+    /// Of the samples that the motion is from. The random walks are the same in all steps, so a history needn't keep them
+    /// with each.
+    pub(super) noise: ImuNoise,
     /// What the gyroscope read in the newest of them.
     pub(super) gyro_rate: Vec3<Body, AngularRate>,
 }
@@ -105,9 +107,9 @@ where
         })
     }
 
-    /// Predicts through `step`. If that fails, nothing has changed.
-    pub(super) fn predict(&mut self, step: &Step) -> Result<(), FilterError> {
-        self.filter.predict(&step.noise, &step.motion)?;
+    /// Predicts through `step`, with the random walks of `noise`. If that fails, nothing has changed.
+    pub(super) fn predict(&mut self, noise: &InsNoise, step: &Step) -> Result<(), FilterError> {
+        self.filter.predict(&noise.with_imu(step.noise), &step.motion)?;
         self.gyro_rate = step.gyro_rate;
         Ok(())
     }

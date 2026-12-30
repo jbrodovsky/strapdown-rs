@@ -1193,12 +1193,12 @@ where
         if let Some(motion) = self.pending {
             let step = Step {
                 motion,
-                noise: *noise,
+                noise: noise.into(),
                 gyro_rate: self.gyro_rate(),
             };
             // A filter that lags behind fuses here what it has kept.
             let mut is_aided = false;
-            let predicted = self.history.predict(step, self.current, &mut |made| {
+            let predicted = self.history.predict(&self.config, step, self.current, &mut |made| {
                 is_aided |= shows_velocity(&made);
                 report(made);
             });
