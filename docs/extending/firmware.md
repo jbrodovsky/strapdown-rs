@@ -101,7 +101,14 @@ crates/strapdown-footprint/measure.sh
 ```
 
 That builds a firmware for each row, runs it, and writes `footprint.md` and `footprint.json` into `target/footprint`. CI
-keeps both as the artifact `footprint` of the job "Cost on a Cortex-M7". These are the numbers of 30 December 2026:
+keeps both as the artifact `footprint` of the job "Cost on a Cortex-M7".
+
+The job fails if a row is over the budget, and also if a number is more than 3 % off
+`crates/strapdown-footprint/baseline.json`, in either direction: a change that costs has to say so, and one that saves
+has to move the baseline, or the next one could spend the saving unseen. `just footprint-baseline` writes the baseline
+anew. The counts of instructions are the same on every computer, and the sizes nearly so.
+
+These are the numbers of 30 December 2026:
 
 | INS | Error state | Late measurements | Fixes | Mean step, million instructions | Worst step | Of 1.92 million | Flash, kB | Navigation, kB | Held, kB | Stack to start, kB | Stack to step, kB | RAM of 512 kB |
 | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |

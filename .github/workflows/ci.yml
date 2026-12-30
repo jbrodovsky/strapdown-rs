@@ -126,8 +126,11 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install --yes qemu-system-arm
       - run: rustup show
       - run: crates/strapdown-footprint/measure.sh
+      # Also for numbers that fail, which are then the ones to look at.
       - run: cat target/footprint/footprint.md >>"$GITHUB_STEP_SUMMARY"
+        if: always()
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: footprint
           path: |
