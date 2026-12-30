@@ -224,7 +224,33 @@ impl<Q> GaussMarkov<Q> {
     }
 }
 
+/// The noise of the samples of an IMU: the part of an [`InsNoise`] that isn't the same in each step, because it is larger
+/// in a gap.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ImuNoise {
+    pub(crate) accel: AccelNoise,
+    pub(crate) gyro: GyroNoise,
+}
+
+impl From<&InsNoise> for ImuNoise {
+    fn from(noise: &InsNoise) -> Self {
+        Self {
+            accel: noise.accel,
+            gyro: noise.gyro,
+        }
+    }
+}
+
 impl InsNoise {
+    /// The same random walks with this noise of the samples.
+    pub(crate) const fn with_imu(self, imu: ImuNoise) -> Self {
+        Self {
+            accel: imu.accel,
+            gyro: imu.gyro,
+            ..self
+        }
+    }
+
     /// Checks that every number can be a density. The error names the one that can't.
     pub(crate) fn check(&self) -> Result<(), NavError> {
         let densities = [

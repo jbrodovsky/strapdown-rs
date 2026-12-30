@@ -76,6 +76,7 @@ mod sealed {
         /// Goes on by one step, which ends at `end`. If the step fails, the time stays as it is.
         fn predict(
             &mut self,
+            config: &InsConfig,
             step: Step,
             end: Micros,
             report: &mut dyn FnMut(MeasurementReport),
@@ -186,8 +187,14 @@ where
         None
     }
 
-    fn predict(&mut self, step: Step, end: Micros, _: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
-        self.filter.predict(&step)?;
+    fn predict(
+        &mut self,
+        config: &InsConfig,
+        step: Step,
+        end: Micros,
+        _: &mut dyn FnMut(MeasurementReport),
+    ) -> Result<(), NavError> {
+        self.filter.predict(&config.noise, &step)?;
         self.time = end;
         Ok(())
     }
@@ -231,7 +238,7 @@ where
     type Report = Verdict;
 
     fn predict(&self, filter: &mut GatedFilter<F, T, E, N>, step: &Step) -> Result<(), FilterError> {
-        filter.predict(step)
+        filter.predict(&self.config.noise, step)
     }
 
     /// Never an error: one is in the verdict, so that the replay of the other measurements goes on.
@@ -339,7 +346,13 @@ where
         Some(self.0.horizon())
     }
 
-    fn predict(&mut self, step: Step, end: Micros, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
+    fn predict(
+        &mut self,
+        _: &InsConfig,
+        step: Step,
+        end: Micros,
+        report: &mut dyn FnMut(MeasurementReport),
+    ) -> Result<(), NavError> {
         let mut outcome = Ok(());
         let predicted = self
             .0
@@ -428,7 +441,13 @@ where
         Some(self.0.delayed_time())
     }
 
-    fn predict(&mut self, step: Step, end: Micros, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
+    fn predict(
+        &mut self,
+        _: &InsConfig,
+        step: Step,
+        end: Micros,
+        report: &mut dyn FnMut(MeasurementReport),
+    ) -> Result<(), NavError> {
         let mut outcome = Ok(());
         let stepped = self
             .0

@@ -103,7 +103,7 @@ use crate::{
     StateLayout, StateRow, Vec3,
 };
 use gated::GatedFilter;
-use history::{History, ImuNoise, LATEST, Step};
+use history::{History, LATEST, Step};
 use waiting::{Aid, Stamped, Waiting};
 
 /// The state, whose position and velocity are along the axes of the room.
@@ -440,10 +440,7 @@ impl LocalNavigator {
             start: self.current,
             end,
             motion: *motion,
-            noise: ImuNoise {
-                accel: noise.accel,
-                gyro: noise.gyro,
-            },
+            noise: noise.into(),
             gyro: gyro.unwrap_or_else(Vec3::zeros),
         };
         self.history.add_step(&step, self.filter_time);
