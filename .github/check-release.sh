@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fails unless the tag, every published crate and the changelog name the same version.
 #
-# Usage: check-release.sh strapdown-v0.1.0
+# Usage: check-release.sh strapdown-v0.7.0
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

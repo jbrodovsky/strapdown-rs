@@ -7,7 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0, a minor version bump (0.x) may contain breaking
 changes.
 
-`strapdown-core`, `strapdown-geonav` and `strapdown-sim` are v1, and not in here.
+`strapdown-core`, `strapdown-geonav` and `strapdown-sim` are version 1, and not in here. `strapdown-core` ended at 0.6.0, so
+these crates start at 0.7.0.
 
 ## [Unreleased]
 

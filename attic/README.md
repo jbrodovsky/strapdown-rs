@@ -1,12 +1,13 @@
 > **This is v1, kept to refer back to.** It is the code as it stood at commit
 > [`2f4b3f8`](https://github.com/jbrodovsky/strapdown-rs/tree/2f4b3f8c84127200909bd85d163fabac209373d7), when
-> v2 began. Nothing here is built, tested or published with v2. The only changes since are this note
-> and `publish = false` in the three crates.
+> v2 began. Nothing here is built, tested or published with v2. The only changes since are this note,
+> `publish = false` in the three crates and the versions of the last release.
 >
 > It is a Cargo workspace of its own, so it still builds from this folder: `cd attic && cargo test`. That
 > fetches Rust 1.91, and all of it needs a C compiler and CMake. The user guide's address now shows the guide of the new
 > version: `mdbook serve attic/book` shows v1's. The paper about it is in
-> [`papers/joss/`](papers/joss/). Everything below is v1's own README.
+> [`papers/joss/`](papers/joss/). Its last releases on crates.io are `strapdown-core` 0.6.0,
+> `strapdown-sim` 1.0.0 and `strapdown-geonav` 0.1.0. Everything below is v1's own README, from before them.
 
 # strapdown-rs
 
