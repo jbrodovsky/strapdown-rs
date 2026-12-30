@@ -47,4 +47,4 @@ The largest jump is that of the first fix, because the start is off by 3.5 m.
 
 ## Start from scratch
 
-[`strapdown-cli`'s README](https://github.com/jbrodovsky/strapdown-rs/blob/v2/crates/strapdown-cli/README.md#estimators-of-ones-own) has a complete one that is replayed beside the EKF.
+[`strapdown-cli`'s README](https://github.com/jbrodovsky/strapdown-rs/blob/main/crates/strapdown-cli/README.md#estimators-of-ones-own) has a complete one that is replayed beside the EKF.

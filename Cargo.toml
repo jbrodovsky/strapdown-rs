@@ -4,12 +4,19 @@ exclude = ["attic", "benchmarks"]
 resolver = "3"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.7.1"
 authors = ["James Brodovsky"]
 edition = "2024"
 license = "MIT OR Apache-2.0"
+homepage = "https://jbrodovsky.github.io/strapdown-rs/"
 repository = "https://github.com/jbrodovsky/strapdown-rs"
-categories = ["science", "science::robotics", "mathematics", "no-std", "embedded"]
+categories = [
+    "science",
+    "science::robotics",
+    "mathematics",
+    "no-std",
+    "embedded",
+]
 keywords = ["navigation", "inertial", "ins", "gnss", "strapdown"]
 # Minimum supported Rust version. Keep in sync with rust-toolchain.toml and clippy.toml.
 rust-version = "1.100"
@@ -29,7 +36,9 @@ jiff = { version = "0.2", default-features = false, features = ["std"] }
 libm = "0.2"
 # Logs. Compression is off: zstd and lz4 need a C compiler.
 mcap = { version = "0.26", default-features = false }
-nalgebra = { version = "0.35", default-features = false, features = ["libm-force"] }
+nalgebra = { version = "0.35", default-features = false, features = [
+    "libm-force",
+] }
 # The random numbers of the simulated sensors. ChaCha gives the same stream on every platform and
 # in every version. The normal draws made from it come from `rand_distr`, and may differ if a crate
 # in the build turns on the `std` feature of `num-traits`.
@@ -40,11 +49,15 @@ rand_distr = { version = "0.6", default-features = false }
 serde = { version = "1", default-features = false, features = ["derive"] }
 # `float_roundtrip` makes every number read back as the number that was written.
 serde_json = { version = "1", features = ["float_roundtrip"] }
-strapdown = { path = "crates/strapdown", version = "0.1.0" }
-strapdown-physics = { path = "crates/strapdown-physics", version = "0.1.0" }
+strapdown = { path = "crates/strapdown", version = "0.7.1" }
+strapdown-physics = { path = "crates/strapdown-physics", version = "0.7.1" }
 thiserror = "2"
 # Config files.
-toml = { version = "1", default-features = false, features = ["parse", "serde", "std"] }
+toml = { version = "1", default-features = false, features = [
+    "parse",
+    "serde",
+    "std",
+] }
 # Units for the numbers in the public API. `autoconvert` stays off, since it is for base units other
 # than those of the SI, and `std` would leave out microcontrollers.
 uom = { version = "0.38", default-features = false, features = ["f64", "si"] }

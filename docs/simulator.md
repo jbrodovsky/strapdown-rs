@@ -348,7 +348,7 @@ ten, and stays within 1.4 mm of one of the six, called simulator 04.
 
 **Read that with care.** The six differ from each other by much more, and NASA doesn't say which one is right. We chose 04
 before the simulator was written, because a prototype came closest to it. And the ten cases have no vehicle in them that
-is controlled. [The full comparison](https://github.com/jbrodovsky/strapdown-rs/blob/v2/crates/strapdown-physics/NASA.md) has every number.
+is controlled. [The full comparison](https://github.com/jbrodovsky/strapdown-rs/blob/main/crates/strapdown-physics/NASA.md) has every number.
 
 ## What is left out
 
