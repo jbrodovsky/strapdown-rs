@@ -89,6 +89,17 @@ use crate::{
 /// the wind: a [`StartState`](crate::StartState) takes it for zero, with a deviation of 10 m/s along each axis. Nor the
 /// calibration, for which it takes the [deviations of a cheap IMU](crate::CalibrationSigmas).
 ///
+/// # A block that is considered
+///
+/// A block can be there and not be estimated: its uncertainty enters every gain, and its estimate never moves (a
+/// Schmidt-Kalman filter). That is for an error that is known to be there and that the measurements of a flight can't
+/// tell from the rest, such as the bias of a magnetometer on a flight without turns. It is a setting of the covariance
+/// and not of the state: wrap the covariance in `estimate`'s `Considered`, and mark the rows that
+/// [`StateLayout::rows`](crate::StateLayout::rows) gives for the block. An [`Ins`](crate::Ins) takes such a filter as
+/// any other, and with no row marked it gives the same bits as without the wrapper. A block is considered as a whole: all
+/// calibration states of the gyroscope are one [`StateBlock`](crate::StateBlock), so its scale errors can't be considered
+/// and its misalignment estimated.
+///
 /// # Error state
 ///
 /// As a [`Manifold`], the state takes an error of `N` elements in the order position, velocity, attitude, accelerometer

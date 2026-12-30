@@ -89,7 +89,7 @@ over.
 ### The longest step
 
 A GNSS fix is what an INS needs the longest for, and all of them fuse it in the same step. Three with `f64` then need
-92 % of the 1.92 million cycles that an STM32H7 at 480 MHz has in 4 ms, though a mean step needs a tenth of them.
+49 % of the 1.92 million cycles that an STM32H7 at 480 MHz has in 4 ms, though a mean step needs an eighth of them.
 
 ```rust
 let config = RedundancyConfig {
@@ -100,7 +100,7 @@ let config = RedundancyConfig {
 
 With this, only the selected INS takes in each event as it comes. The second one runs one sample of its IMU behind, and
 the third one two, and each takes in a fix only when one sample more than that has come after it. So the longest step
-comes down to 37 %. That holds for INS with a [delayed horizon](late-fixes.md) too, which fuse a fix some time after it
+comes down to 20 %. That holds for INS with a [delayed horizon](late-fixes.md) too, which fuse a fix some time after it
 came.
 
 - **No other INS fuses a fix in the same turn of the loop as the selected one,** whether your loop hands over its fix

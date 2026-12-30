@@ -21,6 +21,8 @@
 //! assert_eq!(bias.block.needed_by(), Some("barometer"));
 //! ```
 
+use nalgebra::SVector;
+
 use crate::state::Groups;
 use crate::{MeasurementKind, OutsideStates, SourceId};
 
@@ -362,6 +364,26 @@ impl StateLayout {
             let (component, unit) = states.get(number).copied().unwrap_or_default();
             (StateBlock::Outside(name), component, unit)
         })
+    }
+
+    /// The rows of the error vector that belong to `blocks`, for a filter of `N` states: `true` for each of them.
+    ///
+    /// This is what `estimate`'s `Considered` asks for, to consider a block and not to estimate it. A block that the
+    /// layout doesn't have marks no row.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use strapdown::{NavState19, StateBlock};
+    ///
+    /// let rows = NavState19::<f64>::layout().rows::<19>(&[StateBlock::BaroBias]);
+    /// assert_eq!(rows.iter().filter(|row| **row).count(), 1);
+    /// assert!(rows[15]);
+    /// ```
+    #[must_use]
+    pub fn rows<const N: usize>(&self, blocks: &[StateBlock]) -> SVector<bool, N> {
+        let chosen = self.select_blocks(blocks);
+        SVector::from_fn(|row, _| chosen.contains(row))
     }
 
     /// The states for which `wanted` holds.
