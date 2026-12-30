@@ -23,6 +23,7 @@ these crates start at 0.7.0.
 - `strapdown budget` says from one run how large the errors are and which source causes how much of them.
 - `strapdown budget` finds the real error of an estimator that was told wrong numbers, and `--sweep` tries several
   values of one.
+- A scenario can prescribe a path of legs, with `kind = "legs"`.
 
 ### Changed
 
@@ -31,6 +32,7 @@ these crates start at 0.7.0.
 - **Breaking:** a log with odometry gives an `Ins` other results than before, because the speeds were reported as
   unused.
 - An `Ins` with a history needs less memory: a kept step holds no random walks any more.
+- **Breaking:** `Vehicle` of a scenario is no longer `Copy`.
 
 ## [0.7.0] - 2026-12-30
 
