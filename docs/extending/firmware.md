@@ -113,26 +113,26 @@ These are the numbers of 30 December 2026:
 
 | INS | Error state | Late measurements | Fixes | Mean step, million instructions | Worst step | Of 1.92 million | Flash, kB | Navigation, kB | Held, kB | Stack to start, kB | Stack to step, kB | RAM of 512 kB |
 | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | `f64` | on time |  | 0.06 | 0.56 | 29 % | 187 | 11 | 11 | 25 | 49 | 12 % |
-| 1 | `f64` | delayed horizon |  | 0.06 | 0.58 | 30 % | 204 | 23 | 23 | 32 | 61 | 16 % |
-| 1 | `f32` | on time |  | 0.04 | 0.39 | 20 % | 182 | 10 | 9 | 17 | 35 | 9 % |
-| 1 | `f32` | delayed horizon |  | 0.05 | 0.41 | 21 % | 198 | 20 | 20 | 22 | 41 | 12 % |
-| 2 | `f64` | on time | at once | 0.13 | 1.17 | 61 % | 201 | 27 | 30 | 24 | 52 | 16 % |
-| 2 | `f64` | on time | spread | 0.13 | 0.68 | 35 % | 201 | 27 | 30 | 24 | 53 | 16 % |
-| 2 | `f64` | delayed horizon | at once | 0.14 | 1.18 | 61 % | 217 | 50 | 53 | 32 | 65 | 23 % |
-| 2 | `f64` | delayed horizon | spread | 0.14 | 0.71 | 37 % | 217 | 50 | 53 | 32 | 66 | 23 % |
-| 2 | `f32` | on time | at once | 0.09 | 0.85 | 44 % | 198 | 23 | 26 | 17 | 38 | 13 % |
-| 2 | `f32` | on time | spread | 0.09 | 0.50 | 26 % | 198 | 23 | 26 | 17 | 40 | 13 % |
-| 2 | `f32` | delayed horizon | at once | 0.10 | 0.85 | 44 % | 214 | 44 | 47 | 24 | 45 | 18 % |
-| 2 | `f32` | delayed horizon | spread | 0.11 | 0.52 | 27 % | 214 | 44 | 47 | 24 | 46 | 18 % |
-| 3 | `f64` | on time | at once | 0.19 | 1.75 | 91 % | 203 | 40 | 45 | 24 | 52 | 19 % |
-| 3 | `f64` | on time | spread | 0.19 | 0.69 | 36 % | 203 | 40 | 45 | 24 | 53 | 19 % |
-| 3 | `f64` | delayed horizon | at once | 0.20 | 1.77 | 92 % | 219 | 74 | 80 | 32 | 65 | 28 % |
-| 3 | `f64` | delayed horizon | spread | 0.21 | 0.72 | 37 % | 219 | 74 | 80 | 32 | 66 | 28 % |
-| 3 | `f32` | on time | at once | 0.14 | 1.27 | 66 % | 200 | 35 | 40 | 17 | 38 | 15 % |
-| 3 | `f32` | on time | spread | 0.14 | 0.51 | 26 % | 200 | 35 | 40 | 17 | 40 | 16 % |
-| 3 | `f32` | delayed horizon | at once | 0.16 | 1.27 | 66 % | 216 | 67 | 72 | 24 | 45 | 23 % |
-| 3 | `f32` | delayed horizon | spread | 0.16 | 0.53 | 27 % | 216 | 67 | 72 | 24 | 46 | 23 % |
+| 1 | `f64` | on time |  | 0.06 | 0.56 | 29 % | 185 | 11 | 11 | 25 | 49 | 12 % |
+| 1 | `f64` | delayed horizon |  | 0.06 | 0.58 | 30 % | 200 | 23 | 23 | 32 | 61 | 16 % |
+| 1 | `f32` | on time |  | 0.04 | 0.39 | 20 % | 179 | 10 | 9 | 17 | 35 | 9 % |
+| 1 | `f32` | delayed horizon |  | 0.05 | 0.41 | 21 % | 195 | 20 | 20 | 22 | 41 | 12 % |
+| 2 | `f64` | on time | at once | 0.13 | 1.17 | 61 % | 199 | 27 | 30 | 24 | 52 | 16 % |
+| 2 | `f64` | on time | spread | 0.13 | 0.68 | 35 % | 199 | 27 | 30 | 24 | 53 | 16 % |
+| 2 | `f64` | delayed horizon | at once | 0.14 | 1.18 | 61 % | 214 | 50 | 53 | 32 | 65 | 23 % |
+| 2 | `f64` | delayed horizon | spread | 0.14 | 0.71 | 37 % | 214 | 50 | 53 | 32 | 66 | 23 % |
+| 2 | `f32` | on time | at once | 0.09 | 0.85 | 44 % | 195 | 23 | 26 | 17 | 38 | 13 % |
+| 2 | `f32` | on time | spread | 0.09 | 0.50 | 26 % | 195 | 23 | 26 | 17 | 40 | 13 % |
+| 2 | `f32` | delayed horizon | at once | 0.10 | 0.85 | 44 % | 211 | 44 | 47 | 24 | 45 | 18 % |
+| 2 | `f32` | delayed horizon | spread | 0.11 | 0.52 | 27 % | 211 | 44 | 47 | 24 | 46 | 18 % |
+| 3 | `f64` | on time | at once | 0.19 | 1.75 | 91 % | 200 | 40 | 45 | 24 | 52 | 19 % |
+| 3 | `f64` | on time | spread | 0.19 | 0.69 | 36 % | 200 | 40 | 45 | 24 | 53 | 19 % |
+| 3 | `f64` | delayed horizon | at once | 0.20 | 1.77 | 92 % | 216 | 75 | 80 | 32 | 65 | 28 % |
+| 3 | `f64` | delayed horizon | spread | 0.21 | 0.72 | 37 % | 216 | 75 | 80 | 32 | 66 | 28 % |
+| 3 | `f32` | on time | at once | 0.14 | 1.27 | 66 % | 197 | 35 | 40 | 17 | 38 | 15 % |
+| 3 | `f32` | on time | spread | 0.14 | 0.51 | 26 % | 197 | 35 | 40 | 17 | 40 | 16 % |
+| 3 | `f32` | delayed horizon | at once | 0.16 | 1.27 | 66 % | 213 | 67 | 72 | 24 | 45 | 23 % |
+| 3 | `f32` | delayed horizon | spread | 0.16 | 0.53 | 27 % | 213 | 67 | 72 | 24 | 46 | 23 % |
 
 - **The worst step** is the one with a fix, a pressure and a magnetic field at once. An STM32H7 at 480 MHz has 1.92 million
   cycles for a step of 4 ms. QEMU counts instructions and not cycles: a Cortex-M7 does up to two instructions in a cycle,
@@ -141,7 +141,8 @@ These are the numbers of 30 December 2026:
   It is built as fast code (`opt-level = 3` with link-time optimisation, the profile `firmware` of the workspace).
 - **The navigation** is `size_of` all INS together, and what chooses between them: what a firmware keeps in statics.
   More than half of an INS without a history is room for [measurements that wait](../navigation/late-fixes.md): 6.1 of
-  11.1 kB.
+  11.2 kB, for four of each sensor. Where the IMU is much faster than every other sensor, two are enough:
+  `ins.with_room_ahead::<2>(|_| {})` gives 3 kB of it back for each INS.
 - **The stack** is what was used beyond that, found by painting it. A step needs the same for one INS as for three, as
   they take turns. About 42 kB of a step with `f64` are the update of the filter in `estimate`.
 - **The start needs the stack for one INS,** however many there are, [if each stays where it was

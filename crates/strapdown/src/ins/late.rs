@@ -16,8 +16,8 @@ use super::{Ins, InsConfig};
 use crate::{InsFilter, MeasurementReport, Micros, NavError, NavState, mechanize};
 
 /// An [`Ins`] that [goes back](Ins::with_rollback) for late measurements.
-pub type RollbackIns<F, T, const E: usize, const N: usize, const STEPS: usize, X = NoCustom> =
-    Ins<F, T, E, N, X, WithRollback<F, T, E, N, STEPS, X>>;
+pub type RollbackIns<F, T, const E: usize, const N: usize, const STEPS: usize, X = NoCustom, const AHEAD: usize = 4> =
+    Ins<F, T, E, N, X, WithRollback<F, T, E, N, STEPS, X>, AHEAD>;
 
 /// An [`Ins`] whose filter [waits](Ins::with_delayed_horizon) for late measurements.
 pub type DelayedHorizonIns<
@@ -28,7 +28,8 @@ pub type DelayedHorizonIns<
     const STEPS: usize,
     const WAITING: usize,
     X = NoCustom,
-> = Ins<F, T, E, N, X, WithDelayedHorizon<F, T, E, N, STEPS, WAITING, X>>;
+    const AHEAD: usize = 4,
+> = Ins<F, T, E, N, X, WithDelayedHorizon<F, T, E, N, STEPS, WAITING, X>, AHEAD>;
 
 /// What an [`Ins`] does about [late measurements](Ins#late-measurements): [`OnTime`], [`WithRollback`] or
 /// [`WithDelayedHorizon`], and nothing else.

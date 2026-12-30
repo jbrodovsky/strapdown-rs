@@ -499,6 +499,7 @@ impl InsConfig {
 ///
 /// **Of each sensor, only four measurements can wait for the end of the gap.** Those that come after them are reported
 /// as unused, although they are the freshest. With a fix every 0.1 s, a gap of 1 s uses the first four.
+/// [`with_room_ahead`](Self::with_room_ahead) changes that number.
 ///
 /// # Levelling without fixes
 ///
@@ -669,7 +670,7 @@ impl InsConfig {
 /// # Ok::<(), strapdown::NavError>(())
 /// ```
 #[derive(Clone, Debug)]
-pub struct Ins<F, T, const E: usize, const N: usize, X = NoCustom, H = OnTime<F, T, E, N>> {
+pub struct Ins<F, T, const E: usize, const N: usize, X = NoCustom, H = OnTime<F, T, E, N>, const AHEAD: usize = 4> {
     /// The filter, and what is stored to take in late measurements.
     history: H,
     config: InsConfig,
@@ -682,7 +683,7 @@ pub struct Ins<F, T, const E: usize, const N: usize, X = NoCustom, H = OnTime<F,
     /// The gap in the IMU data that began at `current`, until the filter is across it.
     gap: Option<OpenGap>,
     /// Never holds a measurement from before `current`.
-    waiting: Waiting<X>,
+    waiting: Waiting<X, AHEAD>,
     /// Whether the vehicle stands, if the config asks for that.
     rest: Option<Rest>,
     /// Levels the state without fixes, if the config asks for that.
@@ -749,7 +750,8 @@ where
     /// measurement in that time takes two more**: one for itself, and one because it splits a step. A
     /// [standstill](Self#standing-still) is a measurement every 200 ms. A gap in the IMU data takes at most ten. If there are too few, the late measurement is reported as unused.
     ///
-    /// Call this before the first event, because there is no going back to before it.
+    /// Call this before the first event, because there is no going back to before it, and before
+    /// [`with_room_ahead`](Self::with_room_ahead): an INS with another room than four has no such method.
     pub fn with_rollback<const STEPS: usize>(self) -> RollbackIns<F, T, E, N, STEPS, X> {
         let history = WithRollback::new(self.history, self.config);
         Ins {
@@ -773,7 +775,8 @@ where
     /// measurement in that time that comes without a delay takes one more**, because it splits a step. A
     /// [standstill](Self#standing-still) is one every 200 ms, and also has to wait. If there are too few, the late measurement is reported as unused, and so is one for which there is no place left to wait.
     ///
-    /// Call this before the first event, because the filter can't go back to before it.
+    /// Call this before the first event, because the filter can't go back to before it, and before
+    /// [`with_room_ahead`](Self::with_room_ahead): an INS with another room than four has no such method.
     ///
     /// # Errors
     ///
@@ -796,13 +799,46 @@ where
     }
 }
 
-impl<F, T, const E: usize, const N: usize, X, H> Ins<F, T, E, N, X, H>
+impl<F, T, const E: usize, const N: usize, X, H, const AHEAD: usize> Ins<F, T, E, N, X, H, AHEAD>
 where
     F: InsFilter<T, E, N>,
     T: RealField + Copy,
     X: CustomMeasurement<F, T>,
     H: History<F, T, E, N, X>,
 {
+    /// The same INS, but one in which `ROOM` measurements of each sensor can [wait](Self#events) for the IMU data that
+    /// cover them, and not four.
+    ///
+    /// A measurement waits only while it is stamped later than the newest IMU sample. Where the IMU is much faster
+    /// than every other sensor, two are enough, and each place less saves the size of seven measurements: 1.5 kB of the
+    /// 6 kB that four take. A longer [gap](Self#gaps-in-the-imu-data) in the IMU data needs more. With none, a measurement from after
+    /// the newest IMU sample is reported as unused.
+    ///
+    /// **Call this last**, after [`with_rollback`](Self::with_rollback) or
+    /// [`with_delayed_horizon`](Self::with_delayed_horizon): those two exist only for the room of four, so after this
+    /// the compiler finds no such method.
+    ///
+    /// Before the first event nothing waits, and `report` is never called: `|_| {}` does. Later, the measurements that
+    /// wait move over in the order in which they came, and each for which there is no room any more is reported as
+    /// [`Outcome::Unused`](crate::Outcome::Unused), as it would have been had the room been this small all along.
+    pub fn with_room_ahead<const ROOM: usize>(
+        self,
+        mut report: impl FnMut(MeasurementReport),
+    ) -> Ins<F, T, E, N, X, H, ROOM> {
+        Ins {
+            history: self.history,
+            config: self.config,
+            current: self.current,
+            pending: self.pending,
+            previous: self.previous,
+            gap: self.gap,
+            waiting: self.waiting.with_room(&mut report),
+            rest: self.rest,
+            level: self.level,
+            filter: PhantomData,
+        }
+    }
+
     /// The mean of the filter at [`filter_time`](Self::filter_time).
     pub fn state(&self) -> NavState<T, E, N> {
         self.history.filter().mean()
@@ -1182,7 +1218,7 @@ where
     }
 }
 
-impl<F, T, const E: usize, const N: usize, X, H> Estimator for Ins<F, T, E, N, X, H>
+impl<F, T, const E: usize, const N: usize, X, H, const AHEAD: usize> Estimator for Ins<F, T, E, N, X, H, AHEAD>
 where
     F: InsFilter<T, E, N>,
     T: RealField + Copy,
@@ -1873,6 +1909,65 @@ mod tests {
         assert_eq!(summary(&reports), expected.concat());
         // The slots are free again.
         assert_eq!(handle_all(&mut ins, &[gnss(24_000)]), []);
+    }
+
+    #[test]
+    fn the_room_for_waiting_fixes_can_be_chosen() {
+        let mut ins = ins_with(config()).with_room_ahead::<2>(|_| {});
+        handle_all(&mut ins, &[imu(10_000), gnss(13_000), gnss(16_000)]);
+        let reports = handle_all(&mut ins, &[gnss(12_000)]);
+        assert_eq!(summary(&reports), both(16_000, Outcome::Unused));
+        let reports = handle_all(&mut ins, &[imu(20_000)]);
+        let expected = [12_000, 13_000].map(|at| both(at, Outcome::Accepted));
+        assert_eq!(summary(&reports), expected.concat());
+    }
+
+    #[test]
+    fn what_waits_keeps_its_order_in_another_room() {
+        let mut ins = ins_with(config());
+        handle_all(&mut ins, &[imu(10_000), gnss(13_000), gnss(13_000), gnss(12_000)]);
+        let mut ins = ins.with_room_ahead::<3>(|_| {});
+        let reports = handle_all(&mut ins, &[imu(20_000)]);
+        let expected = [12_000, 13_000, 13_000].map(|at| both(at, Outcome::Accepted));
+        assert_eq!(summary(&reports), expected.concat());
+    }
+
+    #[test]
+    fn what_has_no_room_any_more_is_reported_as_unused() {
+        let mut ins = ins_with(config());
+        handle_all(&mut ins, &[imu(10_000), gnss(13_000), gnss(12_000), gnss(14_000)]);
+        let mut reports = Vec::new();
+        let mut ins = ins.with_room_ahead::<2>(|report| reports.push(report));
+        // The latest of the three, as if the room had been two all along.
+        assert_eq!(summary(&reports), both(14_000, Outcome::Unused));
+        let reports = handle_all(&mut ins, &[imu(20_000)]);
+        let expected = [12_000, 13_000].map(|at| both(at, Outcome::Accepted));
+        assert_eq!(summary(&reports), expected.concat());
+    }
+
+    /// The docs of the guide state these sizes: a place is seven measurements.
+    #[test]
+    fn each_place_less_saves_seven_measurements() {
+        let size = [
+            size_of_val(&ins_with(config())),
+            size_of_val(&ins_with(config()).with_room_ahead::<3>(|_| {})),
+            size_of_val(&ins_with(config()).with_room_ahead::<2>(|_| {})),
+        ];
+        let place = size[0] - size[1];
+        assert_eq!(size[1] - size[2], place);
+        assert_eq!(place % 7, 0);
+        // On a 64-bit host, where a measurement with the order of its arrival is 224 bytes.
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!((size[0], place), (10_304, 1_568));
+    }
+
+    #[test]
+    fn without_room_a_fix_from_after_the_newest_sample_is_unused() {
+        let mut ins = ins_with(config()).with_room_ahead::<0>(|_| {});
+        let reports = handle_all(&mut ins, &[imu(10_000), gnss(13_000)]);
+        assert_eq!(summary(&reports), both(13_000, Outcome::Unused));
+        let reports = handle_all(&mut ins, &[gnss(10_000)]);
+        assert_eq!(summary(&reports), both(10_000, Outcome::Accepted));
     }
 
     #[test]
