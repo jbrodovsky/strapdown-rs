@@ -1,7 +1,5 @@
 [package]
 name = "strapdown-core"
-# In the attic: kept to refer back to, never published from here.
-publish = false
 version = "1.0.0"
 description = "A toolbox for building and analyzing strapdown inertial navigation systems as well as simulating various scenarios of GNSS signal degradation."
 readme = "README.md"
@@ -50,7 +48,7 @@ rust-version.workspace = true
 # from source and no system library is consulted on any machine, docs.rs included (#335).
 # There is nothing left for `--all-features` to get wrong.
 all-features = true
-rustdoc-args = [ "--html-in-header", "katex-header.html" ]
+rustdoc-args = ["--html-in-header", "katex-header.html"]
 
 [lib]
 name = "strapdown"
@@ -83,7 +81,10 @@ rmp-serde = { version = "1.3", optional = true }
 # `static` feature forces `hdf5-sys/zlib` on. Without it here, `--features hdf5` and
 # `--all-features` would configure two different libhdf5 builds and rebuild the C library
 # every time you switched between them.
-hdf5 = { package = "hdf5-metno", version = "0.12", features = ["static", "zlib"], optional = true }
+hdf5 = { package = "hdf5-metno", version = "0.12", features = [
+    "static",
+    "zlib",
+], optional = true }
 mcap = { version = "0.23", optional = true }
 
 nalgebra.workspace = true

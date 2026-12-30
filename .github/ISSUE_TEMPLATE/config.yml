@@ -6,3 +6,6 @@ contact_links:
   - name: API documentation
     url: https://docs.rs/strapdown-core
     about: Reference documentation for the strapdown-core library.
+  - name: Report a security vulnerability
+    url: https://github.com/jbrodovsky/strapdown-rs/security/advisories/new
+    about: Please report vulnerabilities privately, not as public issues. See SECURITY.md.
