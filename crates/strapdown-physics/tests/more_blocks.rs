@@ -15,8 +15,8 @@ use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic
 use strapdown::{
     AccelBiasWalk, AccelNoise, BaroBiasWalk, BlockSigmas, Body, CalibrationSigmas, Covariance, Ecef, Estimator,
     FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, Ins, InsConfig, InsNoise, LastingGnssError,
-    LatitudeLongitude, MagBiasWalk, Micros, NavState, Position, RollPitchHeading, SensorEvent, SensorSample,
-    StartBiases, StartSigmas, StartState, Vec3, WindWalk, blocks,
+    LatitudeLongitude, MagBiasWalk, Micros, NavState, OdometrySample, Position, Reading, RollPitchHeading, SensorEvent,
+    SensorSample, SourceId, StartBiases, StartSigmas, StartState, Vec3, WindWalk, blocks,
 };
 use strapdown_physics::{LocalMotion, PrescribedMotion, RollPitchHeadingRate, Trajectory};
 
@@ -296,4 +296,54 @@ fn a_filter_with_states_for_the_lever_arm_finds_where_the_antenna_is() {
         );
         assert!(error.abs() < 0.01, "axis {axis}: off by {error} m");
     }
+}
+
+/// The bias of the gyroscope, and the scale error of an odometer.
+const WITH_ODOMETER: u32 = blocks::GYRO_BIAS | blocks::ODOMETER_SCALE;
+
+/// The odometer reads 3 % too much, forward and to the right, and has no other error.
+#[test]
+fn a_filter_with_a_state_for_the_scale_of_an_odometer_finds_it() {
+    const PUT_IN: f64 = 0.03;
+    let motion = PrescribedMotion::new(origin(), SwingingCircle);
+    let start = start(&motion);
+    let mean: NavState<f64, 1, 13, WITH_ODOMETER> = start.mean_with_blocks();
+    let covariance = start
+        .covariance_with_blocks::<f64, 13, WITH_ODOMETER>(&BlockSigmas::default())
+        .unwrap();
+    let filter = Ekf::new(mean, Dense::new(covariance).unwrap()).unwrap();
+    let mut ins = Ins::new(filter, start.time, config()).unwrap();
+    for time in (0..=TWO_MINUTES).step_by(10_000).skip(1).map(Micros) {
+        let at = |sample| SensorEvent {
+            measured_at: time,
+            available_at: time,
+            sample,
+        };
+        let increment = motion.increment(time.since(IMU_INTERVAL).unwrap(), time);
+        ins.handle(&at(SensorSample::Imu(increment)), &mut |_| {}).unwrap();
+        if time.0.is_multiple_of(FIX_INTERVAL) {
+            ins.handle(&fix(&motion, time), &mut |_| {}).unwrap();
+            let truth = motion.truth(time);
+            let along_the_body = *(truth.attitude.inverse() * truth.velocity).si() * (1.0 + PUT_IN);
+            let reading = |speed| Reading {
+                value: Velocity::new::<velocity::meter_per_second>(speed),
+                sigma: Velocity::new::<velocity::meter_per_second>(0.05),
+            };
+            let odometry = SensorSample::Odometry(OdometrySample {
+                source: SourceId(1),
+                forward: Some(reading(along_the_body.x)),
+                right: Some(reading(along_the_body.y)),
+                turn_rate: None,
+            });
+            ins.handle(&at(odometry), &mut |_| {}).unwrap();
+        }
+    }
+    let error = ins.state().odometer_scale().unwrap() - PUT_IN;
+    let deviation = ins.covariance()[(12, 12)].sqrt();
+    // The filter began with 2 %.
+    assert!(deviation < 1e-3, "still unsure by {deviation}");
+    assert!(
+        error.abs() < 3.0 * deviation,
+        "off by {error} with a deviation of {deviation}"
+    );
 }

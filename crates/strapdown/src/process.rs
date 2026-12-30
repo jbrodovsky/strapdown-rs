@@ -475,6 +475,7 @@ pub(crate) fn sample_of<const E: usize, const N: usize, const B: u32>() -> NavSt
             0.2, -0.1, 0.3,
         ))
         .with_gnss_error(crate::Vec3::north_east_down::<uom::si::length::meter>(1.2, -0.7, 2.1))
+        .with_odometer_scale(0.03)
 }
 
 /// How far to move the state with this `index` of a state with the blocks of the list `B`, to take a difference.
@@ -530,7 +531,7 @@ macro_rules! assert_jacobian_matches {
         use $crate::blocks::{GYRO_BIAS, NONE, STANDARD, WIND};
         use $crate::process::{
             MOST_BUT_GYRO_BIAS, PARTS_OF_THE_CALIBRATION, WITH_THE_GNSS_ERROR, WITH_THE_LEVER_ARM,
-            assert_jacobian_matches_in as check,
+            WITH_THE_ODOMETER_SCALE, assert_jacobian_matches_in as check,
         };
         let (name, model) = ($name, $model);
         check::<_, _, 24, 39, STANDARD>(name, model);
@@ -540,6 +541,7 @@ macro_rules! assert_jacobian_matches {
         check::<_, _, 9, 24, PARTS_OF_THE_CALIBRATION>(name, model);
         check::<_, _, 3, 18, WITH_THE_LEVER_ARM>(name, model);
         check::<_, _, 6, 18, WITH_THE_GNSS_ERROR>(name, model);
+        check::<_, _, 4, 16, WITH_THE_ODOMETER_SCALE>(name, model);
     }};
 }
 #[cfg(test)]
@@ -567,6 +569,11 @@ pub(crate) const WITH_THE_LEVER_ARM: u32 =
 #[cfg(test)]
 pub(crate) const WITH_THE_GNSS_ERROR: u32 =
     crate::blocks::GYRO_BIAS | crate::blocks::GNSS_LEVER_ARM | crate::blocks::GNSS_ERROR;
+
+/// A list with the scale error of an odometer behind the lasting error of the GNSS position, beside the bias of the gyroscope.
+#[cfg(test)]
+pub(crate) const WITH_THE_ODOMETER_SCALE: u32 =
+    crate::blocks::GYRO_BIAS | crate::blocks::GNSS_ERROR | crate::blocks::ODOMETER_SCALE;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -816,6 +823,7 @@ pub(crate) mod tests {
         check_jacobian::<3, 12, { blocks::GYRO_SCALE }>();
         check_jacobian::<3, 18, { super::WITH_THE_LEVER_ARM }>();
         check_jacobian::<6, 18, { super::WITH_THE_GNSS_ERROR }>();
+        check_jacobian::<4, 16, { super::WITH_THE_ODOMETER_SCALE }>();
         check_jacobian::<3, 12, { blocks::GNSS_ERROR }>();
         check_jacobian::<6, 15, { blocks::WIND | blocks::BARO_BIAS | blocks::GNSS_LEVER_ARM }>();
         check_jacobian::<6, 15, { blocks::ACCEL_MISALIGNMENT }>();

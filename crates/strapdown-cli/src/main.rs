@@ -152,6 +152,8 @@ enum Block {
     GnssLeverArm,
     /// The error of the GNSS receiver that lasts from fix to fix.
     GnssError,
+    /// The scale error of an odometer.
+    OdometerScale,
 }
 
 impl Block {
@@ -171,6 +173,7 @@ impl Block {
             Self::GyroMisalignment => blocks::GYRO_MISALIGNMENT,
             Self::GnssLeverArm => blocks::GNSS_LEVER_ARM,
             Self::GnssError => blocks::GNSS_ERROR,
+            Self::OdometerScale => blocks::ODOMETER_SCALE,
         }
     }
 }

@@ -71,7 +71,7 @@ fn of_other_sensors(config: &InsConfig, layout: &StateLayout) -> [Option<Observa
 pub(super) fn of(config: &InsConfig, layout: &StateLayout) -> impl Iterator<Item = Observation> + use<> {
     let position = layout.select_blocks(&[StateBlock::Position]);
     let velocity = layout.select_blocks(&[StateBlock::Velocity]);
-    let over_ground = layout.select_blocks(&[StateBlock::Velocity, StateBlock::Attitude]);
+    let over_ground = layout.select_blocks(&[StateBlock::Velocity, StateBlock::Attitude, StateBlock::OdometerScale]);
     let from_others = [
         by(MeasurementKind::Position(ANY), position),
         by(MeasurementKind::Velocity(ANY), velocity),
@@ -255,6 +255,11 @@ mod tests {
     #[test]
     fn with_the_lasting_gnss_error_each_measurement_shows_its_own() {
         each_measurement_shows::<6, 18, { crate::process::WITH_THE_GNSS_ERROR }>(8);
+    }
+
+    #[test]
+    fn with_the_scale_of_an_odometer_each_measurement_shows_its_own() {
+        each_measurement_shows::<4, 16, { crate::process::WITH_THE_ODOMETER_SCALE }>(8);
     }
 
     #[test]
