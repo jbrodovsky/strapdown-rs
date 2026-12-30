@@ -340,7 +340,14 @@ impl CalibrationSigmas {
 impl StartState {
     /// The mean a filter starts from, with those of the biases that it has states for.
     pub fn mean<T: RealField + Copy, const E: usize, const N: usize>(&self) -> NavState<T, E, N> {
-        let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
+        self.mean_with_blocks()
+    }
+
+    /// As [`mean`](Self::mean), for a state with a [list of blocks](crate::blocks).
+    pub fn mean_with_blocks<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+        &self,
+    ) -> NavState<T, E, N, B> {
+        let () = NavState::<T, E, N, B>::DIMENSIONS_AGREE;
         NavState::new(self.position, self.velocity, self.attitude)
             .with_biases(self.biases.accel, self.biases.gyro)
             .with_baro_bias(self.biases.baro)
@@ -382,7 +389,25 @@ impl StartState {
     ) -> Result<SMatrix<T, N, N>, NavError> {
         self.sigmas.check()?;
         calibration.check()?;
-        let covariance = self.assemble::<N>(calibration, &self.attitude_covariance()?);
+        let covariance = self.assemble::<N>(Groups::present::<N>(), calibration, &self.attitude_covariance()?);
+        Ok(covariance.map(narrow))
+    }
+
+    /// As [`covariance_with`](Self::covariance_with), for a state with a [list of blocks](crate::blocks): the covariance
+    /// that goes with this `mean`, which says what the blocks are. A block that isn't there needs no deviation, but all
+    /// of [`StartSigmas`] are checked.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`covariance_with`](Self::covariance_with).
+    pub fn covariance_of<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+        &self,
+        _mean: &NavState<T, E, N, B>,
+        calibration: &CalibrationSigmas,
+    ) -> Result<SMatrix<T, N, N>, NavError> {
+        self.sigmas.check()?;
+        calibration.check()?;
+        let covariance = self.assemble::<N>(Groups::chosen::<N, B>(), calibration, &self.attitude_covariance()?);
         Ok(covariance.map(narrow))
     }
 
@@ -391,25 +416,27 @@ impl StartState {
     pub(crate) fn covariance_on_local_plane<const N: usize>(&self) -> Result<SMatrix<f64, N, N>, NavError> {
         self.sigmas.check()?;
         let attitude = Covariance::from_si(*self.attitude_covariance_along_ned().si());
-        Ok(self.assemble(&CalibrationSigmas::default(), &attitude))
+        Ok(self.assemble(Groups::present::<N>(), &CalibrationSigmas::default(), &attitude))
     }
 
     /// The covariance with this part for the attitude. The numbers have been checked.
     fn assemble<const N: usize>(
         &self,
+        groups: Groups,
         calibration: &CalibrationSigmas,
         attitude: &Covariance<Ecef, RotationVector>,
     ) -> SMatrix<f64, N, N> {
-        let groups = Groups::present::<N>();
         let square = |sigma: f64| sigma * sigma;
         let sigmas = &self.sigmas;
         let mut covariance = SMatrix::<f64, N, N>::zeros();
-        for (start, sigma) in [
-            (0, sigmas.position.value),
-            (3, sigmas.velocity.value),
-            (9, sigmas.accel_bias.value),
-            (12, sigmas.gyro_bias.value),
-        ] {
+        let of_three = [
+            (Some(0), sigmas.position.value),
+            (Some(3), sigmas.velocity.value),
+            (groups.accel_bias, sigmas.accel_bias.value),
+            (groups.gyro_bias, sigmas.gyro_bias.value),
+        ];
+        for (start, sigma) in of_three {
+            let Some(start) = start else { continue };
             covariance
                 .fixed_view_mut::<3, 3>(start, start)
                 .fill_diagonal(square(sigma));

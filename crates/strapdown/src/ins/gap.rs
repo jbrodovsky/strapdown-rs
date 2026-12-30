@@ -50,9 +50,9 @@ struct Reading {
 }
 
 impl Reading {
-    fn new<T: RealField + Copy, const E: usize, const N: usize>(
+    fn new<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
         sample: &ImuIncrement,
-        state: &NavState<T, E, N>,
+        state: &NavState<T, E, N, B>,
         gravity: Vec3<Ecef, LinearAcceleration>,
     ) -> Self {
         let interval = sample.interval.as_time();
@@ -69,19 +69,19 @@ impl Reading {
 impl Gap {
     /// The gap `open`, now that the sample `after` it is there. If none came before it, that one stands for it too.
     /// `state` is the one from which the filter goes on.
-    pub(crate) fn new<T: RealField + Copy, const E: usize, const N: usize>(
+    pub(crate) fn new<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
         open: &OpenGap,
         after: &ImuIncrement,
-        state: &NavState<T, E, N>,
+        state: &NavState<T, E, N, B>,
     ) -> Self {
         Self::with_gravity(open, after, state, gravity(&state.position))
     }
 
     /// The same where gravity is this.
-    pub(crate) fn with_gravity<T: RealField + Copy, const E: usize, const N: usize>(
+    pub(crate) fn with_gravity<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
         open: &OpenGap,
         after: &ImuIncrement,
-        state: &NavState<T, E, N>,
+        state: &NavState<T, E, N, B>,
         gravity: Vec3<Ecef, LinearAcceleration>,
     ) -> Self {
         Self {

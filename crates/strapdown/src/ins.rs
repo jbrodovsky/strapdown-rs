@@ -16,6 +16,8 @@ mod waiting;
 
 use core::marker::PhantomData;
 
+use estimate::filter::Filter;
+
 use nalgebra::{Matrix3, RealField, SMatrix, Vector3};
 use uom::si::f64::{Acceleration, Angle, Length, MagneticFluxDensity, Time, Velocity};
 use uom::si::magnetic_flux_density::microtesla;
@@ -369,6 +371,13 @@ impl InsConfig {
 /// [measurement of one's own](CustomMeasurement), and can be left out if there is none. `H` is what it does about
 /// [late measurements](#late-measurements), and can be left out if none are to be fused.
 ///
+/// # Which states
+///
+/// The state of the filter says which states there are: one of the standard ones, such as
+/// [`NavState15`](crate::NavState15), or one with a [list of blocks](crate::blocks). With a list, the last parameter of
+/// the type, `B`, is that list. Nobody has to write it: `Ins::new` takes it from the filter. A sensor whose states
+/// aren't there is reported as [`Outcome::Unused`](crate::Outcome::Unused), as with a standard state.
+///
 /// # Events
 ///
 /// The current time is the end of the newest IMU interval.
@@ -670,7 +679,16 @@ impl InsConfig {
 /// # Ok::<(), strapdown::NavError>(())
 /// ```
 #[derive(Clone, Debug)]
-pub struct Ins<F, T, const E: usize, const N: usize, X = NoCustom, H = OnTime<F, T, E, N>, const AHEAD: usize = 4> {
+pub struct Ins<
+    F,
+    T,
+    const E: usize,
+    const N: usize,
+    X = NoCustom,
+    H = OnTime<F, T, E, N>,
+    const AHEAD: usize = 4,
+    const B: u16 = { crate::blocks::STANDARD },
+> {
     /// The filter, and what is stored to take in late measurements.
     history: H,
     config: InsConfig,
@@ -691,7 +709,14 @@ pub struct Ins<F, T, const E: usize, const N: usize, X = NoCustom, H = OnTime<F,
     filter: PhantomData<fn() -> (F, T)>,
 }
 
-impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize> Ins<F, T, E, N> {
+impl<
+    F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
+    T: RealField + Copy,
+    const E: usize,
+    const N: usize,
+    const B: u16,
+> Ins<F, T, E, N, NoCustom, OnTime<F, T, E, N>, 4, B>
+{
     /// An INS that runs `filter`, whose state is the one at `start`.
     ///
     /// # Errors
@@ -702,9 +727,9 @@ impl<F: InsFilter<T, E, N>, T: RealField + Copy, const E: usize, const N: usize>
     }
 }
 
-impl<F, T, const E: usize, const N: usize, X> Ins<F, T, E, N, X>
+impl<F, T, const E: usize, const N: usize, const B: u16, X> Ins<F, T, E, N, X, OnTime<F, T, E, N>, 4, B>
 where
-    F: InsFilter<T, E, N>,
+    F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
     X: CustomMeasurement<F, T>,
 {
@@ -719,7 +744,7 @@ where
     /// or rounds to one of them in `T`, and if its inflation is below 1 or not finite. Both say which one it is.
     pub fn with_custom(filter: F, start: Micros, config: InsConfig) -> Result<Self, NavError> {
         config.check()?;
-        if config.magnetic_field.is_some() && Groups::present::<N>().mag.is_none() {
+        if config.magnetic_field.is_some() && Groups::chosen::<N, B>().mag.is_none() {
             return Err(NavError::Invalid {
                 what: "magnetic field for a filter without a magnetometer's bias",
             });
@@ -752,7 +777,7 @@ where
     ///
     /// Call this before the first event, because there is no going back to before it, and before
     /// [`with_room_ahead`](Self::with_room_ahead): an INS with another room than four has no such method.
-    pub fn with_rollback<const STEPS: usize>(self) -> RollbackIns<F, T, E, N, STEPS, X> {
+    pub fn with_rollback<const STEPS: usize>(self) -> RollbackIns<F, T, E, N, STEPS, X, 4, B> {
         let history = WithRollback::new(self.history, self.config);
         Ins {
             history,
@@ -783,7 +808,7 @@ where
     /// Returns [`NavError::Filter`] if the state of the filter isn't finite.
     pub fn with_delayed_horizon<const STEPS: usize, const WAITING: usize>(
         self,
-    ) -> Result<DelayedHorizonIns<F, T, E, N, STEPS, WAITING, X>, NavError> {
+    ) -> Result<DelayedHorizonIns<F, T, E, N, STEPS, WAITING, X, 4, B>, NavError> {
         Ok(Ins {
             history: WithDelayedHorizon::new(self.history, self.config)?,
             config: self.config,
@@ -799,9 +824,9 @@ where
     }
 }
 
-impl<F, T, const E: usize, const N: usize, X, H, const AHEAD: usize> Ins<F, T, E, N, X, H, AHEAD>
+impl<F, T, const E: usize, const N: usize, const B: u16, X, H, const AHEAD: usize> Ins<F, T, E, N, X, H, AHEAD, B>
 where
-    F: InsFilter<T, E, N>,
+    F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
     X: CustomMeasurement<F, T>,
     H: History<F, T, E, N, X>,
@@ -824,7 +849,7 @@ where
     pub fn with_room_ahead<const ROOM: usize>(
         self,
         mut report: impl FnMut(MeasurementReport),
-    ) -> Ins<F, T, E, N, X, H, ROOM> {
+    ) -> Ins<F, T, E, N, X, H, ROOM, B> {
         Ins {
             history: self.history,
             config: self.config,
@@ -840,7 +865,7 @@ where
     }
 
     /// The mean of the filter at [`filter_time`](Self::filter_time).
-    pub fn state(&self) -> NavState<T, E, N> {
+    pub fn state(&self) -> NavState<T, E, N, B> {
         self.history.filter().mean()
     }
 
@@ -1117,9 +1142,9 @@ where
             Measurement::Standing(_) => self.rest.is_some(),
             Measurement::Gravity(_) => self.level.is_some(),
             // `Ins::new` lets no filter without states for the magnetometer's bias have a field.
-            Measurement::Baro(_) => Groups::present::<N>().baro.is_some(),
+            Measurement::Baro(_) => Groups::chosen::<N, B>().baro.is_some(),
             Measurement::Mag(_) => self.config.magnetic_field.and_then(horizontal).is_some(),
-            Measurement::Airspeed { .. } => Groups::present::<N>().wind.is_some(),
+            Measurement::Airspeed { .. } => Groups::chosen::<N, B>().wind.is_some(),
         }
     }
 
@@ -1218,9 +1243,10 @@ where
     }
 }
 
-impl<F, T, const E: usize, const N: usize, X, H, const AHEAD: usize> Estimator for Ins<F, T, E, N, X, H, AHEAD>
+impl<F, T, const E: usize, const N: usize, const B: u16, X, H, const AHEAD: usize> Estimator
+    for Ins<F, T, E, N, X, H, AHEAD, B>
 where
-    F: InsFilter<T, E, N>,
+    F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
     X: CustomMeasurement<F, T>,
     H: History<F, T, E, N, X>,
@@ -1298,7 +1324,7 @@ where
     /// [`lasting_gnss_error`](InsConfig::lasting_gnss_error). They are NaN if that position has no
     /// latitude, being within 50 km of the Earth's centre or not finite.
     fn solution(&self) -> NavSolution {
-        let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
+        let () = NavState::<T, E, N, B>::DIMENSIONS_AGREE;
         let mean = self.history.present();
         let state = self.pending.map_or(mean, |motion| mechanize(&mean, &motion));
         let covariance = self.history.filter().covariance().map(wide);
@@ -1336,8 +1362,8 @@ where
 }
 
 /// The filter's own covariance of the position at `mean`, along north, east and down and without lasting errors.
-fn own_position_covariance<T: RealField + Copy, const E: usize, const N: usize>(
-    mean: &NavState<T, E, N>,
+fn own_position_covariance<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+    mean: &NavState<T, E, N, B>,
     covariance: &SMatrix<T, N, N>,
 ) -> Covariance<Ned, Position> {
     let to_ned = Geodetic::from_ecef(&mean.position)
