@@ -23,8 +23,8 @@ BUDGET = {
 # QEMU's mps2-an500 moves SysTick on once in this many instructions. Another number means that the loop of known
 # length isn't what the firmware takes it for.
 INSTRUCTIONS_PER_TICK = 40
-# What a change may not make worse without saying so, and by how much it may differ from the baseline. The counts of
-# instructions repeat exactly, and the sizes nearly, from one computer to another.
+# What a change may not make worse without saying so. The counts of instructions repeat exactly from one computer to
+# another, and the sizes nearly, so the counts get the smaller tolerance.
 BASELINE = Path(__file__).with_name("baseline.json")
 COMPARED = {
     "instructions_mean": "the mean step",
@@ -35,7 +35,9 @@ COMPARED = {
     "stack_bytes_to_start": "the stack to start",
     "stack_bytes_to_step": "the stack to step",
 }
-TOLERANCE = 0.03
+# By how much a number may differ from the baseline, as a share of it.
+TOLERANCE_OF_INSTRUCTIONS = 0.01
+TOLERANCE_OF_BYTES = 0.03
 # The firmware without navigation: what it needs is the measurement itself.
 NOTHING = "none"
 FLASH_SECTIONS = (".vector_table", ".text", ".rodata", ".data")
@@ -259,8 +261,21 @@ def baseline_of(runs):
     return {run["name"]: {key: run[key] for key in COMPARED} for run in runs}
 
 
-def off_the_baseline(runs, baseline, tolerance=TOLERANCE):
-    """A line for each number that is off the baseline by more than the tolerance, and for each run without one."""
+def tolerance_of(key):
+    """By how much the number with this key may differ from the baseline, as a share of it."""
+    return TOLERANCE_OF_INSTRUCTIONS if key.startswith("instructions") else TOLERANCE_OF_BYTES
+
+
+def change_from(was, now):
+    """In words how far `now` is from `was`. A baseline of zero has no share to state."""
+    if was == 0:
+        return f"{now:,}, and was 0 in the baseline"
+    change = f"{abs(now - was) / abs(was):.1%} {'more' if now > was else 'less'}"
+    return f"{now:,}, {change} than the {was:,} of the baseline"
+
+
+def off_the_baseline(runs, baseline):
+    """A line for each number that is off the baseline by more than its tolerance, and for each run without one."""
     lines = []
     for name in sorted(baseline.keys() - {run["name"] for run in runs}):
         lines.append(f"{name}: is in the baseline and was not measured.")
@@ -273,9 +288,8 @@ def off_the_baseline(runs, baseline, tolerance=TOLERANCE):
             was, now = before.get(key), run[key]
             if was is None:
                 lines.append(f"{run['name']}: {words} has no baseline.")
-            elif abs(now - was) > tolerance * was:
-                change = f"{abs(now - was) / was:.1%} {'more' if now > was else 'less'}"
-                lines.append(f"{run['name']}: {words} is {now:,}, {change} than the {was:,} of the baseline.")
+            elif abs(now - was) > tolerance_of(key) * abs(was):
+                lines.append(f"{run['name']}: {words} is {change_from(was, now)}.")
     return lines
 
 

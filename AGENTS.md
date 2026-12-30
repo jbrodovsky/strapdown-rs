@@ -55,7 +55,9 @@ just viewer       # format, lint, licenses and tests of viewer/; needs uv
 ```
 
 `just view <log>` shows a log, `just serve` shows the user guide, `just examples` runs the programs it quotes, `just figures` redraws their figures,
-and `just audit` checks for security advisories. `just` alone lists every recipe. If a CI job changes, change its
+and `just audit` checks for security advisories. `just footprint` compares with `crates/strapdown-footprint/baseline.json`,
+which belongs to one compiler and one lock file: after a change of the toolchain or of a dependency, or one that is meant
+to cost or to save, write it anew with `just footprint-baseline` and bring the table in `docs/extending/firmware.md` up to date. `just` alone lists every recipe. If a CI job changes, change its
 recipe too.
 
 Building `benchmarks/` compiles PX4's C++ for the `ekf2` crate. That needs a C++17 compiler and
