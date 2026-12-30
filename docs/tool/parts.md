@@ -58,7 +58,7 @@ angular_random_walk_deg_per_sqrt_h = 0.2
 bias_instability_deg_h = 3
 ```
 
-[`examples/parts.toml`](https://github.com/jbrodovsky/strapdown-rs/blob/v2/examples/parts.toml) has every key, and a GNSS receiver, a barometer
+[`examples/parts.toml`](https://github.com/jbrodovsky/strapdown-rs/blob/main/examples/parts.toml) has every key, and a GNSS receiver, a barometer
 and a magnetometer. Then name the file in a [scenario](simulate.md#the-scenario) or in the [config of a replay](replay.md#the-config), and the
 sensor as if it were built in:
 
