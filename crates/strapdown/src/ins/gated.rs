@@ -213,14 +213,14 @@ where
                 covariance,
             } => {
                 let covariance = with_unmodeled(covariance, unmodeled);
-                let model = GroundVelocityModel::new(&covariance, lever_arm, rate).of_the_gnss_antenna();
+                let model = GroundVelocityModel::new(&covariance, lever_arm, rate);
                 let gate = self.gates.as_mut().map(|gates| &mut gates.ground_velocity);
                 let measurement = Vector2::new(north.value, east.value).map(narrow);
                 gates::update(&mut self.filter, gate, &model, &measurement)?
             }
             FixVelocity::Full { velocity, covariance } => {
                 let covariance = with_unmodeled(covariance, unmodeled);
-                let model = VelocityModel::new(&fix.position, &covariance, lever_arm, rate)?.of_the_gnss_antenna();
+                let model = VelocityModel::new(&fix.position, &covariance, lever_arm, rate)?;
                 let gate = self.gates.as_mut().map(|gates| &mut gates.velocity);
                 gates::update(&mut self.filter, gate, &model, &velocity.si().map(narrow))?
             }
@@ -294,7 +294,7 @@ where
     /// Updates the filter with a velocity that isn't from GNSS, unless its gate rejects that.
     fn update_other_velocity(&mut self, fix: &VelocityFix) -> Result<Decision, NavError> {
         let place = self.filter.mean().position;
-        let model = VelocityModel::new(&place, &fix.covariance, fix.lever_arm, self.gyro_rate)?;
+        let model = VelocityModel::of_other(&place, &fix.covariance, fix.lever_arm, self.gyro_rate)?;
         let velocity = Geodetic::from_ecef(&place)?.ned_to_ecef() * fix.velocity;
         let gate = self.gates.as_mut().map(|gates| gates.others.for_dimension::<3>());
         Ok(gates::update(

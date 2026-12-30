@@ -99,7 +99,7 @@ fn other_fixes_are_fused_as_by_hand() {
     let velocity = velocity_fix(0.05);
     let to_ecef = crate::Geodetic::from_ecef(&position.position).unwrap().ned_to_ecef();
     let rate = b.angle / b.interval.as_time();
-    let model = VelocityModel::new(&position.position, &velocity.covariance, lever_arm(), rate).unwrap();
+    let model = VelocityModel::of_other(&position.position, &velocity.covariance, lever_arm(), rate).unwrap();
     let nis = by_hand
         .update(&model, (to_ecef * velocity.velocity).si())
         .unwrap()

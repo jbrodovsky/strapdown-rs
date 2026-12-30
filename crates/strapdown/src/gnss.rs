@@ -368,8 +368,9 @@ pub struct VelocityModel<T: RealField + Copy> {
 }
 
 impl<T: RealField + Copy> VelocityModel<T> {
-    /// The model of a [`FixVelocity::Full`] velocity with `covariance`, measured at
-    /// `fix_position` by an antenna at `lever_arm` while the gyroscope reads `rate`.
+    /// The model of a [`FixVelocity::Full`] velocity with `covariance`, measured at `fix_position` by the antenna of the
+    /// GNSS receiver at `lever_arm` while the gyroscope reads `rate`. A state with a
+    /// [block](crate::blocks::GNSS_LEVER_ARM) for the error of that lever arm adds it, as [`PositionModel::new`] does.
     ///
     /// # Errors
     ///
@@ -381,19 +382,36 @@ impl<T: RealField + Copy> VelocityModel<T> {
         lever_arm: Vec3<Body, Position>,
         rate: Vec3<Body, AngularRate>,
     ) -> Result<Self, NavError> {
-        Ok(Self {
-            lever_arm: Arm::fixed(lever_arm),
-            rate,
-            noise: ned_covariance_in_ecef(fix_position, covariance)?.si().map(narrow),
-        })
+        Self::at(fix_position, covariance, Arm::of_gnss(lever_arm), rate)
     }
 
-    /// This model for the antenna of the GNSS receiver: a state with a [block](crate::blocks::GNSS_LEVER_ARM) for the
-    /// error of its lever arm then adds that to the lever arm.
-    #[must_use]
-    pub const fn of_the_gnss_antenna(mut self) -> Self {
-        self.lever_arm.is_of_gnss = true;
-        self
+    /// As [`new`](Self::new), for a velocity from any other source than the GNSS receiver, of the point at `lever_arm`:
+    /// no state corrects that lever arm.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`new`](Self::new).
+    pub fn of_other(
+        position: &Vec3<Ecef, Position>,
+        covariance: &Covariance<Ned, LinearVelocity>,
+        lever_arm: Vec3<Body, Position>,
+        rate: Vec3<Body, AngularRate>,
+    ) -> Result<Self, NavError> {
+        Self::at(position, covariance, Arm::fixed(lever_arm), rate)
+    }
+
+    /// The model of a velocity with this `covariance`, of the point at `lever_arm`.
+    fn at(
+        position: &Vec3<Ecef, Position>,
+        covariance: &Covariance<Ned, LinearVelocity>,
+        lever_arm: Arm,
+        rate: Vec3<Body, AngularRate>,
+    ) -> Result<Self, NavError> {
+        Ok(Self {
+            lever_arm,
+            rate,
+            noise: ned_covariance_in_ecef(position, covariance)?.si().map(narrow),
+        })
     }
 }
 
@@ -413,9 +431,23 @@ pub struct GroundVelocityModel<T: RealField + Copy> {
 }
 
 impl<T: RealField + Copy> GroundVelocityModel<T> {
-    /// The model of a [`FixVelocity::Ground`] velocity with `covariance`, measured by an
-    /// antenna at `lever_arm` while the gyroscope reads `rate`.
+    /// The model of a [`FixVelocity::Ground`] velocity with `covariance`, measured by the antenna of the GNSS receiver
+    /// at `lever_arm` while the gyroscope reads `rate`. As [`VelocityModel::new`], it takes a state's error of that
+    /// lever arm.
     pub fn new(
+        covariance: &Covariance<Ned, LinearVelocity, 2>,
+        lever_arm: Vec3<Body, Position>,
+        rate: Vec3<Body, AngularRate>,
+    ) -> Self {
+        Self {
+            lever_arm: Arm::of_gnss(lever_arm),
+            rate,
+            noise: covariance.si().map(narrow),
+        }
+    }
+
+    /// As [`new`](Self::new), for a velocity from any other source than the GNSS receiver.
+    pub fn of_other(
         covariance: &Covariance<Ned, LinearVelocity, 2>,
         lever_arm: Vec3<Body, Position>,
         rate: Vec3<Body, AngularRate>,
@@ -425,13 +457,6 @@ impl<T: RealField + Copy> GroundVelocityModel<T> {
             rate,
             noise: covariance.si().map(narrow),
         }
-    }
-
-    /// This model for the antenna of the GNSS receiver, as [`VelocityModel::of_the_gnss_antenna`].
-    #[must_use]
-    pub const fn of_the_gnss_antenna(mut self) -> Self {
-        self.lever_arm.is_of_gnss = true;
-        self
     }
 }
 
@@ -821,8 +846,8 @@ mod tests {
         let ground: GroundVelocityModel<f64> = GroundVelocityModel::new(&unit_covariance(), LEVER_ARM, RATE);
         assert_jacobian_matches!("ground velocity", &ground);
         // Those of the GNSS antenna, which a state's error of the lever arm counts for.
-        assert_jacobian_matches!("antenna velocity", &velocity.of_the_gnss_antenna());
-        assert_jacobian_matches!("antenna ground velocity", &ground.of_the_gnss_antenna());
+        assert_jacobian_matches!("antenna velocity", &velocity);
+        assert_jacobian_matches!("antenna ground velocity", &ground);
     }
 
     /// Only the antenna of the GNSS receiver is where the state's error of the lever arm puts it.
@@ -846,11 +871,14 @@ mod tests {
         assert_eq!(of_other.observe(&state), of_other.observe(&without));
         let velocity: VelocityModel<f64> =
             VelocityModel::new(&fix_at_origin().position, &unit_covariance(), LEVER_ARM, RATE).unwrap();
-        assert_eq!(velocity.observe(&state), velocity.observe(&without));
-        assert_ne!(
-            velocity.of_the_gnss_antenna().observe(&state),
-            velocity.of_the_gnss_antenna().observe(&without)
-        );
+        assert_ne!(velocity.observe(&state), velocity.observe(&without));
+        let of_other: VelocityModel<f64> =
+            VelocityModel::of_other(&fix_at_origin().position, &unit_covariance(), LEVER_ARM, RATE).unwrap();
+        assert_eq!(of_other.observe(&state), of_other.observe(&without));
+        let ground: GroundVelocityModel<f64> = GroundVelocityModel::new(&unit_covariance(), LEVER_ARM, RATE);
+        assert_ne!(ground.observe(&state), ground.observe(&without));
+        let other_ground: GroundVelocityModel<f64> = GroundVelocityModel::of_other(&unit_covariance(), LEVER_ARM, RATE);
+        assert_eq!(other_ground.observe(&state), other_ground.observe(&without));
     }
 
     /// A level vehicle heading north at latitude and longitude zero, moving at 1 m/s north,

@@ -107,7 +107,7 @@ type State = NavState<f64, { blocks::extra_states(LIST) }, { blocks::error_state
 ```
 
 The filter learns it while the vehicle turns, and only then. In a simulated flight that turns about all three axes, with settings
-that are off by 0.3 m, 0.3 m and 0.5 m, it has each to a millimetre after two minutes. On a steady circle with the nose along the
+that are off by 0.3 to 0.5 m on each axis, it is sure of each to within a centimetre or two after two minutes, and right within that. On a steady circle with the nose along the
 path it doesn't find the part along forward: an antenna farther ahead looks like a vehicle farther along the circle.
 
 ### An error of the receiver that lasts

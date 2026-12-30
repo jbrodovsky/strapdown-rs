@@ -145,9 +145,10 @@ mod tests {
         for (lever_arm, moves_nose_first) in [(Vector3::zeros(), false), (Vector3::new(0.4, -0.3, 0.2), true)] {
             let config = everything(lever_arm, moves_nose_first);
             let ned = Covariance::from_si(nalgebra::Matrix3::identity());
-            let velocity = |arm, rate| {
-                VelocityModel::<f64>::new(&state.position, &Covariance::from_si(*ned.si()), arm, rate).unwrap()
-            };
+            let covariance = Covariance::from_si(*ned.si());
+            let velocity = |arm, rate| VelocityModel::<f64>::new(&state.position, &covariance, arm, rate).unwrap();
+            let other_velocity =
+                |rate| VelocityModel::<f64>::of_other(&state.position, &covariance, Vec3::zeros(), rate).unwrap();
             let mean = MeanForce {
                 force: Vec3::zeros(),
                 turn_rate: if moves_nose_first { rate } else { Vec3::zeros() },
@@ -182,11 +183,11 @@ mod tests {
                         assert_shows(name, states, &jacobian(&model, &state));
                     }
                     MeasurementKind::GnssVelocity => {
-                        let model = velocity(config.gnss_lever_arm, rate).of_the_gnss_antenna();
+                        let model = velocity(config.gnss_lever_arm, rate);
                         assert_shows(name, states, &jacobian(&model, &state));
                     }
                     MeasurementKind::Velocity(_) => {
-                        assert_shows(name, states, &jacobian(&velocity(Vec3::zeros(), rate), &state));
+                        assert_shows(name, states, &jacobian(&other_velocity(rate), &state));
                     }
                     MeasurementKind::BaroHeight => {
                         let sigma = Pressure::new::<uom::si::pressure::pascal>(1.0);
