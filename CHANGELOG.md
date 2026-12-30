@@ -12,6 +12,11 @@ these crates start at 0.7.0.
 
 ## [Unreleased]
 
+### Added
+
+- `strapdown-physics`: the ground below a vehicle can change its height and slope. `move_ground` of `FlightDynamics` and
+  `Simulator` takes both, and a vehicle leans with the slope, rolls and slides down it. `ground_height` says how high it is.
+
 ## [0.7.1] - 2026-12-30
 
 No change to the code.
