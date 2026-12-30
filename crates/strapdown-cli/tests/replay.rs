@@ -1153,7 +1153,8 @@ fn a_rejected_fix_counts_towards_the_nis() {
 const fn next_kind(kind: EstimatorKind) -> Option<EstimatorKind> {
     match kind {
         EstimatorKind::Ekf => Some(EstimatorKind::Ukf),
-        EstimatorKind::Ukf => None,
+        EstimatorKind::Ukf => Some(EstimatorKind::FullStateEkf),
+        EstimatorKind::FullStateEkf => None,
     }
 }
 

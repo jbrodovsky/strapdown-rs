@@ -56,6 +56,7 @@ pub mod estimator;
 pub mod events;
 pub mod filter;
 pub mod frames;
+pub mod full_state;
 pub mod gnss;
 pub mod heading_search;
 pub mod health;
