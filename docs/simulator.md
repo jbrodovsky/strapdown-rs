@@ -60,7 +60,16 @@ when it comes from the shop. `filter_noise()` says what a filter should be told.
 Each says in its documentation which datasheet its numbers are from, and in which conditions they hold.
 
 **What a datasheet leaves out is left out here, too.** Those of cheap parts don't say how the bias moves in a run, so in the simulation
-it doesn't. `filter_noise()` then takes the walk of its grade.
+it doesn't. `filter_noise()` then takes the walk of its grade. `unstated_terms()` lists what is missing.
+
+`allan_deviation(time)` gives the Allan deviation that an IMU's numbers stand for. Lay it over
+[the curve of a recording](tool/noise.md#the-curve-as-data), and you see where the numbers are wrong. `filter_noise()` has the same function, for
+the IMU that the filter believes in.
+
+The curves can be laid over each other, but one number can't be copied: `gyro_bias_instability` and `accel_bias_instability`
+are the floor of the curve, as on a datasheet. The `bias_instability` that `strapdown noise` fits is the $B$ of IEEE Std 952,
+which is 1.5 times the floor. Its report has the [`floor`](tool/noise.md#from-the-plot-in-a-datasheet) too, and that is
+the number for here.
 
 ## Grades of IMU
 

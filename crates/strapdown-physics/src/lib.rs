@@ -98,9 +98,9 @@ pub use quad_plane::{QuadPlane, QuadPlaneActuators};
 pub use rover::{DifferentialRover, RoverConfig, RoverEncoders, WheelSlip};
 pub use seed::{Seed, VehicleId};
 pub use sensors::{
-    AddedGnssErrors, AirspeedErrors, BaroErrors, GnssErrors, GnssGaps, GnssLastingErrors, GnssSky, GnssSystems,
-    ImuErrors, ImuFilterNoise, ImuGrade, ImuModel, MagErrors, OdometryErrors, PoseErrors, RangeErrors, ReadingErrors,
-    SensorErrors, SensorSuite, SimulatedSensors, Street, Truth,
+    AddedGnssErrors, AirspeedErrors, AllanTerm, BaroErrors, GnssErrors, GnssGaps, GnssLastingErrors, GnssSky,
+    GnssSystems, ImuAllanDeviation, ImuErrors, ImuFilterNoise, ImuGrade, ImuModel, MagErrors, OdometryErrors,
+    PoseErrors, RangeErrors, ReadingErrors, SensorErrors, SensorSuite, SimulatedSensors, Street, Truth,
 };
 pub use trajectory::{LocalMotion, PrescribedMotion, RollPitchHeadingRate, Stationary, StopAndGo, Trajectory, Weave};
 pub use water::{Water, Waves};

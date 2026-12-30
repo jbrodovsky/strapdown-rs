@@ -14,10 +14,10 @@ use strapdown::{
     AccelBiasWalk, AccelNoise, Geodetic, GyroBiasWalk, GyroNoise, ImuIncrement, LatitudeLongitude, Micros,
     RollPitchHeading, SensorEvent, SensorSample, SensorSource, StartBiases, StartSigmas, StartState,
 };
-use strapdown_cli::allan::Amount;
+use strapdown_cli::allan::{AllanPoint, Amount};
 use strapdown_cli::log::{LogItem, LogWriter};
-use strapdown_cli::noise::{self, ImuNoise, NoiseError, Stretch};
-use strapdown_physics::{ImuErrors, PrescribedMotion, Seed, SimulatedSensors, Stationary, VehicleId};
+use strapdown_cli::noise::{self, AxisAllan, ImuAllan, ImuNoise, NoiseError, Stretch};
+use strapdown_physics::{ImuErrors, ImuModel, PrescribedMotion, Seed, SimulatedSensors, Stationary, VehicleId};
 
 /// Between two samples of the IMU.
 const INTERVAL: Micros = Micros(100_000);
@@ -484,5 +484,51 @@ fn points_that_cannot_be_used_are_errors() {
             "{name}: {printed}"
         );
         assert!(!json.exists());
+    }
+}
+
+/// The averaging times and the Allan deviations of three axes together, where they are known to 3 %.
+fn together(axes: &[AxisAllan; 3]) -> Vec<(strapdown::uom::si::f64::Time, f64)> {
+    let [x, y, z] = axes.each_ref().map(|axis| axis.points.iter());
+    let mean = |((x, y), z): ((&AllanPoint, &AllanPoint), &AllanPoint)| {
+        let deviation = ((x.variance + y.variance + z.variance) / 3.0).sqrt();
+        (x.uncertainty() < 0.03 * 3.0_f64.sqrt()).then_some((x.time, deviation))
+    };
+    x.zip(y).zip(z).filter_map(mean).collect()
+}
+
+/// Issue 606 asks for 10 %. Each lies still for half a day.
+#[test]
+fn every_imu_of_the_catalogue_has_the_curve_that_its_numbers_predict() {
+    std::thread::scope(|scope| {
+        for model in ImuModel::ALL {
+            scope.spawn(move || check_the_curve(model));
+        }
+    });
+}
+
+fn check_the_curve(model: ImuModel) {
+    const HALF_A_DAY: Micros = Micros(43_200_000_000);
+    let errors = model.errors();
+    let mut stretch = Stretch::default();
+    for increment in increments_of(errors, INTERVAL, HALF_A_DAY, 3) {
+        stretch.push(&increment);
+    }
+    let measured = ImuAllan::of(&stretch, Path::new(model.name())).unwrap();
+    let (accel, gyro) = (together(&measured.accel), together(&measured.gyro));
+    assert!(accel.len() >= 5, "{}", accel.len());
+    for ((time, accel), (_, gyro)) in accel.into_iter().zip(gyro) {
+        let predicted = errors.allan_deviation(time);
+        for (what, ratio) in [
+            ("accelerometer", accel / predicted.accel.value),
+            ("gyroscope", gyro / predicted.gyro.value),
+        ] {
+            let seconds = time.value;
+            assert!(
+                (ratio - 1.0).abs() < 0.1,
+                "{}, {what}, {seconds} s: {ratio}",
+                model.name()
+            );
+        }
     }
 }
