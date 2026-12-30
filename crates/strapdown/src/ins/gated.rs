@@ -61,7 +61,7 @@ pub struct Step {
 
 /// A filter behind its gates.
 #[derive(Clone, Debug)]
-pub(super) struct GatedFilter<F, T, const E: usize, const N: usize> {
+pub struct GatedFilter<F, T, const E: usize, const N: usize> {
     pub(super) filter: F,
     pub(super) gates: Option<Gates<T>>,
     /// What the gyroscope read last.
@@ -70,9 +70,9 @@ pub(super) struct GatedFilter<F, T, const E: usize, const N: usize> {
     pub(super) stated_by_receiver: [Length; 3],
 }
 
-impl<F, T, const E: usize, const N: usize> GatedFilter<F, T, E, N>
+impl<F, T, const E: usize, const N: usize, const B: u16> GatedFilter<F, T, E, N>
 where
-    F: InsFilter<T, E, N>,
+    F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
 {
     pub(super) fn new(filter: F, config: &InsConfig) -> Result<Self, NavError> {
@@ -321,12 +321,12 @@ where
     }
 }
 
-impl<F, T, const E: usize, const N: usize> Filter for GatedFilter<F, T, E, N>
+impl<F, T, const E: usize, const N: usize, const B: u16> Filter for GatedFilter<F, T, E, N>
 where
-    F: InsFilter<T, E, N>,
+    F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
 {
-    type State = NavState<T, E, N>;
+    type State = NavState<T, E, N, B>;
     type Belief = F::Belief;
 
     fn belief(&self) -> &F::Belief {
@@ -334,12 +334,12 @@ where
     }
 }
 
-impl<F, T, const E: usize, const N: usize> Estimate for GatedFilter<F, T, E, N>
+impl<F, T, const E: usize, const N: usize, const B: u16> Estimate for GatedFilter<F, T, E, N>
 where
-    F: InsFilter<T, E, N>,
+    F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
 {
-    fn estimate(&self) -> Result<NavState<T, E, N>, FilterError> {
+    fn estimate(&self) -> Result<NavState<T, E, N, B>, FilterError> {
         Ok(self.filter.mean())
     }
 }

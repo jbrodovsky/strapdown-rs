@@ -17,9 +17,10 @@ use super::tests::{
 };
 use super::{Ins, InsConfig};
 use crate::{
-    BaroModel, BaroSample, Body, Covariance, Estimator, FixVelocity, GateConfig, Geodetic, GnssFix, InsFilter,
-    MagModel, MagSample, MagneticField, MeasurementKind, Micros, Motion, NavError, NavSolution, NavState, NavState19,
-    Ned, Outcome, RollPitchHeading, Rot, SensorEvent, SensorSample, Vec3, pressure_height, standard_atmosphere,
+    BaroModel, BaroSample, Body, CalibrationSigmas, Covariance, Estimator, FixVelocity, GateConfig, Geodetic, GnssFix,
+    InsFilter, MagModel, MagSample, MagneticField, MeasurementKind, Micros, Motion, NavError, NavSolution, NavState,
+    NavState19, NavState39, Ned, Outcome, RollPitchHeading, Rot, SensorEvent, SensorSample, Vec3, blocks,
+    pressure_height, standard_atmosphere,
 };
 
 type AidedEkf = Ekf<NavState19<f64>>;
@@ -650,4 +651,129 @@ fn a_fix_without_a_height_needs_a_covariance_only_for_the_place() {
     }
     assert_eq!(handled(false, 1.0, 0.0), Err(NavError::Invalid { what }));
     assert_eq!(handled(false, 1.0, f64::NAN), Err(NavError::NonFinite { what }));
+}
+
+/// A state with the bias of the magnetometer and none of a barometer, which no standard state has.
+type Compass = NavState<f64, 3, 18, { blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::MAG_BIAS }>;
+/// Every block, listed: the standard state of 39 dimensions.
+type Listed = NavState<f64, 24, 39, { blocks::ACCEL_BIAS | blocks::GYRO_BIAS | ALL_EXTRA }>;
+const ALL_EXTRA: u16 = blocks::BARO_BIAS | blocks::MAG_BIAS | blocks::WIND | blocks::IMU_CALIBRATION;
+
+/// An EKF with the mean and the covariance of the start for a state with a list of blocks.
+fn listed_ekf<const E: usize, const N: usize, const B: u16>() -> Ekf<NavState<f64, E, N, B>> {
+    let mean = start().mean_with_blocks();
+    let covariance = start()
+        .covariance_with_blocks::<f64, N, B>(&CalibrationSigmas::default())
+        .unwrap();
+    Ekf::new(mean, Dense::new(covariance).unwrap()).unwrap()
+}
+
+/// A flight of a second with fixes, a barometer and a magnetometer.
+fn short_flight() -> Vec<SensorEvent> {
+    let mut events = Vec::new();
+    for step in 1..=100_u32 {
+        let at = u64::from(step) * 10_000;
+        events.push(event(at, SensorSample::Imu(moving(step % 7))));
+        if step % 20 == 0 {
+            events.extend([gnss(at), baro(at, 0.5), mag(at, 2.0)]);
+        }
+    }
+    events
+}
+
+#[test]
+fn an_ins_of_nine_states_navigates() {
+    let mut ins = Ins::new(listed_ekf::<0, 9, { blocks::NONE }>(), start().time, config()).unwrap();
+    let reports = summary(&handle_all(&mut ins, &short_flight()));
+    let fixes = reports
+        .iter()
+        .filter(|(_, kind, _)| *kind == MeasurementKind::GnssPosition);
+    assert_eq!(fixes.clone().count(), 5);
+    assert!(
+        fixes.clone().all(|(_, _, outcome)| *outcome == Outcome::Accepted),
+        "{reports:?}"
+    );
+    // It has no state for the barometer, so it leaves its samples, as a state of fifteen does.
+    let others = reports.iter().filter(|(_, kind, _)| *kind == HEIGHT);
+    assert!(
+        others.clone().all(|(_, _, outcome)| *outcome == Outcome::Unused),
+        "{reports:?}"
+    );
+    assert_eq!(ins.state().accel_bias(), Vec3::zeros());
+    assert!(ins.covariance().iter().all(|number| number.is_finite()));
+}
+
+#[test]
+fn a_magnetometer_needs_no_state_of_a_barometer_any_more() {
+    let mut ins = Ins::new(listed_ekf(), start().time, aided_config()).unwrap();
+    let _: Compass = ins.state();
+    let reports = summary(&handle_all(&mut ins, &short_flight()));
+    let of = |kind| reports.iter().filter(move |(_, found, _)| *found == kind);
+    assert_eq!(of(HEADING).count(), 5);
+    assert!(
+        of(HEADING).all(|(_, _, outcome)| *outcome == Outcome::Accepted),
+        "{reports:?}"
+    );
+    assert!(
+        of(HEIGHT).all(|(_, _, outcome)| *outcome == Outcome::Unused),
+        "{reports:?}"
+    );
+}
+
+/// An INS on a state that lists the blocks of a standard one is that INS: every bit of its state and covariance.
+#[test]
+fn an_ins_on_a_list_of_the_standard_blocks_gives_the_same_bits() {
+    let standard: Ekf<NavState39<f64>> =
+        Ekf::new(start().mean(), Dense::new(start().covariance().unwrap()).unwrap()).unwrap();
+    let mut standard = Ins::new(standard, start().time, aided_config()).unwrap();
+    let mut listed = Ins::new(listed_ekf(), start().time, aided_config()).unwrap();
+    let _: Listed = listed.state();
+    let expected = handle_all(&mut standard, &short_flight());
+    assert_eq!(handle_all(&mut listed, &short_flight()), expected);
+    let (standard, listed) = (standard.state(), listed.state());
+    assert_eq!(listed.position, standard.position);
+    assert_eq!(listed.attitude, standard.attitude);
+    let zero = NavState39::<f64>::new(standard.position, standard.velocity, standard.attitude);
+    let listed_zero = Listed::new(standard.position, standard.velocity, standard.attitude);
+    assert_eq!(
+        listed.boxminus(&listed_zero).map(f64::to_bits),
+        standard.boxminus(&zero).map(f64::to_bits)
+    );
+}
+
+#[test]
+fn an_ins_on_a_list_of_the_standard_blocks_has_the_same_covariance() {
+    let standard: Ekf<NavState39<f64>> =
+        Ekf::new(start().mean(), Dense::new(start().covariance().unwrap()).unwrap()).unwrap();
+    let mut standard = Ins::new(standard, start().time, aided_config()).unwrap();
+    let mut listed: Ins<Ekf<Listed>, f64, 24, 39> = Ins::new(listed_ekf(), start().time, aided_config()).unwrap();
+    handle_all(&mut standard, &short_flight());
+    handle_all(&mut listed, &short_flight());
+    assert_eq!(
+        listed.covariance().map(f64::to_bits),
+        standard.covariance().map(f64::to_bits)
+    );
+    assert_eq!(listed.solution(), standard.solution());
+}
+
+/// Late measurements are for any state.
+#[test]
+fn an_ins_with_a_list_of_blocks_goes_back_and_waits() {
+    // A report comes when nothing can change it any more, so the flight goes on for a while.
+    let mut late = Vec::from([imu(10_000), imu(20_000), gnss(15_000)]);
+    late.extend((3..40).map(|step| imu(step * 10_000)));
+    let mut back = Ins::new(listed_ekf::<3, 18, _>(), start().time, aided_config())
+        .unwrap()
+        .with_rollback::<8>();
+    let _: Compass = back.state();
+    assert_eq!(summary(&handle_all(&mut back, &late)), both(15_000, Outcome::Accepted));
+    let mut waiting = Ins::new(listed_ekf::<3, 18, _>(), start().time, aided_config())
+        .unwrap()
+        .with_delayed_horizon::<8, 4>()
+        .unwrap();
+    let _: Compass = waiting.state();
+    assert_eq!(
+        summary(&handle_all(&mut waiting, &late)),
+        both(15_000, Outcome::Accepted)
+    );
 }

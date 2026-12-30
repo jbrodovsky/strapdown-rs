@@ -57,7 +57,12 @@ use crate::{
 ///
 /// The [mechanization](mechanize), [`InsNoise`](crate::InsNoise) and every measurement model take any list, and so
 /// does a filter of `estimate` with them. A state that lists the blocks of a standard one computes the same, bit for
-/// bit. **An [`Ins`](crate::Ins) and a [`StartState`](crate::StartState) take the standard states only**, so far.
+/// bit. So does an [`Ins`](crate::Ins), also with a [rollback](crate::Ins::with_rollback) or a
+/// [delayed horizon](crate::Ins::with_delayed_horizon): it takes its blocks from the state of its filter. For the start,
+/// [`StartState::mean_with_blocks`](crate::StartState::mean_with_blocks) and
+/// [`StartState::covariance_with_blocks`](crate::StartState::covariance_with_blocks) make the mean and the covariance. The navigators for
+/// flat ground and for a room have states of their own, and the configs of the `strapdown` tool name the standard
+/// states only, so far.
 ///
 /// A filter needs the deviation of each at the start, which are
 /// [`StartSigmas::baro_bias`](crate::StartSigmas::baro_bias) and
