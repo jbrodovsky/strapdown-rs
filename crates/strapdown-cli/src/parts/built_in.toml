@@ -150,7 +150,7 @@ noise_ug_per_sqrt_hz = 175
 offset_mg = 20
 [imu.gyro]
 max_rate_hz = 2000
-bandwidth_hz = 523
+bandwidth_hz = 532
 range_deg_s = 2000
 noise_mdeg_s_per_sqrt_hz = 14
 offset_deg_s = 1

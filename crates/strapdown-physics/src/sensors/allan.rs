@@ -130,7 +130,8 @@ impl ImuFilterNoise {
 }
 
 impl ImuModel {
-    /// The numbers that this model's datasheet doesn't state. They are zero in its [errors](Self::errors), so a recording of the
+    /// The numbers that this model's datasheet doesn't state. A number that is zero counts as not stated: no datasheet of
+    /// the catalogue states a zero. They are zero in its [errors](Self::errors), so a recording of the
     /// real part lies above the [curve](ImuErrors::allan_deviation) of the model where they count.
     ///
     /// # Examples

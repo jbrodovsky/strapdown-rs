@@ -338,9 +338,17 @@ fn list_states(
     };
     json.map_or(Ok(()), |json| write_json(json, &filters))?;
     let tables: Vec<_> = filters.iter().map(FilterReport::to_string).collect();
+    let has_mag = |filter: &FilterReport| {
+        filter
+            .measurements
+            .iter()
+            .any(|measurement| measurement.name == "mag_heading")
+    };
+    let unchecked = "a magnetometer needs a `date` in the config, which wasn't checked here";
+    let needs_a_day = config.is_some() && navigator.is_none() && filters.iter().any(has_mag);
     Ok(Done {
         results: tables.join("\n"),
-        warnings: Vec::new(),
+        warnings: needs_a_day.then(|| unchecked.to_owned()).into_iter().collect(),
     })
 }
 

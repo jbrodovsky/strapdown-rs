@@ -33,7 +33,7 @@ struct Row {
 /// # Errors
 ///
 /// Returns [`NoiseError::Points`] if the file can't be read, [`NoiseError::NoPoint`] for a number that isn't finite and more than
-/// zero, [`NoiseError::TooFewPoints`] for fewer than [`allan::LEAST_POINTS`], and [`NoiseError::NoFit`] if nothing explains them.
+/// zero, [`NoiseError::UncertaintyNotAShare`] for an uncertainty of 1 or more, [`NoiseError::TooFewPoints`] for fewer than [`allan::LEAST_POINTS`], and [`NoiseError::NoFit`] if nothing explains them.
 pub fn read(file: &Path) -> Result<AxisAllan, NoiseError> {
     let error = |cause| NoiseError::Points {
         path: file.to_owned(),
@@ -47,6 +47,12 @@ pub fn read(file: &Path) -> Result<AxisAllan, NoiseError> {
     let mut points = Vec::new();
     for (number, row) in (1..).zip(reader.deserialize()) {
         let row: Row = row.map_err(error)?;
+        if row.uncertainty.is_some_and(|uncertainty| uncertainty >= 1.0) {
+            return Err(NoiseError::UncertaintyNotAShare {
+                path: file.to_owned(),
+                point: number,
+            });
+        }
         points.push(point(row).ok_or_else(|| NoiseError::NoPoint {
             path: file.to_owned(),
             point: number,
@@ -90,7 +96,8 @@ fn remark(axis: &AxisAllan, kind: Kind) -> String {
         match axis.fit.lacks(kind) {
             Some(Lack::LongerTimes) => "needs longer averaging times",
             Some(Lack::ShorterTimes) => "needs shorter averaging times",
-            _ => "hidden between the other two",
+            _ if axis.fit.amount(Kind::White).found().is_some() => "hidden between the other two",
+            _ => "needs more certain points",
         }
         .to_owned()
     })
@@ -99,7 +106,17 @@ fn remark(axis: &AxisAllan, kind: Kind) -> String {
 /// It prints as a table, in the unit of the points.
 impl fmt::Display for AxisAllan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let rows = Kind::ALL.map(|kind| [name(kind).to_owned(), cell(self.fit.amount(kind)), remark(self, kind)]);
+        let mut rows = Kind::ALL
+            .map(|kind| [name(kind).to_owned(), cell(self.fit.amount(kind)), remark(self, kind)])
+            .to_vec();
+        if let Some(floor) = self.fit.floor() {
+            let remark = "0.664 of the instability: a datasheet's number";
+            rows.push([
+                "floor of the curve".to_owned(),
+                format!("{floor:.2e}"),
+                remark.to_owned(),
+            ]);
+        }
         write!(f, "{}", table(["in the unit of the points", "amount", "where"], &rows))
     }
 }

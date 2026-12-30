@@ -440,8 +440,28 @@ fn points_of_a_plot_give_the_noise_in_their_unit() {
         (number("bias_instability", "value") * 0.664 / 0.8 - 1.0).abs() < 0.15,
         "{report}"
     );
+    // The floor is in the report and the table, since a datasheet and the simulator call it the bias instability.
+    let floor = report["floor"].as_f64().unwrap();
+    assert!(
+        (floor / number("bias_instability", "value") - 0.6643).abs() < 1e-3,
+        "{report}"
+    );
+    assert!(printed.contains("floor of the curve"), "{printed}");
     assert_eq!(report["bias_walk"]["lacks"], "longer_times");
     assert!((report["points"][1]["uncertainty"].as_f64().unwrap() - 0.05).abs() < 1e-12);
+}
+
+/// Points at good times that are each uncertain by 90 % show nothing, and shorter times wouldn't help.
+#[test]
+fn points_that_are_too_uncertain_lack_certainty() {
+    let points = "time_s,deviation,uncertainty\n1,6,0.9\n10,2,0.9\n100,1,0.9\n1000,0.8,0.9\n";
+    let (output, json) = noise_of_points("uncertain", points);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let report = read_json(&json);
+    for term in ["white_noise", "bias_instability", "bias_walk"] {
+        assert_eq!(report[term]["lacks"], "certainty", "{report}");
+    }
+    assert!(!text(&output.stdout).contains("averaging times"));
 }
 
 #[test]
@@ -450,6 +470,11 @@ fn points_that_cannot_be_used_are_errors() {
         ("few", "time_s,deviation\n1,2\n2,1\n", "there are 2 points"),
         ("zero", "time_s,deviation\n1,2\n2,0\n", "point 2 has a number"),
         ("word", "time_s,deviation\n1,much\n", "line: 2"),
+        (
+            "percent",
+            "time_s,deviation,uncertainty\n1,6,5\n10,2,5\n100,1,5\n1000,0.8,5\n",
+            "0.05 for 5 %",
+        ),
         ("column", "time_s,sigma\n1,2\n", "missing field `deviation`"),
     ] {
         let (output, json) = noise_of_points(name, points);

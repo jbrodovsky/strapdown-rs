@@ -66,7 +66,8 @@ simulated IMU really has.
 The last table does the same with each kind of measurement: how far it was from what the filter expected, by the uncertainty that the filter
 stated of that (NIS). This needs no truth, and [a replay](replay.md) has it for the fixes. Rejected measurements count, and those before `scored_from_s`
 don't. **A filter that is right can have a low number here:** if it knows of [errors that last](#errors-of-a-receiver-that-last), it expects each fix
-to be off by them, but one fix is off by the same as the one before.
+to be off by them, but one fix is off by the same as the one before. A measurement gets a sentence only if its ratio is off by more than a tenth: with tens of thousands of
+measurements, chance explains so little that the sign marks a ratio of 1.02 too.
 
 The same file has a second filter. It believes the datasheet of its IMU, and doesn't know that the vehicle shakes it:
 
@@ -125,7 +126,7 @@ The runs are spread over all cores. `--threads` sets how many, and changes nothi
 ## For a program
 
 `--json batch.json` writes all of this to a file, with an object for each estimator: the `failures` with their seeds, the `errors` of a whole run,
-`errors_over_time`, and `consistency` with the `nees`, the `nis` and the `findings`. Where a run failed, an error can be `null`.
+`errors_over_time`, and `consistency` with the `nees`, the `nis` and the `findings`. The percentiles are `p50`, `p90` and `p99`. Where a run failed, an error can be `null`.
 
 ## The scenario
 

@@ -289,15 +289,22 @@ fn either(
 
 /// The time between two outputs at this rate.
 fn interval(rate_hz: Option<f64>) -> Result<Micros, String> {
-    let rate = rate_hz.ok_or("its file doesn't state `rate_hz`, and a simulation needs it")?;
+    let rate =
+        rate_hz.ok_or("its file doesn't state `rate_hz`. A part needs it, also where the config sets `interval_s`")?;
     Micros::from_seconds(1.0 / rate)
         .filter(|interval| *interval > Micros(0))
         .ok_or_else(|| "`rate_hz` must be more than 0 and at most 1 000 000".to_owned())
 }
 
-/// The number that a simulation can't do without.
+/// The number that a simulation can't do without. A zero is as little use as none.
 fn needed(key: &str, number: Option<f64>) -> Result<f64, String> {
-    number.ok_or_else(|| format!("its file doesn't state `{key}`, and nothing can stand in for it"))
+    let number = number.ok_or_else(|| format!("its file doesn't state `{key}`, and nothing can stand in for it"))?;
+    if number == 0.0 {
+        return Err(format!(
+            "its file states `{key}` as 0, and a part without it can't be simulated"
+        ));
+    }
+    Ok(number)
 }
 
 impl AccelSection {
