@@ -289,7 +289,7 @@ impl StateLayout {
     }
 
     /// This layout with names for the [states from outside](crate::outside), which are the
-    /// [`STATES`](crate::OutsideBlock::STATES) of their block. One without such states stays as it is.
+    /// [`STATES`](crate::OutsideBlock::STATES) of their block. `None` if there are more names than such states, or fewer.
     ///
     /// # Examples
     ///
@@ -302,16 +302,25 @@ impl StateLayout {
     /// };
     ///
     /// let layout = StateLayout::of_blocks(blocks::GYRO_BIAS | blocks::outside(2)).ok_or("not a list")?;
-    /// let last = layout.with_outside(&MOUNTING).states().last().ok_or("no states")?;
+    /// let layout = layout.with_outside(&MOUNTING).ok_or("not two states")?;
+    /// let last = layout.states().last().ok_or("no states")?;
     /// assert_eq!((last.index, last.block.name(), last.component), (13, "camera mounting", "heading"));
     /// # Ok::<(), &str>(())
     /// ```
     #[must_use]
-    pub const fn with_outside(self, outside: &'static OutsideStates) -> Self {
-        if self.extra.outside.is_none() {
-            return self;
+    pub const fn with_outside(self, outside: &'static OutsideStates) -> Option<Self> {
+        if outside.states.len() != self.outside_count() {
+            return None;
         }
-        Self { outside, ..self }
+        Some(Self { outside, ..self })
+    }
+
+    /// How many states from outside there are.
+    const fn outside_count(&self) -> usize {
+        match self.extra.outside {
+            Some(first) => self.extra.dimensions.saturating_sub(first),
+            None => 0,
+        }
     }
 
     /// Whether the filter has the states of this block.
@@ -377,9 +386,7 @@ impl StateLayout {
     /// The block, the name and the unit of each state from outside.
     fn outside_states(&self) -> impl Iterator<Item = (StateBlock, &'static str, &'static str)> + use<> {
         let OutsideStates { name, states } = *self.outside;
-        let first = self.extra.outside.unwrap_or(self.extra.dimensions);
-        let count = self.extra.dimensions.saturating_sub(first);
-        (0..count).map(move |number| {
+        (0..self.outside_count()).map(move |number| {
             let (component, unit) = states.get(number).copied().unwrap_or_default();
             (StateBlock::Outside(name), component, unit)
         })

@@ -1,15 +1,19 @@
 //! How an [`Ins`] deals with the speed of a boat through the water.
 
+use std::vec;
+
 use estimate::covariance::Dense;
 use estimate::gaussian::Ekf;
-use uom::si::f64::Velocity;
+use uom::si::acceleration::meter_per_second_squared;
+use uom::si::angle::radian;
+use uom::si::f64::{Acceleration, Velocity};
 use uom::si::velocity;
 
-use super::Ins;
-use super::tests::{Unreliable, config, event, handle_all, imu, start, summary, try_handle};
+use super::tests::{STEP, Unreliable, config, event, handle_all, imu, rest, start, summary, try_handle};
+use super::{Ins, InsConfig};
 use crate::{
-    BlockSigmas, Geodetic, MeasurementKind, NavError, NavState, Outcome, Reading, SensorEvent, SensorSample, SourceId,
-    Vec3, WaterSpeedSample, blocks,
+    BlockSigmas, Geodetic, ImuIncrement, MeasurementKind, NavError, NavState, Outcome, Reading, SensorEvent,
+    SensorSample, SourceId, Vec3, WaterSpeedSample, blocks,
 };
 
 const LOG: SourceId = SourceId(3);
@@ -32,11 +36,15 @@ fn log(at: u64, forward: Option<f64>, right: Option<f64>) -> SensorEvent {
 }
 
 fn afloat() -> Ins<Ekf<Afloat>, f64, 2, 14> {
+    afloat_with(config())
+}
+
+fn afloat_with(config: InsConfig) -> Ins<Ekf<Afloat>, f64, 2, 14> {
     let covariance = start()
         .covariance_with_blocks::<f64, 14, LIST>(&BlockSigmas::default())
         .unwrap();
     let filter = Ekf::new(start().mean_with_blocks(), Dense::new(covariance).unwrap()).unwrap();
-    Ins::new(filter, start().time, config()).unwrap()
+    Ins::new(filter, start().time, config).unwrap()
 }
 
 #[test]
@@ -89,4 +97,41 @@ fn a_current_that_nothing_measures_fades() {
     );
     let left = *state.water_current().unwrap().si() - *current.si() * libm::exp(-0.001);
     assert!(left.amax() < 1e-12, "{left:?}");
+}
+
+/// How far a boat at rest is tilted off after a minute in which its log is the only aid, in degrees, and how often it
+/// levelled itself. Its gyroscope is 3 mrad/s off about the axis ahead, of which the filter isn't told.
+fn tilt_with_a_log_alone(config: InsConfig) -> (f64, usize) {
+    let mut ins = afloat_with(config);
+    let rolling = ImuIncrement {
+        angle: rest(STEP).angle + Vec3::forward_right_down::<radian>(3e-3 * STEP.as_seconds(), 0.0, 0.0),
+        ..rest(STEP)
+    };
+    let mut levelled = 0;
+    for step in 1..=6_000_u64 {
+        let now = step * STEP.0;
+        let mut events = vec![event(now, SensorSample::Imu(rolling))];
+        if step % 10 == 0 {
+            events.push(log(now, Some(0.0), None));
+        }
+        let reports = handle_all(&mut ins, &events);
+        levelled += reports
+            .iter()
+            .filter(|report| report.kind == MeasurementKind::Gravity)
+            .count();
+    }
+    let turn = start().attitude.inverse() * ins.state().attitude;
+    (turn.raw().angle().to_degrees(), levelled)
+}
+
+/// A log shows how fast the water goes by, and the current may be anything.
+#[test]
+fn a_log_does_not_keep_a_boat_from_levelling() {
+    let (drifted, _) = tilt_with_a_log_alone(config());
+    let (tilt, levelled) = tilt_with_a_log_alone(InsConfig {
+        unaided_acceleration: Some(Acceleration::new::<meter_per_second_squared>(0.3)),
+        ..config()
+    });
+    assert_eq!(levelled, 59);
+    assert!(tilt < 0.2 * drifted, "{tilt} instead of {drifted} degrees");
 }
