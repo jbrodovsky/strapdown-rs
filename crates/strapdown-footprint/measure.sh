@@ -1,13 +1,19 @@
 #!/usr/bin/env bash
 # Builds the firmware of this crate for a Cortex-M7 with one, two and three INS, in `f64` and in `f32`, with and without
 # a delayed horizon, and for several INS with a fix for all at once or one after the other. Runs each on an emulated one, and writes what each costs: footprint.json and footprint.md in
-# target/footprint, or in the folder that is named. Needs qemu-system-arm and python3.
+# target/footprint, or in the folder that is named. Fails if a number is over the budget, or off baseline.json by more
+# than a few percent: with `--baseline` before the folder, it writes that file anew. Needs qemu-system-arm and python3.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 target=thumbv7em-none-eabihf
 # The flags of .cargo/config.toml have to be repeated, because those of a target replace them.
 cortex_m7="target.$target.rustflags=['-C', 'target-cpu=cortex-m7', '-C', 'llvm-args=-enable-dfa-jump-thread=false']"
+baseline=()
+if [[ ${1-} == --baseline ]]; then
+    baseline=(--baseline)
+    shift
+fi
 folder=${1:-${CARGO_TARGET_DIR:-target}/footprint}
 mkdir -p "$folder/runs"
 
@@ -36,5 +42,8 @@ for imus in one two three; do
     done
 done
 
-python3 crates/strapdown-footprint/report.py "$folder/runs" "$folder"
+# The report is shown also if the numbers fail.
+status=0
+python3 crates/strapdown-footprint/report.py "$folder/runs" "$folder" ${baseline[@]+"${baseline[@]}"} || status=$?
 cat "$folder/footprint.md"
+exit "$status"
