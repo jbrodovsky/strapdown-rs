@@ -1,23 +1,17 @@
 //! A covariance analysis: how large the errors of a scenario will be and where they come from, without its many runs.
 
+use std::fmt;
 use std::sync::Arc;
-use std::{fmt, panic, thread};
 
 use serde::Serialize;
 use strapdown::nalgebra::Matrix3;
-use strapdown::uom::si::length;
-use strapdown::{
-    Body, FixVelocity, Geodetic, GnssFix, MagneticField, Micros, NavError, NavSolution, Ned, Plant, Position,
-    SensorEvent, SensorSample, SensorSource, StartBiases, StartState, Vec3, earth_rate, standard_atmosphere,
-};
-use strapdown_physics::{PrescribedMotion, Seed, SimulatedPlant};
+use strapdown::{Micros, NavError, NavSolution, SensorEvent};
 
 use super::flight::Plan;
-use super::motion::{Carried, Motion};
-use super::{SimulationError, faults, motion};
-use crate::config::EstimatorConfig;
-use crate::replay::{BudgetedIns, ReplayError, Share, budgeted, with_scaled_fix};
-use crate::scenario::{Fault, Scenario};
+use super::perfect::{Listener, PerfectRun, given, refuse_errors, setting, with_a_large_stack};
+use super::{SimulationError, motion};
+use crate::replay::{BudgetedIns, Share, budgeted};
+use crate::scenario::Scenario;
 use crate::table::table;
 
 /// How large the errors of an estimator are over a run, as standard deviations, what it says itself, and how much each source of error has
@@ -250,24 +244,13 @@ pub fn error_budget(scenario: &Scenario) -> Result<Vec<BudgetReport>, Simulation
     with_a_large_stack(|| find_budgets(scenario))
 }
 
-/// Does `work` on a thread that has room for the matrices of a budget. The largest filter has 28 of 12 kB each, and there are several copies at
-/// a time.
-fn with_a_large_stack<T: Send>(work: impl Fn() -> T + Sync) -> T {
-    const BYTES: usize = 64 << 20;
-    thread::scope(|scope| {
-        let started = thread::Builder::new().stack_size(BYTES).spawn_scoped(scope, &work);
-        started.map_or_else(
-            // If the system has no thread to give, this one has to do.
-            |_| work(),
-            |thread| thread.join().unwrap_or_else(|cause| panic::resume_unwind(cause)),
-        )
-    })
-}
-
 fn find_budgets(scenario: &Scenario) -> Result<Vec<BudgetReport>, SimulationError> {
     let seed = scenario.runs.first_seed;
     let plan = Plan::new(scenario, seed)?;
-    refuse_errors(scenario)?;
+    refuse_errors(
+        scenario,
+        "an error budget can only have outages, because the others are the same in every run",
+    )?;
     let motion = motion(scenario, seed)?;
     let no_start = |cause| SimulationError::Start { seed, cause };
     let run = PerfectRun::new(scenario, motion).map_err(no_start)?;
@@ -286,7 +269,7 @@ fn find_budgets(scenario: &Scenario) -> Result<Vec<BudgetReport>, SimulationErro
             moments: Vec::with_capacity(plan.moments.len()),
         });
     }
-    run.fly(&plan, &mut estimators).map_err(no_start)?;
+    run.fly(&plan, &plan.moments, &mut estimators).map_err(no_start)?;
     Ok(estimators
         .into_iter()
         .map(|estimator| BudgetReport {
@@ -295,24 +278,6 @@ fn find_budgets(scenario: &Scenario) -> Result<Vec<BudgetReport>, SimulationErro
             left_out: left_out.clone(),
         })
         .collect())
-}
-
-fn setting(config: &EstimatorConfig, cause: NavError) -> SimulationError {
-    SimulationError::Estimator(ReplayError::Setting {
-        name: config.name().to_owned(),
-        cause,
-    })
-}
-
-/// An offset or a bias that a fault adds is the same in every run, so no covariance has it.
-fn refuse_errors(scenario: &Scenario) -> Result<(), SimulationError> {
-    let is_error = |fault: &Fault| !matches!(fault, Fault::Outage { .. });
-    scenario.fault.iter().position(is_error).map_or(Ok(()), |index| {
-        Err(SimulationError::Fault {
-            number: index.saturating_add(1),
-            what: "an error budget can only have outages, because the others are the same in every run",
-        })
-    })
 }
 
 /// An estimator in the run.
@@ -324,119 +289,15 @@ struct Budgeting {
     moments: Vec<BudgetAt>,
 }
 
-/// A run in which every sensor reads the truth, and states the noise that it would have.
-struct PerfectRun {
-    motion: PrescribedMotion<Motion>,
-    sensors: Carried<Motion>,
-    magnetic_field: Vec3<Ned, MagneticField>,
-    /// From the point that is navigated to the antenna.
-    lever_arm: Vec3<Body, Position>,
-}
-
-impl PerfectRun {
-    fn new(scenario: &Scenario, motion: Motion) -> Result<Self, NavError> {
-        let (sensors, _) = super::carried(scenario, motion.clone(), Seed::single(scenario.runs.first_seed))?;
-        let [forward, right, down] = scenario.sensors.gnss.unwrap_or_default().lever_arm_m;
-        Ok(Self {
-            motion: PrescribedMotion::new(scenario.origin()?, motion),
-            sensors,
-            magnetic_field: scenario.magnetic_field()?,
-            lever_arm: Vec3::forward_right_down::<length::meter>(forward, right, down),
-        })
-    }
-
-    /// The true start, which states how far off it could be.
-    fn start(&self, scenario: &Scenario) -> Result<StartState, NavError> {
-        let truth = self.sensors.true_state();
-        Ok(StartState {
-            time: self.sensors.time(),
-            position: truth.position,
-            velocity: truth.velocity,
-            attitude: truth.attitude,
-            biases: StartBiases::default(),
-            sigmas: scenario.start_sigmas()?,
-        })
-    }
-
-    /// Flies to the end of `plan`, and asks every estimator at each of its moments.
-    fn fly(mut self, plan: &Plan<'_>, estimators: &mut [Budgeting]) -> Result<(), NavError> {
-        for moment in &plan.moments {
-            loop {
-                self.share(plan, estimators)?;
-                let time = self.sensors.time();
-                if time >= *moment {
-                    break;
-                }
-                self.sensors
-                    .advance(Micros(time.0.saturating_add(plan.imu_interval.0)))?;
-            }
-            for estimator in &mut *estimators {
-                let shares = estimator.ins.shares()?;
-                estimator
-                    .moments
-                    .push(BudgetAt::new(*moment, &shares, &estimator.ins.solution()));
-            }
-        }
-        Ok(())
-    }
-
-    /// Gives every event that is available to the estimators.
-    fn share(&mut self, plan: &Plan<'_>, estimators: &mut [Budgeting]) -> Result<(), NavError> {
-        while let Some(event) = self.sensors.next()? {
-            let Some(event) = faults::apply(&plan.faults, Micros(0), event) else {
-                continue;
-            };
-            let event = self.without_errors(event)?;
-            for estimator in &mut *estimators {
-                estimator.hear(&event)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// `event` as a perfect sensor would have measured it, with the same stated uncertainty.
-    fn without_errors(&self, mut event: SensorEvent) -> Result<SensorEvent, NavError> {
-        let time = event.measured_at;
-        let truth = self.motion.truth(time);
-        match &mut event.sample {
-            SensorSample::Imu(increment) => {
-                let from = Micros(time.0.saturating_sub(increment.interval.0));
-                *increment = self.motion.increment(from, time);
-            }
-            SensorSample::Gnss(fix) => self.make_perfect(fix, time),
-            SensorSample::Baro(sample) => {
-                let height = Geodetic::from_ecef(&truth.position)?.height();
-                sample.pressure = standard_atmosphere(height)?.pressure;
-            }
-            SensorSample::Mag(sample) => {
-                let to_ecef = Geodetic::from_ecef(&truth.position)?.ned_to_ecef();
-                sample.field = truth.attitude.inverse() * (to_ecef * self.magnetic_field);
-            }
-            _ => {}
-        }
-        Ok(event)
-    }
-
-    /// Puts the true position and velocity of the antenna at `time` into `fix`.
-    fn make_perfect(&self, fix: &mut GnssFix, time: Micros) {
-        let truth = self.motion.truth(time);
-        let turn_rate = self.motion.angular_rate(time) - truth.attitude.inverse() * earth_rate();
-        fix.position = truth.position + truth.attitude * self.lever_arm;
-        let of_antenna = truth.velocity + truth.attitude * turn_rate.cross(self.lever_arm);
-        // A simulated receiver measures all three axes or none.
-        if let FixVelocity::Full { velocity, .. } = &mut fix.velocity {
-            *velocity = of_antenna;
-        }
-    }
-}
-
-impl Budgeting {
-    /// Gives `event` to the estimator, as [`AnyIns`](crate::replay::AnyIns) would.
+impl Listener for Budgeting {
     fn hear(&mut self, event: &SensorEvent) -> Result<(), NavError> {
-        if matches!(event.sample, SensorSample::Baro(_)) && !self.baro {
-            return Ok(());
-        }
-        self.ins.handle(&with_scaled_fix(event, self.gnss_scale), &mut |_| {})
+        given(event, self.gnss_scale, self.baro).map_or(Ok(()), |event| self.ins.handle(&event, &mut |_| {}))
+    }
+
+    fn note(&mut self, moment: Micros) -> Result<(), NavError> {
+        let shares = self.ins.shares()?;
+        self.moments.push(BudgetAt::new(moment, &shares, &self.ins.solution()));
+        Ok(())
     }
 }
 
@@ -511,7 +372,7 @@ mod tests {
                 moments: Vec::new(),
             })
             .collect();
-        run.fly(&plan, &mut estimators).unwrap();
+        run.fly(&plan, &plan.moments, &mut estimators).unwrap();
         for Budgeting { name, ins, .. } in &estimators {
             let solution = ins.solution();
             let mut sums = [Matrix3::<f64>::zeros(); 3];

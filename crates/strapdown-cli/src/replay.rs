@@ -24,6 +24,7 @@ mod by_history;
 mod error;
 mod fix_changes;
 mod named;
+mod observing;
 mod warning;
 
 use std::fs::{self, File};
@@ -61,6 +62,7 @@ pub(crate) use budgeted::{BudgetedIns, Share, budgeted};
 use by_history::InsByHistory;
 use fix_changes::{ChangedRun, FixChanges};
 pub(crate) use named::check_names;
+pub(crate) use observing::{Observed, ObservingIns, observing};
 
 /// An INS whose filter was chosen when the program ran, by an [`EstimatorConfig`].
 ///

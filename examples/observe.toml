@@ -1,0 +1,31 @@
+# A flight whose turns show what a level one can't. From the repository root:
+#
+#   cargo run --release -p strapdown-cli -- observe examples/observe.toml
+#
+# Every other key and its default are in the documentation of `strapdown_cli::scenario`.
+
+[runs]
+count = 100
+duration_s = 100.0
+
+[vehicle]
+kind = "legs"
+speed_m_s = 25.0
+banks = true
+legs = [
+    { for_s = 25.0 },
+    { for_s = 40.0, turn_deg = 720.0 },
+    { for_s = 10.0 },
+    { for_s = 10.0, turn_deg = -90.0 },
+]
+
+[sensors]
+imu = "consumer"
+gnss = {}
+
+[[estimator]]
+kind = "ekf"
+imu = "consumer"
+imu_calibration = true
+# The simulated errors of the receiver are new in every fix.
+gnss_lasting_error_ned_m = [0.0, 0.0, 0.0]
