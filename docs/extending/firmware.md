@@ -37,6 +37,58 @@ Two things can change that:
 
 The Aerosonde isn't in this flight.
 
+## The same bits of your own INS
+
+The check takes any program that prints its states, so it can prove the same of an INS that you put together.
+[`examples/own-ins`](https://github.com/jbrodovsky/strapdown-rs/tree/v2/examples/own-ins) is such a crate, outside of
+strapdown's workspace: an EKF whose error state and covariance are `f32`, with an IMU and a GNSS receiver.
+
+```rust
+--8<-- "examples/own-ins/src/run.rs:ins"
+```
+
+**Print a line for each step:** what the step is called, then a name and the bits of each state, with two spaces
+between them.
+
+```rust
+--8<-- "examples/own-ins/src/run.rs:line"
+```
+
+**Make it a firmware too.** Copy `build.rs` and `memory.x` of the example, its dependencies for `target_os = "none"`,
+and its `main.rs`, which writes the lines over semihosting on the microcontroller and to the standard output on the
+desktop.
+
+**Run the check** from a checkout of strapdown, with what cargo needs to find your program:
+
+```bash
+crates/strapdown-firmware/same-bits.sh --manifest-path examples/own-ins/Cargo.toml
+```
+
+```text
+step 1250  position_x 4150f95dc6c65cad  position_y 4127f1a4df32554e  position_z 41511edde54b5b8c  ...
+Cortex-M7, f64 in software: the same bits
+Cortex-M7, f64 by the floating-point unit: the same bits
+```
+
+If a bit differs, the check fails and names the first step and the first state. Here the last bit of one number of the
+desktop's run was changed by hand, to show it:
+
+```text
+The first difference is at "step 0900", in "velocity_y":
+  here:  3f82899e7975a8e6
+  there: 3f82899e7975a8e7
+Also different at that step: attitude_w
+```
+
+Both runs stay in `target/same-bits`, as `host.txt`, `software.txt` and `hardware.txt`. The check needs
+`qemu-system-arm` and `python3`. It builds the Cortex-M7 with `-C target-cpu=cortex-m7` and the flags of strapdown's
+`.cargo/config.toml`: flags of your own `build.rustflags` don't reach that build.
+
+**Build what you fly with the same flags.** One of strapdown's, `-C llvm-args=-enable-dfa-jump-thread=false`, keeps the
+compiler from an optimisation that has compiled this code wrongly. A firmware that is built in a folder of your own
+doesn't get it, and is then not compiled like the program that was checked. Copy the `rustflags` of strapdown's
+`.cargo/config.toml` into your own.
+
 ## What it costs
 
 CI measures the navigation alone, without the simulator, on the same emulated Cortex-M7. A vehicle stands still for 5 s
