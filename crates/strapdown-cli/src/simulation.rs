@@ -46,6 +46,7 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+mod budget;
 mod consistency;
 mod errors;
 pub(crate) mod faults;
@@ -71,6 +72,7 @@ use crate::replay::ReplayError;
 use crate::scenario::physics::{still, weave};
 use crate::scenario::{Scenario, Vehicle};
 
+pub use budget::{BudgetAt, BudgetReport, Parts, SourceShare, error_budget};
 pub use consistency::{Consistency, Finding, MeanNees, MeanNis, Subject};
 pub use errors::{ErrorOverRun, ErrorSizes, Nees, RunErrors};
 pub use nis::SensorNis;

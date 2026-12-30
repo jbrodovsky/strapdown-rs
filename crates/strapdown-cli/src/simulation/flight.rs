@@ -21,12 +21,12 @@ const MOST_RUNS: u32 = 1_000_000;
 /// A scenario whose numbers have been checked.
 pub(super) struct Plan<'a> {
     scenario: &'a Scenario,
-    faults: Vec<Lasting>,
-    imu_interval: Micros,
+    pub(super) faults: Vec<Lasting>,
+    pub(super) imu_interval: Micros,
     duration: Micros,
     scored_from: Micros,
     scored_every: Micros,
-    moments: Vec<Micros>,
+    pub(super) moments: Vec<Micros>,
 }
 
 impl<'a> Plan<'a> {

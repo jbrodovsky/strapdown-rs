@@ -112,6 +112,7 @@ nav:
       - tool/index.md
       - Import and replay: tool/replay.md
       - Many simulated runs: tool/simulate.md
+      - Where the errors come from: tool/budget.md
       - Sensors by their name: tool/parts.md
       - What a filter estimates: tool/states.md
       - The noise of an IMU: tool/noise.md

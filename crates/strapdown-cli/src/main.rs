@@ -23,7 +23,7 @@ use strapdown_cli::parts::{Parts, PartsReport};
 use strapdown_cli::replay::{Summary, run, summary_table};
 use strapdown_cli::scenario::Scenario;
 use strapdown_cli::setup::{REPLAY_TEMPLATE, SetupError, write_new};
-use strapdown_cli::simulation::{Batch, BatchReport, repeat, simulate};
+use strapdown_cli::simulation::{Batch, BatchReport, BudgetReport, error_budget, repeat, simulate};
 use strapdown_cli::states::{self, FilterReport};
 
 /// Inertial navigation from recorded IMU and GNSS data.
@@ -72,6 +72,17 @@ enum Command {
     /// Each run has a seed, which settles all that is random in it. So any run can be made again, and the number of
     /// threads doesn't change the results.
     Simulate(SimulateArguments),
+    /// Say how large the errors of a simulated scenario will be, and which source causes how much of them.
+    ///
+    /// It takes a scenario for `simulate`, and one run without errors in place of many with them. The numbers are what the estimators state:
+    /// they are right if the config tells each estimator the truth about its sensors.
+    Budget {
+        /// The TOML file of the scenario.
+        scenario: PathBuf,
+        /// Also write the shares at every moment to this file, replacing any file there.
+        #[arg(long, value_name = "FILE.json")]
+        json: Option<PathBuf>,
+    },
     /// List the sensors that a config can name, with their rates, ranges and noise, and where the numbers are from.
     ///
     /// A dash stands for a number that the datasheet or the file of the part doesn't state.
@@ -350,6 +361,18 @@ fn simulate_scenario(scenario: &Scenario, arguments: &SimulateArguments) -> Resu
     Ok(simulate(scenario, arguments.threads.unwrap_or_else(cores))?)
 }
 
+/// The error budget of each estimator of the scenario in the file `scenario`.
+fn budget(scenario: &Path, json: Option<&Path>) -> Result<Done, Box<dyn Error>> {
+    let scenario = Scenario::read(scenario)?;
+    let reports = error_budget(&scenario)?;
+    json.map_or(Ok(()), |json| write_json(json, &reports))?;
+    let tables: Vec<_> = reports.iter().map(BudgetReport::to_string).collect();
+    Ok(Done {
+        results: tables.join("\n"),
+        warnings: scenario.gaps(),
+    })
+}
+
 /// Writes the template to `output`, and returns what to print.
 fn set_up(output: Option<&Path>) -> Result<String, SetupError> {
     let Some(path) = output else {
@@ -387,6 +410,7 @@ fn execute(command: &Command) -> Result<Done, Box<dyn Error>> {
                 warnings: scenario.gaps(),
             }
         }
+        Command::Budget { scenario, json } => budget(scenario, json.as_deref())?,
         Command::Replay { config } => {
             let config = ReplayConfig::read(config)?;
             let summaries = run(&config)?;

@@ -265,3 +265,4 @@ height_m = 20.0
 - No estimator corrects errors of fixes that last. It only states them. [The comparison](../comparison.md) has recordings.
 - A fault comes at the same time in every run.
 - The IMU can't fall silent.
+- It doesn't say which sensor causes the errors. [`strapdown budget`](budget.md) does.

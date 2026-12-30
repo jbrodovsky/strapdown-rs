@@ -868,6 +868,11 @@ where
         }
     }
 
+    /// The filter at [`filter_time`](Self::filter_time), for what a filter of your own knows beside its mean and covariance.
+    pub fn filter(&self) -> &F {
+        self.history.filter()
+    }
+
     /// The mean of the filter at [`filter_time`](Self::filter_time).
     pub fn state(&self) -> NavState<T, E, N, B> {
         self.history.filter().mean()

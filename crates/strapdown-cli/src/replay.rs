@@ -19,6 +19,7 @@
 //! temporary files behind.
 
 mod at_rest;
+mod budgeted;
 mod by_history;
 mod error;
 mod fix_changes;
@@ -56,6 +57,7 @@ pub use error::ReplayError;
 pub use named::NamedEstimator;
 
 use at_rest::starts_at_rest;
+pub(crate) use budgeted::{BudgetedIns, Share, budgeted};
 use by_history::InsByHistory;
 use fix_changes::{ChangedRun, FixChanges};
 pub(crate) use named::check_names;
@@ -161,11 +163,7 @@ impl AnyIns {
     /// 50 km of the Earth's centre, and [`NavError::Filter`] if the filter refuses the start.
     pub fn new(config: &EstimatorConfig, start: &StartState, date: Option<Date>) -> Result<Self, NavError> {
         let ins_config = ins_config(config, start, date)?;
-        let start = if config.airspeed || config.baro || config.mag {
-            with_both_biases(start, config)?
-        } else {
-            *start
-        };
+        let start = start_for(config, start)?;
         let ins = InsByKind::new(config, &start, ins_config)?;
         Ok(Self {
             ins,
@@ -422,6 +420,15 @@ fn ukf<const E: usize, const N: usize>(
     Ok(Ukf::new(start.mean(), covariance)?.with_covariance_reset(true))
 }
 
+/// `start` for the filter that `config` asks for.
+fn start_for(config: &EstimatorConfig, start: &StartState) -> Result<StartState, NavError> {
+    if config.airspeed || config.baro || config.mag {
+        with_both_biases(start, config)
+    } else {
+        Ok(*start)
+    }
+}
+
 /// `start` for a filter with states for the biases of a barometer and a magnetometer, of which `config` uses one,
 /// both or none.
 ///
@@ -481,7 +488,7 @@ impl Estimator for AnyIns {
 
 /// `event`, with the standard deviations multiplied by `scale` if it is a fix. A scale of 1 changes
 /// no bit.
-fn with_scaled_fix(event: &SensorEvent, scale: f64) -> SensorEvent {
+pub(crate) fn with_scaled_fix(event: &SensorEvent, scale: f64) -> SensorEvent {
     let mut event = *event;
     if let SensorSample::Gnss(fix) = &mut event.sample {
         let factor = scale * scale;
