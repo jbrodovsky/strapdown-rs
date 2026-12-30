@@ -57,4 +57,4 @@ turns that off.
 
 The log is a file of its own, which knows nothing about Rerun. [Its format](log-format.md) is on the next page. To add
 plots for what your program logs, see the
-[README of the viewer](https://github.com/jbrodovsky/strapdown-rs/blob/v2/viewer/README.md).
+[README of the viewer](https://github.com/jbrodovsky/strapdown-rs/blob/main/viewer/README.md).
