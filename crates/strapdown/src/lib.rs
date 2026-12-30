@@ -49,6 +49,7 @@ mod airspeed;
 pub mod align;
 pub mod atmosphere;
 pub mod baro;
+pub mod cascade;
 pub mod covariance;
 pub mod earth;
 pub mod error;
@@ -87,6 +88,7 @@ pub use align::{
 };
 pub use atmosphere::{Air, pressure_height, standard_atmosphere};
 pub use baro::BaroModel;
+pub use cascade::{CascadedIns, KnownSolution, SecondStage, Stage};
 pub use covariance::Covariance;
 pub use earth::{Geodetic, LatitudeLongitude, earth_rate, gravity};
 pub use error::NavError;

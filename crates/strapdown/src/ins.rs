@@ -2051,7 +2051,7 @@ mod tests {
         assert_eq!(place % 7, 0);
         // On a 64-bit host, where a measurement with the order of its arrival is 224 bytes.
         #[cfg(target_pointer_width = "64")]
-        assert_eq!((size[0], place), (10_360, 1_568));
+        assert_eq!((size[0], place), (10_392, 1_568));
     }
 
     #[test]

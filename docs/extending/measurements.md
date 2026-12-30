@@ -161,7 +161,7 @@ time (s)           nothing               map           beacons
 - **So decide which source goes first.** While GNSS is good, only compare the other one with the solution, and don't give
   it to the `Ins`.
 - **Don't count the IMU twice.** If a source has smoothed its positions with data of the same IMU, give the filter what
-  they were worked out from instead.
+  they were worked out from instead. The solution of another INS goes in as [a `KnownSolution`](../navigation/cascade.md).
 - **Only the present state can be measured.** How far a camera moved between two images goes in as the mean velocity between
   them, if they are close together.
 - **What comes too late isn't used.** A measurement from before the last IMU sample is reported as `Unused`, unless the
