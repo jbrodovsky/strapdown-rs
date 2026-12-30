@@ -104,22 +104,22 @@ keeps both as the artifact `footprint` of the job "Cost on a Cortex-M7". These a
 | 1 | `f64` | delayed horizon |  | 0.06 | 0.58 | 30 % | 204 | 23 | 23 | 32 | 61 | 16 % |
 | 1 | `f32` | on time |  | 0.04 | 0.39 | 20 % | 182 | 10 | 9 | 17 | 35 | 9 % |
 | 1 | `f32` | delayed horizon |  | 0.05 | 0.41 | 21 % | 198 | 20 | 20 | 22 | 41 | 12 % |
-| 2 | `f64` | on time | at once | 0.13 | 1.17 | 61 % | 200 | 26 | 29 | 24 | 52 | 16 % |
-| 2 | `f64` | on time | spread | 0.14 | 0.71 | 37 % | 200 | 26 | 29 | 24 | 53 | 16 % |
+| 2 | `f64` | on time | at once | 0.13 | 1.17 | 61 % | 201 | 27 | 30 | 24 | 52 | 16 % |
+| 2 | `f64` | on time | spread | 0.13 | 0.68 | 35 % | 201 | 27 | 30 | 24 | 53 | 16 % |
 | 2 | `f64` | delayed horizon | at once | 0.14 | 1.18 | 61 % | 217 | 50 | 53 | 32 | 65 | 23 % |
-| 2 | `f64` | delayed horizon | spread | 0.15 | 0.72 | 38 % | 217 | 50 | 53 | 32 | 66 | 23 % |
-| 2 | `f32` | on time | at once | 0.09 | 0.85 | 44 % | 197 | 23 | 26 | 17 | 38 | 13 % |
-| 2 | `f32` | on time | spread | 0.11 | 0.52 | 27 % | 197 | 23 | 26 | 17 | 40 | 13 % |
-| 2 | `f32` | delayed horizon | at once | 0.10 | 0.85 | 44 % | 213 | 44 | 47 | 24 | 45 | 18 % |
-| 2 | `f32` | delayed horizon | spread | 0.12 | 0.53 | 28 % | 213 | 44 | 47 | 24 | 47 | 18 % |
-| 3 | `f64` | on time | at once | 0.19 | 1.75 | 91 % | 202 | 40 | 45 | 24 | 52 | 19 % |
-| 3 | `f64` | on time | spread | 0.21 | 0.72 | 38 % | 202 | 40 | 45 | 24 | 53 | 19 % |
-| 3 | `f64` | delayed horizon | at once | 0.20 | 1.77 | 92 % | 218 | 74 | 79 | 32 | 65 | 28 % |
-| 3 | `f64` | delayed horizon | spread | 0.22 | 0.74 | 38 % | 218 | 74 | 79 | 32 | 66 | 28 % |
-| 3 | `f32` | on time | at once | 0.14 | 1.27 | 66 % | 199 | 35 | 40 | 17 | 38 | 15 % |
-| 3 | `f32` | on time | spread | 0.16 | 0.54 | 28 % | 199 | 35 | 40 | 17 | 40 | 16 % |
-| 3 | `f32` | delayed horizon | at once | 0.16 | 1.27 | 66 % | 215 | 66 | 72 | 24 | 45 | 23 % |
-| 3 | `f32` | delayed horizon | spread | 0.18 | 0.55 | 28 % | 215 | 66 | 72 | 24 | 47 | 23 % |
+| 2 | `f64` | delayed horizon | spread | 0.14 | 0.71 | 37 % | 217 | 50 | 53 | 32 | 66 | 23 % |
+| 2 | `f32` | on time | at once | 0.09 | 0.85 | 44 % | 198 | 23 | 26 | 17 | 38 | 13 % |
+| 2 | `f32` | on time | spread | 0.09 | 0.50 | 26 % | 198 | 23 | 26 | 17 | 40 | 13 % |
+| 2 | `f32` | delayed horizon | at once | 0.10 | 0.85 | 44 % | 214 | 44 | 47 | 24 | 45 | 18 % |
+| 2 | `f32` | delayed horizon | spread | 0.11 | 0.52 | 27 % | 214 | 44 | 47 | 24 | 46 | 18 % |
+| 3 | `f64` | on time | at once | 0.19 | 1.75 | 91 % | 203 | 40 | 45 | 24 | 52 | 19 % |
+| 3 | `f64` | on time | spread | 0.19 | 0.69 | 36 % | 203 | 40 | 45 | 24 | 53 | 19 % |
+| 3 | `f64` | delayed horizon | at once | 0.20 | 1.77 | 92 % | 219 | 74 | 80 | 32 | 65 | 28 % |
+| 3 | `f64` | delayed horizon | spread | 0.21 | 0.72 | 37 % | 219 | 74 | 80 | 32 | 66 | 28 % |
+| 3 | `f32` | on time | at once | 0.14 | 1.27 | 66 % | 200 | 35 | 40 | 17 | 38 | 15 % |
+| 3 | `f32` | on time | spread | 0.14 | 0.51 | 26 % | 200 | 35 | 40 | 17 | 40 | 16 % |
+| 3 | `f32` | delayed horizon | at once | 0.16 | 1.27 | 66 % | 216 | 67 | 72 | 24 | 45 | 23 % |
+| 3 | `f32` | delayed horizon | spread | 0.16 | 0.53 | 27 % | 216 | 67 | 72 | 24 | 46 | 23 % |
 
 - **The worst step** is the one with a fix, a pressure and a magnetic field at once. An STM32H7 at 480 MHz has 1.92 million
   cycles for a step of 4 ms. QEMU counts instructions and not cycles: a Cortex-M7 does up to two instructions in a cycle,
@@ -142,8 +142,8 @@ keeps both as the artifact `footprint` of the job "Cost on a Cortex-M7". These a
 - **A delayed horizon** doubles the bytes of an INS. It moves the cost of a fix to a later step and doesn't raise the worst
   one.
 - **Fixes that are spread** ([`RedundancyConfig::spread_fixes`](../navigation/several-imus.md#the-longest-step)) bring the
-  worst step of three INS down from 92 % of the budget to 38 %, a little more than that of one. The mean step is a tenth
-  longer, for the events that wait.
+  worst step of three INS down from 92 % of the budget to 37 %, a little more than that of one. The mean step is
+  1 % longer, for the events that wait.
 
 The report also lists the flash by crate and the ten largest symbols of the smallest and the largest firmware.
 
