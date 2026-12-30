@@ -2,7 +2,8 @@
 //!
 //! A vehicle stands still for 5 s. Its IMUs, a GNSS receiver, a barometer and a magnetometer measure, and the INS
 //! navigates by them, without the simulator. The features of the crate choose one, two or three INS or none, `f32` or
-//! `f64` for the error state, and whether each waits for late measurements. So one build is one firmware, and its file says
+//! `f64` for the error state, whether each waits for late measurements, and whether several take in a fix one after the
+//! other. So one build is one firmware, and its file says
 //! how much flash and static RAM that needs.
 //!
 //! Built for `thumbv7em-none-eabihf`, this runs on an emulated Cortex-M7 and writes over semihosting: the bytes of
@@ -20,7 +21,7 @@ use core::fmt::{self, Write};
 
 use strapdown::NavError;
 
-use crate::navigator::{Fused, IMUS, Navigation, SIZES, build, handle, name};
+use crate::navigator::{Fused, IMUS, Navigation, SIZES, build, handle, join, name, slots};
 use crate::rest::{Measured, Rest, STEPS};
 
 /// Why there are no numbers.
@@ -108,7 +109,7 @@ impl Sum {
 
 /// One step: all that the sensors measured in it. Never inlined, so that the stack it needs can be measured apart.
 #[inline(never)]
-fn step(navigation: &mut Navigation, measured: &Measured, fused: &mut Fused) -> Result<(), NavError> {
+fn step(navigation: &mut Navigation<'_>, measured: &Measured, fused: &mut Fused) -> Result<(), NavError> {
     for event in measured.events.iter().flatten() {
         handle(navigation, event, fused)?;
     }
@@ -117,14 +118,17 @@ fn step(navigation: &mut Navigation, measured: &Measured, fused: &mut Fused) -> 
 
 /// Starts the navigation, steps it, and writes what `probe` measured.
 fn run(out: &mut impl Write, probe: &mut impl Probe) -> Result<(), Failure> {
-    let (imus, number, history) = name();
-    writeln!(out, "configuration {imus} {number} {history}")?;
+    let (imus, number, history, fixes) = name();
+    writeln!(out, "configuration {imus} {number} {history} {fixes}")?;
     writeln!(out, "bytes ins {}", SIZES.0)?;
     writeln!(out, "bytes navigation {}", SIZES.1)?;
     let mut rest = Rest::new()?;
+    // Each INS stays here, as in the statics of a firmware, and is no part of the stack that is measured.
+    let mut slots = slots();
     probe.mark_stack();
     write_stack(out, "held", probe.stack_held())?;
-    let mut navigation = build(&rest.start())?;
+    build(&mut slots, &rest.start())?;
+    let mut navigation = join(&mut slots)?;
     write_stack(out, "start", probe.stack_used())?;
     let mut fused = [0; 4];
     let mut ticks = Ticks::default();

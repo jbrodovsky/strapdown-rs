@@ -9,8 +9,9 @@ use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, Magn
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, velocity};
 use strapdown::{
     AccelBiasWalk, BaroBiasWalk, Estimator, Geodetic, GyroBiasWalk, ImuId, ImuIncrement, ImuTrouble, Ins, InsConfig,
-    InsNoise, LastingGnssError, LatitudeLongitude, MagBiasWalk, Micros, NavState15, RedundancyConfig, RedundantIns,
-    SensorEvent, SensorSample, SensorSource, SpareImuSample, StartBiases, StartSigmas, StartState, Vec3, WindWalk,
+    InsNoise, LastingGnssError, LatitudeLongitude, MagBiasWalk, Micros, NavSolution, NavState15, RedundancyConfig,
+    RedundantIns, SensorEvent, SensorSample, SensorSource, SpareImuSample, StartBiases, StartSigmas, StartState, Vec3,
+    WindWalk,
 };
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, Seed, SimulatedSensors, Weave};
 
@@ -115,6 +116,8 @@ struct Outcome {
     /// In degrees.
     worst_turn: f64,
     trouble: Option<ImuTrouble>,
+    /// The solutions of the three estimators at the end, or of as many as there are.
+    ends: [Option<NavSolution>; 3],
 }
 
 /// No two IMUs of all the runs have the same noise.
@@ -124,16 +127,24 @@ const fn imu_seed(run: u64, imu: u64) -> u64 {
 
 /// Flies with an IMU that fails and `SPARES` that don't.
 fn fly<const SPARES: usize>(seed: u64, failure: Failure) -> Outcome {
+    fly_with::<SPARES>(seed, failure, RedundancyConfig::default())
+}
+
+/// The settings with which the estimators take in a fix one after the other.
+fn spread() -> RedundancyConfig {
+    RedundancyConfig {
+        spread_fixes: true,
+        ..RedundancyConfig::default()
+    }
+}
+
+/// As [`fly`], with these settings.
+fn fly_with<const SPARES: usize>(seed: u64, failure: Failure, config: RedundancyConfig) -> Outcome {
     let mut first = sensors(imu_seed(seed, 0), true);
     let mut spares: [_; SPARES] =
         core::array::from_fn(|index| sensors(imu_seed(seed, (index as u64).saturating_add(1)), false));
     let one = ins(&first.truth());
-    let mut all = RedundantIns::new(
-        one.clone(),
-        [(); SPARES].map(|()| one.clone()),
-        RedundancyConfig::default(),
-    )
-    .unwrap();
+    let mut all = RedundantIns::new(one.clone(), [(); SPARES].map(|()| one.clone()), config).unwrap();
     let mut outcome = Outcome::default();
     while let Some(event) = first.next().unwrap() {
         let mut give = |sample| all.handle(&SensorEvent { sample, ..event }, &mut |_| {}).unwrap();
@@ -166,15 +177,24 @@ fn fly<const SPARES: usize>(seed: u64, failure: Failure) -> Outcome {
             outcome.worst_turn = outcome.worst_turn.max(turn.angle().to_degrees());
         }
     }
+    all.finish(&mut |_| {}).unwrap();
     outcome.switches = all.switches();
     outcome.trouble = all.trouble(ImuId::FIRST);
+    for (imu, end) in (0..).zip(&mut outcome.ends) {
+        *end = all.estimator(ImuId(imu)).map(Estimator::solution);
+    }
     outcome
 }
 
 /// Checks that the failure is found within `seconds`, each time, and that the solution stays good.
 fn assert_found<const SPARES: usize>(failure: Failure, seconds: f64, turn: f64) {
+    assert_found_with::<SPARES>(failure, seconds, turn, RedundancyConfig::default());
+}
+
+/// As [`assert_found`], with these settings.
+fn assert_found_with<const SPARES: usize>(failure: Failure, seconds: f64, turn: f64, config: RedundancyConfig) {
     for seed in 1..=RUNS {
-        let outcome = fly::<SPARES>(seed, failure);
+        let outcome = fly_with::<SPARES>(seed, failure, config);
         assert_eq!(outcome.switches, 1, "seed {seed}: {outcome:?}");
         assert!(outcome.found_after <= seconds, "seed {seed}: {outcome:?}");
         assert!(outcome.worst_error < 4.0, "seed {seed}: {outcome:?}");
@@ -218,4 +238,23 @@ fn an_accelerometer_that_drifts_is_left() {
 #[test]
 fn two_imus_are_enough_to_leave_one_that_jumps() {
     assert_found::<1>(|_, sample| Some(off(sample, 0.2, 0.0)), 3.0, 25.0);
+}
+
+#[test]
+fn spreading_the_fixes_changes_no_bit_of_any_estimator() {
+    let at_once = fly::<2>(1, |_, sample| Some(sample));
+    let one_by_one = fly_with::<2>(1, |_, sample| Some(sample), spread());
+    assert!(at_once.ends.iter().all(Option::is_some));
+    assert_eq!(one_by_one.ends, at_once.ends);
+    assert_eq!((one_by_one.switches, one_by_one.trouble), (0, None));
+}
+
+#[test]
+fn an_imu_that_stops_is_left_while_the_fixes_are_spread() {
+    assert_found_with::<2>(|_, _| None, 0.05, 2.0, spread());
+}
+
+#[test]
+fn a_gyroscope_that_jumps_is_left_while_the_fixes_are_spread() {
+    assert_found_with::<2>(|_, sample| Some(off(sample, 1.0, 0.0)), 0.2, 5.0, spread());
 }

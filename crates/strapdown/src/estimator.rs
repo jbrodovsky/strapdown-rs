@@ -109,6 +109,52 @@ pub trait Estimator {
     }
 }
 
+/// A borrowed estimator is one too. So each INS of a [`RedundantIns`](crate::RedundantIns) can stay where it was built,
+/// such as in a static of its own, and only references go into the `RedundantIns`. Building it then never needs the
+/// stack for more than one INS.
+///
+/// # Examples
+///
+/// ```
+/// use strapdown::{Estimator, NavError, RedundancyConfig, RedundantIns};
+///
+/// fn navigation<'a, I: Estimator>(slots: &'a mut [Option<I>; 3]) -> Result<RedundantIns<&'a mut I, 2>, NavError> {
+///     let missing = NavError::Invalid { what: "an INS" };
+///     let [first, second, third] = slots;
+///     let spares = [second.as_mut().ok_or(missing)?, third.as_mut().ok_or(missing)?];
+///     RedundantIns::new(first.as_mut().ok_or(missing)?, spares, RedundancyConfig::default())
+/// }
+/// ```
+impl<I: Estimator + ?Sized> Estimator for &mut I {
+    fn handle(&mut self, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
+        (**self).handle(event, report)
+    }
+
+    fn solution(&self) -> NavSolution {
+        (**self).solution()
+    }
+
+    fn advance(&mut self, now: Micros) -> Result<(), NavError> {
+        (**self).advance(now)
+    }
+
+    fn finish(&mut self, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
+        (**self).finish(report)
+    }
+
+    fn lasting_position_error(&self) -> [Length; 3] {
+        (**self).lasting_position_error()
+    }
+
+    fn rate(&self) -> Option<Vec3<Body, AngularRate>> {
+        (**self).rate()
+    }
+
+    fn goes_by_imu(&self) -> bool {
+        (**self).goes_by_imu()
+    }
+}
+
 /// What became of one measurement.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MeasurementReport {
