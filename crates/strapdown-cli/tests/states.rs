@@ -271,3 +271,18 @@ fn the_command_takes_a_list_of_blocks() {
     let both = strapdown(&["states", "--navigator", "local", "--blocks", "wind"]).unwrap();
     assert!(!both.status.success());
 }
+
+#[test]
+fn the_command_takes_a_part_of_the_calibration_and_refuses_it_beside_the_whole() {
+    let config = example("replay.toml");
+    let config = config.to_str().unwrap();
+    let part = strapdown(&["states", config, "--blocks", "gyro_bias,gyro_scale"]).unwrap();
+    assert!(part.status.success(), "{}", String::from_utf8_lossy(&part.stderr));
+    let printed = String::from_utf8_lossy(&part.stdout);
+    assert!(printed.contains("gyroscope calibration, down by down"), "{printed}");
+    assert!(!printed.contains("forward by right"), "{printed}");
+    let twice = strapdown(&["states", config, "--blocks", "imu_calibration,gyro_scale"]).unwrap();
+    assert!(!twice.status.success());
+    let error = String::from_utf8_lossy(&twice.stderr);
+    assert!(error.contains("don't go together"), "{error}");
+}

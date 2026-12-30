@@ -25,7 +25,7 @@ use crate::{
 /// - `Clone`: an update is made on a copy, which replaces the filter if the measurement is accepted.
 ///   So each update with a gate needs memory for a second filter for a moment.
 /// - [`InflateObserved`]: after a rejection, the filter grows less sure of what was measured.
-pub trait InsFilter<T: RealField + Copy, const E: usize, const N: usize, const B: u16 = { crate::blocks::STANDARD }>:
+pub trait InsFilter<T: RealField + Copy, const E: usize, const N: usize, const B: u32 = { crate::blocks::STANDARD }>:
     sealed::GaussianBelief<T, E, N, B>
     + Predict<InsNoise>
     + Update<PositionModel<T>, Report = GaussianReport<T, Const<3>>>
@@ -52,7 +52,7 @@ pub trait InsFilter<T: RealField + Copy, const E: usize, const N: usize, const B
 {
 }
 
-impl<F, T: RealField + Copy, const E: usize, const N: usize, const B: u16> InsFilter<T, E, N, B> for F where
+impl<F, T: RealField + Copy, const E: usize, const N: usize, const B: u32> InsFilter<T, E, N, B> for F where
     F: sealed::GaussianBelief<T, E, N, B>
         + Predict<InsNoise>
         + Update<PositionModel<T>, Report = GaussianReport<T, Const<3>>>
@@ -92,7 +92,7 @@ mod sealed {
         T: RealField + Copy,
         const E: usize,
         const N: usize,
-        const B: u16 = { crate::blocks::STANDARD },
+        const B: u32 = { crate::blocks::STANDARD },
     >: Filter<State = NavState<T, E, N, B>>
     {
         /// The mean of the belief.
@@ -102,7 +102,7 @@ mod sealed {
         fn covariance(&self) -> SMatrix<T, N, N>;
     }
 
-    impl<F, C, T: RealField + Copy, const E: usize, const N: usize, const B: u16> GaussianBelief<T, E, N, B> for F
+    impl<F, C, T: RealField + Copy, const E: usize, const N: usize, const B: u32> GaussianBelief<T, E, N, B> for F
     where
         F: Filter<State = NavState<T, E, N, B>, Belief = Gaussian<NavState<T, E, N, B>, C>>,
         C: Covariance<T, Const<N>>,
@@ -133,7 +133,7 @@ mod tests {
             T: nalgebra::RealField + Copy,
             const E: usize,
             const N: usize,
-            const B: u16,
+            const B: u32,
         >() {
         }
         check::<Ekf<NavState15<f64>>, f64, 0, 15, STANDARD>();

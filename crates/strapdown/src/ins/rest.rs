@@ -114,7 +114,7 @@ impl Rest {
 
     /// What the filter is to integrate instead of what the IMU `measured`, if the state is held: what an IMU at rest in
     /// `state` reads. The rest is withheld.
-    pub(super) fn hold_back<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+    pub(super) fn hold_back<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
         &mut self,
         measured: &ImuIncrement,
         state: &NavState<T, E, N, B>,
@@ -178,7 +178,7 @@ impl Rest {
 }
 
 /// What the IMU of a vehicle that stands in `state` would read over the interval of `measured`.
-pub(super) fn increment_at_rest<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+pub(super) fn increment_at_rest<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
     state: &NavState<T, E, N, B>,
     measured: &ImuIncrement,
 ) -> ImuIncrement {
@@ -205,7 +205,7 @@ fn miscalibrated(calibration: &Matrix3<f64>, calibrated: &Vector3<f64>) -> Vecto
 }
 
 /// The model of the velocity of a vehicle that stands in `state`. What it measures is zero.
-pub(super) fn standing_velocity<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+pub(super) fn standing_velocity<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
     state: &NavState<T, E, N, B>,
 ) -> Result<VelocityModel<T>, NavError> {
     let deviations = [Velocity::new::<meter_per_second>(STANDING_SPEED).value; 3];
@@ -234,13 +234,13 @@ impl<T: RealField + Copy> RestModel<T> {
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> MeasurementModel<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> MeasurementModel<NavState<T, E, N, B>>
     for RestModel<T>
 {
     type Z = SVector<T, 6>;
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> GaussianMeasurement<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> GaussianMeasurement<NavState<T, E, N, B>>
     for RestModel<T>
 {
     fn observe(&self, state: &NavState<T, E, N, B>) -> SVector<T, 6> {
@@ -263,7 +263,7 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> Gaussian
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> LinearizeMeasurement<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> LinearizeMeasurement<NavState<T, E, N, B>>
     for RestModel<T>
 {
     fn observation_jacobian(&self, state: &NavState<T, E, N, B>) -> Result<SMatrix<T, 6, N>, FilterError> {
@@ -283,15 +283,23 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> Lineariz
         if let Some(column) = groups.accel_bias {
             jacobian.fixed_view_mut::<3, 3>(3, column).fill_with_identity();
         }
-        if let (Some(start), Some(calibration)) = (groups.calibration, state.imu_calibration()) {
+        if let Some(calibration) = state.imu_calibration() {
             let rate = to_body * earth_rate().si();
             let force = to_body * -gravity(&state.position).si();
-            let columns = (start..).step_by(3);
-            for (column, force) in columns.clone().zip(&force) {
-                jacobian.fixed_view_mut::<3, 3>(3, column).fill_diagonal(*force);
-            }
-            for (column, rate) in columns.skip(3).zip(&rate) {
-                jacobian.fixed_view_mut::<3, 3>(0, column).fill_diagonal(*rate);
+            // Each number of a matrix adds one axis of the true motion to one reading.
+            let mut element = 0_usize;
+            for (first_row, motion) in [(3_usize, force), (0, rate)] {
+                for (axis, reading) in motion
+                    .iter()
+                    .flat_map(|axis| [0_usize, 1, 2].map(|reading| (*axis, reading)))
+                {
+                    let row = first_row.saturating_add(reading);
+                    let place = groups.calibration_element(element);
+                    if let Some(entry) = place.and_then(|column| jacobian.get_mut((row, column))) {
+                        *entry = axis;
+                    }
+                    element = element.saturating_add(1);
+                }
             }
             // What the tilt adds to the readings goes through the calibration too.
             for (row, matrix) in [(0, calibration.gyro), (3, calibration.accel)] {
@@ -310,7 +318,7 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> Lineariz
 ///
 /// The gates ask the same about the velocity, but a filter that goes back for late measurements only says later what they decided.
 /// `limits` are how far off the two may be.
-pub(super) fn is_believable<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+pub(super) fn is_believable<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
     state: &NavState<T, E, N, B>,
     covariance: &SMatrix<T, N, N>,
     means: &ImuMeans,

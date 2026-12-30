@@ -47,6 +47,9 @@ and `NavState9` has position, velocity and attitude alone. The mechanization, th
 such a state, and so does an `Ins`: start it from `StartState::mean_with_blocks` and `StartState::covariance_with_blocks`. The configs of
 the `strapdown` tool name the states of the table only, so far.
 
+The calibration of the IMU comes in four such blocks too: the scale errors and the misalignment, of the accelerometer and of
+the gyroscope. `blocks::GYRO_SCALE` alone is three states, for a gyroscope whose axes are square but whose scale isn't known.
+
 ## Can the solution be trusted?
 
 An estimator always gives a solution, however wrong it is. A `NavHealth` takes in the solutions and the reports, and says

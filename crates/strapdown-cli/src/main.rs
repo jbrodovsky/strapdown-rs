@@ -138,13 +138,21 @@ enum Block {
     MagBias,
     /// The wind.
     Wind,
-    /// The scale errors and the misalignment of the IMU.
+    /// The scale errors and the misalignment of the IMU: all four parts below, so not together with one of them.
     ImuCalibration,
+    /// The scale errors of the accelerometer.
+    AccelScale,
+    /// The misalignment of the accelerometer.
+    AccelMisalignment,
+    /// The scale errors of the gyroscope.
+    GyroScale,
+    /// The misalignment of the gyroscope.
+    GyroMisalignment,
 }
 
 impl Block {
     /// Its constant in the library.
-    const fn bit(self) -> u16 {
+    const fn bit(self) -> u32 {
         match self {
             Self::None => blocks::NONE,
             Self::AccelBias => blocks::ACCEL_BIAS,
@@ -153,6 +161,10 @@ impl Block {
             Self::MagBias => blocks::MAG_BIAS,
             Self::Wind => blocks::WIND,
             Self::ImuCalibration => blocks::IMU_CALIBRATION,
+            Self::AccelScale => blocks::ACCEL_SCALE,
+            Self::AccelMisalignment => blocks::ACCEL_MISALIGNMENT,
+            Self::GyroScale => blocks::GYRO_SCALE,
+            Self::GyroMisalignment => blocks::GYRO_MISALIGNMENT,
         }
     }
 }
