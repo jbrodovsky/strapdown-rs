@@ -1,8 +1,8 @@
+use estimate::FilterError;
 use estimate::covariance::{Covariance as _, Dense};
 use estimate::filter::{Filter, Predict, Update};
 use estimate::gaussian::Ekf;
 use estimate::manifold::Manifold;
-use estimate::FilterError;
 use nalgebra::{Matrix3, SMatrix, SVector};
 use uom::si::f64::{Angle, Length};
 use uom::si::{angle, length};
@@ -82,7 +82,11 @@ fn the_jacobians_are_those_of_the_angles() {
         let turned = Angles::of(&state.boxplus(&turn)).unwrap();
         numeric.set_column(axis, &((turned.angles - angles.angles) / step));
     }
-    assert!((numeric - angles.angles_by_turn()).norm() < 1e-5, "{numeric} {}", angles.angles_by_turn());
+    assert!(
+        (numeric - angles.angles_by_turn()).norm() < 1e-5,
+        "{numeric} {}",
+        angles.angles_by_turn()
+    );
     let both = angles.angles_by_turn() * angles.turn_by_angles();
     assert!((both - Matrix3::identity()).norm() < 1e-12);
 }
@@ -155,5 +159,10 @@ fn straight_up_it_refuses_an_update() {
     let mut full = FullStateEkf::new(state, covariance(2.0)).unwrap();
     assert_eq!(full.update(&model, &position), Err(FilterError::Degenerate));
     assert_eq!(full.belief().mean(), &state);
-    assert!(Ekf::new(state, covariance(2.0)).unwrap().update(&model, &position).is_ok());
+    assert!(
+        Ekf::new(state, covariance(2.0))
+            .unwrap()
+            .update(&model, &position)
+            .is_ok()
+    );
 }

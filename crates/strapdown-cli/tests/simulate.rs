@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use strapdown::uom::si::f64::{AngularVelocity, Length};
 use strapdown::uom::si::{angular_velocity, length};
 use strapdown::{Estimator, MeasurementKind, Micros, NavError, SensorEvent, SensorSample};
-use strapdown_cli::config::{EstimatorConfig, LateMeasurements, Output, ReplayConfig, Source};
+use strapdown_cli::config::{EstimatorConfig, EstimatorKind, LateMeasurements, Output, ReplayConfig, Source};
 use strapdown_cli::log::{LogItem, LogReader};
 use strapdown_cli::replay;
 use strapdown_cli::scenario::Scenario;
@@ -744,6 +744,29 @@ fn the_example_shows_which_of_its_filters_knows_its_imu() {
     let batch = simulate(&scenario, threads(4)).unwrap();
     let is_consistent = [0, 1].map(|index| batch.consistency(index).unwrap().is_consistent());
     assert_eq!(is_consistent, [true, false], "{batch}");
+}
+
+/// Both files that the guide shows, with a filter on the full state for each of their estimators: no run fails, and
+/// each estimator is found as right or wrong about itself as with the filter of the file.
+#[test]
+fn the_examples_run_with_a_filter_on_the_full_state() {
+    for name in ["simulate", "simulate-calibration"] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("../../examples/{name}.toml"));
+        let mut scenario = Scenario::read(&path).unwrap();
+        scenario.runs.count = 40;
+        let verdicts = |scenario: &Scenario| {
+            let batch = simulate(scenario, threads(4)).unwrap();
+            for run in &batch.runs {
+                assert!(run.results.iter().all(Result::is_ok), "{name}: {batch}");
+            }
+            [0, 1].map(|index| batch.consistency(index).unwrap().is_consistent())
+        };
+        let as_written = verdicts(&scenario);
+        for estimator in &mut scenario.estimator {
+            estimator.kind = EstimatorKind::FullStateEkf;
+        }
+        assert_eq!(verdicts(&scenario), as_written, "{name}");
+    }
 }
 
 /// The other file that the guide shows.

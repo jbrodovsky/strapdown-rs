@@ -349,6 +349,10 @@ pub enum EstimatorKind {
     Ekf,
     /// An unscented Kalman filter.
     Ukf,
+    /// An extended Kalman filter on the [full state](strapdown::full_state), with the attitude as roll, pitch and
+    /// heading. The other two estimate an error and correct the state with it.
+    #[serde(rename = "full_state_ekf")]
+    FullStateEkf,
 }
 
 impl EstimatorKind {
@@ -357,6 +361,7 @@ impl EstimatorKind {
         match self {
             Self::Ekf => "ekf",
             Self::Ukf => "ukf",
+            Self::FullStateEkf => "full_state_ekf",
         }
     }
 }

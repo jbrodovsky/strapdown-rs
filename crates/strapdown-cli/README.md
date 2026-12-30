@@ -165,7 +165,7 @@ key or part is an error, and nothing runs.
 | `[[corrupt.offset]]` | `offset_ned_m` | how far all positions are off for some time, m along north, east and down | required |
 | | `from_s`, `until_s` | when that begins and ends, s after the start of the run: a fix at `from_s` itself isn't off, and one at `until_s` is | required, the end of the run |
 | `parts` | | a file of [parts of your own](#sensors-by-their-name), whose names `imu` can then have. It goes above the first section | none |
-| `[[estimator]]` | `kind` | `"ekf"` or `"ukf"` | required |
+| `[[estimator]]` | `kind` | `"ekf"`, `"ukf"` or `"full_state_ekf"` | required |
 | | `name` | what the output calls it; no two may be the same | its kind |
 | | `imu` | which IMU it is, for its noise: a part such as `"bmi088"`, or a grade such as `"tactical"`. [`[sensors]`](#simulating-many-runs) has all | none |
 | | `imu_noise_scale` | factor on the noise of that IMU, because the vehicle shakes it; only with `imu` | 1.0 |
