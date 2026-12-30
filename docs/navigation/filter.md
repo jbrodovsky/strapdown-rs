@@ -155,6 +155,10 @@ That needs a receiver that states more than the lasting error of each fix. One t
 RTK, has no one deviation that is right, and the filter then holds its best fixes to be much worse than they are.
 `GnssFix::states_less_than` says which fixes these are. For such a receiver, leave the block out.
 
+A run that starts at the position of a fix starts with the lasting error in it. Say so with `BlockSigmas::starts_from_a_fix`, or the
+filter takes its start and the next fix for two opinions that agree, and is too sure of its position. In 60 simulated flights that
+started from a fix, a filter that wasn't told had a NEES of 5.7 after ten more fixes, where 3 is right. One that was told had 3.1.
+
 **It makes the filter honest. It makes it more accurate only over times much longer than the error lasts.** Fixes alone can't tell
 this error from an error of the position. The filter only knows that the error wanders about zero, so it can average some of it out
 over several time constants. In 60 simulated flights of five minutes, with a receiver that is off by 3 m for some 100 s and by 1 m

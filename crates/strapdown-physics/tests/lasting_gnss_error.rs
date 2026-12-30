@@ -21,8 +21,8 @@ use strapdown::uom::si::{acceleration, angle, angular_velocity, length, time, ve
 use strapdown::{
     AccelBiasWalk, BaroBiasWalk, BlockNoise, BlockSigmas, Estimator, GaussMarkov, Geodetic, GyroBiasWalk, Ins,
     InsConfig, InsFilter, InsNoise, LastingGnssError, LatitudeLongitude, MagBiasWalk, MeasurementKind,
-    MeasurementReport, Micros, NavState, NavState15, SensorSource, StartBiases, StartSigmas, StartState, Vec3,
-    WindWalk, blocks,
+    MeasurementReport, Micros, NavState, NavState15, SensorSample, SensorSource, StartBiases, StartSigmas, StartState,
+    Vec3, WindWalk, blocks,
 };
 use strapdown_physics::{GnssErrors, GnssLastingErrors, ImuErrors, PrescribedMotion, Seed, SimulatedSensors, Weave};
 
@@ -172,6 +172,51 @@ where
     }
 }
 
+/// One run that starts from the first fix of the receiver, and ends ten fixes later. `is_told` says whether the filter knows
+/// where its start is from.
+fn run_from_a_fix(seed: u64, is_told: bool) -> Run {
+    let motion = PrescribedMotion::new(origin(), Weave::default());
+    let new_in_each = Length::new::<length::meter>(1.0);
+    let gnss = GnssErrors {
+        position_ned: [new_in_each; 3],
+        first_at: Micros(1_000_000),
+        ..gnss_errors()
+    };
+    let end = Micros(11_000_000);
+    let mut sensors =
+        SimulatedSensors::new(motion, imu_errors(), IMU_INTERVAL, Some(gnss), end, Seed::single(seed)).unwrap();
+    let mut ins = None;
+    let mut position_nis = Vec::new();
+    loop {
+        let Ok(next) = sensors.next();
+        let Some(event) = next else { break };
+        let Some(ins) = &mut ins else {
+            if let SensorSample::Gnss(fix) = event.sample {
+                let mut start = start(&sensors.truth(), seed);
+                start.time = event.measured_at;
+                start.position = fix.position;
+                start.sigmas.position = Length::new::<length::meter>(LASTING.hypot(1.0));
+                let filter = with_gnss_error_from(&start, is_told);
+                ins = Some(Ins::new(filter, start.time, config(LastingGnssError::NONE)).unwrap());
+            }
+            continue;
+        };
+        let mut report = |report: MeasurementReport| {
+            if report.kind == MeasurementKind::GnssPosition {
+                position_nis.push(report.nis.unwrap());
+            }
+        };
+        ins.handle(&event, &mut report).unwrap();
+    }
+    let ins = ins.unwrap();
+    let error = *(sensors.truth().position - ins.state().position).si();
+    let covariance = ins.covariance().fixed_view::<3, 3>(0, 0).into_owned();
+    Run {
+        position_nees: error.dot(&(covariance.try_inverse().unwrap() * error)),
+        position_nis,
+    }
+}
+
 /// The means of the NEES of the position and of the NIS of the positions over all seeds, on as many threads as the
 /// machine has.
 fn means(run: impl Fn(u64) -> Run + Sync) -> (f64, f64) {
@@ -201,8 +246,13 @@ fn fifteen(start: &StartState) -> Ekf<NavState15<f64>> {
 }
 
 fn with_gnss_error(start: &StartState) -> Ekf<WithGnssError> {
+    with_gnss_error_from(start, false)
+}
+
+fn with_gnss_error_from(start: &StartState, starts_from_a_fix: bool) -> Ekf<WithGnssError> {
     let sigmas = BlockSigmas {
         gnss_error: Length::new::<length::meter>(LASTING),
+        starts_from_a_fix,
         ..BlockSigmas::default()
     };
     let covariance: SMatrix<f64, 18, 18> = start
@@ -228,4 +278,17 @@ fn a_filter_that_takes_the_fixes_for_independent_is_far_too_sure() {
     assert!(nees > 5.0 * high, "{nees}");
     // It expects each fix to be off by all that the receiver states, and they are off by the part that is new.
     assert!(nis < 1.5, "{nis}");
+}
+
+#[test]
+fn a_filter_that_knows_that_its_start_is_a_fix_expects_the_next_ones_close_to_it() {
+    let (low, high) = chi_squared_bounds(RUNS, 3, 0.95).unwrap();
+    let (nees, nis) = means(|seed| run_from_a_fix(seed, true));
+    println!("told: NEES of the position {nees:.2} (band {low:.2} to {high:.2}), NIS of the first ten fixes {nis:.2}");
+    assert!((low..=high).contains(&nees), "{nees}");
+    assert!((2.7..3.3).contains(&nis), "{nis}");
+    let (nees, nis) = means(|seed| run_from_a_fix(seed, false));
+    println!("not told: NEES of the position {nees:.2}, NIS of the first ten fixes {nis:.2}");
+    assert!(nees > high, "{nees}");
+    assert!(nis < 2.7, "{nis}");
 }
