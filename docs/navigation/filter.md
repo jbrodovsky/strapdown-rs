@@ -131,6 +131,7 @@ let noise = BlockNoise {
         deviation: Length::new::<length::meter>(3.0),
         time_constant: Time::new::<time::second>(100.0),
     },
+    ..BlockNoise::DEFAULT
 };
 ```
 
@@ -138,8 +139,13 @@ A receiver states all of its error, so such a filter takes the part that its sta
 and never more than 15/16 of it. Its solution adds nothing for `InsConfig::lasting_gnss_error`, because its own covariance
 already counts the error.
 
-**It makes the filter honest, not better.** Fixes alone can't tell this error from an error of the position, so the position
-is as far off as before. In 60 simulated flights of five minutes, with a receiver that is off by 3 m for some 100 s and by 1 m
+That needs a receiver that states more than the lasting error of each fix. One that changes between metres and centimetres, as with
+RTK, has no one deviation that is right, and the filter then holds its best fixes to be much worse than they are.
+`GnssFix::states_less_than` says which fixes these are. For such a receiver, leave the block out.
+
+**It makes the filter honest. It makes it more accurate only over times much longer than the error lasts.** Fixes alone can't tell
+this error from an error of the position. The filter only knows that the error wanders about zero, so it can average some of it out
+over several time constants. In 60 simulated flights of five minutes, with a receiver that is off by 3 m for some 100 s and by 1 m
 anew in each fix, a filter of 15 states was 4 times as wrong about its position as its own covariance said (a NEES of 48 where
 3 is right). With the three states it was as wrong as it said (3.0), and its fixes were as far off as it expected (a NIS of 3.0).
 The numbers have to be about right: they were the simulated ones here. On recordings of phones, an earlier filter with such
