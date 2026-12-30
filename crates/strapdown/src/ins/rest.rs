@@ -210,7 +210,7 @@ pub(super) fn standing_velocity<T: RealField + Copy, const E: usize, const N: us
 ) -> Result<VelocityModel<T>, NavError> {
     let deviations = [Velocity::new::<meter_per_second>(STANDING_SPEED).value; 3];
     let covariance = Covariance::<Ned, _>::from_standard_deviations::<meter_per_second>(deviations);
-    VelocityModel::new(&state.position, &covariance, Vec3::zeros(), Vec3::zeros())
+    VelocityModel::of_other(&state.position, &covariance, Vec3::zeros(), Vec3::zeros())
 }
 
 /// Predicts the means that the IMU of a vehicle at rest reads: the turn of the Earth and what holds the vehicle against
