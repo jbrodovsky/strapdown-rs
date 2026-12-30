@@ -352,3 +352,112 @@ fn a_sample_that_is_no_number_is_an_error() {
         "{error}"
     );
 }
+
+/// A log of an IMU that lies still for this long, in a folder of its own.
+fn still_log(name: &str, duration: Micros) -> PathBuf {
+    let path = folder(name).join("still.mcap");
+    let mut log = LogWriter::create(&path).unwrap();
+    log.write(VehicleId(0), &LogItem::Start(start())).unwrap();
+    let stamps = (INTERVAL.0..).step_by(100_000);
+    for (time, increment) in stamps.zip(increments(duration)) {
+        let imu = SensorSample::Imu(increment);
+        log.write(VehicleId(0), &event(Micros(time), Micros(time), imu))
+            .unwrap();
+    }
+    log.finish().unwrap();
+    path
+}
+
+fn read_json(path: &Path) -> serde_json::Value {
+    serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+}
+
+#[test]
+fn the_curve_and_its_fit_are_written_as_json() {
+    let recording = still_log("json", HALF_AN_HOUR);
+    let json = recording.with_file_name("noise.json");
+    let output = Command::new(env!("CARGO_BIN_EXE_strapdown"))
+        .arg("noise")
+        .arg(&recording)
+        .arg("--json")
+        .arg(&json)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), text(&strapdown_noise(&recording).stdout));
+    let report = read_json(&json);
+    assert_eq!(report["duration_s"], 1800.0);
+    assert_eq!(report["samples"], 18_000);
+    assert!(report["warning"].is_null());
+    let axes = report["axes"].as_array().unwrap();
+    assert_eq!(axes.len(), 6);
+    let gyro = &axes[3];
+    assert_eq!(
+        (&gyro["sensor"], &gyro["axis"], &gyro["unit"]),
+        (&"gyroscope".into(), &"x".into(), &"rad/s".into())
+    );
+    // 32, 64 and so on up to 4096 samples of 0.1 s.
+    let points = gyro["points"].as_array().unwrap();
+    assert_eq!(points.len(), 8);
+    assert!((points[0]["time_s"].as_f64().unwrap() - 3.2).abs() < 1e-9);
+    let first = points[0]["deviation"].as_f64().unwrap() / points[0]["fit"].as_f64().unwrap();
+    assert!((first - 1.0).abs() < 0.05, "{first}");
+    let white = gyro["white_noise"]["value"].as_f64().unwrap();
+    assert!((white / 2e-4 - 1.0).abs() < 0.1, "{white}");
+    assert!((gyro["white_noise"]["read_at_s"].as_f64().unwrap() - 3.2).abs() < 1e-9);
+    assert_eq!(gyro["bias_walk"]["lacks"], "longer_times");
+    assert!(gyro["bias_walk"]["below"].as_f64().unwrap() > 5e-6);
+}
+
+fn noise_of_points(name: &str, points: &str) -> (Output, PathBuf) {
+    let folder = folder(name);
+    let (csv, json) = (folder.join("points.csv"), folder.join("noise.json"));
+    fs::write(&csv, points).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_strapdown"))
+        .arg("noise")
+        .arg("--points")
+        .arg(&csv)
+        .arg("--json")
+        .arg(&json)
+        .output()
+        .unwrap();
+    (output, json)
+}
+
+/// A gyroscope of 6 deg/h per root hertz, whose curve ends in its floor of 0.8 deg/h.
+#[test]
+fn points_of_a_plot_give_the_noise_in_their_unit() {
+    let points = "# deg/h\ntime_s, deviation, uncertainty\n1,6.05,\n10,2.06,0.05\n100,1.0,\n1000,0.82,\n3000,0.81,\n";
+    let (output, json) = noise_of_points("points", points);
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let printed = text(&output.stdout);
+    assert!(printed.contains("needs longer averaging times"), "{printed}");
+    let report = read_json(&json);
+    let number = |term: &str, key: &str| report[term][key].as_f64().unwrap();
+    assert!((number("white_noise", "value") / 6.0 - 1.0).abs() < 0.1, "{report}");
+    // The floor is 0.66 times the instability.
+    assert!(
+        (number("bias_instability", "value") * 0.664 / 0.8 - 1.0).abs() < 0.15,
+        "{report}"
+    );
+    assert_eq!(report["bias_walk"]["lacks"], "longer_times");
+    assert!((report["points"][1]["uncertainty"].as_f64().unwrap() - 0.05).abs() < 1e-12);
+}
+
+#[test]
+fn points_that_cannot_be_used_are_errors() {
+    for (name, points, message) in [
+        ("few", "time_s,deviation\n1,2\n2,1\n", "there are 2 points"),
+        ("zero", "time_s,deviation\n1,2\n2,0\n", "point 2 has a number"),
+        ("word", "time_s,deviation\n1,much\n", "line: 2"),
+        ("column", "time_s,sigma\n1,2\n", "missing field `deviation`"),
+    ] {
+        let (output, json) = noise_of_points(name, points);
+        let printed = text(&output.stderr);
+        assert!(
+            !output.status.success() && printed.contains(message),
+            "{name}: {printed}"
+        );
+        assert!(!json.exists());
+    }
+}

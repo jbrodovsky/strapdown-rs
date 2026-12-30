@@ -1,7 +1,11 @@
 //! The noise of an IMU, from a recording in which it lay still.
 //!
 //! [`read`] takes the longest stretch of a recording without a gap, and [`ImuNoise::of`] finds the noise of each axis in
-//! it. See [`allan`] for how.
+//! it. See [`allan`] for how. [`ImuAllan`] has the curves that this is from, and [`points`] reads one that somebody took off
+//! the plot in a datasheet. A [`report`] has all of that as JSON.
+
+pub mod points;
+pub mod report;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -11,7 +15,7 @@ use strapdown::uom::si::f64::{Acceleration, AngularVelocity, Time};
 use strapdown::uom::si::{acceleration, angular_velocity, time};
 use strapdown::{AccelBiasWalk, AccelNoise, GyroBiasWalk, GyroNoise, ImuIncrement, Micros, SensorSample, SensorSource};
 
-use crate::allan::{self, Amount, SignalNoise, allan_variance, fit};
+use crate::allan::{self, AllanFit, AllanPoint, Amount, SignalNoise, allan_variance, fit};
 use crate::import::{ImportError, imu_of_sensor_logger};
 use crate::log::{LogError, LogReader};
 use crate::table::table;
@@ -62,6 +66,36 @@ pub enum NoiseError {
         sensor: &'static str,
         /// The axis.
         axis: &'static str,
+    },
+    /// The file of points could not be read, or a row isn't a point.
+    #[error("{}: {cause}", path.display())]
+    Points {
+        /// The file.
+        path: PathBuf,
+        /// What was wrong, with the line.
+        cause: csv::Error,
+    },
+    /// A number of a point isn't finite and more than zero.
+    #[error("{}: point {point} has a number that isn't finite and more than zero", path.display())]
+    NoPoint {
+        /// The file.
+        path: PathBuf,
+        /// Which point it is, counted from 1.
+        point: usize,
+    },
+    /// There are too few points for three numbers.
+    #[error("{}: there are {points} points, and at least {} are needed", path.display(), allan::LEAST_POINTS)]
+    TooFewPoints {
+        /// The file.
+        path: PathBuf,
+        /// How many there are.
+        points: usize,
+    },
+    /// No amounts of the three kinds of noise explain the points.
+    #[error("{}: the points have no fit", path.display())]
+    NoFit {
+        /// The file.
+        path: PathBuf,
     },
 }
 
@@ -160,6 +194,28 @@ pub fn read(recording: &Path) -> Result<Stretch, NoiseError> {
     Ok(stretches.finish())
 }
 
+/// The Allan variance of one axis in SI units, and the noise that it shows.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AxisAllan {
+    /// The curve.
+    pub points: Vec<AllanPoint>,
+    /// What explains it.
+    pub fit: AllanFit,
+}
+
+/// The Allan variances of an IMU that lay still.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImuAllan {
+    /// Those of the accelerometer along x, y and z, in m/s^2.
+    pub accel: [AxisAllan; 3],
+    /// Those of the gyroscope along x, y and z, in rad/s.
+    pub gyro: [AxisAllan; 3],
+    /// How long the stretch is that they are from.
+    pub duration: Time,
+    /// How many samples the stretch has.
+    pub samples: usize,
+}
+
 /// The noise of one axis of an accelerometer.
 pub type AccelAxisNoise = SignalNoise<AccelNoise, Acceleration, AccelBiasWalk>;
 /// The noise of one axis of a gyroscope.
@@ -181,8 +237,8 @@ pub struct ImuNoise {
     pub samples: usize,
 }
 
-impl ImuNoise {
-    /// The noise in `stretch`, which is from `recording`. The errors name that.
+impl ImuAllan {
+    /// The curves of `stretch`, which is from `recording`. The errors name that.
     ///
     /// # Errors
     ///
@@ -208,33 +264,56 @@ impl ImuNoise {
                     axis,
                 });
             }
-            fit(&allan_variance(sums, interval)).ok_or_else(|| NoiseError::Constant {
+            let points = allan_variance(sums, interval);
+            let fit = fit(&points).ok_or_else(|| NoiseError::Constant {
                 path: recording.to_owned(),
                 sensor,
                 axis,
-            })
+            })?;
+            Ok(AxisAllan { points, fit })
         };
         let of = |sensor, [x, y, z]: &[Vec<f64>; 3]| -> Result<_, NoiseError> {
             Ok([along(sensor, "x", x)?, along(sensor, "y", y)?, along(sensor, "z", z)?])
         };
         Ok(Self {
-            accel: of("accelerometer", &stretch.forces)?.map(|noise| {
-                noise.map(
+            accel: of("accelerometer", &stretch.forces)?,
+            gyro: of("gyroscope", &stretch.rates)?,
+            duration,
+            samples,
+        })
+    }
+
+    /// The noise that the curves show.
+    pub fn noise(&self) -> ImuNoise {
+        ImuNoise {
+            accel: self.accel.each_ref().map(|axis| {
+                axis.fit.noise.map(
                     AccelNoise::from_si,
                     Acceleration::new::<acceleration::meter_per_second_squared>,
                     AccelBiasWalk::from_si,
                 )
             }),
-            gyro: of("gyroscope", &stretch.rates)?.map(|noise| {
-                noise.map(
+            gyro: self.gyro.each_ref().map(|axis| {
+                axis.fit.noise.map(
                     GyroNoise::from_si,
                     AngularVelocity::new::<angular_velocity::radian_per_second>,
                     GyroBiasWalk::from_si,
                 )
             }),
-            duration,
-            samples,
-        })
+            duration: self.duration,
+            samples: self.samples,
+        }
+    }
+}
+
+impl ImuNoise {
+    /// The noise in `stretch`, which is from `recording`. The errors name that.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`ImuAllan::of`].
+    pub fn of(stretch: &Stretch, recording: &Path) -> Result<Self, NoiseError> {
+        Ok(ImuAllan::of(stretch, recording)?.noise())
     }
 
     /// The noise of the accelerometer in SI units.
@@ -287,7 +366,7 @@ impl ImuNoise {
 }
 
 /// Like `2.00e-3 ± 0.4 %`, or `< 2.00e-3`.
-fn cell(amount: Amount) -> String {
+pub(crate) fn cell(amount: Amount) -> String {
     match amount {
         Amount::Found { value, uncertainty } => format!("{value:.2e} ± {:.1} %", 100.0 * uncertainty),
         Amount::Below(limit) => format!("< {limit:.2e}"),

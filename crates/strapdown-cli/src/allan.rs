@@ -9,7 +9,8 @@
 //! | Bias instability `b` | `(2 ln 2 / pi) b^2` | a floor that averaging doesn't get below |
 //! | Random walk `k` of the bias | `k^2 t / 3` | grows with time |
 //!
-//! [`fit`] finds the three of them that add up to the curve of a signal, and says how sure it is.
+//! [`fit`] finds the three of them that add up to the curve of a signal, and says how sure it is. The curve can be that of a
+//! recording, from [`allan_variance`], or [points](AllanPoint::from_deviation) that were read off the plot in a datasheet.
 
 use std::f64::consts::{LN_2, PI};
 use std::iter;
@@ -23,8 +24,8 @@ const LEAST_AVERAGES: usize = 3;
 /// The least number of samples in an average. Over fewer, the curve shows the low-pass filter of the sensor, or that an
 /// importer has interpolated its samples.
 const SHORTEST_AVERAGE: usize = 32;
-/// The least number of points for a fit of three numbers.
-const LEAST_POINTS: usize = 4;
+/// The least number of points for a [`fit`] of three numbers.
+pub const LEAST_POINTS: usize = 4;
 /// How often the weights are worked out afresh from the last fit.
 const ROUNDS: usize = 20;
 /// How much larger the real standard deviations are than those of independent points. The points share their samples:
@@ -55,6 +56,31 @@ pub struct AllanPoint {
 }
 
 impl AllanPoint {
+    /// A point that somebody read off a plot of the Allan deviation.
+    ///
+    /// `uncertainty` is the standard deviation with which it could be read, as a share of `deviation`. Neither how long the
+    /// maker's recording was nor which samples the points share is known, so this has to stand for both.
+    pub fn from_deviation(time: Time, deviation: f64, uncertainty: f64) -> Self {
+        Self {
+            time,
+            variance: deviation * deviation,
+            degrees_of_freedom: 0.5 / (uncertainty * uncertainty),
+        }
+    }
+
+    /// The Allan deviation there, which is the root of the variance, in the signal's unit.
+    pub fn deviation(&self) -> f64 {
+        self.variance.sqrt()
+    }
+
+    /// The standard deviation of [`deviation`](Self::deviation), as a share of it.
+    ///
+    /// It is that of a chi-squared estimate, for many degrees of freedom. The last points of a recording have few, and are more
+    /// likely to be too low than too high.
+    pub fn uncertainty(&self) -> f64 {
+        (0.5 / self.degrees_of_freedom).sqrt()
+    }
+
     /// Whether it has numbers that a [`fit`] can use: finite ones above zero.
     fn is_valid(&self) -> bool {
         [seconds(self.time), self.variance, self.degrees_of_freedom]
@@ -204,10 +230,77 @@ fn degrees_of_freedom(sums: f64, length: f64) -> f64 {
     (overlapping * square / (square + 5.0)).max(1.0)
 }
 
-/// The three kinds of noise with which `points` are the most likely. `None` if there are fewer than four points.
+/// A curve that was explained by the three kinds of noise.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AllanFit {
+    /// How much there is of each kind.
+    pub noise: SignalNoise,
+    /// The most likely squares of the three numbers.
+    squares: Vector3<f64>,
+    /// The time of the point that says the most about each kind.
+    read_at: [Time; 3],
+}
+
+impl AllanFit {
+    /// The Allan deviation at `time` that the three kinds have together, in the signal's unit.
+    ///
+    /// It has the most likely amount of each, even of one that is too little to count as [found](Amount::Found).
+    pub fn deviation(&self, time: Time) -> f64 {
+        shape(time).dot(&self.squares).sqrt()
+    }
+
+    /// The averaging time of the point that says the most about this kind, or `None` if the kind was not found.
+    ///
+    /// Every point has a say in every number. This is where the kind has a large share in the curve and the curve is known well.
+    pub fn read_at(&self, kind: Kind) -> Option<Time> {
+        let [white, instability, walk] = self.read_at;
+        self.amount(kind).found().map(|_| match kind {
+            Kind::White => white,
+            Kind::Instability => instability,
+            Kind::Walk => walk,
+        })
+    }
+
+    /// How much there is of this kind.
+    pub const fn amount(&self, kind: Kind) -> Amount {
+        match kind {
+            Kind::White => self.noise.white,
+            Kind::Instability => self.noise.instability,
+            Kind::Walk => self.noise.walk,
+        }
+    }
+
+    /// What the curve lacks to show this kind, or `None` if the kind was found.
+    pub fn lacks(&self, kind: Kind) -> Option<Lack> {
+        if self.amount(kind).found().is_some() {
+            return None;
+        }
+        Some(match kind {
+            Kind::White => Lack::ShorterTimes,
+            Kind::Walk => Lack::LongerTimes,
+            Kind::Instability if self.noise.walk.found().is_none() => Lack::LongerTimes,
+            Kind::Instability if self.noise.white.found().is_none() => Lack::ShorterTimes,
+            Kind::Instability => Lack::Certainty,
+        })
+    }
+}
+
+/// Why a kind of noise was not found. In each case there may also be none of it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lack {
+    /// The curve ends too early: it takes a longer recording, or points at longer averaging times.
+    LongerTimes,
+    /// The curve begins too late: it takes points at shorter averaging times.
+    ShorterTimes,
+    /// The curve goes from the white noise over into the walk, and what lies between them can't be told from their sum. More
+    /// points, or a longer recording, make each point more certain.
+    Certainty,
+}
+
+/// The three kinds of noise with which `points` are the most likely. `None` if there are fewer than [`LEAST_POINTS`].
 ///
 /// It is also `None` if a number in a point isn't finite and more than zero. A signal that is constant has a variance of zero.
-pub fn fit(points: &[AllanPoint]) -> Option<SignalNoise> {
+pub fn fit(points: &[AllanPoint]) -> Option<AllanFit> {
     if points.len() < LEAST_POINTS || !points.iter().all(AllanPoint::is_valid) {
         return None;
     }
@@ -225,12 +318,31 @@ pub fn fit(points: &[AllanPoint]) -> Option<SignalNoise> {
             Amount::Below(limit(points, &squares, kind).sqrt())
         }
     };
-    Some(SignalNoise {
+    let noise = SignalNoise {
         white: amount(Kind::White),
         instability: amount(Kind::Instability),
         walk: amount(Kind::Walk),
         misfit: largest_misfit(points, &squares),
+    };
+    Some(AllanFit {
+        noise,
+        squares,
+        read_at: Kind::ALL.map(|kind| most_telling(points, &squares, kind)),
     })
+}
+
+/// The time of the point that says the most about this kind. That is the one with the largest weight in the fit, times the square
+/// of what the kind adds there.
+fn most_telling(points: &[AllanPoint], squares: &Vector3<f64>, kind: Kind) -> Time {
+    let weight = |point: &AllanPoint| {
+        let shape = shape(point.time);
+        let share = kind.of(&shape) * kind.of(squares) / shape.dot(squares);
+        point.degrees_of_freedom * share * share
+    };
+    points
+        .iter()
+        .max_by(|one, other| weight(one).total_cmp(&weight(other)))
+        .map_or_else(Time::default, |point| point.time)
 }
 
 /// Where the curve is the farthest from its fit, among the points that are farther from it than by chance.
@@ -248,15 +360,23 @@ fn largest_misfit(points: &[AllanPoint], squares: &Vector3<f64>) -> Option<Misfi
         .max_by(|one, other| one.size().total_cmp(&other.size()))
 }
 
-/// One of the three kinds of noise. A vector of three holds something of each, in this order.
-#[derive(Clone, Copy, PartialEq)]
-enum Kind {
+/// One of the three kinds of noise.
+///
+/// A vector of three holds something of each, in this order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// White noise.
     White,
+    /// Bias instability.
     Instability,
+    /// The random walk of the bias.
     Walk,
 }
 
 impl Kind {
+    /// All three.
+    pub const ALL: [Self; 3] = [Self::White, Self::Instability, Self::Walk];
+
     /// What `three` holds of this kind.
     const fn of(self, three: &Vector3<f64>) -> f64 {
         let [[white, instability, walk]] = three.data.0;
@@ -455,7 +575,9 @@ mod tests {
     }
 
     fn noise(samples: u32, amounts: [f64; 3], seed: u64) -> SignalNoise {
-        fit(&allan_variance(&signal(samples, amounts, seed), interval())).unwrap()
+        fit(&allan_variance(&signal(samples, amounts, seed), interval()))
+            .unwrap()
+            .noise
     }
 
     /// Checks 40 signals. The error of each number, in standard deviations as stated, has to be about 1 in the mean square.
@@ -524,7 +646,7 @@ mod tests {
         for (index, sum) in sums.iter_mut().enumerate() {
             *sum += 0.05 * (2.0 * PI * index as f64 * INTERVAL / 100.0).cos();
         }
-        let misfit = fit(&allan_variance(&sums, interval())).unwrap().misfit.unwrap();
+        let misfit = fit(&allan_variance(&sums, interval())).unwrap().noise.misfit.unwrap();
         assert!(misfit.size() > 2.0, "{misfit:?}");
     }
 
@@ -561,6 +683,7 @@ mod tests {
         let walk = |rate| {
             fit(&exact_day(rate, Vector3::new(WHITE.powi(2), 0.0, 0.0)))
                 .unwrap()
+                .noise
                 .walk
         };
         let slow = walk(12.5).at_most();
@@ -577,7 +700,7 @@ mod tests {
     #[test]
     fn a_curve_of_a_walk_alone_limits_the_white_noise_by_its_first_points() {
         let points = exact_day(400.0, Vector3::new(0.0, 0.0, WALK.powi(2)));
-        let Amount::Below(limit) = fit(&points).unwrap().white else {
+        let Amount::Below(limit) = fit(&points).unwrap().noise.white else {
             panic!("no limit")
         };
         // With so much white noise, the first point would be as high as it is without a walk.
@@ -600,5 +723,68 @@ mod tests {
             let sums = signal(HALF_AN_HOUR, [WHITE, 0.0, 0.0], 1);
             assert_eq!(allan_variance(&sums, Time::new::<time::second>(bad)), []);
         }
+    }
+
+    /// The deviation of a point, against how much it scatters over many recordings.
+    #[test]
+    fn the_stated_uncertainty_of_a_point_is_how_much_it_scatters() {
+        let curves: Vec<_> = (0..200)
+            .map(|seed| allan_variance(&signal(HALF_AN_HOUR, [WHITE, 0.0, 0.0], seed), interval()))
+            .collect();
+        for (index, point) in curves[0].iter().enumerate() {
+            let real = WHITE / seconds(point.time).sqrt();
+            let square = |curve: &Vec<AllanPoint>| (curve[index].deviation() / real - 1.0).powi(2);
+            let scatter = (curves.iter().map(square).sum::<f64>() / 200.0).sqrt();
+            let ratio = scatter / point.uncertainty();
+            assert!((0.8..1.25).contains(&ratio), "{:?}: {ratio}", point.time);
+        }
+    }
+
+    /// Points as one reads them off a plot, two for each power of ten and each up to 8 % off.
+    fn read_off(times: &[f64], [white, instability, walk]: [f64; 3]) -> Vec<AllanPoint> {
+        let squares = Vector3::new(white, instability, walk).map(|number| number * number);
+        let errors = [0.05, -0.08, 0.02, -0.03, 0.08, -0.05].into_iter().cycle();
+        let point = |(time, error): (&f64, f64)| {
+            let time = Time::new::<time::second>(*time);
+            AllanPoint::from_deviation(time, shape(time).dot(&squares).sqrt() * (1.0 + error), 0.1)
+        };
+        times.iter().zip(errors).map(point).collect()
+    }
+
+    const TIMES: [f64; 12] = [0.1, 0.3, 1.0, 3.0, 10.0, 30.0, 100.0, 300.0, 1e3, 3e3, 1e4, 3e4];
+
+    #[test]
+    fn a_plot_gives_what_was_drawn() {
+        let amounts = [WHITE, INSTABILITY, 5e-7];
+        let points = read_off(&TIMES, amounts);
+        assert!((points[2].uncertainty() - 0.1).abs() < 1e-12);
+        let fit = fit(&points).unwrap();
+        for (kind, real) in Kind::ALL.into_iter().zip(amounts) {
+            let Amount::Found { value, uncertainty } = fit.amount(kind) else {
+                panic!("{kind:?}: {fit:?}")
+            };
+            assert!((value / real - 1.0).abs() < 3.0 * uncertainty, "{kind:?}: {value}");
+            assert_eq!(fit.lacks(kind), None);
+        }
+        let read_at = Kind::ALL.map(|kind| seconds(fit.read_at(kind).unwrap()));
+        assert!(read_at[0] < read_at[1] && read_at[1] < read_at[2], "{read_at:?}");
+        for point in &points {
+            assert!((fit.deviation(point.time) / point.deviation() - 1.0).abs() < 0.15);
+        }
+    }
+
+    #[test]
+    fn a_plot_that_ends_early_or_begins_late_says_what_it_lacks() {
+        let amounts = [WHITE, 0.0, 1e-7];
+        let early = fit(&read_off(&TIMES[..5], amounts)).unwrap();
+        let lacks = |fit: &AllanFit| Kind::ALL.map(|kind| fit.lacks(kind));
+        assert_eq!(lacks(&early), [None, Some(Lack::LongerTimes), Some(Lack::LongerTimes)]);
+        assert_eq!(early.read_at(Kind::Walk), None);
+        // From here on, there is only the walk.
+        let late = fit(&read_off(&[1e5, 3e5, 1e6, 3e6, 1e7], amounts)).unwrap();
+        assert_eq!(lacks(&late), [Some(Lack::ShorterTimes), Some(Lack::ShorterTimes), None]);
+        // Between the two, a floor that is far below their sum.
+        let whole = fit(&read_off(&TIMES, [WHITE, 1e-7, 1e-6])).unwrap();
+        assert_eq!(lacks(&whole), [None, Some(Lack::Certainty), None]);
     }
 }

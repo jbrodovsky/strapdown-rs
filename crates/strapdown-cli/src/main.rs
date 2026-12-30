@@ -12,9 +12,11 @@ use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use strapdown::uom::si::f64::Time;
 use strapdown::uom::si::time;
 use strapdown_cli::config::{ReplayConfig, Source};
+use strapdown_cli::files::write_json;
 use strapdown_cli::import::{self, ImportError, ImportSummary, SensorLoggerOptions, Stamps, TableOptions};
 use strapdown_cli::log::repair;
-use strapdown_cli::noise::{self, ImuNoise};
+use strapdown_cli::noise::report::{CurveReport, ImuReport};
+use strapdown_cli::noise::{self, ImuAllan};
 use strapdown_cli::replay::{Summary, run, summary_table};
 use strapdown_cli::scenario::Scenario;
 use strapdown_cli::setup::{REPLAY_TEMPLATE, SetupError, write_new};
@@ -49,10 +51,7 @@ enum Command {
     /// Prints the white noise, the bias instability and the random walk of the bias of each axis, and the lines for a
     /// config file. They come from the longest stretch without a gap. A number that the recording is too short to show
     /// is printed as a limit.
-    Noise {
-        /// The recording: a folder of the Sensor Logger app, which needs no GNSS fix, or a log.
-        recording: PathBuf,
-    },
+    Noise(NoiseArguments),
     /// Make a whole log of one that was cut short, because the computer lost its power or the program was killed.
     ///
     /// The old log stays as it is. If it was only cut short, all but the last moment is kept. If it is damaged in the middle
@@ -77,6 +76,22 @@ enum Command {
         #[arg(short, long, value_name = "FILE.toml")]
         output: Option<PathBuf>,
     },
+}
+
+#[derive(Debug, Args)]
+struct NoiseArguments {
+    /// The recording: a folder of the Sensor Logger app, which needs no GNSS fix, or a log.
+    #[arg(required_unless_present = "points")]
+    recording: Option<PathBuf>,
+    /// Take the curve from this CSV file instead: points that you read off the plot in a datasheet.
+    ///
+    /// It has the columns `time_s`, for the averaging time, and `deviation`, for the Allan deviation in any unit. A column
+    /// `uncertainty` can say how well each could be read, as a share of it [default: 0.1].
+    #[arg(long, value_name = "FILE.csv", conflicts_with = "recording")]
+    points: Option<PathBuf>,
+    /// Also write the Allan deviation and what was found in it to this file, replacing any file there.
+    #[arg(long, value_name = "FILE.json")]
+    json: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -239,13 +254,31 @@ fn execute(command: &Command) -> Result<Done, Box<dyn Error>> {
             results: set_up(output.as_deref())?,
             warnings: Vec::new(),
         },
-        Command::Noise { recording } => {
-            let noise = ImuNoise::of(&noise::read(recording)?, recording)?;
-            Done {
-                results: noise.to_string(),
-                warnings: noise.warning().into_iter().collect(),
-            }
-        }
+        Command::Noise(arguments) => find_noise(arguments)?,
+    })
+}
+
+/// Finds the noise in a recording or in the points of a plot.
+fn find_noise(arguments: &NoiseArguments) -> Result<Done, Box<dyn Error>> {
+    let json = arguments.json.as_deref();
+    if let Some(file) = &arguments.points {
+        let curve = noise::points::read(file)?;
+        json.map_or(Ok(()), |json| write_json(json, &CurveReport::from(&curve)))?;
+        return Ok(Done {
+            results: curve.to_string(),
+            warnings: Vec::new(),
+        });
+    }
+    // Clap has made sure that it is there.
+    let Some(recording) = &arguments.recording else {
+        refuse(ErrorKind::MissingRequiredArgument, "a recording or --points is needed");
+    };
+    let allan = ImuAllan::of(&noise::read(recording)?, recording)?;
+    json.map_or(Ok(()), |json| write_json(json, &ImuReport::from(&allan)))?;
+    let noise = allan.noise();
+    Ok(Done {
+        results: noise.to_string(),
+        warnings: noise.warning().into_iter().collect(),
     })
 }
 
