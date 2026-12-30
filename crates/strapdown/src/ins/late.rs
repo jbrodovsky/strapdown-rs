@@ -19,16 +19,8 @@ use super::{Ins, InsConfig};
 use crate::{InsFilter, MeasurementReport, Micros, NavError, NavState, mechanize};
 
 /// An [`Ins`] that [goes back](Ins::with_rollback) for late measurements.
-pub type RollbackIns<
-    F,
-    T,
-    const E: usize,
-    const N: usize,
-    const STEPS: usize,
-    X = NoCustom,
-    const AHEAD: usize = 4,
-    const B: u16 = { crate::blocks::STANDARD },
-> = Ins<F, T, E, N, X, WithRollback<F, T, E, N, STEPS, X>, AHEAD, B>;
+pub type RollbackIns<F, T, const E: usize, const N: usize, const STEPS: usize, X = NoCustom, const AHEAD: usize = 4> =
+    Ins<F, T, E, N, X, WithRollback<F, T, E, N, STEPS, X>, AHEAD>;
 
 /// An [`Ins`] whose filter [waits](Ins::with_delayed_horizon) for late measurements.
 pub type DelayedHorizonIns<
@@ -40,8 +32,7 @@ pub type DelayedHorizonIns<
     const WAITING: usize,
     X = NoCustom,
     const AHEAD: usize = 4,
-    const B: u16 = { crate::blocks::STANDARD },
-> = Ins<F, T, E, N, X, WithDelayedHorizon<F, T, E, N, STEPS, WAITING, X>, AHEAD, B>;
+> = Ins<F, T, E, N, X, WithDelayedHorizon<F, T, E, N, STEPS, WAITING, X>, AHEAD>;
 
 /// What an [`Ins`] does about [late measurements](Ins#late-measurements): [`OnTime`], [`WithRollback`] or
 /// [`WithDelayedHorizon`], and nothing else.
@@ -295,7 +286,8 @@ fn refuse<X>(
     }
 }
 
-/// An [`Ins`] [with a rollback](Ins::with_rollback).
+/// An [`Ins`] [with a rollback](Ins::with_rollback). `F` is an [`InsFilter`](crate::InsFilter) on any
+/// [`NavState`], and `X` what [`Ins::with_custom`] takes.
 #[derive(Clone, Debug)]
 pub struct WithRollback<F, T, const E: usize, const N: usize, const STEPS: usize, X>(
     Rollback<GatedFilter<F, T, E, N>, InsModels<X>, Micros, STEPS, SplitSteps>,
@@ -381,7 +373,8 @@ where
     }
 }
 
-/// An [`Ins`] [with a delayed horizon](Ins::with_delayed_horizon).
+/// An [`Ins`] [with a delayed horizon](Ins::with_delayed_horizon). `F` is an [`InsFilter`](crate::InsFilter) on any
+/// [`NavState`], and `X` what [`Ins::with_custom`] takes.
 #[derive(Clone, Debug)]
 pub struct WithDelayedHorizon<F, T, const E: usize, const N: usize, const STEPS: usize, const WAITING: usize, X>(
     DelayedHorizon<GatedFilter<F, T, E, N>, InsModels<X>, Micros, STEPS, WAITING, SplitSteps>,
