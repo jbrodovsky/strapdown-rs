@@ -12,6 +12,15 @@ these crates start at 0.7.0.
 
 ## [Unreleased]
 
+### Added
+
+- An `Ins` fuses the speeds of an `OdometrySample`, with the new `BodySpeedModel`.
+
+### Changed
+
+- **Breaking:** a log with odometry gives an `Ins` other results than before, because the speeds were reported as
+  unused.
+
 ## [0.7.0] - 2026-12-30
 
 The first release of the rewrite. [What changed since
@@ -20,7 +29,7 @@ The first release of the rewrite. [What changed since
 ### Added
 
 - `strapdown`: an inertial navigation system for microcontrollers and computers. It mechanizes in ECEF and fuses GNSS, a
-  barometer, a magnetometer and the speed of wheels with an EKF or a UKF from `estimate`, or with measurements of your own. Measurements that
+  barometer and a magnetometer with an EKF or a UKF from `estimate`, or with measurements of your own. Measurements that
   come late can be fused at their own time. A start whose heading isn't known gets a search for it. A vehicle on the road
   can make use of its stops. A filter with states for them learns the scale errors and the misalignment of its IMU.
 - `strapdown-physics`: simulated vehicles, and the IMU, GNSS, barometer and magnetometer that they carry, with the numbers
