@@ -2,9 +2,11 @@
 
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write as _};
 use std::iter;
 use std::path::{Path, PathBuf};
+
+use serde::Serialize;
 
 /// How many names are tried for an unfinished file after the first one.
 const OTHER_NAMES: u32 = 9;
@@ -55,6 +57,28 @@ pub enum FileError {
 pub fn io_error(path: &Path) -> impl FnOnce(std::io::Error) -> FileError {
     let path = path.to_owned();
     move |cause| FileError::Io { path, cause }
+}
+
+/// Writes `text` to `output`, replacing any file there. An older file stays as it was if that fails.
+///
+/// # Errors
+///
+/// Returns a [`FileError`] if the file can't be made or written.
+pub fn write_text(output: &Path, text: &str) -> Result<(), FileError> {
+    let (unfinished, mut file) = Unfinished::create(output)?;
+    file.write_all(text.as_bytes()).map_err(io_error(unfinished.path()))?;
+    drop(file);
+    unfinished.put_in_place()
+}
+
+/// Writes `value` to `output` as JSON, as [`write_text`] does.
+///
+/// # Errors
+///
+/// Returns a [`FileError`] if the file can't be made or written.
+pub fn write_json(output: &Path, value: &impl Serialize) -> Result<(), FileError> {
+    let text = serde_json::to_string_pretty(value).map_err(|cause| io_error(output)(cause.into()))?;
+    write_text(output, &format!("{text}\n"))
 }
 
 impl Unfinished {
