@@ -9,6 +9,7 @@ use nalgebra::{Matrix3, RealField, SMatrix, Vector1, Vector2, Vector3};
 use uom::si::f64::{Length, MagneticFluxDensity, Time, Velocity};
 use uom::si::length::meter;
 use uom::si::magnetic_flux_density::tesla;
+use uom::si::time;
 
 use super::custom::{CustomMeasurement, CustomUpdate, Fused};
 use super::gates::{self, Decision, Gates};
@@ -18,7 +19,7 @@ use super::waiting::{Decisions, Measurement};
 use super::{InsConfig, LastingGnssError, own_position_covariance};
 use crate::airspeed::{has_airflow, true_airspeed};
 use crate::process::ImuNoise;
-use crate::state::{Groups, narrow, remove_biases};
+use crate::state::{Groups, narrow, sensor_errors};
 use crate::{
     AirspeedModel, AirspeedSample, AngularRate, BaroModel, BaroSample, Body, BodySpeedModel, Covariance, Ecef,
     EcefPoint, FixVelocity, Geodetic, GnssFix, GroundPositionModel, GroundVelocityModel, InsFilter, InsNoise,
@@ -98,8 +99,8 @@ pub struct GatedFilter<F, T, const E: usize, const N: usize> {
     pub(super) gates: Option<Gates<T>>,
     /// What the gyroscope read last.
     gyro_rate: Vec3<Body, AngularRate>,
-    /// The motion of the last step, as the IMU measured it.
-    last_step: Option<Motion>,
+    /// What the accelerometer read over the last step, or zero before the first one.
+    specific_force: Vec3<Body, LinearAcceleration>,
     /// What the receiver stated of the fixes that the position follows, as standard deviations along north, east and down.
     pub(super) stated_by_receiver: [Length; 3],
 }
@@ -114,7 +115,7 @@ where
             filter,
             gates: config.gate.as_ref().map(Gates::new).transpose()?,
             gyro_rate: Vec3::zeros(),
-            last_step: None,
+            specific_force: Vec3::zeros(),
             stated_by_receiver: [Length::default(); 3],
         })
     }
@@ -124,7 +125,7 @@ where
         self.filter.predict(&noise.with_imu(step.noise), &step.motion)?;
         self.gyro_rate = step.gyro_rate;
         if step.motion.duration.value > 0.0 {
-            self.last_step = Some(step.motion);
+            self.specific_force = step.motion.velocity / step.motion.duration;
         }
         Ok(())
     }
@@ -227,13 +228,19 @@ where
     /// [`mechanize`](crate::mechanize) does. It is zero before the first step, and for a filter that has no use for it because
     /// it has no delay of the receiver.
     fn acceleration(&self) -> Vec3<Ecef, LinearAcceleration> {
-        let Some(motion) = self.last_step.filter(|_| Groups::chosen::<N, B>().gnss_delay.is_some()) else {
+        if Groups::chosen::<N, B>().gnss_delay.is_none() || self.specific_force == Vec3::zeros() {
             return Vec3::zeros();
-        };
+        }
         let state = self.filter.mean();
         let coriolis = earth_rate().cross(state.velocity) * 2.0;
-        let (_, velocity_change) = remove_biases(&state, &motion);
-        state.attitude * (velocity_change / motion.duration) + gravity(&state.position) - coriolis
+        let over_a_second = Motion {
+            rotation: Vec3::zeros(),
+            velocity: self.specific_force * Time::new::<time::second>(1.0),
+            duration: Time::new::<time::second>(1.0),
+        };
+        let (_, error) = sensor_errors(&state, &over_a_second);
+        state.attitude * ((over_a_second.velocity - error) / over_a_second.duration) + gravity(&state.position)
+            - coriolis
     }
 
     /// Updates the filter with the velocity of `fix`, if it has one and its gate doesn't reject it.
