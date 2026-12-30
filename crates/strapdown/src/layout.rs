@@ -21,10 +21,11 @@
 //! assert_eq!(bias.block.needed_by(), Some("barometer"));
 //! ```
 
-use nalgebra::SVector;
+use estimate::blocks::{Block, BlockPlace, Component, Label, Layout};
+use nalgebra::{RealField, SVector};
 
-use crate::state::Groups;
-use crate::{MeasurementKind, OutsideStates, SourceId};
+use crate::state::{Groups, blocks};
+use crate::{MeasurementKind, NavState, OutsideStates, SourceId};
 
 /// States that belong together, because they are one quantity along several axes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,18 +133,21 @@ pub struct StateRow {
 }
 
 /// The states of a block.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct BlockRows {
     block: StateBlock,
-    components: &'static [&'static str],
-    unit: &'static str,
+    components: &'static [Component],
 }
 
-const EARTH_FIXED: &[&str] = &["x", "y", "z"];
-const NORTH_EAST_DOWN: &[&str] = &["north", "east", "down"];
-const FORWARD_RIGHT_DOWN: &[&str] = &["forward", "right", "down"];
-/// Column by column, as in an [`ImuCalibration`](crate::ImuCalibration).
-const CALIBRATION: &[&str] = &[
+/// The components with these names, all in one unit.
+macro_rules! components {
+    ($unit:literal: $($name:literal),+) => {
+        &[$(Component::new($name, $unit)),+]
+    };
+}
+
+/// All of a calibration, column by column as in an [`ImuCalibration`](crate::ImuCalibration).
+const CALIBRATION: &[Component] = components!("":
     "forward by forward",
     "right by forward",
     "down by forward",
@@ -152,52 +156,63 @@ const CALIBRATION: &[&str] = &[
     "down by right",
     "forward by down",
     "right by down",
-    "down by down",
-];
+    "down by down"
+);
+/// Those on the diagonal of a calibration.
+const SCALES: &[Component] = components!("": "forward by forward", "right by right", "down by down");
+/// The others of a calibration.
+const MISALIGNMENTS: &[Component] = components!("":
+    "right by forward",
+    "down by forward",
+    "forward by right",
+    "down by right",
+    "forward by down",
+    "right by down"
+);
+/// What the states from outside are called if nobody said.
+const NAMELESS: &[Component] = &[Component::new("", ""); blocks::MOST_OUTSIDE as usize];
 
-const fn rows(block: StateBlock, components: &'static [&'static str], unit: &'static str) -> BlockRows {
-    BlockRows {
-        block,
-        components,
-        unit,
-    }
+const fn rows(block: StateBlock, components: &'static [Component]) -> BlockRows {
+    BlockRows { block, components }
 }
 
-/// The states that every [`NavState`](crate::NavState) has, with the first three blocks along these axes.
-const fn common(axes: &'static [&'static str]) -> [BlockRows; 5] {
-    [
-        rows(StateBlock::Position, axes, "m"),
-        rows(StateBlock::Velocity, axes, "m/s"),
-        rows(StateBlock::Attitude, axes, "rad"),
-        rows(StateBlock::AccelBias, FORWARD_RIGHT_DOWN, "m/s^2"),
-        rows(StateBlock::GyroBias, FORWARD_RIGHT_DOWN, "rad/s"),
-    ]
+/// The states that every [`NavState`] has, with the first three blocks along these axes.
+macro_rules! common {
+    ($($axis:literal),+) => {
+        [
+            rows(StateBlock::Position, components!("m": $($axis),+)),
+            rows(StateBlock::Velocity, components!("m/s": $($axis),+)),
+            rows(StateBlock::Attitude, components!("rad": $($axis),+)),
+            rows(StateBlock::AccelBias, components!("m/s^2": "forward", "right", "down")),
+            rows(StateBlock::GyroBias, components!("rad/s": "forward", "right", "down")),
+        ]
+    };
 }
 
-static ON_EARTH: [BlockRows; 5] = common(EARTH_FIXED);
-static IN_A_ROOM: [BlockRows; 5] = common(NORTH_EAST_DOWN);
+static ON_EARTH: [BlockRows; 5] = common!("x", "y", "z");
+static IN_A_ROOM: [BlockRows; 5] = common!("north", "east", "down");
 /// The order is that of the numbers in the planar filter's state.
 static ON_A_PLANE: [BlockRows; 7] = [
-    rows(StateBlock::Position, &["north", "east"], "m"),
-    rows(StateBlock::Heading, &["down"], "rad"),
-    rows(StateBlock::Velocity, &["forward", "right"], "m/s"),
-    rows(StateBlock::TurnRate, &["down"], "rad/s"),
-    rows(StateBlock::SpeedChange, &["forward", "right"], "m/s^2"),
-    rows(StateBlock::GyroBias, &["down"], "rad/s"),
-    rows(StateBlock::AccelBias, &["forward", "right"], "m/s^2"),
+    rows(StateBlock::Position, components!("m": "north", "east")),
+    rows(StateBlock::Heading, components!("rad": "down")),
+    rows(StateBlock::Velocity, components!("m/s": "forward", "right")),
+    rows(StateBlock::TurnRate, components!("rad/s": "down")),
+    rows(StateBlock::SpeedChange, components!("m/s^2": "forward", "right")),
+    rows(StateBlock::GyroBias, components!("rad/s": "down")),
+    rows(StateBlock::AccelBias, components!("m/s^2": "forward", "right")),
 ];
-/// The [extra states](crate::NavState#extra-states), in their order.
+/// The [extra states](NavState#extra-states), in their order.
 static EXTRA: [BlockRows; 10] = [
-    rows(StateBlock::BaroBias, &["up"], "m"),
-    rows(StateBlock::MagBias, FORWARD_RIGHT_DOWN, "T"),
-    rows(StateBlock::Wind, &["north", "east"], "m/s"),
-    rows(StateBlock::AccelCalibration, CALIBRATION, ""),
-    rows(StateBlock::GyroCalibration, CALIBRATION, ""),
-    rows(StateBlock::GnssLeverArm, FORWARD_RIGHT_DOWN, "m"),
-    rows(StateBlock::GnssError, NORTH_EAST_DOWN, "m"),
-    rows(StateBlock::OdometerScale, &["error"], ""),
-    rows(StateBlock::WaterCurrent, &["north", "east"], "m/s"),
-    rows(StateBlock::GnssDelay, &["delay"], "s"),
+    rows(StateBlock::BaroBias, components!("m": "up")),
+    rows(StateBlock::MagBias, components!("T": "forward", "right", "down")),
+    rows(StateBlock::Wind, components!("m/s": "north", "east")),
+    rows(StateBlock::AccelCalibration, CALIBRATION),
+    rows(StateBlock::GyroCalibration, CALIBRATION),
+    rows(StateBlock::GnssLeverArm, components!("m": "forward", "right", "down")),
+    rows(StateBlock::GnssError, components!("m": "north", "east", "down")),
+    rows(StateBlock::OdometerScale, components!("": "error")),
+    rows(StateBlock::WaterCurrent, components!("m/s": "north", "east")),
+    rows(StateBlock::GnssDelay, components!("s": "delay")),
 ];
 
 /// The states of a filter, in the order of its error state.
@@ -224,8 +239,8 @@ impl StateLayout {
         }
     }
 
-    /// That of a [`NavState`](crate::NavState) with the blocks of `list`, which is joined from the constants of
-    /// [`blocks`](crate::blocks) and known only when the program runs. `None` if the list names a block that there
+    /// That of a [`NavState`] with the blocks of `list`, which is joined from the constants of
+    /// [`blocks`] and known only when the program runs. `None` if the list names a block that there
     /// isn't, as [`STANDARD`](crate::blocks::STANDARD) does, which is no list.
     ///
     /// [`NavState::layout`](crate::NavState::layout) gives the same for a list in a type.
@@ -305,7 +320,7 @@ impl StateLayout {
         is_outside || self.blocks().any(|rows| rows.block == block)
     }
 
-    fn blocks(&self) -> impl Iterator<Item = &'static BlockRows> + use<> {
+    fn blocks(&self) -> impl Iterator<Item = BlockRows> + use<> {
         let groups = self.extra;
         let is_there = move |rows: &&BlockRows| match rows.block {
             StateBlock::BaroBias => groups.baro.is_some(),
@@ -322,27 +337,31 @@ impl StateLayout {
             StateBlock::WaterCurrent => groups.water_current.is_some(),
             _ => true,
         };
-        self.first.iter().chain(&EXTRA).filter(is_there)
+        let blocks = self.first.iter().chain(&EXTRA).filter(is_there);
+        blocks.map(move |rows| {
+            // Of a calibration, only the parts that are there.
+            let components = match rows.block {
+                StateBlock::AccelCalibration => groups.calibration_parts_of(false),
+                StateBlock::GyroCalibration => groups.calibration_parts_of(true),
+                _ => (true, true),
+            };
+            BlockRows {
+                block: rows.block,
+                components: match components {
+                    (true, false) => SCALES,
+                    (false, true) => MISALIGNMENTS,
+                    _ => rows.components,
+                },
+            }
+        })
     }
 
     /// Each state, the first one first.
     pub fn states(&self) -> impl Iterator<Item = StateRow> + use<> {
-        let groups = self.extra;
-        let states = self.blocks().flat_map(move |rows| {
-            let BlockRows { block, unit, .. } = rows;
-            // Of a calibration, only the numbers of the parts that are there.
-            let first = match block {
-                StateBlock::AccelCalibration => Some(0_usize),
-                StateBlock::GyroCalibration => Some(9),
-                _ => None,
-            };
-            let is_there = move |number: usize| {
-                first.is_none_or(|first| groups.calibration_element(first.saturating_add(number)).is_some())
-            };
-            let components = rows.components.iter().enumerate();
+        let states = self.blocks().flat_map(|BlockRows { block, components }| {
             components
-                .filter(move |(number, _)| is_there(*number))
-                .map(|(_, component)| (*block, *component, *unit))
+                .iter()
+                .map(move |component| (block, component.name, component.unit))
         });
         states
             .chain(self.outside_states())
@@ -395,6 +414,46 @@ impl StateLayout {
     /// The states of these blocks.
     pub(crate) fn select_blocks(&self, blocks: &[StateBlock]) -> StateSet {
         self.select(|state| blocks.contains(&state.block))
+    }
+}
+
+/// A block whose place gets the name of another.
+struct Unnamed;
+
+impl Label for Unnamed {
+    const NAME: &'static str = "";
+    const COMPONENTS: &'static [Component] = &[Component::new("", "")];
+}
+
+/// The same blocks for the tools of `estimate`, such as its error budgets, by the [names](StateBlock::name) of a
+/// [`StateBlock`]. The [states from outside](crate::outside) have no names here.
+///
+/// # Examples
+///
+/// ```
+/// use strapdown::NavState19;
+/// use strapdown::estimate::blocks::Layout;
+///
+/// let last = NavState19::<f64>::blocks().last().unwrap();
+/// assert_eq!((last.name, last.start, last.components.len()), ("magnetometer bias", 16, 3));
+/// ```
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> Layout for NavState<T, E, N, B> {
+    const BLOCKS: usize = Groups::chosen::<N, B>().blocks();
+
+    fn block_at(index: usize) -> Option<BlockPlace> {
+        let layout = Self::layout();
+        let count = layout.outside_states().count();
+        let outside = NAMELESS.get(..count).filter(|states| !states.is_empty());
+        let outside = outside.map(|components| rows(StateBlock::Outside(layout.outside.name), components));
+        let before = layout.blocks().chain(outside.clone()).take(index);
+        let start = before.fold(0_usize, |start, rows| start.saturating_add(rows.components.len()));
+        let BlockRows { block, components } = layout.blocks().chain(outside).nth(index)?;
+        // `estimate` lets nobody else make a place, but any that it made can be changed.
+        let mut place = Block::<Unnamed, SVector<f64, 1>>::block_at(0)?;
+        place.name = block.name();
+        place.start = start;
+        place.components = components;
+        Some(place)
     }
 }
 

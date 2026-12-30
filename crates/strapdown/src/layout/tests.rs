@@ -243,3 +243,34 @@ fn a_part_of_the_calibration_names_its_numbers() {
     );
     assert!(!layout.has(StateBlock::GyroBias));
 }
+
+/// `estimate` and strapdown must agree on where each state is.
+fn assert_blocks_match<const E: usize, const N: usize, const B: u32>() {
+    use estimate::blocks::Layout;
+
+    type State<const E: usize, const N: usize, const B: u32> = NavState<f64, E, N, B>;
+    assert_eq!(State::<E, N, B>::blocks().count(), State::<E, N, B>::BLOCKS);
+    let mut states = State::<E, N, B>::layout().states();
+    for block in State::<E, N, B>::blocks() {
+        for (offset, component) in block.components.iter().enumerate() {
+            let state = states.next().unwrap();
+            assert_eq!(state.index.checked_sub(block.start), Some(offset));
+            assert_eq!(
+                (state.block.name(), state.component, state.unit),
+                (block.name, component.name, component.unit)
+            );
+        }
+    }
+    assert_eq!(states.next(), None);
+}
+
+#[test]
+fn the_blocks_for_estimate_are_those_of_the_layout() {
+    use crate::blocks::{ACCEL_MISALIGNMENT, GNSS_ERROR, GYRO_SCALE, STANDARD, WIND, outside};
+
+    assert_blocks_match::<0, 15, STANDARD>();
+    assert_blocks_match::<24, 39, STANDARD>();
+    assert_blocks_match::<0, 9, 0>();
+    assert_blocks_match::<14, 23, { WIND | ACCEL_MISALIGNMENT | GYRO_SCALE | GNSS_ERROR }>();
+    assert_blocks_match::<5, 14, { GNSS_ERROR | outside(2) }>();
+}
