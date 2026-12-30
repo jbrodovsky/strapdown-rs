@@ -173,14 +173,19 @@ fn a_solution_that_makes_no_sense_is_refused() {
         covariance: -known.covariance,
         ..known
     };
+    // The lower triangle is that of an identity, and nothing above it goes with that.
+    let mut asymmetric = KnownSolution {
+        covariance: SMatrix::identity(),
+        ..known
+    };
+    asymmetric.covariance[(0, 8)] = 0.5;
+    let impossible = NavError::Invalid {
+        what: "covariance of a known solution",
+    };
     for (known, what) in [
         (not_finite, NavError::NonFinite { what: "known solution" }),
-        (
-            no_covariance,
-            NavError::Invalid {
-                what: "covariance of a known solution",
-            },
-        ),
+        (no_covariance, impossible),
+        (asymmetric, impossible),
     ] {
         let mut second = double(&start(10.0));
         let refused = second.take_solution(Micros(0), &known, &mut |_| panic!("no report"));
