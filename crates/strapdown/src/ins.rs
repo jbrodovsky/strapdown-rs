@@ -499,6 +499,7 @@ impl InsConfig {
 ///
 /// **Of each sensor, only four measurements can wait for the end of the gap.** Those that come after them are reported
 /// as unused, although they are the freshest. With a fix every 0.1 s, a gap of 1 s uses the first four.
+/// [`with_room_ahead`](Self::with_room_ahead) changes that number.
 ///
 /// # Levelling without fixes
 ///
@@ -669,7 +670,7 @@ impl InsConfig {
 /// # Ok::<(), strapdown::NavError>(())
 /// ```
 #[derive(Clone, Debug)]
-pub struct Ins<F, T, const E: usize, const N: usize, X = NoCustom, H = OnTime<F, T, E, N>> {
+pub struct Ins<F, T, const E: usize, const N: usize, X = NoCustom, H = OnTime<F, T, E, N>, const AHEAD: usize = 4> {
     /// The filter, and what is stored to take in late measurements.
     history: H,
     config: InsConfig,
@@ -682,7 +683,7 @@ pub struct Ins<F, T, const E: usize, const N: usize, X = NoCustom, H = OnTime<F,
     /// The gap in the IMU data that began at `current`, until the filter is across it.
     gap: Option<OpenGap>,
     /// Never holds a measurement from before `current`.
-    waiting: Waiting<X>,
+    waiting: Waiting<X, AHEAD>,
     /// Whether the vehicle stands, if the config asks for that.
     rest: Option<Rest>,
     /// Levels the state without fixes, if the config asks for that.
@@ -796,13 +797,39 @@ where
     }
 }
 
-impl<F, T, const E: usize, const N: usize, X, H> Ins<F, T, E, N, X, H>
+impl<F, T, const E: usize, const N: usize, X, H, const AHEAD: usize> Ins<F, T, E, N, X, H, AHEAD>
 where
     F: InsFilter<T, E, N>,
     T: RealField + Copy,
     X: CustomMeasurement<F, T>,
     H: History<F, T, E, N, X>,
 {
+    /// The same INS, but one in which `ROOM` measurements of each sensor can [wait](Self#events) for the IMU data that
+    /// cover them, and not four.
+    ///
+    /// A measurement waits only while it is stamped later than the newest IMU sample. Where the IMU is much faster
+    /// than every other sensor, two are enough, and each place less saves the size of seven measurements: 1.5 kB of the
+    /// 6 kB that four take. A longer [gap](Self#gaps-in-the-imu-data) in the IMU data needs more. With none, a measurement from after
+    /// the newest IMU sample is reported as unused.
+    ///
+    /// Call this last, after [`with_rollback`](Self::with_rollback) or
+    /// [`with_delayed_horizon`](Self::with_delayed_horizon), and before the first event: of measurements that wait
+    /// already, those for which there is no room are lost without a report.
+    pub fn with_room_ahead<const ROOM: usize>(self) -> Ins<F, T, E, N, X, H, ROOM> {
+        Ins {
+            history: self.history,
+            config: self.config,
+            current: self.current,
+            pending: self.pending,
+            previous: self.previous,
+            gap: self.gap,
+            waiting: self.waiting.with_room(),
+            rest: self.rest,
+            level: self.level,
+            filter: PhantomData,
+        }
+    }
+
     /// The mean of the filter at [`filter_time`](Self::filter_time).
     pub fn state(&self) -> NavState<T, E, N> {
         self.history.filter().mean()
@@ -1182,7 +1209,7 @@ where
     }
 }
 
-impl<F, T, const E: usize, const N: usize, X, H> Estimator for Ins<F, T, E, N, X, H>
+impl<F, T, const E: usize, const N: usize, X, H, const AHEAD: usize> Estimator for Ins<F, T, E, N, X, H, AHEAD>
 where
     F: InsFilter<T, E, N>,
     T: RealField + Copy,
@@ -1873,6 +1900,36 @@ mod tests {
         assert_eq!(summary(&reports), expected.concat());
         // The slots are free again.
         assert_eq!(handle_all(&mut ins, &[gnss(24_000)]), []);
+    }
+
+    #[test]
+    fn the_room_for_waiting_fixes_can_be_chosen() {
+        let mut ins = ins_with(config()).with_room_ahead::<2>();
+        handle_all(&mut ins, &[imu(10_000), gnss(13_000), gnss(16_000)]);
+        let reports = handle_all(&mut ins, &[gnss(12_000)]);
+        assert_eq!(summary(&reports), both(16_000, Outcome::Unused));
+        let reports = handle_all(&mut ins, &[imu(20_000)]);
+        let expected = [12_000, 13_000].map(|at| both(at, Outcome::Accepted));
+        assert_eq!(summary(&reports), expected.concat());
+    }
+
+    #[test]
+    fn what_waits_keeps_its_order_in_another_room() {
+        let mut ins = ins_with(config());
+        handle_all(&mut ins, &[imu(10_000), gnss(13_000), gnss(13_000), gnss(12_000)]);
+        let mut ins = ins.with_room_ahead::<3>();
+        let reports = handle_all(&mut ins, &[imu(20_000)]);
+        let expected = [12_000, 13_000, 13_000].map(|at| both(at, Outcome::Accepted));
+        assert_eq!(summary(&reports), expected.concat());
+    }
+
+    #[test]
+    fn without_room_a_fix_from_after_the_newest_sample_is_unused() {
+        let mut ins = ins_with(config()).with_room_ahead::<0>();
+        let reports = handle_all(&mut ins, &[imu(10_000), gnss(13_000)]);
+        assert_eq!(summary(&reports), both(13_000, Outcome::Unused));
+        let reports = handle_all(&mut ins, &[gnss(10_000)]);
+        assert_eq!(summary(&reports), both(10_000, Outcome::Accepted));
     }
 
     #[test]

@@ -121,73 +121,117 @@ impl<X> Stamped<X> {
     pub(super) fn report_unused(&self, report: &mut dyn FnMut(MeasurementReport)) {
         self.reports([None; 2]).into_iter().flatten().for_each(report);
     }
+}
 
-    /// Whether `other` is from the same sensor. All position fixes count as one, and so do all velocity fixes
-    /// and all custom measurements.
-    fn has_the_sensor_of(&self, other: &Self) -> bool {
-        mem::discriminant(&self.measurement) == mem::discriminant(&other.measurement)
+impl<X> Measurement<X> {
+    /// The row of [`Waiting`] for the sensor of this measurement. All position fixes count as one sensor, and so do all
+    /// velocity fixes and all custom measurements. What the INS makes itself never waits, and has no row.
+    const fn row(&self) -> Option<usize> {
+        match self {
+            Self::Gnss(_) => Some(0),
+            Self::Baro(_) => Some(1),
+            Self::Mag(_) => Some(2),
+            Self::Airspeed { .. } => Some(3),
+            Self::Position(_) => Some(4),
+            Self::Velocity(_) => Some(5),
+            Self::Custom { .. } => Some(6),
+            Self::Standing(_) | Self::Gravity(_) => None,
+        }
     }
 }
 
-/// How many measurements of one sensor can wait.
-const PER_SENSOR: usize = 4;
+/// The sensors whose measurements can wait: as many as [`Measurement::row`] has rows.
+const SENSORS: usize = 7;
 
-/// Measurements from later than the current time, until there are IMU data that cover them: up to
-/// [`PER_SENSOR`] of each sensor, so that a fast one leaves room for the others.
+/// A measurement that waits, and the how-manieth it was to come.
+#[derive(Clone, Copy, Debug)]
+struct Arrived<X> {
+    stamped: Stamped<X>,
+    arrival: u64,
+}
+
+impl<X> Arrived<X> {
+    /// Orders by the stamp, and those with the same stamp as they came.
+    const fn order(&self) -> (Micros, u64) {
+        (self.stamped.measured_at, self.arrival)
+    }
+}
+
+/// Measurements from later than the current time, until there are IMU data that cover them: up to `AHEAD` of each
+/// sensor, so that a fast one leaves room for the others.
 ///
 /// When a sensor has too many, the one with the latest stamp goes, not the oldest. The oldest is the
 /// next to be fused, while one stamped far ahead by mistake is never the oldest: a few of those
 /// would fill every slot and keep out all good ones.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct Waiting<X> {
-    /// In the order in which they came, with the free slots at the end. There are enough for all six sensors, and
-    /// one for a measurement that is one too many.
-    slots: [Option<Stamped<X>>; 7 * PER_SENSOR + 1],
+pub(super) struct Waiting<X, const AHEAD: usize> {
+    /// A row for each sensor, in no order.
+    slots: [[Option<Arrived<X>>; AHEAD]; SENSORS],
+    /// How many measurements have come to wait.
+    arrivals: u64,
 }
 
-impl<X> Default for Waiting<X> {
+impl<X, const AHEAD: usize> Default for Waiting<X, AHEAD> {
     fn default() -> Self {
         Self {
-            slots: [const { None }; 7 * PER_SENSOR + 1],
+            slots: [const { [const { None }; AHEAD] }; SENSORS],
+            arrivals: 0,
         }
     }
 }
 
-impl<X: Copy> Waiting<X> {
-    /// Adds a measurement. If its sensor now has five, the latest of them is removed and returned.
+impl<X: Copy, const AHEAD: usize> Waiting<X, AHEAD> {
+    /// Adds a measurement. If its sensor then has one too many, the latest of them is removed and returned: of two
+    /// with the same stamp, the one that came last.
     pub(super) fn insert(&mut self, stamped: Stamped<X>) -> Option<Stamped<X>> {
-        let Some(free) = self.slots.iter_mut().find(|slot| slot.is_none()) else {
+        let Some(row) = stamped.measurement.row().and_then(|row| self.slots.get_mut(row)) else {
             return Some(stamped);
         };
-        *free = Some(stamped);
-        let of_its_sensor = || self.waiting().filter(|(_, other)| other.has_the_sensor_of(&stamped));
-        if of_its_sensor().count() <= PER_SENSOR {
+        let arrived = Arrived {
+            stamped,
+            arrival: self.arrivals,
+        };
+        self.arrivals = self.arrivals.wrapping_add(1);
+        if let Some(free) = row.iter_mut().find(|slot| slot.is_none()) {
+            *free = Some(arrived);
             return None;
         }
-        let (latest, _) = of_its_sensor().max_by_key(|(_, other)| other.measured_at)?;
-        self.remove(latest)
+        let latest = row.iter_mut().flatten().max_by_key(|other| other.order());
+        match latest {
+            Some(latest) if latest.order() > arrived.order() => Some(mem::replace(latest, arrived).stamped),
+            _ => Some(stamped),
+        }
     }
 
     /// Removes and returns the oldest measurement, if it is no later than `time`. Of several with the same stamp, it
     /// is the one that came first.
     pub(super) fn take_oldest_until(&mut self, time: Micros) -> Option<Stamped<X>> {
-        let (oldest, stamped) = self.waiting().min_by_key(|(_, stamped)| stamped.measured_at)?;
-        if stamped.measured_at > time {
+        let waiting = self.slots.iter_mut().flatten();
+        let oldest = waiting
+            .filter(|slot| slot.is_some())
+            .min_by_key(|slot| slot.as_ref().map(Arrived::order))?;
+        if oldest.as_ref()?.stamped.measured_at > time {
             return None;
         }
-        self.remove(oldest)
+        oldest.take().map(|arrived| arrived.stamped)
     }
 
-    /// The measurements in the order in which they came, each with the index of its slot.
-    fn waiting(&self) -> impl Iterator<Item = (usize, &Stamped<X>)> {
-        let slots = self.slots.iter().enumerate();
-        slots.filter_map(|(index, slot)| Some((index, slot.as_ref()?)))
+    /// The same measurements with room for `OTHER` of each sensor, as if they had come there in the same order. What
+    /// has no room there is lost.
+    pub(super) fn with_room<const OTHER: usize>(mut self) -> Waiting<X, OTHER> {
+        let mut other = Waiting::default();
+        while let Some(stamped) = self.take_first_to_come() {
+            other.insert(stamped);
+        }
+        other
     }
 
-    /// Empties a slot and moves the ones after it up.
-    fn remove(&mut self, index: usize) -> Option<Stamped<X>> {
-        let from_there = self.slots.get_mut(index..)?;
-        from_there.rotate_left(1);
-        from_there.last_mut()?.take()
+    /// Removes and returns the measurement that came first.
+    fn take_first_to_come(&mut self) -> Option<Stamped<X>> {
+        let waiting = self.slots.iter_mut().flatten();
+        let first = waiting
+            .filter(|slot| slot.is_some())
+            .min_by_key(|slot| slot.as_ref().map(|arrived| arrived.arrival))?;
+        first.take().map(|arrived| arrived.stamped)
     }
 }

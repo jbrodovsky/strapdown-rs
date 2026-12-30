@@ -271,6 +271,25 @@ fn samples_are_late_or_in_a_gap_as_fixes_are() {
 
 /// Four of each sensor can wait, however many of another there are.
 #[test]
+fn a_smaller_room_is_one_for_each_sensor_too() {
+    let mut ins = aided_with(aided_config()).with_room_ahead::<1>();
+    handle_all(&mut ins, &[imu(10_000)]);
+    let first_of_each = [mag(11_000, 0.0), baro(12_000, 0.0), gnss(13_000)];
+    assert_eq!(handle_all(&mut ins, &first_of_each), []);
+    let dropped = summary(&handle_all(&mut ins, &[baro(14_000, 0.0)]));
+    assert_eq!(dropped, [(14_000, HEIGHT, Outcome::Unused)]);
+    let accepted = summary(&handle_all(&mut ins, &[imu(20_000)]));
+    let expected = [
+        Vec::from([
+            (11_000, HEADING, Outcome::Accepted),
+            (12_000, HEIGHT, Outcome::Accepted),
+        ]),
+        both(13_000, Outcome::Accepted).to_vec(),
+    ];
+    assert_eq!(accepted, expected.concat());
+}
+
+#[test]
 fn a_fast_sensor_keeps_no_other_from_waiting() {
     let mut ins = aided_with(aided_config());
     handle_all(&mut ins, &[imu(10_000)]);
