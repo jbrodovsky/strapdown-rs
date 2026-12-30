@@ -114,7 +114,7 @@ impl Rest {
 
     /// What the filter is to integrate instead of what the IMU `measured`, if the state is held: what an IMU at rest in
     /// `state` reads. The rest is withheld.
-    pub(super) fn hold_back<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+    pub(super) fn hold_back<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
         &mut self,
         measured: &ImuIncrement,
         state: &NavState<T, E, N, B>,
@@ -178,7 +178,7 @@ impl Rest {
 }
 
 /// What the IMU of a vehicle that stands in `state` would read over the interval of `measured`.
-pub(super) fn increment_at_rest<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+pub(super) fn increment_at_rest<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
     state: &NavState<T, E, N, B>,
     measured: &ImuIncrement,
 ) -> ImuIncrement {
@@ -205,7 +205,7 @@ fn miscalibrated(calibration: &Matrix3<f64>, calibrated: &Vector3<f64>) -> Vecto
 }
 
 /// The model of the velocity of a vehicle that stands in `state`. What it measures is zero.
-pub(super) fn standing_velocity<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+pub(super) fn standing_velocity<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
     state: &NavState<T, E, N, B>,
 ) -> Result<VelocityModel<T>, NavError> {
     let deviations = [Velocity::new::<meter_per_second>(STANDING_SPEED).value; 3];
@@ -234,13 +234,13 @@ impl<T: RealField + Copy> RestModel<T> {
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> MeasurementModel<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> MeasurementModel<NavState<T, E, N, B>>
     for RestModel<T>
 {
     type Z = SVector<T, 6>;
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> GaussianMeasurement<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> GaussianMeasurement<NavState<T, E, N, B>>
     for RestModel<T>
 {
     fn observe(&self, state: &NavState<T, E, N, B>) -> SVector<T, 6> {
@@ -263,7 +263,7 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> Gaussian
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> LinearizeMeasurement<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> LinearizeMeasurement<NavState<T, E, N, B>>
     for RestModel<T>
 {
     fn observation_jacobian(&self, state: &NavState<T, E, N, B>) -> Result<SMatrix<T, 6, N>, FilterError> {
@@ -318,7 +318,7 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> Lineariz
 ///
 /// The gates ask the same about the velocity, but a filter that goes back for late measurements only says later what they decided.
 /// `limits` are how far off the two may be.
-pub(super) fn is_believable<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+pub(super) fn is_believable<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
     state: &NavState<T, E, N, B>,
     covariance: &SMatrix<T, N, N>,
     means: &ImuMeans,

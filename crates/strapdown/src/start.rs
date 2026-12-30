@@ -344,7 +344,7 @@ impl StartState {
     }
 
     /// As [`mean`](Self::mean), for a state with a [list of blocks](crate::blocks).
-    pub fn mean_with_blocks<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+    pub fn mean_with_blocks<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
         &self,
     ) -> NavState<T, E, N, B> {
         let () = NavState::<T, E, N, B>::DIMENSIONS_AGREE;
@@ -400,7 +400,7 @@ impl StartState {
     /// # Errors
     ///
     /// Those of [`covariance_with`](Self::covariance_with).
-    pub fn covariance_with_blocks<T: RealField + Copy, const N: usize, const B: u16>(
+    pub fn covariance_with_blocks<T: RealField + Copy, const N: usize, const B: u32>(
         &self,
         calibration: &CalibrationSigmas,
     ) -> Result<SMatrix<T, N, N>, NavError> {

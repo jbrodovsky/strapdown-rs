@@ -115,7 +115,7 @@ impl Verdict {
 }
 
 /// Fuses `stamped`, which is from the time of the filter.
-fn fuse<F, T, const E: usize, const N: usize, const B: u16, X>(
+fn fuse<F, T, const E: usize, const N: usize, const B: u32, X>(
     filter: &mut GatedFilter<F, T, E, N>,
     config: &InsConfig,
     stamped: &Stamped<X>,
@@ -156,7 +156,7 @@ impl<F, T, const E: usize, const N: usize> OnTime<F, T, E, N> {
     }
 }
 
-impl<F, T, const E: usize, const N: usize, const B: u16, X> sealed::Keeper<F, T, E, N, X> for OnTime<F, T, E, N>
+impl<F, T, const E: usize, const N: usize, const B: u32, X> sealed::Keeper<F, T, E, N, X> for OnTime<F, T, E, N>
 where
     F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
@@ -220,7 +220,7 @@ impl<X> InsModels<X> {
     }
 }
 
-impl<F, T, const E: usize, const N: usize, const B: u16, X> Models<GatedFilter<F, T, E, N>> for InsModels<X>
+impl<F, T, const E: usize, const N: usize, const B: u32, X> Models<GatedFilter<F, T, E, N>> for InsModels<X>
 where
     F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
@@ -240,7 +240,7 @@ where
     }
 }
 
-impl<F, T, const E: usize, const N: usize, const B: u16, X> SplitInput<GatedFilter<F, T, E, N>, Micros> for InsModels<X>
+impl<F, T, const E: usize, const N: usize, const B: u32, X> SplitInput<GatedFilter<F, T, E, N>, Micros> for InsModels<X>
 where
     F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
@@ -262,7 +262,7 @@ where
     }
 }
 
-impl<F, T, const E: usize, const N: usize, const B: u16, X> PropagateEstimate<GatedFilter<F, T, E, N>> for InsModels<X>
+impl<F, T, const E: usize, const N: usize, const B: u32, X> PropagateEstimate<GatedFilter<F, T, E, N>> for InsModels<X>
 where
     F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
@@ -297,7 +297,7 @@ where
     InsModels<X>: Models<GatedFilter<F, T, E, N>, Input = Step, Measurement = Stamped<X>>,
     X: Clone + Debug;
 
-impl<F, T, const E: usize, const N: usize, const B: u16, const STEPS: usize, X> WithRollback<F, T, E, N, STEPS, X>
+impl<F, T, const E: usize, const N: usize, const B: u32, const STEPS: usize, X> WithRollback<F, T, E, N, STEPS, X>
 where
     F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
@@ -308,7 +308,7 @@ where
     }
 }
 
-impl<F, T, const E: usize, const N: usize, const B: u16, const STEPS: usize, X> sealed::Keeper<F, T, E, N, X>
+impl<F, T, const E: usize, const N: usize, const B: u32, const STEPS: usize, X> sealed::Keeper<F, T, E, N, X>
     for WithRollback<F, T, E, N, STEPS, X>
 where
     F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
@@ -384,7 +384,7 @@ where
     InsModels<X>: Models<GatedFilter<F, T, E, N>, Input = Step, Measurement = Stamped<X>>,
     X: Clone + Debug;
 
-impl<F, T, const E: usize, const N: usize, const B: u16, const STEPS: usize, const WAITING: usize, X>
+impl<F, T, const E: usize, const N: usize, const B: u32, const STEPS: usize, const WAITING: usize, X>
     WithDelayedHorizon<F, T, E, N, STEPS, WAITING, X>
 where
     F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
@@ -397,7 +397,7 @@ where
     }
 }
 
-impl<F, T, const E: usize, const N: usize, const B: u16, const STEPS: usize, const WAITING: usize, X>
+impl<F, T, const E: usize, const N: usize, const B: u32, const STEPS: usize, const WAITING: usize, X>
     sealed::Keeper<F, T, E, N, X> for WithDelayedHorizon<F, T, E, N, STEPS, WAITING, X>
 where
     F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
