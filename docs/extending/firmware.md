@@ -50,20 +50,20 @@ crates/strapdown-footprint/measure.sh
 That builds a firmware for each row, runs it, and writes `footprint.md` and `footprint.json` into `target/footprint`. CI
 keeps both as the artifact `footprint` of the job "Cost on a Cortex-M7". These are the numbers of 30 December 2026:
 
-| INS | Error state | Late measurements | Mean step, million instructions | Worst step | Of 1.92 million | Flash, kB | Navigation, kB | Stack to start, kB | Stack to step, kB |
-| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | `f64` | on time | 0.06 | 0.56 | 29 % | 188 | 11 | 21 | 71 |
-| 1 | `f64` | delayed horizon | 0.06 | 0.58 | 30 % | 204 | 23 | 32 | 83 |
-| 1 | `f32` | on time | 0.04 | 0.39 | 20 % | 183 | 10 | 15 | 43 |
-| 1 | `f32` | delayed horizon | 0.05 | 0.41 | 21 % | 198 | 20 | 22 | 48 |
-| 2 | `f64` | on time | 0.13 | 1.17 | 61 % | 204 | 23 | 99 | 72 |
-| 2 | `f64` | delayed horizon | 0.14 | 1.18 | 61 % | 221 | 46 | 189 | 83 |
-| 2 | `f32` | on time | 0.09 | 0.85 | 44 % | 200 | 20 | 89 | 45 |
-| 2 | `f32` | delayed horizon | 0.10 | 0.85 | 44 % | 218 | 41 | 170 | 50 |
-| 3 | `f64` | on time | 0.19 | 1.75 | 91 % | 206 | 34 | 188 | 72 |
-| 3 | `f64` | delayed horizon | 0.21 | 1.77 | 92 % | 224 | 69 | 380 | 83 |
-| 3 | `f32` | on time | 0.14 | 1.28 | 66 % | 203 | 29 | 164 | 45 |
-| 3 | `f32` | delayed horizon | 0.16 | 1.27 | 66 % | 220 | 61 | 336 | 50 |
+| INS | Error state | Late measurements | Mean step, million instructions | Worst step | Of 1.92 million | Flash, kB | Navigation, kB | Held, kB | Stack to start, kB | Stack to step, kB | RAM of 512 kB |
+| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | `f64` | on time | 0.06 | 0.56 | 29 % | 187 | 11 | 21 | 21 | 71 | 18 % |
+| 1 | `f64` | delayed horizon | 0.06 | 0.58 | 30 % | 204 | 23 | 44 | 32 | 83 | 25 % |
+| 1 | `f32` | on time | 0.04 | 0.39 | 20 % | 182 | 10 | 18 | 15 | 43 | 12 % |
+| 1 | `f32` | delayed horizon | 0.05 | 0.41 | 21 % | 198 | 20 | 39 | 22 | 48 | 17 % |
+| 2 | `f64` | on time | 0.13 | 1.17 | 61 % | 203 | 23 | 45 | 99 | 72 | 28 % |
+| 2 | `f64` | delayed horizon | 0.14 | 1.18 | 61 % | 221 | 46 | 91 | 189 | 83 | 55 % |
+| 2 | `f32` | on time | 0.09 | 0.85 | 44 % | 200 | 20 | 38 | 89 | 45 | 25 % |
+| 2 | `f32` | delayed horizon | 0.10 | 0.85 | 44 % | 217 | 41 | 80 | 170 | 50 | 49 % |
+| 3 | `f64` | on time | 0.19 | 1.75 | 91 % | 205 | 34 | 68 | 188 | 72 | 50 % |
+| 3 | `f64` | delayed horizon | 0.21 | 1.77 | 92 % | 223 | 69 | 137 | 380 | 83 | 101 % |
+| 3 | `f32` | on time | 0.14 | 1.28 | 66 % | 202 | 29 | 58 | 164 | 45 | 43 % |
+| 3 | `f32` | delayed horizon | 0.16 | 1.27 | 66 % | 219 | 61 | 121 | 336 | 50 | 89 % |
 
 - **The worst step** is the one with a fix, a pressure and a magnetic field at once. An STM32H7 at 480 MHz has 1.92 million
   cycles for a step of 4 ms. QEMU counts instructions and not cycles: a Cortex-M7 does up to two instructions in a cycle,
