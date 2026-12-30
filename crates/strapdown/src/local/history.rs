@@ -16,7 +16,8 @@ use super::gated::GatedFilter;
 use super::list::List;
 use super::waiting::{Aid, Stamped};
 use crate::ins::GateDecision;
-use crate::{AccelNoise, AngularRate, Body, GyroNoise, Micros, Motion, NavError, Vec3};
+use crate::process::ImuNoise;
+use crate::{AngularRate, Body, Micros, Motion, NavError, Vec3};
 
 /// How late a measurement may be.
 pub(super) const LATEST: Micros = Micros(500_000);
@@ -29,13 +30,6 @@ const SNAPSHOTS: usize = 12;
 const STEPS: usize = 256;
 /// Enough for 450 measurements per second.
 const STOPS: usize = 256;
-
-/// The noise of a step, which is larger in a gap. How the biases change is always the same, so the filter knows that.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct ImuNoise {
-    pub(super) accel: AccelNoise,
-    pub(super) gyro: GyroNoise,
-}
 
 /// The motion over a while, with what the filter has to know of it.
 #[derive(Clone, Copy, Debug, PartialEq)]
