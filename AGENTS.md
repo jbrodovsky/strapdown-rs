@@ -1,6 +1,6 @@
 # Repository guidelines
 
-This is the `v2` branch: a rewrite of strapdown, in development. v1 lives on `main`. Read the
+strapdown is a toolkit for inertial navigation, not released yet. This is version 2, a rewrite of what is in `attic/`. Read the
 [design](docs/superpowers/specs/2026-12-21-strapdown-v2-design.md) before changing anything.
 Stage 1 is planned in [docs/superpowers/plans](docs/superpowers/plans/).
 
@@ -29,8 +29,9 @@ Stage 1 is planned in [docs/superpowers/plans](docs/superpowers/plans/).
   the log, and that knows nothing of Rerun.
 - `docs/` and `mkdocs.yml`: the user guide, and in `docs/superpowers/` the design and plans, which aren't part of it. The
   guide quotes the examples between `// --8<-- [start:name]` and `[end:name]`, and their output: if one changes, run it
-  again and bring its page up to date. `papers/`: paper sources; their scripts need code on `main`.
-- `attic/`: v1 as it was, to refer back to. Nothing builds, tests or publishes it.
+  again and bring its page up to date. `papers/`: paper sources, written with version 1; their scripts read
+  its results.
+- `attic/`: v1 as it was, to refer back to, and in `attic/papers/joss/` its paper. Nothing builds, tests or publishes it.
 
 ## Commands
 
@@ -91,8 +92,7 @@ that shows a location.
 
 ## Branches and commits
 
-- Feature branches are named `v2-<feature>` and go into `v2` by pull request. Nothing here
-  targets `main`.
+- Work on a branch and bring it into `main` by pull request.
 - Commit subjects are short, imperative and plain. Commit messages carry no attribution lines.
 - `gh` must be 2.71 or newer. Older versions fail on `gh pr view` and leave the body unchanged on
   `gh pr edit`.

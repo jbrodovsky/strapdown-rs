@@ -1,6 +1,6 @@
 ---
 name: Question / support
-about: Ask how to use strapdown-rs, or whether it can do something
+about: Ask how to use strapdown, or whether it can do something
 labels: question
 ---
 

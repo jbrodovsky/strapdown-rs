@@ -4,7 +4,7 @@ name: CI
 # still get CI.
 on:
   push:
-    branches: [v2, main]
+    branches: [main]
   pull_request:
   # publish.yml runs these jobs before it publishes.
   workflow_call:

@@ -4,7 +4,9 @@
 > and `publish = false` in the three crates.
 >
 > It is a Cargo workspace of its own, so it still builds from this folder: `cd attic && cargo test`. That
-> fetches Rust 1.91, and all of it needs a C compiler and CMake. Everything below is v1's own README.
+> fetches Rust 1.91, and all of it needs a C compiler and CMake. The user guide's address now shows the guide of the new
+> version: `mdbook serve attic/book` shows v1's. The paper about it is in
+> [`papers/joss/`](papers/joss/). Everything below is v1's own README.
 
 # strapdown-rs
 

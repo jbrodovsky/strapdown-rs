@@ -2,8 +2,8 @@
 
 Inertial navigation in the Earth-centred, Earth-fixed frame. `no_std`.
 
-This crate is part of strapdown v2, which is in development on the `v2` branch of
-[strapdown-rs](https://github.com/jbrodovsky/strapdown-rs). So far it has time (`Micros`), vectors
+This crate is part of
+[strapdown-rs](https://github.com/jbrodovsky/strapdown-rs). It has time (`Micros`), vectors
 that carry their reference frame and what they measure in the type (`Vec3`), covariances that do the
 same (`Covariance`), rotations that carry their frames (`Rot`), attitudes from roll, pitch and heading
 (`RollPitchHeading`), the WGS84 Earth model (`Geodetic`, `gravity`), the 1976 standard atmosphere

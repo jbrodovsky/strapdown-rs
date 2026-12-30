@@ -4,7 +4,7 @@ name: Publish
 # Creating a release on GitHub with a new tag pushes the tag, so that works too. Run by hand, it runs CI, which packages
 # the crates, and uploads nothing.
 #
-# The tags start with `strapdown-` because v1 has plain ones, and `v0.2.0` and `v0.3.0` are taken.
+# The tags start with `strapdown-` because version 1 had plain ones, and `v0.2.0` and `v0.3.0` are taken.
 #
 # crates.io trusts this file by name, this repository and the `release` environment (Trusted Publishing), so no API token
 # is stored. Renaming the file or the environment breaks publishing until the settings of each crate on crates.io are
