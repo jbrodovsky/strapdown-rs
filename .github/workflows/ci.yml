@@ -111,6 +111,23 @@ jobs:
       - run: rustup show
       - run: crates/strapdown-firmware/same-bits.sh
 
+  footprint:
+    name: Cost on a Cortex-M7
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install --yes qemu-system-arm
+      - run: rustup show
+      - run: crates/strapdown-footprint/measure.sh
+      - run: cat target/footprint/footprint.md >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: footprint
+          path: |
+            target/footprint/footprint.json
+            target/footprint/footprint.md
+
   no-c:
     name: No C toolchain
     runs-on: ubuntu-latest

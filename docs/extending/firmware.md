@@ -36,3 +36,48 @@ Two things can change that:
   tried.
 
 The Aerosonde isn't in this flight.
+
+## What it costs
+
+CI measures the navigation alone, without the simulator, on the same emulated Cortex-M7. A vehicle stands still for 5 s
+with a GNSS receiver at 5 Hz, a barometer at 25 Hz and a magnetometer at 10 Hz. Each INS is an EKF with 19 states, and one
+step is all that the sensors measured in 4 ms. With two or three IMUs, a `RedundantIns` runs an INS for each.
+
+```bash
+crates/strapdown-footprint/measure.sh
+```
+
+That builds a firmware for each row, runs it, and writes `footprint.md` and `footprint.json` into `target/footprint`. CI
+keeps both as the artifact `footprint` of the job "Cost on a Cortex-M7". These are the numbers of 30 December 2026:
+
+| INS | Error state | Late measurements | Mean step, million instructions | Worst step | Of 1.92 million | Flash, kB | Navigation, kB | Stack to start, kB | Stack to step, kB |
+| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | `f64` | on time | 0.06 | 0.56 | 29 % | 188 | 11 | 21 | 71 |
+| 1 | `f64` | delayed horizon | 0.06 | 0.58 | 30 % | 204 | 23 | 32 | 83 |
+| 1 | `f32` | on time | 0.04 | 0.39 | 20 % | 183 | 10 | 15 | 43 |
+| 1 | `f32` | delayed horizon | 0.05 | 0.41 | 21 % | 198 | 20 | 22 | 48 |
+| 2 | `f64` | on time | 0.13 | 1.17 | 61 % | 204 | 23 | 99 | 72 |
+| 2 | `f64` | delayed horizon | 0.14 | 1.18 | 61 % | 221 | 46 | 189 | 83 |
+| 2 | `f32` | on time | 0.09 | 0.85 | 44 % | 200 | 20 | 89 | 45 |
+| 2 | `f32` | delayed horizon | 0.10 | 0.85 | 44 % | 218 | 41 | 170 | 50 |
+| 3 | `f64` | on time | 0.19 | 1.75 | 91 % | 206 | 34 | 188 | 72 |
+| 3 | `f64` | delayed horizon | 0.21 | 1.77 | 92 % | 224 | 69 | 380 | 83 |
+| 3 | `f32` | on time | 0.14 | 1.28 | 66 % | 203 | 29 | 164 | 45 |
+| 3 | `f32` | delayed horizon | 0.16 | 1.27 | 66 % | 220 | 61 | 336 | 50 |
+
+- **The worst step** is the one with a fix, a pressure and a magnetic field at once. An STM32H7 at 480 MHz has 1.92 million
+  cycles for a step of 4 ms. QEMU counts instructions and not cycles: a Cortex-M7 does up to two instructions in a cycle,
+  and takes many cycles for a division or for memory that isn't in its cache. So this is a comparison and no promise.
+- **The flash** is that of the firmware less the 17 kB of one that makes the same measurements and doesn't navigate.
+  It is built as fast code (`opt-level = 3` with link-time optimisation, the profile `firmware` of the workspace).
+- **The navigation** is `size_of` all INS together: what a firmware keeps in a static.
+- **The stack** is what was used beyond that, found by painting it. A step needs the same for one INS as for three, as
+  they take turns. **The start needs more than a step once there are several,** because each INS is built on the stack and
+  moved into the `RedundantIns`. With three INS and a delayed horizon that is 380 kB, which is most of the 512 kB of
+  the largest block of RAM of an STM32H743.
+- **`f32` for the error state** saves a third of the instructions and more of the stack of a step, and little of the
+  flash and of the navigation itself.
+- **A delayed horizon** doubles the bytes of an INS. It moves the cost of a fix to a later step and doesn't raise the worst
+  one.
+
+The report also lists the flash by crate and the ten largest symbols of the smallest and the largest firmware.

@@ -1,0 +1,244 @@
+"""Turns the runs of measure.sh into footprint.json and footprint.md.
+
+For each firmware, the folder of the runs has its ELF file and what it wrote on the emulated Cortex-M7. The sizes of the
+flash and of the static RAM are read from the ELF file, and the rest from what the firmware measured itself.
+"""
+
+import json
+import struct
+import sys
+from collections import Counter
+from pathlib import Path
+
+# An STM32H743 at 480 MHz, with a loop at 250 Hz.
+BUDGET = {
+    "flash_bytes": 2 * 1024 * 1024,
+    # Its largest block of RAM. All blocks together are 1 MB.
+    "ram_bytes": 512 * 1024,
+    "cycles_per_step": 1_920_000,
+}
+# The firmware without navigation: what it needs is the measurement itself.
+NOTHING = "none"
+FLASH_SECTIONS = (".vector_table", ".text", ".rodata", ".data")
+ORDER = [
+    f"{imus}-{number}-{history}"
+    for imus in ("one", "two", "three")
+    for number in ("f64", "f32")
+    for history in ("on-time", "delayed-horizon")
+]
+SECTION_HAS_BYTES_OF_PROGRAM = 0x2
+SYMBOL_IS_OBJECT_OR_FUNCTION = (1, 2)
+
+
+def read_elf(path):
+    """The sizes of the sections that take memory, and the symbols with a size, of a 32-bit little-endian ELF file."""
+    data = path.read_bytes()
+    if data[:6] != b"\x7fELF\x01\x01":
+        raise ValueError(f"{path} is no 32-bit little-endian ELF file")
+    (table,) = struct.unpack_from("<I", data, 0x20)
+    entry_size, count, names_index = struct.unpack_from("<HHH", data, 0x2E)
+    headers = [struct.unpack_from("<10I", data, table + index * entry_size) for index in range(count)]
+
+    def text(strings, offset):
+        start = strings[4] + offset
+        return data[start : data.index(b"\0", start)].decode()
+
+    names = [text(headers[names_index], header[0]) for header in headers]
+    sections = {
+        name: header[5] for name, header in zip(names, headers) if header[2] & SECTION_HAS_BYTES_OF_PROGRAM and header[5]
+    }
+    symbols = []
+    for header in headers:
+        if header[1] != 2:
+            continue
+        for index in range(header[5] // 16):
+            name, _, size, info, _, section = struct.unpack_from("<IIIBBH", data, header[4] + index * 16)
+            if size and info & 0xF in SYMBOL_IS_OBJECT_OR_FUNCTION and section < count:
+                symbols.append((text(headers[header[6]], name), size, names[section]))
+    return sections, symbols
+
+
+def identifiers(symbol):
+    """The crates of a symbol that rustc mangled, and the names of its path up to the first generic argument.
+
+    This reads enough of the mangling to say where a symbol is from. It is no demangler.
+    """
+    if not symbol.startswith("_R"):
+        return [], [symbol]
+    crates, path, names, index, in_path = [], [], [], 2, True
+    while index < len(symbol):
+        letter = symbol[index]
+        if letter.isdigit():
+            end = index
+            while end < len(symbol) and symbol[end].isdigit():
+                end += 1
+            length = int(symbol[index:end])
+            end += symbol[end : end + 1] == "_"
+            name = symbol[end : end + length]
+            if symbol[index - 1] == "_" and "Cs" in symbol[max(0, index - 16) : index]:
+                crates.append(name)
+            names.append(name)
+            if in_path:
+                path.append(name)
+            index = end + length
+        elif letter in "sB" or symbol.startswith("Cs", index) or (letter == "K" and not symbol.startswith("KB", index)):
+            # A number that tells two of a name apart, a reference to an earlier part, the hash of a crate, or a constant.
+            end = symbol.find("_", index)
+            index = len(symbol) if end < 0 else end + 1
+        else:
+            if letter == "I" and path:
+                in_path = False
+            index += 1
+    # A method of an impl for a generic type has its name after the type, before the crate that put it together.
+    rest = names[len(path) :]
+    if len(crates) > 1 and rest and rest[-1] == crates[-1]:
+        rest = rest[:-1]
+    is_impl = symbol.startswith(("_RNvX", "_RNvM", "_RINvX", "_RINvM"))
+    if is_impl and rest and rest[-1] not in path:
+        path += ["..", rest[-1]]
+    return crates, path
+
+
+def owner(symbol):
+    """The crate that a symbol is counted for: where its code was written, not where it was put together."""
+    crates, _ = identifiers(symbol)
+    return crates[0] if crates else "other"
+
+
+def short(symbol):
+    return "::".join(identifiers(symbol)[1])
+
+
+def read_run(path):
+    """What a firmware wrote: lines of a name and numbers."""
+    run = {}
+    for line in path.read_text().splitlines():
+        words = line.split()
+        if len(words) < 2:
+            continue
+        if words[0] == "configuration":
+            run["imus"], run["number"], run["history"] = int(words[1]), words[2], words[3]
+        elif words[0] in ("bytes", "stack", "ticks"):
+            run[f"{words[0]}_{words[1]}"] = [int(word) for word in words[2:]]
+        elif words[0] in ("clock", "fused"):
+            run[words[0]] = [int(word) for word in words[1:]]
+    return run
+
+
+def measure(folder, name):
+    sections, symbols = read_elf(folder / f"{name}.elf")
+    run = read_run(folder / f"{name}.txt")
+    clock_ticks, clock_instructions = run["clock"]
+    per_tick = clock_instructions / clock_ticks
+    steps, total, most = run["ticks_all"]
+    fixes, fix_total, _ = run["ticks_fix"]
+    by_crate = Counter()
+    for symbol, size, section in symbols:
+        if section in FLASH_SECTIONS:
+            by_crate[owner(symbol)] += size
+    flash = sum(sections.get(section, 0) for section in FLASH_SECTIONS)
+    largest = sorted(symbols, key=lambda symbol: -symbol[1])[:10]
+    return {
+        "name": name,
+        "imus": run["imus"],
+        "number": run["number"],
+        "history": run["history"],
+        "flash_bytes": flash,
+        "sections": sections,
+        "flash_bytes_by_crate": dict(by_crate.most_common()),
+        "largest_symbols": [{"name": short(symbol), "bytes": size} for symbol, size, _ in largest],
+        "static_ram_bytes": sections.get(".data", 0) + sections.get(".bss", 0),
+        "ins_bytes": run["bytes_ins"][0],
+        "navigation_bytes": run["bytes_navigation"][0],
+        "stack_bytes_to_start": run["stack_start"][0],
+        "stack_bytes_to_step": run["stack_step"][0],
+        "steps": steps,
+        "steps_with_a_fix": fixes,
+        "instructions_mean": round(total / steps * per_tick),
+        "instructions_with_a_fix_mean": round(fix_total / fixes * per_tick),
+        "instructions_worst": round(most * per_tick),
+        "instructions_of_the_clock": round(per_tick),
+        "fused": dict(zip(("gnss_position", "gnss_velocity", "baro", "mag"), run["fused"])),
+    }
+
+
+def kilobytes(number):
+    return f"{number / 1024:.1f}"
+
+
+def share(number, budget):
+    return f"{100 * number / budget:.0f} %"
+
+
+def markdown(nothing, runs):
+    lines = [
+        "# What the navigation costs on a Cortex-M7",
+        "",
+        "A vehicle at rest for 5 s, with a GNSS receiver at 5 Hz, a barometer at 25 Hz and a magnetometer at 10 Hz. Each",
+        "INS is an EKF with 19 states. The budget is an STM32H743 at 480 MHz with a step of 4 ms: "
+        f"{BUDGET['flash_bytes'] // 1024} kB of flash,",
+        f"{BUDGET['ram_bytes'] // 1024} kB in its largest block of RAM, and {BUDGET['cycles_per_step'] / 1e6:.2f} million "
+        "cycles for a step. QEMU counts",
+        "instructions, not cycles.",
+        "",
+        "## Time",
+        "",
+        "Instructions for all that the sensors measured in one step of 4 ms. The worst step has a fix, a pressure and a",
+        "magnetic field.",
+        "",
+        "| INS | Numbers | History | Mean step | Mean step with a fix | Worst step | Of the budget |",
+        "| --- | --- | --- | ---: | ---: | ---: | ---: |",
+    ]
+    for run in runs:
+        lines.append(
+            f"| {run['imus']} | {run['number']} | {run['history']} | {run['instructions_mean']:,} | "
+            f"{run['instructions_with_a_fix_mean']:,} | {run['instructions_worst']:,} | "
+            f"{share(run['instructions_worst'], BUDGET['cycles_per_step'])} |"
+        )
+    lines += [
+        "",
+        "## Memory",
+        "",
+        f"The flash is that of the firmware less the {kilobytes(nothing['flash_bytes'])} kB of one without navigation. "
+        "The navigation is what a firmware",
+        "keeps in a static, and the stack is what was used beyond it. The last column is the navigation and the deeper of",
+        "the two stacks.",
+        "",
+        "| INS | Numbers | History | Flash, kB | Navigation, kB | Stack to start, kB | Stack to step, kB "
+        "| RAM of the budget |",
+        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for run in runs:
+        lines.append(
+            f"| {run['imus']} | {run['number']} | {run['history']} | {kilobytes(run['flash_bytes_of_the_navigation'])} | "
+            f"{kilobytes(run['navigation_bytes'])} | {kilobytes(run['stack_bytes_to_start'])} | "
+            f"{kilobytes(run['stack_bytes_to_step'])} | {share(run['ram_bytes'], BUDGET['ram_bytes'])} |"
+        )
+    for run in (runs[0], runs[-1]):
+        lines += ["", f"## Flash of {run['name']}", "", "All of the firmware, with the measurement.", ""]
+        lines += ["| Crate | kB |", "| --- | ---: |"]
+        lines += [f"| `{crate}` | {kilobytes(size)} |" for crate, size in list(run["flash_bytes_by_crate"].items())[:8]]
+        lines += ["", "| Largest symbols | kB |", "| --- | ---: |"]
+        lines += [f"| `{symbol['name']}` | {kilobytes(symbol['bytes'])} |" for symbol in run["largest_symbols"]]
+    return "\n".join(lines) + "\n"
+
+
+def main():
+    folder, out = Path(sys.argv[1]), Path(sys.argv[2])
+    nothing = measure(folder, NOTHING)
+    runs = [measure(folder, name) for name in ORDER]
+    for run in runs:
+        run["flash_bytes_of_the_navigation"] = run["flash_bytes"] - nothing["flash_bytes"]
+        run["ram_bytes"] = run["navigation_bytes"] + max(run["stack_bytes_to_start"], run["stack_bytes_to_step"])
+    report = {
+        "target": "thumbv7em-none-eabihf with target-cpu=cortex-m7, in QEMU's mps2-an500",
+        "budget": BUDGET,
+        "without_navigation": nothing,
+        "runs": runs,
+    }
+    (out / "footprint.json").write_text(json.dumps(report, indent=2) + "\n")
+    (out / "footprint.md").write_text(markdown(nothing, runs))
+
+
+if __name__ == "__main__":
+    main()

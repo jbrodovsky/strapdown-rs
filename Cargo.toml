@@ -164,3 +164,12 @@ unused_workspace_dependencies = "deny"
 # CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS=true is set, as in CI.
 [profile.test]
 opt-level = 2
+
+# What a microcontroller would get: `crates/strapdown-footprint/measure.sh` measures it. Fast rather than small, with
+# what isn't reached left out across all crates, and a panic that stops.
+[profile.firmware]
+inherits = "release"
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
