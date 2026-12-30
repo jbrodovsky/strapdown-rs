@@ -11,7 +11,8 @@ use crate::gnss::is_finite;
 use crate::state::mechanize;
 use crate::{
     AngularRate, Body, Covariance, Estimator, Geodetic, ImuId, ImuIncrement, LinearAcceleration, MeasurementReport,
-    Micros, Motion, NavError, NavSolution, NavState15, Ned, Quantity, Rot, SensorEvent, SensorSample, Vec3, earth_rate,
+    Micros, Motion, NavError, NavSolution, NavState15, Ned, Quantity, Rot, SensorEvent, SensorSample, StateLayout,
+    StateRow, Vec3, earth_rate,
 };
 
 /// The most that one measurement adds to a cost, so that one wrong fix changes little.
@@ -270,6 +271,13 @@ impl<I: Estimator, const SPARES: usize> RedundantIns<I, SPARES> {
     /// How many IMUs are believed.
     pub fn working(&self) -> usize {
         self.lanes().filter(|(_, lane)| lane.trouble.is_none()).count()
+    }
+
+    /// The states of all filters, if each has those in `layout`. A filter has the states of its own IMU, so an
+    /// [index](StateRow::index) counts within that filter.
+    pub fn states(&self, layout: StateLayout) -> impl Iterator<Item = (ImuId, StateRow)> {
+        self.lanes()
+            .flat_map(move |(imu, _)| layout.states().map(move |state| (imu, state)))
     }
 
     /// The estimator of `imu`, or `None` if there is no such IMU.

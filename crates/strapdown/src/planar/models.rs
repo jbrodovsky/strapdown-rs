@@ -94,8 +94,10 @@ impl LinearizeMeasurement<StateVector> for PointModel {}
 
 #[cfg(test)]
 mod tests {
+    use std::vec::Vec;
+
     use super::{NumberModel, Point, PointModel, Shown};
-    use crate::planar::state::PlanarState;
+    use crate::planar::state::{PlanarState, STATES, StateVector};
     use estimate::model::GaussianMeasurement;
     use nalgebra::{Matrix2, Vector2};
 
@@ -136,5 +138,99 @@ mod tests {
         let short = 1e-6;
         let moved = (position(&state.after(short, 1.0)) - position(&state)) / short;
         assert!((moved - model(Point::Velocity).observe(&state.to_vector())).norm() < 1e-5);
+    }
+
+    /// Which states each measurement depends on, against [`PlanarConfig::observations`](crate::PlanarConfig::observations).
+    #[test]
+    fn each_measurement_depends_on_the_states_that_it_shows() {
+        use crate::{MeasurementKind, Observer, PlanarConfig, PlanarNavigator, TangentPlane, Vec3};
+        use nalgebra::Vector3;
+
+        assert_eq!(PlanarNavigator::layout().states().count(), STATES);
+        let state = PlanarState {
+            heading: 0.4,
+            forward: 2.0,
+            right: 0.3,
+            turn_rate: 0.9,
+            ..PlanarState::default()
+        }
+        .to_vector();
+        let is_shown = |index: usize, observe: &dyn Fn(&StateVector) -> Vec<f64>| {
+            let mut moved = state;
+            moved[index] += 1e-3;
+            let both = observe(&moved).into_iter().zip(observe(&state));
+            both.into_iter().any(|(after, before)| (after - before).abs() > 1e-9)
+        };
+        let number = |shown: &[Shown], state: &StateVector| {
+            let read = |shown: &Shown| {
+                NumberModel {
+                    shown: *shown,
+                    variance: 1.0,
+                }
+                .observe(state)
+                .x
+            };
+            shown.iter().map(read).collect::<Vec<_>>()
+        };
+        for arm in [Vector2::zeros(), Vector2::new(0.5, -0.2)] {
+            let mut config = PlanarConfig::new(TangentPlane::local());
+            assert_eq!(config.observations().count(), 6);
+            config.plane =
+                TangentPlane::new(crate::Geodetic::from_ecef(&crate::process::sample_state().position).unwrap());
+            config.gnss_lever_arm = Vec3::from_si(Vector3::new(arm.x, arm.y, 0.0));
+            let point = |shown, lever_arm, state: &StateVector| {
+                let model = PointModel {
+                    shown,
+                    lever_arm,
+                    covariance: Matrix2::identity(),
+                };
+                model.observe(state).iter().copied().collect::<Vec<_>>()
+            };
+            assert_eq!(config.observations().count(), 8);
+            for seen in config.observations() {
+                let observe = |state: &StateVector| match seen.observer {
+                    Observer::Gyroscope => number(&[Shown::Gyro], state),
+                    Observer::Accelerometer => number(&[Shown::ForwardForce, Shown::RightForce], state),
+                    Observer::Measurement(kind) => match kind {
+                        MeasurementKind::Odometry(_) => number(&[Shown::Forward, Shown::Right, Shown::TurnRate], state),
+                        MeasurementKind::Heading(_) => number(&[Shown::Heading], state),
+                        MeasurementKind::Position(_) => point(Point::Position, Vector2::zeros(), state),
+                        MeasurementKind::Velocity(_) => point(Point::Velocity, Vector2::zeros(), state),
+                        MeasurementKind::GnssPosition => point(Point::Position, arm, state),
+                        MeasurementKind::GnssVelocity => point(Point::Velocity, arm, state),
+                        other => panic!("{other:?} has no model here"),
+                    },
+                };
+                for row in PlanarNavigator::layout().states() {
+                    let expected = seen.states.contains(row.index);
+                    assert_eq!(is_shown(row.index, &observe), expected, "{seen:?} {row:?} {arm}");
+                }
+            }
+        }
+    }
+
+    /// The names of the states, against the fields that the numbers go to.
+    #[test]
+    fn each_state_is_where_the_list_says() {
+        use crate::StateBlock::{AccelBias, GyroBias, Heading, Position, SpeedChange, TurnRate, Velocity};
+
+        let state = PlanarState::from_vector(&StateVector::from_fn(|row, _| row as f64));
+        for row in crate::PlanarNavigator::layout().states() {
+            let found = match (row.block, row.component) {
+                (Position, "north") => state.north,
+                (Position, "east") => state.east,
+                (Heading, _) => state.heading,
+                (Velocity, "forward") => state.forward,
+                (Velocity, "right") => state.right,
+                (TurnRate, _) => state.turn_rate,
+                (SpeedChange, "forward") => state.forward_change,
+                (SpeedChange, "right") => state.right_change,
+                (GyroBias, _) => state.gyro_bias,
+                (AccelBias, "forward") => state.forward_bias,
+                (AccelBias, "right") => state.right_bias,
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(found, row.index as f64, "{row:?}");
+        }
     }
 }

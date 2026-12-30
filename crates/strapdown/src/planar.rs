@@ -89,11 +89,12 @@ use uom::si::velocity::meter_per_second;
 use crate::error::{check_more_than_zero, check_zero_or_more};
 use crate::gnss::is_finite;
 use crate::ins::{GateDecision, update_through_gate};
+use crate::layout::{ANY, by};
 use crate::{
     AccelBiasWalk, AccelNoise, AngularRate, Body, Covariance, Estimator, FixVelocity, GateConfig, Geodetic, GnssFix,
     GyroBiasWalk, GyroNoise, HeadingFix, ImuIncrement, LinearVelocity, Ltp, MeasurementKind, MeasurementReport, Micros,
-    NavError, NavSolution, OdometrySample, Outcome, Position, PositionFix, RollPitchHeading, Rot, SensorEvent,
-    SensorSample, TangentPlane, Vec3, VelocityFix,
+    NavError, NavSolution, Observation, Observer, OdometrySample, Outcome, Position, PositionFix, RollPitchHeading,
+    Rot, SensorEvent, SensorSample, StateBlock, StateLayout, TangentPlane, Vec3, VelocityFix,
 };
 use models::{NumberModel, Point, PointModel, Shown};
 use pose_stream::PoseStream;
@@ -187,6 +188,38 @@ impl PlanarConfig {
             gate: Some(GateConfig::default()),
             longest_silence: Micros(250_000),
         }
+    }
+
+    /// The measurements that a [`PlanarNavigator`] with these settings can fuse, each with the states that it shows.
+    pub fn observations(&self) -> impl Iterator<Item = Observation> + use<> {
+        use StateBlock::{AccelBias, GyroBias, Heading, Position, SpeedChange, TurnRate, Velocity};
+        let layout = PlanarNavigator::layout();
+        let blocks = |blocks: &[StateBlock]| layout.select_blocks(blocks);
+        let is_beside = self.gnss_lever_arm.si().xy() != Vector2::zeros();
+        let (gnss_position, gnss_velocity): (&[_], &[_]) = if is_beside {
+            (&[Position, Heading], &[Velocity, Heading, TurnRate])
+        } else {
+            (&[Position], &[Velocity, Heading])
+        };
+        let on_earth = |observation| (!self.plane.is_local()).then_some(observation);
+        [
+            Some(Observation {
+                observer: Observer::Gyroscope,
+                states: blocks(&[TurnRate, GyroBias]),
+            }),
+            Some(Observation {
+                observer: Observer::Accelerometer,
+                states: blocks(&[Velocity, TurnRate, SpeedChange, AccelBias]),
+            }),
+            Some(by(MeasurementKind::Odometry(ANY), blocks(&[Velocity, TurnRate]))),
+            Some(by(MeasurementKind::Position(ANY), blocks(&[Position]))),
+            Some(by(MeasurementKind::Velocity(ANY), blocks(&[Velocity, Heading]))),
+            Some(by(MeasurementKind::Heading(ANY), blocks(&[Heading]))),
+            on_earth(by(MeasurementKind::GnssPosition, blocks(gnss_position))),
+            on_earth(by(MeasurementKind::GnssVelocity, blocks(gnss_velocity))),
+        ]
+        .into_iter()
+        .flatten()
     }
 
     fn check(&self) -> Result<(), NavError> {
@@ -350,6 +383,11 @@ pub struct PlanarNavigator {
 }
 
 impl PlanarNavigator {
+    /// Which states its filter has, in their order.
+    pub const fn layout() -> StateLayout {
+        StateLayout::on_a_plane()
+    }
+
     /// A navigator for a vehicle that stands still at `start`.
     ///
     /// # Errors
