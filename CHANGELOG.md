@@ -40,6 +40,7 @@ these crates start at 0.7.0.
 - An `Ins` with a history needs less memory: a kept step holds no random walks any more.
 - **Breaking:** `Vehicle` of a scenario is no longer `Copy`.
 - **Breaking:** `SensorErrors` has the new field `more_gnss`, and `EstimatorConfig` has `scheme`.
+- An `Ins` is 2.8 kB smaller, because measurements that wait have slots of their own size.
 
 ## [0.7.0] - 2026-12-30
 
