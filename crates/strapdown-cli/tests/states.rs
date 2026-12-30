@@ -238,7 +238,21 @@ fn a_list_of_blocks_is_described_with_the_settings_of_a_config() {
     assert!(names(&compass).contains("mag_heading") && !names(&compass).contains("baro_height"));
     let all = blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::BARO_BIAS | blocks::MAG_BIAS;
     let listed = FilterReport::with_layout(&config, &StateLayout::of_blocks(all).unwrap()).unwrap();
-    assert_eq!(listed, FilterReport::of(&config).unwrap());
+    let own = FilterReport::of(&config).unwrap();
+    assert_eq!((&listed.states, &listed.measurements), (&own.states, &own.measurements));
+    // The report says that it is of a list, and the config's own doesn't.
+    assert_eq!(own.blocks, None);
+    assert_eq!(compass.blocks, Some(vec!["gyroscope bias", "magnetometer bias"]));
+    assert_eq!(nine.blocks, Some(vec![]));
+    assert!(
+        compass
+            .to_string()
+            .starts_with("ekf with gyroscope bias, magnetometer bias: 15 states")
+    );
+    assert!(nine.to_string().starts_with("ekf with no block: 9 states"));
+    assert!(own.to_string().starts_with("ekf: 19 states"));
+    assert!(!serde_json::to_string(&own).unwrap().contains("blocks"));
+    assert!(serde_json::to_string(&nine).unwrap().contains("\"blocks\":[]"));
 }
 
 #[test]

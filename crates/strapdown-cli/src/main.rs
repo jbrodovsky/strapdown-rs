@@ -95,7 +95,8 @@ enum Command {
         #[arg(long, conflicts_with = "config")]
         navigator: Option<OtherNavigator>,
         /// Describe a filter with these blocks of states and the settings of the config, in place of the states that the
-        /// config names: one that a program builds with the library. `none` is position, velocity and attitude alone.
+        /// config names: one that a program builds with the library. `none` is position, velocity and attitude alone, and
+        /// changes nothing beside other blocks.
         #[arg(long, value_name = "BLOCK,...", value_delimiter = ',', conflicts_with = "navigator")]
         blocks: Option<Vec<Block>>,
         /// Also write the list to this file, replacing any file there.
@@ -412,7 +413,10 @@ fn list_states(
     json: Option<&Path>,
 ) -> Result<Done, Box<dyn Error>> {
     let list = blocks.map(|blocks| blocks.iter().fold(blocks::NONE, |list, block| list | block.bit()));
-    let layout = list.and_then(StateLayout::of_blocks);
+    let layout = match list {
+        Some(list) => Some(StateLayout::of_blocks(list).ok_or("these blocks don't go together in one filter")?),
+        None => None,
+    };
     let filters = match (navigator, config) {
         (Some(OtherNavigator::Local), _) => vec![FilterReport::local()],
         (Some(OtherNavigator::Planar), _) => vec![FilterReport::planar()?],

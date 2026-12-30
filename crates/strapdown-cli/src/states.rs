@@ -29,6 +29,10 @@ use crate::table::table;
 pub struct FilterReport {
     /// What the config calls the estimator, or the kind of navigator.
     pub name: String,
+    /// The blocks of a filter that is described [with a list](Self::with_layout) in place of the estimator's own
+    /// states, besides position, velocity and attitude. Left out for the estimator's own filter.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocks: Option<Vec<&'static str>>,
     /// Its states, in the order of its error state and of the rows of its covariance.
     pub states: Vec<StateReport>,
     /// The measurements that it can fuse, if the vehicle has the sensor.
@@ -97,6 +101,7 @@ impl FilterReport {
         };
         Self {
             name: name.to_owned(),
+            blocks: None,
             states: layout.states().map(StateReport::from).collect(),
             measurements: observations.map(shown).collect(),
         }
@@ -120,7 +125,20 @@ impl FilterReport {
     /// Those of [`of`](Self::of).
     pub fn with_layout(config: &EstimatorConfig, layout: &StateLayout) -> Result<Self, NavError> {
         let ins = AnyIns::new(config, &some_start()?, Some(SOME_DAY))?;
-        Ok(Self::new(config.name(), layout, ins.observations_with(layout)))
+        let mut blocks: Vec<_> = (layout.states().map(|state| state.block))
+            .filter(|block| {
+                !matches!(
+                    block,
+                    StateBlock::Position | StateBlock::Velocity | StateBlock::Attitude
+                )
+            })
+            .map(StateBlock::name)
+            .collect();
+        blocks.dedup();
+        Ok(Self {
+            blocks: Some(blocks),
+            ..Self::new(config.name(), layout, ins.observations_with(layout))
+        })
     }
 
     /// This report for a vehicle with `sensors`: each measurement that a sensor gives says whether the vehicle has it.
@@ -210,7 +228,14 @@ impl fmt::Display for FilterReport {
             };
             [name, shows, given_by, answer.to_owned()]
         };
-        writeln!(f, "{}: {} states\n", self.name, self.states.len())?;
+        let blocks = self.blocks.as_ref().map_or_else(String::new, |blocks| {
+            if blocks.is_empty() {
+                " with no block".to_owned()
+            } else {
+                format!(" with {}", blocks.join(", "))
+            }
+        });
+        writeln!(f, "{}{blocks}: {} states\n", self.name, self.states.len())?;
         writeln!(f, "{}", table(["state", "index", "unit", "needed by"], &states))?;
         let headings = ["measurement", "shows", "given by"];
         if self.measurements.iter().any(|one| one.in_scenario.is_some()) {

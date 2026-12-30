@@ -98,7 +98,7 @@ describes such a filter with the settings of the config, in place of the states 
 
 ```console
 $ strapdown states examples/replay.toml --blocks gyro_bias,mag_bias
-ekf: 15 states
+ekf with gyroscope bias, magnetometer bias: 15 states
 
 state                       index   unit     needed by
 position, x                     0      m             -
@@ -110,6 +110,11 @@ magnetometer bias, forward     12      T  magnetometer
 magnetometer bias, right       13      T  magnetometer
 magnetometer bias, down        14      T  magnetometer
 ```
+
+The heading names the blocks, and the JSON has them under `blocks`, so that nobody takes the list for the states that the
+estimator runs with. A list also decides the measurements: with `--blocks none`, a config with a barometer shows no
+`baro_height`, because a filter without a state for the barometer's bias doesn't use it. Blocks that don't go together in one
+filter are refused.
 
 The blocks are `accel_bias`, `gyro_bias`, `baro_bias`, `mag_bias`, `wind` and `imu_calibration`, and `none` is position,
 velocity and attitude alone. The config still has to be one that the tool can run: its own states decide whether a setting
