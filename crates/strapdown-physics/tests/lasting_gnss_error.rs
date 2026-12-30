@@ -106,6 +106,7 @@ fn config(lasting_gnss_error: LastingGnssError) -> InsConfig {
                     deviation: Length::new::<length::meter>(LASTING),
                     time_constant: Time::new::<time::second>(LASTS),
                 },
+                ..BlockNoise::DEFAULT
             },
         })
     }

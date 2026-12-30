@@ -22,8 +22,8 @@ use crate::state::{Groups, narrow};
 use crate::{
     AirspeedModel, AirspeedSample, AngularRate, BaroModel, BaroSample, Body, BodySpeedModel, Covariance, Ecef,
     EcefPoint, FixVelocity, Geodetic, GnssFix, GroundPositionModel, GroundVelocityModel, InsFilter, InsNoise,
-    LinearVelocity, MagModel, MagSample, Motion, NavError, NavState, Ned, OdometrySample, Outcome, Position,
-    PositionFix, PositionModel, SideslipModel, Vec3, VelocityFix, VelocityModel, pressure_height,
+    LinearVelocity, MagModel, MagSample, Motion, NavError, NavState, Ned, Outcome, Position, PositionFix,
+    PositionModel, Reading, SideslipModel, Vec3, VelocityFix, VelocityModel, pressure_height,
 };
 
 /// `fix` with a position that is less sure along the way of a vehicle that has this `velocity`, because the time of the fix
@@ -141,7 +141,12 @@ where
             Measurement::Airspeed { sample, .. } => *decisions = self.update_airspeed(config, sample)?,
             Measurement::Position(fix) => *first = Some(self.update_other_position(fix)?),
             Measurement::Velocity(fix) => *first = Some(self.update_other_velocity(fix)?),
-            Measurement::Odometry(sample) => *decisions = self.update_odometry(sample)?,
+            Measurement::Odometry(sample) => {
+                *decisions = self.update_speeds(sample.forward, sample.right, |model| model)?;
+            }
+            Measurement::WaterSpeed(sample) => {
+                *decisions = self.update_speeds(sample.forward, sample.right, BodySpeedModel::through_the_water)?;
+            }
             Measurement::Gravity(mean) => *first = Some(self.update_level(mean)?),
             Measurement::Standing(standing) => {
                 let decision = self.update_standing()?;
@@ -316,23 +321,24 @@ where
         )?)
     }
 
-    /// Updates the filter with each speed of `sample` by itself, unless its gate rejects that: first the one forward, then
-    /// the one to the right. The turn rate isn't used.
-    fn update_odometry(&mut self, sample: &OdometrySample) -> Result<Decisions, NavError> {
+    /// Updates the filter with each of two speeds along the axes of the vehicle by itself, unless its gate rejects that: first
+    /// the one forward, then the one to the right. `against` says against what they were measured.
+    fn update_speeds(
+        &mut self,
+        forward: Option<Reading<Velocity>>,
+        right: Option<Reading<Velocity>>,
+        against: impl Fn(BodySpeedModel<T>) -> BodySpeedModel<T>,
+    ) -> Result<Decisions, NavError> {
         let mut decisions = [None; 2];
         let models = [
-            sample
-                .forward
-                .map(|speed| (speed.value, BodySpeedModel::forward(speed.sigma))),
-            sample
-                .right
-                .map(|speed| (speed.value, BodySpeedModel::to_the_right(speed.sigma))),
+            forward.map(|speed| (speed.value, BodySpeedModel::forward(speed.sigma))),
+            right.map(|speed| (speed.value, BodySpeedModel::to_the_right(speed.sigma))),
         ];
         for (decision, reading) in decisions.iter_mut().zip(models) {
             let Some((speed, model)) = reading else { continue };
             let gate = self.gates.as_mut().map(|gates| gates.others.for_dimension::<1>());
             let measurement = Vector1::new(narrow(speed.value));
-            *decision = Some(gates::update(&mut self.filter, gate, &model?, &measurement)?);
+            *decision = Some(gates::update(&mut self.filter, gate, &against(model?), &measurement)?);
         }
         Ok(decisions)
     }

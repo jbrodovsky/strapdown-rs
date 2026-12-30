@@ -120,7 +120,7 @@ filter are refused.
 The blocks are `accel_bias`, `gyro_bias`, `baro_bias`, `mag_bias`, `wind` and `imu_calibration`, and `none` is position,
 velocity and attitude alone. In place of `imu_calibration`, any of its four parts can be named: `accel_scale`,
 `accel_misalignment`, `gyro_scale` and `gyro_misalignment`. `gnss_lever_arm` is the error of the lever arm to the
-GNSS antenna, `gnss_error` the error of the receiver that lasts from fix to fix, and `odometer_scale` the scale error of an odometer. The config still has to be one that the tool can run: its own states decide whether a setting
+GNSS antenna, `gnss_error` the error of the receiver that lasts from fix to fix, `odometer_scale` the scale error of an odometer, and `water_current` the current of the water. The config still has to be one that the tool can run: its own states decide whether a setting
 is refused. `replay` and `simulate` run the standard states only. In Rust, `StateLayout::of_blocks(list)` gives the states
 of a list that is known only when the program runs.
 

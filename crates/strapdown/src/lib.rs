@@ -92,7 +92,7 @@ pub use estimate;
 pub use estimator::{Estimator, MeasurementKind, MeasurementReport, NavSolution, Outcome};
 pub use events::{
     AirspeedSample, BaroSample, HeadingFix, ImuId, MagSample, OdometrySample, Plant, PositionFix, RangeSample, Reading,
-    SensorEvent, SensorSample, SensorSource, SourceId, SpareImuSample, VelocityFix,
+    SensorEvent, SensorSample, SensorSource, SourceId, SpareImuSample, VelocityFix, WaterSpeedSample,
 };
 pub use filter::InsFilter;
 pub use frames::{Body, Ecef, Frame, Ltp, Ned, NorthEastDown, RollPitchHeading, Rot, TangentPlane, Vec3};

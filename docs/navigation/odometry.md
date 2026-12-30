@@ -1,6 +1,6 @@
 # Wheels and other odometry
 
-Wheel encoders, a Doppler log or a camera that looks at the ground measure how fast the vehicle moves along its own axes:
+Wheel encoders, a Doppler log that sees the sea floor or a camera that looks at the ground measure how fast the vehicle moves along its own axes:
 
 $$
 z_\text{forward} = \mathbf{e}_x \cdot C_b^{e\,\mathsf{T}} v + \text{noise}, \qquad
@@ -63,6 +63,38 @@ and the wheels' scale       40.7        37.4              0.03
 Without the state, the filter is farther off than it says. With it, a minute of GNSS is enough to find the scale, and the result is as
 good as with exact wheels. The state holds for all odometry that the filter gets, so give it that of one sensor.
 
+## A boat in a current
+
+A paddle wheel or a Doppler log that looks at the water measures how the boat moves through the water, and the water moves, too. That is
+what an [airspeed](airspeed.md) is to the wind, and the filter solves it in the same way: with two states for the current, along north
+and east. While there is GNSS, the speed through the water shows the current, and after that the current turns it into a speed over
+the ground.
+
+```rust
+--8<-- "crates/strapdown-examples/examples/water_current.rs:filter"
+```
+
+```bash
+cargo run --release -p strapdown-examples --example water_current
+```
+
+A simulated boat goes north with 3 m/s, swinging to both sides. It has GNSS for two minutes and then none for five. The RMS of 20
+runs, each with another current of about 0.5 m/s along north and along east:
+
+```text
+after 5 minutes     off (m)  stated (m)  current off by (m/s)
+15 states             10363        9351                  0.60
+and the current          42          57                  0.06
+```
+
+The filter takes the current for one that wanders about zero, `BlockNoise::water_current`: 0.5 m/s that last an hour. The simulated current
+stays as it is, so the filter is a little less sure than it could be. Where the tide runs with 2 m/s, say so there and in
+`BlockSigmas::water_current`.
+
+The sample is a `SensorSample::WaterSpeed`. A filter without the states reports it as `Unused`, because a speed through the water that is
+taken for one over the ground is wrong by the current. A sensor that only reads ahead shows the
+current along the boat, and that across it once the boat has turned.
+
 ## In strapdown
 
 Give the `Ins` a `SensorSample::Odometry`. It needs no setting, and no states of its own but for the scale. Each speed that isn't `None` is fused by
@@ -73,8 +105,8 @@ itself, with a gate and a report of its own, so a wheel that spins is rejected w
 - **The noise is taken for new in each sample.** With a hundred samples a second of an encoder whose errors last, state a larger
   deviation.
 - **The turn rate isn't used**: the gyroscope already measures it. A sample with a turn rate alone is reported as `Unused`.
-- **Not in the air or on the water**, unless the sensor measures against the ground. A paddle wheel that measures the speed through the
-  water doesn't.
+- **Not in the air**, unless the sensor measures against the ground. A sensor that measures through the water has [a sample of its
+  own](#a-boat-in-a-current).
 
 For a robot on a flat floor there is [a navigator of its own](flat-ground.md) that does without GNSS and uses the turn rate as well.
 

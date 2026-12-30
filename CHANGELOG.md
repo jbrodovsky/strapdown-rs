@@ -18,6 +18,7 @@ these crates start at 0.7.0.
   `Simulator` takes both, and a vehicle leans with the slope, rolls and slides down it. `ground_height` says how high it is.
 - An `Ins` fuses the speeds of an `OdometrySample`, with the new `BodySpeedModel`.
 - `blocks::ODOMETER_SCALE`: a state for the scale error of an odometer.
+- `SensorSample::WaterSpeed` for the speed of a boat through the water, and `blocks::WATER_CURRENT` for the current.
 
 ### Changed
 

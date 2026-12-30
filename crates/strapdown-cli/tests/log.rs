@@ -15,7 +15,8 @@ use strapdown::{
     AirspeedSample, BaroSample, Body, Covariance, FixVelocity, Geodetic, GnssFix, HeadingFix, ImuId, ImuIncrement,
     LatitudeLongitude, MagSample, MeasurementKind, MeasurementReport, Micros, Motion, NavSolution, Ned, OdometrySample,
     Outcome, Position, PositionFix, Quantity, RangeSample, Reading, RollPitchHeading, Rot, SensorEvent, SensorSample,
-    SensorSource, SourceId, SpareImuSample, StartBiases, StartSigmas, StartState, Vec3, VelocityFix, mechanize,
+    SensorSource, SourceId, SpareImuSample, StartBiases, StartSigmas, StartState, Vec3, VelocityFix, WaterSpeedSample,
+    mechanize,
 };
 use strapdown_cli::log::{FlightTruth, LogError, LogItem, LogReader, LogWriter, RepairError, repair};
 use strapdown_physics::{BodyState, GnssErrors, ImuErrors, PrescribedMotion, Seed, SimulatedSensors, VehicleId, Weave};
@@ -322,6 +323,20 @@ fn odometry(source: u8, readings: [Option<[f64; 2]>; 3]) -> SensorSample {
     })
 }
 
+/// The speed through the water, forward and to the right, each with its deviation in m/s.
+fn water_speed(source: u8, readings: [Option<[f64; 2]>; 2]) -> SensorSample {
+    let speed = |[value, sigma]: [f64; 2]| Reading {
+        value: Velocity::new::<velocity::meter_per_second>(value),
+        sigma: Velocity::new::<velocity::meter_per_second>(sigma),
+    };
+    let [forward, right] = readings.map(|reading| reading.map(speed));
+    SensorSample::WaterSpeed(WaterSpeedSample {
+        source: SourceId(source),
+        forward,
+        right,
+    })
+}
+
 /// A heading that isn't from a magnetometer, with its numbers in radians.
 fn other_heading(source: u8, heading: f64, sigma: f64) -> SensorSample {
     SensorSample::Heading(HeadingFix {
@@ -396,6 +411,7 @@ fn every_kind() -> Vec<LogItem> {
         ),
         event(59_000, odometry(4, [None, None, Some([-2.0, 0.1])])),
         event(59_000, odometry(5, [None; 3])),
+        event(59_000, water_speed(6, [Some([1.0 / 3.0, 0.1]), None])),
         event(59_000, other_heading(6, -1.0 / 3.0, 0.01)),
         solution("ekf", 60_000),
         solution("with/a/slash", 60_000),
@@ -1656,6 +1672,11 @@ fn format_2_other_fixes() -> Vec<(LogItem, &'static str, &'static str)> {
             sample(165, 166, odometry(10, [Some([167.5, 168.5]), None, None])),
             "/odometry",
             r#"{"vehicle":3,"measured_at_us":165,"available_at_us":166,"source":10,"forward_m_s":{"value":167.5,"sigma":168.5}}"#,
+        ),
+        (
+            sample(180, 181, water_speed(12, [Some([182.5, 183.5]), Some([184.5, 185.5])])),
+            "/water_speed",
+            r#"{"vehicle":3,"measured_at_us":180,"available_at_us":181,"source":12,"forward_m_s":{"value":182.5,"sigma":183.5},"right_m_s":{"value":184.5,"sigma":185.5}}"#,
         ),
         (
             sample(169, 170, other_heading(11, 171.5, 172.5)),

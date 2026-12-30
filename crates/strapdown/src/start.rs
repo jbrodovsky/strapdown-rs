@@ -341,6 +341,9 @@ pub struct BlockSigmas {
     pub gnss_error: Length,
     /// Of the [scale error of the odometer](crate::NavState::odometer_scale), as a ratio. The default is 0.02.
     pub odometer_scale: f64,
+    /// Of the [current of the water](crate::NavState::water_current), along north and east. The default is 0.5 m/s, as that
+    /// of [`BlockNoise::water_current`](crate::BlockNoise::water_current).
+    pub water_current: Velocity,
 }
 
 impl Default for BlockSigmas {
@@ -350,6 +353,7 @@ impl Default for BlockSigmas {
             gnss_lever_arm: Length::new::<uom::si::length::centimeter>(10.0),
             gnss_error: Length::new::<uom::si::length::meter>(1.5),
             odometer_scale: 0.02,
+            water_current: Velocity::new::<uom::si::velocity::meter_per_second>(0.5),
         }
     }
 }
@@ -369,7 +373,8 @@ impl BlockSigmas {
         self.calibration.check()?;
         check_zero_or_more(self.gnss_lever_arm.value, "GNSS lever arm sigma")?;
         check_zero_or_more(self.gnss_error.value, "lasting GNSS error sigma")?;
-        check_zero_or_more(self.odometer_scale, "odometer scale sigma")
+        check_zero_or_more(self.odometer_scale, "odometer scale sigma")?;
+        check_zero_or_more(self.water_current.value, "water current sigma")
     }
 }
 
@@ -519,10 +524,15 @@ impl StartState {
                 .fixed_view_mut::<3, 3>(start, start)
                 .fill_diagonal(square(sigmas.mag_bias.value));
         }
-        if let Some(start) = groups.wind {
+        let of_two = [
+            (groups.wind, WIND_SIGMA),
+            (groups.water_current, blocks.water_current.value),
+        ];
+        for (start, sigma) in of_two {
+            let Some(start) = start else { continue };
             covariance
                 .fixed_view_mut::<2, 2>(start, start)
-                .fill_diagonal(square(WIND_SIGMA));
+                .fill_diagonal(square(sigma));
         }
         for (element, variance) in blocks.calibration.variances().iter().enumerate() {
             let place = groups.calibration_element(element);

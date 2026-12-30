@@ -20,6 +20,7 @@ A `SensorEvent` has the time of the measurement, `measured_at`, and a sample:
 | `Position` | a position from something other than GNSS, such as a map, and which source it is from | corrects the state |
 | `Velocity` | the same for a velocity | corrects the state |
 | `Odometry` | the speed along the axes of the vehicle and its turn rate, or some of these | corrects the velocity with each speed, and leaves the turn rate |
+| `WaterSpeed` | the speed of a boat through the water, along its axes | shows the current, or the velocity without GNSS, if the state has the current |
 | `Heading` | where the vehicle points, from something other than a magnetometer | reports it as `Unused` |
 
 | `Range` | how far it is to the ground along an axis of the vehicle | nothing: it is for an autopilot |

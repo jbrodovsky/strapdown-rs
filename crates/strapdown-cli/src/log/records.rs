@@ -12,7 +12,7 @@ use strapdown::{
     AirspeedSample, BaroSample, Body, Covariance, Ecef, FixVelocity, Frame, GnssFix, HeadingFix, ImuId, ImuIncrement,
     MagSample, MeasurementKind, MeasurementReport, Micros, NavSolution, Ned, OdometrySample, Outcome, Position,
     PositionFix, Quantity, RangeSample, Reading, Rot, SensorEvent, SensorSample, SourceId, SpareImuSample, StartBiases,
-    StartSigmas, StartState, UnitOf, Vec3, VelocityFix,
+    StartSigmas, StartState, UnitOf, Vec3, VelocityFix, WaterSpeedSample,
 };
 use strapdown_physics::VehicleId;
 
@@ -816,6 +816,45 @@ impl From<OdometryRecord> for SensorEvent {
     }
 }
 
+/// A speed that wasn't measured isn't written.
+#[derive(Serialize, Deserialize)]
+pub(super) struct WaterSpeedRecord {
+    measured_at_us: u64,
+    available_at_us: u64,
+    source: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    forward_m_s: Option<ReadingRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    right_m_s: Option<ReadingRecord>,
+}
+
+impl WaterSpeedRecord {
+    pub(super) fn new(event: &SensorEvent, sample: &WaterSpeedSample) -> Self {
+        Self {
+            measured_at_us: event.measured_at.0,
+            available_at_us: event.available_at.0,
+            source: sample.source.0,
+            forward_m_s: sample.forward.map(ReadingRecord::speed),
+            right_m_s: sample.right.map(ReadingRecord::speed),
+        }
+    }
+}
+
+impl From<WaterSpeedRecord> for SensorEvent {
+    fn from(record: WaterSpeedRecord) -> Self {
+        let sample = WaterSpeedSample {
+            source: SourceId(record.source),
+            forward: record.forward_m_s.map(ReadingRecord::into_speed),
+            right: record.right_m_s.map(ReadingRecord::into_speed),
+        };
+        event(
+            record.measured_at_us,
+            record.available_at_us,
+            SensorSample::WaterSpeed(sample),
+        )
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 pub(super) struct HeadingRecord {
     measured_at_us: u64,
@@ -922,6 +961,8 @@ enum KindRecord {
     /// With the number of the source.
     Odometry(u8),
     /// With the number of the source.
+    WaterSpeed(u8),
+    /// With the number of the source.
     Heading(u8),
     StandingStill,
     ImuAtRest,
@@ -953,6 +994,7 @@ impl ReportRecord {
             MeasurementKind::Position(source) => KindRecord::Position(source.0),
             MeasurementKind::Velocity(source) => KindRecord::Velocity(source.0),
             MeasurementKind::Odometry(source) => KindRecord::Odometry(source.0),
+            MeasurementKind::WaterSpeed(source) => KindRecord::WaterSpeed(source.0),
             MeasurementKind::Heading(source) => KindRecord::Heading(source.0),
             MeasurementKind::StandingStill => KindRecord::StandingStill,
             MeasurementKind::ImuAtRest => KindRecord::ImuAtRest,
@@ -990,6 +1032,7 @@ impl From<ReportRecord> for MeasurementReport {
                 KindRecord::Position(source) => MeasurementKind::Position(SourceId(source)),
                 KindRecord::Velocity(source) => MeasurementKind::Velocity(SourceId(source)),
                 KindRecord::Odometry(source) => MeasurementKind::Odometry(SourceId(source)),
+                KindRecord::WaterSpeed(source) => MeasurementKind::WaterSpeed(SourceId(source)),
                 KindRecord::Heading(source) => MeasurementKind::Heading(SourceId(source)),
                 KindRecord::StandingStill => MeasurementKind::StandingStill,
                 KindRecord::ImuAtRest => MeasurementKind::ImuAtRest,
@@ -1037,6 +1080,7 @@ mod tests {
             MeasurementKind::Position(source),
             MeasurementKind::Velocity(source),
             MeasurementKind::Odometry(source),
+            MeasurementKind::WaterSpeed(source),
             MeasurementKind::Heading(source),
             MeasurementKind::StandingStill,
             MeasurementKind::ImuAtRest,

@@ -421,6 +421,8 @@ impl InsConfig {
 ///   each by itself and with a report of its own, as speeds over the ground of the point that the state describes. A
 ///   sample waits or is too late as a fix is, and shares the four places of the velocity fixes. Its turn rate isn't
 ///   used: the gyroscope measures that already. A [`PlanarNavigator`](crate::PlanarNavigator) uses all three.
+/// - **Speed through the water:** the same for a [`WaterSpeedSample`](crate::WaterSpeedSample), if the filter has states for
+///   the [current](crate::NavState::water_current). Without them it is reported as unused.
 /// - **Headings from another source:** nothing fuses these yet, and each is reported as unused. A
 ///   [`PlanarNavigator`](crate::PlanarNavigator) fuses them, and so does a [`LocalNavigator`](crate::LocalNavigator).
 /// - **Spare IMUs:** their samples change nothing. A [`RedundantIns`](crate::RedundantIns) uses them.
@@ -527,7 +529,7 @@ impl InsConfig {
 /// accelerometer shows where down is.**
 ///
 /// With [`unaided_acceleration`](InsConfig::unaided_acceleration), the INS makes use of that as soon as it has fused no fix, no
-/// [other](crate::PositionFix) position or velocity and no airspeed for a second. Those that it rejects don't count. It then fuses the mean specific force of each
+/// [other](crate::PositionFix) position or velocity and no airspeed for a second. Those that it rejects don't count, nor does a [speed through the water](crate::WaterSpeedSample). It then fuses the mean specific force of each
 /// second as that of a vehicle that doesn't accelerate, reported as [`MeasurementKind::Gravity`].
 ///
 /// **A turn is allowed for.** A plane that turns keeps flying nose first, so the INS subtracts the force that this takes, which follows
@@ -1149,6 +1151,7 @@ where
             Measurement::Baro(_) => Groups::chosen::<N, B>().baro.is_some(),
             Measurement::Mag(_) => self.config.magnetic_field.and_then(horizontal).is_some(),
             Measurement::Airspeed { .. } => Groups::chosen::<N, B>().wind.is_some(),
+            Measurement::WaterSpeed(_) => Groups::chosen::<N, B>().water_current.is_some(),
         }
     }
 
@@ -1299,6 +1302,7 @@ where
             SensorSample::Odometry(sample) if sample.forward.is_some() || sample.right.is_some() => {
                 Measurement::Odometry(sample)
             }
+            SensorSample::WaterSpeed(sample) => Measurement::WaterSpeed(sample),
             // A turn rate alone says nothing that the gyroscope doesn't.
             SensorSample::Odometry(sample) => {
                 report(MeasurementReport::unused(
@@ -1421,6 +1425,9 @@ mod late_tests;
 
 #[cfg(test)]
 mod odometry_tests;
+
+#[cfg(test)]
+mod water_tests;
 
 #[cfg(test)]
 mod level_tests;
@@ -2000,7 +2007,7 @@ mod tests {
         assert_eq!(place % 7, 0);
         // On a 64-bit host, where a measurement with the order of its arrival is 224 bytes.
         #[cfg(target_pointer_width = "64")]
-        assert_eq!((size[0], place), (10_320, 1_568));
+        assert_eq!((size[0], place), (10_336, 1_568));
     }
 
     #[test]

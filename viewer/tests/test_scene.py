@@ -146,6 +146,7 @@ def test_every_sensor_that_strapdown_logs_is_shown(tmp_path):
         "range": {"distance_m": 3.0},
         "position": position,
         "odometry": {"source": 1, "forward_m_s": reading},
+        "water_speed": {"source": 1, "right_m_s": reading},
         "heading": {"source": 2, "heading_rad": 1.5},
         "velocity": {"source": 3, "velocity_ned_m_s": [1.0, 0.0, 0.0]},
         "imu_gap": {"until_us": 2_000_000},
@@ -156,12 +157,13 @@ def test_every_sensor_that_strapdown_logs_is_shown(tmp_path):
     heard = {name.split("/")[2] for name in shown.names if name.endswith("/heard")}
     assert heard == {
         *("imu", "gnss", "mag", "airspeed", "range", "imu_gap"),
-        *("spare_imu_1", "position_4", "odometry_1", "heading_2", "velocity_3"),
+        *("spare_imu_1", "position_4", "odometry_1", "water_speed_1", "heading_2", "velocity_3"),
     }
     np.testing.assert_allclose(shown.numbers("vehicle_0/sensors/imu/rate")[1], [np.degrees([1.0, 0.0, 0.0])])
     np.testing.assert_allclose(shown.numbers("vehicle_0/sensors/spare_imu_1/rate")[1], [np.degrees([0.0, 1.0, 0.0])])
     np.testing.assert_allclose(shown.numbers("vehicle_0/sensors/imu/specific_force")[1], [[0.0, 0.0, -9.81]])
     np.testing.assert_allclose(shown.numbers("vehicle_0/sensors/odometry_1/forward_m_s")[1], [[1.0]])
+    np.testing.assert_allclose(shown.numbers("vehicle_0/sensors/water_speed_1/right_m_s")[1], [[1.0]])
     np.testing.assert_allclose(shown.numbers("vehicle_0/sensors/velocity_3/velocity")[1], [[1.0, 0.0, 0.0]])
 
 

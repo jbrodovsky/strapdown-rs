@@ -70,6 +70,9 @@ use crate::{
 ///
 /// [`blocks::GNSS_ERROR`] is the [error of the GNSS position that lasts](Self::gnss_error) from fix to fix.
 ///
+/// [`blocks::WATER_CURRENT`] is the [current of the water](Self::water_current), which a filter needs for the speed of a boat
+/// through it.
+///
 /// [`blocks::ODOMETER_SCALE`] is the [scale error of an odometer](Self::odometer_scale), for wheels whose size isn't known well.
 ///
 /// [`blocks::GNSS_LEVER_ARM`] is the [error of the lever arm](Self::gnss_lever_arm) of the GNSS antenna, for an antenna
@@ -275,6 +278,10 @@ pub mod blocks {
     /// [`NavState::odometer_scale`](crate::NavState::odometer_scale).
     pub const ODOMETER_SCALE: u32 = 1 << 12;
 
+    /// The current of the water along north and east: two states. See
+    /// [`NavState::water_current`](crate::NavState::water_current).
+    pub const WATER_CURRENT: u32 = 1 << 13;
+
     /// The number of error states of a state with the blocks of `list`: the `N` of its [`NavState`](crate::NavState).
     ///
     /// It is zero if `list` is no list of blocks. [`STANDARD`] is none: the number of states says which blocks such a
@@ -321,7 +328,8 @@ pub mod blocks {
     /// Every block that there is.
     pub(crate) const ALL: u32 = ACCEL_BIAS | GYRO_BIAS | BARO_BIAS | MAG_BIAS | WIND | IMU_CALIBRATION;
     /// Every constant that a list may name.
-    pub(crate) const KNOWN: u32 = ALL | CALIBRATION_PARTS | GNSS_LEVER_ARM | GNSS_ERROR | ODOMETER_SCALE;
+    pub(crate) const KNOWN: u32 =
+        ALL | CALIBRATION_PARTS | GNSS_LEVER_ARM | GNSS_ERROR | ODOMETER_SCALE | WATER_CURRENT;
     /// The parts of the calibration of the IMU, in the order of the bits of [`Groups::calibration_parts`](super::Groups).
     pub(crate) const CALIBRATION_PARTS: u32 = ACCEL_SCALE | ACCEL_MISALIGNMENT | GYRO_SCALE | GYRO_MISALIGNMENT;
 }
@@ -361,6 +369,8 @@ pub(crate) struct Groups {
     pub gnss_error: Option<usize>,
     /// The scale error of an odometer: one state.
     pub odometer_scale: Option<usize>,
+    /// The current of the water, along north and east: two states.
+    pub water_current: Option<usize>,
     /// Which parts of the calibration are there: a bit each for the scale errors and the misalignment of the
     /// accelerometer, then for those of the gyroscope.
     pub calibration_parts: u8,
@@ -382,6 +392,7 @@ impl Groups {
         lever_arm: None,
         gnss_error: None,
         odometer_scale: None,
+        water_current: None,
         calibration_parts: 0,
         extra: BASE_STATES,
         dimensions: BASE_STATES,
@@ -412,6 +423,7 @@ impl Groups {
             lever_arm: None,
             gnss_error: None,
             odometer_scale: None,
+            water_current: None,
             calibration_parts: if calibration.is_some() { WHOLE_CALIBRATION } else { 0 },
             extra: COMMON_STATES,
             dimensions,
@@ -452,6 +464,7 @@ impl Groups {
             lever_arm: Self::place(list, blocks::GNSS_LEVER_ARM, 3, &mut next),
             gnss_error: Self::place(list, blocks::GNSS_ERROR, 3, &mut next),
             odometer_scale: Self::place(list, blocks::ODOMETER_SCALE, 1, &mut next),
+            water_current: Self::place(list, blocks::WATER_CURRENT, 2, &mut next),
             calibration_parts,
             extra,
             dimensions: next,
@@ -752,6 +765,25 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> NavState
     /// independent ones.
     pub fn gnss_error(&self) -> Option<Vec3<Ned, Position>> {
         self.group::<3>(Groups::chosen::<N, B>().gnss_error).map(Vec3::from_si)
+    }
+
+    /// This state with another [current of the water](Self::water_current), rounded to `T`. What it has along down is left
+    /// out. One without those states stays as it is.
+    #[must_use]
+    pub fn with_water_current(self, current: Vec3<Ned, LinearVelocity>) -> Self {
+        self.with_group(Groups::chosen::<N, B>().water_current, current.si().iter().take(2))
+    }
+
+    /// The current of the water where the vehicle is: how the water moves over the ground. It has no part along down. `None`
+    /// without a [block](blocks::WATER_CURRENT) for it.
+    ///
+    /// While there is GNSS, the velocity over the ground is known and the speed through the water shows the current along the
+    /// way that the vehicle points. The [process model](crate::InsNoise) lets it wander about zero as a
+    /// [Gauss-Markov process](crate::GaussMarkov) with the numbers of
+    /// [`BlockNoise::water_current`](crate::BlockNoise::water_current).
+    pub fn water_current(&self) -> Option<Vec3<Ned, LinearVelocity>> {
+        let current = self.group::<2>(Groups::chosen::<N, B>().water_current)?;
+        Some(Vec3::from_si(Vector3::new(current.x, current.y, 0.0)))
     }
 
     /// This state with another [scale error of the odometer](Self::odometer_scale), rounded to `T`. One without that state

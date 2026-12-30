@@ -60,6 +60,8 @@ pub enum StateBlock {
     GnssError,
     /// The scale error of an odometer.
     OdometerScale,
+    /// The current of the water.
+    WaterCurrent,
 }
 
 impl StateBlock {
@@ -82,6 +84,7 @@ impl StateBlock {
             Self::GnssLeverArm => "GNSS lever arm",
             Self::GnssError => "GNSS error",
             Self::OdometerScale => "odometer scale",
+            Self::WaterCurrent => "water current",
         }
     }
 
@@ -95,6 +98,7 @@ impl StateBlock {
             Self::MagBias => Some("magnetometer"),
             Self::Wind => Some("airspeed sensor"),
             Self::OdometerScale => Some("odometer"),
+            Self::WaterCurrent => Some("water speed sensor"),
             Self::Position | Self::Velocity | Self::Attitude | Self::Heading | Self::TurnRate | Self::SpeedChange => {
                 None
             }
@@ -172,7 +176,7 @@ static ON_A_PLANE: [BlockRows; 7] = [
     rows(StateBlock::AccelBias, &["forward", "right"], "m/s^2"),
 ];
 /// The [extra states](crate::NavState#extra-states), in their order.
-static EXTRA: [BlockRows; 8] = [
+static EXTRA: [BlockRows; 9] = [
     rows(StateBlock::BaroBias, &["up"], "m"),
     rows(StateBlock::MagBias, FORWARD_RIGHT_DOWN, "T"),
     rows(StateBlock::Wind, &["north", "east"], "m/s"),
@@ -181,6 +185,7 @@ static EXTRA: [BlockRows; 8] = [
     rows(StateBlock::GnssLeverArm, FORWARD_RIGHT_DOWN, "m"),
     rows(StateBlock::GnssError, NORTH_EAST_DOWN, "m"),
     rows(StateBlock::OdometerScale, &["error"], ""),
+    rows(StateBlock::WaterCurrent, &["north", "east"], "m/s"),
 ];
 
 /// The states of a filter, in the order of its error state.
@@ -266,6 +271,7 @@ impl StateLayout {
             StateBlock::GnssLeverArm => groups.lever_arm.is_some(),
             StateBlock::GnssError => groups.gnss_error.is_some(),
             StateBlock::OdometerScale => groups.odometer_scale.is_some(),
+            StateBlock::WaterCurrent => groups.water_current.is_some(),
             _ => true,
         };
         self.first.iter().chain(&EXTRA).filter(is_there)
@@ -355,6 +361,7 @@ impl Observer {
                 MeasurementKind::Position(_) => "position",
                 MeasurementKind::Velocity(_) => "velocity",
                 MeasurementKind::Odometry(_) => "odometry",
+                MeasurementKind::WaterSpeed(_) => "water_speed",
                 MeasurementKind::Heading(_) => "heading",
                 MeasurementKind::StandingStill => "standing_still",
                 MeasurementKind::ImuAtRest => "imu_at_rest",
@@ -379,6 +386,7 @@ impl Observer {
                 MeasurementKind::Position(_)
                 | MeasurementKind::Velocity(_)
                 | MeasurementKind::Odometry(_)
+                | MeasurementKind::WaterSpeed(_)
                 | MeasurementKind::Heading(_)
                 | MeasurementKind::Custom(_) => Giver::OtherSource,
                 MeasurementKind::Sideslip
