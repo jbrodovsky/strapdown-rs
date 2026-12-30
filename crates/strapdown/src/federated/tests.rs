@@ -271,6 +271,36 @@ fn one_whose_filter_fails_is_left_out_and_the_others_go_on() {
     assert!(ins.handle(&rest(Micros(20_000)), &mut |_| {}).is_err());
 }
 
+/// The one that was wrong and the one whose filter fails have finite solutions, and neither is to be believed.
+#[test]
+fn there_is_no_solution_once_the_last_one_that_takes_part_fails() {
+    let mut ins = trio([local(0.0, 1.0), local(30.0, 1.0), local(0.0, 1.0)]);
+    run(&mut ins, 0..1);
+    ins.locals[2].estimator.fails = true;
+    run(&mut ins, 1..2);
+    assert_eq!([0, 1, 2].map(|index| ins.takes_part(index)), [true, false, false]);
+    assert!(east(&ins.solution()).abs() < 1e-6);
+    // The last one fails, and the one that is 30 m off goes on.
+    ins.locals[0].estimator.fails = true;
+    run(&mut ins, 2..3);
+    assert_eq!([0, 1, 2].map(|index| ins.takes_part(index)), [false; 3]);
+    assert!(ins.solution().position.si().iter().all(|number| number.is_nan()));
+    assert!(ins.joint_covariance().iter().all(|number| number.is_nan()));
+    // The one that is wrong doesn't come back alone, nor do two that disagree.
+    run(&mut ins, 3..20);
+    assert!(!ins.takes_part(1));
+    ins.locals[0].estimator.fails = false;
+    run(&mut ins, 20..40);
+    assert!(ins.is_nobody_left());
+    // The other two agree with each other.
+    ins.locals[2].estimator.fails = false;
+    run(&mut ins, 40..48);
+    assert!(ins.is_nobody_left());
+    run(&mut ins, 48..52);
+    assert_eq!([0, 1, 2].map(|index| ins.takes_part(index)), [true, false, true]);
+    assert!(east(&ins.solution()).abs() < 1e-6);
+}
+
 #[test]
 fn one_without_a_finite_solution_takes_no_part() {
     let mut lost = local(0.0, 1.0);

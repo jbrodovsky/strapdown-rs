@@ -6,10 +6,13 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use super::{BudgetReport, SimulationError, error_budget, first_error_or_all};
+use super::{BudgetAt, BudgetReport, SimulationError, error_budget, first_error_or_all};
 use crate::config::ConfigError;
 use crate::scenario::Scenario;
 use crate::table::table;
+
+/// The columns for the errors in the table of a [`Sweep`].
+const ERRORS: [&str; 5] = ["horizontal m", "height m", "velocity m/s", "tilt deg", "heading deg"];
 
 /// The error budgets of a scenario, with one number of it changed. [`Display`](fmt::Display) prints the errors at the end of the run.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -74,35 +77,62 @@ pub fn sweep_budget(path: &Path, key: &str, numbers: &[f64], threads: NonZeroUsi
     })
 }
 
+impl Sweep {
+    /// Each number, with the name of the estimator at `index` and its budget at the end of the run.
+    fn ends(&self, index: usize) -> impl Iterator<Item = (f64, &str, &BudgetAt)> {
+        self.points.iter().filter_map(move |point| {
+            let report = point.estimators.get(index)?;
+            Some((point.number, report.name.as_str(), report.moments.last()?))
+        })
+    }
+}
+
 impl fmt::Display for Sweep {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let count = self.points.first().map_or(0, |point| point.estimators.len());
         for index in 0..count {
-            let mut rows = Vec::new();
-            let of_this_one = |point: &'_ SweepPoint| Some((point.number, point.estimators.get(index)?.clone()));
-            for (number, report) in self.points.iter().filter_map(of_this_one) {
-                let Some(end) = report.moments.last() else {
-                    continue;
-                };
-                if rows.is_empty() {
-                    let (gap, name, time) = (if index > 0 { "\n" } else { "" }, &report.name, end.time_s);
-                    writeln!(
-                        f,
-                        "{gap}{name}: one standard deviation of each error at {time} s, and in brackets what it says itself\n"
-                    )?;
-                }
-                let [_, horizontal, height, velocity, tilt, heading] = end.cells();
-                rows.push([number.to_string(), horizontal, height, velocity, tilt, heading]);
+            let ends: Vec<_> = self.ends(index).collect();
+            let Some((_, name, first)) = ends.first() else {
+                continue;
+            };
+            // A sweep may be over how long the run is.
+            let is_same = ends
+                .iter()
+                .all(|(_, _, end)| end.time_s.total_cmp(&first.time_s).is_eq());
+            let when = if is_same {
+                format!("{} s", first.time_s)
+            } else {
+                "the end of each run".to_owned()
+            };
+            let gap = if index > 0 { "\n" } else { "" };
+            writeln!(
+                f,
+                "{gap}{name}: one standard deviation of each error at {when}, and in brackets what it says itself\n"
+            )?;
+            let rows = ends
+                .iter()
+                .map(|(number, _, end)| (number.to_string(), end.time_s, end.cells()));
+            if is_same {
+                let rows: Vec<_> = rows
+                    .map(|(number, _, [_, a, b, c, d, e])| [number, a, b, c, d, e])
+                    .collect();
+                let [horizontal, height, velocity, tilt, heading] = ERRORS;
+                write!(
+                    f,
+                    "{}",
+                    table([&self.key, horizontal, height, velocity, tilt, heading], &rows)
+                )?;
+            } else {
+                let rows: Vec<_> = rows
+                    .map(|(number, time, [_, a, b, c, d, e])| [number, time.to_string(), a, b, c, d, e])
+                    .collect();
+                let [horizontal, height, velocity, tilt, heading] = ERRORS;
+                write!(
+                    f,
+                    "{}",
+                    table([&self.key, "end s", horizontal, height, velocity, tilt, heading], &rows)
+                )?;
             }
-            let headings = [
-                self.key.as_str(),
-                "horizontal m",
-                "height m",
-                "velocity m/s",
-                "tilt deg",
-                "heading deg",
-            ];
-            write!(f, "{}", table(headings, &rows))?;
         }
         Ok(())
     }

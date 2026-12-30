@@ -42,7 +42,7 @@ use strapdown::{
     AngularRate, Body, CalibrationSigmas, Covariance, Estimator, FixVelocity, GnssFix, HeadingSearch, InsConfig,
     InsFilter, LinearAcceleration, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, NavState,
     NavState15, NavState19, NavState21, NavState33, NavState37, NavState39, Observation, Observer, Outcome, Position,
-    SensorEvent, SensorSample, StartState, StateLayout, Vec3,
+    Sensor, SensorEvent, SensorSample, SourceId, StartState, StateLayout, Vec3,
 };
 use strapdown_physics::VehicleId;
 
@@ -52,6 +52,7 @@ use crate::log::{LogError, LogItem, LogReader, LogWriter, SolutionInterval};
 use crate::magnetic_field::earth_magnetic_field;
 use crate::outcomes::OutcomeCounts;
 use crate::plot::{GroundTrack, REPLAY_SPACING};
+use crate::scenario::MOST_RECEIVERS;
 use crate::score::{ErrorSummary, Track, antenna, horizontal_distances};
 use crate::table::table;
 
@@ -532,12 +533,35 @@ impl Estimator for AnyIns {
     }
 }
 
-/// `event`, with the standard deviations multiplied by `scale` if it is a fix. A scale of 1 changes
+/// Which GNSS receiver a sensor is, from 0 on, or `None` if it is something else. A fix is from the first, and the others are the
+/// sources from 1 on.
+pub(crate) const fn receiver(sensor: Sensor) -> Option<u8> {
+    match sensor {
+        Sensor::Gnss => Some(0),
+        Sensor::Position(SourceId(source)) | Sensor::Velocity(SourceId(source))
+            if source > 0 && source < MOST_RECEIVERS =>
+        {
+            Some(source)
+        }
+        _ => None,
+    }
+}
+
+/// `event`, with the standard deviations multiplied by `scale` if it is from a GNSS receiver. A scale of 1 changes
 /// no bit.
 pub(crate) fn with_scaled_fix(event: &SensorEvent, scale: f64) -> SensorEvent {
     let mut event = *event;
+    if Sensor::of(&event.sample).and_then(receiver).is_none() {
+        return event;
+    }
+    let factor = scale * scale;
+    if let SensorSample::Position(fix) = &mut event.sample {
+        fix.covariance = Covariance::from_si(fix.covariance.si() * factor);
+    }
+    if let SensorSample::Velocity(fix) = &mut event.sample {
+        fix.covariance = Covariance::from_si(fix.covariance.si() * factor);
+    }
     if let SensorSample::Gnss(fix) = &mut event.sample {
-        let factor = scale * scale;
         fix.position_covariance = Covariance::from_si(fix.position_covariance.si() * factor);
         match &mut fix.velocity {
             FixVelocity::None => {}
