@@ -1,7 +1,6 @@
 # strapdown-cli
 
-The command-line tool of [strapdown](https://github.com/jbrodovsky/strapdown-rs/tree/v2), in
-development. The binary is `strapdown`. It has five commands: `setup` prints a config file for a replay, `import` turns a recording into a log,
+The command-line tool of [strapdown](https://github.com/jbrodovsky/strapdown-rs). The binary is `strapdown`. It has five commands: `setup` prints a config file for a replay, `import` turns a recording into a log,
 `replay` runs a log through any number of estimators, `simulate` makes many simulated runs, whose truth is known, and
 `noise` finds the noise of an IMU that lay still.
 
@@ -14,7 +13,7 @@ cargo run --release -p strapdown-cli -- noise <folder or log>
 This reads a recording in which the sensor lay still, and prints the white noise, the bias instability and the random walk
 of the bias of each axis, with how sure it is. Then come the lines for a config file. A number that the recording is too short to
 show is printed as a limit. If the sensor moved, a warning says so. A folder of the Sensor Logger app needs no GNSS fix
-for this. [How to record, and what the numbers mean](https://github.com/jbrodovsky/strapdown-rs/blob/v2/docs/tool/noise.md), is in the guide.
+for this. [How to record, and what the numbers mean](https://github.com/jbrodovsky/strapdown-rs/blob/main/docs/tool/noise.md), is in the guide.
 
 ## Sensors by their name
 
@@ -25,7 +24,7 @@ cargo run --release -p strapdown-cli -- parts examples/parts.toml --json target/
 This lists the sensors that a config can name, with their output rates, bandwidths, ranges, noise and prices, and where the numbers are
 from. A dash stands for what the datasheet doesn't state. With a file, it lists the parts in that, too.
 
-[`examples/parts.toml`](https://github.com/jbrodovsky/strapdown-rs/blob/v2/examples/parts.toml) shows how to describe an IMU, a GNSS receiver, a
+[`examples/parts.toml`](https://github.com/jbrodovsky/strapdown-rs/blob/main/examples/parts.toml) shows how to describe an IMU, a GNSS receiver, a
 barometer and a magnetometer of your own, in the units of a datasheet. A config names the file with `parts = "my-parts.toml"` above its first
 section, and then the part: `imu = "my-imu"`. The rules are in the documentation of `strapdown_cli::parts`.
 
@@ -37,7 +36,7 @@ cargo run --release -p strapdown-cli -- states examples/replay.toml --json targe
 
 This lists the states of each estimator's filter in the order of its covariance, with their units and the sensor that each is there for, and which
 of them each measurement shows. It takes a config for `replay` or a scenario for `simulate`, and reads no recording. [What it
-says](https://github.com/jbrodovsky/strapdown-rs/blob/v2/docs/tool/states.md) is in the guide.
+says](https://github.com/jbrodovsky/strapdown-rs/blob/main/docs/tool/states.md) is in the guide.
 
 ## Importing a recording
 
@@ -68,7 +67,7 @@ Android phones and of iPhones.
   it were good to 10 m. The import writes such a fix without a height, so that a replay uses only its place.
 - The barometer and the magnetometer are written at their own rates if the phone has them. The replay uses them only if
   its config says so. **Use the barometer, but not a magnetometer in a car**: see
-  [the guide](https://github.com/jbrodovsky/strapdown-rs/blob/v2/docs/navigation/barometer-magnetometer.md#a-phone-in-a-car).
+  [the guide](https://github.com/jbrodovsky/strapdown-rs/blob/main/docs/navigation/barometer-magnetometer.md#a-phone-in-a-car).
 - `--fix-offset-s <seconds>` corrects fixes that the receiver stamped late or early. See below.
 
 What it doesn't do yet:
@@ -121,7 +120,7 @@ cargo run --release -p strapdown-cli -- replay examples/replay.toml
 ```
 
 This runs a log through the estimators that a config file names, and prints a row for each.
-[`examples/replay.toml`](https://github.com/jbrodovsky/strapdown-rs/blob/v2/examples/replay.toml) replays the recording
+[`examples/replay.toml`](https://github.com/jbrodovsky/strapdown-rs/blob/main/examples/replay.toml) replays the recording
 of a real drive with an EKF and a UKF, and says how to import it first. Both are in the repository, and not in the
 package on crates.io.
 
@@ -253,7 +252,7 @@ on a desktop computer and with 14 MB of memory.
 ### With fewer and worse fixes
 
 A `[withhold]` or `[corrupt]` section changes the fixes before the estimators get them, to see what they do in a tunnel or
-with a worse receiver. [`examples/replay-outages.toml`](https://github.com/jbrodovsky/strapdown-rs/blob/v2/examples/replay-outages.toml)
+with a worse receiver. [`examples/replay-outages.toml`](https://github.com/jbrodovsky/strapdown-rs/blob/main/examples/replay-outages.toml)
 has both.
 
 - **All estimators get the same fixes**, and each run of the log begins with the schedule and with errors anew.

@@ -54,7 +54,7 @@ data/output/*
 papers/anomaly_ukf/data/combined_statistics_error.csv
 
 # mdBook output
-book/book/
+attic/book/book/
 
 # MkDocs output
 /site/

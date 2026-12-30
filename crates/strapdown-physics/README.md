@@ -2,7 +2,7 @@
 
 Exactly known motion, simulated sensors and simulated vehicles, for testing navigation and control. `no_std`.
 
-This crate is part of strapdown v2, which is in development on the `v2` branch of
+This crate is part of
 [strapdown-rs](https://github.com/jbrodovsky/strapdown-rs). It has:
 
 - motion prescribed on a local tangent plane (`Trajectory`, with `Stationary`, `StopAndGo` and `Weave`);
