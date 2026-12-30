@@ -9,7 +9,7 @@ default:
     @just --list
 
 # Every CI job, in order.
-ci: fmt deny clippy test rustdoc user-guide bare-metal same-bits no-c package benchmarks viewer release-check
+ci: fmt deny clippy test rustdoc user-guide bare-metal same-bits footprint no-c package benchmarks viewer release-check
 
 # Release script regressions with fake Cargo and registry responses; never uploads.
 release-check:
@@ -82,6 +82,11 @@ bare-metal:
 # same-bits: one flight on an emulated Cortex-M7 and here, with every bit the same.
 same-bits:
     crates/strapdown-firmware/same-bits.sh
+
+# Needs qemu-system-arm and python3.
+# footprint: flash, RAM, stack and instructions of one to three INS on an emulated Cortex-M7, into target/footprint.
+footprint:
+    crates/strapdown-footprint/measure.sh
 
 # no C toolchain: fails if a dependency builds or binds C code.
 no-c:

@@ -16,6 +16,9 @@ Stage 1 is planned in [docs/superpowers/plans](docs/superpowers/plans/).
   its figure into `docs/figures`.
 - `crates/strapdown-firmware/`: one simulated flight that runs on an emulated Cortex-M7 and on the host, to compare the
   bits. Never published.
+- `crates/strapdown-footprint/`: the navigation alone as firmware for a Cortex-M7, with one to three INS, to measure its
+  flash, RAM, stack and instructions for each step. Never published. `measure.sh` builds and runs them all, and
+  `report.py` writes the report.
 - `examples/`: config files for `strapdown replay` and `strapdown simulate`.
 - `benchmarks/`: a separate, unpublished workspace that compares v2 with v1, and v2's EKF with two
   published filters, `fusion-nav` and PX4's EKF2. `src/contenders/` has an adapter for each filter, and
@@ -42,6 +45,7 @@ just rustdoc
 just user-guide   # strict build of the user guide; needs uv
 just bare-metal   # the no_std crates for thumbv7em-none-eabihf
 just same-bits    # one flight on an emulated Cortex-M7 and here; needs qemu-system-arm
+just footprint    # what one to three INS cost on an emulated Cortex-M7; needs qemu-system-arm and python3
 just no-c         # no dependency may need a C compiler
 just package      # the crates as crates.io would get them; uploads nothing
 just benchmarks   # format, lint and test benchmarks/
