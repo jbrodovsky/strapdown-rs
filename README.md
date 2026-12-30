@@ -131,6 +131,26 @@ cd strapdown-rs
 cargo test --workspace --release
 ```
 
+## Running the full CI locally
+
+The tools below are optional: building, testing and using strapdown need only Rust. With all of
+them, `just ci` runs every job of [`ci.yml`](.github/workflows/ci.yml) on your computer, the embedded
+ones included, and each recipe also runs alone.
+
+| Tool | Recipes that need it | Install |
+|---|---|---|
+| [just](https://github.com/casey/just) | all of them | `cargo install just` |
+| [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) | `just deny`, `just audit` | `cargo install cargo-deny` |
+| [uv](https://docs.astral.sh/uv/) | `just user-guide`, `just viewer`, `just serve` | from its site |
+| [QEMU](https://www.qemu.org) and Python 3 | `just same-bits`, `just footprint`: flights on an emulated Cortex-M7 | `sudo apt install --no-install-recommends qemu-system-arm python3` |
+| A C++17 compiler and libclang | `just benchmarks`, which compiles PX4's EKF2 | `sudo apt install g++ clang libclang-dev` |
+
+The ARM builds need nothing more: [`rust-toolchain.toml`](rust-toolchain.toml) adds the
+`thumbv7em-none-eabihf` target with the first `cargo` command, and Rust's own linker links for it,
+so there is no `arm-none-eabi-gcc` to install. `just bare-metal` builds the `no_std` crates for that
+target and needs no emulator. [AGENTS.md](AGENTS.md) says what each recipe checks, and what to do
+when the build of `benchmarks/` can't find libclang.
+
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). This project follows the
