@@ -90,6 +90,38 @@ isn't in the list. A measurement of your own isn't in it either.
 The names of the measurements are those of the reports in [a log](log-format.md). The unit of a ratio is empty. `in_scenario` is
 `true` or `false` for a sensor in a scenario, and `null` for an assumption and for a replay.
 
+## A filter with a list of blocks
+
+A config names one of the standard states. A program that uses the library can also build a filter from a
+[list of blocks](../navigation/index.md), such as the bias of the gyroscope and that of a magnetometer alone. `--blocks`
+describes such a filter with the settings of the config, in place of the states that the config names:
+
+```console
+$ strapdown states examples/replay.toml --blocks gyro_bias,mag_bias
+ekf with gyroscope bias, magnetometer bias: 15 states
+
+state                       index   unit     needed by
+position, x                     0      m             -
+...
+gyroscope bias, forward         9  rad/s     gyroscope
+gyroscope bias, right          10  rad/s     gyroscope
+gyroscope bias, down           11  rad/s     gyroscope
+magnetometer bias, forward     12      T  magnetometer
+magnetometer bias, right       13      T  magnetometer
+magnetometer bias, down        14      T  magnetometer
+```
+
+The heading names the blocks, and the JSON has them under `blocks`, so that nobody takes the list for the states that the
+estimator runs with. A list also decides the measurements: with `--blocks none`, a config with a barometer shows no
+`baro_height`, because a filter without a state for the barometer's bias doesn't use it. Blocks that don't go together in one
+filter are refused.
+
+The blocks are `accel_bias`, `gyro_bias`, `baro_bias`, `mag_bias`, `wind` and `imu_calibration`, and `none` is position,
+velocity and attitude alone. In place of `imu_calibration`, any of its four parts can be named: `accel_scale`,
+`accel_misalignment`, `gyro_scale` and `gyro_misalignment`. The config still has to be one that the tool can run: its own states decide whether a setting
+is refused. `replay` and `simulate` run the standard states only. In Rust, `StateLayout::of_blocks(list)` gives the states
+of a list that is known only when the program runs.
+
 ## Other navigators
 
 `--navigator local` describes the filter for [a room](../navigation/room.md), and `--navigator planar` the one for [flat
