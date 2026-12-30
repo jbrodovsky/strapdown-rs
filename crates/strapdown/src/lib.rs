@@ -123,8 +123,8 @@ pub use redundant::{ImuTrouble, RedundancyConfig, RedundantIns};
 pub use standstill::{Movement, Standstill};
 pub use start::{BiasSigmas, CalibrationSigmas, StartBiases, StartSigmas, StartState};
 pub use state::{
-    ImuCalibration, NavState, NavState15, NavState16, NavState19, NavState21, NavState33, NavState37, NavState39,
-    mechanize,
+    ImuCalibration, NavState, NavState9, NavState15, NavState16, NavState19, NavState21, NavState33, NavState37,
+    NavState39, blocks, mechanize,
 };
 pub use time::Micros;
 

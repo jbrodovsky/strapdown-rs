@@ -102,33 +102,43 @@ impl InsNoise {
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> ProcessModel<NavState<T, E, N>> for InsNoise {
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> ProcessModel<NavState<T, E, N, B>>
+    for InsNoise
+{
     type Input = Motion;
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> GaussianProcess<NavState<T, E, N>> for InsNoise {
-    fn transition(&self, state: &NavState<T, E, N>, motion: &Motion) -> NavState<T, E, N> {
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> GaussianProcess<NavState<T, E, N, B>>
+    for InsNoise
+{
+    fn transition(&self, state: &NavState<T, E, N, B>, motion: &Motion) -> NavState<T, E, N, B> {
         mechanize(state, motion)
     }
 
-    fn process_noise(&self, _: &NavState<T, E, N>, motion: &Motion) -> SMatrix<T, N, N> {
-        let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
-        noise_matrix::<N>(self, motion.duration.value).map(narrow)
+    fn process_noise(&self, _: &NavState<T, E, N, B>, motion: &Motion) -> SMatrix<T, N, N> {
+        let () = NavState::<T, E, N, B>::DIMENSIONS_AGREE;
+        noise_matrix::<N, B>(self, motion.duration.value).map(narrow)
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeProcess<NavState<T, E, N>> for InsNoise {
-    fn transition_jacobian(&self, state: &NavState<T, E, N>, motion: &Motion) -> Result<SMatrix<T, N, N>, FilterError> {
-        let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
-        Ok(ins_jacobian::<OnEarth, T, E, N>(state, motion).map(narrow))
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> LinearizeProcess<NavState<T, E, N, B>>
+    for InsNoise
+{
+    fn transition_jacobian(
+        &self,
+        state: &NavState<T, E, N, B>,
+        motion: &Motion,
+    ) -> Result<SMatrix<T, N, N>, FilterError> {
+        let () = NavState::<T, E, N, B>::DIMENSIONS_AGREE;
+        Ok(ins_jacobian::<OnEarth, T, E, N, B>(state, motion).map(narrow))
     }
 }
 
 /// The process noise over `seconds`. White acceleration noise is integrated into velocity and
 /// position; every other state is a random walk (Groves section 14.2), except the calibration of the IMU, which is
 /// constant.
-pub(crate) fn noise_matrix<const N: usize>(densities: &InsNoise, seconds: f64) -> SMatrix<f64, N, N> {
-    let groups = Groups::present::<N>();
+pub(crate) fn noise_matrix<const N: usize, const B: u16>(densities: &InsNoise, seconds: f64) -> SMatrix<f64, N, N> {
+    let groups = Groups::chosen::<N, B>();
     let mut noise = SMatrix::<f64, N, N>::zeros();
     let accel = densities.accel.si() * densities.accel.si();
     let variance = |density: f64| density * density * seconds;
@@ -141,12 +151,16 @@ pub(crate) fn noise_matrix<const N: usize>(densities: &InsNoise, seconds: f64) -
     noise
         .fixed_view_mut::<3, 3>(6, 6)
         .fill_diagonal(variance(densities.gyro.si()));
-    noise
-        .fixed_view_mut::<3, 3>(9, 9)
-        .fill_diagonal(variance(densities.accel_bias.si()));
-    noise
-        .fixed_view_mut::<3, 3>(12, 12)
-        .fill_diagonal(variance(densities.gyro_bias.si()));
+    if let Some(start) = groups.accel_bias {
+        noise
+            .fixed_view_mut::<3, 3>(start, start)
+            .fill_diagonal(variance(densities.accel_bias.si()));
+    }
+    if let Some(start) = groups.gyro_bias {
+        noise
+            .fixed_view_mut::<3, 3>(start, start)
+            .fill_diagonal(variance(densities.gyro_bias.si()));
+    }
     if let Some(start) = groups.baro {
         noise
             .fixed_view_mut::<1, 1>(start, start)
@@ -178,13 +192,22 @@ struct Row {
 
 impl Row {
     /// Writes this row for `motion` into `jacobian`, starting at row `start`.
-    fn write<const N: usize>(&self, jacobian: &mut SMatrix<f64, N, N>, start: usize, motion: &Motion) {
+    fn write<const N: usize, const B: u16>(&self, jacobian: &mut SMatrix<f64, N, N>, start: usize, motion: &Motion) {
         jacobian.fixed_view_mut::<3, 3>(start, 0).copy_from(&self.position);
         jacobian.fixed_view_mut::<3, 3>(start, 3).copy_from(&self.velocity);
         jacobian.fixed_view_mut::<3, 3>(start, 6).copy_from(&self.attitude);
-        jacobian.fixed_view_mut::<3, 3>(start, 9).copy_from(&self.accel_bias);
-        jacobian.fixed_view_mut::<3, 3>(start, 12).copy_from(&self.gyro_bias);
-        let Some(calibration) = Groups::present::<N>().calibration else {
+        let groups = Groups::chosen::<N, B>();
+        if let Some(column) = groups.accel_bias {
+            jacobian
+                .fixed_view_mut::<3, 3>(start, column)
+                .copy_from(&self.accel_bias);
+        }
+        if let Some(column) = groups.gyro_bias {
+            jacobian
+                .fixed_view_mut::<3, 3>(start, column)
+                .copy_from(&self.gyro_bias);
+        }
+        let Some(calibration) = groups.calibration else {
             return;
         };
         let seconds = motion.duration.value;
@@ -210,21 +233,21 @@ impl Row {
 
 /// The Jacobian of [`mechanize_in`](crate::state::mechanize_in) the same surroundings about `state`, to first order in the
 /// interval (Groves section 14.2). The biases and extra states are constant, so their rows are those of the identity.
-pub(crate) fn ins_jacobian<S: Surroundings, T: RealField + Copy, const E: usize, const N: usize>(
-    state: &NavState<T, E, N>,
+pub(crate) fn ins_jacobian<S: Surroundings, T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+    state: &NavState<T, E, N, B>,
     motion: &Motion,
 ) -> SMatrix<f64, N, N> {
-    let velocity = velocity_row::<S, T, E, N>(state, motion);
+    let velocity = velocity_row::<S, T, E, N, B>(state, motion);
     let mut jacobian = SMatrix::<f64, N, N>::identity();
-    position_row(&velocity, motion.duration.value).write(&mut jacobian, 0, motion);
-    velocity.write(&mut jacobian, 3, motion);
-    attitude_row::<S, T, E, N>(state, motion).write(&mut jacobian, 6, motion);
+    position_row(&velocity, motion.duration.value).write::<N, B>(&mut jacobian, 0, motion);
+    velocity.write::<N, B>(&mut jacobian, 3, motion);
+    attitude_row::<S, T, E, N, B>(state, motion).write::<N, B>(&mut jacobian, 6, motion);
     jacobian
 }
 
 /// How the velocity at the end of the interval depends on the state at its start.
-fn velocity_row<S: Surroundings, T: RealField + Copy, const E: usize, const N: usize>(
-    state: &NavState<T, E, N>,
+fn velocity_row<S: Surroundings, T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+    state: &NavState<T, E, N, B>,
     motion: &Motion,
 ) -> Row {
     let seconds = motion.duration.value;
@@ -256,8 +279,8 @@ fn position_row(velocity: &Row, seconds: f64) -> Row {
 }
 
 /// How the attitude error at the end of the interval depends on the state at its start.
-fn attitude_row<S: Surroundings, T: RealField + Copy, const E: usize, const N: usize>(
-    state: &NavState<T, E, N>,
+fn attitude_row<S: Surroundings, T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+    state: &NavState<T, E, N, B>,
     motion: &Motion,
 ) -> Row {
     let seconds = motion.duration.value;
@@ -273,8 +296,8 @@ fn attitude_row<S: Surroundings, T: RealField + Copy, const E: usize, const N: u
 }
 
 /// The matrix that turns body axes into Earth-fixed axes.
-pub(crate) fn attitude_matrix<T: RealField + Copy, const E: usize, const N: usize>(
-    state: &NavState<T, E, N>,
+pub(crate) fn attitude_matrix<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+    state: &NavState<T, E, N, B>,
 ) -> Matrix3<f64> {
     state.attitude.raw().to_rotation_matrix().into_inner()
 }
@@ -316,64 +339,105 @@ pub(crate) fn sample_state() -> crate::NavState39<f64> {
     })
 }
 
-/// The Jacobian of `model` at [`sample_state`], by central differences through `boxplus` and `boxminus`.
+/// A state with the blocks of the list `B` that has what [`sample_state`] has in them.
 #[cfg(test)]
-fn measurement_differences<M, const R: usize>(model: &M) -> SMatrix<f64, R, 39>
-where
-    M: estimate::model::GaussianMeasurement<crate::NavState39<f64>>,
+pub(crate) fn sample_of<const E: usize, const N: usize, const B: u16>() -> NavState<f64, E, N, B> {
+    let full = sample_state();
+    let calibration = full.imu_calibration().unwrap();
+    NavState::new(full.position, full.velocity, full.attitude)
+        .with_biases(full.accel_bias(), full.gyro_bias())
+        .with_baro_bias(full.baro_bias().unwrap())
+        .with_mag_bias(full.mag_bias().unwrap())
+        .with_wind(full.wind().unwrap())
+        .with_imu_calibration(&calibration)
+}
+
+/// How far to move the state with this `index` of a state with the blocks of the list `B`, to take a difference.
+#[cfg(test)]
+fn step_size<const N: usize, const B: u16>(index: usize) -> f64 {
+    let groups = Groups::chosen::<N, B>();
+    let within = |start: Option<usize>, states: usize| {
+        start.is_some_and(|start| (start..start.saturating_add(states)).contains(&index))
+    };
+    match index {
+        0..3 => 10.0,
+        3..6 => 0.01,
+        _ if within(groups.wind, 2) => 0.01,
+        // The bias of a magnetometer, which is a few 1e-6 T.
+        _ if within(groups.mag, 3) => 1e-10,
+        _ => 1e-4,
+    }
+}
+
+/// Checks the Jacobian of a measurement model at [`sample_of`] a state with the blocks of the list `B` against central
+/// differences through `boxplus` and `boxminus`.
+#[cfg(test)]
+pub(crate) fn assert_jacobian_matches_in<M, const R: usize, const E: usize, const N: usize, const B: u16>(
+    name: &str,
+    model: &M,
+) where
+    M: estimate::model::LinearizeMeasurement<NavState<f64, E, N, B>>,
     M::Z: estimate::manifold::Manifold<Scalar = f64, Dim = nalgebra::Const<R>>,
 {
     use estimate::manifold::Manifold;
 
-    let mut jacobian = SMatrix::<f64, R, 39>::zeros();
-    for (index, mut column) in jacobian.column_iter_mut().enumerate() {
-        let size = match index {
-            0..3 => 10.0,
-            3..6 | 19..21 => 0.01,
-            // The bias of a magnetometer, which is a few 1e-6 T.
-            16..19 => 1e-10,
-            _ => 1e-4,
-        };
-        let mut step = nalgebra::SVector::<f64, 39>::zeros();
+    let state = sample_of::<E, N, B>();
+    let analytic: SMatrix<f64, R, N> = model.observation_jacobian(&state).unwrap();
+    for index in 0..N {
+        let size = step_size::<N, B>(index);
+        let mut step = nalgebra::SVector::<f64, N>::zeros();
         step[index] = size;
-        let forward = model.observe(&sample_state().boxplus(&step));
-        let backward = model.observe(&sample_state().boxplus(&-step));
-        column.copy_from(&(forward.boxminus(&backward) / (2.0 * size)));
+        let forward = model.observe(&state.boxplus(&step));
+        let backward = model.observe(&state.boxplus(&-step));
+        let column = forward.boxminus(&backward) / (2.0 * size);
+        let error = (analytic.column(index) - column).amax();
+        assert!(
+            error < 1e-5,
+            "{name}, column {index} of {N}: largest difference {error:e}"
+        );
     }
-    jacobian
 }
 
-/// Checks the Jacobian of a measurement model at [`sample_state`] against differences.
+/// Checks the Jacobian of a measurement model against differences: at [`sample_state`], and at states with fewer blocks.
 #[cfg(test)]
-pub(crate) fn assert_jacobian_matches<M, const R: usize>(name: &str, model: &M)
-where
-    M: estimate::model::LinearizeMeasurement<crate::NavState39<f64>>,
-    M::Z: estimate::manifold::Manifold<Scalar = f64, Dim = nalgebra::Const<R>>,
-{
-    let analytic = model.observation_jacobian(&sample_state()).unwrap();
-    let error = (analytic - measurement_differences::<M, R>(model)).amax();
-    assert!(error < 1e-5, "{name}: largest difference {error:e}");
+macro_rules! assert_jacobian_matches {
+    ($name:expr, $model:expr) => {{
+        use $crate::blocks::{GYRO_BIAS, NONE, STANDARD, WIND};
+        use $crate::process::{MOST_BUT_GYRO_BIAS, assert_jacobian_matches_in as check};
+        let (name, model) = ($name, $model);
+        check::<_, _, 24, 39, STANDARD>(name, model);
+        check::<_, _, 0, 9, NONE>(name, model);
+        check::<_, _, 2, 14, { GYRO_BIAS | WIND }>(name, model);
+        check::<_, _, 21, 33, MOST_BUT_GYRO_BIAS>(name, model);
+    }};
 }
+#[cfg(test)]
+pub(crate) use assert_jacobian_matches;
+
+/// A list without the bias of the gyroscope and that of the barometer, which the standard states can't leave out.
+#[cfg(test)]
+pub(crate) const MOST_BUT_GYRO_BIAS: u16 =
+    crate::blocks::ACCEL_BIAS | crate::blocks::MAG_BIAS | crate::blocks::IMU_CALIBRATION;
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use estimate::manifold::Manifold;
     use estimate::model::{GaussianProcess, LinearizeProcess};
     use nalgebra::{SMatrix, SVector};
     use uom::si::f64::Time;
     use uom::si::{angle, time, velocity};
 
-    use super::{InsNoise, sample_state as state};
+    use super::{InsNoise, sample_of, sample_state as state};
     use crate::state::narrow;
     use crate::{
         AccelBiasWalk, AccelNoise, BaroBiasWalk, GyroBiasWalk, GyroNoise, MagBiasWalk, Motion, NavState, NavState15,
-        NavState39, Vec3, WindWalk, mechanize,
+        NavState39, Vec3, WindWalk, blocks, mechanize,
     };
 
     type Matrix39 = SMatrix<f64, 39, 39>;
 
     /// The numbers are in SI units.
-    const NOISE: InsNoise = InsNoise {
+    pub(crate) const NOISE: InsNoise = InsNoise {
         accel: AccelNoise::from_si(0.05),
         gyro: GyroNoise::from_si(1e-3),
         accel_bias: AccelBiasWalk::from_si(1e-3),
@@ -495,8 +559,72 @@ mod tests {
         }
     }
 
+    /// Checks the transition Jacobian of a state with the blocks of the list `B` against central differences.
+    fn check_jacobian<const E: usize, const N: usize, const B: u16>() {
+        let start = sample_of::<E, N, B>();
+        let analytic: SMatrix<f64, N, N> = NOISE.transition_jacobian(&start, &motion()).unwrap();
+        for index in 0..N {
+            let size = match index {
+                0..3 => 10.0,
+                3..6 => 0.01,
+                _ => 1e-4,
+            };
+            let mut step = SVector::<f64, N>::zeros();
+            step[index] = size;
+            let forward = mechanize(&start.boxplus(&step), &motion());
+            let backward = mechanize(&start.boxplus(&-step), &motion());
+            let column = forward.boxminus(&backward) / (2.0 * size);
+            let error = (analytic.column(index) - column).amax();
+            assert!(error < 2e-5, "column {index} of {N}: largest difference {error:e}");
+        }
+    }
+
+    #[test]
+    fn the_jacobian_of_any_list_of_blocks_matches_differences() {
+        check_jacobian::<0, 9, { blocks::NONE }>();
+        check_jacobian::<0, 12, { blocks::ACCEL_BIAS }>();
+        check_jacobian::<2, 14, { blocks::GYRO_BIAS | blocks::WIND }>();
+        check_jacobian::<3, 15, { blocks::ACCEL_BIAS | blocks::MAG_BIAS }>();
+        check_jacobian::<18, 27, { blocks::IMU_CALIBRATION }>();
+        check_jacobian::<21, 33, { blocks::GYRO_BIAS | blocks::MAG_BIAS | blocks::IMU_CALIBRATION }>();
+    }
+
+    /// A state that lists every block is the standard one with 39 dimensions: all that a filter gets is the same, bit for
+    /// bit.
+    #[test]
+    fn a_list_of_the_standard_blocks_gives_the_same_bits() {
+        let (standard, list) = (state(), sample_of::<24, 39, { blocks::ALL }>());
+        let bits = |matrix: Matrix39| matrix.map(f64::to_bits);
+        assert_eq!(mechanize(&list, &motion()).boxminus(&list).map(f64::to_bits), {
+            let moved = mechanize(&standard, &motion());
+            moved.boxminus(&standard).map(f64::to_bits)
+        });
+        assert_eq!(
+            bits(NOISE.transition_jacobian(&list, &motion()).unwrap()),
+            bits(NOISE.transition_jacobian(&standard, &motion()).unwrap())
+        );
+        assert_eq!(
+            bits(NOISE.process_noise(&list, &motion())),
+            bits(NOISE.process_noise(&standard, &motion()))
+        );
+    }
+
+    #[test]
+    fn a_state_without_a_block_has_no_noise_for_it() {
+        let state = sample_of::<2, 14, { blocks::GYRO_BIAS | blocks::WIND }>();
+        let noise: SMatrix<f64, 14, 14> = NOISE.process_noise(&state, &motion());
+        let seconds = motion().duration.value;
+        let expected = [(6, 1e-6), (9, 1e-10), (12, 0.09), (13, 0.09)];
+        for (row, density) in expected {
+            assert!(
+                (noise[(row, row)] - density * seconds).abs() <= 1e-12 * density * seconds,
+                "{row}"
+            );
+        }
+    }
+
     /// Checks that an `f32` filter gets the `f64` matrices, rounded.
-    fn check_single_precision<const E: usize, const N: usize>(double: &NavState<f64, E, N>) {
+    fn check_single_precision<const E: usize, const N: usize, const B: u16>(double: &NavState<f64, E, N, B>) {
         let single = double.cast::<f32>();
         let process: SMatrix<f32, N, N> = NOISE.process_noise(&single, &motion());
         let expected: SMatrix<f64, N, N> = NOISE.process_noise(double, &motion());

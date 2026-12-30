@@ -9,6 +9,7 @@ use uom::si::f64::Acceleration;
 use super::usual::UsualAcceleration;
 use crate::imu::turn;
 use crate::process::attitude_matrix;
+use crate::state::Groups;
 use crate::state::narrow;
 use crate::{
     AngularRate, Body, LinearAcceleration, MeasurementKind, MeasurementReport, Micros, Motion, NavState, Outcome, Vec3,
@@ -81,9 +82,9 @@ struct Seen {
 
 impl Seen {
     /// Looks at a `block` that ends in `state`, or returns `None` if the force in it isn't about as large as gravity makes it.
-    fn new<T: RealField + Copy, const E: usize, const N: usize>(
+    fn new<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
         block: &Motion,
-        state: &NavState<T, E, N>,
+        state: &NavState<T, E, N, B>,
     ) -> Option<Self> {
         let turn_rate = block.rotation / block.duration;
         let turning = turning(turn_rate, state);
@@ -98,17 +99,17 @@ impl Seen {
 }
 
 /// What turns the velocity of a vehicle that moves nose first at `turn_rate`.
-fn turning<T: RealField + Copy, const E: usize, const N: usize>(
+fn turning<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
     turn_rate: Vec3<Body, AngularRate>,
-    state: &NavState<T, E, N>,
+    state: &NavState<T, E, N, B>,
 ) -> Vec3<Body, LinearAcceleration> {
     let velocity = state.attitude.inverse() * state.velocity;
     Vec3::from_si(turn_rate.si().cross(velocity.si()))
 }
 
 /// The specific force on a vehicle that doesn't accelerate, as its accelerometer measures it.
-fn force_at_rest<T: RealField + Copy, const E: usize, const N: usize>(
-    state: &NavState<T, E, N>,
+fn force_at_rest<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+    state: &NavState<T, E, N, B>,
 ) -> Vec3<Body, LinearAcceleration> {
     state.attitude.inverse() * -gravity(&state.position) + state.accel_bias()
 }
@@ -125,10 +126,10 @@ fn add_to(open: &mut Option<Motion>, motion: Motion) -> Option<Motion> {
 
 impl Learner {
     /// Takes in the `motion` up to `state`, whose velocity something else shows.
-    fn learn<T: RealField + Copy, const E: usize, const N: usize>(
+    fn learn<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
         &mut self,
         motion: Motion,
-        state: &NavState<T, E, N>,
+        state: &NavState<T, E, N, B>,
     ) {
         let Some(block) = add_to(&mut self.block, motion) else {
             return;
@@ -180,11 +181,11 @@ impl Leveling {
     ///
     /// A plane that turns flies on nose first, so a part of the force turns its velocity as fast as its axes. A multirotor may
     /// turn about without that. So this part is left out, and is taken to be as uncertain as it is large.
-    pub(super) fn look<T: RealField + Copy, const E: usize, const N: usize>(
+    pub(super) fn look<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
         &mut self,
         motion: &Motion,
         end: Micros,
-        state: &NavState<T, E, N>,
+        state: &NavState<T, E, N, B>,
     ) -> Option<MeanForce> {
         let motion = Motion {
             rotation: motion.rotation - state.gyro_bias() * motion.duration,
@@ -238,24 +239,30 @@ impl<T: RealField + Copy> GravityModel<T> {
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> MeasurementModel<NavState<T, E, N>> for GravityModel<T> {
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> MeasurementModel<NavState<T, E, N, B>>
+    for GravityModel<T>
+{
     type Z = Vector3<T>;
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> GaussianMeasurement<NavState<T, E, N>> for GravityModel<T> {
-    fn observe(&self, state: &NavState<T, E, N>) -> Vector3<T> {
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> GaussianMeasurement<NavState<T, E, N, B>>
+    for GravityModel<T>
+{
+    fn observe(&self, state: &NavState<T, E, N, B>) -> Vector3<T> {
         let force = force_at_rest(state) + turning(self.turn_rate, state);
         force.si().map(narrow)
     }
 
-    fn measurement_noise(&self, _: &NavState<T, E, N>) -> SMatrix<T, 3, 3> {
+    fn measurement_noise(&self, _: &NavState<T, E, N, B>) -> SMatrix<T, 3, 3> {
         self.noise
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeMeasurement<NavState<T, E, N>> for GravityModel<T> {
-    fn observation_jacobian(&self, state: &NavState<T, E, N>) -> Result<SMatrix<T, 3, N>, FilterError> {
-        let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> LinearizeMeasurement<NavState<T, E, N, B>>
+    for GravityModel<T>
+{
+    fn observation_jacobian(&self, state: &NavState<T, E, N, B>) -> Result<SMatrix<T, 3, N>, FilterError> {
+        let () = NavState::<T, E, N, B>::DIMENSIONS_AGREE;
         let to_body = attitude_matrix(state).transpose();
         let from_velocity = self.turn_rate.si().cross_matrix() * to_body;
         let from_tilt = to_body * (-gravity(&state.position)).si().cross_matrix()
@@ -263,7 +270,9 @@ impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeMeasurement<N
         let mut jacobian = SMatrix::<f64, 3, N>::zeros();
         jacobian.fixed_view_mut::<3, 3>(0, 3).copy_from(&from_velocity);
         jacobian.fixed_view_mut::<3, 3>(0, 6).copy_from(&from_tilt);
-        jacobian.fixed_view_mut::<3, 3>(0, 9).fill_with_identity();
+        if let Some(column) = Groups::chosen::<N, B>().accel_bias {
+            jacobian.fixed_view_mut::<3, 3>(0, column).fill_with_identity();
+        }
         Ok(jacobian.map(narrow))
     }
 }

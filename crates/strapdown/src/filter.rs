@@ -25,8 +25,8 @@ use crate::{
 /// - `Clone`: an update is made on a copy, which replaces the filter if the measurement is accepted.
 ///   So each update with a gate needs memory for a second filter for a moment.
 /// - [`InflateObserved`]: after a rejection, the filter grows less sure of what was measured.
-pub trait InsFilter<T: RealField + Copy, const E: usize, const N: usize>:
-    sealed::GaussianBelief<T, E, N>
+pub trait InsFilter<T: RealField + Copy, const E: usize, const N: usize, const B: u16 = { crate::blocks::STANDARD }>:
+    sealed::GaussianBelief<T, E, N, B>
     + Predict<InsNoise>
     + Update<PositionModel<T>, Report = GaussianReport<T, Const<3>>>
     + Update<GroundPositionModel<T>, Report = GaussianReport<T, Const<2>>>
@@ -52,8 +52,8 @@ pub trait InsFilter<T: RealField + Copy, const E: usize, const N: usize>:
 {
 }
 
-impl<F, T: RealField + Copy, const E: usize, const N: usize> InsFilter<T, E, N> for F where
-    F: sealed::GaussianBelief<T, E, N>
+impl<F, T: RealField + Copy, const E: usize, const N: usize, const B: u16> InsFilter<T, E, N, B> for F where
+    F: sealed::GaussianBelief<T, E, N, B>
         + Predict<InsNoise>
         + Update<PositionModel<T>, Report = GaussianReport<T, Const<3>>>
         + Update<GroundPositionModel<T>, Report = GaussianReport<T, Const<2>>>
@@ -88,22 +88,26 @@ mod sealed {
     use crate::NavState;
 
     /// Reads the belief of a filter without naming how it stores the covariance.
-    pub trait GaussianBelief<T: RealField + Copy, const E: usize, const N: usize>:
-        Filter<State = NavState<T, E, N>>
+    pub trait GaussianBelief<
+        T: RealField + Copy,
+        const E: usize,
+        const N: usize,
+        const B: u16 = { crate::blocks::STANDARD },
+    >: Filter<State = NavState<T, E, N, B>>
     {
         /// The mean of the belief.
-        fn mean(&self) -> NavState<T, E, N>;
+        fn mean(&self) -> NavState<T, E, N, B>;
 
         /// The covariance of the belief.
         fn covariance(&self) -> SMatrix<T, N, N>;
     }
 
-    impl<F, C, T: RealField + Copy, const E: usize, const N: usize> GaussianBelief<T, E, N> for F
+    impl<F, C, T: RealField + Copy, const E: usize, const N: usize, const B: u16> GaussianBelief<T, E, N, B> for F
     where
-        F: Filter<State = NavState<T, E, N>, Belief = Gaussian<NavState<T, E, N>, C>>,
+        F: Filter<State = NavState<T, E, N, B>, Belief = Gaussian<NavState<T, E, N, B>, C>>,
         C: Covariance<T, Const<N>>,
     {
-        fn mean(&self) -> NavState<T, E, N> {
+        fn mean(&self) -> NavState<T, E, N, B> {
             *self.belief().mean()
         }
 
@@ -118,21 +122,31 @@ mod tests {
     use estimate::gaussian::{Ekf, Ukf};
 
     use super::InsFilter;
-    use crate::{NavState15, NavState16, NavState19, NavState21};
+    use crate::blocks::{GYRO_BIAS, NONE, STANDARD, WIND};
+    use crate::{NavState, NavState15, NavState16, NavState19, NavState21};
 
     /// This compiles only if they do.
     #[test]
     fn the_ekf_and_the_ukf_can_run_an_ins() {
-        const fn check<F: InsFilter<T, E, N>, T: nalgebra::RealField + Copy, const E: usize, const N: usize>() {}
-        check::<Ekf<NavState15<f64>>, f64, 0, 15>();
-        check::<Ekf<NavState15<f32>>, f32, 0, 15>();
-        check::<Ukf<NavState15<f64>>, f64, 0, 15>();
-        check::<Ukf<NavState15<f32>>, f32, 0, 15>();
-        check::<Ekf<NavState16<f32>>, f32, 1, 16>();
-        check::<Ukf<NavState16<f64>>, f64, 1, 16>();
-        check::<Ekf<NavState19<f64>>, f64, 4, 19>();
-        check::<Ukf<NavState19<f32>>, f32, 4, 19>();
-        check::<Ekf<NavState21<f32>>, f32, 6, 21>();
-        check::<Ukf<NavState21<f64>>, f64, 6, 21>();
+        const fn check<
+            F: InsFilter<T, E, N, B>,
+            T: nalgebra::RealField + Copy,
+            const E: usize,
+            const N: usize,
+            const B: u16,
+        >() {
+        }
+        check::<Ekf<NavState15<f64>>, f64, 0, 15, STANDARD>();
+        check::<Ekf<NavState15<f32>>, f32, 0, 15, STANDARD>();
+        check::<Ukf<NavState15<f64>>, f64, 0, 15, STANDARD>();
+        check::<Ukf<NavState15<f32>>, f32, 0, 15, STANDARD>();
+        check::<Ekf<NavState16<f32>>, f32, 1, 16, STANDARD>();
+        check::<Ukf<NavState16<f64>>, f64, 1, 16, STANDARD>();
+        check::<Ekf<NavState19<f64>>, f64, 4, 19, STANDARD>();
+        check::<Ukf<NavState19<f32>>, f32, 4, 19, STANDARD>();
+        check::<Ekf<NavState21<f32>>, f32, 6, 21, STANDARD>();
+        check::<Ukf<NavState21<f64>>, f64, 6, 21, STANDARD>();
+        check::<Ekf<NavState<f64, 0, 9, NONE>>, f64, 0, 9, NONE>();
+        check::<Ukf<NavState<f32, 2, 14, { GYRO_BIAS | WIND }>>, f32, 2, 14, { GYRO_BIAS | WIND }>();
     }
 }

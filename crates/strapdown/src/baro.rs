@@ -103,30 +103,36 @@ pub(crate) fn height_deviation(height: Length, sigma: Pressure) -> Result<Length
     Ok(sigma / weight)
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> MeasurementModel<NavState<T, E, N>> for BaroModel<T> {
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> MeasurementModel<NavState<T, E, N, B>>
+    for BaroModel<T>
+{
     type Z = Vector1<T>;
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> GaussianMeasurement<NavState<T, E, N>> for BaroModel<T> {
-    fn observe(&self, state: &NavState<T, E, N>) -> Vector1<T> {
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> GaussianMeasurement<NavState<T, E, N, B>>
+    for BaroModel<T>
+{
+    fn observe(&self, state: &NavState<T, E, N, B>) -> Vector1<T> {
         let bias = state.baro_bias().unwrap_or_default();
         let height = Geodetic::from_ecef(&state.position).map_or(f64::NAN, |place| (place.height() + bias).value);
         Vector1::new(narrow(height))
     }
 
-    fn measurement_noise(&self, _: &NavState<T, E, N>) -> Matrix1<T> {
+    fn measurement_noise(&self, _: &NavState<T, E, N, B>) -> Matrix1<T> {
         Matrix1::new(self.noise)
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeMeasurement<NavState<T, E, N>> for BaroModel<T> {
-    fn observation_jacobian(&self, state: &NavState<T, E, N>) -> Result<SMatrix<T, 1, N>, FilterError> {
-        let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> LinearizeMeasurement<NavState<T, E, N, B>>
+    for BaroModel<T>
+{
+    fn observation_jacobian(&self, state: &NavState<T, E, N, B>) -> Result<SMatrix<T, 1, N>, FilterError> {
+        let () = NavState::<T, E, N, B>::DIMENSIONS_AGREE;
         let place = Geodetic::from_ecef(&state.position).map_err(|_| FilterError::NonFinite)?;
         let down = place.ned_to_ecef().raw() * Vector3::z_axis();
         let mut jacobian = SMatrix::<f64, 1, N>::zeros();
         jacobian.fixed_view_mut::<1, 3>(0, 0).copy_from(&-down.transpose());
-        if let Some(start) = Groups::present::<N>().baro {
+        if let Some(start) = Groups::chosen::<N, B>().baro {
             jacobian.fixed_view_mut::<1, 1>(0, start).fill(1.0);
         }
         Ok(jacobian.map(narrow))
@@ -159,7 +165,7 @@ mod tests {
 
     #[test]
     fn the_jacobian_matches_differences() {
-        assert_jacobian_matches("barometer", &model());
+        assert_jacobian_matches!("barometer", &model());
     }
 
     #[test]

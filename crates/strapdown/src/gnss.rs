@@ -20,7 +20,7 @@ use nalgebra::{Const, Matrix2, Matrix2x3, Matrix3, RealField, SMatrix, Vector2, 
 use uom::si::f64::Velocity;
 
 use crate::process::attitude_matrix;
-use crate::state::{narrow, wide};
+use crate::state::{Groups, narrow, wide};
 use crate::{
     AngularRate, Body, Covariance, Ecef, Geodetic, LinearVelocity, NavError, NavState, Ned, Position, PositionFix,
     Quantity, Vec3, earth_rate,
@@ -420,98 +420,110 @@ impl<T: RealField + Copy> GroundVelocityModel<T> {
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> MeasurementModel<NavState<T, E, N>> for PositionModel<T> {
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> MeasurementModel<NavState<T, E, N, B>>
+    for PositionModel<T>
+{
     type Z = EcefPoint<T>;
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> GaussianMeasurement<NavState<T, E, N>> for PositionModel<T> {
-    fn observe(&self, state: &NavState<T, E, N>) -> EcefPoint<T> {
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> GaussianMeasurement<NavState<T, E, N, B>>
+    for PositionModel<T>
+{
+    fn observe(&self, state: &NavState<T, E, N, B>) -> EcefPoint<T> {
         EcefPoint::new(antenna_position(state, self.lever_arm))
     }
 
-    fn measurement_noise(&self, _: &NavState<T, E, N>) -> Matrix3<T> {
+    fn measurement_noise(&self, _: &NavState<T, E, N, B>) -> Matrix3<T> {
         self.noise
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeMeasurement<NavState<T, E, N>> for PositionModel<T> {
-    fn observation_jacobian(&self, state: &NavState<T, E, N>) -> Result<SMatrix<T, 3, N>, FilterError> {
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> LinearizeMeasurement<NavState<T, E, N, B>>
+    for PositionModel<T>
+{
+    fn observation_jacobian(&self, state: &NavState<T, E, N, B>) -> Result<SMatrix<T, 3, N>, FilterError> {
         Ok(position_jacobian(state, self.lever_arm).map(narrow))
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> MeasurementModel<NavState<T, E, N>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> MeasurementModel<NavState<T, E, N, B>>
     for GroundPositionModel<T>
 {
     type Z = Vector2<T>;
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> GaussianMeasurement<NavState<T, E, N>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> GaussianMeasurement<NavState<T, E, N, B>>
     for GroundPositionModel<T>
 {
-    fn observe(&self, state: &NavState<T, E, N>) -> Vector2<T> {
+    fn observe(&self, state: &NavState<T, E, N, B>) -> Vector2<T> {
         let from_fix = antenna_position(state, self.lever_arm) - self.place;
         (self.north_east * from_fix.si()).map(narrow)
     }
 
-    fn measurement_noise(&self, _: &NavState<T, E, N>) -> Matrix2<T> {
+    fn measurement_noise(&self, _: &NavState<T, E, N, B>) -> Matrix2<T> {
         self.noise
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeMeasurement<NavState<T, E, N>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> LinearizeMeasurement<NavState<T, E, N, B>>
     for GroundPositionModel<T>
 {
-    fn observation_jacobian(&self, state: &NavState<T, E, N>) -> Result<SMatrix<T, 2, N>, FilterError> {
+    fn observation_jacobian(&self, state: &NavState<T, E, N, B>) -> Result<SMatrix<T, 2, N>, FilterError> {
         Ok((self.north_east * position_jacobian(state, self.lever_arm)).map(narrow))
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> MeasurementModel<NavState<T, E, N>> for VelocityModel<T> {
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> MeasurementModel<NavState<T, E, N, B>>
+    for VelocityModel<T>
+{
     type Z = Vector3<T>;
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> GaussianMeasurement<NavState<T, E, N>> for VelocityModel<T> {
-    fn observe(&self, state: &NavState<T, E, N>) -> Vector3<T> {
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> GaussianMeasurement<NavState<T, E, N, B>>
+    for VelocityModel<T>
+{
+    fn observe(&self, state: &NavState<T, E, N, B>) -> Vector3<T> {
         antenna_velocity(state, self.lever_arm, self.rate).si().map(narrow)
     }
 
-    fn measurement_noise(&self, _: &NavState<T, E, N>) -> Matrix3<T> {
+    fn measurement_noise(&self, _: &NavState<T, E, N, B>) -> Matrix3<T> {
         self.noise
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeMeasurement<NavState<T, E, N>> for VelocityModel<T> {
-    fn observation_jacobian(&self, state: &NavState<T, E, N>) -> Result<SMatrix<T, 3, N>, FilterError> {
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> LinearizeMeasurement<NavState<T, E, N, B>>
+    for VelocityModel<T>
+{
+    fn observation_jacobian(&self, state: &NavState<T, E, N, B>) -> Result<SMatrix<T, 3, N>, FilterError> {
         Ok(velocity_jacobian(state, self.lever_arm, self.rate).map(narrow))
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> MeasurementModel<NavState<T, E, N>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> MeasurementModel<NavState<T, E, N, B>>
     for GroundVelocityModel<T>
 {
     type Z = Vector2<T>;
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> GaussianMeasurement<NavState<T, E, N>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> GaussianMeasurement<NavState<T, E, N, B>>
     for GroundVelocityModel<T>
 {
-    fn observe(&self, state: &NavState<T, E, N>) -> Vector2<T> {
+    fn observe(&self, state: &NavState<T, E, N, B>) -> Vector2<T> {
         north_east_rows(state, self.lever_arm).map_or_else(
             || Vector2::repeat(narrow(f64::NAN)),
             |rows| (rows * antenna_velocity(state, self.lever_arm, self.rate).si()).map(narrow),
         )
     }
 
-    fn measurement_noise(&self, _: &NavState<T, E, N>) -> Matrix2<T> {
+    fn measurement_noise(&self, _: &NavState<T, E, N, B>) -> Matrix2<T> {
         self.noise
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize> LinearizeMeasurement<NavState<T, E, N>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> LinearizeMeasurement<NavState<T, E, N, B>>
     for GroundVelocityModel<T>
 {
-    fn observation_jacobian(&self, state: &NavState<T, E, N>) -> Result<SMatrix<T, 2, N>, FilterError> {
+    fn observation_jacobian(&self, state: &NavState<T, E, N, B>) -> Result<SMatrix<T, 2, N>, FilterError> {
         // The dependence of the axes on position is left out. Moving north turns them by 1/R, about
         // 1 part in 6 million per metre. Moving east turns them by about tan(latitude)/R, which is
         // no more than that up to 45 degrees but grows without limit towards the poles.
@@ -529,19 +541,19 @@ pub(crate) fn ned_covariance_in_ecef<Q: Quantity>(
 }
 
 /// The position of an antenna at `lever_arm`.
-fn antenna_position<T: RealField + Copy, const E: usize, const N: usize>(
-    state: &NavState<T, E, N>,
+fn antenna_position<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+    state: &NavState<T, E, N, B>,
     lever_arm: Vec3<Body, Position>,
 ) -> Vec3<Ecef, Position> {
     state.position + state.attitude * lever_arm
 }
 
 /// The derivative of [`antenna_position`] with respect to the error state.
-fn position_jacobian<T: RealField + Copy, const E: usize, const N: usize>(
-    state: &NavState<T, E, N>,
+fn position_jacobian<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+    state: &NavState<T, E, N, B>,
     lever_arm: Vec3<Body, Position>,
 ) -> SMatrix<f64, 3, N> {
-    let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
+    let () = NavState::<T, E, N, B>::DIMENSIONS_AGREE;
     let arm = state.attitude * lever_arm;
     let mut jacobian = SMatrix::<f64, 3, N>::zeros();
     jacobian.fixed_view_mut::<3, 3>(0, 0).fill_with_identity();
@@ -554,8 +566,8 @@ fn position_jacobian<T: RealField + Copy, const E: usize, const N: usize>(
 /// The velocity relative to the Earth of an antenna at `lever_arm`, while the gyroscope reads
 /// `rate`. It is the velocity of the vehicle's reference point plus the cross product of the vehicle's
 /// rate of turn relative to the Earth and the lever arm.
-fn antenna_velocity<T: RealField + Copy, const E: usize, const N: usize>(
-    state: &NavState<T, E, N>,
+fn antenna_velocity<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+    state: &NavState<T, E, N, B>,
     lever_arm: Vec3<Body, Position>,
     rate: Vec3<Body, AngularRate>,
 ) -> Vec3<Ecef, LinearVelocity> {
@@ -565,20 +577,20 @@ fn antenna_velocity<T: RealField + Copy, const E: usize, const N: usize>(
 }
 
 /// The rate of turn relative to inertial space: `rate` with the gyroscope bias taken out.
-fn body_rate<T: RealField + Copy, const E: usize, const N: usize>(
-    state: &NavState<T, E, N>,
+fn body_rate<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+    state: &NavState<T, E, N, B>,
     rate: Vec3<Body, AngularRate>,
 ) -> Vec3<Body, AngularRate> {
     rate - state.gyro_bias()
 }
 
 /// The derivative of [`antenna_velocity`] with respect to the error state.
-fn velocity_jacobian<T: RealField + Copy, const E: usize, const N: usize>(
-    state: &NavState<T, E, N>,
+fn velocity_jacobian<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+    state: &NavState<T, E, N, B>,
     lever_arm: Vec3<Body, Position>,
     rate: Vec3<Body, AngularRate>,
 ) -> SMatrix<f64, 3, N> {
-    let () = NavState::<T, E, N>::DIMENSIONS_AGREE;
+    let () = NavState::<T, E, N, B>::DIMENSIONS_AGREE;
     let attitude = attitude_matrix(state);
     let arm = attitude * lever_arm.si();
     let swing = attitude * body_rate(state, rate).cross(lever_arm).si();
@@ -586,16 +598,18 @@ fn velocity_jacobian<T: RealField + Copy, const E: usize, const N: usize>(
     let mut jacobian = SMatrix::<f64, 3, N>::zeros();
     jacobian.fixed_view_mut::<3, 3>(0, 3).fill_with_identity();
     jacobian.fixed_view_mut::<3, 3>(0, 6).copy_from(&turn);
-    jacobian
-        .fixed_view_mut::<3, 3>(0, 12)
-        .copy_from(&(attitude * lever_arm.si().cross_matrix()));
+    if let Some(column) = Groups::chosen::<N, B>().gyro_bias {
+        jacobian
+            .fixed_view_mut::<3, 3>(0, column)
+            .copy_from(&(attitude * lever_arm.si().cross_matrix()));
+    }
     jacobian
 }
 
 /// The matrix that takes an Earth-fixed velocity to its components north and east at the
 /// antenna, or `None` if the antenna's position has no latitude.
-fn north_east_rows<T: RealField + Copy, const E: usize, const N: usize>(
-    state: &NavState<T, E, N>,
+fn north_east_rows<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+    state: &NavState<T, E, N, B>,
     lever_arm: Vec3<Body, Position>,
 ) -> Option<SMatrix<f64, 2, 3>> {
     let antenna = Geodetic::from_ecef(&antenna_position(state, lever_arm)).ok()?;
@@ -680,17 +694,17 @@ mod tests {
     #[test]
     fn measurement_jacobians_match_differences() {
         let position: PositionModel<f64> = PositionModel::new(&fix_at_origin(), LEVER_ARM).unwrap();
-        assert_jacobian_matches("position", &position);
+        assert_jacobian_matches!("position", &position);
         let place: GroundPositionModel<f64> = GroundPositionModel::new(&fix_at_origin(), LEVER_ARM).unwrap();
-        assert_jacobian_matches("place", &place);
+        assert_jacobian_matches!("place", &place);
         let velocity: VelocityModel<f64> =
             VelocityModel::new(&fix_at_origin().position, &unit_covariance(), LEVER_ARM, RATE).unwrap();
-        assert_jacobian_matches("velocity", &velocity);
+        assert_jacobian_matches!("velocity", &velocity);
         // This one's largest difference, 7e-6, is close to the limit. The Jacobian leaves out how the
         // axes depend on position, on purpose, and what that misses grows with speed: a faster
         // sample state would exceed the limit without a bug.
         let ground: GroundVelocityModel<f64> = GroundVelocityModel::new(&unit_covariance(), LEVER_ARM, RATE);
-        assert_jacobian_matches("ground velocity", &ground);
+        assert_jacobian_matches!("ground velocity", &ground);
     }
 
     /// A level vehicle heading north at latitude and longitude zero, moving at 1 m/s north,
