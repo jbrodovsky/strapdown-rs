@@ -2,8 +2,8 @@
 
 Inertial navigation in the Earth-centred, Earth-fixed frame. `no_std`.
 
-This crate is part of strapdown v2, which is in development on the `v2` branch of
-[strapdown-rs](https://github.com/jbrodovsky/strapdown-rs). So far it has time (`Micros`), vectors
+This crate is part of
+[strapdown-rs](https://github.com/jbrodovsky/strapdown-rs). It has time (`Micros`), vectors
 that carry their reference frame and what they measure in the type (`Vec3`), covariances that do the
 same (`Covariance`), rotations that carry their frames (`Rot`), attitudes from roll, pitch and heading
 (`RollPitchHeading`), the WGS84 Earth model (`Geodetic`, `gravity`), the 1976 standard atmosphere
@@ -41,8 +41,8 @@ It re-exports `estimate`, `nalgebra` and `uom`, whose types appear in its API.
 
 ## Coming from `strapdown-core`
 
-`strapdown-core` is version 1 of this project. This crate is a rewrite under a new name, not an update: nothing of the old
-API is kept. The particle filter and the navigation by maps of gravity and magnetic anomalies stay in version 1. The
+`strapdown-core` is version 1 of this project, and ended at 0.6.0. This crate starts at 0.7.0, but it is a rewrite under a
+new name, not an update: nothing of the old API is kept. The particle filter and the navigation by maps of gravity and magnetic anomalies stay in version 1. The
 simulated sensors and vehicles are in [`strapdown-physics`](https://crates.io/crates/strapdown-physics), and the
 command-line tool is [`strapdown-cli`](https://crates.io/crates/strapdown-cli).
 
