@@ -32,13 +32,14 @@
 pub(crate) mod physics;
 mod sensors;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
-use strapdown_physics::ImuModel;
+use strapdown_physics::{BaroErrors, GnssErrors, MagErrors};
 
-use crate::config::{ConfigError, Date, EstimatorConfig, estimator_sections, known_imu, read_file};
+use crate::config::{ConfigError, Date, EstimatorConfig, estimator_sections, read_file};
 
+use crate::parts::{ImuPart, optional_part, part};
 use crate::simulation::faults::Period;
 
 pub(crate) use sensors::lasting_errors;
@@ -74,6 +75,10 @@ pub struct Scenario {
     /// The wind. `None` is a calm, and the only choice for a vehicle whose motion is prescribed, since no wind moves it.
     #[serde(default)]
     pub weather: Option<Weather>,
+    /// A file of [parts](crate::parts) of your own, whose names the sensors and an estimator's `imu` can then have. It is read
+    /// together with the scenario, and has no use in one that is made in code.
+    #[serde(default)]
+    pub parts: Option<PathBuf>,
     /// The sensors on board, and their errors.
     pub sensors: Sensors,
     /// How far off the start of the estimators is.
@@ -196,9 +201,9 @@ pub struct GustsConfig {
 #[serde(deny_unknown_fields)]
 pub struct Sensors {
     /// The IMU, for its errors: a part, or a typical one of a grade, such as `tactical`. In a config file, its
-    /// [name](ImuModel::name).
-    #[serde(deserialize_with = "known_imu")]
-    pub imu: ImuModel,
+    /// [name](strapdown_physics::ImuModel::name), or that of a part from the file that `parts` names.
+    #[serde(deserialize_with = "part")]
+    pub imu: ImuPart,
     /// What its noise is multiplied by, because the vehicle shakes it. The default is 1.
     #[serde(default = "one")]
     pub imu_noise_scale: f64,
@@ -227,17 +232,21 @@ pub struct Sensors {
 
 /// A GNSS receiver. Its noise is new in every fix. **Those of a real one last**, so set [`lasting`](Self::lasting) too, or
 /// a filter does better here than it would.
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GnssSensor {
-    /// The standard deviations of the position along north, east and down, in metres. `None` is 1.5, 1.5 and 3 without a
-    /// [`sky`](Self::sky).
+    /// Which receiver it is, for its noise and its interval. In a config file, `zedf9p-rtk` or the name of a part from the file
+    /// that `parts` names. It can't be had together with a [`sky`](Self::sky), which says itself how large the errors are.
+    #[serde(deserialize_with = "optional_part")]
+    pub model: Option<GnssErrors>,
+    /// The standard deviations of the position along north, east and down, in metres. `None` is that of the `model`, or 1.5, 1.5
+    /// and 3 without one and without a [`sky`](Self::sky).
     pub position_ned_m: Option<[f64; 3]>,
-    /// The standard deviations of the velocity along north, east and down, in m/s. `None` is 0.1, 0.1 and 0.2 without a
-    /// [`sky`](Self::sky).
+    /// The standard deviations of the velocity along north, east and down, in m/s. `None` is that of the `model`, or 0.1, 0.1
+    /// and 0.2 without one and without a [`sky`](Self::sky).
     pub velocity_ned_m_s: Option<[f64; 3]>,
-    /// The time from one fix to the next, in seconds. The first one comes after it too. The default is 1.
-    pub interval_s: f64,
+    /// The time from one fix to the next, in seconds. The first one comes after it too. `None` is that of the `model`, or 1.
+    pub interval_s: Option<f64>,
     /// How long after it was measured a fix is available, in seconds. The default is 0.
     pub delay_s: f64,
     /// From the point that is navigated to the antenna, in metres forward, right and down. The default is 0. An estimator
@@ -325,24 +334,30 @@ pub struct Gaps {
     pub every_s: f64,
 }
 
-/// A barometer. The defaults are those of [`BaroErrors::bmp388`](strapdown_physics::BaroErrors::bmp388).
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+/// A barometer. Without a `model`, it is [`BaroErrors::bmp388`](strapdown_physics::BaroErrors::bmp388).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BaroSensor {
-    /// The standard deviation of its noise, in pascals. The default is 1.3.
-    pub noise_pa: f64,
-    /// The time from one reading to the next, in seconds. The default is 0.02.
-    pub interval_s: f64,
+    /// Which barometer it is. In a config file, `bmp388` or the name of a part from the file that `parts` names.
+    #[serde(deserialize_with = "optional_part")]
+    pub model: Option<BaroErrors>,
+    /// The standard deviation of its noise, in pascals. `None` is that of the model: 1.3 for a BMP388.
+    pub noise_pa: Option<f64>,
+    /// The time from one reading to the next, in seconds. `None` is that of the model: 0.02 for a BMP388.
+    pub interval_s: Option<f64>,
 }
 
-/// A magnetometer. The defaults are those of [`MagErrors::rm3100`](strapdown_physics::MagErrors::rm3100).
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+/// A magnetometer. Without a `model`, it is [`MagErrors::rm3100`](strapdown_physics::MagErrors::rm3100).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MagSensor {
-    /// The standard deviation of its noise, in microteslas. The default is 0.015.
-    pub noise_ut: f64,
-    /// The time from one reading to the next, in seconds. The default is 0.01.
-    pub interval_s: f64,
+    /// Which magnetometer it is. In a config file, `rm3100` or the name of a part from the file that `parts` names.
+    #[serde(deserialize_with = "optional_part")]
+    pub model: Option<MagErrors>,
+    /// The standard deviation of its noise, in microteslas. `None` is that of the model: 0.015 for an RM3100.
+    pub noise_ut: Option<f64>,
+    /// The time from one reading to the next, in seconds. `None` is that of the model: 0.01 for an RM3100.
+    pub interval_s: Option<f64>,
 }
 
 /// The standard deviations of the errors with which each run starts. They are drawn anew in every run, and the estimators
@@ -364,8 +379,9 @@ pub struct StartDeviations {
     pub accel_bias_m_s2: Option<f64>,
     /// Of the gyroscope's bias, in rad/s. `None` is 0.001 for a part, and what is usual for a grade.
     pub gyro_bias_rad_s: Option<f64>,
-    /// Of the barometer's bias, in metres. The default is 4, which is about the 50 Pa of a BMP388.
-    pub baro_bias_m: f64,
+    /// Of the barometer's bias, in metres. `None` is the accuracy of its [`model`](BaroSensor::model), or 4, which is about the 50 Pa
+    /// of a BMP388, if there is none.
+    pub baro_bias_m: Option<f64>,
     /// Of the magnetometer's bias, in microteslas. The default is 0.5.
     pub mag_bias_ut: f64,
 }
@@ -472,21 +488,6 @@ impl Default for Place {
     }
 }
 
-impl Default for GnssSensor {
-    fn default() -> Self {
-        Self {
-            position_ned_m: None,
-            velocity_ned_m_s: None,
-            interval_s: 1.0,
-            delay_s: 0.0,
-            lever_arm_m: [0.0; 3],
-            sky: None,
-            lasting: None,
-            gaps: None,
-        }
-    }
-}
-
 impl Default for GnssLasting {
     fn default() -> Self {
         Self {
@@ -494,24 +495,6 @@ impl Default for GnssLasting {
             position_time_constant_s: 100.0,
             velocity_ned_m_s: [0.0; 3],
             velocity_time_constant_s: 10.0,
-        }
-    }
-}
-
-impl Default for BaroSensor {
-    fn default() -> Self {
-        Self {
-            noise_pa: 1.3,
-            interval_s: 0.02,
-        }
-    }
-}
-
-impl Default for MagSensor {
-    fn default() -> Self {
-        Self {
-            noise_ut: 0.015,
-            interval_s: 0.01,
         }
     }
 }
@@ -525,7 +508,7 @@ impl Default for StartDeviations {
             heading_deg: 2.0,
             accel_bias_m_s2: None,
             gyro_bias_rad_s: None,
-            baro_bias_m: 4.0,
+            baro_bias_m: None,
             mag_bias_ut: 0.5,
         }
     }
@@ -549,6 +532,49 @@ impl Scenario {
     /// The same as [`read`](Self::read), but for the file. The error calls it `scenario`.
     pub fn from_toml(text: &str) -> Result<Self, ConfigError> {
         crate::config::from_toml(Path::new("scenario"), text)
+    }
+
+    /// What the files of its parts don't state and is made up for, a line for each sensor and estimator that this is about.
+    pub fn gaps(&self) -> Vec<String> {
+        let limit = |is_there: bool, key| if is_there { Vec::new() } else { vec![key] };
+        let baro = self.sensors.baro.and_then(|baro| baro.model);
+        let mag = self.sensors.mag.and_then(|mag| mag.model);
+        let mut baro_gaps = baro.map_or_else(Vec::new, |baro| limit(baro.limit.value < f64::MAX, "range_hpa"));
+        if self.start.baro_bias_m.is_none() && baro.is_some_and(|baro| baro.bias.value <= 0.0) {
+            baro_gaps.push("accuracy_pa");
+        }
+        let mag_gaps = mag.map_or_else(Vec::new, |mag| limit(mag.limit.value < f64::MAX, "range_ut"));
+        let walks = [
+            (
+                "accel.bias_walk_ug_per_sqrt_s",
+                self.sensors.accel_bias_walk_m_s2_per_sqrt_s,
+            ),
+            (
+                "gyro.bias_walk_deg_h_per_sqrt_s",
+                self.sensors.gyro_bias_walk_rad_s_per_sqrt_s,
+            ),
+        ];
+        let is_set = |key: &str| walks.iter().any(|(name, walk)| *name == key && walk.is_some());
+        let mut imu_gaps = self.sensors.imu.gaps();
+        // The grade is for a filter only.
+        imu_gaps.retain(|key| *key != "grade" && !is_set(key));
+        let sensors = [
+            ("imu", imu_gaps, "A range has no limit then, and an error is zero"),
+            (
+                "baro",
+                baro_gaps,
+                "A range has no limit then, and the bias is one of 4 m",
+            ),
+            ("mag", mag_gaps, "A range has no limit then"),
+        ];
+        let sensors = sensors.into_iter().filter(|(_, gaps, _)| !gaps.is_empty());
+        sensors
+            .map(|(sensor, gaps, instead)| {
+                let gaps = gaps.join("`, `");
+                format!("sensors.{sensor}: the file of the part states no `{gaps}`. {instead}")
+            })
+            .chain(self.estimator.iter().flat_map(EstimatorConfig::gaps))
+            .collect()
     }
 }
 

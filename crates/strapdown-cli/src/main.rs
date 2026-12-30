@@ -11,12 +11,13 @@ use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
 use strapdown::uom::si::f64::Time;
 use strapdown::uom::si::time;
-use strapdown_cli::config::{ReplayConfig, Source};
+use strapdown_cli::config::{EstimatorConfig, ReplayConfig, Source};
 use strapdown_cli::files::write_json;
 use strapdown_cli::import::{self, ImportError, ImportSummary, SensorLoggerOptions, Stamps, TableOptions};
 use strapdown_cli::log::repair;
 use strapdown_cli::noise::report::{CurveReport, ImuReport};
 use strapdown_cli::noise::{self, ImuAllan};
+use strapdown_cli::parts::{Parts, PartsReport};
 use strapdown_cli::replay::{Summary, run, summary_table};
 use strapdown_cli::scenario::Scenario;
 use strapdown_cli::setup::{REPLAY_TEMPLATE, SetupError, write_new};
@@ -68,6 +69,17 @@ enum Command {
     /// Each run has a seed, which settles all that is random in it. So any run can be made again, and the number of
     /// threads doesn't change the results.
     Simulate(SimulateArguments),
+    /// List the sensors that a config can name, with their rates, ranges and noise, and where the numbers are from.
+    ///
+    /// A dash stands for a number that the datasheet or the file of the part doesn't state.
+    Parts {
+        /// Also list the parts in this TOML file, which a config can name with `parts = "FILE.toml"`.
+        #[arg(value_name = "FILE.toml")]
+        file: Option<PathBuf>,
+        /// Also write the list to this file, replacing any file there.
+        #[arg(long, value_name = "FILE.json")]
+        json: Option<PathBuf>,
+    },
     /// Print a config file for `replay`, with every option and what it does.
     ///
     /// What a replay needs is filled in. The rest is commented out, with its default. Name your log in it, and it works.
@@ -194,13 +206,12 @@ fn import_recording(arguments: &ImportArguments) -> Result<ImportSummary, Import
     }
 }
 
-fn simulate_scenario(arguments: &SimulateArguments) -> Result<Batch, Box<dyn Error>> {
-    let scenario = Scenario::read(&arguments.scenario)?;
+fn simulate_scenario(scenario: &Scenario, arguments: &SimulateArguments) -> Result<Batch, Box<dyn Error>> {
     if let Some(seed) = arguments.seed {
-        return Ok(repeat(&scenario, seed, arguments.log.as_deref())?);
+        return Ok(repeat(scenario, seed, arguments.log.as_deref())?);
     }
     let cores = || thread::available_parallelism().unwrap_or(NonZeroUsize::MIN);
-    Ok(simulate(&scenario, arguments.threads.unwrap_or_else(cores))?)
+    Ok(simulate(scenario, arguments.threads.unwrap_or_else(cores))?)
 }
 
 /// Writes the template to `output`, and returns what to print.
@@ -230,10 +241,13 @@ fn execute(command: &Command) -> Result<Done, Box<dyn Error>> {
             results: format!("{}\n", import_recording(arguments)?),
             warnings: Vec::new(),
         },
-        Command::Simulate(arguments) => Done {
-            results: simulate_scenario(arguments)?.to_string(),
-            warnings: Vec::new(),
-        },
+        Command::Simulate(arguments) => {
+            let scenario = Scenario::read(&arguments.scenario)?;
+            Done {
+                results: simulate_scenario(&scenario, arguments)?.to_string(),
+                warnings: scenario.gaps(),
+            }
+        }
         Command::Replay { config } => {
             let config = ReplayConfig::read(config)?;
             let summaries = run(&config)?;
@@ -241,6 +255,7 @@ fn execute(command: &Command) -> Result<Done, Box<dyn Error>> {
             let recorded = summaries.iter().filter(|_| config.corrupt.is_none());
             let mut warnings: Vec<_> = recorded.filter_map(Summary::warning).collect();
             warnings.extend(summaries.first().and_then(|summary| not_aligned(&config, summary)));
+            warnings.extend(config.estimator.iter().flat_map(EstimatorConfig::gaps));
             Done {
                 results: summary_table(&summaries),
                 warnings,
@@ -255,6 +270,20 @@ fn execute(command: &Command) -> Result<Done, Box<dyn Error>> {
             warnings: Vec::new(),
         },
         Command::Noise(arguments) => find_noise(arguments)?,
+        Command::Parts { file, json } => list_parts(file.as_deref(), json.as_deref())?,
+    })
+}
+
+/// Lists the parts that are built in, and those of `file`.
+fn list_parts(file: Option<&Path>, json: Option<&Path>) -> Result<Done, Box<dyn Error>> {
+    let mut parts = Parts::built_in()?;
+    if let Some(file) = file {
+        parts.append(Parts::read(file)?);
+    }
+    json.map_or(Ok(()), |json| write_json(json, &PartsReport::from(&parts)))?;
+    Ok(Done {
+        results: parts.to_string(),
+        warnings: Vec::new(),
     })
 }
 

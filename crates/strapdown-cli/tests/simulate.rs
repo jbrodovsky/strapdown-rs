@@ -106,6 +106,7 @@ fn the_log_of_a_run_can_be_replayed() {
         withhold: None,
         corrupt: None,
         estimator: scenario.estimator,
+        parts: None,
         output: Output::new(folder.join("replay")),
     };
     replay::run(&config).unwrap();
@@ -367,7 +368,7 @@ fn a_filter_with_every_sensor_is_as_wrong_as_it_says() {
     scenario.runs.count = 60;
     scenario.sensors.baro = Some(strapdown_cli::scenario::BaroSensor::default());
     scenario.sensors.mag = Some(strapdown_cli::scenario::MagSensor {
-        noise_ut: 5.0,
+        noise_ut: Some(5.0),
         ..strapdown_cli::scenario::MagSensor::default()
     });
     scenario.estimator[0] = EstimatorConfig {
@@ -400,7 +401,7 @@ fn a_barometer_helps_against_a_lasting_error_most_if_its_bias_may_not_wander() {
     scenario.runs.scored_from_s = 120.0;
     scenario.sensors.gnss = Some(lasting_gnss());
     scenario.sensors.baro = Some(strapdown_cli::scenario::BaroSensor {
-        interval_s: 0.1,
+        interval_s: Some(0.1),
         ..strapdown_cli::scenario::BaroSensor::default()
     });
     let with_baro = |name: &str, walk| EstimatorConfig {

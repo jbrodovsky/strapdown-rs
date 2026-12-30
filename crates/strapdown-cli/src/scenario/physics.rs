@@ -140,7 +140,7 @@ impl Scenario {
     /// The start that the estimators get in the run with this `seed`, if the vehicle is truly in the state `truth` at
     /// `time`.
     pub(crate) fn start_state(&self, truth: &BodyState, time: Micros, seed: Seed) -> Result<StartState, NavError> {
-        let sigmas = self.start_sigmas();
+        let sigmas = self.start_sigmas()?;
         let mut rng = ChaCha12Rng::seed_from_u64(seed.run);
         rng.set_stream(u64::from(seed.vehicle.0) << 32 | START_STREAM);
         let mut draw = || Vector3::<f64>::from_fn(|_, _| StandardNormal.sample(&mut rng));
@@ -159,19 +159,19 @@ impl Scenario {
         })
     }
 
-    fn start_sigmas(&self) -> StartSigmas {
+    fn start_sigmas(&self) -> Result<StartSigmas, NavError> {
         let start = &self.start;
         let (accel_bias, gyro_bias) = self.bias_deviations();
-        StartSigmas {
+        Ok(StartSigmas {
             position: meters(start.position_m),
             velocity: meters_per_second(start.velocity_m_s),
             tilt: degrees(start.tilt_deg),
             heading: degrees(start.heading_deg),
             accel_bias,
             gyro_bias,
-            baro_bias: meters(start.baro_bias_m),
+            baro_bias: meters(self.baro_bias_m()?),
             mag_bias: MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(start.mag_bias_ut),
-        }
+        })
     }
 }
 

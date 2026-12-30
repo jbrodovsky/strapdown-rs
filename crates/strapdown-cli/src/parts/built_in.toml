@@ -1,0 +1,267 @@
+# The sensors that strapdown knows by name, in the format in which you can describe your own.
+#
+# A number that the source doesn't state is left out. `max_rate_hz` is the highest output rate, and `bandwidth_hz` the widest
+# filter that one can choose. The prices are of one piece, and only as good as a power of ten.
+
+[[imu]]
+name = "lsm6dso"
+grade = "consumer"
+source = "ST DS12140 rev. 3, June 2024"
+conditions = "1.8 V, 25 °C, high-performance mode, ±8 g and ±2000 °/s"
+price = "under_10_usd"
+price_source = "LCSC, December 2026"
+[imu.accel]
+max_rate_hz = 6664
+bandwidth_hz = 3332
+range_g = 8
+noise_ug_per_sqrt_hz = 80
+offset_mg = 20
+[imu.gyro]
+max_rate_hz = 6664
+bandwidth_hz = 1441.8
+range_deg_s = 2000
+noise_mdeg_s_per_sqrt_hz = 3.8
+offset_deg_s = 1
+
+[[imu]]
+name = "icm20602"
+grade = "consumer"
+source = "TDK DS-000176 rev. 1.1, June 2018"
+conditions = "25 °C, noise at 10 Hz, offsets on a board, ±16 g and ±2000 °/s"
+price = "under_10_usd"
+price_source = "LCSC, December 2026"
+[imu.accel]
+max_rate_hz = 4000
+bandwidth_hz = 218
+range_g = 16
+noise_ug_per_sqrt_hz = 100
+offset_mg = 40
+scale_error_percent = 1
+cross_axis_percent = 1
+[imu.gyro]
+max_rate_hz = 8000
+bandwidth_hz = 250
+range_deg_s = 2000
+noise_mdeg_s_per_sqrt_hz = 4
+offset_deg_s = 1
+scale_error_percent = 1
+cross_axis_percent = 1
+
+[[imu]]
+name = "icm20649"
+grade = "consumer"
+source = "TDK DS-000192 rev. 1.0, December 2016"
+conditions = "25 °C, noise at 10 Hz, ±30 g and ±4000 °/s"
+price = "under_10_usd"
+price_source = "Novapart, December 2026"
+[imu.accel]
+max_rate_hz = 4500
+bandwidth_hz = 246
+range_g = 30
+noise_ug_per_sqrt_hz = 285
+offset_mg = 65
+scale_error_percent = 0.5
+cross_axis_percent = 2
+[imu.gyro]
+max_rate_hz = 9000
+bandwidth_hz = 197
+range_deg_s = 4000
+noise_mdeg_s_per_sqrt_hz = 17.5
+offset_deg_s = 5
+scale_error_percent = 0.5
+cross_axis_percent = 2
+
+[[imu]]
+name = "icm20689"
+grade = "consumer"
+source = "TDK DS-000143 rev. 1.1, 2021"
+conditions = "25 °C, ±16 g and ±2000 °/s"
+price = "10_to_100_usd"
+price_source = "LCSC, December 2026"
+[imu.accel]
+max_rate_hz = 4000
+bandwidth_hz = 218
+range_g = 16
+noise_ug_per_sqrt_hz = 150
+offset_mg = 20
+scale_error_percent = 2
+cross_axis_percent = 2
+[imu.gyro]
+max_rate_hz = 8000
+bandwidth_hz = 250
+range_deg_s = 2000
+noise_mdeg_s_per_sqrt_hz = 6
+offset_deg_s = 5
+scale_error_percent = 2
+cross_axis_percent = 2
+
+[[imu]]
+name = "icm42688p"
+grade = "consumer"
+source = "TDK DS-000347 rev. 1.2, April 2020; rates and bandwidths from rev. 1.6, June 2021"
+conditions = "25 °C, noise at 10 Hz and along z, offsets on a board, ±16 g and ±2000 °/s"
+price = "under_10_usd"
+price_source = "Digi-Key, December 2026"
+[imu.accel]
+max_rate_hz = 32000
+bandwidth_hz = 3979
+range_g = 16
+noise_ug_per_sqrt_hz = 70
+offset_mg = 20
+[imu.gyro]
+max_rate_hz = 32000
+bandwidth_hz = 3979
+range_deg_s = 2000
+noise_mdeg_s_per_sqrt_hz = 2.8
+offset_deg_s = 0.5
+
+[[imu]]
+name = "bmi055"
+grade = "consumer"
+source = "Bosch BST-BMI055-FL000-02, September 2012; rates and bandwidths from BST-BMI055-DS000-08 rev. 1.2, July 2014"
+conditions = "typical, ±16 g and ±2000 °/s"
+price = "under_10_usd"
+price_source = "LCSC, December 2026"
+[imu.accel]
+max_rate_hz = 2000
+bandwidth_hz = 1000
+range_g = 16
+noise_ug_per_sqrt_hz = 150
+offset_mg = 70
+[imu.gyro]
+max_rate_hz = 2000
+bandwidth_hz = 230
+range_deg_s = 2000
+noise_mdeg_s_per_sqrt_hz = 14
+offset_deg_s = 1
+
+[[imu]]
+name = "bmi088"
+grade = "consumer"
+source = "Bosch BST-BMI088-DS001 rev. 1.3, May 2018"
+conditions = "25 °C, noise at ±3 g between that along x and y and that along z, ±24 g and ±2000 °/s"
+price = "under_10_usd"
+price_source = "LCSC, November 2026"
+[imu.accel]
+max_rate_hz = 1600
+bandwidth_hz = 280
+range_g = 24
+noise_ug_per_sqrt_hz = 175
+offset_mg = 20
+[imu.gyro]
+max_rate_hz = 2000
+bandwidth_hz = 532
+range_deg_s = 2000
+noise_mdeg_s_per_sqrt_hz = 14
+offset_deg_s = 1
+
+[[imu]]
+name = "adis16448"
+grade = "industrial"
+source = "Analog Devices, ADIS16448 data sheet rev. H"
+conditions = "25 °C, offsets from one start to the next, ±18 g and ±1000 °/s"
+[imu.accel]
+max_rate_hz = 819.2
+bandwidth_hz = 330
+range_g = 18
+velocity_random_walk_m_s_per_sqrt_h = 0.11
+bias_instability_ug = 250
+offset_mg = 20
+scale_error_percent = 1
+misalignment_deg = 0.2
+[imu.gyro]
+max_rate_hz = 819.2
+bandwidth_hz = 330
+range_deg_s = 1000
+angular_random_walk_deg_per_sqrt_h = 0.66
+bias_instability_deg_h = 14.5
+offset_deg_s = 0.5
+scale_error_percent = 1
+misalignment_deg = 0.05
+g_sensitivity_deg_s_per_g = 0.015
+
+[[imu]]
+name = "adis16470"
+grade = "industrial"
+source = "Analog Devices, ADIS16470 data sheet rev. A"
+conditions = "25 °C, offsets and scale errors over the temperature"
+price = "100_to_1000_usd"
+price_source = "Analog Devices, December 2026, for each of 1000"
+[imu.accel]
+max_rate_hz = 2000
+bandwidth_hz = 600
+range_g = 40
+velocity_random_walk_m_s_per_sqrt_h = 0.037
+bias_instability_ug = 13
+offset_mg = 4
+scale_error_percent = 0.1
+misalignment_deg = 0.1
+[imu.gyro]
+max_rate_hz = 2000
+bandwidth_hz = 550
+range_deg_s = 2000
+angular_random_walk_deg_per_sqrt_h = 0.34
+bias_instability_deg_h = 8
+offset_deg_s = 0.2
+scale_error_percent = 0.25
+misalignment_deg = 0.1
+g_sensitivity_deg_s_per_g = 0.015
+
+[[imu]]
+name = "adis16495"
+grade = "tactical"
+source = "Analog Devices, ADIS16495 data sheet rev. C, for the ADIS16495-2"
+conditions = "25 °C, noise from 10 to 40 Hz, offsets over -40 to 85 °C and the sensor's life"
+price = "1000_to_10000_usd"
+price_source = "Analog Devices, December 2026, for each of 1000"
+[imu.accel]
+max_rate_hz = 4250
+bandwidth_hz = 750
+range_g = 8
+noise_ug_per_sqrt_hz = 17
+bias_instability_ug = 3.2
+offset_mg = 1
+[imu.gyro]
+max_rate_hz = 4250
+bandwidth_hz = 550
+range_deg_s = 450
+noise_mdeg_s_per_sqrt_hz = 2.2
+bias_instability_deg_h = 1.6
+offset_deg_s = 0.07
+
+[[gnss]]
+name = "zedf9p-rtk"
+source = "u-blox UBX-21023276, for the ZED-F9P-02B"
+conditions = "RTK fix with four constellations, a baseline of 1 km and a good ground plane; velocity at 30 m/s"
+price = "100_to_1000_usd"
+price_source = "Digi-Key, December 2026, for the ZED-F9P-04B"
+rate_hz = 8
+max_rate_hz = 20
+max_speed_m_s = 500
+max_height_m = 80000
+horizontal_cep_m = 0.01
+vertical_median_m = 0.01
+velocity_median_m_s = 0.05
+
+[[baro]]
+name = "bmp388"
+source = "Bosch BST-BMP388-DS001"
+conditions = "the settings for a drone: 8 samples in each reading and a filter coefficient of 2"
+price = "under_10_usd"
+price_source = "LCSC, December 2026"
+rate_hz = 50
+max_rate_hz = 200
+range_hpa = [300, 1250]
+noise_pa = 1.3
+accuracy_pa = 50
+
+[[mag]]
+name = "rm3100"
+source = "PNI, RM3100 sensor suite user manual, table 3-1"
+conditions = "room temperature, 3 V, 200 cycles"
+price = "10_to_100_usd"
+price_source = "LCSC, December 2026"
+rate_hz = 100
+max_rate_hz = 146.7
+range_ut = 800
+noise_nt = 15

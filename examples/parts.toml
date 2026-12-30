@@ -1,0 +1,65 @@
+# Sensors of your own, for `strapdown simulate` and `strapdown replay`. A config names this file with
+# `parts = "examples/parts.toml"`, and then a sensor by its name: `imu = "my-imu"`.
+#
+# These parts are made up. Take the numbers of yours from a datasheet, or measure them. `name` and `source` are needed, and so are
+# the two tables of an IMU. LEAVE OUT WHAT YOU DON'T KNOW: `strapdown parts examples/parts.toml` shows what is missing.
+
+[[imu]]
+name = "my-imu"
+source = "made up"
+conditions = "25 °C"
+grade = "industrial"                        # or consumer, tactical, navigation or strategic
+price = "100_to_1000_usd"                   # or under_10_usd, 10_to_100_usd, 1000_to_10000_usd or over_10000_usd
+
+[imu.accel]
+max_rate_hz = 2000
+bandwidth_hz = 500
+range_g = 16
+noise_ug_per_sqrt_hz = 60                   # or velocity_random_walk_m_s_per_sqrt_h
+bias_instability_ug = 20
+bias_walk_ug_per_sqrt_s = 0.5
+offset_mg = 5
+scale_error_percent = 0.2
+misalignment_deg = 0.1                      # or cross_axis_percent
+
+[imu.gyro]
+max_rate_hz = 2000
+bandwidth_hz = 500
+range_deg_s = 500
+angular_random_walk_deg_per_sqrt_h = 0.2    # or noise_mdeg_s_per_sqrt_hz
+bias_instability_deg_h = 3
+bias_walk_deg_h_per_sqrt_s = 0.05
+offset_deg_s = 0.1
+scale_error_percent = 0.2
+misalignment_deg = 0.1                      # or cross_axis_percent
+g_sensitivity_deg_s_per_g = 0.01
+
+[[gnss]]
+name = "my-receiver"
+source = "made up"
+rate_hz = 5                                 # with which it is simulated
+max_rate_hz = 10
+max_speed_m_s = 500
+max_height_m = 50000
+horizontal_cep_m = 1.5                      # half of the positions are nearer than this
+vertical_median_m = 2.5                     # half of the heights are nearer than this
+velocity_median_m_s = 0.05
+
+[[baro]]
+name = "my-baro"
+source = "made up"
+rate_hz = 25
+max_rate_hz = 100
+bandwidth_hz = 5
+range_hpa = [300, 1100]
+noise_pa = 2.5
+accuracy_pa = 100
+
+[[mag]]
+name = "my-mag"
+source = "made up"
+rate_hz = 50
+max_rate_hz = 100
+bandwidth_hz = 50
+range_ut = 500
+noise_nt = 50

@@ -165,6 +165,7 @@ fn config(log: &Path, estimator: EstimatorConfig) -> ReplayConfig {
         withhold: None,
         corrupt: None,
         estimator: vec![estimator],
+        parts: None,
         output: Output {
             solution_interval_s: 0.0,
             ..Output::new(log.with_extension("out"))
