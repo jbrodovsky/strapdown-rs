@@ -299,6 +299,68 @@ impl Observer {
             Self::Accelerometer => "accelerometer",
         }
     }
+
+    /// What gives the measurement: a sensor, another source than a GNSS receiver, or an assumption about the vehicle, which
+    /// needs no sensor.
+    pub const fn given_by(self) -> Giver {
+        match self {
+            Self::Measurement(kind) => match kind {
+                MeasurementKind::GnssPosition | MeasurementKind::GnssVelocity => Giver::Gnss,
+                MeasurementKind::BaroHeight => Giver::Barometer,
+                MeasurementKind::Range => Giver::RangeFinder,
+                MeasurementKind::MagHeading => Giver::Magnetometer,
+                MeasurementKind::Airspeed => Giver::AirspeedSensor,
+                MeasurementKind::Position(_)
+                | MeasurementKind::Velocity(_)
+                | MeasurementKind::Odometry(_)
+                | MeasurementKind::Heading(_)
+                | MeasurementKind::Custom(_) => Giver::OtherSource,
+                MeasurementKind::Sideslip
+                | MeasurementKind::StandingStill
+                | MeasurementKind::ImuAtRest
+                | MeasurementKind::Gravity => Giver::Assumption,
+            },
+            Self::Gyroscope | Self::Accelerometer => Giver::Imu,
+        }
+    }
+}
+
+/// What gives a filter a measurement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Giver {
+    /// A GNSS receiver.
+    Gnss,
+    /// A barometer.
+    Barometer,
+    /// A magnetometer.
+    Magnetometer,
+    /// An airspeed sensor.
+    AirspeedSensor,
+    /// A range finder.
+    RangeFinder,
+    /// The IMU, where it is measured with and not navigated by.
+    Imu,
+    /// A source of positions, velocities or headings that is no GNSS receiver, or of measurements of the user's own.
+    OtherSource,
+    /// No sensor: what the filter takes the vehicle to do, such as to stand still.
+    Assumption,
+}
+
+impl Giver {
+    /// The name for a person to read.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Gnss => "GNSS receiver",
+            Self::Barometer => "barometer",
+            Self::Magnetometer => "magnetometer",
+            Self::AirspeedSensor => "airspeed sensor",
+            Self::RangeFinder => "range finder",
+            Self::Imu => "IMU",
+            Self::OtherSource => "another source",
+            Self::Assumption => "an assumption",
+        }
+    }
 }
 
 /// The states that a measurement shows directly: those that change what it should read. Through the correlations between the states, a

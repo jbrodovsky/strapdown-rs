@@ -35,15 +35,15 @@ magnetometer bias, forward      16      T   magnetometer
 magnetometer bias, right        17      T   magnetometer
 magnetometer bias, down         18      T   magnetometer
 
-measurement          shows
-gnss_position     0-2, 6-8
-gnss_velocity   3-8, 12-14
-baro_height        0-2, 15
-mag_heading     6-8, 16-18
-standing_still         3-5
-imu_at_rest           6-14
-position               0-2
-velocity               3-5
+measurement          shows        given by
+gnss_position     0-2, 6-8   GNSS receiver
+gnss_velocity   3-8, 12-14   GNSS receiver
+baro_height        0-2, 15       barometer
+mag_heading     6-8, 16-18    magnetometer
+standing_still         3-5   an assumption
+imu_at_rest           6-14   an assumption
+position               0-2  another source
+velocity               3-5  another source
 ```
 
 Position, velocity and attitude are along the [Earth-fixed axes](../concepts/frames-and-units.md), and the biases along those of the body. A
@@ -56,6 +56,10 @@ the antenna depends on the gyroscope's calibration too, but the model of the GNS
 **A state that no measurement shows isn't lost.** A filter finds the bias of a gyroscope from how the velocity goes wrong over time. But it
 takes longer, and the vehicle has to move for it. A line under the tables names those states, if there are any. It also shows a state that nothing
 measures at all: with `mag = true` alone, the filter has a state for the barometer's bias, but gets no height from one.
+
+**"Given by" says what a measurement needs**: a sensor, another source than a GNSS receiver, or only an assumption about the
+vehicle, such as that it stands still. For a scenario there is one column more, "in the scenario", which says whether its simulated vehicle
+gives the measurement. For a replay there is none, because the recording isn't read.
 
 `position` and `velocity` are those of [a source other than GNSS](../extending/measurements.md). Each such fix brings its own lever arm, which
 isn't in the list. A measurement of your own isn't in it either.
@@ -71,12 +75,13 @@ isn't in the list. A measurement of your own isn't in it either.
     { "index": 0, "block": "position", "component": "x", "unit": "m", "needed_by": null }
   ],
   "measurements": [
-    { "name": "gnss_position", "shows": [0, 1, 2, 6, 7, 8] }
+    { "name": "gnss_position", "shows": [0, 1, 2, 6, 7, 8], "given_by": "GNSS receiver", "in_scenario": null }
   ]
 }
 ```
 
-The names of the measurements are those of the reports in [a log](log-format.md). The unit of a ratio is empty.
+The names of the measurements are those of the reports in [a log](log-format.md). The unit of a ratio is empty. `in_scenario` is
+`true` or `false` for a scenario, and `null` for a replay.
 
 ## Other navigators
 

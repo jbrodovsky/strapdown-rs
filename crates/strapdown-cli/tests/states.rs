@@ -134,6 +134,28 @@ fn the_command_prints_tables_and_writes_the_same_as_json() {
     assert_eq!(first["states"][12]["needed_by"], "gyroscope");
     assert_eq!(first["states"][0]["needed_by"], serde_json::Value::Null);
     assert_eq!(first["measurements"][0]["shows"], serde_json::json!([0, 1, 2]));
+    assert_eq!(first["measurements"][0]["given_by"], "GNSS receiver");
+}
+
+/// A scenario has a vehicle, so its report says which measurements that vehicle gives. A replay's recording isn't read.
+#[test]
+fn a_scenario_says_which_measurements_its_vehicle_gives() {
+    let given = |file: &str| {
+        let reports = read(&example(file)).unwrap();
+        let measurements = reports[0].measurements.iter();
+        measurements.map(|one| (one.name, one.in_scenario)).collect::<Vec<_>>()
+    };
+    let in_scenario = given("simulate.toml");
+    assert!(in_scenario.contains(&("gnss_position", Some(true))), "{in_scenario:?}");
+    assert!(in_scenario.contains(&("position", Some(false))), "{in_scenario:?}");
+    assert!(given("replay.toml").iter().all(|(_, given)| given.is_none()));
+    let printed = read(&example("simulate.toml")).unwrap()[0].to_string();
+    assert!(printed.contains("in the scenario"), "{printed}");
+    assert!(
+        !read(&example("replay.toml")).unwrap()[0]
+            .to_string()
+            .contains("in the scenario")
+    );
 }
 
 #[test]

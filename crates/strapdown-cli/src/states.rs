@@ -14,14 +14,14 @@ use serde::Serialize;
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, velocity};
 use strapdown::{
-    AccelBiasWalk, AccelNoise, BaroBiasWalk, Geodetic, GyroBiasWalk, GyroNoise, InsNoise, LatitudeLongitude,
+    AccelBiasWalk, AccelNoise, BaroBiasWalk, Geodetic, Giver, GyroBiasWalk, GyroNoise, InsNoise, LatitudeLongitude,
     LocalConfig, LocalNavigator, MagBiasWalk, Micros, NavError, Observation, PlanarConfig, PlanarNavigator, Rot,
     StartBiases, StartSigmas, StartState, StateBlock, StateLayout, StateRow, TangentPlane, Vec3, WindWalk,
 };
 
 use crate::config::{ConfigError, Date, EstimatorConfig, ReplayConfig, from_toml, read_file, text_of};
 use crate::replay::{AnyIns, ReplayError};
-use crate::scenario::Scenario;
+use crate::scenario::{Scenario, Sensors};
 use crate::table::table;
 
 /// The filter of an estimator.
@@ -58,6 +58,13 @@ pub struct MeasurementReport {
     /// The places of the states that change what it should read. A filter also learns of others from it, through the correlations
     /// between them.
     pub shows: Vec<usize>,
+    /// What gives it: a sensor, `another source` than a GNSS receiver, or `an assumption` about the vehicle.
+    pub given_by: &'static str,
+    /// Whether the vehicle of the scenario gives it: it has the sensor, or it is an assumption, which needs none. `None`
+    /// for a config for a replay, whose recording isn't read, and for a navigator without a config.
+    pub in_scenario: Option<bool>,
+    #[serde(skip)]
+    giver: Giver,
 }
 
 impl FilterReport {
@@ -67,6 +74,9 @@ impl FilterReport {
             shows: (layout.states().map(|state| state.index))
                 .filter(|index| observation.states.contains(*index))
                 .collect(),
+            given_by: observation.observer.given_by().name(),
+            in_scenario: None,
+            giver: observation.observer.given_by(),
         };
         Self {
             name: name.to_owned(),
@@ -83,6 +93,22 @@ impl FilterReport {
     pub fn of(config: &EstimatorConfig) -> Result<Self, NavError> {
         let ins = AnyIns::new(config, &some_start()?, Some(SOME_DAY))?;
         Ok(Self::new(config.name(), &ins.layout(), ins.observations()))
+    }
+
+    /// This report for a vehicle with `sensors`: each measurement says whether the vehicle gives it.
+    #[must_use]
+    pub fn in_a_scenario(mut self, sensors: &Sensors) -> Self {
+        for measurement in &mut self.measurements {
+            measurement.in_scenario = Some(match measurement.giver {
+                Giver::Gnss => sensors.gnss.is_some(),
+                Giver::Barometer => sensors.baro.is_some(),
+                Giver::Magnetometer => sensors.mag.is_some(),
+                Giver::Imu | Giver::Assumption => true,
+                // A simulated vehicle has no other sensors.
+                _ => false,
+            });
+        }
+        self
     }
 
     /// The filter of a [`LocalNavigator`] with a range finder above a level floor, for rooms and maps without a place on the Earth.
@@ -139,13 +165,33 @@ impl fmt::Display for FilterReport {
     /// Prints a table of the states, one of the measurements, and which states no measurement shows.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let states: Vec<_> = self.states.iter().map(StateReport::cells).collect();
-        let measurements = self.measurements.iter();
-        let shown: Vec<_> = measurements
-            .map(|measurement| [measurement.name.to_owned(), ranges(measurement.shows.iter().copied())])
-            .collect();
+        let cells = |measurement: &MeasurementReport| {
+            [
+                measurement.name.to_owned(),
+                ranges(measurement.shows.iter().copied()),
+                measurement.given_by.to_owned(),
+            ]
+        };
+        let with_answer = |measurement: &MeasurementReport| {
+            let [name, shows, given_by] = cells(measurement);
+            let answer = if measurement.in_scenario == Some(true) {
+                "yes"
+            } else {
+                "no"
+            };
+            [name, shows, given_by, answer.to_owned()]
+        };
         writeln!(f, "{}: {} states\n", self.name, self.states.len())?;
         writeln!(f, "{}", table(["state", "index", "unit", "needed by"], &states))?;
-        write!(f, "{}", table(["measurement", "shows"], &shown))?;
+        let headings = ["measurement", "shows", "given by"];
+        if self.measurements.iter().any(|one| one.in_scenario.is_some()) {
+            let [name, shows, given_by] = headings;
+            let rows: Vec<_> = self.measurements.iter().map(with_answer).collect();
+            write!(f, "{}", table([name, shows, given_by, "in the scenario"], &rows))?;
+        } else {
+            let rows: Vec<_> = self.measurements.iter().map(cells).collect();
+            write!(f, "{}", table(headings, &rows))?;
+        }
         let is_hidden = |index: &usize| self.measurements.iter().all(|one| !one.shows.contains(index));
         let hidden = ranges(self.states.iter().map(|state| state.index).filter(is_hidden));
         if hidden.is_empty() {
@@ -173,29 +219,34 @@ impl StateReport {
 ///
 /// Returns a [`ReplayError`] if the file cannot be read, is neither, or has an estimator with a setting that cannot be used.
 pub fn read(path: &Path) -> Result<Vec<FilterReport>, ReplayError> {
-    let estimators = estimators_of(path)?;
+    let (estimators, sensors) = estimators_of(path)?;
     if estimators.is_empty() {
         return Err(ReplayError::NoEstimator { log: path.to_owned() });
     }
     let report = |config: &EstimatorConfig| {
-        FilterReport::of(config).map_err(|cause| ReplayError::Setting {
+        let filter = FilterReport::of(config).map_err(|cause| ReplayError::Setting {
             name: config.name().to_owned(),
             cause,
+        })?;
+        Ok(match &sensors {
+            Some(sensors) => filter.in_a_scenario(sensors),
+            None => filter,
         })
     };
     estimators.iter().map(report).collect()
 }
 
-/// The estimators of a file. Only a scenario has a vehicle.
-fn estimators_of(path: &Path) -> Result<Vec<EstimatorConfig>, ConfigError> {
+/// The estimators of a file, and the sensors of its vehicle. Only a scenario has a vehicle.
+fn estimators_of(path: &Path) -> Result<(Vec<EstimatorConfig>, Option<Sensors>), ConfigError> {
     let file: toml::Table = from_toml(path, &text_of(path)?)?;
     if file.contains_key("vehicle") {
-        return Ok(Scenario::read(path)?.estimator);
+        let scenario = Scenario::read(path)?;
+        return Ok((scenario.estimator, Some(scenario.sensors)));
     }
     if !file.contains_key("source") {
         return Err(ConfigError::Neither { path: path.to_owned() });
     }
-    Ok(read_file::<ReplayConfig>(path)?.estimator)
+    Ok((read_file::<ReplayConfig>(path)?.estimator, None))
 }
 
 /// A day on which there is a model of the Earth's magnetic field.
