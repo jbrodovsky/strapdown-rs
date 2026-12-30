@@ -5,8 +5,8 @@ use estimate::gaussian::GaussianReport;
 use nalgebra::{Const, RealField};
 
 use crate::{
-    AirspeedModel, BaroModel, GravityModel, GroundPositionModel, GroundVelocityModel, InsNoise, MagModel,
-    PositionModel, RestModel, SideslipModel, VelocityModel,
+    AirspeedModel, BaroModel, BodySpeedModel, GravityModel, GroundPositionModel, GroundVelocityModel, InsNoise,
+    MagModel, PositionModel, RestModel, SideslipModel, VelocityModel,
 };
 
 /// A filter that [`Ins`](crate::Ins) can run.
@@ -36,6 +36,7 @@ pub trait InsFilter<T: RealField + Copy, const E: usize, const N: usize, const B
     + Update<MagModel<T>, Report = GaussianReport<T, Const<1>>>
     + Update<AirspeedModel<T>, Report = GaussianReport<T, Const<1>>>
     + Update<SideslipModel<T>, Report = GaussianReport<T, Const<1>>>
+    + Update<BodySpeedModel<T>, Report = GaussianReport<T, Const<1>>>
     + Update<GravityModel<T>, Report = GaussianReport<T, Const<3>>>
     + Update<RestModel<T>, Report = GaussianReport<T, Const<6>>>
     + InflateObserved<PositionModel<T>>
@@ -46,6 +47,7 @@ pub trait InsFilter<T: RealField + Copy, const E: usize, const N: usize, const B
     + InflateObserved<MagModel<T>>
     + InflateObserved<AirspeedModel<T>>
     + InflateObserved<SideslipModel<T>>
+    + InflateObserved<BodySpeedModel<T>>
     + InflateObserved<GravityModel<T>>
     + InflateObserved<RestModel<T>>
     + Clone
@@ -63,6 +65,7 @@ impl<F, T: RealField + Copy, const E: usize, const N: usize, const B: u32> InsFi
         + Update<MagModel<T>, Report = GaussianReport<T, Const<1>>>
         + Update<AirspeedModel<T>, Report = GaussianReport<T, Const<1>>>
         + Update<SideslipModel<T>, Report = GaussianReport<T, Const<1>>>
+        + Update<BodySpeedModel<T>, Report = GaussianReport<T, Const<1>>>
         + Update<GravityModel<T>, Report = GaussianReport<T, Const<3>>>
         + Update<RestModel<T>, Report = GaussianReport<T, Const<6>>>
         + InflateObserved<PositionModel<T>>
@@ -73,6 +76,7 @@ impl<F, T: RealField + Copy, const E: usize, const N: usize, const B: u32> InsFi
         + InflateObserved<MagModel<T>>
         + InflateObserved<AirspeedModel<T>>
         + InflateObserved<SideslipModel<T>>
+        + InflateObserved<BodySpeedModel<T>>
         + InflateObserved<GravityModel<T>>
         + InflateObserved<RestModel<T>>
         + Clone

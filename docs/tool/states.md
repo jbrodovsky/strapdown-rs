@@ -44,6 +44,7 @@ standing_still         3-5   an assumption
 imu_at_rest           6-14   an assumption
 position               0-2  another source
 velocity               3-5  another source
+odometry               3-8  another source
 ```
 
 Position, velocity and attitude are along the [Earth-fixed axes](../concepts/frames-and-units.md), and the biases along those of the body. A

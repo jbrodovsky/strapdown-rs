@@ -417,8 +417,12 @@ impl InsConfig {
 /// - **Gap in the IMU data:** it must start at the current time, and the next IMU interval or gap
 ///   must start at its end. The first sample after it says how to [get across](#gaps-in-the-imu-data). Until that
 ///   comes, the solution stays where the gap begins, and measurements inside the gap wait.
-/// - **Odometry and headings from another source:** nothing fuses these yet, and each is reported as unused. A
-///   [`PlanarNavigator`](crate::PlanarNavigator) fuses them, and a [`LocalNavigator`](crate::LocalNavigator) the headings.
+/// - **Odometry:** the speed forward and the one to the right of an [`OdometrySample`](crate::OdometrySample) are fused,
+///   each by itself and with a report of its own, as speeds over the ground of the point that the state describes. A
+///   sample waits or is too late as a fix is, and shares the four places of the velocity fixes. Its turn rate isn't
+///   used: the gyroscope measures that already. A [`PlanarNavigator`](crate::PlanarNavigator) uses all three.
+/// - **Headings from another source:** nothing fuses these yet, and each is reported as unused. A
+///   [`PlanarNavigator`](crate::PlanarNavigator) fuses them, and so does a [`LocalNavigator`](crate::LocalNavigator).
 /// - **Spare IMUs:** their samples change nothing. A [`RedundantIns`](crate::RedundantIns) uses them.
 /// - **Range:** it changes nothing here, and there is no report on it. A [`LocalNavigator`](crate::LocalNavigator) fuses
 ///   it.
@@ -1133,9 +1137,11 @@ where
     /// Whether the state and the settings have what it takes to use a measurement like this one.
     fn can_use(&self, measurement: &Measurement<X>) -> bool {
         match measurement {
-            Measurement::Gnss(_) | Measurement::Position(_) | Measurement::Velocity(_) | Measurement::Custom { .. } => {
-                true
-            }
+            Measurement::Gnss(_)
+            | Measurement::Position(_)
+            | Measurement::Velocity(_)
+            | Measurement::Odometry(_)
+            | Measurement::Custom { .. } => true,
             // It comes from the INS itself, if the config asks for it.
             Measurement::Standing(_) => self.rest.is_some(),
             Measurement::Gravity(_) => self.level.is_some(),
@@ -1290,6 +1296,10 @@ where
             },
             // An INS doesn't know how high the ground is, and a spare IMU is for a `RedundantIns`.
             SensorSample::Range(_) | SensorSample::SpareImu(_) => return Ok(()),
+            SensorSample::Odometry(sample) if sample.forward.is_some() || sample.right.is_some() => {
+                Measurement::Odometry(sample)
+            }
+            // A turn rate alone says nothing that the gyroscope doesn't.
             SensorSample::Odometry(sample) => {
                 report(MeasurementReport::unused(
                     measured_at,
@@ -1408,6 +1418,9 @@ mod gap_tests;
 
 #[cfg(test)]
 mod late_tests;
+
+#[cfg(test)]
+mod odometry_tests;
 
 #[cfg(test)]
 mod level_tests;

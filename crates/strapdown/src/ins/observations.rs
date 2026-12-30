@@ -71,9 +71,11 @@ fn of_other_sensors(config: &InsConfig, layout: &StateLayout) -> [Option<Observa
 pub(super) fn of(config: &InsConfig, layout: &StateLayout) -> impl Iterator<Item = Observation> + use<> {
     let position = layout.select_blocks(&[StateBlock::Position]);
     let velocity = layout.select_blocks(&[StateBlock::Velocity]);
+    let over_ground = layout.select_blocks(&[StateBlock::Velocity, StateBlock::Attitude]);
     let from_others = [
         by(MeasurementKind::Position(ANY), position),
         by(MeasurementKind::Velocity(ANY), velocity),
+        by(MeasurementKind::Odometry(ANY), over_ground),
     ];
     let known = of_gnss(config, layout)
         .into_iter()
@@ -96,8 +98,8 @@ mod tests {
     use crate::layout::tests::{assert_shows, some_noise};
     use crate::process::sample_of;
     use crate::{
-        AirspeedModel, BaroModel, Covariance, MagModel, Movement, NavState15, PositionModel, SideslipModel, Vec3,
-        VelocityModel,
+        AirspeedModel, BaroModel, BodySpeedModel, Covariance, MagModel, Movement, NavState15, PositionModel,
+        SideslipModel, Vec3, VelocityModel,
     };
     use crate::{FixVelocity, GnssFix};
     use crate::{NavState, blocks};
@@ -220,6 +222,13 @@ mod tests {
                     MeasurementKind::Gravity => {
                         assert_shows(name, states, &jacobian(&GravityModel::new(&mean), &state));
                     }
+                    MeasurementKind::Odometry(_) => {
+                        let forward = BodySpeedModel::forward(one).unwrap();
+                        let right = BodySpeedModel::to_the_right(one).unwrap();
+                        let both =
+                            SMatrix::<f64, 2, N>::from_rows(&[jacobian(&forward, &state), jacobian(&right, &state)]);
+                        assert_shows(name, states, &both);
+                    }
                     other => panic!("{other:?} has no model here"),
                 }
                 found = found.saturating_add(1);
@@ -230,32 +239,32 @@ mod tests {
 
     #[test]
     fn each_measurement_depends_on_the_states_that_it_shows() {
-        each_measurement_shows::<24, 39, { blocks::STANDARD }>(11);
+        each_measurement_shows::<24, 39, { blocks::STANDARD }>(12);
     }
 
     #[test]
     fn of_nine_states_each_measurement_shows_its_own() {
-        each_measurement_shows::<0, 9, { blocks::NONE }>(7);
+        each_measurement_shows::<0, 9, { blocks::NONE }>(8);
     }
 
     #[test]
     fn with_the_lever_arm_each_measurement_shows_its_own() {
-        each_measurement_shows::<3, 18, { crate::process::WITH_THE_LEVER_ARM }>(7);
+        each_measurement_shows::<3, 18, { crate::process::WITH_THE_LEVER_ARM }>(8);
     }
 
     #[test]
     fn with_the_lasting_gnss_error_each_measurement_shows_its_own() {
-        each_measurement_shows::<6, 18, { crate::process::WITH_THE_GNSS_ERROR }>(7);
+        each_measurement_shows::<6, 18, { crate::process::WITH_THE_GNSS_ERROR }>(8);
     }
 
     #[test]
     fn with_a_magnetometer_alone_each_measurement_shows_its_own() {
-        each_measurement_shows::<3, 18, { blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::MAG_BIAS }>(8);
+        each_measurement_shows::<3, 18, { blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::MAG_BIAS }>(9);
     }
 
     #[test]
     fn with_wind_and_no_bias_each_measurement_shows_its_own() {
-        each_measurement_shows::<2, 11, { blocks::WIND }>(9);
+        each_measurement_shows::<2, 11, { blocks::WIND }>(10);
     }
 
     #[test]
@@ -264,17 +273,20 @@ mod tests {
         let layout = NavState15::<f64>::layout();
         let config = InsConfig::new(noise);
         let names: Vec<_> = config.observations(&layout).map(|seen| seen.observer.name()).collect();
-        assert_eq!(names, ["gnss_position", "gnss_velocity", "position", "velocity"]);
+        assert_eq!(
+            names,
+            ["gnss_position", "gnss_velocity", "position", "velocity", "odometry"]
+        );
         let sideslip = InsConfig {
             sideslip: Some(Angle::default()),
             ..config
         };
-        assert_eq!(sideslip.observations(&layout).count(), 4);
+        assert_eq!(sideslip.observations(&layout).count(), 5);
         let with_a_field = InsConfig {
             magnetic_field: everything(Vector3::zeros(), false).magnetic_field,
             ..config
         };
         assert!(with_a_field.magnetic_field.is_some());
-        assert_eq!(with_a_field.observations(&layout).count(), 4);
+        assert_eq!(with_a_field.observations(&layout).count(), 5);
     }
 }

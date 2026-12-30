@@ -16,6 +16,12 @@ these crates start at 0.7.0.
 
 - `strapdown-physics`: the ground below a vehicle can change its height and slope. `move_ground` of `FlightDynamics` and
   `Simulator` takes both, and a vehicle leans with the slope, rolls and slides down it. `ground_height` says how high it is.
+- An `Ins` fuses the speeds of an `OdometrySample`, with the new `BodySpeedModel`.
+
+### Changed
+
+- **Breaking:** a log with odometry gives an `Ins` other results than before, because the speeds were reported as
+  unused.
 
 ## [0.7.1] - 2026-12-30
 

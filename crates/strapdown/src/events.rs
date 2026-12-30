@@ -470,7 +470,8 @@ pub struct Reading<Q> {
 /// Sensors that count or compare over a while give the mean over that time. Stamp such a sample with the middle of it, or with
 /// the end if the time is as short as that between two readings of wheel encoders.
 ///
-/// A [`PlanarNavigator`](crate::PlanarNavigator) fuses these. An [`Ins`](crate::Ins) doesn't yet.
+/// A [`PlanarNavigator`](crate::PlanarNavigator) fuses these. An [`Ins`](crate::Ins) fuses the two speeds and not the
+/// turn rate.
 ///
 /// # Examples
 ///
