@@ -179,7 +179,7 @@ gnss_lasting_error_ned_m = [0.0, 0.0, 0.0]   # the simulated errors are new in e
 | `[[fault]]` | `outage` silences a sensor, `gnss_offset` moves the fixes, `gnss_drift` moves them ever further, and `imu_bias` adds a bias |
 | `[[estimator]]` | the filters, which all get the same events |
 
-The [README of the tool](https://github.com/jbrodovsky/strapdown-rs/blob/v2/crates/strapdown-cli/README.md#simulating-many-runs) has every key
+The [README of the tool](https://github.com/jbrodovsky/strapdown-rs/blob/main/crates/strapdown-cli/README.md#simulating-many-runs) has every key
 and its default.
 
 ## Several receivers and several filters
