@@ -985,6 +985,7 @@ impl EstimatorConfig {
                     WindWalk::LIGHT_TURBULENCE,
                     WindWalk::per_root_second::<meter_per_second>,
                 ),
+                blocks: strapdown::BlockNoise::DEFAULT,
             })
         };
         if let Some(field) = self.unmodeled_magnetic_field_ut {

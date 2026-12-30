@@ -5,7 +5,7 @@
 
 use estimate::FilterError;
 use estimate::filter::{Estimate, Filter};
-use nalgebra::{RealField, SMatrix, Vector1, Vector2, Vector3};
+use nalgebra::{Matrix3, RealField, SMatrix, Vector1, Vector2, Vector3};
 use uom::si::f64::{Length, MagneticFluxDensity, Time, Velocity};
 use uom::si::length::meter;
 use uom::si::magnetic_flux_density::tesla;
@@ -17,7 +17,7 @@ use super::rest::{ImuMeans, RestModel, standing_velocity};
 use super::waiting::{Decisions, Measurement};
 use super::{InsConfig, LastingGnssError, own_position_covariance};
 use crate::airspeed::{has_airflow, true_airspeed};
-use crate::state::narrow;
+use crate::state::{Groups, narrow};
 use crate::{
     AirspeedModel, AirspeedSample, AngularRate, BaroModel, BaroSample, Body, Covariance, Ecef, EcefPoint, FixVelocity,
     Geodetic, GnssFix, GroundPositionModel, GroundVelocityModel, InsFilter, InsNoise, LinearVelocity, MagModel,
@@ -38,6 +38,27 @@ fn with_timing_error(fix: &GnssFix, error: Time, velocity: Vec3<Ecef, LinearVelo
         position_covariance,
         ..*fix
     })
+}
+
+/// The `fix` with the part of its stated covariance that is new in each fix, for a filter with
+/// [states](NavState::gnss_error) for an error that lasts and is `lasting` in the long run.
+///
+/// A receiver states all of its error. The states account for `lasting` squared of it, so that much is taken from what
+/// is stated along each axis, and never more than 15/16 of the smallest variance: a fix stays at least a quarter as
+/// uncertain as its receiver says.
+pub(super) fn new_in_each_fix(fix: &GnssFix, lasting: Length) -> GnssFix {
+    let stated = fix.position_covariance.si();
+    let smallest = stated.symmetric_eigenvalues().min();
+    let wanted = lasting.value * lasting.value;
+    let taken = wanted.min(smallest * (15.0 / 16.0));
+    if wanted.is_finite() && taken.is_finite() && taken > 0.0 {
+        GnssFix {
+            position_covariance: Covariance::from_si(stated - Matrix3::identity() * taken),
+            ..*fix
+        }
+    } else {
+        *fix
+    }
 }
 
 /// The `covariance` that a receiver states of a velocity, with an error of `unmodeled` more along each axis.
@@ -161,6 +182,13 @@ where
     /// rejects that.
     fn update_position(&mut self, config: &InsConfig, fix: &GnssFix) -> Result<Decision, NavError> {
         let fix = &with_timing_error(fix, config.gnss_timing_error, self.filter.mean().velocity)?;
+        let has_states = Groups::chosen::<N, B>().gnss_error.is_some();
+        let lasting = config.noise.blocks.gnss_error.deviation;
+        let fix = &if has_states {
+            new_in_each_fix(fix, lasting)
+        } else {
+            *fix
+        };
         if !fix.has_height {
             let model = GroundPositionModel::new(fix, config.gnss_lever_arm)?;
             let gate = self.gates.as_mut().map(|gates| &mut gates.ground_position);

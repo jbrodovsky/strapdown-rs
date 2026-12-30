@@ -81,6 +81,7 @@ use crate::{NavError, Outcome};
 ///     baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(6.0),
 ///     mag_bias: MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.0),
 ///     wind: WindWalk::LIGHT_TURBULENCE,
+///     blocks: strapdown::BlockNoise::DEFAULT,
 /// };
 /// let default = GateConfig { probability: 0.999, inflation: 4.0, forced_after: NonZeroU32::new(5) };
 /// assert_eq!(InsConfig::new(noise).gate, Some(default));

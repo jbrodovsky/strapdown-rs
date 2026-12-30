@@ -314,6 +314,7 @@ fn code_and_config_give_identical_output() {
         baro_bias: BaroBiasWalk::from_si(0.0),
         mag_bias: MagBiasWalk::from_si(0.0),
         wind: WindWalk::LIGHT_TURBULENCE,
+        blocks: strapdown::BlockNoise::DEFAULT,
     };
     let config = InsConfig {
         gnss_lever_arm: Vec3::forward_right_down::<length::meter>(0.5, 0.0, -1.0),

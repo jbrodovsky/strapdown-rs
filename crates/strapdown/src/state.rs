@@ -68,6 +68,8 @@ use crate::{
 /// and the misalignment, of the accelerometer and of the gyroscope, each on its own. Their numbers keep the order that
 /// they have in the whole, so all four together are the whole, bit for bit.
 ///
+/// [`blocks::GNSS_ERROR`] is the [error of the GNSS position that lasts](Self::gnss_error) from fix to fix.
+///
 /// [`blocks::GNSS_LEVER_ARM`] is the [error of the lever arm](Self::gnss_lever_arm) of the GNSS antenna, for an antenna
 /// whose place nobody has measured well.
 ///
@@ -261,6 +263,10 @@ pub mod blocks {
     /// three states. See [`NavState::gnss_lever_arm`](crate::NavState::gnss_lever_arm).
     pub const GNSS_LEVER_ARM: u16 = 1 << 10;
 
+    /// The error of the GNSS position that lasts from fix to fix, along north, east and down: three states. See
+    /// [`NavState::gnss_error`](crate::NavState::gnss_error).
+    pub const GNSS_ERROR: u16 = 1 << 11;
+
     /// The number of error states of a state with the blocks of `list`: the `N` of its [`NavState`](crate::NavState).
     ///
     /// It is zero if `list` is no list of blocks. [`STANDARD`] is none: the number of states says which blocks such a
@@ -307,7 +313,7 @@ pub mod blocks {
     /// Every block that there is.
     pub(crate) const ALL: u16 = ACCEL_BIAS | GYRO_BIAS | BARO_BIAS | MAG_BIAS | WIND | IMU_CALIBRATION;
     /// Every constant that a list may name.
-    pub(crate) const KNOWN: u16 = ALL | CALIBRATION_PARTS | GNSS_LEVER_ARM;
+    pub(crate) const KNOWN: u16 = ALL | CALIBRATION_PARTS | GNSS_LEVER_ARM | GNSS_ERROR;
     /// The parts of the calibration of the IMU, in the order of the bits of [`Groups::calibration_parts`](super::Groups).
     pub(crate) const CALIBRATION_PARTS: u16 = ACCEL_SCALE | ACCEL_MISALIGNMENT | GYRO_SCALE | GYRO_MISALIGNMENT;
 }
@@ -343,6 +349,8 @@ pub(crate) struct Groups {
     pub calibration: Option<usize>,
     /// What the lever arm of the GNSS antenna is longer than the settings say: three states.
     pub lever_arm: Option<usize>,
+    /// The lasting error of the GNSS position, along north, east and down: three states.
+    pub gnss_error: Option<usize>,
     /// Which parts of the calibration are there: a bit each for the scale errors and the misalignment of the
     /// accelerometer, then for those of the gyroscope.
     pub calibration_parts: u8,
@@ -362,6 +370,7 @@ impl Groups {
         wind: None,
         calibration: None,
         lever_arm: None,
+        gnss_error: None,
         calibration_parts: 0,
         extra: BASE_STATES,
         dimensions: BASE_STATES,
@@ -390,6 +399,7 @@ impl Groups {
             wind,
             calibration,
             lever_arm: None,
+            gnss_error: None,
             calibration_parts: if calibration.is_some() { WHOLE_CALIBRATION } else { 0 },
             extra: COMMON_STATES,
             dimensions,
@@ -422,6 +432,7 @@ impl Groups {
             wind,
             calibration: Self::place(has_any, list, calibration_states, &mut next),
             lever_arm: Self::place(list, blocks::GNSS_LEVER_ARM, 3, &mut next),
+            gnss_error: Self::place(list, blocks::GNSS_ERROR, 3, &mut next),
             calibration_parts,
             extra,
             dimensions: next,
@@ -702,6 +713,26 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> NavState
     pub fn wind(&self) -> Option<Vec3<Ned, LinearVelocity>> {
         let wind = self.group::<2>(Groups::chosen::<N, B>().wind)?;
         Some(Vec3::from_si(Vector3::new(wind.x, wind.y, 0.0)))
+    }
+
+    /// This state with another [lasting error](Self::gnss_error) of the GNSS position, rounded to `T`. One without those
+    /// states stays as it is.
+    #[must_use]
+    pub fn with_gnss_error(self, error: Vec3<Ned, Position>) -> Self {
+        self.with_group(Groups::chosen::<N, B>().gnss_error, error.si())
+    }
+
+    /// How far the positions of the GNSS receiver are off for longer than a fix, along north, east and down. `None`
+    /// without a [block](blocks::GNSS_ERROR) for it.
+    ///
+    /// The air above and the orbits and clocks of the satellites shift every fix of some minutes alike. The model of a
+    /// GNSS position adds this to where the antenna is, and the [process model](crate::InsNoise) lets it wander about
+    /// zero as a [Gauss-Markov process](crate::GaussMarkov) with the numbers of
+    /// [`BlockNoise::gnss_error`](crate::BlockNoise::gnss_error). Fixes alone can't tell it from an error of the
+    /// position. What the states do is keep the filter from counting a hundred fixes with the same error as a hundred
+    /// independent ones.
+    pub fn gnss_error(&self) -> Option<Vec3<Ned, Position>> {
+        self.group::<3>(Groups::chosen::<N, B>().gnss_error).map(Vec3::from_si)
     }
 
     /// What the antenna of the GNSS receiver is farther from the IMU along each axis of the body than the

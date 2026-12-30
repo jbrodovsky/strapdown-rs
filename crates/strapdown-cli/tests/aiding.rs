@@ -271,6 +271,7 @@ fn a_config_gives_what_the_same_filter_in_code_gives() {
             baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(12.0),
             mag_bias: MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.25),
             wind: WindWalk::LIGHT_TURBULENCE,
+            blocks: strapdown::BlockNoise::DEFAULT,
         })
     };
     let covariance = || Dense::new(start.covariance().unwrap()).unwrap();

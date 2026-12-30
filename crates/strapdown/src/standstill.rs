@@ -88,6 +88,7 @@ const GRAVITY_VARIES: f64 = 0.04;
 ///     baro_bias: BaroBiasWalk::per_root_hour::<length::meter>(6.0),
 ///     mag_bias: MagBiasWalk::per_root_hour::<magnetic_flux_density::microtesla>(0.0),
 ///     wind: WindWalk::LIGHT_TURBULENCE,
+///     blocks: strapdown::BlockNoise::DEFAULT,
 /// };
 /// let biases = BiasSigmas {
 ///     accel: Acceleration::new::<acceleration::meter_per_second_squared>(0.03),
@@ -354,6 +355,7 @@ mod tests {
             baro_bias: BaroBiasWalk::from_si(0.1),
             mag_bias: MagBiasWalk::from_si(0.0),
             wind: WindWalk::LIGHT_TURBULENCE,
+            blocks: crate::BlockNoise::DEFAULT,
         }
     }
 

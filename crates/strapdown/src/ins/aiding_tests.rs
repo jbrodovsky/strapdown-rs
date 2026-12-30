@@ -777,3 +777,65 @@ fn an_ins_with_a_list_of_blocks_goes_back_and_waits() {
         both(15_000, Outcome::Accepted)
     );
 }
+
+/// A filter with states for the lasting error of the GNSS position counts that error itself.
+#[test]
+fn an_ins_with_states_for_the_lasting_error_adds_none_to_its_solution() {
+    const LIST: u16 = blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::GNSS_ERROR;
+    let ins_with = |lasting_gnss_error| {
+        let config = InsConfig {
+            lasting_gnss_error,
+            ..config()
+        };
+        let mut ins = Ins::new(listed_ekf::<3, 18, LIST>(), start().time, config).unwrap();
+        handle_all(&mut ins, &short_flight());
+        ins
+    };
+    let told = super::LastingGnssError::NorthEastDown([3.0, 4.0, 5.0].map(Length::new::<length::meter>));
+    let (with, without) = (ins_with(told), ins_with(super::LastingGnssError::NONE));
+    assert_eq!(with.solution(), without.solution());
+    assert_eq!(
+        with.state()
+            .gnss_error()
+            .map(|error| error.si().iter().all(|part| part.is_finite())),
+        Some(true)
+    );
+    // The fixes have moved the states for the error away from zero, and made them surer than at the start.
+    let covariance = with.covariance();
+    assert_ne!(with.state().gnss_error(), Some(Vec3::zeros()));
+    assert!((15..18).all(|state| covariance[(state, state)] < 1.5 * 1.5));
+}
+
+#[test]
+fn what_is_new_in_a_fix_is_what_its_receiver_states_less_the_part_that_lasts() {
+    use super::gated::new_in_each_fix;
+    let fix = |deviations: [f64; 3]| GnssFix {
+        position: start().position,
+        position_covariance: crate::Covariance::from_standard_deviations::<length::meter>(deviations),
+        has_height: true,
+        velocity: crate::FixVelocity::None,
+    };
+    let metres = Length::new::<length::meter>;
+    let left = |deviations, lasting| {
+        new_in_each_fix(&fix(deviations), metres(lasting))
+            .position_covariance
+            .si()
+            .diagonal()
+    };
+    assert!((left([5.0, 5.0, 13.0], 3.0) - Vector3::new(16.0, 16.0, 160.0)).amax() < 1e-12);
+    // Never more than 15/16 of the smallest variance: a fix stays a quarter as uncertain as its receiver says.
+    assert!((left([2.0, 4.0, 4.0], 3.0) - Vector3::new(0.25, 12.25, 12.25)).amax() < 1e-12);
+    assert_eq!(
+        new_in_each_fix(&fix([2.0, 2.0, 2.0]), metres(0.0)),
+        fix([2.0, 2.0, 2.0])
+    );
+    assert_eq!(
+        new_in_each_fix(&fix([2.0, 2.0, 2.0]), metres(f64::NAN)),
+        fix([2.0, 2.0, 2.0])
+    );
+    // The velocity and the rest of the fix stay.
+    assert_eq!(
+        new_in_each_fix(&fix([5.0; 3]), metres(3.0)).position,
+        fix([5.0; 3]).position
+    );
+}

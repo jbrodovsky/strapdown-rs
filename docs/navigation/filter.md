@@ -110,6 +110,41 @@ The filter learns it while the vehicle turns, and only then. In a simulated flig
 that are off by 0.3 m, 0.3 m and 0.5 m, it has each to a millimetre after two minutes. On a steady circle with the nose along the
 path it doesn't find the part along forward: an antenna farther ahead looks like a vehicle farther along the circle.
 
+### An error of the receiver that lasts
+
+The air above and the orbits of the satellites shift every fix of some minutes alike. By default the solution only states that
+error: the filter itself still takes the fixes for independent. A state that [lists its blocks](index.md#which-state-to-choose)
+can have `blocks::GNSS_ERROR` instead: three states for the part of the receiver's error that lasts, along north, east and down.
+The filter lets it wander about zero as a first-order Gauss-Markov process, and `BlockNoise::gnss_error` in the noise says how
+large it is in the long run and after what time 37 % of it are left:
+
+```rust
+use strapdown::uom::si::f64::{Length, Time};
+use strapdown::uom::si::{length, time};
+use strapdown::{BlockNoise, GaussMarkov, NavState, blocks};
+
+const LIST: u16 = blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::GNSS_ERROR;
+type State = NavState<f64, { blocks::extra_states(LIST) }, { blocks::error_states(LIST) }, LIST>;
+
+let noise = BlockNoise {
+    gnss_error: GaussMarkov {
+        deviation: Length::new::<length::meter>(3.0),
+        time_constant: Time::new::<time::second>(100.0),
+    },
+};
+```
+
+A receiver states all of its error, so such a filter takes the part that its states account for out of what each fix states,
+and never more than 15/16 of it. Its solution adds nothing for `InsConfig::lasting_gnss_error`, because its own covariance
+already counts the error.
+
+**It makes the filter honest, not better.** Fixes alone can't tell this error from an error of the position, so the position
+is as far off as before. In 60 simulated flights of five minutes, with a receiver that is off by 3 m for some 100 s and by 1 m
+anew in each fix, a filter of 15 states was 4 times as wrong about its position as its own covariance said (a NEES of 48 where
+3 is right). With the three states it was as wrong as it said (3.0), and its fixes were as far off as it expected (a NIS of 3.0).
+The numbers have to be about right: they were the simulated ones here. On recordings of phones, an earlier filter with such
+states did worse than one without, so try it on your own data first.
+
 ### What fixes can't show
 
 **The heading shows only when the vehicle accelerates.** A filter whose heading is off expects the velocity to change in the wrong

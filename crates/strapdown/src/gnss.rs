@@ -592,6 +592,27 @@ impl Arm {
         }
     }
 
+    /// The [lasting error](NavState::gnss_error) of the receiver's positions at `state`, along the axes of the Earth.
+    /// Zero for another antenna, in a state without it, and where there is no north.
+    fn lasting_error<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+        &self,
+        state: &NavState<T, E, N, B>,
+    ) -> Vec3<Ecef, Position> {
+        let error = state.gnss_error().filter(|_| self.is_of_gnss);
+        let along_earth = error.zip(Geodetic::from_ecef(&state.position).ok());
+        along_earth.map_or_else(Vec3::zeros, |(error, place)| place.ned_to_ecef() * error)
+    }
+
+    /// Where the states of the lasting error begin in a state with `N` dimensions and the blocks of `B`, if they count
+    /// for this antenna.
+    const fn lasting_column<const N: usize, const B: u16>(&self) -> Option<usize> {
+        if self.is_of_gnss {
+            Groups::chosen::<N, B>().gnss_error
+        } else {
+            None
+        }
+    }
+
     /// Where the states of the error begin in a state with `N` dimensions and the blocks of `B`, if they count for this
     /// antenna.
     const fn column<const N: usize, const B: u16>(&self) -> Option<usize> {
@@ -608,7 +629,7 @@ fn antenna_position<T: RealField + Copy, const E: usize, const N: usize, const B
     state: &NavState<T, E, N, B>,
     lever_arm: Arm,
 ) -> Vec3<Ecef, Position> {
-    state.position + state.attitude * lever_arm.at(state)
+    state.position + state.attitude * lever_arm.at(state) + lever_arm.lasting_error(state)
 }
 
 /// The derivative of [`antenna_position`] with respect to the error state.
@@ -628,6 +649,14 @@ fn position_jacobian<T: RealField + Copy, const E: usize, const N: usize, const 
         jacobian
             .fixed_view_mut::<3, 3>(0, column)
             .copy_from(&attitude_matrix(state));
+    }
+    let north_east_down = Geodetic::from_ecef(&state.position).ok();
+    if let Some((column, place)) = lever_arm.lasting_column::<N, B>().zip(north_east_down) {
+        // The lasting error is along north, east and down. How those turn with the position is left out: a metre of
+        // error over the radius of the Earth.
+        jacobian
+            .fixed_view_mut::<3, 3>(0, column)
+            .copy_from(place.ned_to_ecef().raw().to_rotation_matrix().matrix());
     }
     jacobian
 }
