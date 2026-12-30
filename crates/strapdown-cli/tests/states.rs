@@ -281,6 +281,12 @@ fn the_command_takes_a_part_of_the_calibration_and_refuses_it_beside_the_whole()
     let printed = String::from_utf8_lossy(&part.stdout);
     assert!(printed.contains("gyroscope calibration, down by down"), "{printed}");
     assert!(!printed.contains("forward by right"), "{printed}");
+    let arm = strapdown(&["states", config, "--blocks", "gnss_lever_arm"]).unwrap();
+    assert!(
+        String::from_utf8_lossy(&arm.stdout).contains("12 states"),
+        "{}",
+        String::from_utf8_lossy(&arm.stderr)
+    );
     let twice = strapdown(&["states", config, "--blocks", "imu_calibration,gyro_scale"]).unwrap();
     assert!(!twice.status.success());
     let error = String::from_utf8_lossy(&twice.stderr);
