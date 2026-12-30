@@ -187,7 +187,7 @@ pub type NavState39<T> = NavState<T, 24, 39>;
 /// listed here, whatever their order in the list. **Join them with `|` and not with `+`**: a block that is named twice is
 /// then that block once, where a sum would name another block.
 ///
-/// [`error_states`] and [`extra_states`] count the states of a list, so nobody has to:
+/// [`error_states`](blocks::error_states) and [`extra_states`](blocks::extra_states) count the states of a list, so nobody has to:
 ///
 /// ```
 /// use strapdown::{NavState, blocks};
