@@ -21,6 +21,7 @@ these crates start at 0.7.0.
 
 - **Breaking:** a log with odometry gives an `Ins` other results than before, because the speeds were reported as
   unused.
+- An `Ins` with a history needs less memory: a kept step holds no random walks any more.
 
 ## [0.7.0] - 2026-12-30
 
