@@ -105,7 +105,7 @@ pub use ins::{
     CustomMeasurement, CustomUpdate, DelayedHorizonIns, Fused, GateConfig, GravityModel, History, Ins, InsConfig,
     LastingGnssError, NoCustom, OnTime, RestModel, RollbackIns, WithDelayedHorizon, WithRollback,
 };
-pub use layout::{Observation, Observer, StateBlock, StateLayout, StateRow, StateSet};
+pub use layout::{Giver, Observation, Observer, StateBlock, StateLayout, StateRow, StateSet};
 pub use local::{LocalConfig, LocalNavigator};
 pub use mag::MagModel;
 pub use nalgebra;
