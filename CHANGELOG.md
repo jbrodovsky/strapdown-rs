@@ -25,7 +25,8 @@ The first release of the rewrite. [What changed since
   receiver and the houses around it. `AddedGnssErrors` makes the fixes of a recording worse.
 - `strapdown-cli`: the `strapdown` command, which imports and replays recordings, finds the noise of an IMU that lies still,
   and makes many simulated runs of a scenario to say how large the errors are and whether the estimators know: of which
-  states they are too sure, and of which sensors. `strapdown budget` says from one run which source causes how much of the errors. From a
+  states they are too sure, and of which sensors. `strapdown budget` says from one run which source causes how much of the errors, how
+  wrong an estimator is that was told wrong numbers, and which value of a number is best. From a
   phone's folder it reads the IMU, the fixes, the barometer and the magnetometer. A replay can withhold some of the fixes or
   make them worse, and says how far the estimators were from them.
 

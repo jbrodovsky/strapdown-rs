@@ -9,7 +9,7 @@ use std::process::Command;
 use std::{fs, thread};
 
 use strapdown_cli::scenario::Scenario;
-use strapdown_cli::simulation::{SimulationError, SourceShare, error_budget, simulate};
+use strapdown_cli::simulation::{Parts, SimulationError, SourceShare, error_budget, simulate, sweep_budget};
 
 const RUNS: f64 = 200.0;
 
@@ -51,38 +51,118 @@ fn root_mean_square(numbers: impl Iterator<Item = f64>) -> f64 {
     (numbers.map(|number| number * number).sum::<f64>() / RUNS).sqrt()
 }
 
-#[test]
-fn the_budget_says_what_many_runs_find() {
+/// How large the errors of position, velocity and attitude are, in SI units but degrees.
+fn sizes(parts: &Parts) -> [f64; 3] {
+    [
+        parts.horizontal.hypot(parts.height),
+        parts.velocity,
+        parts.tilt.hypot(parts.heading),
+    ]
+}
+
+/// The budget of `scenario` says what its runs find, to `limit` of it. Returns how large the first estimator states its errors at the end, and how large
+/// they really are.
+fn assert_agrees(scenario: &Scenario, what: &str, limit: f64) -> [[f64; 3]; 2] {
     let threads = thread::available_parallelism().unwrap_or(NonZeroUsize::MIN);
-    for more in ["", BARO, "imu_calibration = true"] {
-        let scenario = weave(more);
-        let reports = error_budget(&scenario).unwrap();
-        let batch = simulate(&scenario, threads).unwrap();
-        for (index, moment) in reports[0].moments.iter().enumerate() {
-            let sizes: Vec<_> = batch
-                .runs
-                .iter()
-                .map(|run| run.results[0].as_ref().unwrap().sizes[index])
-                .collect();
-            let found = [
-                root_mean_square(sizes.iter().map(|size| size.position.value)),
-                root_mean_square(sizes.iter().map(|size| size.velocity.value)),
-                root_mean_square(sizes.iter().map(|size| size.attitude.value.to_degrees())),
-            ];
-            let deviations = moment.deviations;
-            let predicted = [
-                deviations.horizontal.hypot(deviations.height),
-                deviations.velocity,
-                deviations.tilt.hypot(deviations.heading),
-            ];
-            // An error along one axis alone would spread by 1 part in 20 over so many runs.
-            for (found, predicted) in found.iter().zip(predicted) {
-                let ratio = found / predicted;
-                let time = moment.time_s;
-                assert!((ratio - 1.0).abs() < 0.17, "{more}, {time} s: {found}, not {predicted}");
-            }
+    let reports = error_budget(scenario).unwrap();
+    let batch = simulate(scenario, threads).unwrap();
+    for (index, moment) in reports[0].moments.iter().enumerate() {
+        let errors: Vec<_> = batch
+            .runs
+            .iter()
+            .map(|run| run.results[0].as_ref().unwrap().sizes[index])
+            .collect();
+        let found = [
+            root_mean_square(errors.iter().map(|size| size.position.value)),
+            root_mean_square(errors.iter().map(|size| size.velocity.value)),
+            root_mean_square(errors.iter().map(|size| size.attitude.value.to_degrees())),
+        ];
+        for (found, predicted) in found.iter().zip(sizes(&moment.deviations)) {
+            let time = moment.time_s;
+            let ratio = found / predicted;
+            assert!(
+                (ratio - 1.0).abs() < limit,
+                "{what}, {time} s: {found}, not {predicted}"
+            );
         }
     }
+    let end = reports[0].moments.last().unwrap();
+    [sizes(&end.stated), sizes(&end.deviations)]
+}
+
+/// By chance, the root mean square of an error along one axis is off by 1 part in 20 over so many runs.
+const CHANCE: f64 = 0.17;
+
+#[test]
+fn the_budget_says_what_many_runs_find() {
+    for more in ["", BARO, "imu_calibration = true"] {
+        let [stated, real] = assert_agrees(&weave(more), more, CHANCE);
+        for (stated, real) in stated.iter().zip(real) {
+            // With states for a calibration that the IMU doesn't need, it is a little less sure than it could be.
+            assert!((stated / real - 1.0).abs() < 0.03, "{more}: {stated}, not {real}");
+        }
+    }
+}
+
+#[test]
+fn the_budget_of_a_filter_that_is_told_too_little_noise_is_its_real_error() {
+    let noisy = WEAVE.replace("[sensors]", "[sensors]\n    imu_noise_scale = 5.0");
+    let scenario = Scenario::from_toml(&noisy).unwrap();
+    let [stated, real] = assert_agrees(&scenario, "noise", CHANCE);
+    assert!(
+        real[0] > 1.3 * stated[0] && real[1] > 1.5 * stated[1],
+        "{stated:?} {real:?}"
+    );
+}
+
+#[test]
+fn the_budget_of_a_filter_that_lacks_a_state_is_its_real_error() {
+    let lasting = WEAVE.replace("delay_s = 0.15", "delay_s = 0.15, lasting = {}");
+    let scenario = Scenario::from_toml(&lasting).unwrap();
+    assert_agrees(&scenario, "lasting", CHANCE);
+    // Before the outage, which makes larger errors than the receiver.
+    let with_fixes = &error_budget(&scenario).unwrap()[0].moments[1];
+    let [stated, real] = [&with_fixes.stated, &with_fixes.deviations].map(|parts| sizes(parts)[0]);
+    assert!(real > 3.0 * stated, "{stated} {real}");
+}
+
+/// The filter leaves out that its tilt turns what the magnetometer reads. The budget doesn't.
+#[test]
+fn the_budget_knows_what_a_tilt_does_to_a_magnetometer() {
+    let dated = WEAVE.replace(
+        "[sensors]",
+        "[place]\n    date = 2026-06-01\n\n    [sensors]\n    mag = {}",
+    ) + "mag = true\nunmodeled_magnetic_field_ut = 1.0";
+    let [stated, real] = assert_agrees(&Scenario::from_toml(&dated).unwrap(), "magnetometer", CHANCE);
+    assert!(real[2] > 1.1 * stated[2], "{stated:?} {real:?}");
+}
+
+#[test]
+fn a_sweep_finds_the_noise_that_is_right() {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("budget-sweep");
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("scenario.toml");
+    let noisy = WEAVE.replace("[sensors]", "[sensors]\n    imu_noise_scale = 5.0");
+    fs::write(&file, noisy).unwrap();
+    let sweep = |key, numbers: &[f64]| sweep_budget(&file, key, numbers, NonZeroUsize::MIN);
+    let found = sweep("estimator.imu_noise_scale", &[1.0, 5.0, 25.0]).unwrap();
+    let ends = found
+        .points
+        .iter()
+        .map(|point| point.estimators[0].moments.last().unwrap());
+    let ends: Vec<_> = ends
+        .map(|end| (sizes(&end.deviations)[0], sizes(&end.stated)[0]))
+        .collect();
+    let [(low, _), (right, stated), (high, _)] = ends[..] else {
+        panic!("{ends:?}");
+    };
+    assert!(right < low && right < high, "{ends:?}");
+    assert!((stated / right - 1.0).abs() < 0.02, "{ends:?}");
+    assert!(found.to_string().contains("estimator.imu_noise_scale"), "{found}");
+
+    let problem = |key| sweep(key, &[1.0]).unwrap_err().to_string();
+    assert!(problem("estimator.nonsense").contains("unknown field `nonsense`"));
+    assert!(problem("weather.wind").contains("no section for `weather.wind`"));
 }
 
 #[test]
@@ -93,7 +173,8 @@ fn a_source_that_grows_takes_a_larger_share() {
         found.map_or(0.0, |share: &SourceShare| share.parts.horizontal)
     };
     let gyroscope = "gyroscope noise";
-    let (quiet, noisy) = (weave(""), weave("imu_noise_scale = 5.0"));
+    let noisy = WEAVE.replace("[sensors]", "[sensors]\n    imu_noise_scale = 5.0");
+    let (quiet, noisy) = (weave(""), Scenario::from_toml(&noisy).unwrap());
     assert!(share_of(&noisy, gyroscope) > share_of(&quiet, gyroscope) + 0.1);
     assert_eq!(share_of(&quiet, "barometer noise"), 0.0);
 }

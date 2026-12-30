@@ -25,6 +25,7 @@
 //! **The name of a key ends in the unit of its number**, if it has one: `_m_s2_per_sqrt_hz` stands for m/s^2
 //! per square root of a hertz, and `_ut` for microteslas.
 
+use std::borrow::Cow;
 use std::fmt;
 use std::fs;
 use std::num::NonZeroU32;
@@ -36,7 +37,7 @@ use crate::scenario::GnssLasting;
 use crate::score::Withhold;
 use crate::simulation::faults::Period;
 use serde::de::value::SeqAccessDeserializer;
-use serde::de::{DeserializeOwned, SeqAccess, Visitor};
+use serde::de::{DeserializeOwned, Error as _, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use strapdown::uom::si::angle::degree;
 use strapdown::uom::si::f64::{Acceleration, Angle, Length, MagneticFluxDensity, Time, Velocity};
@@ -49,6 +50,8 @@ use strapdown::{
     InsConfig, InsNoise, LastingGnssError, MagBiasWalk, Micros, Movement, NavError, Position, StartState, Vec3,
     WindWalk,
 };
+use toml::Spanned;
+use toml::de::{DeTable, DeValue};
 
 /// A day. A config file has it without quotes: `date = 2026-06-21`.
 pub use toml::value::Date;
@@ -96,6 +99,44 @@ pub enum ConfigError {
 /// Reads the TOML file at `path`, and the file of parts that it names, if it does.
 pub(crate) fn read_file<C: DeserializeOwned>(path: &Path) -> Result<C, ConfigError> {
     from_toml(path, &text_of(path)?)
+}
+
+/// As [`read_file`], with this `number` under `key`, in place of what the file has there or doesn't. A key is the names of the sections
+/// and that of the number, with dots between them: `sensors.gnss.delay_s`. In `estimator.gnss_scale`, it is that of every estimator.
+pub(crate) fn read_file_with<C: DeserializeOwned>(path: &Path, key: &str, number: f64) -> Result<C, ConfigError> {
+    let text = text_of(path)?;
+    let parts = match parts_file(&text) {
+        Some(file) => {
+            let parts = text_of(&file)?;
+            Parts::from_toml(&file, &parts)?;
+            parts
+        }
+        None => String::new(),
+    };
+    let mut config = with_parts(&text, &parts).map_err(toml_error(path))?;
+    let line = format!("number = {number}");
+    let number = DeTable::parse(&line).map_err(toml_error(path))?;
+    let number = number.get_ref().get("number").cloned();
+    number
+        .and_then(|number| put(config.get_mut(), key, &number))
+        .ok_or_else(|| toml_error(path)(toml::de::Error::custom(format!("there is no section for `{key}`"))))?;
+    C::deserialize(toml::Deserializer::from(config)).map_err(toml_error(path))
+}
+
+/// Puts `number` into `table` under `key`. `None` if there is no such section.
+fn put<'a>(table: &mut DeTable<'a>, key: &'a str, number: &Spanned<DeValue<'a>>) -> Option<()> {
+    let Some((section, rest)) = key.split_once('.') else {
+        table.insert(Spanned::new(number.span(), Cow::Borrowed(key)), number.clone());
+        return Some(());
+    };
+    match table.get_mut(section)?.get_mut() {
+        DeValue::Table(table) => put(table, rest, number),
+        DeValue::Array(tables) => tables.iter_mut().try_for_each(|table| match table.get_mut() {
+            DeValue::Table(table) => put(table, rest, number),
+            _ => None,
+        }),
+        _ => None,
+    }
 }
 
 pub(crate) fn text_of(path: &Path) -> Result<String, ConfigError> {

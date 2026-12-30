@@ -57,6 +57,7 @@ mod percentiles;
 mod report;
 mod run_log;
 mod summary;
+mod sweep;
 
 use std::num::NonZeroUsize;
 use std::path::Path;
@@ -78,6 +79,7 @@ pub use errors::{ErrorOverRun, ErrorSizes, Nees, RunErrors};
 pub use nis::SensorNis;
 pub use percentiles::{ErrorsAt, Percentiles};
 pub use report::BatchReport;
+pub use sweep::{Sweep, SweepError, SweepPoint, sweep_budget};
 
 use flight::Plan;
 use motion::{Carried, Motion};
