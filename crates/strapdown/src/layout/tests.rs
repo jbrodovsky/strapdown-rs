@@ -33,8 +33,8 @@ fn a_layout_has_as_many_states_as_the_filter() {
     check::<24, 39>();
     of::<0, 9, { blocks::NONE }>();
     of::<0, 12, { blocks::GYRO_BIAS }>();
-    of::<2, 14, { blocks::GYRO_BIAS + blocks::WIND }>();
-    of::<3, 18, { blocks::ACCEL_BIAS + blocks::GYRO_BIAS + blocks::MAG_BIAS }>();
+    of::<2, 14, { blocks::GYRO_BIAS | blocks::WIND }>();
+    of::<3, 18, { blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::MAG_BIAS }>();
     of::<18, 27, { blocks::IMU_CALIBRATION }>();
     let _: [fn() -> StateLayout; 7] = [
         NavState15::<f64>::layout,
@@ -138,7 +138,7 @@ fn a_set_of_states_ignores_places_that_no_filter_has() {
 #[test]
 fn a_layout_names_the_blocks_of_a_list_and_no_other() {
     use StateBlock::{AccelBias, Attitude, BaroBias, GyroBias, MagBias, Position, Velocity, Wind};
-    let layout = NavState::<f64, 2, 14, { blocks::GYRO_BIAS + blocks::WIND }>::layout();
+    let layout = NavState::<f64, 2, 14, { blocks::GYRO_BIAS | blocks::WIND }>::layout();
     let mut named = Vec::new();
     for state in layout.states() {
         if named.last() != Some(&state.block) {
