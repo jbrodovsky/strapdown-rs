@@ -490,6 +490,7 @@ SENSORS: dict[str, Callable[[Vehicle, str, Array, list[Row]], None]] = {
     "airspeed": _show_number("dynamic_pressure_pa", "dynamic_pressure", "dynamic pressure (Pa)"),
     "range": _show_number("distance_m", "distance", "distance (m)"),
     "odometry": _show_odometry,
+    "water_speed": _show_odometry,
     "heading": _show_number("heading_rad", "heading", "heading (rad)"),
 }
 

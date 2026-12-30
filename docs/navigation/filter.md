@@ -131,6 +131,7 @@ let noise = BlockNoise {
         deviation: Length::new::<length::meter>(3.0),
         time_constant: Time::new::<time::second>(100.0),
     },
+    ..BlockNoise::DEFAULT
 };
 ```
 

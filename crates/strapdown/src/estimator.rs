@@ -216,6 +216,8 @@ pub enum MeasurementKind {
     Velocity(SourceId),
     /// How the vehicle moves along its own axes, from this source: an [`OdometrySample`](crate::OdometrySample).
     Odometry(SourceId),
+    /// How fast the vehicle moves through the water, from this source: a [`WaterSpeedSample`](crate::WaterSpeedSample).
+    WaterSpeed(SourceId),
     /// Which way the vehicle points, from this source: a [`HeadingFix`](crate::HeadingFix).
     Heading(SourceId),
     /// That a vehicle on the ground [stands still](crate::InsConfig::standstill), so that its velocity is zero.

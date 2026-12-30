@@ -196,6 +196,20 @@ fn the_scale_error_of_an_odometer_is_one_state_without_a_unit() {
 }
 
 #[test]
+fn the_current_of_the_water_is_named_along_north_and_east() {
+    let layout = NavState::<f64, 3, 12, { blocks::ODOMETER_SCALE | blocks::WATER_CURRENT }>::layout();
+    let named: Vec<_> = layout
+        .states()
+        .filter(|state| state.block == StateBlock::WaterCurrent)
+        .map(|state| (state.index, state.component, state.unit))
+        .collect();
+    assert_eq!(named, [(10, "north", "m/s"), (11, "east", "m/s")]);
+    assert_eq!(StateBlock::WaterCurrent.name(), "water current");
+    assert_eq!(StateBlock::WaterCurrent.needed_by(), Some("water speed sensor"));
+    assert!(!NavState15::<f64>::layout().has(StateBlock::WaterCurrent));
+}
+
+#[test]
 fn a_part_of_the_calibration_names_its_numbers() {
     let layout = NavState::<f64, 9, 18, { blocks::GYRO_SCALE | blocks::ACCEL_MISALIGNMENT }>::layout();
     let named = |block| {

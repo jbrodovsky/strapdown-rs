@@ -13,7 +13,7 @@ use core::marker::PhantomData;
 use estimate::FilterError;
 use estimate::model::{GaussianProcess, LinearizeProcess, ProcessModel};
 use nalgebra::{Matrix3, RealField, SMatrix};
-use uom::si::f64::{Length, Time};
+use uom::si::f64::{Length, Time, Velocity};
 
 use crate::error::check_zero_or_more;
 use crate::state::{Groups, narrow, sensor_errors};
@@ -108,6 +108,7 @@ pub struct InsNoise {
 ///         deviation: Length::new::<length::meter>(3.0),
 ///         time_constant: Time::new::<time::minute>(10.0),
 ///     },
+///     ..BlockNoise::DEFAULT
 /// };
 /// assert!(noise.gnss_error.kept_over(Time::new::<time::minute>(10.0)) < 0.37);
 /// ```
@@ -116,6 +117,9 @@ pub struct BlockNoise {
     /// The [lasting error of the GNSS position](crate::blocks::GNSS_ERROR) along north, east and down. The default
     /// is 1.5 m that last 5 minutes.
     pub gnss_error: GaussMarkov<Length>,
+    /// The [current of the water](crate::blocks::WATER_CURRENT) along north and east. The default is 0.5 m/s that last an
+    /// hour.
+    pub water_current: GaussMarkov<Velocity>,
 }
 
 impl BlockNoise {
@@ -127,21 +131,67 @@ impl BlockNoise {
                 units: PhantomData,
                 value: 1.5,
             },
-            time_constant: Time {
+            time_constant: seconds(300.0),
+        },
+        water_current: GaussMarkov {
+            deviation: Velocity {
                 dimension: PhantomData,
                 units: PhantomData,
-                value: 300.0,
+                value: 0.5,
             },
+            time_constant: seconds(3600.0),
         },
     };
 
-    /// By how much the lasting error of the GNSS position shrinks over `seconds`, and the variance that the same time
-    /// adds to it (Groves equations 14.84 and 14.85), with the place of its states: `None` in a state without them.
-    fn of_gnss_error<const N: usize, const B: u32>(&self, seconds: f64) -> Option<(usize, f64, f64)> {
-        let start = Groups::chosen::<N, B>().gnss_error?;
-        let kept = self.gnss_error.kept_over(Time::new::<uom::si::time::second>(seconds));
-        let deviation = self.gnss_error.deviation.value;
-        Some((start, kept, deviation * deviation * (1.0 - kept * kept)))
+    /// The states of a state with the blocks of `B` that wander about zero.
+    fn wandering<const N: usize, const B: u32>(&self, interval: Time) -> impl Iterator<Item = Wandering> + use<N, B> {
+        let groups = Groups::chosen::<N, B>();
+        let (error, current) = (self.gnss_error, self.water_current);
+        let of_error = groups
+            .gnss_error
+            .map(|start| Wandering::new(start, 3, error.kept_over(interval), error.deviation.value));
+        let of_current = groups
+            .water_current
+            .map(|start| Wandering::new(start, 2, current.kept_over(interval), current.deviation.value));
+        [of_error, of_current].into_iter().flatten()
+    }
+}
+
+const fn seconds(value: f64) -> Time {
+    Time {
+        dimension: PhantomData,
+        units: PhantomData,
+        value,
+    }
+}
+
+/// Neighbouring states of a filter that follow the same [`GaussMarkov`], over one step.
+struct Wandering {
+    start: usize,
+    states: usize,
+    /// The part of each that is left after the step.
+    kept: f64,
+    /// The variance that the step adds to each (Groves equations 14.84 and 14.85).
+    added: f64,
+}
+
+impl Wandering {
+    fn new(start: usize, states: usize, kept: f64, deviation: f64) -> Self {
+        Self {
+            start,
+            states,
+            kept,
+            added: deviation * deviation * (1.0 - kept * kept),
+        }
+    }
+
+    /// Puts `value` on the diagonal of `matrix` for each of the states.
+    fn fill<const N: usize>(&self, matrix: &mut SMatrix<f64, N, N>, value: f64) {
+        for state in self.start..self.start.saturating_add(self.states) {
+            if let Some(element) = matrix.get_mut((state, state)) {
+                *element = value;
+            }
+        }
     }
 }
 
@@ -190,6 +240,11 @@ impl InsNoise {
                 self.blocks.gnss_error.time_constant.value,
                 "time constant of the lasting GNSS error",
             ),
+            (self.blocks.water_current.deviation.value, "water current"),
+            (
+                self.blocks.water_current.time_constant.value,
+                "time constant of the water current",
+            ),
         ];
         densities
             .into_iter()
@@ -208,11 +263,13 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> Gaussian
 {
     fn transition(&self, state: &NavState<T, E, N, B>, motion: &Motion) -> NavState<T, E, N, B> {
         let moved = mechanize(state, motion);
-        let decay = self.blocks.of_gnss_error::<N, B>(motion.duration.value);
-        match (decay, moved.gnss_error()) {
-            (Some((_, kept, _)), Some(error)) => moved.with_gnss_error(error * kept),
-            _ => moved,
-        }
+        let duration = motion.duration;
+        let faded = moved.gnss_error().map_or(moved, |error| {
+            moved.with_gnss_error(error * self.blocks.gnss_error.kept_over(duration))
+        });
+        faded.water_current().map_or(faded, |current| {
+            faded.with_water_current(current * self.blocks.water_current.kept_over(duration))
+        })
     }
 
     fn process_noise(&self, _: &NavState<T, E, N, B>, motion: &Motion) -> SMatrix<T, N, N> {
@@ -231,8 +288,8 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> Lineariz
     ) -> Result<SMatrix<T, N, N>, FilterError> {
         let () = NavState::<T, E, N, B>::DIMENSIONS_AGREE;
         let mut jacobian = ins_jacobian::<OnEarth, T, E, N, B>(state, motion);
-        if let Some((start, kept, _)) = self.blocks.of_gnss_error::<N, B>(motion.duration.value) {
-            jacobian.fixed_view_mut::<3, 3>(start, start).fill_diagonal(kept);
+        for block in self.blocks.wandering::<N, B>(motion.duration) {
+            block.fill(&mut jacobian, block.kept);
         }
         Ok(jacobian.map(narrow))
     }
@@ -280,8 +337,8 @@ pub(crate) fn noise_matrix<const N: usize, const B: u32>(densities: &InsNoise, s
             .fixed_view_mut::<2, 2>(start, start)
             .fill_diagonal(variance(densities.wind.si()));
     }
-    if let Some((start, _, added)) = densities.blocks.of_gnss_error::<N, B>(seconds) {
-        noise.fixed_view_mut::<3, 3>(start, start).fill_diagonal(added);
+    for block in densities.blocks.wandering::<N, B>(self::seconds(seconds)) {
+        block.fill(&mut noise, block.added);
     }
     noise
 }
@@ -467,6 +524,9 @@ pub(crate) fn sample_of<const E: usize, const N: usize, const B: u32>() -> NavSt
         ))
         .with_gnss_error(crate::Vec3::north_east_down::<uom::si::length::meter>(1.2, -0.7, 2.1))
         .with_odometer_scale(0.03)
+        .with_water_current(crate::Vec3::north_east_down::<uom::si::velocity::meter_per_second>(
+            0.8, -0.4, 0.0,
+        ))
 }
 
 /// How far to move the state with this `index` of a state with the blocks of the list `B`, to take a difference.
@@ -479,7 +539,7 @@ fn step_size<const N: usize, const B: u32>(index: usize) -> f64 {
     match index {
         0..3 => 10.0,
         3..6 => 0.01,
-        _ if within(groups.wind, 2) => 0.01,
+        _ if within(groups.wind, 2) || within(groups.water_current, 2) => 0.01,
         // The bias of a magnetometer, which is a few 1e-6 T.
         _ if within(groups.mag, 3) => 1e-10,
         _ => 1e-4,
@@ -522,7 +582,7 @@ macro_rules! assert_jacobian_matches {
         use $crate::blocks::{GYRO_BIAS, NONE, STANDARD, WIND};
         use $crate::process::{
             MOST_BUT_GYRO_BIAS, PARTS_OF_THE_CALIBRATION, WITH_THE_GNSS_ERROR, WITH_THE_LEVER_ARM,
-            WITH_THE_ODOMETER_SCALE, assert_jacobian_matches_in as check,
+            WITH_THE_ODOMETER_SCALE, WITH_THE_WATER_CURRENT, assert_jacobian_matches_in as check,
         };
         let (name, model) = ($name, $model);
         check::<_, _, 24, 39, STANDARD>(name, model);
@@ -533,6 +593,7 @@ macro_rules! assert_jacobian_matches {
         check::<_, _, 3, 18, WITH_THE_LEVER_ARM>(name, model);
         check::<_, _, 6, 18, WITH_THE_GNSS_ERROR>(name, model);
         check::<_, _, 4, 16, WITH_THE_ODOMETER_SCALE>(name, model);
+        check::<_, _, 3, 15, WITH_THE_WATER_CURRENT>(name, model);
     }};
 }
 #[cfg(test)]
@@ -565,6 +626,11 @@ pub(crate) const WITH_THE_GNSS_ERROR: u32 =
 #[cfg(test)]
 pub(crate) const WITH_THE_ODOMETER_SCALE: u32 =
     crate::blocks::GYRO_BIAS | crate::blocks::GNSS_ERROR | crate::blocks::ODOMETER_SCALE;
+
+/// A list with the current of the water behind the scale error of an odometer, beside the bias of the gyroscope.
+#[cfg(test)]
+pub(crate) const WITH_THE_WATER_CURRENT: u32 =
+    crate::blocks::GYRO_BIAS | crate::blocks::ODOMETER_SCALE | crate::blocks::WATER_CURRENT;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -735,6 +801,7 @@ pub(crate) mod tests {
                     deviation: uom::si::f64::Length::new::<uom::si::length::meter>(3.0),
                     time_constant: Time::new::<uom::si::time::second>(60.0),
                 },
+                ..crate::BlockNoise::DEFAULT
             },
             ..NOISE
         }
@@ -776,6 +843,7 @@ pub(crate) mod tests {
                     time_constant: Time::default(),
                     ..with_a_lasting_error().blocks.gnss_error
                 },
+                ..crate::BlockNoise::DEFAULT
             },
             ..NOISE
         };
@@ -791,6 +859,7 @@ pub(crate) mod tests {
                     deviation: uom::si::f64::Length::new::<uom::si::length::meter>(-1.0),
                     ..crate::BlockNoise::DEFAULT.gnss_error
                 },
+                ..crate::BlockNoise::DEFAULT
             },
             ..NOISE
         };
@@ -815,6 +884,7 @@ pub(crate) mod tests {
         check_jacobian::<3, 18, { super::WITH_THE_LEVER_ARM }>();
         check_jacobian::<6, 18, { super::WITH_THE_GNSS_ERROR }>();
         check_jacobian::<4, 16, { super::WITH_THE_ODOMETER_SCALE }>();
+        check_jacobian::<3, 15, { super::WITH_THE_WATER_CURRENT }>();
         check_jacobian::<3, 12, { blocks::GNSS_ERROR }>();
         check_jacobian::<6, 15, { blocks::WIND | blocks::BARO_BIAS | blocks::GNSS_LEVER_ARM }>();
         check_jacobian::<6, 15, { blocks::ACCEL_MISALIGNMENT }>();

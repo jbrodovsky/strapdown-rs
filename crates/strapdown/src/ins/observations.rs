@@ -72,6 +72,10 @@ pub(super) fn of(config: &InsConfig, layout: &StateLayout) -> impl Iterator<Item
     let position = layout.select_blocks(&[StateBlock::Position]);
     let velocity = layout.select_blocks(&[StateBlock::Velocity]);
     let over_ground = layout.select_blocks(&[StateBlock::Velocity, StateBlock::Attitude, StateBlock::OdometerScale]);
+    let through_water = layout.select_blocks(&[StateBlock::Velocity, StateBlock::Attitude, StateBlock::WaterCurrent]);
+    let through_water = layout
+        .has(StateBlock::WaterCurrent)
+        .then(|| by(MeasurementKind::WaterSpeed(ANY), through_water));
     let from_others = [
         by(MeasurementKind::Position(ANY), position),
         by(MeasurementKind::Velocity(ANY), velocity),
@@ -81,7 +85,7 @@ pub(super) fn of(config: &InsConfig, layout: &StateLayout) -> impl Iterator<Item
         .into_iter()
         .chain(of_other_sensors(config, layout))
         .chain(of_rest(config, layout));
-    known.flatten().chain(from_others)
+    known.flatten().chain(from_others).chain(through_water)
 }
 
 #[cfg(test)]
@@ -162,6 +166,12 @@ mod tests {
                 has_height: true,
                 velocity: FixVelocity::None,
             };
+            let speeds = |against: fn(BodySpeedModel<f64>) -> BodySpeedModel<f64>| {
+                let one = Velocity::new::<uom::si::velocity::meter_per_second>(1.0);
+                let forward = against(BodySpeedModel::forward(one).unwrap());
+                let right = against(BodySpeedModel::to_the_right(one).unwrap());
+                SMatrix::<f64, 2, N>::from_rows(&[jacobian(&forward, &state), jacobian(&right, &state)])
+            };
             let mut found = 0_usize;
             for Observation { observer, states } in config.observations(&NavState::<f64, E, N, B>::layout()) {
                 let crate::Observer::Measurement(kind) = observer else {
@@ -222,12 +232,9 @@ mod tests {
                     MeasurementKind::Gravity => {
                         assert_shows(name, states, &jacobian(&GravityModel::new(&mean), &state));
                     }
-                    MeasurementKind::Odometry(_) => {
-                        let forward = BodySpeedModel::forward(one).unwrap();
-                        let right = BodySpeedModel::to_the_right(one).unwrap();
-                        let both =
-                            SMatrix::<f64, 2, N>::from_rows(&[jacobian(&forward, &state), jacobian(&right, &state)]);
-                        assert_shows(name, states, &both);
+                    MeasurementKind::Odometry(_) => assert_shows(name, states, &speeds(|model| model)),
+                    MeasurementKind::WaterSpeed(_) => {
+                        assert_shows(name, states, &speeds(BodySpeedModel::through_the_water));
                     }
                     other => panic!("{other:?} has no model here"),
                 }
@@ -260,6 +267,11 @@ mod tests {
     #[test]
     fn with_the_scale_of_an_odometer_each_measurement_shows_its_own() {
         each_measurement_shows::<4, 16, { crate::process::WITH_THE_ODOMETER_SCALE }>(8);
+    }
+
+    #[test]
+    fn with_the_current_of_the_water_each_measurement_shows_its_own() {
+        each_measurement_shows::<3, 15, { crate::process::WITH_THE_WATER_CURRENT }>(9);
     }
 
     #[test]

@@ -14,9 +14,9 @@ enum-variant-size-threshold = 512
 # once, each with its numbers.
 large-error-threshold = 256
 
-# For `large_types_passed_by_value`, in bytes. The errors of a GNSS receiver with its sky have 312. They are settings that are
-# handed over once, when a sensor is made.
-pass-by-value-size-limit = 320
+# For `large_types_passed_by_value`, in bytes. The errors of a GNSS receiver with its sky have 312, and the
+# settings of an INS 328. They are handed over once, when a sensor or an INS is made.
+pass-by-value-size-limit = 384
 
 # `arithmetic_side_effects` is for integer overflow and for operators that can panic. Float
 # scalars (generic `T: RealField`), quaternions, unit rotations (`nalgebra::Unit`) and this library's `Vec3`

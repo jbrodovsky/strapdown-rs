@@ -40,6 +40,7 @@ All of them have the two times as well.
 | `/range` | `distance_m`, `sigma_m` |
 | `/position` | `source`, `position_ecef_m`, `covariance_ned_m2`, `has_height` (if false, the third numbers in the two before it only stand in for a height; without this field, it is true), `lever_arm_body_m`, `is_reference` |
 | `/velocity` | `source`, `velocity_ned_m_s`, `covariance_ned_m2_s2`, `lever_arm_body_m` |
+| `/water_speed` | `source`, and `forward_m_s` and `right_m_s`, each with a `value` and a `sigma` if it was measured |
 | `/odometry` | `source`, and `forward_m_s`, `right_m_s` and `turn_rate_rad_s`, each with a `value` and a `sigma` if it was measured |
 | `/heading` | `source`, `heading_rad`, `sigma_rad` |
 

@@ -67,6 +67,7 @@ pub(super) const fn shows_velocity(report: &MeasurementReport) -> bool {
                 | MeasurementKind::Position(_)
                 | MeasurementKind::Velocity(_)
                 | MeasurementKind::Odometry(_)
+                | MeasurementKind::WaterSpeed(_)
                 | MeasurementKind::Airspeed
                 | MeasurementKind::StandingStill
         )

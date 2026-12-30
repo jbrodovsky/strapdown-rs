@@ -83,6 +83,8 @@ pub enum SensorSample {
     Velocity(VelocityFix),
     /// How the vehicle moves along its own axes.
     Odometry(OdometrySample),
+    /// How fast the vehicle moves through the water.
+    WaterSpeed(WaterSpeedSample),
     /// Which way the vehicle points.
     Heading(HeadingFix),
 }
@@ -522,6 +524,58 @@ impl OdometrySample {
             });
         }
         readings.try_for_each(|(value, sigma)| check_reading(value, sigma, "odometry", "odometry sigma"))
+    }
+}
+
+/// How a boat moves through the water along its own axes: what a paddle wheel, a pitot log or a Doppler log that looks at the
+/// water shows.
+///
+/// The water moves too, so this is no speed over the ground. An [`Ins`](crate::Ins) fuses it if its filter has states for the
+/// [current](crate::NavState::water_current), as it needs those of the wind for an airspeed. A sensor that measures against
+/// the sea floor gives an [`OdometrySample`].
+///
+/// A sensor gives what it measures and leaves the other one `None`.
+///
+/// # Examples
+///
+/// ```
+/// use strapdown::uom::si::f64::Velocity;
+/// use strapdown::uom::si::velocity::knot;
+/// use strapdown::{Reading, SensorSample, SourceId, WaterSpeedSample};
+///
+/// let sample = SensorSample::WaterSpeed(WaterSpeedSample {
+///     source: SourceId(4),
+///     forward: Some(Reading { value: Velocity::new::<knot>(6.2), sigma: Velocity::new::<knot>(0.2) }),
+///     right: None,
+/// });
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WaterSpeedSample {
+    /// Where it is from.
+    pub source: SourceId,
+    /// The speed through the water along the body's forward axis, negative backwards.
+    pub forward: Option<Reading<Velocity>>,
+    /// The speed through the water along the body's right axis.
+    pub right: Option<Reading<Velocity>>,
+}
+
+impl WaterSpeedSample {
+    /// How many readings there are.
+    pub(crate) fn count(&self) -> u8 {
+        u8::from(self.forward.is_some()).saturating_add(u8::from(self.right.is_some()))
+    }
+
+    /// Checks that there is a reading, that the numbers are finite, and that the deviations can be some.
+    pub(crate) fn check(&self) -> Result<(), NavError> {
+        let mut readings = [self.forward, self.right].into_iter().flatten().peekable();
+        if readings.peek().is_none() {
+            return Err(NavError::Invalid {
+                what: "water speed: it has no reading",
+            });
+        }
+        readings.try_for_each(|speed| {
+            check_reading(speed.value.value, speed.sigma.value, "water speed", "water speed sigma")
+        })
     }
 }
 

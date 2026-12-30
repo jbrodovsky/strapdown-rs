@@ -154,6 +154,8 @@ enum Block {
     GnssError,
     /// The scale error of an odometer.
     OdometerScale,
+    /// The current of the water.
+    WaterCurrent,
 }
 
 impl Block {
@@ -174,6 +176,7 @@ impl Block {
             Self::GnssLeverArm => blocks::GNSS_LEVER_ARM,
             Self::GnssError => blocks::GNSS_ERROR,
             Self::OdometerScale => blocks::ODOMETER_SCALE,
+            Self::WaterCurrent => blocks::WATER_CURRENT,
         }
     }
 }
