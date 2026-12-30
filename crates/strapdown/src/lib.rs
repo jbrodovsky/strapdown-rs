@@ -24,6 +24,8 @@
 //! For a vehicle that flies or dives in a room or on a map without a place on the Earth, a [`LocalNavigator`] goes by an IMU and
 //! by motion capture, tags, a lidar, a range finder or a barometer.
 //!
+//! [`layout`] says which states each of these estimates, and which of them each measurement shows.
+//!
 //! [`estimate`], [`nalgebra`] and [`uom`] appear in the public API, so all three are re-exported: use
 //! these re-exports to get matching versions.
 //!

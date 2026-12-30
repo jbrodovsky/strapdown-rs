@@ -36,7 +36,8 @@ use strapdown::uom::si::{length, magnetic_flux_density, time};
 use strapdown::{
     Body, CalibrationSigmas, Covariance, Estimator, FixVelocity, GnssFix, HeadingSearch, InsConfig, InsFilter,
     MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, NavState, NavState15, NavState19, NavState21,
-    NavState33, NavState37, NavState39, Outcome, Position, SensorEvent, SensorSample, StartState, Vec3,
+    NavState33, NavState37, NavState39, Observation, Observer, Outcome, Position, SensorEvent, SensorSample,
+    StartState, StateLayout, Vec3,
 };
 use strapdown_physics::VehicleId;
 
@@ -111,6 +112,7 @@ pub struct AnyIns {
     gnss_scale: f64,
     /// Whether the INS gets the samples of a barometer.
     baro: bool,
+    settings: InsConfig,
 }
 
 /// How many headings are tried beside the one that the start states.
@@ -161,7 +163,21 @@ impl AnyIns {
             ins,
             gnss_scale: config.gnss_scale,
             baro: config.baro,
+            settings: ins_config,
         })
+    }
+
+    /// Which states its filter has.
+    pub const fn layout(&self) -> StateLayout {
+        self.ins.layout()
+    }
+
+    /// The measurements that it can fuse, each with the states that it shows.
+    pub fn observations(&self) -> impl Iterator<Item = Observation> + use<> {
+        let baro = self.baro;
+        self.settings
+            .observations(&self.layout())
+            .filter(move |seen| baro || seen.observer != Observer::Measurement(MeasurementKind::BaroHeight))
     }
 }
 
@@ -205,6 +221,23 @@ impl InsByKind {
         })
     }
 
+    const fn layout(&self) -> StateLayout {
+        match self {
+            Self::Ekf(ins) => layout_of(ins),
+            Self::Ukf(ins) => layout_of(ins),
+            Self::AidedEkf(ins) => layout_of(ins),
+            Self::AidedUkf(ins) => layout_of(ins),
+            Self::AirspeedEkf(ins) => layout_of(ins),
+            Self::AirspeedUkf(ins) => layout_of(ins),
+            Self::CalibratingEkf(ins) => layout_of(ins),
+            Self::CalibratingUkf(ins) => layout_of(ins),
+            Self::CalibratingAidedEkf(ins) => layout_of(ins),
+            Self::CalibratingAidedUkf(ins) => layout_of(ins),
+            Self::CalibratingAirspeedEkf(ins) => layout_of(ins),
+            Self::CalibratingAirspeedUkf(ins) => layout_of(ins),
+        }
+    }
+
     const fn estimator(&self) -> &dyn Estimator {
         match self {
             Self::Ekf(ins) => ins,
@@ -238,6 +271,11 @@ impl InsByKind {
             Self::CalibratingAirspeedUkf(ins) => ins,
         }
     }
+}
+
+/// The states of the filter in an INS, which its type has.
+const fn layout_of<F: InsFilter<f64, E, N>, const E: usize, const N: usize>(_: &Search<F, E, N>) -> StateLayout {
+    NavState::<f64, E, N>::layout()
 }
 
 /// The INS around what `filter` makes of a start, for each heading that is tried. That is only the one of `start` if
