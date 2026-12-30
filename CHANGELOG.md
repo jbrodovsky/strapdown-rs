@@ -41,6 +41,7 @@ these crates start at 0.7.0.
 - An `Ins` with a history needs less memory: a kept step holds no random walks any more.
 - **Breaking:** `Vehicle` of a scenario is no longer `Copy`.
 - **Breaking:** `SensorErrors` has the new field `more_gnss`, and `EstimatorConfig` has `scheme`.
+- `gnss_scale` in a config also scales the positions and velocities of the sources 1 and 2, which are further receivers.
 
 ## [0.7.1] - 2026-12-30
 
