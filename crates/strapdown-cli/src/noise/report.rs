@@ -53,6 +53,17 @@ pub struct CurveReport {
     pub misfit: Option<MisfitReport>,
 }
 
+/// The curve of the points of a plot, and the unit that `--unit` named for them.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PointsReport {
+    /// The unit of the deviations, as after `--unit`, if it was given. Without it, nothing says what the numbers are in.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unit: Option<&'static str>,
+    /// The curve and what was found in it, in that unit.
+    #[serde(flatten)]
+    pub curve: CurveReport,
+}
+
 /// A point of a curve.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct PointReport {

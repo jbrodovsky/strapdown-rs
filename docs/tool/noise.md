@@ -104,6 +104,28 @@ floor of $0.664 B$. A datasheet's bias instability, or in-run bias stability, is
 `bias_instability` of a simulated IMU. Here the plot ends at about 0.8 deg/h, and that is the
 floor of the last row.
 
+With `--unit`, the tool also writes the numbers as a config and a [parts file](parts.md) take them. The units are `deg/h`,
+`deg/s` and `rad/s` for a gyroscope, and `ug`, `mg` and `m/s^2` for an accelerometer:
+
+```bash
+strapdown noise --points points.csv --unit deg/h
+```
+
+```text
+# For an estimator in a config file, in SI units.
+gyro_noise_rad_s_per_sqrt_hz = 2.91e-5
+# gyro_bias_walk_rad_s_per_sqrt_s: the points don't show it. It is below 1.22e-7
+
+# For `[imu.gyro]` of an `[[imu]]` in a parts file, as a datasheet states them.
+angular_random_walk_deg_per_sqrt_h = 1.00e-1
+bias_instability_deg_h = 7.98e-1
+# bias_walk_deg_h_per_sqrt_s: the points don't show it. It is below 2.52e-2
+```
+
+So the 6.00 (deg/h)/√Hz of the table are an angular random walk of 0.1 deg/√h, which is how a datasheet states it. The
+bias instability of the part is the floor. Where the points don't show a number, the line says below what it is, in
+the unit of its key, which is an upper bound to start an estimator from. With `--json`, the file then has the `unit`.
+
 `uncertainty` says how well you could read a point, as a share of it: 0.05 for 5 %. Without one, it is 0.1. The result can't know how
 typical the maker's own sensor was.
 

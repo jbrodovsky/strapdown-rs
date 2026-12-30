@@ -92,6 +92,10 @@ same-bits:
 footprint:
     crates/strapdown-footprint/measure.sh
 
+# footprint-baseline: the same, but writes crates/strapdown-footprint/baseline.json anew, for a change that is meant to cost or to save.
+footprint-baseline:
+    crates/strapdown-footprint/measure.sh --baseline
+
 # no C toolchain: fails if a dependency builds or binds C code.
 no-c:
     #!/usr/bin/env bash

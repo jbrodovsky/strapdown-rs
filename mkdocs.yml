@@ -93,6 +93,7 @@ nav:
       - IMU increments: navigation/increments.md
       - Mechanization: navigation/mechanization.md
       - The error state and the filter: navigation/filter.md
+      - A filter on the full state: navigation/full-state.md
       - GNSS outages: navigation/outages.md
       - Stops: navigation/stops.md
       - Late fixes: navigation/late-fixes.md

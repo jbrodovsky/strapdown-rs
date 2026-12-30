@@ -112,4 +112,5 @@ The program in [Getting started](../getting-started.md#write-a-program) is this 
 
 - [GNSS outages](outages.md): the same filter without its fixes.
 - [Gates and wrong fixes](gates.md): when a fix is too far off to be believed.
+- [A filter on the full state](full-state.md): the other form, to compare with.
 - [estimate's guide](https://jbrodovsky.github.io/estimate/) for how an EKF and a UKF work.

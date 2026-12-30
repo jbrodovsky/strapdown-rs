@@ -57,6 +57,7 @@ impl AllanTerm {
     ];
 
     /// The number in `errors`, in SI units.
+    #[cfg(test)]
     const fn of(self, errors: &ImuErrors) -> f64 {
         match self {
             Self::AccelNoise => errors.accel_noise.si(),
@@ -130,9 +131,39 @@ impl ImuFilterNoise {
 }
 
 impl ImuModel {
-    /// The numbers that this model's datasheet doesn't state. A number that is zero counts as not stated: no datasheet of
-    /// the catalogue states a zero. They are zero in its [errors](Self::errors), so a recording of the
-    /// real part lies above the [curve](ImuErrors::allan_deviation) of the model where they count.
+    /// Whether the datasheet of this model states `term`. A typical IMU of a grade has them all.
+    ///
+    /// This is said for each model, and not read from its [errors](Self::errors), where a number that isn't stated is
+    /// zero: a datasheet may state a zero, too. `strapdown parts` lists the same from the file of the catalogue.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use strapdown_physics::{AllanTerm, ImuModel};
+    ///
+    /// assert!(ImuModel::Bmi088.states(AllanTerm::GyroNoise));
+    /// assert!(!ImuModel::Bmi088.states(AllanTerm::GyroBiasInstability));
+    /// assert!(ImuModel::Adis16470.states(AllanTerm::GyroBiasInstability));
+    /// ```
+    pub const fn states(self, term: AllanTerm) -> bool {
+        let is_noise = matches!(term, AllanTerm::AccelNoise | AllanTerm::GyroNoise);
+        let is_walk = matches!(term, AllanTerm::AccelBiasWalk | AllanTerm::GyroBiasWalk);
+        match self {
+            Self::Typical(_) => true,
+            Self::Adis16448 | Self::Adis16470 | Self::Adis16495 => !is_walk,
+            Self::Lsm6dso
+            | Self::Icm20602
+            | Self::Icm20649
+            | Self::Icm20689
+            | Self::Icm42688p
+            | Self::Bmi055
+            | Self::Bmi088 => is_noise,
+        }
+    }
+
+    /// The numbers that this model's datasheet [doesn't state](Self::states). They are zero in its
+    /// [errors](Self::errors), so a recording of the real part lies above the [curve](ImuErrors::allan_deviation) of
+    /// the model where they count.
     ///
     /// # Examples
     ///
@@ -146,8 +177,7 @@ impl ImuModel {
     /// assert_eq!(missing(ImuModel::Typical(ImuGrade::Consumer)), 0);
     /// ```
     pub fn unstated_terms(self) -> impl Iterator<Item = AllanTerm> {
-        let errors = self.errors();
-        AllanTerm::ALL.into_iter().filter(move |term| term.of(&errors) <= 0.0)
+        AllanTerm::ALL.into_iter().filter(move |term| !self.states(*term))
     }
 }
 
@@ -186,7 +216,19 @@ mod tests {
     use strapdown::uom::si::time;
     use strapdown::{AccelBiasWalk, AccelNoise, GyroBiasWalk, GyroNoise};
 
-    use super::{ImuErrors, gauss_markov_allan_variance};
+    use super::{AllanTerm, ImuErrors, gauss_markov_allan_variance};
+    use crate::ImuModel;
+
+    /// If a datasheet ever states a zero, leave its model out here.
+    #[test]
+    fn what_a_model_states_is_in_its_errors_and_nothing_else() {
+        for model in ImuModel::ALL {
+            let errors = model.errors();
+            for term in AllanTerm::ALL {
+                assert_eq!(model.states(term), term.of(&errors) > 0.0, "{} {term:?}", model.name());
+            }
+        }
+    }
 
     fn seconds(seconds: f64) -> Time {
         Time::new::<time::second>(seconds)
