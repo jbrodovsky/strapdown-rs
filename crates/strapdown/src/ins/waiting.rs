@@ -217,11 +217,16 @@ impl<X: Copy, const AHEAD: usize> Waiting<X, AHEAD> {
     }
 
     /// The same measurements with room for `OTHER` of each sensor, as if they had come there in the same order. What
-    /// has no room there is lost.
-    pub(super) fn with_room<const OTHER: usize>(mut self) -> Waiting<X, OTHER> {
+    /// has no room there is reported as unused.
+    pub(super) fn with_room<const OTHER: usize>(
+        mut self,
+        report: &mut dyn FnMut(MeasurementReport),
+    ) -> Waiting<X, OTHER> {
         let mut other = Waiting::default();
         while let Some(stamped) = self.take_first_to_come() {
-            other.insert(stamped);
+            if let Some(dropped) = other.insert(stamped) {
+                dropped.report_unused(report);
+            }
         }
         other
     }

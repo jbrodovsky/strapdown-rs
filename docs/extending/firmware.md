@@ -134,7 +134,7 @@ keeps both as the artifact `footprint` of the job "Cost on a Cortex-M7". These a
 - **The navigation** is `size_of` all INS together, and what chooses between them: what a firmware keeps in statics.
   More than half of an INS without a history is room for [measurements that wait](../navigation/late-fixes.md): 6.1 of
   11.2 kB, for four of each sensor. Where the IMU is much faster than every other sensor, two are enough:
-  `ins.with_room_ahead::<2>()` gives 3 kB of it back for each INS.
+  `ins.with_room_ahead::<2>(|_| {})` gives 3 kB of it back for each INS.
 - **The stack** is what was used beyond that, found by painting it. A step needs the same for one INS as for three, as
   they take turns. About 42 kB of a step with `f64` are the update of the filter in `estimate`.
 - **The start needs the stack for one INS,** however many there are, [if each stays where it was
