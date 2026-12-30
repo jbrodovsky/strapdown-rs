@@ -398,6 +398,8 @@ pub enum ImuPart {
         errors: ImuErrors,
         /// How good it is, if its file says so.
         grade: Option<ImuGrade>,
+        /// Which of [`ImuPart::OPTIONAL`] its file doesn't state, in that order.
+        missing: [bool; 7],
     },
 }
 
@@ -420,27 +422,32 @@ impl ImuPart {
     pub fn filter_noise(&self) -> strapdown_physics::ImuFilterNoise {
         match self {
             Self::Model(model) => model.filter_noise(),
-            Self::Own { errors, grade } => errors.filter_noise().completed_by(grade.unwrap_or(ImuGrade::Consumer)),
+            Self::Own { errors, grade, .. } => errors.filter_noise().completed_by(grade.unwrap_or(ImuGrade::Consumer)),
         }
     }
 
-    /// The keys that the file of an own part has nothing for, or zero, although a simulation or a filter could use them. Those of the
-    /// catalogue have none here: `strapdown parts` lists what their datasheets don't say.
+    /// The keys that a simulation or a filter can use, and can do without.
+    pub const OPTIONAL: [&'static str; 7] = [
+        "grade",
+        "accel.range_g",
+        "accel.bias_instability_ug",
+        "accel.bias_walk_ug_per_sqrt_s",
+        "gyro.range_deg_s",
+        "gyro.bias_instability_deg_h",
+        "gyro.bias_walk_deg_h_per_sqrt_s",
+    ];
+
+    /// The keys of [`OPTIONAL`](Self::OPTIONAL) that the file of an own part doesn't state, as
+    /// [`ImuSection::not_stated`] lists them. A number that the file states as zero is no gap. Those of the catalogue
+    /// have none here: `strapdown parts` lists what their datasheets don't say.
     pub fn gaps(&self) -> Vec<&'static str> {
-        let Self::Own { errors, grade } = self else {
+        let Self::Own { missing, .. } = self else {
             return Vec::new();
         };
-        let has_limit = |limit: f64| limit < f64::MAX;
-        let is_there = [
-            ("grade", grade.is_some()),
-            ("accel.range_g", has_limit(errors.accel_limit.value)),
-            ("accel.bias_instability_ug", errors.accel_bias_instability.value > 0.0),
-            ("accel.bias_walk_ug_per_sqrt_s", errors.accel_bias_walk.si() > 0.0),
-            ("gyro.range_deg_s", has_limit(errors.gyro_limit.value)),
-            ("gyro.bias_instability_deg_h", errors.gyro_bias_instability.value > 0.0),
-            ("gyro.bias_walk_deg_h_per_sqrt_s", errors.gyro_bias_walk.si() > 0.0),
-        ];
-        let gaps = is_there.iter().filter(|(_, is_there)| !is_there);
+        let gaps = Self::OPTIONAL
+            .iter()
+            .zip(missing)
+            .filter(|(_, is_missing)| **is_missing);
         gaps.map(|(key, _)| *key).collect()
     }
 }
@@ -542,9 +549,11 @@ impl ImuSection {
             ),
             ..unlimited
         };
+        let not_stated = self.not_stated();
         Ok(ImuPart::Own {
             errors,
             grade: self.grade.map(ImuGrade::from),
+            missing: ImuPart::OPTIONAL.map(|key| not_stated.contains(&key)),
         })
     }
 }

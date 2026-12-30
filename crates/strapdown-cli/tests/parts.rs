@@ -9,7 +9,7 @@ use std::process::{Command, Output};
 use strapdown_cli::config::{ConfigError, ReplayConfig};
 use strapdown_cli::parts::{ImuPart, Parts};
 use strapdown_cli::scenario::Scenario;
-use strapdown_physics::{BaroErrors, GnssErrors, ImuErrors, ImuGrade, ImuModel, MagErrors, Seed};
+use strapdown_physics::{AllanTerm, BaroErrors, GnssErrors, ImuErrors, ImuGrade, ImuModel, MagErrors, Seed};
 
 /// Parts of each kind. The IMU has the noise of an ADIS16470, and the others are ten times worse than those of the catalogue.
 const PARTS: &str = r#"
@@ -94,7 +94,7 @@ fn the_built_in_imus_have_the_numbers_of_the_catalogue() {
     let names: Vec<_> = parts.imu.iter().map(|part| part.name.as_str()).collect();
     assert_eq!(names, ImuModel::ALL.map(ImuModel::name));
     for (part, model) in parts.imu.iter().zip(ImuModel::ALL) {
-        let ImuPart::Own { errors, grade } = part.part().unwrap() else {
+        let ImuPart::Own { errors, grade, .. } = part.part().unwrap() else {
             panic!("a section makes a part of one's own");
         };
         assert_eq!(grade, Some(model.grade()), "{model:?}");
@@ -157,6 +157,48 @@ fn the_other_built_in_sensors_have_the_numbers_of_the_catalogue() {
     assert_near(mag.noise.value, expected.noise.value, "mag noise");
     assert_near(mag.limit.value, expected.limit.value, "mag limit");
     assert_eq!(mag.interval, expected.interval);
+}
+
+/// The file of the catalogue and the library say the same of what a datasheet states.
+#[test]
+fn the_catalogue_and_the_library_agree_on_what_a_datasheet_states() {
+    let keys = [
+        (AllanTerm::AccelNoise, "accel.noise_ug_per_sqrt_hz"),
+        (AllanTerm::AccelBiasInstability, "accel.bias_instability_ug"),
+        (AllanTerm::AccelBiasWalk, "accel.bias_walk_ug_per_sqrt_s"),
+        (AllanTerm::GyroNoise, "gyro.noise_mdeg_s_per_sqrt_hz"),
+        (AllanTerm::GyroBiasInstability, "gyro.bias_instability_deg_h"),
+        (AllanTerm::GyroBiasWalk, "gyro.bias_walk_deg_h_per_sqrt_s"),
+    ];
+    let parts = Parts::built_in().unwrap();
+    for (part, model) in parts.imu.iter().zip(ImuModel::ALL) {
+        let not_stated = part.not_stated();
+        for (term, key) in keys {
+            assert_eq!(model.states(term), !not_stated.contains(&key), "{} {key}", part.name);
+        }
+        // What a simulation makes up for is what the listing calls not stated.
+        let gaps = part.part().unwrap().gaps();
+        let expected: Vec<_> = ImuPart::OPTIONAL
+            .into_iter()
+            .filter(|key| not_stated.contains(key))
+            .collect();
+        assert_eq!(gaps, expected, "{}", part.name);
+    }
+}
+
+#[test]
+fn a_number_that_a_file_states_as_zero_is_no_gap() {
+    let text = r#"
+[[imu]]
+name = "steady"
+source = "a test report"
+accel = { noise_ug_per_sqrt_hz = 80, bias_walk_ug_per_sqrt_s = 0 }
+gyro = { noise_mdeg_s_per_sqrt_hz = 3.8 }
+"#;
+    let parts = Parts::from_toml(Path::new("parts.toml"), text).unwrap();
+    let gaps = parts.imu[0].part().unwrap().gaps();
+    assert!(!gaps.contains(&"accel.bias_walk_ug_per_sqrt_s"), "{gaps:?}");
+    assert!(gaps.contains(&"gyro.bias_walk_deg_h_per_sqrt_s"), "{gaps:?}");
 }
 
 /// Everything that a user needs to choose a part, or its key among those that aren't stated.
