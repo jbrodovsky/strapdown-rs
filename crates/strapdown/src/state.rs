@@ -64,6 +64,15 @@ use crate::{
 /// flat ground and for a room have states of their own, and the configs of the `strapdown` tool name the standard
 /// states only, so far.
 ///
+/// # A block that is considered
+///
+/// A block can be there and not be estimated: its uncertainty enters every gain, and its estimate never moves (a
+/// Schmidt-Kalman filter). That is for an error that is known to be there and that the measurements of a flight can't
+/// tell from the rest, such as the bias of a magnetometer on a flight without turns. It is a setting of the covariance
+/// and not of the state: wrap the covariance in `estimate`'s `Considered`, and mark the rows that
+/// [`StateLayout::rows`](crate::StateLayout::rows) gives for the block. An [`Ins`](crate::Ins) takes such a filter as
+/// any other, and with no row marked it gives the same bits as without the wrapper.
+///
 /// A filter needs the deviation of each at the start, which are
 /// [`StartSigmas::baro_bias`](crate::StartSigmas::baro_bias) and
 /// [`StartSigmas::mag_bias`](crate::StartSigmas::mag_bias), and their random walks in [`InsNoise`](crate::InsNoise). A

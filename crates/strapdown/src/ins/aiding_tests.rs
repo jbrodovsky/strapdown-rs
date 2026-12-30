@@ -3,11 +3,12 @@
 use core::num::NonZeroU32;
 use std::vec::Vec;
 
+use estimate::covariance::Considered;
 use estimate::covariance::{Covariance as _, Dense};
 use estimate::filter::{Filter, Predict, Update};
-use estimate::gaussian::Ekf;
+use estimate::gaussian::{Ekf, KalmanFilter};
 use estimate::manifold::Manifold;
-use nalgebra::{Matrix3, SMatrix, Vector1, Vector3};
+use nalgebra::{Const, Matrix3, SMatrix, Vector1, Vector3};
 use uom::si::f64::{Angle, Length, MagneticFluxDensity, Pressure};
 use uom::si::{angle, length, magnetic_flux_density, pressure};
 
@@ -775,4 +776,64 @@ fn an_ins_with_a_list_of_blocks_goes_back_and_waits() {
         summary(&handle_all(&mut waiting, &late)),
         both(15_000, Outcome::Accepted)
     );
+}
+
+use crate::StateBlock;
+
+/// An EKF on 19 states whose covariance can consider some of them (Schmidt, 1966).
+type ConsideringEkf = KalmanFilter<NavState19<f64>, Considered<Dense<f64, Const<19>>, Const<19>>>;
+
+/// That filter at the start, with `blocks` considered and not estimated.
+fn considering(blocks: &[StateBlock]) -> ConsideringEkf {
+    let covariance = Dense::new(start().covariance().unwrap()).unwrap();
+    let rows = NavState19::<f64>::layout().rows(blocks);
+    KalmanFilter::new(start().mean(), Considered::new(covariance).considering(&rows)).unwrap()
+}
+
+#[test]
+fn a_considered_block_keeps_its_estimate_and_the_others_move() {
+    let mut considered = Ins::new(considering(&[StateBlock::MagBias]), start().time, aided_config()).unwrap();
+    let mut estimated = Ins::new(considering(&[]), start().time, aided_config()).unwrap();
+    let reports = summary(&handle_all(&mut considered, &short_flight()));
+    handle_all(&mut estimated, &short_flight());
+    let headings = reports.iter().filter(|(_, kind, _)| *kind == HEADING);
+    assert!(headings.clone().count() == 5 && headings.clone().all(|(_, _, outcome)| *outcome == Outcome::Accepted));
+    let at_the_start: NavState19<f64> = start().mean();
+    assert_eq!(considered.state().mag_bias(), at_the_start.mag_bias());
+    assert_ne!(estimated.state().mag_bias(), at_the_start.mag_bias());
+    assert_ne!(considered.state().baro_bias(), at_the_start.baro_bias());
+}
+
+/// With no block considered, the filter is the EKF: every bit of its reports, state and covariance.
+#[test]
+fn an_ins_that_considers_nothing_gives_the_same_bits() {
+    let plain: Ekf<NavState19<f64>> =
+        Ekf::new(start().mean(), Dense::new(start().covariance().unwrap()).unwrap()).unwrap();
+    let mut plain = Ins::new(plain, start().time, aided_config()).unwrap();
+    let mut considering = Ins::new(considering(&[]), start().time, aided_config()).unwrap();
+    assert_eq!(
+        handle_all(&mut considering, &short_flight()),
+        handle_all(&mut plain, &short_flight())
+    );
+    let zero = NavState19::<f64>::new(plain.state().position, plain.state().velocity, plain.state().attitude);
+    assert_eq!(considering.state().position, plain.state().position);
+    assert_eq!(
+        considering.state().boxminus(&zero).map(f64::to_bits),
+        plain.state().boxminus(&zero).map(f64::to_bits)
+    );
+    assert_eq!(
+        considering.covariance().map(f64::to_bits),
+        plain.covariance().map(f64::to_bits)
+    );
+}
+
+/// The heading is no surer than the considered bias lets it be, where a filter that estimates the bias gets surer.
+#[test]
+fn a_considered_bias_keeps_what_it_shows_unsure() {
+    let variance_of_heading = |blocks: &[StateBlock]| {
+        let mut ins = Ins::new(considering(blocks), start().time, aided_config()).unwrap();
+        handle_all(&mut ins, &short_flight());
+        ins.covariance()[(8, 8)]
+    };
+    assert!(variance_of_heading(&[StateBlock::MagBias]) > variance_of_heading(&[]));
 }
