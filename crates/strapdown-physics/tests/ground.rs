@@ -12,9 +12,9 @@ use strapdown::{
     SensorEvent, SensorSource, Vec3, earth_rate, gravity, standard_atmosphere,
 };
 use strapdown_physics::{
-    Aerosonde, AirRelative, Airframe, BodyState, Conditions, ContactPoint, Earth, Environment, FixedWingActuators,
-    FlightDynamics, Ground, ImuErrors, Loads, MassProperties, Multirotor, Seed, SensorErrors, SensorSuite, Simulator,
-    SimulatorConfig, Wind,
+    Aerosonde, AirRelative, Airframe, BodyState, Car, CarActuators, Conditions, ContactPoint, Earth, Environment,
+    FixedWingActuators, FlightDynamics, Ground, ImuErrors, Incline, Loads, MassProperties, Multirotor, Seed,
+    SensorErrors, SensorSuite, Simulator, SimulatorConfig, Wind,
 };
 
 /// The step that the simulator takes by default.
@@ -302,6 +302,163 @@ fn an_aerosonde_leans_on_a_wing() {
     // It is the angle at which the tip and the belly are level, but for what the two sink in, which is up to 5 mm.
     let level = (0.22_f64 / 1.45).atan();
     assert!((roll.value - level).abs() < SINK / 1.45, "{roll:?}");
+}
+
+// Uneven ground.
+
+/// How far north of its start a vehicle is, in m.
+fn north_of(start: &Geodetic, state: &BodyState) -> f64 {
+    let moved = start.ned_to_ecef().inverse() * (state.position - start.to_ecef());
+    moved.si().x
+}
+
+/// Ground that is level up to the start, and then bends over 10 m into a slope that rises so many metres per metre to the north.
+/// Returns its height above the start, and its incline there.
+fn hillside(slope: f64, north: f64) -> (f64, Incline) {
+    let bent = north.clamp(0.0, 10.0);
+    let height = slope * (bent * bent / 20.0 + (north - bent).max(0.0));
+    let incline = Incline {
+        north: slope * bent / 10.0,
+        east: 0.0,
+    };
+    (height, incline)
+}
+
+/// A car that somebody keeps at a speed, from 5 m before the slope until it has been on it for a second.
+fn drive_onto(slope: f64, speed: f64) -> (FlightDynamics<Car, 3>, f64) {
+    let below = LatitudeLongitude {
+        latitude: Angle::new::<angle::degree>(45.0),
+        longitude: Angle::new::<angle::degree>(10.0),
+    };
+    let states = SVector::zeros();
+    let car = Car::f1tenth().unwrap();
+    let north = Angle::default();
+    let mut car = FlightDynamics::on_ground(car, calm(), grass(), below, north, states, Micros(0)).unwrap();
+    let start = Geodetic::from_ecef(&car.state().position).unwrap();
+    // It has its speed before the slope begins.
+    let slope_at = |north: f64| north - 25.0;
+    let mut above = 0.0;
+    loop {
+        let north = slope_at(north_of(&start, car.state()));
+        if north > 10.0 + speed {
+            break;
+        }
+        let (rises, incline) = hillside(slope, north);
+        car.move_ground(grass().height + meters(rises), incline).unwrap();
+        above = car.conditions().unwrap().ground.unwrap().height.value;
+        let forward = (car.state().attitude.inverse() * car.state().velocity).si().x;
+        let command = CarActuators {
+            steering: Angle::default(),
+            drive: Force::new::<force::newton>(40.0 * (speed - forward)),
+            brake: Force::default(),
+        };
+        car.step(&command, STEP).unwrap();
+        assert!(car.time() < seconds(60), "it doesn't get there");
+    }
+    (car, above)
+}
+
+/// The dampers only see how fast the wheels go into the ground, and not how fast the ground rises.
+#[test]
+fn a_car_rides_as_high_on_a_slope_as_on_level_ground_at_any_speed() {
+    let (_, level) = drive_onto(0.0, 3.0);
+    for (slope, speed) in [(0.05, 7.0), (0.2, 3.0), (0.2, 7.0), (-0.05, 3.0), (-0.2, 3.0)] {
+        let (car, above) = drive_onto(slope, speed);
+        assert!(
+            (above - level).abs() < 1e-3,
+            "{slope}, {speed} m/s: {above} m, {level} m"
+        );
+        let to_ned = Geodetic::from_ecef(&car.state().position)
+            .unwrap()
+            .ned_to_ecef()
+            .inverse();
+        let pitch = (to_ned * car.state().attitude).roll_pitch_heading().pitch.value;
+        assert!(
+            (pitch - f64::atan(slope)).abs() < 5e-3,
+            "{slope}, {speed} m/s: {pitch} rad"
+        );
+    }
+}
+
+/// Without brakes, nothing but the slope pushes it: `g sin(slope)`.
+#[test]
+fn a_car_without_brakes_rolls_down_a_slope() {
+    let (mut car, _) = drive_onto(0.2, 3.0);
+    let start = Geodetic::from_ecef(&car.state().position).unwrap();
+    let height = grass().height + meters(hillside(0.2, 10.0 + 3.0).0);
+    let incline = Incline { north: 0.2, east: 0.0 };
+    let (before, rolls_for) = (car.state().velocity, 1.0);
+    let idle = CarActuators::default();
+    for _ in 0..1_000 {
+        let rises = 0.2 * north_of(&start, car.state());
+        car.move_ground(height + meters(rises), incline).unwrap();
+        car.step(&idle, STEP).unwrap();
+    }
+    let slower = before.norm().value - car.state().velocity.norm().value;
+    let expected = 9.806 * f64::sin(f64::atan(0.2)) * rolls_for;
+    assert!(
+        (slower - expected).abs() < 0.05 * expected,
+        "{slower} m/s, not {expected}"
+    );
+}
+
+/// The feet of grass hold on a slope of 20 %, and not on one of 60 %, as their friction is 0.45.
+#[test]
+fn a_vehicle_stands_on_a_slope_as_long_as_its_feet_hold() {
+    for (slope, holds) in [(0.2, true), (0.6, false)] {
+        // It leans with the slope, a little above it: one that falls on a single foot turns over.
+        let leans = [0.0, f64::atan(slope).to_degrees(), 0.0];
+        let mut dynamics = over_grass(x500(), calm(), body(0.3, leans, [0.0; 3]));
+        let start = Geodetic::from_ecef(&dynamics.state().position).unwrap();
+        let mut above = 0.0;
+        for _ in 0..8_000 {
+            let rises = slope * north_of(&start, dynamics.state());
+            let incline = Incline {
+                north: slope,
+                east: 0.0,
+            };
+            dynamics.move_ground(grass().height + meters(rises), incline).unwrap();
+            above = dynamics.conditions().unwrap().ground.unwrap().height.value;
+            dynamics.step(&motors_off(), STEP).unwrap();
+        }
+        let speed = dynamics.state().velocity.norm().value;
+        assert_eq!(speed < 1e-3, holds, "{slope}: {speed} m/s");
+        // As high as the same one on level ground, whose legs sink in as far. One that slides may turn over.
+        assert!(!holds || (above - (0.227 - SINK)).abs() < 1e-3, "{slope}: {above} m");
+        assert!(dynamics.is_on_ground());
+        assert!(dynamics.take_touchdown().is_some());
+    }
+}
+
+/// The ground goes on rising between two calls.
+#[test]
+fn the_height_of_the_ground_goes_on_with_its_incline() {
+    let mut dynamics = over_grass(x500(), calm(), body(50.0, [0.0; 3], [10.0, -5.0, 0.0]));
+    let incline = Incline { north: 0.1, east: 0.3 };
+    dynamics.move_ground(meters(90.0), incline).unwrap();
+    for _ in 0..1_000 {
+        dynamics.step(&motors_off(), STEP).unwrap();
+    }
+    let ground = dynamics.ground_height().unwrap().unwrap().value;
+    let expected = 90.0 + 0.1 * 10.0 - 0.3 * 5.0;
+    assert!((ground - expected).abs() < 0.05, "{ground} m, not {expected}");
+}
+
+#[test]
+fn the_ground_moves_only_to_numbers() {
+    let steep = Incline {
+        north: f64::INFINITY,
+        east: 0.0,
+    };
+    let start = body(1.0, [0.0; 3], [0.0; 3]);
+    let nowhere = FlightDynamics::new(x500(), calm(), start, SVector::zeros(), Micros(0));
+    for (mut dynamics, ground) in [(over_grass(x500(), calm(), start), Some(grass())), (nowhere, None)] {
+        for (height, incline) in [(meters(f64::NAN), Incline::LEVEL), (meters(1.0), steep)] {
+            let moved = dynamics.move_ground(height, incline);
+            assert!(matches!(moved, Err(NavError::NonFinite { .. })), "{moved:?}");
+        }
+        assert_eq!(dynamics.ground(), ground.as_ref());
+    }
 }
 
 // Falling.
