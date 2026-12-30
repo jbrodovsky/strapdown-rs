@@ -210,7 +210,7 @@ fn the_errors_over_time_are_spread_over_the_runs() {
     let report = serde_json::to_value(BatchReport::from(&batch)).unwrap();
     let estimator = &report["estimators"][0];
     assert_eq!(estimator["failures"][0]["seed"], 1);
-    assert!(estimator["errors_over_time"][9]["position_m"]["nearly_all"].is_null());
+    assert!(estimator["errors_over_time"][9]["position_m"]["p99"].is_null());
 }
 
 #[test]
