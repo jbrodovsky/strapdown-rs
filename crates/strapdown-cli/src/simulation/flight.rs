@@ -3,8 +3,10 @@
 use strapdown::{Estimator, MeasurementReport, Micros, NavError, SensorEvent, StartState};
 use strapdown_physics::{BodyState, Seed, SimulatedPlant};
 
-use super::errors::{Collected, Offsets};
+use super::errors::{Collected, ErrorSizes, Offsets};
 use super::faults::{self, Lasting};
+use super::motion::ImuBiases;
+use super::nis::NisBySensor;
 use super::run_log::RunLog;
 use super::{Batch, Failure, Nees, Run, RunResult, SimulationError};
 use crate::config::EstimatorConfig;
@@ -125,6 +127,8 @@ impl<'a> Plan<'a> {
                 estimator: AnyIns::new(config, start, date)?,
                 collected: Collected::default(),
                 nees: Vec::with_capacity(self.moments.len()),
+                sizes: Vec::with_capacity(self.moments.len()),
+                nis: NisBySensor::new(self.scored_from),
                 failure: None,
             })
         };
@@ -208,19 +212,34 @@ fn moments(intervals: u64, imu_interval: Micros, count: u32) -> Result<Vec<Micro
     Ok((1..=count).filter_map(moment).collect())
 }
 
+/// The truth at one time.
+struct TrueState {
+    time: Micros,
+    state: BodyState,
+    biases: Option<ImuBiases>,
+}
+
 /// An estimator in a run, and how it does.
 struct Listener {
     estimator: AnyIns,
     collected: Collected,
     nees: Vec<Nees>,
+    sizes: Vec<ErrorSizes>,
+    nis: NisBySensor,
     /// What went wrong. It gets no more events after that.
     failure: Option<Failure>,
 }
 
 impl Listener {
-    fn hear(&mut self, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport)) {
+    /// The run began at `started`.
+    fn hear(&mut self, started: Micros, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport)) {
         if self.failure.is_none() {
-            let heard = self.estimator.handle(event, report);
+            let nis = &mut self.nis;
+            let mut count = |one: MeasurementReport| {
+                nis.add(started, &one);
+                report(one);
+            };
+            let heard = self.estimator.handle(event, &mut count);
             self.fail_on(heard, event.measured_at);
         }
     }
@@ -231,34 +250,40 @@ impl Listener {
         }
     }
 
-    /// Compares the solution with the `truth` at `time`: for the errors of the run, for its consistency, or both.
-    fn score(&mut self, truth: &BodyState, time: Micros, for_errors: bool, for_consistency: bool) {
+    /// Ends the run at `time`, with the reports that the estimator has held back.
+    fn finish(&mut self, started: Micros, time: Micros) -> Vec<MeasurementReport> {
+        let mut reports = Vec::new();
+        let finished = self.estimator.finish(&mut |report| reports.push(report));
+        for report in &reports {
+            self.nis.add(started, report);
+        }
+        self.fail_on(finished, time);
+        reports
+    }
+
+    /// Compares the solution with the `truth`: for the errors of the run, for its consistency, or both.
+    fn score(&mut self, truth: &TrueState, for_errors: bool, for_consistency: bool) {
         if self.failure.is_none() {
-            let scored = self.try_score(truth, time, for_errors, for_consistency);
-            self.fail_on(scored, time);
+            let scored = self.try_score(truth, for_errors, for_consistency);
+            self.fail_on(scored, truth.time);
         }
     }
 
-    fn try_score(
-        &mut self,
-        truth: &BodyState,
-        time: Micros,
-        for_errors: bool,
-        for_consistency: bool,
-    ) -> Result<(), NavError> {
+    fn try_score(&mut self, truth: &TrueState, for_errors: bool, for_consistency: bool) -> Result<(), NavError> {
         let solution = self.estimator.solution();
-        if solution.time != time {
+        if solution.time != truth.time {
             return Err(NavError::TimeMismatch {
-                expected: time,
+                expected: truth.time,
                 found: solution.time,
             });
         }
-        let offsets = Offsets::new(&solution, truth)?;
+        let offsets = Offsets::new(&solution, &truth.state, truth.biases)?;
         if for_errors {
             self.collected.add(&offsets);
         }
         if for_consistency {
-            self.nees.push(offsets.nees(&solution)?);
+            self.nees.push(offsets.nees(&solution, &self.estimator)?);
+            self.sizes.push(offsets.sizes());
         }
         Ok(())
     }
@@ -269,6 +294,8 @@ impl Listener {
                 Ok(RunResult {
                     errors: self.collected.errors(),
                     nees: self.nees,
+                    sizes: self.sizes,
+                    nis: self.nis.into_vec(),
                 })
             },
             Err,
@@ -335,9 +362,7 @@ where
             if let Some(log) = &mut self.log {
                 log.write_last_solution(index, &listener.estimator)?;
             }
-            let mut reports = Vec::new();
-            let finished = listener.estimator.finish(&mut |report| reports.push(report));
-            listener.fail_on(finished, time);
+            let reports = listener.finish(self.started, time);
             if let Some(log) = &mut self.log {
                 log.write_reports(index, reports)?;
             }
@@ -373,14 +398,14 @@ where
     fn share(&mut self, event: &SensorEvent) -> Result<(), LogError> {
         let Some(log) = &mut self.log else {
             for listener in &mut self.listeners {
-                listener.hear(event, &mut |_| {});
+                listener.hear(self.started, event, &mut |_| {});
             }
             return Ok(());
         };
         log.write(&LogItem::Event(*event))?;
         for (index, listener) in self.listeners.iter_mut().enumerate() {
             let mut reports = Vec::new();
-            listener.hear(event, &mut |report| reports.push(report));
+            listener.hear(self.started, event, &mut |report| reports.push(report));
             log.write_reports(index, reports)?;
         }
         Ok(())
@@ -397,9 +422,15 @@ where
             self.next_score = Micros(self.next_score.0.saturating_add(self.plan.scored_every.0));
         }
         if for_errors || for_consistency {
-            let (truth, time) = (self.vehicle.true_state(), self.vehicle.time());
+            let (time, started) = (self.vehicle.time(), self.started);
+            let with_faults = |biases| faults::biases_with(&self.plan.faults, started, time, biases);
+            let truth = TrueState {
+                time,
+                state: self.vehicle.true_state(),
+                biases: self.vehicle.true_imu_biases().map(with_faults),
+            };
             for listener in &mut self.listeners {
-                listener.score(&truth, time, for_errors, for_consistency);
+                listener.score(&truth, for_errors, for_consistency);
             }
         }
     }

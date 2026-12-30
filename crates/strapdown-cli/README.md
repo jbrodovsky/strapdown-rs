@@ -388,7 +388,8 @@ cargo run --release -p strapdown-cli -- simulate examples/simulate.toml --seed 1
 ```
 
 The first makes every run of a scenario, on all cores or on as many `--threads` as you say, and prints how large the errors
-were and whether the estimators knew. The second makes one of them again, bit for bit, and writes its log.
+were and whether the estimators knew: of their states, and of what each sensor measured. `--json FILE.json` writes that to a file,
+too. The second makes one of them again, bit for bit, and writes its log.
 [The guide](../../docs/tool/simulate.md) explains the output.
 
 An unknown key is an error. These are all of them, and what they are if they are left out:

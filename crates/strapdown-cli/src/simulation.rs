@@ -46,10 +46,14 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+mod consistency;
 mod errors;
 pub(crate) mod faults;
 mod flight;
 mod motion;
+mod nis;
+mod percentiles;
+mod report;
 mod run_log;
 mod summary;
 
@@ -67,8 +71,11 @@ use crate::replay::ReplayError;
 use crate::scenario::physics::{still, weave};
 use crate::scenario::{Scenario, Vehicle};
 
-pub use errors::{ErrorOverRun, Nees, RunErrors};
-pub use summary::{Consistency, MeanNees};
+pub use consistency::{Consistency, Finding, MeanNees, MeanNis, Subject};
+pub use errors::{ErrorOverRun, ErrorSizes, Nees, RunErrors};
+pub use nis::SensorNis;
+pub use percentiles::{ErrorsAt, Percentiles};
+pub use report::BatchReport;
 
 use flight::Plan;
 use motion::{Carried, Motion};
@@ -136,6 +143,10 @@ pub struct RunResult {
     pub errors: RunErrors,
     /// The squares of its errors by the uncertainties that it stated, at each of the moments of the [`Batch`].
     pub nees: Vec<Nees>,
+    /// How large its errors were at each of these moments.
+    pub sizes: Vec<ErrorSizes>,
+    /// How well the measurements of each sensor agreed with it, from [`scored_from_s`](crate::scenario::Runs::scored_from_s) on.
+    pub nis: Vec<SensorNis>,
 }
 
 /// One run of a scenario.

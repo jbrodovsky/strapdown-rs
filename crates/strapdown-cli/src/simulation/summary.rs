@@ -1,107 +1,47 @@
-//! What many runs say together.
+//! What many runs say together, as tables.
 
 use std::fmt;
 
-use strapdown::Micros;
-use strapdown::estimate::consistency::chi_squared_bounds;
 use strapdown::uom::si::{angle, length, velocity};
 
-use super::{Batch, Failure, Nees, RunErrors, RunResult};
+use super::percentiles::percentile;
+use super::{Batch, ErrorsAt, Failure, Percentiles, RunErrors, RunResult};
 use crate::table::table;
 
-/// The degrees of freedom of each number in a [`Nees`].
-const DEGREES_OF_FREEDOM: u32 = 3;
-/// How often an estimator that is as wrong as it says is called something else.
-const FALSE_ALARM: f64 = 0.05;
+/// An error of a run: what the table calls it, and its number.
+pub(super) type NamedError = (&'static str, fn(&RunErrors) -> f64);
 
-/// Whether an estimator was as wrong as it said, over the runs that it finished.
-///
-/// All numbers are the normalised estimation error squared (NEES) **per degree of freedom**, averaged over the runs. One that
-/// is as wrong as it says has 1. Above that, it is too sure of itself, and below, it is more careful than it need be.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Consistency {
-    /// The average at each moment. One that a run has no numbers for is left out.
-    pub moments: Vec<MeanNees>,
-    /// The least and the most that chance leaves. An estimator that is as wrong as it says has all of its numbers in here in
-    /// 95 % of the cases.
-    pub range: (f64, f64),
-}
+pub(super) const ERRORS: [NamedError; 7] = [
+    ("horizontal, RMS, m", |errors| {
+        errors.horizontal.rms.get::<length::meter>()
+    }),
+    ("horizontal, largest, m", |errors| {
+        errors.horizontal.largest.get::<length::meter>()
+    }),
+    ("height, RMS, m", |errors| errors.height.rms.get::<length::meter>()),
+    ("height, largest, m", |errors| {
+        errors.height.largest.get::<length::meter>()
+    }),
+    ("velocity, RMS, m/s", |errors| {
+        errors.velocity.rms.get::<velocity::meter_per_second>()
+    }),
+    ("tilt, RMS, deg", |errors| errors.tilt.rms.get::<angle::degree>()),
+    ("heading, RMS, deg", |errors| errors.heading.rms.get::<angle::degree>()),
+];
 
-/// The averages at one moment of the runs.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MeanNees {
-    /// The time from the start.
-    pub time: Micros,
-    /// The averages, per degree of freedom.
-    pub nees: Nees,
-}
-
-impl Consistency {
-    /// Whether no number is beyond what chance explains.
-    pub fn is_consistent(&self) -> bool {
-        let is_inside = |number: f64| (self.range.0..=self.range.1).contains(&number);
-        self.moments
-            .iter()
-            .flat_map(|moment| parts(&moment.nees))
-            .all(is_inside)
-    }
-
-    /// `number`, with a sign if chance doesn't explain it.
-    fn mark(&self, number: f64) -> String {
-        let (least, most) = self.range;
-        // A NaN is no number to trust.
-        let sign = if (least..=most).contains(&number) {
-            ' '
-        } else if number < least {
-            '-'
-        } else {
-            '+'
-        };
-        format!("{number:.2} {sign}")
-    }
-}
-
-const fn parts(nees: &Nees) -> [f64; 3] {
-    [nees.position, nees.velocity, nees.attitude]
+/// How an error is spread over the runs.
+pub(super) struct OverRuns {
+    pub(super) percentiles: Percentiles,
+    /// The largest, and the seed of its run.
+    pub(super) largest: (f64, u64),
 }
 
 impl Batch {
     /// How the estimator with this `index` did in each run, with the seed of the run.
-    fn of_estimator(&self, index: usize) -> impl Iterator<Item = (u64, &Result<RunResult, Failure>)> {
+    pub(super) fn of_estimator(&self, index: usize) -> impl Iterator<Item = (u64, &Result<RunResult, Failure>)> {
         self.runs
             .iter()
             .filter_map(move |run| Some((run.seed, run.results.get(index)?)))
-    }
-
-    /// Whether the estimator with this `index` was as wrong as it said. `None` if it finished no run, or if there is none.
-    pub fn consistency(&self, index: usize) -> Option<Consistency> {
-        let finished: Vec<_> = self
-            .of_estimator(index)
-            .filter_map(|(_, result)| result.as_ref().ok())
-            .collect();
-        let runs = u32::try_from(finished.len()).ok()?;
-        let share = |number: f64| number / f64::from(runs) / f64::from(DEGREES_OF_FREEDOM);
-        let mean_at = |(moment, time): (usize, &Micros)| {
-            let nees: Vec<_> = finished.iter().map(|run| run.nees.get(moment)).collect::<Option<_>>()?;
-            let mean = |part: fn(&Nees) -> f64| share(nees.iter().map(|nees| part(nees)).sum());
-            Some(MeanNees {
-                time: *time,
-                nees: Nees {
-                    position: mean(|nees| nees.position),
-                    velocity: mean(|nees| nees.velocity),
-                    attitude: mean(|nees| nees.attitude),
-                },
-            })
-        };
-        // Each number has its part of the false alarms, so that all of them together have no more.
-        let numbers = self.moments.len().saturating_mul(3);
-        let probability = 1.0 - FALSE_ALARM / numbers as f64;
-        let (least, most) = chi_squared_bounds(runs, DEGREES_OF_FREEDOM, probability).ok()?;
-        let per_degree = |bound: f64| bound / f64::from(DEGREES_OF_FREEDOM);
-        Some(Consistency {
-            moments: self.moments.iter().enumerate().filter_map(mean_at).collect(),
-            range: (per_degree(least), per_degree(most)),
-        })
     }
 
     /// One line on the runs that the estimator with this `index` didn't finish.
@@ -121,22 +61,39 @@ impl Batch {
         }
     }
 
+    /// How this `error` of the estimator with this `index` is spread over the runs.
+    pub(super) fn over_runs(&self, index: usize, error: fn(&RunErrors) -> f64) -> OverRuns {
+        // A run that failed has no error, and counts as worse than any that didn't.
+        let mut errors: Vec<_> = self
+            .of_estimator(index)
+            .map(|(seed, result)| (result.as_ref().map_or(f64::INFINITY, |run| error(&run.errors)), seed))
+            .collect();
+        errors.sort_by(|(one, _), (other, _)| one.total_cmp(other));
+        let at = |share| percentile(&errors, share).unwrap_or((f64::NAN, 0));
+        OverRuns {
+            percentiles: Percentiles {
+                median: at(0.5).0,
+                most: at(0.9).0,
+                nearly_all: at(0.99).0,
+            },
+            largest: at(1.0),
+        }
+    }
+
     fn error_table(&self, index: usize) -> String {
         let rows = ERRORS.map(|(name, error)| {
-            // A run that failed has no error, and counts as worse than any that didn't.
-            let mut errors: Vec<_> = self
-                .of_estimator(index)
-                .map(|(seed, result)| (result.as_ref().map_or(f64::INFINITY, |run| error(&run.errors)), seed))
-                .collect();
-            errors.sort_by(|(one, _), (other, _)| one.total_cmp(other));
-            let [median, most, nearly_all, worst] = [0.5, 0.9, 0.99, 1.0].map(|share| percentile(&errors, share));
+            let OverRuns {
+                percentiles,
+                largest: (largest, seed),
+            } = self.over_runs(index, error);
+            let [median, most, nearly_all] = cells(&percentiles);
             [
                 name.to_owned(),
-                show(median.0),
-                show(most.0),
-                show(nearly_all.0),
-                show(worst.0),
-                worst.1.to_string(),
+                median,
+                most,
+                nearly_all,
+                show(largest),
+                seed.to_string(),
             ]
         });
         table(
@@ -144,34 +101,21 @@ impl Batch {
             &rows,
         )
     }
+
+    /// The errors over time. The units are in the headings.
+    fn table_over_time(&self, index: usize) -> String {
+        let row = |errors: &ErrorsAt| {
+            let [position, velocity, attitude] =
+                [&errors.position, &errors.velocity, &errors.attitude].map(|one| cells(one).join(" / "));
+            [format!("{:.1}", errors.time.as_seconds()), position, velocity, attitude]
+        };
+        let rows: Vec<_> = self.errors_over_time(index).iter().map(row).collect();
+        table(["error at, s", "position, m", "velocity, m/s", "attitude, deg"], &rows)
+    }
 }
 
-/// An error of a run: what the table calls it, and its number.
-type NamedError = (&'static str, fn(&RunErrors) -> f64);
-
-const ERRORS: [NamedError; 7] = [
-    ("horizontal, RMS, m", |errors| {
-        errors.horizontal.rms.get::<length::meter>()
-    }),
-    ("horizontal, largest, m", |errors| {
-        errors.horizontal.largest.get::<length::meter>()
-    }),
-    ("height, RMS, m", |errors| errors.height.rms.get::<length::meter>()),
-    ("height, largest, m", |errors| {
-        errors.height.largest.get::<length::meter>()
-    }),
-    ("velocity, RMS, m/s", |errors| {
-        errors.velocity.rms.get::<velocity::meter_per_second>()
-    }),
-    ("tilt, RMS, deg", |errors| errors.tilt.rms.get::<angle::degree>()),
-    ("heading, RMS, deg", |errors| errors.heading.rms.get::<angle::degree>()),
-];
-
-/// The least of the `sorted` numbers that this `share` of them doesn't exceed.
-fn percentile(sorted: &[(f64, u64)], share: f64) -> (f64, u64) {
-    let is_enough = |number: usize| number as f64 >= share * sorted.len() as f64;
-    let found = sorted.iter().zip(1_usize..).find(|(_, number)| is_enough(*number));
-    found.map_or((f64::NAN, 0), |(entry, _)| *entry)
+fn cells(percentiles: &Percentiles) -> [String; 3] {
+    [percentiles.median, percentiles.most, percentiles.nearly_all].map(show)
 }
 
 /// `error` with three digits, as far as they are before or just after the point.
@@ -186,27 +130,6 @@ fn show(error: f64) -> String {
         format!("{error:.2}")
     } else {
         format!("{error:.3}")
-    }
-}
-
-impl fmt::Display for Consistency {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let rows: Vec<_> = self
-            .moments
-            .iter()
-            .map(|MeanNees { time, nees }| {
-                let [position, velocity, attitude] = parts(nees).map(|number| self.mark(number));
-                [format!("{:.1}", time.as_seconds()), position, velocity, attitude]
-            })
-            .collect();
-        f.write_str(&table(["NEES at, s", "position  ", "velocity  ", "attitude  "], &rows))?;
-        let (least, most) = self.range;
-        let verdict = if self.is_consistent() {
-            "It is as wrong as it says."
-        } else {
-            "It is not as wrong as it says: + is too sure of itself, and - too careful."
-        };
-        writeln!(f, "{verdict} Chance explains {least:.2} to {most:.2}.")
     }
 }
 
@@ -228,7 +151,9 @@ impl fmt::Display for Batch {
         }
         for (index, name) in self.estimators.iter().enumerate() {
             writeln!(f, "\n{name}: {}\n", self.failures(index))?;
-            f.write_str(&self.error_table(index))?;
+            writeln!(f, "{}", self.error_table(index))?;
+            f.write_str(&self.table_over_time(index))?;
+            writeln!(f, "Each cell has the median, 90 % and 99 % of the runs.")?;
             if let Some(consistency) = self.consistency(index) {
                 write!(f, "\n{consistency}")?;
             }
