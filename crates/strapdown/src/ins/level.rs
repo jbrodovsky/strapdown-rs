@@ -82,7 +82,7 @@ struct Seen {
 
 impl Seen {
     /// Looks at a `block` that ends in `state`, or returns `None` if the force in it isn't about as large as gravity makes it.
-    fn new<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+    fn new<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
         block: &Motion,
         state: &NavState<T, E, N, B>,
     ) -> Option<Self> {
@@ -99,7 +99,7 @@ impl Seen {
 }
 
 /// What turns the velocity of a vehicle that moves nose first at `turn_rate`.
-fn turning<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+fn turning<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
     turn_rate: Vec3<Body, AngularRate>,
     state: &NavState<T, E, N, B>,
 ) -> Vec3<Body, LinearAcceleration> {
@@ -108,7 +108,7 @@ fn turning<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
 }
 
 /// The specific force on a vehicle that doesn't accelerate, as its accelerometer measures it.
-fn force_at_rest<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+fn force_at_rest<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
     state: &NavState<T, E, N, B>,
 ) -> Vec3<Body, LinearAcceleration> {
     state.attitude.inverse() * -gravity(&state.position) + state.accel_bias()
@@ -126,7 +126,7 @@ fn add_to(open: &mut Option<Motion>, motion: Motion) -> Option<Motion> {
 
 impl Learner {
     /// Takes in the `motion` up to `state`, whose velocity something else shows.
-    fn learn<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+    fn learn<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
         &mut self,
         motion: Motion,
         state: &NavState<T, E, N, B>,
@@ -181,7 +181,7 @@ impl Leveling {
     ///
     /// A plane that turns flies on nose first, so a part of the force turns its velocity as fast as its axes. A multirotor may
     /// turn about without that. So this part is left out, and is taken to be as uncertain as it is large.
-    pub(super) fn look<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+    pub(super) fn look<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
         &mut self,
         motion: &Motion,
         end: Micros,
@@ -239,13 +239,13 @@ impl<T: RealField + Copy> GravityModel<T> {
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> MeasurementModel<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> MeasurementModel<NavState<T, E, N, B>>
     for GravityModel<T>
 {
     type Z = Vector3<T>;
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> GaussianMeasurement<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> GaussianMeasurement<NavState<T, E, N, B>>
     for GravityModel<T>
 {
     fn observe(&self, state: &NavState<T, E, N, B>) -> Vector3<T> {
@@ -258,7 +258,7 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> Gaussian
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> LinearizeMeasurement<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> LinearizeMeasurement<NavState<T, E, N, B>>
     for GravityModel<T>
 {
     fn observation_jacobian(&self, state: &NavState<T, E, N, B>) -> Result<SMatrix<T, 3, N>, FilterError> {

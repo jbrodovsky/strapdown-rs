@@ -712,7 +712,7 @@ impl<
     T: RealField + Copy,
     const E: usize,
     const N: usize,
-    const B: u16,
+    const B: u32,
 > Ins<F, T, E, N, NoCustom, OnTime<F, T, E, N>>
 {
     /// An INS that runs `filter`, whose state is the one at `start`.
@@ -725,7 +725,7 @@ impl<
     }
 }
 
-impl<F, T, const E: usize, const N: usize, const B: u16, X> Ins<F, T, E, N, X, OnTime<F, T, E, N>>
+impl<F, T, const E: usize, const N: usize, const B: u32, X> Ins<F, T, E, N, X, OnTime<F, T, E, N>>
 where
     F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
@@ -822,7 +822,7 @@ where
     }
 }
 
-impl<F, T, const E: usize, const N: usize, const B: u16, X, H, const AHEAD: usize> Ins<F, T, E, N, X, H, AHEAD>
+impl<F, T, const E: usize, const N: usize, const B: u32, X, H, const AHEAD: usize> Ins<F, T, E, N, X, H, AHEAD>
 where
     F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
@@ -1241,7 +1241,7 @@ where
     }
 }
 
-impl<F, T, const E: usize, const N: usize, const B: u16, X, H, const AHEAD: usize> Estimator
+impl<F, T, const E: usize, const N: usize, const B: u32, X, H, const AHEAD: usize> Estimator
     for Ins<F, T, E, N, X, H, AHEAD>
 where
     F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
@@ -1364,7 +1364,7 @@ where
 }
 
 /// The filter's own covariance of the position at `mean`, along north, east and down and without lasting errors.
-fn own_position_covariance<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+fn own_position_covariance<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
     mean: &NavState<T, E, N, B>,
     covariance: &SMatrix<T, N, N>,
 ) -> Covariance<Ned, Position> {

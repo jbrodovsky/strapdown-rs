@@ -657,10 +657,10 @@ fn a_fix_without_a_height_needs_a_covariance_only_for_the_place() {
 type Compass = NavState<f64, 3, 18, { blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::MAG_BIAS }>;
 /// Every block, listed: the standard state of 39 dimensions.
 type Listed = NavState<f64, 24, 39, { blocks::ACCEL_BIAS | blocks::GYRO_BIAS | ALL_EXTRA }>;
-const ALL_EXTRA: u16 = blocks::BARO_BIAS | blocks::MAG_BIAS | blocks::WIND | blocks::IMU_CALIBRATION;
+const ALL_EXTRA: u32 = blocks::BARO_BIAS | blocks::MAG_BIAS | blocks::WIND | blocks::IMU_CALIBRATION;
 
 /// An EKF with the mean and the covariance of the start for a state with a list of blocks.
-fn listed_ekf<const E: usize, const N: usize, const B: u16>() -> Ekf<NavState<f64, E, N, B>> {
+fn listed_ekf<const E: usize, const N: usize, const B: u32>() -> Ekf<NavState<f64, E, N, B>> {
     let mean = start().mean_with_blocks();
     let covariance = start()
         .covariance_with_blocks::<f64, N, B>(&BlockSigmas::default())
@@ -781,7 +781,7 @@ fn an_ins_with_a_list_of_blocks_goes_back_and_waits() {
 /// A filter with states for the lasting error of the GNSS position counts that error itself.
 #[test]
 fn an_ins_with_states_for_the_lasting_error_adds_none_to_its_solution() {
-    const LIST: u16 = blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::GNSS_ERROR;
+    const LIST: u32 = blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::GNSS_ERROR;
     let ins_with = |lasting_gnss_error| {
         let config = InsConfig {
             lasting_gnss_error,

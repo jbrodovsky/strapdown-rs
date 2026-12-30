@@ -102,7 +102,7 @@ of the body. `BlockSigmas::gnss_lever_arm` says how wrong the settings may be, 1
 ```rust
 use strapdown::{NavState, blocks};
 
-const LIST: u16 = blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::GNSS_LEVER_ARM;
+const LIST: u32 = blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::GNSS_LEVER_ARM;
 type State = NavState<f64, { blocks::extra_states(LIST) }, { blocks::error_states(LIST) }, LIST>;
 ```
 
@@ -123,7 +123,7 @@ use strapdown::uom::si::f64::{Length, Time};
 use strapdown::uom::si::{length, time};
 use strapdown::{BlockNoise, GaussMarkov, NavState, blocks};
 
-const LIST: u16 = blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::GNSS_ERROR;
+const LIST: u32 = blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::GNSS_ERROR;
 type State = NavState<f64, { blocks::extra_states(LIST) }, { blocks::error_states(LIST) }, LIST>;
 
 let noise = BlockNoise {

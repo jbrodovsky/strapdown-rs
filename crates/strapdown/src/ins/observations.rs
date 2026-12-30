@@ -124,7 +124,7 @@ mod tests {
 
     /// Checks, for a state with a list of blocks, that each measurement depends on the states that it is said to show.
     /// The Jacobian of a model at a state.
-    fn jacobian<M, const R: usize, const E: usize, const N: usize, const B: u16>(
+    fn jacobian<M, const R: usize, const E: usize, const N: usize, const B: u32>(
         model: &M,
         state: &NavState<f64, E, N, B>,
     ) -> SMatrix<f64, R, N>
@@ -137,7 +137,7 @@ mod tests {
 
     /// Checks that each measurement of a config with everything depends on the states that it is said to show, for
     /// the state with these blocks, and that there are `count` of them.
-    fn each_measurement_shows<const E: usize, const N: usize, const B: u16>(count: usize) {
+    fn each_measurement_shows<const E: usize, const N: usize, const B: u32>(count: usize) {
         let state = sample_of::<E, N, B>();
 
         let rate = Vec3::from_si(Vector3::new(0.3, -0.2, 0.5));

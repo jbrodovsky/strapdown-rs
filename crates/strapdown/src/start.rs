@@ -402,7 +402,7 @@ impl StartState {
     }
 
     /// As [`mean`](Self::mean), for a state with a [list of blocks](crate::blocks).
-    pub fn mean_with_blocks<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+    pub fn mean_with_blocks<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
         &self,
     ) -> NavState<T, E, N, B> {
         let () = NavState::<T, E, N, B>::DIMENSIONS_AGREE;
@@ -459,7 +459,7 @@ impl StartState {
     /// # Errors
     ///
     /// Those of [`covariance_with`](Self::covariance_with), also for the deviations of `blocks`.
-    pub fn covariance_with_blocks<T: RealField + Copy, const N: usize, const B: u16>(
+    pub fn covariance_with_blocks<T: RealField + Copy, const N: usize, const B: u32>(
         &self,
         blocks: &BlockSigmas,
     ) -> Result<SMatrix<T, N, N>, NavError> {
@@ -742,7 +742,7 @@ mod tests {
     #[test]
     fn the_lasting_error_of_the_gnss_position_starts_as_unsure_as_it_is_said_to_be() {
         use crate::{BlockSigmas, NavState, blocks};
-        const LIST: u16 = blocks::GYRO_BIAS | blocks::GNSS_ERROR;
+        const LIST: u32 = blocks::GYRO_BIAS | blocks::GNSS_ERROR;
         let start = start_at(place(45.0, 10.0, 100.0));
         let mean: NavState<f64, 3, 15, LIST> = start.mean_with_blocks();
         assert_eq!(mean.gnss_error(), Some(Vec3::zeros()));

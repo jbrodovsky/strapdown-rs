@@ -34,7 +34,7 @@ const LASTING: f64 = 3.0;
 /// How long it lasts, in seconds.
 const LASTS: f64 = 100.0;
 
-const WITH_GNSS_ERROR: u16 = blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::GNSS_ERROR;
+const WITH_GNSS_ERROR: u32 = blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::GNSS_ERROR;
 type WithGnssError = NavState<f64, 3, 18, WITH_GNSS_ERROR>;
 
 fn start_sigmas() -> StartSigmas {
@@ -137,7 +137,7 @@ struct Run {
 }
 
 /// One run of an INS with the filter that `filter` makes for the start, and these settings.
-fn run<F, const E: usize, const N: usize, const B: u16>(
+fn run<F, const E: usize, const N: usize, const B: u32>(
     seed: u64,
     filter: impl Fn(&StartState) -> F,
     config: InsConfig,

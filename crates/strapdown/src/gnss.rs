@@ -435,13 +435,13 @@ impl<T: RealField + Copy> GroundVelocityModel<T> {
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> MeasurementModel<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> MeasurementModel<NavState<T, E, N, B>>
     for PositionModel<T>
 {
     type Z = EcefPoint<T>;
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> GaussianMeasurement<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> GaussianMeasurement<NavState<T, E, N, B>>
     for PositionModel<T>
 {
     fn observe(&self, state: &NavState<T, E, N, B>) -> EcefPoint<T> {
@@ -453,7 +453,7 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> Gaussian
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> LinearizeMeasurement<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> LinearizeMeasurement<NavState<T, E, N, B>>
     for PositionModel<T>
 {
     fn observation_jacobian(&self, state: &NavState<T, E, N, B>) -> Result<SMatrix<T, 3, N>, FilterError> {
@@ -461,13 +461,13 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> Lineariz
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> MeasurementModel<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> MeasurementModel<NavState<T, E, N, B>>
     for GroundPositionModel<T>
 {
     type Z = Vector2<T>;
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> GaussianMeasurement<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> GaussianMeasurement<NavState<T, E, N, B>>
     for GroundPositionModel<T>
 {
     fn observe(&self, state: &NavState<T, E, N, B>) -> Vector2<T> {
@@ -480,7 +480,7 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> Gaussian
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> LinearizeMeasurement<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> LinearizeMeasurement<NavState<T, E, N, B>>
     for GroundPositionModel<T>
 {
     fn observation_jacobian(&self, state: &NavState<T, E, N, B>) -> Result<SMatrix<T, 2, N>, FilterError> {
@@ -488,13 +488,13 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> Lineariz
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> MeasurementModel<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> MeasurementModel<NavState<T, E, N, B>>
     for VelocityModel<T>
 {
     type Z = Vector3<T>;
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> GaussianMeasurement<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> GaussianMeasurement<NavState<T, E, N, B>>
     for VelocityModel<T>
 {
     fn observe(&self, state: &NavState<T, E, N, B>) -> Vector3<T> {
@@ -506,7 +506,7 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> Gaussian
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> LinearizeMeasurement<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> LinearizeMeasurement<NavState<T, E, N, B>>
     for VelocityModel<T>
 {
     fn observation_jacobian(&self, state: &NavState<T, E, N, B>) -> Result<SMatrix<T, 3, N>, FilterError> {
@@ -514,13 +514,13 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> Lineariz
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> MeasurementModel<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> MeasurementModel<NavState<T, E, N, B>>
     for GroundVelocityModel<T>
 {
     type Z = Vector2<T>;
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> GaussianMeasurement<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> GaussianMeasurement<NavState<T, E, N, B>>
     for GroundVelocityModel<T>
 {
     fn observe(&self, state: &NavState<T, E, N, B>) -> Vector2<T> {
@@ -535,7 +535,7 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> Gaussian
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> LinearizeMeasurement<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> LinearizeMeasurement<NavState<T, E, N, B>>
     for GroundVelocityModel<T>
 {
     fn observation_jacobian(&self, state: &NavState<T, E, N, B>) -> Result<SMatrix<T, 2, N>, FilterError> {
@@ -582,7 +582,7 @@ impl Arm {
     }
 
     /// The lever arm for a filter at `state`: with the error that the state has for it, if it has one.
-    fn at<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+    fn at<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
         &self,
         state: &NavState<T, E, N, B>,
     ) -> Vec3<Body, Position> {
@@ -594,7 +594,7 @@ impl Arm {
 
     /// The [lasting error](NavState::gnss_error) of the receiver's positions at `state`, along the axes of the Earth.
     /// Zero for another antenna, in a state without it, and where there is no north.
-    fn lasting_error<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+    fn lasting_error<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
         &self,
         state: &NavState<T, E, N, B>,
     ) -> Vec3<Ecef, Position> {
@@ -606,7 +606,7 @@ impl Arm {
 
     /// Where the states of the lasting error begin in a state with `N` dimensions and the blocks of `B`, if they count
     /// for this antenna.
-    const fn lasting_column<const N: usize, const B: u16>(&self) -> Option<usize> {
+    const fn lasting_column<const N: usize, const B: u32>(&self) -> Option<usize> {
         if self.is_of_gnss {
             Groups::chosen::<N, B>().gnss_error
         } else {
@@ -616,7 +616,7 @@ impl Arm {
 
     /// Where the states of the error begin in a state with `N` dimensions and the blocks of `B`, if they count for this
     /// antenna.
-    const fn column<const N: usize, const B: u16>(&self) -> Option<usize> {
+    const fn column<const N: usize, const B: u32>(&self) -> Option<usize> {
         if self.is_of_gnss {
             Groups::chosen::<N, B>().lever_arm
         } else {
@@ -626,7 +626,7 @@ impl Arm {
 }
 
 /// The position of an antenna at `lever_arm`.
-fn antenna_position<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+fn antenna_position<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
     state: &NavState<T, E, N, B>,
     lever_arm: Arm,
 ) -> Vec3<Ecef, Position> {
@@ -634,7 +634,7 @@ fn antenna_position<T: RealField + Copy, const E: usize, const N: usize, const B
 }
 
 /// The derivative of [`antenna_position`] with respect to the error state.
-fn position_jacobian<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+fn position_jacobian<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
     state: &NavState<T, E, N, B>,
     lever_arm: Arm,
 ) -> SMatrix<f64, 3, N> {
@@ -667,7 +667,7 @@ fn position_jacobian<T: RealField + Copy, const E: usize, const N: usize, const 
 /// The velocity relative to the Earth of an antenna at `lever_arm`, while the gyroscope reads
 /// `rate`. It is the velocity of the vehicle's reference point plus the cross product of the vehicle's
 /// rate of turn relative to the Earth and the lever arm.
-fn antenna_velocity<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+fn antenna_velocity<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
     state: &NavState<T, E, N, B>,
     lever_arm: Arm,
     rate: Vec3<Body, AngularRate>,
@@ -676,7 +676,7 @@ fn antenna_velocity<T: RealField + Copy, const E: usize, const N: usize, const B
 }
 
 /// How fast the vehicle turns relative to the Earth, while the gyroscope reads `rate`.
-fn turn_over_earth<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+fn turn_over_earth<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
     state: &NavState<T, E, N, B>,
     rate: Vec3<Body, AngularRate>,
 ) -> Vec3<Body, AngularRate> {
@@ -685,7 +685,7 @@ fn turn_over_earth<T: RealField + Copy, const E: usize, const N: usize, const B:
 }
 
 /// The rate of turn relative to inertial space: `rate` with the gyroscope bias taken out.
-fn body_rate<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+fn body_rate<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
     state: &NavState<T, E, N, B>,
     rate: Vec3<Body, AngularRate>,
 ) -> Vec3<Body, AngularRate> {
@@ -693,7 +693,7 @@ fn body_rate<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
 }
 
 /// The derivative of [`antenna_velocity`] with respect to the error state.
-fn velocity_jacobian<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+fn velocity_jacobian<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
     state: &NavState<T, E, N, B>,
     antenna: Arm,
     rate: Vec3<Body, AngularRate>,
@@ -723,7 +723,7 @@ fn velocity_jacobian<T: RealField + Copy, const E: usize, const N: usize, const 
 
 /// The matrix that takes an Earth-fixed velocity to its components north and east at the
 /// antenna, or `None` if the antenna's position has no latitude.
-fn north_east_rows<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+fn north_east_rows<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
     state: &NavState<T, E, N, B>,
     lever_arm: Arm,
 ) -> Option<SMatrix<f64, 2, 3>> {

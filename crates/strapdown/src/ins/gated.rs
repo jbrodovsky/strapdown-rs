@@ -91,7 +91,7 @@ pub struct GatedFilter<F, T, const E: usize, const N: usize> {
     pub(super) stated_by_receiver: [Length; 3],
 }
 
-impl<F, T, const E: usize, const N: usize, const B: u16> GatedFilter<F, T, E, N>
+impl<F, T, const E: usize, const N: usize, const B: u32> GatedFilter<F, T, E, N>
 where
     F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
@@ -349,7 +349,7 @@ where
     }
 }
 
-impl<F, T, const E: usize, const N: usize, const B: u16> Filter for GatedFilter<F, T, E, N>
+impl<F, T, const E: usize, const N: usize, const B: u32> Filter for GatedFilter<F, T, E, N>
 where
     F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,
@@ -362,7 +362,7 @@ where
     }
 }
 
-impl<F, T, const E: usize, const N: usize, const B: u16> Estimate for GatedFilter<F, T, E, N>
+impl<F, T, const E: usize, const N: usize, const B: u32> Estimate for GatedFilter<F, T, E, N>
 where
     F: InsFilter<T, E, N, B> + Filter<State = NavState<T, E, N, B>>,
     T: RealField + Copy,

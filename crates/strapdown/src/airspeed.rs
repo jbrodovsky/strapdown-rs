@@ -138,7 +138,7 @@ pub(crate) fn true_airspeed(dynamic_pressure: Pressure, sigma: Pressure, height:
 }
 
 /// How the vehicle moves through the air, or `None` where the wind has no direction, because there is no north.
-fn through_air<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+fn through_air<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
     state: &NavState<T, E, N, B>,
 ) -> Option<Vec3<Ecef, LinearVelocity>> {
     let to_ecef = Geodetic::from_ecef(&state.position).ok()?.ned_to_ecef();
@@ -147,7 +147,7 @@ fn through_air<T: RealField + Copy, const E: usize, const N: usize, const B: u16
 
 /// Whether `state` moves through the air fast enough to say from where the air comes, so that a measured airspeed can correct
 /// it. A vehicle that hovers in an unknown wind doesn't, whatever its sensor reads.
-pub(crate) fn has_airflow<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+pub(crate) fn has_airflow<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
     state: &NavState<T, E, N, B>,
 ) -> bool {
     through_air(state).is_some_and(|air| air.norm().value >= LEAST_AIRFLOW)
@@ -155,7 +155,7 @@ pub(crate) fn has_airflow<T: RealField + Copy, const E: usize, const N: usize, c
 
 /// The derivative of a measurement of how the vehicle moves through the air: with respect to that velocity, `by_velocity`, and
 /// to the attitude, `by_attitude`, both along the Earth-fixed axes.
-fn jacobian<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
+fn jacobian<T: RealField + Copy, const E: usize, const N: usize, const B: u32>(
     state: &NavState<T, E, N, B>,
     by_velocity: &Vector3<f64>,
     by_attitude: &Vector3<f64>,
@@ -179,13 +179,13 @@ fn jacobian<T: RealField + Copy, const E: usize, const N: usize, const B: u16>(
     Ok(jacobian.map(narrow))
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> MeasurementModel<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> MeasurementModel<NavState<T, E, N, B>>
     for AirspeedModel<T>
 {
     type Z = Vector1<T>;
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> GaussianMeasurement<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> GaussianMeasurement<NavState<T, E, N, B>>
     for AirspeedModel<T>
 {
     fn observe(&self, state: &NavState<T, E, N, B>) -> Vector1<T> {
@@ -197,7 +197,7 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> Gaussian
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> LinearizeMeasurement<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> LinearizeMeasurement<NavState<T, E, N, B>>
     for AirspeedModel<T>
 {
     fn observation_jacobian(&self, state: &NavState<T, E, N, B>) -> Result<SMatrix<T, 1, N>, FilterError> {
@@ -207,13 +207,13 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> Lineariz
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> MeasurementModel<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> MeasurementModel<NavState<T, E, N, B>>
     for SideslipModel<T>
 {
     type Z = Vector1<T>;
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> GaussianMeasurement<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> GaussianMeasurement<NavState<T, E, N, B>>
     for SideslipModel<T>
 {
     fn observe(&self, state: &NavState<T, E, N, B>) -> Vector1<T> {
@@ -226,7 +226,7 @@ impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> Gaussian
     }
 }
 
-impl<T: RealField + Copy, const E: usize, const N: usize, const B: u16> LinearizeMeasurement<NavState<T, E, N, B>>
+impl<T: RealField + Copy, const E: usize, const N: usize, const B: u32> LinearizeMeasurement<NavState<T, E, N, B>>
     for SideslipModel<T>
 {
     fn observation_jacobian(&self, state: &NavState<T, E, N, B>) -> Result<SMatrix<T, 1, N>, FilterError> {

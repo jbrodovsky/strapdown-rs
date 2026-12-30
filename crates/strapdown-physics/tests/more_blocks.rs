@@ -21,7 +21,7 @@ use strapdown::{
 use strapdown_physics::{LocalMotion, PrescribedMotion, RollPitchHeadingRate, Trajectory};
 
 /// Both biases of the IMU, and of its calibration the scale errors of the gyroscope alone.
-const WITH_GYRO_SCALE: u16 = blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::GYRO_SCALE;
+const WITH_GYRO_SCALE: u32 = blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::GYRO_SCALE;
 type State = NavState<f64, 3, 18, WITH_GYRO_SCALE>;
 
 const IMU_INTERVAL: Micros = Micros(10_000);
@@ -247,7 +247,7 @@ fn a_filter_with_the_scale_errors_of_the_gyroscope_alone_finds_them() {
 }
 
 /// Both biases of the IMU, and the error of the lever arm of the GNSS antenna.
-const WITH_LEVER_ARM: u16 = blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::GNSS_LEVER_ARM;
+const WITH_LEVER_ARM: u32 = blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::GNSS_LEVER_ARM;
 
 /// The settings say that the antenna is half a metre ahead of the IMU. It is 0.8 m ahead, 0.3 m to the left and half a
 /// metre above, and the filter has to find the difference.
