@@ -7,9 +7,41 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0, a minor version bump (0.x) may contain breaking
 changes.
 
-`strapdown-core`, `strapdown-geonav` and `strapdown-sim` are v1, and not in here.
+`strapdown-core`, `strapdown-geonav` and `strapdown-sim` are version 1, and not in here. `strapdown-core` ended at 0.6.0, so
+these crates start at 0.7.0.
 
 ## [Unreleased]
+
+### Added
+
+- `StateLayout::rows` gives the rows of blocks of states, so that an `Ins` can consider a block without estimating it.
+- An `Ins` fuses the speeds of an `OdometrySample`, with the new `BodySpeedModel`.
+- `blocks::ODOMETER_SCALE`: a state for the scale error of an odometer.
+- `SensorSample::WaterSpeed` for the speed of a boat through the water, and `blocks::WATER_CURRENT` for the current.
+- `blocks::GNSS_DELAY`: a state for the delay of the GNSS receiver.
+- `OutsideBlock` and `blocks::outside`: a crate can bring states of its own with its measurement.
+- `strapdown budget` says from one run how large the errors are and which source causes how much of them.
+- `strapdown budget` finds the real error of an estimator that was told wrong numbers, and `--sweep` tries several
+  values of one.
+- A scenario can prescribe a path of legs, with `kind = "legs"`.
+- `strapdown observe` says which states a flight can't show, and which part of the way shows the others.
+- `FederatedIns`: a filter for each sensor, and one solution that leaves out a filter that goes wrong.
+- `CascadedIns` and `KnownSolution`: an INS can go by the solution of another without counting anything twice.
+- `scheme` in a config chooses a single, a federated or a cascaded INS. A simulated vehicle can have three GNSS
+  receivers, and one of them can drift.
+- `BlockSigmas::starts_from_a_fix`, for a start at the position of a GNSS fix.
+
+### Changed
+
+- The crates use `estimate` 0.6.2. The longest step of the navigation takes about half the instructions and half the
+  stack.
+- **Breaking:** a log with odometry gives an `Ins` other results than before, because the speeds were reported as
+  unused.
+- An `Ins` with a history needs less memory: a kept step holds no random walks any more.
+- **Breaking:** `Vehicle` of a scenario is no longer `Copy`.
+- **Breaking:** `SensorErrors` has the new field `more_gnss`, and `EstimatorConfig` has `scheme`.
+
+## [0.7.0] - 2026-12-30
 
 The first release of the rewrite. [What changed since
 `strapdown-core`](crates/strapdown/README.md#coming-from-strapdown-core) is in the README of `strapdown`.
@@ -17,7 +49,7 @@ The first release of the rewrite. [What changed since
 ### Added
 
 - `strapdown`: an inertial navigation system for microcontrollers and computers. It mechanizes in ECEF and fuses GNSS, a
-  barometer, a magnetometer, the speed of wheels and that of a boat through the water with an EKF or a UKF from `estimate`, or with measurements of your own, which can bring states of their own. Several of them can run side by side or one after another. Measurements that
+  barometer and a magnetometer with an EKF or a UKF from `estimate`, or with measurements of your own. Measurements that
   come late can be fused at their own time. A start whose heading isn't known gets a search for it. A vehicle on the road
   can make use of its stops. A filter with states for them learns the scale errors and the misalignment of its IMU.
 - `strapdown-physics`: simulated vehicles, and the IMU, GNSS, barometer and magnetometer that they carry, with the numbers
@@ -25,11 +57,9 @@ The first release of the rewrite. [What changed since
   receiver and the houses around it. `AddedGnssErrors` makes the fixes of a recording worse.
 - `strapdown-cli`: the `strapdown` command, which imports and replays recordings, finds the noise of an IMU that lies still,
   and makes many simulated runs of a scenario to say how large the errors are and whether the estimators know: of which
-  states they are too sure, and of which sensors. `strapdown budget` says from one run which source causes how much of the errors, how
-  wrong an estimator is that was told wrong numbers, and which value of a number is best. `strapdown observe`
-  says which states a flight can't show, and which part of the way shows the others. From a
-  phone's folder it reads the IMU, the fixes, the barometer and the magnetometer. A simulated vehicle can have three GNSS
-  receivers, and an estimator an INS for each. A replay can withhold some of the fixes or make them worse,
-  and says how far the estimators were from them.
+  states they are too sure, and of which sensors. From a
+  phone's folder it reads the IMU, the fixes, the barometer and the magnetometer. A replay can withhold some of the fixes or
+  make them worse, and says how far the estimators were from them.
 
-[Unreleased]: https://github.com/jbrodovsky/strapdown-rs/commits/v2
+[Unreleased]: https://github.com/jbrodovsky/strapdown-rs/compare/v0.7.0...main
+[0.7.0]: https://github.com/jbrodovsky/strapdown-rs/releases/tag/v0.7.0
