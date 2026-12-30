@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Shows strapdown's logs in the Rerun viewer, recorded or while they are written."
 readme = "README.md"
 license = "MIT OR Apache-2.0"
+license-files = ["LICENSE-MIT", "LICENSE-APACHE"]
 authors = [{ name = "James Brodovsky" }]
 requires-python = ">=3.11"
 dependencies = [
@@ -13,6 +14,12 @@ dependencies = [
     "rerun-sdk==0.47.0",
 ]
 
+[project.urls]
+Homepage = "https://jbrodovsky.github.io/strapdown-rs/"
+Documentation = "https://jbrodovsky.github.io/strapdown-rs/tool/view/"
+Repository = "https://github.com/jbrodovsky/strapdown-rs"
+Issues = "https://github.com/jbrodovsky/strapdown-rs/issues"
+
 [project.scripts]
 strapdown-view = "strapdown_viewer.command:main"
 
@@ -20,7 +27,7 @@ strapdown-view = "strapdown_viewer.command:main"
 dev = ["pytest>=8", "ruff>=0.14"]
 
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [tool.ruff]

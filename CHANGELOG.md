@@ -7,9 +7,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). Before 1.0, a minor version bump (0.x) may contain breaking
 changes.
 
-`strapdown-core`, `strapdown-geonav` and `strapdown-sim` are v1, and not in here.
+`strapdown-core`, `strapdown-geonav` and `strapdown-sim` are version 1, and not in here. `strapdown-core` ended at 0.6.0, so
+these crates start at 0.7.0.
 
 ## [Unreleased]
+
+### Added
+
+- `StateLayout::rows` gives the rows of blocks of states, so that an `Ins` can consider a block without estimating it.
+
+### Changed
+
+- The crates use `estimate` 0.6.2. The longest step of the navigation takes about half the instructions and half the
+  stack.
+
+## [0.7.0] - 2026-12-30
 
 The first release of the rewrite. [What changed since
 `strapdown-core`](crates/strapdown/README.md#coming-from-strapdown-core) is in the README of `strapdown`.
@@ -29,4 +41,5 @@ The first release of the rewrite. [What changed since
   phone's folder it reads the IMU, the fixes, the barometer and the magnetometer. A replay can withhold some of the fixes or
   make them worse, and says how far the estimators were from them.
 
-[Unreleased]: https://github.com/jbrodovsky/strapdown-rs/commits/v2
+[Unreleased]: https://github.com/jbrodovsky/strapdown-rs/compare/v0.7.0...main
+[0.7.0]: https://github.com/jbrodovsky/strapdown-rs/releases/tag/v0.7.0
