@@ -176,11 +176,46 @@ gnss_lasting_error_ned_m = [0.0, 0.0, 0.0]   # the simulated errors are new in e
 | `parts` | a file with [sensors of your own](parts.md#your-own) |
 | `[sensors]` | the IMU by its [part number](parts.md) or its [grade](../simulator.md#grades-of-imu), GNSS, a barometer and a magnetometer |
 | `[start]` | how far off the start is. The filters are told that |
-| `[[fault]]` | `outage` silences a sensor, `gnss_offset` moves the fixes, and `imu_bias` adds a bias |
+| `[[fault]]` | `outage` silences a sensor, `gnss_offset` moves the fixes, `gnss_drift` moves them ever further, and `imu_bias` adds a bias |
 | `[[estimator]]` | the filters, which all get the same events |
 
 The [README of the tool](https://github.com/jbrodovsky/strapdown-rs/blob/v2/crates/strapdown-cli/README.md#simulating-many-runs) has every key
 and its default.
+
+## Several receivers and several filters
+
+With `receivers = 3` in `[sensors.gnss]`, the vehicle has three such receivers, each with noise of its own. An estimator has a `scheme` that says
+what to do with them:
+
+| `scheme` | What it is |
+|---|---|
+| `single` | one INS with all measurements. This is the default |
+| `federated` | [an INS for each receiver](../navigation/federated.md), which leaves out one that contradicts the others |
+| `cascaded` | an INS with the first receiver, whose solution goes [to another one](../navigation/cascade.md) with the other two |
+
+`examples/simulate-receivers.toml` has one of each. The third receiver drifts off by 0.14 m/s from the end of the first minute on, and doesn't
+know it:
+
+```toml
+[[fault]]
+kind = "gnss_drift"
+receiver = 2                     # the first has the number 0
+drift_ned_m_s = [0.1, 0.1, 0.0]
+from_s = 60.0
+```
+
+These are the errors over the ground in the two minutes after that, as medians of 50 runs:
+
+| | RMS | largest |
+|---|---|---|
+| `single` | 1.15 m | 2.80 m |
+| `federated` | 0.49 m | 1.19 m |
+| `cascaded` | 1.17 m | 3.05 m |
+
+Only the federated one finds the fault. The other two follow the receiver until their gates reject it, by which time they have gone two or three metres
+with it. A cascade isn't there to find faults, but to go by another navigator without counting anything twice.
+
+`strapdown replay` knows the same schemes. Its log has to have the other receivers as positions and velocities of the sources 1 and 2.
 
 ## A path of your own
 

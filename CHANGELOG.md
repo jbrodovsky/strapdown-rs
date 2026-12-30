@@ -28,7 +28,8 @@ The first release of the rewrite. [What changed since
   states they are too sure, and of which sensors. `strapdown budget` says from one run which source causes how much of the errors, how
   wrong an estimator is that was told wrong numbers, and which value of a number is best. `strapdown observe`
   says which states a flight can't show, and which part of the way shows the others. From a
-  phone's folder it reads the IMU, the fixes, the barometer and the magnetometer. A replay can withhold some of the fixes or
-  make them worse, and says how far the estimators were from them.
+  phone's folder it reads the IMU, the fixes, the barometer and the magnetometer. A simulated vehicle can have three GNSS
+  receivers, and an estimator an INS for each. A replay can withhold some of the fixes or make them worse,
+  and says how far the estimators were from them.
 
 [Unreleased]: https://github.com/jbrodovsky/strapdown-rs/commits/v2

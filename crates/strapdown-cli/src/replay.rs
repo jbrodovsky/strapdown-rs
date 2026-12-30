@@ -21,6 +21,7 @@
 mod at_rest;
 mod budgeted;
 mod by_history;
+mod by_scheme;
 mod error;
 mod fix_changes;
 mod named;
@@ -54,6 +55,7 @@ use crate::plot::{GroundTrack, REPLAY_SPACING};
 use crate::score::{ErrorSummary, Track, antenna, horizontal_distances};
 use crate::table::table;
 
+pub use by_scheme::AnyScheme;
 pub use error::ReplayError;
 pub use named::NamedEstimator;
 
@@ -162,11 +164,30 @@ impl AnyIns {
     /// `config` uses is one: it means that nobody stated it, and a filter that believed it would be wrong without
     /// knowing. Returns [`NavError::Invalid`] too if `config` uses a magnetometer and `date` is `None` or not in the
     /// years of the [model](earth_magnetic_field). Returns [`NavError::NearEarthCentre`] if `start` is within
-    /// 50 km of the Earth's centre, and [`NavError::Filter`] if the filter refuses the start.
+    /// 50 km of the Earth's centre, and [`NavError::Filter`] if the filter refuses the start. Returns [`NavError::Invalid`] too if
+    /// `config` asks for several INS with a [`Scheme`](crate::config::Scheme), which [`AnyScheme`] makes.
     pub fn new(config: &EstimatorConfig, start: &StartState, date: Option<Date>) -> Result<Self, NavError> {
-        let ins_config = ins_config(config, start, date)?;
-        let start = start_for(config, start)?;
-        let ins = InsByKind::new(config, &start, ins_config)?;
+        Self::shared_among(1, config, start, date)
+    }
+
+    /// One of this many INS of a [`FederatedIns`](strapdown::FederatedIns) that have an IMU and a start in common.
+    fn shared_among(
+        locals: u8,
+        config: &EstimatorConfig,
+        start: &StartState,
+        date: Option<Date>,
+    ) -> Result<Self, NavError> {
+        config.refuse_schemes()?;
+        let mut ins_config = ins_config(config, start, date)?;
+        let mut start = start_for(config, start)?;
+        let mut calibration = config.calibration_sigmas();
+        // One that is alone keeps every bit.
+        if locals > 1 {
+            ins_config = ins_config.shared_among(locals)?;
+            start.sigmas = start.sigmas.shared_among(locals);
+            calibration = calibration.shared_among(locals);
+        }
+        let ins = InsByKind::new(config, &start, &calibration, ins_config)?;
         Ok(Self {
             ins,
             gnss_scale: config.gnss_scale,
@@ -211,7 +232,12 @@ enum Aiding {
 }
 
 impl InsByKind {
-    fn new(config: &EstimatorConfig, start: &StartState, ins_config: InsConfig) -> Result<Self, NavError> {
+    fn new(
+        config: &EstimatorConfig,
+        start: &StartState,
+        calibration: &CalibrationSigmas,
+        ins_config: InsConfig,
+    ) -> Result<Self, NavError> {
         use EstimatorKind::{Ekf, FullStateEkf, Ukf};
         let kind = config.kind;
         let aiding = if config.airspeed {
@@ -223,36 +249,50 @@ impl InsByKind {
         };
         Ok(if config.imu_calibration {
             match (aiding, kind) {
-                (Aiding::None, Ekf) => Self::CalibratingEkf(search(config, start, ins_config, ekf)?),
-                (Aiding::None, Ukf) => Self::CalibratingUkf(search(config, start, ins_config, ukf)?),
+                (Aiding::None, Ekf) => Self::CalibratingEkf(search(config, start, calibration, ins_config, ekf)?),
+                (Aiding::None, Ukf) => Self::CalibratingUkf(search(config, start, calibration, ins_config, ukf)?),
                 (Aiding::None, FullStateEkf) => {
-                    Self::CalibratingFullStateEkf(search(config, start, ins_config, full_state_ekf)?)
+                    Self::CalibratingFullStateEkf(search(config, start, calibration, ins_config, full_state_ekf)?)
                 }
-                (Aiding::BaroAndMag, Ekf) => Self::CalibratingAidedEkf(search(config, start, ins_config, ekf)?),
-                (Aiding::BaroAndMag, Ukf) => Self::CalibratingAidedUkf(search(config, start, ins_config, ukf)?),
+                (Aiding::BaroAndMag, Ekf) => {
+                    Self::CalibratingAidedEkf(search(config, start, calibration, ins_config, ekf)?)
+                }
+                (Aiding::BaroAndMag, Ukf) => {
+                    Self::CalibratingAidedUkf(search(config, start, calibration, ins_config, ukf)?)
+                }
                 (Aiding::BaroAndMag, FullStateEkf) => {
-                    Self::CalibratingAidedFullStateEkf(search(config, start, ins_config, full_state_ekf)?)
+                    Self::CalibratingAidedFullStateEkf(search(config, start, calibration, ins_config, full_state_ekf)?)
                 }
-                (Aiding::Airspeed, Ekf) => Self::CalibratingAirspeedEkf(search(config, start, ins_config, ekf)?),
-                (Aiding::Airspeed, Ukf) => Self::CalibratingAirspeedUkf(search(config, start, ins_config, ukf)?),
-                (Aiding::Airspeed, FullStateEkf) => {
-                    Self::CalibratingAirspeedFullStateEkf(search(config, start, ins_config, full_state_ekf)?)
+                (Aiding::Airspeed, Ekf) => {
+                    Self::CalibratingAirspeedEkf(search(config, start, calibration, ins_config, ekf)?)
                 }
+                (Aiding::Airspeed, Ukf) => {
+                    Self::CalibratingAirspeedUkf(search(config, start, calibration, ins_config, ukf)?)
+                }
+                (Aiding::Airspeed, FullStateEkf) => Self::CalibratingAirspeedFullStateEkf(search(
+                    config,
+                    start,
+                    calibration,
+                    ins_config,
+                    full_state_ekf,
+                )?),
             }
         } else {
             match (aiding, kind) {
-                (Aiding::None, Ekf) => Self::Ekf(search(config, start, ins_config, ekf)?),
-                (Aiding::None, Ukf) => Self::Ukf(search(config, start, ins_config, ukf)?),
-                (Aiding::None, FullStateEkf) => Self::FullStateEkf(search(config, start, ins_config, full_state_ekf)?),
-                (Aiding::BaroAndMag, Ekf) => Self::AidedEkf(search(config, start, ins_config, ekf)?),
-                (Aiding::BaroAndMag, Ukf) => Self::AidedUkf(search(config, start, ins_config, ukf)?),
-                (Aiding::BaroAndMag, FullStateEkf) => {
-                    Self::AidedFullStateEkf(search(config, start, ins_config, full_state_ekf)?)
+                (Aiding::None, Ekf) => Self::Ekf(search(config, start, calibration, ins_config, ekf)?),
+                (Aiding::None, Ukf) => Self::Ukf(search(config, start, calibration, ins_config, ukf)?),
+                (Aiding::None, FullStateEkf) => {
+                    Self::FullStateEkf(search(config, start, calibration, ins_config, full_state_ekf)?)
                 }
-                (Aiding::Airspeed, Ekf) => Self::AirspeedEkf(search(config, start, ins_config, ekf)?),
-                (Aiding::Airspeed, Ukf) => Self::AirspeedUkf(search(config, start, ins_config, ukf)?),
+                (Aiding::BaroAndMag, Ekf) => Self::AidedEkf(search(config, start, calibration, ins_config, ekf)?),
+                (Aiding::BaroAndMag, Ukf) => Self::AidedUkf(search(config, start, calibration, ins_config, ukf)?),
+                (Aiding::BaroAndMag, FullStateEkf) => {
+                    Self::AidedFullStateEkf(search(config, start, calibration, ins_config, full_state_ekf)?)
+                }
+                (Aiding::Airspeed, Ekf) => Self::AirspeedEkf(search(config, start, calibration, ins_config, ekf)?),
+                (Aiding::Airspeed, Ukf) => Self::AirspeedUkf(search(config, start, calibration, ins_config, ukf)?),
                 (Aiding::Airspeed, FullStateEkf) => {
-                    Self::AirspeedFullStateEkf(search(config, start, ins_config, full_state_ekf)?)
+                    Self::AirspeedFullStateEkf(search(config, start, calibration, ins_config, full_state_ekf)?)
                 }
             }
         })
@@ -370,12 +410,12 @@ fn bias_covariances_of<F: InsFilter<f64, E, N>, const E: usize, const N: usize>(
 fn search<F: InsFilter<f64, E, N>, const E: usize, const N: usize>(
     config: &EstimatorConfig,
     start: &StartState,
+    calibration: &CalibrationSigmas,
     ins_config: InsConfig,
     filter: impl Fn(&StartState, &CalibrationSigmas) -> Result<F, NavError>,
 ) -> Result<Search<F, E, N>, NavError> {
-    let calibration = config.calibration_sigmas();
     let make = |start: &StartState| {
-        let filter = filter(start, &calibration)?;
+        let filter = filter(start, calibration)?;
         InsByHistory::new(filter, start.time, ins_config, config.late_measurements)
     };
     if config.heading_search {
@@ -779,14 +819,14 @@ pub(crate) fn root_cause(error: ReplayError, log: &mut LogReader) -> ReplayError
 /// Runs the log that `config` names through its estimators, and writes the results to its output
 /// folder. See the [module](self) for what these are.
 ///
-/// It is [`replay_estimators`] with an [`AnyIns`] for each estimator of the config. If the config says
+/// It is [`replay_estimators`] with an [`AnyScheme`] for each estimator of the config. If the config says
 /// [`align`](Source::Recording::align), it also reads the log once before that, to find the starts.
 ///
 /// # Errors
 ///
 /// Returns a [`ReplayError`], and leaves no output, if a setting of an estimator, of
 /// [`withhold`](ReplayConfig::withhold) or of [`corrupt`](ReplayConfig::corrupt) cannot be used, if a fix is at no
-/// place to which an error can be added, if the log is [local](LogReader::is_local), because every [`AnyIns`] needs a
+/// place to which an error can be added, if the log is [local](LogReader::is_local), because every one of these needs a
 /// place on the Earth, or if [`replay_estimators`] fails.
 ///
 /// # Examples
@@ -810,7 +850,7 @@ pub fn run(config: &ReplayConfig) -> Result<Vec<Summary>, ReplayError> {
     let changes = || FixChanges::new(config.withhold.as_ref(), config.corrupt.as_ref());
     let any_ins = config.estimator.iter().map(|estimator| {
         let new_estimator = |start: &StartState| -> Result<Box<dyn Estimator>, NavError> {
-            Ok(Box::new(AnyIns::new(estimator, start, *date)?))
+            Ok(Box::new(AnyScheme::new(estimator, start, *date)?))
         };
         NamedEstimator {
             lever_arm: estimator.lever_arm(),

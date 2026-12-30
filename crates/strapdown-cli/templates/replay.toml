@@ -132,6 +132,11 @@ kind = "ekf"
 # step of the filter takes about nine times as long.
 #imu_calibration = false
 
+# "single" is one INS with all measurements. For a log with several GNSS receivers, whose others are positions and velocities of
+# the sources 1 and 2: "federated" is an INS for each of three receivers, which leaves out one that contradicts the others.
+# "cascaded" is an INS with the first receiver, whose solution goes to another one with the others.
+#scheme = "single"
+
 # Whether to make use of the stops of a vehicle on the road. Not for boats and aircraft.
 #standstill = false
 # The noise while the vehicle stands with its engine running, in the units of the IMU's above. It needs `standstill = true`.

@@ -52,6 +52,11 @@ what comes over a cable. An `Ins` made by `Ins::with_custom` takes it with `hand
 It needs the joint covariance of position, velocity and attitude. If the other navigator only sends variances, enter these and zeros
 beside them, but larger than sent: what they leave out can make them too small in some direction.
 
+## In a config
+
+`scheme = "cascaded"` makes an estimator of `strapdown simulate` or `strapdown replay` one of these: see
+[several receivers](../tool/simulate.md#several-receivers-and-several-filters).
+
 ## What to look out for
 
 - **A cascade knows no more than the better of the two.** If both are equally good, the second takes nothing from the first, even

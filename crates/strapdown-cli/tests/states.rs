@@ -109,6 +109,7 @@ fn it_reads_the_configs_of_replays_and_simulations() {
         ("replay-outages.toml", 2),
         ("simulate.toml", 2),
         ("simulate-calibration.toml", 2),
+        ("simulate-receivers.toml", 3),
     ] {
         let reports = read(&example(file), None).unwrap();
         assert_eq!(reports.len(), estimators, "{file}");

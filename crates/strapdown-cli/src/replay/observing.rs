@@ -206,6 +206,7 @@ pub(crate) fn observing(
     start: &StartState,
     date: Option<Date>,
 ) -> Result<Box<dyn ObservingIns>, NavError> {
+    config.refuse_schemes()?;
     if config.kind != EstimatorKind::Ekf {
         return Err(NavError::Invalid {
             what: "kind: only an `ekf` can say what its measurements show",
@@ -233,5 +234,11 @@ where
     Observing<E, N>: InsFilter<f64, E, N>,
     Search<Observing<E, N>, E, N>: ObservingIns,
 {
-    Ok(Box::new(search(config, start, ins_config, Observing::<E, N>::new)?))
+    Ok(Box::new(search(
+        config,
+        start,
+        &config.calibration_sigmas(),
+        ins_config,
+        Observing::<E, N>::new,
+    )?))
 }

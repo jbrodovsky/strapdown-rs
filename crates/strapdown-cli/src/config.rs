@@ -407,6 +407,35 @@ impl EstimatorKind {
     }
 }
 
+/// How many navigators an estimator has, and how they work together.
+///
+/// Those with several are for a vehicle with several GNSS receivers. The first receiver sends each `GnssFix`. The others send a
+/// [`PositionFix`](strapdown::PositionFix) and a [`VelocityFix`](strapdown::VelocityFix) with the [source](strapdown::SourceId) 1 and 2.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scheme {
+    /// One INS, which gets all measurements.
+    #[default]
+    Single,
+    /// An INS for each of three receivers, and a solution from all of them. One that contradicts the others is left out: see
+    /// [`FederatedIns`](strapdown::FederatedIns). The barometer, the magnetometer and the airspeed sensor are for all three.
+    Federated,
+    /// An INS with the first receiver and all other sensors, which gives its solution once a second to another with the other
+    /// receivers: see [`CascadedIns`](strapdown::CascadedIns). The second one is an EKF with 15 states.
+    Cascaded,
+}
+
+impl Scheme {
+    /// The name of this scheme in a config file.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Single => "single",
+            Self::Federated => "federated",
+            Self::Cascaded => "cascaded",
+        }
+    }
+}
+
 /// What an estimator does about a [measurement that comes late](strapdown::Ins#late-measurements): after IMU data that are from
 /// after it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
@@ -426,11 +455,15 @@ pub enum LateMeasurements {
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EstimatorConfig {
-    /// What the output calls the estimator, or `None` for the name of its kind.
+    /// What the output calls the estimator, or `None` for the name of its scheme if it has several navigators, and otherwise that of
+    /// its kind.
     #[serde(default)]
     pub name: Option<String>,
     /// Which estimator it is.
     pub kind: EstimatorKind,
+    /// Whether it is one INS, or several that work together. The settings here are then those of each.
+    #[serde(default)]
+    pub scheme: Scheme,
     /// Which IMU it is, for its noise: a part, or a typical one of a grade, such as `tactical`. In a config file, its
     /// [name](strapdown_physics::ImuModel::name), or that of a part from the file that `parts` names.
     #[serde(default, deserialize_with = "optional_part")]
@@ -558,7 +591,7 @@ pub struct EstimatorConfig {
     #[serde(default)]
     pub late_measurements: LateMeasurements,
     /// Whether to try several headings at once if the start of a run states its heading to no better than 22.5 degrees.
-    /// See [`HeadingSearch`](strapdown::HeadingSearch).
+    /// See [`HeadingSearch`](strapdown::HeadingSearch). Only a [single](Scheme::Single) INS does.
     #[serde(default = "default_heading_search")]
     pub heading_search: bool,
 }
@@ -642,6 +675,7 @@ impl EstimatorConfig {
         Self {
             name: None,
             kind,
+            scheme: Scheme::Single,
             imu: None,
             imu_noise_scale: None,
             accel_noise_m_s2_per_sqrt_hz: None,
@@ -679,11 +713,15 @@ impl EstimatorConfig {
 
     /// What the output calls the estimator.
     pub fn name(&self) -> &str {
-        self.name.as_deref().unwrap_or_else(|| self.kind.name())
+        self.name.as_deref().unwrap_or_else(|| match self.scheme {
+            Scheme::Single => self.kind.name(),
+            several => several.name(),
+        })
     }
 
     /// Checks that the settings can be used. The error names the setting.
     fn check(&self) -> Result<(), NavError> {
+        self.check_scheme()?;
         self.check_imu()?;
         if !(self.gnss_scale.is_finite() && self.gnss_scale > 0.0) {
             return Err(NavError::Invalid {
@@ -726,6 +764,33 @@ impl EstimatorConfig {
         self.check_baro_and_mag()?;
         self.check_airspeed()?;
         self.check_standstill()
+    }
+
+    /// Checks that the scheme can do what the other settings ask for.
+    pub(crate) fn check_scheme(&self) -> Result<(), NavError> {
+        let is_cascaded = self.scheme == Scheme::Cascaded;
+        let what = if self.scheme == Scheme::Federated && self.standstill {
+            "standstill: each INS of a `federated` scheme would find the same one, and it would count three times"
+        } else if is_cascaded && self.kind != EstimatorKind::Ekf {
+            "scheme: a `cascaded` one needs `kind = \"ekf\"`"
+        } else if is_cascaded && self.imu_calibration {
+            "imu_calibration: the second INS of a `cascaded` scheme has no states for it"
+        } else if is_cascaded && self.late_measurements != LateMeasurements::Unused {
+            "late_measurements: the second INS of a `cascaded` scheme can't use them"
+        } else {
+            return Ok(());
+        };
+        Err(NavError::Invalid { what })
+    }
+
+    /// Refuses a scheme with several INS, for what works with one.
+    pub(crate) fn refuse_schemes(&self) -> Result<(), NavError> {
+        if self.scheme == Scheme::Single {
+            return Ok(());
+        }
+        Err(NavError::Invalid {
+            what: "scheme: only a `single` INS can be used here",
+        })
     }
 
     /// Checks the noise settings of the IMU.

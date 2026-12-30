@@ -78,6 +78,33 @@ const GNSS_SKY_STREAM: u32 = 18;
 // 19 to 24 are those of the spare IMUs.
 // 25 and 26 are for the raw GNSS signal model and its injected faults (raw_gnss).
 
+/// What the random numbers of a GNSS receiver are for.
+#[derive(Clone, Copy, Debug)]
+struct ReceiverStreams {
+    noise: u32,
+    lasting: u32,
+    sky: u32,
+}
+
+const FIRST_RECEIVER: ReceiverStreams = ReceiverStreams {
+    noise: GNSS_STREAM,
+    lasting: GNSS_LASTING_STREAM,
+    sky: GNSS_SKY_STREAM,
+};
+const MORE_RECEIVERS: [ReceiverStreams; 2] = [
+    ReceiverStreams {
+        noise: 27,
+        lasting: 28,
+        sky: 29,
+    },
+    ReceiverStreams {
+        noise: 30,
+        lasting: 31,
+        sky: 33,
+    },
+];
+// 32 is for the waves under a boat.
+
 /// What the random numbers of an IMU are for.
 #[derive(Clone, Copy, Debug)]
 struct ImuStreams {

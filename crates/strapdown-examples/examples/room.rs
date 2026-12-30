@@ -55,6 +55,11 @@ fn world() -> Result<World, NavError> {
     )
 }
 
+/// The world on the heap: with the navigator beside it, it is too large for the stack.
+fn boxed_world() -> Result<Box<World>, NavError> {
+    world().map(Box::new)
+}
+
 /// A cheap IMU, and motion capture that is good to 2 mm and half a degree and 10 ms late.
 fn sensors() -> SensorErrors {
     let cameras = PoseErrors {
@@ -117,7 +122,7 @@ fn run(world: &mut World, navigator: &mut LocalNavigator, end: Micros) -> Result
 // --8<-- [end:loop]
 
 fn main() -> ExampleResult {
-    let mut world = world()?;
+    let mut world = boxed_world()?;
     let mut navigator = navigator(&world)?;
     for seconds in [1_u64, 20, 21, 22, 25] {
         run(&mut world, &mut navigator, Micros(seconds.saturating_mul(1_000_000)))?;

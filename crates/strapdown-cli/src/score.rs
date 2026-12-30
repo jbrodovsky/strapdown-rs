@@ -16,7 +16,7 @@ use strapdown::{
 
 use crate::config::EstimatorConfig;
 use crate::log::{LogReader, Segment};
-use crate::replay::{AnyIns, NisTotal, ReplayError, Running, Tally, refuse_local, root_cause};
+use crate::replay::{AnyScheme, NisTotal, ReplayError, Running, Tally, refuse_local, root_cause};
 
 /// How near the beginning of a [`Withhold::KeepEvery`] schedule, in microseconds, the first fix is
 /// given although a period has not passed.
@@ -265,7 +265,7 @@ pub struct WithheldScore {
 /// of that later fix.
 ///
 /// [`score_estimator`] does the same for an estimator that no config names, and for one that uses a magnetometer: an
-/// [`AnyIns`] needs the date of the log for that, which this function doesn't have.
+/// [`AnyScheme`] needs the date of the log for that, which this function doesn't have.
 ///
 /// # Errors
 ///
@@ -293,7 +293,7 @@ pub fn score_withheld(config: &EstimatorConfig, log: &Path, withhold: Withhold) 
     config.check_named()?;
     refuse_local(log)?;
     score_estimator(config.name(), log, withhold, Micros(0), config.lever_arm(), |start| {
-        Ok(Box::new(AnyIns::new(config, start, None)?))
+        Ok(Box::new(AnyScheme::new(config, start, None)?))
     })
 }
 

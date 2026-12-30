@@ -8,7 +8,7 @@ use strapdown::{Geodetic, NavError, NavSolution};
 use strapdown_physics::BodyState;
 
 use super::motion::ImuBiases;
-use crate::replay::AnyIns;
+use crate::replay::AnyScheme;
 
 /// The errors of a solution at one moment, along north, east and down, in SI units. That of the attitude is the rotation
 /// about these axes that is left.
@@ -45,21 +45,24 @@ impl Offsets {
 
     /// The squares of the errors by the uncertainties that `estimator` states with its `solution`: the normalised estimation error
     /// squared (NEES).
-    pub(super) fn nees(&self, solution: &NavSolution, estimator: &AnyIns) -> Result<Nees, NavError> {
+    pub(super) fn nees(&self, solution: &NavSolution, estimator: &AnyScheme) -> Result<Nees, NavError> {
         let nees = |error: &Vector3<f64>, covariance: &SMatrix<f64, 3, 3>| {
             consistency::nees(&Vector3::zeros(), covariance, error)
         };
-        let (accel, gyro) = estimator.bias_covariances();
-        let of_bias = |index: usize, covariance| {
+        let stated = estimator.bias_covariances();
+        let of_bias = |index: usize, covariance: Option<&SMatrix<f64, 3, 3>>| {
             let error = self.biases.and_then(|biases| biases.get(index).copied());
-            error.map(|error| nees(&error, covariance)).transpose()
+            error
+                .zip(covariance)
+                .map(|(error, covariance)| nees(&error, covariance))
+                .transpose()
         };
         Ok(Nees {
             position: nees(&self.position, solution.position_covariance.si())?,
             velocity: nees(&self.velocity, solution.velocity_covariance.si())?,
             attitude: nees(&self.attitude, solution.attitude_covariance.si())?,
-            accel_bias: of_bias(0, accel.si())?,
-            gyro_bias: of_bias(1, gyro.si())?,
+            accel_bias: of_bias(0, stated.as_ref().map(|(accel, _)| accel.si()))?,
+            gyro_bias: of_bias(1, stated.as_ref().map(|(_, gyro)| gyro.si()))?,
         })
     }
 }
@@ -75,7 +78,8 @@ pub struct Nees {
     /// Of the attitude.
     pub attitude: f64,
     /// Of the accelerometer's bias, if the vehicle knows the [true one](strapdown_physics::SimulatedPlant::true_imu_biases). That
-    /// includes what a [fault](crate::scenario::Fault::ImuBias) adds, and not the scale errors.
+    /// includes what a [fault](crate::scenario::Fault::ImuBias) adds, and not the scale errors. `None` too for an estimator that states no
+    /// uncertainty of it, as a [federated](crate::config::Scheme::Federated) one.
     pub accel_bias: Option<f64>,
     /// Of the gyroscope's bias, as that of the accelerometer's.
     pub gyro_bias: Option<f64>,

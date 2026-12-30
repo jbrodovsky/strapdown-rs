@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use strapdown::uom::si::f64::{AngularVelocity, Length};
 use strapdown::uom::si::{angular_velocity, length};
 use strapdown::{Estimator, MeasurementKind, Micros, NavError, SensorEvent, SensorSample};
-use strapdown_cli::config::{EstimatorConfig, EstimatorKind, LateMeasurements, Output, ReplayConfig, Source};
+use strapdown_cli::config::{EstimatorConfig, EstimatorKind, LateMeasurements, Output, ReplayConfig, Scheme, Source};
 use strapdown_cli::log::{LogItem, LogReader};
 use strapdown_cli::replay;
 use strapdown_cli::scenario::Scenario;
@@ -830,4 +830,157 @@ fn a_vehicle_that_cannot_be_made_is_an_error() {
         panic!("{error}");
     };
     assert!(matches!(cause, NavError::Invalid { .. }));
+}
+
+/// Three receivers, and an estimator of each scheme with the settings of the one in [`WEAVE`].
+fn three_receivers(more: &str) -> Scenario {
+    let mut scenario = weave(more);
+    scenario.sensors.gnss.as_mut().unwrap().receivers = Some(3);
+    let single = scenario.estimator[0].clone();
+    for scheme in [Scheme::Federated, Scheme::Cascaded] {
+        scenario.estimator.push(EstimatorConfig {
+            scheme,
+            ..single.clone()
+        });
+    }
+    scenario
+}
+
+/// The mean over the runs of an estimator's largest error over the ground, in metres.
+fn mean_of_largest(batch: &Batch, estimator: usize) -> f64 {
+    let of_run = |run: &strapdown_cli::simulation::Run| {
+        let result = run.results[estimator].as_ref().unwrap();
+        result.errors.horizontal.largest.get::<length::meter>()
+    };
+    batch.runs.iter().map(of_run).sum::<f64>() / batch.runs.len() as f64
+}
+
+const DRIFT: &str = "[[fault]]\nkind = \"gnss_drift\"\nreceiver = 2\ndrift_ned_m_s = [0.3, 0.4, 0.0]\nfrom_s = 10.0";
+
+#[test]
+fn only_the_federated_scheme_leaves_out_a_receiver_that_drifts() {
+    let mut scenario = three_receivers(DRIFT);
+    scenario.runs.duration_s = 60.0;
+    scenario.runs.scored_from_s = 10.0;
+    let batch = simulate(&scenario, threads(4)).unwrap();
+    assert_eq!(batch.estimators, ["ekf", "federated", "cascaded"]);
+    let [single, federated, cascaded] = [0, 1, 2].map(|estimator| mean_of_largest(&batch, estimator));
+    assert!(federated < 0.6 * single, "{federated} {single}");
+    assert!(cascaded > federated, "{cascaded} {federated}");
+}
+
+#[test]
+fn without_a_fault_each_scheme_is_as_wrong_as_it_says() {
+    let mut scenario = three_receivers("");
+    scenario.runs.count = 40;
+    let batch = simulate(&scenario, threads(4)).unwrap();
+    for estimator in 0..3 {
+        let consistency = batch.consistency(estimator).unwrap();
+        assert!(
+            consistency.of_states().iter().all(|finding| !finding.is_too_sure()),
+            "{consistency}"
+        );
+    }
+    // The biases of a federated INS are an average that states no uncertainty.
+    let nees = |estimator: usize| batch.runs[0].results[estimator].as_ref().unwrap().nees[0];
+    assert_eq!((nees(1).accel_bias, nees(1).gyro_bias), (None, None));
+    assert!(nees(2).accel_bias.is_some());
+}
+
+#[test]
+fn a_drift_moves_the_positions_of_its_receiver_alone() {
+    let events = |name: &str, more: &str| -> Vec<SensorEvent> {
+        let log = folder(name).join("run.mcap");
+        repeat(&three_receivers(more), 1, Some(&log)).unwrap();
+        let event = |item| match item {
+            LogItem::Event(event) => Some(event),
+            _ => None,
+        };
+        items(&log).into_iter().filter_map(event).collect()
+    };
+    let good = events("three", "");
+    let mut moved_fixes = 0;
+    for (event, drifted) in good.iter().zip(events("drift", DRIFT)) {
+        let (SensorSample::Position(fix), SensorSample::Position(moved)) = (event.sample, drifted.sample) else {
+            assert_eq!(*event, drifted);
+            continue;
+        };
+        let distance = (moved.position - fix.position).norm().get::<length::meter>();
+        let since = event.measured_at.since(Micros(10_000_000)).unwrap_or_default();
+        let expected = if fix.source.0 == 2 {
+            0.5 * since.as_seconds()
+        } else {
+            0.0
+        };
+        assert!((distance - expected).abs() < 1e-6, "{distance} {expected}");
+        moved_fixes += usize::from(distance > 0.0);
+    }
+    assert_eq!(moved_fixes, 10);
+    let outage = "[[fault]]\nkind = \"outage\"\nsensor = \"gnss\"\nfrom_s = 0.0";
+    let is_imu = |event: &SensorEvent| matches!(event.sample, SensorSample::Imu(_));
+    assert!(events("all-silent", outage).iter().all(is_imu));
+}
+
+#[test]
+fn schemes_that_cannot_work_are_refused() {
+    let refusal = |change: fn(&mut Scenario)| {
+        let mut scenario = three_receivers("");
+        change(&mut scenario);
+        simulate(&scenario, threads(1)).unwrap_err().to_string()
+    };
+    for (error, what) in [
+        (
+            refusal(|scenario| scenario.sensors.gnss.as_mut().unwrap().receivers = None),
+            "receivers = 3",
+        ),
+        (
+            refusal(|scenario| scenario.estimator[1].standstill = true),
+            "standstill: ",
+        ),
+        (
+            refusal(|scenario| scenario.estimator[2].kind = EstimatorKind::Ukf),
+            "scheme: ",
+        ),
+        (
+            refusal(|scenario| scenario.estimator[2].imu_calibration = true),
+            "imu_calibration: ",
+        ),
+        (
+            refusal(|scenario| scenario.estimator[2].late_measurements = LateMeasurements::Rollback),
+            "late_measurements: ",
+        ),
+    ] {
+        assert!(error.contains(what), "{error}");
+    }
+    for count in [0, 4] {
+        let mut scenario = weave("");
+        scenario.sensors.gnss.as_mut().unwrap().receivers = Some(count);
+        let error = simulate(&scenario, threads(1)).unwrap_err().to_string();
+        assert!(error.contains("sensors.gnss.receivers: "), "{error}");
+    }
+    let error = simulate(&weave(DRIFT), threads(1)).unwrap_err().to_string();
+    assert!(error.starts_with("fault 1: its sensor isn't"), "{error}");
+}
+
+/// The estimators of a log's replay have the same schemes.
+#[test]
+fn a_log_with_three_receivers_can_be_replayed_with_each_scheme() {
+    let folder = folder("schemes");
+    let scenario = three_receivers("");
+    let log = folder.join("run.mcap");
+    repeat(&scenario, 1, Some(&log)).unwrap();
+    let config = ReplayConfig {
+        source: Source::Recording {
+            path: log,
+            date: None,
+            align: false,
+        },
+        withhold: None,
+        corrupt: None,
+        parts: None,
+        estimator: scenario.estimator,
+        output: Output::new(folder.join("results")),
+    };
+    let summaries = replay::run(&config).unwrap();
+    assert_eq!(summaries.len(), 3);
 }

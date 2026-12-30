@@ -1,0 +1,62 @@
+# A vehicle with three GNSS receivers, one of which drifts off after a minute without knowing it: what one filter with all of
+# them makes of that, and what several do. From the repository root:
+#
+#   cargo run --release -p strapdown-cli -- simulate examples/simulate-receivers.toml
+#
+# Every other key and its default are in the documentation of `strapdown_cli::scenario`.
+
+[runs]
+count = 50
+duration_s = 180.0
+scored_from_s = 60.0
+
+[vehicle]
+kind = "weave"
+
+[sensors]
+imu = "bmi088"
+imu_noise_scale = 5.0
+accel_bias_walk_m_s2_per_sqrt_s = 1e-4
+gyro_bias_walk_rad_s_per_sqrt_s = 1e-6
+
+[sensors.gnss]
+receivers = 3
+
+# The third receiver: the first has the number 0.
+[[fault]]
+kind = "gnss_drift"
+receiver = 2
+drift_ned_m_s = [0.1, 0.1, 0.0]
+from_s = 60.0
+
+# One filter with all three receivers.
+[[estimator]]
+name = "single"
+kind = "ekf"
+imu = "bmi088"
+imu_noise_scale = 5.0
+accel_bias_walk_m_s2_per_sqrt_s = 1e-4
+gyro_bias_walk_rad_s_per_sqrt_s = 1e-6
+gnss_lasting_error_ned_m = [0.0, 0.0, 0.0]
+
+# A filter for each receiver, and a solution from those that agree.
+[[estimator]]
+name = "federated"
+scheme = "federated"
+kind = "ekf"
+imu = "bmi088"
+imu_noise_scale = 5.0
+accel_bias_walk_m_s2_per_sqrt_s = 1e-4
+gyro_bias_walk_rad_s_per_sqrt_s = 1e-6
+gnss_lasting_error_ned_m = [0.0, 0.0, 0.0]
+
+# A filter with the first receiver, whose solution goes to another one with the other two.
+[[estimator]]
+name = "cascaded"
+scheme = "cascaded"
+kind = "ekf"
+imu = "bmi088"
+imu_noise_scale = 5.0
+accel_bias_walk_m_s2_per_sqrt_s = 1e-4
+gyro_bias_walk_rad_s_per_sqrt_s = 1e-6
+gnss_lasting_error_ned_m = [0.0, 0.0, 0.0]

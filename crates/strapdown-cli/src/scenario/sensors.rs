@@ -11,7 +11,7 @@ use strapdown_physics::{
 use crate::parts::ImuPart;
 
 use super::physics::{degrees, interval, meters, meters_per_second};
-use super::{Gaps, GnssLasting, GnssSensor, Scenario, SkySensor, SkySystems};
+use super::{Gaps, GnssLasting, GnssSensor, MOST_RECEIVERS, Scenario, SkySensor, SkySystems};
 
 /// The pressure of the air falls by this times its density with each metre, in m/s^2.
 const STANDARD_GRAVITY: f64 = 9.806_65;
@@ -109,14 +109,27 @@ impl Scenario {
         interval(self.sensors.imu_interval_s, what)
     }
 
+    /// How many GNSS receivers its settings ask for, if it has any.
+    pub(crate) fn receivers(&self) -> u8 {
+        self.sensors.gnss.and_then(|gnss| gnss.receivers).unwrap_or(1)
+    }
+
     /// The sensors on board in the run with this `seed`, just turned on.
     ///
     /// # Errors
     ///
     /// Returns a [`NavError`] if one of their numbers can't be used.
     pub fn sensor_suite(&self, seed: Seed) -> Result<SensorSuite, NavError> {
+        let gnss = self.gnss_errors()?;
+        let receivers = self.receivers();
+        if receivers == 0 || receivers > MOST_RECEIVERS {
+            return Err(NavError::Invalid {
+                what: "sensors.gnss.receivers: it must be from 1 to 3",
+            });
+        }
         let errors = SensorErrors {
-            gnss: self.gnss_errors()?,
+            gnss,
+            more_gnss: [1, 2].map(|others| gnss.filter(|_| receivers > others)),
             gnss_delay: self.gnss_delay()?,
             baro: self.baro_errors()?,
             mag: self.mag_errors()?,

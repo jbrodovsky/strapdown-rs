@@ -9,11 +9,11 @@ use super::motion::ImuBiases;
 use super::nis::NisBySensor;
 use super::run_log::RunLog;
 use super::{Batch, Failure, Nees, Run, RunResult, SimulationError};
-use crate::config::EstimatorConfig;
+use crate::config::{EstimatorConfig, Scheme};
 use crate::log::{LogError, LogItem};
-use crate::replay::{AnyIns, ReplayError, check_names};
+use crate::replay::{AnyScheme, ReplayError, check_names};
 use crate::scenario::physics::interval;
-use crate::scenario::{Fault, Scenario, SilentSensor};
+use crate::scenario::{Fault, MOST_RECEIVERS, Scenario, SilentSensor};
 
 /// The most runs of a scenario.
 const MOST_RUNS: u32 = 1_000_000;
@@ -124,7 +124,7 @@ impl<'a> Plan<'a> {
         let date = self.scenario.place.date;
         let new_listener = |config| {
             Ok(Listener {
-                estimator: AnyIns::new(config, start, date)?,
+                estimator: AnyScheme::new(config, start, date)?,
                 collected: Collected::default(),
                 nees: Vec::with_capacity(self.moments.len()),
                 sizes: Vec::with_capacity(self.moments.len()),
@@ -143,6 +143,7 @@ fn check_estimators(scenario: &Scenario) -> Result<(), SimulationError> {
     }
     for estimator in estimators {
         estimator.check_named()?;
+        check_receivers(scenario, estimator)?;
         if estimator.mag && scenario.place.date.is_none() {
             let what = "mag: the Earth's magnetic field needs a day, so state the `date` in `[place]`";
             return Err(SimulationError::Estimator(ReplayError::Setting {
@@ -152,6 +153,19 @@ fn check_estimators(scenario: &Scenario) -> Result<(), SimulationError> {
         }
     }
     Ok(check_names(&estimators.iter().map(EstimatorConfig::name))?)
+}
+
+/// Refuses an estimator with an INS for each of three receivers if the vehicle has fewer.
+fn check_receivers(scenario: &Scenario, estimator: &EstimatorConfig) -> Result<(), SimulationError> {
+    if estimator.scheme != Scheme::Federated || scenario.receivers() == MOST_RECEIVERS {
+        return Ok(());
+    }
+    let what =
+        "scheme: a `federated` one has an INS for each of three receivers, so set `receivers = 3` in `[sensors.gnss]`";
+    Err(SimulationError::Estimator(ReplayError::Setting {
+        name: estimator.name().to_owned(),
+        cause: NavError::Invalid { what },
+    }))
 }
 
 /// The faults of `scenario`, checked.
@@ -173,6 +187,11 @@ fn lasting(scenario: &Scenario) -> Result<Vec<Lasting>, SimulationError> {
                 offset_ned_m: [north, east, down],
                 ..
             } => (is_there(SilentSensor::Gnss), [north, east, down, 0.0, 0.0, 0.0]),
+            Fault::GnssDrift {
+                receiver,
+                drift_ned_m_s: [north, east, down],
+                ..
+            } => (receiver < scenario.receivers(), [north, east, down, 0.0, 0.0, 0.0]),
             Fault::ImuBias {
                 accel_m_s2: [forward, right, down],
                 gyro_rad_s: [roll, pitch, yaw],
@@ -221,7 +240,7 @@ struct TrueState {
 
 /// An estimator in a run, and how it does.
 struct Listener {
-    estimator: AnyIns,
+    estimator: AnyScheme,
     collected: Collected,
     nees: Vec<Nees>,
     sizes: Vec<ErrorSizes>,
