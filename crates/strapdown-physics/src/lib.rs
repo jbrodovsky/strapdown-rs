@@ -89,7 +89,7 @@ pub use car::{Car, CarActuators, Tyres};
 pub use dynamics::{Airframe, FlightDynamics, Loads, MassProperties};
 pub use environment::{Earth, Environment, StartPlace, Wind};
 pub use fixed_wing::{Aerosonde, FixedWingActuators};
-pub use ground::{Contact, ContactPoint, Ground, Touchdown};
+pub use ground::{Contact, ContactPoint, Ground, Incline, Touchdown};
 pub use gusts::{GustConditions, Gusts};
 pub use launcher::Launcher;
 pub use multirotor::{Feet, Multirotor, Rotors};
