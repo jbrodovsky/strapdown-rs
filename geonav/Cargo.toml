@@ -5,6 +5,7 @@ readme = "README.md"
 keywords = ["navigation", "geophysical", "gravity", "magnetic", "anomaly"]
 categories = ["aerospace", "science", "simulation"]
 documentation = "https://docs.rs/strapdown-geonav/"
+publish = false
 
 # Experimental crate: published alongside the v1.0 release but deliberately
 # held at 0.x so its API can change without forcing a major bump on the
@@ -24,7 +25,7 @@ rust-version.workspace = true
 # dependency below.
 
 [dependencies]
-strapdown-core = { path = "../core", version = "1.0.0" }
+strapdown-core = { path = "../core", version = "0.6.0" }
 nalgebra.workspace = true
 chrono.workspace = true
 # `static` is set on the dependency rather than exposed as a feature of this crate, and that

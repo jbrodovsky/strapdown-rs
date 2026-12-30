@@ -28,7 +28,7 @@ plotting = ["dep:plotters"]
 geonav = ["dep:strapdown-geonav"]
 
 [dependencies]
-strapdown-core = { path = "../core", features = ["clap"], version = "1.0.0" }
+strapdown-core = { path = "../core", features = ["clap"], version = "0.6.0" }
 strapdown-geonav = { path = "../geonav", optional = true, version = "0.1.0" }
 env_logger = "0.11"
 rayon = "1.10"
@@ -39,7 +39,9 @@ rayon = "1.10"
 # pkg-config finds nothing. Note the trade: libfontconfig is now a *runtime* requirement of
 # the `plotting` feature rather than a build-time one, so a machine without it builds fine
 # and fails when it first tries to render text.
-plotters = { version = "0.3.7", features = ["fontconfig-dlopen"], optional = true }
+plotters = { version = "0.3.7", features = [
+    "fontconfig-dlopen",
+], optional = true }
 
 clap.workspace = true
 log.workspace = true
