@@ -1,7 +1,7 @@
-//! A part of the calibration of an IMU as the only one that a filter has states for, checked against a simulated flight.
+//! Blocks of a state that a filter has beside the usual ones, each checked against a simulated flight.
 //!
-//! The gyroscope of the flight has scale errors and nothing else: no noise, no bias, no misalignment. The filter has
-//! states for those scale errors and none for the rest of the calibration, and it has to find what was put in.
+//! In each flight the sensors are wrong by one thing and nothing else: no noise, no bias. The filter has states for that
+//! one thing, and has to find what was put in.
 
 // Says that the helpers are test code too, so that Clippy lets them unwrap.
 #![cfg(test)]
@@ -13,10 +13,10 @@ use strapdown::uom::si::f64::Time;
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Ratio, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, ratio, velocity};
 use strapdown::{
-    AccelBiasWalk, AccelNoise, BaroBiasWalk, CalibrationSigmas, Covariance, Estimator, FixVelocity, Geodetic, GnssFix,
-    GyroBiasWalk, GyroNoise, Ins, InsConfig, InsNoise, LastingGnssError, LatitudeLongitude, MagBiasWalk, Micros,
-    NavState, RollPitchHeading, SensorEvent, SensorSample, StartBiases, StartSigmas, StartState, Vec3, WindWalk,
-    blocks,
+    AccelBiasWalk, AccelNoise, BaroBiasWalk, BlockSigmas, Body, CalibrationSigmas, Covariance, Ecef, Estimator,
+    FixVelocity, Geodetic, GnssFix, GyroBiasWalk, GyroNoise, Ins, InsConfig, InsNoise, LastingGnssError,
+    LatitudeLongitude, MagBiasWalk, Micros, NavState, Position, RollPitchHeading, SensorEvent, SensorSample,
+    StartBiases, StartSigmas, StartState, Vec3, WindWalk, blocks,
 };
 use strapdown_physics::{LocalMotion, PrescribedMotion, RollPitchHeadingRate, Trajectory};
 
@@ -48,13 +48,17 @@ impl RollingCircle {
     const HEADING_RATE: f64 = 0.2;
     /// In rad/s.
     const ROLL_RATE: f64 = 0.3;
+    /// How fast the nose of a [`SwingingCircle`] swings, in rad/s.
+    const SWING_RATE: f64 = 0.37;
 }
 
-impl Trajectory for RollingCircle {
-    fn at(&self, time: Time) -> LocalMotion {
-        let heading = Self::HEADING_RATE * time.value;
+impl RollingCircle {
+    /// The motion at `time`, with a nose that swings by `swing` radians to both sides of the direction of travel.
+    fn swinging(time: Time, swing: f64) -> LocalMotion {
+        let along = Self::HEADING_RATE * time.value;
         let radius = Self::SPEED / Self::HEADING_RATE;
-        let (sin, cos) = heading.sin_cos();
+        let (sin, cos) = along.sin_cos();
+        let (sin_swing, cos_swing) = (Self::SWING_RATE * time.value).sin_cos();
         LocalMotion {
             position: Vec3::north_east_down::<length::meter>(radius * sin, radius * (1.0 - cos), 0.0),
             velocity: Vec3::north_east_down::<velocity::meter_per_second>(Self::SPEED * cos, Self::SPEED * sin, 0.0),
@@ -65,15 +69,36 @@ impl Trajectory for RollingCircle {
             ),
             attitude: RollPitchHeading {
                 roll: Angle::new::<angle::radian>(Self::ROLL_RATE * time.value),
-                heading: Angle::new::<angle::radian>(heading),
+                heading: Angle::new::<angle::radian>(along + swing * sin_swing),
                 ..RollPitchHeading::default()
             },
             attitude_rate: RollPitchHeadingRate {
                 roll: AngularVelocity::new::<angular_velocity::radian_per_second>(Self::ROLL_RATE),
-                heading: AngularVelocity::new::<angular_velocity::radian_per_second>(Self::HEADING_RATE),
+                heading: AngularVelocity::new::<angular_velocity::radian_per_second>(
+                    Self::HEADING_RATE + swing * Self::SWING_RATE * cos_swing,
+                ),
                 ..RollPitchHeadingRate::default()
             },
         }
+    }
+}
+
+impl Trajectory for RollingCircle {
+    fn at(&self, time: Time) -> LocalMotion {
+        Self::swinging(time, 0.0)
+    }
+}
+
+/// The [`RollingCircle`] with a nose that swings half a radian to both sides of the direction of travel.
+///
+/// On the plain circle, an antenna that is farther ahead than the filter thinks looks like a vehicle that is a little
+/// farther along the circle with a slightly different heading, and nothing tells the two apart. The swing does.
+#[derive(Clone, Copy, Debug)]
+struct SwingingCircle;
+
+impl Trajectory for SwingingCircle {
+    fn at(&self, time: Time) -> LocalMotion {
+        RollingCircle::swinging(time, 0.5)
     }
 }
 
@@ -123,6 +148,40 @@ fn start<M: Trajectory>(motion: &PrescribedMotion<M>) -> StartState {
     }
 }
 
+/// Where an antenna at `lever_arm` is at `time`.
+fn antenna<M: Trajectory>(
+    motion: &PrescribedMotion<M>,
+    time: Micros,
+    lever_arm: Vec3<Body, Position>,
+) -> Vec3<Ecef, Position> {
+    let truth = motion.truth(time);
+    truth.position + truth.attitude * lever_arm
+}
+
+/// A fix without errors, of the position and the velocity at `time` of an antenna at `lever_arm`.
+fn fix_at<M: Trajectory>(motion: &PrescribedMotion<M>, time: Micros, lever_arm: Vec3<Body, Position>) -> SensorEvent {
+    // The velocity is how the antenna moves in two milliseconds, so that it owes nothing to the model that is checked.
+    let (before, after) = (
+        Micros(time.0.saturating_sub(1_000)),
+        Micros(time.0.saturating_add(1_000)),
+    );
+    let moved = antenna(motion, after, lever_arm) - antenna(motion, before, lever_arm);
+    let fix = GnssFix {
+        position: antenna(motion, time, lever_arm),
+        position_covariance: Covariance::from_standard_deviations::<length::meter>([0.5, 0.5, 0.5]),
+        has_height: true,
+        velocity: FixVelocity::Full {
+            velocity: Vec3::from_si(moved.si() / 2e-3),
+            covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([0.05, 0.05, 0.05]),
+        },
+    };
+    SensorEvent {
+        measured_at: time,
+        available_at: time,
+        sample: SensorSample::Gnss(fix),
+    }
+}
+
 /// A fix without errors, of the position and the velocity at `time`.
 fn fix<M: Trajectory>(motion: &PrescribedMotion<M>, time: Micros) -> SensorEvent {
     let truth = motion.truth(time);
@@ -152,7 +211,7 @@ fn a_filter_with_the_scale_errors_of_the_gyroscope_alone_finds_them() {
         ..CalibrationSigmas::default()
     };
     let covariance = start
-        .covariance_with_blocks::<f64, 18, WITH_GYRO_SCALE>(&sigmas)
+        .covariance_with_blocks::<f64, 18, WITH_GYRO_SCALE>(&sigmas.into())
         .unwrap();
     let filter = Ekf::new(mean, Dense::new(covariance).unwrap()).unwrap();
     let mut ins = Ins::new(filter, start.time, config()).unwrap();
@@ -183,5 +242,57 @@ fn a_filter_with_the_scale_errors_of_the_gyroscope_alone_finds_them() {
             "axis {axis}: off by {error} with a deviation of {deviation}"
         );
         assert!(error.abs() < 5e-4, "axis {axis}: off by {error}");
+    }
+}
+
+/// Both biases of the IMU, and the error of the lever arm of the GNSS antenna.
+const WITH_LEVER_ARM: u32 = blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::GNSS_LEVER_ARM;
+
+/// The settings say that the antenna is half a metre ahead of the IMU. It is 0.8 m ahead, 0.3 m to the left and half a
+/// metre above, and the filter has to find the difference.
+#[test]
+fn a_filter_with_states_for_the_lever_arm_finds_where_the_antenna_is() {
+    let stated = Vec3::forward_right_down::<length::meter>(0.5, 0.0, 0.0);
+    let put_in = Vector3::new(0.3, -0.3, -0.5);
+    let motion = PrescribedMotion::new(origin(), SwingingCircle);
+    let start = start(&motion);
+    let mean: NavState<f64, 3, 18, WITH_LEVER_ARM> = start.mean_with_blocks();
+    let sigmas = BlockSigmas {
+        gnss_lever_arm: Length::new::<length::meter>(0.5),
+        ..BlockSigmas::default()
+    };
+    let covariance = start
+        .covariance_with_blocks::<f64, 18, WITH_LEVER_ARM>(&sigmas)
+        .unwrap();
+    let config = InsConfig {
+        gnss_lever_arm: stated,
+        ..config()
+    };
+    let filter = Ekf::new(mean, Dense::new(covariance).unwrap()).unwrap();
+    let mut ins = Ins::new(filter, start.time, config).unwrap();
+    for time in (0..=TWO_MINUTES).step_by(10_000).skip(1).map(Micros) {
+        let imu = SensorEvent {
+            measured_at: time,
+            available_at: time,
+            sample: SensorSample::Imu(motion.increment(time.since(IMU_INTERVAL).unwrap(), time)),
+        };
+        ins.handle(&imu, &mut |_| {}).unwrap();
+        if time.0.is_multiple_of(FIX_INTERVAL) {
+            let truly = stated + Vec3::from_si(put_in);
+            ins.handle(&fix_at(&motion, time, truly), &mut |_| {}).unwrap();
+        }
+    }
+    let found = *ins.state().gnss_lever_arm().unwrap().si();
+    let covariance = ins.covariance();
+    let deviations = Vector3::from_fn(|axis, _| covariance[(15 + axis, 15 + axis)].sqrt());
+    for axis in 0..3 {
+        let (error, deviation) = (found[axis] - put_in[axis], deviations[axis]);
+        // The filter began with half a metre.
+        assert!(deviation < 0.05, "axis {axis}: still unsure by {deviation} m");
+        assert!(
+            error.abs() < 3.0 * deviation,
+            "axis {axis}: off by {error} m with a deviation of {deviation} m"
+        );
+        assert!(error.abs() < 0.01, "axis {axis}: off by {error} m");
     }
 }

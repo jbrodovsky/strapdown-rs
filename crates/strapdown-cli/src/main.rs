@@ -148,6 +148,8 @@ enum Block {
     GyroScale,
     /// The misalignment of the gyroscope.
     GyroMisalignment,
+    /// The error of the lever arm to the GNSS antenna.
+    GnssLeverArm,
 }
 
 impl Block {
@@ -165,6 +167,7 @@ impl Block {
             Self::AccelMisalignment => blocks::ACCEL_MISALIGNMENT,
             Self::GyroScale => blocks::GYRO_SCALE,
             Self::GyroMisalignment => blocks::GYRO_MISALIGNMENT,
+            Self::GnssLeverArm => blocks::GNSS_LEVER_ARM,
         }
     }
 }

@@ -54,6 +54,8 @@ pub enum StateBlock {
     AccelCalibration,
     /// The scale errors and the misalignment of the gyroscope.
     GyroCalibration,
+    /// What the lever arm of the GNSS antenna is longer than the settings say.
+    GnssLeverArm,
 }
 
 impl StateBlock {
@@ -73,6 +75,7 @@ impl StateBlock {
             Self::Wind => "wind",
             Self::AccelCalibration => "accelerometer calibration",
             Self::GyroCalibration => "gyroscope calibration",
+            Self::GnssLeverArm => "GNSS lever arm",
         }
     }
 
@@ -82,6 +85,7 @@ impl StateBlock {
             Self::AccelBias | Self::AccelCalibration => Some("accelerometer"),
             Self::GyroBias | Self::GyroCalibration => Some("gyroscope"),
             Self::BaroBias => Some("barometer"),
+            Self::GnssLeverArm => Some("GNSS receiver"),
             Self::MagBias => Some("magnetometer"),
             Self::Wind => Some("airspeed sensor"),
             Self::Position | Self::Velocity | Self::Attitude | Self::Heading | Self::TurnRate | Self::SpeedChange => {
@@ -161,12 +165,13 @@ static ON_A_PLANE: [BlockRows; 7] = [
     rows(StateBlock::AccelBias, &["forward", "right"], "m/s^2"),
 ];
 /// The [extra states](crate::NavState#extra-states), in their order.
-static EXTRA: [BlockRows; 5] = [
+static EXTRA: [BlockRows; 6] = [
     rows(StateBlock::BaroBias, &["up"], "m"),
     rows(StateBlock::MagBias, FORWARD_RIGHT_DOWN, "T"),
     rows(StateBlock::Wind, &["north", "east"], "m/s"),
     rows(StateBlock::AccelCalibration, CALIBRATION, ""),
     rows(StateBlock::GyroCalibration, CALIBRATION, ""),
+    rows(StateBlock::GnssLeverArm, FORWARD_RIGHT_DOWN, "m"),
 ];
 
 /// The states of a filter, in the order of its error state.
@@ -249,6 +254,7 @@ impl StateLayout {
             StateBlock::GyroBias => groups.gyro_bias.is_some(),
             StateBlock::AccelCalibration => groups.has_calibration_of(false),
             StateBlock::GyroCalibration => groups.has_calibration_of(true),
+            StateBlock::GnssLeverArm => groups.lever_arm.is_some(),
             _ => true,
         };
         self.first.iter().chain(&EXTRA).filter(is_there)

@@ -266,7 +266,7 @@ where
     /// Updates the filter with a velocity that isn't from GNSS, unless its gate rejects that.
     fn update_other_velocity(&mut self, fix: &VelocityFix) -> Result<Decision, NavError> {
         let place = self.filter.mean().position;
-        let model = VelocityModel::new(&place, &fix.covariance, fix.lever_arm, self.gyro_rate)?;
+        let model = VelocityModel::of_other(&place, &fix.covariance, fix.lever_arm, self.gyro_rate)?;
         let velocity = Geodetic::from_ecef(&place)?.ned_to_ecef() * fix.velocity;
         let gate = self.gates.as_mut().map(|gates| gates.others.for_dimension::<3>());
         Ok(gates::update(

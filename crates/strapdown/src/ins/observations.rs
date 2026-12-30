@@ -8,10 +8,14 @@ use crate::{MeasurementKind, Observation, StateBlock, StateLayout};
 /// The lever arm of the antenna makes its position depend on the attitude, and its velocity on the attitude and on how fast the
 /// vehicle turns, which is what the gyroscope reads without its bias.
 fn of_gnss(config: &InsConfig, layout: &StateLayout) -> [Option<Observation>; 2] {
-    use StateBlock::{Attitude, GyroBias, Position, Velocity};
-    let is_beside = config.gnss_lever_arm.si().iter().any(|along| *along != 0.0);
+    use StateBlock::{Attitude, GnssLeverArm, GyroBias, Position, Velocity};
+    // A filter with states for the error of the lever arm takes the antenna to be beside the IMU, wherever the settings put it.
+    let is_beside = layout.has(GnssLeverArm) || config.gnss_lever_arm.si().iter().any(|along| *along != 0.0);
     let (position, velocity): (&[_], &[_]) = if is_beside {
-        (&[Position, Attitude], &[Velocity, Attitude, GyroBias])
+        (
+            &[Position, Attitude, GnssLeverArm],
+            &[Velocity, Attitude, GyroBias, GnssLeverArm],
+        )
     } else {
         (&[Position], &[Velocity])
     };
@@ -140,9 +144,10 @@ mod tests {
         for (lever_arm, moves_nose_first) in [(Vector3::zeros(), false), (Vector3::new(0.4, -0.3, 0.2), true)] {
             let config = everything(lever_arm, moves_nose_first);
             let ned = Covariance::from_si(nalgebra::Matrix3::identity());
-            let velocity = |arm, rate| {
-                VelocityModel::<f64>::new(&state.position, &Covariance::from_si(*ned.si()), arm, rate).unwrap()
-            };
+            let covariance = Covariance::from_si(*ned.si());
+            let velocity = |arm, rate| VelocityModel::<f64>::new(&state.position, &covariance, arm, rate).unwrap();
+            let other_velocity =
+                |rate| VelocityModel::<f64>::of_other(&state.position, &covariance, Vec3::zeros(), rate).unwrap();
             let mean = MeanForce {
                 force: Vec3::zeros(),
                 turn_rate: if moves_nose_first { rate } else { Vec3::zeros() },
@@ -166,14 +171,22 @@ mod tests {
                         assert_shows(name, states, &jacobian(&model, &state));
                     }
                     MeasurementKind::Position(_) => {
-                        let model = PositionModel::new(&fix, Vec3::zeros()).unwrap();
+                        let other = crate::PositionFix {
+                            source: crate::SourceId(1),
+                            position: fix.position,
+                            covariance: fix.position_covariance,
+                            lever_arm: Vec3::zeros(),
+                            is_reference: false,
+                        };
+                        let model = PositionModel::of_other(&other).unwrap();
                         assert_shows(name, states, &jacobian(&model, &state));
                     }
                     MeasurementKind::GnssVelocity => {
-                        assert_shows(name, states, &jacobian(&velocity(config.gnss_lever_arm, rate), &state));
+                        let model = velocity(config.gnss_lever_arm, rate);
+                        assert_shows(name, states, &jacobian(&model, &state));
                     }
                     MeasurementKind::Velocity(_) => {
-                        assert_shows(name, states, &jacobian(&velocity(Vec3::zeros(), rate), &state));
+                        assert_shows(name, states, &jacobian(&other_velocity(rate), &state));
                     }
                     MeasurementKind::BaroHeight => {
                         let sigma = Pressure::new::<uom::si::pressure::pascal>(1.0);
@@ -222,6 +235,11 @@ mod tests {
     #[test]
     fn of_nine_states_each_measurement_shows_its_own() {
         each_measurement_shows::<0, 9, { blocks::NONE }>(7);
+    }
+
+    #[test]
+    fn with_the_lever_arm_each_measurement_shows_its_own() {
+        each_measurement_shows::<3, 18, { crate::process::WITH_THE_LEVER_ARM }>(7);
     }
 
     #[test]
