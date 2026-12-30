@@ -366,7 +366,7 @@ impl<F: Airframe<A>, const A: usize> FlightDynamics<F, A> {
             height: water.level,
             ned_to_ecef: still.ned_to_ecef,
         };
-        let wave = water.surface(&still.position, time, &level).height;
+        let wave = water.surface(&still.position, time, &level.ned_to_ecef).height;
         let place = below.up(water.level + wave + above, &environment.earth)?;
         let turned = Rot::from_roll_pitch_heading(RollPitchHeading {
             roll: Angle::default(),

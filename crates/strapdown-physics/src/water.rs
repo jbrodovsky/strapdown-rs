@@ -32,7 +32,7 @@ use strapdown::nalgebra::Vector3;
 use strapdown::uom::si::f64::{Angle, Length, MassDensity, Time};
 use strapdown::uom::si::mass_density;
 use strapdown::{
-    Ecef, Geodetic, LinearAcceleration, LinearVelocity, Ltp, Micros, NavError, Ned, Position, TangentPlane, Vec3,
+    Ecef, Geodetic, LinearAcceleration, LinearVelocity, Ltp, Micros, NavError, Ned, Position, Rot, TangentPlane, Vec3,
 };
 
 use crate::environment::Place;
@@ -86,8 +86,8 @@ impl Water {
     ///
     /// # Errors
     ///
-    /// Returns a [`NavError`] if there is no such place on this `earth`, or if the waves are on the Earth and `earth` isn't, or the other
-    /// way round.
+    /// Returns a [`NavError`] if a number of the water or of `position` is a NaN or an infinity, the density isn't more than zero, there is
+    /// no such place on this `earth`, or if the waves are on the Earth and `earth` isn't, or the other way round.
     ///
     /// # Examples
     ///
@@ -115,9 +115,13 @@ impl Water {
         time: Micros,
         earth: &Earth,
     ) -> Result<Length, NavError> {
+        self.check()?;
         self.check_locality(earth)?;
-        let place = earth.place_at(position)?;
-        Ok(self.level + self.surface(position, time, &place).height)
+        if !position.si().iter().all(|number| number.is_finite()) {
+            return Err(NavError::NonFinite { what: "position" });
+        }
+        let ned_to_ecef = earth.ned_to_ecef(position)?;
+        Ok(self.level + self.surface(position, time, &ned_to_ecef).height)
     }
 
     pub(crate) fn check(&self) -> Result<(), NavError> {
@@ -149,16 +153,21 @@ impl Water {
     }
 
     /// The surface straight above or below `position` at `time`.
-    pub(crate) fn surface(&self, position: &Vec3<Ecef, Position>, time: Micros, place: &Place) -> Surface {
+    pub(crate) fn surface(
+        &self,
+        position: &Vec3<Ecef, Position>,
+        time: Micros,
+        ned_to_ecef: &Rot<Ned, Ecef>,
+    ) -> Surface {
         let still = Surface::default();
         self.waves
             .as_ref()
-            .map_or(still, |waves| waves.surface(position, time, place, &self.current))
+            .map_or(still, |waves| waves.surface(position, time, ned_to_ecef, &self.current))
     }
 
     /// How `body`, which is in `place`, is in this water at `time`.
     pub(crate) fn relative_to(&self, place: &Place, body: &BodyState, time: Micros, earth: &Earth) -> WaterRelative {
-        let surface = self.surface(&body.position, time, place);
+        let surface = self.surface(&body.position, time, &place.ned_to_ecef);
         let to_body = body.attitude.inverse();
         let ned_to_body = to_body * place.ned_to_ecef;
         let gravity = place.ned_to_ecef.inverse() * (earth.gravity)(&body.position);
@@ -290,11 +299,11 @@ impl Waves {
         &self,
         position: &Vec3<Ecef, Position>,
         time: Micros,
-        place: &Place,
+        ned_to_ecef: &Rot<Ned, Ecef>,
         current: &Vec3<Ned, LinearVelocity>,
     ) -> Surface {
         let seconds = time.as_seconds();
-        let towards = place.ned_to_ecef.inverse() * Vec3::<Ecef, Position>::from_si(self.towards);
+        let towards = ned_to_ecef.inverse() * Vec3::<Ecef, Position>::from_si(self.towards);
         let along = Vector3::new(towards.si().x, towards.si().y, 0.0);
         // The current carries the waves with it.
         let distance = (*position - self.origin).si().dot(&self.towards) - current.si().dot(&along) * seconds;
@@ -325,10 +334,9 @@ mod tests {
     use strapdown::nalgebra::Vector3;
     use strapdown::uom::si::f64::{Angle, Length, Time};
     use strapdown::uom::si::{length, time, velocity};
-    use strapdown::{Geodetic, LatitudeLongitude, Micros, NavError, Vec3};
+    use strapdown::{Ecef, Geodetic, LatitudeLongitude, Micros, NavError, Position, TangentPlane, Vec3};
 
     use super::{Surface, Water, Waves};
-    use crate::environment::Place;
     use crate::{Earth, Seed};
 
     fn meters(number: f64) -> Length {
@@ -352,15 +360,12 @@ mod tests {
 
     /// The surface so many metres to the east.
     fn surface(water: &Water, east: f64, seconds: f64) -> Surface {
-        let place = Place {
-            height: here().height(),
-            ned_to_ecef: here().ned_to_ecef(),
-        };
-        let away = place.ned_to_ecef * Vec3::north_east_down::<length::meter>(0.0, east, 0.0);
+        let ned_to_ecef = here().ned_to_ecef();
+        let away = ned_to_ecef * Vec3::north_east_down::<length::meter>(0.0, east, 0.0);
         water.surface(
             &(here().to_ecef() + away),
             Micros::from_seconds(seconds).unwrap(),
-            &place,
+            &ned_to_ecef,
         )
     }
 
@@ -422,6 +427,8 @@ mod tests {
     #[test]
     fn the_height_of_the_surface_is_that_of_the_waves_above_the_still_level() {
         let water = Water {
+            // It carries the waves along the axes of the place, and not along those of the origin.
+            current: Vec3::north_east_down::<velocity::meter_per_second>(0.3, 2.0, 0.0),
             waves: Some(waves(0.5, 3.0, 4).unwrap()),
             ..Water::sea(meters(40.0))
         };
@@ -435,6 +442,44 @@ mod tests {
             water.surface_height(&place, time, &Earth::local()).is_err(),
             "the waves are on the Earth"
         );
+        let plane = TangentPlane::local();
+        let period = Time::new::<time::second>(3.0);
+        let of_a_room = Water {
+            waves: Some(Waves::on_plane(plane, Angle::default(), meters(0.3), period, Seed::single(1)).unwrap()),
+            ..Water::sea(meters(0.0))
+        };
+        let origin = plane.to_ecef(&Vec3::zeros());
+        assert!(of_a_room.surface_height(&origin, time, &Earth::local()).is_ok());
+        assert!(
+            of_a_room.surface_height(&place, time, &Earth::wgs84()).is_err(),
+            "the waves are nowhere on the Earth"
+        );
+    }
+
+    fn local_height(water: &Water, place: &Vec3<Ecef, Position>) -> Result<Length, NavError> {
+        water.surface_height(place, Micros(0), &Earth::local())
+    }
+
+    #[test]
+    fn water_that_cannot_be_and_places_that_are_none_have_no_surface() {
+        let still = Water::sea(meters(2.0));
+        let origin = TangentPlane::local().to_ecef(&Vec3::zeros());
+        assert_eq!(local_height(&still, &origin), Ok(meters(2.0)));
+        let of_water = Err(NavError::NonFinite { what: "water" });
+        assert_eq!(local_height(&Water::sea(meters(f64::INFINITY)), &origin), of_water);
+        let flowing = Water {
+            current: Vec3::north_east_down::<velocity::meter_per_second>(f64::NAN, 0.0, 0.0),
+            ..still.clone()
+        };
+        assert_eq!(local_height(&flowing, &origin), of_water);
+        for number in [f64::NAN, f64::INFINITY] {
+            let nowhere = Vec3::from_si(Vector3::new(0.0, number, 0.0));
+            assert_eq!(
+                local_height(&still, &nowhere),
+                Err(NavError::NonFinite { what: "position" })
+            );
+            assert!(still.surface_height(&nowhere, Micros(0), &Earth::wgs84()).is_err());
+        }
     }
 
     #[test]
