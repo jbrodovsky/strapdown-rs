@@ -12,6 +12,11 @@ these crates start at 0.7.0.
 
 ## [Unreleased]
 
+### Added
+
+- `strapdown-physics`: the ground below a vehicle can change its height and slope. `move_ground` of `FlightDynamics` and
+  `Simulator` takes both, and a vehicle leans with the slope, rolls and slides down it. `ground_height` says how high it is.
+
 ## [0.7.1] - 2026-12-30
 
 No change to the code.
@@ -35,7 +40,7 @@ The first release of the rewrite. [What changed since
   can make use of its stops. A filter with states for them learns the scale errors and the misalignment of its IMU.
 - `strapdown-physics`: simulated vehicles, and the IMU, GNSS, barometer and magnetometer that they carry, with the numbers
   of some that can be bought and of five typical grades of IMU. The errors of a fix can come from the satellites over the
-  receiver and the houses around it. The ground can slope. `AddedGnssErrors` makes the fixes of a recording worse.
+  receiver and the houses around it. `AddedGnssErrors` makes the fixes of a recording worse.
 - `strapdown-cli`: the `strapdown` command, which imports and replays recordings, finds the noise of an IMU that lies still,
   and makes many simulated runs of a scenario to say how large the errors are and whether the estimators know: of which
   states they are too sure, and of which sensors. From a
