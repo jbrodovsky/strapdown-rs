@@ -82,6 +82,28 @@ fn a_second_change_of_the_speed_shows_the_heading() {
     );
 }
 
+/// An interval of 6 ms has no end at a whole second. The first fix comes 2 ms after one, and that is when it shows.
+#[test]
+fn each_look_is_when_the_imu_measures() {
+    let first_two = |fix_every_s: f64| {
+        let toml = format!(
+            "runs = {{ count = 1, duration_s = 6.0 }}\n\
+             vehicle = {{ kind = \"weave\" }}\n\
+             sensors = {{ imu = \"bmi088\", imu_interval_s = 0.006, gnss = {{ interval_s = {fix_every_s} }} }}\n\
+             estimator = [{{ kind = \"ekf\", imu = \"bmi088\" }}]"
+        );
+        let report = observability(&Scenario::from_toml(&toml).unwrap()).unwrap().remove(0);
+        assert_eq!(report.times_s, [1.002, 2.004, 3.0, 4.002, 5.004, 6.0]);
+        assert_eq!(report.parts_of_the_way.last().unwrap().to_s, 6.0);
+        let left = &state(&report, "position north").left;
+        (left[0], left[1])
+    };
+    let (at_the_look, _) = first_two(1.002);
+    assert!(at_the_look < 0.9, "{at_the_look}");
+    let (before, after) = first_two(1.008);
+    assert!(before > 0.99 && after < 0.9, "{before}, then {after}");
+}
+
 #[test]
 fn a_stop_is_a_part_of_the_way() {
     let braking = report("{ for_s = 20.0 }, { for_s = 10.0, faster_m_s = -25.0 }");
