@@ -39,6 +39,14 @@ class FirstDifference(unittest.TestCase):
         text = compare.first_difference([" 1 s  north 3ff0"], [" 1 s  east 3ff0"])
         self.assertIn("line 1", text)
 
+    def test_the_same_states_written_differently_are_shown_whole(self):
+        line = " 1 s  north 3ff0  east 4000"
+        others = [line + " ", " 1 s   north 3ff0  east 4000", line + "\r", line + "  east 4000"]
+        for other in others:
+            text = compare.first_difference([line], [other])
+            self.assertIn("line 1", text, other)
+            self.assertIn(repr(other), text)
+
     def test_a_run_that_stops_early_differs(self):
         text = compare.first_difference(RUN, RUN[:1])
         self.assertIn("2 lines and the other 1", text)

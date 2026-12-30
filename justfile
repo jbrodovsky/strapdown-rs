@@ -31,6 +31,7 @@ fmt-fix:
 deny:
     cargo deny --locked check bans licenses sources
     cargo deny --locked --manifest-path benchmarks/Cargo.toml --config deny.toml check licenses
+    cargo deny --locked --manifest-path examples/own-ins/Cargo.toml --config deny.toml check bans licenses sources
 
 # Not in `just ci`: the Audit workflow runs it weekly and when dependencies change.
 # Security advisories, yanked versions and unmaintained direct dependencies.

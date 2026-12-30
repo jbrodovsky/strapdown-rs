@@ -84,6 +84,11 @@ Both runs stay in `target/same-bits`, as `host.txt`, `software.txt` and `hardwar
 `qemu-system-arm` and `python3`. It builds the Cortex-M7 with `-C target-cpu=cortex-m7` and the flags of strapdown's
 `.cargo/config.toml`: flags of your own `build.rustflags` don't reach that build.
 
+**Build what you fly with the same flags.** One of strapdown's, `-C llvm-args=-enable-dfa-jump-thread=false`, keeps the
+compiler from an optimisation that has compiled this code wrongly. A firmware that is built in a folder of your own
+doesn't get it, and is then not compiled like the program that was checked. Copy the `rustflags` of strapdown's
+`.cargo/config.toml` into your own.
+
 ## What it costs
 
 CI measures the navigation alone, without the simulator, on the same emulated Cortex-M7. A vehicle stands still for 5 s

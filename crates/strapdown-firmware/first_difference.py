@@ -28,10 +28,14 @@ def states(line: str) -> tuple[str, dict[str, str]] | None:
 def difference_in_line(number: int, here: str, there: str) -> str:
     """What differs between two lines that aren't the same."""
     ours, theirs = states(here), states(there)
+    whole_lines = f"The first difference is in line {number}:\n  here:  {here!r}\n  there: {there!r}"
     if ours is None or theirs is None or ours[0] != theirs[0] or ours[1].keys() != theirs[1].keys():
-        return f"The first difference is in line {number}:\n  here:  {here}\n  there: {there}"
+        return whole_lines
     step, values = ours
     names = [name for name, value in values.items() if theirs[1][name] != value]
+    if not names:
+        # The same states, written differently: other spaces, or a name that is there twice.
+        return whole_lines
     first = names[0]
     text = (
         f'The first difference is at "{step}", in "{first}":\n'

@@ -24,22 +24,31 @@ folder=${SAME_BITS_FOLDER:-${CARGO_TARGET_DIR:-target}/same-bits}
 mkdir -p "$folder"
 
 # Builds for the Cortex-M7 into the folder $1, with the other arguments for cargo, and prints the path of the program.
+# The compiler's messages go to the terminal as they would without the JSON. Fails if cargo builds several programs.
 build() {
     local into=$1
     shift
-    cargo "$@" --release --target "$target" --target-dir "$into" --message-format=json | python3 -c '
+    cargo "$@" --release --target "$target" --target-dir "$into" --message-format=json-render-diagnostics | python3 -c '
 import json, sys
+programs = []
 for line in sys.stdin:
     try:
         program = json.loads(line).get("executable")
-    except ValueError:
+    except (ValueError, AttributeError):
         continue
-    if program:
-        print(program)
-' | tail -n 1
+    if program and program not in programs:
+        programs.append(program)
+if len(programs) > 1:
+    sys.exit("cargo built several programs. Name one with `--bin`:\n  " + "\n  ".join(programs))
+print(*programs)
+'
 }
 
 emulate() {
+    if [[ ! -f $1 ]]; then
+        echo "cargo built no program for the Cortex-M7" >&2
+        return 1
+    fi
     timeout 600 qemu-system-arm -machine mps2-an500 -nographic \
         -semihosting-config enable=on,target=native -kernel "$1"
 }
@@ -47,10 +56,13 @@ emulate() {
 cargo run --release "$@" >"$folder/host.txt"
 cat "$folder/host.txt"
 
-emulate "$(build "$folder/software" build "$@")" >"$folder/software.txt"
+# Built on a line of its own, so that a build that fails ends the check here.
+program=$(build "$folder/software" build "$@")
+emulate "$program" >"$folder/software.txt"
 python3 "$here/first_difference.py" "$folder/host.txt" "$folder/software.txt"
 echo "Cortex-M7, f64 in software: the same bits"
 
-emulate "$(build "$folder/hardware" --config "$cortex_m7" build "$@")" >"$folder/hardware.txt"
+program=$(build "$folder/hardware" --config "$cortex_m7" build "$@")
+emulate "$program" >"$folder/hardware.txt"
 python3 "$here/first_difference.py" "$folder/host.txt" "$folder/hardware.txt"
 echo "Cortex-M7, f64 by the floating-point unit: the same bits"
