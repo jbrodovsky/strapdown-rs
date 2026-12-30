@@ -20,6 +20,8 @@ Stage 1 is planned in [docs/superpowers/plans](docs/superpowers/plans/).
   flash, RAM, stack and instructions for each step. Never published. `measure.sh` builds and runs them all, and
   `report.py` writes the report.
 - `examples/`: config files for `strapdown replay` and `strapdown simulate`.
+- `examples/own-ins/`: a package outside of this workspace, with a lock file of its own, on which the guide shows the
+  same-bits check. When a dependency moves, run `cargo check` there, too.
 - `benchmarks/`: a separate, unpublished workspace that compares v2 with v1, and v2's EKF with two
   published filters, `fusion-nav` and PX4's EKF2. `src/contenders/` has an adapter for each filter, and
   the program scores them all on the same logs.
@@ -44,7 +46,7 @@ just test         # in release with overflow checks, then the doctests
 just rustdoc
 just user-guide   # strict build of the user guide; needs uv
 just bare-metal   # the no_std crates for thumbv7em-none-eabihf
-just same-bits    # one flight on an emulated Cortex-M7 and here; needs qemu-system-arm
+just same-bits    # one flight on an emulated Cortex-M7 and here, then `examples/own-ins`; needs qemu-system-arm and python3
 just footprint    # what one to three INS cost on an emulated Cortex-M7; needs qemu-system-arm and python3
 just no-c         # no dependency may need a C compiler
 just package      # the crates as crates.io would get them; uploads nothing

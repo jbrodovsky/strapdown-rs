@@ -221,6 +221,7 @@ pub(crate) struct Decision {
 }
 
 /// Updates `filter` with `measurement` if `gate` lets it through, or in any case without a gate.
+#[inline(never)]
 pub(crate) fn update<F, H, T, M>(
     filter: &mut F,
     gate: Option<&mut Gate<T, M>>,

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the firmware of this crate for a Cortex-M7 with one, two and three INS, in `f64` and in `f32`, with and without
-# a delayed horizon, runs each on an emulated one, and writes what each costs: footprint.json and footprint.md in
+# a delayed horizon, and for several INS with a fix for all at once or one after the other. Runs each on an emulated one, and writes what each costs: footprint.json and footprint.md in
 # target/footprint, or in the folder that is named. Needs qemu-system-arm and python3.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -30,7 +30,8 @@ for imus in one two three; do
             [[ $imus == one ]] || features+=("$imus")
             [[ $number == f64 ]] || features+=(single)
             [[ $history == on-time ]] || features+=(delayed)
-            build_and_run "$imus-$number-$history" "$(IFS=,; echo "${features[*]-}")"
+            build_and_run "$imus-$number-$history-at-once" "$(IFS=,; echo "${features[*]-}")"
+            [[ $imus == one ]] || build_and_run "$imus-$number-$history-spread" "$(IFS=,; echo "${features[*]},spread")"
         done
     done
 done
