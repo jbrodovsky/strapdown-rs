@@ -2,9 +2,11 @@ import numpy as np
 import pytest
 import rerun as rr
 from helpers import ORIGIN, diagonal, ecef, show_log, solution, start, truth, write_log
+from rerun.chunk import RrdReader
 
+from strapdown_viewer.command import Dashboard, show
 from strapdown_viewer.geometry import Plane
-from strapdown_viewer.scene import KEPT_TRUTHS, Vehicle
+from strapdown_viewer.scene import KEPT_TRUTHS, TIMELINE, Vehicle
 
 
 def flight(seconds: int = 30) -> list:
@@ -88,6 +90,36 @@ def test_the_messages_of_another_program_are_shown_without_any_code(tmp_path):
     np.testing.assert_allclose(shown.numbers(f"{base}/battery/voltage")[1], [[12.0]] * 2)
     assert shown.states(f"{base}/mode") == [(1.0, "land")]
     assert shown.states(f"{base}/is_armed") == [(1.0, "yes")]
+
+
+def test_a_handler_can_show_anything_that_rerun_draws(tmp_path):
+    corners = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+
+    def add_wall(vehicle, rows):
+        vehicle.show("world/hull", None, rr.Mesh3D(vertex_positions=corners))
+        for row in rows:
+            vehicle.show(
+                "world/wall", row["time_us"] / 1e6, rr.Mesh3D(vertex_positions=np.array(corners) * row["size_m"])
+            )
+
+    messages = [start(), *(("/extra/wall", {"time_us": 1_000_000 * second, "size_m": second}) for second in (1, 2))]
+    log, output = write_log(tmp_path / "a.mcap", messages), tmp_path / "a.rrd"
+    recording = rr.RecordingStream("test")
+    recording.save(output)
+    with log.open("rb") as file:
+        show(file, recording, Dashboard("test", {"/extra/wall": add_wall}))
+    recording.disconnect()
+    walls, hulls = {}, []
+    for chunk in RrdReader(output).stream().to_chunks():
+        batch = chunk.to_record_batch()
+        if str(chunk.entity_path) == "/world/vehicle_0/hull":
+            hulls.append(chunk.is_static)
+        if str(chunk.entity_path) == "/world/vehicle_0/wall":
+            times = batch.column(TIMELINE).to_pylist()
+            walls |= dict(zip(times, batch.column("Mesh3D:vertex_positions").to_pylist(), strict=True))
+    assert [time.total_seconds() for time in sorted(walls)] == [1.0, 2.0]
+    assert walls[max(walls)][1] == [2.0, 0.0, 0.0]
+    assert hulls and all(hulls), "it is there all along"
 
 
 def test_each_vehicle_is_shown_by_itself(tmp_path):
