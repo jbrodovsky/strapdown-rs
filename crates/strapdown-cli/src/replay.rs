@@ -190,9 +190,14 @@ impl AnyIns {
 
     /// The measurements that it can fuse, each with the states that it shows.
     pub fn observations(&self) -> impl Iterator<Item = Observation> + use<> {
+        self.observations_with(&self.layout())
+    }
+
+    /// The measurements that a filter with its settings and the states of `layout` could fuse.
+    pub fn observations_with(&self, layout: &StateLayout) -> impl Iterator<Item = Observation> + use<> {
         let baro = self.baro;
         self.settings
-            .observations(&self.layout())
+            .observations(layout)
             .filter(move |seen| baro || seen.observer != Observer::Measurement(MeasurementKind::BaroHeight))
     }
 }
