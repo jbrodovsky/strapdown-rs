@@ -219,6 +219,7 @@ fn an_ins_is_not_replayed_without_a_place_on_the_earth() {
                     date: None,
                     align,
                 },
+                parts: None,
                 output: Output::new(folder.clone()),
                 withhold: None,
                 corrupt: None,

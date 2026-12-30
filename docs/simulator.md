@@ -57,7 +57,8 @@ So that a simulation can start from a real part and not from made-up numbers:
 
 `ImuModel::errors()` has the noise and the range, and `uncalibrated()` also the offsets, scale errors and misalignments that the part has
 when it comes from the shop. `filter_noise()` says what a filter should be told.
-Each says in its documentation which datasheet its numbers are from, and in which conditions they hold.
+Each says in its documentation which datasheet its numbers are from, and in which conditions they hold. [`strapdown parts`](tool/parts.md) lists
+that too, with the output rates, bandwidths and prices, and a config can name parts from a file of your own.
 
 **What a datasheet leaves out is left out here, too.** Those of cheap parts don't say how the bias moves in a run, so in the simulation
 it doesn't. `filter_noise()` then takes the walk of its grade. `unstated_terms()` lists what is missing.

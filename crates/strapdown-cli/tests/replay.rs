@@ -143,6 +143,7 @@ fn config(log: &Path, folder: &Path, estimators: &[EstimatorConfig]) -> ReplayCo
         withhold: None,
         corrupt: None,
         estimator: estimators.to_vec(),
+        parts: None,
         output: Output::new(folder.to_owned()),
     }
 }

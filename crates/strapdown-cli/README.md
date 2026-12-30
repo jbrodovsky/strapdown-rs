@@ -16,6 +16,19 @@ of the bias of each axis, with how sure it is. Then come the lines for a config 
 show is printed as a limit. If the sensor moved, a warning says so. A folder of the Sensor Logger app needs no GNSS fix
 for this. [How to record, and what the numbers mean](https://github.com/jbrodovsky/strapdown-rs/blob/v2/docs/tool/noise.md), is in the guide.
 
+## Sensors by their name
+
+```bash
+cargo run --release -p strapdown-cli -- parts examples/parts.toml --json target/parts.json
+```
+
+This lists the sensors that a config can name, with their output rates, bandwidths, ranges, noise and prices, and where the numbers are
+from. A dash stands for what the datasheet doesn't state. With a file, it lists the parts in that, too.
+
+[`examples/parts.toml`](https://github.com/jbrodovsky/strapdown-rs/blob/v2/examples/parts.toml) shows how to describe an IMU, a GNSS receiver, a
+barometer and a magnetometer of your own, in the units of a datasheet. A config names the file with `parts = "my-parts.toml"` above its first
+section, and then the part: `imu = "my-imu"`. The rules are in the documentation of `strapdown_cli::parts`.
+
 ## Importing a recording
 
 A recording of the Sensor Logger phone app:
@@ -141,6 +154,7 @@ key or part is an error, and nothing runs.
 | | `velocity_ned_m_s`, `velocity_time_constant_s` | the same for the velocity, m/s and s | `[0, 0, 0]`, 10 |
 | `[[corrupt.offset]]` | `offset_ned_m` | how far all positions are off for some time, m along north, east and down | required |
 | | `from_s`, `until_s` | when that begins and ends, s after the start of the run: a fix at `from_s` itself isn't off, and one at `until_s` is | required, the end of the run |
+| `parts` | | a file of [parts of your own](#sensors-by-their-name), whose names `imu` can then have. It goes above the first section | none |
 | `[[estimator]]` | `kind` | `"ekf"` or `"ukf"` | required |
 | | `name` | what the output calls it; no two may be the same | its kind |
 | | `imu` | which IMU it is, for its noise: a part such as `"bmi088"`, or a grade such as `"tactical"`. [`[sensors]`](#simulating-many-runs) has all | none |
@@ -388,14 +402,16 @@ An unknown key is an error. These are all of them, and what they are if they are
 | **`[weather]`** | calm | only for a vehicle that flies |
 | `wind_ned_m_s` | needed | towards the north, the east and down |
 | `gusts` | none | `speed_at_20_feet_m_s`, `height_above_ground_m` and `airspeed_m_s` |
+| **`parts`** | none | a file of [parts of your own](#sensors-by-their-name). It goes above the first section |
 | **`[sensors]`** | | |
-| `imu` | needed | a part: `lsm6dso`, `icm20602`, `icm20649`, `icm20689`, `icm42688p`, `bmi055`, `bmi088`, `adis16448`, `adis16470` or `adis16495`. Or a typical one of a grade: `consumer`, `industrial`, `tactical`, `navigation` or `strategic` |
+| `imu` | needed | a part: `lsm6dso`, `icm20602`, `icm20649`, `icm20689`, `icm42688p`, `bmi055`, `bmi088`, `adis16448`, `adis16470` or `adis16495`. Or a typical one of a grade: `consumer`, `industrial`, `tactical`, `navigation` or `strategic`. Or one of your own, from the file `parts` |
 | `imu_noise_scale` | 1 | what the noise is multiplied by, because the vehicle shakes |
 | `imu_interval_s` | 0.01 | no other sensor can be faster |
 | `accel_bias_walk_m_s2_per_sqrt_s`, `gyro_bias_walk_rad_s_per_sqrt_s` | that of the grade, or 0 for a part | |
 | **`[sensors.gnss]`** | no receiver | |
-| `position_ned_m`, `velocity_ned_m_s` | 1.5, 1.5, 3 and 0.1, 0.1, 0.2, or 0 with a sky | standard deviations |
-| `interval_s`, `delay_s` | 1, 0 | |
+| `model` | none | `zedf9p-rtk`, or one of your own. It sets the noise and the interval, and can't be had with a sky |
+| `position_ned_m`, `velocity_ned_m_s` | those of the `model`, or 1.5, 1.5, 3 and 0.1, 0.1, 0.2, or 0 with a sky | standard deviations |
+| `interval_s`, `delay_s` | that of the `model` or 1, 0 | |
 | `lever_arm_m` | 0, 0, 0 | forward, right and down |
 | **`[sensors.gnss.sky]`** | none | the satellites, and the errors of the ranges to them |
 | `systems` | `gps_and_galileo` | or `gps` or `all` |
@@ -409,11 +425,11 @@ An unknown key is an error. These are all of them, and what they are if they are
 | `velocity_ned_m_s`, `velocity_time_constant_s` | 0, 0, 0 and 10 | |
 | **`[sensors.gnss.gaps]`** | none | times without a fix, in every run the same |
 | `first_at_s`, `lasts_s`, `every_s` | needed | when the first begins, how long each is, and from one to the next |
-| **`[sensors.baro]`** | no barometer | `noise_pa` is 1.3 and `interval_s` 0.02 |
-| **`[sensors.mag]`** | no magnetometer | `noise_ut` is 0.015 and `interval_s` 0.01 |
+| **`[sensors.baro]`** | no barometer | `model` is `bmp388`, or one of your own. `noise_pa` and `interval_s` are those of the model: 1.3 and 0.02 |
+| **`[sensors.mag]`** | no magnetometer | `model` is `rm3100`, or one of your own. `noise_ut` and `interval_s` are those of the model: 0.015 and 0.01 |
 | **`[start]`** | | standard deviations of the errors at the start, which the estimators are told |
 | `position_m`, `velocity_m_s`, `tilt_deg`, `heading_deg` | 2, 0.2, 1, 2 | |
-| `accel_bias_m_s2`, `gyro_bias_rad_s`, `baro_bias_m`, `mag_bias_ut` | 0.03, 0.001, 4, 0.5 | the sensors have them too. The first two are those of the grade, if `imu` is one |
+| `accel_bias_m_s2`, `gyro_bias_rad_s`, `baro_bias_m`, `mag_bias_ut` | 0.03, 0.001, 4, 0.5 | the sensors have them too. The first two are those of the grade, if `imu` is one, and the third is the accuracy of the barometer's `model`, if it has one |
 | **`[[fault]]`** | none | lasts from `from_s` to `until_s`, or to the end |
 | `kind = "outage"` | | silences the `sensor`: `gnss`, `baro` or `mag` |
 | `kind = "gnss_offset"` | | moves the fixes by `offset_ned_m` |

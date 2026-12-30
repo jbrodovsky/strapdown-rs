@@ -125,7 +125,8 @@ gnss_lasting_error_ned_m = [0.0, 0.0, 0.0]   # the simulated errors are new in e
 | `[vehicle]` | `still`, `weave`, `x500` or `own` |
 | `[place]` | where the vehicle starts. The Earth's magnetic field also needs a `date` |
 | `[weather]` | the wind and its gusts, for a vehicle that flies |
-| `[sensors]` | the IMU by its part number or its [grade](../simulator.md#grades-of-imu), GNSS, a barometer and a magnetometer |
+| `parts` | a file with [sensors of your own](parts.md#your-own) |
+| `[sensors]` | the IMU by its [part number](parts.md) or its [grade](../simulator.md#grades-of-imu), GNSS, a barometer and a magnetometer |
 | `[start]` | how far off the start is. The filters are told that |
 | `[[fault]]` | `outage` silences a sensor, `gnss_offset` moves the fixes, and `imu_bias` adds a bias |
 | `[[estimator]]` | the filters, which all get the same events |

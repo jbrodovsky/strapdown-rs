@@ -1,6 +1,6 @@
 //! The sensors of a scenario, as `strapdown-physics` simulates them.
 
-use strapdown::uom::si::f64::{Acceleration, AngularVelocity, MagneticFluxDensity, Pressure, Time};
+use strapdown::uom::si::f64::{Acceleration, AngularVelocity, Length, MagneticFluxDensity, Pressure, Time, Velocity};
 use strapdown::uom::si::{acceleration, angular_velocity, length, magnetic_flux_density, pressure, time};
 use strapdown::{AccelBiasWalk, GyroBiasWalk, Micros, NavError, Vec3, standard_atmosphere};
 use strapdown_physics::{
@@ -8,11 +8,16 @@ use strapdown_physics::{
     SensorErrors, SensorSuite, Street,
 };
 
+use crate::parts::ImuPart;
+
 use super::physics::{degrees, interval, meters, meters_per_second};
-use super::{Gaps, GnssLasting, Scenario, SkySensor, SkySystems};
+use super::{Gaps, GnssLasting, GnssSensor, Scenario, SkySensor, SkySystems};
 
 /// The pressure of the air falls by this times its density with each metre, in m/s^2.
 const STANDARD_GRAVITY: f64 = 9.806_65;
+
+/// The bias of a barometer whose accuracy isn't known, in metres.
+const BARO_BIAS_M: f64 = 4.0;
 
 /// `lasting` with its units.
 pub(crate) fn lasting_errors(lasting: GnssLasting) -> GnssLastingErrors {
@@ -48,9 +53,9 @@ fn rate(number: f64) -> AngularVelocity {
 
 /// The errors of `model` with biases at the start. The errors of a grade have them, and those of a part don't: it gets what
 /// a phone has.
-fn with_usual_biases(model: ImuModel) -> ImuErrors {
-    match model {
-        ImuModel::Typical(grade) => grade.errors(),
+fn with_usual_biases(imu: ImuPart) -> ImuErrors {
+    match imu {
+        ImuPart::Model(ImuModel::Typical(grade)) => grade.errors(),
         part => ImuErrors {
             accel_turn_on: acceleration(0.03),
             gyro_turn_on: rate(1e-3),
@@ -81,6 +86,15 @@ fn gnss_sky(sky: SkySensor) -> GnssSky {
             height: meters(street.height_m),
         }),
         ..open
+    }
+}
+
+/// The noise of the position and of the velocity that a receiver has unless its keys say otherwise.
+fn usual_gnss_noise(gnss: &GnssSensor) -> ([Length; 3], [Velocity; 3]) {
+    match (gnss.model, gnss.sky) {
+        (Some(model), _) => (model.position_ned, model.velocity_ned),
+        (None, None) => ([1.5, 1.5, 3.0].map(meters), [0.1, 0.1, 0.2].map(meters_per_second)),
+        (None, Some(_)) => ([Length::default(); 3], [Velocity::default(); 3]),
     }
 }
 
@@ -160,18 +174,24 @@ impl Scenario {
         let Some(gnss) = self.sensors.gnss else {
             return Ok(None);
         };
+        if gnss.model.is_some() && gnss.sky.is_some() {
+            return Err(NavError::Invalid {
+                what: "sensors.gnss: `model` and `sky` both say how large the errors are, so keep only one of them",
+            });
+        }
         let what = "sensors.gnss.interval_s: it must be more than zero, in seconds";
-        let interval = self.not_faster_than_the_imu(interval(gnss.interval_s, what)?)?;
-        let [forward, right, down] = gnss.lever_arm_m;
-        let (position, velocity) = match gnss.sky {
-            None => ([1.5, 1.5, 3.0], [0.1, 0.1, 0.2]),
-            Some(_) => ([0.0; 3], [0.0; 3]),
+        let interval = match (gnss.interval_s, gnss.model) {
+            (None, Some(model)) => model.interval,
+            (seconds, _) => interval(seconds.unwrap_or(1.0), what)?,
         };
-        let position = gnss.position_ned_m.unwrap_or(position);
-        let velocity = gnss.velocity_ned_m_s.unwrap_or(velocity);
+        let interval = self.not_faster_than_the_imu(interval)?;
+        let [forward, right, down] = gnss.lever_arm_m;
+        let (position, velocity) = usual_gnss_noise(&gnss);
         Ok(Some(GnssErrors {
-            position_ned: position.map(meters),
-            velocity_ned: velocity.map(meters_per_second),
+            position_ned: gnss.position_ned_m.map_or(position, |sigmas| sigmas.map(meters)),
+            velocity_ned: gnss
+                .velocity_ned_m_s
+                .map_or(velocity, |sigmas| sigmas.map(meters_per_second)),
             sky: gnss.sky.map(gnss_sky),
             interval,
             first_at: interval,
@@ -192,27 +212,52 @@ impl Scenario {
         let Some(baro) = self.sensors.baro else {
             return Ok(None);
         };
-        let density = standard_atmosphere(meters(self.place.height_m))?.density.value;
-        let bias = self.start.baro_bias_m * density * STANDARD_GRAVITY;
+        let model = baro.model.unwrap_or_else(BaroErrors::bmp388);
         let what = "sensors.baro.interval_s: it must be more than zero, in seconds";
+        let interval = baro
+            .interval_s
+            .map_or(Ok(model.interval), |seconds| interval(seconds, what))?;
         Ok(Some(BaroErrors {
-            noise: Pressure::new::<pressure::pascal>(baro.noise_pa),
-            bias: Pressure::new::<pressure::pascal>(bias),
-            interval: self.not_faster_than_the_imu(interval(baro.interval_s, what)?)?,
-            ..BaroErrors::bmp388()
+            noise: baro.noise_pa.map_or(model.noise, Pressure::new::<pressure::pascal>),
+            bias: Pressure::new::<pressure::pascal>(self.baro_bias_m()? * self.pascals_per_meter()?),
+            interval: self.not_faster_than_the_imu(interval)?,
+            ..model
         }))
+    }
+
+    /// By how much the pressure falls with each metre at the start.
+    fn pascals_per_meter(&self) -> Result<f64, NavError> {
+        let density = standard_atmosphere(meters(self.place.height_m))?.density.value;
+        Ok(density * STANDARD_GRAVITY)
+    }
+
+    /// The standard deviation of the barometer's bias, in metres.
+    pub(super) fn baro_bias_m(&self) -> Result<f64, NavError> {
+        if let Some(bias) = self.start.baro_bias_m {
+            return Ok(bias);
+        }
+        let model = self.sensors.baro.and_then(|baro| baro.model);
+        match model.map(|model| model.bias.value).filter(|bias| *bias > 0.0) {
+            Some(bias) => Ok(bias / self.pascals_per_meter()?),
+            None => Ok(BARO_BIAS_M),
+        }
     }
 
     fn mag_errors(&self) -> Result<Option<MagErrors>, NavError> {
         let Some(mag) = self.sensors.mag else {
             return Ok(None);
         };
+        let model = mag.model.unwrap_or_else(MagErrors::rm3100);
         let what = "sensors.mag.interval_s: it must be more than zero, in seconds";
+        let interval = mag
+            .interval_s
+            .map_or(Ok(model.interval), |seconds| interval(seconds, what))?;
+        let microteslas = MagneticFluxDensity::new::<magnetic_flux_density::microtesla>;
         Ok(Some(MagErrors {
-            noise: MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(mag.noise_ut),
-            bias: MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(self.start.mag_bias_ut),
-            interval: self.not_faster_than_the_imu(interval(mag.interval_s, what)?)?,
-            ..MagErrors::rm3100()
+            noise: mag.noise_ut.map_or(model.noise, microteslas),
+            bias: microteslas(self.start.mag_bias_ut),
+            interval: self.not_faster_than_the_imu(interval)?,
+            ..model
         }))
     }
 }

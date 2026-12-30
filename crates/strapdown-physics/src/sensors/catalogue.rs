@@ -261,17 +261,7 @@ impl ImuModel {
     /// assert_eq!(part.gyro_bias_walk, grade.gyro_bias_walk);
     /// ```
     pub fn filter_noise(self) -> ImuFilterNoise {
-        let part = self.errors().filter_noise();
-        let grade = self.grade().errors().filter_noise();
-        let is_known = part.gyro_bias_walk.si() > 0.0;
-        let walks = if is_known { part } else { grade };
-        ImuFilterNoise {
-            accel: part.accel,
-            gyro: part.gyro,
-            accel_bias_walk: walks.accel_bias_walk,
-            gyro_bias_walk: walks.gyro_bias_walk,
-            ..grade
-        }
+        self.errors().filter_noise().completed_by(self.grade())
     }
 
     /// The numbers of the datasheet that the documentation of the part names.
@@ -289,6 +279,26 @@ impl ImuModel {
             Self::Adis16495 => adis16495(),
             // It has no datasheet, and no caller asks for one.
             Self::Typical(_) => Datasheet::default(),
+        }
+    }
+}
+
+impl ImuFilterNoise {
+    /// This noise of a part, with what its datasheet doesn't say taken from the `grade` that it belongs to.
+    ///
+    /// The noise stays that of the part. So do the walks, if there is one of the gyroscope. The rest is that of the grade, because no
+    /// datasheet knows what a calibration leaves.
+    #[must_use]
+    pub fn completed_by(self, grade: ImuGrade) -> Self {
+        let grade = grade.errors().filter_noise();
+        let is_known = self.gyro_bias_walk.si() > 0.0;
+        let walks = if is_known { self } else { grade };
+        Self {
+            accel: self.accel,
+            gyro: self.gyro,
+            accel_bias_walk: walks.accel_bias_walk,
+            gyro_bias_walk: walks.gyro_bias_walk,
+            ..grade
         }
     }
 }
