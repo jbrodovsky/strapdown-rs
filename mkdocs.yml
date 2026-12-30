@@ -3,7 +3,7 @@ site_description: Inertial navigation in Rust, written the way the math is writt
 site_url: https://jbrodovsky.github.io/strapdown-rs/
 repo_url: https://github.com/jbrodovsky/strapdown-rs
 repo_name: jbrodovsky/strapdown-rs
-edit_uri: edit/v2/docs/
+edit_uri: edit/main/docs/
 exclude_docs: |
   requirements.txt
   superpowers/

@@ -10,9 +10,9 @@ labels: bug
 
 **How to reproduce**
 
-<!-- The exact command or code. Attach the scenario/config file if there is one. A synthetic
-trajectory (`strapdown-sim syn ... --seed N`) that shows the problem is the easiest input to
-share. -->
+<!-- The exact command or code. Attach the config file if there is one. A simulated scenario
+(`strapdown simulate`) that shows the problem is the easiest input to share. A recording shows where you
+were: don't attach one that you wouldn't publish. -->
 
 ```bash
 
@@ -20,11 +20,11 @@ share. -->
 
 **Environment**
 
-- strapdown-rs version or commit:
-- Crate(s) involved: strapdown-core / strapdown-sim / strapdown-geonav / analysis
+- Version or commit:
+- Crate(s) involved: strapdown / strapdown-physics / strapdown-cli / viewer
 - Cargo features enabled:
 - OS and `rustc --version`:
 
 **Output**
 
-<!-- Error messages or log output (`--log-level debug`), trimmed to the relevant part. -->
+<!-- Error messages or output, trimmed to the relevant part. -->
