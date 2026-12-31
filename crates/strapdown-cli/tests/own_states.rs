@@ -48,6 +48,7 @@ impl OutsideBlock<1> for SonarScale {
 }
 
 impl OwnBlock<1> for SonarScale {
+    const SOURCES: &'static [SourceId] = &[SONAR];
     type Measurement = SonarRange;
 
     const SEEN_WITH: &'static [StateBlock] = &[StateBlock::Position];

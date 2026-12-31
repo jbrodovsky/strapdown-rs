@@ -1800,6 +1800,9 @@ fn after_a_run_what_was_stated_goes_on_from_its_end() {
     end.position_covariance = Covariance::from_standard_deviations::<length::meter>([f64::INFINITY; 3]);
     alignment.start_over_after(&end);
     vehicle.measure(&mut alignment, 13);
+    let missing = alignment.start(vehicle.time).unwrap_err();
+    assert_eq!(missing.reasons().collect::<Vec<_>>(), [Missing::RestartUncertainty]);
+    alignment.take_positions_from(told_where_it_is(4.0));
     let start = alignment.start(vehicle.time).unwrap();
-    assert!(start.sigmas.position.value.is_infinite(), "{start:?}");
+    assert!(start.covariance::<f64, 15>().is_ok());
 }

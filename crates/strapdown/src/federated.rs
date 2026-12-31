@@ -333,6 +333,9 @@ impl<I: Estimator, A: Fn(Sensor) -> HeardBy, const LOCALS: usize> FederatedIns<I
                     .estimator
                     .handle(event, report)
             }
+            HeardBy::All if LOCALS > 1 && matches!(sensor, Sensor::Custom(_)) => Err(NavError::Invalid {
+                what: "a custom measurement can only be routed to one local estimator",
+            }),
             HeardBy::All => {
                 let sample = sample_shared_among(&event.sample, u8::try_from(LOCALS).unwrap_or(u8::MAX));
                 self.for_each(|estimator| estimator.handle(&SensorEvent { sample, ..*event }, report))

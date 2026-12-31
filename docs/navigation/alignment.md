@@ -65,7 +65,7 @@ let config = AlignmentConfig {
 ```
 
 Nothing checks that place, so state an honest deviation. After a run, call `start_over_after` with its last solution, and the next start is
-where that run ended.
+where that run ended. If the last solution has no usable uncertainty, supply the stated position or heading again.
 
 With `needs_barometer: false` it doesn't wait for a barometer either.
 

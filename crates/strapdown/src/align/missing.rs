@@ -56,6 +56,8 @@ pub enum SensorProblem {
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum Missing {
+    /// The previous solution did not provide usable uncertainty for a stated position or heading.
+    RestartUncertainty,
     /// There haven't been 2 s of IMU data yet since the start, a gap or a sample that couldn't be used.
     ImuData,
     /// The IMU shows that the vehicle moves, or did within the last 2 s. If it stands, compare these numbers with the
@@ -220,6 +222,7 @@ impl SensorProblem {
 impl fmt::Display for Missing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::RestartUncertainty => write!(f, "state the position or heading and its uncertainty again"),
             Self::ImuData => write!(f, "there aren't 2 s of IMU data yet"),
             Self::Moving(movement) => write!(
                 f,
@@ -328,6 +331,7 @@ impl NotAligned {
     pub const fn and(mut self, reason: Missing) -> Self {
         match reason {
             Missing::ImuData
+            | Missing::RestartUncertainty
             | Missing::Moving(_)
             | Missing::TooNoisy(_)
             | Missing::ImuSilent { .. }

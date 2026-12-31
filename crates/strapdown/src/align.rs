@@ -683,7 +683,7 @@ impl Alignment {
 
     /// The same after a run that ended with `end`. What is [stated](PositionOrigin::Stated) held for the start of that run, and
     /// the vehicle has moved since. So it is taken from `end` now, with the deviations that this has. If `end` has none that can be
-    /// used, they are infinite.
+    /// used, alignment waits for a new stated position or heading.
     pub fn start_over_after(&mut self, end: &NavSolution) {
         if let PositionOrigin::Stated(stated) = &mut self.config.position_from {
             *stated = stated.moved_to(end);
@@ -706,6 +706,11 @@ impl Alignment {
     /// 10 s again.
     pub fn start(&self, now: Micros) -> Result<StartState, NotAligned> {
         let rest = self.rest(now).map_err(NotAligned::because)?;
+        if matches!(self.config.position_from, PositionOrigin::Stated(stated) if !stated.sigma.value.is_finite())
+            || matches!(self.config.heading_from, HeadingOrigin::Stated(stated) if !stated.sigma.value.is_finite())
+        {
+            return Err(NotAligned::because(Missing::RestartUncertainty));
+        }
         if let Some(time) = rest.too_short().filter(|_| rest.stood() < HEARD_ENOUGH) {
             // The other sensors haven't had the time to be heard.
             return Err(NotAligned::because(time));
