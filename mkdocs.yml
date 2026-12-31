@@ -103,6 +103,7 @@ nav:
       - Wheels and other odometry: navigation/odometry.md
       - Scale errors and misalignment of the IMU: navigation/imu-calibration.md
       - Alignment at rest: navigation/alignment.md
+      - Alignment on the way: navigation/moving-alignment.md
       - A start without a heading: navigation/unknown-heading.md
       - Several IMUs: navigation/several-imus.md
       - A filter for each sensor: navigation/federated.md

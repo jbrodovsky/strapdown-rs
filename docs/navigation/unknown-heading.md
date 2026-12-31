@@ -36,6 +36,8 @@ It is an `Estimator` itself, so everything else stays as it is.
   uncertainty covers the headings that are left, not only the best one.
 - While it lasts, the search costs eight times the work, and **a vehicle that stands still or goes straight on at a
   steady speed doesn't end it.** The memory for eight estimators stays taken.
+- **If the roll and the pitch aren't known either,** or if you can wait for the start, take a [`MovingAlignment`](moving-alignment.md). It
+  costs far less, but gives no solution before the heading is found.
 - With a [magnetometer](barometer-magnetometer.md) there is no need for it.
 
 `strapdown replay` searches by default. The importers state the heading of a phone to within 57°, because a phone doesn't

@@ -173,4 +173,5 @@ A vehicle with [several IMUs](several-imus.md#the-start) needs a `RedundantAlign
 
 ## Next
 
+- [Alignment on the way](moving-alignment.md): for a vehicle that can't stand still, or whose heading nothing shows at rest.
 - [A start without a heading](unknown-heading.md): what to do with a heading that nobody knows.

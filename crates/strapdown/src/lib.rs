@@ -83,8 +83,9 @@ pub mod units;
 
 pub use airspeed::{AirspeedModel, SideslipModel};
 pub use align::{
-    Aligner, Alignment, AlignmentConfig, ExcessNoise, HeadingOrigin, HiddenMovement, Missing, NotAligned,
-    PositionOrigin, RedundantAlignment, RedundantStart, SensorProblem, StatedHeading, StatedPosition,
+    Aligner, Alignment, AlignmentConfig, ExcessNoise, HeadingOrigin, HiddenMovement, Missing, MovingAlignment,
+    MovingAlignmentConfig, NotAligned, PositionOrigin, RedundantAlignment, RedundantStart, SelfAlignment,
+    SensorProblem, StatedHeading, StatedPosition,
 };
 pub use atmosphere::{Air, pressure_height, standard_atmosphere};
 pub use baro::BaroModel;

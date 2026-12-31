@@ -277,8 +277,10 @@
 //! gyroscope, and it finds an IMU that contradicts the others.
 
 mod averages;
+mod both;
 mod excess;
 mod missing;
+pub mod moving;
 mod noise_meter;
 mod rest;
 mod several;
@@ -305,8 +307,10 @@ use excess::check_most_noise;
 use noise_meter::NoiseMeter;
 use rest::{HEARD_ENOUGH, Rest, beyond_doubt};
 
+pub use both::SelfAlignment;
 pub use excess::ExcessNoise;
 pub use missing::{HiddenMovement, Missing, NotAligned, SensorProblem};
+pub use moving::{MovingAlignment, MovingAlignmentConfig};
 pub use several::{Aligner, RedundantAlignment, RedundantStart};
 
 /// How old the newest IMU data may be, so that the vehicle is still said to stand.
@@ -468,15 +472,7 @@ impl AlignmentConfig {
         self.heading_from.check()?;
         self.position_from.check()?;
         check_most_noise(self.most_noise)?;
-        let named = [
-            (self.biases.accel.value, "accelerometer bias sigma"),
-            (self.biases.gyro.value, "gyroscope bias sigma"),
-            (self.biases.baro.value, "barometer bias sigma"),
-            (self.biases.mag.value, "magnetometer bias sigma"),
-        ];
-        named
-            .into_iter()
-            .try_for_each(|(deviation, what)| check_zero_or_more(deviation, what))
+        self.biases.check()
     }
 }
 

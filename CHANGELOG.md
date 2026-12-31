@@ -41,12 +41,15 @@ these crates start at 0.7.0.
 - `BlockSigmas::starts_from_a_fix`, for a start at the position of a GNSS fix.
 - `HeadingOrigin::EarthRate`: an `Alignment` finds north from the rotation of the Earth, if the gyroscope is good enough, and
   says so if it isn't.
+- `MovingAlignment`: the start of a vehicle that moves, from GNSS velocities and the IMU. It needs no first guess of the roll, the
+  pitch or the heading.
+- `SelfAlignment`: an `Alignment` and a `MovingAlignment` in one, for a vehicle that may stand or move.
 - `settings::EstimatorSettings` has every number that the filter of a config works with, defaults and data sheets included, for a
   program that builds the same filter on a vehicle.
 
 ### Changed
 
-- **Breaking:** `HeadingOrigin` has the new variant `EarthRate`.
+- **Breaking:** `HeadingOrigin` has the new variant `EarthRate`, and `SensorProblem` has `DisagreesOnVelocity`.
 - The crates use `estimate` 0.6.2. The longest step of the navigation takes about half the instructions and half the
   stack.
 - **Breaking:** a log with odometry gives an `Ins` other results than before, because the speeds were reported as
