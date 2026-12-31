@@ -1,33 +1,41 @@
-//! An INS whose filter carries an [error budget](strapdown::estimate::budget) along: how much of its covariance each source
-//! of error has caused.
+//! An INS that also knows the error that its filter [really makes](strapdown::estimate::budget::TrueCovariance), and which source has caused how
+//! much of it.
+
+use std::sync::Arc;
 
 use strapdown::estimate::FilterError;
-use strapdown::estimate::budget::ErrorBudget;
-use strapdown::estimate::covariance::Covariance as _;
+use strapdown::estimate::budget::TrueCovariance;
 use strapdown::estimate::filter::{Filter, InflateObserved, Predict, Update};
 use strapdown::estimate::gaussian::{Ekf, GaussianReport};
-use strapdown::estimate::model::{GaussianMeasurement, GaussianProcess, MeasurementModel};
-use strapdown::nalgebra::{Const, Matrix3, SMatrix};
-use strapdown::uom::si::f64::Angle;
+use strapdown::estimate::manifold::so2::So2;
+use strapdown::estimate::model::{GaussianMeasurement, GaussianProcess, LinearizeMeasurement, MeasurementModel};
+use strapdown::nalgebra::{Const, Matrix1, Matrix2, Matrix3, SMatrix};
+use strapdown::uom::si::f64::{Angle, Length};
+use strapdown::uom::si::length;
 use strapdown::{
-    AccelBiasWalk, AccelNoise, AirspeedModel, BaroBiasWalk, BaroModel, BodySpeedModel, CalibrationSigmas, Estimator,
-    Geodetic, GravityModel, GroundPositionModel, GroundVelocityModel, GyroBiasWalk, GyroNoise, InsConfig, InsFilter,
-    InsNoise, MagBiasWalk, MagModel, Motion, NavError, NavSolution, NavState, PositionModel, RestModel, SideslipModel,
-    StartState, StateBlock, VelocityModel, WindWalk,
+    AccelBiasWalk, AccelNoise, AirspeedModel, BaroBiasWalk, BaroModel, BlockNoise, BlockSigmas, BodySpeedModel,
+    CalibrationSigmas, Ecef, Estimator, GaussMarkov, Geodetic, GravityModel, GroundPositionModel, GroundVelocityModel,
+    GyroBiasWalk, GyroNoise, InsConfig, InsFilter, InsNoise, MagBiasWalk, MagModel, MagneticField, Motion, NavError,
+    NavSolution, NavState, PositionModel, RestModel, SideslipModel, StartSigmas, StartState, StateBlock, Vec3,
+    VelocityModel, WindWalk, blocks,
 };
 
 use super::{Search, search};
 use crate::config::{Date, EstimatorConfig, EstimatorKind};
+use crate::scenario::TrueErrors;
 
-/// Room for the sources of a budget: up to 11 at the start, 7 of the process, 9 of the measurements, and the rejections.
-const SOURCES: usize = 28;
+/// Room for the sources of an error: up to 12 at the start, 7 of the process, 9 of the measurements, and the lasting error of the fixes.
+const SOURCES: usize = 32;
 
-/// What a rejected measurement adds: the filter grows less sure of what was measured.
-const REJECTIONS: &str = "rejected measurements";
-/// What the solution states on top of the covariance of the filter.
+/// The error of the fixes that lasts.
 const LASTING: &str = "lasting GNSS error";
 
-/// The part that one source of error has in the covariances of a solution, along north, east and down and in SI units.
+/// The true state of a vehicle whose sensors have no errors but noise and biases.
+const FEW_BLOCKS: u32 = blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::BARO_BIAS | blocks::MAG_BIAS | blocks::WIND;
+/// That of a vehicle whose IMU is also scaled and turned, and whose fixes are off for longer than one.
+const ALL_BLOCKS: u32 = FEW_BLOCKS | blocks::IMU_CALIBRATION | blocks::GNSS_ERROR;
+
+/// The part that one source has in the real error of a solution: covariances along north, east and down and in SI units.
 #[derive(Clone, Debug)]
 pub(crate) struct Share {
     pub(crate) source: &'static str,
@@ -36,9 +44,9 @@ pub(crate) struct Share {
     pub(crate) attitude: Matrix3<f64>,
 }
 
-/// An INS that knows its error budget.
+/// An INS that knows where its errors come from.
 pub(crate) trait BudgetedIns: Estimator {
-    /// The share of each source. Together they are the covariances of the [solution](Estimator::solution).
+    /// The share of each source in the error that the filter really makes.
     ///
     /// # Errors
     ///
@@ -46,57 +54,96 @@ pub(crate) trait BudgetedIns: Estimator {
     fn shares(&self) -> Result<Vec<Share>, NavError>;
 }
 
-/// An EKF with its budget.
+/// An EKF of `N` states with the covariance of its real error, for a truth of `TN` states: those of the blocks `TB`.
 #[derive(Clone, Debug)]
-struct Budgeted<const E: usize, const N: usize> {
+struct Budgeted<const E: usize, const N: usize, const TE: usize, const TN: usize, const TB: u32> {
     filter: Ekf<NavState<f64, E, N>>,
-    budget: Box<ErrorBudget<f64, Const<N>, SOURCES>>,
+    real: Box<TrueCovariance<NavState<f64, E, N>, NavState<f64, TE, TN, TB>, SOURCES>>,
+    truth: Arc<TrueErrors>,
 }
 
-impl<const E: usize, const N: usize> Budgeted<E, N> {
-    fn new(start: &StartState, calibration: &CalibrationSigmas) -> Result<Self, NavError> {
+impl<const E: usize, const N: usize, const TE: usize, const TN: usize, const TB: u32> Budgeted<E, N, TE, TN, TB> {
+    fn new(start: &StartState, calibration: &CalibrationSigmas, truth: Arc<TrueErrors>) -> Result<Self, NavError> {
         let filter = super::ekf(start, calibration)?;
-        let mut budget = Box::new(ErrorBudget::new([])?);
-        for (source, share) in shares_at_start::<E, N>(start, calibration)? {
-            add(&mut budget, source, &share)?;
+        let shares = shares_at_start::<TE, TN, TB>(&true_start(start, &truth), &truth)?;
+        let real = Box::new(TrueCovariance::new(shares)?);
+        Ok(Self { filter, real, truth })
+    }
+
+    /// The true state, where the filter believes to be. In a run without errors that is where the vehicle is.
+    fn true_state(&self) -> NavState<f64, TE, TN, TB> {
+        let NavState {
+            position,
+            velocity,
+            attitude,
+            ..
+        } = *self.filter.belief().mean();
+        NavState::new(position, velocity, attitude)
+    }
+}
+
+/// `start` with the real uncertainty of the biases.
+fn true_start(start: &StartState, truth: &TrueErrors) -> StartState {
+    StartState {
+        sigmas: StartSigmas {
+            accel_bias: truth.imu.accel_bias,
+            gyro_bias: truth.imu.gyro_bias,
+            baro_bias: truth.baro_bias,
+            mag_bias: truth.mag_bias,
+            ..start.sigmas
+        },
+        ..*start
+    }
+}
+
+/// `share`, with the rows and the columns of the lasting error scaled from a deviation of 1 m to the real ones.
+fn with_real_lasting_error<const TE: usize, const TN: usize, const TB: u32>(
+    mut share: SMatrix<f64, TN, TN>,
+    truth: &TrueErrors,
+) -> SMatrix<f64, TN, TN> {
+    let states = NavState::<f64, TE, TN, TB>::layout().states();
+    let of_error = states.filter(|state| state.block == StateBlock::GnssError);
+    for (state, variance) in of_error.zip(&truth.lasting) {
+        if let Some(element) = share.get_mut((state.index, state.index)) {
+            *element *= variance;
         }
-        Ok(Self { filter, budget })
     }
+    share
 }
 
-/// Adds `share`, unless it is nothing: a source that never does anything takes no place.
-fn add<const N: usize>(
-    budget: &mut ErrorBudget<f64, Const<N>, SOURCES>,
-    source: &'static str,
-    share: &SMatrix<f64, N, N>,
-) -> Result<(), FilterError> {
-    if share.amax() > 0.0 {
-        budget.add(source, share)?;
-    }
-    Ok(())
+/// The shares that are more than nothing: a source that never does anything takes no place.
+fn without_empty<const TN: usize>(
+    shares: impl IntoIterator<Item = (&'static str, SMatrix<f64, TN, TN>)>,
+) -> impl Iterator<Item = (&'static str, SMatrix<f64, TN, TN>)> {
+    shares.into_iter().filter(|(_, share)| share.amax() > 0.0)
 }
 
-/// What each block of the state adds to the covariance at the start. The attitude has two sources: the tilt and the heading.
-fn shares_at_start<const E: usize, const N: usize>(
+/// What each block of the true state adds to the covariance at the start. The attitude has two sources: the tilt and the heading.
+fn shares_at_start<const TE: usize, const TN: usize, const TB: u32>(
     start: &StartState,
-    calibration: &CalibrationSigmas,
-) -> Result<Vec<(&'static str, SMatrix<f64, N, N>)>, NavError> {
-    let whole: SMatrix<f64, N, N> = start.covariance_with(calibration)?;
+    truth: &TrueErrors,
+) -> Result<Vec<(&'static str, SMatrix<f64, TN, TN>)>, NavError> {
+    let blocks = BlockSigmas {
+        calibration: truth.imu.calibration,
+        gnss_error: Length::new::<length::meter>(1.0),
+        ..BlockSigmas::default()
+    };
+    let covariance = |start: &StartState| start.covariance_with_blocks::<f64, TN, TB>(&blocks);
+    let whole = with_real_lasting_error::<TE, TN, TB>(covariance(start)?, truth);
     let mut without_heading = *start;
     without_heading.sigmas.heading = Angle::default();
-    let without_heading: SMatrix<f64, N, N> = without_heading.covariance_with(calibration)?;
+    let without_heading = covariance(&without_heading)?;
+    let layout = NavState::<f64, TE, TN, TB>::layout();
     // The blocks are independent of each other at the start, so the rows of a block have all of it.
-    let rows_of = |matrix: &SMatrix<f64, N, N>, wanted: StateBlock| {
-        let mut share = SMatrix::<f64, N, N>::zeros();
-        for state in NavState::<f64, E, N>::layout().states() {
-            if state.block == wanted {
-                share.set_row(state.index, &matrix.row(state.index));
-            }
+    let rows_of = |matrix: &SMatrix<f64, TN, TN>, wanted: StateBlock| {
+        let mut share = SMatrix::<f64, TN, TN>::zeros();
+        for state in layout.states().filter(|state| state.block == wanted) {
+            share.set_row(state.index, &matrix.row(state.index));
         }
         share
     };
     let mut shares = Vec::new();
-    for state in NavState::<f64, E, N>::layout().states() {
+    for state in layout.states() {
         let source = name_at_start(state.block);
         if shares.iter().any(|(name, _)| *name == source) {
             continue;
@@ -109,7 +156,7 @@ fn shares_at_start<const E: usize, const N: usize>(
             shares.push((source, rows_of(&whole, state.block)));
         }
     }
-    Ok(shares)
+    Ok(without_empty(shares).collect())
 }
 
 /// What the uncertainty of `block` at the start is called.
@@ -122,13 +169,13 @@ const fn name_at_start(block: StateBlock) -> &'static str {
         StateBlock::GyroBias => "gyroscope bias at the start",
         StateBlock::BaroBias => "barometer bias at the start",
         StateBlock::MagBias => "magnetometer bias at the start",
-        StateBlock::Wind => "wind at the start",
+        StateBlock::GnssError => LASTING,
         other => other.name(),
     }
 }
 
 /// `noise` as the sum of its sources, each with nothing of the others.
-const fn sources_of(noise: &InsNoise) -> [(&'static str, InsNoise); 7] {
+fn sources_of(noise: &InsNoise) -> [(&'static str, InsNoise); 7] {
     let none = InsNoise {
         accel: AccelNoise::from_si(0.0),
         gyro: GyroNoise::from_si(0.0),
@@ -137,7 +184,13 @@ const fn sources_of(noise: &InsNoise) -> [(&'static str, InsNoise); 7] {
         baro_bias: BaroBiasWalk::from_si(0.0),
         mag_bias: MagBiasWalk::from_si(0.0),
         wind: WindWalk::from_si(0.0),
-        blocks: noise.blocks,
+        blocks: BlockNoise {
+            gnss_error: GaussMarkov {
+                deviation: Length::default(),
+                ..noise.blocks.gnss_error
+            },
+            ..noise.blocks
+        },
     };
     let InsNoise {
         accel,
@@ -146,7 +199,7 @@ const fn sources_of(noise: &InsNoise) -> [(&'static str, InsNoise); 7] {
         gyro_bias,
         baro_bias,
         mag_bias,
-        wind,
+        blocks,
         ..
     } = *noise;
     [
@@ -156,11 +209,13 @@ const fn sources_of(noise: &InsNoise) -> [(&'static str, InsNoise); 7] {
         ("gyroscope bias walk", InsNoise { gyro_bias, ..none }),
         ("barometer bias walk", InsNoise { baro_bias, ..none }),
         ("magnetometer bias walk", InsNoise { mag_bias, ..none }),
-        ("wind walk", InsNoise { wind, ..none }),
+        (LASTING, InsNoise { blocks, ..none }),
     ]
 }
 
-impl<const E: usize, const N: usize> Filter for Budgeted<E, N> {
+impl<const E: usize, const N: usize, const TE: usize, const TN: usize, const TB: u32> Filter
+    for Budgeted<E, N, TE, TN, TB>
+{
     type State = NavState<f64, E, N>;
     type Belief = <Ekf<NavState<f64, E, N>> as Filter>::Belief;
 
@@ -169,20 +224,26 @@ impl<const E: usize, const N: usize> Filter for Budgeted<E, N> {
     }
 }
 
-impl<const E: usize, const N: usize> Predict<InsNoise> for Budgeted<E, N> {
+impl<const E: usize, const N: usize, const TE: usize, const TN: usize, const TB: u32> Predict<InsNoise>
+    for Budgeted<E, N, TE, TN, TB>
+{
     fn predict(&mut self, noise: &InsNoise, motion: &Motion) -> Result<(), FilterError> {
-        let mean = self.filter.belief().mean();
-        let noises = sources_of(noise).map(|(source, one)| (source, one.process_noise(mean, motion)));
-        let noises = noises.into_iter().filter(|(_, share)| share.amax() > 0.0);
-        self.budget.predict(&self.filter, noise, motion, noises)?;
+        let (state, truth) = (self.true_state(), &*self.truth);
+        let noises = sources_of(&truth.noise).map(|(source, one)| {
+            let added = one.process_noise(&state, motion);
+            (source, with_real_lasting_error::<TE, TN, TB>(added, truth))
+        });
+        self.real.predict(&state, &truth.noise, motion, without_empty(noises))?;
         self.filter.predict(noise, motion)
     }
 }
 
-/// Updates with these models, each of which has so many numbers and a noise of this name.
+/// What the sensor behind a model really is: the model that is right for the true state, and the covariance of its noise.
 macro_rules! updates {
-    ($($model:ident, $numbers:literal: $source:literal;)*) => {$(
-        impl<const E: usize, const N: usize> Update<$model<f64>> for Budgeted<E, N> {
+    ($($model:ident, $numbers:literal: $source:literal, $sensor:expr;)*) => {$(
+        impl<const E: usize, const N: usize, const TE: usize, const TN: usize, const TB: u32> Update<$model<f64>>
+            for Budgeted<E, N, TE, TN, TB>
+        {
             type Report = GaussianReport<f64, Const<$numbers>>;
 
             fn update(
@@ -190,51 +251,131 @@ macro_rules! updates {
                 model: &$model<f64>,
                 measured: &<$model<f64> as MeasurementModel<NavState<f64, E, N>>>::Z,
             ) -> Result<Self::Report, FilterError> {
+                let state = self.true_state();
+                let told: SMatrix<f64, $numbers, $numbers> = model.measurement_noise(&state);
+                let (sensor, noise) = $sensor(&*self.truth, &state, model, told);
                 let before = self.filter.clone();
-                let noise = model.measurement_noise(before.belief().mean());
                 let report = self.filter.update(model, measured)?;
-                self.budget
-                    .update(&before, &self.filter, model, [($source, noise)])?;
+                self.real
+                    .update((&before, &self.filter, model), (&state, &sensor), [($source, noise)])?;
                 Ok(report)
             }
         }
 
-        impl<const E: usize, const N: usize> InflateObserved<$model<f64>> for Budgeted<E, N> {
+        /// The filter gets less sure of what was measured. Its error stays what it was.
+        impl<const E: usize, const N: usize, const TE: usize, const TN: usize, const TB: u32>
+            InflateObserved<$model<f64>> for Budgeted<E, N, TE, TN, TB>
+        {
             fn inflate_observed(&mut self, model: &$model<f64>, factor: f64) -> Result<(), FilterError> {
-                let before = self.filter.belief().covariance().dense();
-                self.filter.inflate_observed(model, factor)?;
-                let added = self.filter.belief().covariance().dense() - before;
-                add(&mut self.budget, REJECTIONS, &added)
+                self.filter.inflate_observed(model, factor)
             }
         }
     )*};
 }
 
 updates! {
-    PositionModel, 3: "GNSS position noise";
-    GroundPositionModel, 2: "GNSS position noise";
-    VelocityModel, 3: "GNSS velocity noise";
-    GroundVelocityModel, 2: "GNSS velocity noise";
-    BaroModel, 1: "barometer noise";
-    MagModel, 1: "magnetometer noise";
-    AirspeedModel, 1: "airspeed noise";
-    SideslipModel, 1: "sideslip that is assumed";
-    BodySpeedModel, 1: "speed noise";
-    GravityModel, 3: "acceleration that is assumed";
-    RestModel, 6: "IMU noise at rest";
+    PositionModel, 3: "GNSS position noise", |truth, state, model: &_, told| (*model, fix_noise(truth, state, 0, told));
+    GroundPositionModel, 2: "GNSS position noise", |truth, _, model: &_, told| (*model, ground_noise(truth, 0, told));
+    VelocityModel, 3: "GNSS velocity noise", |truth, state, model: &_, told| (*model, fix_noise(truth, state, 1, told));
+    GroundVelocityModel, 2: "GNSS velocity noise", |truth, _, model: &_, told| (*model, ground_noise(truth, 1, told));
+    BaroModel, 1: "barometer noise", as_told;
+    MagModel, 1: "magnetometer noise", |truth, state, model: &_, _| TrueMagnetometer::new(truth, state, model);
+    AirspeedModel, 1: "airspeed noise", as_told;
+    SideslipModel, 1: "sideslip that is assumed", as_told;
+    BodySpeedModel, 1: "speed noise", as_told;
+    GravityModel, 3: "acceleration that is assumed", as_told;
+    RestModel, 6: "IMU noise at rest", as_told;
 }
 
-impl<const E: usize, const N: usize> BudgetedIns for Search<Budgeted<E, N>, E, N>
+/// For a sensor that is what the filter was told.
+const fn as_told<X, H: Copy, R>(_truth: &TrueErrors, _state: &X, model: &H, told: R) -> (H, R) {
+    (*model, told)
+}
+
+/// The real noise of a position, which is number 0, or of a velocity, number 1, along the axes of the Earth. It is as `told` if only the
+/// receiver knows.
+fn fix_noise<const TE: usize, const TN: usize, const TB: u32>(
+    truth: &TrueErrors,
+    state: &NavState<f64, TE, TN, TB>,
+    which: usize,
+    told: Matrix3<f64>,
+) -> Matrix3<f64> {
+    let variances = truth.fix.as_ref().and_then(|fix| fix.get(which));
+    let along_ned = variances.zip(Geodetic::from_ecef(&state.position).ok());
+    along_ned.map_or(told, |(variances, place)| {
+        let turn = place.ned_to_ecef().raw().to_rotation_matrix().into_inner();
+        turn * Matrix3::from_diagonal(variances) * turn.transpose()
+    })
+}
+
+/// As [`fix_noise`], along north and east.
+fn ground_noise(truth: &TrueErrors, which: usize, told: Matrix2<f64>) -> Matrix2<f64> {
+    let variances = truth.fix.as_ref().and_then(|fix| fix.get(which));
+    variances.map_or(told, |variances| Matrix2::from_diagonal(&variances.xy()))
+}
+
+/// The magnetometer as it is. The [`MagModel`] of a filter leaves out on purpose that an error in its tilt turns the reading, too.
+struct TrueMagnetometer {
+    model: MagModel<f64>,
+    /// The field along the axes of the Earth.
+    field: Vec3<Ecef, MagneticField>,
+}
+
+impl TrueMagnetometer {
+    fn new<const TE: usize, const TN: usize, const TB: u32>(
+        truth: &TrueErrors,
+        state: &NavState<f64, TE, TN, TB>,
+        model: &MagModel<f64>,
+    ) -> (Self, Matrix1<f64>) {
+        let (field, noise) = truth.field;
+        let to_ecef = Geodetic::from_ecef(&state.position).map(|place| place.ned_to_ecef());
+        let sensor = Self {
+            model: *model,
+            field: to_ecef.map_or_else(|_| Vec3::zeros(), |to_ecef| to_ecef * field),
+        };
+        let deviation = noise / field.si().xy().norm();
+        (sensor, Matrix1::new(deviation * deviation))
+    }
+}
+
+impl<const TE: usize, const TN: usize, const TB: u32> MeasurementModel<NavState<f64, TE, TN, TB>> for TrueMagnetometer {
+    type Z = So2<f64>;
+}
+
+impl<const TE: usize, const TN: usize, const TB: u32> GaussianMeasurement<NavState<f64, TE, TN, TB>>
+    for TrueMagnetometer
+{
+    fn observe(&self, state: &NavState<f64, TE, TN, TB>) -> So2<f64> {
+        let bias = state.mag_bias().unwrap_or_else(Vec3::zeros);
+        let reading = state.attitude.inverse() * self.field + bias;
+        self.model
+            .measured_turn(reading)
+            .unwrap_or_else(|| So2::from_radians(0.0))
+    }
+
+    fn measurement_noise(&self, _state: &NavState<f64, TE, TN, TB>) -> Matrix1<f64> {
+        Matrix1::zeros()
+    }
+}
+
+impl<const TE: usize, const TN: usize, const TB: u32> LinearizeMeasurement<NavState<f64, TE, TN, TB>>
+    for TrueMagnetometer
+{
+}
+
+impl<const E: usize, const N: usize, const TE: usize, const TN: usize, const TB: u32> BudgetedIns
+    for Search<Budgeted<E, N, TE, TN, TB>, E, N>
 where
-    Budgeted<E, N>: InsFilter<f64, E, N>,
+    Budgeted<E, N, TE, TN, TB>: InsFilter<f64, E, N>,
 {
     fn shares(&self) -> Result<Vec<Share>, NavError> {
         let to_ned = Geodetic::from_ecef(&self.solution().position)?.ned_to_ecef().inverse();
         let turn = to_ned.raw().to_rotation_matrix().into_inner();
-        let along_ned = |covariance: &SMatrix<f64, N, N>, first| {
+        let along_ned = |covariance: &SMatrix<f64, TN, TN>, first| {
             turn * covariance.fixed_view::<3, 3>(first, first) * turn.transpose()
         };
-        let mut shares: Vec<_> = (self.best().filter().budget.shares())
+        let shares = self.best().filter().real.budget().shares();
+        let mut shares: Vec<_> = shares
             .map(|(source, covariance)| Share {
                 source,
                 position: along_ned(covariance, 0),
@@ -242,15 +383,6 @@ where
                 attitude: along_ned(covariance, 6),
             })
             .collect();
-        let lasting = self.lasting_position_error().map(|deviation| deviation.value);
-        if lasting.iter().any(|deviation| *deviation > 0.0) {
-            shares.push(Share {
-                source: LASTING,
-                position: Matrix3::from_diagonal(&lasting.map(|deviation| deviation * deviation).into()),
-                velocity: Matrix3::zeros(),
-                attitude: Matrix3::zeros(),
-            });
-        }
         if self.is_searching() {
             shares.push(other_headings(&self.solution(), &self.best().solution()));
         }
@@ -277,7 +409,8 @@ fn more_than_nothing(difference: Matrix3<f64>) -> Matrix3<f64> {
     parts.recompose()
 }
 
-/// The INS that `config` asks for, as [`AnyIns::new`](super::AnyIns::new) makes it, with a budget.
+/// The INS that `config` asks for, as [`AnyIns::new`](super::AnyIns::new) makes it, with the error that it really makes if the sensors
+/// have the errors of `truth`.
 ///
 /// # Errors
 ///
@@ -286,32 +419,44 @@ pub(crate) fn budgeted(
     config: &EstimatorConfig,
     start: &StartState,
     date: Option<Date>,
+    truth: &Arc<TrueErrors>,
 ) -> Result<Box<dyn BudgetedIns>, NavError> {
     if config.kind != EstimatorKind::Ekf {
         return Err(NavError::Invalid {
-            what: "kind: only an `ekf` can say where its uncertainty comes from",
+            what: "kind: only an `ekf` can say where its errors come from",
         });
     }
     let ins_config = super::ins_config(config, start, date)?;
     let start = super::start_for(config, start)?;
     let has_two = config.baro || config.mag;
     match (config.imu_calibration, config.airspeed, has_two) {
-        (false, false, false) => boxed::<0, 15>(config, &start, ins_config),
-        (false, false, true) => boxed::<4, 19>(config, &start, ins_config),
-        (false, true, _) => boxed::<6, 21>(config, &start, ins_config),
-        (true, false, false) => boxed::<18, 33>(config, &start, ins_config),
-        (true, false, true) => boxed::<22, 37>(config, &start, ins_config),
-        (true, true, _) => boxed::<24, 39>(config, &start, ins_config),
+        (false, false, false) => boxed::<0, 15>(config, &start, ins_config, truth),
+        (false, false, true) => boxed::<4, 19>(config, &start, ins_config, truth),
+        (false, true, _) => boxed::<6, 21>(config, &start, ins_config, truth),
+        (true, false, false) => boxed::<18, 33>(config, &start, ins_config, truth),
+        (true, false, true) => boxed::<22, 37>(config, &start, ins_config, truth),
+        (true, true, _) => boxed::<24, 39>(config, &start, ins_config, truth),
     }
 }
 
+/// With as few true states as will do, because they cost the most time.
 fn boxed<const E: usize, const N: usize>(
     config: &EstimatorConfig,
     start: &StartState,
     ins_config: InsConfig,
+    truth: &Arc<TrueErrors>,
 ) -> Result<Box<dyn BudgetedIns>, NavError>
 where
-    Budgeted<E, N>: InsFilter<f64, E, N>,
+    Budgeted<E, N, 6, 21, FEW_BLOCKS>: InsFilter<f64, E, N>,
+    Budgeted<E, N, 27, 42, ALL_BLOCKS>: InsFilter<f64, E, N>,
 {
-    Ok(Box::new(search(config, start, ins_config, Budgeted::<E, N>::new)?))
+    Ok(if config.imu_calibration || truth.has_more_than_biases() {
+        Box::new(search(config, start, ins_config, |start, calibration| {
+            Budgeted::<E, N, 27, 42, ALL_BLOCKS>::new(start, calibration, Arc::clone(truth))
+        })?)
+    } else {
+        Box::new(search(config, start, ins_config, |start, calibration| {
+            Budgeted::<E, N, 6, 21, FEW_BLOCKS>::new(start, calibration, Arc::clone(truth))
+        })?)
+    })
 }

@@ -23,6 +23,8 @@ these crates start at 0.7.0.
 - `blocks::GNSS_DELAY`: a state for the delay of the GNSS receiver.
 - `OutsideBlock` and `blocks::outside`: a crate can bring states of its own with its measurement.
 - `strapdown budget` says from one run how large the errors are and which source causes how much of them.
+- `strapdown budget` finds the real error of an estimator that was told wrong numbers, and `--sweep` tries several
+  values of one.
 
 ### Changed
 

@@ -23,7 +23,7 @@ use strapdown_cli::parts::{Parts, PartsReport};
 use strapdown_cli::replay::{Summary, run, summary_table};
 use strapdown_cli::scenario::Scenario;
 use strapdown_cli::setup::{REPLAY_TEMPLATE, SetupError, write_new};
-use strapdown_cli::simulation::{Batch, BatchReport, BudgetReport, error_budget, repeat, simulate};
+use strapdown_cli::simulation::{Batch, BatchReport, BudgetReport, error_budget, repeat, simulate, sweep_budget};
 use strapdown_cli::states::{self, FilterReport};
 
 /// Inertial navigation from recorded IMU and GNSS data.
@@ -74,15 +74,9 @@ enum Command {
     Simulate(SimulateArguments),
     /// Say how large the errors of a simulated scenario will be, and which source causes how much of them.
     ///
-    /// It takes a scenario for `simulate`, and one run without errors in place of many with them. The numbers are what the estimators state:
-    /// they are right if the config tells each estimator the truth about its sensors.
-    Budget {
-        /// The TOML file of the scenario.
-        scenario: PathBuf,
-        /// Also write the shares at every moment to this file, replacing any file there.
-        #[arg(long, value_name = "FILE.json")]
-        json: Option<PathBuf>,
-    },
+    /// It takes a scenario for `simulate`, and one run without errors in place of many with them. Beside the error that each
+    /// estimator really makes is what it says itself, which differs if the config tells it wrong numbers or it lacks states.
+    Budget(BudgetArguments),
     /// List the sensors that a config can name, with their rates, ranges and noise, and where the numbers are from.
     ///
     /// A dash stands for a number that the datasheet or the file of the part doesn't state.
@@ -269,6 +263,32 @@ struct SimulateArguments {
 }
 
 #[derive(Debug, Args)]
+struct BudgetArguments {
+    /// The TOML file of the scenario.
+    scenario: PathBuf,
+    /// Do it for each of these values of one number, and print the errors at the end of the run. A key in `estimator` is that of every
+    /// estimator.
+    #[arg(long, value_name = "SECTION.KEY=NUMBER,...", value_parser = values_of_a_key)]
+    sweep: Option<(String, Vec<f64>)>,
+    /// Also write the shares at every moment to this file, replacing any file there.
+    #[arg(long, value_name = "FILE.json")]
+    json: Option<PathBuf>,
+}
+
+/// The key and the numbers in a text such as `estimator.imu_noise_scale=1,2,5`.
+fn values_of_a_key(text: &str) -> Result<(String, Vec<f64>), String> {
+    let (key, numbers) = text
+        .split_once('=')
+        .ok_or("it needs a key and numbers, as in estimator.imu_noise_scale=1,2,5")?;
+    let number = |text: &str| match text.trim().parse::<f64>() {
+        Ok(number) if number.is_finite() => Ok(number),
+        _ => Err(format!("`{text}` is not a number")),
+    };
+    let numbers = numbers.split(',').map(number).collect::<Result<_, _>>()?;
+    Ok((key.trim().to_owned(), numbers))
+}
+
+#[derive(Debug, Args)]
 struct ImportArguments {
     /// What the recording is from.
     #[arg(long, value_enum)]
@@ -357,19 +377,33 @@ fn simulate_scenario(scenario: &Scenario, arguments: &SimulateArguments) -> Resu
     if let Some(seed) = arguments.seed {
         return Ok(repeat(scenario, seed, arguments.log.as_deref())?);
     }
-    let cores = || thread::available_parallelism().unwrap_or(NonZeroUsize::MIN);
     Ok(simulate(scenario, arguments.threads.unwrap_or_else(cores))?)
 }
 
-/// The error budget of each estimator of the scenario in the file `scenario`.
-fn budget(scenario: &Path, json: Option<&Path>) -> Result<Done, Box<dyn Error>> {
-    let scenario = Scenario::read(scenario)?;
-    let reports = error_budget(&scenario)?;
-    json.map_or(Ok(()), |json| write_json(json, &reports))?;
-    let tables: Vec<_> = reports.iter().map(BudgetReport::to_string).collect();
+fn cores() -> NonZeroUsize {
+    thread::available_parallelism().unwrap_or(NonZeroUsize::MIN)
+}
+
+/// The error budgets that `arguments` ask for.
+fn budget(arguments: &BudgetArguments) -> Result<Done, Box<dyn Error>> {
+    let scenario = Scenario::read(&arguments.scenario)?;
+    let json = arguments.json.as_deref();
+    let (results, reports) = if let Some((key, numbers)) = &arguments.sweep {
+        let mut sweep = sweep_budget(&arguments.scenario, key, numbers, cores())?;
+        json.map_or(Ok(()), |json| write_json(json, &sweep))?;
+        (sweep.to_string(), sweep.points.pop().map(|point| point.estimators))
+    } else {
+        let reports = error_budget(&scenario)?;
+        json.map_or(Ok(()), |json| write_json(json, &reports))?;
+        let tables: Vec<_> = reports.iter().map(BudgetReport::to_string).collect();
+        (tables.join("\n"), Some(reports))
+    };
+    // It is the same for every estimator.
+    let left_out = reports.and_then(|reports| reports.into_iter().next());
+    let left_out = left_out.map_or_default(|report| report.left_out);
     Ok(Done {
-        results: tables.join("\n"),
-        warnings: scenario.gaps(),
+        results,
+        warnings: scenario.gaps().into_iter().chain(left_out).collect(),
     })
 }
 
@@ -410,7 +444,7 @@ fn execute(command: &Command) -> Result<Done, Box<dyn Error>> {
                 warnings: scenario.gaps(),
             }
         }
-        Command::Budget { scenario, json } => budget(scenario, json.as_deref())?,
+        Command::Budget(arguments) => budget(arguments)?,
         Command::Replay { config } => {
             let config = ReplayConfig::read(config)?;
             let summaries = run(&config)?;

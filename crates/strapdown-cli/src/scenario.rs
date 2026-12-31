@@ -31,13 +31,16 @@
 
 pub(crate) mod physics;
 mod sensors;
+mod truth;
+
+pub(crate) use truth::TrueErrors;
 
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 use strapdown_physics::{BaroErrors, GnssErrors, MagErrors};
 
-use crate::config::{ConfigError, Date, EstimatorConfig, estimator_sections, read_file};
+use crate::config::{ConfigError, Date, EstimatorConfig, estimator_sections, read_file, read_file_with};
 
 use crate::parts::{ImuPart, optional_part, part};
 use crate::simulation::faults::Period;
@@ -523,6 +526,18 @@ impl Scenario {
     /// known. A [simulation](crate::simulation) checks the values.
     pub fn read(path: &Path) -> Result<Self, ConfigError> {
         read_file(path)
+    }
+
+    /// As [`read`](Self::read), with this `number` under `key`, whether the file has one there or not.
+    ///
+    /// A key is the names of the sections and that of the number, with dots between them, such as `sensors.gnss.delay_s`. A key in
+    /// `estimator` is that of every estimator.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`read`](Self::read), and a [`ConfigError`] if the file has no such section, or a section can't have such a key.
+    pub fn read_with(path: &Path, key: &str, number: f64) -> Result<Self, ConfigError> {
+        read_file_with(path, key, number)
     }
 
     /// Reads a scenario from `text`, which is what a scenario file has in it.

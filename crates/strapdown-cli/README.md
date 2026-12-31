@@ -395,8 +395,9 @@ too. The second makes one of them again, bit for bit, and writes its log.
 cargo run --release -p strapdown-cli -- budget examples/simulate.toml
 ```
 
-This says how large the errors will be and which source causes how much of them, from one run without errors. [The guide](../../docs/tool/budget.md)
-says when to believe it. `--json FILE.json` works here, too.
+This says how large the errors will be and which source causes how much of them, from one run without errors. Beside the real
+error is what the estimator states, which differs if the config tells it wrong numbers. `--sweep estimator.imu_noise_scale=1,2,5` tries several
+values of one number. [The guide](../../docs/tool/budget.md) says when to believe it. `--json FILE.json` works here, too.
 
 An unknown key is an error. These are all of them, and what they are if they are left out:
 

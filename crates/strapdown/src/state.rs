@@ -605,6 +605,42 @@ impl Groups {
         Some(place)
     }
 
+    /// Whether the scale errors of the accelerometer, or of the gyroscope, are there, and whether its misalignment is.
+    pub(crate) const fn calibration_parts_of(&self, gyroscope: bool) -> (bool, bool) {
+        let parts = if gyroscope {
+            self.calibration_parts >> 2
+        } else {
+            self.calibration_parts
+        };
+        (parts & 0b01 != 0, parts & 0b10 != 0)
+    }
+
+    /// How many blocks there are, with the three that are always there.
+    pub(crate) const fn blocks(&self) -> usize {
+        let places = [
+            self.accel_bias,
+            self.gyro_bias,
+            self.baro,
+            self.mag,
+            self.wind,
+            self.lever_arm,
+            self.gnss_error,
+            self.odometer_scale,
+            self.water_current,
+            self.gnss_delay,
+            self.outside,
+        ];
+        let mut count = 3_usize
+            .saturating_add(self.has_calibration_of(false) as usize)
+            .saturating_add(self.has_calibration_of(true) as usize);
+        let mut left = places.as_slice();
+        while let [place, others @ ..] = left {
+            count = count.saturating_add(place.is_some() as usize);
+            left = others;
+        }
+        count
+    }
+
     /// Whether some of the matrix of the accelerometer, or of the gyroscope, is a state.
     pub(crate) const fn has_calibration_of(&self, gyroscope: bool) -> bool {
         let parts = if gyroscope { 0b1100 } else { 0b0011 };

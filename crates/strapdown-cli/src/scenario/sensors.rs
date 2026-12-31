@@ -136,7 +136,7 @@ impl Scenario {
         Ok(interval)
     }
 
-    fn imu_errors(&self) -> Result<ImuErrors, NavError> {
+    pub(super) fn imu_errors(&self) -> Result<ImuErrors, NavError> {
         let (sensors, start) = (&self.sensors, &self.start);
         let scale = sensors.imu_noise_scale;
         if !(scale.is_finite() && scale > 0.0) {
@@ -170,7 +170,7 @@ impl Scenario {
         )
     }
 
-    fn gnss_errors(&self) -> Result<Option<GnssErrors>, NavError> {
+    pub(super) fn gnss_errors(&self) -> Result<Option<GnssErrors>, NavError> {
         let Some(gnss) = self.sensors.gnss else {
             return Ok(None);
         };
@@ -208,7 +208,7 @@ impl Scenario {
         })
     }
 
-    fn baro_errors(&self) -> Result<Option<BaroErrors>, NavError> {
+    pub(super) fn baro_errors(&self) -> Result<Option<BaroErrors>, NavError> {
         let Some(baro) = self.sensors.baro else {
             return Ok(None);
         };
@@ -243,7 +243,7 @@ impl Scenario {
         }
     }
 
-    fn mag_errors(&self) -> Result<Option<MagErrors>, NavError> {
+    pub(super) fn mag_errors(&self) -> Result<Option<MagErrors>, NavError> {
         let Some(mag) = self.sensors.mag else {
             return Ok(None);
         };
