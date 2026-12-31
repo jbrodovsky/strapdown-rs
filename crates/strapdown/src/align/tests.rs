@@ -11,14 +11,14 @@ use uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_densi
 
 use super::{
     Aligner, Alignment, AlignmentConfig, HeadingOrigin, HiddenMovement, Missing, PositionOrigin, RedundantAlignment,
-    SensorProblem, StatedHeading,
+    SensorProblem, StatedHeading, StatedPosition,
 };
 use crate::{
     AccelBiasWalk, AccelNoise, AngularRate, BaroBiasWalk, BaroSample, BiasSigmas, Body, Covariance, FixVelocity,
     Geodetic, GnssFix, GyroBiasWalk, GyroNoise, HeadingFix, ImuId, ImuIncrement, ImuTrouble, InsConfig, InsNoise,
-    LatitudeLongitude, LinearAcceleration, MagBiasWalk, MagSample, MagneticField, Micros, NavError, Ned, Position,
-    PositionFix, RollPitchHeading, Rot, SensorEvent, SensorSample, SourceId, SpareImuSample, StartState, Vec3,
-    WindWalk, earth_rate, gravity, standard_atmosphere,
+    LatitudeLongitude, LinearAcceleration, MagBiasWalk, MagSample, MagneticField, Micros, NavError, NavSolution, Ned,
+    Position, PositionFix, RollPitchHeading, Rot, SensorEvent, SensorSample, SourceId, SpareImuSample, StartState,
+    Vec3, WindWalk, earth_rate, gravity, standard_atmosphere,
 };
 
 fn degrees(number: f64) -> Angle {
@@ -1728,4 +1728,81 @@ fn an_imu_without_an_alignment_is_refused() {
         let refused = alignment.handle(&event(Micros(10_000), SensorSample::SpareImu(sample)));
         assert_eq!(refused, Err(NavError::Invalid { what: "imu number" }));
     }
+}
+
+/// As in a building, or under water.
+fn told_where_it_is(sigma: f64) -> PositionOrigin {
+    PositionOrigin::Stated(StatedPosition {
+        place: place(),
+        sigma: meters(sigma),
+    })
+}
+
+#[test]
+fn a_vehicle_without_any_source_of_positions_starts_where_it_is_said_to_be() {
+    let mut vehicle = Vehicle::leaning();
+    vehicle.works = |sample| !matches!(sample, SensorSample::Gnss(_));
+    let config = AlignmentConfig {
+        position_from: told_where_it_is(0.5),
+        ..config()
+    };
+    let mut alignment = Alignment::new(ins(), config).unwrap();
+    vehicle.measure(&mut alignment, 13);
+    let start = alignment.start(vehicle.time).unwrap();
+    assert!((start.position - place().to_ecef()).si().norm() < 1e-6, "{start:?}");
+    assert_near(start.sigmas.position.value, 0.5);
+    assert!((start.biases.baro - meters(30.0)).value.abs() < 1e-3, "{start:?}");
+}
+
+#[test]
+fn a_stated_place_has_to_have_a_deviation() {
+    let config = AlignmentConfig {
+        position_from: told_where_it_is(-1.0),
+        ..config()
+    };
+    let error = Alignment::new(ins(), config).unwrap_err();
+    assert!(error.to_string().contains("stated position sigma"), "{error}");
+}
+
+/// Nobody has said anew where it is, so the end of the run is all that is known.
+#[test]
+fn after_a_run_what_was_stated_goes_on_from_its_end() {
+    let heading = StatedHeading {
+        heading: degrees(10.0),
+        sigma: degrees(2.0),
+    };
+    let config = AlignmentConfig {
+        position_from: told_where_it_is(0.5),
+        heading_from: HeadingOrigin::Stated(heading),
+        ..config()
+    };
+    let mut alignment = Alignment::new(ins(), config).unwrap();
+    let mut vehicle = Vehicle::leaning();
+    let ended_at = place().to_ecef() + place().ned_to_ecef() * Vec3::north_east_down::<length::meter>(300.0, 0.0, 0.0);
+    let mut end = NavSolution {
+        time: Micros(0),
+        position: ended_at,
+        velocity: Vec3::zeros(),
+        attitude: place().ned_to_ecef() * Rot::from_roll_pitch_heading(vehicle.attitude),
+        accel_bias: Vec3::zeros(),
+        gyro_bias: Vec3::zeros(),
+        position_covariance: Covariance::from_standard_deviations::<length::meter>([3.0, 4.0, 2.0]),
+        velocity_covariance: Covariance::from_standard_deviations::<velocity::meter_per_second>([0.1; 3]),
+        attitude_covariance: Covariance::from_standard_deviations::<angle::degree>([0.5, 0.5, 6.0]),
+    };
+    alignment.start_over_after(&end);
+    vehicle.measure(&mut alignment, 13);
+    let start = alignment.start(vehicle.time).unwrap();
+    assert!((start.position - ended_at).si().norm() < 1e-3, "{start:?}");
+    assert_near(start.sigmas.position.value, 4.0);
+    assert!((start.sigmas.heading - degrees(6.0)).value.abs() < 1e-9, "{start:?}");
+
+    end.position_covariance = Covariance::from_standard_deviations::<length::meter>([f64::INFINITY; 3]);
+    alignment.start_over_after(&end);
+    vehicle.measure(&mut alignment, 13);
+    let missing = alignment.start(vehicle.time).unwrap_err();
+    assert_eq!(missing.reasons().collect::<Vec<_>>(), [Missing::RestartUncertainty]);
+    alignment.take_positions_from(told_where_it_is(4.0));
+    let start = alignment.start(vehicle.time).unwrap();
+    assert!(start.covariance::<f64, 15>().is_ok());
 }
