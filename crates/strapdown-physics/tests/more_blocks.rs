@@ -18,7 +18,7 @@ use strapdown::{
     LatitudeLongitude, MagBiasWalk, Micros, NavState, OdometrySample, Position, Reading, RollPitchHeading, SensorEvent,
     SensorSample, SourceId, StartBiases, StartSigmas, StartState, Vec3, WindWalk, blocks,
 };
-use strapdown_physics::{LocalMotion, PrescribedMotion, RollPitchHeadingRate, Trajectory};
+use strapdown_physics::{LocalMotion, PrescribedMotion, RollPitchHeadingRate, Trajectory, Weave};
 
 /// Both biases of the IMU, and of its calibration the scale errors of the gyroscope alone.
 const WITH_GYRO_SCALE: u32 = blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::GYRO_SCALE;
@@ -346,4 +346,54 @@ fn a_filter_with_a_state_for_the_scale_of_an_odometer_finds_it() {
         error.abs() < 3.0 * deviation,
         "off by {error} with a deviation of {deviation}"
     );
+}
+
+/// Both biases of the IMU, and the delay of the GNSS receiver.
+const WITH_DELAY: u32 = blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::GNSS_DELAY;
+
+/// Flies a weave with a receiver whose fixes are older by `delay` than their stamps say, and gives what the filter makes of
+/// the delay, its deviation, and how far the position is off, all in seconds and metres.
+fn with_a_late_receiver(delay: Micros) -> (f64, f64, f64) {
+    let motion = PrescribedMotion::new(origin(), Weave::default());
+    let start = start(&motion);
+    let mean: NavState<f64, 1, 16, WITH_DELAY> = start.mean_with_blocks();
+    let covariance = start
+        .covariance_with_blocks::<f64, 16, WITH_DELAY>(&BlockSigmas::default())
+        .unwrap();
+    let filter = Ekf::new(mean, Dense::new(covariance).unwrap()).unwrap();
+    let mut ins = Ins::new(filter, start.time, config()).unwrap();
+    for time in (0..=TWO_MINUTES).step_by(10_000).skip(1).map(Micros) {
+        let imu = SensorEvent {
+            measured_at: time,
+            available_at: time,
+            sample: SensorSample::Imu(motion.increment(time.since(IMU_INTERVAL).unwrap(), time)),
+        };
+        ins.handle(&imu, &mut |_| {}).unwrap();
+        if time.0.is_multiple_of(FIX_INTERVAL) {
+            let old = fix(&motion, time.since(delay).unwrap());
+            let stamped = SensorEvent {
+                measured_at: time,
+                available_at: time,
+                ..old
+            };
+            ins.handle(&stamped, &mut |_| {}).unwrap();
+        }
+    }
+    let off = ins.state().position - motion.truth(Micros(TWO_MINUTES)).position;
+    let deviation = ins.covariance()[(15, 15)].sqrt();
+    (ins.state().gnss_delay().unwrap().value, deviation, off.si().norm())
+}
+
+/// At 10 m/s, a delay of 80 ms puts each fix 0.8 m behind.
+#[test]
+fn a_filter_with_a_state_for_the_delay_of_the_receiver_finds_it() {
+    for delay in [0.0, 0.08] {
+        let micros = if delay > 0.0 { Micros(80_000) } else { Micros(0) };
+        let (found, deviation, off) = with_a_late_receiver(micros);
+        println!("{delay} s: found {found:.4} s with a deviation of {deviation:.4} s, the position is {off:.3} m off");
+        // The filter began with 0.05 s.
+        assert!(deviation < 0.005, "still unsure by {deviation} s");
+        assert!((found - delay).abs() < 0.002, "found {found} s for {delay} s");
+        assert!(off < 0.05, "{off} m off");
+    }
 }

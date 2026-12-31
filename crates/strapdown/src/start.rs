@@ -1,7 +1,7 @@
 //! Where a filter starts, and how sure it is of that.
 
 use nalgebra::{Matrix3, RealField, SMatrix, SVector};
-use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Ratio, Velocity};
+use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Ratio, Time, Velocity};
 use uom::si::{angle, ratio};
 
 use crate::error::check_zero_or_more;
@@ -344,6 +344,8 @@ pub struct BlockSigmas {
     /// Of the [current of the water](crate::NavState::water_current), along north and east. The default is 0.5 m/s, as that
     /// of [`BlockNoise::water_current`](crate::BlockNoise::water_current).
     pub water_current: Velocity,
+    /// Of the [delay of the GNSS receiver](crate::NavState::gnss_delay). The default is 0.05 s.
+    pub gnss_delay: Time,
 }
 
 impl Default for BlockSigmas {
@@ -354,6 +356,7 @@ impl Default for BlockSigmas {
             gnss_error: Length::new::<uom::si::length::meter>(1.5),
             odometer_scale: 0.02,
             water_current: Velocity::new::<uom::si::velocity::meter_per_second>(0.5),
+            gnss_delay: Time::new::<uom::si::time::second>(0.05),
         }
     }
 }
@@ -374,7 +377,8 @@ impl BlockSigmas {
         check_zero_or_more(self.gnss_lever_arm.value, "GNSS lever arm sigma")?;
         check_zero_or_more(self.gnss_error.value, "lasting GNSS error sigma")?;
         check_zero_or_more(self.odometer_scale, "odometer scale sigma")?;
-        check_zero_or_more(self.water_current.value, "water current sigma")
+        check_zero_or_more(self.water_current.value, "water current sigma")?;
+        check_zero_or_more(self.gnss_delay.value, "GNSS delay sigma")
     }
 }
 
@@ -514,6 +518,7 @@ impl StartState {
         let of_one = [
             (groups.baro, sigmas.baro_bias.value),
             (groups.odometer_scale, blocks.odometer_scale),
+            (groups.gnss_delay, blocks.gnss_delay.value),
         ];
         for (start, sigma) in of_one {
             let Some(start) = start else { continue };
@@ -560,7 +565,7 @@ impl StartState {
 mod tests {
     use estimate::manifold::Manifold;
     use nalgebra::{Matrix3, SMatrix, Vector3};
-    use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
+    use uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Time, Velocity};
     use uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, velocity};
 
     use super::{StartBiases, StartSigmas, StartState};
@@ -802,6 +807,27 @@ mod tests {
         };
         assert!((BlockSigmas::default().odometer_scale - 0.02).abs() < 1e-15);
         assert!((variance_with(0.05).unwrap() - 0.0025).abs() < 1e-15);
+        for wrong in [-0.01, f64::NAN] {
+            assert!(variance_with(wrong).is_err());
+        }
+    }
+
+    #[test]
+    fn the_delay_of_the_receiver_starts_as_unsure_as_it_is_said_to_be() {
+        use crate::{BlockSigmas, NavState, blocks};
+        const LIST: u32 = blocks::BARO_BIAS | blocks::GNSS_DELAY;
+        let start = start_at(place(45.0, 10.0, 100.0));
+        let mean: NavState<f64, 2, 11, LIST> = start.mean_with_blocks();
+        assert_eq!(mean.gnss_delay(), Some(Time::default()));
+        let variance_with = |seconds: f64| {
+            let sigmas = BlockSigmas {
+                gnss_delay: Time::new::<uom::si::time::second>(seconds),
+                ..BlockSigmas::default()
+            };
+            let covariance = start.covariance_with_blocks::<f64, 11, LIST>(&sigmas);
+            covariance.map(|covariance| covariance[(10, 10)])
+        };
+        assert!((variance_with(0.1).unwrap() - 0.01).abs() < 1e-15);
         for wrong in [-0.01, f64::NAN] {
             assert!(variance_with(wrong).is_err());
         }

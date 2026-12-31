@@ -9,6 +9,7 @@ use nalgebra::{Matrix3, RealField, SMatrix, Vector1, Vector2, Vector3};
 use uom::si::f64::{Length, MagneticFluxDensity, Time, Velocity};
 use uom::si::length::meter;
 use uom::si::magnetic_flux_density::tesla;
+use uom::si::time;
 
 use super::custom::{CustomMeasurement, CustomUpdate, Fused};
 use super::gates::{self, Decision, Gates};
@@ -18,12 +19,13 @@ use super::waiting::{Decisions, Measurement};
 use super::{InsConfig, LastingGnssError, own_position_covariance};
 use crate::airspeed::{has_airflow, true_airspeed};
 use crate::process::ImuNoise;
-use crate::state::{Groups, narrow};
+use crate::state::{Groups, narrow, sensor_errors};
 use crate::{
     AirspeedModel, AirspeedSample, AngularRate, BaroModel, BaroSample, Body, BodySpeedModel, Covariance, Ecef,
     EcefPoint, FixVelocity, Geodetic, GnssFix, GroundPositionModel, GroundVelocityModel, InsFilter, InsNoise,
-    LinearVelocity, MagModel, MagSample, Motion, NavError, NavState, Ned, Outcome, Position, PositionFix,
-    PositionModel, Reading, SideslipModel, Vec3, VelocityFix, VelocityModel, pressure_height,
+    LinearAcceleration, LinearVelocity, MagModel, MagSample, Motion, NavError, NavState, Ned, Outcome, Position,
+    PositionFix, PositionModel, Reading, SideslipModel, Vec3, VelocityFix, VelocityModel, earth_rate, gravity,
+    pressure_height,
 };
 
 /// `fix` with a position that is less sure along the way of a vehicle that has this `velocity`, because the time of the fix
@@ -97,6 +99,8 @@ pub struct GatedFilter<F, T, const E: usize, const N: usize> {
     pub(super) gates: Option<Gates<T>>,
     /// What the gyroscope read last.
     gyro_rate: Vec3<Body, AngularRate>,
+    /// What the accelerometer read over the last step, or zero before the first one.
+    specific_force: Vec3<Body, LinearAcceleration>,
     /// What the receiver stated of the fixes that the position follows, as standard deviations along north, east and down.
     pub(super) stated_by_receiver: [Length; 3],
 }
@@ -111,6 +115,7 @@ where
             filter,
             gates: config.gate.as_ref().map(Gates::new).transpose()?,
             gyro_rate: Vec3::zeros(),
+            specific_force: Vec3::zeros(),
             stated_by_receiver: [Length::default(); 3],
         })
     }
@@ -119,6 +124,9 @@ where
     pub(super) fn predict(&mut self, noise: &InsNoise, step: &Step) -> Result<(), FilterError> {
         self.filter.predict(&noise.with_imu(step.noise), &step.motion)?;
         self.gyro_rate = step.gyro_rate;
+        if step.motion.duration.value > 0.0 {
+            self.specific_force = step.motion.velocity / step.motion.duration;
+        }
         Ok(())
     }
 
@@ -216,11 +224,31 @@ where
         Ok(gates::update(&mut self.filter, gate, &model, &measurement)?)
     }
 
+    /// The acceleration of the vehicle relative to the Earth over the last step, with the errors of the IMU taken out as
+    /// [`mechanize`](crate::mechanize) does. It is zero before the first step, and for a filter that has no use for it because
+    /// it has no delay of the receiver.
+    fn acceleration(&self) -> Vec3<Ecef, LinearAcceleration> {
+        if Groups::chosen::<N, B>().gnss_delay.is_none() || self.specific_force == Vec3::zeros() {
+            return Vec3::zeros();
+        }
+        let state = self.filter.mean();
+        let coriolis = earth_rate().cross(state.velocity) * 2.0;
+        let over_a_second = Motion {
+            rotation: Vec3::zeros(),
+            velocity: self.specific_force * Time::new::<time::second>(1.0),
+            duration: Time::new::<time::second>(1.0),
+        };
+        let (_, error) = sensor_errors(&state, &over_a_second);
+        state.attitude * ((over_a_second.velocity - error) / over_a_second.duration) + gravity(&state.position)
+            - coriolis
+    }
+
     /// Updates the filter with the velocity of `fix`, if it has one and its gate doesn't reject it.
     fn update_velocity(&mut self, config: &InsConfig, fix: &GnssFix) -> Result<Option<Decision>, NavError> {
         let lever_arm = config.gnss_lever_arm;
         let rate = self.gyro_rate;
         let unmodeled = config.unmodeled_gnss_velocity;
+        let acceleration = self.acceleration();
         let decision = match &fix.velocity {
             FixVelocity::None => return Ok(None),
             FixVelocity::Ground {
@@ -229,14 +257,15 @@ where
                 covariance,
             } => {
                 let covariance = with_unmodeled(covariance, unmodeled);
-                let model = GroundVelocityModel::new(&covariance, lever_arm, rate);
+                let model = GroundVelocityModel::new(&covariance, lever_arm, rate).with_acceleration(acceleration);
                 let gate = self.gates.as_mut().map(|gates| &mut gates.ground_velocity);
                 let measurement = Vector2::new(north.value, east.value).map(narrow);
                 gates::update(&mut self.filter, gate, &model, &measurement)?
             }
             FixVelocity::Full { velocity, covariance } => {
                 let covariance = with_unmodeled(covariance, unmodeled);
-                let model = VelocityModel::new(&fix.position, &covariance, lever_arm, rate)?;
+                let model =
+                    VelocityModel::new(&fix.position, &covariance, lever_arm, rate)?.with_acceleration(acceleration);
                 let gate = self.gates.as_mut().map(|gates| &mut gates.velocity);
                 gates::update(&mut self.filter, gate, &model, &velocity.si().map(narrow))?
             }
@@ -407,5 +436,56 @@ where
 {
     fn estimate(&self) -> Result<NavState<T, E, N, B>, FilterError> {
         Ok(self.filter.mean())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use estimate::covariance::Dense;
+    use estimate::gaussian::Ekf;
+    use nalgebra::Matrix3;
+
+    use super::super::tests::{STEP, config, rest, start};
+    use super::*;
+    use crate::{BlockSigmas, ImuCalibration, ImuIncrement, blocks};
+
+    const LIST: u32 = blocks::ACCEL_BIAS | blocks::GYRO_BIAS | blocks::IMU_CALIBRATION | blocks::GNSS_DELAY;
+    type Calibrated = NavState<f64, 19, 34, LIST>;
+
+    /// The errors of an IMU of which the filter knows all.
+    fn calibration() -> ImuCalibration {
+        let accel = Matrix3::new(0.02, 0.01, -0.03, 0.004, -0.01, 0.02, -0.01, 0.005, 0.03);
+        ImuCalibration {
+            accel,
+            gyro: accel * -0.5,
+        }
+    }
+
+    /// At rest, the accelerometer reads up to 0.3 m/s^2 too much, and none of that is an acceleration.
+    #[test]
+    fn a_vehicle_at_rest_does_not_accelerate_however_its_imu_is_scaled() {
+        let mean: Calibrated = start().mean_with_blocks();
+        let mean = mean.with_imu_calibration(&calibration());
+        let covariance = start()
+            .covariance_with_blocks::<f64, 34, LIST>(&BlockSigmas::default())
+            .unwrap();
+        let filter = Ekf::new(mean, Dense::new(covariance).unwrap()).unwrap();
+        let mut gated = GatedFilter::new(filter, &config()).unwrap();
+        assert_eq!(gated.acceleration(), Vec3::zeros());
+        let true_motion = rest(STEP);
+        let measured = ImuIncrement {
+            angle: true_motion.angle + Vec3::from_si(calibration().gyro * true_motion.angle.si()),
+            velocity: true_motion.velocity + Vec3::from_si(calibration().accel * true_motion.velocity.si()),
+            interval: STEP,
+        };
+        let step = Step {
+            motion: Motion::corrected(None, &measured),
+            noise: (&config().noise).into(),
+            gyro_rate: Vec3::zeros(),
+        };
+        gated.predict(&config().noise, &step).unwrap();
+        // The matrices are taken for those of the measured motion, so their squares are left: 1.6e-3 of gravity at most.
+        let acceleration = gated.acceleration().si().norm();
+        assert!(acceleration < 0.02, "{acceleration} m/s^2");
     }
 }

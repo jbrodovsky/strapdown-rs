@@ -558,6 +558,7 @@ pub(crate) fn sample_of<const E: usize, const N: usize, const B: u32>() -> NavSt
         ))
         .with_gnss_error(crate::Vec3::north_east_down::<uom::si::length::meter>(1.2, -0.7, 2.1))
         .with_odometer_scale(0.03)
+        .with_gnss_delay(Time::new::<uom::si::time::second>(0.08))
         .with_water_current(crate::Vec3::north_east_down::<uom::si::velocity::meter_per_second>(
             0.8, -0.4, 0.0,
         ))
@@ -615,7 +616,7 @@ macro_rules! assert_jacobian_matches {
     ($name:expr, $model:expr) => {{
         use $crate::blocks::{GYRO_BIAS, NONE, STANDARD, WIND};
         use $crate::process::{
-            MOST_BUT_GYRO_BIAS, PARTS_OF_THE_CALIBRATION, WITH_THE_GNSS_ERROR, WITH_THE_LEVER_ARM,
+            MOST_BUT_GYRO_BIAS, PARTS_OF_THE_CALIBRATION, WITH_THE_GNSS_DELAY, WITH_THE_GNSS_ERROR, WITH_THE_LEVER_ARM,
             WITH_THE_ODOMETER_SCALE, WITH_THE_WATER_CURRENT, assert_jacobian_matches_in as check,
         };
         let (name, model) = ($name, $model);
@@ -628,6 +629,7 @@ macro_rules! assert_jacobian_matches {
         check::<_, _, 6, 18, WITH_THE_GNSS_ERROR>(name, model);
         check::<_, _, 4, 16, WITH_THE_ODOMETER_SCALE>(name, model);
         check::<_, _, 3, 15, WITH_THE_WATER_CURRENT>(name, model);
+        check::<_, _, 6, 18, WITH_THE_GNSS_DELAY>(name, model);
     }};
 }
 #[cfg(test)]
@@ -665,6 +667,12 @@ pub(crate) const WITH_THE_ODOMETER_SCALE: u32 =
 #[cfg(test)]
 pub(crate) const WITH_THE_WATER_CURRENT: u32 =
     crate::blocks::GYRO_BIAS | crate::blocks::ODOMETER_SCALE | crate::blocks::WATER_CURRENT;
+
+/// A list with the delay of the GNSS receiver behind the lever arm and the current of the water, beside the bias of the
+/// gyroscope.
+#[cfg(test)]
+pub(crate) const WITH_THE_GNSS_DELAY: u32 =
+    crate::blocks::GYRO_BIAS | crate::blocks::GNSS_LEVER_ARM | crate::blocks::WATER_CURRENT | crate::blocks::GNSS_DELAY;
 
 #[cfg(test)]
 pub(crate) mod tests {
@@ -919,6 +927,7 @@ pub(crate) mod tests {
         check_jacobian::<6, 18, { super::WITH_THE_GNSS_ERROR }>();
         check_jacobian::<4, 16, { super::WITH_THE_ODOMETER_SCALE }>();
         check_jacobian::<3, 15, { super::WITH_THE_WATER_CURRENT }>();
+        check_jacobian::<6, 18, { super::WITH_THE_GNSS_DELAY }>();
         check_jacobian::<3, 12, { blocks::GNSS_ERROR }>();
         check_jacobian::<6, 15, { blocks::WIND | blocks::BARO_BIAS | blocks::GNSS_LEVER_ARM }>();
         check_jacobian::<6, 15, { blocks::ACCEL_MISALIGNMENT }>();
