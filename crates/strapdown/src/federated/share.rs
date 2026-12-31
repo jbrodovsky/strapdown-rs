@@ -96,7 +96,8 @@ pub(super) fn sample_shared_among(sample: &SensorSample, locals: u8) -> SensorSa
     let factor = factor(locals);
     let mut shared = *sample;
     match &mut shared {
-        SensorSample::Imu(_) | SensorSample::SpareImu(_) | SensorSample::ImuGap { .. } => {}
+        // Nobody here knows which numbers of a custom sample are deviations.
+        SensorSample::Imu(_) | SensorSample::SpareImu(_) | SensorSample::ImuGap { .. } | SensorSample::Custom(_) => {}
         SensorSample::Gnss(fix) => share_fix(fix, factor),
         SensorSample::Baro(BaroSample { sigma, .. }) => *sigma *= factor,
         SensorSample::Mag(sample) => sample.sigma *= factor,

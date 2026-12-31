@@ -20,12 +20,14 @@
 
 mod at_rest;
 mod budgeted;
-mod by_history;
+pub(crate) mod by_blocks;
+pub(crate) mod by_history;
 mod by_scheme;
 mod error;
 mod fix_changes;
 mod named;
 mod observing;
+mod own;
 mod warning;
 
 use std::fs::{self, File};
@@ -39,14 +41,15 @@ use strapdown::nalgebra::{Matrix3, SMatrix};
 use strapdown::uom::si::f64::{Length, MagneticFluxDensity, Time};
 use strapdown::uom::si::{length, magnetic_flux_density, time};
 use strapdown::{
-    AngularRate, Body, CalibrationSigmas, Covariance, Estimator, FixVelocity, GnssFix, HeadingSearch, InsConfig,
-    InsFilter, LinearAcceleration, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, NavState,
-    NavState15, NavState19, NavState21, NavState33, NavState37, NavState39, Observation, Observer, Outcome, Position,
-    Sensor, SensorEvent, SensorSample, SourceId, StartState, StateLayout, Vec3,
+    AngularRate, Body, CalibrationSigmas, Covariance, CustomMeasurement, Estimator, FixVelocity, GnssFix,
+    HeadingSearch, InsConfig, InsFilter, LinearAcceleration, MeasurementKind, MeasurementReport, Micros, NavError,
+    NavSolution, NavState, NavState15, NavState19, NavState21, NavState33, NavState37, NavState39, NoCustom,
+    Observation, Observer, Outcome, Position, Sensor, SensorEvent, SensorSample, SourceId, StartState, StateLayout,
+    Vec3, blocks,
 };
 use strapdown_physics::VehicleId;
 
-use crate::config::{Date, EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
+use crate::config::{BlockRole, Date, EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
 use crate::files::{Unfinished, io_error};
 use crate::log::{LogError, LogItem, LogReader, LogWriter, SolutionInterval};
 use crate::magnetic_field::earth_magnetic_field;
@@ -59,9 +62,11 @@ use crate::table::table;
 pub use by_scheme::AnyScheme;
 pub use error::ReplayError;
 pub use named::NamedEstimator;
+pub use own::{MakesOwnIns, Own, OwnBlock, OwnIns, OwnStates, Wanted};
 
 use at_rest::starts_at_rest;
 pub(crate) use budgeted::{BudgetedIns, Share, budgeted};
+use by_blocks::InsByBlocks;
 use by_history::InsByHistory;
 use fix_changes::{ChangedRun, FixChanges};
 pub(crate) use named::check_names;
@@ -122,16 +127,23 @@ pub struct AnyIns {
     /// Whether the INS gets the samples of a barometer.
     baro: bool,
     settings: InsConfig,
+    own: Option<OwnStates>,
 }
 
 /// How many headings are tried beside the one that the start states.
-const OTHER_HEADINGS: usize = 7;
+pub(crate) const OTHER_HEADINGS: usize = 7;
+/// The deviation of the bias of a barometer that isn't used but has a state, in metres.
+pub(crate) const UNUSED_BARO_BIAS: f64 = 1.0;
+/// That of a magnetometer that isn't used but has a state, in T.
+pub(crate) const UNUSED_MAG_BIAS: f64 = 1e-6;
 
 /// An INS around the filter `F`, or several while the heading isn't known.
-type Search<F, const E: usize, const N: usize> = HeadingSearch<InsByHistory<F, E, N>, OTHER_HEADINGS>;
+type Search<F, const E: usize, const N: usize, const B: u32 = { blocks::STANDARD }, X = NoCustom> =
+    HeadingSearch<InsByHistory<F, E, N, B, X>, OTHER_HEADINGS>;
 
 /// An INS of each [`EstimatorKind`]: without extra states, with those for the biases of a barometer and a magnetometer, and
-/// with those for the wind too. Each is there again with states for the calibration of the IMU.
+/// with those for the wind too. Each is there again with states for the calibration of the IMU. And there is an EKF with the
+/// blocks that a config chooses.
 #[derive(Clone, Debug)]
 enum InsByKind {
     Ekf(Search<Ekf<NavState15<f64>>, 0, 15>),
@@ -152,6 +164,7 @@ enum InsByKind {
     CalibratingAirspeedEkf(Search<Ekf<NavState39<f64>>, 24, 39>),
     CalibratingAirspeedUkf(Search<Ukf<NavState39<f64>>, 24, 39>),
     CalibratingAirspeedFullStateEkf(Search<FullStateEkf<f64, 24, 39>, 24, 39>),
+    Chosen(InsByBlocks),
 }
 
 impl AnyIns {
@@ -194,6 +207,7 @@ impl AnyIns {
             gnss_scale: config.gnss_scale,
             baro: config.baro,
             settings: ins_config,
+            own: config.own_states.clone().filter(|own| own.role() != BlockRole::LeftOut),
         })
     }
 
@@ -218,8 +232,15 @@ impl AnyIns {
     /// The measurements that a filter with its settings and the states of `layout` could fuse.
     pub fn observations_with(&self, layout: &StateLayout) -> impl Iterator<Item = Observation> + use<> {
         let baro = self.baro;
+        let own = self
+            .own
+            .as_ref()
+            .map(|own| own.observations(layout))
+            .into_iter()
+            .flatten();
         self.settings
             .observations(layout)
+            .chain(own)
             .filter(move |seen| baro || seen.observer != Observer::Measurement(MeasurementKind::BaroHeight))
     }
 }
@@ -240,6 +261,9 @@ impl InsByKind {
         ins_config: InsConfig,
     ) -> Result<Self, NavError> {
         use EstimatorKind::{Ekf, FullStateEkf, Ukf};
+        if let Some(chosen) = config.chosen_blocks() {
+            return Ok(Self::Chosen(InsByBlocks::new(config, chosen, start, ins_config)?));
+        }
         let kind = config.kind;
         let aiding = if config.airspeed {
             Aiding::Airspeed
@@ -319,6 +343,7 @@ impl InsByKind {
             Self::CalibratingAirspeedEkf(ins) => layout_of(ins),
             Self::CalibratingAirspeedUkf(ins) => layout_of(ins),
             Self::CalibratingAirspeedFullStateEkf(ins) => layout_of(ins),
+            Self::Chosen(ins) => ins.layout(),
         }
     }
 
@@ -342,10 +367,11 @@ impl InsByKind {
             Self::CalibratingAirspeedEkf(ins) => bias_covariances_of(ins),
             Self::CalibratingAirspeedUkf(ins) => bias_covariances_of(ins),
             Self::CalibratingAirspeedFullStateEkf(ins) => bias_covariances_of(ins),
+            Self::Chosen(ins) => ins.bias_covariances(),
         }
     }
 
-    const fn estimator(&self) -> &dyn Estimator {
+    fn estimator(&self) -> &dyn Estimator {
         match self {
             Self::Ekf(ins) => ins,
             Self::Ukf(ins) => ins,
@@ -365,10 +391,11 @@ impl InsByKind {
             Self::CalibratingAirspeedEkf(ins) => ins,
             Self::CalibratingAirspeedUkf(ins) => ins,
             Self::CalibratingAirspeedFullStateEkf(ins) => ins,
+            Self::Chosen(ins) => ins.estimator(),
         }
     }
 
-    const fn estimator_mut(&mut self) -> &mut dyn Estimator {
+    fn estimator_mut(&mut self) -> &mut dyn Estimator {
         match self {
             Self::Ekf(ins) => ins,
             Self::Ukf(ins) => ins,
@@ -388,6 +415,7 @@ impl InsByKind {
             Self::CalibratingAirspeedEkf(ins) => ins,
             Self::CalibratingAirspeedUkf(ins) => ins,
             Self::CalibratingAirspeedFullStateEkf(ins) => ins,
+            Self::Chosen(ins) => ins.estimator_mut(),
         }
     }
 }
@@ -398,9 +426,13 @@ const fn layout_of<F: InsFilter<f64, E, N>, const E: usize, const N: usize>(_: &
 }
 
 /// The covariances of the biases of the accelerometer and the gyroscope, which every filter here has.
-fn bias_covariances_of<F: InsFilter<f64, E, N>, const E: usize, const N: usize>(
-    ins: &Search<F, E, N>,
-) -> [Matrix3<f64>; 2] {
+fn bias_covariances_of<F, X, const E: usize, const N: usize, const B: u32>(
+    ins: &Search<F, E, N, B, X>,
+) -> [Matrix3<f64>; 2]
+where
+    F: InsFilter<f64, E, N, B>,
+    X: CustomMeasurement<F, f64>,
+{
     let covariance = ins.best().covariance();
     // Every filter has at least 15 states, and these are there in all.
     [9, 12].map(|first| covariance.fixed_view::<3, 3>(first, first).into_owned())
@@ -408,13 +440,17 @@ fn bias_covariances_of<F: InsFilter<f64, E, N>, const E: usize, const N: usize>(
 
 /// The INS around what `filter` makes of a start, for each heading that is tried. That is only the one of `start` if
 /// `config` wants no search.
-fn search<F: InsFilter<f64, E, N>, const E: usize, const N: usize>(
+fn search<F, X, const E: usize, const N: usize, const B: u32>(
     config: &EstimatorConfig,
     start: &StartState,
     calibration: &CalibrationSigmas,
     ins_config: InsConfig,
     filter: impl Fn(&StartState, &CalibrationSigmas) -> Result<F, NavError>,
-) -> Result<Search<F, E, N>, NavError> {
+) -> Result<Search<F, E, N, B, X>, NavError>
+where
+    F: InsFilter<f64, E, N, B> + Send,
+    X: CustomMeasurement<F, f64> + Send,
+{
     let make = |start: &StartState| {
         let filter = filter(start, calibration)?;
         InsByHistory::new(filter, start.time, ins_config, config.late_measurements)
@@ -465,7 +501,7 @@ fn ukf<const E: usize, const N: usize>(
 
 /// `start` for the filter that `config` asks for.
 fn start_for(config: &EstimatorConfig, start: &StartState) -> Result<StartState, NavError> {
-    if config.airspeed || config.baro || config.mag {
+    if config.airspeed || config.baro || config.mag || config.chosen_blocks().is_some() {
         with_both_biases(start, config)
     } else {
         Ok(*start)
@@ -481,14 +517,14 @@ fn with_both_biases(start: &StartState, config: &EstimatorConfig) -> Result<Star
     let mut start = *start;
     let sigmas = &mut start.sigmas;
     if !config.baro {
-        sigmas.baro_bias = Length::new::<length::meter>(1.0);
+        sigmas.baro_bias = Length::new::<length::meter>(UNUSED_BARO_BIAS);
     } else if sigmas.baro_bias == Length::default() {
         return Err(NavError::Invalid {
             what: "baro: the start doesn't state the deviation of the barometer's bias (`baro_bias_m` in a log)",
         });
     }
     if !config.mag {
-        sigmas.mag_bias = MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(1.0);
+        sigmas.mag_bias = MagneticFluxDensity::new::<magnetic_flux_density::tesla>(UNUSED_MAG_BIAS);
     } else if sigmas.mag_bias == MagneticFluxDensity::default() {
         return Err(NavError::Invalid {
             what: "mag: the start doesn't state the deviation of the magnetometer's bias (`mag_bias_t` in a log)",
@@ -510,6 +546,12 @@ impl Estimator for AnyIns {
                 degrees_of_freedom: 1,
                 outcome: Outcome::Unused,
             });
+            return Ok(());
+        }
+        if let InsByKind::Chosen(ins) = &self.ins
+            && let Some(unused) = ins.unused(event)
+        {
+            report(unused);
             return Ok(());
         }
         let event = with_scaled_fix(event, self.gnss_scale);
@@ -820,7 +862,8 @@ impl<'a> Running<'a> {
     }
 }
 
-fn failed(name: &str, time: Micros, cause: NavError) -> ReplayError {
+/// The error of an estimator that failed at `time`.
+pub(crate) fn failed(name: &str, time: Micros, cause: NavError) -> ReplayError {
     ReplayError::Estimator {
         name: name.to_owned(),
         time,

@@ -78,7 +78,7 @@ pub use repair::{RepairError, Repaired, repair};
 pub use solution_interval::SolutionInterval;
 
 use records::{
-    AirspeedRecord, BaroRecord, ExtraRecord, GapRecord, GnssRecord, HeadingRecord, ImuRecord, MagRecord,
+    AirspeedRecord, BaroRecord, CustomRecord, ExtraRecord, GapRecord, GnssRecord, HeadingRecord, ImuRecord, MagRecord,
     OdometryRecord, OfVehicle, PositionRecord, RangeRecord, ReadExtraRecord, ReportRecord, SolutionRecord,
     SpareImuRecord, StartRecord, VehicleRecord, VelocityFixRecord, WaterSpeedRecord,
 };
@@ -118,6 +118,7 @@ const VELOCITY: &str = "/velocity";
 const ODOMETRY: &str = "/odometry";
 const WATER_SPEED: &str = "/water_speed";
 const HEADING: &str = "/heading";
+const CUSTOM: &str = "/custom";
 const SOLUTION: &str = "/solution/";
 const REPORT: &str = "/report/";
 const TRUTH: &str = "/truth";
@@ -348,6 +349,7 @@ const fn event_channel(sample: &SensorSample) -> Option<&'static str> {
         SensorSample::Odometry(_) => Some(ODOMETRY),
         SensorSample::WaterSpeed(_) => Some(WATER_SPEED),
         SensorSample::Heading(_) => Some(HEADING),
+        SensorSample::Custom(_) => Some(CUSTOM),
         _ => None,
     }
 }
@@ -591,6 +593,9 @@ impl LogWriter {
             }
             SensorSample::Heading(fix) => {
                 self.encoded(vehicle, channel, logged, published, &HeadingRecord::new(event, fix))
+            }
+            SensorSample::Custom(sample) => {
+                self.encoded(vehicle, channel, logged, published, &CustomRecord::new(event, sample))
             }
             _ => Err(unknown()),
         }
@@ -942,6 +947,7 @@ impl LogReader {
             ODOMETRY => LogItem::Event(self.json::<OdometryRecord>(channel, data)?.into()),
             WATER_SPEED => LogItem::Event(self.json::<WaterSpeedRecord>(channel, data)?.into()),
             HEADING => LogItem::Event(self.json::<HeadingRecord>(channel, data)?.into()),
+            CUSTOM => LogItem::Event(self.json::<CustomRecord>(channel, data)?.into()),
             TRUTH => LogItem::Truth(self.json::<TruthRecord>(channel, data)?.into()),
             _ => {
                 if let Some(name) = channel.strip_prefix(SOLUTION) {

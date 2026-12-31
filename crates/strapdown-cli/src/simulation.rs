@@ -56,6 +56,7 @@ mod nis;
 mod observability;
 mod percentiles;
 mod perfect;
+mod recorded;
 mod report;
 mod run_log;
 mod summary;
@@ -82,6 +83,7 @@ pub use errors::{ErrorOverRun, ErrorSizes, Nees, RunErrors};
 pub use nis::SensorNis;
 pub use observability::{Mixture, ObservabilityReport, ObservedState, PartOfTheWay, observability};
 pub use percentiles::{ErrorsAt, Percentiles};
+pub use recorded::{error_budget_of_log, observability_of_log};
 pub use report::BatchReport;
 pub use sweep::{Sweep, SweepError, SweepPoint, sweep_budget};
 
@@ -126,6 +128,12 @@ pub enum SimulationError {
         seed: u64,
         /// What was wrong.
         cause: NavError,
+    },
+    /// The sensors have errors that an analysis can't work with.
+    #[error("{what}")]
+    Sensors {
+        /// Which ones.
+        what: &'static str,
     },
     /// Something went wrong with the file of a log.
     #[error(transparent)]

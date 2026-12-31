@@ -50,6 +50,20 @@ which the vehicle leans makes the reading larger, and that tells them apart. In 
 
 `--json FILE.json` writes how much is left after every second, and all parts of the way.
 
+## What a log shows
+
+`strapdown observe` also takes the config of a [replay](replay.md). It then says the same of the way in that log: of a real drive or flight, or of a
+simulated vehicle that something commands. Of a log with several runs, it takes the first.
+
+```bash
+strapdown observe replay.toml
+```
+
+The log of a simulation has the true motion, by which the parts of the way are named. A real one doesn't, so all of it is one part, called `moving`; how
+much is left over time is in the JSON file all the same.
+
+A program of yours can call `observability_of_log` for this, and `error_budget_of_log` for the [budget](budget.md) of the way in a log.
+
 ## What to do with a state that isn't shown
 
 - Fly so that it is. For the heading that is an acceleration, and another one if the gyroscope's bias isn't known, because a single one doesn't say whether the heading was wrong
@@ -64,6 +78,6 @@ which the vehicle leans makes the reading larger, and that tells them apart. In 
 - **It is a bound.** The noise of the IMU and the walk of its biases aren't in it, so a filter always learns less.
 - **It depends on what was known before.** A state that the config says is known well has little left to show. The deviations at the start are those of `[start]` and of the IMU.
 - **It is linear.** What only a large error would show isn't there.
-- Only an estimator of the kind `ekf` can do it, on a vehicle that needs no commands, and without faults other than an `outage`.
+- Only an estimator of the kind `ekf` can do it, and in a scenario only on a vehicle that needs no commands, without faults other than an `outage`.
 
 `estimate::observability` has the mathematics, for a filter of your own.

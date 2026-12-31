@@ -18,7 +18,7 @@ use super::tests::{
 use super::{CustomMeasurement, CustomUpdate, Fused, Ins, InsConfig, NoCustom};
 use crate::state::{narrow, wide};
 use crate::{
-    Body, Covariance, EcefPoint, Estimator, FixVelocity, GateConfig, GnssFix, InsFilter, MeasurementKind,
+    Body, Covariance, CustomSample, EcefPoint, Estimator, FixVelocity, GateConfig, GnssFix, InsFilter, MeasurementKind,
     MeasurementReport, Micros, Motion, NavError, NavState, NavState15, Outcome, Position, PositionFix, PositionModel,
     SensorEvent, SensorSample, SourceId, Vec3, VelocityFix, VelocityModel,
 };
@@ -378,6 +378,19 @@ where
         if self.sigma > 0.0 { Ok(()) } else { Err(BAD) }
     }
 
+    fn from_sample(sample: &CustomSample) -> Option<Self> {
+        let [north, east, sigma] = *sample.values() else {
+            return None;
+        };
+        let is_ours = sample.source() == SourceId(9);
+        let measured = Self::new(0.0).measured + SVector::from([north, east]);
+        is_ours.then_some(Self {
+            measured,
+            sigma,
+            ..Self::new(0.0)
+        })
+    }
+
     fn fuse(&self, update: CustomUpdate<'_, F, T>) -> Result<Fused, NavError> {
         if self.is_empty {
             return Ok(update.skip());
@@ -426,6 +439,39 @@ fn a_custom_measurement_is_fused_at_its_own_time() {
     assert!(reports[0].nis.is_some_and(|nis| (nis - report.nis()).abs() < 1e-9));
     assert!(ins.state().boxminus(filter.belief().mean()).amax() < 1e-8);
     assert!((ins.covariance() - filter.belief().covariance().dense()).amax() < 1e-10);
+}
+
+fn sample_of(source: u8, values: &[f64]) -> SensorSample {
+    SensorSample::Custom(CustomSample::new(SourceId(source), values).unwrap())
+}
+
+#[test]
+fn a_custom_sample_is_fused_as_the_measurement_that_is_read_from_it() {
+    let mut by_hand = beacon_ins();
+    let (expected, _) = hand_in(&mut by_hand, 0, Coordinates::new(1.0));
+    let mut ins = beacon_ins();
+    let sigma = Coordinates::<2>::new(1.0).sigma;
+    let reports = handle_all(&mut ins, &[event(0, sample_of(9, &[1.0, 1.0, sigma]))]);
+    assert_eq!((reports, ins.state()), (expected, by_hand.state()));
+
+    // One that can't be read, and one whose numbers are bad.
+    let reports = handle_all(&mut ins, &[event(0, sample_of(8, &[1.0, 1.0, sigma]))]);
+    let unused = (0, MeasurementKind::Custom(SourceId(8)), Outcome::Unused);
+    assert_eq!(
+        (summary(&reports), reports[0].degrees_of_freedom),
+        ([unused].to_vec(), 3)
+    );
+    let (reports, result) = try_handle(&mut ins, &event(0, sample_of(9, &[1.0, 1.0, 0.0])));
+    assert_eq!((reports, result), (Vec::new(), Err(BAD)));
+}
+
+#[test]
+fn an_ins_without_custom_measurements_leaves_a_custom_sample_out() {
+    let mut ins = ins_with(config());
+    let before = (ins.state(), ins.covariance());
+    let reports = handle_all(&mut ins, &[event(0, sample_of(9, &[1.0]))]);
+    assert_eq!(summary(&reports), [(0, BEACON, Outcome::Unused)]);
+    assert_eq!((ins.state(), ins.covariance()), before);
 }
 
 #[test]

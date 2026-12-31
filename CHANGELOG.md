@@ -22,6 +22,9 @@ these crates start at 0.7.0.
 - `SensorSample::WaterSpeed` for the speed of a boat through the water, and `blocks::WATER_CURRENT` for the current.
 - `blocks::GNSS_DELAY`: a state for the delay of the GNSS receiver.
 - `OutsideBlock` and `blocks::outside`: a crate can bring states of its own with its measurement.
+- `SensorSample::Custom` for the numbers of a sensor that strapdown doesn't know. An `Ins` reads its `CustomMeasurement` from them, and
+  a log keeps them.
+- `strapdown_cli::replay::OwnBlock`: a program can put states of its own into the filter that a config asks for.
 - `strapdown budget` says from one run how large the errors are and which source causes how much of them.
 - `strapdown budget` finds the real error of an estimator that was told wrong numbers, and `--sweep` tries several
   values of one.
@@ -31,12 +34,18 @@ these crates start at 0.7.0.
 - `CascadedIns` and `KnownSolution`: an INS can go by the solution of another without counting anything twice.
 - `scheme` in a config chooses a single, a federated or a cascaded INS. A simulated vehicle can have three GNSS
   receivers, and one of them can drift.
+- `[estimator.blocks]` in a config chooses the blocks of states of an EKF: which it estimates, which it only considers and
+  which it leaves out, how uncertain they are at the start and how they change. `strapdown states` lists the result.
+- `strapdown observe` takes the config of a replay, too, and says what the way in its log shows. `observability_of_log` and `error_budget_of_log`
+  do the analyses of a scenario for any log, such as that of a vehicle that something commands.
 - `BlockSigmas::starts_from_a_fix`, for a start at the position of a GNSS fix.
 - `HeadingOrigin::EarthRate`: an `Alignment` finds north from the rotation of the Earth, if the gyroscope is good enough, and
   says so if it isn't.
 - `MovingAlignment`: the start of a vehicle that moves, from GNSS velocities and the IMU. It needs no first guess of the roll, the
   pitch or the heading.
 - `SelfAlignment`: an `Alignment` and a `MovingAlignment` in one, for a vehicle that may stand or move.
+- `settings::EstimatorSettings` has every number that the filter of a config works with, defaults and data sheets included, for a
+  program that builds the same filter on a vehicle.
 
 ### Changed
 
@@ -47,7 +56,7 @@ these crates start at 0.7.0.
   unused.
 - An `Ins` with a history needs less memory: a kept step holds no random walks any more.
 - **Breaking:** `Vehicle` of a scenario is no longer `Copy`.
-- **Breaking:** `SensorErrors` has the new field `more_gnss`, and `EstimatorConfig` has `scheme`.
+- **Breaking:** `SensorErrors` has the new field `more_gnss`, and `EstimatorConfig` has `scheme` and `blocks`.
 - `gnss_scale` in a config also scales the positions and velocities of the sources 1 and 2, which are further receivers.
 - An `Ins` is 2.8 kB smaller, because measurements that wait have slots of their own size.
 

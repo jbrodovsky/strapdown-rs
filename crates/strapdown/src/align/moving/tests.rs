@@ -410,3 +410,18 @@ fn both_in_one_start_at_rest_too() {
     assert_eq!(both.position_from(), PositionOrigin::Gnss);
     assert!(both.excess_noise().is_none());
 }
+
+#[test]
+fn future_baro_does_not_change_start() {
+    let mut alignment = alignment();
+    let now = seconds(10);
+    hear(&mut alignment, &all_events(now, 2.0));
+    let before = alignment.start(now).unwrap();
+    let sample = crate::BaroSample {
+        pressure: crate::uom::si::f64::Pressure::new::<crate::uom::si::pressure::pascal>(90_000.0),
+        sigma: crate::uom::si::f64::Pressure::new::<crate::uom::si::pressure::pascal>(1.0),
+    };
+    let baro_time = Micros(now.0 + 100_000);
+    alignment.handle(&event(baro_time, SensorSample::Baro(sample))).unwrap();
+    assert_eq!(before.biases.baro, alignment.start(baro_time).unwrap().biases.baro);
+}

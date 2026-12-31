@@ -422,6 +422,7 @@ pub(crate) fn budgeted(
     truth: &Arc<TrueErrors>,
 ) -> Result<Box<dyn BudgetedIns>, NavError> {
     config.refuse_schemes()?;
+    config.refuse_chosen_blocks()?;
     if config.kind != EstimatorKind::Ekf {
         return Err(NavError::Invalid {
             what: "kind: only an `ekf` can say where its errors come from",

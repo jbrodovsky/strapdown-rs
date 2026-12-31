@@ -199,6 +199,7 @@ key or part is an error, and nothing runs.
 | | `standstill_gyro_noise_rad_s_per_sqrt_hz` | gyroscope noise at the same time, rad/s/√Hz; only with `standstill = true` | 2e-4 |
 | | `late_measurements` | what becomes of a measurement that the log has after newer IMU data: `"unused"`, `"rollback"` (goes back up to 64 filter steps and calculates them anew) or `"delayed_horizon"` (the filter stays 40 steps behind). A step is 10 ms or less, and each measurement splits one | `"unused"` |
 | | `heading_search` | whether to try eight headings at once if the start states its own to no better than 22.5°, until one fits. Only with the scheme `single` | `true` |
+| `[estimator.blocks]` | a table for each block, such as `gnss_error = { deviation_m = 3.0 }` | which blocks of states an EKF has, if not those that its sensors need. `role` is `"estimated"`, `"considered"` (its uncertainty counts, and it is never corrected) or `"left_out"`; the other keys are how uncertain it is at the start and how it changes. `strapdown setup` prints all of them, and [the guide](https://jbrodovsky.github.io/strapdown-rs/tool/states/) says more | none |
 | `[output]` | `folder` | where the results go; it is made if needed | required |
 | | `solution_interval_s` | least time between two solutions in the log, s; 0 writes one after every IMU sample | 0.1 |
 
@@ -405,7 +406,7 @@ cargo run --release -p strapdown-cli -- observe examples/observe.toml
 ```
 
 This says which states of an estimator the measurements show, how well, and which part of the way does it, such as a turn.
-[The guide](../../docs/tool/observe.md) has an example. `--json FILE.json` writes it over time.
+It also takes the config of a replay, for what the way in a log shows. [The guide](../../docs/tool/observe.md) has an example. `--json FILE.json` writes it over time.
 
 An unknown key is an error. These are all of them, and what they are if they are left out:
 

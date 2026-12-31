@@ -1,4 +1,4 @@
-//! What the errors of a scenario's sensors really are, for the covariance of the error that an estimator makes.
+//! What the errors of simulated sensors really are, for the covariance of the error that an estimator makes.
 
 use std::f64::consts::SQRT_2;
 
@@ -8,12 +8,11 @@ use strapdown::uom::si::{length, magnetic_flux_density};
 use strapdown::{
     BaroBiasWalk, BlockNoise, GaussMarkov, InsNoise, MagBiasWalk, MagneticField, NavError, Ned, Vec3, WindWalk,
 };
-use strapdown_physics::{ImuErrors, ImuFilterNoise};
+use strapdown_physics::{ImuErrors, ImuFilterNoise, SensorErrors};
 
 use super::Scenario;
-use super::sensors::lasting_errors;
 
-/// The errors that the sensors of a scenario have, as far as a covariance can hold them.
+/// The errors that simulated sensors have, as far as a covariance can hold them.
 #[derive(Clone, Debug)]
 pub(crate) struct TrueErrors {
     /// Of the IMU. Its scale errors and its misalignment aren't in the biases.
@@ -57,10 +56,18 @@ fn walk(deviation: f64, time_constant: Time) -> f64 {
     }
 }
 
-impl Scenario {
-    /// The errors of the sensors on board.
-    pub(crate) fn true_errors(&self) -> Result<TrueErrors, NavError> {
-        let imu = self.imu_errors()?;
+/// What a sensor with a bias adds, in the units of the filter.
+struct BiasedSensor {
+    /// The deviation of the bias.
+    bias: f64,
+    time_constant: Time,
+}
+
+impl TrueErrors {
+    /// The `errors` of the sensors on board, whose barometer reads `pascals_per_meter` less for each metre of height. The magnetic field is
+    /// `field`.
+    pub(crate) fn new(errors: &SensorErrors, pascals_per_meter: f64, field: Vec3<Ned, MagneticField>) -> Self {
+        let imu = errors.imu;
         let calibration = imu.filter_noise().calibration;
         let without_calibration = ImuErrors {
             accel_scale: Ratio::default(),
@@ -71,15 +78,16 @@ impl Scenario {
             calibration,
             ..without_calibration.filter_noise()
         };
-        let (baro, mag, gnss) = (self.baro_errors()?, self.mag_errors()?, self.gnss_errors()?);
-        let baro_bias = if baro.is_some() { self.baro_bias_m()? } else { 0.0 };
+        let (baro, mag, gnss) = (errors.baro, errors.mag, errors.gnss);
+        let baro = baro.map(|baro| BiasedSensor {
+            bias: baro.bias.value / pascals_per_meter,
+            time_constant: baro.bias_time_constant,
+        });
+        let baro_bias = baro.as_ref().map_or(0.0, |baro| baro.bias);
         let mag_bias = mag.as_ref().map_or(0.0, |mag| mag.bias.value);
-        let lasting = gnss
-            .as_ref()
-            .and_then(|_| self.sensors.gnss?.lasting)
-            .map(lasting_errors);
+        let lasting = gnss.and_then(|gnss| gnss.lasting);
         let squares = |deviations: [f64; 3]| Vector3::from(deviations.map(|deviation| deviation * deviation));
-        Ok(TrueErrors {
+        Self {
             imu,
             baro_bias: Length::new::<length::meter>(baro_bias),
             mag_bias: MagneticFluxDensity::new::<magnetic_flux_density::tesla>(mag_bias),
@@ -88,7 +96,7 @@ impl Scenario {
                 gyro: imu.gyro,
                 accel_bias: imu.accel_bias_walk,
                 gyro_bias: imu.gyro_bias_walk,
-                baro_bias: BaroBiasWalk::from_si(baro.map_or(0.0, |baro| walk(baro_bias, baro.bias_time_constant))),
+                baro_bias: BaroBiasWalk::from_si(baro.map_or(0.0, |baro| walk(baro.bias, baro.time_constant))),
                 mag_bias: MagBiasWalk::from_si(mag.map_or(0.0, |mag| walk(mag_bias, mag.bias_time_constant))),
                 wind: WindWalk::from_si(0.0),
                 blocks: BlockNoise {
@@ -100,7 +108,7 @@ impl Scenario {
                     ..BlockNoise::DEFAULT
                 },
             },
-            field: (self.magnetic_field()?, mag.map_or(0.0, |mag| mag.noise.value)),
+            field: (field, mag.map_or(0.0, |mag| mag.noise.value)),
             fix: gnss.filter(|gnss| gnss.sky.is_none()).map(|gnss| {
                 [
                     squares(gnss.position_ned.map(|deviation| deviation.value)),
@@ -110,30 +118,51 @@ impl Scenario {
             lasting: lasting.map_or_else(Vector3::zeros, |lasting| {
                 squares(lasting.position_ned.map(|deviation| deviation.value))
             }),
+        }
+    }
+}
+
+/// What sensors with these `errors` do that a covariance doesn't hold, a line for each.
+pub(crate) fn beyond_a_covariance(errors: &SensorErrors) -> Vec<String> {
+    let gnss = errors.gnss;
+    let has_sky = gnss.is_some_and(|gnss| gnss.sky.is_some());
+    let lasting = gnss.and_then(|gnss| gnss.lasting);
+    let velocity_lasts = lasting.is_some_and(|lasting| lasting.velocity_ned.iter().any(|sigma| sigma.value > 0.0));
+    let lines = [
+        (
+            has_sky,
+            "sensors.gnss.sky: its errors count as new in every fix, and as large as the receiver states, but they last",
+        ),
+        (
+            velocity_lasts,
+            "sensors.gnss.lasting: the errors of the velocity are left out",
+        ),
+        (
+            errors.imu.gyro_per_g.value > 0.0,
+            "sensors.imu: what the gyroscope feels of acceleration counts as a part of its bias",
+        ),
+    ];
+    let lines = lines.into_iter().filter(|(applies, _)| *applies);
+    lines.map(|(_, line)| line.to_owned()).collect()
+}
+
+impl Scenario {
+    /// The errors of the sensors on board that a covariance knows of.
+    pub(crate) fn main_errors(&self) -> Result<SensorErrors, NavError> {
+        Ok(SensorErrors {
+            gnss: self.gnss_errors()?,
+            baro: self.baro_errors()?,
+            mag: self.mag_errors()?,
+            ..SensorErrors::new(self.imu_errors()?)
         })
     }
 
-    /// What the sensors do that a covariance doesn't hold, a line for each.
-    pub(crate) fn beyond_a_covariance(&self) -> Result<Vec<String>, NavError> {
-        let gnss = self.sensors.gnss;
-        let has_sky = gnss.is_some_and(|gnss| gnss.sky.is_some());
-        let lasting = gnss.and_then(|gnss| gnss.lasting);
-        let velocity_lasts = lasting.is_some_and(|lasting| lasting.velocity_ned_m_s.iter().any(|sigma| *sigma > 0.0));
-        let lines = [
-            (
-                has_sky,
-                "sensors.gnss.sky: its errors count as new in every fix, and as large as the receiver states, but they last",
-            ),
-            (
-                velocity_lasts,
-                "sensors.gnss.lasting: the errors of the velocity are left out",
-            ),
-            (
-                self.imu_errors()?.gyro_per_g.value > 0.0,
-                "sensors.imu: what the gyroscope feels of acceleration counts as a part of its bias",
-            ),
-        ];
-        let lines = lines.into_iter().filter(|(applies, _)| *applies);
-        Ok(lines.map(|(_, line)| line.to_owned()).collect())
+    /// The errors of the sensors on board.
+    pub(crate) fn true_errors(&self) -> Result<TrueErrors, NavError> {
+        Ok(TrueErrors::new(
+            &self.main_errors()?,
+            self.pascals_per_meter()?,
+            self.magnetic_field()?,
+        ))
     }
 }
