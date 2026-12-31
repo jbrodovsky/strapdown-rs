@@ -31,6 +31,7 @@ these crates start at 0.7.0.
 - `CascadedIns` and `KnownSolution`: an INS can go by the solution of another without counting anything twice.
 - `scheme` in a config chooses a single, a federated or a cascaded INS. A simulated vehicle can have three GNSS
   receivers, and one of them can drift.
+- `BlockSigmas::starts_from_a_fix`, for a start at the position of a GNSS fix.
 
 ### Changed
 

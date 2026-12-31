@@ -8,8 +8,8 @@ use crate::error::check_zero_or_more;
 use crate::gnss::ned_covariance_in_ecef;
 use crate::state::{Groups, narrow};
 use crate::{
-    AngularRate, Body, Covariance, Ecef, LinearAcceleration, LinearVelocity, MagneticField, Micros, NavError, NavState,
-    Ned, NoiseWithOutside, OutsideBlock, Position, Rot, RotationVector, Vec3,
+    AngularRate, Body, Covariance, Ecef, Geodetic, LinearAcceleration, LinearVelocity, MagneticField, Micros, NavError,
+    NavState, Ned, NoiseWithOutside, OutsideBlock, Position, Rot, RotationVector, Vec3,
 };
 
 /// The deviation of the wind along each axis at the start of every run, in m/s. Nobody has measured it by then.
@@ -339,6 +339,16 @@ pub struct BlockSigmas {
     /// Of the [lasting error](crate::NavState::gnss_error) of the GNSS position, along north, east and down. The default
     /// is 1.5 m, as that of [`BlockNoise::gnss_error`](crate::BlockNoise::gnss_error).
     pub gnss_error: Length,
+    /// Whether the [position](StartState::position) of the start is that of a GNSS fix, and so off by the lasting error, too. The
+    /// default is `false`, for a position that has nothing to do with the receiver.
+    ///
+    /// With `true` the filter starts with the two errors as one, and expects the next fixes close to the first. With `false`
+    /// it takes such a start for a second opinion, and is too sure of its position from the next fix on.
+    ///
+    /// [`StartSigmas::position`] is still the whole deviation of the position, with the lasting error in it, so it has to be
+    /// larger than [`gnss_error`](Self::gnss_error). A state without a [block](crate::blocks::GNSS_ERROR) for the lasting
+    /// error ignores this.
+    pub starts_from_a_fix: bool,
     /// Of the [scale error of the odometer](crate::NavState::odometer_scale), as a ratio. The default is 0.02.
     pub odometer_scale: f64,
     /// Of the [current of the water](crate::NavState::water_current), along north and east. The default is 0.5 m/s, as that
@@ -354,6 +364,7 @@ impl Default for BlockSigmas {
             calibration: CalibrationSigmas::default(),
             gnss_lever_arm: Length::new::<uom::si::length::centimeter>(10.0),
             gnss_error: Length::new::<uom::si::length::meter>(1.5),
+            starts_from_a_fix: false,
             odometer_scale: 0.02,
             water_current: Velocity::new::<uom::si::velocity::meter_per_second>(0.5),
             gnss_delay: Time::new::<uom::si::time::second>(0.05),
@@ -471,14 +482,24 @@ impl StartState {
     ///
     /// # Errors
     ///
-    /// Those of [`covariance_with`](Self::covariance_with), also for the deviations of `blocks`.
+    /// Those of [`covariance_with`](Self::covariance_with), also for the deviations of `blocks`. Returns
+    /// [`NavError::Invalid`] if the start is [from a fix](BlockSigmas::starts_from_a_fix) whose position is said to be better
+    /// than its lasting error.
     pub fn covariance_with_blocks<T: RealField + Copy, const N: usize, const B: u32>(
         &self,
         blocks: &BlockSigmas,
     ) -> Result<SMatrix<T, N, N>, NavError> {
         self.sigmas.check()?;
         blocks.check()?;
-        let covariance = self.assemble::<N>(Groups::chosen::<N, B>(), blocks, &self.attitude_covariance()?);
+        let groups = Groups::chosen::<N, B>();
+        let mut covariance = self.assemble::<N>(groups, blocks, &self.attitude_covariance()?);
+        if let Some(start) = groups.gnss_error.filter(|_| blocks.starts_from_a_fix) {
+            let shared = self.covariance_with_gnss_error(blocks)?;
+            covariance.fixed_view_mut::<3, 3>(0, start).copy_from(&shared);
+            covariance
+                .fixed_view_mut::<3, 3>(start, 0)
+                .copy_from(&shared.transpose());
+        }
         Ok(covariance.map(narrow))
     }
 
@@ -515,6 +536,19 @@ impl StartState {
         self.sigmas.check()?;
         let attitude = Covariance::from_si(*self.attitude_covariance_along_ned().si());
         Ok(self.assemble(Groups::present::<N>(), &BlockSigmas::default(), &attitude))
+    }
+
+    /// The covariance of the error of the position with the lasting error of the receiver, for a position that is off by the
+    /// latter. An error that puts the fixes too far north has put the start there, too, and the correction is to the south.
+    fn covariance_with_gnss_error(&self, blocks: &BlockSigmas) -> Result<Matrix3<f64>, NavError> {
+        if blocks.gnss_error >= self.sigmas.position {
+            return Err(NavError::Invalid {
+                what: "start position sigma: it is from a fix, so it has to be above the lasting GNSS error sigma",
+            });
+        }
+        let ned_to_ecef = Geodetic::from_ecef(&self.position)?.ned_to_ecef();
+        let axes = ned_to_ecef.raw().to_rotation_matrix().into_inner();
+        Ok(axes * -(blocks.gnss_error.value * blocks.gnss_error.value))
     }
 
     /// The covariance with this part for the attitude. The numbers have been checked.
@@ -815,6 +849,41 @@ mod tests {
             start.covariance_with_blocks::<f64, 15, LIST>(&negative),
             Err(NavError::Invalid { .. })
         ));
+    }
+
+    #[test]
+    fn a_start_from_a_fix_is_off_by_the_lasting_error_with_the_opposite_sign() {
+        use crate::{BlockSigmas, blocks};
+        const LIST: u32 = blocks::GYRO_BIAS | blocks::GNSS_ERROR;
+        // At longitude 90 degrees east on the equator, north is +z, east is -x and down is -y.
+        let start = start_at(place(0.0, 90.0, 0.0));
+        let told = |gnss_error: f64, starts_from_a_fix| {
+            start.covariance_with_blocks::<f64, 15, LIST>(&BlockSigmas {
+                gnss_error: Length::new::<length::meter>(gnss_error),
+                starts_from_a_fix,
+                ..BlockSigmas::default()
+            })
+        };
+        let (apart, shared) = (told(1.5, false).unwrap(), told(1.5, true).unwrap());
+        let mut expected = apart;
+        for (axis, state) in [(2, 12), (0, 13), (1, 14)] {
+            let covariance = if state == 12 { -2.25 } else { 2.25 };
+            expected[(axis, state)] = covariance;
+            expected[(state, axis)] = covariance;
+        }
+        assert!((shared - expected).amax() < 1e-14, "{shared}");
+        assert!(shared.cholesky().is_some());
+        // The position is good to 2 m, with the lasting error in it.
+        let what = "start position sigma: it is from a fix, so it has to be above the lasting GNSS error sigma";
+        assert_eq!(told(2.0, true), Err(NavError::Invalid { what }));
+        assert!(told(2.0, false).is_ok());
+        // A state that has no lasting error doesn't care.
+        let from_a_fix = BlockSigmas {
+            starts_from_a_fix: true,
+            ..BlockSigmas::default()
+        };
+        let without = |sigmas| start.covariance_with_blocks::<f64, 12, { blocks::GYRO_BIAS }>(sigmas);
+        assert_eq!(without(&from_a_fix), without(&BlockSigmas::default()));
     }
 
     #[test]
