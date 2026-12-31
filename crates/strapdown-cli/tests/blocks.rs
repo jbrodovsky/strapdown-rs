@@ -92,7 +92,9 @@ fn assert_alike(one: &dyn Estimator, other: &dyn Estimator) {
 
 /// The filter with room for all blocks is that of the library with the list of them.
 fn assert_as_with_the_list<const E: usize, const N: usize, const B: u32>(text: &str, sigmas: &BlockSigmas) {
-    let (start, events) = drive();
+    let (mut start, events) = drive();
+    start.biases.accel = Vec3::forward_right_down::<acceleration::meter_per_second_squared>(0.02, 0.01, 0.03);
+    start.biases.gyro = Vec3::forward_right_down::<angular_velocity::radian_per_second>(0.001, 0.0, 0.0);
     let config = ekf(text);
     let mut chosen = AnyIns::new(&config, &start, None).unwrap();
     let covariance = Dense::new(start.covariance_with_blocks::<f64, N, B>(sigmas).unwrap()).unwrap();

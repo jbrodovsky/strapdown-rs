@@ -10,7 +10,7 @@ use strapdown::nalgebra::{Const, Matrix3, SMatrix, SVector};
 use strapdown::{
     AccelBiasWalk, BaroBiasWalk, BlockNoise, BlockSigmas, Estimator, GyroBiasWalk, InsConfig, InsFilter, InsNoise,
     MagBiasWalk, MeasurementKind, MeasurementReport, NavError, NavState, Outcome, SensorEvent, SensorSample,
-    StartState, StateBlock, StateLayout, StateRow, WindWalk, blocks,
+    StartState, StateBlock, StateLayout, StateRow, Vec3, WindWalk, blocks,
 };
 
 use super::{Search, bias_covariances_of, search};
@@ -219,6 +219,19 @@ where
     let covariance = Considered::new(Dense::new(covariance)?)
         .considering(&left_out)
         .considering(&is_of(chosen.considered));
+    let mut start = *start;
+    if chosen.known & blocks::ACCEL_BIAS == 0 {
+        start.biases.accel = Vec3::zeros();
+    }
+    if chosen.known & blocks::GYRO_BIAS == 0 {
+        start.biases.gyro = Vec3::zeros();
+    }
+    if chosen.known & blocks::BARO_BIAS == 0 {
+        start.biases.baro = strapdown::uom::si::f64::Length::default();
+    }
+    if chosen.known & blocks::MAG_BIAS == 0 {
+        start.biases.mag = Vec3::zeros();
+    }
     Ok(KalmanFilter::new(start.mean_with_blocks(), covariance)?.with_covariance_reset(true))
 }
 
