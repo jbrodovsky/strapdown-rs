@@ -36,7 +36,7 @@ mod truth;
 
 pub use legs::Leg;
 pub(crate) use legs::Path as LegsPath;
-pub(crate) use truth::TrueErrors;
+pub(crate) use truth::{TrueErrors, beyond_a_covariance};
 
 use std::path::{Path, PathBuf};
 
@@ -48,7 +48,7 @@ use crate::config::{ConfigError, Date, EstimatorConfig, estimator_sections, read
 use crate::parts::{ImuPart, optional_part, part};
 use crate::simulation::faults::Period;
 
-pub(crate) use sensors::lasting_errors;
+pub(crate) use sensors::{lasting_errors, pascals_per_meter};
 
 /// A vehicle with its sensors and estimators, and the seeds of the runs that it makes.
 ///

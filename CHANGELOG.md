@@ -33,6 +33,8 @@ these crates start at 0.7.0.
   receivers, and one of them can drift.
 - `[estimator.blocks]` in a config chooses the blocks of states of an EKF: which it estimates, which it only considers and
   which it leaves out, how uncertain they are at the start and how they change. `strapdown states` lists the result.
+- `strapdown observe` takes the config of a replay, too, and says what the way in its log shows. `observability_of_log` and `error_budget_of_log`
+  do the analyses of a scenario for any log, such as that of a vehicle that something commands.
 - `BlockSigmas::starts_from_a_fix`, for a start at the position of a GNSS fix.
 
 ### Changed
