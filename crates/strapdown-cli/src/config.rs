@@ -34,7 +34,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use crate::parts::{ImuPart, Parts, optional_part, parts_file, with_parts};
-use crate::replay::ReplayError;
+use crate::replay::{OwnStates, ReplayError};
 use crate::scenario::GnssLasting;
 use crate::score::Withhold;
 use crate::simulation::faults::Period;
@@ -608,6 +608,10 @@ pub struct EstimatorConfig {
     /// `[estimator.blocks.gnss_error]`. Only an [`Ekf`](EstimatorKind::Ekf) has the choice.
     #[serde(default)]
     pub blocks: BlocksConfig,
+    /// States of one's own beside those of `blocks`. No config file has them: a program that brings a block
+    /// [puts them here](crate::replay::OwnBlock).
+    #[serde(skip)]
+    pub own_states: Option<OwnStates>,
 }
 
 /// The defaults of the noise settings, which suit a phone in a car.
@@ -723,6 +727,7 @@ impl EstimatorConfig {
             late_measurements: LateMeasurements::Unused,
             heading_search: default_heading_search(),
             blocks: BlocksConfig::NONE,
+            own_states: None,
         }
     }
 

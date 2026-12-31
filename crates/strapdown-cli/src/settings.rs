@@ -10,7 +10,7 @@ use strapdown::{
     BlockSigmas, GateConfig, GaussMarkov, InsConfig, InsNoise, LastingGnssError, NavError, StateLayout, blocks,
 };
 
-use crate::config::{EstimatorConfig, LateMeasurements, STANDSTILL_ACCEL_NOISE, STANDSTILL_GYRO_NOISE};
+use crate::config::{BlockRole, EstimatorConfig, LateMeasurements, STANDSTILL_ACCEL_NOISE, STANDSTILL_GYRO_NOISE};
 use crate::replay::by_history::{DELAY_STEPS, ROLLBACK_STEPS, WAITING};
 use crate::replay::{OTHER_HEADINGS, UNUSED_BARO_BIAS, UNUSED_MAG_BIAS};
 
@@ -30,6 +30,9 @@ pub struct EstimatorSettings {
     /// Whether the config chose the blocks. Otherwise they follow from the sensors, and the filter is one of the [states with a
     /// name](strapdown::NavState), such as [`NavState19`](strapdown::NavState19).
     pub are_blocks_chosen: bool,
+    /// The [states of one's own](EstimatorConfig::own_states) after those of the blocks. They aren't in [`states`](Self::states).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub own_states: Option<OwnStatesSettings>,
     /// Which sensors it uses besides the IMU and the receivers.
     pub sensors: UsedSensors,
     /// What it does about measurements that come late.
@@ -53,6 +56,30 @@ pub struct BlockSettings {
     pub name: &'static str,
     /// Whether the filter only [considers](crate::config::BlockRole::Considered) it.
     pub is_considered: bool,
+}
+
+/// States of one's own. How uncertain they are at the start, and their noise, are in the code of their block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct OwnStatesSettings {
+    /// What they are called.
+    pub name: &'static str,
+    /// How many there are.
+    pub states: usize,
+    /// Whether the filter only [considers](crate::config::BlockRole::Considered) them.
+    pub is_considered: bool,
+}
+
+impl OwnStatesSettings {
+    /// Those of `config`, if its filter has any.
+    fn of(config: &EstimatorConfig) -> Option<Self> {
+        let own = config.own_states.as_ref()?;
+        let states = own.states();
+        (own.role() != BlockRole::LeftOut).then(|| Self {
+            name: states.name,
+            states: states.states.len(),
+            is_considered: own.role() == BlockRole::Considered,
+        })
+    }
 }
 
 /// Which sensors an estimator uses besides the IMU and the receivers.
@@ -247,6 +274,7 @@ impl EstimatorSettings {
                 })
                 .collect(),
             are_blocks_chosen: chosen.is_some(),
+            own_states: OwnStatesSettings::of(config),
             sensors: UsedSensors {
                 baro: config.baro,
                 mag: config.mag,

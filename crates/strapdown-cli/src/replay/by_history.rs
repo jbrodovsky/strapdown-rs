@@ -6,8 +6,8 @@ use std::thread;
 use strapdown::nalgebra::SMatrix;
 use strapdown::uom::si::f64::Length;
 use strapdown::{
-    DelayedHorizonIns, Estimator, Ins, InsConfig, InsFilter, MeasurementReport, Micros, NavError, NavSolution,
-    RollbackIns, SensorEvent, blocks,
+    CustomMeasurement, DelayedHorizonIns, Estimator, Ins, InsConfig, InsFilter, MeasurementReport, Micros, NavError,
+    NavSolution, NoCustom, RollbackIns, SensorEvent, blocks,
 };
 
 use crate::config::LateMeasurements;
@@ -26,18 +26,24 @@ pub(super) enum InsByHistory<
     const E: usize,
     const N: usize,
     const B: u32 = { blocks::STANDARD },
+    X: CustomMeasurement<F, f64> = NoCustom,
 > {
-    OnTime(Box<Ins<F, f64, E, N>>),
-    Rollback(Box<RollbackIns<F, f64, E, N, ROLLBACK_STEPS>>),
-    DelayedHorizon(Box<DelayedHorizonIns<F, f64, E, N, DELAY_STEPS, WAITING>>),
+    OnTime(Box<Ins<F, f64, E, N, X>>),
+    Rollback(Box<RollbackIns<F, f64, E, N, ROLLBACK_STEPS, X>>),
+    DelayedHorizon(Box<DelayedHorizonIns<F, f64, E, N, DELAY_STEPS, WAITING, X>>),
 }
 
-impl<F: InsFilter<f64, E, N, B>, const E: usize, const N: usize, const B: u32> InsByHistory<F, E, N, B> {
+impl<F, X, const E: usize, const N: usize, const B: u32> InsByHistory<F, E, N, B, X>
+where
+    F: InsFilter<f64, E, N, B>,
+    X: CustomMeasurement<F, f64>,
+{
     pub(super) fn new(filter: F, start: Micros, config: InsConfig, late: LateMeasurements) -> Result<Self, NavError>
     where
         F: Send,
+        X: Send,
     {
-        let ins = Ins::new(filter, start, config)?;
+        let ins = Ins::with_custom(filter, start, config)?;
         Ok(match late {
             LateMeasurements::Unused => Self::OnTime(Box::new(ins)),
             LateMeasurements::Rollback => Self::Rollback(with_room(|| Ok(Box::new(ins.with_rollback())))?),
@@ -65,8 +71,10 @@ impl<F: InsFilter<f64, E, N, B>, const E: usize, const N: usize, const B: u32> I
     }
 }
 
-impl<F: InsFilter<f64, E, N, B> + Clone, const E: usize, const N: usize, const B: u32> Clone
-    for InsByHistory<F, E, N, B>
+impl<F, X, const E: usize, const N: usize, const B: u32> Clone for InsByHistory<F, E, N, B, X>
+where
+    F: InsFilter<f64, E, N, B> + Clone,
+    X: CustomMeasurement<F, f64>,
 {
     fn clone(&self) -> Self {
         match self {
@@ -97,7 +105,11 @@ fn with_room<T: Send>(make: impl FnOnce() -> Result<T, NavError> + Send) -> Resu
     })
 }
 
-impl<F: InsFilter<f64, E, N, B>, const E: usize, const N: usize, const B: u32> Estimator for InsByHistory<F, E, N, B> {
+impl<F, X, const E: usize, const N: usize, const B: u32> Estimator for InsByHistory<F, E, N, B, X>
+where
+    F: InsFilter<f64, E, N, B>,
+    X: CustomMeasurement<F, f64>,
+{
     fn handle(&mut self, event: &SensorEvent, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
         match self {
             Self::OnTime(ins) => ins.handle(event, report),

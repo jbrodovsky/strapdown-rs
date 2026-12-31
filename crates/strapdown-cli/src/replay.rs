@@ -27,6 +27,7 @@ mod error;
 mod fix_changes;
 mod named;
 mod observing;
+mod own;
 mod warning;
 
 use std::fs::{self, File};
@@ -40,14 +41,15 @@ use strapdown::nalgebra::{Matrix3, SMatrix};
 use strapdown::uom::si::f64::{Length, MagneticFluxDensity, Time};
 use strapdown::uom::si::{length, magnetic_flux_density, time};
 use strapdown::{
-    AngularRate, Body, CalibrationSigmas, Covariance, Estimator, FixVelocity, GnssFix, HeadingSearch, InsConfig,
-    InsFilter, LinearAcceleration, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, NavState,
-    NavState15, NavState19, NavState21, NavState33, NavState37, NavState39, Observation, Observer, Outcome, Position,
-    Sensor, SensorEvent, SensorSample, SourceId, StartState, StateLayout, Vec3, blocks,
+    AngularRate, Body, CalibrationSigmas, Covariance, CustomMeasurement, Estimator, FixVelocity, GnssFix,
+    HeadingSearch, InsConfig, InsFilter, LinearAcceleration, MeasurementKind, MeasurementReport, Micros, NavError,
+    NavSolution, NavState, NavState15, NavState19, NavState21, NavState33, NavState37, NavState39, NoCustom,
+    Observation, Observer, Outcome, Position, Sensor, SensorEvent, SensorSample, SourceId, StartState, StateLayout,
+    Vec3, blocks,
 };
 use strapdown_physics::VehicleId;
 
-use crate::config::{Date, EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
+use crate::config::{BlockRole, Date, EstimatorConfig, EstimatorKind, Output, ReplayConfig, Source};
 use crate::files::{Unfinished, io_error};
 use crate::log::{LogError, LogItem, LogReader, LogWriter, SolutionInterval};
 use crate::magnetic_field::earth_magnetic_field;
@@ -60,6 +62,7 @@ use crate::table::table;
 pub use by_scheme::AnyScheme;
 pub use error::ReplayError;
 pub use named::NamedEstimator;
+pub use own::{MakesOwnIns, Own, OwnBlock, OwnIns, OwnStates, Wanted};
 
 use at_rest::starts_at_rest;
 pub(crate) use budgeted::{BudgetedIns, Share, budgeted};
@@ -124,6 +127,7 @@ pub struct AnyIns {
     /// Whether the INS gets the samples of a barometer.
     baro: bool,
     settings: InsConfig,
+    own: Option<OwnStates>,
 }
 
 /// How many headings are tried beside the one that the start states.
@@ -134,8 +138,8 @@ pub(crate) const UNUSED_BARO_BIAS: f64 = 1.0;
 pub(crate) const UNUSED_MAG_BIAS: f64 = 1e-6;
 
 /// An INS around the filter `F`, or several while the heading isn't known.
-type Search<F, const E: usize, const N: usize, const B: u32 = { blocks::STANDARD }> =
-    HeadingSearch<InsByHistory<F, E, N, B>, OTHER_HEADINGS>;
+type Search<F, const E: usize, const N: usize, const B: u32 = { blocks::STANDARD }, X = NoCustom> =
+    HeadingSearch<InsByHistory<F, E, N, B, X>, OTHER_HEADINGS>;
 
 /// An INS of each [`EstimatorKind`]: without extra states, with those for the biases of a barometer and a magnetometer, and
 /// with those for the wind too. Each is there again with states for the calibration of the IMU. And there is an EKF with the
@@ -203,6 +207,7 @@ impl AnyIns {
             gnss_scale: config.gnss_scale,
             baro: config.baro,
             settings: ins_config,
+            own: config.own_states.clone().filter(|own| own.role() != BlockRole::LeftOut),
         })
     }
 
@@ -227,8 +232,15 @@ impl AnyIns {
     /// The measurements that a filter with its settings and the states of `layout` could fuse.
     pub fn observations_with(&self, layout: &StateLayout) -> impl Iterator<Item = Observation> + use<> {
         let baro = self.baro;
+        let own = self
+            .own
+            .as_ref()
+            .map(|own| own.observations(layout))
+            .into_iter()
+            .flatten();
         self.settings
             .observations(layout)
+            .chain(own)
             .filter(move |seen| baro || seen.observer != Observer::Measurement(MeasurementKind::BaroHeight))
     }
 }
@@ -359,7 +371,7 @@ impl InsByKind {
         }
     }
 
-    const fn estimator(&self) -> &dyn Estimator {
+    fn estimator(&self) -> &dyn Estimator {
         match self {
             Self::Ekf(ins) => ins,
             Self::Ukf(ins) => ins,
@@ -383,7 +395,7 @@ impl InsByKind {
         }
     }
 
-    const fn estimator_mut(&mut self) -> &mut dyn Estimator {
+    fn estimator_mut(&mut self) -> &mut dyn Estimator {
         match self {
             Self::Ekf(ins) => ins,
             Self::Ukf(ins) => ins,
@@ -414,9 +426,13 @@ const fn layout_of<F: InsFilter<f64, E, N>, const E: usize, const N: usize>(_: &
 }
 
 /// The covariances of the biases of the accelerometer and the gyroscope, which every filter here has.
-fn bias_covariances_of<F: InsFilter<f64, E, N, B>, const E: usize, const N: usize, const B: u32>(
-    ins: &Search<F, E, N, B>,
-) -> [Matrix3<f64>; 2] {
+fn bias_covariances_of<F, X, const E: usize, const N: usize, const B: u32>(
+    ins: &Search<F, E, N, B, X>,
+) -> [Matrix3<f64>; 2]
+where
+    F: InsFilter<f64, E, N, B>,
+    X: CustomMeasurement<F, f64>,
+{
     let covariance = ins.best().covariance();
     // Every filter has at least 15 states, and these are there in all.
     [9, 12].map(|first| covariance.fixed_view::<3, 3>(first, first).into_owned())
@@ -424,13 +440,17 @@ fn bias_covariances_of<F: InsFilter<f64, E, N, B>, const E: usize, const N: usiz
 
 /// The INS around what `filter` makes of a start, for each heading that is tried. That is only the one of `start` if
 /// `config` wants no search.
-fn search<F: InsFilter<f64, E, N, B> + Send, const E: usize, const N: usize, const B: u32>(
+fn search<F, X, const E: usize, const N: usize, const B: u32>(
     config: &EstimatorConfig,
     start: &StartState,
     calibration: &CalibrationSigmas,
     ins_config: InsConfig,
     filter: impl Fn(&StartState, &CalibrationSigmas) -> Result<F, NavError>,
-) -> Result<Search<F, E, N, B>, NavError> {
+) -> Result<Search<F, E, N, B, X>, NavError>
+where
+    F: InsFilter<f64, E, N, B> + Send,
+    X: CustomMeasurement<F, f64> + Send,
+{
     let make = |start: &StartState| {
         let filter = filter(start, calibration)?;
         InsByHistory::new(filter, start.time, ins_config, config.late_measurements)
