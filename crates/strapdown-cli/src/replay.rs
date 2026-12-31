@@ -34,7 +34,7 @@ use std::path::Path;
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::gaussian::{Ekf, Ukf};
 use strapdown::full_state::FullStateEkf;
-use strapdown::nalgebra::Matrix3;
+use strapdown::nalgebra::{Matrix3, SMatrix};
 use strapdown::uom::si::f64::{Length, MagneticFluxDensity, Time};
 use strapdown::uom::si::{length, magnetic_flux_density, time};
 use strapdown::{
@@ -485,6 +485,10 @@ impl Estimator for AnyIns {
 
     fn solution(&self) -> NavSolution {
         self.ins.estimator().solution()
+    }
+
+    fn joint_covariance(&self) -> SMatrix<f64, 9, 9> {
+        self.ins.estimator().joint_covariance()
     }
 }
 

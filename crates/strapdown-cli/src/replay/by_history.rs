@@ -84,4 +84,12 @@ impl<F: InsFilter<f64, E, N>, const E: usize, const N: usize> Estimator for InsB
             Self::DelayedHorizon(ins) => ins.solution(),
         }
     }
+
+    fn joint_covariance(&self) -> SMatrix<f64, 9, 9> {
+        match self {
+            Self::OnTime(ins) => ins.joint_covariance(),
+            Self::Rollback(ins) => ins.joint_covariance(),
+            Self::DelayedHorizon(ins) => ins.joint_covariance(),
+        }
+    }
 }

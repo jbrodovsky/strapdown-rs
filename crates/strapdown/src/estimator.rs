@@ -1,5 +1,6 @@
 //! What an estimator is, and what it gives out.
 
+use nalgebra::SMatrix;
 use uom::si::f64::Length;
 
 use crate::{
@@ -52,6 +53,26 @@ pub trait Estimator {
 
     /// The newest navigation solution.
     fn solution(&self) -> NavSolution;
+
+    /// The covariance of the errors of the position, velocity and attitude of [`solution`](Self::solution) together: three
+    /// states each, in this order, along north, east and down, and in SI units.
+    ///
+    /// The blocks on its diagonal are the covariances of the solution. The others say how these errors go together, which
+    /// whoever joins several solutions, as a [`FederatedIns`](crate::FederatedIns) does, can make use of. The
+    /// default leaves them at zero. **A type that wraps another estimator should pass this on.**
+    fn joint_covariance(&self) -> SMatrix<f64, 9, 9> {
+        let solution = self.solution();
+        let mut joint = SMatrix::<f64, 9, 9>::zeros();
+        let blocks = [
+            solution.position_covariance.si(),
+            solution.velocity_covariance.si(),
+            solution.attitude_covariance.si(),
+        ];
+        for (start, block) in (0..).step_by(3).zip(blocks) {
+            joint.fixed_view_mut::<3, 3>(start, start).copy_from(block);
+        }
+        joint
+    }
 
     /// Moves the solution on to `now`, if this estimator can do that without a new event.
     ///
@@ -132,6 +153,10 @@ impl<I: Estimator + ?Sized> Estimator for &mut I {
 
     fn solution(&self) -> NavSolution {
         (**self).solution()
+    }
+
+    fn joint_covariance(&self) -> SMatrix<f64, 9, 9> {
+        (**self).joint_covariance()
     }
 
     fn advance(&mut self, now: Micros) -> Result<(), NavError> {

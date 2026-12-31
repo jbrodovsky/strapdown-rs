@@ -1365,6 +1365,28 @@ where
         }
     }
 
+    /// NaN if the position has no latitude, as in the [`solution`](Self::solution).
+    fn joint_covariance(&self) -> SMatrix<f64, 9, 9> {
+        let mean = self.history.present();
+        let position = self.pending.map_or(mean, |motion| mechanize(&mean, &motion)).position;
+        let Ok(place) = Geodetic::from_ecef(&position) else {
+            return SMatrix::repeat(f64::NAN);
+        };
+        let to_ned = place.ned_to_ecef().inverse().raw().to_rotation_matrix().into_inner();
+        let mut each = SMatrix::<f64, 9, 9>::zeros();
+        for start in [0, 3, 6] {
+            each.fixed_view_mut::<3, 3>(start, start).copy_from(&to_ned);
+        }
+        let covariance = self.history.filter().covariance().map(wide);
+        let mut joint = each * covariance.fixed_view::<9, 9>(0, 0) * each.transpose();
+        for (state, deviation) in self.lasting_position_error().into_iter().enumerate() {
+            if let Some(variance) = joint.get_mut((state, state)) {
+                *variance += deviation.value * deviation.value;
+            }
+        }
+        joint
+    }
+
     fn finish(&mut self, report: &mut dyn FnMut(MeasurementReport)) -> Result<(), NavError> {
         self.history.finish(report)
     }
@@ -1718,6 +1740,23 @@ mod tests {
             .norm()
             .get::<length::meter>();
         assert!(difference < 1e-4, "positions differ by {difference:e} m");
+    }
+
+    #[test]
+    fn the_joint_covariance_holds_those_of_the_solution_and_how_they_go_together() {
+        let mut ins = ins_with(config());
+        handle_a_minute(&mut ins);
+        let (solution, joint) = (ins.solution(), ins.joint_covariance());
+        let block = |row: usize, column: usize| joint.fixed_view::<3, 3>(row, column).into_owned();
+        assert!((block(0, 0) - solution.position_covariance.si()).norm() < 1e-9);
+        assert!((block(3, 3) - solution.velocity_covariance.si()).norm() < 1e-9);
+        assert!((block(6, 6) - solution.attitude_covariance.si()).norm() < 1e-9);
+        // The filter's own numbers, turned at both ends.
+        let to_ned = Geodetic::from_ecef(&solution.position).unwrap().ned_to_ecef().inverse();
+        let turn = to_ned.raw().to_rotation_matrix().into_inner();
+        let own = ins.covariance().fixed_view::<3, 3>(3, 6).into_owned();
+        assert!((block(3, 6) - turn * own * turn.transpose()).norm() < 1e-12);
+        assert!(block(3, 6).norm() > 1e-9);
     }
 
     #[test]

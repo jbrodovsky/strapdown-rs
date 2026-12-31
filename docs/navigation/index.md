@@ -26,6 +26,7 @@ other sample -> what should it have been? -> gate -> correct the state and its b
 | [Alignment at rest](alignment.md) | where the navigation starts | `Alignment`, `Standstill` |
 | [A start without a heading](unknown-heading.md) | how to find the heading once the vehicle moves | `HeadingSearch` |
 | [Several IMUs](several-imus.md) | what to do when one of them fails | `RedundantIns`, `RedundantAlignment` |
+| [A filter for each sensor](federated.md) | how to find a receiver that goes wrong slowly | `FederatedIns`, `StartSigmas::shared_among` |
 | [Flat ground](flat-ground.md) | a robot with wheel encoders, visual odometry, an IMU or motion capture, and no GNSS | `PlanarNavigator`, `OdometrySample` |
 | [In a room](room.md) | a vehicle with an IMU that flies where there is no GNSS and no latitude | `LocalNavigator` |
 
