@@ -28,6 +28,7 @@ these crates start at 0.7.0.
 - A scenario can prescribe a path of legs, with `kind = "legs"`.
 - `strapdown observe` says which states a flight can't show, and which part of the way shows the others.
 - `FederatedIns`: a filter for each sensor, and one solution that leaves out a filter that goes wrong.
+- `CascadedIns` and `KnownSolution`: an INS can go by the solution of another without counting anything twice.
 
 ### Changed
 

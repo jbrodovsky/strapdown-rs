@@ -106,6 +106,7 @@ nav:
       - A start without a heading: navigation/unknown-heading.md
       - Several IMUs: navigation/several-imus.md
       - A filter for each sensor: navigation/federated.md
+      - One INS after another: navigation/cascade.md
       - Flat ground, with any sensor of motion: navigation/flat-ground.md
       - In a room, in three dimensions: navigation/room.md
   - The simulator: simulator.md

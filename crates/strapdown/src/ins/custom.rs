@@ -3,14 +3,17 @@
 use core::fmt::Debug;
 
 use estimate::FilterError;
+use estimate::covariance::{Covariance as _, Dense};
 use estimate::filter::{Filter, InflateObserved, Update};
 use estimate::gate::{Gate, GateRecovery};
-use estimate::gaussian::GaussianReport;
+use estimate::gaussian::{Ekf, GaussianReport};
 use estimate::model::MeasurementModel;
-use nalgebra::{Const, RealField};
+use nalgebra::{Const, RealField, SMatrix, SVector};
 
 use super::gates::{self, Decision};
-use crate::{AngularRate, Body, InsFilter, MeasurementKind, NavError, NavState, Vec3};
+use crate::cascade::Offset;
+use crate::state::narrow;
+use crate::{AngularRate, Body, InsFilter, MeasurementKind, NavError, NavState, Outcome, Vec3};
 
 /// A measurement that an [`Ins`](crate::Ins) can fuse although this library doesn't know it: the bearing of a landmark
 /// in a camera, the depth of the water, the distance to a beacon.
@@ -43,7 +46,7 @@ use crate::{AngularRate, Body, InsFilter, MeasurementKind, NavError, NavState, V
 /// **The noise must be independent from one measurement to the next.** That of a position from a map often isn't: if the
 /// map is wrong here, it is as wrong a metre further on. The filter then becomes too sure of itself. State a larger
 /// noise, or measure less often. Don't give it what was itself worked out with the same IMU data, because the filter
-/// would count those twice.
+/// would count those twice. For the solution of another navigator, there is [`KnownSolution`](crate::KnownSolution).
 ///
 /// # Examples
 ///
@@ -121,7 +124,8 @@ pub trait CustomMeasurement<F, T: RealField + Copy>: Copy + Debug {
     /// [`NavHealth`](crate::NavHealth) then counts that as measured.
     fn kind(&self) -> MeasurementKind;
 
-    /// How many numbers it has, from 1 to 6. It has to be the dimension of what [`fuse`](Self::fuse) gives the filter.
+    /// How many numbers it has, from 1 to 6, or 9. It has to be the dimension of what [`fuse`](Self::fuse) gives the
+    /// filter.
     fn degrees_of_freedom(&self) -> u8;
 
     /// Checks that its numbers can be used. It is called once, when the measurement comes.
@@ -218,12 +222,47 @@ impl<F, T: RealField + Copy> CustomUpdate<'_, F, T> {
     }
 }
 
+impl<T, const E: usize, const N: usize, const B: u32> CustomUpdate<'_, Ekf<NavState<T, E, N, B>>, T>
+where
+    T: RealField + Copy,
+{
+    /// The covariance of the filter at the time of the measurement.
+    pub(crate) fn covariance(&self) -> SMatrix<T, N, N> {
+        self.filter.belief().covariance().dense()
+    }
+
+    /// As [`with`](Self::with), but the filter first keeps only this share of its own information. That makes room for
+    /// errors that it has in common with the measurement. A measurement that is rejected leaves it as it was.
+    pub(crate) fn with_share(
+        self,
+        kept: f64,
+        model: &Offset<T, E, N, B>,
+        measured: &SVector<T, 9>,
+    ) -> Result<Fused, NavError> {
+        let belief = self.filter.belief();
+        let covariance = belief.covariance().dense() / narrow::<T>(kept);
+        let mut wider =
+            Ekf::new(*belief.mean(), Dense::new(covariance)?)?.with_covariance_reset(self.filter.covariance_reset());
+        let update = CustomUpdate {
+            filter: &mut wider,
+            gates: self.gates,
+            gyro_rate: self.gyro_rate,
+            degrees_of_freedom: self.degrees_of_freedom,
+        };
+        let fused = update.with(model, measured)?;
+        if fused.0.is_some_and(|decision| decision.outcome != Outcome::Rejected) {
+            *self.filter = wider;
+        }
+        Ok(fused)
+    }
+}
+
 /// What became of a [`CustomMeasurement`]. Only a [`CustomUpdate`] gives one.
 #[derive(Clone, Copy, Debug)]
 pub struct Fused(pub(super) Option<Decision>);
 
-/// Gates that only reject, for all measurements that [aren't from GNSS](crate::GateConfig#the-ways-back-for-a-reference)
-/// and that have one to six numbers.
+/// Gates that only reject, for all measurements that [aren't from
+/// GNSS](crate::GateConfig#the-ways-back-for-a-reference) and that have one to six numbers, or nine.
 ///
 /// The limit of a gate takes long to work out, so all are made at the start. As they have no way back, it doesn't matter
 /// that several sources share one: it only counts what it rejects.
@@ -235,6 +274,7 @@ pub struct PlainGates<T> {
     four: Gate<T, Const<4>>,
     five: Gate<T, Const<5>>,
     six: Gate<T, Const<6>>,
+    nine: Gate<T, Const<9>>,
 }
 
 impl<T: RealField + Copy> PlainGates<T> {
@@ -247,6 +287,7 @@ impl<T: RealField + Copy> PlainGates<T> {
             four: Gate::new(probability, recovery)?,
             five: Gate::new(probability, recovery)?,
             six: Gate::new(probability, recovery)?,
+            nine: Gate::new(probability, recovery)?,
         })
     }
 
@@ -258,10 +299,10 @@ impl<T: RealField + Copy> PlainGates<T> {
     }
 }
 
-/// A dimension that there is a gate for: 1 to 6.
+/// A dimension that there is a gate for: 1 to 6, and 9.
 #[diagnostic::on_unimplemented(
     message = "an `Ins` has no gate for a measurement of this dimension",
-    note = "a custom measurement has 1 to 6 numbers"
+    note = "a custom measurement has 1 to 6 numbers, or 9"
 )]
 pub trait GatedDimension: Sized {
     /// Its gate.
@@ -286,4 +327,5 @@ gated_dimensions! {
     4: four,
     5: five,
     6: six,
+    9: nine,
 }
