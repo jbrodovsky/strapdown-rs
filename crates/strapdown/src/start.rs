@@ -248,6 +248,21 @@ pub struct BiasSigmas {
     pub mag: MagneticFluxDensity,
 }
 
+impl BiasSigmas {
+    /// Checks that these are finite and not negative. The error names the bad one.
+    pub(crate) fn check(&self) -> Result<(), NavError> {
+        let named = [
+            (self.accel.value, "accelerometer bias sigma"),
+            (self.gyro.value, "gyroscope bias sigma"),
+            (self.baro.value, "barometer bias sigma"),
+            (self.mag.value, "magnetometer bias sigma"),
+        ];
+        named
+            .into_iter()
+            .try_for_each(|(deviation, what)| check_zero_or_more(deviation, what))
+    }
+}
+
 impl StartSigmas {
     /// Checks that these are finite and not negative. The error names the bad one.
     fn check(&self) -> Result<(), NavError> {

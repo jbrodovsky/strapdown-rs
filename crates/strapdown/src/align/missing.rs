@@ -49,6 +49,9 @@ pub enum SensorProblem {
     Disagrees(Length),
     /// The same for a source of headings.
     DisagreesOnHeading(Angle),
+    /// The same for the velocities of a [vehicle that moves](crate::align::moving): one of them is this far off what the IMU
+    /// and the others say.
+    DisagreesOnVelocity(Velocity),
 }
 
 /// One thing that an [`Alignment`](crate::Alignment) lacks, and why.
@@ -96,6 +99,8 @@ pub enum Missing {
         /// What is wrong with its positions.
         problem: SensorProblem,
     },
+    /// There are fixes, but none has a velocity, which the start of a [vehicle that moves](crate::align::moving) rests on.
+    Velocities,
     /// There are no samples of the barometer that a start could rest on.
     BaroSamples(SensorProblem),
     /// There are no headings that a start could rest on, if they are to come from
@@ -153,6 +158,12 @@ pub enum Missing {
         horizontal: AngularVelocity,
         /// How much faster it is about down.
         vertical: AngularVelocity,
+    },
+    /// The vehicle hasn't [sped up, braked or turned](crate::align::moving#what-the-vehicle-has-to-do) enough yet to show its
+    /// heading.
+    HeadingHidden {
+        /// The standard deviation that the heading would have. It is about 104 degrees if nothing is known.
+        sigma: Angle,
     },
 }
 
@@ -229,6 +240,11 @@ impl SensorProblem {
                 angle.get::<degree>(),
                 full_seconds(STOOD_ENOUGH)
             ),
+            Self::DisagreesOnVelocity(speed) => write!(
+                f,
+                "a velocity from {sensor} is {:.1} m/s off what the IMU and the others say",
+                speed.get::<meter_per_second>()
+            ),
         }
     }
 }
@@ -260,6 +276,7 @@ impl fmt::Display for Missing {
             }
             Self::Fixes(problem) => problem.write_for(f, &"GNSS"),
             Self::Positions { source, problem } => problem.write_for(f, &format_args!("position source {}", source.0)),
+            Self::Velocities => write!(f, "the fixes have no velocity"),
             Self::BaroSamples(problem) => problem.write_for(f, &"the barometer"),
             Self::Headings { source, problem } => {
                 write!(f, "no heading: ")?;
@@ -306,6 +323,11 @@ impl fmt::Display for Missing {
                  down, so the vehicle turns, or the bias of the gyroscope is larger than stated",
                 horizontal.get::<degree_per_hour>(),
                 vertical.get::<degree_per_hour>()
+            ),
+            Self::HeadingHidden { sigma } => write!(
+                f,
+                "no heading: it is uncertain by {:.0} deg until the vehicle speeds up, brakes or turns more",
+                sigma.get::<degree>()
             ),
         }
     }
@@ -363,7 +385,7 @@ impl NotAligned {
             | Missing::Imu { .. }
             | Missing::HiddenMovement(_)
             | Missing::Time { .. } => self.standing = Some(reason),
-            Missing::Fixes(_) | Missing::Positions { .. } => self.fixes = Some(reason),
+            Missing::Fixes(_) | Missing::Positions { .. } | Missing::Velocities => self.fixes = Some(reason),
             Missing::BaroSamples(problem) => self.baro_samples = Some(problem),
             Missing::Headings { .. }
             | Missing::HeadingTooUncertain { .. }
@@ -373,7 +395,8 @@ impl NotAligned {
             | Missing::MagBiasTooLarge { .. }
             | Missing::Disturbed { .. }
             | Missing::GyroTooCoarse { .. }
-            | Missing::NotTheEarthRate { .. } => self.heading = Some(reason),
+            | Missing::NotTheEarthRate { .. }
+            | Missing::HeadingHidden { .. } => self.heading = Some(reason),
         }
         self
     }

@@ -7,6 +7,8 @@
 #![cfg(test)]
 
 mod common;
+#[path = "alignment/moving.rs"]
+mod moving;
 
 use std::f64::consts::{PI, TAU};
 use std::ops::Range;
