@@ -25,6 +25,7 @@ other sample -> what should it have been? -> gate -> correct the state and its b
 | [Wheels and other odometry](odometry.md) | the speed along the vehicle's own axes, over the ground or through the water | `OdometrySample`, `WaterSpeedSample`, `BodySpeedModel` |
 | [Alignment at rest](alignment.md) | where the navigation starts | `Alignment`, `Standstill` |
 | [Alignment on the way](moving-alignment.md) | a start in the air, at sea or on the road, without a first guess | `MovingAlignment`, `SelfAlignment` |
+| [Alignment from a carrier](transfer-alignment.md) | a drone under a wing, a glider on a ship, a robot on a truck | `TransferAlignment`, `Mount` |
 | [A start without a heading](unknown-heading.md) | how to find the heading once the vehicle moves | `HeadingSearch` |
 | [Several IMUs](several-imus.md) | what to do when one of them fails | `RedundantIns`, `RedundantAlignment` |
 | [A filter for each sensor](federated.md) | how to find a receiver that goes wrong slowly | `FederatedIns`, `StartSigmas::shared_among` |

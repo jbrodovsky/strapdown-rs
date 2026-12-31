@@ -613,7 +613,7 @@ fn check_reading(value: f64, sigma: f64, name: &'static str, sigma_name: &'stati
 }
 
 /// Checks that `vector` holds no NaN and no infinity. An error calls it `what`.
-fn check_finite<F: Frame, Q: Quantity>(vector: Vec3<F, Q>, what: &'static str) -> Result<(), NavError> {
+pub(crate) fn check_finite<F: Frame, Q: Quantity>(vector: Vec3<F, Q>, what: &'static str) -> Result<(), NavError> {
     if is_finite(vector.si()) {
         Ok(())
     } else {
@@ -622,7 +622,10 @@ fn check_finite<F: Frame, Q: Quantity>(vector: Vec3<F, Q>, what: &'static str) -
 }
 
 /// Checks that `covariance` is finite and can be one. An error calls it `what`.
-fn check_covariance<Q: Quantity>(covariance: &Covariance<Ned, Q>, what: &'static str) -> Result<(), NavError> {
+pub(crate) fn check_covariance<Q: Quantity>(
+    covariance: &Covariance<Ned, Q>,
+    what: &'static str,
+) -> Result<(), NavError> {
     if !is_finite(covariance.si()) {
         return Err(NavError::NonFinite { what });
     }

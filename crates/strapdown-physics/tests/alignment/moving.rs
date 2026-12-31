@@ -20,7 +20,7 @@ use super::seconds;
 /// A vehicle that drifts and swings along the ground, up and down, and sways as it does. Its heading has nothing to do with
 /// where it goes. All in SI units.
 #[derive(Clone, Copy)]
-struct Swaying {
+pub(super) struct Swaying {
     /// Along north, east and down.
     drift: [f64; 3],
     /// How hard it swings, along the direction `towards`, and how long one swing takes.
@@ -34,7 +34,7 @@ struct Swaying {
 
 impl Swaying {
     /// One of any heading, attitude and direction.
-    fn any(seed: u64, push: f64) -> Self {
+    pub(super) fn any(seed: u64, push: f64) -> Self {
         let turned = |step: f64| (seed as f64 * step).rem_euclid(1.0);
         Self {
             drift: [12.0 * turned(0.37) - 6.0, 12.0 * turned(0.73) - 6.0, turned(0.19) - 0.5],
@@ -46,7 +46,7 @@ impl Swaying {
         }
     }
 
-    fn at_rest(seed: u64) -> Self {
+    pub(super) fn at_rest(seed: u64) -> Self {
         Self {
             drift: [0.0; 3],
             push: 0.0,
@@ -90,17 +90,17 @@ impl Trajectory for Swaying {
 
 /// How far a start is off, against its deviations.
 #[derive(Debug)]
-struct Off {
+pub(super) struct Off {
     /// About north, east and down.
-    attitude: Vector3<f64>,
-    velocity: Vector3<f64>,
-    position: Vector3<f64>,
-    accel_bias: Vector3<f64>,
-    gyro_bias: Vector3<f64>,
-    heading_sigma: f64,
+    pub(super) attitude: Vector3<f64>,
+    pub(super) velocity: Vector3<f64>,
+    pub(super) position: Vector3<f64>,
+    pub(super) accel_bias: Vector3<f64>,
+    pub(super) gyro_bias: Vector3<f64>,
+    pub(super) heading_sigma: f64,
 }
 
-fn off(start: &StartState, truth: &NavState15<f64>) -> Off {
+pub(super) fn off(start: &StartState, truth: &NavState15<f64>) -> Off {
     let to_ned = origin().ned_to_ecef().inverse();
     let sigmas = &start.sigmas;
     let turned = (start.attitude * truth.attitude.inverse()).raw().scaled_axis();
@@ -116,8 +116,8 @@ fn off(start: &StartState, truth: &NavState15<f64>) -> Off {
     }
 }
 
-/// An alignment that knows the noise and the biases of `imu`.
-fn alignment(imu: &ImuErrors) -> MovingAlignment {
+/// The settings that know the noise and the biases of `imu`.
+pub(super) fn settings(imu: &ImuErrors) -> (InsConfig, BiasSigmas) {
     let noise = imu.filter_noise();
     let ins = InsConfig {
         noise: InsNoise {
@@ -129,13 +129,18 @@ fn alignment(imu: &ImuErrors) -> MovingAlignment {
         },
         ..config()
     };
-    let config = MovingAlignmentConfig::new(BiasSigmas {
+    let biases = BiasSigmas {
         accel: noise.accel_bias,
         gyro: noise.gyro_bias,
         baro: start_sigmas().baro_bias,
         mag: start_sigmas().mag_bias,
-    });
-    MovingAlignment::new(ins, config).unwrap()
+    };
+    (ins, biases)
+}
+
+fn alignment(imu: &ImuErrors) -> MovingAlignment {
+    let (ins, biases) = settings(imu);
+    MovingAlignment::new(ins, MovingAlignmentConfig::new(biases)).unwrap()
 }
 
 /// What each second finds, up to `end`, if the fixes come `late`.
@@ -182,7 +187,7 @@ fn every_second_with(
     found
 }
 
-fn rms(numbers: &[Vector3<f64>], axis: usize) -> f64 {
+pub(super) fn rms(numbers: &[Vector3<f64>], axis: usize) -> f64 {
     mean(numbers.iter().map(|number| number[axis] * number[axis])).sqrt()
 }
 

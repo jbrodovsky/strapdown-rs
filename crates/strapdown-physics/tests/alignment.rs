@@ -9,6 +9,8 @@
 mod common;
 #[path = "alignment/moving.rs"]
 mod moving;
+#[path = "alignment/transfer.rs"]
+mod transfer;
 
 use std::f64::consts::{PI, TAU};
 use std::ops::Range;

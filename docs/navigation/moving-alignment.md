@@ -77,4 +77,5 @@ it](../figures/start_moving.svg)
 
 ## Next
 
+- [Alignment from a carrier](transfer-alignment.md): for a vehicle that another one takes along.
 - [A start without a heading](unknown-heading.md): a search that gives a solution from the first moment on.

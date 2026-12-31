@@ -101,6 +101,9 @@ pub enum Missing {
     },
     /// There are fixes, but none has a velocity, which the start of a [vehicle that moves](crate::align::moving) rests on.
     Velocities,
+    /// There are no solutions of the [carrier](crate::align::transfer) that a start could rest on. If they
+    /// [disagree](SensorProblem::DisagreesOnVelocity), the vehicle doesn't sit on the carrier as the [`Mount`](crate::Mount) says.
+    Carrier(SensorProblem),
     /// There are no samples of the barometer that a start could rest on.
     BaroSamples(SensorProblem),
     /// There are no headings that a start could rest on, if they are to come from
@@ -276,6 +279,7 @@ impl fmt::Display for Missing {
             }
             Self::Fixes(problem) => problem.write_for(f, &"GNSS"),
             Self::Positions { source, problem } => problem.write_for(f, &format_args!("position source {}", source.0)),
+            Self::Carrier(problem) => problem.write_for(f, &"the carrier"),
             Self::Velocities => write!(f, "the fixes have no velocity"),
             Self::BaroSamples(problem) => problem.write_for(f, &"the barometer"),
             Self::Headings { source, problem } => {
@@ -385,7 +389,9 @@ impl NotAligned {
             | Missing::Imu { .. }
             | Missing::HiddenMovement(_)
             | Missing::Time { .. } => self.standing = Some(reason),
-            Missing::Fixes(_) | Missing::Positions { .. } | Missing::Velocities => self.fixes = Some(reason),
+            Missing::Fixes(_) | Missing::Positions { .. } | Missing::Velocities | Missing::Carrier(_) => {
+                self.fixes = Some(reason);
+            }
             Missing::BaroSamples(problem) => self.baro_samples = Some(problem),
             Missing::Headings { .. }
             | Missing::HeadingTooUncertain { .. }
