@@ -31,6 +31,9 @@ pub trait OwnBlock<const COUNT: usize>: OutsideBlock<COUNT> + Clone + Debug + Se
     /// The other blocks that change what the sensor should read, such as the position for a distance. This is for the list of
     /// `strapdown states` only.
     const SEEN_WITH: &'static [StateBlock];
+
+    /// The sources whose measurements this block reads. Empty for a block without a measurement.
+    const SOURCES: &'static [SourceId] = &[];
 }
 
 /// The filter of an [`OwnBlock`], with room for the blocks in `B`.
@@ -85,13 +88,14 @@ impl OwnStates {
     }
 
     /// What its measurement shows in `layout`.
-    pub(super) fn observation(&self, layout: &StateLayout) -> Observation {
+    pub(super) fn observations(&self, layout: &StateLayout) -> impl Iterator<Item = Observation> + use<> {
         let mut seen = self.maker.seen_with().to_vec();
         seen.push(StateBlock::Outside(self.states().name));
-        Observation {
-            observer: Observer::Measurement(MeasurementKind::Custom(SourceId(0))),
-            states: layout.select_blocks(&seen),
-        }
+        let states = layout.select_blocks(&seen);
+        self.maker.sources().iter().map(move |source| Observation {
+            observer: Observer::Measurement(MeasurementKind::Custom(*source)),
+            states,
+        })
     }
 
     /// The INS with the `chosen` blocks and these.
@@ -154,6 +158,9 @@ pub trait MakesOwnIns: Debug + Send + Sync {
 
     /// [`OwnBlock::SEEN_WITH`].
     fn seen_with(&self) -> &'static [StateBlock];
+
+    /// [Custom measurement sources](OwnBlock::SOURCES).
+    fn sources(&self) -> &'static [SourceId];
 
     /// Makes the INS.
     ///
@@ -240,6 +247,10 @@ macro_rules! makes_ins_with {
         {
             fn states(&self) -> &'static OutsideStates {
                 P::STATES
+            }
+
+            fn sources(&self) -> &'static [SourceId] {
+                P::SOURCES
             }
 
             fn seen_with(&self) -> &'static [StateBlock] {

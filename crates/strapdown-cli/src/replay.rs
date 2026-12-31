@@ -232,7 +232,12 @@ impl AnyIns {
     /// The measurements that a filter with its settings and the states of `layout` could fuse.
     pub fn observations_with(&self, layout: &StateLayout) -> impl Iterator<Item = Observation> + use<> {
         let baro = self.baro;
-        let own = self.own.as_ref().map(|own| own.observation(layout));
+        let own = self
+            .own
+            .as_ref()
+            .map(|own| own.observations(layout))
+            .into_iter()
+            .flatten();
         self.settings
             .observations(layout)
             .chain(own)

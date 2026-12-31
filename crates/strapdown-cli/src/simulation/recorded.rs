@@ -59,7 +59,8 @@ pub fn observability_of_log(
     with_a_large_stack(|| {
         let run = RecordedRun::read(log)?;
         let duration = run.end.as_seconds() - run.start.time.as_seconds();
-        let times = run.times(Time::new::<time::second>((duration / MOST_STEPS).max(STEP_S)));
+        let step = Micros::from_seconds((duration / MOST_STEPS).max(STEP_S)).unwrap_or(run.end);
+        let times = run.times(step);
         let mut watched = Vec::new();
         for config in estimators {
             watched.push(Watched::new(config, &run.start, date).map_err(|cause| setting(config, cause))?);
@@ -96,12 +97,12 @@ pub fn error_budget_of_log(
     if errors.more_gnss.iter().any(Option::is_some) {
         return unusable("sensors.gnss.receivers: this analysis works with one receiver");
     }
-    if !(interval.value.is_finite() && interval.value > 0.0) {
-        return unusable("the interval between the moments of a budget has to be more than zero");
-    }
+    let Some(step) = Micros::from_seconds(interval.get::<time::second>()).filter(|step| step.0 > 0) else {
+        return unusable("the budget interval must round to a positive number of microseconds");
+    };
     with_a_large_stack(|| {
         let run = RecordedRun::read(log)?;
-        let times = run.times(interval);
+        let times = run.times(step);
         let truth = Arc::new(run.true_errors(errors, date)?);
         let mut budgeting = Vec::new();
         for config in estimators {
@@ -156,8 +157,7 @@ impl RecordedRun {
     }
 
     /// Every `interval` from the start on, and the end.
-    fn times(&self, interval: Time) -> Vec<Micros> {
-        let step = Micros::from_seconds(interval.get::<time::second>()).unwrap_or(self.end);
+    fn times(&self, step: Micros) -> Vec<Micros> {
         let mut times: Vec<_> = (1_u64..)
             .map_while(|index| self.start.time.0.checked_add(step.0.checked_mul(index)?))
             .map(Micros)

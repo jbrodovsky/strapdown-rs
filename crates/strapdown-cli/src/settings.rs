@@ -257,10 +257,9 @@ impl EstimatorSettings {
         let chosen = config.chosen_blocks();
         let known = chosen.map_or_else(|| config.usual_blocks(), |chosen| chosen.known);
         let considered = chosen.map_or(blocks::NONE, |chosen| chosen.considered);
-        let noise = InsNoise {
-            blocks: config.blocks.noise(known),
-            ..ins.noise
-        };
+        let noise = chosen.map_or(ins.noise, |_| {
+            crate::replay::by_blocks::noise_of(&ins.noise, config.blocks.noise(known), known)
+        });
         Ok(Self {
             name: config.name().to_owned(),
             scheme: config.scheme.name(),
