@@ -207,6 +207,7 @@ pub(crate) fn observing(
     date: Option<Date>,
 ) -> Result<Box<dyn ObservingIns>, NavError> {
     config.refuse_schemes()?;
+    config.refuse_chosen_blocks()?;
     if config.kind != EstimatorKind::Ekf {
         return Err(NavError::Invalid {
             what: "kind: only an `ekf` can say what its measurements show",

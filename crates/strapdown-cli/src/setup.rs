@@ -70,11 +70,12 @@ pub fn write_new(path: &Path, text: &str) -> Result<(), SetupError> {
 #[cfg(test)]
 mod tests {
     use serde::de::DeserializeOwned;
+    use strapdown::CalibrationSigmas;
 
     use super::REPLAY_TEMPLATE;
     use crate::config::{
-        CorruptFixes, EstimatorConfig, FixOffset, Output, ReplayConfig, STANDSTILL_ACCEL_NOISE, STANDSTILL_GYRO_NOISE,
-        Source, WithholdFixes,
+        BlocksConfig, CorruptFixes, EstimatorConfig, FixOffset, Output, ReplayConfig, STANDSTILL_ACCEL_NOISE,
+        STANDSTILL_GYRO_NOISE, Source, WithholdFixes,
     };
     use crate::scenario::GnssLasting;
 
@@ -144,6 +145,7 @@ mod tests {
             ("corrupt.lasting", keys::<GnssLasting>("")),
             ("corrupt.offset", keys::<FixOffset>("")),
             ("estimator", keys::<EstimatorConfig>("")),
+            ("estimator.blocks", keys::<BlocksConfig>("")),
             ("output", keys::<Output>("")),
         ] {
             for key in keys {
@@ -194,6 +196,25 @@ mod tests {
             read::<GnssLasting>(&section("corrupt.lasting", |_| true)),
             GnssLasting::default()
         );
+    }
+
+    /// The start and the noise of each block are those of the block without any number.
+    #[test]
+    fn the_defaults_of_the_blocks_are_true() {
+        let blocks: Vec<_> = (entries().into_iter())
+            .filter(|entry| entry.section == "estimator.blocks")
+            .collect();
+        assert_eq!(blocks.len(), 14);
+        for Entry { key, value, .. } in blocks {
+            let stated: BlocksConfig = read(&format!("{key} = {value}"));
+            let bare: BlocksConfig = read(&format!("{key} = {{}}"));
+            assert_ne!(stated, BlocksConfig::NONE);
+            assert_eq!(stated.noise(u32::MAX), bare.noise(u32::MAX), "{key}");
+            if !key.contains("accel_") && !key.contains("gyro_") {
+                let sigmas = |blocks: &BlocksConfig| blocks.sigmas(CalibrationSigmas::default());
+                assert_eq!(sigmas(&stated), sigmas(&bare), "{key}");
+            }
+        }
     }
 
     /// What has no default can be taken in as it is.
