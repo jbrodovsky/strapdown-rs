@@ -16,10 +16,13 @@ use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic
 use strapdown::{
     AccelBiasWalk, AccelNoise, BaroBiasWalk, Geodetic, Giver, GyroBiasWalk, GyroNoise, InsNoise, LatitudeLongitude,
     LocalConfig, LocalNavigator, MagBiasWalk, Micros, NavError, Observation, PlanarConfig, PlanarNavigator, Rot,
-    StartBiases, StartSigmas, StartState, StateBlock, StateLayout, StateRow, TangentPlane, Vec3, WindWalk,
+    StartBiases, StartSigmas, StartState, StateBlock, StateLayout, StateRow, TangentPlane, Vec3, WindWalk, blocks,
 };
 
-use crate::config::{ConfigError, Date, EstimatorConfig, ReplayConfig, Scheme, from_toml, read_file, text_of};
+use crate::config::{
+    BlockRole, ConfigError, Date, EstimatorConfig, ReplayConfig, Scheme, from_toml, read_file, text_of,
+};
+use crate::replay::by_blocks::block_of;
 use crate::replay::{AnyIns, ReplayError};
 use crate::scenario::{Scenario, Sensors};
 use crate::table::table;
@@ -52,6 +55,9 @@ pub struct StateReport {
     pub unit: &'static str,
     /// The sensor that it is there for, or `None` for the motion itself.
     pub needed_by: Option<&'static str>,
+    /// Whether the filter only [considers](crate::config::BlockRole::Considered) it. Left out of the JSON if not.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub considered: bool,
 }
 
 /// One kind of measurement.
@@ -114,11 +120,21 @@ impl FilterReport {
     /// Returns a [`NavError`], which names the setting, if one of the estimator's cannot be used.
     pub fn of(config: &EstimatorConfig) -> Result<Self, NavError> {
         let ins = one_ins(config)?;
-        Ok(Self::new(config.name(), &ins.layout(), ins.observations()))
+        let layout = ins.layout();
+        let mut report = Self::new(config.name(), &layout, ins.observations());
+        let considered = (config.chosen_blocks()).map_or(blocks::NONE, |chosen| chosen.considered);
+        let considers_own = (config.own_states.as_ref()).is_some_and(|own| own.role() == BlockRole::Considered);
+        for (state, row) in report.states.iter_mut().zip(layout.states()) {
+            state.considered = match row.block {
+                StateBlock::Outside(_) => considers_own,
+                _ => block_of(&row).is_some_and(|block| considered & block != 0),
+            };
+        }
+        Ok(report)
     }
 
     /// As [`of`](Self::of), for a filter with the settings of `config` and the states of `layout` in place of its own: one
-    /// that a program builds with the library from a [list of blocks](strapdown::blocks), which no config can ask for.
+    /// that a program builds with the library from a [list of blocks](strapdown::blocks) and not with a config.
     ///
     /// # Errors
     ///
@@ -185,6 +201,7 @@ impl From<StateRow> for StateReport {
             component: state.component,
             unit: state.unit,
             needed_by: StateBlock::needed_by(state.block),
+            considered: false,
         }
     }
 }
@@ -255,6 +272,18 @@ impl fmt::Display for FilterReport {
                 "\nThe vehicle of the scenario has no {}, so nothing gives this estimator {}.",
                 unique(&givers).join(" or "),
                 names.join(" or ")
+            )?;
+        }
+        let considered = ranges(
+            self.states
+                .iter()
+                .filter(|state| state.considered)
+                .map(|state| state.index),
+        );
+        if !considered.is_empty() {
+            writeln!(
+                f,
+                "\nThe filter only considers {considered}: it knows how uncertain they are, and never corrects them."
             )?;
         }
         let is_hidden = |index: &usize| self.measurements.iter().all(|one| !one.shows.contains(index));

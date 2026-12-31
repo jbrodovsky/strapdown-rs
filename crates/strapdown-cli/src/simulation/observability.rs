@@ -5,21 +5,22 @@ use std::fmt;
 use serde::Serialize;
 use strapdown::uom::si::f64::Time;
 use strapdown::uom::si::{angular_velocity, time};
-use strapdown::{Micros, NavError, SensorEvent, StateBlock, StateRow};
+use strapdown::{Micros, NavError, SensorEvent, StartState, StateBlock, StateRow};
 use strapdown_physics::Trajectory;
 
 use super::flight::Plan;
 use super::motion::Motion;
 use super::perfect::{Listener, PerfectRun, given, refuse_errors, setting, with_a_large_stack};
 use super::{SimulationError, motion};
+use crate::config::{Date, EstimatorConfig};
 use crate::replay::{Observed, ObservingIns, observing};
 use crate::scenario::Scenario;
 use crate::table::table;
 
 /// The measurements are looked at so often in seconds, or a [`MOST_STEPS`]th of the run if that is longer.
-const STEP_S: f64 = 1.0;
+pub(super) const STEP_S: f64 = 1.0;
 /// The most looks in a run, because each of them costs as much as many steps of the filter.
-const MOST_STEPS: f64 = 300.0;
+pub(super) const MOST_STEPS: f64 = 300.0;
 
 /// A state counts as shown if less than this part of its uncertainty is left.
 const SHOWN: f64 = 0.5;
@@ -223,14 +224,7 @@ fn observe(scenario: &Scenario) -> Result<Vec<ObservabilityReport>, SimulationEr
     let start = run.start(scenario).map_err(no_start)?;
     let mut estimators = Vec::new();
     for config in &scenario.estimator {
-        let ins = observing(config, &start, scenario.place.date).map_err(|cause| setting(config, cause))?;
-        estimators.push(Watched {
-            name: config.name().to_owned(),
-            gnss_scale: config.gnss_scale,
-            baro: config.baro,
-            ins,
-            looks: Vec::with_capacity(times.len()),
-        });
+        estimators.push(Watched::new(config, &start, scenario.place.date).map_err(|cause| setting(config, cause))?);
     }
     run.fly(&plan, &times, &mut estimators).map_err(no_start)?;
     let report = |estimator: Watched| estimator.report(&times, &steps);
@@ -255,13 +249,13 @@ fn looks(plan: &Plan<'_>) -> Vec<Micros> {
 
 /// What a vehicle does between two looks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Doing {
+pub(super) enum Doing {
     Standing,
     Moving { turns: bool, speed: Speed },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Speed {
+pub(super) enum Speed {
     Stays,
     Rises,
     Falls,
@@ -321,10 +315,19 @@ impl Doing {
 
 /// The parts of the way, each with the number of the looks at its end.
 fn what_it_does(motion: &Motion, times: &[Micros]) -> Vec<(PartOfTheWay, usize)> {
+    parts_of_the_way(Micros(0), times, |from, to| Doing::between(motion, from, to))
+}
+
+/// The parts of a way that begins at `from`, each with the number of the looks at its end, by what the vehicle is `doing` from one of the `times`
+/// to the next.
+pub(super) fn parts_of_the_way(
+    mut from: Micros,
+    times: &[Micros],
+    doing: impl Fn(Micros, Micros) -> Doing,
+) -> Vec<(PartOfTheWay, usize)> {
     let mut parts: Vec<(PartOfTheWay, usize)> = Vec::new();
-    let mut from = Micros(0);
     for (index, to) in times.iter().enumerate() {
-        let doing = Doing::between(motion, from, *to).name();
+        let doing = doing(from, *to).name();
         let looks = index.saturating_add(1);
         match parts.last_mut() {
             Some((part, end)) if part.doing == doing => {
@@ -346,7 +349,7 @@ fn what_it_does(motion: &Motion, times: &[Micros]) -> Vec<(PartOfTheWay, usize)>
 }
 
 /// An estimator in the run.
-struct Watched {
+pub(super) struct Watched {
     name: String,
     gnss_scale: f64,
     baro: bool,
@@ -366,8 +369,19 @@ impl Listener for Watched {
 }
 
 impl Watched {
+    /// The estimator that `config` asks for at `start`.
+    pub(super) fn new(config: &EstimatorConfig, start: &StartState, date: Option<Date>) -> Result<Self, NavError> {
+        Ok(Self {
+            name: config.name().to_owned(),
+            gnss_scale: config.gnss_scale,
+            baro: config.baro,
+            ins: observing(config, start, date)?,
+            looks: Vec::new(),
+        })
+    }
+
     /// `None` if there was no look.
-    fn report(self, times: &[Micros], parts: &[(PartOfTheWay, usize)]) -> Option<ObservabilityReport> {
+    pub(super) fn report(self, times: &[Micros], parts: &[(PartOfTheWay, usize)]) -> Option<ObservabilityReport> {
         let end = self.looks.last()?;
         let states: Vec<_> = end
             .layout

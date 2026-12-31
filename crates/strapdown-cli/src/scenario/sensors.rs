@@ -19,6 +19,12 @@ const STANDARD_GRAVITY: f64 = 9.806_65;
 /// The bias of a barometer whose accuracy isn't known, in metres.
 const BARO_BIAS_M: f64 = 4.0;
 
+/// By how much the pressure falls with each metre at this `height`.
+pub(crate) fn pascals_per_meter(height: Length) -> Result<f64, NavError> {
+    let density = standard_atmosphere(height)?.density.value;
+    Ok(density * STANDARD_GRAVITY)
+}
+
 /// `lasting` with its units.
 pub(crate) fn lasting_errors(lasting: GnssLasting) -> GnssLastingErrors {
     GnssLastingErrors {
@@ -239,9 +245,8 @@ impl Scenario {
     }
 
     /// By how much the pressure falls with each metre at the start.
-    fn pascals_per_meter(&self) -> Result<f64, NavError> {
-        let density = standard_atmosphere(meters(self.place.height_m))?.density.value;
-        Ok(density * STANDARD_GRAVITY)
+    pub(super) fn pascals_per_meter(&self) -> Result<f64, NavError> {
+        pascals_per_meter(meters(self.place.height_m))
     }
 
     /// The standard deviation of the barometer's bias, in metres.

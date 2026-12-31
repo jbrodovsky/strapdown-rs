@@ -12,8 +12,8 @@ use uom::si::f64::{Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure
 use crate::error::check_more_than_zero;
 use crate::gnss::{is_covariance, is_finite};
 use crate::{
-    Body, Covariance, Ecef, Frame, Geodetic, GnssFix, ImuIncrement, LinearVelocity, MagneticField, Micros, NavError,
-    Ned, Position, Quantity, Vec3, pressure_height,
+    Body, Covariance, Ecef, Frame, Geodetic, GnssFix, ImuIncrement, LinearVelocity, MagneticField, MeasurementKind,
+    MeasurementReport, Micros, NavError, Ned, Position, Quantity, Vec3, pressure_height,
 };
 
 /// One sensor report and its times.
@@ -87,6 +87,8 @@ pub enum SensorSample {
     WaterSpeed(WaterSpeedSample),
     /// Which way the vehicle points.
     Heading(HeadingFix),
+    /// Numbers from a sensor that this library doesn't know.
+    Custom(CustomSample),
 }
 
 /// Which IMU of a vehicle a sample is from.
@@ -576,6 +578,66 @@ impl WaterSpeedSample {
         readings.try_for_each(|speed| {
             check_reading(speed.value.value, speed.sigma.value, "water speed", "water speed sigma")
         })
+    }
+}
+
+/// The numbers of a sensor that this library doesn't know, such as the distance to a beacon and the number of the beacon.
+///
+/// An [`Ins`](crate::Ins) that takes a type of [`CustomMeasurement`](crate::CustomMeasurement) makes one of these numbers with
+/// [`CustomMeasurement::from_sample`](crate::CustomMeasurement::from_sample). So such a sensor can go where all others do:
+/// through a wrapper such as a [`HeadingSearch`](crate::HeadingSearch), into a log, and into a replay. Everything else reports it
+/// as [unused](crate::Outcome::Unused) or passes over it.
+///
+/// What the numbers mean is between the driver of the sensor and that measurement. Whoever shares them should say their units.
+///
+/// # Examples
+///
+/// ```
+/// use strapdown::{CustomSample, SensorSample, SourceId};
+///
+/// // The number of a beacon, the distance to it in metres, and the deviation of that.
+/// let sample = CustomSample::new(SourceId(1), &[3.0, 412.5, 2.0]).unwrap();
+/// assert_eq!(sample.values(), [3.0, 412.5, 2.0]);
+/// let sample = SensorSample::Custom(sample);
+/// # let _ = sample;
+/// ```
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CustomSample {
+    source: SourceId,
+    /// Those from `count` on are zero.
+    values: [f64; Self::MOST_VALUES],
+    count: u8,
+}
+
+impl CustomSample {
+    /// How many numbers one can have.
+    pub const MOST_VALUES: usize = 8;
+
+    /// The numbers that `source` measured. `None` if there are more than [`MOST_VALUES`](Self::MOST_VALUES).
+    pub fn new(source: SourceId, values: &[f64]) -> Option<Self> {
+        let mut all = [0.0; Self::MOST_VALUES];
+        all.get_mut(..values.len())?.copy_from_slice(values);
+        let count = u8::try_from(values.len()).ok()?;
+        Some(Self {
+            source,
+            values: all,
+            count,
+        })
+    }
+
+    /// Where it is from.
+    pub const fn source(&self) -> SourceId {
+        self.source
+    }
+
+    /// The numbers.
+    pub fn values(&self) -> &[f64] {
+        self.values.get(..usize::from(self.count)).unwrap_or(&self.values)
+    }
+
+    /// What an estimator that doesn't know it reports on it.
+    pub(crate) const fn unused(&self, measured_at: Micros) -> MeasurementReport {
+        MeasurementReport::unused(measured_at, MeasurementKind::Custom(self.source), self.count)
     }
 }
 

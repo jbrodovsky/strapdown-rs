@@ -67,8 +67,11 @@ measurement and how to fuse it:
 ```
 
 It is fused at its own time, passes the gate and has a report, as all others do. For several sensors, make an enum of their
-measurements. For an autopilot that only hands on sensor events, wrap the `Ins` in an [estimator of your own](parts.md)
-that also looks for new measurements in `handle`.
+measurements.
+
+An autopilot, a wrapper such as a `HeadingSearch` and a log only know sensor events. For those, put the numbers of your sensor into
+a `CustomSample`, which is an event like any other, and write `from_sample` for your measurement. The `Ins` then reads it in
+`handle`. An estimator that doesn't know it reports it as unused.
 
 ## A state for an error of the sensor
 
@@ -126,6 +129,13 @@ the third finds out what is wrong, while it still has GNSS.
 
 **The filter has to be able to see the state.** Here GNSS shows the position while the filter learns the scale. States that change with the
 motion of the vehicle, or that move it, don't fit in an `OutsideBlock`. They need a [filter of your own](parts.md#bring-a-filter).
+
+### In a program with configs
+
+The estimators of a config get such states too, from a program that builds on `strapdown-cli`. An `OwnBlock` names the measurement
+that belongs to an `OutsideBlock`, and `OwnStates::new(block)` goes into `own_states` of the `EstimatorConfig`. A replay, the late
+measurements and `strapdown states` work with it as with the blocks of `[estimator.blocks]`. It has room for one to six states, only an
+EKF can have them, and `strapdown observe` and `strapdown budget` refuse such a filter.
 
 ## Example
 

@@ -41,6 +41,13 @@
 //! [`Alignment::take_positions_from`] changes the source, for instance if the one before has fallen silent. The vehicle
 //! needn't stand for ten more seconds then, but the new source has to be heard for long enough:
 //!
+//! ## A place that nothing measures
+//!
+//! A vehicle needs no source of positions. [`PositionOrigin::Stated`] takes the place from the caller, for instance for a flight in a
+//! building or a boat under water. The filter needs one for gravity and the rotation of the Earth, and for these a few kilometres
+//! make no difference. If only the way from the start matters, state any place nearby with a small deviation: the start is then the
+//! origin of that way. Nothing checks the place, and the vehicle can start as soon as it has stood for 10 s.
+//!
 //! # How long a sensor has to be heard
 //!
 //! One measurement alone may be wrong, and there is nothing to [hold it against](#a-measurement-that-is-far-off). So a
@@ -293,8 +300,8 @@ use crate::error::check_zero_or_more;
 use crate::mag::horizontal;
 use crate::{
     BiasSigmas, Body, FixVelocity, Geodetic, GnssFix, HeadingFix, ImuIncrement, InsConfig, InsNoise, MagneticField,
-    Micros, Movement, NavError, Ned, Position, PositionFix, RollPitchHeading, Rot, SensorEvent, SensorSample, SourceId,
-    Standstill, StartBiases, StartSigmas, StartState, Vec3, earth_rate,
+    Micros, Movement, NavError, NavSolution, Ned, Position, PositionFix, RollPitchHeading, Rot, SensorEvent,
+    SensorSample, SourceId, Standstill, StartBiases, StartSigmas, StartState, Vec3, earth_rate,
 };
 use averages::Averages;
 use excess::check_most_noise;
@@ -326,14 +333,50 @@ pub struct StatedHeading {
     pub sigma: Angle,
 }
 
+/// A place that the caller knows, and how well.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StatedPosition {
+    /// The place.
+    pub place: Geodetic,
+    /// Its standard deviation along each axis.
+    pub sigma: Length,
+}
+
+impl StatedPosition {
+    /// Where the vehicle is at the `end` of a run.
+    fn moved_to(self, end: &NavSolution) -> Self {
+        let largest = end.position_covariance.si().diagonal().max();
+        let place = Geodetic::from_ecef(&end.position).ok();
+        let (place, sigma) = place
+            .filter(|_| largest.is_finite() && largest >= 0.0)
+            .map_or((self.place, f64::INFINITY), |place| (place, libm::sqrt(largest)));
+        Self {
+            place,
+            sigma: Length::new::<meter>(sigma),
+        }
+    }
+}
+
 /// Which source an [`Alignment`] takes the [position](self#where-the-position-comes-from) from.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum PositionOrigin {
     /// The receiver: each [`SensorSample::Gnss`].
     #[default]
     Gnss,
     /// Each [`SensorSample::Position`] of this source.
     Other(SourceId),
+    /// The caller, who [knows it](self#a-place-that-nothing-measures). [No drift is found](self#a-vehicle-that-moves-slowly) then.
+    Stated(StatedPosition),
+}
+
+impl PositionOrigin {
+    /// Checks the numbers of a stated position.
+    fn check(&self) -> Result<(), NavError> {
+        let Self::Stated(stated) = self else {
+            return Ok(());
+        };
+        check_zero_or_more(stated.sigma.value, "stated position sigma")
+    }
 }
 
 /// Where an [`Alignment`] takes the [heading](self#the-heading) from.
@@ -362,6 +405,26 @@ impl HeadingOrigin {
             return Err(NavError::NonFinite { what: "stated heading" });
         }
         check_zero_or_more(stated.sigma.value, "stated heading sigma")
+    }
+}
+
+impl StatedHeading {
+    /// Where the vehicle points at the `end` of a run.
+    fn turned_to(self, end: &NavSolution) -> Self {
+        let variance = end.attitude_covariance.si().m33;
+        let place = Geodetic::from_ecef(&end.position).ok();
+        let heading = place.map(|place| {
+            (place.ned_to_ecef().inverse() * end.attitude)
+                .roll_pitch_heading()
+                .heading
+        });
+        let (heading, sigma) = heading
+            .filter(|heading| heading.is_finite() && variance.is_finite() && variance >= 0.0)
+            .map_or((self.heading, f64::INFINITY), |heading| (heading, libm::sqrt(variance)));
+        Self {
+            heading,
+            sigma: Angle::new::<radian>(sigma),
+        }
     }
 }
 
@@ -409,6 +472,7 @@ impl AlignmentConfig {
     /// Checks that every number can be used but the limits, which [`Standstill::new`] checks.
     fn check(&self) -> Result<(), NavError> {
         self.heading_from.check()?;
+        self.position_from.check()?;
         check_most_noise(self.most_noise)?;
         self.biases.check()
     }
@@ -595,7 +659,8 @@ impl Alignment {
             | SensorSample::Range(_)
             | SensorSample::Velocity(_)
             | SensorSample::Odometry(_)
-            | SensorSample::WaterSpeed(_) => {}
+            | SensorSample::WaterSpeed(_)
+            | SensorSample::Custom(_) => {}
         }
         Ok(())
     }
@@ -648,6 +713,19 @@ impl Alignment {
         self.start_over_because(Missing::ImuData);
     }
 
+    /// The same after a run that ended with `end`. What is [stated](PositionOrigin::Stated) held for the start of that run, and
+    /// the vehicle has moved since. So it is taken from `end` now, with the deviations that this has. If `end` has none that can be
+    /// used, alignment waits for a new stated position or heading.
+    pub fn start_over_after(&mut self, end: &NavSolution) {
+        if let PositionOrigin::Stated(stated) = &mut self.config.position_from {
+            *stated = stated.moved_to(end);
+        }
+        if let HeadingOrigin::Stated(stated) = &mut self.config.heading_from {
+            *stated = stated.turned_to(end);
+        }
+        self.start_over();
+    }
+
     /// The state of the vehicle at the end of the newest IMU data. `now` is the present time on the clock of the
     /// events. It shows whether the IMU still measures. That is [missing](Missing::ImuSilent) after half a second
     /// without data, and any other sensor [after 5 to 6 s](self#how-long-a-sensor-has-to-be-heard).
@@ -660,6 +738,11 @@ impl Alignment {
     /// 10 s again.
     pub fn start(&self, now: Micros) -> Result<StartState, NotAligned> {
         let rest = self.rest(now).map_err(NotAligned::because)?;
+        if matches!(self.config.position_from, PositionOrigin::Stated(stated) if !stated.sigma.value.is_finite())
+            || matches!(self.config.heading_from, HeadingOrigin::Stated(stated) if !stated.sigma.value.is_finite())
+        {
+            return Err(NotAligned::because(Missing::RestartUncertainty));
+        }
         if let Some(time) = rest.too_short().filter(|_| rest.stood() < HEARD_ENOUGH) {
             // The other sensors haven't had the time to be heard.
             return Err(NotAligned::because(time));
@@ -780,7 +863,8 @@ impl Alignment {
     /// What is missing if the source of the position has this problem.
     const fn missing_fixes(&self, problem: SensorProblem) -> Missing {
         match self.config.position_from {
-            PositionOrigin::Gnss => Missing::Fixes(problem),
+            // Nothing is ever missing of a stated one.
+            PositionOrigin::Gnss | PositionOrigin::Stated(_) => Missing::Fixes(problem),
             PositionOrigin::Other(source) => Missing::Positions { source, problem },
         }
     }
@@ -820,6 +904,9 @@ impl Alignment {
 
     /// Where the antenna is, or whatever else the fixes are of.
     fn antenna(&self, rest: &Rest) -> Result<Antenna, SensorProblem> {
+        if let PositionOrigin::Stated(stated) = self.config.position_from {
+            return Ok(Antenna::at(&stated));
+        }
         let (position, covariance) = rest.position()?;
         let place = Geodetic::from_ecef(&Vec3::from_si(position)).map_err(|_| SensorProblem::Silent)?;
         let lever_arm = rest.lever_arm().map_or(self.ins.gnss_lever_arm, Vec3::from_si);
@@ -965,7 +1052,10 @@ fn heading_from_rate(
     }
     let faster = found.norm() - expected.norm();
     let deeper = levelled.z - earth.z;
-    if Vector2::new(faster / off_horizontal, deeper / off_vertical).norm_squared() > MOST_OF_TWO {
+    let normalized = |residual: f64, deviation: f64| {
+        if residual == 0.0 { 0.0 } else { residual / deviation }
+    };
+    if Vector2::new(normalized(faster, off_horizontal), normalized(deeper, off_vertical)).norm_squared() > MOST_OF_TWO {
         return Err(Missing::NotTheEarthRate {
             horizontal: AngularVelocity::new::<radian_per_second>(faster),
             vertical: AngularVelocity::new::<radian_per_second>(deeper),
@@ -990,6 +1080,17 @@ struct Antenna {
     lever_arm: Vec3<Body, Position>,
     /// That of one fix along north, east and down, in m^2.
     covariance: Matrix3<f64>,
+}
+
+impl Antenna {
+    /// The point that the state describes, where the caller says that it is.
+    fn at(stated: &StatedPosition) -> Self {
+        Self {
+            place: stated.place,
+            lever_arm: Vec3::zeros(),
+            covariance: Matrix3::from_diagonal_element(stated.sigma.value * stated.sigma.value),
+        }
+    }
 }
 
 /// How far a levelled magnetic field is off, as standard deviations.

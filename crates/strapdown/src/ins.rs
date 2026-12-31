@@ -1317,6 +1317,13 @@ where
                 ));
                 return Ok(());
             }
+            SensorSample::Custom(sample) => {
+                if let Some(measurement) = X::from_sample(&sample) {
+                    return self.handle_custom(measured_at, measurement, report);
+                }
+                report(sample.unused(measured_at));
+                return Ok(());
+            }
             SensorSample::Heading(fix) => {
                 report(MeasurementReport::unused(
                     measured_at,

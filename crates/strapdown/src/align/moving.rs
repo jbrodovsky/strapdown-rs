@@ -193,6 +193,7 @@ struct UsedFix {
     station: Station,
     /// The largest deviation of the position along any axis, and that along down, in m.
     position_sigmas: [f64; 2],
+    persistent_speed_sigma: f64,
 }
 
 /// Where something was at one time, and how fast.
@@ -209,6 +210,8 @@ pub(super) struct Aid {
     pub(super) lever_arms: [Vector3<f64>; 2],
     /// How far off the end of the second one may be, in m.
     pub(super) lever_sigma: f64,
+    /// Velocity error shared across fixes, in m/s.
+    pub(super) persistent_speed_sigma: f64,
     /// How the vehicle lies, if that is known.
     pub(super) attitude: Option<KnownAttitude>,
 }
@@ -239,6 +242,7 @@ impl Aid {
             velocity_covariance,
             lever_arms: [lever_arm; 2],
             lever_sigma: 0.0,
+            persistent_speed_sigma: 0.0,
             attitude: None,
         })
     }
@@ -255,6 +259,7 @@ impl Aid {
             velocity_covariance: *velocity.covariance.si(),
             lever_arms: [*position.lever_arm.si(), *velocity.lever_arm.si()],
             lever_sigma: 0.0,
+            persistent_speed_sigma: 0.0,
             attitude: None,
         })
     }
@@ -280,6 +285,7 @@ impl Aid {
                 attitude: self.attitude,
             },
             position_sigmas: [variances.max(), variances.z].map(libm::sqrt),
+            persistent_speed_sigma: self.persistent_speed_sigma,
         })
     }
 }
@@ -342,7 +348,8 @@ impl<const FIXES: usize> MovingAlignment<FIXES> {
             | SensorSample::Mag(_)
             | SensorSample::Range(_)
             | SensorSample::Odometry(_)
-            | SensorSample::WaterSpeed(_) => {}
+            | SensorSample::WaterSpeed(_)
+            | SensorSample::Custom(_) => {}
         }
         Ok(())
     }
@@ -432,6 +439,7 @@ impl<const FIXES: usize> MovingAlignment<FIXES> {
         match self.config.position_from {
             PositionOrigin::Gnss => Missing::Fixes(problem),
             PositionOrigin::Other(source) => Missing::Positions { source, problem },
+            PositionOrigin::Stated(_) => Missing::Velocities,
         }
     }
 
@@ -545,16 +553,27 @@ impl<const FIXES: usize> MovingAlignment<FIXES> {
     fn state(&self, time: Micros, last: &UsedFix, solution: &Solution) -> Result<StartState, NavError> {
         let [attitude, velocity] = solution.covariances()?;
         let position = Vec3::<Ecef, Position>::from_si(solution.position);
-        let height = Geodetic::from_ecef(&position)?.height().value;
+        let place = Geodetic::from_ecef(&position)?;
+        let height = place.height().value;
         let [gyro_sigma, accel_sigma] = solution.bias_deviations();
-        let speed_sigma = libm::sqrt(velocity.diagonal().max());
+        let speed_sigma = libm::hypot(libm::sqrt(velocity.diagonal().max()), last.persistent_speed_sigma);
         let since = time.as_seconds() - last.time.as_seconds();
         let BiasSigmas { baro, mag, .. } = self.config.biases;
-        let is_new = |measured_at: Micros| time.since(measured_at).is_none_or(|age| age <= TOGETHER);
-        let baro_height = self.baro_height.filter(|(measured_at, ..)| is_new(*measured_at));
+        let baro_height = self.baro_height.and_then(|(measured_at, measured, variance)| {
+            let age = time.since(measured_at).filter(|age| *age <= TOGETHER)?;
+            Some((measured, variance, age.as_seconds()))
+        });
         let [largest, vertical] = last.position_sigmas;
-        let (baro_bias, baro_sigma) = baro_height.map_or((0.0, baro.value), |(_, measured, variance)| {
-            (measured - height, libm::sqrt(vertical * vertical + variance))
+        let (baro_bias, baro_sigma) = baro_height.map_or((0.0, baro.value), |(measured, variance, age)| {
+            let down = (place.ned_to_ecef().inverse() * Vec3::<Ecef, LinearVelocity>::from_si(solution.velocity))
+                .si()
+                .z;
+            let height_at_sample = height + down * age;
+            let height_sigma = vertical + speed_sigma * age;
+            (
+                measured - height_at_sample,
+                libm::sqrt(height_sigma * height_sigma + variance),
+            )
         });
         Ok(StartState {
             time,

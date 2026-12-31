@@ -2,7 +2,7 @@
 
 use super::moving::{MovingAlignment, MovingAlignmentConfig};
 use super::{Aligner, Alignment, AlignmentConfig, ExcessNoise, HeadingOrigin, Missing, NotAligned, PositionOrigin};
-use crate::{ImuId, InsConfig, Micros, NavError, SensorEvent, StartState};
+use crate::{ImuId, InsConfig, Micros, NavError, NavSolution, SensorEvent, StartState};
 
 /// Finds the start state of a vehicle, whether it stands or moves: an [`Alignment`] and a [`MovingAlignment`] in one.
 ///
@@ -106,6 +106,12 @@ impl<const FIXES: usize> Aligner for SelfAlignment<FIXES> {
     fn start_over(&mut self) {
         self.at_rest.start_over();
         self.moving.start_over();
+    }
+
+    fn start_over_after(&mut self, end: &NavSolution) {
+        self.at_rest.start_over_after(end);
+        self.moving.start_over();
+        self.moving.take_positions_from(self.at_rest.position_from());
     }
 
     fn take_positions_from(&mut self, origin: PositionOrigin) {

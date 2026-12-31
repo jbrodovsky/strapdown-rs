@@ -22,6 +22,7 @@ pub mod plot;
 pub mod replay;
 pub mod scenario;
 pub mod score;
+pub mod settings;
 pub mod setup;
 pub mod simulation;
 pub mod states;

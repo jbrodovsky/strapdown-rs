@@ -38,7 +38,6 @@
 
 use nalgebra::Matrix3;
 use uom::si::f64::{Angle, Velocity};
-use uom::si::velocity::meter_per_second;
 
 use super::moving::{Aid, MovingAlignment, MovingAlignmentConfig, Needs};
 use super::{Aligner, ExcessNoise, Missing, NotAligned, PositionOrigin, SensorProblem};
@@ -96,6 +95,7 @@ impl Mount {
             lever_arms: [to_carrier; 2],
             // A mount that is turned turns the way to the carrier, too.
             lever_sigma: self.sigma.value * to_carrier.norm(),
+            persistent_speed_sigma: libm::sqrt(carrier.velocity_covariance.si().diagonal().max()),
             attitude: Some((*(carrier.attitude * self.attitude).raw(), attitude)),
         })
     }
@@ -139,8 +139,6 @@ pub struct TransferAlignment<const FIXES: usize = 32> {
     /// Its fixes are the solutions of the carrier. It never gets any others.
     moving: MovingAlignment<FIXES>,
     mount: Mount,
-    /// The largest deviation of the carrier's velocity along any axis, by its newest solution.
-    carrier_speed: Velocity,
     /// Where whoever flies the vehicle later wants the position from.
     position_from: PositionOrigin,
 }
@@ -157,7 +155,6 @@ impl<const FIXES: usize> TransferAlignment<FIXES> {
         Ok(Self {
             moving: MovingAlignment::new(ins, MovingAlignmentConfig::new(biases))?,
             mount,
-            carrier_speed: Velocity::default(),
             position_from: PositionOrigin::default(),
         })
     }
@@ -184,8 +181,6 @@ impl<const FIXES: usize> TransferAlignment<FIXES> {
     pub fn take_carrier(&mut self, carrier: &NavSolution) -> Result<(), NavError> {
         check_carrier(carrier)?;
         let aid = self.mount.aid(carrier)?;
-        let largest = carrier.velocity_covariance.si().diagonal().max();
-        self.carrier_speed = Velocity::new::<meter_per_second>(libm::sqrt(largest));
         self.moving.wait_for_imu(aid);
         Ok(())
     }
@@ -203,11 +198,7 @@ impl<const FIXES: usize> TransferAlignment<FIXES> {
     /// there was no solution of the carrier for 5 s, or if its velocities don't fit [what the IMU
     /// feels](SensorProblem::DisagreesOnVelocity). Then the vehicle doesn't sit as the [`Mount`] says.
     pub fn start(&self, now: Micros) -> Result<StartState, NotAligned> {
-        let mut start = self.moving.search(now, &ONE).map_err(of_carrier)?;
-        // Averaging doesn't help against an error that the carrier has all the time.
-        let speed = libm::hypot(start.sigmas.velocity.value, self.carrier_speed.value);
-        start.sigmas.velocity = Velocity::new::<meter_per_second>(speed);
-        Ok(start)
+        self.moving.search(now, &ONE).map_err(of_carrier)
     }
 }
 

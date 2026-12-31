@@ -43,6 +43,7 @@ All of them have the two times as well.
 | `/water_speed` | `source`, and `forward_m_s` and `right_m_s`, each with a `value` and a `sigma` if it was measured |
 | `/odometry` | `source`, and `forward_m_s`, `right_m_s` and `turn_rate_rad_s`, each with a `value` and a `sigma` if it was measured |
 | `/heading` | `source`, `heading_rad`, `sigma_rad` |
+| `/custom` | `source`, and up to eight `values` of a sensor that strapdown doesn't know. Its driver says what they are |
 
 `source` is a number that tells sensors of one kind apart.
 

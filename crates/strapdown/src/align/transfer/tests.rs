@@ -204,3 +204,16 @@ fn numbers_that_cannot_be_are_refused() {
         Err(NavError::NonFinite { .. })
     ));
 }
+
+#[test]
+fn unused_carrier_solution_does_not_change_uncertainty() {
+    let mut alignment = alignment();
+    let start = after(&mut alignment, 2, &mount()).unwrap();
+    let mut unused = carrier(Micros(20_001));
+    unused.velocity_covariance = Covariance::from_standard_deviations::<velocity::meter_per_second>([0.001; 3]);
+    alignment.take_carrier(&unused).unwrap();
+    assert_eq!(
+        start.sigmas.velocity,
+        alignment.start(Micros(20_000)).unwrap().sigmas.velocity
+    );
+}
