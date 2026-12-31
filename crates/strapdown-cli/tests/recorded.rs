@@ -130,9 +130,12 @@ fn what_no_analysis_can_do_is_refused() {
     let every = Time::new::<time::second>(1.0);
     let refused = error_budget_of_log(&log, None, &scenario.estimator, &two_receivers, every).unwrap_err();
     assert!(refused.to_string().contains("one receiver"), "{refused}");
-    let never = Time::new::<time::second>(0.0);
-    let refused = error_budget_of_log(&log, None, &scenario.estimator, &errors_of_the_drive(), never).unwrap_err();
-    assert!(refused.to_string().contains("more than zero"), "{refused}");
+    for seconds in [0.0, 0.000_000_1] {
+        let interval = Time::new::<time::second>(seconds);
+        let refused =
+            error_budget_of_log(&log, None, &scenario.estimator, &errors_of_the_drive(), interval).unwrap_err();
+        assert!(refused.to_string().contains("more than zero"), "{refused}");
+    }
 }
 
 /// `strapdown observe` takes a log by the config that replays it.

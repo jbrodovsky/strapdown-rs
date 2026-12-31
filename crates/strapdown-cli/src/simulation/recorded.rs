@@ -98,7 +98,7 @@ pub fn error_budget_of_log(
         return unusable("sensors.gnss.receivers: this analysis works with one receiver");
     }
     let Some(step) = Micros::from_seconds(interval.get::<time::second>()).filter(|step| step.0 > 0) else {
-        return unusable("the budget interval must round to a positive number of microseconds");
+        return unusable("the budget interval must round to more than zero microseconds and fit the log clock");
     };
     with_a_large_stack(|| {
         let run = RecordedRun::read(log)?;
