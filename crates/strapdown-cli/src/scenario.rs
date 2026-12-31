@@ -29,10 +29,13 @@
 //! Everything else has a default, which the documentation of its field states. As in the config of a
 //! [replay](crate::config), an unknown key is an error, and the name of a key ends in the unit of its number.
 
+mod legs;
 pub(crate) mod physics;
 mod sensors;
 mod truth;
 
+pub use legs::Leg;
+pub(crate) use legs::Path as LegsPath;
 pub(crate) use truth::TrueErrors;
 
 use std::path::{Path, PathBuf};
@@ -120,7 +123,7 @@ pub struct Runs {
 }
 
 /// A vehicle that can be simulated. In a config file, `kind` says which.
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Vehicle {
     /// One that stands still. Nothing commands it.
@@ -147,6 +150,21 @@ pub enum Vehicle {
         /// Swings from side to side and back per second.
         #[serde(default = "weave_roll_frequency")]
         roll_frequency_hz: f64,
+    },
+    /// One that follows a level path, one leg after the other, with its nose in the direction of travel. After the last leg it goes straight on.
+    /// Nothing commands it.
+    Legs {
+        /// The speed at the start, in m/s. The default is 0.
+        #[serde(default)]
+        speed_m_s: f64,
+        /// In which direction it starts, clockwise from true north, in degrees. The default is 0.
+        #[serde(default)]
+        heading_deg: f64,
+        /// Whether it leans into its turns as an aircraft does. The default is no, as for a car.
+        #[serde(default)]
+        banks: bool,
+        /// The legs, of which there must be at least one.
+        legs: Vec<Leg>,
     },
     /// The [x500](strapdown_physics::Multirotor::x500), a quadrotor, which starts on the ground with its motors off. A
     /// program has to command it: see [`Scenario::x500`].

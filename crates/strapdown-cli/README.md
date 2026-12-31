@@ -411,9 +411,11 @@ An unknown key is an error. These are all of them, and what they are if they are
 | `scored_every_s` | 1 | from one look at the errors to the next |
 | `moments` | 10 | how often in a run the estimators are asked how wrong they may be |
 | **`[vehicle]`** | | |
-| `kind` | needed | `still`, `weave`, or, for a program that commands it, `x500` or `own` |
-| `heading_deg` | 0 | of `still` and `x500` |
+| `kind` | needed | `still`, `weave`, `legs`, or, for a program that commands it, `x500` or `own` |
+| `heading_deg` | 0 | of `still` and `x500`, and that at the start of `legs` |
 | `speed_m_s`, `acceleration_m_s2`, `period_s`, `roll_rate_rad_s`, `roll_frequency_hz` | 25, 6, 12, 0.6, 2 | of `weave` |
+| `speed_m_s`, `banks` | 0, false | of `legs`: the speed at the start, and whether it leans into its turns as an aircraft does |
+| `legs` | needed | of `legs`: a list such as `[{ for_s = 20 }, { for_s = 10, turn_deg = 90, faster_m_s = -5 }]`. A leg without a turn goes straight on, and one that isn't `faster_m_s` keeps its speed |
 | **`[place]`** | | |
 | `latitude_deg`, `longitude_deg`, `height_m` | 45, 10, 100 | where the vehicle starts |
 | `date` | none | the day, which a magnetometer needs |

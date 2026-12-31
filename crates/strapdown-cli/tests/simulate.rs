@@ -145,6 +145,24 @@ fn a_filter_that_knows_its_sensors_is_as_wrong_as_it_says() {
 
 /// The findings say of what the filter is too sure, or not sure enough.
 #[test]
+fn a_filter_knows_how_wrong_it_is_on_a_path_of_legs() {
+    let legs = r#"{ kind = "legs", speed_m_s = 25.0, banks = true, legs = [
+        { for_s = 5.0 }, { for_s = 5.0, turn_deg = 120.0 }, { for_s = 5.0, turn_deg = -60.0, faster_m_s = -25.0 },
+    ] }"#;
+    let text = WEAVE
+        .replace(r#"{ kind = "weave" }"#, legs)
+        .replace("count = 6", "count = 60");
+    let scenario = Scenario::from_toml(&text).unwrap();
+    let batch = simulate(&scenario, threads(4)).unwrap();
+    let consistency = batch.consistency(0).unwrap();
+    assert!(consistency.is_consistent(), "{consistency}");
+
+    let backwards = text.replace("-25.0", "-26.0");
+    let refused = simulate(&Scenario::from_toml(&backwards).unwrap(), threads(1)).unwrap_err();
+    assert!(refused.to_string().contains("standing still"), "{refused}");
+}
+
+#[test]
 fn the_findings_say_which_way_a_filter_is_wrong_and_about_what() {
     let mut scenario = weave("");
     scenario.runs.count = 40;

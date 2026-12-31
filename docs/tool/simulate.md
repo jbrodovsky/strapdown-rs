@@ -170,7 +170,7 @@ gnss_lasting_error_ned_m = [0.0, 0.0, 0.0]   # the simulated errors are new in e
 | Section | What it says |
 |---|---|
 | `[runs]` | how many runs, how long each is, and when the errors count |
-| `[vehicle]` | `still`, `weave`, `x500` or `own` |
+| `[vehicle]` | `still`, `weave`, `legs`, `x500` or `own` |
 | `[place]` | where the vehicle starts. The Earth's magnetic field also needs a `date` |
 | `[weather]` | the wind and its gusts, for a vehicle that flies |
 | `parts` | a file with [sensors of your own](parts.md#your-own) |
@@ -182,9 +182,27 @@ gnss_lasting_error_ned_m = [0.0, 0.0, 0.0]   # the simulated errors are new in e
 The [README of the tool](https://github.com/jbrodovsky/strapdown-rs/blob/main/crates/strapdown-cli/README.md#simulating-many-runs) has every key
 and its default.
 
+## A path of your own
+
+A vehicle of the kind `legs` follows a level path, one leg after the other. This one flies straight on, turns to the right, brakes, and then goes on at 15 m/s:
+
+```toml
+[vehicle]
+kind = "legs"
+speed_m_s = 25.0
+banks = true        # it leans into its turns, as an aircraft does and a car doesn't
+legs = [
+    { for_s = 30.0 },
+    { for_s = 10.0, turn_deg = 90.0 },
+    { for_s = 5.0, faster_m_s = -10.0 },
+]
+```
+
+A turn and a change of speed begin and end gently, and one leg can have both.
+
 ## A vehicle that something commands
 
-`still` and `weave` move as they are told to, and need no commands. A vehicle that flies by its forces does, and **no autopilot is built in**.
+`still`, `weave` and `legs` move as they are told to, and need no commands. A vehicle that flies by its forces does, and **no autopilot is built in**.
 A program of yours brings it, and calls the same simulation:
 
 ```rust
