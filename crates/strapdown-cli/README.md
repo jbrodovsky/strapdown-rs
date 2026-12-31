@@ -166,13 +166,14 @@ key or part is an error, and nothing runs.
 | `parts` | | a file of [parts of your own](#sensors-by-their-name), whose names `imu` can then have. It goes above the first section | none |
 | `[[estimator]]` | `kind` | `"ekf"`, `"ukf"` or `"full_state_ekf"` | required |
 | | `name` | what the output calls it; no two may be the same | its kind |
+| | `scheme` | `"single"`: one INS. `"federated"`: an INS for each of three GNSS receivers, which leaves out one that contradicts the others. `"cascaded"`: an INS with the first receiver, whose solution goes to another with the other receivers. The receivers after the first come as positions and velocities of the sources 1 and 2 | `"single"` |
 | | `imu` | which IMU it is, for its noise: a part such as `"bmi088"`, or a grade such as `"tactical"`. [`[sensors]`](#simulating-many-runs) has all | none |
 | | `imu_noise_scale` | factor on the noise of that IMU, because the vehicle shakes it; only with `imu` | 1.0 |
 | | `accel_noise_m_s2_per_sqrt_hz` | accelerometer noise, m/s²/√Hz | that of `imu`, or 0.05 |
 | | `gyro_noise_rad_s_per_sqrt_hz` | gyroscope noise, rad/s/√Hz | that of `imu`, or 1e-3 |
 | | `accel_bias_walk_m_s2_per_sqrt_s` | random walk of the accelerometer bias, m/s²/√s | that of `imu` if it is known, or 1e-3 |
 | | `gyro_bias_walk_rad_s_per_sqrt_s` | random walk of the gyroscope bias, rad/s/√s | that of `imu` if it is known, or 1e-5 |
-| | `gnss_scale` | factor on the standard deviations that the receiver states, for position and velocity | 1.0 |
+| | `gnss_scale` | factor on the standard deviations that each receiver states, for position and velocity. The sources 1 and 2 are receivers, as under `scheme`, and other sources stay as they are | 1.0 |
 | | `gnss_lasting_error_ned_m` | how far off the receiver is for longer than one fix, m along north, east and down. It is added to the stated uncertainty of the position, and changes nothing else. `[0, 0, 0]` is right for a simulated receiver without `lasting` or `sky` | what the receiver states of its fixes |
 | | `gnss_timing_error_s` | how far the time of a fix may be off without the receiver saying so, s. It makes the position less sure along the way of a fast vehicle. 0.03 is a good start for an aircraft | 0 |
 | | `gnss_unmodeled_velocity_m_s` | how far the velocity of a fix is off for reasons that the receiver doesn't state, m/s along each axis. 0.3 is a good start for an aircraft | 0 |
@@ -197,7 +198,7 @@ key or part is an error, and nothing runs.
 | | `standstill_accel_noise_m_s2_per_sqrt_hz` | accelerometer noise while the vehicle stands with its engine running, m/s²/√Hz; only with `standstill = true`. With too much, a car that creeps passes for one that stands | 0.006 |
 | | `standstill_gyro_noise_rad_s_per_sqrt_hz` | gyroscope noise at the same time, rad/s/√Hz; only with `standstill = true` | 2e-4 |
 | | `late_measurements` | what becomes of a measurement that the log has after newer IMU data: `"unused"`, `"rollback"` (goes back up to 64 filter steps and calculates them anew) or `"delayed_horizon"` (the filter stays 40 steps behind). A step is 10 ms or less, and each measurement splits one | `"unused"` |
-| | `heading_search` | whether to try eight headings at once if the start states its own to no better than 22.5°, until one fits | `true` |
+| | `heading_search` | whether to try eight headings at once if the start states its own to no better than 22.5°, until one fits. Only with the scheme `single` | `true` |
 | `[output]` | `folder` | where the results go; it is made if needed | required |
 | | `solution_interval_s` | least time between two solutions in the log, s; 0 writes one after every IMU sample | 0.1 |
 
@@ -436,6 +437,7 @@ An unknown key is an error. These are all of them, and what they are if they are
 | `imu_interval_s` | 0.01 | no other sensor can be faster |
 | `accel_bias_walk_m_s2_per_sqrt_s`, `gyro_bias_walk_rad_s_per_sqrt_s` | that of the grade, or 0 for a part | |
 | **`[sensors.gnss]`** | no receiver | |
+| `receivers` | 1 | up to 3, each with noise of its own. The first sends fixes, and the others positions and velocities of the sources 1 and 2. Only one can have a sky |
 | `model` | none | `zedf9p-rtk`, or one of your own. It sets the noise and the interval, and can't be had with a sky |
 | `position_ned_m`, `velocity_ned_m_s` | those of the `model`, or 1.5, 1.5, 3 and 0.1, 0.1, 0.2, or 0 with a sky | standard deviations |
 | `interval_s`, `delay_s` | that of the `model` or 1, 0 | |
@@ -459,7 +461,8 @@ An unknown key is an error. These are all of them, and what they are if they are
 | `accel_bias_m_s2`, `gyro_bias_rad_s`, `baro_bias_m`, `mag_bias_ut` | 0.03, 0.001, 4, 0.5 | the sensors have them too. The first two are those of the grade, if `imu` is one, and the third is the accuracy of the barometer's `model`, if it has one |
 | **`[[fault]]`** | none | lasts from `from_s` to `until_s`, or to the end |
 | `kind = "outage"` | | silences the `sensor`: `gnss`, `baro` or `mag` |
-| `kind = "gnss_offset"` | | moves the fixes by `offset_ned_m` |
+| `kind = "gnss_offset"` | | moves the fixes of the first receiver by `offset_ned_m` |
+| `kind = "gnss_drift"` | | moves the positions of the `receiver`, 0 to 2, by `drift_ned_m_s` more each second |
 | `kind = "imu_bias"` | | adds `accel_m_s2` and `gyro_rad_s` |
 | **`[[estimator]]`** | needed | [as for a replay](#replaying-a-log). The first one is what a commander knows |
 

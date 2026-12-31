@@ -29,6 +29,8 @@ these crates start at 0.7.0.
 - `strapdown observe` says which states a flight can't show, and which part of the way shows the others.
 - `FederatedIns`: a filter for each sensor, and one solution that leaves out a filter that goes wrong.
 - `CascadedIns` and `KnownSolution`: an INS can go by the solution of another without counting anything twice.
+- `scheme` in a config chooses a single, a federated or a cascaded INS. A simulated vehicle can have three GNSS
+  receivers, and one of them can drift.
 
 ### Changed
 
@@ -38,6 +40,8 @@ these crates start at 0.7.0.
   unused.
 - An `Ins` with a history needs less memory: a kept step holds no random walks any more.
 - **Breaking:** `Vehicle` of a scenario is no longer `Copy`.
+- **Breaking:** `SensorErrors` has the new field `more_gnss`, and `EstimatorConfig` has `scheme`.
+- `gnss_scale` in a config also scales the positions and velocities of the sources 1 and 2, which are further receivers.
 
 ## [0.7.1] - 2026-12-30
 

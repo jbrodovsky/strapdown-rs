@@ -15,8 +15,8 @@ use strapdown::uom::si::{
 };
 use strapdown::{
     AccelBiasWalk, Air, Body, FixVelocity, Geodetic, GyroBiasWalk, ImuId, ImuIncrement, LatitudeLongitude,
-    LinearVelocity, Micros, NavError, Ned, RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource, Vec3,
-    standard_atmosphere,
+    LinearVelocity, Micros, NavError, Ned, RollPitchHeading, Rot, SensorEvent, SensorSample, SensorSource, SourceId,
+    Vec3, standard_atmosphere,
 };
 use strapdown_physics::{
     AirRelative, AirspeedErrors, BaroErrors, BodyState, GnssErrors, ImuErrors, MagErrors, PrescribedMotion,
@@ -1211,4 +1211,105 @@ fn unusable_settings_are_refused() {
     let what = "gnss interval";
     let refused = refusal(|errors| errors.gnss.as_mut().unwrap().interval = Micros(0));
     assert_eq!(refused, NavError::Invalid { what });
+}
+
+/// The positions of the source with this number, or of the first receiver for 0, with the times of their measurement and
+/// from when they are available.
+fn positions_of(
+    events: &[SensorEvent],
+    source: u8,
+) -> Vec<(Micros, Micros, Vec3<strapdown::Ecef, strapdown::Position>)> {
+    let position = |event: &SensorEvent| match event.sample {
+        SensorSample::Gnss(fix) if source == 0 => Some(fix.position),
+        SensorSample::Position(fix) if fix.source == SourceId(source) => Some(fix.position),
+        _ => None,
+    };
+    events
+        .iter()
+        .filter_map(|event| Some((event.measured_at, event.available_at, position(event)?)))
+        .collect()
+}
+
+#[test]
+fn further_receivers_have_sources_and_noise_of_their_own() {
+    let one = SensorErrors {
+        gnss: Some(gnss_errors()),
+        gnss_delay: Micros(120_000),
+        ..SensorErrors::new(imu_errors())
+    };
+    let three = SensorErrors {
+        more_gnss: [Some(gnss_errors()); 2],
+        ..one
+    };
+    let events = fly(&three, Micros(20_000_000));
+    let first = positions_of(&events, 0);
+    // The others change nothing about the first one.
+    assert_eq!(first, positions_of(&fly(&one, Micros(20_000_000)), 0));
+    assert_eq!(first.len(), 199);
+    for source in [1, 2] {
+        let further = positions_of(&events, source);
+        assert_eq!(further.len(), first.len());
+        let mut square = 0.0;
+        for ((measured_at, available_at, position), (time, available, of_first)) in further.iter().zip(&first) {
+            assert_eq!((measured_at, available_at), (time, available));
+            square += (*position - *of_first).si().norm_squared();
+        }
+        // Two independent errors, each with these deviations.
+        let expected = 2.0 * (1.5 * 1.5 + 2.0 * 2.0 + 3.0 * 3.0);
+        let mean = square / first.len() as f64;
+        assert!((0.8 * expected..1.2 * expected).contains(&mean), "{mean}");
+    }
+}
+
+#[test]
+fn a_further_receiver_measures_its_own_antenna_and_a_velocity_along_north_east_and_down() {
+    let exact = GnssErrors {
+        position_ned: [meters(0.0); 3],
+        velocity_ned: [Velocity::default(); 3],
+        first_at: Micros(0),
+        ..gnss_errors()
+    };
+    let errors = SensorErrors {
+        gnss: Some(exact),
+        more_gnss: [Some(exact), None],
+        ..SensorErrors::new(ImuErrors::perfect())
+    };
+    let events = fly(&errors, Micros(0));
+    let [
+        SensorSample::Gnss(fix),
+        SensorSample::Position(position),
+        SensorSample::Velocity(velocity),
+    ] = events.iter().map(|event| event.sample).collect::<Vec<_>>()[..]
+    else {
+        panic!("{events:?}");
+    };
+    assert_eq!((position.source, velocity.source), (SourceId(1), SourceId(1)));
+    assert_eq!(position.position, fix.position);
+    assert_eq!(
+        (position.lever_arm, velocity.lever_arm),
+        (exact.lever_arm, exact.lever_arm)
+    );
+    let FixVelocity::Full { velocity: of_fix, .. } = fix.velocity else {
+        panic!("{fix:?}");
+    };
+    let axes = Geodetic::from_ecef(&fix.position).unwrap().ned_to_ecef();
+    assert!((axes * velocity.velocity - of_fix).si().norm() < 1e-9);
+}
+
+#[test]
+fn a_further_receiver_with_a_sky_is_refused() {
+    let with_sky = GnssErrors {
+        sky: Some(strapdown_physics::GnssSky::open(strapdown_physics::GnssSystems::Gps)),
+        ..gnss_errors()
+    };
+    let errors = SensorErrors {
+        gnss: Some(with_sky),
+        more_gnss: [Some(with_sky), None],
+        ..SensorErrors::new(ImuErrors::perfect())
+    };
+    let what = "gnss receivers: only the first one can have a sky, because all of them would share it";
+    assert_eq!(
+        SensorSuite::new(errors, Seed::single(1)).err(),
+        Some(NavError::Invalid { what })
+    );
 }

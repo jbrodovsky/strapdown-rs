@@ -31,8 +31,16 @@ pub(super) fn given(event: &SensorEvent, gnss_scale: f64, baro: bool) -> Option<
     is_wanted.then(|| with_scaled_fix(event, gnss_scale))
 }
 
-/// Refuses every fault but an outage. The error says `why`.
+/// Refuses every fault but an outage, and more than one receiver. The error says `why`.
 pub(super) fn refuse_errors(scenario: &Scenario, why: &'static str) -> Result<(), SimulationError> {
+    if scenario.receivers() > 1 {
+        return Err(SimulationError::Start {
+            seed: scenario.runs.first_seed,
+            cause: NavError::Invalid {
+                what: "sensors.gnss.receivers: this analysis works with one receiver",
+            },
+        });
+    }
     let is_error = |fault: &Fault| !matches!(fault, Fault::Outage { .. });
     scenario.fault.iter().position(is_error).map_or(Ok(()), |index| {
         Err(SimulationError::Fault {

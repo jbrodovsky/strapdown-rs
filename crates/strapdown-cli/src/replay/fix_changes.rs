@@ -161,7 +161,7 @@ impl Corruption {
         let mut fix = self.errors.add_to(time, fix)?;
         let elapsed = time.since(started).unwrap_or_default();
         for offset in self.offsets.iter().filter(|offset| offset.period.contains(elapsed)) {
-            move_by(&mut fix, offset.ned_m)?;
+            move_by(&mut fix.position, offset.ned_m)?;
         }
         Ok(fix)
     }

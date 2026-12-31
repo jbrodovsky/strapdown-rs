@@ -78,6 +78,11 @@ simulated flights had alarms in 0.1 % of the comparisons.
 
 **The solution jumps** when an INS is left out or comes back.
 
+## In a config
+
+`scheme = "federated"` makes an estimator of `strapdown simulate` or `strapdown replay` one of these, for three GNSS receivers.
+[A scenario](../tool/simulate.md#several-receivers-and-several-filters) shows it beside a single filter while one receiver drifts.
+
 ## What it costs
 
 Each INS takes as much time and memory as one on its own. It also takes three sensors that can each hold a position. An INS that

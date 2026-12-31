@@ -1,7 +1,7 @@
 //! What a fault does to the events of a sensor.
 
 use strapdown::uom::si::{acceleration, angular_velocity, length};
-use strapdown::{Geodetic, GnssFix, ImuIncrement, Micros, NavError, SensorEvent, SensorSample, Vec3};
+use strapdown::{Ecef, Geodetic, ImuIncrement, Micros, NavError, Position, SensorEvent, SensorSample, Vec3};
 
 use super::motion::ImuBiases;
 use crate::scenario::{Fault, SilentSensor};
@@ -49,7 +49,22 @@ impl Lasting {
         }
         match (self.fault, &mut event.sample) {
             (Fault::Outage { sensor, .. }, sample) if is_from(sample, sensor) => return None,
-            (Fault::GnssOffset { offset_ned_m, .. }, SensorSample::Gnss(fix)) => move_by(fix, offset_ned_m).ok()?,
+            (Fault::GnssOffset { offset_ned_m, .. }, SensorSample::Gnss(fix)) => {
+                move_by(&mut fix.position, offset_ned_m).ok()?;
+            }
+            (
+                Fault::GnssDrift {
+                    receiver,
+                    drift_ned_m_s,
+                    ..
+                },
+                sample,
+            ) => {
+                let seconds = elapsed.since(self.period.from).unwrap_or_default().as_seconds();
+                if let Some(position) = position_of(sample, receiver) {
+                    move_by(position, drift_ned_m_s.map(|speed| speed * seconds)).ok()?;
+                }
+            }
             (
                 Fault::ImuBias {
                     accel_m_s2, gyro_rad_s, ..
@@ -65,17 +80,29 @@ impl Lasting {
 const fn is_from(sample: &SensorSample, sensor: SilentSensor) -> bool {
     matches!(
         (sample, sensor),
-        (SensorSample::Gnss(_), SilentSensor::Gnss)
-            | (SensorSample::Baro(_), SilentSensor::Baro)
+        // The others are the further receivers: a simulated vehicle has no other source of these.
+        (
+            SensorSample::Gnss(_) | SensorSample::Position(_) | SensorSample::Velocity(_),
+            SilentSensor::Gnss
+        ) | (SensorSample::Baro(_), SilentSensor::Baro)
             | (SensorSample::Mag(_), SilentSensor::Mag)
     )
 }
 
-/// Moves `fix` by so many metres north, east and down. It is an error within 50 km of the Earth's centre, where there are
+/// The position that `sample` states, if it is from the receiver with this number.
+const fn position_of(sample: &mut SensorSample, receiver: u8) -> Option<&mut Vec3<Ecef, Position>> {
+    match sample {
+        SensorSample::Gnss(fix) if receiver == 0 => Some(&mut fix.position),
+        SensorSample::Position(fix) if fix.source.0 == receiver => Some(&mut fix.position),
+        _ => None,
+    }
+}
+
+/// Moves `position` by so many metres north, east and down. It is an error within 50 km of the Earth's centre, where there are
 /// no such directions.
-pub(crate) fn move_by(fix: &mut GnssFix, [north, east, down]: [f64; 3]) -> Result<(), NavError> {
-    let place = Geodetic::from_ecef(&fix.position)?;
-    fix.position = fix.position + place.ned_to_ecef() * Vec3::north_east_down::<length::meter>(north, east, down);
+pub(crate) fn move_by(position: &mut Vec3<Ecef, Position>, [north, east, down]: [f64; 3]) -> Result<(), NavError> {
+    let place = Geodetic::from_ecef(position)?;
+    *position = *position + place.ned_to_ecef() * Vec3::north_east_down::<length::meter>(north, east, down);
     Ok(())
 }
 

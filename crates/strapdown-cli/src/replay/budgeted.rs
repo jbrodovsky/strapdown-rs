@@ -421,6 +421,7 @@ pub(crate) fn budgeted(
     date: Option<Date>,
     truth: &Arc<TrueErrors>,
 ) -> Result<Box<dyn BudgetedIns>, NavError> {
+    config.refuse_schemes()?;
     if config.kind != EstimatorKind::Ekf {
         return Err(NavError::Invalid {
             what: "kind: only an `ekf` can say where its errors come from",
@@ -451,12 +452,20 @@ where
     Budgeted<E, N, 27, 42, ALL_BLOCKS>: InsFilter<f64, E, N>,
 {
     Ok(if config.imu_calibration || truth.has_more_than_biases() {
-        Box::new(search(config, start, ins_config, |start, calibration| {
-            Budgeted::<E, N, 27, 42, ALL_BLOCKS>::new(start, calibration, Arc::clone(truth))
-        })?)
+        Box::new(search(
+            config,
+            start,
+            &config.calibration_sigmas(),
+            ins_config,
+            |start, calibration| Budgeted::<E, N, 27, 42, ALL_BLOCKS>::new(start, calibration, Arc::clone(truth)),
+        )?)
     } else {
-        Box::new(search(config, start, ins_config, |start, calibration| {
-            Budgeted::<E, N, 6, 21, FEW_BLOCKS>::new(start, calibration, Arc::clone(truth))
-        })?)
+        Box::new(search(
+            config,
+            start,
+            &config.calibration_sigmas(),
+            ins_config,
+            |start, calibration| Budgeted::<E, N, 6, 21, FEW_BLOCKS>::new(start, calibration, Arc::clone(truth)),
+        )?)
     })
 }

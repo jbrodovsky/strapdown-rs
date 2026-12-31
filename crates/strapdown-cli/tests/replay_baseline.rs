@@ -50,7 +50,7 @@ use std::path::{Path, PathBuf};
 use strapdown::uom::si::f64::Time;
 use strapdown::uom::si::{length, time};
 use strapdown::{Micros, SensorSample};
-use strapdown_cli::config::{EstimatorConfig, EstimatorKind, LateMeasurements, Output, ReplayConfig, Source};
+use strapdown_cli::config::{EstimatorConfig, EstimatorKind, LateMeasurements, Output, ReplayConfig, Scheme, Source};
 use strapdown_cli::import::{self, ImportSummary, Stamps, TableOptions};
 use strapdown_cli::log::{LogItem, LogReader};
 use strapdown_cli::replay::run;
@@ -359,6 +359,7 @@ fn the_example_has_the_documented_defaults() {
     let expected = EstimatorConfig {
         name: None,
         kind: EstimatorKind::Ekf,
+        scheme: Scheme::Single,
         imu: None,
         imu_noise_scale: None,
         accel_noise_m_s2_per_sqrt_hz: None,

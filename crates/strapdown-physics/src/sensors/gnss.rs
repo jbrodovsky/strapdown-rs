@@ -4,16 +4,13 @@ use rand_chacha::ChaCha12Rng;
 use strapdown::nalgebra::{Matrix3, Vector3};
 use strapdown::uom::si::f64::{Length, Time, Velocity};
 use strapdown::{
-    Body, Covariance, Ecef, FixVelocity, Geodetic, GnssFix, LinearVelocity, Micros, NavError, Position, SensorSample,
-    Vec3, earth_rate,
+    Body, Covariance, Ecef, FixVelocity, Geodetic, GnssFix, LinearVelocity, Micros, NavError, Position, PositionFix,
+    SensorEvent, SensorSample, SourceId, Vec3, VelocityFix, earth_rate,
 };
 
 use super::sky::{GnssSky, GnssSystems, Sky, SkyErrors};
 use super::suite::{Scheduled, Sensor};
-use super::{
-    GNSS_LASTING_STREAM, GNSS_SKY_STREAM, GNSS_STREAM, Truth, check_interval, check_magnitudes, gauss_markov_step,
-    normals,
-};
+use super::{FIRST_RECEIVER, ReceiverStreams, Truth, check_interval, check_magnitudes, gauss_markov_step, normals};
 use crate::{BodyState, Seed};
 
 /// The errors of a simulated GNSS receiver, and when and where it measures.
@@ -247,15 +244,25 @@ impl Receiver {
     /// A receiver that has just been turned on, if its errors can be used. Each of its fixes is available `delay`
     /// after it was measured.
     pub(super) fn scheduled(errors: GnssErrors, delay: Micros, seed: Seed) -> Result<Scheduled<Self>, NavError> {
+        Self::with_streams(errors, delay, seed, FIRST_RECEIVER)
+    }
+
+    /// As [`scheduled`](Self::scheduled), for a receiver whose errors come from these `streams`.
+    pub(super) fn with_streams(
+        errors: GnssErrors,
+        delay: Micros,
+        seed: Seed,
+        streams: ReceiverStreams,
+    ) -> Result<Scheduled<Self>, NavError> {
         errors.check()?;
         Ok(Scheduled {
             sensor: Self {
                 errors,
-                rng: seed.generator(GNSS_STREAM),
+                rng: seed.generator(streams.noise),
                 lasting: errors
                     .lasting
-                    .map(|lasting| Lasting::new(lasting, seed.generator(GNSS_LASTING_STREAM))),
-                sky: errors.sky.map(|sky| Sky::new(sky, seed.generator(GNSS_SKY_STREAM))),
+                    .map(|lasting| Lasting::new(lasting, seed.generator(streams.lasting))),
+                sky: errors.sky.map(|sky| Sky::new(sky, seed.generator(streams.sky))),
             },
             next: Some(errors.first_at),
             interval: errors.interval,
@@ -335,6 +342,52 @@ impl Receiver {
             },
         })
     }
+}
+
+impl Scheduled<Receiver> {
+    /// What this receiver sends at `time` if it isn't the first one: a position and a velocity of `source`.
+    pub(super) fn events_of(&mut self, source: SourceId, time: Micros, truth: &Truth) -> [Option<SensorEvent>; 2] {
+        let lever_arm = self.sensor.errors.lever_arm;
+        let Some(event) = self.event(time, truth) else {
+            return [None; 2];
+        };
+        let samples = match event.sample {
+            SensorSample::Gnss(fix) => split(&fix, source, lever_arm),
+            _ => [None; 2],
+        };
+        samples.map(|sample| {
+            Some(SensorEvent {
+                sample: sample?,
+                ..event
+            })
+        })
+    }
+}
+
+/// `fix` as the position and the velocity of a `source`, for a receiver whose antenna is at `lever_arm`.
+fn split(fix: &GnssFix, source: SourceId, lever_arm: Vec3<Body, Position>) -> [Option<SensorSample>; 2] {
+    let position = PositionFix {
+        source,
+        position: fix.position,
+        covariance: fix.position_covariance,
+        lever_arm,
+        is_reference: true,
+    };
+    let velocity = match fix.velocity {
+        FixVelocity::Full { velocity, covariance } => {
+            Geodetic::from_ecef(&fix.position).ok().map(|place| VelocityFix {
+                source,
+                velocity: place.ned_to_ecef().inverse() * velocity,
+                covariance,
+                lever_arm,
+            })
+        }
+        _ => None,
+    };
+    [
+        Some(SensorSample::Position(position)),
+        velocity.map(SensorSample::Velocity),
+    ]
 }
 
 impl Sensor for Receiver {

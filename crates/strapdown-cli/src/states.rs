@@ -19,7 +19,7 @@ use strapdown::{
     StartBiases, StartSigmas, StartState, StateBlock, StateLayout, StateRow, TangentPlane, Vec3, WindWalk,
 };
 
-use crate::config::{ConfigError, Date, EstimatorConfig, ReplayConfig, from_toml, read_file, text_of};
+use crate::config::{ConfigError, Date, EstimatorConfig, ReplayConfig, Scheme, from_toml, read_file, text_of};
 use crate::replay::{AnyIns, ReplayError};
 use crate::scenario::{Scenario, Sensors};
 use crate::table::table;
@@ -107,13 +107,13 @@ impl FilterReport {
         }
     }
 
-    /// The filter of `config`. What it is told of a place and a day is made up, because neither changes the states.
+    /// The filter of `config`, or that of the first INS if its [scheme](Scheme) has several. What it is told of a place and a day is made up, because neither changes the states.
     ///
     /// # Errors
     ///
     /// Returns a [`NavError`], which names the setting, if one of the estimator's cannot be used.
     pub fn of(config: &EstimatorConfig) -> Result<Self, NavError> {
-        let ins = AnyIns::new(config, &some_start()?, Some(SOME_DAY))?;
+        let ins = one_ins(config)?;
         Ok(Self::new(config.name(), &ins.layout(), ins.observations()))
     }
 
@@ -124,7 +124,7 @@ impl FilterReport {
     ///
     /// Those of [`of`](Self::of).
     pub fn with_layout(config: &EstimatorConfig, layout: &StateLayout) -> Result<Self, NavError> {
-        let ins = AnyIns::new(config, &some_start()?, Some(SOME_DAY))?;
+        let ins = one_ins(config)?;
         let mut blocks: Vec<_> = (layout.states().map(|state| state.block))
             .filter(|block| {
                 !matches!(
@@ -342,6 +342,15 @@ fn some_place() -> Result<Geodetic, NavError> {
         longitude: Angle::default(),
     };
     Geodetic::new(place, Length::default())
+}
+
+/// The INS of `config`, or the first one if its [scheme](Scheme) has several.
+fn one_ins(config: &EstimatorConfig) -> Result<AnyIns, NavError> {
+    let one = EstimatorConfig {
+        scheme: Scheme::Single,
+        ..config.clone()
+    };
+    AnyIns::new(&one, &some_start()?, Some(SOME_DAY))
 }
 
 /// A start whose deviations are all above zero, as each filter needs them.

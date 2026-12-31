@@ -256,6 +256,11 @@ pub struct Sensors {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GnssSensor {
+    /// How many such receivers the vehicle has, from 1 to 3, each with noise of its own. `None` is 1. The first one sends
+    /// a [`GnssFix`](strapdown::GnssFix). The others send a [`PositionFix`](strapdown::PositionFix) and a
+    /// [`VelocityFix`](strapdown::VelocityFix) with the [source](strapdown::SourceId) 1 and 2, because a `GnssFix` doesn't say which
+    /// receiver it is from. An estimator then needs no lever arm for them. With a [`sky`](Self::sky) there can be only one.
+    pub receivers: Option<u8>,
     /// Which receiver it is, for its noise and its interval. In a config file, `zedf9p-rtk` or the name of a part from the file
     /// that `parts` names. It can't be had together with a [`sky`](Self::sky), which says itself how large the errors are.
     #[serde(deserialize_with = "optional_part")]
@@ -407,6 +412,9 @@ pub struct StartDeviations {
     pub mag_bias_ut: f64,
 }
 
+/// The most GNSS receivers of a simulated vehicle.
+pub(crate) const MOST_RECEIVERS: u8 = 3;
+
 /// Something that goes wrong with a sensor, in every run at the same time. In a config file, `kind` says what.
 ///
 /// What was measured after `from_s` and up to `until_s` is wrong. Both are in seconds from the start of a run, and
@@ -424,13 +432,27 @@ pub enum Fault {
         #[serde(default)]
         until_s: Option<f64>,
     },
-    /// The positions of the GNSS receiver are off by the same distance, and it doesn't say so.
+    /// The positions of the first GNSS receiver are off by the same distance, and it doesn't say so.
     GnssOffset {
         /// How far, in metres north, east and down.
         offset_ned_m: [f64; 3],
         /// When it begins.
         from_s: f64,
         /// When it ends.
+        #[serde(default)]
+        until_s: Option<f64>,
+    },
+    /// The positions of one GNSS receiver go off ever further, and it doesn't say so.
+    GnssDrift {
+        /// Which one: 0 is the first, and the default. The others have the number of their
+        /// [source](GnssSensor::receivers).
+        #[serde(default)]
+        receiver: u8,
+        /// How much further each second, in m/s north, east and down.
+        drift_ned_m_s: [f64; 3],
+        /// When it begins.
+        from_s: f64,
+        /// When it ends. The positions are then right at once.
         #[serde(default)]
         until_s: Option<f64>,
     },
@@ -454,7 +476,7 @@ pub enum Fault {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SilentSensor {
-    /// The GNSS receiver.
+    /// The GNSS receivers, all of them.
     Gnss,
     /// The barometer.
     Baro,
@@ -624,6 +646,7 @@ impl Fault {
     pub(crate) fn period(&self) -> Option<Period> {
         let (Self::Outage { from_s, until_s, .. }
         | Self::GnssOffset { from_s, until_s, .. }
+        | Self::GnssDrift { from_s, until_s, .. }
         | Self::ImuBias { from_s, until_s, .. }) = *self;
         Period::from_seconds(from_s, until_s)
     }

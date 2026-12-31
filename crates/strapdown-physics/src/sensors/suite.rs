@@ -5,7 +5,7 @@ use core::mem;
 use strapdown::uom::si::f64::Pressure;
 use strapdown::{
     AngularRate, Body, ImuId, ImuIncrement, LinearAcceleration, MagneticField, Micros, NavError, SensorEvent,
-    SensorSample, SpareImuSample, Vec3,
+    SensorSample, SourceId, SpareImuSample, Vec3,
 };
 
 use super::airspeed::AirspeedSensor;
@@ -17,13 +17,15 @@ use super::odometry::Odometer;
 use super::pose::{HeadingTracker, PositionTracker};
 use super::range::RangeFinder;
 use super::{
-    AirspeedErrors, BaroErrors, FIRST_IMU, GnssErrors, ImuErrors, MagErrors, ODOMETRY_STREAMS, OdometryErrors,
-    PoseErrors, RangeErrors, ReadingErrors, SPARE_IMUS, Truth,
+    AirspeedErrors, BaroErrors, FIRST_IMU, GnssErrors, ImuErrors, MORE_RECEIVERS, MagErrors, ODOMETRY_STREAMS,
+    OdometryErrors, PoseErrors, RangeErrors, ReadingErrors, SPARE_IMUS, Truth,
 };
 use crate::Seed;
 
 /// How many events of a [`SensorSuite`] can be on their way at once.
 const PLACES: usize = 32;
+/// A position and a velocity.
+const EVENTS_OF_A_FURTHER_RECEIVER: usize = 2;
 
 /// The sensors of a vehicle and their errors, for a [`SensorSuite`]. A sensor that is `None` isn't there.
 ///
@@ -60,7 +62,12 @@ pub struct SensorErrors {
     pub spare_imus: [Option<ImuErrors>; 2],
     /// The GNSS receiver.
     pub gnss: Option<GnssErrors>,
-    /// How long after it was measured a fix is available.
+    /// One or two more receivers, with noise of their own. A [`GnssFix`](strapdown::GnssFix) doesn't say which receiver it is
+    /// from, so theirs come as a [`PositionFix`](strapdown::PositionFix) and a [`VelocityFix`](strapdown::VelocityFix), with the
+    /// [source](strapdown::SourceId) 1 for the first of these and 2 for the second. They can't have a
+    /// [`sky`](GnssErrors::sky): all receivers on a vehicle look through the same one, and these would each have their own.
+    pub more_gnss: [Option<GnssErrors>; 2],
+    /// How long after it was measured a fix is available, of all receivers.
     pub gnss_delay: Micros,
     /// The barometer.
     pub baro: Option<BaroErrors>,
@@ -83,6 +90,7 @@ impl SensorErrors {
             imu,
             spare_imus: [None; 2],
             gnss: None,
+            more_gnss: [None; 2],
             gnss_delay: Micros(0),
             baro: None,
             mag: None,
@@ -92,6 +100,22 @@ impl SensorErrors {
             pose: None,
         }
     }
+}
+
+/// The receivers beside the first one, just turned on.
+fn more_receivers(errors: &SensorErrors, seed: Seed) -> Result<[Option<Scheduled<Receiver>>; 2], NavError> {
+    if errors.more_gnss.iter().flatten().any(|receiver| receiver.sky.is_some()) {
+        return Err(NavError::Invalid {
+            what: "gnss receivers: only the first one can have a sky, because all of them would share it",
+        });
+    }
+    let new = |receiver: Option<GnssErrors>, streams| {
+        receiver
+            .map(|receiver| Receiver::with_streams(receiver, errors.gnss_delay, seed, streams))
+            .transpose()
+    };
+    let ([first, second], [first_streams, second_streams]) = (errors.more_gnss, MORE_RECEIVERS);
+    Ok([new(first, first_streams)?, new(second, second_streams)?])
 }
 
 /// The sensors of a vehicle that flies in a simulator.
@@ -155,6 +179,7 @@ pub struct SensorSuite {
     imu: Imu,
     spare_imus: [Option<Imu>; 2],
     gnss: Option<Scheduled<Receiver>>,
+    more_gnss: [Option<Scheduled<Receiver>>; 2],
     baro: Option<Scheduled<Barometer>>,
     mag: Option<Scheduled<Magnetometer>>,
     airspeed: Option<Scheduled<AirspeedSensor>>,
@@ -196,6 +221,7 @@ impl SensorSuite {
             imu: Imu::new(errors.imu, seed, FIRST_IMU)?,
             spare_imus: [spare(first_spare, first_streams)?, spare(second_spare, second_streams)?],
             gnss: gnss.transpose()?,
+            more_gnss: more_receivers(&errors, seed)?,
             baro: scheduled(errors.baro, |errors| Barometer::new(errors, seed))?,
             mag: scheduled(errors.mag, |errors| Magnetometer::new(errors, seed))?,
             airspeed: scheduled(errors.airspeed, |errors| AirspeedSensor::new(errors, seed))?,
@@ -251,7 +277,7 @@ impl SensorSuite {
         other: Option<SensorEvent>,
     ) -> Result<(), NavError> {
         truth.check()?;
-        if truth.is_local && self.gnss.is_some() {
+        if truth.is_local && (self.gnss.is_some() || self.more_gnss.iter().any(Option::is_some)) {
             return Err(NavError::Invalid {
                 what: "gnss receiver: the vehicle is nowhere on the Earth",
             });
@@ -277,11 +303,23 @@ impl SensorSuite {
             Some(now(SensorSample::SpareImu(SpareImuSample { imu, increment })))
         };
         let [first, second] = &mut self.odometry;
+        let [first_receiver, second_receiver] = &mut self.more_gnss;
+        let further = |receiver: &mut Option<Scheduled<Receiver>>, source| {
+            receiver
+                .as_mut()
+                .map_or([None; 2], |receiver| receiver.events_of(SourceId(source), time, truth))
+        };
+        let [first_position, first_velocity] = further(first_receiver, 1);
+        let [second_position, second_velocity] = further(second_receiver, 2);
         let events = [
             spare(first_spare, 1),
             spare(second_spare, 2),
             imu,
             self.gnss.as_mut().and_then(|sensor| sensor.event(time, truth)),
+            first_position,
+            first_velocity,
+            second_position,
+            second_velocity,
             self.baro.as_mut().and_then(|sensor| sensor.event(time, truth)),
             self.mag.as_mut().and_then(|sensor| sensor.event(time, truth)),
             self.airspeed.as_mut().and_then(|sensor| sensor.event(time, truth)),
@@ -313,7 +351,10 @@ impl SensorSuite {
             self.heading.as_ref().is_some_and(|sensor| sensor.is_due(time)),
         ];
         let imus = if imu { self.count_imus() } else { 0 };
-        others.into_iter().filter(|due| *due).count().saturating_add(imus)
+        let receivers = self.more_gnss.iter().flatten().filter(|sensor| sensor.is_due(time));
+        let fixes = receivers.count().saturating_mul(EVENTS_OF_A_FURTHER_RECEIVER);
+        let others = others.into_iter().filter(|due| *due).count();
+        others.saturating_add(fixes).saturating_add(imus)
     }
 
     fn count_imus(&self) -> usize {
@@ -342,6 +383,10 @@ impl SensorSuite {
     fn places_needed(&self) -> u64 {
         let imus = self.count_imus() as u64;
         let [first, second] = &self.odometry;
+        let receivers = self.more_gnss.iter().flatten().map(Scheduled::places_needed);
+        let fixes = receivers
+            .fold(0, u64::saturating_add)
+            .saturating_mul(EVENTS_OF_A_FURTHER_RECEIVER as u64);
         [
             self.gnss.as_ref().map_or(0, Scheduled::places_needed),
             self.baro.as_ref().map_or(0, Scheduled::places_needed),
@@ -354,7 +399,7 @@ impl SensorSuite {
             self.heading.as_ref().map_or(0, Scheduled::places_needed),
         ]
         .into_iter()
-        .fold(imus, u64::saturating_add)
+        .fold(imus.saturating_add(fixes), u64::saturating_add)
     }
 }
 
@@ -402,7 +447,7 @@ fn scheduled<S, Q: Copy>(
 
 impl<S: Sensor> Scheduled<S> {
     /// What the sensor reports of `time`, if it is due and has a reading.
-    fn event(&mut self, time: Micros, truth: &Truth) -> Option<SensorEvent> {
+    pub(super) fn event(&mut self, time: Micros, truth: &Truth) -> Option<SensorEvent> {
         if !self.is_due(time) {
             return None;
         }

@@ -240,6 +240,12 @@ fn what_has_no_budget_is_refused() {
         refused.contains("other") && refused.contains("only an `ekf`"),
         "{refused}"
     );
+    let mut receivers = weave("");
+    receivers.sensors.gnss.as_mut().unwrap().receivers = Some(3);
+    let refused = error_budget(&receivers).unwrap_err().to_string();
+    assert!(refused.contains("one receiver"), "{refused}");
+    receivers.estimator[0].scheme = strapdown_cli::config::Scheme::Federated;
+    assert!(error_budget(&receivers).is_err());
     let drone = WEAVE.replace("kind = \"weave\"", "kind = \"x500\"");
     let refused = error_budget(&Scenario::from_toml(&drone).unwrap());
     assert!(matches!(refused, Err(SimulationError::NeedsCommands)), "{refused:?}");
