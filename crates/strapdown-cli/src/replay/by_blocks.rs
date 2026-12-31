@@ -147,7 +147,7 @@ impl InsByBlocks {
 }
 
 /// The noise of a filter that knows of the blocks in `known`. What it doesn't know of doesn't change.
-fn noise_of(noise: &InsNoise, of_blocks: BlockNoise, known: u32) -> InsNoise {
+pub(crate) fn noise_of(noise: &InsNoise, of_blocks: BlockNoise, known: u32) -> InsNoise {
     let knows = |block: u32| known & block != 0;
     let mut noise = InsNoise {
         blocks: of_blocks,

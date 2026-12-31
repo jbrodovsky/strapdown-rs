@@ -352,7 +352,7 @@ impl BlocksConfig {
 
 impl EstimatorConfig {
     /// The blocks that the filter has because of its sensors, if nothing chooses others.
-    const fn usual_blocks(&self) -> u32 {
+    pub(crate) const fn usual_blocks(&self) -> u32 {
         let mut usual = blocks::ACCEL_BIAS | blocks::GYRO_BIAS;
         if self.baro || self.mag || self.airspeed {
             usual |= blocks::BARO_BIAS | blocks::MAG_BIAS;
