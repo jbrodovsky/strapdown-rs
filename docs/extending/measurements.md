@@ -67,8 +67,11 @@ measurement and how to fuse it:
 ```
 
 It is fused at its own time, passes the gate and has a report, as all others do. For several sensors, make an enum of their
-measurements. For an autopilot that only hands on sensor events, wrap the `Ins` in an [estimator of your own](parts.md)
-that also looks for new measurements in `handle`.
+measurements.
+
+An autopilot, a wrapper such as a `HeadingSearch` and a log only know sensor events. For those, put the numbers of your sensor into
+a `CustomSample`, which is an event like any other, and write `from_sample` for your measurement. The `Ins` then reads it in
+`handle`. An estimator that doesn't know it reports it as unused.
 
 ## A state for an error of the sensor
 
