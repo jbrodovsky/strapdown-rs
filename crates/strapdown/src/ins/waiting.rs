@@ -145,50 +145,188 @@ impl<X> Stamped<X> {
     }
 }
 
-impl<X> Measurement<X> {
-    /// The row of [`Waiting`] for the sensor of this measurement. All position fixes count as one sensor, and so do all
-    /// velocity fixes together with the odometry and the speeds through the water, and all custom measurements. What the INS makes itself never waits, and has no row.
-    const fn row(&self) -> Option<usize> {
+/// A measurement of one sensor that waits, and the how-manieth of all it was to come.
+#[derive(Clone, Copy, Debug)]
+struct Arrived<S> {
+    measured_at: Micros,
+    arrival: u64,
+    sample: S,
+}
+
+/// Which of the measurements that wait is the first.
+#[derive(Clone, Copy, Debug)]
+enum First {
+    /// The one with the oldest stamp, and of those with the same stamp the one that came first.
+    Measured,
+    /// The one that came first, whatever its stamp.
+    Come,
+}
+
+impl First {
+    /// What the first measurement has the least of.
+    const fn order<S>(self, arrived: &Arrived<S>) -> (Micros, u64) {
         match self {
-            Self::Gnss(_) => Some(0),
-            Self::Baro(_) => Some(1),
-            Self::Mag(_) => Some(2),
-            Self::Airspeed { .. } => Some(3),
-            Self::Position(_) => Some(4),
-            Self::Velocity(_) | Self::Odometry(_) | Self::WaterSpeed(_) => Some(5),
-            Self::Custom { .. } => Some(6),
-            Self::Standing(_) | Self::Gravity(_) => None,
+            Self::Measured => (arrived.measured_at, arrived.arrival),
+            Self::Come => (Micros(0), arrived.arrival),
         }
     }
 }
 
-/// The sensors whose measurements can wait: as many as [`Measurement::row`] has rows.
-const SENSORS: usize = 7;
-
-/// A measurement that waits, and the how-manieth it was to come.
+/// Up to `AHEAD` measurements of one sensor, in no order.
 #[derive(Clone, Copy, Debug)]
-struct Arrived<X> {
-    stamped: Stamped<X>,
-    arrival: u64,
+struct Row<S, const AHEAD: usize>([Option<Arrived<S>>; AHEAD]);
+
+impl<S, const AHEAD: usize> Row<S, AHEAD> {
+    const EMPTY: Self = Self([const { None }; AHEAD]);
+
+    /// Adds a measurement. If there is one too many then, the latest of them is removed and returned.
+    fn insert(&mut self, arrived: Arrived<S>) -> Option<Arrived<S>> {
+        if let Some(free) = self.0.iter_mut().find(|slot| slot.is_none()) {
+            *free = Some(arrived);
+            return None;
+        }
+        let latest = self
+            .0
+            .iter_mut()
+            .flatten()
+            .max_by_key(|other| First::Measured.order(other));
+        match latest {
+            Some(latest) if First::Measured.order(latest) > First::Measured.order(&arrived) => {
+                Some(mem::replace(latest, arrived))
+            }
+            _ => Some(arrived),
+        }
+    }
+
+    /// The order of the `first` measurement.
+    fn order_of(&self, first: First) -> Option<(Micros, u64)> {
+        self.0.iter().flatten().map(|arrived| first.order(arrived)).min()
+    }
+
+    /// Removes and returns the measurement with this arrival.
+    fn take(&mut self, arrival: u64) -> Option<Arrived<S>> {
+        let is_it = |slot: &&mut Option<Arrived<S>>| slot.as_ref().is_some_and(|arrived| arrived.arrival == arrival);
+        self.0.iter_mut().find(is_it)?.take()
+    }
 }
 
-impl<X> Arrived<X> {
-    /// Orders by the stamp, and those with the same stamp as they came.
-    const fn order(&self) -> (Micros, u64) {
-        (self.stamped.measured_at, self.arrival)
+/// A measurement that takes much memory: a position or a velocity with its covariance.
+#[derive(Clone, Copy, Debug)]
+enum Large {
+    Gnss(GnssFix),
+    Position(PositionFix),
+    Velocity(VelocityFix),
+    Odometry(OdometrySample),
+    WaterSpeed(WaterSpeedSample),
+}
+
+/// A measurement that takes little memory.
+#[derive(Clone, Copy, Debug)]
+enum Small {
+    Baro(BaroSample),
+    Mag(MagSample),
+    Airspeed { sample: AirspeedSample, slips: bool },
+}
+
+/// A custom measurement with what the INS asked it before.
+#[derive(Clone, Copy, Debug)]
+struct Custom<X> {
+    measurement: X,
+    kind: MeasurementKind,
+    degrees_of_freedom: u8,
+}
+
+/// A measurement by the size of its slot, with the row for its sensor.
+enum BySize<X> {
+    Large(usize, Large),
+    Small(usize, Small),
+    Custom(Custom<X>),
+}
+
+impl<X> Measurement<X> {
+    /// This by its size, or `None` for what the INS makes itself, which never waits.
+    fn by_size(self) -> Option<BySize<X>> {
+        Some(match self {
+            Self::Gnss(fix) => BySize::Large(0, Large::Gnss(fix)),
+            Self::Position(fix) => BySize::Large(1, Large::Position(fix)),
+            Self::Velocity(fix) => BySize::Large(2, Large::Velocity(fix)),
+            Self::Odometry(sample) => BySize::Large(2, Large::Odometry(sample)),
+            Self::WaterSpeed(sample) => BySize::Large(2, Large::WaterSpeed(sample)),
+            Self::Baro(sample) => BySize::Small(0, Small::Baro(sample)),
+            Self::Mag(sample) => BySize::Small(1, Small::Mag(sample)),
+            Self::Airspeed { sample, slips } => BySize::Small(2, Small::Airspeed { sample, slips }),
+            Self::Custom {
+                measurement,
+                kind,
+                degrees_of_freedom,
+            } => BySize::Custom(Custom {
+                measurement,
+                kind,
+                degrees_of_freedom,
+            }),
+            Self::Standing(_) | Self::Gravity(_) => return None,
+        })
+    }
+}
+
+impl<X> From<Large> for Measurement<X> {
+    fn from(measured: Large) -> Self {
+        match measured {
+            Large::Gnss(fix) => Self::Gnss(fix),
+            Large::Position(fix) => Self::Position(fix),
+            Large::Velocity(fix) => Self::Velocity(fix),
+            Large::Odometry(sample) => Self::Odometry(sample),
+            Large::WaterSpeed(sample) => Self::WaterSpeed(sample),
+        }
+    }
+}
+
+impl<X> From<Small> for Measurement<X> {
+    fn from(measured: Small) -> Self {
+        match measured {
+            Small::Baro(sample) => Self::Baro(sample),
+            Small::Mag(sample) => Self::Mag(sample),
+            Small::Airspeed { sample, slips } => Self::Airspeed { sample, slips },
+        }
+    }
+}
+
+impl<X> From<Custom<X>> for Measurement<X> {
+    fn from(custom: Custom<X>) -> Self {
+        Self::Custom {
+            measurement: custom.measurement,
+            kind: custom.kind,
+            degrees_of_freedom: custom.degrees_of_freedom,
+        }
+    }
+}
+
+impl<X, S: Into<Measurement<X>>> From<Arrived<S>> for Stamped<X> {
+    fn from(arrived: Arrived<S>) -> Self {
+        Self {
+            measured_at: arrived.measured_at,
+            measurement: arrived.sample.into(),
+        }
     }
 }
 
 /// Measurements from later than the current time, until there are IMU data that cover them: up to `AHEAD` of each
 /// sensor, so that a fast one leaves room for the others.
 ///
+/// All position fixes count as one sensor, and so do all velocity fixes together with the odometry and the speeds through
+/// the water, and all custom measurements. Large measurements and small ones have slots of their own size, because a
+/// pressure in the slot of a fix would waste most of it.
+///
 /// When a sensor has too many, the one with the latest stamp goes, not the oldest. The oldest is the
 /// next to be fused, while one stamped far ahead by mistake is never the oldest: a few of those
 /// would fill every slot and keep out all good ones.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Waiting<X, const AHEAD: usize> {
-    /// A row for each sensor, in no order.
-    slots: [[Option<Arrived<X>>; AHEAD]; SENSORS],
+    /// Fixes of the GNSS receiver, positions, and what measures a velocity.
+    large: [Row<Large, AHEAD>; 3],
+    /// Of the barometer, the magnetometer and the airspeed sensor.
+    small: [Row<Small, AHEAD>; 3],
+    custom: Row<Custom<X>, AHEAD>,
     /// How many measurements have come to wait.
     arrivals: u64,
 }
@@ -196,7 +334,9 @@ pub(super) struct Waiting<X, const AHEAD: usize> {
 impl<X, const AHEAD: usize> Default for Waiting<X, AHEAD> {
     fn default() -> Self {
         Self {
-            slots: [const { [const { None }; AHEAD] }; SENSORS],
+            large: [Row::EMPTY; 3],
+            small: [Row::EMPTY; 3],
+            custom: Row::EMPTY,
             arrivals: 0,
         }
     }
@@ -204,38 +344,51 @@ impl<X, const AHEAD: usize> Default for Waiting<X, AHEAD> {
 
 impl<X: Copy, const AHEAD: usize> Waiting<X, AHEAD> {
     /// Adds a measurement. If its sensor then has one too many, the latest of them is removed and returned: of two
-    /// with the same stamp, the one that came last.
+    /// with the same stamp, the one that came last. What the INS makes itself never waits, and is returned.
     pub(super) fn insert(&mut self, stamped: Stamped<X>) -> Option<Stamped<X>> {
-        let Some(row) = stamped.measurement.row().and_then(|row| self.slots.get_mut(row)) else {
+        let (measured_at, arrival) = (stamped.measured_at, self.arrivals);
+        let Some(measured) = stamped.measurement.by_size() else {
             return Some(stamped);
         };
-        let arrived = Arrived {
-            stamped,
-            arrival: self.arrivals,
-        };
         self.arrivals = self.arrivals.wrapping_add(1);
-        if let Some(free) = row.iter_mut().find(|slot| slot.is_none()) {
-            *free = Some(arrived);
-            return None;
-        }
-        let latest = row.iter_mut().flatten().max_by_key(|other| other.order());
-        match latest {
-            Some(latest) if latest.order() > arrived.order() => Some(mem::replace(latest, arrived).stamped),
-            _ => Some(stamped),
+        match measured {
+            BySize::Large(row, sample) => insert_into(
+                &mut self.large,
+                row,
+                Arrived {
+                    measured_at,
+                    arrival,
+                    sample,
+                },
+            ),
+            BySize::Small(row, sample) => insert_into(
+                &mut self.small,
+                row,
+                Arrived {
+                    measured_at,
+                    arrival,
+                    sample,
+                },
+            ),
+            BySize::Custom(sample) => self
+                .custom
+                .insert(Arrived {
+                    measured_at,
+                    arrival,
+                    sample,
+                })
+                .map(Stamped::from),
         }
     }
 
     /// Removes and returns the oldest measurement, if it is no later than `time`. Of several with the same stamp, it
     /// is the one that came first.
     pub(super) fn take_oldest_until(&mut self, time: Micros) -> Option<Stamped<X>> {
-        let waiting = self.slots.iter_mut().flatten();
-        let oldest = waiting
-            .filter(|slot| slot.is_some())
-            .min_by_key(|slot| slot.as_ref().map(Arrived::order))?;
-        if oldest.as_ref()?.stamped.measured_at > time {
+        let (measured_at, arrival) = self.order_of(First::Measured)?;
+        if measured_at > time {
             return None;
         }
-        oldest.take().map(|arrived| arrived.stamped)
+        self.take(arrival)
     }
 
     /// The same measurements with room for `OTHER` of each sensor, as if they had come there in the same order. What
@@ -245,7 +398,8 @@ impl<X: Copy, const AHEAD: usize> Waiting<X, AHEAD> {
         report: &mut dyn FnMut(MeasurementReport),
     ) -> Waiting<X, OTHER> {
         let mut other = Waiting::default();
-        while let Some(stamped) = self.take_first_to_come() {
+        while let Some((_, arrival)) = self.order_of(First::Come) {
+            let Some(stamped) = self.take(arrival) else { break };
             if let Some(dropped) = other.insert(stamped) {
                 dropped.report_unused(report);
             }
@@ -253,12 +407,34 @@ impl<X: Copy, const AHEAD: usize> Waiting<X, AHEAD> {
         other
     }
 
-    /// Removes and returns the measurement that came first.
-    fn take_first_to_come(&mut self) -> Option<Stamped<X>> {
-        let waiting = self.slots.iter_mut().flatten();
-        let first = waiting
-            .filter(|slot| slot.is_some())
-            .min_by_key(|slot| slot.as_ref().map(|arrived| arrived.arrival))?;
-        first.take().map(|arrived| arrived.stamped)
+    /// The order of the `first` measurement of all sensors.
+    fn order_of(&self, first: First) -> Option<(Micros, u64)> {
+        let large = self.large.iter().filter_map(|row| row.order_of(first));
+        let small = self.small.iter().filter_map(|row| row.order_of(first));
+        large.chain(small).chain(self.custom.order_of(first)).min()
     }
+
+    /// Removes and returns the measurement with this arrival, which no other has.
+    fn take(&mut self, arrival: u64) -> Option<Stamped<X>> {
+        if let Some(large) = self.large.iter_mut().find_map(|row| row.take(arrival)) {
+            return Some(large.into());
+        }
+        if let Some(small) = self.small.iter_mut().find_map(|row| row.take(arrival)) {
+            return Some(small.into());
+        }
+        self.custom.take(arrival).map(Stamped::from)
+    }
+}
+
+/// Adds a measurement to the row of its sensor, and returns what has no room there any more.
+fn insert_into<X, S: Into<Measurement<X>>, const AHEAD: usize>(
+    rows: &mut [Row<S, AHEAD>; 3],
+    row: usize,
+    arrived: Arrived<S>,
+) -> Option<Stamped<X>> {
+    let dropped = match rows.get_mut(row) {
+        Some(row) => row.insert(arrived),
+        None => Some(arrived),
+    };
+    dropped.map(Stamped::from)
 }

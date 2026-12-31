@@ -447,10 +447,10 @@ impl InsConfig {
 /// | A late measurement costs | up to as many steps of the filter as are stored, in one call | the same as one on time |
 /// | [`state`](Self::state) and [`covariance`](Self::covariance) | of the present | of the filter, at [`filter_time`](Self::filter_time) |
 /// | Stated uncertainty of the [`solution`](Estimator::solution) | of the present | of the filter, so a little too small |
-/// | Size with 19 states in `f64` | 154 kB for 40 steps | 21 kB for 30 steps and 8 waiting measurements |
+/// | Size with 19 states in `f64` | 155 kB for 40 steps | 19 kB for 30 steps and 8 waiting measurements |
 ///
 /// So take a rollback on a computer, and a delayed horizon on a microcontroller. An INS from `new` with that filter has
-/// 10 kB.
+/// 8.5 kB.
 ///
 /// - **The size is that of the value itself.** Making it, or moving it, needs as much of the stack, and several times that
 ///   without optimization: to make a rollback of 64 steps in a `Box`, 1 MB was enough with it, and 2 MB weren't without.
@@ -839,8 +839,8 @@ where
     /// cover them, and not four.
     ///
     /// A measurement waits only while it is stamped later than the newest IMU sample. Where the IMU is much faster
-    /// than every other sensor, two are enough, and each place less saves the size of seven measurements: 1.5 kB of the
-    /// 6 kB that four take. A longer [gap](Self#gaps-in-the-imu-data) in the IMU data needs more. With none, a measurement from after
+    /// than every other sensor, two are enough, and each place less saves the size of seven measurements: 0.8 kB of the
+    /// 3.4 kB that four take. A longer [gap](Self#gaps-in-the-imu-data) in the IMU data needs more. With none, a measurement from after
     /// the newest IMU sample is reported as unused.
     ///
     /// **Call this last**, after [`with_rollback`](Self::with_rollback) or
@@ -2048,10 +2048,9 @@ mod tests {
         ];
         let place = size[0] - size[1];
         assert_eq!(size[1] - size[2], place);
-        assert_eq!(place % 7, 0);
-        // On a 64-bit host, where a measurement with the order of its arrival is 224 bytes.
+        // On a 64-bit host: three large measurements with the order of their arrival, three small ones, and no custom one.
         #[cfg(target_pointer_width = "64")]
-        assert_eq!((size[0], place), (10_392, 1_568));
+        assert_eq!((size[0], place), (7_576, 864));
     }
 
     #[test]
