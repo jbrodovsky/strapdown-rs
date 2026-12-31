@@ -39,11 +39,14 @@ these crates start at 0.7.0.
 - `strapdown observe` takes the config of a replay, too, and says what the way in its log shows. `observability_of_log` and `error_budget_of_log`
   do the analyses of a scenario for any log, such as that of a vehicle that something commands.
 - `BlockSigmas::starts_from_a_fix`, for a start at the position of a GNSS fix.
+- `HeadingOrigin::EarthRate`: an `Alignment` finds north from the rotation of the Earth, if the gyroscope is good enough, and
+  says so if it isn't.
 - `settings::EstimatorSettings` has every number that the filter of a config works with, defaults and data sheets included, for a
   program that builds the same filter on a vehicle.
 
 ### Changed
 
+- **Breaking:** `HeadingOrigin` has the new variant `EarthRate`.
 - The crates use `estimate` 0.6.2. The longest step of the navigation takes about half the instructions and half the
   stack.
 - **Breaking:** a log with odometry gives an `Ins` other results than before, because the speeds were reported as

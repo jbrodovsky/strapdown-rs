@@ -5,13 +5,14 @@ use core::fmt;
 use uom::si::acceleration::meter_per_second_squared;
 use uom::si::angle::degree;
 use uom::si::angular_velocity::degree_per_second;
-use uom::si::f64::{Angle, Length, MagneticFluxDensity, Velocity};
+use uom::si::f64::{Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
 use uom::si::length::meter;
 use uom::si::magnetic_flux_density::microtesla;
 use uom::si::velocity::meter_per_second;
 
 use super::excess::ExcessNoise;
 use super::rest::{HEARD_ENOUGH, STOOD_ENOUGH};
+use crate::units::degree_per_hour;
 use crate::{ImuId, ImuTrouble, Micros, Movement, SourceId};
 
 /// A movement that the IMU doesn't show, as in smooth, straight flight or in a slow turn. Something else does.
@@ -139,6 +140,21 @@ pub enum Missing {
         horizontal: MagneticFluxDensity,
         /// How much stronger it is along down.
         vertical: MagneticFluxDensity,
+    },
+    /// The [bias](crate::BiasSigmas::gyro) that the gyroscope is said to have, or its noise so far, is too large to show how the
+    /// Earth turns, from which [the heading](crate::align#a-heading-from-the-rotation-of-the-earth) is to come. If it is the
+    /// noise, more time at rest helps.
+    GyroTooCoarse {
+        /// The standard deviation that the heading would have.
+        sigma: Angle,
+    },
+    /// The rate of turn isn't that of the Earth. Either the vehicle turns slowly, or the bias of the gyroscope is larger than
+    /// [stated](crate::BiasSigmas::gyro).
+    NotTheEarthRate {
+        /// How much faster it is along the ground.
+        horizontal: AngularVelocity,
+        /// How much faster it is about down.
+        vertical: AngularVelocity,
     },
 }
 
@@ -281,6 +297,19 @@ impl fmt::Display for Missing {
                 horizontal.get::<microtesla>(),
                 vertical.get::<microtesla>()
             ),
+            Self::GyroTooCoarse { sigma } => write!(
+                f,
+                "no heading: the gyroscope is too coarse to find north from the Earth's rotation, which would be uncertain \
+                 by {:.0} deg",
+                sigma.get::<degree>()
+            ),
+            Self::NotTheEarthRate { horizontal, vertical } => write!(
+                f,
+                "no heading: the rate of turn is {:+.1} deg/h off that of the Earth along the ground and {:+.1} deg/h about \
+                 down, so the vehicle turns, or the bias of the gyroscope is larger than stated",
+                horizontal.get::<degree_per_hour>(),
+                vertical.get::<degree_per_hour>()
+            ),
         }
     }
 }
@@ -346,7 +375,9 @@ impl NotAligned {
             | Missing::MagSamples(_)
             | Missing::FieldTooWeak { .. }
             | Missing::MagBiasTooLarge { .. }
-            | Missing::Disturbed { .. } => self.heading = Some(reason),
+            | Missing::Disturbed { .. }
+            | Missing::GyroTooCoarse { .. }
+            | Missing::NotTheEarthRate { .. } => self.heading = Some(reason),
         }
         self
     }

@@ -13,7 +13,7 @@ use uom::si::velocity::meter_per_second;
 
 use super::averages::{Averages, Mean};
 use super::missing::{HiddenMovement, Missing, SensorProblem};
-use crate::standstill::MOST_OF_THREE;
+use crate::standstill::{ImuSum, MOST_OF_THREE};
 use crate::{Geodetic, ImuIncrement, InsNoise, Micros, Vec3};
 
 const SECOND: Micros = Micros(1_000_000);
@@ -47,6 +47,8 @@ pub(super) struct Rest {
     first: Option<Averages>,
     /// The newest seconds. The last one goes on. Those that are still to come are empty, and at the front.
     seconds: [Averages; SECONDS],
+    /// All that the IMU measured since the vehicle stands.
+    imu: ImuSum,
 }
 
 impl Rest {
@@ -56,12 +58,14 @@ impl Rest {
             after,
             first: None,
             seconds: [Averages::since(since); SECONDS],
+            imu: ImuSum::zero(),
         }
     }
 
     /// Adds what the IMU measured next. At the end of each second, it returns what has moved since the vehicle came to
     /// stand, if something has.
     pub(super) fn add_increment(&mut self, increment: &ImuIncrement, noise: &InsNoise) -> Option<HiddenMovement> {
+        self.imu.add(increment);
         let [.., current] = &mut self.seconds;
         current.add_increment(increment);
         if current.imu.duration < SECOND {
@@ -126,6 +130,14 @@ impl Rest {
     /// The newest ten seconds, or all if there haven't been as many.
     pub(super) fn newest(&self) -> Averages {
         Averages::of_all(&self.seconds)
+    }
+
+    /// What the IMU measured since the vehicle stands. It has nothing of the other sensors.
+    pub(super) fn all(&self) -> Averages {
+        Averages {
+            imu: self.imu,
+            ..Averages::since(self.since)
+        }
     }
 
     /// For how long the vehicle has stood.

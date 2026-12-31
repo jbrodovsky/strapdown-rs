@@ -20,13 +20,13 @@ use strapdown::{
     Alignment, AlignmentConfig, BiasSigmas, Doubt, Estimator, FixVelocity, Geodetic, HeadingOrigin, HealthLimits,
     HiddenMovement, ImuIncrement, Ins, InsConfig, InsFilter, InsNoise, LastingGnssError, LatitudeLongitude,
     MagneticField, MeasurementKind, Micros, Missing, Movement, NavHealth, NavQuantity, NavState19, Ned, PositionOrigin,
-    RollPitchHeading, SensorEvent, SensorProblem, SensorSample, SourceId, Standstill, StartState, StatedHeading, Vec3,
-    standard_atmosphere,
+    RollPitchHeading, SensorEvent, SensorProblem, SensorSample, SensorSource, SourceId, Standstill, StartState,
+    StatedHeading, Vec3, standard_atmosphere,
 };
 use strapdown_physics::{
     Aerosonde, AirRelative, Airframe, BodyState, Earth, Environment, FixedWingActuators, FlightDynamics, Ground,
-    Launcher, LocalMotion, Multirotor, PoseErrors, PrescribedMotion, RollPitchHeadingRate, Seed, SensorErrors,
-    SensorSuite, Trajectory, Truth, Weave, Wind,
+    ImuGrade, ImuModel, Launcher, LocalMotion, Multirotor, PoseErrors, PrescribedMotion, RollPitchHeadingRate, Seed,
+    SensorErrors, SensorSuite, SimulatedSensors, Stationary, Trajectory, Truth, Weave, Wind,
 };
 
 use common::{
@@ -1445,5 +1445,88 @@ fn a_movement_that_only_the_receiver_sees_shows_no_heading() {
             let of_the_heading = changes.iter().any(|change| change.1 == NavQuantity::Heading);
             assert!(!of_the_heading, "{changes:?}");
         });
+    }
+}
+
+// The heading from the rotation of the Earth.
+
+/// How far off the heading is after `rest`, and its deviation, both in degrees.
+fn north_after(grade: ImuGrade, rest: Micros, seed: u64) -> Result<[f64; 2], Vec<Missing>> {
+    let heading = seed as f64 * 0.9;
+    let attitude = RollPitchHeading {
+        roll: degrees(4.0),
+        pitch: degrees(-6.0),
+        heading: degrees(heading),
+    };
+    let imu = ImuModel::Typical(grade).errors();
+    let motion = PrescribedMotion::new(origin(), Stationary { attitude });
+    let gnss = sensor_errors().gnss;
+    let mut sensors = SimulatedSensors::new(motion, imu, IMU_INTERVAL, gnss, rest, Seed::single(seed)).unwrap();
+    let noise = imu.filter_noise();
+    let ins = InsConfig {
+        noise: InsNoise {
+            accel: noise.accel,
+            gyro: noise.gyro,
+            accel_bias: noise.accel_bias_walk,
+            gyro_bias: noise.gyro_bias_walk,
+            ..config().noise
+        },
+        ..config()
+    };
+    let biases = BiasSigmas {
+        accel: noise.accel_bias,
+        gyro: noise.gyro_bias,
+        baro: start_sigmas().baro_bias,
+        mag: start_sigmas().mag_bias,
+    };
+    let settings = AlignmentConfig {
+        heading_from: HeadingOrigin::EarthRate,
+        needs_barometer: false,
+        ..AlignmentConfig::new(&ins.noise, biases)
+    };
+    let mut alignment = Alignment::new(ins, settings).unwrap();
+    while let Some(event) = sensors.next().unwrap() {
+        alignment.handle(&event).unwrap();
+    }
+    let start = alignment
+        .start(rest)
+        .map_err(|missing| missing.reasons().collect::<Vec<_>>())?;
+    let found = (origin().ned_to_ecef().inverse() * start.attitude)
+        .roll_pitch_heading()
+        .heading;
+    let off = (found.get::<angle::degree>() - heading + 540.0).rem_euclid(360.0) - 180.0;
+    Ok([off, start.sigmas.heading.get::<angle::degree>()])
+}
+
+/// The documentation of `align` says how good a gyroscope has to be. A minute at rest, and what the heading is good to then,
+/// in degrees.
+#[test]
+fn a_better_grade_finds_north_better_and_says_how_well() {
+    for (grade, expected) in [
+        (ImuGrade::Tactical, 5.0..15.0),
+        (ImuGrade::Navigation, 0.02..0.2),
+        (ImuGrade::Strategic, 0.002..0.05),
+    ] {
+        let outcomes = every_seed(400, |seed| north_after(grade, Micros(60_000_000), seed));
+        // One in 100 is rejected by chance, which are 4.
+        let good: Vec<[f64; 2]> = outcomes.into_iter().flatten().collect();
+        assert!(good.len() >= 388, "{grade:?}: {}", good.len());
+        let rms = mean(good.iter().map(|[off, _]| off * off)).sqrt();
+        let stated = mean(good.iter().map(|[_, sigma]| *sigma));
+        println!("{grade:?}: off by {rms} (RMS), stated {stated}");
+        assert!(expected.contains(&stated), "{grade:?}: {stated}");
+        // The deviation of a root mean square of 400 is 3.5 %. The bias of a tactical one is a little better than its sum.
+        assert!((0.8..1.12).contains(&(rms / stated)), "{grade:?}: {rms} of {stated}");
+    }
+}
+
+/// These can't tell their bias from the rotation of the Earth.
+#[test]
+fn a_cheap_gyroscope_says_that_it_does_not_find_north() {
+    for grade in [ImuGrade::Consumer, ImuGrade::Industrial] {
+        for outcome in every_seed(20, |seed| north_after(grade, Micros(60_000_000), seed)) {
+            let missing = outcome.unwrap_err();
+            assert!(matches!(missing[..], [Missing::GyroTooCoarse { .. }]), "{missing:?}");
+        }
     }
 }
