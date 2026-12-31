@@ -66,6 +66,27 @@ fn the_keys_of_an_estimator_decide_its_states_and_measurements() {
 
 /// Simulates 20 s, replays them, and compares what the filter fused with what the list says that it can.
 #[test]
+fn a_config_chooses_the_blocks() {
+    let text = "kind = \"ekf\"\nbaro = true\n[blocks]\naccel_bias = { role = \"considered\" }\n\
+                mag_bias = { role = \"left_out\" }\ngnss_lever_arm = {}\n";
+    let report = FilterReport::of(&toml::from_str(text).unwrap()).unwrap();
+    let considered: Vec<_> = report.states.iter().filter(|state| state.considered).collect();
+    assert_eq!(considered.len(), 3);
+    assert!(considered.iter().all(|state| state.block == "accelerometer bias"));
+    let blocks: BTreeSet<_> = report.states.iter().skip(9).map(|state| state.block).collect();
+    let expected = [
+        "accelerometer bias",
+        "barometer bias",
+        "GNSS lever arm",
+        "gyroscope bias",
+    ];
+    assert_eq!(blocks, BTreeSet::from(expected));
+    assert!(names(&report).contains("baro_height"));
+    let shown = report.to_string();
+    assert!(shown.contains("The filter only considers 9-11: "), "{shown}");
+}
+
+#[test]
 fn a_replay_fuses_what_the_list_says() {
     let folder = folder("replay").unwrap();
     let log = folder.join("weave.mcap");
@@ -109,6 +130,7 @@ fn it_reads_the_configs_of_replays_and_simulations() {
         ("replay-outages.toml", 2),
         ("simulate.toml", 2),
         ("simulate-calibration.toml", 2),
+        ("simulate-blocks.toml", 3),
         ("simulate-receivers.toml", 3),
     ] {
         let reports = read(&example(file), None).unwrap();

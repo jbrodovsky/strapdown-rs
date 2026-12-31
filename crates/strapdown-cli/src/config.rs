@@ -25,6 +25,8 @@
 //! **The name of a key ends in the unit of its number**, if it has one: `_m_s2_per_sqrt_hz` stands for m/s^2
 //! per square root of a hertz, and `_ut` for microteslas.
 
+mod blocks;
+
 use std::borrow::Cow;
 use std::fmt;
 use std::fs;
@@ -32,7 +34,7 @@ use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 
 use crate::parts::{ImuPart, Parts, optional_part, parts_file, with_parts};
-use crate::replay::ReplayError;
+use crate::replay::{OwnStates, ReplayError};
 use crate::scenario::GnssLasting;
 use crate::score::Withhold;
 use crate::simulation::faults::Period;
@@ -53,6 +55,11 @@ use strapdown::{
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
+pub use blocks::{
+    BiasBlock, BlockRole, BlocksConfig, GnssDelayBlock, GnssErrorBlock, LeverArmBlock, MisalignmentBlock, ScaleBlock,
+    WaterCurrentBlock, WindBlock,
+};
+pub(crate) use blocks::{CALIBRATION, ChosenBlocks};
 /// A day. A config file has it without quotes: `date = 2026-06-21`.
 pub use toml::value::Date;
 
@@ -597,6 +604,14 @@ pub struct EstimatorConfig {
     /// See [`HeadingSearch`](strapdown::HeadingSearch). Only a [single](Scheme::Single) INS does.
     #[serde(default = "default_heading_search")]
     pub heading_search: bool,
+    /// The blocks of states of the filter that are to be otherwise than its sensors ask for, such as
+    /// `[estimator.blocks.gnss_error]`. Only an [`Ekf`](EstimatorKind::Ekf) has the choice.
+    #[serde(default)]
+    pub blocks: BlocksConfig,
+    /// States of one's own beside those of `blocks`. No config file has them: a program that brings a block
+    /// [puts them here](crate::replay::OwnBlock).
+    #[serde(skip)]
+    pub own_states: Option<OwnStates>,
 }
 
 /// The defaults of the noise settings, which suit a phone in a car.
@@ -711,6 +726,8 @@ impl EstimatorConfig {
             standstill_gyro_noise_rad_s_per_sqrt_hz: None,
             late_measurements: LateMeasurements::Unused,
             heading_search: default_heading_search(),
+            blocks: BlocksConfig::NONE,
+            own_states: None,
         }
     }
 
@@ -766,6 +783,7 @@ impl EstimatorConfig {
         self.check_gate()?;
         self.check_baro_and_mag()?;
         self.check_airspeed()?;
+        self.check_blocks()?;
         self.check_standstill()
     }
 

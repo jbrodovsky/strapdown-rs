@@ -9,10 +9,10 @@ use strapdown::nalgebra::{Quaternion, SMatrix, UnitQuaternion, Vector3};
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, velocity};
 use strapdown::{
-    AirspeedSample, BaroSample, Body, Covariance, Ecef, FixVelocity, Frame, GnssFix, HeadingFix, ImuId, ImuIncrement,
-    MagSample, MeasurementKind, MeasurementReport, Micros, NavSolution, Ned, OdometrySample, Outcome, Position,
-    PositionFix, Quantity, RangeSample, Reading, Rot, SensorEvent, SensorSample, SourceId, SpareImuSample, StartBiases,
-    StartSigmas, StartState, UnitOf, Vec3, VelocityFix, WaterSpeedSample,
+    AirspeedSample, BaroSample, Body, Covariance, CustomSample, Ecef, FixVelocity, Frame, GnssFix, HeadingFix, ImuId,
+    ImuIncrement, MagSample, MeasurementKind, MeasurementReport, Micros, NavSolution, Ned, OdometrySample, Outcome,
+    Position, PositionFix, Quantity, RangeSample, Reading, Rot, SensorEvent, SensorSample, SourceId, SpareImuSample,
+    StartBiases, StartSigmas, StartState, UnitOf, Vec3, VelocityFix, WaterSpeedSample,
 };
 use strapdown_physics::VehicleId;
 
@@ -851,6 +851,72 @@ impl From<WaterSpeedRecord> for SensorEvent {
             record.measured_at_us,
             record.available_at_us,
             SensorSample::WaterSpeed(sample),
+        )
+    }
+}
+
+/// The numbers of a sensor that strapdown doesn't know.
+#[derive(Serialize, Deserialize)]
+pub(super) struct CustomRecord {
+    measured_at_us: u64,
+    available_at_us: u64,
+    #[serde(flatten)]
+    sample: CustomNumbers,
+}
+
+/// A [`CustomSample`].
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(try_from = "CustomNumbersRecord", into = "CustomNumbersRecord")]
+struct CustomNumbers(CustomSample);
+
+#[derive(Serialize, Deserialize)]
+struct CustomNumbersRecord {
+    source: u8,
+    values: Vec<Number>,
+}
+
+impl From<CustomNumbers> for CustomNumbersRecord {
+    fn from(CustomNumbers(sample): CustomNumbers) -> Self {
+        Self {
+            source: sample.source().0,
+            values: sample.values().iter().copied().map(Number).collect(),
+        }
+    }
+}
+
+impl TryFrom<CustomNumbersRecord> for CustomNumbers {
+    type Error = String;
+
+    fn try_from(record: CustomNumbersRecord) -> Result<Self, String> {
+        let values: Vec<_> = record.values.iter().map(|value| value.0).collect();
+        let sample = CustomSample::new(SourceId(record.source), &values);
+        let refusal = || {
+            let most = CustomSample::MOST_VALUES;
+            format!(
+                "a custom sample has {most} values at most, and this has {}",
+                values.len()
+            )
+        };
+        sample.map(Self).ok_or_else(refusal)
+    }
+}
+
+impl CustomRecord {
+    pub(super) const fn new(event: &SensorEvent, sample: &CustomSample) -> Self {
+        Self {
+            measured_at_us: event.measured_at.0,
+            available_at_us: event.available_at.0,
+            sample: CustomNumbers(*sample),
+        }
+    }
+}
+
+impl From<CustomRecord> for SensorEvent {
+    fn from(record: CustomRecord) -> Self {
+        event(
+            record.measured_at_us,
+            record.available_at_us,
+            SensorSample::Custom(record.sample.0),
         )
     }
 }

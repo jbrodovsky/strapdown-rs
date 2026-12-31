@@ -84,7 +84,7 @@ pub mod units;
 pub use airspeed::{AirspeedModel, SideslipModel};
 pub use align::{
     Aligner, Alignment, AlignmentConfig, ExcessNoise, HeadingOrigin, HiddenMovement, Missing, NotAligned,
-    PositionOrigin, RedundantAlignment, RedundantStart, SensorProblem, StatedHeading,
+    PositionOrigin, RedundantAlignment, RedundantStart, SensorProblem, StatedHeading, StatedPosition,
 };
 pub use atmosphere::{Air, pressure_height, standard_atmosphere};
 pub use baro::BaroModel;
@@ -95,8 +95,9 @@ pub use error::NavError;
 pub use estimate;
 pub use estimator::{Estimator, MeasurementKind, MeasurementReport, NavSolution, Outcome};
 pub use events::{
-    AirspeedSample, BaroSample, HeadingFix, ImuId, MagSample, OdometrySample, Plant, PositionFix, RangeSample, Reading,
-    SensorEvent, SensorSample, SensorSource, SourceId, SpareImuSample, VelocityFix, WaterSpeedSample,
+    AirspeedSample, BaroSample, CustomSample, HeadingFix, ImuId, MagSample, OdometrySample, Plant, PositionFix,
+    RangeSample, Reading, SensorEvent, SensorSample, SensorSource, SourceId, SpareImuSample, VelocityFix,
+    WaterSpeedSample,
 };
 pub use federated::{FederatedIns, FederationConfig, HeardBy, Sensor};
 pub use filter::InsFilter;

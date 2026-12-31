@@ -93,9 +93,39 @@ The names of the measurements are those of the reports in [a log](log-format.md)
 
 ## A filter with a list of blocks
 
-A config names one of the standard states. A program that uses the library can also build a filter from a
-[list of blocks](../navigation/index.md), such as the bias of the gyroscope and that of a magnetometer alone. `--blocks`
-describes such a filter with the settings of the config, in place of the states that the config names:
+Each sensor brings the states that it needs. `[estimator.blocks]` in a config chooses otherwise, for an EKF:
+
+```toml
+[[estimator]]
+kind = "ekf"
+baro = true
+
+[estimator.blocks]
+accel_bias = { role = "considered" }
+mag_bias = { role = "left_out" }
+gnss_lever_arm = { start_m = 0.3 }
+gnss_error = { deviation_m = 3.0, time_constant_s = 100.0 }
+```
+
+- **`estimated`**, the default, is what a filter does with any state.
+- **`considered`** is for a parameter that the drive shows too weakly: the filter counts with how uncertain it is, and never
+  corrects it.
+- **`left_out`** counts it as zero, and as sure.
+
+A block that isn't named is as without the section, and without the section the filter is the same bit for bit. `strapdown setup`
+prints all 14 with their defaults. What doesn't go together is refused before the replay, such as a barometer without a state for its bias.
+Under the tables, a line names the states that are only considered, and the JSON has `"considered": true` for each.
+
+[`examples/simulate-blocks.toml`](https://github.com/jbrodovsky/strapdown-rs/blob/main/examples/simulate-blocks.toml) simulates a
+receiver that is off by 3 m for some 100 s and by 1 m anew in each fix. In its 60 runs, a filter without states for that error was
+too sure of its position (a NEES per axis of 17 to 24, where 1 is right) and 3.3 m off (the median of the runs, over the ground).
+One with them was as wrong as it said (1.0 to 1.3) and 2.3 m off. A third one only considers the bias of its gyroscope: its
+heading is worse (0.41° instead of 0.26°), and it says so.
+
+Such a filter has room for more states than it uses. The run above takes twice as long with it, so it is for replays and simulations. **For a vehicle,
+build one with exactly its states:** a program that uses the library names a [list of blocks](../navigation/index.md), such as the
+bias of the gyroscope and that of a magnetometer alone. `--blocks` describes such a filter with the settings of the config, in
+place of the states that the config asks for:
 
 ```console
 $ strapdown states examples/replay.toml --blocks gyro_bias,mag_bias
@@ -121,7 +151,7 @@ The blocks are `accel_bias`, `gyro_bias`, `baro_bias`, `mag_bias`, `wind` and `i
 velocity and attitude alone. In place of `imu_calibration`, any of its four parts can be named: `accel_scale`,
 `accel_misalignment`, `gyro_scale` and `gyro_misalignment`. `gnss_lever_arm` is the error of the lever arm to the
 GNSS antenna, `gnss_error` the error of the receiver that lasts from fix to fix, `odometer_scale` the scale error of an odometer, `water_current` the current of the water, and `gnss_delay` the delay of the GNSS receiver. The config still has to be one that the tool can run: its own states decide whether a setting
-is refused. `replay` and `simulate` run the standard states only. In Rust, `StateLayout::of_blocks(list)` gives the states
+is refused. In Rust, `StateLayout::of_blocks(list)` gives the states
 of a list that is known only when the program runs.
 
 ## Other navigators

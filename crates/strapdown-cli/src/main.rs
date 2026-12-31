@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::thread;
+use std::{fs, thread};
 
 use clap::error::ErrorKind;
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum};
@@ -24,7 +24,8 @@ use strapdown_cli::replay::{Summary, run, summary_table};
 use strapdown_cli::scenario::Scenario;
 use strapdown_cli::setup::{REPLAY_TEMPLATE, SetupError, write_new};
 use strapdown_cli::simulation::{
-    Batch, BatchReport, BudgetReport, ObservabilityReport, error_budget, observability, repeat, simulate, sweep_budget,
+    Batch, BatchReport, BudgetReport, ObservabilityReport, error_budget, observability, observability_of_log, repeat,
+    simulate, sweep_budget,
 };
 use strapdown_cli::states::{self, FilterReport};
 
@@ -79,10 +80,10 @@ enum Command {
     /// It takes a scenario for `simulate`, and one run without errors in place of many with them. Beside the error that each
     /// estimator really makes is what it says itself, which differs if the config tells it wrong numbers or it lacks states.
     Budget(BudgetArguments),
-    /// Say which states of the estimators a simulated scenario shows, how well, and which part of the way does it.
+    /// Say which states of the estimators a simulated scenario or a log shows, how well, and which part of the way does it.
     ///
     /// A scale error of the accelerometer can't be found in level, steady flight, and the heading can't be found without an acceleration or
-    /// a magnetometer. This takes a scenario for `simulate` and lists every state, with what is left of its uncertainty, and the
+    /// a magnetometer. This takes a scenario for `simulate`, or the config of a replay, and lists every state, with what is left of its uncertainty, and the
     /// states that the measurements can't tell apart.
     Observe(ObserveArguments),
     /// List the sensors that a config can name, with their rates, ranges and noise, and where the numbers are from.
@@ -272,8 +273,9 @@ struct SimulateArguments {
 
 #[derive(Debug, Args)]
 struct ObserveArguments {
-    /// The TOML file of the scenario.
-    scenario: PathBuf,
+    /// The TOML file of a scenario, or that of a replay for what the log of a real drive or flight shows.
+    #[arg(value_name = "SCENARIO")]
+    file: PathBuf,
     /// Also write the numbers over time to this file, replacing any file there.
     #[arg(long, value_name = "FILE.json")]
     json: Option<PathBuf>,
@@ -399,15 +401,28 @@ fn simulate_scenario(scenario: &Scenario, arguments: &SimulateArguments) -> Resu
 
 /// What the measurements of a scenario show.
 fn observe(arguments: &ObserveArguments) -> Result<Done, Box<dyn Error>> {
-    let scenario = Scenario::read(&arguments.scenario)?;
-    let reports = observability(&scenario)?;
+    let (reports, warnings) = if is_replay(&arguments.file) {
+        let ReplayConfig { source, estimator, .. } = ReplayConfig::read(&arguments.file)?;
+        let Source::Recording { path, date, .. } = source;
+        (observability_of_log(&path, date, &estimator)?, Vec::new())
+    } else {
+        let scenario = Scenario::read(&arguments.file)?;
+        (observability(&scenario)?, scenario.gaps())
+    };
     let json = arguments.json.as_deref();
     json.map_or(Ok(()), |json| write_json(json, &reports))?;
     let tables: Vec<_> = reports.iter().map(ObservabilityReport::to_string).collect();
     Ok(Done {
         results: tables.join("\n"),
-        warnings: scenario.gaps(),
+        warnings,
     })
+}
+
+/// Whether the file at `path` is the config of a replay and not a scenario: only that has a `[source]`. What can't be read is no replay.
+fn is_replay(path: &Path) -> bool {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    let file: Option<toml::Table> = text.parse().ok();
+    file.is_some_and(|file| file.contains_key("source"))
 }
 
 fn cores() -> NonZeroUsize {

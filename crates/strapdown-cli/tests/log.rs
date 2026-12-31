@@ -12,11 +12,11 @@ use strapdown::nalgebra::{Matrix2, Matrix3, Quaternion, UnitQuaternion};
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Pressure, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, pressure, velocity};
 use strapdown::{
-    AirspeedSample, BaroSample, Body, Covariance, FixVelocity, Geodetic, GnssFix, HeadingFix, ImuId, ImuIncrement,
-    LatitudeLongitude, MagSample, MeasurementKind, MeasurementReport, Micros, Motion, NavSolution, Ned, OdometrySample,
-    Outcome, Position, PositionFix, Quantity, RangeSample, Reading, RollPitchHeading, Rot, SensorEvent, SensorSample,
-    SensorSource, SourceId, SpareImuSample, StartBiases, StartSigmas, StartState, Vec3, VelocityFix, WaterSpeedSample,
-    mechanize,
+    AirspeedSample, BaroSample, Body, Covariance, CustomSample, FixVelocity, Geodetic, GnssFix, HeadingFix, ImuId,
+    ImuIncrement, LatitudeLongitude, MagSample, MeasurementKind, MeasurementReport, Micros, Motion, NavSolution, Ned,
+    OdometrySample, Outcome, Position, PositionFix, Quantity, RangeSample, Reading, RollPitchHeading, Rot, SensorEvent,
+    SensorSample, SensorSource, SourceId, SpareImuSample, StartBiases, StartSigmas, StartState, Vec3, VelocityFix,
+    WaterSpeedSample, mechanize,
 };
 use strapdown_cli::log::{FlightTruth, LogError, LogItem, LogReader, LogWriter, RepairError, repair};
 use strapdown_physics::{BodyState, GnssErrors, ImuErrors, PrescribedMotion, Seed, SimulatedSensors, VehicleId, Weave};
@@ -337,6 +337,11 @@ fn water_speed(source: u8, readings: [Option<[f64; 2]>; 2]) -> SensorSample {
     })
 }
 
+/// Numbers from a sensor that strapdown doesn't know.
+fn custom(source: u8, values: &[f64]) -> SensorSample {
+    SensorSample::Custom(CustomSample::new(SourceId(source), values).unwrap())
+}
+
 /// A heading that isn't from a magnetometer, with its numbers in radians.
 fn other_heading(source: u8, heading: f64, sigma: f64) -> SensorSample {
     SensorSample::Heading(HeadingFix {
@@ -413,6 +418,8 @@ fn every_kind() -> Vec<LogItem> {
         event(59_000, odometry(5, [None; 3])),
         event(59_000, water_speed(6, [Some([1.0 / 3.0, 0.1]), None])),
         event(59_000, other_heading(6, -1.0 / 3.0, 0.01)),
+        event(59_000, custom(7, &[1.0 / 3.0, -2.0])),
+        event(59_000, custom(8, &[])),
         solution("ekf", 60_000),
         solution("with/a/slash", 60_000),
         report(

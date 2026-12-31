@@ -123,7 +123,8 @@ Before the outage, the runs with a scale of 1 were up to 9 % worse than the budg
 - **Some errors aren't random enough.** Those from the satellites (`sky`), a lasting error of the velocity, and what a gyroscope feels of acceleration are
   left out or simplified. The command says so below its tables if the scenario has them.
 - A bias or an offset from a `[[fault]]` is the same in every run, so it has no variance, and the command refuses it. An `outage` works.
-- Only an estimator of the kind `ekf` can do it, and only on a vehicle that needs no commands.
+- Only an estimator of the kind `ekf` can do it, and only on a vehicle that needs no commands. For any other vehicle, a program of yours can give its log to
+  `error_budget_of_log`.
 - While an estimator still [searches for its heading](../navigation/unknown-heading.md), the shares are those of the one that fits best, and
   `other headings that may be right` is what the search adds because it could be another.
 - What the filter adds of its own accord, as after a rejected measurement, is a source too, if it happens. With perfect sensors it seldom does.

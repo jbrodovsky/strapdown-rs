@@ -149,6 +149,37 @@ kind = "ekf"
 # Whether to try eight headings at once if the start of a run doesn't know its own to 22.5 degrees.
 #heading_search = true
 
+# Which states the filter has, for `kind = "ekf"` alone. If a block is off, the options above decide. The first two are always
+# there, and so are `baro_bias` and `mag_bias` with a barometer, a magnetometer or an airspeed sensor, `wind` with the last of these
+# and the next four with `imu_calibration`. The others are not. `strapdown states <this file>` lists what the filter has.
+#
+# `role` is "estimated", "considered" (the filter knows how uncertain it is, and never corrects it) or "left_out" (the filter
+# counts it as zero). `start_` is the standard deviation at the start.
+#[estimator.blocks]
+# The biases of the sensors. The start of a run says how uncertain they are, and the options above how fast they wander.
+#accel_bias = { role = "estimated" }
+#gyro_bias = { role = "estimated" }
+#baro_bias = { role = "estimated" }
+#mag_bias = { role = "estimated" }
+# The wind along north and east.
+#wind = { role = "estimated", start_m_s = 10.0 }
+# The scale errors and the misalignment of the IMU. No defaults for their numbers: without them, they are what is usual for `imu`.
+#accel_scale = { role = "estimated", start_ratio = 0.003 }
+#accel_misalignment = { role = "estimated", start_deg = 0.17 }
+#gyro_scale = { role = "estimated", start_ratio = 0.005 }
+#gyro_misalignment = { role = "estimated", start_deg = 0.29 }
+# The error of `gnss_lever_arm_m`.
+#gnss_lever_arm = { role = "estimated", start_m = 0.1 }
+# How far off the receiver is for longer than one fix: how far in the long run, and after how many seconds 37 % of an error are
+# left. `starts_from_a_fix` says that the position at the start is that of a fix, and so has this error too.
+#gnss_error = { role = "estimated", start_m = 1.5, deviation_m = 1.5, time_constant_s = 300.0, starts_from_a_fix = false }
+# The scale error of an odometer.
+#odometer_scale = { role = "estimated", start_ratio = 0.02 }
+# The current of the water along north and east, for a boat that measures its speed through the water.
+#water_current = { role = "estimated", start_m_s = 0.5, deviation_m_s = 0.5, time_constant_s = 3600.0 }
+# How much later than it says the receiver measures.
+#gnss_delay = { role = "estimated", start_s = 0.05 }
+
 [output]
 # The folder for the log and the plot of the replay. It is made if needed.
 folder = "replay"

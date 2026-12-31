@@ -565,6 +565,10 @@ impl Estimator for LocalNavigator {
             SensorSample::WaterSpeed(sample) => {
                 return leave(MeasurementKind::WaterSpeed(sample.source), sample.count());
             }
+            SensorSample::Custom(sample) => {
+                report(sample.unused(at));
+                return Ok(());
+            }
             SensorSample::Baro(sample) => {
                 sample.check()?;
                 if !sample.has_height() {

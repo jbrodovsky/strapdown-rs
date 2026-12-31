@@ -1,0 +1,58 @@
+# A receiver whose error lasts, as that of every real one does, and what three filters make of it: one that takes its fixes for
+# independent, one with states for the error, and one that also only considers the bias of its gyroscope. From the repository root:
+#
+#   cargo run --release -p strapdown-cli -- simulate examples/simulate-blocks.toml
+#
+# `strapdown states` lists the states of the three. Every other key and its default are in the documentation of
+# `strapdown_cli::scenario`.
+
+[runs]
+count = 60
+duration_s = 300.0
+scored_from_s = 60.0
+
+[vehicle]
+kind = "weave"
+
+[sensors]
+imu = "bmi088"
+imu_noise_scale = 5.0
+accel_bias_walk_m_s2_per_sqrt_s = 1e-4
+gyro_bias_walk_rad_s_per_sqrt_s = 1e-6
+
+[sensors.gnss]
+position_ned_m = [1.0, 1.0, 1.0]
+velocity_ned_m_s = [0.1, 0.1, 0.2]
+lasting = { position_ned_m = [3.0, 3.0, 3.0], position_time_constant_s = 100.0 }
+
+[[estimator]]
+name = "ekf"
+kind = "ekf"
+imu = "bmi088"
+imu_noise_scale = 5.0
+accel_bias_walk_m_s2_per_sqrt_s = 1e-4
+gyro_bias_walk_rad_s_per_sqrt_s = 1e-6
+gnss_lasting_error_ned_m = [0.0, 0.0, 0.0]
+
+[[estimator]]
+name = "lasting error"
+kind = "ekf"
+imu = "bmi088"
+imu_noise_scale = 5.0
+accel_bias_walk_m_s2_per_sqrt_s = 1e-4
+gyro_bias_walk_rad_s_per_sqrt_s = 1e-6
+
+[estimator.blocks]
+gnss_error = { deviation_m = 3.0, time_constant_s = 100.0 }
+
+[[estimator]]
+name = "gyro bias considered"
+kind = "ekf"
+imu = "bmi088"
+imu_noise_scale = 5.0
+accel_bias_walk_m_s2_per_sqrt_s = 1e-4
+gyro_bias_walk_rad_s_per_sqrt_s = 1e-6
+
+[estimator.blocks]
+gnss_error = { deviation_m = 3.0, time_constant_s = 100.0 }
+gyro_bias = { role = "considered" }
