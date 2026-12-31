@@ -406,7 +406,7 @@ cargo run --release -p strapdown-cli -- observe examples/observe.toml
 ```
 
 This says which states of an estimator the measurements show, how well, and which part of the way does it, such as a turn.
-[The guide](../../docs/tool/observe.md) has an example. `--json FILE.json` writes it over time.
+It also takes the config of a replay, for what the way in a log shows. [The guide](../../docs/tool/observe.md) has an example. `--json FILE.json` writes it over time.
 
 An unknown key is an error. These are all of them, and what they are if they are left out:
 

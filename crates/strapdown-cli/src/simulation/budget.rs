@@ -5,13 +5,14 @@ use std::sync::Arc;
 
 use serde::Serialize;
 use strapdown::nalgebra::Matrix3;
-use strapdown::{Micros, NavError, NavSolution, SensorEvent};
+use strapdown::{Micros, NavError, NavSolution, SensorEvent, StartState};
 
 use super::flight::Plan;
 use super::perfect::{Listener, PerfectRun, given, refuse_errors, setting, with_a_large_stack};
 use super::{SimulationError, motion};
+use crate::config::{Date, EstimatorConfig};
 use crate::replay::{BudgetedIns, Share, budgeted};
-use crate::scenario::Scenario;
+use crate::scenario::{Scenario, TrueErrors, beyond_a_covariance};
 use crate::table::table;
 
 /// How large the errors of an estimator are over a run, as standard deviations, what it says itself, and how much each source of error has
@@ -256,37 +257,53 @@ fn find_budgets(scenario: &Scenario) -> Result<Vec<BudgetReport>, SimulationErro
     let run = PerfectRun::new(scenario, motion).map_err(no_start)?;
     let start = run.start(scenario).map_err(no_start)?;
     let truth = Arc::new(scenario.true_errors().map_err(no_start)?);
-    let left_out = scenario.beyond_a_covariance().map_err(no_start)?;
+    let left_out = beyond_a_covariance(&scenario.main_errors().map_err(no_start)?);
     let mut estimators = Vec::new();
     for config in &scenario.estimator {
         let refused = |cause| setting(config, cause);
-        let ins = budgeted(config, &start, scenario.place.date, &truth).map_err(refused)?;
-        estimators.push(Budgeting {
-            name: config.name().to_owned(),
-            gnss_scale: config.gnss_scale,
-            baro: config.baro,
-            ins,
-            moments: Vec::with_capacity(plan.moments.len()),
-        });
+        estimators.push(Budgeting::new(config, &start, scenario.place.date, &truth).map_err(refused)?);
     }
     run.fly(&plan, &plan.moments, &mut estimators).map_err(no_start)?;
     Ok(estimators
         .into_iter()
-        .map(|estimator| BudgetReport {
-            name: estimator.name,
-            moments: estimator.moments,
-            left_out: left_out.clone(),
-        })
+        .map(|estimator| estimator.report(left_out.clone()))
         .collect())
 }
 
 /// An estimator in the run.
-struct Budgeting {
+pub(super) struct Budgeting {
     name: String,
     gnss_scale: f64,
     baro: bool,
     ins: Box<dyn BudgetedIns>,
     moments: Vec<BudgetAt>,
+}
+
+impl Budgeting {
+    /// The estimator that `config` asks for at `start`, whose sensors have the errors of `truth`.
+    pub(super) fn new(
+        config: &EstimatorConfig,
+        start: &StartState,
+        date: Option<Date>,
+        truth: &Arc<TrueErrors>,
+    ) -> Result<Self, NavError> {
+        Ok(Self {
+            name: config.name().to_owned(),
+            gnss_scale: config.gnss_scale,
+            baro: config.baro,
+            ins: budgeted(config, start, date, truth)?,
+            moments: Vec::new(),
+        })
+    }
+
+    /// What it has found, without what is `left_out`.
+    pub(super) fn report(self, left_out: Vec<String>) -> BudgetReport {
+        BudgetReport {
+            name: self.name,
+            moments: self.moments,
+            left_out,
+        }
+    }
 }
 
 impl Listener for Budgeting {

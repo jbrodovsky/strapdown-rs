@@ -838,7 +838,8 @@ impl<'a> Running<'a> {
     }
 }
 
-fn failed(name: &str, time: Micros, cause: NavError) -> ReplayError {
+/// The error of an estimator that failed at `time`.
+pub(crate) fn failed(name: &str, time: Micros, cause: NavError) -> ReplayError {
     ReplayError::Estimator {
         name: name.to_owned(),
         time,
