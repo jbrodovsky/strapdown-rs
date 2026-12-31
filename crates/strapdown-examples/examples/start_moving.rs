@@ -129,8 +129,13 @@ fn over_time(runs: &[Run], part: fn(&[f64; 3]) -> f64) -> Vec<(f64, f64)> {
     let starts = || runs.iter().flat_map(|run| &run.starts);
     (1..=SHOWN.0 / 1_000_000)
         .map(|second| second as f64)
-        .filter(|second| starts().filter(|[at, ..]| at == second).count() == runs.len())
-        .map(|second| (second, rms(starts().filter(|[at, ..]| *at == second).map(part))))
+        .filter(|second| starts().filter(|[at, ..]| (at - second).abs() < 0.5).count() == runs.len())
+        .map(|second| {
+            (
+                second,
+                rms(starts().filter(|[at, ..]| (at - second).abs() < 0.5).map(part)),
+            )
+        })
         .collect()
 }
 
