@@ -12,6 +12,10 @@ these crates start at 0.7.0.
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-31
+
+This release has breaking changes. [Coming from 0.7](#coming-from-07) says what to do about each.
+
 ### Added
 
 - `strapdown-physics`: the ground below a vehicle can change its height and slope. `move_ground` of `FlightDynamics` and
@@ -22,8 +26,8 @@ these crates start at 0.7.0.
 - `SensorSample::WaterSpeed` for the speed of a boat through the water, and `blocks::WATER_CURRENT` for the current.
 - `blocks::GNSS_DELAY`: a state for the delay of the GNSS receiver.
 - `OutsideBlock` and `blocks::outside`: a crate can bring states of its own with its measurement.
-- `SensorSample::Custom` for the numbers of a sensor that strapdown doesn't know. An `Ins` reads its `CustomMeasurement` from them, and
-  a log keeps them.
+- `SensorSample::Custom` for the numbers of a sensor that strapdown doesn't know. An `Ins` reads its `CustomMeasurement`
+  from them, and a log keeps them.
 - `strapdown_cli::replay::OwnBlock`: a program can put states of its own into the filter that a config asks for.
 - `strapdown budget` says from one run how large the errors are and which source causes how much of them.
 - `strapdown budget` finds the real error of an estimator that was told wrong numbers, and `--sweep` tries several
@@ -36,31 +40,55 @@ these crates start at 0.7.0.
   receivers, and one of them can drift.
 - `[estimator.blocks]` in a config chooses the blocks of states of an EKF: which it estimates, which it only considers and
   which it leaves out, how uncertain they are at the start and how they change. `strapdown states` lists the result.
-- `strapdown observe` takes the config of a replay, too, and says what the way in its log shows. `observability_of_log` and `error_budget_of_log`
-  do the analyses of a scenario for any log, such as that of a vehicle that something commands.
+- `strapdown observe` takes the config of a replay, too, and says what the way in its log shows. `observability_of_log`
+  and `error_budget_of_log` do the analyses of a scenario for any log, such as that of a vehicle that something
+  commands.
 - `BlockSigmas::starts_from_a_fix`, for a start at the position of a GNSS fix.
 - `HeadingOrigin::EarthRate`: an `Alignment` finds north from the rotation of the Earth, if the gyroscope is good enough, and
   says so if it isn't.
-- `MovingAlignment`: the start of a vehicle that moves, from GNSS velocities and the IMU. It needs no first guess of the roll, the
-  pitch or the heading.
-- `TransferAlignment`: the start of a vehicle on a carrier, from the carrier's `NavSolution` and a `Mount`. It finds out how the vehicle
-  really sits while the carrier manoeuvres.
+- `PositionOrigin::Stated`: an `Alignment` takes the place from the caller, for a vehicle that has nothing to measure it.
+- `MovingAlignment`: the start of a vehicle that moves, from GNSS velocities and the IMU. It needs no first guess of the
+  roll, the pitch or the heading.
+- `TransferAlignment`: the start of a vehicle on a carrier, from the carrier's `NavSolution` and a `Mount`. It finds out
+  how the vehicle really sits while the carrier manoeuvres.
 - `SelfAlignment`: an `Alignment` and a `MovingAlignment` in one, for a vehicle that may stand or move.
-- `settings::EstimatorSettings` has every number that the filter of a config works with, defaults and data sheets included, for a
-  program that builds the same filter on a vehicle.
+- `settings::EstimatorSettings` has every number that the filter of a config works with, defaults and data sheets
+  included, for a program that builds the same filter on a vehicle.
 
 ### Changed
 
-- **Breaking:** `HeadingOrigin` has the new variant `EarthRate`, and `SensorProblem` has `DisagreesOnVelocity`.
 - The crates use `estimate` 0.6.2. The longest step of the navigation takes about half the instructions and half the
   stack.
-- **Breaking:** a log with odometry gives an `Ins` other results than before, because the speeds were reported as
-  unused.
 - An `Ins` with a history needs less memory: a kept step holds no random walks any more.
-- **Breaking:** `Vehicle` of a scenario is no longer `Copy`.
-- **Breaking:** `SensorErrors` has the new field `more_gnss`, and `EstimatorConfig` has `scheme` and `blocks`.
 - `gnss_scale` in a config also scales the positions and velocities of the sources 1 and 2, which are further receivers.
 - An `Ins` is 2.8 kB smaller, because measurements that wait have slots of their own size.
+
+### Coming from 0.7
+
+In `strapdown`:
+
+- An `Ins` now fuses the speeds of an `OdometrySample`, which it reported as unused before. A log with odometry gives other
+  results. Whoever wants the old ones leaves these samples out.
+- `BlockNoise` has the new field `water_current`, and `BlockSigmas` has `starts_from_a_fix`, `odometer_scale`,
+  `water_current` and `gnss_delay`. End a literal with `..BlockNoise::DEFAULT` or `..BlockSigmas::default()`.
+- `HeadingOrigin` has the new variant `EarthRate`, `PositionOrigin` has `Stated`, and `SensorProblem` has
+  `DisagreesOnVelocity`. A `match` on one of them needs an arm for it.
+- `PositionOrigin` is no longer `Eq`, because a stated place holds floating-point numbers. `PartialEq` is still there.
+- `StateBlock` can't be cast to a number any more, because `StateBlock::Outside` holds a name.
+- The crates need exactly `estimate` 0.6.2. A program that names `estimate` itself has to take that version, or use
+  `strapdown::estimate`.
+
+In `strapdown-physics`:
+
+- `SensorErrors` has the new field `more_gnss`. End a literal with `..SensorErrors::new(imu)`.
+
+In `strapdown-cli`, for programs that use it as a library. Config files of 0.7 still work:
+
+- `EstimatorConfig` has the new fields `scheme`, `blocks` and `own_states`. `Scheme::default()`,
+  `BlocksConfig::default()` and `None` are what 0.7 did.
+- `GnssSensor` has `receivers`. End a literal with `..GnssSensor::default()`. `StateReport` has `considered`.
+- `Vehicle` of a scenario has the new variant `Legs`, and `Fault` has `GnssDrift`.
+- `Vehicle` is no longer `Copy`. Clone it, or borrow it.
 
 ## [0.7.1] - 2026-12-30
 
@@ -92,6 +120,7 @@ The first release of the rewrite. [What changed since
   phone's folder it reads the IMU, the fixes, the barometer and the magnetometer. A replay can withhold some of the fixes or
   make them worse, and says how far the estimators were from them.
 
-[Unreleased]: https://github.com/jbrodovsky/strapdown-rs/compare/v0.7.1...main
+[Unreleased]: https://github.com/jbrodovsky/strapdown-rs/compare/v0.8.0...main
+[0.8.0]: https://github.com/jbrodovsky/strapdown-rs/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/jbrodovsky/strapdown-rs/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/jbrodovsky/strapdown-rs/releases/tag/v0.7.0
