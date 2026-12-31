@@ -21,7 +21,7 @@
 mod at_rest;
 mod budgeted;
 pub(crate) mod by_blocks;
-mod by_history;
+pub(crate) mod by_history;
 mod by_scheme;
 mod error;
 mod fix_changes;
@@ -131,7 +131,11 @@ pub struct AnyIns {
 }
 
 /// How many headings are tried beside the one that the start states.
-const OTHER_HEADINGS: usize = 7;
+pub(crate) const OTHER_HEADINGS: usize = 7;
+/// The deviation of the bias of a barometer that isn't used but has a state, in metres.
+pub(crate) const UNUSED_BARO_BIAS: f64 = 1.0;
+/// That of a magnetometer that isn't used but has a state, in T.
+pub(crate) const UNUSED_MAG_BIAS: f64 = 1e-6;
 
 /// An INS around the filter `F`, or several while the heading isn't known.
 type Search<F, const E: usize, const N: usize, const B: u32 = { blocks::STANDARD }, X = NoCustom> =
@@ -508,14 +512,14 @@ fn with_both_biases(start: &StartState, config: &EstimatorConfig) -> Result<Star
     let mut start = *start;
     let sigmas = &mut start.sigmas;
     if !config.baro {
-        sigmas.baro_bias = Length::new::<length::meter>(1.0);
+        sigmas.baro_bias = Length::new::<length::meter>(UNUSED_BARO_BIAS);
     } else if sigmas.baro_bias == Length::default() {
         return Err(NavError::Invalid {
             what: "baro: the start doesn't state the deviation of the barometer's bias (`baro_bias_m` in a log)",
         });
     }
     if !config.mag {
-        sigmas.mag_bias = MagneticFluxDensity::new::<magnetic_flux_density::microtesla>(1.0);
+        sigmas.mag_bias = MagneticFluxDensity::new::<magnetic_flux_density::tesla>(UNUSED_MAG_BIAS);
     } else if sigmas.mag_bias == MagneticFluxDensity::default() {
         return Err(NavError::Invalid {
             what: "mag: the start doesn't state the deviation of the magnetometer's bias (`mag_bias_t` in a log)",

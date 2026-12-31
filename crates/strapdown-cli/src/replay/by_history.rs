@@ -13,11 +13,11 @@ use strapdown::{
 use crate::config::LateMeasurements;
 
 /// How many steps a rollback stores.
-const ROLLBACK_STEPS: usize = 64;
+pub(crate) const ROLLBACK_STEPS: usize = 64;
 /// By how many steps a delayed filter stays behind.
-const DELAY_STEPS: usize = 40;
+pub(crate) const DELAY_STEPS: usize = 40;
 /// How many measurements can wait for a delayed filter.
-const WAITING: usize = 32;
+pub(crate) const WAITING: usize = 32;
 
 /// An INS around the filter `F` for each kind of [`LateMeasurements`]. They differ in size by a factor of 40.
 #[derive(Debug)]
