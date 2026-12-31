@@ -70,6 +70,63 @@ It is fused at its own time, passes the gate and has a report, as all others do.
 measurements. For an autopilot that only hands on sensor events, wrap the `Ins` in an [estimator of your own](parts.md)
 that also looks for new measurements in `handle`.
 
+## A state for an error of the sensor
+
+A sonar that takes the wrong speed of sound measures every distance too long, or every one too short. That isn't noise. A filter
+with a state for the scale error can learn it, as it learns the biases of the IMU. strapdown doesn't know such a state, so
+you bring it as an `OutsideBlock`: its name, how uncertain it is at the start, and how it changes in a step:
+
+```rust
+--8<-- "crates/strapdown-examples/examples/own_states.rs:block"
+```
+
+A block may have up to 31 states, with several quantities in it. `transition` gives the matrix that takes them through a step.
+Without one, as here, they stay what they were but for the noise.
+
+`blocks::outside(1)` in the [list of blocks](../navigation/index.md#which-state-to-choose) makes room for one state, after all others.
+`WithOutside` wraps the filter so that each step moves it:
+
+```rust
+--8<-- "crates/strapdown-examples/examples/own_states.rs:filter"
+```
+
+The model of the measurement sees the state with `outside`. In the Jacobian it is the last column:
+
+```rust
+--8<-- "crates/strapdown-examples/examples/own_states.rs:model"
+```
+
+An `Ins` takes that filter like any other, and the distances with `with_custom` and `handle_custom` as above. If a table of the
+states is to name yours, tell the layout:
+
+```rust
+--8<-- "crates/strapdown-examples/examples/own_states.rs:layout"
+```
+
+```bash
+cargo run --release -p strapdown-examples --example own_states
+```
+
+GNSS is lost after a minute, and a distance to one of three beacons comes every second from the start on. The scale error is another in each of the 20
+simulated flights, with a standard deviation of 2 %, or 60 m at 3 km:
+
+```text
+state 15: sonar scale, error
+after 2 minutes        off (m)  stated (m)    ranges fused  mean NIS        scale off by
+15 states               1772.3       170.2            24 %     372.7              1.52 %
+15, and 2 % as noise      69.5        30.6           100 %       0.5              1.52 %
+and the sonar scale        2.8         3.3           100 %       1.0              0.04 %
+```
+
+The first filter takes the sonar for right, and its gate throws most of the distances away. The second is told that each distance may be off by
+2 %. It takes them all, but an error that is the same every time doesn't average out, so it is twice as wrong as it says. Only
+the third finds out what is wrong, while it still has GNSS.
+
+![The error over the ground in the first flight, with the scale error as noise and with a state for it](../figures/own_states.svg)
+
+**The filter has to be able to see the state.** Here GNSS shows the position while the filter learns the scale. States that change with the
+motion of the vehicle, or that move it, don't fit in an `OutsideBlock`. They need a [filter of your own](parts.md#bring-a-filter).
+
 ## Example
 
 ```bash
@@ -96,8 +153,8 @@ time (s)           nothing               map           beacons
 ## What to look out for
 
 - **The errors must be independent from one measurement to the next.** Those of a map often aren't: if it is wrong here, it
-  is as wrong a metre further on. The filter then becomes too sure of itself. State a larger uncertainty, or measure less
-  often. The errors in the example are independent, so expect less from a real map.
+  is as wrong a metre further on. The filter then becomes too sure of itself. Give it [a state for the
+  error](#a-state-for-an-error-of-the-sensor), state a larger uncertainty, or measure less often. The errors in the example are independent, so expect less from a real map.
 - **No gate finds a source that drifts away slowly.** It pulls the solution along, and good GNSS fixes can then be the
   ones that look wrong. In simulated flights, a second position that drifted by 0.1 m/s took the vehicle 12 m off in two
   minutes, although GNSS was good all the time.

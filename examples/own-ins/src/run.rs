@@ -16,9 +16,9 @@ use strapdown::{
 /// The time from one IMU sample to the next.
 const STEP: Micros = Micros(4_000);
 /// A GNSS fix comes with every this many steps, and so does a line.
-const FIX_EVERY: u32 = 50;
+pub(crate) const FIX_EVERY: u32 = 50;
 /// How many steps the run takes: 5 s.
-const STEPS: u32 = 1_250;
+pub(crate) const STEPS: u32 = 1_250;
 
 // --8<-- [start:ins]
 /// The INS of this crate: an EKF with 19 states, whose error state and covariance are `f32`.
@@ -50,10 +50,14 @@ impl From<NavError> for Failure {
 }
 
 /// Numbers that look random, between -1 and 1, and are the same in every run.
-struct Noise(u32);
+pub(crate) struct Noise(u32);
 
 impl Noise {
-    fn three(&mut self, size: f64) -> [f64; 3] {
+    pub(crate) const fn new(seed: u32) -> Self {
+        Self(seed)
+    }
+
+    pub(crate) fn three(&mut self, size: f64) -> [f64; 3] {
         [(); 3].map(|()| {
             self.0 = self.0.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             (f64::from(self.0) / f64::from(u32::MAX) * 2.0 - 1.0) * size
@@ -72,24 +76,28 @@ pub(crate) fn run(out: &mut impl Write) -> Result<(), Failure> {
     let filter =
         Ekf::new(start.mean(), Dense::new(start.covariance()?).map_err(NavError::from)?).map_err(NavError::from)?;
     let mut ins = OwnIns::new(filter, start.time, config())?;
-    let mut noise = Noise(1);
+    let mut noise = Noise::new(1);
     for step in 1..=STEPS {
-        let time = Micros(u64::from(step) * STEP.0);
-        let event = |sample| SensorEvent {
-            measured_at: time,
-            available_at: time,
-            sample,
-        };
         ins.handle(
-            &event(SensorSample::Imu(increment(&place, &start.attitude, &mut noise))),
+            &event(step, SensorSample::Imu(increment(&place, &start.attitude, &mut noise))),
             &mut |_| {},
         )?;
         if step.is_multiple_of(FIX_EVERY) {
-            ins.handle(&event(SensorSample::Gnss(fix(&place, &mut noise))), &mut |_| {})?;
+            ins.handle(&event(step, SensorSample::Gnss(fix(&place, &mut noise))), &mut |_| {})?;
             line(out, step, &ins.solution()).map_err(|_| Failure::Output)?;
         }
     }
     Ok(())
+}
+
+/// What a sensor gives at the end of this step.
+pub(crate) fn event(step: u32, sample: SensorSample) -> SensorEvent {
+    let time = Micros(u64::from(step) * STEP.0);
+    SensorEvent {
+        measured_at: time,
+        available_at: time,
+        sample,
+    }
 }
 
 // --8<-- [start:line]
@@ -119,7 +127,7 @@ fn line(out: &mut impl Write, step: u32, solution: &NavSolution) -> core::fmt::R
 // --8<-- [end:line]
 
 /// 1 km above 45 degrees north and 10 degrees east.
-fn place() -> Result<Geodetic, NavError> {
+pub(crate) fn place() -> Result<Geodetic, NavError> {
     let below = LatitudeLongitude {
         latitude: Angle::new::<angle::degree>(45.0),
         longitude: Angle::new::<angle::degree>(10.0),
@@ -128,7 +136,7 @@ fn place() -> Result<Geodetic, NavError> {
 }
 
 /// Level, with the nose to the north, and a little beside the truth.
-fn start(place: &Geodetic) -> StartState {
+pub(crate) fn start(place: &Geodetic) -> StartState {
     let beside = Vec3::<Ned, _>::north_east_down::<length::meter>(1.0, -1.0, 1.0);
     StartState {
         time: Micros(0),
@@ -150,7 +158,7 @@ fn start(place: &Geodetic) -> StartState {
 }
 
 /// The noise of a BMI088. Without a magnetic field, the INS takes no heading from a magnetometer.
-fn config() -> InsConfig {
+pub(crate) fn config() -> InsConfig {
     InsConfig {
         lasting_gnss_error: LastingGnssError::NONE,
         ..InsConfig::new(InsNoise {
@@ -167,7 +175,7 @@ fn config() -> InsConfig {
 }
 
 /// The floor holds the vehicle against gravity, and the Earth turns it.
-fn increment(place: &Geodetic, attitude: &Rot<Body, Ecef>, noise: &mut Noise) -> ImuIncrement {
+pub(crate) fn increment(place: &Geodetic, attitude: &Rot<Body, Ecef>, noise: &mut Noise) -> ImuIncrement {
     let seconds = STEP.as_seconds();
     let to_body = attitude.inverse();
     let force = to_body * -gravity(&place.to_ecef());

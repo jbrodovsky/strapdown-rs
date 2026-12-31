@@ -21,7 +21,8 @@ The position of an `Ins` jumps with each fix. This one lets the change in over a
 ## Bring a filter
 
 This filter trusts its gyroscope less while the vehicle turns. It has a process model of its own, and passes everything else
-on to an `Ekf` of [estimate](https://jbrodovsky.github.io/estimate/):
+on to an `Ekf` of [estimate](https://jbrodovsky.github.io/estimate/). If all that you need is more states for a sensor, there is [less to
+write](measurements.md#a-state-for-an-error-of-the-sensor):
 
 ```rust
 --8<-- "crates/strapdown-examples/examples/own_estimators.rs:filter"

@@ -20,6 +20,7 @@ these crates start at 0.7.0.
 - `blocks::ODOMETER_SCALE`: a state for the scale error of an odometer.
 - `SensorSample::WaterSpeed` for the speed of a boat through the water, and `blocks::WATER_CURRENT` for the current.
 - `blocks::GNSS_DELAY`: a state for the delay of the GNSS receiver.
+- `OutsideBlock` and `blocks::outside`: a crate can bring states of its own with its measurement.
 
 ### Changed
 

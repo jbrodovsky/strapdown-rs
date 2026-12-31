@@ -8,11 +8,14 @@
 #![cfg_attr(target_os = "none", no_main)]
 
 mod run;
+mod scale;
 
 #[cfg(not(target_os = "none"))]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut lines = String::new();
-    run::run(&mut lines).map_err(|failure| failure.to_string())?;
+    run::run(&mut lines)
+        .and_then(|()| scale::run(&mut lines))
+        .map_err(|failure| failure.to_string())?;
     print!("{lines}");
     Ok(())
 }
@@ -26,12 +29,13 @@ mod target {
     use panic_semihosting as _;
 
     use super::run::{Failure, run};
+    use super::scale;
 
     #[entry]
     fn main() -> ! {
         let done = hio::hstdout()
             .map_err(|()| Failure::Output)
-            .and_then(|mut out| run(&mut out));
+            .and_then(|mut out| run(&mut out).and_then(|()| scale::run(&mut out)));
         if let (Err(failure), Ok(mut errors)) = (&done, hio::hstderr()) {
             writeln!(errors, "error: {failure}").ok();
         }

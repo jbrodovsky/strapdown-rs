@@ -37,7 +37,8 @@ use crate::{AngularRate, Body, InsFilter, MeasurementKind, NavError, NavState, V
 ///
 /// **The model sees the state at the time of the measurement and no earlier one.** So how far a camera moved since its
 /// last image can't be fused as such. As the mean velocity between the two images it can, if they are so close
-/// together that the velocity hardly changes. There are no additional states for a bias of the sensor either.
+/// together that the velocity hardly changes. For a bias of the sensor, bring
+/// [states of your own](crate::outside).
 ///
 /// **The noise must be independent from one measurement to the next.** That of a position from a map often isn't: if the
 /// map is wrong here, it is as wrong a metre further on. The filter then becomes too sure of itself. State a larger

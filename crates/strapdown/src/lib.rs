@@ -67,6 +67,7 @@ pub mod local;
 pub mod mag;
 pub mod noise;
 mod odometry;
+pub mod outside;
 pub mod planar;
 pub mod process;
 pub mod quantity;
@@ -112,6 +113,7 @@ pub use mag::MagModel;
 pub use nalgebra;
 pub use noise::{AccelBiasWalk, AccelNoise, BaroBiasWalk, GyroBiasWalk, GyroNoise, MagBiasWalk, WindWalk};
 pub use odometry::BodySpeedModel;
+pub use outside::{NoiseWithOutside, OutsideBlock, OutsideStates, WithOutside};
 pub use planar::{
     DifferentialDrive, EncoderConfig, PlanarConfig, PlanarNavigator, PlanarPose, PlanarStart, WheelEncoders,
     WheelNoise, WheelRates, WheelTicks,

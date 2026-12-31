@@ -22,7 +22,7 @@
 //! ```
 
 use crate::state::Groups;
-use crate::{MeasurementKind, SourceId};
+use crate::{MeasurementKind, OutsideStates, SourceId};
 
 /// States that belong together, because they are one quantity along several axes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,6 +64,9 @@ pub enum StateBlock {
     OdometerScale,
     /// The current of the water.
     WaterCurrent,
+    /// What a crate outside of this one [brings](crate::OutsideBlock), with the name that it gives. The name is empty in a layout that
+    /// wasn't [told](StateLayout::with_outside).
+    Outside(&'static str),
 }
 
 impl StateBlock {
@@ -88,6 +91,7 @@ impl StateBlock {
             Self::GnssDelay => "GNSS delay",
             Self::OdometerScale => "odometer scale",
             Self::WaterCurrent => "water current",
+            Self::Outside(name) => name,
         }
     }
 
@@ -105,6 +109,8 @@ impl StateBlock {
             Self::Position | Self::Velocity | Self::Attitude | Self::Heading | Self::TurnRate | Self::SpeedChange => {
                 None
             }
+            // Only the crate that brings them knows.
+            Self::Outside(_) => None,
         }
     }
 }
@@ -199,7 +205,12 @@ pub struct StateLayout {
     /// Which biases of the IMU are among the first blocks, and which of the [`EXTRA`] blocks follow. Those of a planar
     /// filter are none.
     extra: Groups,
+    /// What the states from outside are called.
+    outside: &'static OutsideStates,
 }
+
+/// The names of the states from outside in a layout that wasn't told.
+static NOT_TOLD: OutsideStates = OutsideStates { name: "", states: &[] };
 
 impl StateLayout {
     /// That of a [`NavState`](crate::NavState) with these extra states.
@@ -207,6 +218,7 @@ impl StateLayout {
         Self {
             first: &ON_EARTH,
             extra,
+            outside: &NOT_TOLD,
         }
     }
 
@@ -242,6 +254,7 @@ impl StateLayout {
         Self {
             first: &IN_A_ROOM,
             extra,
+            outside: &NOT_TOLD,
         }
     }
 
@@ -254,12 +267,49 @@ impl StateLayout {
                 accel_bias: Some(9),
                 ..Groups::NONE
             },
+            outside: &NOT_TOLD,
+        }
+    }
+
+    /// This layout with names for the [states from outside](crate::outside), which are the
+    /// [`STATES`](crate::OutsideBlock::STATES) of their block. `None` if there are more names than such states, or fewer.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use strapdown::{OutsideStates, StateLayout, blocks};
+    ///
+    /// static MOUNTING: OutsideStates = OutsideStates {
+    ///     name: "camera mounting",
+    ///     states: &[("pitch", "rad"), ("heading", "rad")],
+    /// };
+    ///
+    /// let layout = StateLayout::of_blocks(blocks::GYRO_BIAS | blocks::outside(2)).ok_or("not a list")?;
+    /// let layout = layout.with_outside(&MOUNTING).ok_or("not two states")?;
+    /// let last = layout.states().last().ok_or("no states")?;
+    /// assert_eq!((last.index, last.block.name(), last.component), (13, "camera mounting", "heading"));
+    /// # Ok::<(), &str>(())
+    /// ```
+    #[must_use]
+    pub const fn with_outside(self, outside: &'static OutsideStates) -> Option<Self> {
+        if outside.states.len() != self.outside_count() {
+            return None;
+        }
+        Some(Self { outside, ..self })
+    }
+
+    /// How many states from outside there are.
+    const fn outside_count(&self) -> usize {
+        match self.extra.outside {
+            Some(first) => self.extra.dimensions.saturating_sub(first),
+            None => 0,
         }
     }
 
     /// Whether the filter has the states of this block.
     pub fn has(&self, block: StateBlock) -> bool {
-        self.blocks().any(|rows| rows.block == block)
+        let is_outside = self.extra.outside.is_some() && block == StateBlock::Outside(self.outside.name);
+        is_outside || self.blocks().any(|rows| rows.block == block)
     }
 
     fn blocks(&self) -> impl Iterator<Item = &'static BlockRows> + use<> {
@@ -301,11 +351,23 @@ impl StateLayout {
                 .filter(move |(number, _)| is_there(*number))
                 .map(|(_, component)| (*block, *component, *unit))
         });
-        states.enumerate().map(|(index, (block, component, unit))| StateRow {
-            index,
-            block,
-            component,
-            unit,
+        states
+            .chain(self.outside_states())
+            .enumerate()
+            .map(|(index, (block, component, unit))| StateRow {
+                index,
+                block,
+                component,
+                unit,
+            })
+    }
+
+    /// The block, the name and the unit of each state from outside.
+    fn outside_states(&self) -> impl Iterator<Item = (StateBlock, &'static str, &'static str)> + use<> {
+        let OutsideStates { name, states } = *self.outside;
+        (0..self.outside_count()).map(move |number| {
+            let (component, unit) = states.get(number).copied().unwrap_or_default();
+            (StateBlock::Outside(name), component, unit)
         })
     }
 
@@ -332,7 +394,7 @@ impl StateSet {
     }
 }
 
-/// The bit of a state in a [`StateSet`]. No filter here has more than 39.
+/// The bit of a state in a [`StateSet`]. A state after the 64th, of which only a list with every block has some, is in none.
 fn bit(index: usize) -> u64 {
     u32::try_from(index)
         .ok()
