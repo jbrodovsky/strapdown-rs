@@ -43,6 +43,8 @@ these crates start at 0.7.0.
   says so if it isn't.
 - `MovingAlignment`: the start of a vehicle that moves, from GNSS velocities and the IMU. It needs no first guess of the roll, the
   pitch or the heading.
+- `TransferAlignment`: the start of a vehicle on a carrier, from the carrier's `NavSolution` and a `Mount`. It finds out how the vehicle
+  really sits while the carrier manoeuvres.
 - `SelfAlignment`: an `Alignment` and a `MovingAlignment` in one, for a vehicle that may stand or move.
 - `settings::EstimatorSettings` has every number that the filter of a config works with, defaults and data sheets included, for a
   program that builds the same filter on a vehicle.

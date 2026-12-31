@@ -42,7 +42,12 @@ pub(super) struct Station {
     pub(super) lever_arm: Vector3<f64>,
     /// How fast the antenna went round the IMU, along the axes of the body and in m/s.
     pub(super) swing: Vector3<f64>,
+    /// The attitude there, if something else knows it.
+    pub(super) attitude: Option<KnownAttitude>,
 }
+
+/// From the body axes to the Earth-fixed ones, and the covariance of its error along the latter in rad^2.
+pub(in crate::align) type KnownAttitude = (UnitQuaternion<f64>, Matrix3<f64>);
 
 /// A vehicle whose attitude has been found.
 #[derive(Clone, Copy, Debug)]
@@ -71,8 +76,8 @@ impl Uncertain {
         Self { noise, biases }
     }
 
-    /// What is known before the first fix, if the biases are thought to be `biases`.
-    fn at_first(&self, biases: &Biases) -> Errors {
+    /// What is known before the first fix about a solution with the attitude `turn` there and with these biases.
+    fn at_first(&self, turn: &UnitQuaternion<f64>, known: Option<&KnownAttitude>, biases: &Biases) -> Errors {
         let mut mean = SVector::<f64, 12>::zeros();
         mean.fixed_rows_mut::<3>(GYRO_BIAS).copy_from(&-biases.gyro);
         mean.fixed_rows_mut::<3>(ACCEL_BIAS).copy_from(&-biases.accel);
@@ -83,10 +88,15 @@ impl Uncertain {
             self.biases.accel.value,
         ];
         let variances = deviations.iter().flat_map(|sigma| [sigma * sigma; 3]);
-        Errors {
-            mean,
-            covariance: Square::from_diagonal(&SVector::from_iterator(variances)),
+        let mut covariance = Square::from_diagonal(&SVector::from_iterator(variances));
+        if let Some((attitude, uncertain)) = known {
+            mean.fixed_rows_mut::<3>(ATTITUDE)
+                .copy_from(&(attitude * turn.inverse()).scaled_axis());
+            covariance
+                .fixed_view_mut::<3, 3>(ATTITUDE, ATTITUDE)
+                .copy_from(uncertain);
         }
+        Errors { mean, covariance }
     }
 }
 
@@ -231,6 +241,15 @@ struct Fit {
 }
 
 impl Fit {
+    /// The one with this rotation that fits the first station.
+    fn about(turn: UnitQuaternion<f64>, first: &Station) -> Self {
+        let track = Track::from(first);
+        Self {
+            turn,
+            velocity: track.of_fix(first) - turn * track.of_antenna(first),
+        }
+    }
+
     /// The one with the least squares for `track` at each of the `stations`. `None` if there are none or they aren't finite.
     fn of(first: &Station, others: impl Iterator<Item = Station>, biases: &Biases) -> Option<Self> {
         let mut track = Track::from(first);
@@ -275,11 +294,16 @@ pub(super) fn solve(
     others: &(impl Iterator<Item = Station> + Clone),
     imu: &Uncertain,
 ) -> Option<Solution> {
-    let mut solution = refine(first, others, imu, zero_biases())?;
+    // With an attitude that is known, there is no need to look for one, which a vehicle without a push couldn't find.
+    let mut near = first.attitude.map(|(turn, _)| turn);
+    let (mut solution, mut found) = refine(first, others, imu, near, zero_biases())?;
     for _ in 1..PASSES {
-        solution = refine(first, others, imu, solution.biases)?;
+        near = near.and(Some(found));
+        (solution, found) = refine(first, others, imu, near, solution.biases)?;
     }
-    Some(solution)
+    let last = others.clone().last();
+    let known = last.and_then(|last| last.attitude);
+    known.map_or(Some(solution), |known| solution.with_better_axes(&known).ok())
 }
 
 fn zero_biases() -> Biases {
@@ -289,16 +313,21 @@ fn zero_biases() -> Biases {
     }
 }
 
-/// One pass, about the solution for an IMU with these biases.
+/// One pass, about the solution for an IMU with these biases, which had the attitude `near` at the first fix if there is one. Returns
+/// the attitude there, too.
 fn refine(
     first: &Station,
     others: &(impl Iterator<Item = Station> + Clone),
     imu: &Uncertain,
+    near: Option<UnitQuaternion<f64>>,
     biases: Biases,
-) -> Option<Solution> {
-    let fit = Fit::of(first, others.clone(), &biases)?;
+) -> Option<(Solution, UnitQuaternion<f64>)> {
+    let fit = match near {
+        Some(turn) => Fit::about(turn, first),
+        None => Fit::of(first, others.clone(), &biases)?,
+    };
     let mut track = Track::from(first);
-    let mut errors = imu.at_first(&biases);
+    let mut errors = imu.at_first(&fit.turn, first.attitude.as_ref(), &biases);
     let mut worst = (0.0, 0.0);
     let mut last = *first;
     learn_from(&mut errors, &track, &fit, first)?;
@@ -319,7 +348,7 @@ fn refine(
     let attitude = to_ecef * turn;
     let position = last.position.si() - attitude * last.lever_arm;
     let velocity = fit.velocity + fit.turn * track.gained + track.fallen + errors.part(VELOCITY);
-    Some(Solution {
+    let solution = Solution {
         attitude,
         position,
         velocity: to_ecef * velocity - carried(&position),
@@ -329,7 +358,8 @@ fn refine(
         },
         covariance: along(&to_ecef, &errors.covariance),
         worst,
-    })
+    };
+    Some((solution, turn * track.turn.inverse()))
 }
 
 /// Learns from the velocity of `station`. Returns its NIS and how far it was off.
@@ -385,11 +415,46 @@ impl Solution {
         }
     }
 
-    /// The covariances of the attitude and of the velocity, each along north, east and down.
-    pub(super) fn covariances(&self) -> Result<[Matrix3<f64>; 2], NavError> {
+    /// The same with what `known` says of the attitude about each of north, east and down on which it is more certain. The gyroscope may
+    /// have lost the heading since the first fix, if nothing has shown it on the way.
+    ///
+    /// The two have an error in common, so they can't be averaged. But either is as good as it says.
+    fn with_better_axes(&self, (attitude, uncertain): &KnownAttitude) -> Result<Self, NavError> {
+        let to_ned = self.axes_to_ned()?;
+        let turn = to_ned.to_rotation_matrix().into_inner();
+        let known = (turn * uncertain * turn.transpose()).diagonal();
+        let off = to_ned * (attitude * self.attitude.inverse()).scaled_axis();
+        let mut covariance = along(&to_ned, &self.covariance);
+        let mut taken = Vector3::zeros();
+        for (axis, (variance, off)) in known.iter().zip(off.iter()).enumerate() {
+            let is_better = covariance
+                .get((axis, axis))
+                .is_some_and(|variance_here| variance < variance_here);
+            if is_better && let Some(taken) = taken.get_mut(axis) {
+                *taken = *off;
+                covariance.row_mut(axis).fill(0.0);
+                covariance.column_mut(axis).fill(0.0);
+                covariance.view_mut((axis, axis), (1, 1)).fill(*variance);
+            }
+        }
+        let turned: UnitQuaternion<f64> = UnitQuaternion::from_scaled_axis(to_ned.inverse() * taken);
+        Ok(Self {
+            attitude: turned * self.attitude,
+            covariance: along(&to_ned.inverse(), &covariance),
+            ..*self
+        })
+    }
+
+    /// From the Earth-fixed axes to north, east and down.
+    fn axes_to_ned(&self) -> Result<UnitQuaternion<f64>, NavError> {
         let place = crate::Geodetic::from_ecef(&Vec3::from_si(self.position))?;
         let to_ned: Rot<Ecef, Ned> = place.ned_to_ecef().inverse();
-        let turned = along(to_ned.raw(), &self.covariance);
+        Ok(*to_ned.raw())
+    }
+
+    /// The covariances of the attitude and of the velocity, each along north, east and down.
+    pub(super) fn covariances(&self) -> Result<[Matrix3<f64>; 2], NavError> {
+        let turned = along(&self.axes_to_ned()?, &self.covariance);
         Ok([ATTITUDE, VELOCITY].map(|part| turned.fixed_view::<3, 3>(part, part).into_owned()))
     }
 

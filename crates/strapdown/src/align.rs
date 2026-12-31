@@ -284,6 +284,7 @@ pub mod moving;
 mod noise_meter;
 mod rest;
 mod several;
+pub mod transfer;
 
 use core::f64::consts::FRAC_PI_6;
 
@@ -312,6 +313,7 @@ pub use excess::ExcessNoise;
 pub use missing::{HiddenMovement, Missing, NotAligned, SensorProblem};
 pub use moving::{MovingAlignment, MovingAlignmentConfig};
 pub use several::{Aligner, RedundantAlignment, RedundantStart};
+pub use transfer::{Mount, TransferAlignment};
 
 /// How old the newest IMU data may be, so that the vehicle is still said to stand.
 const IMU_SILENCE: Micros = Micros(500_000);

@@ -104,6 +104,7 @@ nav:
       - Scale errors and misalignment of the IMU: navigation/imu-calibration.md
       - Alignment at rest: navigation/alignment.md
       - Alignment on the way: navigation/moving-alignment.md
+      - Alignment from a carrier: navigation/transfer-alignment.md
       - A start without a heading: navigation/unknown-heading.md
       - Several IMUs: navigation/several-imus.md
       - A filter for each sensor: navigation/federated.md

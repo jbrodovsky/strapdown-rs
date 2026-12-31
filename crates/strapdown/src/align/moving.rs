@@ -65,15 +65,25 @@ use crate::{
     Micros, Motion, NavError, Ned, Position, PositionFix, Rot, SensorEvent, SensorSample, StartBiases, StartSigmas,
     StartState, Vec3, VelocityFix, pressure_height,
 };
-use solve::{Solution, Station, Uncertain, solve};
+use solve::{KnownAttitude, Solution, Station, Uncertain, solve};
 use stretch::Recent;
 
 /// The least time between two fixes that count. The errors of a receiver don't change much faster.
 const SPACING: Micros = Micros(1_000_000);
 /// After such a gap between two fixes, the ones before are forgotten.
 const LONGEST_GAP: Micros = Micros(10_000_000);
-/// The fewest fixes for a start.
-const FEWEST: usize = 4;
+/// How many fixes a start needs, and for how long they have to have been heard.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Needs {
+    pub(super) heard: Micros,
+    pub(super) fixes: usize,
+}
+
+/// What a start needs if nothing says how the vehicle lies.
+const SEVERAL: Needs = Needs {
+    heard: HEARD_ENOUGH,
+    fixes: 4,
+};
 /// How far apart in time the position and the velocity of another source may be, and how old a height of the barometer.
 const TOGETHER: Micros = Micros(1_000_000);
 /// The deviation of a vertical speed that the receiver doesn't give, in m/s.
@@ -183,20 +193,27 @@ struct UsedFix {
     station: Station,
     /// The largest deviation of the position along any axis, and that along down, in m.
     position_sigmas: [f64; 2],
+    persistent_speed_sigma: f64,
 }
 
 /// Where something was at one time, and how fast.
 #[derive(Clone, Copy, Debug)]
-struct Aid {
-    time: Micros,
-    position: Vec3<Ecef, Position>,
+pub(super) struct Aid {
+    pub(super) time: Micros,
+    pub(super) position: Vec3<Ecef, Position>,
     /// Along north, east and down, in m^2.
-    position_covariance: Matrix3<f64>,
-    velocity: Vec3<Ecef, LinearVelocity>,
+    pub(super) position_covariance: Matrix3<f64>,
+    pub(super) velocity: Vec3<Ecef, LinearVelocity>,
     /// Along north, east and down, in (m/s)^2.
-    velocity_covariance: Matrix3<f64>,
+    pub(super) velocity_covariance: Matrix3<f64>,
     /// From the IMU to what the position is of and to what the velocity is of, along the axes of the body and in m.
-    lever_arms: [Vector3<f64>; 2],
+    pub(super) lever_arms: [Vector3<f64>; 2],
+    /// How far off the end of the second one may be, in m.
+    pub(super) lever_sigma: f64,
+    /// Velocity error shared across fixes, in m/s.
+    pub(super) persistent_speed_sigma: f64,
+    /// How the vehicle lies, if that is known.
+    pub(super) attitude: Option<KnownAttitude>,
 }
 
 impl Aid {
@@ -224,6 +241,9 @@ impl Aid {
             velocity,
             velocity_covariance,
             lever_arms: [lever_arm; 2],
+            lever_sigma: 0.0,
+            persistent_speed_sigma: 0.0,
+            attitude: None,
         })
     }
 
@@ -238,6 +258,9 @@ impl Aid {
             velocity: along_ecef,
             velocity_covariance: *velocity.covariance.si(),
             lever_arms: [*position.lever_arm.si(), *velocity.lever_arm.si()],
+            lever_sigma: 0.0,
+            persistent_speed_sigma: 0.0,
+            attitude: None,
         })
     }
 
@@ -248,17 +271,21 @@ impl Aid {
         let turn = to_ecef.raw().to_rotation_matrix().into_inner();
         let variances = self.position_covariance.diagonal();
         let [to_position, to_velocity] = self.lever_arms;
+        let swing_sigma = rate.norm() * self.lever_sigma;
+        let by_swing = Matrix3::from_diagonal_element(swing_sigma * swing_sigma);
         Some(UsedFix {
             time: self.time,
             station: Station {
                 since_last,
                 velocity: self.velocity,
-                covariance: turn * self.velocity_covariance * turn.transpose(),
+                covariance: turn * self.velocity_covariance * turn.transpose() + by_swing,
                 position: self.position,
                 lever_arm: to_position,
                 swing: rate.cross(&to_velocity),
+                attitude: self.attitude,
             },
             position_sigmas: [variances.max(), variances.z].map(libm::sqrt),
+            persistent_speed_sigma: self.persistent_speed_sigma,
         })
     }
 }
@@ -361,15 +388,18 @@ impl<const FIXES: usize> MovingAlignment<FIXES> {
     /// - [`Missing::Velocities`] if the fixes have no velocity.
     /// - [`Missing::HeadingHidden`] until the vehicle has sped up, braked or turned enough.
     pub fn start(&self, now: Micros) -> Result<StartState, NotAligned> {
-        self.find_start(now).map_err(NotAligned::because)
+        self.search(now, &SEVERAL)
+            .and_then(|start| is_known(start, &self.config))
+            .map_err(NotAligned::because)
     }
 
-    fn find_start(&self, now: Micros) -> Result<StartState, Missing> {
+    /// The start, however uncertain its heading is.
+    pub(super) fn search(&self, now: Micros, needs: &Needs) -> Result<StartState, Missing> {
         let time = self.time.ok_or(Missing::ImuData)?;
         if now.since(time).is_some_and(|silence| silence > IMU_SILENCE) {
             return Err(Missing::ImuSilent { since: time });
         }
-        let (first, last) = self.enough_fixes(now)?;
+        let (first, last) = self.enough_fixes(now, needs)?;
         let imu = Uncertain::new(self.ins.noise, self.config.biases);
         let others = self.fixes.iter().flatten().skip(1).map(|fix| fix.station);
         let hidden = Missing::HeadingHidden {
@@ -382,13 +412,11 @@ impl<const FIXES: usize> MovingAlignment<FIXES> {
             return Err(self.missing_fixes(SensorProblem::DisagreesOnVelocity(off)));
         }
         let solution = solution.after(&self.recent.all(), &imu);
-        self.state(time, last, &solution)
-            .map_err(|_| hidden)?
-            .within(&self.config)
+        self.state(time, last, &solution).map_err(|_| hidden)
     }
 
     /// The first and the last fix, if there are enough for a start.
-    fn enough_fixes(&self, now: Micros) -> Result<(&UsedFix, &UsedFix), Missing> {
+    fn enough_fixes(&self, now: Micros, needs: &Needs) -> Result<(&UsedFix, &UsedFix), Missing> {
         let mut fixes = self.fixes.iter().flatten();
         let is_new = |time: Micros| now.since(time).is_none_or(|age| age <= HEARD_ENOUGH);
         let ends = fixes.next().zip(self.fixes.last().and_then(Option::as_ref));
@@ -400,7 +428,7 @@ impl<const FIXES: usize> MovingAlignment<FIXES> {
             });
         };
         let heard = last.time.since(first.time).unwrap_or(Micros(0));
-        if heard < HEARD_ENOUGH || self.fixes.iter().flatten().count() < FEWEST {
+        if heard < needs.heard || self.fixes.iter().flatten().count() < needs.fixes {
             return Err(self.missing_fixes(SensorProblem::HeardFor(heard)));
         }
         Ok((first, last))
@@ -491,7 +519,7 @@ impl<const FIXES: usize> MovingAlignment<FIXES> {
     }
 
     /// Uses a fix as soon as there are IMU data from its time, unless it is too soon after the last one.
-    fn wait_for_imu(&mut self, aid: Aid) {
+    pub(super) fn wait_for_imu(&mut self, aid: Aid) {
         let last = self.fixes.last().and_then(Option::as_ref).map(|fix| fix.time);
         let is_due = |last: Micros| aid.time.since(last).is_some_and(|gap| gap >= SPACING);
         if self.waiting.is_none() && last.is_none_or(is_due) {
@@ -522,13 +550,13 @@ impl<const FIXES: usize> MovingAlignment<FIXES> {
     }
 
     /// Puts the parts together.
-    fn state(&self, time: Micros, last: &UsedFix, solution: &Solution) -> Result<Found, NavError> {
+    fn state(&self, time: Micros, last: &UsedFix, solution: &Solution) -> Result<StartState, NavError> {
         let [attitude, velocity] = solution.covariances()?;
         let position = Vec3::<Ecef, Position>::from_si(solution.position);
         let place = Geodetic::from_ecef(&position)?;
         let height = place.height().value;
         let [gyro_sigma, accel_sigma] = solution.bias_deviations();
-        let speed_sigma = libm::sqrt(velocity.diagonal().max());
+        let speed_sigma = libm::hypot(libm::sqrt(velocity.diagonal().max()), last.persistent_speed_sigma);
         let since = time.as_seconds() - last.time.as_seconds();
         let BiasSigmas { baro, mag, .. } = self.config.biases;
         let baro_height = self.baro_height.and_then(|(measured_at, measured, variance)| {
@@ -547,7 +575,7 @@ impl<const FIXES: usize> MovingAlignment<FIXES> {
                 libm::sqrt(height_sigma * height_sigma + variance),
             )
         });
-        Ok(Found(StartState {
+        Ok(StartState {
             time,
             position,
             velocity: Vec3::from_si(solution.velocity),
@@ -569,27 +597,22 @@ impl<const FIXES: usize> MovingAlignment<FIXES> {
                 baro_bias: Length::new::<meter>(baro_sigma),
                 mag_bias: mag,
             },
-        }))
+        })
     }
 }
 
-/// A start whose heading may still be unknown.
-struct Found(StartState);
-
-impl Found {
-    /// The start, if its heading is as good as it has to be.
-    fn within(self, config: &MovingAlignmentConfig) -> Result<StartState, Missing> {
-        let sigma = self.0.sigmas.heading;
-        if sigma <= config.heading_limit {
-            return Ok(self.0);
-        }
-        let sigma = if sigma.value < ANY_HEADING {
-            sigma
-        } else {
-            Angle::new::<radian>(ANY_HEADING)
-        };
-        Err(Missing::HeadingHidden { sigma })
+/// The start, if its heading is as good as it has to be.
+fn is_known(start: StartState, config: &MovingAlignmentConfig) -> Result<StartState, Missing> {
+    let sigma = start.sigmas.heading;
+    if sigma <= config.heading_limit {
+        return Ok(start);
     }
+    let sigma = if sigma.value < ANY_HEADING {
+        sigma
+    } else {
+        Angle::new::<radian>(ANY_HEADING)
+    };
+    Err(Missing::HeadingHidden { sigma })
 }
 
 impl<const FIXES: usize> Aligner for MovingAlignment<FIXES> {
