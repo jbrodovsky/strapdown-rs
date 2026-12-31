@@ -52,6 +52,21 @@ let config = AlignmentConfig {
 The alignment then takes the `SensorSample::Position` events of source 1 and doesn't ask GNSS at all. It uses one source at
 a time, and `take_positions_from` changes it. The source also has to know the height.
 
+**If nothing shows the position**, as in a building without cameras or under water, say it yourself:
+
+```rust
+let config = AlignmentConfig {
+    position_from: PositionOrigin::Stated(StatedPosition {
+        place: workshop,
+        sigma: Length::new::<length::meter>(2.0),
+    }),
+    ..AlignmentConfig::new(&ins.noise, biases)
+};
+```
+
+Nothing checks that place, so state an honest deviation. After a run, call `start_over_after` with its last solution, and the next start is
+where that run ended.
+
 With `needs_barometer: false` it doesn't wait for a barometer either.
 
 ## Without a magnetometer
