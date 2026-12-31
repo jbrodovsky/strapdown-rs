@@ -38,6 +38,8 @@ these crates start at 0.7.0.
 - `strapdown observe` takes the config of a replay, too, and says what the way in its log shows. `observability_of_log` and `error_budget_of_log`
   do the analyses of a scenario for any log, such as that of a vehicle that something commands.
 - `BlockSigmas::starts_from_a_fix`, for a start at the position of a GNSS fix.
+- `settings::EstimatorSettings` has every number that the filter of a config works with, defaults and data sheets included, for a
+  program that builds the same filter on a vehicle.
 
 ### Changed
 
