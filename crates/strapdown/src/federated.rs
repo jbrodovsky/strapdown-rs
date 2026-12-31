@@ -55,6 +55,8 @@ pub enum Sensor {
     WaterSpeed(SourceId),
     /// The source of a [`HeadingFix`](crate::HeadingFix).
     Heading(SourceId),
+    /// The source of a [`CustomSample`](crate::CustomSample).
+    Custom(SourceId),
 }
 
 impl Sensor {
@@ -72,6 +74,7 @@ impl Sensor {
             SensorSample::Odometry(sample) => Some(Self::Odometry(sample.source)),
             SensorSample::WaterSpeed(sample) => Some(Self::WaterSpeed(sample.source)),
             SensorSample::Heading(fix) => Some(Self::Heading(fix.source)),
+            SensorSample::Custom(sample) => Some(Self::Custom(sample.source())),
         }
     }
 }

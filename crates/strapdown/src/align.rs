@@ -563,7 +563,8 @@ impl Alignment {
             | SensorSample::Range(_)
             | SensorSample::Velocity(_)
             | SensorSample::Odometry(_)
-            | SensorSample::WaterSpeed(_) => {}
+            | SensorSample::WaterSpeed(_)
+            | SensorSample::Custom(_) => {}
         }
         Ok(())
     }

@@ -13,7 +13,7 @@ use nalgebra::{Const, RealField, SMatrix, SVector};
 use super::gates::{self, Decision};
 use crate::cascade::Offset;
 use crate::state::narrow;
-use crate::{AngularRate, Body, InsFilter, MeasurementKind, NavError, NavState, Outcome, Vec3};
+use crate::{AngularRate, Body, CustomSample, InsFilter, MeasurementKind, NavError, NavState, Outcome, Vec3};
 
 /// A measurement that an [`Ins`](crate::Ins) can fuse although this library doesn't know it: the bearing of a landmark
 /// in a camera, the depth of the water, the distance to a beacon.
@@ -135,6 +135,16 @@ pub trait CustomMeasurement<F, T: RealField + Copy>: Copy + Debug {
     /// Returns the error that [`Ins::handle_custom`](crate::Ins::handle_custom) is to give back. The measurement then
     /// changes nothing and has no report.
     fn check(&self) -> Result<(), NavError>;
+
+    /// The measurement in the numbers of a [`CustomSample`], or `None` if they aren't one. The default is `None`.
+    ///
+    /// With this, an [`Ins`](crate::Ins) takes the sensor by [`handle`](crate::Estimator::handle) too, as all others, and so
+    /// does everything that is around one. A sample that isn't one of these is reported as
+    /// [`Outcome::Unused`](crate::Outcome::Unused).
+    fn from_sample(sample: &CustomSample) -> Option<Self> {
+        let _ = sample;
+        None
+    }
 
     /// Fuses it, by calling [`CustomUpdate::with`] with a model and what was measured. The filter is at the time of the
     /// measurement then.
