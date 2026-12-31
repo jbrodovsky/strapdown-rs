@@ -34,6 +34,14 @@ impl<F: InsFilter<f64, E, N>, const E: usize, const N: usize> InsByHistory<F, E,
         })
     }
 
+    pub(super) fn filter(&self) -> &F {
+        match self {
+            Self::OnTime(ins) => ins.filter(),
+            Self::Rollback(ins) => ins.filter(),
+            Self::DelayedHorizon(ins) => ins.filter(),
+        }
+    }
+
     /// The covariance of the filter's state.
     pub(super) fn covariance(&self) -> SMatrix<f64, N, N> {
         match self {

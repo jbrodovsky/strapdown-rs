@@ -159,7 +159,8 @@ impl Scenario {
         })
     }
 
-    fn start_sigmas(&self) -> Result<StartSigmas, NavError> {
+    /// How far off the start of a run can be.
+    pub(crate) fn start_sigmas(&self) -> Result<StartSigmas, NavError> {
         let start = &self.start;
         let (accel_bias, gyro_bias) = self.bias_deviations();
         Ok(StartSigmas {

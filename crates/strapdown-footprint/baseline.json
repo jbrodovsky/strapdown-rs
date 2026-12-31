@@ -1,182 +1,182 @@
 {
   "one-f64-on-time-at-once": {
-    "instructions_mean": 57943,
-    "instructions_worst": 558520,
+    "instructions_mean": 28065,
+    "instructions_worst": 282680,
     "flash_bytes_of_the_navigation": 194180,
-    "navigation_bytes": 11444,
-    "stack_bytes_held_for_the_navigation": 11376,
-    "stack_bytes_to_start": 25180,
-    "stack_bytes_to_step": 49956
+    "navigation_bytes": 11484,
+    "stack_bytes_held_for_the_navigation": 11416,
+    "stack_bytes_to_start": 16720,
+    "stack_bytes_to_step": 26440
   },
   "one-f64-delayed-horizon-at-once": {
-    "instructions_mean": 63458,
-    "instructions_worst": 578388,
-    "flash_bytes_of_the_navigation": 210876,
-    "navigation_bytes": 22348,
-    "stack_bytes_held_for_the_navigation": 22280,
-    "stack_bytes_to_start": 33100,
-    "stack_bytes_to_step": 62588
+    "instructions_mean": 35040,
+    "instructions_worst": 302240,
+    "flash_bytes_of_the_navigation": 210164,
+    "navigation_bytes": 22404,
+    "stack_bytes_held_for_the_navigation": 22336,
+    "stack_bytes_to_start": 24704,
+    "stack_bytes_to_step": 38392
   },
   "one-f32-on-time-at-once": {
-    "instructions_mean": 41370,
-    "instructions_worst": 392800,
-    "flash_bytes_of_the_navigation": 189116,
-    "navigation_bytes": 9788,
-    "stack_bytes_held_for_the_navigation": 9720,
-    "stack_bytes_to_start": 17252,
-    "stack_bytes_to_step": 35804
+    "instructions_mean": 26131,
+    "instructions_worst": 248960,
+    "flash_bytes_of_the_navigation": 186556,
+    "navigation_bytes": 9828,
+    "stack_bytes_held_for_the_navigation": 9760,
+    "stack_bytes_to_start": 13168,
+    "stack_bytes_to_step": 24424
   },
   "one-f32-delayed-horizon-at-once": {
-    "instructions_mean": 47257,
-    "instructions_worst": 411400,
-    "flash_bytes_of_the_navigation": 204940,
-    "navigation_bytes": 19652,
-    "stack_bytes_held_for_the_navigation": 19584,
-    "stack_bytes_to_start": 22796,
-    "stack_bytes_to_step": 41764
+    "instructions_mean": 32766,
+    "instructions_worst": 267320,
+    "flash_bytes_of_the_navigation": 201748,
+    "navigation_bytes": 19708,
+    "stack_bytes_held_for_the_navigation": 19640,
+    "stack_bytes_to_start": 18720,
+    "stack_bytes_to_step": 29600
   },
   "two-f64-on-time-at-once": {
-    "instructions_mean": 125102,
-    "instructions_worst": 1165000,
-    "flash_bytes_of_the_navigation": 208424,
-    "navigation_bytes": 27280,
-    "stack_bytes_held_for_the_navigation": 30344,
-    "stack_bytes_to_start": 24932,
-    "stack_bytes_to_step": 52980
+    "instructions_mean": 65304,
+    "instructions_worst": 613440,
+    "flash_bytes_of_the_navigation": 207696,
+    "navigation_bytes": 27360,
+    "stack_bytes_held_for_the_navigation": 30424,
+    "stack_bytes_to_start": 16520,
+    "stack_bytes_to_step": 29224
   },
   "two-f64-on-time-spread": {
-    "instructions_mean": 126037,
-    "instructions_worst": 680960,
-    "flash_bytes_of_the_navigation": 208432,
-    "navigation_bytes": 27280,
-    "stack_bytes_held_for_the_navigation": 30344,
-    "stack_bytes_to_start": 24932,
-    "stack_bytes_to_step": 54212
+    "instructions_mean": 66460,
+    "instructions_worst": 354360,
+    "flash_bytes_of_the_navigation": 207704,
+    "navigation_bytes": 27360,
+    "stack_bytes_held_for_the_navigation": 30424,
+    "stack_bytes_to_start": 16520,
+    "stack_bytes_to_step": 30456
   },
   "two-f64-delayed-horizon-at-once": {
-    "instructions_mean": 135897,
-    "instructions_worst": 1177336,
-    "flash_bytes_of_the_navigation": 225120,
-    "navigation_bytes": 49088,
-    "stack_bytes_held_for_the_navigation": 52152,
-    "stack_bytes_to_start": 33028,
-    "stack_bytes_to_step": 66620
+    "instructions_mean": 79105,
+    "instructions_worst": 625040,
+    "flash_bytes_of_the_navigation": 224016,
+    "navigation_bytes": 49200,
+    "stack_bytes_held_for_the_navigation": 52264,
+    "stack_bytes_to_start": 24816,
+    "stack_bytes_to_step": 41136
   },
   "two-f64-delayed-horizon-spread": {
-    "instructions_mean": 137095,
-    "instructions_worst": 706680,
-    "flash_bytes_of_the_navigation": 225128,
-    "navigation_bytes": 49088,
-    "stack_bytes_held_for_the_navigation": 52152,
-    "stack_bytes_to_start": 33028,
-    "stack_bytes_to_step": 67436
+    "instructions_mean": 80382,
+    "instructions_worst": 379680,
+    "flash_bytes_of_the_navigation": 224024,
+    "navigation_bytes": 49200,
+    "stack_bytes_held_for_the_navigation": 52264,
+    "stack_bytes_to_start": 24816,
+    "stack_bytes_to_step": 42368
   },
   "two-f32-on-time-at-once": {
-    "instructions_mean": 92855,
-    "instructions_worst": 847720,
-    "flash_bytes_of_the_navigation": 205088,
-    "navigation_bytes": 23968,
-    "stack_bytes_held_for_the_navigation": 27032,
-    "stack_bytes_to_start": 17164,
-    "stack_bytes_to_step": 39148
+    "instructions_mean": 62459,
+    "instructions_worst": 560160,
+    "flash_bytes_of_the_navigation": 201864,
+    "navigation_bytes": 24048,
+    "stack_bytes_held_for_the_navigation": 27112,
+    "stack_bytes_to_start": 13088,
+    "stack_bytes_to_step": 27832
   },
   "two-f32-on-time-spread": {
-    "instructions_mean": 93917,
-    "instructions_worst": 496240,
-    "flash_bytes_of_the_navigation": 205096,
-    "navigation_bytes": 23968,
-    "stack_bytes_held_for_the_navigation": 27032,
-    "stack_bytes_to_start": 17164,
-    "stack_bytes_to_step": 40380
+    "instructions_mean": 63636,
+    "instructions_worst": 326840,
+    "flash_bytes_of_the_navigation": 201872,
+    "navigation_bytes": 24048,
+    "stack_bytes_held_for_the_navigation": 27112,
+    "stack_bytes_to_start": 13088,
+    "stack_bytes_to_step": 29064
   },
   "two-f32-delayed-horizon-at-once": {
-    "instructions_mean": 104621,
-    "instructions_worst": 848480,
-    "flash_bytes_of_the_navigation": 220960,
-    "navigation_bytes": 43696,
-    "stack_bytes_held_for_the_navigation": 46760,
-    "stack_bytes_to_start": 24324,
-    "stack_bytes_to_step": 46172
+    "instructions_mean": 75650,
+    "instructions_worst": 560229,
+    "flash_bytes_of_the_navigation": 216896,
+    "navigation_bytes": 43808,
+    "stack_bytes_held_for_the_navigation": 46872,
+    "stack_bytes_to_start": 20304,
+    "stack_bytes_to_step": 32936
   },
   "two-f32-delayed-horizon-spread": {
-    "instructions_mean": 105857,
-    "instructions_worst": 515120,
-    "flash_bytes_of_the_navigation": 220968,
-    "navigation_bytes": 43696,
-    "stack_bytes_held_for_the_navigation": 46760,
-    "stack_bytes_to_start": 24324,
-    "stack_bytes_to_step": 46988
+    "instructions_mean": 76931,
+    "instructions_worst": 345320,
+    "flash_bytes_of_the_navigation": 216904,
+    "navigation_bytes": 43808,
+    "stack_bytes_held_for_the_navigation": 46872,
+    "stack_bytes_to_start": 20304,
+    "stack_bytes_to_step": 34168
   },
   "three-f64-on-time-at-once": {
-    "instructions_mean": 188599,
-    "instructions_worst": 1750760,
-    "flash_bytes_of_the_navigation": 210280,
-    "navigation_bytes": 40840,
-    "stack_bytes_held_for_the_navigation": 46200,
-    "stack_bytes_to_start": 24932,
-    "stack_bytes_to_step": 52980
+    "instructions_mean": 98902,
+    "instructions_worst": 923480,
+    "flash_bytes_of_the_navigation": 209576,
+    "navigation_bytes": 40960,
+    "stack_bytes_held_for_the_navigation": 46320,
+    "stack_bytes_to_start": 16520,
+    "stack_bytes_to_step": 29224
   },
   "three-f64-on-time-spread": {
-    "instructions_mean": 190140,
-    "instructions_worst": 692480,
-    "flash_bytes_of_the_navigation": 210264,
-    "navigation_bytes": 40840,
-    "stack_bytes_held_for_the_navigation": 46200,
-    "stack_bytes_to_start": 24932,
-    "stack_bytes_to_step": 54212
+    "instructions_mean": 100924,
+    "instructions_worst": 365880,
+    "flash_bytes_of_the_navigation": 209576,
+    "navigation_bytes": 40960,
+    "stack_bytes_held_for_the_navigation": 46320,
+    "stack_bytes_to_start": 16520,
+    "stack_bytes_to_step": 30456
   },
   "three-f64-delayed-horizon-at-once": {
-    "instructions_mean": 204796,
-    "instructions_worst": 1768720,
-    "flash_bytes_of_the_navigation": 227008,
-    "navigation_bytes": 73552,
-    "stack_bytes_held_for_the_navigation": 78912,
-    "stack_bytes_to_start": 33028,
-    "stack_bytes_to_step": 66620
+    "instructions_mean": 119603,
+    "instructions_worst": 940240,
+    "flash_bytes_of_the_navigation": 226024,
+    "navigation_bytes": 73720,
+    "stack_bytes_held_for_the_navigation": 79080,
+    "stack_bytes_to_start": 24816,
+    "stack_bytes_to_step": 41136
   },
   "three-f64-delayed-horizon-spread": {
-    "instructions_mean": 206844,
-    "instructions_worst": 716600,
-    "flash_bytes_of_the_navigation": 227008,
-    "navigation_bytes": 73552,
-    "stack_bytes_held_for_the_navigation": 78912,
-    "stack_bytes_to_start": 33028,
-    "stack_bytes_to_step": 67436
+    "instructions_mean": 121856,
+    "instructions_worst": 389600,
+    "flash_bytes_of_the_navigation": 226024,
+    "navigation_bytes": 73720,
+    "stack_bytes_held_for_the_navigation": 79080,
+    "stack_bytes_to_start": 24816,
+    "stack_bytes_to_step": 42368
   },
   "three-f32-on-time-at-once": {
-    "instructions_mean": 140229,
-    "instructions_worst": 1274840,
-    "flash_bytes_of_the_navigation": 206968,
-    "navigation_bytes": 35872,
-    "stack_bytes_held_for_the_navigation": 41232,
-    "stack_bytes_to_start": 17164,
-    "stack_bytes_to_step": 39148
+    "instructions_mean": 94633,
+    "instructions_worst": 843600,
+    "flash_bytes_of_the_navigation": 203728,
+    "navigation_bytes": 35992,
+    "stack_bytes_held_for_the_navigation": 41352,
+    "stack_bytes_to_start": 13088,
+    "stack_bytes_to_step": 27832
   },
   "three-f32-on-time-spread": {
-    "instructions_mean": 142044,
-    "instructions_worst": 507680,
-    "flash_bytes_of_the_navigation": 206968,
-    "navigation_bytes": 35872,
-    "stack_bytes_held_for_the_navigation": 41232,
-    "stack_bytes_to_start": 17164,
-    "stack_bytes_to_step": 40380
+    "instructions_mean": 96699,
+    "instructions_worst": 338320,
+    "flash_bytes_of_the_navigation": 203728,
+    "navigation_bytes": 35992,
+    "stack_bytes_held_for_the_navigation": 41352,
+    "stack_bytes_to_start": 13088,
+    "stack_bytes_to_step": 29064
   },
   "three-f32-delayed-horizon-at-once": {
-    "instructions_mean": 157877,
-    "instructions_worst": 1275360,
-    "flash_bytes_of_the_navigation": 222840,
-    "navigation_bytes": 65464,
-    "stack_bytes_held_for_the_navigation": 70824,
-    "stack_bytes_to_start": 24324,
-    "stack_bytes_to_step": 46172
+    "instructions_mean": 114424,
+    "instructions_worst": 843040,
+    "flash_bytes_of_the_navigation": 218776,
+    "navigation_bytes": 65632,
+    "stack_bytes_held_for_the_navigation": 70992,
+    "stack_bytes_to_start": 20304,
+    "stack_bytes_to_step": 32936
   },
   "three-f32-delayed-horizon-spread": {
-    "instructions_mean": 160031,
-    "instructions_worst": 525040,
-    "flash_bytes_of_the_navigation": 222840,
-    "navigation_bytes": 65464,
-    "stack_bytes_held_for_the_navigation": 70824,
-    "stack_bytes_to_start": 24324,
-    "stack_bytes_to_step": 46988
+    "instructions_mean": 116683,
+    "instructions_worst": 355240,
+    "flash_bytes_of_the_navigation": 218776,
+    "navigation_bytes": 65632,
+    "stack_bytes_held_for_the_navigation": 70992,
+    "stack_bytes_to_start": 20304,
+    "stack_bytes_to_step": 34168
   }
 }

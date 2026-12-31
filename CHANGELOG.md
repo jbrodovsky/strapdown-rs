@@ -16,14 +16,18 @@ these crates start at 0.7.0.
 
 - `strapdown-physics`: the ground below a vehicle can change its height and slope. `move_ground` of `FlightDynamics` and
   `Simulator` takes both, and a vehicle leans with the slope, rolls and slides down it. `ground_height` says how high it is.
+- `StateLayout::rows` gives the rows of blocks of states, so that an `Ins` can consider a block without estimating it.
 - An `Ins` fuses the speeds of an `OdometrySample`, with the new `BodySpeedModel`.
 - `blocks::ODOMETER_SCALE`: a state for the scale error of an odometer.
 - `SensorSample::WaterSpeed` for the speed of a boat through the water, and `blocks::WATER_CURRENT` for the current.
 - `blocks::GNSS_DELAY`: a state for the delay of the GNSS receiver.
 - `OutsideBlock` and `blocks::outside`: a crate can bring states of its own with its measurement.
+- `strapdown budget` says from one run how large the errors are and which source causes how much of them.
 
 ### Changed
 
+- The crates use `estimate` 0.6.2. The longest step of the navigation takes about half the instructions and half the
+  stack.
 - **Breaking:** a log with odometry gives an `Ins` other results than before, because the speeds were reported as
   unused.
 - An `Ins` with a history needs less memory: a kept step holds no random walks any more.
