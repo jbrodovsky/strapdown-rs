@@ -25,6 +25,8 @@
 //! **The name of a key ends in the unit of its number**, if it has one: `_m_s2_per_sqrt_hz` stands for m/s^2
 //! per square root of a hertz, and `_ut` for microteslas.
 
+mod blocks;
+
 use std::borrow::Cow;
 use std::fmt;
 use std::fs;
@@ -53,6 +55,11 @@ use strapdown::{
 use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
+pub use blocks::{
+    BiasBlock, BlockRole, BlocksConfig, GnssDelayBlock, GnssErrorBlock, LeverArmBlock, MisalignmentBlock, ScaleBlock,
+    WaterCurrentBlock, WindBlock,
+};
+pub(crate) use blocks::{CALIBRATION, ChosenBlocks};
 /// A day. A config file has it without quotes: `date = 2026-06-21`.
 pub use toml::value::Date;
 
@@ -597,6 +604,10 @@ pub struct EstimatorConfig {
     /// See [`HeadingSearch`](strapdown::HeadingSearch). Only a [single](Scheme::Single) INS does.
     #[serde(default = "default_heading_search")]
     pub heading_search: bool,
+    /// The blocks of states of the filter that are to be otherwise than its sensors ask for, such as
+    /// `[estimator.blocks.gnss_error]`. Only an [`Ekf`](EstimatorKind::Ekf) has the choice.
+    #[serde(default)]
+    pub blocks: BlocksConfig,
 }
 
 /// The defaults of the noise settings, which suit a phone in a car.
@@ -711,6 +722,7 @@ impl EstimatorConfig {
             standstill_gyro_noise_rad_s_per_sqrt_hz: None,
             late_measurements: LateMeasurements::Unused,
             heading_search: default_heading_search(),
+            blocks: BlocksConfig::NONE,
         }
     }
 
@@ -766,6 +778,7 @@ impl EstimatorConfig {
         self.check_gate()?;
         self.check_baro_and_mag()?;
         self.check_airspeed()?;
+        self.check_blocks()?;
         self.check_standstill()
     }
 

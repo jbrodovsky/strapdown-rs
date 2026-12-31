@@ -20,6 +20,7 @@
 
 mod at_rest;
 mod budgeted;
+pub(crate) mod by_blocks;
 mod by_history;
 mod by_scheme;
 mod error;
@@ -42,7 +43,7 @@ use strapdown::{
     AngularRate, Body, CalibrationSigmas, Covariance, Estimator, FixVelocity, GnssFix, HeadingSearch, InsConfig,
     InsFilter, LinearAcceleration, MeasurementKind, MeasurementReport, Micros, NavError, NavSolution, NavState,
     NavState15, NavState19, NavState21, NavState33, NavState37, NavState39, Observation, Observer, Outcome, Position,
-    Sensor, SensorEvent, SensorSample, SourceId, StartState, StateLayout, Vec3,
+    Sensor, SensorEvent, SensorSample, SourceId, StartState, StateLayout, Vec3, blocks,
 };
 use strapdown_physics::VehicleId;
 
@@ -62,6 +63,7 @@ pub use named::NamedEstimator;
 
 use at_rest::starts_at_rest;
 pub(crate) use budgeted::{BudgetedIns, Share, budgeted};
+use by_blocks::InsByBlocks;
 use by_history::InsByHistory;
 use fix_changes::{ChangedRun, FixChanges};
 pub(crate) use named::check_names;
@@ -128,10 +130,12 @@ pub struct AnyIns {
 const OTHER_HEADINGS: usize = 7;
 
 /// An INS around the filter `F`, or several while the heading isn't known.
-type Search<F, const E: usize, const N: usize> = HeadingSearch<InsByHistory<F, E, N>, OTHER_HEADINGS>;
+type Search<F, const E: usize, const N: usize, const B: u32 = { blocks::STANDARD }> =
+    HeadingSearch<InsByHistory<F, E, N, B>, OTHER_HEADINGS>;
 
 /// An INS of each [`EstimatorKind`]: without extra states, with those for the biases of a barometer and a magnetometer, and
-/// with those for the wind too. Each is there again with states for the calibration of the IMU.
+/// with those for the wind too. Each is there again with states for the calibration of the IMU. And there is an EKF with the
+/// blocks that a config chooses.
 #[derive(Clone, Debug)]
 enum InsByKind {
     Ekf(Search<Ekf<NavState15<f64>>, 0, 15>),
@@ -152,6 +156,7 @@ enum InsByKind {
     CalibratingAirspeedEkf(Search<Ekf<NavState39<f64>>, 24, 39>),
     CalibratingAirspeedUkf(Search<Ukf<NavState39<f64>>, 24, 39>),
     CalibratingAirspeedFullStateEkf(Search<FullStateEkf<f64, 24, 39>, 24, 39>),
+    Chosen(InsByBlocks),
 }
 
 impl AnyIns {
@@ -240,6 +245,9 @@ impl InsByKind {
         ins_config: InsConfig,
     ) -> Result<Self, NavError> {
         use EstimatorKind::{Ekf, FullStateEkf, Ukf};
+        if let Some(chosen) = config.chosen_blocks() {
+            return Ok(Self::Chosen(InsByBlocks::new(config, chosen, start, ins_config)?));
+        }
         let kind = config.kind;
         let aiding = if config.airspeed {
             Aiding::Airspeed
@@ -319,6 +327,7 @@ impl InsByKind {
             Self::CalibratingAirspeedEkf(ins) => layout_of(ins),
             Self::CalibratingAirspeedUkf(ins) => layout_of(ins),
             Self::CalibratingAirspeedFullStateEkf(ins) => layout_of(ins),
+            Self::Chosen(ins) => ins.layout(),
         }
     }
 
@@ -342,6 +351,7 @@ impl InsByKind {
             Self::CalibratingAirspeedEkf(ins) => bias_covariances_of(ins),
             Self::CalibratingAirspeedUkf(ins) => bias_covariances_of(ins),
             Self::CalibratingAirspeedFullStateEkf(ins) => bias_covariances_of(ins),
+            Self::Chosen(ins) => ins.bias_covariances(),
         }
     }
 
@@ -365,6 +375,7 @@ impl InsByKind {
             Self::CalibratingAirspeedEkf(ins) => ins,
             Self::CalibratingAirspeedUkf(ins) => ins,
             Self::CalibratingAirspeedFullStateEkf(ins) => ins,
+            Self::Chosen(ins) => ins.estimator(),
         }
     }
 
@@ -388,6 +399,7 @@ impl InsByKind {
             Self::CalibratingAirspeedEkf(ins) => ins,
             Self::CalibratingAirspeedUkf(ins) => ins,
             Self::CalibratingAirspeedFullStateEkf(ins) => ins,
+            Self::Chosen(ins) => ins.estimator_mut(),
         }
     }
 }
@@ -398,8 +410,8 @@ const fn layout_of<F: InsFilter<f64, E, N>, const E: usize, const N: usize>(_: &
 }
 
 /// The covariances of the biases of the accelerometer and the gyroscope, which every filter here has.
-fn bias_covariances_of<F: InsFilter<f64, E, N>, const E: usize, const N: usize>(
-    ins: &Search<F, E, N>,
+fn bias_covariances_of<F: InsFilter<f64, E, N, B>, const E: usize, const N: usize, const B: u32>(
+    ins: &Search<F, E, N, B>,
 ) -> [Matrix3<f64>; 2] {
     let covariance = ins.best().covariance();
     // Every filter has at least 15 states, and these are there in all.
@@ -408,13 +420,13 @@ fn bias_covariances_of<F: InsFilter<f64, E, N>, const E: usize, const N: usize>(
 
 /// The INS around what `filter` makes of a start, for each heading that is tried. That is only the one of `start` if
 /// `config` wants no search.
-fn search<F: InsFilter<f64, E, N>, const E: usize, const N: usize>(
+fn search<F: InsFilter<f64, E, N, B> + Send, const E: usize, const N: usize, const B: u32>(
     config: &EstimatorConfig,
     start: &StartState,
     calibration: &CalibrationSigmas,
     ins_config: InsConfig,
     filter: impl Fn(&StartState, &CalibrationSigmas) -> Result<F, NavError>,
-) -> Result<Search<F, E, N>, NavError> {
+) -> Result<Search<F, E, N, B>, NavError> {
     let make = |start: &StartState| {
         let filter = filter(start, calibration)?;
         InsByHistory::new(filter, start.time, ins_config, config.late_measurements)
@@ -465,7 +477,7 @@ fn ukf<const E: usize, const N: usize>(
 
 /// `start` for the filter that `config` asks for.
 fn start_for(config: &EstimatorConfig, start: &StartState) -> Result<StartState, NavError> {
-    if config.airspeed || config.baro || config.mag {
+    if config.airspeed || config.baro || config.mag || config.chosen_blocks().is_some() {
         with_both_biases(start, config)
     } else {
         Ok(*start)
@@ -510,6 +522,12 @@ impl Estimator for AnyIns {
                 degrees_of_freedom: 1,
                 outcome: Outcome::Unused,
             });
+            return Ok(());
+        }
+        if let InsByKind::Chosen(ins) = &self.ins
+            && let Some(unused) = ins.unused(event)
+        {
+            report(unused);
             return Ok(());
         }
         let event = with_scaled_fix(event, self.gnss_scale);

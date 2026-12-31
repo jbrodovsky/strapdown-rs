@@ -147,6 +147,9 @@ let noise = BlockNoise {
 };
 ```
 
+In a config of the tool, that is `gnss_error = { deviation_m = 3.0, time_constant_s = 100.0 }` in
+[`[estimator.blocks]`](../tool/states.md#a-filter-with-a-list-of-blocks).
+
 A receiver states all of its error, so such a filter takes the part that its states account for out of what each fix states,
 and never more than 15/16 of it. Its solution adds nothing for `InsConfig::lasting_gnss_error`, because its own covariance
 already counts the error.
