@@ -5,8 +5,9 @@
 A filter needs a start. A vehicle that stands still shows much of it: the accelerometers measure gravity, and so the
 tilt. The gyroscopes measure their own bias. The fixes average to the position.
 
-**What it doesn't show is the heading.** The Earth's rate of 15° an hour is hidden in the bias of a small gyroscope, and a fix
-shows a heading only when the vehicle accelerates. Without a magnetometer, somebody has to say where the nose points.
+**What it doesn't show is the heading,** with a small IMU. The Earth's rate of 15° an hour is hidden in the bias of a small gyroscope, and a fix
+shows a heading only when the vehicle accelerates. A good gyroscope [does show it](#from-the-rotation-of-the-earth). Without one and without a
+magnetometer, somebody has to say where the nose points.
 
 A filter should then stay unsure of the heading. It doesn't: noise in the fixes looks to it like small motions, and it takes a bit of heading
 from each of them. This is a known fault of filters that take their own estimate for the truth when they work out what a fix can show. An EKF and a UKF
@@ -20,7 +21,7 @@ Don't start a filter while the vehicle stands. (For the stops on its way, there 
 | Part | From |
 |---|---|
 | Tilt | the mean specific force |
-| Heading | the magnetometer, or [from elsewhere](#without-a-magnetometer) |
+| Heading | the magnetometer, or [without one](#without-a-magnetometer) |
 | Position, and the bias of the barometer | the mean of the fixes, from GNSS or [another source](#without-gnss) |
 | Velocity | zero, to within 0.1 m/s |
 | Bias of the gyroscopes | the mean rate, less that of the Earth |
@@ -71,6 +72,39 @@ and says why if they stop, if one is far from the others, if the vehicle slowly 
 `take_heading_from` changes the source.
 
 `HeadingOrigin::Stated` is for a heading that you know yourself. Nothing checks that one.
+
+### From the rotation of the Earth
+
+A good gyroscope needs nothing else. The Earth turns, and along the ground that rotation points north:
+
+```rust
+--8<-- "crates/strapdown-examples/examples/find_north.rs:alignment"
+```
+
+At 45° north, 10.6° an hour are along the ground, and a bias of the gyroscope can't be told apart from them. **1° an hour of
+bias turns the heading by 5.4°.** The gyroscope of a phone or of a small drone is off by a hundred times as much, so it finds
+nothing, and the alignment says so: "the gyroscope is too coarse to find north from the Earth's rotation".
+
+```bash
+cargo run --release -p strapdown-examples --example find_north
+```
+
+```text
+heading of 40 vehicles at rest (RMS, in degrees):
+IMU            after     off  stated
+industrial         never finds north
+tactical        15 s   13.62   14.01
+tactical        60 s   10.13   11.58
+tactical       300 s    9.76   10.94
+navigation      15 s    0.16    0.18
+navigation      60 s    0.09    0.09
+navigation     300 s    0.04    0.04
+```
+
+![A tactical IMU states 14 degrees after 15 s, 12 after a minute and 11 after five, and is off by about as much](../figures/find_north.svg)
+
+The noise averages out, so a longer rest makes the heading better, until the bias is all that is left. A rate of turn that isn't that of the
+Earth, as on a boat that swings, holds the start back.
 
 ## A noisier IMU than you said
 

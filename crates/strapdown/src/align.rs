@@ -8,7 +8,7 @@
 //! | Part | From | Its deviation |
 //! |---|---|---|
 //! | Tilt | the mean specific force | the accelerometer's bias, over gravity |
-//! | Heading | the mean magnetic field, levelled with the tilt, or [another source](#a-heading-from-elsewhere) | see [below](#the-heading) |
+//! | Heading | the mean magnetic field, levelled with the tilt, [the rotation of the Earth](#a-heading-from-the-rotation-of-the-earth) or [another source](#a-heading-from-elsewhere) | see [below](#the-heading) |
 //! | Position | the mean of the fixes of [one source](#where-the-position-comes-from) | that of one fix, along the axis where it is largest |
 //! | Velocity | zero | 0.1 m/s |
 //! | Gyroscope's bias | the mean rate of turn less the Earth's | what is left of the noise, and the walk since |
@@ -141,7 +141,8 @@
 //! times the field along down. With 1 uT of bias and the default of 5 uT for the rest, that is 14 degrees at 45 degrees
 //! north, where 21 uT are along the ground.
 //!
-//! **Without a magnetometer there is no heading,** unless it comes [from elsewhere](#a-heading-from-elsewhere). The
+//! **Without a magnetometer there is no heading,** unless it comes [from the rotation of the
+//! Earth](#a-heading-from-the-rotation-of-the-earth) or [from elsewhere](#a-heading-from-elsewhere). The
 //! nose of the vehicle must not point up or down then, because the error of the tilt turns the heading. In simulation,
 //! one that was stated without an error was 1 degree off (RMS) with the nose 80 degrees up, 10 at 89 degrees, and
 //! useless at 90. The magnetometer doesn't mind.
@@ -172,6 +173,36 @@
 //!   that always starts from the same stand. Nothing checks that heading.
 //!
 //! [`Alignment::take_heading_from`] changes this at any time.
+//!
+//! # A heading from the rotation of the Earth
+//!
+//! With [`HeadingOrigin::EarthRate`] the vehicle needs neither a magnetometer nor anything outside but its position. Along
+//! the ground, the Earth's rotation points north, and a gyroscope at rest measures it. This is called gyrocompassing.
+//!
+//! **It takes a good gyroscope.** At 45 degrees north, only 10.6 degrees per hour are along the ground, and [the bias that the
+//! gyroscope may have](BiasSigmas::gyro) can't be told apart from them. That bias over the 10.6 is the deviation of the
+//! heading, in radians. It grows towards the poles, with one over the cosine of the latitude:
+//!
+//! | Bias (degrees per hour) | Heading at 45 degrees north |
+//! |---|---|
+//! | 0.01 | 0.05 degrees |
+//! | 0.1 | 0.5 |
+//! | 1 | 5.4 |
+//! | 5 | 27 |
+//! | 30, as of a small MEMS sensor that was calibrated | [none](Missing::GyroTooCoarse) |
+//!
+//! The limit is 30 degrees, as for a magnetometer. The noise counts as well, and it averages out over all the time that the
+//! vehicle has stood. With 0.1 degrees per root hour, it alone leaves 10 degrees after 10 s, 4 after a minute and 1.3 after
+//! ten. So **let the vehicle stand for longer** than the 10 s of the first start, and ask again: the start says how good it is.
+//! In simulation, a typical tactical IMU had a heading that was 11 degrees off (RMS) after a minute, one for navigation 0.09
+//! and a strategic one 0.02, which was what they stated. A consumer and an industrial one never had any.
+//!
+//! The rate has to be that of the Earth, along the ground and along down, or [there is no
+//! heading](Missing::NotTheEarthRate). That rejects one good gyroscope in 100. It also finds slow turns that a magnetometer
+//! doesn't: anything above three times the bias.
+//!
+//! The filter has to be told of the same bias, and the start does so: the heading is only as good as that, and the bias of the
+//! gyroscope along east stays as unknown as before.
 //!
 //! # A disturbed field
 //!
@@ -305,6 +336,9 @@ pub enum HeadingOrigin {
     /// The magnetometer: each [`SensorSample::Mag`].
     #[default]
     Magnetometer,
+    /// The gyroscope, which measures [how the Earth turns](self#a-heading-from-the-rotation-of-the-earth). It has to be a
+    /// good one.
+    EarthRate,
     /// Each [`SensorSample::Heading`] of this source.
     Other(SourceId),
     /// The caller, who knows it. [No slow turn is found](self#a-vehicle-that-moves-slowly) then, so state one only for
@@ -635,7 +669,7 @@ impl Alignment {
         let averages = rest.newest();
         let tilt = self.tilt(&averages);
         let antenna = self.antenna(rest);
-        let heading = self.heading(rest, &tilt);
+        let heading = self.heading(rest, &tilt, antenna.as_ref().ok());
         let baro_height = self.baro_height(rest);
         match (rest.too_short(), antenna, heading, baro_height) {
             (None, Ok(antenna), Ok(heading), Ok(baro_height)) => {
@@ -644,7 +678,7 @@ impl Alignment {
             (standing, antenna, heading, baro_height) => Err(NotAligned {
                 standing,
                 fixes: antenna.err().map(|problem| self.missing_fixes(problem)),
-                heading: heading.err(),
+                heading: heading.err().flatten(),
                 baro_samples: baro_height.err(),
             }),
         }
@@ -799,12 +833,29 @@ impl Alignment {
     }
 
     /// The heading from where the settings say.
-    fn heading(&self, rest: &Rest, tilt: &Tilt) -> Result<StatedHeading, Missing> {
-        match self.config.heading_from {
+    ///
+    /// # Errors
+    ///
+    /// Returns why there is none, or `None` if all that it lacks is the position.
+    fn heading(&self, rest: &Rest, tilt: &Tilt, antenna: Option<&Antenna>) -> Result<StatedHeading, Option<Missing>> {
+        let heading = match self.config.heading_from {
             HeadingOrigin::Magnetometer => self.magnetic_heading(rest, tilt),
+            HeadingOrigin::EarthRate => self.heading_from_earth_rate(rest, tilt, &antenna.ok_or(None)?.place),
             HeadingOrigin::Other(source) => outside_heading(rest, source),
             HeadingOrigin::Stated(stated) => Ok(stated),
-        }
+        };
+        heading.map_err(Some)
+    }
+
+    /// The heading at `place` that the mean rate of turn shows since the vehicle stands: that of the Earth points north
+    /// along the ground.
+    fn heading_from_earth_rate(&self, rest: &Rest, tilt: &Tilt, place: &Geodetic) -> Result<StatedHeading, Missing> {
+        let all = rest.all();
+        let noise = libm::sqrt(all.averaged(self.noise().gyro.si()));
+        // The bias that the gyroscope may have at any time. What it walks meanwhile is in there.
+        let sensor = libm::hypot(self.config.biases.gyro.value, noise);
+        let earth = *(place.ned_to_ecef().inverse() * earth_rate()).si();
+        heading_from_rate(*(tilt.levelled * all.imu.rate()).si(), earth, sensor, tilt.sigma)
     }
 
     fn magnetic_heading(&self, rest: &Rest, tilt: &Tilt) -> Result<StatedHeading, Missing> {
@@ -895,6 +946,34 @@ fn outside_heading(rest: &Rest, source: SourceId) -> Result<StatedHeading, Missi
     if sigma.value > MOST_UNCERTAIN_HEADING {
         return Err(Missing::HeadingTooUncertain { source, sigma });
     }
+    Ok(StatedHeading { heading, sigma })
+}
+
+/// The heading of a vehicle that would measure the rate `levelled` if it headed north, where the Earth turns at `earth`. All
+/// along north, east and down in rad/s. The rate is uncertain by `sensor` on each axis, and the levelling by `tilt` in
+/// radians.
+fn heading_from_rate(
+    levelled: Vector3<f64>,
+    earth: Vector3<f64>,
+    sensor: f64,
+    tilt: f64,
+) -> Result<StatedHeading, Missing> {
+    let (found, expected) = (levelled.xy(), earth.xy());
+    let off_horizontal = libm::hypot(sensor, tilt * earth.z);
+    let off_vertical = libm::hypot(sensor, tilt * expected.norm());
+    let sigma = Angle::new::<radian>(off_horizontal / expected.norm());
+    if sigma.value > MOST_UNCERTAIN_HEADING {
+        return Err(Missing::GyroTooCoarse { sigma });
+    }
+    let faster = found.norm() - expected.norm();
+    let deeper = levelled.z - earth.z;
+    if Vector2::new(faster / off_horizontal, deeper / off_vertical).norm_squared() > MOST_OF_TWO {
+        return Err(Missing::NotTheEarthRate {
+            horizontal: AngularVelocity::new::<radian_per_second>(faster),
+            vertical: AngularVelocity::new::<radian_per_second>(deeper),
+        });
+    }
+    let heading = Angle::new::<radian>(libm::atan2(found.perp(&expected), found.dot(&expected)));
     Ok(StatedHeading { heading, sigma })
 }
 

@@ -13,6 +13,7 @@ use super::{
     Aligner, Alignment, AlignmentConfig, HeadingOrigin, HiddenMovement, Missing, PositionOrigin, RedundantAlignment,
     SensorProblem, StatedHeading,
 };
+use crate::units::degree_per_hour;
 use crate::{
     AccelBiasWalk, AccelNoise, AngularRate, BaroBiasWalk, BaroSample, BiasSigmas, Body, Covariance, FixVelocity,
     Geodetic, GnssFix, GyroBiasWalk, GyroNoise, HeadingFix, ImuId, ImuIncrement, ImuTrouble, InsConfig, InsNoise,
@@ -904,6 +905,125 @@ fn there_is_no_heading_without_a_magnetometer_unless_it_is_stated() {
             assert!((turned(&start, &vehicle) - 1.0_f64.to_radians()).abs() < 1e-5);
         }
     }
+}
+
+/// The settings of a vehicle whose gyroscope may be off by `bias` in degrees per hour and has hardly any noise.
+fn with_gyroscope(bias: f64) -> (InsConfig, AlignmentConfig) {
+    let mut ins = ins();
+    ins.noise.gyro = GyroNoise::from_si(1e-9);
+    ins.noise.gyro_bias = GyroBiasWalk::from_si(1e-12);
+    let biases = BiasSigmas {
+        gyro: AngularVelocity::new::<degree_per_hour>(bias),
+        ..config().biases
+    };
+    // The vehicle stands as ever, whatever its gyroscope is like.
+    let config = AlignmentConfig {
+        heading_from: HeadingOrigin::EarthRate,
+        limits: config().limits,
+        ..AlignmentConfig::new(&ins.noise, biases)
+    };
+    (ins, config)
+}
+
+/// A vehicle without a magnetometer, whose gyroscope is off by this much along north, east and down.
+fn turning_with_the_earth(heading: f64, off: [f64; 3]) -> Vehicle {
+    let vehicle = Vehicle {
+        works: |sample| !matches!(sample, SensorSample::Mag(_)),
+        ..Vehicle::with_attitude(8.5, -3.0, heading)
+    };
+    let [north, east, down] = off;
+    let off = Vec3::<Ned, AngularRate>::north_east_down::<degree_per_hour>(north, east, down);
+    Vehicle {
+        gyro_bias: vehicle.to_ned().inverse() * off,
+        ..vehicle
+    }
+}
+
+fn aligned_by_the_earth(mut vehicle: Vehicle, bias: f64) -> Result<StartState, Vec<Missing>> {
+    let (ins, config) = with_gyroscope(bias);
+    let mut alignment = Alignment::new(ins, config).unwrap();
+    vehicle.measure(&mut alignment, 20);
+    let start = alignment.start(vehicle.time);
+    start.map_err(|missing| missing.reasons().collect())
+}
+
+#[test]
+fn a_good_gyroscope_finds_north() {
+    for heading in [0.0, 60.0, 130.0, -110.0, 179.0] {
+        let vehicle = turning_with_the_earth(heading, [0.0; 3]);
+        let start = aligned_by_the_earth(vehicle, 0.1).unwrap();
+        assert!(turned(&start, &vehicle) < 1e-4, "{heading}: {start:?}");
+    }
+}
+
+/// Along the ground, 10.636 degrees per hour point north. A bias along east turns them, and stays hidden.
+#[test]
+fn a_bias_of_the_gyroscope_turns_north_and_the_deviations_say_so() {
+    let start = aligned_by_the_earth(turning_with_the_earth(60.0, [0.0, 1.0, 0.0]), 1.0).unwrap();
+    let heading = (place().ned_to_ecef().inverse() * start.attitude)
+        .roll_pitch_heading()
+        .heading;
+    let off = (heading - degrees(60.0)).value.abs();
+    assert!((off - (1.0_f64 / 10.636).atan()).abs() < 1e-4, "{off}");
+    // The tilt is good to 3.2e-3, and the Earth turns as fast about the vertical as along the ground here.
+    assert_near(start.sigmas.heading.value, (1.0_f64 / 10.636).hypot(3.17e-3));
+    let bias = start.sigmas.gyro_bias.get::<degree_per_hour>();
+    assert!((1.0..1.01).contains(&bias), "{bias}");
+}
+
+#[test]
+fn a_coarse_gyroscope_shows_no_north_and_neither_does_one_that_turns() {
+    let reason = |bias, off| {
+        let missing = aligned_by_the_earth(turning_with_the_earth(60.0, off), bias).unwrap_err();
+        let [reason] = missing.try_into().unwrap();
+        reason
+    };
+    // 30 degrees are 5.57 degrees per hour of 10.636.
+    assert!(aligned_by_the_earth(turning_with_the_earth(60.0, [0.0; 3]), 5.5).is_ok());
+    let Missing::GyroTooCoarse { sigma } = reason(5.6, [0.0; 3]) else {
+        panic!("it is too coarse");
+    };
+    assert_near(sigma.value, 5.6 / 10.636);
+    // The square root of 9.21 is 3.03.
+    for off in [[3.0, 0.0, 0.0], [0.0, 0.0, 3.0]] {
+        assert!(aligned_by_the_earth(turning_with_the_earth(60.0, off), 1.0).is_ok());
+    }
+    for (off, expected) in [([3.1, 0.0, 0.0], [3.1, 0.0]), ([0.0, 0.0, -3.1], [0.0, -3.1])] {
+        let Missing::NotTheEarthRate { horizontal, vertical } = reason(1.0, off) else {
+            panic!("it turns");
+        };
+        for (found, expected) in [horizontal, vertical].into_iter().zip(expected) {
+            assert!((found.get::<degree_per_hour>() - expected).abs() < 1e-2, "{found:?}");
+        }
+    }
+}
+
+/// All that lacks is the position, without which nobody knows how the Earth turns here.
+#[test]
+fn north_needs_the_latitude_and_says_only_that() {
+    let vehicle = Vehicle {
+        works: |sample| matches!(sample, SensorSample::Imu(_) | SensorSample::Baro(_)),
+        ..turning_with_the_earth(60.0, [0.0; 3])
+    };
+    let missing = aligned_by_the_earth(vehicle, 0.1).unwrap_err();
+    assert_eq!(missing, [Missing::Fixes(SensorProblem::Silent)]);
+}
+
+/// 1e-5 rad/s per root hertz leave 3.2e-6 rad/s after 10 s, and 1e-6 after 100, of 5.156e-5 along the ground.
+#[test]
+fn more_time_at_rest_makes_north_better() {
+    let (mut ins, config) = with_gyroscope(0.0);
+    ins.noise.gyro = GyroNoise::from_si(1e-5);
+    let mut alignment = Alignment::new(ins, config).unwrap();
+    let mut vehicle = turning_with_the_earth(60.0, [0.0; 3]);
+    let mut sigma_after = |seconds| {
+        vehicle.measure(&mut alignment, seconds);
+        alignment.start(vehicle.time).unwrap().sigmas.heading.value
+    };
+    let tilt = 3.09e-3;
+    // It takes 2 s until the vehicle is found to stand.
+    assert_near(sigma_after(12), (1e-5 / 10.01_f64.sqrt() / 5.156e-5).hypot(tilt));
+    assert_near(sigma_after(90), (1e-5 / 100.01_f64.sqrt() / 5.156e-5).hypot(tilt));
 }
 
 #[test]
