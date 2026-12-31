@@ -19,6 +19,7 @@ use strapdown::{
 };
 use strapdown_cli::config::{BlockRole, EstimatorConfig, EstimatorKind, LateMeasurements};
 use strapdown_cli::replay::{AnyIns, OwnBlock, OwnStates};
+use strapdown_cli::settings::EstimatorSettings;
 use strapdown_cli::states::FilterReport;
 use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, Seed, SimulatedSensors, Weave};
 
@@ -328,4 +329,15 @@ fn equal_states_have_the_same_settings_and_role() {
     assert_eq!(of(0.05), of(0.05));
     assert_ne!(of(0.05), of(0.06));
     assert_ne!(of(0.05), of(0.05).with_role(BlockRole::Considered));
+}
+
+#[test]
+fn the_settings_of_the_filter_name_them() {
+    let own = |config: &EstimatorConfig| EstimatorSettings::of(config).unwrap().own_states;
+    let considered = own(&with_scale(BlockRole::Considered)).unwrap();
+    assert_eq!((considered.name, considered.states), ("sonar scale", 1));
+    assert!(considered.is_considered);
+    assert!(!own(&with_scale(BlockRole::Estimated)).unwrap().is_considered);
+    assert_eq!(own(&with_scale(BlockRole::LeftOut)), None);
+    assert_eq!(own(&EstimatorConfig::new(EstimatorKind::Ekf)), None);
 }
