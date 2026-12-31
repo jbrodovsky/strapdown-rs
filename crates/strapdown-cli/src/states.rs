@@ -19,7 +19,9 @@ use strapdown::{
     StartBiases, StartSigmas, StartState, StateBlock, StateLayout, StateRow, TangentPlane, Vec3, WindWalk, blocks,
 };
 
-use crate::config::{ConfigError, Date, EstimatorConfig, ReplayConfig, Scheme, from_toml, read_file, text_of};
+use crate::config::{
+    BlockRole, ConfigError, Date, EstimatorConfig, ReplayConfig, Scheme, from_toml, read_file, text_of,
+};
 use crate::replay::by_blocks::block_of;
 use crate::replay::{AnyIns, ReplayError};
 use crate::scenario::{Scenario, Sensors};
@@ -121,8 +123,12 @@ impl FilterReport {
         let layout = ins.layout();
         let mut report = Self::new(config.name(), &layout, ins.observations());
         let considered = (config.chosen_blocks()).map_or(blocks::NONE, |chosen| chosen.considered);
+        let considers_own = (config.own_states.as_ref()).is_some_and(|own| own.role() == BlockRole::Considered);
         for (state, row) in report.states.iter_mut().zip(layout.states()) {
-            state.considered = block_of(&row).is_some_and(|block| considered & block != 0);
+            state.considered = match row.block {
+                StateBlock::Outside(_) => considers_own,
+                _ => block_of(&row).is_some_and(|block| considered & block != 0),
+            };
         }
         Ok(report)
     }

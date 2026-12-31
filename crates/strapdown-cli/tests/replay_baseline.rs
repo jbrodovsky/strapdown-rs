@@ -363,6 +363,7 @@ fn the_example_has_the_documented_defaults() {
         kind: EstimatorKind::Ekf,
         scheme: Scheme::Single,
         blocks: BlocksConfig::NONE,
+        own_states: None,
         imu: None,
         imu_noise_scale: None,
         accel_noise_m_s2_per_sqrt_hz: None,

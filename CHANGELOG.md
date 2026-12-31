@@ -24,6 +24,7 @@ these crates start at 0.7.0.
 - `OutsideBlock` and `blocks::outside`: a crate can bring states of its own with its measurement.
 - `SensorSample::Custom` for the numbers of a sensor that strapdown doesn't know. An `Ins` reads its `CustomMeasurement` from them, and
   a log keeps them.
+- `strapdown_cli::replay::OwnBlock`: a program can put states of its own into the filter that a config asks for.
 - `strapdown budget` says from one run how large the errors are and which source causes how much of them.
 - `strapdown budget` finds the real error of an estimator that was told wrong numbers, and `--sweep` tries several
   values of one.

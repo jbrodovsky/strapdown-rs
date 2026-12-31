@@ -419,7 +419,8 @@ impl StateLayout {
     }
 
     /// The states of these blocks.
-    pub(crate) fn select_blocks(&self, blocks: &[StateBlock]) -> StateSet {
+    #[must_use]
+    pub fn select_blocks(&self, blocks: &[StateBlock]) -> StateSet {
         self.select(|state| blocks.contains(&state.block))
     }
 }

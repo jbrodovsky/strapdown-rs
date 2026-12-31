@@ -368,7 +368,11 @@ impl EstimatorConfig {
 
     /// The blocks that the filter has, or `None` if they are those of its sensors.
     pub(crate) fn chosen_blocks(&self) -> Option<ChosenBlocks> {
-        if self.blocks == BlocksConfig::default() {
+        let has_own = self
+            .own_states
+            .as_ref()
+            .is_some_and(|own| own.role() != BlockRole::LeftOut);
+        if self.blocks == BlocksConfig::default() && !has_own {
             return None;
         }
         let mut chosen = ChosenBlocks {
