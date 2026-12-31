@@ -399,6 +399,13 @@ This says how large the errors will be and which source causes how much of them,
 error is what the estimator states, which differs if the config tells it wrong numbers. `--sweep estimator.imu_noise_scale=1,2,5` tries several
 values of one number. [The guide](../../docs/tool/budget.md) says when to believe it. `--json FILE.json` works here, too.
 
+```bash
+cargo run --release -p strapdown-cli -- observe examples/observe.toml
+```
+
+This says which states of an estimator the measurements show, how well, and which part of the way does it, such as a turn.
+[The guide](../../docs/tool/observe.md) has an example. `--json FILE.json` writes it over time.
+
 An unknown key is an error. These are all of them, and what they are if they are left out:
 
 | Key | Default | |

@@ -26,6 +26,7 @@ these crates start at 0.7.0.
 - `strapdown budget` finds the real error of an estimator that was told wrong numbers, and `--sweep` tries several
   values of one.
 - A scenario can prescribe a path of legs, with `kind = "legs"`.
+- `strapdown observe` says which states a flight can't show, and which part of the way shows the others.
 
 ### Changed
 
