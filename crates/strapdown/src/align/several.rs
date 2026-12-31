@@ -70,6 +70,10 @@ impl Aligner for Alignment {
         Self::start_over(self);
     }
 
+    fn start_over_after(&mut self, end: &NavSolution) {
+        Self::start_over_after(self, end);
+    }
+
     fn take_positions_from(&mut self, origin: PositionOrigin) {
         Self::take_positions_from(self, origin);
     }
@@ -257,6 +261,10 @@ impl<const SPARES: usize> Aligner for RedundantAlignment<SPARES> {
 
     fn start_over(&mut self) {
         self.lanes_mut().for_each(|(_, lane)| lane.start_over());
+    }
+
+    fn start_over_after(&mut self, end: &NavSolution) {
+        self.lanes_mut().for_each(|(_, lane)| lane.start_over_after(end));
     }
 
     fn take_positions_from(&mut self, origin: PositionOrigin) {
