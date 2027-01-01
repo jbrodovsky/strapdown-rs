@@ -273,6 +273,10 @@ fn one_whose_filter_fails_is_left_out_and_the_others_go_on() {
     ins.locals[1].estimator.fails = true;
     ins.handle(&rest(STEP), &mut |_| {}).unwrap();
     assert!(!ins.takes_part(1));
+    assert_eq!(
+        [0, 1, 2].map(|local| ins.left_out_since(local)),
+        [None, Some(STEP), None]
+    );
     assert!(east(&ins.solution()).abs() < 1e-6);
     assert_eq!(ins.solution().time, STEP);
     for local in &mut ins.locals {

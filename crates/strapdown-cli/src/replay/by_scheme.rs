@@ -106,8 +106,11 @@ impl AnyScheme {
         }
     }
 
-    /// Since when a receiver has been left out because it contradicts the others, counted from 0. `None` if it hasn't been, or if there is no
-    /// such receiver. Only a [federated](Scheme::Federated) INS leaves one out.
+    /// Since when the estimator of this receiver, counted from 0, has been left out. `None` if it hasn't been, or if there is no such receiver.
+    /// Only a [federated](Scheme::Federated) INS leaves one out.
+    ///
+    /// Most often, the receiver contradicts the others. But its estimator is also left out if it can't process a sample of the IMU that
+    /// another one can, or if its solution isn't finite. So this alone doesn't show that the receiver is at fault.
     pub fn left_out_since(&self, receiver: u8) -> Option<Micros> {
         match &self.navigators {
             Navigators::Federated(ins) => ins.left_out_since(usize::from(receiver)),
