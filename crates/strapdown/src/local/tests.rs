@@ -838,20 +838,23 @@ fn a_gnss_fix_is_refused_and_what_cannot_help_is_unused() {
         dynamic_pressure: Pressure::new::<pressure::pascal>(100.0),
         sigma: Pressure::new::<pressure::pascal>(2.0),
     });
-    // The gyroscope measures the turn rate already.
-    let odometry = SensorSample::Odometry(OdometrySample {
-        source: SOURCE,
-        forward: None,
-        right: None,
-        turn_rate: Some(Reading {
-            value: AngularVelocity::default(),
-            sigma: AngularVelocity::new::<angular_velocity::radian_per_second>(0.1),
-        }),
-    });
+    // The gyroscope measures the turn rate already, so nobody looks at how sure this one is.
+    let turn_known_to = |sigma| {
+        SensorSample::Odometry(OdometrySample {
+            source: SOURCE,
+            forward: None,
+            right: None,
+            turn_rate: Some(Reading {
+                value: AngularVelocity::default(),
+                sigma: AngularVelocity::new::<angular_velocity::radian_per_second>(sigma),
+            }),
+        })
+    };
     for (sample, kind) in [
         (mag, MeasurementKind::MagHeading),
         (airspeed, MeasurementKind::Airspeed),
-        (odometry, MeasurementKind::Odometry(SOURCE)),
+        (turn_known_to(0.1), MeasurementKind::Odometry(SOURCE)),
+        (turn_known_to(0.0), MeasurementKind::Odometry(SOURCE)),
     ] {
         assert_eq!(
             handle(&mut navigator, &event(STEP, sample)),

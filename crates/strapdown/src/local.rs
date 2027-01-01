@@ -570,10 +570,10 @@ impl Estimator for LocalNavigator {
             SensorSample::Mag(_) => return leave(MeasurementKind::MagHeading, 1),
             SensorSample::Airspeed(_) => return leave(MeasurementKind::Airspeed, 1),
             SensorSample::Odometry(sample) => {
-                sample.check()?;
                 if sample.forward.is_none() && sample.right.is_none() {
                     return leave(MeasurementKind::Odometry(sample.source), sample.count());
                 }
+                sample.check()?;
                 let mut outcome = Ok(());
                 for speed in Speed::of(&sample) {
                     let handled = self.handle_aid(at, Aid::Speed(speed), report);
