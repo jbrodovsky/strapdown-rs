@@ -1,9 +1,36 @@
 //! Measurements that wait for the IMU data that cover them.
 
+use uom::si::f64::Velocity;
+
 use super::list::List;
 use crate::{
-    BaroSample, HeadingFix, MeasurementKind, MeasurementReport, Micros, PositionFix, RangeSample, VelocityFix,
+    BaroSample, HeadingFix, MeasurementKind, MeasurementReport, Micros, OdometrySample, PositionFix, RangeSample,
+    Reading, SourceId, VelocityFix,
 };
+
+/// One of the two speeds of an [`OdometrySample`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Speed {
+    source: SourceId,
+    /// Whether it is that to the right, and not that forward.
+    pub(super) is_to_the_right: bool,
+    pub(super) reading: Reading<Velocity>,
+}
+
+impl Speed {
+    /// Those that the sample has, the one forward first.
+    pub(super) fn of(sample: &OdometrySample) -> impl Iterator<Item = Self> + use<> {
+        let source = sample.source;
+        let speeds = [(false, sample.forward), (true, sample.right)];
+        speeds.into_iter().filter_map(move |(is_to_the_right, reading)| {
+            reading.map(|reading| Self {
+                source,
+                is_to_the_right,
+                reading,
+            })
+        })
+    }
+}
 
 /// What a [`LocalNavigator`](super::LocalNavigator) can fuse.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -13,6 +40,7 @@ pub(super) enum Aid {
     Heading(HeadingFix),
     Baro(BaroSample),
     Range(RangeSample),
+    Speed(Speed),
 }
 
 impl Aid {
@@ -27,6 +55,7 @@ impl Aid {
             Self::Heading(fix) => (MeasurementKind::Heading(fix.source), 1),
             Self::Baro(_) => (MeasurementKind::BaroHeight, 1),
             Self::Range(_) => (MeasurementKind::Range, 1),
+            Self::Speed(speed) => (MeasurementKind::Odometry(speed.source), 1),
         }
     }
 }

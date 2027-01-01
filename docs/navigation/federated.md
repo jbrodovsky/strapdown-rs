@@ -65,7 +65,7 @@ Three things can't be shared:
 ## How a fault is found
 
 Once a second, the positions, velocities and attitudes of all are compared with how uncertain they are. If they are too far
-apart and all but one agree, that one is left out. `takes_part` tells which are in, and tell the operator, too. One
+apart and all but one agree, that one is left out. `takes_part` tells which are in, and `left_out_since` since when one isn't. Tell the operator, too. One
 that was left out goes on with its sensor, and is back once it has agreed with the others for 10 s. If none is left, all numbers of the
 solution are NaN, until two agree with each other for that long.
 

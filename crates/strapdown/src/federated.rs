@@ -210,7 +210,8 @@ pub struct FederatedIns<I, A, const LOCALS: usize> {
 #[derive(Clone, Debug)]
 struct Local<I> {
     estimator: I,
-    takes_part: bool,
+    /// Since when it has been left out. `None` if it takes part.
+    left_out_since: Option<Micros>,
     /// Whether it failed on the newest data of an IMU where another didn't. What it says is then of an earlier time.
     has_failed: bool,
     /// When it last contradicted the others.
@@ -218,8 +219,12 @@ struct Local<I> {
 }
 
 impl<I> Local<I> {
-    const fn leave_out(&mut self, now: Micros) {
-        self.takes_part = false;
+    const fn takes_part(&self) -> bool {
+        self.left_out_since.is_none()
+    }
+
+    fn leave_out(&mut self, now: Micros) {
+        self.left_out_since.get_or_insert(now);
         self.wrong_at = now;
     }
 }
@@ -262,7 +267,7 @@ impl<I: Estimator, A: Fn(Sensor) -> HeardBy, const LOCALS: usize> FederatedIns<I
         Ok(Self {
             locals: locals.map(|estimator| Local {
                 estimator,
-                takes_part: true,
+                left_out_since: None,
                 has_failed: false,
                 wrong_at: Micros(0),
             }),
@@ -277,12 +282,20 @@ impl<I: Estimator, A: Fn(Sensor) -> HeardBy, const LOCALS: usize> FederatedIns<I
 
     /// Whether the estimator with this number is part of the solution. `false` if there is none.
     pub fn takes_part(&self, local: usize) -> bool {
-        self.locals.get(local).is_some_and(|local| local.takes_part)
+        self.locals.get(local).is_some_and(Local::takes_part)
+    }
+
+    /// Since when the estimator with this number has been left out of the solution. `None` if it [takes part](Self::takes_part), or if
+    /// there is none.
+    ///
+    /// It is the time of the comparison, or of the data of an IMU, that showed the fault. The sensor went wrong before that.
+    pub fn left_out_since(&self, local: usize) -> Option<Micros> {
+        self.locals.get(local).and_then(|local| local.left_out_since)
     }
 
     /// Whether no estimator takes part, so that there is no solution.
     fn is_nobody_left(&self) -> bool {
-        self.locals.iter().all(|local| !local.takes_part)
+        self.locals.iter().all(|local| !local.takes_part())
     }
 
     /// Whether the estimators that take part contradicted each other in the last comparison, and it isn't known which one is
@@ -402,7 +415,9 @@ impl<I: Estimator, A: Fn(Sensor) -> HeardBy, const LOCALS: usize> FederatedIns<I
                 local.wrong_at = now;
             }
             let good_for = now.since(local.wrong_at).unwrap_or_default();
-            local.takes_part = agrees && good_for >= self.config.probation;
+            if agrees && good_for >= self.config.probation {
+                local.left_out_since = None;
+            }
         }
         Ok(())
     }
