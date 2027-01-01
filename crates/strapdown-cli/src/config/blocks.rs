@@ -393,16 +393,6 @@ impl EstimatorConfig {
         Some(chosen)
     }
 
-    /// Refuses a choice of blocks, for what works with those of the sensors.
-    pub(crate) fn refuse_chosen_blocks(&self) -> Result<(), NavError> {
-        if self.chosen_blocks().is_none() {
-            return Ok(());
-        }
-        Err(NavError::Invalid {
-            what: "blocks: only the blocks that follow from the sensors can be used here",
-        })
-    }
-
     /// Checks that the filter can have the blocks that the config chooses.
     pub(super) fn check_blocks(&self) -> Result<(), NavError> {
         let Some(ChosenBlocks { known, .. }) = self.chosen_blocks() else {

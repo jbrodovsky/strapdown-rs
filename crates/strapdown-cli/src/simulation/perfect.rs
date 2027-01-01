@@ -13,6 +13,7 @@ use super::flight::Plan;
 use super::motion::{Carried, Motion};
 use super::{SimulationError, faults};
 use crate::config::EstimatorConfig;
+use crate::replay::by_blocks::unused;
 use crate::replay::{ReplayError, with_scaled_fix};
 use crate::scenario::{Fault, Scenario};
 
@@ -25,10 +26,32 @@ pub(super) trait Listener {
     fn note(&mut self, moment: Micros) -> Result<(), NavError>;
 }
 
-/// `event` as [`AnyIns`](crate::replay::AnyIns) would give it to an estimator with these settings. `None` if it wouldn't.
-pub(super) fn given(event: &SensorEvent, gnss_scale: f64, baro: bool) -> Option<SensorEvent> {
-    let is_wanted = baro || !matches!(event.sample, SensorSample::Baro(_));
-    is_wanted.then(|| with_scaled_fix(event, gnss_scale))
+/// Which measurements an estimator gets, and how.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Hearing {
+    gnss_scale: f64,
+    baro: bool,
+    airspeed: bool,
+    /// The blocks of its filter, if the config chooses them.
+    chosen: Option<u32>,
+}
+
+impl Hearing {
+    pub(super) fn new(config: &EstimatorConfig) -> Self {
+        Self {
+            gnss_scale: config.gnss_scale,
+            baro: config.baro,
+            airspeed: config.airspeed,
+            chosen: config.chosen_blocks().map(|chosen| chosen.known),
+        }
+    }
+
+    /// `event` as [`AnyIns`](crate::replay::AnyIns) would give it to the estimator. `None` if it wouldn't.
+    pub(super) fn given(&self, event: &SensorEvent) -> Option<SensorEvent> {
+        let is_wanted = self.baro || !matches!(event.sample, SensorSample::Baro(_));
+        let is_unused = |known| unused(known, self.airspeed, event).is_some();
+        (is_wanted && !self.chosen.is_some_and(is_unused)).then(|| with_scaled_fix(event, self.gnss_scale))
+    }
 }
 
 /// Refuses every fault but an outage, and more than one receiver. The error says `why`.

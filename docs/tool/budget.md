@@ -96,6 +96,16 @@ The errors are smallest where the number is right, at 5. Twice as much or half a
 by a factor of about 2. The key is that of a section and a number in the scenario, and `estimator` stands for all of them, so the second one's
 table is the same here. `sensors.imu_noise_scale` would change the IMU instead.
 
+`[estimator.blocks]` chooses the [blocks of states](states.md#a-filter-with-a-list-of-blocks) here, too, so the budget says what it costs to leave one
+out or only to consider it. For
+[`examples/simulate-blocks.toml`](https://github.com/jbrodovsky/strapdown-rs/blob/main/examples/simulate-blocks.toml), these are the horizontal errors
+after 300 s:
+
+| Filter | Really | It says |
+|---|---:|---:|
+| without states for the lasting error of the receiver | 3.74 m | 0.78 m |
+| with them | 2.54 m | 2.54 m |
+
 ## How it works
 
 One vehicle flies the scenario with perfect sensors, and the estimator makes its solution of that. Beside it goes the covariance of the error that this
@@ -125,6 +135,10 @@ Before the outage, the runs with a scale of 1 were up to 9 % worse than the budg
 - A bias or an offset from a `[[fault]]` is the same in every run, so it has no variance, and the command refuses it. An `outage` works.
 - Only an estimator of the kind `ekf` can do it, and only on a vehicle that needs no commands. For any other vehicle, a program of yours can give its log to
   `error_budget_of_log`.
+- A filter with [states of your own](../extending/measurements.md#in-a-program-with-configs) has no budget and is refused. Only you know how large the real
+  error behind such a state is, and how its sensor really errs.
+- No simulated vehicle has an error in the lever arm, in the delay of the receiver or in the scale of an odometer. The budget of a filter that has
+  states for these counts only what the states cost.
 - While an estimator still [searches for its heading](../navigation/unknown-heading.md), the shares are those of the one that fits best, and
   `other headings that may be right` is what the search adds because it could be another.
 - What the filter adds of its own accord, as after a rejected measurement, is a source too, if it happens. With perfect sensors it seldom does.

@@ -3,22 +3,23 @@
 use std::fmt::{Debug, Formatter, Result as FormatResult};
 use std::sync::Arc;
 
-use strapdown::estimate::covariance::{Considered, Dense};
-use strapdown::estimate::gaussian::KalmanFilter;
-use strapdown::nalgebra::{Const, Matrix3};
+use strapdown::nalgebra::Matrix3;
 use strapdown::{
-    CustomMeasurement, Estimator, InsConfig, InsFilter, MeasurementKind, NavError, NavState, Observation, Observer,
-    OutsideBlock, OutsideStates, SourceId, StartState, StateBlock, StateLayout, WithOutside, blocks,
+    CalibrationSigmas, CustomMeasurement, Estimator, InsConfig, InsFilter, MeasurementKind, NavError, NavState,
+    Observation, Observer, OutsideBlock, OutsideStates, SourceId, StartState, StateBlock, StateLayout, WithOutside,
+    blocks,
 };
 
-use super::by_blocks::{ALL, ALL_BUT_LASTING, in_roles};
+use super::by_blocks::{ALL, ALL_BUT_LASTING, BlockEkf, in_roles, known_states};
+use super::observing::{Observing, ObservingIns, ShowsStates};
 use super::{Search, bias_covariances_of, search};
 use crate::config::{BlockRole, ChosenBlocks, EstimatorConfig};
 
 /// A block of states of one's own for the filter of an [`EstimatorConfig`], and the measurement that shows them.
 ///
 /// [`OutsideBlock`] says what the states are and how they change. The [measurement](Self::Measurement) has to work with every list of
-/// states: implement its model for `NavState<f64, E, N, B>` with any `E`, `N` and `B`, as the example does. It reads itself from the
+/// states and with every filter: implement its model for `NavState<f64, E, N, B>` with any `E`, `N` and `B`, and the measurement for any
+/// filter `F` that can update with it, as the example does. It reads itself from the
 /// numbers of a [`CustomSample`](strapdown::CustomSample) with
 /// [`from_sample`](CustomMeasurement::from_sample), so a sensor gives it as a [`SensorEvent`](strapdown::SensorEvent) like any
 /// other, it is in a [log](crate::log), and a replay fuses it again.
@@ -38,7 +39,10 @@ pub trait OwnBlock<const COUNT: usize>: OutsideBlock<COUNT> + Clone + Debug + Se
 
 /// The filter of an [`OwnBlock`], with room for the blocks in `B`.
 type OwnFilter<P, const COUNT: usize, const E: usize, const N: usize, const B: u32> =
-    WithOutside<KalmanFilter<NavState<f64, E, N, B>, Considered<Dense<f64, Const<N>>, Const<N>>>, P, COUNT>;
+    WithOutside<BlockEkf<E, N, B>, P, COUNT>;
+/// An [`OwnFilter`] with what its measurements show.
+type ObservingOwnFilter<P, const COUNT: usize, const E: usize, const N: usize, const B: u32> =
+    WithOutside<Observing<BlockEkf<E, N, B>, E, N, B>, P, COUNT>;
 type OwnSearch<P, const COUNT: usize, const E: usize, const N: usize, const B: u32> =
     Search<OwnFilter<P, COUNT, E, N, B>, E, N, B, <P as OwnBlock<COUNT>>::Measurement>;
 
@@ -106,13 +110,34 @@ impl OwnStates {
         start: &StartState,
         settings: InsConfig,
     ) -> Result<Box<dyn OwnIns>, NavError> {
-        self.maker.ins(&Wanted {
+        self.maker.ins(&self.wanted(config, chosen, start, settings))
+    }
+
+    /// The same INS, with what its measurements show.
+    pub(super) fn observing(
+        &self,
+        config: &EstimatorConfig,
+        chosen: ChosenBlocks,
+        start: &StartState,
+        settings: InsConfig,
+    ) -> Result<Box<dyn ObservingIns>, NavError> {
+        self.maker.observing(&self.wanted(config, chosen, start, settings))
+    }
+
+    fn wanted<'a>(
+        &self,
+        config: &'a EstimatorConfig,
+        chosen: ChosenBlocks,
+        start: &'a StartState,
+        settings: InsConfig,
+    ) -> Wanted<'a> {
+        Wanted {
             config,
             chosen,
             start,
             settings,
             is_considered: self.role == BlockRole::Considered,
-        })
+        }
     }
 }
 
@@ -168,6 +193,13 @@ pub trait MakesOwnIns: Debug + Send + Sync {
     ///
     /// Those of [`AnyIns::new`](super::AnyIns::new).
     fn ins(&self, wanted: &Wanted<'_>) -> Result<Box<dyn OwnIns>, NavError>;
+
+    /// Makes the INS, with what its measurements show.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`AnyIns::new`](super::AnyIns::new).
+    fn observing(&self, wanted: &Wanted<'_>) -> Result<Box<dyn ObservingIns>, NavError>;
 }
 
 /// The INS that an [`EstimatorConfig`] asks for.
@@ -196,6 +228,24 @@ where
     }
 }
 
+impl Wanted<'_> {
+    /// The filter at `start`, with room for the blocks in `B` and for the states of `block`.
+    fn filter<P, const COUNT: usize, const E: usize, const N: usize, const B: u32>(
+        &self,
+        block: &P,
+        start: &StartState,
+        calibration: &CalibrationSigmas,
+    ) -> Result<BlockEkf<E, N, B>, NavError>
+    where
+        P: OwnBlock<COUNT>,
+        BlockEkf<E, N, B>: InsFilter<f64, E, N, B>,
+    {
+        let sigmas = self.config.blocks.sigmas(*calibration);
+        let covariance = start.covariance_with_outside::<f64, P, COUNT, N, B>(&sigmas, block)?;
+        in_roles(self.config, self.chosen, start, covariance, self.is_considered)
+    }
+}
+
 /// The INS with a filter that has room for the blocks in `B`.
 fn around<P, const COUNT: usize, const E: usize, const N: usize, const B: u32>(
     block: &P,
@@ -203,23 +253,50 @@ fn around<P, const COUNT: usize, const E: usize, const N: usize, const B: u32>(
 ) -> Result<Box<dyn OwnIns>, NavError>
 where
     P: OwnBlock<COUNT>,
+    BlockEkf<E, N, B>: InsFilter<f64, E, N, B>,
     OwnFilter<P, COUNT, E, N, B>: InsFilter<f64, E, N, B> + Send + Sync,
     P::Measurement: CustomMeasurement<OwnFilter<P, COUNT, E, N, B>, f64>,
 {
     let Wanted {
         config,
-        chosen,
         start,
         settings,
-        is_considered,
+        ..
     } = *wanted;
     let calibration = config.calibration_sigmas();
     let ins: OwnSearch<P, COUNT, E, N, B> = search(config, start, &calibration, settings, |start, calibration| {
-        let sigmas = config.blocks.sigmas(*calibration);
-        let covariance = start.covariance_with_outside::<f64, P, COUNT, N, B>(&sigmas, block)?;
-        let filter = in_roles(config, chosen, start, covariance, is_considered)?;
+        let filter = wanted.filter::<P, COUNT, E, N, B>(block, start, calibration)?;
         Ok(WithOutside::new(filter, block.clone()))
     })?;
+    Ok(Box::new(ins))
+}
+
+/// As [`around`], with what the measurements show.
+fn observing_around<P, const COUNT: usize, const E: usize, const N: usize, const B: u32>(
+    block: &P,
+    wanted: &Wanted<'_>,
+) -> Result<Box<dyn ObservingIns>, NavError>
+where
+    P: OwnBlock<COUNT>,
+    BlockEkf<E, N, B>: InsFilter<f64, E, N, B>,
+    ObservingOwnFilter<P, COUNT, E, N, B>: InsFilter<f64, E, N, B> + ShowsStates + Send + Sync,
+    P::Measurement: CustomMeasurement<ObservingOwnFilter<P, COUNT, E, N, B>, f64>,
+{
+    let Wanted {
+        config,
+        start,
+        settings,
+        ..
+    } = *wanted;
+    let layout = NavState::<f64, E, N, B>::layout().with_outside(P::STATES);
+    let layout = layout.unwrap_or_else(NavState::<f64, E, N, B>::layout);
+    let states = known_states(&layout, wanted.chosen.known);
+    let calibration = config.calibration_sigmas();
+    let ins: Search<ObservingOwnFilter<P, COUNT, E, N, B>, E, N, B, P::Measurement> =
+        search(config, start, &calibration, settings, |start, calibration| {
+            let filter = wanted.filter::<P, COUNT, E, N, B>(block, start, calibration)?;
+            Ok(WithOutside::new(Observing::new(filter, states.clone())?, block.clone()))
+        })?;
     Ok(Box::new(ins))
 }
 
@@ -238,6 +315,20 @@ macro_rules! makes_ins_with {
                     { ALL_BUT_LASTING | blocks::outside($count) },
                 >, f64>
                 + CustomMeasurement<OwnFilter<
+                    P,
+                    $count,
+                    { blocks::extra_states(ALL | blocks::outside($count)) },
+                    { blocks::error_states(ALL | blocks::outside($count)) },
+                    { ALL | blocks::outside($count) },
+                >, f64>
+                + CustomMeasurement<ObservingOwnFilter<
+                    P,
+                    $count,
+                    { blocks::extra_states(ALL_BUT_LASTING | blocks::outside($count)) },
+                    { blocks::error_states(ALL_BUT_LASTING | blocks::outside($count)) },
+                    { ALL_BUT_LASTING | blocks::outside($count) },
+                >, f64>
+                + CustomMeasurement<ObservingOwnFilter<
                     P,
                     $count,
                     { blocks::extra_states(ALL | blocks::outside($count)) },
@@ -268,6 +359,26 @@ macro_rules! makes_ins_with {
                     >(&self.0, wanted)
                 } else {
                     around::<
+                        P,
+                        $count,
+                        { blocks::extra_states(ALL | blocks::outside($count)) },
+                        { blocks::error_states(ALL | blocks::outside($count)) },
+                        { ALL | blocks::outside($count) },
+                    >(&self.0, wanted)
+                }
+            }
+
+            fn observing(&self, wanted: &Wanted<'_>) -> Result<Box<dyn ObservingIns>, NavError> {
+                if wanted.chosen.known & blocks::GNSS_ERROR == 0 {
+                    observing_around::<
+                        P,
+                        $count,
+                        { blocks::extra_states(ALL_BUT_LASTING | blocks::outside($count)) },
+                        { blocks::error_states(ALL_BUT_LASTING | blocks::outside($count)) },
+                        { ALL_BUT_LASTING | blocks::outside($count) },
+                    >(&self.0, wanted)
+                } else {
+                    observing_around::<
                         P,
                         $count,
                         { blocks::extra_states(ALL | blocks::outside($count)) },

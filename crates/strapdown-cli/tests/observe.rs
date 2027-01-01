@@ -183,3 +183,61 @@ fn the_command_prints_a_table_and_writes_json() {
     assert_eq!(written[0]["states"][8]["block"], "attitude");
     assert_eq!(written[0]["states"][8]["left"].as_array().unwrap().len(), 100);
 }
+
+/// A car that turns half way round, with two estimators: the second one has these `blocks`.
+fn with_blocks(blocks: &str) -> [ObservabilityReport; 2] {
+    let text = format!(
+        r#"
+        runs = {{ count = 1, duration_s = 40.0 }}
+        vehicle = {{ kind = "legs", speed_m_s = 20.0, legs = [{{ for_s = 15.0 }}, {{ for_s = 25.0, turn_deg = 180.0 }}] }}
+        sensors = {{ imu = "bmi088", baro = {{}}, gnss = {{ position_ned_m = [0.1, 0.1, 0.2], velocity_ned_m_s = [0.05, 0.05, 0.1] }} }}
+        estimator = [
+            {{ kind = "ekf", imu = "bmi088" }},
+            {{ kind = "ekf", name = "chosen", imu = "bmi088", blocks = {{ {blocks} }} }},
+        ]"#
+    );
+    let reports = observability(&Scenario::from_toml(&text).unwrap()).unwrap();
+    reports.try_into().unwrap()
+}
+
+/// The filter has room for more, and that may not change anything.
+#[test]
+fn a_choice_of_the_usual_blocks_shows_the_same() {
+    let [usual, chosen] = with_blocks(r#"accel_bias = { role = "estimated" }"#);
+    assert_eq!(chosen.states.len(), 15);
+    assert_eq!(chosen.not_shown.len(), usual.not_shown.len());
+    for (usual, chosen) in usual.states.iter().zip(&chosen.states) {
+        assert_eq!(usual.name(), chosen.name());
+        for (usual, chosen) in usual.left.iter().zip(&chosen.left) {
+            assert!((chosen / usual - 1.0).abs() < 1e-6, "{chosen} is not {usual}");
+        }
+    }
+}
+
+#[test]
+fn a_block_that_is_left_out_is_not_in_the_report_and_an_added_one_is() {
+    let blocks = r#"accel_bias = { role = "left_out" }, gnss_lever_arm = { start_m = 0.5 }"#;
+    let [_, chosen] = with_blocks(blocks);
+    assert_eq!(chosen.states.len(), 15);
+    assert!(chosen.states.iter().all(|state| state.block != "accelerometer bias"));
+    assert_eq!(shown_by(&chosen, "GNSS lever arm forward"), Some("turning"));
+    assert_eq!(state(&chosen, "GNSS lever arm forward").at_the_start, 0.5);
+    // Nothing tells how far below the receiver is in a turn that is level.
+    let hidden: Vec<_> = chosen.not_shown.iter().map(|mixture| &mixture.states).collect();
+    assert_eq!(hidden.len(), 1, "{chosen}");
+    assert_eq!(hidden[0][0].0, "GNSS lever arm down");
+}
+
+/// What the measurements show doesn't depend on whether the filter learns it.
+#[test]
+fn a_block_that_is_only_considered_is_in_the_report() {
+    let of = |role: &str| {
+        let [_, chosen] = with_blocks(&format!("gyro_bias = {{ role = \"{role}\" }}"));
+        state(&chosen, "gyroscope bias down").left_at_the_end()
+    };
+    let (considered, estimated) = (of("considered"), of("estimated"));
+    assert!(
+        estimated < 0.5 && (considered / estimated - 1.0).abs() < 1e-3,
+        "{considered} {estimated}"
+    );
+}

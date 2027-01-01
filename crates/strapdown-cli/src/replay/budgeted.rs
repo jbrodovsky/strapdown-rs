@@ -5,22 +5,23 @@ use std::sync::Arc;
 
 use strapdown::estimate::FilterError;
 use strapdown::estimate::budget::TrueCovariance;
+use strapdown::estimate::covariance::{Covariance, Dense};
 use strapdown::estimate::filter::{Filter, InflateObserved, Predict, Update};
-use strapdown::estimate::gaussian::{Ekf, GaussianReport};
+use strapdown::estimate::gaussian::{Ekf, GaussianReport, KalmanFilter};
 use strapdown::estimate::manifold::so2::So2;
 use strapdown::estimate::model::{GaussianMeasurement, GaussianProcess, LinearizeMeasurement, MeasurementModel};
 use strapdown::nalgebra::{Const, Matrix1, Matrix2, Matrix3, SMatrix};
-use strapdown::uom::si::f64::{Angle, Length};
+use strapdown::uom::si::f64::{Angle, Length, Time, Velocity};
 use strapdown::uom::si::length;
 use strapdown::{
-    AccelBiasWalk, AccelNoise, AirspeedModel, BaroBiasWalk, BaroModel, BlockNoise, BlockSigmas, BodySpeedModel,
-    CalibrationSigmas, Ecef, Estimator, GaussMarkov, Geodetic, GravityModel, GroundPositionModel, GroundVelocityModel,
-    GyroBiasWalk, GyroNoise, InsConfig, InsFilter, InsNoise, MagBiasWalk, MagModel, MagneticField, Motion, NavError,
-    NavSolution, NavState, PositionModel, RestModel, SideslipModel, StartSigmas, StartState, StateBlock, Vec3,
-    VelocityModel, WindWalk, blocks,
+    AccelBiasWalk, AccelNoise, AirspeedModel, BaroBiasWalk, BaroModel, BlockNoise, BlockSigmas, BodySpeedModel, Ecef,
+    Estimator, GaussMarkov, Geodetic, GravityModel, GroundPositionModel, GroundVelocityModel, GyroBiasWalk, GyroNoise,
+    InsConfig, InsFilter, InsNoise, MagBiasWalk, MagModel, MagneticField, Motion, NavError, NavSolution, NavState,
+    PositionModel, RestModel, SideslipModel, StartSigmas, StartState, StateBlock, Vec3, VelocityModel, WindWalk,
+    blocks,
 };
 
-use super::{Search, search};
+use super::{Search, by_blocks, search};
 use crate::config::{Date, EstimatorConfig, EstimatorKind};
 use crate::scenario::TrueErrors;
 
@@ -54,17 +55,35 @@ pub(crate) trait BudgetedIns: Estimator {
     fn shares(&self) -> Result<Vec<Share>, NavError>;
 }
 
-/// An EKF of `N` states with the covariance of its real error, for a truth of `TN` states: those of the blocks `TB`.
+/// An EKF of `N` states with the covariance of its real error, for a truth of `TN` states: those of the blocks `TB`, which have to be all of `B`
+/// and may be more.
 #[derive(Clone, Debug)]
-struct Budgeted<const E: usize, const N: usize, const TE: usize, const TN: usize, const TB: u32> {
-    filter: Ekf<NavState<f64, E, N>>,
-    real: Box<TrueCovariance<NavState<f64, E, N>, NavState<f64, TE, TN, TB>, SOURCES>>,
+pub(super) struct Budgeted<
+    C,
+    const E: usize,
+    const N: usize,
+    const B: u32,
+    const TE: usize,
+    const TN: usize,
+    const TB: u32,
+> {
+    filter: KalmanFilter<NavState<f64, E, N, B>, C>,
+    real: Box<TrueCovariance<NavState<f64, E, N, B>, NavState<f64, TE, TN, TB>, SOURCES>>,
     truth: Arc<TrueErrors>,
 }
 
-impl<const E: usize, const N: usize, const TE: usize, const TN: usize, const TB: u32> Budgeted<E, N, TE, TN, TB> {
-    fn new(start: &StartState, calibration: &CalibrationSigmas, truth: Arc<TrueErrors>) -> Result<Self, NavError> {
-        let filter = super::ekf(start, calibration)?;
+impl<C, const E: usize, const N: usize, const B: u32, const TE: usize, const TN: usize, const TB: u32>
+    Budgeted<C, E, N, B, TE, TN, TB>
+where
+    C: Covariance<f64, Const<N>>,
+    KalmanFilter<NavState<f64, E, N, B>, C>: InsFilter<f64, E, N, B>,
+{
+    /// `filter`, which is at `start`.
+    pub(super) fn new(
+        filter: KalmanFilter<NavState<f64, E, N, B>, C>,
+        start: &StartState,
+        truth: Arc<TrueErrors>,
+    ) -> Result<Self, NavError> {
         let shares = shares_at_start::<TE, TN, TB>(&true_start(start, &truth), &truth)?;
         let real = Box::new(TrueCovariance::new(shares)?);
         Ok(Self { filter, real, truth })
@@ -77,9 +96,16 @@ impl<const E: usize, const N: usize, const TE: usize, const TN: usize, const TB:
             velocity,
             attitude,
             ..
-        } = *self.filter.belief().mean();
+        } = mean_of(&self.filter);
         NavState::new(position, velocity, attitude)
     }
+}
+
+/// What `filter` believes the state to be.
+fn mean_of<F: InsFilter<f64, E, N, B>, const E: usize, const N: usize, const B: u32>(
+    filter: &F,
+) -> NavState<f64, E, N, B> {
+    filter.mean()
 }
 
 /// `start` with the real uncertainty of the biases.
@@ -126,7 +152,12 @@ fn shares_at_start<const TE: usize, const TN: usize, const TB: u32>(
     let blocks = BlockSigmas {
         calibration: truth.imu.calibration,
         gnss_error: Length::new::<length::meter>(1.0),
-        ..BlockSigmas::default()
+        // A simulated vehicle has no error of these.
+        gnss_lever_arm: Length::default(),
+        odometer_scale: 0.0,
+        water_current: Velocity::default(),
+        gnss_delay: Time::default(),
+        starts_from_a_fix: false,
     };
     let covariance = |start: &StartState| start.covariance_with_blocks::<f64, TN, TB>(&blocks);
     let whole = with_real_lasting_error::<TE, TN, TB>(covariance(start)?, truth);
@@ -213,19 +244,24 @@ fn sources_of(noise: &InsNoise) -> [(&'static str, InsNoise); 7] {
     ]
 }
 
-impl<const E: usize, const N: usize, const TE: usize, const TN: usize, const TB: u32> Filter
-    for Budgeted<E, N, TE, TN, TB>
+impl<C, const E: usize, const N: usize, const B: u32, const TE: usize, const TN: usize, const TB: u32> Filter
+    for Budgeted<C, E, N, B, TE, TN, TB>
+where
+    KalmanFilter<NavState<f64, E, N, B>, C>: Filter<State = NavState<f64, E, N, B>>,
 {
-    type State = NavState<f64, E, N>;
-    type Belief = <Ekf<NavState<f64, E, N>> as Filter>::Belief;
+    type State = NavState<f64, E, N, B>;
+    type Belief = <KalmanFilter<NavState<f64, E, N, B>, C> as Filter>::Belief;
 
     fn belief(&self) -> &Self::Belief {
         self.filter.belief()
     }
 }
 
-impl<const E: usize, const N: usize, const TE: usize, const TN: usize, const TB: u32> Predict<InsNoise>
-    for Budgeted<E, N, TE, TN, TB>
+impl<C, const E: usize, const N: usize, const B: u32, const TE: usize, const TN: usize, const TB: u32> Predict<InsNoise>
+    for Budgeted<C, E, N, B, TE, TN, TB>
+where
+    C: Covariance<f64, Const<N>>,
+    KalmanFilter<NavState<f64, E, N, B>, C>: InsFilter<f64, E, N, B>,
 {
     fn predict(&mut self, noise: &InsNoise, motion: &Motion) -> Result<(), FilterError> {
         let (state, truth) = (self.true_state(), &*self.truth);
@@ -241,15 +277,18 @@ impl<const E: usize, const N: usize, const TE: usize, const TN: usize, const TB:
 /// What the sensor behind a model really is: the model that is right for the true state, and the covariance of its noise.
 macro_rules! updates {
     ($($model:ident, $numbers:literal: $source:literal, $sensor:expr;)*) => {$(
-        impl<const E: usize, const N: usize, const TE: usize, const TN: usize, const TB: u32> Update<$model<f64>>
-            for Budgeted<E, N, TE, TN, TB>
+        impl<C, const E: usize, const N: usize, const B: u32, const TE: usize, const TN: usize, const TB: u32> Update<$model<f64>>
+            for Budgeted<C, E, N, B, TE, TN, TB>
+        where
+            C: Covariance<f64, Const<N>>,
+            KalmanFilter<NavState<f64, E, N, B>, C>: InsFilter<f64, E, N, B>,
         {
             type Report = GaussianReport<f64, Const<$numbers>>;
 
             fn update(
                 &mut self,
                 model: &$model<f64>,
-                measured: &<$model<f64> as MeasurementModel<NavState<f64, E, N>>>::Z,
+                measured: &<$model<f64> as MeasurementModel<NavState<f64, E, N, B>>>::Z,
             ) -> Result<Self::Report, FilterError> {
                 let state = self.true_state();
                 let told: SMatrix<f64, $numbers, $numbers> = model.measurement_noise(&state);
@@ -263,8 +302,11 @@ macro_rules! updates {
         }
 
         /// The filter gets less sure of what was measured. Its error stays what it was.
-        impl<const E: usize, const N: usize, const TE: usize, const TN: usize, const TB: u32>
-            InflateObserved<$model<f64>> for Budgeted<E, N, TE, TN, TB>
+        impl<C, const E: usize, const N: usize, const B: u32, const TE: usize, const TN: usize, const TB: u32>
+            InflateObserved<$model<f64>> for Budgeted<C, E, N, B, TE, TN, TB>
+        where
+            C: Covariance<f64, Const<N>>,
+            KalmanFilter<NavState<f64, E, N, B>, C>: InsFilter<f64, E, N, B>,
         {
             fn inflate_observed(&mut self, model: &$model<f64>, factor: f64) -> Result<(), FilterError> {
                 self.filter.inflate_observed(model, factor)
@@ -363,10 +405,11 @@ impl<const TE: usize, const TN: usize, const TB: u32> LinearizeMeasurement<NavSt
 {
 }
 
-impl<const E: usize, const N: usize, const TE: usize, const TN: usize, const TB: u32> BudgetedIns
-    for Search<Budgeted<E, N, TE, TN, TB>, E, N>
+impl<C, const E: usize, const N: usize, const B: u32, const TE: usize, const TN: usize, const TB: u32> BudgetedIns
+    for Search<Budgeted<C, E, N, B, TE, TN, TB>, E, N, B>
 where
-    Budgeted<E, N, TE, TN, TB>: InsFilter<f64, E, N>,
+    Budgeted<C, E, N, B, TE, TN, TB>: InsFilter<f64, E, N, B>,
+    KalmanFilter<NavState<f64, E, N, B>, C>: InsFilter<f64, E, N, B>,
 {
     fn shares(&self) -> Result<Vec<Share>, NavError> {
         let to_ned = Geodetic::from_ecef(&self.solution().position)?.ned_to_ecef().inverse();
@@ -414,7 +457,7 @@ fn more_than_nothing(difference: Matrix3<f64>) -> Matrix3<f64> {
 ///
 /// # Errors
 ///
-/// Those of [`AnyIns::new`](super::AnyIns::new), and [`NavError::Invalid`] for a filter that isn't an EKF.
+/// Those of [`AnyIns::new`](super::AnyIns::new), and [`NavError::Invalid`] for a filter that isn't an EKF or that has states of one's own.
 pub(crate) fn budgeted(
     config: &EstimatorConfig,
     start: &StartState,
@@ -422,7 +465,6 @@ pub(crate) fn budgeted(
     truth: &Arc<TrueErrors>,
 ) -> Result<Box<dyn BudgetedIns>, NavError> {
     config.refuse_schemes()?;
-    config.refuse_chosen_blocks()?;
     if config.kind != EstimatorKind::Ekf {
         return Err(NavError::Invalid {
             what: "kind: only an `ekf` can say where its errors come from",
@@ -430,6 +472,9 @@ pub(crate) fn budgeted(
     }
     let ins_config = super::ins_config(config, start, date)?;
     let start = super::start_for(config, start)?;
+    if let Some(chosen) = config.chosen_blocks() {
+        return by_blocks::budgeted(config, chosen, &start, ins_config, truth);
+    }
     let has_two = config.baro || config.mag;
     match (config.imu_calibration, config.airspeed, has_two) {
         (false, false, false) => boxed::<0, 15>(config, &start, ins_config, truth),
@@ -441,6 +486,9 @@ pub(crate) fn budgeted(
     }
 }
 
+type OfSensors<const E: usize, const N: usize, const TE: usize, const TN: usize, const TB: u32> =
+    Budgeted<Dense<f64, Const<N>>, E, N, { blocks::STANDARD }, TE, TN, TB>;
+
 /// With as few true states as will do, because they cost the most time.
 fn boxed<const E: usize, const N: usize>(
     config: &EstimatorConfig,
@@ -449,24 +497,32 @@ fn boxed<const E: usize, const N: usize>(
     truth: &Arc<TrueErrors>,
 ) -> Result<Box<dyn BudgetedIns>, NavError>
 where
-    Budgeted<E, N, 6, 21, FEW_BLOCKS>: InsFilter<f64, E, N>,
-    Budgeted<E, N, 27, 42, ALL_BLOCKS>: InsFilter<f64, E, N>,
+    Ekf<NavState<f64, E, N>>: InsFilter<f64, E, N>,
+    OfSensors<E, N, 6, 21, FEW_BLOCKS>: InsFilter<f64, E, N>,
+    OfSensors<E, N, 27, 42, ALL_BLOCKS>: InsFilter<f64, E, N>,
 {
+    let calibration = config.calibration_sigmas();
     Ok(if config.imu_calibration || truth.has_more_than_biases() {
         Box::new(search(
             config,
             start,
-            &config.calibration_sigmas(),
+            &calibration,
             ins_config,
-            |start, calibration| Budgeted::<E, N, 27, 42, ALL_BLOCKS>::new(start, calibration, Arc::clone(truth)),
+            |start, calibration| {
+                let filter = super::ekf(start, calibration)?;
+                OfSensors::<E, N, 27, 42, ALL_BLOCKS>::new(filter, start, Arc::clone(truth))
+            },
         )?)
     } else {
         Box::new(search(
             config,
             start,
-            &config.calibration_sigmas(),
+            &calibration,
             ins_config,
-            |start, calibration| Budgeted::<E, N, 6, 21, FEW_BLOCKS>::new(start, calibration, Arc::clone(truth)),
+            |start, calibration| {
+                let filter = super::ekf(start, calibration)?;
+                OfSensors::<E, N, 6, 21, FEW_BLOCKS>::new(filter, start, Arc::clone(truth))
+            },
         )?)
     })
 }

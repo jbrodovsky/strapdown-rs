@@ -3,6 +3,9 @@
 // Says that the helpers are test code too, so that Clippy lets them unwrap.
 #![cfg(test)]
 
+use std::iter;
+use std::path::{Path, PathBuf};
+
 use strapdown::estimate::FilterError;
 use strapdown::estimate::covariance::Dense;
 use strapdown::estimate::filter::{Filter, InflateObserved, Update};
@@ -18,10 +21,14 @@ use strapdown::{
     StateBlock, Vec3, WithOutside, blocks,
 };
 use strapdown_cli::config::{BlockRole, EstimatorConfig, EstimatorKind, LateMeasurements};
+use strapdown_cli::log::{LogItem, LogWriter};
 use strapdown_cli::replay::{AnyIns, OwnBlock, OwnStates};
 use strapdown_cli::settings::EstimatorSettings;
+use strapdown_cli::simulation::{ObservabilityReport, error_budget_of_log, observability_of_log};
 use strapdown_cli::states::FilterReport;
-use strapdown_physics::{GnssErrors, ImuErrors, PrescribedMotion, Seed, SimulatedSensors, Weave};
+use strapdown_physics::{
+    GnssErrors, ImuErrors, PrescribedMotion, Seed, SensorErrors, SimulatedSensors, VehicleId, Weave,
+};
 
 const SONAR: SourceId = SourceId(1);
 /// What the distances of the sonar are multiplied by.
@@ -341,4 +348,45 @@ fn the_settings_of_the_filter_name_them() {
     assert!(!own(&with_scale(BlockRole::Estimated)).unwrap().is_considered);
     assert_eq!(own(&with_scale(BlockRole::LeftOut)), None);
     assert_eq!(own(&EstimatorConfig::new(EstimatorKind::Ekf)), None);
+}
+
+/// The log of the [`drive`], in a file with this `name`.
+fn log_of_the_drive(name: &str) -> PathBuf {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let (start, events, _) = drive();
+    let mut writer = LogWriter::create(&path).unwrap();
+    let items = events.into_iter().map(LogItem::Event);
+    for item in iter::once(LogItem::Start(start)).chain(items) {
+        writer.write(VehicleId::default(), &item).unwrap();
+    }
+    writer.finish().unwrap();
+    path
+}
+
+#[test]
+fn a_log_shows_the_scale_of_its_sonar() {
+    let log = log_of_the_drive("observed_sonar.mcap");
+    let estimators = [BlockRole::Estimated, BlockRole::Considered, BlockRole::LeftOut].map(with_scale);
+    let reports = observability_of_log(&log, None, &estimators).unwrap();
+    let scale = |report: &ObservabilityReport| {
+        let found = report.states.iter().find(|state| state.name() == "sonar scale error");
+        found.map(|state| (state.at_the_start, state.left_at_the_end()))
+    };
+    let found: Vec<_> = reports.iter().map(scale).collect();
+    let (at_the_start, left) = found[0].unwrap();
+    assert!((at_the_start - 5.0).abs() < 1e-9 && left < 0.1, "{found:?}");
+    let (_, considered) = found[1].unwrap();
+    assert!((considered / left - 1.0).abs() < 0.05, "{found:?}");
+    assert_eq!(found[2], None);
+}
+
+#[test]
+fn states_of_ones_own_have_no_budget() {
+    let log = log_of_the_drive("budgeted_sonar.mcap");
+    let every = Time::new::<strapdown::uom::si::time::second>(10.0);
+    let errors = SensorErrors::new(ImuErrors::bmi088());
+    let budget = |role| error_budget_of_log(&log, None, &[with_scale(role)], &errors, every);
+    let refusal = budget(BlockRole::Estimated).unwrap_err().to_string();
+    assert!(refusal.contains("own_states: nothing says how large"), "{refusal}");
+    assert!(budget(BlockRole::LeftOut).is_ok());
 }

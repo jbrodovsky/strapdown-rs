@@ -10,7 +10,7 @@ use strapdown_physics::Trajectory;
 
 use super::flight::Plan;
 use super::motion::Motion;
-use super::perfect::{Listener, PerfectRun, given, refuse_errors, setting, with_a_large_stack};
+use super::perfect::{Hearing, Listener, PerfectRun, refuse_errors, setting, with_a_large_stack};
 use super::{SimulationError, motion};
 use crate::config::{Date, EstimatorConfig};
 use crate::replay::{Observed, ObservingIns, observing};
@@ -351,15 +351,16 @@ pub(super) fn parts_of_the_way(
 /// An estimator in the run.
 pub(super) struct Watched {
     name: String,
-    gnss_scale: f64,
-    baro: bool,
+    hearing: Hearing,
     ins: Box<dyn ObservingIns>,
     looks: Vec<Observed>,
 }
 
 impl Listener for Watched {
     fn hear(&mut self, event: &SensorEvent) -> Result<(), NavError> {
-        given(event, self.gnss_scale, self.baro).map_or(Ok(()), |event| self.ins.handle(&event, &mut |_| {}))
+        self.hearing
+            .given(event)
+            .map_or(Ok(()), |event| self.ins.handle(&event, &mut |_| {}))
     }
 
     fn note(&mut self, _moment: Micros) -> Result<(), NavError> {
@@ -373,8 +374,7 @@ impl Watched {
     pub(super) fn new(config: &EstimatorConfig, start: &StartState, date: Option<Date>) -> Result<Self, NavError> {
         Ok(Self {
             name: config.name().to_owned(),
-            gnss_scale: config.gnss_scale,
-            baro: config.baro,
+            hearing: Hearing::new(config),
             ins: observing(config, start, date)?,
             looks: Vec::new(),
         })
@@ -384,9 +384,10 @@ impl Watched {
     pub(super) fn report(self, times: &[Micros], parts: &[(PartOfTheWay, usize)]) -> Option<ObservabilityReport> {
         let end = self.looks.last()?;
         let states: Vec<_> = end
-            .layout
-            .states()
-            .filter_map(|state| observed_state(state, &self.looks, parts))
+            .states
+            .iter()
+            .enumerate()
+            .filter_map(|(number, state)| observed_state(number, *state, &self.looks, parts))
             .collect();
         let mixture = |shares: &[f64]| {
             let mut found: Vec<_> = states
@@ -413,11 +414,16 @@ impl Watched {
     }
 }
 
-/// How well `looks` show a state, and which of the `parts` did the most for it.
-fn observed_state(state: StateRow, looks: &[Observed], parts: &[(PartOfTheWay, usize)]) -> Option<ObservedState> {
-    let before = *looks.first()?.before.get(state.index)?;
+/// How well `looks` show a state, which has this `number` in them, and which of the `parts` did the most for it.
+fn observed_state(
+    number: usize,
+    state: StateRow,
+    looks: &[Observed],
+    parts: &[(PartOfTheWay, usize)],
+) -> Option<ObservedState> {
+    let before = *looks.first()?.before.get(number)?;
     let left_after = |look: &Observed| {
-        let after = look.after.get(state.index).copied().unwrap_or(before);
+        let after = look.after.get(number).copied().unwrap_or(before);
         if before > 0.0 { after / before } else { 1.0 }
     };
     let left: Vec<_> = looks.iter().map(left_after).collect();

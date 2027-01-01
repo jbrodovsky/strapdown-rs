@@ -219,6 +219,11 @@ impl<F, P: OutsideBlock<COUNT>, const COUNT: usize> WithOutside<F, P, COUNT> {
     pub const fn new(filter: F, block: P) -> Self {
         Self { filter, block }
     }
+
+    /// The filter inside.
+    pub const fn filter(&self) -> &F {
+        &self.filter
+    }
 }
 
 impl<F: Filter, P, const COUNT: usize> Filter for WithOutside<F, P, COUNT> {

@@ -12,6 +12,23 @@ these crates start at 0.7.0.
 
 ## [Unreleased]
 
+### Added
+
+- `strapdown observe` takes a filter whose blocks `[estimator.blocks]` chooses, and `observability_of_log` also one with an
+  `OwnBlock`. So they say whether a way shows a state that somebody has added.
+- `strapdown budget` takes chosen blocks, too: it says what it costs to leave a block out, or only to consider it.
+- `WithOutside::filter` gives the filter inside.
+
+### Changed
+
+- The `Measurement` of an `OwnBlock` has to be a `CustomMeasurement` for every filter `F`, as in the example, and not only for
+  that of a replay.
+
+### Fixed
+
+- `strapdown simulate` with a filter that leaves out `accel_bias` or `gyro_bias` ended every run with "not positive definite".
+  Such a filter has no NEES for that bias now.
+
 ## [0.8.0] - 2026-12-31
 
 This release has breaking changes. [Coming from 0.7](#coming-from-07) says what to do about each.

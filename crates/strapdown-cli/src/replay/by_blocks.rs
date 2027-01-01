@@ -4,18 +4,23 @@
 //! room for all of them, in which a block that is left out is held at zero: it starts there without any uncertainty, nothing makes it
 //! uncertain and nothing corrects it. The others then get what they get in a filter that doesn't have it.
 
+use std::sync::Arc;
+
 use strapdown::estimate::covariance::{Considered, Dense};
 use strapdown::estimate::gaussian::KalmanFilter;
 use strapdown::nalgebra::{Const, Matrix3, SMatrix, SVector};
 use strapdown::{
-    AccelBiasWalk, BaroBiasWalk, BlockNoise, Estimator, GyroBiasWalk, InsConfig, InsFilter, InsNoise, MagBiasWalk,
-    MeasurementKind, MeasurementReport, NavError, NavState, Outcome, SensorEvent, SensorSample, StartState, StateBlock,
-    StateLayout, StateRow, Vec3, WindWalk, blocks,
+    AccelBiasWalk, BaroBiasWalk, BlockNoise, CalibrationSigmas, Estimator, GyroBiasWalk, InsConfig, InsFilter,
+    InsNoise, MagBiasWalk, MeasurementKind, MeasurementReport, NavError, NavState, Outcome, SensorEvent, SensorSample,
+    StartState, StateBlock, StateLayout, StateRow, Vec3, WindWalk, blocks,
 };
 
-use super::own::OwnIns;
+use super::budgeted::{Budgeted, BudgetedIns};
+use super::observing::{Observing, ObservingIns, ShowsStates};
+use super::own::{OwnIns, OwnStates};
 use super::{Search, bias_covariances_of, search};
 use crate::config::{BlockRole, CALIBRATION, ChosenBlocks, EstimatorConfig};
+use crate::scenario::TrueErrors;
 
 /// The blocks that each filter here has room for.
 const FEW: u32 = blocks::ACCEL_BIAS
@@ -34,8 +39,9 @@ pub(super) const ALL_BUT_LASTING: u32 = FEW | CALIBRATION;
 pub(super) const ALL: u32 = ALL_BUT_LASTING | blocks::GNSS_ERROR;
 
 /// An EKF of which some states are considered.
-type BlockEkf<const E: usize, const N: usize, const B: u32> =
-    KalmanFilter<NavState<f64, E, N, B>, Considered<Dense<f64, Const<N>>, Const<N>>>;
+pub(super) type BlockEkf<const E: usize, const N: usize, const B: u32> =
+    KalmanFilter<NavState<f64, E, N, B>, BlockCovariance<N>>;
+type BlockCovariance<const N: usize> = Considered<Dense<f64, Const<N>>, Const<N>>;
 type BlockSearch<const E: usize, const N: usize, const B: u32> = Search<BlockEkf<E, N, B>, E, N, B>;
 
 /// An INS with the blocks of a [`ChosenBlocks`].
@@ -73,15 +79,8 @@ impl InsByBlocks {
         settings: InsConfig,
     ) -> Result<Self, NavError> {
         let known = chosen.known;
-        let settings = InsConfig {
-            noise: noise_of(&settings.noise, config.blocks.noise(known), known),
-            ..settings
-        };
-        let own = config
-            .own_states
-            .as_ref()
-            .filter(|own| own.role() != BlockRole::LeftOut);
-        if let Some(own) = own {
+        let settings = settings_of(config, chosen, settings);
+        if let Some(own) = own_states(config) {
             return Ok(Self {
                 ins: InsWithRoom::Own(own.ins(config, chosen, start, settings)?),
                 own: own.layout(known),
@@ -145,28 +144,199 @@ impl InsByBlocks {
         }
     }
 
-    /// The report on a measurement in `event` that the filter has room for, but that one with its blocks couldn't use. `None` if it
-    /// can.
+    /// The report on a measurement in `event` that is [unused](unused).
     pub(super) fn unused(&self, event: &SensorEvent) -> Option<MeasurementReport> {
-        let (kind, degrees_of_freedom) = match &event.sample {
-            SensorSample::Airspeed(_) if !self.airspeed => (MeasurementKind::Airspeed, 1),
-            SensorSample::WaterSpeed(speed) if self.known & blocks::WATER_CURRENT == 0 => {
-                let axes = [speed.forward.is_some(), speed.right.is_some()];
-                (
-                    MeasurementKind::WaterSpeed(speed.source),
-                    axes.into_iter().map(u8::from).sum(),
-                )
-            }
-            _ => return None,
-        };
-        Some(MeasurementReport {
-            measured_at: event.measured_at,
-            kind,
-            nis: None,
-            degrees_of_freedom,
-            outcome: Outcome::Unused,
-        })
+        unused(self.known, self.airspeed, event)
     }
+}
+
+/// The report on a measurement in `event` that the filter has room for, but that one with the blocks in `known` couldn't use. `None` if
+/// it can. `airspeed` says whether the config uses an airspeed sensor.
+pub(crate) fn unused(known: u32, airspeed: bool, event: &SensorEvent) -> Option<MeasurementReport> {
+    let (kind, degrees_of_freedom) = match &event.sample {
+        SensorSample::Airspeed(_) if !airspeed => (MeasurementKind::Airspeed, 1),
+        SensorSample::WaterSpeed(speed) if known & blocks::WATER_CURRENT == 0 => {
+            let axes = [speed.forward.is_some(), speed.right.is_some()];
+            (
+                MeasurementKind::WaterSpeed(speed.source),
+                axes.into_iter().map(u8::from).sum(),
+            )
+        }
+        _ => return None,
+    };
+    Some(MeasurementReport {
+        measured_at: event.measured_at,
+        kind,
+        nis: None,
+        degrees_of_freedom,
+        outcome: Outcome::Unused,
+    })
+}
+
+/// The states of one's own that the filter of `config` knows of.
+fn own_states(config: &EstimatorConfig) -> Option<&OwnStates> {
+    let own = config.own_states.as_ref();
+    own.filter(|own| own.role() != BlockRole::LeftOut)
+}
+
+/// `settings` for a filter with the `chosen` blocks.
+pub(super) fn settings_of(config: &EstimatorConfig, chosen: ChosenBlocks, settings: InsConfig) -> InsConfig {
+    let known = chosen.known;
+    InsConfig {
+        noise: noise_of(&settings.noise, config.blocks.noise(known), known),
+        ..settings
+    }
+}
+
+/// The INS of [`InsByBlocks::new`], with what its measurements show.
+pub(super) fn observing(
+    config: &EstimatorConfig,
+    chosen: ChosenBlocks,
+    start: &StartState,
+    settings: InsConfig,
+) -> Result<Box<dyn ObservingIns>, NavError> {
+    let settings = settings_of(config, chosen, settings);
+    if let Some(own) = own_states(config) {
+        return own.observing(config, chosen, start, settings);
+    }
+    match (chosen.known & CALIBRATION != 0, chosen.known & blocks::GNSS_ERROR != 0) {
+        (false, false) => observing_around::<{ blocks::extra_states(FEW) }, { blocks::error_states(FEW) }, FEW>(
+            config, chosen, start, settings,
+        ),
+        (false, true) => {
+            observing_around::<{ blocks::extra_states(FEW_LASTING) }, { blocks::error_states(FEW_LASTING) }, FEW_LASTING>(
+                config, chosen, start, settings,
+            )
+        }
+        (true, false) => observing_around::<
+            { blocks::extra_states(ALL_BUT_LASTING) },
+            { blocks::error_states(ALL_BUT_LASTING) },
+            ALL_BUT_LASTING,
+        >(config, chosen, start, settings),
+        (true, true) => observing_around::<{ blocks::extra_states(ALL) }, { blocks::error_states(ALL) }, ALL>(
+            config, chosen, start, settings,
+        ),
+    }
+}
+
+fn observing_around<const E: usize, const N: usize, const B: u32>(
+    config: &EstimatorConfig,
+    chosen: ChosenBlocks,
+    start: &StartState,
+    settings: InsConfig,
+) -> Result<Box<dyn ObservingIns>, NavError>
+where
+    BlockEkf<E, N, B>: InsFilter<f64, E, N, B>,
+    Observing<BlockEkf<E, N, B>, E, N, B>: InsFilter<f64, E, N, B> + ShowsStates,
+{
+    let calibration = config.calibration_sigmas();
+    let ins: Search<Observing<BlockEkf<E, N, B>, E, N, B>, E, N, B> =
+        search(config, start, &calibration, settings, |start, calibration| {
+            let states = known_states(&NavState::<f64, E, N, B>::layout(), chosen.known);
+            Observing::new(filter_of(config, chosen, start, calibration)?, states)
+        })?;
+    Ok(Box::new(ins))
+}
+
+/// The INS of [`InsByBlocks::new`], with the error that it really makes if the sensors have the errors of `truth`.
+pub(super) fn budgeted(
+    config: &EstimatorConfig,
+    chosen: ChosenBlocks,
+    start: &StartState,
+    settings: InsConfig,
+    truth: &Arc<TrueErrors>,
+) -> Result<Box<dyn BudgetedIns>, NavError> {
+    if own_states(config).is_some() {
+        return Err(NavError::Invalid {
+            what: "own_states: nothing says how large the real error of such a state is, so it has no budget",
+        });
+    }
+    let maker = Budgeter {
+        config,
+        chosen,
+        start,
+        settings: settings_of(config, chosen, settings),
+        truth,
+    };
+    match (chosen.known & CALIBRATION != 0, chosen.known & blocks::GNSS_ERROR != 0) {
+        (false, false) if truth.has_more_than_biases() => maker.make::<
+            { blocks::extra_states(FEW) },
+            { blocks::error_states(FEW) },
+            FEW,
+            { blocks::extra_states(ALL) },
+            { blocks::error_states(ALL) },
+            ALL,
+        >(),
+        (false, false) => maker.make::<
+            { blocks::extra_states(FEW) },
+            { blocks::error_states(FEW) },
+            FEW,
+            { blocks::extra_states(FEW) },
+            { blocks::error_states(FEW) },
+            FEW,
+        >(),
+        (false, true) => maker.make::<
+            { blocks::extra_states(FEW_LASTING) },
+            { blocks::error_states(FEW_LASTING) },
+            FEW_LASTING,
+            { blocks::extra_states(ALL) },
+            { blocks::error_states(ALL) },
+            ALL,
+        >(),
+        (true, false) => maker.make::<
+            { blocks::extra_states(ALL_BUT_LASTING) },
+            { blocks::error_states(ALL_BUT_LASTING) },
+            ALL_BUT_LASTING,
+            { blocks::extra_states(ALL) },
+            { blocks::error_states(ALL) },
+            ALL,
+        >(),
+        (true, true) => maker.make::<
+            { blocks::extra_states(ALL) },
+            { blocks::error_states(ALL) },
+            ALL,
+            { blocks::extra_states(ALL) },
+            { blocks::error_states(ALL) },
+            ALL,
+        >(),
+    }
+}
+
+/// What [`budgeted`] makes an INS of.
+struct Budgeter<'a> {
+    config: &'a EstimatorConfig,
+    chosen: ChosenBlocks,
+    start: &'a StartState,
+    settings: InsConfig,
+    truth: &'a Arc<TrueErrors>,
+}
+
+impl Budgeter<'_> {
+    /// For a filter with room for the blocks in `B`, and a truth that has those in `TB`.
+    fn make<const E: usize, const N: usize, const B: u32, const TE: usize, const TN: usize, const TB: u32>(
+        &self,
+    ) -> Result<Box<dyn BudgetedIns>, NavError>
+    where
+        BlockEkf<E, N, B>: InsFilter<f64, E, N, B>,
+        Budgeted<BlockCovariance<N>, E, N, B, TE, TN, TB>: InsFilter<f64, E, N, B>,
+    {
+        let Self {
+            config, chosen, start, ..
+        } = *self;
+        let calibration = config.calibration_sigmas();
+        let ins: Search<Budgeted<BlockCovariance<N>, E, N, B, TE, TN, TB>, E, N, B> =
+            search(config, start, &calibration, self.settings, |start, calibration| {
+                let filter = filter_of(config, chosen, start, calibration)?;
+                Budgeted::new(filter, start, Arc::clone(self.truth))
+            })?;
+        Ok(Box::new(ins))
+    }
+}
+
+/// The states of a `layout` with room for more that a filter with the blocks in `known` has.
+pub(super) fn known_states(layout: &StateLayout, known: u32) -> Vec<StateRow> {
+    let is_known = |row: &StateRow| block_of(row).is_none_or(|block| known & block != 0);
+    layout.states().filter(is_known).collect()
 }
 
 /// The noise of a filter that knows of the blocks in `known`. What it doesn't know of doesn't change.
@@ -205,9 +375,22 @@ where
 {
     let calibration = config.calibration_sigmas();
     search(config, start, &calibration, settings, |start, calibration| {
-        let covariance = start.covariance_with_blocks::<f64, N, B>(&config.blocks.sigmas(*calibration))?;
-        in_roles(config, chosen, start, covariance, false)
+        filter_of(config, chosen, start, calibration)
     })
+}
+
+/// The filter at `start`, with the `chosen` blocks out of those in `B`.
+pub(super) fn filter_of<const E: usize, const N: usize, const B: u32>(
+    config: &EstimatorConfig,
+    chosen: ChosenBlocks,
+    start: &StartState,
+    calibration: &CalibrationSigmas,
+) -> Result<BlockEkf<E, N, B>, NavError>
+where
+    BlockEkf<E, N, B>: InsFilter<f64, E, N, B>,
+{
+    let covariance = start.covariance_with_blocks::<f64, N, B>(&config.blocks.sigmas(*calibration))?;
+    in_roles(config, chosen, start, covariance, false)
 }
 
 /// The filter at `start` with this `covariance`, with every block in its role. `considers_own` is for states that strapdown doesn't
