@@ -59,6 +59,11 @@ impl LinearizeMeasurement<StateVector> for NumberModel {}
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Point {
     Position,
+    /// A position that is off by the lasting error of the GNSS receiver.
+    GnssPosition {
+        /// Which part of today's error the receiver had when it measured, on average.
+        kept: f64,
+    },
     Velocity,
 }
 
@@ -81,6 +86,7 @@ impl GaussianMeasurement<StateVector> for PointModel {
         let arm = self.lever_arm;
         match self.shown {
             Point::Position => state.position() + state.to_plane() * arm,
+            Point::GnssPosition { kept } => state.position() + state.to_plane() * arm + state.gnss_error() * kept,
             Point::Velocity => state.velocity() + state.to_plane() * Vector2::new(-arm.y, arm.x) * state.turn_rate,
         }
     }
@@ -92,11 +98,36 @@ impl GaussianMeasurement<StateVector> for PointModel {
 
 impl LinearizeMeasurement<StateVector> for PointModel {}
 
+/// The magnetic field along the body axes, forward and right.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct FieldModel {
+    /// The Earth's field along north and east, in teslas.
+    pub(super) field: Vector2<f64>,
+    pub(super) variance: f64,
+}
+
+impl MeasurementModel<StateVector> for FieldModel {
+    type Z = Vector2<f64>;
+}
+
+impl GaussianMeasurement<StateVector> for FieldModel {
+    fn observe(&self, state: &StateVector) -> Vector2<f64> {
+        let state = PlanarState::from_vector(state);
+        state.to_plane().inverse() * self.field + Vector2::new(state.forward_mag_bias, state.right_mag_bias)
+    }
+
+    fn measurement_noise(&self, _: &StateVector) -> Matrix2<f64> {
+        Matrix2::identity() * self.variance
+    }
+}
+
+impl LinearizeMeasurement<StateVector> for FieldModel {}
+
 #[cfg(test)]
 mod tests {
     use std::vec::Vec;
 
-    use super::{NumberModel, Point, PointModel, Shown};
+    use super::{FieldModel, NumberModel, Point, PointModel, Shown};
     use crate::planar::state::{PlanarState, STATES, StateVector};
     use estimate::model::GaussianMeasurement;
     use nalgebra::{Matrix2, Vector2};
@@ -143,7 +174,7 @@ mod tests {
     /// Which states each measurement depends on, against [`PlanarConfig::observations`](crate::PlanarConfig::observations).
     #[test]
     fn each_measurement_depends_on_the_states_that_it_shows() {
-        use crate::{MeasurementKind, Observer, PlanarConfig, PlanarNavigator, TangentPlane, Vec3};
+        use crate::{MeasurementKind, Observer, PlanarConfig, PlanarMagnetometer, PlanarNavigator, TangentPlane, Vec3};
         use nalgebra::Vector3;
 
         assert_eq!(PlanarNavigator::layout().states().count(), STATES);
@@ -159,7 +190,7 @@ mod tests {
             let mut moved = state;
             moved[index] += 1e-3;
             let both = observe(&moved).into_iter().zip(observe(&state));
-            both.into_iter().any(|(after, before)| (after - before).abs() > 1e-9)
+            both.into_iter().any(|(after, before)| (after - before).abs() > 1e-10)
         };
         let number = |shown: &[Shown], state: &StateVector| {
             let read = |shown: &Shown| {
@@ -187,6 +218,9 @@ mod tests {
                 model.observe(state).iter().copied().collect::<Vec<_>>()
             };
             assert_eq!(config.observations().count(), 8);
+            config.magnetometer = Some(PlanarMagnetometer::new(Vec3::from_si(Vector3::new(2e-5, 2e-6, 4e-5))));
+            assert_eq!(config.observations().count(), 9);
+            config.gnss_error = Some(crate::BlockNoise::DEFAULT.gnss_error);
             for seen in config.observations() {
                 let observe = |state: &StateVector| match seen.observer {
                     Observer::Gyroscope => number(&[Shown::Gyro], state),
@@ -196,8 +230,15 @@ mod tests {
                         MeasurementKind::Heading(_) => number(&[Shown::Heading], state),
                         MeasurementKind::Position(_) => point(Point::Position, Vector2::zeros(), state),
                         MeasurementKind::Velocity(_) => point(Point::Velocity, Vector2::zeros(), state),
-                        MeasurementKind::GnssPosition => point(Point::Position, arm, state),
+                        MeasurementKind::GnssPosition => point(Point::GnssPosition { kept: 1.0 }, arm, state),
                         MeasurementKind::GnssVelocity => point(Point::Velocity, arm, state),
+                        MeasurementKind::MagHeading => {
+                            let model = FieldModel {
+                                field: Vector2::new(2e-5, 2e-6),
+                                variance: 1.0,
+                            };
+                            model.observe(state).iter().copied().collect()
+                        }
                         other => panic!("{other:?} has no model here"),
                     },
                 };
@@ -212,7 +253,9 @@ mod tests {
     /// The names of the states, against the fields that the numbers go to.
     #[test]
     fn each_state_is_where_the_list_says() {
-        use crate::StateBlock::{AccelBias, GyroBias, Heading, Position, SpeedChange, TurnRate, Velocity};
+        use crate::StateBlock::{
+            AccelBias, GnssError, GyroBias, Heading, MagBias, Position, SpeedChange, TurnRate, Velocity,
+        };
 
         let state = PlanarState::from_vector(&StateVector::from_fn(|row, _| row as f64));
         for row in crate::PlanarNavigator::layout().states() {
@@ -228,6 +271,10 @@ mod tests {
                 (GyroBias, _) => state.gyro_bias,
                 (AccelBias, "forward") => state.forward_bias,
                 (AccelBias, "right") => state.right_bias,
+                (MagBias, "forward") => state.forward_mag_bias,
+                (MagBias, "right") => state.right_mag_bias,
+                (GnssError, "north") => state.gnss_north,
+                (GnssError, "east") => state.gnss_east,
                 other => panic!("{other:?}"),
             };
             assert_eq!(found, row.index as f64, "{row:?}");

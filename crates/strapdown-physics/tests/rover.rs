@@ -11,13 +11,14 @@ use strapdown::nalgebra::{Rotation2, Vector2, Vector3};
 use strapdown::uom::si::f64::{Acceleration, Angle, AngularVelocity, Length, MagneticFluxDensity, Time, Velocity};
 use strapdown::uom::si::{acceleration, angle, angular_velocity, length, magnetic_flux_density, time, velocity};
 use strapdown::{
-    AccelBiasWalk, DifferentialDrive, Estimator, Geodetic, GyroBiasWalk, LatitudeLongitude, MagneticField,
-    MeasurementReport, Micros, Motion, NavError, NavState15, Ned, Outcome, PlanarConfig, PlanarNavigator, PlanarPose,
-    PlanarStart, Plant, SensorEvent, SensorSample, SensorSource, SourceId, TangentPlane, Vec3, WheelRates, mechanize,
+    AccelBiasWalk, DifferentialDrive, Estimator, GaussMarkov, Geodetic, GyroBiasWalk, LatitudeLongitude, MagneticField,
+    MeasurementReport, Micros, Motion, NavError, NavState15, Ned, Outcome, PlanarConfig, PlanarMagnetometer,
+    PlanarNavigator, PlanarPose, PlanarStart, Plant, SensorEvent, SensorSample, SensorSource, SourceId, TangentPlane,
+    Vec3, WheelRates, mechanize,
 };
 use strapdown_physics::{
-    DifferentialRover, ImuErrors, MagErrors, OdometryErrors, PoseErrors, RoverConfig, Seed, SensorErrors, SensorSuite,
-    SimulatedPlant,
+    DifferentialRover, GnssErrors, GnssLastingErrors, ImuErrors, MagErrors, OdometryErrors, PoseErrors, RoverConfig,
+    Seed, SensorErrors, SensorSuite, SimulatedPlant,
 };
 
 const WHEELS: SourceId = SourceId(1);
@@ -53,8 +54,16 @@ fn drive() -> DifferentialDrive {
     DifferentialDrive::new(meters(0.033), meters(0.16)).unwrap()
 }
 
+/// The Earth's field at about 45 degrees north.
+fn field() -> Vec3<Ned, MagneticField> {
+    Vec3::north_east_down::<magnetic_flux_density::microtesla>(20.0, 2.0, 45.0)
+}
+
 fn rover(errors: &SensorErrors, has_imu: bool, seed: u64) -> DifferentialRover {
-    let config = RoverConfig::new(plane(), drive());
+    let config = RoverConfig {
+        magnetic_field: Some(field()),
+        ..RoverConfig::new(plane(), drive())
+    };
     let config = RoverConfig {
         imu_interval: config.imu_interval.filter(|_| has_imu),
         ..config
@@ -215,7 +224,7 @@ fn a_perfect_imu_leads_to_where_the_robot_is() {
     assert!((state.velocity - truth.velocity).norm() < speed(1e-3));
 }
 
-/// A magnetometer without errors, and a field of 20 uT north, 2 uT east and 45 uT down.
+/// A magnetometer without errors, and the [`field`].
 fn compass() -> (SensorErrors, Vec3<Ned, MagneticField>) {
     let microteslas = MagneticFluxDensity::new::<magnetic_flux_density::microtesla>;
     let mag = MagErrors {
@@ -231,8 +240,7 @@ fn compass() -> (SensorErrors, Vec3<Ned, MagneticField>) {
         mag: Some(mag),
         ..SensorErrors::new(ImuErrors::perfect())
     };
-    let field = Vec3::north_east_down::<magnetic_flux_density::microtesla>(20.0, 2.0, 45.0);
-    (errors, field)
+    (errors, field())
 }
 
 #[test]
@@ -463,6 +471,8 @@ struct Score {
     velocity: f64,
     /// The root of the mean squared position error at the end, in metres.
     metres: f64,
+    /// The same for the heading, in degrees.
+    degrees: f64,
     /// The mean of the NIS of the fixes for each degree of freedom.
     nis: f64,
     /// The share of the fixes that were rejected.
@@ -480,14 +490,25 @@ fn start() -> PlanarStart {
     }
 }
 
-/// Drives `RUNS` robots for a minute and compares each navigator with the truth at the end.
+/// Drives `RUNS` robots for a minute and compares each navigator with the truth at the end. It uses a magnetometer if there is
+/// one.
 fn score(errors: &SensorErrors, has_imu: bool) -> Score {
+    score_with(errors, has_imu, None)
+}
+
+/// The same for a navigator that is told of this lasting error of its GNSS receiver.
+fn score_with(errors: &SensorErrors, has_imu: bool, gnss_error: Option<GaussMarkov<Length>>) -> Score {
     let mut score = Score::default();
     let (mut fixes, mut rejected) = (0.0, 0.0);
     let runs = RUNS as f64;
+    let config = PlanarConfig {
+        magnetometer: errors.mag.map(|_| PlanarMagnetometer::new(field())),
+        gnss_error,
+        ..PlanarConfig::new(plane())
+    };
     for seed in 0..RUNS {
         let mut rover = rover(errors, has_imu, seed);
-        let mut navigator = PlanarNavigator::new(PlanarConfig::new(plane()), start()).unwrap();
+        let mut navigator = PlanarNavigator::new(config, start()).unwrap();
         for now in ticks(60) {
             rover
                 .command(&command(Micros(now.0.saturating_add(seed.saturating_mul(1_000_003)))))
@@ -519,8 +540,10 @@ fn score(errors: &SensorErrors, has_imu: bool) -> Score {
         score.velocity += squares(velocity, solution.velocity_covariance.si()) / runs;
         score.heading += turn * turn / solution.attitude_covariance.si()[(2, 2)] / runs;
         score.metres += position.xy().norm_squared() / runs;
+        score.degrees += turn.to_degrees().powi(2) / runs;
     }
     score.metres = score.metres.sqrt();
+    score.degrees = score.degrees.sqrt();
     score.nis /= f64::max(fixes, 1.0);
     score.rejected = rejected / f64::max(fixes, 1.0);
     score
@@ -600,4 +623,57 @@ fn late_visual_odometry_beside_an_imu_is_as_good_as_on_time() {
     let [late, on_time] = [visual_odometry(), on_time].map(|camera| score(&sensors([Some(camera), None], None), true));
     assert!(late.metres < 1.2 * on_time.metres, "{late:?}, {on_time:?}");
     assert!(late.position < SUREST && late.heading < SUREST, "{late:?}");
+}
+
+/// Wheels alone lose the heading. A magnetometer holds it, although nobody knows its bias exactly.
+#[test]
+fn a_magnetometer_holds_the_heading() {
+    let microteslas = MagneticFluxDensity::new::<magnetic_flux_density::microtesla>;
+    let mag = MagErrors {
+        noise: microteslas(0.5),
+        bias: microteslas(1.0),
+        bias_time_constant: Time::new::<time::second>(1_000.0),
+        interval: Micros(20_000),
+        ..compass().0.mag.unwrap()
+    };
+    let wheels = sensors([Some(wheels()), None], None);
+    let with_compass = SensorErrors {
+        mag: Some(mag),
+        ..wheels
+    };
+    let [without, with] = [wheels, with_compass].map(|errors| score(&errors, false));
+    println!("{without:?}\n{with:?}");
+    assert!(with.degrees < 0.5 * without.degrees, "{without:?}, {with:?}");
+    assert!(with.position < SUREST && with.heading < SUREST, "{with:?}");
+    assert!(with.rejected < 0.002, "{with:?}");
+}
+
+/// Every fix of a minute is off by about the same. The navigator has to know that, or else it is far too sure.
+#[test]
+fn a_receiver_with_a_lasting_error_is_as_wrong_as_the_navigator_says() {
+    let time_constant = Time::new::<time::second>(300.0);
+    let lasting = GnssLastingErrors {
+        position_ned: [meters(1.5); 3],
+        position_time_constant: time_constant,
+        velocity_ned: [speed(0.0); 3],
+        velocity_time_constant: time_constant,
+    };
+    let receiver = GnssErrors {
+        position_ned: [meters(0.5); 3],
+        lasting: Some(lasting),
+        interval: Micros(200_000),
+        ..GnssErrors::zed_f9p_rtk()
+    };
+    let errors = SensorErrors {
+        gnss: Some(receiver),
+        ..sensors([Some(wheels()), None], None)
+    };
+    let told = GaussMarkov {
+        deviation: meters(1.5),
+        time_constant,
+    };
+    let [without, with] = [None, Some(told)].map(|error| score_with(&errors, false, error));
+    println!("{without:?}\n{with:?}");
+    assert!(without.position > 10.0, "{without:?}");
+    assert!(with.position < SUREST && with.heading < SUREST, "{with:?}");
 }

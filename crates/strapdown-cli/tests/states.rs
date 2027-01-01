@@ -216,7 +216,7 @@ fn a_scenario_names_the_sensors_that_an_estimator_counts_on_in_vain() {
 
 #[test]
 fn the_command_describes_the_navigators_that_no_config_has() {
-    for (navigator, count, measurement) in [("local", 16, "range"), ("planar", 11, "odometry")] {
+    for (navigator, count, measurement) in [("local", 16, "range"), ("planar", 15, "mag_heading")] {
         let output = strapdown(&["states", "--navigator", navigator]).unwrap();
         let text = String::from_utf8(output.stdout).unwrap();
         assert!(text.starts_with(&format!("{navigator}: {count} states\n")), "{text}");

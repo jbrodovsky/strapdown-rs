@@ -16,6 +16,7 @@ goes on moving about as it did. **Every sensor only corrects that**, each with w
 | turn rate and acceleration | an IMU | `Imu` |
 | position | motion capture, a tag of known place, GNSS | `Position`, `Gnss` |
 | heading | motion capture, a tag of known place | `Heading` |
+| the magnetic field | a [magnetometer](#a-magnetometer-for-the-heading) | `Mag` |
 | velocity over the ground | GNSS, radar | `Velocity`, `Gnss` |
 
 You need one of the first two rows, or positions and headings that both come often, as from motion capture. All else is up to
@@ -46,8 +47,9 @@ your sensor doesn't measure as `None`.
 
 ## Theory
 
-The state has eleven numbers: the position $p$ on the plane, the heading $\psi$, the velocity $u$ ahead and to the right, the
-turn rate $r$, how fast $u$ changes, $a$, and the biases of a gyroscope and two accelerometers. With $R(\psi)$ from the axes
+The state has fifteen numbers: the position $p$ on the plane, the heading $\psi$, the velocity $u$ ahead and to the right, the
+turn rate $r$, how fast $u$ changes, $a$, the biases of a gyroscope and two accelerometers, those of a magnetometer ahead and to the right,
+and the lasting error of a GNSS receiver to the north and to the east. With $R(\psi)$ from the axes
 of the vehicle to north and east:
 
 $$
@@ -142,6 +144,66 @@ Error of the speed in cm/s with poses alone, by the time between them:
 ```
 
 ![The error of the speed grows with the time between poses, and is about three times as large with poses that are good to 3 cm](../figures/flat_ground_poses.svg)
+
+## A magnetometer for the heading
+
+Without fixes, the heading of a robot drifts, and that is what costs it its position. Outdoors, a magnetometer holds the
+heading. Say what the Earth's field is at that place, which the World Magnetic Model knows:
+
+```rust
+let field = Vec3::north_east_down::<microtesla>(20.0, 2.0, 45.0);
+let config = PlanarConfig {
+    magnetometer: Some(PlanarMagnetometer::new(field)),
+    ..PlanarConfig::new(plane)
+};
+```
+
+The navigator estimates the bias of the magnetometer, too. It can tell the bias from the heading once the robot has turned. Over
+60 simulated runs of a minute each, with wheels that are typically off by 0.5% and a magnetometer that is off by 1 uT, the
+typical error at the end was:
+
+| Sensors | position (cm) | heading (deg) |
+|---|---|---|
+| wheels | 28.9 | 2.58 |
+| wheels and a magnetometer | 7.1 | 0.60 |
+
+The test `a_magnetometer_holds_the_heading` in `strapdown-physics` runs this. These errors fit what the navigator states.
+
+- **It is for the outdoors.** Steel in a building or under the road turns the field by any angle, and the simulation has none
+  of that. The navigator rejects a sample that is far off, however often it comes, and believes one that is only a little off.
+- **On a slope of 3 degrees, the heading can be off by 7.** The navigator takes the ground to be level, and the field mostly
+  points down.
+- **The start has to be right within about 60 degrees**, and `heading_sigma` has to say how far off it may be.
+
+## A GNSS receiver whose error lasts
+
+What the ionosphere and reflected signals do to a position stays about the same for minutes. A navigator that takes it for noise
+averages fix after fix, believes its position to be good to centimetres, and follows the error of the receiver. So say how large
+that error is and how long it lasts:
+
+```rust
+let config = PlanarConfig {
+    gnss_error: Some(GaussMarkov {
+        deviation: Length::new::<meter>(1.5),
+        time_constant: Time::new::<second>(300.0),
+    }),
+    ..PlanarConfig::new(plane)
+};
+```
+
+This is from 60 simulated runs of a minute with wheels and such a receiver. They start at a place that is known to 1 cm. The last
+column is the mean of the squared error over its stated variance, which should be 1:
+
+| The navigator | position (cm) | error against what is stated |
+|---|---|---|
+| isn't told of the lasting error | 120 | 62 |
+| is told | 16 | 0.67 |
+
+The test `a_receiver_with_a_lasting_error_is_as_wrong_as_the_navigator_says` in `strapdown-physics` runs this.
+
+- **Fixes alone can't tell the error from the position.** The navigator then states about the deviation of the lasting error, however
+  many fixes come. A tag, motion capture or a well-known start can, and the position is then as good as that.
+- **The deviation has to be less than what the receiver states of a fix**, because a receiver states all of its error.
 
 ## Wheels that slip
 

@@ -4,12 +4,12 @@ use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::SMatrix;
 use strapdown::uom::si::f64::Length;
 use strapdown::{
-    AngularRate, Body, CascadedIns, Covariance, Estimator, FederatedIns, FederationConfig, HeardBy, Ins, InsConfig,
-    KnownSolution, LastingGnssError, LinearAcceleration, MeasurementReport, Micros, NavError, NavSolution, NavState15,
-    Sensor, SensorEvent, SourceId, Stage, StartState,
+    AngularRate, Body, CascadedIns, Covariance, Estimator, FederatedIns, FederationConfig, HeardBy, Ins, KnownSolution,
+    LinearAcceleration, MeasurementReport, Micros, NavError, NavSolution, NavState15, Sensor, SensorEvent, SourceId,
+    Stage, StartState,
 };
 
-use super::{AnyIns, ekf, receiver, with_scaled_fix};
+use super::{AnyIns, ekf, receiver, with_more_receivers, with_scaled_fix};
 use crate::config::{Date, EstimatorConfig, Scheme};
 use crate::scenario::MOST_RECEIVERS;
 
@@ -106,6 +106,18 @@ impl AnyScheme {
         }
     }
 
+    /// Since when the estimator of this receiver, counted from 0, has been left out. `None` if it hasn't been, or if there is no such receiver.
+    /// Only a [federated](Scheme::Federated) INS leaves one out.
+    ///
+    /// Most often, the receiver contradicts the others. But its estimator is also left out if it can't process a sample of the IMU that
+    /// another one can, or if its solution isn't finite. So this alone doesn't show that the receiver is at fault.
+    pub fn left_out_since(&self, receiver: u8) -> Option<Micros> {
+        match &self.navigators {
+            Navigators::Federated(ins) => ins.left_out_since(usize::from(receiver)),
+            Navigators::Single(_) | Navigators::Cascaded(_) => None,
+        }
+    }
+
     /// The covariances of the biases of the accelerometer and the gyroscope, as [`AnyIns::bias_covariances`] has them.
     /// `None` for a [federated](Scheme::Federated) INS, whose biases are an average that states no uncertainty.
     pub fn bias_covariances(&self) -> Option<(Covariance<Body, LinearAcceleration>, Covariance<Body, AngularRate>)> {
@@ -129,11 +141,8 @@ fn federated(config: &EstimatorConfig, start: &StartState, date: Option<Date>) -
 
 fn cascaded(config: &EstimatorConfig, start: &StartState, date: Option<Date>) -> Result<Cascade, NavError> {
     let first = AnyIns::new(config, start, date)?;
-    let settings = InsConfig {
-        // The solution of the first one has it already.
-        lasting_gnss_error: LastingGnssError::NONE,
-        ..config.ins_config()?
-    };
+    // The second one has receivers of its own, so the lasting error counts there, too.
+    let settings = with_more_receivers(config.ins_config()?);
     let second = Ins::with_custom(ekf(start, &config.calibration_sigmas())?, start.time, settings)?;
     CascadedIns::new(first, second, stage_of as Stages, FIRST_INS, CASCADE_INTERVAL)
 }
@@ -292,6 +301,74 @@ mod tests {
                     "{scheme:?} {sources:?}"
                 );
             }
+        }
+    }
+
+    /// No filter can average it away, however many fixes come.
+    #[test]
+    fn each_scheme_states_the_lasting_error() {
+        for scheme in [Scheme::Single, Scheme::Federated, Scheme::Cascaded] {
+            let config = EstimatorConfig {
+                scheme,
+                gnss_lasting_error_ned_m: Some([3.0; 3]),
+                ..EstimatorConfig::new(EstimatorKind::Ekf)
+            };
+            let mut estimator = AnyScheme::new(&config, &start(), None).unwrap();
+            for event in events(&[0, 1, 2], 0.5) {
+                estimator.handle(&event, &mut |_| {}).unwrap();
+            }
+            let stated = estimator.solution().position_covariance.si().diagonal();
+            // Those of a federation are independent, so their average is off by less.
+            let least = if scheme == Scheme::Federated { 3.0 } else { 9.0 };
+            assert!(stated.iter().all(|variance| *variance > least), "{scheme:?}: {stated}");
+        }
+    }
+
+    /// Without a setting, it is what each receiver states of its fixes.
+    #[test]
+    fn each_scheme_takes_the_lasting_error_from_its_receivers() {
+        for scheme in [Scheme::Single, Scheme::Federated, Scheme::Cascaded] {
+            let (_, stated) = end(scheme, 1.0, &events(&[0, 1, 2], 0.5));
+            let least = if scheme == Scheme::Federated { 0.07 } else { 0.21 };
+            let stated = stated.diagonal();
+            assert!(stated.iter().all(|variance| *variance > least), "{scheme:?}: {stated}");
+        }
+    }
+
+    /// A map is off by another amount each time.
+    #[test]
+    fn the_second_ins_of_a_cascade_takes_no_lasting_error_from_a_map() {
+        let (_, stated) = end(Scheme::Cascaded, 1.0, &events(&[7], 0.5));
+        assert!(stated.diagonal().iter().all(|variance| *variance < 0.1), "{stated}");
+    }
+
+    /// Receiver 2 moves away to the east by 0.3 m in every second, and its velocity says so, too. Each fix fits the last.
+    #[test]
+    fn a_federation_says_which_receiver_it_left_out_and_since_when() {
+        let speed = Vec3::north_east_down::<velocity::meter_per_second>(0.0, 0.3, 0.0);
+        let drifting = events(&[0, 1, 2], 0.1).into_iter().map(|mut event| {
+            match &mut event.sample {
+                SensorSample::Position(fix) if fix.source == SourceId(2) => {
+                    fix.position = fix.position + place().ned_to_ecef() * (speed * event.measured_at.as_time());
+                }
+                SensorSample::Velocity(fix) if fix.source == SourceId(2) => fix.velocity = speed,
+                _ => {}
+            }
+            event
+        });
+        let drifting: Vec<_> = drifting.collect();
+        for scheme in [Scheme::Single, Scheme::Federated, Scheme::Cascaded] {
+            let config = EstimatorConfig {
+                scheme,
+                ..EstimatorConfig::new(EstimatorKind::Ekf)
+            };
+            let mut estimator = AnyScheme::new(&config, &start(), None).unwrap();
+            for event in &drifting {
+                estimator.handle(event, &mut |_| {}).unwrap();
+            }
+            let left_out = [0, 1, 2, 3].map(|receiver| estimator.left_out_since(receiver));
+            assert_eq!(left_out[2].is_some(), scheme == Scheme::Federated, "{left_out:?}");
+            assert_eq!([left_out[0], left_out[1], left_out[3]], [None; 3]);
         }
     }
 

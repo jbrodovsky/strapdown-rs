@@ -186,8 +186,9 @@ mod tests {
     use estimate::manifold::Manifold;
     use estimate::model::{GaussianMeasurement, LinearizeMeasurement};
     use nalgebra::{Const, Matrix3, SMatrix, SVector, UnitQuaternion, Vector3};
-    use uom::si::f64::Length;
+    use uom::si::f64::{Length, Velocity};
     use uom::si::length::meter;
+    use uom::si::velocity::meter_per_second;
 
     use super::{GroundModel, Number, NumberModel, Point, PointModel, State};
     use crate::{Rot, Vec3};
@@ -290,7 +291,7 @@ mod tests {
     #[test]
     fn each_measurement_depends_on_the_states_that_it_shows() {
         use crate::layout::tests::{assert_shows, some_noise};
-        use crate::{LocalConfig, LocalNavigator, MeasurementKind, Observer};
+        use crate::{BodySpeedModel, LocalConfig, LocalNavigator, MeasurementKind, Observer};
 
         assert_eq!(LocalNavigator::layout().states().count(), 16);
         let config = LocalConfig::new(some_noise());
@@ -315,13 +316,18 @@ mod tests {
                 Observer::Measurement(MeasurementKind::Range) => {
                     assert_shows(name, states, &number(Number::Range { floor: 0.0 }));
                 }
+                Observer::Measurement(MeasurementKind::Odometry(_)) => {
+                    let sigma = Velocity::new::<meter_per_second>(0.1);
+                    let model = BodySpeedModel::forward(sigma).unwrap();
+                    assert_shows(name, states, &model.observation_jacobian(&state).unwrap());
+                }
                 other => panic!("{other:?} has no model here"),
             }
         }
         let without_floor = LocalConfig { floor: None, ..config };
         assert_eq!(
             (config.observations().count(), without_floor.observations().count()),
-            (5, 4)
+            (6, 5)
         );
     }
 }

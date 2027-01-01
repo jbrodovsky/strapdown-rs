@@ -500,6 +500,60 @@ fn a_velocity_is_that_of_its_lever_arm() {
     assert!(velocity.si().norm() < 1e-6, "{velocity:?}");
 }
 
+/// Speeds forward and to the right, in m/s, known to 1 cm/s.
+fn odometry(forward: f64, right: f64) -> SensorSample {
+    let reading = |speed| {
+        Some(Reading {
+            value: Velocity::new::<velocity::meter_per_second>(speed),
+            sigma: Velocity::new::<velocity::centimeter_per_second>(1.0),
+        })
+    };
+    SensorSample::Odometry(OdometrySample {
+        source: SOURCE,
+        forward: reading(forward),
+        right: reading(right),
+        turn_rate: None,
+    })
+}
+
+#[test]
+fn odometry_shows_the_speeds_along_the_axes_of_the_vehicle() {
+    // It points east, so forward is east, and right is south.
+    let mut navigator = LocalNavigator::new(LocalConfig::new(noise()), start_with(90.0)).unwrap();
+    stand_until(&mut navigator, after(25));
+    let told = handle(&mut navigator, &event(after(25), odometry(0.2, -0.1)));
+    let accepted = (after(25), MeasurementKind::Odometry(SOURCE), Outcome::Accepted);
+    assert_eq!(told, [accepted, accepted]);
+    let velocity = *navigator.state().velocity.si();
+    assert!((velocity - Vector3::new(0.1, 0.2, 0.0)).norm() < 0.01, "{velocity}");
+}
+
+#[test]
+fn a_speed_that_cannot_be_is_rejected_and_the_other_one_fused() {
+    let mut navigator = navigator();
+    stand_until(&mut navigator, after(25));
+    let told = handle(&mut navigator, &event(after(25), odometry(30.0, 0.0)));
+    let outcomes: Vec<_> = told.iter().map(|(_, _, outcome)| *outcome).collect();
+    assert_eq!(outcomes, [Outcome::Rejected, Outcome::Accepted]);
+}
+
+/// The drift of a minute without anything that shows the position.
+#[test]
+fn with_odometry_it_knows_its_place_for_longer() {
+    let uncertain = |has_odometry| {
+        let mut navigator = navigator();
+        for step in 1..=15_000 {
+            handle(&mut navigator, &imu(after(step)));
+            if has_odometry && step % 10 == 0 {
+                handle(&mut navigator, &event(after(step), odometry(0.0, 0.0)));
+            }
+        }
+        navigator.covariance()[(0, 0)].sqrt()
+    };
+    let (with, without) = (uncertain(true), uncertain(false));
+    assert!(with < 0.2 && without > 10.0, "{with} m, {without} m");
+}
+
 #[test]
 fn a_heading_is_fused_the_short_way_round() {
     let mut navigator = LocalNavigator::new(LocalConfig::new(noise()), start_with(179.0)).unwrap();
@@ -784,19 +838,23 @@ fn a_gnss_fix_is_refused_and_what_cannot_help_is_unused() {
         dynamic_pressure: Pressure::new::<pressure::pascal>(100.0),
         sigma: Pressure::new::<pressure::pascal>(2.0),
     });
-    let odometry = SensorSample::Odometry(OdometrySample {
-        source: SOURCE,
-        forward: Some(Reading {
-            value: Velocity::default(),
-            sigma: Velocity::new::<velocity::meter_per_second>(0.1),
-        }),
-        right: None,
-        turn_rate: None,
-    });
+    // The gyroscope measures the turn rate already, so nobody looks at how sure this one is.
+    let turn_known_to = |sigma| {
+        SensorSample::Odometry(OdometrySample {
+            source: SOURCE,
+            forward: None,
+            right: None,
+            turn_rate: Some(Reading {
+                value: AngularVelocity::default(),
+                sigma: AngularVelocity::new::<angular_velocity::radian_per_second>(sigma),
+            }),
+        })
+    };
     for (sample, kind) in [
         (mag, MeasurementKind::MagHeading),
         (airspeed, MeasurementKind::Airspeed),
-        (odometry, MeasurementKind::Odometry(SOURCE)),
+        (turn_known_to(0.1), MeasurementKind::Odometry(SOURCE)),
+        (turn_known_to(0.0), MeasurementKind::Odometry(SOURCE)),
     ] {
         assert_eq!(
             handle(&mut navigator, &event(STEP, sample)),
@@ -929,6 +987,7 @@ fn with_all_sensors(late: u64) -> (LocalNavigator, Vec<Told>) {
             told.extend(handle(&mut navigator, &event(end, baro(545.0))));
         }
         if step % 5 == 0 {
+            on_its_way.push(event(end, odometry(0.0, 0.0)));
             on_its_way.push(event(end, heading(0.7 * Micros(end).as_seconds().to_degrees())));
             // In between two samples, and one of them is wrong.
             let off = if step == 200 { 3.0 } else { 0.0 };
