@@ -590,7 +590,7 @@ pub(crate) const fn receiver(sensor: Sensor) -> Option<u8> {
 }
 
 /// `settings` for an INS that may hear only the other [receivers](receiver), and so takes what lasts of their errors from what they state.
-fn with_more_receivers(settings: InsConfig) -> InsConfig {
+const fn with_more_receivers(settings: InsConfig) -> InsConfig {
     let lasting_gnss_error = match settings.lasting_gnss_error {
         LastingGnssError::AsStated => LastingGnssError::AsStatedByMore([SourceId(1), SourceId(2)]),
         other => other,
