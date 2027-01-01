@@ -18,6 +18,8 @@ these crates start at 0.7.0.
   `OwnBlock`. So they say whether a way shows a state that somebody has added.
 - `strapdown budget` takes chosen blocks, too: it says what it costs to leave a block out, or only to consider it.
 - `WithOutside::filter` gives the filter inside.
+- `stated_covariance` of `PositionModel` and `GroundPositionModel` is what the receiver states, whatever the filter makes of that. An
+  error budget takes it for the noise of a receiver of which nothing else is known.
 
 ### Changed
 

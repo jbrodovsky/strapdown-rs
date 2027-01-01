@@ -109,6 +109,25 @@ fn a_log_has_the_budget_of_its_scenario() {
     }
 }
 
+/// What a filter assumes of a receiver doesn't change the receiver. The fixes of the drive state their errors as they are.
+#[test]
+fn a_receiver_that_only_states_its_noise_has_the_budget_of_one_whose_noise_is_known() {
+    let blocks = "baro = true, blocks = { gnss_error = { deviation_m = 0.9, time_constant_s = 60.0 } }";
+    let scenario = Scenario::from_toml(&DRIVE.replace("baro = true", blocks)).unwrap();
+    let log = log_of(&scenario, "stated");
+    let known = errors_of_the_drive();
+    let only_stated = SensorErrors { gnss: None, ..known };
+    let noise_at_the_end = |errors: &SensorErrors| {
+        let every = Time::new::<time::second>(10.0);
+        let budget = error_budget_of_log(&log, None, &scenario.estimator, errors, every).unwrap();
+        let end = budget[0].moments.last().unwrap();
+        let share = end.sources.iter().find(|share| share.source == "GNSS position noise");
+        share.unwrap().parts.horizontal * end.deviations.horizontal.powi(2)
+    };
+    let (known, stated) = (noise_at_the_end(&known), noise_at_the_end(&only_stated));
+    assert!((stated / known - 1.0).abs() < 1e-3, "{stated} and {known} m²");
+}
+
 #[test]
 fn what_no_analysis_can_do_is_refused() {
     let scenario = Scenario::from_toml(DRIVE).unwrap();

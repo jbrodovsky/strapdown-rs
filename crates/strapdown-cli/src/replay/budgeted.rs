@@ -316,8 +316,11 @@ macro_rules! updates {
 }
 
 updates! {
-    PositionModel, 3: "GNSS position noise", |truth, state, model: &_, told| (*model, fix_noise(truth, state, 0, told));
-    GroundPositionModel, 2: "GNSS position noise", |truth, _, model: &_, told| (*model, ground_noise(truth, 0, told));
+    PositionModel, 3: "GNSS position noise", |truth, state, model: &PositionModel<f64>, _| (*model, position_noise(truth, state, model));
+    GroundPositionModel, 2: "GNSS position noise", |truth, _, model: &GroundPositionModel<f64>, _| {
+        let told = model.stated_covariance().si().fixed_view::<2, 2>(0, 0).into_owned();
+        (*model, ground_noise(truth, 0, told))
+    };
     VelocityModel, 3: "GNSS velocity noise", |truth, state, model: &_, told| (*model, fix_noise(truth, state, 1, told));
     GroundVelocityModel, 2: "GNSS velocity noise", |truth, _, model: &_, told| (*model, ground_noise(truth, 1, told));
     BaroModel, 1: "barometer noise", as_told;
@@ -343,11 +346,29 @@ fn fix_noise<const TE: usize, const TN: usize, const TB: u32>(
     told: Matrix3<f64>,
 ) -> Matrix3<f64> {
     let variances = truth.fix.as_ref().and_then(|fix| fix.get(which));
-    let along_ned = variances.zip(Geodetic::from_ecef(&state.position).ok());
-    along_ned.map_or(told, |(variances, place)| {
-        let turn = place.ned_to_ecef().raw().to_rotation_matrix().into_inner();
-        turn * Matrix3::from_diagonal(variances) * turn.transpose()
-    })
+    let real = variances.and_then(|variances| along_ecef(state, &Matrix3::from_diagonal(variances)));
+    real.unwrap_or(told)
+}
+
+/// The real noise of the `model` of a position. If only the receiver knows it, it is as large as that states. The covariance with which
+/// the filter fuses it depends on what the filter assumes, and no sensor changes by that.
+fn position_noise<const TE: usize, const TN: usize, const TB: u32>(
+    truth: &TrueErrors,
+    state: &NavState<f64, TE, TN, TB>,
+    model: &PositionModel<f64>,
+) -> Matrix3<f64> {
+    let stated = model.stated_covariance().si();
+    fix_noise(truth, state, 0, along_ecef(state, stated).unwrap_or(*stated))
+}
+
+/// A `covariance` along north, east and down, along the axes of the Earth. `None` if the `state` has no place on it.
+fn along_ecef<const TE: usize, const TN: usize, const TB: u32>(
+    state: &NavState<f64, TE, TN, TB>,
+    covariance: &Matrix3<f64>,
+) -> Option<Matrix3<f64>> {
+    let place = Geodetic::from_ecef(&state.position).ok()?;
+    let turn = place.ned_to_ecef().raw().to_rotation_matrix().into_inner();
+    Some(turn * covariance * turn.transpose())
 }
 
 /// As [`fix_noise`], along north and east.

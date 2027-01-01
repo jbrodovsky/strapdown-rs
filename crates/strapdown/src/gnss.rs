@@ -303,6 +303,7 @@ pub struct PositionModel<T: RealField + Copy> {
     lever_arm: Arm,
     /// The covariance of the measured position, in m^2, along the Earth-fixed axes.
     noise: Matrix3<T>,
+    stated: Covariance<Ned, Position>,
 }
 
 impl<T: RealField + Copy> PositionModel<T> {
@@ -335,7 +336,20 @@ impl<T: RealField + Copy> PositionModel<T> {
         Ok(Self {
             lever_arm,
             noise: ned_covariance_in_ecef(position, covariance)?.si().map(narrow),
+            stated: *covariance,
         })
+    }
+
+    /// The same model of a position that its source states to be this uncertain. An [`Ins`](crate::Ins) may fuse it with another covariance,
+    /// because it knows more of the errors.
+    pub(crate) const fn stated_as(mut self, covariance: Covariance<Ned, Position>) -> Self {
+        self.stated = covariance;
+        self
+    }
+
+    /// How uncertain the position is as its source states it, whatever a filter makes of that.
+    pub const fn stated_covariance(&self) -> &Covariance<Ned, Position> {
+        &self.stated
     }
 }
 
@@ -352,6 +366,7 @@ pub struct GroundPositionModel<T: RealField + Copy> {
     north_east: Matrix2x3<f64>,
     /// The covariance of the measured place, in m^2, along north and east.
     noise: Matrix2<T>,
+    stated: Covariance<Ned, Position>,
 }
 
 impl<T: RealField + Copy> GroundPositionModel<T> {
@@ -372,7 +387,19 @@ impl<T: RealField + Copy> GroundPositionModel<T> {
                 .fixed_view::<2, 2>(0, 0)
                 .into_owned()
                 .map(narrow),
+            stated: fix.position_covariance,
         })
+    }
+
+    /// As [`PositionModel::stated_as`].
+    pub(crate) const fn stated_as(mut self, covariance: Covariance<Ned, Position>) -> Self {
+        self.stated = covariance;
+        self
+    }
+
+    /// As [`PositionModel::stated_covariance`]. Only north and east count.
+    pub const fn stated_covariance(&self) -> &Covariance<Ned, Position> {
+        &self.stated
     }
 }
 

@@ -205,6 +205,7 @@ where
     /// Updates the filter with the position of `fix`, or with its place alone if it has no height, unless the gate
     /// rejects that.
     fn update_position(&mut self, config: &InsConfig, fix: &GnssFix) -> Result<Decision, NavError> {
+        let stated = fix.position_covariance;
         let fix = &with_timing_error(fix, config.gnss_timing_error, self.filter.mean().velocity)?;
         let has_states = Groups::chosen::<N, B>().gnss_error.is_some();
         let lasting = config.noise.blocks.gnss_error.deviation;
@@ -214,11 +215,11 @@ where
             *fix
         };
         if !fix.has_height {
-            let model = GroundPositionModel::new(fix, config.gnss_lever_arm)?;
+            let model = GroundPositionModel::new(fix, config.gnss_lever_arm)?.stated_as(stated);
             let gate = self.gates.as_mut().map(|gates| &mut gates.ground_position);
             return Ok(gates::update(&mut self.filter, gate, &model, &Vector2::zeros())?);
         }
-        let model = PositionModel::new(fix, config.gnss_lever_arm)?;
+        let model = PositionModel::new(fix, config.gnss_lever_arm)?.stated_as(stated);
         let gate = self.gates.as_mut().map(|gates| &mut gates.position);
         let measurement = EcefPoint::new(fix.position);
         Ok(gates::update(&mut self.filter, gate, &model, &measurement)?)
