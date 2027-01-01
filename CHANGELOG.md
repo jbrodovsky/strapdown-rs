@@ -12,6 +12,10 @@ these crates start at 0.7.0.
 
 ## [Unreleased]
 
+## [0.9.0] - 2027-01-01
+
+This release has breaking changes. [Coming from 0.8](#coming-from-08) says what to do about each.
+
 ### Added
 
 - `strapdown observe` takes a filter whose blocks `[estimator.blocks]` chooses, and `observability_of_log` also one with an
@@ -33,10 +37,7 @@ these crates start at 0.7.0.
 
 ### Changed
 
-- The `Measurement` of an `OwnBlock` has to be a `CustomMeasurement` for every filter `F`, as in the example, and not only for
-  that of a replay.
-- `PlanarConfig` has the new fields `gnss_error` and `magnetometer`, and the filter of a `PlanarNavigator` has 15 states in
-  place of 11.
+- The filter of a `PlanarNavigator` has 15 states in place of 11.
 
 ### Fixed
 
@@ -44,6 +45,21 @@ these crates start at 0.7.0.
   Such a filter has no NEES for that bias now.
 - Each navigator of a cascaded or federated estimator states the lasting error of its GNSS receivers, also if none of them is the first
   one. They left that out and were far too sure of their position.
+
+### Coming from 0.8
+
+In `strapdown`:
+
+- `PlanarConfig` has the new fields `gnss_error` and `magnetometer`. Start from `PlanarConfig::new`, or set both to `None`.
+- `LastingGnssError` has the new variant `AsStatedByMore`. A `match` on it needs an arm for that.
+- A `LocalNavigator` now fuses the speeds of an `OdometrySample`, which it reported as unused before. A log with odometry gives
+  other results. Whoever wants the old ones leaves these samples out.
+
+In `strapdown-cli`, for programs that use it as a library. Config files of 0.8 still work:
+
+- The `Measurement` of an `OwnBlock` has to be a `CustomMeasurement` for every filter `F`, as in the example, and not only for
+  that of a replay.
+- `MakesOwnIns` has the new method `observing`. `Own` implements it, so this changes nothing for whoever uses `OwnStates::new`.
 
 ## [0.8.0] - 2026-12-31
 
@@ -153,7 +169,8 @@ The first release of the rewrite. [What changed since
   phone's folder it reads the IMU, the fixes, the barometer and the magnetometer. A replay can withhold some of the fixes or
   make them worse, and says how far the estimators were from them.
 
-[Unreleased]: https://github.com/jbrodovsky/strapdown-rs/compare/v0.8.0...main
+[Unreleased]: https://github.com/jbrodovsky/strapdown-rs/compare/v0.9.0...main
+[0.9.0]: https://github.com/jbrodovsky/strapdown-rs/compare/v0.8.0...v0.9.0
 [0.8.0]: https://github.com/jbrodovsky/strapdown-rs/compare/v0.7.1...v0.8.0
 [0.7.1]: https://github.com/jbrodovsky/strapdown-rs/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/jbrodovsky/strapdown-rs/releases/tag/v0.7.0
