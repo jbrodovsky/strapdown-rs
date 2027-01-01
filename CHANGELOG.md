@@ -14,6 +14,8 @@ these crates start at 0.7.0.
 
 ### Added
 
+- `strapdown`: a `LocalNavigator` fuses the two speeds of an `OdometrySample`, each with a gate and a report of its own. Before, it
+  reported odometry as unused.
 - `FederatedIns::left_out_since` says since when a filter has been left out, and `AnyScheme::left_out_since` of `strapdown-cli` says it for
   a GNSS receiver.
 

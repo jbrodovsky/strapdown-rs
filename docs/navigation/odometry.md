@@ -97,7 +97,7 @@ current along the boat, and that across it once the boat has turned.
 
 ## In strapdown
 
-Give the `Ins` a `SensorSample::Odometry`. It needs no setting, and no states of its own but for the scale. Each speed that isn't `None` is fused by
+Give the `Ins` a `SensorSample::Odometry`, or [in a room](room.md) the `LocalNavigator`. It needs no setting, and no states of its own but for the scale. Each speed that isn't `None` is fused by
 itself, with a gate and a report of its own, so a wheel that spins is rejected while the other speed still counts.
 
 - **The speeds are over the ground**, and those of the point that the state describes, which is usually the IMU. A wheel that is
