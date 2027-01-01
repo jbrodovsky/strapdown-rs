@@ -3,7 +3,7 @@
 use std::f64::consts::SQRT_2;
 
 use strapdown::nalgebra::Vector3;
-use strapdown::uom::si::f64::{Angle, Length, MagneticFluxDensity, Ratio, Time};
+use strapdown::uom::si::f64::{Angle, Length, MagneticFluxDensity, Ratio, Time, Velocity};
 use strapdown::uom::si::{length, magnetic_flux_density};
 use strapdown::{
     BaroBiasWalk, BlockNoise, GaussMarkov, InsNoise, MagBiasWalk, MagneticField, NavError, Ned, Vec3, WindWalk,
@@ -105,7 +105,10 @@ impl TrueErrors {
                         deviation: Length::new::<length::meter>(1.0),
                         time_constant: lasting.map_or_else(Time::default, |lasting| lasting.position_time_constant),
                     },
-                    ..BlockNoise::DEFAULT
+                    water_current: GaussMarkov {
+                        deviation: Velocity::default(),
+                        ..BlockNoise::DEFAULT.water_current
+                    },
                 },
             },
             field: (field, mag.map_or(0.0, |mag| mag.noise.value)),

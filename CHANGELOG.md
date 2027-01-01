@@ -14,6 +14,12 @@ these crates start at 0.7.0.
 
 ### Added
 
+- `strapdown observe` takes a filter whose blocks `[estimator.blocks]` chooses, and `observability_of_log` also one with an
+  `OwnBlock`. So they say whether a way shows a state that somebody has added.
+- `strapdown budget` takes chosen blocks, too: it says what it costs to leave a block out, or only to consider it.
+- `WithOutside::filter` gives the filter inside.
+- `stated_covariance` of `PositionModel` and `GroundPositionModel` is what the receiver states, whatever the filter makes of that. An
+  error budget takes it for the noise of a receiver of which nothing else is known.
 - A `PlanarNavigator` goes by a magnetometer, if its config has a `PlanarMagnetometer`. It estimates the bias of the
   magnetometer beside the heading.
 - `PlanarConfig::gnss_error`: a `PlanarNavigator` knows that the error of a GNSS receiver lasts for minutes, and no longer averages
@@ -27,11 +33,15 @@ these crates start at 0.7.0.
 
 ### Changed
 
+- The `Measurement` of an `OwnBlock` has to be a `CustomMeasurement` for every filter `F`, as in the example, and not only for
+  that of a replay.
 - `PlanarConfig` has the new fields `gnss_error` and `magnetometer`, and the filter of a `PlanarNavigator` has 15 states in
   place of 11.
 
 ### Fixed
 
+- `strapdown simulate` with a filter that leaves out `accel_bias` or `gyro_bias` ended every run with "not positive definite".
+  Such a filter has no NEES for that bias now.
 - Each navigator of a cascaded or federated estimator states the lasting error of its GNSS receivers, also if none of them is the first
   one. They left that out and were far too sure of their position.
 

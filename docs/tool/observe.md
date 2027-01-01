@@ -64,6 +64,21 @@ much is left over time is in the JSON file all the same.
 
 A program of yours can call `observability_of_log` for this, and `error_budget_of_log` for the [budget](budget.md) of the way in a log.
 
+## Blocks that you choose
+
+The filter can have the blocks of [`[estimator.blocks]`](states.md#a-filter-with-a-list-of-blocks), or
+[states of your own](../extending/measurements.md#in-a-program-with-configs). Ask this first after you add a state: if the way doesn't show it, the filter
+can't learn it. A car that turns half way round shows where its antenna sits, but not how high, with `gnss_lever_arm = { start_m = 0.5 }`:
+
+```text
+state                       at the start        is left  times better       shown the most by
+GNSS lever arm forward           0.500 m        0.108 m          4.61     turning, 20 to 40 s
+GNSS lever arm right             0.500 m       0.0401 m          12.5     turning, 20 to 40 s
+GNSS lever arm down              0.500 m        0.485 m          1.03               not shown
+```
+
+A block that is left out isn't in the table. One that is only considered is, with what the filter could learn if it estimated it.
+
 ## What to do with a state that isn't shown
 
 - Fly so that it is. For the heading that is an acceleration, and another one if the gyroscope's bias isn't known, because a single one doesn't say whether the heading was wrong

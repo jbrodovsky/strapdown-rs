@@ -127,6 +127,14 @@ fn the_budget_of_a_filter_that_lacks_a_state_is_its_real_error() {
 }
 
 /// The filter leaves out that its tilt turns what the magnetometer reads. The budget doesn't.
+/// This one only considers the bias of its gyroscope, and doesn't know that its accelerometer has one.
+#[test]
+fn the_budget_of_chosen_blocks_is_their_real_error() {
+    let blocks = r#"blocks = { gyro_bias = { role = "considered" }, accel_bias = { role = "left_out" } }"#;
+    let [stated, real] = assert_agrees(&weave(blocks), "chosen blocks", 0.15);
+    assert!(real[0] > 1.1 * stated[0], "{real:?} and {stated:?}");
+}
+
 #[test]
 fn the_budget_knows_what_a_tilt_does_to_a_magnetometer() {
     let dated = WEAVE.replace(

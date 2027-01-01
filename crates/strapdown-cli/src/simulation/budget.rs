@@ -8,7 +8,7 @@ use strapdown::nalgebra::Matrix3;
 use strapdown::{Micros, NavError, NavSolution, SensorEvent, StartState};
 
 use super::flight::Plan;
-use super::perfect::{Listener, PerfectRun, given, refuse_errors, setting, with_a_large_stack};
+use super::perfect::{Hearing, Listener, PerfectRun, refuse_errors, setting, with_a_large_stack};
 use super::{SimulationError, motion};
 use crate::config::{Date, EstimatorConfig};
 use crate::replay::{BudgetedIns, Share, budgeted};
@@ -273,8 +273,7 @@ fn find_budgets(scenario: &Scenario) -> Result<Vec<BudgetReport>, SimulationErro
 /// An estimator in the run.
 pub(super) struct Budgeting {
     name: String,
-    gnss_scale: f64,
-    baro: bool,
+    hearing: Hearing,
     ins: Box<dyn BudgetedIns>,
     moments: Vec<BudgetAt>,
 }
@@ -289,8 +288,7 @@ impl Budgeting {
     ) -> Result<Self, NavError> {
         Ok(Self {
             name: config.name().to_owned(),
-            gnss_scale: config.gnss_scale,
-            baro: config.baro,
+            hearing: Hearing::new(config),
             ins: budgeted(config, start, date, truth)?,
             moments: Vec::new(),
         })
@@ -308,7 +306,9 @@ impl Budgeting {
 
 impl Listener for Budgeting {
     fn hear(&mut self, event: &SensorEvent) -> Result<(), NavError> {
-        given(event, self.gnss_scale, self.baro).map_or(Ok(()), |event| self.ins.handle(&event, &mut |_| {}))
+        self.hearing
+            .given(event)
+            .map_or(Ok(()), |event| self.ins.handle(&event, &mut |_| {}))
     }
 
     fn note(&mut self, moment: Micros) -> Result<(), NavError> {
@@ -324,7 +324,7 @@ mod tests {
 
     use strapdown::nalgebra::Matrix3;
 
-    use super::{Budgeting, PerfectRun, Plan, budgeted, motion, with_a_large_stack};
+    use super::{Budgeting, Hearing, PerfectRun, Plan, budgeted, motion, with_a_large_stack};
     use crate::scenario::Scenario;
 
     /// Every sensor but a magnetometer, fixes that come late, and an outage, for estimators that are told of all that. One of them has more states
@@ -365,6 +365,18 @@ mod tests {
         baro = true
         baro_bias_walk_m_per_sqrt_h = 0.0
         late_measurements = "delayed_horizon"
+
+        [[estimator]]
+        kind = "ekf"
+        name = "chosen"
+        imu = "bmi088"
+        accel_bias_walk_m_s2_per_sqrt_s = 1e-4
+        gyro_bias_walk_rad_s_per_sqrt_s = 1e-5
+        gnss_lever_arm_m = [1.0, 0.5, -0.5]
+        gnss_lasting_error_ned_m = [0.0, 0.0, 0.0]
+        gnss_timing_error_s = 0.0
+        gnss_unmodeled_velocity_m_s = 0.0
+        blocks = { gyro_bias = { role = "considered" }, mag_bias = { role = "left_out" } }
     "#;
 
     #[test]
@@ -383,8 +395,7 @@ mod tests {
             .iter()
             .map(|config| Budgeting {
                 name: config.name().to_owned(),
-                gnss_scale: config.gnss_scale,
-                baro: config.baro,
+                hearing: Hearing::new(config),
                 ins: budgeted(config, &start, scenario.place.date, &truth).unwrap(),
                 moments: Vec::new(),
             })
