@@ -13,16 +13,20 @@
 //! | Position | motion capture, tags of known place, a lidar with a map | [`Position`](crate::SensorSample::Position) |
 //! | Heading | the same | [`Heading`](crate::SensorSample::Heading) |
 //! | Velocity along the axes of the room | motion capture | [`Velocity`](crate::SensorSample::Velocity) |
+//! | Speed forward and to the right | visual odometry, a camera that looks at the floor | [`Odometry`](crate::SensorSample::Odometry) |
 //! | Distance to the floor | range finder that looks down | [`Range`](crate::SensorSample::Range) |
 //! | Changes of the height | barometer | [`Baro`](crate::SensorSample::Baro) |
 //!
 //! An IMU alone loses its position within seconds. **Something has to show the position, and something the height.**
+//! With odometry in place of a position, the error grows with the way and the turns instead of with the time. Of its three numbers, the
+//! turn rate isn't used, because the gyroscope measures that already.
+//!
 //! The heading shows by itself whenever the vehicle speeds up or slows down between position fixes, but in a hover,
 //! only heading fixes show it.
 //!
 //! **A [`GnssFix`](crate::GnssFix) is refused**, because nobody has said where on the Earth the room is. A
-//! magnetometer, an airspeed sensor and odometry are reported as [unused](crate::Outcome::Unused). Indoors, steel turns
-//! the magnetic field by tens of degrees.
+//! magnetometer and an airspeed sensor are reported as [unused](crate::Outcome::Unused). Indoors, steel turns the
+//! magnetic field by tens of degrees.
 //!
 //! # A position without a height
 //!
@@ -104,7 +108,7 @@ use crate::{
 };
 use gated::GatedFilter;
 use history::{History, LATEST, Step};
-use waiting::{Aid, Stamped, Waiting};
+use waiting::{Aid, Speed, Stamped, Waiting};
 
 /// The state, whose position and velocity are along the axes of the room.
 type State = NavState16<f64>;
@@ -150,6 +154,10 @@ impl LocalConfig {
             Some(by(MeasurementKind::Position(ANY), blocks(&[StateBlock::Position]))),
             Some(by(MeasurementKind::Velocity(ANY), blocks(&[StateBlock::Velocity]))),
             Some(by(MeasurementKind::Heading(ANY), blocks(&[StateBlock::Attitude]))),
+            Some(by(
+                MeasurementKind::Odometry(ANY),
+                blocks(&[StateBlock::Velocity, StateBlock::Attitude]),
+            )),
             Some(by(MeasurementKind::BaroHeight, of_baro)),
             self.floor.map(|_| by(MeasurementKind::Range, of_range)),
         ]
@@ -526,6 +534,8 @@ fn block<Q: crate::Quantity>(covariance: &SMatrix<f64, 16, 16>, first: usize) ->
 impl Estimator for LocalNavigator {
     /// Takes in one event, as the [module](self) says. A spare IMU changes nothing and gets no report.
     ///
+    /// Each of the two speeds of an [`OdometrySample`](crate::OdometrySample) has a report of its own.
+    ///
     /// The first reading of the barometer is reported as accepted, with a NIS of zero.
     ///
     /// # Errors
@@ -560,7 +570,16 @@ impl Estimator for LocalNavigator {
             SensorSample::Mag(_) => return leave(MeasurementKind::MagHeading, 1),
             SensorSample::Airspeed(_) => return leave(MeasurementKind::Airspeed, 1),
             SensorSample::Odometry(sample) => {
-                return leave(MeasurementKind::Odometry(sample.source), sample.count());
+                sample.check()?;
+                if sample.forward.is_none() && sample.right.is_none() {
+                    return leave(MeasurementKind::Odometry(sample.source), sample.count());
+                }
+                let mut outcome = Ok(());
+                for speed in Speed::of(&sample) {
+                    let handled = self.handle_aid(at, Aid::Speed(speed), report);
+                    outcome = outcome.and(handled);
+                }
+                return outcome;
             }
             SensorSample::WaterSpeed(sample) => {
                 return leave(MeasurementKind::WaterSpeed(sample.source), sample.count());

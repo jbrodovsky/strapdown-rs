@@ -13,8 +13,8 @@ use crate::{Geodetic, NavError, NavState};
 
 /// Predicts how fast the vehicle moves over the ground along one of its own axes, in m/s: forward or to the right.
 ///
-/// The speed is that of the point that the state describes. An [`Ins`](crate::Ins) makes one of these for each speed of
-/// an [`OdometrySample`](crate::OdometrySample).
+/// The speed is that of the point that the state describes. An [`Ins`](crate::Ins) and a
+/// [`LocalNavigator`](crate::LocalNavigator) make one of these for each speed of an [`OdometrySample`](crate::OdometrySample).
 ///
 /// A state with the [scale error of the odometer](NavState::odometer_scale) has the speed that much larger. A speed
 /// [through the water](Self::through_the_water) has the [current](NavState::water_current) taken off instead.

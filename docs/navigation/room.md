@@ -14,14 +14,17 @@ It estimates the position, the velocity, the attitude, and the biases of the acc
 | position | motion capture, tags of known place, a lidar with a map | `Position` |
 | heading | the same | `Heading` |
 | velocity along the axes of the room | motion capture | `Velocity` |
+| speed forward and to the right | visual odometry, a camera that looks at the floor | `Odometry` |
 | distance to the floor | a range finder that looks down | `Range` |
 | changes of the height | a barometer | `Baro` |
 
 It needs the IMU, something that shows the position, and something that shows the height. In a hover, only headings show the
 heading.
 
-- **A GNSS fix is refused**, because nobody has said where the room is. A magnetometer, an airspeed sensor and odometry are
+- **A GNSS fix is refused**, because nobody has said where the room is. A magnetometer and an airspeed sensor are
   reported as `Unused`.
+- **[Odometry](odometry.md) carries it on without a position.** The error then grows with the way and the turns instead of with the
+  time. Its turn rate isn't used, as the gyroscope measures that already.
 - **The first reading of a barometer sets its zero.** The pressure doesn't tell how high the floor is, so only changes count.
   No gate judges that reading, so let the barometer settle first.
 - **The floor is level.** Its height is `LocalConfig::floor`, and `None` leaves the range finder unused. Above a table, the gate

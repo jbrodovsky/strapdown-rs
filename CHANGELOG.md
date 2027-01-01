@@ -12,6 +12,11 @@ these crates start at 0.7.0.
 
 ## [Unreleased]
 
+### Added
+
+- `strapdown`: a `LocalNavigator` fuses the two speeds of an `OdometrySample`, each with a gate and a report of its own. Before, it
+  reported odometry as unused.
+
 ## [0.8.0] - 2026-12-31
 
 This release has breaking changes. [Coming from 0.7](#coming-from-07) says what to do about each.
