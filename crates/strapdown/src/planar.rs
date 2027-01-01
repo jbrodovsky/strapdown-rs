@@ -246,7 +246,8 @@ impl PlanarConfig {
             Some(by(MeasurementKind::Position(ANY), blocks(&[Position]))),
             Some(by(MeasurementKind::Velocity(ANY), blocks(&[Velocity, Heading]))),
             Some(by(MeasurementKind::Heading(ANY), blocks(&[Heading]))),
-            (self.magnetometer).map(|_| by(MeasurementKind::MagHeading, blocks(&[Heading, MagBias]))),
+            (self.magnetometer.and_then(|sensor| sensor.along_ground()))
+                .map(|_| by(MeasurementKind::MagHeading, blocks(&[Heading, MagBias]))),
             on_earth(by(MeasurementKind::GnssPosition, blocks(gnss_position))),
             on_earth(by(MeasurementKind::GnssVelocity, blocks(gnss_velocity))),
         ]

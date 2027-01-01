@@ -15,8 +15,8 @@ use crate::planar::state::PlanarState;
 use crate::{
     Covariance, Estimator, FixVelocity, GateConfig, GaussMarkov, Geodetic, GnssFix, HeadingFix, HealthLimits,
     ImuIncrement, LatitudeLongitude, MagSample, MeasurementKind, MeasurementReport, Micros, NavError, NavHealth,
-    NavQuantity, OdometrySample, Outcome, PositionFix, Reading, SensorEvent, SensorSample, SourceId, TangentPlane,
-    Vec3, VelocityFix,
+    NavQuantity, Observer, OdometrySample, Outcome, PositionFix, Reading, SensorEvent, SensorSample, SourceId,
+    TangentPlane, Vec3, VelocityFix,
 };
 
 const WHEELS: SourceId = SourceId(1);
@@ -796,6 +796,11 @@ fn without_a_usable_field_a_magnetometer_changes_nothing() {
 
     let mut at_the_pole = with_a_magnetometer();
     at_the_pole.magnetometer.as_mut().unwrap().field = Vec3::from_si(Vector3::new(1e-6, 0.0, 60e-6));
+    let shows_heading = |config: &PlanarConfig| {
+        let mag = Observer::Measurement(MeasurementKind::MagHeading);
+        config.observations().any(|observation| observation.observer == mag)
+    };
+    assert!(shows_heading(&with_a_magnetometer()) && !shows_heading(&at_the_pole));
     let mut navigator = PlanarNavigator::new(at_the_pole, start_at(0.0, 0.0)).unwrap();
     let before = navigator.solution();
     assert_eq!(handle(&mut navigator, &event(now, sample))[0].outcome, Outcome::Unused);
