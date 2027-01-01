@@ -18,6 +18,8 @@ these crates start at 0.7.0.
   magnetometer beside the heading.
 - `PlanarConfig::gnss_error`: a `PlanarNavigator` knows that the error of a GNSS receiver lasts for minutes, and no longer averages
   it away.
+- `LastingGnssError::AsStatedByMore`: an `Ins` that gets the positions of more receivers as `PositionFix`es takes its lasting error from
+  them, too.
 
 ### Changed
 
@@ -26,8 +28,8 @@ these crates start at 0.7.0.
 
 ### Fixed
 
-- The second navigator of a cascaded estimator states the lasting error of its GNSS receivers, too. It left that out and was far
-  too sure of its position.
+- Each navigator of a cascaded or federated estimator states the lasting error of its GNSS receivers, also if none of them is the first
+  one. They left that out and were far too sure of their position.
 
 ## [0.8.0] - 2026-12-31
 

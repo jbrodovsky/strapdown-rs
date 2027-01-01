@@ -231,14 +231,17 @@ impl GaussianProcess<StateVector> for PlanarProcess {
 /// The derivatives are taken numerically.
 impl LinearizeProcess<StateVector> for PlanarProcess {}
 
+/// Which part of an `error` is left after `seconds`, and the variance in m² of what is new. Backwards in time, it is the same.
+pub(super) fn error_over(error: &GaussMarkov<Length>, seconds: f64) -> (f64, f64) {
+    let kept = error.kept_over(Time::new::<second>(seconds));
+    let deviation = error.deviation.get::<meter>();
+    (kept, deviation * deviation * (1.0 - kept * kept))
+}
+
 impl PlanarProcess {
     /// Which part of the lasting error of the GNSS receiver is left after `seconds`, and the variance of what is new.
     fn gnss_error_over(&self, seconds: f64) -> (f64, f64) {
-        self.gnss_error.map_or((1.0, 0.0), |error| {
-            let kept = error.kept_over(Time::new::<second>(seconds));
-            let deviation = error.deviation.get::<meter>();
-            (kept, deviation * deviation * (1.0 - kept * kept))
-        })
+        self.gnss_error.map_or((1.0, 0.0), |error| error_over(&error, seconds))
     }
 
     /// White noise on the change of each speed, integrated into the speed and the position. That leaves out that the

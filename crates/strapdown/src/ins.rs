@@ -30,7 +30,7 @@ use crate::state::{Groups, wide};
 use crate::{
     AngularRate, Body, Covariance, Ecef, Estimator, Geodetic, ImuIncrement, InsFilter, InsNoise, MagneticField,
     MeasurementKind, MeasurementReport, Micros, Motion, Movement, NavError, NavSolution, NavState, Ned, Observation,
-    Position, Quantity, Rot, SensorEvent, SensorSample, StateLayout, Vec3, mechanize,
+    Position, Quantity, Rot, SensorEvent, SensorSample, SourceId, StateLayout, Vec3, mechanize,
 };
 use gated::{GatedFilter, Step};
 use level::{Leveling, MeanForce, shows_velocity};
@@ -253,6 +253,9 @@ pub enum LastingGnssError {
     /// the first fix nothing is added, and without fixes it stays as it is.
     #[default]
     AsStated,
+    /// [`AsStated`](Self::AsStated), for an INS that also gets positions of more receivers, as [`PositionFix`]es of these sources. What they state
+    /// counts as that of a fix does. The second INS of a [`CascadedIns`](crate::CascadedIns) can need this: it may get no fix at all.
+    AsStatedByMore([SourceId; 2]),
     /// Always these standard deviations along north, east and down. [`NONE`](Self::NONE) has zeros.
     NorthEastDown([Length; 3]),
 }
@@ -267,6 +270,11 @@ impl LastingGnssError {
         };
         Self::NorthEastDown([zero; 3])
     };
+
+    /// Whether the positions of `source` are those of a receiver, whose statements count.
+    pub(crate) fn is_stated_by(&self, source: SourceId) -> bool {
+        matches!(self, Self::AsStatedByMore(receivers) if receivers.contains(&source))
+    }
 
     /// Checks that the deviations can be used.
     fn check(&self) -> Result<(), NavError> {
@@ -1406,7 +1414,7 @@ where
             return [Length::default(); 3];
         }
         match self.config.lasting_gnss_error {
-            LastingGnssError::AsStated => self.history.stated_by_receiver(),
+            LastingGnssError::AsStated | LastingGnssError::AsStatedByMore(_) => self.history.stated_by_receiver(),
             LastingGnssError::NorthEastDown(deviations) => deviations,
         }
     }

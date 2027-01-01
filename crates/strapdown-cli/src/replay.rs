@@ -42,10 +42,10 @@ use strapdown::uom::si::f64::{Length, MagneticFluxDensity, Time};
 use strapdown::uom::si::{length, magnetic_flux_density, time};
 use strapdown::{
     AngularRate, Body, CalibrationSigmas, Covariance, CustomMeasurement, Estimator, FixVelocity, GnssFix,
-    HeadingSearch, InsConfig, InsFilter, LinearAcceleration, MeasurementKind, MeasurementReport, Micros, NavError,
-    NavSolution, NavState, NavState15, NavState19, NavState21, NavState33, NavState37, NavState39, NoCustom,
-    Observation, Observer, Outcome, Position, Sensor, SensorEvent, SensorSample, SourceId, StartState, StateLayout,
-    Vec3, blocks,
+    HeadingSearch, InsConfig, InsFilter, LastingGnssError, LinearAcceleration, MeasurementKind, MeasurementReport,
+    Micros, NavError, NavSolution, NavState, NavState15, NavState19, NavState21, NavState33, NavState37, NavState39,
+    NoCustom, Observation, Observer, Outcome, Position, Sensor, SensorEvent, SensorSample, SourceId, StartState,
+    StateLayout, Vec3, blocks,
 };
 use strapdown_physics::VehicleId;
 
@@ -197,7 +197,7 @@ impl AnyIns {
         let mut calibration = config.calibration_sigmas();
         // One that is alone keeps every bit.
         if locals > 1 {
-            ins_config = ins_config.shared_among(locals)?;
+            ins_config = with_more_receivers(ins_config.shared_among(locals)?);
             start.sigmas = start.sigmas.shared_among(locals);
             calibration = calibration.shared_among(locals);
         }
@@ -586,6 +586,18 @@ pub(crate) const fn receiver(sensor: Sensor) -> Option<u8> {
             Some(source)
         }
         _ => None,
+    }
+}
+
+/// `settings` for an INS that may hear only the other [receivers](receiver), and so takes what lasts of their errors from what they state.
+fn with_more_receivers(settings: InsConfig) -> InsConfig {
+    let lasting_gnss_error = match settings.lasting_gnss_error {
+        LastingGnssError::AsStated => LastingGnssError::AsStatedByMore([SourceId(1), SourceId(2)]),
+        other => other,
+    };
+    InsConfig {
+        lasting_gnss_error,
+        ..settings
     }
 }
 

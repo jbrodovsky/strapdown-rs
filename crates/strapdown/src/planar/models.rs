@@ -60,7 +60,10 @@ impl LinearizeMeasurement<StateVector> for NumberModel {}
 pub(super) enum Point {
     Position,
     /// A position that is off by the lasting error of the GNSS receiver.
-    GnssPosition,
+    GnssPosition {
+        /// Which part of today's error the receiver had when it measured, on average.
+        kept: f64,
+    },
     Velocity,
 }
 
@@ -83,7 +86,7 @@ impl GaussianMeasurement<StateVector> for PointModel {
         let arm = self.lever_arm;
         match self.shown {
             Point::Position => state.position() + state.to_plane() * arm,
-            Point::GnssPosition => state.position() + state.to_plane() * arm + state.gnss_error(),
+            Point::GnssPosition { kept } => state.position() + state.to_plane() * arm + state.gnss_error() * kept,
             Point::Velocity => state.velocity() + state.to_plane() * Vector2::new(-arm.y, arm.x) * state.turn_rate,
         }
     }
@@ -227,7 +230,7 @@ mod tests {
                         MeasurementKind::Heading(_) => number(&[Shown::Heading], state),
                         MeasurementKind::Position(_) => point(Point::Position, Vector2::zeros(), state),
                         MeasurementKind::Velocity(_) => point(Point::Velocity, Vector2::zeros(), state),
-                        MeasurementKind::GnssPosition => point(Point::GnssPosition, arm, state),
+                        MeasurementKind::GnssPosition => point(Point::GnssPosition { kept: 1.0 }, arm, state),
                         MeasurementKind::GnssVelocity => point(Point::Velocity, arm, state),
                         MeasurementKind::MagHeading => {
                             let model = FieldModel {

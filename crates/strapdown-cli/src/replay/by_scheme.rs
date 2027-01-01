@@ -9,7 +9,7 @@ use strapdown::{
     Stage, StartState,
 };
 
-use super::{AnyIns, ekf, receiver, with_scaled_fix};
+use super::{AnyIns, ekf, receiver, with_more_receivers, with_scaled_fix};
 use crate::config::{Date, EstimatorConfig, Scheme};
 use crate::scenario::MOST_RECEIVERS;
 
@@ -130,11 +130,8 @@ fn federated(config: &EstimatorConfig, start: &StartState, date: Option<Date>) -
 fn cascaded(config: &EstimatorConfig, start: &StartState, date: Option<Date>) -> Result<Cascade, NavError> {
     let first = AnyIns::new(config, start, date)?;
     // The second one has receivers of its own, so the lasting error counts there, too.
-    let second = Ins::with_custom(
-        ekf(start, &config.calibration_sigmas())?,
-        start.time,
-        config.ins_config()?,
-    )?;
+    let settings = with_more_receivers(config.ins_config()?);
+    let second = Ins::with_custom(ekf(start, &config.calibration_sigmas())?, start.time, settings)?;
     CascadedIns::new(first, second, stage_of as Stages, FIRST_INS, CASCADE_INTERVAL)
 }
 
@@ -313,6 +310,24 @@ mod tests {
             let least = if scheme == Scheme::Federated { 3.0 } else { 9.0 };
             assert!(stated.iter().all(|variance| *variance > least), "{scheme:?}: {stated}");
         }
+    }
+
+    /// Without a setting, it is what each receiver states of its fixes.
+    #[test]
+    fn each_scheme_takes_the_lasting_error_from_its_receivers() {
+        for scheme in [Scheme::Single, Scheme::Federated, Scheme::Cascaded] {
+            let (_, stated) = end(scheme, 1.0, &events(&[0, 1, 2], 0.5));
+            let least = if scheme == Scheme::Federated { 0.07 } else { 0.21 };
+            let stated = stated.diagonal();
+            assert!(stated.iter().all(|variance| *variance > least), "{scheme:?}: {stated}");
+        }
+    }
+
+    /// A map is off by another amount each time.
+    #[test]
+    fn the_second_ins_of_a_cascade_takes_no_lasting_error_from_a_map() {
+        let (_, stated) = end(Scheme::Cascaded, 1.0, &events(&[7], 0.5));
+        assert!(stated.diagonal().iter().all(|variance| *variance < 0.1), "{stated}");
     }
 
     #[test]

@@ -147,7 +147,7 @@ where
             Measurement::Baro(sample) => *first = Some(self.update_height(sample)?),
             Measurement::Mag(sample) => *first = self.update_heading(config, sample)?,
             Measurement::Airspeed { sample, .. } => *decisions = self.update_airspeed(config, sample)?,
-            Measurement::Position(fix) => *first = Some(self.update_other_position(fix)?),
+            Measurement::Position(fix) => *first = Some(self.follow_other_position(config, fix)?),
             Measurement::Velocity(fix) => *first = Some(self.update_other_velocity(fix)?),
             Measurement::Odometry(sample) => {
                 *decisions = self.update_speeds(sample.forward, sample.right, |model| model)?;
@@ -175,23 +175,41 @@ where
     /// [Updates](Self::update_position) the filter with the position of `fix`. If it is fused, the lasting error follows what
     /// the receiver states of it, by as much as the position does.
     fn follow_position(&mut self, config: &InsConfig, fix: &GnssFix) -> Result<Decision, NavError> {
-        if config.lasting_gnss_error != LastingGnssError::AsStated {
+        if matches!(config.lasting_gnss_error, LastingGnssError::NorthEastDown(_)) {
             return self.update_position(config, fix);
         }
         let own = own_position_covariance(&self.filter.mean(), &self.filter.covariance());
         let decision = self.update_position(config, fix)?;
         if decision.outcome != Outcome::Rejected {
-            self.follow_stated_error(fix, &own);
+            let known = if fix.has_height { 3 } else { 2 };
+            self.follow_stated_error(&fix.position_covariance, known, &own);
         }
         Ok(decision)
     }
 
-    /// Moves the lasting error towards what the receiver states of this `fix`, given the filter's `own` covariance before it.
-    /// A fix without a height says nothing about that.
-    fn follow_stated_error(&mut self, fix: &GnssFix, own: &Covariance<Ned, Position>) {
-        let known = if fix.has_height { 3 } else { 2 };
+    /// The same for a position that isn't a fix, if its source is [one more receiver](LastingGnssError::AsStatedByMore).
+    fn follow_other_position(&mut self, config: &InsConfig, fix: &PositionFix) -> Result<Decision, NavError> {
+        if !config.lasting_gnss_error.is_stated_by(fix.source) {
+            return self.update_other_position(fix);
+        }
+        let own = own_position_covariance(&self.filter.mean(), &self.filter.covariance());
+        let decision = self.update_other_position(fix)?;
+        if decision.outcome != Outcome::Rejected {
+            self.follow_stated_error(&fix.covariance, 3, &own);
+        }
+        Ok(decision)
+    }
+
+    /// Moves the lasting error towards what a receiver has `stated` of a position, given the filter's `own` covariance before it. Only the
+    /// first `known` axes count: a fix without a height says nothing about that.
+    fn follow_stated_error(
+        &mut self,
+        stated: &Covariance<Ned, Position>,
+        known: usize,
+        own: &Covariance<Ned, Position>,
+    ) {
         let own = own.si().diagonal();
-        let stated = fix.position_covariance.si().diagonal();
+        let stated = stated.si().diagonal();
         let deviations = self.stated_by_receiver.iter_mut().take(known);
         for (deviation, (own, stated)) in deviations.zip(own.iter().zip(&stated)) {
             let gain = own / (own + stated);

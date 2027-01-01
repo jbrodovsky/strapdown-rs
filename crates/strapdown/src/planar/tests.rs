@@ -557,6 +557,49 @@ fn position_sigma(navigator: &PlanarNavigator) -> f64 {
         .sqrt()
 }
 
+/// By the time that the fix comes, the receiver is off by another error, of which the fix says nothing.
+#[test]
+fn a_late_fix_does_not_show_the_lasting_error_of_now() {
+    let error = GaussMarkov {
+        deviation: Length::new::<meter>(2.0),
+        time_constant: uom::si::f64::Time::new::<uom::si::time::millisecond>(50.0),
+    };
+    let (taken, now) = (Micros(100_000), Micros(500_000));
+    let after = |comes_at| {
+        let config = PlanarConfig {
+            gnss_error: Some(error),
+            ..PlanarConfig::new(plane())
+        };
+        let mut navigator = PlanarNavigator::new(config, start_at(0.0, 0.0)).unwrap();
+        for time in (1..=50).map(|step| Micros(step * 10_000)) {
+            handle(
+                &mut navigator,
+                &event(
+                    time,
+                    Circle {
+                        speed: 0.0,
+                        turn_rate: 0.0,
+                    }
+                    .odometry(),
+                ),
+            );
+            if time == comes_at {
+                let fix = GnssFix {
+                    position: plane().to_ecef(&Vec3::from_si(Vector3::new(2.0, 0.0, 0.0))),
+                    position_covariance: Covariance::from_standard_deviations::<meter>([2.1; 3]),
+                    has_height: true,
+                    velocity: FixVelocity::None,
+                };
+                let told = handle(&mut navigator, &late(taken, comes_at, SensorSample::Gnss(fix)));
+                assert_eq!(told[0].outcome, Outcome::Accepted);
+            }
+        }
+        navigator.present().gnss_error()
+    };
+    let (on_time, late) = (after(taken), after(now));
+    assert!(on_time.norm() < 0.01 && late.norm() < 0.01, "{on_time} and {late}");
+}
+
 /// Nothing but something else that shows the position can tell.
 #[test]
 fn a_lasting_error_of_gnss_is_not_averaged_away() {

@@ -112,7 +112,7 @@ use crate::{
 };
 use models::{FieldModel, NumberModel, Point, PointModel, Shown};
 use pose_stream::PoseStream;
-use state::{PlanarProcess, PlanarState, StateVector};
+use state::{PlanarProcess, PlanarState, StateVector, error_over};
 use travel::{Since, Travel};
 
 pub use drive::{DifferentialDrive, WheelNoise, WheelRates};
@@ -831,11 +831,17 @@ impl PlanarNavigator {
 
     /// What the position of a fix shows, and its covariance. A receiver states all of its error, so what lasts of that is taken
     /// out if the filter has it as states.
-    fn gnss_position(&self, fix: &GnssFix) -> (Point, Matrix2<f64>) {
-        let (shown, fix) = self.config.gnss_error.map_or((Point::Position, *fix), |error| {
-            (Point::GnssPosition, new_in_each_fix(fix, error.deviation))
-        });
-        (shown, along_ground(fix.position_covariance.si()))
+    ///
+    /// The states are the error of now. Of a fix that is `late_by` seconds, only a part of that was there already, and the rest was another
+    /// error, of which the filter knows nothing.
+    fn gnss_position(&self, fix: &GnssFix, late_by: f64) -> (Point, Matrix2<f64>) {
+        let Some(error) = &self.config.gnss_error else {
+            return (Point::Position, along_ground(fix.position_covariance.si()));
+        };
+        let (kept, changed) = error_over(error, late_by);
+        let fix = new_in_each_fix(fix, error.deviation);
+        let covariance = along_ground(fix.position_covariance.si()) + Matrix2::identity() * changed;
+        (Point::GnssPosition { kept }, covariance)
     }
 
     /// Fuses the position of a fix, and then its velocity.
@@ -853,7 +859,7 @@ impl PlanarNavigator {
         fix.check()?;
         self.predict(measured_at)?;
         let lever_arm = self.config.gnss_lever_arm;
-        let (shown, covariance) = self.gnss_position(fix);
+        let (shown, covariance) = self.gnss_position(fix, self.lateness(measured_at));
         let position = self.fuse_position(shown, fix.position, covariance, lever_arm, measured_at);
         let position = tell(MeasurementKind::GnssPosition, 2, measured_at, position, report);
         let (velocity, covariance) = match &fix.velocity {
