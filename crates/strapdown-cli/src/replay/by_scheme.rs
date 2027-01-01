@@ -4,9 +4,9 @@ use strapdown::estimate::gaussian::Ekf;
 use strapdown::nalgebra::SMatrix;
 use strapdown::uom::si::f64::Length;
 use strapdown::{
-    AngularRate, Body, CascadedIns, Covariance, Estimator, FederatedIns, FederationConfig, HeardBy, Ins, InsConfig,
-    KnownSolution, LastingGnssError, LinearAcceleration, MeasurementReport, Micros, NavError, NavSolution, NavState15,
-    Sensor, SensorEvent, SourceId, Stage, StartState,
+    AngularRate, Body, CascadedIns, Covariance, Estimator, FederatedIns, FederationConfig, HeardBy, Ins, KnownSolution,
+    LinearAcceleration, MeasurementReport, Micros, NavError, NavSolution, NavState15, Sensor, SensorEvent, SourceId,
+    Stage, StartState,
 };
 
 use super::{AnyIns, ekf, receiver, with_scaled_fix};
@@ -129,12 +129,12 @@ fn federated(config: &EstimatorConfig, start: &StartState, date: Option<Date>) -
 
 fn cascaded(config: &EstimatorConfig, start: &StartState, date: Option<Date>) -> Result<Cascade, NavError> {
     let first = AnyIns::new(config, start, date)?;
-    let settings = InsConfig {
-        // The solution of the first one has it already.
-        lasting_gnss_error: LastingGnssError::NONE,
-        ..config.ins_config()?
-    };
-    let second = Ins::with_custom(ekf(start, &config.calibration_sigmas())?, start.time, settings)?;
+    // The second one has receivers of its own, so the lasting error counts there, too.
+    let second = Ins::with_custom(
+        ekf(start, &config.calibration_sigmas())?,
+        start.time,
+        config.ins_config()?,
+    )?;
     CascadedIns::new(first, second, stage_of as Stages, FIRST_INS, CASCADE_INTERVAL)
 }
 
@@ -292,6 +292,26 @@ mod tests {
                     "{scheme:?} {sources:?}"
                 );
             }
+        }
+    }
+
+    /// No filter can average it away, however many fixes come.
+    #[test]
+    fn each_scheme_states_the_lasting_error() {
+        for scheme in [Scheme::Single, Scheme::Federated, Scheme::Cascaded] {
+            let config = EstimatorConfig {
+                scheme,
+                gnss_lasting_error_ned_m: Some([3.0; 3]),
+                ..EstimatorConfig::new(EstimatorKind::Ekf)
+            };
+            let mut estimator = AnyScheme::new(&config, &start(), None).unwrap();
+            for event in events(&[0, 1, 2], 0.5) {
+                estimator.handle(&event, &mut |_| {}).unwrap();
+            }
+            let stated = estimator.solution().position_covariance.si().diagonal();
+            // Those of a federation are independent, so their average is off by less.
+            let least = if scheme == Scheme::Federated { 3.0 } else { 9.0 };
+            assert!(stated.iter().all(|variance| *variance > least), "{scheme:?}: {stated}");
         }
     }
 

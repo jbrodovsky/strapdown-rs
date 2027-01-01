@@ -832,10 +832,9 @@ impl PlanarNavigator {
     /// What the position of a fix shows, and its covariance. A receiver states all of its error, so what lasts of that is taken
     /// out if the filter has it as states.
     fn gnss_position(&self, fix: &GnssFix) -> (Point, Matrix2<f64>) {
-        let (shown, fix) = match self.config.gnss_error {
-            Some(error) => (Point::GnssPosition, new_in_each_fix(fix, error.deviation)),
-            None => (Point::Position, *fix),
-        };
+        let (shown, fix) = self.config.gnss_error.map_or((Point::Position, *fix), |error| {
+            (Point::GnssPosition, new_in_each_fix(fix, error.deviation))
+        });
         (shown, along_ground(fix.position_covariance.si()))
     }
 

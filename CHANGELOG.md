@@ -24,6 +24,11 @@ these crates start at 0.7.0.
 - `PlanarConfig` has the new fields `gnss_error` and `magnetometer`, and the filter of a `PlanarNavigator` has 15 states in
   place of 11.
 
+### Fixed
+
+- The second navigator of a cascaded estimator states the lasting error of its GNSS receivers, too. It left that out and was far
+  too sure of its position.
+
 ## [0.8.0] - 2026-12-31
 
 This release has breaking changes. [Coming from 0.7](#coming-from-07) says what to do about each.
