@@ -15,6 +15,7 @@
 //! | Turn rate and acceleration | IMU | [`Imu`](crate::SensorSample::Imu) |
 //! | Position | motion capture, tags of known place, GNSS | [`Position`](crate::SensorSample::Position), [`Gnss`](crate::SensorSample::Gnss) |
 //! | Heading | motion capture, tags of known place | [`Heading`](crate::SensorSample::Heading) |
+//! | Magnetic field | magnetometer | [`Mag`](crate::SensorSample::Mag), if the config [says so](PlanarMagnetometer) |
 //! | Velocity over the ground | GNSS, radar | [`Velocity`](crate::SensorSample::Velocity), [`Gnss`](crate::SensorSample::Gnss) |
 //!
 //! **Something has to show the motion**: a sensor of the first two rows, or positions and headings that both come often, as
@@ -51,6 +52,9 @@
 //! it points, but no less of how fast it moves. So a source that is wrong for five fixes in a row is believed. Whoever
 //! has several sources should decide which goes first. Odometry and IMU readings pass no gate.
 //!
+//! **Magnetometers have no such way back.** Steel nearby lasts for more than five samples, so a sample that doesn't fit is only
+//! rejected. Whoever turns the robot by hand while nothing else shows it has to start the navigator anew.
+//!
 //! # What it takes for granted
 //!
 //! - **The ground is flat and level.** On a slope of one degree, an accelerometer reads 0.17 m/s^2 too much. The filter
@@ -68,6 +72,7 @@
 
 mod drive;
 mod encoders;
+mod magnetometer;
 mod models;
 mod pose_stream;
 mod state;
@@ -92,17 +97,19 @@ use crate::ins::{GateDecision, update_through_gate};
 use crate::layout::{ANY, by};
 use crate::{
     AccelBiasWalk, AccelNoise, AngularRate, Body, Covariance, Estimator, FixVelocity, GateConfig, Geodetic, GnssFix,
-    GyroBiasWalk, GyroNoise, HeadingFix, ImuIncrement, LinearVelocity, Ltp, MeasurementKind, MeasurementReport, Micros,
-    NavError, NavSolution, Observation, Observer, OdometrySample, Outcome, Position, PositionFix, RollPitchHeading,
-    Rot, SensorEvent, SensorSample, StateBlock, StateLayout, TangentPlane, Vec3, VelocityFix,
+    GyroBiasWalk, GyroNoise, HeadingFix, ImuIncrement, LinearVelocity, Ltp, MagSample, MeasurementKind,
+    MeasurementReport, Micros, NavError, NavSolution, Observation, Observer, OdometrySample, Outcome, Position,
+    PositionFix, RollPitchHeading, Rot, SensorEvent, SensorSample, StateBlock, StateLayout, TangentPlane, Vec3,
+    VelocityFix,
 };
-use models::{NumberModel, Point, PointModel, Shown};
+use models::{FieldModel, NumberModel, Point, PointModel, Shown};
 use pose_stream::PoseStream;
 use state::{PlanarProcess, PlanarState, StateVector};
 use travel::{Since, Travel};
 
 pub use drive::{DifferentialDrive, WheelNoise, WheelRates};
 pub use encoders::{EncoderConfig, WheelEncoders, WheelTicks};
+pub use magnetometer::PlanarMagnetometer;
 
 /// Where a vehicle is on its plane, and where it points.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -161,6 +168,8 @@ pub struct PlanarConfig {
     pub gyro_bias: AngularVelocity,
     /// From the point that the state describes to the GNSS antenna. The part along the down axis doesn't matter.
     pub gnss_lever_arm: Vec3<Body, Position>,
+    /// What the navigator needs to know to go by a magnetometer, or `None` to use none.
+    pub magnetometer: Option<PlanarMagnetometer>,
     /// Which fixes are rejected as outliers, or `None` to fuse every one.
     pub gate: Option<GateConfig>,
     /// For how long the solution goes on when nothing shows the motion. Positions and headings that are further apart than
@@ -185,6 +194,7 @@ impl PlanarConfig {
             accel_bias: Acceleration::new::<meter_per_second_squared>(0.3),
             gyro_bias: AngularVelocity::new::<degree_per_second>(1.0),
             gnss_lever_arm: Vec3::zeros(),
+            magnetometer: None,
             gate: Some(GateConfig::default()),
             longest_silence: Micros(250_000),
         }
@@ -192,7 +202,7 @@ impl PlanarConfig {
 
     /// The measurements that a [`PlanarNavigator`] with these settings can fuse, each with the states that it shows.
     pub fn observations(&self) -> impl Iterator<Item = Observation> + use<> {
-        use StateBlock::{AccelBias, GyroBias, Heading, Position, SpeedChange, TurnRate, Velocity};
+        use StateBlock::{AccelBias, GyroBias, Heading, MagBias, Position, SpeedChange, TurnRate, Velocity};
         let layout = PlanarNavigator::layout();
         let blocks = |blocks: &[StateBlock]| layout.select_blocks(blocks);
         let is_beside = self.gnss_lever_arm.si().xy() != Vector2::zeros();
@@ -215,6 +225,7 @@ impl PlanarConfig {
             Some(by(MeasurementKind::Position(ANY), blocks(&[Position]))),
             Some(by(MeasurementKind::Velocity(ANY), blocks(&[Velocity, Heading]))),
             Some(by(MeasurementKind::Heading(ANY), blocks(&[Heading]))),
+            (self.magnetometer).map(|_| by(MeasurementKind::MagHeading, blocks(&[Heading, MagBias]))),
             on_earth(by(MeasurementKind::GnssPosition, blocks(gnss_position))),
             on_earth(by(MeasurementKind::GnssVelocity, blocks(gnss_velocity))),
         ]
@@ -245,6 +256,7 @@ impl PlanarConfig {
         if !is_finite(self.gnss_lever_arm.si()) {
             return Err(NavError::NonFinite { what: "gnss lever arm" });
         }
+        (self.magnetometer.as_ref()).map_or(Ok(()), PlanarMagnetometer::check)?;
         self.gate.as_ref().map_or(Ok(()), GateConfig::check)
     }
 
@@ -257,6 +269,7 @@ impl PlanarConfig {
             heading_drift: self.heading_drift.get::<radian>(),
             gyro_bias: self.gyro_bias_walk.si(),
             accel_bias: self.accel_bias_walk.si(),
+            mag_bias: self.magnetometer.map_or(0.0, |sensor| sensor.bias_walk.si()),
         }
     }
 
@@ -264,6 +277,7 @@ impl PlanarConfig {
     fn start_deviations(&self, start: &PlanarStart) -> PlanarState {
         let position = start.position_sigma.get::<meter>();
         let accel_bias = self.accel_bias.get::<meter_per_second_squared>();
+        let mag_bias = self.magnetometer.map_or(UNUSED_MAG_BIAS, |sensor| sensor.bias.value);
         PlanarState {
             north: position,
             east: position,
@@ -276,6 +290,8 @@ impl PlanarConfig {
             gyro_bias: self.gyro_bias.get::<radian_per_second>(),
             forward_bias: accel_bias,
             right_bias: accel_bias,
+            forward_mag_bias: mag_bias,
+            right_mag_bias: mag_bias,
         }
     }
 }
@@ -283,6 +299,8 @@ impl PlanarConfig {
 /// The standard deviations of the speed and the turn rate of a vehicle that is said to stand still, in m/s and rad/s.
 const REST_SPEED: f64 = 0.05;
 const REST_TURN_RATE: f64 = 0.05;
+/// The standard deviation of the bias of a magnetometer that isn't used, in teslas. It stays what it is and tells nothing.
+const UNUSED_MAG_BIAS: f64 = 1e-6;
 
 /// The gates of the fixes, each kind for itself.
 #[derive(Clone, Debug)]
@@ -290,6 +308,8 @@ struct Gates {
     position: Gate<f64, Const<2>>,
     velocity: Gate<f64, Const<2>>,
     heading: Gate<f64, Const<1>>,
+    /// This one only rejects.
+    field: Gate<f64, Const<2>>,
 }
 
 impl Gates {
@@ -299,10 +319,15 @@ impl Gates {
             inflation: 1.0,
             ..*config
         };
+        let only_reject = GateConfig {
+            forced_after: None,
+            ..config
+        };
         Ok(Self {
             position: config.gate()?,
             velocity: config.gate()?,
             heading: config.gate()?,
+            field: only_reject.gate()?,
         })
     }
 }
@@ -614,6 +639,12 @@ impl PlanarNavigator {
         speeds * late_by * late_by
     }
 
+    /// How uncertain it is how far the vehicle has turned within this time.
+    fn turn_variance(&self, late_by: f64) -> f64 {
+        let covariance = self.filter.belief().covariance().dense();
+        covariance.fixed_view::<1, 1>(TURN_RATE, TURN_RATE).trace() * late_by * late_by
+    }
+
     fn fuse_position(
         &mut self,
         position: Vec3<crate::Ecef, Position>,
@@ -674,17 +705,9 @@ impl PlanarNavigator {
             return Ok(None);
         };
         let sigma = fix.sigma.get::<radian>();
-        let late_by = self.lateness(measured_at);
-        let turn_rate_variance = self
-            .filter
-            .belief()
-            .covariance()
-            .dense()
-            .fixed_view::<1, 1>(TURN_RATE, TURN_RATE)
-            .trace();
         let model = NumberModel {
             shown: Shown::Heading,
-            variance: sigma * sigma + turn_rate_variance * late_by * late_by,
+            variance: sigma * sigma + self.turn_variance(self.lateness(measured_at)),
         };
         // The filter's heading counts whole turns, and the fix doesn't. So take the nearest that means the same.
         let heading = self.mean().heading;
@@ -721,6 +744,32 @@ impl PlanarNavigator {
         fix.check()?;
         self.predict(measured_at)?;
         self.fuse_heading(fix, measured_at)
+    }
+
+    /// Fuses the part of the field along the ground. If it is late, it is as if the Earth's field had turned with the vehicle
+    /// since.
+    fn handle_mag(&mut self, measured_at: Micros, sample: &MagSample) -> Result<Option<GateDecision>, NavError> {
+        sample.check()?;
+        let Some((sensor, field)) =
+            (self.config.magnetometer).and_then(|sensor| Some((sensor, sensor.along_ground()?)))
+        else {
+            return Ok(None);
+        };
+        self.predict(measured_at)?;
+        let Some(since) = self.travel.since(measured_at) else {
+            return Ok(None);
+        };
+        let turned = field.norm_squared() * self.turn_variance(self.lateness(measured_at));
+        let model = FieldModel {
+            field: Rotation2::new(since.turn) * field,
+            variance: sensor.variance(sample) + turned,
+        };
+        let gate = self.gates.as_mut().map(|gates| &mut gates.field);
+        let decision = update_through_gate(&mut self.filter, gate, &model, &sample.field.si().xy())?;
+        if decision.outcome == Outcome::Accepted {
+            self.poses.hear_heading(measured_at);
+        }
+        Ok(Some(decision))
     }
 
     fn handle_position(&mut self, measured_at: Micros, fix: &PositionFix) -> Result<Option<GateDecision>, NavError> {
@@ -821,8 +870,8 @@ pub(crate) fn tell(
 }
 
 impl Estimator for PlanarNavigator {
-    /// Takes in one event, as the [module](crate::planar) says. An IMU sample gets no report. A barometer, a magnetometer,
-    /// an airspeed sensor and a range finder change nothing.
+    /// Takes in one event, as the [module](crate::planar) says. An IMU sample gets no report. A barometer, an
+    /// airspeed sensor, a range finder, and a magnetometer that the config doesn't have, change nothing.
     ///
     /// # Errors
     ///
@@ -853,6 +902,9 @@ impl Estimator for PlanarNavigator {
             SensorSample::Heading(fix) => (MeasurementKind::Heading(fix.source), 1, self.handle_heading(at, fix)),
             SensorSample::Position(fix) => (MeasurementKind::Position(fix.source), 2, self.handle_position(at, fix)),
             SensorSample::Velocity(fix) => (MeasurementKind::Velocity(fix.source), 2, self.handle_velocity(at, fix)),
+            SensorSample::Mag(sample) if self.config.magnetometer.is_some() => {
+                (MeasurementKind::MagHeading, 2, self.handle_mag(at, sample))
+            }
             _ => return Ok(()),
         };
         tell(kind, degrees_of_freedom, at, result, report)

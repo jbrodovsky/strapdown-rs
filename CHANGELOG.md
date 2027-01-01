@@ -12,6 +12,15 @@ these crates start at 0.7.0.
 
 ## [Unreleased]
 
+### Added
+
+- A `PlanarNavigator` goes by a magnetometer, if its config has a `PlanarMagnetometer`. It estimates the bias of the
+  magnetometer beside the heading.
+
+### Changed
+
+- `PlanarConfig` has a new field, `magnetometer`, and the filter of a `PlanarNavigator` has 13 states in place of 11.
+
 ## [0.8.0] - 2026-12-31
 
 This release has breaking changes. [Coming from 0.7](#coming-from-07) says what to do about each.

@@ -5,16 +5,18 @@ use core::f64::consts::PI;
 use nalgebra::{Rotation2, Vector2, Vector3};
 use uom::si::angle::{degree, radian};
 use uom::si::angular_velocity::radian_per_second;
-use uom::si::f64::{Angle, AngularVelocity, Length, Velocity};
+use uom::si::f64::{Angle, AngularVelocity, Length, MagneticFluxDensity, Velocity};
 use uom::si::length::meter;
+use uom::si::magnetic_flux_density::microtesla;
 use uom::si::velocity::meter_per_second;
 
-use super::{PlanarConfig, PlanarNavigator, PlanarPose, PlanarStart};
+use super::{PlanarConfig, PlanarMagnetometer, PlanarNavigator, PlanarPose, PlanarStart};
 use crate::planar::state::PlanarState;
 use crate::{
     Covariance, Estimator, FixVelocity, GateConfig, Geodetic, GnssFix, HeadingFix, HealthLimits, ImuIncrement,
-    LatitudeLongitude, MeasurementKind, MeasurementReport, Micros, NavError, NavHealth, NavQuantity, OdometrySample,
-    Outcome, PositionFix, Reading, SensorEvent, SensorSample, SourceId, TangentPlane, Vec3, VelocityFix,
+    LatitudeLongitude, MagSample, MeasurementKind, MeasurementReport, Micros, NavError, NavHealth, NavQuantity,
+    OdometrySample, Outcome, PositionFix, Reading, SensorEvent, SensorSample, SourceId, TangentPlane, Vec3,
+    VelocityFix,
 };
 
 const WHEELS: SourceId = SourceId(1);
@@ -562,6 +564,149 @@ fn settings_that_make_no_sense_are_refused() {
     };
     assert!(refused(config, certain));
     assert!(refused(config, start_at(f64::NAN, 0.0)));
+    let refused_with = |change: fn(&mut PlanarMagnetometer)| {
+        let mut config = with_a_magnetometer();
+        config.magnetometer.as_mut().map(change).unwrap();
+        refused(config, start_at(0.0, 0.0))
+    };
+    assert!(!refused_with(|_| {}));
+    assert!(refused_with(|sensor| sensor.field = sensor.field * f64::NAN));
+    assert!(refused_with(|sensor| sensor.bias *= 0.0));
+    assert!(refused_with(|sensor| sensor.unmodeled *= -1.0));
+}
+
+// With a magnetometer.
+
+/// 20 uT along the ground, a little east of north.
+const FIELD: Vector3<f64> = Vector3::new(19.9e-6, 2.0e-6, 45e-6);
+/// What the magnetometer reads above the truth.
+const MAG_BIAS: Vector3<f64> = Vector3::new(1.5e-6, -1e-6, 0.0);
+
+fn with_a_magnetometer() -> PlanarConfig {
+    PlanarConfig {
+        magnetometer: Some(PlanarMagnetometer::new(Vec3::from_si(FIELD))),
+        ..PlanarConfig::new(plane())
+    }
+}
+
+/// What a magnetometer with [`MAG_BIAS`] reads at this heading, if steel nearby adds `steel` along the body axes.
+fn field_at(heading: f64, steel: Vector3<f64>) -> SensorSample {
+    let along_ground = Rotation2::new(-heading) * FIELD.xy();
+    let field = Vector3::new(along_ground.x, along_ground.y, FIELD.z) + MAG_BIAS + steel;
+    SensorSample::Mag(MagSample {
+        field: Vec3::from_si(field),
+        sigma: MagneticFluxDensity::new::<microtesla>(0.5),
+    })
+}
+
+/// Drives the circle with wheels and the magnetometer, from a start that is 30 degrees off.
+fn drive_with_a_magnetometer(seconds: u64) -> PlanarNavigator {
+    let start = PlanarStart {
+        heading_sigma: Angle::new::<degree>(30.0),
+        ..start_at(0.0, 0.5)
+    };
+    let mut navigator = PlanarNavigator::new(with_a_magnetometer(), start).unwrap();
+    for now in steps(seconds) {
+        handle(&mut navigator, &event(now, CIRCLE.odometry()));
+        let reports = handle(
+            &mut navigator,
+            &event(now, field_at(CIRCLE.at(now).heading, Vector3::zeros())),
+        );
+        assert_eq!(reports[0].kind, MeasurementKind::MagHeading);
+        assert_eq!(reports[0].outcome, Outcome::Accepted);
+    }
+    navigator
+}
+
+/// Its bias turns the heading by 4 degrees at first. Once the vehicle has gone round, the two can be told apart.
+#[test]
+fn a_magnetometer_shows_the_heading_and_its_own_bias() {
+    let navigator = drive_with_a_magnetometer(60);
+    let (_, turn) = miss(&navigator, &CIRCLE.at(Micros(60_000_000)));
+    assert!(turn < 0.01, "{turn}");
+    let state = navigator.present();
+    let found = Vector2::new(state.forward_mag_bias, state.right_mag_bias);
+    assert!((found - MAG_BIAS.xy()).norm() < 0.2e-6, "{found}");
+}
+
+#[test]
+fn a_magnetometer_puts_a_start_right_that_is_60_degrees_off() {
+    for off in [-60.0, 60.0] {
+        let heading = Angle::new::<degree>(off);
+        let start = PlanarStart {
+            heading_sigma: Angle::new::<degree>(60.0),
+            ..start_at(0.0, heading.get::<radian>())
+        };
+        let mut navigator = PlanarNavigator::new(with_a_magnetometer(), start).unwrap();
+        for now in steps(60) {
+            handle(&mut navigator, &event(now, CIRCLE.odometry()));
+            handle(
+                &mut navigator,
+                &event(now, field_at(CIRCLE.at(now).heading, Vector3::zeros())),
+            );
+        }
+        let (_, turn) = miss(&navigator, &CIRCLE.at(Micros(60_000_000)));
+        assert!(turn < 0.02, "{off}: {turn}");
+    }
+}
+
+/// The vehicle turns by 7 degrees while the sample is on its way.
+#[test]
+fn a_late_field_is_compared_with_the_heading_then() {
+    let (now, taken) = (Micros(20_000_000), Micros(19_700_000));
+    let mut navigator = drive_with_a_magnetometer(20);
+    let (_, before) = miss(&navigator, &CIRCLE.at(now));
+    for _ in 0..200 {
+        let sample = field_at(CIRCLE.at(taken).heading, Vector3::zeros());
+        handle(&mut navigator, &late(taken, now, sample));
+    }
+    let (_, after) = miss(&navigator, &CIRCLE.at(now));
+    assert!(after < before + 0.005, "{before}, {after}");
+}
+
+/// However long it stays there, and the wheels go on showing how the vehicle turns.
+#[test]
+fn steel_nearby_is_rejected_and_never_believed() {
+    let mut navigator = drive_with_a_magnetometer(20);
+    for now in steps(40).skip(2_000) {
+        handle(&mut navigator, &event(now, CIRCLE.odometry()));
+        let sample = field_at(CIRCLE.at(now).heading, Vector3::new(0.0, 60e-6, 0.0));
+        assert_eq!(
+            handle(&mut navigator, &event(now, sample))[0].outcome,
+            Outcome::Rejected
+        );
+    }
+    let (_, turn) = miss(&navigator, &CIRCLE.at(Micros(40_000_000)));
+    assert!(turn < 0.03, "{turn}");
+}
+
+#[test]
+fn without_a_usable_field_a_magnetometer_changes_nothing() {
+    let sample = field_at(0.0, Vector3::zeros());
+    let now = Micros(10_000);
+    let mut without = navigator();
+    assert_eq!(handle(&mut without, &event(now, sample)), []);
+
+    let mut at_the_pole = with_a_magnetometer();
+    at_the_pole.magnetometer.as_mut().unwrap().field = Vec3::from_si(Vector3::new(1e-6, 0.0, 60e-6));
+    let mut navigator = PlanarNavigator::new(at_the_pole, start_at(0.0, 0.0)).unwrap();
+    let before = navigator.solution();
+    assert_eq!(handle(&mut navigator, &event(now, sample))[0].outcome, Outcome::Unused);
+    assert_eq!(navigator.solution(), before);
+}
+
+/// As a compass and GNSS show it.
+#[test]
+fn positions_and_a_magnetometer_that_come_often_show_the_motion() {
+    let mut navigator = PlanarNavigator::new(with_a_magnetometer(), start_at(0.0, 0.0)).unwrap();
+    for now in steps(10).step_by(5) {
+        handle(&mut navigator, &event(now, CIRCLE.position_fix(now, Vector2::zeros())));
+        handle(
+            &mut navigator,
+            &event(now, field_at(CIRCLE.at(now).heading, Vector3::zeros())),
+        );
+    }
+    navigator.advance(Micros(10_100_000)).unwrap();
 }
 
 // On a plane that is nowhere on the Earth.
