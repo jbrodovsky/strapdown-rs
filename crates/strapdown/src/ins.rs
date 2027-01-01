@@ -253,7 +253,7 @@ pub enum LastingGnssError {
     /// the first fix nothing is added, and without fixes it stays as it is.
     #[default]
     AsStated,
-    /// [`AsStated`](Self::AsStated), for an INS that also gets positions of more receivers, as [`PositionFix`]es of these sources. What they state
+    /// [`AsStated`](Self::AsStated), for an INS that also gets positions of more receivers, as [`PositionFix`](crate::PositionFix)es of these sources. What they state
     /// counts as that of a fix does. The second INS of a [`CascadedIns`](crate::CascadedIns) can need this: it may get no fix at all.
     AsStatedByMore([SourceId; 2]),
     /// Always these standard deviations along north, east and down. [`NONE`](Self::NONE) has zeros.
