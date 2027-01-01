@@ -49,7 +49,7 @@ fn with_timing_error(fix: &GnssFix, error: Time, velocity: Vec3<Ecef, LinearVelo
 /// A receiver states all of its error. The states account for `lasting` squared of it, so that much is taken from what
 /// is stated along each axis, and never more than 15/16 of the smallest variance: a fix stays at least a quarter as
 /// uncertain as its receiver says. Of a fix without a height, only what is stated along north and east counts and changes.
-pub(super) fn new_in_each_fix(fix: &GnssFix, lasting: Length) -> GnssFix {
+pub(crate) fn new_in_each_fix(fix: &GnssFix, lasting: Length) -> GnssFix {
     let taken = taken_from(fix, lasting);
     if !(taken.is_finite() && taken > 0.0) {
         return *fix;

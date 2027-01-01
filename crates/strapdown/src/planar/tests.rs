@@ -13,10 +13,10 @@ use uom::si::velocity::meter_per_second;
 use super::{PlanarConfig, PlanarMagnetometer, PlanarNavigator, PlanarPose, PlanarStart};
 use crate::planar::state::PlanarState;
 use crate::{
-    Covariance, Estimator, FixVelocity, GateConfig, Geodetic, GnssFix, HeadingFix, HealthLimits, ImuIncrement,
-    LatitudeLongitude, MagSample, MeasurementKind, MeasurementReport, Micros, NavError, NavHealth, NavQuantity,
-    OdometrySample, Outcome, PositionFix, Reading, SensorEvent, SensorSample, SourceId, TangentPlane, Vec3,
-    VelocityFix,
+    Covariance, Estimator, FixVelocity, GateConfig, GaussMarkov, Geodetic, GnssFix, HeadingFix, HealthLimits,
+    ImuIncrement, LatitudeLongitude, MagSample, MeasurementKind, MeasurementReport, Micros, NavError, NavHealth,
+    NavQuantity, OdometrySample, Outcome, PositionFix, Reading, SensorEvent, SensorSample, SourceId, TangentPlane,
+    Vec3, VelocityFix,
 };
 
 const WHEELS: SourceId = SourceId(1);
@@ -517,6 +517,70 @@ fn gnss_corrects_position_and_velocity() {
         }
     }
     assert_near(&navigator, &CIRCLE.at(Micros(30_000_000)), 0.005, 0.01);
+}
+
+/// A robot that stands at the origin. The receiver is 2 m off in every fix, and says 2.1.
+fn stand_with_gnss(gnss_error: Option<GaussMarkov<Length>>) -> PlanarNavigator {
+    let start = PlanarStart {
+        position_sigma: Length::new::<meter>(10.0),
+        ..start_at(0.0, 0.0)
+    };
+    let config = PlanarConfig {
+        gnss_error,
+        ..PlanarConfig::new(plane())
+    };
+    let mut navigator = PlanarNavigator::new(config, start).unwrap();
+    for now in steps(60).step_by(20) {
+        let still = Circle {
+            speed: 0.0,
+            turn_rate: 0.0,
+        };
+        handle(&mut navigator, &event(now, still.odometry()));
+        let fix = GnssFix {
+            position: plane().to_ecef(&Vec3::from_si(Vector3::new(2.0, 0.0, 0.0))),
+            position_covariance: Covariance::from_standard_deviations::<meter>([2.1; 3]),
+            has_height: true,
+            velocity: FixVelocity::None,
+        };
+        handle(&mut navigator, &event(now, SensorSample::Gnss(fix)));
+    }
+    navigator
+}
+
+fn position_sigma(navigator: &PlanarNavigator) -> f64 {
+    navigator
+        .solution()
+        .position_covariance
+        .si()
+        .fixed_view::<1, 1>(0, 0)
+        .trace()
+        .sqrt()
+}
+
+/// Nothing but something else that shows the position can tell.
+#[test]
+fn a_lasting_error_of_gnss_is_not_averaged_away() {
+    let sigma = position_sigma(&stand_with_gnss(None));
+    assert!(sigma < 0.3, "{sigma}");
+
+    let error = GaussMarkov {
+        deviation: Length::new::<meter>(2.0),
+        time_constant: uom::si::f64::Time::new::<uom::si::time::second>(300.0),
+    };
+    let mut navigator = stand_with_gnss(Some(error));
+    let sigma = position_sigma(&navigator);
+    assert!((1.5..2.5).contains(&sigma), "{sigma}");
+
+    let now = Micros(60_000_000);
+    for _ in 0..3 {
+        handle(
+            &mut navigator,
+            &event(now, position_fix(Vector2::zeros(), Vector2::zeros())),
+        );
+    }
+    let found = navigator.present().gnss_error();
+    assert!((found - Vector2::new(2.0, 0.0)).norm() < 0.2, "{found}");
+    assert!(position_sigma(&navigator) < 0.01);
 }
 
 /// Wheels that show the speed and a radar that shows the course over ground give the heading between them.

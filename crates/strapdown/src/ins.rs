@@ -39,6 +39,7 @@ use waiting::{Measurement, Stamped, Waiting};
 
 pub use custom::{CustomMeasurement, CustomUpdate, Fused, NoCustom};
 pub(crate) use gap::{Gap, OpenGap};
+pub(crate) use gated::new_in_each_fix;
 pub use gates::GateConfig;
 pub(crate) use gates::{Decision as GateDecision, update as update_through_gate};
 pub use late::{DelayedHorizonIns, History, OnTime, RollbackIns, WithDelayedHorizon, WithRollback};

@@ -2,9 +2,14 @@
 
 use estimate::model::{GaussianProcess, LinearizeProcess, ProcessModel};
 use nalgebra::{Rotation2, SMatrix, SVector, Vector2, Vector3};
+use uom::si::f64::{Length, Time};
+use uom::si::length::meter;
+use uom::si::time::second;
+
+use crate::GaussMarkov;
 
 /// How many numbers a [`PlanarState`] has.
-pub(super) const STATES: usize = 13;
+pub(super) const STATES: usize = 15;
 
 /// The numbers of a [`PlanarState`] as the filter has them, in the order of its fields.
 pub(super) type StateVector = SVector<f64, STATES>;
@@ -32,6 +37,9 @@ pub(super) struct PlanarState {
     /// What a magnetometer reads above the truth along the body axes, in teslas.
     pub(super) forward_mag_bias: f64,
     pub(super) right_mag_bias: f64,
+    /// How far the GNSS receiver is off to the north and to the east for longer than one fix.
+    pub(super) gnss_north: f64,
+    pub(super) gnss_east: f64,
 }
 
 impl PlanarState {
@@ -50,6 +58,8 @@ impl PlanarState {
             right_bias,
             forward_mag_bias,
             right_mag_bias,
+            gnss_north,
+            gnss_east,
         ] = (*numbers).into();
         Self {
             north,
@@ -65,6 +75,8 @@ impl PlanarState {
             right_bias,
             forward_mag_bias,
             right_mag_bias,
+            gnss_north,
+            gnss_east,
         }
     }
 
@@ -83,12 +95,19 @@ impl PlanarState {
             self.right_bias,
             self.forward_mag_bias,
             self.right_mag_bias,
+            self.gnss_north,
+            self.gnss_east,
         ])
     }
 
     /// The position along north and east.
     pub(super) const fn position(&self) -> Vector2<f64> {
         Vector2::new(self.north, self.east)
+    }
+
+    /// The lasting error of the GNSS receiver along north and east.
+    pub(super) const fn gnss_error(&self) -> Vector2<f64> {
+        Vector2::new(self.gnss_north, self.gnss_east)
     }
 
     /// The speeds ahead and to the right, and the turn rate.
@@ -164,6 +183,8 @@ pub(super) struct PlanarProcess {
     pub(super) gyro_bias: f64,
     pub(super) accel_bias: f64,
     pub(super) mag_bias: f64,
+    /// How the lasting error of the GNSS receiver wanders, or `None` if it has none.
+    pub(super) gnss_error: Option<GaussMarkov<Length>>,
 }
 
 impl ProcessModel<StateVector> for PlanarProcess {
@@ -173,9 +194,14 @@ impl ProcessModel<StateVector> for PlanarProcess {
 
 impl GaussianProcess<StateVector> for PlanarProcess {
     fn transition(&self, state: &StateVector, seconds: &f64) -> StateVector {
-        PlanarState::from_vector(state)
-            .after(*seconds, self.change_time)
-            .to_vector()
+        let (kept, _) = self.gnss_error_over(*seconds);
+        let after = PlanarState::from_vector(state).after(*seconds, self.change_time);
+        PlanarState {
+            gnss_north: kept * after.gnss_north,
+            gnss_east: kept * after.gnss_east,
+            ..after
+        }
+        .to_vector()
     }
 
     fn process_noise(&self, state: &StateVector, seconds: &f64) -> SMatrix<f64, STATES, STATES> {
@@ -184,6 +210,7 @@ impl GaussianProcess<StateVector> for PlanarProcess {
         let mut noise = self.speed_noise(&state, time);
         noise += self.turn_noise(time);
         let distance = libm::hypot(state.forward, state.right) * time;
+        let (_, gnss_error) = self.gnss_error_over(time);
         let walks = PlanarState {
             north: self.drift * self.drift * distance,
             east: self.drift * self.drift * distance,
@@ -193,6 +220,8 @@ impl GaussianProcess<StateVector> for PlanarProcess {
             right_bias: self.accel_bias * self.accel_bias * time,
             forward_mag_bias: self.mag_bias * self.mag_bias * time,
             right_mag_bias: self.mag_bias * self.mag_bias * time,
+            gnss_north: gnss_error,
+            gnss_east: gnss_error,
             ..PlanarState::default()
         };
         noise + SMatrix::from_diagonal(&walks.to_vector())
@@ -203,6 +232,15 @@ impl GaussianProcess<StateVector> for PlanarProcess {
 impl LinearizeProcess<StateVector> for PlanarProcess {}
 
 impl PlanarProcess {
+    /// Which part of the lasting error of the GNSS receiver is left after `seconds`, and the variance of what is new.
+    fn gnss_error_over(&self, seconds: f64) -> (f64, f64) {
+        self.gnss_error.map_or((1.0, 0.0), |error| {
+            let kept = error.kept_over(Time::new::<second>(seconds));
+            let deviation = error.deviation.get::<meter>();
+            (kept, deviation * deviation * (1.0 - kept * kept))
+        })
+    }
+
     /// White noise on the change of each speed, integrated into the speed and the position. That leaves out that the
     /// change dies down, and so makes too much of it over times much longer than `change_time`.
     fn speed_noise(&self, state: &PlanarState, time: f64) -> SMatrix<f64, STATES, STATES> {
@@ -289,6 +327,7 @@ mod tests {
         gyro_bias: 1e-3,
         accel_bias: 1e-2,
         mag_bias: 1e-8,
+        gnss_error: None,
     };
 
     fn turning() -> PlanarState {
@@ -306,6 +345,8 @@ mod tests {
             right_bias: 0.03,
             forward_mag_bias: 1e-6,
             right_mag_bias: -2e-6,
+            gnss_north: 0.4,
+            gnss_east: -0.3,
         }
     }
 

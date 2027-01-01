@@ -16,10 +16,13 @@ these crates start at 0.7.0.
 
 - A `PlanarNavigator` goes by a magnetometer, if its config has a `PlanarMagnetometer`. It estimates the bias of the
   magnetometer beside the heading.
+- `PlanarConfig::gnss_error`: a `PlanarNavigator` knows that the error of a GNSS receiver lasts for minutes, and no longer averages
+  it away.
 
 ### Changed
 
-- `PlanarConfig` has a new field, `magnetometer`, and the filter of a `PlanarNavigator` has 13 states in place of 11.
+- `PlanarConfig` has the new fields `gnss_error` and `magnetometer`, and the filter of a `PlanarNavigator` has 15 states in
+  place of 11.
 
 ## [0.8.0] - 2026-12-31
 
