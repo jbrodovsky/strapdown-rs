@@ -12,6 +12,11 @@ these crates start at 0.7.0.
 
 ## [Unreleased]
 
+### Added
+
+- `FederatedIns::left_out_since` says since when a filter has been left out, and `AnyScheme::left_out_since` of `strapdown-cli` says it for
+  a GNSS receiver.
+
 ## [0.8.0] - 2026-12-31
 
 This release has breaking changes. [Coming from 0.7](#coming-from-07) says what to do about each.

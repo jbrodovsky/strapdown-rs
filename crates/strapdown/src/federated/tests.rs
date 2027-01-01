@@ -236,12 +236,22 @@ fn one_that_disagrees_is_left_out_and_believed_again_after_a_while() {
     assert_eq!([0, 1, 2].map(|index| ins.takes_part(index)), [true, false, true]);
     assert!(east(&ins.solution()).abs() < 1e-6);
     assert!(!ins.is_split());
+    let since_the_first_comparison = [None, Some(Micros(1_000_000)), None];
+    assert_eq!(
+        [0, 1, 2].map(|index| ins.left_out_since(index)),
+        since_the_first_comparison
+    );
     // It comes back to the others, and has to stay there.
     ins.locals[1].estimator.solution.position = place().to_ecef();
     run(&mut ins, 1..10);
     assert!(!ins.takes_part(1));
+    assert_eq!(
+        [0, 1, 2].map(|index| ins.left_out_since(index)),
+        since_the_first_comparison
+    );
     run(&mut ins, 10..12);
     assert!(ins.takes_part(1));
+    assert_eq!(ins.left_out_since(1), None);
 }
 
 #[test]
@@ -263,6 +273,10 @@ fn one_whose_filter_fails_is_left_out_and_the_others_go_on() {
     ins.locals[1].estimator.fails = true;
     ins.handle(&rest(STEP), &mut |_| {}).unwrap();
     assert!(!ins.takes_part(1));
+    assert_eq!(
+        [0, 1, 2].map(|local| ins.left_out_since(local)),
+        [None, Some(STEP), None]
+    );
     assert!(east(&ins.solution()).abs() < 1e-6);
     assert_eq!(ins.solution().time, STEP);
     for local in &mut ins.locals {
