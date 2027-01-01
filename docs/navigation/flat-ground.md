@@ -16,6 +16,7 @@ goes on moving about as it did. **Every sensor only corrects that**, each with w
 | turn rate and acceleration | an IMU | `Imu` |
 | position | motion capture, a tag of known place, GNSS | `Position`, `Gnss` |
 | heading | motion capture, a tag of known place | `Heading` |
+| the magnetic field | a [magnetometer](#a-magnetometer-for-the-heading) | `Mag` |
 | velocity over the ground | GNSS, radar | `Velocity`, `Gnss` |
 
 You need one of the first two rows, or positions and headings that both come often, as from motion capture. All else is up to
@@ -46,8 +47,8 @@ your sensor doesn't measure as `None`.
 
 ## Theory
 
-The state has eleven numbers: the position $p$ on the plane, the heading $\psi$, the velocity $u$ ahead and to the right, the
-turn rate $r$, how fast $u$ changes, $a$, and the biases of a gyroscope and two accelerometers. With $R(\psi)$ from the axes
+The state has thirteen numbers: the position $p$ on the plane, the heading $\psi$, the velocity $u$ ahead and to the right, the
+turn rate $r$, how fast $u$ changes, $a$, the biases of a gyroscope and two accelerometers, and those of a magnetometer ahead and to the right. With $R(\psi)$ from the axes
 of the vehicle to north and east:
 
 $$
@@ -142,6 +143,36 @@ Error of the speed in cm/s with poses alone, by the time between them:
 ```
 
 ![The error of the speed grows with the time between poses, and is about three times as large with poses that are good to 3 cm](../figures/flat_ground_poses.svg)
+
+## A magnetometer for the heading
+
+Without fixes, the heading of a robot drifts, and that is what costs it its position. Outdoors, a magnetometer holds the
+heading. Say what the Earth's field is at that place, which the World Magnetic Model knows:
+
+```rust
+let field = Vec3::north_east_down::<microtesla>(20.0, 2.0, 45.0);
+let config = PlanarConfig {
+    magnetometer: Some(PlanarMagnetometer::new(field)),
+    ..PlanarConfig::new(plane)
+};
+```
+
+The navigator estimates the bias of the magnetometer, too. It can tell the bias from the heading once the robot has turned. Over
+60 simulated runs of a minute each, with wheels that are typically off by 0.5% and a magnetometer that is off by 1 uT, the
+typical error at the end was:
+
+| Sensors | position (cm) | heading (deg) |
+|---|---|---|
+| wheels | 28.9 | 2.58 |
+| wheels and a magnetometer | 7.1 | 0.60 |
+
+The test `a_magnetometer_holds_the_heading` in `strapdown-physics` runs this. These errors fit what the navigator states.
+
+- **It is for the outdoors.** Steel in a building or under the road turns the field by any angle, and the simulation has none
+  of that. The navigator rejects a sample that is far off, however often it comes, and believes one that is only a little off.
+- **On a slope of 3 degrees, the heading can be off by 7.** The navigator takes the ground to be level, and the field mostly
+  points down.
+- **The start has to be right within about 60 degrees**, and `heading_sigma` has to say how far off it may be.
 
 ## Wheels that slip
 

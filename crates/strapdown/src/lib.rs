@@ -121,8 +121,8 @@ pub use noise::{AccelBiasWalk, AccelNoise, BaroBiasWalk, GyroBiasWalk, GyroNoise
 pub use odometry::BodySpeedModel;
 pub use outside::{NoiseWithOutside, OutsideBlock, OutsideStates, WithOutside};
 pub use planar::{
-    DifferentialDrive, EncoderConfig, PlanarConfig, PlanarNavigator, PlanarPose, PlanarStart, WheelEncoders,
-    WheelNoise, WheelRates, WheelTicks,
+    DifferentialDrive, EncoderConfig, PlanarConfig, PlanarMagnetometer, PlanarNavigator, PlanarPose, PlanarStart,
+    WheelEncoders, WheelNoise, WheelRates, WheelTicks,
 };
 pub use process::{BlockNoise, GaussMarkov, InsNoise};
 pub use quantity::{

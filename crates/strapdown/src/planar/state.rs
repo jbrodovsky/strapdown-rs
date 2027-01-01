@@ -4,7 +4,7 @@ use estimate::model::{GaussianProcess, LinearizeProcess, ProcessModel};
 use nalgebra::{Rotation2, SMatrix, SVector, Vector2, Vector3};
 
 /// How many numbers a [`PlanarState`] has.
-pub(super) const STATES: usize = 11;
+pub(super) const STATES: usize = 13;
 
 /// The numbers of a [`PlanarState`] as the filter has them, in the order of its fields.
 pub(super) type StateVector = SVector<f64, STATES>;
@@ -29,6 +29,9 @@ pub(super) struct PlanarState {
     pub(super) gyro_bias: f64,
     pub(super) forward_bias: f64,
     pub(super) right_bias: f64,
+    /// What a magnetometer reads above the truth along the body axes, in teslas.
+    pub(super) forward_mag_bias: f64,
+    pub(super) right_mag_bias: f64,
 }
 
 impl PlanarState {
@@ -45,6 +48,8 @@ impl PlanarState {
             gyro_bias,
             forward_bias,
             right_bias,
+            forward_mag_bias,
+            right_mag_bias,
         ] = (*numbers).into();
         Self {
             north,
@@ -58,6 +63,8 @@ impl PlanarState {
             gyro_bias,
             forward_bias,
             right_bias,
+            forward_mag_bias,
+            right_mag_bias,
         }
     }
 
@@ -74,6 +81,8 @@ impl PlanarState {
             self.gyro_bias,
             self.forward_bias,
             self.right_bias,
+            self.forward_mag_bias,
+            self.right_mag_bias,
         ])
     }
 
@@ -154,6 +163,7 @@ pub(super) struct PlanarProcess {
     /// The densities of the random walks of the biases.
     pub(super) gyro_bias: f64,
     pub(super) accel_bias: f64,
+    pub(super) mag_bias: f64,
 }
 
 impl ProcessModel<StateVector> for PlanarProcess {
@@ -181,6 +191,8 @@ impl GaussianProcess<StateVector> for PlanarProcess {
             gyro_bias: self.gyro_bias * self.gyro_bias * time,
             forward_bias: self.accel_bias * self.accel_bias * time,
             right_bias: self.accel_bias * self.accel_bias * time,
+            forward_mag_bias: self.mag_bias * self.mag_bias * time,
+            right_mag_bias: self.mag_bias * self.mag_bias * time,
             ..PlanarState::default()
         };
         noise + SMatrix::from_diagonal(&walks.to_vector())
@@ -276,6 +288,7 @@ mod tests {
         heading_drift: 0.05,
         gyro_bias: 1e-3,
         accel_bias: 1e-2,
+        mag_bias: 1e-8,
     };
 
     fn turning() -> PlanarState {
@@ -291,6 +304,8 @@ mod tests {
             gyro_bias: 0.01,
             forward_bias: 0.02,
             right_bias: 0.03,
+            forward_mag_bias: 1e-6,
+            right_mag_bias: -2e-6,
         }
     }
 
