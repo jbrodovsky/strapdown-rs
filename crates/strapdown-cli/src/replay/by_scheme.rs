@@ -106,6 +106,18 @@ impl AnyScheme {
         }
     }
 
+    /// Since when the estimator of this receiver, counted from 0, has been left out. `None` if it hasn't been, or if there is no such receiver.
+    /// Only a [federated](Scheme::Federated) INS leaves one out.
+    ///
+    /// Most often, the receiver contradicts the others. But its estimator is also left out if it can't process a sample of the IMU that
+    /// another one can, or if its solution isn't finite. So this alone doesn't show that the receiver is at fault.
+    pub fn left_out_since(&self, receiver: u8) -> Option<Micros> {
+        match &self.navigators {
+            Navigators::Federated(ins) => ins.left_out_since(usize::from(receiver)),
+            Navigators::Single(_) | Navigators::Cascaded(_) => None,
+        }
+    }
+
     /// The covariances of the biases of the accelerometer and the gyroscope, as [`AnyIns::bias_covariances`] has them.
     /// `None` for a [federated](Scheme::Federated) INS, whose biases are an average that states no uncertainty.
     pub fn bias_covariances(&self) -> Option<(Covariance<Body, LinearAcceleration>, Covariance<Body, AngularRate>)> {
@@ -292,6 +304,36 @@ mod tests {
                     "{scheme:?} {sources:?}"
                 );
             }
+        }
+    }
+
+    /// Receiver 2 moves away to the east by 0.3 m in every second, and its velocity says so, too. Each fix fits the last.
+    #[test]
+    fn a_federation_says_which_receiver_it_left_out_and_since_when() {
+        let speed = Vec3::north_east_down::<velocity::meter_per_second>(0.0, 0.3, 0.0);
+        let drifting = events(&[0, 1, 2], 0.1).into_iter().map(|mut event| {
+            match &mut event.sample {
+                SensorSample::Position(fix) if fix.source == SourceId(2) => {
+                    fix.position = fix.position + place().ned_to_ecef() * (speed * event.measured_at.as_time());
+                }
+                SensorSample::Velocity(fix) if fix.source == SourceId(2) => fix.velocity = speed,
+                _ => {}
+            }
+            event
+        });
+        let drifting: Vec<_> = drifting.collect();
+        for scheme in [Scheme::Single, Scheme::Federated, Scheme::Cascaded] {
+            let config = EstimatorConfig {
+                scheme,
+                ..EstimatorConfig::new(EstimatorKind::Ekf)
+            };
+            let mut estimator = AnyScheme::new(&config, &start(), None).unwrap();
+            for event in &drifting {
+                estimator.handle(event, &mut |_| {}).unwrap();
+            }
+            let left_out = [0, 1, 2, 3].map(|receiver| estimator.left_out_since(receiver));
+            assert_eq!(left_out[2].is_some(), scheme == Scheme::Federated, "{left_out:?}");
+            assert_eq!([left_out[0], left_out[1], left_out[3]], [None; 3]);
         }
     }
 
