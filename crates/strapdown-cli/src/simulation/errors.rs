@@ -52,8 +52,10 @@ impl Offsets {
         let stated = estimator.bias_covariances();
         let of_bias = |index: usize, covariance: Option<&SMatrix<f64, 3, 3>>| {
             let error = self.biases.and_then(|biases| biases.get(index).copied());
+            // A filter without a state for the bias takes it for zero and for sure, so no error fits what it states.
+            let stated = covariance.filter(|covariance| covariance.amax() > 0.0);
             error
-                .zip(covariance)
+                .zip(stated)
                 .map(|(error, covariance)| nees(&error, covariance))
                 .transpose()
         };
@@ -79,7 +81,8 @@ pub struct Nees {
     pub attitude: f64,
     /// Of the accelerometer's bias, if the vehicle knows the [true one](strapdown_physics::SimulatedPlant::true_imu_biases). That
     /// includes what a [fault](crate::scenario::Fault::ImuBias) adds, and not the scale errors. `None` too for an estimator that states no
-    /// uncertainty of it, as a [federated](crate::config::Scheme::Federated) one.
+    /// uncertainty of it, as a [federated](crate::config::Scheme::Federated) one or one
+    /// whose config [leaves it out](crate::config::BlockRole::LeftOut).
     pub accel_bias: Option<f64>,
     /// Of the gyroscope's bias, as that of the accelerometer's.
     pub gyro_bias: Option<f64>,
